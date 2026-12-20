@@ -4,6 +4,7 @@ import {
 	chmodSync,
 	mkdirSync,
 	mkdtempSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	truncateSync,
@@ -294,11 +295,8 @@ describe("hostile names", () => {
 			const names = readZip(
 				await bytesOf(await archive("/data", ["tree"])),
 			).map((e) => e.name);
-			expect(
-				names.some(
-					(n) => n.startsWith("tree/a") && n.endsWith("b") && n.length === 10,
-				),
-			).toBe(true);
+			// the byte that is no text becomes U+FFFD, one character that takes three bytes in the archive
+			expect(names).toContain("tree/a\u{FFFD}b");
 		},
 	);
 });
@@ -376,7 +374,9 @@ describe("a tree that changes while it is packed", () => {
 
 	test("the folder named replaced by another one is refused", async () => {
 		const reply = await archive("/data/tree/sub", ["b.txt"]);
-		rmSync(real("/data/tree/sub"), { recursive: true });
+		// The old folder is moved aside, not deleted: a file system may hand a deleted folder's inode number to the next folder
+		// made (ext4 does, at once), and the check is on the folder's identity, which a reused number would show as the same.
+		renameSync(real("/data/tree/sub"), real("/data/tree/sub-old"));
 		mkdirSync(real("/data/tree/sub"));
 		writeFileSync(real("/data/tree/sub/b.txt"), "xyz");
 		await expect(bytesOf(reply)).rejects.toMatchObject({ code: "INCOMPLETE" });

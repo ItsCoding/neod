@@ -49,10 +49,15 @@ const tree = () => {
 	writeFileSync(join(base, "other", "precious.txt"), "keep");
 	symlinkSync(join(base, "other"), join(base, "victim", "a", "to-other"));
 };
+// The delete itself: the first `rm` call is the probe `rm --version` (is this GNU?), which a GNU host answers before it
+// deletes, so the call is picked by what it deletes with.
 const rmCall = () =>
 	vi
 		.mocked(childProcess.execFile)
-		.mock.calls.find((call) => call[0] === "rm")?.[1] as string[] | undefined;
+		.mock.calls.find(
+			(call) =>
+				call[0] === "rm" && (call[1] as string[]).includes("--one-file-system"),
+		)?.[1] as string[] | undefined;
 
 describe("a recursive delete", () => {
 	test.skipIf(!isGnu)(
