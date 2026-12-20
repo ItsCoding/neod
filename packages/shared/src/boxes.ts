@@ -1,0 +1,230 @@
+import { z } from "zod";
+import { NeoErrorCode } from "./errors.js";
+
+// The second box (a second server that box 1 runs): its id and the protocol between box 1 and the agent on box 2.
+//
+// Box 1 talks to the agent only through `ssh`, whose forced command runs `neo-agent` as one process per session. Both sides speak
+// JSON lines (one JSON value per `\n`) on the process's stdin and stdout. The agent answers first with a hello. Box 1 then names
+// what the session is for in its first line (`AgentOpen`). Every line is checked against a schema and a size limit on both sides;
+// an unknown operation, a malformed line or an oversized one ends the session with a reason. A line never echoes what it refused.
+
+/** `local` (this server) or `box-` plus 8 hex digits (an adopted box). */
+export const BoxId = z.string().regex(/^(?:local|box-[0-9a-f]{8})$/);
+export type BoxId = z.infer<typeof BoxId>;
+
+/** The wire protocol number. The format of the core operations never changes without a new one. */
+export const AGENT_PROTOCOL = 1;
+/** A line is at most this many bytes, in both directions (the newline not counted). */
+export const AGENT_MAX_LINE_BYTES = 1024 * 1024;
+/** At most this many requests are open on one control session. */
+export const AGENT_MAX_OPEN_REQUESTS = 64;
+/** A request ends after this long unless its operation says otherwise. */
+export const AGENT_DEFAULT_TIMEOUT_MS = 30_000;
+/** The agent leaves a session whose first line does not come within this time. */
+export const AGENT_OPEN_TIMEOUT_MS = 10_000;
+
+/** What the agent says first on every session. */
+export const AgentHello = z.strictObject({
+	v: z.literal(AGENT_PROTOCOL),
+	/** The release the agent runs (`<release>/VERSION`). */
+	release: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+~-]{0,63}$/),
+	/** A hash of the machine id (never the machine id itself): the same machine, the same value. */
+	machineId: z.string().regex(/^[0-9a-f]{32}$/),
+	role: z.literal("worker"),
+});
+export type AgentHello = z.infer<typeof AgentHello>;
+
+/** The name of an operation: dotted lower case words, `box.info`. */
+export const AgentOpName = z
+	.string()
+	.regex(/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/)
+	.max(64);
+
+/** The first line from box 1: what this session is for. */
+export const AgentOpen = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("control") }),
+	/** One long operation, with progress; closing the session aborts it. */
+	z.strictObject({
+		kind: z.literal("call"),
+		op: AgentOpName,
+		args: z.unknown(),
+	}),
+	/** One JSON line of answer, then raw bytes. */
+	z.strictObject({
+		kind: z.literal("stream"),
+		op: AgentOpName,
+		args: z.unknown(),
+	}),
+]);
+export type AgentOpen = z.infer<typeof AgentOpen>;
+
+/** A request on the control session. */
+export const AgentRequest = z.strictObject({
+	id: z
+		.number()
+		.int()
+		.min(0)
+		.max(2 ** 31 - 1),
+	op: AgentOpName,
+	args: z.unknown(),
+});
+export type AgentRequest = z.infer<typeof AgentRequest>;
+
+/** An error as it crosses the wire. The message is meant for the owner and never holds a secret. */
+export const AgentError = z.strictObject({
+	code: NeoErrorCode,
+	message: z.string().max(500),
+});
+export type AgentError = z.infer<typeof AgentError>;
+
+const Fatal = z.strictObject({ fatal: AgentError });
+const Reply = z.union([
+	z.strictObject({
+		id: AgentRequest.shape.id,
+		ok: z.literal(true),
+		result: z.unknown(),
+	}),
+	z.strictObject({
+		id: AgentRequest.shape.id,
+		ok: z.literal(false),
+		error: AgentError,
+	}),
+]);
+
+/** A line from the agent on the control session: an answer, an event the agent pushes, or the reason it ends the session. */
+export const AgentControlOut = z.union([
+	Reply,
+	z.strictObject({
+		event: z.strictObject({
+			topic: z.string().min(1).max(64),
+			data: z.unknown(),
+		}),
+	}),
+	Fatal,
+]);
+export type AgentControlOut = z.infer<typeof AgentControlOut>;
+
+/** A line from the agent on a call session: progress, then the one final answer (or the reason it ends the session). */
+export const AgentCallOut = z.union([
+	z.strictObject({ progress: z.unknown() }),
+	z.strictObject({ ok: z.literal(true), result: z.unknown() }),
+	z.strictObject({ ok: z.literal(false), error: AgentError }),
+	Fatal,
+]);
+export type AgentCallOut = z.infer<typeof AgentCallOut>;
+
+/** The first line from the agent on a stream session; raw bytes follow an `ok`. */
+export const AgentStreamOut = z.union([
+	z.strictObject({ ok: z.literal(true), result: z.unknown() }),
+	z.strictObject({ ok: z.literal(false), error: AgentError }),
+	Fatal,
+]);
+export type AgentStreamOut = z.infer<typeof AgentStreamOut>;
+
+export type WireParse<T> =
+	{ ok: true; value: T } | { ok: false; reason: string };
+
+/**
+ * One line, size checked in bytes, parsed as JSON and checked against `schema`. The reason is a fixed phrase: it is shown to the
+ * owner and written to logs, so it never holds any of the line.
+ */
+export function parseWireLine<T>(
+	line: string,
+	schema: z.ZodType<T>,
+): WireParse<T> {
+	if (
+		line.length > AGENT_MAX_LINE_BYTES ||
+		new TextEncoder().encode(line).length > AGENT_MAX_LINE_BYTES
+	)
+		return { ok: false, reason: "line too long" };
+	let json: unknown;
+	try {
+		json = JSON.parse(line);
+	} catch {
+		return { ok: false, reason: "not JSON" };
+	}
+	const parsed = schema.safeParse(json);
+	return parsed.success
+		? { ok: true, value: parsed.data }
+		: { ok: false, reason: "unexpected message" };
+}
+
+/** What `box.info` tells about a box. */
+export const BoxInfo = z.strictObject({
+	hostName: z.string().min(1).max(253),
+	os: z.string().max(200),
+	kernel: z.string().max(200),
+	uptimeSeconds: z.number().int().min(0),
+	/** Processor threads. */
+	threads: z.number().int().min(1).max(4096),
+	memoryBytes: z.number().int().min(0),
+	diskFreeBytes: z.number().int().min(0),
+	/** MAC and IPv4 address of the interface that holds the default route. */
+	mac: z
+		.string()
+		.regex(/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/)
+		.nullable(),
+	address: z
+		.string()
+		.regex(/^(?:\d{1,3}\.){3}\d{1,3}$/)
+		.nullable(),
+});
+export type BoxInfo = z.infer<typeof BoxInfo>;
+
+/** How an operation is called: one answer on the control session, a long call with progress, or a byte stream. */
+export type AgentMode = "request" | "call" | "stream";
+
+export interface AgentOpDef {
+	args: z.ZodType;
+	result: z.ZodType;
+	/** Checks `progress` lines of a call. Without it a call has none. */
+	progress?: z.ZodType;
+	/** Default `request`. A call or stream operation is refused on the control session and the other way round. */
+	mode?: AgentMode;
+	/** Still works when the two boxes run different releases. Their wire format never changes without a new protocol number. */
+	core?: true;
+	/** Default `AGENT_DEFAULT_TIMEOUT_MS`. A stream has none. */
+	timeoutMs?: number;
+}
+
+export type AgentOpTable = Readonly<Record<string, AgentOpDef>>;
+
+/** The helper operations the agent passes on to `neo-helper` for box 1. Empty until an operation needs it. */
+export const AGENT_HELPER_OPS: readonly string[] = [];
+
+export const AGENT_OPS = {
+	"box.info": {
+		args: z.strictObject({}),
+		result: BoxInfo,
+		core: true,
+	},
+	"box.ping": {
+		args: z.strictObject({}),
+		result: z.strictObject({ t: z.number().int().min(0) }),
+		core: true,
+	},
+	"helper.call": {
+		args: z.strictObject({ op: z.string().min(1).max(64), args: z.unknown() }),
+		result: z.unknown(),
+		progress: z.unknown(),
+		mode: "call",
+		timeoutMs: 120_000,
+	},
+} as const satisfies AgentOpTable;
+
+/** The arguments an operation takes, and the result it gives, as its schemas say. */
+export type AgentArgsOf<D extends AgentOpDef> = z.input<D["args"]>;
+export type AgentResultOf<D extends AgentOpDef> = z.output<D["result"]>;
+
+export type AgentOp = keyof typeof AGENT_OPS;
+export type AgentArgs<O extends AgentOp> = z.input<
+	(typeof AGENT_OPS)[O]["args"]
+>;
+export type AgentResult<O extends AgentOp> = z.output<
+	(typeof AGENT_OPS)[O]["result"]
+>;
+
+/** Whether `op` is one that still works across two different releases. */
+export function isCoreOp(op: string, table: AgentOpTable = AGENT_OPS): boolean {
+	return table[op]?.core === true;
+}
