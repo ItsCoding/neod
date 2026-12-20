@@ -514,6 +514,9 @@ export class FilesServer {
 			const stream = handle.createReadStream({ start, end, autoClose: true });
 			stream.on("error", () => res.destroy());
 			res.on("close", () => stream.destroy());
+			// The caller may have gone while the file was being opened: its 'close' is past, and a stream that nobody reads or
+			// destroys keeps the handle until the garbage collector closes it, which Node turns into an uncaught error.
+			if (res.closed || res.destroyed) stream.destroy();
 			stream.pipe(res);
 		} finally {
 			if (!streaming) await handle.close();

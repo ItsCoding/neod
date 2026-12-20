@@ -37,17 +37,61 @@ export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 	});
 }
 
+/**
+ * `within` for a call that hands back something that must be closed (a `FileHandle` from `open`). When the answer comes
+ * after the deadline the caller has already given up and nobody owns it, so `late` is called with it, at once (not in a
+ * later tick: a caller that registered its own reaction on `promise` afterwards can tell by then that `late` ran). What
+ * `late` returns is awaited, its errors are dropped. A late error of the call itself is dropped too: the caller got its
+ * `DeadlineError` and nothing is left to report it to. A FileHandle that is dropped unclosed is closed by the garbage
+ * collector, and Node turns that into an uncaught error that ends the process.
+ */
+export function withinOrLate<T>(
+	promise: Promise<T>,
+	ms: number,
+	late: (value: T) => unknown,
+): Promise<T> {
+	return new Promise((resolve, reject) => {
+		let gaveUp = false;
+		const timer = setTimeout(() => {
+			gaveUp = true;
+			reject(new DeadlineError("deadline"));
+		}, ms);
+		promise.then(
+			(value) => {
+				clearTimeout(timer);
+				if (gaveUp) {
+					try {
+						Promise.resolve(late(value)).catch(() => {});
+					} catch {
+						// closing is best effort
+					}
+					return;
+				}
+				resolve(value);
+			},
+			(error) => {
+				clearTimeout(timer);
+				if (!gaveUp) reject(error);
+			},
+		);
+	});
+}
+
 export const unavailableShare = (name: string): NeoError =>
 	new NeoError("UNAVAILABLE", `The NAS share ${name} is not answering`);
 
-/** Runs a file system call on a share; a call that hangs or fails with an I/O error is UNAVAILABLE, not an internal error. */
+/**
+ * Runs a file system call on a share; a call that hangs or fails with an I/O error is UNAVAILABLE, not an internal error.
+ * `late` is for a call that hands back something to close (see `withinOrLate`): it gets the value when it comes too late.
+ */
 export async function onShare<T>(
 	name: string,
 	promise: Promise<T>,
 	ms: number,
+	late?: (value: T) => unknown,
 ): Promise<T> {
 	try {
-		return await within(promise, ms);
+		return await (late ? withinOrLate(promise, ms, late) : within(promise, ms));
 	} catch (error) {
 		if (error instanceof NeoError) throw error;
 		if (error instanceof DeadlineError) throw unavailableShare(name);
@@ -107,7 +151,7 @@ export async function browseShare(
 ): Promise<NasEntry[]> {
 	const dir = await confine(root, name, rel, ms);
 	const entries: NasEntry[] = [];
-	const handle = await onShare(name, opendir(dir), ms);
+	const handle = await onShare(name, opendir(dir), ms, (late) => late.close());
 	try {
 		let seen = 0;
 		while (true) {
@@ -132,7 +176,8 @@ export async function browseShare(
 			}
 		}
 	} finally {
-		await handle.close().catch(() => {});
+		// bounded like the rest: a close on a share that went silent must not hold the request
+		await within(handle.close(), ms).catch(() => {});
 	}
 	return entries
 		.map((e) => NasEntry.parse(e))
