@@ -10,7 +10,15 @@ import { createServer as createHttps } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
 import { checkRedirect, fetchToFile } from "./download.js";
 import { isSafeAddress, safeLookup } from "./ssrf.js";
 
@@ -375,6 +383,61 @@ describe("fetchToFile", () => {
 			}),
 		).rejects.toThrow(/stopped sending/);
 		expect(existsSync(file)).toBe(false);
+	});
+
+	test("once the headers are in, only the body timer watches a stall: the owner reads the stall, not a reset", async () => {
+		handler = (_req, res) => {
+			res.write("x");
+			// never ends
+		};
+		// The request's own timer (a socket timer) and the body timer have the same duration and would fire at about the same
+		// moment, which one is handled first depends on load. The body timer is held back here, so that the request's timer
+		// would certainly fire first: if it still watched, it would destroy the socket and the response would end with a reset.
+		const real = globalThis.setTimeout;
+		const spy = vi
+			.spyOn(globalThis, "setTimeout")
+			.mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) =>
+				real(fn, ms === 137 ? 137 + 400 : ms, ...rest)) as typeof setTimeout);
+		const file = target();
+		try {
+			await expect(
+				fetchToFile(new URL(`${base}/x`), file, {
+					...baseOpts(),
+					idleTimeoutMs: 137,
+				}),
+			).rejects.toThrow(/The server stopped sending data/);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(existsSync(file)).toBe(false);
+	});
+
+	test("a server that never sends headers is stopped by the request's timer", async () => {
+		handler = () => {
+			// no answer at all
+		};
+		await expect(
+			fetchToFile(new URL(`${base}/x`), target(), {
+				...baseOpts(),
+				idleTimeoutMs: 150,
+			}),
+		).rejects.toThrow(/The server stopped sending data/);
+	});
+
+	test("a server that never sends headers after a redirect is stopped as well", async () => {
+		handler = (req, res) => {
+			if (req.url === "/start") {
+				res.writeHead(302, { location: "/next" });
+				return res.end();
+			}
+			// no answer at all
+		};
+		await expect(
+			fetchToFile(new URL(`${base}/start`), target(), {
+				...baseOpts(),
+				idleTimeoutMs: 150,
+			}),
+		).rejects.toThrow(/The server stopped sending data/);
 	});
 
 	test("the abort signal ends the download and removes the file", async () => {
