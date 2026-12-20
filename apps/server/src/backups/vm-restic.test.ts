@@ -513,6 +513,85 @@ describe("snapshots that no backup owns, and prunes that overlap (review 6, N-I1
 		expect(left()).toContain(snap?.id);
 	});
 
+	test("fifty snapshots of the machine: the leftovers go, everything else stays, and the owned ones are counted from the whole list", async () => {
+		await rig.backups.setSchedule(WIN, { ...SCHEDULE }, KEEP_ALL);
+		const kept = await backup();
+		const at = rig.now.value - 2 * hour;
+		const leftovers: string[] = [];
+		const others: string[] = [];
+		for (let i = 0; i < 49; i++) {
+			const id = `many${String(i).padStart(7, "0")}`;
+			if (i % 7 === 0) {
+				row(id, "failed", at - i * hour);
+				const s = rig.restic?.seed({
+					time: at - i * hour,
+					tags: tags(id),
+					paths: ["/vm"],
+				});
+				leftovers.push(s?.id as string);
+			} else {
+				// no row: not evidence, kept
+				const s = rig.restic?.seed({
+					time: at - i * hour,
+					tags: tags(id),
+					paths: ["/vm"],
+				});
+				others.push(s?.id as string);
+			}
+		}
+		await rig.backups.prune(WIN_UUID, "nas");
+		for (const id of leftovers) expect(left()).not.toContain(id);
+		for (const id of others) expect(left()).toContain(id);
+		expect(left()).toContain(rig.backups.store.get(kept.id)?.snapshotId);
+		const item = rig.backups
+			.attention()
+			.find((i) => i.id === "vm-backup-snapshots-unowned");
+		expect(item?.title).toContain(`${others.length} VM backup snapshots`);
+	});
+
+	test("a list that cannot be read forgets nothing, and the snapshots counted as unowned stay counted", async () => {
+		await rig.backups.setSchedule(WIN, { ...SCHEDULE }, KEEP_ALL);
+		await backup();
+		const at = rig.now.value - 2 * hour;
+		for (let i = 0; i < 6; i++)
+			rig.restic?.seed({
+				time: at - i * hour,
+				tags: tags(`gone${i}`),
+				paths: ["/vm"],
+			});
+		const failedId = "failed00002";
+		row(failedId, "failed", at);
+		const leftover = rig.restic?.seed({
+			time: at,
+			tags: tags(failedId),
+			paths: ["/vm"],
+		});
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(left()).not.toContain(leftover?.id);
+		const counted = () =>
+			rig.backups
+				.attention()
+				.find((i) => i.id === "vm-backup-snapshots-unowned")?.title;
+		expect(counted()).toContain("6 VM backup snapshots");
+
+		// the same again with a list that is cut: nothing is forgotten, nothing is called gone, the Home item stays
+		const another = "failed00003";
+		row(another, "failed", at);
+		const second = rig.restic?.seed({
+			time: at,
+			tags: tags(another),
+			paths: ["/vm"],
+		});
+		if (rig.restic) rig.restic.cutList = 1500;
+		const before = rig.errors.length;
+		const forgets = rig.restic?.calledWith("forget").length;
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(left()).toContain(second?.id);
+		expect(rig.errors.length).toBeGreaterThan(before);
+		expect(rig.restic?.calledWith("forget").length).toBe(forgets);
+		expect(counted()).toContain("6 VM backup snapshots");
+	});
+
 	test("a crash between the failed row and the lost note leaves neither (review 9, m16)", async () => {
 		await rig.backups.setSchedule(WIN, { ...SCHEDULE }, KEEP_ALL);
 		const id = "crash000000";

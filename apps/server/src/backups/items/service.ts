@@ -130,8 +130,14 @@ export class ItemsService {
 	private readonly unscheduled = new Map<BackupItemKind, () => void>();
 	private readonly listeners = new Set<(event: ItemEvent) => void>();
 	private timer: ReturnType<typeof setInterval> | undefined;
-	/** Per item: the snapshot ids of its real restore points as last seen (runs whose snapshot is gone are `pruned`). */
-	private readonly seenPoints = new Map<string, Set<string>>();
+	/**
+	 * Per item: the snapshot ids of its real restore points as last read, and when that read began. A run is `pruned` only when a
+	 * list that was read after the run ended does not hold its snapshot; a read that failed leaves the entry as it was.
+	 */
+	private readonly seenPoints = new Map<
+		string,
+		{ ids: Set<string>; at: number }
+	>();
 	private readonly known = new Map<
 		string,
 		{ state: BackupItemState; running: boolean }
@@ -261,14 +267,15 @@ export class ItemsService {
 
 	private decorate(runs: BackupRunView[]): BackupRunView[] {
 		return runs.map((r) => {
-			if (r.pruned || !r.snapshotId || r.result !== "succeeded") return r;
+			if (!r.snapshotId || r.result !== "succeeded") return r;
 			const snapshotId = r.snapshotId;
-			const present = this.seenPoints.get(r.itemId);
-			if (!present) return r;
-			const there = [...present].some(
+			const seen = this.seenPoints.get(r.itemId);
+			// no list was read since the run ended (it is newer than the last look): what is stored stands
+			if (!seen || r.finishedAt === null || r.finishedAt >= seen.at) return r;
+			const there = [...seen.ids].some(
 				(p) => p.startsWith(snapshotId) || snapshotId.startsWith(p),
 			);
-			return there ? r : { ...r, pruned: true };
+			return r.pruned === !there ? r : { ...r, pruned: !there };
 		});
 	}
 
@@ -465,14 +472,17 @@ export class ItemsService {
 
 	async points(id: string): Promise<RestorePointView[]> {
 		const { driver } = this.driverOfItem(id);
+		// when the read begins: a backup that ends after this is not in the list and must not be called pruned for it
+		const readAt = this.deps.clock();
+		// a list that cannot be read throws here and changes nothing
 		const points = await driver.points(id);
-		this.seenPoints.set(
-			id,
-			new Set(points.flatMap((p) => (p.snapshotId ? [p.snapshotId] : []))),
+		const ids = new Set(
+			points.flatMap((p) => (p.snapshotId ? [p.snapshotId] : [])),
 		);
-		// the rows of the kinds that keep their own runs remember a pruned snapshot
+		this.seenPoints.set(id, { ids, at: readAt });
+		// the rows of the kinds that keep their own runs remember a pruned snapshot (and forget a mark a good list contradicts)
 		if (driver.kind === "host-folders" || driver.kind === "neo")
-			this.ledger.markPruned(id, this.seenPoints.get(id) ?? new Set());
+			this.ledger.markPruned(id, ids, readAt);
 		return points;
 	}
 

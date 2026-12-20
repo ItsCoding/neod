@@ -252,41 +252,128 @@ export interface Snapshot {
 	addedBytes?: number;
 }
 
-/** The snapshots of `restic snapshots --json` (one JSON array, possibly `null` for none). */
-export function parseSnapshots(lines: string[]): Snapshot[] {
-	for (const line of lines) {
-		const text = line.trim();
-		if (!text.startsWith("[") && text !== "null") continue;
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(text);
-		} catch {
-			continue;
-		}
-		if (parsed === null) return [];
-		if (!Array.isArray(parsed)) continue;
-		const out: Snapshot[] = [];
-		for (const item of parsed as Record<string, unknown>[]) {
-			const time = Date.parse(String(item.time ?? ""));
-			if (typeof item.id !== "string" || Number.isNaN(time)) continue;
-			const summary = (item.summary ?? {}) as Record<string, unknown>;
-			const count = (v: unknown): number | undefined =>
-				typeof v === "number" && v >= 0 ? Math.round(v) : undefined;
-			const bytes = count(summary.total_bytes_processed);
-			const addedBytes = count(summary.data_added);
-			out.push({
-				id: item.id,
-				time,
-				tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
-				paths: Array.isArray(item.paths) ? item.paths.map(String) : [],
-				excludes: Array.isArray(item.excludes) ? item.excludes.map(String) : [],
-				...(bytes !== undefined ? { bytes } : {}),
-				...(addedBytes !== undefined ? { addedBytes } : {}),
-			});
-		}
-		return out;
+/** The most a list of snapshots may take (restic prints it as one line, about 800 characters a snapshot). */
+export const SNAPSHOT_LIST_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * A list of snapshots that could not be had: restic failed (`reason: "restic"`, the message is restic's own complaint) or its
+ * output was cut or is no list (`reason: "unreadable"`). Never read it as "there are no snapshots".
+ */
+export class SnapshotListError extends NeoError {
+	constructor(
+		readonly reason: "restic" | "unreadable",
+		message: string,
+	) {
+		super("UNAVAILABLE", message);
 	}
-	return [];
+}
+
+/**
+ * The snapshots of the whole output of `restic snapshots --json` (one JSON array, `null` for none). Throws when the output
+ * holds no such line or it does not parse as a list of snapshots: an unreadable list is not an empty one.
+ */
+export function parseSnapshotList(text: string): Snapshot[] {
+	const line = text
+		.split("\n")
+		.map((l) => l.trim())
+		.find((l) => l.startsWith("[") || l === "null");
+	if (line === undefined)
+		throw new SnapshotListError(
+			"unreadable",
+			"restic did not print a list of backups",
+		);
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(line);
+	} catch {
+		throw new SnapshotListError(
+			"unreadable",
+			"the list of backups from restic could not be read",
+		);
+	}
+	if (parsed === null) return [];
+	if (!Array.isArray(parsed))
+		throw new SnapshotListError(
+			"unreadable",
+			"restic did not print a list of backups",
+		);
+	const out: Snapshot[] = [];
+	for (const item of parsed as Record<string, unknown>[]) {
+		const time = Date.parse(String(item?.time ?? ""));
+		if (typeof item?.id !== "string" || Number.isNaN(time))
+			throw new SnapshotListError(
+				"unreadable",
+				"the list of backups from restic holds an entry that could not be read",
+			);
+		const summary = (item.summary ?? {}) as Record<string, unknown>;
+		const count = (v: unknown): number | undefined =>
+			typeof v === "number" && v >= 0 ? Math.round(v) : undefined;
+		const bytes = count(summary.total_bytes_processed);
+		const addedBytes = count(summary.data_added);
+		out.push({
+			id: item.id,
+			time,
+			tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+			paths: Array.isArray(item.paths) ? item.paths.map(String) : [],
+			excludes: Array.isArray(item.excludes) ? item.excludes.map(String) : [],
+			...(bytes !== undefined ? { bytes } : {}),
+			...(addedBytes !== undefined ? { addedBytes } : {}),
+		});
+	}
+	return out;
+}
+
+/**
+ * Runs `restic snapshots <args>` (read-only, `--json`) and returns the snapshots, read from the whole output (not from the
+ * lines `resticRun` keeps, which are cut at 2000 characters: restic prints the list as one line). Throws a `SnapshotListError`
+ * when restic fails (its own words), when the output was cut or when it is not a list. An empty list is only what restic says
+ * is empty.
+ */
+export async function resticSnapshots(
+	setup: ResticSetup,
+	args: string[],
+	options: Pick<ResticRunOptions, "signal"> = {},
+): Promise<Snapshot[]> {
+	const out = await resticRun(setup, ["snapshots", ...args], {
+		readOnlyRepo: true,
+		json: true,
+		raw: { maxBytes: SNAPSHOT_LIST_MAX_BYTES },
+		...(options.signal ? { signal: options.signal } : {}),
+	});
+	if (out.code !== 0)
+		throw new SnapshotListError("restic", resticFailure(out.lines, out.code));
+	if (out.truncated)
+		throw new SnapshotListError(
+			"unreadable",
+			"the list of backups from restic is too long to read",
+		);
+	return parseSnapshotList(out.text ?? "");
+}
+
+/** What a job says when the snapshot it was asked to work on is not in the repository (restic does not know the id). */
+export const SNAPSHOT_NOT_THERE =
+	"the backup to restore from is not in the repository";
+
+/**
+ * The one snapshot `id` for a job that restores or verifies it. restic failing or not finding the id says `SNAPSHOT_NOT_THERE`;
+ * a list that cannot be read throws its own error (the snapshot may well be there).
+ */
+export async function resticSnapshot(
+	setup: ResticSetup,
+	id: string,
+	options: Pick<ResticRunOptions, "signal"> = {},
+): Promise<Snapshot> {
+	let list: Snapshot[];
+	try {
+		list = await resticSnapshots(setup, [id], options);
+	} catch (error) {
+		if (error instanceof SnapshotListError && error.reason === "restic")
+			throw new Error(SNAPSHOT_NOT_THERE);
+		throw error;
+	}
+	const snap = list[0];
+	if (!snap) throw new Error(SNAPSHOT_NOT_THERE);
+	return snap;
 }
 
 export interface BackupSummary {
@@ -314,6 +401,20 @@ export function parseSummary(lines: string[]): BackupSummary {
 	return { snapshotId: null, bytesAdded: null };
 }
 
+/** The message of a `{"message_type":"error","error":{"message":"…` line that is cut off after the message; "" when there is none. */
+function cutErrorMessage(text: string): string {
+	const found =
+		/^\{"message_type":"error","error":\{"message":("(?:[^"\\]|\\.)*")/.exec(
+			text,
+		);
+	if (!found) return "";
+	try {
+		return String(JSON.parse(found[1] as string));
+	} catch {
+		return "";
+	}
+}
+
 /** The sentence for a failed restic run: restic's own last complaint, in the words an owner can act on. */
 export function resticFailure(lines: string[], code: number): string {
 	for (const line of [...lines].reverse()) {
@@ -328,7 +429,11 @@ export function resticFailure(lines: string[], code: number): string {
 				};
 				if (j.message_type === "error")
 					message = String(j.error?.message ?? j.message ?? "");
-			} catch {}
+			} catch {
+				// a line that was cut (an error about a path of 1500 characters is longer than what is kept): restic prints the
+				// message first, so the start of the line still holds it whole
+				message = cutErrorMessage(text);
+			}
 		} else if (/^(Fatal|Error|error)\b/.test(text)) message = text;
 		if (message === "") continue;
 		if (/wrong password|no key found/i.test(message))

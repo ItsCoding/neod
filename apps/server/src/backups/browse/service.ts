@@ -16,7 +16,12 @@ import type { Db } from "../../db/open.js";
 import { isNeoState } from "../../jobs/kinds/volume-backup.js";
 import type { StackRow } from "../../stacks/store.js";
 import { checkBind } from "../docker/binds.js";
-import { parseSnapshots, resticFailure, resticRun } from "../docker/restic.js";
+import {
+	resticFailure,
+	resticRun,
+	resticSnapshots,
+	SnapshotListError,
+} from "../docker/restic.js";
 import type { DockerBackupService } from "../docker/service.js";
 import {
 	checkHostFolder,
@@ -44,7 +49,7 @@ import {
 	DryRunParser,
 	folderListing,
 	type LsNode,
-	parseLsNodes,
+	parseLsLine,
 } from "./restic-json.js";
 import {
 	MANIFEST_SNAPSHOT_PATH,
@@ -315,17 +320,18 @@ export class BrowseService {
 		try {
 			const ix = await this.indexes();
 			if (!ix) return;
-			const out = await resticRun(
-				await this.d.restic.resticSetup(),
-				["snapshots"],
-				{
-					readOnlyRepo: true,
-					json: true,
+			let listed: Awaited<ReturnType<typeof resticSnapshots>>;
+			try {
+				listed = await resticSnapshots(await this.d.restic.resticSetup(), [], {
 					signal: AbortSignal.timeout(LIST_MS),
-				},
-			);
-			if (out.code !== 0) return;
-			const ids = new Set(parseSnapshots(out.lines).map((s) => s.id));
+				});
+			} catch (error) {
+				// restic itself failed: try again in an hour; a list that could not be read is reported, and nothing is removed
+				if (error instanceof SnapshotListError && error.reason === "restic")
+					return;
+				throw error;
+			}
+			const ids = new Set(listed.map((s) => s.id));
 			// an empty answer is more likely a failure than a repository without any backup: nothing is removed on it
 			if (ids.size > 0) ix.idx.prune({ repo: ix.repo, ids });
 		} catch (error) {
@@ -357,16 +363,25 @@ export class BrowseService {
 		if (running) return running;
 		const work = (async () => {
 			const setup = await this.d.restic.resticSetup();
+			// the lines are read whole: a node line with a long path is longer than the 2000 characters `lines` keeps, and a cut
+			// line is no JSON, so the entry would silently be missing from the folder
+			const nodes: LsNode[] = [];
+			let seen = 0;
 			const out = await resticRun(setup, ["ls", snapshotId, path], {
 				readOnlyRepo: true,
 				json: true,
 				signal: AbortSignal.timeout(LIST_MS),
+				onFullLine: (line) => {
+					if (seen++ >= LINES_CUT) return;
+					const node = parseLsLine(line);
+					if (node) nodes.push(node);
+				},
 			});
 			if (out.code !== 0)
 				throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
 			const made: Listing = {
-				nodes: parseLsNodes(out.lines),
-				more: out.lines.length >= LINES_CUT,
+				nodes,
+				more: seen >= LINES_CUT,
 				at: this.d.clock(),
 			};
 			this.cache.set(key, made);

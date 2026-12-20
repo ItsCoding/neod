@@ -99,12 +99,22 @@ export function useRuns(
 	});
 }
 
+/**
+ * The restore points of one item. The server compares the item's runs with the list it just read to say which are pruned, so the
+ * item (its newest backup) is asked again once the list is in; the runs of the Backups tab ask again there (a request in flight
+ * is not restarted by an invalidation). A list that cannot be read is an error here, and nothing is refreshed on it.
+ */
 export function usePoints(id: string, enabled = true) {
+	const client = useQueryClient();
 	return useQuery({
 		queryKey: pointsKey(id),
 		enabled,
-		queryFn: (): Promise<RestorePointView[]> =>
-			trpcClient.backups.items.points.query({ id }),
+		queryFn: async (): Promise<RestorePointView[]> => {
+			const points = await trpcClient.backups.items.points.query({ id });
+			void client.invalidateQueries({ queryKey: itemKey(id) });
+			void client.invalidateQueries({ queryKey: itemsKey });
+			return points;
+		},
 		gcTime: 0,
 	});
 }

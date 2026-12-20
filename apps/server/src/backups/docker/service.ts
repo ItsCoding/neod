@@ -59,11 +59,11 @@ import { SNAPSHOT_ID, type VmResticPort, vmTag } from "../vm-restic.js";
 import { type BindEnv, bindProblem, checkBind, storedBinds } from "./binds.js";
 import { stackBackupProjectDir, stackBackupVolumes } from "./eligibility.js";
 import {
-	parseSnapshots,
 	type ResticSetup,
 	resticFailure,
 	resticMakeFolder,
 	resticRun,
+	resticSnapshots,
 	stackTag,
 } from "./restic.js";
 import {
@@ -548,17 +548,10 @@ export class DockerBackupService {
 			});
 		let out = await forget(ids);
 		if (out.code !== 0 && /no matching ID/i.test(out.lines.join("\n"))) {
-			const listed = await resticRun(setup, ["snapshots"], {
-				readOnlyRepo: true,
-				json: true,
+			// a list that cannot be read throws: a snapshot is only counted as gone when a whole list does not hold it
+			const have = await resticSnapshots(setup, [], {
 				signal: AbortSignal.timeout(INIT_TIMEOUT_MS),
 			});
-			if (listed.code !== 0)
-				throw new NeoError(
-					"UNAVAILABLE",
-					resticFailure(listed.lines, listed.code),
-				);
-			const have = parseSnapshots(listed.lines);
 			const left = ids.filter((id) =>
 				have.some((s) => s.id.startsWith(id) || id.startsWith(s.id)),
 			);
@@ -571,22 +564,12 @@ export class DockerBackupService {
 
 	/** The snapshots of one machine's VM backups (tag `vm:<uuid>`). */
 	vmSnapshots: VmResticPort["snapshots"] = async (uuid, repo) => {
-		const out = await resticRun(
+		const snapshots = await resticSnapshots(
 			this.setup(repo.repoDir, this.password()),
-			["snapshots", "--tag", vmTag(uuid)],
-			{
-				readOnlyRepo: true,
-				json: true,
-				signal: AbortSignal.timeout(INIT_TIMEOUT_MS),
-			},
+			["--tag", vmTag(uuid)],
+			{ signal: AbortSignal.timeout(INIT_TIMEOUT_MS) },
 		);
-		if (out.code !== 0)
-			throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
-		return parseSnapshots(out.lines).map(({ id, time, tags }) => ({
-			id,
-			time,
-			tags,
-		}));
+		return snapshots.map(({ id, time, tags }) => ({ id, time, tags }));
 	};
 
 	/** The text of a small file of a snapshot. */
@@ -1452,19 +1435,14 @@ export class DockerBackupService {
 			await this.repoDir(s.target, false),
 			this.password(),
 		);
-		const listed = await resticRun(
-			setup,
-			["snapshots", "--tag", `${stackTag(row.name)},${PRE_UPDATE_TAG}`],
-			{ json: true, readOnlyRepo: true },
-		);
-		if (listed.code !== 0)
-			throw new NeoError(
-				"UNAVAILABLE",
-				resticFailure(listed.lines, listed.code),
-			);
+		// a list that cannot be read throws here: nothing is forgotten on it
+		const listed = await resticSnapshots(setup, [
+			"--tag",
+			`${stackTag(row.name)},${PRE_UPDATE_TAG}`,
+		]);
 		const keep = (id: string) =>
 			keepSnapshotIds.some((k) => k === id || id.startsWith(k));
-		const drop = parseSnapshots(listed.lines)
+		const drop = listed
 			.filter((snap) => snap.tags.includes(PRE_UPDATE_TAG) && !keep(snap.id))
 			.map((snap) => snap.id);
 		if (drop.length === 0) return 0;
@@ -1713,14 +1691,11 @@ export class DockerBackupService {
 		const s = this.stored();
 		if (!s.target || !s.initialised) return [];
 		const repoDir = await this.repoDir(s.target, false);
-		const out = await resticRun(
+		const snapshots = await resticSnapshots(
 			this.setup(repoDir, this.password()),
-			["snapshots", "--tag", stackTag(row.name)],
-			{ json: true, readOnlyRepo: true },
+			["--tag", stackTag(row.name)],
 		);
-		if (out.code !== 0)
-			throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
-		return parseSnapshots(out.lines)
+		return snapshots
 			.sort((a, b) => b.time - a.time)
 			.map((snap) => ({
 				snapshotId: snap.id,
@@ -2014,17 +1989,12 @@ export class DockerBackupService {
 					if (typeof j.total_size === "number") bytes = j.total_size;
 				} catch {}
 			}
-			const listed = await resticRun(setup, ["snapshots"], {
-				readOnlyRepo: true,
-				json: true,
-				signal,
-			});
-			this.stats = {
-				at: this.d.clock(),
-				bytes,
-				snapshots:
-					listed.code === 0 ? parseSnapshots(listed.lines).length : null,
-			};
+			// a list that cannot be read is an unknown count, not zero
+			const count = await resticSnapshots(setup, [], { signal }).then(
+				(list) => list.length,
+				() => null,
+			);
+			this.stats = { at: this.d.clock(), bytes, snapshots: count };
 		} catch {
 			this.stats = {
 				at: this.d.clock(),
@@ -2114,18 +2084,12 @@ export class DockerBackupService {
 			addedBytes: number | null;
 		}[]
 	> {
-		const out = await resticRun(
+		const snapshots = await resticSnapshots(
 			await this.resticSetup(),
-			["snapshots", "--tag", tag],
-			{
-				readOnlyRepo: true,
-				json: true,
-				signal: AbortSignal.timeout(INIT_TIMEOUT_MS),
-			},
+			["--tag", tag],
+			{ signal: AbortSignal.timeout(INIT_TIMEOUT_MS) },
 		);
-		if (out.code !== 0)
-			throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
-		return parseSnapshots(out.lines)
+		return snapshots
 			.sort((a, b) => b.time - a.time)
 			.map((s) => ({
 				id: s.id,

@@ -75,6 +75,18 @@ describe("browsing a backup", () => {
 		]);
 	});
 
+	test("an entry with a path of more than 2000 characters is listed (the line of restic is longer than what the runner keeps)", async () => {
+		const deep = `/data/app_data/${"dir/".repeat(520)}last`;
+		expect(deep.length).toBeGreaterThan(2000);
+		const { item, pointId } = await rig.stackBackup({
+			[`${deep}/long-file.txt`]: "L",
+		});
+		const found = await rig.browse.browse({ id: item.id, pointId, path: deep });
+		expect(found.entries.map((e) => [e.name, e.type, e.path.length])).toEqual([
+			["long-file.txt", "file", deep.length + "/long-file.txt".length],
+		]);
+	});
+
 	test("a folder or a file that is not in the backup, and a file where a folder is asked", async () => {
 		const { item, pointId } = await rig.stackBackup();
 		await expect(

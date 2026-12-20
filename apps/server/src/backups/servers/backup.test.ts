@@ -585,6 +585,37 @@ describe("restoring", () => {
 		});
 	});
 
+	test.each([
+		["folders of a server", () => folders()],
+		["a compose project", () => project()],
+	])(
+		"%s with fifty backups: all are listed, none is pruned, the oldest restores as a copy",
+		async (_name, make) => {
+			const { item } = await make();
+			await t.backup(item);
+			const newest = t.rig.restic.repo?.snapshots.at(-1);
+			if (!newest) throw new Error("no snapshot");
+			const older = t.rig.restic.seedHistory(newest, 49);
+			const points = await t.items.points(item);
+			expect(points).toHaveLength(50);
+			expect(
+				t.items
+					.runs({ itemId: item, kinds: ["backup"] })
+					.filter((r) => r.pruned),
+			).toEqual([]);
+			const oldest = points.find((p) => p.snapshotId === older[0]?.id);
+			expect(oldest).toBeDefined();
+			const { jobId } = await t.items.restore({
+				itemId: item,
+				pointId: oldest?.pointId as string,
+				what: { kind: "whole" },
+				where: "copy",
+			});
+			await t.rig.done(jobId);
+			expect(t.rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+		},
+	);
+
 	test("in place needs the item's full name, checked by the service and by the driver", async () => {
 		const { item } = await folders();
 		await t.backup(item);
@@ -894,6 +925,29 @@ describe("a container Compose did not start", () => {
 		});
 		return { server: made.id, item: made.items[0] as string };
 	}
+
+	test("fifty backups of a container: all are listed, none is pruned, the oldest restores as a copy", async () => {
+		const { item } = await container();
+		await t.backup(item);
+		const newest = t.rig.restic.repo?.snapshots.at(-1);
+		if (!newest) throw new Error("no snapshot");
+		const older = t.rig.restic.seedHistory(newest, 49);
+		const points = await t.items.points(item);
+		expect(points).toHaveLength(50);
+		expect(
+			t.items.runs({ itemId: item, kinds: ["backup"] }).filter((r) => r.pruned),
+		).toEqual([]);
+		const oldest = points.find((p) => p.snapshotId === older[0]?.id);
+		expect(oldest).toBeDefined();
+		const { jobId } = await t.items.restore({
+			itemId: item,
+			pointId: oldest?.pointId as string,
+			what: { kind: "whole" },
+			where: "copy",
+		});
+		await t.rig.done(jobId);
+		expect(t.rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+	});
 
 	test("the item is a container item, named after the server and the container, with its own configuration", async () => {
 		const { item } = await container({

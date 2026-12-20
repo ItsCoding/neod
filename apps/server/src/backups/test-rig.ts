@@ -30,9 +30,9 @@ import { MachineService } from "../machines/service.js";
 import { StorageService } from "../storage/service.js";
 import { FakeRestic, IMAGE } from "./docker/mock-restic.js";
 import {
-	parseSnapshots,
 	type ResticSetup,
 	resticRun,
+	resticSnapshots,
 } from "./docker/restic.js";
 import { BackupService } from "./engine.js";
 import type { VmResticJobDeps, VmResticPort } from "./vm-restic.js";
@@ -186,15 +186,10 @@ export async function makeRig(
 				if (out.code !== 0) throw new Error("forget failed");
 			},
 			snapshots: async (uuid, repo) =>
-				parseSnapshots(
-					(
-						await resticRun(
-							{ ...setup(), repoDir: repo.repoDir },
-							["snapshots", "--tag", `vm:${uuid}`],
-							{ json: true, readOnlyRepo: true },
-						)
-					).lines,
-				),
+				resticSnapshots({ ...setup(), repoDir: repo.repoDir }, [
+					"--tag",
+					`vm:${uuid}`,
+				]),
 			dump: async (id, path) =>
 				(await resticRun(setup(), ["dump", id, path])).lines.join("\n"),
 		};
