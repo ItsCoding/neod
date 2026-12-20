@@ -1,8 +1,16 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, open, readFile, rename, rmdir, unlink } from "node:fs/promises";
+import {
+	type FileHandle,
+	lstat,
+	open,
+	readFile,
+	rename,
+	rmdir,
+	unlink,
+} from "node:fs/promises";
 import { join } from "node:path";
 import type { NotesBackupStatus } from "@neo/shared";
-import { within } from "../storage/browse.js";
+import { within, withinOrLate } from "../storage/browse.js";
 import {
 	attachmentIdsOf,
 	checkContent,
@@ -264,6 +272,15 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	const maxBackoff = deps.maxBackoffMs ?? 300_000;
 	const fileMs = deps.fileDeadlineMs ?? 8000;
 	const io = <T>(p: Promise<T>): Promise<T> => within(p, fileMs);
+	/**
+	 * `open` under the deadline. A handle that arrives after it has no owner any more, so it is closed here, and the file the
+	 * call made (`made`, for `wx`) is removed again: nothing else ever cleans `.tmp/` of these.
+	 */
+	const ioOpen = (call: Promise<FileHandle>, made?: string) =>
+		withinOrLate(call, fileMs, async (late) => {
+			await late.close().catch(() => {});
+			if (made) await unlink(made).catch(() => {});
+		});
 
 	const pending = new Set<string>();
 	let inflight = new Set<string>();
@@ -377,7 +394,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		);
 		let handle: Awaited<ReturnType<typeof open>> | null = null;
 		try {
-			handle = await io(open(tmp, "wx", 0o600));
+			handle = await ioOpen(open(tmp, "wx", 0o600), tmp);
 			await io(handle.writeFile(text, "utf8"));
 			// on disk before it is renamed into place: after a crash the copy is whole or the old one
 			await io(handle.sync());
@@ -513,7 +530,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	async function readBounded(path: string): Promise<Buffer | null> {
 		const info = await io(lstat(path));
 		if (!info.isFile() || info.size > MAX_PROVEN_BYTES) return null;
-		const handle = await io(open(path, "r"));
+		const handle = await ioOpen(open(path, "r"));
 		try {
 			const opened = await io(handle.stat());
 			if (!opened.isFile() || opened.size > MAX_PROVEN_BYTES) return null;
