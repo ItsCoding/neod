@@ -93,7 +93,13 @@ function get(
 				signal: opts.signal,
 				...(secure && opts.tlsCa ? { ca: opts.tlsCa } : {}),
 			},
-			resolve,
+			(response) => {
+				// The request's timer covers the time until the headers are in. From here the body timer of `fetchToFile` watches,
+				// with the same duration: two timers on one stall race, and when the request's one won, the socket was closed under
+				// the response and the owner read "The connection was reset".
+				req.setTimeout(0);
+				resolve(response);
+			},
 		);
 		const connectTimer = setTimeout(
 			() =>
