@@ -71,7 +71,11 @@ export async function dockerBackupRig(
 		gate?: (row: unknown) => Promise<string | null>;
 	} = {},
 ): Promise<DockerBackupRig> {
-	const h = stackHarness({ key: randomBytes(32) });
+	// The share and the folders around it are handed to the backup rules, which never read `/tmp` (the temporary folder on
+	// Linux), so the harness's folder is made beside the other test folders of the rigs, below node_modules.
+	const tmpRoot = join(process.cwd(), "node_modules", ".neo-tmp");
+	mkdirSync(tmpRoot, { recursive: true });
+	const h = stackHarness({ key: randomBytes(32), tmpRoot });
 	const restic = new FakeRestic(() => h.now.value);
 	h.host.docker.runOnce = restic.runOnce;
 	const databases = new FakeDatabases(h.host.docker);

@@ -109,9 +109,16 @@ export function stackHarness(
 		key?: Buffer | null;
 		jobDeps?: Partial<StackJobDeps>;
 		runner?: { delayMs: number };
+		/**
+		 * Where the harness's folder is made (default: the system's temporary folder). A test that hands a folder of the harness to
+		 * the backup rules needs one outside `/tmp`, which a backup never reads and which is the temporary folder on Linux.
+		 */
+		tmpRoot?: string;
 	} = {},
 ): StackHarness {
-	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-stacks-")));
+	const base = realpathSync(
+		mkdtempSync(join(extra.tmpRoot ?? tmpdir(), "neo-stacks-")),
+	);
 	const dirs = {
 		base,
 		projects: join(base, "projects"),
@@ -174,6 +181,7 @@ export function stackHarness(
 		key: _key,
 		jobDeps: _deps,
 		runner: _runner,
+		tmpRoot: _tmpRoot,
 		...rest
 	} = extra;
 	const service = new StackService({
