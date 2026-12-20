@@ -2,6 +2,7 @@ import type { ICloudLastRunView } from "@neo/shared";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import "@/test/locale-en-gb";
 import { SavedCard } from "./SavedCard";
 import { namesWords, savedLine, took } from "./saved";
 

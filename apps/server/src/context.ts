@@ -330,6 +330,8 @@ export interface AppDeps {
 	exports?: { dir: string; stagingDir: string };
 	/** Free bytes of the NAS folder a VM backup is made in (default `statfs`); the mock host gives a fixed number, the disk of the machine running it is not its to judge. */
 	backupFreeBytes?: (dir: string) => Promise<number>;
+	/** Free bytes of the NAS folder a disk export is written to (default `statfs`); tests give a fixed number so the disk of the machine running them is not asked. */
+	exportFreeBytes?: (dir: string) => number;
 	/** The catch-up gate (`catchup.ts`): when each scheduler may start what neo missed while it was down. Absent: at once (tests). */
 	catchUp?: CatchUpGate;
 	/** Folder rules of the NAS pool (tests use a temporary root). */

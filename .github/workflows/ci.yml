@@ -42,7 +42,12 @@ jobs:
       - uses: ./.github/actions/setup
       - run: pnpm exec biome check .
       - run: pnpm exec tsc -b
+      # The server's tests are the biggest type-check of the repository (about 2.5 GB of memory with the tests of every package it
+      # reaches), more than the default heap limit of node (about 2 GB), which ended this step with "heap out of memory". The runner
+      # has 16 GB.
       - run: pnpm exec tsc -p apps/server/tsconfig.test.json
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
 
   unit:
     name: Unit and contract tests (${{ matrix.shard }}/4)

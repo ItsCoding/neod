@@ -11,6 +11,7 @@ import { issueSetupToken } from "../auth/setup-token.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
+import { permissiveGuard } from "../machines/guard.js";
 
 const ORIGIN = "https://neo.test";
 const PASSWORD = "correct horse battery";
@@ -41,6 +42,9 @@ async function setup(
 		clock: () => clock.t,
 		jobs: { root: join(base, "jobs"), mode: "in-process" },
 		storage: { mountRoot: join(base, "mnt"), statusMaxAgeMs: 0 },
+		// the room of the NAS folder and of the VM pool is not the disk of the machine the test runs on
+		backupFreeBytes: async () => 2 ** 40,
+		services: { guard: permissiveGuard },
 		config: {
 			origins: [ORIGIN],
 			features,

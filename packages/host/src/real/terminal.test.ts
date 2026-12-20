@@ -1193,7 +1193,9 @@ describe("real terminal driver: scripts, tunnels and the pane directory (VS Code
 		let child: ChildProcess | undefined;
 		const { driver, events } = build((file, args) => {
 			calls.push([file, ...args]);
-			child = spawn_("/bin/sh", ["-c", "sleep 30"], {
+			// `exec`: the stand-in for ssh must be the process that gets the kill. dash (the sh of Debian and Ubuntu) keeps a
+			// shell around a plain `sleep 30`, and that sleep holds the pipes open, so the child does not "close" for 30 seconds.
+			child = spawn_("/bin/sh", ["-c", "exec sleep 30"], {
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 			return child;
@@ -1333,7 +1335,7 @@ describe("real terminal driver: scripts, tunnels and the pane directory (VS Code
 				"/bin/sh",
 				[
 					"-c",
-					"echo 'channel 2: open failed: connect failed: open failed' >&2; sleep 30",
+					"echo 'channel 2: open failed: connect failed: open failed' >&2; exec sleep 30",
 				],
 				{ stdio: ["pipe", "pipe", "pipe"] },
 			),
@@ -1351,7 +1353,7 @@ describe("real terminal driver: scripts, tunnels and the pane directory (VS Code
 		const calls: string[][] = [];
 		const { driver } = build((file, args) => {
 			calls.push([file, ...args]);
-			return spawn_("/bin/sh", ["-c", "sleep 30"], {
+			return spawn_("/bin/sh", ["-c", "exec sleep 30"], {
 				stdio: ["pipe", "pipe", "pipe"],
 			});
 		});
@@ -1538,7 +1540,7 @@ describe("real terminal driver: commands in a machine (spawnRemote)", () => {
 
 	test("killing a command that keeps running ends it and disposes the key files", async () => {
 		const { driver, events } = remote(() =>
-			spawn_("/bin/sh", ["-c", "sleep 30"], {
+			spawn_("/bin/sh", ["-c", "exec sleep 30"], {
 				stdio: ["pipe", "pipe", "pipe"],
 			}),
 		);
@@ -1598,7 +1600,7 @@ describe("real terminal driver: commands in a machine (spawnRemote)", () => {
 
 	test("kill stops the connection and still disposes the key files", async () => {
 		const { driver, events } = remote(() =>
-			spawn_("/bin/sh", ["-c", "sleep 30"], {
+			spawn_("/bin/sh", ["-c", "exec sleep 30"], {
 				stdio: ["pipe", "pipe", "pipe"],
 			}),
 		);
