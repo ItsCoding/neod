@@ -336,6 +336,28 @@ describe("restoring neod", () => {
 		expect(readFileSync(paths.secretKey, "utf8")).toBe("the vault key");
 	});
 
+	test("fifty backups: all are listed, none is pruned, the oldest restores", async () => {
+		await backup();
+		const newest = rig.restic.repo?.snapshots.at(-1);
+		if (!newest) throw new Error("no snapshot");
+		const older = rig.restic.seedHistory(newest, 49);
+		const points = await items.points(NEO_ITEM_ID);
+		expect(points).toHaveLength(50);
+		// the rows that remember a pruned snapshot (neod's item keeps its own runs) were not marked
+		expect(
+			items
+				.runs({ itemId: NEO_ITEM_ID, kinds: ["backup"] })
+				.filter((r) => r.pruned),
+		).toEqual([]);
+		const oldest = points.find((p) => p.snapshotId === older[0]?.id);
+		expect(oldest).toBeDefined();
+		const { jobId } = await items.restore(
+			restoreReq(oldest?.pointId as string, "copy"),
+		);
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+	});
+
 	test("in place refuses without the typed name, whatever the sheet said", async () => {
 		const id = await point();
 		await expect(

@@ -149,6 +149,8 @@ export class FakeRestic {
 	noiseLines = 0;
 	/** A dry run of a backup prints no summary (an output that was cut). */
 	noSummary = false;
+	/** `snapshots --json` prints its list cut after this many characters (output that is not a whole list; restic never does). */
+	cutList: number | undefined = undefined;
 	/** `command -> message`: that command prints `Fatal: <message>` and stops with code 1. */
 	fail: Record<string, string> = {};
 	/** `forget` of an id that is not in the repository fails (restic's "no matching ID found") and removes nothing. */
@@ -182,6 +184,26 @@ export class FakeRestic {
 	seed(snapshot: Omit<FakeSnapshot, "id"> & { id?: string }): FakeSnapshot {
 		const made = { ...snapshot, id: snapshot.id ?? this.snapshotId() };
 		this.repo?.snapshots.push(made);
+		return made;
+	}
+
+	/**
+	 * Puts `count` older copies of a snapshot into the repository (same tags, paths and content, one hour apart, oldest
+	 * first in the returned list): a repository with a long history, as an installation has after a few weeks.
+	 */
+	seedHistory(of: FakeSnapshot, count: number): FakeSnapshot[] {
+		const made: FakeSnapshot[] = [];
+		for (let k = count; k >= 1; k--)
+			made.push(
+				this.seed({
+					time: of.time - k * 3_600_000,
+					tags: [...of.tags],
+					paths: [...of.paths],
+					...(of.excludes ? { excludes: [...of.excludes] } : {}),
+					...(of.files ? { files: new Map(of.files) } : {}),
+					...(of.links ? { links: new Map(of.links) } : {}),
+				}),
+			);
 		return made;
 	}
 
@@ -715,13 +737,11 @@ export class FakeRestic {
 					)
 					.map((s) => realSnapshotEntry(s));
 				// restic prints `null` for a list without a snapshot
-				say(
-					json
-						? list.length === 0
-							? "null"
-							: JSON.stringify(list)
-						: "ID Time Host Tags Paths",
-				);
+				const text =
+					list.length === 0
+						? "null"
+						: JSON.stringify(list).slice(0, this.cutList);
+				say(json ? text : "ID Time Host Tags Paths");
 				return { code: 0 };
 			}
 			case "forget": {
