@@ -885,3 +885,40 @@ button.cv-member {
 	flex: 1 1 140px;
 	min-width: 0;
 }
+
+/* a finished background task: one muted line (several in a row fold into one) */
+.cv-notice {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	min-width: 0;
+	margin: 2px 0;
+	padding: 0 8px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--fg-3);
+}
+.cv-notice-mark {
+	flex: none;
+	width: 1em;
+	text-align: center;
+}
+.cv-notice-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-align: left;
+}
+.cv-notice-status {
+	flex: none;
+	text-transform: uppercase;
+	font-size: 10.5px;
+	letter-spacing: 0.04em;
+}
+.cv-notice.is-warn {
+	color: var(--warn);
+}
+.cv-notice-group .cv-notice-text {
+	color: var(--fg-3);
+}

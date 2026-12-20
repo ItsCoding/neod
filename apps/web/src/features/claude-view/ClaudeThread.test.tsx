@@ -119,17 +119,21 @@ describe("ClaudeThread", () => {
 		expect(container.querySelector("details")).toBeNull();
 	});
 
-	it("marks queued, teammate and untagged background-task messages with chips", () => {
-		thread(
+	it("marks queued and teammate messages with chips; a task-notification record is a notice row, not a bubble", () => {
+		const { container } = thread(
 			stateWith([
 				user("later", "u1", { origin: "queued" }),
 				user("hey", "u2", { origin: "teammate", from: "lead" }),
-				user("done", "u3", { origin: "task-notification" }),
+				user("<output-file>/tmp/x</output-file>", "u3", {
+					origin: "task-notification",
+				}),
 			]),
 		);
 		expect(screen.getByText("queued")).toBeTruthy();
 		expect(screen.getByText("from lead")).toBeTruthy();
-		expect(screen.getByText("background task")).toBeTruthy();
+		expect(screen.getByText("Background task finished")).toBeTruthy();
+		expect(screen.queryByText(/output-file/)).toBeNull();
+		expect(container.querySelectorAll(".asst-user")).toHaveLength(2);
 	});
 
 	it("a teammate message shows the teammate's name and colour", () => {
@@ -193,11 +197,7 @@ describe("ClaudeThread", () => {
 				/>
 			</LaneContext.Provider>,
 		);
-		expect(
-			screen.getByText(
-				'Background task completed: Agent "echo check" completed',
-			),
-		).toBeTruthy();
+		expect(screen.getByText('Agent "echo check" completed')).toBeTruthy();
 		expect(container.querySelector(".asst-user")).toBeNull();
 		fireEvent.click(
 			screen.getByRole("button", { name: "Show the agent's work" }),
@@ -222,7 +222,8 @@ describe("ClaudeThread", () => {
 				} as ThreadItem,
 			]),
 		);
-		expect(screen.getByText("Background task failed: build")).toBeTruthy();
+		expect(screen.getByText("build")).toBeTruthy();
+		expect(screen.getByText("failed")).toBeTruthy();
 		expect(screen.queryByRole("button", { name: /agent's work/ })).toBeNull();
 	});
 

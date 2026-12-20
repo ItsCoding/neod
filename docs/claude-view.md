@@ -29,6 +29,11 @@ line (working, idle, waiting for you, with the reason) and, when Claude uses age
 outputs, diffs and images are loaded when you ask for them, and "Search older messages" looks through the whole conversation.
 Switching to Terminal does not detach the terminal or reload the chat.
 
+When a background task or agent ends, Claude Code writes a notification into the conversation. The chat shows it as one muted
+line with the task's own summary (never the raw record), not as a message from you. Several in a row fold into one line such as
+"3 background tasks finished" that opens to the list. A task that failed or was killed is never folded: it stays visible in the
+warning colour.
+
 Reading is as sensitive as the terminal's own history: a conversation holds file contents, command output and anything you typed.
 So the chat follows the access rules of the Terminal app (see "Who may do this" below).
 

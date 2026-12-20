@@ -536,6 +536,67 @@ describe("agent teams (Claude Code 2.1.353)", () => {
 		expect((e as { summary: string }).summary.length).toBeLessThanOrEqual(500);
 	});
 
+	it("a record Claude Code marks as a task notification is a notice even without the tag, and never shows markup", () => {
+		const events = parseLine(
+			JSON.stringify({
+				type: "user",
+				uuid: "u9",
+				timestamp: "2026-01-01T00:00:00.000Z",
+				origin: { kind: "task-notification" },
+				message: {
+					role: "user",
+					content: "<output-file>/tmp/x/tasks/a.output</output-file> finished",
+				},
+			}),
+		).events;
+		expect(events).toHaveLength(1);
+		expect(events[0]).toMatchObject({ kind: "task-notice", status: "" });
+		const summary = (events[0] as { summary: string }).summary;
+		expect(summary).not.toContain("<");
+	});
+
+	it("each notification of one record is its own notice", () => {
+		const one = (n: number) =>
+			`<task-notification><task-id>t${n}</task-id><status>completed</status><summary>job ${n}</summary></task-notification>`;
+		const events = parseLine(record(`${one(1)}\n${one(2)}`)).events;
+		expect(events.map((e) => e.kind)).toEqual(["task-notice", "task-notice"]);
+		expect(events.map((e) => (e as { summary: string }).summary)).toEqual([
+			"job 1",
+			"job 2",
+		]);
+		expect(new Set(events.map((e) => e.id)).size).toBe(2);
+	});
+
+	it("text the owner typed that mentions the tag stays a user message", () => {
+		const events = parseLine(
+			JSON.stringify({
+				type: "user",
+				uuid: "u8",
+				timestamp: "2026-01-01T00:00:00.000Z",
+				origin: { kind: "human" },
+				message: {
+					role: "user",
+					content:
+						"what is <task-notification><summary>x</summary></task-notification> ?",
+				},
+			}),
+		).events;
+		expect(events.map((e) => e.kind)).toEqual(["user-message"]);
+	});
+
+	it("a queued notification is not a queued message of the owner", () => {
+		const parsed = parseLine(
+			JSON.stringify({
+				type: "queue-operation",
+				operation: "enqueue",
+				timestamp: "2026-01-01T00:00:00.000Z",
+				content:
+					"<task-notification><status>completed</status><summary>x</summary></task-notification>",
+			}),
+		);
+		expect(parsed.events).toEqual([]);
+	});
+
 	it("a teammate's own transcript parses in the lane it is given", () => {
 		const events = home("44444444-4444-4444-8444-444444444444.jsonl").flatMap(
 			(l) => parseLine(l, "44444444-4444-4444-8444-444444444444").events,
