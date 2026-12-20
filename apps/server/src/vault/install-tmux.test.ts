@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -366,12 +366,22 @@ describe("the script that runs on the machine", () => {
 		return {
 			bin,
 			log: () => readFileSync(log, "utf8"),
-			run: (input = "pw\n") =>
-				execFileSync("/bin/sh", ["-c", INSTALL_TMUX_SCRIPT, "neo-tmux"], {
-					encoding: "utf8",
-					input,
-					env: { PATH: bin },
-				}),
+			run: (input = "pw\n") => {
+				const done = spawnSync(
+					"/bin/sh",
+					["-c", INSTALL_TMUX_SCRIPT, "neo-tmux"],
+					{ encoding: "utf8", input, env: { PATH: bin } },
+				);
+				// A script that never reads its input (tmux is there already) can end before the test has written the
+				// password: that is an EPIPE of the test's own write, not a failure of the script. Anything else is one.
+				const error = done.error as NodeJS.ErrnoException | undefined;
+				if (error && error.code !== "EPIPE") throw error;
+				if (done.status !== 0)
+					throw new Error(
+						`the script ended with ${done.status}: ${done.stderr}`,
+					);
+				return done.stdout;
+			},
 		};
 	}
 
