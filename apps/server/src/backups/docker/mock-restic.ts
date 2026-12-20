@@ -736,11 +736,8 @@ export class FakeRestic {
 								wanted.some((tags) => tags.every((t) => s.tags.includes(t)))),
 					)
 					.map((s) => realSnapshotEntry(s));
-				// restic prints `null` for a list without a snapshot
-				const text =
-					list.length === 0
-						? "null"
-						: JSON.stringify(list).slice(0, this.cutList);
+				// restic 0.18 prints `[]` for a list without a snapshot (older ones `null`; both are read as none)
+				const text = JSON.stringify(list).slice(0, this.cutList);
 				say(json ? text : "ID Time Host Tags Paths");
 				return { code: 0 };
 			}

@@ -49,7 +49,7 @@ import {
 	DryRunParser,
 	folderListing,
 	type LsNode,
-	parseLsNodes,
+	parseLsLine,
 } from "./restic-json.js";
 import {
 	MANIFEST_SNAPSHOT_PATH,
@@ -363,16 +363,25 @@ export class BrowseService {
 		if (running) return running;
 		const work = (async () => {
 			const setup = await this.d.restic.resticSetup();
+			// the lines are read whole: a node line with a long path is longer than the 2000 characters `lines` keeps, and a cut
+			// line is no JSON, so the entry would silently be missing from the folder
+			const nodes: LsNode[] = [];
+			let seen = 0;
 			const out = await resticRun(setup, ["ls", snapshotId, path], {
 				readOnlyRepo: true,
 				json: true,
 				signal: AbortSignal.timeout(LIST_MS),
+				onFullLine: (line) => {
+					if (seen++ >= LINES_CUT) return;
+					const node = parseLsLine(line);
+					if (node) nodes.push(node);
+				},
 			});
 			if (out.code !== 0)
 				throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
 			const made: Listing = {
-				nodes: parseLsNodes(out.lines),
-				more: out.lines.length >= LINES_CUT,
+				nodes,
+				more: seen >= LINES_CUT,
 				at: this.d.clock(),
 			};
 			this.cache.set(key, made);

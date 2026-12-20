@@ -401,6 +401,20 @@ export function parseSummary(lines: string[]): BackupSummary {
 	return { snapshotId: null, bytesAdded: null };
 }
 
+/** The message of a `{"message_type":"error","error":{"message":"…` line that is cut off after the message; "" when there is none. */
+function cutErrorMessage(text: string): string {
+	const found =
+		/^\{"message_type":"error","error":\{"message":("(?:[^"\\]|\\.)*")/.exec(
+			text,
+		);
+	if (!found) return "";
+	try {
+		return String(JSON.parse(found[1] as string));
+	} catch {
+		return "";
+	}
+}
+
 /** The sentence for a failed restic run: restic's own last complaint, in the words an owner can act on. */
 export function resticFailure(lines: string[], code: number): string {
 	for (const line of [...lines].reverse()) {
@@ -415,7 +429,11 @@ export function resticFailure(lines: string[], code: number): string {
 				};
 				if (j.message_type === "error")
 					message = String(j.error?.message ?? j.message ?? "");
-			} catch {}
+			} catch {
+				// a line that was cut (an error about a path of 1500 characters is longer than what is kept): restic prints the
+				// message first, so the start of the line still holds it whole
+				message = cutErrorMessage(text);
+			}
 		} else if (/^(Fatal|Error|error)\b/.test(text)) message = text;
 		if (message === "") continue;
 		if (/wrong password|no key found/i.test(message))

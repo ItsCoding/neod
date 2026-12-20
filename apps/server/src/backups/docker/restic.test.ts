@@ -374,6 +374,15 @@ describe("restic output", () => {
 				1,
 			),
 		).toBe("disk full");
+		// the line is cut at 2000 characters when it names a long path: the message at its start is still there
+		const long = `{"message_type":"error","error":{"message":"lstat /a: permission \\"denied\\""},"during":"archival","item":"/${"d/".repeat(1200)}`;
+		expect(long.length).toBeGreaterThan(2000);
+		expect(resticFailure([long.slice(0, 2000)], 3)).toBe(
+			'lstat /a: permission "denied"',
+		);
+		expect(resticFailure(['{"message_type":"error","error":{"mess'], 3)).toBe(
+			"restic stopped with code 3",
+		);
 		expect(resticFailure(["nothing useful"], 12)).toBe(
 			"restic stopped with code 12",
 		);
@@ -410,6 +419,28 @@ describe("the list of snapshots", () => {
 			json: true,
 		});
 		expect(kept.lines[0]?.length).toBe(2000);
+	});
+
+	test("a list recorded from restic 0.18.1 (three backups, one line of 2210 characters) is read whole; its empty list is `[]`", async () => {
+		// the file is formatted for reading; restic printed this JSON on one line without spaces
+		const recorded = JSON.stringify(
+			JSON.parse(
+				readFileSync(
+					join(import.meta.dirname, "restic-0.18.1-snapshots.json"),
+					"utf8",
+				),
+			),
+		);
+		expect(recorded).toHaveLength(2210);
+		const got = await resticSnapshots(printing([recorded]), []);
+		expect(got).toHaveLength(3);
+		expect(got[0]).toMatchObject({
+			tags: ["neo", "item:server-project-0123456789"],
+			paths: ["/tmp/src"],
+			bytes: 6,
+			addedBytes: 2061,
+		});
+		expect(await resticSnapshots(printing(["[]"]), [])).toEqual([]);
 	});
 
 	test("the whole list is read, however long the line", async () => {
