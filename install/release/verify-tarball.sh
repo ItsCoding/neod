@@ -60,6 +60,7 @@ REQUIRED=(
   app/dist/main.js
   app/dist/jobs/entry.js
   app/dist/helper/main.js
+  app/dist/agent/main.js
   app/icloud/Dockerfile
   app/icloud/IMAGE_TAG
   app/icloud/requirements.txt
