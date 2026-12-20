@@ -1,0 +1,407 @@
+import type { JobView } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	Outlet,
+	RouterProvider,
+} from "@tanstack/react-router";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import {
+	CAPACITY,
+	DEBIAN,
+	ISO_IMAGES,
+	SEED_MACHINES,
+} from "@/features/machines/test-fixtures";
+import {
+	NewMachineWizard,
+	validateNewMachineSearch,
+} from "@/features/machines/wizard/NewMachineWizard";
+import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import { trpcError } from "@/test/errors";
+import { mockViewport } from "@/test/media";
+
+const mocks = vi.hoisted(() => ({
+	list: vi.fn(),
+	watch: vi.fn(),
+	capacity: vi.fn(),
+	isoList: vi.fn(),
+	create: vi.fn(),
+	jobWatch: vi.fn(),
+	statsLive: vi.fn(),
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		machines: {
+			list: { query: mocks.list },
+			watch: { subscribe: mocks.watch },
+			capacity: { query: mocks.capacity },
+			create: { mutate: mocks.create },
+			statsLive: { subscribe: mocks.statsLive },
+		},
+		iso: { list: { query: mocks.isoList } },
+		jobs: { watch: { subscribe: mocks.jobWatch } },
+	},
+}));
+
+type Observer = {
+	onData: (value: unknown) => void;
+	onError?: (e: unknown) => void;
+};
+let jobObserver: Observer | undefined;
+
+const JOB_ID = "abcdefghijkl";
+
+function job(state: JobView["state"], steps: JobView["steps"]): JobView {
+	return {
+		id: JOB_ID,
+		kind: "machine.create",
+		state,
+		progress: null,
+		message: "",
+		steps,
+		target: "debian-01",
+		createdAt: 1,
+		updatedAt: 2,
+		result: null,
+	};
+}
+
+/** An app frame around the wizard, as a window of the native shell gives it. */
+const WINDOW_HOST: AppHost = {
+	kind: "window",
+	app: "machines",
+	wide: true,
+	visible: true,
+	setImmersive: () => {},
+	setBadge: () => {},
+	back: () => {},
+};
+
+/**
+ * Renders the wizard at `path` inside a root with a detail placeholder, so navigation after creation is visible. `host`
+ * puts it inside an app frame, as the native shell does.
+ */
+function renderWizard(path: string, host: AppHost | null = null) {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	const root = createRootRoute({
+		component: () => (
+			<ToastProvider>
+				<main>
+					<Outlet />
+				</main>
+			</ToastProvider>
+		),
+	});
+	const newRoute = createRoute({
+		getParentRoute: () => root,
+		path: "/machines/new",
+		validateSearch: validateNewMachineSearch,
+		component: function NewRoute() {
+			return <NewMachineWizard search={newRoute.useSearch()} />;
+		},
+	});
+	const detailRoute = createRoute({
+		getParentRoute: () => root,
+		path: "/machines/$name/$tab",
+		component: () => <p>Machine detail page</p>,
+	});
+	const listRoute = createRoute({
+		getParentRoute: () => root,
+		path: "/machines",
+		component: () => <p>Machines list page</p>,
+	});
+	const router = createRouter({
+		routeTree: root.addChildren([newRoute, detailRoute, listRoute]),
+		history: createMemoryHistory({ initialEntries: [path] }),
+	});
+	render(
+		<AppHostContext.Provider value={host}>
+			<QueryClientProvider client={queryClient}>
+				<RouterProvider router={router} />
+			</QueryClientProvider>
+		</AppHostContext.Provider>,
+	);
+	return router;
+}
+
+/** Clicks Next `times` times, waiting for each step to render. */
+async function next(times: number) {
+	const user = userEvent.setup();
+	for (let i = 0; i < times; i += 1) {
+		await user.click(await screen.findByRole("button", { name: "Next" }));
+	}
+	return user;
+}
+
+beforeEach(() => {
+	jobObserver = undefined;
+	mocks.list.mockReset().mockResolvedValue(SEED_MACHINES);
+	mocks.watch.mockReset().mockImplementation(() => ({ unsubscribe: () => {} }));
+	mocks.capacity.mockReset().mockResolvedValue(CAPACITY);
+	mocks.isoList.mockReset().mockResolvedValue(ISO_IMAGES);
+	mocks.create.mockReset().mockResolvedValue({ jobId: JOB_ID });
+	mocks.statsLive
+		.mockReset()
+		.mockImplementation(() => ({ unsubscribe: () => {} }));
+	mocks.jobWatch
+		.mockReset()
+		.mockImplementation((_input: unknown, next: Observer) => {
+			jobObserver = next;
+			return { unsubscribe: () => {} };
+		});
+	mockViewport(true);
+});
+
+describe("NewMachineWizard", () => {
+	it("iso path builds the expected CreateMachineInput", async () => {
+		renderWizard("/machines/new");
+		const user = await next(5);
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create).toHaveBeenCalledWith(
+			expect.objectContaining({
+				opId: expect.any(String),
+				name: "debian-01",
+				preset: "linux",
+				source: {
+					kind: "iso",
+					image: { pool: "neo-iso", volume: "debian-13.1.0-amd64-netinst.iso" },
+				},
+				vcpus: 2,
+				memoryMiB: 4096,
+				diskGiB: 40,
+				diskBus: "virtio",
+				network: { kind: "bridge", bridge: "br0" },
+				startAfter: true,
+			}),
+		);
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("mac");
+	});
+
+	it("the sliders and the texts next to them read in the same decimal units, and the values sent stay GiB and MiB", async () => {
+		renderWizard("/machines/new");
+		let user = await next(2);
+		const memory = screen.getByRole("slider", { name: "Memory in gigabytes" });
+		expect(memory.getAttribute("aria-valuetext")).toBe("4.3 GB");
+		expect(screen.getByText(/Fits\./).parentElement?.textContent).toContain(
+			"4.3 GB of the",
+		);
+		user = await next(1);
+		const disk = screen.getByRole("slider", { name: "Disk size" });
+		expect(disk.getAttribute("aria-valuetext")).toBe("43 GB");
+		await user.click(await screen.findByRole("button", { name: "Next" }));
+		await user.click(await screen.findByRole("button", { name: "Next" }));
+		expect(await screen.findByText(/^43 GB virtio/)).toBeTruthy();
+		expect(screen.getByText(/^43 GB of/)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create).toHaveBeenCalledWith(
+			expect.objectContaining({ memoryMiB: 4096, diskGiB: 40 }),
+		);
+	});
+
+	it("the fit sentence and the review show memory as the slider reads it (16 GiB is 17.2 GB everywhere)", async () => {
+		mocks.capacity.mockResolvedValue({
+			...CAPACITY,
+			memoryMiB: 65536,
+			assignedMemoryMiB: 0,
+		});
+		renderWizard("/machines/new");
+		await next(2);
+		const memory = screen.getByRole("slider", { name: "Memory in gigabytes" });
+		fireEvent.change(memory, { target: { value: "16" } });
+		expect(memory.getAttribute("aria-valuetext")).toBe("17.2 GB");
+		expect(screen.getByText(/Fits\./).parentElement?.textContent).toContain(
+			"17.2 GB of the",
+		);
+		await next(3);
+		expect(await screen.findByText(/17\.2 GB RAM/)).toBeTruthy();
+		expect(screen.queryByText(/\b17 GB RAM/)).toBeNull();
+	});
+
+	it("Windows 11 is not offered on an aarch64 host", async () => {
+		mocks.capacity.mockResolvedValue({
+			...CAPACITY,
+			arch: "aarch64",
+			accel: "tcg",
+			presets: ["linux", "other"],
+		});
+		renderWizard("/machines/new");
+		await next(1);
+		expect(screen.queryByRole("radio", { name: /Windows 11/ })).toBeNull();
+		expect(screen.getByRole("radio", { name: /Linux/ })).toBeTruthy();
+	});
+
+	it("without br0 NAT is selected and bridged explains why", async () => {
+		mocks.capacity.mockResolvedValue({ ...CAPACITY, bridges: [] });
+		renderWizard("/machines/new");
+		await next(4);
+		expect(
+			(screen.getByRole("radio", { name: /NAT/ }) as HTMLInputElement).checked,
+		).toBe(true);
+		expect(screen.getByText(/Bridged LAN \(br0\) is not set up/)).toBeTruthy();
+	});
+
+	it("clone hides the guest OS choice and copies vCPU and memory", async () => {
+		renderWizard(`/machines/new?source=clone&clone=${DEBIAN.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		expect(screen.queryByText("Guest OS")).toBeNull();
+		await next(1);
+		const vcpus = (await screen.findByRole("slider", {
+			name: "Virtual CPUs",
+		})) as HTMLInputElement;
+		const memory = screen.getByRole("slider", {
+			name: "Memory in gigabytes",
+		}) as HTMLInputElement;
+		expect(vcpus.value).toBe(String(DEBIAN.vcpus));
+		expect(memory.value).toBe(String(DEBIAN.memoryMiB / 1024));
+	});
+
+	it("progress follows the job steps and navigates on success", async () => {
+		const router = renderWizard("/machines/new");
+		const user = await next(5);
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(jobObserver).toBeDefined());
+
+		await act(async () => {
+			jobObserver?.onData(
+				job("running", [
+					{ label: "Creating the disk", state: "done" },
+					{ label: "Defining the machine", state: "running" },
+				]),
+			);
+		});
+		expect(await screen.findByText("Defining the machine")).toBeTruthy();
+
+		await act(async () => {
+			jobObserver?.onData(job("succeeded", []));
+		});
+		await screen.findByText("Machine detail page");
+		expect(router.state.location.pathname).toBe("/machines/debian-01/console");
+	});
+
+	it("a CONFLICT for the name returns to the Hardware step with the message", async () => {
+		mocks.create.mockRejectedValue(
+			trpcError("A machine called debian-01 already exists.", "CONFLICT"),
+		);
+		renderWizard("/machines/new");
+		const user = await next(5);
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		expect(
+			await screen.findByText("A machine called debian-01 already exists."),
+		).toBeTruthy();
+		const steps = document.querySelector(".dlg-steps") as HTMLElement;
+		expect(
+			within(steps)
+				.getByText(/Hardware/)
+				.closest(".st")
+				?.getAttribute("aria-current"),
+		).toBe("step");
+		expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
+			"debian-01",
+		);
+	});
+
+	it("has no accessibility violations on the first step", async () => {
+		renderWizard("/machines/new");
+		await screen.findByRole("button", { name: "Next" });
+		const results = await axe(document.body);
+		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+});
+
+describe("NewMachineWizard on a phone", () => {
+	it("wizard is a full-screen sheet below 720 px", async () => {
+		mockViewport(false);
+		renderWizard("/machines/new");
+		const sheet = await screen.findByRole("region", { name: "New machine" });
+		// a full-screen layer with its own header, a scrolling body and a pinned footer
+		expect(sheet.getAttribute("data-phone")).toBe("full");
+		const header = sheet.querySelector(".dlg-h");
+		expect(header?.textContent).toContain("New machine");
+		expect(
+			within(sheet as HTMLElement).getByRole("link", { name: "Close" }),
+		).toBeTruthy();
+		expect(sheet.querySelector(".dlg-b")).toBeTruthy();
+		expect(sheet.querySelector(".dlg-f")).toBeTruthy();
+		// the page header with its breadcrumb is not drawn behind the sheet
+		expect(
+			screen.queryByRole("navigation", { name: /breadcrumb/i }),
+		).toBeNull();
+	});
+
+	it("on a desktop it stays a card on the page with the breadcrumb", async () => {
+		mockViewport(true);
+		renderWizard("/machines/new");
+		const card = await screen.findByRole("region", { name: "New machine" });
+		expect(card.getAttribute("data-phone")).toBeNull();
+		expect(card.querySelector(".dlg-h")).toBeNull();
+	});
+});
+
+describe("NewMachineWizard in the native shell", () => {
+	it("leaves the title to the title bar: no page header, breadcrumb or sheet header", async () => {
+		renderWizard("/machines/new", WINDOW_HOST);
+		const card = await screen.findByRole("region", { name: "New machine" });
+		expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
+		expect(
+			screen.queryByRole("navigation", { name: /breadcrumb/i }),
+		).toBeNull();
+		expect(card.querySelector(".dlg-h")).toBeNull();
+	});
+
+	it("keeps the card layout in a narrow frame instead of a full-screen sheet", async () => {
+		renderWizard("/machines/new", {
+			...WINDOW_HOST,
+			kind: "phone",
+			wide: false,
+		});
+		const card = await screen.findByRole("region", { name: "New machine" });
+		expect(card.getAttribute("data-phone")).toBeNull();
+		expect(card.querySelector(".dlg-h")).toBeNull();
+	});
+
+	it("Cancel replaces the screen with the list", async () => {
+		const user = userEvent.setup();
+		const router = renderWizard("/machines/new", WINDOW_HOST);
+		const replace = vi.spyOn(router.history, "replace");
+		const push = vi.spyOn(router.history, "push");
+		await user.click(await screen.findByRole("link", { name: "Cancel" }));
+		await screen.findByText("Machines list page");
+		expect(replace).toHaveBeenCalledWith("/machines");
+		expect(push).not.toHaveBeenCalled();
+	});
+
+	it("replaces the screen with the new machine when it has been created", async () => {
+		const router = renderWizard("/machines/new", WINDOW_HOST);
+		const replace = vi.spyOn(router.history, "replace");
+		const push = vi.spyOn(router.history, "push");
+		const user = await next(5);
+		await user.click(screen.getByRole("button", { name: "Create machine" }));
+		await waitFor(() => expect(jobObserver).toBeDefined());
+		await act(async () => {
+			jobObserver?.onData(job("succeeded", []));
+		});
+		await screen.findByText("Machine detail page");
+		expect(router.state.location.pathname).toBe("/machines/debian-01/console");
+		expect(replace).toHaveBeenCalledWith("/machines/debian-01/console");
+		expect(push).not.toHaveBeenCalled();
+	});
+});

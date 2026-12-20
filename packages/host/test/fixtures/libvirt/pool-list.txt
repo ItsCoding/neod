@@ -1,0 +1,5 @@
+ Name      State    Autostart
+-------------------------------
+ neo-iso   active   yes
+ neo-vms   active   yes
+

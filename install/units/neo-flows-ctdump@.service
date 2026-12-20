@@ -1,0 +1,47 @@
+[Unit]
+Description=neod network flows: a dump of the conntrack table (one connection)
+CollectMode=inactive-or-failed
+
+# Started by neo-flows-ctdump.socket for every connection (Accept=yes). One shot: conntrack writes every entry as a text
+# line and ends. Same sandbox and the same single capability (CAP_NET_ADMIN) as neo-flows-ct@.service; the command line
+# is fixed. neo asks for it every 30 to 60 seconds, to get the counters of long flows and to start over after lost events.
+[Service]
+Type=simple
+User=neo-flows
+Group=neo-flows
+ExecStart=/usr/sbin/conntrack -L -o extended,timestamp,id
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+WorkingDirectory=/
+Restart=no
+# A reader that left ends the dump at its next line (see neo-flows-ct@.service).
+IgnoreSIGPIPE=no
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=16
+RuntimeMaxSec=120

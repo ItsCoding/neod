@@ -1,0 +1,138 @@
+/**
+ * The phone shell's state (native UI spec 6): which app is in front, which apps stay mounted (each with its own screen
+ * stack) and where each of them is. Pure, so it is tested as a table.
+ */
+import { matchPage } from "@/pages";
+import type { AppId } from "./app-host";
+import { appKeyOf } from "./nav-model";
+
+/** At most this many apps stay mounted (hidden, with their stacks); the least recently fronted one is dropped. */
+export const MAX_MOUNTED = 6;
+
+export type PhoneState = {
+	/** The app on screen, the app library, or nothing yet. */
+	front: AppId | "library" | null;
+	/** Mounted apps, least recently fronted first. */
+	mounted: AppId[];
+	/**
+	 * The same apps in the order they were first mounted, which never changes while they stay mounted. This is the order they are
+	 * drawn in: moving an app's element in the document reloads a framed app, so recency must not decide the drawing order.
+	 */
+	order: AppId[];
+	/** Where each mounted app is. A missing entry means the app's launch href (its root). */
+	hrefs: Partial<Record<AppId, string>>;
+	/** The app a web app was opened from: its back returns there. */
+	openedFrom: Partial<Record<AppId, AppId>>;
+	/** The app that was in front when the library was opened. */
+	beforeLibrary: AppId | null;
+};
+
+export const initialPhoneState: PhoneState = {
+	front: null,
+	mounted: [],
+	order: [],
+	hrefs: {},
+	openedFrom: {},
+	beforeLibrary: null,
+};
+
+export type PhoneAction =
+	/** Brings `app` forward at `href`; without an href an app that is already in front pops to its root. */
+	| { type: "open"; app: AppId; href?: string; from?: AppId }
+	/** Brings a mounted (or new) app forward and leaves its stack as it is. */
+	| { type: "front"; app: AppId }
+	| { type: "popToRoot"; app: AppId }
+	/** The app's router settled at `href`. */
+	| { type: "navigated"; app: AppId; href: string }
+	/** Shows or leaves the app library. */
+	| { type: "library" }
+	/** The back of a web app: to the app it was opened from, else the most recent other app, else the library. */
+	| { type: "back"; app: AppId };
+
+/** `app` as the most recent mounted app; the oldest ones beyond `MAX_MOUNTED` are dropped with their stacks. */
+function mount(state: PhoneState, app: AppId): PhoneState {
+	const mounted = [...state.mounted.filter((other) => other !== app), app];
+	const dropped = mounted.splice(0, Math.max(0, mounted.length - MAX_MOUNTED));
+	const order = [
+		...state.order.filter((other) => !dropped.includes(other)),
+		...(state.order.includes(app) ? [] : [app]),
+	];
+	if (dropped.length === 0) return { ...state, mounted, order };
+	const hrefs = { ...state.hrefs };
+	const openedFrom = { ...state.openedFrom };
+	for (const gone of dropped) {
+		delete hrefs[gone];
+		delete openedFrom[gone];
+	}
+	// An app that was opened from a dropped one has nowhere to go back to there.
+	for (const [app2, from] of Object.entries(openedFrom)) {
+		if (from && dropped.includes(from)) delete openedFrom[app2 as AppId];
+	}
+	return { ...state, mounted, order, hrefs, openedFrom };
+}
+
+function withoutHref(state: PhoneState, app: AppId): PhoneState {
+	if (!(app in state.hrefs)) return state;
+	const hrefs = { ...state.hrefs };
+	delete hrefs[app];
+	return { ...state, hrefs };
+}
+
+export function phoneReducer(
+	state: PhoneState,
+	action: PhoneAction,
+): PhoneState {
+	switch (action.type) {
+		case "open": {
+			const { app, href, from } = action;
+			const wasFront = state.front === app;
+			let next = mount(state, app);
+			next = { ...next, front: app };
+			if (href !== undefined)
+				next = { ...next, hrefs: { ...next.hrefs, [app]: href } };
+			else if (wasFront) next = withoutHref(next, app);
+			if (from !== undefined && from !== app)
+				next = { ...next, openedFrom: { ...next.openedFrom, [app]: from } };
+			return next;
+		}
+		case "front":
+			return { ...mount(state, action.app), front: action.app };
+		case "popToRoot":
+			return withoutHref(state, action.app);
+		case "navigated":
+			if (!state.mounted.includes(action.app)) return state;
+			if (state.hrefs[action.app] === action.href) return state;
+			return {
+				...state,
+				hrefs: { ...state.hrefs, [action.app]: action.href },
+			};
+		case "library":
+			if (state.front === "library")
+				return { ...state, front: state.beforeLibrary, beforeLibrary: null };
+			return {
+				...state,
+				front: "library",
+				beforeLibrary: state.front === null ? null : state.front,
+			};
+		case "back": {
+			const from = state.openedFrom[action.app];
+			const other =
+				from && state.mounted.includes(from)
+					? from
+					: [...state.mounted].reverse().find((app) => app !== action.app);
+			if (!other) return { ...state, front: "library", beforeLibrary: null };
+			return { ...mount(state, other), front: other };
+		}
+	}
+}
+
+/** Where an href opens on the phone: the app that owns the page, at that href. Null for anything that is not an available page. */
+export function targetOfHref(
+	href: string,
+	available: ReadonlySet<string>,
+): { app: AppId; href: string } | null {
+	const match = matchPage(href);
+	if (!match || !available.has(match.page.app)) return null;
+	const app = appKeyOf(href, "phone");
+	return app ? { app: app as AppId, href } : null;
+}

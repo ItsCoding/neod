@@ -1,0 +1,36 @@
+# documentation: https://github.com/example/demo-gallery
+# slogan: A photo gallery for your own pictures.
+# category: media
+# tags: photo,gallery,backup
+# logo: svgs/demo-gallery.svg
+# port: 3000
+
+services:
+  gallery:
+    image: nginx:1.27-alpine
+    environment:
+      - SERVICE_URL_GALLERY_3000
+      - "PUBLIC_URL=${SERVICE_URL_GALLERY}"
+      - "PUBLIC_HOST=${SERVICE_FQDN_GALLERY}"
+      - "ADMIN_EMAIL=${ADMIN_EMAIL:?}"
+      - "TITLE=${TITLE:-My gallery}"
+      - "DATABASE_PASSWORD=${SERVICE_PASSWORD_POSTGRES}"
+      - "SESSION_KEY=${SERVICE_HEX_32_SESSION}"
+    volumes:
+      - "gallery-photos:/usr/src/photos"
+      - "gallery-data:/var/lib/gallery"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 10s
+  db:
+    image: postgres:16-alpine
+    environment:
+      - "POSTGRES_PASSWORD=${SERVICE_PASSWORD_POSTGRES}"
+    volumes:
+      - "gallery-db:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 10s

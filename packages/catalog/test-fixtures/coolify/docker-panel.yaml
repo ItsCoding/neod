@@ -1,0 +1,13 @@
+# slogan: Look at and manage the containers of this server.
+# category: monitoring
+# tags: docker,containers
+# port: 9000
+
+services:
+  panel:
+    image: portainer/portainer-ce:2.21.2
+    environment:
+      - SERVICE_URL_PANEL_9000
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - "panel-data:/data"

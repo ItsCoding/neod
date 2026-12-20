@@ -1,0 +1,29 @@
+// Written by neo (Settings > Updates > Automatic security updates). Turn the switch off on that page (it replaces this file
+// with one that sets the daily upgrade to 0), or delete this file by hand.
+// This is the whole configuration neo adds. It is read after the package's 50unattended-upgrades because of its name.
+
+// Check for updates and run unattended-upgrade once a day (apt-daily and apt-daily-upgrade timers).
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+
+// Only the Debian security archive. The package's own lists (which also allow the regular updates) are cleared first.
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+	"origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+	"origin=Debian,codename=${distro_codename},label=Debian-Security";
+};
+
+// Defence in depth: these come from other repositories and are not matched by the origins above anyway. Libvirt, qemu and
+// systemd are deliberately NOT listed: their security fixes should arrive.
+Unattended-Upgrade::Package-Blacklist {
+	"docker-ce";
+	"containerd.io";
+	"tailscale";
+};
+
+// Never restart the machine by itself, never remove anything.
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";

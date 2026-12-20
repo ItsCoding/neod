@@ -1,0 +1,533 @@
+import {
+	APPROVAL_TIMEOUT,
+	NETWORK_LABELS,
+	type Network,
+	PASSKEY_NO_BROWSER_SUPPORT,
+	PASSKEY_ONLY,
+	PASSKEY_RECOVERY,
+	PASSKEY_WRONG_ADDRESS,
+	PASSWORDLESS_ON,
+	PASSWORDLESS_RECOVERY,
+	PRESS_BUTTON,
+	RUN_CLI,
+	SIGNIN_OFF,
+} from "@neo/shared";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Icon } from "@/components/icons";
+import { Button } from "@/components/ui/button";
+import { neoCode } from "@/lib/errors";
+import { trpcClient } from "@/lib/trpc";
+import { HOST_NOUN } from "@/lib/words";
+import {
+	CodeField,
+	CommandLine,
+	MethodSwitch,
+	PasswordField,
+	UsernameHint,
+} from "./AuthFields";
+import { type AuthFact, AuthScreen } from "./AuthScreen";
+import {
+	passkeyBlockedReason,
+	passkeyErrorText,
+	passkeyWorksHere,
+	type SignInAnswer,
+	signInWithPasskey,
+} from "./passkey";
+
+/**
+ * The challenge of step two is gone (expired, already used, or unknown). The server answers those with
+ * UNAUTHENTICATED; a wrong code gets another error code and keeps the challenge.
+ */
+const CHALLENGE_GONE = "Your sign-in expired. Enter your password again.";
+
+/** How often the page asks whether the host approved this device. */
+export const APPROVAL_POLL_MS = 2000;
+
+/** The sentence of the signed-out cover: the session is gone, the desktop below is kept. */
+export const SESSION_ENDED = "Your session ended. Sign in to continue.";
+
+/** The command that approves a waiting device (the server prints the same one). */
+export const APPROVE_COMMAND = "sudo neo device approve";
+
+type Step =
+	| { kind: "password" }
+	| { kind: "code"; challenge: string }
+	| {
+			kind: "approval";
+			challenge: string;
+			via: "button" | "cli";
+			expiresAt: number;
+	  };
+
+/** What a finished sign-in hands to the page: the CSRF token it keeps in memory. */
+export type SignedIn = { csrfToken: string };
+
+/** What a sign-in step answers (`auth.login`, `auth.loginTotp`, `auth.loginPasskey`): the next step, or the session. */
+type Answer = SignInAnswer;
+
+const mmss = (ms: number) => {
+	const total = Math.max(0, Math.ceil(ms / 1000));
+	return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+};
+
+/** The left panel's facts: the network this browser is on. */
+const networkFacts = (network: Network | undefined): AuthFact[] =>
+	network
+		? [{ label: "Network", value: NETWORK_LABELS[network], dot: "ok" }]
+		: [];
+
+/**
+ * The steps of a sign-in, shared by `/login` and the signed-out cover of the desktop: password (or a passkey), then (2FA on) the
+ * code, then (a device the host does not know yet) the wait for its approval. What this network asks for is read first
+ * (`auth.status`): with sign-in switched off there is only that sentence. The server's refusals are shown as it words them.
+ * The layout is `AuthScreen`'s; this component owns the steps and the calls.
+ */
+export function SignInFlow({
+	onSignedIn,
+	notice: outerNotice,
+	variant = "page",
+}: {
+	onSignedIn: (me: SignedIn) => void;
+	/** Why the screen is there (the signed-out cover says why the session ended). */
+	notice?: string;
+	/** `signed-out`: over a desktop whose session ended, so the page is not left. */
+	variant?: "page" | "signed-out";
+}) {
+	const status = useQuery({
+		queryKey: ["auth", "status"],
+		queryFn: () => trpcClient.auth.status.query(),
+		refetchOnMount: "always",
+	});
+	const [step, setStep] = useState<Step>({ kind: "password" });
+	const [password, setPassword] = useState("");
+	const [code, setCode] = useState("");
+	const [notice, setNotice] = useState<string>();
+	// The owner's pick of the switch; until then the passkey is first where one works here.
+	const [picked, setPicked] = useState<"passkey" | "password">();
+
+	const next = (answer: Answer) => {
+		setNotice(undefined);
+		// The password was accepted (or the call went on to a code or an approval): nothing needs it any more, so it does not stay
+		// in the page's state through the next steps. A wrong password never gets here.
+		setPassword("");
+		if (answer.kind === "session") return onSignedIn(answer);
+		if (answer.kind === "code") {
+			setCode("");
+			return setStep({ kind: "code", challenge: answer.challenge });
+		}
+		setStep({
+			kind: "approval",
+			challenge: answer.challenge,
+			via: answer.via,
+			expiresAt: answer.expiresAt,
+		});
+	};
+
+	const login = useMutation({
+		mutationFn: (input: { password: string }) =>
+			trpcClient.auth.login.mutate(input) as Promise<Answer>,
+		onSuccess: next,
+	});
+
+	const passkeys = status.data?.passkeys;
+	const passwordOff = passkeys?.passwordOff === true;
+
+	const passkey = useMutation({
+		mutationFn: signInWithPasskey,
+		onSuccess: next,
+	});
+
+	const totp = useMutation({
+		mutationFn: (input: { challenge: string; code: string }) =>
+			trpcClient.auth.loginTotp.mutate(input) as Promise<Answer>,
+		onSuccess: next,
+		onError: (error) => {
+			if (neoCode(error) === "UNAUTHENTICATED") {
+				setStep({ kind: "password" });
+				setNotice(
+					passwordOff
+						? "Your sign-in expired. Use your passkey again."
+						: CHALLENGE_GONE,
+				);
+			}
+		},
+	});
+
+	const back = (message?: string) => {
+		login.reset();
+		totp.reset();
+		passkey.reset();
+		setStep({ kind: "password" });
+		setNotice(message);
+	};
+
+	const signedOut = variant === "signed-out";
+	const network = status.data?.network;
+	const facts: AuthFact[] = [
+		...networkFacts(network),
+		...(signedOut ? [{ label: "Session", value: "Ended" }] : []),
+	];
+	const screen = {
+		overlay: signedOut,
+		caption: location.hostname,
+		facts,
+	};
+	const title = signedOut ? "Signed out" : "Welcome back";
+	const subtitle = signedOut
+		? SESSION_ENDED
+		: `Sign in to manage this ${HOST_NOUN}.`;
+
+	if (status.data?.signin?.allowed === false) {
+		return (
+			<AuthScreen title={title} subtitle={subtitle} {...screen}>
+				<p role="alert" className="auth-err" style={{ marginTop: 28 }}>
+					{SIGNIN_OFF(status.data.network)}
+				</p>
+			</AuthScreen>
+		);
+	}
+
+	if (step.kind === "approval") {
+		return (
+			<ApprovalWait
+				challenge={step.challenge}
+				via={step.via}
+				expiresAt={step.expiresAt}
+				network={network}
+				overlay={signedOut}
+				onSignedIn={onSignedIn}
+				onExpired={() => back(APPROVAL_TIMEOUT)}
+				onBack={() => back()}
+			/>
+		);
+	}
+
+	if (step.kind === "code") {
+		const { challenge } = step;
+		return (
+			<AuthScreen
+				title="Enter your code"
+				subtitle="Two-step sign-in is on for this account."
+				{...screen}
+			>
+				<form
+					className="auth-stack"
+					onSubmit={(event: FormEvent<HTMLFormElement>) => {
+						event.preventDefault();
+						totp.mutate({ challenge, code: code.trim() });
+					}}
+				>
+					<div>
+						<label htmlFor="code" className="auth-label">
+							Code
+						</label>
+						<CodeField id="code" value={code} onChange={setCode} autoFocus />
+						<p className="auth-hint">
+							6 digits from your authenticator app, or a recovery code. Just set
+							up two-step sign-in? A code can be used once: wait for the next
+							one (up to 30 seconds).
+						</p>
+					</div>
+					{totp.error ? (
+						<p role="alert" className="auth-err">
+							{totp.error.message}
+						</p>
+					) : null}
+					<Button
+						type="submit"
+						variant="primary"
+						block
+						loading={totp.isPending}
+					>
+						Sign in
+					</Button>
+					<Button variant="ghost" block onClick={() => back()}>
+						Back
+					</Button>
+				</form>
+			</AuthScreen>
+		);
+	}
+
+	const works = passkeyWorksHere(passkeys);
+	const message = login.error?.message ?? notice;
+	const reason = outerNotice ? (
+		<div className="auth-sess" role="status">
+			<Icon name="lock" size="sm" />
+			<span>{outerNotice}</span>
+		</div>
+	) : null;
+
+	const passkeyPanel = (
+		<>
+			{works ? (
+				<div className="auth-pk">
+					<div className="auth-ring">
+						<Icon name="key" size="lg" />
+					</div>
+					<div>
+						<p style={{ fontWeight: 500 }}>Use your passkey</p>
+						<p className="auth-hint">
+							Your browser asks you to confirm with a fingerprint, your face or
+							a security key.
+						</p>
+					</div>
+					<Button
+						variant="primary"
+						block
+						loading={passkey.isPending}
+						onClick={() => passkey.mutate()}
+					>
+						Sign in with passkey
+					</Button>
+				</div>
+			) : null}
+			{passkey.error ? (
+				<p role="alert" className="auth-err">
+					{passkeyErrorText(passkey.error)}
+				</p>
+			) : null}
+		</>
+	);
+
+	if (passwordOff && passkeys) {
+		const blocked = passkeyBlockedReason(passkeys);
+		return (
+			<AuthScreen title={title} subtitle={subtitle} {...screen}>
+				{reason}
+				<div className="auth-stack">
+					{passkeyPanel}
+					{blocked === "no-browser-support" ? (
+						<p className="auth-hint">{PASSKEY_NO_BROWSER_SUPPORT}</p>
+					) : blocked === "wrong-address" ? (
+						<p className="auth-hint">{PASSKEY_WRONG_ADDRESS}</p>
+					) : null}
+					<p className="auth-sub" style={{ margin: 0 }}>
+						{passkeys.passwordless
+							? PASSWORDLESS_ON
+							: PASSKEY_ONLY(status.data?.network ?? "lan")}
+					</p>
+					<p className="auth-hint" style={{ margin: 0 }}>
+						{passkeys.passwordless ? PASSWORDLESS_RECOVERY : PASSKEY_RECOVERY}
+					</p>
+					{message ? (
+						<p role="alert" className="auth-err">
+							{message}
+						</p>
+					) : null}
+				</div>
+			</AuthScreen>
+		);
+	}
+
+	const mode = works ? (picked ?? "passkey") : "password";
+	const withCode = status.data?.totp === true;
+	const methodSwitch = works ? (
+		<MethodSwitch
+			value={mode}
+			onChange={(value) => {
+				setPicked(value);
+				login.reset();
+				passkey.reset();
+			}}
+			options={[
+				{ value: "passkey", label: "Passkey", icon: "key" },
+				{
+					value: "password",
+					label: withCode ? "Password + code" : "Password",
+					icon: "lock",
+				},
+			]}
+		/>
+	) : null;
+
+	if (mode === "passkey") {
+		return (
+			<AuthScreen title={title} subtitle={subtitle} {...screen}>
+				{reason}
+				{methodSwitch}
+				<div className="auth-stack is-after-seg">
+					{passkeyPanel}
+					{notice ? (
+						<p role="alert" className="auth-err">
+							{notice}
+						</p>
+					) : null}
+					<Button variant="ghost" block onClick={() => setPicked("password")}>
+						{withCode
+							? "Use password and code instead"
+							: "Use password instead"}
+					</Button>
+				</div>
+			</AuthScreen>
+		);
+	}
+
+	return (
+		<AuthScreen title={title} subtitle={subtitle} {...screen}>
+			{reason}
+			{methodSwitch}
+			<form
+				className={works ? "auth-stack is-after-seg" : "auth-stack"}
+				onSubmit={(event: FormEvent<HTMLFormElement>) => {
+					event.preventDefault();
+					login.mutate({ password });
+				}}
+			>
+				<UsernameHint />
+				<PasswordField
+					id="password"
+					label="Password"
+					value={password}
+					onChange={setPassword}
+					autoFocus
+				/>
+				{message ? (
+					<p role="alert" className="auth-err">
+						{message}
+					</p>
+				) : null}
+				<Button type="submit" variant="primary" block loading={login.isPending}>
+					Sign in
+				</Button>
+			</form>
+		</AuthScreen>
+	);
+}
+
+/**
+ * The device is new: the host approves it (its power button, or `sudo neo device approve`), whichever the network's rule and the
+ * hardware allow: `via` is the server's word. The page counts down to the end of the approval and asks the server every 2 s;
+ * `approved` carries the cookies, then `auth.me` hands over the CSRF token. `expired` goes back to the password.
+ */
+export function ApprovalWait({
+	challenge,
+	via,
+	expiresAt,
+	network,
+	overlay = false,
+	onSignedIn,
+	onExpired,
+	onBack,
+}: {
+	challenge: string;
+	via: "button" | "cli";
+	expiresAt: number;
+	/** Shown in the host panel when known. */
+	network?: Network;
+	/** Over a desktop (the signed-out cover) rather than a page of its own. */
+	overlay?: boolean;
+	onSignedIn: (me: SignedIn) => void;
+	onExpired: () => void;
+	onBack: () => void;
+}) {
+	const [now, setNow] = useState(() => Date.now());
+	const [error, setError] = useState<string>();
+	// The bar drains over the time the approval had when this wait began.
+	const [total] = useState(() => Math.max(1, expiresAt - Date.now()));
+	// The polls run from one effect: the latest callbacks are read at the moment an answer arrives.
+	const latest = useRef({ onSignedIn, onExpired });
+	latest.current = { onSignedIn, onExpired };
+
+	useEffect(() => {
+		const tick = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(tick);
+	}, []);
+
+	useEffect(() => {
+		let stopped = false;
+		let busy = false;
+		const poll = setInterval(() => {
+			if (busy) return;
+			busy = true;
+			void (async () => {
+				try {
+					const state = await trpcClient.auth.approval.mutate({ challenge });
+					if (stopped) return;
+					if (state === "expired") {
+						stopped = true;
+						clearInterval(poll);
+						return latest.current.onExpired();
+					}
+					if (state === "approved") {
+						stopped = true;
+						clearInterval(poll);
+						const me = await trpcClient.auth.me.query();
+						if (me) return latest.current.onSignedIn(me);
+						setError("The sign-in did not finish. Try again.");
+					}
+				} catch {
+					// The server did not answer: the next poll asks again.
+				} finally {
+					busy = false;
+				}
+			})();
+		}, APPROVAL_POLL_MS);
+		return () => {
+			stopped = true;
+			clearInterval(poll);
+		};
+	}, [challenge]);
+
+	const left = Math.max(0, expiresAt - now);
+	const byButton = via === "button";
+	const facts: AuthFact[] = [
+		...networkFacts(network),
+		{ label: "This device", value: "New", dot: "warn" },
+	];
+	return (
+		<AuthScreen
+			title="Approve this device"
+			subtitle={`This ${HOST_NOUN} does not know this browser yet. Approve it at the ${HOST_NOUN}${byButton ? ", either way" : ""}.`}
+			host={byButton ? "power" : "idle"}
+			caption={byButton ? "Press once, then let go." : location.hostname}
+			facts={facts}
+			overlay={overlay}
+		>
+			<div className="auth-stack" style={{ gap: 20 }}>
+				{byButton ? (
+					<>
+						<div className="auth-opt">
+							<span className="n" aria-hidden="true">
+								A
+							</span>
+							<div className="b">
+								<p>{PRESS_BUTTON}</p>
+							</div>
+						</div>
+						<div className="auth-rule" />
+					</>
+				) : null}
+				<div className="auth-opt">
+					{byButton ? (
+						<span className="n" aria-hidden="true">
+							B
+						</span>
+					) : null}
+					<div className="b">
+						<p>{RUN_CLI}</p>
+						<CommandLine command={APPROVE_COMMAND} />
+					</div>
+				</div>
+				<div>
+					<div className="auth-clock">
+						<b data-testid="approval-countdown">{mmss(left)}</b>
+						<span>waiting for approval</span>
+					</div>
+					<div className="auth-bar" aria-hidden="true">
+						<i style={{ width: `${Math.min(100, (left / total) * 100)}%` }} />
+					</div>
+				</div>
+				{error ? (
+					<p role="alert" className="auth-err">
+						{error}
+					</p>
+				) : null}
+				<Button variant="ghost" block onClick={onBack}>
+					Back
+				</Button>
+			</div>
+		</AuthScreen>
+	);
+}

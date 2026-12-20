@@ -1,0 +1,99 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
+	"files": {
+		"ignoreUnknown": false,
+		"includes": [
+			"**",
+			"!docs",
+			"!install/tools/state-lock/qemu/MUST-PROVE.md",
+			"!packages/host/test/fixtures/docker",
+			"!packages/catalog/test-fixtures/casaos",
+			"!packages/catalog/test-fixtures/runtipi",
+			"!packages/catalog/test-fixtures/dokploy",
+			"!packages/catalog/test-fixtures/caprover",
+			"!apps/server/src/stacks/__golden__",
+			"!apps/server/templates",
+			"!apps/server/src/lan/oui-data.ts",
+			"!apps/server/takeout/schema.json",
+			"!tests/takeout-worker/result-*.json",
+			"!pnpm-lock.yaml",
+			"!apps/web/src/styles/tokens.css",
+			"!apps/web/src/styles/components.css"
+		]
+	},
+	"css": {
+		"parser": {
+			"tailwindDirectives": true
+		}
+	},
+	"formatter": {
+		"enabled": true,
+		"indentStyle": "tab"
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended"
+		}
+	},
+	"javascript": {
+		"formatter": {
+			"quoteStyle": "double"
+		}
+	},
+	"overrides": [
+		{
+			"includes": ["apps/web/src/features/notes/editor/ui/**"],
+			"linter": {
+				"rules": {
+					"a11y": {
+						"noSvgWithoutTitle": "off",
+						"noStaticElementInteractions": "off",
+						"useKeyWithClickEvents": "off",
+						"useKeyWithMouseEvents": "off",
+						"useFocusableInteractive": "off",
+						"useSemanticElements": "off",
+						"useAriaPropsSupportedByRole": "off"
+					},
+					"suspicious": {
+						"noArrayIndexKey": "off",
+						"noExplicitAny": "off"
+					},
+					"style": {
+						"noNonNullAssertion": "off"
+					}
+				}
+			}
+		},
+		{
+			"includes": [
+				"apps/web/src/features/notes/editor/ui/block-draggable.tsx",
+				"apps/web/src/features/notes/editor/ui/code-block-node.tsx",
+				"apps/web/src/features/notes/editor/ui/inline-combobox.tsx",
+				"apps/web/src/features/notes/editor/ui/link-toolbar.tsx",
+				"apps/web/src/features/notes/editor/ui/media-toolbar.tsx"
+			],
+			"linter": {
+				"rules": {
+					"correctness": {
+						"useExhaustiveDependencies": "off",
+						"useHookAtTopLevel": "off"
+					}
+				}
+			}
+		}
+	],
+	"assist": {
+		"enabled": true,
+		"actions": {
+			"source": {
+				"organizeImports": "on"
+			}
+		}
+	}
+}

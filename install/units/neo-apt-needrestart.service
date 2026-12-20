@@ -1,0 +1,19 @@
+[Unit]
+Description=neod: list the services and the kernel that need a restart after an update (needrestart, nothing is restarted)
+
+# Started by neo-helper (op apt.needrestart.list) after a host update of auto-update. `needrestart -b -r l` prints in batch
+# mode (NEEDRESTART-SVC: lines for the services, NEEDRESTART-KSTA for the kernel) and restarts nothing. When needrestart is
+# not installed the line prints NEEDRESTART-MISSING and the unit succeeds: the host pipeline then goes by the package rules
+# only. The one shell line is fixed here (no variable, no argument of the caller). NEEDRESTART_SUSPEND is not set on purpose:
+# it is the switch of needrestart's own dpkg hook, and it could make this call do nothing.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive
+StandardOutput=append:/var/lib/neo-apt/neo-apt-needrestart.log
+StandardError=inherit
+TimeoutStartSec=10min
+Nice=10
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-needrestart.log
+ExecStart=/usr/bin/sh -c 'if test -x /usr/sbin/needrestart; then exec /usr/sbin/needrestart -b -r l; else echo NEEDRESTART-MISSING; fi'

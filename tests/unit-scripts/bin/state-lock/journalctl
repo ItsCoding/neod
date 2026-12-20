@@ -1,0 +1,6 @@
+#!/bin/bash
+echo "journalctl $*" >>"$STUB_STATE/calls"
+# $STUB_STATE/journalctl-fails names an argument that makes the stand-in fail.
+if [ -e "$STUB_STATE/journalctl-fails" ] && [ "$1" = "$(cat "$STUB_STATE/journalctl-fails")" ]; then
+	exit 1
+fi

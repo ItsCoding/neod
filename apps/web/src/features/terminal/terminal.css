@@ -1,0 +1,553 @@
+/* Terminal workspace (click dummy css/pages/terminal.css: workspace, tabs, tools, overlays, status bar). Prefix: .trm- */
+
+/* state dots (tab strip) */
+.trm-dot {
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	position: relative;
+	vertical-align: middle;
+}
+.trm-dot.is-here {
+	background: var(--ok);
+	box-shadow: 0 0 0 3px var(--ok-soft);
+}
+.trm-dot.is-det {
+	box-shadow: inset 0 0 0 1.5px var(--fg-3);
+}
+.trm-dot.is-else {
+	background: var(--warn);
+	box-shadow: 0 0 0 3px var(--warn-soft);
+}
+.trm-dot.is-mirror {
+	width: 14px;
+	height: 14px;
+	color: var(--accent);
+}
+
+/* workspace */
+.view:has(.trm-ws) {
+	padding-bottom: 20px;
+}
+.trm-ws {
+	display: flex;
+	flex-direction: column;
+	height: calc(100dvh - 44px);
+	min-height: 440px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	overflow: hidden;
+	position: relative;
+}
+.trm-top {
+	display: flex;
+	flex-direction: column;
+	background: var(--surface-2);
+	flex: none;
+}
+.trm-tabs {
+	display: flex;
+	align-items: flex-end;
+	gap: 2px;
+	padding: 6px 8px 0 8px;
+	border-bottom: 1px solid var(--line);
+	min-height: 42px;
+}
+.trm-tabs-s {
+	display: flex;
+	align-items: flex-end;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+	flex: 0 1 auto;
+	max-width: calc(100% - 200px);
+}
+.trm-tabs-s::-webkit-scrollbar {
+	display: none;
+}
+.trm-tab {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 35px;
+	width: 220px;
+	min-width: 128px;
+	max-width: 232px;
+	padding: 0 6px 0 10px;
+	border: 1px solid transparent;
+	border-bottom: 0;
+	border-radius: 9px 9px 0 0;
+	color: var(--fg-3);
+	font-size: 12.5px;
+	font-weight: 450;
+	flex: 0 1 220px;
+	user-select: none;
+}
+.trm-tab:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.trm-tab.is-active {
+	background: var(--surface);
+	color: var(--fg);
+	border-color: var(--line);
+	margin-bottom: -1px;
+	height: 36px;
+	box-shadow: inset 0 2px 0 var(--accent);
+}
+.trm-tab-b {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	color: inherit;
+	text-align: left;
+}
+.trm-tab-b:focus-visible {
+	outline-offset: -2px;
+}
+.trm-tg-i {
+	display: inline-grid;
+	place-items: center;
+	color: var(--fg-3);
+	flex: none;
+}
+.trm-tg-i .i {
+	width: 14px;
+	height: 14px;
+}
+.trm-tab.is-active .trm-tg-i {
+	color: var(--fg-2);
+}
+.trm-tab-n {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.trm-tab-x {
+	width: 20px;
+	height: 20px;
+	border-radius: 5px;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+	flex: none;
+	opacity: 0.55;
+}
+.trm-tab:hover .trm-tab-x,
+.trm-tab.is-active .trm-tab-x {
+	opacity: 1;
+}
+.trm-tab-x:hover {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.trm-plus {
+	margin: 0 0 4px 4px;
+}
+.trm-sess-btn {
+	margin: 0 0 4px auto;
+}
+.trm-sess-btn .count {
+	margin-left: 2px;
+}
+/* The same strip in a window's title bar (native UI B2.1): the bar's own height, tabs as chips, the buttons at the right. */
+.wm-titlebar .trm-tabs {
+	flex: 1;
+	min-width: 0;
+	align-self: stretch;
+	align-items: center;
+	gap: 4px;
+	padding: 0;
+	min-height: 0;
+	border-bottom: 0;
+}
+.wm-titlebar .trm-tabs-s {
+	align-items: center;
+	max-width: none;
+	scrollbar-width: none;
+}
+.wm-titlebar .trm-tab {
+	height: 26px;
+	width: auto;
+	min-width: 96px;
+	max-width: 172px;
+	flex: 0 1 172px;
+	padding: 0 4px 0 10px;
+	border: 0;
+	border-radius: 7px;
+}
+.wm-titlebar .trm-tab.is-active {
+	height: 26px;
+	margin-bottom: 0;
+	background: var(--surface-2);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.wm-titlebar .trm-plus {
+	margin: 0;
+}
+.wm-titlebar .trm-sess-btn {
+	margin: 0 0 0 auto;
+	flex: none;
+}
+
+.trm-tools {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 5px 8px;
+	background: var(--surface);
+	border-bottom: 1px solid var(--line);
+	flex-wrap: nowrap;
+	overflow: hidden;
+}
+.trm-tools .grow {
+	flex: 1;
+	min-width: 8px;
+}
+/* A session fills the content of the app window: the padding the frame gives a page (next to a sidebar) is not wanted around a terminal. */
+.nx-frame:has(> .nx-side) > .nx-main:has(> .trm-ws) {
+	padding: 0;
+	overflow: hidden;
+}
+/* In an app window next to its sidebar the toolbar can be narrower than its buttons: it wraps, so Detach is never cut off. */
+.nx-frame .trm-tools {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+.trm-tg-g {
+	display: inline-flex;
+	align-items: center;
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	margin-right: 6px;
+}
+.trm-tg-g .btn {
+	border-radius: 5px;
+}
+.trm-font {
+	min-width: 26px;
+	text-align: center;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.trm-scheme {
+	color: var(--fg-2);
+}
+.trm-sep {
+	width: 1px;
+	height: 18px;
+	background: var(--line);
+	margin: 0 6px;
+	flex: none;
+}
+
+.trm-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	background: var(--code-bg);
+}
+.trm-term {
+	position: absolute;
+	inset: 0;
+	background: var(--t-bg, var(--code-bg));
+}
+.trm-xt {
+	position: absolute;
+	inset: 8px 2px 4px 10px;
+	transition: opacity 0.2s;
+}
+.trm-term.is-dim .trm-xt {
+	opacity: 0.38;
+	filter: saturate(0.6);
+}
+.trm-xt .xterm-viewport {
+	/* biome-ignore lint/complexity/noImportantStyles: xterm sets the viewport colour inline */
+	background-color: transparent !important;
+	scrollbar-width: thin;
+	scrollbar-color: var(--line-2) transparent;
+}
+.trm-term .xterm .xterm-helper-textarea {
+	opacity: 0;
+}
+
+/* overlays */
+.trm-ov {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+	pointer-events: none;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	align-items: stretch;
+}
+.trm-ov > * {
+	pointer-events: auto;
+}
+.trm-ov.has-card {
+	padding: 0;
+}
+.trm-scrim {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	padding: 16px;
+	background: color-mix(in srgb, var(--surface) 62%, transparent);
+	-webkit-backdrop-filter: blur(3px);
+	backdrop-filter: blur(3px);
+	animation: fade-in 0.18s;
+	overflow: auto;
+}
+.trm-scrim.is-soft {
+	background: color-mix(in srgb, var(--surface) 35%, transparent);
+	backdrop-filter: blur(1px);
+}
+.trm-conning {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	text-align: center;
+	padding: 18px 22px;
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	border: 1px solid var(--line);
+	box-shadow: var(--shadow-pop);
+}
+.trm-conning svg {
+	color: var(--accent);
+	animation: spin 0.9s linear infinite;
+	width: 22px;
+	height: 22px;
+}
+.trm-conning b {
+	font-size: 14px;
+	font-weight: 600;
+}
+.trm-conning span {
+	font-size: 11.5px;
+	color: var(--fg-3);
+	font-family: var(--font-mono);
+}
+.trm-card {
+	width: 100%;
+	max-width: 408px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-lg);
+	box-shadow: var(--shadow-dlg);
+	padding: 22px 22px 18px;
+	text-align: center;
+	animation: rise 0.22s var(--ease);
+}
+.trm-card-ic {
+	width: 44px;
+	height: 44px;
+	border-radius: 12px;
+	display: inline-grid;
+	place-items: center;
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	color: var(--fg-2);
+	margin-bottom: 10px;
+}
+.trm-card.is-bad .trm-card-ic {
+	background: var(--bad-pill);
+	border-color: transparent;
+	color: var(--bad);
+}
+.trm-card.is-warn .trm-card-ic {
+	background: var(--warn-soft);
+	border-color: transparent;
+	color: var(--warn);
+}
+.trm-card.is-info .trm-card-ic {
+	background: var(--accent-soft);
+	border-color: transparent;
+	color: var(--accent);
+}
+.trm-card h3 {
+	font-size: 16px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+	margin-bottom: 6px;
+}
+.trm-card p {
+	font-size: 13px;
+	color: var(--fg-2);
+	line-height: 1.55;
+}
+.trm-card-b {
+	display: flex;
+	gap: 8px;
+	justify-content: center;
+	flex-wrap: wrap;
+	margin-top: 16px;
+}
+.trm-banner {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 10px 9px 12px;
+	border-radius: 10px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+	animation: rise 0.2s var(--ease);
+}
+.trm-banner > .i {
+	flex: none;
+}
+.trm-banner.is-warn > .i {
+	color: var(--warn);
+}
+.trm-banner.is-info > .i {
+	color: var(--accent);
+}
+.trm-banner.is-bad > .i {
+	color: var(--bad);
+}
+.trm-banner.is-warn {
+	border-color: color-mix(in srgb, var(--warn) 45%, var(--line-2));
+}
+.trm-banner.is-bad {
+	border-color: var(--bad-line);
+}
+.trm-banner-t {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.trm-banner-t b {
+	font-size: 13px;
+	font-weight: 600;
+}
+.trm-banner-t span {
+	font-size: 12px;
+	color: var(--fg-2);
+	line-height: 1.4;
+}
+
+/* status bar */
+.trm-status {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	height: 30px;
+	padding: 0 12px;
+	border-top: 1px solid var(--line);
+	background: var(--surface-2);
+	font-size: 11.5px;
+	color: var(--fg-3);
+	white-space: nowrap;
+	overflow: hidden;
+	flex: none;
+}
+.trm-status .grow {
+	flex: 1;
+	min-width: 4px;
+}
+.trm-st-i {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.trm-st-i b {
+	color: var(--fg-2);
+	font-weight: 500;
+}
+.trm-ctl {
+	color: var(--fg-2);
+}
+.trm-conn {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	font-weight: 500;
+}
+.trm-conn.is-ok {
+	color: var(--ok);
+}
+.trm-conn.is-warn {
+	color: var(--warn);
+}
+.trm-conn.is-bad {
+	color: var(--bad);
+}
+.trm-conn.is-info {
+	color: var(--accent);
+}
+.trm-conn.is-wait {
+	color: var(--fg-2);
+}
+.trm-tmux {
+	color: var(--fg-3);
+}
+
+.trm-nf {
+	max-width: 520px;
+	margin: 40px auto;
+}
+
+@media (max-width: 1120px) and (min-width: 720px) {
+	.trm-hide-m {
+		display: none;
+	}
+	.trm-scheme span {
+		display: none;
+	}
+}
+
+/* Open in VS Code */
+.trm-vsc-off {
+	display: inline-flex;
+}
+.trm-vsc {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.trm-vsc-folder,
+.trm-vsc-url {
+	margin: 0;
+	font-size: 12px;
+	overflow-wrap: anywhere;
+	user-select: all;
+}
+
+.trm-close-more {
+	margin-top: 8px;
+}
+
+/* The stage fills the row below the toolbar, whatever width the page has. */
+.trm-main {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+.trm-main > .trm-stage {
+	min-width: 0;
+}
+
+/* The Files button of a session whose files cannot be reached: it looks off, but still shows why. */
+.btn.trm-files-off {
+	opacity: 0.55;
+	cursor: not-allowed;
+}

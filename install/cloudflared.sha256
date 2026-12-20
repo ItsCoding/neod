@@ -1,0 +1,7 @@
+# The cloudflared release neo installs, pinned: the .deb of the Cloudflare release (github.com/cloudflare/cloudflared/releases)
+# and its SHA-256 per architecture. install/release/build.sh downloads the file for the tarball's architecture, refuses a
+# mismatch, and stage 77 checks the file again before dpkg installs it. To bump: change the version line, take the digests
+# from the release page (the GitHub asset digests) and verify them by downloading the files once.
+# version 2026.10.7
+70b1a1e0f46033ffc8d90b406e554044ba6cbf2e4360295ef1163aed31e09393  cloudflared-linux-amd64.deb
+d9407eb6e70ac31f54978a6b408a0320b51b664a6d0b498248692d7ac56bf836  cloudflared-linux-arm64.deb

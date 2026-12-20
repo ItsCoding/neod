@@ -1,0 +1,338 @@
+import { type ChildProcess, spawn as spawnChild } from "node:child_process";
+import { chmod, rm } from "node:fs/promises";
+import { connect, createServer, type Socket } from "node:net";
+import type { Readable, Writable } from "node:stream";
+import { type IPty, spawn } from "@lydell/node-pty";
+import { keyAllowsForwarding, TERMINAL_KEY_OPTIONS } from "../key-options.js";
+import { driveScript, PASTE_SCRIPT, pasteArgs } from "../paste.js";
+import type {
+	AttachOptions,
+	PtyAttachment,
+	RemoteExit,
+	RemoteSession,
+	TerminalDriver,
+	TerminalSpec,
+} from "../ports.js";
+import { chunkOf, writePty } from "../pty.js";
+import { collectScript, SOCKET_PATH, SOCKET_PATH_MAX } from "../script.js";
+
+/** Output kept per session: replayed to a new attachment (tmux repaints the screen) and returned by `capture`. */
+const RING_BYTES = 256 * 1024;
+
+/** OSC 52 (`ESC ] 52 ; ... BEL|ST`): a copy is an event, not screen content. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and BEL are the sequence
+const CLIPBOARD_WRITE = /\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * What a new attachment is replayed. tmux repaints the screen, which never holds a copy that happened earlier; the mock
+ * replays raw output, so it leaves the clipboard sequences out (else every attach would copy again).
+ */
+const withoutClipboardWrites = (ring: Buffer): Buffer =>
+	ring.includes(0x1b)
+		? Buffer.from(
+				ring.toString("latin1").replace(CLIPBOARD_WRITE, ""),
+				"latin1",
+			)
+		: ring;
+
+interface Entry {
+	pty: IPty;
+	createdAt: number;
+	cwd: string;
+	command: string | null;
+	ring: Buffer;
+	clients: number;
+	listeners: Set<(chunk: Uint8Array) => void>;
+	/** Attachments that asked to pause: the one shared PTY is read only while nobody has. */
+	paused: number;
+	exits: Set<(code: number | null) => void>;
+}
+
+/**
+ * One local PTY per session (`/bin/sh -i`, or `/bin/sh -c <command>`), in memory. Detaching does not kill it,
+ * a mirror cannot write or resize, and the session is gone when its process exits, like a tmux session.
+ */
+export function createMockTerminal(
+	now: () => number = Date.now,
+	options: {
+		/** The environment of the paste script (its `HOME` / `XDG_CACHE_HOME` pick the folder); the server's by default. */
+		env?: NodeJS.ProcessEnv;
+		/**
+		 * The options in front of neo's key on the (pretend) machine. Like a real sshd the mock refuses every connection
+		 * through a forward when they do not allow forwarding, so the keys of the installer and of the enrolment are
+		 * tested for it. Defaults to the options neo installs.
+		 */
+		keyOptions?: string | (() => string);
+	} = {},
+): TerminalDriver {
+	const sessions = new Map<string, Entry>();
+
+	const entryFor = (id: string): Entry => {
+		const entry = sessions.get(id);
+		if (!entry) throw new Error(`no such session: ${id}`);
+		return entry;
+	};
+
+	return {
+		async ensure(spec: TerminalSpec) {
+			if (sessions.has(spec.id)) return;
+			const cwd = spec.cwd ?? process.env.HOME ?? process.cwd();
+			const pty = spawn(
+				"/bin/sh",
+				spec.command ? ["-c", spec.command] : ["-i"],
+				{
+					name: "xterm-256color",
+					cols: 80,
+					rows: 24,
+					cwd,
+					env: {
+						PATH: process.env.PATH ?? "/usr/bin:/bin",
+						HOME: process.env.HOME ?? cwd,
+						LANG: "C.UTF-8",
+						TERM: "xterm-256color",
+					},
+					encoding: null,
+				},
+			);
+			const entry: Entry = {
+				pty,
+				createdAt: now(),
+				cwd,
+				command: spec.command ?? null,
+				ring: Buffer.alloc(0),
+				clients: 0,
+				paused: 0,
+				listeners: new Set(),
+				exits: new Set(),
+			};
+			sessions.set(spec.id, entry);
+			pty.onData((data) => {
+				const chunk = Buffer.from(chunkOf(data));
+				entry.ring = Buffer.concat([entry.ring, chunk]).subarray(-RING_BYTES);
+				for (const listener of entry.listeners) listener(chunk);
+			});
+			pty.onExit(({ exitCode }) => {
+				if (sessions.get(spec.id) === entry) sessions.delete(spec.id);
+				for (const cb of entry.exits) cb(exitCode);
+			});
+		},
+
+		async list(): Promise<RemoteSession[]> {
+			return [...sessions].map(([id, entry]) => ({
+				id,
+				name: `neo-${id}`,
+				createdAt: entry.createdAt,
+				attachedClients: entry.clients,
+				paneCommand: entry.command ?? "sh",
+				cwd: entry.cwd,
+			}));
+		},
+
+		async adopt() {
+			throw new Error("the mock host has no sessions that neod did not start");
+		},
+
+		async attach(id: string, options: AttachOptions): Promise<PtyAttachment> {
+			const entry = entryFor(id);
+			const control = options.mode === "control";
+			if (control) entry.pty.resize(options.cols, options.rows);
+			entry.clients += 1;
+			let open = true;
+			let paused = false;
+			const setPaused = (value: boolean) => {
+				if (paused === value) return;
+				paused = value;
+				entry.paused += value ? 1 : -1;
+				if (value && entry.paused === 1) entry.pty.pause();
+				if (!value && entry.paused === 0) entry.pty.resume();
+			};
+			let onData: ((chunk: Uint8Array) => void) | undefined;
+			let onExit: ((code: number | null) => void) | undefined;
+			const forward = (chunk: Uint8Array) => onData?.(chunk);
+			const exited = (code: number | null) => onExit?.(code);
+			entry.listeners.add(forward);
+			entry.exits.add(exited);
+			const close = () => {
+				if (!open) return;
+				setPaused(false);
+				open = false;
+				entry.clients -= 1;
+				entry.listeners.delete(forward);
+				entry.exits.delete(exited);
+			};
+			return {
+				pause: () => open && setPaused(true),
+				resume: () => setPaused(false),
+				onData(cb) {
+					onData = cb;
+					const replay =
+						options.replay === false
+							? Buffer.alloc(0)
+							: withoutClipboardWrites(entry.ring);
+					if (replay.length > 0) queueMicrotask(() => open && cb(replay));
+				},
+				onExit(cb) {
+					onExit = cb;
+				},
+				write(data) {
+					if (control && open) writePty(entry.pty, data);
+				},
+				resize(cols, rows) {
+					if (control && open) entry.pty.resize(cols, rows);
+				},
+				close,
+			};
+		},
+
+		async kill(id) {
+			const entry = sessions.get(id);
+			if (!entry) return;
+			sessions.delete(id);
+			entry.pty.kill();
+		},
+
+		async capture(id, lines) {
+			const text = entryFor(id).ring.toString("utf8").replaceAll("\r\n", "\n");
+			return text.split("\n").slice(-lines).join("\n");
+		},
+
+		// The mock's sessions run on this machine: the real script runs here, with no ssh in between.
+		async storePaste({ name, size, stream, signal }) {
+			return driveScript(
+				localScript(pasteArgs("store", name, size), options.env),
+				{ stream, signal },
+			);
+		},
+
+		// The same for the VS Code server's scripts.
+		async runScript({ script, args, stdin, timeoutMs, signal, onLine }) {
+			return collectScript(
+				spawnChild("/bin/sh", ["-c", script, "neo-script", ...(args ?? [])], {
+					stdio: ["pipe", "pipe", "pipe"],
+					env: options.env ?? process.env,
+				}),
+				{ stdin, timeoutMs, signal, onLine },
+			);
+		},
+
+		// The mock's machines are this machine: the "forward" is a small relay between two unix sockets of it, made the way
+		// ssh makes it (an old file replaced, mode 0660), so the VS Code service works in dev mode and in tests.
+		async openTunnel({ localSocket, remoteSocket }) {
+			for (const path of [localSocket, remoteSocket]) {
+				if (!SOCKET_PATH.test(path) || path.length > SOCKET_PATH_MAX)
+					throw new Error("not a socket path");
+			}
+			await rm(localSocket, { force: true });
+			const open = new Set<Socket>();
+			let said = "";
+			let channels = 0;
+			const server = createServer((client) => {
+				const keyOptions =
+					typeof options.keyOptions === "function"
+						? options.keyOptions()
+						: (options.keyOptions ?? TERMINAL_KEY_OPTIONS);
+				if (!keyAllowsForwarding(keyOptions)) {
+					// What ssh (LogLevel INFO) prints when sshd refuses the stream-local channel: ssh stays up. A missing socket reads the same.
+					if (said.length < 8192)
+						said += `channel ${channels++}: open failed: connect failed: open failed\n`;
+					client.destroy();
+					return;
+				}
+				const upstream = connect(remoteSocket);
+				open.add(client);
+				open.add(upstream);
+				client.pipe(upstream).pipe(client);
+				const drop = () => {
+					client.destroy();
+					upstream.destroy();
+					open.delete(client);
+					open.delete(upstream);
+				};
+				client.on("error", drop);
+				upstream.on("error", drop);
+				client.on("close", drop);
+				upstream.on("close", drop);
+			});
+			await new Promise<void>((resolve, reject) => {
+				server.once("error", reject);
+				server.listen(localSocket, () => resolve());
+			});
+			await chmod(localSocket, 0o660);
+			const listeners: Array<(code: number | null, stderr: string) => void> =
+				[];
+			let ended = false;
+			const finish = () => {
+				if (ended) return;
+				ended = true;
+				for (const socket of open) socket.destroy();
+				server.close();
+				void rm(localSocket, { force: true });
+				for (const cb of listeners.splice(0)) cb(null, said);
+			};
+			server.once("error", finish);
+			return {
+				close: finish,
+				onExit(cb) {
+					if (ended) cb(null, said);
+					else listeners.push(cb);
+				},
+				stderr: () => said,
+			};
+		},
+
+		async paneCwd(id) {
+			return sessions.get(id)?.cwd ?? null;
+		},
+
+		async removePaste(_target, name) {
+			await driveScript(
+				localScript(pasteArgs("remove", name), options.env),
+				{},
+			);
+		},
+
+		async sweepPaste() {
+			await driveScript(localScript(pasteArgs("sweep"), options.env), {});
+		},
+
+		// The mock's "machines" are this machine: the command runs here, with no ssh in between.
+		async spawnRemote({ command }) {
+			const [file, ...args] = command;
+			if (!file) throw new Error("no command");
+			const child = spawnChild(file, args, {
+				stdio: ["pipe", "pipe", "pipe"],
+				env: options.env ?? process.env,
+			});
+			let stderr = "";
+			child.stderr?.on("data", (chunk: Buffer) => {
+				if (stderr.length < 64 * 1024) stderr += chunk.toString("utf8");
+			});
+			child.stdin?.on("error", () => {});
+			const exited = new Promise<RemoteExit>((resolve) => {
+				child.once("error", (error) =>
+					resolve({
+						code: 127,
+						stderr: error.message,
+					}),
+				);
+				child.once("close", (code) => resolve({ code, stderr }));
+			});
+			return {
+				stdin: child.stdin as Writable,
+				stdout: child.stdout as Readable,
+				exited,
+				kill: () => {
+					child.stdin?.destroy();
+					child.kill();
+				},
+			};
+		},
+	};
+}
+
+function localScript(args: string[], env?: NodeJS.ProcessEnv): ChildProcess {
+	return spawnChild("/bin/sh", ["-c", PASTE_SCRIPT, ...args], {
+		stdio: ["pipe", "pipe", "pipe"],
+		env: env ?? process.env,
+	});
+}

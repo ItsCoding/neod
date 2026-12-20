@@ -1,0 +1,55 @@
+import { once } from "node:events";
+import type { FastifyInstance } from "fastify";
+
+/** The first file descriptor systemd passes to a service (SD_LISTEN_FDS_START). */
+const SD_LISTEN_FDS_START = 3;
+
+/** Where the public service accepts connections. */
+export type ListenTarget =
+	{ kind: "fd"; fd: number } | { kind: "tcp"; port: number };
+
+/**
+ * Where the service listens. In the unit it is the one socket that neo-drop-public.socket passes (systemd sets `LISTEN_PID` to the
+ * pid of the service and `LISTEN_FDS=1`): the service has no TCP port, no socket path and no way to make one (the unit allows
+ * AF_UNIX only, and denies every IP address). A TCP port on loopback is for the tests and a development setup only
+ * (`NEO_DROP_PUBLIC_PORT`; the unit never sets it, and verify.sh checks that). Neither: the service does not start.
+ */
+export function listenTargetOf(
+	env: {
+		LISTEN_FDS?: string;
+		LISTEN_PID?: string;
+		NEO_DROP_PUBLIC_PORT?: number;
+	},
+	pid: number,
+): ListenTarget {
+	if (env.LISTEN_FDS !== undefined) {
+		if (env.LISTEN_PID !== String(pid) || env.LISTEN_FDS !== "1") {
+			throw new Error(
+				"LISTEN_FDS is not for this process or does not name exactly one socket",
+			);
+		}
+		return { kind: "fd", fd: SD_LISTEN_FDS_START };
+	}
+	if (env.NEO_DROP_PUBLIC_PORT !== undefined) {
+		return { kind: "tcp", port: env.NEO_DROP_PUBLIC_PORT };
+	}
+	throw new Error(
+		"nothing to listen on: no socket from systemd (LISTEN_FDS) and no NEO_DROP_PUBLIC_PORT",
+	);
+}
+
+/**
+ * Starts listening. Not `app.listen({ fd })`: Fastify reads the address of the listening server to log it, and a unix socket has
+ * none it can use.
+ */
+export async function listenOn(
+	app: FastifyInstance,
+	target: ListenTarget,
+): Promise<void> {
+	await app.ready();
+	const listening = once(app.server, "listening");
+	if (target.kind === "fd") app.server.listen({ fd: target.fd });
+	// Loopback only: this is the test and development path.
+	else app.server.listen({ port: target.port, host: "127.0.0.1" });
+	await listening;
+}

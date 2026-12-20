@@ -1,0 +1,323 @@
+/* Drop app. Prefix .drp-. Tokens only; both themes. Width rules ask the app frame (`@container app`), never the viewport. */
+.drp {
+	max-width: 960px;
+	margin-inline: auto;
+}
+.drp-body {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.drp-actions {
+	display: flex;
+	gap: 8px;
+}
+
+/* "Send to" with no other device: what to do next */
+.drp-send-empty {
+	margin: 0;
+	padding: 8px 10px;
+	max-width: 240px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+/* The place to put things */
+.drp-zone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 10px;
+	padding: 22px 16px;
+	text-align: center;
+	color: var(--fg-2);
+	background: var(--surface);
+	border: 1.5px dashed var(--line-2);
+	border-radius: var(--r-md);
+}
+.drp-zone.is-over {
+	border-color: var(--accent);
+	background: var(--surface-2);
+}
+.drp-zone-text {
+	margin: 0;
+	font-size: 13px;
+}
+.drp-zone-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+.drp-text {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 8px;
+	width: min(520px, 100%);
+	text-align: left;
+}
+
+/* Uploads in progress */
+.drp-transfers {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.drp-transfer {
+	padding: 10px 12px;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.drp-transfer-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 8px;
+	font-size: 13px;
+}
+.drp-transfer-head b {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.drp-transfer-head .muted {
+	margin-left: auto;
+	font-size: 12px;
+}
+
+/* The history */
+.drp-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.drp-item {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: start;
+	gap: 12px;
+	padding: 12px 14px;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.drp-item-ic {
+	display: grid;
+	place-items: center;
+	width: 34px;
+	height: 34px;
+	color: var(--fg-2);
+	background: var(--surface-2);
+	border-radius: var(--r-md);
+}
+.drp-item-main {
+	min-width: 0;
+}
+.drp-item-name {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	overflow-wrap: anywhere;
+}
+.drp-item-text {
+	margin: 6px 0 0;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg-2);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 7.5em;
+	overflow: hidden;
+}
+.drp-item-meta {
+	margin-top: 4px;
+	font-size: 12px;
+}
+.drp-item-acts {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+
+/* Usage */
+.drp-foot {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding-top: 6px;
+}
+.drp-foot-note {
+	margin: 0;
+	font-size: 12px;
+}
+
+/* Settings */
+.drp-sections > * + * {
+	margin-top: 32px;
+}
+.drp-form {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+	max-width: 520px;
+}
+.drp-tokens {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.drp-token {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 14px;
+	padding: 10px 14px;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	font-size: 13px;
+}
+.drp-token-main {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin-right: auto;
+}
+.drp-guide {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.drp-steps {
+	margin: 0;
+	padding-left: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.drp-steps code {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+/* A narrow frame (a phone, or a small window): the actions go under the text */
+@container app (max-width: 719.98px) {
+	.drp-item {
+		grid-template-columns: auto minmax(0, 1fr);
+	}
+	.drp-item-acts {
+		grid-column: 1 / -1;
+		justify-content: flex-start;
+	}
+	/* the one destructive icon sits at the far end of the row, away from Download */
+	.drp-item-acts .drp-item-del {
+		margin-inline-start: auto;
+	}
+	.drp-zone {
+		padding: 16px 12px;
+	}
+}
+
+/* The card that asks before a share from the OS menu is kept */
+.drp-share {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.drp-share li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 12px;
+	overflow-wrap: anywhere;
+}
+.drp-share-text {
+	flex-basis: 100%;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg-2);
+	white-space: pre-wrap;
+}
+
+/* Rooms */
+.drp-qr-wrap {
+	display: flex;
+	gap: 18px;
+	align-items: flex-start;
+	margin-top: 16px;
+}
+.drp-qr {
+	flex: none;
+	width: 168px;
+	height: 168px;
+	border-radius: var(--r-md);
+	border: 1px solid var(--line);
+	background: white;
+}
+.drp-room-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 14px;
+}
+.drp-room-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-right: auto;
+	overflow-wrap: anywhere;
+}
+.drp-room-here {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	font-size: 13px;
+}
+.drp-room-members {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.drp-item-direct .drp-item-ic {
+	color: var(--accent);
+}
+.drp-direct {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 14px;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+
+@container app (max-width: 719.98px) {
+	.drp-qr-wrap {
+		flex-direction: column;
+	}
+}

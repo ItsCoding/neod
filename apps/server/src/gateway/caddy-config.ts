@@ -1,0 +1,830 @@
+import {
+	type GatewayNames,
+	type GatewayRoute,
+	internalHost,
+	isUnixUpstream,
+	NeoError,
+	panelHost,
+	panelOrigin,
+	type RouteAccess,
+	type RouteUpstream,
+	zoneOf,
+} from "@neo/shared";
+import {
+	IGNORE_PATH,
+	type SleepInput,
+	sleepHandlers,
+	sleepHeartbeatServer,
+	sleepLogging,
+	sleepServerLogs,
+} from "./caddy-sleep.js";
+import {
+	AUTH_DOWN,
+	authDownExpression,
+	type ClientKind,
+	NOT_FOUND,
+	pageRoutes,
+	refusal,
+	TUNNEL_NOT_FOUND,
+	TUNNEL_UPSTREAM_DOWN,
+	UPSTREAM_DOWN,
+	UPSTREAM_DOWN_EXPRESSION,
+} from "./pages.js";
+
+// The one builder of Caddy's configuration (S1): JSON built from objects, never the Caddyfile adapter and never a string
+// template. Golden files in __golden__/ pin its output. Every string that comes from the owner passed a schema of
+// @neo/shared that refuses braces; assertNoPlaceholders (placeholders.ts) checks the result again before every load.
+
+/**
+ * A public name the Cloudflare Tunnel serves (3.8): one label under the owner's base domain, never below the internal
+ * zone. `upstream` goes to a stack on neo-proxy, `ingress` to neo's own tunnel listener (the hooks and the panel), `drop` to
+ * neo Drop's public service (its links), which is its own process behind its own unix socket and never the panel's listener.
+ */
+export interface TunnelRoute {
+	host: string;
+	to:
+		| { kind: "upstream"; upstream: RouteUpstream }
+		| { kind: "ingress" }
+		| { kind: "drop" };
+	/** `/hooks/` limits the route to the webhook paths (the hooks hostname). */
+	pathPrefix: "/hooks/" | null;
+}
+
+/**
+ * The tunnel server (D16): `127.0.0.1:<port>` only, reached through cloudflared. `ingressPort` is neo's own tunnel
+ * listener (`NEO_TUNNEL_INGRESS_PORT`); an `ingress` route may only name `hooksHostname` or `panelHostname`.
+ */
+export interface CaddyTunnelInput {
+	port: number;
+	ingressPort: number;
+	hooksHostname: string | null;
+	panelHostname: string | null;
+	routes: TunnelRoute[];
+	/** neo Drop's public hostname and the unix socket of its public service (an absolute path ending in .sock); both set when there is a `drop` route. */
+	dropHostname?: string | null;
+	dropSocket?: string;
+}
+
+export const TUNNEL_DEFAULT_PORT = 8444;
+/**
+ * neo's service-auth listener (Desktop view), asked by Caddy for every request of an `auth: "neo"` route. It listens on a
+ * Unix socket in a directory only neo can write (`RuntimeDirectory=neo`), not on a TCP port: whoever can bind the socket
+ * path is the authority for every desktop-only app, and on a loopback port that would be any local process.
+ */
+export const SVC_AUTH_DEFAULT_SOCKET = "/run/neo/svc-auth.sock";
+/** The `X-Neo-Listener` value Caddy writes on a request to the service-auth listener. */
+export const SVC_AUTH_LISTENER = "svc-auth";
+/** The grant cookie of a desktop-only app (a `__Host-` cookie: Secure, host-only, Path=/). */
+export const SVC_COOKIE = "__Host-neo_svc";
+/** The path prefix on a desktop-only host that belongs to neo's listener and never reaches the app. */
+export const SVC_WELL_KNOWN = "/.well-known/neo-desktop/";
+
+export interface CaddyInput {
+	names: GatewayNames;
+	/** The addresses the internal server listens on; a missing one leaves only the other. */
+	listen: { lan: string | null; tailscale: string | null };
+	/** The LAN's network (`192.168.1.0/24`), for the `lan` route access; the private ranges when unknown. */
+	lanCidr?: string | null;
+	panelPort: number;
+	routes: GatewayRoute[];
+	issuer: "acme" | "internal";
+	acmeCa: "production" | "staging";
+	/** The file the DNS token is read from (`{file.<path>}`); only the path is in the configuration. */
+	tokenFile: string;
+	adminSocket: string;
+	storageRoot: string;
+	tunnel?: CaddyTunnelInput;
+	/**
+	 * The Unix socket of neo's service-auth listener, which every `auth: "neo"` route asks. Default
+	 * `SVC_AUTH_DEFAULT_SOCKET`.
+	 */
+	svcAuthSocket?: string;
+	/**
+	 * The https origins that may frame an internal app (`frame-ancestors`): the panel, and a published panel name of
+	 * the same site. Default: the panel's own origin.
+	 */
+	panelOrigins?: string[];
+	/**
+	 * With the state lock: Caddy also gets a certificate for the panel's own name (an exact name, not the wildcard), which the lock
+	 * page serves before the encrypted volume is open (a helper copies it to /etc/neo/unlock-tls). Absent or false: the
+	 * configuration is exactly what it was before the state lock existed.
+	 */
+	unlockCertificate?: boolean;
+	/**
+	 * Stacks with Sleep when idle (`caddy-sleep.ts`). Absent, or without routes: the configuration is exactly what it
+	 * is without the feature.
+	 */
+	sleep?: SleepInput;
+}
+
+export type CaddyConfig = Record<string, unknown>;
+
+const ACME_CA = {
+	production: "https://acme-v02.api.letsencrypt.org/directory",
+	staging: "https://acme-staging-v02.api.letsencrypt.org/directory",
+} as const;
+
+/** What a terminal or console socket survives of a configuration reload; clients reconnect afterwards anyway. */
+export const STREAM_CLOSE_DELAY = "5m";
+
+/** 100.64.0.0/10: Tailscale's IPv4 range. */
+export const TAILNET_CIDR = "100.64.0.0/10";
+const PRIVATE_RANGES = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
+
+const FILE_PATH = /^\/[A-Za-z0-9._/-]{1,200}$/;
+const IPV4 = /^(\d{1,3})(\.\d{1,3}){3}$/;
+
+function mustBe(ok: boolean, what: string): void {
+	if (!ok)
+		throw new NeoError(
+			"INTERNAL",
+			`The gateway configuration was not built: ${what}`,
+		);
+}
+
+/** Caddy's `dial`: `host:port`, or `unix/<absolute path>` (so `unix//run/x.sock`) for the VS Code route's socket. */
+function dial(u: RouteUpstream): string {
+	if (!isUnixUpstream(u)) return `${u.host}:${u.port}`;
+	mustBe(FILE_PATH.test(u.path), "the socket of an upstream is not a path");
+	return `unix/${u.path}`;
+}
+
+/**
+ * One `replace` rule of Caddy's header ops (Go RE2). Every rule is applied to every line of the header, in order.
+ */
+interface HeaderReplacement {
+	search_regexp: string;
+	replace: string;
+}
+
+/**
+ * Removes the `frame-ancestors` directive from a Content-Security-Policy value, and nothing else. A value is one policy
+ * (`;` between directives) or several (`,` between policies); the directive can stand first, in the middle or last, with
+ * or without a source list, in any case. The match takes the delimiter in front of the directive (or the start of the
+ * value) and the one behind it, and puts back the one behind it (`$2`), so `a; frame-ancestors x; b` becomes `a; b`,
+ * `a; frame-ancestors x` becomes `a`, and `a, frame-ancestors x; b` keeps a boundary. The name must be followed by
+ * white space, a delimiter or the end, so a longer name that only starts with it (`frame-ancestors-x`) stays. No braces:
+ * Caddy reads `{...}` in a regexp as a placeholder, and the placeholder guard (placeholders.ts) refuses any other.
+ */
+const FRAME_ANCESTORS = String.raw`(?i)(^|[;,])\s*frame-ancestors(?:\s[^;,]*)?([;,]|$)`;
+/**
+ * A match takes the delimiter behind the directive, so two directives in a row (`frame-ancestors a; frame-ancestors b`)
+ * need a second pass for the second one; a browser enforces the first of a repeated directive, and removing only that
+ * would turn the second into the enforced one. Three passes remove up to four of them in one line, more than any real
+ * app sends; what would still remain only makes the app unframable, never frameable by a site that is not the panel.
+ */
+const FRAME_ANCESTORS_PASSES = 3;
+/** A directive that stood first leaves a delimiter at the start of the value. */
+const LEADING_DELIMITER = String.raw`^\s*[;,]\s*`;
+
+/** The rules that turn a Content-Security-Policy value into the same value without its `frame-ancestors`. */
+export const FRAME_ANCESTORS_STRIP: readonly HeaderReplacement[] = [
+	...Array.from({ length: FRAME_ANCESTORS_PASSES }, () => ({
+		search_regexp: FRAME_ANCESTORS,
+		replace: "$2",
+	})),
+	{ search_regexp: LEADING_DELIMITER, replace: "" },
+];
+
+/** The two headers whose `frame-ancestors` the gateway removes (the report-only one is stripped too: it only reports). */
+export const CSP_HEADERS = [
+	"Content-Security-Policy",
+	"Content-Security-Policy-Report-Only",
+] as const;
+
+/** `remote_ip` ranges of a route's access, or null for "anyone who reaches the listener". */
+function accessRanges(
+	access: RouteAccess,
+	lanCidr: string | null | undefined,
+): string[] | null {
+	switch (access.kind) {
+		case "any":
+			return null;
+		case "lan":
+			return lanCidr ? [lanCidr] : PRIVATE_RANGES;
+		case "tailnet":
+			return [TAILNET_CIDR];
+		case "cidrs":
+			return [...access.cidrs];
+	}
+}
+
+/**
+ * The `transport` of a reverse_proxy to this upstream: none for http, TLS settings for https. Shared by the internal routes
+ * and the tunnel server, so a public name reaches an https device the way its internal name does.
+ */
+function upstreamTransport(
+	upstream: RouteUpstream,
+): Record<string, unknown> | undefined {
+	if (upstream.scheme !== "https") return undefined;
+	// Caddy dials the pinned IPv4 but must verify the certificate for the name the owner typed: without `server_name`
+	// it would verify against the IP, which a certificate for a host name never covers (a 502 for a healthy device).
+	const serverName = upstream.tlsInsecure ? undefined : upstream.serverName;
+	if (serverName !== undefined)
+		mustBe(
+			/^[a-z0-9.-]{1,253}$/.test(serverName) && !IPV4.test(serverName),
+			"the server name of an upstream is not a host name",
+		);
+	return {
+		protocol: "http",
+		tls: upstream.tlsInsecure
+			? { insecure_skip_verify: true }
+			: serverName !== undefined
+				? { server_name: serverName }
+				: {},
+	};
+}
+
+/**
+ * A reverse_proxy to one upstream. Caddy sets `X-Neo-Listener` itself and replaces whatever the client sent
+ * (`set` overwrites), and `X-Forwarded-For` is the one client address Caddy saw, written as the placeholder
+ * `{http.vars.client_ip}`. `X-Forwarded-Proto` and `X-Forwarded-Host` are Caddy's own for an untrusted client.
+ */
+function reverseProxy(
+	upstream: RouteUpstream,
+	app?: { desktopOnly: boolean },
+): Record<string, unknown> {
+	const requestHeaders: Record<string, unknown> = {
+		set: {
+			"X-Neo-Listener": ["internal"],
+			"X-Forwarded-For": ["{http.vars.client_ip}"],
+		},
+	};
+	const headers: Record<string, unknown> = { request: requestHeaders };
+	if (app?.desktopOnly) {
+		// The grant never reaches the app: stripped from every `Cookie` line, first or later in the line (spike 4.4).
+		requestHeaders.replace = {
+			Cookie: [
+				{ search_regexp: `^${SVC_COOKIE}=[^;]*;?\\s*`, replace: "" },
+				{ search_regexp: `;\\s*${SVC_COOKIE}=[^;]*`, replace: "" },
+			],
+		};
+	}
+	if (app) {
+		// The app's own framing policy goes (an internal app is framed by the panel, FA): `X-Frame-Options` is removed and
+		// `frame-ancestors` is cut out of its Content-Security-Policy lines, every other directive stays. neo's own
+		// `frame-ancestors` is added by `frameAncestorsHeader`, a handler in front of this one: Caddy applies `add` before
+		// `replace` inside one set of header operations, so an `add` here would be cut out again.
+		headers.response = {
+			delete: ["X-Frame-Options"],
+			replace: Object.fromEntries(
+				CSP_HEADERS.map((name) => [name, FRAME_ANCESTORS_STRIP]),
+			),
+		};
+	}
+	const handler: Record<string, unknown> = {
+		handler: "reverse_proxy",
+		upstreams: [{ dial: dial(upstream) }],
+		headers,
+		stream_close_delay: STREAM_CLOSE_DELAY,
+	};
+	const transport = upstreamTransport(upstream);
+	if (transport) handler.transport = transport;
+	return handler;
+}
+
+/** The `@id` of the panel's route: the uninstaller deletes it by this id from the Caddy that keeps running. */
+export const PANEL_ROUTE_ID = "neo-panel";
+
+/**
+ * neo's `frame-ancestors 'self' <panel origins>`, written when the response headers go out (`deferred`), after the reverse
+ * proxy has copied the app's headers (already without its own `frame-ancestors`). Only the app itself (`'self'`: apps
+ * that frame their own pages, such as Home Assistant add-on panels, Proxmox consoles or Grafana embeds, keep working)
+ * and the panel can frame the app; a page of any other origin cannot, which is what the app's own `X-Frame-Options` or
+ * policy protected against.
+ */
+function frameAncestorsHeader(
+	frameAncestors: string[],
+): Record<string, unknown> {
+	return {
+		handler: "headers",
+		response: {
+			deferred: true,
+			add: {
+				"Content-Security-Policy": [
+					`frame-ancestors 'self' ${frameAncestors.join(" ")}`,
+				],
+			},
+		},
+	};
+}
+
+/** The panel's own route (its policy is its own): a plain reverse proxy. */
+function route(
+	host: string,
+	upstream: RouteUpstream,
+	ranges: string[] | null,
+	id?: string,
+): Record<string, unknown> {
+	return {
+		...(id ? { "@id": id } : {}),
+		match: [
+			{
+				host: [host],
+				...(ranges ? { remote_ip: { ranges } } : {}),
+			},
+		],
+		handle: [reverseProxy(upstream)],
+		terminal: true,
+	};
+}
+
+/** The route of an internal app that needs no sign-in at the gateway (`auth: "none"`): the panel can frame it (FA). */
+function appRoute(
+	host: string,
+	upstream: RouteUpstream,
+	ranges: string[] | null,
+	frameAncestors: string[],
+	sleep: Record<string, unknown>[],
+): Record<string, unknown> {
+	return {
+		match: [
+			{
+				host: [host],
+				...(ranges ? { remote_ip: { ranges } } : {}),
+			},
+		],
+		handle: [
+			frameAncestorsHeader(frameAncestors),
+			...sleep,
+			reverseProxy(upstream, { desktopOnly: false }),
+		],
+		terminal: true,
+	};
+}
+
+/** A request to neo's service-auth listener: same loopback proxy shape for the well-known path and the auth subrequest. */
+function svcAuthProxy(
+	socket: string,
+	set: Record<string, string[]>,
+): Record<string, unknown> {
+	return {
+		handler: "reverse_proxy",
+		upstreams: [{ dial: `unix/${socket}` }],
+		headers: {
+			request: {
+				set: {
+					"X-Neo-Listener": [SVC_AUTH_LISTENER],
+					"X-Forwarded-For": ["{http.vars.client_ip}"],
+					"X-Forwarded-Host": ["{http.request.host}"],
+					...set,
+				},
+			},
+		},
+		// A hung listener must not hold every request open (Caddy's default is no timeout); both fail closed (502/504).
+		transport: {
+			protocol: "http",
+			dial_timeout: "2s",
+			response_header_timeout: "5s",
+		},
+	};
+}
+
+/**
+ * The route of a desktop-only app (`auth: "neo"`): one `subroute` handler (M0, `desktop-forward-auth-spike.md` section 3).
+ * 1. `/.well-known/neo-desktop/*` goes to neo's listener and never to the app (the ticket exchange).
+ * 2. Everything else asks the listener first (`GET /check` with the original method, host, URI and upgrade). Only a 2xx
+ *    continues; every other answer (and a dead, hung or garbling listener) is written to the client as it came and the
+ *    app is never asked. The `handle_response` must match the 2xx class and nothing else: a matcher for 4xx or none at
+ *    all is an authentication bypass (the denial matrix of the real-host spike sees both).
+ * 3. The app, with the grant cookie stripped from its request, its own framing policy replaced by neo's `frame-ancestors`
+ *    (FA, as every internal app).
+ */
+function desktopOnlyRoute(
+	host: string,
+	upstream: RouteUpstream,
+	ranges: string[] | null,
+	svcAuthSocket: string,
+	frameAncestors: string[],
+	sleep: Record<string, unknown>[],
+): Record<string, unknown> {
+	const wellKnown = {
+		match: [{ path: [`${SVC_WELL_KNOWN}*`] }],
+		handle: [svcAuthProxy(svcAuthSocket, {})],
+		terminal: true,
+	};
+	const authCheck = {
+		...svcAuthProxy(svcAuthSocket, {
+			"X-Forwarded-Method": ["{http.request.method}"],
+			"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"],
+		}),
+		rewrite: { method: "GET", uri: "/check" },
+		handle_response: [
+			{
+				match: { status_code: [2] },
+				// Caddy's own adapter output for the 2xx case: a route with a no-op handler, so continuing does not
+				// depend on an unspecified edge of an empty `routes`.
+				routes: [{ handle: [{ handler: "vars" }] }],
+			},
+		],
+	};
+	return {
+		match: [
+			{
+				host: [host],
+				...(ranges ? { remote_ip: { ranges } } : {}),
+			},
+		],
+		handle: [
+			{
+				handler: "subroute",
+				routes: [
+					wellKnown,
+					{
+						handle: [
+							authCheck,
+							frameAncestorsHeader(frameAncestors),
+							// Only after the grant check: whoever may not use the app cannot wake it either.
+							...sleep,
+							reverseProxy(upstream, { desktopOnly: true }),
+						],
+						terminal: true,
+					},
+				],
+			},
+		],
+		terminal: true,
+	};
+}
+
+/** The server's `errors`: an app that does not answer (502, 503, 504) gets a page instead of Caddy's empty body. */
+function errorRoutes(
+	def: typeof UPSTREAM_DOWN,
+	frameAncestors: readonly string[] | null,
+	/** The internal server's: a failure of neo's sign-in check (its listener socket) is not the app's. */
+	svcAuthSocket?: string,
+): Record<string, unknown> {
+	return {
+		routes: [
+			...(svcAuthSocket === undefined
+				? []
+				: pageRoutes(AUTH_DOWN, frameAncestors, {
+						expression: authDownExpression(svcAuthSocket),
+					})),
+			...pageRoutes(def, frameAncestors, {
+				expression: UPSTREAM_DOWN_EXPRESSION,
+			}),
+		],
+	};
+}
+
+/**
+ * The client networks a refusal tells apart, most specific first; "other" is whatever matched none. The LAN's own network
+ * comes before the other private ranges (it is inside them) and is there only when the gateway knows it.
+ */
+function clientKinds(lanCidr: string | null | undefined): ReadonlyArray<{
+	kind: ClientKind;
+	match: Record<string, unknown>;
+}> {
+	return [
+		{ kind: "tailnet", match: { remote_ip: { ranges: [TAILNET_CIDR] } } },
+		...(lanCidr
+			? [{ kind: "lan" as const, match: { remote_ip: { ranges: [lanCidr] } } }]
+			: []),
+		{ kind: "private", match: { remote_ip: { ranges: PRIVATE_RANGES } } },
+		{ kind: "other", match: {} },
+	];
+}
+
+/**
+ * What a client gets for a name whose access (`remote_ip`) did not admit it: the name exists, so it is a 403 that says
+ * so and which kind of network this request came from (not who may open it, not what is behind it), never the generic
+ * 404 of a name nobody serves. It stands after every app route, so a client that is admitted never reaches it.
+ */
+function refusalRoute(
+	route: GatewayRoute,
+	host: string,
+	frameAncestors: readonly string[],
+	lanCidr: string | null | undefined,
+): Record<string, unknown> | null {
+	if (route.access.kind === "any") return null;
+	return {
+		match: [{ host: [host] }],
+		handle: [
+			{
+				handler: "subroute",
+				routes: clientKinds(lanCidr).flatMap(({ kind, match }) =>
+					pageRoutes(refusal(host, kind), frameAncestors, { ...match }),
+				),
+			},
+		],
+		terminal: true,
+	};
+}
+
+const HTTPS_ORIGIN =
+	/^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/;
+
+const TUNNEL_HOST =
+	/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * The `tunnel` server: loopback only, trusting `Cf-Connecting-Ip` from cloudflared (and nowhere else), every route sets
+ * `X-Neo-Listener: tunnel` and the one client address itself (a value the client sent is overwritten), the last route
+ * answers 404. No internal name is ever on it and no public name on the internal server (the builder refuses both).
+ */
+function tunnelServer(
+	tunnel: CaddyTunnelInput,
+	names: GatewayNames,
+	sleep?: SleepInput,
+): Record<string, unknown> {
+	mustBe(
+		Number.isInteger(tunnel.port) && tunnel.port >= 1 && tunnel.port <= 65535,
+		"the tunnel port",
+	);
+	mustBe(
+		Number.isInteger(tunnel.ingressPort) &&
+			tunnel.ingressPort >= 1 &&
+			tunnel.ingressPort <= 65535,
+		"the tunnel ingress port",
+	);
+	const zone = zoneOf(names);
+	const seen = new Set<string>();
+	for (const r of tunnel.routes) {
+		mustBe(
+			r.host.length <= 253 && TUNNEL_HOST.test(r.host),
+			"a tunnel host name",
+		);
+		mustBe(
+			r.host !== zone && !r.host.endsWith(`.${zone}`),
+			"a tunnel name below the internal zone",
+		);
+		if (r.to.kind === "ingress")
+			mustBe(
+				r.host === tunnel.hooksHostname || r.host === tunnel.panelHostname,
+				"an ingress route on a name that is neither the hooks nor the panel hostname",
+			);
+		if (r.to.kind === "drop") {
+			mustBe(
+				r.host === tunnel.dropHostname,
+				"a drop route on a name that is not the Drop hostname",
+			);
+			mustBe(
+				r.pathPrefix === null &&
+					typeof tunnel.dropSocket === "string" &&
+					/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(tunnel.dropSocket) &&
+					!tunnel.dropSocket.includes(".."),
+				"the Drop socket",
+			);
+		} else {
+			// The Drop name reaches neo-drop-public only: never the panel's listener, never a stack.
+			mustBe(
+				tunnel.dropHostname == null || r.host !== tunnel.dropHostname,
+				"the Drop hostname on a route that is not the Drop route",
+			);
+		}
+		const key = `${r.host}${r.pathPrefix ?? ""}`;
+		mustBe(!seen.has(key), "a tunnel name twice");
+		seen.add(key);
+	}
+	const proxy = (
+		dialTo: string,
+		transport?: Record<string, unknown>,
+	): Record<string, unknown> => ({
+		handler: "reverse_proxy",
+		upstreams: [{ dial: dialTo }],
+		headers: {
+			request: {
+				set: {
+					"X-Neo-Listener": ["tunnel"],
+					"X-Forwarded-For": ["{http.vars.client_ip}"],
+					// cloudflared is a trusted proxy here, so Caddy would keep whatever X-Forwarded-Host or -Proto the
+					// visitor sent. The tunnel is reached through Cloudflare's TLS edge only, and the host is the one the
+					// route's `host` matcher accepted, so both values are neo's own.
+					"X-Forwarded-Proto": ["https"],
+					"X-Forwarded-Host": ["{http.request.host}"],
+				},
+			},
+		},
+		stream_close_delay: STREAM_CLOSE_DELAY,
+		...(transport ? { transport } : {}),
+	});
+	const routes = [...tunnel.routes]
+		.sort(
+			(a, b) =>
+				a.host.localeCompare(b.host) ||
+				(a.pathPrefix ?? "~").localeCompare(b.pathPrefix ?? "~"),
+		)
+		.map((r) => ({
+			match: [
+				{
+					host: [r.host],
+					...(r.pathPrefix ? { path: [`${r.pathPrefix}*`] } : {}),
+				},
+			],
+			handle: [
+				...(r.to.kind === "upstream"
+					? sleepHandlers(sleep, `public:${r.host}`)
+					: []),
+				r.to.kind === "ingress"
+					? proxy(`127.0.0.1:${tunnel.ingressPort}`)
+					: r.to.kind === "drop"
+						? proxy(`unix/${tunnel.dropSocket}`)
+						: proxy(dial(r.to.upstream), upstreamTransport(r.to.upstream)),
+			],
+			terminal: true,
+		}));
+	return {
+		listen: [`127.0.0.1:${tunnel.port}`],
+		automatic_https: { disable: true },
+		trusted_proxies: { source: "static", ranges: ["127.0.0.1/32", "::1/128"] },
+		client_ip_headers: ["Cf-Connecting-Ip"],
+		routes: [...routes, ...pageRoutes(TUNNEL_NOT_FOUND, null)],
+		errors: errorRoutes(TUNNEL_UPSTREAM_DOWN, null),
+		...sleepServerLogs(
+			tunnel.routes
+				.filter((r) => sleep?.routes.has(`public:${r.host}`))
+				.map((r) => r.host),
+		),
+	};
+}
+
+/** Builds the whole configuration for Caddy's `POST /load`. */
+export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
+	mustBe(FILE_PATH.test(input.tokenFile), "the token file path");
+	mustBe(FILE_PATH.test(input.storageRoot), "the storage path");
+	mustBe(
+		/^unix\/\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(
+			input.adminSocket.split("|")[0] ?? "",
+		),
+		"the admin socket",
+	);
+	mustBe(
+		Number.isInteger(input.panelPort) &&
+			input.panelPort >= 1 &&
+			input.panelPort <= 65535,
+		"the panel port",
+	);
+	for (const address of [input.listen.lan, input.listen.tailscale]) {
+		mustBe(address === null || IPV4.test(address), "a listen address");
+	}
+
+	const svcAuthSocket = input.svcAuthSocket ?? SVC_AUTH_DEFAULT_SOCKET;
+	mustBe(
+		/^\/[A-Za-z0-9._/-]{1,200}\.sock$/.test(svcAuthSocket),
+		"the service-auth socket",
+	);
+	const frameAncestors = input.panelOrigins ?? [panelOrigin(input.names)];
+	mustBe(
+		frameAncestors.length >= 1 &&
+			frameAncestors.length <= 8 &&
+			frameAncestors.every((o) => HTTPS_ORIGIN.test(o)),
+		"the panel origins of the frame-ancestors",
+	);
+
+	const sleep = input.sleep?.routes.size ? input.sleep : undefined;
+	if (sleep) {
+		for (const socket of [sleep.wakerSocket, sleep.heartbeatSocket])
+			mustBe(
+				/^\/[A-Za-z0-9._/-]{1,100}\.sock$/.test(socket),
+				"a socket of stack sleep",
+			);
+		mustBe(
+			/^\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(sleep.markerDir) &&
+				!sleep.markerDir.split("/").includes(".."),
+			"the marker folder of stack sleep",
+		);
+		mustBe(
+			Number.isInteger(sleep.logPort) &&
+				sleep.logPort >= 1024 &&
+				sleep.logPort <= 65535,
+			"the log port of stack sleep",
+		);
+		for (const route of sleep.routes.values())
+			mustBe(
+				/^(private|public):[A-Za-z0-9._-]{1,64}$/.test(route.slot) &&
+					route.ignore.every((path) => IGNORE_PATH.test(path)),
+				"a sleeping route",
+			);
+	}
+
+	const zone = zoneOf(input.names);
+	const wildcard = `*.${zone}`;
+	const addresses = [input.listen.lan, input.listen.tailscale].filter(
+		(a): a is string => a !== null,
+	);
+
+	const issuers =
+		input.issuer === "internal"
+			? [{ module: "internal" }]
+			: [
+					{
+						module: "acme",
+						ca: ACME_CA[input.acmeCa],
+						challenges: {
+							dns: {
+								provider: {
+									name: "cloudflare",
+									api_token: `{file.${input.tokenFile}}`,
+								},
+								resolvers: ["1.1.1.1"],
+							},
+						},
+					},
+				];
+
+	const routes: Array<Record<string, unknown>> = [
+		route(
+			panelHost(input.names),
+			{
+				host: "127.0.0.1",
+				port: input.panelPort,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			null,
+			PANEL_ROUTE_ID,
+		),
+		...[...input.routes]
+			.sort((a, b) => a.label.localeCompare(b.label))
+			.map((r) =>
+				// Fail closed: only a value that is exactly "none" is served without the check, and never the VS Code route
+				// (a shell behind it), whatever its stored auth says.
+				r.auth === "none" && r.owner.kind !== "vscode"
+					? appRoute(
+							internalHost(r.label, input.names),
+							r.upstream,
+							accessRanges(r.access, input.lanCidr),
+							frameAncestors,
+							sleepHandlers(sleep, `private:${r.id}`),
+						)
+					: desktopOnlyRoute(
+							internalHost(r.label, input.names),
+							r.upstream,
+							accessRanges(r.access, input.lanCidr),
+							svcAuthSocket,
+							frameAncestors,
+							sleepHandlers(sleep, `private:${r.id}`),
+						),
+			),
+		// A name whose access did not admit the client is a 403 that says so; only a name nobody serves is a 404.
+		...[...input.routes]
+			.sort((a, b) => a.label.localeCompare(b.label))
+			.flatMap((r) => {
+				const refused = refusalRoute(
+					r,
+					internalHost(r.label, input.names),
+					frameAncestors,
+					input.lanCidr,
+				);
+				return refused ? [refused] : [];
+			}),
+		...pageRoutes(NOT_FOUND, frameAncestors),
+	];
+
+	const apps: Record<string, unknown> = {
+		tls: {
+			certificates: {
+				automate: input.unlockCertificate
+					? [wildcard, panelHost(input.names)]
+					: [wildcard],
+			},
+			automation: {
+				policies: input.unlockCertificate
+					? [
+							{ subjects: [panelHost(input.names)], issuers },
+							{ subjects: [wildcard], issuers },
+						]
+					: [{ subjects: [wildcard], issuers }],
+			},
+		},
+	};
+	// Caddy's own CA (tests, hosts without a domain) must not try to put its root into the system trust stores: that runs
+	// `sudo`/`certutil` as the Caddy user. Clients get the root from `/var/lib/neo-caddy/data/pki/...` when they want it.
+	if (input.issuer === "internal")
+		apps.pki = { certificate_authorities: { local: { install_trust: false } } };
+	const servers: Record<string, unknown> = {};
+	if (addresses.length > 0) {
+		servers.internal = {
+			listen: addresses.map((a) => `${a}:443`),
+			// One wildcard certificate, no certificate per name: a per-name certificate would also put every
+			// name into the public certificate transparency logs. Redirects from port 80 stay on (Caddy's own).
+			automatic_https: { disable_certificates: true },
+			// Strict SNI: a handshake for a name outside the zone (or without a name) fails.
+			tls_connection_policies: [{ match: { sni: [wildcard] } }],
+			routes,
+			errors: errorRoutes(UPSTREAM_DOWN, frameAncestors, svcAuthSocket),
+			...sleepServerLogs(
+				input.routes
+					.filter((r) => sleep?.routes.has(`private:${r.id}`))
+					.map((r) => internalHost(r.label, input.names))
+					.sort(),
+			),
+		};
+	}
+	if (input.tunnel)
+		servers.tunnel = tunnelServer(input.tunnel, input.names, sleep);
+	if (sleep)
+		servers.sleep_heartbeat = sleepHeartbeatServer(sleep.heartbeatSocket);
+	if (Object.keys(servers).length > 0) apps.http = { servers };
+
+	return {
+		admin: {
+			listen: input.adminSocket,
+			config: { persist: true },
+		},
+		storage: { module: "file_system", root: input.storageRoot },
+		...(sleep ? { logging: sleepLogging(sleep.logPort) } : {}),
+		apps,
+	};
+}

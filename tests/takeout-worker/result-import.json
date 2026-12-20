@@ -1,0 +1,51 @@
+{
+ "archiveId": "00000000000000000000",
+ "audit": {
+  "copying": false,
+  "icloud": "none",
+  "zoneFallback": false
+ },
+ "counts": {
+  "albums": 1,
+  "ambiguous": 0,
+  "bytes": 1290,
+  "edited": 0,
+  "files": 3,
+  "livePairs": 0,
+  "motion": 0,
+  "occurrences": 4,
+  "otherFiles": 0,
+  "photos": 2,
+  "refused": {},
+  "sidecarMatched": 4,
+  "sidecarUnmatched": 0,
+  "videos": 1,
+  "withDate": 0,
+  "withoutDate": 3
+ },
+ "damagedParts": 0,
+ "incompleteParts": 0,
+ "partsRead": 1,
+ "seconds": 0,
+ "survey": {
+  "at": 5,
+  "capped": false,
+  "estimateBytes": 1703,
+  "missing": [],
+  "otherFiles": 0,
+  "parts": [
+   {
+    "exportId": "20261220T101500Z",
+    "name": "takeout-20261220T101500Z-001.zip",
+    "number": 1,
+    "photosBytes": 1703,
+    "photosEntries": 9,
+    "size": 2311,
+    "status": "new",
+    "type": "zip"
+   }
+  ],
+  "skippedLinks": 0,
+  "unpacked": false
+ }
+}

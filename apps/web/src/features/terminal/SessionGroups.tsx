@@ -1,0 +1,314 @@
+import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import type { ReactNode } from "react";
+import { Icon } from "@/components/icons";
+import { NavLink } from "@/components/shell/nav";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Kebab, type MenuItem } from "@/components/ui/menu";
+import { ago } from "@/lib/ago";
+import { type GroupState, isOffline, type SessionGroup } from "./groups";
+import { STATUS_LABEL, sessionStatus } from "./status";
+import { dotKind, StateDot } from "./TabStrip";
+
+/** Controller, mirror and state badges of one session, as this device sees it. */
+export function RoleBadges({
+	session,
+	device,
+}: {
+	session: TerminalSession;
+	device: DeviceInfo;
+}) {
+	const kind = dotKind(session, device);
+	const { controller, mirrors } = session;
+	return (
+		<span className="trm-state">
+			<StateDot kind={kind} />
+			{controller ? (
+				<Badge kind={kind === "here" ? "success" : "warn"}>
+					{kind === "here"
+						? "Controller: this device"
+						: `Controller: ${controller.device.label}`}
+				</Badge>
+			) : (
+				<Badge>{STATUS_LABEL.waiting}</Badge>
+			)}
+			{kind === "mirror" ? (
+				<Badge kind="info">Mirror: this device</Badge>
+			) : null}
+			{mirrors.length ? (
+				<Badge>{`${mirrors.length} mirror${mirrors.length === 1 ? "" : "s"}`}</Badge>
+			) : null}
+		</span>
+	);
+}
+
+export type RowAction = {
+	label: string;
+	href: string;
+	primary: boolean;
+};
+
+/** The links a running row offers. A session someone else controls is taken over or mirrored, never just opened. */
+export function rowActions(
+	session: TerminalSession,
+	device: DeviceInfo,
+): RowAction[] {
+	if (session.state === "ended") return [];
+	const at = `/terminal/${session.id}`;
+	const take = {
+		label: "Take over",
+		href: `${at}?takeover=true`,
+		primary: true,
+	};
+	const mirror = { label: "Mirror", href: `${at}?mode=mirror`, primary: false };
+	switch (dotKind(session, device)) {
+		case "here":
+			return [{ label: "Open", href: at, primary: true }];
+		case "mirror":
+			return [
+				{ label: "Open", href: `${at}?mode=mirror`, primary: false },
+				take,
+			];
+		case "else":
+			return [take, mirror];
+		default:
+			return [{ label: "Attach", href: at, primary: true }];
+	}
+}
+
+/** Every device attached to a session: the controller, then the mirrors. */
+export function attachmentsOf(session: TerminalSession) {
+	return session.controller
+		? [session.controller, ...session.mirrors]
+		: session.mirrors;
+}
+
+export function attachedTo(session: TerminalSession): boolean {
+	return attachmentsOf(session).length > 0;
+}
+
+/** `/terminal/new` with the machine and directory of a session, to start a fresh one in its place. */
+export const startHereHref = (session: TerminalSession): string => {
+	const query = new URLSearchParams({ target: session.target });
+	if (session.cwd.startsWith("/")) query.set("cwd", session.cwd);
+	return `/terminal/new?${query.toString()}`;
+};
+
+const GROUP_ICON = {
+	host: "server",
+	vm: "monitor",
+	container: "container",
+} as const;
+const GROUP_KIND = {
+	host: "Host",
+	vm: "Virtual machine",
+	container: "Container",
+} as const;
+
+const STATE_BADGE: Record<
+	Exclude<GroupState, "online">,
+	{ kind: "stopped" | "warn"; label: string }
+> = {
+	stopped: { kind: "stopped", label: "Stopped" },
+	unreachable: { kind: "warn", label: "Unreachable" },
+	unknown: { kind: "warn", label: "Not available" },
+};
+
+const OFFLINE_NOTE: Record<Exclude<GroupState, "online">, string> = {
+	stopped:
+		"The machine is stopped. Its sessions may still be there when it starts again; they can be opened then.",
+	unreachable:
+		"neod cannot reach this machine. Its sessions may still be running there. Forget removes them from this list only.",
+	unknown:
+		"neod no longer lists this machine. Forget removes its sessions from this list only; nothing is stopped.",
+};
+
+export type RowHandlers = {
+	onRename: (session: TerminalSession) => void;
+	onDetach: (session: TerminalSession) => void;
+	onKill: (session: TerminalSession) => void;
+	onForget: (session: TerminalSession) => void;
+	onRemove: (session: TerminalSession) => void;
+	onClearEnded: (group: SessionGroup) => void;
+};
+
+function Row({
+	session,
+	group,
+	device,
+	now,
+	handlers,
+}: {
+	session: TerminalSession;
+	group: SessionGroup;
+	device: DeviceInfo;
+	now: number;
+	handlers: RowHandlers;
+}) {
+	const ended = session.state === "ended";
+	const offline = isOffline(group);
+	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
+	const menu: MenuItem[] = [
+		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
+		...(!ended && !offline && attachedTo(session)
+			? [{ label: "Detach", onSelect: () => handlers.onDetach(session) }]
+			: []),
+		// A machine that is only stopped is not asked; one that does not answer or is not listed may still take a kill
+		// (the server says if it cannot), so a session there is never stuck without a way out.
+		...(!ended && (!offline || group.state !== "stopped")
+			? [
+					{ divider: true } as const,
+					{
+						label: offline ? "Try to kill session…" : "Kill session…",
+						danger: true,
+						onSelect: () => handlers.onKill(session),
+					},
+				]
+			: []),
+	];
+	let actions: ReactNode;
+	if (ended) {
+		actions = (
+			<>
+				{offline ? null : (
+					<NavLink
+						href={startHereHref(session)}
+						className="btn btn-sm"
+						aria-label={`Start a new session here (${session.name})`}
+					>
+						Start a new session here
+					</NavLink>
+				)}
+				<Button
+					size="sm"
+					icon="trash"
+					aria-label={`Remove ${session.name}`}
+					onClick={() => handlers.onRemove(session)}
+				>
+					Remove
+				</Button>
+			</>
+		);
+	} else if (offline) {
+		actions = (
+			<Button
+				size="sm"
+				variant="danger"
+				icon="trash"
+				aria-label={`Forget ${session.name}`}
+				onClick={() => handlers.onForget(session)}
+			>
+				Forget…
+			</Button>
+		);
+	} else {
+		actions = rowActions(session, device).map((action) => (
+			<NavLink
+				key={action.href}
+				href={action.href}
+				className={action.primary ? "btn btn-sm btn-primary" : "btn btn-sm"}
+			>
+				{action.label}
+			</NavLink>
+		));
+	}
+	return (
+		<li className={ended ? "trm-row is-ended" : "trm-row"}>
+			<div className="trm-row-main">
+				<NavLink href={`/terminal/${session.id}`} className="trm-row-name">
+					{session.name}
+				</NavLink>
+				<span className="trm-row-detail mono" title={detail}>
+					{detail || STATUS_LABEL[sessionStatus(session, device)]}
+				</span>
+			</div>
+			<div className="trm-row-state">
+				{ended ? (
+					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
+				) : offline ? (
+					<Badge kind="warn">Machine off</Badge>
+				) : (
+					<RoleBadges session={session} device={device} />
+				)}
+			</div>
+			<time className="trm-row-when dim">
+				{ago(session.lastActivityAt, now)}
+			</time>
+			<div className="trm-row-actions">
+				{actions}
+				<Kebab items={menu} label={`More actions for ${session.name}`} />
+			</div>
+		</li>
+	);
+}
+
+/** The sessions of every machine, a group each: this host first, rows indented below the machine's header. */
+export function SessionGroups({
+	groups,
+	device,
+	now,
+	handlers,
+}: {
+	groups: SessionGroup[];
+	device: DeviceInfo;
+	now: number;
+	handlers: RowHandlers;
+}) {
+	return (
+		<div className="trm-groups">
+			{groups.map((group) => {
+				const headId = `trm-group-${group.id}`;
+				const note =
+					group.state === "online" ? null : OFFLINE_NOTE[group.state];
+				return (
+					<section key={group.id} className="trm-grp" aria-labelledby={headId}>
+						<header className="trm-grp-h">
+							<Icon name={GROUP_ICON[group.kind]} />
+							<h2 id={headId}>{group.label}</h2>
+							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
+							{group.state === "online" ? (
+								<Badge kind="success">Online</Badge>
+							) : (
+								<Badge kind={STATE_BADGE[group.state].kind}>
+									{STATE_BADGE[group.state].label}
+								</Badge>
+							)}
+							<span className="dim">
+								{group.sessions.length}{" "}
+								{group.sessions.length === 1 ? "session" : "sessions"}
+							</span>
+							<span className="grow" />
+							{group.ended ? (
+								<Button
+									size="sm"
+									variant="ghost"
+									icon="trash"
+									aria-label={`Clear ended (${group.ended}) on ${group.label}`}
+									onClick={() => handlers.onClearEnded(group)}
+								>
+									{`Clear ended (${group.ended})`}
+								</Button>
+							) : null}
+						</header>
+						{note ? <p className="trm-grp-note">{note}</p> : null}
+						<ul
+							className="trm-grp-list"
+							aria-label={`Sessions on ${group.label}`}
+						>
+							{group.sessions.map((session) => (
+								<Row
+									key={session.id}
+									session={session}
+									group={group}
+									device={device}
+									now={now}
+									handlers={handlers}
+								/>
+							))}
+						</ul>
+					</section>
+				);
+			})}
+		</div>
+	);
+}

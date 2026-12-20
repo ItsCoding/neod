@@ -1,0 +1,72 @@
+import {
+	BackupTarget,
+	DEFAULT_DOCKER_BACKUP_FOLDER,
+	DEFAULT_DOCKER_SCHEDULE,
+	DEFAULT_RETENTION,
+	DockerBackupSchedule,
+	RetentionPolicy,
+} from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../../db/open.js";
+import { setting } from "../../db/schema.js";
+
+// What neo remembers about Docker backups, in the `setting` table (key `backups.docker`). The repository password is not
+// here: it is the sealed secret `backups/docker/password`.
+
+export const PASSWORD_SECRET = "backups/docker/password";
+export const BACKUP_SETTINGS_KEY = "backups.docker";
+
+export const StoredDockerBackup = z.strictObject({
+	enabled: z.boolean(),
+	target: BackupTarget.nullable(),
+	schedule: DockerBackupSchedule,
+	retention: RetentionPolicy,
+	/** The repository at `target` was made (or adopted) with the current password. */
+	initialised: z.boolean(),
+	/** When the schedule was last turned on or changed: a time of day before it waits for the next one (as for VMs). */
+	savedAt: z.number().int().nullable(),
+	/** The last `backup.maintain` run (epoch ms). */
+	lastMaintained: z.number().int().nullable(),
+});
+export type StoredDockerBackup = z.infer<typeof StoredDockerBackup>;
+
+export const DEFAULT_DOCKER_BACKUP: StoredDockerBackup = {
+	enabled: false,
+	target: null,
+	schedule: { ...DEFAULT_DOCKER_SCHEDULE },
+	retention: { ...DEFAULT_RETENTION },
+	initialised: false,
+	savedAt: null,
+	lastMaintained: null,
+};
+
+/** The folder offered when the owner picks a share and has not typed one. */
+export const defaultTarget = (mount: string): BackupTarget => ({
+	mount,
+	folder: DEFAULT_DOCKER_BACKUP_FOLDER,
+});
+
+export function readDockerBackup(db: Db): StoredDockerBackup {
+	const row = db
+		.select()
+		.from(setting)
+		.where(eq(setting.key, BACKUP_SETTINGS_KEY))
+		.get();
+	const parsed = StoredDockerBackup.safeParse(row?.value);
+	return parsed.success ? parsed.data : structuredClone(DEFAULT_DOCKER_BACKUP);
+}
+
+export function writeDockerBackup(
+	db: Db,
+	value: StoredDockerBackup,
+	now: number,
+): void {
+	db.insert(setting)
+		.values({ key: BACKUP_SETTINGS_KEY, value, updatedAt: now })
+		.onConflictDoUpdate({
+			target: setting.key,
+			set: { value, updatedAt: now },
+		})
+		.run();
+}

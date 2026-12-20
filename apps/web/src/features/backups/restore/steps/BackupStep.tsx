@@ -1,0 +1,63 @@
+import { Banner } from "@/components/ui/banner";
+import { Skeleton } from "@/components/ui/empty";
+import { RadioCards } from "@/components/ui/fields";
+import { formatBytes, formatDateTime } from "../../shell/format";
+import { sortedPoints } from "../model";
+import type { StepProps } from "../types";
+
+const CONSISTENCY = {
+	"agent-frozen": "frozen through the guest agent",
+	"crash-consistent": "crash-consistent",
+	"per-disk": "each disk at its own moment",
+	stopped: "stopped",
+} as const;
+
+/** Step 1: which backup. The list is the real restore points of the repository; it is blocked, with the reason, while the share is down. */
+export function BackupStep({ item, draft, update, ctx }: StepProps) {
+	const points = sortedPoints(ctx.points);
+	return (
+		<div className="stack-12">
+			{ctx.blocker ? (
+				<Banner kind="error" title="Restore is not possible now">
+					{ctx.blocker}
+				</Banner>
+			) : null}
+			{ctx.pointsError ? (
+				<Banner kind="error" title="Could not read the restore points">
+					{ctx.pointsError}
+				</Banner>
+			) : null}
+			{ctx.pointsPending ? (
+				<Skeleton lines={3} />
+			) : points.length === 0 && !ctx.pointsError ? (
+				<Banner kind="info" title="No restore points">
+					{item.name} has not been backed up yet.
+				</Banner>
+			) : (
+				<>
+					<p className="bk-q">Which backup?</p>
+					<RadioCards
+						name="bk-restore-point"
+						value={draft.pointId ?? ""}
+						onValueChange={(pointId) => update({ pointId })}
+						options={points.map((p) => ({
+							value: p.pointId,
+							title: formatDateTime(p.at, ctx.zone),
+							desc: [
+								p.bytes !== null ? formatBytes(p.bytes) : null,
+								p.consistency
+									? (CONSISTENCY[p.consistency] ?? p.consistency)
+									: null,
+								p.verifiedAt ? "verified" : null,
+								p.folder ? "saved as a plain folder" : null,
+							]
+								.filter(Boolean)
+								.join(" · "),
+							disabled: ctx.blocker !== null,
+						}))}
+					/>
+				</>
+			)}
+		</div>
+	);
+}

@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+  - apps/*
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+# platejs (@platejs/slate) pins slate and slate-dom exactly: any other slate in the tree is a second copy of it, and the editor fails with
+# "useSlateStatic must be used inside <Slate>". The server (@slate-yjs/core peer) follows the editor.
+overrides:
+  slate: 0.147.7

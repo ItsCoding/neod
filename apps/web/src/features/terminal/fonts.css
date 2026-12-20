@@ -1,0 +1,23 @@
+/*
+ * Symbols Nerd Font Mono, the icon fallback of the terminal (see THIRD-PARTY-NOTICES.md). Two subsets of the private-use
+ * areas, served from the panel's own origin (CSP `font-src 'self'`). `unicode-range` makes the browser fetch a file only
+ * when a character in its range is first drawn; the GPU renderer asks for it explicitly (xterm.ts, loadIcons).
+ * The glyphs are one em wide while a terminal cell is about 0.6 em: icons are meant to be followed by a space.
+ */
+@font-face {
+	font-family: "Symbols Nerd Font Mono";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("./fonts/SymbolsNerdFontMono-pua.woff2") format("woff2");
+	unicode-range: U+E000-F8FF, U+23FB-23FE, U+2B58;
+}
+
+@font-face {
+	font-family: "Symbols Nerd Font Mono";
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url("./fonts/SymbolsNerdFontMono-md.woff2") format("woff2");
+	unicode-range: U+F0000-FFFFD;
+}

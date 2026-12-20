@@ -1,0 +1,9 @@
+{"event":"stage","name":"parts"}
+{"event":"progress","done":0,"total":10,"bytes":0,"part":1,"parts":1,"refused":0}
+{"event":"count","name":"parts","value":1}
+{"event":"refused","reason":"link"}
+{"event":"warning","code":"part_missing","count":1}
+{"event":"log","message":"Something to know"}
+{"event":"archive","id":"00000000000000000000"}
+{"event":"error","code":"storage_full","detail":"There is not enough free space for the next file"}
+{"event":"done","result":"result.json"}

@@ -1,0 +1,1000 @@
+import { APP_IDS, refusalMessage } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import {
+	act,
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { AccessProvider } from "@/features/access/useAccess";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import {
+	ScreenChromeProvider,
+	ScreenTitleBar,
+} from "@/features/native/ScreenChrome";
+import { OpenServiceProvider } from "@/lib/open-service";
+import {
+	confirmRequiredError,
+	transportRefusedError,
+	trpcError,
+} from "@/test/errors";
+import { mockViewport } from "@/test/media";
+import { SessionsPage } from "./SessionsPage";
+import { TakeoverToast } from "./TakeoverToast";
+import { DEVICE, PHONE, session } from "./test-socket";
+import { instance, ROUTE, status as vsStatus } from "./vscode-fixtures";
+
+const mocks = vi.hoisted(() => ({
+	list: vi.fn(),
+	watch: vi.fn(),
+	targets: vi.fn(),
+	events: vi.fn(),
+	create: vi.fn(),
+	confirm: vi.fn(),
+	totpStatus: vi.fn(),
+	rename: vi.fn(),
+	kill: vi.fn(),
+	detach: vi.fn(),
+	remove: vi.fn(),
+	clearEnded: vi.fn(),
+	features: vi.fn(),
+	vsStatus: vi.fn(),
+	vsStart: vi.fn(),
+	vsOpen: vi.fn(),
+	accessMine: vi.fn(),
+	services: vi.fn(),
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		features: { list: { query: mocks.features } },
+		vscode: {
+			status: { query: mocks.vsStatus },
+			start: { mutate: mocks.vsStart },
+			open: { mutate: mocks.vsOpen },
+		},
+		desktop: { services: { list: { query: mocks.services } } },
+		auth: { confirm: { mutate: mocks.confirm } },
+		totp: { status: { query: mocks.totpStatus } },
+		access: {
+			mine: { query: mocks.accessMine },
+		},
+		terminal: {
+			sessions: {
+				list: { query: mocks.list },
+				watch: { subscribe: mocks.watch },
+				create: { mutate: mocks.create },
+				rename: { mutate: mocks.rename },
+				kill: { mutate: mocks.kill },
+				detach: { mutate: mocks.detach },
+				remove: { mutate: mocks.remove },
+				clearEnded: { mutate: mocks.clearEnded },
+			},
+			targets: { list: { query: mocks.targets } },
+			events: { subscribe: mocks.events },
+		},
+	},
+}));
+
+const HERE = session({ id: "abcde12345", name: "build", paneCommand: "vim" });
+const ELSEWHERE = session({
+	id: "fghij67890",
+	name: "logs",
+	controller: { device: PHONE, attachedAt: 1, lastSeenAt: 2 },
+	paneCommand: "tail",
+});
+const MIRRORED = session({
+	id: "klmno13579",
+	name: "ops",
+	controller: null,
+	mirrors: [{ device: DEVICE, attachedAt: 1, lastSeenAt: 2 }],
+});
+const HOST = { id: "host", label: "neo-host (host)", kind: "host" as const };
+
+type Observer<T> = { onData: (value: T) => void };
+let pushObserver: Observer<unknown> | undefined;
+
+function renderPage({
+	newSession = false,
+	initialTarget,
+	access = false,
+}: {
+	newSession?: boolean;
+	initialTarget?: string;
+	/** Inside the network access provider (the policy). */
+	access?: boolean;
+} = {}) {
+	const page = (
+		<>
+			<SessionsPage newSession={newSession} initialTarget={initialTarget} />
+			<TakeoverToast />
+		</>
+	);
+	const root = createRootRoute({
+		component: () => (
+			<ToastProvider>
+				{access ? <AccessProvider>{page}</AccessProvider> : page}
+			</ToastProvider>
+		),
+	});
+	const router = createRouter({
+		routeTree: root,
+		history: createMemoryHistory({ initialEntries: ["/terminal/sessions"] }),
+	});
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={queryClient}>
+			<ConfirmProvider>
+				<RouterProvider router={router} />
+			</ConfirmProvider>
+		</QueryClientProvider>,
+	);
+	return router;
+}
+
+/** Emits a value on the `sessions.watch` subscription, the way the server would. */
+function pushSessions(list: unknown[]) {
+	const observer = mocks.watch.mock.calls[0]?.[1] as Observer<unknown>;
+	act(() => observer.onData(list));
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	localStorage.setItem("neo-device-id", DEVICE.id);
+	mockViewport(true);
+	mocks.list.mockResolvedValue([HERE, ELSEWHERE, MIRRORED]);
+	mocks.watch.mockReturnValue({ unsubscribe: () => {} });
+	mocks.targets.mockResolvedValue([HOST]);
+	mocks.events.mockImplementation((_: unknown, observer: Observer<unknown>) => {
+		pushObserver = observer;
+		return { unsubscribe: () => {} };
+	});
+	mocks.totpStatus.mockResolvedValue({
+		enabled: false,
+		recoveryCodesRemaining: 0,
+	});
+	mocks.confirm.mockResolvedValue({ csrfToken: "fresh" });
+	mocks.kill.mockResolvedValue({});
+	mocks.detach.mockResolvedValue({});
+	mocks.remove.mockResolvedValue({ ok: true });
+	mocks.clearEnded.mockResolvedValue({ removed: 1 });
+	mocks.create.mockResolvedValue(session({ id: "newsess123", name: "deploy" }));
+	mocks.features.mockResolvedValue(["terminal", "vscode"]);
+	mocks.vsStatus.mockResolvedValue(vsStatus());
+});
+
+/** The row of a session, found by its name (the continue card repeats one name, so only rows count). */
+function rowOf(name: string): HTMLElement {
+	const row = screen
+		.getAllByText(name)
+		.map((el) => el.closest("li"))
+		.find((li) => li !== null);
+	if (!row) throw new Error(`no row for ${name}`);
+	return row;
+}
+
+/** Opens the "More actions" menu of a row and picks an item. */
+async function pickFromRow(name: string, item: string | RegExp) {
+	await userEvent.click(
+		within(rowOf(name)).getByRole("button", {
+			name: `More actions for ${name}`,
+		}),
+	);
+	await userEvent.click(await screen.findByRole("menuitem", { name: item }));
+}
+
+describe("sessions list", () => {
+	it("lists every session with its target and a count", async () => {
+		renderPage();
+		expect(await screen.findByText("build")).toBeTruthy();
+		expect(rowOf("logs")).toBeTruthy();
+		expect(rowOf("ops")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"3 tmux sessions · start on the PC, continue on the phone",
+			),
+		).toBeTruthy();
+		// One group for the host, its rows indented below the header.
+		const group = screen.getByRole("region", { name: "neo-host (host)" });
+		expect(within(group).getByText("3 sessions")).toBeTruthy();
+		expect(within(group).getByText("Online")).toBeTruthy();
+		expect(within(group).getAllByRole("listitem")).toHaveLength(3);
+	});
+
+	it("shows who controls each session and where this device stands", async () => {
+		renderPage();
+		await screen.findByText("build");
+		expect(
+			within(rowOf("build") as HTMLElement).getByText(
+				"Controller: this device",
+			),
+		).toBeTruthy();
+		expect(
+			within(rowOf("logs") as HTMLElement).getByText(
+				"Controller: Phone · Safari",
+			),
+		).toBeTruthy();
+		expect(
+			within(rowOf("ops") as HTMLElement).getByText("Mirror: this device"),
+		).toBeTruthy();
+		expect(
+			within(rowOf("ops") as HTMLElement).getByText("Waiting for you"),
+		).toBeTruthy();
+	});
+
+	it("re-renders when the watch subscription pushes a new list", async () => {
+		renderPage();
+		await screen.findByText("build");
+		pushSessions([HERE]);
+		await waitFor(() => expect(screen.queryByText("logs")).toBeNull());
+	});
+});
+
+describe("take over and mirror", () => {
+	it("offers take over and mirror for a session another device controls", async () => {
+		renderPage();
+		await waitFor(() => rowOf("logs"));
+		const row = within(rowOf("logs") as HTMLElement);
+		expect(
+			row.getByRole("link", { name: "Take over" }).getAttribute("href"),
+		).toBe("/terminal/fghij67890?takeover=true");
+		expect(row.getByRole("link", { name: "Mirror" }).getAttribute("href")).toBe(
+			"/terminal/fghij67890?mode=mirror",
+		);
+	});
+
+	it("takes over from a mirror", async () => {
+		const router = renderPage();
+		await screen.findByText("ops");
+		await userEvent.click(
+			within(rowOf("ops") as HTMLElement).getByRole("link", {
+				name: "Take over",
+			}),
+		);
+		expect(router.state.location.pathname).toBe("/terminal/klmno13579");
+		expect(router.state.location.search).toEqual({ takeover: true });
+	});
+
+	it("shows the continue card for the session another device is in, and offers to take it over", async () => {
+		renderPage();
+		const card = await screen.findByRole("region", {
+			name: "Continue where you left off",
+		});
+		expect(within(card).getByText("logs")).toBeTruthy();
+		expect(
+			within(card).getByText("Phone · Safari", { exact: false }),
+		).toBeTruthy();
+		expect(
+			within(card)
+				.getByRole("link", { name: "Take over here" })
+				.getAttribute("href"),
+		).toBe("/terminal/fghij67890?takeover=true");
+	});
+
+	it("shows no continue card when this device controls every session", async () => {
+		mocks.list.mockResolvedValue([HERE, MIRRORED]);
+		renderPage();
+		await screen.findByText("build");
+		expect(
+			screen.queryByRole("region", { name: "Continue where you left off" }),
+		).toBeNull();
+	});
+});
+
+describe("kill", () => {
+	it("confirms, then calls kill once", async () => {
+		renderPage();
+		await screen.findByText("build");
+		await pickFromRow("build", "Kill session…");
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText("neo-abcde12345", { exact: false }),
+		).toBeTruthy();
+		expect(mocks.kill).not.toHaveBeenCalled();
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Kill session" }),
+		);
+		expect(mocks.kill).toHaveBeenCalledTimes(1);
+		expect(mocks.kill).toHaveBeenCalledWith({ id: "abcde12345" });
+	});
+
+	it("does nothing when the confirmation is cancelled", async () => {
+		renderPage();
+		await screen.findByText("build");
+		await pickFromRow("build", "Kill session…");
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Cancel" }),
+		);
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+});
+
+describe("grouped by machine", () => {
+	const VM = (id: string, state: "available" | "stopped" | "unreachable") => ({
+		id,
+		label: id,
+		kind: "vm" as const,
+		state,
+	});
+
+	it("lists this host first, then the machines by name, newest session first, with state and count", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			VM("zeta", "stopped"),
+			VM("alpha", "available"),
+		]);
+		mocks.list.mockResolvedValue([
+			session({ id: "zzzzzzzzz1", name: "on-zeta", target: "zeta" }),
+			session({
+				id: "aaaaaaaaa1",
+				name: "old",
+				target: "alpha",
+				lastActivityAt: 10,
+			}),
+			session({
+				id: "aaaaaaaaa2",
+				name: "new",
+				target: "alpha",
+				lastActivityAt: 20,
+			}),
+			HERE,
+		]);
+		renderPage();
+		await screen.findByText("build");
+		const groups = screen
+			.getAllByRole("region")
+			.filter(
+				(el) => el.tagName === "SECTION" && el.className.includes("trm-grp"),
+			);
+		expect(
+			groups.map((g) => within(g).getByRole("heading").textContent),
+		).toEqual(["neo-host (host)", "alpha", "zeta"]);
+		const alpha = within(groups[1] as HTMLElement);
+		expect(alpha.getByText("2 sessions")).toBeTruthy();
+		expect(alpha.getByText("Virtual machine")).toBeTruthy();
+		expect(alpha.getByText("Online")).toBeTruthy();
+		expect(
+			alpha
+				.getAllByRole("listitem")
+				.map((li) => within(li).getAllByRole("link")[0]?.textContent),
+		).toEqual(["new", "old"]);
+		const zeta = within(groups[2] as HTMLElement);
+		expect(zeta.getByText("Stopped")).toBeTruthy();
+		expect(zeta.getByText("1 session")).toBeTruthy();
+	});
+
+	it("reaches every row by keyboard: the name is a link to the session", async () => {
+		renderPage();
+		await screen.findByText("build");
+		const link = within(rowOf("build")).getAllByRole("link")[0];
+		expect(link?.getAttribute("href")).toBe("/terminal/abcde12345");
+		link?.focus();
+		expect(document.activeElement).toBe(link);
+	});
+
+	it("shows the empty state when there is no session at all", async () => {
+		mocks.list.mockResolvedValue([]);
+		renderPage();
+		expect(await screen.findByText("No sessions yet")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+	});
+});
+
+describe("ended sessions", () => {
+	const ENDED = session({
+		id: "endedsess1",
+		name: "old build",
+		state: "ended",
+		controller: null,
+		cwd: "/srv/app",
+	});
+
+	it("says ended and offers to start a new session on the same machine in the same directory", async () => {
+		mocks.list.mockResolvedValue([HERE, ENDED]);
+		renderPage();
+		await screen.findByText("old build");
+		const row = within(rowOf("old build"));
+		expect(row.getByText("Ended")).toBeTruthy();
+		expect(
+			row
+				.getByRole("link", { name: "Start a new session here (old build)" })
+				.getAttribute("href"),
+		).toBe("/terminal/new?target=host&cwd=%2Fsrv%2Fapp");
+		expect(row.queryByRole("link", { name: "Open" })).toBeNull();
+	});
+
+	it("removes one ended row", async () => {
+		mocks.list.mockResolvedValue([HERE, ENDED]);
+		renderPage();
+		await screen.findByText("old build");
+		await userEvent.click(
+			within(rowOf("old build")).getByRole("button", {
+				name: "Remove old build",
+			}),
+		);
+		expect(mocks.remove).toHaveBeenCalledWith({ id: "endedsess1" });
+	});
+
+	it("clears the ended rows of one machine, and of all machines", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
+		]);
+		mocks.list.mockResolvedValue([
+			HERE,
+			ENDED,
+			session({
+				id: "endedsess2",
+				name: "vm gone",
+				state: "ended",
+				controller: null,
+				target: "dev-box",
+			}),
+		]);
+		renderPage();
+		await screen.findByText("old build");
+		const hostGroup = screen.getByRole("region", { name: "neo-host (host)" });
+		await userEvent.click(
+			within(hostGroup).getByRole("button", {
+				name: "Clear ended (1) on neo-host (host)",
+			}),
+		);
+		expect(mocks.clearEnded).toHaveBeenLastCalledWith({ target: "host" });
+		await userEvent.click(
+			screen.getByRole("button", { name: "Clear all ended (2)" }),
+		);
+		expect(mocks.clearEnded).toHaveBeenLastCalledWith({});
+	});
+
+	it("offers no clear button when nothing has ended", async () => {
+		renderPage();
+		await screen.findByText("build");
+		expect(screen.queryByRole("button", { name: /Clear/ })).toBeNull();
+	});
+});
+
+describe("sessions on a machine that cannot be reached", () => {
+	const DOWN = session({
+		id: "downsess01",
+		name: "remote work",
+		target: "dev-box",
+	});
+
+	it.each(["unreachable", "stopped"] as const)(
+		"%s: no open or kill, forget after a confirmation that says the session may still exist",
+		async (state) => {
+			mocks.targets.mockResolvedValue([
+				HOST,
+				{ id: "dev-box", label: "dev-box", kind: "vm", state },
+			]);
+			mocks.list.mockResolvedValue([HERE, DOWN]);
+			renderPage();
+			await screen.findByText("remote work");
+			const row = within(rowOf("remote work"));
+			expect(row.getByText("Machine off")).toBeTruthy();
+			expect(row.queryByRole("link", { name: "Open" })).toBeNull();
+			await userEvent.click(
+				row.getByRole("button", { name: "Forget remote work" }),
+			);
+			const dialog = await screen.findByRole("dialog");
+			expect(
+				within(dialog).getByText(/may still be running there/),
+			).toBeTruthy();
+			expect(
+				within(dialog).getByText(/reappears in this list as “neo-downsess01”/),
+			).toBeTruthy();
+			expect(mocks.remove).not.toHaveBeenCalled();
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Forget session" }),
+			);
+			expect(mocks.remove).toHaveBeenCalledWith({
+				id: "downsess01",
+				forget: true,
+			});
+		},
+	);
+
+	it("a machine that does not answer can still be asked to kill, a stopped one is not", async () => {
+		for (const state of ["unreachable", "stopped"] as const) {
+			mocks.targets.mockResolvedValue([
+				HOST,
+				{ id: "dev-box", label: "dev-box", kind: "vm", state },
+			]);
+			mocks.list.mockResolvedValue([HERE, DOWN]);
+			renderPage();
+			await screen.findByText("remote work");
+			await userEvent.click(
+				within(rowOf("remote work")).getByRole("button", {
+					name: "More actions for remote work",
+				}),
+			);
+			const kill = screen.queryByRole("menuitem", {
+				name: "Try to kill session…",
+			});
+			expect(kill !== null).toBe(state === "unreachable");
+			await userEvent.keyboard("{Escape}");
+			cleanup();
+		}
+	});
+
+	it("a machine neod no longer lists is a group of its own that can be forgotten", async () => {
+		mocks.list.mockResolvedValue([HERE, DOWN]);
+		renderPage();
+		await screen.findByText("remote work");
+		const group = screen.getByRole("region", { name: "dev-box" });
+		expect(within(group).getByText("Not available")).toBeTruthy();
+		expect(
+			within(group).getByRole("button", { name: "Forget remote work" }),
+		).toBeTruthy();
+	});
+
+	it("shows an error and leaves the row when the server refuses", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "unreachable" },
+		]);
+		mocks.list.mockResolvedValue([HERE, DOWN]);
+		mocks.remove.mockRejectedValue(
+			new Error("the session is still running; kill it first"),
+		);
+		renderPage();
+		await screen.findByText("remote work");
+		await userEvent.click(
+			within(rowOf("remote work")).getByRole("button", {
+				name: "Forget remote work",
+			}),
+		);
+		await userEvent.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Forget session",
+			}),
+		);
+		expect(await screen.findByText(/kill it first/)).toBeTruthy();
+		expect(rowOf("remote work")).toBeTruthy();
+	});
+});
+
+describe("push toast", () => {
+	it("asks to continue a session pushed to this device, and opens it", async () => {
+		const router = renderPage();
+		await waitFor(() => expect(pushObserver).toBeDefined());
+		const push = {
+			type: "push",
+			sessionId: "abcde12345",
+			title: "build",
+			from: PHONE,
+			toDeviceId: PHONE.id,
+		};
+		act(() =>
+			pushObserver?.onData({
+				...push,
+				toDeviceId: "00000000-0000-4000-8000-000000000000",
+			}),
+		);
+		expect(screen.queryByText("Continue “build”?")).toBeNull();
+		act(() => pushObserver?.onData({ ...push, toDeviceId: DEVICE.id }));
+		expect(await screen.findByText("Continue “build”?")).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Open" }));
+		expect(router.state.location.pathname).toBe("/terminal/abcde12345");
+	});
+});
+
+describe("new session dialog", () => {
+	it("opens on /terminal/new with the targets from the server", async () => {
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		expect(await within(dialog).findByText("neo-host (host)")).toBeTruthy();
+	});
+
+	it("in the classic layout the form stays a full-screen dialog on a phone-sized screen (the bottom sheet is the native phone app's)", async () => {
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		expect(dialog.getAttribute("data-phone")).toBe("full");
+	});
+
+	const VM = { id: "dev-box", label: "dev-box", kind: "vm" as const };
+
+	it("starts on the machine named by ?target= and creates the session there", async () => {
+		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "available" }]);
+		renderPage({ newSession: true, initialTarget: "dev-box" });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("dev-box");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Create session" }),
+		);
+		await waitFor(() =>
+			expect(mocks.create).toHaveBeenCalledWith(
+				expect.objectContaining({ target: "dev-box" }),
+			),
+		);
+	});
+
+	it("does not preselect or allow a stopped machine, and says why", async () => {
+		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "stopped" }]);
+		renderPage({ newSession: true, initialTarget: "dev-box" });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		expect(
+			await within(dialog).findByText("Stopped. Start it to open a terminal."),
+		).toBeTruthy();
+		const radios = within(dialog).getAllByRole("radio");
+		expect(radios.map((r) => (r as HTMLInputElement).checked)).toEqual([
+			true,
+			false,
+		]);
+		expect((radios[1] as HTMLInputElement).disabled).toBe(true);
+	});
+
+	it("tells that an unreachable machine keeps its sessions", async () => {
+		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "unreachable" }]);
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		expect(
+			await within(dialog).findByText(/Not reachable over ssh/),
+		).toBeTruthy();
+	});
+
+	it("rejects a name with control characters without calling the server", async () => {
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("neo-host (host)");
+		await userEvent.type(
+			within(dialog).getByLabelText(/^Session name/),
+			"bad\u0007name",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Create session" }),
+		);
+		expect(within(dialog).getByText(/control characters/)).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("rejects a name longer than 60 characters and a relative start directory", async () => {
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("neo-host (host)");
+		await userEvent.type(
+			within(dialog).getByLabelText(/^Session name/),
+			"x".repeat(61),
+		);
+		await userEvent.type(
+			within(dialog).getByLabelText(/^Start directory/),
+			"relative/dir",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Create session" }),
+		);
+		expect(within(dialog).getByText("Use at most 60 characters.")).toBeTruthy();
+		expect(
+			within(dialog).getByText("Use an absolute path, such as /srv/app."),
+		).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("creates the session on the chosen target and opens it", async () => {
+		const router = renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("neo-host (host)");
+		await userEvent.type(
+			within(dialog).getByLabelText(/^Session name/),
+			"deploy",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Create session" }),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/newsess123"),
+		);
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			target: "host",
+			name: "deploy",
+		});
+	});
+
+	async function submitNewSession() {
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("neo-host (host)");
+		await userEvent.type(
+			within(dialog).getByLabelText(/^Session name/),
+			"deploy",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Create session" }),
+		);
+	}
+
+	it("keeps the dialog and shows the server's sentence when the policy refuses the new session", async () => {
+		const sentence = refusalMessage("hostTerminal", "tailscale", "view");
+		mocks.create.mockRejectedValue(trpcError(sentence, "FORBIDDEN"));
+		renderPage({ newSession: true });
+		await submitNewSession();
+		expect((await screen.findAllByText(sentence)).length).toBeGreaterThan(0);
+		expect(mocks.create).toHaveBeenCalledOnce();
+		// Nothing asks for a code or a confirmation: the new session is not a critical call.
+		expect(screen.queryByLabelText("Password")).toBeNull();
+		expect(screen.queryByLabelText("6-digit code")).toBeNull();
+	});
+
+	it("explains a refused transport", async () => {
+		mocks.create.mockRejectedValue(transportRefusedError());
+		renderPage({ newSession: true });
+		await submitNewSession();
+		expect(await screen.findByText(/Open neod over one of those/)).toBeTruthy();
+		expect(mocks.confirm).not.toHaveBeenCalled();
+	});
+});
+
+/** The welcome screen as an app of the native shell hosts it: a window (title bar, tabs) or the phone (navigation bar). */
+function renderHosted({
+	kind = "window",
+	shellOpen = null,
+}: {
+	kind?: "window" | "phone";
+	shellOpen?: ((routeId: string, path?: string) => void) | null;
+} = {}) {
+	const host: AppHost = {
+		kind,
+		app: "terminal",
+		wide: kind === "window",
+		visible: true,
+		setImmersive: () => {},
+		setBadge: () => {},
+		back: () => {},
+	};
+	const root = createRootRoute({
+		component: () => (
+			<ToastProvider>
+				<AppHostContext.Provider value={host}>
+					<OpenServiceProvider value={shellOpen}>
+						<ScreenChromeProvider>
+							<div data-testid="title-bar">
+								<ScreenTitleBar titleId="win-title" fallback="Terminal" />
+							</div>
+							<SessionsPage />
+						</ScreenChromeProvider>
+					</OpenServiceProvider>
+				</AppHostContext.Provider>
+			</ToastProvider>
+		),
+	});
+	const router = createRouter({
+		routeTree: root,
+		history: createMemoryHistory({ initialEntries: ["/terminal/sessions"] }),
+	});
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={queryClient}>
+			<ConfirmProvider>
+				<RouterProvider router={router} />
+			</ConfirmProvider>
+		</QueryClientProvider>,
+	);
+	return router;
+}
+
+const titleBar = () => within(screen.getByTestId("title-bar"));
+const vsCodeTile = () => screen.getByRole("button", { name: /VS Code/ });
+
+describe("the welcome screen in the native Terminal app", () => {
+	beforeEach(() => {
+		mocks.services.mockResolvedValue([
+			{
+				routeId: ROUTE,
+				auth: "neo",
+				origin: "https://code-neo.test",
+				owner: { kind: "vscode", name: "VS Code (This host)" },
+			},
+		]);
+	});
+
+	it("starts with a row of tiles: New session, Files and VS Code", async () => {
+		renderHosted();
+		const region = await screen.findByRole("region", { name: "Start" });
+		expect(
+			within(region)
+				.getByRole("link", { name: /New session/ })
+				.getAttribute("href"),
+		).toBe("/terminal/new");
+		expect(
+			within(region).getByRole("link", { name: /Files/ }).getAttribute("href"),
+		).toBe("/files");
+		expect(
+			await within(region).findByRole("button", { name: /VS Code/ }),
+		).toBeTruthy();
+		// The grouped sessions follow the tiles.
+		expect(
+			await screen.findByRole("region", { name: "neo-host (host)" }),
+		).toBeTruthy();
+	});
+
+	it("has no page header of its own to repeat the title bar: no breadcrumbs, no New session button beside the title", async () => {
+		renderHosted();
+		await screen.findByRole("region", { name: "Start" });
+		expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
+		expect(screen.getAllByRole("link", { name: /New session/ })).toHaveLength(
+			1,
+		);
+	});
+
+	it("VS Code starts or opens the editor in neod through the opener of the session's VS Code menu, in its own window", async () => {
+		const user = userEvent.setup();
+		const shellOpen = vi.fn();
+		mocks.vsStart.mockResolvedValue(
+			vsStatus({
+				instance: instance({
+					state: "running",
+					routeId: ROUTE,
+					label: "code-neo",
+				}),
+			}),
+		);
+		mocks.vsOpen.mockResolvedValue({
+			routeId: ROUTE,
+			path: "/?folder=%2Fhome%2Fuser%2Fsrc",
+		});
+		const router = renderHosted({ shellOpen });
+		await screen.findByRole("button", { name: /VS Code/ });
+		// The tile is replaced once the list says which session can host it, then enabled once the machine is looked up.
+		await waitFor(() =>
+			expect(vsCodeTile().getAttribute("aria-disabled")).toBe("false"),
+		);
+		await user.click(vsCodeTile());
+		await waitFor(() =>
+			expect(shellOpen).toHaveBeenCalledWith(
+				ROUTE,
+				"/?folder=%2Fhome%2Fuser%2Fsrc",
+			),
+		);
+		// The session it works on is one this device controls; the same toasts as the toolbar menu.
+		expect(mocks.vsStart).toHaveBeenCalledWith({
+			sessionId: HERE.id,
+			device: DEVICE.id,
+		});
+		expect(await screen.findByText("VS Code opened")).toBeTruthy();
+		// A web app window of its own: nothing opened as a Terminal tab or screen.
+		expect(router.state.location.pathname).toBe("/terminal/sessions");
+		expect(
+			JSON.parse(localStorage.getItem("neo-terminal-tabs") ?? "[]"),
+		).toEqual([]);
+	});
+
+	it("VS Code is disabled with the way to switch it on while the feature is off", async () => {
+		mocks.features.mockResolvedValue(["terminal"]);
+		renderHosted();
+		await screen.findByRole("button", { name: /VS Code/ });
+		await waitFor(() =>
+			expect(vsCodeTile().getAttribute("aria-disabled")).toBe("true"),
+		);
+		expect(vsCodeTile().textContent).toContain("NEO_FEATURES");
+		expect(mocks.vsStatus).not.toHaveBeenCalled();
+	});
+
+	it("VS Code says why when no session of this device can host it", async () => {
+		mocks.list.mockResolvedValue([ELSEWHERE, MIRRORED]);
+		renderHosted();
+		await screen.findByRole("button", { name: /VS Code/ });
+		await waitFor(() =>
+			expect(vsCodeTile().textContent).toContain(
+				"The session is not connected to this device yet.",
+			),
+		);
+		expect(vsCodeTile().getAttribute("aria-disabled")).toBe("true");
+		expect(mocks.vsStart).not.toHaveBeenCalled();
+	});
+
+	it("shows the open sessions as tabs in the window's title bar, and takes one away after the question", async () => {
+		const user = userEvent.setup();
+		localStorage.setItem(
+			"neo-terminal-tabs",
+			JSON.stringify([HERE.id, ELSEWHERE.id]),
+		);
+		renderHosted();
+		await waitFor(() =>
+			expect(
+				titleBar()
+					.getAllByRole("tab")
+					.map((t) => t.textContent),
+			).toEqual(["build", "logs"]),
+		);
+		// No tab is the open one on this screen.
+		expect(
+			titleBar()
+				.getAllByRole("tab")
+				.map((t) => t.getAttribute("aria-selected")),
+		).toEqual(["false", "false"]);
+		await user.click(titleBar().getByRole("button", { name: "Close logs" }));
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Leave running in the background",
+			}),
+		);
+		await waitFor(() =>
+			expect(
+				titleBar()
+					.getAllByRole("tab")
+					.map((t) => t.textContent),
+			).toEqual(["build"]),
+		);
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+
+	it("opens a session when its tab is chosen", async () => {
+		const user = userEvent.setup();
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([HERE.id]));
+		const router = renderHosted();
+		await screen.findByTestId("title-bar");
+		await user.click(await titleBar().findByRole("tab", { name: /build/ }));
+		expect(router.state.location.pathname).toBe(`/terminal/${HERE.id}`);
+	});
+
+	it("moves Clear all ended and Detach all to the title bar's actions", async () => {
+		const user = userEvent.setup();
+		mocks.list.mockResolvedValue([
+			HERE,
+			session({
+				id: "zzzzzzzzzz",
+				name: "old",
+				state: "ended",
+				controller: null,
+			}),
+		]);
+		renderHosted();
+		await screen.findByTestId("title-bar");
+		const clear = await titleBar().findByRole("button", {
+			name: "Clear all ended (1)",
+		});
+		await user.click(clear);
+		expect(mocks.clearEnded).toHaveBeenCalledWith({});
+		await user.click(titleBar().getByRole("button", { name: "Detach all" }));
+		expect(mocks.detach).toHaveBeenCalledWith({
+			id: HERE.id,
+			deviceId: DEVICE.id,
+		});
+	});
+
+	it("on the phone the screen declares New session and the same actions for the navigation bar; the title bar tabs are desktop only", async () => {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([HERE.id]));
+		renderHosted({ kind: "phone" });
+		await screen.findByRole("region", { name: "Start" });
+		expect(titleBar().queryAllByRole("tab")).toHaveLength(0);
+		expect(
+			titleBar()
+				.getByRole("link", { name: "New session" })
+				.getAttribute("href"),
+		).toBe("/terminal/new");
+	});
+});

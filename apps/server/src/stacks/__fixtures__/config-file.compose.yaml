@@ -1,0 +1,10 @@
+services:
+  app:
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    configs:
+      - source: key
+        target: /key
+configs:
+  key:
+    file: /var/lib/neo/secret.key

@@ -1,0 +1,92 @@
+import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import { Icon } from "@/components/icons";
+import { Badge } from "@/components/ui/badge";
+import { StatusDot } from "@/components/ui/status-dot";
+import { STATUS_LABEL } from "./status";
+import type { TerminalSocket } from "./useTerminalSocket";
+
+type Tone = "ok" | "warn" | "bad" | "info" | "wait";
+
+export function connection(socket: TerminalSocket): {
+	tone: Tone;
+	text: string;
+} {
+	const ms = socket.latencyMs === null ? "" : ` · ${socket.latencyMs} ms`;
+	switch (socket.state) {
+		case "connecting":
+			return { tone: "wait", text: "Connecting…" };
+		case "reconnecting":
+			return { tone: "warn", text: "Reconnecting…" };
+		case "expired":
+			return { tone: "bad", text: "Signed out" };
+		case "forbidden":
+			return { tone: "bad", text: "Not allowed" };
+		case "ended":
+			return { tone: "bad", text: "Process exited" };
+		case "missing":
+			return { tone: "bad", text: "No such session" };
+		case "detached":
+			return { tone: "wait", text: STATUS_LABEL.detached };
+		case "replaced":
+			return { tone: "warn", text: "Open in another tab" };
+		case "unreachable":
+			return { tone: "bad", text: "Cannot connect" };
+		case "live":
+			return socket.role === "mirror"
+				? { tone: "info", text: `Mirroring · read-only${ms}` }
+				: { tone: "ok", text: `Connected${ms}` };
+	}
+}
+
+/** Connection and latency, the tmux session, `user@target`, terminal size, role and who controls the session. */
+export function StatusBar({
+	socket,
+	name,
+	session,
+	device,
+	size,
+}: {
+	socket: TerminalSocket;
+	name: string;
+	/** The freshest copy of the session: the list, else the last `hello`. */
+	session: TerminalSession | null | undefined;
+	device: DeviceInfo;
+	size: { cols: number; rows: number };
+}) {
+	const { tone, text } = connection(socket);
+	const controller = session?.controller?.device;
+	return (
+		<div className="trm-status">
+			<span className={`trm-conn is-${tone}`}>
+				{tone === "ok" ? <StatusDot kind="running" /> : null}
+				{tone === "wait" || tone === "warn" ? (
+					<Icon name="loader" size="xs" spin />
+				) : null}
+				{text}
+			</span>
+			<span className="trm-st-i trm-tmux">
+				tmux session <b>“{name}”</b>
+			</span>
+			<span className="grow" />
+			{session ? (
+				<span className="trm-st-i mono" title="Target and user">
+					{session.user}@{session.target}
+				</span>
+			) : null}
+			<span className="trm-st-i mono trm-hide-m" title="Columns × rows">
+				{size.cols}×{size.rows}
+			</span>
+			{socket.role ? (
+				<Badge kind={socket.role === "controller" ? "success" : "info"} sq>
+					{socket.role === "controller" ? "Controller" : "Mirror"}
+				</Badge>
+			) : null}
+			<span className="trm-st-i trm-ctl" title={`This device: ${device.label}`}>
+				<Icon name="monitor" size="xs" />
+				{controller
+					? `${controller.id === device.id ? "Controlling" : "Controlled by"}: ${controller.label}`
+					: "No controller"}
+			</span>
+		</div>
+	);
+}

@@ -1,0 +1,8 @@
+{
+	"ControlURL": "https://controlplane.tailscale.com",
+	"RouteAll": false,
+	"AdvertiseRoutes": ["192.168.1.20/32", "192.168.1.32/29"],
+	"WantRunning": true,
+	"CorpDNS": true,
+	"ShieldsUp": false
+}

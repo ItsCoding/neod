@@ -1,0 +1,10 @@
+# slogan: Needs a file it does not ship, so it is finished by hand.
+# category: productivity
+# tags: files
+# port: 8080
+
+services:
+  app:
+    image: example/starter:1
+    volumes:
+      - "./app.toml:/etc/app/app.toml"

@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrate.js";
+import { type Db, openDb } from "../db/open.js";
+import { createNasGate } from "./nas.js";
+import { type FakeNas, fakeNas } from "./nas-test-support.js";
+import { NasWanted, NasWatch, type WatchHost } from "./nas-watch.js";
+import {
+	type StackStorageDep,
+	type StorageGate,
+	StorageGates,
+} from "./storage-gate.js";
+
+let db: Db;
+let nas: FakeNas;
+let gates: StorageGates;
+let wanted: NasWanted;
+let now = 1_000_000;
+let running: Record<string, { total: number; running: number }>;
+let busy: Set<string>;
+let started: string[];
+let deps: Record<string, StackStorageDep[]>;
+let watch: NasWatch;
+
+const nasDep = (share: string): StackStorageDep => ({ kind: "nas", share });
+
+beforeEach(() => {
+	db = openDb(":memory:");
+	runMigrations(db);
+	nas = fakeNas([{ name: "nas" }, { name: "other" }]);
+	gates = new StorageGates();
+	gates.register("nas", createNasGate(nas));
+	wanted = new NasWanted(db, () => now);
+	running = { id1: { total: 1, running: 1 } };
+	busy = new Set();
+	started = [];
+	deps = { id1: [nasDep("nas")] };
+	const host: WatchHost = {
+		stacks: () => Object.keys(running).map((id) => ({ id, name: `s-${id}` })),
+		depsOf: async (id) => deps[id] ?? [],
+		containers: async (name) =>
+			running[name.slice(2)] ?? { total: 0, running: 0 },
+		busy: (name) => busy.has(name),
+		up: async (name) => {
+			started.push(name);
+		},
+	};
+	watch = new NasWatch({
+		gates,
+		wanted,
+		host,
+		clock: () => now,
+		retryMs: 120_000,
+	});
+});
+afterEach(() => {
+	watch.stop();
+	db.$client.close();
+});
+
+describe("NasWatch", () => {
+	test("a stack seen running on a share is wanted; when the share fails it is flagged and its containers are left alone", async () => {
+		await watch.tick();
+		expect(wanted.has("id1")).toBe(true);
+		expect(watch.attention()).toEqual([]);
+		nas.set("nas", "stalled");
+		await watch.tick();
+		expect(watch.attention()).toMatchObject([
+			{
+				id: "stack-nas-stalled:s-id1",
+				title: "s-id1 uses NAS nas, which is not answering",
+				// the Storage tab of the stack, where its NAS folders are (G3 I-1)
+				href: "/docker/s-id1/storage",
+			},
+		]);
+		expect(started).toEqual([]);
+		expect(watch.isWaiting("id1")).toBe(false);
+	});
+
+	test("a wanted stack that is not running waits while the share is down and is started once when it is back", async () => {
+		await watch.tick();
+		running.id1 = { total: 1, running: 0 };
+		nas.set("nas", "unmounted");
+		await watch.tick();
+		expect(watch.isWaiting("id1")).toBe(true);
+		expect(started).toEqual([]);
+		nas.set("nas", "mounted");
+		await watch.tick();
+		expect(started).toEqual(["s-id1"]);
+		expect(watch.isWaiting("id1")).toBe(false);
+		// still not running a moment later: not started again before the pause is over
+		await watch.tick();
+		expect(started).toEqual(["s-id1"]);
+		now += 121_000;
+		await watch.tick();
+		expect(started).toEqual(["s-id1", "s-id1"]);
+	});
+
+	test("a stack the owner stopped is never started, also after the share comes back", async () => {
+		await watch.tick();
+		wanted.clear("id1");
+		running.id1 = { total: 1, running: 0 };
+		nas.set("nas", "unmounted");
+		await watch.tick();
+		expect(watch.isWaiting("id1")).toBe(false);
+		nas.set("nas", "mounted");
+		await watch.tick();
+		expect(started).toEqual([]);
+	});
+
+	test("a stack that is still running while the owner's stop is under way is not wanted again", async () => {
+		await watch.tick();
+		// the owner stops it: the mark goes at once, the container needs seconds to end (docker waits 10 s for a SIGTERM)
+		wanted.clear("id1");
+		busy.add("s-id1");
+		await watch.tick();
+		expect(wanted.has("id1")).toBe(false);
+		// the stop is over
+		busy.clear();
+		running.id1 = { total: 1, running: 0 };
+		await watch.tick();
+		expect(started).toEqual([]);
+		expect(wanted.has("id1")).toBe(false);
+	});
+
+	test("a refused start remembers that the owner wants the stack, also after a restart of neod", async () => {
+		running.id1 = { total: 1, running: 0 };
+		nas.set("nas", "unmounted");
+		watch.refused(
+			"id1",
+			"nas-down: nas is not mounted; the stack starts when it is back",
+		);
+		expect(watch.isWaiting("id1")).toBe(true);
+		expect(new NasWanted(db, () => now).has("id1")).toBe(true);
+		const again = new NasWatch({
+			gates,
+			wanted: new NasWanted(db, () => now),
+			clock: () => now,
+			host: {
+				stacks: () => [{ id: "id1", name: "s-id1" }],
+				depsOf: async () => [nasDep("nas")],
+				containers: async () => ({ total: 1, running: 0 }),
+				busy: () => false,
+				up: async (name) => {
+					started.push(name);
+				},
+			},
+		});
+		await again.tick();
+		expect(started).toEqual([]);
+		nas.set("nas", "mounted");
+		await again.tick();
+		expect(started).toEqual(["s-id1"]);
+	});
+
+	test("a stack that is busy is left alone and a stack without storage dependencies is ignored", async () => {
+		await watch.tick();
+		running.id1 = { total: 1, running: 0 };
+		busy.add("s-id1");
+		await watch.tick();
+		expect(started).toEqual([]);
+		busy.clear();
+		deps.id1 = [];
+		await watch.tick();
+		expect(started).toEqual([]);
+	});
+
+	test("the watch only looks: a share the owner unmounted is not mounted again", async () => {
+		nas.set("nas", "unmounted");
+		await watch.tick();
+		expect(nas.ensured).toEqual([]);
+	});
+
+	test("a share that turns mounted starts the waiting stack without waiting for the next poll", async () => {
+		await watch.tick();
+		running.id1 = { total: 1, running: 0 };
+		nas.set("nas", "unmounted");
+		await watch.tick();
+		watch.start();
+		nas.set("nas", "mounted");
+		await new Promise((r) => setTimeout(r, 20));
+		expect(started).toEqual(["s-id1"]);
+	});
+
+	test("a second registered gate blocks and its onReady starts the waiting stack", async () => {
+		let ready = false;
+		const listeners = new Set<(d: StackStorageDep) => void>();
+		const block: StorageGate = {
+			depsOf: (paths) =>
+				paths.some((p) => p.startsWith("/mnt/block/"))
+					? [{ kind: "block" }]
+					: [],
+			ready: async () =>
+				ready
+					? { ok: true, message: null }
+					: { ok: false, message: "nas-down: block storage is not attached" },
+			onReady: (l) => {
+				listeners.add(l);
+				return () => listeners.delete(l);
+			},
+		};
+		gates.register("block", block);
+		expect(gates.depsOf(["/mnt/block/x", "/mnt/neo/nas/y"])).toEqual([
+			{ kind: "nas", share: "nas" },
+			{ kind: "block" },
+		]);
+		deps.id1 = [{ kind: "block" }];
+		await watch.tick();
+		running.id1 = { total: 1, running: 0 };
+		await watch.tick();
+		expect(watch.isWaiting("id1")).toBe(true);
+		watch.start();
+		ready = true;
+		for (const l of listeners) l({ kind: "block" });
+		await new Promise((r) => setTimeout(r, 20));
+		expect(started).toEqual(["s-id1"]);
+	});
+});
+
+describe("StorageGates", () => {
+	test("firstNotReady returns the first dependency that is not ready and a gate that throws counts as not ready", async () => {
+		const d = [nasDep("nas"), nasDep("other")];
+		expect(await gates.firstNotReady(d)).toBeNull();
+		nas.set("other", "failed");
+		expect(await gates.firstNotReady(d)).toMatchObject({
+			dep: nasDep("other"),
+		});
+		gates.register("nas", {
+			depsOf: () => [],
+			ready: async () => {
+				throw new Error("boom");
+			},
+			onReady: () => () => {},
+		});
+		expect(await gates.firstNotReady([nasDep("nas")])).toEqual({
+			dep: nasDep("nas"),
+			message: "boom",
+		});
+		expect(await gates.firstNotReady([{ kind: "block" }])).toMatchObject({
+			dep: { kind: "block" },
+		});
+	});
+});

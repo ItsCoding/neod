@@ -1,0 +1,59 @@
+{
+	"Version": "1.78.1-t0123456789-g0123456789ab",
+	"BackendState": "Running",
+	"AuthURL": "",
+	"TailscaleIPs": ["100.64.0.7", "fd7a:115c:a1e0::7"],
+	"Self": {
+		"ID": "n1234567CNTRL",
+		"HostName": "neo",
+		"DNSName": "neo.example-tailnet.ts.net.",
+		"OS": "linux",
+		"TailscaleIPs": ["100.64.0.7", "fd7a:115c:a1e0::7"],
+		"AllowedIPs": ["100.64.0.7/32", "fd7a:115c:a1e0::7/128"],
+		"PrimaryRoutes": ["192.168.1.20/32"],
+		"Online": true
+	},
+	"Health": [],
+	"MagicDNSSuffix": "example-tailnet.ts.net",
+	"CurrentTailnet": {
+		"Name": "example-tailnet.ts.net",
+		"MagicDNSSuffix": "example-tailnet.ts.net",
+		"MagicDNSEnabled": true
+	},
+	"Peer": {
+		"nKb1CNTRL": {
+			"ID": "n2345678CNTRL",
+			"HostName": "reverse-proxy",
+			"DNSName": "reverse-proxy.example-tailnet.ts.net.",
+			"TailscaleIPs": ["100.64.0.12", "fd7a:115c:a1e0::c"],
+			"AllowedIPs": ["100.64.0.12/32", "fd7a:115c:a1e0::c/128", "10.10.0.0/24"],
+			"PrimaryRoutes": ["10.10.0.0/24"],
+			"Online": true,
+			"OS": "linux"
+		},
+		"nKb2CNTRL": {
+			"ID": "n3456789CNTRL",
+			"HostName": "exit-node",
+			"DNSName": "exit-node.example-tailnet.ts.net.",
+			"TailscaleIPs": ["100.64.0.20", "fd7a:115c:a1e0::20"],
+			"AllowedIPs": [
+				"100.64.0.20/32",
+				"fd7a:115c:a1e0::20/128",
+				"0.0.0.0/0",
+				"::/0"
+			],
+			"ExitNodeOption": true,
+			"Online": true,
+			"OS": "linux"
+		},
+		"nKb3CNTRL": {
+			"ID": "n4567890CNTRL",
+			"HostName": "laptop",
+			"DNSName": "laptop.example-tailnet.ts.net.",
+			"TailscaleIPs": ["100.64.0.21", "fd7a:115c:a1e0::21"],
+			"AllowedIPs": ["100.64.0.21/32", "fd7a:115c:a1e0::21/128"],
+			"Online": false,
+			"OS": "macOS"
+		}
+	}
+}

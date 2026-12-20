@@ -1,0 +1,287 @@
+import {
+	CONFIRM_MESSAGE,
+	NeoError,
+	type NeoErrorCode,
+	OTHER_NETWORK,
+	TOKEN_NEEDS_SESSION,
+	TRANSPORT_REFUSED_MESSAGE,
+} from "@neo/shared";
+import { initTRPC, TRPCError } from "@trpc/server";
+import { devProofOf, terminalAppOf } from "./access/container-risk.js";
+import { checkAccess } from "./access/enforce.js";
+import {
+	appOfProcedure,
+	kindOfProcedure,
+	terminalTargetOf,
+} from "./access/map.js";
+import { auditActor } from "./auth/audit.js";
+import type { Session } from "./auth/sessions.js";
+import type { Context } from "./context.js";
+import { transportAllowed } from "./terminal/transport.js";
+
+const t = initTRPC.context<Context>().create({
+	errorFormatter({ shape, error }) {
+		// No caller gets a stack, whatever the error: tRPC adds one outside production and its frames name the host's paths.
+		// An internal error's text is for the log (a database error names tables and values), so the caller gets a fixed message.
+		const neoCode =
+			error.cause instanceof NeoError ? error.cause.code : undefined;
+		const data = { ...shape.data, stack: undefined, neoCode };
+		// A NeoError thrown inside a subscription's generator arrives here as INTERNAL_SERVER_ERROR (the middleware has long returned); its message is meant for the caller.
+		if (
+			error.code !== "INTERNAL_SERVER_ERROR" ||
+			(neoCode && neoCode !== "INTERNAL")
+		) {
+			return { ...shape, data };
+		}
+		return { ...shape, message: "Internal error", data };
+	},
+});
+
+export const router = t.router;
+
+const TRPC_CODE = {
+	UNAUTHENTICATED: "UNAUTHORIZED",
+	FORBIDDEN: "FORBIDDEN",
+	NOT_FOUND: "NOT_FOUND",
+	CONFLICT: "CONFLICT",
+	INVALID: "BAD_REQUEST",
+	UNAVAILABLE: "SERVICE_UNAVAILABLE",
+	INTERNAL: "INTERNAL_SERVER_ERROR",
+} as const satisfies Record<NeoErrorCode, string>;
+
+// Code throws NeoError; this gives it the matching HTTP status and keeps the code for the client in `data.neoCode`.
+const neoErrors = t.middleware(async ({ next }) => {
+	const result = await next();
+	const cause = result.ok ? undefined : result.error.cause;
+	if (cause instanceof NeoError) {
+		throw new TRPCError({
+			code: TRPC_CODE[cause.code],
+			message: cause.message,
+			cause,
+		});
+	}
+	return result;
+});
+
+/** For the few calls that run before sign-in (login, setup, me, health). Everything else uses `authedProcedure`. */
+export const procedure = t.procedure.use(neoErrors);
+
+/**
+ * Whether a session is still live. A browser session is a live row of the `session` table; the in-process session of an API token
+ * call (`session.tokenId`) is live while its token is not revoked and not expired, so a revoke takes effect on the next call.
+ * Fails closed: a token session without the token service, or whose token is unknown, is not live.
+ */
+export function sessionActive(
+	ctx: Pick<Context, "deps" | "services">,
+	session: Session,
+): boolean {
+	if (session.tokenId !== undefined) {
+		return ctx.services.apiTokens?.isActive(session.tokenId) === true;
+	}
+	return ctx.deps.auth.isActive(session.id);
+}
+
+/**
+ * A call of an API token needs the owner signed in to neo, on any network: a token never signs in itself, and a panel that was
+ * left (idle, locked) takes the tokens' power with it. FORBIDDEN with `TOKEN_NEEDS_SESSION`. Other sessions pass.
+ */
+export function requireTokenSession(
+	ctx: Pick<Context, "deps" | "session">,
+): void {
+	if (ctx.session?.tokenId !== undefined && !ctx.deps.auth.anyLive())
+		throw new NeoError("FORBIDDEN", TOKEN_NEEDS_SESSION);
+}
+
+/**
+ * A valid session, and for a mutation also its CSRF token in `x-neo-csrf` (a subscription is guarded by the Origin check of its upgrade).
+ * A WebSocket's context is built once, so the session is checked again on every call: a revoked or expired one ends there.
+ */
+export const authedProcedure = procedure.use(async (opts) => {
+	const session = await authedSession(opts);
+	return opts.next({ ctx: { ...opts.ctx, session } });
+});
+
+/** The checks of `authedProcedure`; returns the session that passed them. */
+async function authedSession({
+	ctx,
+	type,
+	path,
+	getRawInput,
+}: {
+	ctx: Context;
+	type: "query" | "mutation" | "subscription";
+	path: string;
+	getRawInput: () => Promise<unknown>;
+}): Promise<Session> {
+	if (!ctx.session || !sessionActive(ctx, ctx.session)) {
+		// A cookie that is a live session of another network says so: the owner moved from the LAN to Tailscale, say.
+		throw new NeoError(
+			"UNAUTHENTICATED",
+			!ctx.session && ctx.otherNetwork?.() === true
+				? OTHER_NETWORK(ctx.network)
+				: "Sign in first",
+		);
+	}
+	requireTokenSession(ctx);
+	if (type === "mutation" && !ctx.csrf.valid(ctx.session.id, ctx.csrfHeader)) {
+		throw new NeoError("FORBIDDEN", "CSRF token missing or wrong");
+	}
+	// The network access policy (spec 4): the procedure's app and kind against what this network allows. Only the terminal's calls
+	// need their input (the target of the session decides host or machine).
+	await enforceProcedureAccess(ctx, type, path, getRawInput);
+	return ctx.session;
+}
+
+/**
+ * `auth.logout`: what `authedProcedure` checks, or else the cookie of a session that already ended by time with that session's CSRF
+ * token. Logging such a session out is still an end on purpose: a run that went on under another session stops with it. It only
+ * ends a session, it grants nothing. `ctx.logoutId` is the session to end.
+ */
+export const logoutProcedure = procedure.use(async (opts) => {
+	const { ctx } = opts;
+	const timedOut =
+		ctx.session === null && ctx.cookie !== undefined
+			? ctx.deps.auth.timedOutOf(ctx.cookie)
+			: null;
+	if (timedOut !== null && ctx.csrf.valid(timedOut, ctx.csrfHeader))
+		return opts.next({ ctx: { ...ctx, logoutId: timedOut } });
+	const session = await authedSession(opts);
+	return opts.next({ ctx: { ...ctx, session, logoutId: session.id } });
+});
+
+/**
+ * One procedure against the policy. An unmapped procedure is refused, never allowed: `appOfProcedure` throws for it (and a test
+ * fails for any procedure of the app router that is not mapped).
+ */
+async function enforceProcedureAccess(
+	ctx: Context,
+	type: "query" | "mutation" | "subscription",
+	path: string,
+	getRawInput: () => Promise<unknown>,
+): Promise<void> {
+	let app: ReturnType<typeof appOfProcedure>;
+	const terminals = {
+		targetOf: (id: string) => ctx.terminal?.get?.(id)?.target,
+	};
+	const input = path.startsWith("terminal.")
+		? await getRawInput().catch(() => undefined)
+		: undefined;
+	try {
+		app = appOfProcedure(path, input, terminals);
+	} catch {
+		throw new NeoError("FORBIDDEN", "This is not available.");
+	}
+	if (app === "open") return;
+	// A shell in a container needs the host's terminal, whatever the container is (owner decision of 2026-12-13). The one exception
+	// is an app's own dev container, which passes the proof of the app service (a fresh look now): it keeps the shells level.
+	// The target is the one `appOfProcedure` judged: a call that names a session by id is judged by that session's own target,
+	// never by a `target` key added to its input (R4-I1).
+	if (app === "shells" && path.startsWith("terminal.")) {
+		const target = terminalTargetOf(path, input, terminals);
+		app = await terminalAppOf(
+			ctx.deps.host.docker,
+			target,
+			devProofOf(ctx.services?.apps),
+		);
+	}
+	const kind = kindOfProcedure(path, type);
+	try {
+		checkAccess(ctx, app, kind);
+	} catch (error) {
+		// Seen in the audit like a refused upgrade: a stolen cookie probing from the network the policy distrusts shows up.
+		ctx.services?.access?.refused(
+			`${typeof app === "string" ? app : app.join("+")} ${kind}`,
+			ctx.ip,
+			auditActor(ctx).actor,
+		);
+		throw error;
+	}
+}
+/**
+ * The step of a critical call (set up 2FA, save the access policy, create an API token): `auth.confirm` (password and a current code)
+ * must have run within the last 2 minutes, and one confirmation lets one call through (FORBIDDEN with `CONFIRM_MESSAGE`, which the page
+ * turns into the confirm dialog and then runs the call again). An API token session and an Assistant run never pass: they have no
+ * confirmation to consume (a run reaching a critical procedure through a caller must not spend the owner's). A router with a guard of
+ * its own to run first (the API tokens' `panelOnly`) uses it as `guarded.use(criticalStep)`.
+ */
+export function consumeConfirmation(
+	ctx: Pick<Context, "session" | "apiToken" | "assistant" | "deps">,
+): void {
+	ctx.deps.auth.consumeCritical(requirePanelSession(ctx));
+}
+
+/** Whether the call comes from the panel (the owner's browser): not an API token and not an Assistant run. */
+export function isPanelSession(
+	ctx: Pick<Context, "session" | "apiToken" | "assistant">,
+): boolean {
+	return (
+		!!ctx.session &&
+		ctx.session.tokenId === undefined &&
+		ctx.apiToken === undefined &&
+		ctx.assistant === undefined
+	);
+}
+
+/** The session of the panel (the owner's browser): never an API token and never an Assistant run (FORBIDDEN with `CONFIRM_MESSAGE`). */
+export function requirePanelSession(
+	ctx: Pick<Context, "session" | "apiToken" | "assistant">,
+): NonNullable<Context["session"]> {
+	const { session } = ctx;
+	if (!session || !isPanelSession(ctx))
+		throw new NeoError("FORBIDDEN", CONFIRM_MESSAGE);
+	return session;
+}
+
+export const criticalStep = t.middleware(({ ctx, next }) => {
+	consumeConfirmation(ctx);
+	return next();
+});
+
+/** `authedProcedure` and then `criticalStep`. */
+export const criticalProcedure = authedProcedure.use(criticalStep);
+
+/**
+ * A call that starts a shell or reads its output obeys the transport rule of the terminal socket (judged on the TCP peer, FORBIDDEN
+ * with `TRANSPORT_REFUSED_MESSAGE`). The refusal is audited like the socket's.
+ */
+function requireShell(
+	ctx: Context & { session: NonNullable<Context["session"]> },
+	which: "refusal" | "consoleRefusal",
+): void {
+	if (
+		!transportAllowed({
+			peer: ctx.peer,
+			forwardedProto: ctx.forwardedProto,
+			listener: ctx.listener,
+			ingress: ctx.ingress,
+			gatePassed: ctx.gatePassed,
+			mode: ctx.policy.transportMode(),
+		})
+	) {
+		ctx[which]("transport", ctx.ip, undefined, ctx.session.ownerId);
+		throw new NeoError("FORBIDDEN", TRANSPORT_REFUSED_MESSAGE);
+	}
+}
+
+const shellProcedure = (which: "refusal" | "consoleRefusal") =>
+	authedProcedure.use(({ ctx, next }) => {
+		requireShell(ctx, which);
+		return next();
+	});
+
+export const terminalShellProcedure = shellProcedure("refusal");
+
+/**
+ * The terminal's transport rule (refusals audited like the socket's) for a call that is not a terminal call but ends in a shell all
+ * the same: the ticket of the VS Code app in the Desktop view.
+ */
+export function requireTerminalShell(
+	ctx: Context & { session: NonNullable<Context["session"]> },
+): void {
+	requireShell(ctx, "refusal");
+}
+
+/**
+ * A VM console is a keyboard into a machine: the same rule as the terminal, audited as `console.refused <reason>`.
+ */
+export const consoleShellProcedure = shellProcedure("consoleRefusal");

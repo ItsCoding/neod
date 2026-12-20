@@ -1,0 +1,17 @@
+[Unit]
+Description=neod network flows: DNS, TLS ClientHello, ARP and ND packets (socket; one capture process per connection)
+
+[Socket]
+ListenStream=/run/neo-flows/pcap.sock
+# The socket is the only way in: owned by neo, mode 0600 (Node has no SO_PEERCRED). The directory is shared by the three
+# sockets and readable, so neo can reach them; nobody else can open a socket of mode 0600.
+SocketUser=neo
+SocketGroup=neo
+SocketMode=0600
+DirectoryMode=0755
+# One instance (neo-flows-pcap@.service) per connection; it ends when neo closes the connection.
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

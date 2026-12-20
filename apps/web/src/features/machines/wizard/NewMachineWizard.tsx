@@ -1,0 +1,487 @@
+import type { HostCapacity, IsoImage, Machine, Preset } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+	type ComponentProps,
+	Fragment,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { Icon } from "@/components/icons";
+import { isPlainClick, NavLink } from "@/components/shell/nav";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/empty";
+import { PageHeader } from "@/components/ui/page-header";
+import { RetryButton } from "@/components/ui/retry-button";
+import { useMachinesChrome, useReplace } from "@/features/machines/chrome";
+import {
+	refreshCapacity,
+	useCapacity,
+	useIsoList,
+} from "@/features/machines/queries";
+import { useMachines } from "@/features/machines/useMachines";
+import { useWideLayout } from "@/features/native/app-host";
+import { useScreen } from "@/features/native/ScreenChrome";
+import { neoCode } from "@/lib/errors";
+import { trpcClient } from "@/lib/trpc";
+import { useWindowCloseGuard } from "@/lib/window";
+import "@/features/machines/machines.css";
+import { CreateProgress } from "@/features/machines/wizard/CreateProgress";
+import { StepDisk } from "@/features/machines/wizard/StepDisk";
+import { StepHardware } from "@/features/machines/wizard/StepHardware";
+import { StepNetwork } from "@/features/machines/wizard/StepNetwork";
+import { StepOs } from "@/features/machines/wizard/StepOs";
+import { StepReview } from "@/features/machines/wizard/StepReview";
+import { StepSource } from "@/features/machines/wizard/StepSource";
+import {
+	defaultImage,
+	initialState,
+	OS_DEFAULTS,
+	type Source,
+	stepsFor,
+	suggestName,
+	toCreateInput,
+	type WizardState,
+} from "@/features/machines/wizard/state";
+import { type Step, stepError } from "@/features/machines/wizard/validate";
+
+/** Link parameters of `/machines/new`: `?source=`, `?image=` (library image) and `?clone=` (machine to clone). */
+export type NewMachineSearch = {
+	source?: Source;
+	image?: string;
+	clone?: string;
+};
+
+const SOURCE_VALUES: readonly string[] = ["iso", "blank", "import", "clone"];
+
+export function validateNewMachineSearch(
+	search: Record<string, unknown>,
+): NewMachineSearch {
+	return {
+		source:
+			typeof search.source === "string" && SOURCE_VALUES.includes(search.source)
+				? (search.source as Source)
+				: undefined,
+		image: typeof search.image === "string" ? search.image : undefined,
+		clone: typeof search.clone === "string" ? search.clone : undefined,
+	};
+}
+
+const STEP_LABEL: Record<Step, string> = {
+	source: "Source",
+	os: "Guest OS",
+	hardware: "Hardware",
+	disk: "Disk",
+	network: "Network",
+	review: "Review",
+};
+
+/** A CONFLICT about the name sends the person back to Hardware; any other conflict stays on Review. */
+const isNameConflict = (message: string) =>
+	/name|already exists/i.test(message);
+
+/**
+ * A link back to the machine list. In the native shell it takes the place of the wizard (nothing steps back into a wizard
+ * that was left), elsewhere it is a plain link.
+ */
+function ListLink({ onClick, ...props }: Omit<ComponentProps<"a">, "href">) {
+	const replace = useReplace();
+	const { native } = useMachinesChrome();
+	return (
+		<NavLink
+			{...props}
+			href="/machines"
+			onClick={(event) => {
+				onClick?.(event);
+				if (event.defaultPrevented || !native || !isPlainClick(event)) return;
+				event.preventDefault();
+				replace("/machines");
+			}}
+		/>
+	);
+}
+
+/** The header of the phone sheet (the wizard fills the screen below 720 px, as the click dummy's dialog does). */
+function SheetHeader({ subtitle }: { subtitle: string }) {
+	return (
+		<div className="dlg-h">
+			<span className="dlg-icon">
+				<Icon name="monitor" />
+			</span>
+			<div>
+				<h2>New machine</h2>
+				<p>{subtitle}</p>
+			</div>
+			<Button
+				className="dlg-x"
+				variant="ghost"
+				size="sm"
+				iconOnly
+				aria-label="Close"
+				asChild
+			>
+				<ListLink>
+					<Icon name="x" />
+				</ListLink>
+			</Button>
+		</div>
+	);
+}
+
+export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
+	const { machines, status, error: listError, retry } = useMachines();
+	const capacity = useCapacity();
+	const isos = useIsoList();
+	const { native } = useMachinesChrome();
+	useScreen({
+		title: "New machine",
+		subtitle: "Step by step, with sensible defaults",
+	});
+
+	const failure = capacity.error ?? isos.error ?? listError;
+	if (failure) {
+		return (
+			<>
+				{native ? null : <PageHeader title="New machine" />}
+				<Banner
+					kind="error"
+					title="Could not load the host"
+					action={
+						<RetryButton
+							loading={capacity.isFetching || isos.isFetching}
+							onClick={() => {
+								void capacity.refetch();
+								void isos.refetch();
+								retry();
+							}}
+						/>
+					}
+				>
+					{failure.message || "The host did not answer. Try again in a moment."}
+				</Banner>
+			</>
+		);
+	}
+	if (status === "loading" || !capacity.data || !isos.data) {
+		return (
+			<>
+				{native ? null : <PageHeader title="New machine" />}
+				<Card>
+					<Skeleton lines={5} />
+				</Card>
+			</>
+		);
+	}
+	return (
+		<WizardForm
+			search={search}
+			machines={machines}
+			capacity={capacity.data}
+			isos={isos.data}
+		/>
+	);
+}
+
+function WizardForm({
+	search,
+	machines,
+	capacity,
+	isos,
+}: {
+	search: NewMachineSearch;
+	machines: Machine[];
+	capacity: HostCapacity;
+	isos: IsoImage[];
+}) {
+	const replace = useReplace();
+	const queryClient = useQueryClient();
+	const { native } = useMachinesChrome();
+	const wide = useWideLayout();
+	// The page header and its breadcrumb are the classic page's; the full-screen sheet is the classic phone's. In the native
+	// shell the title bar names the screen and the card stays a card in every width.
+	const header = wide && !native;
+	const sheet = !wide && !native;
+	const taken = machines.map((m) => m.name);
+	const [state, setState] = useState<WizardState>(() =>
+		initialState({
+			source: search.source,
+			image: search.image,
+			clone: search.clone,
+			taken,
+			isos,
+			machines,
+			bridged: capacity.bridges.includes("br0"),
+			natAvailable: capacity.natAvailable,
+		}),
+	);
+	const steps = stepsFor(state.source);
+	const [step, setStep] = useState(0);
+	const [stepMessage, setStepMessage] = useState<string | null>(null);
+	const [serverNameError, setServerNameError] = useState<string | null>(null);
+	const [createError, setCreateError] = useState<string | null>(null);
+	const [creating, setCreating] = useState(false);
+	const bodyRef = useRef<HTMLDivElement>(null);
+	const [job, setJob] = useState<{
+		jobId: string;
+		name: string;
+		startAfter: boolean;
+	} | null>(null);
+	/** Fixed for one Create attempt, so a retry after a dropped connection is applied once. */
+	const opId = useRef<string | null>(null);
+	// In a desktop window, closing a wizard with input asks first (spec 9.1); a machine that is being created is not lost by closing.
+	const initial = useRef(JSON.stringify(state));
+	useWindowCloseGuard(
+		!job && (step > 0 || JSON.stringify(state) !== initial.current)
+			? "This machine has not been created yet. Its input will be lost."
+			: null,
+	);
+
+	const current = steps[step] ?? steps[0];
+
+	// A step that says "not yet" scrolls what is wrong into view: the message, or the field that shows it (the footer stays put, so the step may be longer than the screen).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when a message or error appears
+	useEffect(() => {
+		if (!stepMessage && !createError) return;
+		bodyRef.current
+			?.querySelector('[data-wiz-error], [aria-invalid="true"], .mch-fit.is-no')
+			?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+	}, [stepMessage, createError]);
+
+	function patch(next: Partial<WizardState>) {
+		setState((s) => ({ ...s, ...next }));
+		setStepMessage(null);
+		if ("name" in next) setServerNameError(null);
+	}
+
+	function onSourceChange(source: Source) {
+		setStepMessage(null);
+		setState((s) => {
+			if (source === "clone") {
+				const from = machines.find(
+					(m) => m.name === (s.cloneOf ?? machines[0]?.name),
+				);
+				if (!from) return { ...s, source, cloneOf: null };
+				const os: Preset = from.preset ?? "other";
+				return {
+					...s,
+					source,
+					cloneOf: from.name,
+					os,
+					vcpus: from.vcpus,
+					memoryMiB: from.memoryMiB,
+					diskGiB: Math.max(
+						s.diskGiB,
+						Math.ceil(from.diskCapacityBytes / 1024 ** 3),
+					),
+					name: suggestName(os, taken),
+					image: null,
+				};
+			}
+			if (source === "iso")
+				return { ...s, source, image: defaultImage(s.os, isos), cloneOf: null };
+			if (source === "import") {
+				const first = isos.find((i) => i.kind === "disk-image");
+				return { ...s, source, image: first?.name ?? null, cloneOf: null };
+			}
+			return { ...s, source, image: null, cloneOf: null };
+		});
+		setStep(0);
+	}
+
+	function onOsChange(os: Preset) {
+		const defaults = OS_DEFAULTS[os];
+		setStepMessage(null);
+		setState((s) => ({
+			...s,
+			os,
+			vcpus: defaults.vcpus,
+			memoryMiB: defaults.memoryMiB,
+			diskGiB: defaults.diskGiB,
+			name: suggestName(os, taken),
+			image: s.source === "iso" ? defaultImage(os, isos) : s.image,
+		}));
+	}
+
+	function next() {
+		const error = stepError(current as Step, state, { capacity, taken });
+		if (error) {
+			setStepMessage(error);
+			return;
+		}
+		setStepMessage(null);
+		if (step === steps.length - 1) {
+			void create();
+		} else {
+			setStep(step + 1);
+		}
+	}
+
+	async function create() {
+		if (creating) return;
+		setCreateError(null);
+		setCreating(true);
+		opId.current ??= crypto.randomUUID();
+		try {
+			const { jobId } = await trpcClient.machines.create.mutate(
+				toCreateInput(state, opId.current),
+			);
+			setJob({ jobId, name: state.name, startAfter: state.startAfter });
+		} catch (error) {
+			const message =
+				error instanceof Error && error.message
+					? error.message
+					: "The machine could not be created. Try again.";
+			// The server answered, so this attempt is over: a new attempt gets a new opId.
+			if (neoCode(error) !== undefined) opId.current = null;
+			if (neoCode(error) === "CONFLICT" && isNameConflict(message)) {
+				setServerNameError(message);
+				setStep(steps.indexOf("hardware"));
+			} else {
+				setCreateError(message);
+			}
+		} finally {
+			setCreating(false);
+		}
+	}
+
+	if (job) {
+		return (
+			<>
+				{header ? <PageHeader title="New machine" subtitle="Creating" /> : null}
+				<section
+					className="card mch-wiz"
+					aria-label="New machine"
+					data-phone={sheet ? "full" : undefined}
+				>
+					{sheet ? <SheetHeader subtitle="Creating" /> : null}
+					<div className="dlg-b">
+						<CreateProgress
+							jobId={job.jobId}
+							name={job.name}
+							onSucceeded={() => {
+								// the new machine takes threads, memory and disk: the sidebar's capacity follows without a reload
+								void refreshCapacity(queryClient);
+								replace(
+									`/machines/${encodeURIComponent(job.name)}${job.startAfter ? "/console" : ""}`,
+								);
+							}}
+							onBack={() => {
+								setJob(null);
+								opId.current = null;
+							}}
+						/>
+					</div>
+				</section>
+			</>
+		);
+	}
+
+	const last = step === steps.length - 1;
+	return (
+		<>
+			{header ? (
+				<PageHeader
+					title="New machine"
+					subtitle="Step by step, with sensible defaults"
+					crumbs={[
+						{ label: "Machines", href: "/machines" },
+						{ label: "New machine" },
+					]}
+				/>
+			) : null}
+			<section
+				className="card mch-wiz"
+				aria-label="New machine"
+				data-phone={sheet ? "full" : undefined}
+			>
+				{sheet ? (
+					<SheetHeader subtitle="Step by step, with sensible defaults" />
+				) : null}
+				<div className="dlg-steps">
+					{steps.map((s, i) => (
+						<Fragment key={s}>
+							{i > 0 ? (
+								<i className={`bar${i <= step ? " is-done" : ""}`} />
+							) : null}
+							<span
+								className={`st${i === step ? " is-active" : ""}${i < step ? " is-done" : ""}`}
+								aria-current={i === step ? "step" : undefined}
+							>
+								<b>{i + 1}</b>
+								<span>{STEP_LABEL[s]}</span>
+							</span>
+						</Fragment>
+					))}
+				</div>
+				<div className="dlg-b" ref={bodyRef}>
+					{current === "source" ? (
+						<StepSource
+							state={state}
+							onSourceChange={onSourceChange}
+							onChange={patch}
+							isos={isos}
+							machines={machines}
+						/>
+					) : null}
+					{current === "os" ? (
+						<StepOs state={state} capacity={capacity} onOsChange={onOsChange} />
+					) : null}
+					{current === "hardware" ? (
+						<StepHardware
+							state={state}
+							capacity={capacity}
+							taken={taken}
+							serverError={serverNameError}
+							onChange={patch}
+						/>
+					) : null}
+					{current === "disk" ? (
+						<StepDisk state={state} capacity={capacity} onChange={patch} />
+					) : null}
+					{current === "network" ? (
+						<StepNetwork state={state} capacity={capacity} onChange={patch} />
+					) : null}
+					{current === "review" ? (
+						<StepReview state={state} capacity={capacity} onChange={patch} />
+					) : null}
+					{/* Hardware shows its problem at the name field and in the fit panel: one message, not a second one below. */}
+					{stepMessage && !(current === "hardware" && state.name) ? (
+						<div className="err mt12" role="alert" data-wiz-error>
+							<Icon name="alert-circle" size="sm" />
+							{stepMessage}
+						</div>
+					) : null}
+					{createError ? (
+						<div data-wiz-error>
+							<Banner
+								kind="error"
+								title="The machine was not created"
+								action={
+									<RetryButton
+										loading={creating}
+										onClick={() => void create()}
+									/>
+								}
+							>
+								{createError}
+							</Banner>
+						</div>
+					) : null}
+				</div>
+				<div className="dlg-f">
+					<Button variant="ghost" asChild>
+						<ListLink>Cancel</ListLink>
+					</Button>
+					{step > 0 ? (
+						<Button onClick={() => setStep(step - 1)}>Back</Button>
+					) : null}
+					<Button variant="primary" loading={creating} onClick={next}>
+						{last ? "Create machine" : "Next"}
+					</Button>
+				</div>
+			</section>
+		</>
+	);
+}

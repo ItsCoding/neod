@@ -1,0 +1,401 @@
+import {
+	dockerShellSpawner,
+	localShellSpawner,
+	withContainerShells,
+} from "./container-shell.js";
+import { createRealHelper } from "./helper-client.js";
+import { createMockActivity } from "./mock/activity.js";
+import {
+	createMockAddresses,
+	createMockCaddy,
+	createMockUnits,
+} from "./mock/caddy.js";
+import { createMockDocker, type MockDockerOptions } from "./mock/docker.js";
+import { createMockHardware } from "./mock/hardware.js";
+import { createMockHelper, type MockHelperOptions } from "./mock/helper.js";
+import { createMockLan, type MockLanOptions } from "./mock/lan.js";
+import { createMockMetrics } from "./mock/metrics.js";
+import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
+import { createMockRemote } from "./mock/remote-server.js";
+import {
+	createMockAdvertisedRoutes,
+	createMockTailscale,
+} from "./mock/tailscale.js";
+import { createMockTerminal } from "./mock/terminal.js";
+import { createMockVm, type MockVmOptions } from "./mock/vm.js";
+import type {
+	HostDrivers,
+	HostExec,
+	HostSshIdentity,
+	RealCaddyOptions,
+	RealDockerOptions,
+	RealHelperOptions,
+	RealUnitsOptions,
+	RealVmOptions,
+	TerminalDriver,
+} from "./ports.js";
+import { createRealActivity } from "./real/activity.js";
+import { createRealAddresses } from "./real/addresses.js";
+import { createRealCaddy } from "./real/caddy.js";
+import { createRealDocker } from "./real/docker.js";
+import { createHardwareDriver } from "./real/hardware.js";
+import { createRealHostShell } from "./real/host-exec.js";
+import { createRealLan } from "./real/lan.js";
+import { createRealVm } from "./real/libvirt.js";
+import { createRealMetrics } from "./real/metrics.js";
+import { createRealTailscale } from "./real/tailscale.js";
+import { createRealTerminal } from "./real/terminal.js";
+import { createRealUnits } from "./real/units.js";
+import { createRealRemote } from "./remote/real.js";
+
+export {
+	CONTAINER_SHELL_SCRIPT,
+	containerShellArgs,
+	targetIdOf,
+	withContainerShells,
+} from "./container-shell.js";
+export { composeArgv, withProjectEnv } from "./docker/compose.js";
+export { dockerEnv } from "./docker/env.js";
+export {
+	MEDIA_LABEL,
+	MEDIA_LABEL_FILTER,
+	runOnceHostFlags,
+} from "./docker/run-once-options.js";
+export {
+	parseVolumeHeader,
+	parseVolumeListing,
+	VOLUME_BROWSER_LABEL,
+	VOLUME_MOUNT,
+	VOLUME_PROTOCOL,
+	VOLUME_READ_SCRIPT,
+	type VolumeHeader,
+	type VolumeListed,
+	type VolumeListing,
+	type VolumeReadSpec,
+	volumePathProblem,
+	volumeReadArgs,
+} from "./docker/volume-read.js";
+export { execFileResult } from "./exec.js";
+export { createRealHelper } from "./helper-client.js";
+export {
+	type KeyPermission,
+	keyAllowsForwarding,
+	keyPermissions,
+	TERMINAL_KEY_OPTIONS,
+} from "./key-options.js";
+export type { LanDriver, LanInterface } from "./lan.js";
+export {
+	type ParsedDomain,
+	POOL_DIRS,
+	parseDomainXml,
+} from "./libvirt/parse.js";
+export {
+	auditRestoredDomain,
+	type RestoreExpectation,
+	rawXmlProblem,
+} from "./libvirt/xml/audit.js";
+export { buildDomainXml } from "./libvirt/xml/build.js";
+export { editDomain } from "./libvirt/xml/edit.js";
+export { FIRMWARE, NVRAM_DIR } from "./libvirt/xml/firmware.js";
+export { createMockActivity } from "./mock/activity.js";
+export {
+	MOCK_APT_CHECK_LOG,
+	type MockApt,
+	type MockAptOptions,
+} from "./mock/apt.js";
+export {
+	createMockAddresses,
+	createMockCaddy,
+	createMockUnits,
+	MOCK_CADDY_BOOTSTRAP,
+	type MockCaddy,
+	type MockCaddyOptions,
+	type MockUnits,
+} from "./mock/caddy.js";
+export {
+	createMockDocker,
+	type MockDocker,
+	type MockDockerOptions,
+} from "./mock/docker.js";
+export { mockRemoteDigest } from "./mock/docker-seed.js";
+export { createMockHardware } from "./mock/hardware.js";
+export {
+	createMockHelper,
+	createMockHelperHandle,
+	type MockFirmware,
+	type MockHelper,
+	type MockHelperOptions,
+	type MockMount,
+} from "./mock/helper.js";
+export {
+	createMockLan,
+	MOCK_LAN,
+	type MockLan,
+	type MockLanOptions,
+	type MockSentDatagram,
+	magicTarget,
+} from "./mock/lan.js";
+export {
+	createMockFlowSource,
+	createMockNetflows,
+	E2E_FLOWS,
+	type MockFlow,
+	type MockFlowOptions,
+} from "./mock/netflows.js";
+export * from "./mock/netflows-packets.js";
+export {
+	createMockRemote,
+	type MockRemote,
+	type MockRemoteOptions,
+} from "./mock/remote-server.js";
+export {
+	createMockAdvertisedRoutes,
+	createMockTailscale,
+	type MockAdvertisedRoutes,
+} from "./mock/tailscale.js";
+export { createMockTerminal } from "./mock/terminal.js";
+export { createMockVm } from "./mock/vm.js";
+export {
+	createMockVmApt,
+	linkGuest,
+	type MockVmApt,
+	type MockVmAptOptions,
+} from "./mock/vm-apt.js";
+export type {
+	ActivityDriver,
+	AttachOptions,
+	CaddyAdmin,
+	ComposeModel,
+	ComposeProject,
+	ComposeRunner,
+	ContainerMount,
+	ContainerRecord,
+	ContainerSecurity,
+	ContainerStats,
+	DockerDriver,
+	DockerEvent,
+	DockerInfo,
+	DomainSpec,
+	DomainStats,
+	ExecResult,
+	ExecSpec,
+	ExecStreamSpec,
+	FlowSource,
+	FlowStreamKind,
+	HardwareDriver,
+	HelperCallOptions,
+	HelperClient,
+	HostAddresses,
+	HostDrivers,
+	HostExec,
+	HostShell,
+	HostShellResult,
+	HostShellRun,
+	HostSshIdentity,
+	ImageRecord,
+	JobRunner,
+	JobSnapshot,
+	JobSpec,
+	MetricsDriver,
+	NetflowsDriver,
+	NetworkRecord,
+	NetworkSpec,
+	PasteStored,
+	PasteStoreOptions,
+	PoolInfo,
+	PtyAttachment,
+	RawGpu,
+	RawHardware,
+	RawHardwareFacts,
+	RawSourceStatus,
+	RawSystemFacts,
+	RawThread,
+	RealCaddyOptions,
+	RealDockerOptions,
+	RealHelperOptions,
+	RealTailscaleOptions,
+	RealUnitsOptions,
+	RealVmOptions,
+	RegistryAuth,
+	RemoteExit,
+	RemoteProcess,
+	RemoteSession,
+	ResolvedTerminalTarget,
+	RunOnceSpec,
+	RunOnceStreamSpec,
+	RunScriptOptions,
+	RunScriptResult,
+	ScopeCounters,
+	ScopeSnapshot,
+	SpawnRemoteOptions,
+	SpawnStream,
+	TailscaleDriver,
+	TerminalDriver,
+	TerminalSpec,
+	TerminalTargetResolver,
+	Tunnel,
+	TunnelOptions,
+	UnitControl,
+	VmCapabilities,
+	VmDriver,
+	VmEvent,
+	VolumeInfo,
+	VolumeRecord,
+	VolumeSpec,
+} from "./ports.js";
+export {
+	type SpawnTextPty,
+	spawnTextPty,
+	type TextPty,
+} from "./pty-text.js";
+export { remoteCommand, shellQuote } from "./quote.js";
+export { createRealAddresses, networkOf } from "./real/addresses.js";
+export { createRealCaddy } from "./real/caddy.js";
+export { createRealDocker } from "./real/docker.js";
+export { createRealHostShell } from "./real/host-exec.js";
+export { createRealLan } from "./real/lan.js";
+export { createRealVm } from "./real/libvirt.js";
+export { createRealTailscale } from "./real/tailscale.js";
+export {
+	createRealTerminal,
+	HOST_TMUX_CONF,
+	VM_TMUX_CONF,
+} from "./real/terminal.js";
+export {
+	createRealUnits,
+	GATEWAY_UNITS,
+	type NeoUnit,
+} from "./real/units.js";
+export { resolveCoolifyFolders } from "./remote/coolify.js";
+export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
+export { describeRsyncFailure, RSYNC_STATS } from "./remote/ssh.js";
+export {
+	type RemoteConn,
+	type RemoteDisk,
+	RemoteError,
+	type RemoteErrorKind,
+	type RemoteExecOptions,
+	type RemoteExecResult,
+	type RemoteFacts,
+	type RemoteHostKey,
+	type RemoteListing,
+	type RemoteProject,
+	type RemotePullSpec,
+	type RemotePushSpec,
+	type RemoteRights,
+	type RemoteServerDriver,
+	type RemoteStandalone,
+	type RemoteTransferIo,
+} from "./remote/types.js";
+export { SOCKET_PATH, SOCKET_PATH_MAX } from "./script.js";
+
+export interface HostOptions {
+	/** The Tailscale CLI (`NEO_TAILSCALE_BIN`) and its exec seam for the real host. */
+	tailscale?: { bin?: string; exec?: HostExec };
+	/** neo-helper's socket (`NEO_HELPER_SOCKET`) for the real host. */
+	helper?: RealHelperOptions;
+	/** Caddy's admin socket (`NEO_CADDY_SOCKET`) and binary for the real host. */
+	caddy?: RealCaddyOptions;
+	/** The systemctl seam of the gateway's units for the real host. */
+	units?: RealUnitsOptions;
+	/** Root of the /proc and /sys tree for the real host. Defaults to "/". */
+	root?: string;
+	/** What the real terminal driver logs in with: `NEO_LOGIN_USER` and the vault's `SshIdentity`. */
+	terminal?: { loginUser: string; identity: HostSshIdentity };
+	/** The libvirt adapter's seams and switches (tests inject `exec` and `spawn`). */
+	vm?: RealVmOptions;
+	/** The Docker adapter's seams (tests inject `exec` and `spawn`). */
+	docker?: RealDockerOptions;
+	/** The mock Docker driver's switches. */
+	mockDocker?: MockDockerOptions;
+	/** The mock VM driver's switches (the pool size for the "below the reserve" screens). */
+	mockVm?: MockVmOptions;
+	/** The mock host's scripted flows (default: two flows of one container). */
+	mockNetflows?: MockFlowOptions;
+	/** The mock host's scripted LAN (clock and wake delay for tests). */
+	mockLan?: MockLanOptions;
+	/** The mock helper's switches (the folder its NFS shares are made in). */
+	mockHelper?: MockHelperOptions;
+}
+
+// The real host without a login user and identity: every call says what is missing.
+const unconfigured = () =>
+	Promise.reject(
+		new Error(
+			"the real terminal driver needs a login user and an ssh identity",
+		),
+	);
+const unconfiguredTerminal: TerminalDriver = {
+	ensure: unconfigured,
+	list: unconfigured,
+	adopt: unconfigured,
+	attach: unconfigured,
+	kill: unconfigured,
+	capture: unconfigured,
+};
+
+export function createHost(
+	env: { NEO_HOST: "mock" | "real" },
+	options: HostOptions = {},
+): HostDrivers {
+	if (env.NEO_HOST === "real") {
+		const tailscale = createRealTailscale(options.tailscale ?? {});
+		const docker = createRealDocker(options.docker ?? {});
+		return {
+			metrics: createRealMetrics({ root: options.root }),
+			activity: createRealActivity({ root: options.root }),
+			hardware: createHardwareDriver({ root: options.root }),
+			// The containers are targets too: a shell in one is `docker exec -it` in a pty of neo, not a tmux session.
+			terminal: withContainerShells({
+				inner: options.terminal
+					? createRealTerminal(options.terminal)
+					: unconfiguredTerminal,
+				docker,
+				spawnShell: dockerShellSpawner(options.docker ?? {}),
+			}),
+			vm: createRealVm(options.vm ?? {}),
+			docker,
+			tailscale,
+			helper: createRealHelper(options.helper ?? {}),
+			caddy: createRealCaddy(options.caddy ?? {}),
+			units: createRealUnits(options.units ?? {}),
+			addresses: createRealAddresses({ tailscale }),
+			netflows: { scripted: null },
+			lan: createRealLan({ root: options.root }),
+			remote: createRealRemote(),
+			...(options.terminal && {
+				shell: createRealHostShell(options.terminal),
+			}),
+		};
+	}
+	// One store for the mock helper (writes) and the mock Tailscale (reads), also when the caller passes its own.
+	const advertisedRoutes =
+		options.mockHelper?.tailscaleRoutes ?? createMockAdvertisedRoutes();
+	const tailscale = createMockTailscale({ routes: advertisedRoutes });
+	const vm = createMockVm(options.mockVm);
+	const docker = createMockDocker(options.mockDocker);
+	return {
+		metrics: createMockMetrics(),
+		activity: createMockActivity({ docker, vm }),
+		hardware: createMockHardware(),
+		terminal: withContainerShells({
+			inner: createMockTerminal(),
+			docker,
+			spawnShell: localShellSpawner(),
+		}),
+		vm,
+		docker,
+		tailscale,
+		helper: createMockHelper({
+			...options.mockHelper,
+			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
+			tailscaleRoutes: advertisedRoutes,
+		}),
+		caddy: createMockCaddy(),
+		units: createMockUnits(),
+		addresses: createMockAddresses({ tailscale }),
+		netflows: createMockNetflows(options.mockNetflows),
+		lan: createMockLan(options.mockLan),
+		remote: createMockRemote(),
+	};
+}

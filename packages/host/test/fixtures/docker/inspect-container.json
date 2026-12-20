@@ -1,0 +1,308 @@
+[
+    {
+        "Id": "a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171",
+        "Created": "2026-11-04T19:48:36.523373342Z",
+        "Path": "sh",
+        "Args": [
+            "-c",
+            "echo line1; echo line2 >&2; httpd -f -p 8080"
+        ],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 2413,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-11-04T19:48:36.602251717Z",
+            "FinishedAt": "0001-01-01T00:00:00Z",
+            "Health": {
+                "Status": "unhealthy",
+                "FailingStreak": 9,
+                "Log": [
+                    {
+                        "Start": "2026-11-04T19:48:46.873883388Z",
+                        "End": "2026-11-04T19:48:46.905548555Z",
+                        "ExitCode": 1,
+                        "Output": "wget: server returned error: HTTP/1.1 404 Not Found\n"
+                    },
+                    {
+                        "Start": "2026-11-04T19:48:48.9138775Z",
+                        "End": "2026-11-04T19:48:48.948127875Z",
+                        "ExitCode": 1,
+                        "Output": "wget: server returned error: HTTP/1.1 404 Not Found\n"
+                    },
+                    {
+                        "Start": "2026-11-04T19:48:50.952061918Z",
+                        "End": "2026-11-04T19:48:50.985815918Z",
+                        "ExitCode": 1,
+                        "Output": "wget: server returned error: HTTP/1.1 404 Not Found\n"
+                    },
+                    {
+                        "Start": "2026-11-04T19:48:52.98725871Z",
+                        "End": "2026-11-04T19:48:53.014289794Z",
+                        "ExitCode": 1,
+                        "Output": "wget: server returned error: HTTP/1.1 404 Not Found\n"
+                    },
+                    {
+                        "Start": "2026-11-04T19:48:55.01904667Z",
+                        "End": "2026-11-04T19:48:55.067434836Z",
+                        "ExitCode": 1,
+                        "Output": "wget: server returned error: HTTP/1.1 404 Not Found\n"
+                    }
+                ]
+            }
+        },
+        "Image": "sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c",
+        "ResolvConfPath": "/var/lib/docker/containers/a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171/hostname",
+        "HostsPath": "/var/lib/docker/containers/a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171/hosts",
+        "LogPath": "/var/lib/docker/containers/a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171/a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171-json.log",
+        "Name": "/neo-t-fixture-web-1",
+        "RestartCount": 0,
+        "Driver": "overlayfs",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": [
+                "neo-t-fixture_data:/data:rw"
+            ],
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "json-file",
+                "Config": {
+                    "max-file": "5",
+                    "max-size": "20m"
+                }
+            },
+            "NetworkMode": "neo-t-fixture_default",
+            "PortBindings": {
+                "8080/tcp": [
+                    {
+                        "HostIp": "127.0.0.1",
+                        "HostPort": "18080"
+                    }
+                ]
+            },
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": null,
+            "CapDrop": null,
+            "CgroupnsMode": "private",
+            "Dns": null,
+            "DnsOptions": null,
+            "DnsSearch": null,
+            "ExtraHosts": [],
+            "GroupAdd": null,
+            "IpcMode": "private",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": false,
+            "SecurityOpt": null,
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 67108864,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 0,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": null,
+            "BlkioDeviceReadBps": null,
+            "BlkioDeviceWriteBps": null,
+            "BlkioDeviceReadIOps": null,
+            "BlkioDeviceWriteIOps": null,
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "",
+            "CpusetMems": "",
+            "Devices": null,
+            "DeviceCgroupRules": null,
+            "DeviceRequests": null,
+            "MemoryReservation": 0,
+            "MemorySwap": 0,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": null,
+            "Ulimits": null,
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "MaskedPaths": [
+                "/proc/acpi",
+                "/proc/asound",
+                "/proc/interrupts",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/sys/devices/virtual/powercap",
+                "/sys/firmware"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ]
+        },
+        "Storage": {
+            "RootFS": {
+                "Snapshot": {
+                    "Name": "overlayfs"
+                }
+            }
+        },
+        "Mounts": [
+            {
+                "Type": "volume",
+                "Name": "neo-t-fixture_data",
+                "Source": "/var/lib/docker/volumes/neo-t-fixture_data/_data",
+                "Destination": "/data",
+                "Driver": "local",
+                "Mode": "rw",
+                "RW": true,
+                "Propagation": ""
+            }
+        ],
+        "Config": {
+            "Hostname": "a531ce4ad551",
+            "Domainname": "",
+            "User": "",
+            "AttachStdin": false,
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "ExposedPorts": {
+                "8080/tcp": {}
+            },
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "GREETING=hello world",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "sh",
+                "-c",
+                "echo line1; echo line2 >&2; httpd -f -p 8080"
+            ],
+            "Healthcheck": {
+                "Test": [
+                    "CMD",
+                    "wget",
+                    "-q",
+                    "-O",
+                    "/dev/null",
+                    "http://127.0.0.1:8080/"
+                ],
+                "Interval": 2000000000,
+                "Timeout": 2000000000,
+                "Retries": 3
+            },
+            "Image": "busybox:1.37",
+            "Volumes": null,
+            "WorkingDir": "",
+            "Entrypoint": null,
+            "Labels": {
+                "com.docker.compose.config-hash": "60eb5cadc2f3dd00a4ed4fbe5ebf53df1dc2d2fbf0131b45d490e290d21f0bbf",
+                "com.docker.compose.container-number": "1",
+                "com.docker.compose.depends_on": "",
+                "com.docker.compose.image": "sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c",
+                "com.docker.compose.oneoff": "False",
+                "com.docker.compose.project": "neo-t-fixture",
+                "com.docker.compose.project.config_files": "/var/lib/neo/test-stacks/neo-t-fixture/compose.yaml",
+                "com.docker.compose.project.working_dir": "/var/lib/neo/test-stacks/neo-t-fixture",
+                "com.docker.compose.service": "web",
+                "com.docker.compose.version": "5.7.0",
+                "neo.test": "1"
+            }
+        },
+        "NetworkSettings": {
+            "SandboxID": "0dc5a59ac8c1cb2c4889165ae936db4942042f20059a6596e15897d74afb822e",
+            "SandboxKey": "/var/run/docker/netns/0dc5a59ac8c1",
+            "Ports": {
+                "8080/tcp": [
+                    {
+                        "HostIp": "127.0.0.1",
+                        "HostPort": "18080"
+                    }
+                ]
+            },
+            "Networks": {
+                "neo-t-fixture_default": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": [
+                        "neo-t-fixture-web-1",
+                        "web"
+                    ],
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "8a978548c0721ce4e23ed9c60b4016dcb267e89cd8ae35eb4a84f9b06c4d8280",
+                    "EndpointID": "55365a288f00f9e71157eed9e936cba24e0b684238cc4c12e041051364f3d1f5",
+                    "Gateway": "172.20.1.1",
+                    "IPAddress": "172.20.1.2",
+                    "MacAddress": "a2:67:c2:2d:66:b6",
+                    "IPPrefixLen": 24,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": [
+                        "neo-t-fixture-web-1",
+                        "web",
+                        "a531ce4ad551"
+                    ]
+                }
+            }
+        },
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c",
+            "size": 610,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "arm64v8",
+                "containerd.io/distribution.source.docker.io": "library/busybox",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-09-08T23:04:09Z",
+                "org.opencontainers.image.revision": "b6edf7d5c5200d629d7c3f7758293a3675471dde",
+                "org.opencontainers.image.source": "https://github.com/docker-library/busybox.git",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/busybox",
+                "org.opencontainers.image.version": "1.37.0-glibc"
+            },
+            "platform": {
+                "architecture": "arm64",
+                "os": "linux",
+                "variant": "v8"
+            }
+        }
+    }
+]

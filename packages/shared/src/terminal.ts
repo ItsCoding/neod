@@ -1,0 +1,315 @@
+import { z } from "zod";
+import { ResourceName } from "./ids.js";
+
+// Times are UTC epoch milliseconds.
+export const EpochMs = z.number().int().nonnegative();
+
+/** Control characters (C0, DEL, C1, NUL) and the Unicode line and paragraph separators. */
+const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/u;
+export const noControl = (value: string) => !CONTROL.test(value);
+export const CONTROL_MESSAGE = {
+	message: "must not contain control characters",
+};
+
+/** What a person reads: a session name or a device label. */
+export const DisplayName = z
+	.string()
+	.min(1)
+	.max(60)
+	.refine(noControl, CONTROL_MESSAGE);
+
+/** A working directory: absolute, no control characters, no NUL. */
+export const AbsolutePath = z
+	.string()
+	.min(1)
+	.max(4096)
+	.startsWith("/")
+	.refine(noControl, CONTROL_MESSAGE);
+
+/**
+ * An absolute path that is already in normal form: no empty, `.` or `..` segment, no trailing `/` (except the root).
+ * For paths a server confines to a directory or hands to a tool, so a consumer need not remember to normalise.
+ */
+export const NormalisedAbsolutePath = AbsolutePath.refine(
+	(value) =>
+		value === "/" ||
+		value
+			.split("/")
+			.slice(1)
+			.every(
+				(segment) => segment !== "" && segment !== "." && segment !== "..",
+			),
+	{ message: "must be a normalised path (no '..', '.', '//' or trailing '/')" },
+);
+
+/** A command line typed into a new session: up to 500 chars, no NUL (newlines are the user's business). */
+export const SessionCommand = z
+	.string()
+	.min(1)
+	.max(500)
+	.refine((value) => !value.includes("\0"), {
+		message: "must not contain NUL",
+	});
+
+/** 10 chars of `[a-z0-9]`. The tmux session is `neo-<id>`. */
+export const SessionId = z.string().regex(/^[a-z0-9]{10}$/);
+export type SessionId = z.infer<typeof SessionId>;
+
+export const tmuxName = (id: SessionId): string => `neo-${id}`;
+
+export const DeviceKind = z.enum(["desktop", "phone"]);
+export type DeviceKind = z.infer<typeof DeviceKind>;
+
+/** `id` is a UUID the browser keeps in localStorage; `label` reads like "Desktop · Chrome". */
+export const DeviceInfo = z.object({
+	id: z.uuid(),
+	label: z.string().min(1).max(80).refine(noControl, CONTROL_MESSAGE),
+	kind: DeviceKind,
+});
+export type DeviceInfo = z.infer<typeof DeviceInfo>;
+
+export const Attachment = z.object({
+	device: DeviceInfo,
+	attachedAt: EpochMs,
+	lastSeenAt: EpochMs,
+});
+export type Attachment = z.infer<typeof Attachment>;
+
+export const TerminalSession = z.object({
+	id: SessionId,
+	name: z.string().min(1),
+	/** "host" now; a machine name after 2b.6. */
+	target: ResourceName,
+	user: z.string().min(1),
+	cwd: z.string(),
+	createdAt: EpochMs,
+	lastActivityAt: EpochMs,
+	paneCommand: z.string().nullable(),
+	scrollbackLines: z.number().int().positive(),
+	state: z.enum(["running", "ended"]),
+	controller: Attachment.nullable(),
+	mirrors: z.array(Attachment),
+});
+export type TerminalSession = z.infer<typeof TerminalSession>;
+
+export const TerminalSettings = z.object({
+	autoDetach: z.boolean(),
+	autoDetachMin: z.number().int().min(1).max(1440),
+	scrollbackLines: z.number().int().min(500).max(50_000),
+	scheme: z.enum([
+		"auto",
+		"neo-dark",
+		"neo-light",
+		"solarized",
+		"one-dark-darker",
+	]),
+	fontSize: z.number().int().min(11).max(20),
+	bell: z.boolean(),
+});
+export type TerminalSettings = z.infer<typeof TerminalSettings>;
+
+export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
+	autoDetach: false,
+	autoDetachMin: 30,
+	scrollbackLines: 5000,
+	scheme: "auto",
+	fontSize: 14,
+	bell: false,
+};
+
+/** Input of `terminal.settings.set`: any subset of the settings. */
+export const TerminalSettingsPatch = TerminalSettings.partial();
+export type TerminalSettingsPatch = z.infer<typeof TerminalSettingsPatch>;
+
+// WebSocket /ws/terminal/:sessionId
+
+const Cols = z.number().int().min(1).max(1000);
+const Rows = z.number().int().min(1).max(1000);
+export const TerminalRole = z.enum(["controller", "mirror"]);
+export type TerminalRole = z.infer<typeof TerminalRole>;
+
+/** The upgrade's query string (values arrive as strings). */
+export const TerminalConnectQuery = z.object({
+	device: DeviceInfo.shape.id,
+	label: DeviceInfo.shape.label,
+	kind: DeviceKind,
+	mode: TerminalRole,
+	cols: z.coerce.number().pipe(Cols),
+	rows: z.coerce.number().pipe(Rows),
+});
+export type TerminalConnectQuery = z.infer<typeof TerminalConnectQuery>;
+
+/** Text (JSON) frames from the client. Binary client frames are stdin bytes. */
+export const ClientFrame = z.discriminatedUnion("t", [
+	z.object({ t: z.literal("resize"), cols: Cols, rows: Rows }),
+	z.object({ t: z.literal("ping") }),
+	z.object({ t: z.literal("takeover") }),
+	z.object({ t: z.literal("mirror") }),
+	z.object({ t: z.literal("detach") }),
+	/** The screen on this side is stale (output was dropped while the page was hidden): attach again and repaint it. */
+	z.object({ t: z.literal("redraw") }),
+]);
+export type ClientFrame = z.infer<typeof ClientFrame>;
+
+/** Clipboard history of one terminal session (OSC 52 copies). RAM only on the server; see the as-built note. */
+export const CLIPBOARD_MAX_ENTRIES = 50;
+/** Decoded size above which a copy is ignored. */
+export const CLIPBOARD_MAX_ENTRY_BYTES = 256 * 1024;
+
+/** One copy. `id` counts up per session and is never reused, so a client can tell a pushed entry from one it already has. */
+export const ClipboardEntry = z.object({
+	id: z.number().int().nonnegative(),
+	at: EpochMs,
+	/** UTF-8 size of `text`. */
+	bytes: z.number().int().nonnegative(),
+	/** Untrusted: show as text only. */
+	text: z.string(),
+});
+export type ClipboardEntry = z.infer<typeof ClipboardEntry>;
+
+/** The history of a session, oldest first; `dropped` counts copies ignored since the history began (too big, too many). */
+export const ClipboardHistory = z.object({
+	entries: z.array(ClipboardEntry).max(CLIPBOARD_MAX_ENTRIES),
+	dropped: z.number().int().nonnegative(),
+});
+export type ClipboardHistory = z.infer<typeof ClipboardHistory>;
+
+/** Text (JSON) frames from the server. Binary server frames are PTY output. */
+export const ServerFrame = z.discriminatedUnion("t", [
+	z.object({
+		t: z.literal("hello"),
+		sessionId: SessionId,
+		role: TerminalRole,
+		session: TerminalSession,
+		replay: z.object({ gapMs: z.number().nonnegative().nullable() }),
+	}),
+	z.object({
+		t: z.literal("role"),
+		role: TerminalRole,
+		session: TerminalSession,
+	}),
+	z.object({ t: z.literal("moved"), to: DeviceInfo }),
+	/** The answer to `redraw`: what follows is the repainted screen; clear the old one first. */
+	z.object({ t: z.literal("redrawn") }),
+	z.object({ t: z.literal("pong") }),
+	/** The history so far, right after `hello` (also on every reconnect). */
+	z.object({ t: z.literal("clipboard-history"), history: ClipboardHistory }),
+	/**
+	 * A new copy, to the controller and every mirror. It may repeat the newest entry's `id` with a newer `at` (the same
+	 * text copied again): the client replaces its newest entry and treats it as a new copy.
+	 */
+	z.object({ t: z.literal("clipboard"), entry: ClipboardEntry }),
+	/** The history was emptied (`terminal.clipboard.clear`). */
+	z.object({ t: z.literal("clipboard-cleared") }),
+	z.object({ t: z.literal("exit"), code: z.number().int().nullable() }),
+	z.object({ t: z.literal("error"), code: z.string(), message: z.string() }),
+]);
+export type ServerFrame = z.infer<typeof ServerFrame>;
+
+export const TERMINAL_CLOSE = {
+	/** Unauthenticated, or the session expired or was revoked: the client goes to login. */
+	UNAUTHENTICATED: 4401,
+	/** Bad origin, or the transport rule (plain HTTP outside loopback and Tailscale). */
+	FORBIDDEN: 4403,
+	NO_SESSION: 4404,
+	/** This device was detached on purpose (force detach, `terminal.sessions.detach`): final, the client offers "Reattach". */
+	DETACHED: 4408,
+	/** A newer connection of the same device took this one over (another tab): final, the client offers "Use here". */
+	REPLACED: 4409,
+	ENDED: 4410,
+	TOO_MANY_ATTACHMENTS: 4429,
+} as const;
+export type TerminalCloseCode =
+	(typeof TERMINAL_CLOSE)[keyof typeof TERMINAL_CLOSE];
+
+// tRPC inputs and outputs
+
+export const TerminalTarget = z.object({
+	id: ResourceName,
+	/** What a person reads: the machine's name, or the container's. */
+	label: z.string().min(1),
+	/** `container`: a running container (its `id` is the container id; `label` its name); a shell in it is `docker exec -it`, with no tmux. */
+	kind: z.enum(["host", "vm", "container"]),
+	/** VM targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions. */
+	state: z.enum(["available", "stopped", "unreachable"]).optional(),
+	/** Container targets only: the stack the container belongs to, when it does. */
+	stack: z.string().min(1).optional(),
+	/**
+	 * Container targets of `terminal.targets.list` only: the access app a shell in it is judged as (`hostTerminal`, except an app's
+	 * own proven dev container: `shells`). The server decides again on every call; this tells the page what to expect.
+	 */
+	app: z.enum(["hostTerminal", "shells"]).optional(),
+	/** Container targets only: "This container can reach the host (why)". Information; it decides nothing. */
+	warning: z.string().min(1).optional(),
+});
+export type TerminalTarget = z.infer<typeof TerminalTarget>;
+
+export const CreateSessionInput = z.object({
+	name: DisplayName.optional(),
+	target: ResourceName,
+	cwd: AbsolutePath.optional(),
+	command: SessionCommand.optional(),
+});
+export type CreateSessionInput = z.infer<typeof CreateSessionInput>;
+
+/** Input of `sessions.kill`. */
+export const SessionIdInput = z.object({ id: SessionId });
+export type SessionIdInput = z.infer<typeof SessionIdInput>;
+
+/**
+ * Input of `sessions.remove`: takes the row of an ended session out of the list. `forget` also lets it drop a running
+ * session of a machine that cannot be reached (the remote session is left alone and may still exist).
+ */
+export const RemoveSessionInput = z.object({
+	id: SessionId,
+	forget: z.boolean().optional(),
+});
+export type RemoveSessionInput = z.infer<typeof RemoveSessionInput>;
+
+/** Input of `sessions.clearEnded`: every ended session, or only those of one target. */
+export const ClearEndedInput = z.object({ target: ResourceName.optional() });
+export type ClearEndedInput = z.infer<typeof ClearEndedInput>;
+
+export const RenameSessionInput = z.object({
+	id: SessionId,
+	name: DisplayName,
+});
+export type RenameSessionInput = z.infer<typeof RenameSessionInput>;
+
+/** Force-detach a device. */
+export const DetachSessionInput = z.object({
+	id: SessionId,
+	deviceId: DeviceInfo.shape.id,
+});
+export type DetachSessionInput = z.infer<typeof DetachSessionInput>;
+
+/** The "continue on phone" nudge. */
+export const PushSessionInput = z.object({
+	id: SessionId,
+	toDeviceId: DeviceInfo.shape.id,
+});
+export type PushSessionInput = z.infer<typeof PushSessionInput>;
+
+/** Yielded by the `terminal.events` subscription. */
+export const TerminalEvent = z.object({
+	type: z.literal("push"),
+	sessionId: SessionId,
+	title: z.string(),
+	from: DeviceInfo,
+	toDeviceId: DeviceInfo.shape.id,
+});
+export type TerminalEvent = z.infer<typeof TerminalEvent>;
+
+export const HistoryInput = z.object({
+	id: SessionId,
+	lines: z.number().int().min(1).max(50_000),
+});
+export type HistoryInput = z.infer<typeof HistoryInput>;
+
+/** `text` keeps its ANSI sequences. */
+export const HistoryResult = z.object({
+	text: z.string(),
+	truncated: z.boolean(),
+	capturedAt: EpochMs,
+});
+export type HistoryResult = z.infer<typeof HistoryResult>;

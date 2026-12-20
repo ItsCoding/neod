@@ -1,0 +1,628 @@
+import { spawn } from "node:child_process";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	openSync,
+	rmSync,
+	statSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
+import type { VmDriver } from "@neo/host";
+import { NVRAM_DIR } from "@neo/host";
+import {
+	CreateMachineInput,
+	type ImageRef,
+	ISO_UPLOAD,
+	isVmDiskPool,
+	NeoError,
+} from "@neo/shared";
+import { z } from "zod";
+import { specFor, VIRTIO_WIN_ISO } from "../../machines/presets.js";
+import { defineJob } from "../service.js";
+
+export const GIB = 2 ** 30;
+/** The largest disk a machine may have (`CreateMachineInput.diskGiB`); an imported image is held to it too. */
+export const MAX_DISK_GIB = 4096;
+
+/** The request without its `opId`, plus the uuid the new machine gets (known to the router before the job starts). */
+export const MachineCreateParams = CreateMachineInput.omit({
+	opId: true,
+}).extend({
+	uuid: z.uuid(),
+	/** The room the disk guard reserved for this job; a restart of neo takes the same reservation again. */
+	reserveBytes: z.number().int().nonnegative().optional(),
+});
+export type MachineCreateParams = z.infer<typeof MachineCreateParams>;
+
+/** Formats `qemu-img convert` may read from an image of unknown origin (never anything else). */
+const READABLE = new Set(["qcow2", "raw", "vmdk", "vpc", "vhdx"]);
+/** The only VMDK layouts that keep everything in the one file (the others name extent files next to it). */
+const VMDK_SELF_CONTAINED = new Set(["monolithicSparse", "streamOptimized"]);
+/** How long the undo waits for libvirt to finish a volume it is still building, and how often it asks. */
+const UNDO_WAIT_MS = 5 * 60_000;
+const UNDO_POLL_MS = 2_000;
+const EXTENSION_FORMAT: Record<string, string> = {
+	qcow2: "qcow2",
+	img: "raw",
+	raw: "raw",
+	vmdk: "vmdk",
+	vhd: "vpc",
+	vhdx: "vhdx",
+};
+
+/** Runs a program with an argument list (never a shell). A seam so tests need no `xz` or `qemu-img`. */
+export type RunTool = (
+	file: string,
+	args: string[],
+	opts: {
+		signal: AbortSignal;
+		stdoutFile?: string;
+		maxOutputBytes?: number;
+		/** Wall-clock limit: the program is killed after this long. */
+		timeoutMs?: number;
+		/** Address-space limit (`prlimit --as`) for a program that parses a file nobody vouches for. */
+		maxMemoryBytes?: number;
+		/** CPU-time limit in seconds (`prlimit --cpu`). */
+		maxCpuSeconds?: number;
+	},
+) => Promise<string>;
+
+/**
+ * Limits for `qemu-img` on an image of unknown origin. `info` only reads a header, so a crafted one that makes it spin
+ * or allocate is stopped early; `convert` and `resize` legitimately run long, but not without bound.
+ */
+export const INFO_LIMITS = {
+	timeoutMs: 60_000,
+	maxMemoryBytes: 1 * GIB,
+	maxCpuSeconds: 30,
+};
+export const CONVERT_LIMITS = {
+	timeoutMs: 6 * 3_600_000,
+	maxMemoryBytes: 4 * GIB,
+};
+/** `xz -dc` is bounded by the size it may write; this bounds the time. */
+export const DECOMPRESS_LIMITS = { timeoutMs: 2 * 3_600_000 };
+
+/** The command line of a limited program: `prlimit` sets the limits and then runs it (same process, same signals). */
+export function limitedCommand(
+	file: string,
+	args: string[],
+	opts: Pick<Parameters<RunTool>[2], "maxMemoryBytes" | "maxCpuSeconds">,
+): { file: string; args: string[] } {
+	const limits = [
+		...(opts.maxMemoryBytes ? [`--as=${opts.maxMemoryBytes}`] : []),
+		...(opts.maxCpuSeconds ? [`--cpu=${opts.maxCpuSeconds}`] : []),
+	];
+	return limits.length === 0
+		? { file, args }
+		: { file: "prlimit", args: [...limits, "--", file, ...args] };
+}
+
+export const defaultRunTool: RunTool = (fileIn, argsIn, opts) =>
+	new Promise<string>((resolve, reject) => {
+		const { file, args } = limitedCommand(fileIn, argsIn, opts);
+		const out = opts.stdoutFile ? openSync(opts.stdoutFile, "w", 0o600) : null;
+		const child = spawn(file, args, {
+			stdio: ["ignore", out ?? "pipe", "pipe"],
+			signal: opts.signal,
+		});
+		let timedOut = false;
+		const timer = opts.timeoutMs
+			? setTimeout(() => {
+					timedOut = true;
+					child.kill("SIGKILL");
+				}, opts.timeoutMs)
+			: null;
+		let stdout = "";
+		let stderr = "";
+		child.stdout?.on("data", (chunk: Buffer) => {
+			if (stdout.length < 1_000_000) stdout += chunk.toString("utf8");
+		});
+		child.stderr?.on("data", (chunk: Buffer) => {
+			if (stderr.length < 10_000) stderr += chunk.toString("utf8");
+		});
+		// A decompression bomb is stopped by the size of what it wrote.
+		const watch =
+			opts.stdoutFile && opts.maxOutputBytes
+				? setInterval(() => {
+						try {
+							if (
+								statSync(opts.stdoutFile as string).size >
+								(opts.maxOutputBytes ?? 0)
+							)
+								child.kill("SIGKILL");
+						} catch {
+							// the file is gone: the process ends on its own
+						}
+					}, 1000)
+				: null;
+		const done = () => {
+			if (watch) clearInterval(watch);
+			if (timer) clearTimeout(timer);
+			if (out !== null) closeSync(out);
+		};
+		child.on("error", (error) => {
+			done();
+			reject(error);
+		});
+		child.on("close", (code, signal) => {
+			done();
+			if (code === 0) resolve(stdout);
+			else if (opts.signal.aborted) reject(new Error("cancelled"));
+			else if (timedOut)
+				reject(
+					new Error(
+						`${fileIn} did not finish within ${Math.round((opts.timeoutMs ?? 0) / 1000)} s and was stopped`,
+					),
+				);
+			else
+				reject(
+					new Error(
+						`${fileIn} ${signal ? `was stopped (${signal})` : `failed (${code})`}: ${stderr.trim().split("\n")[0] ?? ""}`,
+					),
+				);
+		});
+	});
+
+export interface MachineCreateDeps {
+	runTool?: RunTool;
+	/** Where staged images live: `<dir>/<jobId>`. */
+	stagingDir?: string;
+	/** Whether a file exists on the host libvirt runs on (a test runs the job away from it). */
+	fileExists?: (path: string) => boolean;
+	/** A pause after each step, so the progress of a mock machine can be seen. */
+	stepDelayMs?: () => number;
+	/** How the undo waits for a volume that libvirt is still building (tests make it instant). */
+	undoWait?: {
+		maxMs: number;
+		pollMs: number;
+		sleep: (ms: number) => Promise<void>;
+		/** The clock `maxMs` is measured on (default `Date.now`). */
+		now?: () => number;
+	};
+}
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** Format of an image from its file name: `a.qcow2.xz` and `a.vmdk` say what is inside. */
+export function formatFromName(name: string): string | null {
+	const base = name.replace(/\.xz$/i, "");
+	const ext = /\.([A-Za-z0-9]+)$/.exec(base)?.[1]?.toLowerCase();
+	return ext ? (EXTENSION_FORMAT[ext] ?? null) : null;
+}
+
+class Cancelled extends Error {
+	constructor() {
+		super("cancelled");
+	}
+}
+
+/**
+ * Makes a machine: its disk, its definition, its first start. Whatever fails (or is cancelled) is undone in reverse:
+ * a defined machine is deleted with its disks, volumes made so far are deleted. The one failing step names the cause.
+ */
+export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
+	const runTool = deps.runTool ?? defaultRunTool;
+	const fileExists = deps.fileExists ?? existsSync;
+	const undoWait = deps.undoWait ?? {
+		maxMs: UNDO_WAIT_MS,
+		pollMs: UNDO_POLL_MS,
+		sleep,
+	};
+	return defineJob({
+		kind: "machine.create",
+		params: MachineCreateParams,
+		steps: (p) => [
+			"Create the disk",
+			"Define the machine",
+			...(p.startAfter ? ["Start the machine"] : []),
+		],
+		target: (p) => p.name,
+		// It converts and decompresses images from the library: no network.
+		offline: true,
+		// A cancel waits for the undo; a volume that libvirt is still building is waited for (see `deleteVolumeWhenFree`).
+		stopTimeoutSec: 600,
+		async run(ctx) {
+			const p = ctx.params;
+			const vm = ctx.host.vm;
+			const stepDelay =
+				deps.stepDelayMs ??
+				(() => Number(process.env.NEO_JOB_STEP_DELAY_MS ?? 0) || 0);
+			const check = () => {
+				if (ctx.signal.aborted) throw new Cancelled();
+			};
+			const pause = async () => {
+				const ms = stepDelay();
+				if (ms > 0) await sleep(ms);
+				check();
+			};
+			// Every volume is written down BEFORE the call that makes it: a call that dies with the job (a cancel, the
+			// 6 h limit) may still leave the volume behind, because libvirtd finishes what it began.
+			const created: string[] = [];
+			const make = async (volume: string, create: () => Promise<void>) => {
+				created.push(volume);
+				try {
+					await create();
+				} catch (error) {
+					// The name was taken: that volume is someone else's, and the undo must never delete it.
+					if (error instanceof NeoError && error.code === "CONFLICT")
+						created.splice(created.lastIndexOf(volume), 1);
+					throw error;
+				}
+			};
+			let defined = false;
+			let step = 0;
+			let staging: string | null = null;
+
+			try {
+				// ---- 1: the disk ----
+				ctx.step(0, "running");
+				const caps = await vm.capabilities();
+				check();
+				const diskBytes = p.diskGiB * GIB;
+				const volume = `${p.name}-disk0.qcow2`;
+				let extras: Parameters<typeof specFor>[4] = {};
+
+				if (p.source.kind === "clone") {
+					const src = p.source.from;
+					ctx.progress(null, `Copying the disks of ${src}`);
+					const source = await vm.get(src);
+					if (!source)
+						throw new NeoError(
+							"NOT_FOUND",
+							`The machine ${src} does not exist`,
+						);
+					if (source.state !== "stopped")
+						throw new NeoError("CONFLICT", `Shut down ${src} before cloning`);
+					const writable = source.disks.filter((d) => !d.readonly);
+					if (writable.length === 0)
+						throw new NeoError("INVALID", `${src} has no disk to copy`);
+					const volumes: string[] = [];
+					for (const [i, disk] of writable.entries()) {
+						if (!isVmDiskPool(disk.pool) || !disk.volume)
+							throw new NeoError(
+								"INVALID",
+								`The disk ${disk.target} of ${src} is not in the neod storage and cannot be copied`,
+							);
+						const target = `${p.name}-disk${i}.qcow2`;
+						const from = disk.volume;
+						await make(target, () => vm.cloneVolume("neo-vms", from, target));
+						volumes.push(target);
+						check();
+					}
+					// The server holds the source for the whole job, but it may have been restarted meanwhile, or someone used
+					// virsh: a source that started while its disks were read gives a damaged copy.
+					const after = await vm.get(src);
+					if (!after || after.state !== "stopped")
+						throw new NeoError(
+							"CONFLICT",
+							`${src} was started while it was being copied; try again with it shut down`,
+						);
+					// The source's NVRAM carries its boot entries over, as long as there is one to start from.
+					let nvramTemplate: string | undefined;
+					if (source.firmware !== "bios" && source.managed) {
+						const path = `${NVRAM_DIR}/${src}_VARS.qcow2`;
+						if (fileExists(path)) nvramTemplate = path;
+						else
+							ctx.log(
+								"boot entries were not copied (the source has no UEFI variables yet)",
+							);
+					}
+					extras = {
+						clone: {
+							firmware: source.firmware,
+							tpm: source.tpm,
+							nvramTemplate,
+							disks: writable.map((d) => ({
+								target: d.target,
+								bus: d.bus as "virtio" | "sata" | "nvme",
+							})),
+							volumes,
+						},
+					};
+				} else if (p.source.kind === "import") {
+					ctx.progress(null, "Converting the disk image");
+					staging = await importImage(
+						vm,
+						runTool,
+						ctx,
+						p.source.image,
+						volume,
+						diskBytes,
+						make,
+						deps.stagingDir,
+					);
+				} else {
+					ctx.progress(null, "Creating the disk");
+					await make(volume, () =>
+						vm.createVolume("neo-vms", volume, diskBytes, "qcow2"),
+					);
+				}
+				check();
+				ctx.step(0, "done");
+				await pause();
+
+				// ---- 2: define ----
+				step = 1;
+				ctx.step(1, "running");
+				ctx.progress(null, "Defining the machine");
+				const virtioWin =
+					p.preset === "windows11" &&
+					(await vm.volumes("neo-iso")).some((v) => v.name === VIRTIO_WIN_ISO);
+				await vm.define(
+					specFor(
+						p as unknown as CreateMachineInput,
+						caps,
+						Date.now(),
+						p.uuid,
+						{
+							...extras,
+							virtioWin,
+						},
+					),
+				);
+				defined = true;
+				// A clone starts from the source's variables, and from now on owns a copy: libvirt makes the NVRAM file at the
+				// first start, and by then the source may be running (or gone). Done here, while the source is still held.
+				if (extras.clone?.nvramTemplate) {
+					ctx.progress(null, "Copying the boot entries");
+					await vm.materializeNvram(p.name);
+				}
+				ctx.step(1, "done");
+				check();
+				await pause();
+
+				// ---- 3: start ----
+				if (p.startAfter) {
+					step = 2;
+					ctx.step(2, "running");
+					ctx.progress(null, "Starting the machine");
+					await vm.power(p.name, "start");
+					ctx.step(2, "done");
+					check();
+					await pause();
+				}
+				return { name: p.name, uuid: p.uuid };
+			} catch (error) {
+				if (!(error instanceof Cancelled)) ctx.step(step, "failed");
+				ctx.progress(null, "Undoing what was done");
+				await undo(vm, p.name, created, defined, undoWait).catch(
+					(undoError: unknown) =>
+						ctx.log(
+							`could not undo everything: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
+						),
+				);
+				throw error;
+			} finally {
+				if (staging) rmSync(staging, { recursive: true, force: true });
+			}
+		},
+	});
+}
+
+/** Deletes in reverse what the job made: the whole machine when it is defined, else the volumes. */
+async function undo(
+	vm: VmDriver,
+	name: string,
+	created: string[],
+	defined: boolean,
+	wait: NonNullable<MachineCreateDeps["undoWait"]>,
+): Promise<void> {
+	if (defined) {
+		await vm.deleteMachine(name, { deleteDisks: true });
+		return;
+	}
+	let failure: unknown = null;
+	for (const volume of [...created].reverse()) {
+		try {
+			await deleteVolumeWhenFree(vm, volume, wait);
+		} catch (error) {
+			failure ??= error;
+		}
+	}
+	if (failure) throw failure;
+}
+
+/**
+ * Deletes a volume of the job. libvirt refuses to delete one it is still building (`still being allocated`): a clone
+ * whose `virsh` was killed with the job goes on in libvirtd, and the volume is there once it is done. So the delete is
+ * tried again until libvirt lets go; a volume that is not there is done.
+ */
+async function deleteVolumeWhenFree(
+	vm: VmDriver,
+	volume: string,
+	wait: NonNullable<MachineCreateDeps["undoWait"]>,
+): Promise<void> {
+	// Elapsed time, not a count of rounds: with libvirtd hung every delete runs into its own time limit.
+	const now = wait.now ?? Date.now;
+	const until = now() + wait.maxMs;
+	for (;;) {
+		try {
+			await vm.deleteVolume("neo-vms", volume);
+			return;
+		} catch (error) {
+			if (error instanceof NeoError && error.code === "NOT_FOUND") return;
+			const building =
+				error instanceof Error &&
+				/still being|in use|busy/i.test(error.message);
+			if (!building || now() >= until) throw error;
+			await wait.sleep(wait.pollMs);
+		}
+	}
+}
+
+type Json = Record<string, unknown>;
+/** The JSON `qemu-img info` printed; anything else is not an image we can use. */
+export function parseInfo(text: string): Json {
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed))
+			return parsed as Json;
+	} catch {
+		// falls through
+	}
+	throw new NeoError(
+		"INVALID",
+		"That image cannot be used: qemu-img could not describe it",
+	);
+}
+const isJson = (value: unknown): value is Json =>
+	value !== null && typeof value === "object" && !Array.isArray(value);
+
+/**
+ * `qemu-img convert` follows every file an image names: a backing file, an external data file, the extents of a VMDK
+ * descriptor. An image from the internet can name `/var/lib/neo/secret.key`, and the bytes of that file would end up in
+ * the new disk, which the guest can read and send out. So the description of the image (`qemu-img info
+ * --output=json -f <format>`, which reads the header and nothing it points at) must show an image that is one file,
+ * or the image is refused before anything is converted.
+ */
+export function assertSelfContained(
+	described: unknown,
+	format: string,
+	file: string,
+): void {
+	const refuse = (why: string): NeoError =>
+		new NeoError("INVALID", `That image cannot be used: ${why}`);
+	if (!isJson(described)) throw refuse("qemu-img could not describe it");
+	if (described.format !== format) throw refuse(`it is not a ${format} image`);
+	if (
+		described["backing-filename"] !== undefined ||
+		described["full-backing-filename"] !== undefined ||
+		described["backing-filename-format"] !== undefined
+	)
+		throw refuse("it needs a backing file");
+	if (described.encrypted === true) throw refuse("it is encrypted");
+	// Every other file the image opens is a child node: only the image file itself may be there.
+	if (Array.isArray(described.children))
+		for (const child of described.children)
+			if (!isJson(child) || child.name !== "file")
+				throw refuse("it refers to other files");
+	const specific = isJson(described["format-specific"])
+		? described["format-specific"]
+		: {};
+	const data = isJson(specific.data) ? specific.data : {};
+	if (data["data-file"] !== undefined)
+		throw refuse("it keeps its data in another file");
+	if (format === "vmdk") {
+		if (!VMDK_SELF_CONTAINED.has(String(data["create-type"])))
+			throw refuse("this VMDK layout keeps its data in other files");
+		const extents = data.extents;
+		if (!Array.isArray(extents) || extents.length !== 1)
+			throw refuse("this VMDK has more than one part");
+		const [extent] = extents;
+		if (
+			!isJson(extent) ||
+			typeof extent.filename !== "string" ||
+			resolve(extent.filename) !== resolve(file) ||
+			(extent.format !== "" && extent.format !== "SPARSE")
+		)
+			throw refuse("this VMDK names another file");
+	}
+}
+
+/**
+ * Brings a disk image of the library into `neo-vms` as qcow2, always through a staging directory owned by neo: the
+ * bytes of the one file are copied out (`vol-download`), looked at (`qemu-img info`, refused if the image points at
+ * other files), converted by `qemu-img` as neo (the format named, never guessed) and uploaded into a fresh volume.
+ * libvirtd never runs `qemu-img` on an image of unknown origin: it runs as root and would read any file on the host.
+ * Returns the staging directory (the caller removes it).
+ */
+async function importImage(
+	vm: VmDriver,
+	runTool: RunTool,
+	ctx: {
+		id: string;
+		signal: AbortSignal;
+		progress(p: number | null, m: string): void;
+	},
+	image: ImageRef,
+	volume: string,
+	diskBytes: number,
+	make: (volume: string, create: () => Promise<void>) => Promise<void>,
+	stagingRoot = process.env.NEO_STAGING_DIR ?? "/var/lib/neo/staging",
+): Promise<string | null> {
+	const info = (await vm.volumes(image.pool)).find(
+		(v) => v.name === image.volume,
+	);
+	if (!info) throw new NeoError("NOT_FOUND", `No image named ${image.volume}`);
+	const xz = /\.xz$/i.test(image.volume);
+
+	const dir = join(stagingRoot, ctx.id);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	try {
+		const src = join(dir, "src");
+		ctx.progress(null, "Copying the image to the staging area");
+		await vm.downloadVolume(image.pool, image.volume, src);
+		let file = src;
+		if (xz) {
+			ctx.progress(null, "Decompressing the image");
+			file = join(dir, "image");
+			await runTool("xz", ["-dc", "--", src], {
+				signal: ctx.signal,
+				stdoutFile: file,
+				maxOutputBytes: ISO_UPLOAD.MAX_BYTES,
+				...DECOMPRESS_LIMITS,
+			});
+			rmSync(src, { force: true });
+		}
+		// The format is named, never guessed from the content of an untrusted file: from the name, else probed once and checked.
+		let format = formatFromName(image.volume);
+		if (!format) {
+			const probe = parseInfo(
+				await runTool("qemu-img", ["info", "--output=json", "--", file], {
+					signal: ctx.signal,
+					...INFO_LIMITS,
+				}),
+			);
+			format = typeof probe.format === "string" ? probe.format : null;
+		}
+		if (!format || !READABLE.has(format))
+			throw new NeoError("INVALID", "That image format is not supported");
+		const described: unknown = parseInfo(
+			await runTool(
+				"qemu-img",
+				["info", "--output=json", "-f", format, "--", file],
+				{ signal: ctx.signal, ...INFO_LIMITS },
+			),
+		);
+		assertSelfContained(described, format, file);
+		const virtual = Number((described as Json)["virtual-size"]);
+		if (!Number.isSafeInteger(virtual) || virtual < 1)
+			throw new NeoError("INVALID", "The image has no usable size");
+		// The header claims the size, nobody has checked it: a claimed petabyte is refused before anything is converted.
+		if (virtual > MAX_DISK_GIB * GIB)
+			throw new NeoError(
+				"INVALID",
+				`That image is larger than ${MAX_DISK_GIB} GiB (it claims ${Math.ceil(virtual / GIB)} GiB)`,
+			);
+		ctx.progress(null, "Converting the image");
+		const out = join(dir, "out.qcow2");
+		await runTool(
+			"qemu-img",
+			["convert", "-f", format, "-O", "qcow2", "--", file, out],
+			{ signal: ctx.signal, ...CONVERT_LIMITS },
+		);
+		rmSync(file, { force: true });
+		// A bigger disk than the image is asked for: the header of our own file says so (no data is written).
+		if (diskBytes > virtual)
+			await runTool(
+				"qemu-img",
+				["resize", "-f", "qcow2", "--", out, String(diskBytes)],
+				{ signal: ctx.signal, ...CONVERT_LIMITS },
+			);
+		ctx.progress(null, "Copying the disk into the storage");
+		// The volume is a raw one of exactly the size of the file: libvirt writes nothing into it itself, so the upload
+		// lands on zeros. A qcow2 volume made by libvirt has its metadata laid out across the full size, and a sparse
+		// upload of a compact file over it keeps the old tables wherever the new file has holes.
+		const size = statSync(out).size;
+		await make(volume, () => vm.createVolume("neo-vms", volume, size, "raw"));
+		await vm.uploadVolume("neo-vms", volume, out);
+		return dir;
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
+}
+
+export const machineCreateJob = createMachineCreateJob();

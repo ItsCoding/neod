@@ -1,0 +1,12 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+r() { local n="$1" rc; shift; printf '%s\n' "$IN" "$IN" "$IN" "nothing" "" | "$@" > /tmp/r.out 2>&1; rc=$?; echo "REFUSAL $n rc=$rc :: $(tr '\n' ' ' < /tmp/r.out | cut -c1-500)"; }
+#timeout 900
+IN='short pass1'
+r pw11 neo-convert --root ${SSD}1 --usb $USB
+IN=$(printf 'a%.0s' $(seq 1 513))
+r pw513 neo-convert --root ${SSD}1 --usb $USB
+IN='dry run password one 2026'
+lsblk -r -o NAME,SIZE,TYPE,PARTLABEL
+echo "STICK DONE"

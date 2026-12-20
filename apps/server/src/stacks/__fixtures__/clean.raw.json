@@ -1,0 +1,33 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default"
+		}
+	},
+	"services": {
+		"web": {
+			"command": ["httpd", "-f", "-p", "8080"],
+			"environment": {
+				"GREETING": "${GREETING:-hello}"
+			},
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			},
+			"volumes": [
+				{
+					"source": "data",
+					"target": "/data",
+					"type": "volume",
+					"volume": {}
+				}
+			]
+		}
+	},
+	"volumes": {
+		"data": {
+			"name": "fixture_data"
+		}
+	}
+}

@@ -1,0 +1,17 @@
+[Unit]
+Description=neod: turn automatic security updates off (replaces neod's one file with the fixed off file)
+
+# Started by neo-helper (op apt.security.set, enabled false). It does not delete the file the "on" unit wrote: it replaces it
+# with a fixed one (install/apt/52neo-security-updates.off, root-owned under /usr/share/neo/apt) that sets
+# APT::Periodic::Unattended-Upgrade to 0. Deleting would leave the package's own 20auto-upgrades in charge, and that turns
+# the daily upgrade on with the package's default origins (all of stable, not only security). unattended-upgrades stays
+# installed.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardOutput=append:/var/lib/neo-apt/neo-apt-security-off.log
+StandardError=inherit
+TimeoutStartSec=2min
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-security-off.log
+ExecStart=/usr/bin/install -m 0644 -o root -g root -- /usr/share/neo/apt/52neo-security-updates.off /etc/apt/apt.conf.d/52neo-security-updates

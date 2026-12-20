@@ -1,0 +1,22 @@
+2026-10-29 22:36:14.237+0000: event 'lifecycle' for domain 's7ev': Defined Added
+2026-10-29 22:36:16.409+0000: event 'lifecycle' for domain 's7ev': Resumed Unpaused
+2026-10-29 22:36:16.410+0000: event 'lifecycle' for domain 's7ev': Started Booted
+2026-10-29 22:36:24.427+0000: event 'lifecycle' for domain 's7ev': Suspended Paused
+2026-10-29 22:36:32.526+0000: event 'block-job' for domain 's7ev': Active Block Commit for /var/lib/neo-spike/s7ev.e1.qcow2 ready
+2026-10-29 22:36:32.527+0000: event 'block-job-2' for domain 's7ev': Active Block Commit for vda ready
+2026-10-29 22:36:35.053+0000: event 'tray-change' for domain 's7ev' disk scsi0-0-0-0: opened
+2026-10-29 22:36:39.103+0000: event 'device-added' for domain 's7ev': virtio-disk1
+2026-10-29 22:36:41.120+0000: event 'balloon-change' for domain 's7ev': 523264KiB
+2026-10-29 22:36:45.166+0000: event 'graphics' for domain 's7ev': connect local[unix  /run/neo-vnc/s7ev.sock] remote[unix  ] none
+2026-10-29 22:36:47.256+0000: event 'reboot' for domain 's7ev'
+2026-10-29 22:37:01.570+0000: event 'lifecycle' for domain 's7ev': Shutdown Finished after host request
+2026-10-29 22:37:01.584+0000: event 'lifecycle' for domain 's7ev': Stopped Destroyed
+2026-10-29 22:37:08.785+0000: event 'lifecycle' for domain 's7ev': Suspended Paused
+2026-10-29 22:37:09.202+0000: event 'lifecycle' for domain 's7ev': Stopped Saved
+2026-10-29 22:37:09.210+0000: event 'job-completed' for domain 's7ev': Domain Job completed:
+	operation: 2
+	time_elapsed: 174
+2026-10-29 22:37:11.484+0000: event 'lifecycle' for domain 's7ev': Started Restored
+2026-10-29 22:37:17.813+0000: event 'lifecycle' for domain 's7ev': Undefined Removed
+event loop timed out
+events received: 17

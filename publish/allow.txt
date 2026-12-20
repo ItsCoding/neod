@@ -1,0 +1,3 @@
+# Paths the publish export may copy, after publish/deny.txt has removed its share. One glob per line.
+# Everything tracked is allowed except what the deny list names; a tracked file that no line here matches is left out.
+**

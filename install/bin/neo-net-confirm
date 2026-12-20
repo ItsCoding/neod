@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Confirms the network change the installer made (br0): without this the installer's rollback timer puts the old
+# network configuration back (also after a reboot). Run it from a NEW ssh session: it proves the new address works.
+# Root only.
+set -euo pipefail
+
+state=/var/lib/neo-net
+
+[ "$(id -u)" -eq 0 ] || {
+	echo "neo-net-confirm must run as root: sudo neo-net-confirm" >&2
+	exit 2
+}
+if [ -d "$state" ]; then
+	exec 9>"$state/lock"
+	flock 9
+fi
+if [ -e "$state/pending" ]; then
+	rm -f "$state/pending"
+	install -d -m 0700 -o root -g root /run/neo-net
+	: >/run/neo-net/confirmed
+	chmod 0600 /run/neo-net/confirmed
+	# Stop the rollback now; the installer also does, but it may be gone with the ssh session.
+	systemctl stop neo-net-rollback.timer 2>/dev/null || true
+	echo confirmed
+elif [ -e /run/neo-net/confirmed ]; then
+	echo confirmed
+else
+	echo "neo-net-confirm: no bridge change is waiting for confirmation. The window may be over and the old network configuration restored; run install.sh again to retry." >&2
+	exit 1
+fi

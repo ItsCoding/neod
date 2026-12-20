@@ -1,0 +1,159 @@
+/* Maintenance > Auto-update: the few styles the tab needs beyond the shared components. */
+
+.au {
+	display: flex;
+	flex-direction: column;
+	gap: 24px;
+}
+.au-h {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--fg);
+}
+.au-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 12px;
+	max-width: 640px;
+}
+.au-grid > .au-f-wide {
+	grid-column: 1 / -1;
+}
+.au-grid.au-grid-2 {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.au-ov {
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+.au-ov-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.au-ov-h .btn {
+	margin-left: auto;
+}
+.au-card {
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+.au-missing {
+	margin: 6px 0 0;
+	padding-left: 18px;
+}
+.au-runs {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+}
+.au-runs > li + li {
+	border-top: 1px solid var(--line);
+}
+.au-run-h {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 10px 12px;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.au-run-h:hover {
+	background: var(--hover, rgba(127, 127, 127, 0.08));
+}
+.au-run-t {
+	display: flex;
+	flex-direction: column;
+	min-width: 110px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.au-run-t b {
+	color: var(--fg);
+	font-size: 13px;
+}
+.au-run-s {
+	flex: 1 1 0;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.au-run-body {
+	padding: 4px 12px 14px;
+}
+.au-steps,
+.au-held,
+.au-versions {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.au-steps li {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 5px 0;
+	font-size: 13px;
+}
+.au-steps li > b {
+	min-width: 96px;
+}
+.au-step-d {
+	flex: 1 1 0;
+	min-width: 0;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.au-held li {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 4px 0;
+	font-size: 13px;
+}
+.au-versions li {
+	font-size: 12px;
+	padding: 1px 0;
+}
+.au-safety {
+	margin: 0;
+	font-size: 13px;
+}
+.au-line {
+	display: block;
+	margin: 0 0 12px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+	text-decoration: none;
+}
+.au-line:hover {
+	color: var(--fg);
+	text-decoration: underline;
+}
+.au-clamped {
+	display: inline-flex;
+	cursor: help;
+}
+
+@media (max-width: 719px) {
+	/* Four sections no longer fit the phone's segmented control at its usual padding. */
+	.mx > .seg-block button {
+		padding: 0 6px;
+	}
+	.au-grid,
+	.au-grid.au-grid-2 {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

@@ -1,0 +1,9 @@
+Name:           neo-vms
+UUID:           6a409490-f8c0-49a5-bc5b-40d28d554fec
+State:          running
+Persistent:     yes
+Autostart:      yes
+Capacity:       67317051392
+Allocation:     64483737600
+Available:      2833313792
+

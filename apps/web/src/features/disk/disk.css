@@ -1,0 +1,727 @@
+/* Disk app. Prefix .dsk-. Tokens only; both themes. Width rules ask the app frame (`@container app`), never the viewport. */
+.dsk {
+	max-width: 1180px;
+	margin-inline: auto;
+}
+.dsk-body,
+.dsk-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.dsk-sections > * + * {
+	margin-top: 32px;
+}
+.dsk-actions {
+	display: flex;
+	gap: 8px;
+}
+.dsk-note {
+	font-size: 12px;
+	margin: 0;
+}
+
+/* Overview: one card per file system */
+.dsk-fs {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+/* The mount and its numbers wrap onto two lines when the frame is narrow instead of running together. */
+.dsk-fs .progress-l {
+	flex-wrap: wrap;
+	gap: 2px 12px;
+}
+.dsk-fs .progress-l b {
+	margin-left: auto;
+	text-align: right;
+}
+.dsk-fs-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 14px;
+	margin-top: 10px;
+	font-size: 12px;
+}
+.dsk-fs-act {
+	margin-left: auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+}
+.dsk-fs-err {
+	margin: 8px 0 0;
+	font-size: 12px;
+}
+
+/* Mounts table */
+.dsk-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 13px;
+}
+.dsk-table th,
+.dsk-table td {
+	padding: 9px 14px;
+	text-align: left;
+	border-bottom: 1px solid var(--line);
+	font-weight: 400;
+}
+.dsk-table thead th {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.dsk-table tbody tr:last-child > * {
+	border-bottom: 0;
+}
+.dsk-table .r {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Space: toolbar, breadcrumb, folder line */
+.dsk-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	gap: 10px 16px;
+}
+.dsk-tool {
+	min-width: 180px;
+}
+.dsk-crumbs ol {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	font-size: 13px;
+}
+.dsk-crumbs li {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--fg-3);
+}
+.dsk-crumbs a {
+	color: var(--accent);
+}
+.dsk-crumbs [aria-current="page"] {
+	color: var(--fg);
+	font-weight: 500;
+}
+.dsk-info {
+	margin: 0;
+	font-size: 12px;
+}
+.dsk-folder {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 14px;
+}
+
+/* The chart beside its list; below it in a narrow frame */
+.dsk-main {
+	display: grid;
+	grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+	gap: 16px;
+	align-items: start;
+}
+.dsk-main.is-list {
+	grid-template-columns: minmax(0, 1fr);
+}
+@container app (max-width: 719.98px) {
+	.dsk-main {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+/* Colours of the items: eight steps of the accent and the status colours, the same in the chart and the legend */
+.dsk-c0 {
+	--dsk-c: var(--accent);
+}
+.dsk-c1 {
+	--dsk-c: var(--ok);
+}
+.dsk-c2 {
+	--dsk-c: var(--warn);
+}
+.dsk-c3 {
+	--dsk-c: #8a6cf0;
+}
+.dsk-c4 {
+	--dsk-c: #19a6a6;
+}
+.dsk-c5 {
+	--dsk-c: #e0679a;
+}
+.dsk-c6 {
+	--dsk-c: #6b8cae;
+}
+.dsk-c7 {
+	--dsk-c: #b0864a;
+}
+.dsk-other {
+	--dsk-c: var(--fg-3);
+}
+
+/* Treemap */
+.dsk-treemap {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 5 / 3;
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+.dsk-cell {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1px solid var(--bg);
+	background: color-mix(in srgb, var(--dsk-c) 34%, var(--surface));
+	color: var(--fg);
+	overflow: hidden;
+}
+.dsk-cell.dsk-other {
+	background: repeating-linear-gradient(
+		135deg,
+		var(--surface-2) 0 6px,
+		var(--surface) 6px 12px
+	);
+}
+.dsk-cell.is-open {
+	cursor: pointer;
+}
+.dsk-cell.is-open:hover {
+	background: color-mix(in srgb, var(--dsk-c) 52%, var(--surface));
+}
+.dsk-cell.is-grew {
+	box-shadow: inset 0 0 0 2px var(--warn);
+}
+.dsk-cell-in {
+	display: flex;
+	flex-direction: column;
+	padding: 4px 6px;
+	min-width: 0;
+	font-size: 12px;
+	line-height: 1.25;
+}
+.dsk-cell-in b {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.dsk-cell-in em {
+	font-style: normal;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+}
+
+/* Sunburst */
+.dsk-sunburst-box {
+	position: relative;
+	width: 100%;
+	max-width: 520px;
+	justify-self: center;
+}
+.dsk-sunburst {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+.dsk-arc {
+	fill: var(--dsk-c);
+	stroke: var(--bg);
+	stroke-width: 1;
+}
+.dsk-ring1 {
+	fill-opacity: 0.9;
+}
+.dsk-ring2 {
+	fill-opacity: 0.72;
+}
+.dsk-ring3 {
+	fill-opacity: 0.55;
+}
+.dsk-ring4 {
+	fill-opacity: 0.4;
+}
+.dsk-arc.is-open {
+	cursor: pointer;
+}
+.dsk-arc.is-open:hover {
+	fill-opacity: 1;
+}
+.dsk-hole {
+	fill: var(--fg);
+	font-size: 17px;
+	font-weight: 600;
+}
+.dsk-hole-sub {
+	fill: var(--fg-3);
+	font-size: 11px;
+}
+
+/* The list: also the accessible view of the charts */
+.dsk-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+}
+.dsk-list > li {
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+}
+.dsk-list > li:last-child {
+	border-bottom: 0;
+}
+.dsk-list > li.is-other {
+	color: var(--fg-3);
+}
+.dsk-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto auto;
+	grid-template-areas:
+		"name size share delta"
+		"bar bar bar files";
+	align-items: center;
+	gap: 4px 12px;
+}
+.dsk-row-name {
+	grid-area: name;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.dsk-row-size {
+	grid-area: size;
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+}
+.dsk-row-share {
+	grid-area: share;
+	min-width: 38px;
+	text-align: right;
+	font-size: 12px;
+}
+.dsk-row-delta {
+	grid-area: delta;
+	min-width: 64px;
+	text-align: right;
+}
+.dsk-open {
+	color: var(--accent);
+}
+.dsk-bar {
+	grid-area: bar;
+	height: 4px;
+	background: var(--surface-2);
+	border-radius: 2px;
+	overflow: hidden;
+}
+.dsk-bar i {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+}
+.dsk-row-files {
+	grid-area: files;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.dsk-row-owners {
+	margin-top: 6px;
+}
+.dsk-empty-list {
+	margin: 0;
+	padding: 12px 0;
+}
+
+/* Owner chips */
+.dsk-owners {
+	display: inline-flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.dsk-owner {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 100%;
+	padding: 2px 9px;
+	border-radius: 999px;
+	border: 1px solid var(--line-2);
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font-size: 12px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+a.dsk-owner:hover {
+	border-color: var(--accent-line);
+	color: var(--accent);
+}
+.dsk-owner-more {
+	color: var(--fg-3);
+}
+
+/* A scan that runs: the bar and the counts under it */
+.dsk-scan .bt .progress {
+	margin-top: 8px;
+}
+.dsk-scan .bt .progress-l {
+	margin-top: 6px;
+}
+.dsk-scan-text {
+	overflow-wrap: anywhere;
+}
+
+/* Treemap: groups with a header, the items inside, deeper levels a little stronger */
+.dsk-cell.is-group {
+	background: color-mix(in srgb, var(--dsk-c) 14%, var(--surface));
+}
+.dsk-cell.is-l2:not(.is-group) {
+	background: color-mix(in srgb, var(--dsk-c) 44%, var(--surface));
+}
+.dsk-cell.is-l3:not(.is-group),
+.dsk-cell.is-l4:not(.is-group) {
+	background: color-mix(in srgb, var(--dsk-c) 54%, var(--surface));
+}
+.dsk-cell.is-group.is-l2 {
+	background: color-mix(in srgb, var(--dsk-c) 22%, var(--surface));
+}
+.dsk-cell.is-open.is-group:hover {
+	background: color-mix(in srgb, var(--dsk-c) 20%, var(--surface));
+}
+.dsk-cell-head {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	height: 18px;
+	padding: 0 6px;
+	box-sizing: border-box;
+	font-size: 11.5px;
+	line-height: 18px;
+	background: color-mix(in srgb, var(--dsk-c) 30%, var(--surface));
+	min-width: 0;
+}
+.dsk-cell-head b {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.dsk-cell-head em {
+	font-style: normal;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+	margin-left: auto;
+	white-space: nowrap;
+}
+
+/* The card that follows the pointer over a chart */
+.dsk-card {
+	position: absolute;
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	width: max-content;
+	max-width: min(280px, 90%);
+	padding: 8px 10px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+	font-size: 12px;
+	line-height: 1.35;
+	pointer-events: none;
+}
+.dsk-card-name {
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+.dsk-card-path {
+	color: var(--fg-3);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	overflow-wrap: anywhere;
+}
+.dsk-card-size {
+	font-variant-numeric: tabular-nums;
+}
+.dsk-card-share,
+.dsk-card-entries {
+	color: var(--fg-2);
+}
+.dsk-card-owners {
+	margin: 4px 0 0;
+	padding: 4px 0 0;
+	border-top: 1px solid var(--line);
+	list-style: none;
+	color: var(--fg-2);
+}
+
+/* The tree of items: the accessible view of the charts */
+.dsk-tree-box {
+	position: relative;
+	min-width: 0;
+}
+.dsk-tree-tools {
+	display: flex;
+	gap: 8px;
+	justify-content: flex-end;
+	margin-bottom: 8px;
+}
+.dsk-tree,
+.dsk-tree ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.dsk-tree {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+}
+.dsk-tree li[role="treeitem"] {
+	outline: none;
+}
+.dsk-tree li[role="treeitem"] > .dsk-row {
+	padding-block: 7px;
+	padding-right: 12px;
+	border-bottom: 1px solid var(--line);
+}
+.dsk-tree li[role="treeitem"] > .dsk-row-owners {
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--line);
+}
+.dsk-tree li[role="treeitem"]:focus-visible > .dsk-row {
+	box-shadow: inset 0 0 0 2px var(--accent);
+}
+.dsk-tree li.is-other {
+	color: var(--fg-3);
+}
+.dsk-tree > li:last-child:not([aria-expanded="true"]) > .dsk-row {
+	border-bottom: 0;
+}
+.dsk-toggle {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--fg-2);
+	cursor: pointer;
+}
+.dsk-toggle:hover {
+	background: var(--surface-2);
+}
+.dsk-toggle.is-none {
+	cursor: default;
+}
+.dsk-tree-note {
+	padding: 6px 12px 6px 44px;
+	font-size: 12px;
+	border-bottom: 1px solid var(--line);
+}
+
+/* Add share: the hints for NAS devices fold away. */
+.dsk-tips {
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.dsk-tips summary {
+	cursor: pointer;
+}
+.dsk-tips p {
+	margin: 8px 0 0;
+}
+
+/* Drives: a card per physical drive with its lock line, the partition bar and the table of partitions */
+.dsk-drive {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.dsk-lock {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 0;
+	font-size: 13px;
+}
+.dsk-bar {
+	display: flex;
+	gap: 2px;
+	height: 12px;
+	border-radius: 6px;
+	background: var(--track);
+	overflow: hidden;
+}
+.dsk-bar > i {
+	display: block;
+	min-width: 4px;
+	height: 100%;
+	background: color-mix(in srgb, var(--dsk-c) 70%, var(--surface));
+}
+.dsk-bar > i.dsk-bar-free {
+	background: transparent;
+}
+.dsk-sw {
+	display: inline-block;
+	width: 9px;
+	height: 9px;
+	margin-right: 8px;
+	border-radius: 2px;
+	background: color-mix(in srgb, var(--dsk-c) 70%, var(--surface));
+}
+.dsk-ptable th:first-child,
+.dsk-ptable td:first-child {
+	padding-left: 0;
+}
+.dsk-ptable th:last-child,
+.dsk-ptable td:last-child {
+	padding-right: 0;
+}
+.dsk-ptable {
+	table-layout: fixed;
+}
+.dsk-ptable thead th:nth-child(1) {
+	width: 26%;
+}
+.dsk-ptable thead th:nth-child(2) {
+	width: 30%;
+}
+.dsk-ptable thead th:nth-child(3) {
+	width: 14%;
+}
+.dsk-ptable thead th:nth-child(4) {
+	width: 12%;
+}
+.dsk-ptable thead th:nth-child(5) {
+	width: 18%;
+}
+.dsk-ptable tbody th {
+	overflow-wrap: anywhere;
+}
+.dsk-ptable td .mono {
+	overflow-wrap: anywhere;
+}
+/* A narrow frame: every partition is a block of its own, each value with its name in front */
+@container app (max-width: 719.98px) {
+	.dsk-ptable,
+	.dsk-ptable tbody,
+	.dsk-ptable tr,
+	.dsk-ptable td,
+	.dsk-ptable tbody th {
+		display: block;
+	}
+	.dsk-ptable thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	.dsk-ptable tr {
+		padding: 8px 0;
+		border-bottom: 1px solid var(--line);
+	}
+	.dsk-ptable tbody tr:last-child {
+		border-bottom: 0;
+	}
+	.dsk-ptable td,
+	.dsk-ptable td.r,
+	.dsk-ptable tbody th {
+		padding: 2px 0;
+		border: 0;
+		text-align: left;
+	}
+	.dsk-ptable td::before {
+		content: attr(data-label) ": ";
+		color: var(--fg-3);
+	}
+}
+
+/* Drive operations (D2): the buttons of a partition row, the actions of a drive, the rows of the partition dialog */
+.dsk-ptable.has-actions thead th:nth-child(1) {
+	width: 18%;
+}
+.dsk-ptable.has-actions thead th:nth-child(2) {
+	width: 22%;
+}
+.dsk-ptable.has-actions thead th:nth-child(3) {
+	width: 10%;
+}
+.dsk-ptable.has-actions thead th:nth-child(4) {
+	width: 10%;
+}
+.dsk-ptable.has-actions thead th:nth-child(5) {
+	width: 14%;
+}
+.dsk-ptable.has-actions thead th:nth-child(6) {
+	width: 26%;
+}
+.dsk-pact {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+@container app (max-width: 719.98px) {
+	.dsk-ptable td.dsk-pact {
+		justify-content: flex-start;
+		padding-top: 6px;
+	}
+	.dsk-ptable td.dsk-pact::before {
+		content: none;
+	}
+}
+.dsk-actions {
+	margin-top: 4px;
+}
+.dsk-parts {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.dsk-part {
+	display: grid;
+	/* A dialog is outside the app's container: it wraps by its own width */
+	grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+	gap: 8px 12px;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+}
+.dsk-part-n {
+	grid-column: 1 / -1;
+}
+.dsk-part > button {
+	grid-column: 1 / -1;
+	justify-self: start;
+}

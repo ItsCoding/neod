@@ -1,0 +1,67 @@
+[Unit]
+Description=neod file service for shares, stacks and VM images (one connection)
+# A call that ends badly (the browser went away, a cut-off upload) leaves a failed instance; none of that is worth keeping.
+CollectMode=inactive-or-failed
+
+# Started by neo-files-roots.socket for every connection (Accept=yes); the connection is stdin and stdout. It runs as the
+# neo user, so a path under /mnt/neo/<share>, /srv/stacks or /var/lib/libvirt/images is read and written with neo's own
+# permissions, and the helper refuses every other path (--allow).
+#
+# Why a service of its own and not neo.service: neo.service is sandboxed with ProtectSystem=strict, and its mount
+# namespace is a copy made when it started. A NAS share that was already mounted then is read-only in that copy, and a
+# share mounted later is not writable either, so a write from the server process fails with EROFS. A service instance
+# starts from the host's namespace at the moment of the connection and sees every share as it is now; ReadWritePaths
+# makes the three folders writable in it. The jobs (vm.backup.folder, stack deploy) solve the same problem with a
+# transient unit per job; one instance per connection is the same idea for a file call.
+[Service]
+Type=simple
+User=neo
+Group=neo
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/files/helper-main.js --allow=/mnt/neo --allow=/media/neo --allow=/srv/stacks --allow=/var/lib/libvirt/images --split=/mnt/neo --split=/media/neo --split=/srv/stacks --group-write=/srv/stacks
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+WorkingDirectory=/
+Restart=no
+# The default umask stands (shares and images: files 0644, folders 0755, so nobody with the same group number on an NFS
+# server gets write access). Only under /srv/stacks the helper itself makes what it creates group-writable
+# (--group-write): that folder is 2775 for the neo-stacks group, files 0664.
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+# A leading "-" lets the unit start on a host without NAS support or without Docker; the paths are looked up when the
+# instance starts, so a folder that appeared later is writable in the next instance.
+ReadWritePaths=-/mnt/neo -/media/neo -/srv/stacks -/var/lib/libvirt/images
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# An allow-list, not a block-list: /var and /run are empty in this service (neo's state, the logs, the sockets of docker,
+# libvirt, neo-helper and the host file service are not there), and the only part of /var that comes back is the image
+# folder. /home is closed by ProtectHome, /etc/neo and the caddy binary folder are closed here. A link planted in a
+# share, a stack or an image folder can therefore lead nowhere interesting, even in the window the helper's own check of
+# the resolved path leaves.
+TemporaryFileSystem=/var:ro /run:ro
+BindPaths=-/var/lib/libvirt/images
+InaccessiblePaths=-/etc/neo -/usr/local/lib/neo-caddy -/opt/neo/caddy
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=1G
+TasksMax=64
+# A hung NFS mount leaves instances in uninterruptible sleep; a very long transfer is still allowed.
+RuntimeMaxSec=6h

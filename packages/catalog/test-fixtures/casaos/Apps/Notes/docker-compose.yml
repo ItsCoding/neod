@@ -1,0 +1,14 @@
+services:
+  notes:
+    image: acme/notes:3
+    environment:
+      TITLE: "${CASA_TITLE:?}"
+    x-casaos:
+      envs:
+        - container: CASA_TITLE
+          description: {en_US: Casa title}
+x-casaos:
+  main: notes
+  title: {en_US: Notes}
+  tagline: {en_US: Synthetic store example}
+  port_map: 80

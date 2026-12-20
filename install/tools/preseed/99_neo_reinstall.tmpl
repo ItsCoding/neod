@@ -1,0 +1,14 @@
+#!/bin/sh
+# Installed as /etc/grub.d/99_neo_reinstall by neo-reinstall-debian.sh, removed again by "neo-reinstall-debian.sh abort".
+# One menu entry for the Debian installer, kept LAST so that it never becomes the default entry (index 0): it is only ever
+# reached through "grub-reboot neo-reinstall", which is a one-shot.
+cat <<'NEO_GRUB_EOF'
+menuentry 'neod reinstall: Debian 13 netboot installer (one-shot, wipes the system disk)' --id neo-reinstall {
+	insmod part_gpt
+	insmod ext2
+	search --no-floppy --fs-uuid --set=root @@BOOT_UUID@@
+	echo 'neod reinstall: loading the Debian installer ...'
+	linux @@KERNEL_PATH@@ @@KERNEL_ARGS@@
+	initrd @@INITRD_PATH@@
+}
+NEO_GRUB_EOF

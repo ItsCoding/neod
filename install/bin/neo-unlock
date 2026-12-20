@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# neo-unlock: open the encrypted state volume from an ssh session or the console (sudo neo-unlock). The password is asked on
+# the terminal without echo and goes to the root socket /run/neo-unlock/open.sock, never to argv or the environment.
+# Also: sudo neo-unlock status. Runs the code of the current release; /opt/neo is on the readable root.
+set -euo pipefail
+exec /opt/neo/node/bin/node /opt/neo/current/app/dist/statelock/cli-main.js "$@"

@@ -1,0 +1,277 @@
+import type { RiskCode } from "@neo/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { NavLink } from "@/components/shell/nav";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Empty } from "@/components/ui/empty";
+import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { deploymentsHref, stackHref } from "@/features/docker/format";
+import {
+	isJobFailure,
+	JobErrorText,
+	JobLog,
+	useJob,
+} from "@/features/docker/JobLog";
+import {
+	deploymentsKey,
+	revisionsKey,
+	stackDetailKey,
+	stacksKey,
+} from "@/features/docker/queries";
+import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
+import { errorsOf } from "@/features/docker/risk";
+import { messageOf } from "@/features/docker/useStacks";
+import { trpcClient } from "@/lib/trpc";
+
+export const composeKey = (name: string) =>
+	["docker", "compose", name] as const;
+
+/**
+ * Deploys the stack's saved compose file: shows what is in it (services, images, risks that need a tick), starts the
+ * deploy job and streams its log inside the dialog. Used by the header's Redeploy, the Compose tab's Deploy, the
+ * Environment bar's "Redeploy now" and the stack menu.
+ */
+export function DeployDialog({
+	name,
+	open,
+	onOpenChange,
+	title = `Redeploy ${name}`,
+	intro = "neod re-reads the compose file, pulls images and recreates the containers that changed. Named volumes and bind mounts are kept.",
+	cta = "Redeploy",
+	message,
+	plan,
+	onDeployed,
+}: {
+	name: string;
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	title?: string;
+	intro?: string;
+	cta?: string;
+	message?: string;
+	/** What the deploy will touch (the Compose tab's per-service plan), shown above the summary. */
+	plan?: ReactNode;
+	onDeployed?: (rev: number) => void;
+}) {
+	const queryClient = useQueryClient();
+	const retryAfterConfirm = useRetryAfterConfirm();
+	const [acknowledged, setAcknowledged] = useState<RiskCode[]>([]);
+	const [started, setStarted] = useState<{ jobId: string; rev: number } | null>(
+		null,
+	);
+	const [error, setError] = useState<string>();
+	const [busy, setBusy] = useState(false);
+
+	const compose = useQuery({
+		queryKey: composeKey(name),
+		queryFn: () => trpcClient.stacks.compose.get.query({ name }),
+		enabled: open,
+	});
+	const text = compose.data?.text;
+	const check = useQuery({
+		queryKey: ["docker", "check", name, compose.data?.sha256],
+		queryFn: () =>
+			// `compose.validate` is a mutation on the wire (it runs `compose config`), used here as a read.
+			trpcClient.stacks.compose.validate.mutate({ name, text: text ?? "" }),
+		enabled: open && text !== undefined,
+	});
+	const { job, linkError } = useJob(started?.jobId ?? null);
+	const running =
+		started !== null && job?.state !== "succeeded" && !isJobFailure(job);
+	const succeeded = job?.state === "succeeded";
+	const failed = isJobFailure(job);
+	const errors = errorsOf(check.data?.issues ?? []);
+	const risks = check.data?.risks ?? [];
+	const ready =
+		check.data !== undefined &&
+		errors.length === 0 &&
+		allAcknowledged(risks, acknowledged);
+
+	const refresh = () => {
+		void queryClient.invalidateQueries({ queryKey: stacksKey });
+		void queryClient.invalidateQueries({ queryKey: stackDetailKey(name) });
+		void queryClient.invalidateQueries({ queryKey: revisionsKey(name) });
+		void queryClient.invalidateQueries({ queryKey: deploymentsKey(name) });
+		void queryClient.invalidateQueries({ queryKey: composeKey(name) });
+	};
+
+	const start = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const opId = crypto.randomUUID();
+			const result = await retryAfterConfirm(() =>
+				trpcClient.stacks.deploy.mutate({
+					name,
+					opId,
+					acknowledge: acknowledged,
+					...(message ? { message } : {}),
+				}),
+			);
+			setStarted(result);
+			refresh();
+		} catch (cause) {
+			setError(messageOf(cause, "The deploy could not be started."));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	// The deploy finished: refresh once and tell the caller.
+	const [announced, setAnnounced] = useState(false);
+	if (succeeded && started && !announced) {
+		setAnnounced(true);
+		refresh();
+		onDeployed?.(started.rev);
+	}
+
+	const services = check.data?.services ?? [];
+	const images = [
+		...new Set(services.map((s) => s.image).filter((i): i is string => !!i)),
+	];
+
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				if (running) return;
+				onOpenChange(next);
+			}}
+			title={started ? `${title} · r${started.rev}` : title}
+			subtitle={name}
+			icon="rocket"
+			size="lg"
+			persistent={running}
+			footer={
+				started ? (
+					succeeded || failed ? (
+						<>
+							<Button onClick={() => onOpenChange(false)}>Close</Button>
+							<Button icon="rocket" asChild>
+								<NavLink
+									href={deploymentsHref(name, started.jobId)}
+									onClick={() => onOpenChange(false)}
+								>
+									Open in Deployments
+								</NavLink>
+							</Button>
+							{succeeded ? (
+								<Button variant="primary" icon="file-text" asChild>
+									<NavLink
+										href={stackHref(name, "logs")}
+										onClick={() => onOpenChange(false)}
+									>
+										View logs
+									</NavLink>
+								</Button>
+							) : null}
+						</>
+					) : (
+						<Button variant="primary" disabled loading>
+							Deploying…
+						</Button>
+					)
+				) : (
+					<>
+						<Button onClick={() => onOpenChange(false)}>Cancel</Button>
+						<Button
+							variant="primary"
+							icon="rocket"
+							disabled={!ready || busy}
+							loading={busy}
+							onClick={() => void start()}
+						>
+							{cta}
+						</Button>
+					</>
+				)
+			}
+		>
+			{started ? (
+				<div className="stack-12">
+					<JobLog
+						jobId={started.jobId}
+						title={`Deploy log · ${name}`}
+						height={300}
+						job={job}
+						showError={false}
+					/>
+					{failed ? (
+						<Banner kind="error" title="The deploy did not finish">
+							<JobErrorText
+								message={job?.message}
+								fallback="The job stopped before the stack was ready."
+							/>
+						</Banner>
+					) : null}
+					{succeeded ? (
+						<Banner kind="success" title={`Deployed as r${started.rev}`}>
+							The containers were recreated and passed their checks.
+						</Banner>
+					) : null}
+					{linkError ? <Banner kind="warn">{linkError}</Banner> : null}
+				</div>
+			) : (
+				<div className="stack-16">
+					<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+						{intro}
+					</p>
+					{compose.isError || check.isError ? (
+						<Banner kind="error" title="Could not read the compose file">
+							{messageOf(compose.error ?? check.error)}
+						</Banner>
+					) : check.data === undefined ? (
+						<p className="dim">Checking the compose file…</p>
+					) : (
+						<>
+							{plan}
+							<div className="dkr-box">
+								<div>
+									<span>Services</span>
+									<b>
+										{services.length} ·{" "}
+										{services.map((s) => s.name).join(", ") || "none"}
+									</b>
+								</div>
+								<div>
+									<span>Images</span>
+									<b>
+										{images.length
+											? images.join(", ")
+											: "built from the project folder"}
+									</b>
+								</div>
+								<div>
+									<span>Volumes</span>
+									<b>kept</b>
+								</div>
+							</div>
+							{errors.length ? (
+								<Banner kind="error" title="Fix the compose file first">
+									{errors[0]?.line ? `Line ${errors[0].line}: ` : ""}
+									{errors[0]?.message}
+								</Banner>
+							) : null}
+							<RiskAck
+								risks={risks}
+								details={check.data?.riskKeys ?? []}
+								acknowledged={acknowledged}
+								onChange={setAcknowledged}
+							/>
+							{services.length === 0 && errors.length === 0 ? (
+								<Empty icon="container" title="No services in this file" />
+							) : null}
+						</>
+					)}
+					{error ? (
+						<Banner kind="error" title="Could not start the deploy">
+							{error}
+						</Banner>
+					) : null}
+				</div>
+			)}
+		</Dialog>
+	);
+}

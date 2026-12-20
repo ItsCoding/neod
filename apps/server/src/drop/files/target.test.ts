@@ -1,0 +1,294 @@
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+	statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	DEFAULT_DROP_SETTINGS,
+	type DropSettings,
+	NeoError,
+} from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { FilesServer } from "./server.js";
+import { checkStartupIds, ROOT_ID_FILE, STAGING_ID_FILE } from "./startup.js";
+import {
+	InProcessPlacement,
+	runPaths,
+	SystemdPlacement,
+	TargetResolver,
+} from "./target.js";
+
+let dir: string;
+let runDir: string;
+let settings: DropSettings;
+let unit: FakeUnit;
+let restarts: number;
+
+/**
+ * The unit as systemd runs it: on start it follows the two links, runs the start-up id check against the id folder and serves
+ * what the links point at. (It cannot show the namespace; the bind order is checked on a real host, see the report.)
+ */
+class FakeUnit {
+	server?: FilesServer;
+	/** When set, a start does nothing (a unit that does not come up). */
+	broken = false;
+	async start() {
+		await this.stop();
+		if (this.broken) return;
+		const paths = runPaths(runDir);
+		const root = readlinkSync(paths.rootLink);
+		const staging = readlinkSync(paths.stagingLink);
+		await checkStartupIds({ root, staging, idDir: paths.idDir });
+		this.server = new FilesServer({ root, staging });
+		await this.server.listen(paths.socket);
+	}
+	async stop() {
+		await this.server?.close();
+		this.server = undefined;
+	}
+}
+
+beforeEach(() => {
+	dir = realpathSync(mkdtempSync(join(tmpdir(), "neo-tg-")));
+	runDir = join(dir, "run");
+	mkdirSync(runDir);
+	settings = structuredClone(DEFAULT_DROP_SETTINGS);
+	unit = new FakeUnit();
+	restarts = 0;
+});
+afterEach(async () => {
+	await unit.stop();
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const resolver = () =>
+	new TargetResolver({
+		settings: () => settings,
+		storage: {
+			ensureMounted: async () => {},
+			pathOf: (share: string, sub = "") => join(dir, "nas", share, sub),
+		},
+		localRoot: join(dir, "local"),
+		stagingRoot: join(dir, "staging"),
+		stateRoot: dir,
+		stateLockConf: join(dir, "no-lock"),
+	});
+
+const fakeClock = () => {
+	const t = { now: 0 };
+	return {
+		clock: () => t.now,
+		sleep: async (ms: number) => {
+			t.now += ms;
+		},
+	};
+};
+
+const placement = (
+	extra: Partial<ConstructorParameters<typeof SystemdPlacement>[0]> = {},
+) =>
+	new SystemdPlacement({
+		resolver: resolver(),
+		runDir,
+		restart: async () => {
+			restarts++;
+			await unit.start();
+		},
+		...fakeClock(),
+		...extra,
+	});
+
+const idOf = (path: string) => {
+	const info = statSync(path);
+	return `${info.dev}:${info.ino}`;
+};
+
+describe("SystemdPlacement", () => {
+	test("points the unit at the folders, records their ids and restarts it", async () => {
+		const placed = await placement().ensure();
+		const paths = runPaths(runDir);
+		const local = realpathSync(join(dir, "local"));
+		const staging = realpathSync(join(dir, "staging"));
+		expect(readlinkSync(paths.rootLink)).toBe(local);
+		expect(readlinkSync(paths.stagingLink)).toBe(staging);
+		expect(lstatSync(paths.rootLink).isSymbolicLink()).toBe(true);
+		expect(readFileSync(join(paths.idDir, ROOT_ID_FILE), "utf8")).toBe(
+			`${idOf(local)}\n`,
+		);
+		expect(readFileSync(join(paths.idDir, STAGING_ID_FILE), "utf8")).toBe(
+			`${idOf(staging)}\n`,
+		);
+		expect(statSync(join(paths.idDir, ROOT_ID_FILE)).mode & 0o777).toBe(0o600);
+		expect(statSync(paths.socketDir).mode & 0o777).toBe(0o700);
+		expect(statSync(paths.idDir).mode & 0o777).toBe(0o700);
+		expect(restarts).toBe(1);
+		expect(placed.root).toMatchObject({
+			kind: "local",
+			path: join(dir, "local"),
+		});
+		// the client reaches the folders the links name
+		await placed.client.mkdir("root", "hello");
+		expect(existsSync(join(local, "hello"))).toBe(true);
+	});
+
+	test("a second call finds it ready and does not restart", async () => {
+		const p = placement();
+		await p.ensure();
+		await p.ensure();
+		await Promise.all([p.ensure(), p.ensure(), p.ensure()]);
+		expect(restarts).toBe(1);
+	});
+
+	test("calls that arrive together provision once", async () => {
+		const p = placement();
+		await Promise.all([p.ensure(), p.ensure(), p.ensure()]);
+		expect(restarts).toBe(1);
+	});
+
+	test("a unit that already serves exactly these folders is left alone", async () => {
+		const first = placement();
+		await first.ensure();
+		restarts = 0;
+		// neo restarts: a new placement, the same folders, the unit still running
+		await placement().ensure();
+		expect(restarts).toBe(0);
+	});
+
+	test("a new target repoints the links, rewrites the ids and restarts the unit", async () => {
+		const p = placement();
+		await p.ensure();
+		mkdirSync(join(dir, "nas", "media"), { recursive: true });
+		settings.target = { kind: "nas", share: "media", subdir: "drop" };
+		const placed = await p.ensure();
+		const nas = realpathSync(join(dir, "nas", "media", "drop"));
+		const paths = runPaths(runDir);
+		expect(restarts).toBe(2);
+		expect(readlinkSync(paths.rootLink)).toBe(nas);
+		expect(readFileSync(join(paths.idDir, ROOT_ID_FILE), "utf8")).toBe(
+			`${idOf(nas)}\n`,
+		);
+		expect(placed.root.kind).toBe("nas");
+		await placed.client.mkdir("root", "on-the-nas");
+		expect(existsSync(join(nas, "on-the-nas"))).toBe(true);
+		expect(existsSync(join(dir, "local", "on-the-nas"))).toBe(false);
+	});
+
+	test("a unit that does not come up is 'storage starting', and is not restarted over and over", async () => {
+		unit.broken = true;
+		const p = placement({ waitMs: 15_000, restartGapMs: 3_000 });
+		await expect(p.ensure()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: "Drop storage is starting",
+		});
+		expect(restarts).toBeGreaterThanOrEqual(1);
+		expect(restarts).toBeLessThanOrEqual(6);
+		// when it comes up, the next call works
+		unit.broken = false;
+		await p.ensure();
+		expect(restarts).toBeLessThanOrEqual(7);
+	});
+
+	test("a unit that serves other folders than the ones neod expects is restarted", async () => {
+		const paths = runPaths(runDir);
+		mkdirSync(paths.socketDir, { recursive: true });
+		mkdirSync(join(dir, "other-root"));
+		mkdirSync(join(dir, "other-staging"));
+		unit.server = new FilesServer({
+			root: join(dir, "other-root"),
+			staging: join(dir, "other-staging"),
+		});
+		await unit.server.listen(paths.socket);
+		await placement().ensure();
+		expect(restarts).toBe(1);
+	});
+
+	test("a unit that stops is started again by the next call", async () => {
+		const p = placement();
+		await p.ensure();
+		await unit.stop();
+		await expect(p.client.stat("root", "")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		restarts = 0;
+		await p.ensure();
+		expect(restarts).toBe(1);
+		expect(await p.client.exists("root", "")).toBe(true);
+	});
+
+	test("a restart that fails is UNAVAILABLE", async () => {
+		const p = placement({
+			restart: async () => {
+				throw new NeoError("UNAVAILABLE", "Could not restart the unit");
+			},
+		});
+		await expect(p.ensure()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: "Could not restart the unit",
+		});
+	});
+
+	test("a share that does not answer fails before anything is changed", async () => {
+		settings.target = { kind: "nas", share: "media", subdir: "" };
+		const refusing = new SystemdPlacement({
+			resolver: new TargetResolver({
+				settings: () => settings,
+				storage: {
+					ensureMounted: vi.fn(async () => {
+						throw new NeoError(
+							"UNAVAILABLE",
+							"The NAS share media is not mounted",
+						);
+					}),
+					pathOf: () => "/nowhere",
+				},
+				localRoot: join(dir, "local"),
+				stagingRoot: join(dir, "staging"),
+			}),
+			runDir,
+			restart: async () => {
+				restarts++;
+			},
+		});
+		await expect(refusing.ensure()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(restarts).toBe(0);
+		expect(existsSync(runPaths(runDir).rootLink)).toBe(false);
+	});
+});
+
+describe("InProcessPlacement", () => {
+	test("serves the target's folders and follows a target change without a restart", async () => {
+		const p = new InProcessPlacement(resolver());
+		try {
+			const first = await p.ensure();
+			await first.client.mkdir("root", "one");
+			expect(existsSync(join(dir, "local", "one"))).toBe(true);
+			mkdirSync(join(dir, "nas", "media"), { recursive: true });
+			settings.target = { kind: "nas", share: "media", subdir: "" };
+			const second = await p.ensure();
+			expect(second.client).toBe(first.client);
+			await second.client.mkdir("root", "two");
+			expect(existsSync(join(dir, "nas", "media", "two"))).toBe(true);
+		} finally {
+			await p.close();
+		}
+	});
+
+	test("close removes its socket folder and a new call starts again", async () => {
+		const p = new InProcessPlacement(resolver());
+		await p.ensure();
+		await p.close();
+		const again = await p.ensure();
+		expect(await again.client.exists("root", "")).toBe(true);
+		await p.close();
+	});
+});

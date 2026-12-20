@@ -1,0 +1,38 @@
+{
+	"name": "neo-os",
+	"version": "0.0.0",
+	"private": true,
+	"license": "AGPL-3.0-or-later",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/ItsCoding/neod.git"
+	},
+	"homepage": "https://github.com/ItsCoding/neod#readme",
+	"bugs": {
+		"url": "https://github.com/ItsCoding/neod/issues"
+	},
+	"type": "module",
+	"packageManager": "pnpm@11.11.0",
+	"engines": {
+		"node": ">=26"
+	},
+	"scripts": {
+		"check": "sh scripts/check.sh",
+		"dev": "node scripts/dev.mjs",
+		"release": "bash install/release/build.sh",
+		"test": "vitest run",
+		"test:state-lock-bash5": "sh scripts/test-state-lock-bash5.sh",
+		"dev-target:up": "bash install/dev-target/up.sh",
+		"dev-target:down": "bash install/dev-target/down.sh",
+		"dev-target:prune": "bash install/dev-target/prune.sh",
+		"test:real": "bash install/dev-target/up.sh && NEO_DEV_TARGET=1 vitest run --project integration-real",
+		"e2e": "tsc -b apps/server && pnpm --filter @neo/web build && playwright test -c e2e/playwright.config.ts"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.11",
+		"@playwright/test": "1.66.0",
+		"@types/node": "26.6.12",
+		"typescript": "5.9.3",
+		"vitest": "5.1.2"
+	}
+}

@@ -1,0 +1,29 @@
+#!/usr/bin/expect -f
+# Runs shell commands in the Alpine live guest over the libvirt serial console, logging in as root first.
+# Each command is followed by an end marker so that the wait does not depend on the prompt.
+# Usage: guest.exp DOMAIN BOOT_TIMEOUT_SECONDS 'cmd1' 'cmd2' ...
+set domain [lindex $argv 0]
+set boot [lindex $argv 1]
+set cmds [lrange $argv 2 end]
+log_user 0
+set timeout $boot
+spawn virsh console $domain --force
+expect "Escape character"
+send "\r"
+expect {
+	-re {login: $} { send "root\r"; exp_continue }
+	-re {localhost:~# } { log_user 1 }
+	timeout { puts "\nGUEST-TIMEOUT waiting for login"; exit 2 }
+	eof { puts "\nGUEST-EOF"; exit 3 }
+}
+set timeout 240
+foreach c $cmds {
+	send "$c; echo ==END==\$?\r"
+	expect {
+		-re {==END==[0-9]+} {}
+		timeout { puts "\nGUEST-TIMEOUT on: $c"; exit 4 }
+	}
+}
+log_user 0
+send "\x1d"
+expect eof

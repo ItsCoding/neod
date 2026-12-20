@@ -1,0 +1,43 @@
+@import "tailwindcss";
+@import "./tokens.css";
+@import "./components.css";
+@import "./overrides.css";
+@import "../features/notes/editor/theme.css";
+
+/* Expose the click-dummy tokens as Tailwind utilities (bg-surface, text-fg, border-line, ...). */
+@theme inline {
+	--color-bg: var(--bg);
+	--color-surface: var(--surface);
+	--color-surface-2: var(--surface-2);
+	--color-hover: var(--hover);
+	--color-raised: var(--raised);
+	--color-line: var(--line);
+	--color-line-2: var(--line-2);
+	--color-fg: var(--fg);
+	--color-fg-2: var(--fg-2);
+	--color-fg-3: var(--fg-3);
+	--color-accent: var(--accent);
+	--color-accent-soft: var(--accent-soft);
+	--color-accent-line: var(--accent-line);
+	--color-on-accent: var(--on-accent);
+	--color-btn-bg: var(--btn-bg);
+	--color-btn-fg: var(--btn-fg);
+	--color-btn-hover: var(--btn-hover);
+	--color-ok: var(--ok);
+	--color-warn: var(--warn);
+	--color-bad: var(--bad);
+	--radius-sm: var(--r-sm);
+	--radius-md: var(--r-md);
+	--radius-lg: var(--r-lg);
+}
+
+@layer base {
+	html {
+		font-family: var(--font-sans);
+	}
+	body {
+		margin: 0;
+		background: var(--bg);
+		color: var(--fg);
+	}
+}

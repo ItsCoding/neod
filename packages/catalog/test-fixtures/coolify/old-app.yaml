@@ -1,0 +1,6 @@
+# ignore: true
+# slogan: No longer offered upstream.
+
+services:
+  app:
+    image: example/old:1

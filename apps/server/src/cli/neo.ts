@@ -1,0 +1,623 @@
+import { randomUUID } from "node:crypto";
+import {
+	existsSync,
+	linkSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { escapeUnsafeNameChars, NETWORK_LABELS, NeoError } from "@neo/shared";
+import Database from "better-sqlite3";
+import { and, eq, isNull } from "drizzle-orm";
+import { PRESET, writePolicy } from "../access/policy.js";
+import { writeAudit } from "../auth/audit.js";
+import { createDevices } from "../auth/devices.js";
+import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
+import { hashPassword, MIN_PASSWORD_LENGTH } from "../auth/password.js";
+import { endTimedOutOnPurpose } from "../auth/sessions.js";
+import { issueSetupToken } from "../auth/setup-token.js";
+import { clearTotp, createTotp } from "../auth/totp.js";
+import { runMigrations } from "../db/migrate.js";
+import type { Db } from "../db/open.js";
+import { openDb } from "../db/open.js";
+import { owner, session, sshKey } from "../db/schema.js";
+import { readGatewaySettings, setGatewayLocked } from "../gateway/service.js";
+import { encrypt } from "../secrets/cipher.js";
+import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
+import { unwrapWithRecovery, wrapKeyForRecovery } from "../secrets/recovery.js";
+import { generateEd25519 } from "../secrets/sshkey.js";
+import { EXIT } from "./exit.js";
+import type { RestoreSelfDeps } from "./restore-self.js";
+
+const USAGE =
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes]   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+/**
+ * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
+ * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
+ */
+const printable = escapeUnsafeNameChars;
+
+const DEFAULT_SECRET_KEY = "/var/lib/neo/secret.key";
+const DEFAULT_DB = "/var/lib/neo/neo.db";
+const ACTOR = "cli";
+const DEFAULT_KEY_NAME = "id_neo_ed25519";
+// The marker comment of neo's authorized_keys line. Stage 60 writes it itself (whatever comment the key carries), and
+// uninstall and verify.sh find the line by it.
+const KEY_COMMENT = "neo-terminal";
+
+export { EXIT };
+
+export interface CliIo {
+	out(line: string): void;
+	err(line: string): void;
+	/** One line, the new password. Not echoed while it is typed on a terminal, and never part of argv. */
+	readPassword(): Promise<string>;
+	/** One line, the recovery code. Same rules as the password: no echo on a terminal, never part of argv. */
+	readRecoveryCode(): Promise<string>;
+	/** `backups restore-self`: one line, the repository password. Same rules: no echo on a terminal, never part of argv. */
+	readRepoPassword?(): Promise<string>;
+	/** `backups restore-self`: one line typed with echo (where the repository is). Absent without a terminal. */
+	ask?(question: string): Promise<string>;
+}
+
+/** Reads one line. On a terminal it asks with `label` on `prompt` and does not echo what is typed. */
+export async function readLine(
+	input: NodeJS.ReadStream,
+	prompt: NodeJS.WritableStream,
+	label = "New password: ",
+): Promise<string> {
+	const tty = Boolean(input.isTTY);
+	if (tty) prompt.write(label);
+	// readline echoes to its output, so give it one that drops everything.
+	const rl = createInterface({
+		input,
+		output: tty
+			? new Writable({ write: (_chunk, _enc, done) => done() })
+			: undefined,
+		terminal: tty,
+	});
+	try {
+		for await (const line of rl) return line;
+		return "";
+	} finally {
+		rl.close();
+		if (tty) prompt.write("\n");
+	}
+}
+
+/** Sets a new password and signs every session out. Returns false when there is no owner yet. */
+export async function resetPassword(
+	db: Db,
+	now: number,
+	password: string,
+): Promise<boolean> {
+	if (password.length < MIN_PASSWORD_LENGTH) {
+		throw new Error(
+			`The password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
+		);
+	}
+	const passwordHash = await hashPassword(password);
+	return db.$client.transaction(() => {
+		const changed = db.update(owner).set({ passwordHash }).run().changes;
+		if (changed === 0) return false;
+		db.update(session)
+			.set({ revokedAt: now, endedBy: "revoked" })
+			.where(isNull(session.revokedAt))
+			.run();
+		// A session that had already timed out is ended on purpose now too: its run stops.
+		endTimedOutOnPurpose(db);
+		// Resetting the password over SSH means the owner wants to use it: passwordless goes off (D14). The passkeys stay.
+		clearPasswordlessFlag(db, now);
+		writeAudit(db, now, { actor: ACTOR, action: "reset-password" });
+		return true;
+	})();
+}
+
+/** Removes the second factor. Returns false when there is no owner. */
+export function disableTwoFactor(db: Db, now: number): boolean {
+	return db.$client.transaction(() => {
+		if (!clearTotp(db, now, "cli")) return false;
+		writeAudit(db, now, { actor: ACTOR, action: "disable-2fa" });
+		return true;
+	})();
+}
+
+/**
+ * Revokes one session, or all of them without an id. Returns how many live ones were revoked. Those that had already timed out are
+ * ended on purpose too (not counted): a run that went on under another session stops.
+ */
+export function revokeSessions(db: Db, now: number, id?: string): number {
+	return db.$client.transaction(() => {
+		const active = isNull(session.revokedAt);
+		const changed = db
+			.update(session)
+			.set({ revokedAt: now, endedBy: "revoked" })
+			.where(id === undefined ? active : and(active, eq(session.id, id)))
+			.run().changes;
+		endTimedOutOnPurpose(db, id === undefined ? undefined : eq(session.id, id));
+		writeAudit(db, now, {
+			actor: ACTOR,
+			action: "sessions.revoke",
+			target: id ?? "all",
+		});
+		return changed;
+	})();
+}
+
+/**
+ * Makes the data key and its recovery blob (`<key>.recovery`) when the key does not exist yet, and returns the recovery code.
+ * Returns undefined, and writes nothing, when the key is already there (it is still checked: it must not be readable by
+ * group or other). The key appears under its final name only after the blob is on disk, so a crash in between leaves no
+ * key without a recovery blob.
+ */
+export function initSecrets(
+	keyPath: string,
+	dbPath: string,
+): string | undefined {
+	if (existsSync(keyPath)) {
+		loadKeyFile(keyPath);
+		return undefined;
+	}
+	// A new key would make every secret sealed with the lost one unreadable, and replace the blob that can still open it.
+	if (existsSync(`${keyPath}.recovery`) || hasSealedKeys(dbPath)) {
+		throw new Error(
+			"secret.key is missing but sealed secrets exist: restore secret.key from backup, or run `sudo neo secrets recover` (it asks for the recovery code; it is not taken from the command line). If the very first install was interrupted before it printed a recovery code (no ssh key in the database yet), delete secret.key.recovery and run the installer again",
+		);
+	}
+	const staging = `${keyPath}.new`;
+	rmSync(staging, { force: true });
+	generateKeyFile(staging);
+	try {
+		const { recoveryCode, blob } = wrapKeyForRecovery(loadKeyFile(staging));
+		writeFileSync(`${keyPath}.recovery`, `${blob}\n`, {
+			mode: 0o600,
+			flag: "wx",
+		});
+		linkSync(staging, keyPath);
+		return recoveryCode;
+	} finally {
+		rmSync(staging, { force: true });
+	}
+}
+
+/** True when the database is there and holds an ssh_key row (its private half is sealed with the data key). */
+function hasSealedKeys(dbPath: string): boolean {
+	if (!existsSync(dbPath)) return false;
+	const client = new Database(dbPath, { readonly: true, fileMustExist: true });
+	try {
+		const table = client
+			.prepare(
+				"select 1 from sqlite_master where type = 'table' and name = 'ssh_key'",
+			)
+			.get();
+		return (
+			table !== undefined &&
+			client.prepare("select 1 from ssh_key").get() !== undefined
+		);
+	} finally {
+		client.close();
+	}
+}
+
+/**
+ * Writes `secret.key` back from `<key>.recovery` and the recovery code. Refuses when the key exists, and a wrong code
+ * writes nothing. The blob stays.
+ */
+export function recoverSecrets(keyPath: string, recoveryCode: string): void {
+	if (existsSync(keyPath)) {
+		throw new Error(`${keyPath} exists; there is nothing to recover`);
+	}
+	const blobPath = `${keyPath}.recovery`;
+	if (!existsSync(blobPath)) {
+		throw new Error(
+			`${blobPath} is missing: restore it from backup, it holds the key the recovery code opens`,
+		);
+	}
+	const key = unwrapWithRecovery(
+		readFileSync(blobPath, "utf8").trim(),
+		recoveryCode,
+	);
+	const staging = `${keyPath}.new`;
+	rmSync(staging, { force: true });
+	try {
+		writeFileSync(staging, `${key.toString("hex")}\n`, {
+			mode: 0o600,
+			flag: "wx",
+		});
+		linkSync(staging, keyPath);
+	} finally {
+		rmSync(staging, { force: true });
+	}
+}
+
+/**
+ * The public half of the default SSH key (the one neo logs in to the host with). Makes the key when there is none: the
+ * private half is sealed with the data key, bound to the key name, and never leaves the database. An existing default
+ * key is returned as it is, nothing is created.
+ */
+export function ensureDefaultSshKey(
+	db: Db,
+	dataKey: Buffer,
+	now: number,
+): { publicKey: string; fingerprint: string } {
+	return db.$client
+		.transaction(() => {
+			const existing = db
+				.select()
+				.from(sshKey)
+				.where(eq(sshKey.isDefault, true))
+				.get();
+			if (existing) return existing;
+			const generated = generateEd25519(KEY_COMMENT);
+			// The name is unique; a key the owner imported under it must not stop the default key from being made.
+			const taken = new Set(
+				db
+					.select({ name: sshKey.name })
+					.from(sshKey)
+					.all()
+					.map((r) => r.name),
+			);
+			let name = DEFAULT_KEY_NAME;
+			for (let n = 2; taken.has(name); n++) name = `${DEFAULT_KEY_NAME}_${n}`;
+			const row = {
+				id: randomUUID(),
+				name,
+				publicKey: generated.publicKey,
+				privateKeyEnc: encrypt(dataKey, generated.privateKey, name),
+				fingerprint: generated.fingerprint,
+				isDefault: true,
+				createdAt: now,
+			};
+			db.insert(sshKey).values(row).run();
+			writeAudit(db, now, {
+				actor: ACTOR,
+				action: "ssh-key.created",
+				target: name,
+			});
+			return row;
+		})
+		.immediate();
+}
+
+/** Runs one command and returns the exit code. `env`, `io` and `now` are parameters so a test can drive it. */
+export async function runNeo(
+	argv: string[],
+	env: NodeJS.ProcessEnv,
+	io: CliIo,
+	now: () => number = Date.now,
+	extras: { restoreSelf?: RestoreSelfDeps } = {},
+): Promise<number> {
+	const [command, sub, ...rest] = argv;
+	if (command === "backups" && sub === "restore-self") {
+		// root only, and its own program: it opens a repository, restores and swaps neo's data in place (cli/restore-self.ts)
+		const { restoreSelf } = await import("./restore-self.js");
+		return restoreSelf(
+			rest,
+			env,
+			{
+				out: io.out,
+				err: io.err,
+				readRepoPassword: io.readRepoPassword ?? io.readPassword,
+				...(io.ask ? { ask: io.ask } : {}),
+			},
+			extras.restoreSelf,
+		);
+	}
+	if (command === "secrets" && sub === "init" && rest.length === 0) {
+		try {
+			const code = initSecrets(
+				env.NEO_SECRET_KEY ?? DEFAULT_SECRET_KEY,
+				env.NEO_DB ?? DEFAULT_DB,
+			);
+			if (code !== undefined) io.out(code);
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		}
+	}
+	if (command === "secrets" && sub === "recover" && rest.length === 0) {
+		try {
+			const keyPath = env.NEO_SECRET_KEY ?? DEFAULT_SECRET_KEY;
+			recoverSecrets(keyPath, await io.readRecoveryCode());
+			io.out(`${keyPath} is restored from ${keyPath}.recovery.`);
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		}
+	}
+	if (command === "keygen" && sub === "--default" && rest.length === 0) {
+		try {
+			// The key first: without it nothing is created, not even the database.
+			const dataKey = loadKeyFile(env.NEO_SECRET_KEY ?? DEFAULT_SECRET_KEY);
+			const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+			try {
+				// The installer runs this before the service has started, so the table may not exist yet.
+				runMigrations(db);
+				const { publicKey, fingerprint } = ensureDefaultSshKey(
+					db,
+					dataKey,
+					now(),
+				);
+				io.out(publicKey);
+				io.out(fingerprint);
+			} finally {
+				db.$client.close();
+			}
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		}
+	}
+	if (
+		command === "gateway" &&
+		(sub === "status" || sub === "unlock") &&
+		rest.length === 0
+	) {
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			const settings = readGatewaySettings(db);
+			if (sub === "status") {
+				io.out(
+					settings.names
+						? `gateway: https://neo.${settings.names.sub}.${settings.names.base}`
+						: "gateway: not set up",
+				);
+				io.out(
+					settings.locked
+						? "panel: locked to the gateway (listens on 127.0.0.1 only)"
+						: "panel: also on its plain address",
+				);
+				return EXIT.done;
+			}
+			if (!settings.locked) {
+				io.out("The plain address is not closed; nothing to do.");
+				return EXIT.done;
+			}
+			setGatewayLocked(db, false, now());
+			writeAudit(db, now(), { actor: ACTOR, action: "gateway.unlock" });
+			const origins = (env.NEO_ORIGINS ?? "").split(",").map((o) => o.trim());
+			const plain =
+				origins.find(
+					(o) =>
+						o.startsWith("http://") &&
+						!/\/\/(127\.0\.0\.1|localhost)\b/.test(o),
+				) ?? origins.find((o) => o.startsWith("http://"));
+			io.out(
+				`The plain address is open again${plain ? `: ${plain}` : ""} (neod listens on NEO_BIND after the restart).`,
+			);
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
+	}
+	if (command === "access" && sub === "reset" && rest.length === 0) {
+		// The way back in after a policy that locked the owner out: the recommended preset, from the host itself (root).
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			writePolicy(db, structuredClone(PRESET), ACTOR, now(), {
+				action: "access.reset",
+			});
+			io.out("Network access policy reset to the recommended preset.");
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
+	}
+	if (
+		command === "device" &&
+		((sub === "list" && rest.length === 0) ||
+			(sub === "approve" &&
+				(rest.length === 0 || (rest.length === 1 && rest[0] === "--button"))) ||
+			(sub === "revoke" && rest.length === 1 && rest[0] !== undefined))
+	) {
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			const devices = createDevices(db, now);
+			if (sub === "list") {
+				const when = (t: number | null) =>
+					t === null ? "-" : new Date(t).toISOString();
+				for (const d of devices.list())
+					io.out(
+						[
+							d.id,
+							d.name,
+							d.approvedVia,
+							when(d.lastSeenAt),
+							d.lastNetwork ?? "-",
+							d.revokedAt === null ? "-" : `revoked ${when(d.revokedAt)}`,
+						].join("\t"),
+					);
+				return EXIT.done;
+			}
+			if (sub === "approve") {
+				const approved = devices.approve(
+					rest[0] === "--button" ? "button" : "cli",
+				);
+				if (!approved) {
+					io.err("Nothing is waiting.");
+					return EXIT.nothing;
+				}
+				io.out(`Approved ${approved.deviceName} (${approved.network}).`);
+				return EXIT.done;
+			}
+			const revoked = devices.revoke(rest[0] as string, { actor: ACTOR });
+			if (!revoked) {
+				io.err("No such device.");
+				return EXIT.failed;
+			}
+			io.out(`Revoked ${revoked.name}.`);
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
+	}
+	if (
+		command === "passkey" &&
+		((sub === "list" && rest.length === 0) ||
+			(sub === "only-off" && rest.length === 0) ||
+			(sub === "remove" && rest.length === 1 && rest[0] !== undefined))
+	) {
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			const passkeys = createPasskeys(db, {
+				now,
+				totpEnabled: createTotp(db, undefined, now).enabled,
+			});
+			if (sub === "list") {
+				const when = (t: number | null) =>
+					t === null ? "-" : new Date(t).toISOString();
+				for (const p of passkeys.list())
+					io.out(
+						[
+							p.id,
+							printable(p.name),
+							p.works ? p.rpId : `${p.rpId} (does not work here)`,
+							when(p.lastUsedAt),
+							p.lastUsedNetwork ?? "-",
+							p.counterAlertAt === null
+								? "-"
+								: `counter went backwards ${when(p.counterAlertAt)}`,
+						].join("\t"),
+					);
+				const { passwordless, codeWithPasskey } = passkeys.account();
+				io.out(
+					`passwordless: ${passwordless ? `on (${passkeys.passwordlessInForce() ? "in force" : "not in force"})` : "off"}\tcode with passkey: ${codeWithPasskey ? "on" : "off"}`,
+				);
+				return EXIT.done;
+			}
+			if (sub === "only-off") {
+				const off = passkeys.onlyOff();
+				if (off.networks.length === 0 && !off.passwordless) {
+					io.out("Password and code were on everywhere.");
+					return EXIT.done;
+				}
+				const labels = off.networks.map((n) => NETWORK_LABELS[n]);
+				io.out(
+					[
+						labels.length > 0
+							? `Passkey only is off on ${labels.join(", ")}.`
+							: undefined,
+						off.passwordless ? "Passwordless is off." : undefined,
+					]
+						.filter((line) => line !== undefined)
+						.join(" "),
+				);
+				return EXIT.done;
+			}
+			try {
+				const removed = passkeys.remove(rest[0] as string, "cli");
+				io.out(`Removed ${printable(removed.name)}.`);
+				return EXIT.done;
+			} catch (error) {
+				if (error instanceof NeoError && error.code === "NOT_FOUND") {
+					io.err("No such passkey.");
+					return EXIT.failed;
+				}
+				throw error;
+			}
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
+	}
+	const isRevoke =
+		command === "sessions" && sub === "revoke" && rest.length <= 1;
+	const simple = ["reset-password", "disable-2fa", "setup-token"];
+	if (!isRevoke && !(simple.includes(command ?? "") && sub === undefined)) {
+		io.err(USAGE);
+		return EXIT.usage;
+	}
+	const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+	try {
+		// The commands below read columns a release adds (the passkeys' account settings): bring the database up to date first, as
+		// the other commands do.
+		runMigrations(db);
+		const noOwner = () => {
+			io.err("There is no owner yet; finish the first-run setup first.");
+			return EXIT.failed;
+		};
+		if (command === "reset-password") {
+			const wasPasswordless = db.select().from(owner).get()?.passwordless;
+			const done = await resetPassword(db, now(), await io.readPassword());
+			if (!done) return noOwner();
+			io.out("The password was changed and all sessions were signed out.");
+			if (wasPasswordless)
+				io.out(
+					"Passwordless is off: password and code work again. Your passkeys are kept.",
+				);
+		} else if (command === "disable-2fa") {
+			const wasWithCode = db.select().from(owner).get()?.codeWithPasskey;
+			if (!disableTwoFactor(db, now())) return noOwner();
+			io.out("Two-factor authentication is off.");
+			if (wasWithCode) io.out("Passkeys no longer ask for a code either.");
+		} else if (command === "setup-token") {
+			if (db.select().from(owner).get()) {
+				io.err("An owner already exists; no setup token is issued.");
+				return EXIT.failed;
+			}
+			const token = issueSetupToken(db, now());
+			writeAudit(db, now(), { actor: ACTOR, action: "setup-token.issued" });
+			io.out(token);
+		} else {
+			const count = revokeSessions(db, now(), rest[0]);
+			io.out(`Revoked ${count} session(s).`);
+		}
+		return EXIT.done;
+	} catch (error) {
+		io.err(error instanceof Error ? error.message : "The command failed.");
+		return EXIT.failed;
+	} finally {
+		db.$client.close();
+	}
+}
+
+// `import.meta.url` is the real path, so resolve a symlinked entry (/opt/neo/current/...) before comparing.
+const entry = process.argv[1] ? realpathSync(process.argv[1]) : "";
+if (import.meta.url === pathToFileURL(entry).href) {
+	process.exitCode = await runNeo(process.argv.slice(2), process.env, {
+		out: (line) => console.log(line),
+		err: (line) => console.error(line),
+		readPassword: () => readLine(process.stdin, process.stderr),
+		readRecoveryCode: () =>
+			readLine(process.stdin, process.stderr, "Recovery code: "),
+		readRepoPassword: () =>
+			readLine(process.stdin, process.stderr, "Repository password: "),
+		...(process.stdin.isTTY
+			? {
+					ask: async (question: string) => {
+						const rl = createInterface({
+							input: process.stdin,
+							output: process.stderr,
+						});
+						try {
+							return await rl.question(question);
+						} finally {
+							rl.close();
+						}
+					},
+				}
+			: {}),
+	});
+}

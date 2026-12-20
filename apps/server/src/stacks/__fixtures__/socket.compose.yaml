@@ -1,0 +1,6 @@
+services:
+  manager:
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

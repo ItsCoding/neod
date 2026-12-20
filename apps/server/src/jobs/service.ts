@@ -1,0 +1,630 @@
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import type { HostDrivers, JobRunner } from "@neo/host";
+import {
+	type JobKind,
+	type JobStep,
+	type JobView,
+	NeoError,
+} from "@neo/shared";
+import type { z } from "zod";
+import type { Db } from "../db/open.js";
+import {
+	appendLog,
+	type JobStatus,
+	jobDir,
+	readLogLines,
+	readProgress,
+	readStatus,
+	removeJobDir,
+	writeParams,
+	writeProgress,
+	writeStatus,
+} from "./files.js";
+import { redact } from "./redact.js";
+import { isFinal, JobStore } from "./store.js";
+
+export type JobContext<P> = {
+	id: string;
+	params: P;
+	host: HostDrivers;
+	signal: AbortSignal;
+	/** `null` when the job cannot tell how far it is. */
+	progress(percent: number | null, message: string): void;
+	step(index: number, state: JobStep["state"]): void;
+	log(line: string): void;
+	/**
+	 * The job's own directory (`<jobs root>/<id>`). A secret for the job (a key derived for one backup) is handed over as a
+	 * file in it, never in the parameters, which are kept in the database.
+	 */
+	dir?: string;
+};
+
+export interface JobImpl<P> {
+	kind: JobKind;
+	params: z.ZodType<P>;
+	steps(params: P): string[];
+	/** What the job works on, shown in the list: a machine or image name. */
+	target(params: P): string | null;
+	/**
+	 * The job reads untrusted files (images) and needs no network: a runner that can, starts it without one. Kinds that
+	 * fetch from the network (a download) leave it off.
+	 */
+	offline?: boolean;
+	/**
+	 * The job runs inside the server process even when the service hands jobs to a runner: it needs what only the server has (its
+	 * memory, the terminal driver with its keys, the secrets, the Maintenance services). Such a job does not outlive the server: a
+	 * restart marks it interrupted. The kind brings its dependencies itself (a `getDeps()` closure given when it is registered).
+	 */
+	inProcess?: boolean;
+	/**
+	 * Directories outside `/var/lib/neo` the job writes to (a NAS folder). The unit's sandbox is read-only outside its
+	 * state directory, so a runner makes exactly these writable.
+	 */
+	readWritePaths?(params: P): string[];
+	/** How long a cancel lets the job undo what it did before the runner kills it (seconds). */
+	stopTimeoutSec?: number;
+	// biome-ignore lint/suspicious/noConfusingVoidType: a job that has no result simply returns nothing
+	run(ctx: JobContext<P>): Promise<Record<string, unknown> | void>;
+}
+
+export function defineJob<P>(impl: JobImpl<P>): JobImpl<P> {
+	return impl;
+}
+
+export const RESTART_MESSAGE =
+	"neod restarted while this job ran; it did not finish";
+const CANCELLED = "cancelled";
+const MAX_MESSAGE = 500;
+
+export interface JobServiceOptions {
+	db: Db;
+	/** The jobs directory: `<root>/<id>/{params.json,progress,status,log}`. */
+	root: string;
+	clock: () => number;
+	/** `in-process` runs the job in this process (mock host); `runner` hands it to the `JobRunner`. */
+	mode: "in-process" | "runner";
+	runner?: JobRunner;
+	host: HostDrivers;
+	/** argv prefix of the process a runner starts; `<kind> <id>` follows. Default: this build's `entry.js`. */
+	entry?: string[];
+	/** How often the progress and status files of running jobs are read. Default 1000. */
+	pollMs?: number;
+	/** Added to the environment of every job process a runner starts (see `JobsConfig.env`). */
+	env?: Record<string, string>;
+	onError?: (error: unknown) => void;
+}
+
+interface InProcess {
+	controller: AbortController;
+	steps: JobStep[];
+	done: Promise<void>;
+}
+
+/** 12 characters of `[a-z0-9]`, uniformly (bytes above the largest multiple of 36 are dropped). */
+export function newJobId(): string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+	let id = "";
+	while (id.length < 12) {
+		for (const byte of randomBytes(24)) {
+			if (byte < 252 && id.length < 12) id += alphabet[byte % 36];
+		}
+	}
+	return id;
+}
+
+/** The message of a failure and nothing else: no stack, no cause, redacted and capped. */
+function failureMessage(error: unknown): string {
+	const text = error instanceof Error ? error.message : String(error);
+	return redact(text).slice(0, MAX_MESSAGE) || "The job failed";
+}
+
+function clampPercent(percent: number | null): number | null {
+	if (percent === null || Number.isNaN(percent)) return null;
+	return Math.min(100, Math.max(0, percent));
+}
+
+export class JobService {
+	private readonly impls = new Map<string, JobImpl<unknown>>();
+	private readonly store: JobStore;
+	private readonly watchers = new Map<string, Set<(view: JobView) => void>>();
+	private readonly running = new Map<string, InProcess>();
+	/** Called once for every job that reaches a final state, with its parameters (Maintenance scans after an update). */
+	private readonly settledListeners = new Set<
+		(view: JobView, params: unknown) => void
+	>();
+	private pollTimer: ReturnType<typeof setInterval> | null = null;
+	private polling = false;
+	/** Jobs whose unit is being stopped: the poll leaves them alone until the stop is over (the unit is still undoing). */
+	private readonly cancelling = new Set<string>();
+	/** Jobs whose unit is being started: until `systemd-run` is through there is no unit, which is not "interrupted". */
+	private readonly starting = new Set<string>();
+
+	constructor(private readonly opts: JobServiceOptions) {
+		if (opts.mode === "runner" && !opts.runner)
+			throw new Error("the runner mode needs a JobRunner");
+		this.store = new JobStore(opts.db);
+	}
+
+	register(impl: JobImpl<unknown>): void {
+		this.impls.set(impl.kind, impl);
+	}
+
+	async start<P>(kind: JobKind, params: P): Promise<JobView> {
+		const impl = this.impls.get(kind);
+		if (!impl) throw new NeoError("INVALID", `unknown job kind: ${kind}`);
+		const parsed = impl.params.safeParse(params);
+		if (!parsed.success) {
+			const detail = parsed.error.issues
+				.map((issue) => `${issue.path.join(".") || "params"}: ${issue.message}`)
+				.join("; ")
+				.slice(0, 300);
+			throw new NeoError("INVALID", `invalid job parameters (${detail})`);
+		}
+		const inProcess =
+			this.opts.mode === "in-process" || impl.inProcess === true;
+		const id = newJobId();
+		const steps: JobStep[] = impl
+			.steps(parsed.data)
+			.map((label) => ({ label, state: "pending" }));
+		const now = this.opts.clock();
+		this.store.insert({
+			id,
+			kind,
+			target: impl.target(parsed.data),
+			steps,
+			params: parsed.data,
+			runner: inProcess ? "in-process" : "runner",
+			now,
+		});
+		writeParams(this.opts.root, id, parsed.data);
+		if (inProcess) {
+			this.apply(id, { state: "running" });
+			this.launch(impl, id, parsed.data, steps);
+		} else {
+			this.starting.add(id);
+			try {
+				await this.startRunner(id, kind, parsed.data);
+			} finally {
+				this.starting.delete(id);
+			}
+		}
+		return this.requireView(id);
+	}
+
+	/** The directory of a job (`<root>/<id>`): where the server hands a job a secret as a file. */
+	dirOf(id: string): string {
+		return jobDir(this.opts.root, id);
+	}
+
+	get(id: string): JobView | null {
+		return this.store.get(id);
+	}
+
+	/** The newest job of `kind` that is over, or null (one row: a poll does not read the whole history of the kind). */
+	newestFinal(kind: JobKind): JobView | null {
+		return this.store.newestFinal(kind);
+	}
+
+	list(filter?: { active?: boolean; kind?: JobKind }): JobView[] {
+		return this.store.list(filter);
+	}
+
+	/** The jobs of the given kinds that belong to one stack (by id), newest first, with their parameters. */
+	forStack(stackId: string, kinds: JobKind[]) {
+		return this.store.forStack(stackId, kinds);
+	}
+
+	/**
+	 * Forgets final jobs: the row and the job's directory (its log) go. A job that is queued or running is never
+	 * forgotten, whatever `ids` says. Returns how many were removed.
+	 */
+	forget(ids: string[]): number {
+		// The folder goes first, then its row: a failure part-way leaves rows whose folders still exist (or are gone), which
+		// the next pass finds again, never a folder that no row points to.
+		let removed = 0;
+		let failure: unknown;
+		for (const id of this.store.finalAmong(ids)) {
+			try {
+				removeJobDir(this.opts.root, id);
+			} catch (error) {
+				failure ??= error;
+				continue;
+			}
+			removed += this.store.deleteFinal([id]).length;
+			this.watchers.delete(id);
+		}
+		if (failure) throw failure;
+		return removed;
+	}
+
+	/** Appends one line (redacted) to the log of a job that exists, also after it ended (a note the server adds about it). */
+	appendLog(id: string, line: string): void {
+		if (!this.store.get(id)) return;
+		appendLog(this.opts.root, id, line.slice(0, 1000));
+	}
+
+	/** A piece of the job's log from line `from` on (see `readLogLines`). */
+	logLines(id: string, from: number, max: number, includePartial: boolean) {
+		return readLogLines(this.opts.root, id, from, max, includePartial);
+	}
+
+	/** The parameters of the active jobs of one kind (a restarted server rebuilds what it holds for them). */
+	activeParams(kind: JobKind): { id: string; params: unknown }[] {
+		return this.store
+			.activeRows()
+			.filter((row) => row.kind === kind)
+			.map((row) => ({ id: row.id, params: row.params }));
+	}
+
+	/**
+	 * Resolves when the work of a job is over for good: a job that runs in this process has returned (a cancel flips the
+	 * row at once, but the job still undoes what it did); a job of a runner is over when its row is final, as a cancel
+	 * waits for the unit to stop.
+	 */
+	async ended(id: string): Promise<void> {
+		const inProcess = this.running.get(id);
+		if (inProcess) {
+			await inProcess.done;
+			return;
+		}
+		// A job of a runner (or one that is not started yet) is over when its row is final: the poll puts it there.
+		const view = this.store.get(id);
+		if (!view || isFinal(view.state)) return;
+		await new Promise<void>((resolve) => {
+			let stop: (() => void) | undefined;
+			let over = false;
+			const finish = () => {
+				over = true;
+				stop?.();
+				resolve();
+			};
+			stop = this.watch(id, (now) => {
+				if (isFinal(now.state)) finish();
+			});
+			// `watch` calls the listener before it returns the way to stop
+			if (over) stop?.();
+		});
+	}
+
+	/** Calls `listener` with the current view now and with every change after. */
+	watch(id: string, listener: (view: JobView) => void): () => void {
+		const view = this.store.get(id);
+		if (!view) throw new NeoError("NOT_FOUND", "No such job");
+		let set = this.watchers.get(id);
+		if (!set) {
+			set = new Set();
+			this.watchers.set(id, set);
+		}
+		set.add(listener);
+		listener(view);
+		return () => {
+			set.delete(listener);
+			if (set.size === 0) this.watchers.delete(id);
+		};
+	}
+
+	async cancel(id: string): Promise<void> {
+		const row = this.store.row(id);
+		if (!row) throw new NeoError("NOT_FOUND", "No such job");
+		if (isFinal(row.state as JobView["state"]))
+			throw new NeoError("CONFLICT", "The job has already finished");
+		const inProcess = this.running.get(id);
+		if (inProcess) {
+			inProcess.controller.abort();
+		} else if (this.opts.runner && row.runner === "runner") {
+			this.cancelling.add(id);
+			try {
+				// Returns when the unit has stopped, that is when the job has undone what it did.
+				await this.opts.runner.cancel(id);
+			} finally {
+				this.cancelling.delete(id);
+			}
+		}
+		writeStatus(this.opts.root, id, {
+			state: "failed",
+			message: CANCELLED,
+			result: null,
+		});
+		// A step that was running when the job was stopped did not finish: it is not left showing "running" (a final job is never
+		// changed again, so this is the last chance).
+		const steps = (
+			inProcess?.steps ??
+			readProgress(this.opts.root, id)?.steps ??
+			row.steps ??
+			[]
+		).map((s) =>
+			s.state === "running" ? { ...s, state: "failed" as const } : s,
+		);
+		this.apply(id, { state: "cancelled", message: "Cancelled", steps });
+	}
+
+	/** On app ready: settles the jobs that were active when the last process ended, then starts polling. */
+	async startup(): Promise<void> {
+		for (const row of this.store.activeRows()) {
+			if (row.runner !== "runner" || !this.opts.runner) {
+				// An in-process job cannot outlive its process.
+				this.apply(row.id, { state: "interrupted", message: RESTART_MESSAGE });
+				continue;
+			}
+			// One job that cannot be read now (systemctl is slow at boot) must not keep the server from starting:
+			// the row stays active and the poll tries again.
+			try {
+				await this.reconcile(row.id, true);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+		if (this.opts.mode === "runner" && !this.pollTimer) {
+			this.pollTimer = setInterval(
+				() => void this.poll(),
+				this.opts.pollMs ?? 1000,
+			);
+			this.pollTimer.unref();
+		}
+	}
+
+	async stop(): Promise<void> {
+		if (this.pollTimer) clearInterval(this.pollTimer);
+		this.pollTimer = null;
+		const pending = [...this.running.entries()];
+		for (const [id, entry] of pending) {
+			this.apply(id, { state: "interrupted", message: RESTART_MESSAGE });
+			entry.controller.abort();
+		}
+		// A job that ignores its signal must not hold the shutdown.
+		await Promise.race([
+			Promise.allSettled(pending.map(([, entry]) => entry.done)),
+			new Promise((done) => setTimeout(done, 2000).unref()),
+		]);
+		this.watchers.clear();
+	}
+
+	/** One pass over the running jobs of the runner: files and process state into the table. For tests too. */
+	async poll(): Promise<void> {
+		if (this.polling) return;
+		this.polling = true;
+		try {
+			for (const row of this.store.activeRows()) {
+				if (
+					row.runner !== "runner" ||
+					this.cancelling.has(row.id) ||
+					this.starting.has(row.id)
+				)
+					continue;
+				try {
+					await this.reconcile(row.id);
+				} catch (error) {
+					this.opts.onError?.(error);
+				}
+			}
+		} finally {
+			this.polling = false;
+		}
+	}
+
+	private requireView(id: string): JobView {
+		const view = this.store.get(id);
+		if (!view) throw new NeoError("NOT_FOUND", "No such job");
+		return view;
+	}
+
+	/** Calls `listener` once for every job that reaches a final state from now on. Returns the way to stop. */
+	onSettled(listener: (view: JobView, params: unknown) => void): () => void {
+		this.settledListeners.add(listener);
+		return () => this.settledListeners.delete(listener);
+	}
+
+	private apply(id: string, patch: Parameters<JobStore["update"]>[1]): void {
+		if (!this.store.update(id, patch, this.opts.clock())) return;
+		this.notify(id);
+		if (this.settledListeners.size === 0) return;
+		const view = this.store.get(id);
+		if (!view || !isFinal(view.state)) return;
+		const params = this.store.row(id)?.params;
+		for (const listener of [...this.settledListeners]) {
+			try {
+				listener(view, params);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+	}
+
+	private notify(id: string): void {
+		const set = this.watchers.get(id);
+		if (!set) return;
+		const view = this.store.get(id);
+		if (!view) return;
+		for (const listener of [...set]) {
+			try {
+				listener(view);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+	}
+
+	private async startRunner(
+		id: string,
+		kind: string,
+		params: unknown,
+	): Promise<void> {
+		const runner = this.opts.runner;
+		if (!runner) throw new Error("the runner mode needs a JobRunner");
+		const impl = this.impls.get(kind);
+		const entry = this.opts.entry ?? [
+			process.execPath,
+			fileURLToPath(new URL("./entry.js", import.meta.url)),
+		];
+		try {
+			await runner.start({
+				id,
+				argv: [...entry, kind, id],
+				...(impl?.offline ? { offline: true } : {}),
+				...(impl?.readWritePaths
+					? { readWritePaths: impl.readWritePaths(params) }
+					: {}),
+				...(impl?.stopTimeoutSec
+					? { stopTimeoutSec: impl.stopTimeoutSec }
+					: {}),
+				env: {
+					NEO_HOST: "real",
+					...this.opts.env,
+					NEO_JOBS_DIR: this.opts.root,
+					// The test kind exists in the job process only when the server has it too.
+					...(process.env.NEO_TEST_JOBS === "1" ? { NEO_TEST_JOBS: "1" } : {}),
+					// A job process does not see neo.env: the switches the VM driver reads are handed down (M-9).
+					...(process.env.NEO_TPM_LIVE_SNAPSHOTS === "1"
+						? { NEO_TPM_LIVE_SNAPSHOTS: "1" }
+						: {}),
+					// A pause after each step of a job that has steps (development, and the real-host tests that cancel one).
+					...(/^\d{1,6}$/.test(process.env.NEO_JOB_STEP_DELAY_MS ?? "")
+						? {
+								NEO_JOB_STEP_DELAY_MS: process.env
+									.NEO_JOB_STEP_DELAY_MS as string,
+							}
+						: {}),
+				},
+			});
+		} catch (error) {
+			this.apply(id, { state: "failed", message: failureMessage(error) });
+			throw error;
+		}
+		this.apply(id, { state: "running" });
+	}
+
+	private launch(
+		impl: JobImpl<unknown>,
+		id: string,
+		params: unknown,
+		initialSteps: JobStep[],
+	): void {
+		const controller = new AbortController();
+		const entry: InProcess = {
+			controller,
+			steps: initialSteps,
+			done: Promise.resolve(),
+		};
+		const { root } = this.opts;
+		let lastProgress: number | null = null;
+		let lastMessage = "";
+		const persist = () =>
+			writeProgress(root, id, {
+				progress: lastProgress,
+				message: lastMessage,
+				steps: entry.steps,
+			});
+		const ctx: JobContext<unknown> = {
+			id,
+			params,
+			dir: jobDir(this.opts.root, id),
+			host: this.opts.host,
+			signal: controller.signal,
+			progress: (percent, message) => {
+				lastProgress = clampPercent(percent);
+				lastMessage = message;
+				persist();
+				this.apply(id, { progress: lastProgress, message });
+			},
+			step: (index, state) => {
+				const step = entry.steps[index];
+				if (!step) return;
+				entry.steps = entry.steps.map((s, i) =>
+					i === index ? { ...s, state } : s,
+				);
+				persist();
+				this.apply(id, { steps: entry.steps });
+			},
+			log: (line) => appendLog(root, id, line),
+		};
+		this.running.set(id, entry);
+		entry.done = (async () => {
+			try {
+				const result = (await impl.run(ctx)) ?? null;
+				writeStatus(root, id, {
+					state: "succeeded",
+					message: lastMessage,
+					result,
+				});
+				this.apply(id, {
+					state: "succeeded",
+					progress: 100,
+					message: lastMessage,
+					result,
+				});
+			} catch (error) {
+				const message = failureMessage(error);
+				writeStatus(root, id, { state: "failed", message, result: null });
+				// A final state is never overwritten: a cancel or a stop got there first.
+				this.apply(id, { state: "failed", message });
+			} finally {
+				this.running.delete(id);
+			}
+		})();
+	}
+
+	/** Reads the job's files and the runner, and brings the row up to date. */
+	private async reconcile(id: string, atStartup = false): Promise<void> {
+		const { root, runner } = this.opts;
+		const status = readStatus(root, id);
+		if (status) return this.settle(id, status);
+		const snapshot = runner ? await runner.attach(id) : null;
+		if (!snapshot || snapshot.state === "interrupted") {
+			// The process may have written its status between the two reads.
+			const late = readStatus(root, id);
+			if (late) return this.settle(id, late);
+			this.apply(id, {
+				state: "interrupted",
+				message: atStartup
+					? RESTART_MESSAGE
+					: (snapshot?.message ?? "The job ended without a result"),
+			});
+			return;
+		}
+		if (snapshot.state === "succeeded" || snapshot.state === "failed") {
+			const final = readStatus(root, id);
+			return this.settle(
+				id,
+				final ?? {
+					state: snapshot.state,
+					message: snapshot.message,
+					result: null,
+				},
+			);
+		}
+		const row = this.store.row(id);
+		const progress = readProgress(root, id);
+		const next = {
+			state: "running" as const,
+			progress: progress?.progress ?? snapshot.progress,
+			message: progress?.message ?? snapshot.message,
+			steps: progress?.steps ?? row?.steps ?? [],
+		};
+		if (
+			row &&
+			row.state === "running" &&
+			row.progress ===
+				(next.progress === null ? null : Math.round(next.progress)) &&
+			(row.message ?? "") === next.message &&
+			JSON.stringify(row.steps ?? []) === JSON.stringify(next.steps)
+		)
+			return;
+		this.apply(id, next);
+	}
+
+	private settle(id: string, status: JobStatus): void {
+		const cancelled = status.state === "failed" && status.message === CANCELLED;
+		const succeeded = status.state === "succeeded";
+		const steps = readProgress(this.opts.root, id)?.steps;
+		this.apply(id, {
+			state: cancelled ? "cancelled" : status.state,
+			message: cancelled ? "Cancelled" : status.message,
+			...(succeeded ? { progress: 100 } : {}),
+			result: status.result,
+			...(steps && succeeded
+				? { steps: steps.map((s) => ({ ...s, state: "done" as const })) }
+				: {}),
+		});
+	}
+}

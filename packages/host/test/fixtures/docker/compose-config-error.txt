@@ -1,0 +1,1 @@
+failed to parse /var/lib/neo/test-stacks/neo-t-broken/compose.yaml: go-yaml load error in parser (while parsing a flow sequence) at L3.C12-L4.C1: did not find expected ',' or ']'

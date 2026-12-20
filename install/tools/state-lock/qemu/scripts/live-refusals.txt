@@ -1,0 +1,31 @@
+bind 'set enable-bracketed-paste off'
+export IN='dry run password one 2026'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); OTHER=$(dev NEOEXTRA000001); echo "SSD=$SSD USB=$USB OTHER=$OTHER"
+r() { local n="$1" rc; shift; printf '%s\n' "$IN" "$IN" "$IN" "nothing" "" | "$@" > /tmp/r.out 2>&1; rc=$?; echo "REFUSAL $n rc=$rc :: $(tr '\n' ' ' < /tmp/r.out | cut -c1-420)"; }
+test -b "$OTHER" && parted -s "$OTHER" mklabel gpt mkpart other ext4 1MiB 100% && sleep 2 && mkfs.ext4 -q "${OTHER}1"
+#timeout 300
+r noargs neo-convert
+r notblock neo-convert --root /etc/passwd --usb $USB
+r rootisdisk neo-convert --root $SSD --usb $USB
+r usbispart neo-convert --root ${SSD}1 --usb ${SSD}15
+r usbnotusb neo-convert --root ${SSD}1 --usb $OTHER
+r samedisk neo-convert --root ${SSD}1 --usb $SSD
+r unknownarg neo-convert --foo
+r diskstar neo-convert --root /dev/disk3s1 --usb $USB
+mkdir -p /mnt/r && mount -o ro ${SSD}1 /mnt/r
+r rootmounted neo-convert --root ${SSD}1 --usb $USB
+umount /mnt/r
+IN='a wrong password 123'
+r wrongpw neo-convert --root ${SSD}1 --usb $USB
+IN='dry run password one 2026'
+r otherroot neo-convert --root ${OTHER}1 --usb $USB
+r rb-noargs neo-rollback
+r rb-rootisdisk neo-rollback --root $SSD --usb $USB
+r rb-usbnotusb neo-rollback --root ${SSD}1 --usb $OTHER
+IN='a wrong password 123'
+r rb-wrongpw neo-rollback --root ${SSD}1 --usb $USB --from usb
+IN='dry run password one 2026'
+r rb-otherroot neo-rollback --root ${OTHER}1 --usb $USB --from usb
+r rb-bothstate neo-rollback --root ${SSD}1 --usb $USB --from usb --state-part ${OTHER}1 --no-state-part
+lsblk -r -o NAME,SIZE,TRAN,FSTYPE,SERIAL

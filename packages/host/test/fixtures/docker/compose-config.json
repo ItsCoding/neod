@@ -1,0 +1,67 @@
+{
+  "name": "neo-t-fixture",
+  "networks": {
+    "default": {
+      "name": "neo-t-fixture_default",
+      "ipam": {}
+    }
+  },
+  "services": {
+    "web": {
+      "command": [
+        "sh",
+        "-c",
+        "echo line1; echo line2 \u003e\u00262; httpd -f -p 8080"
+      ],
+      "entrypoint": null,
+      "environment": {
+        "GREETING": "hello world"
+      },
+      "image": "busybox:1.37",
+      "labels": {
+        "neo.test": "1"
+      },
+      "networks": {
+        "default": null
+      },
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "data",
+          "target": "/data",
+          "volume": {}
+        }
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "wget",
+          "-q",
+          "-O",
+          "/dev/null",
+          "http://127.0.0.1:8080/"
+        ],
+        "timeout": "2s",
+        "interval": "2s",
+        "retries": 3
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "host_ip": "127.0.0.1",
+          "target": 8080,
+          "published": "18080",
+          "protocol": "tcp"
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "data": {
+      "name": "neo-t-fixture_data",
+      "labels": {
+        "neo.test": "1"
+      }
+    }
+  }
+}

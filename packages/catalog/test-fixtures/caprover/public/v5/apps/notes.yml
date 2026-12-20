@@ -1,0 +1,42 @@
+captainVersion: 5
+services:
+    $$cap_appname:
+        image: acme/notes:$$cap_notes_version
+        restart: always
+        depends_on:
+            - $$cap_appname-cache
+        volumes:
+            - $$cap_appname-data:/data
+        environment:
+            NOTES_URL: https://$$cap_appname.$$cap_root_domain
+            NOTES_CACHE: srv-captain--$$cap_appname-cache:6379
+            NOTES_SECRET: $$cap_notes_secret
+        caproverExtra:
+            containerHttpPort: '8081'
+            websocketSupport: true
+    # A cache that only the app reaches
+    $$cap_appname-cache:
+        image: redis:7
+        restart: always
+        caproverExtra:
+            notExposeAsWebApp: 'true'
+caproverOneClickApp:
+    variables:
+        - id: $$cap_notes_version
+          label: Notes Version
+          defaultValue: '1.2.3'
+          description: The image tag of the app.
+          validRegex: /^([^\s^\/])+$/
+        - id: $$cap_notes_secret
+          label: Notes Secret
+          defaultValue: $$cap_gen_random_hex(32)
+          description: Signs the sessions of the app.
+    instructions:
+        start: >-
+            Notes is a synthetic app that exists only for neo's tests.
+        end: >-
+            Your notes are at http://$$cap_appname.$$cap_root_domain
+    displayName: 'Notes'
+    isOfficial: false
+    description: A synthetic notes app that exists only for neo's tests.
+    documentation: Synthetic test fixture

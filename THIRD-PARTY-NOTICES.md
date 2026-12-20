@@ -1,0 +1,137 @@
+# Third-party notices
+
+Software and assets that ship inside neod and are not covered by neod's own licence. Dependencies installed from npm are
+licensed as their packages say (`pnpm licenses list`); this file lists what is copied into the repository.
+
+## Symbols Nerd Font Mono (terminal icons)
+
+- Files: `apps/web/src/features/terminal/fonts/SymbolsNerdFontMono-pua.woff2` and `SymbolsNerdFontMono-md.woff2`, subsets
+  (private-use ranges only, converted to WOFF2 with fonttools) of `SymbolsNerdFontMono-Regular.ttf` from the Nerd Fonts
+  release v3.5.1 (`NerdFontsSymbolsOnly.zip`), https://github.com/ryanoasis/nerd-fonts.
+- Use: the browser terminal falls back to it for Nerd Font and Powerline glyphs that the main mono font does not have.
+  It is served from the panel's own origin and only downloaded when such a glyph is first shown.
+- Licence of the font as a whole: MIT, Copyright (c) 2014 Ryan L McIntyre. The glyphs come from the upstream icon sets below,
+  which keep their own licences. The full texts are in `apps/web/src/features/terminal/fonts/licenses/`.
+
+  | Icon set                              | Upstream                                              | Licence                                                                | Text                                                                 |
+  | ------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
+  | Nerd Fonts (patcher, Powerline Extra) | https://github.com/ryanoasis/nerd-fonts               | MIT                                                                    | `LICENSE-MIT-NerdFonts.txt`                                          |
+  | Codicons                              | https://github.com/microsoft/vscode-codicons          | CC BY 4.0, (c) Microsoft Corporation                                   | https://creativecommons.org/licenses/by/4.0/                         |
+  | Devicons                              | https://github.com/devicons/devicon                   | MIT                                                                    | `LICENSE-MIT-upstream-icon-sets.txt`                                 |
+  | extraglyphs                           | https://github.com/source-foundry/Hack                | MIT                                                                    | `LICENSE-MIT-upstream-icon-sets.txt`                                 |
+  | Font Awesome Free                     | https://github.com/FortAwesome/Font-Awesome           | icons CC BY 4.0, (c) Fonticons, Inc.                                   | https://creativecommons.org/licenses/by/4.0/                         |
+  | Font Awesome Extension                | https://github.com/AndreLZGava/font-awesome-extension | MIT, (c) 2017 André Luiz Gava                                          | `LICENSE-MIT-upstream-icon-sets.txt`                                 |
+  | Font Logos                            | https://github.com/lukas-w/font-logos                 | public domain (Unlicense)                                              | `LICENSE-Unlicense-FontLogos.txt`                                    |
+  | Material Design                       | https://github.com/Templarian/MaterialDesign-Font     | Apache 2.0 (Pictogrammers)                                             | `LICENSE-Pictogrammers-MaterialDesign.txt`, `LICENSE-Apache-2.0.txt` |
+  | Octicons                              | https://github.com/primer/octicons                    | MIT, (c) GitHub, Inc.                                                  | `LICENSE-MIT-upstream-icon-sets.txt`                                 |
+  | Seti and original                     | https://github.com/jesseweed/seti-ui                  | MIT                                                                    | `LICENSE-MIT-upstream-icon-sets.txt`                                 |
+  | Pomicons                              | https://github.com/gabrielelana/pomicons              | SIL OFL 1.1 with Reserved Font Name "Pomicons", (c) 2021 Gabriele Lana | `LICENSE-OFL-1.1-Pomicons.txt`                                       |
+  | Powerline Symbols                     | https://github.com/powerline/powerline                | MIT                                                                    | `LICENSE-MIT-upstream-icon-sets.txt`                                 |
+
+- CC BY 4.0 (Codicons, Font Awesome): attribution is given above; the glyphs were subset and converted (no other change);
+  no endorsement by the licensors is implied.
+- The Pomicons Reserved Font Name is not used: the font here is named "Symbols Nerd Font Mono" and contains only the glyphs.
+- The MIT licence texts and copyright lines of Devicons, extraglyphs (Hack), Octicons, Seti-UI, Powerline Symbols,
+  Font Awesome Extension and Powerline Extra are in `LICENSE-MIT-upstream-icon-sets.txt`.
+
+## code-server (VS Code in the browser, "Open in VS Code")
+
+- Not shipped inside neod. When the `vscode` feature is on and someone chooses "Open in VS Code > In neod (web)", the machine of
+  the terminal session downloads one pinned release tarball from https://github.com/coder/code-server/releases (version and
+  SHA-256 in `apps/server/src/vscode/pins.ts`) and unpacks it into the login user's home. neod never redistributes it.
+- Licence: MIT, Copyright (c) 2019 Coder Technologies Inc. The licence text is inside the tarball, next to the program.
+- code-server bundles Code - OSS (MIT, Microsoft Corporation) and other components with their own licences, listed in the
+  release's `ThirdPartyNotices.txt`. Extensions come from Open VSX (https://open-vsx.org); neod does not use the Microsoft
+  Visual Studio Marketplace, whose terms do not allow it for code-server.
+
+## Plate editor components (notes app)
+
+- Files: `apps/web/src/features/notes/editor/ui/*.tsx` and `apps/web/src/features/notes/editor/plugins/*-kit.tsx`, copied
+  from the Plate playground template (https://github.com/udecode/plate-playground-template, the shadcn-registry
+  components the Plate documentation installs) and adapted: restyled with neod's tokens, the AI parts removed, links,
+  images and embeds restricted to what the panel's content security policy allows, accessibility fixes. `remote-cursors.tsx`
+  and `editor/collab.ts` are written for neod and are not from the template. The editor itself runs on the Plate packages
+  (`platejs`, `@platejs/*`), https://github.com/udecode/plate, installed from npm.
+- Licence of the template: MIT, Copyright (c) Ziad Beyens, Dylan Schiemann, Joe Anderson, shadcn.
+  Licence of Plate: MIT, Copyright (c) Ziad Beyens, Dylan Schiemann, Joe Anderson, Felix Feng.
+
+  ```text
+  The MIT License (MIT)
+
+  Copyright (c) Ziad Beyens, Dylan Schiemann, Joe Anderson, shadcn
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.
+  ```
+
+  The same text applies to Plate with the copyright line "Ziad Beyens, Dylan Schiemann, Joe Anderson, Felix Feng".
+
+## Cloudflare speedtest (formulas and thresholds of the speed test)
+
+- Not shipped as a package. neod's speed test (Activity › Speed) has its own TypeScript engine; it follows the measurement list, the
+  finish rule, the 90th percentile reduction, the server time subtraction and the AIM score thresholds of `cloudflare/speedtest`
+  (https://github.com/cloudflare/speedtest, `src/config/defaultConfig.ts`, `src/config/internalConfig.ts`,
+  `src/Results/MeasurementCalculations.ts`, `src/Results/ScoresCalculations.ts`, `src/utils/numbers.ts`,
+  `src/engines/BandwidthEngine/BandwidthEngine.ts`). The code is neod's own; the numbers and the method are taken from there.
+  The test talks to Cloudflare's public speed test endpoints (speed.cloudflare.com), which are Cloudflare's service.
+- Licence: MIT, Copyright (c) 2023 Cloudflare.
+
+  ```
+  MIT License
+
+  Copyright (c) 2023 Cloudflare
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+  ```
+
+## IEEE OUI registry (maker names of the Network app)
+
+- File: `apps/server/src/lan/oui-data.ts`, generated by `scripts/gen-oui.ts` from the IEEE Registration Authority's MA-L list
+  (https://standards-oui.ieee.org/oui/oui.csv): the first three bytes of a MAC address and the registered organisation name, names cut to
+  40 characters.
+- Use: the Network app shows the maker of a device ("Apple, Inc.") next to its address. The list is bundled; neod never downloads it.
+- Terms: the registry is published by the IEEE Registration Authority for public use. Refresh with the command at the top of the script.
+
+## Coolify template metadata (test data of the App Store)
+
+- File: `packages/catalog/test-fixtures/coolify-headers.json`, the category and tags of the service templates of Coolify
+  (https://github.com/coollabsio/coolify, `templates/compose`), 405 entries, used only by tests of the catalog converter.
+- Licence: Apache License 2.0 (Coolify). The file is data derived from the template headers; Coolify's licence and copyright
+  apply to it.
+
+## Natural Earth land outline (the globe of the Network app)
+
+- File: `apps/web/src/features/network/traffic/land-110m.ts`, the 110m land polygons of Natural Earth (https://www.naturalearthdata.com),
+  simplified.
+- Licence: public domain (Natural Earth's terms of use: no permission is needed, an attribution is welcome).

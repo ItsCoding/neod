@@ -1,0 +1,18 @@
+#!/bin/sh
+# live-build configuration of the conversion stick (install/tools/state-lock/live-image.sh runs `lb config` with it inside a Debian 13
+# container). Debian 13 (trixie), amd64, one hybrid ISO that boots from BIOS and UEFI, no installer, no network needed at the NUC.
+set -e
+lb config noauto \
+	--distribution trixie \
+	--architectures amd64 \
+	--archive-areas "main non-free-firmware" \
+	--binary-image iso-hybrid \
+	--debian-installer none \
+	--bootappend-live "boot=live components quiet" \
+	--iso-application "neo conversion stick" \
+	--iso-volume "NEO-CONVERT" \
+	--iso-publisher "neo" \
+	--memtest none \
+	--apt-indices false \
+	--apt-recommends false \
+	"${@}"

@@ -1,0 +1,407 @@
+/* Settings > Network: the parts of the click dummy's settings.css (`set-gw-*`) the gateway and DNS cards use. */
+
+.set-gw-form > * + * {
+	margin-top: 16px;
+}
+
+.set-gw-names {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px;
+}
+
+.set-gw-tok {
+	display: flex;
+	gap: 8px;
+	align-items: stretch;
+}
+
+.set-gw-tok .control {
+	flex: 1;
+	min-width: 0;
+}
+
+.set-gw-tokv {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 14px;
+}
+
+.set-gw-tokst {
+	min-height: 20px;
+	margin-top: 6px;
+	font-size: 12.5px;
+}
+
+.set-gw-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.set-gw-modes {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+	margin-top: 12px;
+}
+
+.set-gw-mode {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+	padding: 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+}
+
+.set-gw-mode.is-off {
+	border-style: dashed;
+}
+
+.set-gw-mh {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.set-gw-mh b {
+	display: block;
+	font-weight: 500;
+	font-size: 13.5px;
+}
+
+.set-gw-mh .grow > span {
+	display: block;
+	font-size: 12px;
+	color: var(--fg-3);
+	line-height: 1.4;
+}
+
+.set-gw-mh .switch {
+	flex: none;
+	margin-left: auto;
+}
+
+.set-gw-st,
+.set-gw-ans {
+	font-size: 12.5px;
+}
+
+.set-gw-ans {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	color: var(--fg-2);
+	line-height: 1.5;
+}
+
+.set-gw-ans .mono {
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+
+.set-gw-checks {
+	list-style: none;
+	margin: 0;
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	background: var(--surface);
+}
+
+.set-gw-ck {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+	line-height: 1.45;
+}
+
+.set-gw-ck .i {
+	margin-top: 2px;
+	flex: none;
+}
+
+.set-gw-ck.is-pass .i {
+	color: var(--ok);
+}
+
+.set-gw-ck.is-warn .i {
+	color: var(--warn);
+}
+
+.set-gw-ck.is-fail .i {
+	color: var(--bad);
+}
+
+.set-gw-ck.is-skipped .i {
+	color: var(--fg-3);
+}
+
+.set-gw-ck b {
+	display: block;
+	font-weight: 500;
+	color: var(--fg);
+}
+
+.set-gw-det,
+.set-gw-fix {
+	display: block;
+	overflow-wrap: anywhere;
+}
+
+.set-gw-fix em {
+	font-style: normal;
+	color: var(--fg);
+}
+
+.set-gw-pt {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	align-self: flex-start;
+	min-height: 32px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--fg-2);
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+
+.set-gw-pt:hover {
+	color: var(--fg);
+}
+
+.set-gw-pt .i {
+	transition: transform 0.2s var(--ease);
+}
+
+.set-gw-pt[aria-expanded="true"] .i {
+	transform: rotate(180deg);
+}
+
+.set-gw-panel {
+	border-top: 1px dashed var(--line-2);
+	padding-top: 12px;
+}
+
+.set-gw-panel .banner {
+	margin-top: 12px;
+}
+
+.set-gw-steps {
+	margin: 0 0 12px;
+	padding-left: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+	line-height: 1.5;
+}
+
+.set-gw-how {
+	margin-top: 16px;
+}
+
+.set-gw-how .set-sub {
+	margin: 0 0 8px;
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.set-gw-tbl {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 12.5px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+
+.set-gw-tbl th {
+	text-align: left;
+	font-weight: 500;
+	font-size: 11.5px;
+	color: var(--fg-3);
+	padding: 7px 10px;
+	background: var(--surface-2);
+	border-bottom: 1px solid var(--line);
+}
+
+.set-gw-tbl td {
+	padding: 9px 10px;
+	border-bottom: 1px solid var(--line);
+	vertical-align: top;
+	color: var(--fg-2);
+}
+
+.set-gw-tbl td:first-child {
+	color: var(--fg);
+}
+
+.set-gw-tbl tr:last-child td {
+	border-bottom: 0;
+}
+
+.set-gw-guide > * + * {
+	margin-top: 12px;
+}
+
+.set-gw-gs {
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	background: var(--surface);
+}
+
+.set-gw-gs h5 {
+	margin: 0 0 4px;
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.set-gw-gs p {
+	margin: 0 0 8px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+	line-height: 1.5;
+}
+
+.set-gw-caution {
+	color: var(--fg);
+}
+
+/* 1000 px of page beside a 232 px sidebar: the frame counts both. */
+@container app (min-width: 640px) and (max-width: 1231.98px) {
+	.set-gw-modes {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+@container app (max-width: 639.98px) {
+	.set-gw-modes,
+	.set-gw-names {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.set-gw-tbl th,
+	.set-gw-tbl td {
+		padding: 7px 8px;
+		font-size: 12px;
+	}
+}
+
+.set-gw-up,
+.set-gw-wc,
+.set-gw-upedit {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	font-size: 12.5px;
+}
+
+.set-gw-upedit {
+	align-items: stretch;
+	width: 100%;
+}
+
+.set-gw-up .mono {
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+
+/* The two badges of the gateway head wrap on a phone instead of widening the page. */
+.set-gw-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	min-width: 0;
+}
+
+/* Tailscale card: the routes this host offers to the tailnet. A notice above it keeps a block's distance. */
+.set-ts-routes {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: var(--set-block-gap, 20px);
+}
+
+/* The network sections that need the gateway, shown but off. */
+.set-needs-card {
+	opacity: 0.65;
+}
+
+.set-needs-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 10px;
+}
+
+.set-needs-list li {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 12px;
+	align-items: baseline;
+}
+
+.set-ts-routes h3 {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.set-ts-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 6px;
+}
+
+.set-ts-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 14px;
+	font-size: 12.5px;
+}
+
+.set-ts-row .mono {
+	min-width: 130px;
+}
+
+.set-ts-row .set-ts-rm {
+	margin-left: auto;
+}
+
+.set-ts-row .set-ts-problem {
+	flex-basis: 100%;
+}
+
+.set-ts-add {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+}
+
+.set-ts-add .field {
+	flex: 1;
+	min-width: 0;
+}

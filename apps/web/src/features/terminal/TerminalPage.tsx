@@ -1,0 +1,85 @@
+import { SessionId, type TerminalRole } from "@neo/shared";
+import { Navigate } from "@tanstack/react-router";
+import { Icon } from "@/components/icons";
+import { NavLink } from "@/components/shell/nav";
+import { Empty, Skeleton } from "@/components/ui/empty";
+import { useSessionList } from "./queries";
+import { useOpenTabs } from "./TabStrip";
+import { Workspace } from "./Workspace";
+import "./terminal.css";
+
+/** `/terminal` opens the session used last (else the first running one); `/terminal/$id` opens that session. */
+export function TerminalPage({
+	sessionId,
+	mode,
+	takeover,
+	history,
+}: {
+	sessionId?: string;
+	mode?: TerminalRole;
+	takeover?: boolean;
+	history?: boolean;
+}) {
+	if (sessionId === undefined) return <Landing />;
+	if (!SessionId.safeParse(sessionId).success) {
+		return <NotFound id={sessionId} />;
+	}
+	return (
+		<Workspace
+			key={sessionId}
+			sessionId={sessionId}
+			mode={mode}
+			takeover={takeover}
+			history={history}
+		/>
+	);
+}
+
+function Landing() {
+	const sessions = useSessionList();
+	const { tabs } = useOpenTabs(undefined);
+	if (sessions.isPending) return <Skeleton lines={4} />;
+	const list = sessions.data?.filter((s) => s.state === "running") ?? [];
+	const last = tabs.findLast((id) => list.some((s) => s.id === id));
+	const target = last ?? list[0]?.id;
+	if (target) return <Navigate to={`/terminal/${target}`} replace />;
+	return (
+		<div className="trm-nf">
+			<Empty
+				icon="terminal"
+				title="No sessions yet"
+				text="Start a session on the host. It keeps running when you close this tab, and you can continue it from your phone."
+				actions={
+					<>
+						<NavLink href="/terminal/sessions" className="btn">
+							<Icon name="list" size="sm" />
+							<span>All sessions</span>
+						</NavLink>
+						<NavLink href="/terminal/new" className="btn btn-primary">
+							<Icon name="plus" size="sm" />
+							<span>New session</span>
+						</NavLink>
+					</>
+				}
+			/>
+		</div>
+	);
+}
+
+function NotFound({ id }: { id: string }) {
+	return (
+		<div className="trm-nf">
+			<Empty
+				icon="terminal"
+				title="Session not found"
+				text={`There is no session ${id}. It may have been killed.`}
+				actions={
+					<NavLink href="/terminal/sessions" className="btn">
+						<Icon name="list" size="sm" />
+						<span>All sessions</span>
+					</NavLink>
+				}
+			/>
+		</div>
+	);
+}

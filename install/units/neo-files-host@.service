@@ -1,0 +1,41 @@
+[Unit]
+Description=neod file service for the host (one connection)
+# A call that ends badly (the browser went away, a cut-off upload) leaves a failed instance; none of that is worth keeping.
+CollectMode=inactive-or-failed
+
+# Started by neo-files-host.socket for every connection (Accept=yes); the connection is stdin and stdout. It serves one
+# request (install: apps/server/src/files/helper-main.ts) and ends. User= is not here: install stage 73 writes it into
+# neo-files-host@.service.d/10-login-user.conf, because the login user is chosen at install time. It is the account the
+# terminal sessions run as, so the files are reached with that user's own permissions, on the whole file system, and no
+# more: there is no root here and nothing that the user's shell could not do.
+# The sandbox is therefore small: it only takes away what a file service never needs.
+[Service]
+Type=simple
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/files/helper-main.js
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+WorkingDirectory=/
+Restart=no
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# No network: the file bytes arrive on the inherited socket, which this does not affect.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+# Not MemoryDenyWriteExecute: Node's JIT needs writable and executable memory.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=1G
+TasksMax=64
+RuntimeMaxSec=6h

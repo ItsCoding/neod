@@ -1,0 +1,144 @@
+# Stack files: snapshots of an inline stack's folder
+
+An inline stack (compose text kept by the panel, project folder under `/srv/stacks/<name>`) has its other files
+snapshotted at every deploy, so a rollback can put them back. A git stack is versioned by its own repository and an image
+project is out of scope for this document; for those stacks `filesVersioned` is false and the rollback restores nothing.
+
+## What a snapshot holds
+
+The walk (`stacks/files-set.ts`) goes through the project folder without following any link:
+
+- every regular file, with its executable bit (any of the three execute bits);
+- not `compose.yaml` and `.env` at the top of the folder (the panel owns them, and `.env` holds secrets), and not any
+  `.git` at any depth;
+- not live data: a path that a service bind-mounts (a file, or a folder and everything in it). The deploy reads the
+  sources from the resolved model, and each snapshot records them (below), so a restore leaves those paths alone;
+- not symlinks. They are listed as `Not versioned (symlink): <path>` in the deploy log, and their targets are never read;
+- not a folder on another file system, a socket, a FIFO or a device;
+- names must be valid UTF-8; a name that is not makes the snapshot fail.
+
+The files together are at most 50 MB (`STACK_FILES.SNAPSHOT_MAX_BYTES`) and at most 100 000 files. Over that, or when
+something cannot be read, there is no snapshot: the deploy goes on, the revision has `filesVersioned: false` and
+`filesNote` says why (for example "the files are at least 61 MB (the limit is 50 MB)"). The walk stops as soon as a cap is
+passed, so the figure is a lower bound, and a huge folder (a `node_modules`) is not listed in full at every deploy or every
+15 s by the Files tab. A snapshot never fails a deploy.
+
+## Repository layout
+
+One bare git repository per stack at `<state>/<stack id>/files.git` (`/var/lib/neo/stacks/<id>/files.git`). It is
+written with plumbing only (`hash-object`, `mktree`, `commit-tree`, `update-ref`); the project folder is never a work
+tree and its own `.git`, if it had one, is never read.
+
+- Each revision is one parentless commit, kept by one ref `refs/neo/r<rev>`. The commit's tree is the snapshot.
+  Parentless, so dropping a ref frees everything only that revision held.
+- The commit message has one line per live-data path: `x "<path>"`. A restore and the Files tab read the exclusions from
+  there, so they are those of the time the snapshot was taken.
+- The change list of a revision (`A`, `M`, `D` by path, at most 500 named and the total counted) is computed against
+  the previous snapshot and stored on the revision row (`stack_revision.files_changed`, with `files_commit` and
+  `files_note`; migration 0044). The commit id never leaves the server.
+- Before a rollback writes anything, the current folder is committed under `refs/neo/pre-rollback/<ms>`, so a rollback
+  can be undone by hand. Those refs are dropped after 7 days.
+
+## Hardening
+
+Git runs on a folder that other writers can reach (a container with a bind mount, a share client), so every call uses:
+
+- a fresh environment (`gitEnv()`), not the server's: no `GIT_*` from outside, an own `HOME`, no system or global
+  config;
+- `core.hooksPath=/dev/null` and `core.fsmonitor=false`, and `safe.directory` for the repository only;
+- an own index file inside the repository, and a working directory outside the project. **Deviation from the plan** (review
+  M-2): `GIT_WORK_TREE` is not set. No command used here (`read-tree`, `update-index --index-info`, `write-tree`,
+  `commit-tree`, `ls-tree`, `cat-file`, `update-ref`, `for-each-ref`, `gc`) reads a work tree, so the untrusted project
+  folder is not named to git at all;
+- file contents hashed in Node (SHA-1 blob ids), read through folders opened one step at a time with no-follow flags,
+  so a link swapped in meanwhile fails the read instead of being followed.
+
+## Retention
+
+At each deploy (step "Snapshot files", after "Pull images") the job drops the refs of revisions that the stack no
+longer keeps (the same count and days as the revision history), drops `pre-rollback` refs older than 7 days, and runs
+`git gc` at most once a day (stamp file `neo-gc-at` in the repository).
+
+## Rollback and restore order
+
+`stacks.rollback` (the mutation) computes the dry run (`stacks.filesRestorePlan`) and audits `stack.rollback` with
+`{"filesRestored": n}`, n being replace + create + delete (0 when the target revision is not versioned). The deploy job
+then, in its first step and before it writes the compose file:
+
+1. checks every parent folder of the paths it will touch with `lstat` (a link or a file where a folder belongs stops the
+   restore for that path);
+2. commits the current folder as `refs/neo/pre-rollback/<ms>`;
+3. deletes the files that the target revision does not have (never live-data paths: see below);
+4. removes the folders that this emptied;
+5. writes the target's files: each to a temp file in its folder (`O_EXCL | O_NOFOLLOW`), then a rename over the target;
+   modes are 0664, or 0775 with the executable bit, and new folders 2775 (the same as zip extraction); the process owner owns them.
+
+The job writes `stack.rollback.files` (or `stack.rollback.files.failed`) with the numbers that were really done and no
+paths. A restore that fails stops the rollback before the compose file is written; the log says which path.
+
+**What a rollback never touches** (`stacks/files-protect.ts`, the same set for the job and for the dry run). The paths
+that a container may have bind-mounted right now, whether or not a snapshot says so. It is the union of
+
+- the live-data lines of the snapshots of the target, of the deployed revision and of every newer revision;
+- the bind sources of the compose texts of those revisions and of the compose file in the folder now (read without
+  Compose: short and long syntax, relative sources resolved against the compose file's folder, as Compose does (for a
+  git stack with a compose file in a subfolder that is the subfolder, not the checkout root), a source with a variable
+  left out);
+- the bind sources of the model that runs (`frozen.json`, and `frozen.next.json` of a deploy that was cut short);
+- the stack's panel mounts.
+
+So a deployed revision whose snapshot failed, and a newer revision whose deploy failed after Start, still keep their data.
+Protecting too much only leaves files alone.
+
+**A rollback does not roll back an image built here.** A `local/<name>:latest` image has no digest: the rollback starts
+the current `:latest`, not the build that ran at the target revision. The rollback dialog says so when the target's images
+include a `local/` ref.
+
+## What the Files tab enforces, and what it does not
+
+The read-only mode of a git stack's Files tab and the read-only `compose.yaml` there are **only in the web UI** (spec 3.1).
+They are not a server guarantee: the Files app can write in those folders with the same login. The Assistant's file tools
+enforce both on the server (`checkWrite` in `assistant/tools/files-scope.ts`). Do not read the tab's read-only mode as a
+protection.
+
+## Names
+
+`images`, `containers`, `volumes`, `networks` and `new` are the first path segments of the Docker section, and a stack lives
+at `/docker/<name>`. They are refused for a new stack (`NewStackName`: create, the wizard and Duplicate). `StackName` itself
+does not refuse them, so a stack that already has such a name still loads and works; its page shows a warning, and its
+overview address opens the section's list instead (its tabs, such as `/docker/images/compose`, still reach it).
+
+## Image project folders
+
+`<stacks folder>/.images` and each project's folder are checked with `lstat` when a project is created, changed, built (when
+queued and again in the job) and deleted: a link in either place is refused, so a link planted by a container with the
+stacks folder mounted cannot send a create, a build context or a delete elsewhere. A delete does remove a link that stands in
+for the project's own folder (`rm` never follows it).
+
+**No host network, no insecure sandbox in a build** (final review M-3). `docker build` runs without `--network`, `--allow`
+and every other entitlement flag (`packages/host/src/real/docker.ts`), so BuildKit refuses a `RUN --network=host` step with
+"network.host is not allowed" even where the daemon would grant the entitlement (checked on Docker 29.9 with the `docker`
+driver: the client has to ask for it). The build job also reads the Dockerfile right before the build and fails it when a
+`RUN` or `ONBUILD RUN` sets `--network` to anything but `default` or `none` (a variable included) or `--security` to anything
+but `sandbox` (`assertBuildFlags` in `docker/image-projects/dockerfile.ts`), so the build never reaches Docker. A base image's
+own `ONBUILD` triggers are not in the file; the missing entitlement still refuses them.
+
+## Procedures
+
+All use `authedProcedure`, except `filesDiff` (below).
+
+- `stacks.filesStatus { name }`: the folder against the deployed revision's snapshot: `state` (`none`, `clean`, `unavailable`,
+  `changed`), `changed` count, up to 50 `paths`, and `note`. `none` for a stack that is not inline, not deployed, or
+  not versioned.
+- `stacks.filesDiff { name, rev, path }`: one file of a revision against the revision before it; text up to the
+  editor's size limit, otherwise `binary` or no text. NOT_FOUND when the path is not in the revision's change list.
+  `path` is a relative, normalised path (no `..`, no leading `/`). **Deviation from the spec** (review M-4): it returns file
+  content (`config/*.env` in subfolders included), which the Files app gives only through its gate, so it uses
+  `terminalShellProcedure`: a login of the last 12 h and the transport rule. The diff dialog asks for the sign-in again
+  when that fails. Status and the restore plan return paths only and keep `authedProcedure`.
+- `stacks.filesRestorePlan { name, rev }`: `replace`, `create`, `delete` lists and a `total`, for the rollback dialog, the
+  Assistant's `stack_rollback` (a plan that touches files needs `restoreFiles: true`, which always asks) and its approval card.
+- `stacks.directoryFolder { name }`: `{ path }`, the real path of a directory stack's folder, checked again by the rule of its
+  creation (`checkDirectoryReal`); INVALID when the folder was moved or replaced by a link that leads out of the roots. The
+  Assistant's file tools confine every call to it (final review I-1).
+- `stacks.revisions` carries `filesVersioned`, `filesChanged` and `filesNote`.

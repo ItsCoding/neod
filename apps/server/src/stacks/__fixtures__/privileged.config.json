@@ -1,0 +1,20 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default",
+			"ipam": {}
+		}
+	},
+	"services": {
+		"agent": {
+			"command": ["sleep", "3600"],
+			"entrypoint": null,
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			},
+			"privileged": true
+		}
+	}
+}

@@ -1,0 +1,11 @@
+# written by neo-helper
+# Automount of the NFS share "nas" (managed by neo)
+[Unit]
+Description=neo NFS share nas (automount)
+
+[Automount]
+Where=/mnt/neo/nas
+TimeoutIdleSec=0
+
+[Install]
+WantedBy=remote-fs.target

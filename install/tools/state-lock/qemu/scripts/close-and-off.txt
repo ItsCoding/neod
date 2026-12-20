@@ -1,0 +1,4 @@
+bind 'set enable-bracketed-paste off'
+ls /mnt/neo-root/etc/neo/ ; ls /mnt/neo-staging | head
+umount /mnt/neo-root /mnt/neo-newstate /mnt/neo-staging; cryptsetup close neo-state; cryptsetup close neo-staging; lsblk -o NAME,SIZE,FSTYPE,PARTLABEL
+sync

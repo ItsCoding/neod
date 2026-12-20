@@ -1,0 +1,17 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+hashusb() { mkdir -p /mnt/s; printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount -o ro /dev/mapper/neo-staging /mnt/s && { find /mnt/s -xdev -printf '%p %s %T@ %m\n' | sort | sha256sum | cut -c1-16; sha256sum /mnt/s/manifest.final.tsv /mnt/s/window.open | cut -c1-16; }; umount /mnt/s; cryptsetup close neo-staging; }
+#timeout 1500
+echo "=== after the cut in step 3: the root"
+mkdir -p /mnt/r; mount ${SSD}1 /mnt/r && echo "root mounted (journal replayed if needed)"
+echo "ROOTSTATE neo dir: $(ls -A /mnt/r/var/lib/neo 2>&1 | wc -l) entries, docker dir: $(ls -A /mnt/r/var/lib/docker 2>&1 | wc -l) entries, stacks: $(ls -A /mnt/r/srv/stacks 2>&1 | wc -l), home: $(ls -A /mnt/r/home 2>&1 | wc -l)"
+echo "ROOTSTATE marker: $(cat /mnt/r/etc/neo/conversion-window 2>&1 | head -1 | cut -c1-80)"
+umount /mnt/r
+echo "=== USB before"; hashusb
+printf '%s\n' 'dry run password one 2026' 'dry run password one 2026' 'dry run password one 2026' "convert $(basename ${SSD}1)" > /tmp/ans-again
+echo "=== 126: convert.sh again"
+neo-convert --root ${SSD}1 --usb $USB < /tmp/ans-again > /tmp/convert-again.log 2>&1; echo "AGAIN_RC=$?"
+tail -n 6 /tmp/convert-again.log | cut -c1-400
+echo "=== USB after the second convert.sh"; hashusb
+echo "STICK DONE"

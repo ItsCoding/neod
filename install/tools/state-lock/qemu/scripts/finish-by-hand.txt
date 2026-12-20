@@ -1,0 +1,11 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+mkdir -p /mnt/neo-staging /mnt/neo-newstate /mnt/neo-root
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount /dev/mapper/neo-staging /mnt/neo-staging
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- ${SSD}2 neo-state && mount /dev/mapper/neo-state /mnt/neo-newstate
+mount ${SSD}1 /mnt/neo-root
+cat /mnt/neo-staging/window.open /mnt/neo-root/etc/neo/conversion-window
+#timeout 900
+bash /usr/local/lib/neo-convert/wire-root.sh --root /mnt/neo-root --install-dir /mnt/neo-staging/neo-install --partuuid $(blkid -o value -s PARTUUID ${SSD}2) --login neo-host --state-dir /mnt/neo-newstate --env-file /mnt/neo-newstate/binds/etc/neo/neo.env --staging /mnt/neo-staging > /tmp/wire.log 2>&1; echo "WIRE rc=$?"
+tail -n 40 /tmp/wire.log

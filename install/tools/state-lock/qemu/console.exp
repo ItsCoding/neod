@@ -1,0 +1,52 @@
+#!/usr/bin/expect -f
+# Drives a shell on a VM's serial console (the live ISO, or the locked NUC's console) from a file of commands.
+#
+#   console.exp SERIAL_PORT TIMEOUT_SECONDS COMMANDS_FILE [login]      (the serial port of the VM: its ssh port + 1000)
+#
+# One shell command per line of COMMANDS_FILE. Each is typed, then followed by an echo of a marker with its exit status, which is waited for
+# (TIMEOUT_SECONDS per command; a line "#timeout N" changes it for the next lines). Lines starting with "#expect " wait for the text that follows
+# instead of a marker (for a command that stays interactive), "#send " types text and Enter without a marker. With "login" it first waits for the
+# root shell of the scripted live boot (rescue.target, run.sh --direct-iso).
+# The output goes to stdout, exit status 0 when every command ran, 3 on a timeout.
+set port [lindex $argv 0]
+set timeout [lindex $argv 1]
+set file [lindex $argv 2]
+set dologin [expr {[llength $argv] > 3 && [lindex $argv 3] eq "login"}]
+log_user 1
+set chan [socket 127.0.0.1 $port]
+fconfigure $chan -translation binary -encoding iso8859-1
+spawn -open $chan
+set n 0
+send "\r"
+if {$dologin} {
+	expect {
+		-re {system maintenance} { send "\r"; exp_continue }
+		-re {# $} { }
+		timeout { puts "\nCONSOLE: no root prompt"; exit 3 }
+	}
+}
+set fh [open $file r]
+set lines [split [read $fh] "\n"]
+close $fh
+foreach line $lines {
+	if {$line eq ""} { continue }
+	if {[string match "#timeout *" $line]} { set timeout [lindex $line 1]; continue }
+	if {[string match "#expect *" $line]} {
+		expect {
+			-re [string range $line 8 end] { }
+			timeout { puts "\nCONSOLE: timeout waiting for [string range $line 8 end]"; exit 3 }
+		}
+		continue
+	}
+	if {[string match "#send *" $line]} { send "[string range $line 6 end]\r"; continue }
+	if {[string index $line 0] eq "#"} { continue }
+	incr n
+	set mark "MARK$n"
+	send "$line; echo \"=$mark=\$?=\"\r"
+	expect {
+		-re "=$mark=(\[0-9]+)=" { }
+		timeout { puts "\nCONSOLE: timeout after: $line"; exit 3 }
+	}
+}
+puts "\nCONSOLE: done ($n commands)"
+exit 0

@@ -1,0 +1,344 @@
+/* Speed test: the Speed page of the Network app and its schedule section in Network > Automation. */
+
+.sp {
+	min-width: 0;
+}
+
+.sp-schedule {
+	margin: 0 2px;
+}
+
+/* Download and upload side by side, stacked on a phone. */
+.sp-speeds {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 20px;
+}
+
+@container app (min-width: 700px) {
+	.sp-speeds {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+.sp-speed {
+	min-width: 0;
+}
+
+.sp-big {
+	margin: 2px 0 6px;
+	font-size: 34px;
+	font-weight: 600;
+	line-height: 1.15;
+	font-variant-numeric: tabular-nums;
+}
+
+.sp-block-h {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+
+.sp-blocks {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 14px 24px;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+
+.sp-block-v {
+	margin-top: 2px;
+	font-size: 20px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.sp-block-sub {
+	display: flex;
+	gap: 14px;
+	margin-top: 2px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+}
+
+.sp-block-note {
+	margin-top: 4px;
+}
+
+.sp-progress {
+	display: grid;
+	gap: 6px;
+}
+
+/* The curves: plain SVG, the colour comes from the direction. */
+.sp-curve {
+	display: block;
+	width: 100%;
+	height: auto;
+	max-height: 130px;
+	overflow: visible;
+}
+
+.sp-curve-down {
+	color: var(--accent);
+}
+
+.sp-curve-up {
+	color: var(--ok);
+}
+
+.sp-line {
+	stroke: currentColor;
+	stroke-width: 1.6;
+	stroke-linejoin: round;
+}
+
+.sp-dot {
+	fill: currentColor;
+}
+
+.sp-base {
+	stroke: var(--line);
+	stroke-width: 1;
+}
+
+.sp-p90 {
+	stroke: var(--fg-3);
+	stroke-width: 1;
+}
+
+.sp-p90-label {
+	fill: var(--fg-3);
+	font-size: 10px;
+}
+
+/* Server location and quality side by side when there is room. */
+.sp-split {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 16px;
+	align-items: start;
+}
+
+@container app (min-width: 700px) {
+	.sp-split {
+		grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+	}
+}
+
+.sp-loc {
+	display: grid;
+	gap: 12px;
+}
+
+.sp-map {
+	display: block;
+	width: 100%;
+	height: auto;
+	max-height: 170px;
+	border-radius: 8px;
+	background: var(--surface-2);
+}
+
+.sp-map-line {
+	stroke: var(--fg-3);
+	stroke-width: 1.2;
+	stroke-dasharray: 3 3;
+}
+
+.sp-map-you {
+	fill: var(--accent);
+}
+
+.sp-map-edge {
+	fill: var(--warn);
+}
+
+.sp-map-label {
+	fill: var(--fg);
+	font-size: 10.5px;
+}
+
+.sp-map-km {
+	fill: var(--fg-2);
+	font-size: 10px;
+}
+
+.sp-loc-lines {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 4px;
+	font-size: 13px;
+}
+
+.sp-scores {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 10px;
+}
+
+.sp-scores li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.sp-stars {
+	letter-spacing: 2px;
+	color: var(--line-2);
+	font-size: 16px;
+}
+
+.sp-stars .on {
+	color: var(--warn);
+}
+
+/* The line above the latest run: the schedule on the left, "Back to latest" on the right. */
+.sp-top {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-height: 28px;
+}
+
+.sp-chart-skeleton {
+	height: 150px;
+	border-radius: 10px;
+	background: var(--surface-2);
+}
+
+.sp-chart-h {
+	margin-bottom: 4px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+.sp-typical {
+	margin: 0;
+}
+
+/* The runs table: the time is the button that picks the run. */
+.sp-run-btn {
+	padding: 4px 0;
+	background: none;
+	border: 0;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.sp-run-btn:hover {
+	text-decoration: underline;
+}
+
+.sp-run-btn:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+	border-radius: 3px;
+}
+
+.sp-run-btn[aria-pressed="true"] {
+	font-weight: 600;
+}
+
+/* Measurement details: box plots and burst bars. */
+.sp-details summary {
+	cursor: pointer;
+	font-weight: 500;
+}
+
+.sp-details-body {
+	margin-top: 14px;
+}
+
+.sp-box-h {
+	margin: 0 0 6px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--fg-3);
+}
+
+.sp-box-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	gap: 6px;
+}
+
+.sp-box {
+	display: grid;
+	grid-template-columns: minmax(120px, 1.2fr) minmax(0, 2fr) minmax(70px, auto);
+	align-items: center;
+	gap: 12px;
+	font-size: 12.5px;
+}
+
+.sp-box-value {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.sp-box-svg {
+	display: block;
+	width: 100%;
+	height: 16px;
+}
+
+.sp-box-whisker {
+	stroke: var(--fg-3);
+	stroke-width: 1;
+}
+
+.sp-box-box {
+	fill: var(--accent-soft);
+	stroke: var(--accent);
+	stroke-width: 1;
+}
+
+.sp-box-median {
+	stroke: var(--accent);
+	stroke-width: 2;
+}
+
+.sp-burst {
+	display: block;
+	height: 8px;
+	border-radius: 4px;
+	background: var(--bad-pill);
+	overflow: hidden;
+}
+
+.sp-burst-fill {
+	display: block;
+	height: 100%;
+	background: var(--ok);
+}
+
+/* The steps of a running test under its bar. */
+.sp-phases {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 14px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.sp-phases [data-state="done"] {
+	color: var(--ok);
+}
+.sp-phases [data-state="current"] {
+	color: var(--fg);
+	font-weight: 600;
+}

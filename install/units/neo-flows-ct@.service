@@ -1,0 +1,51 @@
+[Unit]
+Description=neod network flows: conntrack events (one connection)
+CollectMode=inactive-or-failed
+
+# Started by neo-flows-ct.socket for every connection (Accept=yes). The command is a stock Debian binary with a fixed
+# command line: nothing neo sends can change it (neo only reads). conntrack writes one text line per NEW and DESTROY event;
+# its warning when the kernel dropped events ("We have hit ENOBUFS") goes to the same socket (StandardError=socket), so
+# the reader can mark the window as lossy. stdbuf keeps the lines from sitting in a buffer. The only capability is
+# CAP_NET_ADMIN, which the netfilter netlink socket needs. This process parses nothing: the text is parsed in neo's child
+# without capabilities. The instance ends when neo closes the connection (the next write fails).
+[Service]
+Type=simple
+User=neo-flows
+Group=neo-flows
+ExecStart=/usr/bin/stdbuf -oL /usr/sbin/conntrack -E -e NEW,DESTROY -o extended,timestamp,id -b 8388608
+StandardInput=socket
+StandardOutput=socket
+StandardError=socket
+WorkingDirectory=/
+Restart=no
+# systemd ignores SIGPIPE in services by default, and conntrack does not check its writes: without this a conntrack whose
+# reader (neo) has left would run on for ever, and the instances would fill MaxConnections. With it, the first event written
+# to the closed socket ends the process.
+IgnoreSIGPIPE=no
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=16

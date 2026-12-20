@@ -1,0 +1,1614 @@
+import { statSync } from "node:fs";
+import { mkdir, mkdtemp, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	describeRsyncFailure,
+	type RemoteConn,
+	RemoteError,
+	type RemoteProject,
+	type RemoteServerDriver,
+	type RemoteStandalone,
+} from "@neo/host";
+import {
+	BackupItemId,
+	DumpEngine,
+	itemTag,
+	type JobStep,
+	NormalisedAbsolutePath,
+	RemoteBackupPath,
+	RetentionPolicy,
+	ServerContainerConfig,
+	ServerFoldersConfig,
+	ServerId,
+	ServerProjectConfig,
+	ServiceName,
+	serverInPlaceProblem,
+} from "@neo/shared";
+import { z } from "zod";
+import { defineJob, type JobContext } from "../../jobs/service.js";
+import { parseLsNodes, resticPattern } from "../browse/restic-json.js";
+import {
+	type BackupJobDeps,
+	envBackupJobDeps,
+	passwordOf,
+} from "../docker/job-deps.js";
+import {
+	itemForgetArgs,
+	parseSnapshots,
+	parseSummary,
+	type ResticSetup,
+	resticFailure,
+	resticLabels,
+	resticRun,
+} from "../docker/restic.js";
+import {
+	DUMP_TIMEOUT_MS,
+	type DumpDone,
+	type DumpFailed,
+	takeDumps,
+} from "../dumps/dump.js";
+import { loadDump } from "../dumps/load.js";
+import {
+	dumpFileName,
+	dumpPath,
+	dumpTag,
+	STOPPED_TAG,
+} from "../dumps/scripts.js";
+import { withoutNested } from "../folders/paths.js";
+import { ItemStore } from "../items/store.js";
+import { freeBudget, roomProblem, spaceDepsOf } from "../space.js";
+import { BackupKeys } from "./keys.js";
+import {
+	MANIFEST_FILE,
+	MIRROR_MOUNT,
+	NO_PROJECT_DIR_TAG,
+	parseManifest,
+	type ServerManifest,
+	STAGE_MOUNT,
+	snapshotPathOf,
+} from "./manifest.js";
+import {
+	folderBytes,
+	freshDir,
+	mirrorDirOf,
+	privateDir,
+	pruneMirror,
+	stageDirOf,
+} from "./mirror.js";
+import { problemNotes, readProblems } from "./rsync-problems.js";
+import {
+	bytesWords,
+	cleanRemote,
+	durationWords,
+	rsyncLogger,
+} from "./run-log.js";
+import { databasesIn, databasesOfContainer } from "./service.js";
+import { ServerStore } from "./store.js";
+import { sshDumpTransport } from "./transport.js";
+
+// Backup and restore of other servers (B6). A backup is: connect, the "before" command, the database dumps (the databases run), stop
+// the project, rsync into the mirror, start the project again whatever happened, a restic snapshot of the mirror and the staged
+// dumps, retention, the "after" command. A restore fetches what it needs from the snapshot into a private folder and pushes it to the
+// server with rsync, next to the original (as a copy) or in its place (the old content moved aside first).
+
+const COMMAND_MS = 10 * 60_000;
+const STAMP = /^[0-9]{8}-[0-9]{4}$/;
+const PERCENT = /"percent_done":\s*([0-9.]+)/;
+
+const Trigger = z.enum(["manual", "scheduled"]);
+
+const CommonParams = {
+	itemId: BackupItemId,
+	runId: z.string().min(1).max(64),
+	serverId: ServerId,
+	repoDir: NormalisedAbsolutePath,
+	image: z.string().min(3).max(300),
+	/** `/var/lib/neo/backups/mirror`: the mirrors and staged folders are below it. */
+	mirrorRoot: NormalisedAbsolutePath,
+};
+
+const FoldersConfig = ServerFoldersConfig.extend({
+	kind: z.literal("server-folders"),
+});
+const ProjectConfig = ServerProjectConfig.extend({
+	kind: z.literal("server-project"),
+});
+const ContainerConfig = ServerContainerConfig.extend({
+	kind: z.literal("server-container"),
+});
+
+export const ServerBackupParams = z.object({
+	...CommonParams,
+	retention: RetentionPolicy,
+	trigger: Trigger,
+	config: z.discriminatedUnion("kind", [
+		FoldersConfig,
+		ProjectConfig,
+		ContainerConfig,
+	]),
+});
+export type ServerBackupParams = z.infer<typeof ServerBackupParams>;
+
+export const ServerRestoreParams = z.object({
+	...CommonParams,
+	snapshotId: z.string().regex(/^[a-f0-9]{8,64}$/),
+	target: z.enum(["copy", "in-place"]),
+	stamp: z.string().regex(STAMP),
+	/** What is stopped meanwhile and what the steps call it: a compose project (jobs made before containers) or a container. */
+	subject: z.enum(["project", "container"]).default("project"),
+	what: z.discriminatedUnion("kind", [
+		z.strictObject({ kind: z.literal("whole") }),
+		z.strictObject({
+			kind: z.literal("volume"),
+			name: z.string().min(1).max(128),
+		}),
+		z.strictObject({ kind: z.literal("project-dir") }),
+		z.strictObject({
+			kind: z.literal("paths"),
+			paths: z.array(RemoteBackupPath).min(1).max(500),
+		}),
+		z.strictObject({
+			kind: z.literal("dump"),
+			service: ServiceName,
+			engine: DumpEngine,
+			mode: z.enum(["file", "load"]),
+			/** `file`: the folder of the restore area the dump is copied into (made by this job). */
+			destDir: NormalisedAbsolutePath.nullable(),
+		}),
+	]),
+});
+export type ServerRestoreParams = z.infer<typeof ServerRestoreParams>;
+
+/** What a server job needs besides the restic setup: the host's remote driver, the key and the server's row. */
+function connect(
+	ctx: { host: { remote?: RemoteServerDriver | undefined } },
+	deps: BackupJobDeps,
+	serverId: string,
+): {
+	remote: RemoteServerDriver;
+	conn: RemoteConn;
+	server: NonNullable<ReturnType<ServerStore["get"]>>;
+} {
+	const remote = ctx.host.remote;
+	if (!remote) throw new Error("this host cannot back up other servers");
+	const server = new ServerStore(deps.stack.db).get(serverId);
+	if (!server) throw new Error("the server was removed");
+	if (!server.hostKey)
+		throw new Error("the host key of this server is not trusted");
+	const keys = new BackupKeys(deps.stack.secrets);
+	return {
+		remote,
+		server,
+		conn: {
+			address: server.address,
+			port: server.port,
+			user: server.user,
+			hostKey: server.hostKey.key,
+			privateKey: keys.privateKey(),
+		},
+	};
+}
+
+const setupOf = (
+	ctx: { id: string; dir?: string; host: { docker: ResticSetup["docker"] } },
+	deps: BackupJobDeps,
+	p: { repoDir: string; image: string },
+): ResticSetup => ({
+	docker: ctx.host.docker,
+	image: p.image,
+	repoDir: p.repoDir,
+	cacheDir: deps.cacheDir,
+	scratchDir: ctx.dir ?? deps.stack.tmpDir ?? tmpdir(),
+	password: passwordOf(deps),
+	jobId: ctx.id,
+});
+
+/** `total_bytes_processed` of restic's backup summary. */
+function parseProcessed(lines: string[]): number | null {
+	for (const line of [...lines].reverse()) {
+		const text = line.trim();
+		if (!text.startsWith("{")) continue;
+		try {
+			const j = JSON.parse(text) as Record<string, unknown>;
+			if (j.message_type !== "summary") continue;
+			return typeof j.total_bytes_processed === "number"
+				? Math.round(j.total_bytes_processed)
+				: null;
+		} catch {}
+	}
+	return null;
+}
+
+/** What a failed ssh or rsync says, in one line. */
+const said = (error: unknown): string =>
+	error instanceof RemoteError || error instanceof Error
+		? error.message
+		: String(error);
+
+/** What a run says when rsync ended with code 24: the backup is good, but it is not silent. */
+const VANISHED_NOTE = "Some files changed or disappeared while being copied";
+
+/** rsync's exit codes: 24 (files vanished while it ran) is not a failure; anything else but 0 is. */
+function rsyncFailure(
+	code: number | null,
+	lines: readonly string[],
+	elevate: boolean,
+): string | null {
+	if (code === 0 || code === 24) return null;
+	if (code === null) return "it was stopped";
+	return describeRsyncFailure(code, lines, { elevate });
+}
+
+/** A restore's push to the server: rsync's last words (the paths it names are the owner's own, the server only receives them). */
+function rsyncPushFailure(code: number | null, tail: string[]): string | null {
+	if (code === 0 || code === 24) return null;
+	if (code === null) return "it was stopped";
+	const last = tail
+		.filter(
+			(l) =>
+				!/^(Number of|Total|Literal|Matched|File list|sent |total size)/.test(
+					l,
+				),
+		)
+		.slice(-2)
+		.join("; ");
+	const why =
+		code === 23
+			? "some files could not be written (the SSH user needs more rights on the server)"
+			: `rsync stopped with code ${code}`;
+	return last ? `${why}: ${cleanRemote(last)}` : why;
+}
+
+/**
+ * How many snapshots `restic forget` kept and removed, from what it printed (`keep 3 snapshots:` / `remove 2 snapshots:`; the mock's
+ * `removed 2 snapshots`). Kept is null when it did not say.
+ */
+export function forgetCounts(lines: readonly string[]): {
+	kept: number | null;
+	removed: number;
+} {
+	let kept: number | null = null;
+	let removed = 0;
+	for (const line of lines) {
+		const keep = /^keep (\d+) snapshots?\b/.exec(line.trim())?.[1];
+		if (keep !== undefined) kept = (kept ?? 0) + Number(keep);
+		const gone = /^remove[d]? (\d+) snapshots?\b/.exec(line.trim())?.[1];
+		if (gone !== undefined) removed += Number(gone);
+	}
+	return { kept, removed };
+}
+
+/** `Total file size: 1,234,567 bytes` of `rsync --stats` (a dry run prints it too): the size of everything the copy covers. */
+const TOTAL_SIZE = /^Total file size:\s*([0-9][0-9,.]*)/;
+export function parseTotalSize(lines: readonly string[]): number | null {
+	for (const line of lines) {
+		const found = TOTAL_SIZE.exec(line.trim())?.[1];
+		if (found) {
+			const bytes = Number(found.replace(/[,.]/g, ""));
+			if (Number.isSafeInteger(bytes)) return bytes;
+		}
+	}
+	return null;
+}
+
+/**
+ * Before a pull: how much more the mirror will hold, against the room on this host's disk. rsync works it out with a dry run (what
+ * the excludes leave, as the server sees it); the mirror holds the earlier copy already, so only the growth is asked for. A server
+ * that holds more than there is room for fails the backup here, before the project is stopped, and not by filling the disk that
+ * also holds neo's database.
+ */
+async function assertRoomForCopy(
+	ctx: BackupCtx,
+	deps: BackupJobDeps,
+	remote: RemoteServerDriver,
+	conn: RemoteConn,
+	p: ServerBackupParams,
+	spec: { paths: string[]; excludes: string[]; elevate: boolean },
+	mirror: string,
+): Promise<number> {
+	await privateDir(p.mirrorRoot, mirror);
+	const tail: string[] = [];
+	const counted = await remote.pull(
+		conn,
+		{ ...spec, dest: mirror, dryRun: true },
+		{
+			onLine: (line) => {
+				tail.push(cleanRemote(line));
+				if (tail.length > 200) tail.shift();
+			},
+			signal: ctx.signal,
+		},
+	);
+	const failed = rsyncFailure(counted.code, tail, spec.elevate);
+	// 23: some of the files could not be read; the copy itself says so (and the project is started again, the after command runs)
+	if (failed && counted.code !== 23) throw new Error(failed);
+	const total = parseTotalSize(tail);
+	if (total === null) {
+		if (failed) {
+			ctx.log(`the size of the copy could not be worked out: ${failed}`);
+			return 0;
+		}
+		throw new Error(
+			"rsync did not say how big the copy is, so the room for it cannot be checked",
+		);
+	}
+	const now = (await folderBytes(mirror)) ?? 0;
+	const growth = Math.max(0, total - now);
+	const problem = await roomProblem(spaceDepsOf(deps), p.mirrorRoot, growth);
+	if (problem)
+		throw new Error(
+			`${problem}. The copy of this server is kept on this host; make room, or back up less of it`,
+		);
+	return growth;
+}
+
+/**
+ * The room the database dumps may use: what is free above the reserve, less what the pull will add to the mirror (the mirror and
+ * the dumps' staging folder are on the same disk, and the dumps are taken first). Without this each of the two could use all of
+ * the room and together fill the disk that holds neo's database (B6-m2).
+ */
+export async function dumpBudget(
+	deps: BackupJobDeps,
+	dir: string,
+	pullGrowth: number,
+): Promise<number> {
+	return Math.max(0, (await freeBudget(spaceDepsOf(deps), dir)) - pullGrowth);
+}
+
+const GIVE_TO_NEO_SCRIPT =
+	'find /out \\( -type b -o -type c -o -type p -o -type s \\) -delete; chmod -R u-s,g-s /out; chown -R -h -- "$1" /out; chmod -R u+rwX /out';
+
+/** After a restic restore: root's files become neo's, also after a failure, so that they can be read and removed. */
+async function giveToNeo(
+	ctx: { id: string; host: { docker: ResticSetup["docker"] } },
+	image: string,
+	dir: string,
+): Promise<void> {
+	await ctx.host.docker
+		.runOnce({
+			image,
+			entrypoint: "sh",
+			args: [
+				"-c",
+				GIVE_TO_NEO_SCRIPT,
+				"sh",
+				`${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
+			],
+			mounts: [{ source: dir, target: "/out", readOnly: false, type: "bind" }],
+			network: "none",
+			labels: resticLabels(ctx.id),
+			onLine: () => {},
+		})
+		.catch(() => {});
+}
+
+// ---- backup ----
+
+type BackupCtx = JobContext<ServerBackupParams>;
+
+const labelsOf = (p: ServerBackupParams): string[] => {
+	if (p.config.kind === "server-folders")
+		return ["Connect", "Copy files", "Snapshot", "Retention"];
+	const c = p.config;
+	const what = c.kind === "server-container" ? "container" : "project";
+	return [
+		"Connect",
+		...(c.commands.before ? ["Before command"] : []),
+		...(c.dumps?.some((d) => d.enabled) ? ["Database dumps"] : []),
+		...(c.stopDuringBackup ? [`Stop the ${what}`] : []),
+		"Copy files",
+		...(c.stopDuringBackup ? [`Start the ${what}`] : []),
+		"Snapshot",
+		"Retention",
+		...(c.commands.after ? ["After command"] : []),
+	];
+};
+
+/**
+ * The paths of a project's or container's item that are copied: its folder (a project's), bind mounts and volumes' mount points, as
+ * the server shows them now.
+ */
+export function projectRoots(
+	config: ServerProjectConfig | ServerContainerConfig,
+	found: Pick<RemoteProject, "volumes"> | undefined,
+): ServerManifest["roots"] {
+	const roots: ServerManifest["roots"] = [];
+	const add = (
+		path: string,
+		what: ServerManifest["roots"][number]["what"],
+		name: string | null,
+	) => {
+		const checked = RemoteBackupPath.safeParse(path);
+		if (!checked.success)
+			throw new Error(
+				`${path} cannot be backed up: ${checked.error.issues[0]?.message}`,
+			);
+		roots.push({ path: checked.data, what, name });
+	};
+	if ("projectDir" in config && config.projectDir?.enabled)
+		add(config.projectDir.path, "project-dir", null);
+	for (const bind of config.bindMounts)
+		if (bind.enabled) add(bind.source, "bind", null);
+	for (const volume of config.volumes) {
+		if (!volume.enabled) continue;
+		const mount = found?.volumes.find(
+			(v) => v.name === volume.name,
+		)?.mountpoint;
+		if (!mount)
+			throw new Error(
+				`the volume ${volume.name} was not found on the server (it has no container any more)`,
+			);
+		add(mount, "volume", volume.name);
+	}
+	const keep = new Set(withoutNested(roots.map((r) => r.path)));
+	return roots.filter(
+		(r, i) =>
+			keep.has(r.path) && roots.findIndex((x) => x.path === r.path) === i,
+	);
+}
+
+/**
+ * Stops or starts what an item covers: its compose project, or its one container (`docker stop` / `docker start` of that
+ * container only). A container is reached by its stored name, which `RemoteContainerName` has checked.
+ */
+function power(
+	remote: RemoteServerDriver,
+	conn: RemoteConn,
+	target: { project: string } | { container: string },
+	action: "stop" | "start",
+	sudo: boolean,
+	signal: AbortSignal,
+): Promise<void> {
+	return "container" in target
+		? remote.container(conn, { name: target.container, action, sudo }, signal)
+		: remote.compose(conn, { project: target.project, action, sudo }, signal);
+}
+
+/**
+ * Whether a container is known to be stopped right now (so that neo leaves it stopped). A container that is not listed or a server
+ * that does not answer is not "known to be stopped": the stop then runs as before and says what is wrong.
+ */
+async function containerStopped(
+	remote: RemoteServerDriver,
+	conn: RemoteConn,
+	name: string,
+	sudo: boolean,
+	signal: AbortSignal,
+): Promise<boolean> {
+	const all = await remote.standalone(conn, sudo, signal).catch(() => []);
+	return all.some((c) => c.name === name && !c.running);
+}
+
+/** Writes what a dump run found into the item's configuration (when it was taken, how big, why it failed). */
+function recordDumps(
+	db: BackupJobDeps["stack"]["db"],
+	itemId: string,
+	now: number,
+	done: DumpDone[],
+	failed: DumpFailed[],
+): void {
+	const store = new ItemStore(db);
+	const row = store.get(itemId);
+	if (!row) return;
+	const config = row.config as { dumps?: Record<string, unknown>[] };
+	if (!Array.isArray(config.dumps)) return;
+	const dumps = config.dumps.map((d) => {
+		const ok = done.find((x) => x.service === d.service);
+		if (ok) return { ...d, lastAt: now, lastBytes: ok.bytes, lastError: null };
+		const bad = failed.find((x) => x.service === d.service);
+		return bad ? { ...d, lastError: bad.message.slice(0, 500) } : d;
+	});
+	store.update(itemId, { config: { ...config, dumps } }, now);
+}
+
+/**
+ * Backs up one item of a server. The mirror is `<mirrorRoot>/<item>`; the dumps and the manifest are staged in
+ * `<mirrorRoot>/<item>.stage` and are in the snapshot below `/dumps`.
+ */
+export function createServerBackupJob(getDeps: () => BackupJobDeps) {
+	return defineJob({
+		kind: "server.backup",
+		params: ServerBackupParams,
+		steps: (p) => labelsOf(p),
+		target: (p) => p.itemId,
+		async run(ctx: BackupCtx) {
+			const p = ctx.params;
+			const deps = getDeps();
+			const labels = labelsOf(p);
+			const at = (label: string) => labels.indexOf(label);
+			const log = (line: string) => ctx.log(line);
+			const clock = () => deps.stack.clock();
+			// every step says when it starts and how long it took, so that the log of a run reads as its story
+			const stepStarted = new Map<number, number>();
+			const step = (index: number, state: JobStep["state"]) => {
+				ctx.step(index, state);
+				const label = labels[index] ?? "Step";
+				if (state === "running") {
+					stepStarted.set(index, clock());
+					log(`${label}: started`);
+				} else if (state === "done" || state === "failed") {
+					const from = stepStarted.get(index);
+					const took = from === undefined ? "" : durationWords(clock() - from);
+					log(
+						state === "done"
+							? `${label}: done${took ? ` in ${took}` : ""}`
+							: `${label}: failed${took ? ` after ${took}` : ""}`,
+					);
+				}
+			};
+			const mirror = mirrorDirOf(p.mirrorRoot, p.itemId);
+			const stage = stageDirOf(p.mirrorRoot, p.itemId);
+			// a compose project or a container Compose did not start: both have volumes, binds, commands, dumps and may be stopped
+			const project = p.config.kind === "server-folders" ? null : p.config;
+			const containerName =
+				p.config.kind === "server-container" ? p.config.container : null;
+			const what = containerName !== null ? "container" : "project";
+			const stopLabel = `Stop the ${what}`;
+			const startLabel = `Start the ${what}`;
+
+			step(at("Connect"), "running");
+			ctx.progress(null, "Connect");
+			ctx.log(`${p.trigger} backup of ${p.itemId}`);
+			const { remote, conn } = connect(ctx, deps, p.serverId);
+			const facts = await remote.test(conn, ctx.signal).catch((error) => {
+				throw new Error(`The server cannot be reached: ${said(error)}`);
+			});
+			const rights = facts.rights;
+			if (!rights.rsync)
+				throw new Error(
+					"rsync is not installed on the server; neod needs it to copy files",
+				);
+			// as root, or through sudo when the user may: the files are read whatever their owner (and the owners are kept)
+			const elevate = !rights.root && rights.sudo;
+			const dockerSudo = rights.dockerSudo;
+			log(
+				`the SSH user ${rights.root ? "is root" : rights.sudo ? "may use sudo (rsync reads as root)" : "has no root and no sudo (rsync reads as that user)"}`,
+			);
+			let found: RemoteProject | undefined;
+			let foundContainer: RemoteStandalone | undefined;
+			if (project) {
+				if (!rights.docker)
+					throw new Error(
+						"The SSH user cannot use docker on the server (add it to the docker group, or allow passwordless sudo)",
+					);
+				if (
+					!rights.root &&
+					!rights.sudo &&
+					(project.volumes.some((v) => v.enabled) || project.stopDuringBackup)
+				)
+					throw new Error(
+						`Volumes and stopping the ${what} need root or passwordless sudo on the server (see the connection test)`,
+					);
+				if (containerName !== null) {
+					const all = await remote.standalone(conn, dockerSudo, ctx.signal);
+					foundContainer = all.find((x) => x.name === containerName);
+					if (!foundContainer)
+						throw new Error(
+							`The container ${containerName} was not found on the server (it was renamed or removed)`,
+						);
+				} else if ("project" in project) {
+					const all = await remote.projects(conn, dockerSudo, ctx.signal);
+					found = all.find((x) => x.project === project.project);
+					if (!found)
+						throw new Error(
+							`The compose project ${project.project} was not found on the server`,
+						);
+				}
+				// docker would not inspect it: its volumes and binds are unknown, and a copy without them must not pass as a backup
+				const unread = foundContainer?.partial
+					? [foundContainer.name]
+					: (found?.containers
+							.filter((c) => c.partial)
+							.map((c) => c.name ?? c.id.slice(0, 12)) ?? []);
+				if (unread.length > 0)
+					throw new Error(
+						`Docker on the server could not read ${unread.join(", ")} in full, so what to copy is not known (look at it with docker inspect on the server)`,
+					);
+			}
+			const roots: ServerManifest["roots"] =
+				p.config.kind === "server-folders"
+					? withoutNested(p.config.paths).map((path) => ({
+							path: RemoteBackupPath.parse(path),
+							what: "folder" as const,
+							name: null,
+						}))
+					: projectRoots(p.config, found ?? foundContainer);
+			if (roots.length === 0)
+				throw new Error(
+					"There is nothing to copy: no folder, volume or bind mount is switched on",
+				);
+			log(
+				`copying ${roots.length === 1 ? "1 path" : `${roots.length} paths`}: ${roots
+					.map((r) =>
+						r.what === "volume" && r.name
+							? `${cleanRemote(r.path)} (volume ${cleanRemote(r.name)})`
+							: cleanRemote(r.path),
+					)
+					.join(", ")
+					.slice(0, 1000)}`,
+			);
+			step(at("Connect"), "done");
+
+			const setup = setupOf(ctx, deps, p);
+			const probe = await resticRun(setup, ["cat", "config"], {
+				readOnlyRepo: true,
+				signal: ctx.signal,
+			});
+			if (probe.code !== 0)
+				throw new Error(resticFailure(probe.lines, probe.code));
+			ctx.progress(null, "Check the room");
+			const pullGrowth = await assertRoomForCopy(
+				ctx,
+				deps,
+				remote,
+				conn,
+				p,
+				{
+					paths: roots.map((r) => r.path),
+					excludes: p.config.kind === "server-folders" ? p.config.excludes : [],
+					elevate,
+				},
+				mirror,
+			);
+			log(
+				`room check: the copy adds about ${bytesWords(pullGrowth)} to the mirror on this host`,
+			);
+
+			const commandSignal = () =>
+				AbortSignal.any([ctx.signal, AbortSignal.timeout(COMMAND_MS)]);
+			const runCommand = async (
+				line: string,
+				what: string,
+			): Promise<string | null> => {
+				log(`${what} command`);
+				try {
+					const done = await remote.command(conn, line, commandSignal());
+					if (done.code === 0) return null;
+					if (done.code === null)
+						return `The ${what} command was stopped (it may run for 10 minutes at most)`;
+					return `The ${what} command failed with code ${done.code}${done.output ? `: ${done.output.split("\n").slice(-2).join("; ").slice(0, 300)}` : ""}`;
+				} catch (error) {
+					return `The ${what} command could not run: ${said(error)}`;
+				}
+			};
+			let afterRan = false;
+			const runAfter = async (): Promise<string | null> => {
+				const line = project?.commands.after;
+				if (!line || afterRan) return null;
+				afterRan = true;
+				step(at("After command"), "running");
+				ctx.progress(null, "After command");
+				const failed = await runCommand(line, "after");
+				step(at("After command"), failed ? "failed" : "done");
+				return failed;
+			};
+
+			let stopped = false;
+			let beforeStarted = false;
+			try {
+				// ---- before ----
+				if (project?.commands.before) {
+					beforeStarted = true;
+					step(at("Before command"), "running");
+					ctx.progress(null, "Before command");
+					const failed = await runCommand(project.commands.before, "before");
+					if (failed) {
+						step(at("Before command"), "failed");
+						throw new Error(`${failed}; the backup was skipped`);
+					}
+					step(at("Before command"), "done");
+				}
+
+				// ---- dumps: the databases run ----
+				await freshDir(p.mirrorRoot, stage);
+				let dumped: DumpDone[] = [];
+				const dumpFailed: DumpFailed[] = [];
+				if (project && at("Database dumps") >= 0) {
+					step(at("Database dumps"), "running");
+					ctx.progress(null, "Database dumps");
+					const targets: {
+						service: string;
+						container: string;
+						engine: z.infer<typeof DumpEngine>;
+					}[] = [];
+					const detected = foundContainer
+						? databasesOfContainer(foundContainer)
+						: found
+							? databasesIn(found)
+							: [];
+					for (const wanted of (project.dumps ?? []).filter((d) => d.enabled)) {
+						const db = detected.find((d) => d.service === wanted.service);
+						if (!db?.container)
+							dumpFailed.push({
+								service: wanted.service,
+								message: `The dump of ${wanted.service} failed: ${wanted.service} has no running container`,
+							});
+						else
+							targets.push({
+								service: wanted.service,
+								container: db.container,
+								engine: db.engine,
+							});
+					}
+					const taken = await takeDumps(
+						sshDumpTransport(remote, conn, dockerSudo),
+						targets,
+						stage,
+						ctx.signal,
+						log,
+						{
+							budget: await dumpBudget(deps, stage, pullGrowth),
+							timeoutMs: DUMP_TIMEOUT_MS,
+							clock,
+						},
+					);
+					dumped = taken.done;
+					dumpFailed.push(...taken.failed);
+					step(at("Database dumps"), dumpFailed.length > 0 ? "failed" : "done");
+				}
+
+				// ---- stop, copy, start ----
+				await privateDir(p.mirrorRoot, mirror);
+				await pruneMirror(
+					mirror,
+					roots.map((r) => r.path),
+				);
+				let copyError: unknown = null;
+				// rsync code 24 (files vanished during the copy) or a bind mount that is gone is a good backup, but the run says so
+				let vanished: string | null = null;
+				let gone: string[] = [];
+				/** Files rsync could not read or verify (the run says so as a warning on the run, on Home and in its note). */
+				let warnings = 0;
+				try {
+					if (project?.stopDuringBackup) {
+						step(at(stopLabel), "running");
+						ctx.progress(null, stopLabel);
+						if (foundContainer && !foundContainer.running)
+							// the owner had stopped it: it is not stopped again, and it must not be started afterwards
+							log(
+								`The container ${foundContainer.name} is not running; it is left stopped`,
+							);
+						else {
+							// recorded before the call: a stop that fails half way is still undone below
+							stopped = true;
+							await power(
+								remote,
+								conn,
+								project,
+								"stop",
+								dockerSudo,
+								ctx.signal,
+							);
+						}
+						step(at(stopLabel), "done");
+					}
+					step(at("Copy files"), "running");
+					ctx.progress(0, "Copy files");
+					const rsyncLog = rsyncLogger({
+						clock,
+						log,
+						progress: (percent) => ctx.progress(percent, "Copy files"),
+					});
+					const pulled = await remote.pull(
+						conn,
+						{
+							paths: roots.map((r) => r.path),
+							excludes:
+								p.config.kind === "server-folders" ? p.config.excludes : [],
+							dest: mirror,
+							elevate,
+						},
+						{
+							onLine: rsyncLog.onLine,
+							signal: ctx.signal,
+						},
+					);
+					log(`rsync ended with code ${pulled.code ?? "none (stopped)"}`);
+					// what rsync may leave out and the run is still a backup (see `readProblems`); anything else fails it
+					const problems = readProblems(
+						pulled.code,
+						rsyncLog.lines(),
+						roots,
+						// a complaint about a folder the mirror holds means a whole subtree is missing
+						(path) => {
+							try {
+								return statSync(join(mirror, path)).isDirectory();
+							} catch {
+								return false;
+							}
+						},
+					);
+					gone = problems?.gone ?? [];
+					const failure = problems
+						? null
+						: rsyncFailure(pulled.code, rsyncLog.lines(), elevate);
+					if (failure) {
+						step(at("Copy files"), "failed");
+						throw new Error(failure);
+					}
+					if (pulled.code === 24) {
+						vanished = VANISHED_NOTE;
+						log(vanished);
+					}
+					if (problems) {
+						const notes = problemNotes(problems);
+						vanished = notes.join("; ");
+						for (const note of notes) log(note);
+						warnings = new Set([...problems.skipped, ...problems.kept]).size;
+					}
+					step(at("Copy files"), "done");
+				} catch (error) {
+					copyError = error;
+				}
+				// the project runs again, whatever happened; a start that fails is told, with the reason the backup failed if there was one
+				let startError: string | null = null;
+				if (stopped && project) {
+					step(at(startLabel), "running");
+					try {
+						await power(
+							remote,
+							conn,
+							project,
+							"start",
+							dockerSudo,
+							new AbortController().signal,
+						);
+						step(at(startLabel), "done");
+					} catch (error) {
+						step(at(startLabel), "failed");
+						startError = `the ${what} did not start again: ${said(error)}`;
+					}
+				} else if (project?.stopDuringBackup) {
+					// it was not running, so there is nothing to start again
+					step(at(startLabel), "done");
+				}
+				if (copyError)
+					throw startError && copyError instanceof Error
+						? new Error(`${copyError.message}; ${startError}`)
+						: copyError;
+				if (startError) throw new Error(startError);
+
+				// ---- snapshot ----
+				step(at("Snapshot"), "running");
+				ctx.progress(0, "Snapshot");
+				// a gone bind mount stays in the snapshot only while the mirror still holds its last copy
+				const absent = new Set<string>();
+				for (const path of gone)
+					await stat(join(mirror, path)).catch(() => absent.add(path));
+				const manifest: ServerManifest = {
+					v: 1,
+					kind: p.config.kind,
+					project: project && "project" in project ? project.project : null,
+					// only a container snapshot has the key: the release before containers reads a manifest strictly
+					...(containerName !== null ? { container: containerName } : {}),
+					roots: roots.filter((r) => !absent.has(r.path)),
+					stopped: project?.stopDuringBackup === true,
+				};
+				await writeFile(join(stage, MANIFEST_FILE), JSON.stringify(manifest), {
+					mode: 0o600,
+				});
+				const out = await resticRun(
+					setup,
+					[
+						"backup",
+						"--host",
+						"neo",
+						"--tag",
+						"neo",
+						"--tag",
+						itemTag(p.itemId),
+						...dumped.flatMap((d) => ["--tag", dumpTag(d.service)]),
+						...(manifest.stopped ? ["--tag", STOPPED_TAG] : []),
+						// the restore sheet must not offer a project folder that the snapshot does not hold (Coolify's gone deployment folder)
+						...(manifest.kind === "server-project" &&
+						!manifest.roots.some((r) => r.what === "project-dir")
+							? ["--tag", NO_PROJECT_DIR_TAG]
+							: []),
+						MIRROR_MOUNT,
+						STAGE_MOUNT,
+					],
+					{
+						json: true,
+						signal: ctx.signal,
+						mounts: [
+							{
+								source: mirror,
+								target: MIRROR_MOUNT,
+								readOnly: true,
+								type: "bind" as const,
+							},
+							{
+								source: stage,
+								target: STAGE_MOUNT,
+								readOnly: true,
+								type: "bind" as const,
+							},
+						],
+						onLine: (line) => {
+							const percent = PERCENT.exec(line)?.[1];
+							if (percent !== undefined)
+								ctx.progress(Math.min(99, Number(percent) * 100), "Snapshot");
+							else if (!line.startsWith("{")) ctx.log(line);
+						},
+					},
+				);
+				// the staged dumps are in the snapshot now (or the backup failed): they go either way
+				await rm(stage, { recursive: true, force: true }).catch(() => {});
+				if (out.code !== 0) {
+					step(at("Snapshot"), "failed");
+					throw new Error(resticFailure(out.lines, out.code));
+				}
+				const summary = parseSummary(out.lines);
+				const bytes = parseProcessed(out.lines);
+				log(
+					`snapshot ${summary.snapshotId ? summary.snapshotId.slice(0, 8) : "(no id)"} saved, ${summary.bytesAdded === null ? "unknown size" : bytesWords(summary.bytesAdded)} added${bytes === null ? "" : ` (${bytesWords(bytes)} looked at)`}`,
+				);
+				step(at("Snapshot"), "done");
+
+				// ---- retention ----
+				step(at("Retention"), "running");
+				ctx.progress(null, "Retention");
+				let note: string | null = vanished;
+				try {
+					const gone = await resticRun(
+						setup,
+						itemForgetArgs(p.itemId, p.retention),
+						{
+							signal: ctx.signal,
+						},
+					);
+					if (gone.code !== 0)
+						throw new Error(resticFailure(gone.lines, gone.code));
+					const counts = forgetCounts(gone.lines);
+					log(
+						`retention: kept ${counts.kept ?? "?"}, removed ${counts.removed}`,
+					);
+				} catch (error) {
+					// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
+					const retentionNote = `retention did not finish: ${said(error)}`;
+					note = vanished ? `${vanished}; ${retentionNote}` : retentionNote;
+					ctx.log(retentionNote);
+				}
+				step(at("Retention"), "done");
+
+				if (at("Database dumps") >= 0)
+					recordDumps(
+						deps.stack.db,
+						p.itemId,
+						deps.stack.clock(),
+						dumped,
+						dumpFailed,
+					);
+
+				// ---- after ----
+				const afterFailed = await runAfter();
+				// a dump that failed does not stop the files (they are in the snapshot), but the run is failed with the dump's sentence
+				const problems = [
+					...dumpFailed.map((f) => f.message),
+					...(afterFailed ? [afterFailed] : []),
+				];
+				if (problems.length > 0) throw new Error(problems.join("; "));
+				return {
+					itemId: p.itemId,
+					runId: p.runId,
+					snapshotId: summary.snapshotId,
+					bytesAdded: summary.bytesAdded,
+					bytes,
+					// a run's note is kept whole in the list of runs, which allows 1000 characters
+					note: note === null ? null : note.slice(0, 900),
+					warnings,
+					dumps: dumped,
+				};
+			} catch (error) {
+				// the "after" command also runs when the backup did not (the before command failed, rsync broke)
+				if (beforeStarted || project?.commands.after) {
+					const failed = await runAfter().catch(() => null);
+					if (failed) ctx.log(failed);
+				}
+				await rm(stage, { recursive: true, force: true }).catch(() => {});
+				throw error;
+			}
+		},
+	});
+}
+
+// ---- restore ----
+
+type RestoreCtx = JobContext<ServerRestoreParams>;
+
+const aside = (path: string, stamp: string) =>
+	`${path}.neo-before-restore-${stamp}`;
+const copied = (path: string, stamp: string) => `${path}.neo-restored-${stamp}`;
+
+/**
+ * Restores to the server it came from. As a copy: next to the original, as `<path>.neo-restored-<stamp>`. In place: the original is
+ * moved to `<path>.neo-before-restore-<stamp>` on the server first, then the backup's content is copied to its place; a project is
+ * stopped meanwhile. Database dumps: as a file into neo's restore area, or loaded into the running database through ssh.
+ */
+export function createServerRestoreJob(getDeps: () => BackupJobDeps) {
+	return defineJob({
+		kind: "server.restore",
+		params: ServerRestoreParams,
+		steps: (p) => {
+			if (p.what.kind === "dump")
+				return p.what.mode === "file"
+					? ["Check the backup", "Restore the dump"]
+					: [
+							"Check the backup",
+							"Fetch the dump",
+							...(p.subject === "container"
+								? ["Check the container"]
+								: ["Stop the other services"]),
+							"Load the dump",
+							...(p.subject === "container"
+								? ["Leave the container as it was"]
+								: ["Start the other services"]),
+						];
+			return restoreLabels(p);
+		},
+		target: (p) => p.itemId,
+		async run(ctx: RestoreCtx) {
+			const p = ctx.params;
+			const deps = getDeps();
+			const setup = setupOf(ctx, deps, p);
+			const probe = await resticRun(setup, ["cat", "config"], {
+				readOnlyRepo: true,
+				signal: ctx.signal,
+			});
+			if (probe.code !== 0)
+				throw new Error(resticFailure(probe.lines, probe.code));
+			const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
+				readOnlyRepo: true,
+				json: true,
+				signal: ctx.signal,
+			});
+			const snap = parseSnapshots(listed.lines)[0];
+			if (listed.code !== 0 || !snap)
+				throw new Error("the backup to restore from is not in the repository");
+			if (!snap.tags.includes(itemTag(p.itemId)))
+				throw new Error("the backup does not belong to this item");
+			const manifestText = await resticRun(
+				setup,
+				["dump", p.snapshotId, `${STAGE_MOUNT}/${MANIFEST_FILE}`],
+				{
+					readOnlyRepo: true,
+					raw: { maxBytes: 256 * 1024 },
+					signal: ctx.signal,
+				},
+			);
+			const manifest =
+				manifestText.code === 0 ? parseManifest(manifestText.text ?? "") : null;
+			if (!manifest)
+				throw new Error(
+					"the backup does not say which server folders it holds",
+				);
+			if (p.what.kind === "dump") {
+				if (!snap.tags.includes(dumpTag(p.what.service)))
+					throw new Error(`the backup holds no dump of ${p.what.service}`);
+				return p.what.mode === "file"
+					? restoreDumpFile(ctx, setup, p, p.what)
+					: loadDumpOnServer(ctx, deps, setup, p, p.what, manifest);
+			}
+			return restoreFiles(ctx, deps, setup, p, manifest);
+		},
+	});
+}
+
+/** Which of the snapshot's roots, and which server paths below them, a request asks for. */
+export function restoreTargets(
+	manifest: ServerManifest,
+	what: ServerRestoreParams["what"],
+): string[] {
+	switch (what.kind) {
+		case "whole":
+			return manifest.roots.map((r) => r.path);
+		case "volume": {
+			const root = manifest.roots.find(
+				(r) => r.what === "volume" && r.name === what.name,
+			);
+			if (!root) throw new Error(`the backup holds no volume ${what.name}`);
+			return [root.path];
+		}
+		case "project-dir": {
+			const root = manifest.roots.find((r) => r.what === "project-dir");
+			if (!root) throw new Error("the backup holds no project folder");
+			return [root.path];
+		}
+		case "paths": {
+			for (const path of what.paths)
+				if (
+					!manifest.roots.some(
+						(r) => path === r.path || path.startsWith(`${r.path}/`),
+					)
+				)
+					throw new Error(`the backup does not hold ${path}`);
+			return withoutNested(what.paths);
+		}
+		case "dump":
+			throw new Error("a dump is not restored as files");
+	}
+}
+
+/** The steps of restoring files: the project or container is stopped around an in-place restore. */
+function restoreLabels(p: ServerRestoreParams): string[] {
+	const inPlace = p.target === "in-place";
+	return [
+		"Connect",
+		"Fetch from the backup",
+		...(inPlace
+			? [`Stop the ${p.subject}`, "Move the current content aside"]
+			: []),
+		"Copy to the server",
+		...(inPlace ? [`Start the ${p.subject}`] : []),
+	];
+}
+
+async function restoreFiles(
+	ctx: RestoreCtx,
+	deps: BackupJobDeps,
+	setup: ResticSetup,
+	p: ServerRestoreParams,
+	manifest: ServerManifest,
+) {
+	const inPlace = p.target === "in-place";
+	const labels = restoreLabels(p);
+	const what = p.subject;
+	const stopLabel = `Stop the ${what}`;
+	const startLabel = `Start the ${what}`;
+	const at = (label: string) => labels.indexOf(label);
+	const paths = restoreTargets(manifest, p.what);
+	for (const path of paths) {
+		if (!RemoteBackupPath.safeParse(path).success)
+			throw new Error(`${path} is not a path neod restores`);
+		if (inPlace) {
+			const problem = serverInPlaceProblem(path);
+			if (problem) throw new Error(`${path}: ${problem}`);
+		}
+		const name = inPlace ? aside(path, p.stamp) : copied(path, p.stamp);
+		if (name.length > 1024)
+			throw new Error(`${path} is too long to restore next to itself`);
+	}
+
+	ctx.step(at("Connect"), "running");
+	ctx.progress(null, "Connect");
+	const { remote, conn } = connect(ctx, deps, p.serverId);
+	const facts = await remote.test(conn, ctx.signal).catch((error) => {
+		throw new Error(`The server cannot be reached: ${said(error)}`);
+	});
+	if (!facts.rights.rsync)
+		throw new Error(
+			"rsync is not installed on the server; neod needs it to copy files",
+		);
+	const elevate = !facts.rights.root && facts.rights.sudo;
+	const sudo = elevate;
+	if (p.subject === "container" && !manifest.container)
+		throw new Error("the backup does not say which container it holds");
+	// what is stopped around an in-place restore: the compose project, or the one container
+	const unit: { project: string } | { container: string } | null =
+		p.subject === "container"
+			? manifest.container
+				? { container: manifest.container }
+				: null
+			: manifest.project
+				? { project: manifest.project }
+				: null;
+	ctx.step(at("Connect"), "done");
+
+	// the picked parts of the snapshot are restored into a folder of this host first: they must fit beside the reserve
+	let wanted = 0;
+	const listed = await resticRun(
+		setup,
+		[
+			"ls",
+			p.snapshotId,
+			"--recursive",
+			...paths.map((path) => snapshotPathOf(path)),
+		],
+		{
+			readOnlyRepo: true,
+			json: true,
+			signal: ctx.signal,
+			onFullLine: (line) => {
+				for (const node of parseLsNodes([line]))
+					if (node.type === "file") wanted += node.size;
+			},
+		},
+	);
+	if (listed.code !== 0)
+		throw new Error(resticFailure(listed.lines, listed.code));
+	const noRoom = await roomProblem(spaceDepsOf(deps), setup.scratchDir, wanted);
+	if (noRoom)
+		throw new Error(
+			`${noRoom}. The backup is unpacked on this host before it is copied to the server`,
+		);
+
+	const staging = await mkdtemp(join(setup.scratchDir, "server-restore-"));
+	let stopped = false;
+	// a container that was not running is left as it is, so its start step has nothing to do
+	let leftStopped = false;
+	let failure: unknown = null;
+	let result: Record<string, unknown> | undefined;
+	const movedAside: string[] = [];
+	try {
+		ctx.step(at("Fetch from the backup"), "running");
+		ctx.progress(null, "Fetch from the backup");
+		const out = await resticRun(
+			setup,
+			[
+				"restore",
+				p.snapshotId,
+				"--target",
+				"/out",
+				// a pattern: `\\` and the wildcard characters of a name are escaped, so that it matches this path and what is below it
+				...paths.flatMap((path) => [
+					"--include",
+					resticPattern(snapshotPathOf(path)),
+				]),
+			],
+			{
+				readOnlyRepo: true,
+				signal: ctx.signal,
+				mounts: [
+					{
+						source: staging,
+						target: "/out",
+						readOnly: false,
+						type: "bind" as const,
+					},
+				],
+				onLine: (line) => ctx.log(line),
+			},
+		);
+		await giveToNeo(ctx, p.image, staging);
+		if (out.code !== 0) throw new Error(resticFailure(out.lines, out.code));
+		ctx.step(at("Fetch from the backup"), "done");
+
+		if (inPlace && unit) {
+			ctx.step(at(stopLabel), "running");
+			ctx.progress(null, stopLabel);
+			// a container the owner had stopped stays stopped: it is neither stopped nor started here
+			if (
+				"container" in unit &&
+				(await containerStopped(
+					remote,
+					conn,
+					unit.container,
+					facts.rights.dockerSudo,
+					ctx.signal,
+				))
+			) {
+				leftStopped = true;
+				ctx.log(
+					`The container ${unit.container} is not running; it is left stopped`,
+				);
+			} else {
+				stopped = true;
+				await power(
+					remote,
+					conn,
+					unit,
+					"stop",
+					facts.rights.dockerSudo,
+					ctx.signal,
+				);
+			}
+			ctx.step(at(stopLabel), "done");
+		}
+		if (inPlace) {
+			ctx.step(at("Move the current content aside"), "running");
+			ctx.progress(null, "Move the current content aside");
+			for (const path of paths) {
+				await remote.moveAside(
+					conn,
+					{ from: path, to: aside(path, p.stamp), sudo },
+					ctx.signal,
+				);
+				movedAside.push(path);
+			}
+			ctx.step(at("Move the current content aside"), "done");
+		}
+
+		ctx.step(at("Copy to the server"), "running");
+		ctx.progress(null, "Copy to the server");
+		const restoredTo: string[] = [];
+		for (const path of paths) {
+			const local = join(staging, snapshotPathOf(path));
+			const info = await stat(local).catch(() => null);
+			if (!info) throw new Error(`the backup does not hold ${path}`);
+			const target = inPlace ? path : copied(path, p.stamp);
+			const tail: string[] = [];
+			const pushed = await remote.push(
+				conn,
+				{ source: local, isDir: info.isDirectory(), target, elevate },
+				{
+					onLine: (line) => {
+						tail.push(line);
+						if (tail.length > 40) tail.shift();
+						ctx.log(line);
+					},
+					signal: ctx.signal,
+				},
+			);
+			const failed = rsyncPushFailure(pushed.code, tail);
+			if (failed) throw new Error(`${path}: ${failed}`);
+			restoredTo.push(target);
+		}
+		ctx.step(at("Copy to the server"), "done");
+		result = {
+			itemId: p.itemId,
+			runId: p.runId,
+			snapshotId: p.snapshotId,
+			restoredTo: restoredTo[0] ?? null,
+			restoredToAll: restoredTo,
+			keptAside: inPlace ? paths.map((x) => aside(x, p.stamp)) : [],
+		};
+	} catch (error) {
+		failure = error;
+		// a restore that stops half way must say where the old content is
+		if (movedAside.length > 0 && error instanceof Error)
+			failure = new Error(
+				`${error.message}; the previous content is kept in ${movedAside.map((x) => aside(x, p.stamp)).join(", ")}`,
+			);
+	}
+	// the project runs again, whatever happened; a failed start is added to the first failure
+	if (stopped && unit) {
+		ctx.step(at(startLabel), "running");
+		try {
+			await power(
+				remote,
+				conn,
+				unit,
+				"start",
+				facts.rights.dockerSudo,
+				new AbortController().signal,
+			);
+			ctx.step(at(startLabel), "done");
+		} catch (error) {
+			ctx.step(at(startLabel), "failed");
+			const text = `the ${what} did not start again: ${said(error)}`;
+			failure =
+				failure instanceof Error
+					? new Error(`${failure.message}; ${text}`)
+					: new Error(text);
+		}
+	} else if (leftStopped) ctx.step(at(startLabel), "done");
+	await rm(staging, { recursive: true, force: true }).catch(() => {});
+	if (failure) throw failure;
+	return result as Record<string, unknown>;
+}
+
+async function restoreDumpFile(
+	ctx: RestoreCtx,
+	setup: ResticSetup,
+	p: ServerRestoreParams,
+	what: Extract<ServerRestoreParams["what"], { kind: "dump" }>,
+) {
+	if (!what.destDir) throw new Error("no folder was given for the dump");
+	ctx.step(0, "done");
+	ctx.step(1, "running");
+	ctx.progress(null, "Restore the dump");
+	await mkdir(what.destDir, { recursive: true, mode: 0o700 });
+	const wanted = dumpPath(what.service);
+	const out = await resticRun(
+		setup,
+		["restore", p.snapshotId, "--target", "/out", "--include", wanted],
+		{
+			readOnlyRepo: true,
+			signal: ctx.signal,
+			mounts: [
+				{
+					source: what.destDir,
+					target: "/out",
+					readOnly: false,
+					type: "bind" as const,
+				},
+			],
+			onLine: (line) => ctx.log(line),
+		},
+	);
+	await giveToNeo(ctx, p.image, what.destDir);
+	if (out.code !== 0) throw new Error(resticFailure(out.lines, out.code));
+	const to = join(what.destDir, dumpFileName(what.service));
+	await rename(join(what.destDir, wanted), to).catch(() => {
+		throw new Error("the dump was not in the restored backup");
+	});
+	await rm(join(what.destDir, "dumps"), { recursive: true, force: true });
+	ctx.step(1, "done");
+	return {
+		itemId: p.itemId,
+		runId: p.runId,
+		snapshotId: p.snapshotId,
+		service: what.service,
+		mode: "file" as const,
+		restoredTo: what.destDir,
+		file: to,
+	};
+}
+
+const READY_WAIT_MS = 60_000;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function loadDumpOnServer(
+	ctx: RestoreCtx,
+	deps: BackupJobDeps,
+	setup: ResticSetup,
+	p: ServerRestoreParams,
+	what: Extract<ServerRestoreParams["what"], { kind: "dump" }>,
+	manifest: ServerManifest,
+) {
+	// a compose project (its service's container) or the one container the item is
+	const isContainer = p.subject === "container";
+	const project = isContainer ? manifest.container : manifest.project;
+	if (!project)
+		throw new Error(
+			isContainer
+				? "this backup has no container to load a dump into"
+				: "this backup has no compose project to load a dump into",
+		);
+	if (isContainer && what.service !== project)
+		throw new Error(
+			`${what.service} is not the container of this backup (${project})`,
+		);
+	const { remote, conn } = connect(ctx, deps, p.serverId);
+	const facts = await remote.test(conn, ctx.signal).catch((error) => {
+		throw new Error(`The server cannot be reached: ${said(error)}`);
+	});
+	if (!facts.rights.docker)
+		throw new Error("The SSH user cannot use docker on the server");
+	const sudo = facts.rights.dockerSudo;
+	ctx.step(0, "done");
+	const staging = await mkdtemp(join(setup.scratchDir, "dump-load-"));
+	let stoppedServices: string[] = [];
+	let startedTarget = false;
+	let failure: unknown = null;
+	let messages = 0;
+	const wanted = dumpPath(what.service);
+	const containersOf = async (): Promise<{ id: string; running: boolean }[]> =>
+		isContainer
+			? (await remote.standalone(conn, sudo, ctx.signal)).filter(
+					(c) => c.name === project,
+				)
+			: ((await remote.projects(conn, sudo, ctx.signal))
+					.find((x) => x.project === project)
+					?.containers.filter((c) => c.service === what.service) ?? []);
+	/** Starts or stops what holds the database: the service in its project, or the container. */
+	const switchTarget = (action: "start" | "stop", signal: AbortSignal) =>
+		isContainer
+			? remote.container(conn, { name: project, action, sudo }, signal)
+			: remote.compose(
+					conn,
+					{ project, action, sudo, services: [what.service] },
+					signal,
+				);
+	try {
+		ctx.step(1, "running");
+		ctx.progress(null, "Fetch the dump");
+		const out = await resticRun(
+			setup,
+			["restore", p.snapshotId, "--target", "/out", "--include", wanted],
+			{
+				readOnlyRepo: true,
+				signal: ctx.signal,
+				mounts: [
+					{
+						source: staging,
+						target: "/out",
+						readOnly: false,
+						type: "bind" as const,
+					},
+				],
+				onLine: (line) => ctx.log(line),
+			},
+		);
+		await giveToNeo(ctx, p.image, staging);
+		if (out.code !== 0) throw new Error(resticFailure(out.lines, out.code));
+		const file = join(staging, wanted);
+		if (!(await stat(file).catch(() => null)))
+			throw new Error("the dump was not in the restored backup");
+		ctx.step(1, "done");
+
+		let mine = await containersOf();
+		if (mine.length === 0)
+			throw new Error(
+				isContainer
+					? `The container ${project} is not on the server (it was renamed or removed); start it again under that name, then load the dump`
+					: `${what.service} has no container on the server; deploy the project there, then load the dump`,
+			);
+
+		ctx.step(2, "running");
+		ctx.progress(
+			null,
+			isContainer ? "Check the container" : "Stop the other services",
+		);
+		// the other services of a project stop meanwhile; a container stands alone
+		const all = isContainer
+			? undefined
+			: (await remote.projects(conn, sudo, ctx.signal)).find(
+					(x) => x.project === project,
+				);
+		stoppedServices = [
+			...new Set(
+				(all?.containers ?? [])
+					.filter((c) => c.running && c.service && c.service !== what.service)
+					.map((c) => c.service as string),
+			),
+		];
+		if (stoppedServices.length > 0) {
+			ctx.log(`stopping ${stoppedServices.join(", ")}`);
+			await remote.compose(
+				conn,
+				{ project, action: "stop", sudo, services: stoppedServices },
+				ctx.signal,
+			);
+		}
+		if (!mine.some((c) => c.running)) {
+			ctx.log(`starting ${what.service} for the load`);
+			startedTarget = true;
+			await switchTarget("start", ctx.signal);
+			const until = Date.now() + READY_WAIT_MS;
+			for (;;) {
+				mine = await containersOf();
+				if (mine.some((c) => c.running)) break;
+				if (Date.now() > until)
+					throw new Error(`${what.service} did not start`);
+				await sleep(500);
+			}
+		}
+		ctx.step(2, "done");
+
+		ctx.step(3, "running");
+		ctx.progress(null, "Load the dump");
+		const target = mine.find((c) => c.running);
+		if (!target) throw new Error(`${what.service} is not running`);
+		const done = await loadDump(
+			sshDumpTransport(remote, conn, sudo),
+			{ service: what.service, container: target.id, engine: what.engine },
+			file,
+			ctx.signal,
+		);
+		// a load that returns had no error: the client stops at the first one and the load fails with it
+		messages = done.messages;
+		ctx.step(3, "done");
+	} catch (error) {
+		failure = error;
+	} finally {
+		ctx.step(4, "running");
+		const nobody = new AbortController().signal;
+		try {
+			if (stoppedServices.length > 0)
+				await remote.compose(
+					conn,
+					{ project, action: "start", sudo, services: stoppedServices },
+					nobody,
+				);
+			if (startedTarget) await switchTarget("stop", nobody);
+			ctx.step(4, "done");
+		} catch (error) {
+			ctx.step(4, "failed");
+			const text = isContainer
+				? `the container was not left as it was: ${said(error)}`
+				: `the project did not start again: ${said(error)}`;
+			failure = failure
+				? new Error(`${(failure as Error).message}; ${text}`)
+				: new Error(text);
+		}
+		await rm(staging, { recursive: true, force: true }).catch(() => {});
+	}
+	if (failure) throw failure;
+	return {
+		itemId: p.itemId,
+		runId: p.runId,
+		snapshotId: p.snapshotId,
+		service: what.service,
+		mode: "load" as const,
+		messages,
+		restoredTo: null,
+		file: null,
+	};
+}
+
+export const serverBackupJob = createServerBackupJob(() => envBackupJobDeps());
+export const serverRestoreJob = createServerRestoreJob(() =>
+	envBackupJobDeps(),
+);

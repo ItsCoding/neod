@@ -1,0 +1,312 @@
+# Units that neo's state lock meets on Debian 13 (systemd 257, docker-ce, libvirt 11, nfs-utils, rpcbind, apt), written for this test:
+# every unit holds our own one-line description and only the dependency lines that the graph test and the wiring tests read (Wants,
+# Requires, BindsTo, After, Before, Conflicts, DefaultDependencies, WantedBy, RequiredBy, Also). The ordering and dependency lines
+# are the facts of what Debian 13 ships; no description, comment or other setting is copied from a package. One unit per "=== <name>"
+# line. Read by tests/support/unit-graph.ts (readUnitBundle).
+# The model is a unit test, not the proof: it does not know job timing, mount/swap units that appear at runtime (RequiresMountsFor),
+# slices, devices, Sockets= or templates. E3 (a boot in QEMU) compares the ordering with `systemctl cat` on a real host and is the proof.
+=== sysinit.target
+[Unit]
+Description=Early boot stage
+DefaultDependencies=no
+Conflicts=emergency.service emergency.target
+Wants=local-fs.target swap.target
+After=local-fs.target swap.target emergency.service emergency.target
+=== local-fs.target
+[Unit]
+Description=Local file systems are mounted
+DefaultDependencies=no
+Conflicts=shutdown.target
+After=local-fs-pre.target
+=== basic.target
+[Unit]
+Description=Basic boot stage
+Requires=sysinit.target
+Wants=sockets.target timers.target paths.target slices.target
+After=sysinit.target sockets.target timers.target paths.target slices.target
+=== sockets.target
+[Unit]
+Description=Gathers the socket units
+=== multi-user.target
+[Unit]
+Description=Normal multi-user boot goal
+Requires=basic.target
+Conflicts=rescue.service rescue.target
+After=basic.target rescue.service rescue.target
+=== network.target
+[Unit]
+Description=Network stack is up
+After=network-pre.target
+=== network-online.target
+[Unit]
+Description=A network address is configured
+Wants=network.target
+After=network.target
+=== shutdown.target
+[Unit]
+Description=Shutdown goal
+DefaultDependencies=no
+=== umount.target
+[Unit]
+Description=Unmounting at shutdown
+DefaultDependencies=no
+After=shutdown.target
+=== dbus.socket
+[Unit]
+Description=Socket of the system message bus
+[Install]
+WantedBy=sockets.target
+=== dbus.service
+[Unit]
+Description=System message bus
+Requires=dbus.socket
+After=dbus.socket
+=== containerd.service
+[Unit]
+Description=Container runtime below Docker
+After=network.target dbus.service
+[Install]
+WantedBy=multi-user.target
+=== docker.socket
+[Unit]
+Description=Socket of the Docker API
+[Install]
+WantedBy=sockets.target
+=== docker.service
+[Unit]
+Description=Docker engine
+After=network-online.target docker.socket firewalld.service containerd.service time-set.target
+Wants=network-online.target containerd.service
+Requires=docker.socket
+[Install]
+WantedBy=multi-user.target
+=== libvirtd.service
+[Unit]
+Description=Monolithic libvirt daemon
+Requires=virtlogd.socket
+Requires=virtlockd.socket
+Wants=systemd-machined.service
+Before=libvirt-guests.service
+After=network.target
+After=dbus.service
+After=iscsid.service
+After=apparmor.service
+After=remote-fs.target
+After=systemd-logind.service
+After=systemd-machined.service
+After=virtproxyd.service
+[Install]
+WantedBy=multi-user.target
+=== libvirtd.socket
+[Unit]
+Description=Main socket of the monolithic libvirt daemon
+Before=libvirtd.service
+BindsTo=virtlogd.socket virtlockd.socket
+[Install]
+WantedBy=sockets.target
+=== libvirtd-ro.socket
+[Unit]
+Description=Read-only socket of the monolithic libvirt daemon
+Before=libvirtd.service
+BindsTo=libvirtd.socket
+After=libvirtd.socket
+[Install]
+WantedBy=sockets.target
+=== libvirtd-admin.socket
+[Unit]
+Description=Admin socket of the monolithic libvirt daemon
+Before=libvirtd.service
+BindsTo=libvirtd.socket
+After=libvirtd.socket
+[Install]
+WantedBy=sockets.target
+=== virtlogd.socket
+[Unit]
+Description=Socket of the libvirt log daemon
+Before=libvirtd.service
+[Install]
+WantedBy=sockets.target
+=== virtlockd.socket
+[Unit]
+Description=Socket of the libvirt lock daemon
+Before=libvirtd.service
+[Install]
+WantedBy=sockets.target
+=== libvirt-guests.service
+[Unit]
+Description=Suspends and resumes guests around a host shutdown
+Requires=virt-guest-shutdown.target
+After=network.target
+After=time-sync.target
+After=virt-guest-shutdown.target
+After=libvirtd.service
+After=virtlockd.service
+Wants=libvirtd.service
+[Install]
+WantedBy=multi-user.target
+=== logrotate.service
+[Unit]
+Description=Log rotation run
+=== logrotate.timer
+[Unit]
+Description=Schedule of the log rotation
+[Install]
+WantedBy=timers.target
+=== virtlogd.service
+[Unit]
+Description=Libvirt log daemon
+Requires=virtlogd.socket
+Before=libvirtd.service
+After=virtlogd.socket
+[Install]
+Also=virtlogd.socket
+=== virtlockd.service
+[Unit]
+Description=Libvirt lock daemon
+Requires=virtlockd.socket
+Before=libvirtd.service
+After=virtlockd.socket
+[Install]
+Also=virtlockd.socket
+=== virtlogd-admin.socket
+[Unit]
+Description=Admin socket of the libvirt log daemon
+Before=libvirtd.service
+BindsTo=virtlogd.socket
+After=virtlogd.socket
+[Install]
+WantedBy=sockets.target
+=== virtlockd-admin.socket
+[Unit]
+Description=Admin socket of the libvirt lock daemon
+Before=libvirtd.service
+BindsTo=virtlockd.socket
+After=virtlockd.socket
+[Install]
+WantedBy=sockets.target
+=== nfs-client.target
+[Unit]
+Description=Gathers the NFS client units
+Before=remote-fs-pre.target
+Wants=remote-fs-pre.target
+Wants=rpc-statd-notify.service
+Wants=auth-rpcgss-module.service
+After=rpc-gssd.service rpc-svcgssd.service gssproxy.service
+[Install]
+WantedBy=multi-user.target
+WantedBy=remote-fs.target
+=== rpc-statd-notify.service
+[Unit]
+Description=Tells the peers of this client that it started again
+DefaultDependencies=no
+Wants=network-online.target
+After=local-fs.target network-online.target nss-lookup.target
+After=nfs-server.service
+PartOf=nfs-utils.service
+=== rpc-statd.service
+[Unit]
+Description=Lock monitor of the NFS client
+DefaultDependencies=no
+Conflicts=umount.target
+Requires=nss-lookup.target rpcbind.socket
+Wants=network-online.target
+Wants=rpc-statd-notify.service
+After=network-online.target nss-lookup.target rpcbind.service
+PartOf=nfs-utils.service
+=== rpcbind.socket
+[Unit]
+Description=Socket of the RPC port mapper
+DefaultDependencies=no
+[Install]
+WantedBy=sockets.target
+=== rpcbind.service
+[Unit]
+Description=RPC port mapper
+DefaultDependencies=no
+Requires=rpcbind.socket
+After=systemd-tmpfiles-setup.service
+Wants=remote-fs-pre.target rpcbind.target
+Before=remote-fs-pre.target rpcbind.target
+[Install]
+Also=rpcbind.socket
+WantedBy=multi-user.target
+=== nfs-blkmap.service
+[Unit]
+Description=Block layout mapping of parallel NFS
+DefaultDependencies=no
+Conflicts=umount.target
+After=rpc_pipefs.target
+Requires=rpc_pipefs.target
+PartOf=nfs-utils.service
+[Install]
+WantedBy=nfs-client.target
+=== auth-rpcgss-module.service
+[Unit]
+Description=Loads the kernel module of the NFS security layer
+DefaultDependencies=no
+Before=gssproxy.service rpc-svcgssd.service rpc-gssd.service
+Wants=gssproxy.service rpc-gssd.service
+=== rpc-gssd.service
+[Unit]
+Description=Security helper of the NFS client
+DefaultDependencies=no
+Conflicts=umount.target
+Requires=rpc_pipefs.target
+After=rpc_pipefs.target
+PartOf=nfs-utils.service
+=== nfs-utils.service
+[Unit]
+Description=Umbrella of the NFS services
+=== rpc_pipefs.target
+[Unit]
+Requires=run-rpc_pipefs.mount
+After=run-rpc_pipefs.mount
+=== run-rpc_pipefs.mount
+[Unit]
+Description=Mount of the RPC pipe file system
+DefaultDependencies=no
+After=systemd-tmpfiles-setup.service
+Conflicts=umount.target
+=== apt-daily.timer
+[Unit]
+Description=Schedule of the daily apt download
+After=network-online.target
+Wants=network-online.target
+[Install]
+WantedBy=timers.target
+=== apt-daily.service
+[Unit]
+Description=Daily apt download run
+After=network-online.target
+Wants=network-online.target
+=== apt-daily-upgrade.timer
+[Unit]
+Description=Schedule of the daily apt upgrade
+After=apt-daily.timer
+[Install]
+WantedBy=timers.target
+=== apt-daily-upgrade.service
+[Unit]
+Description=Daily apt upgrade run
+After=apt-daily.service network.target network-online.target systemd-networkd.service NetworkManager.service connman.service
+=== unattended-upgrades.service
+[Unit]
+Description=Finishes running upgrades before a shutdown
+After=network.target local-fs.target systemd-logind.service
+[Install]
+WantedBy=multi-user.target
+=== systemd-journal-flush.service
+[Unit]
+Description=Moves the journal to disk
+DefaultDependencies=no
+Requires=systemd-journald.service
+After=systemd-journald.service systemd-remount-fs.service
+Before=systemd-user-sessions.service
+[Install]
+WantedBy=sysinit.target
+=== ssh.service
+[Unit]
+Description=Secure shell server
+After=network.target nss-user-lookup.target auditd.service
+[Install]
+WantedBy=multi-user.target

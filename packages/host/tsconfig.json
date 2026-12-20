@@ -1,0 +1,11 @@
+{
+	"extends": "../../tsconfig.base.json",
+	"compilerOptions": {
+		"rootDir": "src",
+		"outDir": "dist"
+	},
+	"include": ["src"],
+	// The real-host tests import the dev-target harness from tests/integration-real (outside rootDir); vitest runs them.
+	"exclude": ["src/**/*.real.test.ts"],
+	"references": [{ "path": "../shared" }]
+}

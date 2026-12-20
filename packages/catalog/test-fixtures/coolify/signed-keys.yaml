@@ -1,0 +1,11 @@
+# slogan: Needs keys that neo cannot make.
+# category: development
+# tags: api
+# port: 8000
+
+services:
+  api:
+    image: example/api:1
+    environment:
+      - SERVICE_URL_API_8000
+      - "ANON_KEY=${SERVICE_SUPABASEANON_KEY}"

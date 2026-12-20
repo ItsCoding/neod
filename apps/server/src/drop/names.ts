@@ -1,0 +1,78 @@
+import { DropError } from "./errors.js";
+
+// Names and relative paths of Drop items: what a guest or a device may call a file. Pure functions; every refusal is a
+// `DropError("bad-input")`. The result is NFC, so two spellings of one name are one name.
+
+/** A segment is at most this many bytes in UTF-8 (the limit of every file system neo writes to). */
+const SEGMENT_MAX_BYTES = 255;
+const SEGMENTS_MAX = 32;
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing control characters is the point
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+
+const bad = (message: string) => new DropError("bad-input", message);
+
+function checkSegment(segment: string): void {
+	if (segment === "") throw bad("A name must not be empty");
+	if (segment === "." || segment === "..")
+		throw bad("A name must not be . or ..");
+	if (CONTROL.test(segment))
+		throw bad("A name must not contain control characters");
+	if (Buffer.byteLength(segment, "utf8") > SEGMENT_MAX_BYTES)
+		throw bad("A name is too long");
+	if (/[. ]$/.test(segment))
+		throw bad("A name must not end with a dot or a space");
+	// `CON.txt` is a device on Windows as well as `CON`.
+	if (WINDOWS_DEVICE.test(segment.split(".")[0] ?? ""))
+		throw bad("That name is reserved on Windows");
+}
+
+function prepare(raw: string): string {
+	if (typeof raw !== "string" || raw === "")
+		throw bad("A name must not be empty");
+	if (raw.includes("\\")) throw bad("A name must not contain a backslash");
+	if (raw.startsWith("/")) throw bad("A path must be relative");
+	return raw.normalize("NFC");
+}
+
+/** One file or folder name: no slash, none of the refused characters. */
+export function normaliseName(raw: string): string {
+	const name = prepare(raw);
+	if (name.includes("/")) throw bad("A name must not contain a slash");
+	checkSegment(name);
+	return name;
+}
+
+/**
+ * A name for a file whose name a client sent without caring (the Shortcut on an iPhone): it never throws. The directory part is
+ * dropped, characters a file system refuses go, a reserved or empty name gets a safe one. `normaliseName` of the result passes.
+ */
+export function sanitiseName(raw: string): string {
+	const last =
+		String(raw ?? "")
+			.split(/[\\/]/)
+			.pop() ?? "";
+	let name = last
+		.normalize("NFC")
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters have no place in a name
+		.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+		.replace(/[. ]+$/, "")
+		.trim();
+	if (name === "" || name === "." || name === "..") name = "file";
+	if (WINDOWS_DEVICE.test(name.split(".")[0] ?? "")) name = `_${name}`;
+	// Cut at 255 bytes without splitting a character.
+	while (Buffer.byteLength(name, "utf8") > SEGMENT_MAX_BYTES) {
+		name = Array.from(name).slice(0, -1).join("");
+	}
+	return name.replace(/[. ]+$/, "") || "file";
+}
+
+/** The relative path of a file inside an uploaded folder: `a/b/c.txt`, at most 32 segments, every one a valid name. */
+export function normaliseRelPath(raw: string): string {
+	const path = prepare(raw);
+	const segments = path.split("/");
+	if (segments.length > SEGMENTS_MAX) throw bad("That path is too deep");
+	for (const segment of segments) checkSegment(segment);
+	return segments.join("/");
+}

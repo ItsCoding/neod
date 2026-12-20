@@ -1,0 +1,48 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default"
+		}
+	},
+	"services": {
+		"media": {
+			"command": ["sleep", "3600"],
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			},
+			"volumes": [
+				{
+					"bind": {
+						"create_host_path": true
+					},
+					"source": "/srv/fixture/data",
+					"target": "/data",
+					"type": "bind"
+				},
+				{
+					"bind": {
+						"create_host_path": true
+					},
+					"read_only": true,
+					"source": "/opt/media",
+					"target": "/media",
+					"type": "bind"
+				},
+				{
+					"bind": {
+						"create_host_path": true
+					},
+					"source": "/mnt/neo/nas/media",
+					"target": "/nas",
+					"type": "bind"
+				},
+				{
+					"target": "/scratch",
+					"type": "tmpfs"
+				}
+			]
+		}
+	}
+}

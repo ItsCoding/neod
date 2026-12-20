@@ -1,0 +1,1606 @@
+import {
+	AutonomyLevel,
+	decideApproval,
+	NeoError,
+	type ToolRisk,
+} from "@neo/shared";
+import { TRPCError } from "@trpc/server";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { Context } from "../../context.js";
+import { DockerServices } from "../../docker/services.js";
+import { createImagePullJob } from "../../jobs/kinds/image-pull.js";
+import type { JobImpl } from "../../jobs/service.js";
+import { appRouter } from "../../routers/index.js";
+import type { StackJobDeps } from "../../stacks/job-deps.js";
+import {
+	SIMPLE_COMPOSE,
+	type StackHarness,
+	stackHarness,
+	waitFor,
+} from "../../stacks/test-support.js";
+import {
+	createRegistry,
+	registerToolModules,
+	type ToolCtx,
+	ToolFailure,
+} from "../registry.js";
+import { createDockerTools, maskAssignments } from "./docker.js";
+import { toolModules } from "./index.js";
+
+// The Docker tools through the registry, over the mock Docker driver, the real stack service and the real routers
+// (`createCaller`, so every guard of the panel applies). Calls that must not wait for a real job use a small fake caller.
+
+const SECRET = "hunter2-very-secret-value";
+const LITERAL = "literal-api-key-value-123";
+
+let h: StackHarness;
+let docker: DockerServices;
+/** Whether the publishing and storage services of the panel are present (a small fake; the real ones need a gateway). */
+let wired = false;
+let internalNames: { label: string; service: string; port: number }[] = [];
+let registry: ReturnType<typeof createRegistry>;
+
+const fakeExposure = () => ({
+	gateway: true,
+	internal: internalNames.map((n) => ({
+		...n,
+		id: "0123456789ab",
+		enabled: true,
+		url: `https://${n.label}.neo`,
+		ip: "172.30.0.5",
+		access: { kind: "lan" },
+		auth: "none",
+		routeId: null,
+		check: null,
+	})),
+	direct: null,
+	lanAccess: false,
+	hostnames: [],
+	pendingDeploy: null,
+});
+
+beforeEach(() => {
+	wired = false;
+	internalNames = [];
+	h = stackHarness();
+	const deps = {
+		db: h.db,
+		secrets: h.secrets,
+		roots: { projects: h.dirs.projects, state: h.dirs.state },
+		proxySubnet: "172.30.0.0/16",
+		lanSubnet: "172.29.0.0/16",
+		lanIp: "192.168.1.50",
+		clock: () => h.now.value,
+		tmpDir: h.dirs.tmp,
+	} as unknown as StackJobDeps;
+	h.jobs.register(createImagePullJob(() => deps) as JobImpl<unknown>);
+	docker = new DockerServices({
+		db: h.db,
+		docker: h.host.docker,
+		jobs: h.jobs,
+		secrets: h.secrets,
+		clock: () => h.now.value,
+		proxySubnet: "172.30.0.0/16",
+		redeploy: async () => {},
+	});
+	registry = createRegistry();
+	registerToolModules(registry, {}, [
+		createDockerTools({ pollMs: 5, deployWaitMs: 20_000, pullWaitMs: 20_000 }),
+	]);
+});
+afterEach(async () => {
+	docker.stop();
+	await h.close();
+});
+
+const context = (): Context =>
+	({
+		session: { id: "s1", ownerId: "owner" },
+		peer: "127.0.0.1",
+		ip: "127.0.0.1",
+		network: "lan",
+		services: {
+			stacks: h.service,
+			jobs: h.jobs,
+			dockerServices: docker,
+			...(wired
+				? {
+						stackMounts: {
+							list: async () => ({
+								volumes: [],
+								mounts: [
+									{
+										kind: "volume",
+										source: "data",
+										target: "/data",
+										readOnly: false,
+										origin: "compose",
+										exists: true,
+										nas: null,
+										service: "web",
+									},
+								],
+							}),
+						},
+						publishing: {
+							get: async () => fakeExposure(),
+							addInternal: async (input: {
+								label: string;
+								service: string;
+								port: number;
+							}) => {
+								internalNames.push(input);
+								return fakeExposure();
+							},
+						},
+					}
+				: {}),
+		},
+		deps: {
+			db: h.db,
+			clock: () => h.now.value,
+			auth: {
+				isActive: () => true,
+			},
+		},
+		csrf: { valid: () => true },
+		csrfHeader: "csrf",
+	}) as unknown as Context;
+
+type Caller = ToolCtx["caller"];
+const realCaller = (): Caller => appRouter.createCaller(context());
+
+function toolCtx(over: Partial<ToolCtx> = {}): ToolCtx {
+	return {
+		chatId: "chat1",
+		runId: "run1",
+		signal: new AbortController().signal,
+		caller: realCaller(),
+		audit: () => undefined,
+		access: () => undefined,
+		machines: {
+			granted: () => false,
+			created: () => undefined,
+			active: () => undefined,
+			setActive: () => undefined,
+		},
+		shots: { save: async () => ({ id: "s" }) },
+		ownerControls: () => false,
+		emit: () => undefined,
+		web: { status: () => ({ scope: null, searchesLeft: 20, fetchesLeft: 20 }) },
+		...over,
+	};
+}
+
+const defOf = (name: string) => {
+	const def = registry.tool(name);
+	if (!def) throw new Error(`no tool ${name}`);
+	return def;
+};
+
+/** What the harness does: parse the input with the tool's own schema, then run it. */
+async function run(
+	name: string,
+	raw: unknown,
+	ctx: ToolCtx = toolCtx(),
+): Promise<string> {
+	const def = defOf(name);
+	return (await def.execute(def.input.parse(raw), ctx)).text;
+}
+
+function riskOf(name: string, raw: unknown): ToolRisk {
+	const def = defOf(name);
+	const input = def.input.parse(raw);
+	return typeof def.risk === "function" ? def.risk(input) : def.risk;
+}
+
+const settled = (name: string) =>
+	waitFor(() => !h.service.busyByName().has(name), `${name} to be idle`);
+
+const audits = () =>
+	h.db.$client.prepare("select action, target from audit").all() as {
+		action: string;
+		target: string;
+	}[];
+
+const inline = (compose = SIMPLE_COMPOSE) => ({ kind: "inline", compose });
+const HOSTNAME = {
+	label: "app",
+	zone: "example.com",
+	service: "web",
+	port: 80,
+	access: { mode: "public" },
+};
+
+// ---- fakes ----
+
+const JOB = "abcdefghijkl";
+const runningJob = {
+	id: JOB,
+	kind: "stack.deploy",
+	state: "running",
+	progress: null,
+	message: "working",
+	steps: [],
+	target: null,
+	createdAt: 0,
+	updatedAt: 0,
+	result: null,
+};
+const idleDetail = {
+	name: "web1",
+	state: "running",
+	source: "inline",
+	busy: null,
+	approval: null,
+	containers: { up: 1, total: 1 },
+};
+const fake = (parts: unknown) => parts as unknown as Caller;
+const never = <T>() => new Promise<T>(() => undefined);
+/** An async iterable that yields `value` once and ends (a log snapshot, one piece of a job log). */
+const once = (value: unknown) => ({
+	[Symbol.asyncIterator]: () => {
+		let sent = false;
+		return {
+			next: async () => {
+				if (sent) return { done: true as const, value: undefined };
+				sent = true;
+				return { done: false as const, value };
+			},
+			return: async () => ({ done: true as const, value: undefined }),
+		};
+	},
+});
+const logLine = (over: Record<string, unknown> = {}) => ({
+	at: 1_800_000_000_000,
+	seq: 1,
+	container: "c",
+	name: "web1-web-1",
+	service: "web",
+	stream: "stdout",
+	text: "line",
+	level: null,
+	...over,
+});
+/** Records that a router procedure was called, and answers `value`. */
+const track = <T>(calls: string[], name: string, value: T) => {
+	calls.push(name);
+	return value;
+};
+
+describe("registration and risk classes", () => {
+	test("the module is listed in tools/index.ts and registers every tool of the spec", () => {
+		expect(toolModules.length).toBeGreaterThan(0);
+		const names = registry.tools().map((t) => t.name);
+		expect(names).toEqual(
+			[
+				"stacks_list",
+				"stack_get",
+				"stack_logs",
+				"containers_list",
+				"container_logs",
+				"images_list",
+				"volumes_list",
+				"networks_list",
+				"stack_create",
+				"stack_update",
+				"stack_deploy",
+				"stack_rollback",
+				"stack_power",
+				"container_power",
+				"image_pull",
+				"volume_create",
+				"stack_delete",
+				"volume_delete",
+				"image_prune",
+				"volume_prune",
+			].sort(),
+		);
+		// reveal and export are not tools
+		expect(names.some((n) => /reveal|export/.test(n))).toBe(false);
+	});
+
+	test("reads are read, changes are safe, deletes and prunes are always", () => {
+		const read = [
+			["stacks_list", {}],
+			["stack_get", { name: "web1" }],
+			["stack_logs", { name: "web1" }],
+			["containers_list", {}],
+			["container_logs", { container: "abc" }],
+			["images_list", {}],
+			["volumes_list", {}],
+			["networks_list", {}],
+		] as const;
+		for (const [name, input] of read) expect(riskOf(name, input)).toBe("read");
+		const safe = [
+			["stack_create", { name: "web1", source: inline() }],
+			["stack_update", { name: "web1", compose: SIMPLE_COMPOSE }],
+			["stack_deploy", { name: "web1" }],
+			["stack_rollback", { name: "web1", rev: 1 }],
+			["stack_power", { name: "web1", action: "stop" }],
+			["container_power", { container: "abc", action: "restart" }],
+			["image_pull", { ref: "busybox:1.36" }],
+			["volume_create", { name: "data1" }],
+		] as const;
+		for (const [name, input] of safe) expect(riskOf(name, input)).toBe("safe");
+		const always = [
+			["stack_delete", { name: "web1" }],
+			["volume_delete", { name: "data1" }],
+			["image_prune", {}],
+			["volume_prune", {}],
+		] as const;
+		for (const [name, input] of always)
+			expect(riskOf(name, input)).toBe("always");
+	});
+
+	test("the always-ask rows ask at every level, with and without a grant", () => {
+		for (const name of [
+			"stack_delete",
+			"volume_delete",
+			"image_prune",
+			"volume_prune",
+		]) {
+			const risk = defOf(name).risk;
+			expect(risk).toBe("always");
+			for (const level of AutonomyLevel.options)
+				for (const machineGranted of [false, true])
+					expect(
+						decideApproval({ level, risk: risk as ToolRisk, machineGranted }),
+					).toBe("ask");
+		}
+	});
+
+	test("a public hostname makes stack_create and stack_update always; a private name stays safe", () => {
+		const create = {
+			name: "web1",
+			source: inline(),
+			internal: { service: "web", port: 80 },
+		};
+		expect(riskOf("stack_create", create)).toBe("safe");
+		expect(
+			riskOf("stack_create", { ...create, publicHostname: HOSTNAME }),
+		).toBe("always");
+		const update = {
+			name: "web1",
+			publishing: { internal: { service: "web", port: 80 } },
+		};
+		expect(riskOf("stack_update", update)).toBe("safe");
+		expect(
+			riskOf("stack_update", {
+				name: "web1",
+				publishing: { publicHostname: HOSTNAME },
+			}),
+		).toBe("always");
+		// the always class asks at every level
+		for (const level of AutonomyLevel.options)
+			expect(
+				decideApproval({ level, risk: "always", machineGranted: true }),
+			).toBe("ask");
+		expect(
+			decideApproval({ level: "normal", risk: "safe", machineGranted: false }),
+		).toBe("run");
+	});
+
+	test("a risk function that is handed odd input falls to the stricter class", () => {
+		for (const name of ["stack_create", "stack_update"]) {
+			const risk = defOf(name).risk;
+			if (typeof risk !== "function") throw new Error("expected a function");
+			expect(risk(undefined as never)).toBe("safe");
+			const hostile = {
+				get publicHostname(): never {
+					throw new Error("boom");
+				},
+				get publishing(): never {
+					throw new Error("boom");
+				},
+			};
+			expect(risk(hostile as never)).toBe("always");
+			expect(
+				risk({ publicHostname: 0, publishing: { publicHostname: 0 } } as never),
+			).toBe("always");
+		}
+	});
+});
+
+describe("reads", () => {
+	test("lists stacks, containers, images, volumes and networks from the mock host", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		expect(await run("stacks_list", {})).toContain("web1:");
+		expect(await run("containers_list", {})).not.toBe(
+			"There are no containers.",
+		);
+		expect(await run("images_list", {})).toContain("busybox");
+		expect(await run("volumes_list", {})).toMatch(/\bunused\b|in use/);
+		expect(await run("networks_list", {})).toContain("neo-proxy");
+	});
+
+	test("stack_get shows the compose file, the variables, storage, publishing and the revisions", async () => {
+		await run("stack_create", {
+			name: "web1",
+			source: inline(),
+			env: [{ key: "MODE", value: "fast" }],
+		});
+		// a host without the storage and publishing services leaves those parts out
+		const bare = await run("stack_get", { name: "web1" });
+		expect(bare).toContain("## Storage\nNot available on this host.");
+		expect(bare).toContain("## Publishing\nNot available on this host.");
+		wired = true;
+		internalNames.push({ label: "web1", service: "web", port: 80 });
+		const text = await run("stack_get", { name: "web1" });
+		expect(text).toContain("Stack web1");
+		expect(text).toContain("busybox:1.36");
+		expect(text).toContain("MODE (plain) = fast");
+		expect(text).toContain("-> /data");
+		expect(text).toContain("internal web1 -> web:80");
+		expect(text).toContain("No revisions yet.");
+		expect(text).toContain("/docker/web1");
+		// `include` limits the answer
+		const only = await run("stack_get", {
+			name: "web1",
+			include: ["revisions"],
+		});
+		expect(only).not.toContain("## Compose");
+	});
+
+	test("an unknown stack is a short failure the model can read", async () => {
+		await expect(run("stack_get", { name: "nope1" })).rejects.toThrow(
+			ToolFailure,
+		);
+		await expect(run("stack_get", { name: "nope1" })).rejects.toThrow(
+			"The stack nope1 does not exist",
+		);
+	});
+
+	test("container logs by name, and a name that matches nothing", async () => {
+		const containers = await h.host.docker.containers({ all: true });
+		const first = containers[0];
+		if (!first) throw new Error("the mock has no container");
+		const text = await run("container_logs", {
+			container: first.name,
+			tail: 5,
+		});
+		expect(text).toMatch(/lines:|No log lines\./);
+		await expect(
+			run("container_logs", { container: "no-such-container" }),
+		).rejects.toThrow("No container has that name or id.");
+	});
+});
+
+describe("secrets are never read back", () => {
+	test("a value set with stack_create and stack_update appears in no result, also not in compose output or errors", async () => {
+		const compose = `services:
+  web:
+    image: busybox:1.36
+    command: sleep 3600
+    environment:
+      DB_PASSWORD: \${DB_PASSWORD}
+      API_KEY: ${LITERAL}
+      MODE: \${MODE:-fast}
+`;
+		const seen: string[] = [];
+		const note = async (name: string, input: unknown, ctx?: ToolCtx) => {
+			const text = await run(name, input, ctx);
+			seen.push(text);
+			return text;
+		};
+		await note("stack_create", {
+			name: "vault",
+			source: inline(compose),
+			env: [{ key: "DB_PASSWORD", value: SECRET, secret: true }],
+		});
+		await note("stack_update", {
+			name: "vault",
+			env: [
+				{ key: "ROOT_TOKEN", value: `${SECRET}-2`, secret: false },
+				{ key: "MODE", value: "slow" },
+			],
+		});
+		const got = await note("stack_get", { name: "vault" });
+		expect(got).toContain("DB_PASSWORD (secret) = [redacted]");
+		expect(got).toContain("ROOT_TOKEN (secret) = [redacted]");
+		expect(got).toContain("MODE (plain) = slow");
+		// a literal secret in the compose text is hidden by its key
+		expect(got).toContain("API_KEY: [redacted]");
+		await note("stack_deploy", { name: "vault" });
+		await settled("vault");
+		await note("stack_logs", { name: "vault" });
+		await note("stacks_list", {});
+		await note("containers_list", {});
+		await note("stack_power", { name: "vault", action: "restart" });
+		await settled("vault");
+		// an error that happens after the value was given
+		await expect(
+			note("stack_update", {
+				name: "missing",
+				env: [{ key: "X_TOKEN", value: SECRET }],
+			}),
+		).rejects.toThrow(/does not exist/);
+		for (const text of seen) {
+			expect(text).not.toContain(SECRET);
+			expect(text).not.toContain(LITERAL);
+		}
+		// the value is stored, only never read back
+		expect(
+			(await realCaller().stacks.env.list({ name: "vault" })).vars.find(
+				(v) => v.key === "DB_PASSWORD",
+			)?.value,
+		).toBeNull();
+	});
+
+	test("an error message that would echo a secret is cleaned", async () => {
+		const def = defOf("stack_update");
+		const input = def.input.parse({
+			name: "echo1",
+			compose: SIMPLE_COMPOSE,
+			env: [{ key: "DB_PASSWORD", value: SECRET }],
+		});
+		// the tool wraps what the router throws; here a TRPC-shaped error from a fake
+		const failing = fake({
+			stacks: {
+				compose: {
+					get: async () => {
+						throw new TRPCError({
+							code: "CONFLICT",
+							message: `clash with ${SECRET} here`,
+							cause: new NeoError("CONFLICT", `clash with ${SECRET} here`),
+						});
+					},
+				},
+			},
+		});
+		const error = await def
+			.execute(input, toolCtx({ caller: failing }))
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(ToolFailure);
+		expect((error as Error).message).not.toContain(SECRET);
+		expect((error as Error).message).toContain("[redacted]");
+	});
+
+	test("a value the model set is cleaned from the logs of a later call", async () => {
+		await run("stack_create", {
+			name: "echo2",
+			source: inline(),
+			env: [{ key: "SESSION_KEY", value: SECRET, secret: true }],
+		});
+		const stream = once({
+			kind: "snapshot",
+			lines: [logLine({ text: `starting with ${SECRET} and again ${SECRET}` })],
+		});
+		const caller = fake({
+			docker: { logs: { stream: async () => stream } },
+			stacks: { env: { list: async () => ({ vars: [] }) } },
+		});
+		const out = await run("stack_logs", { name: "echo2" }, toolCtx({ caller }));
+		expect(out).toContain("starting with [redacted] and again [redacted]");
+		expect(out).not.toContain(SECRET);
+	});
+
+	test("a stack's own secret values (supplied by the server) are cleaned from logs and text", async () => {
+		const own = "owner-set-secret-ZZZ";
+		const withValues = createRegistry();
+		registerToolModules(withValues, {}, [
+			createDockerTools({ pollMs: 5, secretValues: () => [own] }),
+		]);
+		const def = withValues.tool("stack_logs");
+		if (!def) throw new Error("missing");
+		const stream = once({
+			kind: "snapshot",
+			lines: [
+				logLine({
+					text: `connected with ${own} ok; password=abc12345 and DB_PASSWORD=plain-literal`,
+				}),
+			],
+		});
+		const caller = fake({
+			docker: { logs: { stream: async () => stream } },
+			stacks: {
+				env: {
+					list: async () => ({
+						vars: [{ key: "DB_PASSWORD", kind: "secret", value: null }],
+					}),
+				},
+			},
+		});
+		const out = (
+			await def.execute(def.input.parse({ name: "web1" }), toolCtx({ caller }))
+		).text;
+		expect(out).not.toContain(own);
+		expect(out).not.toContain("abc12345");
+		expect(out).not.toContain("plain-literal");
+		expect(out).toContain("connected with [redacted] ok");
+	});
+
+	test("container_logs of a stack's container applies the stack's secret values and secret keys, like stack_logs", async () => {
+		const own = "owner-set-secret-ZZZ";
+		const withValues = createRegistry();
+		const asked: string[] = [];
+		registerToolModules(withValues, {}, [
+			createDockerTools({
+				pollMs: 5,
+				secretValues: (stack) => {
+					asked.push(stack);
+					return stack === "web1" ? [own] : [];
+				},
+			}),
+		]);
+		const def = withValues.tool("container_logs");
+		if (!def) throw new Error("missing");
+		const caller = fake({
+			docker: {
+				containers: {
+					list: async () => [
+						{ id: "c".repeat(64), name: "web1-web-1", stack: "web1" },
+						{ id: "d".repeat(64), name: "loose-1", stack: null },
+					],
+				},
+				logs: {
+					stream: async () =>
+						once({
+							kind: "snapshot",
+							lines: [
+								logLine({
+									text: `connected with ${own} ok; DB_PASSWORD=plain-literal`,
+								}),
+							],
+						}),
+				},
+			},
+			stacks: {
+				env: {
+					list: async () => ({
+						vars: [{ key: "DB_PASSWORD", kind: "secret", value: null }],
+					}),
+				},
+			},
+		});
+		const out = (
+			await def.execute(
+				def.input.parse({ container: "web1-web-1" }),
+				toolCtx({ caller }),
+			)
+		).text;
+		expect(asked).toContain("web1");
+		expect(out).not.toContain(own);
+		expect(out).not.toContain("plain-literal");
+		expect(out).toContain("connected with [redacted] ok");
+		expect(out).toContain("DB_PASSWORD=[redacted]");
+	});
+
+	test("container_logs of a container with no stack still works and reads no variables", async () => {
+		const listed: string[] = [];
+		const caller = fake({
+			docker: {
+				containers: {
+					list: async () => [
+						{ id: "d".repeat(64), name: "loose-1", stack: null },
+					],
+				},
+				logs: {
+					stream: async () =>
+						once({ kind: "snapshot", lines: [logLine({ text: "hello" })] }),
+				},
+			},
+			stacks: {
+				env: {
+					list: async () => {
+						listed.push("env");
+						return { vars: [] };
+					},
+				},
+			},
+		});
+		const out = await run(
+			"container_logs",
+			{ container: "loose-1" },
+			toolCtx({ caller }),
+		);
+		expect(out).toContain("hello");
+		expect(listed).toEqual([]);
+	});
+
+	test("maskAssignments hides secret-looking keys and keeps references and file paths", () => {
+		const text = [
+			"  environment:",
+			"    DB_PASSWORD: s3cret",
+			'    - "API_KEY=abc"',
+			`    - TOKEN=${"$"}{TOKEN}`,
+			"    PASSWORD_FILE: /run/secrets/pw",
+			"    MODE: fast",
+			"    CUSTOM: hidden-by-name",
+		].join("\n");
+		const out = maskAssignments(text, new Set(["CUSTOM"]));
+		expect(out).toContain("DB_PASSWORD: [redacted]");
+		expect(out).toContain("API_KEY=[redacted]");
+		expect(out).toContain(`- TOKEN=${"$"}{TOKEN}`);
+		expect(out).toContain("PASSWORD_FILE: /run/secrets/pw");
+		expect(out).toContain("MODE: fast");
+		expect(out).toContain("CUSTOM: [redacted]");
+	});
+});
+
+describe("the public deploy key of a git stack", () => {
+	const KEY = {
+		publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPUBLIC neo-web1@neo",
+		fingerprint: "SHA256:abc123",
+	};
+	const keyLine = `Deploy key (add as a read-only deploy key in the repository): ${KEY.publicKey}, fingerprint ${KEY.fingerprint}`;
+	const env = { list: async () => ({ vars: [], missing: [], dirty: false }) };
+
+	test("stack_get shows the public key of a git stack that has one, and no line without a key", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const real = await realCaller().stacks.get({ name: "web1" });
+		const withKey = fake({
+			stacks: {
+				get: async () => ({ ...real, source: "git", deployKey: KEY }),
+				env,
+			},
+		});
+		const text = await run(
+			"stack_get",
+			{ name: "web1", include: ["env"] },
+			toolCtx({ caller: withKey }),
+		);
+		expect(text).toContain(keyLine);
+		const noKey = fake({
+			stacks: {
+				get: async () => ({ ...real, source: "git", deployKey: null }),
+				env,
+			},
+		});
+		const bare = await run(
+			"stack_get",
+			{ name: "web1", include: ["env"] },
+			toolCtx({ caller: noKey }),
+		);
+		expect(bare).not.toContain("Deploy key (");
+	});
+
+	test("stack_create of a git stack with a deploy key says the public key and that the owner must add it first", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const real = await realCaller().stacks.get({ name: "web1" });
+		const caller = fake({
+			stacks: {
+				create: async () => ({ name: "web1", jobId: null }),
+				get: async () => ({ ...real, source: "git", deployKey: KEY }),
+			},
+		});
+		const text = await run(
+			"stack_create",
+			{
+				name: "web1",
+				source: {
+					kind: "git",
+					url: "https://github.com/example/app.git",
+					auth: "deployKey",
+				},
+			},
+			toolCtx({ caller }),
+		);
+		expect(text).toContain("Created the stack web1 (git)");
+		expect(text).toContain(keyLine);
+		expect(text).toContain("not deployed yet");
+	});
+});
+
+describe("stack_create and stack_update", () => {
+	test("creates a stack without deploying it, and deploys when asked", async () => {
+		const made = await run("stack_create", { name: "web1", source: inline() });
+		expect(made).toContain("Created the stack web1");
+		expect(made).toContain("not deployed yet");
+		expect(
+			await realCaller().stacks.revisions({ name: "web1", limit: 5 }),
+		).toEqual([]);
+		const both = await run("stack_create", {
+			name: "web2",
+			source: inline(),
+			deploy: true,
+		});
+		expect(both).toContain("succeeded");
+		await settled("web2");
+		expect(
+			(await realCaller().stacks.revisions({ name: "web2", limit: 5 }))[0]
+				?.result,
+		).toBe("succeeded");
+	});
+
+	test("create-and-deploy of a stack that carries a risk flag leaves it for the owner", async () => {
+		const risky = `${SIMPLE_COMPOSE}    privileged: true\n`;
+		const text = await run("stack_create", {
+			name: "risky1",
+			source: inline(risky),
+			deploy: true,
+		});
+		expect(text).toContain("waiting for your approval in the panel");
+		expect(text).toContain("/docker/risky1");
+		expect(text).toContain("privileged");
+		expect(
+			await realCaller().stacks.revisions({ name: "risky1", limit: 5 }),
+		).toEqual([]);
+	});
+
+	test("a name that already exists and a bad source are refused with a sentence", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		await expect(
+			run("stack_create", { name: "web1", source: inline() }),
+		).rejects.toThrow("A stack named web1 already exists");
+		expect(() =>
+			defOf("stack_create").input.parse({
+				name: "web3",
+				source: { kind: "inline", compose: "" },
+			}),
+		).toThrow();
+	});
+
+	test("a private name is added once; without the publishing service it is a short failure", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const update = {
+			name: "web1",
+			publishing: { internal: { service: "web", port: 80 } },
+		};
+		await expect(run("stack_update", update)).rejects.toThrow(
+			"Docker is not enabled",
+		);
+		wired = true;
+		expect(await run("stack_update", update)).toContain(
+			"internal name web1 -> web:80",
+		);
+		expect(await run("stack_update", update)).toContain("already there");
+		expect(internalNames).toHaveLength(1);
+	});
+
+	test("stack_update saves the compose draft, is idempotent, reports issues, and does not deploy", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const edited = SIMPLE_COMPOSE.replace("1.36", "1.37");
+		const first = await run("stack_update", { name: "web1", compose: edited });
+		expect(first).toContain("compose: saved as the draft");
+		expect(first).toContain("stack_deploy");
+		const again = await run("stack_update", { name: "web1", compose: edited });
+		expect(again).toContain("compose: unchanged");
+		expect((await realCaller().stacks.compose.get({ name: "web1" })).text).toBe(
+			edited,
+		);
+		expect(
+			await realCaller().stacks.revisions({ name: "web1", limit: 5 }),
+		).toEqual([]);
+		// a stale base is refused by the panel's own rule
+		await expect(
+			run("stack_update", {
+				name: "web1",
+				compose: `${edited}# more\n`,
+				baseSha256: "0".repeat(64),
+			}),
+		).rejects.toThrow("The file changed since you opened it");
+		// a risk flag in the draft is reported, not hidden
+		const flagged = await run("stack_update", {
+			name: "web1",
+			compose: `${edited}    privileged: true\n`,
+		});
+		expect(flagged).toContain("risk flags: privileged");
+	});
+
+	test("stack_update sets variables and settings; hooks and LAN access are not part of the input", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const text = await run("stack_update", {
+			name: "web1",
+			env: [{ key: "PORT", value: "8080" }],
+			settings: {
+				description: "my web",
+				restartPolicy: "always",
+				tags: ["lab"],
+			},
+		});
+		expect(text).toContain("variable PORT set (plain)");
+		expect(text).toContain("settings: description, restartPolicy, tags");
+		const detail = await realCaller().stacks.get({ name: "web1" });
+		expect(detail.description).toBe("my web");
+		expect(detail.restartPolicy).toBe("always");
+		const shape = JSON.stringify(
+			(
+				defOf("stack_update").input as unknown as {
+					toJSONSchema?: () => unknown;
+				}
+			).toJSONSchema?.() ?? {},
+		);
+		expect(shape).not.toContain("lanAccess");
+		expect(shape).not.toContain("hooks");
+		expect(() => defOf("stack_update").input.parse({ name: "web1" })).toThrow();
+	});
+
+	test("a stack whose compose file lives in a folder cannot be edited here", async () => {
+		const caller = fake({
+			stacks: {
+				compose: {
+					get: async () => ({
+						text: "x",
+						sha256: "a".repeat(64),
+						readOnly: true,
+					}),
+				},
+			},
+		});
+		await expect(
+			run(
+				"stack_update",
+				{ name: "web1", compose: "services: {}" },
+				toolCtx({ caller }),
+			),
+		).rejects.toThrow(/folder or repository/);
+	});
+});
+
+describe("stack_deploy and the approval gates", () => {
+	test("deploys a plain stack and says how it went", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		const text = await run("stack_deploy", { name: "web1", message: "first" });
+		expect(text).toContain("Deploy of web1 (revision 1) succeeded.");
+		await settled("web1");
+		const revisions = await realCaller().stacks.revisions({
+			name: "web1",
+			limit: 5,
+		});
+		expect(revisions[0]).toMatchObject({
+			rev: 1,
+			result: "succeeded",
+			message: "first",
+		});
+	});
+
+	test("a revision with a risk flag is not deployed: the owner approves it in the panel", async () => {
+		await run("stack_create", {
+			name: "risky1",
+			source: inline(`${SIMPLE_COMPOSE}    privileged: true\n`),
+		});
+		const text = await run("stack_deploy", { name: "risky1" });
+		expect(text).toContain("waiting for your approval in the panel");
+		expect(text).toContain("/docker/risky1");
+		expect(text).toContain("privileged");
+		expect(
+			await realCaller().stacks.revisions({ name: "risky1", limit: 5 }),
+		).toEqual([]);
+		expect(audits().some((a) => a.action === "stack.deploy")).toBe(false);
+	});
+
+	test("an acknowledgement in the input is refused and nothing is deployed", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		await expect(
+			run("stack_deploy", { name: "web1", acknowledge: ["privileged"] }),
+		).rejects.toThrow(/cannot acknowledge risks/);
+		expect(
+			await realCaller().stacks.revisions({ name: "web1", limit: 5 }),
+		).toEqual([]);
+		// no deploy ever carries an acknowledgement in its audit row
+		await run("stack_deploy", { name: "web1" });
+		await settled("web1");
+		expect(
+			audits().filter(
+				(a) => a.action === "stack.deploy" && a.target.includes("acknowledged"),
+			),
+		).toEqual([]);
+	});
+
+	test("a draft that already waits for approval (a git revision) is not deployed", async () => {
+		const calls: string[] = [];
+		const caller = fake({
+			stacks: {
+				get: async () => ({
+					...idleDetail,
+					approval: {
+						risks: ["privileged"],
+						details: [],
+						token: "t",
+						at: 1,
+						commit: "abc",
+					},
+				}),
+				deploy: async () => {
+					calls.push("deploy");
+					return { jobId: JOB, rev: 2 };
+				},
+			},
+		});
+		const text = await run(
+			"stack_deploy",
+			{ name: "web1" },
+			toolCtx({ caller }),
+		);
+		expect(text).toContain("waiting for your approval in the panel");
+		expect(text).toContain("/docker/web1");
+		expect(calls).toEqual([]);
+	});
+
+	test("a git revision that the deploy job parks for approval is reported as waiting", async () => {
+		let reads = 0;
+		const caller = fake({
+			stacks: {
+				get: async () => {
+					reads += 1;
+					return reads === 1
+						? { ...idleDetail, source: "git" }
+						: {
+								...idleDetail,
+								source: "git",
+								approval: {
+									risks: ["docker_socket"],
+									details: [],
+									token: "t",
+									at: 1,
+									commit: "abc",
+								},
+							};
+				},
+				deploy: async () => ({ jobId: JOB, rev: 2 }),
+			},
+			jobs: { get: async () => ({ ...runningJob, state: "succeeded" }) },
+		});
+		const text = await run(
+			"stack_deploy",
+			{ name: "web1" },
+			toolCtx({ caller }),
+		);
+		expect(text).toContain("succeeded");
+		expect(text).toContain("waiting for your approval in the panel");
+		expect(text).toContain("docker_socket");
+	});
+
+	test("compose errors are returned as the reason, nothing is deployed", async () => {
+		await run("stack_create", { name: "bad1", source: inline("services: [") });
+		const text = await run("stack_deploy", { name: "bad1" });
+		expect(text).toContain("Not deployed");
+		expect(
+			await realCaller().stacks.revisions({ name: "bad1", limit: 5 }),
+		).toEqual([]);
+	});
+
+	test("a failed deploy comes back with the job's message and log, not as a throw", async () => {
+		const caller = fake({
+			stacks: {
+				get: async () => idleDetail,
+				compose: {
+					get: async () => ({
+						text: "services: {}",
+						sha256: "a".repeat(64),
+						readOnly: false,
+					}),
+					validate: async () => ({
+						ok: true,
+						issues: [],
+						risks: [],
+						services: [],
+						variables: [],
+					}),
+				},
+				deploy: async () => ({ jobId: JOB, rev: 3 }),
+			},
+			jobs: {
+				get: async () => ({
+					...runningJob,
+					state: "failed",
+					message: "image not found",
+				}),
+				logTail: async () =>
+					once({ lines: ["pulling x", "denied"], nextLine: 2, final: true }),
+			},
+		});
+		const text = await run(
+			"stack_deploy",
+			{ name: "web1" },
+			toolCtx({ caller }),
+		);
+		expect(text).toContain("did not finish (failed): image not found");
+		expect(text).toContain("denied");
+	});
+
+	test("rollback deploys an earlier revision; power starts and stops", async () => {
+		await run("stack_create", { name: "web1", source: inline() });
+		await run("stack_deploy", { name: "web1" });
+		await settled("web1");
+		await run("stack_update", {
+			name: "web1",
+			compose: SIMPLE_COMPOSE.replace("1.36", "1.37"),
+		});
+		await run("stack_deploy", { name: "web1" });
+		await settled("web1");
+		const back = await run("stack_rollback", { name: "web1", rev: 1 });
+		expect(back).toContain("Rollback of web1 to revision 1");
+		expect(back).toContain("succeeded");
+		await expect(
+			run("stack_rollback", { name: "web1", rev: 99 }),
+		).rejects.toThrow("has no revision 99");
+		expect(
+			await run("stack_power", { name: "web1", action: "stop" }),
+		).toContain("succeeded");
+		expect(
+			await run("stack_power", { name: "web1", action: "start" }),
+		).toContain("succeeded");
+	});
+});
+
+// final review I-2: a rollback that deletes or replaces stack files asks the owner, like files_delete does
+describe("stack_rollback and the stack's files", () => {
+	const PLAN = {
+		versioned: true,
+		note: null,
+		replace: ["app/main.txt"],
+		create: ["old.txt"],
+		delete: ["new.txt", "notes/todo.md"],
+		total: 4,
+	};
+	const planCaller = (calls: string[], plan: unknown) =>
+		fake({
+			stacks: {
+				get: async () => idleDetail,
+				filesRestorePlan: async (input: unknown) => {
+					calls.push(`plan ${JSON.stringify(input)}`);
+					return plan;
+				},
+				rollback: async () => track(calls, "rollback", { jobId: JOB, rev: 3 }),
+			},
+			jobs: {
+				get: async () => ({ ...runningJob, state: "succeeded" }),
+				logTail: async () => once({ lines: [], nextLine: 0, final: true }),
+			},
+		});
+
+	test("restoreFiles makes the call always ask; without it the rollback stays safe", () => {
+		expect(riskOf("stack_rollback", { name: "web1", rev: 1 })).toBe("safe");
+		expect(
+			riskOf("stack_rollback", { name: "web1", rev: 1, restoreFiles: false }),
+		).toBe("safe");
+		expect(
+			riskOf("stack_rollback", { name: "web1", rev: 1, restoreFiles: true }),
+		).toBe("always");
+		for (const level of AutonomyLevel.options)
+			expect(
+				decideApproval({ level, risk: "always", machineGranted: true }),
+			).toBe("ask");
+	});
+
+	test("a rollback that would delete or replace files is refused without restoreFiles, before any job starts", async () => {
+		const calls: string[] = [];
+		// a result, not a failure: the file names come from the stack folder, so they travel only in a (fenced) result
+		const text = await run(
+			"stack_rollback",
+			{ name: "web1", rev: 1 },
+			toolCtx({ caller: planCaller(calls, PLAN) }),
+		);
+		expect(text).toContain("Not rolled back");
+		expect(text).toContain(
+			"replaces 1, creates 1 and deletes 2 files of the stack web1",
+		);
+		for (const path of ["app/main.txt", "old.txt", "new.txt", "notes/todo.md"])
+			expect(text).toContain(path);
+		expect(text).toContain("restoreFiles: true");
+		expect(calls).toEqual([`plan ${JSON.stringify({ name: "web1", rev: 1 })}`]);
+	});
+
+	test("a plan cut at its limit says how many more files there are", async () => {
+		const text = await run(
+			"stack_rollback",
+			{ name: "web1", rev: 1 },
+			toolCtx({ caller: planCaller([], { ...PLAN, total: 10 }) }),
+		);
+		expect(text).toContain("and 6 more");
+	});
+
+	test("with restoreFiles the same rollback runs", async () => {
+		const calls: string[] = [];
+		const text = await run(
+			"stack_rollback",
+			{ name: "web1", rev: 1, restoreFiles: true },
+			toolCtx({ caller: planCaller(calls, PLAN) }),
+		);
+		expect(text).toContain("Rollback of web1 to revision 1");
+		expect(calls).toContain("rollback");
+	});
+
+	test("a rollback that touches no files runs without the flag", async () => {
+		for (const plan of [
+			{ ...PLAN, replace: [], create: [], delete: [], total: 0 },
+			{
+				versioned: false,
+				note: "Files are not versioned for this kind of stack",
+				replace: [],
+				create: [],
+				delete: [],
+				total: 0,
+			},
+		]) {
+			const calls: string[] = [];
+			const text = await run(
+				"stack_rollback",
+				{ name: "web1", rev: 1 },
+				toolCtx({ caller: planCaller(calls, plan) }),
+			);
+			expect(text).toContain("Rollback of web1 to revision 1");
+			expect(calls).toContain("rollback");
+		}
+	});
+});
+
+describe("containers, images and volumes", () => {
+	test("container_power, image_pull and volume_create", async () => {
+		const containers = await h.host.docker.containers({ all: true });
+		const first = containers[0];
+		if (!first) throw new Error("the mock has no container");
+		expect(
+			await run("container_power", {
+				container: first.name,
+				action: "restart",
+			}),
+		).toContain("restart done");
+		expect(await run("image_pull", { ref: "busybox:1.36" })).toContain(
+			"succeeded",
+		);
+		expect(await run("volume_create", { name: "scratch1" })).toContain(
+			"Created the local volume",
+		);
+		expect(await run("volumes_list", {})).toContain("scratch1");
+		expect(() =>
+			defOf("image_pull").input.parse({ ref: "-bad" }),
+		).not.toThrow();
+		await expect(run("image_pull", { ref: "-bad" })).rejects.toThrow(
+			/input was refused/,
+		);
+	});
+
+	test("volume_delete removes one volume and needs no typed confirmation from the model", async () => {
+		await run("volume_create", { name: "scratch1" });
+		expect(await run("volume_delete", { name: "scratch1" })).toContain(
+			"Deleted the volume scratch1",
+		);
+		expect(await run("volumes_list", {})).not.toContain("scratch1");
+		await expect(run("volume_delete", { name: "scratch1" })).rejects.toThrow(
+			"No such volume",
+		);
+	});
+
+	test("volume_prune with names removes only those, and never a volume of a stack", async () => {
+		await run("volume_create", { name: "scratch1" });
+		await run("volume_create", { name: "scratch2" });
+		const owned = (await realCaller().docker.volumes.list()).find(
+			(v) => v.stack !== null,
+		);
+		const names = ["scratch1", ...(owned ? [owned.name] : []), "ghost1"];
+		const text = await run("volume_prune", { names });
+		expect(text).toContain("Deleted 1 volumes: scratch1");
+		expect(text).toContain("Not deleted");
+		expect(text).toContain("ghost1");
+		const left = await run("volumes_list", {});
+		expect(left).toContain("scratch2");
+		expect(left).not.toContain("scratch1");
+		if (owned) expect(left).toContain(owned.name);
+	});
+
+	test("volume_prune without names removes the unused volumes of no stack and keeps the others", async () => {
+		await run("volume_create", { name: "scratch1" });
+		const before = await realCaller().docker.volumes.list();
+		const text = await run("volume_prune", {});
+		expect(text).toContain("scratch1");
+		const after = await realCaller().docker.volumes.list();
+		expect(after.some((v) => v.name === "scratch1")).toBe(false);
+		for (const v of before.filter(
+			(x) => x.stack !== null || x.inUse || x.nfs || x.backup?.enabled,
+		))
+			expect(after.some((x) => x.name === v.name)).toBe(true);
+	});
+
+	test("volume_prune skips a volume the router refuses as in use, but lets every other error through (a stale login stays the recent-login error)", async () => {
+		const volume = (name: string) => ({
+			name,
+			driver: "local",
+			sizeBytes: 1,
+			stack: null,
+			inUse: false,
+			nfs: null,
+			backup: null,
+		});
+		const removed: string[] = [];
+		const make = (refuse: (name: string) => unknown) =>
+			fake({
+				docker: {
+					volumes: {
+						list: async () => [volume("keep1"), volume("gone1")],
+						remove: async (input: { name: string }) => {
+							const error = refuse(input.name);
+							if (error) throw error;
+							removed.push(input.name);
+							return { ok: true };
+						},
+					},
+				},
+			});
+		const conflict = new TRPCError({
+			code: "CONFLICT",
+			message: "in use",
+			cause: new NeoError("CONFLICT", "in use"),
+		});
+		const text = await run(
+			"volume_prune",
+			{},
+			toolCtx({ caller: make((n) => (n === "keep1" ? conflict : undefined)) }),
+		);
+		expect(text).toContain("Deleted 1 volumes: gone1");
+		expect(text).toContain("keep1");
+		expect(removed).toEqual(["gone1"]);
+	});
+
+	test("volume_prune skips a volume that vanished between the list and the remove, and still lists what it deleted", async () => {
+		const volume = (name: string) => ({
+			name,
+			driver: "local",
+			sizeBytes: 1,
+			stack: null,
+			inUse: false,
+			nfs: null,
+			backup: null,
+		});
+		const removed: string[] = [];
+		const caller = fake({
+			docker: {
+				volumes: {
+					list: async () => [volume("one"), volume("vanished"), volume("two")],
+					remove: async (input: { name: string }) => {
+						if (input.name === "vanished")
+							throw new TRPCError({
+								code: "NOT_FOUND",
+								message: "No such volume",
+								cause: new NeoError("NOT_FOUND", "No such volume"),
+							});
+						removed.push(input.name);
+						return { ok: true };
+					},
+				},
+			},
+		});
+		const text = await run("volume_prune", {}, toolCtx({ caller }));
+		expect(text).toContain("Deleted 2 volumes: one, two");
+		expect(text).toContain("vanished");
+		expect(removed).toEqual(["one", "two"]);
+	});
+
+	test("image_prune reports what went", async () => {
+		expect(await run("image_prune", { all: false })).toMatch(
+			/^Removed \d+ images, freed /,
+		);
+		expect(await run("image_prune", { all: true })).toMatch(
+			/^Removed \d+ images, freed /,
+		);
+	});
+
+	test("stack_delete removes the stack once its job ended", async () => {
+		await run("stack_create", {
+			name: "gone1",
+			source: inline(),
+			deploy: true,
+		});
+		await settled("gone1");
+		const text = await run("stack_delete", { name: "gone1" });
+		expect(text).toContain("Delete of gone1 succeeded.");
+		await waitFor(
+			async () =>
+				!(await realCaller().stacks.list()).some((s) => s.name === "gone1"),
+			"the stack to be gone",
+		);
+		// the typed confirmation is the stack's name, supplied by the tool
+		expect(
+			audits().some((a) => a.action === "stack.delete" && a.target === "gone1"),
+		).toBe(true);
+	});
+});
+
+describe("logs cap and abort", () => {
+	const snapshotOf = (count: number, text: (i: number) => string) =>
+		once({
+			kind: "snapshot",
+			lines: Array.from({ length: count }, (_, i) =>
+				logLine({ at: 1_800_000_000_000 + i, seq: i, text: text(i) }),
+			),
+		});
+
+	test("a huge log is cut to the newest lines that fit, and long lines are cut", async () => {
+		const caller = fake({
+			docker: {
+				logs: {
+					stream: async () =>
+						snapshotOf(500, (i) => `${i} ${"x".repeat(1000)}`),
+				},
+			},
+			stacks: { env: { list: async () => ({ vars: [] }) } },
+		});
+		const text = await run(
+			"stack_logs",
+			{ name: "web1", tail: 500 },
+			toolCtx({ caller }),
+		);
+		expect(text.length).toBeLessThan(21_000);
+		expect(text).toMatch(/The newest \d+ of 500 lines/);
+		expect(text).toContain("499 x");
+		expect(text).not.toContain("\n0 x");
+		expect(text).not.toContain("x".repeat(400));
+		// more lines than the tool allows are refused by the input
+		expect(() =>
+			defOf("stack_logs").input.parse({ name: "web1", tail: 501 }),
+		).toThrow();
+		expect(() =>
+			defOf("container_logs").input.parse({ container: "a", tail: 0 }),
+		).toThrow();
+	});
+
+	test("stack_logs filters by service", async () => {
+		const caller = fake({
+			docker: {
+				logs: { stream: async () => snapshotOf(3, (i) => `line ${i}`) },
+			},
+			stacks: { env: { list: async () => ({ vars: [] }) } },
+		});
+		const text = await run(
+			"stack_logs",
+			{ name: "web1", service: "db" },
+			toolCtx({ caller }),
+		);
+		expect(text).toBe("No log lines.");
+	});
+
+	test("logs end when the run stops, and the stream is closed", async () => {
+		let closed = false;
+		const stream = {
+			[Symbol.asyncIterator]: () => ({
+				next: () => never<IteratorResult<unknown>>(),
+				return: async () => {
+					closed = true;
+					return { done: true as const, value: undefined };
+				},
+			}),
+		};
+		const caller = fake({
+			docker: { logs: { stream: async () => stream } },
+			stacks: { env: { list: async () => ({ vars: [] }) } },
+		});
+		const abort = new AbortController();
+		setTimeout(() => abort.abort(), 30);
+		const started = Date.now();
+		const text = await run(
+			"stack_logs",
+			{ name: "web1" },
+			toolCtx({ caller, signal: abort.signal }),
+		);
+		expect(Date.now() - started).toBeLessThan(1500);
+		expect(text).toContain("Stopped");
+		await waitFor(() => closed, "the stream to be closed");
+	});
+
+	test("a call that was stopped before it began does nothing", async () => {
+		const calls: string[] = [];
+		const caller = fake({
+			docker: {
+				logs: {
+					stream: async () =>
+						track(
+							calls,
+							"stream",
+							snapshotOf(1, () => "x"),
+						),
+				},
+			},
+		});
+		const abort = new AbortController();
+		abort.abort();
+		const text = await run(
+			"stack_logs",
+			{ name: "web1" },
+			toolCtx({ caller, signal: abort.signal }),
+		);
+		expect(text).toContain("Stopped");
+		expect(calls).toEqual([]);
+	});
+});
+
+describe("abort while a job runs", () => {
+	const jobCaller = (calls: string[]) =>
+		fake({
+			stacks: {
+				get: async () => idleDetail,
+				compose: {
+					get: async () => ({
+						text: "services: {}",
+						sha256: "a".repeat(64),
+						readOnly: false,
+					}),
+					validate: async () => ({
+						ok: true,
+						issues: [],
+						risks: [],
+						services: [],
+						variables: [],
+					}),
+				},
+				deploy: async () => track(calls, "deploy", { jobId: JOB, rev: 2 }),
+				// a rollback that leaves the files alone (final I-2)
+				filesRestorePlan: async () => ({
+					versioned: false,
+					note: "Files are not versioned for this kind of stack",
+					replace: [],
+					create: [],
+					delete: [],
+					total: 0,
+				}),
+				rollback: async () => track(calls, "rollback", { jobId: JOB, rev: 2 }),
+				action: async () => track(calls, "action", { jobId: JOB }),
+				delete: async () => track(calls, "delete", { jobId: JOB }),
+			},
+			docker: {
+				images: { pull: async () => track(calls, "pull", { jobId: JOB }) },
+			},
+			jobs: { get: async () => runningJob },
+		});
+
+	for (const [tool, input] of [
+		["stack_deploy", { name: "web1" }],
+		["stack_rollback", { name: "web1", rev: 1 }],
+		["stack_power", { name: "web1", action: "restart" }],
+		["stack_delete", { name: "web1" }],
+		["image_pull", { ref: "busybox:1.36" }],
+	] as const)
+		test(`${tool} stops waiting when the run stops and says the job keeps running`, async () => {
+			const calls: string[] = [];
+			const abort = new AbortController();
+			setTimeout(() => abort.abort(), 40);
+			const started = Date.now();
+			const text = await run(
+				tool,
+				input,
+				toolCtx({ caller: jobCaller(calls), signal: abort.signal }),
+			);
+			expect(Date.now() - started).toBeLessThan(2000);
+			expect(text).toContain("Stopped waiting");
+			expect(text).toContain(JOB);
+			expect(calls).toHaveLength(1);
+		});
+
+	test("a job that is still running when the wait is over is reported as running", async () => {
+		const quick = createRegistry();
+		registerToolModules(quick, {}, [
+			createDockerTools({ pollMs: 5, deployWaitMs: 30 }),
+		]);
+		const def = quick.tool("stack_power");
+		if (!def) throw new Error("missing");
+		const text = (
+			await def.execute(
+				def.input.parse({ name: "web1", action: "stop" }),
+				toolCtx({ caller: jobCaller([]) }),
+			)
+		).text;
+		expect(text).toContain("still running");
+	});
+});
+
+describe("errors", () => {
+	test("a refusal of the panel is a short sentence; anything else goes up as it is", async () => {
+		await expect(
+			run("volume_delete", { name: "ghost1" }),
+		).rejects.toBeInstanceOf(ToolFailure);
+		const caller = fake({
+			stacks: {
+				list: async () => {
+					throw new Error("database exploded with /var/lib/neo/neo.db");
+				},
+			},
+		});
+		const error = await run("stacks_list", {}, toolCtx({ caller })).catch(
+			(e: unknown) => e,
+		);
+		expect(error).not.toBeInstanceOf(ToolFailure);
+		expect((error as Error).message).toContain("database exploded");
+	});
+
+	test("without Docker the answer is the panel's sentence", async () => {
+		const bare = {
+			...context(),
+			services: {},
+		} as unknown as Context;
+		const caller = appRouter.createCaller(bare) as Caller;
+		await expect(run("images_list", {}, toolCtx({ caller }))).rejects.toThrow(
+			"Docker is not enabled",
+		);
+	});
+});

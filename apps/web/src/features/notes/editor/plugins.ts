@@ -1,0 +1,56 @@
+// The plugin kit of the notes editor: the Plate playground template's `EditorKit` (MIT, see THIRD-PARTY-NOTICES.md) without
+// its AI and copilot kits, comments/discussion/suggestions, docx import and export, Markdown paste/export, mentions, emoji,
+// date, equation, table of contents, fonts, colours, alignment and line height.
+import { TrailingBlockPlugin } from "platejs";
+
+import { AutoformatKit } from "@/features/notes/editor/plugins/autoformat-kit";
+import { BasicBlocksKit } from "@/features/notes/editor/plugins/basic-blocks-kit";
+import { BasicMarksKit } from "@/features/notes/editor/plugins/basic-marks-kit";
+import { BlockMenuKit } from "@/features/notes/editor/plugins/block-menu-kit";
+import { BlockPlaceholderKit } from "@/features/notes/editor/plugins/block-placeholder-kit";
+import { CalloutKit } from "@/features/notes/editor/plugins/callout-kit";
+import { CodeBlockKit } from "@/features/notes/editor/plugins/code-block-kit";
+import { ColumnKit } from "@/features/notes/editor/plugins/column-kit";
+import { CursorOverlayKit } from "@/features/notes/editor/plugins/cursor-overlay-kit";
+import { DndKit } from "@/features/notes/editor/plugins/dnd-kit";
+import { ExitBreakKit } from "@/features/notes/editor/plugins/exit-break-kit";
+import { FixedToolbarKit } from "@/features/notes/editor/plugins/fixed-toolbar-kit";
+import { FloatingToolbarKit } from "@/features/notes/editor/plugins/floating-toolbar-kit";
+import { LinkKit } from "@/features/notes/editor/plugins/link-kit";
+import { ListKit } from "@/features/notes/editor/plugins/list-kit";
+import { MediaKit } from "@/features/notes/editor/plugins/media-kit";
+import { SlashKit } from "@/features/notes/editor/plugins/slash-kit";
+import { TableKit } from "@/features/notes/editor/plugins/table-kit";
+import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
+
+export const NotesEditorKit = [
+	// Elements
+	...BasicBlocksKit,
+	...CodeBlockKit,
+	...TableKit,
+	...ToggleKit,
+	...MediaKit,
+	...CalloutKit,
+	...ColumnKit,
+	...LinkKit,
+
+	// Marks
+	...BasicMarksKit,
+
+	// Block style
+	...ListKit,
+
+	// Editing
+	...SlashKit,
+	...AutoformatKit,
+	...CursorOverlayKit,
+	...BlockMenuKit,
+	...DndKit,
+	...ExitBreakKit,
+	TrailingBlockPlugin,
+
+	// UI
+	...BlockPlaceholderKit,
+	...FixedToolbarKit,
+	...FloatingToolbarKit,
+];

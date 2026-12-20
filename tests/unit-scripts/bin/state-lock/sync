@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in: records the call (the flush of a file system is not something a test can see).
+echo "sync $*" >>"$STUB_STATE/calls"

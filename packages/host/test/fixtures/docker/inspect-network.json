@@ -1,0 +1,97 @@
+[
+    {
+        "Name": "neo-proxy",
+        "Id": "13aefa7016730f6a08558eb6f2d474cdefcd56a7c74b1db6114da34d69bbd0ce",
+        "Created": "2026-11-04T19:30:02.711625382Z",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": {},
+            "Config": [
+                {
+                    "Subnet": "172.30.0.0/16",
+                    "Gateway": "172.30.0.1"
+                }
+            ]
+        },
+        "Internal": true,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {
+            "com.docker.network.bridge.name": "neo-proxy"
+        },
+        "Labels": {
+            "dev.neo.managed": "1"
+        },
+        "Containers": {},
+        "Status": {
+            "IPAM": {
+                "Subnets": {
+                    "172.30.0.0/16": {
+                        "IPsInUse": 3,
+                        "DynamicIPsAvailable": 65533
+                    }
+                }
+            }
+        }
+    },
+    {
+        "Name": "neo-t-fixture_default",
+        "Id": "8a978548c0721ce4e23ed9c60b4016dcb267e89cd8ae35eb4a84f9b06c4d8280",
+        "Created": "2026-11-04T19:48:36.500123342Z",
+        "Scope": "local",
+        "Driver": "bridge",
+        "EnableIPv4": true,
+        "EnableIPv6": false,
+        "IPAM": {
+            "Driver": "default",
+            "Options": null,
+            "Config": [
+                {
+                    "Subnet": "172.20.1.0/24",
+                    "Gateway": "172.20.1.1"
+                }
+            ]
+        },
+        "Internal": false,
+        "Attachable": false,
+        "Ingress": false,
+        "ConfigFrom": {
+            "Network": ""
+        },
+        "ConfigOnly": false,
+        "Options": {},
+        "Labels": {
+            "com.docker.compose.config-hash": "423ad211574d7f859a455da65fd68182ee820fb8f02bf92063a666464fb47557",
+            "com.docker.compose.network": "default",
+            "com.docker.compose.project": "neo-t-fixture",
+            "com.docker.compose.version": "5.7.0"
+        },
+        "Containers": {
+            "a531ce4ad551aef6dc112d44990c6a9b5ad53e0a08c7306f1318f28ca8b58171": {
+                "Name": "neo-t-fixture-web-1",
+                "EndpointID": "55365a288f00f9e71157eed9e936cba24e0b684238cc4c12e041051364f3d1f5",
+                "MacAddress": "a2:67:c2:2d:66:b6",
+                "IPv4Address": "172.20.1.2/24",
+                "IPv6Address": ""
+            }
+        },
+        "Status": {
+            "IPAM": {
+                "Subnets": {
+                    "172.20.1.0/24": {
+                        "IPsInUse": 4,
+                        "DynamicIPsAvailable": 252
+                    }
+                }
+            }
+        }
+    }
+]

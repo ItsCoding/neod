@@ -1,0 +1,281 @@
+import {
+	Activity,
+	AlertCircle,
+	AlertTriangle,
+	Archive,
+	ArrowDown,
+	ArrowLeft,
+	ArrowRight,
+	ArrowUp,
+	ArrowUpDown,
+	ArrowUpRight,
+	Camera,
+	ChartPie,
+	Check,
+	CheckCircle,
+	ChevronDown,
+	ChevronLeft,
+	ChevronRight,
+	ChevronsUpDown,
+	Circle,
+	CircleDot,
+	Clipboard,
+	Clock,
+	Cloud,
+	CodeXml,
+	Command,
+	Container,
+	Copy,
+	Cpu,
+	Database,
+	Disc,
+	Download,
+	ExternalLink,
+	Eye,
+	EyeOff,
+	FileText,
+	Folder,
+	Gauge,
+	GitBranch,
+	GitCommitHorizontal,
+	Globe,
+	Grid2x2 as Grid,
+	HardDrive,
+	Hash,
+	History,
+	Inbox,
+	Info,
+	Keyboard,
+	KeyRound,
+	Layers,
+	LayoutDashboard,
+	Link,
+	List,
+	Loader,
+	Lock,
+	LockOpen,
+	LogOut,
+	Maximize,
+	MemoryStick,
+	MessageSquare,
+	Minimize,
+	Minus,
+	Monitor,
+	MonitorSmartphone,
+	Moon,
+	MoreHorizontal,
+	MoreVertical,
+	Network,
+	NotebookText,
+	Package,
+	PanelLeft,
+	Pause,
+	Pencil,
+	Pin,
+	Play,
+	Plug,
+	Plus,
+	Power,
+	RefreshCw,
+	Rocket,
+	RotateCw,
+	Search,
+	Send,
+	Server,
+	Settings,
+	Share2,
+	Shield,
+	ShieldAlert,
+	ShieldCheck,
+	SlidersHorizontal,
+	Smartphone,
+	Sparkles,
+	Square,
+	Sun,
+	Tag,
+	Terminal,
+	Trash2,
+	Undo2,
+	Upload,
+	Waypoints,
+	Wifi,
+	Wrench,
+	X,
+	XCircle,
+	Zap,
+} from "lucide-react";
+import type { ComponentType, SVGProps } from "react";
+import { cn } from "@/lib/utils";
+
+/*
+ * One icon per concept (v1 polish, rule 1). The map the sidebars follow; a new row picks its icon from here:
+ *
+ *   concept                         icon                 not
+ *   Network app, network segments   network              NAS shares, Docker networks, Settings > Network
+ *   NAS shares                      hard-drive           network
+ *   Mounts                          plug                 server
+ *   Docker networks                 share-2              network
+ *   Settings > Network              wifi                 network
+ *   Network devices                 monitor-smartphone
+ *   Traffic / Activity              activity
+ *   Speed                           gauge
+ *   Automation, schedules           clock
+ *   Connectivity (checks)           globe                (the Web apps use their own tiles)
+ *   Machine (VM)                    monitor              VM reserve (memory)
+ *   VM reserve                      memory               monitor
+ *   Stack                           layers
+ *   Container                       container
+ *   Image                           package
+ *   Volume                          database
+ *   Host, System, backup target     server
+ *   Overview                        dashboard
+ *   Processes                       list
+ *   Hardware                        cpu
+ *   Disk space                      pie-chart            layers
+ *   Vulnerabilities                 shield-alert
+ *   Changelogs, notes pages         file-text
+ *   Auto-update                     refresh
+ *   Terminal session                terminal
+ *   Assistant chat                  message-square
+ *   Wake a device                   power
+ *   History                         history, inbox (Drop)
+ */
+
+// click dummy icon name -> lucide equivalent (the dummy set is lucide-style, so every name used by
+// the design system has one). Add more names here as pages need them.
+const ICONS = {
+	archive: Archive,
+	"arrow-right": ArrowRight,
+	cloud: Cloud,
+	container: Container,
+	database: Database,
+	"external-link": ExternalLink,
+	globe: Globe,
+	hash: Hash,
+	link: Link,
+	lock: Lock,
+	unlock: LockOpen,
+	package: Package,
+	"panel-left": PanelLeft,
+	edit: Pencil,
+	plug: Plug,
+	refresh: RefreshCw,
+	rocket: Rocket,
+	server: Server,
+	"shield-check": ShieldCheck,
+	sliders: SlidersHorizontal,
+	stop: Square,
+	tag: Tag,
+	tunnel: Waypoints,
+	wrench: Wrench,
+	"alert-circle": AlertCircle,
+	"alert-triangle": AlertTriangle,
+	"arrow-down": ArrowDown,
+	"arrow-left": ArrowLeft,
+	"arrow-up": ArrowUp,
+	"arrow-up-right": ArrowUpRight,
+	"arrows-up-down": ArrowUpDown,
+	camera: Camera,
+	check: Check,
+	"check-circle": CheckCircle,
+	"chevron-down": ChevronDown,
+	"chevron-left": ChevronLeft,
+	"chevron-right": ChevronRight,
+	"chevrons-up-down": ChevronsUpDown,
+	code: CodeXml,
+	command: Command,
+	copy: Copy,
+	cpu: Cpu,
+	dashboard: LayoutDashboard,
+	download: Download,
+	eye: Eye,
+	"eye-off": EyeOff,
+	"file-text": FileText,
+	folder: Folder,
+	git: GitBranch,
+	grid: Grid,
+	"hard-drive": HardDrive,
+	inbox: Inbox,
+	info: Info,
+	key: KeyRound,
+	keyboard: Keyboard,
+	cd: Disc,
+	circle: Circle,
+	clock: Clock,
+	pause: Pause,
+	pin: Pin,
+	play: Play,
+	power: Power,
+	layers: Layers,
+	list: List,
+	loader: Loader,
+	"log-out": LogOut,
+	memory: MemoryStick,
+	minus: Minus,
+	monitor: Monitor,
+	moon: Moon,
+	"more-horizontal": MoreHorizontal,
+	"more-vertical": MoreVertical,
+	network: Network,
+	activity: Activity,
+	notebook: NotebookText,
+	plus: Plus,
+	restart: RotateCw,
+	search: Search,
+	settings: Settings,
+	shield: Shield,
+	sun: Sun,
+	terminal: Terminal,
+	trash: Trash2,
+	undo: Undo2,
+	clipboard: Clipboard,
+	"circle-dot": CircleDot,
+	"git-commit": GitCommitHorizontal,
+	maximize: Maximize,
+	minimize: Minimize,
+	send: Send,
+	smartphone: Smartphone,
+	sparkles: Sparkles,
+	upload: Upload,
+	x: X,
+	"x-circle": XCircle,
+	zap: Zap,
+	gauge: Gauge,
+	history: History,
+	"message-square": MessageSquare,
+	"monitor-smartphone": MonitorSmartphone,
+	"pie-chart": ChartPie,
+	"share-2": Share2,
+	"shield-alert": ShieldAlert,
+	wifi: Wifi,
+} satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
+
+export type IconName = keyof typeof ICONS;
+/** Every icon of the set (the app icon picker offers them). */
+export const ICON_NAMES = Object.keys(ICONS) as IconName[];
+export type IconSize = "xs" | "sm" | "lg" | "xl";
+
+/** Decorative icon (`.i` from the design system). Pass `label` to make it meaningful. */
+export function Icon({
+	name,
+	size,
+	className,
+	spin,
+	label,
+}: {
+	name: IconName;
+	size?: IconSize;
+	className?: string;
+	spin?: boolean;
+	label?: string;
+}) {
+	const Glyph = ICONS[name];
+	return (
+		<Glyph
+			className={cn("i", size && `i-${size}`, spin && "spin", className)}
+			aria-hidden={label ? undefined : true}
+			aria-label={label}
+			role={label ? "img" : undefined}
+		/>
+	);
+}

@@ -1,0 +1,4 @@
+// Written by neo (Settings > Updates > Automatic security updates, switched off). This file replaces the one that switched them on.
+// The unattended-upgrades package ships its own 20auto-upgrades with the daily upgrade turned on. This file is read after it
+// (its name sorts later), so the daily upgrade stays off until the switch on the page is turned on again, or this file is deleted.
+APT::Periodic::Unattended-Upgrade "0";

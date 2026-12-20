@@ -1,0 +1,22 @@
+{
+	"Version": "1.78.1-t0123456789-g0123456789ab",
+	"BackendState": "Running",
+	"AuthURL": "",
+	"TailscaleIPs": ["100.64.0.7", "fd7a:115c:a1e0::7"],
+	"Self": {
+		"ID": "n1234567CNTRL",
+		"HostName": "neo",
+		"DNSName": "neo.example-tailnet.ts.net.",
+		"OS": "linux",
+		"TailscaleIPs": ["100.64.0.7", "fd7a:115c:a1e0::7"],
+		"Online": true
+	},
+	"Health": [],
+	"MagicDNSSuffix": "example-tailnet.ts.net",
+	"CurrentTailnet": {
+		"Name": "example-tailnet.ts.net",
+		"MagicDNSSuffix": "example-tailnet.ts.net",
+		"MagicDNSEnabled": true
+	},
+	"Peer": {}
+}

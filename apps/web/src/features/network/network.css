@@ -1,0 +1,139 @@
+/* Network app: the frame of its pages. Prefix .net- ; tokens only. The moved views keep their own stylesheets (.nf, .cn, .sp). */
+.net {
+	max-width: 1180px;
+	margin-inline: auto;
+}
+.net-body {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.net-tools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.net-search {
+	flex: 1 1 180px;
+	min-width: 0;
+}
+.net-chips {
+	display: flex;
+	gap: 6px;
+}
+.net-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.net-name-t {
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.net-name-s {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.net-mac {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.net-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+/* A state toggle that is on (Pinned) looks on. */
+.net .btn[aria-pressed="true"] {
+	background: var(--accent-soft);
+	border-color: var(--accent-line);
+	color: var(--accent);
+}
+.net-pin {
+	display: inline-flex;
+	color: var(--accent);
+}
+/* The wake status sits on its own line under the buttons, so the row does not shift when it appears. */
+.net-actions .net-wake {
+	display: contents;
+}
+.net-actions .net-wake-state {
+	order: 99;
+	flex-basis: 100%;
+}
+.net-wake {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.net-wake-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.net-strip svg {
+	display: block;
+	width: 100%;
+	height: 56px;
+}
+.net-strip-track {
+	fill: var(--track);
+	opacity: 0.5;
+}
+.net-strip-track[data-observed="false"] {
+	opacity: 0.2;
+}
+.net-strip-on {
+	fill: var(--ok);
+}
+.net-strip-cap {
+	display: flex;
+	justify-content: space-between;
+	margin-top: 4px;
+}
+.net-strip-sum {
+	margin: 8px 0 0;
+	font-weight: 500;
+}
+.net-spark {
+	display: block;
+	width: 100%;
+	height: 56px;
+}
+.net-spark-line {
+	fill: none;
+	stroke: var(--accent);
+	stroke-width: 1.5;
+	vector-effect: non-scaling-stroke;
+}
+.net-spark-area {
+	fill: var(--accent);
+	opacity: 0.15;
+}
+.net-flows {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.net-flows li {
+	display: flex;
+	gap: 10px;
+	align-items: baseline;
+}
+.net-flows li > :first-child {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.net-flow-b {
+	font-variant-numeric: tabular-nums;
+}

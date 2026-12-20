@@ -1,0 +1,247 @@
+import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import { type TouchEvent, useEffect, useRef, useState } from "react";
+import { Icon } from "@/components/icons";
+import { Button } from "@/components/ui/button";
+import { onResume } from "@/features/native/resume";
+import { AttachButton } from "./AttachButton";
+import { SessionSwitcher } from "./SessionSwitcher";
+import { connection } from "./StatusBar";
+import { dotKind, StateDot } from "./TabStrip";
+import type { TerminalSocket } from "./useTerminalSocket";
+import { VsCodeMenu } from "./VsCodeMenu";
+import { FONT_MAX, FONT_MIN } from "./xterm";
+
+/** A downward swipe this long, mostly vertical, is "scroll back": it opens the history. */
+const SWIPE_PX = 60;
+/** A socket that was away this long is assumed dead after waking, and is reconnected even if it still says live. */
+const STALE_AFTER_MS = 10_000;
+
+/**
+ * Phone header: the session switcher, detach (or leave, for a mirror) and history. Replaces the desktop tab strip and
+ * toolbar below 720 px.
+ */
+export function PhoneHeader({
+	socket,
+	name,
+	sessionId,
+	sessions,
+	device,
+	onOpen,
+	onBack,
+	onDetach,
+	onHistory,
+	filesAvailable = true,
+	filesTip,
+	onOpenFiles,
+	onClipboard,
+	onAttach,
+}: {
+	socket: TerminalSocket;
+	name: string;
+	sessionId: string;
+	sessions: readonly TerminalSession[] | undefined;
+	device: DeviceInfo;
+	onOpen: (id: string) => void;
+	/** The session is a screen of the phone app: the way up to the sessions (the dock and navigation bar come back). */
+	onBack?: () => void;
+	onDetach: () => void;
+	onHistory: () => void;
+	/** False for a session whose files cannot be reached from here (a machine that is stopped or has no terminal access). */
+	filesAvailable?: boolean;
+	/** Where the files are, or why they cannot be reached. */
+	filesTip?: string;
+	/** Opens the Files app at the session's folder (the remote view for a session on a machine). */
+	onOpenFiles?: () => void;
+	onClipboard: () => void;
+	/** Files chosen with the Attach button: uploaded to the session's machine and their paths typed into the session. */
+	onAttach?: (files: File[]) => void;
+}) {
+	const [switching, setSwitching] = useState(false);
+	const current = sessions?.find((s) => s.id === sessionId);
+	const { text } = connection(socket);
+	return (
+		<div className="trm-ph">
+			{onBack ? (
+				<Button
+					variant="ghost"
+					iconOnly
+					icon="chevron-left"
+					aria-label="Back to Sessions"
+					className="trm-ph-k"
+					onClick={onBack}
+				/>
+			) : null}
+			<button
+				type="button"
+				className="trm-ph-sw"
+				aria-label="Switch session"
+				aria-haspopup="dialog"
+				onClick={() => setSwitching(true)}
+			>
+				<StateDot kind={current ? dotKind(current, device) : "det"} />
+				<span className="trm-ph-n">
+					<b>{name}</b>
+					<small>{text}</small>
+				</span>
+				<Icon name="chevrons-up-down" size="sm" />
+			</button>
+			{socket.state === "live" ? (
+				<Button size="sm" icon="log-out" onClick={onDetach}>
+					{socket.role === "mirror" ? "Leave" : "Detach"}
+				</Button>
+			) : null}
+			{onAttach ? (
+				<AttachButton iconOnly className="trm-ph-k" onFiles={onAttach} />
+			) : null}
+			{onOpenFiles ? (
+				<Button
+					variant="ghost"
+					iconOnly
+					icon="folder"
+					aria-label="Files"
+					title={filesTip}
+					className={filesAvailable ? "trm-ph-k" : "trm-ph-k trm-files-off"}
+					// Not `disabled`: the reason (the title) stays readable, as in the desktop toolbar.
+					aria-disabled={filesAvailable ? undefined : true}
+					onClick={filesAvailable ? onOpenFiles : undefined}
+				/>
+			) : null}
+			<VsCodeMenu
+				sessionId={sessionId}
+				role={socket.role}
+				live={socket.state === "live"}
+				iconOnly
+				hideWhenOff
+			/>
+			<Button
+				variant="ghost"
+				iconOnly
+				icon="clipboard"
+				aria-label="Clipboard history"
+				className="trm-ph-k"
+				onClick={onClipboard}
+			/>
+			<Button
+				variant="ghost"
+				iconOnly
+				icon="file-text"
+				aria-label="History"
+				className="trm-ph-k"
+				onClick={onHistory}
+			/>
+			<SessionSwitcher
+				open={switching}
+				onOpenChange={setSwitching}
+				currentId={sessionId}
+				sessions={sessions}
+				device={device}
+				onOpen={onOpen}
+			/>
+		</div>
+	);
+}
+
+/** Connection, terminal size and text size, under the terminal on the phone. */
+export function PhoneStatus({
+	socket,
+	size,
+	fontSize,
+	onFontSize,
+}: {
+	socket: TerminalSocket;
+	size: { cols: number; rows: number };
+	fontSize: number;
+	onFontSize: (px: number) => void;
+}) {
+	const { tone, text } = connection(socket);
+	return (
+		<div className="trm-pstat">
+			<span className={`trm-conn is-${tone}`}>{text}</span>
+			<span className="trm-st-i mono">
+				{size.cols}×{size.rows}
+			</span>
+			<span className="grow" />
+			<fieldset className="trm-fs" aria-label="Text size">
+				<button
+					type="button"
+					aria-label="Smaller text"
+					disabled={fontSize <= FONT_MIN}
+					onClick={() => onFontSize(fontSize - 1)}
+				>
+					A<small>−</small>
+				</button>
+				<span className="mono">{fontSize}</span>
+				<button
+					type="button"
+					aria-label="Larger text"
+					disabled={fontSize >= FONT_MAX}
+					onClick={() => onFontSize(fontSize + 1)}
+				>
+					A<small>+</small>
+				</button>
+			</fieldset>
+		</div>
+	);
+}
+
+/** Touch handlers for the terminal: a downward swipe (scrolling back) calls `onHistory` once per gesture. */
+export function useSwipeToHistory(onHistory: (() => void) | undefined) {
+	const start = useRef<{ x: number; y: number } | null>(null);
+	return {
+		onTouchStart(event: TouchEvent<HTMLElement>) {
+			const touch = event.touches[0];
+			start.current = touch ? { x: touch.clientX, y: touch.clientY } : null;
+		},
+		onTouchMove(event: TouchEvent<HTMLElement>) {
+			const from = start.current;
+			const touch = event.touches[0];
+			if (!from || !touch || !onHistory) return;
+			const dx = touch.clientX - from.x;
+			const dy = touch.clientY - from.y;
+			if (dy > SWIPE_PX && dy > Math.abs(dx) * 2) {
+				start.current = null;
+				onHistory();
+			}
+		},
+	};
+}
+
+/**
+ * After the phone sleeps the socket may be gone without a close event. On waking (visible again, `pageshow`, `online`)
+ * a reconnecting socket is retried at once and a live one that was away for a while is replaced. The new `hello` resets
+ * the terminal, and the server's redraw is what is shown, so nothing is replayed twice.
+ */
+export function useReconnectOnWake(
+	socket: Pick<TerminalSocket, "state" | "retry">,
+	enabled: boolean,
+) {
+	const latest = useRef(socket);
+	latest.current = socket;
+	useEffect(() => {
+		if (!enabled) return;
+		let hiddenAt: number | null = null;
+		const noteHidden = () => {
+			if (document.visibilityState === "hidden") hiddenAt ??= Date.now();
+		};
+		const reconnect = () => {
+			const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+			hiddenAt = null;
+			const { state, retry } = latest.current;
+			if (
+				state === "reconnecting" ||
+				(state === "live" && away >= STALE_AFTER_MS)
+			) {
+				retry();
+			}
+		};
+		document.addEventListener("visibilitychange", noteHidden);
+		window.addEventListener("online", reconnect);
+		// The app is back in front (visible again, or restored from the back/forward cache): the shell's own resume event.
+		const stopResume = onResume(reconnect);
+		return () => {
+			document.removeEventListener("visibilitychange", noteHidden);
+			window.removeEventListener("online", reconnect);
+			stopResume();
+		};
+	}, [enabled]);
+}

@@ -1,0 +1,16 @@
+// neo: lets the service user "neo" start, stop and restart exactly the gateway's units and nothing else. neo writes the
+// configuration of Caddy and of the two dnsmasq instances itself; after a change of a DNS configuration (or a Caddy
+// that must be started again) it asks systemd to restart the unit.
+//
+// Security note for reviewers: polkit sees only the unit NAME and the verb. The four units are fixed files that root
+// installed (users neo-caddy, neo-dns and neo-cloudflared, sandboxed), so this grants neo no more than the right to restart them.
+// The list below is the same list as GATEWAY_UNITS in packages/host/src/real/units.ts: a unit test keeps the two equal
+// (phase 3 added neo-cloudflared.service to both, 3.12). No pattern, no other verb ("kill", "reload-or-restart", "enable", ...),
+// no other user; tests assert neo cannot restart ssh.service or a unit that merely starts with one of these names.
+polkit.addRule(function (action, subject) {
+  if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "neo") return polkit.Result.NOT_HANDLED;
+  var GATEWAY_UNITS = ["neo-caddy.service", "neo-dns-ts.service", "neo-dns-lan.service", "neo-cloudflared.service", "neo-drop-files.service"];
+  var unit = action.lookup("unit"), verb = action.lookup("verb");
+  if (unit && GATEWAY_UNITS.indexOf(unit) !== -1 && (verb === "start" || verb === "stop" || verb === "restart")) return polkit.Result.YES;
+  return polkit.Result.NOT_HANDLED;
+});

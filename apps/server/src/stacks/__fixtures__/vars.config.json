@@ -1,0 +1,37 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default",
+			"ipam": {}
+		}
+	},
+	"services": {
+		"api": {
+			"command": ["sleep", "3600"],
+			"entrypoint": null,
+			"environment": {
+				"A": "x",
+				"B": "$$B",
+				"C": "1",
+				"DB": ""
+			},
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			}
+		},
+		"worker": {
+			"command": ["sleep", "3600"],
+			"entrypoint": null,
+			"environment": {
+				"A": "y",
+				"OPT": "fallback"
+			},
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			}
+		}
+	}
+}

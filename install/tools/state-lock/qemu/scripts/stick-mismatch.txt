@@ -1,0 +1,9 @@
+bind 'set enable-bracketed-paste off'
+export IN='dry run password one 2026'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+r() { local n="$1" rc; shift; printf '%s\n' "$IN" "$IN" "$IN" "nothing" "" | "$@" > /tmp/r.out 2>&1; rc=$?; echo "REFUSAL $n rc=$rc :: $(tr '\n' ' ' < /tmp/r.out | cut -c1-600)"; }
+#timeout 600
+r oldstick neo-convert --root ${SSD}1 --usb $USB
+lsblk -r -o NAME,SIZE,TYPE,PARTLABEL
+echo "STICK DONE"

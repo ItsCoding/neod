@@ -1,0 +1,1755 @@
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import {
+	type ComposeProject,
+	type ContainerRecord,
+	type DockerDriver,
+	type DockerEvent,
+	withProjectEnv,
+} from "@neo/host";
+import {
+	type ApprovalInput,
+	type ComposeCheck,
+	ComposeFileName,
+	type ComposeGetResult,
+	type ComposeIssue,
+	type ComposeSaveInput,
+	type ComposeService,
+	type ComposeValidateInput,
+	type Container,
+	type CreateStackInput,
+	type DeleteStackInput,
+	type DeployedView,
+	type DeployInput,
+	type Deployment,
+	type DeployResultView,
+	type DetachGitInput,
+	type DetachGitResult,
+	type EnvVarInput,
+	type FilesDiff,
+	type FilesDiffInput,
+	type FilesRestorePlan,
+	type FilesRestorePlanInput,
+	type FilesStatus,
+	NeoError,
+	ONESHOT_LABEL,
+	type PathEntry,
+	type Revision,
+	type RollbackInput,
+	type Stack,
+	type StackActionInput,
+	type StackDetail,
+	type StackIconRef,
+	type StackName,
+	type StackOp,
+	type StackSettingsInput,
+	type StackSource,
+	type StackState,
+	type StacksEvent,
+} from "@neo/shared";
+import { writeSeeds } from "../catalog/seeds.js";
+import type { Db } from "../db/open.js";
+import { ValueRedactor } from "../jobs/redact.js";
+import type { JobService } from "../jobs/service.js";
+import { newJobId } from "../jobs/service.js";
+import { OpQueue } from "../ops/queue.js";
+import { defaultLabel } from "../publishing/routes.js";
+import type { SecretStore } from "../secrets/store.js";
+import {
+	type AnalyzeContext,
+	analyzeCompose,
+	externalInventory,
+	variablesOf,
+} from "./analyze.js";
+import {
+	readTextOrNull,
+	sha256Hex,
+	writeComposeFile,
+	writeFileAtomic,
+} from "./compose-file.js";
+import { type AutoTrigger, type DeployedHook, Deployer } from "./deploy.js";
+import { StackEnv } from "./env.js";
+import { writeEnvFile } from "./envfile.js";
+import { protectedPaths } from "./files-protect.js";
+import { StackFiles } from "./files-snapshot.js";
+import { deployedFootprints } from "./footprint.js";
+import { listDeployments, pruneDeployments } from "./history.js";
+import {
+	composeProjectOf,
+	type StackLayout,
+	type StackRoots,
+	stackLayout,
+} from "./layout.js";
+import { seedMockStacks, stopSeededStoppedStacks } from "./mock-seed.js";
+import { panelMountsOf } from "./mounts.js";
+import {
+	browsePaths,
+	checkDirectoryReal,
+	checkDirectorySource,
+	DIRECTORY_ROOTS,
+} from "./paths.js";
+import { acknowledgeable, DEFAULT_POLICY, type Policy } from "./risk.js";
+import type { StorageGates } from "./storage-gate.js";
+import {
+	type RevisionRow,
+	type StackPatch,
+	type StackRow,
+	StackStore,
+} from "./store.js";
+
+/** The shares of 2c's `StorageService` that Docker may use (purpose `docker`). */
+export interface NasShares {
+	list(): Promise<
+		{ name: string; path: string; mounted: boolean; readOnly?: boolean }[]
+	>;
+}
+
+export interface StackServiceOptions {
+	db: Db;
+	docker: DockerDriver;
+	jobs: JobService;
+	secrets: SecretStore;
+	roots: StackRoots;
+	/** The address plan and projects root the compose policy judges by (default: the D6 values). */
+	policy?: Policy;
+	clock: () => number;
+	/** 2c `AppServices.storage`; without it no share is listed and every `/mnt/neo/...` bind is a `nas-path` error. */
+	storage?: NasShares;
+	mode: "mock" | "real";
+	/** Insert the dummy's five stacks when the table is empty (`NEO_HOST=mock`). */
+	seedMock?: boolean;
+	/** Where `validate` makes its private project folders (default: the OS temp directory). */
+	tmpDir?: string;
+	/** Directory sources must be below one of these (default `/srv`, `/mnt`, `/opt/stacks`). */
+	directoryRoots?: readonly string[];
+	onError?: (error: unknown) => void;
+	/** The stack files' snapshots (default: the repositories under `roots.state`). */
+	files?: StackFiles;
+}
+
+/** What the NAS storage of 3.18 gives the stack engine (set with `attachNas`, because the watch needs the engine too). */
+export interface NasHooks {
+	gates: StorageGates;
+	/** The host paths of the stack that may be on a NAS share (compose file, override, panel mounts, NFS volumes). */
+	pathsOf(row: StackRow): Promise<string[]>;
+	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
+	refused(row: StackRow, message: string): void;
+	/** The owner stopped the stack: forget that it wants it running. */
+	stopped(row: StackRow): void;
+	/** Wanted, not running, and a dependency is not ready. */
+	waiting(row: StackRow): boolean;
+}
+
+/** What a running job says about a stack. */
+export interface BusyOp {
+	op: StackOp;
+	jobId: string | null;
+	since: number;
+}
+
+const WINDOW_MS = 10 * 60_000;
+
+/** Restarts of each container over the last 10 minutes, from the counts Docker reports at each look. */
+class RestartTracker {
+	private readonly samples = new Map<string, { at: number; count: number }[]>();
+
+	observe(containers: ContainerRecord[], now: number): Map<string, number> {
+		const out = new Map<string, number>();
+		const live = new Set(containers.map((c) => c.id));
+		for (const id of [...this.samples.keys()])
+			if (!live.has(id)) this.samples.delete(id);
+		for (const c of containers) {
+			const list = (this.samples.get(c.id) ?? []).filter(
+				(s) => now - s.at <= WINDOW_MS,
+			);
+			const last = list.at(-1);
+			if (!last || last.count !== c.restartCount)
+				list.push({ at: now, count: c.restartCount });
+			this.samples.set(c.id, list);
+			const first = list[0];
+			out.set(c.id, first ? Math.max(0, c.restartCount - first.count) : 0);
+		}
+		return out;
+	}
+}
+
+/** A one-shot that ended well: its work is done, it is not a part of the stack that is down. */
+export function finishedOneShot(c: ContainerRecord): boolean {
+	return (
+		c.labels[ONESHOT_LABEL] !== undefined &&
+		c.state === "exited" &&
+		c.exitCode === 0
+	);
+}
+
+/** The state of a stack from its containers (or from the job that is working on it). */
+export function deriveState(
+	containers: { state: string; restarts10m: number }[],
+	busy: StackOp | null,
+): StackState {
+	if (busy) {
+		if (
+			busy === "down" ||
+			busy === "stop" ||
+			busy === "delete" ||
+			busy === "pause"
+		)
+			return "stopping";
+		if (
+			busy === "up" ||
+			busy === "start" ||
+			busy === "restart" ||
+			busy === "unpause"
+		)
+			return "starting";
+		if (busy === "deploy" || busy === "rollback" || busy === "pull")
+			return "updating";
+	}
+	if (containers.length === 0) return "stopped";
+	if (containers.some((c) => c.state === "restarting" || c.restarts10m >= 3))
+		return "crashloop";
+	const up = containers.filter((c) => c.state === "running").length;
+	if (up === containers.length) return "running";
+	if (up === 0) return "stopped";
+	return "partial";
+}
+
+// A backup or restore of a stack (4.4) counts as work on the project: a deploy, an action or a delete waits for it.
+const PROJECT_KINDS = [
+	"stack.deploy",
+	"stack.action",
+	"stack.delete",
+	"volume.backup",
+	"volume.restore",
+	"dump.restore",
+	// B4: restored files replace live data in place (with the stack stopped): nothing else may touch the stack meanwhile
+	"files.restore",
+] as const;
+
+export type StackEvents = {
+	change: [StacksEvent];
+};
+
+/**
+ * The stack model: rows (`StackStore`), the layout of each stack's folders, compose analysis (`validate`), and a view
+ * of every stack from Docker's containers. Docker stays the source of truth for containers (D10): the state is derived
+ * on each read, and `docker.watch` only tells when to read again. Mutations of one stack are serialised through
+ * `queue` (key `stack:<name>`), and a retried request with the same `opId` gets the first answer.
+ */
+export class StackService {
+	readonly events = new EventEmitter<StackEvents>();
+	readonly store: StackStore;
+	readonly env: StackEnv;
+	readonly queue: OpQueue<StackOp>;
+	readonly deployer: Deployer;
+	readonly roots: StackRoots;
+	/** The snapshots of the inline stacks' files (`files-snapshot.ts`). */
+	readonly files: StackFiles;
+	private readonly opts: StackServiceOptions;
+	private readonly restarts = new RestartTracker();
+	private readonly analysed = new Map<
+		string,
+		{ services: ComposeService[]; variables: ComposeCheck["variables"] }
+	>();
+	private readonly deletedHooks: ((stack: StackRow) => void | Promise<void>)[] =
+		[];
+	private nas: NasHooks | null = null;
+	private unwatch: (() => void) | null = null;
+	private timers = new Map<string, ReturnType<typeof setTimeout>>();
+	private stopped = false;
+
+	constructor(opts: StackServiceOptions) {
+		this.opts = opts;
+		this.roots = opts.roots;
+		this.files =
+			opts.files ??
+			new StackFiles({ stateRoot: opts.roots.state, clock: opts.clock });
+		this.store = new StackStore(opts.db);
+		this.env = new StackEnv(
+			opts.db,
+			this.store,
+			opts.secrets,
+			{
+				require: (name) => this.require(name),
+				layoutOf: (row) => this.layoutOf(row),
+				variables: (row) => this.variablesOf(row),
+				changed: (row) => {
+					this.analysed.delete(row.id);
+					this.touch(row.name);
+				},
+			},
+			opts.clock,
+		);
+		this.queue = new OpQueue<StackOp>({
+			clock: opts.clock,
+			onChange: (key) => this.touch(key.replace(/^stack:/, "")),
+		});
+		this.events.setMaxListeners(100);
+		this.deployer = new Deployer({
+			store: this.store,
+			env: this.env,
+			jobs: opts.jobs,
+			clock: opts.clock,
+			layoutOf: (row) => this.layoutOf(row),
+			composeText: (row) => this.composeText(row),
+			busy: (name) => this.busyByName().get(name),
+			nasMounts: async () =>
+				((await opts.storage?.list().catch(() => [])) ?? []).filter(
+					(share) => share.name.length <= 100 && share.path.startsWith("/"),
+				),
+			gate: (row) => this.nasGate(row),
+			stopped: (row) => this.nas?.stopped(row),
+			touch: (name) => this.touch(name),
+			onError: (error) => opts.onError?.(error),
+		});
+		this.startCreateDeploy = async (row) =>
+			(await this.deployer.start(row, { trigger: "create", acknowledge: [] }))
+				.jobId;
+	}
+
+	// ---- NAS storage (3.18) ----
+
+	attachNas(hooks: NasHooks): void {
+		this.nas = hooks;
+	}
+
+	/** Refuses a deploy or start while storage the stack needs is not there; nothing is created on the way. */
+	private async nasGate(row: StackRow): Promise<void> {
+		const nas = this.nas;
+		if (!nas) return;
+		const deps = nas.gates.depsOf(await nas.pathsOf(row));
+		if (deps.length === 0) return;
+		const bad = await nas.gates.firstNotReady(deps);
+		if (!bad) return;
+		// a stack that never ran has nothing to start later; a deployed one starts when the storage is back
+		if (row.deployedRev !== null) {
+			nas.refused(row, bad.message);
+			this.touch(row.name);
+		}
+		throw new NeoError("CONFLICT", bad.message);
+	}
+
+	private stateOf(
+		row: StackRow,
+		containers: { state: string; restarts10m: number }[],
+		busy: StackOp | null,
+	): StackState {
+		const state = deriveState(containers, busy);
+		return !busy && state !== "running" && this.nas?.waiting(row)
+			? "waiting-nas"
+			: state;
+	}
+
+	// ---- lifecycle ----
+
+	/** Subscribes to Docker's events; every stack is read again when one of its containers changes. */
+	async start(): Promise<void> {
+		this.stopped = false;
+		if (this.opts.seedMock && seedMockStacks(this))
+			await stopSeededStoppedStacks(this.opts.docker);
+		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
+	}
+
+	stop(): void {
+		this.stopped = true;
+		this.unwatch?.();
+		this.unwatch = null;
+		for (const timer of this.timers.values()) clearTimeout(timer);
+		this.timers.clear();
+	}
+
+	private readonly settingsHooks: Array<
+		(id: string, patch: StackSettingsInput["patch"]) => void | Promise<void>
+	> = [];
+
+	/** Called after a stack's settings were saved (3.11 makes the hooks hostname when a stack turns on webhook mode). */
+	onSettings(
+		hook: (
+			id: string,
+			patch: StackSettingsInput["patch"],
+		) => void | Promise<void>,
+	): void {
+		this.settingsHooks.push(hook);
+	}
+
+	/** Called after a stack and its rows are gone (3.8 releases routes, 3.11 hostnames). */
+	onDeleted(hook: (stack: StackRow) => void | Promise<void>): void {
+		this.deletedHooks.push(hook);
+	}
+
+	private onDockerEvent(event: DockerEvent): void {
+		if (event.type === "resync") {
+			for (const row of this.store.list()) this.touch(row.name);
+			return;
+		}
+		if (event.project) this.touch(event.project);
+	}
+
+	/** Tells the watchers that `name` changed, after a short pause (a deploy makes many Docker events). */
+	touch(name: string): void {
+		if (this.stopped || this.timers.has(name)) return;
+		const timer = setTimeout(() => {
+			this.timers.delete(name);
+			void this.publish(name);
+		}, 150);
+		timer.unref?.();
+		this.timers.set(name, timer);
+	}
+
+	private async publish(name: string): Promise<void> {
+		try {
+			const row = this.store.byName(name);
+			if (!row) return;
+			const stack = (await this.views([row]))[0];
+			if (stack) this.events.emit("change", { kind: "upsert", stack });
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
+	// ---- layout and projects ----
+
+	get secretsAvailable(): boolean {
+		return this.opts.secrets.available;
+	}
+
+	clockNow(): number {
+		return this.opts.clock();
+	}
+
+	layoutOf(row: StackRow): StackLayout {
+		return stackLayout(this.roots, row);
+	}
+
+	/** The compose project of a stack as `docker compose` is called for it (D3): the override and the env files included. */
+	projectOf(row: StackRow): ComposeProject {
+		return composeProjectOf(row.name, this.layoutOf(row));
+	}
+
+	async project(name: string): Promise<ComposeProject> {
+		return this.projectOf(this.require(name));
+	}
+
+	/**
+	 * Whether the stack runs, or waits to run, anything the owner acknowledged as a risk: an edit of its compose text or
+	 * variables then changes what a root-equivalent service does, so the router asks for a signed-in session (a stack that does
+	 * not exist counts as having none: the call itself says NOT_FOUND).
+	 */
+	carriesAcknowledgedRisk(name: string): boolean {
+		const row = this.store.byName(name);
+		if (!row) return false;
+		if (row.approval !== null) return true;
+		const deployed =
+			row.deployedRev === null
+				? null
+				: this.store.revision(row.id, row.deployedRev);
+		return (deployed?.riskKeys.length ?? 0) > 0;
+	}
+
+	private require(name: string): StackRow {
+		const row = this.store.byName(name);
+		if (!row)
+			throw new NeoError("NOT_FOUND", `The stack ${name} does not exist`);
+		return row;
+	}
+
+	/**
+	 * Whether the stack's project folder is neo's own, so a delete may remove it: inline and git stacks always (their folder is
+	 * `<projects>/<name>`), a directory stack only when its folder is exactly that (a stack detached from git). The folder of any
+	 * other directory stack is the owner's and is never removed.
+	 */
+	ownsProjectDir(row: StackRow): boolean {
+		if (row.source.kind !== "directory") return true;
+		return resolve(row.source.path) === resolve(this.roots.projects, row.name);
+	}
+
+	// ---- views ----
+
+	/** Active jobs of the stack kinds, by stack name. */
+	busyByName(): Map<string, BusyOp> {
+		const out = new Map<string, BusyOp>();
+		const active = this.opts.jobs.list({ active: true });
+		for (const kind of PROJECT_KINDS) {
+			const params = new Map(
+				this.opts.jobs
+					.activeParams(kind)
+					.map((p) => [p.id, p.params as Record<string, unknown>]),
+			);
+			for (const j of active.filter((a) => a.kind === kind && a.target)) {
+				const p = params.get(j.id) ?? {};
+				// a restore of files of a host folder or of neo has the item as its target, not a stack
+				if (kind === "files.restore" && !p.stack) continue;
+				const op: StackOp =
+					kind === "stack.delete"
+						? "delete"
+						: kind === "volume.backup"
+							? "backup"
+							: kind === "volume.restore" ||
+									kind === "dump.restore" ||
+									kind === "files.restore"
+								? "restore"
+								: kind === "stack.action"
+									? ((p.action as StackOp | undefined) ?? "up")
+									: p.trigger === "rollback"
+										? "rollback"
+										: "deploy";
+				const target = j.target as string;
+				const earlier = out.get(target);
+				if (!earlier || earlier.since > j.createdAt)
+					out.set(target, { op, jobId: j.id, since: j.createdAt });
+			}
+		}
+		return out;
+	}
+
+	private async containersByProject(): Promise<Map<string, ContainerRecord[]>> {
+		const out = new Map<string, ContainerRecord[]>();
+		let all: ContainerRecord[] = [];
+		try {
+			all = await this.opts.docker.containers({ all: true });
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+		for (const c of all) {
+			if (!c.project) continue;
+			const list = out.get(c.project) ?? [];
+			list.push(c);
+			out.set(c.project, list);
+		}
+		return out;
+	}
+
+	private async statsById(): Promise<
+		Map<string, { cpu: number; mem: number }>
+	> {
+		const out = new Map<string, { cpu: number; mem: number }>();
+		try {
+			for (const s of await this.opts.docker.stats())
+				out.set(s.id, { cpu: s.cpuPercent, mem: s.memoryBytes });
+		} catch {
+			// no live numbers
+		}
+		return out;
+	}
+
+	private async views(rows: StackRow[]): Promise<Stack[]> {
+		const [byProject, stats] = await Promise.all([
+			this.containersByProject(),
+			this.statsById(),
+		]);
+		const busy = this.busyByName();
+		const now = this.opts.clock();
+		const all = [...byProject.values()].flat();
+		const restarts = this.restarts.observe(all, now);
+		return rows.map((row) => {
+			const containers = (byProject.get(row.name) ?? []).filter(
+				(c) => !finishedOneShot(c),
+			);
+			const withRestarts = containers.map((c) => ({
+				state: c.state,
+				restarts10m: restarts.get(c.id) ?? 0,
+			}));
+			const job = busy.get(row.name);
+			const queued = this.queue.busy(`stack:${row.name}`);
+			const busyOp = job ?? (queued ? { ...queued, jobId: null } : null);
+			let cpu: number | null = null;
+			let mem: number | null = null;
+			for (const c of containers) {
+				const s = stats.get(c.id);
+				if (!s) continue;
+				cpu = (cpu ?? 0) + s.cpu;
+				mem = (mem ?? 0) + s.mem;
+			}
+			const last = this.store.latestRevision(row.id);
+			return {
+				id: row.id,
+				name: row.name as StackName,
+				source: row.source.kind,
+				gitBranch: row.source.kind === "git" ? row.source.branch : null,
+				gitCommit:
+					this.store.revision(row.id, row.deployedRev ?? -1)?.commit ?? null,
+				tags: row.tags,
+				description: row.description,
+				state: this.stateOf(row, withRestarts, busyOp?.op ?? null),
+				...(this.sleepBadge?.(row.id)
+					? { sleep: this.sleepBadge(row.id) }
+					: {}),
+				busy: busyOp
+					? { op: busyOp.op, jobId: busyOp.jobId, since: busyOp.since }
+					: null,
+				containers: {
+					up: containers.filter((c) => c.state === "running").length,
+					total: containers.length,
+				},
+				restarts10m: withRestarts.reduce((n, c) => n + c.restarts10m, 0),
+				cpuPercent: cpu === null ? null : Math.round(cpu * 10) / 10,
+				memoryBytes: mem === null ? null : Math.round(mem),
+				lastDeploy: last
+					? {
+							rev: last.rev,
+							at: last.at,
+							trigger: last.trigger,
+							result: last.result,
+						}
+					: null,
+				...(this.summaryExtras?.(row) ?? {
+					internalUrl: null,
+					publicHostnames: [],
+				}),
+				...(this.iconOf ? { icon: this.iconOf(row) } : {}),
+				directPort: row.direct ? String(row.direct.hostPort) : null,
+				images: [...new Set(containers.map((c) => c.image))].sort(),
+				hasNas: (this.analysed.get(row.id)?.services ?? []).some((s) =>
+					s.mounts.some((m) => m.kind === "nas" || m.kind === "nfs-volume"),
+				),
+				pendingApproval: row.approval !== null,
+				ownFolder: this.ownsProjectDir(row),
+				createdAt: row.createdAt,
+			};
+		});
+	}
+
+	/**
+	 * Which containers of each stack run, by stack name and compose service: one read of Docker's containers, no stats. The
+	 * Desktop view asks it to say that an app's stack is stopped. `null`: Docker did not answer (nothing is known).
+	 */
+	async runningServices(): Promise<Map<
+		string,
+		{ total: number; up: number; services: Map<string, number> }
+	> | null> {
+		let all: ContainerRecord[];
+		try {
+			all = await this.opts.docker.containers({ all: true });
+		} catch (error) {
+			this.opts.onError?.(error);
+			return null;
+		}
+		const out = new Map<
+			string,
+			{ total: number; up: number; services: Map<string, number> }
+		>();
+		for (const c of all) {
+			if (!c.project) continue;
+			const entry = out.get(c.project) ?? {
+				total: 0,
+				up: 0,
+				services: new Map<string, number>(),
+			};
+			entry.total++;
+			// a container that is restarting is up as far as "is this stack stopped" goes (a crash loop is not a stopped stack)
+			if (c.state === "running" || c.state === "restarting") {
+				entry.up++;
+				if (c.service)
+					entry.services.set(
+						c.service,
+						(entry.services.get(c.service) ?? 0) + 1,
+					);
+			}
+			out.set(c.project, entry);
+		}
+		return out;
+	}
+
+	async list(): Promise<Stack[]> {
+		return this.views(
+			this.store.list().sort((a, b) => a.name.localeCompare(b.name)),
+		);
+	}
+
+	async get(name: string): Promise<StackDetail | null> {
+		const row = this.store.byName(name);
+		if (!row) return null;
+		const [view] = await this.views([row]);
+		if (!view) return null;
+		const layout = this.layoutOf(row);
+		const project = this.projectOf(row);
+		const containers = (await this.containersByProject()).get(row.name) ?? [];
+		const stats = await this.statsById();
+		const services = await this.servicesOf(row);
+		const deployed =
+			row.deployedRev === null
+				? null
+				: this.store.revision(row.id, row.deployedRev);
+		const text = await this.composeText(row);
+		let commandLine = "";
+		try {
+			commandLine = this.opts.docker.compose.commandLine(project, "up");
+		} catch {
+			// a name the argv builder refuses cannot occur for a stored stack
+		}
+		return {
+			...view,
+			sourceSpec: row.source,
+			autoDeploy: row.autoDeploy,
+			restartPolicy: row.restartPolicy,
+			hooks: row.hooks,
+			limits: row.limits,
+			lanAccess: row.lanAccess,
+			projectDir: layout.projectDir,
+			composeFile: layout.composeFile,
+			neoDir: layout.neoDir,
+			commandLine,
+			deployedRev: row.deployedRev,
+			composeDirty:
+				deployed === null || text === null
+					? true
+					: deployed.composeSha256 !== sha256Hex(text),
+			envDirty: this.env.dirty(row),
+			approval: row.approval,
+			services,
+			containerList: containers.map(
+				(c): Container => ({
+					id: c.id,
+					name: c.name,
+					stack: row.name as StackName,
+					project: c.project,
+					service: c.service,
+					image: c.image,
+					state: c.state,
+					health: c.health,
+					exitCode: c.exitCode,
+					startedAt: c.startedAt,
+					restartCount: c.restartCount,
+					ports: c.ports,
+					networks: c.networks,
+					cpuPercent: stats.get(c.id)?.cpu ?? null,
+					memoryBytes: stats.get(c.id)?.mem ?? null,
+				}),
+			),
+			webhook: null,
+			poll: null,
+			deployKey: null,
+			...this.detailExtras?.(row),
+		};
+	}
+
+	/** The stack's picture (`wireStackIcons`); without it the answers carry none. */
+	iconOf?: (row: StackRow) => StackIconRef | null;
+
+	/** Publishing (3.8) adds the internal address and the public names to the summary of a stack. */
+	summaryExtras?: (row: StackRow) => {
+		internalUrl: string | null;
+		publicHostnames: string[];
+	};
+
+	/** The git source (3.4) adds the webhook, the poll state and the deploy key to the detail of a git stack. */
+	detailExtras?: (
+		row: StackRow,
+	) => Pick<StackDetail, "webhook" | "poll" | "deployKey">;
+
+	/** The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. */
+	async composeText(row: StackRow): Promise<string | null> {
+		if (row.source.kind === "inline") return row.composeDraft;
+		return readTextOrNull(this.layoutOf(row).composeFile);
+	}
+
+	/** The analysis of the current text, cached until the text or the variables change (a failure gives none). */
+	private async analysisOf(row: StackRow): Promise<{
+		services: ComposeService[];
+		variables: ComposeCheck["variables"];
+	}> {
+		const cached = this.analysed.get(row.id);
+		if (cached) return cached;
+		const text = await this.composeText(row);
+		if (text === null) return { services: [], variables: [] };
+		try {
+			const check = await this.validate({ name: row.name as StackName, text });
+			return { services: check.services, variables: check.variables };
+		} catch {
+			return { services: [], variables: [] };
+		}
+	}
+
+	private servicesOf(row: StackRow): Promise<ComposeService[]> {
+		return this.analysisOf(row).then((a) => a.services);
+	}
+
+	private async variablesOf(row: StackRow): Promise<ComposeCheck["variables"]> {
+		return (await this.analysisOf(row)).variables;
+	}
+
+	// ---- create ----
+
+	async create(
+		input: CreateStackInput,
+		seeds?: Parameters<typeof writeSeeds>[1],
+	): Promise<{ name: StackName; jobId: string | null }> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			"deploy",
+			async () => {
+				if (this.store.byName(input.name))
+					throw new NeoError(
+						"CONFLICT",
+						`A stack named ${input.name} already exists`,
+					);
+				if ((await this.containersByProject()).has(input.name))
+					throw new NeoError(
+						"CONFLICT",
+						`a compose project named ${input.name} already runs; pick another name`,
+					);
+				const id = newJobId();
+				const source = await this.checkedSource(input.source, input.name);
+				const layout = stackLayout(this.roots, {
+					id,
+					name: input.name,
+					source,
+				});
+				if (source.kind !== "directory" && existsSync(layout.projectDir))
+					throw new NeoError(
+						"CONFLICT",
+						`The folder ${layout.projectDir} already exists`,
+					);
+				const now = this.opts.clock();
+				const composeText =
+					source.kind === "inline" ? (input.compose ?? "") : null;
+				const row: StackRow = {
+					id,
+					name: input.name,
+					source,
+					tags: input.tags,
+					description: input.description,
+					autoDeploy: { mode: "manual", pollMinutes: 5 },
+					restartPolicy: "compose",
+					hooks: { pre: "", post: "" },
+					limits: {},
+					lanAccess: false,
+					composeDraft: composeText,
+					draftSha256: composeText === null ? null : sha256Hex(composeText),
+					deployedRev: null,
+					approval: null,
+					direct: null,
+					createdAt: now,
+					updatedAt: now,
+				};
+				// The wizard's internal address is the stack's first internal name (a row, like every later one).
+				const firstName = input.internal
+					? { label: defaultLabel(input.name), ...input.internal }
+					: null;
+				if (firstName && this.store.labelTaken(firstName.label))
+					throw new NeoError(
+						"CONFLICT",
+						`The name ${firstName.label} is already in use`,
+					);
+				this.store.insert(row);
+				try {
+					if (firstName) this.store.insertExposure(id, firstName, now);
+					if (composeText !== null)
+						writeComposeFile(layout.composeFile, composeText);
+					if (seeds?.length) writeSeeds(layout.projectDir, seeds);
+					await this.afterCreate(row, input);
+				} catch (error) {
+					this.store.delete(id);
+					if (this.opts.secrets.available)
+						this.opts.secrets.deletePrefix(`stack/${id}/`);
+					if (composeText !== null)
+						rmSync(layout.projectDir, { recursive: true, force: true });
+					throw error;
+				}
+				this.touch(row.name);
+				const jobId = input.deploy
+					? ((await this.startCreateDeploy?.(row)) ?? null)
+					: null;
+				return { name: input.name, jobId };
+			},
+		);
+	}
+
+	/** What `create` does once the row exists: the variables of the form; later cards add `createSteps`. */
+	private async afterCreate(
+		row: StackRow,
+		input: CreateStackInput,
+	): Promise<void> {
+		if (input.env.length > 0) this.env.setMany(row.name, input.env);
+		await this.createSteps?.(row, input);
+	}
+
+	/** Later cards add their steps of `create` here (3.7: the fixed address of the published service). */
+	createSteps?: (
+		row: StackRow,
+		input: CreateStackInput,
+	) => Promise<void> | void;
+	/** The first deploy of a new stack (a job; the risks it finds are not acknowledged yet, so a risky stack fails there). */
+	startCreateDeploy?: (row: StackRow) => Promise<string | null>;
+
+	private async checkedSource(
+		source: StackSource,
+		name: string,
+	): Promise<StackSource> {
+		if (source.kind !== "directory") return source;
+		const found = await checkDirectorySource(source.path, {
+			roots: this.opts.directoryRoots ?? DIRECTORY_ROOTS,
+		});
+		const file = join(source.path, source.composeFile);
+		if (found.composeFile !== source.composeFile && !existsSync(file))
+			throw new NeoError(
+				"INVALID",
+				`${source.composeFile} is not in ${source.path}`,
+			);
+		const same = this.store
+			.list()
+			.find(
+				(s) => s.source.kind === "directory" && s.source.path === source.path,
+			);
+		if (same)
+			throw new NeoError(
+				"CONFLICT",
+				`The folder ${source.path} already belongs to the stack ${same.name}`,
+			);
+		void name;
+		return source;
+	}
+
+	// ---- compose text ----
+
+	async composeGet(name: string): Promise<ComposeGetResult> {
+		const row = this.require(name);
+		const text = (await this.composeText(row)) ?? "";
+		const deployed =
+			row.deployedRev === null
+				? null
+				: this.store.revision(row.id, row.deployedRev);
+		return {
+			text,
+			sha256: sha256Hex(text),
+			deployedSha256: deployed?.composeSha256 ?? null,
+			deployedText: deployed?.composeText ?? null,
+			readOnly: row.source.kind !== "inline",
+		};
+	}
+
+	async composeSave(input: ComposeSaveInput): Promise<{ sha256: string }> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			`save:${input.name}:${input.baseSha256}:${sha256Hex(input.text)}`,
+			"deploy",
+			async () => {
+				const row = this.require(input.name);
+				if (row.source.kind !== "inline")
+					throw new NeoError(
+						"INVALID",
+						"edit the file in its directory or repository",
+					);
+				const current = row.composeDraft ?? "";
+				if (sha256Hex(current) !== input.baseSha256)
+					throw new NeoError(
+						"CONFLICT",
+						"The file changed since you opened it; reload it first",
+					);
+				const sha = sha256Hex(input.text);
+				// Saved even when invalid: the editor shows the issues, and deploy refuses an invalid draft.
+				writeComposeFile(this.layoutOf(row).composeFile, input.text);
+				this.store.update(
+					row.id,
+					{ composeDraft: input.text, draftSha256: sha },
+					this.opts.clock(),
+				);
+				this.analysed.delete(row.id);
+				this.touch(row.name);
+				return { sha256: sha };
+			},
+		);
+	}
+
+	// ---- validate ----
+
+	/**
+	 * Runs `compose config` twice on a private copy (interpolated for the model, not interpolated for the variables) and
+	 * applies the compose policy. The interpolated model stays in memory: it is never logged or returned.
+	 */
+	async validate(
+		input: ComposeValidateInput,
+		/** The variables a new stack will get (the App Store's preview, with placeholders for the secrets). */
+		o: { env?: EnvVarInput[] } = {},
+	): Promise<ComposeCheck> {
+		const row = input.name ? this.store.byName(input.name) : null;
+		const source: StackSource = row?.source ??
+			input.source ?? { kind: "inline" };
+		const nasMounts = (await this.opts.storage?.list().catch(() => [])) ?? [];
+		const base = this.opts.tmpDir ?? join(tmpdir(), "neo-stacks-validate");
+		mkdirSync(base, { recursive: true, mode: 0o700 });
+		const work = mkdtempSync(join(base, "v-"));
+		try {
+			let directory: string;
+			/** The folder the stack's own paths must stay in: `directory`, but the checkout for a git stack. */
+			let projectRoot: string | null = null;
+			let file: string;
+			if (source.kind === "inline") {
+				// A new stack has no folder yet: its relative paths are judged under the folder it will get.
+				const intended = row
+					? this.layoutOf(row).projectDir
+					: input.name
+						? join(this.roots.projects, input.name)
+						: work;
+				directory = existsSync(intended) ? intended : work;
+				file = join(work, "compose.yaml");
+				writeFileAtomic(file, input.text, { mode: 0o600 });
+			} else if (source.kind === "directory") {
+				directory = source.path;
+				file = join(source.path, source.composeFile);
+			} else {
+				const l = row ? this.layoutOf(row) : null;
+				if (!l)
+					throw new NeoError(
+						"INVALID",
+						"a git stack is checked after its first pull",
+					);
+				// Compose's project directory: the compose file's folder (the checkout for a file at the root)
+				directory = l.composeDir;
+				projectRoot = l.projectDir;
+				file = l.composeFile;
+			}
+			const envFiles = await this.validationEnv(row, work);
+			if (!row && o.env && o.env.length > 0) {
+				const file = join(work, "new.env");
+				writeEnvFile(file, o.env);
+				envFiles.push(file);
+			}
+			const project: ComposeProject = {
+				name: row?.name ?? input.name ?? "validate",
+				directory,
+				files: [file],
+				envFiles: withProjectEnv(directory, envFiles, existsSync),
+			};
+			const compose = this.opts.docker.compose;
+			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
+			try {
+				raw = (await compose.config(project, { interpolate: false })).model;
+			} catch (error) {
+				return failedCheck(error);
+			}
+			let interpolated: Awaited<ReturnType<typeof compose.config>>;
+			try {
+				interpolated = await compose.config(project, { interpolate: true });
+			} catch (error) {
+				const check = failedCheck(error);
+				const ctx: AnalyzeContext = {
+					projectDir: projectRoot ?? directory,
+					baseDir: directory,
+					nasMounts,
+					warnings: [],
+					rawModel: raw,
+				};
+				return { ...check, variables: variablesOf(raw, ctx.warnings) };
+			}
+			// The same inputs as the deploy job's gate (other stacks, the panel mounts), so that the dialog asks for what
+			// the job will ask for (G1-5 I-13). A new stack has neither.
+			const panel = row ? panelMountsOf(this.opts.db, row.id) : [];
+			const others = row
+				? await deployedFootprints(this.store, this.roots, row, {
+						panelOf: (id) => panelMountsOf(this.opts.db, id),
+						volumes: () => this.opts.docker.volumes(),
+					}).catch(() => [])
+				: [];
+			const result = analyzeCompose(interpolated.model, {
+				projectDir: projectRoot ?? directory,
+				baseDir: directory,
+				panel,
+				others,
+				nasMounts,
+				warnings: interpolated.warnings,
+				rawModel: raw,
+				// the text as written (inline: in the private folder, where a relative path starts from the intended one)
+				composeFile: {
+					path: file,
+					base: source.kind === "inline" ? directory : dirname(file),
+				},
+				policy: this.opts.policy ?? DEFAULT_POLICY,
+				existing: await externalInventory(
+					interpolated.model,
+					this.opts.docker,
+				).catch(() => undefined),
+			});
+			const { flags: _flags, ...check } = result;
+			if (row)
+				this.analysed.set(row.id, {
+					services: check.services,
+					variables: check.variables,
+				});
+			return rewriteWork(
+				check,
+				work,
+				row
+					? this.layoutOf(row).projectDir
+					: input.name
+						? join(this.roots.projects, input.name)
+						: null,
+			);
+		} finally {
+			rmSync(work, { recursive: true, force: true });
+		}
+	}
+
+	/** The env files `validate` interpolates with, in its private folder: plain values, and secrets when the key is loaded. */
+	private async validationEnv(
+		row: StackRow | null,
+		work: string,
+	): Promise<string[]> {
+		if (!row) return [];
+		try {
+			const m = this.env.materialise(row, { dir: work });
+			return [m.stackEnv, m.secretsEnv];
+		} catch (error) {
+			if (!(error instanceof NeoError) || error.code !== "UNAVAILABLE")
+				throw error;
+			const m = this.env.materialise(row, { dir: work, secrets: false });
+			return [m.stackEnv];
+		}
+	}
+
+	// ---- revisions ----
+
+	async revisions(name: string, limit: number): Promise<Revision[]> {
+		const row = this.require(name);
+		return this.store.revisions(row.id, limit).map(
+			(r): Revision => ({
+				rev: r.rev,
+				at: r.at,
+				trigger: r.trigger,
+				message: r.message,
+				commit: r.commit,
+				composeSha256: r.composeSha256,
+				result: r.result,
+				durationMs: r.durationMs,
+				note: r.note,
+				jobId: r.jobId,
+				images: r.images,
+				filesVersioned: r.filesCommit !== null,
+				filesChanged: r.filesChanged,
+				filesNote: r.filesNote,
+			}),
+		);
+	}
+
+	/**
+	 * The folder of an inline stack against the snapshot of its deployed revision (the Files tab's banner). `none` for a
+	 * stack that has no snapshot to compare with: not deployed yet, not an inline stack, or files that were not versioned
+	 * (then `note` says why).
+	 */
+	async filesStatus(name: string): Promise<FilesStatus> {
+		const row = this.require(name);
+		const deployed =
+			row.deployedRev === null
+				? null
+				: this.store.revision(row.id, row.deployedRev);
+		if (row.source.kind !== "inline" || !deployed?.filesCommit) {
+			return {
+				state: "none",
+				deployedRev: row.deployedRev,
+				changed: 0,
+				paths: [],
+				note:
+					row.source.kind === "inline" ? (deployed?.filesNote ?? null) : null,
+			};
+		}
+		return this.files.status({
+			id: row.id,
+			dir: this.layoutOf(row).projectDir,
+			deployedRev: deployed.rev,
+			deployedCommit: deployed.filesCommit,
+			excludePaths: await this.liveDataOf(row.id, deployed.filesCommit),
+		});
+	}
+
+	/** One file of a revision against the revision before it. NOT_FOUND when it is not in that revision's change list. */
+	async filesDiff(input: FilesDiffInput): Promise<FilesDiff> {
+		const row = this.require(input.name);
+		const revision = this.store.revision(row.id, input.rev);
+		const changed = revision?.filesChanged ?? null;
+		if (
+			!revision?.filesCommit ||
+			!changed ||
+			// a list cut at its limit does not name every file: the diff itself then decides
+			(changed.total <= changed.entries.length &&
+				!changed.entries.some((e) => e.path === input.path))
+		) {
+			throw new NeoError(
+				"NOT_FOUND",
+				"That file did not change in this revision",
+			);
+		}
+		const before = this.store
+			.revisions(row.id, 1000)
+			.find((r) => r.rev < input.rev && r.filesCommit !== null);
+		return this.files.diff({
+			id: row.id,
+			commit: revision.filesCommit,
+			previousCommit: before?.filesCommit ?? null,
+			path: input.path,
+		});
+	}
+
+	/** What a rollback to `rev` would do to the files (the dry run the dialog lists). */
+	async filesRestorePlan(
+		input: FilesRestorePlanInput,
+	): Promise<FilesRestorePlan> {
+		const row = this.require(input.name);
+		const target = this.store.revision(row.id, input.rev);
+		if (!target) {
+			throw new NeoError(
+				"NOT_FOUND",
+				`The stack ${input.name} has no revision ${input.rev}`,
+			);
+		}
+		if (row.source.kind !== "inline") {
+			return {
+				versioned: false,
+				note: "Files are not versioned for this kind of stack",
+				replace: [],
+				create: [],
+				delete: [],
+				total: 0,
+			};
+		}
+		const layout = this.layoutOf(row);
+		return this.files.restorePlan({
+			id: row.id,
+			dir: layout.projectDir,
+			rev: input.rev,
+			targetCommit: target.filesCommit,
+			// I-1: the same set the rollback job leaves alone
+			currentExclude: await protectedPaths({
+				files: this.files,
+				store: this.store,
+				db: this.opts.db,
+				row,
+				layout,
+				targetRev: input.rev,
+			}),
+		});
+	}
+
+	/**
+	 * The real path of a directory stack's folder, judged again by the rule of its creation (final review I-1): the folder the
+	 * Assistant's file tools are confined to. A folder that was moved or replaced by a link that leads out of the roots is INVALID.
+	 */
+	async directoryFolder(name: string): Promise<string> {
+		const row = this.require(name);
+		if (row.source.kind !== "directory") {
+			throw new NeoError(
+				"INVALID",
+				`The stack ${name} is not a directory stack`,
+			);
+		}
+		const elsewhere = new NeoError(
+			"INVALID",
+			`The folder of the stack ${name} was moved or replaced by a link that leads elsewhere`,
+		);
+		let real: string;
+		try {
+			real = await realpath(this.layoutOf(row).projectDir);
+		} catch {
+			throw new NeoError(
+				"INVALID",
+				`The folder of the stack ${name} is missing`,
+			);
+		}
+		try {
+			checkDirectoryReal(real, this.opts.directoryRoots ?? DIRECTORY_ROOTS);
+		} catch {
+			throw elsewhere;
+		}
+		return real;
+	}
+
+	/** The paths that were live data (bind-mounted) when a snapshot was taken. */
+	private async liveDataOf(id: string, commit: string): Promise<string[]> {
+		try {
+			return await this.files.excluded(id, commit);
+		} catch {
+			return [];
+		}
+	}
+
+	/** The deploy history of a stack (see `listDeployments`). */
+	async deployments(name: string, limit: number): Promise<Deployment[]> {
+		this.require(name);
+		return listDeployments(this.opts.jobs, this.store, name, limit);
+	}
+
+	/**
+	 * The last successful deploy as it may be shown: files of the state folder only, never `frozen.json`. Both texts were
+	 * redacted when the deploy wrote them. A stack deployed before the redacted copy of the override existed has only the
+	 * override Compose runs, so today's secret values are taken out of that one here.
+	 */
+	deployedView(name: string): DeployedView {
+		const row = this.require(name);
+		const layout = this.layoutOf(row);
+		const shown = readTextOrNull(layout.deployedOverride);
+		const merged = readTextOrNull(layout.deployed);
+		// such a deploy writes the merged text too, unless Compose could not make it
+		if (shown !== null)
+			return { override: shown, merged, mergeFailed: merged === null };
+		const redactor = new ValueRedactor();
+		redactor.learn(this.env.secretValues(row));
+		const override = readTextOrNull(layout.override);
+		return {
+			override: override === null ? null : redactor.apply(override),
+			merged,
+			mergeFailed: false,
+		};
+	}
+
+	async revisionCompose(name: string, rev: number): Promise<{ text: string }> {
+		const row = this.require(name);
+		const revision = this.store.revision(row.id, rev);
+		if (!revision)
+			throw new NeoError(
+				"NOT_FOUND",
+				`The stack ${name} has no revision ${rev}`,
+			);
+		return { text: revision.composeText };
+	}
+
+	// ---- delete ----
+
+	/**
+	 * Starts the `stack.delete` job. The rows, secrets, addresses, hostnames and routes go when the job ends well
+	 * (`finalizeDelete`), so a failed `down` leaves a stack that can be tried again.
+	 */
+	async delete(input: DeleteStackInput): Promise<{ jobId: string }> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			"delete",
+			async () => {
+				const row = this.require(input.name);
+				if (input.confirm !== row.name)
+					throw new NeoError("INVALID", "Type the stack's name to confirm");
+				const active = this.busyByName().get(row.name);
+				if (active)
+					throw new NeoError(
+						"CONFLICT",
+						`The stack is busy (${active.op}); wait for it to finish`,
+					);
+				const l = this.layoutOf(row);
+				const job = await this.opts.jobs.start("stack.delete", {
+					stack: row.name,
+					stackId: row.id,
+					sourceKind: row.source.kind,
+					projectDir: l.projectDir,
+					composeDir: l.composeDir,
+					composeFile: l.composeFile,
+					neoDir: l.neoDir,
+					projectsRoot: this.roots.projects,
+					removeVolumes: input.removeVolumes,
+					removeProjectDir: input.removeProjectDir && this.ownsProjectDir(row),
+				});
+				this.watchDelete(row, job.id);
+				return { jobId: job.id };
+			},
+		);
+	}
+
+	private watchDelete(row: StackRow, jobId: string): void {
+		const unwatch = this.opts.jobs.watch(jobId, (view) => {
+			if (view.state === "succeeded") {
+				queueMicrotask(() => unwatch());
+				void this.finalizeDelete(row.name).catch((e) => this.opts.onError?.(e));
+			} else if (view.state !== "running" && view.state !== "queued") {
+				queueMicrotask(() => unwatch());
+				this.touch(row.name);
+			}
+		});
+	}
+
+	/** Removes the rows of a stack whose delete job succeeded; the hooks release what other services hold for it. */
+	async finalizeDelete(name: string): Promise<void> {
+		const row = this.store.byName(name);
+		if (!row) return;
+		this.store.delete(row.id);
+		if (this.opts.secrets.available)
+			this.opts.secrets.deletePrefix(`stack/${row.id}/`);
+		rmSync(this.layoutOf(row).neoDir, { recursive: true, force: true });
+		this.analysed.delete(row.id);
+		for (const hook of this.deletedHooks) {
+			try {
+				await hook(row);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+		this.events.emit("change", { kind: "remove", name: row.name as StackName });
+	}
+
+	/** Startup: a delete job that finished while neo was down still has its rows. */
+	async settleDeletes(): Promise<void> {
+		for (const view of this.opts.jobs.list({ kind: "stack.delete" })) {
+			if (view.state !== "succeeded" || !view.target) continue;
+			const row = this.store.byName(view.target);
+			if (row && row.createdAt <= view.createdAt)
+				await this.finalizeDelete(row.name);
+		}
+	}
+
+	// ---- deploy ----
+
+	/** After a deploy has succeeded (3.8 puts the gateway routes in place). Hooks must be idempotent. */
+	onDeployed(hook: DeployedHook): void {
+		this.deployer.onDeployed(hook);
+	}
+
+	async deploy(input: DeployInput): Promise<DeployResultView> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			"deploy",
+			async () => {
+				const row = this.require(input.name);
+				return this.deployer.start(row, {
+					trigger: "manual",
+					acknowledge: input.acknowledge,
+					...(input.message ? { message: input.message } : {}),
+					// G1-2 I-8: a git stack fetches its head in the job, a commit the owner has not seen. Whatever that
+					// commit adds beyond what is deployed waits for the owner's approval of that commit (the token),
+					// like Pull now, whatever codes the dialog acknowledged.
+					...(row.source.kind === "git" ? { gateDetails: true } : {}),
+				});
+			},
+		);
+	}
+
+	/** Deploys the files, the plain variables and the image digests of a revision that was deployed before. */
+	async rollback(input: RollbackInput): Promise<DeployResultView> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			"rollback",
+			async () => {
+				const row = this.require(input.name);
+				const target = this.store.revision(row.id, input.rev);
+				if (!target)
+					throw new NeoError(
+						"NOT_FOUND",
+						`The stack ${input.name} has no revision ${input.rev}`,
+					);
+				// What the owner acknowledged for that revision is acknowledged again; anything else is a new risk.
+				return this.deployer.start(row, {
+					trigger: "rollback",
+					acknowledge: acknowledgeable(target.risks),
+					fromRev: input.rev,
+				});
+			},
+		);
+	}
+
+	/** Deploys the revision that waited for the owner, with the flags the owner acknowledged now. */
+	async approve(input: ApprovalInput): Promise<DeployResultView> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			"deploy",
+			async () => {
+				const row = this.require(input.name);
+				if (!row.approval)
+					throw new NeoError("CONFLICT", "Nothing is waiting for approval");
+				// A newer webhook may have replaced the revision the owner looked at: approve exactly that one.
+				if (row.approval.token !== input.token)
+					throw new NeoError(
+						"CONFLICT",
+						"A different revision is waiting for approval now; look at it first",
+					);
+				return this.deployer.start(row, {
+					trigger: "approval",
+					acknowledge: input.acknowledge,
+					commit: row.approval.commit,
+					approvalToken: row.approval.token,
+				});
+			},
+		);
+	}
+
+	/** Sleep when idle (`sleep/service.ts`): what the stack views show of it. */
+	sleepBadge?: (id: string) => Stack["sleep"];
+	/**
+	 * Sleep when idle learns of a start or stop somebody else asked for: it cancels a sleep or wake that runs, and the
+	 * answer is called when the job ended.
+	 */
+	onPower?: (
+		id: string,
+		kind: "start" | "stop",
+		by: "owner" | "automation",
+	) => ((ok: boolean) => unknown) | undefined;
+
+	async action(
+		input: StackActionInput,
+		by: "owner" | "automation" = "owner",
+	): Promise<{ jobId: string }> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			input.action,
+			async () => {
+				const row = this.require(input.name);
+				const started = await this.deployer.action(row, {
+					action: input.action,
+					...(input.service ? { service: input.service } : {}),
+				});
+				// one service of the stack is not the stack: sleep sees what the containers do
+				const ended = input.service
+					? undefined
+					: this.onPower?.(
+							row.id,
+							input.action === "stop" || input.action === "down"
+								? "stop"
+								: "start",
+							by,
+						);
+				if (ended)
+					void this.opts.jobs
+						.ended(started.jobId)
+						.then(() =>
+							ended(this.opts.jobs.get(started.jobId)?.state === "succeeded"),
+						)
+						.catch((error) => this.opts.onError?.(error));
+				return started;
+			},
+		);
+	}
+
+	/** Sleep when idle's own stop, start, pause and unpause: the same job as the owner's, without the owner's meaning. */
+	async sleepAction(
+		name: string,
+		action: "stop" | "start" | "pause" | "unpause",
+		opId: string,
+	): Promise<{ jobId: string }> {
+		return this.queue.run(`stack:${name}`, opId, action, async () =>
+			this.deployer.action(this.require(name), { action }),
+		);
+	}
+
+	/** An edit that is not deployed yet, or an automatic deploy that waits for the owner's approval. */
+	async draftWaiting(name: string): Promise<boolean> {
+		const row = this.require(name);
+		if (row.approval !== null) return true;
+		if (row.deployedRev === null) return false;
+		const deployed = this.store.revision(row.id, row.deployedRev);
+		const text = await this.composeText(row);
+		return (
+			deployed !== null &&
+			text !== null &&
+			deployed.composeSha256 !== sha256Hex(text)
+		);
+	}
+
+	/** A webhook, a poll or an image update asks for a deploy (3.4, 3.19). */
+	requestAutoDeploy(
+		name: string,
+		trigger: AutoTrigger,
+	): Promise<"started" | "queued"> {
+		return this.deployer.requestAuto(name, trigger);
+	}
+
+	/**
+	 * Auto-update: redeploys the deployed revision (as an image update does) and tells which job and revision that is, so the
+	 * run can wait for it and read how it ended. A busy stack is a CONFLICT (a run that is not wanted now is not queued), and
+	 * a git stack is refused: its head commit cannot be held at the deployed revision.
+	 */
+	async deployImageUpdate(
+		name: string,
+	): Promise<{ jobId: string; rev: number }> {
+		const row = this.require(name);
+		if (row.source.kind === "git")
+			throw new NeoError(
+				"INVALID",
+				`The stack ${name} follows a git branch; auto-update only notifies`,
+			);
+		if (row.deployedRev === null)
+			throw new NeoError(
+				"INVALID",
+				`The stack ${name} has not been deployed yet; deploy it first`,
+			);
+		return this.deployer.start(row, {
+			trigger: "image-update",
+			acknowledge: [],
+			fromRev: row.deployedRev,
+		});
+	}
+
+	/** One revision of a stack, with its result and risks; null when there is none. */
+	revision(name: string, rev: number): RevisionRow | null {
+		const row = this.store.byName(name);
+		return row ? this.store.revision(row.id, rev) : null;
+	}
+
+	/** Startup, after `jobs.startup()`: settles the revisions of jobs that ended and watches the ones that still run. */
+	async settleDeploys(): Promise<void> {
+		await this.deployer.settle();
+	}
+
+	/** The settings of a stack. They apply to the next deploy; nothing running is touched. */
+	async updateSettings(input: StackSettingsInput): Promise<StackDetail> {
+		const row = this.require(input.name);
+		const patch = input.patch;
+		const next: StackPatch = {};
+		if (patch.tags !== undefined) next.tags = patch.tags;
+		if (patch.description !== undefined) next.description = patch.description;
+		if (patch.autoDeploy !== undefined) next.autoDeploy = patch.autoDeploy;
+		if (patch.restartPolicy !== undefined)
+			next.restartPolicy = patch.restartPolicy;
+		if (patch.hooks !== undefined) next.hooks = patch.hooks;
+		if (patch.limits !== undefined) next.limits = patch.limits;
+		if (patch.lanAccess !== undefined) next.lanAccess = patch.lanAccess;
+		if (patch.branch !== undefined || patch.composePath !== undefined) {
+			if (row.source.kind !== "git")
+				throw new NeoError(
+					"INVALID",
+					"Only a git stack has a branch and a compose path",
+				);
+			next.source = {
+				...row.source,
+				...(patch.branch !== undefined ? { branch: patch.branch } : {}),
+				...(patch.composePath !== undefined
+					? { composePath: patch.composePath }
+					: {}),
+			};
+		}
+		this.store.update(row.id, next, this.opts.clock());
+		this.analysed.delete(row.id);
+		this.touch(row.name);
+		for (const hook of this.settingsHooks) {
+			try {
+				await hook(row.id, patch);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+		const detail = await this.get(row.name);
+		if (!detail)
+			throw new NeoError("NOT_FOUND", `The stack ${input.name} does not exist`);
+		return detail;
+	}
+
+	/** Called after a stack was detached from git (the git module removes the key, the webhook and the polling state). */
+	onDetached(
+		hook: (stack: StackRow) => string[] | void | Promise<string[] | void>,
+	): void {
+		this.detachedHooks.push(hook);
+	}
+	private readonly detachedHooks: ((
+		stack: StackRow,
+	) => string[] | void | Promise<string[] | void>)[] = [];
+
+	/**
+	 * Detach from git: the stack becomes a directory stack over the files its checkout left in the project folder. Nothing
+	 * is deployed, restarted or removed on the host: the revisions, the variables, the deployed revision and the containers
+	 * stay as they are, and the repository is never contacted. What goes is what only a git source needs: the deploy key,
+	 * the webhook (id and secret), the polling and neo's git directory (`onDetached`).
+	 */
+	async detachFromGit(input: DetachGitInput): Promise<DetachGitResult> {
+		return this.queue.run(
+			`stack:${input.name}`,
+			input.opId,
+			"deploy",
+			async () => {
+				const row = this.require(input.name);
+				if (row.source.kind !== "git")
+					throw new NeoError("INVALID", `${row.name} is not a git stack`);
+				const active = this.busyByName().get(row.name);
+				if (active)
+					throw new NeoError(
+						"CONFLICT",
+						`The stack is busy (${active.op}); wait for it to finish`,
+					);
+				// A directory stack runs Compose in the folder of its compose file. A git stack runs it in the root of the
+				// checkout whatever its compose path: only a file at the root keeps the project directory (and with it every
+				// relative path of the running containers) as it is.
+				const composeFile = ComposeFileName.safeParse(row.source.composePath);
+				if (!composeFile.success)
+					throw new NeoError(
+						"INVALID",
+						`The compose file is ${row.source.composePath}. A directory stack needs it at the top of the folder as compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml, so detaching would change where the running containers' relative paths point. Move the file in the repository first.`,
+					);
+				const layout = this.layoutOf(row);
+				if (!existsSync(layout.composeFile))
+					throw new NeoError(
+						"INVALID",
+						"There is no checkout to keep yet. Deploy the stack once, then detach it.",
+					);
+				const next: StackSource = {
+					kind: "directory",
+					path: layout.projectDir,
+					composeFile: composeFile.data,
+				};
+				this.store.update(
+					row.id,
+					{
+						source: next,
+						// Polling and webhooks are git's; a pending approval names a commit that no longer exists for the stack.
+						autoDeploy: { ...row.autoDeploy, mode: "manual" },
+						approval: null,
+					},
+					this.opts.clock(),
+				);
+				this.analysed.delete(row.id);
+				const warnings: string[] = [];
+				for (const hook of this.detachedHooks) {
+					try {
+						warnings.push(...((await hook(row)) ?? []));
+					} catch (error) {
+						this.opts.onError?.(error);
+						warnings.push(
+							"Part of the clean-up did not finish; what it was about to remove is no longer used.",
+						);
+					}
+				}
+				this.touch(row.name);
+				const detail = await this.get(row.name);
+				if (!detail)
+					throw new NeoError(
+						"NOT_FOUND",
+						`The stack ${input.name} does not exist`,
+					);
+				return { ...detail, warnings };
+			},
+		);
+	}
+
+	// ---- paths ----
+
+	async browse(dir: string): Promise<PathEntry[]> {
+		return browsePaths(dir);
+	}
+}
+
+function failedCheck(error: unknown): ComposeCheck {
+	const raw = error instanceof Error ? error.message : String(error);
+	const first =
+		raw.split("\n").find((l) => l.trim() !== "") ?? "invalid compose file";
+	const line = /\bline (\d+)\b/.exec(first)?.[1];
+	const issue: ComposeIssue = {
+		severity: "error",
+		code: /required variable|variable is missing|is not set/i.test(first)
+			? "variable"
+			: "syntax",
+		service: null,
+		message: first.slice(0, 300),
+		line: line ? Number(line) : null,
+	};
+	return { ok: false, issues: [issue], services: [], variables: [], risks: [] };
+}
+
+/** A new stack is checked in a private folder; its paths are shown under the folder the stack will get. */
+function rewriteWork(
+	check: ComposeCheck,
+	work: string,
+	intended: string | null,
+): ComposeCheck {
+	if (!intended) return check;
+	const swap = (text: string) => text.split(work).join(intended);
+	return {
+		...check,
+		issues: check.issues.map((i) => ({ ...i, message: swap(i.message) })),
+		services: check.services.map((s) => ({
+			...s,
+			mounts: s.mounts.map((m) => ({
+				...m,
+				source: m.source === null ? null : swap(m.source),
+			})),
+		})),
+	};
+}

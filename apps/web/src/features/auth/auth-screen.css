@@ -1,0 +1,637 @@
+/* The sign-in, setup, approval and signed-out screens (variant B of docs/design/login-mocks: "The box in front of you").
+   Layout and look only: the flows live in SignInFlow, LockScreen and routes/setup. */
+
+.auth-screen {
+	display: grid;
+	min-height: 100dvh;
+	grid-template-columns: minmax(360px, 5fr) 6fr;
+	background: var(--bg);
+	color: var(--fg);
+	font: 15px / 1.45 var(--font-sans);
+	-webkit-font-smoothing: antialiased;
+}
+
+.auth-screen svg {
+	display: block;
+	flex: none;
+}
+
+/* Left: the host itself. */
+.auth-dev {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding: 32px 40px;
+	border-right: 1px solid var(--line);
+	background: var(--surface);
+}
+
+.auth-dev::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background-image:
+		linear-gradient(var(--grid) 1px, transparent 1px),
+		linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+	background-size: 32px 32px;
+	-webkit-mask-image: radial-gradient(70% 55% at 50% 50%, #000, transparent);
+	mask-image: radial-gradient(70% 55% at 50% 50%, #000, transparent);
+	opacity: 0.7;
+}
+
+.auth-brand {
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+
+.auth-brand .wordmark {
+	height: 30px;
+	width: auto;
+	color: var(--fg);
+}
+
+.auth-mark {
+	display: grid;
+	place-items: center;
+	width: 30px;
+	height: 30px;
+	color: var(--fg);
+}
+
+.auth-mark .logo-mark {
+	width: 100%;
+	height: 100%;
+}
+
+.auth-stage {
+	position: relative;
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 22px;
+	padding: 24px 0;
+}
+
+.auth-host {
+	width: min(100%, 460px);
+	height: auto;
+	overflow: visible;
+}
+
+.auth-cap {
+	margin: 0;
+	text-align: center;
+	color: var(--fg-3);
+	font: 12px var(--font-mono);
+	letter-spacing: 0.02em;
+}
+
+.auth-facts {
+	position: relative;
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 8px 18px;
+	margin: 0;
+	padding-top: 16px;
+	border-top: 1px solid var(--line);
+	font-size: 13px;
+}
+
+.auth-facts dt {
+	color: var(--fg-3);
+}
+
+.auth-facts dd {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	color: var(--fg);
+	min-width: 0;
+}
+
+.auth-dot {
+	flex: none;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--ok);
+	box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
+.auth-dot.is-warn {
+	background: var(--warn);
+	box-shadow: 0 0 0 3px var(--warn-soft);
+}
+
+.auth-halo {
+	transform-origin: center;
+	transform-box: fill-box;
+	animation: auth-halo 1.8s ease-out 4;
+}
+
+@keyframes auth-halo {
+	0% {
+		opacity: 0.8;
+		transform: scale(1);
+	}
+	100% {
+		opacity: 0;
+		transform: scale(2.6);
+	}
+}
+
+/* Right: the form. */
+.auth-pane {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 40px 24px;
+}
+
+.auth-in {
+	width: 100%;
+	max-width: 380px;
+}
+
+/* The source link in the corner of the pane (AGPL section 13). */
+.auth-foot {
+	position: absolute;
+	right: 16px;
+	bottom: 12px;
+	margin: 0;
+	font: 12px var(--font-mono);
+	color: var(--fg-3);
+}
+
+.auth-in h1 {
+	margin: 0;
+	font-size: 26px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	line-height: 1.15;
+}
+
+.auth-sub {
+	margin: 8px 0 0;
+	color: var(--fg-2);
+}
+
+.auth-stack {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	margin-top: 28px;
+}
+
+.auth-stack.is-after-seg {
+	margin-top: 20px;
+}
+
+.auth-label {
+	display: block;
+	margin: 0 0 6px;
+	color: var(--fg-2);
+	font-size: 13px;
+}
+
+.auth-hint {
+	margin: 6px 0 0;
+	color: var(--fg-3);
+	font-size: 13px;
+}
+
+.auth-hint code {
+	font: 12.5px var(--font-mono);
+	color: var(--fg-2);
+}
+
+.auth-err {
+	margin: 0;
+	color: var(--bad);
+	font-size: 14px;
+}
+
+.auth-ok {
+	margin: 0;
+	color: var(--ok);
+	font-size: 14px;
+}
+
+/* The app's own controls, at the size of the mock (44 px). */
+.auth-screen .control {
+	height: 44px;
+	padding: 0 14px;
+	border-color: var(--line);
+	border-radius: var(--r-md);
+	font-size: 15px;
+}
+
+.auth-screen .control:focus {
+	border-color: var(--accent-line);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.auth-screen .btn {
+	height: 44px;
+	border-radius: var(--r-md);
+	font-size: 15px;
+	gap: 10px;
+}
+
+.auth-screen .btn-ghost {
+	height: 36px;
+	font-size: 14px;
+	color: var(--fg-2);
+}
+
+.auth-field {
+	position: relative;
+}
+
+.auth-screen .auth-field .control {
+	padding-right: 46px;
+}
+
+.auth-reveal {
+	position: absolute;
+	top: 50%;
+	right: 6px;
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	transform: translateY(-50%);
+	border: 0;
+	border-radius: var(--r);
+	background: none;
+	color: var(--fg-3);
+	cursor: pointer;
+}
+
+.auth-reveal:hover {
+	color: var(--fg);
+	background: var(--hover);
+}
+
+/* The Passkey | Password + code switch. */
+.auth-seg {
+	min-width: 0;
+	margin-inline: 0;
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 3px;
+	margin-top: 28px;
+	padding: 3px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--surface);
+}
+
+.auth-seg button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 36px;
+	border: 0;
+	border-radius: 7px;
+	background: none;
+	color: var(--fg-2);
+	font: inherit;
+	font-size: 14px;
+	cursor: pointer;
+}
+
+.auth-seg button[aria-pressed="true"] {
+	background: var(--surface-2);
+	color: var(--fg);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+
+/* The six boxes of a code. A recovery code does not fit them: the real field then shows its own text. */
+.auth-code {
+	position: relative;
+}
+
+.auth-cells {
+	display: grid;
+	grid-template-columns: repeat(6, 1fr);
+	gap: 8px;
+}
+
+.auth-cell {
+	display: grid;
+	place-items: center;
+	height: 50px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	font: 500 20px var(--font-mono);
+}
+
+.auth-cell.is-on {
+	border-color: var(--accent-line);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.auth-code input.is-cells {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+	border: 0;
+	background: none;
+	box-shadow: none;
+	color: transparent;
+	caret-color: transparent;
+	opacity: 0.01;
+}
+
+.auth-code input.is-plain {
+	font-family: var(--font-mono);
+	letter-spacing: 0.04em;
+}
+
+/* The passkey panel. */
+.auth-pk {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
+	padding: 28px 20px 24px;
+	border: 1px dashed var(--line-2);
+	border-radius: var(--r-xl);
+	background: var(--surface);
+	text-align: center;
+}
+
+.auth-ring {
+	display: grid;
+	place-items: center;
+	width: 64px;
+	height: 64px;
+	border: 1px solid var(--accent-line);
+	border-radius: 50%;
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+
+.auth-pk p {
+	margin: 0;
+}
+
+.auth-pk .auth-hint {
+	margin-top: 2px;
+}
+
+/* Device approval. */
+.auth-opt {
+	display: flex;
+	gap: 14px;
+}
+
+.auth-opt .n {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	margin-top: 1px;
+	border: 1px solid var(--accent-line);
+	border-radius: 50%;
+	color: var(--accent);
+	font: 600 13px var(--font-mono);
+}
+
+.auth-opt .b {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+
+.auth-opt p {
+	margin: 0;
+}
+
+.auth-rule {
+	height: 1px;
+	background: var(--line);
+}
+
+.auth-cmd {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 8px 8px 8px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+	font: 13.5px var(--font-mono);
+}
+
+.auth-cmd span {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.auth-cmd i {
+	color: var(--fg-3);
+	font-style: normal;
+}
+
+.auth-screen .auth-cmd .btn {
+	height: 28px;
+	padding: 0 10px;
+	font-size: 12px;
+}
+
+.auth-clock {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	font-family: var(--font-mono);
+}
+
+.auth-clock b {
+	font-size: 38px;
+	font-weight: 500;
+	letter-spacing: -0.03em;
+}
+
+.auth-clock span {
+	color: var(--fg-3);
+	font-size: 13px;
+	animation: auth-pulse 1.6s ease-in-out 5;
+}
+
+@keyframes auth-pulse {
+	50% {
+		opacity: 0.4;
+	}
+}
+
+.auth-bar {
+	height: 4px;
+	margin-top: 8px;
+	overflow: hidden;
+	border-radius: 2px;
+	background: var(--track);
+}
+
+.auth-bar i {
+	display: block;
+	height: 100%;
+	background: var(--accent);
+	transition: width 1s linear;
+}
+
+/* A note over the form: why the screen is here, or what stays open. */
+.auth-sess {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	margin-top: 20px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	color: var(--fg-2);
+	font-size: 14px;
+}
+
+.auth-sess svg {
+	margin-top: 2px;
+	color: var(--accent);
+}
+
+.auth-sess b {
+	color: var(--fg);
+	font-weight: 500;
+}
+
+.auth-check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	color: var(--fg-3);
+	font-size: 13px;
+}
+
+.auth-check svg {
+	color: var(--fg-3);
+}
+
+.auth-check.is-ok,
+.auth-check.is-ok svg {
+	color: var(--ok);
+}
+
+/* The signed-out sign-in covers the mounted desktop, which shows through, blurred. */
+.auth-overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 9000;
+	overflow: auto;
+	background: color-mix(in srgb, var(--bg) 62%, transparent);
+	-webkit-backdrop-filter: blur(18px) saturate(0.85);
+	backdrop-filter: blur(18px) saturate(0.85);
+}
+
+/* Focus lands on the cover itself when it appears (so nothing behind it keeps the keys): no ring around the whole screen. */
+.auth-overlay:focus {
+	outline: none;
+}
+
+.auth-overlay .auth-screen {
+	background: none;
+}
+
+.auth-overlay .auth-dev {
+	background: color-mix(in srgb, var(--surface) 80%, transparent);
+}
+
+/* Phone: the host becomes a header. */
+@media (max-width: 820px) {
+	.auth-screen {
+		grid-template-columns: 1fr;
+		grid-template-rows: auto 1fr;
+	}
+
+	.auth-dev {
+		padding: 18px 20px 16px;
+		border-right: 0;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.auth-stage {
+		flex: none;
+		gap: 10px;
+		padding: 10px 0 12px;
+	}
+
+	.auth-host {
+		width: 210px;
+	}
+
+	.auth-cap {
+		display: none;
+	}
+
+	.auth-facts {
+		grid-template-columns: auto 1fr auto 1fr;
+		gap: 4px 12px;
+		padding-top: 12px;
+		font-size: 12px;
+	}
+
+	.auth-pane {
+		align-items: flex-start;
+		padding: 26px 20px 40px;
+	}
+
+	.auth-in h1 {
+		font-size: 23px;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.auth-halo,
+	.auth-clock span,
+	.auth-bar i {
+		animation: none;
+		transition: none;
+	}
+}
+
+/* The branded splash of the first load. */
+.auth-splash {
+	position: fixed;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	background: var(--bg);
+}
+
+.auth-splash .auth-mark {
+	width: 44px;
+	height: 44px;
+	animation: auth-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.auth-splash .auth-mark {
+		animation: none;
+	}
+}

@@ -1,0 +1,672 @@
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+	type DiskScanProgress,
+	type DiskScanResult,
+	HELPER_OPS,
+	isHelperSafeRoute,
+	NeoError,
+	type NfsMountSpec,
+	type NfsMountState,
+	type PowerReadResult,
+	type ProcessRow,
+	type ProcTopResult,
+	type QemuImgInfo,
+} from "@neo/shared";
+import type { HelperClient } from "../ports.js";
+import { createMockApt, type MockApt, type MockAptOptions } from "./apt.js";
+import { type MockDiskMount, mockDiskScan } from "./disk.js";
+import {
+	createMockDriveHost,
+	mockDriveFormats,
+	mockDrivesFlag,
+} from "./drives.js";
+import {
+	createMockAdvertisedRoutes,
+	type MockAdvertisedRoutes,
+} from "./tailscale.js";
+
+export interface MockHelperOptions {
+	/** Machines whose QEMU log exists. Default: the three of the click dummy. */
+	machines?: string[];
+	/** Volumes of the machine pool by name. Default: `<machine>-disk0.qcow2` of each machine above. */
+	volumes?: Record<string, QemuImgInfo>;
+	/** `false` makes `available()` false and every call UNAVAILABLE (a host without the helper). */
+	running?: boolean;
+	/** The clock of `since` in mount status (tests). */
+	now?: () => number;
+	/**
+	 * Where the mock makes a share's folder (`mount.write` creates `<mountRoot>/<name>`, `mount.remove` deletes it), so
+	 * the storage service can browse and write there like on a real mount. Default: no folders are made.
+	 */
+	mountRoot?: string;
+	/** With `mountRoot`: put a few folders and small image files in a new share (for the click dummy and e2e). */
+	seed?: boolean;
+	/** The scripted apt units (Settings > Updates). */
+	apt?: MockAptOptions;
+	/**
+	 * How long a `disk.scan` takes, in ms, with progress reports on the way (a few steps) and a `stop` ending it early. Default: the
+	 * `NEO_MOCK_DISK_SCAN_MS` of the environment, else 0 (answers at once, reports nothing). The e2e specs of the Disk app set it.
+	 */
+	diskScanMs?: number;
+	/** `true`: the USB stick of the mock host is plugged in (`disk.drives`). Default: the `NEO_MOCK_DRIVES=usb` flag of the environment. */
+	usbStick?: boolean;
+	/** Where a mounted drive's folder is made (`drive.mount`); default: no folder is made (the mount point is only a name). */
+	mediaRoot?: string;
+	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
+	driveFormats?: ("ext4" | "exfat" | "vfat")[];
+	/** Where `tailscale.routes.set` keeps the routes the NUC advertises (the mock Tailscale reports them). Default: a store of its own. */
+	tailscaleRoutes?: MockAdvertisedRoutes;
+}
+
+/** `<root>/<name>`, and with `seed` a few folders and small image files (once). */
+function makeFolder(root: string, name: string, seed = false): void {
+	const dir = join(root, name);
+	if (existsSync(dir)) return;
+	mkdirSync(dir, { recursive: true });
+	if (!seed || name.startsWith("neotest")) return;
+	mkdirSync(join(dir, "isos", "linux"), { recursive: true });
+	mkdirSync(join(dir, "backups"), { recursive: true });
+	writeFileSync(join(dir, "isos", "debian-13.1.0-amd64-netinst.iso"), "iso");
+	writeFileSync(
+		join(dir, "isos", "linux", "ubuntu-24.04-live-server.iso"),
+		"iso",
+	);
+	writeFileSync(join(dir, "isos", "linux", "alpine-3.22-x86_64.iso"), "iso");
+}
+
+const GIB = 2 ** 30;
+const MACHINES = ["dev-debian-01", "win11-desktop", "haos"];
+
+type MockProc = Omit<ProcessRow, "cpuPct"> & { cpu: number };
+const MIB = 2 ** 20;
+
+/** The processes the mock host "runs": a mix of units, containers (by their 12-character id), VMs and kernel threads. */
+const MOCK_PROCESSES: MockProc[] = [
+	{
+		pid: 1,
+		user: "root",
+		name: "systemd",
+		command: "/sbin/init",
+		cpu: 0.4,
+		rssBytes: 14 * MIB,
+		scope: { kind: "unit", name: "init.scope" },
+	},
+	{
+		pid: 812,
+		user: "neo",
+		name: "node",
+		command: "/opt/neo/node/bin/node /opt/neo/current/app/dist/main.js",
+		cpu: 7.5,
+		rssBytes: 212 * MIB,
+		scope: { kind: "unit", name: "neo.service" },
+	},
+	{
+		pid: 1420,
+		user: "root",
+		name: "qemu-system-x86",
+		command:
+			"/usr/bin/qemu-system-x86_64 -name guest=dev-debian-01,debug-threads=on -machine pc-q35-9.2,accel=kvm -m 8192",
+		cpu: 38.2,
+		rssBytes: 4200 * MIB,
+		scope: { kind: "vm", name: "dev-debian-01" },
+	},
+	{
+		pid: 1533,
+		user: "root",
+		name: "qemu-system-x86",
+		command:
+			"/usr/bin/qemu-system-x86_64 -name guest=win11-desktop,debug-threads=on -machine pc-q35-9.2,accel=kvm -m 12288",
+		cpu: 61.9,
+		rssBytes: 9100 * MIB,
+		scope: { kind: "vm", name: "win11-desktop" },
+	},
+	{
+		pid: 2210,
+		user: "root",
+		name: "dockerd",
+		command:
+			"/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock",
+		cpu: 1.8,
+		rssBytes: 140 * MIB,
+		scope: { kind: "unit", name: "docker.service" },
+	},
+	{
+		pid: 3301,
+		user: "70",
+		name: "postgres",
+		command: "postgres -c config_file=/etc/postgresql/postgresql.conf",
+		cpu: 12.6,
+		rssBytes: 310 * MIB,
+		scope: { kind: "container", name: "3f9a1c0be712" },
+	},
+	{
+		pid: 3355,
+		user: "1000",
+		name: "gitea",
+		command: "/usr/local/bin/gitea web --password=[redacted]",
+		cpu: 3.1,
+		rssBytes: 180 * MIB,
+		scope: { kind: "container", name: "a1b2c3d4e5f6" },
+	},
+	{
+		pid: 4101,
+		user: "caddy",
+		name: "caddy",
+		command: "/opt/neo/caddy/caddy run --config /run/neo-caddy/caddy.json",
+		cpu: 0.9,
+		rssBytes: 60 * MIB,
+		scope: { kind: "unit", name: "neo-caddy.service" },
+	},
+	{
+		pid: 5120,
+		user: "user",
+		name: "tmux: server",
+		command: "tmux new-session -A -s neo",
+		cpu: 0.1,
+		rssBytes: 9 * MIB,
+		scope: { kind: "user", name: "user-1000.slice" },
+	},
+	{
+		pid: 6001,
+		user: "root",
+		name: "kworker/0:1",
+		command: "[kworker/0:1]",
+		cpu: 0.6,
+		rssBytes: 0,
+		scope: { kind: "host", name: "host" },
+	},
+	{
+		pid: 6002,
+		user: "root",
+		name: "tailscaled",
+		command: "/usr/sbin/tailscaled --state=/var/lib/tailscale/tailscaled.state",
+		cpu: 0.7,
+		rssBytes: 55 * MIB,
+		scope: { kind: "unit", name: "tailscaled.service" },
+	},
+	{
+		pid: 6003,
+		user: "root",
+		name: "cloudflared",
+		command: "/opt/neo/cloudflared/cloudflared tunnel run --token [redacted]",
+		cpu: 0.5,
+		rssBytes: 48 * MIB,
+		scope: { kind: "unit", name: "neo-cloudflared.service" },
+	},
+];
+
+/** `proc.top` of the mock: the list above with a small movement over time, ranked and cut like the real answer. */
+function mockProcTop(
+	args: { sort: "cpu" | "mem"; limit: number },
+	now: number,
+): ProcTopResult {
+	const step = Math.floor(now / 3000);
+	const rows: ProcessRow[] = MOCK_PROCESSES.map(({ cpu, ...row }, i) => ({
+		...row,
+		// +-25 percent, different for every process and for every sample
+		cpuPct:
+			Math.round(cpu * (0.75 + (((step * 7 + i * 13) % 11) / 10) * 0.5) * 10) /
+			10,
+	}));
+	rows.sort((a, b) =>
+		args.sort === "cpu"
+			? b.cpuPct - a.cpuPct || a.pid - b.pid
+			: b.rssBytes - a.rssBytes || a.pid - b.pid,
+	);
+	return {
+		sort: args.sort,
+		sampledAt: now,
+		windowMs: 400,
+		cpuCount: 8,
+		memTotalBytes: 32 * GIB,
+		totalProcesses: MOCK_PROCESSES.length,
+		truncated: false,
+		processes: rows.slice(0, args.limit),
+	};
+}
+
+/** The value an Intel RAPL counter wraps at (`max_energy_range_uj` of a typical package). */
+const MOCK_RAPL_RANGE_UJ = 65_532_610_987;
+
+/**
+ * `power.read` of the mock: a package of about 14 W and its cores of about 9 W, each with a slow wave on top (the power never
+ * goes below 11 W and 7 W, so the counters only rise) and wrapping at the range like the real counter.
+ */
+function mockPowerRead(now: number): PowerReadResult {
+	const seconds = now / 1000;
+	const counter = (baseW: number, waveW: number, periodS: number): number => {
+		const omega = (2 * Math.PI) / periodS;
+		const joules =
+			baseW * seconds + (waveW / omega) * (1 - Math.cos(omega * seconds));
+		return Math.floor(joules * 1e6) % MOCK_RAPL_RANGE_UJ;
+	};
+	return {
+		domains: [
+			{
+				name: "package-0",
+				energyUj: counter(14, 3, 90),
+				rangeUj: MOCK_RAPL_RANGE_UJ,
+			},
+			{
+				name: "core",
+				energyUj: counter(9, 2, 60),
+				rangeUj: MOCK_RAPL_RANGE_UJ,
+			},
+		],
+	};
+}
+
+const logOf = (name: string): string[] => [
+	`2026-10-25 18:40:01.120+0000: starting up libvirt version: 11.3.0, package: 11.3.0-3, qemu version: 10.0.2, hostname: neo-host`,
+	`LC_ALL=C PATH=/usr/sbin:/usr/bin HOME=/var/lib/libvirt/qemu/domain-1-${name} /usr/bin/qemu-system-x86_64 -name guest=${name},debug-threads=on`,
+	"char device redirected to /dev/pts/3 (label charserial0)",
+	`2026-10-25 18:40:09.884+0000: shutting down, reason=shutdown`,
+];
+
+const imageOf = (): QemuImgInfo => ({
+	format: "qcow2",
+	virtualSize: 64 * GIB,
+	actualSize: 21 * GIB,
+	backing: false,
+	snapshots: [
+		{
+			name: "before-docker",
+			vmStateSize: 0,
+			createdAt: Date.UTC(2026, 9, 12, 9, 0, 0),
+		},
+		{
+			name: "pre-upgrade",
+			vmStateSize: 2 * GIB,
+			createdAt: Date.UTC(2026, 10, 3, 9, 0, 0),
+		},
+	],
+});
+
+/** The NFS shares the mock holds: what `mount.write` stored, and the state a test or the click dummy wants it to show. */
+export interface MockMount {
+	spec: NfsMountSpec;
+	state: NfsMountState;
+	message: string | null;
+	since: number | null;
+}
+
+/** The mock helper, with a hand on its mounts for tests (the real one needs a server to be stalled). */
+export interface MockHelper extends HelperClient {
+	/** Makes `status` of a written share answer `state` (stalled, failed, ...) until it is started or stopped. */
+	setMountState(name: string, state: NfsMountState, message?: string): void;
+	mounts(): MockMount[];
+	/** The share whose Notes folder is bound onto the Notes path now (`notes.bind.start`), or null. */
+	notesBind(): string | null;
+	/** The next `notes.bind.start` fails with this error (a share that does not mount); null clears it. */
+	failNotesBind(error: NeoError | null): void;
+	/** The UEFI and TPM state the mock holds for a machine (by uuid), as `vm.firmware.read` returns it. */
+	setFirmware(uuid: string, state: MockFirmware | null): void;
+	firmware(uuid: string): MockFirmware | null;
+	/** Every `vm.firmware.*` call so far, in order. */
+	firmwareCalls(): {
+		op: "read" | "stage" | "commit" | "revert";
+		uuid: string;
+	}[];
+	/** The next call of this step fails (the restore tests use it to prove a rollback). */
+	failFirmware(step: "stage" | "commit" | "revert" | null): void;
+	/** The scripted apt units and the reboot counter (see `MockApt`). */
+	apt: MockApt;
+}
+
+/** What the mock helper keeps per machine: the NVRAM and the TPM files, base64 like the wire format. */
+export interface MockFirmware {
+	nvram: string | null;
+	tpm: { name: string; data: string }[] | null;
+}
+
+/** A helper with fixture answers: the same shapes and refusals as the real one, no sockets. */
+export function createMockHelper(opts: MockHelperOptions = {}): HelperClient {
+	return createMockHelperHandle(opts);
+}
+
+/** The same mock, with the hand on its mounts (`setMountState`, `mounts`) that tests of the storage service use. */
+export function createMockHelperHandle(
+	opts: MockHelperOptions = {},
+): MockHelper {
+	const machines = opts.machines ?? MACHINES;
+	const volumes =
+		opts.volumes ??
+		Object.fromEntries(machines.map((m) => [`${m}-disk0.qcow2`, imageOf()]));
+	const running = opts.running ?? true;
+	const shares = new Map<string, MockMount>();
+	let bound: string | null = null;
+	let bindFailure: NeoError | null = null;
+	const tailscaleRoutes = opts.tailscaleRoutes ?? createMockAdvertisedRoutes();
+	const driveHost = createMockDriveHost({
+		usb: opts.usbStick ?? mockDrivesFlag(process.env.NEO_MOCK_DRIVES),
+		formats: opts.driveFormats ?? mockDriveFormats(process.env.NEO_MOCK_DRIVES),
+		...(opts.mediaRoot
+			? {
+					mediaRoot: "/media/neo",
+					makeFolder: (path: string) =>
+						mkdirSync(
+							join(opts.mediaRoot as string, path.slice("/media/neo".length)),
+							{
+								recursive: true,
+							},
+						),
+					removeFolder: (path: string) =>
+						rmSync(
+							join(opts.mediaRoot as string, path.slice("/media/neo".length)),
+							{
+								recursive: true,
+								force: true,
+							},
+						),
+				}
+			: {}),
+	});
+	const now = opts.now ?? Date.now;
+	const mountCall = (op: string, data: unknown): unknown => {
+		const share = (name: string) => {
+			const found = shares.get(name);
+			if (!found) throw new NeoError("NOT_FOUND", "That share is not set up");
+			return found;
+		};
+		if (op === "mount.write") {
+			const { spec } = data as { spec: NfsMountSpec };
+			const old = shares.get(spec.name);
+			if (opts.mountRoot) makeFolder(opts.mountRoot, spec.name, opts.seed);
+			shares.set(spec.name, {
+				spec,
+				state: old?.state ?? "unmounted",
+				message: old?.message ?? null,
+				since: old?.since ?? null,
+			});
+			return { ok: true };
+		}
+		if (op === "mount.list") return [...shares.values()].map((s) => s.spec);
+		const { name } = data as { name: string };
+		if (op === "mount.remove") {
+			shares.delete(name);
+			// The names passed the schema: lower-case letters and digits, so this cannot leave the mock root.
+			if (opts.mountRoot)
+				rmSync(join(opts.mountRoot, name), { recursive: true, force: true });
+			return { ok: true };
+		}
+		if (op === "mount.start") {
+			const s = share(name);
+			s.state = "mounted";
+			s.message = null;
+			s.since = now();
+			return { ok: true };
+		}
+		if (op === "mount.stop") {
+			const s = share(name);
+			s.state = "unmounted";
+			s.message = null;
+			s.since = now();
+			return { ok: true };
+		}
+		const s = shares.get(name);
+		return {
+			name,
+			state: s ? s.state : "missing",
+			since: s?.since ?? null,
+			message: s?.message ?? (s ? null : "The mount unit is gone"),
+			freeBytes: s?.state === "mounted" ? 2 * GIB * 100 : null,
+			sizeBytes: s?.state === "mounted" ? 4 * GIB * 1000 : null,
+		};
+	};
+	const apt = createMockApt(opts.apt ?? {}, now);
+	const firmware = new Map<string, MockFirmware>();
+	const staged = new Map<string, MockFirmware>();
+	const firmwareLog: {
+		op: "read" | "stage" | "commit" | "revert";
+		uuid: string;
+	}[] = [];
+	let failing: "stage" | "commit" | "revert" | null = null;
+	const firmwareCall = (op: string, data: unknown): unknown => {
+		if (op === "vm.firmware.read") {
+			const { uuid } = data as { uuid: string };
+			firmwareLog.push({ op: "read", uuid });
+			const state = firmware.get(uuid);
+			return {
+				nvram: state?.nvram ?? null,
+				tpm: state?.tpm ?? null,
+				skipped: [],
+			};
+		}
+		const { uuid, step, nvram, tpm } = data as {
+			uuid: string;
+			step: "stage" | "commit" | "revert";
+			nvram?: string;
+			tpm?: { name: string; data: string }[];
+		};
+		firmwareLog.push({ op: step, uuid });
+		if (failing === step) {
+			failing = null;
+			throw new NeoError("INTERNAL", `the mock ${step} was told to fail`);
+		}
+		if (step === "stage") {
+			if (nvram === undefined && (tpm?.length ?? 0) === 0)
+				throw new NeoError("INVALID", "Nothing to stage");
+			staged.set(uuid, { nvram: nvram ?? null, tpm: tpm ?? null });
+		} else if (step === "commit") {
+			const next = staged.get(uuid);
+			if (!next) throw new NeoError("NOT_FOUND", "Nothing is staged");
+			const old = firmware.get(uuid);
+			firmware.set(uuid, {
+				nvram: next.nvram ?? old?.nvram ?? null,
+				tpm: next.tpm ?? old?.tpm ?? null,
+			});
+			staged.delete(uuid);
+		} else {
+			staged.delete(uuid);
+		}
+		return { ok: true };
+	};
+	return {
+		apt,
+		setFirmware(uuid, state) {
+			if (state) firmware.set(uuid, state);
+			else firmware.delete(uuid);
+		},
+		firmware: (uuid) => firmware.get(uuid) ?? null,
+		firmwareCalls: () => [...firmwareLog],
+		failFirmware(step) {
+			failing = step;
+		},
+		setMountState(name, state, message) {
+			const s = shares.get(name);
+			if (!s) throw new Error(`no such mock share: ${name}`);
+			s.state = state;
+			s.message = message ?? null;
+			s.since = now();
+		},
+		mounts: () => [...shares.values()],
+		notesBind: () => bound,
+		failNotesBind(error) {
+			bindFailure = error;
+		},
+		async available() {
+			return running;
+		},
+		async call(op, args, callOpts) {
+			if (!running)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"neo-helper is not running (sudo systemctl status neo-helper.socket)",
+				);
+			// The same argument check as the real helper's: a hostile name is INVALID here too.
+			const checked = HELPER_OPS[op].args.safeParse(args);
+			if (!checked.success)
+				throw new NeoError("INVALID", "Invalid helper arguments");
+			if (op === "helper.ping") return { version: "0.0.0-mock" } as never;
+			if (op === "proc.top")
+				return mockProcTop(
+					checked.data as { sort: "cpu" | "mem"; limit: number },
+					now(),
+				) as never;
+			if (op === "power.read") return mockPowerRead(now()) as never;
+			if (op === "tailscale.routes.set") {
+				const { routes } = checked.data as { routes: string[] };
+				// The real helper checks again whatever the server sent.
+				if (
+					!routes.every(isHelperSafeRoute) ||
+					new Set(routes).size !== routes.length
+				)
+					throw new NeoError("INVALID", "Invalid helper arguments");
+				tailscaleRoutes.set(routes);
+				return { ok: true } as never;
+			}
+			// The mock host has no encrypted state and no Caddy storage: there is never a certificate to copy.
+			if (op === "statelock.tls.sync")
+				return { changed: false, found: false } as never;
+			// ... and no state lock to check.
+			if (op === "statelock.lockout.check") return { problems: [] } as never;
+			if (op === "disk.drives") return driveHost.list(now()) as never;
+			if (op === "drive.mount")
+				return driveHost.mount(checked.data as never) as never;
+			if (op === "drive.unmount")
+				return driveHost.unmount(checked.data as never) as never;
+			if (op === "drive.eject")
+				return driveHost.eject(checked.data as never) as never;
+			if (op === "drive.format")
+				return driveHost.format(checked.data as never) as never;
+			if (op === "drive.partition")
+				return driveHost.partition(checked.data as never) as never;
+			if (op === "disk.scan") {
+				const mounts: MockDiskMount[] = [
+					{
+						mountPoint: "/",
+						fstype: "ext4",
+						source: "/dev/sda2",
+						sizeBytes: 931 * GIB,
+					},
+					{
+						mountPoint: "/var/lib/libvirt",
+						fstype: "xfs",
+						source: "/dev/sdb1",
+						sizeBytes: 1800 * GIB,
+					},
+					...[...shares.values()]
+						.filter((s) => s.state === "mounted")
+						.map((s) => ({
+							mountPoint: `/mnt/neo/${s.spec.name}`,
+							fstype: "nfs",
+							source: `${s.spec.server}:${s.spec.export}`,
+							sizeBytes: 4 * 1000 * GIB,
+						})),
+				];
+				const answer = mockDiskScan(
+					checked.data as { root: string; allowedNas: string[] },
+					mounts,
+					false,
+				);
+				const ms =
+					opts.diskScanMs ?? Number(process.env.NEO_MOCK_DISK_SCAN_MS ?? 0);
+				const stopped = await slowScan(
+					answer,
+					ms,
+					callOpts as Parameters<typeof slowScan>[2],
+				);
+				return (stopped ? { ...answer, complete: false } : answer) as never;
+			}
+			if (op.startsWith("mount."))
+				return HELPER_OPS[op].result.parse(
+					mountCall(op, checked.data),
+				) as never;
+			if (op === "notes.bind.start") {
+				const { share } = checked.data as { share: string };
+				if (bindFailure) throw bindFailure;
+				if (!shares.has(share))
+					throw new NeoError("NOT_FOUND", "That share is not set up");
+				bound = share;
+				return { ok: true } as never;
+			}
+			if (op === "notes.bind.stop") {
+				bound = null;
+				return { ok: true } as never;
+			}
+			if (
+				op.startsWith("apt.") ||
+				op.startsWith("autoupdate.") ||
+				op === "system.reboot"
+			)
+				return HELPER_OPS[op].result.parse(apt.call(op, checked.data)) as never;
+			// The mock host has no systemd to stop neo and no data to swap: the restore of neo in place stages and ends here.
+			if (op === "neo.self.restore") return { started: true } as never;
+			if (op.startsWith("neo.update."))
+				throw new NeoError(
+					"UNAVAILABLE",
+					"neod cannot update itself on the mock host",
+				);
+			if (op.startsWith("vm.firmware."))
+				return HELPER_OPS[op].result.parse(
+					firmwareCall(op, checked.data),
+				) as never;
+			if (op === "qemu.log.tail") {
+				const a = checked.data as { domain: string; lines: number };
+				if (!machines.includes(a.domain))
+					throw new NeoError("NOT_FOUND", "Nothing there to read");
+				const all = logOf(a.domain);
+				return {
+					lines: all.slice(-a.lines),
+					truncated: all.length > a.lines,
+				} as never;
+			}
+			const a = checked.data as { volume: string };
+			const info = volumes[a.volume];
+			if (!info) throw new NeoError("NOT_FOUND", "Nothing there to read");
+			return info as never;
+		},
+	};
+}
+
+/** How many progress reports a slow mock scan makes on the way. */
+const SLOW_SCAN_STEPS = 5;
+
+/**
+ * The mock's walk when it is made slow: `ms` in all, a report after each step (bytes and entries growing toward what the answer
+ * has, a top-level folder of the tree), cut short by a `stop`. True when it was stopped (or was before it began).
+ */
+async function slowScan(
+	answer: DiskScanResult,
+	ms: number,
+	callOpts:
+		| { signal?: AbortSignal; onProgress?: (p: DiskScanProgress) => void }
+		| undefined,
+): Promise<boolean> {
+	const signal = callOpts?.signal;
+	if (signal?.aborted) return true;
+	if (!Number.isFinite(ms) || ms <= 0) return false;
+	const top = (answer.tree.children ?? []).filter((c) => c.dir);
+	const entries = answer.files + answer.dirs;
+	for (let step = 1; step <= SLOW_SCAN_STEPS; step++) {
+		await new Promise<void>((resolve) => {
+			const onAbort = () => {
+				clearTimeout(timer);
+				resolve();
+			};
+			const timer = setTimeout(() => {
+				signal?.removeEventListener("abort", onAbort);
+				resolve();
+			}, ms / SLOW_SCAN_STEPS);
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
+		if (signal?.aborted) return true;
+		const name = top[(step - 1) % Math.max(1, top.length)]?.name;
+		const folder =
+			name === undefined
+				? answer.root
+				: `${answer.root === "/" ? "" : answer.root}/${name}`;
+		const share = step / (SLOW_SCAN_STEPS + 1);
+		try {
+			callOpts?.onProgress?.({
+				bytes: Math.floor(answer.total.disk * share),
+				entries: Math.floor(entries * share),
+				folder,
+			});
+		} catch {
+			// a listener never ends the walk
+		}
+	}
+	return false;
+}

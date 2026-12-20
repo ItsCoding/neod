@@ -1,0 +1,67 @@
+/**
+ * The addresses of the Files app. Kept apart from the page so the page table (and every app that links into Files) can
+ * build them without loading the file browser.
+ */
+
+/**
+ * A link into Files: the folder (`path`) and, optionally, the `instance` token of the Files window it is meant for. Without
+ * an instance the link opens a new Files window; with one it comes to that window (or opens it again, from a saved layout).
+ */
+export function filesHref(
+	path: string | undefined,
+	instance: string | undefined,
+): string {
+	const query = new URLSearchParams();
+	if (path !== undefined) query.set("path", path);
+	if (instance !== undefined) query.set("instance", instance);
+	const text = query.toString();
+	return text ? `/files?${text}` : "/files";
+}
+
+/**
+ * What a Files window shows: which window it is, the folder, the open file, the folder of the second pane when the window is
+ * split and, for a machine's files, the machine and the session.
+ */
+export interface FilesView {
+	/** Tells the windows of Files apart (it is part of the window's key); the phone has one Files and ignores it. */
+	instance?: string;
+	path?: string;
+	file?: string;
+	/** The folder of the second pane: present means the window is split. */
+	split?: string;
+	/** The machine whose files these are (the remote view); the session is how the server finds it. */
+	target?: string;
+	session?: string;
+}
+
+/** The address a Files window keeps for what it shows (its `instance` first, so a reload finds the same window). */
+export function filesAddress(shown: FilesView): string {
+	const query = new URLSearchParams();
+	if (shown.instance !== undefined) query.set("instance", shown.instance);
+	if (shown.target !== undefined) query.set("target", shown.target);
+	if (shown.path !== undefined) query.set("path", shown.path);
+	if (shown.file !== undefined) query.set("file", shown.file);
+	if (shown.split !== undefined) query.set("split", shown.split);
+	if (shown.session !== undefined) query.set("session", shown.session);
+	const text = query.toString();
+	return text ? `/files?${text}` : "/files";
+}
+
+/**
+ * A link to the files of a machine, as the Terminal's Files button of a machine session makes it: the machine, the folder the
+ * session is in and the session (which is how the server finds the machine and whether this device controls it).
+ */
+export function filesRemoteHref(
+	target: string,
+	path: string | undefined,
+	session?: string,
+): string {
+	return filesAddress({ target, path, session });
+}
+
+/** "Files" at the top of a tree, "Files: <folder>" in one; a machine's files say which machine. */
+export const filesTitle = (search: { path?: string; target?: string }) => {
+	const folder = search.path?.split("/").filter(Boolean).pop();
+	const where = search.target ? ` on ${search.target}` : "";
+	return folder ? `Files${where}: ${folder}` : `Files${where}`;
+};

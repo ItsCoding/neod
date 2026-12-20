@@ -1,0 +1,1085 @@
+/* The native UI's shared pieces (app frame, sidebar, hero card, phone shell). Tokens only: no literal colours. */
+
+/*
+ * The box of one app: the CSS container `app` that the feature stylesheets query (`@container app (max-width: ...)`). It is the
+ * whole frame, sidebar included: a rule that needs N px for the main column asks for N + 232 px while the sidebar is open. With
+ * the sidebar closed (the title bar's toggle) the main column is 232 px wider than such a rule assumes, so a layout with more
+ * columns shows 232 px later than it could. Never an overflow (every variant is monotone); accepted, see the R1 report.
+ */
+.nx-frame {
+	container: app / inline-size;
+	display: flex;
+	min-height: 100%;
+	min-width: 0;
+}
+.nx-main {
+	flex: 1;
+	min-width: 0;
+}
+
+/* ---- app window: [sidebar | main] (native UI spec 5). In a window the frame fills the body and the two columns scroll on their own. */
+.wm-body.view:has(.nx-side) {
+	padding: 0;
+	overflow: hidden;
+}
+.wm-body .nx-frame {
+	height: 100%;
+	min-height: 0;
+}
+.nx-frame > .nx-side {
+	flex: none;
+	width: 232px;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	overflow: auto;
+	padding: 8px 8px 16px;
+	background: var(--raised);
+	border-right: 1px solid var(--line);
+	scrollbar-width: thin;
+	scrollbar-color: var(--line-2) transparent;
+}
+/* the drag handle on a resizable sidebar's edge: 7 px to grab, drawn over both columns, a 2 px line when it is in use */
+.nx-resize {
+	position: relative;
+	z-index: 1;
+	flex: none;
+	width: 7px;
+	margin: 0 -4px 0 -3px;
+	cursor: col-resize;
+	touch-action: none;
+	outline-offset: -1px;
+}
+.nx-resize::after {
+	content: "";
+	position: absolute;
+	inset: 0 2px;
+	background: transparent;
+	transition: background 0.12s;
+}
+.nx-resize:hover::after,
+.nx-resize.is-drag::after,
+.nx-resize:focus-visible::after {
+	background: var(--accent);
+}
+.nx-resize:focus-visible {
+	outline: 2px solid var(--accent);
+}
+.nx-frame:has(> .nx-side) > .nx-main {
+	overflow: auto;
+	padding: 16px 18px 20px;
+}
+
+/* ---- sidebar items */
+.nx-nav {
+	display: flex;
+	flex-direction: column;
+}
+.nv-sec {
+	padding-top: 12px;
+}
+.nv-sec:first-child {
+	padding-top: 2px;
+}
+.nv-h {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 0 10px 5px;
+}
+.nv-h .nv-title {
+	flex: 1;
+	margin: 0;
+	font-size: 10.5px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.07em;
+	color: var(--fg-3);
+}
+.nv-h .btn-i {
+	width: 20px;
+	height: 20px;
+	border-radius: 5px;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.nv-h .btn-i:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.nv-h .btn-i .i {
+	width: 14px;
+	height: 14px;
+}
+.nv-i {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	width: 100%;
+	min-height: 30px;
+	padding: 4px 10px;
+	border: 0;
+	border-radius: 7px;
+	background: none;
+	font: inherit;
+	font-size: 13px;
+	color: var(--fg-2);
+	text-align: left;
+	text-decoration: none;
+	cursor: pointer;
+}
+.nv-i:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.nv-i.on {
+	background: color-mix(in srgb, var(--fg) 9%, transparent);
+	color: var(--fg);
+	font-weight: 500;
+}
+/* the rows below a row (the items of a server): one level, indented under the parent's icon */
+.nv-kids {
+	display: flex;
+	flex-direction: column;
+}
+.nv-i.nv-c {
+	min-height: 28px;
+	padding-left: 28px;
+	font-size: 12.5px;
+}
+.nv-i:focus-visible,
+.nv-h .btn-i:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.nv-l {
+	flex: none;
+	width: 16px;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.nv-l .i {
+	width: 15px;
+	height: 15px;
+}
+.nv-i.on .nv-l {
+	color: var(--accent);
+}
+.nv-t {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nv-t i {
+	display: block;
+	font-style: normal;
+	font-size: 11px;
+	color: var(--fg-3);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.nv-trail {
+	flex: none;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.nv-trail .i {
+	width: 13px;
+	height: 13px;
+}
+.nv-i em {
+	font-style: normal;
+	font-family: var(--font-mono);
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.nv-i:disabled {
+	color: var(--fg-3);
+	cursor: not-allowed;
+}
+.nv-i:disabled:hover {
+	background: none;
+}
+/* a list that is loading keeps its header and shows grey rows; a list with nothing in it says so in a muted line */
+.nv-skel {
+	display: flex;
+	flex-direction: column;
+}
+.nv-sk {
+	cursor: default;
+}
+.nv-sk:hover {
+	background: none;
+}
+.nv-sk-i {
+	flex: none;
+	width: 15px;
+	height: 15px;
+	margin: 0 0.5px;
+}
+.nv-sk-t {
+	height: 10px;
+}
+.nv-empty {
+	margin: 0;
+	padding: 4px 10px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.nv-f {
+	padding: 8px 10px 0;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+/* ---- hero card: the top of a detail screen (name, status, key facts, main actions) */
+.hero {
+	background: var(--raised);
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	padding: 14px 18px;
+}
+.hero-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	margin: -4px 0 8px -6px;
+	padding: 2px 8px 2px 2px;
+	border-radius: 6px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+	text-decoration: none;
+}
+.hero-back:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.hero-back .i {
+	width: 15px;
+	height: 15px;
+}
+.hero-row {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	flex-wrap: wrap;
+}
+.hero-lead {
+	flex: none;
+	display: grid;
+	place-items: center;
+}
+.hero-t {
+	flex: 1;
+	min-width: 200px;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+.hero-t h1 {
+	margin: 0;
+	font-size: 22px;
+	line-height: 1.15;
+	font-weight: 650;
+	letter-spacing: -0.025em;
+	overflow-wrap: anywhere;
+}
+.hero-badges {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+	align-items: center;
+}
+.hero-sub {
+	font-size: 12.5px;
+	color: var(--fg-3);
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+	align-items: center;
+}
+.hero-acts {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+	align-items: center;
+}
+.hero-facts {
+	display: flex;
+	flex-wrap: wrap;
+	margin: 12px 0 0;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+.hero-facts > div {
+	min-width: 0;
+	margin-right: 22px;
+	padding-right: 22px;
+	border-right: 1px solid var(--line);
+}
+.hero-facts > div:last-child {
+	margin-right: 0;
+	padding-right: 0;
+	border-right: 0;
+}
+.hero-facts dt {
+	margin-bottom: 2px;
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.hero-facts dd {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 500;
+	font-variant-numeric: tabular-nums;
+}
+/* a compact app frame: facts in two columns, the actions across the card */
+@container app (max-width: 639.98px) {
+	.hero-back {
+		display: none;
+	}
+	.hero-facts {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 10px 14px;
+	}
+	.hero-facts > div {
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.hero-acts {
+		width: 100%;
+	}
+}
+
+/* ---- phone shell (native UI spec 6): one app in front, full screen; hidden apps keep their stacks */
+.nx-phone {
+	--nx-nav-h: 44px;
+	--nx-dock-h: 0px;
+	position: fixed;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	height: 100dvh;
+	overflow: hidden;
+	overscroll-behavior: contain;
+	-webkit-tap-highlight-color: transparent;
+	background: var(--bg);
+	color: var(--fg);
+}
+.nx-phone-apps {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+.nx-phone-app {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	overflow: hidden;
+}
+.nx-phone-app[hidden] {
+	display: none;
+}
+.nx-router {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.nx-phone-app .nx-frame {
+	flex: 1;
+	min-height: 0;
+}
+.nx-phone-app .nx-main {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+/* a screen: the navigation bar, then what scrolls (large title, pill tabs, the page) */
+.nx-screen {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-height: 0;
+}
+.nx-scroll {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 6px 16px
+		calc(var(--nx-dock-h) + env(safe-area-inset-bottom, 0px) + 16px);
+}
+
+/* ---- navigation bar */
+header.nx-nav {
+	flex: none;
+	display: grid;
+	grid-template-columns: 1fr auto 1fr;
+	align-items: center;
+	height: calc(var(--nx-nav-h) + env(safe-area-inset-top, 0px));
+	padding: env(safe-area-inset-top, 0px) 8px 0;
+	background: color-mix(in srgb, var(--bg) 84%, transparent);
+	-webkit-backdrop-filter: blur(20px) saturate(1.6);
+	backdrop-filter: blur(20px) saturate(1.6);
+	border-bottom: 1px solid var(--line);
+}
+.nx-nav-l {
+	display: flex;
+	min-width: 0;
+}
+.nx-nav-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	max-width: 100%;
+	min-height: 44px;
+	padding: 0 8px 0 2px;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 16px;
+	color: var(--accent);
+}
+.nx-nav-back span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nx-nav-t {
+	max-width: 52vw;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 16px;
+	font-weight: 600;
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+.nx-nav-t[data-shown="true"] {
+	opacity: 1;
+}
+.nx-nav-r {
+	display: flex;
+	justify-content: flex-end;
+	min-width: 0;
+}
+.nx-nav-act,
+.nx-nav-r .kebab {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border: 0;
+	background: none;
+	color: var(--accent);
+}
+.nx-nav-act:disabled {
+	opacity: 0.4;
+}
+/* the main action of a screen shows its name beside the icon (a lone "+" says nothing) */
+.nx-nav-act.labelled {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	width: auto;
+	max-width: 40vw;
+	padding: 0 8px;
+	font: inherit;
+	font-size: 16px;
+	font-weight: 500;
+}
+.nx-nav-act-l {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ---- large title and pill tabs on a root */
+.nx-large {
+	padding: 4px 0 10px;
+}
+.nx-large h1 {
+	margin: 0;
+	font-size: 32px;
+	line-height: 1.1;
+	font-weight: 700;
+	letter-spacing: -0.02em;
+}
+.nx-large p {
+	margin: 4px 0 0;
+	font-size: 14px;
+	color: var(--fg-3);
+}
+.nx-pills {
+	display: flex;
+	gap: 8px;
+	margin: 0 -16px 12px;
+	padding: 2px 16px;
+	overflow-x: auto;
+	scrollbar-width: none;
+	/* a strip that scrolls fades at both edges: the padding is clear, the pills fade into it */
+	-webkit-mask-image: linear-gradient(
+		to right,
+		transparent 0,
+		#000 16px,
+		#000 calc(100% - 16px),
+		transparent 100%
+	);
+	mask-image: linear-gradient(
+		to right,
+		transparent 0,
+		#000 16px,
+		#000 calc(100% - 16px),
+		transparent 100%
+	);
+}
+.nx-pills::-webkit-scrollbar {
+	display: none;
+}
+.nx-pill {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 36px;
+	padding: 0 14px;
+	border-radius: 999px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font-size: 14px;
+	font-weight: 500;
+	text-decoration: none;
+	white-space: nowrap;
+}
+.nx-pill em {
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.nx-pill .i {
+	flex: none;
+}
+.nx-pill-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--bad);
+}
+.nx-pill.on {
+	background: var(--fg);
+	color: var(--bg);
+}
+.nx-pill.on em {
+	color: inherit;
+	opacity: 0.7;
+}
+.nx-gone {
+	padding: 24px;
+}
+/* inputs are 16px on a phone: iOS zooms into anything smaller */
+.nx-phone input,
+.nx-phone select,
+.nx-phone textarea {
+	font-size: max(16px, 1em);
+}
+
+/* ---- a web app on the phone: a top bar over the app's own address strip and frame */
+.nx-web {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+.nx-web-bar {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: calc(var(--nx-nav-h) + env(safe-area-inset-top, 0px));
+	padding: env(safe-area-inset-top, 0px) 8px 0;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface);
+}
+.nx-web-back {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border: 0;
+	background: none;
+	color: var(--accent);
+}
+.nx-web-title {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+}
+.nx-web .wv-win {
+	flex: 1;
+}
+
+/* ---- phone dock (spec 7.7): pinned apps, recent apps, All apps */
+.nx-dock {
+	flex: none;
+	position: relative;
+	z-index: 30;
+	display: flex;
+	padding: 6px 4px calc(env(safe-area-inset-bottom, 0px) + 2px);
+	background: color-mix(in srgb, var(--surface) 86%, transparent);
+	-webkit-backdrop-filter: blur(24px) saturate(1.6);
+	backdrop-filter: blur(24px) saturate(1.6);
+	border-top: 1px solid var(--line);
+	transition: transform 0.24s var(--ease, ease);
+}
+.nx-dock-i {
+	position: relative;
+	flex: 1 1 0;
+	min-width: 0;
+	min-height: 48px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 3px;
+	padding: 4px 0 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 10.5px;
+	font-weight: 500;
+	color: var(--fg-3);
+	-webkit-touch-callout: none;
+	user-select: none;
+	touch-action: manipulation;
+}
+.nx-dock-i[aria-current="page"] {
+	color: var(--accent);
+}
+.nx-dock-ic {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+}
+.nx-dock-ic > .i {
+	width: 25px;
+	height: 25px;
+	stroke-width: 1.6;
+}
+.nx-dock-ic .ai-img {
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+	object-fit: contain;
+}
+.nx-dock-t {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* ten slots on a wide screen: smaller icons and labels */
+.nx-dock[data-dense="true"] .nx-dock-ic,
+.nx-dock[data-dense="true"] .nx-dock-ic .ai-img {
+	width: 22px;
+	height: 22px;
+}
+.nx-dock[data-dense="true"] .nx-dock-ic > .i {
+	width: 21px;
+	height: 21px;
+}
+.nx-dock[data-dense="true"] .nx-dock-i {
+	font-size: 9.5px;
+}
+.nx-dock-pin {
+	position: absolute;
+	top: -4px;
+	left: -8px;
+	display: grid;
+	place-items: center;
+	width: 13px;
+	height: 13px;
+	border-radius: 50%;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	border: 1px solid var(--line-2);
+}
+.nx-dock-pin .i {
+	width: 8px;
+	height: 8px;
+	stroke-width: 2.4;
+}
+.nx-dock-pin {
+	top: -7px;
+	left: -10px;
+	width: 17px;
+	height: 17px;
+}
+.nx-dock-pin .i {
+	width: 10px;
+	height: 10px;
+}
+.nx-dock-pin.on {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--bg);
+}
+.nx-dock.editing {
+	padding-top: 16px;
+}
+.nx-dock.editing .nx-dock-i {
+	color: var(--fg);
+}
+.nx-dock.editing .nx-dock-i.done {
+	color: var(--accent);
+}
+.nx-dock.editing .nx-dock-i:not(.done) .nx-dock-ic {
+	animation: nx-wiggle 0.5s ease-in-out infinite alternate;
+}
+.nx-dock.editing .nx-dock-i:nth-child(even):not(.done) .nx-dock-ic {
+	animation-delay: -0.25s;
+}
+@keyframes nx-wiggle {
+	from {
+		transform: rotate(-2.5deg);
+	}
+	to {
+		transform: rotate(2.5deg);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.nx-dock.editing .nx-dock-i .nx-dock-ic {
+		animation: none;
+	}
+}
+.nx-dock-hint {
+	position: absolute;
+	left: 10px;
+	right: 10px;
+	bottom: calc(100% + 8px);
+	margin: 0;
+	padding: 9px 12px;
+	border-radius: 12px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+	font-size: 12.5px;
+	line-height: 1.4;
+	text-align: center;
+	color: var(--fg-2);
+}
+
+/* ---- the action sheet of a long press */
+.nx-sheet-scrim {
+	position: fixed;
+	inset: 0;
+	z-index: 119;
+	background: var(--scrim);
+}
+.nx-sheet {
+	position: fixed;
+	left: 8px;
+	right: 8px;
+	bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+	z-index: 120;
+	padding: 6px;
+	border-radius: 16px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+}
+.nx-sheet-h {
+	padding: 10px 12px 6px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-3);
+}
+.nx-sheet-i {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	min-height: 48px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 10px;
+	background: none;
+	font: inherit;
+	font-size: 16px;
+	color: var(--fg);
+	text-align: left;
+}
+.nx-sheet-i:active {
+	background: var(--hover);
+}
+.nx-sheet-i .i {
+	color: var(--fg-3);
+}
+
+/* ---- the app library behind All apps */
+.nx-phone-lib {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	background: var(--bg);
+	padding: calc(env(safe-area-inset-top, 0px) + 18px) 18px 24px;
+}
+.nx-lib-top {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 20px;
+}
+.nx-lib-search {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 40px;
+	padding: 0 12px;
+	border-radius: 12px;
+	background: var(--surface-2);
+	color: var(--fg-3);
+}
+.nx-lib-search:focus-within {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.nx-lib-search input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: var(--fg);
+	font-size: 16px;
+}
+.nx-lib-edit {
+	flex: none;
+	padding: 8px 2px;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 15px;
+	font-weight: 500;
+	color: var(--accent);
+}
+.nx-lib-g {
+	margin-bottom: 20px;
+}
+.nx-lib-g h3 {
+	margin: 0 0 12px;
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.07em;
+	color: var(--fg-3);
+}
+.nx-lib-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 16px 6px;
+}
+.nx-lib-i {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 7px;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 12px;
+	color: var(--fg);
+	text-align: center;
+	-webkit-touch-callout: none;
+	user-select: none;
+}
+.nx-lib-t {
+	position: relative;
+	width: 58px;
+}
+.nx-lib-n {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.nx-lib-pin {
+	position: absolute;
+	top: -4px;
+	left: -4px;
+	display: grid;
+	place-items: center;
+	width: 17px;
+	height: 17px;
+	border-radius: 50%;
+	background: var(--accent);
+	color: var(--bg);
+	border: 2px solid var(--bg);
+	box-sizing: content-box;
+}
+.nx-lib-t .nx-lib-pin .i {
+	width: 9px;
+	height: 9px;
+	stroke-width: 2.4;
+}
+.nx-lib-pages {
+	display: flex;
+	flex-direction: column;
+}
+.nx-lib-p {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 44px;
+	padding: 0 4px;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 15px;
+	color: var(--fg);
+	text-align: left;
+}
+.nx-lib-p em {
+	margin-left: auto;
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+/* the account rows of All apps (P-97): theme, About, Log out */
+.nx-lib-account {
+	margin-top: 8px;
+}
+.nx-acct {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--surface);
+	overflow: hidden;
+}
+.nx-acct-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-height: 48px;
+	padding: 0 14px;
+	border: 0;
+	background: none;
+	font: inherit;
+	font-size: 16px;
+	color: var(--fg);
+	text-align: left;
+}
+.nx-acct-row + .nx-acct-row {
+	border-top: 1px solid var(--line);
+}
+.nx-acct-row .i {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	color: var(--fg-2);
+}
+.nx-acct-t {
+	flex: 1;
+	min-width: 0;
+}
+.nx-acct-row.is-danger,
+.nx-acct-row.is-danger .i {
+	color: var(--bad);
+}
+.nx-acct-seg {
+	display: inline-flex;
+	padding: 2px;
+	border-radius: 9px;
+	background: var(--surface-2);
+}
+.nx-acct-seg button {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	min-height: 32px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 7px;
+	background: none;
+	font: inherit;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.nx-acct-seg button .i {
+	width: 14px;
+	height: 14px;
+}
+.nx-acct-seg button[aria-pressed="true"] {
+	background: var(--bg);
+	color: var(--fg);
+	box-shadow: 0 0 0 1px var(--line);
+}
+.nx-dock-badge {
+	position: absolute;
+	top: -5px;
+	right: -9px;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 4px;
+	border-radius: 99px;
+	background: var(--bad);
+	color: #fff;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 16px;
+	text-align: center;
+	box-sizing: border-box;
+}
+.nx-dock-badge::after {
+	content: attr(data-count);
+}
+
+/* ---- the dock gets out of the way: a sheet is open, a screen is immersive, the soft keyboard is up */
+.nx-dock[data-away="sheet"] {
+	transform: translateY(110%);
+	pointer-events: none;
+}
+.nx-dock[data-away="immersive"],
+html[data-keyboard] .nx-dock {
+	display: none;
+}
+.nx-banner {
+	flex: none;
+	padding: 8px 16px 0;
+}
+
+/* ---- Overview cards on a compact screen: captions wrap instead of ending in an ellipsis ("Memory +5.7 GB cac…") */
+.nx-frame[data-layout="compact"] .hm-mh {
+	flex-wrap: wrap;
+	white-space: normal;
+}
+.nx-frame[data-layout="compact"] .hm-mh em,
+.nx-frame[data-layout="compact"] .hm-ms,
+.nx-frame[data-layout="compact"] .hm-rl span {
+	overflow: visible;
+	text-overflow: clip;
+	white-space: normal;
+}

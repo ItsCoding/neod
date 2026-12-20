@@ -1,0 +1,2203 @@
+import type {
+	AutoUpdateOverrides,
+	CatalogApp,
+	CatalogSource,
+	HeldPart,
+	LanDeviceKind,
+	Network,
+	RunStep,
+	SafetyRef,
+	SpeedtestPoints,
+	SpeedtestScores,
+	SpeedtestStatus,
+	SpeedtestTrigger,
+	SudoCheck,
+} from "@neo/shared";
+import { sql } from "drizzle-orm";
+import {
+	type AnySQLiteColumn,
+	blob,
+	index,
+	integer,
+	primaryKey,
+	real,
+	sqliteTable,
+	text,
+	uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+
+export const owner = sqliteTable("owner", {
+	id: text("id").primaryKey(),
+	passwordHash: text("password_hash").notNull(),
+	/** The active TOTP secret, sealed (AAD `owner-totp`). TOTP is on when this and `totpEnabledAt` are set. */
+	totpSecretEnc: text("totp_secret_enc"),
+	totpEnabledAt: integer("totp_enabled_at"),
+	/** The secret of a setup `totp.confirm` has not accepted yet, sealed (AAD `owner-totp-pending`). */
+	totpPendingEnc: text("totp_pending_enc"),
+	/** The newest time step a code was accepted for. */
+	totpLastStep: integer("totp_last_step"),
+	createdAt: integer("created_at").notNull(),
+	/** Passkeys, account setting: password and code are off on every network while a passkey works (spec 2026-12-13, 3.2). */
+	passwordless: integer("passwordless", { mode: "boolean" })
+		.notNull()
+		.default(false),
+	/** Passkeys, account setting: a passkey sign-in and a confirm by passkey also ask for the 2FA code. */
+	codeWithPasskey: integer("code_with_passkey", { mode: "boolean" })
+		.notNull()
+		.default(false),
+});
+
+/** The owner's passkeys (WebAuthn credentials). The public key only, never a private key. */
+export const passkey = sqliteTable(
+	"passkey",
+	{
+		id: text("id").primaryKey(),
+		/** The authenticator's credential id, base64url. */
+		credentialId: text("credential_id").notNull(),
+		/** The COSE public key. */
+		publicKey: blob("public_key", { mode: "buffer" }).notNull(),
+		counter: integer("counter").notNull().default(0),
+		/** JSON array of transports, or null. */
+		transports: text("transports", { mode: "json" }).$type<string[]>(),
+		deviceType: text("device_type")
+			.notNull()
+			.$type<"singleDevice" | "multiDevice">(),
+		backedUp: integer("backed_up", { mode: "boolean" }).notNull(),
+		/** The RP ID (base domain) it was made for. */
+		rpId: text("rp_id").notNull(),
+		name: text("name").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastUsedAt: integer("last_used_at"),
+		lastUsedNetwork: text("last_used_network").$type<Network>(),
+		/** Set when the counter went backwards; cleared only by removing the passkey. */
+		counterAlertAt: integer("counter_alert_at"),
+	},
+	(t) => [uniqueIndex("passkey_credential_id_unique").on(t.credentialId)],
+);
+
+/** Single-use recovery codes of the second factor, as SHA-256 hashes. */
+export const totpRecoveryCode = sqliteTable("totp_recovery_code", {
+	id: text("id").primaryKey(),
+	ownerId: text("owner_id")
+		.notNull()
+		.references(() => owner.id),
+	codeHash: text("code_hash").notNull().unique(),
+	usedAt: integer("used_at"),
+});
+
+/** Why a session ended (`session.ended_by`): `revoked` is the owner ending it on purpose (logout, a revoked device, 2FA). */
+export type SessionEnd =
+	"idle" | "expired" | "signin-off" | "replaced" | "revoked";
+
+export const session = sqliteTable("session", {
+	id: text("id").primaryKey(),
+	tokenHash: text("token_hash").notNull().unique(),
+	ownerId: text("owner_id")
+		.notNull()
+		.references(() => owner.id),
+	createdAt: integer("created_at").notNull(),
+	lastSeenAt: integer("last_seen_at").notNull(),
+	expiresAt: integer("expires_at").notNull(),
+	ip: text("ip"),
+	userAgent: text("user_agent"),
+	revokedAt: integer("revoked_at"),
+	lastLoginAt: integer("last_login_at"),
+	/** The network the session was made on; null on a row from before 0059 (it never validates). */
+	network: text("network").$type<Network>(),
+	/** `login_device.id`; null on a row from before 0059. */
+	deviceId: text("device_id"),
+	/** When the owner last confirmed with password and code; a critical call consumes it. */
+	criticalAt: integer("critical_at"),
+	/** Why `revokedAt` was set: `idle`, `expired`, `signin-off`, `replaced` or `revoked` (on purpose); null while live (0060). */
+	endedBy: text("ended_by").$type<SessionEnd>(),
+});
+
+export const audit = sqliteTable(
+	"audit",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		ts: integer("ts").notNull(),
+		actor: text("actor"),
+		action: text("action").notNull(),
+		target: text("target"),
+		ip: text("ip"),
+		detail: text("detail", { mode: "json" }),
+	},
+	// The last row of one action (`passkeys.list` reads the last `passkey.code-off`) without scanning the table.
+	(table) => [index("audit_action_ts_idx").on(table.action, table.ts)],
+);
+
+export const setting = sqliteTable("setting", {
+	key: text("key").primaryKey(),
+	value: text("value", { mode: "json" }).notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+export const job = sqliteTable("job", {
+	id: text("id").primaryKey(),
+	kind: text("kind").notNull(),
+	state: text("state").notNull(),
+	progress: integer("progress"),
+	message: text("message"),
+	createdAt: integer("created_at").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+	/** What the job works on: a machine or image name. */
+	target: text("target"),
+	steps: text("steps", { mode: "json" }).$type<
+		{ label: string; state: "pending" | "running" | "done" | "failed" }[]
+	>(),
+	result: text("result", { mode: "json" }).$type<Record<string, unknown>>(),
+	params: text("params", { mode: "json" }).$type<unknown>(),
+	/** "in-process" or "runner": whether a process outside the server could still be alive after a restart. */
+	runner: text("runner"),
+});
+
+/** A chunked ISO upload in progress (2a.10); the staging file is `<uploads dir>/<id>.part`. */
+export const isoUpload = sqliteTable("iso_upload", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	sizeBytes: integer("size_bytes").notNull(),
+	receivedBytes: integer("received_bytes").notNull(),
+	createdAt: integer("created_at").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+	state: text("state")
+		.$type<"open" | "finishing" | "done" | "aborted">()
+		.notNull()
+		.default("open"),
+});
+
+/** A line of a machine's Logs tab (2a.14). The newest 2000 per machine are kept. */
+export const machineEvent = sqliteTable(
+	"machine_event",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		uuid: text("uuid").notNull(),
+		ts: integer("ts").notNull(),
+		level: text("level").$type<"info" | "warn" | "error">().notNull(),
+		source: text("source").$type<"neo" | "libvirt" | "agent">().notNull(),
+		message: text("message").notNull(),
+	},
+	(table) => [index("machine_event_uuid_ts_idx").on(table.uuid, table.ts)],
+);
+
+/** When a machine last started (2a.14) and when its last stop was seen (2c.4; null while it runs). */
+export const machineRuntime = sqliteTable("machine_runtime", {
+	uuid: text("uuid").primaryKey(),
+	/** 0: a stop was seen without ever seeing the start. */
+	startedAt: integer("started_at").notNull(),
+	stoppedAt: integer("stopped_at"),
+});
+
+export const metricSample = sqliteTable(
+	"metric_sample",
+	{
+		ts: integer("ts").notNull(),
+		kind: text("kind").notNull(),
+		value: text("value", { mode: "json" }).notNull(),
+	},
+	(table) => [index("metric_sample_ts_idx").on(table.ts)],
+);
+
+/** The points of each machine's history tiers (2c.5), so the charts survive a restart of neo. */
+export const vmMetricSample = sqliteTable(
+	"vm_metric_sample",
+	{
+		uuid: text("uuid").notNull(),
+		tier: text("tier").notNull(),
+		ts: integer("ts").notNull(),
+		point: text("point", { mode: "json" }).notNull(),
+	},
+	(table) => [
+		index("vm_metric_sample_uuid_tier_ts_idx").on(
+			table.uuid,
+			table.tier,
+			table.ts,
+		),
+	],
+);
+
+export const sshKey = sqliteTable(
+	"ssh_key",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull().unique(),
+		publicKey: text("public_key").notNull(),
+		privateKeyEnc: text("private_key_enc").notNull(),
+		fingerprint: text("fingerprint").notNull(),
+		isDefault: integer("is_default", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		createdAt: integer("created_at").notNull(),
+		lastUsedAt: integer("last_used_at"),
+	},
+	// At most one default key.
+	(table) => [
+		uniqueIndex("ssh_key_default_unique")
+			.on(table.isDefault)
+			.where(sql`is_default = 1`),
+	],
+);
+
+/** Host keys trusted on first use (`SshIdentity.dispose` records them); one row per host, port and key type. */
+export const knownHost = sqliteTable(
+	"known_host",
+	{
+		host: text("host").notNull(),
+		port: integer("port").notNull(),
+		keyType: text("key_type").notNull(),
+		fingerprint: text("fingerprint").notNull(),
+		/** `<key type> <base64 blob>`, the second and third field of a known_hosts line. */
+		publicKey: text("public_key").notNull(),
+		firstSeenAt: integer("first_seen_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.host, table.port, table.keyType] })],
+);
+
+/** A machine whose VM user got neo's key (2b.6). Keyed by the machine's uuid; its host keys are trusted under `hostKeyAlias`. */
+export const vmTerminalTarget = sqliteTable(
+	"vm_terminal_target",
+	{
+		machineUuid: text("machine_uuid").primaryKey(),
+		machineName: text("machine_name").notNull(),
+		user: text("user").notNull(),
+		port: integer("port").notNull().default(22),
+		enrolledAt: integer("enrolled_at").notNull(),
+		hostKeyAlias: text("host_key_alias").notNull(),
+		/** 1 tmux was there when last looked, 0 it was missing, null not known (2c.7). */
+		tmuxPresent: integer("tmux_present"),
+		tmuxCheckedAt: integer("tmux_checked_at"),
+	},
+	(table) => [
+		uniqueIndex("vm_terminal_target_machine_name_unique").on(table.machineName),
+	],
+);
+
+export const terminalSession = sqliteTable("terminal_session", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	target: text("target").notNull(),
+	user: text("user").notNull(),
+	cwd: text("cwd").notNull(),
+	createdAt: integer("created_at").notNull(),
+	lastActivityAt: integer("last_activity_at").notNull(),
+	paneCommand: text("pane_command"),
+	scrollbackLines: integer("scrollback_lines").notNull(),
+	state: text("state", { enum: ["running", "ended"] })
+		.notNull()
+		.default("running"),
+});
+
+export const terminalAttachment = sqliteTable(
+	"terminal_attachment",
+	{
+		sessionId: text("session_id")
+			.notNull()
+			.references(() => terminalSession.id, { onDelete: "cascade" }),
+		deviceId: text("device_id").notNull(),
+		deviceLabel: text("device_label").notNull(),
+		deviceKind: text("device_kind", { enum: ["desktop", "phone"] }).notNull(),
+		role: text("role", { enum: ["controller", "mirror"] }).notNull(),
+		attachedAt: integer("attached_at").notNull(),
+		lastSeenAt: integer("last_seen_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.sessionId, table.deviceId] })],
+);
+
+/** A compose stack (3.3). `source` is the validated `StackSource`; `compose_draft` is the text of an inline stack. */
+export const stack = sqliteTable(
+	"stack",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		sourceKind: text("source_kind")
+			.$type<"inline" | "directory" | "git">()
+			.notNull(),
+		source: text("source", { mode: "json" }).$type<unknown>().notNull(),
+		tags: text("tags", { mode: "json" }).$type<string[]>().notNull(),
+		description: text("description").notNull().default(""),
+		autoDeploy: text("auto_deploy", { mode: "json" })
+			.$type<unknown>()
+			.notNull(),
+		restartPolicy: text("restart_policy").notNull(),
+		hooks: text("hooks", { mode: "json" }).$type<unknown>().notNull(),
+		limits: text("limits", { mode: "json" }).$type<unknown>().notNull(),
+		lanAccess: integer("lan_access", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		composeDraft: text("compose_draft"),
+		draftSha256: text("draft_sha256"),
+		deployedRev: integer("deployed_rev"),
+		approval: text("approval", { mode: "json" }).$type<unknown>(),
+		/** `{ service, port }`: the service published under the stack's internal name (3.8). */
+		internal: text("internal", { mode: "json" }).$type<unknown>(),
+		/** `{ service, containerPort, hostPort }`: the opt-in LAN port (3.8). */
+		direct: text("direct", { mode: "json" }).$type<unknown>(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [uniqueIndex("stack_name_unique").on(table.name)],
+);
+
+/** One deploy of a stack. Holds the names of the secrets, never a value. */
+export const stackRevision = sqliteTable(
+	"stack_revision",
+	{
+		stackId: text("stack_id").notNull(),
+		rev: integer("rev").notNull(),
+		at: integer("at").notNull(),
+		trigger: text("trigger").notNull(),
+		message: text("message").notNull().default(""),
+		commit: text("commit"),
+		composeText: text("compose_text").notNull(),
+		composeSha256: text("compose_sha256").notNull(),
+		envPlain: text("env_plain", { mode: "json" })
+			.$type<Record<string, string>>()
+			.notNull(),
+		secretKeys: text("secret_keys", { mode: "json" })
+			.$type<string[]>()
+			.notNull(),
+		overrideText: text("override_text"),
+		images: text("images", { mode: "json" })
+			.$type<{ service: string; image: string; digest: string | null }[]>()
+			.notNull(),
+		risks: text("risks", { mode: "json" }).$type<string[]>().notNull(),
+		lanAccess: integer("lan_access", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		result: text("result").notNull(),
+		durationMs: integer("duration_ms"),
+		note: text("note"),
+		jobId: text("job_id"),
+		/** The commit of the stack's files in `files.git` at this revision (null: not versioned). */
+		filesCommit: text("files_commit"),
+		/** The files this revision changed against the one before (`StackFilesChanged`). */
+		filesChanged: text("files_changed", {
+			mode: "json",
+		}).$type<{
+			entries: { path: string; change: "A" | "M" | "D"; bytes: number }[];
+			total: number;
+		}>(),
+		/** Why the files were not versioned. */
+		filesNote: text("files_note"),
+	},
+	(table) => [primaryKey({ columns: [table.stackId, table.rev] })],
+);
+
+/** The variables of a stack. A secret's value is in `sealed_secret` as `stack/<id>/env/<KEY>`. */
+export const stackEnv = sqliteTable(
+	"stack_env",
+	{
+		stackId: text("stack_id").notNull(),
+		key: text("key").notNull(),
+		kind: text("kind").$type<"plain" | "secret">().notNull(),
+		valuePlain: text("value_plain"),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.stackId, table.key] })],
+);
+
+/** AES-256-GCM blobs; the name is the AAD (`SecretStore`). */
+export const sealedSecret = sqliteTable("sealed_secret", {
+	name: text("name").primaryKey(),
+	blob: text("blob").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** The fixed address of a published service on `neo-proxy` (3.7). */
+export const stackIp = sqliteTable(
+	"stack_ip",
+	{
+		stackId: text("stack_id").notNull(),
+		service: text("service").notNull(),
+		ip: text("ip").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.stackId, table.service] }),
+		uniqueIndex("stack_ip_ip_unique").on(table.ip),
+	],
+);
+
+/**
+ * One internal name of a stack (3.8): a stack has any number of them. `id` (12 hex) is also the slot of the name's
+ * gateway route. The row keeps the whole choice (label, service, port, access, auth, last route check), also while the
+ * name is switched off; the published services of a stack are those of its enabled rows. Rows are listed in creation
+ * order (rowid). The label is unique across all rows. The column `stack.internal` is no longer read or written.
+ */
+export const stackExposure = sqliteTable(
+	"stack_exposure",
+	{
+		id: text("id").primaryKey(),
+		stackId: text("stack_id").notNull(),
+		label: text("label").notNull(),
+		service: text("service").notNull(),
+		port: integer("port").notNull(),
+		enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+		access: text("access", { mode: "json" }).notNull().$type<unknown>(),
+		/** `none` or `neo` (RouteAuth); kept while the name is off. */
+		auth: text("auth", { enum: ["none", "neo"] })
+			.notNull()
+			.default("none"),
+		check: text("check", { mode: "json" }).$type<unknown>(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		index("stack_exposure_stack_idx").on(table.stackId),
+		uniqueIndex("stack_exposure_label_unique").on(table.label),
+	],
+);
+
+/** The owner wants the stack running while it depends on NAS storage (3.18); lets neo start it when the share is back. */
+export const stackNasWanted = sqliteTable("stack_nas_wanted", {
+	stackId: text("stack_id").primaryKey(),
+	since: integer("since").notNull(),
+});
+
+/** A change that only a new deploy puts in place (3.8); cleared when a deploy of the stack succeeds. */
+export const stackPendingChange = sqliteTable("stack_pending_change", {
+	stackId: text("stack_id").primaryKey(),
+	reason: text("reason").notNull(),
+	at: integer("at").notNull(),
+});
+
+/**
+ * A name under the owner's zone that the Cloudflare Tunnel serves (3.11 fills it; `stackId` null: panel, hooks or a machine).
+ * `machineId` (kind `machine`) is the UUID of the machine; the name has its own target on the machine (port, scheme and the address pinned when it was saved), not a web address.
+ */
+export const publicHostname = sqliteTable(
+	"public_hostname",
+	{
+		id: text("id").primaryKey(),
+		stackId: text("stack_id"),
+		machineId: text("machine_id"),
+		kind: text("kind").notNull(),
+		hostname: text("hostname").notNull(),
+		zone: text("zone").notNull(),
+		/** The service of a stack's name (kind `stack`); empty for a machine's. */
+		service: text("service"),
+		/** The port of the target: a stack's service port, or the port on the machine (kind `machine`). */
+		port: integer("port"),
+		/**
+		 * The target of a machine's name (kind `machine`), pinned when the name was saved: the machine's address then, the
+		 * scheme and the certificate check. Null for the other kinds, and for a machine name without a target (it is not served).
+		 */
+		machineHost: text("machine_host"),
+		machineScheme: text("machine_scheme", { enum: ["http", "https"] }),
+		machineTlsInsecure: integer("machine_tls_insecure", { mode: "boolean" }),
+		access: text("access", { mode: "json" }).notNull().$type<unknown>(),
+		enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+		dnsRecordId: text("dns_record_id"),
+		accessAppId: text("access_app_id"),
+		dnsState: text("dns_state").notNull().default("pending"),
+		lastCheck: text("last_check", { mode: "json" }).$type<unknown>(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("public_hostname_hostname_unique").on(table.hostname),
+	],
+);
+
+/** The /24 of a network of a stack that may reach the LAN (3.7). */
+export const stackSubnet = sqliteTable(
+	"stack_subnet",
+	{
+		stackId: text("stack_id").notNull(),
+		network: text("network").notNull(),
+		subnet: text("subnet").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.stackId, table.network] }),
+		uniqueIndex("stack_subnet_subnet_unique").on(table.subnet),
+	],
+);
+
+/** Git source of a stack (3.4): the webhook id, the polling state and the public deploy key. */
+export const stackGit = sqliteTable(
+	"stack_git",
+	{
+		stackId: text("stack_id").primaryKey(),
+		hookId: text("hook_id").notNull(),
+		/** The commit a poll or a webhook last asked a deploy for. */
+		lastHead: text("last_head"),
+		lastCheckAt: integer("last_check_at"),
+		lastError: text("last_error"),
+		failCount: integer("fail_count").notNull().default(0),
+		lastDeliveryAt: integer("last_delivery_at"),
+		deployKeyPublic: text("deploy_key_public"),
+		deployKeyFp: text("deploy_key_fp"),
+	},
+	(table) => [uniqueIndex("stack_git_hook_id_unique").on(table.hookId)],
+);
+
+/** Delivery ids a webhook has seen (a repeat is not deployed twice); pruned after 7 days. */
+export const webhookDelivery = sqliteTable(
+	"webhook_delivery",
+	{
+		hookId: text("hook_id").notNull(),
+		deliveryId: text("delivery_id").notNull(),
+		at: integer("at").notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.hookId, table.deliveryId] })],
+);
+
+/** A login for a private registry (3.9). The password is sealed as `registry/<id>/password`. */
+export const registry = sqliteTable(
+	"registry",
+	{
+		id: text("id").primaryKey(),
+		host: text("host").notNull(),
+		username: text("username").notNull(),
+		note: text("note").notNull().default(""),
+		allowLan: integer("allow_lan", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		lastCheck: text("last_check", { mode: "json" }).$type<{
+			at: number;
+			ok: boolean;
+			error: string | null;
+		}>(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [uniqueIndex("registry_host_unique").on(table.host)],
+);
+
+/** What the last update check found for an image reference (3.9). */
+export const imageUpdate = sqliteTable("image_update", {
+	ref: text("ref").primaryKey(),
+	checkedAt: integer("checked_at").notNull(),
+	localDigest: text("local_digest"),
+	remoteDigest: text("remote_digest"),
+	available: integer("available", { mode: "boolean" }).notNull().default(false),
+	error: text("error"),
+});
+
+/** A mount the owner added to a stack in the panel (3.18). */
+export const stackMount = sqliteTable(
+	"stack_mount",
+	{
+		stackId: text("stack_id").notNull(),
+		service: text("service").notNull(),
+		target: text("target").notNull(),
+		kind: text("kind").notNull(),
+		source: text("source").notNull(),
+		readOnly: integer("read_only", { mode: "boolean" })
+			.notNull()
+			.default(false),
+	},
+	(table) => [
+		primaryKey({ columns: [table.stackId, table.service, table.target] }),
+	],
+);
+
+/**
+ * A name under the gateway's zone and where it goes (1b.2b). One route per owner and slot (an owner can have several); the label is unique across owners.
+ * `upstream` is a `RouteUpstream`, `access` a `RouteAccess` (@neo/shared).
+ */
+export const gatewayRoute = sqliteTable(
+	"gateway_route",
+	{
+		id: text("id").primaryKey(),
+		label: text("label").notNull(),
+		ownerKind: text("owner_kind", {
+			enum: ["panel", "machine", "stack", "app", "vscode"],
+		}).notNull(),
+		ownerRef: text("owner_ref").notNull(),
+		/** Names one of the owner's routes (RouteSlot); `''` is the owner's only route, and always so for panel, app and vscode. */
+		ownerSlot: text("owner_slot").notNull().default(""),
+		listener: text("listener", { enum: ["internal"] })
+			.notNull()
+			.default("internal"),
+		upstream: text("upstream", { mode: "json" }).notNull(),
+		access: text("access", { mode: "json" }).notNull(),
+		/** `none` or `neo` (RouteAuth): who may open the name. */
+		auth: text("auth", { enum: ["none", "neo"] })
+			.notNull()
+			.default("none"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("gateway_route_label_unique").on(table.label),
+		uniqueIndex("gateway_route_owner_unique").on(
+			table.ownerKind,
+			table.ownerRef,
+			table.ownerSlot,
+		),
+	],
+);
+/**
+ * A custom app of the Desktop view (M9, spec 9.5): a title, an http(s) address and an icon (`IconRef`). `routeId` is set when
+ * neo routes the address (gateway_route with owner kind `app` and owner_ref = this id).
+ */
+export const desktopApp = sqliteTable("desktop_app", {
+	id: text("id").primaryKey(),
+	title: text("title").notNull(),
+	url: text("url").notNull(),
+	icon: text("icon", { mode: "json" }).notNull().$type<unknown>(),
+	routeId: text("route_id"),
+	createdAt: integer("created_at").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** An NFS share neo wants mounted (4.2b). `spec` is an NfsMountSpec, `purposes` the MountPurpose list. */
+export const nasMount = sqliteTable("nas_mount", {
+	name: text("name").primaryKey(),
+	spec: text("spec", { mode: "json" }).notNull(),
+	purposes: text("purposes", { mode: "json" }).notNull(),
+	createdAt: integer("created_at").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** The backup schedule of one machine (4.3b). `schedule` is a BackupSchedule without its target, `target` a BackupTarget. */
+export const backupSchedule = sqliteTable("backup_schedule", {
+	machineUuid: text("machine_uuid").primaryKey(),
+	enabled: integer("enabled", { mode: "boolean" }).notNull(),
+	schedule: text("schedule", { mode: "json" }).notNull(),
+	retention: text("retention", { mode: "json" }).notNull(),
+	target: text("target", { mode: "json" }).notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** One VM backup attempt (4.3a). `path` is relative to the share. */
+export const vmBackup = sqliteTable(
+	"vm_backup",
+	{
+		id: text("id").primaryKey(),
+		machineUuid: text("machine_uuid").notNull(),
+		machineName: text("machine_name").notNull(),
+		mount: text("mount").notNull(),
+		path: text("path").notNull(),
+		kind: text("kind", { enum: ["manual", "scheduled"] }).notNull(),
+		state: text("state", {
+			enum: ["running", "succeeded", "failed"],
+		}).notNull(),
+		startedAt: integer("started_at").notNull(),
+		finishedAt: integer("finished_at"),
+		bytes: integer("bytes"),
+		jobId: text("job_id"),
+		verifiedAt: integer("verified_at"),
+		message: text("message"),
+		consistent: text("consistent"),
+		firmwareEncrypted: integer("firmware_encrypted", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		/** `folder`: a plaintext folder on the share (all backups before 0055). `restic`: a snapshot of the Docker backups' repository. */
+		format: text("format", { enum: ["folder", "restic"] })
+			.notNull()
+			.default("folder"),
+		snapshotId: text("snapshot_id"),
+		/** `restic` rows: the repository folder the snapshot is in (the Docker backups' target may move). Null: a folder backup or an older row. */
+		repoDir: text("repo_dir"),
+		/** The machine's space used in the repository right after this backup (and its retention); null: not known. */
+		keptBytes: integer("kept_bytes"),
+	},
+	(table) => [
+		index("vm_backup_machine_idx").on(table.machineUuid, table.startedAt),
+	],
+);
+
+/** What one stack backs up (4.4): a StackBackupConfig as JSON. No row: the defaults. */
+export const backupStack = sqliteTable("backup_stack", {
+	stackId: text("stack_id").primaryKey(),
+	config: text("config", { mode: "json" }).notNull().$type<unknown>(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** One Docker backup, restore or maintenance attempt (4.4). `stackId` is null for maintenance and verification. */
+export const dockerBackupRun = sqliteTable(
+	"docker_backup_run",
+	{
+		id: text("id").primaryKey(),
+		jobId: text("job_id").notNull(),
+		stackId: text("stack_id"),
+		kind: text("kind", { enum: ["backup", "restore", "maintain"] }).notNull(),
+		at: integer("at").notNull(),
+		durationMs: integer("duration_ms"),
+		result: text("result", {
+			enum: ["running", "succeeded", "failed", "interrupted"],
+		}).notNull(),
+		snapshotId: text("snapshot_id"),
+		bytesAdded: integer("bytes_added"),
+		error: text("error"),
+		/** Who started it; null for rows from before the items layer (shown as manual). */
+		trigger: text("trigger", {
+			enum: ["scheduled", "manual", "pre-update"],
+		}),
+		/** The stack's space used in the repository right after this backup (and its retention); null: not known. */
+		keptBytes: integer("kept_bytes"),
+	},
+	(table) => [index("docker_backup_run_at_idx").on(table.at)],
+);
+
+// ---- backup items (refine round, B1) ----
+
+/**
+ * An item of a kind that has no table of its own (neo, folders of this host, other servers), or the overlay of a stack (`ref` is
+ * the stack id; only `enabled` and `schedule` count there). `schedule` null: the group's defaults apply.
+ */
+export const backupItem = sqliteTable(
+	"backup_item",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").notNull(),
+		ref: text("ref"),
+		name: text("name").notNull(),
+		enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+		schedule: text("schedule", { mode: "json" }).$type<unknown>(),
+		config: text("config", { mode: "json" }).notNull().$type<unknown>(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [index("backup_item_kind_idx").on(table.kind)],
+);
+
+/**
+ * A server backed up over SSH (B6). Its items are `backup_item` rows with `ref` = this id. The private key is a sealed secret; the
+ * host key is the one the owner trusted (`type base64`, as a known_hosts line holds it).
+ */
+export const backupServer = sqliteTable(
+	"backup_server",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		address: text("address").notNull(),
+		port: integer("port").notNull().default(22),
+		user: text("user").notNull(),
+		hostKeyType: text("host_key_type"),
+		hostKeyFingerprint: text("host_key_fingerprint"),
+		hostKey: text("host_key"),
+		system: text("system"),
+		rights: text("rights", { mode: "json" }).$type<unknown>(),
+		lastTest: text("last_test", { mode: "json" }).$type<unknown>(),
+		/** The newest scan for things that are not backed up (at, error, found). */
+		lastScan: text("last_scan", { mode: "json" }).$type<unknown>(),
+		/** What the owner chose not to back up (kind and name). */
+		scanIgnored: text("scan_ignored", { mode: "json" }).$type<unknown>(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("backup_server_name_idx").on(sql`${table.name} COLLATE NOCASE`),
+	],
+);
+
+/** One run (backup, restore, check or prune) of an item of those kinds. Columns follow `BackupRunView`. */
+export const backupRun = sqliteTable(
+	"backup_run",
+	{
+		id: text("id").primaryKey(),
+		itemId: text("item_id").notNull(),
+		kind: text("kind", {
+			enum: ["backup", "restore", "check", "prune"],
+		}).notNull(),
+		trigger: text("trigger", {
+			enum: ["scheduled", "manual", "pre-update"],
+		}).notNull(),
+		startedAt: integer("started_at").notNull(),
+		finishedAt: integer("finished_at"),
+		result: text("result", {
+			enum: ["running", "succeeded", "failed", "skipped", "interrupted"],
+		}).notNull(),
+		bytes: integer("bytes"),
+		addedBytes: integer("added_bytes"),
+		snapshotId: text("snapshot_id"),
+		consistency: text("consistency"),
+		verifiedAt: integer("verified_at"),
+		error: text("error"),
+		pruned: integer("pruned", { mode: "boolean" }).notNull().default(false),
+		jobId: text("job_id"),
+		/** The item's space used in the repository right after this run (and its retention); null: not known. */
+		keptBytes: integer("kept_bytes"),
+		/** Files the run did not copy because they could not be read (its note says which); 0 for a run that copied everything. */
+		warnings: integer("warnings").notNull().default(0),
+	},
+	(table) => [
+		index("backup_run_item_started_idx").on(table.itemId, table.startedAt),
+	],
+);
+
+/** The space an item's kept snapshots use in the repository (`restic stats --mode raw-data`), and when it was measured. */
+export const backupItemSpace = sqliteTable("backup_item_space", {
+	itemId: text("item_id").primaryKey(),
+	bytes: integer("bytes").notNull(),
+	at: integer("at").notNull(),
+});
+
+/**
+ * A folder or a page of the Notes app. `parentId` is a folder (null: top level), `sort` the position among the siblings.
+ * `plainText` is the lowercased text of the page, refreshed with its snapshot, for the search. Deleting a row takes its
+ * descendants, tags, updates and snapshot with it (cascade); the store only deletes trashed notes.
+ */
+export const note = sqliteTable(
+	"note",
+	{
+		id: text("id").primaryKey(),
+		parentId: text("parent_id").references((): AnySQLiteColumn => note.id, {
+			onDelete: "cascade",
+		}),
+		kind: text("kind", { enum: ["folder", "page"] }).notNull(),
+		title: text("title").notNull(),
+		sort: integer("sort").notNull(),
+		plainText: text("plain_text").notNull().default(""),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+		trashedAt: integer("trashed_at"),
+	},
+	(table) => [index("note_parent_idx").on(table.parentId)],
+);
+
+export const noteTag = sqliteTable(
+	"note_tag",
+	{
+		noteId: text("note_id")
+			.notNull()
+			.references(() => note.id, { onDelete: "cascade" }),
+		tag: text("tag").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.noteId, table.tag] }),
+		index("note_tag_tag_idx").on(table.tag),
+	],
+);
+
+/** The Yjs updates of a page since its snapshot; `seq` only grows per page (it continues after the snapshot's `upToSeq`). */
+export const noteUpdate = sqliteTable(
+	"note_update",
+	{
+		noteId: text("note_id")
+			.notNull()
+			.references(() => note.id, { onDelete: "cascade" }),
+		seq: integer("seq").notNull(),
+		bytes: blob("bytes", { mode: "buffer" }).notNull(),
+	},
+	(table) => [primaryKey({ columns: [table.noteId, table.seq] })],
+);
+
+/** The whole Yjs state of a page as of update `upToSeq`. */
+export const noteSnapshot = sqliteTable("note_snapshot", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	bytes: blob("bytes", { mode: "buffer" }).notNull(),
+	upToSeq: integer("up_to_seq").notNull(),
+});
+
+/**
+ * An attachment of a note (Notes N2). `name` is the cleaned display name (never a path); the bytes live in
+ * `<notes root>/files/<stored_name>` where `stored_name` is chosen by the server. `note_id` has no foreign key: the
+ * attachment routes only need it as a label, and the note tables are owned by the store.
+ */
+export const noteFile = sqliteTable(
+	"note_file",
+	{
+		id: text("id").primaryKey(),
+		noteId: text("note_id").notNull(),
+		name: text("name").notNull(),
+		mime: text("mime").notNull(),
+		size: integer("size").notNull(),
+		sha256: text("sha256").notNull(),
+		storedName: text("stored_name").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [index("note_file_note_idx").on(table.noteId)],
+);
+
+/**
+ * Notes: ids removed by "delete forever" (written in the same transaction as the delete, kept 30 days). The JSON backup of a
+ * note is deleted from the share only for an id in here; a copy the database knows nothing about is moved aside instead.
+ */
+export const noteDeleted = sqliteTable("note_deleted", {
+	id: text("id").primaryKey(),
+	deletedAt: integer("deleted_at").notNull(),
+});
+
+/** Settings > Updates: one run of an apt unit that neo started (0028). `result` is the parsed list of a check. */
+export const aptRun = sqliteTable(
+	"apt_run",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").notNull(),
+		invocation: text("invocation"),
+		state: text("state").notNull(),
+		startedAt: integer("started_at").notNull(),
+		endedAt: integer("ended_at"),
+		exitStatus: integer("exit_status"),
+		actor: text("actor"),
+		summary: text("summary").notNull().default(""),
+		result: text("result", { mode: "json" }),
+		log: text("log").notNull().default(""),
+	},
+	(table) => [index("apt_run_started_idx").on(table.startedAt)],
+);
+
+/** A stack's own image update policy (0029); a stack without a row follows the default in `setting.imageUpdatePolicy`. */
+export const stackImagePolicy = sqliteTable("stack_image_policy", {
+	stackId: text("stack_id").primaryKey(),
+	mode: text("mode").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** What the image update policy did for a stack, or why it did not (0029). */
+export const imagePolicyRun = sqliteTable(
+	"image_policy_run",
+	{
+		id: text("id").primaryKey(),
+		at: integer("at").notNull(),
+		stack: text("stack").notNull(),
+		ref: text("ref").notNull(),
+		remoteDigest: text("remote_digest"),
+		result: text("result").notNull(),
+		detail: text("detail").notNull().default(""),
+	},
+	(table) => [
+		index("image_policy_run_at_idx").on(table.at),
+		index("image_policy_run_seen_idx").on(
+			table.stack,
+			table.ref,
+			table.remoteDigest,
+		),
+	],
+);
+/**
+ * The history of neo's own updates and rollbacks (wave 2, lane UN). `state` moves preparing -> running -> succeeded | failed;
+ * `run_id` is the id the root helper gave the installer unit, which `status.json` carries. `db_copy` is the name of the copy of
+ * the database made before the run (`pre-update-<version>.db`).
+ */
+export const neoUpdate = sqliteTable(
+	"neo_update",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").$type<"update" | "rollback">().notNull(),
+		fromVersion: text("from_version").notNull(),
+		toVersion: text("to_version").notNull(),
+		state: text("state")
+			.$type<"preparing" | "running" | "succeeded" | "failed">()
+			.notNull(),
+		runId: text("run_id"),
+		dbCopy: text("db_copy"),
+		fromMigrations: integer("from_migrations").notNull(),
+		toMigrations: integer("to_migrations").notNull(),
+		message: text("message"),
+		actor: text("actor").notNull(),
+		startedAt: integer("started_at").notNull(),
+		finishedAt: integer("finished_at"),
+	},
+	(table) => [index("neo_update_started_idx").on(table.startedAt)],
+);
+
+/** The one upload of a release tarball in progress or waiting for the owner's go (`summary` is the JSON of its preview). */
+export const neoUpdateUpload = sqliteTable("neo_update_upload", {
+	id: text("id").primaryKey(),
+	fileName: text("file_name").notNull(),
+	sizeBytes: integer("size_bytes").notNull(),
+	receivedBytes: integer("received_bytes").notNull(),
+	state: text("state").$type<"open" | "ready" | "aborted">().notNull(),
+	sha256: text("sha256"),
+	summary: text("summary"),
+	createdAt: integer("created_at").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+/**
+ * Activity: the saved history of what uses the host (migration 0031). One row per series (kind and key), tier and step; `cpuPct`
+ * is a percent of the whole host, `usedBytes`/`totalBytes` carry disks and memory limits. Tiers: m1 (24 h), m5 (7 d), m30 (30 d).
+ */
+export const activitySample = sqliteTable(
+	"activity_sample",
+	{
+		ts: integer("ts").notNull(),
+		tier: text("tier").$type<"m1" | "m5" | "m30">().notNull(),
+		kind: text("kind").notNull(),
+		key: text("key").notNull(),
+		cpuPct: real("cpu_pct").notNull().default(0),
+		memBytes: integer("mem_bytes").notNull().default(0),
+		ioReadBps: real("io_read_bps").notNull().default(0),
+		ioWriteBps: real("io_write_bps").notNull().default(0),
+		netRxBps: real("net_rx_bps").notNull().default(0),
+		netTxBps: real("net_tx_bps").notNull().default(0),
+		usedBytes: integer("used_bytes"),
+		totalBytes: integer("total_bytes"),
+	},
+	(table) => [
+		index("activity_sample_series_idx").on(
+			table.kind,
+			table.key,
+			table.tier,
+			table.ts,
+		),
+		index("activity_sample_tier_ts_idx").on(table.tier, table.ts),
+	],
+);
+
+/**
+ * Activity: the saved history of the hardware metrics (migration 0037). One row per series (a dotted name from a fixed
+ * template, see the hardware metrics spec), tier and step; `value` is the mean since the tier's last row. Same tiers as
+ * `activitySample`. The unique index also answers a range read of one series.
+ */
+export const activityMetric = sqliteTable(
+	"activity_metric",
+	{
+		series: text("series").notNull(),
+		tier: text("tier").$type<"m1" | "m5" | "m30">().notNull(),
+		at: integer("at").notNull(),
+		value: real("value").notNull(),
+	},
+	(table) => [
+		uniqueIndex("activity_metric_series_tier_at_unique").on(
+			table.series,
+			table.tier,
+			table.at,
+		),
+		index("activity_metric_tier_at_idx").on(table.tier, table.at),
+	],
+);
+
+/** Activity: the events timeline (migration 0032). `dedupeKey` is unique when set, so a polling source can write an event every round. */
+export const activityEvent = sqliteTable(
+	"activity_event",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		ts: integer("ts").notNull(),
+		kind: text("kind").notNull(),
+		severity: text("severity")
+			.$type<"info" | "warn" | "error">()
+			.notNull()
+			.default("info"),
+		title: text("title").notNull(),
+		detail: text("detail"),
+		subjectKind: text("subject_kind"),
+		subjectKey: text("subject_key"),
+		source: text("source").notNull(),
+		dedupeKey: text("dedupe_key"),
+	},
+	(table) => [
+		uniqueIndex("activity_event_dedupe_unique").on(table.dedupeKey),
+		index("activity_event_ts_idx").on(table.ts),
+		index("activity_event_subject_idx").on(
+			table.subjectKind,
+			table.subjectKey,
+			table.ts,
+		),
+	],
+);
+
+/** Connectivity monitor (0034): the owner's list of targets; the defaults are written by the service on its first start. */
+export const connectivityTarget = sqliteTable(
+	"connectivity_target",
+	{
+		id: text("id").primaryKey(),
+		position: integer("position").notNull(),
+		name: text("name").notNull(),
+		kind: text("kind", {
+			enum: ["icmp", "tcp", "https", "dns", "builtin"],
+		}).notNull(),
+		group: text("target_group", {
+			enum: ["internet", "network", "service"],
+		}).notNull(),
+		host: text("host"),
+		port: integer("port"),
+		url: text("url"),
+		expectStatus: integer("expect_status"),
+		query: text("query"),
+		builtin: text("builtin", {
+			enum: ["gateway", "tunnel", "tailscale", "nas"],
+		}),
+		intervalSec: integer("interval_sec").notNull().default(30),
+		timeoutMs: integer("timeout_ms").notNull().default(3000),
+		threshold: integer("threshold").notNull().default(3),
+		enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+		isDefault: integer("is_default", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [uniqueIndex("connectivity_target_name_unique").on(table.name)],
+);
+
+/** Connectivity monitor (0035): probe results per target in 5 minute buckets; `hist` is a JSON array of latency bin counts. */
+export const connectivityResult = sqliteTable(
+	"connectivity_result",
+	{
+		targetId: text("target_id").notNull(),
+		bucketTs: integer("bucket_ts").notNull(),
+		ok: integer("ok").notNull().default(0),
+		fail: integer("fail").notNull().default(0),
+		latSum: real("lat_sum").notNull().default(0),
+		latMax: real("lat_max"),
+		hist: text("hist", { mode: "json" }).$type<number[]>().notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.targetId, table.bucketTs] }),
+		index("connectivity_result_bucket_idx").on(table.bucketTs),
+	],
+);
+
+/** Connectivity monitor (0036): outage records; `scope` is `internet` or a target id, `endedAt` is null while it goes on. */
+export const connectivityOutage = sqliteTable(
+	"connectivity_outage",
+	{
+		id: text("id").primaryKey(),
+		scope: text("scope").notNull(),
+		startedAt: integer("started_at").notNull(),
+		endedAt: integer("ended_at"),
+		targets: text("targets", { mode: "json" })
+			.$type<{ id: string; name: string }[]>()
+			.notNull(),
+		note: text("note"),
+	},
+	(table) => [
+		index("connectivity_outage_scope_idx").on(table.scope, table.startedAt),
+		index("connectivity_outage_started_idx").on(table.startedAt),
+	],
+);
+
+/** Speed test (0057): one row per run; `scores` and `points` are JSON, `points` is nulled after 90 days. */
+export const speedtestRun = sqliteTable(
+	"speedtest_run",
+	{
+		id: text("id").primaryKey(),
+		startedAt: integer("started_at").notNull(),
+		finishedAt: integer("finished_at"),
+		trigger: text("trigger").$type<SpeedtestTrigger>().notNull(),
+		status: text("status").$type<SpeedtestStatus>().notNull(),
+		error: text("error"),
+		downBps: real("down_bps"),
+		upBps: real("up_bps"),
+		latencyMs: real("latency_ms"),
+		jitterMs: real("jitter_ms"),
+		latencyDownMs: real("latency_down_ms"),
+		jitterDownMs: real("jitter_down_ms"),
+		latencyUpMs: real("latency_up_ms"),
+		jitterUpMs: real("jitter_up_ms"),
+		loss: real("loss"),
+		lossReason: text("loss_reason"),
+		ipVersion: integer("ip_version").$type<4 | 6>(),
+		colo: text("colo"),
+		coloCity: text("colo_city"),
+		coloLat: real("colo_lat"),
+		coloLon: real("colo_lon"),
+		city: text("city"),
+		country: text("country"),
+		asn: text("asn"),
+		publicIp: text("public_ip"),
+		clientLat: real("client_lat"),
+		clientLon: real("client_lon"),
+		bytesDown: integer("bytes_down"),
+		bytesUp: integer("bytes_up"),
+		scores: text("scores", { mode: "json" }).$type<SpeedtestScores>(),
+		points: text("points", { mode: "json" }).$type<SpeedtestPoints>(),
+	},
+	(table) => [index("speedtest_run_started_idx").on(table.startedAt)],
+);
+
+/** Network app (0058): one row per MAC address; `name` is the owner's, `autoName` comes from the network. */
+export const lanDevice = sqliteTable(
+	"lan_device",
+	{
+		mac: text("mac").primaryKey(),
+		name: text("name"),
+		autoName: text("auto_name"),
+		autoSource: text("auto_source").$type<"dns" | "mdns" | "netbios">(),
+		maker: text("maker"),
+		kind: text("kind").$type<LanDeviceKind>(),
+		note: text("note"),
+		pinned: integer("pinned", { mode: "boolean" }).notNull().default(false),
+		manual: integer("manual", { mode: "boolean" }).notNull().default(false),
+		known: integer("known", { mode: "boolean" }).notNull().default(false),
+		privateMac: integer("private_mac", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		firstSeen: integer("first_seen").notNull(),
+		lastSeen: integer("last_seen"),
+		lastIpv4: text("last_ipv4"),
+		ipv6: text("ipv6", { mode: "json" }).$type<string[]>(),
+		graphX: real("graph_x"),
+		graphY: real("graph_y"),
+		namesCheckedAt: integer("names_checked_at"),
+	},
+	(table) => [index("lan_device_last_seen_idx").on(table.lastSeen)],
+);
+
+/** Network app (0058): a stretch of time a device was online; `to` is null while it still is. */
+export const lanPresence = sqliteTable(
+	"lan_presence",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		mac: text("mac").notNull(),
+		from: integer("from").notNull(),
+		to: integer("to"),
+	},
+	(table) => [index("lan_presence_mac_from_idx").on(table.mac, table.from)],
+);
+
+// The Assistant (migration 0038, apps/server/drizzle/0038_assistant.sql; spec 4). One chat per row; `state` is the state of its
+// active run or `idle`. Costs are micro-dollars.
+
+/** A chat with the Assistant. */
+export const assistantChat = sqliteTable(
+	"assistant_chat",
+	{
+		id: text("id").primaryKey(),
+		title: text("title").notNull(),
+		model: text("model").notNull(),
+		level: text("level").notNull(),
+		state: text("state").notNull().default("idle"),
+		costMicros: integer("cost_micros").notNull().default(0),
+		needsYou: integer("needs_you", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		/** The machine names the owner gave "Allow for this chat" (spec 3). */
+		grantedMachines: text("granted_machines", { mode: "json" })
+			.$type<string[]>()
+			.notNull()
+			.default([]),
+		/** The owner gave "Allow for this conversation" for web access (migration 0042). */
+		webGranted: integer("web_granted", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		/** The message the chat continues from. */
+		leafId: text("leaf_id"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [index("assistant_chat_updated_idx").on(table.updatedAt)],
+);
+
+/** One message of a chat; the UI message parts are in `content`. Messages form a tree through `parentId`. */
+export const assistantMessage = sqliteTable(
+	"assistant_message",
+	{
+		id: text("id").primaryKey(),
+		chatId: text("chat_id")
+			.notNull()
+			.references(() => assistantChat.id, { onDelete: "cascade" }),
+		parentId: text("parent_id"),
+		role: text("role").notNull(),
+		content: text("content", { mode: "json" })
+			.$type<Array<{ type: string } & Record<string, unknown>>>()
+			.notNull()
+			.default([]),
+		status: text("status").notNull(),
+		runId: text("run_id"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		index("assistant_message_chat_created_idx").on(
+			table.chatId,
+			table.createdAt,
+		),
+	],
+);
+
+/** One run of a chat. At most one run is active in the server (the run slot). */
+export const assistantRun = sqliteTable(
+	"assistant_run",
+	{
+		id: text("id").primaryKey(),
+		chatId: text("chat_id")
+			.notNull()
+			.references(() => assistantChat.id, { onDelete: "cascade" }),
+		state: text("state").notNull(),
+		steps: integer("steps").notNull().default(0),
+		startedAt: integer("started_at").notNull(),
+		endedAt: integer("ended_at"),
+	},
+	(table) => [
+		index("assistant_run_chat_started_idx").on(table.chatId, table.startedAt),
+		index("assistant_run_state_idx").on(table.state),
+	],
+);
+
+/** The tokens and the cost of one model call. A row outlives its chat (`chatId` is cleared), so the month's total never drops. */
+export const assistantUsage = sqliteTable(
+	"assistant_usage",
+	{
+		id: text("id").primaryKey(),
+		chatId: text("chat_id").references(() => assistantChat.id, {
+			onDelete: "set null",
+		}),
+		runId: text("run_id"),
+		model: text("model").notNull(),
+		inputTokens: integer("input_tokens").notNull().default(0),
+		outputTokens: integer("output_tokens").notNull().default(0),
+		cacheWriteTokens: integer("cache_write_tokens").notNull().default(0),
+		cacheReadTokens: integer("cache_read_tokens").notNull().default(0),
+		costMicros: integer("cost_micros").notNull(),
+		/** `chat` for the Assistant's own calls, `maintenance` for changelog reports (0041). */
+		source: text("source").notNull().default("chat"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		index("assistant_usage_chat_idx").on(table.chatId),
+		index("assistant_usage_created_idx").on(table.createdAt),
+	],
+);
+
+/** What the Assistant keeps across chats; `manual` marks the owner's own entries. */
+export const assistantMemory = sqliteTable(
+	"assistant_memory",
+	{
+		id: text("id").primaryKey(),
+		text: text("text").notNull(),
+		sourceChatId: text("source_chat_id").references(() => assistantChat.id, {
+			onDelete: "set null",
+		}),
+		sourceTitle: text("source_title"),
+		manual: integer("manual", { mode: "boolean" }).notNull().default(false),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [index("assistant_memory_created_idx").on(table.createdAt)],
+);
+
+/** A file or image sent in a chat; `messageId` is null until the file goes with a message. */
+export const assistantAttachment = sqliteTable(
+	"assistant_attachment",
+	{
+		id: text("id").primaryKey(),
+		chatId: text("chat_id")
+			.notNull()
+			.references(() => assistantChat.id, { onDelete: "cascade" }),
+		messageId: text("message_id").references(() => assistantMessage.id, {
+			onDelete: "set null",
+		}),
+		name: text("name").notNull(),
+		mime: text("mime").notNull(),
+		bytes: integer("bytes").notNull(),
+		path: text("path").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [index("assistant_attachment_chat_idx").on(table.chatId)],
+);
+
+/** A screenshot of a machine taken for a step of a run; the PNG is at `path`. */
+export const assistantShot = sqliteTable(
+	"assistant_shot",
+	{
+		id: text("id").primaryKey(),
+		chatId: text("chat_id")
+			.notNull()
+			.references(() => assistantChat.id, { onDelete: "cascade" }),
+		runId: text("run_id"),
+		machine: text("machine").notNull(),
+		stepNo: integer("step_no").notNull(),
+		width: integer("width").notNull(),
+		height: integer("height").notNull(),
+		bytes: integer("bytes").notNull(),
+		path: text("path").notNull(),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		index("assistant_shot_run_idx").on(table.runId),
+		index("assistant_shot_chat_idx").on(table.chatId),
+	],
+);
+
+/**
+ * What neo last found out about the updates in one Debian VM (Maintenance M1). `status` is ok / failed / not-covered. A failed
+ * collection keeps the earlier `osRelease`, `updates` and `dpkgStatus`. `dpkgStatus` is the VM's dpkg status file, gzipped.
+ */
+export const maintVmCheck = sqliteTable("maint_vm_check", {
+	machineId: text("machine_id").primaryKey(),
+	collectedAt: integer("collected_at").notNull(),
+	/** The time of the last successful collection: how old `updates` is. Null before the first. */
+	dataAt: integer("data_at"),
+	status: text("status").notNull(),
+	reason: text("reason"),
+	osRelease: text("os_release", { mode: "json" }).$type<
+		Record<string, string>
+	>(),
+	listsAgeMs: integer("lists_age_ms"),
+	updates: text("updates", { mode: "json" }).$type<unknown[]>().notNull(),
+	rebootRequired: integer("reboot_required", { mode: "boolean" })
+		.notNull()
+		.default(false),
+	dpkgStatus: blob("dpkg_status", { mode: "buffer" }),
+});
+
+/**
+ * A changelog risk report (Maintenance M3): one per group of waiting updates, keyed by the target and the hash of its update
+ * set. `risk` is none / low / medium / high, or `unknown` without a verdict. For a report that is not `ok`, `summary` says why.
+ * `read` is what the run looked at. Reports older than 180 days are deleted.
+ */
+export const changelogReport = sqliteTable(
+	"changelog_report",
+	{
+		id: text("id").primaryKey(),
+		targetKind: text("target_kind").notNull(),
+		targetRef: text("target_ref").notNull(),
+		title: text("title").notNull(),
+		updateHash: text("update_hash").notNull(),
+		status: text("status").notNull(),
+		risk: text("risk").notNull(),
+		summary: text("summary").notNull().default(""),
+		breaking: text("breaking", { mode: "json" }).$type<string[]>().notNull(),
+		actions: text("actions", { mode: "json" }).$type<string[]>().notNull(),
+		sources: text("sources", { mode: "json" })
+			.$type<{ url: string; note: string }[]>()
+			.notNull(),
+		read: text("read", { mode: "json" })
+			.$type<{ items: number; bytes: number; notes: string[] }>()
+			.notNull(),
+		model: text("model"),
+		inputTokens: integer("input_tokens").notNull().default(0),
+		outputTokens: integer("output_tokens").notNull().default(0),
+		webSearches: integer("web_searches").notNull().default(0),
+		webFetches: integer("web_fetches").notNull().default(0),
+		costMicros: integer("cost_micros").notNull().default(0),
+		createdAt: integer("created_at").notNull(),
+		jobId: text("job_id"),
+	},
+	(table) => [
+		index("changelog_report_target_idx").on(
+			table.targetKind,
+			table.targetRef,
+			table.createdAt,
+		),
+		index("changelog_report_created_idx").on(table.createdAt),
+	],
+);
+
+/** One scan job of Trivy (Maintenance M2). `targets` is the outcome per target; `result`: running / ok / partial / failed. */
+export const vulnScanRun = sqliteTable(
+	"vuln_scan_run",
+	{
+		id: text("id").primaryKey(),
+		startedAt: integer("started_at").notNull(),
+		endedAt: integer("ended_at"),
+		/** The build date of the vulnerability database the scan used. */
+		dbDate: integer("db_date"),
+		targets: text("targets", { mode: "json" }).$type<unknown[]>().notNull(),
+		result: text("result").notNull(),
+		jobId: text("job_id"),
+		/** `all` (every target) or `targets` (a few). */
+		scope: text("scope").notNull().default("all"),
+	},
+	(table) => [index("vuln_scan_run_started_idx").on(table.startedAt)],
+);
+
+/** One vulnerable package in one target; a scan that no longer reports it deletes the row. */
+export const vulnFinding = sqliteTable(
+	"vuln_finding",
+	{
+		targetKind: text("target_kind").notNull(),
+		targetRef: text("target_ref").notNull(),
+		pkg: text("pkg").notNull(),
+		installed: text("installed").notNull(),
+		fixed: text("fixed"),
+		cve: text("cve").notNull(),
+		severity: text("severity").notNull(),
+		status: text("status").notNull(),
+		firstSeen: integer("first_seen").notNull(),
+		lastSeen: integer("last_seen").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [table.targetKind, table.targetRef, table.pkg, table.cve],
+		}),
+		index("vuln_finding_cve_idx").on(table.cve),
+	],
+);
+
+/** What is known about one vulnerability id: the same in every target. */
+export const vulnDetail = sqliteTable("vuln_detail", {
+	cve: text("cve").primaryKey(),
+	title: text("title"),
+	description: text("description"),
+	cvssScore: real("cvss_score"),
+	cvssVector: text("cvss_vector"),
+	publishedAt: integer("published_at"),
+	primaryUrl: text("primary_url"),
+	/** At most 12 https links. */
+	refs: text("refs", { mode: "json" }).$type<string[]>().notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** An id the owner hid for one target. */
+export const vulnIgnore = sqliteTable(
+	"vuln_ignore",
+	{
+		targetKind: text("target_kind").notNull(),
+		targetRef: text("target_ref").notNull(),
+		cve: text("cve").notNull(),
+		note: text("note"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		primaryKey({ columns: [table.targetKind, table.targetRef, table.cve] }),
+	],
+);
+
+/** The result of "Check new image", cached per remote digest. */
+export const vulnImageCheck = sqliteTable("vuln_image_check", {
+	remoteDigest: text("remote_digest").primaryKey(),
+	/** The local image the comparison was made against. */
+	localDigest: text("local_digest"),
+	checkedAt: integer("checked_at").notNull(),
+	fixes: text("fixes", { mode: "json" }).$type<string[]>().notNull(),
+	stillAffected: text("still_affected", { mode: "json" })
+		.$type<string[]>()
+		.notNull(),
+});
+
+// ---- Network flows (migration 0043): what the Network tab shows and keeps ----
+
+const flowCommon = {
+	owner: text("owner").notNull(),
+	direction: text("direction").notNull(),
+	peerIp: text("peer_ip").notNull(),
+	port: integer("port").notNull(),
+	proto: text("proto").notNull(),
+	ownerLabel: text("owner_label").notNull(),
+	ownerKind: text("owner_kind").notNull(),
+	peerName: text("peer_name").notNull(),
+	nameSource: text("name_source").notNull(),
+	bytesIn: integer("bytes_in").notNull().default(0),
+	bytesOut: integer("bytes_out").notNull().default(0),
+	connections: integer("connections").notNull().default(0),
+	firstSeen: integer("first_seen").notNull(),
+	lastSeen: integer("last_seen").notNull(),
+	country: text("country"),
+	asOrg: text("as_org"),
+	lat: real("lat"),
+	lon: real("lon"),
+	lossy: integer("lossy").notNull().default(0),
+};
+
+/** Five minutes of one owner's traffic with one peer and service, kept 7 days. `peer_ip` `*` gathers the peers beyond the cap. */
+export const flowBucket = sqliteTable(
+	"flow_bucket",
+	{
+		bucket: integer("bucket").notNull(),
+		...flowCommon,
+		scope: text("scope").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [
+				table.bucket,
+				table.owner,
+				table.direction,
+				table.peerIp,
+				table.port,
+				table.proto,
+			],
+		}),
+		index("flow_bucket_owner_idx").on(table.owner, table.bucket),
+		index("flow_bucket_peer_idx").on(table.peerIp, table.bucket),
+	],
+);
+
+/** The same by day, kept 90 days; inbound keeps only the service and the scope (`peer_ip` is empty). */
+export const flowDaily = sqliteTable(
+	"flow_daily",
+	{
+		day: integer("day").notNull(),
+		...flowCommon,
+		scope: text("scope").notNull(),
+	},
+	(table) => [
+		primaryKey({
+			columns: [
+				table.day,
+				table.owner,
+				table.direction,
+				table.peerIp,
+				table.port,
+				table.proto,
+				table.scope,
+			],
+		}),
+		index("flow_daily_owner_idx").on(table.owner, table.day),
+		index("flow_daily_peer_idx").on(table.peerIp, table.day),
+	],
+);
+
+/** A destination key an owner has been seen to talk to, for the "new destination" badge. */
+export const flowSeen = sqliteTable(
+	"flow_seen",
+	{
+		owner: text("owner").notNull(),
+		key: text("key").notNull(),
+		basis: text("basis").notNull(),
+		firstSeen: integer("first_seen").notNull(),
+		lastSeen: integer("last_seen").notNull(),
+		learned: integer("learned").notNull().default(0),
+		dismissed: integer("dismissed").notNull().default(0),
+	},
+	(table) => [
+		primaryKey({ columns: [table.owner, table.key] }),
+		index("flow_seen_last_idx").on(table.lastSeen),
+		index("flow_seen_first_idx").on(table.firstSeen),
+	],
+);
+
+/** The owners whose new destinations are reported. */
+export const flowAlert = sqliteTable("flow_alert", {
+	owner: text("owner").primaryKey(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** An image project: a folder under `<NEO_STACKS_ROOT>/.images/<name>/` that neo builds into `local/<name>` images. */
+export const imageProject = sqliteTable(
+	"image_project",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		/** The Dockerfile, relative to the project folder. */
+		dockerfile: text("dockerfile").notNull().default("Dockerfile"),
+		/** Plain values only (they are visible in the image history). */
+		buildArgs: text("build_args", { mode: "json" })
+			.$type<Record<string, string>>()
+			.notNull(),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+		/** Where the files are; null is `<NEO_STACKS_ROOT>/.images/<name>`. */
+		folder: text("folder"),
+		/** The template of an app (`static`, `fullstack`, `api`, `blank`); null: the project is not an app. */
+		appTemplate: text("app_template"),
+		/** `local`; `offloading` while the move to the share runs (the app is fenced); `offloaded` to the share of the apps settings. */
+		appState: text("app_state", { enum: ["local", "offloading", "offloaded"] })
+			.notNull()
+			.default("local"),
+		/** The share an offloaded app's archive is on; null while it is local. */
+		offloadShare: text("offload_share"),
+		/** The last app tool, `container_exec` or file call on the app (epoch ms); the idle stop of its dev stack reads it. */
+		lastActivityAt: integer("last_activity_at"),
+	},
+	(table) => [uniqueIndex("image_project_name_unique").on(table.name)],
+);
+
+/**
+ * One build of an image project. `state` is queued / running / succeeded / failed / cancelled / removed (retention dropped the
+ * tag). `filesCommit` is the project's files in `NEO_STACKS_STATE/.images/<project id>/files.git`.
+ */
+export const imageBuild = sqliteTable(
+	"image_build",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id").notNull(),
+		number: integer("number").notNull(),
+		state: text("state").notNull(),
+		startedAt: integer("started_at"),
+		finishedAt: integer("finished_at"),
+		imageId: text("image_id"),
+		sizeBytes: integer("size_bytes"),
+		filesCommit: text("files_commit"),
+		/** Why the files were not versioned. */
+		filesNote: text("files_note"),
+		jobId: text("job_id"),
+		error: text("error"),
+	},
+	(table) => [
+		uniqueIndex("image_build_project_number_unique").on(
+			table.projectId,
+			table.number,
+		),
+	],
+);
+
+/**
+ * One thing auto-update can update (0046): a stack, an image project, a Debian VM, the host or a loose container. `ref` is the
+ * stack id, the project id, the machine id, `host` or the container name. `overrides` are the item's own settings (absent or
+ * null follows `setting.autoUpdate.defaults`). `holdReason` is null while the item is not held.
+ */
+export const autoUpdateItem = sqliteTable(
+	"auto_update_item",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").notNull(),
+		ref: text("ref").notNull(),
+		name: text("name").notNull(),
+		overrides: text("overrides", { mode: "json" })
+			.$type<AutoUpdateOverrides>()
+			.notNull()
+			.default({}),
+		holdReason: text("hold_reason"),
+		heldAt: integer("held_at"),
+		sudoCheck: text("sudo_check", { mode: "json" }).$type<SudoCheck>(),
+		lastRunId: text("last_run_id"),
+		lastRunAt: integer("last_run_at"),
+		nextDue: integer("next_due"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("auto_update_item_kind_ref_unique").on(table.kind, table.ref),
+	],
+);
+
+/** One run of an auto-update item. `outcome` is null while the run goes. */
+export const autoUpdateRun = sqliteTable(
+	"auto_update_run",
+	{
+		id: text("id").primaryKey(),
+		itemId: text("item_id")
+			.notNull()
+			.references(() => autoUpdateItem.id, { onDelete: "cascade" }),
+		jobId: text("job_id"),
+		startedAt: integer("started_at").notNull(),
+		finishedAt: integer("finished_at"),
+		outcome: text("outcome"),
+		steps: text("steps", { mode: "json" }).$type<RunStep[]>().notNull(),
+		held: text("held", { mode: "json" }).$type<HeldPart[]>().notNull(),
+		safety: text("safety", { mode: "json" }).$type<SafetyRef>(),
+		summary: text("summary").notNull().default(""),
+		level: text("level"),
+		rebootWaiting: integer("reboot_waiting", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		seen: integer("seen", { mode: "boolean" }).notNull().default(false),
+	},
+	(table) => [
+		index("auto_update_run_item_idx").on(table.itemId, table.startedAt),
+	],
+);
+
+/**
+ * An API token (0047): what Claude Code (or another MCP client) signs in to `/mcp` with. Only the sha-256 hex of the token is
+ * kept (`hash`); the plain token is shown once and never stored. `prefix` is the first 8 characters after `neo_`. The name is
+ * unique among tokens that are not revoked.
+ */
+export const apiToken = sqliteTable(
+	"api_token",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		hash: text("hash").notNull(),
+		prefix: text("prefix").notNull(),
+		ceiling: text("ceiling").notNull(),
+		allowShell: integer("allow_shell", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		expiresAt: integer("expires_at"),
+		createdAt: integer("created_at").notNull(),
+		lastUsedAt: integer("last_used_at"),
+		lastSource: text("last_source"),
+		revokedAt: integer("revoked_at"),
+		/** `mcp` (Claude Code) or `drop-upload` (the iPhone Shortcut of neo Drop). */
+		kind: text("kind").notNull().default("mcp"),
+	},
+	(table) => [
+		uniqueIndex("api_token_hash_unique").on(table.hash),
+		uniqueIndex("api_token_name_active_unique")
+			.on(table.name)
+			.where(sql`revoked_at IS NULL`),
+	],
+);
+
+/** One call of a token (the newest 1000 per token are kept). `summary` never holds the raw input. */
+export const apiTokenCall = sqliteTable(
+	"api_token_call",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		tokenId: text("token_id")
+			.notNull()
+			.references(() => apiToken.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		tool: text("tool").notNull(),
+		summary: text("summary").notNull(),
+		outcome: text("outcome").notNull(),
+		reason: text("reason"),
+		source: text("source"),
+	},
+	(table) => [index("api_token_call_token_idx").on(table.tokenId, table.at)],
+);
+
+/**
+ * One attempt to open the encrypted state volume (0054), imported from `/run/neo-unlock/attempts` when neo starts. `at` is epoch
+ * ms; `result` is opened / wrong / busy / already-open / error. A line imported twice is one row. Never a password.
+ */
+export const unlockAttempt = sqliteTable(
+	"unlock_attempts",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		at: integer("at").notNull(),
+		source: text("source").notNull(),
+		result: text("result").notNull(),
+	},
+	(table) => [
+		uniqueIndex("unlock_attempts_unique").on(
+			table.at,
+			table.source,
+			table.result,
+		),
+		index("unlock_attempts_at_idx").on(table.at),
+	],
+);
+
+/** One scan of one root of the Disk app (migration 0048). `tree` is the gzip of the pruned size tree. */
+export const diskScan = sqliteTable(
+	"disk_scan",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		root: text("root").notNull(),
+		kind: text("kind").notNull(),
+		startedAt: integer("started_at").notNull(),
+		finishedAt: integer("finished_at"),
+		state: text("state").notNull(),
+		totalDisk: integer("total_disk").notNull().default(0),
+		totalSize: integer("total_size").notNull().default(0),
+		files: integer("files").notNull().default(0),
+		dirs: integer("dirs").notNull().default(0),
+		unreadable: integer("unreadable").notNull().default(0),
+		tree: blob("tree", { mode: "buffer" }),
+		error: text("error"),
+		/** JSON list of the mount points the walk did not enter. */
+		skipped: text("skipped"),
+		/** `nightly` (the 04:00 schedule) or `manual`. */
+		origin: text("origin").notNull().default("manual"),
+	},
+	(table) => [index("disk_scan_root_idx").on(table.root, table.startedAt)],
+);
+
+/** One entry of the Drop history (migration 0053). `relPath` is under the Drop root; `text` is an inline text. */
+export const dropItem = sqliteTable(
+	"drop_item",
+	{
+		id: text("id").primaryKey(),
+		kind: text("kind").notNull(),
+		name: text("name").notNull(),
+		size: integer("size").notNull().default(0),
+		relPath: text("rel_path"),
+		text: text("text"),
+		originBy: text("origin_by").notNull(),
+		originDeviceId: text("origin_device_id"),
+		originRoomId: text("origin_room_id"),
+		originLinkId: text("origin_link_id"),
+		originLabel: text("origin_label"),
+		createdAt: integer("created_at").notNull(),
+		kept: integer("kept", { mode: "boolean" }).notNull().default(false),
+		expiresAt: integer("expires_at"),
+		deletedAt: integer("deleted_at"),
+		/** The number of files of a folder item. */
+		fileCount: integer("file_count"),
+		/** A frozen copy made for a link (Share link in Files): not in the history, removed when no active link needs it. */
+		hidden: integer("hidden", { mode: "boolean" }).notNull().default(false),
+	},
+	(table) => [
+		index("drop_item_created_idx").on(table.createdAt),
+		index("drop_item_expires_idx").on(table.expiresAt),
+	],
+);
+
+/** A signed-in session that opened Drop: "Send to" lists these. */
+export const dropDevice = sqliteTable(
+	"drop_device",
+	{
+		id: text("id").primaryKey(),
+		sessionId: text("session_id").notNull(),
+		name: text("name").notNull(),
+		userAgent: text("user_agent").notNull().default(""),
+		createdAt: integer("created_at").notNull(),
+		lastSeenAt: integer("last_seen_at").notNull(),
+	},
+	(table) => [uniqueIndex("drop_device_session_unique").on(table.sessionId)],
+);
+
+/** A resumable upload in progress. `owner` is `owner`, `link:<id>` or `room:<id>`. */
+export const dropUpload = sqliteTable("drop_upload", {
+	id: text("id").primaryKey(),
+	owner: text("owner").notNull(),
+	kind: text("kind").notNull(),
+	name: text("name").notNull(),
+	declaredSize: integer("declared_size").notNull(),
+	received: integer("received").notNull().default(0),
+	relPaths: text("rel_paths", { mode: "json" }).$type<
+		{ path: string; size: number }[]
+	>(),
+	stagingDir: text("staging_dir").notNull(),
+	createdAt: integer("created_at").notNull(),
+	committedAt: integer("committed_at"),
+	/** The item folder (`items/<itemId>`) a commit writes to, recorded before it writes: on a NAS only these are ever deleted. */
+	itemId: text("item_id"),
+});
+
+/** A public link (D2): download of one item, or upload-only. Only the SHA-256 of the token is kept. */
+export const dropLink = sqliteTable(
+	"drop_link",
+	{
+		id: text("id").primaryKey(),
+		tokenHash: text("token_hash").notNull(),
+		kind: text("kind").notNull(),
+		itemId: text("item_id"),
+		title: text("title").notNull().default(""),
+		passwordHash: text("password_hash"),
+		expiresAt: integer("expires_at").notNull(),
+		capBytes: integer("cap_bytes"),
+		usedBytes: integer("used_bytes").notNull().default(0),
+		uses: integer("uses").notNull().default(0),
+		lastUsedAt: integer("last_used_at"),
+		revokedAt: integer("revoked_at"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [uniqueIndex("drop_link_token_hash_unique").on(table.tokenHash)],
+);
+
+/** A live shared room (D3). */
+export const dropRoom = sqliteTable(
+	"drop_room",
+	{
+		id: text("id").primaryKey(),
+		tokenHash: text("token_hash").notNull(),
+		title: text("title").notNull().default(""),
+		passwordHash: text("password_hash"),
+		expiresAt: integer("expires_at").notNull(),
+		capBytes: integer("cap_bytes").notNull(),
+		usedBytes: integer("used_bytes").notNull().default(0),
+		directAllowed: integer("direct_allowed", { mode: "boolean" })
+			.notNull()
+			.default(false),
+		closedAt: integer("closed_at"),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [uniqueIndex("drop_room_token_hash_unique").on(table.tokenHash)],
+);
+
+export const dropRoomMember = sqliteTable(
+	"drop_room_member",
+	{
+		id: text("id").primaryKey(),
+		roomId: text("room_id").notNull(),
+		label: text("label").notNull(),
+		joinedAt: integer("joined_at").notNull(),
+		lastSeenAt: integer("last_seen_at").notNull(),
+	},
+	(table) => [index("drop_room_member_room_idx").on(table.roomId)],
+);
+
+/** One probed video file of a Jellyfin stack's media binds (migration 0052, TV versions). */
+export const mediaItem = sqliteTable(
+	"media_item",
+	{
+		id: text("id").primaryKey(),
+		stack: text("stack").notNull(),
+		/** The host folder of the bind. */
+		bindHost: text("bind_host").notNull(),
+		/** The path of the file below the bind. */
+		relPath: text("rel_path").notNull(),
+		size: integer("size").notNull(),
+		mtimeMs: integer("mtime_ms").notNull(),
+		probeJson: text("probe_json").notNull(),
+		verdictJson: text("verdict_json").notNull(),
+		/** needs, queued, converting, done, failed, plays or refused. */
+		status: text("status").notNull(),
+		statusDetail: text("status_detail"),
+		/** 0-1 while converting. */
+		progress: real("progress"),
+		queuedAt: integer("queued_at"),
+		/** The job that was writing a .part file for this row; only such a .part is removed by a later attempt. */
+		partJob: text("part_job"),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("media_item_path_idx").on(
+			table.stack,
+			table.bindHost,
+			table.relPath,
+		),
+		index("media_item_status_idx").on(table.stack, table.status),
+	],
+);
+
+/** Sign-in per network (0059): a browser the owner approved. Only the hash of its cookie is stored; a revoked device keeps its row. */
+export const loginDevice = sqliteTable(
+	"login_device",
+	{
+		id: text("id").primaryKey(),
+		tokenHash: text("token_hash").notNull(),
+		name: text("name").notNull(),
+		createdAt: integer("created_at").notNull(),
+		approvedAt: integer("approved_at").notNull(),
+		approvedVia: text("approved_via").notNull().$type<"button" | "cli">(),
+		lastSeenAt: integer("last_seen_at"),
+		lastNetwork: text("last_network").$type<Network>(),
+		revokedAt: integer("revoked_at"),
+	},
+	(table) => [
+		uniqueIndex("login_device_token_hash_unique").on(table.tokenHash),
+	],
+);
+
+/** Sign-in per network (0059): the one device that waits to be approved (`id` is always 1; a new one replaces it). Hashes only. */
+export const loginApproval = sqliteTable("login_approval", {
+	id: integer("id").primaryKey(),
+	challengeHash: text("challenge_hash").notNull(),
+	ipHash: text("ip_hash").notNull(),
+	deviceName: text("device_name").notNull(),
+	network: text("network").notNull().$type<Network>(),
+	via: text("via").notNull().$type<"button" | "cli">(),
+	createdAt: integer("created_at").notNull(),
+	expiresAt: integer("expires_at").notNull(),
+	approvedAt: integer("approved_at"),
+	approvedVia: text("approved_via").$type<"button" | "cli">(),
+	/** How the waiting device proved who it is: the password (and code) or a passkey. */
+	method: text("method")
+		.notNull()
+		.default("password")
+		.$type<"password" | "passkey">(),
+	/** The passkey that proved it (`method` is `passkey`): the sign-in audit row names it once the device is approved. */
+	passkeyId: text("passkey_id"),
+	/** A passkey that also took the 2FA code. */
+	withCode: integer("with_code", { mode: "boolean" }).notNull().default(false),
+});
+
+// ---- notifications (refine round, B7) ----
+
+/** A browser of the owner that turned on push for neo. The endpoint is the push service's address for it. */
+export const pushSubscription = sqliteTable(
+	"push_subscription",
+	{
+		id: text("id").primaryKey(),
+		endpoint: text("endpoint").notNull(),
+		p256dh: text("p256dh").notNull(),
+		auth: text("auth").notNull(),
+		name: text("name").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastOkAt: integer("last_ok_at"),
+		lastError: text("last_error"),
+	},
+	(table) => [uniqueIndex("push_subscription_endpoint_idx").on(table.endpoint)],
+);
+
+/** Every attempt to tell the owner something, per channel. */
+export const notificationLog = sqliteTable(
+	"notification_log",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		eventKey: text("event_key").notNull(),
+		channel: text("channel", { enum: ["email", "push"] }).notNull(),
+		at: integer("at").notNull(),
+		result: text("result", {
+			enum: ["sent", "failed", "rate-limited", "removed"],
+		}).notNull(),
+		error: text("error"),
+	},
+	(table) => [index("notification_log_at_idx").on(table.at)],
+);
+
+/** A condition that is on right now: one message when it begins, a reminder after 24 hours while it lasts. */
+export const notificationState = sqliteTable("notification_state", {
+	key: text("key").primaryKey(),
+	since: integer("since").notNull(),
+	lastSentAt: integer("last_sent_at"),
+});
+
+// ---- sleep when idle (scale-to-zero spec, 2026-11-22; stacks) ----
+
+/** The switch and settings of one target and where it is now; a sleeping one keeps its row across restarts. */
+export const sleepTarget = sqliteTable(
+	"sleep_target",
+	{
+		kind: text("kind", { enum: ["stack"] }).notNull(),
+		/** The stack id. */
+		ref: text("ref").notNull(),
+		enabled: integer("enabled", { mode: "boolean" }).notNull(),
+		idleMinutes: integer("idle_minutes").$type<10 | 30 | 60 | 180>().notNull(),
+		mode: text("mode", { enum: ["stop", "pause"] }).notNull(),
+		readyPath: text("ready_path").notNull(),
+		/** Seconds the app has to answer after its containers started. */
+		readyTimeout: integer("ready_timeout").notNull(),
+		ignorePaths: text("ignore_paths", { mode: "json" })
+			.$type<string[]>()
+			.notNull(),
+		/** Who may wake it, per published URL (`SleepWakePolicy` by route slot). */
+		policies: text("policies", { mode: "json" })
+			.$type<Record<string, "auto" | "browser" | "click" | "never">>()
+			.notNull(),
+		state: text("state", {
+			enum: ["awake", "sleeping", "asleep", "waking", "stopped"],
+		}).notNull(),
+		stateSince: integer("state_since").notNull(),
+		lastActivityAt: integer("last_activity_at").notNull(),
+		/** "Keep awake for 1 hour". */
+		keepUntil: integer("keep_until").notNull().default(0),
+		/** Why the last sleep or wake failed. */
+		lastError: text("last_error"),
+	},
+	(table) => [primaryKey({ columns: [table.kind, table.ref] })],
+);
+
+/** Wake history, kept 30 days. */
+export const sleepEvent = sqliteTable(
+	"sleep_event",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		kind: text("kind", { enum: ["stack"] }).notNull(),
+		ref: text("ref").notNull(),
+		at: integer("at").notNull(),
+		event: text("event", {
+			enum: [
+				"slept",
+				"woke",
+				"wake-failed",
+				"wake-refused",
+				"sleep-failed",
+				"started",
+				"stopped",
+			],
+		}).notNull(),
+		/** Where it came from: the tier of the request, or who did it. */
+		tier: text("tier", {
+			enum: [
+				"public",
+				"public-access",
+				"lan",
+				"tailnet",
+				"owner",
+				"automation",
+				"idle",
+				"outside",
+			],
+		}).notNull(),
+		durationMs: integer("duration_ms").notNull().default(0),
+	},
+	(table) => [
+		index("sleep_event_target_idx").on(table.kind, table.ref, table.at),
+	],
+);
+
+// ---- App Store (docs/app-store.md) ----
+
+/** One catalog: the commit and time of the last good refresh, and why the last attempt failed. */
+export const catalogSource = sqliteTable("catalog_source", {
+	source: text("source").primaryKey().$type<CatalogSource>(),
+	commit: text("commit"),
+	fetchedAt: integer("fetched_at"),
+	error: text("error"),
+	/** The templates the last good refresh could not convert. */
+	failed: text("failed", { mode: "json" })
+		.notNull()
+		.default(sql`'[]'`)
+		.$type<{ file: string; reason: string; key?: string }[]>(),
+});
+
+export const catalogApp = sqliteTable("catalog_app", {
+	key: text("key").primaryKey(),
+	source: text("source").notNull().$type<CatalogSource>(),
+	upstreamCommit: text("upstream_commit"),
+	/** The manifest neo made of the template; the only one an install reads. */
+	manifest: text("manifest", { mode: "json" }).notNull().$type<CatalogApp>(),
+	/** 0 for the apps of the first refresh: nothing is new then. */
+	firstSeen: integer("first_seen").notNull(),
+	removed: integer("removed", { mode: "boolean" }).notNull().default(false),
+});
+
+/** The owner's own icon of a stack; goes with the stack. */
+export const stackIcon = sqliteTable("stack_icon", {
+	stackId: text("stack_id").primaryKey(),
+	bytes: blob("bytes", { mode: "buffer" }).notNull(),
+	/** An `IconKind`, as read from the bytes. */
+	kind: text("kind").notNull(),
+	hash: text("hash").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
+/** What a stack was installed from: updates from the catalog need all of it. */
+export const stackOrigin = sqliteTable("stack_origin", {
+	stackId: text("stack_id").primaryKey(),
+	key: text("key").notNull(),
+	sourceHash: text("source_hash").notNull(),
+	converterVersion: integer("converter_version").notNull(),
+	upstreamCommit: text("upstream_commit").notNull(),
+	compose: text("compose").notNull(),
+	installedAt: integer("installed_at").notNull(),
+});

@@ -1,0 +1,189 @@
+import type { ActivityRange, HardwarePoint, HardwareSeries } from "@neo/shared";
+import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { activityMetric } from "../db/schema.js";
+import {
+	CapSchedule,
+	capDrops,
+	chunked,
+	keepSince,
+	RANGES,
+	ROW_CAP,
+	SERIES_CAP,
+	TIER_NAMES,
+	TierRoller,
+	type Tx,
+	writeWithoutWaiting,
+} from "./tiers.js";
+
+// The saved history of the hardware metrics (table `activity_metric`): one number per named series, rolled up in the same three
+// tiers as the Activity samples (tiers.ts holds the shared rules: the running mean, the clock rule, the write that never waits
+// for a busy database, the proportional cap). A series name is bound as an SQL parameter and nothing else; the names the
+// collector makes come from fixed templates, and a name that would not pass `HardwareSeriesName` is not stored.
+
+/** The names `HardwareSeriesInput` accepts, so everything stored can be asked for. */
+const NAME = /^[a-z0-9._:-]{1,120}$/;
+/** The most points one series has in any range (7 days at 5 minutes is 2,016). */
+const POINTS_PER_SERIES = 2100;
+
+interface Acc {
+	n: number;
+	sum: number;
+}
+
+export interface MetricStoreOptions {
+	db: Db;
+	clock?: () => number;
+	onError?: (error: unknown) => void;
+	/** Rows kept in all (tests use a small one). */
+	rowCap?: number;
+}
+
+export class MetricStore {
+	readonly #db: Db;
+	readonly #clock: () => number;
+	readonly #onError: (error: unknown) => void;
+	readonly #tiers = new TierRoller<Acc>();
+	readonly #capSchedule = new CapSchedule();
+	readonly #rowCap: number;
+	#skipped = 0;
+
+	constructor(options: MetricStoreOptions) {
+		this.#db = options.db;
+		this.#rowCap = options.rowCap ?? ROW_CAP;
+		this.#clock = options.clock ?? Date.now;
+		this.#onError = options.onError ?? ((error) => console.error(error));
+		try {
+			this.#tiers.restore(
+				this.#db
+					.select({
+						tier: activityMetric.tier,
+						last: sql<number>`max(${activityMetric.at})`,
+					})
+					.from(activityMetric)
+					.groupBy(activityMetric.tier)
+					.all(),
+			);
+		} catch (error) {
+			this.#onError(error);
+		}
+	}
+
+	/** How many rounds were not written because the database was busy. */
+	get skippedWrites(): number {
+		return this.#skipped;
+	}
+
+	/**
+	 * Adds one round of readings and writes every tier whose step has passed. `at` is the round's time. At most `SERIES_CAP`
+	 * series are taken, in the order of the map (the collector puts the ones that matter first); a value that is not a finite
+	 * number and a name that is not a series name are left out.
+	 */
+	record(values: ReadonlyMap<string, number>, at: number): void {
+		const chosen: [string, number][] = [];
+		for (const [name, value] of values) {
+			if (chosen.length >= SERIES_CAP) break;
+			if (Number.isFinite(value) && NAME.test(name)) chosen.push([name, value]);
+		}
+		const out: (typeof activityMetric.$inferInsert)[] = [];
+		this.#tiers.roll(
+			at,
+			(acc) => {
+				for (const [name, value] of chosen) {
+					const a = acc.get(name) ?? { n: 0, sum: 0 };
+					a.n += 1;
+					a.sum += value;
+					acc.set(name, a);
+				}
+			},
+			(tier, acc) => {
+				for (const [name, a] of acc)
+					out.push({ series: name, tier, at, value: a.sum / a.n });
+			},
+		);
+		if (out.length > 0) this.#persist(out, at);
+	}
+
+	/** One transaction: the new rows, the rows older than their tier, and now and then the row cap. */
+	#persist(rows: (typeof activityMetric.$inferInsert)[], now: number): void {
+		writeWithoutWaiting(
+			this.#db,
+			() => {
+				this.#db.transaction(
+					(tx) => {
+						for (const slice of chunked(rows))
+							tx.insert(activityMetric)
+								.values([...slice])
+								.onConflictDoNothing()
+								.run();
+						for (const name of TIER_NAMES)
+							tx.delete(activityMetric)
+								.where(
+									and(
+										eq(activityMetric.tier, name),
+										lt(activityMetric.at, keepSince(name, now)),
+									),
+								)
+								.run();
+						if (this.#capSchedule.due(now)) this.#enforceCap(tx);
+					},
+					{ behavior: "immediate" },
+				);
+			},
+			{ onBusy: () => this.#skipped++, onError: this.#onError },
+		);
+	}
+
+	/** Over the cap, each tier gives up its oldest rows in proportion to its share of the table. */
+	#enforceCap(tx: Tx): void {
+		const counts = tx
+			.select({ tier: activityMetric.tier, n: sql<number>`count(*)` })
+			.from(activityMetric)
+			.groupBy(activityMetric.tier)
+			.all();
+		for (const { tier, drop } of capDrops(counts, this.#rowCap))
+			tx.delete(activityMetric)
+				.where(
+					sql`rowid in (select rowid from ${activityMetric} where ${activityMetric.tier} = ${tier} order by ${activityMetric.at} asc limit ${drop})`,
+				)
+				.run();
+	}
+
+	/** The rows in the table (for tests and the cap). */
+	count(): number {
+		return (
+			this.#db.select({ n: sql<number>`count(*)` }).from(activityMetric).get()
+				?.n ?? 0
+		);
+	}
+
+	/**
+	 * The named series over a range, oldest point first, at the resolution of the tier that answers the range. Every name that
+	 * was asked for comes back once, in the order asked, with no points when nothing is stored under it.
+	 */
+	series(names: readonly string[], range: ActivityRange): HardwareSeries {
+		const unique = [...new Set(names)];
+		if (unique.length === 0) return [];
+		const { tier, spanMs } = RANGES[range];
+		const since = this.#clock() - spanMs;
+		const rows = this.#db
+			.select()
+			.from(activityMetric)
+			.where(
+				and(
+					inArray(activityMetric.series, unique),
+					eq(activityMetric.tier, tier),
+					gte(activityMetric.at, since),
+				),
+			)
+			.orderBy(asc(activityMetric.series), asc(activityMetric.at))
+			.limit(unique.length * POINTS_PER_SERIES)
+			.all();
+		const bySeries = new Map<string, HardwarePoint[]>(
+			unique.map((name) => [name, []]),
+		);
+		for (const row of rows)
+			bySeries.get(row.series)?.push({ at: row.at, value: row.value });
+		return unique.map((name) => ({ name, points: bySeries.get(name) ?? [] }));
+	}
+}

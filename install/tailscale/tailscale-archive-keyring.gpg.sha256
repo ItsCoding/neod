@@ -1,0 +1,5 @@
+# SHA-256 of https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg (2288 bytes), recorded 2026-11-04 from one HTTPS
+# download. Stage 62 downloads the keyring again and refuses to use it (and runs no apt) unless it matches this hash.
+# apt then checks the packages against that key (signed-by). Update this file only after comparing a new hash with
+# https://tailscale.com/kb/1031/install-linux or a second network.
+3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39  tailscale-archive-keyring.gpg

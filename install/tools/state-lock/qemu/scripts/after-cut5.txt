@@ -1,0 +1,12 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+lsblk -r -o NAME,SIZE,TYPE,PARTLABEL,FSTYPE,PARTUUID
+parted -ms ${SSD} unit B print
+echo "=== the stopped step-5 partition: LUKS header (kept to compare after the second conversion)"
+cryptsetup isLuks ${SSD}3; echo "ISLUKS_RC=$?"
+echo "OLD_LUKS_UUID=$(cryptsetup luksDump ${SSD}3 | awk '/^UUID:/ { print $2; exit }')"
+cryptsetup luksDump ${SSD}3 | grep -E 'UUID|Memory|Keyslots|^  [0-9]: luks2' | head -12
+echo "=== blkid -p"
+blkid -p -o export ${SSD}3 | head -6
+echo "STICK DONE"

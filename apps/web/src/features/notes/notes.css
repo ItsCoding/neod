@@ -1,0 +1,503 @@
+/* The Notes app (features/notes). It fills the box it is put in and adapts to that box's width, not the window's: the
+   desktop window and the plain page both host it. Below 640 px it shows the list or the page, one at a time. */
+/* The box is the container the narrow rules ask about (an element cannot query its own container). */
+.nt-box {
+	container: nt / inline-size;
+	height: 100%;
+	min-height: 0;
+	min-width: 0;
+}
+.nt {
+	display: grid;
+	grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+	height: 100%;
+	min-height: 0;
+	min-width: 0;
+	background: var(--surface);
+	color: var(--fg);
+	font-size: 13px;
+}
+
+/* ---- sidebar ---------------------------------------------------------------------------------------------------- */
+.nt-side {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-height: 0;
+	min-width: 0;
+	padding: 8px;
+	border-right: 1px solid var(--line);
+	background: var(--surface-2);
+}
+.nt-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 32px;
+	padding: 0 8px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r);
+	background: var(--surface);
+	color: var(--fg-3);
+}
+.nt-search:focus-within {
+	border-color: var(--accent);
+}
+.nt-search-input {
+	flex: 1;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--fg);
+}
+.nt-search-input::-webkit-search-cancel-button {
+	cursor: pointer;
+}
+.nt-actions {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+.nt-tagfilter {
+	display: flex;
+	gap: 6px;
+	flex-wrap: wrap;
+	max-height: 76px;
+	overflow-y: auto;
+}
+.nt-side-body {
+	flex: 1 1 0;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+}
+.nt-views {
+	padding-top: 6px;
+	border-top: 1px solid var(--line);
+}
+
+/* ---- tree ------------------------------------------------------------------------------------------------------- */
+.nt-tree {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+}
+.nt-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 30px;
+	padding-right: 4px;
+	border-radius: var(--r-sm);
+	color: var(--fg-2);
+	cursor: pointer;
+	user-select: none;
+}
+.nt-row:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.nt-row.is-current {
+	background: var(--accent-soft);
+	color: var(--fg);
+}
+.nt-row:focus-visible {
+	outline-offset: -2px;
+}
+.nt-row.is-dragging {
+	opacity: 0.45;
+}
+.nt-row.is-drop-into {
+	background: var(--accent-soft);
+	box-shadow: inset 0 0 0 1px var(--accent);
+}
+.nt-row.is-drop-before::before,
+.nt-row.is-drop-after::after {
+	content: "";
+	position: absolute;
+	left: 6px;
+	right: 6px;
+	height: 2px;
+	border-radius: 1px;
+	background: var(--accent);
+}
+.nt-row.is-drop-before::before {
+	top: -1px;
+}
+.nt-row.is-drop-after::after {
+	bottom: -1px;
+}
+.nt-chev {
+	display: inline-grid;
+	place-items: center;
+	width: 16px;
+	flex: none;
+	color: var(--fg-3);
+}
+.nt-title {
+	flex: 1;
+	min-width: 0;
+}
+.nt-tagcount {
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	color: var(--fg-3);
+	font-family: var(--font-mono);
+	font-size: 11px;
+}
+.nt-more {
+	flex: none;
+	opacity: 0;
+}
+.nt-row:hover .nt-more,
+.nt-row:focus-within .nt-more,
+.nt-more:has([aria-expanded="true"]) {
+	opacity: 1;
+}
+.nt-more-btn {
+	width: 24px;
+	height: 24px;
+}
+@media (hover: none) {
+	.nt-more {
+		opacity: 1;
+	}
+	.nt-row {
+		min-height: 40px;
+	}
+}
+.nt-tree-end {
+	flex: 1 1 auto;
+	min-height: 28px;
+	border-radius: var(--r-sm);
+}
+.nt-tree-end.is-drop-into {
+	box-shadow: inset 0 0 0 1px var(--accent);
+	background: var(--accent-soft);
+}
+
+/* ---- results and trash ------------------------------------------------------------------------------------------ */
+.nt-results,
+.nt-trash {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.nt-result {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 40px;
+	padding: 4px 8px;
+	border-radius: var(--r-sm);
+	color: var(--fg-2);
+}
+.nt-result:hover,
+.nt-result.is-current {
+	background: var(--hover);
+	color: var(--fg);
+}
+.nt-result > span {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+/* A row is stacked (the title in full, the actions under it): the sidebar is narrow, and a title is what tells rows apart. */
+.nt-trash-row {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+	padding: 8px;
+	border-radius: var(--r-sm);
+	color: var(--fg-2);
+}
+.nt-trash-row:hover {
+	background: var(--hover);
+}
+.nt-trash-main {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+}
+.nt-trash-main > .i {
+	margin-top: 2px;
+}
+.nt-trash-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding-left: 24px;
+}
+.nt-trash-title {
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+
+/* ---- the page --------------------------------------------------------------------------------------------------- */
+.nt-main {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	min-width: 0;
+}
+.nt-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 10px 14px 4px;
+}
+.nt-name {
+	font-size: 17px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+.nt-back {
+	display: none;
+}
+.nt-editor {
+	flex: 1 1 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.nt-blank {
+	flex: 1 1 0;
+	display: grid;
+	place-items: center;
+	min-height: 0;
+}
+.nt-tags {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	padding: 2px 14px 8px;
+}
+.nt-tag-list {
+	display: contents;
+}
+.nt-tag-add {
+	display: inline-flex;
+}
+.nt-tag-input {
+	height: 28px;
+	width: 130px;
+	padding: 0 10px;
+	border: 1px dashed var(--line-2);
+	border-radius: 999px;
+	background: transparent;
+	color: var(--fg);
+	font-size: 12.5px;
+}
+.nt-tag-input:focus {
+	border-style: solid;
+	border-color: var(--accent);
+	outline: 0;
+}
+.nt-tags .err {
+	flex-basis: 100%;
+}
+.nt-status {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 14px;
+	padding: 5px 14px;
+	border-top: 1px solid var(--line);
+	background: var(--surface-2);
+	color: var(--fg-3);
+	font-size: 11.5px;
+}
+.nt-status-item {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+}
+.nt-live {
+	margin-left: auto;
+}
+/* The small "hide" button of a hint sits on the text line. */
+.nt-status-item .btn {
+	height: 20px;
+	min-width: 20px;
+	padding: 0;
+}
+
+/* ---- dialogs ---------------------------------------------------------------------------------------------------- */
+.nt-move-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 280px;
+	overflow-y: auto;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.nt-move-opt {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 32px;
+	padding: 0 8px;
+	border-radius: var(--r-sm);
+	cursor: pointer;
+}
+.nt-move-opt:hover {
+	background: var(--hover);
+}
+
+/* ---- narrow boxes: the list or the page ------------------------------------------------------------------------- */
+/* Outside a native app frame (the classic page, plain tests) the box asks its own width. In a native app the frame decides
+   (data-native): "wide" has the tree in the window's sidebar column, so the page is the whole box; "compact" shows the list
+   or the page, one at a time, as the address says. */
+@container nt (max-width: 640px) {
+	.nt:not([data-native]) {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.nt:not([data-native])[data-pane="note"] .nt-side,
+	.nt:not([data-native])[data-pane="tree"] .nt-main {
+		display: none;
+	}
+	.nt:not([data-native]) .nt-back {
+		display: inline-grid;
+	}
+	.nt:not([data-native]) .nt-head {
+		padding-inline: 8px;
+	}
+	.nt:not([data-native]) .nt-tags {
+		padding-inline: 8px;
+	}
+}
+.nt[data-native] {
+	grid-template-columns: minmax(0, 1fr);
+}
+.nt[data-native="compact"][data-pane="note"] .nt-side,
+.nt[data-native="compact"][data-pane="tree"] .nt-main {
+	display: none;
+}
+.nt[data-native="compact"] .nt-back {
+	display: inline-grid;
+}
+.nt[data-native="compact"] .nt-head,
+.nt[data-native="compact"] .nt-tags {
+	padding-inline: 8px;
+}
+
+.nt-peers {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 4px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	min-width: 0;
+}
+.nt-peer {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	max-width: 140px;
+	height: 24px;
+	padding: 0 9px 0 7px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--surface-2, var(--surface));
+	color: var(--fg-2);
+	font-size: 12px;
+}
+.nt-peer em {
+	font-style: normal;
+	color: var(--fg-3);
+}
+.nt-peer-dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+/* In the plain page (inside .view) the app takes the height left under the header, as the terminal does; in a Desktop
+   window the window body is the box and gives it its height. */
+.view:has(.nt-box) {
+	padding-bottom: 22px;
+}
+.view .nt-box {
+	height: calc(100dvh - 44px);
+	min-height: 440px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	overflow: hidden;
+}
+/* A Desktop window's body is a .view too: there the app fills it edge to edge (as the file browser does). */
+.wm-body.view:has(.nt-box) {
+	padding: 0;
+	overflow: hidden;
+}
+.wm-body .nt-box {
+	height: 100%;
+	min-height: 0;
+	border: 0;
+	border-radius: 0;
+}
+@media (max-width: 719.98px) {
+	.view:has(.nt-box) {
+		padding: 0;
+	}
+	.view .nt-box {
+		height: calc(
+			100dvh -
+			58px -
+			max(var(--safe-b), env(safe-area-inset-bottom, 0px))
+		);
+		min-height: 0;
+		border: 0;
+		border-radius: 0;
+	}
+}
+
+/* ---- in a native app frame --------------------------------------------------------------------------------------- */
+/* The window's sidebar column holds the tree (the frame pads and scrolls its columns; Notes fills them edge to edge). */
+.nx-frame[data-app-frame="notes"]:has(> .nx-side) > .nx-main {
+	padding: 0;
+	overflow: hidden;
+}
+.nx-frame[data-app-frame="notes"] > .nx-side {
+	padding: 0;
+	overflow: hidden;
+	background: var(--surface-2);
+}
+.nx-side > .nt-side {
+	flex: 1;
+	border-right: 0;
+}
+.nx-frame[data-app-frame="notes"] .nt-box {
+	height: 100%;
+	min-height: 0;
+	border: 0;
+	border-radius: 0;
+}
+/* On the phone the page is inside the scrolling area of its screen (large title above, the dock below): it fills what is left. */
+.nx-scroll:has(> .nt-box) {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding: 0 0 calc(var(--nx-dock-h) + env(safe-area-inset-bottom, 0px));
+}
+.nx-scroll:has(> .nt-box) > .nx-large {
+	flex: none;
+	padding-inline: 16px;
+}
+.nx-scroll:has(> .nt-box) > .nt-box {
+	flex: 1;
+	height: auto;
+}

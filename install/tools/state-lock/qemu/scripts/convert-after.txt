@@ -1,0 +1,11 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+grep -c . /tmp/convert.log
+grep -E "^==> (step|the new volume|the manifest|header backup)|STATE=|no key|refus|warning|error" /tmp/convert.log | cut -c1-200
+sed -n '/step 7/,$p' /tmp/convert.log | cut -c1-220 | head -30
+lsblk -r -o NAME,SIZE,TYPE,PARTLABEL,FSTYPE,PARTUUID
+mkdir -p /mnt/r /mnt/s
+mount -o ro ${SSD}1 /mnt/r && ls /mnt/r/etc/neo/ && cat /mnt/r/etc/neo/state-lock.conf; ls /mnt/r/etc/neo/conversion-window 2>&1 | head -2; umount /mnt/r
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount -o ro /dev/mapper/neo-staging /mnt/s && ls /mnt/s | head -20 && cat /mnt/s/window.open 2>&1 | head -3; ls /mnt/s/luks-header-* 2>&1 | head; umount /mnt/s; cryptsetup close neo-staging
+echo "elapsed since start: $(( $(date +%s) - $(cat /tmp/convert-start) ))"

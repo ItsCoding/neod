@@ -1,0 +1,43 @@
+{
+	"name": "@neo/server",
+	"version": "0.0.0",
+	"private": true,
+	"license": "AGPL-3.0-or-later",
+	"type": "module",
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	},
+	"dependencies": {
+		"@ai-sdk/anthropic": "4.0.120",
+		"@fastify/static": "11.0.0",
+		"@fastify/websocket": "11.3.8",
+		"@modelcontextprotocol/sdk": "1.32.2",
+		"@neo/catalog": "workspace:*",
+		"@neo/host": "workspace:*",
+		"@neo/shared": "workspace:*",
+		"@node-rs/argon2": "2.2.2",
+		"@simplewebauthn/server": "14.2.0",
+		"@slate-yjs/core": "^1.1.1",
+		"@trpc/server": "11.36.14",
+		"ai": "7.1.5",
+		"better-sqlite3": "13.2.0",
+		"drizzle-orm": "0.45.4",
+		"fastify": "5.12.9",
+		"jose": "6.3.1",
+		"lib0": "^0.2.121",
+		"mmdb-lib": "3.0.5",
+		"y-protocols": "^1.0.7",
+		"yaml": "2.9.1",
+		"yjs": "^13.6.33",
+		"zod": "4.6.7"
+	},
+	"devDependencies": {
+		"@types/better-sqlite3": "9.6.0",
+		"@types/ws": "8.18.2",
+		"drizzle-kit": "0.31.11",
+		"ws": "8.23.2"
+	}
+}

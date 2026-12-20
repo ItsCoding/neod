@@ -1,0 +1,24 @@
+[Unit]
+Description=neod: apt-get upgrade (no removals, no new packages, old configuration files kept)
+After=network-online.target
+Wants=network-online.target
+
+# Started by neo-helper (op apt.upgrade, mode apply) after the owner confirmed it in Settings > Updates (a login no older
+# than 12 hours, and one more acknowledgement for packages that restart workloads). It runs as root outside the helper's
+# sandbox, because dpkg needs all of root. The command line is fixed:
+#   - `upgrade`, never `dist-upgrade` or `full-upgrade`: no package is added and none is removed;
+#   - --no-remove: apt-get stops when it would remove anything;
+#   - --force-confdef --force-confold: a configuration file the owner changed is kept, the package's new one is not forced;
+#   - needrestart is told not to restart services by itself (NEEDRESTART_SUSPEND), and apt-listchanges stays silent.
+# It survives a restart of neo.service; neo reads the state with `systemctl show` and the log through the helper.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 APT_LISTCHANGES_FRONTEND=none
+StandardOutput=append:/var/lib/neo-apt/neo-apt-upgrade.log
+StandardError=inherit
+TimeoutStartSec=2h
+Nice=10
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-upgrade.log
+ExecStart=/usr/bin/apt-get -y -q --no-remove -o DPkg::Lock::Timeout=300 -o APT::Color=0 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade

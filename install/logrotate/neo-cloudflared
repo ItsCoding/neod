@@ -1,0 +1,13 @@
+# cloudflared's log (--logfile). The file is written by the service as neo-cloudflared (group-readable for neo, which shows
+# "View logs" in Settings > Cloudflare). copytruncate: cloudflared keeps the file open and has no reopen signal.
+/var/log/neo-cloudflared/cloudflared.log {
+	weekly
+	rotate 4
+	maxsize 20M
+	missingok
+	notifempty
+	compress
+	delaycompress
+	copytruncate
+	create 0640 neo-cloudflared neo-cloudflared
+}

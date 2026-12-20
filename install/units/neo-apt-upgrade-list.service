@@ -1,0 +1,24 @@
+[Unit]
+Description=neod: apt-get install --only-upgrade for the packages of a list (nothing removed; the simulation refuses a new package)
+After=network-online.target
+Wants=network-online.target
+
+# Started by neo-helper (op apt.upgrade.list) for an auto-update run of the host. The helper has written the list to
+# /var/lib/neo-apt/upgrade-list.txt after it checked every name against the last check; the fixed script reads the list,
+# checks the names again, simulates the install and refuses (exit 3, `neo-refused:` in the log) when the simulation shows a
+# removal, a new package or a package that is not in the list. Only then it installs, with --no-remove, the old
+# configuration files kept, and the same fixed options as neo-apt-upgrade.service. The command line is fixed here: no
+# caller reaches it, and the environment of the unit sets no NEO_APT_GET (that is for tests).
+# needrestart is told not to restart services by itself (NEEDRESTART_SUSPEND); neo asks it afterwards (neo-apt-needrestart).
+# It survives a restart of neo.service; neo reads the state with `systemctl show` and the log through the helper.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 APT_LISTCHANGES_FRONTEND=none
+StandardOutput=append:/var/lib/neo-apt/neo-apt-upgrade-list.log
+StandardError=inherit
+TimeoutStartSec=2h
+Nice=10
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-upgrade-list.log
+ExecStart=/usr/share/neo/apt/neo-apt-upgrade-list.sh /var/lib/neo-apt/upgrade-list.txt

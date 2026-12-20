@@ -1,0 +1,14 @@
+{
+	"SchemaVersion": 2,
+	"Trivy": {
+		"Version": "0.76.2"
+	},
+	"ArtifactType": "container_image",
+	"Metadata": {
+		"Size": 61997056,
+		"OS": {
+			"Family": "none",
+			"Name": ""
+		}
+	}
+}

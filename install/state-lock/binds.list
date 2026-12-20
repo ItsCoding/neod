@@ -1,0 +1,35 @@
+# The paths that move into the encrypted state volume (docs/superpowers/specs/2026-11-26-state-encryption-design.md, 2).
+# One line per bind, in mount order: `<kind> <target>`, kind is `dir` or `file`. A parent comes before its children.
+# The source of a target is /srv/neo-state/binds/<target without the leading slash> (apps/server/src/statelock/config.ts).
+# Read by install/state-lock/binds.sh, stage 58 and the conversion scripts. Lines starting with # and blank lines are ignored.
+dir /var/lib/neo
+dir /var/lib/containerd
+dir /var/lib/docker
+dir /var/lib/libvirt
+dir /etc/libvirt
+# virt-aa-helper writes libvirt-<uuid>.files here for every running VM (the paths of its disks and NVRAM: VM names), and a power cut
+# leaves them behind. VMs only run after the unlock, and the profiles are loaded by virt-aa-helper, not at boot (review 4, m5).
+dir /etc/apparmor.d/libvirt
+dir /var/lib/neo-caddy
+# logrotate keeps /var/lib/logrotate/status with the path of every log it considered (libvirt: /var/log/libvirt/qemu/<vm>.log), and
+# the NFS lock manager keeps /var/lib/nfs/sm/<nas host>: both name things (review I4).
+dir /var/lib/logrotate
+dir /var/lib/nfs
+# Caddy's generated config (names of stacks and VMs), the DNS configs and the VS Code gateway files.
+dir /var/lib/neo-gateway
+# Stack folders and image projects (NEO_STACKS_ROOT). cloudflared's config and token live in /var/lib/neo/cloudflared.
+dir /srv/stacks
+# iCloud archives kept on this host: photo and file names.
+dir /srv/icloud
+# Google Photos import (Takeout files and neo's copy): photo and album names.
+dir /srv/takeout
+# The App Store's folders for the owner's own files (NEO_DATA_DIR).
+dir /srv/data
+dir /home
+dir /root
+dir /var/tmp
+# All logs: journal, libvirt's per-VM logs (VM names), apt, neo-cloudflared. Nothing on the readable root logs into it.
+dir /var/log
+# Mount points of the NAS shares carry the share names.
+dir /mnt/neo
+file /etc/neo/neo.env

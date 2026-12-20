@@ -1,0 +1,188 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/fields";
+import { useToast } from "@/components/ui/toast";
+import {
+	isJobFailure,
+	JobErrorText,
+	JobLog,
+	useJob,
+} from "@/features/docker/JobLog";
+import {
+	stackDetailKey,
+	stacksKey,
+	volumesKey,
+} from "@/features/docker/queries";
+import { messageOf } from "@/features/docker/useStacks";
+import { trpcClient } from "@/lib/trpc";
+
+/**
+ * Deleting a stack: containers and networks go; volumes only with the tick (default: keep), the project folder only
+ * for stacks neo stores itself (inline and git) and only with its own tick. The owner types the name to confirm.
+ */
+export function DeleteStackDialog({
+	name,
+	source,
+	ownFolder,
+	open,
+	onOpenChange,
+	onDeleted,
+}: {
+	name: string;
+	source: "inline" | "directory" | "git";
+	/** The stack's `ownFolder`: a directory stack whose folder is neo's own (a detached stack) may have it deleted too. */
+	ownFolder?: boolean | undefined;
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	onDeleted: () => void;
+}) {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const folderIsNeos = source !== "directory" || ownFolder === true;
+	const [typed, setTyped] = useState("");
+	const [removeVolumes, setRemoveVolumes] = useState(false);
+	const [removeProjectDir, setRemoveProjectDir] = useState(false);
+	const [jobId, setJobId] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const { job } = useJob(jobId);
+	const failed = isJobFailure(job);
+	const running = jobId !== null && job?.state !== "succeeded" && !failed;
+	const [announced, setAnnounced] = useState(false);
+
+	if (job?.state === "succeeded" && !announced) {
+		setAnnounced(true);
+		void queryClient.invalidateQueries({ queryKey: stacksKey });
+		void queryClient.invalidateQueries({ queryKey: volumesKey });
+		queryClient.removeQueries({ queryKey: stackDetailKey(name) });
+		toast(`${name} deleted`, {
+			kind: "success",
+			sub: removeVolumes
+				? "Containers and volumes removed"
+				: "Volumes were kept",
+		});
+		onOpenChange(false);
+		onDeleted();
+	}
+
+	const start = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			const result = await trpcClient.stacks.delete.mutate({
+				name,
+				confirm: typed.trim(),
+				removeVolumes,
+				removeProjectDir: folderIsNeos ? removeProjectDir : false,
+				opId: crypto.randomUUID(),
+			});
+			setJobId(result.jobId);
+		} catch (cause) {
+			setError(messageOf(cause, "The stack could not be deleted."));
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={(next) => {
+				if (running) return;
+				onOpenChange(next);
+			}}
+			title={`Delete ${name}?`}
+			icon="trash"
+			tone="bad"
+			size="sm"
+			persistent={running}
+			footer={
+				<>
+					<Button disabled={running} onClick={() => onOpenChange(false)}>
+						Cancel
+					</Button>
+					<Button
+						variant="danger"
+						solid
+						disabled={typed.trim() !== name || busy || jobId !== null}
+						loading={busy || running}
+						onClick={() => void start()}
+					>
+						Delete stack
+					</Button>
+				</>
+			}
+		>
+			<div className="stack-16">
+				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
+					This stops and removes the containers of <b>{name}</b> and deletes its
+					stored settings, environment and public hostnames.
+				</p>
+				<Checkbox
+					name="delete-volumes"
+					label="Also delete its volumes"
+					desc="This deletes the stack's data and cannot be undone. Bind mounts on the host are never touched."
+					checked={removeVolumes}
+					onChange={(e) => setRemoveVolumes(e.target.checked)}
+				/>
+				{folderIsNeos ? (
+					<Checkbox
+						name="delete-dir"
+						label="Also delete the project folder"
+						desc={
+							source === "directory"
+								? "The files this stack kept when it was detached from git, in neod's stacks folder. Without the tick they stay, and the name cannot be used for a new stack until you remove them."
+								: "The compose file and everything else neod stores for this stack."
+						}
+						checked={removeProjectDir}
+						onChange={(e) => setRemoveProjectDir(e.target.checked)}
+					/>
+				) : (
+					<p className="help">
+						The stack's folder is yours: it is never deleted, only the stack's
+						containers and settings.
+					</p>
+				)}
+				<div className="field">
+					<label className="label" htmlFor="delete-confirm">
+						Type <code className="m">{name}</code> to confirm
+					</label>
+					<input
+						id="delete-confirm"
+						className="control mono"
+						autoComplete="off"
+						spellCheck={false}
+						placeholder={name}
+						value={typed}
+						onChange={(e) => setTyped(e.target.value)}
+					/>
+				</div>
+				{jobId ? (
+					<JobLog
+						jobId={jobId}
+						title={`Delete log · ${name}`}
+						height={160}
+						job={job}
+						showError={false}
+					/>
+				) : null}
+				{failed ? (
+					<Banner kind="error" title="Delete did not finish">
+						<JobErrorText
+							message={job?.message}
+							fallback="The job stopped early."
+						/>
+					</Banner>
+				) : null}
+				{error ? (
+					<Banner kind="error" title="Could not delete">
+						{error}
+					</Banner>
+				) : null}
+			</div>
+		</Dialog>
+	);
+}

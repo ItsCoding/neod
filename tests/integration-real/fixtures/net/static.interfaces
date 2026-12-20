@@ -1,0 +1,15 @@
+# This file describes the network interfaces available on your system
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+# The primary network interface
+auto neo-test0
+iface neo-test0 inet static
+	address 192.0.2.10/24
+	gateway 192.0.2.1
+	dns-nameservers 192.0.2.1 192.0.2.2
+
+auto other0
+iface other0 inet dhcp

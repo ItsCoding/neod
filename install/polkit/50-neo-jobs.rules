@@ -1,0 +1,15 @@
+// neo: lets the service user "neo" start and stop transient units named neo-job-<12 chars>.service, and nothing else.
+// neo-server runs background jobs (ISO downloads, disk exports, VM creation) as such units, so a job survives a
+// restart of neo.service.
+//
+// Security note for reviewers: polkit sees only the unit NAME and the verb of a request, not the unit's properties.
+// So neo could start a neo-job-* unit that runs as another user, with other settings. That grants nothing neo does
+// not have already: neo is in the group libvirt, which is root-equivalent on this host (spec 4.1). The rule must
+// not match any other unit, verb or user; tests assert that neo cannot start another unit name and cannot stop
+// ssh.service.
+polkit.addRule(function (action, subject) {
+  if (action.id !== "org.freedesktop.systemd1.manage-units" || subject.user !== "neo") return polkit.Result.NOT_HANDLED;
+  var unit = action.lookup("unit"), verb = action.lookup("verb");
+  if (unit && /^neo-job-[a-z0-9]{12}\.service$/.test(unit) && (verb === "start" || verb === "stop")) return polkit.Result.YES;
+  return polkit.Result.NOT_HANDLED;
+});

@@ -1,0 +1,6 @@
+{
+	"error": {
+		"class": "GenericError",
+		"desc": "Guest agent command failed, error was 'Failed to execute child process (No such file or directory)'"
+	}
+}

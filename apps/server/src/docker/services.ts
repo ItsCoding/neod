@@ -1,0 +1,163 @@
+import type { DockerDriver, VolumeSpec } from "@neo/host";
+import type { DockerInfoView } from "@neo/shared";
+import type { Db } from "../db/open.js";
+import { Tickets } from "../files/tickets.js";
+import type { JobService } from "../jobs/service.js";
+import type { SecretStore } from "../secrets/store.js";
+import { ContainerService } from "./containers.js";
+import { type ImageHost, ImageService } from "./images.js";
+import { LogHub, type LogHubOptions } from "./logs-stream.js";
+import { NetworkService } from "./networks.js";
+import { Registries } from "./registries.js";
+import type { RegistryOptions, remoteDigest } from "./registry.js";
+import { ImageUpdates } from "./update-check.js";
+import { FirstListings, VolumeFiles } from "./volume-files.js";
+import { type VolumeHost, VolumeService } from "./volumes.js";
+
+/** What a download link of a volume file stands for. */
+export interface VolumeTicketValue {
+	volume: string;
+	path: string;
+	/** The name looked like a secret when the link was made: the 5 minute rule is checked again when it is used. */
+	secret: boolean;
+}
+
+export interface DockerServicesOptions {
+	db: Db;
+	docker: DockerDriver;
+	jobs: JobService;
+	secrets: SecretStore;
+	clock: () => number;
+	proxySubnet: string;
+	/** Deploys a stack once an image it runs was updated (the auto trigger, gated on new risks). */
+	redeploy: (stack: string) => Promise<unknown>;
+	/** `NEO_TEST_REGISTRY=1` and test seams for the registry client. */
+	net?: Pick<RegistryOptions, "testRegistry" | "isSafe">;
+	/** Replaces the registry call of the update check (the mock host's stand-in). */
+	remote?: typeof remoteDigest;
+	/** Base images of the image projects: checked by the registry pass besides what containers run. */
+	extraRefs?: () => string[] | Promise<string[]>;
+	/** 3.18: the spec of an NFS volume on a NAS share. */
+	nfsVolume?: (
+		name: string,
+		nfs: { mount: string; subdir: string },
+	) => Promise<VolumeSpec>;
+	/** The image the volume browser's throwaway container runs (`NEO_RESTIC_IMAGE`); without it the browser says it is not set up. */
+	volumeImage?: () => string | undefined;
+	/** 4.4: what the volume list shows about a volume's backup. */
+	backupOf?: VolumeHost["backupOf"];
+	onError?: (error: unknown) => void;
+	/** Images that a prune leaves alone (see `ImageHost.keepImages`). */
+	keepImages?: ImageHost["keepImages"];
+	/** Test seams of the log hub (grace and prime times). */
+	logs?: Pick<LogHubOptions, "graceMs" | "primeMs" | "batchMs">;
+}
+
+/** The Docker lists of the panel (images, volumes, networks, containers, registries), built once per app. */
+export class DockerServices {
+	readonly registries: Registries;
+	readonly updates: ImageUpdates;
+	readonly images: ImageService;
+	readonly volumes: VolumeService;
+	/** Looking into a volume (read only) and the one-time links of its downloads. */
+	readonly volumeFiles: VolumeFiles;
+	/** Which volumes a session has looked into (the audit row of opening a volume is written once). */
+	readonly volumeListed = new FirstListings();
+	readonly volumeTickets = new Tickets<VolumeTicketValue>({
+		clock: () => this.o.clock(),
+	});
+	readonly networks: NetworkService;
+	readonly containers: ContainerService;
+	readonly logs: LogHub;
+
+	constructor(private readonly o: DockerServicesOptions) {
+		this.logs = new LogHub({
+			docker: o.docker,
+			clock: o.clock,
+			...(o.logs ?? {}),
+			...(o.onError ? { onError: o.onError } : {}),
+		});
+		this.registries = new Registries(o.db, o.secrets, o.clock, o.net);
+		this.updates = new ImageUpdates({
+			db: o.db,
+			docker: o.docker,
+			registries: this.registries,
+			clock: o.clock,
+			net: o.net,
+			remote: o.remote,
+			extraRefs: o.extraRefs,
+			onError: o.onError,
+		});
+		this.images = new ImageService({
+			docker: o.docker,
+			jobs: o.jobs,
+			updates: this.updates,
+			clock: o.clock,
+			redeploy: o.redeploy,
+			onError: o.onError,
+			...(o.keepImages ? { keepImages: o.keepImages } : {}),
+		});
+		this.volumes = new VolumeService({
+			docker: o.docker,
+			clock: o.clock,
+			nfsVolume: o.nfsVolume,
+			backupOf: o.backupOf,
+		});
+		this.volumeFiles = new VolumeFiles({
+			docker: o.docker,
+			image: o.volumeImage ?? (() => undefined),
+		});
+		this.networks = new NetworkService(o.docker);
+		this.containers = new ContainerService({
+			docker: o.docker,
+			clock: o.clock,
+			onError: o.onError,
+		});
+	}
+
+	start(): void {
+		this.updates.start();
+		// The stored image checks follow what pulls, stack deploys and auto-update runs do (Maintenance would offer a done update).
+		this.updates.watchJobs(this.o.jobs);
+		// A neo that stopped during a volume download leaves its throwaway container behind: remove such leftovers.
+		void this.o.docker
+			.removeVolumeReaders()
+			.catch((error) => this.o.onError?.(error));
+	}
+
+	stop(): void {
+		this.updates.stop();
+		this.containers.stop();
+		this.logs.stop();
+	}
+
+	async info(): Promise<DockerInfoView> {
+		const empty: DockerInfoView = {
+			available: false,
+			version: null,
+			composeVersion: null,
+			firewallBackend: null,
+			proxySubnet: this.o.proxySubnet,
+			diskUsage: null,
+		};
+		try {
+			const info = await this.o.docker.info();
+			let diskUsage: DockerInfoView["diskUsage"] = null;
+			try {
+				diskUsage = await this.o.docker.diskUsage();
+			} catch {
+				// the numbers are slow and optional
+			}
+			return {
+				available: info.available,
+				version: info.serverVersion,
+				composeVersion: info.composeVersion,
+				firewallBackend: info.firewallBackend,
+				proxySubnet: this.o.proxySubnet,
+				diskUsage,
+			};
+		} catch {
+			return empty;
+		}
+	}
+}

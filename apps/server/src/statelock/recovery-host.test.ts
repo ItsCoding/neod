@@ -1,0 +1,363 @@
+import {
+	chmodSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
+import { unwrapWithRecovery } from "../secrets/recovery.js";
+import { headerPendingPath } from "./header-list.js";
+import {
+	folderHeaderStore,
+	headerFolderOf,
+	readFromServer,
+	realRecoveryDeps,
+	shareMounted,
+} from "./recovery-host.js";
+
+let base: string;
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-recovery-host-"));
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+test("the header folder is a sibling of the repository, at the top of the share", () => {
+	expect(headerFolderOf("backups", "/mnt/neo")).toBe(
+		"/mnt/neo/backups/neo-luks-header",
+	);
+});
+
+test("the folder store writes through a temp name, lists only files, and removes", async () => {
+	const dir = join(base, "share", "neo-luks-header");
+	const store = folderHeaderStore(dir, "backups/neo-luks-header");
+	await store.write(
+		"neo-luks-header-20261127-090503.bin.enc",
+		Buffer.from("abc"),
+	);
+	expect(readdirSync(dir)).toEqual(["neo-luks-header-20261127-090503.bin.enc"]);
+	expect(
+		statSync(join(dir, "neo-luks-header-20261127-090503.bin.enc")).mode & 0o777,
+	).toBe(0o600);
+	mkdirSync(join(dir, "sub"));
+	expect(await store.list()).toEqual([
+		expect.objectContaining({
+			name: "neo-luks-header-20261127-090503.bin.enc",
+			size: 3,
+		}),
+	]);
+	await store.remove("neo-luks-header-20261127-090503.bin.enc");
+	expect(await store.list()).toEqual([]);
+	// a folder that is not there yet lists as empty (no share set up is a different answer: headerStore() is null)
+	expect(await folderHeaderStore(join(base, "nope"), "x").list()).toEqual([]);
+});
+
+test("the store works as neod's user, only on a mounted share, and flushes what it writes", async () => {
+	const dir = join(base, "share", "neo-luks-header");
+	mkdirSync(join(base, "share"));
+	const ran: string[] = [];
+	let mounted = true;
+	const store = folderHeaderStore(dir, "nas/neo-luks-header", {
+		runAs: async (fn) => {
+			ran.push("as-neo");
+			return fn();
+		},
+		mounted: async () => mounted,
+	});
+	await store.write(
+		"neo-luks-header-20261127-090503.bin.enc",
+		Buffer.from("abc"),
+	);
+	expect(await store.read("neo-luks-header-20261127-090503.bin.enc")).toEqual(
+		Buffer.from("abc"),
+	);
+	expect((await store.list()).map((e) => e.name)).toEqual([
+		"neo-luks-header-20261127-090503.bin.enc",
+	]);
+	await store.remove("neo-luks-header-20261127-090503.bin.enc");
+	// every operation ran with neo's identity (root squash on the NAS would make root nobody)
+	expect(ran).toHaveLength(4);
+	expect(readdirSync(dir)).toEqual([]);
+	// a share that is not mounted is an empty folder of the volume: nothing is written there, listed or read
+	mounted = false;
+	const before = readdirSync(join(base, "share"));
+	for (const op of [
+		() =>
+			store.write("neo-luks-header-20261127-090504.bin.enc", Buffer.from("x")),
+		() => store.list(),
+		() => store.read("neo-luks-header-20261127-090503.bin.enc"),
+		() => store.remove("neo-luks-header-20261127-090503.bin.enc"),
+	])
+		await expect(op()).rejects.toThrow(/nas is not mounted/);
+	expect(readdirSync(join(base, "share"))).toEqual(before);
+	expect(readdirSync(dir)).toEqual([]);
+});
+
+test("the owed-backup marker is a world-readable file next to neod's database, set and cleared by the CLI", async () => {
+	const dbPath = join(base, "neo.db");
+	const deps = realRecoveryDeps({
+		recoveryDir: join(base, "recovery"),
+		dbPath,
+		keyPath: join(base, "secret.key"),
+		readLine: async () => "",
+		now: () => Date.UTC(2026, 10, 27, 9, 5, 3),
+	});
+	await deps.headerPending?.set();
+	expect(headerPendingPath(dbPath)).toBe(join(base, "header-backup.pending"));
+	expect(readFileSync(headerPendingPath(dbPath), "utf8")).toBe(
+		"2026-11-27T09:05:03.000Z\n",
+	);
+	expect(statSync(headerPendingPath(dbPath)).mode & 0o777).toBe(0o644);
+	await deps.headerPending?.clear();
+	expect(() => statSync(headerPendingPath(dbPath))).toThrow();
+	// clearing what is not there is fine
+	await deps.headerPending?.clear();
+});
+
+test("the recovery material is not read from a folder or a file that others can read, or from a link", async () => {
+	const recoveryDir = join(base, "recovery");
+	mkdirSync(recoveryDir, { mode: 0o700 });
+	const file = join(recoveryDir, "recovery-key");
+	writeFileSync(file, "KEYKEYK-KEYKEYK\n", { mode: 0o600 });
+	const deps = () =>
+		realRecoveryDeps({
+			recoveryDir,
+			dbPath: join(base, "missing.db"),
+			keyPath: join(base, "secret.key"),
+			readLine: async () => "",
+		});
+	expect((await deps().material()).recoveryKey).toBe("KEYKEYK-KEYKEYK");
+	// a file others can read
+	chmodSync(file, 0o640);
+	await expect(deps().material()).rejects.toThrow(
+		/recovery\/recovery-key.*readable|not private/,
+	);
+	chmodSync(file, 0o600);
+	// a folder others can enter
+	chmodSync(recoveryDir, 0o755);
+	await expect(deps().material()).rejects.toThrow(/not private/);
+	chmodSync(recoveryDir, 0o700);
+	// a link, even to a private file
+	rmSync(file);
+	writeFileSync(join(base, "elsewhere"), "KEYKEYK-KEYKEYK\n", { mode: 0o600 });
+	symlinkSync(join(base, "elsewhere"), file);
+	await expect(deps().material()).rejects.toThrow(/not private/);
+	// no folder at all (a host that was not converted) is simply no material
+	rmSync(recoveryDir, { recursive: true });
+	expect((await deps().material()).recoveryKey).toBeNull();
+});
+
+test("a share counts as mounted only when mountinfo lists it as a network file system", async () => {
+	const info = [
+		"1 0 8:1 / / rw - ext4 /dev/sda1 rw",
+		"2 1 0:40 / /mnt/neo/nas rw - nfs 192.168.1.20:/volume1/neo rw",
+		"3 1 0:41 / /mnt/neo/usb rw - ext4 /dev/sdb1 rw",
+	].join("\n");
+	const reading = async () => info;
+	const seen = async () => undefined;
+	expect(await shareMounted("/mnt/neo/nas", reading, seen)).toBe(true);
+	expect(await shareMounted("/mnt/neo/usb", reading, seen)).toBe(false);
+	expect(await shareMounted("/mnt/neo/gone", reading, seen)).toBe(false);
+});
+
+test("an automounted share that nothing has looked at yet is looked at first, so it is not taken for a share that is down (review 6, N-m2)", async () => {
+	const placeholder = "2 1 0:40 / /mnt/neo/nas rw - autofs systemd-1 rw";
+	const mounted = `${placeholder}\n3 2 0:41 / /mnt/neo/nas rw - nfs 192.168.1.20:/volume1/neo rw`;
+	let info = placeholder;
+	const reading = async () => info;
+	// looking at the folder is what mounts it
+	const touched: string[] = [];
+	const mounts = async (path: string) => {
+		touched.push(path);
+		info = mounted;
+	};
+	expect(await shareMounted("/mnt/neo/nas", reading, mounts)).toBe(true);
+	expect(touched).toEqual(["/mnt/neo/nas"]);
+	// the NAS is down: the look fails, or mounts nothing, or hangs
+	info = placeholder;
+	expect(
+		await shareMounted("/mnt/neo/nas", reading, async () => {
+			throw new Error("EIO");
+		}),
+	).toBe(false);
+	expect(await shareMounted("/mnt/neo/nas", reading, async () => {})).toBe(
+		false,
+	);
+	expect(
+		await shareMounted(
+			"/mnt/neo/nas",
+			reading,
+			() => new Promise(() => {}),
+			20,
+		),
+	).toBe(false);
+});
+
+test("a copy is read back with O_DIRECT, falls back to a normal read where the file system refuses it, and a missing file is still missing (review 6, N-m4)", async () => {
+	const path = join(base, "copy.bin");
+	writeFileSync(path, "from the plain read");
+	const einval = Object.assign(new Error("invalid"), { code: "EINVAL" });
+	const flagsSeen: number[] = [];
+	const viaDirect = {
+		direct: 0o40000,
+		open: (async (_p: string, flags: number) => {
+			flagsSeen.push(flags);
+			return {
+				readFile: async () => Buffer.from("from the server"),
+				close: async () => {},
+			};
+		}) as never,
+		readFile,
+	};
+	expect((await readFromServer(path, viaDirect)).toString()).toBe(
+		"from the server",
+	);
+	expect(flagsSeen[0] ? flagsSeen[0] & 0o40000 : 0).toBe(0o40000);
+	const refused = {
+		...viaDirect,
+		open: (async () => {
+			throw einval;
+		}) as never,
+	};
+	expect((await readFromServer(path, refused)).toString()).toBe(
+		"from the plain read",
+	);
+	const noDirect = { ...viaDirect, direct: undefined };
+	expect((await readFromServer(path, noDirect)).toString()).toBe(
+		"from the plain read",
+	);
+	const missing = {
+		...viaDirect,
+		open: (async () => {
+			throw Object.assign(new Error("gone"), { code: "ENOENT" });
+		}) as never,
+	};
+	await expect(readFromServer(path, missing)).rejects.toMatchObject({
+		code: "ENOENT",
+	});
+	// the real thing reads a plain file on this host, whatever it supports
+	expect((await readFromServer(path)).toString()).toBe("from the plain read");
+});
+
+test("a new neod code keeps the blob with the owner of the key file (verify.sh wants neo:neo 0600), set before the rename, and neod's code file stays root's", async () => {
+	const recoveryDir = join(base, "recovery");
+	mkdirSync(recoveryDir);
+	const keyPath = join(base, "secret.key");
+	generateKeyFile(keyPath);
+	writeFileSync(`${keyPath}.recovery`, "old blob\n", { mode: 0o600 });
+	const owner = statSync(keyPath);
+	const calls: { path: string; uid: number; gid: number; sawFinal: string }[] =
+		[];
+	const deps = realRecoveryDeps({
+		recoveryDir,
+		dbPath: join(base, "missing.db"),
+		keyPath,
+		readLine: async () => "",
+		chown: async (_file, path, uid, gid) => {
+			calls.push({
+				path,
+				uid,
+				gid,
+				// the old blob is still in place while the new one gets its owner
+				sawFinal: readFileSync(`${keyPath}.recovery`, "utf8"),
+			});
+		},
+	});
+	await deps.rotateNeoRecoveryCode();
+	expect(calls).toEqual([
+		{
+			path: `${keyPath}.recovery.new`,
+			uid: owner.uid,
+			gid: owner.gid,
+			sawFinal: "old blob\n",
+		},
+	]);
+	expect(statSync(`${keyPath}.recovery`).mode & 0o777).toBe(0o600);
+	// the code file in the recovery folder is root's own: it is not handed to anyone
+	expect(calls.some((c) => c.path.startsWith(recoveryDir))).toBe(false);
+});
+
+test("root's writes in neod's folder do not follow a link neod planted: the target is untouched and the new file is a plain one (review 6, N-m1)", async () => {
+	const recoveryDir = join(base, "recovery");
+	mkdirSync(recoveryDir, { mode: 0o700 });
+	const keyPath = join(base, "secret.key");
+	generateKeyFile(keyPath);
+	const dbPath = join(base, "neo.db");
+	const victim = join(base, "victim");
+	writeFileSync(victim, "keep", { mode: 0o644 });
+	const victimMode = statSync(victim).mode & 0o777;
+	symlinkSync(victim, `${keyPath}.recovery.new`);
+	symlinkSync(victim, headerPendingPath(dbPath));
+	const deps = realRecoveryDeps({
+		recoveryDir,
+		dbPath,
+		keyPath,
+		readLine: async () => "",
+	});
+	await deps.rotateNeoRecoveryCode();
+	await deps.headerPending?.set();
+	expect(readFileSync(victim, "utf8")).toBe("keep");
+	expect(statSync(victim).mode & 0o777).toBe(victimMode);
+	for (const path of [`${keyPath}.recovery`, headerPendingPath(dbPath)]) {
+		expect(lstatSync(path).isFile()).toBe(true);
+		expect(lstatSync(path).isSymbolicLink()).toBe(false);
+	}
+	expect(statSync(`${keyPath}.recovery`).mode & 0o777).toBe(0o600);
+	expect(() => lstatSync(`${keyPath}.recovery.new`)).toThrow();
+});
+
+test("the material comes from the recovery folder; a new neod code replaces the blob and the file, and the data key still opens", async () => {
+	const recoveryDir = join(base, "recovery");
+	mkdirSync(recoveryDir, { mode: 0o700 });
+	writeFileSync(join(recoveryDir, "recovery-key"), "KEYKEYK-KEYKEYK\n", {
+		mode: 0o600,
+	});
+	const keyPath = join(base, "secret.key");
+	generateKeyFile(keyPath);
+	const deps = realRecoveryDeps({
+		recoveryDir,
+		dbPath: join(base, "missing.db"),
+		keyPath,
+		readLine: async () => "",
+	});
+	// no database: the restic password is missing, not an error
+	expect(await deps.material()).toEqual({
+		recoveryKey: "KEYKEYK-KEYKEYK",
+		resticPassword: null,
+		neoRecoveryCode: null,
+	});
+	expect(await deps.headerStore()).toBeNull();
+	const code = await deps.rotateNeoRecoveryCode();
+	expect(code).toMatch(/^([0-9a-f]{8}-){7}[0-9a-f]{8}$/);
+	expect((await deps.material()).neoRecoveryCode).toBe(code);
+	expect(statSync(join(recoveryDir, "neo-recovery-code")).mode & 0o777).toBe(
+		0o600,
+	);
+	const blob = readFileSync(`${keyPath}.recovery`, "utf8").trim();
+	expect(unwrapWithRecovery(blob, code).equals(loadKeyFile(keyPath))).toBe(
+		true,
+	);
+	// a second code kills the first
+	const second = await deps.rotateNeoRecoveryCode();
+	expect(() =>
+		unwrapWithRecovery(
+			readFileSync(`${keyPath}.recovery`, "utf8").trim(),
+			code,
+		),
+	).toThrow();
+	expect(
+		unwrapWithRecovery(
+			readFileSync(`${keyPath}.recovery`, "utf8").trim(),
+			second,
+		).length,
+	).toBe(32);
+});

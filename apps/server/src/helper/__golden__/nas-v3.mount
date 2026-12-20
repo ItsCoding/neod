@@ -1,0 +1,13 @@
+# written by neo-helper
+# NFS share "nas" (managed by neo, change it in Settings > Storage)
+[Unit]
+Description=neo NFS share nas
+After=network-online.target
+Wants=network-online.target
+
+[Mount]
+What=192.168.1.20:/volume1/neo
+Where=/mnt/neo/nas
+Type=nfs
+Options=vers=3,rw,hard,timeo=150,retrans=3,noexec,nosuid,nodev,_netdev,nofail,x-systemd.mount-timeout=30s,proto=tcp,nolock
+TimeoutSec=45

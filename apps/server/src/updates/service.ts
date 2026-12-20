@@ -1,0 +1,579 @@
+import { randomBytes } from "node:crypto";
+import {
+	chmod,
+	mkdir,
+	open,
+	readdir,
+	readFile,
+	rename,
+	rm,
+	stat,
+} from "node:fs/promises";
+import { join } from "node:path";
+import type { HelperClient } from "@neo/host";
+import {
+	dbCopyName,
+	NEO_UPDATE,
+	NeoError,
+	type NeoRunLog,
+	NeoRunStatusFile,
+	type NeoUpdateRun,
+	type NeoUpdateState,
+	type ReleaseVersion,
+} from "@neo/shared";
+import { desc, eq, inArray } from "drizzle-orm";
+import { writeAudit } from "../auth/audit.js";
+import type { Db } from "../db/open.js";
+import { neoUpdate } from "../db/schema.js";
+import { redact } from "../jobs/redact.js";
+import {
+	listReleases,
+	type ReleaseFolders,
+	type RunningRelease,
+} from "./releases.js";
+import type { UpdateUploadStore } from "./upload.js";
+
+const LOG_TAIL_BYTES = 256 * 1024;
+const LOG_LINES = 400;
+const LOG_LINE_CHARS = 2000;
+const HISTORY = 20;
+const ACTIVE = ["preparing", "running"] as const;
+
+export interface NeoUpdateServiceDeps {
+	db: Db;
+	clock: () => number;
+	helper: HelperClient;
+	uploads: UpdateUploadStore;
+	running: RunningRelease;
+	/** `/opt/neo/releases` and `/opt/neo/current`. */
+	folders: ReleaseFolders;
+	/** neo-owned copies of the database (`/var/lib/neo/backups`, 0700). */
+	backupsDir: string;
+	/** `/var/lib/neo-update`: root writes `status.json` and `install.log`, neo only reads them. */
+	rootDir: string;
+	/** Only a real host with the helper can update itself. */
+	enabled: boolean;
+	onError?: (what: string, error: unknown) => void;
+}
+
+export interface Who {
+	actor: string | undefined;
+	ip: string | undefined;
+}
+
+const toRun = (row: typeof neoUpdate.$inferSelect): NeoUpdateRun => ({
+	id: row.id,
+	kind: row.kind,
+	fromVersion: row.fromVersion,
+	toVersion: row.toVersion,
+	state: row.state,
+	dbCopy: row.dbCopy,
+	fromMigrations: row.fromMigrations,
+	toMigrations: row.toMigrations,
+	message: row.message,
+	startedAt: row.startedAt,
+	finishedAt: row.finishedAt,
+});
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
+// colour codes of the installer's output
+// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/**
+ * neo's self-update, the neo side (docs/superpowers/specs/updates-neo-as-built.md): the owner's go (checked by the router),
+ * the copy of the database, the two helper calls, and then following the installer unit by the `status.json` it keeps. A
+ * run that neo's own restart interrupts is finished by the neo that starts afterwards (`reconcile`).
+ */
+export class NeoUpdateService {
+	private readonly d: NeoUpdateServiceDeps;
+	/** Runs this process is working on in the background. */
+	private readonly inflight = new Map<string, Promise<void>>();
+	private timer: ReturnType<typeof setInterval> | undefined;
+
+	constructor(deps: NeoUpdateServiceDeps) {
+		this.d = deps;
+	}
+
+	get enabled(): boolean {
+		return this.d.enabled;
+	}
+
+	/** The upload slot (its chunk route and the router's begin/finish go through it). */
+	get uploadStore(): UpdateUploadStore {
+		return this.d.uploads;
+	}
+
+	private requireEnabled(): void {
+		if (!this.d.enabled)
+			throw new NeoError(
+				"UNAVAILABLE",
+				"neod cannot update itself on this host",
+			);
+	}
+
+	private audit(who: Who | null, action: string, target: string): void {
+		writeAudit(this.d.db, this.d.clock(), {
+			actor: who?.actor,
+			action,
+			target,
+			ip: who?.ip,
+		});
+	}
+
+	private rowById(id: string) {
+		return this.d.db.select().from(neoUpdate).where(eq(neoUpdate.id, id)).get();
+	}
+
+	private activeRow() {
+		return this.d.db
+			.select()
+			.from(neoUpdate)
+			.where(inArray(neoUpdate.state, [...ACTIVE]))
+			.orderBy(desc(neoUpdate.startedAt))
+			.get();
+	}
+
+	private finish(
+		id: string,
+		state: "succeeded" | "failed",
+		message: string | null,
+		who: Who | null = null,
+	): void {
+		this.d.db
+			.update(neoUpdate)
+			.set({ state, message, finishedAt: this.d.clock() })
+			.where(eq(neoUpdate.id, id))
+			.run();
+		const row = this.rowById(id);
+		if (row)
+			this.audit(
+				who,
+				`neo.${row.kind} ${state}`,
+				`${row.fromVersion} -> ${row.toVersion}`,
+			);
+	}
+
+	/** Starts following a run that is still going after a restart, and sweeps the upload slot every hour. */
+	start(): void {
+		void this.reconcile().catch((e) =>
+			this.d.onError?.("update reconcile failed", e),
+		);
+		void this.d.uploads
+			.sweep()
+			.catch((e) => this.d.onError?.("update upload sweep failed", e));
+		this.timer = setInterval(() => {
+			void this.reconcile().catch((e) =>
+				this.d.onError?.("update reconcile failed", e),
+			);
+		}, 10_000);
+		this.timer.unref();
+	}
+
+	stop(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.timer = undefined;
+	}
+
+	// ---- reading ----
+
+	private async readStatus(): Promise<NeoRunStatusFile | null> {
+		try {
+			const text = await readFile(join(this.d.rootDir, "status.json"), "utf8");
+			if (text.length > 8192) return null;
+			const parsed = NeoRunStatusFile.safeParse(JSON.parse(text));
+			return parsed.success ? parsed.data : null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Brings a run that was in flight when neo (re)started to its end, as far as the status file tells. */
+	async reconcile(): Promise<void> {
+		const row = this.activeRow();
+		if (!row) return;
+		const now = this.d.clock();
+		if (row.state === "preparing") {
+			if (this.inflight.has(row.id)) return;
+			this.finish(
+				row.id,
+				"failed",
+				"neod restarted before the installer was started; nothing was changed",
+			);
+			return;
+		}
+		const status = await this.readStatus();
+		if (status && status.runId === row.runId) {
+			if (status.state === "succeeded") {
+				const reached = this.d.running.version === row.toVersion;
+				if (reached) this.finish(row.id, "succeeded", null);
+				else
+					this.finish(
+						row.id,
+						"failed",
+						`The installer finished, but neod still runs ${this.d.running.version}`,
+					);
+				return;
+			}
+			if (status.state === "failed") {
+				this.finish(
+					row.id,
+					"failed",
+					status.message ??
+						`The installer failed (exit code ${status.exitCode ?? "unknown"})`,
+				);
+				return;
+			}
+		}
+		if (now - row.startedAt > NEO_UPDATE.RUN_TIMEOUT_MS)
+			this.finish(
+				row.id,
+				"failed",
+				"The installer reported no result within 20 minutes; look at its log",
+			);
+	}
+
+	async state(): Promise<NeoUpdateState> {
+		await this.reconcile();
+		const running = this.d.running;
+		const last = this.d.db
+			.select()
+			.from(neoUpdate)
+			.orderBy(desc(neoUpdate.startedAt))
+			.limit(1)
+			.get();
+		const active = this.activeRow();
+		const releases = this.d.enabled ? await listReleases(this.d.folders) : [];
+		const upload = this.d.uploads.inProgress();
+		const pending = this.d.uploads.pending();
+		return {
+			runningVersion: running.version,
+			runningMigrations: running.migrations,
+			releases,
+			rollback: this.d.enabled ? await this.rollbackTarget(releases) : null,
+			pending: pending?.summary ?? null,
+			upload,
+			active: active ? toRun(active) : null,
+			last: last ? toRun(last) : null,
+			available: this.d.enabled,
+		};
+	}
+
+	history(): NeoUpdateRun[] {
+		return this.d.db
+			.select()
+			.from(neoUpdate)
+			.orderBy(desc(neoUpdate.startedAt))
+			.limit(HISTORY)
+			.all()
+			.map(toRun);
+	}
+
+	/** The last lines of the installer's log, for the run that is the newest one (the file holds one run). */
+	async log(id: string): Promise<NeoRunLog> {
+		const row = this.rowById(id);
+		if (!row) throw new NeoError("NOT_FOUND", "No such run");
+		const newest = this.d.db
+			.select()
+			.from(neoUpdate)
+			.orderBy(desc(neoUpdate.startedAt))
+			.limit(1)
+			.get();
+		if (newest?.id !== row.id) return { lines: [], truncated: false };
+		const status = await this.readStatus();
+		if (!status || status.runId !== row.runId)
+			return { lines: [], truncated: false };
+		let text: string;
+		try {
+			const file = join(this.d.rootDir, "install.log");
+			const info = await stat(file);
+			const handle = await open(file, "r");
+			try {
+				const size = info.size;
+				const from = Math.max(0, size - LOG_TAIL_BYTES);
+				const buffer = Buffer.alloc(size - from);
+				await handle.read(buffer, 0, buffer.length, from);
+				text = buffer.toString("utf8");
+				if (from > 0) text = text.slice(text.indexOf("\n") + 1);
+			} finally {
+				await handle.close();
+			}
+		} catch {
+			return { lines: [], truncated: false };
+		}
+		const all = redact(text.replace(ANSI, "")).replace(/\r/g, "\n").split("\n");
+		if (all.at(-1) === "") all.pop();
+		return {
+			lines: all
+				.slice(-LOG_LINES)
+				.map((l) => l.replace(CONTROL, " ").trimEnd().slice(0, LOG_LINE_CHARS)),
+			truncated: all.length > LOG_LINES,
+		};
+	}
+
+	// ---- rollback target ----
+
+	private async rollbackTarget(
+		releases: NeoUpdateState["releases"],
+	): Promise<NeoUpdateState["rollback"]> {
+		const running = this.d.running;
+		const others = releases.filter((r) => r.version !== running.version);
+		// The release the last successful update replaced. After a rollback there is nothing to go back to (the release
+		// that was rolled back from is newer, not previous); a host with no history offers the release activated just
+		// before the running one, when there is one.
+		const lastRun = this.d.db
+			.select()
+			.from(neoUpdate)
+			.where(eq(neoUpdate.toVersion, running.version))
+			.orderBy(desc(neoUpdate.startedAt))
+			.all()
+			.find((r) => r.state === "succeeded");
+		let target: NeoUpdateState["releases"][number] | undefined;
+		if (lastRun?.kind === "rollback") return null;
+		if (lastRun) target = others.find((r) => r.version === lastRun.fromVersion);
+		else {
+			const own = releases.find((r) => r.version === running.version);
+			target = others.find((r) =>
+				own ? r.activatedAt < own.activatedAt : true,
+			);
+		}
+		if (!target) return null;
+		const migrations = target.migrations ?? 0;
+		const copy = dbCopyName(target.version);
+		const copyExists = await stat(join(this.d.backupsDir, copy)).then(
+			(s) => s.isFile(),
+			() => false,
+		);
+		return {
+			version: target.version,
+			migrations,
+			needsDatabaseCopy:
+				target.migrations === null || migrations < running.migrations,
+			dbCopy: copyExists ? copy : null,
+		};
+	}
+
+	// ---- apply ----
+
+	/** The owner's go for the pending release. Returns at once; the work goes on in the background. */
+	async apply(confirm: string, who: Who): Promise<NeoUpdateRun> {
+		this.requireEnabled();
+		if (this.activeRow())
+			throw new NeoError("CONFLICT", "An update is already running");
+		const pending = this.d.uploads.pending();
+		if (!pending)
+			throw new NeoError("CONFLICT", "There is no uploaded release to apply");
+		const { summary } = pending;
+		if (confirm.trim() !== summary.version)
+			throw new NeoError(
+				"INVALID",
+				"Type the version that will be installed to confirm",
+			);
+		const id = randomBytes(8).toString("hex");
+		const now = this.d.clock();
+		this.d.db
+			.insert(neoUpdate)
+			.values({
+				id,
+				kind: "update",
+				fromVersion: this.d.running.version,
+				toVersion: summary.version,
+				state: "preparing",
+				fromMigrations: this.d.running.migrations,
+				toMigrations: summary.migrations,
+				actor: who.actor ?? "owner",
+				startedAt: now,
+			})
+			.run();
+		this.audit(
+			who,
+			"neo.update start",
+			`${this.d.running.version} -> ${summary.version}`,
+		);
+		this.track(id, "neod update failed before the installer started", who, () =>
+			this.runApply(id, pending.uploadId, summary.sha256, who),
+		);
+		return toRun(this.rowById(id) as typeof neoUpdate.$inferSelect);
+	}
+
+	/**
+	 * Runs the steps before the installer in the background. A failure ends the run as `failed` with a plain message; a
+	 * failure of even that (the database is closing) is only logged.
+	 */
+	private track(
+		id: string,
+		what: string,
+		who: Who,
+		work: () => Promise<void>,
+	): void {
+		const done = work()
+			.catch((error) => {
+				this.d.onError?.(what, error);
+				try {
+					this.finish(id, "failed", publicMessage(error), who);
+				} catch (second) {
+					this.d.onError?.("a failed update could not be recorded", second);
+				}
+			})
+			.finally(() => this.inflight.delete(id));
+		this.inflight.set(id, done);
+	}
+
+	/** Resolves when the background steps of every run are over (tests, and a clean shutdown). */
+	async settled(): Promise<void> {
+		await Promise.all([...this.inflight.values()]);
+	}
+
+	private async runApply(
+		id: string,
+		uploadId: string,
+		sha256: string,
+		who: Who,
+	): Promise<void> {
+		const copy = await this.backupDatabase(
+			"pre-update",
+			this.d.running.version,
+		);
+		this.d.db
+			.update(neoUpdate)
+			.set({ dbCopy: copy })
+			.where(eq(neoUpdate.id, id))
+			.run();
+		await this.d.helper.call("neo.update.stage", { sha256 });
+		const { runId } = await this.d.helper.call("neo.update.apply", {});
+		// The installer is going: neo's copy of the upload is no longer needed (a failure before this point keeps it, so
+		// the owner can press Apply again without sending the file twice).
+		await this.d.uploads.consume(uploadId);
+		this.d.db
+			.update(neoUpdate)
+			.set({ state: "running", runId })
+			.where(eq(neoUpdate.id, id))
+			.run();
+		this.audit(who, "neo.update installer started", runId);
+	}
+
+	// ---- rollback ----
+
+	async rollback(
+		confirm: string,
+		restoreDatabase: boolean,
+		who: Who,
+	): Promise<NeoUpdateRun> {
+		this.requireEnabled();
+		if (this.activeRow())
+			throw new NeoError("CONFLICT", "An update is already running");
+		const releases = await listReleases(this.d.folders);
+		const target = await this.rollbackTarget(releases);
+		if (!target)
+			throw new NeoError(
+				"CONFLICT",
+				"There is no earlier release to go back to",
+			);
+		if (confirm.trim() !== target.version)
+			throw new NeoError(
+				"INVALID",
+				"Type the version that will be restored to confirm",
+			);
+		if (target.needsDatabaseCopy && !restoreDatabase)
+			throw new NeoError(
+				"CONFLICT",
+				`${target.version} has ${target.migrations} database migrations and the running release has ${this.d.running.migrations}: it cannot read this database. Roll back together with the database copy, or not at all`,
+			);
+		if (restoreDatabase && !target.dbCopy)
+			throw new NeoError(
+				"NOT_FOUND",
+				"There is no database copy for that release",
+			);
+		const id = randomBytes(8).toString("hex");
+		this.d.db
+			.insert(neoUpdate)
+			.values({
+				id,
+				kind: "rollback",
+				fromVersion: this.d.running.version,
+				toVersion: target.version,
+				state: "preparing",
+				dbCopy: restoreDatabase ? target.dbCopy : null,
+				fromMigrations: this.d.running.migrations,
+				toMigrations: target.migrations,
+				actor: who.actor ?? "owner",
+				startedAt: this.d.clock(),
+			})
+			.run();
+		this.audit(
+			who,
+			`neo.rollback start${restoreDatabase ? " with database copy" : ""}`,
+			`${this.d.running.version} -> ${target.version}`,
+		);
+		this.track(id, "neod rollback failed before it started", who, async () => {
+			// The data written since the update is about to be replaced by the copy: keep it too.
+			if (restoreDatabase)
+				await this.backupDatabase("pre-rollback", this.d.running.version);
+			const { runId } = await this.d.helper.call("neo.update.rollback", {
+				release: target.version as ReleaseVersion,
+				restoreDatabase,
+			});
+			this.d.db
+				.update(neoUpdate)
+				.set({ state: "running", runId })
+				.where(eq(neoUpdate.id, id))
+				.run();
+		});
+		return toRun(this.rowById(id) as typeof neoUpdate.$inferSelect);
+	}
+
+	/** Throws away an uploaded release the owner does not want to apply. */
+	async discard(who: Who): Promise<void> {
+		await this.d.uploads.discard();
+		this.audit(who, "neo.update discard", "uploaded release");
+	}
+
+	// ---- the copy of the database ----
+
+	/**
+	 * SQLite's online backup of the live database to `<backups>/<prefix>-<version>.db` (0600): consistent while neo writes,
+	 * made under a temporary name and renamed when complete. Only the newest `KEEP_DB_COPIES` copies of each prefix stay.
+	 */
+	async backupDatabase(
+		prefix: "pre-update" | "pre-rollback",
+		version: string,
+	): Promise<string> {
+		await mkdir(this.d.backupsDir, { recursive: true, mode: 0o700 });
+		const name = `${prefix}-${version}.db`;
+		const partial = join(this.d.backupsDir, `.${name}.partial`);
+		await rm(partial, { force: true });
+		try {
+			await this.d.db.$client.backup(partial);
+			await chmod(partial, 0o600);
+			await rename(partial, join(this.d.backupsDir, name));
+		} catch (error) {
+			await rm(partial, { force: true });
+			throw error;
+		}
+		await this.pruneCopies(prefix, name);
+		return name;
+	}
+
+	private async pruneCopies(prefix: string, keep: string): Promise<void> {
+		const names = (
+			await readdir(this.d.backupsDir).catch(() => [] as string[])
+		).filter((n) => n.startsWith(`${prefix}-`) && n.endsWith(".db"));
+		const dated: { name: string; at: number }[] = [];
+		for (const name of names) {
+			if (name === keep) continue;
+			const info = await stat(join(this.d.backupsDir, name)).catch(() => null);
+			if (info?.isFile()) dated.push({ name, at: info.mtimeMs });
+		}
+		// The copy just made always stays; of the others the newest ones fill the remaining places.
+		dated.sort((a, b) => b.at - a.at);
+		for (const old of dated.slice(NEO_UPDATE.KEEP_DB_COPIES - 1))
+			await rm(join(this.d.backupsDir, old.name), { force: true });
+	}
+}
+
+/** What the owner is told when a step before the installer failed: a NeoError's text, nothing else. */
+function publicMessage(error: unknown): string {
+	if (error instanceof NeoError) return error.message.slice(0, 480);
+	return "The update could not be started; see neod's log";
+}

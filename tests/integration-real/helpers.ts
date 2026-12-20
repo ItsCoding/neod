@@ -1,0 +1,167 @@
+import { execFile, spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inject } from "vitest";
+
+declare module "vitest" {
+	export interface ProvidedContext {
+		/** `<package version>-<short sha>`, set by global-setup.ts. */
+		releaseVersion: string;
+	}
+}
+
+export const root = fileURLToPath(new URL("../..", import.meta.url));
+/** This checkout's dev target. Set NEO_DEV_TARGET_NAME to run a second instance (see install/dev-target/README.md). */
+export const container = process.env.NEO_DEV_TARGET_NAME || "neo-dev-target";
+/** Host port of the dev target's sshd on 127.0.0.1. */
+export const sshPort = process.env.NEO_DEV_TARGET_SSH_PORT || "2222";
+/** Every real-host test file skips on this predicate. */
+export const skipRealHost = process.env.NEO_DEV_TARGET !== "1";
+
+export interface Result {
+	status: number;
+	out: string;
+	err: string;
+}
+
+const dockerExec = (args: string[], user?: string): string[] => [
+	"exec",
+	...(user ? ["-u", user] : []),
+	container,
+	...args,
+];
+
+export function run(
+	args: string[],
+	user?: string,
+	timeoutMs = 240_000,
+): Result {
+	const dockerArgs = dockerExec(args, user);
+	const r = spawnSync("docker", dockerArgs, {
+		encoding: "utf8",
+		timeout: timeoutMs,
+	});
+	if (r.error?.code === "ETIMEDOUT")
+		throw new Error(
+			`killed after ${timeoutMs} ms: docker ${dockerArgs.join(" ")}`,
+		);
+	return { status: r.status ?? -1, out: r.stdout, err: r.stderr };
+}
+
+/**
+ * Like run(), but asynchronous: the event loop of the test process keeps running while the command does. For a call inside a test that
+ * hosts something on the event loop (an in-process proxy that a browser goes through), where run() would freeze it.
+ */
+export function runAsync(
+	args: string[],
+	user?: string,
+	timeoutMs = 240_000,
+): Promise<Result> {
+	const dockerArgs = dockerExec(args, user);
+	return new Promise((resolve, reject) => {
+		execFile(
+			"docker",
+			dockerArgs,
+			{ encoding: "utf8", timeout: timeoutMs },
+			(error, out, err) => {
+				if (error?.killed)
+					return reject(
+						new Error(
+							`killed after ${timeoutMs} ms: docker ${dockerArgs.join(" ")}`,
+						),
+					);
+				const status =
+					error === null ? 0 : typeof error.code === "number" ? error.code : -1;
+				resolve({ status, out, err });
+			},
+		);
+	});
+}
+
+/** A command that must succeed; returns stdout. */
+export function ok(args: string[], user?: string): string {
+	const r = run(args, user);
+	if (r.status !== 0)
+		throw new Error(`${args.join(" ")} failed (${r.status}): ${r.err}`);
+	return r.out;
+}
+
+/** Version of the release built once per run by global-setup.ts. */
+export const releaseVersion = (): string => inject("releaseVersion");
+
+/** Path of the arm64 release tarball that global-setup.ts builds. */
+export const releaseTarball = (): string =>
+	join(root, "dist-release", `neo-${releaseVersion()}-linux-arm64.tar.gz`);
+
+export const sh = (script: string) => ok(["bash", "-c", script]);
+export const sha = (path: string) => sh(`sha256sum ${path}`).split(" ")[0];
+
+/** Runs install.sh of an extracted release (`<dir>/neo/install/install.sh`). */
+// The first install on a host also downloads and installs Docker (stage 72): more than the 240 s of an ordinary call.
+export const install = (dir: string, ...flags: string[]) =>
+	run(
+		[
+			"bash",
+			`${dir}/neo/install/install.sh`,
+			"--yes",
+			"--allow-tcg",
+			"--skip-bridge",
+			...flags,
+		],
+		undefined,
+		900_000,
+	);
+
+/** Like install(), but `setup` (a shell snippet, e.g. a mount) runs first in a private mount namespace, so the host-wide view is untouched. */
+export const installIn = (dir: string, setup: string) =>
+	run(
+		[
+			"unshare",
+			"--mount",
+			"bash",
+			"-c",
+			`${setup} && exec bash ${dir}/neo/install/install.sh --yes --allow-tcg --skip-bridge`,
+		],
+		undefined,
+		900_000,
+	);
+
+/**
+ * Removes the gateway (stage 75 and 76) from the host: units, binary, state, accounts, polkit rule. `removeNeo()` does
+ * not, because the uninstaller leaves Caddy running by design.
+ */
+export function removeGateway() {
+	run([
+		"bash",
+		"-c",
+		[
+			"systemctl disable --now neo-caddy.service neo-dns-ts.service neo-dns-lan.service 2>/dev/null",
+			"systemctl stop ct-port-holder.service 2>/dev/null",
+			// cloudflared (stage 77) belongs to the same family: the uninstaller leaves it running, so this removes it
+			"systemctl disable --now neo-cloudflared.service 2>/dev/null",
+			"rm -rf /etc/systemd/system/neo-cloudflared.service /etc/systemd/system/neo-cloudflared.service.d /etc/systemd/system/neo-cloudflared-x.service /var/lib/neo-cloudflared /var/log/neo-cloudflared /etc/logrotate.d/neo-cloudflared",
+			"rm -rf /etc/systemd/system/neo-caddy.service /etc/systemd/system/neo-caddy.service.d /etc/systemd/system/neo-dns-ts.service /etc/systemd/system/neo-dns-lan.service /etc/systemd/system/neo-caddy-x.service",
+			"rm -rf /opt/neo/caddy /usr/local/lib/neo-caddy /var/lib/neo-caddy /var/lib/neo-gateway /run/neo-caddy /usr/share/neo/caddy-bootstrap.json /etc/polkit-1/rules.d/51-neo-gateway.rules",
+			"systemctl daemon-reload",
+			"systemctl try-restart polkit.service",
+			"userdel neo-caddy 2>/dev/null",
+			"userdel neo-dns 2>/dev/null",
+			"userdel neo-cloudflared 2>/dev/null",
+			"groupdel neo-cloudflared 2>/dev/null",
+			"groupdel neo-caddy 2>/dev/null",
+			"groupdel neo-dns 2>/dev/null",
+			"true",
+		].join("; "),
+	]);
+}
+
+/** Removes everything an install leaves, so a test starts on a host without neo. */
+export function removeNeo() {
+	run([
+		"bash",
+		"-c",
+		// The NEO-FLOWS-MARK chain names neo's uid (stage 70, installed by the release): a new install gets another uid after the userdel
+		// below, and verify.sh fails on the old rule. The uninstaller removes the chain; this cleanup does not run it.
+		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; rm -rf /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; userdel neo; getent group neo && groupdel neo; true",
+	]);
+}

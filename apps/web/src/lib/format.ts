@@ -1,0 +1,141 @@
+/**
+ * The one byte formatter and the one date formatter of the web app (design rule 8). Bytes use decimal units, like the line
+ * speeds and the disk sizes the host reports; dates and times follow the browser's locale (no hard-coded "en-GB" or "en-US").
+ */
+
+const DASH = "—";
+const UNITS = ["B", "kB", "MB", "GB", "TB", "PB"] as const;
+
+/** "0 B", "200 MB", "1.5 GB", "24 GB" (base 1000, one decimal below 10); a dash without a value. */
+export function formatBytes(bytes: number | null | undefined): string {
+	if (bytes === null || bytes === undefined || !Number.isFinite(bytes))
+		return DASH;
+	let value = Math.max(0, bytes);
+	let i = 0;
+	while (value >= 999.5 && i < UNITS.length - 1) {
+		value /= 1000;
+		i += 1;
+	}
+	if (i === 0 || value >= 9.95) return `${Math.round(value)} ${UNITS[i]}`;
+	return `${String(Number(value.toFixed(1)))} ${UNITS[i]}`;
+}
+
+type Moment = number | Date;
+const at = (moment: Moment) =>
+	moment instanceof Date ? moment : new Date(moment);
+/** A bad timestamp (NaN) reads as a dash, like a missing size: `Intl.DateTimeFormat#format` would throw and take the view down. */
+const invalid = (moment: Moment) => Number.isNaN(at(moment).getTime());
+
+/**
+ * Building an `Intl.DateTimeFormat` is the expensive part of formatting a date (`toLocaleTimeString` with options builds a
+ * new one on every call), and a chart formats a date per point. So each formatter is built once per locale, options and zone.
+ *
+ * ponytail: the formatters without an explicit `timeZone` keep the browser's zone (and locale) they were built with. After the
+ * computer's time zone or language changes with the panel open (travel), clocks, charts and lists show the old zone until the
+ * page is reloaded. Ceiling: a panel left open across a zone change. Upgrade if that matters: clear `formatters` on
+ * `visibilitychange`/`languagechange`.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(
+	locale: string | undefined,
+	options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+	const key = `${locale ?? ""}|${JSON.stringify(options)}`;
+	let cached = formatters.get(key);
+	if (!cached) {
+		cached = new Intl.DateTimeFormat(locale, options);
+		formatters.set(key, cached);
+	}
+	return cached;
+}
+
+/** "14 Dec 2026". `timeZone` (an IANA name, the host's) reads the instant in that zone; without it the browser's zone is used. */
+export function formatDate(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return formatter(undefined, {
+		day: "numeric",
+		month: "short",
+		year: "numeric",
+		timeZone,
+	}).format(at(moment));
+}
+
+/** "04:01" (or "4:01 AM", as the browser's locale writes it); `seconds` adds them ("04:01:09"). */
+export function formatTime(
+	moment: Moment,
+	timeZone?: string,
+	seconds = false,
+): string {
+	if (invalid(moment)) return DASH;
+	return formatter(undefined, {
+		hour: "2-digit",
+		minute: "2-digit",
+		second: seconds ? "2-digit" : undefined,
+		timeZone,
+	}).format(at(moment));
+}
+
+/** "14 Dec 2026, 04:01". */
+export function formatDateTime(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return `${formatDate(moment, timeZone)}, ${formatTime(moment, timeZone)}`;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const shortDate = (moment: Date, withYear: boolean, timeZone?: string) =>
+	formatter(undefined, {
+		day: "numeric",
+		month: "short",
+		...(withYear ? { year: "numeric" } : {}),
+		timeZone,
+	}).format(moment);
+
+/** "14 Dec": a day without the year, for chart axes and short lists of the last weeks. */
+export function formatShortDate(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return shortDate(at(moment), false, timeZone);
+}
+
+/** "14 Dec 04:01": day and time without the year, for chart axes over days and logs of the last weeks. */
+export function formatShortDateTime(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return `${formatShortDate(moment, timeZone)} ${formatTime(moment, timeZone)}`;
+}
+
+/** "Sun 04:01": the weekday and the time, for a chart axis over a week. */
+export function formatWeekdayTime(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatTime(moment, timeZone)}`;
+}
+
+/** "Sun 25 Oct 18:42": the menu bar clock. `locale` is for tests; the app uses the browser's. */
+export function formatDayClock(moment: Moment, locale?: string): string {
+	if (invalid(moment)) return DASH;
+	const date = at(moment);
+	const day = formatter(locale, {
+		weekday: "short",
+		day: "numeric",
+		month: "short",
+	}).format(date);
+	const time = formatter(locale, {
+		hour: "2-digit",
+		minute: "2-digit",
+	}).format(date);
+	return `${day} ${time}`;
+}
+
+/**
+ * The span of a chart or a log: "04:01 – 05:01" within a day; once it covers 24 hours or more each end gets its date
+ * ("13 Dec 04:01 – 14 Dec 05:01", with the year when the ends are in different years).
+ */
+export function formatRange(from: Moment, to: Moment): string {
+	if (invalid(from) || invalid(to)) return DASH;
+	const start = at(from);
+	const end = at(to);
+	if (Math.abs(end.getTime() - start.getTime()) < DAY_MS)
+		return `${formatTime(start)} – ${formatTime(end)}`;
+	const withYear = start.getFullYear() !== end.getFullYear();
+	return `${shortDate(start, withYear)} ${formatTime(start)} – ${shortDate(end, withYear)} ${formatTime(end)}`;
+}

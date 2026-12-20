@@ -1,0 +1,356 @@
+import type { TerminalSession } from "@neo/shared";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deviceId } from "@/features/terminal/device";
+import { trpcError } from "@/test/errors";
+import { renderNative } from "@/test/render-native";
+import { createFakeFs, HOME } from "./test-fixtures";
+
+/**
+ * The remote view: the Files app showing the files of a machine, reached through the terminal session its Files button came
+ * from. What the browser does with a machine's files is tested in FilesBrowser.machine.test.tsx; this is the app around it.
+ */
+
+const SESSION = "k3j2h1a9b0";
+const DEV = "/home/dev";
+const fake = createFakeFs();
+const api = vi.hoisted(() => ({
+	home: vi.fn(),
+	list: vi.fn(),
+	sessions: vi.fn(),
+	machines: vi.fn(),
+	read: vi.fn(),
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		auth: { confirm: { mutate: vi.fn() } },
+		totp: { status: { query: vi.fn() } },
+		terminal: {
+			sessions: {
+				list: { query: api.sessions },
+				watch: { subscribe: () => ({ unsubscribe: vi.fn() }) },
+			},
+		},
+		machines: { list: { query: api.machines } },
+		files: {
+			home: { query: api.home },
+			list: { query: api.list },
+			stat: { query: vi.fn() },
+			read: { query: api.read },
+		},
+	},
+}));
+
+const FEATURES = ["home", "terminal", "machines", "settings"] as const;
+
+const sessionOf = (
+	controller: boolean,
+	target = "vm-web",
+): TerminalSession => ({
+	id: SESSION,
+	name: "build",
+	target,
+	user: "dev",
+	cwd: DEV,
+	createdAt: 1,
+	lastActivityAt: 1,
+	paneCommand: null,
+	scrollbackLines: 5000,
+	state: "running",
+	controller: controller
+		? {
+				device: { id: deviceId(), label: "Desktop", kind: "desktop" },
+				attachedAt: 1,
+				lastSeenAt: 1,
+			}
+		: null,
+	mirrors: [],
+});
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	localStorage.clear();
+	fake.seed();
+	// the files of the machine are the fake's tree under /home/dev; the host answers the same calls without a session
+	fake.nodes.set(DEV, { type: "dir" });
+	fake.nodes.set(`${DEV}/deploy.sh`, {
+		type: "file",
+		content: "x",
+	});
+	api.home.mockImplementation(async (where?: { session?: string }) => ({
+		...fake.home(),
+		home: where?.session ? DEV : HOME,
+		machine: where?.session ? "vm-web" : undefined,
+		user: where?.session ? "dev" : "user",
+		places: [
+			{
+				id: "home",
+				label: "Home",
+				path: where?.session ? DEV : HOME,
+				available: true,
+				as: "login",
+			},
+		],
+	}));
+	api.list.mockImplementation(
+		async (input: { path: string; session?: string }) => {
+			const result = await fake.calls.list(input);
+			return result;
+		},
+	);
+	api.sessions.mockResolvedValue([sessionOf(true)]);
+	api.machines.mockResolvedValue([{ name: "vm-web", ip: "192.168.1.21" }]);
+	api.read.mockResolvedValue({
+		kind: "text",
+		content: "echo hi\n",
+		token: "1:8",
+		size: 8,
+		mtime: 1,
+		mode: 0o644,
+	});
+});
+
+const frameOf = () =>
+	waitFor(() => {
+		const frame = document.querySelector<HTMLElement>(
+			'[data-app-frame="files"]',
+		);
+		if (!frame) throw new Error("no Files frame yet");
+		return frame;
+	});
+
+const remoteHref = (extra = "") =>
+	`/files?target=vm-web&path=${encodeURIComponent(DEV)}&session=${SESSION}${extra}`;
+
+describe("the remote view", () => {
+	it("shows the machine's files under a banner that names the machine, the badge and the address", async () => {
+		renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+		const frame = await frameOf();
+		const banner = await within(frame).findByRole("region", {
+			name: "Remote files",
+		});
+		expect(banner.textContent).toContain("vm-web");
+		expect(banner.textContent).toContain("Remote");
+		await waitFor(() => expect(banner.textContent).toContain("192.168.1.21"));
+		expect(
+			await within(frame).findByRole("row", { name: "deploy.sh" }),
+		).toBeTruthy();
+		// every call carries the session, which is how the server finds the machine
+		expect(api.list).toHaveBeenCalledWith(
+			expect.objectContaining({ path: DEV, session: SESSION }),
+		);
+		expect(await within(frame).findByText(/Files in the machine/)).toBeTruthy();
+	});
+
+	it("this device controls the session: files can be changed", async () => {
+		renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+		const frame = await frameOf();
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(
+			(within(frame).getByRole("button", { name: "New" }) as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
+	});
+
+	it("a device that only watches the session may look but not change", async () => {
+		api.sessions.mockResolvedValue([sessionOf(false)]);
+		renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+		const frame = await frameOf();
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		await waitFor(() =>
+			expect(
+				(
+					within(frame).getByRole("button", {
+						name: "New",
+					}) as HTMLButtonElement
+				).disabled,
+			).toBe(true),
+		);
+		expect(within(frame).getByText(/View only/)).toBeTruthy();
+	});
+
+	it("'Back to your files' asks first over unsaved text in the machine's editor, and Keep editing stays", async () => {
+		const user = userEvent.setup();
+		renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+		const frame = await frameOf();
+		await user.dblClick(
+			await within(frame).findByRole("row", { name: "deploy.sh" }),
+		);
+		await user.type(
+			await within(frame).findByLabelText("Contents of deploy.sh"),
+			"x",
+		);
+		await user.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Discard unsaved changes?",
+		});
+		await user.click(
+			within(dialog).getByRole("button", { name: "Keep editing" }),
+		);
+		expect(within(frame).getByLabelText("Contents of deploy.sh")).toBeTruthy();
+		expect(
+			within(frame).getByRole("region", { name: "Remote files" }),
+		).toBeTruthy();
+		await user.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		expect(
+			await within(frame).findByRole("row", { name: "notes.txt" }),
+		).toBeTruthy();
+		expect(
+			within(frame).queryByRole("region", { name: "Remote files" }),
+		).toBeNull();
+	});
+
+	it("'Back to your files' leaves the remote view for the host's files", async () => {
+		const user = userEvent.setup();
+		renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+		const frame = await frameOf();
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		await user.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		expect(
+			await within(frame).findByRole("row", { name: "notes.txt" }),
+		).toBeTruthy();
+		expect(
+			within(frame).queryByRole("region", { name: "Remote files" }),
+		).toBeNull();
+		expect(within(frame).queryByRole("row", { name: "deploy.sh" })).toBeNull();
+	});
+
+	it("a machine without a session cannot be opened: the files are reached through its terminal session", async () => {
+		renderNative("/files?target=vm-web", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		expect(
+			await within(frame).findByText("Cannot open the files of vm-web"),
+		).toBeTruthy();
+		expect(api.home).not.toHaveBeenCalled();
+	});
+
+	it("shows the 'cannot open' state with the server's reason when the machine or its session is not there", async () => {
+		api.home.mockRejectedValue(trpcError("Session not found", "NOT_FOUND"));
+		renderNative(`/files?target=vm-web&session=${SESSION}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		expect(
+			await within(frame).findByText("Cannot open the files of vm-web"),
+		).toBeTruthy();
+		expect(within(frame).getByText("Session not found")).toBeTruthy();
+	});
+
+	describe("the machine is the session's, not the address's", () => {
+		const refusedFrame = async () => {
+			const frame = await frameOf();
+			await within(frame).findByText("Cannot open the files of vm-web");
+			return frame;
+		};
+		const filesCallsForSession = () =>
+			[...api.home.mock.calls, ...api.list.mock.calls].filter(
+				([where]) => (where as { session?: string } | undefined)?.session,
+			);
+
+		it("refuses a host session named as a machine: the server would serve the host's files under the machine's name", async () => {
+			api.sessions.mockResolvedValue([sessionOf(true, "host")]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const frame = await refusedFrame();
+			expect(
+				within(frame).getByText(/runs on the host, not on vm-web/),
+			).toBeTruthy();
+			expect(
+				within(frame).queryByRole("region", { name: "Remote files" }),
+			).toBeNull();
+			expect(
+				within(frame).queryByRole("row", { name: "deploy.sh" }),
+			).toBeNull();
+			expect(filesCallsForSession()).toEqual([]);
+		});
+
+		it("refuses a session of another machine and says which machine it is", async () => {
+			api.sessions.mockResolvedValue([sessionOf(true, "vm-db")]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const frame = await refusedFrame();
+			expect(
+				within(frame).getByText(/runs on vm-db, not on vm-web/),
+			).toBeTruthy();
+			expect(
+				within(frame).queryByRole("region", { name: "Remote files" }),
+			).toBeNull();
+			expect(filesCallsForSession()).toEqual([]);
+		});
+
+		it("refuses a session that is not in the list", async () => {
+			api.sessions.mockResolvedValue([]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const frame = await refusedFrame();
+			expect(within(frame).getByText(/is not there any more/)).toBeTruthy();
+			expect(filesCallsForSession()).toEqual([]);
+		});
+
+		it("asks nothing of the machine until the session list says which machine the session reaches", async () => {
+			api.sessions.mockReturnValue(new Promise(() => {}));
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const frame = await frameOf();
+			await waitFor(() => expect(api.sessions).toHaveBeenCalled());
+			expect(
+				within(frame).queryByRole("region", { name: "Remote files" }),
+			).toBeNull();
+			expect(filesCallsForSession()).toEqual([]);
+		});
+
+		it("the refusal offers the way back to the host's own files", async () => {
+			const user = userEvent.setup();
+			api.sessions.mockResolvedValue([sessionOf(true, "host")]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const frame = await refusedFrame();
+			await user.click(
+				within(frame).getByRole("button", { name: "Back to your files" }),
+			);
+			expect(
+				await within(frame).findByRole("row", { name: "notes.txt" }),
+			).toBeTruthy();
+		});
+
+		it("the window title names the machine only once the session says it is that machine", async () => {
+			api.sessions.mockResolvedValue([sessionOf(true, "host")]);
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			await refusedFrame();
+			await waitFor(() =>
+				expect(document.querySelector(".wm-title")?.textContent).toBe("Files"),
+			);
+		});
+
+		it("the title of a verified remote view names the machine", async () => {
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const frame = await frameOf();
+			await within(frame).findByRole("row", { name: "deploy.sh" });
+			expect(document.querySelector(".wm-title")?.textContent).toMatch(
+				/^Files on vm-web/,
+			);
+		});
+	});
+
+	it("on the phone the remote view is the app's screen, with the same banner", async () => {
+		renderNative(remoteHref(), { device: "phone", features: FEATURES });
+		const frame = await frameOf();
+		expect(
+			await within(frame).findByRole("region", { name: "Remote files" }),
+		).toBeTruthy();
+		expect(
+			await within(frame).findByRole("row", { name: "deploy.sh" }),
+		).toBeTruthy();
+		expect(screen.queryByRole("list", { name: "Places" })).toBeNull();
+	});
+});

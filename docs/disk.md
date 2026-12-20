@@ -1,0 +1,197 @@
+# Disk app
+
+The Disk app shows what uses the space on the host: a treemap, a sunburst and a sorted list of folders and files, with how
+much each grew since an earlier scan and who uses it (a stack, a container, a machine, neod itself). Settings > Storage moved into
+it. It only looks; it deletes nothing.
+
+Open it from the Dock (or the phone's app library). It is on every host. Only the NAS shares section needs the `settings.storage` feature and the VM reserve section the machines feature; without them those sections are left out.
+
+## Sections
+
+| Section | What it shows |
+|---|---|
+| Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. |
+| Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
+| NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Was Settings > Storage. |
+| Drives | The physical drives of the host: a card each with model, device, bus, size and what may be done with it, a partition bar and a table of partitions, a **Removable** group while a USB stick or card is plugged in, and the mounted NAS shares below (read-only). Was Mounts. |
+| VM reserve | The share of the machines' pool that is kept free. Was on Settings > Storage. |
+
+The old addresses `/settings/storage` and `/settings/storage/<section>` (also with a query) open the matching page here, so
+saved links, layouts and Home items still work. Settings no longer has a Storage section. `/disk/mounts` (the section is now Drives)
+redirects to `/disk/drives`.
+
+## Drives
+
+The page asks the root helper's `disk.drives`, which takes no argument and changes nothing: it runs `lsblk` (JSON, fixed columns) and
+`pvs` (when LVM is installed) with fixed arguments and reads `/proc/swaps`, the helper's own mount table, `/proc/mdstat` and
+`/sys/block/<drive>/holders`. The page reads it every 5 s while it is in front. Each card says what the drive is used for and
+whether it can be changed; a drive is **changeable** when it is removable (USB, SD card, hot-plug) or an internal disk that nothing
+uses, and **locked** with a sentence otherwise:
+
+| Locked because | Sentence |
+|---|---|
+| `/`, `/boot`, `/boot/efi`, `/usr`, `/var` or `/etc` is on it (also through LVM, LUKS or RAID) | Holds the system |
+| neod's data (`/var/lib/neo`, the encrypted state volume) is on it | Holds neod's own data |
+| the machines' disks are on it | Holds the disks of the machines |
+| a partition is mounted (also a bind mount, or under the NAS folder) | A partition is mounted at /srv |
+| swap, an LVM physical volume, a RAID member, an open LUKS container | A partition is used as swap, Part of an LVM volume group, ... |
+| the medium is missing, the drive is write protected | There is no medium in this drive, The drive is write protected |
+| the root file system is on no listed drive (a container) | neod cannot tell which drive holds the system |
+
+A drive the helper cannot place is locked, never offered. The rule is one pure function (`apps/server/src/helper/drive-eligibility.ts`)
+so the operations that change a drive can run it again at the time of the operation. On the mock host `NEO_MOCK_DRIVES=usb` plugs
+in a USB stick (add `ext4only` for a host without the exFAT and FAT32 tools).
+
+### Changing a drive
+
+| Button | Where | What it does |
+|---|---|---|
+| **Mount** | a partition of a removable drive | Mounts it at `/media/neo/<label>` (the label, else the UUID, made safe and unique) with `nosuid,nodev` (and `errors=remount-ro` on ext2/3/4, so a stick that asks for `errors=panic` in its superblock cannot panic the host), and `uid`/`gid` of neod on FAT and exFAT. It appears in Files under **Drives** while it is mounted. |
+| **Open in Files** | a partition neod mounted | Opens its folder. |
+| **Unmount** | a partition neod mounted | Unmounts it and removes the folder. Refused while something uses it. |
+| **Eject** | a removable drive | Unmounts every partition, flushes, switches the device off (USB, SCSI) and says it is safe to unplug. |
+| **Format...** | a changeable drive or one of its partitions | Makes ext4, exFAT or FAT32 (the last two only where `exfatprogs` and `dosfstools` are installed; the dialog says so when not). A FAT32 label has no dot (`mkfs.fat` refuses it after the old contents are already cleared), so the page, the server and the helper refuse it up front. |
+| **Partition...** | a changeable drive | A new GPT of 1 to 4 partitions (sizes in whole MiB, the last takes the rest) and a file system on each. |
+
+Format and Partition erase the drive: the dialog lists what is erased, wants the device name typed by hand (`sdb`) and asks for the
+sign-in confirmation (`auth.confirm`; an API token or an Assistant run never passes). A drive that is mounted by anyone, or is the
+system's, in use by LVM, RAID or swap, is refused with its reason, and no button is shown.
+
+The root helper never trusts what the page saw. Every operation (`drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`,
+`drive.partition`; `apps/server/src/helper/drive-ops.ts`) reads the drives again as root, finds the drive by its `id` (the
+fingerprint: a drive that left, or another drive at the same `/dev` name, is refused). The id is not enough to tell media apart (a card
+reader keeps its serial and its name when the card is swapped), so every call also carries a **layout digest** of what the page showed
+(`driveLayoutDigest` in `packages/shared/src/drives.ts`: size, serial, the partition table id, and each partition's place, size and UUID;
+not mounts, usage or labels). The page pins it when the dialog opens (or the button is pressed); the server checks it before it
+spends a confirmation, and the helper checks it again against its own fresh read and refuses with "The drive changed since you looked
+at it" on a mismatch. The digest cannot tell **cloned media** apart: two cards flashed from one image (a Raspberry Pi or OS image)
+have the same partition table id and file system UUIDs, and in a card reader the same serial, so swapping one for the other
+between opening the dialog and confirming is not noticed. Nothing in the drive's metadata can close that; the dialog's list of
+what is erased and the typed device name are the guard. A page that was open from before neod was updated sends no digest: it is
+told to reload the page. It probes every partition with `blkid -p`
+(an LVM or RAID member that the udev cache did not show still locks the drive), applies the rule above again and reads the drive once
+more right before it writes. The programs (`lsblk`, `blkid`, `mount`, `umount`, `wipefs`, `sfdisk`, `mkfs.*`, `blockdev`, `udevadm`,
+`tee`) run in one transient systemd unit each, with fixed paths and an argv built from validated values, outside the helper's own
+sandbox (which has no device nodes). One operation per drive runs at a time, and every call is journaled with its arguments.
+`/media/neo` is a small **tmpfs** (1 MiB, root 0755, `nosuid,nodev,noexec`), mounted at every boot by the unit `media-neo.mount`
+(wanted by `local-fs.target`); `neo-helper.service` is ordered `After=` it, nothing more (no `Requires=`, `Wants=` or
+`RequiresMountsFor=`: the helper never starts the mount, and a failed mount does not keep the helper from starting). The folders are
+named after the drives' labels, so they never reach the root disk (the state lock promises no names on the readable root) and none
+is left over after a reboot with a drive mounted. Each drive is a mount of its own on top, with its own options (the tmpfs flags do
+not apply to it). Before every mount the helper checks that `/media/neo` is a real directory owned by root and not writable by
+others (a link, or another owner, is refused) **and that it is a tmpfs** (`statfs`); where it is not, it refuses with "The folder
+for drives is not a tmpfs". `verify.sh` fails as well when it is not a tmpfs with those flags.
+Install stage 63 installs, enables and starts that unit. **When a drive is mounted below `/media/neo` at that moment** (a host that
+ran the Drives build before the tmpfs existed), stage 63 does not start the tmpfs, because it would hide that drive's folder: the unit
+stays enabled but not mounted, nothing starts it before the next boot (at boot it comes up before any drive is mounted), and
+`verify.sh` fails its tmpfs check until then. Stage 63 writes the marker `/run/neo-media-tmpfs-deferred` (root's, on `/run`, so it is
+gone after the reboot). The rule for the helper: **while that marker exists, a `/media/neo` that is not a tmpfs is accepted and only
+the root-owned-directory check applies; otherwise it must be a tmpfs.** Ejecting the drive and running `install.sh` again also
+starts the tmpfs (and removes the marker). Stage 63 also installs `e2fsprogs`, `fdisk`, `exfatprogs` and `dosfstools` when they are
+missing (optional: a failure is logged and skipped); `verify.sh` reports which are there.
+
+A **test aid** lets the real-host tests use a loop device as a drive: while the root-owned file `/etc/neo/drives-allow-loop`
+exists (a regular file, owned by root, not writable by group or others), loop devices are listed as removable drives that the
+system rule does not lock. The installer never creates it; it is absent on a real install, and `verify.sh` fails when it is there.
+
+## What is scanned and when
+
+- Every local file system the host lists as ext4, xfs, btrfs or f2fs, each as its own root, **every night at 04:00** host time
+  and when you press **Scan now**. (The helper would also walk a vfat file system, but the host's list of file systems does not
+  show vfat, so `/boot/efi` is not scanned.) The nightly scan waits while a VM or volume backup, an automatic update or an image
+  build runs (it asks again every 5 minutes and gives up after 3 hours, with a log line).
+- A NAS share is scanned **only when you ask**: open Space, pick the share and press **Scan this share**.
+- The last 30 scans of each root that have a result are kept (plus the 5 newest failed ones, so a broken helper cannot fill the
+  list); they are what growth is measured against.
+- One scan runs at a time; **Stop scan** ends it and keeps what it had seen (shown as "did not finish"). Pressing **Scan now**
+  twice at the same moment starts one scan.
+
+### How the scanner works and its limits
+
+The privileged helper walks the tree with `lstat` only: it never reads file contents, does not follow symlinks (it looks at a
+link and never goes into it), stays on the root's device, skips `/proc`, `/sys`, `/dev`, `/run` and other mount points below the
+root, and counts a hard-linked file once. It runs at the lowest CPU and disk priority (`nice -n 19`, `ionice -c 3`). A walk is
+cut off after 30 minutes (local) or 2 hours (NAS); the partial tree is kept and marked incomplete.
+
+**Race:** Node cannot pin a folder by descriptor, so someone who can write inside the scanned file system (for example a
+container with a read-write bind mount) can swap a folder for a link while the walk is on it. The walk checks every folder's
+device and inode after it listed it and again after it looked at its entries, which makes this much harder but not impossible;
+the worst result is a few names and sizes of another place in the picture. No file content is read either way.
+
+**`/home` and `/root` are counted.** The helper's unit has `ProtectHome=read-only`, so it can read them (and still write nothing
+there). The sandbox binds them, and the folders the helper may write to (`/etc/systemd/system`, `/var/lib/libvirt/qemu/nvram`,
+`/var/lib/libvirt/swtpm`, `/var/lib/neo-update`, `/var/lib/neo-apt`), onto themselves; the walk recognises such a mount (same
+device, same folder inside it) and goes into it.
+
+**Not everything on the disk is counted.** `/tmp` and `/var/tmp` are replaced by private folders of the helper
+(`PrivateTmp`), so they are not seen; and any other mount point below the root is skipped (another disk, a btrfs subvolume that
+is mounted separately, a bind mount of another folder). The Space view says **"Not counted by the scan: X"** (the file system's
+used space minus what the scan found, shown when it is more than 1 GiB or 1 %) and lists the mount points the walk skipped, so
+the gap is explained. A folder that is on another device without being a mount point (a btrfs subvolume that is not mounted, such
+as Docker's layers on btrfs) is not counted either; the walk lists it there too. The list has at most 100 entries, in this order: the mount points one by one (a very long
+list shows the first ones and "and N more mount points"); Docker's mounts per container below `/var/lib/docker/overlay2` and
+`/var/lib/docker/containers` and `/var/lib/docker/rootfs/overlayfs` (containerd's image store) as one entry each (`/var/lib/docker/overlay2/* (85 mount points)`); then the folders of other
+devices, where a folder that holds more than three is one entry with their number (`/var/lib/docker/btrfs/subvolumes/* (143
+folders)`) and, if the list is still too long, the deepest folders are merged into their parents. What does not fit at all ends
+the list as "and N more entries". An entry is cut in the middle at 4096 characters. Names with characters that steer a text
+(line breaks, bidi controls) are shown with a `?` in their place. A part of that gap is normal (the journal and metadata of the file
+system, blocks that are reserved for root).
+
+The result is pruned: a folder keeps the children of at least `max(64 MiB, 0.05 % of the file system)`, at most 50 of them, and
+the rest is one "N smaller items" row that cannot be opened. A tree has at most 50 000 nodes. Folders that could not be read
+(permission denied, a root-squashed share) are counted and shown; their size is missing from the totals. A name that is not
+valid UTF-8 (an old Latin-1 archive) is walked by its raw bytes and counted; it is shown with the replacement character, and
+Files cannot open it by that name.
+
+Sizes are allocated bytes (what the disk really uses). A sparse file, such as a VM disk image, shows both: "128 GB, 48 GB on
+disk".
+
+## Reading the Space view
+
+- **Disk** picks the root; **Treemap | Sunburst | List** picks the view (remembered on this device; the treemap is the default).
+- Click a folder (a cell, an arc or a name in the list) to go in; the breadcrumb goes back. A file and an "N smaller items" row
+  are not clickable. The address names the folder, so a link or a reload comes back to it.
+- The treemap shows three levels at once: a folder is a box with a header (name and size) and its items inside; items too small
+  to see are one "N smaller items" cell. The sunburst shows up to four rings. Go deeper by clicking in.
+- Hover a cell or an arc (on the phone: tap it once; a second tap goes in) for a card with the name, path, size, share of its
+  folder and of the scan, the entries below it (as far as the scan kept them) and who uses it, when that is already known.
+- **Growth since** compares with an earlier scan (default: the one before the latest). A folder that grew shows a badge such as
+  "+12 GB"; one that was not in the earlier scan says "new". A name that fell below the pruning size reads as gone.
+- The list is a tree and the accessible view: a row per item with an arrow, indentation, size, share of its folder and a bar. A
+  folder's items are asked for when you open it. Up and Down move, Right opens (then goes in), Left closes (then goes out),
+  Enter goes into the folder, Home and End jump; **Expand all** and **Collapse all** work on the levels already loaded. What is
+  open is kept while you move around. A focused row shows the same card. The charts are one picture for a screen reader, with
+  a summary of the biggest items.
+- **Open in Files** opens the folder (for a file, the folder that holds it) in the Files app.
+- On the phone the chart is above the list.
+
+## Who uses a folder
+
+Owners are computed when you look, not stored with the scan:
+
+- Docker: each container's mounts (bind sources and named volumes) from `docker inspect`, with the stack and service from the
+  compose labels; a container without them is a loose container. A stack that is not deployed shows the folders its compose file
+  would bind as "planned".
+- Machines: each machine's disk files, CD images and shared folders, and the machines' disk folder.
+- neod itself: the Docker root (images, volumes, build cache), each stack folder, neod's data folder, the backup cache, the notes
+  folder, NAS mount points, `/var/log` and the journal, `/var/cache/apt`.
+
+A folder inside a mount shows that mount's owner too. Each owner is a chip that links to the app that owns it (the stack's
+Storage tab, the machine, Docker, Backups, Maintenance, Notes). A container of a compose project that is not one of neod's
+stacks (started by hand) links to Docker's container list, since there is no stack page for it.
+
+If Docker or libvirt cannot be asked, those owners are left out and the rest still show.
+
+## Warnings on Home
+
+- A local file system above 85 % is a warning, above 95 % an error (`disk-full:<mount>`).
+- A folder of more than 1 GiB that grew by more than 10 GiB or by more than 50 % between the last two nightly scans
+  (`disk-growth:<root>:<path>`), at most 5, the biggest growth first. A scan you start by hand (Scan now) is not one of the
+  two, so it does not hide the night's growth; a NAS share, which is only scanned by hand, compares its last two scans.
+
+Both link into the Disk app at that disk or folder. The existing warning about the machines' pool stays.
+
+## Assistant and MCP
+
+The Assistant tool `disk_usage` (read) gives the file systems and the biggest folders under a path with owners and growth since
+the previous scan; it is offered over MCP like the other read tools.

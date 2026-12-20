@@ -1,0 +1,131 @@
+# neod Drop
+
+Drop is a place to hand files, folders, text and pictures between your own devices, and to share them with other people through links
+and rooms.
+
+Drop has four tabs: **History**, **Links**, **Rooms** and **Settings**.
+
+## What Drop does
+
+- **History between your devices.** Files, folders, text and pasted pictures go to neod and stay there until you delete them. Any
+  signed-in device can fetch them later. **Send to** a device puts a prompt on that device right away if it has neod open; a device
+  that is closed sees the item the next time it opens. Text is at most 64 KiB.
+- **Share links.** A link anyone can open, without a login. It leads to one file or folder. "Share link" in the Files app first
+  makes a frozen copy in Drop, so a link never points at a live path. A link ends on its own after 1 to 30 days (7 by default). It
+  can have a password. A folder is zipped on the fly.
+- **Upload links.** A link for guests to send files to you. The guest sees nothing else, not even what others sent. Each upload link
+  has a size cap. What guests send lands in your History, marked as a guest item.
+- **Rooms.** A live room behind a link. You and everyone who opens the link see everything that anybody posts, in real time. A room
+  has a title, an expiry (1 to 30 days), an optional password and a size cap. You can close it at any time.
+- **Direct mode** (per room, off by default). When you turn it on, members may send a file straight from one browser to another,
+  without neod in between. See "Direct mode" below.
+
+Your own items stay until you delete them. Guest items go away after 7 days unless you press **Keep**.
+
+## The public hostname
+
+**Nothing is public until you publish a hostname.** Until then the public service answers nothing, Caddy sends no request to it,
+and the Links tab says "Publish a Drop hostname first".
+
+To publish: open Drop > Settings > Public hostname and choose a name. The default is `drop`, which makes `drop.<your base domain>`
+through the Cloudflare tunnel. You need the base domain (Settings > Network) and the Cloudflare tunnel set up first. neod asks for
+your password again if you signed in a while ago, and shows a warning that the name is public. There is **no Cloudflare Access
+login** on this name: anyone on the internet can reach it. Only the links you make lead anywhere. Each has a long secret address,
+and the panel and the rest of neod stay behind their own login. The panel's own names and cookies are never served on this name.
+
+To remove it: Settings > Remove the public hostname. Every link stops working at once and the name is deleted from Cloudflare.
+If you publish again, the links have new addresses.
+
+Every failure looks the same to a guest: one neutral "Not available" page, whether the link is unknown, expired, revoked or wrong.
+
+## The iPhone Shortcut
+
+On an iPhone the share menu cannot send to a web app, so Drop uses a Shortcut named "Send to neod Drop". On Android, Windows and
+ChromeOS, where neod is installed as an app, neod appears in the share menu by itself.
+
+1. Open Drop > Settings > iPhone Shortcut and make an **upload-only token**. It is shown once. Its lifetime is 1 year unless you
+   pick another. (It is a token of the kind `drop-upload`: it is listed here and not in Settings > API tokens.)
+2. The page shows the steps to build the Shortcut: receive any input from the Share Sheet, "Get Contents of URL", method POST,
+   request body Form, header `Authorization: Bearer <token>`, and a form field `file`, `text` or `url`.
+3. The address is `https://<the panel's name>/api/drop/inbox`, on the LAN or over Tailscale. It is **not** served through the
+   public tunnel, so the Shortcut works only on your own network or over Tailscale.
+
+The token can only add things to Drop. It cannot read the history, use MCP or do anything else. Revoke it in Drop > Settings when the
+phone is lost. One request carries at most 2,000,000,000 bytes and 50 files.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| Space Drop may use (quota) | 50 GiB by default, you set it. Guests are refused when less than 10 % of the quota would stay free for you |
+| Size cap of a room or an upload link | 2 GB by default, you set it for each |
+| Life of a link or a room | 1 to 30 days, 7 by default |
+| Guest items | 7 days, unless kept |
+| An unfinished upload | removed after 24 hours |
+| One upload chunk | up to 50 MiB, each with a SHA-256 (under Cloudflare's 100 MB request limit). Folders keep their relative paths |
+| Password of a link or room | 12 to 512 characters |
+| Wrong passwords | 5 per address in 15 minutes over all links and rooms, and 5 per address for one link or room. After a right one the guest has a 12-hour cookie for that link |
+| Unknown or failed links | 20 per address in 15 minutes at the public service, then the address gets a 429 until the 15 minutes are over |
+| People in a room | 50 at once |
+| Live streams | 3 per person (a page, and one that is still dying after a network change), 100 per room |
+| Joins | 60 per address and room in 15 minutes |
+| Room sockets | 60 open per address (an IPv6 guest counts as its whole /64). Each socket takes 10 messages a second, a message is at most 64 KiB, and a socket that is silent for 120 seconds is closed |
+| Room feed | the newest 500 items; a room remembers the last 100 "sent directly" entries |
+
+A venue's guests behind one address fit in these limits: the per-address numbers are above the 50 people a room holds.
+
+## The two services
+
+Drop runs as two systemd units. They are separate on purpose: the one that faces the internet holds nothing, and the one that touches
+files cannot reach the network.
+
+**neo-drop-public** (with **neo-drop-public.socket**) is the only part the internet reaches, through Cloudflare and Caddy.
+
+- It serves the pages of links and rooms, and passes bytes between the guest and neod. It holds no database, no Drop file and no
+  secret. Everything it knows comes from neod over `/run/neo-drop/api.sock`, which only the group `neo-drop` can open.
+- Caddy dials `/run/neo-drop-public.sock`. That socket belongs to the user `neo-caddy`, mode 0600, and systemd hands it to the
+  service. So Caddy is the only thing that can connect, and the guest's address (from Cloudflare's `Cf-Connecting-Ip`, written by
+  Caddy into `X-Forwarded-For`) is believed only from that one peer.
+- It runs as a throwaway user (`DynamicUser`) with no capabilities, a read-only file system and 256 MB of memory. `/mnt`, `/srv`,
+  `/media` and `/var/lib` are hidden from it.
+- **It cannot reach**: any IP address at all (not even neod at `127.0.0.1:8080`: `IPAddressDeny=any`, `RestrictAddressFamilies=AF_UNIX`,
+  `PrivateNetwork=yes`); any socket of the host under `/run` except neod's Drop folder (no D-Bus, journald, libvirt, Docker or
+  service-auth socket); the Drop files; the neod database; and the admin socket of Caddy.
+- It can open `/run/neo-drop/api.sock` and nothing else of neod. neod may not start or stop this unit.
+
+**neo-drop-files** is the confined process that does every file operation of Drop: write, read, copy, delete, zip.
+
+- It runs as the user `neo`, but it sees only two folders: the Drop folder and the staging folder, bound in at `/drop/root` and
+  `/drop/staging`. A link that somebody puts into the Drop folder on a NAS share can lead no further than those two folders.
+- **It cannot reach**: the network (`PrivateNetwork=yes`, AF_UNIX only), other processes (`PrivatePIDs=yes`), neod's sockets, Docker,
+  libvirt, `/etc/neo`, `/var/lib` and the other places where neod keeps secrets. It refuses to start if the folders it sees are not
+  the ones neod recorded.
+- neod restarts it when you change where Drop keeps its files.
+
+If Drop keeps its files on a NAS share, neod does not encrypt them; Drop > Settings says so ("A NAS share is not encrypted by neod.").
+
+## What verify.sh checks
+
+`sudo bash install/verify.sh` (the installer runs it at the end too) checks, for Drop:
+
+- both services and the socket are enabled and running;
+- `neo-drop-public`: `DynamicUser=yes`, `ProtectSystem=strict`, no capabilities, `NoNewPrivileges=yes`, only the group `neo-drop`,
+  `IPAddressDeny=any` with no `IPAddressAllow`, `RestrictAddressFamilies=AF_UNIX`, `PrivateNetwork=yes`;
+- `neo-drop-public`: none of the test switches (`NEO_DROP_PUBLIC_PORT`, `NEO_DROP_ORIGIN_HTTP`, `NEO_DROP_PUBLIC_CHUNK_BYTES`) is set
+  in its environment, and inside the unit `/run` holds only `neo-drop` and `systemd`;
+- `/run/neo-drop-public.sock` is 0600 `neo-caddy:neo-caddy`;
+- `/run/neo-drop` is `neo:neo-drop` mode 2710, and `api.sock` in it is 0660 `neo:neo-drop`;
+- `neo-drop-files`: no capabilities, no network, its own PID namespace (it sees one process), nothing of neod's in `/run`, `/var/lib`
+  and `/var/log`, an empty `/dev/shm`, and a syscall filter with no `keyctl` and no `process_vm_readv`;
+- its socket has no bit for the group or others;
+- the Drop folders are `0700 neo:neo` and the mount points are empty `0755 root:root`.
+
+## Direct mode
+
+When a room allows direct mode, two browsers connect to each other with WebRTC and the file goes between them, not through neod.
+Nothing is stored on the NUC. They find each other through Cloudflare's public STUN server (`stun.cloudflare.com:3478`).
+
+**Direct mode reveals each side's internet address to the other.** The other person's browser sees your public IP address (and
+yours sees theirs), because that is how a direct connection works. For the same reason it works only when both sides can reach each
+other; there is no relay. Turn it on only for rooms where you trust the people. If no direct path comes up within 15 seconds, the
+sender is asked whether to send through the NUC instead. A direct transfer never fails silently.

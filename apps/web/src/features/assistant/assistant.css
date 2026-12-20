@@ -1,0 +1,1766 @@
+/* The Assistant: rail, header, thread, tool rows, step cards, approvals, banners, prompt bar, console and panes slots.
+   Ported from docs/design/desktop-mocks/a/assistant.css. Rules: class prefix .asst-, tokens only (tokens.css, dark and light),
+   no hex colours. The console pane (.asst-con-) and the panes (.asst-pane-) bring their own files. */
+
+.asst {
+	container: asst / inline-size;
+	position: relative;
+	display: flex;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	background: var(--surface);
+	color: var(--fg);
+	font-size: 13px;
+	line-height: 1.45;
+	overflow: hidden;
+	--asst-rail: 248px;
+}
+.asst.is-page {
+	min-height: 520px;
+	height: calc(100dvh - 24px);
+}
+.asst button:disabled {
+	cursor: default;
+}
+.asst .grow {
+	flex: 1;
+	min-width: 0;
+}
+.asst .dim {
+	color: var(--fg-3);
+}
+.asst-ib {
+	width: 28px;
+	height: 28px;
+	border-radius: 6px;
+	display: inline-grid;
+	place-items: center;
+	color: var(--fg-3);
+	flex: none;
+}
+.asst-ib:hover {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.asst-ib[aria-pressed="true"] {
+	color: var(--fg);
+	background: var(--surface-2);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.asst-ib .i {
+	width: 15px;
+	height: 15px;
+}
+.asst-lnk {
+	color: var(--accent);
+	font-weight: 500;
+	text-decoration: none;
+}
+.asst-lnk:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+/* ---- chat rail ---- */
+.asst-rail {
+	flex: none;
+	width: var(--asst-rail);
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	border-right: 1px solid var(--line);
+	background: var(--bg);
+	z-index: 3;
+}
+.asst-rail-h {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 10px 4px;
+}
+.asst-search {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--surface);
+	color: var(--fg-3);
+	min-width: 0;
+}
+.asst-search:focus-within {
+	border-color: var(--fg-3);
+}
+.asst-search input {
+	flex: 1;
+	min-width: 0;
+	background: none;
+	border: 0;
+	outline: 0;
+	color: var(--fg);
+	font-size: 12.5px;
+}
+.asst-search input:focus-visible {
+	outline: 0;
+}
+.asst-search .i {
+	width: 13px;
+	height: 13px;
+}
+.asst-list {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 0 6px 8px;
+}
+/* the group headings are the sidebar heading (`nv-h`): a little air above each group */
+.asst-list .nv-h {
+	padding-top: 10px;
+}
+.asst-row {
+	position: relative;
+	display: flex;
+	align-items: stretch;
+	border-radius: 6px;
+}
+.asst-row:hover,
+.asst-row:focus-within {
+	background: var(--hover);
+}
+.asst-row.is-active {
+	background: var(--surface-2);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.asst-rb {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: flex-start;
+	gap: 9px;
+	padding: 7px 8px;
+	border-radius: 6px;
+	text-align: left;
+}
+.asst-rt {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.asst-rt b {
+	font-weight: 500;
+	font-size: 12.5px;
+	letter-spacing: -0.005em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.asst-rs {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 11px;
+	color: var(--fg-3);
+	white-space: nowrap;
+}
+.asst-rs .mono {
+	font-size: 11px;
+}
+.asst-rs .asst-need {
+	color: var(--warn);
+	font-weight: 500;
+}
+.asst-rx {
+	display: grid;
+	position: absolute;
+	right: 4px;
+	top: 6px;
+	width: 24px;
+	height: 24px;
+	border-radius: 5px;
+	place-items: center;
+	color: var(--fg-3);
+	background: var(--hover);
+}
+.asst-rx .i {
+	width: 13px;
+	height: 13px;
+}
+/* The row's menu button: on a fine pointer it shows while the row is hovered or has focus (or its menu is open); on touch it is always there. */
+@media (hover: hover) and (pointer: fine) {
+	.asst-rx {
+		opacity: 0;
+	}
+	.asst-row:hover .asst-rx,
+	.asst-row:focus-within .asst-rx,
+	.asst-rx[data-state="open"] {
+		opacity: 1;
+	}
+}
+.asst-rx:hover {
+	color: var(--fg);
+}
+/* On touch the menu button is always shown at the row's right end: the title stops short of it, so it cannot hide the title's end. */
+@media (hover: none), (pointer: coarse) {
+	.asst-rb {
+		padding-right: 32px;
+	}
+}
+.asst-none {
+	padding: 14px 10px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.asst-none p {
+	margin: 0 0 8px;
+}
+
+.asst-sd {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	align-self: center;
+	border-radius: 50%;
+	box-shadow: inset 0 0 0 1.5px var(--fg-3);
+}
+.asst-sd.is-run {
+	background: var(--accent);
+	box-shadow: none;
+	animation: asst-pulse 1.6s ease-out 5;
+}
+.asst-sd.is-need {
+	background: var(--warn);
+	box-shadow: none;
+}
+.asst-sd.is-done {
+	background: var(--ok);
+	box-shadow: none;
+}
+.asst-sd.is-bad {
+	background: var(--bad);
+	box-shadow: none;
+}
+@keyframes asst-pulse {
+	0% {
+		box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.55);
+	}
+	100% {
+		box-shadow: 0 0 0 7px rgba(var(--accent-rgb), 0);
+	}
+}
+
+.asst-rail-f {
+	flex: none;
+	padding: 6px 6px 8px;
+	border-top: 1px solid var(--line);
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.asst-rl {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	height: 28px;
+	padding: 0 8px;
+	border-radius: 6px;
+	color: var(--fg-2);
+	font-size: 12.5px;
+}
+.asst-rl:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.asst-rl[aria-current="true"] {
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.asst-rl .i {
+	width: 14px;
+	height: 14px;
+	color: var(--fg-3);
+}
+.asst-month {
+	padding: 8px 8px 0;
+	font-size: 11px;
+	color: var(--fg-3);
+	line-height: 1.4;
+}
+.asst-month .mono {
+	color: var(--fg-2);
+}
+.asst-month.is-warn .mono {
+	color: var(--warn);
+}
+
+.asst-rail.is-slim {
+	width: 52px;
+}
+.asst-rail.is-slim .asst-search,
+.asst-rail.is-slim .asst-list .nv-h,
+.asst-rail.is-slim .asst-rt,
+.asst-rail.is-slim .asst-rx,
+.asst-rail.is-slim .asst-rl span,
+.asst-rail.is-slim .asst-month,
+.asst-rail.is-slim .asst-new span {
+	display: none;
+}
+.asst-rail.is-slim .asst-rail-h {
+	padding: 10px 8px 4px;
+}
+.asst-rail.is-slim .asst-new {
+	width: 36px;
+	padding: 0;
+}
+.asst-rail.is-slim .asst-list {
+	padding: 4px 8px;
+}
+.asst-rail.is-slim .asst-rb {
+	justify-content: center;
+	padding: 10px 0;
+}
+.asst-rail.is-slim .asst-sd {
+	margin: 0;
+	width: 10px;
+	height: 10px;
+}
+.asst-rail.is-slim .asst-rl {
+	justify-content: center;
+	padding: 0;
+}
+.asst-scrim {
+	display: none;
+}
+
+/* ---- main column: header ---- */
+.asst-main {
+	container: asstm / inline-size;
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	position: relative;
+	background: var(--surface);
+}
+.asst-hd {
+	flex: none;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 8px 14px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	min-height: 52px;
+}
+.asst-hd-l {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.asst-ttl {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	line-height: 1.25;
+}
+.asst-ttl b {
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.asst-ttl span {
+	font-size: 11.5px;
+	color: var(--fg-3);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.asst-hd-c,
+.asst-hd-a {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.asst-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 28px;
+	padding: 0 9px 0 10px;
+	border: 1px solid var(--line-2);
+	border-radius: 7px;
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--fg);
+	white-space: nowrap;
+}
+.asst-chip:hover:not(:disabled) {
+	border-color: var(--fg-3);
+	background: var(--hover);
+}
+.asst-chip .i {
+	width: 12px;
+	height: 12px;
+	color: var(--fg-3);
+}
+.asst-chip.is-grant {
+	border-color: var(--accent-line);
+	background: var(--accent-soft);
+}
+.asst-chip.is-grant .i {
+	color: var(--accent);
+}
+.asst-chip.is-auto {
+	color: var(--warn);
+	border-color: var(--warn);
+	background: var(--warn-soft);
+}
+.asst-seg {
+	display: inline-flex;
+	padding: 2px;
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	background: var(--surface);
+	flex: none;
+}
+.asst-seg button {
+	height: 22px;
+	padding: 0 9px;
+	border-radius: 5px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--fg-3);
+	white-space: nowrap;
+}
+.asst-seg button:hover:not(:disabled) {
+	color: var(--fg);
+}
+.asst-seg button[aria-pressed="true"] {
+	background: var(--surface-2);
+	color: var(--fg);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.asst-seg button.is-auto {
+	color: var(--warn);
+}
+.asst-seg button.is-auto:hover:not(:disabled) {
+	color: var(--warn);
+	background: var(--warn-soft);
+}
+.asst-seg button.is-auto[aria-pressed="true"] {
+	background: var(--warn-soft);
+	color: var(--warn);
+	box-shadow: inset 0 0 0 1px var(--warn);
+}
+.asst-cost {
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 9px;
+	border-radius: 7px;
+	border: 1px solid var(--line);
+	background: var(--surface-2);
+	font-size: 12px;
+	color: var(--fg-2);
+	white-space: nowrap;
+}
+.asst-cost.is-warn {
+	color: var(--warn);
+	border-color: var(--warn);
+	background: var(--warn-soft);
+}
+.asst-cost.is-live::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--accent);
+	margin-right: 7px;
+	animation: asst-blink 1.2s ease-in-out 6;
+}
+@keyframes asst-blink {
+	50% {
+		opacity: 0.3;
+	}
+}
+.asst-stop {
+	color: var(--bad);
+	border-color: var(--bad-line);
+}
+.asst-stop:hover {
+	background: var(--bad-pill);
+	border-color: var(--bad);
+}
+
+/* ---- banners ---- */
+.asst-bns {
+	flex: none;
+}
+.asst-bn {
+	flex: none;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 9px 14px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12.5px;
+	line-height: 1.45;
+	background: var(--surface-2);
+}
+.asst-bn > .i {
+	margin-top: 1px;
+}
+.asst-bn.is-warn {
+	background: var(--warn-soft);
+}
+.asst-bn.is-warn > .i {
+	color: var(--warn);
+}
+.asst-bn.is-bad {
+	background: var(--bad-pill);
+}
+.asst-bn.is-bad > .i {
+	color: var(--bad);
+}
+.asst-bn-t {
+	flex: 1 1 240px;
+	min-width: 0;
+	color: var(--fg-2);
+}
+.asst-bn-t b {
+	color: var(--fg);
+	font-weight: 600;
+	margin-right: 6px;
+}
+.asst-bn-a {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+
+/* ---- thread ---- */
+.asst-body {
+	flex: 1;
+	min-height: 0;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+}
+.asst-thread {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+}
+.asst-col {
+	width: 100%;
+	min-height: 100%;
+	padding: 14px 14px 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.asst-msg {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	animation: asst-rise 0.18s var(--ease);
+}
+/* The copy button under an answer: quiet. On a fine pointer it shows while the answer is hovered or the button has keyboard focus; on
+   touch it is always there. */
+.asst-copy {
+	align-self: flex-start;
+	height: 24px;
+	padding: 0 8px;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+@media (hover: hover) and (pointer: fine) {
+	.asst-copy {
+		opacity: 0;
+	}
+	.asst-msg:hover .asst-copy,
+	.asst-copy:focus-visible {
+		opacity: 1;
+	}
+}
+@keyframes asst-rise {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+.asst-cap {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 10px 0 -3px;
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.asst-cap b {
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.asst-user .asst-ut {
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 10px 14px;
+	font-size: 13.5px;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.asst-user .asst-cap {
+	margin-top: 14px;
+}
+.asst-atts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.asst-att {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 24px;
+	padding: 0 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--surface);
+	font-size: 12px;
+	color: var(--fg-2);
+	max-width: 260px;
+}
+a.asst-att:hover {
+	color: var(--fg);
+	border-color: var(--fg-3);
+}
+.asst-att .i {
+	width: 13px;
+	height: 13px;
+	color: var(--fg-3);
+}
+.asst-att > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.asst-att.is-bad {
+	border-color: var(--bad-line);
+	background: var(--bad-soft);
+	max-width: 100%;
+	height: auto;
+	min-height: 24px;
+	flex-wrap: wrap;
+}
+.asst-att > .asst-att-bad {
+	color: var(--bad);
+	white-space: normal;
+}
+.asst-att-pic {
+	width: 18px;
+	height: 18px;
+	border-radius: 3px;
+	object-fit: cover;
+}
+.asst-att button {
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.asst-att button:hover {
+	background: var(--line);
+	color: var(--fg);
+}
+.asst-pic {
+	display: block;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	overflow: hidden;
+}
+.asst-pic img {
+	display: block;
+	max-width: 160px;
+	max-height: 120px;
+	object-fit: cover;
+}
+
+/* the Assistant's text: Markdown, plain on the surface */
+.asst-say {
+	font-size: 13.5px;
+	line-height: 1.62;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+.asst-say > div > * + * {
+	margin-top: 8px;
+}
+.asst-say code {
+	font-family: var(--font-mono);
+	font-size: 0.9em;
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	padding: 0 4px;
+}
+.asst-say pre {
+	padding: 8px 10px;
+	overflow-x: auto;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--code-bg);
+}
+.asst-say pre code {
+	background: none;
+	border: 0;
+	padding: 0;
+	font-size: 12px;
+}
+.asst-say ul,
+.asst-say ol {
+	padding-left: 22px;
+}
+.asst-say ul {
+	list-style: disc;
+}
+.asst-say ol {
+	list-style: decimal;
+}
+.asst-say a {
+	color: var(--accent);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
+.asst-say h1,
+.asst-say h2,
+.asst-say h3,
+.asst-say h4 {
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.asst-say h1 {
+	font-size: 17px;
+}
+.asst-say h2 {
+	font-size: 15.5px;
+}
+.asst-say h3,
+.asst-say h4 {
+	font-size: 14px;
+}
+.asst-say blockquote {
+	padding-left: 12px;
+	border-left: 2px solid var(--line-2);
+	color: var(--fg-2);
+}
+.asst-say table {
+	border-collapse: collapse;
+	font-size: 12.5px;
+}
+.asst-say th,
+.asst-say td {
+	border: 1px solid var(--line);
+	padding: 4px 8px;
+	text-align: left;
+}
+
+/* tool rows */
+.asst-m-tool {
+	margin: -3px 0;
+}
+.asst-tool {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	height: 28px;
+	padding: 0 8px;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	color: var(--fg-2);
+	font-size: 12.5px;
+	text-align: left;
+}
+.asst-tool:hover {
+	background: var(--surface-2);
+}
+.asst-tool[aria-expanded="true"] {
+	background: var(--surface-2);
+	border-color: var(--line);
+	border-bottom-color: transparent;
+	border-bottom-left-radius: 0;
+	border-bottom-right-radius: 0;
+}
+.asst-tool .i {
+	width: 14px;
+	height: 14px;
+	color: var(--fg-3);
+}
+.asst-ti {
+	display: inline-flex;
+}
+.asst-tv {
+	flex: none;
+	color: var(--fg);
+	font-weight: 500;
+}
+.asst-tt {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 0 1 auto;
+}
+.asst-tr {
+	flex: 1 1 0;
+	min-width: 0;
+	color: var(--fg-3);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.asst-tr::before {
+	content: "\00b7\00a0";
+}
+.asst-tc {
+	display: inline-flex;
+}
+.asst-tc .i {
+	width: 12px;
+	height: 12px;
+	transition: transform 0.12s;
+}
+.asst-tool[aria-expanded="true"] .asst-tc .i {
+	transform: rotate(90deg);
+}
+.asst-tool.is-run .asst-ti .i {
+	color: var(--accent);
+}
+.asst-tool.is-fail .asst-ti .i,
+.asst-tool.is-fail .asst-tr {
+	color: var(--bad);
+}
+.asst-tx {
+	border: 1px solid var(--line);
+	border-top: 0;
+	border-radius: 0 0 6px 6px;
+	background: var(--code-bg);
+	padding: 8px 10px;
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	line-height: 1.6;
+	color: var(--fg-2);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 320px;
+	overflow: auto;
+}
+
+/* step cards: the real screenshot with the click marked */
+.asst-step {
+	margin: 2px 0;
+	width: 100%;
+	max-width: 380px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	overflow: hidden;
+	background: var(--surface);
+}
+.asst-step.is-big {
+	max-width: 100%;
+}
+.asst-step-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	font-size: 12.5px;
+	border-bottom: 1px solid var(--line);
+}
+.asst-step-h b {
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+}
+.asst-step-h .dim {
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+	flex: 1;
+	text-align: right;
+	font-family: var(--font-mono);
+	font-size: 11px;
+}
+.asst-sn {
+	flex: none;
+	min-width: 20px;
+	height: 20px;
+	padding: 0 5px;
+	border-radius: 99px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font: 600 11px / 20px var(--font-mono);
+	text-align: center;
+}
+.asst-shot {
+	position: relative;
+	display: block;
+	width: 100%;
+	padding: 0;
+	background: var(--code-bg);
+	cursor: zoom-in;
+	overflow: hidden;
+}
+.asst-step.is-big .asst-shot {
+	cursor: zoom-out;
+}
+.asst-shot img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+.asst-shot.is-none {
+	padding: 22px 12px;
+	text-align: center;
+	color: var(--fg-3);
+	font-size: 12px;
+	cursor: default;
+}
+.asst-step-f {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 5px 10px;
+	border-top: 1px solid var(--line);
+	font-size: 11px;
+	color: var(--fg-3);
+	font-family: var(--font-mono);
+}
+.asst-mk {
+	position: absolute;
+	width: 0;
+	height: 0;
+	pointer-events: none;
+}
+.asst-mk::before {
+	content: "";
+	position: absolute;
+	left: -13px;
+	top: -13px;
+	width: 26px;
+	height: 26px;
+	border-radius: 50%;
+	border: 2px solid var(--accent);
+	background: var(--accent-soft);
+	box-shadow: 0 0 0 2px var(--surface);
+}
+.asst-mk::after {
+	content: "";
+	position: absolute;
+	left: -2px;
+	top: -2px;
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--accent);
+}
+.asst-mk b {
+	position: absolute;
+	left: 10px;
+	top: -24px;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 4px;
+	border-radius: 99px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font: 600 10px / 16px var(--font-mono);
+	text-align: center;
+}
+
+/* the reason a run failed, from the stored error part */
+.asst-fail {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	width: 100%;
+	padding: 9px 12px;
+	border: 1px solid var(--bad);
+	border-radius: 8px;
+	background: var(--bad-pill);
+	font-size: 12.5px;
+	line-height: 1.45;
+	color: var(--fg-2);
+}
+.asst-fail .i {
+	flex: none;
+	width: 14px;
+	height: 14px;
+	margin-top: 1px;
+	color: var(--bad);
+}
+
+/* approval card */
+.asst-ap {
+	width: 100%;
+	border: 1px solid var(--warn);
+	border-radius: 8px;
+	background: var(--warn-soft);
+	padding: 11px 14px 12px;
+}
+.asst-ap-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--warn);
+	letter-spacing: 0.01em;
+}
+.asst-ap-h .i {
+	width: 14px;
+	height: 14px;
+}
+.asst-ap-t {
+	margin: 6px 0 2px;
+	font-size: 13.5px;
+	font-weight: 500;
+	line-height: 1.45;
+}
+.asst-ap-b {
+	margin-top: 4px;
+	color: var(--fg-2);
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+.asst-claim {
+	color: var(--fg-3);
+	font-style: italic;
+}
+.asst-ap-a {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 11px;
+}
+.asst-ap-n {
+	margin-top: 8px;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.asst-ap-n.is-bad {
+	color: var(--bad);
+}
+.asst-ap.is-done {
+	border-color: var(--line-2);
+	background: var(--surface);
+}
+.asst-ap.is-done .asst-ap-h {
+	color: var(--fg-2);
+}
+.asst-ap.is-done.is-allow .asst-ap-h .i {
+	color: var(--ok);
+}
+.asst-ap.is-done.is-deny .asst-ap-h .i {
+	color: var(--bad);
+}
+.asst-ap.is-done .asst-ap-t {
+	font-size: 12.5px;
+	font-weight: 400;
+	color: var(--fg-2);
+}
+.asst-sh {
+	margin-top: 9px;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--code-bg);
+	overflow: hidden;
+}
+.asst-sh-h {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 10px;
+	border-bottom: 1px solid var(--line);
+	font-family: var(--font-mono);
+	font-size: 11px;
+	color: var(--warn);
+}
+.asst-sh-h .i {
+	width: 12px;
+	height: 12px;
+}
+.asst-ap.is-done .asst-sh-h {
+	color: var(--fg-3);
+}
+.asst-sh pre {
+	margin: 0;
+	padding: 8px 10px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	line-height: 1.6;
+	color: var(--fg);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.asst-sh pre i {
+	font-style: normal;
+	color: var(--fg-3);
+	user-select: none;
+}
+.asst-sh pre.is-out {
+	border-top: 1px solid var(--line);
+	color: var(--fg-2);
+	font-size: 11.5px;
+	white-space: pre;
+	overflow-x: auto;
+}
+
+/* the card of a file tool: the change itself (ApprovalDetails) */
+.asst-fd-body {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 10px;
+}
+.asst-fd-body pre {
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: 4px;
+	max-height: 220px;
+	overflow: auto;
+}
+.asst-fd-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px;
+}
+.asst-fd-path {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+.asst-fd-arrow {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.asst-fd-meta {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.asst-fd-warn {
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--warn);
+}
+.asst-fd-list {
+	margin: 0;
+	padding-left: 18px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.asst-fd-diff .dkr-diff {
+	max-height: 260px;
+	border-radius: 4px;
+}
+.asst-fd-diff .dkr-nodiff {
+	padding: 8px;
+}
+
+/* system lines, working dots */
+.asst-sys {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 8px 0;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.asst-sys::before,
+.asst-sys::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid var(--line);
+}
+.asst-sys span {
+	max-width: 70%;
+	text-align: center;
+}
+.asst-sys.is-warn {
+	color: var(--warn);
+}
+.asst-work {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 2px 0;
+	color: var(--fg-3);
+	font-size: 12.5px;
+}
+.asst-work i {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--fg-3);
+	animation: asst-dots 1.2s infinite ease-in-out;
+}
+.asst-work i:nth-child(2) {
+	animation-delay: 0.15s;
+}
+.asst-work i:nth-child(3) {
+	animation-delay: 0.3s;
+}
+@keyframes asst-dots {
+	0%,
+	80%,
+	100% {
+		opacity: 0.25;
+	}
+	40% {
+		opacity: 1;
+	}
+}
+
+/* empty state */
+.asst-empty {
+	max-width: 560px;
+	margin: 0 auto;
+	padding: 9vh 22px 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.asst-empty h2 {
+	margin: 0;
+	font-size: 20px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+}
+.asst-empty > p {
+	margin: 0 0 14px;
+	color: var(--fg-3);
+	line-height: 1.55;
+}
+.asst-sg {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-top: 2px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	text-align: left;
+	color: var(--fg-2);
+}
+.asst-sg:hover {
+	border-color: var(--line-2);
+	background: var(--hover);
+	color: var(--fg);
+}
+.asst-sg .i {
+	color: var(--fg-3);
+}
+.asst-sg b {
+	display: block;
+	font-weight: 500;
+	color: var(--fg);
+}
+.asst-sg:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+.asst-sg:disabled:hover {
+	border-color: var(--line);
+	background: none;
+	color: var(--fg-2);
+}
+.asst-sg span {
+	font-size: 12.5px;
+}
+.asst-jump {
+	position: absolute;
+	left: 50%;
+	bottom: 10px;
+	transform: translateX(-50%);
+	z-index: 4;
+}
+
+/* ---- prompt bar ---- */
+.asst-comp {
+	flex: none;
+	padding: 6px 14px 12px;
+}
+.asst-comp-in {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.asst-busy {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 8px;
+	background: var(--surface-2);
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.asst-busy > .i {
+	color: var(--accent);
+}
+.asst-busy b {
+	color: var(--fg);
+	font-weight: 500;
+}
+.asst-box {
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+	transition: border-color 0.12s;
+}
+.asst-box:focus-within {
+	border-color: var(--fg-3);
+}
+.asst-box.is-off {
+	background: var(--surface-2);
+}
+.asst-box.is-drop {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.asst-ta {
+	display: block;
+	width: 100%;
+	border: 0;
+	outline: 0;
+	resize: none;
+	background: none;
+	padding: 10px 12px 2px;
+	line-height: 1.5;
+	font-size: 13.5px;
+	color: var(--fg);
+}
+.asst-ta:disabled {
+	cursor: not-allowed;
+}
+.asst-ta:focus-visible {
+	outline: 0;
+}
+.asst-ta::placeholder {
+	color: var(--fg-3);
+}
+.asst-box-a {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 8px 10px 0;
+}
+.asst-box-f {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 6px 6px;
+}
+.asst-hint {
+	margin-left: auto;
+	margin-right: 8px;
+	font-size: 11px;
+	color: var(--fg-3);
+	white-space: nowrap;
+}
+.asst-bar {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin-left: 4px;
+	min-width: 0;
+}
+.asst-bar .asst-chip {
+	height: 26px;
+}
+@container asstm (max-width: 700px) {
+	.asst-hint {
+		display: none;
+	}
+	.asst-box-f > .btn {
+		margin-left: auto;
+	}
+}
+
+/* the sheet of the phone chip */
+.asst-sheet {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.asst-sheet-g {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.asst-sheet-i {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 9px 12px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	text-align: left;
+}
+.asst-sheet-i span {
+	font-size: 12px;
+	color: var(--fg-3);
+	line-height: 1.4;
+}
+.asst-sheet-i[aria-pressed="true"] {
+	border-color: var(--fg-3);
+	background: var(--surface-2);
+}
+.asst-sheet-i.is-auto b {
+	color: var(--warn);
+}
+.asst-sheet-i.is-auto[aria-pressed="true"] {
+	border-color: var(--warn);
+	background: var(--warn-soft);
+}
+
+/* ---- console slot (the pane itself is milestone A9) ---- */
+.asst-cn {
+	flex: 0 0 46%;
+	min-width: 320px;
+	max-width: 880px;
+	display: flex;
+	flex-direction: column;
+	border-left: 1px solid var(--line);
+	background: var(--bg);
+	position: relative;
+	z-index: 1;
+}
+.asst-cn-ph {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 24px;
+	text-align: center;
+	color: var(--fg-3);
+}
+.asst-cn-ph b {
+	color: var(--fg-2);
+	font-weight: 500;
+}
+.asst-cn-x {
+	display: none;
+	position: absolute;
+	top: 6px;
+	right: 6px;
+}
+
+/* ---- panes slot (memory, house rules, settings: milestone A10) ---- */
+.asst-pn {
+	position: absolute;
+	inset: 0;
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	background: var(--surface);
+}
+.asst-pn-h {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 52px;
+	padding: 0 12px;
+	border-bottom: 1px solid var(--line);
+}
+.asst-pn-h b {
+	font-size: 14px;
+	font-weight: 600;
+}
+.asst-pn-b {
+	flex: 1;
+	min-height: 0;
+	position: relative;
+	overflow: auto;
+}
+.asst-pn-ph {
+	padding: 40px 24px;
+	color: var(--fg-3);
+	text-align: center;
+}
+
+/* ---- narrow window ---- */
+@container asstm (max-width: 520px) {
+	.asst-hint {
+		display: none;
+	}
+	.asst-hd {
+		padding: 8px 10px;
+	}
+}
+
+/* ---- phone: the rail becomes a sheet, the console a full-screen sheet ---- */
+.asst.is-phone .asst-rail {
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: min(86%, 320px);
+	transform: translateX(-102%);
+	transition: transform 0.2s var(--ease);
+	box-shadow: var(--shadow-dlg);
+	z-index: 20;
+}
+.asst.is-phone.rail-sheet .asst-rail {
+	transform: none;
+}
+.asst.is-phone.rail-sheet .asst-scrim {
+	display: block;
+	position: absolute;
+	inset: 0;
+	z-index: 19;
+	background: var(--scrim);
+}
+.asst.is-phone .asst-rail.is-slim {
+	width: min(86%, 320px);
+}
+.asst.is-phone .asst-cn {
+	position: absolute;
+	inset: 0;
+	z-index: 25;
+	flex: none;
+	width: 100%;
+	max-width: none;
+	min-width: 0;
+	border-left: 0;
+}
+.asst.is-phone .asst-cn-x {
+	display: inline-grid;
+}
+.asst.is-phone .asst-hint,
+.asst.is-phone .asst-hd-c .asst-chip span {
+	display: none;
+}
+/* The classic page sits inside the shell's .wrap (16px each side on a phone): cancel it so the chat runs edge to edge. */
+.asst.is-page.is-phone {
+	width: calc(100% + 32px);
+	margin-inline: -16px;
+}
+.asst.is-phone .asst-col {
+	padding: 12px 14px 20px;
+}
+.asst.is-phone .asst-comp {
+	padding: 6px 10px 10px;
+}
+.asst.is-phone .asst-step {
+	max-width: 100%;
+}
+.asst.is-phone .asst-hd {
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+.asst.is-phone .asst-hd-c {
+	grid-column: 1 / -1;
+	grid-row: 2;
+	flex-wrap: wrap;
+}
+
+fieldset.asst-seg,
+fieldset.asst-sheet-g {
+	margin: 0;
+	min-width: 0;
+}
+fieldset.asst-sheet-g {
+	padding: 0;
+	border: 0;
+}
+
+/* web access (docs/superpowers/specs/2026-11-22-assistant-web-access-design.md): the card of the web gate and the sources of an answer */
+.asst-web-why {
+	padding: 8px 10px;
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+.asst-web-q {
+	margin: 0;
+	padding: 0 10px 8px 28px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	line-height: 1.6;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.asst-src {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+	margin: 8px 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.asst-src a {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 5px;
+	padding: 1px 7px;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	color: var(--fg-2);
+	text-decoration: none;
+	max-width: 100%;
+}
+.asst-src-plain {
+	display: inline-flex;
+	align-items: baseline;
+	gap: 5px;
+	padding: 1px 7px;
+	border: 1px dashed var(--line-2);
+	border-radius: 999px;
+	color: var(--fg-3);
+	max-width: 100%;
+}
+.asst-src a:hover {
+	border-color: var(--fg-3);
+	background: var(--hover);
+	color: var(--fg);
+}
+.asst-src b,
+.asst-src-plain b {
+	font-weight: 600;
+	color: var(--fg-3);
+}
+.asst-src em,
+.asst-src-plain em {
+	font-style: normal;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.asst-chip.is-web {
+	border-color: var(--accent-line);
+	background: var(--accent-soft);
+}
+.asst-chip.is-web.is-off {
+	border-color: var(--line-2);
+	background: transparent;
+	color: var(--fg-3);
+}
+.asst-chip.is-web.is-off .i {
+	color: var(--fg-3);
+}
+.asst-chip.is-web .i {
+	color: var(--accent);
+}
+
+/* ---- in a native app frame (native UI 9.9) ----------------------------------------------------------------------- */
+/* The frame decides the layout (`data-native` on .asst, from the frame's width, not the viewport's): "wide" has the chat rail in
+   the window's sidebar column and the chat, with its console pane, as the whole box; "compact" (a narrow window, the phone) shows
+   one screen at a time: the rail as the list, a chat, a pane, or the console. */
+.asst-rail[hidden],
+.asst-main[hidden] {
+	display: none;
+}
+.wm-body.view:has(.asst) {
+	padding: 0;
+	overflow: hidden;
+}
+.nx-frame[data-app-frame="assistant"] > .nx-side {
+	padding: 0;
+	overflow: hidden;
+	background: var(--bg);
+}
+.nx-frame[data-app-frame="assistant"]:has(> .nx-side) > .nx-main {
+	padding: 0;
+	overflow: hidden;
+}
+.asst-side {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+.asst-side > .asst-rail {
+	flex: 1;
+	width: 100%;
+	border-right: 0;
+	background: transparent;
+}
+/* A compact frame: the rail is the list screen, full width (the classic phone has it as a sheet). */
+.asst[data-native="compact"] .asst-rail {
+	position: static;
+	flex: 1;
+	width: 100%;
+	transform: none;
+	box-shadow: none;
+	border-right: 0;
+	background: var(--surface);
+}
+/* The phone's navigation bar has the chat's title and the pane's; the header keeps the state line. A narrow desktop window has no
+   navigation bar: its pane header keeps the way back to the list. */
+.asst[data-native="compact"] .asst-ttl b,
+.asst[data-native="compact"][data-host="phone"] .asst-pn-h {
+	display: none;
+}
+/* The soft keyboard covers the bottom of the page: the composer stays above it (--kb is written by the phone shell). */
+.asst[data-native="compact"] .asst-comp {
+	margin-bottom: var(--kb, 0px);
+}
+/* The console screen is immersive: it runs under the status bar and the home indicator. */
+.asst[data-native="compact"] .asst-cn {
+	padding-top: env(safe-area-inset-top, 0px);
+	padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+/* On the phone the page sits in the screen's scrolling area (large title above, the dock below): it fills what is left. */
+.nx-scroll:has(> .asst) {
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	padding: 0;
+}
+.nx-scroll:has(> .asst) > .nx-large {
+	flex: none;
+	padding-inline: 16px;
+}
+.nx-scroll:has(> .asst) > .asst {
+	flex: 1;
+	min-height: 0;
+	height: auto;
+}

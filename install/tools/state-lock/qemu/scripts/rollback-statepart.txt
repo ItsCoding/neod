@@ -1,0 +1,12 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+printf '%s\n' 'dry run password one 2026' "rollback $(basename ${SSD}2)" > /tmp/ans-rb
+date +%s > /tmp/rollback-start
+#timeout 9000
+echo "=== rollback --state-part after the stop in step 5 (after luksFormat)"
+neo-rollback --root ${SSD}2 --usb $USB --state-part ${SSD}3 < /tmp/ans-rb > /tmp/rollback.log 2>&1; echo "RB_RC=$?"
+tail -n 30 /tmp/rollback.log | cut -c1-300
+echo "rollback seconds: $(( $(date +%s) - $(cat /tmp/rollback-start) ))"
+parted -ms ${SSD} unit B print
+echo "STICK DONE"

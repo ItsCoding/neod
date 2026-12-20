@@ -1,0 +1,79 @@
+import type { DockerDriver, NetworkRecord } from "@neo/host";
+import {
+	cidrOverlaps,
+	DOCKER_PROXY_NETWORK,
+	type DockerNetwork,
+	NeoError,
+	type NetworkCreateInput,
+	type StackName,
+} from "@neo/shared";
+
+/** Networks Docker or neo own: they cannot be removed in the panel. */
+const SYSTEM = new Set(["bridge", "host", "none", DOCKER_PROXY_NETWORK]);
+
+/** Networks: list with the system flags, create with an overlap check against every existing network, remove. */
+export class NetworkService {
+	constructor(private readonly docker: DockerDriver) {}
+
+	async list(): Promise<DockerNetwork[]> {
+		return (await this.docker.networks())
+			.map(
+				(n): DockerNetwork => ({
+					id: n.id,
+					name: n.name,
+					driver: n.driver,
+					subnet: n.subnets[0]?.subnet ?? null,
+					gateway: n.subnets[0]?.gateway ?? null,
+					internal: n.internal,
+					stack: (n.labels["com.docker.compose.project"] ??
+						null) as StackName | null,
+					containers: n.containers.length,
+					system: SYSTEM.has(n.name),
+					neoManaged: n.labels["dev.neo.managed"] === "1",
+				}),
+			)
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	async create(input: NetworkCreateInput): Promise<void> {
+		const existing: NetworkRecord[] = await this.docker.networks();
+		if (existing.some((n) => n.name === input.name))
+			throw new NeoError(
+				"CONFLICT",
+				`A network named ${input.name} exists already`,
+			);
+		if (input.subnet) {
+			const subnet = input.subnet;
+			const clash = existing.find((n) =>
+				n.subnets.some((s) => cidrOverlaps(subnet, s.subnet)),
+			);
+			if (clash)
+				throw new NeoError(
+					"CONFLICT",
+					`${subnet} overlaps the network ${clash.name}`,
+				);
+		}
+		await this.docker.createNetwork({
+			name: input.name,
+			...(input.subnet ? { subnet: input.subnet } : {}),
+			internal: input.internal,
+			labels: { "dev.neo.managed": "1" },
+		});
+	}
+
+	async remove(name: string): Promise<void> {
+		if (SYSTEM.has(name))
+			throw new NeoError(
+				"CONFLICT",
+				`${name} is a system network and cannot be removed`,
+			);
+		const network = (await this.docker.networks()).find((n) => n.name === name);
+		if (!network) throw new NeoError("NOT_FOUND", "No such network");
+		if (network.containers.length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`${name} is used by ${network.containers.length} container${network.containers.length === 1 ? "" : "s"}`,
+			);
+		await this.docker.removeNetwork(name);
+	}
+}

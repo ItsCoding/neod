@@ -1,0 +1,25 @@
+{
+	"name": "app",
+	"version": "0.0.0",
+	"private": true,
+	"license": "MIT-0",
+	"type": "module",
+	"scripts": {
+		"dev": "PORT=5173 DB_PATH=./data/app.db node --watch server/index.ts",
+		"start": "node server/index.ts",
+		"test": "vitest run",
+		"build": "tsc --noEmit"
+	},
+	"engines": {
+		"node": ">=24"
+	},
+	"dependencies": {
+		"@hono/node-server": "^2.1.11",
+		"hono": "^5.0.2"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.12",
+		"typescript": "^7.0.2",
+		"vitest": "^5.1.2"
+	}
+}

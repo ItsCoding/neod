@@ -1,0 +1,6 @@
+ Name                   Path
+------------------------------------------------------------------------------
+ fx-linux-disk0.qcow2   /var/lib/libvirt/images/neo-vms/fx-linux-disk0.qcow2
+ fx-win11-disk0.qcow2   /var/lib/libvirt/images/neo-vms/fx-win11-disk0.qcow2
+ fx-win11-disk1.qcow2   /var/lib/libvirt/images/neo-vms/fx-win11-disk1.qcow2
+

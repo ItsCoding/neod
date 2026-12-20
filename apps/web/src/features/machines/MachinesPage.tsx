@@ -1,0 +1,257 @@
+import type { Machine } from "@neo/shared";
+import { useMemo, useState } from "react";
+import "./machines.css";
+import { NavLink } from "@/components/shell/nav";
+import { Chip } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, Skeleton } from "@/components/ui/empty";
+import { Input } from "@/components/ui/fields";
+import { PageHeader } from "@/components/ui/page-header";
+import { RetryButton } from "@/components/ui/retry-button";
+import { Segmented } from "@/components/ui/segmented";
+import { Tabs } from "@/components/ui/tabs";
+import { CapacityCard } from "@/features/machines/CapacityCard";
+import { useMachinesChrome } from "@/features/machines/chrome";
+import { formatMemoryMiB } from "@/features/machines/format";
+import {
+	byRunningThenName,
+	isRunningLike,
+} from "@/features/machines/list-model";
+import { MachineCards } from "@/features/machines/MachineCards";
+import { MachineTable } from "@/features/machines/MachineTable";
+import { usePowerControl } from "@/features/machines/PowerButtons";
+import { useCapacity, useIsoList } from "@/features/machines/queries";
+import { useMachines, useNow } from "@/features/machines/useMachines";
+import { useWideLayout } from "@/features/native/app-host";
+import { useScreen } from "@/features/native/ScreenChrome";
+
+type Filter = "all" | "running" | "stopped";
+
+const matchesFilter = (m: Machine, filter: Filter) =>
+	filter === "all" ||
+	(filter === "running" ? isRunningLike(m) : !isRunningLike(m));
+
+const matchesQuery = (m: Machine, query: string) => {
+	const needle = query.trim().toLowerCase();
+	if (!needle) return true;
+	return [m.name, m.title ?? "", m.os.label, m.ip ?? ""]
+		.join(" ")
+		.toLowerCase()
+		.includes(needle);
+};
+
+export function MachinesPage() {
+	const desktop = useWideLayout();
+	const { machines, status, error, retry } = useMachines();
+	const capacity = useCapacity();
+	const isoList = useIsoList();
+	const now = useNow();
+	const { request, dialog } = usePowerControl();
+	const [filter, setFilter] = useState<Filter>("all");
+	const [query, setQuery] = useState("");
+
+	const visible = useMemo(
+		() =>
+			// Running machines first, each group by name (the click dummy's order).
+			machines
+				.filter((m) => matchesFilter(m, filter) && matchesQuery(m, query))
+				.sort(byRunningThenName),
+		[machines, filter, query],
+	);
+	const counts: Record<Filter, number> = {
+		all: machines.length,
+		running: machines.filter(isRunningLike).length,
+		stopped: machines.length - machines.filter(isRunningLike).length,
+	};
+	const filterOptions: { value: Filter; label: string }[] = [
+		{ value: "all", label: "All" },
+		{ value: "running", label: "Running" },
+		{ value: "stopped", label: "Stopped" },
+	];
+
+	const subtitle = [
+		`${machines.length} ${machines.length === 1 ? "machine" : "machines"}`,
+		`${counts.running} running`,
+		...(capacity.data
+			? [
+					`${capacity.data.assignedVcpus} of ${capacity.data.threads} threads assigned`,
+					`${formatMemoryMiB(capacity.data.assignedMemoryMiB)} of ${formatMemoryMiB(capacity.data.memoryMiB)} RAM assigned`,
+				]
+			: []),
+	].join(" · ");
+
+	const isoCount = isoList.data?.length;
+
+	const chrome = useMachinesChrome();
+	useScreen({
+		title: "Machines",
+		subtitle,
+		actions: [
+			{
+				id: "new",
+				label: "New machine",
+				icon: "plus",
+				href: "/machines/new",
+				primary: true,
+			},
+		],
+	});
+
+	return (
+		<>
+			{chrome.native ? null : (
+				<PageHeader
+					title="Machines"
+					subtitle={subtitle}
+					primary={
+						<Button variant="primary" icon="plus" asChild>
+							<NavLink href="/machines/new">New machine</NavLink>
+						</Button>
+					}
+				/>
+			)}
+			{chrome.ownTabs ? (
+				<Tabs
+					label="Machines and library"
+					className="tabs-flush"
+					value="machines"
+					items={[
+						{
+							id: "machines",
+							label: "Machines",
+							href: "/machines",
+							count: machines.length,
+						},
+						{
+							id: "library",
+							label: "ISO library",
+							href: "/machines/library",
+							count: isoCount,
+						},
+					]}
+				/>
+			) : null}
+
+			{status === "reconnecting" && machines.length > 0 ? (
+				<p className="dim t12" role="status">
+					Reconnecting to the host. The list shows the last known state.
+				</p>
+			) : null}
+
+			{machines.length === 0 ? (
+				error ? (
+					<Banner
+						kind="error"
+						title="Could not load the machines"
+						action={<RetryButton onClick={retry} />}
+					>
+						{error.message ||
+							"The host did not answer. Check that it is running, then try again."}
+					</Banner>
+				) : status === "loading" ? (
+					<Skeleton kind="rows" lines={3} />
+				) : (
+					<Card>
+						<Empty
+							icon="monitor"
+							title="No machines yet"
+							text="Create your first virtual machine from an ISO, a disk image or by cloning. They run on KVM, so they are fast."
+							actions={
+								<>
+									<Button variant="primary" icon="plus" asChild>
+										<NavLink href="/machines/new">New machine</NavLink>
+									</Button>
+									<Button icon="cd" asChild>
+										<NavLink href="/machines/library">Open ISO library</NavLink>
+									</Button>
+								</>
+							}
+						/>
+					</Card>
+				)
+			) : (
+				<>
+					<div className="mch-toolbar">
+						{desktop ? (
+							<Segmented
+								label="Filter machines"
+								value={filter}
+								onValueChange={(value) => setFilter(value as Filter)}
+								options={filterOptions.map((o) => ({
+									...o,
+									count: counts[o.value],
+								}))}
+							/>
+						) : (
+							<fieldset className="chips">
+								<legend className="sr-only">Filter machines</legend>
+								{filterOptions.map((o) => (
+									<Chip
+										key={o.value}
+										pressed={filter === o.value}
+										count={counts[o.value]}
+										onClick={() => setFilter(o.value)}
+									>
+										{o.label}
+									</Chip>
+								))}
+							</fieldset>
+						)}
+						<div className="mch-search">
+							<Input
+								type="search"
+								name="q"
+								icon="search"
+								value={query}
+								placeholder="Search machines…"
+								aria-label="Search machines"
+								onChange={(event) => setQuery(event.target.value)}
+							/>
+						</div>
+					</div>
+
+					{visible.length === 0 ? (
+						<Card>
+							<Empty
+								icon="search"
+								title="No machines match"
+								text={
+									query
+										? `Nothing matches “${query.trim()}”.`
+										: `No machines are ${filter === "all" ? "shown" : filter}.`
+								}
+								actions={
+									<Button
+										onClick={() => {
+											setFilter("all");
+											setQuery("");
+										}}
+									>
+										Clear filters
+									</Button>
+								}
+							/>
+						</Card>
+					) : desktop ? (
+						<MachineTable rows={visible} now={now} request={request} />
+					) : (
+						<MachineCards rows={visible} now={now} request={request} />
+					)}
+
+					{capacity.data ? (
+						<CapacityCard
+							capacity={capacity.data}
+							machinesBytes={machines.reduce(
+								(sum, m) => sum + m.diskAllocationBytes,
+								0,
+							)}
+						/>
+					) : null}
+				</>
+			)}
+			{dialog}
+		</>
+	);
+}

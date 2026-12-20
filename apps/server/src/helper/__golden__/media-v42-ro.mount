@@ -1,0 +1,13 @@
+# written by neo-helper
+# NFS share "media" (managed by neo, change it in Settings > Storage)
+[Unit]
+Description=neo NFS share media
+After=network-online.target
+Wants=network-online.target
+
+[Mount]
+What=nas.lan:/export/media
+Where=/mnt/neo/media
+Type=nfs4
+Options=vers=4.2,ro,hard,timeo=150,retrans=3,noexec,nosuid,nodev,_netdev,nofail,x-systemd.mount-timeout=30s
+TimeoutSec=45

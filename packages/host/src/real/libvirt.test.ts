@@ -1,0 +1,353 @@
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, test } from "vitest";
+import type { HostExec, SpawnStream, VmEvent } from "../ports.js";
+import { createRealVm, guestHasKvm } from "./libvirt.js";
+
+type Reply = { code?: number; stdout?: string; stderr?: string };
+
+function scripted(table: Record<string, Reply>) {
+	const calls: { file: string; args: string[] }[] = [];
+	const exec: HostExec = async (file, args) => {
+		calls.push({ file, args });
+		const key =
+			file === "virsh" ? args.slice(2).join(" ") : `${file} ${args.join(" ")}`;
+		const hit = table[key];
+		if (!hit)
+			return { code: 1, stdout: "", stderr: `error: unscripted: ${key}` };
+		return {
+			code: hit.code ?? 0,
+			stdout: hit.stdout ?? "",
+			stderr: hit.stderr ?? "",
+		};
+	};
+	return { exec, calls };
+}
+
+const VERSION =
+	"Compiled against library: libvirt 11.3.0\nUsing library: libvirt 11.3.0\nUsing API: QEMU 11.3.0\nRunning hypervisor: QEMU 10.0.13\n";
+const NODEINFO =
+	"CPU model:           x86_64\nCPU(s):              16\nMemory size:         33554432 KiB\n";
+const CAPS = (arch: string, kvm: boolean) =>
+	`<capabilities><host><cpu><arch>${arch}</arch></cpu></host><guest><os_type>hvm</os_type><arch name='${arch}'><wordsize>64</wordsize><domain type='qemu'/>${kvm ? "<domain type='kvm'/>" : ""}</arch></guest></capabilities>`;
+const NET = "Name: default\nActive:         yes\n";
+
+const cleanup: string[] = [];
+afterEach(async () => {
+	for (const dir of cleanup.splice(0)) await rm(dir, { recursive: true });
+});
+
+/** A sysfs tree with one network device per name; those in `bridges` have the `bridge` directory the kernel gives a bridge. */
+async function sysfs(devices: string[], bridges: string[]): Promise<string> {
+	const root = await mkdtemp(join(tmpdir(), "neo-sysfs-"));
+	cleanup.push(root);
+	for (const name of devices)
+		await mkdir(join(root, "sys/class/net", name), { recursive: true });
+	for (const name of bridges)
+		await mkdir(join(root, "sys/class/net", name, "bridge"));
+	return root;
+}
+
+function hostTable(arch: string, kvm: boolean): Record<string, Reply> {
+	return {
+		version: { stdout: VERSION },
+		nodeinfo: { stdout: NODEINFO },
+		capabilities: { stdout: CAPS(arch, kvm) },
+		"net-info --network default": { stdout: NET },
+	};
+}
+
+describe("capabilities", () => {
+	test("an amd64 host with KVM offers Windows 11 and secure boot", async () => {
+		const { exec } = scripted(hostTable("x86_64", true));
+		const caps = await createRealVm({
+			exec,
+			tpmLiveSnapshots: true,
+			sysRoot: await sysfs(
+				["br0", "virbr0", "docker0", "eth0"],
+				["br0", "virbr0", "docker0"],
+			),
+		}).capabilities();
+		expect(caps).toEqual({
+			arch: "x86_64",
+			accel: "kvm",
+			libvirtVersion: "11.3.0",
+			qemuVersion: "10.0.13",
+			hostThreads: 16,
+			hostMemoryMiB: 32768,
+			bridges: ["br0"],
+			natAvailable: true,
+			presets: ["linux", "windows11", "other"],
+			secureBoot: true,
+			tpmLiveSnapshots: true,
+		});
+	});
+
+	test("an arm64 host without KVM has no Windows 11 and no secure boot", async () => {
+		const { exec } = scripted(hostTable("aarch64", false));
+		const caps = await createRealVm({
+			exec,
+			sysRoot: await sysfs([], []),
+		}).capabilities();
+		expect(caps).toMatchObject({
+			arch: "aarch64",
+			accel: "tcg",
+			presets: ["linux", "other"],
+			secureBoot: false,
+			tpmLiveSnapshots: false,
+		});
+	});
+
+	test("NAT is off when the default network is not active, and bridges are optional", async () => {
+		const table = hostTable("x86_64", true);
+		table["net-info --network default"] = {
+			code: 1,
+			stderr: "error: Network not found\n",
+		};
+		const caps = await createRealVm({
+			exec: scripted(table).exec,
+			sysRoot: await sysfs([], []),
+		}).capabilities();
+		expect(caps).toMatchObject({ natAvailable: false, bridges: [] });
+	});
+
+	test("the LAN bridges come from sysfs, and no ip is run", async () => {
+		const { exec, calls } = scripted(hostTable("x86_64", true));
+		const sysRoot = await sysfs(
+			["br0", "virbr0", "docker0", "br-abc", "eth0"],
+			["br0", "virbr0", "docker0", "br-abc"],
+		);
+		const caps = await createRealVm({ exec, sysRoot }).capabilities();
+		expect(caps.bridges).toEqual(["br0"]);
+		expect(calls.some((c) => c.file === "ip")).toBe(false);
+	});
+
+	test("a missing or unreadable sysfs gives no bridges and does not fail the probe", async () => {
+		const { exec } = scripted(hostTable("x86_64", true));
+		const missing = await mkdtemp(join(tmpdir(), "neo-sysfs-"));
+		cleanup.push(missing);
+		const caps = await createRealVm({
+			exec,
+			sysRoot: join(missing, "absent"),
+		}).capabilities();
+		expect(caps).toMatchObject({ bridges: [], natAvailable: true });
+		// sys/class/net is a file here, so listing it fails
+		const broken = await mkdtemp(join(tmpdir(), "neo-sysfs-"));
+		cleanup.push(broken);
+		await mkdir(join(broken, "sys/class"), { recursive: true });
+		await writeFile(join(broken, "sys/class/net"), "not a directory\n");
+		const unreadable = await createRealVm({
+			exec,
+			sysRoot: broken,
+		}).capabilities();
+		expect(unreadable).toMatchObject({ bridges: [], natAvailable: true });
+	});
+
+	test("a bridge named br-lan is a container-style name and is not a LAN bridge", async () => {
+		const { exec } = scripted(hostTable("x86_64", true));
+		const sysRoot = await sysfs(["br0", "br-lan"], ["br0", "br-lan"]);
+		const caps = await createRealVm({ exec, sysRoot }).capabilities();
+		expect(caps.bridges).toEqual(["br0"]);
+	});
+
+	test("an unsupported architecture is UNAVAILABLE", async () => {
+		const { exec } = scripted(hostTable("riscv64", false));
+		await expect(createRealVm({ exec }).capabilities()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+
+	test("the answer is cached for a short while", async () => {
+		const { exec, calls } = scripted(hostTable("x86_64", true));
+		const vm = createRealVm({ exec });
+		await vm.capabilities();
+		const first = calls.length;
+		await vm.capabilities();
+		expect(calls).toHaveLength(first);
+	});
+});
+
+describe("setTitle", () => {
+	const base = (state: string) => ({
+		"domstate --domain dev-01 --reason": { stdout: `${state}\n` },
+		"desc --domain dev-01 --title --config --new-desc Build box": {},
+		"desc --domain dev-01 --title --config --live --new-desc Build box": {},
+		"desc --domain dev-01 --title --config --new-desc ": {},
+	});
+
+	test("a stopped machine changes the saved definition only", async () => {
+		const { exec, calls } = scripted(base("shut off (unknown)"));
+		await createRealVm({ exec }).setTitle("dev-01", "Build box");
+		expect(calls.at(-1)?.args.slice(2)).toEqual([
+			"desc",
+			"--domain",
+			"dev-01",
+			"--title",
+			"--config",
+			"--new-desc",
+			"Build box",
+		]);
+	});
+
+	test("a running machine changes both", async () => {
+		const { exec, calls } = scripted(base("running (booted)"));
+		await createRealVm({ exec }).setTitle("dev-01", "Build box");
+		expect(calls.at(-1)?.args).toContain("--live");
+	});
+
+	test("null clears the title with an empty description", async () => {
+		const { exec, calls } = scripted(base("shut off (unknown)"));
+		await createRealVm({ exec }).setTitle("dev-01", null);
+		expect(calls.at(-1)?.args.slice(-2)).toEqual(["--new-desc", ""]);
+	});
+
+	test("a title with a control character is INVALID and nothing runs", async () => {
+		const { exec, calls } = scripted(base("shut off (unknown)"));
+		await expect(
+			createRealVm({ exec }).setTitle("dev-01", "a\nb"),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(calls).toHaveLength(0);
+	});
+
+	test("a hostile title reaches virsh as one argv element", async () => {
+		const title = "-x $(touch y) `z` 'q'";
+		const table = {
+			"domstate --domain dev-01 --reason": { stdout: "shut off (unknown)\n" },
+			[`desc --domain dev-01 --title --config --new-desc ${title}`]: {},
+		};
+		const { exec, calls } = scripted(table);
+		await createRealVm({ exec }).setTitle("dev-01", title);
+		expect(calls.at(-1)?.args.at(-1)).toBe(title);
+	});
+});
+
+describe("watch", () => {
+	function spawnCounter() {
+		const children: { stdout: PassThrough; killed: boolean }[] = [];
+		const spawn: SpawnStream = () => {
+			const stdout = new PassThrough();
+			const emitter = new EventEmitter();
+			const child = { stdout, killed: false };
+			children.push(child);
+			return {
+				stdout,
+				kill: () => {
+					child.killed = true;
+					emitter.emit("exit", null);
+				},
+				onExit: (cb) => {
+					emitter.on("exit", cb);
+				},
+			};
+		};
+		return { spawn, children };
+	}
+
+	test("one stream serves all listeners, starts with the first and stops with the last", async () => {
+		const { spawn, children } = spawnCounter();
+		const vm = createRealVm({ exec: scripted({}).exec, spawn });
+		const a: VmEvent[] = [];
+		const b: VmEvent[] = [];
+		const offA = vm.watch((e) => a.push(e));
+		const offB = vm.watch((e) => b.push(e));
+		expect(children).toHaveLength(1);
+		children[0]?.stdout.write(
+			"2026-10-29 22:36:16.410+0000: event 'lifecycle' for domain 'x': Started Booted\n",
+		);
+		await new Promise((done) => setTimeout(done, 80));
+		expect(a).toHaveLength(1);
+		expect(b).toHaveLength(1);
+		offA();
+		expect(children[0]?.killed).toBe(false);
+		offB();
+		expect(children[0]?.killed).toBe(true);
+	});
+});
+
+describe("guestHasKvm (M-8: libvirtd decides, not a probe from neod's own sandbox)", () => {
+	const guest = (arch: string, kvm: boolean) =>
+		`<guest><os_type>hvm</os_type><arch name='${arch}'><domain type='qemu'/>${kvm ? "<domain type='kvm'/>" : ""}</arch></guest>`;
+
+	test("kvm for the host's architecture, and only that", () => {
+		expect(
+			guestHasKvm(
+				`<capabilities>${guest("x86_64", true)}</capabilities>`,
+				"x86_64",
+			),
+		).toBe(true);
+		expect(
+			guestHasKvm(
+				`<capabilities>${guest("x86_64", false)}</capabilities>`,
+				"x86_64",
+			),
+		).toBe(false);
+		// a 32-bit guest with kvm does not make the 64-bit one accelerated
+		expect(
+			guestHasKvm(
+				`<capabilities>${guest("i686", true)}${guest("x86_64", false)}</capabilities>`,
+				"x86_64",
+			),
+		).toBe(false);
+		expect(guestHasKvm("<capabilities/>", "x86_64")).toBe(false);
+		expect(guestHasKvm("", "aarch64")).toBe(false);
+	});
+
+	test("the host's own probe is not used: no test -c /dev/kvm is run", async () => {
+		const { exec, calls } = scripted(hostTable("x86_64", true));
+		await createRealVm({ exec }).capabilities();
+		expect(calls.some((c) => c.file === "test")).toBe(false);
+	});
+});
+
+describe("dumpXml and defineXml (4.3)", () => {
+	const UUID = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61";
+	const DOMAIN = `<domain type='kvm'><name>m</name><uuid>${UUID}</uuid><memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices/></domain>`;
+
+	test("dumpXml reads the inactive definition and never asks for security info", async () => {
+		const { exec, calls } = scripted({
+			"dumpxml --domain m --inactive": { stdout: DOMAIN },
+		});
+		const vm = createRealVm({ exec });
+		expect(await vm.dumpXml("m")).toBe(DOMAIN);
+		const args = calls.flatMap((c) => c.args);
+		expect(args).not.toContain("--security-info");
+	});
+
+	test("create refuses a name that exists; replace needs the same uuid and defines in place", async () => {
+		const defines: unknown[] = [];
+		const exec: HostExec = async (_file, args, opts) => {
+			const key = args.slice(2).join(" ");
+			if (key === "domuuid --domain m")
+				return { code: 0, stdout: `${UUID}\n`, stderr: "" };
+			if (key === "domuuid --domain fresh")
+				return { code: 1, stdout: "", stderr: "error: failed to get domain" };
+			if (key === "define --file /dev/stdin") {
+				defines.push(opts?.input);
+				return { code: 0, stdout: "Domain defined\n", stderr: "" };
+			}
+			return { code: 1, stdout: "", stderr: `unscripted ${key}` };
+		};
+		const vm = createRealVm({ exec });
+		await expect(vm.defineXml(DOMAIN, "create")).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(defines).toEqual([]);
+		const other = DOMAIN.replace(UUID, "11111111-2222-4333-8444-555555555555");
+		await expect(vm.defineXml(other, "replace")).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(await vm.defineXml(DOMAIN, "replace")).toEqual({
+			name: "m",
+			uuid: UUID,
+		});
+		expect(defines).toEqual([DOMAIN]);
+		const made = DOMAIN.replace("<name>m</name>", "<name>fresh</name>");
+		expect(await vm.defineXml(made, "create")).toMatchObject({ name: "fresh" });
+		expect(defines).toHaveLength(2);
+	});
+});

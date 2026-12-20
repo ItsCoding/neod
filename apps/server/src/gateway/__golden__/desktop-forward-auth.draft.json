@@ -1,0 +1,133 @@
+{
+	"match": [
+		{
+			"host": ["app.lab.example.test"]
+		}
+	],
+	"handle": [
+		{
+			"handler": "subroute",
+			"routes": [
+				{
+					"match": [
+						{
+							"path": ["/.well-known/neo-desktop/*"]
+						}
+					],
+					"handle": [
+						{
+							"handler": "reverse_proxy",
+							"upstreams": [
+								{
+									"dial": "127.0.0.1:8445"
+								}
+							],
+							"headers": {
+								"request": {
+									"set": {
+										"X-Neo-Listener": ["svc-auth"],
+										"X-Forwarded-For": ["{http.vars.client_ip}"],
+										"X-Forwarded-Host": ["{http.request.host}"]
+									}
+								}
+							},
+							"transport": {
+								"protocol": "http",
+								"dial_timeout": "2s",
+								"response_header_timeout": "5s"
+							}
+						}
+					],
+					"terminal": true
+				},
+				{
+					"handle": [
+						{
+							"handler": "reverse_proxy",
+							"upstreams": [
+								{
+									"dial": "127.0.0.1:8445"
+								}
+							],
+							"rewrite": {
+								"method": "GET",
+								"uri": "/check"
+							},
+							"headers": {
+								"request": {
+									"set": {
+										"X-Neo-Listener": ["svc-auth"],
+										"X-Forwarded-For": ["{http.vars.client_ip}"],
+										"X-Forwarded-Host": ["{http.request.host}"],
+										"X-Forwarded-Method": ["{http.request.method}"],
+										"X-Forwarded-Uri": ["{http.request.orig_uri}"],
+										"X-Forwarded-Upgrade": ["{http.request.header.Upgrade}"]
+									}
+								}
+							},
+							"transport": {
+								"protocol": "http",
+								"dial_timeout": "2s",
+								"response_header_timeout": "5s"
+							},
+							"handle_response": [
+								{
+									"match": {
+										"status_code": [2]
+									},
+									"routes": [
+										{
+											"handle": [
+												{
+													"handler": "vars"
+												}
+											]
+										}
+									]
+								}
+							]
+						},
+						{
+							"handler": "reverse_proxy",
+							"upstreams": [
+								{
+									"dial": "192.168.1.50:3000"
+								}
+							],
+							"headers": {
+								"request": {
+									"set": {
+										"X-Neo-Listener": ["internal"],
+										"X-Forwarded-For": ["{http.vars.client_ip}"]
+									},
+									"replace": {
+										"Cookie": [
+											{
+												"search_regexp": "^__Host-neo_svc=[^;]*;?\\s*",
+												"replace": ""
+											},
+											{
+												"search_regexp": ";\\s*__Host-neo_svc=[^;]*",
+												"replace": ""
+											}
+										]
+									}
+								},
+								"response": {
+									"add": {
+										"Content-Security-Policy": [
+											"frame-ancestors https://neo.lab.example.test"
+										]
+									}
+								}
+							},
+							"stream_close_delay": "5m"
+						}
+					],
+					"terminal": true
+				}
+			]
+		}
+	],
+	"terminal": true
+}

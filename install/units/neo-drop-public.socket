@@ -1,0 +1,26 @@
+# PartOf=neo.service: the socket goes down whenever neo is stopped or restarted (an update's stage 40 stops neo before it copies the
+# database and swaps the release; an owner's `systemctl stop neo`; the rollback; uninstall). While it listens, one guest request
+# would start neo-drop-public, and neo with it, in the middle of that. Stopped, a connect to it is refused and starts nothing; Caddy
+# answers 502. It is started again by stage 90 (a fresh install or update), by the boot (sockets.target), by a
+# restart of neo (PartOf passes a restart on), and by the update's failure path and the rollback (install/update/run.sh, rollback.sh).
+# Enabling the socket also links it into neo.service.wants (WantedBy=neo.service), so a plain `systemctl start neo` starts it too.
+# That is one direction only: PartOf still stops it with neo, and nothing on the Drop side can start neo (neo.service names no Drop unit).
+[Unit]
+Description=neod Drop public service (the socket Caddy dials)
+PartOf=neo.service
+
+[Socket]
+ListenStream=/run/neo-drop-public.sock
+# The socket is the only access control: it belongs to the user of Caddy and nobody else (mode 0600), so the one peer of
+# neo-drop-public is Caddy, and that is what makes its X-Forwarded-For the guest's address. systemd passes the socket to
+# neo-drop-public.service (a throwaway user that could not make a socket in /run anyway). It stays when the service restarts: a
+# connection that arrives meanwhile waits for it.
+SocketUser=neo-caddy
+SocketGroup=neo-caddy
+SocketMode=0600
+Accept=no
+# the socket file goes with the unit (an uninstall or a stop leaves no dead /run/neo-drop-public.sock behind)
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target neo.service

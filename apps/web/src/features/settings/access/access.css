@@ -1,0 +1,129 @@
+/* Settings > Network access: the apps × networks table. */
+
+.acc-now {
+	margin: 0 0 14px;
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.acc-head,
+.acc-row {
+	display: grid;
+	grid-template-columns: minmax(180px, 1.5fr) repeat(3, minmax(120px, 1fr));
+	gap: 8px 12px;
+	align-items: center;
+}
+
+.acc-head {
+	padding: 0 0 6px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--fg-3);
+	letter-spacing: 0.02em;
+}
+
+.acc-row {
+	padding: 10px 0;
+	border-top: 1px solid var(--line-2);
+}
+
+.acc-app {
+	min-width: 0;
+}
+
+.acc-app b {
+	display: block;
+	font-weight: 500;
+}
+
+.acc-app span {
+	display: block;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+.acc-cell {
+	min-width: 0;
+}
+
+.acc-cell .select {
+	width: 100%;
+}
+
+.acc-net {
+	display: none;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+.acc-locked {
+	font-size: 13px;
+}
+
+.acc-locked small {
+	display: block;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+/* A number with its "stays open" box or its problem under it. */
+.acc-num {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	align-items: flex-start;
+}
+
+.acc-num .control {
+	width: 100%;
+}
+
+.acc-problem {
+	font-size: 12px;
+	color: var(--bad);
+}
+
+.acc-ranges {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.acc-range {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+}
+
+.acc-range .field {
+	flex: 1;
+	min-width: 0;
+}
+
+.acc-foot {
+	display: flex;
+	gap: 8px;
+	margin-top: 18px;
+}
+
+/* A frame under 640 px (a narrow window, the phone): every app is a block with its three pickers under it. */
+@container app (max-width: 639.98px) {
+	.acc-head {
+		display: none;
+	}
+
+	.acc-row {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.acc-cell {
+		display: grid;
+		grid-template-columns: 84px minmax(0, 1fr);
+		gap: 8px;
+		align-items: center;
+	}
+
+	.acc-net {
+		display: block;
+	}
+}

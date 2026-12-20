@@ -1,0 +1,16 @@
+[Unit]
+Description=neod: restore the network configuration when a bridge change was never confirmed
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+# The marker is written before the bridge is applied and removed by neo-net-confirm or a finished rollback. If the host
+# restarts in between (a power cycle because the new address does not answer), the old configuration comes back here.
+ConditionPathExists=/var/lib/neo-net/pending
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/neo/net/rollback.sh --boot
+
+[Install]
+WantedBy=sysinit.target

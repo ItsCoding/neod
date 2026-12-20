@@ -1,0 +1,271 @@
+import { randomBytes } from "node:crypto";
+import {
+	GatewayRoute,
+	NeoError,
+	ownerRefOf,
+	ownerSlotOf,
+	type RouteAccess,
+	type RouteAuth,
+	type RouteOwner,
+	type RouteUpstream,
+} from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { gatewayRoute, stackExposure } from "../db/schema.js";
+
+const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+function newId(): string {
+	const bytes = randomBytes(12);
+	return Array.from(bytes, (b) => ID_ALPHABET[b % ID_ALPHABET.length]).join("");
+}
+
+function ownerOfRow(row: typeof gatewayRoute.$inferSelect): RouteOwner {
+	switch (row.ownerKind) {
+		case "panel":
+			return { kind: "panel" };
+		case "machine":
+			return row.ownerSlot === ""
+				? { kind: "machine", uuid: row.ownerRef }
+				: { kind: "machine", uuid: row.ownerRef, slot: row.ownerSlot };
+		case "app":
+			return { kind: "app", id: row.ownerRef };
+		case "vscode":
+			return { kind: "vscode", id: row.ownerRef };
+		default:
+			return row.ownerSlot === ""
+				? { kind: "stack", id: row.ownerRef }
+				: { kind: "stack", id: row.ownerRef, slot: row.ownerSlot };
+	}
+}
+
+/** Who holds a label: a gateway route, or a stack's internal name (a `stack_exposure` row; its owner has the row id as slot). */
+export interface LabelHolder {
+	source: "route" | "name";
+	owner: RouteOwner;
+}
+
+/**
+ * Everything that holds a label, internal names first. A name holds its label while it has no route yet, or is switched off,
+ * so a label is not free just because no route has it. The one query behind every check that reserves a label (a route put,
+ * the wizard's default label, adding or renaming an internal name).
+ */
+export function labelHolders(db: Db, label: string): LabelHolder[] {
+	const names = db
+		.select()
+		.from(stackExposure)
+		.where(eq(stackExposure.label, label))
+		.all()
+		.map(
+			(r): LabelHolder => ({
+				source: "name",
+				owner: { kind: "stack", id: r.stackId, slot: r.id },
+			}),
+		);
+	const routes = db
+		.select()
+		.from(gatewayRoute)
+		.where(eq(gatewayRoute.label, label))
+		.all()
+		.map((r): LabelHolder => ({ source: "route", owner: ownerOfRow(r) }));
+	return [...names, ...routes];
+}
+
+/** Whether two owners are the same route owner (kind, ref and slot). */
+export function sameOwner(a: RouteOwner, b: RouteOwner): boolean {
+	return (
+		a.kind === b.kind &&
+		ownerRefOf(a) === ownerRefOf(b) &&
+		ownerSlotOf(a) === ownerSlotOf(b)
+	);
+}
+
+function rowToRoute(row: typeof gatewayRoute.$inferSelect): GatewayRoute {
+	// Parsed again on the way out: a row that no longer validates is never handed to the configuration builder.
+	return GatewayRoute.parse({
+		id: row.id,
+		label: row.label,
+		listener: row.listener,
+		owner: ownerOfRow(row),
+		upstream: row.upstream,
+		access: row.access,
+		auth: row.auth,
+		createdAt: row.createdAt,
+		updatedAt: row.updatedAt,
+	});
+}
+
+/** The `gateway_route` table: one route per owner and slot, one owner and slot per label. */
+export class RouteStore {
+	constructor(
+		private readonly db: Db,
+		private readonly clock: () => number,
+	) {}
+
+	list(): GatewayRoute[] {
+		const out: GatewayRoute[] = [];
+		for (const row of this.db.select().from(gatewayRoute).all()) {
+			try {
+				out.push(rowToRoute(row));
+			} catch {
+				// a row that does not validate is skipped, not served
+			}
+		}
+		return out.sort((a, b) => a.label.localeCompare(b.label));
+	}
+
+	byId(id: string): GatewayRoute | undefined {
+		return this.list().find((r) => r.id === id);
+	}
+
+	/** The route of exactly this owner and slot (no slot is the slot `""`). */
+	byOwner(owner: RouteOwner): GatewayRoute | undefined {
+		const ref = ownerRefOf(owner);
+		const slot = ownerSlotOf(owner);
+		return this.list().find(
+			(r) =>
+				r.owner.kind === owner.kind &&
+				ownerRefOf(r.owner) === ref &&
+				ownerSlotOf(r.owner) === slot,
+		);
+	}
+
+	/** Every route of one owner, whatever its slot, sorted by label. */
+	allOf(kind: RouteOwner["kind"], ref: string): GatewayRoute[] {
+		return this.list().filter(
+			(r) => r.owner.kind === kind && ownerRefOf(r.owner) === ref,
+		);
+	}
+
+	/**
+	 * Upserts by owner and slot. CONFLICT when the label belongs to another owner or to another slot of this owner. `auth`
+	 * omitted keeps the route's choice (`none` for a new route): a caller that only moves the upstream can never widen an
+	 * `auth: "neo"` route.
+	 */
+	put(input: {
+		owner: RouteOwner;
+		label: string;
+		upstream: RouteUpstream;
+		access: RouteAccess;
+		auth?: RouteAuth;
+	}): GatewayRoute {
+		const ref = ownerRefOf(input.owner);
+		const slot = ownerSlotOf(input.owner);
+		const taken = this.db
+			.select()
+			.from(gatewayRoute)
+			.where(eq(gatewayRoute.label, input.label))
+			.get();
+		if (
+			taken &&
+			!(
+				taken.ownerKind === input.owner.kind &&
+				taken.ownerRef === ref &&
+				taken.ownerSlot === slot
+			)
+		)
+			throw new NeoError(
+				"CONFLICT",
+				`The name ${input.label} is already in use`,
+			);
+		const now = this.clock();
+		// The route of a VS Code server is desktop-only, whatever the caller says or the stored row held.
+		const wanted: RouteAuth | undefined =
+			input.owner.kind === "vscode" ? "neo" : input.auth;
+		const existing = this.db
+			.select()
+			.from(gatewayRoute)
+			.where(
+				and(
+					eq(gatewayRoute.ownerKind, input.owner.kind),
+					eq(gatewayRoute.ownerRef, ref),
+					eq(gatewayRoute.ownerSlot, slot),
+				),
+			)
+			.get();
+		if (existing) {
+			const auth = wanted ?? existing.auth;
+			this.db
+				.update(gatewayRoute)
+				.set({
+					label: input.label,
+					upstream: input.upstream,
+					access: input.access,
+					auth,
+					updatedAt: now,
+				})
+				.where(eq(gatewayRoute.id, existing.id))
+				.run();
+			return rowToRoute({
+				...existing,
+				label: input.label,
+				upstream: input.upstream,
+				access: input.access,
+				auth,
+				updatedAt: now,
+			});
+		}
+		const row = {
+			id: newId(),
+			label: input.label,
+			ownerKind: input.owner.kind,
+			ownerRef: ref,
+			ownerSlot: slot,
+			listener: "internal" as const,
+			upstream: input.upstream,
+			access: input.access,
+			auth: wanted ?? ("none" as const),
+			createdAt: now,
+			updatedAt: now,
+		};
+		this.db.insert(gatewayRoute).values(row).run();
+		return rowToRoute(row);
+	}
+
+	/** Changes only who may open a route. NOT_FOUND when there is no such route. */
+	setAuth(id: string, auth: RouteAuth): GatewayRoute {
+		const existing = this.db
+			.select()
+			.from(gatewayRoute)
+			.where(eq(gatewayRoute.id, id))
+			.get();
+		if (!existing) throw new NeoError("NOT_FOUND", "No such route");
+		if (existing.ownerKind === "vscode" && auth !== "neo")
+			throw new NeoError(
+				"INVALID",
+				"The VS Code server is only reachable through the neod desktop; that cannot be changed",
+			);
+		const updatedAt = this.clock();
+		this.db
+			.update(gatewayRoute)
+			.set({ auth, updatedAt })
+			.where(eq(gatewayRoute.id, id))
+			.run();
+		return rowToRoute({ ...existing, auth, updatedAt });
+	}
+
+	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
+	remove(owner: RouteOwner): boolean {
+		const result = this.db
+			.delete(gatewayRoute)
+			.where(
+				and(
+					eq(gatewayRoute.ownerKind, owner.kind),
+					eq(gatewayRoute.ownerRef, ownerRefOf(owner)),
+					eq(gatewayRoute.ownerSlot, ownerSlotOf(owner)),
+				),
+			)
+			.run();
+		return result.changes > 0;
+	}
+
+	/** Removes every route of one owner, whatever its slot; returns how many. */
+	removeAll(kind: RouteOwner["kind"], ref: string): number {
+		return this.db
+			.delete(gatewayRoute)
+			.where(
+				and(eq(gatewayRoute.ownerKind, kind), eq(gatewayRoute.ownerRef, ref)),
+			)
+			.run().changes;
+	}
+}

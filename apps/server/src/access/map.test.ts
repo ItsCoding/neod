@@ -1,0 +1,513 @@
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHost } from "@neo/host";
+import { FeatureId } from "@neo/shared";
+import type { FastifyInstance } from "fastify";
+import { afterEach, describe, expect, test } from "vitest";
+import { createApp } from "../app.js";
+import { createAuth } from "../auth/sessions.js";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { appRouter } from "../routers/index.js";
+import {
+	appOfProcedure,
+	appOfRoute,
+	isTerminalSessionRoute,
+	kindOfProcedure,
+	kindOfRoute,
+	terminalTargetOf,
+} from "./map.js";
+import { APP_IDS } from "./policy.js";
+
+const procedures = (
+	appRouter as unknown as {
+		_def: { procedures: Record<string, { _def: { type: string } }> };
+	}
+)._def.procedures;
+const paths = Object.keys(procedures);
+
+describe("appOfProcedure", () => {
+	test("every tRPC procedure of the app router is mapped (nothing escapes)", () => {
+		expect(paths.length).toBeGreaterThan(300);
+		const unmapped: string[] = [];
+		for (const path of paths) {
+			try {
+				const mapped = appOfProcedure(path, {
+					id: "s1",
+					target: "host",
+				});
+				const apps = mapped === "open" ? [] : [mapped].flat();
+				for (const app of apps)
+					if (!APP_IDS.includes(app)) unmapped.push(`${path} -> ${app}`);
+			} catch {
+				unmapped.push(path);
+			}
+		}
+		expect(unmapped).toEqual([]);
+	});
+
+	test("an unknown procedure throws (fail closed)", () => {
+		expect(() => appOfProcedure("brandNew.thing")).toThrow();
+		expect(() => appOfProcedure("terminal.sessions.fly")).toThrow();
+		// A prefix match needs a whole segment.
+		expect(() => appOfProcedure("stacksX.list")).toThrow();
+	});
+
+	test("always open", () => {
+		for (const path of [
+			"auth.login",
+			"auth.confirm",
+			"auth.passkeyOptions",
+			"auth.loginPasskey",
+			"auth.confirmPasskeyOptions",
+			"auth.confirmPasskey",
+			"totp.status",
+			"health.get",
+			"host.info",
+			"features.list",
+			"desktop.prefs.get",
+			"desktop.prefs.set",
+			"home.layout.get",
+			"home.layout.set",
+			"access.mine",
+		])
+			expect(appOfProcedure(path)).toBe("open");
+	});
+
+	test("the open entries are exact: a procedure added next to them is refused until it is mapped", () => {
+		expect(() => appOfProcedure("host.reboot")).toThrow();
+		expect(() => appOfProcedure("features.set")).toThrow();
+		expect(() => appOfProcedure("access.mineAndMore")).toThrow();
+	});
+
+	test("enrolling, confirming and disabling 2FA follow Settings; only the status is open", () => {
+		expect(appOfProcedure("totp.status")).toBe("open");
+		for (const path of ["totp.begin", "totp.confirm", "totp.disable"])
+			expect(appOfProcedure(path)).toBe("settings");
+		expect(kindOfProcedure("totp.begin", "mutation")).toBe("change");
+	});
+
+	test("the passkeys' settings follow Settings, the sign-in and confirm calls of `auth` are open", () => {
+		for (const path of [
+			"passkeys.list",
+			"passkeys.registerOptions",
+			"passkeys.register",
+			"passkeys.rename",
+			"passkeys.remove",
+			"passkeys.setAccount",
+		])
+			expect(appOfProcedure(path)).toBe("settings");
+		expect(kindOfProcedure("passkeys.list", "query")).toBe("view");
+		expect(kindOfProcedure("passkeys.remove", "mutation")).toBe("change");
+	});
+
+	test("spot checks per app", () => {
+		const spots: Array<[string, string]> = [
+			["files.list", "files"],
+			["files.save", "files"],
+			["stacks.list", "docker"],
+			["stacks.deploy", "docker"],
+			["stacks.env.reveal", "docker"],
+			["docker.containers.action", "docker"],
+			["imageProjects.build", "docker"],
+			["machines.list", "machines"],
+			["machines.snapshots.create", "machines"],
+			["iso.list", "machines"],
+			["stacks.publishing.updateInternal", "publishing"],
+			["stacks.publishing.setLanAccess", "publishing"],
+			["machines.hostnames.update", "publishing"],
+			["machines.webAddress.set", "publishing"],
+			["network.gateway.configure", "publishing"],
+			["network.dns.setEnabled", "publishing"],
+			["cloudflare.setToken", "publishing"],
+			["desktop.services.setAuth", "publishing"],
+			["desktop.apps.create", "publishing"],
+			["desktop.apps.list", "serviceApps"],
+			["desktop.services.open", "serviceApps"],
+			["desktop.services.list", "serviceApps"],
+			["settings.docker.set", "settings"],
+			["apiTokens.create", "settings"],
+			["sshKeys.generate", "settings"],
+			["updates.apt.upgrade", "settings"],
+			["maintenance.get", "settings"],
+			["backups.list", "settings"],
+			["storage.mounts.add", "settings"],
+			["statelock.status", "settings"],
+			["access.policy", "settings"],
+			["access.save", "settings"],
+			["activity.live", "activity"],
+			["disk.latest", "activity"],
+			["jobs.list", "activity"],
+			["netflows.status", "network"],
+			["connectivity.status", "network"],
+			["speedtest.latest", "network"],
+			["speedtest.run", "network"],
+			["lan.devices", "network"],
+			["lan.wake", "network"],
+			["lan.setPosition", "network"],
+			["attention.list", "activity"],
+			["network.status", "publishing"],
+			["notes.tree", "notes"],
+			["drop.history", "drop"],
+			["media.list", "media"],
+			["assistant.chats.list", "assistant"],
+			["machines.console.ticket", "shells"],
+			["machines.terminal.enroll", "shells"],
+			["vscode.open", "shells"],
+		];
+		for (const [path, app] of spots) {
+			// Only assert on paths that exist, so a rename shows up as a missing path below.
+			if (paths.includes(path)) expect(appOfProcedure(path)).toBe(app);
+			else expect(() => appOfProcedure(path)).not.toThrow();
+		}
+		const existing = spots.filter(([p]) => paths.includes(p)).length;
+		expect(existing).toBeGreaterThan(30);
+	});
+
+	test("every lan procedure belongs to the network app, and its queries view while its mutations change", () => {
+		const lan = paths.filter((p) => p.startsWith("lan."));
+		expect(lan.sort()).toEqual(
+			[
+				"lan.add",
+				"lan.device",
+				"lan.devices",
+				"lan.graph",
+				"lan.presence",
+				"lan.remove",
+				"lan.resetLayout",
+				"lan.setPosition",
+				"lan.setSettings",
+				"lan.settings",
+				"lan.topology",
+				"lan.update",
+				"lan.wake",
+				"lan.wakeState",
+			].sort(),
+		);
+		for (const path of lan) {
+			expect(appOfProcedure(path), path).toBe("network");
+			const type = procedures[path]?._def.type as "query" | "mutation";
+			expect(kindOfProcedure(path, type), path).toBe(
+				type === "mutation" ? "change" : "view",
+			);
+		}
+		// the publishing router keeps its own prefix
+		expect(appOfProcedure("network.status")).toBe("publishing");
+	});
+
+	test("what the owner does to a drive (mount, unmount, eject, format, partition) is judged by the Settings row like the storage changes, not the Activity row; the drive list stays a Disk read", () => {
+		const drive = [
+			"disk.drive.mount",
+			"disk.drive.unmount",
+			"disk.drive.eject",
+			"disk.drive.format",
+			"disk.drive.partition",
+		];
+		expect(paths.filter((p) => p.startsWith("disk.drive.")).sort()).toEqual(
+			[...drive].sort(),
+		);
+		for (const path of drive) {
+			expect(appOfProcedure(path), path).toBe("settings");
+			expect(kindOfProcedure(path, "mutation"), path).toBe("change");
+		}
+		// the same row the Storage mounts use
+		expect(appOfProcedure("storage.mounts.add")).toBe(
+			appOfProcedure("disk.drive.mount"),
+		);
+		// reading the list of drives is the Disk app's own view, as before
+		expect(appOfProcedure("disk.drives")).toBe("activity");
+		expect(kindOfProcedure("disk.drives", "query")).toBe("view");
+		expect(appOfProcedure("disk.latest")).toBe("activity");
+	});
+
+	test("terminal calls map by target: host or a machine", () => {
+		expect(appOfProcedure("terminal.sessions.create", { target: "host" })).toBe(
+			"hostTerminal",
+		);
+		expect(appOfProcedure("terminal.sessions.create", { target: "vm-1" })).toBe(
+			"shells",
+		);
+		// No readable target: the stricter, the host.
+		expect(appOfProcedure("terminal.sessions.create", undefined)).toBe(
+			"hostTerminal",
+		);
+		expect(appOfProcedure("terminal.sessions.create", { target: 5 })).toBe(
+			"hostTerminal",
+		);
+		expect(
+			appOfProcedure("terminal.sessions.clearEnded", { target: "vm-1" }),
+		).toBe("shells");
+		expect(appOfProcedure("terminal.sessions.clearEnded", {})).toBe(
+			"hostTerminal",
+		);
+	});
+
+	test("a shell in a container is the shells app, like a machine's", () => {
+		const WEB = "0123456789ab";
+		expect(appOfProcedure("terminal.sessions.create", { target: WEB })).toBe(
+			"shells",
+		);
+		const terminals = {
+			targetOf: (id: string) => (id === "c" ? WEB : undefined),
+		};
+		for (const path of [
+			"terminal.sessions.kill",
+			"terminal.history",
+			"terminal.clipboard.list",
+		])
+			expect(appOfProcedure(path, { id: "c" }, terminals)).toBe("shells");
+		expect(
+			appOfProcedure("terminal.sessions.clearEnded", { target: WEB }),
+		).toBe("shells");
+	});
+
+	test("terminal calls on a session map by the session's target", () => {
+		const terminals = {
+			targetOf: (id: string) =>
+				id === "a" ? "host" : id === "b" ? "vm-1" : undefined,
+		};
+		for (const path of [
+			"terminal.sessions.kill",
+			"terminal.sessions.rename",
+			"terminal.sessions.remove",
+			"terminal.sessions.detach",
+			"terminal.sessions.push",
+			"terminal.history",
+			"terminal.clipboard.list",
+			"terminal.clipboard.clear",
+		]) {
+			expect(appOfProcedure(path, { id: "a" }, terminals)).toBe("hostTerminal");
+			expect(appOfProcedure(path, { id: "b" }, terminals)).toBe("shells");
+			// Unknown session or no resolver: the host's.
+			expect(appOfProcedure(path, { id: "zzz" }, terminals)).toBe(
+				"hostTerminal",
+			);
+			expect(appOfProcedure(path, { id: "b" })).toBe("hostTerminal");
+			expect(appOfProcedure(path, "junk", terminals)).toBe("hostTerminal");
+			// a `target` key added to the input decides nothing: the session's own target does (R4-I1)
+			expect(
+				terminalTargetOf(path, { id: "a", target: "vm-1" }, terminals),
+			).toBe("host");
+			expect(
+				terminalTargetOf(path, { id: "b", target: "host" }, terminals),
+			).toBe("vm-1");
+			expect(
+				terminalTargetOf(path, { id: "zzz", target: "vm-1" }, terminals),
+			).toBeUndefined();
+			expect(appOfProcedure(path, { id: "a", target: "vm-1" }, terminals)).toBe(
+				"hostTerminal",
+			);
+		}
+		// only the calls that open or clear by target read it from the input
+		for (const path of [
+			"terminal.sessions.create",
+			"terminal.sessions.clearEnded",
+		])
+			expect(
+				terminalTargetOf(path, { id: "a", target: "vm-1" }, terminals),
+			).toBe("vm-1");
+		expect(
+			terminalTargetOf("terminal.sessions.list", { target: "vm-1" }, terminals),
+		).toBeUndefined();
+	});
+
+	test("the terminal lists and feeds need either terminal app", () => {
+		for (const path of [
+			"terminal.targets.list",
+			"terminal.sessions.list",
+			"terminal.sessions.watch",
+			"terminal.events",
+			"terminal.settings.get",
+		])
+			expect(appOfProcedure(path)).toEqual(["hostTerminal", "shells"]);
+	});
+
+	test("every terminal procedure is mapped", () => {
+		const terminal = paths.filter((p) => p.startsWith("terminal."));
+		expect(terminal.length).toBeGreaterThan(10);
+		for (const path of terminal)
+			expect(() => appOfProcedure(path, { id: "x" })).not.toThrow();
+	});
+});
+
+describe("kindOfProcedure", () => {
+	test("mutation changes; query and subscription view", () => {
+		expect(kindOfProcedure("stacks.list", "query")).toBe("view");
+		expect(kindOfProcedure("stacks.watch", "subscription")).toBe("view");
+		expect(kindOfProcedure("stacks.deploy", "mutation")).toBe("change");
+	});
+	test("what reads a shell's output or runs VS Code is a change", () => {
+		expect(kindOfProcedure("terminal.history", "query")).toBe("change");
+		expect(kindOfProcedure("terminal.clipboard.list", "query")).toBe("change");
+		expect(kindOfProcedure("vscode.status", "query")).toBe("change");
+		expect(kindOfProcedure("terminal.sessions.list", "query")).toBe("view");
+	});
+	test("every procedure that is a shell read is a query that exists", () => {
+		for (const p of ["terminal.history", "terminal.clipboard.list"])
+			expect(procedures[p]?._def.type).toBe("query");
+	});
+});
+
+describe("appOfRoute", () => {
+	test("spot checks", () => {
+		const spots: Array<[string, string, string]> = [
+			["GET", "/healthz", "open"],
+			["GET", "/trpc/stacks.list?input=%7B%7D", "open"],
+			["POST", "/trpc/stacks.deploy", "open"],
+			["POST", "/mcp", "open"],
+			["GET", "/api/files/download?path=/etc", "files"],
+			["GET", "/api/files/preview?path=/x.png", "files"],
+			["PUT", "/api/files/upload", "files"],
+			["GET", "/api/files/archive", "files"],
+			["GET", `/api/backups/download/${"a".repeat(64)}`, "settings"],
+			["GET", "/api/notes/files/abc", "notes"],
+			["POST", "/api/notes/n1/files", "notes"],
+			["GET", "/ws/notes/n1", "notes"],
+			["GET", "/api/machines/vm-1/screenshot.png", "shells"],
+			["GET", "/ws/console/vm-1", "shells"],
+			["GET", "/ws/terminal/s1", "hostTerminal"],
+			["POST", "/api/terminal/s1/paste", "hostTerminal"],
+			["POST", "/api/assistant/chats/c1/messages", "assistant"],
+			["GET", "/api/assistant/shots/x.png", "assistant"],
+			["POST", "/api/assistant/chats/c1/attachments", "assistant"],
+			["GET", "/api/docker/volume-file?x=1", "docker"],
+			["GET", "/api/docker/logs/f", "docker"],
+			["GET", "/api/docker/stack-icon/abcdefghij12/own?v=abc", "docker"],
+			["GET", "/api/desktop/icon/r1", "serviceApps"],
+			["POST", "/api/drop/upload/begin", "drop"],
+			["GET", "/api/drop/item/i1/zip", "drop"],
+			["GET", "/download/export/disk.qcow2", "machines"],
+			["PUT", "/upload/iso/u1", "machines"],
+			["PUT", "/upload/neo-update/u1", "settings"],
+			["POST", "/desktop/wallpaper", "open"],
+			["GET", "/desktop/wallpaper/abc", "open"],
+			// Another credential: the Drop inbox token and webhooks.
+			["POST", "/api/drop/inbox", "outside"],
+			["POST", "/api/drop/inbox/x", "outside"],
+			["POST", "/hooks/git/abc", "outside"],
+			// The web app itself.
+			["GET", "/", "open"],
+			["GET", "/assets/index-abc.js", "open"],
+			["GET", "/files", "open"],
+			["GET", "/desktop", "open"],
+		];
+		for (const [method, url, app] of spots)
+			expect(appOfRoute(method, url), `${method} ${url}`).toBe(app);
+	});
+
+	test("an unlisted path in the API namespaces throws (fail closed)", () => {
+		for (const url of [
+			"/api/brand-new",
+			"/ws/other/1",
+			"/download/other/x",
+			"/upload/other/x",
+			"/api",
+			"/api/files-evil",
+		])
+			expect(() => appOfRoute("GET", url), url).toThrow();
+	});
+
+	test("a lookalike is not a match; anything below a mapped prefix has its app", () => {
+		expect(() => appOfRoute("GET", "/api/filesx/download")).toThrow();
+		expect(() => appOfRoute("GET", "/ws/terminalx/a")).toThrow();
+		expect(appOfRoute("GET", "/ws/terminal/a/b")).toBe("hostTerminal");
+		expect(appOfRoute("PUT", "/upload/neo-update/../etc")).toBe("settings");
+		expect(appOfRoute("GET", "/ws/notes/a/b")).toBe("notes");
+	});
+});
+
+describe("kindOfRoute", () => {
+	test("reads view, the rest change", () => {
+		expect(kindOfRoute("GET")).toBe("view");
+		expect(kindOfRoute("HEAD")).toBe("view");
+		expect(kindOfRoute("POST")).toBe("change");
+		expect(kindOfRoute("PUT")).toBe("change");
+		expect(kindOfRoute("DELETE")).toBe("change");
+	});
+	test("the shell sockets and the console screenshot are changes; the notes upgrade is a view", () => {
+		expect(kindOfRoute("GET", "/ws/terminal/s1")).toBe("change");
+		expect(kindOfRoute("GET", "/ws/console/vm")).toBe("change");
+		expect(kindOfRoute("GET", "/api/machines/vm/screenshot.png")).toBe(
+			"change",
+		);
+		expect(kindOfRoute("GET", "/ws/notes/n1")).toBe("view");
+		expect(kindOfRoute("GET", "/api/files/download")).toBe("view");
+		expect(kindOfRoute("GET", "/api/files/preview")).toBe("view");
+	});
+});
+
+describe("isTerminalSessionRoute", () => {
+	test("is true for the routes that name a terminal session, as registered", () => {
+		expect(isTerminalSessionRoute("/ws/terminal/:sessionId")).toBe(true);
+		expect(isTerminalSessionRoute("/api/terminal/:sessionId/paste")).toBe(true);
+		expect(isTerminalSessionRoute("/ws/console/:name")).toBe(false);
+		expect(isTerminalSessionRoute("/api/files/upload")).toBe(false);
+	});
+});
+
+describe("every route of the real app is mapped", () => {
+	const cleanup: Array<() => Promise<void> | void> = [];
+	afterEach(async () => {
+		for (const fn of cleanup.splice(0).reverse()) await fn();
+	});
+
+	test("with every feature on, and the web app served", async () => {
+		const seen: Array<{ method: string; url: string }> = [];
+		const onInit = (message: unknown) => {
+			const { fastify } = message as { fastify: FastifyInstance };
+			fastify.addHook("onRoute", (route) => {
+				for (const method of [route.method].flat())
+					seen.push({ method, url: route.url });
+			});
+		};
+		subscribe("fastify.initialization", onInit);
+		const webDist = mkdtempSync(join(tmpdir(), "neo-access-web-"));
+		writeFileSync(join(webDist, "index.html"), "<html></html>");
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const app = await createApp({
+			db,
+			auth: createAuth(db, { now: () => 1_800_000_000_000 }),
+			host: createHost({ NEO_HOST: "mock" }),
+			clock: () => 1_800_000_000_000,
+			config: {
+				origins: ["https://neo.test"],
+				features: [...FeatureId.options],
+				version: "1",
+				cookieSecure: "false",
+				webDist,
+			},
+		});
+		cleanup.push(async () => {
+			unsubscribe("fastify.initialization", onInit);
+			await app.close();
+			db.$client.close();
+		});
+		await app.ready();
+		unsubscribe("fastify.initialization", onInit);
+
+		expect(seen.length).toBeGreaterThan(30);
+		const failures: string[] = [];
+		for (const { method, url } of seen) {
+			try {
+				const app = appOfRoute(method, url);
+				if (app === undefined) failures.push(`${method} ${url}`);
+			} catch {
+				failures.push(`${method} ${url}`);
+			}
+		}
+		expect(failures).toEqual([]);
+		// The routes we know are there were seen.
+		const urls = seen.map((r) => r.url);
+		for (const url of [
+			"/api/files/upload",
+			"/ws/terminal/:sessionId",
+			"/ws/console/:name",
+			"/ws/notes/:id",
+			"/api/machines/:name/screenshot.png",
+		])
+			expect(urls).toContain(url);
+	}, 60_000);
+});

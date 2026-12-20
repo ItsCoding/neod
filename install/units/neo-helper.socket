@@ -1,0 +1,18 @@
+[Unit]
+Description=neo-helper socket (root helper for the QEMU log and image headers)
+
+[Socket]
+ListenStream=/run/neo-helper/helper.sock
+# The socket is the only access control: Node has no SO_PEERCRED, so whoever can open the socket may ask the fixed
+# list of operations of neo-helper.service. root:neo 0660 inside a root:neo 0750 directory means: root and the neo user.
+SocketUser=root
+SocketGroup=neo
+SocketMode=0660
+DirectoryMode=0750
+Accept=no
+# systemd creates the directory root:root (SocketGroup applies to the socket only), and then the neo user could not
+# reach the socket. Until this ran the directory is closed to everyone but root, which is the safe side.
+ExecStartPost=/usr/bin/chgrp neo /run/neo-helper
+
+[Install]
+WantedBy=sockets.target

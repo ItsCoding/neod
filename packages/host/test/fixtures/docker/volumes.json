@@ -1,0 +1,17 @@
+[
+    {
+        "CreatedAt": "2026-11-04T19:48:36Z",
+        "Driver": "local",
+        "Labels": {
+            "com.docker.compose.config-hash": "33fb9a3e674b1175db716f532f11ba913c0c71ec823688530c82e95ca275e009",
+            "com.docker.compose.project": "neo-t-fixture",
+            "com.docker.compose.version": "5.7.0",
+            "com.docker.compose.volume": "data",
+            "neo.test": "1"
+        },
+        "Mountpoint": "/var/lib/docker/volumes/neo-t-fixture_data/_data",
+        "Name": "neo-t-fixture_data",
+        "Options": null,
+        "Scope": "local"
+    }
+]

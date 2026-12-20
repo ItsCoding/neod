@@ -1,0 +1,208 @@
+import { randomUUID } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
+import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import { holdUntilEnded } from "../machines/create-claims.js";
+import type { BackupService } from "./engine.js";
+import { backupFirmwareKey, keyFingerprint } from "./key.js";
+import { MANIFEST_FILE, parseManifestText, readManifest } from "./manifest.js";
+import { VM_SOURCE } from "./vm-restic.js";
+
+const GB = 2 ** 30;
+
+export interface RestoreStarted {
+	jobId: string;
+	/** The machine that is made, or the one that is replaced. */
+	name: string;
+	firmware: "restore" | "fresh";
+}
+
+/**
+ * Starts a restore (4.3c). Everything that can be refused is refused here, before any change: the backup must be a
+ * finished one whose folder is on its share, its pools must be active, a key mismatch of sealed firmware is a CONFLICT,
+ * a restore over a machine needs the typed name, a stopped machine, and no snapshots (they belong to the disks that are
+ * replaced). The machine is held (a new name reserved) until the job's unit has ended.
+ */
+export async function startRestore(
+	engine: BackupService,
+	raw: RestoreInput,
+): Promise<RestoreStarted> {
+	const input = RestoreInput.parse(raw);
+	const { machines, jobs } = engine.deps;
+	const restic = await engine.snapshotOf(input.backupId);
+	const folder = restic ? null : await engine.dirOf(input.backupId);
+	const row = (restic?.row ?? folder?.row) as NonNullable<typeof folder>["row"];
+	if (row.state !== "succeeded")
+		throw new NeoError("CONFLICT", "Only a finished backup can be restored");
+	// A snapshot's manifest is read out of the repository (a small file); a folder's from the share.
+	const manifest =
+		restic && engine.deps.restic
+			? parseManifestText(
+					await engine.deps.restic.dump(
+						restic.snapshotId,
+						`${VM_SOURCE}/${MANIFEST_FILE}`,
+						restic.repo,
+					),
+				)
+			: await readManifest((folder as NonNullable<typeof folder>).dir);
+	if (manifest.machine.uuid !== row.machineUuid)
+		throw new NeoError(
+			"INVALID",
+			"The backup does not belong to the machine it is listed under",
+		);
+
+	// A backup with sealed firmware needs this install's key; a restore with a fresh TPM does not.
+	const dataKey = engine.deps.dataKey;
+	const wantsFirmware =
+		input.firmware === "restore" &&
+		(manifest.nvram !== null || manifest.tpm !== null);
+	if (wantsFirmware && manifest.firmwareEncrypted) {
+		if (!dataKey || keyFingerprint(dataKey) !== manifest.keyFingerprint)
+			throw new NeoError(
+				"CONFLICT",
+				"This backup's UEFI and TPM state was encrypted with another neod key; restore the key file or its recovery code, or restore with a fresh TPM",
+			);
+	}
+
+	// The pools the disks go to must be active before anything is written.
+	const pools = await machines.driver.pools({ refresh: true });
+	for (const disk of manifest.disks) {
+		const pool = input.diskPool?.[disk.target] ?? disk.pool;
+		if (!isVmDiskPool(pool))
+			throw new NeoError(
+				"INVALID",
+				`Disks cannot be restored into the pool ${pool}`,
+			);
+		if (!pools.find((p) => p.name === pool)?.active)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The storage pool ${pool} is not available`,
+			);
+	}
+
+	let name: string;
+	let uuid: string;
+	let release: () => void;
+	let keepOldDisks = false;
+	if (input.mode === "new") {
+		name = input.name;
+		uuid = randomUUID();
+		if (await machines.driver.get(name))
+			throw new NeoError("CONFLICT", `A machine named ${name} already exists`);
+		if (machines.isReserved(name))
+			throw new NeoError(
+				"CONFLICT",
+				`The name ${name} is being used by another job`,
+			);
+		release = machines.reserveName(name);
+	} else {
+		const machine = machines.list().find((m) => m.id === manifest.machine.uuid);
+		if (!machine)
+			throw new NeoError(
+				"NOT_FOUND",
+				"The machine of this backup no longer exists; restore it as a new machine",
+			);
+		if (input.confirmName !== machine.name)
+			throw new NeoError("INVALID", "Type the machine's name to confirm");
+		const detail = await machines.driver.get(machine.name);
+		if (!detail)
+			throw new NeoError(
+				"NOT_FOUND",
+				"The machine of this backup no longer exists",
+			);
+		if (detail.state !== "stopped")
+			throw new NeoError(
+				"CONFLICT",
+				`Shut down ${machine.name} before restoring over it`,
+			);
+		if (detail.snapshotCount > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`${machine.name} has snapshots, which belong to the disks that are replaced. Delete them first, or restore as a new machine`,
+			);
+		name = machine.name;
+		uuid = machine.id;
+		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
+		keepOldDisks = input.safetySnapshot;
+		release = await machines.hold(name, "restore");
+	}
+	let unspace: () => void = () => {};
+	// The disks in the pool, plus the job's own copy of the largest one while it is checked and uploaded (it is deleted
+	// right after): asked of the staging folder's file system when neo knows it (the guard shares the room of places on
+	// one file system), else of the pool.
+	const stagingDir = engine.deps.stagingDir;
+	const total = manifest.disks.reduce((sum, d) => sum + d.bytes, 0);
+	const largest = Math.max(0, ...manifest.disks.map((d) => d.bytes));
+	const needed = stagingDir ? total : total + largest;
+	try {
+		try {
+			unspace = await machines.guard.check({
+				bytes: needed,
+				purpose: "create",
+			});
+			if (stagingDir) {
+				const unpool = unspace;
+				try {
+					const unstage = await machines.guard.check({
+						// a snapshot is restored into the staging folder first (all disks), then each disk is copied once more
+						bytes: restic ? total + largest : largest,
+						purpose: "export",
+						staging: stagingDir,
+						output: stagingDir,
+					});
+					unspace = () => {
+						unpool();
+						unstage();
+					};
+				} catch (error) {
+					unpool();
+					throw error;
+				}
+			}
+		} catch (error) {
+			if (error instanceof NeoError && error.code === "CONFLICT")
+				throw new NeoError(
+					"CONFLICT",
+					`Not enough local space to restore: ${((total + largest) / GB).toFixed(1)} GB needed. ${error.message}`,
+				);
+			throw error;
+		}
+		const job = await jobs.start("vm.restore", {
+			backupId: input.backupId,
+			...(restic
+				? { restic: restic.repo, snapshotId: restic.snapshotId }
+				: { dir: (folder as NonNullable<typeof folder>).dir }),
+			mode: input.mode,
+			name,
+			uuid,
+			startAfter: input.mode === "new" ? input.startAfter : false,
+			firmware: input.firmware,
+			keepOldDisks,
+			diskPool: input.diskPool ?? {},
+			...(engine.deps.stagingDir ? { stagingDir: engine.deps.stagingDir } : {}),
+		});
+		if (restic) await engine.givePassword(job.id);
+		if (wantsFirmware && manifest.firmwareEncrypted && dataKey)
+			await writeFile(
+				join(jobs.dirOf(job.id), FIRMWARE_KEY_FILE),
+				backupFirmwareKey(dataKey, input.backupId).toString("base64"),
+				{ mode: 0o600 },
+			);
+		holdUntilEnded(jobs, job.id, () => {
+			// A restore that ended before it read the key (a damaged backup) must not leave it in the job's folder.
+			void unlink(join(jobs.dirOf(job.id), FIRMWARE_KEY_FILE)).catch(() => {});
+			unspace();
+			release();
+		});
+		return {
+			jobId: job.id,
+			name,
+			firmware: wantsFirmware ? "restore" : "fresh",
+		};
+	} catch (error) {
+		unspace();
+		release();
+		throw error;
+	}
+}

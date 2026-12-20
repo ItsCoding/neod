@@ -1,0 +1,98 @@
+import { ResourceName, SessionId } from "@neo/shared";
+import { lazyRouteComponent } from "@tanstack/react-router";
+import { Suspense } from "react";
+import { Skeleton } from "@/components/ui/empty";
+import { type AnyPageDef, definePage } from "@/page-def";
+import { filesAddress, filesTitle } from "./href";
+import { hasControlChars, parentOf } from "./paths";
+
+/** The file browser loads only when a Files window opens. */
+const FilesPage = lazyRouteComponent(() => import("./FilesPage"), "FilesPage");
+
+/** An absolute path, without control characters: the folder may be typed into a terminal (the "Open in terminal" cd). */
+const absolute = (value: unknown) =>
+	typeof value === "string" && value.startsWith("/") && !hasControlChars(value)
+		? value
+		: undefined;
+/** The token that tells Files windows apart (what the desktop's `newInstance` makes). */
+const token = (value: unknown) =>
+	typeof value === "string" && /^[a-z0-9]{1,16}$/.test(value)
+		? value
+		: undefined;
+const machineName = (value: unknown) => {
+	const parsed = ResourceName.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
+const sessionId = (value: unknown) => {
+	const parsed = SessionId.safeParse(value);
+	return parsed.success ? parsed.data : undefined;
+};
+
+/**
+ * `?path=` is the folder shown and `?file=` the file open in the editor (both absolute). `?target=` is the machine whose files
+ * these are (the remote view, opened by a machine session's Files button) and `?session=` the terminal session that reaches it.
+ * `?instance=` tells the windows of Files apart (a short token the desktop makes for each new window; one that is not a token
+ * is dropped, which makes the window the plain one). `?split=` is the folder of the second pane of a split window.
+ */
+const validateFilesSearch = (search: Record<string, unknown>) => ({
+	instance: token(search.instance),
+	path: absolute(search.path),
+	file: absolute(search.file),
+	split: absolute(search.split),
+	target: machineName(search.target),
+	session: sessionId(search.session),
+});
+
+/**
+ * Files: a window per instance on the desktop (one app on the phone, which ignores the instance). `/files` is its root: the
+ * places list on a compact frame, the home folder on a wide one. A folder goes up to the places, a file up to its folder (the
+ * row names its own address as the parent of the root, which the navigation reads as "no parent"; the instance stays in every
+ * address, so a window's root is its own address). A view opened from a terminal session (its Files button) is a detail of that
+ * session: its way up is the session. The classic layout serves the same page (no `windowOnly`): its Terminal has the Files
+ * button too.
+ */
+export const filesPages: AnyPageDef[] = [
+	definePage({
+		path: "/files",
+		app: "files",
+		validateSearch: validateFilesSearch,
+		windowKey: (_params, search) =>
+			search.instance ? `files:${search.instance}` : "files",
+		title: (_params, search) => filesTitle(search),
+		parent: (_params, search) => {
+			const view = {
+				instance: search.instance,
+				target: search.target,
+				session: search.session,
+			};
+			if (search.file !== undefined)
+				return filesAddress({
+					...view,
+					path: search.path ?? parentOf(search.file),
+				});
+			if (search.session !== undefined) return `/terminal/${search.session}`;
+			return search.path !== undefined
+				? filesAddress({ instance: search.instance, target: search.target })
+				: filesAddress({ instance: search.instance });
+		},
+		render: ({ search }) => (
+			// The chunk of the browser is fetched when the window opens: a list of grey rows meanwhile, not a black frame.
+			<Suspense
+				fallback={
+					<div className="fb-state" aria-busy="true">
+						<Skeleton lines={5} />
+					</div>
+				}
+			>
+				<FilesPage
+					instance={search.instance}
+					path={search.path}
+					file={search.file}
+					split={search.split}
+					target={search.target}
+					session={search.session}
+				/>
+			</Suspense>
+		),
+	}),
+];

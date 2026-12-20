@@ -1,0 +1,14 @@
+.git
+.worktrees
+.superpowers
+dist-release
+install/dev-target
+.env
+.env.*
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/__pycache__
+apps/server/templates/*/data

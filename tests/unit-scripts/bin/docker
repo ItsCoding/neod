@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Fake `docker` for tests/unit-scripts: records its argv (one line per call) in $FAKE_DOCKER_LOG and answers
+# from environment variables. It never talks to a daemon.
+#   FAKE_DOCKER_PS           lines printed for `docker ps` ("<id> <name> <state>")
+#   FAKE_DOCKER_DANGLING     lines printed for `docker image ls` (image ids)
+#   FAKE_DOCKER_DF_AVAIL_KB  free kilobytes printed for `docker run ... df`
+#   FAKE_DOCKER_RUN_EXIT     exit status of `docker run` [0]
+set -euo pipefail
+printf '%s\n' "$*" >>"${FAKE_DOCKER_LOG:?}"
+case "${1:-}" in
+	ps) [ -z "${FAKE_DOCKER_PS:-}" ] || printf '%s\n' "$FAKE_DOCKER_PS" ;;
+	image)
+		case "${2:-}" in
+			ls) [ -z "${FAKE_DOCKER_DANGLING:-}" ] || printf '%s\n' "$FAKE_DOCKER_DANGLING" ;;
+			inspect) echo "sha256:fake" ;;
+		esac
+		;;
+	run)
+		if [ "${FAKE_DOCKER_RUN_EXIT:-0}" != "0" ]; then exit "$FAKE_DOCKER_RUN_EXIT"; fi
+		echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+		echo "overlay 100000000 1000 ${FAKE_DOCKER_DF_AVAIL_KB:-100000000} 1% /"
+		;;
+	system) echo "TYPE TOTAL ACTIVE SIZE RECLAIMABLE" ;;
+esac

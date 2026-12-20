@@ -1,0 +1,24 @@
+[Unit]
+Description=neod network flows: connmarks that name the host service behind a flow (NEO-FLOWS-MARK chain)
+Documentation=file:///usr/local/lib/neo/flows/neo-flows-marks.sh
+After=network-online.target docker.service tailscaled.service ssh.service libvirtd.service neo-docker-firewall.service
+Wants=network-online.target
+# A rule that names a unit's control group holds that group. When the unit restarts it gets a new group and the old rule
+# matches nothing, so a restart of one of these units applies the rules again (After= orders it behind the new start).
+PartOf=docker.service tailscaled.service ssh.service libvirtd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/neo/flows/neo-flows-marks.sh apply
+# No ExecStop: the rules only set connection marks; they never accept, drop or change a packet, so they are harmless to
+# leave. "neo-flows-marks.sh remove" takes them away (the uninstaller does).
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+# PartOf= passes a stop or a restart on, not a start: after "systemctl stop docker; systemctl start docker" this unit would stay
+# inactive, with its rules bound to a control group that is gone. Being wanted by those units, their start pulls it in again.
+WantedBy=multi-user.target docker.service tailscaled.service ssh.service libvirtd.service

@@ -1,0 +1,15 @@
+services:
+  api:
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    environment:
+      A: ${A:-x}
+      B: $$B
+      C: ${C:?err}
+      DB: $D
+  worker:
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    environment:
+      A: ${A:-y}
+      OPT: ${E-fallback}

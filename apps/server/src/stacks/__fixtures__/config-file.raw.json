@@ -1,0 +1,29 @@
+{
+	"configs": {
+		"key": {
+			"file": "/var/lib/neo/secret.key",
+			"name": "fixture_key"
+		}
+	},
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default"
+		}
+	},
+	"services": {
+		"app": {
+			"command": ["sleep", "3600"],
+			"configs": [
+				{
+					"source": "key",
+					"target": "/key"
+				}
+			],
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			}
+		}
+	}
+}

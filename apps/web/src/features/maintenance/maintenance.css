@@ -1,0 +1,547 @@
+/* Maintenance: the few styles the Overview needs beyond the shared components (the click dummy's .mx- classes). */
+
+.mx-card {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	overflow: hidden;
+}
+.mx-row {
+	position: relative;
+}
+.mx-row.has-enroll > .mx-rowbtn {
+	padding-right: 96px;
+}
+.mx-enroll {
+	position: absolute;
+	right: 40px;
+	top: 12px;
+}
+.mx-checking {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--fg-3);
+}
+.mx-sub {
+	font-size: 12px;
+	white-space: nowrap;
+}
+.mx-row + .mx-row {
+	border-top: 1px solid var(--line);
+}
+.mx-rowbtn {
+	display: grid;
+	grid-template-columns: 10px 176px minmax(0, 1fr) 16px;
+	align-items: center;
+	column-gap: 12px;
+	width: 100%;
+	min-height: 52px;
+	padding: 0 14px;
+	text-align: left;
+	background: none;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+}
+.mx-rowbtn:hover {
+	background: var(--hover);
+}
+.mx-row.is-open > .mx-rowbtn {
+	background: var(--surface-2);
+}
+.mx-hd {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+}
+.mx-name {
+	font-family: var(--font-mono);
+	font-size: 13px;
+	font-weight: 500;
+	letter-spacing: -0.01em;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.mx-sum {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px 8px;
+	min-width: 0;
+	color: var(--fg-2);
+}
+.mx-chev {
+	width: 14px;
+	height: 14px;
+	color: var(--fg-3);
+	transition: transform 0.15s var(--ease);
+	transform: rotate(-90deg);
+}
+.mx-row.is-open .mx-chev,
+.mx-rowbtn[aria-expanded="true"] .mx-chev {
+	transform: none;
+}
+
+.mx-detail {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 12px 16px 16px;
+	background: var(--surface-2);
+	border-top: 1px solid var(--line);
+}
+.mx-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.mx-note {
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	background: var(--surface);
+	color: var(--fg-2);
+	font-size: 12.5px;
+}
+.mx-note p + p {
+	margin-top: 6px;
+}
+.mx-h {
+	margin: 4px 0 0;
+	font-size: 11px;
+	font-weight: 500;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--fg-3);
+}
+.mx-chips {
+	display: inline-flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-left: 8px;
+	vertical-align: middle;
+}
+.mx-ver {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.mx-kv {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 4px 16px;
+	font-size: 12.5px;
+	margin: 0;
+}
+.mx-kv dt {
+	color: var(--fg-3);
+}
+.mx-kv dd {
+	margin: 0;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.mx-job .logv-b {
+	--logv-h: 180px;
+}
+.mx-job .logv-b.mx-wrap .ll {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.mx-runs ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.mx-runs li {
+	display: grid;
+	grid-template-columns: minmax(0, 200px) auto minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	font-size: 12.5px;
+}
+.mx-run-t {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+.mx-run-n {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.mx-runs .logv {
+	margin-top: 10px;
+}
+
+@media (max-width: 719px) {
+	.mx-rowbtn {
+		grid-template-columns: 10px minmax(0, 1fr) 16px;
+		grid-template-areas: "dot hd chev" "dot sum chev";
+		row-gap: 5px;
+		padding: 11px 12px;
+		min-height: 0;
+	}
+	.mx-rowbtn > .dot {
+		grid-area: dot;
+		align-self: center;
+	}
+	.mx-hd {
+		grid-area: hd;
+	}
+	.mx-sum {
+		grid-area: sum;
+	}
+	.mx-chev {
+		grid-area: chev;
+		align-self: center;
+	}
+	.mx-actions .btn {
+		flex: 1 1 auto;
+	}
+	.mx-runs li {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.mx-run-n {
+		grid-column: 1 / -1;
+		white-space: normal;
+	}
+}
+
+/* ---- Vulnerabilities (the click dummy's vulnerabilities part) ---- */
+
+.mx-vulns {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.mx-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mx-toolbar .btn {
+	margin-left: auto;
+}
+.mx-filters {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.mx-filters .lbl {
+	font-size: 12px;
+	color: var(--fg-3);
+	margin: 0 2px 0 6px;
+}
+.mx-filters .sep {
+	width: 1px;
+	height: 18px;
+	background: var(--line);
+	margin: 0 6px;
+}
+.mx-grp {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	margin: 10px 0 8px;
+	font-size: 12.5px;
+	font-weight: 400;
+}
+.mx-grp b {
+	font-weight: 600;
+}
+.mx-vtbl {
+	min-width: 620px;
+}
+.mx-vtbl td {
+	height: 44px;
+}
+.mx-vtbl td.mono {
+	font-size: 12px;
+}
+.mx-vtbl tbody tr[data-testid] {
+	cursor: pointer;
+}
+.mx-vtbl tr.is-ign td:not(:last-child) {
+	text-decoration: line-through;
+	color: var(--fg-3);
+}
+.mx-vtbl tr.is-sel td {
+	background: var(--accent-soft);
+}
+.mx-vtbl .mx-none td {
+	color: var(--fg-3);
+	height: 40px;
+}
+.mx-cvebtn {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.mx-cvebtn:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.mx-vsplit {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 400px;
+	gap: 20px;
+	align-items: start;
+}
+.mx-vlist {
+	min-width: 0;
+}
+.mx-cve {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	overflow: hidden;
+	position: sticky;
+	top: 0;
+}
+.mx-cve-h {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 44px;
+	padding: 0 8px 0 14px;
+	border-bottom: 1px solid var(--line);
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+}
+.mx-cve-b {
+	padding: 14px 16px 0;
+}
+.mx-cve.is-sheet,
+.mx-cve.is-screen {
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	overflow: visible;
+	position: static;
+}
+.mx-cve.is-sheet .mx-cve-b,
+.mx-cve.is-screen .mx-cve-b {
+	padding: 0 16px;
+}
+.mx-cve-title {
+	margin-top: 8px;
+	font-size: 15px;
+	font-weight: 600;
+	line-height: 1.35;
+	letter-spacing: -0.01em;
+}
+.mx-cve h4 {
+	margin: 18px 0 6px;
+	font-size: 11px;
+	font-weight: 500;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--fg-3);
+}
+.mx-cve-meta {
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+.mx-cve-desc {
+	margin-top: 10px;
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--fg-2);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.mx-ign-badge {
+	margin-left: 6px;
+}
+.mx-aff {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	align-items: flex-start;
+}
+.mx-aff-r {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.mx-aff .btn-link {
+	margin-top: 4px;
+}
+.mx-fix {
+	margin-top: 2px;
+	padding: 10px 12px;
+	border-radius: var(--r);
+	border: 1px solid var(--line);
+	background: var(--surface-2);
+	color: var(--fg-2);
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+.mx-fix.ok {
+	background: var(--ok-soft);
+	border-color: transparent;
+	color: var(--ok);
+}
+.mx-fix.warn {
+	background: var(--warn-soft);
+	border-color: transparent;
+	color: var(--warn);
+}
+.mx-fix.none {
+	background: transparent;
+	color: var(--fg-3);
+}
+.mx-cve .mx-actions {
+	margin-top: 10px;
+}
+.mx-scan {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+.mx-src {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	color: var(--fg-2);
+	font-size: 12.5px;
+}
+.mx-src li + li {
+	margin-top: 6px;
+}
+.mx-link-src {
+	color: var(--accent);
+	word-break: break-all;
+}
+.mx-link-src:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.mx-cve-f {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	margin: 16px -16px 0;
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+}
+.mx-cve.is-sheet .mx-cve-f,
+.mx-cve.is-screen .mx-cve-f {
+	margin: 16px 0 0;
+	padding: 12px 0 18px;
+}
+.mx-cve-note {
+	margin: 0 auto 0 0;
+}
+.mx-fixedsince ul {
+	list-style: none;
+	margin: 6px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+@media (max-width: 719px) {
+	.mx-vsplit {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.mx-filters .sep {
+		display: none;
+	}
+}
+
+/* ---- in a native app frame (native UI 4.4) ---- */
+/* The layout follows the width of the app, not of the screen: a narrow window on a wide screen gets the phone layout too. */
+@container app (max-width: 639.98px) {
+	.mx-rowbtn {
+		grid-template-columns: 10px minmax(0, 1fr) 16px;
+		grid-template-areas: "dot hd chev" "dot sum chev";
+		row-gap: 5px;
+		padding: 11px 12px;
+		min-height: 0;
+	}
+	.mx-rowbtn > .dot {
+		grid-area: dot;
+		align-self: center;
+	}
+	.mx-hd {
+		grid-area: hd;
+	}
+	.mx-sum {
+		grid-area: sum;
+	}
+	.mx-chev {
+		grid-area: chev;
+		align-self: center;
+	}
+	.mx-actions .btn {
+		flex: 1 1 auto;
+	}
+	.mx-runs li {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.mx-run-n {
+		grid-column: 1 / -1;
+		white-space: normal;
+	}
+	.mx-vsplit {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.mx-filters .sep {
+		display: none;
+	}
+}
+a.mx-rowbtn {
+	text-decoration: none;
+}
+a.mx-rowbtn .mx-chev {
+	transform: none;
+}
+.mx-subline {
+	margin: 0 0 12px;
+	font-size: 12.5px;
+}
+.mx-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin: 0 0 10px;
+	color: var(--fg-2);
+	font-size: 13px;
+	text-decoration: none;
+}
+.mx-back:hover {
+	color: var(--fg);
+}
+.mx-back .i {
+	width: 15px;
+	height: 15px;
+}
+/* A target's hero is the top of its screen; what follows is the detail as it was under a row. */
+.mx .hero + .mx-detail {
+	margin-top: 14px;
+}

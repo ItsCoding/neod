@@ -1,0 +1,249 @@
+import type { YjsProviderConfig } from "@platejs/yjs";
+import { YjsPlugin } from "@platejs/yjs/react";
+import type { Value } from "platejs";
+import { Plate, type PlateEditor, usePlateEditor } from "platejs/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Banner } from "@/components/ui/banner";
+import { RetryButton } from "@/components/ui/retry-button";
+import type { CollabState } from "./collab";
+import { NoteEditorContext, type NoteEditorEnv } from "./context";
+import { type Peer, watchPeers } from "./peers";
+import { NotesEditorKit } from "./plugins";
+import { Editor, EditorContainer } from "./ui/editor";
+import { RemoteCursors } from "./ui/remote-cursors";
+import { TooltipProvider } from "./ui/tooltip";
+import { type NoteDoc, type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
+import "./editor.css";
+
+export const EMPTY_VALUE: Value = [{ type: "p", children: [{ text: "" }] }];
+
+/** Shown while the page is not in sync, and when it cannot be. Nothing while everything is fine. */
+export function CollabBanner({ state }: { state: CollabState }) {
+	switch (state) {
+		case "synced":
+			return null;
+		case "connecting":
+			return <Banner kind="info">Connecting to the server…</Banner>;
+		case "offline":
+			return (
+				<Banner kind="warn" title="Offline">
+					Your changes are kept in this tab and are sent when the connection is
+					back.
+				</Banner>
+			);
+		case "gone":
+			return (
+				<Banner kind="error" title="This note is gone">
+					It was moved to the trash or deleted, so it can no longer be edited
+					here.
+				</Banner>
+			);
+		case "signed-out":
+			return (
+				<Banner kind="error" title="You are signed out">
+					Sign in again to keep editing. Changes made since are not saved.
+				</Banner>
+			);
+		case "too-big":
+			return (
+				<Banner kind="error" title="This note is too large to sync">
+					The server refused it. This can be one very large paste: reload the
+					page (what was typed since it stopped syncing is lost) or split the
+					note into smaller pages.
+				</Banner>
+			);
+	}
+}
+
+const FINAL: readonly CollabState[] = ["gone", "signed-out", "too-big"];
+
+/** The editor of one note over a local document: no network. Used for previews and tests. */
+export function LocalNoteEditor({
+	value = EMPTY_VALUE,
+	onChange,
+	onReady,
+	env,
+	readOnly,
+}: {
+	value?: Value;
+	onChange?: (value: Value) => void;
+	onReady?: (editor: PlateEditor) => void;
+	env?: Partial<NoteEditorEnv>;
+	readOnly?: boolean;
+}) {
+	const editor = usePlateEditor({ plugins: NotesEditorKit, value });
+	useEffect(() => onReady?.(editor), [editor, onReady]);
+	const context = useMemo<NoteEditorEnv>(
+		() => ({ noteId: env?.noteId ?? null, notify: env?.notify ?? (() => {}) }),
+		[env?.noteId, env?.notify],
+	);
+	return (
+		<NoteEditorContext.Provider value={context}>
+			<TooltipProvider delayDuration={300}>
+				<Plate
+					editor={editor}
+					onChange={({ value: next }) => onChange?.(next)}
+					readOnly={readOnly}
+				>
+					<EditorContainer className="notes-editor">
+						<Editor aria-label="Note text" />
+					</EditorContainer>
+				</Plate>
+			</TooltipProvider>
+		</NoteEditorContext.Provider>
+	);
+}
+
+function CollabPlate({
+	doc,
+	readOnly,
+	env,
+	autoFocus,
+}: {
+	doc: NoteDoc;
+	readOnly: boolean;
+	env: NoteEditorEnv;
+	/** Put the cursor in the page once it is ready (a page that was just made). */
+	autoFocus?: boolean;
+}) {
+	const [, setReady] = useState(false);
+	// Read when the page is ready, not when it re-renders: a page that is already open keeps the cursor where it is.
+	const focusWhenReady = useRef(autoFocus);
+	const editor = usePlateEditor(
+		{
+			plugins: [
+				...NotesEditorKit,
+				YjsPlugin.configure({
+					render: { afterEditable: RemoteCursors },
+					options: {
+						ydoc: doc.ydoc,
+						awareness: doc.awareness,
+						cursors: { data: { name: doc.label, color: doc.color } },
+						providers: [doc.provider as unknown as YjsProviderConfig],
+					},
+				}),
+			],
+			// The document comes from the socket; Plate must not seed its own.
+			skipInitialization: true,
+		},
+		[doc],
+	);
+
+	useEffect(() => {
+		const yjs = editor.getApi(YjsPlugin).yjs;
+		let disposed = false;
+		// `yjs.init` cannot be cancelled: it creates the providers, waits for the first sync and then binds the editor. React's
+		// development double-mount (effect, cleanup, effect on the very same editor) would start two of them, and the stale
+		// one would bind the editor a second time ("already connected") when its wait is over. The start is therefore put
+		// one tick back, so the throwaway first mount never starts one.
+		const start = setTimeout(() => {
+			if (disposed) return;
+			yjs
+				.init({
+					id: doc.noteId,
+					value: EMPTY_VALUE,
+					// Plate draws nothing while the editor has no content and does not always notice that init has filled it in
+					// (it did not after React's double mount), so draw again explicitly.
+					onReady: () => {
+						if (disposed) return;
+						setReady(true);
+						if (focusWhenReady.current)
+							// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
+							requestAnimationFrame(() => {
+								if (!disposed) editor.tf.focus({ edge: "startEditor" });
+							});
+					},
+				})
+				.catch((error: unknown) => {
+					// An init that is still waiting when the note is closed ends on a destroyed document; nothing to report then.
+					if (!disposed)
+						console.error("Could not start the note editor", error);
+				});
+		}, 0);
+		return () => {
+			disposed = true;
+			clearTimeout(start);
+			yjs.destroy();
+			// Plate only destroys providers that are connected; one that is waiting to reconnect still has a timer.
+			for (const provider of editor.getOption(YjsPlugin, "_providers")) {
+				provider.destroy();
+			}
+		};
+	}, [editor, doc]);
+
+	return (
+		<NoteEditorContext.Provider value={env}>
+			<TooltipProvider delayDuration={300}>
+				<Plate editor={editor} readOnly={readOnly}>
+					<EditorContainer className="notes-editor">
+						<Editor aria-label="Note text" />
+					</EditorContainer>
+				</Plate>
+			</TooltipProvider>
+		</NoteEditorContext.Provider>
+	);
+}
+
+/** The live editor of a page: Plate bound to the note's Yjs document over `/ws/notes/<id>`. */
+export function NoteEditor({
+	noteId,
+	notify,
+	onState,
+	onPeers,
+	autoFocus,
+	...options
+}: {
+	noteId: string;
+	/** Put the cursor in the page once it is ready (a page that was just made). */
+	autoFocus?: boolean;
+	notify?: NoteEditorEnv["notify"];
+	/** Told of every connection state (the app's status line). */
+	onState?: (state: CollabState) => void;
+	/** Told who else is in the page now (the app's presence chips); an empty list when nobody is or the page is closed. */
+	onPeers?: (peers: Peer[]) => void;
+} & NoteDocOptions) {
+	const { doc, state, timedOut, retry } = useNoteDoc(noteId, options);
+	const env = useMemo<NoteEditorEnv>(
+		() => ({ noteId, notify: notify ?? (() => {}) }),
+		[noteId, notify],
+	);
+
+	useEffect(() => {
+		onState?.(state);
+	}, [state, onState]);
+
+	useEffect(() => {
+		if (!doc || !onPeers) return;
+		const stop = watchPeers(doc.awareness, onPeers);
+		return () => {
+			stop();
+			onPeers([]);
+		};
+	}, [doc, onPeers]);
+
+	return (
+		<div className="notes-editor-wrap">
+			{timedOut ? (
+				<Banner
+					action={<RetryButton onClick={retry} />}
+					kind="error"
+					title="Could not connect to the server"
+				>
+					It did not answer within 15 seconds. What you type now is kept in this
+					tab and is sent when the connection is made.
+				</Banner>
+			) : (
+				<CollabBanner state={state} />
+			)}
+			{doc ? (
+				<CollabPlate
+					autoFocus={autoFocus}
+					doc={doc}
+					env={env}
+					key={doc.ydoc.guid}
+					readOnly={FINAL.includes(state)}
+				/>
+			) : null}
+		</div>
+	);
+}

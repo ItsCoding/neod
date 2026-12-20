@@ -1,0 +1,23 @@
+[Unit]
+Description=neod state volume: bind the state paths into place, swap on, mount units, journal
+# An assert, not a condition (see neo-state-mount.service): without the config this unit fails instead of being skipped.
+AssertPathExists=/etc/neo/state-lock.conf
+# No default dependencies, ordered explicitly (see neo-state-mount.service: the implicit After=basic.target closes an ordering
+# cycle with the sockets of units.list; review 1, C1).
+DefaultDependencies=no
+Requires=neo-state-mount.service sysinit.target
+After=neo-state-mount.service sysinit.target local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target umount.target
+
+# `binds.sh up` bind-mounts every entry of binds.list from /srv/neo-state/binds onto its usual path (in list order), turns on
+# the swapfile of the volume, copies the share mount units of the volume to /run/systemd/system and moves the journal into
+# /var/log/journal. If any source is missing it changes nothing and fails: the target is then not reached and nothing that
+# needs the state starts. `down` runs after every unit that needs the binds has stopped (they all Require this unit).
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/neo/state-lock/binds.sh up
+ExecStop=/usr/local/lib/neo/state-lock/binds.sh down
+TimeoutStartSec=120

@@ -1,0 +1,170 @@
+import type {
+	ActivityDriver,
+	DockerDriver,
+	RawSystemFacts,
+	ScopeCounters,
+	ScopeSnapshot,
+	VmDriver,
+} from "../ports.js";
+
+// A synthetic cgroup tree for the mock host: one scope per running container and machine of the mock drivers, plus a few units.
+// The counters are cumulative like the kernel's, rise at a steady rate per scope with a slow wave on top (the wave's slope never
+// goes below zero), so the app shows believable moving numbers and a rate computed from two readings is never negative.
+
+const HOST_CPUS = 8;
+const GIB = 1024 ** 3;
+const START = Date.UTC(2026, 9, 27, 12, 0, 0);
+
+const UNITS = [
+	["neo.service", 0.04, 180],
+	["neo-caddy.service", 0.01, 60],
+	["libvirtd.service", 0.02, 90],
+	["docker.service", 0.03, 220],
+	["tailscaled.service", 0.005, 45],
+] as const;
+
+const hash = (text: string): number => {
+	let h = 2166136261;
+	for (const ch of text) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+	return h >>> 0;
+};
+
+/** systemd's escaping of a unit name in a path: `-` and other odd characters become `\xNN`. */
+export const systemdEscape = (name: string): string =>
+	[...name]
+		.map((ch) =>
+			/[A-Za-z0-9:_.]/.test(ch)
+				? ch
+				: `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`,
+		)
+		.join("");
+
+function counters(
+	path: string,
+	cores: number,
+	memMiB: number,
+	now: number,
+): ScopeCounters {
+	const seconds = Math.max(0, (now - START) / 1000);
+	const h = hash(path);
+	const period = 20 + (h % 40);
+	const phase = h % 7;
+	// The slope is cores * (1 + sin / 2): never below half a core's worth, so the counter only rises.
+	const cpuSeconds =
+		cores * seconds +
+		0.5 *
+			cores *
+			period *
+			(Math.cos(phase) - Math.cos(seconds / period + phase));
+	const mem =
+		memMiB * 1024 ** 2 * (1 + 0.05 * Math.sin(seconds / 90 + (h % 5)));
+	const ioBase = 1 + (h % 5);
+	return {
+		path,
+		cpuUsec: Math.round(cpuSeconds * 1e6),
+		memoryBytes: Math.round(mem),
+		memoryLimitBytes: null,
+		ioReadBytes: Math.round(seconds * ioBase * 40_000),
+		ioWriteBytes: Math.round(seconds * ioBase * 15_000),
+		pids: 4 + (h % 30),
+	};
+}
+
+export interface MockActivityOptions {
+	docker: Pick<DockerDriver, "containers">;
+	vm: Pick<VmDriver, "list">;
+	clock?: () => number;
+}
+
+export function createMockActivity(
+	options: MockActivityOptions,
+): ActivityDriver {
+	const clock = options.clock ?? Date.now;
+	return {
+		async scopes(): Promise<ScopeSnapshot> {
+			const now = clock();
+			const scopes: ScopeCounters[] = [];
+			const machines = await options.vm.list().catch(() => []);
+			machines
+				.filter((m) => m.state === "running")
+				.forEach((m, i) => {
+					scopes.push(
+						counters(
+							`machine.slice/machine-qemu\\x2d${i + 1}\\x2d${systemdEscape(m.name)}.scope`,
+							0.15 + (hash(m.name) % 10) / 20,
+							Math.max(256, m.memoryMiB),
+							now,
+						),
+					);
+				});
+			const containers = await options.docker.containers({ all: false });
+			for (const c of containers) {
+				if (c.state !== "running") continue;
+				scopes.push(
+					counters(
+						`system.slice/docker-${c.id}.scope`,
+						0.02 + (hash(c.id) % 10) / 100,
+						48 + (hash(c.id) % 300),
+						now,
+					),
+				);
+			}
+			for (const [unit, cores, mem] of UNITS)
+				scopes.push(counters(`system.slice/${unit}`, cores, mem, now));
+			scopes.push(counters("user.slice", 0.01, 120, now));
+			return {
+				available: true,
+				reason: null,
+				at: now,
+				cpuCount: HOST_CPUS,
+				memTotalBytes: 32 * GIB,
+				scopes,
+			};
+		},
+		async facts(): Promise<RawSystemFacts> {
+			const now = clock();
+			const seconds = Math.max(0, (now - START) / 1000);
+			return {
+				at: now,
+				cpuCount: HOST_CPUS,
+				load: { one: 1.2, five: 0.9, fifteen: 0.7 },
+				memory: { totalBytes: 32 * GIB, usedBytes: 14.2 * GIB },
+				swap: { totalBytes: 4 * GIB, usedBytes: 0.2 * GIB },
+				pressure: { cpu: 1.5, memory: 0.1, io: 2.2 },
+				uptimeSeconds: 86_400 * 12 + seconds,
+				mounts: [
+					{
+						mount: "/",
+						fstype: "ext4",
+						totalBytes: 931 * 1e9,
+						// grows 1 GB a day, so the forecast has something to say
+						usedBytes: Math.round(412e9 + (seconds / 86_400) * 1e9),
+					},
+					{
+						mount: "/var/lib/libvirt",
+						fstype: "xfs",
+						totalBytes: 1.8e12,
+						usedBytes: 6e11,
+					},
+				],
+				sensors: [
+					{
+						chip: "coretemp",
+						label: "Package id 0",
+						kind: "temp",
+						value: 54,
+						high: 100,
+					},
+					{
+						chip: "nct6798",
+						label: "fan2",
+						kind: "fan",
+						value: 1180,
+						high: null,
+					},
+				],
+				failedUnits: { known: true, units: [] },
+			};
+		},
+	};
+}

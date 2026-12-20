@@ -1,0 +1,27 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default"
+		}
+	},
+	"services": {
+		"manager": {
+			"command": ["sleep", "3600"],
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			},
+			"volumes": [
+				{
+					"bind": {
+						"create_host_path": true
+					},
+					"source": "/var/run/docker.sock",
+					"target": "/var/run/docker.sock",
+					"type": "bind"
+				}
+			]
+		}
+	}
+}

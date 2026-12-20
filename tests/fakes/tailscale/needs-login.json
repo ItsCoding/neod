@@ -1,0 +1,18 @@
+{
+	"Version": "1.78.1-t0123456789-g0123456789ab",
+	"BackendState": "NeedsLogin",
+	"AuthURL": "https://login.tailscale.com/a/0123456789abcd",
+	"TailscaleIPs": null,
+	"Self": {
+		"ID": "",
+		"HostName": "neo",
+		"DNSName": "",
+		"OS": "linux",
+		"TailscaleIPs": null,
+		"Online": false
+	},
+	"Health": ["You are logged out. Log in to continue."],
+	"MagicDNSSuffix": "",
+	"CurrentTailnet": null,
+	"Peer": null
+}

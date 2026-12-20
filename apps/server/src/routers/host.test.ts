@@ -1,0 +1,91 @@
+import { createHost, createMockHelperHandle } from "@neo/host";
+import { afterEach, describe, expect, test } from "vitest";
+import { knownDevice, sessionCookieOf } from "../../test/signin.js";
+import { createApp } from "../app.js";
+import { createAuth } from "../auth/sessions.js";
+import { issueSetupToken } from "../auth/setup-token.js";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+
+const ORIGIN = "https://neo.test";
+const PASSWORD = "correct horse battery";
+const T0 = 1_800_000_000_000;
+
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+	for (const fn of cleanup.splice(0).reverse()) await fn();
+});
+
+async function setup() {
+	const db = openDb(":memory:");
+	runMigrations(db);
+	const clock = { t: T0 };
+	const auth = createAuth(db, { now: () => clock.t });
+	const helper = createMockHelperHandle({ now: () => clock.t });
+	const app = await createApp({
+		db,
+		auth,
+		host: { ...createHost({ NEO_HOST: "mock" }), helper },
+		clock: () => clock.t,
+		config: {
+			origins: [ORIGIN],
+			features: [],
+			version: "0.4.2-abc1234",
+			cookieSecure: "false",
+		},
+	});
+	cleanup.push(async () => {
+		await app.close();
+		db.$client.close();
+	});
+	await auth.setupWithToken(issueSetupToken(db, T0), PASSWORD);
+	const login = await app.inject({
+		method: "POST",
+		url: "/trpc/auth.login",
+		headers: {
+			origin: ORIGIN,
+			"content-type": "application/json",
+			cookie: knownDevice(auth),
+		},
+		payload: JSON.stringify({ password: PASSWORD }),
+	});
+	const cookie = sessionCookieOf(login.headers["set-cookie"]) as string;
+	return { app, cookie };
+}
+
+describe("host.info", () => {
+	test("tells who the server is: name, OS, kernel, zone, uptime and the neod version", async () => {
+		const { app, cookie } = await setup();
+		const res = await app.inject({
+			method: "GET",
+			url: "/trpc/host.info",
+			headers: { cookie },
+		});
+		expect(res.statusCode, res.body).toBe(200);
+		const data = res.json().result.data;
+		expect(Object.keys(data).sort()).toEqual(
+			[
+				"hostname",
+				"kernel",
+				"neoVersion",
+				"os",
+				"timeZone",
+				"uptimeSeconds",
+			].sort(),
+		);
+		expect(typeof data.hostname).toBe("string");
+		expect(typeof data.os).toBe("string");
+		expect(typeof data.kernel).toBe("string");
+		expect(data.kernel.length).toBeGreaterThan(0);
+		expect(typeof data.timeZone).toBe("string");
+		expect(Number.isInteger(data.uptimeSeconds)).toBe(true);
+		expect(data.uptimeSeconds).toBeGreaterThanOrEqual(0);
+		expect(data.neoVersion).toBe("0.4.2-abc1234");
+	});
+
+	test("needs a signed-in session", async () => {
+		const { app } = await setup();
+		const res = await app.inject({ method: "GET", url: "/trpc/host.info" });
+		expect(res.statusCode).toBe(401);
+	});
+});

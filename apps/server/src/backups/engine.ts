@@ -1,0 +1,1381 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, statfs, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+	type AttentionItem,
+	BackupDefaults,
+	type BackupRunInput,
+	BackupSchedule,
+	type BackupSubject,
+	DEFAULT_BACKUP_FOLDER,
+	isVmDiskPool,
+	type JobView,
+	type MachineBackupSettings,
+	type MountName,
+	machineItemId,
+	NeoError,
+	type RetentionPolicy,
+	type VmBackup,
+	type VmDestinationView,
+} from "@neo/shared";
+import type { Db } from "../db/open.js";
+import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import { type JobService, newJobId } from "../jobs/service.js";
+import { isFinal } from "../jobs/store.js";
+import { holdUntilEnded } from "../machines/create-claims.js";
+import type { MachineService } from "../machines/service.js";
+import { onShare } from "../storage/browse.js";
+import type { StorageService } from "../storage/service.js";
+import {
+	clearMovedNotice,
+	decideDestination,
+	LOCK_REFUSAL,
+	lastKind,
+	movedNotice,
+	setLastKind,
+	setMovedNotice,
+	type VmDestination,
+} from "./destination.js";
+import {
+	addLost,
+	readLost,
+	readUnowned,
+	writeUnowned,
+} from "./engine-state.js";
+import { backupFirmwareKey, keyFingerprint } from "./key.js";
+import {
+	backupDirName,
+	backupRel,
+	machineDirName,
+	machineRel,
+	splitBackupRel,
+	targetFolder,
+} from "./layout.js";
+import { selectToKeep } from "./retention.js";
+import type { SubjectKind } from "./scheduler.js";
+import { BackupStore, consistencyOf } from "./store.js";
+import { hostZone, lastPlanned, nextPlanned } from "./time.js";
+import {
+	handOverPassword,
+	type ResticRepoParams,
+	type VmResticPort,
+	vmTag,
+} from "./vm-restic.js";
+
+export interface BackupDeps {
+	db: Db;
+	clock: () => number;
+	storage: StorageService;
+	machines: MachineService;
+	jobs: JobService;
+	/** neo's data key; without it a backup cannot seal its firmware files. */
+	dataKey?: Buffer;
+	neoVersion?: string;
+	/** Where a restore keeps the copy of a disk it checks (`NEO_STAGING_DIR`); the job's own default when left out. */
+	stagingDir?: string;
+	onError?: (what: string, error: unknown) => void;
+	/** Information for the log: every snapshot neo forgets on its own, and snapshots it keeps that no backup row owns. */
+	onInfo?: (message: string, detail: Record<string, unknown>) => void;
+	/**
+	 * One audit entry for every snapshot the retention forgets on its own (the policy, or the leftover of a failed backup): it is the only
+	 * place where neo deletes backups without the owner clicking. Names and ids only.
+	 */
+	audit?: (entry: {
+		action: string;
+		target?: string;
+		detail?: Record<string, unknown>;
+	}) => void;
+	/** Called after a backup succeeded (the pruner hooks in here). */
+	onSucceeded?: (backup: VmBackup) => void;
+	/** The host time zone (retention days, schedules). Default: the system's. */
+	zone?: () => string;
+	/** Free bytes on the share's file system (default `statfs`); tests give a fixed number, the build host's disk is not theirs to judge. */
+	freeBytes?: (dir: string) => Promise<number>;
+	/** How long the job that makes a machine's folder may take (default 60 s); tests shorten it. */
+	folderJobMs?: number;
+	/**
+	 * The restic repository of the Docker backups. A ready repository takes every new backup (encrypted on the share, whether or
+	 * not the state lock is configured). One that was never set up leaves the plain folder as before, with a warning on Home,
+	 * unless the state lock is configured. One that is set up but not reachable refuses the backup. Without the port (a host
+	 * without Docker backups, tests) a backup is a plain folder on the share.
+	 */
+	restic?: VmResticPort;
+	/** The state lock is configured on this host: a plain folder is then never written (see `destination`). */
+	stateLocked?: () => boolean;
+}
+
+/** Exactly what `backupName` of the host package writes: the job id and the guest device of the copied disk. */
+const SCRATCH =
+	/^neo-backup-([a-z0-9]{12})-(?:vd|sd|nvme)[a-z0-9]{1,4}\.qcow2$/;
+const SWEEP_MS = 3_600_000;
+const FS_DEADLINE_MS = 10_000;
+/** Making a folder is quick; removing a backup of hundreds of GB over NFS is not. */
+const FOLDER_JOB_MS = 60_000;
+const DELETE_JOB_MS = 10 * 60_000;
+
+/** Kept in the row of a backup that was saved as a plain folder although the repository was ready (Home shows it). */
+export const FALLBACK_NOTE =
+	"Saved as a plain folder on the share, not in the encrypted repository: this host had no room to stage the copy.";
+const DEST_TTL_MS = 30_000;
+/** An old repository that cannot be reached is reported once per this long, not after every finished backup (review 7, N2-m6). */
+const REPORT_EVERY_MS = 24 * 3_600_000;
+/** A snapshot no backup row owns is left alone this long (a backup that just made it may not have said so yet). */
+const ORPHAN_GRACE_MS = 30 * 60_000;
+
+const GB = 2 ** 30;
+const gb = (bytes: number): string => (bytes / GB).toFixed(1);
+
+/**
+ * VM backups (4.3a): starts the backup job for a machine, keeps the row of every attempt in step with the job, verifies
+ * and deletes backups, keeps the share mounted while a backup runs and sweeps scratch volumes a crash left in the pool.
+ */
+export class BackupService {
+	readonly store: BackupStore;
+	private timer: ReturnType<typeof setInterval> | undefined;
+	private readonly unregister: () => void;
+	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
+	private readonly pruning = new Map<string, Promise<unknown>>();
+	/** Per machine: the snapshots in the repository, past the grace, whose backup id has no row (kept, listed on Home). */
+	private readonly unowned: Map<string, string[]>;
+	/** When each retention problem was last reported (the key says which), so that a down share is told once a day. */
+	private readonly reported = new Map<string, number>();
+
+	constructor(readonly deps: BackupDeps) {
+		this.store = new BackupStore(deps.db);
+		// kept in the database: the Home item must not vanish with a restart (review 8, N3-m2)
+		this.unowned = new Map(Object.entries(readUnowned(deps.db)));
+		// A share is in use while a backup writes to it (the scheduler adds "due within 10 minutes").
+		this.unregister = deps.storage.registerUser(async (share: MountName) =>
+			this.store.running().some((row) => row.mount === share)
+				? ["a backup is running on it"]
+				: [],
+		);
+	}
+
+	private err(what: string) {
+		return (error: unknown) => this.deps.onError?.(what, error);
+	}
+
+	/** Like `err`, but the same problem of the same repository is reported again only after a day. */
+	private errDaily(what: string, key: string) {
+		return (error: unknown) => {
+			const now = this.deps.clock();
+			const last = this.reported.get(`${what}\0${key}`);
+			if (last !== undefined && now - last < REPORT_EVERY_MS) return;
+			this.reported.set(`${what}\0${key}`, now);
+			this.deps.onError?.(what, error);
+		};
+	}
+
+	/** A failure that nobody watched (the start-up sweep, an interrupted job): not evidence that its snapshot is a leftover. */
+	private markLost(backupId: string): void {
+		addLost(this.deps.db, backupId, this.deps.clock());
+	}
+
+	private persistUnowned(): void {
+		writeUnowned(
+			this.deps.db,
+			Object.fromEntries(this.unowned),
+			this.deps.clock(),
+		);
+	}
+
+	private auditForget(
+		machine: string,
+		backup: string,
+		snapshot: string,
+		reason: "policy" | "failed backup",
+	): void {
+		this.deps.audit?.({
+			action: "backup retention forgot a VM backup snapshot",
+			target: `vm:${machine}`,
+			detail: { machine, backup, snapshot, reason },
+		});
+	}
+
+	// ---- start and stop ----
+
+	/** Takes up the rows of backups whose job ended while neo was down, and sweeps scratch volumes (after jobs.startup). */
+	async start(): Promise<void> {
+		await this.reconcile().catch(
+			this.err("backup rows could not be reconciled"),
+		);
+		this.forgetDeletedMachines();
+		await this.sweepScratch().catch(this.err("backup scratch sweep failed"));
+		this.timer = setInterval(() => {
+			void this.sweepScratch().catch(this.err("backup scratch sweep failed"));
+		}, SWEEP_MS);
+		this.timer.unref();
+	}
+
+	stop(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.unregister();
+	}
+
+	/** The snapshots of a machine that is gone cannot be dealt with in neo: they leave the Home item (they stay in the repository). */
+	private forgetDeletedMachines(): void {
+		let changed = false;
+		for (const uuid of [...this.unowned.keys()])
+			if (!this.deps.machines.list().some((m) => m.id === uuid)) {
+				this.unowned.delete(uuid);
+				changed = true;
+			}
+		if (changed) this.persistUnowned();
+	}
+
+	/** Resolves when the retention runs that are going (and the ones queued behind them) are over. */
+	async pruned(): Promise<void> {
+		while (this.pruning.size > 0) await Promise.all([...this.pruning.values()]);
+	}
+
+	/** Rows still `running` follow their job: a job that ended is applied, one that is gone is a failure. */
+	async reconcile(): Promise<void> {
+		for (const row of this.store.running()) {
+			const view = row.jobId ? this.deps.jobs.get(row.jobId) : null;
+			if (view && !isFinal(view.state)) {
+				this.follow(row.id, row.jobId as string);
+				continue;
+			}
+			if (view) this.finish(row.id, view);
+			else {
+				this.failRow(
+					row.id,
+					"neod restarted while this backup ran; it did not finish",
+					true,
+				);
+			}
+		}
+	}
+
+	/**
+	 * Removes `neo-backup-<id>-<target>.qcow2` volumes of the machine pool that no active job owns: the primitive of a
+	 * running export or backup leaves its scratch copy behind when the host crashes or neo is killed in the middle of it.
+	 * A volume is removed only when its 12-character id is the id of a backup or export job the job store knows (job ids
+	 * are random, a machine name never is one) and is not active: a machine named like `neo-backup-veeamserver1` has a
+	 * base disk and snapshot overlays that match the scratch name, and the machine's current disks are only the overlays.
+	 * Volumes a machine uses are skipped as well. A volume of a job the store has forgotten stays (a leak, not a loss).
+	 */
+	async sweepScratch(): Promise<string[]> {
+		const owners = new Set(
+			this.deps.jobs.list({ active: true }).map((job) => job.id),
+		);
+		const used = new Set<string>();
+		try {
+			for (const machine of await this.deps.machines.driver.list()) {
+				const detail = await this.deps.machines.driver.get(machine.name);
+				for (const disk of detail?.disks ?? [])
+					if (disk.volume) used.add(disk.volume);
+			}
+		} catch (error) {
+			// Without knowing which volumes machines use, nothing is removed.
+			this.err("the machines' disks could not be listed for the scratch sweep")(
+				error,
+			);
+			return [];
+		}
+		const removed: string[] = [];
+		for (const pool of ["neo-vms"] as const) {
+			let volumes: { name: string }[];
+			try {
+				volumes = await this.deps.machines.driver.volumes(pool);
+			} catch (error) {
+				this.err("scratch volumes could not be listed")(error);
+				continue;
+			}
+			for (const volume of volumes) {
+				const id = SCRATCH.exec(volume.name)?.[1];
+				if (!id || owners.has(id) || used.has(volume.name)) continue;
+				const job = this.deps.jobs.get(id);
+				// Asked right before the delete: a job that started after the active list was taken is not final yet.
+				if (
+					!job ||
+					(job.kind !== "vm.backup" && job.kind !== "disk.export") ||
+					!isFinal(job.state)
+				)
+					continue;
+				try {
+					await this.deps.machines.driver.deleteVolume(pool, volume.name);
+					removed.push(volume.name);
+				} catch (error) {
+					this.err("a scratch volume could not be removed")(error);
+				}
+			}
+		}
+		return removed;
+	}
+
+	// ---- running a backup ----
+
+	/**
+	 * Runs a job that touches the share and waits for its end. The server never writes into a share itself: neo.service
+	 * sees a share that was mounted when it started as read-only, a job unit starts from the host's mount namespace.
+	 * A job that does not end within `ms` is cancelled and the share counts as not answering.
+	 */
+	private async onShareJob(
+		mount: MountName,
+		kind: "vm.backup.folder" | "vm.backup.prune",
+		params: Record<string, unknown>,
+		ms: number,
+	): Promise<void> {
+		const { jobs } = this.deps;
+		const job = await jobs.start(kind, params);
+		let unwatch: (() => void) | undefined;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const view = await new Promise<JobView | null>((resolve) => {
+			timer = setTimeout(() => resolve(null), ms);
+			unwatch = jobs.watch(job.id, (v) => {
+				if (isFinal(v.state)) resolve(v);
+			});
+		}).finally(() => {
+			clearTimeout(timer);
+			unwatch?.();
+		});
+		if (!view) {
+			await jobs.cancel(job.id).catch(() => {});
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The NAS share ${mount} did not answer`,
+			);
+		}
+		await jobs.ended(job.id);
+		if (view.state !== "succeeded")
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The NAS share ${mount} could not be written to: ${view.message || "the job failed"}`,
+			);
+	}
+
+	/**
+	 * The machine's folder on the share, made 0700 where it is missing and proven to be inside the share. Looking is
+	 * done here; making is a job (see `onShareJob`), and only when something is missing.
+	 */
+	private async machineFolder(
+		mount: MountName,
+		folder: string,
+		name: string,
+		uuid: string,
+	): Promise<string> {
+		const storage = this.deps.storage;
+		await storage.ensureMounted(mount);
+		const rel = machineRel(folder, name, uuid);
+		try {
+			return await storage.confinedDir(mount, rel);
+		} catch (error) {
+			if (!(error instanceof NeoError) || error.code !== "NOT_FOUND")
+				throw error;
+		}
+		await this.onShareJob(
+			mount,
+			"vm.backup.folder",
+			{ root: await storage.confinedDir(mount, ""), rel },
+			this.deps.folderJobMs ?? FOLDER_JOB_MS,
+		);
+		return storage.confinedDir(mount, rel);
+	}
+
+	/** `.partial-<job>` folders of the backups that run now (retention and delete leave them alone). */
+	private runningPartials(): string[] {
+		return this.store.running().map((row) => `.partial-${row.jobId}`);
+	}
+
+	/** Starts a backup of a machine now. The row exists as soon as this returns; the job fills in the rest. */
+	async run(
+		input: BackupRunInput,
+		kind: "manual" | "scheduled" = "manual",
+	): Promise<{ backupId: string; jobId: string }> {
+		const { machines, storage, jobs } = this.deps;
+		const detail = await machines.driver.get(input.name);
+		if (!detail)
+			throw new NeoError(
+				"NOT_FOUND",
+				`The machine ${input.name} does not exist`,
+			);
+		const settings = this.store.settings(detail.id);
+		// With a ready repository the backup is a snapshot there (the share of the machine's schedule is not used); without one
+		// the plain folder, unless the state lock forbids it (see `destination`).
+		const dest = await this.refreshDestination();
+		if (dest.kind === "refused") throw new NeoError("UNAVAILABLE", dest.reason);
+		let restic = dest.kind === "repository" ? dest : null;
+		// Set when a host without the lock saved a plain folder because it had no room to stage the copy for the repository.
+		let fallbackNote: string | null = null;
+		const encryptFirmware =
+			input.encryptFirmware ?? settings.schedule?.encryptFirmware ?? false;
+		if (encryptFirmware && !this.deps.dataKey)
+			throw new NeoError(
+				"INVALID",
+				"neod has no data key to seal the UEFI and TPM state with (sudo neo secrets init)",
+			);
+		const exclude = new Set<string>(
+			input.excludeDisks ?? settings.schedule?.excludeDisks ?? [],
+		);
+		const included = detail.disks.filter((d) => !exclude.has(d.target));
+		for (const disk of included)
+			if (disk.readonly || !isVmDiskPool(disk.pool) || !disk.volume)
+				throw new NeoError(
+					"CONFLICT",
+					`The disk ${disk.target} is not in neod's machine storage; leave it out of the backup`,
+				);
+		if (included.length === 0)
+			throw new NeoError(
+				"INVALID",
+				"Every disk is left out: there is nothing to back up",
+			);
+
+		const need = included.reduce((sum, d) => sum + d.allocationBytes, 0);
+		let machineDir: string | undefined;
+		if (restic) {
+			// The copy is staged on neo's own disk first (restic reads the staged folder), so that is where the room must be.
+			// Checked before anything is copied, so a refusal leaves no partial copy behind. A host without the state lock that
+			// has no room falls back to the plain folder (Home says so) instead of losing the backup; with the lock it is refused.
+			const staging = this.deps.stagingDir ?? "/var/lib/neo/staging";
+			let free: number;
+			try {
+				await mkdir(staging, { recursive: true, mode: 0o700 });
+				free = await (this.deps.freeBytes
+					? this.deps.freeBytes(staging)
+					: statfs(staging).then((s) => s.bavail * s.bsize));
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					"neod's staging folder cannot be read",
+				);
+			}
+			if (free < need) {
+				if (this.deps.stateLocked?.())
+					throw new NeoError(
+						"CONFLICT",
+						`There is not enough free space on this host to stage the backup: ${gb(need)} GB needed, ${gb(free)} GB free. ${LOCK_REFUSAL}`,
+					);
+				restic = null;
+				fallbackNote = FALLBACK_NOTE;
+			}
+		}
+		const target = restic
+			? { mount: restic.mount as MountName, folder: "" }
+			: (input.target ?? settings.schedule?.target);
+		if (!restic) {
+			if (!target)
+				throw new NeoError(
+					"INVALID",
+					dest.kind === "repository"
+						? `There is not enough free space on this host to stage the backup for the repository (${gb(need)} GB needed), and no NAS share and folder is chosen for a plain copy (Settings > Backups)`
+						: "Choose a NAS share and folder for backups first (Settings > Backups)",
+				);
+			const share = (await storage.list()).find(
+				(m) => m.spec.name === target.mount && !m.foreign,
+			);
+			if (!share)
+				throw new NeoError("NOT_FOUND", `No NAS share named ${target.mount}`);
+			if (!share.purposes.includes("backups"))
+				throw new NeoError(
+					"INVALID",
+					`The share ${target.mount} is not set up for backups (Disk > NAS shares)`,
+				);
+			machineDir = await this.machineFolder(
+				target.mount,
+				target.folder,
+				detail.name,
+				detail.id,
+			);
+			// The share must have room for the copies; a running machine also needs room for one pool copy at a time.
+			let free: number;
+			try {
+				free = await onShare(
+					target.mount,
+					this.deps.freeBytes
+						? this.deps.freeBytes(machineDir)
+						: statfs(machineDir).then((s) => s.bavail * s.bsize),
+					FS_DEADLINE_MS,
+				);
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The NAS share ${target.mount} cannot be read`,
+				);
+			}
+			if (free < need)
+				throw new NeoError(
+					"CONFLICT",
+					`There is not enough free space on the NAS share: ${gb(need)} GB needed, ${gb(free)} GB free`,
+				);
+		}
+
+		const release = await machines.hold(input.name, "backup");
+		let unscratch: () => void = () => {};
+		try {
+			if (detail.state !== "stopped") {
+				const biggest = Math.max(...included.map((d) => d.allocationBytes));
+				try {
+					unscratch = await machines.guard.check({
+						bytes: biggest,
+						purpose: "disk",
+					});
+				} catch (error) {
+					if (error instanceof NeoError && error.code === "CONFLICT")
+						throw new NeoError(
+							"CONFLICT",
+							`Not enough local space for a consistent copy of the largest disk; free ${gb(biggest)} GB. ${error.message}`,
+						);
+					throw error;
+				}
+			}
+			const backupId = newJobId();
+			const createdAt = this.deps.clock();
+			const key = encryptFirmware
+				? backupFirmwareKey(this.deps.dataKey as Buffer, backupId)
+				: null;
+			const job = await jobs.start("vm.backup", {
+				machine: detail.name,
+				uuid: detail.id,
+				backupId,
+				kind,
+				...(restic
+					? {
+							restic: { repoDir: restic.repoDir, image: restic.image },
+							...(this.deps.stagingDir
+								? { stagingDir: this.deps.stagingDir }
+								: {}),
+						}
+					: { machineDir }),
+				excludeDisks: [...exclude],
+				encryptFirmware,
+				keyFingerprint: this.deps.dataKey
+					? keyFingerprint(this.deps.dataKey)
+					: null,
+				createdAt,
+				neoVersion: this.deps.neoVersion ?? "unknown",
+			});
+			if (restic) await this.givePassword(job.id);
+			this.store.insert({
+				id: backupId,
+				machineUuid: detail.id,
+				machineName: detail.name,
+				mount: (target as NonNullable<typeof target>).mount,
+				path: restic
+					? "restic"
+					: backupRel(
+							(target as NonNullable<typeof target>).folder,
+							detail.name,
+							detail.id,
+							createdAt,
+						),
+				format: restic ? "restic" : "folder",
+				...(restic ? { repoDir: restic.repoDir } : {}),
+				kind,
+				state: "running",
+				startedAt: createdAt,
+				finishedAt: null,
+				bytes: null,
+				jobId: job.id,
+				verifiedAt: null,
+				message: fallbackNote,
+				consistent: null,
+				firmwareEncrypted: encryptFirmware,
+			});
+			if (key) {
+				// The key goes to the job as a file in its directory (parameters are kept in the database): read once, deleted.
+				await writeFile(
+					join(jobs.dirOf(job.id), FIRMWARE_KEY_FILE),
+					key.toString("base64"),
+					{ mode: 0o600 },
+				);
+			}
+			holdUntilEnded(jobs, job.id, () => {
+				// The job may have ended (and cleaned up) before the key was written: nothing of it stays in the folder.
+				void unlink(join(jobs.dirOf(job.id), FIRMWARE_KEY_FILE)).catch(
+					() => {},
+				);
+				unscratch();
+				release();
+			});
+			this.follow(backupId, job.id);
+			return { backupId, jobId: job.id };
+		} catch (error) {
+			unscratch();
+			release();
+			throw error;
+		}
+	}
+
+	/**
+	 * Hands a started restic job the repository password in a file of its folder. The jobs run in units that cannot open the
+	 * vault (they read images of unknown origin), so the password comes from here, once, and the file goes when the job ends.
+	 */
+	async givePassword(jobId: string): Promise<void> {
+		if (!this.deps.restic) return;
+		await handOverPassword(this.deps.jobs, this.deps.restic, jobId);
+	}
+
+	/** Keeps a row in step with its job until the job is final. */
+	private follow(backupId: string, jobId: string): void {
+		let unwatch: (() => void) | undefined;
+		let over = false;
+		unwatch = this.deps.jobs.watch(jobId, (view) => {
+			if (!isFinal(view.state) || over) return;
+			over = true;
+			queueMicrotask(() => unwatch?.());
+			this.finish(backupId, view);
+		});
+		if (over) unwatch();
+	}
+
+	private finish(backupId: string, view: JobView): void {
+		const row = this.store.get(backupId);
+		if (!row || row.state !== "running") return;
+		const result = (view.result ?? {}) as {
+			dir?: string;
+			snapshotId?: string;
+			bytes?: number;
+			consistent?: string;
+			firmwareEncrypted?: boolean;
+		};
+		const now = this.deps.clock();
+		const isRestic = row.format === "restic";
+		if (
+			view.state === "succeeded" &&
+			typeof result.dir === "string" &&
+			(!isRestic || typeof result.snapshotId === "string")
+		) {
+			const split = isRestic ? null : splitBackupRel(row.path);
+			this.store.update(backupId, {
+				state: "succeeded",
+				finishedAt: now,
+				bytes: result.bytes ?? 0,
+				consistent: result.consistent ?? null,
+				firmwareEncrypted: result.firmwareEncrypted ?? row.firmwareEncrypted,
+				// The folder name is the job's second, which may differ from the row's when the job started late.
+				path: split
+					? `${split.folder}/${split.machineDir}/${result.dir}`
+					: row.path,
+				...(isRestic ? { snapshotId: result.snapshotId ?? null } : {}),
+				message: row.message,
+			});
+			const done = this.view(this.store.get(backupId) as typeof row);
+			try {
+				this.deps.onSucceeded?.(done);
+				void this.prune(done.machineUuid, done.mount).catch(
+					this.err("backup retention could not run"),
+				);
+			} catch (error) {
+				this.err("backup follow-up failed")(error);
+			}
+			return;
+		}
+		// an interrupted job did not say it failed: restic may have finished its snapshot (review 8, N3-m1)
+		this.failRow(
+			backupId,
+			view.state === "cancelled"
+				? "Cancelled"
+				: view.message || "The backup failed",
+			view.state === "interrupted",
+		);
+	}
+
+	/**
+	 * The row says `failed` and, when nobody watched it fail, the id is noted as lost: one transaction, so that a crash between the two writes cannot
+	 * leave a failed row without its note (its good snapshot would be forgotten as a leftover; review 9, m16).
+	 */
+	private failRow(backupId: string, message: string, lost: boolean): void {
+		this.deps.db.transaction(() => {
+			this.store.update(backupId, {
+				state: "failed",
+				finishedAt: this.deps.clock(),
+				message,
+			});
+			if (lost) this.markLost(backupId);
+		});
+	}
+
+	// ---- reading ----
+
+	view(row: ReturnType<BackupStore["get"]> & object): VmBackup {
+		const exists = this.deps.machines
+			.list()
+			.some((m) => m.id === row.machineUuid);
+		return {
+			id: row.id,
+			machineUuid: row.machineUuid,
+			machineName: row.machineName,
+			mount: row.mount as MountName,
+			path: row.path,
+			kind: row.kind,
+			state: row.state,
+			startedAt: row.startedAt,
+			finishedAt: row.finishedAt,
+			bytes: row.bytes,
+			jobId: row.jobId,
+			verifiedAt: row.verifiedAt,
+			message: row.message,
+			consistent: consistencyOf(row.consistent),
+			firmwareEncrypted: row.firmwareEncrypted,
+			format: row.format,
+			machineExists: exists,
+		};
+	}
+
+	list(machine?: string, limit = 200): VmBackup[] {
+		return (
+			machine ? this.store.byMachine(machine, limit) : this.store.all(limit)
+		).map((row) => this.view(row));
+	}
+
+	get(id: string): VmBackup {
+		const row = this.store.get(id);
+		if (!row) throw new NeoError("NOT_FOUND", "No such backup");
+		return this.view(row);
+	}
+
+	/** The backup's folder as a real path, proven to be inside the share (and a backup folder by its name). */
+	async dirOf(id: string): Promise<{
+		dir: string;
+		row: NonNullable<ReturnType<BackupStore["get"]>>;
+	}> {
+		const row = this.store.get(id);
+		if (!row) throw new NeoError("NOT_FOUND", "No such backup");
+		if (row.format === "restic")
+			throw new NeoError(
+				"INVALID",
+				"This backup is a snapshot of the repository, not a folder",
+			);
+		if (!splitBackupRel(row.path))
+			throw new NeoError("INVALID", "This backup has no valid location");
+		const dir = await this.deps.storage.confinedDir(
+			row.mount as MountName,
+			row.path,
+		);
+		return { dir, row };
+	}
+
+	// ---- verify and delete ----
+
+	/** Recomputes every checksum of a backup in a job; `verifiedAt` is set when it passes. */
+	async verify(id: string): Promise<{ jobId: string }> {
+		const restic = await this.snapshotOf(id);
+		const folder = restic ? null : await this.dirOf(id);
+		const row = (restic?.row ?? folder?.row) as NonNullable<
+			ReturnType<BackupStore["get"]>
+		>;
+		const dir = folder?.dir;
+		if (row.state !== "succeeded")
+			throw new NeoError("CONFLICT", "Only a finished backup can be verified");
+		const job = await this.deps.jobs.start(
+			"vm.backup.verify",
+			restic
+				? {
+						backupId: id,
+						restic: restic.repo,
+						snapshotId: restic.snapshotId,
+						...(this.deps.stagingDir
+							? { stagingDir: this.deps.stagingDir }
+							: {}),
+					}
+				: { backupId: id, dir },
+		);
+		if (restic) await this.givePassword(job.id);
+		const unwatch = this.deps.jobs.watch(job.id, (view) => {
+			if (view.state === "succeeded") {
+				this.store.update(id, { verifiedAt: this.deps.clock() });
+			}
+			if (isFinal(view.state)) queueMicrotask(() => unwatch());
+		});
+		return { jobId: job.id };
+	}
+
+	/**
+	 * The snapshot of a restic backup and the repository it is in; null for a folder backup. A snapshot of a repository
+	 * that is not reachable now is an UNAVAILABLE, never a folder that is not there.
+	 */
+	async snapshotOf(id: string): Promise<{
+		row: NonNullable<ReturnType<BackupStore["get"]>>;
+		snapshotId: string;
+		repo: ResticRepoParams;
+	} | null> {
+		const row = this.store.get(id);
+		if (!row) throw new NeoError("NOT_FOUND", "No such backup");
+		if (row.format !== "restic") return null;
+		if (!row.snapshotId)
+			throw new NeoError(
+				"CONFLICT",
+				"This backup has no snapshot (it did not finish)",
+			);
+		const repo = await this.deps.restic?.repo();
+		if (!repo?.ok)
+			throw new NeoError(
+				"UNAVAILABLE",
+				repo?.reason ?? "The backup repository is not set up",
+			);
+		return {
+			row,
+			snapshotId: row.snapshotId,
+			// The repository the snapshot was made in (the Docker backups' target may have moved since); a row from before that was
+			// recorded is looked up in the repository as it is now.
+			repo: { repoDir: row.repoDir ?? repo.repoDir, image: repo.image },
+		};
+	}
+
+	/**
+	 * Where a disk export "to the NAS" goes: the repository when it is ready (null: the old plaintext NAS folder, on a host
+	 * that has no repository set up and no state lock). A repository that is set up but not ready, and any plain folder under
+	 * the state lock, is a refusal with the reason.
+	 */
+	async exportRepo(): Promise<ResticRepoParams | null> {
+		const dest = await this.refreshDestination();
+		if (dest.kind === "refused") throw new NeoError("UNAVAILABLE", dest.reason);
+		return dest.kind === "repository"
+			? { repoDir: dest.repoDir, image: dest.image }
+			: null;
+	}
+
+	// ---- where VM backups go ----
+
+	private dest: { at: number; value: VmDestination } | null = null;
+	private destLooking = false;
+
+	/** Where a new VM backup or export goes right now (see `decideDestination`). */
+	async destination(): Promise<VmDestination> {
+		const repo = this.deps.restic ? await this.deps.restic.repo() : null;
+		return decideDestination({
+			locked: this.deps.stateLocked?.() ?? false,
+			repo,
+			hasSnapshots: this.store
+				.all(500)
+				.some((row) => row.format === "restic" && row.state === "succeeded"),
+		});
+	}
+
+	/**
+	 * `destination`, remembered for Home (`attention` is synchronous) and compared with the last look: a host whose VM backups
+	 * were plain folders and now go to the repository gets a one-time notice. No silent move.
+	 */
+	async refreshDestination(): Promise<VmDestination> {
+		const value = await this.destination();
+		this.dest = { at: this.deps.clock(), value };
+		const now = this.deps.clock();
+		const before = lastKind(this.deps.db);
+		if (value.kind === "repository") {
+			if (before !== "repository") {
+				if (this.hasFolderHistory())
+					setMovedNotice(this.deps.db, { mount: value.mount, at: now }, now);
+				setLastKind(this.deps.db, "repository", now);
+			}
+		} else if (value.kind === "folder" && before !== "folder") {
+			setLastKind(this.deps.db, "folder", now);
+		}
+		return value;
+	}
+
+	/** Backups that are plain folders, or VM schedules that would make some: there is something to move or to warn about. */
+	private hasFolderHistory(): boolean {
+		return (
+			this.store.enabledSchedules().length > 0 ||
+			this.store
+				.all(500)
+				.some((row) => row.format === "folder" && row.state === "succeeded")
+		);
+	}
+
+	/** The one-time notice of the move to the repository has been read. */
+	destinationSeen(): void {
+		clearMovedNotice(this.deps.db);
+	}
+
+	/** The destination as the UI shows it (the machine's Backups tab, Settings > Backups). */
+	async destinationView(): Promise<VmDestinationView> {
+		const value = await this.refreshDestination();
+		const moved = movedNotice(this.deps.db);
+		return {
+			kind: value.kind,
+			...(value.kind === "repository" ? { mount: value.mount } : {}),
+			...(value.kind === "refused" ? { reason: value.reason } : {}),
+			locked: this.deps.stateLocked?.() ?? false,
+			moved: moved ? { mount: moved.mount, at: moved.at } : null,
+		};
+	}
+
+	/** Removes one backup (a folder from the share, or a snapshot from the repository) and its row. */
+	async delete(id: string): Promise<void> {
+		const restic = await this.snapshotOf(id);
+		if (restic) {
+			if (restic.row.state === "running")
+				throw new NeoError("CONFLICT", "This backup is still running");
+			await this.deps.restic?.forget([restic.snapshotId], restic.repo);
+			this.store.remove(id);
+			return;
+		}
+		const { dir, row } = await this.dirOf(id);
+		if (row.state === "running")
+			throw new NeoError("CONFLICT", "This backup is still running");
+		await this.deps.storage.ensureMounted(row.mount as MountName);
+		// The prune job removes exactly this one folder (it is a job, not an `rm` here: see `onShareJob`).
+		await this.onShareJob(
+			row.mount as MountName,
+			"vm.backup.prune",
+			{
+				dir: dirname(dir),
+				remove: [splitBackupRel(row.path)?.dir as string],
+				keepPartial: this.runningPartials(),
+			},
+			DELETE_JOB_MS,
+		);
+		this.store.remove(id);
+	}
+
+	// ---- helpers for the scheduler and the pruner ----
+
+	/** Backups of a machine on one share, newest first (successful ones only). */
+	succeeded(uuid: string, mount: string) {
+		return this.store.succeeded(uuid, mount);
+	}
+
+	schedule(uuid: string): BackupSchedule | null {
+		return this.store.settings(uuid).schedule;
+	}
+
+	/** The settings of one machine as the UI shows them, with the next planned time and the last success. */
+	settingsOf(name: string): MachineBackupSettings {
+		const machine = this.deps.machines.list().find((m) => m.name === name);
+		if (!machine)
+			throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
+		const settings = this.store.settings(machine.id);
+		const defaults = this.store.defaults();
+		const schedule: BackupSchedule = settings.schedule ?? {
+			enabled: false,
+			at: defaults.at,
+			days: defaults.days,
+			// The share is chosen by the owner; until then a placeholder the UI shows as "not chosen".
+			target: { mount: "nas" as MountName, folder: DEFAULT_BACKUP_FOLDER },
+			encryptFirmware: defaults.encryptFirmware,
+			excludeDisks: [],
+		};
+		return {
+			schedule,
+			retention: settings.retention,
+			custom: settings.custom,
+			targetChosen: settings.schedule !== null,
+			nextRunAt: schedule.enabled
+				? nextPlanned(
+						this.deps.clock(),
+						schedule.at,
+						schedule.days,
+						this.zone(),
+					)
+				: null,
+			lastSuccessAt: this.store.lastSuccessAt(machine.id),
+		};
+	}
+
+	/** Saves the machine's own schedule and retention; the share must exist and be meant for backups. */
+	async setSchedule(
+		name: string,
+		schedule: BackupSchedule,
+		retention: RetentionPolicy,
+	): Promise<MachineBackupSettings> {
+		const machine = this.deps.machines.list().find((m) => m.name === name);
+		if (!machine)
+			throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
+		const parsed = BackupSchedule.parse(schedule);
+		// The share of the schedule is only used by the plain folder route; a repository ready to take the backups needs none. It
+		// is looked at when it is chosen or when backups are turned on, not when something else of the machine is saved: a machine
+		// whose share went away must still be able to turn backups off, change the firmware switch and be given another share.
+		const stored = this.store.settings(machine.id).schedule;
+		const sameTarget =
+			stored !== null &&
+			stored.target.mount === parsed.target.mount &&
+			stored.target.folder === parsed.target.folder;
+		const turnedOn = parsed.enabled && !stored?.enabled;
+		if (
+			(!sameTarget || turnedOn) &&
+			(await this.refreshDestination()).kind !== "repository"
+		) {
+			const share = (await this.deps.storage.list()).find(
+				(m) => m.spec.name === parsed.target.mount && !m.foreign,
+			);
+			if (!share)
+				throw new NeoError(
+					"NOT_FOUND",
+					`No NAS share named ${parsed.target.mount}`,
+				);
+			if (!share.purposes.includes("backups"))
+				throw new NeoError(
+					"INVALID",
+					`The share ${parsed.target.mount} is not set up for backups (Disk > NAS shares)`,
+				);
+		}
+		if (parsed.encryptFirmware && !this.deps.dataKey)
+			throw new NeoError(
+				"INVALID",
+				"neod has no data key to seal the UEFI and TPM state with",
+			);
+		targetFolder(parsed.target.folder);
+		this.store.saveSchedule(machine.id, parsed, retention, this.deps.clock());
+		return this.settingsOf(name);
+	}
+
+	defaults(): BackupDefaults {
+		return this.store.defaults();
+	}
+
+	setDefaults(next: BackupDefaults): BackupDefaults {
+		return this.store.setDefaults(
+			BackupDefaults.parse(next),
+			this.deps.clock(),
+		);
+	}
+
+	private zone(): string {
+		return this.deps.zone?.() ?? hostZone();
+	}
+
+	// ---- retention (4.3b) ----
+
+	/**
+	 * Applies the machine's retention policy to its successful backups on one share: the ones the policy does not keep go
+	 * (never the newest, whatever the policy says), and so do old `.partial-*` folders of crashed runs. A backup whose
+	 * folder name cannot be parsed, or that is not a successful row, is not touched.
+	 */
+	async prune(uuid: string, mount: string): Promise<string[]> {
+		// One prune at a time per machine: a second one starts when the first is over, from the rows as they are then.
+		const run = (this.pruning.get(uuid) ?? Promise.resolve()).then(async () => [
+			...(await this.pruneSnapshots(uuid)),
+			...(await this.pruneFolders(uuid, mount)),
+		]);
+		const tail = run.catch(() => undefined);
+		this.pruning.set(uuid, tail);
+		void tail.then(() => {
+			if (this.pruning.get(uuid) === tail) this.pruning.delete(uuid);
+		});
+		return run;
+	}
+
+	/** The same policy for the backups that are snapshots: the ones it does not keep are forgotten (the weekly upkeep prunes). */
+	private async pruneSnapshots(uuid: string): Promise<string[]> {
+		// All of the machine's snapshots, whichever share they are on: the Docker backups' target can move, and the policy is the machine's.
+		const rows = this.store
+			.byMachine(uuid, 1000)
+			.filter(
+				(row) =>
+					row.state === "succeeded" &&
+					row.format === "restic" &&
+					row.snapshotId,
+			);
+		const newest = rows[0];
+		await this.forgetOrphans(uuid).catch(
+			this.err("backup retention could not look for orphaned snapshots"),
+		);
+		if (!newest || !this.deps.restic) return [];
+		const keep = selectToKeep(
+			rows.map((row) => ({ id: row.id, createdAt: row.startedAt })),
+			this.store.settings(uuid).retention,
+			this.zone(),
+		);
+		const drop = rows.filter((row) => !keep.has(row.id));
+		if (drop.length === 0) return [];
+		const repo = await this.deps.restic.repo();
+		if (!repo.ok) {
+			this.errDaily(
+				"backup retention could not reach the repository",
+				"",
+			)(new Error(repo.reason));
+			return [];
+		}
+		// Each snapshot is forgotten in the repository that holds it (the Docker backups' target may have moved since it was made).
+		const byRepo = new Map<string, typeof drop>();
+		for (const row of drop) {
+			const dir = row.repoDir ?? repo.repoDir;
+			byRepo.set(dir, [...(byRepo.get(dir) ?? []), row]);
+		}
+		const gone: string[] = [];
+		for (const [repoDir, rows] of byRepo) {
+			try {
+				await this.deps.restic.forget(
+					rows.map((row) => row.snapshotId as string),
+					{ repoDir, image: repo.image },
+				);
+			} catch (error) {
+				// an old repository that is not reachable now: its snapshots stay listed, the rest of the policy still applies; one report a day
+				this.errDaily(
+					"backup retention could not forget in an older repository",
+					repoDir,
+				)(error);
+				continue;
+			}
+			for (const row of rows) {
+				this.store.remove(row.id);
+				gone.push(row.id);
+				this.deps.onInfo?.(
+					"backup retention forgot a snapshot the policy no longer keeps",
+					{ machine: uuid, backup: row.id, snapshot: row.snapshotId, repoDir },
+				);
+				this.auditForget(uuid, row.id, row.snapshotId as string, "policy");
+			}
+		}
+		return gone;
+	}
+
+	/**
+	 * A cancelled or crashed backup can leave a snapshot behind (restic was still sending when the job went). It carries the
+	 * tags `vm:<uuid>` and `backup:<id>`, and its row says `failed`: such a snapshot is forgotten once it is older than the grace.
+	 * Only that positive evidence counts. A snapshot whose id has no row at all is kept (review 7, N2-I1): a rollback with the
+	 * database copy, or a database restored by hand, removes the rows of good backups and leaves their snapshots. Those are
+	 * logged and listed on Home. The ones of a running or a succeeded backup are never touched.
+	 */
+	private async forgetOrphans(uuid: string): Promise<void> {
+		const port = this.deps.restic;
+		if (!port) return;
+		const repo = await port.repo();
+		if (!repo.ok) return;
+		const params = { repoDir: repo.repoDir, image: repo.image };
+		const failed: { snapshot: string; backup: string }[] = [];
+		const unowned: string[] = [];
+		const listed = await port.snapshots(uuid, params);
+		// read after the listing: a row can be marked lost while restic answers
+		const lost = new Set(readLost(this.deps.db));
+		for (const snap of listed) {
+			if (snap.time > this.deps.clock() - ORPHAN_GRACE_MS) continue;
+			if (!snap.tags.includes(vmTag(uuid))) continue;
+			const id = snap.tags
+				.find((t) => t.startsWith("backup:"))
+				?.slice("backup:".length);
+			if (!id) continue;
+			const row = this.store.get(id);
+			// No row, or a row that a restart or an interrupted job made `failed`: nothing says the snapshot is a leftover (review 8, N3-m1)
+			if (!row || (row.state === "failed" && lost.has(id)))
+				unowned.push(snap.id);
+			else if (row.state === "failed")
+				failed.push({ snapshot: snap.id, backup: id });
+		}
+		const before = this.unowned.get(uuid) ?? [];
+		if (unowned.length === 0) this.unowned.delete(uuid);
+		else {
+			this.unowned.set(uuid, unowned);
+			if (unowned.some((id) => !before.includes(id)))
+				this.deps.onInfo?.(
+					"VM backup snapshots that have no backup row are kept (a rollback or a restored database removed the rows)",
+					{ machine: uuid, snapshots: unowned },
+				);
+		}
+		if (JSON.stringify(before) !== JSON.stringify(unowned))
+			this.persistUnowned();
+		if (failed.length === 0) return;
+		await port.forget(
+			failed.map((f) => f.snapshot),
+			params,
+		);
+		for (const f of failed) {
+			this.deps.onInfo?.(
+				"backup retention forgot the snapshot of a failed backup",
+				{ machine: uuid, ...f },
+			);
+			this.auditForget(uuid, f.backup, f.snapshot, "failed backup");
+		}
+	}
+
+	/** One Home item for the snapshots `forgetOrphans` kept because no row owns them (none are deleted). */
+	private unownedAttention(): AttentionItem[] {
+		const count = [...this.unowned.values()].reduce((n, l) => n + l.length, 0);
+		if (count === 0) return [];
+		const names = [...this.unowned.keys()].map(
+			(uuid) =>
+				this.deps.machines.list().find((m) => m.id === uuid)?.name ?? uuid,
+		);
+		const one = count === 1;
+		return [
+			{
+				id: "vm-backup-snapshots-unowned",
+				level: "warn",
+				title: `${count} VM backup ${one ? "snapshot" : "snapshots"} in the repository ${one ? "has" : "have"} no entry in neod`,
+				detail:
+					`They are kept, nothing was deleted (e.g. after a rollback with the database copy). Machines: ${names.join(", ")}. List them with restic snapshots --tag vm:<machine uuid>.`.slice(
+						0,
+						500,
+					),
+				href: "/backups/storage",
+			},
+		];
+	}
+
+	private async pruneFolders(uuid: string, mount: string): Promise<string[]> {
+		const rows = this.store
+			.succeeded(uuid, mount)
+			.filter((row) => row.format !== "restic" && splitBackupRel(row.path));
+		const policy = this.store.settings(uuid).retention;
+		const keep = selectToKeep(
+			rows.map((row) => ({ id: row.id, createdAt: row.startedAt })),
+			policy,
+			this.zone(),
+		);
+		const drop = rows.filter((row) => !keep.has(row.id));
+		const newest = rows[0];
+		if (!newest) return [];
+		// Rows are grouped by machine folder (a target folder can change over time).
+		const groups = new Map<string, typeof rows>();
+		const machineOf = (row: (typeof rows)[number]) => {
+			const split = splitBackupRel(row.path) as NonNullable<
+				ReturnType<typeof splitBackupRel>
+			>;
+			return `${split.folder}/${split.machineDir}`;
+		};
+		groups.set(machineOf(newest), []);
+		for (const row of drop) {
+			const key = machineOf(row);
+			groups.set(key, [...(groups.get(key) ?? []), row]);
+		}
+		const running = new Set(this.runningPartials());
+		const removedIds: string[] = [];
+		for (const [rel, victims] of groups) {
+			let dir: string;
+			try {
+				dir = await this.deps.storage.confinedDir(mount as MountName, rel);
+			} catch (error) {
+				this.err("a backup folder could not be reached for retention")(error);
+				continue;
+			}
+			const job = await this.deps.jobs.start("vm.backup.prune", {
+				dir,
+				remove: victims.map((row) => splitBackupRel(row.path)?.dir as string),
+				keepPartial: [...running],
+			});
+			const ids = victims.map((row) => row.id);
+			const unwatch = this.deps.jobs.watch(job.id, (view) => {
+				if (!isFinal(view.state)) return;
+				queueMicrotask(() => unwatch());
+				if (view.state === "succeeded")
+					for (const id of ids) this.store.remove(id);
+			});
+			removedIds.push(...ids);
+		}
+		return removedIds;
+	}
+
+	// ---- scheduling (4.3b) ----
+
+	/** The scheduler's view of machines: due when the last planned time has no attempt of its own after it. */
+	machineKind(): SubjectKind {
+		const { machines } = this.deps;
+		return {
+			due: async (now) => {
+				const out: BackupSubject[] = [];
+				for (const {
+					uuid,
+					schedule,
+					updatedAt,
+				} of this.store.enabledSchedules()) {
+					if (!machines.list().some((m) => m.id === uuid)) continue;
+					const planned = lastPlanned(
+						now,
+						schedule.at,
+						schedule.days,
+						this.zone(),
+					);
+					if (planned === null) continue;
+					const last = this.store.lastAttempt(uuid);
+					if (last?.state === "running") continue;
+					// A schedule saved after its time of the day waits for the next one; a failed run counts as the run for that time.
+					if (planned > Math.max(updatedAt, last?.startedAt ?? 0))
+						out.push({ kind: "machine", uuid });
+				}
+				return out;
+			},
+			start: async (subject) => {
+				if (subject.kind !== "machine")
+					throw new NeoError("INVALID", "Not a machine");
+				const machine = machines.list().find((m) => m.id === subject.uuid);
+				if (!machine) throw new NeoError("NOT_FOUND", "The machine is gone");
+				const started = await this.run({ name: machine.name }, "scheduled");
+				return started.jobId;
+			},
+			failed: (subject, error) => {
+				if (subject.kind !== "machine") return;
+				const machine = machines.list().find((m) => m.id === subject.uuid);
+				const settings = this.store.settings(subject.uuid);
+				if (!machine || !settings.schedule) return;
+				// The failure is a row, so the machine's history and Home show it, and the missed time is not retried every 30 s.
+				this.store.insert({
+					id: newJobId(),
+					machineUuid: subject.uuid,
+					machineName: machine.name,
+					mount: settings.schedule.target.mount,
+					path: `${settings.schedule.target.folder}/${machineDirName(machine.name, subject.uuid)}/${backupDirName(this.deps.clock())}`,
+					kind: "scheduled",
+					state: "failed",
+					startedAt: this.deps.clock(),
+					finishedAt: this.deps.clock(),
+					bytes: null,
+					jobId: null,
+					verifiedAt: null,
+					message:
+						error instanceof Error
+							? error.message
+							: "The backup could not start",
+					consistent: null,
+					firmwareEncrypted: false,
+				});
+			},
+		};
+	}
+
+	/**
+	 * Home items about the machines' backups that are not about one item: where they go and snapshots nobody owns. A failed or overdue
+	 * backup of a machine is the items layer's (`ItemsService.attention`), so it is not told twice.
+	 */
+	attention(): AttentionItem[] {
+		const now = this.deps.clock();
+		return [...this.destinationAttention(now), ...this.unownedAttention()];
+	}
+
+	/**
+	 * Home items about where VM backups go (spec section 5): plain folders while there is no repository, the one-time notice of a
+	 * move to it, and a backup that was saved as a plain folder for lack of room. The destination is looked up in the background
+	 * (this list is synchronous): the first call after a start shows what is known by then.
+	 */
+	private destinationAttention(now: number): AttentionItem[] {
+		if (!this.deps.restic) return [];
+		if (!this.destLooking && (!this.dest || now - this.dest.at > DEST_TTL_MS)) {
+			this.destLooking = true;
+			void this.refreshDestination()
+				.catch(this.err("the place of the VM backups could not be looked up"))
+				.finally(() => {
+					this.destLooking = false;
+				});
+		}
+		const items: AttentionItem[] = [];
+		if (this.dest?.value.kind === "folder" && this.hasFolderHistory())
+			items.push({
+				id: "vm-backups-plain",
+				level: "warn",
+				title: "VM backups are not encrypted",
+				detail:
+					"They are saved as plain folders on the NAS share. Set up the backup repository (Backups > Docker) to encrypt them.",
+				href: "/backups/storage",
+			});
+		const moved = movedNotice(this.deps.db);
+		if (moved)
+			items.push({
+				id: "vm-backups-moved",
+				level: "warn",
+				title: "VM backups now go to the backup repository",
+				detail: `From now on they are saved encrypted in the repository on the share ${moved.mount}, not as plain folders. Older plain copies stay where they are (Backups lists them).`,
+				href: "/backups/storage",
+			});
+		for (const machine of this.deps.machines.list()) {
+			const newest = this.store.byMachine(machine.id, 1)[0];
+			if (newest?.state === "succeeded" && newest.message === FALLBACK_NOTE)
+				items.push({
+					id: `backup-not-encrypted:${machine.id}`,
+					level: "warn",
+					title: `The last backup of ${machine.name} was not encrypted`,
+					detail: `${FALLBACK_NOTE} Free up room on this host; the next backup goes to the repository.`,
+					href: `/backups/item/${machineItemId(machine.id)}`,
+				});
+		}
+		return items;
+	}
+}
+
+export const newBackupId = (): string => {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+	let id = "";
+	for (const byte of randomBytes(12)) id += alphabet[byte % 36];
+	return id;
+};

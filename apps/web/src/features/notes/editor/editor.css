@@ -1,0 +1,88 @@
+/* Styles the vendored Plate components cannot express as utilities. Loaded with the (lazy) editor chunk. */
+.notes-editor-wrap {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+.notes-editor-wrap > .banner {
+	margin: 8px 12px 0;
+}
+.notes-editor {
+	flex: 1 1 0;
+	min-height: 0;
+	/* Popovers of the template use these as their border colour. */
+	--notes-border: var(--line);
+}
+.notes-editor [data-slate-editor] {
+	font-size: 15px;
+	line-height: 1.6;
+}
+.notes-editor [data-slate-editor] p,
+.notes-editor [data-slate-editor] li {
+	margin: 0;
+}
+
+/* Everything the template draws with a bare `border` gets neo's line colour. */
+.notes-editor *,
+[data-radix-popper-content-wrapper] * {
+	border-color: var(--line);
+}
+
+.scrollbar-hide {
+	scrollbar-width: none;
+}
+.scrollbar-hide::-webkit-scrollbar {
+	display: none;
+}
+
+/* Code blocks: lowlight (highlight.js) token classes in neo's token colours. */
+.notes-code pre {
+	background: var(--code-bg);
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.notes-code .hljs-keyword,
+.notes-code .hljs-doctag,
+.notes-code .hljs-template-tag,
+.notes-code .hljs-type,
+.notes-code .hljs-selector-tag {
+	color: var(--tok-k);
+}
+.notes-code .hljs-string,
+.notes-code .hljs-regexp,
+.notes-code .hljs-addition,
+.notes-code .hljs-name,
+.notes-code .hljs-selector-pseudo {
+	color: var(--tok-s);
+}
+.notes-code .hljs-comment,
+.notes-code .hljs-quote,
+.notes-code .hljs-meta {
+	color: var(--tok-c);
+}
+.notes-code .hljs-number,
+.notes-code .hljs-literal,
+.notes-code .hljs-symbol,
+.notes-code .hljs-bullet,
+.notes-code .hljs-built_in {
+	color: var(--tok-n);
+}
+.notes-code .hljs-title,
+.notes-code .hljs-attr,
+.notes-code .hljs-attribute,
+.notes-code .hljs-section,
+.notes-code .hljs-variable,
+.notes-code .hljs-selector-class,
+.notes-code .hljs-selector-id {
+	color: var(--tok-p);
+}
+.notes-code .hljs-deletion {
+	color: var(--bad);
+}
+.notes-code .hljs-emphasis {
+	font-style: italic;
+}
+.notes-code .hljs-strong {
+	font-weight: 700;
+}

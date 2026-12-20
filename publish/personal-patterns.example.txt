@@ -1,0 +1,11 @@
+# Format of publish/personal-patterns.local.txt (git-ignored; copy this file there and replace the examples).
+# One pattern per line. Blank lines and lines starting with # are ignored. A line is a case-insensitive regular
+# expression; a line that is not a valid regular expression is matched literally. A pattern that matches the empty
+# string is refused. The export fails when any pattern matches a file path or a line of an exported file; the
+# output only says file:line and the pattern number, never the matched text.
+#
+# Put here what must never be public: your login name, your own domain, host names, MAC addresses, your LAN range.
+# The examples below use neutral values only.
+\bmy-login-name\b
+example-private-host\.lan
+02:00:00:aa:bb:cc

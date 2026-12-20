@@ -1,0 +1,64 @@
+import type { TerminalSession, TerminalTarget } from "@neo/shared";
+
+/** Whether the machine can be reached right now. `unknown`: neo has sessions there but no longer lists the machine. */
+export type GroupState = "online" | "stopped" | "unreachable" | "unknown";
+
+export type SessionGroup = {
+	/** The target id. */
+	id: string;
+	label: string;
+	kind: "host" | "vm" | "container";
+	state: GroupState;
+	/** Newest activity first. */
+	sessions: TerminalSession[];
+	ended: number;
+};
+
+export const isOffline = (group: Pick<SessionGroup, "state">): boolean =>
+	group.state !== "online";
+
+const stateOf = (target: TerminalTarget): GroupState =>
+	target.kind === "host" || target.state === undefined
+		? "online"
+		: target.state === "available"
+			? "online"
+			: target.state;
+
+/**
+ * The sessions grouped by the machine they run on: this host first, then every machine by name. A machine without
+ * sessions has no group. `targets` is what the server lists; before it has answered a group is named by its id and
+ * counted as online, so the page is usable meanwhile.
+ */
+export function groupSessions(
+	sessions: readonly TerminalSession[],
+	targets: readonly TerminalTarget[] | undefined,
+): SessionGroup[] {
+	const byTarget = new Map<string, TerminalSession[]>();
+	for (const session of sessions) {
+		const list = byTarget.get(session.target);
+		if (list) list.push(session);
+		else byTarget.set(session.target, [session]);
+	}
+	const groups: SessionGroup[] = [];
+	for (const [id, list] of byTarget) {
+		const target = targets?.find((candidate) => candidate.id === id);
+		const kind = target?.kind ?? (id === "host" ? "host" : "vm");
+		groups.push({
+			id,
+			label: target?.label ?? (id === "host" ? "This host" : id),
+			kind,
+			state: target
+				? stateOf(target)
+				: targets && id !== "host"
+					? "unknown"
+					: "online",
+			sessions: [...list].sort((a, b) => b.lastActivityAt - a.lastActivityAt),
+			ended: list.filter((s) => s.state === "ended").length,
+		});
+	}
+	return groups.sort(
+		(a, b) =>
+			Number(b.kind === "host") - Number(a.kind === "host") ||
+			a.label.localeCompare(b.label),
+	);
+}

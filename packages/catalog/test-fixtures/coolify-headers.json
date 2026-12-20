@@ -1,0 +1,3426 @@
+[
+	{
+		"appId": "9router",
+		"category": "ai",
+		"tags": ["ai", "gateway", "routing", "coding", "llm", "providers"]
+	},
+	{
+		"appId": "activepieces",
+		"category": "automation",
+		"tags": ["workflow", "automation", "no code", "open source"]
+	},
+	{
+		"appId": "actualbudget",
+		"category": "finance",
+		"tags": [
+			"budgeting",
+			"actual",
+			"finance",
+			"budget",
+			"money",
+			"expenses",
+			"income"
+		]
+	},
+	{
+		"appId": "affine",
+		"category": "productivity",
+		"tags": ["knowledge-management", "notion", "miro", "workspace"]
+	},
+	{
+		"appId": "airbyte",
+		"category": "analytics",
+		"tags": ["analytics", "data", "elt", "pipeline"]
+	},
+	{
+		"appId": "alexandrie",
+		"category": "productivity",
+		"tags": [
+			"note-taking",
+			"markdown",
+			"knowledge-management",
+			"personal-wiki",
+			"productivity"
+		]
+	},
+	{
+		"appId": "altcha",
+		"category": "security",
+		"tags": ["captcha", "anti-spam", "bot protection", "privacy", "security"]
+	},
+	{
+		"appId": "anythingllm",
+		"category": "ai",
+		"tags": [
+			"lowcode",
+			"nocode",
+			"llm",
+			"openai",
+			"anthropic",
+			"machine-learning",
+			"rag",
+			"agents",
+			"chatbot",
+			"api",
+			"team",
+			"bot"
+		]
+	},
+	{
+		"appId": "appflowy",
+		"category": "productivity",
+		"tags": [
+			"appflowy",
+			"notion",
+			"open-source",
+			"productivity",
+			"notes",
+			"ai",
+			"self-hosted"
+		]
+	},
+	{
+		"appId": "apprise-api",
+		"category": "automation",
+		"tags": ["api", "apprise"]
+	},
+	{
+		"appId": "appsmith",
+		"category": "productivity",
+		"tags": ["lowcode", "nocode", "no", "low", "platform"]
+	},
+	{
+		"appId": "appwrite",
+		"category": "backend",
+		"tags": ["backend", "backend-as-a-service", "platform"]
+	},
+	{
+		"appId": "argilla",
+		"category": "ai",
+		"tags": [
+			"workflow",
+			"orchestration",
+			"data-pipeline",
+			"python",
+			"argilla",
+			"ai",
+			"elasticsearch",
+			"datasets",
+			"data",
+			"machine-learning",
+			"data-science",
+			"nlp"
+		]
+	},
+	{
+		"appId": "audiobookshelf",
+		"category": "media",
+		"tags": ["audiobooks", "ebooks", "podcasts", "server", "self-hosted"]
+	},
+	{
+		"appId": "authentik",
+		"category": "auth",
+		"tags": [
+			"identity",
+			"login",
+			"user",
+			"oauth",
+			"openid",
+			"oidc",
+			"authentication",
+			"saml",
+			"auth0",
+			"okta"
+		]
+	},
+	{
+		"appId": "autobase",
+		"category": "database",
+		"tags": ["database", "postgres", "automation", "self-hosted", "dbaas"]
+	},
+	{
+		"appId": "azimutt",
+		"category": "productivity",
+		"tags": [
+			"erd",
+			"entity-relationship diagram",
+			"database tool",
+			"database schema",
+			"diagram"
+		]
+	},
+	{
+		"appId": "babybuddy",
+		"category": "productivity",
+		"tags": ["baby", "parents", "health", "growth", "activities"]
+	},
+	{
+		"appId": "backrest",
+		"category": "storage",
+		"tags": ["backup", "restic", "backrest", "storage", "recovery"]
+	},
+	{
+		"appId": "bento-pdf",
+		"category": "productivity",
+		"tags": ["pdf", "manipulation", "web", "tool"]
+	},
+	{
+		"appId": "beszel-agent",
+		"category": "monitoring",
+		"tags": ["beszel", "monitoring", "server", "stats", "alerts"]
+	},
+	{
+		"appId": "beszel",
+		"category": "monitoring",
+		"tags": ["beszel", "monitoring", "server", "stats", "alerts"]
+	},
+	{
+		"appId": "bitcoin-core",
+		"category": "backend",
+		"tags": ["cryptocurrency", "node", "blockchain", "bitcoin"]
+	},
+	{
+		"appId": "bluesky-pds",
+		"category": "backend",
+		"tags": ["bluesky", "pds", "platform"]
+	},
+	{
+		"appId": "bookstack",
+		"category": "cms",
+		"tags": [
+			"free-and-open-source",
+			"mfa",
+			"dark-light-themes",
+			"searchable",
+			"connected",
+			"simple-interface",
+			"diagramms",
+			"notes"
+		]
+	},
+	{
+		"appId": "browserless",
+		"category": "devtools",
+		"tags": ["chrome", "headless", "browser", "service"]
+	},
+	{
+		"appId": "budge",
+		"category": "finance",
+		"tags": ["personal finance", "budgeting", "expense tracking"]
+	},
+	{
+		"appId": "budibase",
+		"category": "automation",
+		"tags": [
+			"budibase",
+			"low-code",
+			"business-apps",
+			"workflow",
+			"automation",
+			"postgresql",
+			"mysql",
+			"mssql",
+			"mongodb",
+			"docker",
+			"kubernetes"
+		]
+	},
+	{
+		"appId": "bugsink",
+		"category": "monitoring",
+		"tags": ["python", "error-tracking", "django", "postgresql"]
+	},
+	{
+		"appId": "bulwark",
+		"category": "Mail",
+		"tags": ["mail", "webmail", "jmap", "email", "messaging"]
+	},
+	{
+		"appId": "buzz",
+		"category": "messaging",
+		"tags": [
+			"buzz",
+			"chat",
+			"nostr",
+			"agents",
+			"ai",
+			"collaboration",
+			"relay",
+			"block"
+		]
+	},
+	{
+		"appId": "calcom",
+		"category": "productivity",
+		"tags": ["calcom", "calendso", "scheduling", "open", "source"]
+	},
+	{
+		"appId": "calibre-web-automated-book-downloader",
+		"category": "media",
+		"tags": [
+			"calibre",
+			"calibre-web",
+			"ebook",
+			"library",
+			"epub",
+			"ereader",
+			"kindle",
+			"book",
+			"reader",
+			"download",
+			"downloader"
+		]
+	},
+	{
+		"appId": "calibre-web",
+		"category": "media",
+		"tags": [
+			"calibre",
+			"calibre-web",
+			"ebook",
+			"library",
+			"epub",
+			"ereader",
+			"kindle",
+			"book",
+			"reader"
+		]
+	},
+	{
+		"appId": "cap-captcha",
+		"category": "security",
+		"tags": ["captcha", "security", "privacy", "proof-of-work"]
+	},
+	{
+		"appId": "cap",
+		"category": "media",
+		"tags": ["cap", "loom", "open", "source", "low", "code"]
+	},
+	{
+		"appId": "castopod",
+		"category": "media",
+		"tags": [
+			"podcast",
+			"media",
+			"audio",
+			"video",
+			"streaming",
+			"hosting",
+			"platform",
+			"castopod"
+		]
+	},
+	{
+		"appId": "celld",
+		"category": "backend",
+		"tags": [
+			"deno",
+			"durable-objects",
+			"workers",
+			"sqlite",
+			"distributed",
+			"backend",
+			"serverless"
+		]
+	},
+	{
+		"appId": "changedetection",
+		"category": "monitoring",
+		"tags": ["web", "alert", "monitor"]
+	},
+	{
+		"appId": "chaskiq",
+		"category": "helpdesk",
+		"tags": [
+			"chaskiq",
+			"messaging",
+			"chat",
+			"marketing",
+			"support",
+			"sales",
+			"open",
+			"source",
+			"rails",
+			"redis",
+			"postgresql",
+			"sidekiq"
+		]
+	},
+	{
+		"appId": "chatwoot",
+		"category": "helpdesk",
+		"tags": [
+			"chatwoot",
+			"chat",
+			"api",
+			"open",
+			"source",
+			"rails",
+			"redis",
+			"postgresql",
+			"sidekiq"
+		]
+	},
+	{
+		"appId": "checkmate",
+		"category": "monitoring",
+		"tags": ["monitoring", "server", "uptime", "healthcheck"]
+	},
+	{
+		"appId": "chibisafe",
+		"category": "storage",
+		"tags": ["storage", "file-sharing", "upload", "sharing"]
+	},
+	{
+		"appId": "chroma",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"vector-database",
+			"semantic-search",
+			"machine-learning",
+			"bm25",
+			"embeddings",
+			"llm"
+		]
+	},
+	{
+		"appId": "classicpress-with-mariadb",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management"]
+	},
+	{
+		"appId": "classicpress-with-mysql",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management"]
+	},
+	{
+		"appId": "classicpress-without-database",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management"]
+	},
+	{
+		"appId": "classroomio",
+		"category": "lms",
+		"tags": ["lms", "education", "courses", "teaching", "e-learning"]
+	},
+	{
+		"appId": "cloudbeaver",
+		"category": "devtools",
+		"tags": [
+			"dbeaver",
+			"data management",
+			"data",
+			"database",
+			"mysql",
+			"postgres",
+			"sqlite",
+			"sql",
+			"mongodb"
+		]
+	},
+	{
+		"appId": "cloudflare-ddns",
+		"category": "automation",
+		"tags": ["cloud", "ddns"]
+	},
+	{ "appId": "cloudflared", "category": "proxy", "tags": [] },
+	{
+		"appId": "cloudreve",
+		"category": "storage",
+		"tags": ["file sharing", "cloud storage", "self-hosted", "open-source"]
+	},
+	{
+		"appId": "cockpit",
+		"category": "cms",
+		"tags": ["cockpit", "headless", "cms", "database", "nosql"]
+	},
+	{
+		"appId": "code-server",
+		"category": "devtools",
+		"tags": ["code", "editor", "remote", "collaboration"]
+	},
+	{
+		"appId": "coder",
+		"category": "devtools",
+		"tags": ["coder", "development", "environment", "self-hosted", "postgres"]
+	},
+	{
+		"appId": "codimd",
+		"category": "productivity",
+		"tags": [
+			"markdown",
+			"md",
+			"editor",
+			"opensource",
+			"collaborative",
+			"realtime-collaboration",
+			"notes"
+		]
+	},
+	{
+		"appId": "convertx",
+		"category": "backend",
+		"tags": ["converter", "file", "documents", "files", "directories"]
+	},
+	{
+		"appId": "convex",
+		"category": "backend",
+		"tags": [
+			"database",
+			"reactive",
+			"database",
+			"ai",
+			"agents",
+			"chatbot",
+			"api",
+			"team",
+			"bot",
+			"flows"
+		]
+	},
+	{
+		"appId": "cryptgeon",
+		"category": "security",
+		"tags": [
+			"cryptgeon",
+			"secure",
+			"note",
+			"sharing",
+			"privnote",
+			"file",
+			"sharing"
+		]
+	},
+	{
+		"appId": "cyberchef",
+		"category": "security",
+		"tags": [
+			"encryption",
+			"encoding",
+			"compression",
+			"data analysis",
+			"tools",
+			"development"
+		]
+	},
+	{
+		"appId": "dashy",
+		"category": "productivity",
+		"tags": ["dashboard", "personal", "self-hostable"]
+	},
+	{
+		"appId": "databasus",
+		"category": "devtools",
+		"tags": ["postgres", "mysql", "mongo", "backup"]
+	},
+	{
+		"appId": "dbx",
+		"category": "database",
+		"tags": ["database", "sql", "client", "management", "development"]
+	},
+	{
+		"appId": "deno-kv",
+		"category": "database",
+		"tags": ["deno", "kv", "key-value", "database"]
+	},
+	{
+		"appId": "dify",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"weaviate",
+			"openai",
+			"gpt",
+			"llm",
+			"lmops",
+			"dify",
+			"redis",
+			"postgres",
+			"qdrant",
+			"RAG",
+			"agent"
+		]
+	},
+	{
+		"appId": "directus-with-postgresql",
+		"category": "cms",
+		"tags": ["directus", "cms", "database", "sql"]
+	},
+	{
+		"appId": "directus",
+		"category": "cms",
+		"tags": ["directus", "cms", "database", "sql"]
+	},
+	{
+		"appId": "diun",
+		"category": "automation",
+		"tags": ["docker", "notifier", "slack"]
+	},
+	{
+		"appId": "docker-registry",
+		"category": "devtools",
+		"tags": ["registry", "images", "docker"]
+	},
+	{
+		"appId": "docling",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"document",
+			"pdf",
+			"ocr",
+			"markdown",
+			"extraction",
+			"ibm",
+			"rag",
+			"nlp"
+		]
+	},
+	{
+		"appId": "docmost",
+		"category": "productivity",
+		"tags": [
+			"documentation",
+			"opensource",
+			"wiki",
+			"confluence",
+			"knowledge-base",
+			"notion",
+			"realtime-collaboration",
+			"notion-alternative"
+		]
+	},
+	{
+		"appId": "documenso",
+		"category": "productivity",
+		"tags": [
+			"signing",
+			"opensource",
+			"document",
+			"pdf",
+			"e-signature",
+			"digital-signature",
+			"document-signing",
+			"pdf-signing",
+			"docusign"
+		]
+	},
+	{
+		"appId": "docuseal-with-postgres",
+		"category": "productivity",
+		"tags": ["documentation"]
+	},
+	{
+		"appId": "docuseal",
+		"category": "productivity",
+		"tags": ["documentation"]
+	},
+	{
+		"appId": "dograh",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"voice",
+			"voice-ai",
+			"agent",
+			"telephony",
+			"ivr",
+			"webrtc",
+			"stun",
+			"turn",
+			"coturn",
+			"conversational-ai",
+			"mcp",
+			"vapi-alternative",
+			"retell-alternative"
+		]
+	},
+	{
+		"appId": "dokuwiki",
+		"category": "cms",
+		"tags": ["wiki", "documentation", "knowledge", "base"]
+	},
+	{ "appId": "dolibarr", "category": "productivity", "tags": ["crm", "ERP"] },
+	{
+		"appId": "dozzle-with-auth",
+		"category": "devtools",
+		"tags": ["dozzle", "docker", "logs", "web-ui"]
+	},
+	{
+		"appId": "dozzle",
+		"category": "devtools",
+		"tags": ["dozzle", "docker", "logs", "web-ui"]
+	},
+	{
+		"appId": "drizzle-gateway",
+		"category": "devtools",
+		"tags": ["drizzle", "gateway", "self-hosted", "open-source", "low-code"]
+	},
+	{
+		"appId": "drupal-with-postgresql",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management", "postgresql"]
+	},
+	{
+		"appId": "duplicati",
+		"category": "storage",
+		"tags": ["backup", "encryption"]
+	},
+	{
+		"appId": "easyappointments",
+		"category": "productivity",
+		"tags": ["calendar", "scheduling", "database"]
+	},
+	{
+		"appId": "edgedb",
+		"category": "database",
+		"tags": ["db", "database", "sql"]
+	},
+	{
+		"appId": "elasticsearch-with-kibana",
+		"category": "monitoring",
+		"tags": [
+			"elastic",
+			"kibana",
+			"elasticsearch",
+			"search",
+			"visualization",
+			"logging",
+			"monitoring",
+			"observability",
+			"analytics",
+			"stack",
+			"devops"
+		]
+	},
+	{
+		"appId": "elasticsearch",
+		"category": "search",
+		"tags": ["search", "engine", "fulltext", "full", "text", "elasticsearch"]
+	},
+	{
+		"appId": "electricsql",
+		"category": "backend",
+		"tags": ["electric", "electricsql", "realtime", "sync", "postgresql"]
+	},
+	{
+		"appId": "emby",
+		"category": "media",
+		"tags": ["media", "server", "movies", "tv", "music"]
+	},
+	{
+		"appId": "embystat",
+		"category": "analytics",
+		"tags": ["analytics", "insights", "statistics", "web", "traffic"]
+	},
+	{
+		"appId": "emqx-enterprise",
+		"category": "Networking",
+		"tags": ["mqtt", "broker", "iot", "messaging", "emqx", "iiot"]
+	},
+	{
+		"appId": "engram",
+		"category": "ai",
+		"tags": ["ai", "memory", "mcp", "agents", "self-hosted", "postgres"]
+	},
+	{
+		"appId": "ente-photos-with-s3",
+		"category": "media",
+		"tags": [
+			"photos",
+			"gallery",
+			"backup",
+			"encryption",
+			"privacy",
+			"self-hosted",
+			"google-photos",
+			"alternative"
+		]
+	},
+	{
+		"appId": "ente-photos",
+		"category": "media",
+		"tags": [
+			"photos",
+			"gallery",
+			"backup",
+			"encryption",
+			"privacy",
+			"self-hosted",
+			"google-photos",
+			"alternative"
+		]
+	},
+	{
+		"appId": "esphome",
+		"category": "automation",
+		"tags": ["home", "smart", "assistant", "microcontroller"]
+	},
+	{
+		"appId": "espocrm",
+		"category": "productivity",
+		"tags": [
+			"crm",
+			"self-hosted",
+			"open-source",
+			"workflow",
+			"automation",
+			"project management"
+		]
+	},
+	{
+		"appId": "evolution-api",
+		"category": "backend",
+		"tags": [
+			"evolution-api",
+			"evo-api",
+			"evolution",
+			"whatsapp",
+			"api",
+			"postgres",
+			"redis"
+		]
+	},
+	{
+		"appId": "excalidraw",
+		"category": "productivity",
+		"tags": ["canvas", "diagrams", "drawing", "productivity", "whiteboard"]
+	},
+	{
+		"appId": "executor",
+		"category": "development",
+		"tags": ["executor", "ai", "agents", "mcp", "automation", "development"]
+	},
+	{
+		"appId": "faraday",
+		"category": "security",
+		"tags": ["vulnerability", "management", "tool"]
+	},
+	{
+		"appId": "fider",
+		"category": "productivity",
+		"tags": ["feedback", "user-feedback"]
+	},
+	{
+		"appId": "filebrowser",
+		"category": "storage",
+		"tags": [
+			"file-management",
+			"storage-access",
+			"data-organization",
+			"file-utilization",
+			"administration-tool"
+		]
+	},
+	{
+		"appId": "fileflows",
+		"category": "media",
+		"tags": ["media", "transcode", "convert", "h265"]
+	},
+	{
+		"appId": "firefly",
+		"category": "finance",
+		"tags": ["finance", "money", "personal", "manager"]
+	},
+	{
+		"appId": "firefox",
+		"category": "productivity",
+		"tags": ["browser", "web", "privacy"]
+	},
+	{
+		"appId": "fizzy",
+		"category": "productivity",
+		"tags": [
+			"kanban",
+			"project management",
+			"issues",
+			"rails",
+			"ruby",
+			"basecamp",
+			"37signals"
+		]
+	},
+	{
+		"appId": "flipt",
+		"category": "backend",
+		"tags": ["feature flags", "devops", "CI", "CD"]
+	},
+	{
+		"appId": "flowise-with-databases",
+		"category": "ai",
+		"tags": [
+			"lowcode",
+			"nocode",
+			"ai",
+			"llm",
+			"openai",
+			"anthropic",
+			"machine-learning",
+			"rag",
+			"agents",
+			"chatbot",
+			"api",
+			"team",
+			"bot",
+			"flows"
+		]
+	},
+	{
+		"appId": "flowise",
+		"category": "ai",
+		"tags": [
+			"lowcode",
+			"nocode",
+			"ai",
+			"llm",
+			"openai",
+			"anthropic",
+			"machine-learning",
+			"rag",
+			"agents",
+			"chatbot",
+			"api",
+			"team",
+			"bot",
+			"flows"
+		]
+	},
+	{
+		"appId": "forgejo-with-mariadb",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"mariadb"
+		]
+	},
+	{
+		"appId": "forgejo-with-mysql",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"mysql"
+		]
+	},
+	{
+		"appId": "forgejo-with-postgresql",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "forgejo-with-runner-with-mariadb",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"runner",
+			"mariadb",
+			"actions",
+			"cicd",
+			"ci"
+		]
+	},
+	{
+		"appId": "forgejo-with-runner-with-mysql",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"runner",
+			"mysql",
+			"actions",
+			"cicd",
+			"ci"
+		]
+	},
+	{
+		"appId": "forgejo-with-runner-with-postgresql",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"runner",
+			"postgresql",
+			"actions",
+			"cicd",
+			"ci"
+		]
+	},
+	{
+		"appId": "forgejo-with-runner",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"runner",
+			"actions",
+			"cicd",
+			"ci"
+		]
+	},
+	{
+		"appId": "forgejo",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight"
+		]
+	},
+	{
+		"appId": "formbricks",
+		"category": "productivity",
+		"tags": ["form", "builder", "forms", "survey"]
+	},
+	{
+		"appId": "foundryvtt",
+		"category": "games",
+		"tags": ["foundryvtt", "foundry", "vtt", "ttrpg", "roleplaying"]
+	},
+	{
+		"appId": "freescout",
+		"category": "helpdesk",
+		"tags": ["helpdesk", "support", "ticketing", "customer-support"]
+	},
+	{
+		"appId": "freshrss-with-mariadb",
+		"category": "RSS",
+		"tags": ["rss", "feed"]
+	},
+	{
+		"appId": "freshrss-with-mysql",
+		"category": "RSS",
+		"tags": ["rss", "feed"]
+	},
+	{
+		"appId": "freshrss-with-postgresql",
+		"category": "RSS",
+		"tags": ["rss", "feed"]
+	},
+	{ "appId": "freshrss", "category": "RSS", "tags": ["rss", "feed"] },
+	{
+		"appId": "garage",
+		"category": "storage",
+		"tags": ["object", "storage", "server", "s3", "api", "distributed"]
+	},
+	{
+		"appId": "getoutline",
+		"category": "productivity",
+		"tags": ["knowledge base", "documentation"]
+	},
+	{
+		"appId": "ghost",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management", "system"]
+	},
+	{
+		"appId": "gitea-runner",
+		"category": "devtools",
+		"tags": ["gitea", "actions", "runner", "docker"]
+	},
+	{
+		"appId": "gitea-with-mariadb",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"mariadb"
+		]
+	},
+	{
+		"appId": "gitea-with-mysql",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"mysql"
+		]
+	},
+	{
+		"appId": "gitea-with-postgresql",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "gitea",
+		"category": "git",
+		"tags": [
+			"version control",
+			"collaboration",
+			"code",
+			"hosting",
+			"lightweight"
+		]
+	},
+	{
+		"appId": "github-runner",
+		"category": "devtools",
+		"tags": ["github", "actions", "runner", "docker"]
+	},
+	{
+		"appId": "gitlab",
+		"category": "git",
+		"tags": [
+			"gitlab",
+			"devops",
+			"continuousintegration",
+			"continuousdelivery",
+			"versioncontrol",
+			"collaboration",
+			"ci/cd",
+			"sourcecodemanagement",
+			"automation",
+			"codereview",
+			"agiledevelopment",
+			"projectmanagement",
+			"opensource",
+			"repositoryhosting",
+			"pipelineautomation",
+			"git",
+			"softwaredevelopment",
+			"issuetracking",
+			"teamcollaboration",
+			"deploymentautomation"
+		]
+	},
+	{
+		"appId": "glance",
+		"category": "productivity",
+		"tags": ["dashboard", "server", "applications", "interface", "rrss"]
+	},
+	{
+		"appId": "glances",
+		"category": "monitoring",
+		"tags": ["monitoring tool python cross platform"]
+	},
+	{
+		"appId": "glitchtip",
+		"category": "monitoring",
+		"tags": ["error", "tracking", "sentry"]
+	},
+	{
+		"appId": "glpi",
+		"category": "helpdesk",
+		"tags": ["helpdesk", "ticketing", "support", "open-source"]
+	},
+	{
+		"appId": "goatcounter",
+		"category": "analytics",
+		"tags": ["analytics", "insights", "privacy"]
+	},
+	{
+		"appId": "gotenberg",
+		"category": "devtools",
+		"tags": ["api", "backend", "pdf", "tool"]
+	},
+	{
+		"appId": "gotify",
+		"category": "messaging",
+		"tags": ["productivity", "notification", "collaboration"]
+	},
+	{
+		"appId": "gowa",
+		"category": "messaging",
+		"tags": ["whatsapp", "golang", "multidevice", "api", "go-whatsapp"]
+	},
+	{
+		"appId": "grafana-with-postgresql",
+		"category": "monitoring",
+		"tags": ["grafana", "analytics", "monitoring", "dashboard"]
+	},
+	{
+		"appId": "grafana",
+		"category": "monitoring",
+		"tags": ["grafana", "analytics", "monitoring", "dashboard"]
+	},
+	{
+		"appId": "gramps-web",
+		"category": "family",
+		"tags": ["family", "genealogy", "personal"]
+	},
+	{
+		"appId": "grimmory",
+		"category": "",
+		"tags": ["books", "ebooks", "library", "reader"]
+	},
+	{
+		"appId": "grist",
+		"category": "productivity",
+		"tags": ["lowcode", "nocode", "spreadsheet", "database", "relational"]
+	},
+	{
+		"appId": "grocy",
+		"category": "productivity",
+		"tags": ["groceries", "household", "management", "grocery", "shopping"]
+	},
+	{
+		"appId": "hatchet",
+		"category": "automation",
+		"tags": ["ai-agents", "background-tasks", "data-pipelines", "scheduling"]
+	},
+	{
+		"appId": "healthchecks",
+		"category": "monitoring",
+		"tags": [
+			"monitoring",
+			"status",
+			"performance",
+			"web",
+			"services",
+			"applications",
+			"real-time"
+		]
+	},
+	{
+		"appId": "heimdall",
+		"category": "productivity",
+		"tags": ["dashboard", "server", "applications", "interface"]
+	},
+	{
+		"appId": "hermes-agent-with-webui",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"agent",
+			"llm",
+			"chatbot",
+			"hermes",
+			"openrouter",
+			"anthropic",
+			"openai"
+		]
+	},
+	{
+		"appId": "hermes-agent",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"agent",
+			"llm",
+			"chatbot",
+			"hermes",
+			"openrouter",
+			"anthropic",
+			"openai"
+		]
+	},
+	{
+		"appId": "heyform",
+		"category": "productivity",
+		"tags": [
+			"form",
+			"builder",
+			"forms",
+			"survey",
+			"quiz",
+			"open source",
+			"self-hosted",
+			"docker"
+		]
+	},
+	{
+		"appId": "hi-events",
+		"category": "productivity",
+		"tags": [
+			"events",
+			"ticketing",
+			"tickets",
+			"booking",
+			"conferences",
+			"concerts",
+			"event-management",
+			"eventbrite"
+		]
+	},
+	{
+		"appId": "homarr",
+		"category": "productivity",
+		"tags": ["homarr", "self-hosted", "homepage"]
+	},
+	{
+		"appId": "home-assistant",
+		"category": "automation",
+		"tags": [
+			"home-automation",
+			"iot",
+			"smart-home",
+			"automation",
+			"domotics",
+			"mqtt",
+			"zigbee",
+			"zwave"
+		]
+	},
+	{
+		"appId": "homebox",
+		"category": "productivity",
+		"tags": ["inventory", "home", "organize"]
+	},
+	{
+		"appId": "homepage",
+		"category": "productivity",
+		"tags": ["dashboard", "homepage"]
+	},
+	{
+		"appId": "honcho",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"memory",
+			"llm",
+			"agents",
+			"rag",
+			"postgres",
+			"pgvector",
+			"redis"
+		]
+	},
+	{
+		"appId": "hoppscotch",
+		"category": "devtools",
+		"tags": ["api", "development", "platform"]
+	},
+	{
+		"appId": "huly",
+		"category": "cms",
+		"tags": [
+			"linear",
+			"jira",
+			"slack",
+			"project",
+			"management",
+			"notion",
+			"motion"
+		]
+	},
+	{
+		"appId": "imgcompress",
+		"category": "media",
+		"tags": ["compress", "photo", "server", "metadata"]
+	},
+	{
+		"appId": "immich",
+		"category": "media",
+		"tags": [
+			"photo",
+			"video",
+			"management",
+			"server",
+			"cloud",
+			"storage",
+			"sharing",
+			"metadata",
+			"face",
+			"recognition"
+		]
+	},
+	{
+		"appId": "infisical",
+		"category": "security",
+		"tags": [
+			"security",
+			"environment",
+			"secrets",
+			"infisical",
+			"database",
+			"configuration",
+			"secret",
+			"api",
+			"keys",
+			"auth",
+			"encryption"
+		]
+	},
+	{
+		"appId": "influxdb",
+		"category": "databases",
+		"tags": [
+			"influxdb",
+			"time series",
+			"metrics",
+			"iot",
+			"monitoring",
+			"telegraf"
+		]
+	},
+	{
+		"appId": "inngest",
+		"category": "automation",
+		"tags": ["queue", "workflow", "jobs", "events", "background", "automation"]
+	},
+	{
+		"appId": "invoice-ninja",
+		"category": "finance",
+		"tags": ["invoicing", "billing", "accounting", "finance", "self-hosted"]
+	},
+	{
+		"appId": "it-tools",
+		"category": "devtools",
+		"tags": ["it-tools", "management", "self-hosted"]
+	},
+	{
+		"appId": "jean",
+		"category": "development",
+		"tags": [
+			"jean",
+			"ai",
+			"coding",
+			"agents",
+			"development",
+			"git",
+			"worktrees"
+		]
+	},
+	{
+		"appId": "jellyfin",
+		"category": "media",
+		"tags": ["media", "server", "movies", "tv", "music"]
+	},
+	{
+		"appId": "jenkins",
+		"category": "ci",
+		"tags": ["jenkins", "automation", "open-source"]
+	},
+	{
+		"appId": "jitsi",
+		"category": "productivity",
+		"tags": ["jitsi", "video", "conference", "webrtc", "meeting", "self-hosted"]
+	},
+	{
+		"appId": "joomla-with-mariadb",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management", "mariadb"]
+	},
+	{ "appId": "joplin", "category": "productivity", "tags": ["joplin"] },
+	{
+		"appId": "jupyter-notebook-python",
+		"category": "devtools",
+		"tags": ["notebook", "python", "data", "analysis"]
+	},
+	{
+		"appId": "karakeep",
+		"category": "productivity",
+		"tags": [
+			"media",
+			"read-it-later",
+			"pocket-alternative",
+			"omnivore-alternative",
+			"instapaper-alternative"
+		]
+	},
+	{
+		"appId": "keycloak-with-postgres",
+		"category": "auth",
+		"tags": [
+			"keycloak",
+			"identity",
+			"access",
+			"management",
+			"iam",
+			"authentication",
+			"authorization",
+			"security",
+			"oauth2",
+			"openid-connect",
+			"sso",
+			"single-sign-on",
+			"saml",
+			"rbac",
+			"ldap",
+			"jwt",
+			"social-login"
+		]
+	},
+	{
+		"appId": "keycloak",
+		"category": "auth",
+		"tags": [
+			"keycloak",
+			"identity",
+			"access",
+			"management",
+			"iam",
+			"authentication",
+			"authorization",
+			"security",
+			"oauth2",
+			"openid-connect",
+			"sso",
+			"single-sign-on",
+			"saml",
+			"rbac",
+			"ldap",
+			"jwt",
+			"social-login"
+		]
+	},
+	{
+		"appId": "kimai",
+		"category": "productivity",
+		"tags": ["time-tracking", "open-source"]
+	},
+	{
+		"appId": "kuzzle",
+		"category": "backend",
+		"tags": [
+			"backend",
+			"api",
+			"realtime",
+			"websocket",
+			"mqtt",
+			"rest",
+			"sdk",
+			"iot",
+			"geofencing",
+			"low-code"
+		]
+	},
+	{
+		"appId": "labelstudio",
+		"category": "ai",
+		"tags": [
+			"workflow",
+			"orchestration",
+			"data-pipeline",
+			"python",
+			"labelstudio",
+			"ai",
+			"elasticsearch",
+			"datasets",
+			"data",
+			"machine-learning",
+			"data-science",
+			"nlp",
+			"images",
+			"vision"
+		]
+	},
+	{
+		"appId": "langflow",
+		"category": "ai",
+		"tags": [
+			"langflow",
+			"ai",
+			"openai",
+			"gpt",
+			"llm",
+			"workflow",
+			"automation",
+			"open source",
+			"low code"
+		]
+	},
+	{
+		"appId": "langfuse",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"qdrant",
+			"weaviate",
+			"langchain",
+			"openai",
+			"gpt",
+			"llm",
+			"lmops",
+			"langfuse",
+			"llmops",
+			"tracing",
+			"observation",
+			"metrics"
+		]
+	},
+	{
+		"appId": "leantime",
+		"category": "productivity",
+		"tags": [
+			"project management",
+			"productivity",
+			"php",
+			"mysql",
+			"laravel",
+			"open source"
+		]
+	},
+	{
+		"appId": "librechat",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"chat",
+			"gpt",
+			"claude",
+			"palm",
+			"openai",
+			"azure",
+			"huggingface",
+			"anthropic",
+			"ollama",
+			"llm"
+		]
+	},
+	{
+		"appId": "libreoffice",
+		"category": "productivity",
+		"tags": ["office", "document", "spreadsheet", "presentation", "open-source"]
+	},
+	{
+		"appId": "librespeed",
+		"category": "devtools",
+		"tags": ["speedtest", "internet-speed"]
+	},
+	{ "appId": "libretranslate", "category": "ai", "tags": ["translate", "api"] },
+	{
+		"appId": "lidarr",
+		"category": "media",
+		"tags": ["media", "server", "music", "audio"]
+	},
+	{
+		"appId": "limesurvey",
+		"category": "productivity",
+		"tags": ["online survey", "forms", "no code", "open source"]
+	},
+	{ "appId": "linkding-plus", "category": "RSS", "tags": ["rss", "feed"] },
+	{ "appId": "linkding", "category": "RSS", "tags": ["rss", "feed"] },
+	{
+		"appId": "linkwarden",
+		"category": "productivity",
+		"tags": ["bookmarks", "collaboration", "archive", "links", "self-hosted"]
+	},
+	{
+		"appId": "listmonk",
+		"category": "email",
+		"tags": ["newsletter", "mailing list", "self-hosted", "open source"]
+	},
+	{
+		"appId": "litellm",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"qdrant",
+			"weaviate",
+			"langchain",
+			"openai",
+			"gpt",
+			"llm",
+			"lmops",
+			"anthropic",
+			"cohere",
+			"ollama",
+			"sagemaker",
+			"huggingface",
+			"replicate",
+			"groq"
+		]
+	},
+	{
+		"appId": "litequeen",
+		"category": "database",
+		"tags": [
+			"sqlite",
+			"sqlite-database-management",
+			"self-hosted",
+			"VPS",
+			"database"
+		]
+	},
+	{
+		"appId": "livekit",
+		"category": "messaging",
+		"tags": ["livekit", "webrtc", "audio", "video", "realtime"]
+	},
+	{
+		"appId": "lobe-chat",
+		"category": "ai",
+		"tags": ["ai", "chat", "openai", "llm", "chatbot", "agent", "lobehub"]
+	},
+	{
+		"appId": "logto",
+		"category": "auth",
+		"tags": [
+			"logto",
+			"identity",
+			"login",
+			"authentication",
+			"oauth",
+			"oidc",
+			"openid"
+		]
+	},
+	{
+		"appId": "lowcoder",
+		"category": "productivity",
+		"tags": [
+			"lowcoder",
+			"openblocks",
+			"low",
+			"code",
+			"platform",
+			"open",
+			"source",
+			"low",
+			"code"
+		]
+	},
+	{
+		"appId": "macos",
+		"category": "productivity",
+		"tags": ["macos", "virtualization", "container", "os"]
+	},
+	{
+		"appId": "mage-ai",
+		"category": "automation",
+		"tags": ["data", "dbt", "etl", "pipelines"]
+	},
+	{
+		"appId": "mailpit",
+		"category": "email",
+		"tags": ["mailpit", "email", "testing", "smtp"]
+	},
+	{
+		"appId": "marimo",
+		"category": "devtools",
+		"tags": ["notebook", "python", "data", "analysis"]
+	},
+	{
+		"appId": "martin",
+		"category": "backend",
+		"tags": ["postgis", "vector", "tiles"]
+	},
+	{
+		"appId": "matrix-synapse-with-postgresql",
+		"category": "messaging",
+		"tags": [
+			"chat",
+			"slack",
+			"discord",
+			"voip",
+			"video",
+			"call",
+			"matrix",
+			"synapse",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "matrix-synapse-with-sqlite",
+		"category": "messaging",
+		"tags": [
+			"chat",
+			"slack",
+			"discord",
+			"voip",
+			"video",
+			"call",
+			"matrix",
+			"synapse",
+			"sqlite"
+		]
+	},
+	{
+		"appId": "mattermost",
+		"category": "messaging",
+		"tags": ["mattermost", "slack", "alternative"]
+	},
+	{
+		"appId": "mautic5",
+		"category": "analytics",
+		"tags": [
+			"php",
+			"mautic",
+			"marketing",
+			"automation",
+			"email",
+			"service",
+			"5",
+			"open",
+			"source",
+			"crm"
+		]
+	},
+	{
+		"appId": "maybe",
+		"category": "productivity",
+		"tags": [
+			"finances",
+			"wallets",
+			"coins",
+			"stocks",
+			"investments",
+			"open",
+			"source"
+		]
+	},
+	{
+		"appId": "mcphub",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"mcp",
+			"mcp-server",
+			"mcp-gateway",
+			"mcp-router",
+			"pgvector",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "mealie",
+		"category": "productivity",
+		"tags": ["recipe manager", "meal planner", "cooking", "food"]
+	},
+	{
+		"appId": "mediawiki",
+		"category": "cms",
+		"tags": ["wiki", "collaboration", "documentation"]
+	},
+	{
+		"appId": "meilisearch",
+		"category": "search",
+		"tags": ["search", "engine", "fulltext", "full", "text", "meilisearch"]
+	},
+	{
+		"appId": "memos",
+		"category": "productivity",
+		"tags": ["note-taking", "microblog", "social-network", "markdown"]
+	},
+	{
+		"appId": "metabase",
+		"category": "analytics",
+		"tags": ["analytics", "bi", "business", "intelligence"]
+	},
+	{
+		"appId": "metamcp",
+		"category": "mcp",
+		"tags": ["mcp", "ai", "sse", "aggregator", "orchestrator", "middleware"]
+	},
+	{
+		"appId": "metube",
+		"category": "media",
+		"tags": ["youtube", "download", "videos", "playlist"]
+	},
+	{
+		"appId": "mindsdb",
+		"category": "ai",
+		"tags": ["mysql", "postgresdb", "machine-learning", "ai"]
+	},
+	{ "appId": "minecraft", "category": "games", "tags": ["minecraft"] },
+	{
+		"appId": "miniflux",
+		"category": "RSS",
+		"tags": ["miniflux", "rss", "feed", "self", "hosted"]
+	},
+	{
+		"appId": "minio-community-edition",
+		"category": "storage",
+		"tags": ["object", "storage", "server", "s3", "api"]
+	},
+	{
+		"appId": "minio",
+		"category": "storage",
+		"tags": ["object", "storage", "server", "s3", "api"]
+	},
+	{
+		"appId": "mixpost",
+		"category": "analytics",
+		"tags": [
+			"social media",
+			"marketing",
+			"content",
+			"management",
+			"automation",
+			"self-hosted"
+		]
+	},
+	{
+		"appId": "monica",
+		"category": "productivity",
+		"tags": [
+			"crm",
+			"contacts",
+			"personal",
+			"relationship-manager",
+			"php",
+			"laravel"
+		]
+	},
+	{
+		"appId": "moodle",
+		"category": "cms",
+		"tags": [
+			"moodle",
+			"elearning",
+			"education",
+			"lms",
+			"cms",
+			"open",
+			"source",
+			"low",
+			"code"
+		]
+	},
+	{
+		"appId": "mosquitto",
+		"category": "messaging",
+		"tags": ["mosquitto", "mqtt", "open-source"]
+	},
+	{
+		"appId": "n8n-with-postgres-and-worker",
+		"category": "automation",
+		"tags": [
+			"n8n",
+			"workflow",
+			"automation",
+			"open",
+			"source",
+			"low",
+			"code",
+			"queue",
+			"worker",
+			"scalable"
+		]
+	},
+	{
+		"appId": "n8n-with-postgres-worker-and-ai-assistant",
+		"category": "automation",
+		"tags": [
+			"n8n",
+			"workflow",
+			"automation",
+			"open",
+			"source",
+			"low",
+			"code",
+			"queue",
+			"worker",
+			"scalable",
+			"assistant",
+			"ai",
+			"sandbox",
+			"searxng"
+		]
+	},
+	{
+		"appId": "n8n-with-postgresql",
+		"category": "automation",
+		"tags": ["n8n", "workflow", "automation", "open", "source", "low", "code"]
+	},
+	{
+		"appId": "n8n",
+		"category": "automation",
+		"tags": ["n8n", "workflow", "automation", "open", "source", "low", "code"]
+	},
+	{
+		"appId": "navidrome",
+		"category": "media",
+		"tags": ["media", "server", "music", "subsonic"]
+	},
+	{
+		"appId": "neon-ws-proxy",
+		"category": "proxy",
+		"tags": ["proxy", "neon", "postgresql"]
+	},
+	{
+		"appId": "netbird-client",
+		"category": "vpn",
+		"tags": [
+			"wireguard",
+			"mesh-networks",
+			"vpn",
+			"zero-trust-network-access",
+			"open source"
+		]
+	},
+	{
+		"appId": "netbird-proxy",
+		"category": "vpn",
+		"tags": [
+			"wireguard",
+			"reverse-proxy",
+			"vpn",
+			"zero-trust-network-access",
+			"open source"
+		]
+	},
+	{
+		"appId": "netbird",
+		"category": "vpn",
+		"tags": [
+			"wireguard",
+			"mesh-networks",
+			"vpn",
+			"zero-trust-network-access",
+			"sso",
+			"open source"
+		]
+	},
+	{
+		"appId": "newapi",
+		"category": "api",
+		"tags": ["api", "openai", "llm", "api-gateway", "api-management"]
+	},
+	{
+		"appId": "newt-pangolin",
+		"category": "proxy",
+		"tags": [
+			"wireguard",
+			"reverse-proxy",
+			"zero-trust-network-access",
+			"open source"
+		]
+	},
+	{
+		"appId": "next-image-transformation",
+		"category": "media",
+		"tags": ["nextjs", "image", "transformation", "service"]
+	},
+	{
+		"appId": "nextcloud-with-mariadb",
+		"category": "storage",
+		"tags": ["cloud", "collaboration", "communication", "filestorage", "data"]
+	},
+	{
+		"appId": "nextcloud-with-mysql",
+		"category": "storage",
+		"tags": ["cloud", "collaboration", "communication", "filestorage", "data"]
+	},
+	{
+		"appId": "nextcloud-with-postgres",
+		"category": "storage",
+		"tags": ["cloud", "collaboration", "communication", "filestorage", "data"]
+	},
+	{
+		"appId": "nextcloud",
+		"category": "storage",
+		"tags": ["cloud", "collaboration", "communication", "filestorage", "data"]
+	},
+	{
+		"appId": "nexus-arm",
+		"category": "devtools",
+		"tags": [
+			"repository",
+			"manager",
+			"open source",
+			"docker",
+			"docker",
+			"registry",
+			"container"
+		]
+	},
+	{
+		"appId": "nexus",
+		"category": "devtools",
+		"tags": [
+			"repository",
+			"manager",
+			"open source",
+			"docker",
+			"docker",
+			"registry",
+			"container"
+		]
+	},
+	{
+		"appId": "nitropage-with-postgresql",
+		"category": "cms",
+		"tags": [
+			"nitropage",
+			"builder",
+			"editor",
+			"wysiwyg",
+			"cms",
+			"content",
+			"management"
+		]
+	},
+	{
+		"appId": "nitropage",
+		"category": "cms",
+		"tags": [
+			"nitropage",
+			"builder",
+			"editor",
+			"wysiwyg",
+			"cms",
+			"content",
+			"management"
+		]
+	},
+	{
+		"appId": "nocobase",
+		"category": "development",
+		"tags": ["nocode", "lowcode", "database", "builder"]
+	},
+	{
+		"appId": "nocodb",
+		"category": "productivity",
+		"tags": [
+			"nocodb",
+			"airtable",
+			"mysql",
+			"postgresql",
+			"sqlserver",
+			"sqlite",
+			"mariadb"
+		]
+	},
+	{
+		"appId": "nodebb",
+		"category": "messaging",
+		"tags": ["communication", "forums", "discussion"]
+	},
+	{
+		"appId": "notifuse",
+		"category": "email",
+		"tags": [
+			"email",
+			"newsletter",
+			"marketing",
+			"automation",
+			"smtp",
+			"analytics",
+			"self-hosted"
+		]
+	},
+	{
+		"appId": "ntfy",
+		"category": "messaging",
+		"tags": ["ntfy", "notification", "push notification", "pub-sub", "notify"]
+	},
+	{
+		"appId": "observium",
+		"category": "monitoring",
+		"tags": ["networking", "monitoring"]
+	},
+	{
+		"appId": "obsidian-livesync",
+		"category": "storage",
+		"tags": ["obsidian", "couchdb", "sync", "notes", "markdown"]
+	},
+	{
+		"appId": "obsidian",
+		"category": "productivity",
+		"tags": ["notes", "obsidian", "markdown", "desktop", "gui", "productivity"]
+	},
+	{
+		"appId": "odoo",
+		"category": "productivity",
+		"tags": [
+			"business",
+			"apps",
+			"CRM",
+			"eCommerce",
+			"accounting",
+			"inventory",
+			"point of sale",
+			"project management",
+			"open-source"
+		]
+	},
+	{
+		"appId": "ollama-with-open-webui",
+		"category": "ai",
+		"tags": [
+			"ollama",
+			"ai",
+			"models",
+			"deployment",
+			"open-web-ui",
+			"integration"
+		]
+	},
+	{
+		"appId": "once-campfire",
+		"category": "messaging",
+		"tags": [
+			"campfire",
+			"chat",
+			"communication",
+			"rails",
+			"once",
+			"basecamp",
+			"37signals"
+		]
+	},
+	{
+		"appId": "onedev",
+		"category": "git",
+		"tags": [
+			"git",
+			"scm",
+			"ci",
+			"cd",
+			"kanban",
+			"packages",
+			"devops",
+			"collaboration",
+			"code",
+			"repository",
+			"management"
+		]
+	},
+	{
+		"appId": "onetimesecret",
+		"category": "security",
+		"tags": ["auth", "password", "secret", "secure"]
+	},
+	{
+		"appId": "open-archiver",
+		"category": "email",
+		"tags": ["email archiving", "email", "compliance", "search"]
+	},
+	{
+		"appId": "open-webui",
+		"category": "ai",
+		"tags": ["ai", "models", "deployment", "open-web-ui", "integration"]
+	},
+	{
+		"appId": "openclaw",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"coding",
+			"assistant",
+			"llm",
+			"anthropic",
+			"openai",
+			"automation"
+		]
+	},
+	{
+		"appId": "openobserve",
+		"category": "monitoring",
+		"tags": [
+			"logs",
+			"metrics",
+			"traces",
+			"observability",
+			"monitoring",
+			"opentelemetry",
+			"otel",
+			"elasticsearch",
+			"splunk",
+			"datadog"
+		]
+	},
+	{
+		"appId": "openpanel",
+		"category": "analytics",
+		"tags": [
+			"analytics",
+			"insights",
+			"privacy",
+			"mixpanel",
+			"plausible",
+			"google",
+			"alternative"
+		]
+	},
+	{
+		"appId": "opensearch",
+		"category": "search",
+		"tags": ["search", "engine", "fulltext", "full", "text", "opensearch"]
+	},
+	{
+		"appId": "openwa-with-postgresql-and-redis",
+		"category": "messaging",
+		"tags": [
+			"whatsapp",
+			"api",
+			"gateway",
+			"messaging",
+			"automation",
+			"webhooks",
+			"postgresql",
+			"redis"
+		]
+	},
+	{
+		"appId": "openwa",
+		"category": "messaging",
+		"tags": [
+			"whatsapp",
+			"api",
+			"gateway",
+			"messaging",
+			"automation",
+			"webhooks",
+			"open",
+			"source"
+		]
+	},
+	{
+		"appId": "opnform",
+		"category": "productivity",
+		"tags": [
+			"opnform",
+			"form",
+			"survey",
+			"cloud",
+			"open-source",
+			"self-hosted",
+			"docker",
+			"no-code",
+			"embeddable"
+		]
+	},
+	{
+		"appId": "orangehrm",
+		"category": "productivity",
+		"tags": [
+			"HR",
+			"HRIS",
+			"HRMS",
+			"human resource management",
+			"OrangeHRM",
+			"HR management"
+		]
+	},
+	{
+		"appId": "orbit",
+		"category": "productivity",
+		"tags": [
+			"orbit",
+			"tasks",
+			"docs",
+			"wiki",
+			"chat",
+			"project-management",
+			"kanban",
+			"mcp",
+			"ai",
+			"coollabs"
+		]
+	},
+	{ "appId": "organizr", "category": "productivity", "tags": ["tool"] },
+	{
+		"appId": "overseerr",
+		"category": "media",
+		"tags": [
+			"media",
+			"request",
+			"plex",
+			"jellyfin",
+			"emby",
+			"sonarr",
+			"radarr",
+			"seerr"
+		]
+	},
+	{
+		"appId": "owncloud",
+		"category": "storage",
+		"tags": [
+			"owncloud",
+			"file-management",
+			"open-web-ui",
+			"integration",
+			"cloud"
+		]
+	},
+	{
+		"appId": "pairdrop",
+		"category": "productivity",
+		"tags": ["file", "sharing", "collaboration", "teamwork"]
+	},
+	{ "appId": "palworld", "category": "games", "tags": [] },
+	{ "appId": "paperless", "category": "productivity", "tags": [] },
+	{
+		"appId": "passbolt",
+		"category": "auth",
+		"tags": ["security", "credentials", "password-manager", "open source"]
+	},
+	{
+		"appId": "paymenter",
+		"category": "finance",
+		"tags": ["automation", "billing", "open source"]
+	},
+	{
+		"appId": "peertube",
+		"category": "media",
+		"tags": [
+			"video",
+			"fediverse",
+			"activitypub",
+			"youtube",
+			"streaming",
+			"self-hosted"
+		]
+	},
+	{
+		"appId": "penpot-with-s3",
+		"category": "productivity",
+		"tags": ["penpot", "design", "prototyping", "figma", "open", "source"]
+	},
+	{
+		"appId": "penpot",
+		"category": "productivity",
+		"tags": ["penpot", "design", "prototyping", "figma", "open", "source"]
+	},
+	{
+		"appId": "peppermint",
+		"category": "productivity",
+		"tags": ["helpdesk", "open-source", "peppermint", "postgres"]
+	},
+	{
+		"appId": "pgadmin",
+		"category": "database",
+		"tags": ["database management"]
+	},
+	{
+		"appId": "pgbackweb",
+		"category": "devtools",
+		"tags": ["backup", "postgresql", "web-interface"]
+	},
+	{
+		"appId": "phpmyadmin",
+		"category": "database",
+		"tags": ["database management"]
+	},
+	{
+		"appId": "pi-hole",
+		"category": "proxy",
+		"tags": ["ad-block", "dns", "sinkhole", "ntp", "dhcp"]
+	},
+	{
+		"appId": "pingvinshare-with-clamav",
+		"category": "storage",
+		"tags": ["self-hosted", "file-sharing", "files", "cloud", "sharing"]
+	},
+	{
+		"appId": "pingvinshare",
+		"category": "storage",
+		"tags": ["self-hosted", "file-sharing", "files", "cloud", "sharing"]
+	},
+	{
+		"appId": "plane",
+		"category": "productivity",
+		"tags": [
+			"plane",
+			"project-management",
+			"tool",
+			"open",
+			"source",
+			"api",
+			"nextjs",
+			"redis",
+			"postgresql",
+			"django",
+			"pm"
+		]
+	},
+	{
+		"appId": "plausible",
+		"category": "analytics",
+		"tags": ["analytics", "privacy", "google", "alternative"]
+	},
+	{
+		"appId": "plex",
+		"category": "media",
+		"tags": ["media", "server", "movies", "tv", "music"]
+	},
+	{
+		"appId": "plunk",
+		"category": "email",
+		"tags": ["plunk", "email", "automation", "aws", "ses"]
+	},
+	{
+		"appId": "pocket-id-with-postgresql",
+		"category": "auth",
+		"tags": [
+			"identity",
+			"oidc",
+			"oauth",
+			"passkey",
+			"webauthn",
+			"authentication",
+			"sso",
+			"openid",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "pocket-id",
+		"category": "auth",
+		"tags": [
+			"identity",
+			"oidc",
+			"oauth",
+			"passkey",
+			"webauthn",
+			"authentication",
+			"sso",
+			"openid"
+		]
+	},
+	{
+		"appId": "pocketbase",
+		"category": "backend",
+		"tags": ["pocketbase", "backend", "saas", "mobile", "api"]
+	},
+	{
+		"appId": "portabase",
+		"category": "",
+		"tags": ["backup", "database", "monitoring", "open-source"]
+	},
+	{
+		"appId": "portainer",
+		"category": "devtools",
+		"tags": ["docker", "management", "ui"]
+	},
+	{
+		"appId": "posthog",
+		"category": "analytics",
+		"tags": [
+			"analytics",
+			"product",
+			"open-source",
+			"self-hosted",
+			"ab-testing",
+			"event-tracking"
+		]
+	},
+	{
+		"appId": "postiz",
+		"category": "analytics",
+		"tags": ["post everywhere", "social media", "planning"]
+	},
+	{
+		"appId": "prefect",
+		"category": "automation",
+		"tags": [
+			"workflow",
+			"orchestration",
+			"data-pipeline",
+			"python",
+			"automation",
+			"data-processing",
+			"data-integration",
+			"etl"
+		]
+	},
+	{
+		"appId": "privatebin",
+		"category": "security",
+		"tags": ["text", "sharing"]
+	},
+	{
+		"appId": "prowlarr",
+		"category": "media",
+		"tags": [
+			"media",
+			"server",
+			"movies",
+			"tv",
+			"indexer",
+			"torrent",
+			"nzb",
+			"usenet"
+		]
+	},
+	{
+		"appId": "proxyscotch",
+		"category": "proxy",
+		"tags": ["proxy", "hoppscotch", "cors"]
+	},
+	{
+		"appId": "pterodactyl-panel",
+		"category": "media",
+		"tags": ["game", "game server", "management", "panel", "minecraft"]
+	},
+	{
+		"appId": "pterodactyl-with-wings",
+		"category": "media",
+		"tags": ["game", "game server", "management", "panel", "minecraft"]
+	},
+	{ "appId": "pydio-cells", "category": "storage", "tags": ["storage"] },
+	{
+		"appId": "qbittorrent",
+		"category": "media",
+		"tags": ["torrent", "streaming", "webui"]
+	},
+	{
+		"appId": "qdrant",
+		"category": "database",
+		"tags": [
+			"ai",
+			"vector-database",
+			"semantic-search",
+			"machine-learning",
+			"bm25",
+			"embeddings",
+			"llm"
+		]
+	},
+	{
+		"appId": "rabbitmq",
+		"category": "messaging",
+		"tags": [
+			"message broker",
+			"message queue",
+			"message-oriented middleware",
+			"MOM",
+			"AMQP",
+			"MQTT",
+			"STOMP",
+			"messaging"
+		]
+	},
+	{
+		"appId": "radarr",
+		"category": "media",
+		"tags": ["media", "server", "movies"]
+	},
+	{
+		"appId": "rallly",
+		"category": "productivity",
+		"tags": ["scheduling", "rallly", "events", "meeting", "doodle"]
+	},
+	{
+		"appId": "reactive-resume",
+		"category": "productivity",
+		"tags": ["reactive-resume", "resume-builder", "open-source", "2fa"]
+	},
+	{
+		"appId": "readeck",
+		"category": "productivity",
+		"tags": [
+			"read-it-later",
+			"pocket-alternative",
+			"omnivore-alternative",
+			"instapaper-alternative"
+		]
+	},
+	{
+		"appId": "redis-insight",
+		"category": "database,observability,developer-tools",
+		"tags": ["redis", "gui", "database", "monitoring", "analytics"]
+	},
+	{
+		"appId": "redlib",
+		"category": "productivity",
+		"tags": ["frontend", "feed"]
+	},
+	{
+		"appId": "redmine",
+		"category": "productivity",
+		"tags": ["redmine", "project management"]
+	},
+	{
+		"appId": "rivet-engine",
+		"category": "development",
+		"tags": [
+			"stateful",
+			"actors",
+			"realtime",
+			"backend",
+			"serverless",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "rocketchat",
+		"category": "messaging",
+		"tags": [
+			"rocketchat",
+			"chat",
+			"communication",
+			"privacy",
+			"mongodb",
+			"open",
+			"source"
+		]
+	},
+	{
+		"appId": "rustfs",
+		"category": "storage",
+		"tags": ["object", "storage", "server", "s3", "api", "rust"]
+	},
+	{
+		"appId": "rybbit",
+		"category": "analytics",
+		"tags": [
+			"analytics",
+			"web",
+			"privacy",
+			"self-hosted",
+			"clickhouse",
+			"postgres"
+		]
+	},
+	{
+		"appId": "ryot",
+		"category": "productivity",
+		"tags": [
+			"rss",
+			"reader",
+			"self-hosted",
+			"automation",
+			"tracker",
+			"media",
+			"fitness"
+		]
+	},
+	{
+		"appId": "satisfactory",
+		"category": "games",
+		"tags": [
+			"satisfactory",
+			"game-server",
+			"dedicated-server",
+			"steam",
+			"self-hosted",
+			"gaming"
+		]
+	},
+	{
+		"appId": "seafile",
+		"category": "storage",
+		"tags": ["file-manager", "file-sharing", "storage"]
+	},
+	{
+		"appId": "searxng",
+		"category": "search",
+		"tags": [
+			"search",
+			"google",
+			"engine",
+			"images",
+			"documents",
+			"rss",
+			"proxy",
+			"news",
+			"web",
+			"api"
+		]
+	},
+	{
+		"appId": "seaweedfs",
+		"category": "storage",
+		"tags": ["object", "storage", "server", "s3", "api"]
+	},
+	{
+		"appId": "sequin",
+		"category": "analytics",
+		"tags": ["postgres", "sync", "data"]
+	},
+	{
+		"appId": "sessy",
+		"category": "monitoring",
+		"tags": ["email", "observability", "monitoring", "analytics"]
+	},
+	{
+		"appId": "sftpgo",
+		"category": "storage",
+		"tags": ["sftpgo", "sftp", "ftp", "file", "webdav"]
+	},
+	{
+		"appId": "shlink",
+		"category": "productivity",
+		"tags": ["links", "shortener", "sharing", "url", "short", "link", "sharing"]
+	},
+	{
+		"appId": "signoz",
+		"category": "monitoring",
+		"tags": [
+			"telemetry",
+			"server",
+			"applications",
+			"interface",
+			"logs",
+			"monitoring",
+			"traces",
+			"metrics"
+		]
+	},
+	{
+		"appId": "silverbullet",
+		"category": "productivity",
+		"tags": ["note-taking", "markdown", "pkm"]
+	},
+	{
+		"appId": "simstudio",
+		"category": "ai",
+		"tags": ["ai", "agents", "automation", "workflows", "postgresql"]
+	},
+	{
+		"appId": "siyuan",
+		"category": "documentation",
+		"tags": ["note-taking", "markdown", "pkm"]
+	},
+	{
+		"appId": "slash",
+		"category": "productivity",
+		"tags": ["links", "shortener", "sharing", "url", "short", "link", "sharing"]
+	},
+	{
+		"appId": "snapdrop",
+		"category": "productivity",
+		"tags": ["file", "sharing", "transfer", "local", "network", "internet"]
+	},
+	{
+		"appId": "snipe-it",
+		"category": "productivity",
+		"tags": ["inventory", "open-source"]
+	},
+	{
+		"appId": "soju",
+		"category": "communication",
+		"tags": ["irc", "bouncer", "chat", "messaging", "relay"]
+	},
+	{
+		"appId": "soketi-app-manager",
+		"category": "devtools",
+		"tags": ["soketi", "websockets", "app-manager", "dashboard"]
+	},
+	{
+		"appId": "soketi",
+		"category": "messaging",
+		"tags": ["websockets", "open", "source", "messaging"]
+	},
+	{
+		"appId": "sonarqube",
+		"category": "productivity",
+		"tags": [
+			"sonarqube",
+			"code-review",
+			"clean-code",
+			"quality",
+			"code-quality",
+			"code-analysis",
+			"code-smells",
+			"code-coverage",
+			"code-security"
+		]
+	},
+	{ "appId": "sonarr", "category": "media", "tags": ["media", "server", "tv"] },
+	{
+		"appId": "spacebot",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"agent",
+			"anthropic",
+			"openai",
+			"discord",
+			"slack",
+			"llm",
+			"agentic"
+		]
+	},
+	{
+		"appId": "sparkyfitness",
+		"category": "health",
+		"tags": [
+			"sparkyfitness",
+			"fitness",
+			"health",
+			"nutrition",
+			"exercise",
+			"body measurements"
+		]
+	},
+	{
+		"appId": "stalwart",
+		"category": "Mail",
+		"tags": [
+			"mail",
+			"smtp",
+			"imap",
+			"pop3",
+			"jmap",
+			"email",
+			"sieve",
+			"messaging"
+		]
+	},
+	{
+		"appId": "statusnook",
+		"category": "monitoring",
+		"tags": [
+			"go",
+			"html",
+			"monitoring",
+			"sqlite",
+			"self",
+			"hosted",
+			"status",
+			"page",
+			"htmx",
+			"smtp",
+			"slack"
+		]
+	},
+	{
+		"appId": "stirling-pdf",
+		"category": "productivity",
+		"tags": ["pdf", "manipulation", "web", "tool"]
+	},
+	{
+		"appId": "strapi",
+		"category": "backend",
+		"tags": ["cms", "headless", "mysql", "api"]
+	},
+	{
+		"appId": "supabase",
+		"category": "backend",
+		"tags": ["firebase", "alternative", "open-source"]
+	},
+	{
+		"appId": "superplane",
+		"category": "automation",
+		"tags": ["automation", "ai", "ci", "workflows"]
+	},
+	{
+		"appId": "superset-with-postgresql",
+		"category": "analytics",
+		"tags": ["analytics", "bi", "dashboard", "database", "sql", "unofficial"]
+	},
+	{
+		"appId": "supertokens-with-mysql",
+		"category": "auth",
+		"tags": [
+			"supertokens",
+			"login",
+			"authentication",
+			"authorization",
+			"oauth",
+			"user-management",
+			"session-management",
+			"access-control",
+			"otp",
+			"magic-link",
+			"passwordless"
+		]
+	},
+	{
+		"appId": "supertokens-with-postgresql",
+		"category": "auth",
+		"tags": [
+			"supertokens",
+			"login",
+			"authentication",
+			"authorization",
+			"oauth",
+			"user-management",
+			"session-management",
+			"access-control",
+			"otp",
+			"magic-link",
+			"passwordless"
+		]
+	},
+	{
+		"appId": "sure",
+		"category": "finance",
+		"tags": ["budgeting", "budget", "money", "expenses", "income"]
+	},
+	{
+		"appId": "surrealdb",
+		"category": "database",
+		"tags": [
+			"surrealdb",
+			"database",
+			"multi-model",
+			"sql",
+			"nosql",
+			"graph",
+			"realtime",
+			"rocksdb"
+		]
+	},
+	{
+		"appId": "swetrix",
+		"category": "analytics",
+		"tags": [
+			"analytics",
+			"privacy",
+			"monitoring",
+			"open-source",
+			"clickhouse",
+			"redis"
+		]
+	},
+	{
+		"appId": "syncthing",
+		"category": "storage",
+		"tags": ["filestorage", "data", "synchronization"]
+	},
+	{
+		"appId": "tailscale-client",
+		"category": "networking",
+		"tags": ["vpn", "wireguard", "remote-access"]
+	},
+	{
+		"appId": "teable",
+		"category": "productivity",
+		"tags": [
+			"airtable",
+			"teable",
+			"database",
+			"visual",
+			"interface",
+			"relational",
+			"postgresql"
+		]
+	},
+	{
+		"appId": "termix",
+		"category": "developer-tools",
+		"tags": [
+			"ssh",
+			"terminal",
+			"remote-desktop",
+			"rdp",
+			"vnc",
+			"server-management",
+			"remote-access"
+		]
+	},
+	{ "appId": "terraria-server", "category": "games", "tags": ["terraria"] },
+	{
+		"appId": "tolgee",
+		"category": "productivity",
+		"tags": ["localization", "translation", "management", "platform"]
+	},
+	{
+		"appId": "traccar",
+		"category": "monitoring",
+		"tags": ["traccar", "gps", "tracking", "open", "source"]
+	},
+	{
+		"appId": "trailbase",
+		"category": "backend",
+		"tags": ["trailbase", "backend", "saas", "mobile", "api"]
+	},
+	{
+		"appId": "transmission",
+		"category": "media",
+		"tags": ["bittorrent", "torrent", "peer-to-peer"]
+	},
+	{
+		"appId": "trigger",
+		"category": "automation",
+		"tags": [
+			"background-jobs",
+			"typescript",
+			"javascript",
+			"scheduling",
+			"workflows",
+			"automation",
+			"tasks",
+			"queues"
+		]
+	},
+	{
+		"appId": "triliumnext",
+		"category": "productivity",
+		"tags": ["self-hosted", "notes", "todo", "organize", "markdown", "wiki"]
+	},
+	{
+		"appId": "twenty",
+		"category": "productivity",
+		"tags": ["crm", "self-hosted", "dashboard"]
+	},
+	{
+		"appId": "typesense",
+		"category": "search",
+		"tags": [
+			"search",
+			"search-engine",
+			"search-api",
+			"elasticsearch-alternative"
+		]
+	},
+	{
+		"appId": "umami",
+		"category": "analytics",
+		"tags": ["analytics", "insights", "privacy"]
+	},
+	{
+		"appId": "unleash-with-postgresql",
+		"category": "devtools",
+		"tags": [
+			"unleash",
+			"feature flags",
+			"feature toggles",
+			"ab testing",
+			"open source"
+		]
+	},
+	{
+		"appId": "unleash-without-database",
+		"category": "devtools",
+		"tags": [
+			"unleash",
+			"feature flags",
+			"feature toggles",
+			"ab testing",
+			"open source"
+		]
+	},
+	{
+		"appId": "unstructured",
+		"category": "ai",
+		"tags": [
+			"workflow",
+			"orchestration",
+			"data-pipeline",
+			"python",
+			"data",
+			"machine-learning",
+			"data-science",
+			"nlp",
+			"unstructured",
+			"ocr",
+			"data-extraction"
+		]
+	},
+	{
+		"appId": "uptime-kuma-with-mariadb",
+		"category": "monitoring",
+		"tags": [
+			"monitoring",
+			"status",
+			"performance",
+			"web",
+			"services",
+			"applications",
+			"real-time"
+		]
+	},
+	{
+		"appId": "uptime-kuma-with-mysql",
+		"category": "monitoring",
+		"tags": [
+			"monitoring",
+			"status",
+			"performance",
+			"web",
+			"services",
+			"applications",
+			"real-time"
+		]
+	},
+	{
+		"appId": "uptime-kuma",
+		"category": "monitoring",
+		"tags": [
+			"monitoring",
+			"status",
+			"performance",
+			"web",
+			"services",
+			"applications",
+			"real-time"
+		]
+	},
+	{
+		"appId": "usesend",
+		"category": "email",
+		"tags": [
+			"resend",
+			"mailer",
+			"marketing emails",
+			"transaction emails",
+			"self-hosting",
+			"postmark"
+		]
+	},
+	{
+		"appId": "vault",
+		"category": "security",
+		"tags": ["vault", "hashicorp", "secrets", "security", "encryption"]
+	},
+	{
+		"appId": "vaultwarden",
+		"category": "auth",
+		"tags": ["password manager", "security"]
+	},
+	{
+		"appId": "vert",
+		"category": "devtools",
+		"tags": ["converter", "file", "documents", "files", "ffmpeg", "wasm"]
+	},
+	{
+		"appId": "vikunja-with-postgresql",
+		"category": "productivity",
+		"tags": ["productivity", "todo"]
+	},
+	{
+		"appId": "vikunja",
+		"category": "productivity",
+		"tags": ["productivity", "todo"]
+	},
+	{
+		"appId": "vvveb-with-mariadb",
+		"category": "cms",
+		"tags": [
+			"cms",
+			"blog",
+			"content",
+			"management",
+			"ecommerce",
+			"page-builder",
+			"nocode",
+			"mysql",
+			"sqlite",
+			"pgsql"
+		]
+	},
+	{
+		"appId": "vvveb-with-mysql",
+		"category": "cms",
+		"tags": [
+			"cms",
+			"blog",
+			"content",
+			"management",
+			"ecommerce",
+			"page-builder",
+			"nocode",
+			"mysql",
+			"sqlite",
+			"pgsql"
+		]
+	},
+	{
+		"appId": "vvveb",
+		"category": "cms",
+		"tags": [
+			"cms",
+			"blog",
+			"content",
+			"management",
+			"ecommerce",
+			"page-builder",
+			"nocode",
+			"mysql",
+			"sqlite",
+			"pgsql"
+		]
+	},
+	{
+		"appId": "wakapi",
+		"category": "analytics",
+		"tags": [
+			"productivity",
+			"self-hosted",
+			"developer-tools",
+			"time-tracker",
+			"wakatime",
+			"wakatime-api",
+			"coding-statistics",
+			"statistics",
+			"timetracking",
+			"analytics"
+		]
+	},
+	{
+		"appId": "weaviate",
+		"category": "ai",
+		"tags": [
+			"ai",
+			"vector-database",
+			"semantic-search",
+			"machine-learning",
+			"bm25",
+			"embeddings",
+			"llm"
+		]
+	},
+	{
+		"appId": "web-check",
+		"category": "monitoring",
+		"tags": ["osint", "website", "analysis"]
+	},
+	{
+		"appId": "weblate",
+		"category": "productivity",
+		"tags": [
+			"localization",
+			"translation",
+			"web",
+			"web-based",
+			"continuous",
+			"libre",
+			"software"
+		]
+	},
+	{
+		"appId": "whoogle",
+		"category": "search",
+		"tags": ["privacy", "search engine"]
+	},
+	{
+		"appId": "wikijs",
+		"category": "cms",
+		"tags": ["wiki", "collaboration", "documentation"]
+	},
+	{
+		"appId": "windmill",
+		"category": "automation",
+		"tags": ["windmill", "workflow", "automation", "developer", "platform"]
+	},
+	{
+		"appId": "windows",
+		"category": "productivity",
+		"tags": ["windows", "virtualization", "container", "os"]
+	},
+	{
+		"appId": "wings",
+		"category": "devtools",
+		"tags": ["game", "game server", "management", "panel", "minecraft"]
+	},
+	{
+		"appId": "wireguard-easy",
+		"category": "vpn",
+		"tags": ["wireguard", "vpn", "web", "admin"]
+	},
+	{
+		"appId": "wordpress-with-mariadb",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management", "mariadb"]
+	},
+	{
+		"appId": "wordpress-with-mysql",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management", "mysql"]
+	},
+	{
+		"appId": "wordpress-with-openlitespeed",
+		"category": "cms",
+		"tags": [
+			"cms",
+			"blog",
+			"wordpress",
+			"openlitespeed",
+			"litespeed",
+			"php",
+			"mariadb"
+		]
+	},
+	{
+		"appId": "wordpress-without-database",
+		"category": "cms",
+		"tags": ["cms", "blog", "content", "management"]
+	},
+	{
+		"appId": "yamtrack-with-postgresql",
+		"category": "productivity",
+		"tags": [
+			"self-hosted",
+			"automation",
+			"tracker",
+			"media",
+			"movies",
+			"shows",
+			"anime",
+			"manga",
+			"games",
+			"books",
+			"comics"
+		]
+	},
+	{
+		"appId": "yamtrack",
+		"category": "productivity",
+		"tags": [
+			"self-hosted",
+			"automation",
+			"tracker",
+			"media",
+			"movies",
+			"shows",
+			"anime",
+			"manga",
+			"games",
+			"books",
+			"comics"
+		]
+	},
+	{
+		"appId": "zammad",
+		"category": "helpdesk",
+		"tags": [
+			"zammad",
+			"helpdesk",
+			"ticketing",
+			"customer-support",
+			"customer-service",
+			"support"
+		]
+	},
+	{
+		"appId": "zep",
+		"category": "ai",
+		"tags": [
+			"lowcode",
+			"nocode",
+			"ai",
+			"llm",
+			"openai",
+			"anthropic",
+			"machine-learning",
+			"rag",
+			"agents",
+			"chatbot",
+			"api",
+			"team",
+			"bot",
+			"flows",
+			"memory"
+		]
+	},
+	{
+		"appId": "zero",
+		"category": "backend",
+		"tags": ["sync", "realtime", "postgres", "typescript", "local-first"]
+	},
+	{
+		"appId": "zipline",
+		"category": "media",
+		"tags": ["zipline", "file-sharing", "upload", "sharing"]
+	}
+]

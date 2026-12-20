@@ -1,0 +1,10 @@
+services:
+  media:
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    volumes:
+      - ./data:/data
+      - /opt/media:/media:ro
+      - /mnt/neo/nas/media:/nas
+      - type: tmpfs
+        target: /scratch

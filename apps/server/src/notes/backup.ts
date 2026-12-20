@@ -1,0 +1,882 @@
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, open, readFile, rename, rmdir, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import type { NotesBackupStatus } from "@neo/shared";
+import { within } from "../storage/browse.js";
+import {
+	attachmentIdsOf,
+	checkContent,
+	checkReadable,
+	parseBackup,
+	serializeBackup,
+} from "./backup-format.js";
+import type {
+	NoteContentSource,
+	NoteTreeNode,
+	NoteTreeReader,
+} from "./ports.js";
+import { stripUnsafe } from "./sniff.js";
+import {
+	ensureDirChain,
+	ensureDirs,
+	FILES_DIR,
+	joinInside,
+	type NotesRoot,
+	TMP_DIR,
+} from "./storage.js";
+
+// The backup copy of every page (docs/superpowers/specs/notes-N2-as-built.md, notes-backup-json-as-built.md): one JSON file per
+// page that holds the editor's Plate/Slate node tree exactly as it is (backup-format.ts), written from the database to the notes
+// root. The writer never reads a page back into the database. Editing never waits for it. A note is exported 5 s after its last change (at most 60 s after
+// its first), renames and moves are applied by comparing where each exported note is with where the tree says it
+// belongs, and a failure (share down, unreadable note) keeps the note pending and retries with a growing delay.
+//
+// What is where is remembered in `<root>/.neo-backup-manifest.json` (note id -> path and content hash), so that a restart
+// still knows which file belongs to which note. A file is only ever deleted when the manifest names it for a note that
+// was explicitly scheduled and is gone from the tree: a tree that looks empty deletes nothing by itself.
+//
+// Older builds wrote a Markdown copy (`<title>.md`) instead. Those files are still named by the manifest ("legacy" entries):
+// the first run that writes the JSON of such a page also retires the `.md`: moved to `.orphaned/` (changed or not, never
+// deleted), after the JSON has been read back from the share. A file that is already at the place a page is written to and is
+// not what the manifest says (changed by hand, written by another database), or is what it says but from a later state of the
+// page than this database had when the process started (a database restored from an older copy), is set aside in
+// `.orphaned/` first, never overwritten.
+
+const MANIFEST = ".neo-backup-manifest.json";
+const TRASH = ".trash";
+const MAX_SEGMENT_BYTES = 120;
+/** Where the copies of notes the database does not know are put aside, below `<root>/.orphaned/<timestamp>/`. Only the owner removes them. */
+export const ORPHANED = ".orphaned";
+/** At most this many manifest entries are retired in one start (the rest on the next one). */
+const MAX_RETIRED_PER_START = 2000;
+/** A copy larger than this is never read back to prove that it is ours; it is left alone. */
+const MAX_PROVEN_BYTES = 64 * 1024 * 1024;
+const RESERVED = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+export interface BackupTimers {
+	set(fn: () => void, ms: number): unknown;
+	clear(handle: unknown): void;
+}
+
+export interface BackupDeps {
+	tree: NoteTreeReader;
+	content: NoteContentSource;
+	/** Finds an attachment's names, for the list of attachments in each backup file. */
+	files: {
+		lookup(
+			fileId: string,
+		): { name: string; storedName: string; mime?: string } | null;
+	};
+	/** The current storage root (`resolveNotesRoot` bound to its deps). */
+	root: () => Promise<NotesRoot>;
+	/**
+	 * Whether the database positively records this id as deleted for good. Only the copy of such an id is deleted from the
+	 * share; the copy of any other id the tree lacks (a restored or reinstalled database) is moved to `.orphaned/`.
+	 */
+	deleted?: { has(id: string): boolean };
+	clock: () => number;
+	timers?: BackupTimers;
+	debounceMs?: number;
+	maxWaitMs?: number;
+	baseBackoffMs?: number;
+	maxBackoffMs?: number;
+	/** Bound of one file system call. */
+	fileDeadlineMs?: number;
+	onError?: (what: string, error: unknown) => void;
+}
+
+export interface BackupWriter {
+	/** Marks a note (page, folder or one that is gone) for export after the debounce time. */
+	schedule(noteId: string): void;
+	/** Marks every page; unchanged ones are skipped by their hash. */
+	scheduleAll(): void;
+	/** Exports everything pending now. Does not throw; failures stay pending (see `status`). */
+	flushAll(): Promise<void>;
+	/** Resolves when no export is running or queued. */
+	whenIdle(): Promise<void>;
+	status(): NotesBackupStatus;
+	/** Cancels the timers (pending notes stay in memory only). */
+	stop(): void;
+}
+
+// ---- paths ----
+
+function cutBytes(text: string, max: number): string {
+	let out = "";
+	let bytes = 0;
+	for (const ch of text) {
+		const n = Buffer.byteLength(ch);
+		if (bytes + n > max) break;
+		out += ch;
+		bytes += n;
+	}
+	return out;
+}
+
+/** A note title as one path segment: no separators or characters Windows refuses, no leading dot, at most 120 bytes. */
+function segmentOf(title: string): string {
+	let s = stripUnsafe(title.normalize("NFC"))
+		.replace(/[/\\:*?"<>|]/g, "_")
+		.replace(/\s+/g, " ")
+		.trim();
+	const tidy = (v: string) => v.replace(/^[.\s]+/, "").replace(/[.\s]+$/, "");
+	s = tidy(s);
+	if (s === "") return "Untitled";
+	if (RESERVED.test(s)) s = `_${s}`;
+	s = tidy(cutBytes(s, MAX_SEGMENT_BYTES));
+	return s === "" ? "Untitled" : s;
+}
+
+/**
+ * Where each page is exported: the path segments below the root, the last one the file name. Folders become folders,
+ * names that collide (also by case) get " (2)", " (3)" in the order of the note ids, a top-level folder called `files`
+ * is renamed (the attachments live there), and trashed notes (or notes below a trashed folder) go under `.trash`.
+ */
+export function exportPaths(nodes: NoteTreeNode[]): Map<string, string[]> {
+	const byId = new Map(nodes.map((n) => [n.id, n]));
+	const pages = nodes
+		.filter((n) => n.kind === "page")
+		.sort((a, b) => (a.id < b.id ? -1 : 1));
+	const parents = new Map<string, { dirs: string[]; trashed: boolean }>();
+	for (const page of pages) {
+		const seen = new Set([page.id]);
+		const chain: NoteTreeNode[] = [];
+		let trashed = page.trashedAt !== null;
+		let cur = page.parentId;
+		while (cur !== null && !seen.has(cur) && chain.length < 64) {
+			const parent = byId.get(cur);
+			if (!parent) break;
+			seen.add(cur);
+			if (parent.trashedAt !== null) trashed = true;
+			chain.unshift(parent);
+			cur = parent.parentId;
+		}
+		const dirs = chain.map((f) => segmentOf(f.title));
+		if (!trashed && dirs[0] !== undefined && dirs[0].toLowerCase() === "files")
+			dirs[0] = `${dirs[0]} (notes)`;
+		parents.set(page.id, { dirs: trashed ? [TRASH, ...dirs] : dirs, trashed });
+	}
+	// every folder path that some page needs: a file may not take such a name
+	const dirPaths = new Set<string>();
+	for (const { dirs } of parents.values())
+		for (let i = 1; i <= dirs.length; i++)
+			dirPaths.add(dirs.slice(0, i).join("/").toLowerCase());
+	const used = new Set<string>();
+	const out = new Map<string, string[]>();
+	for (const page of pages) {
+		const { dirs } = parents.get(page.id) as { dirs: string[] };
+		const base = segmentOf(page.title);
+		let n = 1;
+		let candidate: string;
+		for (;;) {
+			candidate = `${n === 1 ? base : `${base} (${n})`}.json`;
+			const full = [...dirs, candidate].join("/").toLowerCase();
+			if (!used.has(full) && !dirPaths.has(full)) {
+				used.add(full);
+				break;
+			}
+			n++;
+		}
+		out.set(page.id, [...dirs, candidate]);
+	}
+	return out;
+}
+
+/** A page whose content cannot be a backup (not a failure of the share or the stores: it is not retried by the backoff). */
+class Unbackupable extends Error {}
+
+// ---- the manifest ----
+
+interface Manifest {
+	version: 1;
+	notes: Record<string, { path: string; hash: string }>;
+}
+
+/**
+ * A path a manifest line may name: backup files in the export tree (`.json`, or `.md` for the copies of older builds). Never
+ * the attachments (`files/`), the temporary folder, the manifest itself or anything else: a line that names such a path is
+ * dropped as if it were not there, so a tampered manifest cannot make the writer move or delete what it did not write.
+ */
+export function manifestPathOk(path: string): boolean {
+	const segments = path.split("/");
+	const first = segments[0] ?? "";
+	if (segments.length === 0 || segments.length > 40) return false;
+	if (
+		first === FILES_DIR ||
+		first === TMP_DIR ||
+		first === ORPHANED ||
+		path === MANIFEST
+	)
+		return false;
+	const last = segments[segments.length - 1] ?? "";
+	if (!last.endsWith(".json") && !last.endsWith(".md")) return false;
+	return segments.every(
+		(seg) => seg !== "" && seg !== "." && seg !== ".." && !/[\0\\]/.test(seg),
+	);
+}
+
+/** A manifest entry of an older build: the Markdown copy of a page. */
+const isLegacy = (path: string): boolean => path.endsWith(".md");
+
+function parseManifest(text: string): Manifest {
+	try {
+		const raw = JSON.parse(text) as { notes?: unknown };
+		const notes: Manifest["notes"] = {};
+		if (raw && typeof raw.notes === "object" && raw.notes !== null) {
+			for (const [id, entry] of Object.entries(raw.notes)) {
+				const e = entry as { path?: unknown; hash?: unknown };
+				if (
+					typeof e?.path === "string" &&
+					typeof e.hash === "string" &&
+					/^[0-9a-f]{64}$/.test(e.hash) &&
+					manifestPathOk(e.path)
+				)
+					notes[id] = { path: e.path, hash: e.hash };
+			}
+		}
+		return { version: 1, notes };
+	} catch {
+		return { version: 1, notes: {} };
+	}
+}
+
+const defaultTimers: BackupTimers = {
+	set(fn, ms) {
+		const handle = setTimeout(fn, ms);
+		handle.unref?.();
+		return handle;
+	},
+	clear(handle) {
+		clearTimeout(handle as ReturnType<typeof setTimeout>);
+	},
+};
+
+const messageOf = (error: unknown): string =>
+	error instanceof Error ? error.message : "unknown error";
+
+// ---- the writer ----
+
+export function createBackupWriter(deps: BackupDeps): BackupWriter {
+	const timers = deps.timers ?? defaultTimers;
+	const debounceMs = deps.debounceMs ?? 5000;
+	const maxWaitMs = deps.maxWaitMs ?? 60_000;
+	const baseBackoff = deps.baseBackoffMs ?? 5000;
+	const maxBackoff = deps.maxBackoffMs ?? 300_000;
+	const fileMs = deps.fileDeadlineMs ?? 8000;
+	const io = <T>(p: Promise<T>): Promise<T> => within(p, fileMs);
+
+	const pending = new Set<string>();
+	let inflight = new Set<string>();
+	let timer: unknown = null;
+	let firstAt: number | null = null;
+	let failures = 0;
+	let lastOk: number | null = null;
+	let lastError: string | null = null;
+	let stopped = false;
+	/** After a failure: no new attempt before this time, whatever is scheduled meanwhile (an edit must not shorten the wait). */
+	let notBefore = 0;
+	/** Set by `scheduleAll`: the next run also removes the copies of notes that no longer exist (see `runBatch`). */
+	let reconcile = false;
+	let tail: Promise<unknown> = Promise.resolve();
+	let manifest: { root: string; data: Manifest } | null = null;
+	/** Pages whose content cannot be written as a backup (too deep, too large): reported by `status`, not retried by the backoff. */
+	const skipped = new Map<string, string>();
+	/**
+	 * The `updatedAt` of each page when this process first saw it (set by `scheduleAll`, before anybody can edit), until the
+	 * page has been written or confirmed. Edits move the page's own `updatedAt` forward, which must not make a file from a
+	 * later state (the share is newer than a restored database) look older.
+	 */
+	const baseline = new Map<string, number>();
+
+	const disarm = () => {
+		if (timer !== null) timers.clear(timer);
+		timer = null;
+	};
+	const arm = (ms: number) => {
+		if (stopped) return;
+		disarm();
+		timer = timers.set(() => {
+			timer = null;
+			void enqueue();
+		}, ms);
+	};
+
+	// -- files --
+
+	/** The folder `root/<dirs>` if it exists as real folders all the way, else null. */
+	async function existingDir(
+		root: string,
+		dirs: string[],
+	): Promise<string | null> {
+		let cur = root;
+		for (const d of dirs) {
+			cur = joinInside(cur, d);
+			try {
+				const info = await io(lstat(cur));
+				if (info.isSymbolicLink() || !info.isDirectory())
+					throw new Error("A folder of the notes storage is a link or a file");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+				throw error;
+			}
+		}
+		return cur;
+	}
+
+	async function prune(root: string, dirs: string[]) {
+		for (let i = dirs.length; i >= 1; i--) {
+			try {
+				await io(rmdir(join(root, ...dirs.slice(0, i))));
+			} catch {
+				return; // not empty, not there, or not a plain folder: stop
+			}
+		}
+	}
+
+	async function loadManifest(root: string): Promise<Manifest> {
+		if (manifest?.root === root) return manifest.data;
+		let data: Manifest = { version: 1, notes: {} };
+		try {
+			data = parseManifest(await io(readFile(join(root, MANIFEST), "utf8")));
+		} catch {
+			// none yet, or unreadable: start empty (stale copies may stay; nothing is deleted without the manifest)
+		}
+		manifest = { root, data };
+		return data;
+	}
+
+	/** Whether the file at `path` is a regular file holding exactly the text the manifest recorded (the hash); ENOENT counts as absent. */
+	async function holds(
+		path: string,
+		hash: string,
+	): Promise<"yes" | "no" | "absent"> {
+		let info: Awaited<ReturnType<typeof lstat>>;
+		try {
+			info = await io(lstat(path));
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
+			throw error;
+		}
+		if (!info.isFile() || info.size > MAX_PROVEN_BYTES) return "no";
+		const bytes = await io(readFile(path));
+		return createHash("sha256").update(bytes).digest("hex") === hash
+			? "yes"
+			: "no";
+	}
+
+	async function atomicWrite(
+		root: string,
+		dirs: string[],
+		name: string,
+		text: string,
+	) {
+		const tmp = joinInside(
+			root,
+			TMP_DIR,
+			`bk-${randomBytes(10).toString("hex")}`,
+		);
+		let handle: Awaited<ReturnType<typeof open>> | null = null;
+		try {
+			handle = await io(open(tmp, "wx", 0o600));
+			await io(handle.writeFile(text, "utf8"));
+			// on disk before it is renamed into place: after a crash the copy is whole or the old one
+			await io(handle.sync());
+			await io(handle.close());
+			handle = null;
+			const dir = await ensureDirChain(root, dirs);
+			await io(rename(tmp, joinInside(dir, name)));
+		} catch (error) {
+			if (handle) await handle.close().catch(() => {});
+			await unlink(tmp).catch(() => {});
+			throw error;
+		}
+	}
+
+	/** The text of the backup file of a page. Throws when the content could not be read back (it is then not written). */
+	function compose(node: NoteTreeNode, slate: unknown[] | null): string {
+		const ancestors: { id: string; title: string }[] = [];
+		const seen = new Set([node.id]);
+		let cur = node.parentId;
+		while (cur !== null && !seen.has(cur) && ancestors.length < 64) {
+			const parent = deps.tree.get(cur);
+			if (!parent) break;
+			seen.add(cur);
+			ancestors.unshift({ id: parent.id, title: parent.title });
+			cur = parent.parentId;
+		}
+		const content = slate ?? [];
+		try {
+			checkContent(content);
+		} catch (error) {
+			throw new Unbackupable(messageOf(error));
+		}
+		// the lookups below are store reads: their errors are ordinary failures (retried), not a verdict on the page
+		const files = attachmentIdsOf(content).flatMap((id) => {
+			const found = deps.files.lookup(id);
+			return found
+				? [
+						{
+							id,
+							name: found.name,
+							storedName: found.storedName,
+							...(found.mime ? { mime: found.mime } : {}),
+						},
+					]
+				: [];
+		});
+		try {
+			const text = serializeBackup({
+				id: node.id,
+				title: node.title,
+				parentId: node.parentId,
+				ancestors,
+				tags: node.tags ?? [],
+				createdAt: node.createdAt ?? null,
+				updatedAt: node.updatedAt ?? null,
+				trashedAt: node.trashedAt,
+				content,
+				files,
+			});
+			// above this size the writer could not tell its own file from a foreign one (holds), so it would move it aside every time
+			if (Buffer.byteLength(text) > MAX_PROVEN_BYTES)
+				throw new Error("The note is too large for the backup (over 64 MiB)");
+			// what is written must be what the reader accepts, so that a file of ours is never refused by our own check
+			checkReadable(text, files.length);
+			return text;
+		} catch (error) {
+			throw new Unbackupable(messageOf(error));
+		}
+	}
+
+	/**
+	 * Moves the regular file `root/<dirs>/<name>` to `.orphaned/<stamp>/<dirs>/<name>`. Refuses (throws) when something else is
+	 * already there or the path is not a plain file, so nothing is ever overwritten and a folder is never carried off.
+	 */
+	async function moveAside(
+		root: string,
+		dirs: string[],
+		name: string,
+		stamp: string,
+	) {
+		const dir = await existingDir(root, dirs);
+		if (dir === null) return;
+		const file = joinInside(dir, name);
+		const info = await io(lstat(file)).catch((e: NodeJS.ErrnoException) => {
+			if (e.code === "ENOENT") return null;
+			throw e;
+		});
+		if (info === null) return;
+		if (!info.isFile())
+			throw new Error(
+				"Something that is not a file is where this note belongs",
+			);
+		const aside = await ensureDirChain(root, [ORPHANED, stamp, ...dirs]);
+		const target = joinInside(aside, name);
+		const taken = await io(lstat(target)).then(
+			() => true,
+			() => false,
+		);
+		if (taken) throw new Error("A copy is already set aside at this path");
+		await io(rename(file, target));
+	}
+
+	/**
+	 * The Markdown copy an older build wrote for a page whose JSON backup now exists: set aside in `.orphaned/` (never deleted,
+	 * whether or not it was changed), and only after the JSON just written has been read back from the share and matches.
+	 */
+	async function retireLegacy(
+		root: string,
+		entry: { path: string; hash: string },
+		json: { dirs: string[]; name: string; hash: string },
+		stamp: string,
+		prunes: string[][],
+	) {
+		const segs = entry.path.split("/");
+		const dirs = segs.slice(0, -1);
+		const name = segs[segs.length - 1] as string;
+		const dir = await existingDir(root, dirs);
+		if (dir === null) return;
+		if ((await holds(joinInside(dir, name), entry.hash)) === "absent") return;
+		const jsonDir = await existingDir(root, json.dirs);
+		if (
+			jsonDir === null ||
+			(await holds(joinInside(jsonDir, json.name), json.hash)) !== "yes"
+		)
+			throw new Error(
+				"The backup file could not be read back, the old copy stays where it is",
+			);
+		await moveAside(root, dirs, name, stamp);
+		prunes.push(dirs);
+	}
+
+	/** The bytes of a regular file of at most `MAX_PROVEN_BYTES`, else null; the size is checked again on the open handle. */
+	async function readBounded(path: string): Promise<Buffer | null> {
+		const info = await io(lstat(path));
+		if (!info.isFile() || info.size > MAX_PROVEN_BYTES) return null;
+		const handle = await io(open(path, "r"));
+		try {
+			const opened = await io(handle.stat());
+			if (!opened.isFile() || opened.size > MAX_PROVEN_BYTES) return null;
+			return await io(handle.readFile());
+		} finally {
+			await handle.close().catch(() => {});
+		}
+	}
+
+	/**
+	 * Whether the file at `file` (the one the manifest vouches for) may be from a later state of the page than this database
+	 * has: its `updatedAt` is later than the page's, or than the page's when this process first saw it (`baseline`; an edit
+	 * after a restore moves the page's own `updatedAt` forward). A file that cannot be read as a backup of this page counts as
+	 * later: it is kept, not replaced. A page without `updatedAt` is not compared.
+	 */
+	async function mayBeLater(
+		file: string,
+		node: NoteTreeNode,
+		baseline: number | undefined,
+	): Promise<boolean> {
+		if (node.updatedAt === undefined) return false;
+		const bytes = await readBounded(file);
+		if (bytes === null) return true;
+		const parsed = parseBackup(bytes);
+		if (!parsed.ok || parsed.file.id !== node.id) return true;
+		if (parsed.file.updatedAt === null) return false;
+		return (
+			parsed.file.updatedAt >
+			Math.min(node.updatedAt, baseline ?? node.updatedAt)
+		);
+	}
+
+	// -- one export run --
+
+	async function runBatch(ids: string[]): Promise<Map<string, string>> {
+		const errors = new Map<string, string>();
+		const resolved = await deps.root();
+		if (
+			(resolved.kind !== "nas" && resolved.kind !== "local") ||
+			!resolved.root
+		)
+			throw new Error(resolved.warning ?? "The notes storage is not available");
+		const root = resolved.root;
+		await ensureDirs(resolved);
+		const data = await loadManifest(root);
+		let dirty = false;
+		if (reconcile) {
+			reconcile = false;
+			// After a start: copies of notes the tree no longer has are retired too. A copy of an id the database recorded as
+			// deleted for good is deleted; any other (the database was restored or reinstalled, the share is older than it)
+			// is moved aside, never deleted. Only when the tree has notes at all: a tree that looks empty retires nothing.
+			if (deps.tree.nodes().length > 0) {
+				let room = MAX_RETIRED_PER_START;
+				for (const id of Object.keys(data.notes))
+					if (room > 0 && !ids.includes(id) && deps.tree.get(id) === null) {
+						ids.push(id);
+						room--;
+					}
+			}
+		}
+		const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
+		const paths = exportPaths(deps.tree.nodes());
+		const toWrite = new Set<string>();
+		const prunes: string[][] = [];
+
+		// notes that are gone: remove the file the manifest names (and only that)
+		for (const id of ids) {
+			const node = deps.tree.get(id);
+			if (node === null) {
+				skipped.delete(id);
+				const entry = data.notes[id];
+				if (entry) {
+					try {
+						const segs = entry.path.split("/");
+						const dirs = segs.slice(0, -1);
+						const dir = await existingDir(root, dirs);
+						if (dir !== null) {
+							const file = joinInside(dir, segs[segs.length - 1] as string);
+							// Only a file that still holds what we wrote is touched; one that was changed (or is not a plain file) is left alone.
+							if ((await holds(file, entry.hash)) === "yes") {
+								if (deps.deleted?.has(id)) {
+									await io(unlink(file)).catch((e) => {
+										if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+									});
+								} else {
+									// The database does not say this note was deleted: it may only be unknown to it. Keep the copy.
+									await moveAside(
+										root,
+										dirs,
+										segs[segs.length - 1] as string,
+										stamp,
+									);
+								}
+								prunes.push(dirs);
+							}
+						}
+						delete data.notes[id];
+						dirty = true;
+					} catch (error) {
+						if (error instanceof Error && /path segment/.test(error.message)) {
+							delete data.notes[id]; // a manifest line that does not describe a file of ours
+							dirty = true;
+						} else errors.set(id, messageOf(error));
+					}
+				}
+			} else if (node.kind === "page") toWrite.add(id);
+		}
+
+		// notes that moved: park every moved file first, then place them, so that swapped names do not clash
+		const staged: { id: string; from: string; to: string[]; tmp: string }[] =
+			[];
+		for (const [id, entry] of Object.entries(data.notes)) {
+			const to = paths.get(id);
+			// a copy of an older build (`.md`) is not moved: the JSON is written at its place and the old file retired
+			if (!to || to.join("/") === entry.path || isLegacy(entry.path)) continue;
+			try {
+				const segs = entry.path.split("/");
+				const dir = await existingDir(root, segs.slice(0, -1));
+				const tmp = joinInside(
+					root,
+					TMP_DIR,
+					`mv-${randomBytes(8).toString("hex")}`,
+				);
+				if (dir === null)
+					throw Object.assign(new Error("gone"), { code: "ENOENT" });
+				const file = joinInside(dir, segs[segs.length - 1] as string);
+				const proof = await holds(file, entry.hash);
+				if (proof === "absent")
+					throw Object.assign(new Error("gone"), { code: "ENOENT" });
+				if (proof === "no") {
+					// Somebody changed it (or swapped it): it is no longer ours to move. The note is written at its new place.
+					delete data.notes[id];
+					dirty = true;
+					toWrite.add(id);
+					continue;
+				}
+				await io(rename(file, tmp));
+				staged.push({ id, from: entry.path, to, tmp });
+			} catch (error) {
+				if (
+					(error as NodeJS.ErrnoException).code === "ENOENT" ||
+					/path segment/.test(messageOf(error))
+				) {
+					delete data.notes[id]; // the old file is gone: write the note afresh
+					dirty = true;
+					toWrite.add(id);
+				} else errors.set(id, messageOf(error));
+			}
+		}
+		for (const move of staged) {
+			try {
+				const dirs = move.to.slice(0, -1);
+				const dir = await ensureDirChain(root, dirs);
+				const target = joinInside(dir, move.to[move.to.length - 1] as string);
+				const taken = await io(lstat(target)).then(
+					() => true,
+					(e: NodeJS.ErrnoException) => {
+						if (e.code === "ENOENT") return false;
+						throw e;
+					},
+				);
+				if (taken)
+					throw new Error("Another file is already where this note belongs");
+				await io(rename(move.tmp, target));
+				(data.notes[move.id] as { path: string }).path = move.to.join("/");
+				dirty = true;
+				prunes.push(move.from.split("/").slice(0, -1));
+				toWrite.add(move.id);
+			} catch (error) {
+				errors.set(move.id, messageOf(error));
+				// put the file back where it was
+				const segs = move.from.split("/");
+				try {
+					const dir = await ensureDirChain(root, segs.slice(0, -1));
+					await io(
+						rename(move.tmp, joinInside(dir, segs[segs.length - 1] as string)),
+					);
+				} catch {
+					await unlink(move.tmp).catch(() => {});
+					delete data.notes[move.id];
+					dirty = true;
+				}
+			}
+		}
+
+		// notes to write
+		for (const id of toWrite) {
+			const node = deps.tree.get(id);
+			const path = paths.get(id);
+			if (!node || !path || errors.has(id)) continue;
+			try {
+				const slate = await deps.content.slateJson(id);
+				const dirs = path.slice(0, -1);
+				let text: string;
+				try {
+					text = compose(node, slate);
+				} catch (error) {
+					// store errors in the lookups are ordinary failures (the outer catch keeps the page pending)
+					if (!(error instanceof Unbackupable)) throw error;
+					// this page's content cannot be a backup: not a failure of the share, so no retry and no backoff for the others
+					if (!skipped.has(id))
+						deps.onError?.("a note cannot be backed up", error);
+					skipped.set(id, `"${node.title}": ${messageOf(error)}`);
+					continue;
+				}
+				skipped.delete(id);
+				const hash = createHash("sha256").update(text).digest("hex");
+				const pathText = path.join("/");
+				const entry = data.notes[id];
+				if (entry && entry.path === pathText && entry.hash === hash) {
+					const dir = await existingDir(root, dirs);
+					const there =
+						dir !== null &&
+						(await io(
+							lstat(joinInside(dir, path[path.length - 1] as string)),
+						).then(
+							(i) => i.isFile(),
+							() => false,
+						));
+					if (there) {
+						baseline.delete(id);
+						continue;
+					}
+				}
+				const name = path[path.length - 1] as string;
+				let present = false;
+				const dir = await existingDir(root, dirs);
+				if (dir !== null)
+					present = await io(lstat(joinInside(dir, name))).then(
+						() => true,
+						(e: NodeJS.ErrnoException) => {
+							if (e.code === "ENOENT") return false;
+							throw e;
+						},
+					);
+				let skipWrite = false;
+				if (present) {
+					const file = joinInside(dir as string, name);
+					let mine =
+						entry !== undefined &&
+						entry.path === pathText &&
+						(await holds(file, entry.hash)) === "yes";
+					// The manifest vouches for the file, but a database restored from an older copy has the older state of the
+					// page: a file from a later state is kept in .orphaned/, not replaced.
+					if (mine && (await mayBeLater(file, node, baseline.get(id))))
+						mine = false;
+					if (!mine) {
+						// Not a file this writer put there (or changed since): never overwritten. When it is exactly what would be
+						// written, nothing to do; otherwise it is set aside (a newer or foreign copy stays recoverable).
+						if ((await holds(file, hash)) === "yes") skipWrite = true;
+						else await moveAside(root, dirs, name, stamp);
+					}
+				}
+				if (!skipWrite) await atomicWrite(root, dirs, name, text);
+				// The copy of an older build goes only once the JSON exists; if that fails the manifest keeps naming it and the next run retries.
+				if (entry && isLegacy(entry.path))
+					await retireLegacy(root, entry, { dirs, name, hash }, stamp, prunes);
+				data.notes[id] = { path: pathText, hash };
+				baseline.delete(id);
+				dirty = true;
+			} catch (error) {
+				errors.set(id, messageOf(error));
+			}
+		}
+
+		for (const dirs of prunes) await prune(root, dirs);
+		if (dirty)
+			await atomicWrite(root, [], MANIFEST, `${JSON.stringify(data)}\n`);
+		return errors;
+	}
+
+	// -- scheduling --
+
+	async function flushOnce(): Promise<boolean> {
+		if (pending.size === 0) return true;
+		const ids = [...pending];
+		inflight = new Set(ids);
+		for (const id of ids) pending.delete(id);
+		firstAt = null;
+		let errors: Map<string, string>;
+		try {
+			errors = await runBatch(ids);
+		} catch (error) {
+			errors = new Map(ids.map((id) => [id, messageOf(error)]));
+			deps.onError?.("the notes backup could not run", error);
+		}
+		inflight = new Set();
+		for (const id of errors.keys()) pending.add(id);
+		if (errors.size === 0) {
+			lastOk = deps.clock();
+			lastError = null;
+			failures = 0;
+			notBefore = 0;
+			return true;
+		}
+		lastError = [...errors.values()][0] ?? "unknown error";
+		failures++;
+		const wait = Math.min(baseBackoff * 2 ** (failures - 1), maxBackoff);
+		notBefore = deps.clock() + wait;
+		arm(wait);
+		return false;
+	}
+
+	function enqueue(): Promise<boolean> {
+		const run = tail.then(flushOnce);
+		tail = run.catch(() => {});
+		return run;
+	}
+
+	return {
+		schedule(noteId) {
+			pending.add(noteId);
+			const now = deps.clock();
+			if (firstAt === null) firstAt = now;
+			// Never sooner than the backoff of the last failure: typing during an outage must not ask a hung share every 5 s.
+			arm(
+				Math.max(
+					Math.min(debounceMs, Math.max(0, firstAt + maxWaitMs - now)),
+					notBefore - now,
+				),
+			);
+		},
+		scheduleAll() {
+			reconcile = true;
+			// every note, folders too: a tree with folders only still gets its run
+			for (const node of deps.tree.nodes()) {
+				if (node.updatedAt !== undefined && !baseline.has(node.id))
+					baseline.set(node.id, node.updatedAt);
+				this.schedule(node.id);
+			}
+		},
+		async flushAll() {
+			if (pending.size === 0) {
+				await tail;
+				return;
+			}
+			disarm();
+			for (let i = 0; i < 50 && pending.size > 0; i++) {
+				if (!(await enqueue())) break;
+			}
+		},
+		async whenIdle() {
+			let seen: Promise<unknown>;
+			do {
+				seen = tail;
+				await seen;
+			} while (seen !== tail);
+		},
+		status() {
+			const first = skipped.values().next().value;
+			return {
+				lastOk,
+				lastError:
+					lastError ??
+					(first === undefined
+						? null
+						: `${first}${skipped.size > 1 ? ` (and ${skipped.size - 1} more)` : ""}`),
+				pending: pending.size + inflight.size,
+			};
+		},
+		stop() {
+			stopped = true;
+			disarm();
+		},
+	};
+}

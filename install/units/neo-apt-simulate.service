@@ -1,0 +1,16 @@
+[Unit]
+Description=neod: apt-get upgrade, simulated (nothing is installed)
+
+# Started by neo-helper (op apt.upgrade, mode simulate). `-s` prints what an upgrade would do and changes nothing; the real
+# host tests use it to prove the helper path without upgrading anything.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive
+StandardOutput=append:/var/lib/neo-apt/neo-apt-simulate.log
+StandardError=inherit
+TimeoutStartSec=10min
+Nice=10
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-simulate.log
+ExecStart=/usr/bin/apt-get -s -q --no-remove -o DPkg::Lock::Timeout=300 -o APT::Color=0 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade

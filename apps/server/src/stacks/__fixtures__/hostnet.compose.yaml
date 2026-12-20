@@ -1,0 +1,5 @@
+services:
+  proxy:
+    image: busybox:1.37
+    command: ["sleep", "3600"]
+    network_mode: host

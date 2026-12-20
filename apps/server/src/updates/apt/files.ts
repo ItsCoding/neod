@@ -1,0 +1,187 @@
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	openSync,
+	readdirSync,
+	readSync,
+	statSync,
+} from "node:fs";
+
+// What neo reads about apt without asking the helper: world-readable files. Each read is bounded and never throws.
+
+/** The files behind `AptStatusView`, as a seam: tests and the mock host give their own. */
+export interface AptFiles {
+	/** `/run/reboot-required` and the packages in `/run/reboot-required.pkgs`. */
+	rebootRequired(): { required: boolean; packages: string[] };
+	/**
+	 * What apt will really do about automatic upgrades (`APT::Periodic::Unattended-Upgrade`, the last definition in
+	 * `/etc/apt/apt.conf.d`), and whether neo's file is the one that decides it.
+	 */
+	securityState(): SecurityState;
+	/** `unattended-upgrades` is installed. */
+	unattendedInstalled(): boolean;
+	/** The end of `/var/log/unattended-upgrades/unattended-upgrades.log` (at most 64 KiB), or null. */
+	unattendedLog(): string | null;
+	/**
+	 * When apt last rebuilt its package cache (`/var/cache/apt/pkgcache.bin`, which `apt-get update` regenerates), in ms,
+	 * or null when it cannot be read. apt-daily refreshes the lists behind neo's back, so a list older than this is stale.
+	 */
+	listsChangedAt(): number | null;
+	/** `/proc/sys/kernel/random/boot_id`: a new uuid at every boot. Auto-update tells a reboot from none by it. */
+	bootId?(): string | null;
+}
+
+export const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
+
+export const REBOOT_FLAG = "/run/reboot-required";
+export const REBOOT_PKGS = "/run/reboot-required.pkgs";
+export const APT_CONF_DIR = "/etc/apt/apt.conf.d";
+export const SECURITY_FILE_NAME = "52neo-security-updates";
+export const PKGCACHE = "/var/cache/apt/pkgcache.bin";
+
+export interface SecurityState {
+	/** apt runs unattended upgrades every day (whoever configured that). */
+	enabled: boolean;
+	/** neo's file is the last definition, so the switch on the page is what decides. */
+	byNeo: boolean;
+}
+
+// Files apt itself does not read (package-manager leftovers, editor backups).
+const APT_IGNORED = /(~|\.(dpkg-[a-z]+|disabled|bak|save|orig|rej))$/;
+const PERIODIC_FLAT = /\bAPT::Periodic::Unattended-Upgrade\s+"([^"]*)"\s*;/g;
+const PERIODIC_NESTED = /\bAPT::Periodic\s*\{([^}]*)\}/g;
+const PERIODIC_INNER = /\bUnattended-Upgrade\s+"([^"]*)"\s*;/g;
+
+const stripComments = (text: string) =>
+	text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/[^\n]*/g, "");
+
+const isOn = (value: string) => {
+	const v = value.trim().toLowerCase();
+	return (
+		v === "true" || v === "yes" || v === "on" || Number.parseInt(v, 10) > 0
+	);
+};
+
+/**
+ * The effective `APT::Periodic::Unattended-Upgrade` from the files of `apt.conf.d`: files in name order, the last
+ * definition wins (what `apt-config dump` shows for this one key). Only the two plain spellings are read.
+ */
+export function securityStateOf(
+	files: { name: string; text: string }[],
+): SecurityState {
+	let state: SecurityState = { enabled: false, byNeo: false };
+	for (const file of [...files].sort((a, b) =>
+		a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+	)) {
+		if (APT_IGNORED.test(file.name)) continue;
+		const text = stripComments(file.text);
+		const found: { at: number; value: string }[] = [];
+		for (const m of text.matchAll(PERIODIC_FLAT))
+			found.push({ at: m.index, value: m[1] ?? "" });
+		for (const block of text.matchAll(PERIODIC_NESTED))
+			for (const m of (block[1] ?? "").matchAll(PERIODIC_INNER))
+				found.push({ at: block.index + m.index, value: m[1] ?? "" });
+		found.sort((a, b) => a.at - b.at);
+		const last = found.at(-1);
+		if (last)
+			state = {
+				enabled: isOn(last.value),
+				byNeo: file.name === SECURITY_FILE_NAME,
+			};
+	}
+	return state;
+}
+export const UNATTENDED_BIN = "/usr/bin/unattended-upgrade";
+export const UNATTENDED_LOG =
+	"/var/log/unattended-upgrades/unattended-upgrades.log";
+
+/** The end of a file as text (null when it cannot be read). Opens once and reads from that handle. */
+function tailOfFile(path: string, max: number): string | null {
+	let fd: number | undefined;
+	try {
+		fd = openSync(path, "r");
+		const size = fstatSync(fd).size;
+		const length = Math.min(size, max);
+		const buffer = Buffer.alloc(length);
+		let read = 0;
+		while (read < length) {
+			const n = readSync(fd, buffer, read, length - read, size - length + read);
+			if (n === 0) break;
+			read += n;
+		}
+		return buffer.subarray(0, read).toString("utf8");
+	} catch {
+		return null;
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
+}
+
+const NAME = /^[a-z0-9][a-z0-9+.-]{0,99}$/;
+
+export const realAptFiles = (): AptFiles => ({
+	rebootRequired() {
+		if (!existsSync(REBOOT_FLAG)) return { required: false, packages: [] };
+		const text = tailOfFile(REBOOT_PKGS, 16 * 1024) ?? "";
+		const packages = [...new Set(text.split("\n").map((l) => l.trim()))]
+			.filter((n) => NAME.test(n))
+			.slice(0, 100);
+		return { required: true, packages };
+	},
+	securityState() {
+		try {
+			const files = readdirSync(APT_CONF_DIR)
+				.filter((n) => /^[A-Za-z0-9_.-]{1,100}$/.test(n))
+				.map((name) => ({
+					name,
+					text: tailOfFile(`${APT_CONF_DIR}/${name}`, 64 * 1024) ?? "",
+				}));
+			return securityStateOf(files);
+		} catch {
+			return { enabled: false, byNeo: false };
+		}
+	},
+	unattendedInstalled: () => existsSync(UNATTENDED_BIN),
+	unattendedLog: () => tailOfFile(UNATTENDED_LOG, 64 * 1024),
+	listsChangedAt() {
+		try {
+			return Math.floor(statSync(PKGCACHE).mtimeMs);
+		} catch {
+			return null;
+		}
+	},
+	bootId() {
+		const id = (tailOfFile(BOOT_ID_FILE, 128) ?? "").trim();
+		return /^[0-9a-f-]{36}$/.test(id) ? id : null;
+	},
+});
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+const CONTROL = /[\u0000-\u001f\u007f]/g;
+const START =
+	/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:,\d+)? INFO Starting unattended upgrades script/;
+
+/** The last unattended run in the package's log: when it started and its first lines (at most 12, each at most 300 characters). */
+export function lastUnattendedRun(
+	text: string | null,
+): { at: number | null; lines: string[] } | null {
+	if (text === null) return null;
+	const lines = text.split("\n");
+	let start = -1;
+	for (let i = lines.length - 1; i >= 0; i--)
+		if (START.test(lines[i] ?? "")) {
+			start = i;
+			break;
+		}
+	if (start === -1) return null;
+	const first = START.exec(lines[start] ?? "")?.[1];
+	const parsed = first ? Date.parse(first.replace(" ", "T")) : Number.NaN;
+	return {
+		at: Number.isFinite(parsed) ? parsed : null,
+		lines: lines
+			.slice(start, start + 12)
+			.map((l) => l.replace(CONTROL, " ").trimEnd().slice(0, 300))
+			.filter((l) => l !== ""),
+	};
+}

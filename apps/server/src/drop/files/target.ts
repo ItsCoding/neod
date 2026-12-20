@@ -1,0 +1,350 @@
+import { existsSync } from "node:fs";
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	realpath,
+	rename,
+	rm,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import type { DropSettings } from "@neo/shared";
+import { NeoError } from "@neo/shared";
+import type { StorageService } from "../../storage/service.js";
+import { DropError } from "../errors.js";
+import { FilesClient } from "./client.js";
+import { idOf } from "./protocol.js";
+import { FilesServer } from "./server.js";
+import { ROOT_ID_FILE, STAGING_ID_FILE } from "./startup.js";
+
+// Where neo works out which two folders the Drop file process must see (the Drop root of the chosen target, and the staging
+// folder), and how it points the process at them. Everything here that touches the folders themselves lives in this directory:
+// the rest of the Drop module has no file system calls of its own.
+
+/** Where Drop keeps its files when the owner has not chosen a NAS share. */
+export const DEFAULT_LOCAL_ROOT = "/var/lib/neo/drop";
+/** Present when the state lock (LUKS state volume) is set up: `/var/lib/neo` is then on the encrypted volume. */
+export const STATE_LOCK_CONF = "/etc/neo/state-lock.conf";
+/** The folder the state lock encrypts. */
+export const DEFAULT_STATE_ROOT = "/var/lib/neo";
+/** neo's runtime folder for Drop (the unit of neo-drop-public also uses it). */
+export const DEFAULT_RUN_DIR = "/run/neo-drop";
+export const FILES_UNIT = "neo-drop-files.service" as const;
+
+export interface DropRoot {
+	path: string;
+	/** Whether the folder lies inside the encrypted state. */
+	encrypted: boolean;
+	kind: "local" | "nas";
+}
+
+/** What the file process serves: the root as neo describes it, the real path of the root and the real path of staging. */
+export interface Placed {
+	client: FilesClient;
+	root: DropRoot;
+	/** The staging folder on the host (real path). neo only uses it to name staged paths; the file process does the I/O. */
+	staging: string;
+}
+
+export interface FilesPlacement {
+	/** The file process is serving the current target's folders, or this throws (UNAVAILABLE: "storage starting"). */
+	ensure(): Promise<Placed>;
+	close(): Promise<void>;
+}
+
+const forbidden = (message: string) => new DropError("forbidden", message);
+
+export interface TargetResolverDeps {
+	settings: () => DropSettings;
+	storage: Pick<StorageService, "ensureMounted" | "pathOf">;
+	localRoot?: string;
+	stagingRoot?: string;
+	stateRoot?: string;
+	stateLockConf?: string;
+}
+
+export interface ResolvedTarget {
+	root: DropRoot;
+	/** The real path of the Drop root. */
+	realRoot: string;
+	/** The real path of the staging folder. */
+	staging: string;
+}
+
+/**
+ * Works out where the Drop root is. A NAS share that does not answer is UNAVAILABLE; on a NAS the path is the real one and is
+ * proven to lie inside the share without a link in the way (other machines write to a share). Staging is a local folder for
+ * every target (a NAS is only written when an upload is committed).
+ */
+export class TargetResolver {
+	constructor(private readonly deps: TargetResolverDeps) {}
+
+	async resolve(): Promise<ResolvedTarget> {
+		const staging = await this.stagingBase();
+		const target = this.deps.settings().target;
+		if (target.kind === "nas") {
+			await this.deps.storage.ensureMounted(target.share);
+			const shareReal = await realpath(this.deps.storage.pathOf(target.share));
+			const parts = target.subdir.split("/").filter((part) => part !== "");
+			await ensureDirsBelow(shareReal, parts);
+			const expected = join(shareReal, ...parts);
+			const real = await realpath(
+				this.deps.storage.pathOf(target.share, target.subdir),
+			);
+			if (real !== expected) {
+				throw forbidden("The Drop folder is not inside its share");
+			}
+			return {
+				root: { path: real, encrypted: false, kind: "nas" },
+				realRoot: real,
+				staging,
+			};
+		}
+		const path = this.deps.localRoot ?? DEFAULT_LOCAL_ROOT;
+		await mkdir(path, { recursive: true, mode: 0o700 });
+		const stateRoot = await realpath(
+			this.deps.stateRoot ?? DEFAULT_STATE_ROOT,
+		).catch(() => this.deps.stateRoot ?? DEFAULT_STATE_ROOT);
+		const real = await realpath(path);
+		return {
+			root: {
+				path,
+				// The state lock encrypts /var/lib/neo: a Drop folder elsewhere is not on the encrypted volume.
+				encrypted:
+					existsSync(this.deps.stateLockConf ?? STATE_LOCK_CONF) &&
+					real.startsWith(stateRoot + sep),
+				kind: "local",
+			},
+			realRoot: real,
+			staging,
+		};
+	}
+
+	/** The local folder every upload is staged in (real path, 0700), whatever the Drop target is. */
+	private async stagingBase(): Promise<string> {
+		const path =
+			this.deps.stagingRoot ??
+			`${this.deps.localRoot ?? DEFAULT_LOCAL_ROOT}-staging`;
+		await mkdir(path, { recursive: true, mode: 0o700 });
+		return realpath(path);
+	}
+}
+
+/**
+ * Makes the folders `parts` below `base` one by one. A part that exists must be a real folder: a symlink (or a file) in the way
+ * is refused. (Another machine could swap a folder for a link after this check; the file process looks at the folders again
+ * before every operation, and under systemd it cannot see anything but the Drop root and staging whatever is swapped.)
+ */
+async function ensureDirsBelow(base: string, parts: string[]): Promise<void> {
+	let current = base;
+	for (const part of parts) {
+		if (part === "") continue;
+		current = join(current, part);
+		let info = await lstat(current).catch(() => undefined);
+		if (!info) {
+			await mkdir(current, { mode: 0o700 }).catch((error: unknown) => {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			});
+			info = await lstat(current);
+		}
+		if (!info.isDirectory()) throw forbidden("A symlink is in the way");
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Dev and test mode: the same file server, in neo's own process, on a socket in a temporary folder. It follows the target
+ * (`retarget`) instead of being restarted. It has no confinement; production uses `SystemdPlacement`.
+ */
+export class InProcessPlacement implements FilesPlacement {
+	private started?: {
+		server: FilesServer;
+		client: FilesClient;
+		dir: string;
+	};
+	private starting?: Promise<void>;
+
+	constructor(private readonly resolver: TargetResolver) {}
+
+	async ensure(): Promise<Placed> {
+		const target = await this.resolver.resolve();
+		const started = await this.start(target);
+		started.server.retarget({
+			root: target.realRoot,
+			staging: target.staging,
+		});
+		return {
+			client: started.client,
+			root: target.root,
+			staging: target.staging,
+		};
+	}
+
+	private async start(target: ResolvedTarget) {
+		if (!this.started) {
+			this.starting ??= (async () => {
+				const dir = await mkdtemp(join(tmpdir(), "neo-dfs-"));
+				const socket = join(dir, "s");
+				const server = new FilesServer({
+					root: target.realRoot,
+					staging: target.staging,
+				});
+				server.listenNow(socket);
+				// The server never keeps neo (or a test run) alive on its own.
+				server.unref();
+				this.started = {
+					server,
+					client: new FilesClient({ socketPath: socket }),
+					dir,
+				};
+			})();
+			await this.starting;
+		}
+		return this.started as NonNullable<typeof this.started>;
+	}
+
+	async close(): Promise<void> {
+		const started = this.started;
+		this.started = undefined;
+		this.starting = undefined;
+		if (!started) return;
+		await started.server.close();
+		await rm(started.dir, { recursive: true, force: true });
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+
+export interface SystemdPlacementDeps {
+	resolver: TargetResolver;
+	/** `/run/neo-drop`: the two links, the id folder and the socket folder are made here. */
+	runDir?: string;
+	/** Restarts `neo-drop-files.service` (the polkit-limited unit control). */
+	restart: () => Promise<void>;
+	/** How long to wait for the process to serve the new folders. Default 15 s. */
+	waitMs?: number;
+	/** Where `restart` is not asked again within this time. Default 3 s. */
+	restartGapMs?: number;
+	clock?: () => number;
+	sleep?: (ms: number) => Promise<void>;
+}
+
+/** Where the process finds what neo gives it, below the run folder. */
+export const runPaths = (runDir: string) => ({
+	rootLink: join(runDir, "files-root"),
+	stagingLink: join(runDir, "files-staging"),
+	idDir: join(runDir, "files-id"),
+	socketDir: join(runDir, "files"),
+	socket: join(runDir, "files", "files.sock"),
+});
+
+/**
+ * Production: the file process is the confined unit `neo-drop-files.service`. neo points it at the folders through two links in
+ * its runtime folder that the unit binds (`/run/neo-drop/files-root` and `files-staging`), writes the `dev:ino` of each folder
+ * into an id file that the process checks when it starts, and restarts the unit when the folders changed. Until the process
+ * answers `/health` with the ids neo expects, every call is UNAVAILABLE ("storage starting").
+ */
+export class SystemdPlacement implements FilesPlacement {
+	private readonly paths: ReturnType<typeof runPaths>;
+	readonly client: FilesClient;
+	private ready: string | undefined;
+	private lastRestart = Number.NEGATIVE_INFINITY;
+	private chain: Promise<unknown> = Promise.resolve();
+
+	constructor(private readonly deps: SystemdPlacementDeps) {
+		this.paths = runPaths(deps.runDir ?? DEFAULT_RUN_DIR);
+		this.client = new FilesClient({
+			socketPath: this.paths.socket,
+			onDown: () => {
+				this.ready = undefined;
+			},
+		});
+	}
+
+	async ensure(): Promise<Placed> {
+		const target = await this.deps.resolver.resolve();
+		const rootId = idOf(await lstat(target.realRoot));
+		const stagingId = idOf(await lstat(target.staging));
+		const key = [target.realRoot, rootId, target.staging, stagingId].join("|");
+		const placed: Placed = {
+			client: this.client,
+			root: target.root,
+			staging: target.staging,
+		};
+		if (this.ready === key) return placed;
+		// One provisioning at a time: a second caller waits for the first and then finds the key ready.
+		const run = this.chain.then(async () => {
+			if (this.ready === key) return;
+			await this.provision(target, rootId, stagingId);
+			this.ready = key;
+		});
+		this.chain = run.catch(() => {});
+		await run;
+		return placed;
+	}
+
+	async close(): Promise<void> {}
+
+	private async provision(
+		target: ResolvedTarget,
+		rootId: string,
+		stagingId: string,
+	): Promise<void> {
+		const { rootLink, stagingLink, idDir, socketDir } = this.paths;
+		await mkdir(socketDir, { recursive: true, mode: 0o700 });
+		await mkdir(idDir, { recursive: true, mode: 0o700 });
+		await replaceLink(target.realRoot, rootLink);
+		await replaceLink(target.staging, stagingLink);
+		await replaceFile(join(idDir, ROOT_ID_FILE), `${rootId}\n`);
+		await replaceFile(join(idDir, STAGING_ID_FILE), `${stagingId}\n`);
+		const sleep =
+			this.deps.sleep ??
+			((ms: number) => new Promise((r) => setTimeout(r, ms)));
+		const now = this.deps.clock ?? Date.now;
+		const deadline = now() + (this.deps.waitMs ?? 15_000);
+		const serving = async () => {
+			try {
+				const health = await this.client.health();
+				return health.root === rootId && health.staging === stagingId;
+			} catch {
+				return false;
+			}
+		};
+		// A process that already serves exactly these folders (neo restarted, the target did not change) is left alone.
+		if (await serving()) return;
+		for (;;) {
+			if (now() - this.lastRestart >= (this.deps.restartGapMs ?? 3_000)) {
+				this.lastRestart = now();
+				try {
+					await this.deps.restart();
+				} catch (error) {
+					if (error instanceof NeoError) throw error;
+					throw new NeoError("UNAVAILABLE", "Drop storage is starting");
+				}
+			}
+			await sleep(250);
+			if (await serving()) return;
+			if (now() >= deadline) {
+				throw new NeoError("UNAVAILABLE", "Drop storage is starting");
+			}
+		}
+	}
+}
+
+/** Points `link` at `target` in one step (a new link next to it, renamed over the old one). */
+async function replaceLink(target: string, link: string): Promise<void> {
+	const temporary = `${link}.${process.pid}.new`;
+	await rm(temporary, { force: true });
+	await symlink(target, temporary);
+	await rename(temporary, link);
+}
+
+async function replaceFile(path: string, content: string): Promise<void> {
+	const temporary = `${path}.${process.pid}.new`;
+	await writeFile(temporary, content, { mode: 0o600 });
+	await rename(temporary, path);
+}

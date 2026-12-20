@@ -1,0 +1,170 @@
+[Unit]
+Description=neo-helper (root helper for the QEMU log, image headers, NFS mount units, VM firmware state and the apt update units)
+Requires=neo-helper.socket
+After=neo-helper.socket
+# /media/neo is a tmpfs (media-neo.mount, stage 63). ReadWritePaths below binds the folder as it is when this unit starts, so where
+# the tmpfs is being mounted (at boot, it is wanted by local-fs.target) the helper starts after it: ordering only. There is NO
+# Requires=, Wants= or RequiresMountsFor= on purpose: that would start the mount from the helper, also when stage 63 left the
+# tmpfs for the next boot because a drive is mounted below /media/neo (the tmpfs would hide that drive's folder, and Unmount
+# would fail), and a failed mount would keep the whole helper from starting. The helper checks the folder itself before every
+# mount (drive-ops.ts: a tmpfs, or the marker /run/neo-media-tmpfs-deferred that stage 63 writes while it waits for a reboot).
+After=media-neo.mount
+
+# Started by neo-helper.socket (socket activation), ends after 60 s without a connection. It holds no state.
+# It answers a fixed list of operations (packages/shared/src/helper.ts); there is no operation that runs a command or
+# reads or writes a file by name. The sandbox below is the smallest that the list needs:
+#   - CAP_DAC_READ_SEARCH reads libvirt's logs, images and the swtpm state (root-, libvirt-qemu- or tss-owned, mode 0600);
+#     CAP_DAC_OVERRIDE, CAP_CHOWN and CAP_FOWNER are for vm.firmware.write (4.3c) and nothing else: it writes the NVRAM
+#     file and the regular files of one swtpm directory, gives them the swtpm user as owner, and renames them. It refuses
+#     while the domain runs, takes no path from the caller, and never extracts an archive.
+#   - CAP_SYS_PTRACE is for the refusal of mount.stop on a busy share and nothing else: it names the processes that hold
+#     /mnt/neo/<name> by readlink of /proc/<pid>/cwd, root and fd/* (and reads comm). The kernel allows those links of
+#     another user's process only with this capability. The capability grants more than that scan uses: the sandbox does
+#     not stop open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root
+#     (systemctl, qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes
+#     units into /etc/systemd/system and starts them). The barrier is the code: findHolders opens cwd, root, fd/* and
+#     comm only, and a unit test (mounts-holders.test.ts) pins that. (The ptrace syscall itself stays denied by the
+#     @system-service filter.)
+#   - the only writable places are /etc/systemd/system (the mnt-neo-<name>.mount and .automount units of the NFS shares,
+#     4.2a; the helper writes nothing else there) and /mnt/neo (the mount points, root-owned folders it makes itself; the
+#     leading "-" lets the unit start on a host without NAS support). The helper is root, so it needs no capability to
+#     write there. Mounting is done by systemd (systemctl start), never by the helper.
+#   - the Notes app's folder on a NAS share (notes.bind.start/stop): the helper makes <share>/neo-notes (inside /mnt/neo,
+#     where it already writes; through open handles, never by a path a link could change) and writes ONE more unit,
+#     var-lib-neonotesnas.mount, a bind mount of that folder onto /var/lib/neonotesnas. Systemd does the mounting. The target
+#     is a root-owned folder outside neo's tree that install stage 20 makes: the helper only READS it (it checks, through a
+#     handle, that it is a real folder owned by root before every mount) and writes nothing there, which is why it needs no
+#     ReadWritePaths entry for it. The target and the folder name are constants and the share is a name of an NFS share the
+#     helper itself set up. This is how neo.service reaches the Notes files without /mnt/neo in its ReadWritePaths. That is
+#     hygiene, not a barrier: ProtectSystem=strict makes read-only only the mounts that exist when neo starts. A share
+#     mounted later (the first automount after boot, a remount, a new share, mount.stop/mount.start) is writable inside
+#     neo's namespace. This is no guarantee, and none at all against a compromised neo, which can ask the helper to
+#     remount a share. The bind unit has no install section: the helper starts it after its checks and reads the result
+#     back; nothing mounts it at boot.
+#   - the two libvirt folders for a restored machine's firmware state (nvram, swtpm) are writable too. They are made by
+#     install stage 65 before the helper ever runs: a path with a leading "-" that does not exist when the service
+#     starts stays read-only for that process even after it appears (a helper that started first failed with EROFS).
+#   - Settings > Updates (apt.check, apt.upgrade, apt.security.set, apt.status, apt.log, system.reboot): the helper does NOT
+#     run apt-get, it cannot in this sandbox. It starts one of five fixed units (neo-apt-*.service, stage 69) with
+#     `systemctl restart --no-block`, reads their state with `systemctl show` and the end of their log (read-only, from
+#     /var/lib/neo-apt, which is root's), and asks systemd for a reboot. It needs no new write path and no capability. The
+#     caller names a unit from an enum; no command line, path or environment of the caller reaches the units.
+#   - auto-update of the host (apt.upgrade.list, apt.needrestart.list, apt.needrestart.restart, autoupdate.bundle.create,
+#     autoupdate.bundle.prune): the helper still does not run apt-get. apt.upgrade.list writes ONE file, the package list
+#     /var/lib/neo-apt/upgrade-list.txt (a temporary file next to it, created with O_EXCL and O_NOFOLLOW, then renamed), after
+#     it checked every name against the last check, and starts neo-apt-upgrade-list.service. The two needrestart ops start
+#     fixed units. The bundle ops write into /var/lib/neo-apt/auto-update (root 0700, made by stage 69): a directory per
+#     run with a tar of /etc, the package list and the apt sources (tar and dpkg-query with fixed argv), and they remove
+#     directories there whose names are uuids. /var/lib/neo-apt is root's and outside neo's tree: neo cannot plant a link
+#     where the helper writes. The "-" lets the unit start before stage 69 made the folder; stage 69 stops a running helper
+#     when it changes anything, so the next one has the path writable.
+#   - neo's self-update (neo.update.stage, neo.update.apply, neo.update.rollback): /var/lib/neo-update is a root-owned folder
+#     (install stage 78) where the helper copies the release neo uploaded, hashes it, checks every header of the archive and
+#     unpacks it as root, writes status.json, and from where it starts the transient unit `neo-update` with the fixed command
+#     /usr/local/lib/neo/update/run.sh (or rollback.sh). The helper never runs the installer itself and never takes a path or a
+#     command from the caller; systemd runs the unit, outside this sandbox. That is root code execution of a release the
+#     owner chose (neo is root-equivalent, spec 4.1); see docs/superpowers/specs/updates-neo-as-built.md.
+#   - proc.top (the Processes tab of the Activity app) lists the processes of every user and reads /proc/<pid>/stat, cmdline
+#     and cgroup. It needs no capability and no change of ProtectProc=invisible: hidepid exempts the group of the mount
+#     (gid 0 here), and the helper runs as Group=root, so it sees every process. It never opens environ, fd, maps, mem or root.
+#   - power.read (the Hardware tab of the Activity app) lists /sys/class/powercap and reads the name, energy_uj and
+#     max_energy_range_uj files of the intel-rapl:<n> and intel-rapl:<n>:<m> entries: the RAPL energy counters, which the
+#     kernel makes readable by root only. It needs no capability beyond the ones above (root reads them) and no new path:
+#     ProtectKernelTunables=yes leaves /sys readable. The entries of /sys/class/powercap are links into
+#     /sys/devices/virtual/powercap; an entry that resolves anywhere else is ignored. No argument, one call a second at most.
+#     neo asks every 30 s (5 s while the tab is open) on a host with RAPL, which is less than the 60 s idle exit: while neo
+#     runs the helper therefore stays up instead of starting at every round. A good answer writes no journal line.
+#   - tailscale.routes.set runs /usr/bin/tailscale set --advertise-routes=<list> (RFC 1918 IPv4 only, at most 20) over
+#     tailscaled's unix socket; nothing else of Tailscale is changed. No new path or capability: connecting to a socket of
+#     /run/tailscale needs neither a writable /run nor the network (AF_UNIX stays the only address family, and the socket is a
+#     filesystem socket, not an abstract one, so PrivateNetwork=yes does not hide it). The helper checks every route again and
+#     never takes an option, a path or a second argument from the caller.
+#   - the encrypted state volume (docs/superpowers/specs/2026-11-26-state-encryption-design.md): while /etc/neo/state-lock.conf
+#     exists the helper writes the share mount units, and the Notes bind unit, to /run/systemd/system (tmpfs: what systemd loads)
+#     and /srv/neo-state/systemd (the volume: copied back to tmpfs after every unlock by binds.sh) instead of
+#     /etc/systemd/system, because a unit's name and content carry the name of the share; it enables nothing then (a link under
+#     /etc/systemd/system would carry the name too). statelock.tls.sync (statelock-tls.ts) copies the panel name's certificate and
+#     key from Caddy's storage (read, never the wildcard) to /etc/neo/unlock-tls, the only other place it writes for the lock.
+#     The three paths are writable only through the drop-in 60-neo-state-paths.conf that install stage 58 adds when the state
+#     lock is configured (install/state-lock/helper-dropin.conf): a host without the lock keeps this unit's sandbox as it is.
+#     They exist before the helper starts on a locked host: binds.sh creates the first two, stage 58 the third.
+#   - disk.scan (the Disk app) walks ONE mount point read-only: lstat and readdir (and `stat -f` for the size), never a file's
+#     contents, does not follow a link (it never goes into one; a folder swapped for a link during the walk is caught by two
+#     checks of its device and inode, which narrows that race and cannot close it), never across a device or into another
+#     mount point. CAP_DAC_READ_SEARCH (above) is what lets root's
+#     walk list every folder. It refuses a root that is not a mount point of the helper's own /proc/self/mountinfo, /proc, /sys,
+#     /dev, /run, and any file system but ext4, xfs, btrfs, vfat and f2fs (and nfs, nfs4 and cifs only when neo names the mount
+#     point as one of its shares). The walk runs in a child under `nice -n 19` and `ionice -c 3` (a limit of 512 MB for its heap,
+#     inside MemoryMax), is stopped by SIGTERM and then answers with what it has, and is killed 30 s later. It needs no new
+#     path or capability. ProtectHome=read-only (the owner's decision, so that a scan counts /home and /root; it was "yes", which
+#     shows them empty) lets the helper read them and still not write there; no operation of the helper takes a path in /home.
+#     PrivateTmp hides /tmp and /var/tmp (private folders are bound over them) and the scan skips those. The sandbox binds
+#     /home, /root and the ReadWritePaths onto themselves; the walk recognises such a mount (same device, same folder inside it)
+#     and goes into it, while a mount of another device or of another folder is skipped. The answer lists the mount points it
+#     skipped and the Space view says how much the scan did not count (docs/disk.md).
+#   - disk.drives (Disk > Drives, read only) takes no argument and changes nothing. It runs /usr/bin/lsblk with one fixed argv
+#     (JSON, bytes, fixed columns: it reads /sys and the udev database, not the devices) and /usr/sbin/pvs with one fixed argv
+#     when LVM is installed (in this sandbox it may see no devices and say nothing: the lsblk tree shows LVM too), and reads
+#     /proc/swaps, /proc/self/mountinfo, /proc/mdstat and /sys/block/<drive>/[<partition>/]holders. Every answer is parsed with
+#     zod and bounded; a drive the helper cannot place is reported as locked. It needs no capability and no new path. A good
+#     answer writes no journal line (the page asks every 5 s while it is open).
+#   - the drive operations (drive.mount, drive.unmount, drive.eject, drive.format, drive.partition: Disk > Drives, milestone D2).
+#     They are the most destructive thing the helper does, and none of them runs a program in THIS sandbox (it has no device
+#     nodes, no CAP_SYS_ADMIN and no mount rights, and must not get them). Every operation names a drive by the id of
+#     disk.drives and a device by a /dev path; the helper reads the drives again as root, compares the id, probes the signatures
+#     with blkid and applies the same rule as the page (eligibility) before it acts. Then it starts one transient unit per step
+#     with systemd-run (the way neo-update does), with a fixed program path and an argv built in the helper: lsblk, blkid, test
+#     (reads); mount, umount (in the host's own mount namespace, because a mount inside a private one would be invisible);
+#     wipefs, mkfs.ext4, mkfs.exfat, mkfs.vfat, sfdisk (script on its standard input), blockdev --flushbufs, udevadm settle and
+#     tee into /sys/block/<name>/device/delete (switching a USB drive off), each with NoNewPrivileges, no network, no home and a
+#     private /tmp. The helper writes only the folders /media/neo/<name> (mkdir before a mount, rmdir after an unmount): the one
+#     new ReadWritePaths entry above; /media/neo is a tmpfs that is root's (media-neo.mount, install stage 63, mode 0755) and the helper checks that, and that the
+#     new folder is root's, before every mount. Only removable drives are mounted, with nosuid,nodev (and neo's uid and gid on FAT
+#     and exFAT). One operation per drive at a time; every call is journaled with its arguments (no quiet success).
+#   - no network (PrivateNetwork, AF_UNIX only): systemctl talks to systemd over its unix socket.
+#   - the system call filter keeps @system-service and drops @privileged. @resources stays allowed on purpose: the
+#     helper starts qemu-img through /usr/bin/prlimit, and prlimit64 is in @resources (a filter is inherited by children).
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/helper/main.js
+UMask=0077
+Restart=no
+
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_SYS_PTRACE
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+SystemCallArchitectures=native
+# Not MemoryDenyWriteExecute: Node's JIT needs writable and executable memory.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+# @chown is part of @privileged, and vm.firmware.write gives the TPM files to the swtpm user (found on the real host: the
+# write failed with EPERM until this line). Only the chown calls come back; the rest of @privileged stays denied.
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+MemoryMax=1G
+# Every thread counts, not only every process. disk.scan runs its walk in a second Node process (7 to 11 threads: the libuv
+# pool, V8's workers), next to the helper's own Node (about as many); qemu-img or systemctl started by another operation during
+# a scan come on top. 32 was close to that, and a refused clone() shows up as a failing operation, not as a disk error. 128
+# leaves room and still stops a runaway.
+TasksMax=128

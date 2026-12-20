@@ -1,0 +1,56 @@
+<domain type='qemu'>
+  <name>pi-guest</name>
+  <uuid>6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a70</uuid>
+  <metadata>
+    <neo:machine xmlns:neo='https://neo.lab/xmlns/machine/1'>
+      <neo:preset>other</neo:preset>
+      <neo:created>1793000000000</neo:created>
+    </neo:machine>
+  </metadata>
+  <memory unit='MiB'>2048</memory>
+  <currentMemory unit='MiB'>1024</currentMemory>
+  <vcpu placement='static'>1</vcpu>
+  <os>
+    <type arch='aarch64' machine='virt'>hvm</type>
+    <loader readonly='yes' type='pflash' format='raw'>/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd</loader>
+    <nvram template='/usr/share/AAVMF/AAVMF_VARS.qcow2' templateFormat='qcow2' format='qcow2'>/var/lib/libvirt/qemu/nvram/pi-guest_VARS.qcow2</nvram>
+  </os>
+  <features>
+    <acpi/>
+    <gic version='3'/>
+  </features>
+  <cpu mode='custom' match='exact'>
+    <model>max</model>
+  </cpu>
+  <clock offset='utc'/>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='/var/lib/libvirt/images/neo-vms/dev-box-disk0.qcow2'/>
+      <target dev='vda' bus='virtio'/>
+      <boot order='1'/>
+    </disk>
+    <interface type='network'>
+      <mac address='52:54:00:12:34:59'/>
+      <source network='default'/>
+      <model type='virtio'/>
+    </interface>
+    <channel type='unix'>
+      <target type='virtio' name='org.qemu.guest_agent.0'/>
+    </channel>
+    <graphics type='vnc' keymap='en-us'>
+      <listen type='socket'/>
+    </graphics>
+    <video>
+      <model type='virtio'/>
+    </video>
+    <memballoon model='virtio'>
+      <stats period='2'/>
+    </memballoon>
+    <rng model='virtio'>
+      <backend model='random'>/dev/urandom</backend>
+    </rng>
+    <controller type='usb' model='qemu-xhci'/>
+    <input type='tablet' bus='usb'/>
+  </devices>
+</domain>

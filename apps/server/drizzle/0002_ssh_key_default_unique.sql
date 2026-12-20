@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `ssh_key_default_unique` ON `ssh_key` (`is_default`) WHERE is_default = 1;

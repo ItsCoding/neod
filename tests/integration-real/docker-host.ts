@@ -1,0 +1,190 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { execFileResult, spawnStream } from "../../packages/host/src/exec.js";
+import type { HostExec, SpawnStream } from "../../packages/host/src/ports.js";
+import {
+	dockerIsInstalled,
+	installWith,
+	seedImages,
+	stageRelease,
+} from "./docker-install.js";
+import { container, root, run, sh } from "./helpers.js";
+
+// Shared setup of the Docker tests on the dev target: Docker installed by the release (stage 72), the pinned test
+// images loaded without the internet, the driver's `docker` calls run inside the container as `neo` (the user the
+// server runs as) with exactly the environment the driver asks for, and a cleanup that never prunes.
+
+/** The test images of `install/dev-target/images.lock`: `short` to `repo:tag` and to the pinned reference. */
+export const TEST_IMAGES: Record<string, { tag: string; pinned: string }> =
+	Object.fromEntries(
+		readFileSync(join(root, "install/dev-target/images.lock"), "utf8")
+			.split("\n")
+			.filter((l) => l.trim() !== "" && !l.startsWith("#"))
+			.map((l) => {
+				const [short = "", pinned = ""] = l.trim().split(/\s+/);
+				return [short, { tag: pinned.split("@")[0] ?? "", pinned }];
+			}),
+	);
+
+const MIN_FREE_BYTES = 4 * 1024 ** 3;
+const REMOTE = "/var/tmp/neo-dockerhost";
+
+/** Free bytes under `/var/lib/docker` inside the target (the anonymous volume of the inner Docker). */
+export function innerDockerFreeBytes(): number {
+	const out = run(["df", "-B1", "--output=avail", "/var/lib/docker"]).out;
+	return Number(out.trim().split("\n").pop()?.trim() ?? 0);
+}
+
+/**
+ * Docker installed by neo's stage 72 (the release is installed when the host has no working Docker yet), the pinned
+ * test images loaded, and room for more: under 4 GiB free in the inner data root throws with the way out.
+ */
+export function ensureDockerHost(): void {
+	if (
+		!dockerIsInstalled() ||
+		run(["runuser", "-u", "neo", "--", "docker", "ps"]).status !== 0
+	) {
+		const scripts = stageRelease(REMOTE);
+		try {
+			const r = installWith(scripts, ["--no-virtio-win"]);
+			if (r.status !== 0)
+				throw new Error(`install.sh failed (${r.status}): ${r.err}\n${r.out}`);
+		} finally {
+			run(["rm", "-rf", REMOTE]);
+		}
+	}
+	seedImages();
+	if (innerDockerFreeBytes() < MIN_FREE_BYTES)
+		throw new Error(
+			"less than 4 GiB free for the Docker inside the dev target: run `pnpm dev-target:down` and `pnpm dev-target:up` to start with an empty data root",
+		);
+}
+
+/** Runs `docker <args>` inside the target as root (default) or as `neo`; returns stdout and throws on failure. */
+export function innerDocker(
+	args: string[],
+	user: "neo" | "root" = "root",
+): string {
+	const r = run(["docker", ...args], user === "neo" ? "neo" : undefined);
+	if (r.status !== 0)
+		throw new Error(`docker ${args.join(" ")} failed (${r.status}): ${r.err}`);
+	return r.out;
+}
+
+/** `env -i NAME=value ...` words: the child sees exactly the environment the driver chose. */
+const envWords = (env: Record<string, string> | undefined): string[] =>
+	env ? ["env", "-i", ...Object.entries(env).map(([k, v]) => `${k}=${v}`)] : [];
+
+const DEFAULT_CONFIG = "/var/lib/neo/docker";
+
+/**
+ * Test shim only. The driver runs on the Mac and makes a per-call `DOCKER_CONFIG` directory there (registry
+ * credentials, D4); docker runs inside the target. The directory is copied to the same path inside the target for the
+ * call and removed afterwards (on a real host the driver and docker share one file system). Synchronous, so that
+ * `dockerSpawn` can use it too.
+ */
+function putConfig(env: Record<string, string> | undefined): string | null {
+	const config = env?.DOCKER_CONFIG;
+	if (config === undefined || config === DEFAULT_CONFIG) return null;
+	execFileSync("docker", ["exec", container, "mkdir", "-p", config]);
+	execFileSync("docker", ["cp", `${config}/.`, `${container}:${config}`]);
+	execFileSync("docker", ["exec", container, "chown", "-R", "neo:neo", config]);
+	return config;
+}
+
+function dropConfig(config: string | null): void {
+	if (config)
+		spawnSync("docker", ["exec", container, "rm", "-rf", config], {
+			stdio: "ignore",
+		});
+}
+
+/** Runs a program inside the dev target as the `neo` user with exactly the environment given. */
+export const dockerExec: HostExec = async (file, args, opts) => {
+	const config = putConfig(opts?.env);
+	try {
+		return await execFileResult(
+			"docker",
+			[
+				"exec",
+				"-i",
+				"-u",
+				"neo",
+				container,
+				...envWords(opts?.env),
+				file,
+				...args,
+			],
+			{
+				...(opts?.input !== undefined ? { input: opts.input } : {}),
+				...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+				...(opts?.signal ? { signal: opts.signal } : {}),
+			},
+		);
+	} finally {
+		dropConfig(config);
+	}
+};
+
+export const dockerSpawn: SpawnStream = (file, args, opts) => {
+	const config = putConfig(opts?.env);
+	const child = spawnStream(
+		"docker",
+		["exec", "-u", "neo", container, ...envWords(opts?.env), file, ...args],
+		{ stderr: opts?.stderr === true },
+	);
+	child.onExit(() => dropConfig(config));
+	return child;
+};
+
+/** Killing the `docker exec` client does not stop the program inside; the event and log followers are stopped here. */
+export function stopInnerFollowers(): void {
+	run(["bash", "-c", "pkill -u neo -f '^docker (events|logs)' ; true"]);
+}
+
+/**
+ * Removes what the Docker tests left in the target: containers, volumes and networks with the label `neo.test=1` or the
+ * name prefix `neo-t-` (and the compose projects they belong to), the images the tests tagged, their scratch folders.
+ * Never `prune`. The fixture registries (`neo-t-registry*`) are kept unless `registries` is true.
+ */
+export function cleanupInnerDocker(opts: { registries?: boolean } = {}): void {
+	const skip = opts.registries ? "cat" : "grep -v -E ' neo-t-registry'";
+	sh(
+		[
+			"set +e",
+			`ids=$(docker ps -aq --filter label=neo.test=1; docker ps -a --format '{{.ID}} {{.Names}}' --filter name=neo-t- | ${skip} | cut -d' ' -f1)`,
+			'[ -n "$ids" ] && docker rm -f -v $ids >/dev/null 2>&1',
+			"for n in $(docker network ls --format '{{.Name}}' | grep '^neo-t-'); do docker network rm $n >/dev/null 2>&1; done",
+			"for v in $(docker volume ls -q | grep '^neo-t-'); do docker volume rm $v >/dev/null 2>&1; done",
+			"for i in $(docker images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost:5000/neo-test/p'); do docker rmi $i >/dev/null 2>&1; done",
+			"rm -rf /var/lib/neo/test-stacks",
+			"true",
+		].join("\n"),
+	);
+}
+
+/** What is left of the tests: names of `neo-t-` containers, volumes, networks and compose projects. */
+export function innerLeftovers(): string[] {
+	const out: string[] = [];
+	const lines = (cmd: string[]) =>
+		spawnSync("docker", ["exec", container, ...cmd], { encoding: "utf8" })
+			.stdout.split("\n")
+			.map((l) => l.trim())
+			.filter(Boolean);
+	for (const n of lines(["docker", "ps", "-a", "--format", "{{.Names}}"]))
+		if (n.startsWith("neo-t-")) out.push(`container ${n}`);
+	for (const n of lines(["docker", "volume", "ls", "-q"]))
+		if (n.startsWith("neo-t-")) out.push(`volume ${n}`);
+	for (const n of lines(["docker", "network", "ls", "--format", "{{.Name}}"]))
+		if (n.startsWith("neo-t-")) out.push(`network ${n}`);
+	for (const n of lines([
+		"docker",
+		"ps",
+		"-a",
+		"--format",
+		'{{.Label "com.docker.compose.project"}}',
+	]))
+		if (n.startsWith("neo-t-")) out.push(`compose project ${n}`);
+	return [...new Set(out)];
+}

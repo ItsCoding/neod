@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in: records the call; the lock is always free here.
+echo "flock $*" >>"$STUB_STATE/calls"

@@ -1,0 +1,12 @@
+# This file describes the network interfaces available on your system
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+allow-hotplug neo-test0
+iface neo-test0 inet dhcp
+
+auto other0
+iface other0 inet dhcp
+	hostname other

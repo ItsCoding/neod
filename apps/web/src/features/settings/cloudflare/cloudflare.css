@@ -1,0 +1,136 @@
+/* Settings > Cloudflare: the parts of the click dummy's settings.css (`set-*`) these cards use. */
+
+.set-ol,
+.set-ul {
+	margin: 0;
+	padding-left: 20px;
+	font-size: 13px;
+	line-height: 1.55;
+	color: var(--fg-2);
+}
+
+.set-ul {
+	margin-top: 6px;
+}
+
+.set-scopes {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+
+.set-scope {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	font-size: 13px;
+}
+
+.set-scope + .set-scope {
+	border-top: 1px solid var(--line);
+}
+
+.set-scope-i {
+	display: inline-flex;
+	color: var(--ok, currentColor);
+}
+
+.set-scope.is-miss .set-scope-i {
+	color: var(--warn, currentColor);
+}
+
+.set-chiprow {
+	gap: 6px;
+}
+
+.set-emails .input-group,
+.set-emails .control {
+	flex: 1;
+	min-width: 0;
+}
+
+/* A list of login methods is a fieldset (a named group) without the browser's frame. */
+.set-idps {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	min-width: 0;
+}
+
+/* Health card (Settings > Cloudflare) and the badge on a public name. */
+.cfh-groups,
+.cfh-findings {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.cfh-groups {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+.cfh-group {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+
+.cfh-group-h {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--line);
+	font-size: 13px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.cfh-finding {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 12px;
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+.cfh-finding + .cfh-finding {
+	border-top: 1px solid var(--line);
+}
+
+.cfh-finding-t {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.cfh-finding p {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+
+.cfh-msg {
+	color: var(--fg-2);
+}
+
+/* The sub-sections of the page once a token is saved. */
+.cf-nav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.cf-group-h {
+	margin: 0 0 12px;
+	font-size: 15px;
+	font-weight: 600;
+	scroll-margin-top: 16px;
+}

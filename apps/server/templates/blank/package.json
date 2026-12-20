@@ -1,0 +1,15 @@
+{
+	"name": "app",
+	"version": "0.0.0",
+	"private": true,
+	"license": "MIT-0",
+	"type": "module",
+	"scripts": {
+		"dev": "echo 'scaffold me: make `npm run dev` serve on 0.0.0.0:5173'",
+		"test": "echo 'scaffold me: make `npm test` run the tests (vitest)'",
+		"build": "echo 'scaffold me: make `npm run build` build the app'"
+	},
+	"engines": {
+		"node": ">=24"
+	}
+}

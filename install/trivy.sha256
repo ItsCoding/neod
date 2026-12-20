@@ -1,0 +1,9 @@
+# The Trivy release neo installs, pinned (github.com/aquasecurity/trivy/releases): the Linux tarball of that release and its
+# SHA-256 per architecture, from the release's own trivy_<version>_checksums.txt. They agree with the digests GitHub shows
+# for the release assets. Stage 71 downloads the tarball, refuses a mismatch, and installs only the `trivy` file from it.
+# To bump: change the version line, read the release page and the project's security advisories first (do not take a version
+# a recent advisory names), copy the two digests from the checksums file of the release, and run the stage once on a test host.
+# Nothing else updates Trivy; a neo release carries the bump.
+# version 0.76.2
+bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf  trivy_0.76.2_Linux-64bit.tar.gz
+ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3  trivy_0.76.2_Linux-ARM64.tar.gz

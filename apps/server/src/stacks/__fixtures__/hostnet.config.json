@@ -1,0 +1,11 @@
+{
+	"name": "fixture",
+	"services": {
+		"proxy": {
+			"command": ["sleep", "3600"],
+			"entrypoint": null,
+			"image": "busybox:1.37",
+			"network_mode": "host"
+		}
+	}
+}

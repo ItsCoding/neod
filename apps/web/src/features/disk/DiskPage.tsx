@@ -1,0 +1,68 @@
+import type { ReactNode } from "react";
+import { PageHeader } from "@/components/ui/page-header";
+import { useAppHost } from "@/features/native/app-host";
+import { RootTabs } from "@/features/native/RootTabs";
+import { useScreen } from "@/features/native/ScreenChrome";
+import { useFeatures } from "@/lib/features";
+import { diskNav } from "./app-nav";
+import "./disk.css";
+
+export type DiskSectionId = "overview" | "space" | "nas" | "drives" | "reserve";
+
+const SECTION_SUBTITLE: Record<DiskSectionId, string> = {
+	overview: "How full each disk is and when it was last scanned",
+	space: "What uses the space, with growth and who uses it",
+	nas: "NFS shares that neod mounts for ISO images and backups",
+	drives: "The drives of this host, their partitions and what uses them",
+	reserve: "Space the machines' pool keeps free",
+};
+
+/**
+ * The frame of every Disk page. Inside the native shell the title bar (desktop) or navigation bar (phone) carries the title and
+ * the sidebar or pill tabs carry the sections; a window too narrow for its sidebar, and the classic layout, get the section tabs
+ * here. Outside the shell the page keeps its own header.
+ */
+export function DiskPage({
+	current,
+	title,
+	actions,
+	children,
+}: {
+	current: DiskSectionId;
+	/** The page's title; the section's label when it is left out. */
+	title?: string;
+	/** Buttons beside the page header on a desktop window or the classic layout; the phone has them in `children`. */
+	actions?: ReactNode;
+	children: ReactNode;
+}) {
+	const host = useAppHost();
+	const features = useFeatures();
+	const roots = diskNav.roots.filter(
+		(r) => !r.feature || features?.includes(r.feature),
+	);
+	const label = title ?? roots.find((r) => r.id === current)?.label ?? "Disk";
+	const subtitle = SECTION_SUBTITLE[current];
+	useScreen(
+		host
+			? {
+					title: host.kind === "window" ? "Disk" : label,
+					subtitle,
+				}
+			: null,
+	);
+	const ownTabs = host === null || (host.kind === "window" && !host.wide);
+	return (
+		<div className="dsk" data-section={current}>
+			{host?.kind === "phone" ? null : (
+				<PageHeader title={label} subtitle={subtitle} primary={actions} />
+			)}
+			{ownTabs ? <RootTabs nav={diskNav} current={current} /> : null}
+			<div className="dsk-body">
+				{host?.kind === "phone" && actions ? (
+					<div className="dsk-actions">{actions}</div>
+				) : null}
+				{children}
+			</div>
+		</div>
+	);
+}

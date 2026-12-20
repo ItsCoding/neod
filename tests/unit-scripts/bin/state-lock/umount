@@ -1,0 +1,4 @@
+#!/bin/bash
+echo "umount $*" >>"$STUB_STATE/calls"
+grep -vxF -- "$1" "$STUB_STATE/mounts" >"$STUB_STATE/mounts.new" || true
+mv "$STUB_STATE/mounts.new" "$STUB_STATE/mounts"

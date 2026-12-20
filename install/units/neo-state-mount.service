@@ -1,0 +1,26 @@
+[Unit]
+Description=neod state volume: check and mount /dev/mapper/neo-state on /srv/neo-state
+# An assert, not a condition: a failed condition skips the unit without failing it, and the units that Require it would then start
+# on the empty folders of the readable root. A failed assert fails the unit and so everything that needs it (review 1, I1).
+AssertPathExists=/etc/neo/state-lock.conf
+# No default dependencies: this unit only ever starts after the unlock, so it needs nothing from basic.target, and the implicit
+# After=basic.target would close an ordering cycle with every socket of units.list (sockets.target is before basic.target, a
+# socket is before sockets.target and, by the drop-in, after neo-state-binds.service, which is after this unit; review 1, C1).
+# The ordering is spelled out instead: after the file systems, before shutdown and before they are unmounted.
+DefaultDependencies=no
+Requires=sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target umount.target
+# The mapper device appears when neo-unlock-open (or the owner, by hand) opened the LUKS volume. BindsTo ends this
+# unit if the device goes away; nothing here opens or closes the volume.
+BindsTo=dev-mapper-neo\x2dstate.device
+After=sysinit.target local-fs.target dev-mapper-neo\x2dstate.device
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# e2fsck -p, then mount -o noatime,discard; both in the script so that a failed repair stops the mount (see binds.sh).
+# A full check of a big volume with millions of Docker files takes minutes to hours: no start timeout (review 1, I2).
+TimeoutStartSec=infinity
+ExecStart=/usr/local/lib/neo/state-lock/binds.sh mount
+ExecStop=/usr/local/lib/neo/state-lock/binds.sh unmount

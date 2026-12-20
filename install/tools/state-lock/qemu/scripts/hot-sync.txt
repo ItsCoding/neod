@@ -1,0 +1,5 @@
+bind 'set enable-bracketed-paste off'
+mkdir -p /mnt/hot && mount -o ro /dev/disk/by-label/HOT /mnt/hot && ls /mnt/hot
+cp /mnt/hot/*.sh /usr/local/lib/neo-convert/ && chmod 0755 /usr/local/lib/neo-convert/*.sh
+umount /mnt/hot
+sha256sum /usr/local/lib/neo-convert/*.sh | cut -c1-16,65-

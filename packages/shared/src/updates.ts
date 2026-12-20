@@ -1,0 +1,355 @@
+import { z } from "zod";
+import { StackName } from "./stack-names.js";
+
+// Settings > Updates: apt packages of the host (check, apply, reboot, automatic security updates) and the update policy
+// of Docker images. The root side is neo-helper (`apt.*`, `system.reboot` in helper.ts); these are the shapes both sides share.
+
+/**
+ * The eight fixed systemd units the helper starts (installed by stage 69). The caller names one of these, never a command.
+ * `upgrade-list`, `needrestart` and `restart-services` belong to auto-update (host pipeline).
+ */
+export const AptUnit = z.enum([
+	"check",
+	"upgrade",
+	"simulate",
+	"security-on",
+	"security-off",
+	"upgrade-list",
+	"needrestart",
+	"restart-services",
+]);
+export type AptUnit = z.infer<typeof AptUnit>;
+
+export const AptUnitState = z.enum(["idle", "running", "succeeded", "failed"]);
+export type AptUnitState = z.infer<typeof AptUnitState>;
+
+/** One unit as `systemctl show` reports it. `invocation` tells a run from an earlier one of the same unit. */
+export const AptUnitView = z.object({
+	state: AptUnitState,
+	invocation: z.string().max(64).nullable(),
+	/** Epoch milliseconds. */
+	startedAt: z.number().int().nonnegative().nullable(),
+	endedAt: z.number().int().nonnegative().nullable(),
+	exitStatus: z.number().int().nullable(),
+});
+export type AptUnitView = z.infer<typeof AptUnitView>;
+
+export const AptStatusResult = z.object({
+	units: z.object({
+		check: AptUnitView,
+		upgrade: AptUnitView,
+		simulate: AptUnitView,
+		"security-on": AptUnitView,
+		"security-off": AptUnitView,
+		"upgrade-list": AptUnitView,
+		needrestart: AptUnitView,
+		"restart-services": AptUnitView,
+	}),
+});
+export type AptStatusResult = z.infer<typeof AptStatusResult>;
+
+/** What starting a unit answers: the invocation that was started (null when systemd did not report one). */
+export const AptStarted = z.object({
+	ok: z.literal(true),
+	invocation: z.string().max(64).nullable(),
+});
+export type AptStarted = z.infer<typeof AptStarted>;
+
+/** The most of a unit's log the helper hands out. */
+export const APT_LOG_MAX_BYTES = 256 * 1024;
+export const AptLogResult = z.object({
+	text: z.string().max(APT_LOG_MAX_BYTES * 4),
+	/** The log is longer than what is returned (only its end is). */
+	truncated: z.boolean(),
+});
+export type AptLogResult = z.infer<typeof AptLogResult>;
+
+// ---- packages that restart workloads ----
+
+/**
+ * Packages whose upgrade can restart or stop what runs on the host, or needs a reboot. The Apply button asks for one more
+ * acknowledgement when any of these is in the list. A name matches a rule when it equals it, or starts with it where the
+ * rule ends in `*`.
+ */
+export const WORKLOAD_PACKAGE_RULES: readonly {
+	pattern: string;
+	reason: string;
+}[] = [
+	{
+		pattern: "docker-ce",
+		reason: "restarts the Docker engine; containers without live restore stop",
+	},
+	{
+		pattern: "containerd.io",
+		reason: "restarts containerd; running containers may stop",
+	},
+	{ pattern: "libvirt*", reason: "restarts the virtual machine service" },
+	{
+		pattern: "qemu*",
+		reason: "running machines keep the old QEMU until restarted",
+	},
+	{ pattern: "linux-image*", reason: "a new kernel needs a reboot" },
+	{
+		pattern: "systemd*",
+		reason: "restarts system services, may need a reboot",
+	},
+	{ pattern: "openssh-server", reason: "restarts the SSH service" },
+	{
+		pattern: "tailscale",
+		reason: "restarts Tailscale; the tunnel drops for a moment",
+	},
+];
+
+/** Why upgrading `name` can disturb running workloads, or null when it cannot. */
+export function workloadReason(name: string): string | null {
+	for (const rule of WORKLOAD_PACKAGE_RULES) {
+		const wild = rule.pattern.endsWith("*");
+		if (
+			wild ? name.startsWith(rule.pattern.slice(0, -1)) : name === rule.pattern
+		)
+			return rule.reason;
+	}
+	return null;
+}
+
+/**
+ * Packages whose upgrade needs a reboot to take effect (auto-update: they wait unless the owner allows a reboot). The same
+ * pattern rules as `WORKLOAD_PACKAGE_RULES`. `restarts` tells whether the package also restarts services when it is
+ * installed (systemd does; a kernel and libc6 only wait for the reboot), so that one needs the restart permission too.
+ */
+export const REBOOT_PACKAGE_RULES: readonly {
+	pattern: string;
+	reason: string;
+	restarts: boolean;
+}[] = [
+	{
+		pattern: "linux-image*",
+		reason: "A new kernel runs after a reboot",
+		restarts: false,
+	},
+	{
+		pattern: "systemd",
+		reason: "systemd takes effect after a reboot",
+		restarts: true,
+	},
+	{
+		pattern: "systemd-*",
+		reason: "systemd takes effect after a reboot",
+		restarts: true,
+	},
+	{
+		pattern: "libc6",
+		reason:
+			"The C library is used by every program; a reboot loads the new one",
+		restarts: false,
+	},
+	// Packages of one source package depend on each other with (= version): when systemd (or libc6) waits for a permission,
+	// the ones that need its exact new version wait with it, or the install of the rest would have to take it along.
+	{
+		pattern: "libc6-*",
+		reason:
+			"Belongs to the C library, which takes effect after a reboot (it needs the same version)",
+		restarts: false,
+	},
+	...[
+		"libsystemd*",
+		"libpam-systemd",
+		"libnss-systemd",
+		"libnss-myhostname",
+		"libnss-mymachines",
+		"libnss-resolve",
+		"udev",
+		"libudev*",
+	].map((pattern) => ({
+		pattern,
+		reason:
+			"Belongs to systemd, which takes effect after a reboot (it needs the same version)",
+		restarts: true,
+	})),
+];
+
+/** The architecture qualifier (`libc6:i386`) is not part of the name the rules speak of. */
+const bareName = (name: string): string => name.split(":")[0] ?? name;
+
+function matchRule<T extends { pattern: string }>(
+	rules: readonly T[],
+	name: string,
+): T | null {
+	const bare = bareName(name);
+	for (const rule of rules) {
+		const wild = rule.pattern.endsWith("*");
+		if (
+			wild ? bare.startsWith(rule.pattern.slice(0, -1)) : bare === rule.pattern
+		)
+			return rule;
+	}
+	return null;
+}
+
+/**
+ * The kernel image, headers and module packages. Kernels stay a manual update (owner decision 2026-11-24): auto-update
+ * holds them whatever the settings. `linux-libc-dev` (userspace headers) is not one.
+ */
+export function isKernelPackage(name: string): boolean {
+	return /^linux-(image|headers|modules)(-|$)/.test(bareName(name));
+}
+
+/** Why `name` needs a reboot to take effect, or null when it does not. */
+export function rebootReason(name: string): string | null {
+	return matchRule(REBOOT_PACKAGE_RULES, name)?.reason ?? null;
+}
+
+/** Whether installing a reboot-class `name` also restarts services (so it needs the restart permission too). */
+export function rebootAlsoRestarts(name: string): boolean {
+	return matchRule(REBOOT_PACKAGE_RULES, name)?.restarts ?? false;
+}
+
+/** A package name as the helper takes it: apt's own character set, an optional architecture, nothing a shell or apt reads as an option. */
+export const APT_PACKAGE_NAME =
+	/^[a-z0-9][a-z0-9+.-]{0,119}(:[a-z0-9]{1,16})?$/;
+
+/** A check older than this is not a basis for an upgrade (host and helper agree on it). */
+export const APT_CHECK_MAX_AGE_MS = 3_600_000;
+
+// ---- the check ----
+
+export const AptPackage = z.object({
+	name: z.string().max(120),
+	/** The installed version (null: not installed yet, which `upgrade` never does). */
+	from: z.string().max(120).nullable(),
+	to: z.string().max(120),
+	/** `Origin:Suite/Archive` as apt writes it, e.g. `Debian-Security:13/stable-security`. */
+	origin: z.string().max(160),
+	security: z.boolean(),
+	sizeBytes: z.number().int().nonnegative().nullable(),
+	/** Why this one can disturb running workloads (see `WORKLOAD_PACKAGE_RULES`), or null. */
+	restarts: z.string().max(200).nullable(),
+});
+export type AptPackage = z.infer<typeof AptPackage>;
+
+export const APT_MAX_PACKAGES = 2000;
+
+export const AptCheckResult = z.object({
+	checkedAt: z.number().int().nonnegative(),
+	packages: z.array(AptPackage).max(APT_MAX_PACKAGES),
+	/** Packages `upgrade` would not touch because they need new dependencies or removals. */
+	keptBack: z.array(z.string().max(120)).max(500),
+	downloadBytes: z.number().int().nonnegative().nullable(),
+});
+export type AptCheckResult = z.infer<typeof AptCheckResult>;
+
+// ---- runs (history) ----
+
+export const AptRunKind = z.enum([
+	"check",
+	"upgrade",
+	"security-on",
+	"security-off",
+	"upgrade-list",
+	"needrestart",
+	"restart-services",
+]);
+export type AptRunKind = z.infer<typeof AptRunKind>;
+export const AptRunState = z.enum([
+	"running",
+	"succeeded",
+	"failed",
+	"interrupted",
+]);
+export type AptRunState = z.infer<typeof AptRunState>;
+
+export const AptRun = z.object({
+	id: z.string().max(40),
+	kind: AptRunKind,
+	state: AptRunState,
+	startedAt: z.number().int().nonnegative(),
+	endedAt: z.number().int().nonnegative().nullable(),
+	exitStatus: z.number().int().nullable(),
+	/** The owner id of the session that started it, null for a run neo started itself. */
+	actor: z.string().max(64).nullable(),
+	/** One line: "3 updates found (1 security)", "12 packages upgraded". */
+	summary: z.string().max(200),
+});
+export type AptRun = z.infer<typeof AptRun>;
+
+export const AptRunDetail = AptRun.extend({
+	log: z.string().max(APT_LOG_MAX_BYTES * 4),
+});
+export type AptRunDetail = z.infer<typeof AptRunDetail>;
+
+export const AptStatusView = z.object({
+	/** False when neo-helper does not answer (a host without it, the unit missing): nothing here can run. */
+	available: z.boolean(),
+	running: z
+		.object({
+			id: z.string().max(40),
+			kind: AptRunKind,
+			startedAt: z.number().int(),
+		})
+		.nullable(),
+	lastCheck: AptCheckResult.nullable(),
+	/** The last check failed (its summary), newer than `lastCheck`. */
+	lastCheckError: z.string().max(200).nullable(),
+	reboot: z.object({
+		required: z.boolean(),
+		packages: z.array(z.string().max(120)).max(100),
+	}),
+	securityUpdates: z.object({
+		/** Automatic upgrades are on in the effective apt configuration (whoever turned them on). */
+		enabled: z.boolean(),
+		/** neo's file is the one that decides; false and `enabled` true means the package turned them on itself. */
+		byNeo: z.boolean(),
+		/** `unattended-upgrades` is installed. */
+		installed: z.boolean(),
+		/** The tail of the last unattended run in the package's own log, null when there is none. */
+		lastRun: z
+			.object({
+				at: z.number().int().nonnegative().nullable(),
+				lines: z.array(z.string().max(300)).max(20),
+			})
+			.nullable(),
+	}),
+});
+export type AptStatusView = z.infer<typeof AptStatusView>;
+
+export const AptUpgradeInput = z.strictObject({
+	/** The owner saw the packages that restart workloads and wants them upgraded anyway. */
+	acknowledgeWorkloads: z.boolean().default(false),
+});
+export type AptUpgradeInput = z.input<typeof AptUpgradeInput>;
+export const AptRebootInput = z.strictObject({ confirm: z.literal("reboot") });
+export const AptRunInput = z.strictObject({ id: z.string().min(1).max(40) });
+
+/** What a reboot stops, for the confirmation dialog. */
+export const RebootImpact = z.object({
+	machines: z.array(z.string().max(100)).max(200),
+	containers: z.number().int().nonnegative(),
+});
+export type RebootImpact = z.infer<typeof RebootImpact>;
+
+// ---- Legacy: the Docker image update policy ----
+// The policy and its card are gone (auto-update replaced them); only what the one-time migration reads stays
+// (`autoupdate/legacy.ts`).
+
+/** off: nothing; notify: only the list and a badge; auto: pull and redeploy inside the window. */
+export const ImageUpdateMode = z.enum(["off", "notify", "auto"]);
+export type ImageUpdateMode = z.infer<typeof ImageUpdateMode>;
+
+export const TimeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+export const ImagePolicyWindow = z.strictObject({
+	/** Local time of the host, `HH:MM`. */
+	start: TimeOfDay,
+	/** How long the window stays open (a window may cross midnight). */
+	minutes: z.number().int().min(30).max(720),
+});
+export type ImagePolicyWindow = z.infer<typeof ImagePolicyWindow>;
+
+export const ImagePolicy = z.strictObject({
+	mode: ImageUpdateMode,
+	window: ImagePolicyWindow,
+});
+export type ImagePolicy = z.infer<typeof ImagePolicy>;
+export const DEFAULT_IMAGE_POLICY: ImagePolicy = {
+	mode: "notify",
+	window: { start: "03:00", minutes: 120 },
+};

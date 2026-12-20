@@ -1,0 +1,18 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+mkdir -p /mnt/s
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount /dev/mapper/neo-staging /mnt/s && echo mounted-usb
+F=$(find /mnt/s/binds/srv/stacks /mnt/s/binds/etc -type f -size +200c | head -1); echo "FILE=$F"
+ORIG=$(dd if=$F bs=1 skip=100 count=1 2>/dev/null | od -An -tx1 | tr -d ' '); echo "ORIG=$ORIG"
+printf '\x7e' | dd of=$F bs=1 seek=100 conv=notrunc 2>/dev/null; sync
+echo "NEW=$(dd if=$F bs=1 skip=100 count=1 2>/dev/null | od -An -tx1 | tr -d ' ')"
+umount /mnt/s; cryptsetup close neo-staging
+echo "=== partitions before"; lsblk -r -o NAME,SIZE,TYPE,PARTLABEL,FSTYPE
+printf '%s\n' 'dry run password one 2026' 'rollback sda1' > /tmp/ans-d
+#timeout 3000
+echo "=== 113: rollback --from usb with one byte changed on the USB copy"
+neo-rollback --root ${SSD}1 --usb $USB --from usb < /tmp/ans-d > /tmp/rb-d.log 2>&1; echo "RC_D=$?"
+tail -n 12 /tmp/rb-d.log | cut -c1-400
+echo "=== partitions after"; lsblk -r -o NAME,SIZE,TYPE,PARTLABEL,FSTYPE
+echo "STICK DONE"

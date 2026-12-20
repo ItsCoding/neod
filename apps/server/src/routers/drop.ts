@@ -1,0 +1,669 @@
+import {
+	DeviceName,
+	DropDeviceView,
+	type DropEvent,
+	DropFreezeStatus,
+	DropItemView,
+	DropLinkCreated,
+	DropLinkCreateInput,
+	DropLinkView,
+	DropListInput,
+	DropListOutput,
+	DropPublishInput,
+	DropPublishingStatus,
+	DropRoomCreated,
+	DropRoomCreateInput,
+	DropRoomView,
+	DropSettingsInput,
+	DropSettingsSchema,
+	DropUsage,
+	NeoError,
+	OWNER_MEMBER,
+	RoomDirectBody,
+	type RoomEvent,
+	RoomItem,
+	RoomSignalBody,
+	ShareFromFilesInput,
+} from "@neo/shared";
+import { isNull } from "drizzle-orm";
+import { z } from "zod";
+import { auditActor, writeAudit } from "../auth/audit.js";
+import type { Context, DropParts } from "../context.js";
+import { dropItem, dropUpload } from "../db/schema.js";
+import { auditPath } from "../files/routes.js";
+import { readDropSettings, writeDropSettings } from "../settings/drop.js";
+import {
+	authedProcedure,
+	requireTerminalShell,
+	router,
+	sessionActive,
+} from "../trpc.js";
+import { filesOf } from "./files.js";
+import { Ok } from "./stub.js";
+
+// The router of the Drop app (D1: the private history between the owner's devices). Everything here is the panel's: a token
+// session is refused before anything else (`panelOnly`), so a token cannot read the history or send to a device.
+// Every change is audited by id and kind; never the text of a text item.
+
+const PANEL_ONLY = "Drop is used from the panel.";
+
+// The pattern of the API-token router: a token session (`session.tokenId`, or a call that carries an `apiToken`) is refused before
+// anything else.
+const panelOnly = authedProcedure.use(({ ctx, next }) => {
+	if (ctx.session.tokenId !== undefined || ctx.apiToken !== undefined)
+		throw new NeoError("FORBIDDEN", PANEL_ONLY);
+	return next();
+});
+
+/** `shareFromFiles` reads files, so it passes the Files gate (the terminal rules) as well, after the token refusal. */
+const shareFromFilesProcedure = panelOnly.use(({ ctx, next }) => {
+	requireTerminalShell(ctx);
+	return next();
+});
+
+/** One audit row for a link that was made: what it is for and its options, never the token or the password. */
+function auditLinkCreated(
+	ctx: Context & { session: NonNullable<Context["session"]> },
+	created: DropLinkCreated,
+	kind: "download" | "upload",
+	options: { expiresDays?: number; password?: string; capBytes?: number },
+	extra: Record<string, unknown> = {},
+): void {
+	writeAudit(ctx.deps.db, ctx.deps.clock(), {
+		...auditActor(ctx),
+		action: "drop.link.create",
+		target: `${kind} ${created.link.title}`,
+		ip: ctx.ip,
+		detail: {
+			linkId: created.link.id,
+			expiresAt: created.link.expiresAt,
+			password: options.password !== undefined,
+			...(options.capBytes !== undefined ? { capBytes: options.capBytes } : {}),
+			...extra,
+		},
+	});
+}
+
+const dropOf = (ctx: Context): DropParts => {
+	const parts = ctx.services.drop;
+	if (!parts) throw new NeoError("UNAVAILABLE", "Drop is not available");
+	return parts;
+};
+
+/** How long a quiet subscription waits before it checks its session again. */
+const RECHECK_MS = 30_000;
+/** The most events one subscriber may have waiting (a stalled client loses the oldest and refetches on the next one). */
+const QUEUE_MAX = 500;
+
+type Audited = { kind: string; name: string; id: string };
+const auditTarget = (item: Audited) =>
+	item.kind === "text" ? `text ${item.id}` : `${item.kind} ${item.name}`;
+
+const IdInput = z.strictObject({ id: z.string().min(1).max(100) });
+
+export const dropRouter = router({
+	/** The device of this session (made on first use). Called when the panel opens. */
+	me: panelOnly.output(DropDeviceView).mutation(({ ctx }) => {
+		return dropOf(ctx).devices.touch(ctx.session.id, ctx.userAgent ?? "");
+	}),
+
+	items: router({
+		list: panelOnly
+			.input(DropListInput)
+			.output(DropListOutput)
+			.query(({ ctx, input }) => dropOf(ctx).items.list(input)),
+
+		addText: panelOnly
+			.input(z.strictObject({ text: z.string().max(200_000) }))
+			.output(DropItemView)
+			.mutation(async ({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
+				const view = await parts.items.addText(input.text, {
+					by: "owner",
+					deviceId: device.id,
+				});
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.text",
+					target: `text ${view.id}`,
+					ip: ctx.ip,
+					detail: { size: view.size },
+				});
+				return view;
+			}),
+
+		keep: panelOnly
+			.input(IdInput)
+			.output(DropItemView)
+			.mutation(({ ctx, input }) => {
+				const view = dropOf(ctx).items.keep(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.keep",
+					target: auditTarget(view),
+					ip: ctx.ip,
+				});
+				return view;
+			}),
+
+		remove: panelOnly
+			.input(IdInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const view = parts.items.get(input.id);
+				await parts.items.remove(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.remove",
+					target: view ? auditTarget(view) : input.id,
+					ip: ctx.ip,
+				});
+				return { ok: true as const };
+			}),
+	}),
+
+	devices: router({
+		list: panelOnly
+			.output(z.array(DropDeviceView))
+			.query(({ ctx }) => dropOf(ctx).devices.list()),
+
+		rename: panelOnly
+			.input(
+				z.strictObject({ id: z.string().min(1).max(100), name: DeviceName }),
+			)
+			.output(DropDeviceView)
+			.mutation(({ ctx, input }) => {
+				const view = dropOf(ctx).devices.rename(input.id, input.name);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.rename",
+					target: view.name,
+					ip: ctx.ip,
+					detail: { deviceId: view.id },
+				});
+				return view;
+			}),
+	}),
+
+	/** Puts an item on another device of the owner: its session shows a toast. */
+	sendTo: panelOnly
+		.input(
+			z.strictObject({
+				deviceId: z.string().min(1).max(100),
+				itemId: z.string().min(1).max(100),
+			}),
+		)
+		.output(Ok)
+		.mutation(({ ctx, input }) => {
+			const parts = dropOf(ctx);
+			// The sender is a device too, even if the panel has not said so yet.
+			parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
+			parts.devices.sendTo(ctx.session.id, input.deviceId, input.itemId);
+			writeAudit(ctx.deps.db, ctx.deps.clock(), {
+				...auditActor(ctx),
+				action: "drop.send",
+				target: input.itemId,
+				ip: ctx.ip,
+				detail: { deviceId: input.deviceId },
+			});
+			return { ok: true as const };
+		}),
+
+	settings: router({
+		get: panelOnly
+			.output(DropSettingsSchema)
+			.query(({ ctx }) => readDropSettings(ctx.deps.db)),
+
+		set: panelOnly
+			.input(DropSettingsInput)
+			.output(DropSettingsSchema)
+			.mutation(async ({ ctx, input }) => {
+				const db = ctx.deps.db;
+				const current = readDropSettings(db);
+				if (input.target.kind === "nas") {
+					const storage = ctx.services.storage;
+					if (!storage) {
+						throw new NeoError("UNAVAILABLE", "NAS shares are not available");
+					}
+					const share = input.target.share;
+					const shares = await storage.list();
+					if (!shares.some((s) => s.spec.name === share)) {
+						throw new NeoError("INVALID", "That NAS share does not exist");
+					}
+				}
+				const moved =
+					JSON.stringify(current.target) !== JSON.stringify(input.target);
+				if (moved) {
+					// Items are stored relative to the Drop folder: moving it would leave every one of them behind.
+					const anyItem = db
+						.select({ id: dropItem.id })
+						.from(dropItem)
+						.where(isNull(dropItem.deletedAt))
+						.get();
+					const anyUpload = db
+						.select({ id: dropUpload.id })
+						.from(dropUpload)
+						.where(isNull(dropUpload.committedAt))
+						.get();
+					if (anyItem || anyUpload) {
+						throw new NeoError(
+							"CONFLICT",
+							"Delete the items in Drop first: they stay in the folder they were saved to",
+						);
+					}
+				}
+				const next = { ...input, publicHostname: current.publicHostname };
+				writeDropSettings(db, next, ctx.deps.clock());
+				writeAudit(db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.settings",
+					target:
+						input.target.kind === "nas" ? `nas ${input.target.share}` : "local",
+					ip: ctx.ip,
+					detail: {
+						quotaBytes: input.quotaBytes,
+						defaultCapBytes: input.defaultCapBytes,
+						defaultExpiryDays: input.defaultExpiryDays,
+					},
+				});
+				return next;
+			}),
+	}),
+
+	/**
+	 * The public hostname of the links (D2): `<label>.<base domain>` through the Cloudflare tunnel, public, no Access. Making it
+	 * or removing it needs a signed-in session; both are audited. The name is stored in the settings (`publicHostname`) so that the
+	 * links, the internal API and the public service all read the same one.
+	 */
+	publishing: router({
+		status: panelOnly.output(DropPublishingStatus).query(({ ctx }) => {
+			const cloudflare = ctx.services.cloudflare;
+			const hostname = readDropSettings(ctx.deps.db).publicHostname;
+			if (!cloudflare) {
+				return {
+					hostname,
+					base: null,
+					reason: "Cloudflare is not available on this host",
+				};
+			}
+			return { hostname, ...cloudflare.dropAvailability() };
+		}),
+
+		publish: panelOnly
+			.input(DropPublishInput)
+			.output(z.strictObject({ hostname: z.string() }))
+			.mutation(async ({ ctx, input }) => {
+				const cloudflare = ctx.services.cloudflare;
+				if (!cloudflare) {
+					throw new NeoError(
+						"UNAVAILABLE",
+						"Cloudflare is not available on this host",
+					);
+				}
+				const db = ctx.deps.db;
+				if (readDropSettings(db).publicHostname !== null) {
+					throw new NeoError("CONFLICT", "Drop already has a public hostname");
+				}
+				const hostname = await cloudflare.publishDrop(input.label);
+				writeDropSettings(
+					db,
+					{ ...readDropSettings(db), publicHostname: hostname },
+					ctx.deps.clock(),
+				);
+				writeAudit(db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.publish",
+					target: hostname,
+					ip: ctx.ip,
+				});
+				return { hostname };
+			}),
+
+		unpublish: panelOnly.output(Ok).mutation(async ({ ctx }) => {
+			const db = ctx.deps.db;
+			const current = readDropSettings(db);
+			// Links stay in the list but nothing serves them (no hostname: the public service refuses everything).
+			await ctx.services.cloudflare?.unpublishDrop();
+			writeDropSettings(
+				db,
+				{ ...current, publicHostname: null },
+				ctx.deps.clock(),
+			);
+			writeAudit(db, ctx.deps.clock(), {
+				...auditActor(ctx),
+				action: "drop.unpublish",
+				target: current.publicHostname ?? "none",
+				ip: ctx.ip,
+			});
+			return { ok: true as const };
+		}),
+	}),
+
+	/**
+	 * Public links (D2). Making one that the whole internet can open needs a signed-in session once a hostname is published. The token
+	 * is in the answer of `create` (in the address) and nowhere else; the audit rows say what a link is for, never how to open it.
+	 */
+	links: router({
+		list: panelOnly
+			.output(z.array(DropLinkView))
+			.query(({ ctx }) => dropOf(ctx).links.list()),
+
+		create: panelOnly
+			.input(DropLinkCreateInput)
+			.output(DropLinkCreated)
+			.mutation(async ({ ctx, input }) => {
+				const created = await dropOf(ctx).links.create(input);
+				auditLinkCreated(
+					ctx,
+					created,
+					input.kind === "download" ? "download" : "upload",
+					input,
+				);
+				return created;
+			}),
+
+		revoke: panelOnly
+			.input(IdInput)
+			.output(DropLinkView)
+			.mutation(async ({ ctx, input }) => {
+				const link = await dropOf(ctx).links.revoke(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.link.revoke",
+					target: `${link.kind} ${link.title}`,
+					ip: ctx.ip,
+					detail: { linkId: link.id },
+				});
+				return link;
+			}),
+
+		/**
+		 * "Share link" in the Files app: the path becomes a frozen copy in Drop and a download link for it. The Files gate comes
+		 * first (terminal on, transport rule, a signed-in session). A big copy answers `running`; `freezeStatus` follows it.
+		 */
+		shareFromFiles: shareFromFilesProcedure
+			.input(ShareFromFilesInput)
+			.output(DropFreezeStatus)
+			.mutation(async ({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const service = filesOf(ctx, input);
+				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
+				const { path, session: _session, device: _device, ...options } = input;
+				const where = auditPath(service, path);
+				return parts.links.shareFromFiles(
+					service,
+					path,
+					options,
+					{ by: "owner", deviceId: device.id, label: "Share link" },
+					(created, detail) =>
+						auditLinkCreated(ctx, created, "download", options, {
+							...detail,
+							path: where,
+						}),
+				);
+			}),
+
+		freezeStatus: panelOnly
+			.input(z.strictObject({ jobId: z.string().min(1).max(100) }))
+			.output(DropFreezeStatus)
+			.query(({ ctx, input }) => dropOf(ctx).links.freezeStatus(input.jobId)),
+	}),
+
+	/**
+	 * Rooms (D3): live shared rooms behind a public address. Making one that the whole internet can open needs a signed-in session, like
+	 * a link. The token is in the answer of `create` (in the address) and nowhere else; the audit rows say what a room is for,
+	 * never how to open it, and never what was said in it.
+	 */
+	rooms: router({
+		list: panelOnly
+			.output(z.array(DropRoomView))
+			.query(({ ctx }) => dropOf(ctx).rooms.list()),
+
+		create: panelOnly
+			.input(DropRoomCreateInput)
+			.output(DropRoomCreated)
+			.mutation(async ({ ctx, input }) => {
+				const created = await dropOf(ctx).rooms.create(input);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.create",
+					target: created.room.title,
+					ip: ctx.ip,
+					detail: {
+						roomId: created.room.id,
+						expiresAt: created.room.expiresAt,
+						password: created.room.hasPassword,
+						capBytes: created.room.capBytes,
+						directAllowed: created.room.directAllowed,
+					},
+				});
+				return created;
+			}),
+
+		close: panelOnly
+			.input(IdInput)
+			.output(DropRoomView)
+			.mutation(async ({ ctx, input }) => {
+				const room = await dropOf(ctx).rooms.close(input.id);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.close",
+					target: room.title,
+					ip: ctx.ip,
+					detail: { roomId: room.id },
+				});
+				return room;
+			}),
+
+		/** A text from the owner into the room: an item of the owner's history, kept, that the room shows too. */
+		post: panelOnly
+			.input(
+				z.strictObject({
+					roomId: z.string().min(1).max(100),
+					text: z.string().max(200_000),
+				}),
+			)
+			.output(RoomItem)
+			.mutation(async ({ ctx, input }) => {
+				const parts = dropOf(ctx);
+				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
+				const item = await parts.rooms.post(
+					input.roomId,
+					OWNER_MEMBER,
+					input.text,
+					device.id,
+				);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.post",
+					target: `text ${item.id}`,
+					ip: ctx.ip,
+					detail: { roomId: input.roomId, size: item.size },
+				});
+				return item;
+			}),
+
+		/** Direct mode: a signalling message from the owner to a member of the room. */
+		signal: panelOnly
+			.input(RoomSignalBody.extend({ roomId: z.string().min(1).max(100) }))
+			.output(Ok)
+			.mutation(({ ctx, input }) => {
+				dropOf(ctx).rooms.signal(
+					input.roomId,
+					OWNER_MEMBER,
+					input.to,
+					input.data,
+				);
+				return { ok: true as const };
+			}),
+
+		/** Direct mode: the owner says a file went straight to a member (a name and a size). */
+		direct: panelOnly
+			.input(RoomDirectBody.extend({ roomId: z.string().min(1).max(100) }))
+			.output(Ok)
+			.mutation(({ ctx, input }) => {
+				const { roomId, ...entry } = input;
+				dropOf(ctx).rooms.announceDirect(roomId, OWNER_MEMBER, entry);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "drop.room.direct",
+					target: entry.name,
+					ip: ctx.ip,
+					detail: { roomId, size: entry.size },
+				});
+				return { ok: true as const };
+			}),
+
+		/**
+		 * The live view of one room: a snapshot, then every change, until the room closes. The owner is present in the room
+		 * while a panel watches. The session is checked again before each yield and every 30 seconds.
+		 */
+		watch: panelOnly.input(IdInput).subscription(async function* ({
+			ctx,
+			input,
+			signal,
+		}) {
+			const parts = dropOf(ctx);
+			const queue: RoomEvent[] = [];
+			let wake = () => {};
+			let behind = false;
+			const push = (event: RoomEvent) => {
+				queue.push(event);
+				// A client that does not keep up cannot be given a feed with holes: it is cut off, and a new subscription
+				// starts with a new snapshot.
+				if (queue.length > QUEUE_MAX) behind = true;
+				wake();
+			};
+			const stop = parts.rooms.subscribe(input.id, OWNER_MEMBER, push);
+			signal?.addEventListener("abort", () => wake());
+			try {
+				while (!signal?.aborted) {
+					if (!ctx.session || !sessionActive(ctx, ctx.session)) {
+						throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					}
+					if (behind) {
+						throw new NeoError("UNAVAILABLE", "The room view fell behind");
+					}
+					// A room that ran out is not closed by anybody: the owner's view ends with it.
+					if (!parts.rooms.active(input.id)) {
+						const over: RoomEvent = { type: "closed" };
+						yield over;
+						return;
+					}
+					const next = queue.shift();
+					if (next) {
+						yield next;
+						if (next.type === "closed") return;
+						continue;
+					}
+					await new Promise<void>((resolve) => {
+						const timer = setTimeout(resolve, RECHECK_MS);
+						wake = () => {
+							clearTimeout(timer);
+							resolve();
+						};
+						if (signal?.aborted || queue.length > 0) wake();
+					});
+				}
+			} finally {
+				stop();
+			}
+		}),
+	}),
+
+	usage: panelOnly.output(DropUsage).query(async ({ ctx }) => {
+		const parts = dropOf(ctx);
+		const { usedBytes, quotaBytes } = await parts.storage.usage();
+		const target = readDropSettings(ctx.deps.db).target.kind;
+		// As of the last clean-up run; only a NAS target has folders neo leaves alone.
+		const unknownFolders =
+			target === "nas" ? parts.cleanup.unknownFolders() : 0;
+		try {
+			const root = await parts.storage.root();
+			return {
+				usedBytes,
+				quotaBytes,
+				target,
+				unknownFolders,
+				encrypted: root.encrypted,
+				encryptionNote: root.encrypted
+					? null
+					: root.kind === "nas"
+						? "not encrypted (NAS share)"
+						: "not encrypted (state lock off)",
+			};
+		} catch (error) {
+			// A share that does not answer must not hide the numbers.
+			return {
+				usedBytes,
+				quotaBytes,
+				target,
+				unknownFolders,
+				encrypted: false,
+				encryptionNote:
+					error instanceof NeoError
+						? error.message
+						: "The Drop folder is not available",
+			};
+		}
+	}),
+
+	/**
+	 * Every change of the history and the devices, for every session; `sendTo` only for the session of the device it names. The
+	 * session is checked again before each yield and, while nothing happens, every 30 seconds.
+	 */
+	watch: panelOnly.subscription(async function* ({ ctx, signal }) {
+		const parts = dropOf(ctx);
+		const queue: DropEvent[] = [];
+		let wake = () => {};
+		const push = (event: DropEvent) => {
+			queue.push(event);
+			if (queue.length > QUEUE_MAX) queue.shift();
+			wake();
+		};
+		const offs = [
+			parts.events.on("item.added", (item) =>
+				push({ type: "item.added", item }),
+			),
+			parts.events.on("item.changed", (item) =>
+				push({ type: "item.changed", item }),
+			),
+			parts.events.on("item.removed", (id) =>
+				push({ type: "item.removed", id }),
+			),
+			parts.events.on("devices", () => push({ type: "devices" })),
+			parts.events.on("device.sendTo", (event) => {
+				const mine = parts.devices.bySession(ctx.session.id);
+				if (!mine || mine.id !== event.deviceId) return;
+				const item = parts.items.get(event.itemId);
+				if (item) push({ type: "sendTo", item, from: event.from });
+			}),
+		];
+		signal?.addEventListener("abort", () => wake());
+		try {
+			while (!signal?.aborted) {
+				// The context was built when the socket opened: a revoked or expired session must not keep receiving.
+				if (!ctx.session || !sessionActive(ctx, ctx.session)) {
+					throw new NeoError("UNAUTHENTICATED", "Sign in first");
+				}
+				const next = queue.shift();
+				if (next) {
+					yield next;
+					continue;
+				}
+				await new Promise<void>((resolve) => {
+					const timer = setTimeout(resolve, RECHECK_MS);
+					wake = () => {
+						clearTimeout(timer);
+						resolve();
+					};
+					if (signal?.aborted || queue.length > 0) wake();
+				});
+			}
+		} finally {
+			for (const off of offs) off();
+		}
+	}),
+});

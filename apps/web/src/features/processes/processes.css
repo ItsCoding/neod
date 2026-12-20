@@ -1,0 +1,56 @@
+/* Processes tab of the Activity app. Prefix .prc- (see CONVENTIONS.md). Tokens only. */
+.prc-tools {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.prc-search {
+	flex: 0 1 340px;
+	min-width: 200px;
+}
+.prc-name {
+	max-width: 520px;
+}
+.prc-cmd {
+	display: block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.prc-scope {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+.prc-kind {
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.prc-scope-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.prc-trail {
+	white-space: nowrap;
+}
+.prc-note {
+	margin-top: 12px;
+	max-width: 80ch;
+}
+
+/* The width of the app frame, not the screen. */
+@container app (max-width: 639.98px) {
+	.prc-search {
+		flex: 1 1 100%;
+	}
+	.prc-tools .seg {
+		max-width: 100%;
+		overflow-x: auto;
+	}
+}

@@ -1,0 +1,320 @@
+import {
+	FileArchiveInput,
+	FileArchiveTicket,
+	FileCopyInput,
+	FileCopyResult,
+	FileCount,
+	FileCreateInput,
+	FileEntry,
+	FileExtractInput,
+	FileExtractResult,
+	FileGrepInput,
+	FileGrepResult,
+	FileInfo,
+	FileListResult,
+	FilePathInput,
+	FileReadInput,
+	FileReadResult,
+	FileRemoveInput,
+	FileRenameInput,
+	FileSaveInput,
+	FileSaveResult,
+	FilesHome,
+	FilesWhere,
+	FileTreeInput,
+	FileTreeResult,
+	NeoError,
+} from "@neo/shared";
+import { auditActor, writeAudit } from "../auth/audit.js";
+import type { Context } from "../context.js";
+import { auditPath } from "../files/routes.js";
+import type { FilesService } from "../files/service.js";
+import { router, terminalShellProcedure } from "../trpc.js";
+import { Ok } from "./stub.js";
+
+/**
+ * The file service of this request, unless the terminal is switched off or the host has no files helper. A call with a
+ * terminal session (`where.session`) is about the machine that session runs on; the server finds the machine from the
+ * session, and a change needs the session's controller (`mutating`).
+ */
+export function filesOf(
+	ctx: Context,
+	where: { session?: string; device?: string } = {},
+	mutating = false,
+): FilesService {
+	if (!ctx.deps.config.features.includes("terminal")) {
+		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
+	}
+	if (where.session !== undefined) {
+		const machines = ctx.services.machineFiles;
+		if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");
+		return machines.forCall(where, { mutating });
+	}
+	const service = ctx.services.files;
+	if (!service) throw new NeoError("UNAVAILABLE", "Files are not available");
+	return service;
+}
+
+const audit = (ctx: Context, action: string, target: string) =>
+	writeAudit(ctx.deps.db, ctx.deps.clock(), {
+		...auditActor(ctx),
+		action,
+		target,
+		ip: ctx.ip,
+	});
+
+/** Runs a change and audits it: `files.<action>` when it worked, `files.<action>.failed` when it did not. Paths only, never contents. */
+async function audited<T>(
+	ctx: Context,
+	action: string,
+	target: (service: FilesService | undefined) => string,
+	service: () => FilesService,
+	run: (service: FilesService) => Promise<T>,
+): Promise<T> {
+	let found: FilesService | undefined;
+	try {
+		found = service();
+		const result = await run(found);
+		audit(ctx, `files.${action}`, target(found));
+		return result;
+	} catch (error) {
+		audit(ctx, `files.${action}.failed`, target(found));
+		throw error;
+	}
+}
+
+/**
+ * The file browser next to the terminal (docs/files-browser.md). Every call passes the gate of creating a terminal
+ * session: a signed-in session, the transport rule, and for a change the CSRF token. The
+ * files are those of the login user, with that user's permissions; with a terminal session in the call, those of the
+ * session's machine and its login user (docs/superpowers/specs/vm-files-as-built.md).
+ */
+export const filesRouter = router({
+	home: terminalShellProcedure
+		.input(FilesWhere.optional())
+		.output(FilesHome)
+		.query(({ ctx, input }) => filesOf(ctx, input).home()),
+
+	list: terminalShellProcedure
+		.input(FilePathInput)
+		.output(FileListResult)
+		.query(({ ctx, input }) => filesOf(ctx, input).list(input.path)),
+
+	stat: terminalShellProcedure
+		.input(FilePathInput)
+		.output(FileEntry)
+		.query(({ ctx, input }) => filesOf(ctx, input).stat(input.path)),
+
+	/** The details of one entry, with owner and group. Reads only; not audited, like `list`. */
+	info: terminalShellProcedure
+		.input(FilePathInput)
+		.output(FileInfo)
+		.query(({ ctx, input }) => filesOf(ctx, input).info(input.path)),
+
+	/** The size of a folder. Reads only; not audited, like `list`. */
+	count: terminalShellProcedure
+		.input(FilePathInput)
+		.output(FileCount)
+		.query(({ ctx, input }) => filesOf(ctx, input).count(input.path)),
+
+	read: terminalShellProcedure
+		.input(FileReadInput)
+		.output(FileReadResult)
+		.query(({ ctx, input }) =>
+			filesOf(ctx, input).read(input.path, { noFollow: input.noFollow }),
+		),
+
+	/** The entries below a folder as relative paths (the Assistant's `files_list`). Reads only; not audited, like `list`. */
+	tree: terminalShellProcedure
+		.input(FileTreeInput)
+		.output(FileTreeResult)
+		.query(({ ctx, input }) =>
+			filesOf(ctx, input).tree(input.path, input.maxDepth, input.maxEntries),
+		),
+
+	/** A search in the text files below a folder (the Assistant's `files_grep`). Reads only; not audited, like `list`. */
+	grep: terminalShellProcedure
+		.input(FileGrepInput)
+		.output(FileGrepResult)
+		.query(({ ctx, input }) =>
+			filesOf(ctx, input).grep({
+				path: input.path,
+				pattern: input.pattern,
+				literal: input.literal,
+				glob: input.glob,
+				skip: input.skip,
+				skipEnv: input.skipEnv,
+				maxMatches: input.maxMatches,
+			}),
+		),
+
+	save: terminalShellProcedure
+		.input(FileSaveInput)
+		.output(FileSaveResult)
+		.mutation(async ({ ctx, input }) => {
+			let service: FilesService | undefined;
+			try {
+				service = filesOf(ctx, input, true);
+				const result = await service.save(input);
+				audit(
+					ctx,
+					result.status === "saved" ? "files.write" : "files.write.conflict",
+					auditPath(service, input.path),
+				);
+				return result;
+			} catch (error) {
+				audit(
+					ctx,
+					"files.write.failed",
+					service ? auditPath(service, input.path) : input.path,
+				);
+				throw error;
+			}
+		}),
+
+	/**
+	 * Gets a zip of some entries of a folder ready: the helper plans it (what it holds, what is left out, its exact length),
+	 * so a refusal or a permission problem is said here instead of showing up as a failed download, and the answer carries a
+	 * ticket for `GET /api/files/archive?ticket=` (see files/tickets.ts). Nothing is written.
+	 */
+	archivePrepare: terminalShellProcedure
+		.input(FileArchiveInput)
+		.output(FileArchiveTicket)
+		.mutation(async ({ ctx, input }) => {
+			let service: FilesService | undefined;
+			try {
+				service = filesOf(ctx, input, false);
+				const tickets = ctx.services.archiveTickets;
+				if (!tickets) {
+					throw new NeoError("UNAVAILABLE", "Zip downloads are not available");
+				}
+				const summary = await service.archivePlan({
+					dir: input.dir,
+					names: input.names,
+				});
+				const ticket = tickets.issue(ctx.session.id, {
+					where: {
+						...(input.session === undefined ? {} : { session: input.session }),
+						...(input.device === undefined ? {} : { device: input.device }),
+					},
+					dir: input.dir,
+					names: input.names,
+				});
+				return { ticket, ...summary };
+			} catch (error) {
+				audit(
+					ctx,
+					"files.archive.failed",
+					`${service ? auditPath(service, input.dir) : input.dir} (${input.names.length} items)`,
+				);
+				throw error;
+			}
+		}),
+
+	create: terminalShellProcedure
+		.input(FileCreateInput)
+		.output(Ok)
+		.mutation(({ ctx, input }) =>
+			audited(
+				ctx,
+				input.kind === "dir" ? "mkdir" : "create",
+				(service) => (service ? auditPath(service, input.path) : input.path),
+				() => filesOf(ctx, input, true),
+				async (service) => {
+					await service.create(input.path, input.kind);
+					return { ok: true as const };
+				},
+			),
+		),
+
+	/**
+	 * Unpacks a `.zip` of a folder (docs/files-browser.md, "Zip extraction"). The gate and the confinement are those of
+	 * `create`. With `onConflict: "ask"` the answer lists the names that exist and nothing is written. The audit row has the
+	 * path and the counts: no entry names, no contents.
+	 */
+	extract: terminalShellProcedure
+		.input(FileExtractInput)
+		.output(FileExtractResult)
+		.mutation(async ({ ctx, input }) => {
+			let service: FilesService | undefined;
+			try {
+				service = filesOf(ctx, input, true);
+				const result = await service.extract({
+					path: input.path,
+					target: input.target,
+					onConflict: input.onConflict,
+					removeZip: input.removeZip,
+				});
+				const where = auditPath(service, input.path);
+				if (result.status === "done") {
+					audit(
+						ctx,
+						"files.extract",
+						`${where} (${result.files} files, ${result.dirs} folders, ${result.skippedTotal} skipped, ${result.replaced} replaced)`,
+					);
+				} else {
+					audit(
+						ctx,
+						"files.extract.conflicts",
+						`${where} (${result.total} conflicts)`,
+					);
+				}
+				return result;
+			} catch (error) {
+				audit(
+					ctx,
+					"files.extract.failed",
+					service ? auditPath(service, input.path) : input.path,
+				);
+				throw error;
+			}
+		}),
+
+	/** Copies a file or folder to a new name (nothing is replaced); between the host's side and a share it is refused, like a move. */
+	copy: terminalShellProcedure
+		.input(FileCopyInput)
+		.output(FileCopyResult)
+		.mutation(({ ctx, input }) =>
+			audited(
+				ctx,
+				"copy",
+				(service) =>
+					`${service ? auditPath(service, input.from) : input.from} -> ${service ? auditPath(service, input.to) : input.to}`,
+				() => filesOf(ctx, input, true),
+				(service) => service.copy(input.from, input.to),
+			),
+		),
+
+	rename: terminalShellProcedure
+		.input(FileRenameInput)
+		.output(Ok)
+		.mutation(({ ctx, input }) =>
+			audited(
+				ctx,
+				"rename",
+				(service) =>
+					`${service ? auditPath(service, input.from) : input.from} -> ${service ? auditPath(service, input.to) : input.to}`,
+				() => filesOf(ctx, input, true),
+				async (service) => {
+					await service.rename(input.from, input.to);
+					return { ok: true as const };
+				},
+			),
+		),
+
+	remove: terminalShellProcedure
+		.input(FileRemoveInput)
+		.output(Ok)
+		.mutation(({ ctx, input }) =>
+			audited(
+				ctx,
+				input.recursive ? "delete.recursive" : "delete",
+				(service) => (service ? auditPath(service, input.path) : input.path),
+				() => filesOf(ctx, input, true),
+				async (service) => {
+					await service.remove(input.path, input.recursive);
+					return { ok: true as const };
+				},
+			),
+		),
+});

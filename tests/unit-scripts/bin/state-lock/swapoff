@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "swapoff $*" >>"$STUB_STATE/calls"

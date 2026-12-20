@@ -1,0 +1,4 @@
+{
+	"debug": true,
+	"log-driver": "json-file"
+}

@@ -1,0 +1,125 @@
+import { type DesktopApp, defaultDesktopPrefs } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { AppDialogs } from "./AppDialogs";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+const mocks = vi.hoisted(() => ({
+	features: vi.fn(),
+	update: vi.fn(),
+	sources: vi.fn(),
+	totp: vi.fn(),
+}));
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		features: { list: { query: mocks.features } },
+		totp: { status: { query: mocks.totp } },
+		desktop: {
+			apps: { update: { mutate: mocks.update } },
+			sources: { list: { query: mocks.sources } },
+		},
+	},
+}));
+
+const ROUTED: DesktopApp = {
+	id: "dddddddddddd",
+	title: "NAS",
+	url: "http://192.168.1.50:9999",
+	icon: { kind: "favicon" },
+	route: {
+		routeId: "cccccccccccc",
+		label: "nas",
+		origin: "https://nas.lab.example.test",
+		auth: "neo",
+		access: { kind: "any" },
+		tlsInsecure: false,
+		ip: "192.168.1.50",
+		port: 9999,
+		scheme: "http",
+		disabled: null,
+	},
+	createdAt: 1,
+	updatedAt: 1,
+};
+
+beforeEach(() => {
+	for (const m of Object.values(mocks)) m.mockReset();
+	mocks.features.mockResolvedValue(["desktop", "desktop.services", "gateway"]);
+	mocks.totp.mockResolvedValue({ enabled: false });
+	mocks.update.mockResolvedValue(ROUTED);
+	mocks.sources.mockResolvedValue({
+		publicNames: [],
+		direct: [],
+		candidates: [],
+	});
+});
+
+function renderEdit(prefs = defaultDesktopPrefs()) {
+	const onPrefs = vi.fn();
+	const pin = vi.fn();
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<ToastProvider>
+				<ConfirmProvider>
+					<AppDialogs
+						state={{ kind: "edit", app: ROUTED }}
+						onClose={() => {}}
+						prefs={prefs}
+						onPrefs={onPrefs}
+						url={{ zone: "lab.example.test", panelOrigins: [], routes: [] }}
+						pin={pin}
+					/>
+				</ConfirmProvider>
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+	return { onPrefs, pin };
+}
+
+describe("AppDialogs: where a custom app starts is a preference of its ref", () => {
+	it("saving 'Browser tab' stores it under app:<id>", async () => {
+		const { onPrefs, pin } = renderEdit();
+		await userEvent.selectOptions(
+			await screen.findByLabelText("Open in"),
+			"tab",
+		);
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => expect(onPrefs).toHaveBeenCalledOnce());
+		expect(onPrefs.mock.calls[0]?.[0].overrides["app:dddddddddddd"]).toEqual({
+			openIn: "tab",
+		});
+		expect(pin).not.toHaveBeenCalled();
+	});
+
+	it("the stored choice is shown, and saving 'Desktop window' removes it", async () => {
+		const prefs = {
+			...defaultDesktopPrefs(),
+			overrides: { "app:dddddddddddd": { openIn: "tab" } },
+		} as ReturnType<typeof defaultDesktopPrefs>;
+		const { onPrefs } = renderEdit(prefs);
+		const select = (await screen.findByLabelText(
+			"Open in",
+		)) as HTMLSelectElement;
+		expect(select.value).toBe("tab");
+		await userEvent.selectOptions(select, "window");
+		await userEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => expect(onPrefs).toHaveBeenCalledOnce());
+		expect(onPrefs.mock.calls[0]?.[0].overrides).toEqual({});
+	});
+
+	it("an unchanged default writes no preference", async () => {
+		const { onPrefs } = renderEdit();
+		await userEvent.click(await screen.findByRole("button", { name: "Save" }));
+		await vi.waitFor(() => expect(mocks.update).toHaveBeenCalledOnce());
+		expect(onPrefs).not.toHaveBeenCalled();
+	});
+});

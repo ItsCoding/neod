@@ -1,0 +1,27 @@
+import type { BackupItemView, ItemConfig, RestorePointView } from "@neo/shared";
+import type { MachineFacts, RestoreDraft } from "./model";
+
+/** What the steps of the sheet know besides the draft: the item's restore points and configuration, the machine, and what blocks. */
+export type RestoreContext = {
+	points: RestorePointView[];
+	pointsPending: boolean;
+	pointsError: string | null;
+	config: ItemConfig | undefined;
+	machine: MachineFacts | undefined;
+	/** The share of the repository is not mounted: the reason, or null. */
+	blocker: string | null;
+	/** Why "over the machine" is not possible, or null. */
+	overBlock: string | null;
+	/** The pools that can hold the restored disks; the choice is shown only with more than one. */
+	pools: readonly string[];
+	zone: string | undefined;
+	/** The files picked in Browse, when the sheet was opened from there. */
+	paths: readonly string[];
+};
+
+export type StepProps = {
+	item: BackupItemView;
+	draft: RestoreDraft;
+	update: (patch: Partial<RestoreDraft>) => void;
+	ctx: RestoreContext;
+};

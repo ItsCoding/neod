@@ -1,0 +1,1682 @@
+/* Desktop view chrome: wallpaper, menu bar, window frames, Dock, launcher skin.
+   Built on the app's design tokens (styles/tokens.css); the look follows docs/design/desktop-mocks/a (variant A).
+   Stacking: wall 0, window layer 10 (one stacking context, windows 1..N inside), menu bar and Dock 50;
+   portalled dialogs 110, menus 120, toasts 130 and tooltips 140 stay above everything. */
+
+.wm-desktop {
+	--wm-bar-h: 28px;
+	--wm-title-h: 38px;
+	--wm-glass: color-mix(in srgb, var(--surface-2) 62%, transparent);
+	--wm-glass-line: color-mix(in srgb, var(--fg) 14%, transparent);
+	position: fixed;
+	inset: 0;
+	overflow: hidden;
+	background: var(--bg);
+	color: var(--fg);
+	user-select: none;
+}
+.wm-desktop input,
+.wm-desktop textarea,
+.wm-body,
+.wm-body * {
+	user-select: text;
+}
+.wm-wall {
+	position: absolute;
+	inset: 0;
+	z-index: 0;
+	background:
+		radial-gradient(
+			900px 600px at 78% 18%,
+			rgba(var(--accent-rgb), 0.22),
+			transparent 60%
+		),
+		radial-gradient(
+			800px 600px at 15% 85%,
+			rgba(139, 92, 246, 0.16),
+			transparent 60%
+		),
+		radial-gradient(
+			600px 400px at 50% 55%,
+			rgba(45, 212, 191, 0.07),
+			transparent 70%
+		),
+		linear-gradient(160deg, var(--surface-2), var(--bg) 60%, var(--surface));
+}
+.wm-wall[data-wall="neo"]::after {
+	content: "neod";
+	position: absolute;
+	right: 56px;
+	bottom: 120px;
+	font: 700 120px / 1 var(--font-sans);
+	letter-spacing: -0.06em;
+	color: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+/* ---- menu bar ---- */
+.wm-menubar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 50;
+	height: var(--wm-bar-h);
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 0 8px;
+	background: color-mix(in srgb, var(--bg) 58%, transparent);
+	-webkit-backdrop-filter: blur(24px) saturate(1.6);
+	backdrop-filter: blur(24px) saturate(1.6);
+	border-bottom: 1px solid var(--wm-glass-line);
+	font-size: 12.5px;
+}
+.mb-b {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 22px;
+	padding: 0 9px;
+	border-radius: 5px;
+	color: var(--fg);
+	white-space: nowrap;
+	background: none;
+	border: 0;
+	font: inherit;
+	cursor: default;
+}
+button.mb-b:hover,
+button.mb-b[data-state="open"] {
+	background: color-mix(in srgb, var(--fg) 13%, transparent);
+}
+button.mb-b:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.mb-app {
+	font-weight: 700;
+}
+.mb-app.is-idle {
+	color: var(--fg-2);
+}
+.mb-logo {
+	padding: 0 8px;
+}
+.mb-mark {
+	width: 18px;
+	height: 18px;
+	color: var(--fg);
+	display: grid;
+	place-items: center;
+}
+.mb-mark .logo-mark {
+	width: 100%;
+	height: 100%;
+}
+.mb-sp {
+	flex: 1;
+}
+.mb-b .i {
+	width: 14px;
+	height: 14px;
+}
+.mb-n {
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+}
+.mb-b.is-bad {
+	color: var(--bad);
+}
+.mb-b.is-warn {
+	color: var(--warn);
+}
+.mb-b.is-ok .i {
+	color: var(--ok);
+}
+.mb-count {
+	min-width: 14px;
+	height: 14px;
+	padding: 0 3px;
+	border-radius: 99px;
+	background: var(--bad);
+	color: #fff;
+	font-size: 9.5px;
+	line-height: 14px;
+	font-weight: 700;
+	text-align: center;
+}
+.mb-av {
+	padding: 0 4px;
+}
+.wm-clock {
+	padding: 0 9px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* ---- window layer ---- */
+/* Landmarks (header, aside) around the menu bar and the Dock: they own no box, their children keep their place. */
+.wm-landmark {
+	display: contents;
+}
+.wm-windows {
+	position: absolute;
+	top: var(--wm-bar-h);
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 10;
+	isolation: isolate;
+	overflow: hidden;
+}
+
+/* The frame is positioned with left/top/width/height only: no transform, filter or contain, so position:fixed
+   descendants and Radix popper placement stay correct. */
+.wm-win {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	box-shadow:
+		0 0 0 0.5px rgba(0, 0, 0, 0.6),
+		0 14px 40px rgba(0, 0, 0, 0.35);
+	overflow: hidden;
+	animation: wm-open 0.16s var(--ease);
+}
+.wm-win[hidden] {
+	display: none;
+}
+.wm-win.is-focus {
+	box-shadow:
+		0 0 0 0.5px rgba(0, 0, 0, 0.7),
+		0 28px 80px rgba(0, 0, 0, 0.5);
+	border-color: color-mix(in srgb, var(--fg) 30%, var(--line-2));
+}
+.wm-win.is-max {
+	border-radius: 0;
+	border-left: 0;
+	border-right: 0;
+}
+@keyframes wm-open {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+.wm-bar {
+	flex: none;
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: var(--wm-title-h);
+	padding: 0 12px;
+	background: color-mix(in srgb, var(--surface-2) 88%, transparent);
+	border-bottom: 1px solid var(--line);
+	user-select: none;
+	cursor: default;
+	touch-action: none;
+}
+.wm-win:not(.is-focus) .wm-bar {
+	background: color-mix(in srgb, var(--surface) 90%, transparent);
+}
+.wm-win:not(.is-focus) .wm-title {
+	color: var(--fg-3);
+}
+.wm-lights {
+	display: flex;
+	gap: 8px;
+	z-index: 2;
+}
+.wm-tl {
+	width: 13px;
+	height: 13px;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	padding: 0;
+	border: 0;
+	color: rgba(0, 0, 0, 0.65);
+	cursor: default;
+}
+.wm-tl .i {
+	width: 9px;
+	height: 9px;
+	opacity: 0;
+	stroke-width: 2.8;
+}
+.wm-lights:hover .wm-tl .i,
+.wm-tl:focus-visible .i {
+	opacity: 1;
+}
+.wm-tl:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.wm-tl-r {
+	background: #ff5f57;
+}
+.wm-tl-y {
+	background: #febc2e;
+}
+.wm-tl-g {
+	background: #28c840;
+}
+.wm-win:not(.is-focus) .wm-tl {
+	background: var(--line-2);
+}
+.wm-win:not(.is-focus) .wm-lights:hover .wm-tl-r {
+	background: #ff5f57;
+}
+.wm-win:not(.is-focus) .wm-lights:hover .wm-tl-y {
+	background: #febc2e;
+}
+.wm-win:not(.is-focus) .wm-lights:hover .wm-tl-g {
+	background: #28c840;
+}
+/* The slim title bar (native UI spec 5): lights, the sidebar toggle, then the screen title, left aligned. */
+.wm-lead {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex: none;
+}
+/* With the sidebar open its column reaches up under the lights: the toggle sits at the column's right edge. */
+.wm-lead[data-side="open"] {
+	align-self: stretch;
+	width: 232px;
+	justify-content: space-between;
+	margin: 0 0 0 -12px;
+	padding: 0 8px 0 12px;
+	box-sizing: border-box;
+	background: var(--raised);
+	border-right: 1px solid var(--line);
+}
+.wm-side-tg {
+	flex: none;
+}
+.wm-title {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	text-align: left;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--fg-2);
+	pointer-events: none;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.wm-actions {
+	margin-left: auto;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.wm-btn {
+	width: 24px;
+	height: 24px;
+	border-radius: 6px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	background: none;
+	color: var(--fg-3);
+}
+.wm-btn:hover,
+.wm-btn[data-state="open"] {
+	background: var(--hover);
+	color: var(--fg);
+}
+.wm-btn:focus-visible,
+.wm-chip:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.wm-chip {
+	height: 22px;
+	padding: 0 8px;
+	border-radius: 6px;
+	border: 1px solid var(--line-2);
+	background: var(--surface);
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+
+.wm-body {
+	flex: 1;
+	min-height: 0;
+	position: relative;
+	overflow: auto;
+	background: var(--surface);
+}
+/* The body takes the page padding class (`view`), without the page's footer room and entry animation. */
+.wm-body.view {
+	padding: 16px 18px 20px;
+	animation: none;
+}
+.wm-skeleton {
+	height: 100%;
+	min-height: 80px;
+	border-radius: 8px;
+	background: linear-gradient(
+		90deg,
+		var(--surface-2),
+		var(--hover),
+		var(--surface-2)
+	);
+	background-size: 200% 100%;
+	animation: wm-shimmer 1.4s linear 3;
+	opacity: 0.6;
+}
+@keyframes wm-shimmer {
+	to {
+		background-position: -200% 0;
+	}
+}
+
+/* Per-window overlay layer (spec 9.2): the containing block for position:fixed dialogs, menus and tooltips of
+   the page, clipped to the window. It sits below the title bar, so a window with an open dialog still moves. */
+.wm-win .wm-layer {
+	position: absolute;
+	top: var(--wm-title-h);
+	left: 0;
+	right: 0;
+	bottom: 0;
+	overflow: hidden;
+	contain: layout paint;
+	pointer-events: none;
+	z-index: 15;
+}
+.wm-win .wm-layer > * {
+	pointer-events: auto;
+}
+.wm-win.is-chromeless .wm-layer {
+	top: 0;
+}
+
+/* Fill mode: the title bar hides, a 6 px strip at the top reveals it. */
+.wm-reveal {
+	display: none;
+}
+.wm-win.is-chromeless .wm-bar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 40;
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.12s;
+}
+.wm-win.is-chromeless .wm-reveal {
+	display: block;
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: 6px;
+	z-index: 41;
+}
+.wm-win.is-chromeless:has(.wm-reveal:hover) .wm-bar,
+.wm-win.is-chromeless .wm-bar:hover,
+.wm-win.is-chromeless .wm-bar:focus-within {
+	opacity: 1;
+	pointer-events: auto;
+}
+
+/* Resize handles. */
+.wm-rz {
+	position: absolute;
+	z-index: 30;
+	touch-action: none;
+}
+.wm-rz-n {
+	top: 0;
+	left: 10px;
+	right: 10px;
+	height: 5px;
+	cursor: ns-resize;
+}
+.wm-rz-s {
+	bottom: 0;
+	left: 10px;
+	right: 10px;
+	height: 5px;
+	cursor: ns-resize;
+}
+.wm-rz-e {
+	right: 0;
+	top: 10px;
+	bottom: 10px;
+	width: 5px;
+	cursor: ew-resize;
+}
+.wm-rz-w {
+	left: 0;
+	top: 10px;
+	bottom: 10px;
+	width: 5px;
+	cursor: ew-resize;
+}
+.wm-rz-ne {
+	right: 0;
+	top: 0;
+	width: 12px;
+	height: 12px;
+	cursor: nesw-resize;
+}
+.wm-rz-nw {
+	left: 0;
+	top: 0;
+	width: 12px;
+	height: 12px;
+	cursor: nwse-resize;
+}
+.wm-rz-se {
+	right: 0;
+	bottom: 0;
+	width: 14px;
+	height: 14px;
+	cursor: nwse-resize;
+}
+.wm-rz-sw {
+	left: 0;
+	bottom: 0;
+	width: 12px;
+	height: 12px;
+	cursor: nesw-resize;
+}
+
+.wm-snap {
+	position: absolute;
+	z-index: 5000;
+	border-radius: 10px;
+	background: rgba(var(--accent-rgb), 0.16);
+	border: 2px solid var(--accent-line);
+	pointer-events: none;
+	transition:
+		left 0.12s,
+		top 0.12s,
+		width 0.12s,
+		height 0.12s;
+}
+/* While a window is dragged or resized, frames under the pointer must not swallow the moves. */
+.wm-dragging {
+	cursor: grabbing;
+}
+.wm-dragging iframe {
+	pointer-events: none;
+}
+
+/* Crash card of the per-window error boundary. */
+.wm-crash {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	text-align: center;
+	padding: 24px;
+	color: var(--fg-2);
+}
+.wm-crash h3 {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--fg);
+}
+.wm-crash p {
+	font-size: 13px;
+	max-width: 36ch;
+	word-break: break-word;
+}
+.wm-crash-actions {
+	display: flex;
+	gap: 8px;
+	margin-top: 8px;
+}
+.wm-gone {
+	padding: 24px;
+}
+/* An address that is no page of neo: a card over the shell, which is up behind it on the start app. */
+.shell-gone {
+	position: fixed;
+	inset: 0;
+	z-index: 5200;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+}
+.shell-gone .empty {
+	pointer-events: auto;
+	max-width: min(360px, calc(100vw - 32px));
+	padding: 20px;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	color: var(--fg);
+	box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+
+/* ---- placeholder apps (M2) ---- */
+.wm-demo {
+	height: 100%;
+}
+.wm-demo-center {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+}
+.wm-demo-count {
+	font-size: 44px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+}
+.wm-demo-note {
+	width: 100%;
+	height: 100%;
+	resize: none;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: var(--fg);
+	font: inherit;
+}
+
+/* ---- Dock ---- */
+.wm-dock {
+	position: absolute;
+	z-index: 50;
+	display: flex;
+	align-items: flex-end;
+	gap: 6px;
+	padding: 8px 10px 10px;
+	border-radius: 22px;
+	background: var(--wm-glass);
+	-webkit-backdrop-filter: blur(26px) saturate(1.5);
+	backdrop-filter: blur(26px) saturate(1.5);
+	border: 1px solid var(--wm-glass-line);
+	box-shadow:
+		0 10px 40px rgba(0, 0, 0, 0.4),
+		inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.wm-dock-bottom {
+	bottom: 10px;
+	left: 50%;
+	transform: translateX(-50%);
+}
+.wm-dock-left,
+.wm-dock-right {
+	top: calc(50% + var(--wm-bar-h) / 2);
+	transform: translateY(-50%);
+	flex-direction: column;
+	align-items: center;
+	padding: 10px 8px;
+	max-height: calc(100% - var(--wm-bar-h) - 24px);
+}
+.wm-dock-left {
+	left: 10px;
+}
+.wm-dock-right {
+	right: 10px;
+}
+/* Auto-hide: the Dock slides away and leaves a 6 px sliver at its edge; hover, focus or an open menu bring it back. */
+.wm-dock {
+	transition: translate 0.18s var(--ease);
+}
+.wm-dock-bottom[data-autohide="true"]:not(:hover):not(:focus-within):not(
+	[data-menu]
+) {
+	translate: 0 calc(100% + 4px);
+}
+.wm-dock-left[data-autohide="true"]:not(:hover):not(:focus-within):not(
+	[data-menu]
+) {
+	translate: calc(-100% - 4px) 0;
+}
+.wm-dock-right[data-autohide="true"]:not(:hover):not(:focus-within):not(
+	[data-menu]
+) {
+	translate: calc(100% + 4px) 0;
+}
+.dk-slot {
+	position: relative;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+}
+.dk-anchor {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+.dk {
+	position: relative;
+	width: var(--dk, 52px);
+	height: var(--dk, 52px);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: flex-end;
+	padding: 0;
+	border: 0;
+	background: none;
+	transition:
+		width 0.08s ease-out,
+		height 0.08s ease-out;
+}
+.dk:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 3px;
+	border-radius: 14px;
+}
+.dk-t {
+	width: 100%;
+	aspect-ratio: 1;
+	border-radius: 22%;
+	display: grid;
+	place-items: center;
+	color: #fff;
+	box-shadow:
+		0 2px 8px rgba(0, 0, 0, 0.35),
+		inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.dk-t .i {
+	width: 55%;
+	height: 55%;
+	stroke-width: 1.8;
+}
+.dk-run {
+	position: absolute;
+	bottom: -7px;
+	width: 4px;
+	height: 4px;
+	border-radius: 50%;
+	background: var(--fg);
+	opacity: 0;
+}
+.dk.run .dk-run {
+	opacity: 0.85;
+}
+.dk[aria-pressed="true"] .dk-run {
+	background: var(--accent);
+	opacity: 1;
+}
+.wm-dock-left .dk-run {
+	bottom: auto;
+	left: -7px;
+}
+.wm-dock-right .dk-run {
+	bottom: auto;
+	right: -7px;
+}
+.dk-tip {
+	position: absolute;
+	bottom: calc(100% + 12px);
+	left: 50%;
+	transform: translateX(-50%);
+	padding: 3px 9px;
+	border-radius: 6px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	font-size: 12px;
+	white-space: nowrap;
+	pointer-events: none;
+	opacity: 0;
+	transition: opacity 0.1s;
+}
+.dk:hover .dk-tip,
+.dk:focus-visible .dk-tip {
+	opacity: 1;
+}
+.wm-dock-left .dk-tip,
+.wm-dock-right .dk-tip {
+	bottom: auto;
+	top: 50%;
+	transform: translateY(-50%);
+}
+.wm-dock-left .dk-tip {
+	left: calc(100% + 12px);
+}
+.wm-dock-right .dk-tip {
+	left: auto;
+	right: calc(100% + 12px);
+}
+.dk-sep {
+	border: 0;
+	width: 1px;
+	height: auto;
+	flex: none;
+	align-self: stretch;
+	margin: 6px 3px;
+	background: var(--wm-glass-line);
+}
+.wm-dock-left .dk-sep,
+.wm-dock-right .dk-sep {
+	width: auto;
+	height: 1px;
+	margin: 3px 6px;
+}
+.dk.min {
+	width: calc(var(--dk, 52px) * 0.85);
+	height: calc(var(--dk, 52px) * 0.85);
+}
+.dk.min .dk-t {
+	opacity: 0.85;
+	border-radius: 12px;
+}
+.dk-badge {
+	position: absolute;
+	top: -4px;
+	right: -4px;
+	min-width: 16px;
+	height: 16px;
+	border-radius: 99px;
+	background: var(--bad);
+	color: #fff;
+	font-size: 10px;
+	font-weight: 700;
+	display: grid;
+	place-items: center;
+	padding: 0 4px;
+}
+.dk-tone-blue {
+	background: linear-gradient(160deg, #5aa0ff, #2347c8);
+}
+.dk-tone-purple {
+	background: linear-gradient(160deg, #a78bfa, #6d3df0);
+}
+.dk-tone-teal {
+	background: linear-gradient(160deg, #2dd4bf, #0d8a7a);
+}
+.dk-tone-gray {
+	background: linear-gradient(160deg, #6b7280, #374151);
+}
+.dk-tone-orange {
+	background: linear-gradient(160deg, #fb923c, #d9480f);
+}
+.dk-tone-green {
+	background: linear-gradient(160deg, #4ade80, #15803d);
+}
+
+/* ---- an app's own icon (milestone AI) ----
+   The picture sits on a plain, slightly tinted tile instead of the tone gradient, so a transparent or dark logo stays
+   visible in both themes. The box is the tile's (square, sized by its parent): the picture never changes the layout,
+   whether it has loaded, failed or is still on its way. */
+.ai-img {
+	display: block;
+	width: 68%;
+	height: 68%;
+	object-fit: contain;
+	border-radius: 10%;
+	user-select: none;
+	pointer-events: none;
+}
+.dk-t:has(> .ai-img),
+.dw-mini:has(> .ai-img),
+.wm-spot .pal-item .tile:has(> .ai-img) {
+	background: color-mix(in srgb, #fff 93%, var(--fg) 7%);
+}
+.wm-title .ai-img {
+	display: inline-block;
+	width: 14px;
+	height: 14px;
+	margin-right: 6px;
+	vertical-align: -3px;
+	border-radius: 3px;
+}
+.br-app .ai-img {
+	width: 28px;
+	height: 28px;
+	border-radius: 6px;
+}
+
+/* ---- launcher (Spotlight skin over the shared palette styles) ---- */
+.wm-spot-scrim {
+	background: rgba(0, 0, 0, 0.28);
+}
+.wm-spot {
+	background: color-mix(in srgb, var(--surface) 86%, transparent);
+	-webkit-backdrop-filter: blur(30px) saturate(1.6);
+	backdrop-filter: blur(30px) saturate(1.6);
+	border-radius: 16px;
+}
+.wm-spot .pal-item .tile {
+	display: grid;
+	place-items: center;
+	color: #fff;
+}
+/* An untoned row gets the plain surface; a toned row shows its app's colour (.dk-tone-*), and an app's own picture keeps
+   its light tile (see .wm-spot .pal-item .tile:has(> .ai-img) above). */
+.wm-spot .pal-item .tile:not(.dk-t, :has(> .ai-img)) {
+	background: var(--surface-2);
+}
+/* The Dock's toned tile (.dk-t) is 100% wide and square. Unlayered, it beats the palette's 26 px rule in components.css,
+   so a row would show the tile full width and push its label out. Restore the palette's size here. */
+.wm-spot .pal-item .tile.dk-t {
+	width: 26px;
+	height: 26px;
+	aspect-ratio: auto;
+	border-radius: 6px;
+}
+.wm-spot .pal-item .tile.dk-t .i {
+	width: 14px;
+	height: 14px;
+}
+
+/* Animations "off" stops all motion; "reduced" keeps the Dock's but not the windows'. */
+.wm-desktop.no-anim .wm-win,
+.wm-desktop.no-anim .dk,
+.wm-desktop.no-anim .wm-dock,
+.wm-desktop.no-anim .wm-snap,
+.wm-desktop.reduce-anim .wm-win,
+.wm-desktop.reduce-anim .wm-snap {
+	transition: none;
+	animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	.wm-desktop .wm-win,
+	.wm-desktop .dk,
+	.wm-desktop .wm-dock,
+	.wm-desktop .wm-snap {
+		transition: none;
+		animation: none;
+	}
+}
+
+/* ---- built-in apps in windows (M3) ---- */
+/* The window router's wrapper only watches clicks; it takes no box of its own. */
+.wm-router {
+	display: contents;
+}
+/* A terminal fills its window. */
+.wm-body.view:has(.trm-ws) {
+	padding: 0;
+	overflow: hidden;
+}
+.wm-body .trm-ws {
+	height: 100%;
+	min-height: 0;
+	border: 0;
+	border-radius: 0;
+}
+/* The Files window: the browser fills the body and scrolls in its own panes (M4). */
+.wm-body.view:has(.fb-win) {
+	padding: 0;
+	overflow: hidden;
+}
+
+/* The console window: the screen grows with the window. */
+.wm-body.view:has(.mch-cwin) {
+	padding: 10px 12px;
+	overflow: hidden;
+}
+.mch-cwin,
+.mch-console.is-window {
+	height: 100%;
+}
+.mch-console.is-window .mch-stagewrap {
+	flex: 1;
+	min-height: 0;
+	position: relative;
+}
+.mch-console.is-window .mch-vnc {
+	height: 100%;
+	min-height: 0;
+}
+/* Fill window (spec 9.7): the console covers the whole window body, its toolbar slides in from the top edge. */
+.wm-win.is-chromeless .wm-body {
+	overflow: hidden;
+}
+.mch-console.is-fill {
+	position: absolute;
+	inset: 0;
+	z-index: 100;
+	gap: 0;
+	background: #000;
+}
+.mch-console.is-fill .mch-stagewrap {
+	flex: 1;
+	min-height: 0;
+	position: relative;
+}
+.mch-console.is-fill .mch-stage,
+.mch-console.is-fill .mch-vnc {
+	height: 100%;
+	min-height: 0;
+	border: 0;
+	border-radius: 0;
+}
+.mch-console.is-fill .mch-chint,
+.mch-console.is-fill .mch-landscape {
+	display: none !important;
+}
+.mch-console.is-fill .mch-ctool {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 8;
+	padding: 6px 12px;
+	color: #d6d9de;
+	background: rgba(12, 14, 18, 0.88);
+	-webkit-backdrop-filter: blur(8px);
+	backdrop-filter: blur(8px);
+	transform: translateY(-110%);
+	transition: transform 0.15s;
+}
+.mch-console.is-fill .mch-reveal {
+	position: absolute;
+	top: 6px;
+	left: 0;
+	right: 0;
+	height: 8px;
+	z-index: 9;
+}
+.mch-console.is-fill .mch-reveal:hover + .mch-ctool,
+.mch-console.is-fill .mch-ctool:hover,
+.mch-console.is-fill .mch-ctool:focus-within,
+.mch-console.is-fill .mch-ctool:has([data-state="open"]) {
+	transform: none;
+}
+.mch-captured {
+	color: var(--warn);
+	font-size: 12px;
+	white-space: nowrap;
+}
+.wm-win:fullscreen {
+	border-radius: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+	.mch-console.is-fill .mch-ctool {
+		transition: none;
+	}
+}
+
+/* ---- service windows and the Browser app (M6) ---- */
+.wm-body.view:has(.wv-win, .br) {
+	padding: 0;
+	overflow: hidden;
+}
+.wv-win,
+.br {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+/* A web app window runs in an app frame (native UI B1.2): the address strip and the page stack in its one column. */
+.nx-frame[data-app-frame^="svc:"] > .nx-main {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.nx-frame[data-app-frame^="svc:"] .wv-win {
+	flex: 1;
+	height: auto;
+}
+.wv {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	background: var(--surface);
+}
+.wv-frame {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+.wv-note {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	overflow: auto;
+	padding: 16px;
+	background: var(--surface);
+}
+.wv-wait {
+	padding: 24px;
+}
+.wv-bar,
+.br-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--line);
+}
+.wv-host {
+	font-size: 12.5px;
+}
+.wv-tag {
+	font-size: 11px;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	border: 1px solid var(--line);
+}
+.br-tabs {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 6px 10px 0;
+	overflow-x: auto;
+}
+.br-tab {
+	display: flex;
+	align-items: center;
+	max-width: 180px;
+	border-radius: 8px 8px 0 0;
+	background: var(--surface-2);
+}
+.br-tab[data-active] {
+	background: var(--hover);
+	box-shadow: inset 0 -2px 0 var(--accent);
+}
+/* The strip in the window's title bar (native UI B1.1): compact tabs, no extra padding, the bar's own height. */
+.wm-titlebar .br-tabs {
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	align-self: stretch;
+	align-items: center;
+	scrollbar-width: none;
+}
+.wm-titlebar .br-tab {
+	flex: none;
+	border-radius: 7px;
+	height: 26px;
+	max-width: 168px;
+	background: transparent;
+}
+.wm-titlebar .br-tab:hover {
+	background: var(--hover);
+}
+.wm-titlebar .br-tab[data-active] {
+	background: var(--surface-2);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.wm-titlebar .br-tab-b {
+	padding: 4px 2px 4px 10px;
+}
+.br-tab-b {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 4px 6px 10px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-align: left;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+.br-tab-x {
+	display: grid;
+	place-items: center;
+	padding: 4px;
+	background: none;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+}
+.br-url {
+	flex: 1;
+	min-width: 0;
+	padding: 5px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--line-2);
+	background: transparent;
+	color: inherit;
+	font-size: 12.5px;
+}
+.br-body {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+}
+.br-page {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: auto;
+}
+.br-page[hidden] {
+	display: none;
+}
+.br-page > .wv {
+	flex: 1;
+}
+/* The Browser in its app frame (a window, or full screen on the phone): the frame's one column holds it whole. */
+.nx-frame[data-app-frame="browser"] > .nx-main {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+.nx-frame[data-app-frame="browser"] .br {
+	flex: 1;
+	height: auto;
+}
+/* The Browser on the phone (native UI B1.4): no page padding or scrolling of the phone's own (the Browser has its top bar
+   and its pages scroll themselves), the start page as a 2-column grid, and the tab sheet as a list of rows. */
+.nx-scroll:has(> .br) {
+	padding: 0;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+.nx-scroll > .br {
+	flex: 1;
+}
+.nx-frame[data-layout="compact"] .br-start {
+	padding: 16px;
+}
+.nx-frame[data-layout="compact"] .br-apps {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.nx-frame[data-layout="compact"] .br-bar {
+	padding: 6px 10px;
+}
+.nx-frame[data-layout="compact"] .br-url {
+	min-height: 40px;
+	font-size: 16px;
+}
+/* Touch targets of a web app's address strip on the phone. */
+.nx-frame[data-layout="compact"] .wv-bar {
+	padding: 4px 10px;
+}
+.nx-frame[data-layout="compact"] .wv-bar .btn-icon {
+	width: 40px;
+	height: 40px;
+}
+.br-tabs.is-list {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
+	padding: 0;
+	overflow: visible;
+}
+.br-tabs.is-list .br-tab {
+	max-width: none;
+	border-radius: var(--r-md);
+	border: 1px solid var(--line);
+}
+.br-tabs.is-list .br-tab-b {
+	padding: 12px 8px 12px 12px;
+	font-size: 15px;
+}
+.br-tabs.is-list .br-tab-x {
+	width: 44px;
+	height: 44px;
+}
+.br-start {
+	padding: 24px;
+	max-width: 760px;
+}
+.br-apps {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	gap: 10px;
+	margin: 12px 0;
+}
+.br-app {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	padding: 12px;
+	border-radius: 10px;
+	border: 1px solid var(--line-2);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.br-app span {
+	font-size: 11.5px;
+	opacity: 0.7;
+	overflow-wrap: anywhere;
+}
+
+/* ---- App Drawer (Launchpad style, spec 9.4) ---- */
+.wm-drawer-scrim {
+	background: color-mix(in srgb, var(--bg) 55%, rgba(0, 0, 0, 0.45));
+	backdrop-filter: blur(18px);
+}
+.wm-drawer {
+	position: fixed;
+	inset: 32px max(24px, 7vw);
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	color: var(--fg);
+	outline: none;
+	user-select: none;
+}
+.dw-head {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	justify-content: center;
+}
+.dw-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 0 1 420px;
+	padding: 0 12px;
+	height: 38px;
+	border-radius: 999px;
+	background: var(--wm-glass);
+	border: 1px solid var(--wm-glass-line);
+}
+.dw-search input {
+	flex: 1;
+	min-width: 0;
+	background: transparent;
+	border: 0;
+	outline: 0;
+	color: inherit;
+	font: inherit;
+	user-select: text;
+}
+.dw-search:focus-within {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.dw-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 34px;
+	padding: 0 12px;
+	border-radius: 999px;
+	border: 1px solid var(--wm-glass-line);
+	background: var(--wm-glass);
+	color: inherit;
+	font: inherit;
+	font-size: 13px;
+	cursor: pointer;
+}
+.dw-btn.is-primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: #fff;
+}
+.dw-btn:focus-visible,
+.dw-item:focus-visible,
+.dw-more:focus-visible,
+.dw-link:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.dw-grid {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 4px 8px 24px;
+}
+.dw-h {
+	margin: 18px 4px 8px;
+	font-size: 12px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	opacity: 0.7;
+}
+.dw-icons {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+	gap: 14px 10px;
+}
+.dw-slot {
+	position: relative;
+	display: flex;
+	justify-content: center;
+}
+.dw-item {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 10px 6px;
+	border: 0;
+	border-radius: 14px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+.dw-item:hover {
+	background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.dw-item.is-drag {
+	opacity: 0.45;
+}
+.dw-item .dk-t,
+.wm-dicon .dk-t {
+	width: 56px;
+}
+.dw-t {
+	max-width: 100%;
+	font-size: 12.5px;
+	line-height: 1.25;
+	text-align: center;
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.dw-more {
+	position: absolute;
+	top: 2px;
+	right: 6px;
+	width: 22px;
+	height: 22px;
+	display: grid;
+	place-items: center;
+	border: 0;
+	border-radius: 50%;
+	background: var(--wm-glass);
+	color: inherit;
+	cursor: pointer;
+	opacity: 0;
+}
+.dw-slot:hover .dw-more,
+.dw-more:focus-visible {
+	opacity: 1;
+}
+.dw-anchor {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+.dw-folder-t {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 3px;
+	padding: 7px;
+	background: color-mix(in srgb, var(--fg) 22%, transparent);
+	box-shadow: inset 0 0 0 1px var(--wm-glass-line);
+}
+.dw-mini {
+	display: grid;
+	place-items: center;
+	border-radius: 28%;
+	color: #fff;
+	aspect-ratio: 1;
+}
+.dw-folder.is-open {
+	background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.dw-panel {
+	min-width: 0;
+	margin: 12px 0 4px;
+	padding: 12px;
+	border-radius: 16px;
+	background: var(--wm-glass);
+	border: 1px solid var(--wm-glass-line);
+}
+.dw-panel-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.dw-panel-h input {
+	flex: 1;
+	min-width: 0;
+	height: 32px;
+	padding: 0 10px;
+	border-radius: 8px;
+	border: 1px solid var(--wm-glass-line);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-weight: 600;
+	user-select: text;
+}
+.dw-empty {
+	text-align: center;
+	opacity: 0.7;
+	padding: 24px 0;
+}
+.dw-link {
+	background: none;
+	border: 0;
+	padding: 4px 2px;
+	color: var(--accent);
+	font: inherit;
+	font-size: 13px;
+	cursor: pointer;
+	text-decoration: underline;
+}
+
+/* ---- icons on the desktop (spec 9.4) ---- */
+.wm-icons {
+	position: absolute;
+	inset: 0;
+	z-index: 0;
+	pointer-events: none;
+}
+.wm-dicon-slot {
+	position: absolute;
+	width: 96px;
+	pointer-events: auto;
+}
+.wm-dicon {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	width: 100%;
+	padding: 6px 4px;
+	border: 0;
+	border-radius: 10px;
+	background: transparent;
+	color: #fff;
+	font: inherit;
+	cursor: default;
+	touch-action: none;
+}
+.wm-dicon:hover,
+.wm-dicon:focus-visible {
+	background: rgba(255, 255, 255, 0.16);
+	outline: none;
+}
+.wm-dicon:focus-visible {
+	box-shadow: 0 0 0 2px var(--accent);
+}
+.wm-dicon[data-dragging] {
+	opacity: 0.8;
+	z-index: 1;
+}
+.wm-dicon-t {
+	max-width: 100%;
+	font-size: 12px;
+	line-height: 1.2;
+	text-align: center;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+	overflow-wrap: anywhere;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+/* ---- Add app and Customize dialogs ---- */
+.ap-form {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.ap-icons {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(34px, 1fr));
+	gap: 4px;
+	min-width: 0;
+	margin: 0;
+	max-height: 132px;
+	overflow: auto;
+	padding: 4px;
+	border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+	border-radius: 8px;
+}
+.ap-icon {
+	display: grid;
+	place-items: center;
+	height: 34px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: inherit;
+	cursor: pointer;
+}
+.ap-icon:hover {
+	background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.ap-icon.is-on {
+	background: var(--accent);
+	color: #fff;
+}
+.ap-route {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+.ap-route legend {
+	font-weight: 600;
+	margin-bottom: 8px;
+	padding: 0;
+}
+.ap-cand ul {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.ap-cand li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+/* The screen's own title-bar content (session tabs, browser tabs) and its actions (native UI spec 5). */
+.wm-titlebar {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	overflow: hidden;
+}
+.wm-screen-acts {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+
+/* ---- unencrypted connection: a note right under the menu bar, above the windows ---- */
+.wm-banner {
+	position: absolute;
+	top: var(--wm-bar-h);
+	left: 0;
+	right: 0;
+	z-index: 40;
+	display: flex;
+	justify-content: center;
+	padding: 8px 12px 0;
+	pointer-events: none;
+}
+.wm-banner .banner {
+	pointer-events: auto;
+	max-width: 640px;
+}
+
+/* ---- light theme: softer shadows and a scrim that does not black out the wall ---- */
+html[data-theme="light"] .wm-win {
+	box-shadow:
+		0 0 0 0.5px rgba(0, 0, 0, 0.18),
+		0 12px 32px rgba(20, 20, 30, 0.14);
+}
+html[data-theme="light"] .wm-win.is-focus {
+	box-shadow:
+		0 0 0 0.5px rgba(0, 0, 0, 0.28),
+		0 24px 60px rgba(20, 20, 30, 0.22);
+}
+html[data-theme="light"] .wm-spot-scrim {
+	background: rgba(10, 10, 10, 0.18);
+}
+
+/* ---- About neo: one centred stack; the logo tile follows the theme (the mark is drawn in the page's own colours) ---- */
+.about {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	text-align: center;
+}
+.about-mark {
+	width: 56px;
+	height: 56px;
+	color: var(--fg);
+	display: grid;
+	place-items: center;
+	margin-bottom: 4px;
+}
+.about-mark .logo-mark {
+	width: 100%;
+	height: 100%;
+}
+.about-name {
+	font-size: 20px;
+	letter-spacing: -0.01em;
+}
+.about-line {
+	color: var(--fg-2);
+}
+.about-links {
+	list-style: none;
+	margin: 8px 0 0;
+	padding: 0;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 4px 16px;
+}
+.about-links a {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--accent);
+}

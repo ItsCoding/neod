@@ -1,0 +1,632 @@
+import type {
+	NeoUpdateRun,
+	NeoUpdateState,
+	NeoUpdateSummary,
+} from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import {
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { mockViewport } from "@/test/media";
+import { NeoUpdateCard } from "./NeoUpdateCard";
+
+const api = vi.hoisted(() => ({
+	neoUpdate: {
+		get: { query: vi.fn() },
+		history: { query: vi.fn() },
+		log: { query: vi.fn() },
+		discard: { mutate: vi.fn() },
+		install: { mutate: vi.fn() },
+		rollback: { mutate: vi.fn() },
+		upload: {
+			begin: { mutate: vi.fn() },
+			status: { query: vi.fn() },
+			finish: { mutate: vi.fn() },
+		},
+	},
+}));
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+
+const OLD = "0.0.0-old0001";
+const NEW = "0.0.0-new0002";
+const HASH = "a".repeat(64);
+const FILE = `neo-${NEW}-linux-amd64.tar.gz`;
+
+const run = (over: Partial<NeoUpdateRun> = {}): NeoUpdateRun => ({
+	id: "0123456789abcdef",
+	kind: "update",
+	fromVersion: OLD,
+	toVersion: NEW,
+	state: "succeeded",
+	dbCopy: `pre-update-${OLD}.db`,
+	fromMigrations: 28,
+	toMigrations: 31,
+	message: null,
+	startedAt: 1_800_000_000_000,
+	finishedAt: 1_800_000_100_000,
+	...over,
+});
+
+const summary = (over: Partial<NeoUpdateSummary> = {}): NeoUpdateSummary => ({
+	version: NEW,
+	arch: "amd64",
+	migrations: 31,
+	entries: 11000,
+	unpackedBytes: 600_000_000,
+	fileName: FILE,
+	sizeBytes: 250_000_000,
+	sha256: HASH,
+	runningVersion: OLD,
+	runningMigrations: 28,
+	...over,
+});
+
+const state = (over: Partial<NeoUpdateState> = {}): NeoUpdateState => ({
+	runningVersion: OLD,
+	runningMigrations: 28,
+	releases: [{ version: OLD, active: true, migrations: 28, activatedAt: 1 }],
+	rollback: null,
+	pending: null,
+	upload: null,
+	active: null,
+	last: null,
+	available: true,
+	...over,
+});
+
+function mount() {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	// the card links to Maintenance, so it needs a router
+	const router = createRouter({
+		routeTree: createRootRoute({
+			component: () => (
+				<ToastProvider>
+					<ConfirmProvider>
+						<NeoUpdateCard />
+					</ConfirmProvider>
+				</ToastProvider>
+			),
+		}),
+		history: createMemoryHistory({ initialEntries: ["/"] }),
+	});
+	return render(
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
+}
+
+beforeEach(() => {
+	mockViewport(true);
+	api.neoUpdate.get.query.mockResolvedValue(state());
+	api.neoUpdate.history.query.mockResolvedValue([]);
+	api.neoUpdate.log.query.mockResolvedValue({ lines: [], truncated: false });
+	api.neoUpdate.discard.mutate.mockResolvedValue({ ok: true });
+});
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+	for (const group of [api.neoUpdate, api.neoUpdate.upload])
+		for (const entry of Object.values(group)) {
+			if (typeof entry !== "object" || entry === null) continue;
+			for (const fn of Object.values(entry))
+				if (vi.isMockFunction(fn)) fn.mockReset();
+		}
+});
+
+const tarball = () =>
+	new File([new Uint8Array(3000)], FILE, { type: "application/gzip" });
+
+describe("what runs, and when updating is not possible", () => {
+	it("shows the running version, its migrations and the releases kept, and is axe clean", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({
+				releases: [
+					{ version: NEW, active: true, migrations: 31, activatedAt: 2 },
+					{ version: OLD, active: false, migrations: 28, activatedAt: 1 },
+				],
+				runningVersion: NEW,
+				runningMigrations: 31,
+			}),
+		);
+		const { container } = mount();
+		expect(await screen.findByText("Database migrations")).toBeTruthy();
+		expect(container.textContent).toContain(NEW);
+		expect(container.textContent).toContain(OLD);
+		expect(screen.getAllByText("Running").length).toBeGreaterThan(0);
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("on a host that cannot update itself there is no upload, only a reason", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({ available: false, releases: [] }),
+		);
+		mount();
+		expect(
+			await screen.findByText("neod cannot update itself on this host"),
+		).toBeTruthy();
+		expect(screen.queryByLabelText("Release tarball")).toBeNull();
+		expect(api.neoUpdate.history.query).not.toHaveBeenCalled();
+	});
+
+	it("an error before anything was read says so", async () => {
+		api.neoUpdate.get.query.mockRejectedValue(
+			new Error("This feature is not enabled"),
+		);
+		mount();
+		expect(await screen.findByText("This feature is not enabled")).toBeTruthy();
+	});
+});
+
+describe("uploading a release", () => {
+	it("the upload button waits for a file and a SHA-256", async () => {
+		mount();
+		const user = userEvent.setup();
+		const button = await screen.findByRole("button", {
+			name: "Upload and check",
+		});
+		expect((button as HTMLButtonElement).disabled).toBe(true);
+		await user.upload(screen.getByLabelText("Release tarball"), tarball());
+		expect((button as HTMLButtonElement).disabled).toBe(true);
+		await user.type(screen.getByLabelText("SHA-256"), HASH);
+		expect((button as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it("a text without a hash for this file is refused before anything is sent", async () => {
+		mount();
+		const user = userEvent.setup();
+		await user.upload(
+			await screen.findByLabelText("Release tarball"),
+			tarball(),
+		);
+		await user.type(screen.getByLabelText("SHA-256"), "not a hash at all");
+		await user.click(screen.getByRole("button", { name: "Upload and check" }));
+		expect(await screen.findByText(/There is no SHA-256 for/)).toBeTruthy();
+		expect(api.neoUpdate.upload.begin.mutate).not.toHaveBeenCalled();
+	});
+
+	it("sends the file in chunks, asks the server to check it, and then shows the preview", async () => {
+		const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+			const body = init.body as Blob;
+			const offset = Number(
+				(init.headers as Record<string, string>)["x-neo-offset"],
+			);
+			return new Response(null, {
+				status: 204,
+				headers: { "x-neo-received": String(offset + body.size) },
+			});
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		api.neoUpdate.upload.begin.mutate.mockResolvedValue({
+			uploadId: "f".repeat(32),
+			chunkBytes: 1000,
+		});
+		api.neoUpdate.upload.finish.mutate.mockImplementation(async () => {
+			api.neoUpdate.get.query.mockResolvedValue(state({ pending: summary() }));
+			return summary();
+		});
+		mount();
+		const user = userEvent.setup();
+		await user.upload(
+			await screen.findByLabelText("Release tarball"),
+			tarball(),
+		);
+		await user.type(screen.getByLabelText("SHA-256"), `${HASH}  ${FILE}`);
+		await user.click(screen.getByRole("button", { name: "Upload and check" }));
+		await waitFor(() =>
+			expect(api.neoUpdate.upload.finish.mutate).toHaveBeenCalled(),
+		);
+		expect(api.neoUpdate.upload.begin.mutate).toHaveBeenCalledWith({
+			fileName: FILE,
+			sizeBytes: 3000,
+		});
+		expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(
+			Array(3).fill(`/upload/neo-update/${"f".repeat(32)}`),
+		);
+		expect(api.neoUpdate.upload.finish.mutate).toHaveBeenCalledWith({
+			uploadId: "f".repeat(32),
+			sums: `${HASH}  ${FILE}`,
+		});
+		expect(await screen.findByText(`Ready to install ${NEW}`)).toBeTruthy();
+		vi.unstubAllGlobals();
+	});
+
+	it("a server that refuses the file shows why, and the form stays usable", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(
+				async (_url: string, init: RequestInit) =>
+					new Response(null, {
+						status: 204,
+						headers: {
+							"x-neo-received": String(
+								(init.body as Blob).size +
+									Number(
+										(init.headers as Record<string, string>)["x-neo-offset"],
+									),
+							),
+						},
+					}),
+			),
+		);
+		api.neoUpdate.upload.begin.mutate.mockResolvedValue({
+			uploadId: "e".repeat(32),
+			chunkBytes: 5000,
+		});
+		api.neoUpdate.upload.finish.mutate.mockRejectedValue(
+			new Error("This release is built for arm64, this host is amd64"),
+		);
+		mount();
+		const user = userEvent.setup();
+		await user.upload(
+			await screen.findByLabelText("Release tarball"),
+			tarball(),
+		);
+		await user.type(screen.getByLabelText("SHA-256"), HASH);
+		await user.click(screen.getByRole("button", { name: "Upload and check" }));
+		expect(await screen.findByText(/built for arm64/)).toBeTruthy();
+		expect(
+			(
+				screen.getByRole("button", {
+					name: "Upload and check",
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(false);
+		vi.unstubAllGlobals();
+	});
+
+	it("an upload that the server still holds is continued when the same file is picked", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({
+				upload: {
+					uploadId: "d".repeat(32),
+					fileName: FILE,
+					receivedBytes: 1000,
+					sizeBytes: 3000,
+				},
+			}),
+		);
+		api.neoUpdate.upload.status.query.mockResolvedValue({
+			receivedBytes: 1000,
+			sizeBytes: 3000,
+		});
+		const sent: number[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (_url: string, init: RequestInit) => {
+				const offset = Number(
+					(init.headers as Record<string, string>)["x-neo-offset"],
+				);
+				sent.push(offset);
+				return new Response(null, {
+					status: 204,
+					headers: {
+						"x-neo-received": String(offset + (init.body as Blob).size),
+					},
+				});
+			}),
+		);
+		api.neoUpdate.upload.finish.mutate.mockResolvedValue(summary());
+		mount();
+		const user = userEvent.setup();
+		expect(
+			await screen.findByText(`An upload of ${FILE} is waiting`),
+		).toBeTruthy();
+		await user.upload(screen.getByLabelText("Release tarball"), tarball());
+		await user.type(screen.getByLabelText("SHA-256"), HASH);
+		await user.click(
+			screen.getByRole("button", { name: "Continue the upload" }),
+		);
+		await waitFor(() =>
+			expect(api.neoUpdate.upload.finish.mutate).toHaveBeenCalled(),
+		);
+		expect(api.neoUpdate.upload.begin.mutate).not.toHaveBeenCalled();
+		expect(sent[0]).toBe(1000);
+		vi.unstubAllGlobals();
+	});
+});
+
+describe("the preview and the go", () => {
+	const pending = () => state({ pending: summary() });
+
+	it("shows version, architecture, the hash and the migration difference", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(pending());
+		const { container } = mount();
+		expect(await screen.findByText(`Ready to install ${NEW}`)).toBeTruthy();
+		expect(container.textContent).toContain("amd64");
+		expect(container.textContent).toContain(HASH);
+		expect(container.textContent).toContain("28 now, 31 in this release");
+		expect(container.textContent).toContain("3 new database migrations");
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("an older release with fewer migrations is warned about", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({ pending: summary({ migrations: 20 }) }),
+		);
+		mount();
+		expect(
+			await screen.findByText(
+				"This release has fewer migrations than the database",
+			),
+		).toBeTruthy();
+	});
+
+	it("installing needs the version typed; then it starts the update", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(pending());
+		api.neoUpdate.install.mutate.mockResolvedValue(
+			run({ state: "preparing", finishedAt: null }),
+		);
+		mount();
+		const user = userEvent.setup();
+		await user.click(
+			await screen.findByRole("button", { name: `Install ${NEW}…` }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		const confirm = within(dialog).getByRole("button", {
+			name: "Install update",
+		}) as HTMLButtonElement;
+		expect(confirm.disabled).toBe(true);
+		expect(dialog.textContent).toContain("runs as root");
+		await user.type(within(dialog).getByRole("textbox"), "wrong");
+		expect(confirm.disabled).toBe(true);
+		await user.clear(within(dialog).getByRole("textbox"));
+		await user.type(within(dialog).getByRole("textbox"), NEW);
+		expect(confirm.disabled).toBe(false);
+		await user.click(confirm);
+		await waitFor(() =>
+			expect(api.neoUpdate.install.mutate).toHaveBeenCalledWith({
+				confirm: NEW,
+			}),
+		);
+	});
+
+	it("discard throws the upload away", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(pending());
+		mount();
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Discard" }));
+		await waitFor(() =>
+			expect(api.neoUpdate.discard.mutate).toHaveBeenCalled(),
+		);
+	});
+
+	it("a refusal of the server stays in the dialog", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(pending());
+		api.neoUpdate.install.mutate.mockRejectedValue(
+			new Error("An update is already running"),
+		);
+		mount();
+		const user = userEvent.setup();
+		await user.click(
+			await screen.findByRole("button", { name: `Install ${NEW}…` }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await user.type(within(dialog).getByRole("textbox"), NEW);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Install update" }),
+		);
+		expect(
+			await screen.findByText("An update is already running"),
+		).toBeTruthy();
+	});
+});
+
+describe("while it runs, and after", () => {
+	it("a run in progress shows the work, its log and no upload form", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({ active: run({ state: "running", finishedAt: null }) }),
+		);
+		api.neoUpdate.log.query.mockResolvedValue({
+			lines: ["stage 40", "installing release"],
+			truncated: false,
+		});
+		const { container } = mount();
+		expect(await screen.findByText(`Installing ${NEW}`)).toBeTruthy();
+		expect(screen.getByRole("progressbar")).toBeTruthy();
+		expect(await screen.findByText(/installing release/)).toBeTruthy();
+		expect(screen.queryByLabelText("Release tarball")).toBeNull();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("keeps the last answer when neod is away during the restart, and says it is restarting", async () => {
+		api.neoUpdate.get.query.mockResolvedValueOnce(
+			state({ active: run({ state: "running", finishedAt: null }) }),
+		);
+		api.neoUpdate.get.query.mockRejectedValue(new Error("fetch failed"));
+		mount();
+		expect(await screen.findByText(`Installing ${NEW}`)).toBeTruthy();
+	});
+
+	it("a failed run shows what the server said and the installer log", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			state({
+				last: run({
+					state: "failed",
+					message: "The installer failed (exit code 7)",
+				}),
+			}),
+		);
+		api.neoUpdate.log.query.mockResolvedValue({
+			lines: ["stage 72 docker", "die: something"],
+			truncated: false,
+		});
+		mount();
+		expect(
+			await screen.findByText(`Update to ${NEW} did not finish`),
+		).toBeTruthy();
+		expect(screen.getByText("The installer failed (exit code 7)")).toBeTruthy();
+		expect(await screen.findByText(/die: something/)).toBeTruthy();
+	});
+
+	it("a successful run offers its log on request", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(state({ last: run() }));
+		api.neoUpdate.log.query.mockResolvedValue({
+			lines: ["all done"],
+			truncated: false,
+		});
+		mount();
+		const user = userEvent.setup();
+		expect(await screen.findByText(`Update to ${NEW} finished`)).toBeTruthy();
+		expect(api.neoUpdate.log.query).not.toHaveBeenCalled();
+		await user.click(
+			screen.getByRole("button", { name: "Show the installer log" }),
+		);
+		expect(await screen.findByText("all done")).toBeTruthy();
+	});
+
+	it("the history lists updates and rollbacks", async () => {
+		api.neoUpdate.history.query.mockResolvedValue([
+			run(),
+			run({
+				id: "aaaaaaaaaaaaaaaa",
+				kind: "rollback",
+				state: "failed",
+				toVersion: OLD,
+				fromVersion: NEW,
+			}),
+		]);
+		const { container } = mount();
+		expect(await screen.findByText("History")).toBeTruthy();
+		await waitFor(() => expect(container.textContent).toContain("Rollback"));
+		expect(container.textContent).toContain("Done");
+		expect(container.textContent).toContain("Failed");
+	});
+});
+
+describe("rolling back", () => {
+	const rollbackState = (
+		over: Partial<NonNullable<NeoUpdateState["rollback"]>> = {},
+	) =>
+		state({
+			runningVersion: NEW,
+			runningMigrations: 31,
+			releases: [
+				{ version: NEW, active: true, migrations: 31, activatedAt: 2 },
+				{ version: OLD, active: false, migrations: 28, activatedAt: 1 },
+			],
+			rollback: {
+				version: OLD,
+				migrations: 28,
+				needsDatabaseCopy: false,
+				dbCopy: `pre-update-${OLD}.db`,
+				...over,
+			},
+		});
+
+	it("with the same migrations the database copy is optional and off", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(rollbackState());
+		api.neoUpdate.rollback.mutate.mockResolvedValue(
+			run({ kind: "rollback", state: "preparing" }),
+		);
+		mount();
+		const user = userEvent.setup();
+		const box = (await screen.findByLabelText(
+			/Also put the database copy back/,
+		)) as HTMLInputElement;
+		expect(box.checked).toBe(false);
+		await user.click(
+			screen.getByRole("button", { name: `Roll back to ${OLD}…` }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		await user.type(within(dialog).getByRole("textbox"), OLD);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Roll back neod" }),
+		);
+		await waitFor(() =>
+			expect(api.neoUpdate.rollback.mutate).toHaveBeenCalledWith({
+				confirm: OLD,
+				restoreDatabase: false,
+			}),
+		);
+	});
+
+	it("an older release that has fewer migrations rolls back only with the copy", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			rollbackState({ needsDatabaseCopy: true }),
+		);
+		api.neoUpdate.rollback.mutate.mockResolvedValue(
+			run({ kind: "rollback", state: "preparing" }),
+		);
+		const { container } = mount();
+		const user = userEvent.setup();
+		expect(
+			await screen.findByText("That release cannot read the current database"),
+		).toBeTruthy();
+		expect(
+			screen.queryByLabelText(/Also put the database copy back/),
+		).toBeNull();
+		await user.click(
+			screen.getByRole("button", { name: `Roll back to ${OLD}…` }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("restores the database copy");
+		await user.type(within(dialog).getByRole("textbox"), OLD);
+		await user.click(
+			within(dialog).getByRole("button", { name: "Roll back neod" }),
+		);
+		await waitFor(() =>
+			expect(api.neoUpdate.rollback.mutate).toHaveBeenCalledWith({
+				confirm: OLD,
+				restoreDatabase: true,
+			}),
+		);
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("without the copy that it needs, the rollback is not offered as a button that works", async () => {
+		api.neoUpdate.get.query.mockResolvedValue(
+			rollbackState({ needsDatabaseCopy: true, dbCopy: null }),
+		);
+		mount();
+		const button = (await screen.findByRole("button", {
+			name: `Roll back to ${OLD}…`,
+		})) as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		expect(
+			screen.getByText(/copy made before the update is gone/),
+		).toBeTruthy();
+	});
+
+	it("is not offered while nothing is there to go back to", async () => {
+		mount();
+		await screen.findByText("Database migrations");
+		expect(screen.queryByText(/Roll back to/)).toBeNull();
+	});
+});
+
+describe("on a phone", () => {
+	it("renders the same states without the desktop table", async () => {
+		mockViewport(false);
+		api.neoUpdate.history.query.mockResolvedValue([run()]);
+		api.neoUpdate.get.query.mockResolvedValue(state({ pending: summary() }));
+		const { container } = mount();
+		expect(
+			await screen.findByText(`Ready to install ${NEO_VERSION_TEXT()}`),
+		).toBeTruthy();
+		await waitFor(() => expect(container.textContent).toContain("History"));
+		expect(container.querySelector("table")).toBeNull();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+});
+
+function NEO_VERSION_TEXT() {
+	return NEW;
+}

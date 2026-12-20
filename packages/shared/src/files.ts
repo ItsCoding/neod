@@ -1,0 +1,574 @@
+import { z } from "zod";
+import {
+	CONTROL_MESSAGE,
+	DeviceInfo,
+	EpochMs,
+	NormalisedAbsolutePath,
+	noControl,
+	SessionId,
+} from "./terminal.js";
+
+/** Limits and wire constants of the file browser next to the terminal (docs/files-browser.md). */
+export const FILES = {
+	/** A file the editor opens is at most this large. */
+	MAX_EDIT_BYTES: 2 * 1024 * 1024,
+	/** A NUL byte in the first this many bytes makes a file binary. */
+	BINARY_SNIFF_BYTES: 8192,
+	/** `NEO_FILES_MAX_UPLOAD_BYTES` default. */
+	DEFAULT_MAX_UPLOAD_BYTES: 4 * 1024 * 1024 * 1024,
+	/** One directory listing is cut after this many entries. */
+	LIST_MAX_ENTRIES: 20_000,
+	/** The longest file name Linux allows, in bytes. */
+	MAX_NAME_BYTES: 255,
+	UPLOAD_PATH: "/api/files/upload",
+	DOWNLOAD_PATH: "/api/files/download",
+	/** A file shown in the browser (inline), with byte ranges. */
+	PREVIEW_PATH: "/api/files/preview",
+	/** Preview streams of one session at once; one more ends the oldest. */
+	PREVIEW_SLOTS: 8,
+	/** Preview streams of all sessions at once (each holds a helper, and a helper socket takes 32 connections). */
+	PREVIEW_SLOTS_TOTAL: 12,
+	/**
+	 * A preview stream that has sent nothing for this long is ended; a player asks again when it goes on. Not shorter: a
+	 * browser that has read ahead stops reading for minutes while low-bitrate audio plays on.
+	 */
+	PREVIEW_IDLE_MS: 5 * 60_000,
+	ARCHIVE_PATH: "/api/files/archive",
+	/** One zip holds at most this many folders and files, and this many bytes of file data. */
+	ARCHIVE_MAX_ENTRIES: 50_000,
+	ARCHIVE_MAX_BYTES: 32 * 1024 * 1024 * 1024,
+	/** Items chosen in one folder for one zip, one copy or one batch. */
+	SELECTION_MAX: 500,
+	/** What a folder upload from the browser may hold (checked before the first byte is sent). */
+	FOLDER_UPLOAD_MAX_ENTRIES: 20_000,
+	FOLDER_UPLOAD_MAX_DEPTH: 32,
+	FOLDER_UPLOAD_MAX_BYTES: 64 * 1024 * 1024 * 1024,
+	/** What a zip may hold to be extracted (the same entry and byte caps as a folder upload). */
+	EXTRACT_MAX_ENTRIES: 20_000,
+	EXTRACT_MAX_BYTES: 64 * 1024 * 1024 * 1024,
+	EXTRACT_MAX_DEPTH: 32,
+	/** An entry above the floor whose size is more than this many times its packed size is a bomb. */
+	EXTRACT_RATIO_MAX: 100,
+	EXTRACT_RATIO_FLOOR_BYTES: 1024 * 1024,
+	/** Names listed in an extract answer (conflicts, skipped entries). */
+	EXTRACT_LIST_MAX: 500,
+	/** `files.tree`: levels and entries one call lists. */
+	TREE_MAX_DEPTH: 4,
+	TREE_MAX_ENTRIES: 500,
+	/** `files.grep`: hits one call returns, the largest file it reads, the longest pattern and glob, the paths it may skip. */
+	GREP_MAX_MATCHES: 200,
+	GREP_MAX_FILE_BYTES: 2 * 1024 * 1024,
+	GREP_MAX_PATTERN: 200,
+	GREP_MAX_LITERAL: 1000,
+	GREP_MAX_GLOB: 200,
+	GREP_MAX_SKIP: 100,
+	/** A line of a hit is cut after this many characters. */
+	GREP_LINE_CHARS: 1000,
+	/** `files.count`: the entries and the time one count may take before it says "at least". */
+	COUNT_MAX_ENTRIES: 200_000,
+	COUNT_BUDGET_MS: 10_000,
+} as const;
+
+export type FilePreviewKind = "image" | "video" | "audio" | "pdf" | "markdown";
+
+type PreviewType = {
+	kind: Exclude<FilePreviewKind, "markdown">;
+	contentType: string;
+};
+const type = (kind: PreviewType["kind"], contentType: string): PreviewType => ({
+	kind,
+	contentType,
+});
+
+/**
+ * What the preview route serves, by lower-case extension: the content type comes from here, never from the file. HTML,
+ * XML and JavaScript are not in it (SVG is the one XML type, and is only shown as an image). Look a name up with
+ * `Object.hasOwn`: `a.constructor` is a file name.
+ */
+export const FILE_PREVIEW_TYPES: Readonly<Record<string, PreviewType>> = {
+	png: type("image", "image/png"),
+	jpg: type("image", "image/jpeg"),
+	jpeg: type("image", "image/jpeg"),
+	gif: type("image", "image/gif"),
+	webp: type("image", "image/webp"),
+	avif: type("image", "image/avif"),
+	bmp: type("image", "image/bmp"),
+	ico: type("image", "image/x-icon"),
+	svg: type("image", "image/svg+xml"),
+	heic: type("image", "image/heic"),
+	mp4: type("video", "video/mp4"),
+	m4v: type("video", "video/mp4"),
+	webm: type("video", "video/webm"),
+	mov: type("video", "video/quicktime"),
+	mkv: type("video", "video/x-matroska"),
+	mp3: type("audio", "audio/mpeg"),
+	m4a: type("audio", "audio/mp4"),
+	aac: type("audio", "audio/aac"),
+	flac: type("audio", "audio/flac"),
+	ogg: type("audio", "audio/ogg"),
+	opus: type("audio", "audio/ogg"),
+	wav: type("audio", "audio/wav"),
+	pdf: type("pdf", "application/pdf"),
+};
+
+/** The text after the last `.` of a name, lower-cased; a name that only starts with a dot (`.png`) has none. */
+export function fileExtension(name: string): string | null {
+	const dot = name.lastIndexOf(".");
+	return dot <= 0 || dot === name.length - 1
+		? null
+		: name.slice(dot + 1).toLowerCase();
+}
+
+/** How a file of this name is previewed, or null when it is not. */
+export function previewKindOf(name: string): FilePreviewKind | null {
+	const extension = fileExtension(name);
+	if (extension === null) return null;
+	// Markdown is not served by the preview route: it is read as text and rendered by the web app.
+	if (extension === "md" || extension === "markdown") return "markdown";
+	return Object.hasOwn(FILE_PREVIEW_TYPES, extension)
+		? (FILE_PREVIEW_TYPES[extension]?.kind ?? null)
+		: null;
+}
+
+/** An absolute, normalised path: no `..`, `.`, `//`, trailing `/`, NUL or control characters. */
+export const FilePath = NormalisedAbsolutePath;
+export type FilePath = z.infer<typeof FilePath>;
+
+/** One path segment: what a person types as the name of a new file or folder. */
+export const FileName = z
+	.string()
+	.min(1)
+	.max(FILES.MAX_NAME_BYTES)
+	.refine((value) => !value.includes("/"), { message: "must not contain '/'" })
+	.refine((value) => value !== "." && value !== "..", {
+		message: "must not be '.' or '..'",
+	})
+	.refine(noControl, CONTROL_MESSAGE)
+	.refine((value) => new TextEncoder().encode(value).length <= 255, {
+		message: "is longer than 255 bytes",
+	});
+export type FileName = z.infer<typeof FileName>;
+
+/** `dir` and `file` as they are; `symlink` is a link (see `link`); `other` is a socket, FIFO or device. */
+export const FileType = z.enum(["file", "dir", "symlink", "other"]);
+export type FileType = z.infer<typeof FileType>;
+
+/** What a symlink points at, as the login user sees it. */
+export const FileLinkInfo = z.object({
+	target: z.string(),
+	kind: z.enum(["file", "dir", "other", "broken"]),
+});
+export type FileLinkInfo = z.infer<typeof FileLinkInfo>;
+
+export const FileEntry = z.object({
+	name: z.string(),
+	type: FileType,
+	size: z.number().int().nonnegative(),
+	mtime: EpochMs,
+	/** Permission bits (`0o7777`). */
+	mode: z.number().int().nonnegative(),
+	link: FileLinkInfo.nullable(),
+});
+export type FileEntry = z.infer<typeof FileEntry>;
+
+/** An entry with its owner and group (`files.info`); a name is null when only the number is known. */
+export const FileInfo = FileEntry.extend({
+	uid: z.number().int().nonnegative(),
+	gid: z.number().int().nonnegative(),
+	owner: z.string().nullable(),
+	group: z.string().nullable(),
+});
+export type FileInfo = z.infer<typeof FileInfo>;
+
+/** What is below a folder (`files.count`); `complete` is false when a limit cut the count, so it is "at least". */
+export const FileCount = z.object({
+	bytes: z.number().int().nonnegative(),
+	files: z.number().int().nonnegative(),
+	folders: z.number().int().nonnegative(),
+	unreadable: z.number().int().nonnegative(),
+	complete: z.boolean(),
+});
+export type FileCount = z.infer<typeof FileCount>;
+
+/**
+ * Whose files a call is about. Without it: the host's, as the login user. With `session`, the files of the machine that
+ * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, the
+ * client never names one. `device` (the browser's device id) is needed for changes: only the session's controller may
+ * change a machine's files, the same rule as pasting a file into the session.
+ */
+export const FilesWhere = z.object({
+	session: SessionId.optional(),
+	device: DeviceInfo.shape.id.optional(),
+});
+export type FilesWhere = z.infer<typeof FilesWhere>;
+
+export const FilePathInput = z.object({ path: FilePath, ...FilesWhere.shape });
+export type FilePathInput = z.infer<typeof FilePathInput>;
+
+/** A read; `noFollow` refuses a link in the last part of the path, in the same call that opens the file (no check-then-read race). */
+export const FileReadInput = FilePathInput.extend({
+	noFollow: z.boolean().optional(),
+});
+export type FileReadInput = z.infer<typeof FileReadInput>;
+
+/**
+ * A place the browser starts from. Home and the host are reached as the login user; shares, stacks and images are
+ * served by the neo user (in a sandbox that sees the live mounts), so a share can be written to.
+ */
+export const FilePlace = z.object({
+	id: z.enum(["home", "host", "shares", "drives", "stacks", "images"]),
+	label: z.string(),
+	path: z.string(),
+	/** The folder exists and can be listed (a host without NAS has no /mnt/neo). */
+	available: z.boolean(),
+	/** Who the files there belong to for the permission check: `login` (the terminal's user) or `neo`. */
+	as: z.enum(["login", "neo"]),
+});
+export type FilePlace = z.infer<typeof FilePlace>;
+
+export const FilesHome = z.object({
+	home: z.string(),
+	/** The account files are accessed as. */
+	user: z.string(),
+	/** The largest upload, in bytes. */
+	maxUploadBytes: z.number().int().positive(),
+	places: z.array(FilePlace),
+	/** The machine (a VM) the files are on; absent for the host. */
+	machine: z.string().optional(),
+});
+export type FilesHome = z.infer<typeof FilesHome>;
+
+export const FileListResult = z.object({
+	path: z.string(),
+	entries: z.array(FileEntry),
+	/** More entries exist than `FILES.LIST_MAX_ENTRIES`. */
+	truncated: z.boolean(),
+});
+export type FileListResult = z.infer<typeof FileListResult>;
+
+export const FileStatResult = FileEntry;
+export type FileStatResult = z.infer<typeof FileStatResult>;
+
+/**
+ * What the editor gets. `token` (mtime in nanoseconds, a colon, the size) goes back with the save; a file that changed
+ * meanwhile has another one.
+ */
+export const FileReadResult = z.discriminatedUnion("kind", [
+	z.object({
+		kind: z.literal("text"),
+		content: z.string(),
+		token: z.string(),
+		size: z.number().int().nonnegative(),
+		mtime: EpochMs,
+		mode: z.number().int().nonnegative(),
+	}),
+	/** A NUL byte in the first 8 KiB: no editor. */
+	z.object({ kind: z.literal("binary"), size: z.number().int().nonnegative() }),
+	/** Not valid UTF-8: the editor is UTF-8 only. */
+	z.object({
+		kind: z.literal("encoding"),
+		size: z.number().int().nonnegative(),
+	}),
+	z.object({
+		kind: z.literal("toolarge"),
+		size: z.number().int().nonnegative(),
+	}),
+]);
+export type FileReadResult = z.infer<typeof FileReadResult>;
+
+export const FileSaveInput = z.object({
+	path: FilePath,
+	content: z
+		.string()
+		.refine(
+			(value) => new TextEncoder().encode(value).length <= FILES.MAX_EDIT_BYTES,
+			{
+				message: "is larger than 2 MiB",
+			},
+		),
+	/** The token of the read this edit started from. */
+	token: z.string().max(100),
+	/** Overwrite whatever is there now (also a file that was deleted meanwhile). */
+	force: z.boolean().default(false),
+	...FilesWhere.shape,
+});
+export type FileSaveInput = z.input<typeof FileSaveInput>;
+
+export const FileSaveResult = z.discriminatedUnion("status", [
+	z.object({
+		status: z.literal("saved"),
+		token: z.string(),
+		size: z.number().int().nonnegative(),
+		mtime: EpochMs,
+		/** False when the folder is not writable and the file was written in place instead of replaced. */
+		atomic: z.boolean(),
+	}),
+	z.object({
+		status: z.literal("conflict"),
+		/** `modified`: another change since the read. `deleted`: the file is gone. */
+		reason: z.enum(["modified", "deleted"]),
+		token: z.string().nullable(),
+	}),
+]);
+export type FileSaveResult = z.infer<typeof FileSaveResult>;
+
+export const FileCreateInput = z.object({
+	path: FilePath,
+	kind: z.enum(["file", "dir"]),
+	...FilesWhere.shape,
+});
+export type FileCreateInput = z.infer<typeof FileCreateInput>;
+
+export const FileRenameInput = z.object({
+	from: FilePath,
+	to: FilePath,
+	...FilesWhere.shape,
+});
+export type FileRenameInput = z.infer<typeof FileRenameInput>;
+
+/** A copy of a file or folder to a new name (nothing is replaced). */
+export const FileCopyInput = z.object({
+	from: FilePath,
+	to: FilePath,
+	...FilesWhere.shape,
+});
+export type FileCopyInput = z.infer<typeof FileCopyInput>;
+
+export const FileCopyResult = z.object({
+	/** Folders and files made. */
+	entries: z.number().int().nonnegative(),
+	bytes: z.number().int().nonnegative(),
+	/** Links, sockets, mount points and unreadable items that were not copied. */
+	skipped: z.object({
+		links: z.number().int().nonnegative(),
+		special: z.number().int().nonnegative(),
+		mounts: z.number().int().nonnegative(),
+		unreadable: z.number().int().nonnegative(),
+	}),
+});
+export type FileCopyResult = z.infer<typeof FileCopyResult>;
+
+/** Unpacks a `.zip` file of a folder: into a new folder named like the zip, or next to it. */
+export const FileExtractInput = z.object({
+	path: FilePath,
+	target: z.enum(["folder", "here"]),
+	/** `ask` writes nothing and answers with the names that already exist. */
+	onConflict: z.enum(["ask", "replace", "skip"]),
+	/** Delete the zip after a successful extract. */
+	removeZip: z.boolean(),
+	...FilesWhere.shape,
+});
+export type FileExtractInput = z.infer<typeof FileExtractInput>;
+
+export const FileExtractSkipReason = z.enum([
+	"link",
+	"special",
+	"macos-metadata",
+	"name",
+]);
+export type FileExtractSkipReason = z.infer<typeof FileExtractSkipReason>;
+
+export const FileExtractResult = z.discriminatedUnion("status", [
+	z.object({
+		status: z.literal("conflicts"),
+		conflicts: z.array(z.string()).max(FILES.EXTRACT_LIST_MAX),
+		total: z.number().int().nonnegative(),
+	}),
+	z.object({
+		status: z.literal("done"),
+		/** The folder the entries went into. */
+		dir: FilePath,
+		files: z.number().int().nonnegative(),
+		dirs: z.number().int().nonnegative(),
+		replaced: z.number().int().nonnegative(),
+		/** Existing names that were kept (`skip`). */
+		kept: z.number().int().nonnegative(),
+		skipped: z
+			.array(z.object({ name: z.string(), reason: FileExtractSkipReason }))
+			.max(FILES.EXTRACT_LIST_MAX),
+		skippedTotal: z.number().int().nonnegative(),
+	}),
+]);
+export type FileExtractResult = z.infer<typeof FileExtractResult>;
+
+/** The entries below a folder, as relative paths: `maxDepth` levels (1 is the folder's own entries), at most `maxEntries` of them. */
+export const FileTreeInput = z.object({
+	path: FilePath,
+	maxDepth: z.number().int().min(1).max(FILES.TREE_MAX_DEPTH).default(2),
+	maxEntries: z
+		.number()
+		.int()
+		.min(1)
+		.max(FILES.TREE_MAX_ENTRIES)
+		.default(FILES.TREE_MAX_ENTRIES),
+	...FilesWhere.shape,
+});
+export type FileTreeInput = z.input<typeof FileTreeInput>;
+
+export const FileTreeResult = z.object({
+	entries: z
+		.array(
+			z.object({
+				/** Relative to the folder asked for. */
+				path: z.string(),
+				type: FileType,
+				size: z.number().int().nonnegative(),
+			}),
+		)
+		.max(FILES.TREE_MAX_ENTRIES),
+	/** More entries exist than were listed. */
+	truncated: z.boolean(),
+});
+export type FileTreeResult = z.infer<typeof FileTreeResult>;
+
+/** A relative path below the folder searched (an entry to leave out): normalised, no `.` or `..`. */
+const GrepRelativePath = z
+	.string()
+	.min(1)
+	.max(4096)
+	.refine((value) => !value.startsWith("/"), { message: "must be relative" })
+	.refine(noControl, CONTROL_MESSAGE)
+	.refine(
+		(value) =>
+			value
+				.split("/")
+				.every((part) => part !== "" && part !== "." && part !== ".."),
+		{ message: "must be normalised, without '.', '..' or '//'" },
+	);
+
+/**
+ * A search in the text files below a folder. `pattern` is a regular expression (JavaScript, unicode mode) or, with `literal`, a
+ * plain text. `glob` limits the files (`*`, `**`, `?`, `{a,b}`; without a `/` it is about the file's name at any depth); `skip`
+ * lists relative paths (files or whole subtrees) that are left out.
+ */
+export const FileGrepInput = z.object({
+	path: FilePath,
+	pattern: z.string().min(1).max(FILES.GREP_MAX_LITERAL),
+	literal: z.boolean().default(false),
+	glob: z.string().min(1).max(FILES.GREP_MAX_GLOB).nullable().default(null),
+	skip: z.array(GrepRelativePath).max(FILES.GREP_MAX_SKIP).default([]),
+	/** Leaves out env files (`.env`, `.env.*`, `*.env`) at any depth: not searched and not counted. */
+	skipEnv: z.boolean().default(false),
+	maxMatches: z
+		.number()
+		.int()
+		.min(1)
+		.max(FILES.GREP_MAX_MATCHES)
+		.default(FILES.GREP_MAX_MATCHES),
+	...FilesWhere.shape,
+});
+export type FileGrepInput = z.input<typeof FileGrepInput>;
+
+export const FileGrepResult = z.object({
+	matches: z
+		.array(
+			z.object({
+				/** Relative to the folder searched. */
+				path: z.string(),
+				/** The line number, from 1. */
+				line: z.number().int().positive(),
+				text: z.string(),
+				before: z.string().nullable(),
+				after: z.string().nullable(),
+			}),
+		)
+		.max(FILES.GREP_MAX_MATCHES),
+	/** More hits (or more files) exist than were searched: the hit limit, the time limit or a folder's size. */
+	truncated: z.boolean(),
+	/** Files above 2 MiB, and binary files: not searched. */
+	skippedLarge: z.number().int().nonnegative(),
+	skippedBinary: z.number().int().nonnegative(),
+});
+export type FileGrepResult = z.infer<typeof FileGrepResult>;
+
+export const FileRemoveInput = z.object({
+	path: FilePath,
+	/** Needed for a folder that is not empty. */
+	recursive: z.boolean().default(false),
+	...FilesWhere.shape,
+});
+export type FileRemoveInput = z.input<typeof FileRemoveInput>;
+
+/** Query of `PUT /api/files/upload`. */
+export const FileUploadQuery = z.object({
+	dir: FilePath,
+	name: FileName,
+	overwrite: z.enum(["0", "1"]).default("0"),
+	...FilesWhere.shape,
+});
+export type FileUploadQuery = z.infer<typeof FileUploadQuery>;
+
+/** Query of `GET /api/files/download`. */
+export const FileDownloadQuery = z.object({
+	path: FilePath,
+	...FilesWhere.shape,
+});
+export type FileDownloadQuery = z.infer<typeof FileDownloadQuery>;
+
+/**
+ * A zip of some entries of one folder (`names` are names inside `dir`, folders are taken with everything in them). The call
+ * checks the choice and returns a ticket for `GET /api/files/archive?ticket=`: a long list of names does not fit a link.
+ */
+export const FileArchiveInput = z.object({
+	dir: FilePath,
+	names: z
+		.array(FileName)
+		.min(1)
+		.max(FILES.SELECTION_MAX)
+		.refine((names) => new Set(names).size === names.length, {
+			message: "an item is chosen twice",
+		}),
+	...FilesWhere.shape,
+});
+export type FileArchiveInput = z.infer<typeof FileArchiveInput>;
+
+export const FileArchiveSkipped = z.object({
+	/** Links are never followed and not packed. */
+	links: z.number().int().nonnegative(),
+	/** Sockets, pipes and devices. */
+	special: z.number().int().nonnegative(),
+	/** Folders that are another file system (a mount point). */
+	mounts: z.number().int().nonnegative(),
+	/** Left out because they could not be read. */
+	unreadable: z.number().int().nonnegative(),
+});
+export type FileArchiveSkipped = z.infer<typeof FileArchiveSkipped>;
+
+export const FileArchiveTicket = z.object({
+	ticket: z.string(),
+	/** The name the download will have. */
+	name: z.string(),
+	/** Folders and files in the zip. */
+	entries: z.number().int().nonnegative(),
+	/** Bytes of file data in it. */
+	bytes: z.number().int().nonnegative(),
+	/** The length of the zip itself. */
+	size: z.number().int().nonnegative(),
+	skipped: FileArchiveSkipped,
+});
+export type FileArchiveTicket = z.infer<typeof FileArchiveTicket>;
+
+/** Query of `GET /api/files/archive`. */
+export const FileArchiveQuery = z.object({
+	ticket: z.string().regex(/^[A-Za-z0-9_-]{22,64}$/),
+});
+export type FileArchiveQuery = z.infer<typeof FileArchiveQuery>;
+
+/** The `code` of a files error answer (HTTP routes send it in the JSON body, tRPC calls carry it in the message). */
+export const FilesErrorCode = z.enum([
+	"NOT_FOUND",
+	"PERMISSION",
+	"EXISTS",
+	"NOT_EMPTY",
+	"NOT_DIR",
+	"IS_DIR",
+	"INVALID",
+	"TOO_LARGE",
+	"CROSS_DEVICE",
+	"NO_SPACE",
+	"READ_ONLY",
+	"LOOP",
+	"INCOMPLETE",
+	"IO",
+]);
+export type FilesErrorCode = z.infer<typeof FilesErrorCode>;

@@ -1,0 +1,43 @@
+# Files the export's leak scan waives for exactly the "secret-shaped" findings: PEM private key headers (pattern 1), Anthropic
+# key shapes (pattern 2), service token shapes (pattern 6) and secret-looking file names. Every other pattern still applies to
+# these files. One exact repo-relative path per line (no globs): adding a line is a review decision.
+#
+# Waivers of the other kind (`path :: text`, for a personal pattern) are not kept in the tree: see publish/README.md.
+#
+# Each file below was checked: it holds a throwaway test key made for the test suite (openssl, no real host or account), a
+# truncated or invented key or token in a test, or code that writes or recognises such a header. None holds real key material.
+# Add a path here only after the same check; prefer a neutral fixture over an exception.
+apps/server/src/assistant/apikey-router.test.ts
+apps/server/src/assistant/apikey.test.ts
+apps/server/src/assistant/tools/files.test.ts
+apps/server/src/assistant/tools/settings.test.ts
+apps/server/src/cli/neo.test.ts
+apps/server/src/helper/__fixtures__/tls/multi.cert.pem
+apps/server/src/helper/__fixtures__/tls/multi.test-key.pem
+apps/server/src/helper/__fixtures__/tls/panel.cert.pem
+apps/server/src/helper/__fixtures__/tls/panel.test-key.pem
+apps/server/src/helper/__fixtures__/tls/wildcard.cert.pem
+apps/server/src/helper/__fixtures__/tls/wildcard.test-key.pem
+apps/server/src/helper/ops.test.ts
+apps/server/src/helper/proc-redact.test.ts
+apps/server/src/helper/protocol.test.ts
+apps/server/src/iso/__fixtures__/test-only-cert.pem
+apps/server/src/iso/__fixtures__/test-only-key.pem
+apps/server/src/jobs/entry.test.ts
+apps/server/src/jobs/redact.test.ts
+apps/server/src/secrets/sshkey.test.ts
+apps/server/src/secrets/sshkey.ts
+apps/server/src/stacks/__golden__/hostile.env
+apps/server/src/statelock/unlock-tls.test.ts
+apps/server/src/vault/keyformat.test.ts
+apps/server/src/vault/keyformat.ts
+apps/server/test/assistant-app.ts
+apps/web/src/features/assistant/panes/logic.test.ts
+apps/web/src/features/settings/ImportKeyDialog.tsx
+apps/web/src/features/settings/settings.test.tsx
+e2e/fixtures/assistant.ts
+packages/host/src/remote/remote.test.ts
+packages/shared/src/vault.test.ts
+tests/integration-real/hardening.test.ts
+tests/integration-real/jobs.test.ts
+

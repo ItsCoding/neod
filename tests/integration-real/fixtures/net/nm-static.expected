@@ -1,0 +1,4 @@
+connection add type bridge ifname br0 con-name br0 bridge.stp no bridge.mac-address 52:54:00:aa:bb:cc connection.autoconnect-slaves yes ipv4.method manual ipv4.addresses 192.0.2.10/24 ipv4.gateway 192.0.2.1 ipv4.dns 192.0.2.1,192.0.2.2
+connection add type bridge-slave ifname neo-test0 master br0 con-name br0-port
+connection up br0
+connection up br0-port

@@ -1,0 +1,22 @@
+[Unit]
+Description=neo-unlock-open socket (opens the encrypted state volume)
+ConditionPathExists=/etc/neo/state-lock.conf
+
+[Socket]
+ListenStream=/run/neo-unlock/open.sock
+# The socket is the only access control: Node has no SO_PEERCRED, so whoever can open the socket may send a password to
+# neo-unlock-open.service. root:neo-unlock 0660 inside a root:neo-unlock 0750 directory means: root, the lock page (a
+# DynamicUser with the supplementary group neo-unlock) and the neo user (which reads the attempts file there). neo being in the
+# group also lets it read the lock page's TLS key (/etc/neo/unlock-tls, root:neo-unlock 0750) and talk to this socket: accepted, neo
+# is trusted, and once the volume is open the opener answers already-open without looking at a password.
+SocketUser=root
+SocketGroup=neo-unlock
+SocketMode=0660
+DirectoryMode=0750
+Accept=no
+# systemd creates the directory root:root (SocketGroup applies to the socket only), and then the lock page could not reach
+# the socket. Until this ran the directory is closed to everyone but root, which is the safe side.
+ExecStartPost=/usr/bin/chgrp neo-unlock /run/neo-unlock
+
+[Install]
+WantedBy=sockets.target

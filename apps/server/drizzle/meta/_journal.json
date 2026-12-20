@@ -1,0 +1,489 @@
+{
+	"version": "7",
+	"dialect": "sqlite",
+	"entries": [
+		{
+			"idx": 0,
+			"version": "6",
+			"when": 1793122077920,
+			"tag": "0000_init",
+			"breakpoints": true
+		},
+		{
+			"idx": 1,
+			"version": "6",
+			"when": 1793130955811,
+			"tag": "0001_ssh_key",
+			"breakpoints": true
+		},
+		{
+			"idx": 2,
+			"version": "6",
+			"when": 1793135835993,
+			"tag": "0002_ssh_key_default_unique",
+			"breakpoints": true
+		},
+		{
+			"idx": 3,
+			"version": "6",
+			"when": 1793146000000,
+			"tag": "0003_terminal_session",
+			"breakpoints": true
+		},
+		{
+			"idx": 4,
+			"version": "6",
+			"when": 1793177469000,
+			"tag": "0004_vault_totp",
+			"breakpoints": true
+		},
+		{
+			"idx": 5,
+			"version": "6",
+			"when": 1793300005000,
+			"tag": "0005_jobs",
+			"breakpoints": true
+		},
+		{
+			"idx": 6,
+			"version": "6",
+			"when": 1793300006000,
+			"tag": "0006_iso_upload",
+			"breakpoints": true
+		},
+		{
+			"idx": 7,
+			"version": "6",
+			"when": 1793300007000,
+			"tag": "0007_machine_events",
+			"breakpoints": true
+		},
+		{
+			"idx": 8,
+			"version": "6",
+			"when": 1793300008000,
+			"tag": "0008_vm_terminal",
+			"breakpoints": true
+		},
+		{
+			"idx": 9,
+			"version": "6",
+			"when": 1793400009000,
+			"tag": "0009_gateway",
+			"breakpoints": true
+		},
+		{
+			"idx": 10,
+			"version": "6",
+			"when": 1793400010000,
+			"tag": "0010_vm_metrics",
+			"breakpoints": true
+		},
+		{
+			"idx": 11,
+			"version": "6",
+			"when": 1793400011000,
+			"tag": "0011_machine_stopped",
+			"breakpoints": true
+		},
+		{
+			"idx": 12,
+			"version": "6",
+			"when": 1793400012000,
+			"tag": "0012_vm_terminal_tmux",
+			"breakpoints": true
+		},
+		{
+			"idx": 13,
+			"version": "6",
+			"when": 1793400013000,
+			"tag": "0013_nas_mount",
+			"breakpoints": true
+		},
+		{
+			"idx": 14,
+			"version": "6",
+			"when": 1793400014000,
+			"tag": "0014_vm_backup",
+			"breakpoints": true
+		},
+		{
+			"idx": 15,
+			"version": "6",
+			"when": 1793500015000,
+			"tag": "0015_stacks",
+			"breakpoints": true
+		},
+		{
+			"idx": 16,
+			"version": "6",
+			"when": 1793500016000,
+			"tag": "0016_stack_git",
+			"breakpoints": true
+		},
+		{
+			"idx": 17,
+			"version": "6",
+			"when": 1793500017000,
+			"tag": "0017_docker_registry",
+			"breakpoints": true
+		},
+		{
+			"idx": 18,
+			"version": "6",
+			"when": 1793500018000,
+			"tag": "0018_publishing",
+			"breakpoints": true
+		},
+		{
+			"idx": 19,
+			"version": "6",
+			"when": 1793500019000,
+			"tag": "0019_docker_backups",
+			"breakpoints": true
+		},
+		{
+			"idx": 20,
+			"version": "6",
+			"when": 1793500020000,
+			"tag": "0020_service_auth",
+			"breakpoints": true
+		},
+		{
+			"idx": 21,
+			"version": "6",
+			"when": 1793500021000,
+			"tag": "0021_desktop_app",
+			"breakpoints": true
+		},
+		{
+			"idx": 22,
+			"version": "6",
+			"when": 1793500022000,
+			"tag": "0022_desktop_app_icon_favicon",
+			"breakpoints": true
+		},
+		{
+			"idx": 23,
+			"version": "6",
+			"when": 1793500023000,
+			"tag": "0023_notes",
+			"breakpoints": true
+		},
+		{
+			"idx": 24,
+			"version": "6",
+			"when": 1793500024000,
+			"tag": "0024_note_file",
+			"breakpoints": true
+		},
+		{
+			"idx": 25,
+			"version": "6",
+			"when": 1793500025000,
+			"tag": "0025_note_deleted",
+			"breakpoints": true
+		},
+		{
+			"idx": 26,
+			"version": "6",
+			"when": 1793500026000,
+			"tag": "0026_public_hostname_machine",
+			"breakpoints": true
+		},
+		{
+			"idx": 27,
+			"version": "6",
+			"when": 1793500027000,
+			"tag": "0027_many_names",
+			"breakpoints": true
+		},
+		{
+			"idx": 28,
+			"version": "6",
+			"when": 1793500028000,
+			"tag": "0028_apt_runs",
+			"breakpoints": true
+		},
+		{
+			"idx": 29,
+			"version": "6",
+			"when": 1793500029000,
+			"tag": "0029_image_policy",
+			"breakpoints": true
+		},
+		{
+			"idx": 30,
+			"version": "6",
+			"when": 1793500030000,
+			"tag": "0030_neo_update",
+			"breakpoints": true
+		},
+		{
+			"idx": 31,
+			"version": "6",
+			"when": 1793500031000,
+			"tag": "0031_activity_sample",
+			"breakpoints": true
+		},
+		{
+			"idx": 32,
+			"version": "6",
+			"when": 1793500032000,
+			"tag": "0032_activity_event",
+			"breakpoints": true
+		},
+		{
+			"idx": 33,
+			"version": "6",
+			"when": 1793500034000,
+			"tag": "0034_connectivity_target",
+			"breakpoints": true
+		},
+		{
+			"idx": 34,
+			"version": "6",
+			"when": 1793500035000,
+			"tag": "0035_connectivity_result",
+			"breakpoints": true
+		},
+		{
+			"idx": 35,
+			"version": "6",
+			"when": 1793500036000,
+			"tag": "0036_connectivity_outage",
+			"breakpoints": true
+		},
+		{
+			"idx": 36,
+			"version": "6",
+			"when": 1793500037000,
+			"tag": "0037_activity_metric",
+			"breakpoints": true
+		},
+		{
+			"idx": 37,
+			"version": "6",
+			"when": 1793500038000,
+			"tag": "0038_assistant",
+			"breakpoints": true
+		},
+		{
+			"idx": 38,
+			"version": "6",
+			"when": 1793500039000,
+			"tag": "0039_maintenance_vm",
+			"breakpoints": true
+		},
+		{
+			"idx": 39,
+			"version": "6",
+			"when": 1793500040000,
+			"tag": "0040_vulnerabilities",
+			"breakpoints": true
+		},
+		{
+			"idx": 40,
+			"version": "6",
+			"when": 1793500041000,
+			"tag": "0041_changelogs",
+			"breakpoints": true
+		},
+		{
+			"idx": 41,
+			"version": "6",
+			"when": 1793500042000,
+			"tag": "0042_assistant_web",
+			"breakpoints": true
+		},
+		{
+			"idx": 42,
+			"version": "6",
+			"when": 1793500043000,
+			"tag": "0043_netflows",
+			"breakpoints": true
+		},
+		{
+			"idx": 43,
+			"version": "6",
+			"when": 1793500044000,
+			"tag": "0044_stack_files",
+			"breakpoints": true
+		},
+		{
+			"idx": 44,
+			"version": "6",
+			"when": 1793500045000,
+			"tag": "0045_image_projects",
+			"breakpoints": true
+		},
+		{
+			"idx": 45,
+			"version": "6",
+			"when": 1793500046000,
+			"tag": "0046_auto_update",
+			"breakpoints": true
+		},
+		{
+			"idx": 46,
+			"version": "6",
+			"when": 1793500047000,
+			"tag": "0047_api_tokens",
+			"breakpoints": true
+		},
+		{
+			"idx": 47,
+			"version": "6",
+			"when": 1793500048000,
+			"tag": "0048_disk_scan",
+			"breakpoints": true
+		},
+		{
+			"idx": 48,
+			"version": "6",
+			"when": 1793500052000,
+			"tag": "0052_media",
+			"breakpoints": true
+		},
+		{
+			"idx": 49,
+			"version": "6",
+			"when": 1793500053000,
+			"tag": "0053_drop",
+			"breakpoints": true
+		},
+		{
+			"idx": 50,
+			"version": "6",
+			"when": 1793500054000,
+			"tag": "0054_unlock_attempts",
+			"breakpoints": true
+		},
+		{
+			"idx": 51,
+			"version": "6",
+			"when": 1793500055000,
+			"tag": "0055_vm_backup_restic",
+			"breakpoints": true
+		},
+		{
+			"idx": 52,
+			"version": "6",
+			"when": 1793500056000,
+			"tag": "0056_vm_backup_repo_dir",
+			"breakpoints": true
+		},
+		{
+			"idx": 53,
+			"version": "6",
+			"when": 1793500057000,
+			"tag": "0057_speedtest",
+			"breakpoints": true
+		},
+		{
+			"idx": 54,
+			"version": "6",
+			"when": 1793500058000,
+			"tag": "0058_lan",
+			"breakpoints": true
+		},
+		{
+			"idx": 55,
+			"version": "6",
+			"when": 1793500059000,
+			"tag": "0059_signin",
+			"breakpoints": true
+		},
+		{
+			"idx": 56,
+			"version": "6",
+			"when": 1793500060000,
+			"tag": "0060_session_ended_by",
+			"breakpoints": true
+		},
+		{
+			"idx": 57,
+			"version": "6",
+			"when": 1793500061000,
+			"tag": "0061_apps",
+			"breakpoints": true
+		},
+		{
+			"idx": 58,
+			"version": "6",
+			"when": 1793500062000,
+			"tag": "0062_passkeys",
+			"breakpoints": true
+		},
+		{
+			"idx": 59,
+			"version": "6",
+			"when": 1793500063000,
+			"tag": "0063_backup_items",
+			"breakpoints": true
+		},
+		{
+			"idx": 60,
+			"version": "6",
+			"when": 1793500064000,
+			"tag": "0064_backup_servers",
+			"breakpoints": true
+		},
+		{
+			"idx": 61,
+			"version": "6",
+			"when": 1793500065000,
+			"tag": "0065_notifications",
+			"breakpoints": true
+		},
+		{
+			"idx": 62,
+			"version": "6",
+			"when": 1793500066000,
+			"tag": "0066_server_scan",
+			"breakpoints": true
+		},
+		{
+			"idx": 63,
+			"version": "6",
+			"when": 1793500067000,
+			"tag": "0067_space_used",
+			"breakpoints": true
+		},
+		{
+			"idx": 64,
+			"version": "6",
+			"when": 1793500068000,
+			"tag": "0068_app_store",
+			"breakpoints": true
+		},
+		{
+			"idx": 65,
+			"version": "6",
+			"when": 1793500070000,
+			"tag": "0070_stack_sleep",
+			"breakpoints": true
+		},
+		{
+			"idx": 66,
+			"version": "6",
+			"when": 1793500071000,
+			"tag": "0071_run_warnings",
+			"breakpoints": true
+		},
+		{
+			"idx": 67,
+			"version": "6",
+			"when": 1793500072000,
+			"tag": "0072_catalog_revision",
+			"breakpoints": true
+		},
+		{
+			"idx": 68,
+			"version": "6",
+			"when": 1793500073000,
+			"tag": "0073_stack_icon",
+			"breakpoints": true
+		}
+	]
+}

@@ -1,0 +1,190 @@
+/* Connectivity: the page of the Network app, the editor of the checks (Network > Automation) and the menu bar popover. */
+
+.cn {
+	min-width: 0;
+}
+
+.cn-pad {
+	padding: 14px 16px;
+}
+
+/* The internet card: the verdict on the left, the three uptimes on the right (stacked on a phone). */
+.cn-inet {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px 32px;
+}
+
+.cn-big {
+	font-size: 22px;
+	font-weight: 600;
+}
+
+.cn-big .status {
+	font-size: inherit;
+}
+
+.cn-stats {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, auto));
+	gap: 8px 28px;
+	margin: 0;
+}
+
+.cn-stats dt {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+
+.cn-stats dd {
+	margin: 2px 0 0;
+	font-size: 17px;
+	font-weight: 600;
+}
+
+/* The list of checks next to the chart. */
+.cn-split {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 16px;
+	align-items: start;
+}
+
+/* The width of the app frame, not the screen: 960 px of page beside the 232 px sidebar of the Activity window. */
+@container app (min-width: 1192px) {
+	.cn-split {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+	}
+
+	.cn-side {
+		position: sticky;
+		top: 8px;
+	}
+}
+
+.cn-groups > * + * {
+	margin-top: 16px;
+}
+
+.cn-gh {
+	margin: 0 0 6px 4px;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--fg-3);
+	letter-spacing: 0.02em;
+}
+
+.cn-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	overflow: hidden;
+}
+
+.cn-list > li + li {
+	border-top: 1px solid var(--line);
+}
+
+.cn-row {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-areas: "dot main nums" "dot main badge";
+	align-items: center;
+	gap: 2px 12px;
+	width: 100%;
+	padding: 11px 14px;
+	text-align: left;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.cn-row:hover {
+	background: var(--surface-2);
+}
+
+.cn-row[aria-pressed="true"] {
+	background: color-mix(in srgb, var(--accent) 9%, transparent);
+	box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.cn-row:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
+.cn-row .dot {
+	grid-area: dot;
+}
+
+.cn-main {
+	grid-area: main;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	gap: 1px;
+}
+
+.cn-name {
+	font-weight: 500;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.cn-sub {
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.cn-note {
+	font-size: 12px;
+}
+
+.cn-nums {
+	grid-area: nums;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 1px;
+}
+
+.cn-badge {
+	grid-area: badge;
+	justify-self: end;
+}
+
+/* On a phone the badge is redundant with the dot and the words of the row; keep the numbers. */
+@container app (max-width: 639.98px) {
+	.cn-badge {
+		display: none;
+	}
+
+	.cn-stats {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		width: 100%;
+	}
+}
+
+.cn-cap {
+	margin: 10px 2px 0;
+	line-height: 1.5;
+}
+
+.cn-chart-skeleton {
+	height: 150px;
+	border-radius: 10px;
+	background: var(--surface-2);
+}
+
+.cn-quorum {
+	padding: 14px 16px;
+	border-top: 1px solid var(--line);
+	max-width: 520px;
+}

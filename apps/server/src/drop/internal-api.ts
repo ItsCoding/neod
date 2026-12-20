@@ -1,0 +1,828 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
+import type { Readable } from "node:stream";
+import {
+	CHUNK_MAX_BYTES,
+	type DropLinkView,
+	type DropOrigin,
+	type DropRoomView,
+	type DropSettings,
+	RoomDirectBody,
+	type RoomEvent,
+	type RoomMember,
+	RoomSignalBody,
+	TEXT_MAX_BYTES,
+	UploadBeginInput,
+} from "@neo/shared";
+import fastify, {
+	type FastifyInstance,
+	type FastifyReply,
+	type FastifyRequest,
+} from "fastify";
+import { z } from "zod";
+import { writeAudit } from "../auth/audit.js";
+import { RateLimiter } from "../auth/ratelimit.js";
+import type { Db } from "../db/open.js";
+import { listenOnSocket } from "../desktop/listener.js";
+import { contentDisposition } from "../files/routes.js";
+import { DropError } from "./errors.js";
+import {
+	GRANT_HEADER,
+	GRANT_TTL_MS,
+	IP_HEADER,
+	JoinBody,
+	type JoinReply,
+	type LinkView,
+	limitKeyOf,
+	NEUTRAL_BODY,
+	ResolveBody,
+	type ResolveReply,
+	SHA_HEADER,
+} from "./internal-protocol.js";
+import { type DropLinks, linkUploadOwner } from "./links.js";
+import { type DropRooms, roomUploadOwner } from "./rooms.js";
+import type { DropStorage } from "./storage.js";
+import type { DropUploads } from "./uploads.js";
+import { liveItem } from "./view.js";
+
+/** A guest's uploads stay this long unless the owner keeps them. */
+const GUEST_ITEM_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A folder's file list in the answer of `/resolve`. */
+const LIST_LIMIT = 500;
+/** What may wait unread on a room stream before it is cut (a client that does not read). */
+const EVENT_BACKLOG_BYTES = 4 * 1024 * 1024;
+
+/**
+ * What a grant says: it is for one link or one room (`i` is its id), until `e`. A room's grant may name a member (`m`): the one
+ * `/room/join` made, which is who posts, uploads and signals with it.
+ */
+export interface Grant {
+	k: "link" | "room";
+	i: string;
+	/** The member of a room the grant belongs to. */
+	m?: string;
+	e: number;
+}
+
+const b64 = (value: Buffer | string) =>
+	Buffer.from(value).toString("base64url");
+
+/** `<payload>.<mac>`: the payload is the JSON of the grant, the mac an HMAC-SHA256 of it. */
+export function signGrant(key: Buffer, grant: Grant): string {
+	const payload = b64(JSON.stringify(grant));
+	return `${payload}.${b64(createHmac("sha256", key).update(payload).digest())}`;
+}
+
+/** The grant a value carries, or nothing when the mac is wrong, the value is malformed or it has expired. */
+export function readGrant(
+	key: Buffer,
+	value: string | undefined,
+	now: number,
+): Grant | undefined {
+	if (typeof value !== "string" || value.length > 600) return undefined;
+	const parts = value.split(".");
+	if (parts.length !== 2) return undefined;
+	const [payload, mac] = parts as [string, string];
+	const expected = createHmac("sha256", key).update(payload).digest();
+	const given = Buffer.from(mac, "base64url");
+	if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+		return undefined;
+	}
+	try {
+		const grant = JSON.parse(
+			Buffer.from(payload, "base64url").toString("utf8"),
+		) as Partial<Grant>;
+		if (
+			(grant.k !== "link" && grant.k !== "room") ||
+			typeof grant.i !== "string" ||
+			typeof grant.e !== "number" ||
+			grant.e <= now ||
+			(grant.m !== undefined &&
+				(grant.k !== "room" || typeof grant.m !== "string"))
+		) {
+			return undefined;
+		}
+		return {
+			k: grant.k,
+			i: grant.i,
+			...(grant.m !== undefined ? { m: grant.m } : {}),
+			e: grant.e,
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+export interface InternalApiDeps {
+	db: Db;
+	links: DropLinks;
+	/** The rooms (D3). Without them every room route is the neutral 404. */
+	rooms?: DropRooms;
+	uploads: DropUploads;
+	storage: DropStorage;
+	settings: () => DropSettings;
+	clock: () => number;
+	/** The key grants are signed with. Default: random bytes made now, kept in memory only (a restart ends every grant). */
+	key?: Buffer;
+	/** How often an open room stream says it is alive and checks that its room is still open (default 15 s). */
+	keepaliveMs?: number;
+	/** The joins per address and room: 60 in 15 minutes, above the 50 a room holds, so a venue's guests behind one address fit (tests give a smaller one). */
+	joinLimiter?: RateLimiter;
+}
+
+const IdParams = z.object({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) });
+const OffsetQuery = z.object({ offset: z.coerce.number().int().min(0) });
+
+const neutral = (reply: FastifyReply) => reply.code(404).send(NEUTRAL_BODY);
+
+/** A chunk is raw bytes: any body (a length, or chunked encoding) must say so. */
+function chunkTypeWrong(request: FastifyRequest): boolean {
+	const hasBody =
+		request.headers["transfer-encoding"] !== undefined ||
+		(request.headers["content-length"] ?? "0") !== "0";
+	return (
+		hasBody &&
+		!String(request.headers["content-type"] ?? "").startsWith(
+			"application/octet-stream",
+		)
+	);
+}
+
+function failure(reply: FastifyReply, error: unknown) {
+	if (error instanceof DropError) {
+		return reply
+			.code(error.status)
+			.send({ error: error.message, reason: error.reason, ...error.extra });
+	}
+	throw error;
+}
+
+/**
+ * The second listener of neo: a unix socket the public service (neo-drop-public) talks to. It carries no panel session. A guest's
+ * access is a grant `/resolve` signed (a link, for 12 hours); every route but `/config` and `/resolve` needs it, and checks that
+ * the link is still active. Everything that is not available - an unknown or bad grant, a link of another kind, an item of
+ * another link, an unknown route - is the same 404 with the same body, so nothing says which it was.
+ */
+export function createInternalApi(deps: InternalApiDeps): FastifyInstance {
+	const key = deps.key ?? randomBytes(32);
+	const joinLimiter = deps.joinLimiter ?? new RateLimiter(60, 15 * 60 * 1000);
+	const app = fastify({
+		logger: false,
+		// A request that does not finish (slow body) is dropped by the server.
+		requestTimeout: 15 * 60 * 1000,
+		bodyLimit: 4096,
+	});
+	app.setNotFoundHandler((_request, reply) => neutral(reply));
+	/** The room streams that are open: closing the app ends them (a stream is a request that never finishes by itself). */
+	const streams = new Set<() => void>();
+	app.addHook("onClose", async () => {
+		for (const end of [...streams]) end();
+	});
+	app.setErrorHandler((error: { statusCode?: number }, _request, reply) => {
+		const status =
+			typeof error.statusCode === "number" && error.statusCode >= 400
+				? error.statusCode
+				: 500;
+		// Nothing of the input is echoed back.
+		reply
+			.code(status === 404 ? 404 : Math.min(status, 500))
+			.send(status === 404 ? NEUTRAL_BODY : { error: "Bad request" });
+	});
+
+	app.get("/config", async () => ({
+		hostname: deps.settings().publicHostname ?? null,
+	}));
+
+	app.post("/resolve", async (request, reply) => {
+		const body = ResolveBody.safeParse(request.body);
+		const ip = request.headers[IP_HEADER];
+		if (!body.success || typeof ip !== "string" || isIP(ip) === 0) {
+			return reply.code(400).send({ error: "Bad request" });
+		}
+		if (body.data.kind === "room") {
+			if (!deps.rooms) return neutral(reply);
+			const found = await deps.rooms.resolve(
+				body.data.token,
+				body.data.password,
+				ip,
+			);
+			if (found.ok === false) return neutral(reply);
+			if (found.ok === "password") {
+				const answer: ResolveReply = {
+					state: "password",
+					wrong: found.wrong === true,
+				};
+				return reply.header("cache-control", "no-store").send(answer);
+			}
+			const answer: ResolveReply = {
+				state: "ok",
+				grant: signGrant(key, {
+					k: "room",
+					i: found.room.id,
+					e: deps.clock() + GRANT_TTL_MS,
+				}),
+				view: roomViewOf(found.room),
+			};
+			return reply.header("cache-control", "no-store").send(answer);
+		}
+		const result = await deps.links.resolve(
+			body.data.token,
+			body.data.password,
+			ip,
+		);
+		if (result.ok === false) return neutral(reply);
+		if (result.ok === "password") {
+			const answer: ResolveReply = {
+				state: "password",
+				wrong: result.wrong === true,
+			};
+			return reply.header("cache-control", "no-store").send(answer);
+		}
+		const view = await viewOf(result.link);
+		if (!view) return neutral(reply);
+		const answer: ResolveReply = {
+			state: "ok",
+			grant: signGrant(key, {
+				k: "link",
+				i: result.link.id,
+				e: deps.clock() + GRANT_TTL_MS,
+			}),
+			view,
+		};
+		return reply.header("cache-control", "no-store").send(answer);
+	});
+
+	/** What a guest sees of a link. A download link whose item is gone has no view. */
+	async function viewOf(link: DropLinkView): Promise<LinkView | undefined> {
+		if (link.kind === "upload") {
+			const cap = link.capBytes ?? deps.settings().defaultCapBytes;
+			return {
+				kind: "upload",
+				title: link.title,
+				expiresAt: link.expiresAt,
+				remainingBytes: Math.max(0, cap - link.usedBytes),
+			};
+		}
+		const row = link.itemId ? liveItem(deps.db, link.itemId) : undefined;
+		if (!row || row.kind === "text" || row.relPath === null) return undefined;
+		const listed =
+			row.kind === "folder"
+				? await deps.storage.listFiles(row.relPath, LIST_LIMIT)
+				: undefined;
+		return {
+			kind: "download",
+			title: link.title,
+			expiresAt: link.expiresAt,
+			item: {
+				id: row.id,
+				name: row.name,
+				kind: row.kind as "file" | "folder" | "image",
+				size: row.size,
+				files: listed?.files ?? [],
+				moreFiles: listed ? Math.max(0, listed.total - listed.files.length) : 0,
+			},
+		};
+	}
+
+	/** What a room page needs before the guest has a name: the title, what is left of the cap, whether direct mode is on. */
+	function roomViewOf(room: DropRoomView): LinkView {
+		return {
+			kind: "room",
+			title: room.title,
+			expiresAt: room.expiresAt,
+			remainingBytes: Math.max(0, room.capBytes - room.usedBytes),
+			directAllowed: room.directAllowed,
+		};
+	}
+
+	/** Who a request is for: a link that is active, or a room that is active (and the member the grant names). */
+	type Principal =
+		| { kind: "link"; link: DropLinkView }
+		| {
+				kind: "room";
+				room: DropRoomView;
+				member?: RoomMember;
+				/** When the grant ends: a member grant ends with the grant it replaces, not later. */
+				until: number;
+		  };
+	/** Who may upload and how: its owner string (the rows that hold its room), the cap check, and what its items say of their origin. */
+	interface Uploader {
+		owner: string;
+		admit: (size: number) => void;
+		origin: DropOrigin;
+	}
+
+	// Everything below needs a grant for a link or a room that is still active.
+	void app.register(async (scope) => {
+		scope.addContentTypeParser(
+			"application/octet-stream",
+			(_request, payload, done) => done(null, payload),
+		);
+		const principals = new WeakMap<object, Principal>();
+		scope.addHook("onRequest", async (request, reply) => {
+			const header = request.headers[GRANT_HEADER];
+			const now = deps.clock();
+			const grant = readGrant(
+				key,
+				typeof header === "string" ? header : undefined,
+				now,
+			);
+			let principal: Principal | undefined;
+			if (grant?.k === "link") {
+				const link = deps.links.get(grant.i);
+				if (
+					link?.state === "active" &&
+					link.expiresAt > now &&
+					link.revokedAt === null
+				) {
+					principal = { kind: "link", link };
+				}
+			} else if (grant?.k === "room" && deps.rooms) {
+				const room = deps.rooms.active(grant.i);
+				const member =
+					grant.m === undefined
+						? undefined
+						: deps.rooms.member(grant.i, grant.m);
+				// A grant that names a member the room no longer knows is no grant.
+				if (room && (grant.m === undefined || member)) {
+					principal = {
+						kind: "room",
+						room,
+						until: grant.e,
+						...(member ? { member } : {}),
+					};
+				}
+			}
+			if (!principal) {
+				reply.header("connection", "close");
+				return neutral(reply);
+			}
+			principals.set(request, principal);
+		});
+		const principalOf = (request: FastifyRequest) =>
+			principals.get(request) as Principal;
+		/** The uploader a request is: an upload-only link, or a member of a room. Anything else is the neutral answer. */
+		const uploaderOf = (
+			request: FastifyRequest,
+			reply: FastifyReply,
+		): Uploader | undefined => {
+			const who = principalOf(request);
+			if (who.kind === "link") {
+				const link = who.link;
+				if (link.kind !== "upload") {
+					neutral(reply);
+					return undefined;
+				}
+				const title = link.title.trim();
+				return {
+					owner: linkUploadOwner(link.id),
+					admit: (size) => {
+						if (!deps.links.hasRoom(link.id, size)) {
+							throw new DropError("quota", "That is more than this link takes");
+						}
+					},
+					origin: {
+						by: "guest",
+						linkId: link.id,
+						...(title === "" ? {} : { label: title.slice(0, 80) }),
+					},
+				};
+			}
+			if (!who.member || !deps.rooms) {
+				neutral(reply);
+				return undefined;
+			}
+			const { room, member } = who;
+			const rooms = deps.rooms;
+			return {
+				owner: roomUploadOwner(room.id),
+				admit: (size) => {
+					if (!rooms.hasRoom(room.id, size)) {
+						throw new DropError("quota", "That is more than this room takes");
+					}
+				},
+				origin: { by: "guest", roomId: room.id, label: member.label },
+			};
+		};
+
+		scope.post(
+			"/upload/begin",
+			{ bodyLimit: 1024 * 1024 },
+			async (request, reply) => {
+				const up = uploaderOf(request, reply);
+				if (!up) return reply;
+				const body = UploadBeginInput.safeParse(request.body);
+				if (!body.success)
+					return reply.code(400).send({ error: "Bad request" });
+				try {
+					// The room is the row of the upload: the cap is checked in the step that inserts it, and the row (not a map
+					// in memory) is what holds the room until the upload is committed, aborted or swept.
+					return await deps.uploads.begin(up.owner, body.data, "guest", () =>
+						up.admit(body.data.size),
+					);
+				} catch (error) {
+					return failure(reply, error);
+				}
+			},
+		);
+
+		scope.put(
+			"/upload/:id/chunk",
+			{
+				bodyLimit: CHUNK_MAX_BYTES + 1024,
+				// Before the body is parsed: Fastify's own parsers would buffer a text or JSON body first.
+				onRequest: async (request, reply) => {
+					if (chunkTypeWrong(request)) {
+						reply.header("connection", "close");
+						return reply
+							.code(415)
+							.send({ error: "A chunk is sent as application/octet-stream" });
+					}
+				},
+			},
+			async (request, reply) => {
+				const up = uploaderOf(request, reply);
+				if (!up) return reply;
+				const params = IdParams.safeParse(request.params);
+				const query = OffsetQuery.safeParse(request.query);
+				const sha = request.headers[SHA_HEADER];
+				const refuse = (status: number, error: string) => {
+					request.raw.resume();
+					reply.header("connection", "close");
+					return reply.code(status).send({ error });
+				};
+				if (!params.success || !query.success || typeof sha !== "string") {
+					return refuse(400, "Bad request");
+				}
+				if (Number(request.headers["content-length"] ?? 0) > CHUNK_MAX_BYTES) {
+					return refuse(413, "That chunk is larger than 50 MiB");
+				}
+				const hasBody =
+					request.headers["transfer-encoding"] !== undefined ||
+					(request.headers["content-length"] ?? "0") !== "0";
+				const body = (request.body as Readable | undefined) ?? [];
+				if (hasBody && typeof (body as Readable).pipe !== "function") {
+					return refuse(415, "A chunk is sent as application/octet-stream");
+				}
+				try {
+					return await deps.uploads.chunk(
+						params.data.id,
+						up.owner,
+						query.data.offset,
+						body as AsyncIterable<Uint8Array>,
+						sha,
+					);
+				} catch (error) {
+					request.raw.resume();
+					reply.header("connection", "close");
+					return failure(reply, error);
+				}
+			},
+		);
+
+		scope.post("/upload/:id/commit", async (request, reply) => {
+			const up = uploaderOf(request, reply);
+			if (!up) return reply;
+			const params = IdParams.safeParse(request.params);
+			if (!params.success)
+				return reply.code(400).send({ error: "Bad request" });
+			const id = params.data.id;
+			try {
+				const result = await deps.uploads.commitInBackground(
+					id,
+					up.owner,
+					up.origin,
+					deps.clock() + GUEST_ITEM_DAYS * DAY_MS,
+				);
+				if (result.state === "committing") {
+					return reply.code(202).send({ state: "committing" });
+				}
+				return { state: "done" };
+			} catch (error) {
+				return failure(reply, error);
+			}
+		});
+
+		scope.get("/upload/:id/status", async (request, reply) => {
+			const up = uploaderOf(request, reply);
+			if (!up) return reply;
+			const params = IdParams.safeParse(request.params);
+			if (!params.success)
+				return reply.code(400).send({ error: "Bad request" });
+			try {
+				const status = deps.uploads.status(params.data.id, up.owner);
+				// A guest is told how far it is, never about the item.
+				return reply
+					.header("cache-control", "no-store")
+					.send(
+						status.state === "done"
+							? { state: "done" }
+							: status.state === "failed"
+								? { state: "failed", error: status.error }
+								: status,
+					);
+			} catch (error) {
+				return failure(reply, error);
+			}
+		});
+
+		scope.post("/upload/:id/abort", async (request, reply) => {
+			const up = uploaderOf(request, reply);
+			if (!up) return reply;
+			const params = IdParams.safeParse(request.params);
+			if (!params.success)
+				return reply.code(400).send({ error: "Bad request" });
+			const id = params.data.id;
+			try {
+				await deps.uploads.abort(id, up.owner);
+				return { ok: true };
+			} catch (error) {
+				return failure(reply, error);
+			}
+		});
+
+		const download =
+			(zip: boolean) =>
+			async (request: FastifyRequest, reply: FastifyReply) => {
+				const who = principalOf(request);
+				const params = IdParams.safeParse(request.params);
+				// A link hands out its own item; a room hands out the items that belong to it, and no other.
+				const allowed =
+					params.success &&
+					(who.kind === "link"
+						? who.link.kind === "download" && who.link.itemId === params.data.id
+						: deps.rooms?.holds(who.room.id, params.data.id) === true);
+				if (!params.success || !allowed) return neutral(reply);
+				const row = liveItem(deps.db, params.data.id);
+				if (!row || row.kind === "text" || row.relPath === null) {
+					return neutral(reply);
+				}
+				if ((row.kind === "folder") !== zip) return neutral(reply);
+				const secure = (r: FastifyReply) =>
+					r
+						.header("x-content-type-options", "nosniff")
+						.header("content-security-policy", "default-src 'none'")
+						.header("cache-control", "no-store")
+						.header("referrer-policy", "no-referrer");
+				try {
+					if (zip) {
+						const made = await deps.storage.zipStream(row.relPath, row.name);
+						reply.raw.once("close", () => made.stream.destroy());
+						return secure(reply)
+							.header("content-type", "application/zip")
+							.header("content-length", String(made.size))
+							.header(
+								"content-disposition",
+								contentDisposition(`${row.name}.zip`),
+							)
+							.send(made.stream);
+					}
+					const file = await deps.storage.openRead(row.relPath);
+					reply.raw.once("close", () => file.stream.destroy());
+					return secure(reply)
+						.header("content-type", "application/octet-stream")
+						.header("content-length", String(file.size))
+						.header("content-disposition", contentDisposition(row.name))
+						.send(file.stream);
+				} catch (error) {
+					// A file that is gone is as unavailable as an item that is gone.
+					if (error instanceof DropError && error.reason === "not-found") {
+						return neutral(reply);
+					}
+					return failure(reply, error);
+				}
+			};
+		scope.get("/item/:id/content", download(false));
+		scope.get("/item/:id/zip", download(true));
+
+		// ---- Rooms (D3) -----------------------------------------------------------------------------------------------
+		// A grant for a room (no member yet) may read the room's view and join. Everything that acts in the room needs the
+		// grant of a member, which only `/room/join` makes.
+
+		/** The room of a request; with `member` set, only a grant that names a member counts. Anything else is the neutral answer. */
+		const roomOf = (
+			request: FastifyRequest,
+			reply: FastifyReply,
+			needMember: boolean,
+		) => {
+			const who = principalOf(request);
+			if (who.kind !== "room" || !deps.rooms || (needMember && !who.member)) {
+				neutral(reply);
+				return undefined;
+			}
+			return {
+				rooms: deps.rooms,
+				room: who.room,
+				member: who.member,
+				until: who.until,
+			};
+		};
+
+		scope.get("/room/view", async (request, reply) => {
+			const found = roomOf(request, reply, false);
+			if (!found) return reply;
+			return reply
+				.header("cache-control", "no-store")
+				.send({ view: roomViewOf(found.room) });
+		});
+
+		scope.post("/room/join", { bodyLimit: 2048 }, async (request, reply) => {
+			const found = roomOf(request, reply, false);
+			if (!found) return reply;
+			const body = JoinBody.safeParse(request.body ?? {});
+			if (!body.success) return reply.code(400).send({ error: "Bad request" });
+			const ip = request.headers[IP_HEADER];
+			// Every join counts, whatever came of it: a page that opens and closes in a loop cannot keep a room full or fill the
+			// audit log. An IPv6 guest has a whole /64: the limit counts the /64.
+			const tries = joinLimiter.take(
+				`${limitKeyOf(typeof ip === "string" ? ip : "")}|${found.room.id}`,
+				deps.clock(),
+			);
+			if (tries === 0) {
+				return reply.code(429).send({
+					error: "Too many tries. Wait a few minutes and try again.",
+				});
+			}
+			try {
+				const member = found.rooms.join(found.room.id, body.data.label);
+				writeAudit(deps.db, deps.clock(), {
+					actor: "guest",
+					action: "drop.room.join",
+					target: `room ${found.room.title}`,
+					ip: typeof ip === "string" ? ip : undefined,
+					detail: { roomId: found.room.id, memberId: member.id },
+				});
+				const answer: JoinReply = {
+					member,
+					// The member's grant ends when the one it replaces would have: joining again does not extend a password's 12 hours.
+					grant: signGrant(key, {
+						k: "room",
+						i: found.room.id,
+						m: member.id,
+						e: found.until,
+					}),
+				};
+				return reply.header("cache-control", "no-store").send(answer);
+			} catch (error) {
+				return failure(reply, error);
+			}
+		});
+
+		scope.post(
+			"/room/post",
+			// A text of 64 KiB may be six times that once escaped as JSON
+			{ bodyLimit: TEXT_MAX_BYTES * 8 },
+			async (request, reply) => {
+				const found = roomOf(request, reply, true);
+				if (!found?.member) return reply;
+				const body = z
+					.strictObject({ text: z.string().min(1) })
+					.safeParse(request.body);
+				if (!body.success)
+					return reply.code(400).send({ error: "Bad request" });
+				try {
+					const item = await found.rooms.post(
+						found.room.id,
+						found.member.id,
+						body.data.text,
+					);
+					return reply.send({ id: item.id });
+				} catch (error) {
+					return failure(reply, error);
+				}
+			},
+		);
+
+		scope.post("/room/presence", async (request, reply) => {
+			const found = roomOf(request, reply, true);
+			if (!found?.member) return reply;
+			// A member the room has forgotten is no member: the same neutral answer as any other bad grant.
+			if (!found.rooms.heartbeat(found.room.id, found.member.id)) {
+				return neutral(reply);
+			}
+			return { ok: true };
+		});
+
+		scope.post(
+			"/room/signal",
+			{ bodyLimit: 64 * 1024 },
+			async (request, reply) => {
+				const found = roomOf(request, reply, true);
+				if (!found?.member) return reply;
+				const body = RoomSignalBody.safeParse(request.body);
+				if (!body.success)
+					return reply.code(400).send({ error: "Bad request" });
+				try {
+					found.rooms.signal(
+						found.room.id,
+						found.member.id,
+						body.data.to,
+						body.data.data,
+					);
+					return { ok: true };
+				} catch (error) {
+					return failure(reply, error);
+				}
+			},
+		);
+
+		scope.post("/room/direct", { bodyLimit: 4096 }, async (request, reply) => {
+			const found = roomOf(request, reply, true);
+			if (!found?.member) return reply;
+			const body = RoomDirectBody.safeParse(request.body);
+			if (!body.success) return reply.code(400).send({ error: "Bad request" });
+			try {
+				found.rooms.announceDirect(found.room.id, found.member.id, body.data);
+				return { ok: true };
+			} catch (error) {
+				return failure(reply, error);
+			}
+		});
+
+		/**
+		 * The live feed of a room as server-sent events: `snapshot` first (the items, who is here, the direct entries), then
+		 * `item`, `removed`, `presence`, `direct`, `signal` (only the ones for this member) and `closed`, after which the stream
+		 * ends. The member is present while the stream is open. A stream that has nobody reading it (a slow client) is cut.
+		 */
+		scope.get("/room/events", (request, reply) => {
+			const found = roomOf(request, reply, true);
+			if (!found?.member) return reply;
+			const { rooms, room, member } = found;
+			// Too many pages open for this member or this room: refused before anything is sent (the page tries again later).
+			if (rooms.streamRefused(room.id, member.id)) {
+				return reply
+					.code(429)
+					.header("cache-control", "no-store")
+					.send({ error: "Too many pages are open." });
+			}
+			reply.hijack();
+			const res = reply.raw;
+			res.writeHead(200, {
+				"content-type": "text/event-stream; charset=utf-8",
+				"cache-control": "no-store",
+				"x-accel-buffering": "no",
+			});
+			let stop = () => {};
+			let timer: ReturnType<typeof setInterval> | undefined;
+			let over = false;
+			const end = () => {
+				if (over) return;
+				over = true;
+				if (timer) clearInterval(timer);
+				try {
+					stop();
+				} catch {
+					// the room service is gone (the app is closing): nothing is left to tell
+				}
+				streams.delete(end);
+				if (!res.writableEnded) res.end();
+			};
+			const send = (event: RoomEvent) => {
+				if (over || res.destroyed) return;
+				res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+				// Nobody reads: do not pile the room's events up in memory.
+				if (res.writableLength > EVENT_BACKLOG_BYTES) {
+					res.destroy();
+					end();
+				} else if (event.type === "closed") {
+					end();
+				}
+			};
+			try {
+				stop = rooms.subscribe(room.id, member.id, send);
+			} catch {
+				send({ type: "closed" });
+				end();
+				return reply;
+			}
+			timer = setInterval(() => {
+				// The connection is gone and no `close` came: let go of the stream and its count.
+				if (res.destroyed) {
+					end();
+					return;
+				}
+				// The room closed or ran out, or the member was forgotten: say so and end.
+				if (!rooms.heartbeat(room.id, member.id)) {
+					send({ type: "closed" });
+					end();
+					return;
+				}
+				res.write(": alive\n\n");
+			}, deps.keepaliveMs ?? 15_000);
+			timer.unref();
+			streams.add(end);
+			request.raw.on("close", end);
+			return reply;
+		});
+	});
+
+	return app;
+}
+
+/**
+ * Listens on the unix socket `path` with mode 0660. Its group is the folder's: the installer makes `/run/neo-drop` setgid
+ * `neo-drop`, so the socket is the group's and the public service (which has that group) can reach it, nobody else.
+ */
+export const listenDropSocket = (app: FastifyInstance, path: string) =>
+	listenOnSocket(app, path, 0o660);

@@ -1,0 +1,6 @@
+# The QEMU harness (dry-run tooling, not shipped): variables that lib.sh defines for the scripts that source it (SC2034), qemu's comma-separated option strings in arrays (SC2054),
+# `ls | grep -c` counts of known file names in the guest checks (SC2010), cd without a guard in one-shot guest scripts that fail loudly anyway (SC2164), the `A && pass || fail` lines of the guest checks (SC2015), the host paths of guest-only sources (SC1091), and checklib.sh, which is
+# sourced into the guest checks and has no shebang (SC2148).
+disable=SC2034,SC2054,SC2010,SC2164,SC2148,SC2015,SC1091,SC2012,SC2086,SC2231
+shell=bash
+severity=warning

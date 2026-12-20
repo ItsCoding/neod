@@ -1,0 +1,944 @@
+import type {
+	ClipboardEntry,
+	TerminalRole,
+	TerminalSession,
+} from "@neo/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "@tanstack/react-router";
+import clsx from "clsx";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Icon, type IconName } from "@/components/icons";
+import { NavLink, useGo } from "@/components/shell/nav";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
+import { accessMineKey } from "@/features/access/keys";
+import { useAccess } from "@/features/access/useAccess";
+import { filesAddress, filesRemoteHref } from "@/features/files/href";
+import { hasControlChars, shellQuote } from "@/features/files/paths";
+import { registerTerminalCd } from "@/features/files/terminal-bridge";
+import { useAppHost, useImmersive } from "@/features/native/app-host";
+import { useScreen } from "@/features/native/ScreenChrome";
+import { formatBytes } from "@/lib/format";
+import { useIsDesktop } from "@/lib/hooks";
+import { useTheme } from "@/lib/theme";
+import { trpcClient } from "@/lib/trpc";
+import { useWindow } from "@/lib/window";
+import { ClipboardPanel } from "./ClipboardPanel";
+import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
+import { copyText } from "./clipboard";
+import { killFailure, otherController } from "./close-ask";
+import { currentDevice } from "./device";
+import { filesAccess } from "./files-access";
+import { checkGate, type SocketGateControl } from "./gate";
+import { HistoryViewer } from "./HistoryViewer";
+import { targetsKey } from "./NewSessionDialog";
+import {
+	PhoneHeader,
+	PhoneStatus,
+	useReconnectOnWake,
+	useSwipeToHistory,
+} from "./PhoneChrome";
+import { NO_MODIFIERS, PhoneKeyBar, withModifiers } from "./PhoneKeyBar";
+import {
+	labelOf,
+	PasteError,
+	pastePaths,
+	pasteProblem,
+	uploadPasteFile,
+} from "./paste-files";
+import { useSessionList, useTerminalSettings } from "./queries";
+import { useRenderer } from "./renderer";
+import { startHereHref } from "./SessionGroups";
+import { StatusBar } from "./StatusBar";
+import { TabStrip, useOpenTabs } from "./TabStrip";
+import { Toolbar } from "./Toolbar";
+import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
+import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
+import "./terminal.css";
+import "./phone.css";
+
+const FALLBACK_SIZE = { cols: 80, rows: 24 };
+
+type Tone = "bad" | "warn" | "info";
+
+function Card({
+	icon,
+	tone,
+	title,
+	children,
+	actions,
+}: {
+	icon: IconName;
+	tone: Tone;
+	title: string;
+	children: ReactNode;
+	actions?: ReactNode;
+}) {
+	return (
+		<div className="trm-scrim">
+			<div
+				className={`trm-card is-${tone}`}
+				role="alertdialog"
+				aria-label={title}
+			>
+				<span className="trm-card-ic">
+					<Icon name={icon} size="lg" />
+				</span>
+				<h3>{title}</h3>
+				<p>{children}</p>
+				{actions ? <div className="trm-card-b">{actions}</div> : null}
+			</div>
+		</div>
+	);
+}
+
+function Banner({
+	icon,
+	tone,
+	title,
+	children,
+	actions,
+}: {
+	icon: IconName;
+	tone: Tone;
+	title: string;
+	children: ReactNode;
+	actions?: ReactNode;
+}) {
+	return (
+		<div className={`trm-banner is-${tone}`} role="status">
+			<Icon name={icon} size="sm" />
+			<div className="trm-banner-t">
+				<b>{title}</b>
+				<span>{children}</span>
+			</div>
+			{actions}
+		</div>
+	);
+}
+
+const AllSessions = () => (
+	<NavLink href="/terminal/sessions" className="btn btn-sm">
+		<Icon name="list" size="sm" />
+		<span>All sessions</span>
+	</NavLink>
+);
+
+/** Seconds until `at`, counting down. */
+function useSecondsUntil(at: number | null) {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		if (at === null) return;
+		setNow(Date.now());
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, [at]);
+	return at === null ? 0 : Math.max(0, Math.ceil((at - now) / 1000));
+}
+
+function Retrying({ socket }: { socket: TerminalSocket }) {
+	const seconds = useSecondsUntil(socket.retryAt);
+	return (
+		<Banner
+			icon="loader"
+			tone="warn"
+			title="Reconnecting…"
+			actions={
+				<Button size="sm" onClick={socket.retry}>
+					Try again now
+				</Button>
+			}
+		>
+			The session is still running on the host.{" "}
+			{socket.retryAt === null
+				? "Reconnecting…"
+				: `Retrying in ${seconds} s${socket.attempt > 1 ? ` (attempt ${socket.attempt})` : ""}`}
+		</Banner>
+	);
+}
+
+/** What sits over the terminal: a card when it cannot be used, banners when it can. */
+function Overlay({
+	socket,
+	name,
+	sessionId,
+	controllerLabel,
+	startHere,
+}: {
+	socket: TerminalSocket;
+	name: string;
+	sessionId: string;
+	controllerLabel: string | undefined;
+	/** `/terminal/new` on the machine and in the directory of this session, when they are known. */
+	startHere: string | undefined;
+}) {
+	let content: ReactNode = null;
+	let card = true;
+	switch (socket.state) {
+		case "connecting":
+			content = (
+				<div className="trm-scrim is-soft">
+					<div className="trm-conning" role="status">
+						<Icon name="loader" size="lg" />
+						<b>Attaching to “{name}”</b>
+						<span>tmux attach -t neo-{sessionId}</span>
+					</div>
+				</div>
+			);
+			break;
+		case "expired":
+			content = (
+				<Card icon="log-out" tone="info" title="Signed out">
+					Your sign-in ended. Taking you to the login page.
+				</Card>
+			);
+			break;
+		case "detached":
+			content = (
+				<Card
+					icon="log-out"
+					tone="info"
+					title="Detached"
+					actions={
+						<>
+							<AllSessions />
+							<Button variant="primary" onClick={socket.retry}>
+								Reattach
+							</Button>
+						</>
+					}
+				>
+					This device was detached from “{name}”. The session keeps running.
+				</Card>
+			);
+			break;
+		case "replaced":
+			content = (
+				<Card
+					icon="monitor"
+					tone="warn"
+					title="Open in another tab"
+					actions={
+						<Button variant="primary" onClick={socket.retry}>
+							Use here
+						</Button>
+					}
+				>
+					This session is open in another tab of this browser. Use it here and
+					that tab stops.
+				</Card>
+			);
+			break;
+		case "unreachable":
+			content = (
+				<Card
+					icon="alert-circle"
+					tone="bad"
+					title="Cannot connect"
+					actions={
+						<>
+							<AllSessions />
+							<Button variant="primary" onClick={socket.retry}>
+								Try again
+							</Button>
+						</>
+					}
+				>
+					{socket.reason ??
+						"The terminal could not be reached. Check that the server is running and that you opened neod at its usual address."}
+				</Card>
+			);
+			break;
+		case "forbidden":
+			content = (
+				<Card
+					icon="alert-circle"
+					tone="bad"
+					title="Terminal not allowed"
+					actions={<AllSessions />}
+				>
+					{socket.reason ?? "The server refused this connection."}
+				</Card>
+			);
+			break;
+		case "missing":
+			content = (
+				<Card
+					icon="terminal"
+					tone="bad"
+					title="Session not found"
+					actions={
+						<>
+							<AllSessions />
+							<NavLink href="/terminal/new" className="btn btn-sm btn-primary">
+								<Icon name="plus" size="sm" />
+								<span>New session</span>
+							</NavLink>
+						</>
+					}
+				>
+					There is no session {sessionId}. It may have been killed.
+				</Card>
+			);
+			break;
+		default: {
+			card = false;
+			const banners: ReactNode[] = [];
+			if (socket.state === "reconnecting") {
+				banners.push(<Retrying key="retry" socket={socket} />);
+			}
+			if (socket.state === "ended") {
+				banners.push(
+					<Banner
+						key="ended"
+						icon="alert-circle"
+						tone="bad"
+						title={
+							typeof socket.exitCode === "number"
+								? `Process exited (code ${socket.exitCode})`
+								: "Session ended"
+						}
+						actions={
+							<>
+								<AllSessions />
+								{startHere ? (
+									<NavLink href={startHere} className="btn btn-sm btn-primary">
+										<Icon name="plus" size="sm" />
+										<span>Start a new session here</span>
+									</NavLink>
+								) : null}
+							</>
+						}
+					>
+						“{name}” ended: its tmux session is gone (it was killed, or the
+						machine or tmux restarted). Nothing runs here any more.
+					</Banner>,
+				);
+			}
+			if (socket.state === "live" && socket.moved) {
+				banners.push(
+					<Banner
+						key="moved"
+						icon="log-out"
+						tone="warn"
+						title={`Session moved to ${socket.moved.label}`}
+						actions={
+							<Button
+								size="sm"
+								variant="primary"
+								icon="arrow-down"
+								onClick={socket.takeover}
+							>
+								Take back
+							</Button>
+						}
+					>
+						Control was taken over from there. The session is still running.
+					</Banner>,
+				);
+			} else if (socket.state === "live" && socket.role === "mirror") {
+				banners.push(
+					<Banner
+						key="mirror"
+						icon="eye"
+						tone="info"
+						title={`Mirroring${controllerLabel ? ` ${controllerLabel}` : ""}`}
+						actions={
+							<Button
+								size="sm"
+								variant="primary"
+								icon="arrow-down"
+								onClick={socket.takeover}
+							>
+								Take over
+							</Button>
+						}
+					>
+						Read-only. You see their output live.
+					</Banner>,
+				);
+			}
+			content = banners;
+		}
+	}
+	return <div className={clsx("trm-ov", card && "has-card")}>{content}</div>;
+}
+
+/**
+ * One session: tab strip, toolbar, the terminal, status bar. The socket and the xterm instance live as long as this
+ * component; the page keys it by session id.
+ */
+export function Workspace({
+	sessionId,
+	mode = "controller",
+	takeover = false,
+	history = false,
+}: {
+	sessionId: string;
+	/** How to attach: take the session or only watch it. */
+	mode?: TerminalRole;
+	/** "Take over" from the sessions manager: take the session once the socket is live as a mirror. */
+	takeover?: boolean;
+	/** `?history=true`: the read-only history viewer is open over the terminal. */
+	history?: boolean;
+}) {
+	const go = useGo();
+	// In a desktop window: one session per window, no tab strip, and "Detach" closes the window.
+	const win = useWindow();
+	// On the phone a session is a full-screen app screen: the dock and the navigation bar go away, the header has the way up.
+	const host = useAppHost();
+	const onPhone = host?.kind === "phone";
+	useImmersive(onPhone);
+	const { theme } = useTheme();
+	const isDesktop = useIsDesktop();
+	const device = useMemo(() => currentDevice(), []);
+	const sessions = useSessionList();
+	const { settings, update } = useTerminalSettings();
+	const [renderer, setRenderer] = useRenderer();
+	const { tabs, close } = useOpenTabs(sessionId);
+	const hostRef = useRef<HTMLDivElement>(null);
+	const termRef = useRef<XtermHandle | null>(null);
+	const socketRef = useRef<TerminalSocket | null>(null);
+	const [size, setSize] = useState(FALLBACK_SIZE);
+	// Sticky Ctrl/Alt of the phone key bar; the next typed character takes them too.
+	const [mods, setMods] = useState(NO_MODIFIERS);
+	const modsRef = useRef(mods);
+	modsRef.current = mods;
+	// Files pasted or dropped on the terminal; the handler below is current on every render.
+	const onFilesRef = useRef<(files: File[]) => void>(() => {});
+
+	// Declared before the socket's effect: the terminal exists when the socket asks for its size.
+	const initial = useRef({ settings, theme, renderer });
+	useEffect(() => {
+		const host = hostRef.current;
+		if (!host) return;
+		const {
+			settings: first,
+			theme: firstTheme,
+			renderer: firstRenderer,
+		} = initial.current;
+		const term = createXterm(host, {
+			fontSize: first.fontSize,
+			scrollback: first.scrollbackLines,
+			scheme: resolveScheme(first.scheme, firstTheme),
+			renderer: firstRenderer,
+			onInput: (bytes) => {
+				const armed = modsRef.current;
+				// One typed character takes the armed modifiers and clears them; paste and escape sequences do not.
+				if ((armed.ctrl || armed.alt) && bytes.length === 1) {
+					modsRef.current = NO_MODIFIERS;
+					setMods(NO_MODIFIERS);
+					socketRef.current?.send(
+						withModifiers(String.fromCharCode(bytes[0] ?? 0), armed),
+					);
+					return;
+				}
+				socketRef.current?.send(bytes);
+			},
+			onResize: (next) => {
+				setSize(next);
+				socketRef.current?.resize(next.cols, next.rows);
+			},
+			onFiles: (files) => onFilesRef.current(files),
+		});
+		termRef.current = term;
+		setSize(term.size());
+		return () => {
+			term.dispose();
+			termRef.current = null;
+		};
+	}, []);
+
+	// A program in the session copied something. The controller's browser puts it on the clipboard by itself; where the
+	// browser refuses (no focus, no permission, Safari wants a tap) or this device only watches, a toast offers the copy.
+	const toast = useToast();
+	const [clipboardOpen, setClipboardOpen] = useState(false);
+	const onCopied = useRef<
+		(entry: ClipboardEntry, info: { controller: boolean }) => void
+	>(() => {});
+	onCopied.current = (entry, { controller }) => {
+		const offer = (sub: string) =>
+			toast("Copied in the terminal", {
+				kind: "info",
+				sub,
+				duration: 12_000,
+				action: {
+					label: "Copy",
+					onClick: () => {
+						copyText(entry.text).catch(() =>
+							toast("The browser did not allow copying", { kind: "error" }),
+						);
+					},
+				},
+			});
+		if (!controller) {
+			offer("This device only watches. Copy it here?");
+			return;
+		}
+		copyText(entry.text).then(
+			() =>
+				toast("Copied to your clipboard", {
+					kind: "success",
+					sub: `${formatBytes(entry.bytes)} from the terminal`,
+					duration: 2500,
+				}),
+			() => offer("Your browser did not allow copying by itself."),
+		);
+	};
+
+	const io = useMemo(
+		() => ({
+			onData: (bytes: Uint8Array) => termRef.current?.write(bytes),
+			onReset: () => termRef.current?.reset(),
+			getSize: () => termRef.current?.size() ?? FALLBACK_SIZE,
+			onClipboard: (entry: ClipboardEntry, info: { controller: boolean }) =>
+				onCopied.current(entry, info),
+		}),
+		[],
+	);
+	// The network policy: a session whose app is hidden or view only from here is not attached to.
+	const access = useAccess();
+	const queryClient = useQueryClient();
+	const gateNow = access ? checkGate(queryClient, sessionId) : null;
+	const gate: SocketGateControl | undefined = access
+		? {
+				check: () => checkGate(queryClient, sessionId),
+				// One plain try: the default retries and the pause while offline would hold a dropped terminal for seconds.
+				refresh: () =>
+					queryClient
+						.fetchQuery({
+							queryKey: accessMineKey,
+							queryFn: () => trpcClient.access.mine.query(),
+							staleTime: 0,
+							retry: false,
+							networkMode: "always",
+						})
+						.then(() => {}),
+				key: gateNow
+					? `${gateNow.state}:${"app" in gateNow ? gateNow.app : ""}`
+					: "open",
+			}
+		: undefined;
+	const socket = useTerminalSocket(sessionId, mode, io, gate);
+	socketRef.current = socket;
+	useReconnectOnWake(socket, !isDesktop);
+
+	const router = useRouter();
+	const tookOver = useRef(false);
+	useEffect(() => {
+		if (!takeover || tookOver.current) return;
+		if (socket.state !== "live") return;
+		tookOver.current = true;
+		if (socket.role === "mirror") socket.takeover();
+		// One-shot: drop it from the address (same page, so the window keeps its key) or a saved desktop layout, a
+		// reload or "Reload window" would take the session away from the other device again.
+		const url = new URL(router.state.location.href, "http://neo.invalid");
+		url.searchParams.delete("takeover");
+		router.history.replace(`${url.pathname}${url.search}${url.hash}`);
+	}, [takeover, socket.state, socket.role, socket.takeover, router]);
+
+	useEffect(
+		() => termRef.current?.setFont(settings.fontSize),
+		[settings.fontSize],
+	);
+	useEffect(
+		() => termRef.current?.setScheme(resolveScheme(settings.scheme, theme)),
+		[settings.scheme, theme],
+	);
+	useEffect(() => termRef.current?.setRenderer(renderer), [renderer]);
+	const interactive = socket.state === "live" && socket.role === "controller";
+	const interactiveRef = useRef(interactive);
+	interactiveRef.current = interactive;
+	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
+	useEffect(() => {
+		if (interactive) termRef.current?.focus();
+	}, [interactive]);
+
+	const listed = sessions.data?.find((s) => s.id === sessionId);
+	const session = listed ?? socket.session;
+	const name = session?.name ?? sessionId;
+
+	// The Files button opens the Files app at the session's folder: the machine's files (the remote view) for a session on a
+	// machine, the host's for a session on the host. Whether the machine can be reached is asked of the server. The app keeps
+	// its own guards for unsaved text and running uploads.
+	const sessionTarget = session?.target ?? "host";
+	const targets = useQuery({
+		queryKey: targetsKey,
+		queryFn: () => trpcClient.terminal.targets.list.query(),
+		enabled: sessionTarget !== "host",
+		staleTime: 15_000,
+	});
+	const filesAccessNow = filesAccess(sessionTarget, targets);
+	const filesAvailable = filesAccessNow.available;
+	const openFiles = () => {
+		const cwd = session?.cwd || undefined;
+		go(
+			sessionTarget === "host"
+				? filesAddress({ path: cwd, session: sessionId })
+				: filesRemoteHref(sessionTarget, cwd, sessionId),
+		);
+	};
+	// Types `cd` into the session, which only its controller may do. Ctrl-E and Ctrl-U first clear a half-typed command line of
+	// the shell, so the `cd` is not appended to it. (It still types into whatever runs in the foreground: a password
+	// prompt or an editor would get the text; see docs/files-browser.md.)
+	const openInTerminal = (path: string) => {
+		// Quoting does not neutralise a newline or Ctrl-C typed into a pty: such a folder is not typed.
+		if (hasControlChars(path)) {
+			toast("That folder's name has control characters", {
+				kind: "error",
+				sub: "It is not typed into the terminal.",
+			});
+			return;
+		}
+		socketRef.current?.send(`\u0005\u0015cd ${shellQuote(path)}\r`);
+		termRef.current?.focus();
+	};
+	// The Files app's "Open this folder in the terminal" reaches this session through here, only while this device controls it.
+	const openInTerminalRef = useRef(openInTerminal);
+	openInTerminalRef.current = openInTerminal;
+	useEffect(() => {
+		if (!interactive) return;
+		return registerTerminalCd(sessionId, (path) =>
+			openInTerminalRef.current(path),
+		);
+	}, [interactive, sessionId]);
+
+	// Files pasted, dropped or chosen: each is uploaded to the machine the session runs on, then the paths are typed into
+	// the session (bracketed paste, no Enter) in one go. The terminal stays usable meanwhile; every file has its toast.
+	onFilesRef.current = (files) => {
+		if (!interactiveRef.current) {
+			toast("Files are not pasted into this session", {
+				kind: "warn",
+				sub: "This device only watches it. Take it over first.",
+			});
+			return;
+		}
+		const problem = pasteProblem(files);
+		if (problem) {
+			toast(problem, { kind: "error" });
+			return;
+		}
+		// The terminal these files were pasted into: if the page has moved on (another session, the window closed) while
+		// they uploaded, the paths are shown but not typed anywhere.
+		const target = termRef.current;
+		void (async () => {
+			const paths: string[] = [];
+			for (const file of files) {
+				const label = labelOf(file);
+				const busy = toast(`Uploading ${label}…`, { kind: "busy" });
+				try {
+					const result = await uploadPasteFile({
+						sessionId,
+						device: device.id,
+						file,
+					});
+					paths.push(result.path);
+					busy.update(`Pasted as ${result.path}`, {
+						kind: "success",
+						sub: label === "file" ? undefined : label,
+						duration: 8000,
+						action: {
+							label: "Copy path",
+							onClick: () => {
+								copyText(result.path).catch(() =>
+									toast("The browser did not allow copying", { kind: "error" }),
+								);
+							},
+						},
+					});
+				} catch (error) {
+					busy.update(`${label} was not pasted`, {
+						kind: "error",
+						sub:
+							error instanceof PasteError ? error.message : "The upload failed",
+						duration: 8000,
+					});
+				}
+			}
+			if (paths.length === 0) return;
+			if (target === null || termRef.current !== target) {
+				toast("The paths were not typed: the terminal was closed", {
+					kind: "warn",
+					sub: paths.join(" "),
+					duration: 10_000,
+				});
+				return;
+			}
+			if (!interactiveRef.current) {
+				toast("The paths were not typed: control of the session moved", {
+					kind: "warn",
+					sub: paths.join(" "),
+					duration: 10_000,
+				});
+				return;
+			}
+			target.paste(pastePaths(paths));
+			target.focus();
+		})();
+	};
+
+	// Closing a terminal window or tab asks whether to kill the session or leave it running. A session this page never
+	// connected to, or that has ended, closes without asking; so does one this device has already detached from.
+	const [connected, setConnected] = useState(false);
+	useEffect(() => {
+		if (socket.state === "live") setConnected(true);
+	}, [socket.state]);
+	const askable =
+		connected &&
+		session?.state !== "ended" &&
+		socket.state !== "ended" &&
+		socket.state !== "missing" &&
+		socket.state !== "detached";
+	const [closeAsk, setCloseAsk] = useState<{
+		id: string;
+		name: string;
+		/** The window's close, waiting for the answer; absent for a tab of the classic view. */
+		resolve?: (close: boolean) => void;
+		/** Another device controls the session: it is not killed from here. */
+		controlledBy?: string;
+		busy?: boolean;
+		error?: string;
+	} | null>(null);
+	const sessionRef = useRef(session);
+	sessionRef.current = session;
+	const otherControllerRef = useRef((s: TerminalSession | null | undefined) =>
+		otherController(s, device),
+	);
+	otherControllerRef.current = (s) => otherController(s, device);
+	const nameRef = useRef(name);
+	nameRef.current = name;
+	const registerCloseGuard = win?.registerCloseGuard;
+	// Registered once the session is live, so it runs after the frame's own question about unsaved work.
+	useEffect(() => {
+		if (!registerCloseGuard || !askable) return;
+		return registerCloseGuard(
+			() =>
+				new Promise<boolean>((resolve) => {
+					setCloseAsk((pending) => {
+						// A second request while the question is open keeps the window.
+						if (pending) {
+							resolve(false);
+							return pending;
+						}
+						return {
+							id: sessionId,
+							name: nameRef.current,
+							resolve,
+							controlledBy: otherControllerRef.current(sessionRef.current),
+						};
+					});
+				}),
+		);
+	}, [registerCloseGuard, askable, sessionId]);
+
+	// In a window the sessions are tabs of that window: Detach (like Close tab) takes the tab away and does not close the
+	// window, which is named by its app; the session is named by its tab. Without a window (the classic view) Detach leaves
+	// for the sessions manager and the tab stays.
+	const detach = () => {
+		if (win) {
+			finishTabClose(sessionId);
+			return;
+		}
+		socket.detach();
+		go("/terminal/sessions");
+	};
+	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
+	const finishTabClose = (id: string) => {
+		close(id);
+		if (id !== sessionId) return;
+		socket.detach();
+		const rest = tabs.filter((t) => t !== id);
+		go(
+			rest.length
+				? `/terminal/${rest[Math.max(0, tabs.indexOf(id) - 1)]}`
+				: "/terminal/sessions",
+		);
+	};
+	const closeTab = (id: string) => {
+		const listedTab = sessions.data?.find((s) => s.id === id);
+		const asks =
+			listedTab?.state === "running" && (id !== sessionId || askable);
+		if (asks)
+			setCloseAsk({
+				id,
+				name: listedTab.name,
+				controlledBy: otherController(listedTab, device),
+			});
+		else finishTabClose(id);
+	};
+	const answerClose = async (choice: CloseChoice) => {
+		const ask = closeAsk;
+		// While the kill runs nothing else can be chosen.
+		if (!ask || ask.busy) return;
+		if (choice === "cancel") {
+			setCloseAsk(null);
+			ask.resolve?.(false);
+			return;
+		}
+		if (choice === "kill") {
+			if (ask.controlledBy !== undefined) return;
+			setCloseAsk({ ...ask, busy: true, error: undefined });
+			try {
+				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
+			} catch (error) {
+				// Still running: the dialog stays with the reason, and the window or tab with it.
+				setCloseAsk({
+					...ask,
+					busy: false,
+					error: killFailure(error),
+				});
+				return;
+			}
+		} else if (ask.id === sessionId) {
+			socket.detach();
+		}
+		setCloseAsk(null);
+		if (ask.resolve) ask.resolve(true);
+		else finishTabClose(ask.id);
+	};
+
+	// In a window the open sessions are the window's title bar (the Terminal is one window with its sessions as tabs).
+	useScreen(
+		win
+			? {
+					title: "Terminal",
+					titleBar: (
+						<TabStrip
+							currentId={sessionId}
+							tabs={tabs}
+							sessions={sessions.data}
+							device={device}
+							onOpen={(id) => go(`/terminal/${id}`)}
+							onClose={closeTab}
+							onNavigate={go}
+						/>
+					),
+				}
+			: null,
+	);
+
+	const openHistory = () => go(`/terminal/${sessionId}?history=true`);
+	const closeHistory = () => go(`/terminal/${sessionId}`);
+	const swipe = useSwipeToHistory(
+		isDesktop || history ? undefined : openHistory,
+	);
+
+	return (
+		<section className="trm-ws" aria-label="Terminal">
+			{isDesktop ? (
+				<div className="trm-top">
+					{win ? null : (
+						<TabStrip
+							currentId={sessionId}
+							tabs={tabs}
+							sessions={sessions.data}
+							device={device}
+							onOpen={(id) => go(`/terminal/${id}`)}
+							onClose={closeTab}
+						/>
+					)}
+					<Toolbar
+						sessionId={sessionId}
+						role={socket.role}
+						live={socket.state === "live"}
+						fontSize={settings.fontSize}
+						scheme={settings.scheme}
+						onFontSize={(fontSize) => update({ fontSize })}
+						onScheme={(scheme) => update({ scheme })}
+						renderer={renderer}
+						onRenderer={setRenderer}
+						onTakeover={socket.takeover}
+						onStepDown={socket.stepDown}
+						onDetach={detach}
+						filesAvailable={filesAvailable}
+						filesTip={filesAccessNow.text}
+						onOpenFiles={openFiles}
+						onClipboard={() => setClipboardOpen(true)}
+						onAttach={(files) => onFilesRef.current(files)}
+					/>
+				</div>
+			) : (
+				<PhoneHeader
+					socket={socket}
+					name={name}
+					sessionId={sessionId}
+					sessions={sessions.data}
+					device={device}
+					onOpen={(id) => go(`/terminal/${id}`)}
+					onBack={onPhone ? host?.back : undefined}
+					onDetach={detach}
+					onHistory={openHistory}
+					filesAvailable={filesAvailable}
+					filesTip={filesAccessNow.text}
+					onOpenFiles={openFiles}
+					onClipboard={() => setClipboardOpen(true)}
+					onAttach={(files) => onFilesRef.current(files)}
+				/>
+			)}
+			<div className="trm-main">
+				<div className="trm-stage" {...swipe}>
+					<div
+						className={clsx("trm-term", socket.state !== "live" && "is-dim")}
+					>
+						<div className="trm-xt" ref={hostRef} />
+					</div>
+					<Overlay
+						socket={socket}
+						name={name}
+						sessionId={sessionId}
+						controllerLabel={session?.controller?.device.label}
+						startHere={session ? startHereHref(session) : undefined}
+					/>
+					{history ? (
+						<HistoryViewer
+							sessionId={sessionId}
+							gapMs={socket.gapMs}
+							rows={size.rows}
+							lines={session?.scrollbackLines}
+							onClose={closeHistory}
+						/>
+					) : null}
+				</div>
+			</div>
+			{isDesktop ? (
+				<StatusBar
+					socket={socket}
+					name={name}
+					session={session}
+					device={device}
+					size={size}
+				/>
+			) : (
+				<>
+					<PhoneStatus
+						socket={socket}
+						size={size}
+						fontSize={settings.fontSize}
+						onFontSize={(fontSize) => update({ fontSize })}
+					/>
+					<PhoneKeyBar
+						onSend={socket.send}
+						mods={mods}
+						onMods={setMods}
+						disabled={!interactive}
+					/>
+				</>
+			)}
+			<ClipboardPanel
+				sessionId={sessionId}
+				open={clipboardOpen}
+				onOpenChange={setClipboardOpen}
+				autoCopies={socket.role === "controller"}
+			/>
+			{closeAsk ? (
+				<CloseTerminalDialog
+					name={closeAsk.name}
+					busy={closeAsk.busy}
+					error={closeAsk.error}
+					controlledBy={closeAsk.controlledBy}
+					onChoice={(choice) => void answerClose(choice)}
+				/>
+			) : null}
+		</section>
+	);
+}

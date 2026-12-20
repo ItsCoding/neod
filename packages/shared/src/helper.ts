@@ -1,0 +1,558 @@
+import { z } from "zod";
+import { FirmwareFile } from "./backups.js";
+import {
+	DISK_SCAN_OP_TIMEOUT_MS,
+	DiskScanArgs,
+	DiskScanProgress,
+	DiskScanResult,
+} from "./disk.js";
+import {
+	DriveEjectArgs,
+	DriveEjectResult,
+	DriveFormatArgs,
+	DriveFormatResult,
+	DriveList,
+	DriveMountArgs,
+	DriveMountResult,
+	DrivePartitionArgs,
+	DrivePartitionResult,
+	DrivesArgs,
+	DriveUnmountArgs,
+	DriveUnmountResult,
+} from "./drives.js";
+import { NeoErrorCode } from "./errors.js";
+import { PowerReadArgs, PowerReadResult } from "./hardware.js";
+import { DomainName, IsoName, MachineUuid } from "./machines.js";
+import { NeoSelfRestoreArgs, NeoSelfRestoreResult } from "./neo-self.js";
+import {
+	NeoUpdateApplyArgs,
+	NeoUpdateRollbackArgs,
+	NeoUpdateRunResult,
+	NeoUpdateStageArgs,
+	NeoUpdateStageResult,
+} from "./neo-update.js";
+import { ProcTopArgs, ProcTopResult } from "./processes.js";
+import {
+	LockoutCheckArgs,
+	LockoutCheckResult,
+	UnlockTlsSyncArgs,
+	UnlockTlsSyncResult,
+} from "./statelock.js";
+import { MountName, NfsMountSpec, NfsMountStatus } from "./storage.js";
+import {
+	APT_MAX_PACKAGES,
+	APT_PACKAGE_NAME,
+	AptLogResult,
+	AptStarted,
+	AptStatusResult,
+	AptUnit,
+} from "./updates.js";
+
+/**
+ * The wire protocol of neo-helper (4.1m): one unix socket, one newline-terminated JSON request per connection and one
+ * newline-terminated JSON answer. The allow-list of operations is `HELPER_OPS`; there is no generic "run a command",
+ * "read a file" or "write a file" operation, and none may be added without its own schema and review.
+ */
+
+/** A request is at most this many bytes, read before anything is parsed. */
+export const HELPER_MAX_REQUEST_BYTES = 64 * 1024;
+/** An answer is at most this many bytes (2000 log lines of 2000 characters fit with room to spare). */
+export const HELPER_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
+export const HelperRequestId = z.string().regex(/^[A-Za-z0-9-]{1,64}$/);
+
+/** The envelope. `op` is checked against the allow-list afterwards, so an unknown one can be answered with INVALID. */
+export const HelperRequest = z.object({
+	v: z.literal(1),
+	id: HelperRequestId,
+	op: z.string().max(64),
+	args: z.unknown(),
+});
+export type HelperRequest = z.infer<typeof HelperRequest>;
+
+export const HelperResponse = z.discriminatedUnion("ok", [
+	z.object({
+		v: z.literal(1),
+		id: z.string().max(64),
+		ok: z.literal(true),
+		result: z.unknown(),
+	}),
+	z.object({
+		v: z.literal(1),
+		id: z.string().max(64),
+		ok: z.literal(false),
+		error: z.object({ code: NeoErrorCode, message: z.string().max(500) }),
+	}),
+]);
+export type HelperResponse = z.infer<typeof HelperResponse>;
+
+// ---- operations (v1) ----
+
+export const HelperPingArgs = z.strictObject({});
+export const HelperPingResult = z.object({ version: z.string().max(64) });
+
+/** The last lines of `/var/log/libvirt/qemu/<domain>.log`. */
+export const QemuLogTailArgs = z.strictObject({
+	domain: DomainName,
+	lines: z.number().int().min(1).max(2000),
+});
+export const QemuLogTailResult = z.object({
+	lines: z.array(z.string().max(2000)).max(2000),
+	/** More log exists before the first returned line (more lines than asked for, or the file is longer than the window read). */
+	truncated: z.boolean(),
+});
+
+/** Header facts of one image in the machine pool, read by `qemu-img info` with the format taken from the magic. */
+export const QemuImgInfoArgs = z.strictObject({
+	pool: z.literal("neo-vms"),
+	volume: IsoName,
+});
+export const QemuImgInfo = z.object({
+	format: z.enum(["qcow2", "raw"]),
+	virtualSize: z.number().int().nonnegative(),
+	actualSize: z.number().int().nonnegative(),
+	backing: z.boolean(),
+	snapshots: z
+		.array(
+			z.object({
+				name: z.string().max(200),
+				vmStateSize: z.number().int().nonnegative(),
+				/** Epoch milliseconds. */
+				createdAt: z.number().int().nonnegative(),
+			}),
+		)
+		.max(1000),
+});
+export type QemuImgInfo = z.infer<typeof QemuImgInfo>;
+
+// ---- NFS mounts (4.2a): the only write operations of the helper, and they write nothing but the two unit files of a share ----
+
+export const HelperOk = z.object({ ok: z.literal(true) });
+/** `tailscale.routes.set`: the whole list of routes to advertise (the helper's own rules decide which are allowed). */
+export const TailscaleRoutesSetArgs = z
+	.object({ routes: z.array(z.string().max(18)).max(20) })
+	.strict();
+export const MountWriteArgs = z.strictObject({ spec: NfsMountSpec });
+export const MountNameArgs = z.strictObject({ name: MountName });
+/** `force` detaches a busy share lazily (programs inside keep the old view until they leave it). */
+export const MountStopArgs = z.strictObject({
+	name: MountName,
+	force: z.boolean().optional(),
+});
+export const MountListResult = z.array(NfsMountSpec).max(100);
+
+/** Kill timers of the mount operations: a mount waits up to 30 s for the server, a stop up to 45 s (TimeoutSec). */
+export const MOUNT_OP_TIMEOUT_MS = {
+	write: 60_000,
+	remove: 90_000,
+	start: 60_000,
+	stop: 90_000,
+	status: 15_000,
+	list: 15_000,
+} as const;
+
+// ---- The Notes folder on a NAS share: one bind mount, one fixed target ----
+
+/**
+ * Where the helper bind-mounts `<share>/neo-notes` for the Notes app, and the only place the neo process writes the Notes
+ * files on a share. It is a ROOT-OWNED folder outside neo's own tree (`/var/lib/neo` belongs to neo, and a folder neo can
+ * rename or replace by a link must never be the target of a mount made by root). The installer makes it (root:root 0755), the
+ * helper checks it before every mount and writes nothing there, and `neo.service` lists exactly this path in
+ * `ReadWritePaths`. (Keeping `/mnt/neo` out of `ReadWritePaths` is hygiene, not a barrier: ProtectSystem=strict makes read-only only the mounts that exist when neo starts. A share mounted later (the first automount after boot, a remount, a new share, mount.stop/mount.start) is writable inside neo's namespace. This is no guarantee, and none at all against a compromised neo, which can ask the helper to remount a share.) No hyphen in the name: the mount unit of this path is `var-lib-neonotesnas.mount` (systemd writes a
+ * hyphen as an escape sequence).
+ */
+export const NOTES_NAS_PATH = "/var/lib/neonotesnas";
+export const NOTES_NAS_UNIT = "var-lib-neonotesnas.mount";
+/** The folder inside the share that is bound. */
+export const NOTES_NAS_FOLDER = "neo-notes";
+
+/** `notes.bind.start`: bind the Notes folder of this share (made if missing) onto `NOTES_NAS_PATH`; replaces another share's bind. */
+export const NotesBindStartArgs = z.strictObject({ share: MountName });
+/** `notes.bind.stop`: remove the bind (nothing to do when there is none). */
+export const NotesBindStopArgs = z.strictObject({});
+
+// ---- UEFI and TPM state of a machine (4.3a read, 4.3c write): the two directories libvirt keeps it in, nothing else ----
+
+/** A request that carries firmware state may be this large (a pflash NVRAM and the TPM files, base64); others stay at 64 KiB. */
+export const HELPER_FIRMWARE_REQUEST_BYTES = 16 * 1024 * 1024;
+
+export const FirmwareReadArgs = z.strictObject({
+	name: DomainName,
+	uuid: MachineUuid,
+});
+export const FirmwareReadResult = z.object({
+	/** The NVRAM file of a UEFI machine (base64), null when there is none. */
+	nvram: z.string().nullable(),
+	/** The regular files of the swtpm directory, null when the machine has no TPM state. */
+	tpm: z.array(FirmwareFile).max(32).nullable(),
+	/** Entries of the TPM directory that were not copied (symlinks, special files, odd names); names only. */
+	skipped: z.array(z.string().max(120)).max(64),
+});
+export type FirmwareReadResult = z.infer<typeof FirmwareReadResult>;
+
+export const FirmwareStep = z.enum(["stage", "commit", "revert"]);
+export type FirmwareStep = z.infer<typeof FirmwareStep>;
+export const FirmwareWriteArgs = z.strictObject({
+	name: DomainName,
+	uuid: MachineUuid,
+	step: FirmwareStep,
+	nvram: FirmwareFile.shape.data.optional(),
+	tpm: z.array(FirmwareFile).max(32).optional(),
+});
+
+// ---- apt updates and the reboot (Settings > Updates): the helper only starts five fixed units and reads their state ----
+
+/** `apt.upgrade`: `apply` runs `apt-get upgrade` (never dist-upgrade, never removals); `simulate` only prints what it would do. */
+export const AptUpgradeArgs = z.strictObject({
+	mode: z.enum(["apply", "simulate"]),
+});
+export const AptSecuritySetArgs = z.strictObject({ enabled: z.boolean() });
+export const AptLogArgs = z.strictObject({ unit: AptUnit });
+
+/**
+ * `apt.upgrade.list` (auto-update): upgrade exactly these packages. Every name must be one the last check listed (the helper
+ * reads that check itself); the unit's script checks the names and the simulation again.
+ */
+export const AptUpgradeListArgs = z.strictObject({
+	packages: z
+		.array(z.string().regex(APT_PACKAGE_NAME))
+		.min(1)
+		.max(APT_MAX_PACKAGES)
+		.refine((names) => new Set(names).size === names.length, {
+			message: "a package is listed twice",
+		}),
+});
+
+// ---- auto-update: the host bundle (the safety copy taken before a host update) ----
+
+/** The name of a bundle directory: a lower-case uuid, the id of the auto-update run. */
+export const BundleRunId = z
+	.string()
+	.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+export const AutoUpdateBundleCreateArgs = z.strictObject({
+	runId: BundleRunId,
+});
+export const AutoUpdateBundleResult = z.object({
+	/** The directory of the bundle (root-only, under `/var/lib/neo-apt/auto-update`). */
+	dir: z.string().max(500),
+	/** What `dpkg-query` listed: the versions that are installed now. */
+	packages: z
+		.array(
+			z.object({
+				name: z.string().max(140),
+				version: z.string().max(120),
+			}),
+		)
+		.max(50_000),
+});
+export type AutoUpdateBundleResult = z.infer<typeof AutoUpdateBundleResult>;
+/** The runs whose bundles stay; every other bundle directory is removed. */
+export const AutoUpdateBundlePruneArgs = z.strictObject({
+	keep: z.array(BundleRunId).max(100),
+});
+export const AutoUpdateBundlePruneResult = z.object({
+	removed: z.number().int().nonnegative(),
+});
+
+export const AUTOUPDATE_OP_TIMEOUT_MS = {
+	/** `tar` of /etc and the package list: seconds on a normal host. */
+	bundle: 5 * 60_000,
+	prune: 60_000,
+} as const;
+
+/** An apt run may take long (downloads); starting one answers at once, the timer only bounds the start itself. */
+export const APT_OP_TIMEOUT_MS = {
+	start: 30_000,
+	status: 15_000,
+	log: 15_000,
+	reboot: 15_000,
+} as const;
+/** Copying, hashing and unpacking a release of a few hundred MB: far longer than a log read. */
+export const NEO_UPDATE_STAGE_TIMEOUT_MS = 10 * 60_000;
+
+export const HELPER_OPS = {
+	"helper.ping": { args: HelperPingArgs, result: HelperPingResult },
+	"qemu.log.tail": { args: QemuLogTailArgs, result: QemuLogTailResult },
+	"qemu-img.info": { args: QemuImgInfoArgs, result: QemuImgInfo },
+	"mount.write": {
+		args: MountWriteArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.write,
+	},
+	"mount.remove": {
+		args: MountNameArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.remove,
+	},
+	"mount.start": {
+		args: MountNameArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.start,
+	},
+	"mount.stop": {
+		args: MountStopArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.stop,
+	},
+	"mount.status": {
+		args: MountNameArgs,
+		result: NfsMountStatus,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.status,
+	},
+	"mount.list": {
+		args: HelperPingArgs,
+		result: MountListResult,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.list,
+	},
+	"notes.bind.start": {
+		args: NotesBindStartArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.start + MOUNT_OP_TIMEOUT_MS.write,
+	},
+	"notes.bind.stop": {
+		args: NotesBindStopArgs,
+		result: HelperOk,
+		timeoutMs: MOUNT_OP_TIMEOUT_MS.stop,
+	},
+	"vm.firmware.read": {
+		args: FirmwareReadArgs,
+		result: FirmwareReadResult,
+		timeoutMs: 30_000,
+	},
+	"vm.firmware.write": {
+		args: FirmwareWriteArgs,
+		result: HelperOk,
+		timeoutMs: 60_000,
+		requestMaxBytes: HELPER_FIRMWARE_REQUEST_BYTES,
+	},
+	"apt.check": {
+		args: HelperPingArgs,
+		result: AptStarted,
+		timeoutMs: APT_OP_TIMEOUT_MS.start,
+	},
+	"apt.upgrade": {
+		args: AptUpgradeArgs,
+		result: AptStarted,
+		timeoutMs: APT_OP_TIMEOUT_MS.start,
+	},
+	"apt.security.set": {
+		args: AptSecuritySetArgs,
+		result: AptStarted,
+		timeoutMs: APT_OP_TIMEOUT_MS.start,
+	},
+	// Auto-update of the host: upgrade a list of packages, ask needrestart, restart what it lists, and the safety bundle.
+	"apt.upgrade.list": {
+		args: AptUpgradeListArgs,
+		result: AptStarted,
+		timeoutMs: APT_OP_TIMEOUT_MS.start,
+	},
+	"apt.needrestart.list": {
+		args: HelperPingArgs,
+		result: AptStarted,
+		timeoutMs: APT_OP_TIMEOUT_MS.start,
+	},
+	"apt.needrestart.restart": {
+		args: HelperPingArgs,
+		result: AptStarted,
+		timeoutMs: APT_OP_TIMEOUT_MS.start,
+	},
+	"autoupdate.bundle.create": {
+		args: AutoUpdateBundleCreateArgs,
+		result: AutoUpdateBundleResult,
+		timeoutMs: AUTOUPDATE_OP_TIMEOUT_MS.bundle,
+	},
+	"autoupdate.bundle.prune": {
+		args: AutoUpdateBundlePruneArgs,
+		result: AutoUpdateBundlePruneResult,
+		timeoutMs: AUTOUPDATE_OP_TIMEOUT_MS.prune,
+	},
+	"apt.status": {
+		args: HelperPingArgs,
+		result: AptStatusResult,
+		timeoutMs: APT_OP_TIMEOUT_MS.status,
+	},
+	"apt.log": {
+		args: AptLogArgs,
+		result: AptLogResult,
+		timeoutMs: APT_OP_TIMEOUT_MS.log,
+	},
+	"system.reboot": {
+		args: HelperPingArgs,
+		result: HelperOk,
+		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
+	},
+	// neo's self-update (wave 2, lane UN): stage the uploaded release as root, start the installer, start a rollback.
+	"neo.update.stage": {
+		args: NeoUpdateStageArgs,
+		result: NeoUpdateStageResult,
+		timeoutMs: NEO_UPDATE_STAGE_TIMEOUT_MS,
+	},
+	"neo.update.apply": {
+		args: NeoUpdateApplyArgs,
+		result: NeoUpdateRunResult,
+		timeoutMs: 30_000,
+	},
+	"neo.update.rollback": {
+		args: NeoUpdateRollbackArgs,
+		result: NeoUpdateRunResult,
+		timeoutMs: 30_000,
+	},
+	// neo's own restore in place (backups, B2): checks the staged folder `neo-self/<staging id>` of the staging area (a real folder
+	// owned by neo, nothing else) and starts the transient unit that stops neo, swaps the database, the vault key and the restored
+	// folders in (keeping what it replaced), starts neo and checks its health. It answers at once; the unit's result is a file.
+	"neo.self.restore": {
+		args: NeoSelfRestoreArgs,
+		result: NeoSelfRestoreResult,
+		timeoutMs: 30_000,
+	},
+	// The busiest processes: read-only (a 400 ms sample window, then reads of /proc); never a signal or a write.
+	"proc.top": {
+		args: ProcTopArgs,
+		result: ProcTopResult,
+		timeoutMs: 10_000,
+	},
+	// The unlock page's certificate: copies the panel name's certificate and key (never the wildcard) from Caddy's storage.
+	"statelock.tls.sync": {
+		args: UnlockTlsSyncArgs,
+		result: UnlockTlsSyncResult,
+		timeoutMs: 15_000,
+	},
+	// What would lock the owner out after the next reboot (ssh keys, sshd settings, the lock page's certificate): read-only.
+	"statelock.lockout.check": {
+		args: LockoutCheckArgs,
+		result: LockoutCheckResult,
+		timeoutMs: 20_000,
+	},
+	// The RAPL energy counters (root only): no arguments, fixed files of /sys/class/powercap, at most one call a second.
+	"power.read": {
+		args: PowerReadArgs,
+		result: PowerReadResult,
+		timeoutMs: 5_000,
+	},
+	// Tailscale: the list of IPv4 routes the NUC advertises to the tailnet (`tailscale set --advertise-routes`). The helper
+	// checks every route again (RFC 1918, /8 to /32, at most 20); an empty list clears them. Nothing else of Tailscale changes.
+	"tailscale.routes.set": {
+		args: TailscaleRoutesSetArgs,
+		result: HelperOk,
+		timeoutMs: 20_000,
+	},
+	// The Disk app: walks ONE mount point read-only (lstat and readdir, never file contents, never a link) and answers a
+	// pruned size tree. A walk lasts up to 2 hours (a NAS share); a client that sends a `stop` line ends it early.
+	"disk.scan": {
+		args: DiskScanArgs,
+		result: DiskScanResult,
+		timeoutMs: DISK_SCAN_OP_TIMEOUT_MS,
+		// While it walks, the operation reports how far it is (progress lines before the answer).
+		progress: DiskScanProgress,
+	},
+	// Disk > Drives (read only): the physical drives with their partitions and what uses them, from lsblk, /proc/swaps, the
+	// helper's own mount table, /proc/mdstat, pvs and the holders under /sys/block. No arguments; every program has a fixed argv.
+	"disk.drives": {
+		args: DrivesArgs,
+		result: DriveList,
+		timeoutMs: 20_000,
+	},
+	// Disk > Drives, D2: mount, unmount, eject, format and partition a drive. Each one names a drive by the id of `disk.drives` and
+	// a device by its `/dev` path; the helper reads the drives again as root, compares the id and applies the rule of
+	// `eligibility` before it acts, and runs the programs (mount, mkfs, sfdisk ...) in transient units outside its own sandbox with
+	// fixed argv. One operation per drive at a time; every call is journaled.
+	"drive.mount": {
+		args: DriveMountArgs,
+		result: DriveMountResult,
+		timeoutMs: 120_000,
+	},
+	"drive.unmount": {
+		args: DriveUnmountArgs,
+		result: DriveUnmountResult,
+		timeoutMs: 120_000,
+	},
+	"drive.eject": {
+		args: DriveEjectArgs,
+		result: DriveEjectResult,
+		timeoutMs: 180_000,
+	},
+	"drive.format": {
+		args: DriveFormatArgs,
+		result: DriveFormatResult,
+		timeoutMs: 15 * 60_000,
+	},
+	"drive.partition": {
+		args: DrivePartitionArgs,
+		result: DrivePartitionResult,
+		timeoutMs: 20 * 60_000,
+	},
+} as const;
+
+export type HelperOp = keyof typeof HELPER_OPS;
+
+/** A progress line of a long operation is at most this many bytes (the answer's own limit does not apply to it). */
+export const HELPER_MAX_PROGRESS_BYTES = 1024;
+/** The helper sends a progress line at most this often; a client forwards at most this often. */
+export const HELPER_PROGRESS_MIN_INTERVAL_MS = 250;
+
+/** `{"v":1,"id":..,"progress":..}`: a line before the answer of an operation that reports progress. */
+export const HelperProgressLine = z.object({
+	v: z.literal(1),
+	id: z.string().max(64),
+	progress: z.unknown(),
+});
+export type HelperProgressLine = z.infer<typeof HelperProgressLine>;
+
+/** What an operation reports while it runs (never, for an operation that reports nothing). */
+export type HelperProgress<O extends HelperOp> = O extends HelperOp
+	? (typeof HELPER_OPS)[O] extends { progress: infer S extends z.ZodType }
+		? z.infer<S>
+		: never
+	: never;
+
+/** The schema of an operation's progress, if it reports any. */
+export const helperProgressSchema = (op: HelperOp): z.ZodType | undefined =>
+	(HELPER_OPS[op] as { progress?: z.ZodType }).progress;
+export type HelperArgs<O extends HelperOp> = z.input<
+	(typeof HELPER_OPS)[O]["args"]
+>;
+export type HelperResult<O extends HelperOp> = z.infer<
+	(typeof HELPER_OPS)[O]["result"]
+>;
+
+export const isHelperOp = (op: string): op is HelperOp =>
+	Object.hasOwn(HELPER_OPS, op);
+
+/** The default socket (`NEO_HELPER_SOCKET` overrides it on the server side). */
+export const HELPER_SOCKET = "/run/neo-helper/helper.sock";
+
+/** The largest request an operation accepts: its own `requestMaxBytes`, else `HELPER_MAX_REQUEST_BYTES`. */
+export const helperRequestMaxBytes = (
+	op: HelperOp,
+	ops: Record<string, object> = HELPER_OPS,
+): number =>
+	(ops[op] as { requestMaxBytes?: number } | undefined)?.requestMaxBytes ??
+	HELPER_MAX_REQUEST_BYTES;
+
+/** Operations whose requests may exceed `HELPER_MAX_REQUEST_BYTES`. */
+export const helperLargeOps = (): HelperOp[] =>
+	(Object.keys(HELPER_OPS) as HelperOp[]).filter(
+		(op) => helperRequestMaxBytes(op) > HELPER_MAX_REQUEST_BYTES,
+	);
+
+/** The kill timer of an operation that declares no `timeoutMs` of its own. */
+export const HELPER_DEFAULT_TIMEOUT_MS = 30_000;
+/** How much longer than the helper's own timer a client waits, so it hears the helper's answer rather than its own timeout. */
+const CLIENT_MARGIN_MS = 5000;
+
+/**
+ * An operation may declare `timeoutMs` in its `HELPER_OPS` entry (mounts and block devices take longer than a log
+ * read). The helper kills the request at that time; undefined means the default of `HELPER_DEFAULT_TIMEOUT_MS`.
+ */
+export const helperOpTimeoutMs = (
+	op: HelperOp,
+	ops: Record<string, object> = HELPER_OPS,
+): number | undefined =>
+	(ops[op] as { timeoutMs?: number } | undefined)?.timeoutMs;
+
+/** How long a client waits for the answer to `op`. */
+export const helperClientTimeoutMs = (
+	op: HelperOp,
+	ops: Record<string, object> = HELPER_OPS,
+): number =>
+	(helperOpTimeoutMs(op, ops) ?? HELPER_DEFAULT_TIMEOUT_MS) + CLIENT_MARGIN_MS;

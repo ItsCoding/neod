@@ -1,0 +1,7 @@
+#!/bin/bash
+echo "e2fsck $*" >>"$STUB_STATE/calls"
+# The note "checking the file system" must be there while it runs (binds.sh mount writes it, review m9).
+if [ -e "$NEO_STATE_LOCK_ROOT/run/neo-unlock/checking" ]; then
+	cp "$NEO_STATE_LOCK_ROOT/run/neo-unlock/checking" "$STUB_STATE/checking-seen"
+fi
+exit "$(cat "$STUB_STATE/e2fsck-rc" 2>/dev/null || echo 0)"

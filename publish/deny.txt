@@ -1,0 +1,16 @@
+# Paths the publish export never copies. One glob per line, relative to the repository root.
+# `**` crosses directories, `*` and `?` stay inside one path segment. Deny is final: a path that matches here is
+# left out even when publish/allow.txt allows it.
+docs/superpowers/**
+docs/design/**
+docs/private/**
+.superpowers/**
+.claude/**
+.codegraph/**
+.vscode/**
+CLAUDE.local.md
+AGENTS.local.md
+install/dev-target/local.env
+publish/personal-patterns.local.txt
+publish/scan-exceptions.local.txt
+**/.DS_Store

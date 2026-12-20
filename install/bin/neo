@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The neo admin command (neo setup-token, reset-password, ...). The database and the key belong to the neo user, so as
+# root this runs itself as neo; the settings come from the same file as the service.
+set -euo pipefail
+cd /
+# Unlike the installer's runuser calls this one is NOT wrapped in `setsid --wait`: it is interactive (reset-password and
+# secrets recover read a secret from the terminal), and a child in its own session would not get Ctrl-C from the
+# terminal and would be left running. The child here is neo's own admin code, not the login user's processes.
+if [ "$(id -u)" -eq 0 ]; then
+	# `neo gateway unlock` changes the setting as neo, then neo.service restarts to listen on its plain address again
+	# (the service user may not restart itself: only root does).
+	if [ "${1:-}" = gateway ] && [ "${2:-}" = unlock ]; then
+		runuser -u neo -- "$0" "$@"
+		systemctl restart neo.service
+		exit 0
+	fi
+	# `neo backups restore-self` is root's: it mounts the backup share, runs restic in Docker and replaces neo's database, key and
+	# folders while neo is stopped (the program checks for root itself and takes the repository password from the terminal).
+	if [ "${1:-}" = backups ] && [ "${2:-}" = restore-self ]; then
+		exec /opt/neo/node/bin/node --env-file=/etc/neo/neo.env /opt/neo/current/app/dist/cli/neo.js "$@"
+	fi
+	exec runuser -u neo -- "$0" "$@"
+fi
+exec /opt/neo/node/bin/node --env-file=/etc/neo/neo.env /opt/neo/current/app/dist/cli/neo.js "$@"

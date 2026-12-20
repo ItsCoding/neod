@@ -1,0 +1,188 @@
+/* Activity > Hardware. Prefix .hw-. Tokens only; both themes and phone width. */
+.hw {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+/* the sections sit in the Refreshing wrapper of the range switch */
+.hw > .refreshing > .refreshing-body {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.hw-range {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	font-size: 12.5px;
+}
+/* The jump chips of the long page: one row that scrolls sideways when the window is narrow. */
+.hw-jump {
+	display: flex;
+	gap: 8px;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.hw-jump::-webkit-scrollbar {
+	display: none;
+}
+.hw-anchor {
+	scroll-margin-top: 8px;
+}
+.hw-reason,
+.hw-hint {
+	margin: 0;
+	font-size: 12.5px;
+	line-height: 1.45;
+}
+.hw-hint {
+	margin-top: 6px;
+}
+.hw-h {
+	margin: 16px 0 8px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.hw-sub {
+	padding-top: 4px;
+}
+.hw-sub + .hw-sub,
+.hw-sub + .hw-reason {
+	margin-top: 8px;
+	border-top: 1px solid var(--line);
+}
+.hw .is-hot {
+	color: var(--err);
+}
+
+/* numbers */
+.hw-stats {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+	gap: 8px 16px;
+	margin-bottom: 12px;
+}
+.hw-stat {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+.hw-stat span {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.hw-stat b {
+	font-size: 18px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+.hw-stat em {
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.hw-cost {
+	margin: 0 0 12px;
+	font-size: 13px;
+}
+.hw-cost em {
+	font-style: normal;
+	color: var(--fg-2);
+}
+.hw-warn {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 16px;
+	margin: 6px 0 0;
+	font-size: 12.5px;
+}
+
+/* the threads, grouped by core */
+.hw-cores {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+	gap: 10px;
+}
+.hw-core {
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	padding: 8px 10px;
+	min-width: 0;
+}
+.hw-core h2 {
+	margin: 0 0 6px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.hw-core ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+}
+.hw-thread {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+.hw-thread-h {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--fg-2);
+	cursor: pointer;
+}
+.hw-thread-h input {
+	margin: 0;
+}
+.hw-thread-v {
+	display: flex;
+	justify-content: space-between;
+	gap: 6px;
+	font-size: 12.5px;
+	font-variant-numeric: tabular-nums;
+}
+.hw .act-charts {
+	margin-top: 14px;
+}
+.hw-mem {
+	display: grid;
+	grid-template-columns: 110px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	margin-bottom: 8px;
+	font-size: 12.5px;
+}
+.hw-chart {
+	min-width: 0;
+}
+
+/* The width of the app frame, not the screen (a frame under 640 px is the shell's compact layout). */
+@container app (max-width: 639.98px) {
+	.hw-cores {
+		grid-template-columns: 1fr;
+	}
+	.hw-stats {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.hw-mem {
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.hw-mem > :nth-child(2) {
+		grid-column: 1 / -1;
+		grid-row: 2;
+	}
+}

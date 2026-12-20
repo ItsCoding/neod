@@ -1,0 +1,7 @@
+#!/bin/bash
+# Stand-in for `nfsconf --get general pipefs-directory`: Debian's /etc/nfs.conf answer (/run/rpc_pipefs) unless $STUB_STATE/nfsconf-pipefs
+# holds another directory, or the word "unset" (a nfs.conf without the line: no output, exit 1 like the real one).
+answer=/run/rpc_pipefs
+[ -e "$STUB_STATE/nfsconf-pipefs" ] && answer="$(cat "$STUB_STATE/nfsconf-pipefs")"
+[ "$answer" = unset ] && exit 1
+printf '%s\n' "$answer"

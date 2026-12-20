@@ -1,0 +1,11 @@
+# written by neo-helper
+# Automount of the NFS share "media" (managed by neo)
+[Unit]
+Description=neo NFS share media (automount)
+
+[Automount]
+Where=/mnt/neo/media
+TimeoutIdleSec=0
+
+[Install]
+WantedBy=remote-fs.target

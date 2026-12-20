@@ -1,0 +1,87 @@
+# Units that need the state volume (docs/superpowers/specs/2026-11-26-state-encryption-design.md, 3).
+# `<unit>`            wanted by neo-unlocked.target and not by multi-user.target once the state lock is configured.
+# `<unit> ondemand`   no [Install] section: started by a socket, the helper or neo itself, never at boot. It gets the drop-in
+#                     (Requires/After neo-state-binds.service) so that nothing starts it while the host is locked, but is
+#                     not pulled in by the target. Also for a unit whose [Install] names only listed units (the wiring leaves
+#                     it enabled there; a test fails when an `ondemand` unit's [Install] names an unlisted one).
+# Every unit of install/units/ is in this file or in readable-root.list (a test fails otherwise).
+# Debian units first (containerd, Docker, libvirt, libvirt-guests, logrotate, NFS status, apt timers), then neo's own. Listed on
+# purpose, because Debian enables them and they pull libvirtd in, write the names of logs, or write on the root while locked:
+#   libvirt-guests, the logrotate timer, the libvirt admin sockets (BindsTo the virtlogd/virtlockd sockets: left enabled, they pulled
+#   the binds in at every locked boot, review N3) and the virtlogd/virtlockd services (they write /var/log/libvirt/qemu),
+#   rpc-statd-notify/rpc-statd (they use /var/lib/nfs: a notification from the empty root tells the NAS nothing, m4), and
+#   nfs-client.target, which Debian enables (WantedBy multi-user.target remote-fs.target) and which wants the static
+#   rpc-statd-notify: left in multi-user.target it pulled the binds in at every locked boot, and stage 89 refused the switch on every
+#   host with nfs-common (review 3, P1). The shares are only mounted after the unlock, and mount.nfs starts rpc-statd itself.
+#   nfs-blkmap is `ondemand` here although it has an [Install] section: its only WantedBy= is nfs-client.target (listed), so it is
+#   not pulled in at a locked boot. It writes nothing below a bind (Debian's /etc/nfs.conf puts rpc_pipefs at /run/rpc_pipefs, not
+#   below /var/lib/nfs: review 4, m1); stage 89 and verify.sh warn on a host where nfs.conf says otherwise,
+#   rpcbind.socket and rpcbind.service (Debian enables them with nfs-common; the socket listens on port 111 on every address, and only sshd,
+#   tailscaled and the lock page may listen while locked: E3b review 14, m7. The NFS v3 mounts use nolock and need rpcbind only for the mount
+#   protocol, after the unlock, when neo-unlocked.target starts the socket),
+#   apt-daily and apt-daily-upgrade (unattended upgrades would write into the root's empty /etc/libvirt and /var/log/apt, m5; what
+#   was due while locked runs after the unlock), and unattended-upgrades.service, which Debian enables when neo-apt-security-on
+#   installs the package: it runs from boot, logs to /var/log/unattended-upgrades and would hold the root's /var/log open past the
+#   unlock (review 3, p6).
+containerd.service
+docker.socket
+docker.service
+libvirtd.service
+libvirtd.socket
+libvirtd-ro.socket
+libvirtd-admin.socket
+virtlogd.socket
+virtlockd.socket
+virtlogd-admin.socket
+virtlockd-admin.socket
+virtlogd.service ondemand
+virtlockd.service ondemand
+libvirt-guests.service
+logrotate.timer
+logrotate.service ondemand
+nfs-client.target
+rpc-statd-notify.service
+rpc-statd.service ondemand
+nfs-blkmap.service ondemand
+rpcbind.socket
+rpcbind.service ondemand
+apt-daily.timer
+apt-daily.service ondemand
+apt-daily-upgrade.timer
+apt-daily-upgrade.service ondemand
+unattended-upgrades.service
+neo-helper.socket
+neo-helper.service ondemand
+neo.service
+# The power button (stage 61): its single press runs the neo CLI, which opens the database on the volume.
+neo-power.service
+neo-caddy.service
+neo-dns-lan.service
+neo-dns-ts.service
+neo-cloudflared.service
+neo-docker-firewall.service
+neo-files-host.socket
+neo-files-host@.service ondemand
+neo-files-roots.socket
+neo-files-roots@.service ondemand
+neo-flows-ct.socket
+neo-flows-ct@.service ondemand
+neo-flows-ctdump.socket
+neo-flows-ctdump@.service ondemand
+neo-flows-pcap.socket
+neo-flows-pcap@.service ondemand
+neo-flows-marks.service
+# neo Drop (stage 74): all three need neo (the files unit binds links neo makes in /run/neo-drop, the public service talks to neo over
+# api.sock) and are PartOf neo.service. Held back while locked; neo-unlocked.target starts them after the unlock, which is what stage 90 and
+# install/update/run.sh do after a start of neo (systemctl start neo-drop-files.service neo-drop-public.socket neo-drop-public.service).
+neo-drop-files.service
+neo-drop-public.socket
+neo-drop-public.service
+neo-apt-check.service ondemand
+neo-apt-needrestart.service ondemand
+neo-apt-restart-services.service ondemand
+neo-apt-security-off.service ondemand
+neo-apt-security-on.service ondemand
+neo-apt-simulate.service ondemand
+neo-apt-upgrade-list.service ondemand
+neo-apt-upgrade.service ondemand

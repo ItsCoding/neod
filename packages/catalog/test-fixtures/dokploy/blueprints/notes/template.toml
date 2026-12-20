@@ -1,0 +1,19 @@
+[variables]
+main_domain = "${domain}"
+db_password = "${password:32}"
+secret_key = "${base64:48}"
+
+[config]
+mounts = []
+
+[[config.domains]]
+serviceName = "notes"
+port = 3000
+host = "${main_domain}"
+
+[config.env]
+NOTES_HOST = "${main_domain}"
+NOTES_URL = "https://${main_domain}/app"
+DB_PASSWORD = "${db_password}"
+SECRET_KEY = "${secret_key}"
+TIMEZONE = "Europe/Berlin"

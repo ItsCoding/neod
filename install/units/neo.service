@@ -1,0 +1,75 @@
+# The hardening directives are a common systemd sandboxing set (the choice of directives follows well-known idioms).
+[Unit]
+Description=neod server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=neo
+Group=neo
+EnvironmentFile=/etc/neo/neo.env
+# libuv's thread pool (file system calls, async crypto, DNS lookups, the password hash) has 4 threads by default. A hard NFS mount
+# whose server hangs blocks a thread for as long as the server is away, and a few such calls would stall everything else in
+# neo. The Notes app asks the share only one call at a time, but the file browser and the stacks' NAS checks can still leave
+# calls behind; more threads keep the rest of neo answering. It is read once at start, before the pool is created.
+Environment=UV_THREADPOOL_SIZE=16
+WorkingDirectory=/var/lib/neo
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/main.js
+# Exit code 75 is network.gateway.lock: neo closes its plain-HTTP address by exiting, and starts again on 127.0.0.1.
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# /run/neo holds the Desktop view's service-auth socket (svc-auth.sock) that Caddy dials for every request of a desktop-only
+# app. Only neo can create files here (mode 0711: others may traverse to the socket, which is 0666, but not write or list),
+# so no other local process can answer Caddy's auth subrequests in neo's place.
+RuntimeDirectory=neo
+RuntimeDirectoryMode=0711
+# /run/neo-drop is neo Drop's: the links and id files of the confined file process, and api.sock, the socket neo-drop-public talks
+# to. It is NOT a RuntimeDirectory of this unit: systemd would set its mode and owner again at the start of every command of the
+# unit (the ExecStartPre= lines included) and undo the group and the setgid bit. install/tmpfiles/neo-drop.conf makes it (owner neo,
+# group neo-drop, mode 2710; stages 50 and 74 install the file and apply it, the boot applies it again), and ReadWritePaths= below
+# keeps it writable. Its "-" matters: without it a missing folder fails this unit with 226/NAMESPACE, and neo (the panel, the
+# update's log, the rollback) would not start on a host where the folder is not there yet; with it only Drop is without its folder.
+
+# Sandbox (spec 4.1). This limits accidents; it does not make a compromised neo harmless, see the security stance.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# /var/lib/neo-gateway holds the files neo writes for Caddy and the two dnsmasq instances (the DNS token, the zone
+# configuration). The "-" lets the unit start on a host installed with --skip-gateway, where the directory does not exist.
+# /var/lib/neonotesnas is a root-owned folder (mode 0755) that neo-helper bind-mounts the Notes folder of a NAS share onto. It is
+# a folder of root's outside /var/lib/neo on purpose: root mounts onto it, so neo must not be able to rename it or swap it for a
+# link. Writable here means only that what is mounted there is writable; with nothing mounted neo cannot write into it. The "-"
+# keeps the unit startable on a host where the installer's stage 20 has not made it yet.
+# /mnt/neo is NOT listed, but that is no barrier: ProtectSystem=strict makes read-only only the mounts that exist when neo
+# starts. A share mounted later (the first automount after boot, a remount, a new share, mount.stop/mount.start) is writable
+# inside neo's namespace. This is no guarantee, and none at all against a compromised neo, which can ask the helper to remount
+# a share. Closing that gap (InaccessiblePaths=/mnt/neo, or an AppArmor deny rule) would cost neo its own reads of /mnt/neo
+# and is an open owner decision.
+ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# invisible: other users' /proc/<pid> are hidden. The host metrics still read /proc/stat, meminfo, uptime, net/dev and diskstats.
+ProtectProc=invisible
+# A private /dev with the pseudo devices; /dev/ptmx and /dev/pts stay, which the terminal (node-pty) needs.
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+# Not MemoryDenyWriteExecute: Node's JIT needs writable and executable memory.
+# EPERM instead of the default SIGSYS, which would kill Node on a stray syscall.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The guided phase 2 of the conversion (install/tools/state-lock/convert.sh). See /etc/motd.
+exec bash /usr/local/lib/neo-convert/convert.sh "$@"

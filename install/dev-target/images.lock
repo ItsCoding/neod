@@ -1,0 +1,11 @@
+# The images the real-host tests use inside a dev target (Docker-in-Docker), pinned by index digest.
+# Format: <short> <repo>:<tag>@sha256:<digest of the multi-arch index>
+# seed-images.sh pulls each one once on the Mac (by digest, so what arrives is what is pinned), saves it to
+# install/dev-target/.state/images/ and loads it into the target; tests never pull these from the internet.
+# How the digests were found (2026-11-04): docker buildx imagetools inspect <repo>:<tag> --format '{{.Manifest.Digest}}'.
+# To bump one: inspect the new tag, edit the line, run seed-images.sh again (the old tarball is replaced by the new name).
+busybox busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+registry registry:3@sha256:d4032d4cc323c1731c707931ecada07a53076eac38e3b61ae57533f170f2c6c3
+restic restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76
+postgres postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+mariadb mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476

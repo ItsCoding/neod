@@ -1,0 +1,11 @@
+connection.id:Wired connection 1
+connection.uuid:0f6d1c0e-5a3c-4c0e-9b52-8f1d2a3b4c5d
+connection.autoconnect:yes
+ipv4.method:manual
+ipv4.dns:192.0.2.1
+ipv4.dns-search:lab.example
+ipv4.addresses:192.0.2.10/24, 192.0.2.11/24, 198.51.100.7/24
+ipv4.gateway:192.0.2.1
+ipv4.routes:{ ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 100 }
+ipv6.method:manual
+ipv6.addresses:2001\:db8\:\:10/64

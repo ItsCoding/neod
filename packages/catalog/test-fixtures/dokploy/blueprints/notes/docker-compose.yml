@@ -1,0 +1,15 @@
+services:
+  notes:
+    image: acme/notes:1.2.3
+    restart: unless-stopped
+    environment:
+      - NOTES_HOST=${NOTES_HOST}
+      - NOTES_URL=${NOTES_URL}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - SECRET_KEY=${SECRET_KEY}
+      - TZ=${TIMEZONE}
+    volumes:
+      - notes-data:/data
+
+volumes:
+  notes-data: {}

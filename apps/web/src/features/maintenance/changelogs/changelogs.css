@@ -1,0 +1,188 @@
+/* Maintenance > Changelogs: the toolbar, the report list beside the open report (the click dummy's .mx-rrow, .mx-rep). */
+
+.mx-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 12px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.mx-toolbar .btn {
+	margin-left: auto;
+}
+.mx-running {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 10px;
+	margin: 2px 0 8px;
+	border-radius: var(--r);
+	background: var(--accent-soft);
+	color: var(--fg-2);
+	font-size: 12.5px;
+}
+.mx-split {
+	display: grid;
+	grid-template-columns: 330px minmax(0, 1fr);
+	gap: 20px;
+	align-items: start;
+}
+.mx-rlist {
+	list-style: none;
+	margin: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	padding: 6px;
+}
+.mx-rrow {
+	display: grid;
+	grid-template-columns: 58px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 9px 10px;
+	border-radius: var(--r);
+	text-align: left;
+	background: none;
+	border: 0;
+	color: inherit;
+	cursor: pointer;
+}
+.mx-rrow:hover {
+	background: var(--hover);
+}
+.mx-rrow[aria-current="true"] {
+	background: var(--surface-2);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.mx-rrow .rt {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.mx-rrow .rt b {
+	font-weight: 500;
+	font-size: 12.5px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.mx-rrow .rt small {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.mx-rrow .rc {
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+.mx-rep {
+	min-width: 0;
+}
+.mx-rep-h {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+}
+.mx-rep-h .btn {
+	margin-left: auto;
+}
+.mx-rep h2 {
+	font-size: 17px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	line-height: 1.3;
+	overflow-wrap: anywhere;
+}
+.mx-rep h4 {
+	margin: 18px 0 6px;
+	font-size: 11px;
+	font-weight: 500;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--fg-3);
+}
+.mx-rep p {
+	color: var(--fg-2);
+	font-size: 13px;
+	line-height: 1.55;
+}
+.mx-bul {
+	list-style: disc;
+	padding-left: 18px;
+	color: var(--fg-2);
+}
+.mx-steps {
+	list-style: decimal;
+	padding-left: 20px;
+	color: var(--fg-2);
+}
+.mx-bul li + li,
+.mx-steps li + li,
+.mx-src li + li {
+	margin-top: 6px;
+}
+.mx-src {
+	list-style: none;
+	padding: 0;
+	color: var(--fg-2);
+	font-size: 12.5px;
+}
+.mx-src .dim {
+	font-size: 11.5px;
+}
+.mx-link-src {
+	color: var(--accent);
+	overflow-wrap: anywhere;
+}
+.mx-link-src:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+.mx-rep-f {
+	margin-top: 20px;
+	padding-top: 10px;
+	border-top: 1px solid var(--line);
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.mx-rep-pane {
+	min-width: 0;
+}
+/* The verdict line of an Overview row's detail: the latest report's risk, "What could break?" and Open report. */
+.mx-verdict {
+	display: flex;
+	align-items: center;
+	gap: 8px 10px;
+	flex-wrap: wrap;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+@media (max-width: 719px) {
+	.mx-split {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.mx-rep-pane {
+		display: none;
+	}
+	.mx-toolbar {
+		margin-bottom: 10px;
+	}
+}
+
+/* In a native app frame the layout follows the width of the app (native UI 4.4). */
+@container app (max-width: 639.98px) {
+	.mx-split {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.mx-toolbar {
+		margin-bottom: 10px;
+	}
+}

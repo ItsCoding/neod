@@ -1,0 +1,15 @@
+{
+	// Type-checks the tests, which the build (tsconfig.json) leaves out of dist. Run after `tsc -b`.
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		// The helper's server.contract.test.ts runs the host package's contract suite by relative path.
+		"rootDir": "../..",
+		"composite": false,
+		"declaration": false,
+		"declarationMap": false,
+		"sourceMap": false,
+		"noEmit": true
+	},
+	"include": ["src", "../../tests/support"],
+	"exclude": []
+}

@@ -1,0 +1,1393 @@
+import type { Duplex, Readable, Writable } from "node:stream";
+import type {
+	BootDevice,
+	Container,
+	DiskBus,
+	ExportFormat,
+	FailedUnit,
+	GuestExecRequest,
+	GuestExecResult,
+	HardwarePatch,
+	HardwareResult,
+	HelperArgs,
+	HelperOp,
+	HelperProgress,
+	HelperResult,
+	HostSample,
+	ImageRef,
+	InputEvent,
+	Keymap,
+	Machine,
+	MachineDetail,
+	NasPoolName,
+	PoolName,
+	PowerAction,
+	Preset,
+	SensorFact,
+	Snapshot,
+	TailscaleStatus,
+	TerminalTarget,
+	VideoModel,
+} from "@neo/shared";
+import type { VolumeReadSpec } from "./docker/volume-read.js";
+import type { LanDriver } from "./lan.js";
+import type { PasteStored, PasteStoreOptions } from "./paste.js";
+import type { NeoUnit } from "./real/units.js";
+import type { RemoteServerDriver } from "./remote/types.js";
+import type {
+	RunScriptOptions,
+	RunScriptResult,
+	Tunnel,
+	TunnelOptions,
+} from "./script.js";
+
+export type { PasteStored, PasteStoreOptions } from "./paste.js";
+export type {
+	RunScriptOptions,
+	RunScriptResult,
+	Tunnel,
+	TunnelOptions,
+} from "./script.js";
+
+export interface MetricsDriver {
+	sample(): Promise<HostSample>;
+}
+
+/** The cumulative counters of one cgroup v2 scope. `path` is relative to the cgroup root, without a leading slash. */
+export interface ScopeCounters {
+	path: string;
+	/** `usage_usec` of `cpu.stat`: CPU time ever used, microseconds. */
+	cpuUsec: number;
+	/** `memory.current` less the inactive file cache, like `docker stats`. */
+	memoryBytes: number;
+	/** `memory.max`; null when there is none. */
+	memoryLimitBytes: number | null;
+	/** `rbytes` and `wbytes` of `io.stat`, summed over devices: bytes ever read and written. */
+	ioReadBytes: number;
+	ioWriteBytes: number;
+	pids: number | null;
+}
+
+/** One reading of the scopes that matter (VMs, containers, services, users), or why there is none. */
+export interface ScopeSnapshot {
+	/** false: no cgroup v2 here (`reason` says what is missing); `scopes` is empty. */
+	available: boolean;
+	reason: string | null;
+	/** UTC epoch ms of the reading */
+	at: number;
+	cpuCount: number;
+	memTotalBytes: number;
+	scopes: ScopeCounters[];
+}
+
+/** The numbers of the System tab before neo adds forecasts: what the kernel and systemd say right now. */
+export interface RawSystemFacts {
+	at: number;
+	cpuCount: number;
+	load: { one: number; five: number; fifteen: number };
+	memory: { totalBytes: number; usedBytes: number };
+	swap: { totalBytes: number; usedBytes: number };
+	/** `some avg10` of the pressure files, percent; null without them. */
+	pressure: { cpu: number | null; memory: number | null; io: number | null };
+	uptimeSeconds: number;
+	/** Local file systems only: a network mount that has gone away would hang the call. */
+	mounts: {
+		mount: string;
+		fstype: string;
+		totalBytes: number;
+		usedBytes: number;
+	}[];
+	sensors: SensorFact[];
+	failedUnits: { known: boolean; units: FailedUnit[] };
+}
+
+/** Reads cgroup v2, `/proc` and `/sys` for the Activity app. Read-only; nothing here needs root. */
+export interface ActivityDriver {
+	scopes(): Promise<ScopeSnapshot>;
+	facts(): Promise<RawSystemFacts>;
+}
+
+// ---- hardware metrics (the Hardware tab of the Activity app) ----
+
+/** One CPU thread's cumulative counters and its clock; `core` is the lowest thread of its core (sibling threads share it). */
+export interface RawThread {
+	id: number;
+	core: number;
+	/** Jiffies not idle, and all jiffies, since boot (`/proc/stat`). */
+	busy: number;
+	total: number;
+	/** The current clock in MHz; null without cpufreq. */
+	mhz: number | null;
+	/** Microseconds since boot in the deepest idle state (C3 on the NUC); null without cpuidle. */
+	deepIdleUs: number | null;
+}
+
+/** Whether one source answered, and when not, a sentence that says why (never the text of an error). */
+export interface RawSourceStatus {
+	ok: boolean;
+	reason: string | null;
+}
+
+export interface RawGpu {
+	busyPct: number | null;
+	mhz: number | null;
+	tempC: number | null;
+	/** Socket power the GPU's own sensor reports (`PPT` on AMD APUs). */
+	powerW: number | null;
+	vramUsed: number | null;
+	vramTotal: number | null;
+	gttUsed: number | null;
+	gttTotal: number | null;
+}
+
+/** Every counter is cumulative since boot unless the name says otherwise; the rates are the server's work. */
+export interface RawHardware {
+	/** UTC epoch ms of this reading. */
+	at: number;
+	threads: RawThread[];
+	temps: {
+		chip: string;
+		label: string;
+		celsius: number;
+		highCelsius: number | null;
+	}[];
+	gpu: RawGpu | null;
+	memory: {
+		/** Pages swapped in and out, major page faults, OOM kills since boot. */
+		swapInPages: number | null;
+		swapOutPages: number | null;
+		majFaults: number | null;
+		oomKills: number | null;
+		/** Bytes waiting to be written to disk right now (not a counter). */
+		dirtyBytes: number | null;
+	};
+	/** Whole disks; `name` is a series-safe name. */
+	disks: {
+		name: string;
+		readBytes: number;
+		writeBytes: number;
+		ios: number;
+		busyMs: number;
+	}[];
+	/** NFS mounts; `name` is a series-safe name made from the mount point. */
+	nfs: {
+		name: string;
+		readBytes: number;
+		writeBytes: number;
+		requests: number;
+		rttMs: number;
+		/** The other mount points that report the very same counters (one NFS superblock), empty for most. */
+		also?: string[];
+	}[];
+	network: {
+		tcpRetrans: number | null;
+		tcpInErrs: number | null;
+		/** Not counters: the connections, tracked connections (and the table size) and open files right now. */
+		established: number | null;
+		conntrack: number | null;
+		conntrackMax: number | null;
+		openFiles: number | null;
+	};
+	/** cpu, cpufreq, cpuidle, temperature, gpu, memory, disk, nfs, network. */
+	sources: Record<string, RawSourceStatus>;
+}
+
+export interface RawHardwareFacts {
+	pstateMode: string | null;
+	governor: string | null;
+	boost: string | null;
+	energyProfile: string | null;
+	cpuModel: string | null;
+	threadCount: number;
+	coreCount: number;
+}
+
+/** Reads `/proc` and `/sys` for the Hardware tab. Read-only; nothing here needs root (RAPL energy is the helper's `power.read`). */
+export interface HardwareDriver {
+	read(): Promise<RawHardware>;
+	facts(): Promise<RawHardwareFacts>;
+}
+
+export interface TerminalSpec {
+	/** The neo session id (10 chars `[a-z0-9]`); the tmux session is `neo-<id>`. */
+	id: string;
+	/** "host" now; a machine name after 2b.6. */
+	target: string;
+	/** Defaults to the login user. */
+	user?: string;
+	cwd?: string;
+	command?: string;
+}
+
+/** One tmux session as the driver sees it, from `tmux list-sessions` / `list-panes`. */
+export interface RemoteSession {
+	/** The neo id of a `neo-<id>` session; null for a session that was not started by neo (see `adopt`). */
+	id: string | null;
+	/** The tmux session name as is. */
+	name: string;
+	/** UTC epoch ms */
+	createdAt: number;
+	attachedClients: number;
+	paneCommand: string | null;
+	cwd: string;
+}
+
+/** What the real driver needs from the vault's `SshIdentity` (apps/server/src/vault/identity.ts; that interface satisfies this one). */
+export interface HostSshIdentity {
+	open(target: { host: string; port: number; user: string }): Promise<{
+		keyFile: string;
+		knownHostsFile: string;
+		dispose(): Promise<void>;
+	}>;
+}
+
+/** Where a terminal target is reached over ssh right now. */
+export interface ResolvedTerminalTarget {
+	host: string;
+	port: number;
+	user: string;
+	/** ssh `HostKeyAlias`: the name the machine's host keys are trusted under (so another IP is not another machine). */
+	hostKeyAlias: string | null;
+}
+
+/** Turns a terminal target other than `host` (a VM) into an address, and lists the targets (2b.6). */
+export interface TerminalTargetResolver {
+	/** Throws a `NeoError` when the target is unknown, stopped or has no address yet. */
+	resolve(target: string): Promise<ResolvedTerminalTarget>;
+	/** The VM targets (the host is added by the driver). */
+	targets(): Promise<TerminalTarget[]>;
+	/** A session command found no tmux in the target (exit 127): the resolver remembers it. */
+	tmuxMissing?(target: string): void;
+}
+
+export interface AttachOptions {
+	/** The terminal target; the host when missing. */
+	target?: string;
+	mode: "control" | "mirror";
+	cols: number;
+	rows: number;
+	/**
+	 * Mock only: false skips replaying the kept output to this attachment. The caller sets it when it switches
+	 * between control and mirror and already shows that output; tmux repaints the screen by itself.
+	 */
+	replay?: boolean;
+}
+
+export interface PtyAttachment {
+	/** Stops reading the program's output (backpressure from a slow socket); `resume` continues. */
+	pause(): void;
+	resume(): void;
+	onData(cb: (chunk: Uint8Array) => void): void;
+	onExit(cb: (code: number | null) => void): void;
+	write(data: Uint8Array | string): void;
+	resize(cols: number, rows: number): void;
+	close(): void;
+}
+
+/** A command that runs on a machine of the terminal targets (see `TerminalDriver.spawnRemote`). */
+export interface RemoteProcess {
+	/** The command's standard input; `end()` it when all is written. */
+	stdin: Writable;
+	/** The command's standard output. */
+	stdout: Readable;
+	/** Resolves once the command and the connection are gone (and the key files with them); never rejects. */
+	exited: Promise<RemoteExit>;
+	/** Stops the connection now. The command on the machine sees its input end (or a hang-up). */
+	kill(): void;
+}
+
+export interface RemoteExit {
+	/** The exit code; null when the connection was killed. 255 with a `failure` is ssh itself failing. */
+	code: number | null;
+	/** What ssh and the command wrote to standard error (the first 64 KiB). */
+	stderr: string;
+	/** Set when ssh itself failed (no connection, no authentication, the pinned host key changed): a message fit for the owner. */
+	failure?: Error;
+}
+
+export interface SpawnRemoteOptions {
+	/** The terminal target (a machine name); never `host`. */
+	target: string;
+	/** The command and its arguments: every word is quoted for the remote shell, none can start another command. */
+	command: string[];
+}
+
+export interface TerminalDriver {
+	/** Creates the tmux session if it is missing; idempotent. */
+	ensure(spec: TerminalSpec): Promise<void>;
+	/** The sessions of a target (the host when missing). */
+	list(target?: string): Promise<RemoteSession[]>;
+	/** Renames a session that neo did not start (`RemoteSession.id` null) to `neo-<id>`, so every other call can address it. */
+	adopt(name: string, id: string, target?: string): Promise<void>;
+	attach(id: string, options: AttachOptions): Promise<PtyAttachment>;
+	kill(id: string, target?: string): Promise<void>;
+	/** The last `lines` lines of the pane, ANSI preserved. */
+	capture(id: string, lines: number, target?: string): Promise<string>;
+	/** The host and the enrolled machines. Without it the host is the only target. */
+	targets?(): Promise<TerminalTarget[]>;
+	/** Gives a driver that has none the resolver of VM targets (the app builds it once the machines are known). */
+	useResolver?(resolver: TerminalTargetResolver): void;
+	/** Shutdown: ends the programs still attached and resolves once their key files are gone. Sessions on the host live on. */
+	drain?(): Promise<void>;
+	/**
+	 * Stores a pasted file on the machine of `options.target` (as the session's login user, in a private folder there) and
+	 * says where it is. Without it a target cannot take pasted files. It never writes anywhere but that machine: a failure
+	 * to reach it is an error, not a fallback.
+	 */
+	storePaste?(options: PasteStoreOptions): Promise<PasteStored>;
+	/** Deletes one stored paste file (after an upload broke off); best effort. */
+	removePaste?(target: string | undefined, name: string): Promise<void>;
+	/** Deletes our paste files older than 24 h on a target; best effort. */
+	sweepPaste?(target?: string): Promise<void>;
+	/**
+	 * Runs a sh script as the login user of a target (over the same ssh as its sessions). Without it a target cannot run the
+	 * VS Code server. ssh itself failing (no route, refused key, a changed host key) is a `NeoError`, not a result.
+	 */
+	runScript?(options: RunScriptOptions): Promise<RunScriptResult>;
+	/** Forwards a loopback port of this host to a loopback port of a machine (`ssh -N -L`); the host needs none. */
+	openTunnel?(options: TunnelOptions): Promise<Tunnel>;
+	/** The current directory of the session's pane (`tmux display -p '#{pane_current_path}'`), or null when it cannot be read. */
+	paneCwd?(id: string, target?: string): Promise<string | null>;
+	/**
+	 * Runs a command on a machine (not the host) over the same ssh account, key and pinned host key as its terminal
+	 * sessions, with pipes for its input and output. This is how the file browser reaches a machine's file system. It
+	 * opens nothing new on the machine: one ssh connection per call, closed when the command ends.
+	 */
+	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
+}
+
+/** One command of the Assistant's host shell (`HostShell.run`). */
+export interface HostShellRun {
+	/** A UUID that names this call (the file that finds its process group again). */
+	id: string;
+	/** The command, handed to the shell as one argument. */
+	command: string;
+	/** An absolute folder to run in; the login user's home when missing. */
+	cwd?: string;
+	/** The command is ended after this long. */
+	timeoutMs: number;
+	/** How many bytes of the output come back (the tail is kept). */
+	maxOutputBytes: number;
+	/** Fires when the owner presses Stop: the command's process group is ended. */
+	signal: AbortSignal;
+}
+
+export interface HostShellResult {
+	/** How the call ended: the command ran to its end, hit the time limit, was stopped, or printed more than the hard limit. */
+	status: "exited" | "timeout" | "stopped" | "flooded";
+	/** The exit code of the command; null when it was ended before it had one. 128 + n means signal n. */
+	exitCode: number | null;
+	/** The last `maxOutputBytes` of what the command printed (standard output and error together), as text. */
+	output: string;
+	/** How many bytes the command printed in all. */
+	outputBytes: number;
+	/** The output was cut: only its tail is in `output`. */
+	truncated: boolean;
+	/** The command's process group is confirmed gone (always true for a command that ended by itself). */
+	ended: boolean;
+}
+
+/**
+ * Runs a command as the login user of this host, over the same local ssh the terminal uses, with a clean environment and no
+ * input. A command that must end (Stop, time limit) is ended as a whole process group. ssh itself failing throws a `NeoError`.
+ */
+export interface HostShell {
+	run(run: HostShellRun): Promise<HostShellResult>;
+}
+
+/**
+ * Runs a program to the end; never throws for a non-zero exit.
+ * `env`, when given, is the child's entire environment (nothing is inherited from the server); without it the child
+ * inherits the server's environment as before. The Docker adapter always passes one (D2).
+ */
+export type HostExec = (
+	file: string,
+	args: string[],
+	opts?: {
+		input?: string;
+		timeoutMs?: number;
+		env?: Record<string, string>;
+		signal?: AbortSignal;
+	},
+) => Promise<{ code: number; stdout: string; stderr: string }>;
+
+/**
+ * Starts a long-running program and streams its stdout. With `opts.stderr` the child's stderr is a second stream (it is
+ * dropped otherwise); `opts.env` is the child's entire environment, as for `HostExec`.
+ */
+export type SpawnStream = (
+	file: string,
+	args: string[],
+	opts?: { env?: Record<string, string>; stderr?: boolean; stdin?: boolean },
+) => {
+	stdout: NodeJS.ReadableStream;
+	stderr?: NodeJS.ReadableStream;
+	/** With `opts.stdin`: the child's standard input (a pipe). Without it the child's stdin is closed. */
+	stdin?: NodeJS.WritableStream;
+	kill(): void;
+	onExit(cb: (code: number | null) => void): void;
+};
+
+export interface RealVmOptions {
+	exec?: HostExec;
+	spawn?: SpawnStream;
+	/** `NEO_TPM_LIVE_SNAPSHOTS=1`: snapshot a running TPM machine (provisional, see L8). */
+	tpmLiveSnapshots?: boolean;
+	tmpDir?: string;
+	/** The root of the host's sysfs (`sys/class/net` under it); tests point it at a fake tree. Defaults to `/`. */
+	sysRoot?: string;
+	/** Opens the byte stream to a machine's VNC unix socket (default: `net.connect`). A test host whose sockets live in a container brings its own. */
+	connectConsole?: (socketPath: string) => Duplex;
+	/** Milliseconds between two input messages sent to a screen (default 5). */
+	inputDelayMs?: number;
+}
+
+export interface VmCapabilities {
+	arch: "x86_64" | "aarch64";
+	accel: "kvm" | "tcg";
+	libvirtVersion: string;
+	qemuVersion: string;
+	hostThreads: number;
+	hostMemoryMiB: number;
+	bridges: string[];
+	natAvailable: boolean;
+	presets: Preset[];
+	secureBoot: boolean;
+	tpmLiveSnapshots: boolean;
+}
+
+export type VmEvent =
+	| { type: "domain"; name: string; event: string; detail: string; at: number }
+	| { type: "resync" }
+	/**
+	 * Something the driver did that the owner should read in the machine's Logs tab, for example a CD that could not be
+	 * put back after a snapshot. `code` is stable (for example `cdrom.reinsert-failed`), `message` is one line of text.
+	 */
+	| { type: "notice"; name: string; code: string; message: string };
+
+export interface DomainSpec {
+	name: string;
+	uuid: string;
+	title: string | null;
+	arch: "x86_64" | "aarch64";
+	accel: "kvm" | "tcg";
+	preset: Preset;
+	vcpus: number;
+	memoryMiB: number;
+	maxMemoryMiB: number;
+	firmware:
+		| { kind: "bios" }
+		| { kind: "uefi"; secureBoot: boolean; nvramTemplate?: string };
+	tpm: boolean;
+	disks: {
+		target: string;
+		bus: DiskBus;
+		pool: "neo-vms";
+		volume: string;
+		format: "qcow2" | "raw";
+	}[];
+	cdroms: { target: string; image: ImageRef | null }[];
+	nics: {
+		mac: string;
+		model: "virtio" | "e1000e";
+		source: { kind: "bridge"; bridge: string } | { kind: "nat" };
+	}[];
+	keymap: Keymap;
+	video: VideoModel;
+	bootOrder: BootDevice[];
+	clipboard: boolean;
+	/** UTC epoch ms */
+	createdAt: number;
+}
+
+export interface PoolInfo {
+	name: string;
+	path: string;
+	active: boolean;
+	capacityBytes: number;
+	allocationBytes: number;
+	availableBytes: number;
+}
+
+export interface VolumeInfo {
+	name: string;
+	path: string;
+	format: string;
+	capacityBytes: number;
+	allocationBytes: number;
+	/** UTC epoch ms */
+	mtime: number | null;
+}
+
+export interface DomainStats {
+	name: string;
+	uuid: string;
+	/** libvirt domain state number */
+	state: number;
+	/** UTC epoch ms of the sample */
+	at: number;
+	cpuTimeNs: number;
+	vcpus: number;
+	balloonCurrentKiB: number | null;
+	balloonAvailableKiB: number | null;
+	balloonUnusedKiB: number | null;
+	blockRdBytes: number;
+	blockWrBytes: number;
+	netRxBytes: number;
+	netTxBytes: number;
+}
+
+/** The only way neo talks to libvirt (L1 to L15). Names are validated by the caller's schemas and again by the adapter. */
+export interface VmDriver {
+	capabilities(): Promise<VmCapabilities>;
+	list(): Promise<Machine[]>;
+	get(name: string): Promise<MachineDetail | null>;
+	power(name: string, action: PowerAction): Promise<void>;
+	watch(listener: (e: VmEvent) => void): () => void;
+	define(spec: DomainSpec): Promise<void>;
+	deleteMachine(name: string, opts: { deleteDisks: boolean }): Promise<void>;
+	/** The persistent (inactive) definition as libvirt writes it. Never with `--security-info`, so no password is in it (4.3). */
+	dumpXml(name: string): Promise<string>;
+	/**
+	 * Defines a machine from backed-up or rewritten XML (4.3c). `create`: the name and the UUID must be new (CONFLICT).
+	 * `replace`: a machine with this name and this UUID must exist and is defined in place (L5: never undefine, so libvirt
+	 * never deletes its NVRAM or TPM state). Returns the name and UUID the XML carries.
+	 */
+	defineXml(
+		xml: string,
+		mode: "create" | "replace",
+	): Promise<{ name: string; uuid: string }>;
+	/**
+	 * Gives a stopped UEFI machine its own NVRAM file now (libvirt makes it from the template at the first start) and
+	 * points the template at the stock firmware file, so the machine no longer needs the NVRAM it was copied from. The
+	 * machine stays stopped. A BIOS machine is left alone.
+	 */
+	materializeNvram(name: string): Promise<void>;
+	setTitle(name: string, title: string | null): Promise<void>;
+	/** `refresh` re-reads the directory first (`pool-refresh`): the cached numbers lag behind finished work. */
+	pools(opts?: { refresh?: boolean }): Promise<PoolInfo[]>;
+	/**
+	 * Makes the NAS directory pools exactly `dirs` (2c.8): `neo-nas` over the chosen folder and `neo-nas-<8 hex>` over
+	 * subfolders. Paths must be absolute and normalised; whether they may be used at all is the server's decision
+	 * (`validateNasPath`, `NasService`). A wanted pool is defined, autostarted and started when it is missing or targets
+	 * another path; a pool that is no longer wanted is destroyed and undefined. Files are never touched. An empty list
+	 * removes every NAS pool.
+	 */
+	setNasPools(dirs: { pool: NasPoolName; path: string }[]): Promise<void>;
+	/**
+	 * The files of a pool. A NAS pool is not re-read unless `refresh` is true (a stalled share would hang every call):
+	 * the list is what the pool saw when it was started or last refreshed. Other pools are always re-read.
+	 */
+	volumes(pool: PoolName, opts?: { refresh?: boolean }): Promise<VolumeInfo[]>;
+	createVolume(
+		pool: PoolName,
+		name: string,
+		capacityBytes: number,
+		format: "qcow2" | "raw",
+	): Promise<void>;
+	deleteVolume(pool: PoolName, name: string): Promise<void>;
+	resizeVolume(
+		pool: PoolName,
+		name: string,
+		capacityBytes: number,
+	): Promise<void>;
+	cloneVolume(pool: PoolName, from: string, to: string): Promise<void>;
+	/**
+	 * libvirtd (root) runs `qemu-img` on the source. Only for images neo made itself: an image of unknown origin goes
+	 * through a staging copy and `qemu-img` as the neo user (it can name any file of the host as a backing file).
+	 */
+	convertVolume(
+		from: { pool: PoolName; volume: string },
+		to: { pool: PoolName; volume: string; format: "qcow2" | "raw" },
+	): Promise<void>;
+	uploadVolume(pool: PoolName, name: string, file: string): Promise<void>;
+	downloadVolume(pool: PoolName, name: string, file: string): Promise<void>;
+	/**
+	 * The JSON text `qemu-img info --output=json -f <format>` prints for a file of this process. Only the mock host
+	 * answers it (it holds no disk data, so there is no qemu-img to run); the real driver leaves it out and the jobs run
+	 * `qemu-img` themselves, under their own limits.
+	 */
+	describeImage?(file: string, format: "qcow2" | "raw"): Promise<string>;
+	/**
+	 * A point-in-time qcow2 copy of disk `target` of a running or stopped machine (2c.6; the backups of 4.3a reuse it),
+	 * written by libvirt into the scratch volume `neo-backup-<id>-<target>.qcow2` of the machine pool, so the machine's
+	 * own disk chain is never touched. `id` is the job id; `scratchDir` must be the machine pool directory. A running
+	 * machine's copy is crash-consistent (the guest sees it like pulling the plug: unsaved data in memory is missing, the filesystem may
+	 * need a check on boot). `quiesce` is accepted but does nothing for now: libvirt 11.3's `backup-begin` has no
+	 * `--quiesce`, and a `domfsfreeze` around it can hang inside libvirtd. Copies with frozen file systems return with the
+	 * snapshot route (`snapshot-create-as --quiesce`; applications are consistent only with VSS writers or fsfreeze hooks). The caller moves the file out with `downloadVolume` and removes it with `deleteVolume`; when this
+	 * rejects, the scratch file is already gone. `quiesced` says whether the guest was frozen for the copy (it is false
+	 * until then), never what was only asked. `onBegun` is called once the copy point is fixed (libvirt's
+	 * backup-begin returned; nothing for a stopped machine), before the copy finishes: what must be read at that moment
+	 * (the UEFI and TPM state) is read there. When it throws, the copy is abandoned.
+	 */
+	backupDisk(
+		name: string,
+		target: string,
+		opts: {
+			id: string;
+			quiesce: boolean;
+			scratchDir: string;
+			onProgress?(percent: number): void;
+			onBegun?(): Promise<void>;
+			signal?: AbortSignal;
+		},
+	): Promise<{
+		file: string;
+		format: "qcow2";
+		bytes: number;
+		quiesced: boolean;
+	}>;
+	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
+	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
+	addDisk(name: string, sizeBytes: number, bus: DiskBus): Promise<string>;
+	setCdrom(
+		name: string,
+		target: string | null,
+		image: ImageRef | null,
+	): Promise<void>;
+	/**
+	 * The safety snapshot of auto-update (spec 3.4, the method AU0 verified): a disk-only external snapshot that libvirt keeps
+	 * no record of (`--no-metadata`), taken before an upgrade. It is not one of the machine's snapshots and does not show in
+	 * `snapshots()`. `safetySupport` says whether this machine can have one (one writable qcow2 disk in the machine pool,
+	 * no snapshots, no managed save, a persistent definition) and, when not, why. `leftover` is set when the machine already
+	 * runs on a safety overlay (an earlier run left it): that is a state to clean up, not a machine that cannot have one.
+	 */
+	safetySupport(
+		name: string,
+	): Promise<
+		| { ok: true }
+		| { ok: false; reason: string; leftover?: boolean; leftoverId?: string }
+	>;
+	/**
+	 * Takes it, on a running or a stopped machine. `id` is the run id; it names the overlay file (`overlays`), which is the only
+	 * thing it creates. `savedXml` is the persistent definition from before the snapshot: the caller keeps it (after the
+	 * snapshot the machine's own definition names the overlay) and hands it back to `revertSafetySnapshot`.
+	 */
+	safetySnapshot(
+		name: string,
+		id: string,
+	): Promise<{ id: string; overlays: string[]; savedXml: string }>;
+	/** Defines `savedXml` again and deletes the overlay. The machine must be stopped (CONFLICT); the caller starts it. */
+	revertSafetySnapshot(
+		name: string,
+		id: string,
+		savedXml: string,
+	): Promise<void>;
+	/** The upgrade is kept: merges the overlay into the disk (the machine must run: CONFLICT) and deletes the overlay. */
+	releaseSafetySnapshot(name: string, id: string): Promise<void>;
+	snapshots(name: string): Promise<Snapshot[]>;
+	createSnapshot(
+		name: string,
+		input: { snapshot: string; description: string; memory: boolean },
+	): Promise<Snapshot>;
+	revertSnapshot(name: string, snapshot: string): Promise<void>;
+	deleteSnapshot(name: string, snapshot: string): Promise<void>;
+	stats(): Promise<DomainStats[]>;
+	addresses(
+		name: string,
+	): Promise<{ ip: string; source: "agent" | "lease" | "arp" } | null>;
+	agentInfo(name: string): Promise<string[] | null>;
+	consoleSocket(name: string): Promise<string>;
+	/** Writes the machine's screen as a PNG to `file`; `signal` ends the capture (the Assistant's Stop). */
+	screenshot(
+		name: string,
+		file: string,
+		opts?: { signal?: AbortSignal },
+	): Promise<void>;
+	/**
+	 * Sends keys, typed text, pointer moves and scroll steps to the machine's screen (A4, spec 6) through an RFB client on
+	 * its VNC unix socket: a shared session, so the owner's console stays connected. Events go out in order, about 5 ms
+	 * apart; `text` is turned into key presses with the machine's keymap (`en-us`, QEMU's default, when it has none; a
+	 * keymap neo does not recognise refuses `text` and single-character keys, named keys still go). Every event is checked
+	 * before the first key goes out (INVALID: a character the keymap cannot type, an unknown key name). A machine that is
+	 * not running is CONFLICT. The call ends when `signal` fires (what is still held down is released first).
+	 */
+	input(
+		name: string,
+		events: InputEvent[],
+		opts?: { signal?: AbortSignal },
+	): Promise<void>;
+	/** The size of the machine's screen in pixels, from the RFB ServerInit (CONFLICT when the machine is not running). */
+	screenSize(name: string): Promise<{ width: number; height: number }>;
+	/**
+	 * Runs a command in the guest through the guest agent (`guest-exec`, no shell unless the caller names one). Output is
+	 * cut at `maxOutputBytes` per stream (`truncated`). A command still running at `timeoutMs` gives `exitCode: -1` and a
+	 * message in `stderr`; it is not stopped. A command killed by a signal exits with 128 plus the signal. The guest agent
+	 * not running is UNAVAILABLE, a machine that is not running CONFLICT.
+	 */
+	guestExec(
+		name: string,
+		req: GuestExecRequest,
+		opts?: { signal?: AbortSignal },
+	): Promise<GuestExecResult>;
+	/**
+	 * The bytes of a file in the guest. A file larger than `maxBytes` is INVALID (nothing is returned), a missing one
+	 * NOT_FOUND.
+	 */
+	guestFileRead(
+		name: string,
+		path: string,
+		maxBytes: number,
+		opts?: { signal?: AbortSignal },
+	): Promise<Buffer>;
+	/**
+	 * Writes (creates or truncates) a file in the guest, at most 16 MiB. `mode` is applied with `chmod` after the write
+	 * (the agent cannot set permissions; Linux guests only). A write that fails half way leaves the partial file.
+	 */
+	guestFileWrite(
+		name: string,
+		path: string,
+		data: Buffer,
+		mode?: number,
+		opts?: { signal?: AbortSignal },
+	): Promise<void>;
+	convertImage(
+		src: string,
+		dst: string,
+		format: ExportFormat,
+		onProgress?: (percent: number) => void,
+		/** The format `src` is read as (always named, never guessed); default `qcow2`. */
+		opts?: { sourceFormat?: "qcow2" | "raw"; signal?: AbortSignal },
+	): Promise<void>;
+}
+
+/** Filled by 2a.5: what a job needs to run as a separate process. */
+export interface JobSpec {
+	id: string;
+	argv: string[];
+	env?: Record<string, string>;
+	readWritePaths?: string[];
+	/** The job needs no network (it works on files and talks to libvirt over a unix socket): it gets none. */
+	offline?: boolean;
+	/**
+	 * Seconds a stop (a cancel) waits for the job to finish its undo before it is killed. systemd's own default is 90;
+	 * a job that has to wait for libvirt asks for more.
+	 */
+	stopTimeoutSec?: number;
+}
+
+export interface JobSnapshot {
+	id: string;
+	state: "running" | "succeeded" | "failed" | "interrupted";
+	progress: number | null;
+	message: string;
+}
+
+export interface JobRunner {
+	start(spec: JobSpec): Promise<void>;
+	attach(id: string): Promise<JobSnapshot | null>;
+	cancel(id: string): Promise<void>;
+}
+
+// ---- Docker (3.0, filled by 3.2; D1 to D16 of the phase 3 plan) ----
+
+export interface ComposeProject {
+	/** The compose project name (`StackName`). */
+	name: string;
+	/** `--project-directory` */
+	directory: string;
+	/** `-f` files, in order (the user's file first, neo's override last). */
+	files: string[];
+	/** `--env-file` files, in order (later files win). */
+	envFiles: string[];
+}
+
+/** The JSON of `docker compose config --format json`, typed loosely. */
+export interface ComposeModel {
+	name?: string;
+	services: Record<string, Record<string, unknown>>;
+	networks?: Record<string, unknown>;
+	volumes?: Record<string, unknown>;
+	configs?: Record<string, unknown>;
+	secrets?: Record<string, unknown>;
+}
+
+/** A bind or named volume of a container: the folder of the host it is, where the container sees it, whether it may write. */
+export interface ContainerMount {
+	type: "bind" | "volume";
+	/** The folder of the host (a named volume: its `_data` folder under the Docker root). */
+	source: string;
+	target: string;
+	rw: boolean;
+	/** The name of a named volume. */
+	volume: string | null;
+}
+
+/**
+ * What `docker inspect` says about the privileges of a container (`HostConfig`, `Config.User`): what a shell in it could do to the
+ * host. Empty strings and lists are Docker's defaults.
+ */
+export interface ContainerSecurity {
+	privileged: boolean;
+	/** `CapAdd`: capabilities added to Docker's default set. */
+	capAdd: string[];
+	/** `NetworkMode`: `host`, `container:<id>`, `none`, `default` or the name of a network. */
+	networkMode: string;
+	/** `PidMode`, `IpcMode`, `UTSMode`, `UsernsMode`: `host` shares the host's namespace. */
+	pidMode: string;
+	ipcMode: string;
+	utsMode: string;
+	usernsMode: string;
+	/** `Devices`: the host devices (`PathOnHost`) the container may use. */
+	devices: string[];
+	/** `SecurityOpt`: `seccomp=unconfined`, `apparmor=unconfined`, `label=disable` and the like. */
+	securityOpt: string[];
+	/** `Config.User` as it was given (empty: root). */
+	user: string;
+}
+
+/** The shared `Container` without live stats, plus the raw labels. */
+export type ContainerRecord = Omit<Container, "cpuPercent" | "memoryBytes"> & {
+	labels: Record<string, string>;
+	/** What `docker inspect` lists under `Mounts` (binds and named volumes). Absent when the driver cannot tell. */
+	mounts?: ContainerMount[];
+	/** The types of mounts `docker inspect` lists that are neither a bind nor a volume with a source (and no tmpfs): not resolvable, so judged as risky. */
+	unresolvedMounts?: string[];
+	/** The privileges of the container as `docker inspect` lists them. Absent when the driver cannot tell (judged as risky). */
+	security?: ContainerSecurity;
+	/** The id of the image the container was created from (`Image` of `docker inspect`): a moved tag does not change it. */
+	imageId: string;
+};
+
+/** What `buildImage` builds: a folder, the Dockerfile in it, the tags to put on the image and the plain build arguments. */
+export interface ImageBuildSpec {
+	/** Absolute path of the build context. */
+	context: string;
+	/** Relative to the context, no `..`. */
+	dockerfile: string;
+	/** Each `local/<name>:<tag>`. */
+	tags: string[];
+	buildArgs: Record<string, string>;
+	/** `--label key=value` of the image. */
+	labels?: Record<string, string>;
+}
+
+export interface ContainerStats {
+	id: string;
+	cpuPercent: number;
+	memoryBytes: number;
+	memoryLimitBytes: number;
+	/** Bytes ever received and sent over the container's networks (`NetIO`), and read and written to disk (`BlockIO`). */
+	netRxBytes?: number;
+	netTxBytes?: number;
+	blockReadBytes?: number;
+	blockWriteBytes?: number;
+	/** UTC epoch ms */
+	at: number;
+}
+
+export interface ImageRecord {
+	id: string;
+	repoTags: string[];
+	repoDigests: string[];
+	sizeBytes: number;
+	createdAt: number | null;
+	/** The labels of the image's config (`docker image inspect`); absent when a driver does not say. */
+	labels?: Record<string, string>;
+}
+
+export interface VolumeRecord {
+	name: string;
+	driver: string;
+	labels: Record<string, string>;
+	mountpoint: string;
+	options: Record<string, string>;
+	createdAt: number | null;
+}
+
+export interface NetworkRecord {
+	id: string;
+	name: string;
+	driver: string;
+	internal: boolean;
+	subnets: { subnet: string; gateway: string | null }[];
+	labels: Record<string, string>;
+	containers: { id: string; ipv4: string | null }[];
+}
+
+export interface NetworkSpec {
+	name: string;
+	subnet?: string;
+	gateway?: string;
+	internal: boolean;
+	bridgeName?: string;
+	labels: Record<string, string>;
+}
+
+export interface VolumeSpec {
+	name: string;
+	driver: "local";
+	options: Record<string, string>;
+	labels: Record<string, string>;
+}
+
+export type DockerEvent =
+	| {
+			type: "container" | "network" | "volume" | "image";
+			action: string;
+			id: string;
+			name: string | null;
+			project: string | null;
+			/** UTC epoch ms */
+			at: number;
+	  }
+	| { type: "resync" };
+
+export interface RegistryAuth {
+	host: string;
+	username: string;
+	password: string;
+}
+
+export interface DockerInfo {
+	serverVersion: string;
+	composeVersion: string;
+	firewallBackend: string | null;
+	rootDir: string;
+	storageDriver: string;
+	available: boolean;
+}
+
+export interface ComposeRunner {
+	config(
+		p: ComposeProject,
+		opts: { interpolate: boolean },
+	): Promise<{ model: ComposeModel; warnings: string[] }>;
+	/**
+	 * The merged model of the project's files as YAML, to be shown: variables stay `${VAR}` and nothing is read from the
+	 * env files (`--no-interpolate --no-env-resolution`, Compose 2.35 or newer; an older one makes the call fail).
+	 */
+	mergedText(p: ComposeProject): Promise<string>;
+	up(
+		p: ComposeProject,
+		opts: {
+			pull: "missing" | "always" | "never";
+			build: boolean;
+			wait: boolean;
+			waitTimeoutS: number;
+			services?: string[];
+			onLine(line: string): void;
+			signal?: AbortSignal;
+		},
+	): Promise<void>;
+	down(
+		p: ComposeProject,
+		opts: {
+			volumes: boolean;
+			onLine(line: string): void;
+			signal?: AbortSignal;
+		},
+	): Promise<void>;
+	action(
+		p: ComposeProject,
+		verb: "restart" | "stop" | "start" | "pause" | "unpause",
+		opts: { services?: string[]; onLine(line: string): void },
+	): Promise<void>;
+	pull(
+		p: ComposeProject,
+		opts: {
+			onLine(line: string): void;
+			signal?: AbortSignal;
+			/** Registry logins for this pull; written to a private DOCKER_CONFIG for the call only. */
+			auth?: RegistryAuth[];
+			/** Only these services (default: all of them). */
+			services?: string[];
+		},
+	): Promise<void>;
+	ps(p: ComposeProject): Promise<ContainerRecord[]>;
+	images(
+		p: ComposeProject,
+	): Promise<{ service: string; image: string; digest: string | null }[]>;
+	/** The command as the owner can run it without neo (shell-quoted). */
+	commandLine(p: ComposeProject, verb: string): string;
+}
+
+export interface RunOnceSpec {
+	image: string;
+	args: string[];
+	mounts: {
+		source: string;
+		target: string;
+		readOnly: boolean;
+		type: "volume" | "bind";
+	}[];
+	env?: Record<string, string>;
+	envFile?: string;
+	user?: string;
+	/** Replaces the image's entrypoint (a program name or absolute path, no arguments: those are `args`). */
+	entrypoint?: string;
+	network: "none" | "bridge";
+	labels: Record<string, string>;
+	/**
+	 * The container's name. A killed `docker run` client leaves its container running, so a named run that is aborted or
+	 * times out has the container removed by this name (and removed again 2 s later, for a kill that came while it started).
+	 */
+	name?: string;
+	/**
+	 * Seconds a named run that was aborted gives the container to end (`docker stop -t`) when its client does not return by itself
+	 * (default 15). A program that commits its work on SIGTERM and needs longer says so.
+	 */
+	stopGraceSec?: number;
+	/** Host device paths under /dev, each mapped to the same path inside (`--device <p>:<p>`). */
+	devices?: string[];
+	/** Extra groups, numeric gids only (`--group-add`). */
+	groupAdd?: string[];
+	/** CPU weight, an integer from 2 to 262144 (`--cpu-shares`). */
+	cpuShares?: number;
+	/**
+	 * For a program that handles secrets or talks to the internet: read-only root, no capabilities, no new privileges, no
+	 * Docker log, hard limits, and bind mounts without what is mounted below them.
+	 */
+	confined?: { memoryMiB: number; pids: number; cpus: number };
+	/** An existing network of another container to join instead of `network`. */
+	joinNetwork?: string;
+	onLine(line: string): void;
+	signal?: AbortSignal;
+}
+
+/** `RunOnceSpec` without the line callback and the abort signal (the caller owns the stream and `kill()`); the name is required. */
+export type RunOnceStreamSpec = Omit<RunOnceSpec, "onLine" | "signal"> & {
+	name: string;
+};
+
+/** What `DockerDriver.exec` runs: an argv (never a shell line, the caller wraps `sh -c`) in a running container. */
+export interface ExecSpec {
+	/** A container id (12 to 64 hex digits), as for the other container calls. */
+	container: string;
+	argv: string[];
+	/** Absolute path inside the container (`docker exec --workdir`). */
+	workdir?: string;
+	/** The command is killed this long after it started. */
+	timeoutMs: number;
+	/** Per stream: what comes after is read and dropped. */
+	maxBytes: number;
+}
+
+export interface ExecResult {
+	/** The exit code; null when the command was killed at the timeout and no code could be read. */
+	code: number | null;
+	stdout: string;
+	stderr: string;
+	truncated: { stdout: boolean; stderr: boolean };
+	timedOut: boolean;
+}
+
+/**
+ * What `DockerDriver.execStream` runs: an argv in a running container with the streams handed over, for output or input too large
+ * to hold (a database dump). Nothing of the command is interpreted by neo: the argv is a program and its arguments, and anything a
+ * program needs that must stay secret is read by it from the container's own environment.
+ */
+export interface ExecStreamSpec {
+	/** A container id (12 to 64 hex digits). */
+	container: string;
+	argv: string[];
+	/** Fed to the command's standard input (`docker exec -i`); without it the command gets no input. */
+	stdin?: NodeJS.ReadableStream;
+	/** Receives the command's standard output; without it the output is dropped. */
+	stdout?: NodeJS.WritableStream;
+	/** Ends the call: the `docker exec` client is stopped. */
+	signal?: AbortSignal;
+	/** The last this many bytes of standard error are returned (default 8 KiB). */
+	stderrMaxBytes?: number;
+}
+
+/** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
+export interface DockerDriver {
+	info(): Promise<DockerInfo>;
+	containers(filter?: {
+		project?: string;
+		all?: boolean;
+	}): Promise<ContainerRecord[]>;
+	container(id: string): Promise<ContainerRecord | null>;
+	containerAction(
+		id: string,
+		action: "start" | "stop" | "restart" | "kill" | "remove",
+	): Promise<void>;
+	stats(): Promise<ContainerStats[]>;
+	images(): Promise<ImageRecord[]>;
+	pullImage(
+		ref: string,
+		opts: {
+			auth?: RegistryAuth;
+			onLine?(line: string): void;
+			signal?: AbortSignal;
+		},
+	): Promise<{ digest: string | null }>;
+	removeImage(id: string): Promise<void>;
+	/**
+	 * `docker build` with BuildKit over a folder, the default network and no entitlements (never privileged, no `--network`,
+	 * `--allow`, `--secret` or `--ssh`). Every tag is `local/<name>:<tag>`. Resolves the id of the built image.
+	 */
+	buildImage(
+		spec: ImageBuildSpec,
+		opts: { onLine?(line: string): void; signal?: AbortSignal },
+	): Promise<{ imageId: string }>;
+	/** `docker tag`: both refs are `local/` refs; an existing target tag moves. */
+	tagImage(source: string, target: string): Promise<void>;
+	/** Drops one `local/` tag (`docker image rm <ref>`); the image goes with its last tag, unless a container uses it. */
+	removeImageTag(ref: string): Promise<void>;
+	/**
+	 * Dangling images, or (`all`) every unused one. Never a worker image (the iCloud or the Takeout worker: label `neo.icloud.tag` or `neo.takeout.tag`, kept for the releases
+	 * that run it), and never an image whose ID is in `keep` (the workers that an installed release names, labelled or not).
+	 */
+	pruneImages(opts: {
+		all: boolean;
+		keep?: readonly string[];
+	}): Promise<{ reclaimedBytes: number; removed: string[] }>;
+	volumes(): Promise<VolumeRecord[]>;
+	volumeSizes(): Promise<Record<string, number>>;
+	createVolume(spec: VolumeSpec): Promise<void>;
+	removeVolume(name: string): Promise<void>;
+	networks(): Promise<NetworkRecord[]>;
+	createNetwork(spec: NetworkSpec): Promise<void>;
+	removeNetwork(name: string): Promise<void>;
+	/** A hint stream (D10): every view re-reads after an event. Returns the unsubscribe function. */
+	watch(listener: (e: DockerEvent) => void): () => void;
+	logs(
+		ids: string[],
+		opts: { tail: number; since?: number; follow: boolean },
+		onLine: (l: {
+			container: string;
+			stream: "stdout" | "stderr";
+			at: number;
+			text: string;
+		}) => void,
+	): { stop(): void; done: Promise<void> };
+	runOnce(spec: RunOnceSpec): Promise<{ code: number }>;
+	/**
+	 * `runOnce` for a container whose stdout is DATA (the bytes of a file restic dumps): the caller reads `stdout` as a stream, so it
+	 * can pause it (a slow download) and gets no line splitting. `stderr` carries the program's messages; `onExit` the exit code
+	 * (null when the client was killed). `kill()` stops the client and removes the container by its (required) name. Nothing is
+	 * awaited here. The same checks as `runOnce`.
+	 */
+	runOnceStream(spec: RunOnceStreamSpec): ReturnType<SpawnStream>;
+	/**
+	 * `docker exec` without a tty in a running container. A container that does not exist is NOT_FOUND, one that is not
+	 * running CONFLICT. Each stream keeps its first `maxBytes`; the rest is read and dropped (`truncated`).
+	 *
+	 * The timeout: the real driver starts the command with `setsid` inside the container when the image has it (busybox and
+	 * util-linux do) and kills its whole process group at the timeout (exit 137, `timedOut: true`), so what the command started
+	 * ends with it. An image without `setsid` runs it under `timeout -s KILL` when there is one (which kills only the command
+	 * itself on busybox); an image with neither has the `docker exec` client killed 3 s after the timeout instead, and the command
+	 * may keep running inside (`timedOut: true`, `code: null`).
+	 */
+	exec(spec: ExecSpec): Promise<ExecResult>;
+	/**
+	 * `docker exec` with streams (see `ExecStreamSpec`): standard output goes to `spec.stdout` as it comes, `spec.stdin` is piped in.
+	 * Resolves the command's exit code (null when the client was stopped by the signal) and the tail of its standard error once
+	 * both streams have ended. A container that does not exist is NOT_FOUND, one that is not running CONFLICT.
+	 */
+	execStream(
+		spec: ExecStreamSpec,
+	): Promise<{ code: number | null; stderr: string }>;
+	/**
+	 * Starts a throwaway container that lists or reads ONE path of a volume, read only (docs: files-v2 as built). stdout is the
+	 * script's protocol (volume-read.ts), stderr is the CLI's; `kill` also removes the container. Nothing is awaited here: the
+	 * caller reads the streams and watches `onExit`.
+	 */
+	readVolume(spec: VolumeReadSpec): ReturnType<SpawnStream>;
+	/** Removes the throwaway containers of volume reads that a stopped neo left behind (by their label); how many. */
+	removeVolumeReaders(): Promise<number>;
+	/**
+	 * Removes the containers (stopped or running) that carry the TV-versions label; how many. The label is a fixed literal. With
+	 * `jobId` only the containers of that neo job (label `dev.neo.job`), never those of a concurrent scan, move or delete.
+	 */
+	removeLabelled(label: "dev.neo.media=1", jobId?: string): Promise<number>;
+	diskUsage(): Promise<{
+		imagesBytes: number;
+		containersBytes: number;
+		volumesBytes: number;
+		buildCacheBytes: number;
+	}>;
+	compose: ComposeRunner;
+}
+
+export interface RealDockerOptions {
+	exec?: HostExec;
+	spawn?: SpawnStream;
+	/** `DOCKER_CONFIG` of every child (default `/var/lib/neo/docker`, D2). */
+	dockerConfigDir?: string;
+	/** `HOME` of every child (default `/var/lib/neo`, D2). */
+	home?: string;
+	/** Where a per-call `DOCKER_CONFIG` for registry credentials is made (default the OS temp dir). */
+	tmpDir?: string;
+	/** How long an aborted `runOnce` waits before it removes a container again that was not there yet (default 2000 ms). */
+	removeRetryMs?: number;
+	/**
+	 * How long a named `runOnce` whose docker client has not returned after an abort waits before it stops the container itself
+	 * (`docker stop -t 15`, then `rm -f`): a program that ignores SIGTERM would otherwise keep its caller waiting (default 15000 ms).
+	 */
+	reapAfterMs?: number;
+}
+
+/**
+ * Read-only view of the host's Tailscale daemon (1b.1). neo never logs in, never changes the tailnet and never grants
+ * itself an operator role: the owner runs `sudo tailscale up` once. The one thing neo changes is the list of routes the
+ * host advertises, and that goes through the root helper (`tailscale.routes.set`), not through this driver.
+ */
+export interface TailscaleDriver {
+	/** Never throws for a daemon that is logged out, stopped or not installed: those are answers. */
+	status(): Promise<TailscaleStatus>;
+}
+
+/**
+ * neo-helper (4.1m): the root daemon with a fixed list of read operations (`HELPER_OPS` in @neo/shared). A helper that
+ * is not running is UNAVAILABLE, never a crash.
+ */
+export interface HelperClient {
+	available(): Promise<boolean>;
+	call<O extends HelperOp>(
+		op: O,
+		args: HelperArgs<O>,
+		opts?: HelperCallOptions<O>,
+	): Promise<HelperResult<O>>;
+}
+
+export interface HelperCallOptions<O extends HelperOp = HelperOp> {
+	/**
+	 * Ends a long operation (`disk.scan`) early: the client sends a `stop` line and the operation answers with what it has.
+	 * An operation that cannot be stopped ignores it.
+	 */
+	signal?: AbortSignal;
+	/**
+	 * An operation that reports progress (`disk.scan`) calls this with each report, at most once per `HELPER_PROGRESS_MIN_INTERVAL_MS`.
+	 * A function that throws is ignored. An operation that reports nothing never calls it.
+	 */
+	onProgress?: (progress: HelperProgress<O>) => void;
+}
+
+/**
+ * Caddy's admin API over its unix socket (1b.2b). The only way neo changes the gateway: the whole configuration is
+ * loaded at once (`POST /load`), never patched.
+ */
+export interface CaddyAdmin {
+	/** Caddy answers; `version` is `unknown` when the binary's version cannot be read. UNAVAILABLE when Caddy is down. */
+	ping(): Promise<{ version: string }>;
+	/**
+	 * Loads a configuration. Caddy ignores a `/load` whose text equals the running one, so `force` asks for a reload
+	 * anyway (a changed file behind a `{file.*}` placeholder, a certificate to renew).
+	 */
+	load(config: object, opts?: { force?: boolean }): Promise<void>;
+	/** The running configuration (`GET /config/`). */
+	config(): Promise<object>;
+	/**
+	 * The upstreams Caddy knows and the requests in flight at each, open websockets and streams included
+	 * (`GET /reverse_proxy/upstreams`). `address` is the upstream's `dial`.
+	 */
+	upstreams(): Promise<CaddyUpstream[]>;
+}
+
+export interface CaddyUpstream {
+	address: string;
+	requests: number;
+}
+
+export interface RealCaddyOptions {
+	/** `NEO_CADDY_SOCKET`. Default `/run/neo-caddy/admin.sock`. */
+	socket?: string;
+	/** The binary whose `version` is shown. Default `/opt/neo/caddy/caddy`. */
+	bin?: string;
+	exec?: HostExec;
+	timeoutMs?: number;
+}
+
+/**
+ * Starts, stops and restarts the gateway's units through systemd; allowed for the neo user by one polkit rule
+ * (install/polkit/51-neo-gateway.rules), which names the same list as `GATEWAY_UNITS`.
+ */
+export interface UnitControl {
+	start(unit: NeoUnit): Promise<void>;
+	stop(unit: NeoUnit): Promise<void>;
+	restart(unit: NeoUnit): Promise<void>;
+	isActive(unit: NeoUnit): Promise<boolean>;
+}
+
+export interface RealUnitsOptions {
+	exec?: HostExec;
+	/** Default `/usr/bin/systemctl`. */
+	systemctl?: string;
+}
+
+/** The addresses the gateway and the private DNS listen on. */
+export interface HostAddresses {
+	/** IPv4 of `br0`, else of the default route's interface. */
+	lan(): Promise<string | null>;
+	/** The network of that address (`192.168.1.0/24`), for the `lan` route access. */
+	lanCidr(): Promise<string | null>;
+	/** The Tailscale IPv4 while the daemon runs. */
+	tailscale(): Promise<string | null>;
+	/**
+	 * The IPv4 networks of the host's interfaces (not loopback, not the tailnet's `tailscale*`), by interface name:
+	 * `br0`, `virbr0`, `docker0`, the LAN. Used to tell the owner which subnet routes overlap a local network.
+	 */
+	localNetworks(): Promise<Array<{ name: string; cidr: string }>>;
+	/** IPv4 of the default route's gateway (the router), null when there is none. */
+	router(): Promise<string | null>;
+	/** The nameservers of the host (`/etc/resolv.conf`), in order, as written there. */
+	resolvers(): Promise<string[]>;
+}
+
+export interface RealHelperOptions {
+	/** `NEO_HELPER_SOCKET`. Default `/run/neo-helper/helper.sock`. */
+	socket?: string;
+	/** Per call. Default: the operation's own timer plus 5 s (35 s without one). */
+	timeoutMs?: number;
+	/** How long a call whose signal was aborted waits for the helper's answer after the `stop` line. Default 45 s. */
+	stopGraceMs?: number;
+	/** Progress lines closer together than this are dropped. Default `HELPER_PROGRESS_MIN_INTERVAL_MS`. */
+	progressMinIntervalMs?: number;
+	/** The clock of the progress interval (tests). */
+	now?: () => number;
+	/** The transport (tests reach a socket inside a container through it). Default: a unix socket connection. */
+	connect?: () => Duplex;
+}
+
+export interface RealTailscaleOptions {
+	/** The `tailscale` CLI (`NEO_TAILSCALE_BIN`). Default `/usr/bin/tailscale`. */
+	bin?: string;
+	exec?: HostExec;
+}
+
+/** Which of the Network tab's sources an input is: conntrack events, or the capture of DNS, ClientHello, ARP and ND packets. */
+export type FlowStreamKind = "ct" | "pcap";
+
+/**
+ * Where the parser child reads its streams from. The real one connects to the sockets of the capture units; the mock host has
+ * a scripted one (always; `NEO_MOCK_FLOWS=e2e` picks the richer scenario of the e2e specs) that writes the same text and pcap bytes, so the same parsers run on it.
+ */
+export interface FlowSource {
+	/** A live stream: conntrack event lines (the lost-events warning included), or a pcap stream. Ends when the source goes. */
+	connect(kind: FlowStreamKind): Readable;
+	/** One dump of the conntrack table as text lines. */
+	dump(): Promise<Readable>;
+}
+
+export interface NetflowsDriver {
+	/** The scripted source of the mock host, or null on the real host (the parser child connects to the units' sockets itself). */
+	scripted: FlowSource | null;
+}
+
+export interface HostDrivers {
+	metrics: MetricsDriver;
+	/** cgroup v2 scopes and system facts for the Activity app. */
+	activity: ActivityDriver;
+	/** Per-thread CPU, temperature, GPU, memory, disk, NFS and TCP counters for the Hardware tab. */
+	hardware: HardwareDriver;
+	terminal: TerminalDriver;
+	vm: VmDriver;
+	docker: DockerDriver;
+	tailscale: TailscaleDriver;
+	helper: HelperClient;
+	caddy: CaddyAdmin;
+	units: UnitControl;
+	addresses: HostAddresses;
+	/** The Network tab's capture source. */
+	netflows: NetflowsDriver;
+	/** The Network app's LAN devices: ARP and route tables, interfaces, UDP (sweep, Wake-on-LAN, name queries). */
+	lan: LanDriver;
+	/** The Assistant's host shell. Only the real host with a login user and an ssh identity has one. */
+	shell?: HostShell;
+	/** Other servers over SSH (B6): the host's ssh, ssh-keyscan and rsync, or a fake server in the mock host. */
+	remote?: RemoteServerDriver;
+}

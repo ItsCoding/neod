@@ -1,0 +1,80 @@
+# CI for pull requests and pushes to main. It runs the checks that need no privileges and no real host: lint and types, the
+# unit and contract tests, and the web tests (all against the mock host and fakes).
+#
+# Left out on purpose: the vitest project `integration-real` (`pnpm test:real`). It starts the dev target, a privileged
+# Debian 13 container with systemd (install/dev-target/), and a hosted runner does not give it that. The Playwright specs
+# in e2e/ are not run here either (not yet; they need a browser and a built web app).
+#
+# Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets. The pnpm
+# store is cached (the setup action turns that on); GitHub keeps the caches of a pull request apart from the ones of main, and
+# pnpm checks every package against the hashes of the lockfile, so a cache cannot bring in a different package. No artifacts. Every action is pinned to a full commit SHA (the tag is in the comment).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tests that run a real git need an identity; nothing is written to a git config.
+  GIT_AUTHOR_NAME: ci
+  GIT_AUTHOR_EMAIL: ci@example.com
+  GIT_COMMITTER_NAME: ci
+  GIT_COMMITTER_EMAIL: ci@example.com
+
+jobs:
+  lint:
+    name: Biome and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm exec biome check .
+      - run: pnpm exec tsc -b
+      - run: pnpm exec tsc -p apps/server/tsconfig.test.json
+
+  unit:
+    name: Unit and contract tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The tests import the other packages through their built output, so the project references are built first.
+      - run: pnpm exec tsc -b
+      # Tests that need a tool a runner may lack (Caddy, ffmpeg, an sshd, shellcheck, unzip) skip themselves or use a fake.
+      - run: pnpm exec vitest run --passWithNoTests --project unit --project contract --shard=${{ matrix.shard }}/4
+
+  web:
+    name: Web tests (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The web tests read the built project references.
+      - run: pnpm exec tsc -b
+      - run: pnpm --filter @neo/web test --shard=${{ matrix.shard }}/3

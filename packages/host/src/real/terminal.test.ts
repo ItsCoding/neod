@@ -1,0 +1,1649 @@
+import {
+	type ChildProcess,
+	execFileSync,
+	spawn as spawn_,
+} from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import type { IPty, spawn } from "@lydell/node-pty";
+import { NeoError } from "@neo/shared";
+import { describe, expect, test, vi } from "vitest";
+import {
+	createRealTerminal,
+	type ExecResult,
+	TMUX_LIVE_SETTINGS,
+} from "./terminal.js";
+
+const ID = "abcdefghij";
+const HOSTILE_CWD = '/tmp/it\'s a "dir" $(touch pwned) `x`; ../..\nnext';
+const HOSTILE_COMMAND =
+	"echo 'a b' && cat \"$HOME\"; $(id) `id` \\ # x\nsecond line";
+
+/** The words the remote shell would hand to `tmux`, found by running the command string with a stand-in `tmux`. */
+function remoteArgv(remote: string): string[] {
+	const out = execFileSync(
+		"sh",
+		["-c", `tmux() { printf '%s\\0' "$@"; }; ${remote}`],
+		{ encoding: "utf8" },
+	);
+	return out.split("\0").slice(0, -1);
+}
+
+const TMUX_PREFIX = ["-u", "-L", "neo", "-f", "/usr/share/neo/tmux.conf"];
+
+function fixture(replies: Array<Partial<ExecResult>> = []) {
+	const calls: Array<{ file: string; args: string[] }> = [];
+	const events: string[] = [];
+	const queue = [...replies];
+	const identity = {
+		async open(target: { host: string; port: number; user: string }) {
+			events.push(`open ${target.user}@${target.host}:${target.port}`);
+			return {
+				keyFile: "/run/neo/key",
+				knownHostsFile: "/run/neo/known_hosts",
+				async dispose() {
+					events.push("dispose");
+				},
+			};
+		},
+	};
+	const driver = createRealTerminal({
+		loginUser: "user",
+		identity,
+		async exec(file, args) {
+			calls.push({ file, args });
+			return { code: 0, stdout: "", stderr: "", ...queue.shift() };
+		},
+	});
+	return { driver, calls, events };
+}
+
+const remoteOf = (call: { args: string[] } | undefined) =>
+	call?.args.at(-1) ?? "";
+
+describe("real terminal driver: ssh invocation", () => {
+	test("ensure runs tmux new-session through ssh with the vault key, and disposes the identity", async () => {
+		const { driver, calls, events } = fixture();
+		await driver.ensure({ id: ID, target: "host", cwd: "/home/user" });
+		// The session, then the live tmux settings on the running server.
+		expect(events).toEqual([
+			"open user@localhost:22",
+			"dispose",
+			"open user@localhost:22",
+			"dispose",
+		]);
+		expect(calls).toHaveLength(2);
+		const [call, settings] = calls;
+		expect(remoteArgv(remoteOf(settings))).toEqual([
+			...TMUX_PREFIX,
+			"set-option",
+			"-g",
+			"set-clipboard",
+			"external",
+		]);
+		expect(call?.file).toBe("ssh");
+		expect(call?.args.slice(0, -1)).toEqual([
+			"-F",
+			"/dev/null",
+			"-p",
+			"22",
+			"-o",
+			"IdentitiesOnly=yes",
+			"-o",
+			"StrictHostKeyChecking=accept-new",
+			"-o",
+			"UserKnownHostsFile=/run/neo/known_hosts",
+			"-o",
+			"GlobalKnownHostsFile=/dev/null",
+			"-o",
+			"BatchMode=yes",
+			"-o",
+			"LogLevel=ERROR",
+			"-o",
+			"ConnectTimeout=10",
+			"-i",
+			"/run/neo/key",
+			"user@localhost",
+		]);
+		expect(remoteArgv(remoteOf(call))).toEqual([
+			...TMUX_PREFIX,
+			"new-session",
+			"-d",
+			"-s",
+			`neo-${ID}`,
+			"-c",
+			"/home/user",
+		]);
+	});
+
+	test("the live settings are the ones in install/tmux.conf", () => {
+		const conf = readFileSync(
+			new URL("../../../../install/tmux.conf", import.meta.url),
+			"utf8",
+		).split("\n");
+		expect(TMUX_LIVE_SETTINGS.length).toBeGreaterThan(0);
+		for (const [name, value] of TMUX_LIVE_SETTINGS) {
+			expect(conf).toContain(`set -g ${name} ${value}`);
+		}
+	});
+
+	test("a failing settings call does not fail ensure (the session works without it)", async () => {
+		const { driver } = fixture([
+			{},
+			{ code: 1, stderr: "no server running on /tmp/tmux-1000/neo\n" },
+		]);
+		await expect(
+			driver.ensure({ id: ID, target: "host" }),
+		).resolves.toBeUndefined();
+		const throwing = fixture([{}, { code: 255, stderr: "ssh: boom\n" }]);
+		await expect(
+			throwing.driver.ensure({ id: ID, target: "host" }),
+		).resolves.toBeUndefined();
+	});
+
+	test("attach settles a target once per process, not on every attach; a failed try is repeated after a minute, not on every attach", async () => {
+		vi.useFakeTimers();
+		const calls: string[][] = [];
+		let failNext = true;
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: {
+				async open() {
+					return {
+						keyFile: "/k",
+						knownHostsFile: "/kh",
+						async dispose() {},
+					};
+				},
+			},
+			async exec(_file, args) {
+				calls.push(remoteArgv(args.at(-1) ?? ""));
+				const code = failNext ? 1 : 0;
+				failNext = false;
+				return { code, stdout: "", stderr: "no server running" };
+			},
+			spawnPty: (() => ({
+				onData() {},
+				onExit() {},
+				kill() {},
+			})) as unknown as typeof spawn,
+		});
+		const settings = (c: string[][]) =>
+			c.filter((argv) => argv.includes("set-option"));
+		try {
+			await driver.attach(ID, { mode: "control", cols: 80, rows: 24 });
+			expect(settings(calls)).toHaveLength(1);
+			// Failed: the next attaches do not pay for another try...
+			await driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 });
+			expect(settings(calls)).toHaveLength(1);
+			// ...until a minute has passed.
+			vi.advanceTimersByTime(61_000);
+			await driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 });
+			expect(settings(calls)).toHaveLength(2);
+			await driver.attach(ID, { mode: "control", cols: 80, rows: 24 });
+			await driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 });
+			expect(settings(calls)).toHaveLength(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("an attach does not wait longer than a few seconds for slow settings", async () => {
+		vi.useFakeTimers();
+		const spawned: string[] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: {
+				async open() {
+					return { keyFile: "/k", knownHostsFile: "/kh", async dispose() {} };
+				},
+			},
+			// ssh to a machine that does not answer: the call never returns
+			exec: () => new Promise<ExecResult>(() => {}),
+			spawnPty: ((file: string) => {
+				spawned.push(file);
+				return { onData() {}, onExit() {}, kill() {} };
+			}) as unknown as typeof spawn,
+		});
+		try {
+			const attached = driver.attach(ID, {
+				mode: "control",
+				cols: 80,
+				rows: 24,
+			});
+			await vi.advanceTimersByTimeAsync(3100);
+			await attached;
+			expect(spawned).toEqual(["ssh"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("ensure does not wait longer than a few seconds for slow settings either", async () => {
+		vi.useFakeTimers();
+		let n = 0;
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: {
+				async open() {
+					return { keyFile: "/k", knownHostsFile: "/kh", async dispose() {} };
+				},
+			},
+			// new-session answers, the settings call never does
+			exec: () =>
+				++n === 1
+					? Promise.resolve({ code: 0, stdout: "", stderr: "" })
+					: new Promise<ExecResult>(() => {}),
+			spawnPty: (() => ({
+				onData() {},
+				onExit() {},
+				kill() {},
+			})) as unknown as typeof spawn,
+		});
+		try {
+			const ensured = driver.ensure({ id: ID, target: "host" });
+			await vi.advanceTimersByTimeAsync(3100);
+			await expect(ensured).resolves.toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("attaches that arrive together share one settings run per target", async () => {
+		const calls: string[][] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: {
+				async open() {
+					return { keyFile: "/k", knownHostsFile: "/kh", async dispose() {} };
+				},
+			},
+			async exec(_file, args) {
+				calls.push(remoteArgv(args.at(-1) ?? ""));
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			spawnPty: (() => ({
+				onData() {},
+				onExit() {},
+				kill() {},
+			})) as unknown as typeof spawn,
+		});
+		await Promise.all([
+			driver.attach(ID, { mode: "control", cols: 80, rows: 24 }),
+			driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 }),
+			driver.attach(ID, { mode: "mirror", cols: 80, rows: 24 }),
+		]);
+		expect(calls.filter((argv) => argv.includes("set-option"))).toHaveLength(1);
+	});
+
+	test("hostile cwd and command reach tmux as single, unchanged words", async () => {
+		const { driver, calls } = fixture();
+		await driver.ensure({
+			id: ID,
+			target: "host",
+			cwd: HOSTILE_CWD,
+			command: HOSTILE_COMMAND,
+		});
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"new-session",
+			"-d",
+			"-s",
+			`neo-${ID}`,
+			"-c",
+			HOSTILE_CWD,
+			"--",
+			HOSTILE_COMMAND,
+		]);
+	});
+
+	test("ensure accepts an existing session, and fails on other tmux errors", async () => {
+		const dup = fixture([{ code: 1, stderr: "duplicate session: neo-x\n" }]);
+		await expect(
+			dup.driver.ensure({ id: ID, target: "host" }),
+		).resolves.toBeUndefined();
+		const bad = fixture([{ code: 1, stderr: "bad option\n" }]);
+		await expect(bad.driver.ensure({ id: ID, target: "host" })).rejects.toThrow(
+			/bad option/,
+		);
+	});
+
+	test("a failed ssh throws, and the identity is still disposed", async () => {
+		const { driver, events } = fixture([
+			{ code: 255, stderr: "Permission denied (publickey).\n" },
+		]);
+		await expect(driver.list()).rejects.toThrow(/Permission denied/);
+		expect(events).toEqual(["open user@localhost:22", "dispose"]);
+	});
+
+	test("rejects ids, targets and users it must not pass on", async () => {
+		const { driver, calls } = fixture();
+		for (const id of [
+			"short",
+			"ABCDEFGHIJ",
+			"abcdefghi;",
+			"abcdefghij ",
+			"../abcdefg",
+			"neo-abcdefghij",
+		]) {
+			await expect(driver.ensure({ id, target: "host" }), id).rejects.toThrow();
+			await expect(driver.kill(id), id).rejects.toThrow();
+			await expect(driver.capture(id, 10), id).rejects.toThrow();
+			await expect(
+				driver.attach(id, { mode: "control", cols: 80, rows: 24 }),
+				id,
+			).rejects.toThrow();
+		}
+		await expect(driver.ensure({ id: ID, target: "vm1" })).rejects.toThrow(
+			/target/,
+		);
+		await expect(
+			driver.ensure({ id: ID, target: "host", user: "root" }),
+		).rejects.toThrow(/user/);
+		expect(calls).toEqual([]);
+		for (const loginUser of ["", "-oProxyCommand=x", "a b", "Root", "a;b"]) {
+			expect(
+				() =>
+					createRealTerminal({
+						loginUser,
+						identity: {
+							open: async () => {
+								throw new Error("unused");
+							},
+						},
+					}),
+				loginUser,
+			).toThrow(/login user/);
+		}
+	});
+});
+
+describe("real terminal driver: list, kill, capture", () => {
+	test("list parses neod sessions and foreign ones, and skips lines it does not understand", async () => {
+		const stdout = [
+			`neo-${ID}:1700000000:2:vim:/home/user/my:project`,
+			"scratch:1700000100:0:bash:/",
+			"neo-short:1700000200:0::/tmp",
+			"???",
+			"",
+		].join("\n");
+		const { driver, calls } = fixture([{ stdout }]);
+		expect(await driver.list()).toEqual([
+			{
+				id: ID,
+				name: `neo-${ID}`,
+				createdAt: 1_700_000_000_000,
+				attachedClients: 2,
+				paneCommand: "vim",
+				cwd: "/home/user/my:project",
+			},
+			{
+				id: null,
+				name: "scratch",
+				createdAt: 1_700_000_100_000,
+				attachedClients: 0,
+				paneCommand: "bash",
+				cwd: "/",
+			},
+			{
+				id: null,
+				name: "neo-short",
+				createdAt: 1_700_000_200_000,
+				attachedClients: 0,
+				paneCommand: null,
+				cwd: "/tmp",
+			},
+		]);
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"list-sessions",
+			"-F",
+			"#{session_name}:#{session_created}:#{session_attached}:#{pane_current_command}:#{pane_current_path}",
+		]);
+	});
+
+	test("list is empty when no tmux server runs", async () => {
+		const { driver } = fixture([
+			{ code: 1, stderr: "no server running on /tmp/tmux-1000/neo\n" },
+		]);
+		expect(await driver.list()).toEqual([]);
+	});
+
+	test("kill targets exactly neo-<id> and ignores a session that is already gone", async () => {
+		const { driver, calls } = fixture([
+			{ code: 1, stderr: "can't find session: neo-x\n" },
+		]);
+		await driver.kill(ID);
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"kill-session",
+			"-t",
+			`=neo-${ID}`,
+		]);
+		const other = fixture([
+			{ code: 1, stderr: "server exited unexpectedly\n" },
+		]);
+		await expect(other.driver.kill(ID)).rejects.toThrow(/unexpectedly/);
+	});
+
+	test("adopt renames the foreign session, however it is named", async () => {
+		const { driver, calls } = fixture();
+		await driver.adopt("it's $(x) my session", ID);
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"rename-session",
+			"-t",
+			"=it's $(x) my session",
+			`neo-${ID}`,
+		]);
+	});
+
+	test("capture asks for the scrollback with ANSI and drops the padding of empty lines", async () => {
+		const { driver, calls } = fixture([
+			{ stdout: "\u001b[31mred\u001b[0m\nplain\n\n\n\n" },
+		]);
+		expect(await driver.capture(ID, 5000)).toBe(
+			"\u001b[31mred\u001b[0m\nplain\n",
+		);
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"capture-pane",
+			"-p",
+			"-e",
+			"-S",
+			"-5000",
+			"-t",
+			`=neo-${ID}:`,
+		]);
+		await expect(driver.capture(ID, 0)).rejects.toThrow();
+		await expect(driver.capture(ID, 1.5)).rejects.toThrow();
+	});
+});
+
+describe("real terminal driver: attach", () => {
+	function fakePty() {
+		const dataCbs: Array<(d: string | Buffer) => void> = [];
+		const exitCbs: Array<(e: { exitCode: number; signal?: number }) => void> =
+			[];
+		const log: string[] = [];
+		const pty = {
+			onData: (cb: (d: string | Buffer) => void) => void dataCbs.push(cb),
+			onExit: (cb: (e: { exitCode: number; signal?: number }) => void) =>
+				void exitCbs.push(cb),
+			write: (d: string | Buffer) => void log.push(`write ${d.toString()}`),
+			resize: (c: number, r: number) => void log.push(`resize ${c}x${r}`),
+			kill: () => void log.push("kill"),
+		};
+		return {
+			pty: pty as unknown as IPty,
+			log,
+			emit: (d: Buffer) => {
+				for (const cb of dataCbs) cb(d);
+			},
+			exit: (e: { exitCode: number; signal?: number }) => {
+				for (const cb of exitCbs) cb(e);
+			},
+		};
+	}
+
+	function attachFixture() {
+		const fake = fakePty();
+		const spawned: Array<{ file: string; args: string[]; options: unknown }> =
+			[];
+		const events: string[] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			async exec() {
+				return { code: 0, stdout: "", stderr: "" };
+			},
+			identity: {
+				async open() {
+					events.push("open");
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/kh",
+						async dispose() {
+							events.push("dispose");
+						},
+					};
+				},
+			},
+			spawnPty: ((file: string, args: string[], options: unknown) => {
+				spawned.push({ file, args: args as string[], options });
+				return fake.pty;
+			}) as typeof spawn,
+		});
+		return { driver, fake, spawned, events };
+	}
+
+	test("control: ssh -tt with attach-session on the exact session (never new-session), sized to the client", async () => {
+		const { driver, spawned } = attachFixture();
+		await driver.attach(ID, { mode: "control", cols: 120, rows: 40 });
+		const [call] = spawned;
+		expect(call?.file).toBe("ssh");
+		expect(call?.args[0]).toBe("-tt");
+		expect(call?.args).toContain("user@localhost");
+		expect(remoteArgv(remoteOf(call))).toEqual([
+			...TMUX_PREFIX,
+			"attach-session",
+			"-t",
+			`=neo-${ID}`,
+		]);
+		expect(call?.options).toMatchObject({
+			cols: 120,
+			rows: 40,
+			name: "xterm-256color",
+			encoding: null,
+		});
+	});
+
+	test("mirror: attach-session -r on the exact session; writes and resizes go nowhere", async () => {
+		const { driver, spawned, fake } = attachFixture();
+		const attachment = await driver.attach(ID, {
+			mode: "mirror",
+			cols: 80,
+			rows: 24,
+		});
+		expect(remoteArgv(remoteOf(spawned[0]))).toEqual([
+			...TMUX_PREFIX,
+			"attach-session",
+			"-r",
+			"-t",
+			`=neo-${ID}`,
+		]);
+		attachment.write("rm -rf /\n");
+		attachment.resize(10, 10);
+		expect(fake.log).toEqual([]);
+	});
+
+	test("a controller writes and resizes; output before onData is not lost; exit disposes the identity", async () => {
+		const { driver, fake, events } = attachFixture();
+		const attachment = await driver.attach(ID, {
+			mode: "control",
+			cols: 80,
+			rows: 24,
+		});
+		fake.emit(Buffer.from("early"));
+		const chunks: string[] = [];
+		const codes: Array<number | null> = [];
+		attachment.onData((c) => chunks.push(Buffer.from(c).toString()));
+		attachment.onExit((c) => codes.push(c));
+		fake.emit(Buffer.from(" late"));
+		expect(chunks).toEqual(["early", " late"]);
+		attachment.write("ls\n");
+		attachment.write(new Uint8Array([0x03]));
+		attachment.resize(100, 30);
+		attachment.close();
+		expect(fake.log).toEqual([
+			"write ls\n",
+			"write \u0003",
+			"resize 100x30",
+			"kill",
+		]);
+		// The first attach to a target settles its tmux server first (open, dispose), then attaches.
+		expect(events).toEqual(["open", "dispose", "open"]);
+		fake.exit({ exitCode: 255 });
+		expect(codes).toEqual([255]);
+		await Promise.resolve();
+		expect(events).toEqual(["open", "dispose", "open", "dispose"]);
+	});
+
+	test("drain kills the attached ssh programs and resolves once their identities are disposed", async () => {
+		const { driver, fake, events } = attachFixture();
+		await driver.attach(ID, { mode: "control", cols: 80, rows: 24 });
+		// ssh dies a moment after it is killed, as a real child does.
+		const kill = fake.pty.kill.bind(fake.pty);
+		fake.pty.kill = () => {
+			kill();
+			setTimeout(() => fake.exit({ exitCode: 0 }), 10);
+		};
+		expect(events).toEqual(["open", "dispose", "open"]);
+		await driver.drain?.();
+		expect(fake.log).toContain("kill");
+		expect(events).toEqual(["open", "dispose", "open", "dispose"]);
+		// Nothing left to wait for.
+		await driver.drain?.();
+	});
+});
+
+describe("real terminal driver: machine targets (2b.6)", () => {
+	const resolved = {
+		host: "192.168.122.41",
+		port: 22,
+		user: "devuser",
+		hostKeyAlias: "neo-vm-6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61",
+	};
+	function vmFixture(replies: Array<Partial<ExecResult>> = []) {
+		const resolves: string[] = [];
+		const missing: string[] = [];
+		const base = fixtureWith(replies, {
+			tmuxMissing(target: string) {
+				missing.push(target);
+			},
+			async resolve(target: string) {
+				resolves.push(target);
+				return resolved;
+			},
+			async targets() {
+				return [
+					{
+						id: "dev-box",
+						label: "dev-box",
+						kind: "vm" as const,
+						state: "available" as const,
+					},
+				];
+			},
+		});
+		return { ...base, resolves, missing };
+	}
+
+	function fixtureWith(
+		replies: Array<Partial<ExecResult>>,
+		resolver: Parameters<typeof createRealTerminal>[0]["resolver"],
+	) {
+		const calls: Array<{ file: string; args: string[] }> = [];
+		const events: string[] = [];
+		const queue = [...replies];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver,
+			identity: {
+				async open(target) {
+					events.push(`open ${target.user}@${target.host}:${target.port}`);
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						async dispose() {
+							events.push("dispose");
+						},
+					};
+				},
+			},
+			async exec(file, args) {
+				calls.push({ file, args });
+				return { code: 0, stdout: "", stderr: "", ...queue.shift() };
+			},
+		});
+		return { driver, calls, events };
+	}
+
+	test("a machine is reached at the resolved address, port, user and host key alias; its tmux settings are the enrolled ones", async () => {
+		const { driver, calls, events, resolves } = vmFixture();
+		await driver.ensure({ id: ID, target: "dev-box" });
+		expect(resolves).toEqual(["dev-box"]);
+		// Host keys are kept under the alias, not under the address.
+		expect(events[0]).toBe(`open devuser@${resolved.hostKeyAlias}:22`);
+		const args = calls[0]?.args ?? [];
+		expect(args).toContain(`HostKeyAlias=${resolved.hostKeyAlias}`);
+		expect(args).toContain("devuser@192.168.122.41");
+		expect(args[args.indexOf("-p") + 1]).toBe("22");
+		expect(remoteArgv(remoteOf(calls[0])).slice(0, 5)).toEqual([
+			"-u",
+			"-L",
+			"neo",
+			"-f",
+			".config/neo/tmux.conf",
+		]);
+	});
+
+	test("a machine gets the live settings on its running tmux server and in its own copy of the settings file, idempotently", async () => {
+		const { driver, calls } = vmFixture();
+		await driver.ensure({ id: ID, target: "dev-box" });
+		expect(calls).toHaveLength(3);
+		expect(remoteArgv(remoteOf(calls[1]))).toEqual([
+			"-u",
+			"-L",
+			"neo",
+			"-f",
+			".config/neo/tmux.conf",
+			"set-option",
+			"-g",
+			"set-clipboard",
+			"external",
+		]);
+		// `sh -c <script> neo-conf <line> <file>`: the line and the file travel as parameters, never inside the script.
+		const remote = remoteOf(calls[2]);
+		const words = execFileSync(
+			"sh",
+			["-c", `sh() { printf '%s\\0' "$@"; }; ${remote}`],
+			{ encoding: "utf8" },
+		)
+			.split("\0")
+			.slice(0, -1);
+		expect(words.slice(0, 1)).toEqual(["-c"]);
+		expect(words.slice(2)).toEqual([
+			"neo-conf",
+			"set -g set-clipboard external",
+			".config/neo/tmux.conf",
+		]);
+		expect(words[1]).not.toContain("set-clipboard");
+		// Every new session does it again: it may have started a fresh tmux server.
+		const before = calls.length;
+		await driver.ensure({ id: ID, target: "dev-box" });
+		expect(calls.length).toBe(before + 3);
+	});
+
+	test("the host keeps working without a resolver, and an unknown target is refused", async () => {
+		const { driver } = fixture();
+		await expect(driver.ensure({ id: ID, target: "dev-box" })).rejects.toThrow(
+			/unknown terminal target/,
+		);
+		expect(await driver.targets?.()).toEqual([
+			{ id: "host", label: "This host", kind: "host" },
+		]);
+	});
+
+	test("targets are the host and the resolver's machines; useResolver adds a resolver later", async () => {
+		const { driver } = vmFixture();
+		expect((await driver.targets?.())?.map((t) => t.id)).toEqual([
+			"host",
+			"dev-box",
+		]);
+		const { driver: late } = fixture();
+		late.useResolver?.({
+			resolve: async () => resolved,
+			targets: async () => [],
+		});
+		await expect(late.ensure({ id: ID, target: "x" })).resolves.toBeUndefined();
+	});
+
+	test("list, kill and capture go to the target they are given", async () => {
+		const { driver, resolves } = vmFixture([
+			{ stdout: "" },
+			{},
+			{ stdout: "text\n" },
+		]);
+		await driver.list("dev-box");
+		await driver.kill(ID, "dev-box");
+		await driver.capture(ID, 5, "dev-box");
+		expect(resolves).toEqual(["dev-box", "dev-box", "dev-box"]);
+	});
+
+	test("a session cannot run as another user than the machine's account", async () => {
+		const { driver, calls } = vmFixture();
+		await expect(
+			driver.ensure({ id: ID, target: "dev-box", user: "root" }),
+		).rejects.toThrow(/run as devuser/);
+		expect(calls).toHaveLength(0);
+	});
+
+	test("a machine without tmux is CONFLICT with the install hint and the resolver is told, once per command; other failures are not reported as tmux missing", async () => {
+		const { driver, missing } = vmFixture([
+			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ code: 255, stderr: "ssh: connect to host: Connection refused" },
+			{ code: 1, stderr: "no server running" },
+		]);
+		await expect(
+			driver.ensure({ id: ID, target: "dev-box" }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(missing).toEqual(["dev-box"]);
+		await expect(driver.list("dev-box")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		await driver.list("dev-box");
+		expect(missing).toEqual(["dev-box"]);
+	});
+
+	test("a machine without tmux is CONFLICT with the install hint; a failed ssh says the machine, not localhost", async () => {
+		const { driver } = vmFixture([
+			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ code: 255, stderr: "ssh: connect to host: Connection refused" },
+			{
+				code: 255,
+				stderr: "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@",
+			},
+		]);
+		await expect(
+			driver.ensure({ id: ID, target: "dev-box" }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("install it from the machine's page"),
+		});
+		await expect(driver.list("dev-box")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("ssh to the machine failed"),
+		});
+		await expect(driver.list("dev-box")).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("host key changed"),
+		});
+	});
+
+	test("an attach to a machine uses its address too", async () => {
+		const spawned: string[][] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: {
+				resolve: async () => resolved,
+				targets: async () => [],
+			},
+			identity: {
+				async open() {
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						async dispose() {},
+					};
+				},
+			},
+			spawnPty: ((_file: string, args: string[]) => {
+				spawned.push(args);
+				return {
+					onData() {},
+					onExit() {},
+					kill() {},
+					pause() {},
+					resume() {},
+					resize() {},
+					write() {},
+				} as unknown as IPty;
+			}) as unknown as typeof spawn,
+		});
+		await driver.attach(ID, {
+			target: "dev-box",
+			mode: "control",
+			cols: 80,
+			rows: 24,
+		});
+		expect(spawned[0]).toContain("devuser@192.168.122.41");
+		expect(spawned[0]).toContain(`HostKeyAlias=${resolved.hostKeyAlias}`);
+	});
+});
+
+describe("real terminal driver: pasted files", () => {
+	const NAME = "paste-20260101120000-0123456789abcdef.png";
+	const vm = {
+		host: "192.168.122.41",
+		port: 22,
+		user: "devuser",
+		hostKeyAlias: "neo-vm-abc",
+	};
+
+	function paste(
+		spawnProcess: (file: string, args: string[]) => ChildProcess,
+		exec?: (file: string, args: string[]) => Promise<ExecResult>,
+	) {
+		const events: string[] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: { resolve: async () => vm, targets: async () => [] },
+			identity: {
+				async open(target) {
+					events.push(`open ${target.user}@${target.host}`);
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						async dispose() {
+							events.push("dispose");
+						},
+					};
+				},
+			},
+			exec: exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
+			spawnProcess,
+		});
+		return { driver, events };
+	}
+
+	/** Runs the remote command string with the local sh, as ssh would on the other machine. */
+	function runLocally(cache: string, calls: string[][] = []) {
+		return (file: string, args: string[]) => {
+			calls.push([file, ...args]);
+			return spawn_("/bin/sh", ["-c", args.at(-1) ?? ""], {
+				stdio: ["pipe", "pipe", "pipe"],
+				env: { PATH: process.env.PATH, HOME: cache, XDG_CACHE_HOME: cache },
+			});
+		};
+	}
+
+	test("a stored file goes through ssh to the target's account, running the script with quoted words", async () => {
+		const cache = mkdtempSync(join(tmpdir(), "neo-paste-real-"));
+		try {
+			const calls: string[][] = [];
+			const { driver, events } = paste(runLocally(cache, calls));
+			const stored = await driver.storePaste?.({
+				target: "dev-box",
+				name: NAME,
+				size: 5,
+				stream: Readable.from([Buffer.from("hello")]),
+			});
+			expect(stored?.path).toBe(join(cache, "neo", "paste", NAME));
+			expect(readFileSync(stored?.path ?? "", "utf8")).toBe("hello");
+			expect(events).toEqual(["open devuser@neo-vm-abc", "dispose"]);
+			const [file, ...args] = calls[0] ?? [];
+			expect(file).toBe("ssh");
+			expect(args).toContain("devuser@192.168.122.41");
+			expect(args).toContain("HostKeyAlias=neo-vm-abc");
+			expect(args).not.toContain("-tt");
+			// Every word is one quoted word: the script is a single argument, then the mode, the name and the size.
+			expect(args.at(-1)?.startsWith("'sh' '-c' '")).toBe(true);
+			expect(args.at(-1)?.endsWith(` 'neo-paste' 'store' '${NAME}' '5'`)).toBe(
+				true,
+			);
+		} finally {
+			rmSync(cache, { recursive: true, force: true });
+		}
+	});
+
+	test("the host is reached as the login user over ssh to localhost", async () => {
+		const cache = mkdtempSync(join(tmpdir(), "neo-paste-real-"));
+		try {
+			const calls: string[][] = [];
+			const { driver, events } = paste(runLocally(cache, calls));
+			await driver.storePaste?.({
+				name: NAME,
+				size: 1,
+				stream: Readable.from([Buffer.from("x")]),
+			});
+			expect(events[0]).toBe("open user@localhost");
+			expect(calls[0]).toContain("user@localhost");
+		} finally {
+			rmSync(cache, { recursive: true, force: true });
+		}
+	});
+
+	test("ssh failing is an error that says so, and a changed host key is never trusted", async () => {
+		const failing = (stderr: string) => () => {
+			const child = spawn_(
+				"/bin/sh",
+				["-c", `echo '${stderr}' >&2; exit 255`],
+				{
+					stdio: ["pipe", "pipe", "pipe"],
+				},
+			);
+			return child;
+		};
+		const refused = paste(failing("Connection timed out"));
+		await expect(
+			refused.driver.storePaste?.({
+				target: "dev-box",
+				name: NAME,
+				size: 1,
+				stream: Readable.from([Buffer.from("x")]),
+			}),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("Connection timed out"),
+		});
+		expect(refused.events.at(-1)).toBe("dispose");
+		const changed = paste(
+			failing("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"),
+		);
+		await expect(
+			changed.driver.storePaste?.({
+				target: "dev-box",
+				name: NAME,
+				size: 1,
+				stream: Readable.from([Buffer.from("x")]),
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+	});
+
+	test("a target that cannot be resolved is refused before anything is sent", async () => {
+		const spawned = vi.fn();
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: { open: vi.fn() },
+			spawnProcess: spawned,
+		});
+		await expect(
+			driver.storePaste?.({
+				target: "nowhere",
+				name: NAME,
+				size: 1,
+				stream: Readable.from([Buffer.from("x")]),
+			}),
+		).rejects.toThrow("unknown terminal target");
+		expect(spawned).not.toHaveBeenCalled();
+	});
+
+	test("remove and sweep run the script through exec and report a refusal", async () => {
+		const calls: string[][] = [];
+		const { driver } = paste(
+			() => {
+				throw new Error("not used");
+			},
+			async (file, args) => {
+				calls.push([file, ...args]);
+				return {
+					code: 0,
+					stdout: "OK /home/devuser/.cache/neo/paste\n",
+					stderr: "",
+				};
+			},
+		);
+		await driver.removePaste?.("dev-box", NAME);
+		await driver.sweepPaste?.("dev-box");
+		expect(calls[0]?.at(-1)).toContain(` 'remove' '${NAME}' '0'`);
+		expect(calls[1]?.at(-1)).toContain(" 'sweep' '' '0'");
+		const refused = paste(
+			() => {
+				throw new Error("not used");
+			},
+			async () => ({
+				code: 1,
+				stdout: "ERR FOREIGN /x belongs to another user\n",
+				stderr: "",
+			}),
+		);
+		await expect(refused.driver.sweepPaste?.("dev-box")).rejects.toMatchObject({
+			code: "FORBIDDEN",
+		});
+	});
+});
+
+describe("real terminal driver: scripts, tunnels and the pane directory (VS Code)", () => {
+	const vm = {
+		host: "192.168.122.41",
+		port: 22,
+		user: "devuser",
+		hostKeyAlias: "neo-vm-abc",
+	};
+
+	function build(
+		spawnProcess: (file: string, args: string[]) => ChildProcess,
+		exec?: (file: string, args: string[]) => Promise<ExecResult>,
+	) {
+		const events: string[] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: { resolve: async () => vm, targets: async () => [] },
+			identity: {
+				async open(target) {
+					events.push(`open ${target.user}@${target.host}`);
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						async dispose() {
+							events.push("dispose");
+						},
+					};
+				},
+			},
+			exec: exec ?? (async () => ({ code: 0, stdout: "", stderr: "" })),
+			spawnProcess,
+		});
+		return { driver, events };
+	}
+
+	/** Runs the remote command string with the local sh, as ssh would on the other machine. */
+	const locally =
+		(calls: string[][] = []) =>
+		(file: string, args: string[]) => {
+			calls.push([file, ...args]);
+			return spawn_("/bin/sh", ["-c", args.at(-1) ?? ""], {
+				stdio: ["pipe", "pipe", "pipe"],
+				env: { PATH: process.env.PATH },
+			});
+		};
+
+	test("runScript sends the script and its words as quoted words to the target's account, and answers what it printed", async () => {
+		const calls: string[][] = [];
+		const { driver, events } = build(locally(calls));
+		const lines: string[] = [];
+		const result = await driver.runScript?.({
+			target: "dev-box",
+			script:
+				'echo "first $1"; echo "second $2" >&2; read x; echo "got $x"; exit 3',
+			args: ["a b", "it's"],
+			stdin: "typed\n",
+			onLine: (line) => lines.push(line),
+		});
+		expect(result).toEqual({
+			code: 3,
+			stdout: "first a b\ngot typed\n",
+			stderr: "second it's\n",
+		});
+		expect(lines).toEqual(["first a b", "got typed"]);
+		const [file, ...args] = calls[0] ?? [];
+		expect(file).toBe("ssh");
+		expect(args).toContain("devuser@192.168.122.41");
+		expect(args).toContain("HostKeyAlias=neo-vm-abc");
+		expect(args).not.toContain("-tt");
+		expect(args.at(-1)?.startsWith("'sh' '-c' '")).toBe(true);
+		expect(args.at(-1)?.endsWith(" 'neo-script' 'a b' 'it'\\''s'")).toBe(true);
+		expect(events).toEqual(["open devuser@neo-vm-abc", "dispose"]);
+	});
+
+	test("the host is reached as the login user over ssh to localhost", async () => {
+		const calls: string[][] = [];
+		const { driver, events } = build(locally(calls));
+		await driver.runScript?.({ script: "true" });
+		expect(events[0]).toBe("open user@localhost");
+		expect(calls[0]).toContain("user@localhost");
+	});
+
+	test("a script that runs too long, or is aborted, is killed and reported", async () => {
+		const { driver } = build(locally());
+		await expect(
+			driver.runScript?.({ script: "sleep 5", timeoutMs: 100 }),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("did not answer in time"),
+		});
+		const stop = new AbortController();
+		const pending = driver.runScript?.({
+			script: "sleep 5",
+			signal: stop.signal,
+		});
+		setTimeout(() => stop.abort(), 50);
+		await expect(pending).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		const early = new AbortController();
+		early.abort();
+		await expect(
+			driver.runScript?.({ script: "sleep 5", signal: early.signal }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("ssh failing is an error that says so, and a changed host key is never trusted", async () => {
+		const failing = (stderr: string) => () =>
+			spawn_("/bin/sh", ["-c", `echo '${stderr}' >&2; exit 255`], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		const refused = build(failing("Connection timed out"));
+		await expect(
+			refused.driver.runScript?.({ target: "dev-box", script: "true" }),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("Connection timed out"),
+		});
+		expect(refused.events.at(-1)).toBe("dispose");
+		const changed = build(
+			failing("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"),
+		);
+		await expect(
+			changed.driver.runScript?.({ target: "dev-box", script: "true" }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+	});
+
+	test("a target that cannot be resolved is refused before anything is sent", async () => {
+		const spawned = vi.fn();
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: { open: vi.fn() },
+			spawnProcess: spawned,
+		});
+		await expect(
+			driver.runScript?.({ target: "nowhere", script: "true" }),
+		).rejects.toThrow("unknown terminal target");
+		await expect(
+			driver.openTunnel?.({
+				target: "nowhere",
+				localSocket: "/run/neo/a.sock",
+				remoteSocket: "/home/a/s",
+			}),
+		).rejects.toThrow("unknown terminal target");
+		expect(spawned).not.toHaveBeenCalled();
+	});
+
+	test("a tunnel is an ssh -N -L from a unix socket here to a unix socket there, with the machine's pinned host key; closing it ends ssh and removes the key files", async () => {
+		const calls: string[][] = [];
+		let child: ChildProcess | undefined;
+		const { driver, events } = build((file, args) => {
+			calls.push([file, ...args]);
+			child = spawn_("/bin/sh", ["-c", "sleep 30"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			return child;
+		});
+		const tunnel = await driver.openTunnel?.({
+			target: "dev-box",
+			localSocket: "/var/lib/neo-gateway/vscode/dev.sock",
+			remoteSocket: "/home/devuser/.local/share/neo/code-server-run/s",
+		});
+		const args = calls[0] ?? [];
+		expect(args).toContain("-N");
+		expect(args).toContain(
+			"/var/lib/neo-gateway/vscode/dev.sock:/home/devuser/.local/share/neo/code-server-run/s",
+		);
+		// no TCP listener anywhere: a forward of a port would be reachable by any local process
+		expect(args.join(" ")).not.toContain("127.0.0.1:");
+		// an old socket is replaced, and the new one is owner and group only (the directory's group opens it)
+		expect(args).toContain("StreamLocalBindUnlink=yes");
+		expect(args).toContain("StreamLocalBindMask=0117");
+		expect(args).toContain("ExitOnForwardFailure=yes");
+		expect(args).toContain("ServerAliveInterval=15");
+		expect(args).toContain("HostKeyAlias=neo-vm-abc");
+		expect(args).toContain("BatchMode=yes");
+		expect(args).toContain("devuser@192.168.122.41");
+		// no command is run on the machine
+		expect(args.at(-1)).toBe("devuser@192.168.122.41");
+		expect(args).not.toContain("-tt");
+		expect(events).toEqual(["open devuser@neo-vm-abc"]);
+		const exited = new Promise<[number | null, string]>((resolve) =>
+			tunnel?.onExit((code, stderr) => resolve([code, stderr])),
+		);
+		tunnel?.close();
+		const [code] = await exited;
+		expect(code).toBeNull();
+		expect(events).toEqual(["open devuser@neo-vm-abc", "dispose"]);
+		// idempotent, and a late onExit is called at once
+		tunnel?.close();
+		const late = await new Promise<number | null>((resolve) =>
+			tunnel?.onExit((c) => resolve(c)),
+		);
+		expect(late).toBeNull();
+		child?.kill();
+	});
+
+	test("a tunnel that ssh ends by itself says what ssh said", async () => {
+		const { driver } = build(() =>
+			spawn_(
+				"/bin/sh",
+				["-c", "echo 'bind: Address already in use' >&2; exit 255"],
+				{ stdio: ["pipe", "pipe", "pipe"] },
+			),
+		);
+		const tunnel = await driver.openTunnel?.({
+			target: "dev-box",
+			localSocket: "/var/lib/neo-gateway/vscode/dev.sock",
+			remoteSocket: "/home/devuser/s",
+		});
+		const [code, stderr] = await new Promise<[number | null, string]>(
+			(resolve) => tunnel?.onExit((c, s) => resolve([c, s])),
+		);
+		expect(code).toBe(255);
+		expect(stderr).toContain("Address already in use");
+	});
+
+	test("a forward that sshd refuses keeps ssh running; what ssh says about it is readable while it runs", async () => {
+		const { driver } = build(() =>
+			spawn_(
+				"/bin/sh",
+				[
+					"-c",
+					"echo 'channel 2: open failed: connect failed: open failed' >&2; sleep 30",
+				],
+				{ stdio: ["pipe", "pipe", "pipe"] },
+			),
+		);
+		const tunnel = await driver.openTunnel?.({
+			target: "dev-box",
+			localSocket: "/var/lib/neo-gateway/vscode/dev.sock",
+			remoteSocket: "/home/devuser/s",
+		});
+		await vi.waitFor(() => expect(tunnel?.stderr()).toContain("open failed"));
+		tunnel?.close();
+	});
+
+	test("the host is reached by the same forward (ssh to the login user), and only plain socket paths are accepted", async () => {
+		const calls: string[][] = [];
+		const { driver } = build((file, args) => {
+			calls.push([file, ...args]);
+			return spawn_("/bin/sh", ["-c", "sleep 30"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		});
+		const tunnel = await driver.openTunnel?.({
+			target: "host",
+			localSocket: "/var/lib/neo-gateway/vscode/host.sock",
+			remoteSocket: "/home/user/.local/share/neo/code-server-run/s",
+		});
+		expect(calls[0]).toContain("user@localhost");
+		expect(calls[0]).toContain(
+			"/var/lib/neo-gateway/vscode/host.sock:/home/user/.local/share/neo/code-server-run/s",
+		);
+		tunnel?.close();
+		const options = (localSocket: string, remoteSocket: string) => ({
+			target: "dev-box",
+			localSocket,
+			remoteSocket,
+		});
+		for (const [local, remote] of [
+			["relative.sock", "/home/a/s"],
+			["/run/neo/a.sock", "/home/a/s:/etc/shadow"],
+			["/run/neo/a b.sock", "/home/a/s"],
+			["/run/neo/../x.sock", "/home/a/s"],
+			["/run/neo/.", "/home/a/s"],
+			["/run/neo/..", "/home/a/s"],
+			["/run//neo/a.sock", "/home/a/s"],
+			["/run/neo/a.sock", "/home/a/$HOME/s"],
+			["/run/neo/a.sock", "/run/neo/a.sock"],
+			["/run/neo/a.sock", `/home/${"a".repeat(120)}/s`],
+		] as const) {
+			await expect(
+				driver.openTunnel?.(options(local, remote)),
+				`${local} ${remote}`,
+			).rejects.toThrow("not a socket path");
+		}
+	});
+
+	test("the pane directory comes from tmux display-message for exactly that session, or null", async () => {
+		const calls: Array<{ file: string; args: string[] }> = [];
+		const reply = vi.fn();
+		reply.mockResolvedValueOnce({
+			code: 0,
+			stdout: "/home/user/my project\n",
+			stderr: "",
+		});
+		reply.mockResolvedValueOnce({
+			code: 1,
+			stdout: "",
+			stderr: "can't find session",
+		});
+		reply.mockResolvedValueOnce({ code: 0, stdout: "relative\n", stderr: "" });
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: {
+				async open() {
+					return { keyFile: "/k", knownHostsFile: "/h", async dispose() {} };
+				},
+			},
+			async exec(file, args) {
+				calls.push({ file, args });
+				return reply();
+			},
+		});
+		expect(await driver.paneCwd?.(ID)).toBe("/home/user/my project");
+		const remote = calls[0]?.args.at(-1) ?? "";
+		expect(remoteArgv(remote)).toEqual([
+			...TMUX_PREFIX,
+			"display-message",
+			"-p",
+			"-t",
+			`=neo-${ID}:`,
+			"#{pane_current_path}",
+		]);
+		expect(await driver.paneCwd?.(ID)).toBeNull();
+		expect(await driver.paneCwd?.(ID)).toBeNull();
+	});
+
+	test("the VS Code server's own tmux session is left out of the list of sessions", async () => {
+		const f = fixture([
+			{
+				stdout:
+					`neo-${ID}:1700000000:0:bash:/home/user\n` +
+					"neo-code-server:1700000001:0:code-server:/home/user\n",
+			},
+		]);
+		const sessions = await f.driver.list();
+		expect(sessions.map((s) => s.name)).toEqual([`neo-${ID}`]);
+	});
+});
+
+describe("real terminal driver: commands in a machine (spawnRemote)", () => {
+	const vm = {
+		host: "192.168.122.41",
+		port: 22,
+		user: "devuser",
+		hostKeyAlias: "neo-vm-abc",
+	};
+
+	function remote(
+		spawnProcess: (file: string, args: string[]) => ChildProcess,
+	) {
+		const events: string[] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: { resolve: async () => vm, targets: async () => [] },
+			identity: {
+				async open(target) {
+					events.push(`open ${target.user}@${target.host}`);
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						async dispose() {
+							events.push("dispose");
+						},
+					};
+				},
+			},
+			exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+			spawnProcess,
+		});
+		return { driver, events };
+	}
+
+	const runLocally =
+		(calls: string[][] = []) =>
+		(file: string, args: string[]) => {
+			calls.push([file, ...args]);
+			return spawn_("/bin/sh", ["-c", args.at(-1) ?? ""], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		};
+
+	async function run(
+		process_: { stdin: NodeJS.WritableStream; stdout: NodeJS.ReadableStream },
+		input: string,
+	) {
+		const chunks: Buffer[] = [];
+		process_.stdout.on("data", (c: Buffer) => chunks.push(c));
+		process_.stdin.end(input);
+		return chunks;
+	}
+
+	test("runs the words as one quoted command over the target's ssh account, with the key and pinned host key, and disposes the key files after the exit", async () => {
+		const calls: string[][] = [];
+		const { driver, events } = remote(runLocally(calls));
+		const proc = await driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["cat", "-"],
+		});
+		if (!proc) throw new Error("spawnRemote expected");
+		const chunks = await run(proc, "hello through cat");
+		const exit = await proc.exited;
+		expect(exit).toMatchObject({ code: 0, stderr: "" });
+		expect(exit.failure).toBeUndefined();
+		expect(Buffer.concat(chunks).toString()).toBe("hello through cat");
+		expect(events).toEqual(["open devuser@neo-vm-abc", "dispose"]);
+		const [file, ...args] = calls[0] ?? [];
+		expect(file).toBe("ssh");
+		expect(args).toContain("devuser@192.168.122.41");
+		expect(args).toContain("HostKeyAlias=neo-vm-abc");
+		expect(args).toContain("StrictHostKeyChecking=accept-new");
+		expect(args).toContain("UserKnownHostsFile=/run/neo/known_hosts");
+		expect(args).toContain("BatchMode=yes");
+		// a long transfer notices a dead connection
+		expect(args).toContain("ServerAliveInterval=15");
+		expect(args).not.toContain("-tt");
+		expect(args.at(-1)).toBe("'cat' '-'");
+	});
+
+	test("hostile words are single quoted words, never a second command", async () => {
+		const calls: string[][] = [];
+		const { driver } = remote(runLocally(calls));
+		const proc = await driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["printf", "%s", "it's; touch /tmp/pwned $(id)"],
+		});
+		if (!proc) throw new Error("spawnRemote expected");
+		const chunks = await run(proc, "");
+		await proc.exited;
+		expect(Buffer.concat(chunks).toString()).toBe(
+			"it's; touch /tmp/pwned $(id)",
+		);
+	});
+
+	test("killing a command that keeps running ends it and disposes the key files", async () => {
+		const { driver, events } = remote(() =>
+			spawn_("/bin/sh", ["-c", "sleep 30"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			}),
+		);
+		const proc = await driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["sleep", "30"],
+		});
+		if (!proc) throw new Error("spawnRemote expected");
+		expect(events).toEqual(["open devuser@neo-vm-abc"]);
+		proc.kill();
+		const exit = await proc.exited;
+		expect(exit.code).not.toBe(0);
+		expect(events).toEqual(["open devuser@neo-vm-abc", "dispose"]);
+	});
+
+	test("ssh failing (exit 255) is the exit's failure, with the reason; a changed host key is a conflict", async () => {
+		const failing = (stderr: string) => () =>
+			spawn_("/bin/sh", ["-c", `echo '${stderr}' >&2; exit 255`], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		const refused = remote(failing("Connection timed out"));
+		const proc = await refused.driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["true"],
+		});
+		const exit = await proc?.exited;
+		expect(exit?.code).toBe(255);
+		expect(exit?.failure).toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("Connection timed out"),
+		});
+		expect(refused.events.at(-1)).toBe("dispose");
+		const changed = remote(
+			failing("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"),
+		);
+		const exitChanged = await (
+			await changed.driver.spawnRemote?.({
+				target: "dev-box",
+				command: ["true"],
+			})
+		)?.exited;
+		expect(exitChanged?.failure).toMatchObject({ code: "CONFLICT" });
+	});
+
+	test("a command that fails by itself is not an ssh failure", async () => {
+		const { driver } = remote(() =>
+			spawn_("/bin/sh", ["-c", "echo boom >&2; exit 3"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			}),
+		);
+		const exit = await (
+			await driver.spawnRemote?.({ target: "dev-box", command: ["false"] })
+		)?.exited;
+		expect(exit).toMatchObject({ code: 3, stderr: "boom\n" });
+		expect(exit?.failure).toBeUndefined();
+	});
+
+	test("kill stops the connection and still disposes the key files", async () => {
+		const { driver, events } = remote(() =>
+			spawn_("/bin/sh", ["-c", "sleep 30"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			}),
+		);
+		const proc = await driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["sleep", "30"],
+		});
+		proc?.kill();
+		const exit = await proc?.exited;
+		expect(exit?.code).toBeNull();
+		expect(events.at(-1)).toBe("dispose");
+	});
+
+	test("the host is not a place for it, and an unknown target is refused before ssh starts", async () => {
+		const spawned = vi.fn();
+		const driver = createRealTerminal({
+			loginUser: "user",
+			identity: { open: vi.fn() },
+			spawnProcess: spawned,
+		});
+		await expect(
+			driver.spawnRemote?.({ target: "host", command: ["true"] }),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			driver.spawnRemote?.({ target: "nowhere", command: ["true"] }),
+		).rejects.toThrow("unknown terminal target");
+		expect(spawned).not.toHaveBeenCalled();
+	});
+
+	test("a target that is stopped is refused with the resolver's reason", async () => {
+		const spawned = vi.fn();
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: {
+				resolve: async () => {
+					throw new NeoError("CONFLICT", "dev-box is not running");
+				},
+				targets: async () => [],
+			},
+			identity: { open: vi.fn() },
+			spawnProcess: spawned,
+		});
+		await expect(
+			driver.spawnRemote?.({ target: "dev-box", command: ["true"] }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "dev-box is not running",
+		});
+		expect(spawned).not.toHaveBeenCalled();
+	});
+
+	test("the key files are disposed when ssh cannot even start", async () => {
+		const { driver, events } = remote(() => {
+			throw new Error("spawn ssh ENOENT");
+		});
+		await expect(
+			driver.spawnRemote?.({ target: "dev-box", command: ["true"] }),
+		).rejects.toThrow("ENOENT");
+		expect(events.at(-1)).toBe("dispose");
+	});
+});
+
+describe("real terminal driver: what a machine can say in ssh's name", () => {
+	const vm = {
+		host: "192.168.122.41",
+		port: 22,
+		user: "devuser",
+		hostKeyAlias: "neo-vm-abc",
+	};
+	const driverWith = (
+		spawnProcess: (file: string, args: string[]) => ChildProcess,
+		dispose: () => Promise<void> = async () => {},
+	) =>
+		createRealTerminal({
+			loginUser: "user",
+			resolver: { resolve: async () => vm, targets: async () => [] },
+			identity: {
+				async open() {
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						dispose,
+					};
+				},
+			},
+			exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+			spawnProcess,
+		});
+
+	test("an exit 255 with text from the machine is shown as one short printable line", async () => {
+		const hostile = `${"x".repeat(500)}\u001b[31mred\u0007\nsecond line`;
+		const driver = driverWith(() =>
+			spawn_("/bin/sh", ["-c", `printf '%s' '${hostile}' >&2; exit 255`], {
+				stdio: ["pipe", "pipe", "pipe"],
+			}),
+		);
+		const proc = await driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["x"],
+		});
+		const message = (await proc?.exited)?.failure?.message ?? "";
+		expect(message.startsWith("ssh to the machine failed: xxx")).toBe(true);
+		expect(message.length).toBeLessThanOrEqual(240);
+		expect(message).not.toContain("\u001b");
+		expect(message).not.toContain("\n");
+		expect(message).not.toContain("second line");
+	});
+
+	test("a key file that cannot be removed does not make `exited` reject", async () => {
+		const driver = driverWith(
+			() =>
+				spawn_("/bin/sh", ["-c", "exit 0"], {
+					stdio: ["pipe", "pipe", "pipe"],
+				}),
+			async () => {
+				throw new Error("EBUSY");
+			},
+		);
+		const proc = await driver.spawnRemote?.({
+			target: "dev-box",
+			command: ["x"],
+		});
+		await expect(proc?.exited).resolves.toMatchObject({ code: 0 });
+	});
+});

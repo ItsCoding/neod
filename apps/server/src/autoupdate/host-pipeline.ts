@@ -1,0 +1,771 @@
+import type { HelperClient } from "@neo/host";
+import type { AptRun, MachineState, RunStep } from "@neo/shared";
+import type { AptService } from "../updates/apt/service.js";
+import {
+	classifyHost,
+	type HeldBackPart,
+	parseHeldBack,
+	parseNeedrestart,
+} from "./classify.js";
+import { MAX_DETAIL } from "./recorder.js";
+import type { Pipeline, PipelineResult } from "./service.js";
+import type { RunRow } from "./store.js";
+
+// The run of the host (spec 3.5): check the packages, keep what the settings allow, save a bundle of /etc, the package list
+// and the apt sources (and a copy of neo's database), install exactly that list, look for services that need a restart,
+// and reboot when a reboot is needed and allowed. There is no automatic undo: a failed install says where the bundle is.
+
+const CHECK_MS = 20 * 60_000;
+const INSTALL_MS = 2 * 3_600_000;
+const NEEDRESTART_MS = 10 * 60_000;
+const RESTART_MS = 30 * 60_000;
+const STOP_MS = 3 * 60_000;
+/** After `reboot()` was accepted the host goes down within seconds; this long without it is a failed reboot. */
+const REBOOT_WAIT_MS = 10 * 60_000;
+const KEEP_BUNDLES = 5;
+const MAX_SUMMARY = 300;
+
+export interface HostPipelineDeps {
+	apt: Pick<
+		AptService,
+		| "checkAndWait"
+		| "upgradeList"
+		| "needrestartList"
+		| "restartServices"
+		| "waitRun"
+		| "run"
+	>;
+	helper: Pick<HelperClient, "call">;
+	/** A copy of neo's database for this run (`<data dir>/auto-update/db/<run id>.db`, 0600). Keeps the newest five. */
+	backupDb(runId: string): Promise<string>;
+	/** The ids of the earlier host runs that took a bundle, newest first: their bundles stay. */
+	priorBundles(): string[];
+	machines: {
+		running(): string[];
+		power(
+			name: string,
+			action: "shutdown" | "forceOff" | "start",
+		): Promise<void>;
+	};
+	/**
+	 * Why a reboot cannot start now (an apt run, a backup, a restore, an image build ... is going), or null. Asked before any
+	 * machine is stopped.
+	 */
+	rebootBlocker(): Promise<string | null>;
+	waitStopped(
+		name: string,
+		timeoutMs: number,
+		signal: AbortSignal,
+	): Promise<boolean>;
+	sleep(ms: number, signal: AbortSignal): Promise<void>;
+	/** The existing reboot path (`AptService.reboot`); the pipeline audits first. */
+	reboot(): Promise<void>;
+	rebootRequired(): { required: boolean; packages: string[] };
+	/**
+	 * The encrypted state is configured: after a reboot the host is locked until the owner unlocks it, so the run never reboots by
+	 * itself. Absent (a host without the lock): every decision is as it always was.
+	 */
+	stateLocked?(): boolean;
+	/** `/proc/sys/kernel/random/boot_id` (a new one at every boot), or null when it cannot be read. */
+	bootId(): string | null;
+	audit(action: string, target: string): void;
+}
+
+const cut = (text: string, max = MAX_SUMMARY): string =>
+	text.length > max ? `${text.slice(0, max - 1)}…` : text;
+
+const messageOf = (error: unknown): string =>
+	error instanceof Error ? error.message : String(error);
+
+const plural = (n: number, one: string, many = `${one}s`): string =>
+	`${n} ${n === 1 ? one : many}`;
+
+/** "1 service waits" / "2 services still wait". */
+const waits = (n: number, adverb = ""): string =>
+	`${plural(n, "service")} ${adverb}${n === 1 ? "waits" : "wait"}`;
+
+/** The services of neo itself: needrestart is configured to leave them alone, and a run never restarts them either. */
+const isNeoService = (name: string): boolean => /^neo[-.@]/.test(name);
+
+export function createHostPipeline(d: HostPipelineDeps): Pipeline {
+	return async ({ settings, runId, rec, signal }) => {
+		const scope = settings.hostScope ?? "security";
+
+		// 0. Check
+		const check = await rec.step("Check", async (s) => {
+			const result = await d.apt.checkAndWait(null, CHECK_MS, signal);
+			s.detail(
+				result.packages.length === 0
+					? "No updates are waiting"
+					: `${plural(result.packages.length, "update")} waiting`,
+			);
+			return result;
+		});
+		if (check.packages.length === 0)
+			return { outcome: "nothing", summary: "No updates are waiting" };
+
+		const classes = classifyHost(check.packages, {
+			scope,
+			allowRestart: settings.allowRestart,
+			allowReboot: settings.allowReboot,
+		});
+		// What the scope leaves out is by design, not something that waits for the owner: it is told, not held.
+		const outOfScope = classes.held.filter((h) => h.reason === "scope");
+		const waiting = classes.held.filter((h) => h.reason !== "scope");
+		for (const part of waiting) rec.held(part);
+		const scopeNote =
+			outOfScope.length > 0
+				? ` (${plural(check.packages.length - classes.allowed.length - waiting.length, "update")} outside the scope)`
+				: "";
+		if (classes.allowed.length === 0) {
+			if (waiting.length === 0)
+				return {
+					outcome: "nothing",
+					summary: cut(
+						`Nothing to install: ${plural(check.packages.length, "update")} outside the scope`,
+					),
+				};
+			return {
+				outcome: "held",
+				summary: cut(
+					`${plural(waiting.length, "update")} wait for your permission: ${waiting
+						.map((h) => h.what)
+						.join(", ")}`,
+				),
+			};
+		}
+
+		// 1. Bundle: the safety copy. Without it nothing is installed.
+		const names = classes.allowed.map((p) => p.name);
+		let bundleDir: string;
+		try {
+			bundleDir = await rec.step("Bundle", async (s) => {
+				const made = await d.helper.call("autoupdate.bundle.create", { runId });
+				const dbCopy = await d.backupDb(runId);
+				try {
+					await d.helper.call("autoupdate.bundle.prune", {
+						keep: [runId, ...d.priorBundles().slice(0, KEEP_BUNDLES - 1)],
+					});
+				} catch (error) {
+					rec.log(`Old bundles were not removed: ${messageOf(error)}`);
+				}
+				rec.safety({ kind: "host-bundle", dir: made.dir, dbCopy });
+				const versions = new Map(made.packages.map((p) => [p.name, p.version]));
+				const saved = names.map((n) => `${n} ${versions.get(n) ?? "?"}`);
+				s.detail(`Saved versions: ${saved.join(", ")}`);
+				return made.dir;
+			});
+		} catch (error) {
+			return {
+				outcome: "failed",
+				summary: cut(
+					`No safety copy could be made, so nothing was installed: ${messageOf(error)}`,
+				),
+				level: "warn",
+			};
+		}
+
+		// 2. Install exactly the allowed list. The script leaves out the packages that need the exact version of one outside
+		// the list (a held systemd, for example) and says so in its log.
+		let backParts: HeldBackPart[] = [];
+		let nothingInstalled = false;
+		// false when the log of the install could not be read: which packages the script held back is then not known
+		let logRead = true;
+		try {
+			await rec.step("Install", async (s) => {
+				s.detail(plural(names.length, "package"));
+				const started = await d.apt.upgradeList(null, names);
+				s.job(started.id);
+				const done = await d.apt.waitRun(started.id, INSTALL_MS, signal);
+				if (done.state !== "succeeded")
+					throw new Error(done.summary || "Installing the updates failed");
+				try {
+					const back = parseHeldBack((await d.apt.run(started.id)).log);
+					backParts = back.parts.filter((p) => names.includes(p.name));
+					nothingInstalled = back.nothingInstalled;
+				} catch (error) {
+					rec.log(`The log of the install was not read: ${messageOf(error)}`);
+					logRead = false;
+				}
+				s.detail(
+					backParts.length > 0
+						? `${plural(names.length - backParts.length, "package")} installed; ${plural(backParts.length, "package")} held back`
+						: `${done.summary || plural(names.length, "package")}${logRead ? "" : " (which packages were held back was not read)"}`,
+				);
+			});
+		} catch (error) {
+			return {
+				outcome: "failed",
+				summary: cut(
+					`${messageOf(error).slice(0, 140)}. The saved copy is in ${bundleDir}. A downgrade is manual.`,
+				),
+				level: "warn",
+			};
+		}
+		// The packages that need a package outside the list wait with it: the part says why, with the reason of the one they need.
+		for (const part of backParts) {
+			const waitingFor = part.needs
+				.map((n) => classes.held.find((h) => h.what === n))
+				.find((h) => h?.reason === "reboot" || h?.reason === "restart");
+			rec.held({
+				what: cut(part.name, 300),
+				reason: waitingFor
+					? (waitingFor.reason as "reboot" | "restart")
+					: "other",
+				detail: cut(
+					part.because !== null
+						? /new package/.test(part.because)
+							? "Held back: it needs a new package that is not on this host yet (a new kernel image, for example). Auto-update installs no new package: install it by hand."
+							: `Held back: ${part.because}`
+						: `Needs the same version of ${part.needs.join(", ")}, which this run does not install${
+								waitingFor
+									? ` (${waitingFor.reason === "reboot" ? "it waits for a permission to reboot" : "it waits for a permission to restart services"})`
+									: ""
+							}`,
+					500,
+				),
+			});
+		}
+		const installedNames = names.filter(
+			(n) => !backParts.some((p) => p.name === n),
+		);
+		if (installedNames.length === 0 || nothingInstalled)
+			return {
+				outcome: "held",
+				summary: cut(
+					`Nothing was installed: ${plural(backParts.length, "update")} ${backParts.length === 1 ? "was" : "were"} held back`,
+				),
+			};
+		const backNote =
+			backParts.length > 0 ? `, ${backParts.length} held back` : "";
+		const logNote = logRead
+			? ""
+			: ", which packages were held back was not read";
+		// What the run can truthfully say about the services; it grows in step 3 and goes into every summary after it.
+		let serviceNote = "";
+		const installed = (extra = ""): string =>
+			`${plural(installedNames.length, "update")} installed${scopeNote}${backNote}${logNote}${serviceNote}${extra}`;
+		const installedButFailed = (
+			what: string,
+			error: unknown,
+			note = "",
+		): PipelineResult => ({
+			outcome: "failed",
+			summary: cut(
+				`The updates were installed, but ${what}: ${messageOf(error).slice(0, note ? 70 : 120)}${note ? `. ${note}` : ""}`,
+			),
+			level: "warn",
+		});
+
+		// 3. Services that need a restart
+		let kernelPending = false;
+		try {
+			const parsed = await rec.step("Services", async (s) => {
+				const log = await d.apt.needrestartList(NEEDRESTART_MS, signal);
+				const result = parseNeedrestart(log);
+				s.detail(
+					result.missing
+						? "needrestart is not installed; only the package rules apply"
+						: result.services.length === 0
+							? "No service needs a restart"
+							: `${plural(result.services.length, "service")} need a restart: ${result.services.join(", ")}`,
+				);
+				return result;
+			});
+			kernelPending = parsed.kernel;
+			if (parsed.services.length > 0) {
+				const own = parsed.services.filter(isNeoService);
+				if (!settings.allowRestart || own.length > 0) {
+					rec.held({
+						what: "Services",
+						reason: "restart",
+						detail: cut(
+							`Services wait for a restart: ${parsed.services.join(", ")}${
+								own.length > 0
+									? `. neod's own services are never restarted by auto-update${
+											settings.allowRestart
+												? ", so the other services were not restarted because neod's own services are listed"
+												: ""
+										}.`
+									: ""
+							}`,
+							500,
+						),
+					});
+					serviceNote = `, ${waits(parsed.services.length)} for a restart`;
+				} else {
+					try {
+						await rec.step("Restart services", async (s) => {
+							const started = await d.apt.restartServices(null);
+							s.job(started.id);
+							const done: AptRun = await d.apt.waitRun(
+								started.id,
+								RESTART_MS,
+								signal,
+							);
+							if (done.state !== "succeeded")
+								throw new Error(
+									done.summary || "Restarting the services failed",
+								);
+							// needrestart has rules of its own for what it leaves alone (dbus, docker, libvirt ...): ask again.
+							let remaining: string[];
+							try {
+								remaining = parseNeedrestart(
+									await d.apt.needrestartList(NEEDRESTART_MS, signal),
+								).services;
+							} catch (error) {
+								rec.log(
+									`needrestart was not asked again after the restart: ${messageOf(error)}`,
+								);
+								s.detail(
+									`${plural(parsed.services.length, "service")} sent to needrestart; the result was not checked`,
+								);
+								serviceNote =
+									", whether the services restarted was not checked";
+								return;
+							}
+							const restarted = parsed.services.filter(
+								(n) => !remaining.includes(n),
+							);
+							s.detail(
+								restarted.length > 0
+									? `${plural(restarted.length, "service")} restarted: ${restarted.join(", ")}`
+									: "No service was restarted",
+							);
+							serviceNote =
+								restarted.length > 0
+									? `, ${plural(restarted.length, "service")} restarted`
+									: "";
+							if (remaining.length > 0) {
+								rec.held({
+									what: "Services",
+									reason: "restart",
+									detail: cut(
+										`needrestart does not restart these by itself: ${remaining.join(", ")}`,
+										500,
+									),
+								});
+								serviceNote += `, ${waits(remaining.length, "still ")} for a restart`;
+							}
+						});
+					} catch (error) {
+						return installedButFailed("restarting services failed", error);
+					}
+				}
+			}
+		} catch (error) {
+			return installedButFailed(
+				"looking for services to restart failed",
+				error,
+			);
+		}
+
+		// The list of the last check is out of date now: look again (best effort; it must also be over before a reboot).
+		try {
+			await d.apt.checkAndWait(null, CHECK_MS, signal);
+		} catch (error) {
+			rec.log(`The check after the install failed: ${messageOf(error)}`);
+		}
+
+		// 4. Reboot
+		// When the log of the install was not read, the script may have held a kernel back: the class of the listed packages
+		// says nothing then, and only what the host itself reports (reboot-required, needrestart) starts a reboot.
+		const rebootClass = logRead
+			? classes.reboot.filter((p) => installedNames.includes(p.name))
+			: [];
+		const needed =
+			d.rebootRequired().required || rebootClass.length > 0 || kernelPending;
+		if (!needed) return { outcome: "updated", summary: cut(installed()) };
+		if (!settings.allowReboot) {
+			rec.held({
+				what: "Reboot",
+				reason: "reboot",
+				detail: cut(
+					`A reboot is needed to finish the update${
+						rebootClass.length > 0
+							? ` (${rebootClass.map((p) => p.name).join(", ")})`
+							: ""
+					}. Auto-update may not reboot this host.`,
+					500,
+				),
+			});
+			return {
+				outcome: "updated",
+				summary: cut(installed(", a reboot is waiting")),
+				rebootWaiting: true,
+			};
+		}
+
+		// With the encrypted state the host is locked after a reboot until the owner unlocks it: the run never reboots by itself,
+		// whatever the setting says. It ends the way a run that may not reboot ends, and Home offers the Reboot button.
+		if (d.stateLocked?.()) {
+			rec.held({
+				what: "Reboot",
+				reason: "reboot",
+				detail: cut(
+					`A reboot is needed to finish the update. The encrypted state needs you to unlock it after a reboot, so auto-update does not reboot this host by itself. Reboot when you can unlock it.`,
+					500,
+				),
+			});
+			return {
+				outcome: "updated",
+				summary: cut(
+					installed(", a reboot is waiting for you (unlock needed)"),
+				),
+				rebootWaiting: true,
+			};
+		}
+
+		// A reboot that cannot start (an apt run, a backup, a build) is found out before any machine is stopped.
+		/** The reboot waits for the owner: the reason, and what happened to the machines. */
+		const rebootWaits = (blocker: string, note = ""): PipelineResult => {
+			rec.held({
+				what: "Reboot",
+				reason: "other",
+				detail: cut(
+					`A reboot is needed and allowed, but it could not start now: ${blocker}. Reboot the host when that is over.${note ? ` ${note}` : ""}`,
+					500,
+				),
+			});
+			return {
+				outcome: "updated",
+				summary: cut(
+					installed(
+						`, the reboot did not start (${blocker}), it is waiting${note ? `. ${note}` : ""}`,
+					),
+				),
+				rebootWaiting: true,
+			};
+		};
+		const blocker = await d.rebootBlocker();
+		if (blocker !== null) return rebootWaits(blocker);
+
+		// Running machines stop cleanly first; one that does not stop in time is powered off (never after a cancel). Every path from
+		// here on that does not end in a reboot starts them again.
+		const stoppedByRun: string[] = [];
+		const startAgain = async (): Promise<string> => {
+			if (stoppedByRun.length === 0) return "";
+			const started: string[] = [];
+			const failed: string[] = [];
+			const going: string[] = [];
+			let on: string[] | null;
+			try {
+				on = d.machines.running();
+			} catch {
+				on = null;
+			}
+			const startOne = async (name: string): Promise<void> => {
+				try {
+					await d.machines.power(name, "start");
+					started.push(name);
+				} catch (error) {
+					rec.log(`Starting ${name} again failed: ${messageOf(error)}`);
+					failed.push(name);
+				}
+			};
+			// The machines that are off come first: neo may stop while the others are waited for (up to three minutes).
+			for (const name of stoppedByRun)
+				if (!on?.includes(name)) await startOne(name);
+			// A machine that was asked to shut down and is not off yet (the run was cancelled while it went down) is neither started
+			// (it is running) nor forced: it gets the time it needs, and is left alone when that is not enough.
+			const stillOn = stoppedByRun.filter((name) => on?.includes(name));
+			const off = await Promise.all(
+				stillOn.map((name) =>
+					d
+						.waitStopped(name, STOP_MS, new AbortController().signal)
+						.catch(() => false),
+				),
+			);
+			for (const [i, name] of stillOn.entries()) {
+				if (off[i]) await startOne(name);
+				else going.push(name);
+			}
+			return [
+				started.length > 0
+					? `The machines were started again: ${started.join(", ")}.`
+					: "",
+				failed.length > 0
+					? `${failed.join(", ")} could not be started again.`
+					: "",
+				going.length > 0
+					? `${going.join(", ")} ${going.length === 1 ? "is" : "are"} still shutting down and left alone.`
+					: "",
+			]
+				.filter(Boolean)
+				.join(" ");
+		};
+		/** The run was cancelled before the host went down: nothing is forced off, nothing reboots, the machines come back. */
+		const cancelled = async (): Promise<PipelineResult> => {
+			const note = await startAgain();
+			rec.held({
+				what: "Reboot",
+				reason: "other",
+				detail: cut(
+					`The run was cancelled before the reboot. A reboot is still needed to finish the update.${note ? ` ${note}` : ""}`,
+					500,
+				),
+			});
+			return {
+				outcome: "updated",
+				summary: cut(
+					installed(
+						`, cancelled before the reboot, it is waiting${note ? `. ${note}` : ""}`,
+					),
+				),
+				level: "warn",
+				rebootWaiting: true,
+			};
+		};
+		try {
+			await rec.step("Stop machines", async (s) => {
+				const running = d.machines.running();
+				if (running.length === 0) {
+					s.detail("No machine is running");
+					return;
+				}
+				stoppedByRun.push(...running);
+				// the names are in the run before anything waits: a neo that stops now still tells the next start whom to start
+				s.detail(`Stopping: ${running.join(", ")}`);
+				await Promise.all(
+					running.map((name) =>
+						d.machines.power(name, "shutdown").catch((error) => {
+							rec.log(`Shutting down ${name} failed: ${messageOf(error)}`);
+						}),
+					),
+				);
+				const stopped = await Promise.all(
+					running.map((name) => d.waitStopped(name, STOP_MS, signal)),
+				);
+				// A cancel makes the wait return at once: a machine that is still going down is not one that did not stop in time.
+				if (signal.aborted) {
+					s.detail(
+						`Cancelled while the machines were stopping: ${running.join(", ")}`,
+					);
+					return;
+				}
+				const forced = running.filter((_, i) => !stopped[i]);
+				for (const name of forced) await d.machines.power(name, "forceOff");
+				// the names are read again if the reboot does not happen (`createHostSettle`)
+				s.detail(
+					forced.length === 0
+						? `${plural(running.length, "machine")} stopped: ${running.join(", ")}`
+						: `${plural(running.length, "machine")} stopped: ${running.join(", ")}; ${forced.join(", ")} forced off after 3 minutes`,
+				);
+			});
+		} catch (error) {
+			return installedButFailed(
+				"the machines could not be stopped",
+				error,
+				await startAgain(),
+			);
+		}
+		if (signal.aborted) return await cancelled();
+
+		// The machines took up to three minutes to stop: a backup or a build may have started meanwhile, and would be cut off.
+		const blockerNow = await d.rebootBlocker();
+		if (signal.aborted) return await cancelled();
+		if (blockerNow !== null) return rebootWaits(blockerNow, await startAgain());
+
+		d.audit("autoupdate.host.reboot", "host");
+		// The boot is named in the step: the next start compares it with its own (a clock that was corrected after the boot
+		// cannot tell a reboot from none).
+		const bootBefore = d.bootId();
+		rec.leave(
+			"Reboot",
+			bootBefore
+				? `Waiting for the host to restart (boot ${bootBefore})`
+				: "Waiting for the host to restart",
+		);
+		try {
+			await d.reboot();
+		} catch (error) {
+			return installedButFailed(
+				"the reboot could not be started",
+				error,
+				await startAgain(),
+			);
+		}
+		// neo stops with the host: the run stays open, and the next start settles it (`createHostSettle`).
+		await d.sleep(REBOOT_WAIT_MS, signal);
+		if (signal.aborted)
+			return {
+				outcome: "updated",
+				summary: "The host is restarting",
+				leaveOpen: true,
+			};
+		const note = await startAgain();
+		return {
+			outcome: "failed",
+			summary: cut(`The reboot did not happen${note ? `. ${note}` : ""}`),
+			level: "warn",
+		};
+	};
+}
+
+export interface HostSettleDeps {
+	/** When the host booted (epoch milliseconds). */
+	bootedAt(): number;
+	setSteps(runId: string, steps: RunStep[]): void;
+	clock(): number;
+	/** The boot id now (see `HostPipelineDeps.bootId`). */
+	bootId(): string | null;
+	/** The state of a machine now (null when it is not known: it is then treated as off). */
+	machineState(name: string): MachineState | null;
+	/** Starts these machines (a host that did not reboot, all of them off); answers the ones that started. */
+	startMachines(names: string[]): Promise<string[]>;
+	/** Resumes these machines (paused or suspended after a neo restart); answers the ones that run again. */
+	resumeMachines(names: string[]): Promise<string[]>;
+}
+
+const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * The machines the `Stop machines` step stopped: its detail reads `Stopping: a, b` while they go down, `N machines stopped: a,
+ * b[; c forced off ...]` when they are down, and `Cancelled while the machines were stopping: a, b` after a cancel.
+ */
+function stoppedMachines(steps: RunStep[]): { names: string[]; cut: boolean } {
+	const step = steps.find((s) => s.name === "Stop machines");
+	const detail = step?.detail ?? "";
+	// The recorder keeps 500 characters: the last name of a detail that long may be the start of another name (`web-2` read as
+	// `web`), and starting that machine would be wrong. It is left out, and the owner is told.
+	const cut = detail.length >= MAX_DETAIL;
+	const m = /stopp(?:ed|ing): ([^;]*)/i.exec(detail);
+	const names = (m?.[1] ?? "")
+		.split(", ")
+		.map((n) => n.trim())
+		.filter((n) => MACHINE_NAME.test(n));
+	return { names: cut ? names.slice(0, -1) : names, cut };
+}
+
+/**
+ * Closes a host run that was left open by a reboot. The host has booted after the `Reboot` step began: the update is done.
+ * Otherwise the reboot did not happen. Any other open run is left to the default (interrupted).
+ */
+export function createHostSettle(
+	d: HostSettleDeps,
+): (
+	run: RunRow,
+	ctx?: { live: boolean },
+) => Promise<PipelineResult | null | "wait"> {
+	return async (run, ctx = { live: false }) => {
+		const steps = run.steps;
+		const last = steps.at(-1);
+		/** Starts the machines the run turned off, and says what came of it ("" when none was named and the list is whole). */
+		const startStopped = async (): Promise<string> => {
+			const { names, cut: listCut } = stoppedMachines(steps);
+			const cutNote =
+				"More machines may have been stopped than can be read back: check that none is off.";
+			if (names.length === 0) return listCut ? cutNote : "";
+			// Only a machine that is off is started: one that already runs again (the cancelled run started it) is no failure, and
+			// one that is still going down (or crashed) cannot be started yet.
+			const stateOf = (name: string): MachineState | null => {
+				try {
+					return d.machineState(name);
+				} catch {
+					return null;
+				}
+			};
+			const off = names.filter((n) => {
+				const s = stateOf(n);
+				return s === null || s === "stopped";
+			});
+			const notOff = names.filter((n) => {
+				const s = stateOf(n);
+				return s === "stopping" || s === "crashed";
+			});
+			// A machine that is paused was running when the run stopped it: it is resumed, and named. `resume` does not wake a
+			// suspended one (power management: the machine service refuses it), so that one is named with what to do.
+			const frozen = names.filter((n) => stateOf(n) === "paused");
+			const asleep = names.filter((n) => stateOf(n) === "suspended");
+			const started =
+				off.length > 0
+					? await d.startMachines(off).catch(() => [] as string[])
+					: [];
+			const failed = off.filter((n) => !started.includes(n));
+			const resumed =
+				frozen.length > 0
+					? await d.resumeMachines(frozen).catch(() => [] as string[])
+					: [];
+			const notResumed = frozen.filter((n) => !resumed.includes(n));
+			return [
+				listCut ? cutNote : "",
+				started.length > 0
+					? `The machines were started again: ${started.join(", ")}.`
+					: "",
+				failed.length > 0
+					? `${failed.join(", ")} could not be started again.`
+					: "",
+				resumed.length > 0
+					? `The machines were resumed: ${resumed.join(", ")}.`
+					: "",
+				notResumed.length > 0
+					? `${notResumed.join(", ")} could not be resumed; check ${notResumed.length === 1 ? "it" : "them"}.`
+					: "",
+				...asleep.map(
+					(n) => `${n} is suspended; wake it (resuming does not apply).`,
+				),
+				...notOff.map((n) =>
+					stateOf(n) === "crashed"
+						? `${n} has crashed; switch it off, then start it.`
+						: `${n} is still shutting down; start it when it is off.`,
+				),
+			]
+				.filter(Boolean)
+				.join(" ");
+		};
+		// neo stopped while the machines went down, or after they were down and before the reboot began: the machines the run
+		// turned off are on again, and the run says the reboot did not happen.
+		if (last?.name === "Stop machines") {
+			const note = await startStopped();
+			const now = d.clock();
+			if (last.state === "running")
+				d.setSteps(
+					run.id,
+					steps.map((s) =>
+						s === last ? { ...s, state: "failed", endedAt: now } : s,
+					),
+				);
+			return {
+				outcome: "failed",
+				summary: cut(
+					`Interrupted: neod restarted, and the reboot did not happen.${note ? ` ${note}` : ""}`,
+				),
+				level: "warn",
+				// the update is installed and the reboot is still needed: the owner is told
+				rebootWaiting: true,
+			};
+		}
+		if (last?.name !== "Reboot" || last.state !== "running") return null;
+		const now = d.clock();
+		// The boot id the run saw at the Reboot step is the safest witness; the clock (now minus the uptime) is the fallback.
+		const before = /\(boot ([0-9a-f-]{36})\)/.exec(last.detail ?? "")?.[1];
+		const bootNow = d.bootId();
+		const rebooted =
+			before && bootNow ? before !== bootNow : d.bootedAt() > last.startedAt;
+		// A tick sees the run open while neo is alive: the run was left open because its job was cancelled during the wait. The
+		// host may still be going down (the helper took the reboot a moment ago): give it the time the pipeline itself waits.
+		if (ctx.live && !rebooted && now - last.startedAt < REBOOT_WAIT_MS)
+			return "wait";
+		const patched: RunStep[] = steps.map((s) =>
+			s === last
+				? {
+						...s,
+						state: rebooted ? "done" : "failed",
+						endedAt: now,
+						detail: rebooted
+							? "The host restarted"
+							: "The reboot did not happen",
+					}
+				: s,
+		);
+		d.setSteps(run.id, patched);
+		if (rebooted) return { outcome: "updated", summary: "The host restarted" };
+		// The machines were stopped for a reboot that did not come: they run again.
+		const note = await startStopped();
+		return {
+			outcome: "failed",
+			summary: cut(`The reboot did not happen${note ? `. ${note}` : ""}`),
+			level: "warn",
+		};
+	};
+}

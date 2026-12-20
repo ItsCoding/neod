@@ -1,0 +1,202 @@
+import type { AttentionItem } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { stackNasWanted } from "../db/schema.js";
+import { stackHref } from "./attention.js";
+import {
+	depKey,
+	type StackStorageDep,
+	type StorageGates,
+} from "./storage-gate.js";
+
+// 3.18: stacks that depend on storage that is not always there (a NAS share) and what happens when it goes and comes back.
+//
+// "Wanted" is neo's memory that the owner wants the stack running while it depends on such storage: set when the stack
+// was seen running (or the owner asked to run it and was refused), cleared when the owner stops, downs or deletes it.
+// It is what lets neo start the stack after a reboot that came up before the share did, without ever starting a stack
+// the owner stopped. Containers are never stopped by neo when a share stalls: a hard NFS mount blocks I/O instead of
+// losing data.
+
+/** The persisted "wanted running" marks. */
+export class NasWanted {
+	constructor(
+		private readonly db: Db,
+		private readonly clock: () => number,
+	) {}
+
+	mark(stackId: string): void {
+		this.db
+			.insert(stackNasWanted)
+			.values({ stackId, since: this.clock() })
+			.onConflictDoNothing()
+			.run();
+	}
+
+	clear(stackId: string): void {
+		this.db
+			.delete(stackNasWanted)
+			.where(eq(stackNasWanted.stackId, stackId))
+			.run();
+	}
+
+	has(stackId: string): boolean {
+		return (
+			this.db
+				.select()
+				.from(stackNasWanted)
+				.where(eq(stackNasWanted.stackId, stackId))
+				.get() !== undefined
+		);
+	}
+}
+
+export interface WatchHost {
+	/** The stacks that were deployed. */
+	stacks(): { id: string; name: string }[];
+	/** The storage dependencies of a stack (its host paths through the gates). */
+	depsOf(stackId: string): Promise<StackStorageDep[]>;
+	containers(name: string): Promise<{ total: number; running: number }>;
+	busy(name: string): boolean;
+	/** `stack.action up`. */
+	up(name: string): Promise<unknown>;
+}
+
+export interface NasWatchDeps {
+	gates: StorageGates;
+	wanted: NasWanted;
+	host: WatchHost;
+	clock: () => number;
+	/** Default 30 s. */
+	intervalMs?: number;
+	/** The pause between two tries to start the same stack; default 2 minutes. */
+	retryMs?: number;
+	onError?: (error: unknown) => void;
+}
+
+export class NasWatch {
+	private timer: NodeJS.Timeout | null = null;
+	private off: (() => void) | null = null;
+	private running = false;
+	private again = false;
+	/** stack id -> why it waits (it is wanted, not running, and a dependency is not ready) */
+	private readonly waiting = new Map<string, string>();
+	/** stack name -> items for stacks that run on storage that does not answer */
+	private stalled: AttentionItem[] = [];
+	private readonly tried = new Map<string, number>();
+
+	constructor(private readonly d: NasWatchDeps) {}
+
+	start(): void {
+		if (this.timer) return;
+		this.timer = setInterval(
+			() => void this.tick(),
+			this.d.intervalMs ?? 30_000,
+		);
+		this.timer.unref?.();
+		this.off = this.d.gates.onReady(() => void this.tick());
+		void this.tick();
+	}
+
+	stop(): void {
+		if (this.timer) clearInterval(this.timer);
+		this.timer = null;
+		this.off?.();
+		this.off = null;
+	}
+
+	/** True while the stack is wanted, not running, and waits for storage. */
+	isWaiting(stackId: string): boolean {
+		return this.waiting.has(stackId);
+	}
+
+	/** A deploy or start was refused because storage is not there: remember that the owner wants it running. */
+	refused(stackId: string, message: string): void {
+		this.d.wanted.mark(stackId);
+		this.waiting.set(stackId, message);
+	}
+
+	attention(): AttentionItem[] {
+		return this.stalled;
+	}
+
+	/** One pass; a pass that is asked for while another runs is run once more after it. */
+	async tick(): Promise<void> {
+		if (this.running) {
+			this.again = true;
+			return;
+		}
+		this.running = true;
+		try {
+			do {
+				this.again = false;
+				await this.pass();
+			} while (this.again);
+		} catch (error) {
+			this.d.onError?.(error);
+		} finally {
+			this.running = false;
+		}
+	}
+
+	private async pass(): Promise<void> {
+		const stalled: AttentionItem[] = [];
+		const live = new Set<string>();
+		for (const stack of this.d.host.stacks()) {
+			live.add(stack.id);
+			// A deploy, an action, a backup or a restore is under way: what the containers show now is not the owner's wish
+			// (a stop leaves the container running for seconds, and a pass then would mark the stack wanted again).
+			if (this.d.host.busy(stack.name)) continue;
+			try {
+				const deps = await this.d.host.depsOf(stack.id);
+				if (deps.length === 0) {
+					this.waiting.delete(stack.id);
+					continue;
+				}
+				const { total, running } = await this.d.host.containers(stack.name);
+				const bad = await this.d.gates.firstNotReady(deps, { start: false });
+				if (running > 0) {
+					this.d.wanted.mark(stack.id);
+					this.waiting.delete(stack.id);
+					if (bad)
+						stalled.push({
+							id: `stack-nas-stalled:${stack.name}`,
+							level: "warn",
+							title: `${stack.name} uses ${describe(bad.dep)}, which is not answering`,
+							detail:
+								"neod does not stop the containers: a hard NFS mount blocks reads and writes until the NAS answers again.",
+							href: stackHref(stack.name, "storage"),
+						});
+					if (!bad && total > running) await this.bringUp(stack.name, stack.id);
+					continue;
+				}
+				if (!this.d.wanted.has(stack.id)) {
+					this.waiting.delete(stack.id);
+					continue;
+				}
+				if (bad) {
+					this.waiting.set(stack.id, bad.message);
+					continue;
+				}
+				this.waiting.delete(stack.id);
+				await this.bringUp(stack.name, stack.id);
+			} catch (error) {
+				this.d.onError?.(error);
+			}
+		}
+		for (const id of this.waiting.keys())
+			if (!live.has(id)) this.waiting.delete(id);
+		this.stalled = stalled;
+	}
+
+	private async bringUp(name: string, id: string): Promise<void> {
+		if (this.d.host.busy(name)) return;
+		const last = this.tried.get(id);
+		const now = this.d.clock();
+		if (last !== undefined && now - last < (this.d.retryMs ?? 120_000)) return;
+		this.tried.set(id, now);
+		await this.d.host.up(name);
+	}
+}
+
+const describe = (dep: StackStorageDep): string =>
+	dep.kind === "nas" ? `NAS ${dep.share}` : depKey(dep);

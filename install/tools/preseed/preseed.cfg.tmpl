@@ -1,0 +1,112 @@
+# Debian 13 (trixie) unattended install, rendered by install/tools/neo-reinstall-debian.sh. Lives in the initrd as
+# /preseed.cfg (the file is not kept anywhere else; /boot/neo-reinstall/initrd.gz is mode 0600). Values written as at-at-NAME-at-at are
+# validated by the tool before they get here. The password is only a crypt(3) hash.
+
+# ---- installer behaviour: no questions, no screen needed ----
+d-i debconf/priority string critical
+d-i debian-installer/quiet boolean false
+d-i debian-installer/splash boolean false
+
+# ---- locale, keyboard, clock ----
+d-i debian-installer/locale string @@LOCALE@@
+d-i debian-installer/language string en
+d-i debian-installer/country string @@COUNTRY@@
+d-i keyboard-configuration/xkb-keymap select @@KEYMAP@@
+d-i keyboard-configuration/toggle select No toggling
+d-i clock-setup/utc boolean true
+d-i time/zone string @@TIMEZONE@@
+d-i clock-setup/ntp boolean true
+
+# ---- network: DHCP on the wired NIC (the installer skips Wi-Fi interfaces that have no link) ----
+d-i netcfg/choose_interface select @@INSTALLER_NIC@@
+d-i netcfg/disable_autoconfig boolean false
+d-i netcfg/link_wait_timeout string 30
+d-i netcfg/dhcp_timeout string 60
+d-i netcfg/dhcpv6_timeout string 5
+d-i netcfg/get_hostname string @@HOSTNAME@@
+d-i netcfg/get_domain string
+d-i netcfg/hostname string @@HOSTNAME@@
+d-i netcfg/wireless_wep string
+# Realtek NIC firmware comes in the initrd (an extra archive appended by the tool); never stop to ask for it.
+d-i hw-detect/load_firmware boolean true
+
+# ---- mirror ----
+d-i mirror/country string manual
+d-i mirror/protocol string http
+d-i mirror/http/hostname string @@MIRROR_HOST@@
+d-i mirror/http/directory string @@MIRROR_DIR@@
+d-i mirror/http/proxy string
+d-i mirror/suite string trixie
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/non-free boolean false
+d-i apt-setup/contrib boolean false
+d-i apt-setup/cdrom/set-first boolean false
+
+# ---- accounts: one login user with sudo, root has no password ----
+d-i passwd/root-login boolean false
+d-i passwd/make-user boolean true
+d-i passwd/user-fullname string @@USER@@
+d-i passwd/username string @@USER@@
+d-i passwd/user-password-crypted password @@PASSWORD_HASH@@
+d-i passwd/user-uid string 1000
+d-i user-setup/encrypt-home boolean false
+
+# ---- disk: ONLY the chosen SSD. partman/early_command (select-disk.sh) re-checks it and overwrites partman-auto/disk
+# with the kernel name it has just verified; if any check fails it reboots BEFORE anything is written. ----
+d-i partman/early_command string sh /neo/select-disk.sh
+d-i partman-auto/disk string @@PARTMAN_DISK@@
+d-i partman-auto/method string regular
+d-i partman-auto/purge_lvm_from_device boolean true
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-lvm/device_remove_lvm_span boolean false
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-md/confirm boolean true
+d-i partman-md/confirm_nooverwrite boolean true
+d-i partman-partitioning/default_label string gpt
+d-i partman-partitioning/choose_label string gpt
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/default_filesystem string ext4
+# GPT: 1 GiB EFI system partition (/boot/efi), the rest one ext4 root. No swap partition (late.sh makes a swapfile).
+d-i partman-auto/expert_recipe string                              \
+      neo-root ::                                                  \
+              1024 1024 1024 free                                  \
+                      $iflabel{ gpt }                              \
+                      $reusemethod{ }                              \
+                      method{ efi }                                \
+                      format{ }                                    \
+              .                                                    \
+              4096 100000 1000000000 ext4                          \
+                      method{ format } format{ }                   \
+                      use_filesystem{ } filesystem{ ext4 }         \
+                      mountpoint{ / }                              \
+              .
+d-i partman-basicfilesystems/no_swap boolean false
+d-i partman/choose_partition select finish
+d-i partman/confirm boolean true
+d-i partman/confirm_nooverwrite boolean true
+
+# ---- boot loader: UEFI GRUB on the new ESP, plus the removable-media fallback path so that a stale NVRAM entry of the
+# old system does not matter ----
+d-i grub-installer/only_debian boolean false
+d-i grub-installer/with_other_os boolean false
+d-i grub-installer/force-efi-extra-removable boolean true
+d-i grub-installer/update-nvram boolean true
+
+# ---- packages ----
+tasksel tasksel/first multiselect standard, ssh-server
+d-i pkgsel/include string sudo openssh-server curl ca-certificates
+d-i pkgsel/upgrade select safe-upgrade
+d-i pkgsel/update-policy select none
+popularity-contest popularity-contest/participate boolean false
+
+# ---- the rest (keys, sudoers, swapfile, firmware-realtek, marker) is /neo/late.sh ----
+d-i preseed/early_command string sh /neo/early.sh
+d-i preseed/late_command string sh /neo/late.sh
+
+# ---- finish: reboot by itself into the new system ----
+d-i finish-install/reboot_in_progress note
+d-i debian-installer/exit/halt boolean false
+d-i debian-installer/exit/poweroff boolean false
+d-i cdrom-detect/eject boolean false

@@ -1,0 +1,23 @@
+/* The names the vendored Plate components use (shadcn style: bg-popover, text-muted-foreground, ring-ring, ...) mapped onto
+   neo's tokens, so the components keep working without a second palette. `accent` is not aliased: neo's `accent` is its blue,
+   and the components' hover tint is written as `bg-hover` where they say `bg-accent`. */
+@theme inline {
+	--color-background: var(--bg);
+	--color-foreground: var(--fg);
+	--color-popover: var(--raised);
+	--color-popover-foreground: var(--fg);
+	--color-muted: var(--surface-2);
+	--color-muted-foreground: var(--fg-2);
+	--color-primary: var(--accent);
+	--color-primary-foreground: var(--on-accent);
+	--color-secondary: var(--surface-2);
+	--color-secondary-foreground: var(--fg);
+	--color-destructive: var(--bad);
+	--color-border: var(--line);
+	--color-input: var(--line-2);
+	--color-ring: var(--accent);
+	--color-brand: var(--accent);
+}
+
+/* The `dark:` variant follows neo's theme attribute (dark is the default, light sets data-theme="light"). */
+@custom-variant dark (&:where(html:not([data-theme="light"]) *));

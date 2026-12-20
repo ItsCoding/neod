@@ -1,0 +1,35 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default",
+			"ipam": {}
+		}
+	},
+	"services": {
+		"web": {
+			"command": ["httpd", "-f", "-p", "8080"],
+			"entrypoint": null,
+			"environment": {
+				"GREETING": "hello"
+			},
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			},
+			"volumes": [
+				{
+					"type": "volume",
+					"source": "data",
+					"target": "/data",
+					"volume": {}
+				}
+			]
+		}
+	},
+	"volumes": {
+		"data": {
+			"name": "fixture_data"
+		}
+	}
+}

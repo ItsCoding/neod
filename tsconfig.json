@@ -1,0 +1,10 @@
+{
+	"files": [],
+	"references": [
+		{ "path": "packages/shared" },
+		{ "path": "packages/host" },
+		{ "path": "packages/catalog" },
+		{ "path": "apps/server" },
+		{ "path": "apps/web" }
+	]
+}

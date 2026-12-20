@@ -1,0 +1,77 @@
+# neo Drop's public service: the only part of Drop that the internet reaches (through Caddy's tunnel server and Cloudflare). It serves
+# the pages of the links, proxies downloads and uploads, and holds nothing: no database, no Drop file, no secret. Everything it knows
+# comes from neo over one unix socket (/run/neo-drop/api.sock), which only the group neo-drop can open.
+#
+# A throwaway user (DynamicUser): it owns no file, and on the file system it can read only what is world-readable (its own code under
+# /opt/neo).
+#
+# How Caddy reaches it: neo-drop-public.socket (/run/neo-drop-public.sock, owner neo-caddy, mode 0600) is the listening socket. systemd
+# makes it, Caddy dials it (unix//run/neo-drop-public.sock), and systemd passes it to this service as a file descriptor (LISTEN_FDS).
+# So the service needs no port and makes no socket: nothing but the user of Caddy can connect to it, and the guest's address comes
+# in X-Forwarded-For from that one peer (drop/public/server.ts: a connection with no IP peer).
+#
+# What it can reach: no IP address at all, and no other socket of the host. A remote-code-execution bug here finds
+#  - no loopback TCP: PrivateNetwork=yes (a network namespace of its own, with a loopback nobody else listens on), IPAddressDeny=any
+#    with no allow list, and RestrictAddressFamilies=AF_UNIX (so neo's 127.0.0.1:8080, where a made-up X-Forwarded-For would lift the
+#    per-address limits, and the other loopback services are out of reach; abstract unix sockets belong to the network namespace, so
+#    the host's are out of reach too);
+#  - no socket under /run but one: /run is an empty file system, and /run/neo-drop (only api.sock in it is the service's: group neo-drop,
+#    the rest is neo's, mode 0700 or 0600) is bound into it read-only. D-Bus, journald's sockets, libvirt, Docker and the service-auth
+#    socket are not there. The log needs none of them: systemd connects stdout and stderr to the journal before it starts the process.
+# neo makes api.sock; /run/neo-drop is group neo-drop and setgid (made by systemd-tmpfiles, install/tmpfiles/neo-drop.conf), so the
+# socket is group neo-drop, mode 0660.
+[Unit]
+Description=neod Drop public service (links for guests)
+After=neo.service neo-drop-public.socket
+Requires=neo-drop-public.socket
+# No Wants=/Requires= on neo.service: a guest request that starts this service must never start neo (see the socket unit). After=
+# only orders the start when both are started together.
+PartOf=neo.service
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=neo-drop
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/drop/public/main.js
+Environment=NEO_DROP_API_SOCKET=/run/neo-drop/api.sock
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+# The sandbox (DynamicUser already implies a private /tmp, a read-only file system and no new privileges).
+ProtectSystem=strict
+ProtectHome=yes
+# A throwaway user still reads whatever is world-readable. The places where the owner's data lives (the shares under /mnt, /srv,
+# /media; the state of services under /var/lib) are hidden by empty read-only file systems, so a remote-code-execution bug in this
+# internet-facing process finds nothing of the owner's there. PrivateDevices=yes leaves the host's /dev/shm (POSIX shared memory) in the
+# private /dev: hidden too. /run is empty but for neo's folder: the source of the bind has no "-" on purpose, a start without it fails
+# and is tried again (Restart=) rather than runs with nothing to talk to.
+TemporaryFileSystem=/dev/shm:ro /run:ro /mnt:ro /srv:ro /media:ro /var/lib:ro /var/log:ro /var/cache:ro /var/spool:ro /var/mail:ro /var/backups:ro
+BindReadOnlyPaths=/run/neo-drop
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+MemoryMax=256M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,5 @@
+services:
+  agent:
+    image: busybox:1.37
+    privileged: true
+    command: ["sleep", "3600"]

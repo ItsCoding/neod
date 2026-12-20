@@ -1,0 +1,43 @@
+/* Additions on top of the click-dummy component CSS (components.css) needed by the React port. */
+@layer components {
+	/* A window in the background or without focus keeps nothing moving (lib/idle.ts sets `data-idle` on the root): Chrome keeps
+	   compositing a window that is still visible behind another one, and every running animation costs the GPU process.
+	   Animations are ENDED, not paused: a paused animation sits at its first keyframe, and most entry animations (windows,
+	   toasts, dialogs, sheets) start at opacity 0 or off screen, so what mounts while idle would stay invisible. With no duration
+	   every animation jumps to its final state (entry animations: shown; loops: their resting style), animationend still fires. */
+	html[data-idle] *,
+	html[data-idle] *::before,
+	html[data-idle] *::after {
+		animation-duration: 0s !important;
+		animation-delay: 0s !important;
+		animation-iteration-count: 1 !important;
+	}
+	/* Radix positions menus and tooltips itself; the dummy's fixed positioning must not fight it. */
+	.menu.rx {
+		position: relative;
+		left: auto;
+		top: auto;
+	}
+	.tip.rx {
+		position: relative;
+	}
+	/* ResponsiveTable renders only one of its two layouts (matchMedia), so never hide it with CSS. */
+	.rt .rt-list,
+	.rt .rt-table {
+		display: block;
+	}
+	.menu-item[data-disabled] {
+		opacity: 0.4;
+		pointer-events: none;
+	}
+	.menu-item[data-highlighted] {
+		background: var(--hover);
+		outline: 0;
+	}
+	.menu-item[data-highlighted] .i {
+		color: var(--fg);
+	}
+	.chart:focus-visible {
+		outline-offset: 2px;
+	}
+}

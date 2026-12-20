@@ -1,0 +1,58 @@
+[Unit]
+Description=neod private DNS on the LAN address (dnsmasq, LAN mode)
+Documentation=man:dnsmasq(8)
+After=network-online.target
+Wants=network-online.target
+# neo writes this file when the owner switches the LAN DNS on (LAN mode, card 2b.4) and removes it when they switch it
+# off, so a unit that is enabled but not wanted does not start (also not at boot).
+ConditionPathExists=/var/lib/neo-gateway/dns/lan.conf
+
+# dnsmasq answers the owner's zone (<sub>.<base>) itself and forwards every other name to the upstream resolvers neo names
+# (stop-dns-rebind, no private answers from outside the zone). The configuration comes from neo only
+# (apps/server/src/dns/render.ts); this unit reads it.
+#
+# What this unit allows (the reviewers' list):
+#   - its own user, neo-dns, no login shell, no group other than its own (neo writes the file through the setgid
+#     directory /var/lib/neo-gateway/dns, which belongs to the group neo-dns);
+#   - one capability, to bind port 53; no other capability exists in the bounding set (bind-dynamic needs no more);
+#   - the file system is read-only; /home, /tmp, /var/lib/neo and /etc/neo are not visible to it;
+#   - no address family but IP, netlink (interface changes) and unix (the journal).
+
+[Service]
+Type=simple
+User=neo-dns
+Group=neo-dns
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/var/lib/neo-gateway/dns/lan.conf --pid-file=
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/neo -/etc/neo -/var/lib/neo-caddy -/var/lib/neo-gateway/caddy
+ReadOnlyPaths=/var/lib/neo-gateway/dns
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,43 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default",
+			"ipam": {}
+		}
+	},
+	"services": {
+		"box": {
+			"cap_add": ["NET_ADMIN"],
+			"cgroup_parent": "neo.slice",
+			"command": ["sleep", "3600"],
+			"devices": [
+				{
+					"source": "/dev/null",
+					"target": "/dev/null",
+					"permissions": "rwm"
+				}
+			],
+			"entrypoint": null,
+			"image": "busybox:1.37",
+			"ipc": "host",
+			"networks": {
+				"default": null
+			},
+			"pid": "host",
+			"security_opt": ["seccomp=unconfined"],
+			"sysctls": {
+				"net.ipv4.ip_forward": "1"
+			},
+			"userns_mode": "host",
+			"ports": [
+				{
+					"mode": "ingress",
+					"target": 80,
+					"published": "8080",
+					"protocol": "tcp"
+				}
+			]
+		}
+	}
+}

@@ -1,0 +1,137 @@
+/* Network Overview: the graph and the status strip. Prefix .net- ; tokens only. */
+.net-graph {
+	position: relative;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--surface);
+	overflow: hidden;
+}
+.net-graph-svg {
+	display: block;
+	width: 100%;
+	touch-action: none;
+	cursor: grab;
+	user-select: none;
+}
+.net-graph-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px;
+	border-bottom: 1px solid var(--line);
+}
+.net-graph-tools {
+	display: flex;
+	flex-shrink: 0;
+	gap: 6px;
+}
+.net-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 14px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.net-legend-line {
+	display: inline-block;
+	width: 26px;
+	border-top: 1.5px solid var(--line-2);
+}
+.net-legend-blocked {
+	border-top: 1.5px dashed var(--bad);
+}
+.net-legend li {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.net-edge {
+	fill: none;
+	stroke: var(--line-2);
+	stroke-width: 1.5;
+}
+.net-edge-blocked {
+	stroke: var(--bad);
+	stroke-dasharray: 5 4;
+}
+.net-node {
+	outline: none;
+}
+.net-node-box {
+	fill: var(--surface-2);
+	stroke: var(--line-2);
+	stroke-width: 1;
+}
+.net-node:hover .net-node-box {
+	fill: var(--hover);
+}
+.net-node:focus-visible .net-node-box {
+	stroke: var(--accent);
+	stroke-width: 2;
+}
+.net-node-label {
+	fill: var(--fg);
+	font-size: 12px;
+	font-weight: 600;
+}
+.net-node-sub {
+	fill: var(--fg-2);
+	font-size: 10.5px;
+}
+.net-node-dot {
+	fill: var(--fg-3);
+}
+.net-node-up .net-node-dot {
+	fill: var(--ok);
+}
+.net-node-down .net-node-dot {
+	fill: var(--bad);
+}
+.net-node-off .net-node-dot {
+	fill: none;
+	stroke: var(--fg-3);
+	stroke-width: 1.5;
+}
+.net-node-off .net-node-label,
+.net-node-off .net-node-sub {
+	fill: var(--fg-2);
+}
+.net-node-more .net-node-box {
+	stroke-dasharray: 4 3;
+}
+
+.net-strip {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 20px;
+	align-items: center;
+}
+.net-strip a {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 10px;
+	color: inherit;
+	text-decoration: none;
+}
+.net-strip a:hover {
+	text-decoration: underline;
+}
+.net-note {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	align-items: center;
+	margin: 0;
+}
+.net-graph-skeleton {
+	min-height: 480px;
+	padding: 8px;
+}
+.net-graph-skeleton .skel-block {
+	height: 464px;
+}

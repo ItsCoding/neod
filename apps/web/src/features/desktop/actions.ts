@@ -1,0 +1,82 @@
+import { buildDockModel, dockClickAction, openApp } from "./dock-model";
+import { toggleFrameFullscreen } from "./fullscreen";
+import type { ShortcutAction } from "./keyboard";
+import type { AppDef } from "./registry";
+import type { DesktopController } from "./store";
+import type { DesktopState, Win } from "./types";
+
+export function focusedWindow(state: DesktopState): Win | undefined {
+	return state.focused ? state.windows[state.focused] : undefined;
+}
+
+/** Runs a keyboard shortcut against the desktop. The shell supplies what only it can do (launcher, dialogs). */
+export function runShortcut(
+	controller: DesktopController,
+	action: ShortcutAction,
+	ctx: {
+		apps: readonly AppDef[];
+		openLauncher(): void;
+		openShortcuts(): void;
+		/** App Drawer (M9); the launcher stands in until it exists. */
+		openDrawer?(): void;
+		/** Overrides the default: browser full screen of the focused window. */
+		fullscreen?(): void;
+	},
+) {
+	const { store } = controller;
+	const state = store.getState();
+	const current = focusedWindow(state);
+	switch (action.type) {
+		case "launcher":
+			return ctx.openLauncher();
+		case "shortcuts":
+			return ctx.openShortcuts();
+		case "drawer":
+			return (ctx.openDrawer ?? ctx.openLauncher)();
+		case "fullscreen":
+			// Browser full screen of the focused window (the console's second way to fill the screen, spec 9.7).
+			if (ctx.fullscreen) return ctx.fullscreen();
+			if (current) toggleFrameFullscreen(current.id);
+			return;
+		case "close":
+			if (current) void controller.requestClose(current.id);
+			return;
+		case "minimize":
+			if (current) store.dispatch({ type: "minimize", id: current.id });
+			return;
+		case "zoom":
+			if (current) store.dispatch({ type: "toggleMaximize", id: current.id });
+			return;
+		case "tile":
+			if (current) {
+				store.dispatch({ type: "tile", id: current.id, zone: action.zone });
+			}
+			return;
+		case "cycle":
+			store.dispatch({ type: "cycle", dir: action.dir });
+			return;
+		case "go": {
+			// An app this host does not have (the Backups app without its feature) is nothing.
+			const app = ctx.apps.find((candidate) => candidate.id === action.app);
+			if (!app || app.hidden) return;
+			// A window of the app that is open comes forward as it is (its screen stays); otherwise the app opens at its start page.
+			const own = Object.values(state.windows)
+				.filter((win) => win.app === app.id)
+				.sort((a, b) => state.order.indexOf(b.id) - state.order.indexOf(a.id));
+			const top = own.find((win) => win.state !== "minimized") ?? own[0];
+			if (top) store.dispatch({ type: "focus", id: top.id });
+			else openApp(controller, app);
+			return;
+		}
+		case "dock": {
+			const entry = buildDockModel(state, ctx.apps, controller.pins.get()).apps[
+				action.index
+			];
+			if (!entry) return;
+			const click = dockClickAction(state, entry);
+			// The keyboard never minimizes: pressing the number of the focused app keeps it focused.
+			if (click.type === "open") openApp(controller, entry.app);
+			else store.dispatch({ type: "focus", id: click.id });
+		}
+	}
+}

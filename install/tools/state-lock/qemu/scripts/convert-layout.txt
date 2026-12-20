@@ -1,0 +1,14 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+date +%s > /tmp/convert-start
+lsblk -r -o NAME,SIZE,TYPE,TRAN,FSTYPE,UUID,PARTUUID,SERIAL,ROTA
+lsblk -D -o NAME,DISC-GRAN,DISC-MAX,DISC-ZERO ${SSD}
+parted -ms ${SSD} unit s print
+printf '%s\n' 'dry run password one 2026' 'dry run password one 2026' 'dry run password one 2026' "convert $(basename ${SSD}2)" '' '' 'the USB is the only copy' '' '' '' '' '' '' '' > /tmp/ans
+#timeout 14000
+neo-convert --root ${SSD}2 --usb $USB < /tmp/ans > /tmp/convert.log 2>&1; echo "CONVERT_RC=$?"
+tail -n 60 /tmp/convert.log
+echo "convert seconds: $(( $(date +%s) - $(cat /tmp/convert-start) ))"
+lsblk -r -o NAME,SIZE,TYPE,PARTLABEL,FSTYPE,PARTUUID
+parted -ms ${SSD} unit s print

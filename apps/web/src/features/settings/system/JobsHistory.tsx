@@ -1,0 +1,144 @@
+import type { JobView } from "@neo/shared";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Empty, Skeleton } from "@/components/ui/empty";
+import { SectionHead } from "@/components/ui/page-header";
+import { RetryButton } from "@/components/ui/retry-button";
+import { type Column, ResponsiveTable, Tile } from "@/components/ui/table";
+import { JobLog } from "@/features/docker/JobLog";
+import { trpcClient } from "@/lib/trpc";
+import { errorText, timeAgo } from "../format";
+import { jobKindLabel } from "./job-kinds";
+
+export const JOBS_LIST_KEY = ["jobs", "list"] as const;
+
+const STATE_LABEL: Record<JobView["state"], string> = {
+	queued: "Queued",
+	running: "Running",
+	succeeded: "Succeeded",
+	failed: "Failed",
+	interrupted: "Interrupted",
+	cancelled: "Cancelled",
+};
+
+type BadgeTone = "info" | "success" | "error" | "neutral";
+
+const STATE_TONE: Record<JobView["state"], BadgeTone> = {
+	queued: "info",
+	running: "info",
+	succeeded: "success",
+	failed: "error",
+	interrupted: "error",
+	cancelled: "neutral",
+};
+
+/** Settings > System > Jobs: the recent jobs, newest first, each with its log. */
+export function JobsHistory() {
+	const jobs = useQuery({
+		queryKey: JOBS_LIST_KEY,
+		queryFn: () => trpcClient.jobs.list.query({}),
+	});
+	const [viewing, setViewing] = useState<JobView>();
+
+	if (jobs.isPending) return <Skeleton kind="rows" lines={3} />;
+	if (jobs.isError)
+		return (
+			<Banner
+				kind="error"
+				title="Could not load the jobs"
+				action={
+					<RetryButton
+						loading={jobs.isFetching}
+						onClick={() => void jobs.refetch()}
+					/>
+				}
+			>
+				{errorText(jobs.error)}
+			</Banner>
+		);
+
+	const rows = [...jobs.data].sort((a, b) => b.createdAt - a.createdAt);
+	const badge = (job: JobView) => (
+		<Badge kind={STATE_TONE[job.state]} dot>
+			{STATE_LABEL[job.state]}
+		</Badge>
+	);
+	const columns: Column<JobView>[] = [
+		{
+			key: "kind",
+			label: "Job",
+			render: (job) => <span className="t13">{jobKindLabel(job.kind)}</span>,
+		},
+		{
+			key: "target",
+			label: "Target",
+			render: (job) => <span className="t12">{job.target ?? "—"}</span>,
+		},
+		{ key: "state", label: "State", width: "130px", render: badge },
+		{
+			key: "started",
+			label: "Started",
+			width: "120px",
+			render: (job) => (
+				<span className="t12 muted">{timeAgo(job.createdAt)}</span>
+			),
+		},
+	];
+
+	return (
+		<section aria-label="Jobs">
+			<SectionHead
+				title="Jobs"
+				desc="Recent work: deploys, machine changes, uploads and updates. Each job keeps its log."
+			/>
+			<ResponsiveTable
+				columns={columns}
+				rows={rows}
+				rowKey={(job) => job.id}
+				menu={(job) => [
+					{
+						label: "View log",
+						icon: "list",
+						onSelect: () => setViewing(job),
+					},
+				]}
+				lead={() => <Tile icon="list" />}
+				title={(job) => jobKindLabel(job.kind)}
+				sub={(job) => job.target ?? ""}
+				trail={badge}
+				empty={
+					<Empty
+						icon="list"
+						title="No jobs yet"
+						text="Work that neod starts shows up here with its log."
+					/>
+				}
+			/>
+			{viewing ? (
+				<JobLogDialog job={viewing} onClose={() => setViewing(undefined)} />
+			) : null}
+		</section>
+	);
+}
+
+function JobLogDialog({ job, onClose }: { job: JobView; onClose: () => void }) {
+	const title = `Log · ${jobKindLabel(job.kind)}`;
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => {
+				if (!open) onClose();
+			}}
+			title={title}
+			icon="list"
+			size="lg"
+			footer={<Button onClick={onClose}>Close</Button>}
+		>
+			<JobLog jobId={job.id} title={title} height={360} />
+		</Dialog>
+	);
+}

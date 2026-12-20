@@ -1,0 +1,177 @@
+device sysfs mounted on /sys with fstype sysfs
+device proc mounted on /proc with fstype proc
+device udev mounted on /dev with fstype devtmpfs
+device devpts mounted on /dev/pts with fstype devpts
+device tmpfs mounted on /run with fstype tmpfs
+device /dev/sda2 mounted on / with fstype ext4
+device securityfs mounted on /sys/kernel/security with fstype securityfs
+device tmpfs mounted on /dev/shm with fstype tmpfs
+device cgroup2 mounted on /sys/fs/cgroup with fstype cgroup2
+device pstore mounted on /sys/fs/pstore with fstype pstore
+device efivarfs mounted on /sys/firmware/efi/efivars with fstype efivarfs
+device bpf mounted on /sys/fs/bpf with fstype bpf
+device systemd-1 mounted on /proc/sys/fs/binfmt_misc with fstype autofs
+device tracefs mounted on /sys/kernel/tracing with fstype tracefs
+device mqueue mounted on /dev/mqueue with fstype mqueue
+device debugfs mounted on /sys/kernel/debug with fstype debugfs
+device hugetlbfs mounted on /dev/hugepages with fstype hugetlbfs
+device tmpfs mounted on /run/lock with fstype tmpfs
+device tmpfs mounted on /run/credentials/systemd-journald.service with fstype tmpfs
+device configfs mounted on /sys/kernel/config with fstype configfs
+device fusectl mounted on /sys/fs/fuse/connections with fstype fusectl
+device systemd-1 mounted on /mnt/neo/docker with fstype autofs
+device systemd-1 mounted on /mnt/neo/movies with fstype autofs
+device systemd-1 mounted on /mnt/neo/nas with fstype autofs
+device tmpfs mounted on /tmp with fstype tmpfs
+device /dev/sda1 mounted on /boot/efi with fstype vfat
+device binfmt_misc mounted on /proc/sys/fs/binfmt_misc with fstype binfmt_misc
+device sunrpc mounted on /run/rpc_pipefs with fstype rpc_pipefs
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0101010101010101010101010101010101010101010101010101010101010101 with fstype overlay
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0202020202020202020202020202020202020202020202020202020202020202 with fstype overlay
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0303030303030303030303030303030303030303030303030303030303030303 with fstype overlay
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0404040404040404040404040404040404040404040404040404040404040404 with fstype overlay
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0505050505050505050505050505050505050505050505050505050505050505 with fstype overlay
+device nsfs mounted on /run/docker/netns/default with fstype nsfs
+device nsfs mounted on /run/docker/netns/060606060606 with fstype nsfs
+device nsfs mounted on /run/docker/netns/070707070707 with fstype nsfs
+device nsfs mounted on /run/docker/netns/080808080808 with fstype nsfs
+device 192.0.2.10:/volume1/Movies mounted on /mnt/neo/movies with fstype nfs statvers=1.1
+	opts:	ro,vers=3,rsize=524288,wsize=524288,namlen=255,acregmin=3,acregmax=60,acdirmin=30,acdirmax=60,hard,nolock,proto=tcp,timeo=150,retrans=3,sec=sys,mountaddr=192.0.2.10,mountvers=3,mountport=52433,mountproto=tcp,local_lock=all
+	age:	808813
+	caps:	caps=0xf,wtmult=4096,dtsize=524288,bsize=0,namlen=255
+	sec:	flavor=1,pseudoflavor=1
+	events:	5857 147303 127 245 2551 3617 151619 0 21 2393158 0 0 5374 0 324 0 0 312 0 0 0 0 0 0 0 0 0 
+	bytes:	777719706006 0 0 0 705855309096 0 172328031 0 
+	RPC iostats version: 1.1  p/v: 100003/3 (nfs)
+	xprt:	tcp 739 1 151 1 4 4277705 4277651 1 83504835 0 1924 56198635 4808099
+	per-op statistics
+	        NULL: 1 1 0 44 24 1 0 1 0
+	     GETATTR: 5859 5859 0 680816 656208 27 2346 2764 0
+	     SETATTR: 0 0 0 0 0 0 0 0 0
+	      LOOKUP: 3670 3670 0 530404 527296 19 1217 1565 2917
+	      ACCESS: 1316 1316 0 153624 157920 4 465 559 0
+	    READLINK: 0 0 0 0 0 0 0 0 0
+	        READ: 2393179 2393197 4 316432804 706161636248 342842 14552301 14950765 0
+	       WRITE: 0 0 0 0 0 0 0 0 0
+	      CREATE: 0 0 0 0 0 0 0 0 0
+	       MKDIR: 0 0 0 0 0 0 0 0 0
+	     SYMLINK: 0 0 0 0 0 0 0 0 0
+	       MKNOD: 0 0 0 0 0 0 0 0 0
+	      REMOVE: 0 0 0 0 0 0 0 0 0
+	       RMDIR: 0 0 0 0 0 0 0 0 0
+	      RENAME: 0 0 0 0 0 0 0 0 0
+	        LINK: 0 0 0 0 0 0 0 0 0
+	     READDIR: 0 0 0 0 0 0 0 0 0
+	 READDIRPLUS: 656 656 0 89140 2165004 2 70178 70238 0
+	      FSSTAT: 35790 35792 0 3578760 3005288 585 16040 78609 13
+	      FSINFO: 2 2 0 200 160 0 0 0 0
+	    PATHCONF: 1 1 0 100 56 0 0 0 0
+	      COMMIT: 0 0 0 0 0 0 0 0 0
+
+device 192.0.2.10:/volume1/docker mounted on /mnt/neo/docker with fstype nfs statvers=1.1
+	opts:	rw,vers=3,rsize=524288,wsize=524288,namlen=255,acregmin=3,acregmax=60,acdirmin=30,acdirmax=60,hard,nolock,proto=tcp,timeo=150,retrans=3,sec=sys,mountaddr=192.0.2.10,mountvers=3,mountport=52433,mountproto=tcp,local_lock=all
+	age:	808813
+	caps:	caps=0xf,wtmult=4096,dtsize=524288,bsize=0,namlen=255
+	sec:	flavor=1,pseudoflavor=1
+	events:	220241 3732303 7309 9353 85879 45089 3934037 4044789 241 1055522 120 48437 57678 33988 69683 151 18868 58570 0 430 4042167 121 0 0 0 0 0 
+	bytes:	160774420096 115197842610 0 0 149709195561 115217732298 36565817 3369751 
+	RPC iostats version: 1.1  p/v: 100003/3 (nfs)
+	xprt:	tcp 739 1 151 1 4 4277705 4277651 1 83504835 0 1924 56198635 4808099
+	per-op statistics
+	        NULL: 1 1 0 44 24 1 0 1 0
+	     GETATTR: 220244 220299 17 26398256 24665580 1303102 61485 1366536 19
+	     SETATTR: 44810 44810 0 6975500 6452640 162 19343 19939 0
+	      LOOKUP: 55392 55392 0 8009812 10818200 1501 31803 34014 22461
+	      ACCESS: 72540 72587 5 8840832 8702800 352515 35515 389052 20
+	    READLINK: 0 0 0 0 0 0 0 0 0
+	        READ: 1055763 1055763 0 139361084 149844375652 28077 3585398 3625632 0
+	       WRITE: 239602 239602 0 115251943980 32585872 245298483 6554856 251855358 0
+	      CREATE: 22135 22135 0 3766796 6286340 933 57925 59259 0
+	       MKDIR: 1017 1017 0 176236 279108 122 1735 1872 12
+	     SYMLINK: 0 0 0 0 0 0 0 0 0
+	       MKNOD: 0 0 0 0 0 0 0 0 0
+	      REMOVE: 21028 21028 0 2938008 3028032 86 51041 51401 0
+	       RMDIR: 1551 1551 0 222968 223344 6 2214 2238 670
+	      RENAME: 10720 10720 0 2308836 2787200 104 52788 52941 0
+	        LINK: 0 0 0 0 0 0 0 0 0
+	     READDIR: 151 151 0 20932 1912220 0 140 144 0
+	 READDIRPLUS: 12381 12381 0 1823560 40181540 49 57803 57998 0
+	      FSSTAT: 71678 71682 0 7173624 6018808 1104 32417 157231 26
+	      FSINFO: 3 3 0 300 240 0 0 1 0
+	    PATHCONF: 1 1 0 100 56 0 0 0 0
+	      COMMIT: 7163 7163 0 953876 916864 433362 62201 495609 0
+
+device nsfs mounted on /run/docker/netns/090909090909 with fstype nsfs
+device tmpfs mounted on /run/credentials/getty@tty1.service with fstype tmpfs
+device 192.0.2.10:/volume1/neo-host mounted on /mnt/neo/nas with fstype nfs statvers=1.1
+	opts:	rw,vers=3,rsize=524288,wsize=524288,namlen=255,acregmin=3,acregmax=60,acdirmin=30,acdirmax=60,hard,nolock,proto=tcp,timeo=150,retrans=3,sec=sys,mountaddr=192.0.2.10,mountvers=3,mountport=52433,mountproto=tcp,local_lock=all
+	age:	808813
+	caps:	caps=0xf,wtmult=4096,dtsize=524288,bsize=0,namlen=255
+	sec:	flavor=1,pseudoflavor=1
+	events:	220241 3732303 7309 9353 85879 45089 3934037 4044789 241 1055522 120 48437 57678 33988 69683 151 18868 58570 0 430 4042167 121 0 0 0 0 0 
+	bytes:	160774420096 115197842610 0 0 149709195561 115217732298 36565817 3369751 
+	RPC iostats version: 1.1  p/v: 100003/3 (nfs)
+	xprt:	tcp 739 1 151 1 4 4277705 4277651 1 83504835 0 1924 56198635 4808099
+	per-op statistics
+	        NULL: 1 1 0 44 24 1 0 1 0
+	     GETATTR: 220244 220299 17 26398256 24665580 1303102 61485 1366536 19
+	     SETATTR: 44810 44810 0 6975500 6452640 162 19343 19939 0
+	      LOOKUP: 55392 55392 0 8009812 10818200 1501 31803 34014 22461
+	      ACCESS: 72540 72587 5 8840832 8702800 352515 35515 389052 20
+	    READLINK: 0 0 0 0 0 0 0 0 0
+	        READ: 1055763 1055763 0 139361084 149844375652 28077 3585398 3625632 0
+	       WRITE: 239602 239602 0 115251943980 32585872 245298483 6554856 251855358 0
+	      CREATE: 22135 22135 0 3766796 6286340 933 57925 59259 0
+	       MKDIR: 1017 1017 0 176236 279108 122 1735 1872 12
+	     SYMLINK: 0 0 0 0 0 0 0 0 0
+	       MKNOD: 0 0 0 0 0 0 0 0 0
+	      REMOVE: 21028 21028 0 2938008 3028032 86 51041 51401 0
+	       RMDIR: 1551 1551 0 222968 223344 6 2214 2238 670
+	      RENAME: 10720 10720 0 2308836 2787200 104 52788 52941 0
+	        LINK: 0 0 0 0 0 0 0 0 0
+	     READDIR: 151 151 0 20932 1912220 0 140 144 0
+	 READDIRPLUS: 12381 12381 0 1823560 40181540 49 57803 57998 0
+	      FSSTAT: 71678 71682 0 7173624 6018808 1104 32417 157231 26
+	      FSINFO: 3 3 0 300 240 0 0 1 0
+	    PATHCONF: 1 1 0 100 56 0 0 0 0
+	      COMMIT: 7163 7163 0 953876 916864 433362 62201 495609 0
+
+device 192.0.2.10:/volume1/neo-host/neo-notes mounted on /var/lib/neonotesnas with fstype nfs statvers=1.1
+	opts:	rw,vers=3,rsize=524288,wsize=524288,namlen=255,acregmin=3,acregmax=60,acdirmin=30,acdirmax=60,hard,nolock,proto=tcp,timeo=150,retrans=3,sec=sys,mountaddr=192.0.2.10,mountvers=3,mountport=52433,mountproto=tcp,local_lock=all
+	age:	808813
+	caps:	caps=0xf,wtmult=4096,dtsize=524288,bsize=0,namlen=255
+	sec:	flavor=1,pseudoflavor=1
+	events:	220241 3732303 7309 9353 85879 45089 3934037 4044789 241 1055522 120 48437 57678 33988 69683 151 18868 58570 0 430 4042167 121 0 0 0 0 0 
+	bytes:	160774420096 115197842610 0 0 149709195561 115217732298 36565817 3369751 
+	RPC iostats version: 1.1  p/v: 100003/3 (nfs)
+	xprt:	tcp 739 1 151 1 4 4277705 4277651 1 83504835 0 1924 56198635 4808099
+	per-op statistics
+	        NULL: 1 1 0 44 24 1 0 1 0
+	     GETATTR: 220244 220299 17 26398256 24665580 1303102 61485 1366536 19
+	     SETATTR: 44810 44810 0 6975500 6452640 162 19343 19939 0
+	      LOOKUP: 55392 55392 0 8009812 10818200 1501 31803 34014 22461
+	      ACCESS: 72540 72587 5 8840832 8702800 352515 35515 389052 20
+	    READLINK: 0 0 0 0 0 0 0 0 0
+	        READ: 1055763 1055763 0 139361084 149844375652 28077 3585398 3625632 0
+	       WRITE: 239602 239602 0 115251943980 32585872 245298483 6554856 251855358 0
+	      CREATE: 22135 22135 0 3766796 6286340 933 57925 59259 0
+	       MKDIR: 1017 1017 0 176236 279108 122 1735 1872 12
+	     SYMLINK: 0 0 0 0 0 0 0 0 0
+	       MKNOD: 0 0 0 0 0 0 0 0 0
+	      REMOVE: 21028 21028 0 2938008 3028032 86 51041 51401 0
+	       RMDIR: 1551 1551 0 222968 223344 6 2214 2238 670
+	      RENAME: 10720 10720 0 2308836 2787200 104 52788 52941 0
+	        LINK: 0 0 0 0 0 0 0 0 0
+	     READDIR: 151 151 0 20932 1912220 0 140 144 0
+	 READDIRPLUS: 12381 12381 0 1823560 40181540 49 57803 57998 0
+	      FSSTAT: 71678 71682 0 7173624 6018808 1104 32417 157231 26
+	      FSINFO: 3 3 0 300 240 0 0 1 0
+	    PATHCONF: 1 1 0 100 56 0 0 0 0
+	      COMMIT: 7163 7163 0 953876 916864 433362 62201 495609 0
+
+device tracefs mounted on /sys/kernel/debug/tracing with fstype tracefs
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a with fstype overlay
+device nsfs mounted on /run/docker/netns/0b0b0b0b0b0b with fstype nsfs
+device overlay mounted on /var/lib/docker/rootfs/overlayfs/0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c with fstype overlay
+device nsfs mounted on /run/docker/netns/0d0d0d0d0d0d with fstype nsfs
+device tmpfs mounted on /run/user/1000 with fstype tmpfs

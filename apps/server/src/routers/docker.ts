@@ -1,0 +1,254 @@
+import {
+	Container,
+	ContainerActionInput,
+	ContainerListInput,
+	DockerInfoView,
+	DockerJobResult,
+	DockerNetwork,
+	DockerVolume,
+	ImageInfo,
+	ImagePruneInput,
+	ImagePruneResult,
+	ImagePullInput,
+	ImageRemoveInput,
+	ImageUpdateInput,
+	LogStreamInput,
+	looksSecret,
+	NeoError,
+	NetworkCreateInput,
+	NetworkRemoveInput,
+	Registry,
+	RegistryIdInput,
+	RegistryInput,
+	VolumeCreateInput,
+	VolumeFileDownloadInput,
+	VolumeFilesListInput,
+	VolumeFilesListing,
+	VolumeFileTicket,
+	VolumeRemoveInput,
+} from "@neo/shared";
+import { z } from "zod";
+import { auditActor, writeAudit } from "../auth/audit.js";
+import type { Context } from "../context.js";
+import { streamEvents } from "../docker/logs-stream.js";
+import type { DockerServices } from "../docker/services.js";
+import {
+	authedProcedure,
+	router,
+	sessionActive,
+	terminalShellProcedure,
+} from "../trpc.js";
+import { Ok } from "./stub.js";
+
+// NAS shares come from 2c's `storage.mounts.list`, filtered by purpose `docker` in the web: there is no Docker-specific
+// mount list.
+
+export function dockerOf(ctx: Context): DockerServices {
+	const services = ctx.services.dockerServices;
+	if (!services) throw new NeoError("UNAVAILABLE", "Docker is not enabled");
+	return services;
+}
+
+const audit = (ctx: Context, action: string, target: string) =>
+	writeAudit(ctx.deps.db, ctx.deps.clock(), {
+		...auditActor(ctx),
+		action,
+		target,
+		ip: ctx.ip,
+	});
+
+export const dockerRouter = router({
+	info: authedProcedure
+		.output(DockerInfoView)
+		.query(({ ctx }) => dockerOf(ctx).info()),
+
+	containers: router({
+		list: authedProcedure
+			.input(ContainerListInput)
+			.output(z.array(Container))
+			.query(({ ctx, input }) => dockerOf(ctx).containers.list(input.all)),
+		action: authedProcedure
+			.input(ContainerActionInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				await dockerOf(ctx).containers.action(input.id, input.action);
+				audit(ctx, `container.${input.action}`, input.id);
+				return { ok: true as const };
+			}),
+	}),
+
+	images: router({
+		list: authedProcedure
+			.output(z.array(ImageInfo))
+			.query(({ ctx }) => dockerOf(ctx).images.list()),
+		pull: authedProcedure
+			.input(ImagePullInput)
+			.output(DockerJobResult)
+			.mutation(async ({ ctx, input }) => {
+				const result = await dockerOf(ctx).images.pull(input);
+				audit(ctx, "image.pull", input.ref);
+				return result;
+			}),
+		remove: authedProcedure
+			.input(ImageRemoveInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				await dockerOf(ctx).images.remove(input.id);
+				audit(ctx, "image.remove", input.id);
+				return { ok: true as const };
+			}),
+		prune: authedProcedure
+			.input(ImagePruneInput)
+			.output(ImagePruneResult)
+			.mutation(async ({ ctx, input }) => {
+				const result = await dockerOf(ctx).images.prune(input.all);
+				audit(
+					ctx,
+					input.all ? "image.prune-all" : "image.prune",
+					`${result.removed.length} images, ${result.reclaimedBytes} bytes`,
+				);
+				return result;
+			}),
+		checkUpdates: authedProcedure
+			.output(z.array(ImageInfo))
+			.mutation(({ ctx }) => dockerOf(ctx).images.checkUpdates()),
+		update: authedProcedure
+			.input(ImageUpdateInput)
+			.output(DockerJobResult)
+			.mutation(async ({ ctx, input }) => {
+				const result = await dockerOf(ctx).images.update(input);
+				audit(
+					ctx,
+					input.redeploy ? "image.update-redeploy" : "image.update",
+					input.ref,
+				);
+				return result;
+			}),
+	}),
+
+	volumes: router({
+		list: authedProcedure
+			.output(z.array(DockerVolume))
+			.query(({ ctx }) => dockerOf(ctx).volumes.list()),
+		create: authedProcedure
+			.input(VolumeCreateInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				// An NFS volume mounts a NAS share into containers; a local one does not reach outside Docker's own folder.
+				await dockerOf(ctx).volumes.create(input);
+				audit(ctx, "volume.create", input.name);
+				return { ok: true as const };
+			}),
+		remove: authedProcedure
+			.input(VolumeRemoveInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				await dockerOf(ctx).volumes.remove(input.name, input.confirm);
+				audit(ctx, "volume.remove", input.name);
+				return { ok: true as const };
+			}),
+		// Looking into a volume, read only. What is inside a volume can be anything (keys, databases), so these calls obey the
+		// rules of the file browser and the terminal: the transport rule and a signed-in session. A file
+		// whose name looks like a secret also needs the 5 minute rule, as revealing a secret does.
+		files: router({
+			list: terminalShellProcedure
+				.input(VolumeFilesListInput)
+				.output(VolumeFilesListing)
+				.query(async ({ ctx, input }) => {
+					const docker = dockerOf(ctx);
+					const listing = await docker.volumeFiles.list(
+						input.volume,
+						input.path,
+					);
+					// One row the first time a session looks into a volume (whatever folder it asks for first), not one per folder walked.
+					if (docker.volumeListed.first(ctx.session.id, input.volume))
+						audit(ctx, "volume.files.list", input.volume);
+					return listing;
+				}),
+			prepareDownload: terminalShellProcedure
+				.input(VolumeFileDownloadInput)
+				.output(VolumeFileTicket)
+				.mutation(async ({ ctx, input }) => {
+					const docker = dockerOf(ctx);
+					const name = input.path.slice(input.path.lastIndexOf("/") + 1);
+					const secret = looksSecret(name);
+					const found = await docker.volumeFiles.stat(input.volume, input.path);
+					const ticket = docker.volumeTickets.issue(ctx.session.id, {
+						volume: input.volume,
+						path: input.path,
+						secret,
+					});
+					return { ticket, name: found.name, size: found.size, secret };
+				}),
+		}),
+	}),
+
+	networks: router({
+		list: authedProcedure
+			.output(z.array(DockerNetwork))
+			.query(({ ctx }) => dockerOf(ctx).networks.list()),
+		create: authedProcedure
+			.input(NetworkCreateInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				await dockerOf(ctx).networks.create(input);
+				audit(ctx, "network.create", input.name);
+				return { ok: true as const };
+			}),
+		remove: authedProcedure
+			.input(NetworkRemoveInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				await dockerOf(ctx).networks.remove(input.name);
+				audit(ctx, "network.remove", input.name);
+				return { ok: true as const };
+			}),
+	}),
+
+	// The audit rows name the registry host, never the user name or the password.
+	registries: router({
+		list: authedProcedure
+			.output(z.array(Registry))
+			.query(({ ctx }) => dockerOf(ctx).registries.list()),
+		add: authedProcedure
+			.input(RegistryInput)
+			.output(Registry)
+			.mutation(({ ctx, input }) => {
+				const added = dockerOf(ctx).registries.add(input);
+				audit(ctx, "registry.add", added.host);
+				return added;
+			}),
+		remove: authedProcedure
+			.input(RegistryIdInput)
+			.output(Ok)
+			.mutation(({ ctx, input }) => {
+				dockerOf(ctx).registries.remove(input.id);
+				audit(ctx, "registry.remove", input.id);
+				return { ok: true as const };
+			}),
+		test: authedProcedure
+			.input(RegistryIdInput)
+			.output(Registry)
+			.mutation(async ({ ctx, input }) => {
+				const result = await dockerOf(ctx).registries.test(input.id);
+				audit(ctx, "registry.test", result.host);
+				return result;
+			}),
+	}),
+
+	logs: router({
+		stream: authedProcedure
+			.input(LogStreamInput)
+			.subscription(({ ctx, input, signal }) => {
+				const docker = dockerOf(ctx);
+				return streamEvents(docker.logs, input, {
+					signal,
+					// The context was built when the socket opened: a revoked or expired session must not keep receiving.
+					check: () => {
+						if (!ctx.session || !sessionActive(ctx, ctx.session))
+							throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					},
+				});
+			}),
+	}),
+});

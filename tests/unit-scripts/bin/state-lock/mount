@@ -1,0 +1,14 @@
+#!/bin/bash
+# Stand-in: records the call; the last argument becomes a mount point. A bind of a missing source fails like the real one, and so
+# does a mount onto the path that $STUB_STATE/mount-fails names (a test's broken bind).
+echo "mount $*" >>"$STUB_STATE/calls"
+dest="${*: -1}"
+if [ "$1" = --bind ] && [ ! -e "$2" ]; then
+	echo "mount: $2: no such file or directory" >&2
+	exit 32
+fi
+if [ -e "$STUB_STATE/mount-fails" ] && [ "$dest" = "$(cat "$STUB_STATE/mount-fails")" ]; then
+	echo "mount: $dest: mount failed" >&2
+	exit 32
+fi
+echo "$dest" >>"$STUB_STATE/mounts"

@@ -1,0 +1,166 @@
+import { DOCKER_ROUTE_NAMES, type StackDetail } from "@neo/shared";
+import type { ReactNode } from "react";
+import "../docker.css";
+import { NavLink } from "@/components/shell/nav";
+import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Empty, Skeleton } from "@/components/ui/empty";
+import { PageHeader } from "@/components/ui/page-header";
+import { RetryButton } from "@/components/ui/retry-button";
+import { Tabs } from "@/components/ui/tabs";
+import { stackHref, stateBadge } from "@/features/docker/format";
+import { useStackEnv } from "@/features/docker/queries";
+import { StackHeader } from "@/features/docker/stack/StackHeader";
+import {
+	isJellyfinStack,
+	useMediaSupported,
+} from "@/features/docker/stack/tv-versions";
+import {
+	messageOf,
+	useStackDetail,
+	useStackSeed,
+	useWatchStacks,
+} from "@/features/docker/useStacks";
+import { useWideLayout } from "@/features/native/app-host";
+import { neoCode } from "@/lib/errors";
+
+export type StackTabId =
+	| "overview"
+	| "compose"
+	| "files"
+	| "env"
+	| "storage"
+	| "tv-versions"
+	| "publishing"
+	| "logs"
+	| "deployments"
+	| "settings";
+
+/** One tab of the stack detail. The page shows the tabs it is given (the list in `tabs.tsx`). */
+export type StackTab = {
+	id: StackTabId;
+	label: string;
+	render: (stack: StackDetail, view: { jobId?: string }) => ReactNode;
+	/** Red dot on the tab. */
+	attention?: (stack: StackDetail) => boolean;
+	/** Count next to the label. */
+	count?: (
+		stack: StackDetail,
+		envCount: number | undefined,
+	) => number | undefined;
+};
+
+/** The tab of a URL segment: a known tab of this page, or Overview. */
+export function resolveStackTab(
+	segment: string | undefined,
+	tabs: StackTab[],
+): StackTabId {
+	return tabs.some((t) => t.id === segment)
+		? (segment as StackTabId)
+		: "overview";
+}
+
+export function StackDetailPage({
+	name,
+	tab,
+	tabs,
+	jobId,
+}: {
+	name: string;
+	tab: StackTabId;
+	tabs: StackTab[];
+	/** The job named in the address (the Deployments tab opens its log). */
+	jobId?: string;
+}) {
+	const detail = useStackDetail(name);
+	const seed = useStackSeed(name);
+	const wide = useWideLayout();
+	const env = useStackEnv(name);
+	useWatchStacks();
+	// the TV versions tab is there for a Jellyfin stack the server can work with (a media folder and a GPU device)
+	const tvVersions = useMediaSupported(name, isJellyfinStack(detail.data));
+
+	if (detail.isError) {
+		if (neoCode(detail.error) === "NOT_FOUND") {
+			return (
+				<Card>
+					<Empty
+						icon="layers"
+						title={`No stack called “${name}”`}
+						text="It may have been deleted, or the link is old."
+						actions={
+							<Button variant="primary" icon="arrow-left" asChild>
+								<NavLink href="/docker">All stacks</NavLink>
+							</Button>
+						}
+					/>
+				</Card>
+			);
+		}
+		return (
+			<Banner
+				kind="error"
+				title="Could not load the stack"
+				action={<RetryButton onClick={() => void detail.refetch()} />}
+			>
+				{messageOf(detail.error, "The host did not answer.")}
+			</Banner>
+		);
+	}
+	if (!detail.data) {
+		return (
+			<>
+				{seed ? (
+					<PageHeader
+						title={seed.name}
+						back={{ label: "Stacks", href: "/docker" }}
+						status={
+							<Badge kind={stateBadge(seed.state, seed.sleep).kind} dot>
+								{stateBadge(seed.state, seed.sleep).label}
+							</Badge>
+						}
+					/>
+				) : null}
+				<Card>
+					<Skeleton lines={4} />
+				</Card>
+			</>
+		);
+	}
+
+	const stack = detail.data;
+	const shown = tabs.filter(
+		(t) => t.id !== "tv-versions" || tvVersions.data?.supported === true,
+	);
+	const current = shown.find((t) => t.id === tab) ?? shown[0];
+	if (!current) return null;
+	return (
+		<>
+			<StackHeader stack={stack} />
+			{(DOCKER_ROUTE_NAMES as readonly string[]).includes(stack.name) ? (
+				<Banner kind="warn" title="This name is also a Docker page">
+					{`/docker/${stack.name} opens the ${stack.name} list of the Docker section, not this stack. Use the tabs to reach it, or duplicate the stack under another name. It keeps working as it is.`}
+				</Banner>
+			) : null}
+			<div className={`dkr-tabs${wide ? "" : " is-pills"}`}>
+				<Tabs
+					className={wide ? undefined : "is-pills"}
+					label="Stack sections"
+					value={current.id}
+					items={shown.map((t) => ({
+						id: t.id,
+						label: t.label,
+						href: stackHref(stack.name, t.id),
+						dot: t.attention?.(stack),
+						count: t.count?.(stack, env.data?.vars.length),
+					}))}
+				/>
+			</div>
+			<div className={`dkr-body dkr-t-${current.id}`} data-tab={current.id}>
+				{current.render(stack, { jobId })}
+			</div>
+		</>
+	);
+}

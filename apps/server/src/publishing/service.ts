@@ -1,0 +1,782 @@
+import { randomBytes } from "node:crypto";
+import type { DockerDriver } from "@neo/host";
+import {
+	type AttentionItem,
+	type Exposure,
+	GatewayLabel,
+	type InternalAddInput,
+	type InternalName,
+	type InternalRemoveInput,
+	type InternalUpdateInput,
+	internalUrl,
+	type MachinesEvent,
+	NeoError,
+	ownerSlotOf,
+	type PublicHostname,
+	type RouteAccess,
+	type RouteAuth,
+	type RouteUpstream,
+	type SetDirectInput,
+	type SetLanAccessInput,
+	type StackName,
+} from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import {
+	publicHostname,
+	stackExposure,
+	stackPendingChange,
+} from "../db/schema.js";
+import { labelHolders, sameOwner } from "../gateway/routes.js";
+import type { GatewayService } from "../gateway/service.js";
+import { stackHref } from "../stacks/attention.js";
+import type { ProxyIpam } from "../stacks/ipam.js";
+import type { StackService } from "../stacks/service.js";
+import type { StackRow } from "../stacks/store.js";
+import {
+	machineNoDockerPolicy,
+	ownerOf,
+	StackRoutes,
+	servedServices,
+	stackUpstreamPolicy,
+} from "./routes.js";
+import {
+	type MachineTargetRow,
+	machineUpstream,
+	tunnelInput,
+} from "./tunnel-input.js";
+import { RouteVerifier } from "./verify.js";
+
+// 3.8: what the owner publishes of a stack: an internal name (a gateway route to the stack's address on neo-proxy), a
+// direct port on the LAN address, and LAN access for the stack's containers. Public names (3.11) are rows of
+// `public_hostname` that this service only reads and turns into Caddy's tunnel server.
+
+/** Ports neo itself listens on; a stack cannot take them as its direct port. */
+// 8460: the dev/test TCP port of the Drop public service (NEO_DROP_PUBLIC_PORT); the installed unit listens on a unix socket instead.
+const NEO_PORTS = new Set([8080, 8091, 8444, 8460]);
+
+export interface PublishingDeps {
+	db: Db;
+	stacks: Pick<
+		StackService,
+		"store" | "get" | "touch" | "onDeployed" | "onDeleted"
+	> & { summaryExtras?: StackService["summaryExtras"] };
+	gateway: GatewayService | undefined;
+	ipam: ProxyIpam;
+	docker: DockerDriver;
+	clock: () => number;
+	proxySubnet: string;
+	lanSubnet: string;
+	/** The LAN address of this host (`NEO_LAN_IP`), for the direct-port URL. */
+	lanIp: () => string | null;
+	/** The tunnel server's port and the tunnel ingress listener's port; absent: no tunnel server is ever built. */
+	tunnel?: { port: number; ingressPort: number; dropSocket?: string };
+	/**
+	 * The machines whose web address can be published. Absent where the machines feature (or its web address) is off: no
+	 * machine name is then served, whatever route is stored. A machine that is gone is not served either.
+	 */
+	machines?: {
+		byId(id: string): { state: string; ip: string | null } | undefined;
+	};
+	onError: (error: unknown) => void;
+}
+
+export class Publishing {
+	readonly routes: StackRoutes;
+	readonly verifier: RouteVerifier;
+	private readonly unregister: (() => void)[] = [];
+	/** Set by the Cloudflare service (3.11): removes a deleted stack's public names in Cloudflare. */
+	hostnameCleanup?: (stackId: string) => Promise<void>;
+	private lastTunnel: string | null = null;
+	/** The hand-over of `lastTunnel` while it is pending, so a second call with the same input can wait for it. */
+	private tunnelApply: Promise<void> | null = null;
+	/** `state|ip` of each machine as the last machines event reported it. */
+	private readonly machineSeen = new Map<string, string>();
+	private started = false;
+	private settling = false;
+	private again = false;
+
+	constructor(private readonly d: PublishingDeps) {
+		this.routes = new StackRoutes({
+			db: d.db,
+			store: d.stacks.store,
+			gateway: d.gateway,
+			ipam: d.ipam,
+			clock: d.clock,
+			onError: d.onError,
+		});
+		this.verifier = new RouteVerifier({
+			db: d.db,
+			store: d.stacks.store,
+			gateway: d.gateway,
+			ipam: d.ipam,
+			docker: d.docker,
+			onError: d.onError,
+		});
+		d.stacks.summaryExtras = (row) => this.summary(row);
+	}
+
+	/** Registers the upstream policies and the hooks, then puts the routes in place (once the gateway answers). */
+	start(): void {
+		this.started = true;
+		const gateway = this.d.gateway;
+		if (gateway) {
+			this.unregister.push(
+				gateway.registerUpstreamPolicy(
+					"stack",
+					stackUpstreamPolicy(this.d.ipam, this.d.proxySubnet),
+				),
+				gateway.registerUpstreamPolicy(
+					"machine",
+					machineNoDockerPolicy(this.d.proxySubnet, this.d.lanSubnet),
+				),
+				// A stack's name is put when the gateway becomes configured, not before.
+				gateway.onChange(() => {
+					void this.settle();
+				}),
+			);
+		}
+		this.d.stacks.onDeployed(async (row) => {
+			this.d.db
+				.delete(stackPendingChange)
+				.where(eq(stackPendingChange.stackId, row.id))
+				.run();
+			// A stack-level failure (the gateway, the bulk removal) is reported and kept as the stack's problem; the checks, the
+			// tunnel and the stack's own state still follow, as with a refused row.
+			try {
+				await this.routes.sync(row.id);
+			} catch (error) {
+				this.d.onError(error);
+			}
+			await this.verifier.verify(row.id);
+			await this.refreshTunnel();
+			this.d.stacks.touch(row.name);
+		});
+		this.d.stacks.onDeleted(async (row) => {
+			// A gateway failure here must not skip the Cloudflare cleanup below: it is reported and the deletion goes on.
+			try {
+				await this.routes.remove(row.id);
+			} catch (error) {
+				this.d.onError(error);
+			}
+			this.verifier.forget(row.id);
+			this.d.db
+				.delete(stackExposure)
+				.where(eq(stackExposure.stackId, row.id))
+				.run();
+			this.d.db
+				.delete(stackPendingChange)
+				.where(eq(stackPendingChange.stackId, row.id))
+				.run();
+			// 3.11: the names go in Cloudflare too (DNS record, Access application, ingress) before their rows do.
+			try {
+				await this.hostnameCleanup?.(row.id);
+			} catch (error) {
+				this.d.onError(error);
+			}
+			this.d.db
+				.delete(publicHostname)
+				.where(eq(publicHostname.stackId, row.id))
+				.run();
+			await this.refreshTunnel();
+		});
+		void this.settle();
+	}
+
+	stop(): void {
+		for (const off of this.unregister.splice(0)) off();
+	}
+
+	/** Every stack's route once, the routes of vanished stacks removed, the tunnel server brought up to date. */
+	async settle(): Promise<void> {
+		// One run at a time; a change that arrives meanwhile (the gateway reports its own changes) gets one more run.
+		if (this.settling) {
+			this.again = true;
+			return;
+		}
+		this.settling = true;
+		try {
+			do {
+				this.again = false;
+				await this.routes.syncAll();
+				await this.refreshTunnel();
+			} while (this.again);
+		} catch (error) {
+			this.d.onError(error);
+		} finally {
+			this.settling = false;
+		}
+	}
+
+	/** Hands the tunnel server's input to the gateway when it changed (3.11 calls this after it edits `public_hostname`). */
+	async refreshTunnel(): Promise<void> {
+		const gateway = this.d.gateway;
+		const tunnel = this.d.tunnel;
+		if (!gateway || !tunnel) return;
+		// A public name of a service that has no address on neo-proxy yet (the stack was deployed before the name was added)
+		// is served after the next deploy: say so instead of leaving a name that answers 404 for no visible reason.
+		for (const h of this.d.db
+			.select()
+			.from(publicHostname)
+			.where(eq(publicHostname.kind, "stack"))
+			.all()) {
+			if (!h.enabled || !h.stackId || !h.service) continue;
+			const stack = this.d.stacks.store.byId(h.stackId);
+			if (
+				stack &&
+				!this.d.ipam.forStack(stack.id).some((a) => a.service === h.service)
+			)
+				this.pending(stack, `${h.hostname} is served after the next deploy`);
+		}
+		const input = tunnelInput({
+			db: this.d.db,
+			store: this.d.stacks.store,
+			ipam: this.d.ipam,
+			...tunnel,
+			machineRoute: (row) => this.machineRoute(row),
+		});
+		const key = JSON.stringify(input);
+		// The same input as the last one: nothing to apply, but a call that comes while that apply is still pending waits for
+		// it and sees its failure (a caller that adds a name must not report success for a config Caddy did not load).
+		if (key === this.lastTunnel) return this.tunnelApply ?? undefined;
+		// Remembered before the hand-over, not after: a change back to the previous input while this apply is still pending
+		// must not be skipped as "unchanged" (the pending one would then stay loaded). A failed hand-over is forgotten, so
+		// the next call tries again.
+		this.lastTunnel = key;
+		const apply = (async () => {
+			try {
+				await gateway.setTunnel(input);
+			} catch (error) {
+				if (this.lastTunnel === key) this.lastTunnel = null;
+				throw error;
+			}
+		})();
+		this.tunnelApply = apply;
+		const done = () => {
+			if (this.tunnelApply === apply) this.tunnelApply = null;
+		};
+		apply.then(done, done);
+		return apply;
+	}
+
+	/**
+	 * Every event of the machines service: the tunnel is rebuilt when the state or the reported address of a machine changed
+	 * (a public name is served only while the machine runs at the pinned address), and not for the live numbers that make
+	 * up most events.
+	 */
+	async machinesChanged(event: MachinesEvent): Promise<void> {
+		let changed = false;
+		const note = (m: { id: string; state: string; ip: string | null }) => {
+			const key = `${m.state}|${m.ip ?? ""}`;
+			if (this.machineSeen.get(m.id) !== key) {
+				this.machineSeen.set(m.id, key);
+				changed = true;
+			}
+		};
+		if (event.kind === "upsert") note(event.machine);
+		else if (event.kind === "snapshot") event.machines.forEach(note);
+		else changed = true;
+		// Before start() the policies are not registered and the gateway does not run: only the state is noted, start() builds
+		// the first input from the then current machines.
+		if (!changed || !this.started) return;
+		try {
+			await this.refreshTunnel();
+		} catch (error) {
+			this.d.onError(error);
+		}
+	}
+
+	/**
+	 * The upstream of a machine's public name (see `machineUpstream`). Where the machines feature is off, or the machine is
+	 * gone, a stored name is not published.
+	 */
+	private machineRoute(row: MachineTargetRow): RouteUpstream | null {
+		return machineUpstream(
+			this.d.gateway,
+			this.d.machines?.byId(row.machineId),
+			row,
+		);
+	}
+
+	// ---- reads ----
+
+	private summary(row: StackRow): {
+		internalUrl: string | null;
+		publicHostnames: string[];
+	} {
+		const names = this.d.gateway?.names() ?? null;
+		// Decision: the stack list shows one address chip, so `internalUrl` stays a single value: the first enabled name in
+		// creation order (the stack's main address). The whole list is on `get()`.
+		const first = this.routes.exposures(row.id).find((e) => e.enabled);
+		return {
+			internalUrl: names && first ? internalUrl(first.label, names) : null,
+			publicHostnames: this.d.db
+				.select()
+				.from(publicHostname)
+				.where(eq(publicHostname.stackId, row.id))
+				.all()
+				.map((h) => h.hostname),
+		};
+	}
+
+	private require(name: string): StackRow {
+		const row = this.d.stacks.store.byName(name);
+		if (!row) throw new NeoError("NOT_FOUND", `No stack named ${name}`);
+		return row;
+	}
+
+	async get(name: string): Promise<Exposure> {
+		const row = this.require(name);
+		const names = this.d.gateway?.names() ?? null;
+		const configured = this.d.gateway
+			? (await this.d.gateway.status()).configured
+			: false;
+		const routes = this.d.gateway?.routesOf("stack", row.id) ?? [];
+		const held = this.d.ipam.forStack(row.id);
+		// every name is a row (the wizard's and the upgrade's first name too); a row without a route has no address yet
+		const internal: InternalName[] = this.routes.exposures(row.id).map((e) => {
+			const route = routes.find((r) => ownerSlotOf(r.owner) === e.id);
+			return {
+				id: e.id,
+				enabled: e.enabled,
+				label: e.label,
+				service: e.service,
+				port: e.port,
+				url: names ? internalUrl(e.label, names) : "",
+				ip: held.find((a) => a.service === e.service)?.ip ?? null,
+				access: e.access as RouteAccess,
+				auth: route?.auth ?? e.auth,
+				routeId: route?.id ?? null,
+				check: (e.check as InternalName["check"]) ?? null,
+			};
+		});
+		const lanIp = this.d.lanIp();
+		// the decision of `onProxy`, as it was written when the name was saved (and cleared by the next deploy)
+		const pending = this.d.db
+			.select()
+			.from(stackPendingChange)
+			.where(eq(stackPendingChange.stackId, row.id))
+			.get();
+		return {
+			gateway: configured,
+			pendingDeploy: pending?.reason ?? null,
+			internal,
+			direct: row.direct
+				? {
+						enabled: true,
+						service: row.direct.service,
+						containerPort: row.direct.containerPort,
+						hostPort: row.direct.hostPort,
+						url: lanIp ? `http://${lanIp}:${row.direct.hostPort}` : "",
+					}
+				: null,
+			lanAccess: row.lanAccess,
+			hostnames: this.d.db
+				.select()
+				.from(publicHostname)
+				.where(eq(publicHostname.stackId, row.id))
+				.all()
+				.map((h) => hostnameView(h, row.name as StackName)),
+		};
+	}
+
+	// ---- changes ----
+
+	private async assertService(name: string, service: string): Promise<void> {
+		const detail = await this.d.stacks.get(name);
+		const found = detail?.services.find((s) => s.name === service);
+		if (!found)
+			throw new NeoError(
+				"INVALID",
+				`The stack has no service named ${service}`,
+			);
+		if (found.networkMode)
+			throw new NeoError(
+				"INVALID",
+				`${service} uses network_mode ${found.networkMode}: it has no address of its own to publish`,
+			);
+	}
+
+	private pending(row: StackRow, reason: string): void {
+		this.d.db
+			.insert(stackPendingChange)
+			.values({ stackId: row.id, reason, at: this.d.clock() })
+			.onConflictDoUpdate({
+				target: stackPendingChange.stackId,
+				set: { reason, at: this.d.clock() },
+			})
+			.run();
+	}
+
+	// ---- internal names ----
+
+	/** The internal name with this row id of this stack, or NOT_FOUND (an id of another stack is not found either). */
+	private nameRow(stackId: string, id: string) {
+		const found = this.routes.exposure(stackId, id);
+		if (!found)
+			throw new NeoError("NOT_FOUND", "That internal name does not exist");
+		return found;
+	}
+
+	/**
+	 * A label is unique across all rows of all stacks (also switched-off ones) and across every route of the gateway,
+	 * machines included. `own` is the row being saved, whose own row and route do not count. Refused now, not only when
+	 * the route is put after a deploy.
+	 */
+	private assertLabelFree(row: StackRow, label: string, own?: string): void {
+		const mine = own === undefined ? null : ownerOf(row.id, own);
+		const taken = labelHolders(this.d.db, label).find(
+			(h) => !(mine && sameOwner(h.owner, mine)),
+		);
+		if (!taken) return;
+		throw new NeoError(
+			"CONFLICT",
+			taken.source === "name"
+				? taken.owner.kind === "stack" && taken.owner.id === row.id
+					? `This stack already uses the name ${label}`
+					: `Another stack already uses the name ${label}`
+				: `The name ${label} is already in use`,
+		);
+	}
+
+	private validLabel(label: string): void {
+		const parsed = GatewayLabel.safeParse(label);
+		if (!parsed.success)
+			throw new NeoError(
+				"INVALID",
+				parsed.error.issues[0]?.message ?? "That name is not valid",
+			);
+	}
+
+	/** A label no name holds yet, asked before the stack that will take it exists (the App Store checks all before any). */
+	assertNewLabel(label: string): void {
+		this.validLabel(label);
+		if (labelHolders(this.d.db, label).length > 0)
+			throw new NeoError("CONFLICT", `The name ${label} is already in use`);
+	}
+
+	/** A direct port that is not neo's and not another stack's. */
+	assertPortFree(hostPort: number, ownStackId?: string): void {
+		if (NEO_PORTS.has(hostPort))
+			throw new NeoError("INVALID", `Port ${hostPort} is used by neod itself`);
+		const clash = this.d.stacks.store
+			.list()
+			.find((s) => s.id !== ownStackId && s.direct?.hostPort === hostPort);
+		if (clash)
+			throw new NeoError(
+				"CONFLICT",
+				`Port ${hostPort} is already the direct port of ${clash.name}`,
+			);
+	}
+
+	/** Whether the service is on neo-proxy as of the last deploy (the override published it and it has its address). */
+	private onProxy(row: StackRow, published: Set<string>, service: string) {
+		return (
+			published.has(service) &&
+			this.d.ipam.forStack(row.id).some((a) => a.service === service)
+		);
+	}
+
+	async addInternal(input: InternalAddInput): Promise<Exposure> {
+		const row = this.require(input.name);
+		this.validLabel(input.label);
+		await this.assertService(input.name, input.service);
+		this.assertLabelFree(row, input.label);
+		const before = new Set(servedServices(this.d.db, row.id));
+		const id = randomBytes(6).toString("hex");
+		this.d.db
+			.insert(stackExposure)
+			.values({
+				id,
+				stackId: row.id,
+				label: input.label,
+				service: input.service,
+				port: input.port,
+				enabled: true,
+				access: input.access ?? { kind: "any" },
+				// a new name starts as `none` like every route did before the Desktop view
+				auth: input.auth ?? "none",
+				updatedAt: this.d.clock(),
+			})
+			.run();
+		// Only the refusal of this name's own route undoes it; another name's trouble is reported, not ours.
+		const refused = await this.syncSlot(row.id, id);
+		if (refused) {
+			// a refused route (label taken at the gateway, address refused) leaves the stack as it was
+			this.d.db.delete(stackExposure).where(eq(stackExposure.id, id)).run();
+			await this.resync(row.id);
+			throw refused.error;
+		}
+		// the service is not on neo-proxy yet: the next deploy gives it an address, then the route is put
+		if (row.deployedRev !== null && !this.onProxy(row, before, input.service))
+			this.pending(row, `the internal address ${input.label} needs a deploy`);
+		this.d.stacks.touch(row.name);
+		return this.get(input.name);
+	}
+
+	async updateInternal(input: InternalUpdateInput): Promise<Exposure> {
+		const row = this.require(input.name);
+		const previous = this.nameRow(row.id, input.id);
+		const next = {
+			label: input.label ?? previous.label,
+			service: input.service ?? previous.service,
+			port: input.port ?? previous.port,
+			enabled: input.enabled ?? previous.enabled,
+			access: input.access ?? previous.access,
+		};
+		if (next.enabled || next.label !== previous.label) {
+			this.validLabel(next.label);
+			this.assertLabelFree(row, next.label, previous.id);
+		}
+		if (next.enabled) await this.assertService(input.name, next.service);
+		const before = new Set(servedServices(this.d.db, row.id));
+		this.d.db
+			.update(stackExposure)
+			// auth is written only when the call gave it: `previous` was read before the wait on Docker, and a setAuth that
+			// narrowed the name meanwhile must not be put back to the stale value (omitted: the choice stays, through a
+			// switch-off and on and through a rollback)
+			.set({
+				...next,
+				...(input.auth !== undefined ? { auth: input.auth } : {}),
+				updatedAt: this.d.clock(),
+			})
+			.where(eq(stackExposure.id, previous.id))
+			.run();
+		const refused = await this.syncSlot(row.id, previous.id);
+		if (refused) {
+			// a refused route leaves the name as it was: every column the update changed. Auth is compare-and-set: it goes back
+			// only when the call set it and the stored value is still the one this call wrote, so a narrowing that happened
+			// meanwhile through setAuth is not undone.
+			try {
+				const stored = this.routes.exposure(row.id, previous.id);
+				this.d.db
+					.update(stackExposure)
+					.set({
+						label: previous.label,
+						service: previous.service,
+						port: previous.port,
+						enabled: previous.enabled,
+						access: previous.access,
+						...(input.auth !== undefined && stored?.auth === input.auth
+							? { auth: previous.auth }
+							: {}),
+						updatedAt: previous.updatedAt,
+					})
+					.where(eq(stackExposure.id, previous.id))
+					.run();
+			} catch (restoreError) {
+				// the freed label was taken meanwhile (unique index): report it, the refusal below stays the answer
+				this.d.onError(restoreError);
+			}
+			// the route may already carry the refused values (stored, but Caddy did not load them): put the old ones back
+			await this.resync(row.id);
+			throw refused.error;
+		}
+		if (
+			next.enabled &&
+			row.deployedRev !== null &&
+			!this.onProxy(row, before, next.service)
+		)
+			this.pending(row, `the internal address ${next.label} needs a deploy`);
+		this.d.stacks.touch(row.name);
+		return this.get(input.name);
+	}
+
+	async removeInternal(input: InternalRemoveInput): Promise<Exposure> {
+		const row = this.require(input.name);
+		const previous = this.nameRow(row.id, input.id);
+		const before = new Set(servedServices(this.d.db, row.id));
+		const wasOnProxy = this.onProxy(row, before, previous.service);
+		this.d.db
+			.delete(stackExposure)
+			.where(eq(stackExposure.id, previous.id))
+			.run();
+		// the row is gone either way; only a failure to take its own route down is the caller's
+		const refused = await this.syncSlot(row.id, previous.id);
+		if (refused) throw refused.error;
+		// the published set shrinks when no other name or public name needs the service: the override changes with a deploy
+		if (
+			previous.enabled &&
+			row.deployedRev !== null &&
+			wasOnProxy &&
+			!servedServices(this.d.db, row.id).includes(previous.service)
+		)
+			this.pending(
+				row,
+				`the internal address ${previous.label} is removed by a deploy`,
+			);
+		this.d.stacks.touch(row.name);
+		return this.get(input.name);
+	}
+
+	/**
+	 * Syncs the stack's routes after a change to one name (`slot`). Returns the error of that name's own route, or null:
+	 * the other names are synced all the same and their failures are only reported (onError, and attention).
+	 */
+	private async syncSlot(
+		stackId: string,
+		slot: string,
+	): Promise<{ error: unknown } | null> {
+		try {
+			const { failed } = await this.routes.sync(stackId, slot);
+			return failed.has(slot) ? { error: failed.get(slot) } : null;
+		} catch (error) {
+			return { error };
+		}
+	}
+
+	/** After a rollback: the routes follow the rows again. A failure here is reported, the original error is the answer. */
+	private async resync(stackId: string): Promise<void> {
+		try {
+			await this.routes.sync(stackId);
+		} catch (error) {
+			this.d.onError(error);
+		}
+	}
+
+	/**
+	 * Who may open one internal name of the stack (`slot` is its row id). The choice is written to the row first, because
+	 * the route is built from it (a later sync would otherwise put the old choice back), then to the live route.
+	 */
+	async setAuth(stackId: string, slot: string, auth: RouteAuth): Promise<void> {
+		const gateway = this.d.gateway;
+		const row = this.d.stacks.store.byId(stackId);
+		if (!gateway || !row) throw new NeoError("NOT_FOUND", "No such stack");
+		const exposure = this.routes.exposure(stackId, slot);
+		const route = gateway
+			.routesOf("stack", stackId)
+			.find((r) => ownerSlotOf(r.owner) === slot);
+		if (!exposure || !route)
+			throw new NeoError("NOT_FOUND", `${row.name} has no such internal name`);
+		this.d.db
+			.update(stackExposure)
+			.set({ auth, updatedAt: this.d.clock() })
+			.where(
+				and(eq(stackExposure.id, slot), eq(stackExposure.stackId, stackId)),
+			)
+			.run();
+		try {
+			await gateway.setRouteAuth(route.id, auth);
+		} catch (error) {
+			// The route took the new value but Caddy did not load it (setRouteAuth says so for a narrowing): keep the row, or
+			// the next sync would widen the route again. Decision: the route with this id (the one just changed).
+			const stored = gateway.routes().find((r) => r.id === route.id);
+			if (stored?.auth === auth) throw error;
+			this.d.db
+				.update(stackExposure)
+				.set({ auth: exposure.auth, updatedAt: exposure.updatedAt })
+				.where(eq(stackExposure.id, slot))
+				.run();
+			throw error;
+		}
+		this.d.stacks.touch(row.name);
+	}
+
+	async setDirect(input: SetDirectInput): Promise<Exposure> {
+		const row = this.require(input.name);
+		const now = this.d.clock();
+		if (!input.enabled) {
+			this.d.stacks.store.update(row.id, { direct: null }, now);
+			if (row.direct)
+				this.pending(row, "the direct port is removed by a deploy");
+		} else {
+			this.assertPortFree(input.hostPort, row.id);
+			await this.assertService(input.name, input.service);
+			this.d.stacks.store.update(
+				row.id,
+				{
+					direct: {
+						service: input.service,
+						containerPort: input.containerPort,
+						hostPort: input.hostPort,
+					},
+				},
+				now,
+			);
+			this.pending(row, `the direct port ${input.hostPort} needs a deploy`);
+		}
+		this.d.stacks.touch(row.name);
+		return this.get(input.name);
+	}
+
+	async setLanAccess(input: SetLanAccessInput): Promise<Exposure> {
+		const row = this.require(input.name);
+		if (row.lanAccess !== input.enabled) {
+			this.d.stacks.store.update(
+				row.id,
+				{ lanAccess: input.enabled },
+				this.d.clock(),
+			);
+			this.pending(row, "the LAN access changes the stack's networks");
+		}
+		this.d.stacks.touch(row.name);
+		return this.get(input.name);
+	}
+
+	// ---- attention ----
+
+	attention(): AttentionItem[] {
+		const items: AttentionItem[] = [];
+		for (const row of this.d.stacks.store.list()) {
+			const href = stackHref(row.name);
+			const publishingHref = stackHref(row.name, "publishing");
+			const mismatch = this.verifier.problems().get(row.id);
+			if (mismatch)
+				items.push({
+					id: `stack-route-mismatch:${row.name}`,
+					level: "warn",
+					title: `${row.name}: the address of the published service changed`,
+					detail: `${mismatch}. Deploy the stack again to put it right.`,
+					href: publishingHref,
+				});
+			const refused = this.routes.problems(row.id);
+			if (refused.length > 0)
+				items.push({
+					id: `stack-route-refused:${row.name}`,
+					level: "warn",
+					title: `${row.name}: an internal name could not be put`,
+					detail: `${refused.join("; ")}.`,
+					href: publishingHref,
+				});
+			const pending = this.d.db
+				.select()
+				.from(stackPendingChange)
+				.where(eq(stackPendingChange.stackId, row.id))
+				.get();
+			if (pending)
+				items.push({
+					id: `stack-pending-change:${row.name}`,
+					level: "warn",
+					title: `${row.name} needs a deploy`,
+					detail: `${pending.reason[0]?.toUpperCase() ?? ""}${pending.reason.slice(1)}.`,
+					href,
+				});
+		}
+		return items;
+	}
+}
+
+function hostnameView(
+	row: typeof publicHostname.$inferSelect,
+	stack: StackName,
+): PublicHostname {
+	const zone = row.zone;
+	const label = row.hostname.endsWith(`.${zone}`)
+		? row.hostname.slice(0, -(zone.length + 1))
+		: row.hostname;
+	return {
+		label,
+		zone,
+		service: row.service ?? "",
+		port: row.port ?? 0,
+		access: row.access as PublicHostname["access"],
+		id: row.id,
+		hostname: row.hostname,
+		stack,
+		machine: null,
+		target: null,
+		enabled: row.enabled,
+		dns: row.dnsState as PublicHostname["dns"],
+		lastCheck: (row.lastCheck as PublicHostname["lastCheck"]) ?? null,
+	};
+}

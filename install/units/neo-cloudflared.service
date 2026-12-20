@@ -1,0 +1,65 @@
+[Unit]
+Description=neod Cloudflare Tunnel (cloudflared, remote-managed: published apps, webhooks and the Access-gated panel)
+Documentation=https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/
+After=network-online.target neo-caddy.service
+Wants=network-online.target
+# neo writes the tunnel token when the owner creates the tunnel (Settings > Cloudflare), so a host without a tunnel
+# starts nothing. The unit is enabled by the installer and stays enabled when neo is uninstalled: published apps keep
+# working with the token that is already on disk.
+ConditionPathExists=/var/lib/neo/cloudflared/tunnel.token
+
+# What this unit allows (the reviewers' list):
+#   - its own user, neo-cloudflared, no login shell, no home, no group other than its own (neo is a member of the group to
+#     read the log; the group has no other right);
+#   - no capability at all: it makes outbound connections to Cloudflare's edge and to Caddy's tunnel server on
+#     127.0.0.1:8444, and listens only for its metrics on 127.0.0.1:20241;
+#   - the token never appears on the command line, in the environment or in `systemctl show`: a root ExecStartPre (the `+`
+#     prefix) copies /var/lib/neo/cloudflared/tunnel.token into the service's own runtime directory /run/neo-cloudflared
+#     (0700, tmpfs, removed when the service stops) as a 0400 file of the service user; cloudflared reads it with
+#     --token-file. /var/lib/neo itself is not visible to the service. (systemd's LoadCredential= would do the same, but
+#     it does not work in the Docker-hosted systemd of the dev target, where it creates no credentials directory, and a
+#     unit that cannot be tested there is not shipped);
+#   - the file system is read-only except the log directory; /home, /tmp, /etc/neo and the other services' state are not
+#     visible;
+#   - no address family but IP, netlink and unix.
+
+[Service]
+Type=simple
+User=neo-cloudflared
+Group=neo-cloudflared
+RuntimeDirectory=neo-cloudflared
+RuntimeDirectoryMode=0700
+ExecStartPre=+/usr/bin/install -m 0400 -o neo-cloudflared -g neo-cloudflared /var/lib/neo/cloudflared/tunnel.token /run/neo-cloudflared/token
+ExecStart=/usr/bin/cloudflared --no-autoupdate --metrics 127.0.0.1:20241 --logfile /var/log/neo-cloudflared/cloudflared.log tunnel run --token-file /run/neo-cloudflared/token
+Restart=always
+RestartSec=5
+UMask=0027
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/log/neo-cloudflared
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/neo -/etc/neo -/var/lib/neo-caddy -/var/lib/neo-gateway
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

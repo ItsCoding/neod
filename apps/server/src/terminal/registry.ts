@@ -1,0 +1,776 @@
+import { randomInt } from "node:crypto";
+import { EventEmitter } from "node:events";
+import type { RemoteSession, TerminalDriver } from "@neo/host";
+import {
+	type Attachment,
+	ContainerId,
+	DEFAULT_TERMINAL_SETTINGS,
+	type DeviceInfo,
+	type SessionId,
+	type TerminalEvent,
+	type TerminalRole,
+	type TerminalSession,
+} from "@neo/shared";
+import { and, asc, eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { terminalAttachment, terminalSession } from "../db/schema.js";
+import { ClipboardStore } from "./clipboard.js";
+
+export const CONTROLLER_TIMEOUT_MS = 60_000;
+export const RECONCILE_MS = 30_000;
+const SWEEP_MS = 5_000;
+/** At most this many devices attached to one session. */
+export const MAX_ATTACHMENTS = 8;
+
+/** The host is the driver's default target: its calls carry none. */
+const forDriver = (target: string): string | undefined =>
+	target === "host" ? undefined : target;
+
+const ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/** 10 chars of `[a-z0-9]` from the system CSPRNG. */
+export const newSessionId = (): SessionId =>
+	Array.from({ length: 10 }, () => ID_CHARS[randomInt(ID_CHARS.length)]).join(
+		"",
+	);
+
+export type TerminalErrorCode =
+	| "NO_SESSION"
+	| "ENDED"
+	| "NOT_ATTACHED"
+	| "TOO_MANY_ATTACHMENTS"
+	/** The machine the session lives on cannot be reached, so it cannot be killed (it can be forgotten). */
+	| "UNREACHABLE"
+	/** tmux on this host failed to end the session. */
+	| "KILL_FAILED"
+	/** The session is alive: it has to be killed before its row can go. */
+	| "RUNNING";
+
+export class TerminalError extends Error {
+	constructor(
+		readonly code: TerminalErrorCode,
+		message: string,
+	) {
+		super(message);
+		this.name = "TerminalError";
+	}
+}
+
+export interface Timers {
+	setInterval(callback: () => void, ms: number): unknown;
+	clearInterval(handle: unknown): void;
+}
+
+export interface RegistryOptions {
+	db: Db;
+	driver: TerminalDriver;
+	/** The account sessions run as (`NEO_LOGIN_USER`; "neo" for the mock). */
+	user: string;
+	/** The account of a machine target (2b.6); the host's `user` for anything it does not know. */
+	userFor?: (target: string) => string | undefined;
+	/** UTC epoch ms. */
+	clock?: () => number;
+	timers?: Timers;
+	/** Called when a background reconcile fails; the sessions stay as they were. */
+	onError?: (error: unknown) => void;
+	/** Scrollback recorded for a new session. */
+	scrollbackLines?: () => number;
+	newId?: () => SessionId;
+	controllerTimeoutMs?: number;
+}
+
+export interface RegistryEvents {
+	/** Anything in the list changed: yields the full list. */
+	change: [sessions: TerminalSession[]];
+	/** The controller was taken over: tell `from` that the session moved to `to`. */
+	moved: [event: { sessionId: SessionId; from: DeviceInfo; to: DeviceInfo }];
+	/** The controller was silent for too long and is now a mirror. */
+	demoted: [event: { sessionId: SessionId; device: DeviceInfo }];
+	/** A device was detached (by itself, or forced). */
+	detached: [event: { sessionId: SessionId; deviceId: string }];
+	/** The session was killed or vanished from the host. */
+	ended: [event: { sessionId: SessionId }];
+	/** The "continue on phone" nudge; emitted by the router, delivered by `terminal.events`. */
+	push: [event: TerminalEvent];
+}
+
+export interface AttachResult {
+	role: TerminalRole;
+	session: TerminalSession;
+	/** Time since this device last detached from the session, if the registry saw it. */
+	gapMs: number | null;
+}
+
+type SessionRow = typeof terminalSession.$inferSelect;
+type AttachmentRow = typeof terminalAttachment.$inferSelect;
+
+const toAttachment = (row: AttachmentRow): Attachment => ({
+	device: { id: row.deviceId, label: row.deviceLabel, kind: row.deviceKind },
+	attachedAt: row.attachedAt,
+	lastSeenAt: row.lastSeenAt,
+});
+
+function toSession(row: SessionRow, rows: AttachmentRow[]): TerminalSession {
+	const mine = rows.filter((a) => a.sessionId === row.id);
+	const controller = mine.find((a) => a.role === "controller");
+	return {
+		id: row.id,
+		name: row.name,
+		target: row.target,
+		user: row.user,
+		cwd: row.cwd,
+		createdAt: row.createdAt,
+		lastActivityAt: row.lastActivityAt,
+		paneCommand: row.paneCommand,
+		scrollbackLines: row.scrollbackLines,
+		state: row.state,
+		controller: controller ? toAttachment(controller) : null,
+		mirrors: mine.filter((a) => a.role === "mirror").map(toAttachment),
+	};
+}
+
+/**
+ * Who has which terminal session: names, ids, last activity, one controller and any number of mirrors per session
+ * (up to 8 devices), kept in the database so a restart loses nothing. It reconciles with the host's sessions
+ * (`driver.list()`) when it starts and every 30 s.
+ */
+export class TerminalRegistry {
+	readonly events = new EventEmitter<RegistryEvents>();
+	/** What programs in the sessions copied (OSC 52): in memory only, dropped with the session. */
+	readonly clipboard: ClipboardStore;
+	readonly #db: Db;
+	readonly #driver: TerminalDriver;
+	readonly #user: string;
+	readonly #userFor: (target: string) => string | undefined;
+	/** Machine targets whose last listing failed: their sessions stay `running` until a listing says otherwise. */
+	readonly #unreachable = new Set<string>();
+	readonly #clock: () => number;
+	readonly #timers: Timers;
+	readonly #onError: (error: unknown) => void;
+	readonly #scrollbackLines: () => number;
+	readonly #newId: () => SessionId;
+	readonly #controllerTimeoutMs: number;
+	/** Ids being created: the host has (or will have) the session before the row exists. */
+	readonly #creating = new Set<string>();
+	readonly #lastDetached = new Map<string, number>();
+	#handles: unknown[] = [];
+	#reconciling: Promise<void> | undefined;
+
+	constructor(options: RegistryOptions) {
+		this.#db = options.db;
+		this.#driver = options.driver;
+		this.#user = options.user;
+		this.#userFor = options.userFor ?? (() => undefined);
+		this.#clock = options.clock ?? Date.now;
+		// Nothing is kept for a session that does not exist or has ended.
+		this.clipboard = new ClipboardStore(
+			this.#clock,
+			(id) =>
+				this.#db
+					.select({ state: terminalSession.state })
+					.from(terminalSession)
+					.where(eq(terminalSession.id, id))
+					.get()?.state === "running",
+		);
+		this.#timers = options.timers ?? { setInterval, clearInterval };
+		this.#onError = options.onError ?? (() => {});
+		this.#scrollbackLines =
+			options.scrollbackLines ??
+			(() => DEFAULT_TERMINAL_SETTINGS.scrollbackLines);
+		this.#newId = options.newId ?? newSessionId;
+		this.#controllerTimeoutMs =
+			options.controllerTimeoutMs ?? CONTROLLER_TIMEOUT_MS;
+	}
+
+	/**
+	 * Drops attachments left by the previous process (their sockets are gone), reconciles once, then keeps
+	 * reconciling and freeing silent controllers. A failing first reconcile is reported, not fatal.
+	 */
+	async start(): Promise<void> {
+		this.#db.delete(terminalAttachment).run();
+		await this.reconcile().catch(this.#onError);
+		this.#handles = [
+			this.#timers.setInterval(
+				() => void this.reconcile().catch(this.#onError),
+				RECONCILE_MS,
+			),
+			this.#timers.setInterval(() => this.sweep(), SWEEP_MS),
+		];
+	}
+
+	/** Stops the timers and resolves once the reconcile in flight (if any) is done, so nothing runs after the caller exits. */
+	async stop(): Promise<void> {
+		for (const handle of this.#handles) this.#timers.clearInterval(handle);
+		this.#handles = [];
+		await this.#reconciling?.catch(() => {});
+	}
+
+	// Reads
+
+	/** The machine targets that could not be listed at the last reconcile. */
+	unreachable(): ReadonlySet<string> {
+		return this.#unreachable;
+	}
+
+	list(): TerminalSession[] {
+		const attachments = this.#db.select().from(terminalAttachment).all();
+		return this.#db
+			.select()
+			.from(terminalSession)
+			.orderBy(asc(terminalSession.createdAt), asc(terminalSession.id))
+			.all()
+			.map((row) => toSession(row, attachments));
+	}
+
+	get(id: string): TerminalSession | undefined {
+		return this.list().find((s) => s.id === id);
+	}
+
+	// Sessions
+
+	async create(input: {
+		name?: string;
+		target: string;
+		cwd?: string;
+		command?: string;
+	}): Promise<TerminalSession> {
+		const id = this.#newId();
+		this.#creating.add(id);
+		try {
+			await this.#driver.ensure({
+				id,
+				target: input.target,
+				cwd: input.cwd,
+				command: input.command,
+			});
+			const remote = (await this.#driver.list(forDriver(input.target))).find(
+				(s) => s.id === id,
+			);
+			const now = this.#clock();
+			this.#db
+				.insert(terminalSession)
+				.values({
+					id,
+					name: input.name ?? `Session ${id.slice(0, 4)}`,
+					target: input.target,
+					user: this.#userFor(input.target) ?? this.#user,
+					cwd: remote?.cwd ?? input.cwd ?? "",
+					createdAt: now,
+					lastActivityAt: now,
+					paneCommand: remote?.paneCommand ?? null,
+					scrollbackLines: this.#scrollbackLines(),
+				})
+				.run();
+		} finally {
+			this.#creating.delete(id);
+		}
+		this.#changed();
+		return this.#require(id);
+	}
+
+	/** Drops the running sessions of a target from the list without touching the target (its enrolment was removed). */
+	endTarget(target: string): void {
+		for (const row of this.#db
+			.select()
+			.from(terminalSession)
+			.where(
+				and(
+					eq(terminalSession.target, target),
+					eq(terminalSession.state, "running"),
+				),
+			)
+			.all())
+			this.#end(row.id, false);
+		this.#unreachable.delete(target);
+		this.#changed();
+	}
+
+	rename(id: string, name: string): TerminalSession {
+		this.#require(id);
+		this.#db
+			.update(terminalSession)
+			.set({ name })
+			.where(eq(terminalSession.id, id))
+			.run();
+		this.#changed();
+		return this.#require(id);
+	}
+
+	async kill(id: string): Promise<void> {
+		const session = this.#require(id);
+		if (session.state === "ended") return;
+		try {
+			await this.#driver.kill(id, forDriver(session.target));
+		} catch (error) {
+			// The real driver already treats "no tmux server / no such session" as killed; what is left is a machine that
+			// is off or does not answer. The session may well be alive there: keep the row, and say what can be done.
+			this.#onError(error);
+			if (session.target === "host") {
+				throw new TerminalError(
+					"KILL_FAILED",
+					"tmux on this host did not end the session; it may still be running (the details are in the neod log)",
+				);
+			}
+			const machine =
+				(await this.#driver.targets?.().catch(() => []))?.find(
+					(t) => t.id === session.target,
+				)?.label ?? session.target;
+			throw new TerminalError(
+				"UNREACHABLE",
+				`${machine} did not answer, so the session could not be killed; it may still be running there`,
+			);
+		}
+		this.#end(id);
+	}
+
+	/**
+	 * Takes the row of a session out of the list (its attachments go with it). An ended session just goes. A running
+	 * one needs `forget` and a machine that cannot be asked (stopped, or not answering): the remote session is left
+	 * alone and may still exist. A running session on a machine that answers must be killed first.
+	 */
+	async remove(id: string, options?: { forget?: boolean }): Promise<void> {
+		const session = this.#require(id);
+		if (session.state === "running") {
+			if (!options?.forget || (await this.#answers(session, id))) {
+				throw new TerminalError(
+					"RUNNING",
+					options?.forget
+						? "the machine answers and the session is still running there; kill it instead of forgetting it"
+						: "the session is still running; kill it first",
+				);
+			}
+			this.#end(id, false);
+		}
+		this.#drop([id]);
+	}
+
+	/** Removes every ended session (of one target, or of all). Returns how many. */
+	clearEnded(target?: string): number {
+		const ids = this.#db
+			.select({ id: terminalSession.id })
+			.from(terminalSession)
+			.where(
+				target === undefined
+					? eq(terminalSession.state, "ended")
+					: and(
+							eq(terminalSession.state, "ended"),
+							eq(terminalSession.target, target),
+						),
+			)
+			.all()
+			.map((row) => row.id);
+		this.#drop(ids);
+		return ids.length;
+	}
+
+	/**
+	 * Whether the session is alive and its machine says so right now. A machine that is stopped or does not answer
+	 * does not; one that answers without the session proves it gone.
+	 */
+	async #answers(session: TerminalSession, id: string): Promise<boolean> {
+		if (session.target !== "host") {
+			const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
+			const machine = targets.find((t) => t.id === session.target);
+			if (!machine || machine.state === "stopped") return false;
+		}
+		try {
+			const remote = await this.#driver.list(forDriver(session.target));
+			return remote.some((r) => r.id === id);
+		} catch {
+			return false;
+		}
+	}
+
+	#drop(ids: string[]): void {
+		if (ids.length === 0) return;
+		this.#db.transaction((tx) => {
+			for (const id of ids)
+				tx.delete(terminalSession).where(eq(terminalSession.id, id)).run();
+		});
+		for (const id of ids) this.clipboard.drop(id);
+		this.#changed();
+	}
+
+	// Attachments
+
+	attach(id: string, device: DeviceInfo, mode: TerminalRole): AttachResult {
+		this.#expireController(id);
+		const session = this.#running(id);
+		const others = [session.controller, ...session.mirrors].filter(
+			(a): a is Attachment => a !== null && a.device.id !== device.id,
+		);
+		if (others.length >= MAX_ATTACHMENTS) {
+			throw new TerminalError(
+				"TOO_MANY_ATTACHMENTS",
+				`at most ${MAX_ATTACHMENTS} devices can attach to one session`,
+			);
+		}
+		const role: TerminalRole =
+			mode === "controller" &&
+			(session.controller === null ||
+				session.controller.device.id === device.id)
+				? "controller"
+				: "mirror";
+		const now = this.#clock();
+		const detachedAt = this.#lastDetached.get(`${id}:${device.id}`);
+		this.#db.transaction((tx) => {
+			tx.delete(terminalAttachment)
+				.where(
+					and(
+						eq(terminalAttachment.sessionId, id),
+						eq(terminalAttachment.deviceId, device.id),
+					),
+				)
+				.run();
+			tx.insert(terminalAttachment)
+				.values({
+					sessionId: id,
+					deviceId: device.id,
+					deviceLabel: device.label,
+					deviceKind: device.kind,
+					role,
+					attachedAt: now,
+					lastSeenAt: now,
+				})
+				.run();
+			tx.update(terminalSession)
+				.set({ lastActivityAt: now })
+				.where(eq(terminalSession.id, id))
+				.run();
+		});
+		this.#changed();
+		return {
+			role,
+			session: this.#require(id),
+			gapMs: detachedAt === undefined ? null : now - detachedAt,
+		};
+	}
+
+	detach(id: string, deviceId: string): void {
+		const result = this.#db
+			.delete(terminalAttachment)
+			.where(
+				and(
+					eq(terminalAttachment.sessionId, id),
+					eq(terminalAttachment.deviceId, deviceId),
+				),
+			)
+			.run();
+		if (result.changes === 0) return;
+		this.#lastDetached.set(`${id}:${deviceId}`, this.#clock());
+		this.events.emit("detached", { sessionId: id, deviceId });
+		this.#changed();
+	}
+
+	/** A mirror takes control; the previous controller becomes a mirror and is told it moved. */
+	takeover(id: string, deviceId: string): TerminalSession {
+		this.#running(id);
+		const mine = this.#attachment(id, deviceId);
+		const previous = this.#controllerRow(id);
+		if (previous?.deviceId === deviceId) return this.#require(id);
+		this.#db.transaction((tx) => {
+			if (previous) this.#setRole(tx, id, previous.deviceId, "mirror");
+			this.#setRole(tx, id, mine.deviceId, "controller");
+		});
+		const session = this.#require(id);
+		if (previous) {
+			this.events.emit("moved", {
+				sessionId: id,
+				from: toAttachment(previous).device,
+				to: toAttachment(mine).device,
+			});
+		}
+		this.#changed();
+		return session;
+	}
+
+	/** The controller becomes a mirror, so another device can take over. */
+	stepDown(id: string, deviceId: string): TerminalSession {
+		this.#running(id);
+		const mine = this.#attachment(id, deviceId);
+		if (mine.role === "controller") {
+			this.#setRole(this.#db, id, deviceId, "mirror");
+			this.#changed();
+		}
+		return this.#require(id);
+	}
+
+	/**
+	 * The device is still there (ping, or input when `input` is set). Not announced: it changes no one's view
+	 * beyond a timestamp.
+	 */
+	seen(id: string, deviceId: string, input = false): void {
+		const now = this.#clock();
+		this.#db
+			.update(terminalAttachment)
+			.set({ lastSeenAt: now })
+			.where(
+				and(
+					eq(terminalAttachment.sessionId, id),
+					eq(terminalAttachment.deviceId, deviceId),
+				),
+			)
+			.run();
+		if (input) {
+			this.#db
+				.update(terminalSession)
+				.set({ lastActivityAt: now })
+				.where(eq(terminalSession.id, id))
+				.run();
+		}
+	}
+
+	/** Controllers silent for the timeout become mirrors, so the session can be taken over. */
+	sweep(): void {
+		const cutoff = this.#clock() - this.#controllerTimeoutMs;
+		for (const row of this.#db
+			.select()
+			.from(terminalAttachment)
+			.where(eq(terminalAttachment.role, "controller"))
+			.all()) {
+			if (row.lastSeenAt <= cutoff) this.#demote(row);
+		}
+	}
+
+	/**
+	 * Brings the sessions in line with the host's: vanished ones end, unknown ones are adopted. Calls share the one in
+	 * flight; `fresh` is for a caller that knows something changed on the host just now (a PTY exited): the in-flight
+	 * list may predate that, so it waits for it and lists again.
+	 */
+	async reconcile(options?: { fresh?: boolean }): Promise<void> {
+		if (options?.fresh) await this.#reconciling?.catch(() => {});
+		this.#reconciling ??= this.#reconcile().finally(() => {
+			this.#reconciling = undefined;
+		});
+		await this.#reconciling;
+	}
+
+	// Internals
+
+	async #reconcile(): Promise<void> {
+		const startedAt = this.#clock();
+		const known = new Map(
+			this.#db
+				.select()
+				.from(terminalSession)
+				.all()
+				.map((row) => [row.id, row]),
+		);
+		// A failing host listing is an error for the caller, as before.
+		let changed = await this.#reconcileTarget("host", startedAt, known);
+		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
+		const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
+		for (const target of targets) {
+			if (target.kind !== "vm" || target.state === "stopped") continue;
+			try {
+				changed =
+					(await this.#reconcileTarget(target.id, startedAt, known)) || changed;
+				this.#unreachable.delete(target.id);
+			} catch {
+				this.#unreachable.add(target.id);
+			}
+		}
+		// A shell in a container lives in this process, in no tmux: it is gone with the container (which is then no target) or when
+		// its process exits. So the containers asked are those the running sessions are in, not the targets.
+		const machines = new Set(
+			targets.filter((t) => t.kind === "vm").map((t) => t.id),
+		);
+		const inContainers = new Set(
+			[...known.values()]
+				.filter(
+					(row) =>
+						row.state === "running" &&
+						ContainerId.safeParse(row.target).success &&
+						!machines.has(row.target),
+				)
+				.map((row) => row.target),
+		);
+		for (const target of inContainers) {
+			try {
+				changed =
+					(await this.#reconcileTarget(target, startedAt, known)) || changed;
+			} catch {
+				// Listing a container's shells does not fail while Docker is up; keep the sessions until it answers.
+			}
+		}
+		if (changed) this.#changed();
+	}
+
+	/** Brings the sessions of one target in line with what it lists. Returns whether the list changed. */
+	async #reconcileTarget(
+		target: string,
+		startedAt: number,
+		known: Map<string, SessionRow>,
+	): Promise<boolean> {
+		const remote = await this.#driver.list(forDriver(target));
+		let changed = false;
+		const present = new Set<string>();
+		for (const r of remote) {
+			if (r.id !== null) present.add(r.id);
+			changed = (await this.#reconcileOne(r, known, target)) || changed;
+		}
+		for (const row of known.values()) {
+			// A session created after the target was asked is not missing.
+			if (
+				row.target === target &&
+				row.state === "running" &&
+				!present.has(row.id) &&
+				row.createdAt < startedAt &&
+				!this.#creating.has(row.id)
+			) {
+				this.#end(row.id, false);
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
+	/** Returns whether the list changed. */
+	async #reconcileOne(
+		r: RemoteSession,
+		known: Map<string, SessionRow>,
+		target: string,
+	): Promise<boolean> {
+		const now = this.#clock();
+		let id = r.id;
+		if (id !== null && this.#creating.has(id)) return false;
+		const row = id === null ? undefined : known.get(id);
+		if (row) {
+			if (row.state !== "running") return false;
+			if (row.cwd === r.cwd && row.paneCommand === r.paneCommand) return false;
+			this.#db
+				.update(terminalSession)
+				.set({ cwd: r.cwd, paneCommand: r.paneCommand })
+				.where(eq(terminalSession.id, row.id))
+				.run();
+			return true;
+		}
+		if (id === null) {
+			// Not started by neo: give it an id by renaming it on the host, and show it under the name it had.
+			id = this.#newId();
+			try {
+				await this.#driver.adopt(r.name, id, forDriver(target));
+			} catch (error) {
+				this.#onError(error);
+				return false;
+			}
+		}
+		this.#db
+			.insert(terminalSession)
+			.values({
+				id,
+				name: r.name,
+				target,
+				user: this.#userFor(target) ?? this.#user,
+				cwd: r.cwd,
+				createdAt: r.createdAt,
+				lastActivityAt: now,
+				paneCommand: r.paneCommand,
+				scrollbackLines: this.#scrollbackLines(),
+			})
+			.run();
+		return true;
+	}
+
+	#changed(): void {
+		this.events.emit("change", this.list());
+	}
+
+	#require(id: string): TerminalSession {
+		const session = this.get(id);
+		if (!session)
+			throw new TerminalError("NO_SESSION", `no such session: ${id}`);
+		return session;
+	}
+
+	#running(id: string): TerminalSession {
+		const session = this.#require(id);
+		if (session.state === "ended") {
+			throw new TerminalError("ENDED", `session ${id} has ended`);
+		}
+		return session;
+	}
+
+	#attachment(id: string, deviceId: string): AttachmentRow {
+		const row = this.#db
+			.select()
+			.from(terminalAttachment)
+			.where(
+				and(
+					eq(terminalAttachment.sessionId, id),
+					eq(terminalAttachment.deviceId, deviceId),
+				),
+			)
+			.get();
+		if (!row) {
+			throw new TerminalError(
+				"NOT_ATTACHED",
+				`device ${deviceId} is not attached to ${id}`,
+			);
+		}
+		return row;
+	}
+
+	#controllerRow(id: string): AttachmentRow | undefined {
+		return this.#db
+			.select()
+			.from(terminalAttachment)
+			.where(
+				and(
+					eq(terminalAttachment.sessionId, id),
+					eq(terminalAttachment.role, "controller"),
+				),
+			)
+			.get();
+	}
+
+	#setRole(
+		db: Pick<Db, "update">,
+		id: string,
+		deviceId: string,
+		role: TerminalRole,
+	): void {
+		db.update(terminalAttachment)
+			.set({ role })
+			.where(
+				and(
+					eq(terminalAttachment.sessionId, id),
+					eq(terminalAttachment.deviceId, deviceId),
+				),
+			)
+			.run();
+	}
+
+	#demote(row: AttachmentRow): void {
+		this.#setRole(this.#db, row.sessionId, row.deviceId, "mirror");
+		this.events.emit("demoted", {
+			sessionId: row.sessionId,
+			device: toAttachment(row).device,
+		});
+		this.#changed();
+	}
+
+	/** Frees the session's controller if it has been silent for too long, before someone attaches. */
+	#expireController(id: string): void {
+		const row = this.#controllerRow(id);
+		if (row && row.lastSeenAt <= this.#clock() - this.#controllerTimeoutMs) {
+			this.#demote(row);
+		}
+	}
+
+	#end(id: string, announce = true): void {
+		this.#db.transaction((tx) => {
+			tx.delete(terminalAttachment)
+				.where(eq(terminalAttachment.sessionId, id))
+				.run();
+			tx.update(terminalSession)
+				.set({ state: "ended" })
+				.where(eq(terminalSession.id, id))
+				.run();
+		});
+		// The clipboard history lives in RAM for as long as the session does.
+		this.clipboard.drop(id);
+		this.events.emit("ended", { sessionId: id });
+		if (announce) this.#changed();
+	}
+}

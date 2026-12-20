@@ -1,0 +1,690 @@
+import { randomUUID } from "node:crypto";
+import {
+	ActivityEventsInput,
+	ActivityHistoryInput,
+	CreateMachineInput,
+	DeleteMachineInput,
+	ExpandDiskInput,
+	HardwareInput,
+	ImageRef,
+	IsoDownloadInput,
+	isNasPool,
+	JobIdInput,
+	JobListInput,
+	type JobView,
+	MachineLogsInput,
+	MachineRefInput,
+	NeoError,
+	PowerInput,
+	SnapshotCreateInput,
+	SnapshotDeleteInput,
+	SnapshotRevertInput,
+} from "@neo/shared";
+import { type ZodType, z } from "zod";
+import { isFinal } from "../../jobs/store.js";
+import {
+	type ToolCtx,
+	type ToolDef,
+	ToolFailure,
+	type ToolModule,
+	type ToolRegistry,
+} from "../registry.js";
+
+// The tools for machines, jobs, the host, the activity timeline, ISOs, backups and attention (spec 5, milestone A3a). Each tool calls
+// the existing router through `ctx.caller`, so every guard of the owner's session applies. A router's NeoError becomes a ToolFailure
+// with its message (cut at 300 characters); an INTERNAL NeoError and anything else is left to the harness ("The tool failed.").
+
+/** The longest text a tool gives the model (spec 5). A longer answer is cut and the cut says so. */
+export const OUTPUT_CAP = 20_000;
+const CUT_NOTE = "\n[cut: the answer was longer than 20,000 characters]";
+
+export function capOutput(text: string): string {
+	return text.length <= OUTPUT_CAP
+		? text
+		: `${text.slice(0, OUTPUT_CAP - CUT_NOTE.length)}${CUT_NOTE}`;
+}
+
+/** How long `machine_create` waits for its job and how often it looks (tests shorten both). */
+export interface MachineToolOptions {
+	jobWait?: { timeoutMs: number; pollMs: number };
+}
+const JOB_WAIT = { timeoutMs: 10 * 60_000, pollMs: 1_000 };
+
+/** The NeoError of a failure: the error itself, or the NeoError a tRPC caller wrapped (its cause). */
+function neoErrorOf(error: unknown): NeoError | undefined {
+	if (error instanceof NeoError) return error;
+	if (typeof error === "object" && error !== null && "cause" in error) {
+		const cause = error.cause;
+		if (cause instanceof NeoError) return cause;
+	}
+	return undefined;
+}
+
+/** The longest text of a failure the model reads: a short sentence (the cut keeps the total at this length). */
+export const FAILURE_CAP = 300;
+
+export function failureText(text: string): string {
+	if (text.length <= FAILURE_CAP) return text;
+	// Cut on whole code points: take them one at a time until the next would pass the limit, so a two-part character is kept
+	// whole or dropped whole.
+	const room = FAILURE_CAP - 3;
+	let kept = "";
+	for (const point of text) {
+		if (kept.length + point.length > room) break;
+		kept += point;
+	}
+	return `${kept}...`;
+}
+
+/**
+ * Runs a router call. An expected NeoError is a failure the model may read. An INTERNAL one is not: its text can name a host
+ * path (libvirt, qemu), so it is left to the harness, which says "The tool failed." and writes the detail to the log.
+ */
+async function expectFailures<T>(work: () => Promise<T>): Promise<T> {
+	try {
+		return await work();
+	} catch (error) {
+		const neo = neoErrorOf(error);
+		if (neo && neo.code !== "INTERNAL") throw new ToolFailure(neo.message);
+		throw error;
+	}
+}
+
+/** Sleeps for `ms`, or until the signal fires (whichever is first). */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+	return new Promise((resolve) => {
+		const done = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", done);
+			resolve();
+		};
+		const timer = setTimeout(done, Math.max(0, ms));
+		signal.addEventListener("abort", done, { once: true });
+	});
+}
+
+type WaitEnd = "final" | "timeout" | "stopped";
+
+/** Reads a job until it is final, the time limit passes, or the run stops. The last view read is returned with the reason. */
+async function waitForJob(
+	read: () => Promise<JobView>,
+	signal: AbortSignal,
+	timing: { timeoutMs: number; pollMs: number },
+): Promise<{ view: JobView; end: WaitEnd }> {
+	const deadline = Date.now() + timing.timeoutMs;
+	for (;;) {
+		const view = await read();
+		if (isFinal(view.state)) return { view, end: "final" };
+		if (signal.aborted) return { view, end: "stopped" };
+		if (Date.now() >= deadline) return { view, end: "timeout" };
+		await pause(Math.min(timing.pollMs, deadline - Date.now()), signal);
+	}
+}
+
+const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+const at = (ms: number) => new Date(ms).toISOString();
+const progressOf = (view: JobView) =>
+	view.progress === null ? "progress unknown" : `${view.progress}%`;
+const stepsOf = (view: JobView) =>
+	view.steps.map((step) => `[${step.state}] ${step.label}`).join("; ");
+const shorten = (text: string) =>
+	text.length > 200 ? `${text.slice(0, 200)}...` : text;
+
+/** One tool as this module defines it: its name, class, schema and the work. The result is capped and the failures mapped. */
+interface Spec<I> {
+	name: string;
+	description: string;
+	risk: ToolDef<I>["risk"];
+	input: ZodType<I>;
+	machine?: (input: I) => string | undefined;
+	run(input: I, ctx: ToolCtx): Promise<string>;
+}
+
+function defineTool<I>(spec: Spec<I>): ToolDef<unknown> {
+	const tool: ToolDef<I> = {
+		name: spec.name,
+		description: spec.description,
+		risk: spec.risk,
+		input: spec.input,
+		machine: spec.machine,
+		execute: async (input, ctx) => {
+			try {
+				return {
+					text: capOutput(await expectFailures(() => spec.run(input, ctx))),
+				};
+			} catch (error) {
+				if (error instanceof ToolFailure)
+					throw new ToolFailure(failureText(error.message));
+				throw error;
+			}
+		},
+	};
+	// The registry takes every tool as `ToolDef<unknown>` (it keeps them in one list); each `input` still parses its own schema.
+	return tool as ToolDef<unknown>;
+}
+
+// ---- inputs the tools take: the shared schemas, without the opId (a tool makes one per call) ----
+
+const MachineName = MachineRefInput.shape.name;
+
+// One flat object, not a union: the Anthropic API needs `type: "object"` at the top of a tool's input schema, and a union
+// serializes to `anyOf` without it (HTTP 400). The fields of each `what` are checked against the shared schemas in `run`.
+const ActivityQueryInput = z.object({
+	what: z.enum(["events", "metrics", "system"]),
+	...ActivityEventsInput.partial().shape,
+	...ActivityHistoryInput.partial().shape,
+});
+
+/** The fields of one `what`, checked against the shared schema; a miss is told to the model as a plain sentence. */
+function activityFields<T>(
+	what: string,
+	schema: z.ZodType<T>,
+	fields: unknown,
+): T {
+	const parsed = schema.safeParse(fields);
+	if (parsed.success) return parsed.data;
+	throw new ToolFailure(
+		`activity_query what=${what}: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ")}`,
+	);
+}
+
+const BackupsStatusInput = z.object({
+	machine: MachineName.optional(),
+	limit: z.number().int().min(1).max(100).optional(),
+});
+
+/**
+ * A wizard image as the model sees it. The shared pool type is a custom zod type, which has no JSON schema, so the pool is a
+ * string here with the same rule (`neo-iso` or a NAS pool); `sourceOf` gives the router the shared type.
+ */
+const ModelImageRef = z.object({
+	pool: z
+		.string()
+		.max(40)
+		.refine((pool) => pool === "neo-iso" || isNasPool(pool), {
+			message: "not a pool of this host",
+		}),
+	volume: ImageRef.shape.volume,
+});
+
+const CreateInput = CreateMachineInput.omit({
+	opId: true,
+	source: true,
+}).extend({
+	source: z.discriminatedUnion("kind", [
+		z.object({ kind: z.literal("iso"), image: ModelImageRef }),
+		z.object({ kind: z.literal("blank") }),
+		z.object({ kind: z.literal("import"), image: ModelImageRef }),
+		z.object({ kind: z.literal("clone"), from: MachineRefInput.shape.name }),
+	]),
+});
+
+/** The wizard's source with the pool in the shared type (the same two pools the schema above allows). */
+function sourceOf(
+	source: z.infer<typeof CreateInput>["source"],
+): CreateMachineInput["source"] {
+	if (source.kind === "iso" || source.kind === "import") {
+		const pool = source.image.pool;
+		if (pool !== "neo-iso" && !isNasPool(pool))
+			throw new ToolFailure("That is not a pool of this host.");
+		return { ...source, image: { pool, volume: source.image.volume } };
+	}
+	return source;
+}
+
+const PowerToolInput = PowerInput.omit({ opId: true });
+const HardwareToolInput = HardwareInput.omit({ opId: true });
+const ExpandToolInput = ExpandDiskInput.omit({ opId: true });
+const SnapshotCreateToolInput = SnapshotCreateInput.omit({ opId: true });
+const SnapshotRevertToolInput = SnapshotRevertInput.omit({ opId: true });
+const DeleteToolInput = DeleteMachineInput.omit({ opId: true });
+const SnapshotDeleteToolInput = SnapshotDeleteInput.omit({ opId: true });
+// The download's allowLan is not offered: the Assistant fetches from the internet only (spec 5, no web-fetch tool at the LAN).
+const IsoFetchInput = IsoDownloadInput.omit({ allowLan: true });
+
+const EMPTY = z.object({});
+
+/** The tools of this module, in the order they are listed (the registry sorts them by name anyway). */
+function specsOf(options: MachineToolOptions): ToolDefs {
+	const timing = options.jobWait ?? JOB_WAIT;
+	return [
+		// ---- read ----
+		defineTool({
+			name: "host_status",
+			description:
+				"The host this neod runs on: its name, operating system, kernel, uptime, neod version and time zone.",
+			risk: "read",
+			input: EMPTY,
+			run: async (_input, ctx) => {
+				const info = await expectFailures(() => ctx.caller.host.info());
+				const up = Math.floor(info.uptimeSeconds);
+				return [
+					`Host ${info.hostname}, ${info.os}, kernel ${info.kernel}.`,
+					`Up ${Math.floor(up / 86_400)} d ${Math.floor((up % 86_400) / 3600)} h; neod ${info.neoVersion}; time zone ${info.timeZone}.`,
+				].join("\n");
+			},
+		}),
+		defineTool({
+			name: "attention_list",
+			description:
+				"What needs the owner's attention right now: pools short of room, paused or crashed machines and similar.",
+			risk: "read",
+			input: EMPTY,
+			run: async (_input, ctx) => {
+				const items = await expectFailures(() => ctx.caller.attention.list());
+				if (items.length === 0) return "Nothing needs the owner's attention.";
+				return items
+					.map(
+						(item) =>
+							`${item.level}: ${item.title}. ${item.detail}${item.href ? ` (${item.href})` : ""}`,
+					)
+					.join("\n");
+			},
+		}),
+		defineTool({
+			name: "activity_query",
+			description:
+				"The activity of the host. what=events: the events timeline, newest first (optional since, limit, subjectKind, subjectKey). what=metrics: one series of samples (kind, key, range). what=system: load, memory, swap, uptime and failed units.",
+			risk: "read",
+			input: ActivityQueryInput,
+			run: async (input, ctx) => {
+				switch (input.what) {
+					case "events": {
+						const { what: _what, ...fields } = input;
+						const query = activityFields("events", ActivityEventsInput, fields);
+						const events = await expectFailures(() =>
+							ctx.caller.activity.events(query),
+						);
+						if (events.length === 0) return "No events.";
+						return events
+							.map(
+								(event) =>
+									`${at(event.at)} ${event.severity} ${event.kind}: ${event.title}${event.detail ? ` (${event.detail})` : ""}`,
+							)
+							.join("\n");
+					}
+					case "metrics": {
+						const { what: _what, ...fields } = input;
+						const query = activityFields(
+							"metrics",
+							ActivityHistoryInput,
+							fields,
+						);
+						const points = await expectFailures(() =>
+							ctx.caller.activity.history(query),
+						);
+						if (points.length === 0) return "No samples in this range.";
+						const header =
+							"time | cpu % | memory MiB | disk read/write B/s | net rx/tx B/s";
+						const rows = points.map(
+							(p) =>
+								`${at(p.at)} | ${p.cpuPct.toFixed(1)} | ${Math.round(p.memBytes / 2 ** 20)} | ${Math.round(p.ioReadBps)}/${Math.round(p.ioWriteBps)} | ${Math.round(p.netRxBps)}/${Math.round(p.netTxBps)}`,
+						);
+						return [header, ...rows].join("\n");
+					}
+					case "system": {
+						const facts = await expectFailures(() =>
+							ctx.caller.activity.system(),
+						);
+						const units = facts.failedUnits.known
+							? `${facts.failedUnits.units.length} failed unit(s)`
+							: "failed units unknown";
+						return [
+							`At ${at(facts.at)}: ${facts.cpuCount} CPUs, load ${facts.load.one} / ${facts.load.five} / ${facts.load.fifteen}.`,
+							`Memory ${gib(facts.memory.usedBytes)} of ${gib(facts.memory.totalBytes)}; swap ${gib(facts.swap.usedBytes)} of ${gib(facts.swap.totalBytes)}.`,
+							`Up ${Math.floor(facts.uptimeSeconds / 3600)} h; ${units}.`,
+						].join("\n");
+					}
+				}
+			},
+		}),
+		defineTool({
+			name: "machines_list",
+			description:
+				"Every machine (virtual machine) with its state, size and address.",
+			risk: "read",
+			input: EMPTY,
+			run: async (_input, ctx) => {
+				const list = await expectFailures(() => ctx.caller.machines.list());
+				if (list.length === 0) return "No machines.";
+				return list
+					.map(
+						(m) =>
+							`${m.name} | ${m.state} | ${m.preset ?? "custom"} | ${m.vcpus} vCPU | ${m.memoryMiB} MiB | disk ${gib(m.diskCapacityBytes)} | ip ${m.ip ?? "none"}${m.busy ? ` | busy: ${m.busy.op}` : ""}`,
+					)
+					.join("\n");
+			},
+		}),
+		defineTool({
+			name: "machine_get",
+			description:
+				"One machine in detail: state, hardware, disks, network interfaces, snapshots and settings waiting for a restart.",
+			risk: "read",
+			input: MachineRefInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				const d = await expectFailures(() =>
+					ctx.caller.machines.get({ name: input.name }),
+				);
+				const lines = [
+					`${d.name}${d.title ? ` (${d.title})` : ""}: ${d.state}${d.pausedReason ? `, paused (${d.pausedReason})` : ""}.`,
+					`${d.preset ?? "custom"}, ${d.os.label}, ${d.arch}, ${d.vcpus} vCPU, ${d.memoryMiB} MiB (max ${d.maxMemoryMiB} MiB), firmware ${d.firmware}, TPM ${d.tpm ? "yes" : "no"}, start with the host ${d.autostart ? "yes" : "no"}.`,
+					`IP ${d.ip ?? "none"}; ${d.snapshotCount} snapshot(s); clipboard ${d.clipboard ? "on" : "off"}.`,
+				];
+				for (const disk of d.disks)
+					lines.push(
+						`disk ${disk.target}: ${gib(disk.capacityBytes)} (${disk.bus}, ${disk.format})`,
+					);
+				for (const nic of d.nics)
+					lines.push(`network: ${nic.source} ${nic.mac}`);
+				if (d.pendingRestart.length > 0)
+					lines.push(`waiting for a restart: ${d.pendingRestart.join(", ")}`);
+				return lines.join("\n");
+			},
+		}),
+		defineTool({
+			name: "machine_logs",
+			description:
+				"The last log lines of a machine: its events, the guest agent or QEMU's log.",
+			risk: "read",
+			input: MachineLogsInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				const lines = await expectFailures(() =>
+					ctx.caller.machines.logs(input),
+				);
+				if (lines.length === 0) return "No log lines.";
+				return lines
+					.map((line) => `${at(line.at)} ${line.level} ${line.message}`)
+					.join("\n");
+			},
+		}),
+		defineTool({
+			name: "jobs_list",
+			description:
+				"Background jobs (machine create, ISO download and similar), optionally only the active ones or one kind.",
+			risk: "read",
+			input: JobListInput,
+			run: async (input, ctx) => {
+				const jobs = await expectFailures(() => ctx.caller.jobs.list(input));
+				if (jobs.length === 0) return "No jobs.";
+				return jobs
+					.map(
+						(j) =>
+							`${j.id} | ${j.kind} | ${j.state} | ${progressOf(j)} | ${j.target ?? "-"} | ${j.message}`,
+					)
+					.join("\n");
+			},
+		}),
+		defineTool({
+			name: "job_get",
+			description:
+				"One background job: its state, progress, message and steps.",
+			risk: "read",
+			input: JobIdInput,
+			run: async (input, ctx) => {
+				const view = await expectFailures(() => ctx.caller.jobs.get(input));
+				return [
+					`${view.id} ${view.kind}: ${view.state}, ${progressOf(view)}${view.target ? `, target ${view.target}` : ""}.`,
+					view.message,
+					view.steps.length > 0 ? `Steps: ${stepsOf(view)}` : "",
+				]
+					.filter((line) => line !== "")
+					.join("\n");
+			},
+		}),
+		defineTool({
+			name: "iso_list",
+			description:
+				"The ISO images and disk images in the library, with their size and the machines that use them.",
+			risk: "read",
+			input: EMPTY,
+			run: async (_input, ctx) => {
+				const images = await expectFailures(() => ctx.caller.iso.list());
+				if (images.length === 0) return "No images.";
+				return images
+					.map((i) => {
+						const used =
+							i.usedBy.map((u) => `${u.machine} (${u.how})`).join(", ") ||
+							"not used";
+						return `${i.name} | ${i.pool} | ${i.kind} | ${gib(i.sizeBytes)} | ${i.unavailable ? "share unavailable | " : ""}used by ${used}`;
+					})
+					.join("\n");
+			},
+		}),
+		defineTool({
+			name: "backups_status",
+			description:
+				"The backup state of everything (one line: protected, incomplete, overdue, failed, never, off) and the newest backups, of all machines or of one machine: when, size, state, consistency and verification.",
+			risk: "read",
+			input: BackupsStatusInput,
+			machine: (input) => input.machine,
+			run: async (input, ctx) => {
+				const limit = input.limit ?? 20;
+				// The items layer's one count of every kind of backup; the lines below stay the per-machine backups.
+				const summary = await ctx.caller.backups.items
+					.summary()
+					.then((s) => {
+						const c = s.counts;
+						return `Backups: ${c.protected} protected${c.incomplete ? `, ${c.incomplete} incomplete (a part that is switched on is not in the newest backup)` : ""}, ${c.overdue} overdue, ${c.failed} failed, ${c.never} never backed up, ${c.off} off${c.signin ? `, ${c.signin} waiting for an Apple sign-in` : ""}.\n`;
+					})
+					.catch(() => "");
+				const name = input.machine;
+				const machine =
+					name === undefined
+						? undefined
+						: await expectFailures(() => ctx.caller.machines.get({ name }));
+				const backups = await expectFailures(() =>
+					ctx.caller.backups.list({
+						...(machine && { machine: machine.id }),
+						limit,
+					}),
+				);
+				if (backups.length === 0) return `${summary}No backups.`;
+				return (
+					summary +
+					backups
+						.map(
+							(b) =>
+								`${at(b.startedAt)} | ${b.machineName} | ${b.kind} | ${b.state} | ${b.bytes === null ? "-" : gib(b.bytes)} | consistency ${b.consistent ?? "unknown"} | verified ${b.verifiedAt === null ? "never" : at(b.verifiedAt)}${b.message ? ` | ${b.message}` : ""}`,
+						)
+						.join("\n")
+				);
+			},
+		}),
+
+		// ---- change ----
+		defineTool({
+			name: "machine_create",
+			description:
+				"Create a machine from the wizard's input (name, preset, source, vCPUs, memory, disk, network, start after creating). Waits for the creation job (up to 10 minutes) and reports how it ended. A machine built from a blank disk or from a .iso file is controlled by this chat without asking; a clone, an import or any other file is not.",
+			risk: "safe",
+			input: CreateInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				const started = await expectFailures(() =>
+					ctx.caller.machines.create({
+						...input,
+						source: sourceOf(input.source),
+						opId: randomUUID(),
+					}),
+				);
+				const { view, end } = await waitForJob(
+					() =>
+						expectFailures(() => ctx.caller.jobs.get({ id: started.jobId })),
+					ctx.signal,
+					timing,
+				);
+				if (end === "final" && view.state === "succeeded") {
+					// Only a create that succeeded can grant the machine, and only one built from a blank disk or a real ISO: a clone
+					// or an import copies a machine or disk the owner already has, so the chat does not get it without asking. The
+					// router does not check that an "iso" source is an installer, and the volume is attached as a raw CD-ROM, so a
+					// disk image given as an "iso" would let the chat read its bytes from /dev/sr0. Only a name ending in .iso counts.
+					const grants =
+						input.source.kind === "blank" ||
+						(input.source.kind === "iso" &&
+							/\.iso$/i.test(input.source.image.volume));
+					if (grants) {
+						ctx.machines.created(input.name);
+						return `Created ${input.name}. Steps: ${stepsOf(view)}. This chat controls ${input.name} without asking.`;
+					}
+					return `Created ${input.name}. Steps: ${stepsOf(view)}. The chat does not control ${input.name}: only a machine made from a blank disk or an ISO is granted to the chat, not a clone, an import or a disk image.`;
+				}
+				if (end === "final")
+					throw new ToolFailure(
+						`The machine ${input.name} was not created: the job ${view.state}${view.message ? ` (${shorten(view.message)})` : ""}.`,
+					);
+				if (end === "timeout")
+					return `${input.name} is still being created after ${Math.round(timing.timeoutMs / 1000)} s (job ${view.id}, ${progressOf(view)}). The chat does not control it yet; look at the job with job_get.`;
+				return `Stopped while ${input.name} was being created. The job ${view.id} keeps running, and the chat does not control ${input.name} yet.`;
+			},
+		}),
+		defineTool({
+			name: "machine_power",
+			description:
+				"Start, stop, restart or power off a machine (the power action the machine page offers).",
+			risk: "safe",
+			input: PowerToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				await expectFailures(() =>
+					ctx.caller.machines.power({ ...input, opId: randomUUID() }),
+				);
+				return `Sent ${input.action} to ${input.name}.`;
+			},
+		}),
+		defineTool({
+			name: "machine_hardware_set",
+			description:
+				"Change the hardware of a machine: vCPUs, memory, boot order, keymap, video, network, secure boot, clipboard or autostart. Some changes wait for a restart.",
+			risk: "safe",
+			input: HardwareToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				const result = await expectFailures(() =>
+					ctx.caller.machines.hardware.update({
+						...input,
+						opId: randomUUID(),
+					}),
+				);
+				const applied =
+					result.appliedLive.length > 0
+						? result.appliedLive.join(", ")
+						: "nothing";
+				const pending =
+					result.pendingRestart.length > 0
+						? `; waiting for a restart: ${result.pendingRestart.join(", ")}`
+						: "";
+				return `Saved the hardware of ${input.name}. Applied live: ${applied}${pending}.`;
+			},
+		}),
+		defineTool({
+			name: "machine_disk_expand",
+			description:
+				"Grow one disk of a machine to a new size in GiB (a disk never shrinks).",
+			risk: "safe",
+			input: ExpandToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				const result = await expectFailures(() =>
+					ctx.caller.machines.disks.expand({ ...input, opId: randomUUID() }),
+				);
+				return `Disk ${input.target} of ${input.name} is now ${gib(result.capacityBytes)}.`;
+			},
+		}),
+		defineTool({
+			name: "snapshot_create",
+			description:
+				"Take a snapshot of a machine, with a name and a description (and its memory when the machine runs and the owner asks).",
+			risk: "safe",
+			input: SnapshotCreateToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				const snapshot = await expectFailures(() =>
+					ctx.caller.machines.snapshots.create({
+						...input,
+						opId: randomUUID(),
+					}),
+				);
+				return `Snapshot ${snapshot.name} of ${input.name} created (machine ${snapshot.state}${snapshot.includesMemory ? ", memory included" : ""}).`;
+			},
+		}),
+		defineTool({
+			name: "snapshot_revert",
+			description:
+				"Revert a machine to one of its snapshots. The changes since the snapshot are lost unless a safety snapshot name is given.",
+			risk: "control",
+			input: SnapshotRevertToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				if (ctx.ownerControls())
+					throw new ToolFailure(
+						"The owner has the console. Hand it back to the Assistant to continue.",
+					);
+				await expectFailures(() =>
+					ctx.caller.machines.snapshots.revert({
+						...input,
+						opId: randomUUID(),
+					}),
+				);
+				return `Reverted ${input.name} to ${input.snapshot}.`;
+			},
+		}),
+		defineTool({
+			name: "machine_delete",
+			description:
+				"Delete a machine, and its disks when deleteDisks is true. Always asks the owner.",
+			risk: "always",
+			input: DeleteToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				await expectFailures(() =>
+					ctx.caller.machines.delete({ ...input, opId: randomUUID() }),
+				);
+				return `Deleted ${input.name}${input.deleteDisks ? " and its disks" : ""}.`;
+			},
+		}),
+		defineTool({
+			name: "snapshot_delete",
+			description: "Delete one snapshot of a machine. Always asks the owner.",
+			risk: "always",
+			input: SnapshotDeleteToolInput,
+			machine: (input) => input.name,
+			run: async (input, ctx) => {
+				await expectFailures(() =>
+					ctx.caller.machines.snapshots.delete({
+						...input,
+						opId: randomUUID(),
+					}),
+				);
+				return `Deleted snapshot ${input.snapshot} of ${input.name}.`;
+			},
+		}),
+		defineTool({
+			name: "iso_fetch",
+			description:
+				"Download an ISO or disk image from a web address into the ISO library, under a name. Starts a job; look at it with job_get.",
+			risk: "safe",
+			input: IsoFetchInput,
+			run: async (input, ctx) => {
+				// The address may carry a token: the reply names the image only, never the address.
+				const started = await expectFailures(() =>
+					ctx.caller.iso.download({ ...input, allowLan: false }),
+				);
+				return `Download of ${input.name} started (job ${started.jobId}). Look at it with job_get.`;
+			},
+		}),
+	];
+}
+
+type ToolDefs = ToolDef<unknown>[];
+
+/**
+ * The machines, jobs, host, activity, ISO, backups and attention tools. Register it in `tools/index.ts`.
+ * The options are for tests (the job wait); the server uses the defaults.
+ */
+export function machineModule(options: MachineToolOptions = {}): ToolModule {
+	return (registry: ToolRegistry) => {
+		for (const tool of specsOf(options)) registry.registerTool(tool);
+	};
+}

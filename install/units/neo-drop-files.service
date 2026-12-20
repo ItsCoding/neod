@@ -1,0 +1,105 @@
+# neo Drop's confined file process. Every file operation of Drop (write, read, copy, delete, zip) runs here and nowhere else, so a
+# link that somebody writes to the Drop folder on a NAS share can lead no further than the Drop root and the staging folder
+# (docs/superpowers/plans/2026-11-27-drop.md, Task 9b). Node has no openat, so neo cannot make that guarantee by checking paths;
+# this unit makes it by what the process can see and reach at all.
+#
+# What the process sees of the file system: two folders, /drop/root and /drop/staging, and nothing else that holds data.
+#  - neo points the two folders at the right places through two links in its runtime folder (files-root and files-staging in
+#    /run/neo-drop; the Drop folder of the chosen target, and the local staging folder). The links are bound below.
+#  - Every folder that holds data is hidden by an empty read-only temporary file system. systemd mounts the entries of this unit in
+#    the order of their destination paths: /drop/* comes before /run and /var/lib, so the links are followed and bound before the
+#    places they live in are hidden. (neo asserts this: it checks the ids of the folders the process sees, and the process refuses
+#    to start when they are not the folders neo recorded.)
+#  - The ids: neo writes `dev:ino` of each folder into /run/neo-drop/files-id (bound read-only at /drop/id). The process looks
+#    at /drop/root and /drop/staging when it starts and exits when they do not match, so a link that was swapped after neo's
+#    check, before systemd bound it, cannot make the process serve something else.
+#  - The socket (/drop/sock/files.sock, no bit for group or others, user neo) is in its own folder, /run/neo-drop/files, which is
+#    bound read-write. A separate folder, not /run/neo-drop itself: neo-drop-public's socket (api.sock) is there too and must not
+#    be reachable.
+#
+# What else the process could reach, because it runs as the same user as neo (uid neo) and with the groups of that user (initgroups:
+# docker, libvirt, neo-caddy, ... that User= applies and no directive can take away):
+#  - neo's processes through /proc/<pid>/root, /proc/<pid>/mem, signals, ptrace, pidfd: PrivatePIDs=yes gives the unit a PID
+#    namespace of its own, where the process is PID 1 and no other process of the host has a number. ptrace and the /proc entries
+#    work on pids of the caller's namespace, so a process of neo's cannot be named. @system-service (systemd 257, checked with
+#    `systemd-analyze syscall-filter`) has no ptrace and no pidfd_getfd (both are @debug), but it does have process_vm_readv and
+#    process_vm_writev (@ipc), so the filter below takes those two out too. ProcSubset=pid leaves no /proc/sys, /proc/kcore and friends; ProtectProc=invisible
+#    keeps other users' entries away (there are none in a namespace of one).
+#  - neo's sockets in the file system (neo-helper, the root file service, Docker, libvirt, the gateway's admin socket, the service-
+#    auth socket, D-Bus): all under /run, hidden by the empty file system. The sockets elsewhere (/var/lib/neo, /tmp) are hidden
+#    or private. Abstract unix sockets belong to the network namespace: PrivateNetwork=yes makes a new one.
+#  - System V shared memory, semaphores, message queues and POSIX message queues of neo: PrivateIPC=yes. PrivateIPC does not cover
+#    POSIX shared memory files, which live in /dev/shm: PrivateDevices=yes bind-mounts the host's /dev/shm into the private /dev, so
+#    the empty read-only file system below hides it. Kernel keys: KeyringMode=private (its own session keyring, so neo's keys are
+#    not in it); @system-service includes @keyring (keyctl, add_key, request_key), which Node does not use, so the filter takes
+#    @keyring out.
+#  - Files that user neo or its groups own outside /var/lib/neo: /var/lib (whole: neo-gateway, neo-caddy, libvirt, docker, ...),
+#    /var/log, /var/cache, /var/spool, /var/backups, /var/mail, /srv, /mnt, /media, /home, /root are hidden; /etc/neo and the
+#    gateway's folders are inaccessible. What is left is /usr, /etc (world-readable files of the system), /opt/neo (the program,
+#    owned by root) and /sys (read-only).
+#  - Writing: ProtectSystem=strict makes everything read-only except the three ReadWritePaths below.
+#  - D-Bus and polkit (the rule that lets neo restart this unit): the socket is under /run, hidden; AF_NETLINK is not allowed.
+#
+# Mount points: the installer (stage 74) makes the empty folders /drop/root, /drop/staging, /drop/id and /drop/sock.
+# neo restarts this unit (polkit rule 51-neo-gateway.rules) when the Drop folders change.
+#
+# The process is PID 1 of its namespace (PrivatePIDs): it handles SIGTERM and SIGINT itself (main.ts) and starts no other process,
+# so there is nothing to reap. If it dies, the kernel kills the namespace.
+[Unit]
+Description=neod Drop file process (confined)
+After=neo.service
+PartOf=neo.service
+# A start that fails the id check is tried again every 2 s until neo has fixed the links. There is no start limit: with one,
+# systemd would refuse neo's own `restart` once it was hit, and neo may not `reset-failed`.
+StartLimitIntervalSec=0
+
+[Service]
+User=neo
+Group=neo
+UMask=0077
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/drop/files/main.js
+Environment=NEO_DROP_FILES_ROOT=/drop/root NEO_DROP_FILES_STAGING=/drop/staging NEO_DROP_FILES_ID_DIR=/drop/id NEO_DROP_FILES_SOCKET=/drop/sock/files.sock
+Restart=on-failure
+RestartSec=2
+
+# The file system as the process sees it. The bind sources have no "-" on purpose: a missing link or folder must fail this start (the
+# process would otherwise see an empty mount point and refuse on the id check anyway). Only Drop is down then, never neo.service.
+BindPaths=/run/neo-drop/files-root:/drop/root /run/neo-drop/files-staging:/drop/staging /run/neo-drop/files:/drop/sock
+BindReadOnlyPaths=/run/neo-drop/files-id:/drop/id
+TemporaryFileSystem=/dev/shm:ro /run:ro /var/lib:ro /var/log:ro /var/cache:ro /var/spool:ro /var/backups:ro /var/mail:ro /srv:ro /mnt:ro /media:ro /home:ro /root:ro
+# What is left that could hold neo's secrets.
+InaccessiblePaths=-/etc/neo -/var/lib/neo-gateway -/var/lib/neonotesnas
+ProtectSystem=strict
+ReadWritePaths=/drop/root /drop/staging /drop/sock
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+# The process of uid neo is alone in its world: no other process to reach (PID namespace), no shared memory, no shared keys.
+PrivatePIDs=yes
+PrivateIPC=yes
+KeyringMode=private
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=~@keyring process_vm_readv process_vm_writev
+SystemCallErrorNumber=EPERM
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

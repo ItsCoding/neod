@@ -1,0 +1,202 @@
+import type { AttentionItem } from "@neo/shared";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { AttentionPills } from "./AttentionCard";
+import { AttentionList } from "./AttentionList";
+
+vi.mock("@/lib/trpc", () => ({ trpcClient: {} }));
+
+// The dialog itself is tested with Settings > Updates; here only that the button opens it.
+vi.mock("@/features/settings/updates/RebootDialog", () => ({
+	RebootDialog: ({ onClose }: { onClose: () => void }) => (
+		<div role="dialog" aria-label="Reboot the host?">
+			<button type="button" onClick={onClose}>
+				Close dialog
+			</button>
+		</div>
+	),
+}));
+
+// Links are plain anchors here: the router is not part of this test.
+vi.mock("@/components/shell/nav", () => ({
+	NavLink: ({ href, ...props }: { href: string }) => (
+		<a href={href} {...props} />
+	),
+}));
+
+const error: AttentionItem = {
+	id: "pool-below-reserve",
+	level: "error",
+	title: "Pool below reserve",
+	detail: "The pool has 4 GB free; 40 GB are kept free.",
+	href: "/machines",
+};
+const warn: AttentionItem = {
+	id: "crashed:web",
+	level: "warn",
+	title: "web crashed",
+	detail: "The guest stopped by itself.",
+	href: "/machines/web",
+};
+const many = (n: number): AttentionItem[] =>
+	Array.from({ length: n }, (_, i) => ({
+		...warn,
+		id: `crashed:vm${i}`,
+		title: `vm${i} crashed`,
+		href: `/machines/vm${i}`,
+	}));
+
+describe("AttentionList", () => {
+	it("lists every item with its detail and a link", () => {
+		render(<AttentionList items={[error, warn]} />);
+		expect(
+			screen.getByRole("region", { name: "Needs attention" }),
+		).toBeTruthy();
+		expect(screen.getByText("Pool below reserve")).toBeTruthy();
+		expect(screen.getByText(warn.detail)).toBeTruthy();
+		const links = screen.getAllByRole("link", { name: /Open/ });
+		expect(links.map((l) => l.getAttribute("href"))).toEqual([
+			"/machines",
+			"/machines/web",
+		]);
+	});
+
+	it("shows three rows, then N more opens the rest and Show fewer folds them", async () => {
+		const user = userEvent.setup();
+		render(<AttentionList items={many(7)} />);
+		expect(screen.getAllByRole("listitem")).toHaveLength(3);
+		expect(screen.queryByText("vm3 crashed")).toBeNull();
+		const more = screen.getByRole("button", { name: "4 more" });
+		expect(more.getAttribute("aria-expanded")).toBe("false");
+		await user.click(more);
+		expect(screen.getAllByRole("listitem")).toHaveLength(7);
+		expect(screen.getByText("vm6 crashed")).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Show fewer" }));
+		expect(screen.getAllByRole("listitem")).toHaveLength(3);
+		expect(screen.getByRole("button", { name: "4 more" })).toBeTruthy();
+	});
+
+	it("has no more button for three items or fewer", () => {
+		render(<AttentionList items={many(3)} />);
+		expect(screen.queryByRole("button", { name: /more/ })).toBeNull();
+	});
+
+	// The server names a stack's page `/stacks/<name>`; the page of a stack is `/docker/<name>`. Each kind opens where its words point.
+	it("a screen reader hears each item: the title is a heading, the detail is text, and Open says which item it opens", () => {
+		render(<AttentionList items={[error, warn]} />);
+		for (const item of [error, warn]) {
+			expect(
+				screen.getByRole("heading", { level: 2, name: item.title }),
+			).toBeTruthy();
+			const link = screen.getByRole("link", { name: `Open ${item.title}` });
+			expect(link.getAttribute("href")).toBe(item.href);
+			// nothing that holds the words is hidden from assistive technology
+			expect(screen.getByText(item.detail).closest("[aria-hidden]")).toBeNull();
+			expect(screen.getByText(item.title).closest("[aria-hidden]")).toBeNull();
+		}
+		// the stretched row link is out of the way of the keyboard and of screen readers
+		expect(screen.getAllByRole("link")).toHaveLength(2);
+	});
+
+	it.each([
+		["stack-crashloop:tracker", "/stacks/tracker", "/docker/tracker/logs"],
+		["stack-deploy-failed:blog", "/stacks/blog", "/docker/blog/deployments"],
+		["stack-needs-approval:immich", "/stacks/immich", "/docker/immich"],
+		["stack-waiting-nas:media", "/stacks/media", "/docker/media/storage"],
+		["stack-nas-stalled:media", "/stacks/media", "/docker/media/storage"],
+		// the server now names these pages itself; they pass through
+		["stack-crashloop:tracker", "/docker/tracker/logs", "/docker/tracker/logs"],
+		[
+			"stack-waiting-nas:media",
+			"/docker/media/storage",
+			"/docker/media/storage",
+		],
+		["assistant-needs-you:c1", "/assistant/c1", "/assistant/c1"],
+		["pool-below-reserve", "/machines", "/machines"],
+		["crashed:my%20vm", "/machines/my%20vm", "/machines/my%20vm"],
+	])(
+		"the item %s opens %s as %s, on the row and on the pill",
+		(id, from, to) => {
+			const item: AttentionItem = {
+				id,
+				level: "error",
+				title: "Something",
+				detail: "Something happened.",
+				href: from,
+			};
+			const { container } = render(
+				<>
+					<AttentionPills items={[item]} />
+					<AttentionList items={[item]} />
+				</>,
+			);
+			expect(
+				screen.getByRole("link", { name: /Open/ }).getAttribute("href"),
+			).toBe(to);
+			// the whole row opens it too (a mouse; the keyboard and screen readers have the Open link)
+			expect(container.querySelector("a.hm-at-hit")?.getAttribute("href")).toBe(
+				to,
+			);
+			expect(
+				screen
+					.getByText("1 needs attention")
+					.closest("a")
+					?.getAttribute("href"),
+			).toBe(to);
+		},
+	);
+
+	it("an item that waits for a reboot has a Reboot button that opens the reboot confirmation, and no other item has one", async () => {
+		const user = userEvent.setup();
+		const reboot: AttentionItem = {
+			id: "autoupdate-reboot:h1",
+			level: "warn",
+			title: "Reboot waiting — you will need to unlock after it",
+			detail: "Updates were installed that take effect after a reboot.",
+			href: "/maintenance/auto-update/h1",
+			action: "reboot",
+		};
+		render(<AttentionList items={[warn, reboot]} />);
+		expect(screen.getAllByRole("button", { name: /Reboot/ })).toHaveLength(1);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await user.click(screen.getByRole("button", { name: /Reboot/ }));
+		expect(
+			screen.getByRole("dialog", { name: "Reboot the host?" }),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Close dialog" }));
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("the Reboot button sits in the row of its item, next to Open", () => {
+		const reboot: AttentionItem = {
+			...warn,
+			id: "autoupdate-reboot:h1",
+			title: "Reboot waiting",
+			action: "reboot",
+		};
+		render(<AttentionList items={[error, reboot]} />);
+		const rows = screen.getAllByRole("listitem");
+		expect(within(rows[0] as HTMLElement).queryByRole("button")).toBeNull();
+		const row = rows[1] as HTMLElement;
+		expect(within(row).getByRole("button", { name: /Reboot/ })).toBeTruthy();
+		expect(within(row).getByRole("link", { name: /Open/ })).toBeTruthy();
+	});
+
+	it("an item without a link has no Open button", () => {
+		render(<AttentionList items={[{ ...error, href: null }]} />);
+		expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();
+	});
+
+	it("renders nothing when nothing needs attention", () => {
+		const { container } = render(<AttentionList items={[]} />);
+		expect(container.innerHTML).toBe("");
+	});
+
+	it("has no accessibility violations", async () => {
+		const { container } = render(<AttentionList items={[error, ...many(4)]} />);
+		const results = await axe(container);
+		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+});

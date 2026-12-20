@@ -1,0 +1,952 @@
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { afterEach, describe, expect, test } from "vitest";
+import {
+	addPasskeyRow,
+	login,
+	setGatewayNames,
+	signIn,
+} from "../../test/signin.js";
+import {
+	PRESET,
+	readPolicy,
+	SIGNIN_DEFAULTS,
+	writePolicy,
+} from "../access/policy.js";
+import { createDevices } from "../auth/devices.js";
+import { type Auth, createAuth } from "../auth/sessions.js";
+import { issueSetupToken } from "../auth/setup-token.js";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import {
+	audit,
+	owner,
+	passkey,
+	session,
+	sshKey,
+	totpRecoveryCode,
+} from "../db/schema.js";
+import { decrypt, encrypt } from "../secrets/cipher.js";
+import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
+import { unwrapWithRecovery } from "../secrets/recovery.js";
+import { type CliIo, EXIT, readLine, runNeo } from "./neo.js";
+
+describe("readLine", () => {
+	const stream = (isTTY: boolean) =>
+		Object.assign(new PassThrough(), { isTTY }) as unknown as NodeJS.ReadStream;
+	const prompt = () => {
+		const chunks: string[] = [];
+		const out = new PassThrough();
+		out.on("data", (c) => chunks.push(String(c)));
+		return { out, text: () => chunks.join("") };
+	};
+
+	test("on a terminal it asks on the prompt stream and never echoes what is typed", async () => {
+		const input = stream(true);
+		const p = prompt();
+		const done = readLine(input, p.out);
+		input.write("hunter2 hunter2\n");
+		expect(await done).toBe("hunter2 hunter2");
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(p.text()).toBe("New password: \n");
+	});
+
+	test("the prompt text is the caller's, and a code typed on a terminal is not echoed either", async () => {
+		const input = stream(true);
+		const p = prompt();
+		const done = readLine(input, p.out, "Recovery code: ");
+		input.write("0123-4567\n");
+		expect(await done).toBe("0123-4567");
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(p.text()).toBe("Recovery code: \n");
+	});
+
+	test("piped input is read as is, with no prompt", async () => {
+		const input = stream(false);
+		const p = prompt();
+		const done = readLine(input, p.out);
+		input.end("from a pipe\nsecond\n");
+		expect(await done).toBe("from a pipe");
+		expect(p.text()).toBe("");
+	});
+});
+
+const OLD = "old password value";
+const NEW = "brand new password";
+const T = 1_800_000_000_000;
+
+/** A password login of an owner without TOTP: always a session. */
+const loginSession = (auth: Auth, password: string, ip: string) =>
+	signIn(auth, password, ip);
+
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+	for (const fn of cleanup.splice(0)) fn();
+});
+
+async function fixture() {
+	const dir = mkdtempSync(join(tmpdir(), "neo-cli-"));
+	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "neo.db");
+	const db = openDb(path);
+	runMigrations(db);
+	const auth = createAuth(db, { now: () => T });
+	await auth.setupWithToken(issueSetupToken(db, T), OLD);
+	const out: string[] = [];
+	const err: string[] = [];
+	let password = NEW;
+	const io: CliIo = {
+		out: (l) => out.push(l),
+		err: (l) => err.push(l),
+		readPassword: async () => password,
+		readRecoveryCode: async () => "",
+	};
+	const run = (...argv: string[]) =>
+		runNeo(argv, { NEO_DB: path }, io, () => T + 1000);
+	cleanup.push(() => db.$client.close());
+	return {
+		db,
+		auth,
+		run,
+		out,
+		err,
+		setPassword: (p: string) => (password = p),
+	};
+}
+
+describe("neo reset-password", () => {
+	test("changes the hash, signs everyone out and is audited", async () => {
+		const { db, auth, run, out } = await fixture();
+		const before = db.select().from(owner).get()?.passwordHash;
+		const { cookie } = await loginSession(auth, OLD, "1.1.1.1");
+		expect(await run("reset-password")).toBe(EXIT.done);
+		const after = db.select().from(owner).get()?.passwordHash;
+		expect(after).not.toBe(before);
+		expect(after).toMatch(/^\$argon2id\$/);
+		expect(auth.validate(cookie, "lan")).toBeNull();
+		await loginSession(auth, NEW, "1.1.1.1");
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.map((r) => r.action),
+		).toContain("reset-password");
+		expect(out.join("\n")).not.toContain(NEW);
+	});
+
+	test("a too short password changes nothing", async () => {
+		const { db, run, err, setPassword } = await fixture();
+		const before = db.select().from(owner).get()?.passwordHash;
+		setPassword("short");
+		expect(await run("reset-password")).toBe(EXIT.failed);
+		expect(db.select().from(owner).get()?.passwordHash).toBe(before);
+		expect(err.join("\n")).not.toContain("short\n");
+	});
+});
+
+describe("neo disable-2fa", () => {
+	test("clears the secret, the pending secret, the flag, the step and the recovery codes, and the password alone signs in again", async () => {
+		const { db, auth, run } = await fixture();
+		db.update(owner)
+			.set({
+				totpSecretEnc: "enc",
+				totpEnabledAt: T,
+				totpPendingEnc: "pending",
+				totpLastStep: 5,
+			})
+			.run();
+		db.insert(totpRecoveryCode)
+			.values([
+				{ id: "a", ownerId: "owner", codeHash: "h1" },
+				{ id: "b", ownerId: "owner", codeHash: "h2", usedAt: T },
+			])
+			.run();
+		expect(auth.totp.enabled()).toBe(true);
+		expect("challenge" in (await login(auth, OLD, "1.1.1.1"))).toBe(true);
+		expect(await run("disable-2fa")).toBe(EXIT.done);
+		expect(db.select().from(owner).get()).toMatchObject({
+			totpSecretEnc: null,
+			totpEnabledAt: null,
+			totpPendingEnc: null,
+			totpLastStep: null,
+		});
+		expect(db.select().from(totpRecoveryCode).all()).toHaveLength(0);
+		expect(auth.totp.status()).toEqual({
+			enabled: false,
+			recoveryCodesRemaining: 0,
+		});
+		await loginSession(auth, OLD, "1.1.1.1");
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.some((r) => r.action === "disable-2fa"),
+		).toBe(true);
+	});
+});
+
+describe("neo access reset", () => {
+	test("a stored custom policy is replaced by the preset, audited as access.reset, and the CLI says so", async () => {
+		const { db, run, out } = await fixture();
+		const custom = structuredClone(PRESET);
+		custom.levels.docker.tailscale = "hidden";
+		custom.extraLan = ["192.168.9.0/24"];
+		writePolicy(db, custom, "owner", T);
+		expect(readPolicy(db)).toEqual(custom);
+		expect(await run("access", "reset")).toBe(EXIT.done);
+		expect(readPolicy(db)).toEqual(PRESET);
+		expect(out).toContain(
+			"Network access policy reset to the recommended preset.",
+		);
+		const row = db
+			.select()
+			.from(audit)
+			.all()
+			.find((r) => r.action === "access.reset");
+		expect(row).toMatchObject({ actor: "cli", ts: T + 1000 });
+		// The reset is the one audit row of its own kind: no `access.policy.changed` besides the one the setup wrote.
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action === "access.policy.changed"),
+		).toHaveLength(1);
+		expect(row?.detail).toEqual({
+			changes: ["docker.tailscale: hidden -> view", "extraLan: none"],
+		});
+	});
+
+	test("it works without an owner and with nothing stored", async () => {
+		const { db, run } = await fixture();
+		expect(await run("access", "reset")).toBe(EXIT.done);
+		expect(readPolicy(db)).toEqual(PRESET);
+	});
+
+	test("the sign-in rules go back to their defaults too", async () => {
+		const { db, run } = await fixture();
+		const custom = structuredClone(PRESET);
+		custom.signin.internet = {
+			allowed: true,
+			newDevices: "cli",
+			idleMinutes: 30,
+			maxHours: 100,
+			// A stored "Passkey only" goes back to off with the rest of the rules.
+			passkeyOnly: true,
+		};
+		custom.signin.lan.maxHours = 720;
+		writePolicy(db, custom, "owner", T);
+		expect(await run("access", "reset")).toBe(EXIT.done);
+		expect(readPolicy(db).signin).toEqual(SIGNIN_DEFAULTS);
+	});
+
+	test("anything else after `access` is the usage text", async () => {
+		const { run, err } = await fixture();
+		expect(await run("access")).toBe(EXIT.usage);
+		expect(await run("access", "reset", "now")).toBe(EXIT.usage);
+		expect(await run("access", "wipe")).toBe(EXIT.usage);
+		expect(err[0]).toContain("access reset");
+	});
+});
+
+describe("neo device", () => {
+	const waiting = (
+		db: Awaited<ReturnType<typeof fixture>>["db"],
+		via: "button" | "cli",
+	) =>
+		createDevices(db, () => T + 1000).startApproval({
+			deviceName: "Safari on macOS",
+			network: "tailscale",
+			ip: "100.64.0.9",
+			via,
+			method: "password",
+		});
+
+	test("list prints one line per device: id, name, approved via, last seen, last network, revoked", async () => {
+		const { db, run, out } = await fixture();
+		const devices = createDevices(db, () => T);
+		const a = devices.issue("Chrome on Linux", "cli", false).device;
+		const b = devices.issue("Safari on macOS", "button", false).device;
+		devices.touch(b.id, "lan");
+		devices.revoke(a.id);
+		expect(await run("device", "list")).toBe(EXIT.done);
+		expect(out).toHaveLength(2);
+		const lines = out.map((l) => l.split("\t"));
+		expect(lines.find((l) => l[0] === a.id)).toEqual([
+			a.id,
+			"Chrome on Linux",
+			"cli",
+			"-",
+			"-",
+			`revoked ${new Date(T).toISOString()}`,
+		]);
+		expect(lines.find((l) => l[0] === b.id)).toEqual([
+			b.id,
+			"Safari on macOS",
+			"button",
+			new Date(T).toISOString(),
+			"lan",
+			"-",
+		]);
+	});
+
+	test("list with nothing stored prints nothing and succeeds", async () => {
+		const { run, out } = await fixture();
+		expect(await run("device", "list")).toBe(EXIT.done);
+		expect(out).toEqual([]);
+	});
+
+	test("approve lets the waiting device in and says which one and from where", async () => {
+		const { db, run, out } = await fixture();
+		const { challenge } = waiting(db, "cli");
+		expect(await run("device", "approve")).toBe(EXIT.done);
+		expect(out).toEqual(["Approved Safari on macOS (tailscale)."]);
+		const devices = createDevices(db, () => T + 1000);
+		expect(
+			devices.approvalState(challenge, "100.64.0.9", "tailscale").state,
+		).toBe("approved");
+	});
+
+	test("approve with nothing waiting says so and exits with its own code (3), not 1", async () => {
+		const { run, out, err } = await fixture();
+		expect(await run("device", "approve")).toBe(EXIT.nothing);
+		expect(err).toEqual(["Nothing is waiting."]);
+		expect(out).toEqual([]);
+	});
+
+	test("approve --button approves a row that waits for the button", async () => {
+		const { db, run, out } = await fixture();
+		waiting(db, "button");
+		expect(await run("device", "approve", "--button")).toBe(EXIT.done);
+		expect(out).toEqual(["Approved Safari on macOS (tailscale)."]);
+	});
+
+	test("approve --button refuses a row that waits for the CLI, which stays waiting", async () => {
+		const { db, run, out, err } = await fixture();
+		const { challenge } = waiting(db, "cli");
+		expect(await run("device", "approve", "--button")).toBe(EXIT.nothing);
+		expect(err).toEqual(["Nothing is waiting."]);
+		expect(out).toEqual([]);
+		expect(
+			createDevices(db, () => T + 1000).approvalState(
+				challenge,
+				"100.64.0.9",
+				"tailscale",
+			).state,
+		).toBe("waiting");
+		expect(await run("device", "approve")).toBe(EXIT.done);
+	});
+
+	test("approve does not approve a row that ran out", async () => {
+		const { db, err } = await fixture();
+		waiting(db, "cli");
+		const late = (...argv: string[]) =>
+			runNeo(
+				argv,
+				{ NEO_DB: db.$client.name },
+				{
+					out: () => {},
+					err: (l) => err.push(l),
+					readPassword: async () => "",
+					readRecoveryCode: async () => "",
+				},
+				() => T + 1000 + 3 * 60_000,
+			);
+		expect(await late("device", "approve")).toBe(EXIT.nothing);
+		expect(err).toEqual(["Nothing is waiting."]);
+	});
+
+	test("revoke ends the device and its sessions", async () => {
+		const { db, run, out } = await fixture();
+		const devices = createDevices(db, () => T);
+		const { device } = devices.issue("Chrome on Linux", "cli", false);
+		expect(await run("device", "revoke", device.id)).toBe(EXIT.done);
+		expect(out).toEqual(["Revoked Chrome on Linux."]);
+		expect(devices.list().find((d) => d.id === device.id)?.revokedAt).toBe(
+			T + 1000,
+		);
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.some((r) => r.actor === "cli" && r.action.startsWith("device")),
+		).toBe(true);
+	});
+
+	test("revoke of an unknown id says so and exits 1", async () => {
+		const { run, out, err } = await fixture();
+		expect(await run("device", "revoke", "nope")).toBe(EXIT.failed);
+		expect(err).toEqual(["No such device."]);
+		expect(out).toEqual([]);
+	});
+
+	test("anything else after `device` is the usage text", async () => {
+		const { run, err } = await fixture();
+		expect(await run("device")).toBe(EXIT.usage);
+		expect(await run("device", "list", "now")).toBe(EXIT.usage);
+		expect(await run("device", "approve", "--force")).toBe(EXIT.usage);
+		expect(await run("device", "revoke")).toBe(EXIT.usage);
+		expect(await run("device", "revoke", "a", "b")).toBe(EXIT.usage);
+		expect(await run("device", "wipe")).toBe(EXIT.usage);
+		expect(err[0]).toContain("device approve [--button]");
+	});
+});
+
+describe("neo sessions revoke", () => {
+	test("revokes all sessions, or just one by id", async () => {
+		const { db, auth, run } = await fixture();
+		const a = await loginSession(auth, OLD, "1.1.1.1");
+		const b = await loginSession(auth, OLD, "1.1.1.1");
+		expect(await run("sessions", "revoke", a.session.id)).toBe(EXIT.done);
+		expect(auth.validate(a.cookie, "lan")).toBeNull();
+		expect(auth.validate(b.cookie, "lan")).not.toBeNull();
+		expect(await run("sessions", "revoke")).toBe(EXIT.done);
+		expect(auth.validate(b.cookie, "lan")).toBeNull();
+		expect(
+			db
+				.select()
+				.from(session)
+				.all()
+				.every((s) => s.revokedAt),
+		).toBe(true);
+	});
+});
+
+describe("neo setup-token", () => {
+	test("prints a token that sets up a fresh database", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-cli-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const path = join(dir, "neo.db");
+		const db = openDb(path);
+		runMigrations(db);
+		cleanup.push(() => db.$client.close());
+		const out: string[] = [];
+		const io: CliIo = {
+			out: (l) => out.push(l),
+			err: () => {},
+			readRecoveryCode: async () => "",
+			readPassword: async () => "",
+		};
+		expect(await runNeo(["setup-token"], { NEO_DB: path }, io, () => T)).toBe(
+			EXIT.done,
+		);
+		const auth = createAuth(db, { now: () => T + 1000 });
+		await auth.setupWithToken(out[0] as string, NEW);
+	});
+
+	test("refuses once an owner exists, and mints nothing", async () => {
+		const { db, run, err } = await fixture();
+		expect(await run("setup-token")).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain("owner already exists");
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.map((r) => r.action),
+		).not.toContain("setup-token.issued");
+	});
+});
+
+describe("neo secrets init", () => {
+	function keyFixture() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-secrets-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const key = join(dir, "secret.key");
+		const out: string[] = [];
+		const err: string[] = [];
+		const io: CliIo = {
+			out: (l) => out.push(l),
+			err: (l) => err.push(l),
+			readPassword: async () => "",
+			readRecoveryCode: async () => "",
+		};
+		const dbPath = join(dir, "neo.db");
+		// NEO_DB points into the temp dir: the command only looks at a database that is already there.
+		const env = { NEO_SECRET_KEY: key, NEO_DB: dbPath };
+		const run = () => runNeo(["secrets", "init"], env, io, () => T);
+		return { dir, key, dbPath, out, err, run };
+	}
+
+	test("creates the key 0600 and a recovery blob next to it, and prints the recovery code once", async () => {
+		const { dir, key, out, run } = keyFixture();
+		expect(await run()).toBe(EXIT.done);
+		expect(statSync(key).mode & 0o777).toBe(0o600);
+		const blobPath = `${key}.recovery`;
+		expect(statSync(blobPath).mode & 0o777).toBe(0o600);
+		const code = out.find((l) => /^([0-9a-f]{8}-){7}[0-9a-f]{8}$/.test(l));
+		expect(code).toBeDefined();
+		expect(
+			unwrapWithRecovery(
+				readFileSync(blobPath, "utf8").trim(),
+				code as string,
+			).equals(loadKeyFile(key)),
+		).toBe(true);
+		expect(out.join("\n")).not.toContain(readFileSync(key, "utf8").trim());
+		expect(existsSync(join(dir, "neo.db"))).toBe(false);
+	});
+
+	test("a second run prints nothing and changes nothing", async () => {
+		const { key, out, run } = keyFixture();
+		await run();
+		const before = [key, `${key}.recovery`].map((p) => readFileSync(p));
+		out.length = 0;
+		expect(await run()).toBe(EXIT.done);
+		expect(out).toEqual([]);
+		expect([key, `${key}.recovery`].map((p) => readFileSync(p))).toEqual(
+			before,
+		);
+	});
+
+	test("an existing key without a blob stays as it is and no code is printed", async () => {
+		const { key, out, run } = keyFixture();
+		await run();
+		rmSync(`${key}.recovery`);
+		const before = readFileSync(key);
+		out.length = 0;
+		expect(await run()).toBe(EXIT.done);
+		expect(out).toEqual([]);
+		expect(readFileSync(key)).toEqual(before);
+	});
+
+	test("a key that group or others can read is an error, not a silent pass", async () => {
+		const { key, run } = keyFixture();
+		await run();
+		chmodSync(key, 0o644);
+		expect(await run()).toBe(EXIT.failed);
+	});
+
+	const LOST =
+		"secret.key is missing but sealed secrets exist: restore secret.key from backup, or run `sudo neo secrets recover`";
+
+	test("a lost key with its recovery blob still there is an error: nothing is minted, the blob is unchanged", async () => {
+		const { key, out, err, run } = keyFixture();
+		await run();
+		const blob = readFileSync(`${key}.recovery`);
+		rmSync(key);
+		out.length = 0;
+		expect(await run()).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain(LOST);
+		expect(out).toEqual([]);
+		expect(existsSync(key)).toBe(false);
+		expect(existsSync(`${key}.new`)).toBe(false);
+		expect(readFileSync(`${key}.recovery`)).toEqual(blob);
+	});
+
+	test("a lost key with sealed keys in the database is an error even without a blob", async () => {
+		const { dbPath, key, err, run } = keyFixture();
+		const db = openDb(dbPath);
+		runMigrations(db);
+		db.insert(sshKey)
+			.values({
+				id: "k1",
+				name: "mine",
+				publicKey: "ssh-ed25519 AAAA mine",
+				privateKeyEnc: "x",
+				fingerprint: "SHA256:abc",
+				isDefault: false,
+				createdAt: 1,
+			})
+			.run();
+		db.$client.close();
+		expect(await run()).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain(LOST);
+		expect(existsSync(key)).toBe(false);
+		expect(existsSync(`${key}.recovery`)).toBe(false);
+	});
+
+	test("a database without sealed keys does not stop a first key", async () => {
+		const { dbPath, key, run } = keyFixture();
+		const db = openDb(dbPath);
+		runMigrations(db);
+		db.$client.close();
+		expect(await run()).toBe(EXIT.done);
+		expect(existsSync(key)).toBe(true);
+	});
+});
+
+describe("neo secrets recover", () => {
+	function lost() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-recover-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const key = join(dir, "secret.key");
+		const out: string[] = [];
+		const err: string[] = [];
+		let code = "";
+		const io: CliIo = {
+			out: (l) => out.push(l),
+			err: (l) => err.push(l),
+			readPassword: async () => "",
+			readRecoveryCode: async () => code,
+		};
+		const env = { NEO_SECRET_KEY: key, NEO_DB: join(dir, "neo.db") };
+		const run = (...argv: string[]) => runNeo(argv, env, io, () => T);
+		return {
+			key,
+			out,
+			err,
+			run,
+			setCode: (c: string) => (code = c),
+		};
+	}
+
+	test("restores the same key 0600 from the blob and the code, and only then", async () => {
+		const { key, out, err, run, setCode } = lost();
+		await run("secrets", "init");
+		const recoveryCode = out.at(-1) as string;
+		const original = readFileSync(key);
+		rmSync(key);
+		const blob = readFileSync(`${key}.recovery`);
+
+		setCode("0000-wrong");
+		expect(await run("secrets", "recover")).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain("does not open");
+		expect(existsSync(key)).toBe(false);
+
+		setCode(` ${recoveryCode.toUpperCase()} `);
+		out.length = 0;
+		expect(await run("secrets", "recover")).toBe(EXIT.done);
+		expect(readFileSync(key)).toEqual(original);
+		expect(statSync(key).mode & 0o777).toBe(0o600);
+		expect(readFileSync(`${key}.recovery`)).toEqual(blob);
+		expect(out.join("\n")).not.toContain(recoveryCode);
+		expect(out.join("\n")).not.toContain(original.toString("utf8").trim());
+		expect(existsSync(`${key}.new`)).toBe(false);
+	});
+
+	test("refuses when secret.key exists, and leaves it alone", async () => {
+		const { key, out, err, run, setCode } = lost();
+		await run("secrets", "init");
+		setCode(out.at(-1) as string);
+		const before = readFileSync(key);
+		expect(await run("secrets", "recover")).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain("exists");
+		expect(readFileSync(key)).toEqual(before);
+	});
+
+	test("fails with a clear message when there is no recovery blob", async () => {
+		const { key, err, run, setCode } = lost();
+		setCode("x");
+		expect(await run("secrets", "recover")).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain(`${key}.recovery`);
+		expect(existsSync(key)).toBe(false);
+	});
+
+	test("does not take the code from the command line", async () => {
+		const { run, err } = lost();
+		expect(await run("secrets", "recover", "0000")).toBe(EXIT.usage);
+		expect(err[0]).toContain("Usage:");
+	});
+});
+
+describe("neo keygen --default", () => {
+	const NAME = "id_neo_ed25519";
+
+	function keygenFixture(options: { withKey?: boolean } = {}) {
+		const dir = mkdtempSync(join(tmpdir(), "neo-keygen-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const keyPath = join(dir, "secret.key");
+		if (options.withKey !== false) generateKeyFile(keyPath);
+		const dbPath = join(dir, "neo.db");
+		const out: string[] = [];
+		const err: string[] = [];
+		const io: CliIo = {
+			out: (l) => out.push(l),
+			err: (l) => err.push(l),
+			readPassword: async () => "",
+			readRecoveryCode: async () => "",
+		};
+		const run = (...argv: string[]) =>
+			runNeo(argv, { NEO_DB: dbPath, NEO_SECRET_KEY: keyPath }, io, () => T);
+		// A second connection, to look at the rows the command left.
+		const rows = () => {
+			const db = openDb(dbPath);
+			try {
+				runMigrations(db);
+				return db.select().from(sshKey).all();
+			} finally {
+				db.$client.close();
+			}
+		};
+		return { keyPath, dbPath, out, err, run, rows };
+	}
+
+	test("creates the default key, prints only the public key and its fingerprint", async () => {
+		const { keyPath, out, run, rows } = keygenFixture();
+		expect(await run("keygen", "--default")).toBe(EXIT.done);
+		const [row, ...more] = rows();
+		expect(more).toEqual([]);
+		expect(row).toMatchObject({
+			name: NAME,
+			isDefault: true,
+			createdAt: T,
+		});
+		expect(row?.publicKey).toMatch(/^ssh-ed25519 \S+ neo-terminal$/);
+		expect(row?.fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/);
+		expect(out).toEqual([row?.publicKey, row?.fingerprint]);
+
+		// The private half is sealed with the data key, bound to the key name, and never printed.
+		const enc = row?.privateKeyEnc as string;
+		expect(enc).not.toContain("PRIVATE KEY");
+		const key = loadKeyFile(keyPath);
+		const pem = decrypt(key, enc, NAME);
+		expect(pem).toMatch(/^-----BEGIN OPENSSH PRIVATE KEY-----\n/);
+		expect(() => decrypt(key, enc, "another-name")).toThrow();
+		expect(out.join("\n")).not.toContain("PRIVATE KEY");
+		expect(out.join("\n")).not.toContain(enc);
+	});
+
+	test("a second run prints the same public key and creates nothing", async () => {
+		const { out, run, rows } = keygenFixture();
+		await run("keygen", "--default");
+		const first = [...out];
+		const before = rows();
+		out.length = 0;
+		expect(await run("keygen", "--default")).toBe(EXIT.done);
+		expect(out).toEqual(first);
+		expect(rows()).toEqual(before);
+	});
+
+	test("an existing default key under another name is printed, not replaced", async () => {
+		const { dbPath, keyPath, out, run, rows } = keygenFixture();
+		const db = openDb(dbPath);
+		runMigrations(db);
+		db.insert(sshKey)
+			.values({
+				id: "k1",
+				name: "mine",
+				publicKey: "ssh-ed25519 AAAA mine",
+				privateKeyEnc: encrypt(loadKeyFile(keyPath), "x", "mine"),
+				fingerprint: "SHA256:abc",
+				isDefault: true,
+				createdAt: 1,
+			})
+			.run();
+		db.$client.close();
+		expect(await run("keygen", "--default")).toBe(EXIT.done);
+		expect(out).toEqual(["ssh-ed25519 AAAA mine", "SHA256:abc"]);
+		expect(rows()).toHaveLength(1);
+	});
+
+	test("a non-default key that already has the default name does not block the new default key", async () => {
+		const { dbPath, keyPath, out, run, rows } = keygenFixture();
+		const db = openDb(dbPath);
+		runMigrations(db);
+		db.insert(sshKey)
+			.values({
+				id: "k1",
+				name: NAME,
+				publicKey: "ssh-rsa AAAA imported",
+				privateKeyEnc: encrypt(loadKeyFile(keyPath), "x", NAME),
+				fingerprint: "SHA256:abc",
+				isDefault: false,
+				createdAt: 1,
+			})
+			.run();
+		db.$client.close();
+		expect(await run("keygen", "--default")).toBe(EXIT.done);
+		const defaults = rows().filter((r) => r.isDefault);
+		expect(defaults).toHaveLength(1);
+		expect(defaults[0]?.name).not.toBe(NAME);
+		expect(defaults[0]?.publicKey).toBe(out[0]);
+		const pem = decrypt(
+			loadKeyFile(keyPath),
+			defaults[0]?.privateKeyEnc as string,
+			defaults[0]?.name as string,
+		);
+		expect(pem).toMatch(/^-----BEGIN OPENSSH PRIVATE KEY-----\n/);
+		// The imported key is untouched.
+		expect(rows().find((r) => r.id === "k1")).toMatchObject({
+			name: NAME,
+			isDefault: false,
+		});
+	});
+
+	test("without a key file it fails and leaves no key behind", async () => {
+		const { err, run, rows } = keygenFixture({ withKey: false });
+		expect(await run("keygen", "--default")).toBe(EXIT.failed);
+		expect(err.length).toBeGreaterThan(0);
+		expect(rows()).toEqual([]);
+	});
+
+	test("without --default it prints the usage", async () => {
+		const { err, run } = keygenFixture();
+		expect(await run("keygen")).toBe(EXIT.usage);
+		expect(err[0]).toContain("Usage:");
+	});
+});
+
+describe("usage", () => {
+	test("unknown commands print usage and exit 2", async () => {
+		const { run, err } = await fixture();
+		expect(await run("frobnicate")).toBe(EXIT.usage);
+		expect(await run("sessions")).toBe(EXIT.usage);
+		expect(err[0]).toContain("Usage:");
+	});
+});
+
+describe("neod passkey", () => {
+	const setWith = async () => {
+		const f = await fixture();
+		setGatewayNames(f.db, "example.test");
+		return f;
+	};
+
+	test("list prints one line per passkey and the account flags", async () => {
+		const { db, run, out } = await setWith();
+		addPasskeyRow(db, {
+			id: "pk-a",
+			name: "MacBook",
+			createdAt: 10,
+			lastUsedAt: T,
+			lastUsedNetwork: "tailscale",
+		});
+		addPasskeyRow(db, {
+			id: "pk-b",
+			name: "Old phone",
+			rpId: "old.example",
+			createdAt: 5,
+			counterAlertAt: T,
+		});
+		db.update(owner).set({ passwordless: true }).run();
+		expect(await run("passkey", "list")).toBe(EXIT.done);
+		expect(out).toEqual([
+			`pk-a\tMacBook\texample.test\t${new Date(T).toISOString()}\ttailscale\t-`,
+			`pk-b\tOld phone\told.example (does not work here)\t-\t-\tcounter went backwards ${new Date(T).toISOString()}`,
+			"passwordless: on (in force)\tcode with passkey: off",
+		]);
+	});
+
+	test("list and remove print a name with control or bidi characters as visible escapes", async () => {
+		const { db, run, out } = await setWith();
+		addPasskeyRow(db, {
+			id: "pk-a",
+			name: `bad${String.fromCodePoint(0x9b)}31m${String.fromCodePoint(0x202e)}gnp.exe\tx`,
+			createdAt: 10,
+		});
+		expect(await run("passkey", "list")).toBe(EXIT.done);
+		const line = out[0] as string;
+		expect(line).toContain("bad\\u{9b}31m\\u{202e}gnp.exe\\u{9}x");
+		expect(line).not.toMatch(
+			new RegExp(
+				`[${String.fromCodePoint(0x80)}-${String.fromCodePoint(0x9f)}${String.fromCodePoint(0x202e)}]`,
+			),
+		);
+		expect(line.split("\t")).toHaveLength(6);
+		expect(await run("passkey", "remove", "pk-a")).toBe(EXIT.done);
+		expect(out.at(-1)).toBe("Removed bad\\u{9b}31m\\u{202e}gnp.exe\\u{9}x.");
+	});
+
+	test("list says when passwordless is on but not in force", async () => {
+		const { db, run, out } = await fixture();
+		db.update(owner).set({ passwordless: true, codeWithPasskey: true }).run();
+		expect(await run("passkey", "list")).toBe(EXIT.done);
+		expect(out).toEqual([
+			"passwordless: on (not in force)\tcode with passkey: on",
+		]);
+	});
+
+	test("remove deletes the passkey, audits it and says so; an unknown id exits 1", async () => {
+		const { db, run, out, err } = await setWith();
+		addPasskeyRow(db, { id: "pk-a", name: "MacBook" });
+		expect(await run("passkey", "remove", "pk-a")).toBe(EXIT.done);
+		expect(out).toEqual(["Removed MacBook."]);
+		expect(await run("passkey", "remove", "pk-a")).toBe(EXIT.failed);
+		expect(err).toEqual(["No such passkey."]);
+		const row = db
+			.select()
+			.from(audit)
+			.all()
+			.find((r) => r.action === "passkey.removed");
+		expect(row?.detail).toMatchObject({ name: "MacBook", by: "cli" });
+	});
+
+	test("only-off turns Passkey only and passwordless off and says what it did", async () => {
+		const { db, run, out } = await setWith();
+		addPasskeyRow(db);
+		const p = readPolicy(db);
+		p.signin.tailscale.passkeyOnly = true;
+		p.signin.internet.passkeyOnly = true;
+		writePolicy(db, p, "owner", T);
+		db.update(owner).set({ passwordless: true }).run();
+		expect(await run("passkey", "only-off")).toBe(EXIT.done);
+		expect(out).toEqual([
+			"Passkey only is off on Tailscale, Internet. Passwordless is off.",
+		]);
+		expect(readPolicy(db).signin.tailscale.passkeyOnly).toBe(false);
+		expect(db.select().from(owner).get()?.passwordless).toBe(false);
+		out.length = 0;
+		expect(await run("passkey", "only-off")).toBe(EXIT.done);
+		expect(out).toEqual(["Password and code were on everywhere."]);
+	});
+
+	test("only-off with only passwordless on says just that", async () => {
+		const { db, run, out } = await fixture();
+		db.update(owner).set({ passwordless: true }).run();
+		expect(await run("passkey", "only-off")).toBe(EXIT.done);
+		expect(out).toEqual(["Passwordless is off."]);
+	});
+
+	test("anything else is a usage error", async () => {
+		const { run, err } = await fixture();
+		expect(await run("passkey")).toBe(EXIT.usage);
+		expect(await run("passkey", "remove")).toBe(EXIT.usage);
+		expect(await run("passkey", "list", "x")).toBe(EXIT.usage);
+		expect(err[0]).toContain("passkey only-off");
+	});
+
+	test("reset-password turns passwordless off and says so; the passkeys stay", async () => {
+		const { db, run, out } = await setWith();
+		addPasskeyRow(db);
+		db.update(owner).set({ passwordless: true }).run();
+		expect(await run("reset-password")).toBe(EXIT.done);
+		expect(db.select().from(owner).get()?.passwordless).toBe(false);
+		expect(out.join("\n")).toContain("Passwordless is off");
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.some((r) => r.action === "passkey.passwordless-off"),
+		).toBe(true);
+		expect(db.select().from(passkey).all()).toHaveLength(1);
+	});
+
+	test("reset-password says nothing of passwordless when it was off", async () => {
+		const { run, out } = await fixture();
+		expect(await run("reset-password")).toBe(EXIT.done);
+		expect(out.join("\n")).not.toContain("Passwordless");
+	});
+
+	test("disable-2fa turns 'code with a passkey' off in the same go and audits passkey.code-off by cli", async () => {
+		const { db, run, out } = await fixture();
+		db.update(owner)
+			.set({
+				totpSecretEnc: "enc",
+				totpEnabledAt: T,
+				codeWithPasskey: true,
+			})
+			.run();
+		expect(await run("disable-2fa")).toBe(EXIT.done);
+		expect(db.select().from(owner).get()?.codeWithPasskey).toBe(false);
+		expect(out.join("\n")).toContain("Passkeys no longer ask for a code");
+		const row = db
+			.select()
+			.from(audit)
+			.all()
+			.find((r) => r.action === "passkey.code-off");
+		expect(row?.detail).toEqual({ by: "cli" });
+	});
+});

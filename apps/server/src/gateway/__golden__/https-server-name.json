@@ -1,0 +1,85 @@
+{
+	"match": [
+		{
+			"host": ["a.lab.example.net"]
+		}
+	],
+	"handle": [
+		{
+			"handler": "headers",
+			"response": {
+				"deferred": true,
+				"add": {
+					"Content-Security-Policy": [
+						"frame-ancestors 'self' https://neo.lab.example.net"
+					]
+				}
+			}
+		},
+		{
+			"handler": "reverse_proxy",
+			"upstreams": [
+				{
+					"dial": "192.168.1.50:3000"
+				}
+			],
+			"headers": {
+				"request": {
+					"set": {
+						"X-Neo-Listener": ["internal"],
+						"X-Forwarded-For": ["{http.vars.client_ip}"]
+					}
+				},
+				"response": {
+					"delete": ["X-Frame-Options"],
+					"replace": {
+						"Content-Security-Policy": [
+							{
+								"search_regexp": "(?i)(^|[;,])\\s*frame-ancestors(?:\\s[^;,]*)?([;,]|$)",
+								"replace": "$2"
+							},
+							{
+								"search_regexp": "(?i)(^|[;,])\\s*frame-ancestors(?:\\s[^;,]*)?([;,]|$)",
+								"replace": "$2"
+							},
+							{
+								"search_regexp": "(?i)(^|[;,])\\s*frame-ancestors(?:\\s[^;,]*)?([;,]|$)",
+								"replace": "$2"
+							},
+							{
+								"search_regexp": "^\\s*[;,]\\s*",
+								"replace": ""
+							}
+						],
+						"Content-Security-Policy-Report-Only": [
+							{
+								"search_regexp": "(?i)(^|[;,])\\s*frame-ancestors(?:\\s[^;,]*)?([;,]|$)",
+								"replace": "$2"
+							},
+							{
+								"search_regexp": "(?i)(^|[;,])\\s*frame-ancestors(?:\\s[^;,]*)?([;,]|$)",
+								"replace": "$2"
+							},
+							{
+								"search_regexp": "(?i)(^|[;,])\\s*frame-ancestors(?:\\s[^;,]*)?([;,]|$)",
+								"replace": "$2"
+							},
+							{
+								"search_regexp": "^\\s*[;,]\\s*",
+								"replace": ""
+							}
+						]
+					}
+				}
+			},
+			"stream_close_delay": "5m",
+			"transport": {
+				"protocol": "http",
+				"tls": {
+					"server_name": "nas.example.com"
+				}
+			}
+		}
+	],
+	"terminal": true
+}

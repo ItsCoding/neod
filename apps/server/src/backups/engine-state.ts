@@ -1,0 +1,50 @@
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../db/open.js";
+import { setting } from "../db/schema.js";
+
+// What the backup engine remembers between two starts of neo, in the `setting` table (state encryption, E2 retention; reviews 7 and 8):
+//   - the snapshots of the repository that no backup row owns (kept, never forgotten, listed on Home), per machine, so that the Home item
+//     does not vanish with a restart until the next backup of that machine has finished (N3-m2);
+//   - the ids of backups whose row was marked `failed` by the start-up sweep or by an interrupted job, not by the backup itself: such a failure
+//     is not evidence that the snapshot is a leftover, and the snapshot of a good backup must not be forgotten for it (N3-m1).
+
+const UNOWNED_KEY = "vm_backup.unowned";
+const LOST_KEY = "vm_backup.lost";
+/** The newest this many ids are kept: the rows of old backups are pruned long before. */
+const LOST_MAX = 500;
+
+const Unowned = z.record(z.string(), z.array(z.string()));
+const Lost = z.array(z.string());
+
+function read<T>(db: Db, key: string, schema: z.ZodType<T>): T | null {
+	const row = db.select().from(setting).where(eq(setting.key, key)).get();
+	const parsed = schema.safeParse(row?.value);
+	return parsed.success ? parsed.data : null;
+}
+
+function write(db: Db, key: string, value: unknown, now: number): void {
+	db.insert(setting)
+		.values({ key, value, updatedAt: now })
+		.onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: now } })
+		.run();
+}
+
+/** Per machine uuid: the snapshot ids no backup row owns. */
+export const readUnowned = (db: Db): Record<string, string[]> =>
+	read(db, UNOWNED_KEY, Unowned) ?? {};
+
+export const writeUnowned = (
+	db: Db,
+	value: Record<string, string[]>,
+	now: number,
+): void => write(db, UNOWNED_KEY, value, now);
+
+/** The ids of backups that were marked failed without the backup saying so. */
+export const readLost = (db: Db): string[] => read(db, LOST_KEY, Lost) ?? [];
+
+export function addLost(db: Db, id: string, now: number): void {
+	const have = readLost(db);
+	if (have.includes(id)) return;
+	write(db, LOST_KEY, [...have, id].slice(-LOST_MAX), now);
+}

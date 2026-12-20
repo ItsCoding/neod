@@ -1,0 +1,1817 @@
+import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	DiskBus,
+	DiskTarget,
+	DomainName,
+	DriveTarget,
+	type GuestExecRequest,
+	type GuestExecResult,
+	type HardwareField,
+	HardwarePatch,
+	type HardwareResult,
+	ImageRef,
+	type InputEvent,
+	IsoName,
+	isNasPool,
+	isVmDiskPool,
+	Machine,
+	type MachineDetail,
+	MachineName,
+	type NasPoolName,
+	NeoError,
+	NormalisedAbsolutePath,
+	type PoolName,
+	type PowerAction,
+	type Snapshot,
+	SnapshotName,
+	type SnapshotSupport,
+} from "@neo/shared";
+import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
+import { buildDomainXml } from "../libvirt/xml/build.js";
+import type {
+	DomainSpec,
+	DomainStats,
+	PoolInfo,
+	VmCapabilities,
+	VmDriver,
+	VmEvent,
+	VolumeInfo,
+} from "../ports.js";
+import { compileInput } from "../real/rfb-input.js";
+import {
+	FAKE_RFB,
+	FAKE_SCREENSHOT,
+	type FakeRfbServer,
+	startFakeRfb,
+} from "./fake-rfb.js";
+import {
+	SEED_HOST,
+	type SeedVolume,
+	seedIsos,
+	seedMachines,
+} from "./vm-seed.js";
+
+export interface MockVmOptions {
+	clock?: () => number;
+	/** Delay of power transitions in ms; 0 (default) applies them at once. */
+	transitionMs?: number;
+	/** Capacity of the pool filesystem. */
+	poolBytes?: number;
+	/** Like `NEO_TPM_LIVE_SNAPSHOTS=1`: a running TPM machine may be snapshotted. */
+	tpmLiveSnapshots?: boolean;
+}
+
+const POOL_DIRS = {
+	"neo-vms": "/var/lib/libvirt/images/neo-vms",
+	"neo-iso": "/var/lib/libvirt/images/neo-iso",
+} as const;
+type RealPool = keyof typeof POOL_DIRS;
+
+const QCOW2_HEADER_BYTES = 196_608;
+/** What the mock finds in a NAS folder: the image files that really lie in that directory (none when it is absent). */
+const IMAGE_FILE = /\.(iso|img|qcow2|raw|vmdk|vhdx)$/i;
+function nasFiles(
+	dir: string,
+): { name: string; sizeBytes: number; mtime: number }[] {
+	try {
+		return readdirSync(dir, { withFileTypes: true })
+			.filter(
+				(e) =>
+					e.isFile() &&
+					IMAGE_FILE.test(e.name) &&
+					IsoName.safeParse(e.name).success,
+			)
+			.map((e) => {
+				const info = statSync(join(dir, e.name));
+				return {
+					name: e.name,
+					sizeBytes: info.size,
+					mtime: Math.floor(info.mtimeMs),
+				};
+			});
+	} catch {
+		return [];
+	}
+}
+const TPM_LIVE_REASON =
+	"Shut the machine down first: snapshots of a machine with a TPM are taken powered off";
+const EXTERNAL_WARNING =
+	"External snapshots do not include the UEFI variables or the TPM state.";
+const NON_LEAF =
+	"Delete the newer snapshots of this branch first, or roll back to another snapshot first";
+const BITLOCKER_WARNING =
+	"Restoring a snapshot of a machine with BitLocker can ask for the recovery key";
+
+interface Rec {
+	detail: MachineDetail;
+	snapshots: Snapshot[];
+	/** Changes of a running machine that apply at the next start. */
+	pending: HardwarePatch;
+	knownIp: string | null;
+	/** A transition is under way; power calls are refused meanwhile. */
+	moving: boolean;
+	/** The safety snapshot of auto-update that is in place: the disk volume it protects and its overlay. */
+	safety?: { id: string; base: string; overlay: string } | null;
+}
+
+/** The run id of a safety snapshot: it names a file, so nothing else gets through. */
+function safetyId(id: string): string {
+	if (!/^[a-z0-9][a-z0-9-]{3,63}$/.test(id))
+		throw invalid("The safety snapshot id is not valid");
+	return id;
+}
+
+const safetyOverlay = (volume: string, id: string): string =>
+	`${volume.replace(/\.[^.]*$/, "")}.neo-au-${id}.qcow2`;
+
+interface Vol {
+	pool: RealPool;
+	name: string;
+	capacityBytes: number;
+	allocationBytes: number;
+	format: "qcow2" | "raw";
+	mtime: number;
+}
+
+/** What an external snapshot's overlay file takes before the guest writes (a qcow2 header and tables). */
+const OVERLAY_BYTES = 196_608;
+
+const conflict = (message: string) => new NeoError("CONFLICT", message);
+const invalid = (message: string) => new NeoError("INVALID", message);
+const notFound = (message: string) => new NeoError("NOT_FOUND", message);
+
+function domainName(name: string): string {
+	if (!DomainName.safeParse(name).success)
+		throw invalid(`invalid machine name: ${JSON.stringify(name.slice(0, 40))}`);
+	return name;
+}
+
+function volumeName(name: string): string {
+	if (!IsoName.safeParse(name).success)
+		throw invalid(`invalid volume name: ${JSON.stringify(name.slice(0, 40))}`);
+	return name;
+}
+
+/** A machine neo makes is named like a MachineName; only existing (foreign) domains may have any DomainName. */
+function newMachineName(name: string): string {
+	if (!MachineName.safeParse(name).success)
+		throw invalid(
+			`invalid machine name: ${JSON.stringify(name.slice(0, 40))} (2 to 40 characters: a-z, 0-9 and -, not starting with -)`,
+		);
+	return name;
+}
+
+function snapshotName(name: string): string {
+	if (!SnapshotName.safeParse(name).success)
+		throw invalid(
+			`invalid snapshot name: ${JSON.stringify(name.slice(0, 40))}`,
+		);
+	return name;
+}
+
+function diskTarget(target: string): string {
+	if (!DiskTarget.safeParse(target).success)
+		throw invalid(
+			`invalid disk target: ${JSON.stringify(target.slice(0, 40))}`,
+		);
+	return target;
+}
+
+function driveTarget(target: string): string {
+	if (!DriveTarget.safeParse(target).success)
+		throw invalid(
+			`invalid drive target: ${JSON.stringify(target.slice(0, 40))}`,
+		);
+	return target;
+}
+
+const leftoverDirs = new Set<string>();
+/** The mock's socket directories are removed when the process ends (one listener for all drivers). */
+function removeAtExit(dir: string): void {
+	if (leftoverDirs.size === 0)
+		process.once("exit", () => {
+			for (const d of leftoverDirs) rmSync(d, { recursive: true, force: true });
+		});
+	leftoverDirs.add(dir);
+}
+
+/** A file on the host that a volume is copied from or to: absolute and normalised, so it can never be read as an option. */
+function hostFile(file: string): string {
+	if (!NormalisedAbsolutePath.safeParse(file).success || file === "/")
+		throw invalid("the file must be an absolute, normalised path");
+	return file;
+}
+
+const isActive = (d: MachineDetail) =>
+	d.state === "running" || d.state === "paused" || d.state === "stopping";
+
+const PENDING_FIELD: Record<string, HardwareField> = {
+	vcpus: "vcpus",
+	maxMemoryMiB: "maxMemory",
+	bootOrder: "bootOrder",
+	network: "network",
+	keymap: "keymap",
+	video: "video",
+	secureBoot: "secureBoot",
+	clipboard: "clipboard",
+};
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** What a scripted command answers (`mockVm.onExec`); the rest of a `GuestExecResult` is filled in (exit 0, no output). */
+export type MockExecResult = Partial<GuestExecResult>;
+type MockExecScript = (req: GuestExecRequest) => MockExecResult;
+
+/** The mock driver plus what a test needs to see and script on the guest side (A4). */
+export interface MockVm extends VmDriver {
+	reset(): void;
+	/** Every input event sent to the machine so far, in order (as given, text events not split). */
+	inputLog(name: string): InputEvent[];
+	/**
+	 * Scripts the guest's answer to a command. The command line is `path` and the arguments joined by single spaces; a
+	 * string pattern must equal it, a RegExp must match it. The latest script that matches wins. A command with no script
+	 * exits 127 with a message on stderr.
+	 */
+	onExec(
+		pattern: string | RegExp,
+		result: MockExecResult | MockExecScript,
+	): void;
+	/** Every command run in the guest so far. */
+	execLog(name: string): GuestExecRequest[];
+	/** The in-memory guest file system of a machine (path to bytes); a test can seed it. */
+	guestFiles(name: string): Map<string, Buffer>;
+	/** Whether the machine's guest agent answers (default yes while the machine runs). */
+	setAgent(name: string, present: boolean): void;
+}
+
+/** An in-memory VmDriver seeded from the click dummy. */
+export function createMockVm(options: MockVmOptions = {}): MockVm {
+	const clock = options.clock ?? Date.now;
+	const transitionMs = options.transitionMs ?? 0;
+	const poolBytes = options.poolBytes ?? SEED_HOST.poolBytes;
+	const tpmLive = options.tpmLiveSnapshots ?? false;
+
+	const machines = new Map<string, Rec>();
+	const volumes = new Map<string, Vol>();
+	const listeners = new Set<(e: VmEvent) => void>();
+	const timers = new Set<ReturnType<typeof setTimeout>>();
+	let baseUsedBytes = 0;
+	/** The folders behind the NAS pools (`neo-nas`, `neo-nas-<hex>`), when the owner set one. */
+	const nasPools = new Map<NasPoolName, string>();
+
+	const volKey = (pool: string, name: string) => `${pool}/${name}`;
+
+	// The console: a fake RFB server per running machine, on a unix socket like the one libvirt makes for a real VM.
+	const consoles = new Map<string, Promise<FakeRfbServer>>();
+	let consoleDir: string | null = null;
+	let consoleStarts = 0;
+	const closeConsole = (name: string) => {
+		const server = consoles.get(name);
+		consoles.delete(name);
+		void server?.then((s) => s.close()).catch(() => {});
+	};
+	const closeAllConsoles = () => {
+		for (const name of [...consoles.keys()]) closeConsole(name);
+	};
+
+	const emit = (name: string, event: string, detail: string) => {
+		const e: VmEvent = {
+			type: "domain",
+			name,
+			event,
+			detail,
+			at: clock(),
+		};
+		for (const listener of [...listeners]) {
+			try {
+				listener(e);
+			} catch {
+				// a failing listener must not stop the others
+			}
+		}
+	};
+
+	const addSeedVolume = (v: SeedVolume) => {
+		volumes.set(volKey(v.pool, v.name), {
+			pool: v.pool,
+			name: v.name,
+			capacityBytes: v.capacityBytes,
+			allocationBytes: v.allocationBytes,
+			format: v.format,
+			mtime: v.mtime,
+		});
+	};
+
+	const usedBytes = () => {
+		let used = baseUsedBytes;
+		for (const v of volumes.values()) used += v.allocationBytes;
+		return used;
+	};
+
+	// The guest side (A4): what was typed, what was run, the files, which agents are down.
+	const inputLogs = new Map<string, InputEvent[]>();
+	const execLogs = new Map<string, GuestExecRequest[]>();
+	const guestFs = new Map<string, Map<string, Buffer>>();
+	const agentDown = new Set<string>();
+	let execScripts: { pattern: string | RegExp; script: MockExecScript }[] = [];
+	const filesOf = (name: string): Map<string, Buffer> => {
+		let files = guestFs.get(name);
+		if (!files) {
+			files = new Map();
+			guestFs.set(name, files);
+		}
+		return files;
+	};
+
+	const seed = () => {
+		inputLogs.clear();
+		execLogs.clear();
+		guestFs.clear();
+		agentDown.clear();
+		execScripts = [];
+		closeAllConsoles();
+		for (const timer of timers) clearTimeout(timer);
+		timers.clear();
+		machines.clear();
+		volumes.clear();
+		nasPools.clear();
+		const now = clock();
+		let seeded = 0;
+		for (const m of seedMachines(now)) {
+			machines.set(m.detail.name, {
+				detail: m.detail,
+				snapshots: m.snapshots,
+				pending: {},
+				knownIp: m.detail.ip,
+				moving: false,
+			});
+			addSeedVolume(m.volume);
+			seeded += m.volume.allocationBytes;
+		}
+		for (const iso of seedIsos()) {
+			addSeedVolume(iso);
+			seeded += iso.allocationBytes;
+		}
+		baseUsedBytes = Math.max(0, SEED_HOST.poolUsedBytes - seeded);
+	};
+	seed();
+
+	const recOf = (name: string): Rec => {
+		domainName(name);
+		const r = machines.get(name);
+		if (!r) throw notFound(`no machine named ${name}`);
+		return r;
+	};
+
+	// The strategy of a machine follows its snapshots, else its disks: qcow2 -> internal, raw files -> external (L9).
+	const support = (r: Rec): SnapshotSupport => {
+		const blocked = r.detail.tpm && !tpmLive;
+		const writable = r.detail.disks.filter((disk) => !disk.readonly);
+		const kinds = new Set(r.snapshots.map((snapshot) => snapshot.kind));
+		const qcow2 = writable.every((disk) => disk.format === "qcow2");
+		const files =
+			writable.length > 0 && writable.every((disk) => isVmDiskPool(disk.pool));
+		const warnings = r.detail.tpm ? [BITLOCKER_WARNING] : [];
+		const strategy =
+			kinds.has("internal") && kinds.has("external")
+				? "none"
+				: kinds.has("external")
+					? "external"
+					: kinds.has("internal") || qcow2
+						? "internal"
+						: files
+							? "external"
+							: "none";
+		const onSafety = writable.some((disk) => disk.volume?.includes(".neo-au-"));
+		if (strategy === "none" || onSafety) {
+			const reason = onSafety
+				? "Auto-update's safety snapshot of this machine is in place; wait until it is merged before taking a snapshot"
+				: "Snapshots need qcow2 disks";
+			return {
+				strategy: "none" as const,
+				offline: { allowed: false, reason },
+				live: { allowed: false, reason, includesMemory: true },
+				warnings,
+			};
+		}
+		return {
+			strategy,
+			offline: { allowed: true, reason: null },
+			live: {
+				allowed: !blocked,
+				reason: blocked ? TPM_LIVE_REASON : null,
+				includesMemory: true,
+				...(strategy === "external" && !blocked
+					? { memoryOptional: true }
+					: {}),
+			},
+			warnings:
+				strategy === "external" ? [...warnings, EXTERNAL_WARNING] : warnings,
+		};
+	};
+
+	const writableDisk = (r: Rec) => r.detail.disks.find((d) => !d.readonly);
+
+	/** Whether the machine can have a safety snapshot: the same rules as the libvirt driver. */
+	const safetyFacts = (
+		r: Rec,
+	):
+		| { ok: true }
+		| {
+				ok: false;
+				reason: string;
+				leftover?: boolean;
+				leftoverId?: string;
+		  } => {
+		const writable = r.detail.disks.filter((d) => !d.readonly);
+		const no = (reason: string) => ({ ok: false as const, reason });
+		if (r.safety)
+			return {
+				...no(`${r.detail.name} already has a safety snapshot`),
+				leftover: true,
+				leftoverId: r.safety.id,
+			};
+		if (r.snapshots.length > 0)
+			return no(
+				`${r.detail.name} has snapshots; the safety snapshot needs none`,
+			);
+		if (writable.length === 0)
+			return no(`${r.detail.name} has no disk to protect`);
+		if (writable.length > 1)
+			return no(
+				`${r.detail.name} has several writable disks; the safety snapshot handles one`,
+			);
+		const disk = writable[0] as MachineDetail["disks"][number];
+		if (disk.format !== "qcow2")
+			return no(`The disk of ${r.detail.name} is not a qcow2 image`);
+		if (disk.pool !== "neo-vms" || !disk.volume)
+			return no(
+				`The disk of ${r.detail.name} is not in neod's machine storage (a NAS share or another place)`,
+			);
+		return { ok: true };
+	};
+
+	const view = (r: Rec): MachineDetail => {
+		const d = structuredClone(r.detail);
+		const writable = d.disks.filter((disk) => !disk.readonly);
+		d.diskCapacityBytes = writable.reduce((sum, x) => sum + x.capacityBytes, 0);
+		d.diskAllocationBytes = writable.reduce(
+			(sum, x) => sum + x.allocationBytes,
+			0,
+		);
+		d.pendingRestart = Object.keys(r.pending)
+			// A clipboard setting equal to what the machine runs with waits for nothing.
+			.filter(
+				(key) =>
+					key !== "clipboard" || r.pending.clipboard !== r.detail.clipboard,
+			)
+			.map((key) => PENDING_FIELD[key])
+			.filter((f): f is HardwareField => f !== undefined);
+		// `detail.clipboard` is what the running machine has; the saved setting is what the view shows.
+		d.clipboard = r.pending.clipboard ?? r.detail.clipboard;
+		d.snapshots = support(r);
+		d.snapshotCount = r.snapshots.length;
+		return d;
+	};
+
+	const summary = (r: Rec): Machine => Machine.parse(view(r));
+
+	const setStopped = (r: Rec) => {
+		const d = r.detail;
+		closeConsole(d.name);
+		applyPending(r);
+		d.state = "stopped";
+		d.pausedReason = null;
+		d.ip = null;
+		d.ipSource = null;
+		d.startedAt = null;
+		d.stoppedAt = clock();
+		d.cpuPercent = null;
+		d.memoryUsedMiB = null;
+		r.moving = false;
+	};
+
+	const setRunning = (r: Rec) => {
+		const d = r.detail;
+		d.state = "running";
+		d.pausedReason = null;
+		d.startedAt = clock();
+		d.stoppedAt = null;
+		d.cpuPercent = 1;
+		d.memoryUsedMiB = Math.round(d.memoryMiB / 4);
+		d.ip = r.knownIp;
+		d.ipSource = r.knownIp ? "agent" : null;
+		r.moving = false;
+	};
+
+	const applyPending = (r: Rec) => {
+		const d = r.detail;
+		const p = r.pending;
+		if (p.vcpus !== undefined) d.vcpus = p.vcpus;
+		if (p.maxMemoryMiB !== undefined) d.maxMemoryMiB = p.maxMemoryMiB;
+		if (p.bootOrder !== undefined) d.bootOrder = [...p.bootOrder];
+		if (p.keymap !== undefined) d.keymap = p.keymap;
+		if (p.video !== undefined) d.video = p.video;
+		if (p.clipboard !== undefined) d.clipboard = p.clipboard;
+		if (p.network) applyNetwork(r, p.network);
+		if (p.secureBoot) applySecureBoot(r, p.secureBoot.enabled);
+		r.pending = {};
+	};
+
+	const applyNetwork = (
+		r: Rec,
+		network: NonNullable<HardwarePatch["network"]>,
+	) => {
+		const nic = r.detail.nics.find((n) => n.mac === network.mac);
+		if (!nic) throw notFound(`no network card with the address ${network.mac}`);
+		nic.source =
+			network.source.kind === "bridge"
+				? { kind: "bridge", bridge: network.source.bridge }
+				: { kind: "nat" };
+	};
+
+	const applySecureBoot = (r: Rec, enabled: boolean) => {
+		r.detail.firmware = enabled ? "uefi-secure" : "uefi";
+	};
+
+	/** Runs the rest of a transition after `transitionMs`, unless `reset()` comes first. */
+	const later = (fn: () => void) => {
+		if (transitionMs <= 0) {
+			fn();
+			return;
+		}
+		const timer = setTimeout(() => {
+			timers.delete(timer);
+			fn();
+		}, transitionMs);
+		timers.add(timer);
+	};
+
+	const adrift = async () => {
+		if (transitionMs > 0) await sleep(transitionMs);
+	};
+
+	// The files an external snapshot leaves in neo-vms, named like the real driver names them: an overlay per writable disk
+	// (`<disk>.<snapshot>.qcow2`) and the memory file (`<machine>.<snapshot>.mem`).
+	const externalFiles = (
+		r: Rec,
+		snapshot: string,
+		memory: boolean,
+	): string[] => [
+		...r.detail.disks
+			.filter(
+				(disk) => !disk.readonly && isVmDiskPool(disk.pool) && disk.volume,
+			)
+			.map(
+				(disk) =>
+					`${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`,
+			),
+		...(memory ? [`${r.detail.name}.${snapshot}.mem`] : []),
+	];
+
+	const usedByMachine = (pool: string, name: string): string | null => {
+		for (const r of machines.values()) {
+			for (const disk of r.detail.disks) {
+				if (disk.pool === pool && disk.volume === name) return r.detail.name;
+			}
+			for (const cd of r.detail.cdroms) {
+				if (cd.image?.pool === pool && cd.image.volume === name)
+					return r.detail.name;
+			}
+		}
+		return null;
+	};
+
+	const volumeOf = (pool: PoolName, name: string): Vol => {
+		if (isNasPool(pool)) throw notFound(`the pool ${pool} has no such volume`);
+		volumeName(name);
+		const v = volumes.get(volKey(pool, name));
+		if (!v) throw notFound(`no volume ${name} in ${pool}`);
+		return v;
+	};
+
+	const realPool = (pool: PoolName): RealPool => {
+		if (isNasPool(pool)) throw notFound(`the pool ${pool} does not exist`);
+		return pool;
+	};
+
+	const available = () => Math.max(0, poolBytes - usedBytes());
+
+	const diskFor = (r: Rec, target: string) => {
+		const disk = r.detail.disks.find((x) => x.target === target);
+		if (!disk) throw notFound(`${r.detail.name} has no disk ${target}`);
+		return disk;
+	};
+
+	const checkImage = (image: ImageRef) => {
+		const parsed = ImageRef.safeParse(image);
+		if (!parsed.success) throw invalid("invalid image reference");
+		if (isNasPool(parsed.data.pool)) {
+			const dir = nasPools.get(parsed.data.pool);
+			if (
+				dir === undefined ||
+				!nasFiles(dir).some((i) => i.name === parsed.data.volume)
+			)
+				throw notFound(`no image ${parsed.data.volume} in ${parsed.data.pool}`);
+			return parsed.data;
+		}
+		if (!volumes.has(volKey(parsed.data.pool, parsed.data.volume)))
+			throw notFound(`no image ${parsed.data.volume} in ${parsed.data.pool}`);
+		return parsed.data;
+	};
+
+	const nextFree = (r: Rec, prefix: string): string => {
+		const taken = new Set([
+			...r.detail.disks.map((x) => x.target),
+			...r.detail.cdroms.map((x) => x.target),
+		]);
+		for (let i = 0; i < 26; i++) {
+			const target = `${prefix}${String.fromCharCode(97 + i)}`;
+			if (!taken.has(target)) return target;
+		}
+		throw conflict("no free drive letter");
+	};
+
+	const snapshotState = (d: MachineDetail): Snapshot["state"] =>
+		d.state === "running"
+			? "running"
+			: d.state === "paused"
+				? "paused"
+				: "shutoff";
+
+	/** A running machine, else CONFLICT (input and the guest agent need one). */
+	const runningRec = (name: string): Rec => {
+		const r = recOf(name);
+		if (r.detail.state !== "running") throw conflict(`${name} is not running`);
+		return r;
+	};
+	const agentRec = (name: string): Rec => {
+		const r = runningRec(name);
+		if (agentDown.has(name))
+			throw new NeoError(
+				"UNAVAILABLE",
+				"The guest agent is not running in this machine (is qemu-guest-agent installed and started?); use the screen instead",
+			);
+		return r;
+	};
+	const guestPath = (path: string) => {
+		if (path === "" || path.length > 4096 || path.includes("\0"))
+			throw invalid("The path must be 1 to 4096 characters without NUL");
+	};
+
+	const api: MockVm = {
+		reset: seed,
+
+		inputLog: (name) => [...(inputLogs.get(name) ?? [])],
+		execLog: (name) => [...(execLogs.get(name) ?? [])],
+		guestFiles: (name) => filesOf(name),
+		setAgent(name, present) {
+			if (present) agentDown.delete(name);
+			else agentDown.add(name);
+		},
+		onExec(pattern, result) {
+			execScripts.push({
+				pattern,
+				script: typeof result === "function" ? result : () => result,
+			});
+		},
+
+		async input(name, events, opts) {
+			const r = runningRec(name);
+			if (opts?.signal?.aborted)
+				throw opts.signal.reason ?? new Error("aborted");
+			// The same checks as the real driver: a character the keymap cannot type is refused before anything is sent.
+			// A machine with no keymap is typed for as en-us, like QEMU (the real driver does the same).
+			compileInput(events, r.detail.keymap ?? "en-us");
+			const log = inputLogs.get(name) ?? [];
+			log.push(...events);
+			inputLogs.set(name, log);
+		},
+
+		async screenSize(name) {
+			runningRec(name);
+			return { width: FAKE_RFB.width, height: FAKE_RFB.height };
+		},
+
+		async guestExec(name, req) {
+			agentRec(name);
+			guestPath(req.path);
+			const log = execLogs.get(name) ?? [];
+			log.push(req);
+			execLogs.set(name, log);
+			const line = [req.path, ...req.args].join(" ");
+			const hit = [...execScripts]
+				.reverse()
+				.find((s) =>
+					typeof s.pattern === "string"
+						? s.pattern === line
+						: s.pattern.test(line),
+				);
+			const answer: MockExecResult = hit
+				? hit.script(req)
+				: { exitCode: 127, stderr: `mock guest: no script for "${line}"\n` };
+			const cap = (text: string) => {
+				const bytes = Buffer.from(text, "utf8");
+				return bytes.length <= req.maxOutputBytes
+					? { text, cut: false }
+					: {
+							text: bytes.subarray(0, req.maxOutputBytes).toString("utf8"),
+							cut: true,
+						};
+			};
+			const out = cap(answer.stdout ?? "");
+			const err = cap(answer.stderr ?? "");
+			return {
+				exitCode: answer.exitCode ?? 0,
+				stdout: out.text,
+				stderr: err.text,
+				truncated: (answer.truncated ?? false) || out.cut || err.cut,
+			};
+		},
+
+		async guestFileRead(name, path, maxBytes) {
+			agentRec(name);
+			guestPath(path);
+			const data = filesOf(name).get(path);
+			if (!data) throw notFound(`No such file or directory: ${path}`);
+			if (data.length > maxBytes)
+				throw invalid(
+					`The file is larger than ${maxBytes} bytes; read a part of it with a command (head, tail, sed)`,
+				);
+			return Buffer.from(data);
+		},
+
+		async guestFileWrite(name, path, data, mode) {
+			agentRec(name);
+			guestPath(path);
+			if (data.length > 16 * 1024 * 1024)
+				throw invalid(
+					"A file written through the guest agent is at most 16777216 bytes",
+				);
+			if (
+				mode !== undefined &&
+				(!Number.isInteger(mode) || mode < 0 || mode > 0o7777)
+			)
+				throw invalid("The mode must be between 0 and 0o7777");
+			filesOf(name).set(path, Buffer.from(data));
+		},
+
+		async capabilities(): Promise<VmCapabilities> {
+			return {
+				arch: "x86_64",
+				accel: "kvm",
+				libvirtVersion: "11.3.0",
+				qemuVersion: "10.0.0",
+				hostThreads: SEED_HOST.threads,
+				hostMemoryMiB: SEED_HOST.memoryMiB,
+				bridges: ["br0"],
+				natAvailable: true,
+				presets: ["linux", "windows11", "other"],
+				secureBoot: true,
+				tpmLiveSnapshots: tpmLive,
+			};
+		},
+
+		async list() {
+			return [...machines.values()].map(summary);
+		},
+
+		async get(name) {
+			domainName(name);
+			const r = machines.get(name);
+			return r ? view(r) : null;
+		},
+
+		async power(name, action: PowerAction) {
+			const r = recOf(name);
+			const d = r.detail;
+			if (r.moving)
+				throw conflict("The machine is busy with another operation; try again");
+			switch (action) {
+				case "start": {
+					if (d.state !== "stopped" && d.state !== "crashed")
+						throw conflict(`${name} is already running`);
+					await adrift();
+					setRunning(r);
+					emit(name, "lifecycle", "Started Booted");
+					return;
+				}
+				case "shutdown": {
+					if (d.state !== "running") throw conflict(`${name} is not running`);
+					if (transitionMs <= 0) {
+						setStopped(r);
+						emit(name, "lifecycle", "Stopped Shutdown");
+						return;
+					}
+					d.state = "stopping";
+					r.moving = true;
+					later(() => {
+						setStopped(r);
+						emit(name, "lifecycle", "Stopped Shutdown");
+					});
+					return;
+				}
+				case "forceOff": {
+					if (d.state === "stopped") throw conflict(`${name} is not running`);
+					await adrift();
+					setStopped(r);
+					emit(name, "lifecycle", "Stopped Destroyed");
+					return;
+				}
+				case "reboot": {
+					if (d.state !== "running") throw conflict(`${name} is not running`);
+					if (transitionMs <= 0) {
+						d.startedAt = clock();
+						emit(name, "reboot", "");
+						return;
+					}
+					d.state = "stopping";
+					r.moving = true;
+					later(() => {
+						setRunning(r);
+						emit(name, "reboot", "");
+					});
+					return;
+				}
+				case "pause": {
+					if (d.state !== "running") throw conflict(`${name} is not running`);
+					await adrift();
+					d.state = "paused";
+					d.pausedReason = "user";
+					d.cpuPercent = null;
+					emit(name, "lifecycle", "Suspended Paused");
+					return;
+				}
+				case "resume": {
+					if (d.state !== "paused") throw conflict(`${name} is not paused`);
+					await adrift();
+					d.state = "running";
+					d.pausedReason = null;
+					d.cpuPercent = 1;
+					emit(name, "lifecycle", "Resumed Unpaused");
+					return;
+				}
+			}
+		},
+
+		watch(listener) {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+
+		async define(spec: DomainSpec) {
+			newMachineName(spec.name);
+			for (const disk of spec.disks) {
+				diskTarget(disk.target);
+				volumeName(disk.volume);
+			}
+			for (const cd of spec.cdroms) {
+				driveTarget(cd.target);
+				if (cd.image) checkImage(cd.image);
+			}
+			if (machines.has(spec.name))
+				throw conflict(`a machine named ${spec.name} already exists`);
+			const firmware =
+				spec.firmware.kind === "bios"
+					? "bios"
+					: spec.firmware.secureBoot
+						? "uefi-secure"
+						: "uefi";
+			const disks = spec.disks.map((disk) => {
+				const v = volumes.get(volKey(disk.pool, disk.volume));
+				return {
+					target: disk.target,
+					bus: disk.bus,
+					pool: disk.pool,
+					volume: disk.volume,
+					path: `${POOL_DIRS[disk.pool]}/${disk.volume}`,
+					format: disk.format,
+					capacityBytes: v?.capacityBytes ?? 0,
+					allocationBytes: v?.allocationBytes ?? 0,
+					readonly: false,
+				};
+			});
+			const detail: MachineDetail = {
+				id: spec.uuid,
+				name: spec.name,
+				title: spec.title,
+				managed: true,
+				preset: spec.preset,
+				os: {
+					family:
+						spec.preset === "windows11"
+							? "windows"
+							: spec.preset === "linux"
+								? "linux"
+								: "other",
+					label:
+						spec.preset === "windows11"
+							? "Windows 11"
+							: spec.preset === "linux"
+								? "Linux"
+								: "Other",
+				},
+				state: "stopped",
+				pausedReason: null,
+				busy: null,
+				vcpus: spec.vcpus,
+				memoryMiB: spec.memoryMiB,
+				maxMemoryMiB: spec.maxMemoryMiB,
+				diskCapacityBytes: 0,
+				diskAllocationBytes: 0,
+				ip: null,
+				ipSource: null,
+				autostart: false,
+				firmware,
+				tpm: spec.tpm,
+				startedAt: null,
+				stoppedAt: null,
+				cpuPercent: null,
+				memoryUsedMiB: null,
+				arch: spec.arch,
+				machineType: spec.arch === "x86_64" ? "q35" : "virt",
+				cpuModel: spec.accel === "kvm" ? "host-passthrough" : "max",
+				disks,
+				cdroms: spec.cdroms.map((cd) => ({
+					target: cd.target,
+					bus: "sata",
+					image: cd.image,
+					path: cd.image
+						? `${isNasPool(cd.image.pool) ? (nasPools.get(cd.image.pool) ?? POOL_DIRS["neo-iso"]) : POOL_DIRS[cd.image.pool]}/${cd.image.volume}`
+						: null,
+				})),
+				nics: spec.nics.map((nic) => ({
+					mac: nic.mac,
+					model: nic.model,
+					source:
+						nic.source.kind === "bridge"
+							? { kind: "bridge" as const, bridge: nic.source.bridge }
+							: { kind: "nat" as const },
+					hostDevice: null,
+				})),
+				keymap: spec.keymap,
+				video: spec.video,
+				clipboard: spec.clipboard,
+				bootOrder: [...spec.bootOrder],
+				pendingRestart: [],
+				snapshotCount: 0,
+				snapshots: {
+					strategy: "internal",
+					offline: { allowed: true, reason: null },
+					live: { allowed: true, reason: null, includesMemory: true },
+					warnings: [],
+				},
+			};
+			machines.set(spec.name, {
+				detail,
+				snapshots: [],
+				pending: {},
+				knownIp: null,
+				moving: false,
+			});
+			emit(spec.name, "lifecycle", "Defined Added");
+		},
+
+		async deleteMachine(name, opts) {
+			const r = recOf(name);
+			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
+				throw conflict(`${name} must be shut down before it is deleted`);
+			machines.delete(name);
+			if (opts.deleteDisks) {
+				for (const s of r.snapshots)
+					if (s.kind === "external")
+						for (const file of externalFiles(r, s.name, s.includesMemory))
+							volumes.delete(volKey("neo-vms", file));
+				for (const disk of r.detail.disks) {
+					if (
+						disk.pool &&
+						disk.volume &&
+						!usedByMachine(disk.pool, disk.volume)
+					)
+						volumes.delete(volKey(disk.pool, disk.volume));
+				}
+			}
+			emit(name, "lifecycle", "Undefined Removed");
+		},
+
+		async materializeNvram(name) {
+			const r = recOf(name);
+			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
+				throw conflict("Shut the machine down first");
+		},
+
+		async setTitle(name, title) {
+			const r = recOf(name);
+			if (title !== null && (title.length === 0 || title.length > 60))
+				throw invalid("a title is 1 to 60 characters");
+			if (title !== null && /[\p{Cc}\p{Zl}\p{Zp}]/u.test(title))
+				throw invalid("a title must not contain control characters");
+			r.detail.title = title;
+			emit(name, "lifecycle", "Defined Updated");
+		},
+
+		async pools(): Promise<PoolInfo[]> {
+			const used = usedBytes();
+			const infos: PoolInfo[] = (Object.keys(POOL_DIRS) as RealPool[]).map(
+				(name) => ({
+					name,
+					path: POOL_DIRS[name],
+					active: true,
+					capacityBytes: poolBytes,
+					allocationBytes: used,
+					availableBytes: Math.max(0, poolBytes - used),
+				}),
+			);
+			for (const [name, path] of nasPools)
+				infos.push({
+					name,
+					path,
+					active: true,
+					capacityBytes: 4 * 2 ** 40,
+					allocationBytes: 2 * 2 ** 40,
+					availableBytes: 2 * 2 ** 40,
+				});
+			return infos;
+		},
+
+		async setNasPools(dirs): Promise<void> {
+			const next = new Map<NasPoolName, string>();
+			for (const { pool, path } of dirs) {
+				if (!isNasPool(pool)) throw invalid(`Not a NAS pool: ${pool}`);
+				if (!NormalisedAbsolutePath.safeParse(path).success)
+					throw invalid("The NAS path must be an absolute, normalised path");
+				if (next.has(pool)) throw invalid(`${pool} is listed twice`);
+				next.set(pool, path);
+			}
+			nasPools.clear();
+			for (const [pool, path] of next) nasPools.set(pool, path);
+		},
+
+		async volumes(pool): Promise<VolumeInfo[]> {
+			if (isNasPool(pool)) {
+				const dir = nasPools.get(pool);
+				if (dir === undefined)
+					throw notFound(`the pool ${pool} does not exist`);
+				return nasFiles(dir).map((i) => ({
+					name: i.name,
+					path: `${dir}/${i.name}`,
+					format: "raw",
+					capacityBytes: i.sizeBytes,
+					allocationBytes: i.sizeBytes,
+					mtime: i.mtime,
+				}));
+			}
+			const p = realPool(pool);
+			return [...volumes.values()]
+				.filter((v) => v.pool === p)
+				.map((v) => ({
+					name: v.name,
+					path: `${POOL_DIRS[p]}/${v.name}`,
+					format: v.format,
+					capacityBytes: v.capacityBytes,
+					allocationBytes: v.allocationBytes,
+					mtime: v.mtime,
+				}));
+		},
+
+		async createVolume(pool, name, capacityBytes, format) {
+			const p = realPool(pool);
+			volumeName(name);
+			if (!Number.isInteger(capacityBytes) || capacityBytes <= 0)
+				throw invalid("the capacity must be a positive whole number of bytes");
+			if (volumes.has(volKey(p, name)))
+				throw conflict(`a volume named ${name} already exists in ${p}`);
+			const allocationBytes =
+				format === "raw"
+					? capacityBytes
+					: Math.min(capacityBytes, QCOW2_HEADER_BYTES);
+			if (allocationBytes > available())
+				throw conflict("There is not enough free space in the pool");
+			volumes.set(volKey(p, name), {
+				pool: p,
+				name,
+				capacityBytes,
+				allocationBytes,
+				format,
+				mtime: clock(),
+			});
+		},
+
+		async deleteVolume(pool, name) {
+			const v = volumeOf(pool, name);
+			const user = usedByMachine(v.pool, v.name);
+			if (user) throw conflict(`${name} is in use by ${user}`);
+			volumes.delete(volKey(v.pool, v.name));
+		},
+
+		async resizeVolume(pool, name, capacityBytes) {
+			const v = volumeOf(pool, name);
+			if (!Number.isInteger(capacityBytes) || capacityBytes <= v.capacityBytes)
+				throw invalid(
+					`the new capacity must be larger than the current ${v.capacityBytes} bytes`,
+				);
+			if (v.format === "raw" && capacityBytes - v.capacityBytes > available())
+				throw conflict("There is not enough free space in the pool");
+			v.capacityBytes = capacityBytes;
+			if (v.format === "raw") v.allocationBytes = capacityBytes;
+			for (const r of machines.values()) {
+				for (const disk of r.detail.disks) {
+					if (disk.pool === v.pool && disk.volume === v.name)
+						disk.capacityBytes = capacityBytes;
+				}
+			}
+		},
+
+		async cloneVolume(pool, from, to) {
+			const src = volumeOf(pool, from);
+			volumeName(to);
+			if (volumes.has(volKey(src.pool, to)))
+				throw conflict(`a volume named ${to} already exists in ${pool}`);
+			if (src.allocationBytes > available())
+				throw conflict("There is not enough free space in the pool");
+			volumes.set(volKey(src.pool, to), {
+				...src,
+				name: to,
+				mtime: clock(),
+			});
+		},
+
+		async convertVolume(from, to) {
+			const src = volumeOf(from.pool, from.volume);
+			const pool = realPool(to.pool);
+			volumeName(to.volume);
+			if (volumes.has(volKey(pool, to.volume)))
+				throw conflict(`a volume named ${to.volume} already exists in ${pool}`);
+			volumes.set(volKey(pool, to.volume), {
+				pool,
+				name: to.volume,
+				capacityBytes: src.capacityBytes,
+				allocationBytes:
+					to.format === "raw" ? src.capacityBytes : src.allocationBytes,
+				format: to.format,
+				mtime: clock(),
+			});
+		},
+
+		async uploadVolume(pool, name, file) {
+			hostFile(file);
+			const v = volumeOf(pool, name);
+			const info = await stat(file).catch(() => null);
+			if (!info?.isFile()) throw notFound(`no file ${file}`);
+			if (info.size > v.capacityBytes)
+				throw invalid("the file is larger than the volume");
+			v.mtime = clock();
+		},
+
+		async downloadVolume(pool, name, file) {
+			hostFile(file);
+			volumeOf(pool, name);
+			// The mock holds no data: the file is empty.
+			await writeFile(file, "");
+		},
+
+		async describeImage(file, format) {
+			hostFile(file);
+			const text = await readFile(file, "utf8");
+			// A test image may describe itself (a header with a backing file, say); an empty file is a plain image.
+			if (text.startsWith("{")) return text;
+			if (text === "")
+				return JSON.stringify({ format, "virtual-size": 2 ** 30 });
+			throw invalid(`this is not a ${format} image`);
+		},
+
+		async backupDisk(name, target, opts) {
+			const r = recOf(name);
+			if (!DiskTarget.safeParse(target).success)
+				throw invalid("Invalid disk name");
+			if (!/^[a-z0-9]{12}$/.test(opts.id)) throw invalid("Invalid backup id");
+			if (opts.scratchDir !== "/var/lib/libvirt/images/neo-vms")
+				throw invalid("The copy goes into the machine pool directory");
+			opts.signal?.throwIfAborted();
+			const disk = r.detail.disks.find((d) => d.target === target);
+			if (!disk) throw notFound(`${name} has no disk ${target}`);
+			if (!disk.pool || !disk.volume)
+				throw conflict("Only disks in the neod storage can be copied");
+			const src = volumeOf(disk.pool, disk.volume);
+			const volume = `neo-backup-${opts.id}-${target}.qcow2`;
+			if (volumes.has(volKey("neo-vms", volume)))
+				throw conflict(`a volume named ${volume} already exists`);
+			if (src.allocationBytes > available())
+				throw conflict("There is not enough free space in the pool");
+			volumes.set(volKey("neo-vms", volume), {
+				pool: "neo-vms",
+				name: volume,
+				capacityBytes: src.capacityBytes,
+				allocationBytes: src.allocationBytes,
+				format: "qcow2",
+				mtime: clock(),
+			});
+			const running = r.detail.state === "running";
+			if (running) await opts.onBegun?.();
+			opts.onProgress?.(100);
+			return {
+				file: `${opts.scratchDir}/${volume}`,
+				format: "qcow2" as const,
+				bytes: src.allocationBytes,
+				// Like the real driver: libvirt's backup-begin cannot quiesce, a running machine is copied crash-consistent.
+				quiesced: false,
+			};
+		},
+
+		async updateHardware(name, patch): Promise<HardwareResult> {
+			const r = recOf(name);
+			const parsed = HardwarePatch.safeParse(patch);
+			if (!parsed.success) throw invalid("invalid hardware change");
+			const p = parsed.data;
+			const d = r.detail;
+			const active = isActive(d);
+
+			const nextMax =
+				p.maxMemoryMiB ?? r.pending.maxMemoryMiB ?? d.maxMemoryMiB;
+			const nextMem = p.memoryMiB ?? d.memoryMiB;
+			if (nextMem > nextMax)
+				throw invalid("the memory must not exceed the maximum memory");
+			if (active && p.memoryMiB !== undefined && p.memoryMiB > d.maxMemoryMiB)
+				throw invalid(
+					"the memory is above the maximum of the running machine; restart to raise the maximum first",
+				);
+			if (p.network && !d.nics.some((nic) => nic.mac === p.network?.mac))
+				throw notFound(`no network card with the address ${p.network.mac}`);
+			if (p.secureBoot) {
+				if (d.firmware === "bios")
+					throw invalid("Secure Boot needs UEFI firmware");
+				if (d.arch !== "x86_64")
+					throw conflict("Secure Boot is only available on x86_64 machines");
+				if (active)
+					throw conflict("Shut the machine down to change Secure Boot");
+			}
+
+			const appliedLive: string[] = [];
+			if (p.autostart !== undefined) {
+				d.autostart = p.autostart;
+				appliedLive.push("autostart");
+			}
+			if (p.memoryMiB !== undefined) {
+				d.memoryMiB = p.memoryMiB;
+				if (active)
+					d.memoryUsedMiB = Math.min(d.memoryUsedMiB ?? 0, p.memoryMiB);
+				appliedLive.push("memoryMiB");
+			}
+			const rest: HardwarePatch = {
+				...(p.vcpus !== undefined ? { vcpus: p.vcpus } : {}),
+				...(p.maxMemoryMiB !== undefined
+					? { maxMemoryMiB: p.maxMemoryMiB }
+					: {}),
+				...(p.bootOrder ? { bootOrder: p.bootOrder } : {}),
+				...(p.keymap ? { keymap: p.keymap } : {}),
+				...(p.video ? { video: p.video } : {}),
+				...(p.clipboard !== undefined ? { clipboard: p.clipboard } : {}),
+				...(p.network ? { network: p.network } : {}),
+				...(p.secureBoot ? { secureBoot: p.secureBoot } : {}),
+			};
+			if (active) {
+				r.pending = { ...r.pending, ...rest };
+			} else {
+				const saved = r.pending;
+				r.pending = rest;
+				applyPending(r);
+				r.pending = saved;
+				appliedLive.push(...Object.keys(rest));
+			}
+			return {
+				appliedLive,
+				pendingRestart: [...view(r).pendingRestart],
+			};
+		},
+
+		async expandDisk(name, target, newBytes) {
+			diskTarget(target);
+			const r = recOf(name);
+			const disk = diskFor(r, target);
+			if (!Number.isInteger(newBytes) || newBytes <= disk.capacityBytes)
+				throw invalid(
+					`the new size must be larger than the current ${disk.capacityBytes} bytes`,
+				);
+			if (disk.pool && disk.volume) {
+				const v = volumes.get(volKey(disk.pool, disk.volume));
+				if (v) {
+					if (v.format === "raw" && newBytes - v.capacityBytes > available())
+						throw conflict("There is not enough free space in the pool");
+					v.capacityBytes = newBytes;
+					if (v.format === "raw") v.allocationBytes = newBytes;
+				}
+			}
+			disk.capacityBytes = newBytes;
+		},
+
+		async addDisk(name, sizeBytes, bus) {
+			const r = recOf(name);
+			if (!DiskBus.safeParse(bus).success) throw invalid("unknown disk bus");
+			if (!Number.isInteger(sizeBytes) || sizeBytes <= 0)
+				throw invalid("the size must be a positive whole number of bytes");
+			if (isActive(r.detail) && bus !== "virtio")
+				throw conflict(
+					"SATA and NVMe disks can be added while the machine is stopped",
+				);
+			// The real driver cannot do it either (libvirt 11): the mock must not offer what the host refuses.
+			if (bus === "nvme")
+				throw invalid(
+					"NVMe disks are not available: libvirt 11 cannot attach an emulated NVMe disk to a machine",
+				);
+			const target = nextFree(r, bus === "virtio" ? "vd" : "sd");
+			let k = r.detail.disks.length;
+			while (volumes.has(volKey("neo-vms", `${name}-disk${k}.qcow2`))) k++;
+			const volume = `${name}-disk${k}.qcow2`;
+			if (volume.length > 200) throw invalid("the machine name is too long");
+			const allocationBytes = Math.min(sizeBytes, QCOW2_HEADER_BYTES);
+			if (allocationBytes > available())
+				throw conflict("There is not enough free space in the pool");
+			volumes.set(volKey("neo-vms", volume), {
+				pool: "neo-vms",
+				name: volume,
+				capacityBytes: sizeBytes,
+				allocationBytes,
+				format: "qcow2",
+				mtime: clock(),
+			});
+			r.detail.disks.push({
+				target,
+				bus,
+				pool: "neo-vms",
+				volume,
+				path: `${POOL_DIRS["neo-vms"]}/${volume}`,
+				format: "qcow2",
+				capacityBytes: sizeBytes,
+				allocationBytes,
+				readonly: false,
+			});
+			return target;
+		},
+
+		async setCdrom(name, target, image) {
+			if (target !== null) driveTarget(target);
+			const r = recOf(name);
+			const checked = image ? checkImage(image) : null;
+			let drive = target
+				? r.detail.cdroms.find((cd) => cd.target === target)
+				: r.detail.cdroms[0];
+			if (!drive) {
+				if (target) throw notFound(`${name} has no drive ${target}`);
+				if (!checked) return;
+				if (isActive(r.detail))
+					throw conflict("Add a CD drive while the machine is stopped");
+				drive = {
+					target: nextFree(r, "sd"),
+					bus: "sata",
+					image: null,
+					path: null,
+				};
+				r.detail.cdroms.push(drive);
+			}
+			drive.image = checked;
+			drive.path = checked
+				? `${isNasPool(checked.pool) ? (nasPools.get(checked.pool) ?? POOL_DIRS["neo-iso"]) : POOL_DIRS[checked.pool]}/${checked.volume}`
+				: null;
+			emit(name, "device-added", drive.target);
+		},
+
+		// ---- the safety snapshot of auto-update: an overlay the mock only keeps a name for (no disk data is held) ----
+
+		async safetySupport(name) {
+			return safetyFacts(recOf(name));
+		},
+
+		async safetySnapshot(name, idIn) {
+			const id = safetyId(idIn);
+			const r = recOf(name);
+			const facts = safetyFacts(r);
+			if (!facts.ok) throw conflict(facts.reason);
+			const disk = writableDisk(r) as MachineDetail["disks"][number];
+			const base = disk.volume as string;
+			const overlay = safetyOverlay(base, id);
+			const savedXml = buildDomainXml(specOfDetail(r.detail));
+			volumes.set(volKey("neo-vms", overlay), {
+				pool: "neo-vms",
+				name: overlay,
+				capacityBytes: disk.capacityBytes,
+				allocationBytes: OVERLAY_BYTES,
+				format: "qcow2",
+				mtime: clock(),
+			});
+			disk.volume = overlay;
+			r.safety = { id, base, overlay };
+			return { id, overlays: [overlay], savedXml };
+		},
+
+		async revertSafetySnapshot(name, idIn, savedXml) {
+			const id = safetyId(idIn);
+			const r = recOf(name);
+			if (r.detail.state !== "stopped")
+				throw conflict(
+					`${name} must be shut off before its safety snapshot is reverted`,
+				);
+			let saved: ParsedDomain;
+			try {
+				saved = parseDomainXml(savedXml);
+			} catch {
+				throw invalid("The saved definition cannot be read");
+			}
+			if (saved.name !== name || saved.uuid !== r.detail.id)
+				throw conflict(`The saved definition is not the one of ${name}`);
+			if (r.safety && r.safety.id !== id)
+				throw conflict(
+					`${name} runs on a safety snapshot that is not the one of this run; nothing was reverted`,
+				);
+			if (saved.disks.some((d) => d.path.includes(".neo-au-")))
+				throw invalid("The saved definition still points at an overlay");
+			await api.defineXml(savedXml, "replace");
+			for (const v of [...volumes.values()])
+				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-au-${id}.qcow2`))
+					volumes.delete(volKey(v.pool, v.name));
+			const after = machines.get(name);
+			if (after) after.safety = null;
+		},
+
+		async releaseSafetySnapshot(name, idIn) {
+			const id = safetyId(idIn);
+			const r = recOf(name);
+			const disk = writableDisk(r);
+			if (disk?.volume?.includes(".neo-au-")) {
+				if (r.safety?.id !== id || r.snapshots.length > 0)
+					throw conflict(
+						`The disk of ${name} is not exactly the safety snapshot of this run; nothing was merged`,
+					);
+				if (r.detail.state !== "running")
+					throw conflict(
+						`${name} must be running to merge its safety snapshot; start it and try again`,
+					);
+				disk.volume =
+					r.safety?.base ?? disk.volume.replace(/\.neo-au-.*$/, ".qcow2");
+			}
+			for (const v of [...volumes.values()])
+				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-au-${id}.qcow2`))
+					volumes.delete(volKey(v.pool, v.name));
+			r.safety = null;
+		},
+
+		async snapshots(name) {
+			return structuredClone(recOf(name).snapshots);
+		},
+
+		async createSnapshot(name, input) {
+			const r = recOf(name);
+			if (!SnapshotName.safeParse(input.snapshot).success)
+				throw invalid("invalid snapshot name");
+			if (
+				input.description.length > 500 ||
+				/[\p{Cc}\p{Zl}\p{Zp}]/u.test(input.description.replaceAll("\n", ""))
+			)
+				throw invalid("invalid snapshot description");
+			if (r.snapshots.some((s) => s.name === input.snapshot))
+				throw conflict(`a snapshot named ${input.snapshot} already exists`);
+			const d = r.detail;
+			const kind = support(r);
+			if (kind.strategy === "none")
+				throw conflict(kind.offline.reason ?? "Snapshots are not possible");
+			if (isActive(d) && d.tpm && !tpmLive) throw conflict(TPM_LIVE_REASON);
+			const external = kind.strategy === "external";
+			// An external snapshot of a running machine has the RAM only when asked for; an internal one always (L8).
+			const withMemory = isActive(d) && (!external || input.memory);
+			const state = withMemory
+				? snapshotState(d)
+				: isActive(d)
+					? "disk-snapshot"
+					: "shutoff";
+			const parent = r.snapshots.find((s) => s.current)?.name ?? null;
+			for (const s of r.snapshots) s.current = false;
+			const snapshot: Snapshot = {
+				name: input.snapshot,
+				description: input.description,
+				createdAt: clock(),
+				state,
+				includesMemory: withMemory,
+				kind: external ? "external" : "internal",
+				parent,
+				current: true,
+				sizeBytes: null,
+				memoryBytes: null,
+			};
+			r.snapshots.push(snapshot);
+			if (external) {
+				for (const file of externalFiles(r, input.snapshot, withMemory)) {
+					const isMemory = file.endsWith(".mem");
+					const bytes = isMemory ? d.memoryMiB * 2 ** 20 : OVERLAY_BYTES;
+					volumes.set(volKey("neo-vms", file), {
+						pool: "neo-vms",
+						name: file,
+						capacityBytes: isMemory ? bytes : d.diskCapacityBytes,
+						allocationBytes: bytes,
+						format: isMemory ? "raw" : "qcow2",
+						mtime: clock(),
+					});
+				}
+			}
+			return structuredClone(snapshot);
+		},
+
+		async revertSnapshot(name, snapshot) {
+			snapshotName(snapshot);
+			const r = recOf(name);
+			const target = r.snapshots.find((s) => s.name === snapshot);
+			if (!target) throw notFound(`${name} has no snapshot ${snapshot}`);
+			const d = r.detail;
+			if (target.kind === "external" && !target.includesMemory) {
+				// A disk-only revert leaves a stopped machine stopped; a running one restarts from the disk (L9).
+				if (isActive(d)) {
+					setStopped(r);
+					emit(name, "lifecycle", "Stopped Destroyed");
+					setRunning(r);
+					emit(name, "lifecycle", "Started Snapshot");
+				}
+			} else if (target.state === "shutoff") {
+				if (d.state !== "stopped") {
+					setStopped(r);
+					emit(name, "lifecycle", "Stopped Destroyed");
+				}
+			} else {
+				if (d.state === "stopped" || d.state === "crashed") {
+					setRunning(r);
+					emit(name, "lifecycle", "Started Snapshot");
+				}
+				if (target.state === "paused") {
+					d.state = "paused";
+					d.pausedReason = "user";
+					d.cpuPercent = null;
+				} else {
+					d.state = "running";
+					d.pausedReason = null;
+				}
+			}
+			for (const s of r.snapshots) s.current = s.name === snapshot;
+		},
+
+		async deleteSnapshot(name, snapshot) {
+			snapshotName(snapshot);
+			const r = recOf(name);
+			const index = r.snapshots.findIndex((s) => s.name === snapshot);
+			const gone = r.snapshots[index];
+			if (!gone) throw notFound(`${name} has no snapshot ${snapshot}`);
+			if (
+				gone.kind === "external" &&
+				gone.current &&
+				r.snapshots.some((s) => s.parent === gone.name)
+			)
+				throw conflict(NON_LEAF);
+			r.snapshots.splice(index, 1);
+			if (gone.kind === "external")
+				for (const file of externalFiles(r, gone.name, gone.includesMemory))
+					volumes.delete(volKey("neo-vms", file));
+			for (const s of r.snapshots) {
+				if (s.parent === gone.name) s.parent = gone.parent;
+			}
+			if (gone.current && gone.parent) {
+				const parent = r.snapshots.find((s) => s.name === gone.parent);
+				if (parent) parent.current = true;
+			}
+		},
+
+		async stats(): Promise<DomainStats[]> {
+			const now = clock();
+			return [...machines.values()]
+				.filter(
+					(r) => r.detail.state === "running" || r.detail.state === "paused",
+				)
+				.map((r) => {
+					const d = r.detail;
+					const elapsedMs = Math.max(0, now - (d.startedAt ?? now));
+					const mem = d.memoryMiB * 1024;
+					const used = (d.memoryUsedMiB ?? 0) * 1024;
+					return {
+						name: d.name,
+						uuid: d.id,
+						state: d.state === "paused" ? 3 : 1,
+						at: now,
+						// The load the machine was seeded with, so the rate between two samples reads back as that percentage.
+						cpuTimeNs: Math.floor(
+							elapsedMs * 1e6 * d.vcpus * ((d.cpuPercent ?? 5) / 100),
+						),
+						vcpus: d.vcpus,
+						balloonCurrentKiB: mem,
+						balloonAvailableKiB: mem,
+						balloonUnusedKiB: Math.max(0, mem - used),
+						blockRdBytes: Math.floor(elapsedMs * 1000),
+						blockWrBytes: Math.floor(elapsedMs * 400),
+						netRxBytes: Math.floor(elapsedMs * 200),
+						netTxBytes: Math.floor(elapsedMs * 80),
+					};
+				});
+		},
+
+		async addresses(name) {
+			const r = recOf(name);
+			if (r.detail.state !== "running" || !r.detail.ip) return null;
+			return { ip: r.detail.ip, source: r.detail.ipSource ?? "agent" };
+		},
+
+		async agentInfo(name) {
+			const r = recOf(name);
+			return r.detail.state === "running" && r.knownIp
+				? ["guest-ping", "guest-info", "guest-network-get-interfaces"]
+				: null;
+		},
+
+		async consoleSocket(name) {
+			const r = recOf(name);
+			if (r.detail.state !== "running")
+				throw conflict(`${name} is not running`);
+			let server = consoles.get(name);
+			if (!server) {
+				// One private directory per mock driver: two drivers in one process must not share socket names.
+				if (consoleDir === null) {
+					consoleDir = mkdtempSync(
+						join(tmpdir(), `neo-mock-vnc-${process.pid}-`),
+					);
+					removeAtExit(consoleDir);
+				}
+				// A new path for every start, like libvirt's. Short: a unix socket path is limited to about 100 bytes.
+				server = startFakeRfb(
+					join(consoleDir, `vnc-${++consoleStarts}.sock`),
+					name,
+				);
+				consoles.set(name, server);
+				server.catch(() => consoles.delete(name));
+			}
+			return (await server).path;
+		},
+
+		async screenshot(name, file, opts) {
+			if (opts?.signal?.aborted)
+				throw opts.signal.reason ?? new Error("aborted");
+			const path = hostFile(file);
+			const r = recOf(name);
+			if (r.detail.state !== "running")
+				throw conflict(`${name} is not running`);
+			await writeFile(path, FAKE_SCREENSHOT);
+		},
+
+		async convertImage(src, dst, format, onProgress) {
+			hostFile(src);
+			hostFile(dst);
+			if (!(await stat(src).catch(() => null))?.isFile())
+				throw notFound(`no file ${src}`);
+			// The mock holds no disk data: the output is a small file that says what it stands for.
+			onProgress?.(50);
+			await writeFile(dst, `mock ${format} image\n`, { mode: 0o600 });
+			onProgress?.(100);
+		},
+
+		async dumpXml(name) {
+			const r = recOf(name);
+			return buildDomainXml(specOfDetail(r.detail));
+		},
+
+		async defineXml(xml, mode) {
+			const parsed = parseDomainXml(xml);
+			const existing = machines.get(parsed.name);
+			if (mode === "create") {
+				if (existing)
+					throw conflict(`a machine named ${parsed.name} already exists`);
+				if ([...machines.values()].some((m) => m.detail.id === parsed.uuid))
+					throw conflict("a machine with this UUID already exists");
+				await api.define(specOfParsed(parsed));
+				return { name: parsed.name, uuid: parsed.uuid };
+			}
+			if (!existing || existing.detail.id !== parsed.uuid)
+				throw conflict(
+					`${parsed.name} is not the machine this definition belongs to`,
+				);
+			// In place: the state, the snapshots and the identity stay; the disks and the adapters follow the definition.
+			const spec = specOfParsed(parsed);
+			const previous = existing;
+			machines.delete(parsed.name);
+			try {
+				await api.define(spec);
+			} catch (error) {
+				machines.set(parsed.name, previous);
+				throw error;
+			}
+			const next = machines.get(parsed.name) as Rec;
+			next.detail = {
+				...next.detail,
+				state: previous.detail.state,
+				startedAt: previous.detail.startedAt,
+				stoppedAt: previous.detail.stoppedAt,
+				snapshots: previous.detail.snapshots,
+				snapshotCount: previous.detail.snapshotCount,
+			};
+			next.snapshots = previous.snapshots;
+			// the guest keeps its address (a real machine gets it from the network again)
+			next.knownIp = previous.knownIp;
+			return { name: parsed.name, uuid: parsed.uuid };
+		},
+	};
+	return api;
+}
+
+/** The spec a mock machine would have been defined from (the mock keeps details, not specs). */
+function specOfDetail(d: MachineDetail): DomainSpec {
+	return {
+		name: d.name,
+		uuid: d.id,
+		title: d.title,
+		arch: d.arch === "aarch64" ? "aarch64" : "x86_64",
+		accel: "tcg",
+		preset: d.preset ?? "other",
+		vcpus: d.vcpus,
+		memoryMiB: d.memoryMiB,
+		maxMemoryMiB: d.maxMemoryMiB,
+		firmware:
+			d.firmware === "bios"
+				? { kind: "bios" }
+				: { kind: "uefi", secureBoot: d.firmware === "uefi-secure" },
+		tpm: d.tpm,
+		disks: d.disks.flatMap((disk) =>
+			disk.pool === "neo-vms" && disk.volume
+				? [
+						{
+							target: disk.target,
+							bus: disk.bus as DiskBus,
+							pool: "neo-vms" as const,
+							volume: disk.volume,
+							format:
+								disk.format === "raw" ? ("raw" as const) : ("qcow2" as const),
+						},
+					]
+				: [],
+		),
+		cdroms: d.cdroms.map((cd) => ({ target: cd.target, image: cd.image })),
+		nics: d.nics.map((nic) => ({
+			mac: nic.mac,
+			model: nic.model === "e1000e" ? ("e1000e" as const) : ("virtio" as const),
+			source:
+				nic.source.kind === "bridge"
+					? { kind: "bridge" as const, bridge: nic.source.bridge }
+					: { kind: "nat" as const },
+		})),
+		keymap: d.keymap ?? "en-us",
+		video: d.video as DomainSpec["video"],
+		bootOrder: d.bootOrder,
+		clipboard: d.clipboard,
+		createdAt: 0,
+	};
+}
+
+/** The reverse of the builder for the mock: a definition read back into the spec the mock defines machines from. */
+function specOfParsed(p: ParsedDomain): DomainSpec {
+	return {
+		name: p.name,
+		uuid: p.uuid,
+		title: p.title,
+		arch: p.arch === "aarch64" ? "aarch64" : "x86_64",
+		accel: p.type === "kvm" ? "kvm" : "tcg",
+		preset: p.neo?.preset ?? "other",
+		vcpus: p.vcpus,
+		memoryMiB: Math.round(p.currentMemoryKiB / 1024),
+		maxMemoryMiB: Math.round(p.memoryKiB / 1024),
+		firmware:
+			p.firmware === "bios"
+				? { kind: "bios" }
+				: { kind: "uefi", secureBoot: p.firmware === "uefi-secure" },
+		tpm: p.tpm,
+		disks: p.disks.flatMap((d) =>
+			d.pool === "neo-vms" && d.volume
+				? [
+						{
+							target: d.target,
+							bus: d.bus as DiskBus,
+							pool: "neo-vms" as const,
+							volume: d.volume,
+							format:
+								d.format === "raw" ? ("raw" as const) : ("qcow2" as const),
+						},
+					]
+				: p.disks.length === 0
+					? []
+					: [],
+		),
+		cdroms: p.cdroms.map((c) => ({ target: c.target, image: c.image })),
+		nics: p.nics.map((n) => ({
+			mac: n.mac,
+			model: n.model === "e1000e" ? ("e1000e" as const) : ("virtio" as const),
+			source:
+				n.source.kind === "bridge"
+					? { kind: "bridge" as const, bridge: n.source.bridge }
+					: { kind: "nat" as const },
+		})),
+		keymap: p.keymap ?? "en-us",
+		video: p.video as DomainSpec["video"],
+		bootOrder: p.bootOrder,
+		clipboard: p.vdagent,
+		createdAt: p.neo?.createdAt ?? 0,
+	};
+}

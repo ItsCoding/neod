@@ -1,0 +1,13 @@
+
+  neo conversion stick  (Debian 13, live)
+
+  1. Plug in the USB SSD that phase 1 prepared. Become root:  sudo -i
+  2. See the disks:                   neo-convert --list-devices
+  3. Convert (guided, every step asks):
+         neo-convert --root /dev/<the NUC's root partition> --usb /dev/<the USB SSD>
+  4. Go back to the old layout:
+         neo-rollback --root /dev/<the NUC's root partition> --usb /dev/<the USB SSD>
+
+  The password is the one you chose in phase 1. Type it as you will type it on the lock page.
+  The keyboard here is US layout: `loadkeys de` (or fr, ...) changes it. The checklist is docs/encrypted-state.md.
+

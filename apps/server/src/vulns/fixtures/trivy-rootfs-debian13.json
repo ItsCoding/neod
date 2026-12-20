@@ -1,0 +1,716 @@
+{
+	"SchemaVersion": 2,
+	"Trivy": {
+		"Version": "0.76.2"
+	},
+	"ReportID": "01a20120-2df2-72d4-8275-24f99f74f41b",
+	"CreatedAt": "2026-11-22T02:40:15.858188469Z",
+	"ArtifactName": "/var/lib/neo/tmp/scan-fx",
+	"ArtifactType": "filesystem",
+	"Metadata": {
+		"OS": {
+			"Family": "debian",
+			"Name": "13"
+		}
+	},
+	"Results": [
+		{
+			"Target": "/var/lib/neo/tmp/scan-fx (debian 13)",
+			"Class": "os-pkgs",
+			"Type": "debian",
+			"Packages": [
+				{
+					"ID": "adduser@3.152",
+					"Name": "adduser",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/adduser@3.152?arch=all&distro=debian-13",
+						"UID": "17a3839c9950603e"
+					},
+					"Version": "3.152",
+					"Arch": "all",
+					"SrcName": "adduser",
+					"SrcVersion": "3.152",
+					"Maintainer": "Debian Adduser Developers <adduser@packages.debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": ["passwd@1:4.17.4-2"],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "apt@3.0.4",
+					"Name": "apt",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/apt@3.0.4?arch=arm64&distro=debian-13",
+						"UID": "d27a258470243775"
+					},
+					"Version": "3.0.4",
+					"Arch": "arm64",
+					"SrcName": "apt",
+					"SrcVersion": "3.0.4",
+					"Maintainer": "APT Development Team <deity@lists.debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": [
+						"adduser@3.152",
+						"base-passwd@3.6.7",
+						"debian-archive-keyring@2025.1",
+						"libapt-pkg7.0@3.0.4",
+						"libc6@2.41-12+deb13u4",
+						"libgcc-s1@14.2.0-19",
+						"libseccomp2@2.6.0-2",
+						"libssl3t64@3.5.9-1~deb13u1",
+						"libstdc++6@14.2.0-19",
+						"libsystemd0@257.13-1~deb13u1",
+						"sqv@1.3.0-3+b2"
+					],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "base-files@13.8+deb13u7",
+					"Name": "base-files",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/base-files@13.8%2Bdeb13u7?arch=arm64&distro=debian-13",
+						"UID": "9efcdead37a0f982"
+					},
+					"Version": "13.8+deb13u7",
+					"Arch": "arm64",
+					"SrcName": "base-files",
+					"SrcVersion": "13.8+deb13u7",
+					"Maintainer": "Santiago Vila <sanvila@debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "base-passwd@3.6.7",
+					"Name": "base-passwd",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/base-passwd@3.6.7?arch=arm64&distro=debian-13",
+						"UID": "bf9e1eb86f4619b3"
+					},
+					"Version": "3.6.7",
+					"Arch": "arm64",
+					"SrcName": "base-passwd",
+					"SrcVersion": "3.6.7",
+					"Maintainer": "Shadow package maintainers <pkg-shadow-devel@lists.alioth.debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": [
+						"libc6@2.41-12+deb13u4",
+						"libdebconfclient0@0.280",
+						"libselinux1@3.8.1-1"
+					],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "bash@5.2.37-2+b10",
+					"Name": "bash",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/bash@5.2.37-2%2Bb10?arch=arm64&distro=debian-13",
+						"UID": "7fe0ec6d5a83420"
+					},
+					"Version": "5.2.37",
+					"Release": "2+b10",
+					"Arch": "arm64",
+					"SrcName": "bash",
+					"SrcVersion": "5.2.37",
+					"SrcRelease": "2",
+					"Maintainer": "Matthias Klose <doko@debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": ["base-files@13.8+deb13u7", "debianutils@5.23.2"],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "bsdutils@1:2.41.5-0+deb13u1",
+					"Name": "bsdutils",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=arm64&distro=debian-13&epoch=1",
+						"UID": "47301dee8d8e07f5"
+					},
+					"Version": "2.41.5",
+					"Release": "0+deb13u1",
+					"Epoch": 1,
+					"Arch": "arm64",
+					"SrcName": "util-linux",
+					"SrcVersion": "2.41.5",
+					"SrcRelease": "0+deb13u1",
+					"Maintainer": "Chris Hofstaedtler <zeha@debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "ca-certificates@20250419+deb13u1",
+					"Name": "ca-certificates",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/ca-certificates@20250419%2Bdeb13u1?arch=all&distro=debian-13",
+						"UID": "f4d4fec2ee2c00bb"
+					},
+					"Version": "20250419+deb13u1",
+					"Arch": "all",
+					"SrcName": "ca-certificates",
+					"SrcVersion": "20250419+deb13u1",
+					"Maintainer": "Julien Cristau <jcristau@debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": ["debconf@1.5.91", "openssl@3.5.9-1~deb13u1"],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "coreutils@9.7-3",
+					"Name": "coreutils",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/coreutils@9.7-3?arch=arm64&distro=debian-13",
+						"UID": "9e6c7de4a64a873a"
+					},
+					"Version": "9.7",
+					"Release": "3",
+					"Arch": "arm64",
+					"SrcName": "coreutils",
+					"SrcVersion": "9.7",
+					"SrcRelease": "3",
+					"Maintainer": "Michael Stone <mstone@debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "curl@8.14.1-2+deb13u7",
+					"Name": "curl",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/curl@8.14.1-2%2Bdeb13u7?arch=arm64&distro=debian-13",
+						"UID": "a44f0a68edeccd09"
+					},
+					"Version": "8.14.1",
+					"Release": "2+deb13u7",
+					"Arch": "arm64",
+					"SrcName": "curl",
+					"SrcVersion": "8.14.1",
+					"SrcRelease": "2+deb13u7",
+					"Maintainer": "Debian Curl Maintainers <team+curl@tracker.debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": [
+						"libc6@2.41-12+deb13u4",
+						"libcurl4t64@8.14.1-2+deb13u7",
+						"zlib1g@1:1.3.dfsg+really1.3.1-1+b1"
+					],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "dash@0.5.12-12",
+					"Name": "dash",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/dash@0.5.12-12?arch=arm64&distro=debian-13",
+						"UID": "208b0b3b5a429b38"
+					},
+					"Version": "0.5.12",
+					"Release": "12",
+					"Arch": "arm64",
+					"SrcName": "dash",
+					"SrcVersion": "0.5.12",
+					"SrcRelease": "12",
+					"Maintainer": "Andrej Shadura <andrewsh@debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": ["debianutils@5.23.2"],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "dbus@1.16.2-2",
+					"Name": "dbus",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/dbus@1.16.2-2?arch=arm64&distro=debian-13",
+						"UID": "6d1b28eb82cf15a7"
+					},
+					"Version": "1.16.2",
+					"Release": "2",
+					"Arch": "arm64",
+					"SrcName": "dbus",
+					"SrcVersion": "1.16.2",
+					"SrcRelease": "2",
+					"Maintainer": "Utopia Maintenance Team <pkg-utopia-maintainers@lists.alioth.debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": [
+						"base-files@13.8+deb13u7",
+						"dbus-bin@1.16.2-2",
+						"dbus-daemon@1.16.2-2",
+						"dbus-system-bus-common@1.16.2-2",
+						"libc6@2.41-12+deb13u4",
+						"libdbus-1-3@1.16.2-2",
+						"libexpat1@2.9.0-1~deb13u1",
+						"libsystemd0@257.13-1~deb13u1"
+					],
+					"AnalyzedBy": "dpkg"
+				},
+				{
+					"ID": "dbus-bin@1.16.2-2",
+					"Name": "dbus-bin",
+					"Identifier": {
+						"PURL": "pkg:deb/debian/dbus-bin@1.16.2-2?arch=arm64&distro=debian-13",
+						"UID": "337d158c151edb3c"
+					},
+					"Version": "1.16.2",
+					"Release": "2",
+					"Arch": "arm64",
+					"SrcName": "dbus",
+					"SrcVersion": "1.16.2",
+					"SrcRelease": "2",
+					"Maintainer": "Utopia Maintenance Team <pkg-utopia-maintainers@lists.alioth.debian.org>",
+					"Repository": {
+						"Class": "official"
+					},
+					"DependsOn": ["libc6@2.41-12+deb13u4", "libdbus-1-3@1.16.2-2"],
+					"AnalyzedBy": "dpkg"
+				}
+			],
+			"Vulnerabilities": [
+				{
+					"VulnerabilityID": "CVE-2026-18374",
+					"PkgID": "libc-bin@2.41-12+deb13u4",
+					"PkgName": "libc-bin",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/libc-bin@2.41-12%2Bdeb13u4?arch=arm64&distro=debian-13",
+						"UID": "3d43b48e34c16536"
+					},
+					"InstalledVersion": "2.41-12+deb13u4",
+					"FixedVersion": "2.41-12+deb13u5",
+					"Status": "fixed",
+					"PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-18374",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:a2eab48c0ef321aeeaa6fdc05d7e6e2bdde56b710f84948d5854afe4411438e7",
+					"Title": "glibc: glibc: Heap buffer overflow via attacker-controlled fopen mode string",
+					"Description": "Passing an effectively empty string to the `,ccs=` syntax extension of the mode argument in the `fopen` function in the GNU C Library version 2.45 or earlier may result in a heap buffer overflow when the mode string input to the function is attacker controlled.\n\n\n\nThis usage pattern is not seen in applications in common GNU/Linux distributions and applications that process user-supplied values for `ccs` should not pass them through without validation.",
+					"Severity": "MEDIUM",
+					"CweIDs": ["CWE-787"],
+					"VendorSeverity": {
+						"alma": 2,
+						"oracle-oval": 2,
+						"redhat": 2,
+						"rocky": 2,
+						"ubuntu": 2
+					},
+					"CVSS": {
+						"redhat": {
+							"V3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L",
+							"V3Score": 4.9
+						}
+					},
+					"References": [
+						"http://www.openwall.com/lists/oss-security/2026/08/27/6",
+						"https://access.redhat.com/errata/RHSA-2026:79281",
+						"https://access.redhat.com/errata/RHSA-2026:84753",
+						"https://access.redhat.com/security/cve/CVE-2026-18374",
+						"https://bugzilla.redhat.com/2523274",
+						"https://bugzilla.redhat.com/2524870",
+						"https://bugzilla.redhat.com/2525256",
+						"https://bugzilla.redhat.com/2536382",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2513603",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2513608",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2523249",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2523274",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2524870",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2525256",
+						"https://creativecommons.org/licenses/by/4.0/",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-18374",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-19542",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-6368",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-6791",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-77117",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-80489",
+						"https://errata.almalinux.org/10/ALSA-2026-84753.html",
+						"https://errata.rockylinux.org/RLSA-2026:79281",
+						"https://linux.oracle.com/cve/CVE-2026-18374.html",
+						"https://linux.oracle.com/errata/ELSA-2026-84753.html",
+						"https://nvd.nist.gov/vuln/detail/CVE-2026-18374",
+						"https://sourceware.org/bugzilla/show_bug.cgi?id=34574",
+						"https://sourceware.org/git/?p=glibc.git;a=blob;f=advisories/GLIBC-SA-2026-0015",
+						"https://sourceware.org/git/?p=glibc.git;a=blob_plain;f=advisories/GLIBC-SA-2026-0015",
+						"https://ubuntu.com/security/notices/USN-9065-1",
+						"https://www.cve.org/CVERecord?id=CVE-2026-18374"
+					],
+					"PublishedDate": "2026-08-27T20:17:03.553Z",
+					"LastModifiedDate": "2026-09-03T16:43:15.293Z"
+				},
+				{
+					"VulnerabilityID": "CVE-2011-3374",
+					"PkgID": "apt@3.0.4",
+					"PkgName": "apt",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/apt@3.0.4?arch=arm64&distro=debian-13",
+						"UID": "d27a258470243775"
+					},
+					"InstalledVersion": "3.0.4",
+					"Status": "affected",
+					"SeveritySource": "debian",
+					"PrimaryURL": "https://avd.aquasec.com/nvd/cve-2011-3374",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:090c665c95b71a9fcb0955cd026fb9b2789ace5ec8639517695ed93e72564353",
+					"Title": "It was found that apt-key in apt, all versions, do not correctly valid ...",
+					"Description": "It was found that apt-key in apt, all versions, do not correctly validate gpg keys with the master keyring, leading to a potential man-in-the-middle attack.",
+					"Severity": "LOW",
+					"CweIDs": ["CWE-347"],
+					"VendorSeverity": {
+						"debian": 1,
+						"nvd": 1
+					},
+					"CVSS": {
+						"nvd": {
+							"V2Vector": "AV:N/AC:M/Au:N/C:N/I:P/A:N",
+							"V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
+							"V2Score": 4.3,
+							"V3Score": 3.7
+						}
+					},
+					"References": [
+						"https://access.redhat.com/security/cve/cve-2011-3374",
+						"https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=642480",
+						"https://people.canonical.com/~ubuntu-security/cve/2011/CVE-2011-3374.html",
+						"https://seclists.org/fulldisclosure/2011/Sep/221",
+						"https://security-tracker.debian.org/tracker/CVE-2011-3374",
+						"https://snyk.io/vuln/SNYK-LINUX-APT-116518",
+						"https://ubuntu.com/security/CVE-2011-3374"
+					],
+					"PublishedDate": "2019-11-26T00:15:11.03Z",
+					"LastModifiedDate": "2024-11-21T01:30:22.61Z"
+				},
+				{
+					"VulnerabilityID": "CVE-2025-66382",
+					"PkgID": "libexpat1@2.9.0-1~deb13u1",
+					"PkgName": "libexpat1",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/libexpat1@2.9.0-1~deb13u1?arch=arm64&distro=debian-13",
+						"UID": "ffa35570772ca1c0"
+					},
+					"InstalledVersion": "2.9.0-1~deb13u1",
+					"Status": "fix_deferred",
+					"SeveritySource": "nvd",
+					"PrimaryURL": "https://avd.aquasec.com/nvd/cve-2025-66382",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:daa42a435aa8eb36ebd2b3ce8a59d80dfdf669e6cbf62e1eceb1778727a4afab",
+					"Title": "libexpat: libexpat: Denial of service via crafted file processing",
+					"Description": "In libexpat through 2.7.3, a crafted file with an approximate size of 2 MiB can lead to dozens of seconds of processing time.",
+					"Severity": "MEDIUM",
+					"CweIDs": ["CWE-407"],
+					"VendorSeverity": {
+						"azure": 1,
+						"julia": 2,
+						"nvd": 2,
+						"redhat": 1,
+						"ubuntu": 2
+					},
+					"CVSS": {
+						"julia": {
+							"V3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H",
+							"V3Score": 5.5
+						},
+						"nvd": {
+							"V3Vector": "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H",
+							"V3Score": 5.5
+						},
+						"redhat": {
+							"V3Vector": "CVSS:3.1/AV:L/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:L",
+							"V3Score": 2.9
+						}
+					},
+					"References": [
+						"http://www.openwall.com/lists/oss-security/2025/12/02/1",
+						"https://access.redhat.com/security/cve/CVE-2025-66382",
+						"https://cert-portal.siemens.com/productcert/html/ssa-082556.html",
+						"https://cert-portal.siemens.com/productcert/html/ssa-253495.html",
+						"https://github.com/libexpat/libexpat/issues/1076",
+						"https://nvd.nist.gov/vuln/detail/CVE-2025-66382",
+						"https://www.cve.org/CVERecord?id=CVE-2025-66382"
+					],
+					"PublishedDate": "2025-11-28T07:15:57.9Z",
+					"LastModifiedDate": "2026-10-19T13:10:00.11Z"
+				},
+				{
+					"VulnerabilityID": "CVE-2026-6653",
+					"PkgID": "libxml2@2.12.7+dfsg+really2.9.14-2.1+deb13u3",
+					"PkgName": "libxml2",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/libxml2@2.12.7%2Bdfsg%2Breally2.9.14-2.1%2Bdeb13u3?arch=arm64&distro=debian-13",
+						"UID": "50e17d8c83c994b9"
+					},
+					"InstalledVersion": "2.12.7+dfsg+really2.9.14-2.1+deb13u3",
+					"Status": "affected",
+					"SeveritySource": "nvd",
+					"PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-6653",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:07e847f25273b6076414b474066d4757b800e86afdb044f76448ad126fd6b3b2",
+					"Title": "libxml2: mingw-libxml2: libxml2: Denial of Service via crafted XML input due to use-after-free",
+					"Description": "Use After Free in libxml2's xmlParseInternalSubset from GNOME libxml2 version 2.9.11 to 2.11.0 allows a remote attacker to cause a denial-of-service via maliciously crafted XML input with improper entity resolution handling.",
+					"Severity": "CRITICAL",
+					"CweIDs": ["CWE-416", "CWE-611"],
+					"VendorSeverity": {
+						"alma": 3,
+						"amazon": 2,
+						"julia": 3,
+						"nvd": 4,
+						"oracle-oval": 3,
+						"redhat": 2,
+						"rocky": 3,
+						"ubuntu": 2
+					},
+					"CVSS": {
+						"julia": {
+							"V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+							"V40Vector": "CVSS:4.0/AV:N/AC:H/AT:N/PR:N/UI:N/VC:H/VI:L/VA:L/SC:N/SI:N/SA:N/E:P",
+							"V3Score": 9.8,
+							"V40Score": 7
+						},
+						"nvd": {
+							"V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+							"V3Score": 9.8
+						},
+						"redhat": {
+							"V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H",
+							"V3Score": 5.9
+						}
+					},
+					"References": [
+						"https://access.redhat.com/errata/RHSA-2026:98468",
+						"https://access.redhat.com/security/cve/CVE-2026-6653",
+						"https://bugs.launchpad.net/ubuntu/+source/libxml2/+bug/2141260",
+						"https://bugzilla.redhat.com/2491354",
+						"https://bugzilla.redhat.com/2494191",
+						"https://bugzilla.redhat.com/2528986",
+						"https://bugzilla.redhat.com/2528987",
+						"https://bugzilla.redhat.com/2528989",
+						"https://bugzilla.redhat.com/2528990",
+						"https://bugzilla.redhat.com/2528992",
+						"https://bugzilla.redhat.com/2529697",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2491354",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2494191",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2528986",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2528987",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2528989",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2528990",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2528992",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2529697",
+						"https://creativecommons.org/licenses/by/4.0/",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-11979",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-6653",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-74860",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-86138",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-86140",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-86142",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-86143",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-86144",
+						"https://errata.almalinux.org/9/ALSA-2026-98468.html",
+						"https://errata.rockylinux.org/RLSA-2026:98468",
+						"https://gitlab.gnome.org/GNOME/libxml2/-/work_items/1058",
+						"https://linux.oracle.com/cve/CVE-2026-6653.html",
+						"https://linux.oracle.com/errata/ELSA-2026-98468.html",
+						"https://nvd.nist.gov/vuln/detail/CVE-2026-6653",
+						"https://ubuntu.com/security/notices/USN-8456-1",
+						"https://www.cve.org/CVERecord?id=CVE-2026-6653"
+					],
+					"PublishedDate": "2026-06-22T14:17:51.113Z",
+					"LastModifiedDate": "2026-10-25T23:10:00.167Z"
+				},
+				{
+					"VulnerabilityID": "CVE-2026-76642",
+					"PkgID": "bsdutils@1:2.41.5-0+deb13u1",
+					"PkgName": "bsdutils",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=arm64&distro=debian-13&epoch=1",
+						"UID": "47301dee8d8e07f5"
+					},
+					"InstalledVersion": "1:2.41.5-0+deb13u1",
+					"Status": "affected",
+					"PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-76642",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:8361be69a5b35fd432be4931a30e5cc4bb351c09973d283ea7083e0ab7ec3032",
+					"Title": "util-linux: util-linux: failed external mount helper still runs privileged X-mount post-hooks",
+					"Description": "util-linux versions through 2.41.5 and 2.42.2 fail to check mount helper exit status before running post-mount hooks, allowing unprivileged users to execute privileged operations on pre-existing filesystems. Attackers can exploit X-mount.idmap or X-mount.owner hooks to clone filesystems with inherited suid bits or modify target inode permissions after a helper fails, achieving privilege escalation.",
+					"Severity": "HIGH",
+					"CweIDs": ["CWE-390"],
+					"VendorSeverity": {
+						"azure": 2,
+						"bottlerocket": 3,
+						"oracle-oval": 3,
+						"photon": 3,
+						"redhat": 3,
+						"rocky": 3,
+						"ubuntu": 2
+					},
+					"CVSS": {
+						"redhat": {
+							"V3Vector": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+							"V3Score": 7.8
+						}
+					},
+					"References": [
+						"http://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-76642",
+						"https://access.redhat.com/errata/RHSA-2026:93461",
+						"https://access.redhat.com/security/cve/CVE-2026-76642",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2454956",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2494101",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2519646",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2519647",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2519648",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2521999",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2522497",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2522684",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2552551",
+						"https://creativecommons.org/licenses/by/4.0/",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-13595",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-27456",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-53612",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-53613",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-53614",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-53615",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-76642",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-78408",
+						"https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-2026-78410",
+						"https://errata.rockylinux.org/RLSA-2026:93461",
+						"https://github.com/bottlerocket-os/bottlerocket-core-kit/blob/develop/advisories/18.0.0/BRSA-fdl5c89i6p2y.toml",
+						"https://github.com/util-linux/util-linux",
+						"https://github.com/util-linux/util-linux/blob/v2.42.2/libmount/src/context_mount.c#L476",
+						"https://github.com/util-linux/util-linux/blob/v2.42.2/libmount/src/context_mount.c#L892",
+						"https://github.com/util-linux/util-linux/commit/1d14676ea70003e9f5b2a6a76af0cadb1190411a",
+						"https://github.com/util-linux/util-linux/commit/a15c00a9e545aa8b9cf6ec0f888ff6c7b3eaeedc",
+						"https://github.com/util-linux/util-linux/commit/f57cea130839c0af8dc0525274267ae4cfd66bbf",
+						"https://github.com/util-linux/util-linux/security/advisories/GHSA-m25x-3hj9-m26f",
+						"https://linux.oracle.com/cve/CVE-2026-76642.html",
+						"https://linux.oracle.com/errata/ELSA-2026-93461.html",
+						"https://nvd.nist.gov/vuln/detail/CVE-2026-76642",
+						"https://www.cve.org/CVERecord?id=CVE-2026-76642",
+						"https://www.vulncheck.com/advisories/util-linux-libmount-privilege-escalation-via-failed-mount-helper"
+					],
+					"PublishedDate": "2026-09-03T13:06:08.44Z",
+					"LastModifiedDate": "2026-09-24T20:28:01.78Z"
+				},
+				{
+					"VulnerabilityID": "CVE-2026-3184",
+					"PkgID": "bsdutils@1:2.41.5-0+deb13u1",
+					"PkgName": "bsdutils",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/bsdutils@2.41.5-0%2Bdeb13u1?arch=arm64&distro=debian-13&epoch=1",
+						"UID": "47301dee8d8e07f5"
+					},
+					"InstalledVersion": "1:2.41.5-0+deb13u1",
+					"Status": "affected",
+					"SeveritySource": "nvd",
+					"PrimaryURL": "https://avd.aquasec.com/nvd/cve-2026-3184",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:904f6c544e198d654bef0338bfd1a0d895e649f8248ca60ae512776ae2f7b7eb",
+					"Title": "util-linux: util-linux: Access control bypass due to improper hostname canonicalization",
+					"Description": "A flaw was found in util-linux. Improper hostname canonicalization in the `login(1)` utility, when invoked with the `-h` option, can modify the supplied remote hostname before setting `PAM_RHOST`. A remote attacker could exploit this by providing a specially crafted hostname, potentially bypassing host-based Pluggable Authentication Modules (PAM) access control rules that rely on fully qualified domain names. This could lead to unauthorized access.",
+					"Severity": "MEDIUM",
+					"CweIDs": ["CWE-289"],
+					"VendorSeverity": {
+						"azure": 1,
+						"nvd": 2,
+						"photon": 2,
+						"redhat": 1,
+						"ubuntu": 2
+					},
+					"CVSS": {
+						"nvd": {
+							"V3Vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+							"V3Score": 5.3
+						},
+						"redhat": {
+							"V3Vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
+							"V3Score": 3.7
+						}
+					},
+					"References": [
+						"https://access.redhat.com/errata/RHSA-2026:7180",
+						"https://access.redhat.com/security/cve/CVE-2026-3184",
+						"https://bugzilla.redhat.com/show_bug.cgi?id=2442570",
+						"https://nvd.nist.gov/vuln/detail/CVE-2026-3184",
+						"https://ubuntu.com/security/notices/USN-8702-1",
+						"https://www.cve.org/CVERecord?id=CVE-2026-3184"
+					],
+					"PublishedDate": "2026-04-03T19:17:23.377Z",
+					"LastModifiedDate": "2026-11-06T19:17:49.787Z"
+				},
+				{
+					"VulnerabilityID": "TEMP-1153844-83400A",
+					"PkgID": "dbus@1.16.2-2",
+					"PkgName": "dbus",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/dbus@1.16.2-2?arch=arm64&distro=debian-13",
+						"UID": "6d1b28eb82cf15a7"
+					},
+					"InstalledVersion": "1.16.2-2",
+					"Status": "affected",
+					"PrimaryURL": "https://security-tracker.debian.org/tracker/TEMP-1153844-83400A",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:852c3747b9df79b7910ae5ab54805aea61da971d1ba4664ec020cbbb48f1caf4",
+					"Title": "[RHEL-239602, dbus#589: denial of service by opening a large number of autostart requests]",
+					"Severity": "UNKNOWN"
+				},
+				{
+					"VulnerabilityID": "TEMP-0841856-B18BAF",
+					"PkgID": "bash@5.2.37-2+b10",
+					"PkgName": "bash",
+					"PkgIdentifier": {
+						"PURL": "pkg:deb/debian/bash@5.2.37-2%2Bb10?arch=arm64&distro=debian-13",
+						"UID": "7fe0ec6d5a83420"
+					},
+					"InstalledVersion": "5.2.37-2+b10",
+					"Status": "affected",
+					"SeveritySource": "debian",
+					"PrimaryURL": "https://security-tracker.debian.org/tracker/TEMP-0841856-B18BAF",
+					"DataSource": {
+						"ID": "debian",
+						"Name": "Debian Security Tracker",
+						"URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+					},
+					"Fingerprint": "sha256:4925027f6ab1aa364640af473c3898157876cd8cae71e8e9fb52d63ce2907c7c",
+					"Title": "[Privilege escalation possible to other user than root]",
+					"Severity": "LOW",
+					"VendorSeverity": {
+						"debian": 1
+					}
+				}
+			]
+		}
+	]
+}

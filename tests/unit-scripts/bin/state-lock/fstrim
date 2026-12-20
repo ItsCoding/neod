@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in: records the call.
+echo "fstrim $*" >>"$STUB_STATE/calls"

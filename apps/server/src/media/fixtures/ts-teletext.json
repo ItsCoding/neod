@@ -1,0 +1,62 @@
+{
+	"format": {
+		"format_name": "mpegts",
+		"duration": "6000.000000",
+		"bit_rate": "9000000"
+	},
+	"streams": [
+		{
+			"index": 0,
+			"codec_type": "video",
+			"codec_name": "mpeg2video",
+			"profile": "Main",
+			"width": 1920,
+			"height": 1080,
+			"pix_fmt": "yuv420p",
+			"avg_frame_rate": "25/1",
+			"r_frame_rate": "25/1",
+			"bit_rate": "8000000",
+			"color_primaries": "bt709",
+			"color_transfer": "bt709",
+			"color_space": "bt709",
+			"field_order": "progressive",
+			"disposition": { "default": 0, "attached_pic": 0 }
+		},
+		{
+			"index": 1,
+			"codec_type": "audio",
+			"codec_name": "opus",
+			"channels": 2,
+			"tags": { "language": "deu" },
+			"disposition": { "default": 0, "forced": 0 }
+		},
+		{
+			"index": 2,
+			"codec_type": "subtitle",
+			"codec_name": "dvb_teletext",
+			"tags": { "language": "deu" },
+			"disposition": { "default": 0, "forced": 0 }
+		},
+		{
+			"index": 3,
+			"codec_type": "subtitle",
+			"codec_name": "subrip",
+			"tags": { "language": "eng" },
+			"disposition": { "default": 0, "forced": 0 }
+		},
+		{
+			"index": 4,
+			"codec_type": "subtitle",
+			"codec_name": "eia_608",
+			"tags": { "language": "eng" },
+			"disposition": { "default": 0, "forced": 0 }
+		},
+		{
+			"index": 5,
+			"codec_type": "subtitle",
+			"codec_name": "mov_text",
+			"tags": { "language": "fra" },
+			"disposition": { "default": 0, "forced": 0 }
+		}
+	]
+}

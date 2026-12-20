@@ -1,0 +1,304 @@
+/* Phone layout of the terminal (below 720 px, see Workspace). Loaded after terminal.css so these rules win. */
+
+/* History viewer: covers the terminal on every layout. */
+.trm-hist {
+	position: absolute;
+	inset: 0;
+	z-index: 6;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	background: var(--code-bg);
+}
+.trm-hist-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px 6px 12px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface-2);
+	font-size: 13px;
+	min-width: 0;
+}
+.trm-hist-m {
+	font-size: 11.5px;
+	color: var(--fg-3);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.trm-hist-s {
+	padding: 8px 12px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.trm-hist-x {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	padding: 8px 2px 4px 10px;
+}
+
+/* Session switcher sheet. */
+.trm-switch {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.trm-switch-i {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	min-height: 44px;
+	padding: 8px 10px;
+	border-radius: 12px;
+	text-align: left;
+}
+.trm-switch-i:active {
+	background: var(--surface-2);
+}
+.trm-switch-i[aria-current="true"] {
+	background: var(--accent-soft);
+}
+.trm-switch-n {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.trm-switch-n b {
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.trm-switch-n small {
+	font-family: var(--font-mono);
+	font-size: 11.5px;
+	color: var(--fg-3);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.trm-switch-f {
+	display: flex;
+	gap: 8px;
+	margin-top: 12px;
+}
+
+@media (max-width: 719.98px) {
+	.view:has(.trm-ws) {
+		padding: 0;
+	}
+	.trm-ws {
+		--trm-safe-b: max(var(--safe-b), env(safe-area-inset-bottom, 0px));
+		height: calc(100dvh - 58px - var(--trm-safe-b));
+		min-height: 0;
+		min-width: 0;
+		max-width: 100%;
+		border: 0;
+		border-radius: 0;
+		border-top: 1px solid var(--line);
+	}
+
+	/* Header: session switcher, detach, history. */
+	.trm-ph {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		flex: none;
+		min-width: 0;
+		padding: 6px 6px;
+		background: var(--surface);
+		border-bottom: 1px solid var(--line);
+	}
+	.trm-ph > .btn {
+		flex: none;
+		min-height: 44px;
+	}
+	.trm-ph-sw {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		min-height: 44px;
+		padding: 0 8px 0 10px;
+		border-radius: 12px;
+		text-align: left;
+	}
+	.trm-ph-sw:active {
+		background: var(--surface-2);
+	}
+	.trm-ph-n {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.trm-ph-n b {
+		font-size: 14px;
+		font-weight: 600;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.trm-ph-n small {
+		font-family: var(--font-mono);
+		font-size: 11.5px;
+		color: var(--fg-3);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.trm-ph-k {
+		width: 40px;
+		padding: 0;
+	}
+
+	/* Status line under the terminal. */
+	.trm-pstat {
+		display: flex;
+		align-items: center;
+		gap: 10px;
+		flex: none;
+		min-width: 0;
+		min-height: 44px;
+		padding: 0 8px 0 12px;
+		border-top: 1px solid var(--line);
+		background: var(--surface-2);
+		font-size: 11.5px;
+		color: var(--fg-3);
+		white-space: nowrap;
+		overflow: hidden;
+	}
+	.trm-pstat .grow {
+		min-width: 2px;
+	}
+	.trm-fs {
+		display: inline-flex;
+		align-items: center;
+		flex: none;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+		height: 44px;
+		border: 1px solid var(--line-2);
+		border-radius: 10px;
+		background: var(--surface);
+	}
+	.trm-fs button {
+		width: 44px;
+		height: 44px;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		font-weight: 600;
+		font-size: 13px;
+		color: var(--fg);
+	}
+	.trm-fs button:disabled {
+		opacity: 0.4;
+	}
+	.trm-fs button:active {
+		background: var(--hover);
+	}
+	.trm-fs button small {
+		font-size: 10px;
+	}
+	.trm-fs span {
+		min-width: 22px;
+		text-align: center;
+		color: var(--fg-2);
+	}
+
+	/* Key accessory bar: one scrolling row, the soft keyboard stays up. */
+	.trm-keys {
+		display: flex;
+		align-items: center;
+		flex: none;
+		margin: 0;
+		min-width: 0;
+		padding: 6px calc(8px + env(safe-area-inset-right, 0px))
+			calc(6px + var(--trm-safe-b)) calc(8px + env(safe-area-inset-left, 0px));
+		background: var(--surface-2);
+		border-top: 1px solid var(--line);
+		/* The soft keyboard covers the bottom of the page (the visual viewport shrinks, the layout one does not): the key bar
+		   stays above it, and the canvas gives way. --kb is written by the phone shell (native/viewport.ts). */
+		margin-bottom: var(--kb, 0px);
+	}
+	:root[data-keyboard] .trm-keys {
+		padding-bottom: 6px;
+	}
+	.trm-keys-s {
+		display: flex;
+		flex: 1;
+		gap: 6px;
+		min-width: 0;
+		overflow-x: auto;
+		scrollbar-width: none;
+		-webkit-overflow-scrolling: touch;
+	}
+	.trm-keys-s::-webkit-scrollbar {
+		display: none;
+	}
+	.trm-k {
+		flex: none;
+		min-width: 44px;
+		height: 44px;
+		padding: 0 10px;
+		border-radius: 9px;
+		background: var(--surface);
+		border: 1px solid var(--line-2);
+		box-shadow: 0 1px 0 var(--line);
+		font: 500 14px var(--font-mono);
+		color: var(--fg);
+		user-select: none;
+		-webkit-user-select: none;
+		touch-action: manipulation;
+	}
+	.trm-k:active {
+		background: var(--hover);
+		transform: translateY(1px);
+	}
+	.trm-k:disabled {
+		opacity: 0.4;
+	}
+	.trm-k[aria-pressed="true"] {
+		background: var(--accent);
+		border-color: var(--accent);
+		color: var(--on-accent);
+	}
+	.trm-k.is-arrow {
+		font-family: var(--font-sans);
+		font-size: 16px;
+	}
+	.trm-k.is-danger {
+		color: var(--bad);
+	}
+	.trm-stage .trm-xt {
+		inset: 6px 2px 2px 6px;
+	}
+
+	/* A session in the phone app (native UI B2.4): immersive, so there is no navigation bar and no dock; the workspace takes
+	   the whole app and the screen around it keeps no padding. */
+	.nx-scroll:has(> .trm-ws) {
+		padding: 0;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
+	}
+	.nx-phone-app .trm-ws {
+		flex: 1;
+		height: 100%;
+		border-top: 0;
+		padding-top: env(safe-area-inset-top, 0px);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.trm-k:active {
+		transform: none;
+	}
+}

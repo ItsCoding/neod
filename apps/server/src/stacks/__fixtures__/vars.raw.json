@@ -1,0 +1,34 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default"
+		}
+	},
+	"services": {
+		"api": {
+			"command": ["sleep", "3600"],
+			"environment": {
+				"A": "${A:-x}",
+				"B": "$$B",
+				"C": "${C:?err}",
+				"DB": "$D"
+			},
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			}
+		},
+		"worker": {
+			"command": ["sleep", "3600"],
+			"environment": {
+				"A": "${A:-y}",
+				"OPT": "${E-fallback}"
+			},
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			}
+		}
+	}
+}

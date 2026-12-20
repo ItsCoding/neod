@@ -1,0 +1,1081 @@
+import type { Drive } from "@neo/shared";
+import { describe, expect, it } from "vitest";
+import { parseMountinfo } from "../mountinfo.js";
+import {
+	analyse,
+	cleanText,
+	DRIVES_FIXED,
+	type DrivesDeps,
+	LSBLK_COLUMNS,
+	parseLsblk,
+	parseMdstat,
+	parsePvs,
+	parseSwaps,
+	type RawHost,
+	readDrives,
+} from "./drives.js";
+import { createOps, defaultOpsDeps, runOp } from "./ops.js";
+
+// disk.drives: lsblk, mountinfo, swaps, mdstat and pvs fixtures of a few believable hosts. Nothing here runs a program: the
+// helper's `run`, `readText` and `listDir` are replaced by the text of the fixtures.
+
+const GIB = 2 ** 30;
+
+type N = Record<string, unknown>;
+
+/** A block device as lsblk prints it with the columns of the helper. */
+const dev = (over: N): N => ({
+	name: over.kname,
+	path: `/dev/${over.kname}`,
+	size: 0,
+	rm: false,
+	ro: false,
+	hotplug: false,
+	mountpoints: [null],
+	...over,
+});
+
+const part = (kname: string, majmin: string, over: N = {}): N =>
+	dev({ kname, "maj:min": majmin, type: "part", ...over });
+
+const mi = (
+	id: number,
+	majmin: string,
+	mp: string,
+	source: string,
+	fstype = "ext4",
+	root = "/",
+): string =>
+	`${id} 1 ${majmin} ${root} ${mp} rw,relatime shared:1 - ${fstype} ${source} rw`;
+
+const lsblkText = (...devices: N[]): string =>
+	JSON.stringify({ blockdevices: devices });
+
+/** What a test says about a host: lsblk devices and mountinfo lines as written here, the rest as `RawHost` has it. */
+type HostFixture = Pick<
+	Partial<RawHost>,
+	"swaps" | "mdMembers" | "pvs" | "holders"
+> & { lsblk: N[]; mounts: string[] };
+
+function host(over: HostFixture): RawHost {
+	return {
+		lsblk: parseLsblk(lsblkText(...over.lsblk)),
+		swaps: over.swaps ?? [],
+		mounts: parseMountinfo(over.mounts.join("\n")),
+		mdMembers: over.mdMembers ?? new Set(),
+		pvs: over.pvs ?? new Set(),
+		holders: over.holders ?? {},
+		now: 1_800_000_000_000,
+	};
+}
+
+/** The system NVMe: an EFI partition, the root file system and a swap partition. */
+const nvme = (): N =>
+	dev({
+		kname: "nvme0n1",
+		"maj:min": "259:0",
+		type: "disk",
+		size: 500 * GIB,
+		tran: "nvme",
+		model: "Samsung SSD 980",
+		serial: "S6B1NX0T123456",
+		wwn: "eui.002538b411234567",
+		pttype: "gpt",
+		children: [
+			part("nvme0n1p1", "259:1", {
+				size: GIB,
+				partn: 1,
+				start: 2048,
+				fstype: "vfat",
+				label: "EFI",
+				uuid: "1A2B-3C4D",
+				mountpoints: ["/boot/efi"],
+				fsused: 6_000_000,
+			}),
+			part("nvme0n1p2", "259:2", {
+				size: 460 * GIB,
+				partn: 2,
+				start: 2_099_200,
+				fstype: "ext4",
+				uuid: "7a1e0f4a-0000-4000-8000-000000000001",
+				mountpoints: ["/"],
+				fsused: 100 * GIB,
+			}),
+			part("nvme0n1p3", "259:3", {
+				size: 8 * GIB,
+				partn: 3,
+				start: 900_000_000,
+				fstype: "swap",
+				mountpoints: ["[SWAP]"],
+			}),
+		],
+	});
+const NVME_MOUNTS = [
+	mi(30, "259:1", "/boot/efi", "/dev/nvme0n1p1", "vfat"),
+	mi(31, "259:2", "/", "/dev/nvme0n1p2"),
+];
+
+const find = (drives: Drive[], path: string): Drive => {
+	const drive = drives.find((d) => d.path === path);
+	if (!drive) throw new Error(`no drive ${path}`);
+	return drive;
+};
+
+describe("a system NVMe", () => {
+	const { list, facts } = analyse(
+		host({ lsblk: [nvme()], mounts: NVME_MOUNTS }),
+	);
+	const drive = find(list.drives, "/dev/nvme0n1");
+
+	it("is one drive with its facts, a GPT and three partitions", () => {
+		expect(list.drives).toHaveLength(1);
+		expect(list.at).toBe(1_800_000_000_000);
+		expect(drive).toMatchObject({
+			id: "wwn-eui.002538b411234567",
+			bus: "nvme",
+			model: "Samsung SSD 980",
+			serial: "S6B1NX0T123456",
+			sizeBytes: 500 * GIB,
+			removable: false,
+			readOnly: false,
+			table: "gpt",
+		});
+		expect(drive.partitions.map((p) => [p.path, p.number, p.fsType])).toEqual([
+			["/dev/nvme0n1p1", 1, "vfat"],
+			["/dev/nvme0n1p2", 2, "ext4"],
+			["/dev/nvme0n1p3", 3, "swap"],
+		]);
+		expect(drive.partitions[0]).toMatchObject({
+			start: 2048 * 512,
+			label: "EFI",
+			mountpoints: ["/boot/efi"],
+			usedBytes: 6_000_000,
+		});
+		// not mounted: no used bytes; swap is in use
+		expect(drive.partitions[2]).toMatchObject({
+			mountpoints: [],
+			usedBytes: null,
+			use: ["swap"],
+		});
+	});
+
+	it("is the system and locked, with the sentence", () => {
+		expect(drive.use).toEqual(["system", "mounted", "swap"]);
+		expect(drive.partitions[1]?.use).toEqual(["system", "mounted"]);
+		expect(drive.changeable).toBe(false);
+		expect(drive.lockedReason).toBe("Holds the system");
+		expect(facts.systemKnown).toBe(true);
+		expect(facts.systemDisks).toEqual(["/dev/nvme0n1"]);
+	});
+});
+
+describe("a data disk with LVM that is the machines' pool", () => {
+	const sda = dev({
+		kname: "sda",
+		"maj:min": "8:0",
+		type: "disk",
+		size: 2000 * GIB,
+		tran: "sata",
+		model: "WDC WD20EFRX",
+		serial: "WD-WCC4M0123456",
+		pttype: "gpt",
+		children: [
+			part("sda1", "8:1", {
+				size: 2000 * GIB,
+				partn: 1,
+				start: 2048,
+				fstype: "LVM2_member",
+				children: [
+					dev({
+						kname: "dm-0",
+						name: "vg0-pool",
+						path: "/dev/mapper/vg0-pool",
+						"maj:min": "253:0",
+						type: "lvm",
+						size: 1900 * GIB,
+						fstype: "xfs",
+						mountpoints: ["/var/lib/libvirt/images/neo-vms"],
+						fsused: 700 * GIB,
+					}),
+				],
+			}),
+		],
+	});
+	const { list } = analyse(
+		host({
+			lsblk: [nvme(), sda],
+			mounts: [
+				...NVME_MOUNTS,
+				mi(
+					40,
+					"253:0",
+					"/var/lib/libvirt/images/neo-vms",
+					"/dev/mapper/vg0-pool",
+					"xfs",
+				),
+			],
+			pvs: new Set(["/dev/sda1"]),
+		}),
+	);
+	const drive = find(list.drives, "/dev/sda");
+
+	it("shows the volume group, the pool and a lock", () => {
+		expect(drive.bus).toBe("sata");
+		expect(drive.id).toBe(`WDC_WD20EFRX-WD-WCC4M0123456-${2000 * GIB}`);
+		expect(drive.partitions[0]?.use).toEqual(["vm-pool", "mounted", "lvm"]);
+		// the physical volume shows where its volume is mounted and how much that uses
+		expect(drive.partitions[0]).toMatchObject({
+			mountpoints: ["/var/lib/libvirt/images/neo-vms"],
+			usedBytes: 700 * GIB,
+		});
+		expect(drive.use).toEqual(["vm-pool", "mounted", "lvm"]);
+		expect(drive.changeable).toBe(false);
+		expect(drive.lockedReason).toBe("Holds the disks of the machines");
+	});
+
+	it("an LVM drive whose volumes are not mounted is still locked", () => {
+		const idle = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({
+						...sda,
+						children: [
+							part("sda1", "8:1", { size: GIB, fstype: "LVM2_member" }),
+						],
+					}),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(find(idle.list.drives, "/dev/sda")).toMatchObject({
+			use: ["lvm"],
+			changeable: false,
+			lockedReason: "Part of an LVM volume group",
+		});
+	});
+});
+
+describe("LUKS, RAID and swap", () => {
+	const luksDisk = (children: N[]): N =>
+		dev({
+			kname: "sdb",
+			"maj:min": "8:16",
+			type: "disk",
+			size: 1000 * GIB,
+			tran: "sata",
+			model: "ST1000",
+			serial: "Z1",
+			pttype: "gpt",
+			children,
+		});
+
+	it("an opened LUKS container locks the drive, a closed one does not", () => {
+		const opened = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					luksDisk([
+						part("sdb1", "8:17", {
+							size: GIB,
+							fstype: "crypto_LUKS",
+							children: [
+								dev({
+									kname: "dm-1",
+									name: "cryptdata",
+									"maj:min": "253:1",
+									type: "crypt",
+									size: GIB,
+									fstype: "ext4",
+								}),
+							],
+						}),
+					]),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(find(opened.list.drives, "/dev/sdb")).toMatchObject({
+			use: ["luks"],
+			changeable: false,
+			lockedReason: "An encrypted volume of it is open",
+		});
+		const closed = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					luksDisk([
+						part("sdb1", "8:17", { size: GIB, fstype: "crypto_LUKS" }),
+					]),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(find(closed.list.drives, "/dev/sdb")).toMatchObject({
+			use: [],
+			changeable: true,
+			lockedReason: null,
+		});
+	});
+
+	it("a member of a software RAID is locked, from the signature, the array under it or /proc/mdstat", () => {
+		const bySignature = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					luksDisk([
+						part("sdb1", "8:17", { size: GIB, fstype: "linux_raid_member" }),
+					]),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		const byArray = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					luksDisk([
+						part("sdb1", "8:17", {
+							size: GIB,
+							children: [
+								dev({
+									kname: "md0",
+									"maj:min": "9:0",
+									type: "raid1",
+									size: GIB,
+								}),
+							],
+						}),
+					]),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		const byMdstat = analyse(
+			host({
+				lsblk: [nvme(), luksDisk([part("sdb1", "8:17", { size: GIB })])],
+				mounts: NVME_MOUNTS,
+				mdMembers: parseMdstat(
+					"Personalities : [raid1]\nmd0 : active raid1 sdb1[1] sdc1[0](F)\n      1048576 blocks [2/1] [U_]\n\nunused devices: <none>\n",
+				),
+			}),
+		);
+		for (const answer of [bySignature, byArray, byMdstat])
+			expect(find(answer.list.drives, "/dev/sdb")).toMatchObject({
+				use: ["raid"],
+				changeable: false,
+				lockedReason: "Part of a RAID array",
+			});
+	});
+
+	it("a swap partition listed in /proc/swaps locks the drive", () => {
+		const answer = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					luksDisk([part("sdb1", "8:17", { size: GIB, fstype: "swap" })]),
+				],
+				mounts: NVME_MOUNTS,
+				swaps: parseSwaps(
+					"Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/sdb1                               partition\t1048572\t\t0\t\t-2\n/swapfile                               file\t\t1024\t\t0\t\t-3\n",
+				),
+			}),
+		);
+		expect(find(answer.list.drives, "/dev/sdb")).toMatchObject({
+			use: ["swap"],
+			changeable: false,
+			lockedReason: "A partition is used as swap",
+		});
+	});
+
+	it("a holder that lsblk does not list locks the drive; a known one is placed", () => {
+		const base = [nvme(), luksDisk([part("sdb1", "8:17", { size: GIB })])];
+		const unknown = analyse(
+			host({ lsblk: base, mounts: NVME_MOUNTS, holders: { sdb1: ["dm-9"] } }),
+		);
+		expect(find(unknown.list.drives, "/dev/sdb")).toMatchObject({
+			changeable: false,
+			lockedReason: "Another device uses this drive",
+		});
+		expect(unknown.facts.heldDisks).toEqual(["/dev/sdb"]);
+	});
+});
+
+describe("removable drives", () => {
+	const stick = (over: N = {}, children?: N[]): N =>
+		dev({
+			kname: "sdd",
+			"maj:min": "8:48",
+			type: "disk",
+			size: 16 * GIB,
+			rm: true,
+			hotplug: true,
+			tran: "usb",
+			vendor: "SanDisk ",
+			model: "Ultra Fit",
+			serial: "4C530001",
+			pttype: "dos",
+			children: children ?? [
+				part("sdd1", "8:49", {
+					size: 16 * GIB - 1_048_576,
+					partn: 1,
+					start: 2048,
+					fstype: "vfat",
+					label: "STICK",
+					uuid: "ABCD-1234",
+				}),
+			],
+			...over,
+		});
+
+	it("a USB stick that is not mounted may be changed", () => {
+		const { list } = analyse(
+			host({ lsblk: [nvme(), stick()], mounts: NVME_MOUNTS }),
+		);
+		expect(find(list.drives, "/dev/sdd")).toMatchObject({
+			id: "SanDisk_Ultra_Fit-4C530001-17179869184",
+			bus: "usb",
+			removable: true,
+			table: "dos",
+			vendor: "SanDisk",
+			use: [],
+			changeable: true,
+			lockedReason: null,
+		});
+	});
+
+	it("is locked while a partition is mounted, with the mount point in the sentence", () => {
+		const mounted = stick({}, [
+			part("sdd1", "8:49", {
+				size: GIB,
+				fstype: "vfat",
+				mountpoints: ["/media/neo/STICK"],
+				fsused: 1000,
+			}),
+		]);
+		const { list } = analyse(
+			host({
+				lsblk: [nvme(), mounted],
+				mounts: [
+					...NVME_MOUNTS,
+					mi(50, "8:49", "/media/neo/STICK", "/dev/sdd1", "vfat"),
+				],
+			}),
+		);
+		expect(find(list.drives, "/dev/sdd")).toMatchObject({
+			use: ["mounted"],
+			changeable: false,
+			lockedReason: "A partition is mounted at /media/neo/STICK",
+		});
+	});
+
+	it("a card reader without a medium is listed, with no size, and locked", () => {
+		const reader = dev({
+			kname: "sde",
+			"maj:min": "8:64",
+			type: "disk",
+			size: 0,
+			rm: true,
+			tran: "usb",
+			model: "Card Reader",
+		});
+		const { list } = analyse(
+			host({ lsblk: [nvme(), reader], mounts: NVME_MOUNTS }),
+		);
+		expect(find(list.drives, "/dev/sde")).toMatchObject({
+			sizeBytes: 0,
+			removable: true,
+			partitions: [],
+			changeable: false,
+			lockedReason: "There is no medium in this drive",
+		});
+	});
+
+	it("a write-protected stick is locked", () => {
+		const { list } = analyse(
+			host({ lsblk: [nvme(), stick({ ro: true })], mounts: NVME_MOUNTS }),
+		);
+		expect(find(list.drives, "/dev/sdd")).toMatchObject({
+			readOnly: true,
+			changeable: false,
+			lockedReason: "The drive is write protected",
+		});
+	});
+
+	it("a drive that reports only the hotplug flag, or MMC, counts as removable", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({
+						kname: "sdf",
+						"maj:min": "8:80",
+						type: "disk",
+						size: GIB,
+						hotplug: true,
+					}),
+					dev({
+						kname: "mmcblk0",
+						"maj:min": "179:0",
+						type: "disk",
+						size: GIB,
+					}),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(find(list.drives, "/dev/sdf").removable).toBe(true);
+		expect(find(list.drives, "/dev/mmcblk0")).toMatchObject({
+			removable: true,
+			bus: "mmc",
+		});
+	});
+});
+
+describe("internal disks", () => {
+	const sdc = (children: N[]): N =>
+		dev({
+			kname: "sdc",
+			"maj:min": "8:32",
+			type: "disk",
+			size: 4000 * GIB,
+			tran: "sata",
+			model: "ST4000",
+			serial: "ZZ1",
+			pttype: "gpt",
+			children,
+		});
+
+	it("an unused internal disk may be changed", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					sdc([part("sdc1", "8:33", { size: 4000 * GIB, fstype: "ext4" })]),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(find(list.drives, "/dev/sdc")).toMatchObject({
+			use: [],
+			changeable: true,
+			lockedReason: null,
+		});
+	});
+
+	it("a partition mounted elsewhere (also by a bind mount) locks the drive", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					sdc([
+						part("sdc1", "8:33", {
+							size: 4000 * GIB,
+							fstype: "ext4",
+							mountpoints: ["/srv"],
+						}),
+					]),
+				],
+				mounts: [...NVME_MOUNTS, mi(60, "8:33", "/srv", "/dev/sdc1")],
+			}),
+		);
+		expect(find(list.drives, "/dev/sdc")).toMatchObject({
+			use: ["neo-state", "mounted"],
+			changeable: false,
+		});
+		// /srv holds /srv/neo-state: the sentence is the stronger one
+		expect(find(list.drives, "/dev/sdc").lockedReason).toBe(
+			"Holds neod's own data",
+		);
+		const data = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					sdc([part("sdc1", "8:33", { size: GIB, fstype: "ext4" })]),
+				],
+				mounts: [...NVME_MOUNTS, mi(61, "8:33", "/data", "/dev/sdc1")],
+			}),
+		);
+		expect(find(data.list.drives, "/dev/sdc")).toMatchObject({
+			use: ["mounted"],
+			lockedReason: "A partition is mounted at /data",
+		});
+		const bound = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					sdc([part("sdc1", "8:33", { size: GIB, fstype: "ext4" })]),
+				],
+				// lsblk missed it; the mount table did not
+				mounts: [
+					...NVME_MOUNTS,
+					mi(62, "8:33", "/mnt/other", "/dev/sdc1", "ext4", "/sub"),
+				],
+			}),
+		);
+		expect(find(bound.list.drives, "/dev/sdc").lockedReason).toBe(
+			"A partition is mounted at /mnt/other",
+		);
+	});
+
+	it("a disk mounted under the folder of the NAS shares has the nas use", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					sdc([part("sdc1", "8:33", { size: GIB, fstype: "ext4" })]),
+				],
+				mounts: [
+					...NVME_MOUNTS,
+					mi(70, "8:33", "/mnt/neo/photos", "/dev/sdc1"),
+				],
+			}),
+		);
+		expect(find(list.drives, "/dev/sdc").use).toEqual(["nas", "mounted"]);
+	});
+
+	it("a file system on the whole drive (no partition table) is one entry with number 0", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({
+						kname: "sdg",
+						"maj:min": "8:96",
+						type: "disk",
+						size: 8 * GIB,
+						tran: "sata",
+						fstype: "ext4",
+						label: "scratch",
+						mountpoints: ["/mnt/scratch"],
+						fsused: 5,
+					}),
+				],
+				mounts: [...NVME_MOUNTS, mi(80, "8:96", "/mnt/scratch", "/dev/sdg")],
+			}),
+		);
+		const drive = find(list.drives, "/dev/sdg");
+		expect(drive.table).toBeNull();
+		expect(drive.partitions).toHaveLength(1);
+		expect(drive.partitions[0]).toMatchObject({
+			path: "/dev/sdg",
+			number: 0,
+			start: 0,
+			label: "scratch",
+			usedBytes: 5,
+		});
+		expect(drive.changeable).toBe(false);
+	});
+
+	it("btrfs reports an anonymous device number: the mount is found by its source", () => {
+		const { list, facts } = analyse(
+			host({
+				lsblk: [
+					dev({
+						kname: "sda",
+						"maj:min": "8:0",
+						type: "disk",
+						size: 100 * GIB,
+						tran: "sata",
+						pttype: "gpt",
+						children: [
+							part("sda1", "8:1", { size: 100 * GIB, fstype: "btrfs" }),
+						],
+					}),
+				],
+				mounts: [mi(30, "0:45", "/", "/dev/sda1", "btrfs", "/@")],
+			}),
+		);
+		expect(facts.systemKnown).toBe(true);
+		expect(find(list.drives, "/dev/sda").lockedReason).toBe("Holds the system");
+	});
+});
+
+describe("when the root file system is not on a listed drive", () => {
+	// A container: the root is an overlay, and the disk of the machine under it shows only through bind-mounted files.
+	const container = () =>
+		analyse(
+			host({
+				lsblk: [
+					dev({
+						kname: "vda",
+						"maj:min": "254:0",
+						type: "disk",
+						size: 80 * GIB,
+						children: [
+							part("vda1", "254:1", {
+								size: 80 * GIB,
+								fstype: "ext4",
+								mountpoints: ["/var/lib/docker", "/etc/hosts"],
+							}),
+						],
+					}),
+					dev({
+						kname: "vdb",
+						"maj:min": "254:16",
+						type: "disk",
+						size: GIB / 2,
+						fstype: "erofs",
+					}),
+				],
+				mounts: [
+					mi(30, "0:63", "/", "overlay", "overlay"),
+					mi(31, "254:1", "/etc/hosts", "/dev/vda1", "ext4", "/docker/hosts"),
+				],
+			}),
+		);
+
+	it("no drive is changeable (a container, a network root): nothing is known to be free", () => {
+		const { list, facts } = container();
+		expect(facts.systemKnown).toBe(false);
+		expect(list.drives.map((d) => d.changeable)).toEqual([false, false]);
+		expect(find(list.drives, "/dev/vdb").lockedReason).toBe(
+			"neod cannot tell which drive holds the system",
+		);
+	});
+
+	it("a drive with a reason of its own names that reason, not the unknown root", () => {
+		const { list } = container();
+		expect(find(list.drives, "/dev/vda").lockedReason).toBe(
+			"A partition is mounted at /etc/hosts",
+		);
+	});
+});
+
+describe("what is no drive", () => {
+	it("loop, RAM, zram and optical devices are left out", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({ kname: "loop0", "maj:min": "7:0", type: "loop", size: GIB }),
+					dev({
+						kname: "zram0",
+						"maj:min": "251:0",
+						type: "disk",
+						size: GIB,
+						mountpoints: ["[SWAP]"],
+					}),
+					dev({ kname: "sr0", "maj:min": "11:0", type: "rom", size: GIB }),
+					dev({ kname: "ram0", "maj:min": "1:0", type: "disk", size: GIB }),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(list.drives.map((d) => d.path)).toEqual(["/dev/nvme0n1"]);
+	});
+
+	it("a name that is not a plain device name is left out", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({
+						kname: "sda",
+						path: "/dev/../etc/passwd",
+						"maj:min": "8:0",
+						type: "disk",
+						size: GIB,
+					}),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		expect(list.drives.map((d) => d.path)).toEqual(["/dev/nvme0n1"]);
+	});
+});
+
+describe("text a drive reports about itself", () => {
+	it("loses control and bidi characters, runs together and is bounded", () => {
+		expect(cleanText("  a\u0000b‮c\n\td  ")).toBe("a b c d");
+		expect(cleanText("\u0007\u0000")).toBeNull();
+		expect(cleanText(null)).toBeNull();
+		expect(cleanText("x".repeat(500))?.length).toBe(128);
+		expect(cleanText(`${"a".repeat(127)}\u{1f600}`)?.length).toBe(127);
+	});
+
+	it("a hostile label and model reach the answer clean, and the id is only safe characters", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({
+						kname: "sdh",
+						"maj:min": "8:112",
+						type: "disk",
+						size: GIB,
+						model: "<img src=x onerror=1>\u0000\n",
+						serial: "../../etc/passwd ; rm -rf /",
+						rm: true,
+						children: [
+							part("sdh1", "8:113", {
+								size: GIB,
+								label: "a‮b\u0000",
+								fstype: "vfat",
+							}),
+						],
+					}),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		const drive = find(list.drives, "/dev/sdh");
+		expect(drive.id).toMatch(/^[A-Za-z0-9._:-]+$/);
+		expect(drive.model).toBe("<img src=x onerror=1>");
+		expect(drive.partitions[0]?.label).toBe("a b");
+	});
+
+	it("two drives that report the same serial still get two ids", () => {
+		const twin = (kname: string, majmin: string): N =>
+			dev({
+				kname,
+				"maj:min": majmin,
+				type: "disk",
+				size: GIB,
+				rm: true,
+				tran: "usb",
+				model: "Stick",
+				serial: "0123456789",
+			});
+		const { list } = analyse(
+			host({
+				lsblk: [nvme(), twin("sdi", "8:128"), twin("sdj", "8:144")],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		const ids = list.drives.map((d) => d.id);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	it("a drive that tells nothing gets an id from model, size and kernel name", () => {
+		const { list } = analyse(
+			host({
+				lsblk: [
+					nvme(),
+					dev({ kname: "vda", "maj:min": "252:0", type: "disk", size: GIB }),
+				],
+				mounts: NVME_MOUNTS,
+			}),
+		);
+		const drive = find(list.drives, "/dev/vda");
+		expect(drive.bus).toBe("virtio");
+		expect(drive.id).toBe(`drive-${GIB}-vda`);
+	});
+});
+
+describe("malformed output is refused", () => {
+	it.each([
+		["not json", "lsblk: command not found"],
+		["not an object", "[]"],
+		["no blockdevices", "{}"],
+		["blockdevices is not a list", '{"blockdevices": 3}'],
+		["an extra top-level key", '{"blockdevices": [], "x": 1}'],
+		[
+			"a size that is not a number",
+			lsblkText({ kname: "sda", type: "disk", size: "big" }),
+		],
+		["a negative size", lsblkText({ kname: "sda", type: "disk", size: -4 })],
+		[
+			"a children list that is not a list",
+			lsblkText({ kname: "sda", type: "disk", children: "x" }),
+		],
+	])("%s", (_name, text) => {
+		expect(() => parseLsblk(text)).toThrowError(/lsblk/);
+	});
+
+	it("a tree with too many devices, or too deep, is refused", () => {
+		const many = Array.from({ length: 5000 }, (_v, i) => ({
+			kname: `sd${i}`,
+			type: "disk",
+		}));
+		expect(() =>
+			parseLsblk(JSON.stringify({ blockdevices: many })),
+		).toThrowError(/too many/);
+		let deep: N = { kname: "x", type: "part" };
+		for (let i = 0; i < 40; i++)
+			deep = { kname: `n${i}`, type: "lvm", children: [deep] };
+		expect(() =>
+			parseLsblk(JSON.stringify({ blockdevices: [deep] })),
+		).toThrowError(/lsblk/);
+	});
+
+	it("sizes may come as strings (older lsblk) and flags as 0 and 1", () => {
+		const nodes = parseLsblk(
+			lsblkText({
+				kname: "sda",
+				type: "disk",
+				size: "1024",
+				rm: "1",
+				ro: "0",
+				hotplug: 1,
+			}),
+		);
+		expect(nodes[0]).toMatchObject({
+			size: 1024,
+			rm: true,
+			ro: false,
+			hotplug: true,
+		});
+	});
+
+	it("unknown extra columns are ignored; a pvs answer of the wrong shape lists nothing", () => {
+		expect(
+			parseLsblk(lsblkText({ kname: "sda", type: "disk", extra: 1 })),
+		).toHaveLength(1);
+		expect(parsePvs("nonsense").size).toBe(0);
+		expect(
+			parsePvs(
+				'{"report": [{"pv": [{"pv_name": "/dev/sda1", "vg_name": "vg0"}]}]}',
+			),
+		).toEqual(new Set(["/dev/sda1"]));
+		expect(parsePvs('{"report": 4}').size).toBe(0);
+	});
+});
+
+// ---- reading the host: the programs and files are fixtures ----------------------------------------------------------------
+
+interface Rig {
+	deps: DrivesDeps;
+	runs: { file: string; args: string[] }[];
+	read: string[];
+}
+
+function rig(
+	files: Record<string, string | null>,
+	opts: {
+		lsblk?: string;
+		lsblkCode?: number;
+		pvs?: "missing" | string;
+		dirs?: Record<string, string[]>;
+	} = {},
+): Rig {
+	const runs: Rig["runs"] = [];
+	const read: string[] = [];
+	return {
+		runs,
+		read,
+		deps: {
+			run: async (call) => {
+				runs.push({ file: call.file, args: call.args });
+				if (call.file === DRIVES_FIXED.lsblk)
+					return {
+						code: opts.lsblkCode ?? 0,
+						stdout: opts.lsblk ?? lsblkText(nvme()),
+					};
+				if (opts.pvs === undefined || opts.pvs === "missing")
+					throw new Error("could not be started");
+				return { code: 0, stdout: opts.pvs };
+			},
+			readText: async (path) => {
+				read.push(path);
+				return files[path] ?? null;
+			},
+			listDir: async (path) => opts.dirs?.[path] ?? null,
+			now: () => 42,
+		},
+	};
+}
+
+const FILES = {
+	[DRIVES_FIXED.mountinfo]: NVME_MOUNTS.join("\n"),
+	[DRIVES_FIXED.swaps]: "Filename\tType\tSize\tUsed\tPriority\n",
+	[DRIVES_FIXED.mdstat]: "Personalities :\nunused devices: <none>\n",
+};
+
+describe("reading the host", () => {
+	it("runs lsblk with a fixed argv and the fixed columns, and nothing else but pvs", async () => {
+		const r = rig(FILES, { pvs: '{"report":[{"pv":[]}]}' });
+		const { list } = await readDrives(r.deps);
+		expect(list.at).toBe(42);
+		expect(r.runs[0]).toEqual({
+			file: "/usr/bin/lsblk",
+			args: ["--json", "--bytes", "--all", "--output", LSBLK_COLUMNS],
+		});
+		expect(r.runs.map((x) => x.file)).toEqual([
+			"/usr/bin/lsblk",
+			"/usr/sbin/pvs",
+		]);
+		expect(r.runs[1]?.args).toEqual([
+			"--reportformat",
+			"json",
+			"--units",
+			"b",
+			"--nosuffix",
+			"--output",
+			"pv_name,vg_name",
+		]);
+		// only these files, by fixed path
+		expect(new Set(r.read)).toEqual(
+			new Set(["/proc/swaps", "/proc/self/mountinfo", "/proc/mdstat"]),
+		);
+	});
+
+	it("works without pvs and without /proc/mdstat and /proc/swaps", async () => {
+		const r = rig({ [DRIVES_FIXED.mountinfo]: NVME_MOUNTS.join("\n") });
+		const { list } = await readDrives(r.deps);
+		expect(list.drives).toHaveLength(1);
+	});
+
+	it("lsblk failing, or answering nonsense, is UNAVAILABLE", async () => {
+		await expect(
+			readDrives(rig(FILES, { lsblkCode: 1 }).deps),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		await expect(
+			readDrives(rig(FILES, { lsblk: "<html>" }).deps),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+
+	it("an unreadable mount table is UNAVAILABLE (without it no drive could be called free)", async () => {
+		await expect(
+			readDrives(rig({ [DRIVES_FIXED.mdstat]: "" }).deps),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	it("reads the holders of the drive and of its partitions", async () => {
+		const sdb = dev({
+			kname: "sdb",
+			"maj:min": "8:16",
+			type: "disk",
+			size: GIB,
+			children: [part("sdb1", "8:17", { size: GIB })],
+		});
+		const r = rig(FILES, {
+			lsblk: lsblkText(nvme(), sdb),
+			dirs: { "/sys/block/sdb/sdb1/holders": ["dm-5"] },
+		});
+		const { list, facts } = await readDrives(r.deps);
+		expect(facts.heldDisks).toEqual(["/dev/sdb"]);
+		expect(find(list.drives, "/dev/sdb").lockedReason).toBe(
+			"Another device uses this drive",
+		);
+	});
+});
+
+describe("the operation", () => {
+	const handlers = () =>
+		createOps({ ...defaultOpsDeps(() => "t"), drives: rig(FILES).deps });
+
+	it("answers the list and takes no argument", async () => {
+		const answer = await runOp(handlers(), "disk.drives", {});
+		expect(answer.result).toMatchObject({ at: 42 });
+		// an absent argument object is the same as an empty one
+		await expect(
+			runOp(handlers(), "disk.drives", undefined),
+		).resolves.toBeDefined();
+	});
+
+	it.each([[{ path: "/dev/sda" }], [{ device: "x" }], ["/dev/sda"], [[]]])(
+		"refuses an argument: %j",
+		async (args) => {
+			await expect(
+				runOp(handlers(), "disk.drives", args),
+			).rejects.toMatchObject({
+				code: "INVALID",
+			});
+		},
+	);
+});

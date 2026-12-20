@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import { createMockDocker } from "../mock/docker.js";
+import { type RunArgsSpec, runOnceArgv } from "./run-args.js";
+
+const spec: RunArgsSpec = {
+	image: "local/neo-icloud:abc",
+	args: [],
+	mounts: [
+		{
+			type: "bind",
+			source: "/srv/icloud/me",
+			target: "/archive",
+			readOnly: false,
+		},
+	],
+	network: "bridge",
+	labels: {},
+};
+const confined = { memoryMiB: 1024, pids: 128, cpus: 2 };
+
+describe("a confined one-shot container", () => {
+	it("has a read-only root, no capabilities, no Docker log, limits and a non-recursive bind", () => {
+		const argv = runOnceArgv({ ...spec, confined }).argv.join(" ");
+		for (const flag of [
+			"--read-only",
+			"--cap-drop=ALL",
+			"--security-opt=no-new-privileges",
+			"--log-driver=none",
+			"--memory 1024m",
+			"--memory-swap 1024m",
+			"--pids-limit 128",
+			"--cpus 2",
+			"target=/archive,bind-recursive=disabled",
+		])
+			expect(argv).toContain(flag);
+		expect(runOnceArgv(spec).argv.join(" ")).not.toMatch(/read-only|recursive/);
+	});
+
+	it("can join another container's network, never the host's or another namespace", () => {
+		const argv = runOnceArgv({ ...spec, joinNetwork: "immich_default" }).argv;
+		expect(argv[argv.indexOf("--network") + 1]).toBe("immich_default");
+		for (const joinNetwork of [
+			"host",
+			"bridge",
+			"none",
+			"container:abc",
+			"-x",
+			"",
+		])
+			expect(
+				() => runOnceArgv({ ...spec, joinNetwork }),
+				joinNetwork,
+			).toThrow();
+	});
+
+	it("is checked by the mock host as well", async () => {
+		const docker = createMockDocker();
+		await expect(
+			docker.runOnce({
+				...spec,
+				confined: { ...confined, memoryMiB: 1 },
+				onLine: () => {},
+			}),
+		).rejects.toMatchObject({ code: "INVALID" });
+	});
+});

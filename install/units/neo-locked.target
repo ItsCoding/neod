@@ -1,0 +1,9 @@
+[Unit]
+Description=neod, locked: Debian, Tailscale, sshd and the lock page only
+# The default target once the state lock is configured (install stage 89 runs `systemctl set-default neo-locked.target`, last).
+# Everything that needs the encrypted state volume hangs off neo-unlocked.target instead and is not wanted by
+# multi-user.target. neo-locked.target.wants holds the lock page (neo-unlock-web.service) and the two locked-mode DNS units
+# (neo-dns-locked-lan.service, neo-dns-locked-ts.service), and nothing else.
+Requires=multi-user.target
+After=multi-user.target
+AllowIsolate=no

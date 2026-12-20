@@ -1,0 +1,591 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+	auditRestoredDomain,
+	editDomain,
+	NVRAM_DIR,
+	rawXmlProblem,
+} from "@neo/host";
+import {
+	BackupId,
+	type BackupManifest,
+	DiskTarget,
+	DomainName,
+	type FirmwareFile,
+	isVmDiskPool,
+	MachineUuid,
+	NeoError,
+	NormalisedAbsolutePath,
+	PoolName,
+} from "@neo/shared";
+import { z } from "zod";
+import { openFirmware } from "../../backups/key.js";
+import {
+	copyHashed,
+	readChecked,
+	verifyBackupDir,
+} from "../../backups/manifest.js";
+import {
+	jobSetup,
+	ResticRepoParams,
+	restoreSnapshot,
+	SNAPSHOT_ID,
+	type VmResticJobDeps,
+} from "../../backups/vm-restic.js";
+import { defineJob, type JobContext } from "../service.js";
+import {
+	assertSelfContained,
+	defaultRunTool,
+	GIB,
+	INFO_LIMITS,
+	MAX_DISK_GIB,
+	parseInfo,
+	type RunTool,
+} from "./machine-create.js";
+import { poolDir, takeFirmwareKey } from "./vm-backup.js";
+
+export const VmRestoreParams = z.object({
+	backupId: BackupId,
+	/** The backup's folder, proven by the server to be inside the share (a backup that is a folder; absent for a snapshot). */
+	dir: NormalisedAbsolutePath.optional(),
+	/** A backup that is a snapshot of the restic repository: where it is, and which snapshot (the password is the vault's). */
+	restic: ResticRepoParams.optional(),
+	snapshotId: z.string().regex(SNAPSHOT_ID).optional(),
+	mode: z.enum(["new", "overwrite"]),
+	/** New: the name of the machine to make. Overwrite: the existing machine's name. */
+	name: DomainName,
+	/** New: a fresh uuid. Overwrite: the existing machine's uuid. */
+	uuid: MachineUuid,
+	startAfter: z.boolean().default(false),
+	firmware: z.enum(["restore", "fresh"]).default("restore"),
+	/** Overwrite: keep the replaced disks in the pool (the safety copy) instead of deleting them. */
+	keepOldDisks: z.boolean().default(false),
+	diskPool: z.record(DiskTarget, PoolName).default({}),
+	/** Where the job keeps its copy of a disk while it is checked and uploaded; the staging folder of neo when left out. */
+	stagingDir: NormalisedAbsolutePath.optional(),
+});
+export type VmRestoreParams = z.infer<typeof VmRestoreParams>;
+
+/** `52:54:00:xx:xx:xx`: unicast, locally administered, the prefix libvirt itself uses. */
+export function newMac(random: () => Buffer = () => randomBytes(3)): string {
+	const b = random();
+	return `52:54:00:${[...b].map((x) => x.toString(16).padStart(2, "0")).join(":")}`;
+}
+
+/** The firmware files of a backup in memory, opened (and decrypted) before anything is touched. */
+async function loadFirmware(
+	dir: string,
+	manifest: BackupManifest,
+	backupId: string,
+	keyDir: string,
+): Promise<{ nvram: string | null; tpm: FirmwareFile[] }> {
+	const sealed = manifest.firmwareEncrypted;
+	const key = sealed ? await takeFirmwareKey(keyDir) : null;
+	const open = async (file: string, sha256: string): Promise<Buffer> => {
+		// Read once and checked against the hash of the verified manifest: the folder may have changed since.
+		const raw = await readChecked(join(dir, file), sha256);
+		if (!key) return raw;
+		try {
+			return openFirmware(key, backupId, file, raw.toString("utf8"));
+		} catch {
+			throw new NeoError(
+				"CONFLICT",
+				"This backup's UEFI and TPM state was encrypted with another neod key; restore the key file or its recovery code, or restore with a fresh TPM",
+			);
+		}
+	};
+	const nvram = manifest.nvram
+		? (await open(manifest.nvram.file, manifest.nvram.sha256)).toString(
+				"base64",
+			)
+		: null;
+	const tpm: FirmwareFile[] = [];
+	for (const f of manifest.tpm?.files ?? [])
+		tpm.push({
+			name: f.name,
+			data: (await open(f.file, f.sha256)).toString("base64"),
+		});
+	return { nvram, tpm };
+}
+
+/**
+ * The staged copy of a disk image must be one file that is what the manifest says: libvirt and QEMU follow every file
+ * a qcow2 header names (a backing file, an external data file) and give it to the guest, and the header is backup
+ * content. Same check as for an imported image (`assertSelfContained`, `qemu-img info` reads the header only, under
+ * the job's limits and without the vault key, the database or the network), plus the format of the manifest and a
+ * sane virtual size.
+ */
+async function assertRestorable(
+	describe: (file: string) => Promise<string>,
+	signal: AbortSignal,
+	file: string,
+	disk: { target: string; format: "qcow2" | "raw" },
+	/** What the image is, for the message, and the largest virtual size it may claim. */
+	of: { what: string; maxBytes: number } = {
+		what: `The disk ${disk.target}`,
+		maxBytes: MAX_DISK_GIB * GIB,
+	},
+): Promise<void> {
+	const refuse = (why: string): NeoError =>
+		new NeoError(
+			"INVALID",
+			`${of.what} of this backup cannot be restored: ${why}`,
+		);
+	let described: unknown;
+	try {
+		described = parseInfo(await describe(file));
+	} catch {
+		signal.throwIfAborted();
+		throw refuse(`it is not a readable ${disk.format} image`);
+	}
+	try {
+		assertSelfContained(described, disk.format, file);
+	} catch (error) {
+		if (error instanceof NeoError)
+			throw refuse(error.message.replace(/^That image cannot be used: /, ""));
+		throw error;
+	}
+	const virtual = Number(
+		(described as Record<string, unknown>)["virtual-size"],
+	);
+	if (!Number.isSafeInteger(virtual) || virtual < 1)
+		throw refuse("it has no usable size");
+	if (virtual > of.maxBytes)
+		throw refuse("it claims a size that is larger than allowed");
+}
+
+const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
+/** A UEFI variable store is a few hundred KiB; anything claiming more than this is not one. */
+const NVRAM_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Restores a backup (4.3c) as a new machine or over the machine it came from. Order matters, and nothing is lost before
+ * the new state is in place: the backup is verified and its firmware opened first; new volumes are written under new
+ * names; the firmware is staged; the definition is switched; the firmware is committed; only then are the old disks
+ * given up. Any failure before that undoes what was done and leaves the old machine as it was.
+ */
+export function createVmRestoreJob(
+	deps: {
+		poolDirOf?: (pool: string) => string;
+		/** `qemu-img` for the image check (a seam: tests need no qemu). */
+		runTool?: RunTool;
+		/** Where the job keeps the copy of a disk it checks and uploads. */
+		stagingRoot?: string;
+		/** The restic side (cache folder): only read when a snapshot is restored. The password is a file of the job. */
+		resticDeps?: () => VmResticJobDeps;
+	} = {},
+) {
+	const dirOf = deps.poolDirOf ?? ((p: string) => poolDir(p as never));
+	const runTool = deps.runTool ?? defaultRunTool;
+	/** The restore itself, from a folder that holds the backup's files (a folder on the share, or a snapshot restored to staging). */
+	const restoreFrom = async (ctx: JobContext<VmRestoreParams>, dir: string) => {
+		{
+			const p = ctx.params;
+			const vm = ctx.host.vm;
+			const helper = ctx.host.helper;
+			const overwrite = p.mode === "overwrite";
+			const warnings: string[] = [];
+
+			// ---- 1. verify, open the firmware, check the pools: nothing is changed yet ----
+			ctx.step(0, "running");
+			const verified = await verifyBackupDir(dir, {
+				signal: ctx.signal,
+				onProgress: (done, total) =>
+					ctx.progress(
+						(done / total) * 100,
+						`Checking file ${done} of ${total}`,
+					),
+			});
+			if (!verified.ok || !verified.manifest)
+				throw new NeoError(
+					"INVALID",
+					`The backup is damaged: ${verified.problems.slice(0, 3).join("; ")}`,
+				);
+			const manifest = verified.manifest;
+			const wantFirmware =
+				p.firmware === "restore" &&
+				(manifest.nvram !== null || manifest.tpm !== null);
+			const firmware = wantFirmware
+				? await loadFirmware(dir, manifest, p.backupId, ctx.dir ?? "")
+				: null;
+			const pools = await vm.pools();
+			const poolOf = (target: string, own: string): string =>
+				p.diskPool[target] ?? own;
+			for (const disk of manifest.disks) {
+				const pool = poolOf(disk.target, disk.pool);
+				const info = pools.find((x) => x.name === pool);
+				if (!isVmDiskPool(pool as never) || !info?.active)
+					throw new NeoError(
+						"UNAVAILABLE",
+						`The storage pool ${pool} is not available`,
+					);
+			}
+			const current = await vm.get(p.name);
+			let oldXml = "";
+			if (overwrite) {
+				if (!current || current.id !== p.uuid)
+					throw new NeoError(
+						"NOT_FOUND",
+						`${p.name} is not the machine of this backup`,
+					);
+				if (current.state !== "stopped")
+					throw new NeoError(
+						"CONFLICT",
+						`Shut down ${p.name} before restoring over it`,
+					);
+				for (const disk of manifest.disks)
+					if (!current.disks.some((d) => d.target === disk.target))
+						throw new NeoError(
+							"CONFLICT",
+							`${p.name} has no disk ${disk.target} now; restore as a new machine instead`,
+						);
+				oldXml = await vm.dumpXml(p.name);
+			} else if (current) {
+				throw new NeoError(
+					"CONFLICT",
+					`A machine named ${p.name} already exists`,
+				);
+			}
+			const suffix = overwrite ? `-r${ctx.id.slice(0, 6)}` : "";
+			const volumeOf = (target: string) => `${p.name}-${target}${suffix}.qcow2`;
+			const existing = new Set<string>();
+			for (const pool of new Set(
+				manifest.disks.map((d) => poolOf(d.target, d.pool)),
+			))
+				for (const v of await vm.volumes(pool as never))
+					existing.add(`${pool}/${v.name}`);
+			for (const disk of manifest.disks) {
+				if (
+					existing.has(
+						`${poolOf(disk.target, disk.pool)}/${volumeOf(disk.target)}`,
+					)
+				)
+					throw new NeoError(
+						"CONFLICT",
+						`A volume ${volumeOf(disk.target)} exists already`,
+					);
+			}
+			const fileOf = (target: string, pool: string) =>
+				`${dirOf(pool)}/${volumeOf(target)}`;
+			// A new machine is defined from the backup's own domain.xml, which anyone who can write the share could have
+			// changed: it is checked against an allow-list before anything is created (C-1).
+			let newXml = "";
+			if (!overwrite) {
+				const backupXml = (
+					await readChecked(
+						join(dir, manifest.domainXml.file),
+						manifest.domainXml.sha256,
+						4 * 1024 * 1024,
+					)
+				).toString("utf8");
+				// Before anything parses it: neo's own re-serialization below cannot show a DOCTYPE any more.
+				const raw = rawXmlProblem(backupXml);
+				if (raw)
+					throw new NeoError(
+						"INVALID",
+						`The machine definition in this backup is not safe to restore: ${raw}`,
+					);
+				newXml = await editDomain(backupXml, (doc) => {
+					doc.setIdentity({ name: p.name, uuid: p.uuid });
+					doc.renewMacs(() => newMac());
+					doc.dropDisks(manifest.excluded.map((d) => d.target));
+					for (const disk of manifest.disks)
+						doc.setDiskFile(
+							disk.target,
+							fileOf(disk.target, poolOf(disk.target, disk.pool)),
+							disk.format,
+						);
+					if (manifest.machine.firmware !== "bios") {
+						doc.setNvramPath(`${NVRAM_DIR}/${p.name}_VARS.qcow2`);
+						doc.useStandardNvramTemplate();
+					}
+				});
+				const problems = auditRestoredDomain(newXml, {
+					name: p.name,
+					uuid: p.uuid,
+					disks: Object.fromEntries(
+						manifest.disks.map((d) => [
+							d.target,
+							fileOf(d.target, poolOf(d.target, d.pool)),
+						]),
+					),
+					nvram:
+						manifest.machine.firmware === "bios"
+							? null
+							: `${NVRAM_DIR}/${p.name}_VARS.qcow2`,
+				});
+				if (problems.length > 0)
+					throw new NeoError(
+						"INVALID",
+						`The machine definition in this backup is not safe to restore: ${problems.slice(0, 3).join("; ")}`,
+					);
+			}
+			ctx.step(0, "done");
+
+			// ---- 2. what has been done, so a failure can undo exactly that ----
+			const created: { pool: string; volume: string }[] = [];
+			let staged = false;
+			let defined = false;
+			let switched = false;
+			// Each disk is copied once from the share into this job's own folder (read once, never through a symlink,
+			// hashed on the way), compared with the verified manifest, checked as an image, and only that copy is uploaded
+			// (C-2, I-6): nothing is looked up twice by path on the share, and no image reaches a pool unchecked.
+			/** `qemu-img info` of a file of this job (the mock host answers itself). */
+			const describeFile =
+				(format: "qcow2" | "raw") =>
+				(file: string): Promise<string> =>
+					vm.describeImage
+						? vm.describeImage(file, format)
+						: runTool(
+								"qemu-img",
+								["info", "--output=json", "-f", format, "--", file],
+								{ signal: ctx.signal, ...INFO_LIMITS },
+							);
+			const stage = join(
+				p.stagingDir ??
+					deps.stagingRoot ??
+					process.env.NEO_STAGING_DIR ??
+					"/var/lib/neo/staging",
+				ctx.id,
+			);
+			try {
+				await mkdir(stage, { recursive: true, mode: 0o700 });
+				// The UEFI variable store is a qcow2 image QEMU opens (and writes) too: with plain (unsealed) firmware its
+				// header is the share's to choose, so it gets the same check before anything is created (N-2). Bytes that are
+				// not a qcow2 header are a raw store, which has no header to follow.
+				if (
+					firmware?.nvram &&
+					Buffer.from(firmware.nvram, "base64")
+						.subarray(0, 4)
+						.equals(QCOW2_MAGIC)
+				) {
+					const nvramCopy = join(stage, "nvram.img");
+					await writeFile(nvramCopy, Buffer.from(firmware.nvram, "base64"), {
+						flag: "wx",
+						mode: 0o600,
+					});
+					await assertRestorable(
+						describeFile("qcow2"),
+						ctx.signal,
+						nvramCopy,
+						{ target: "nvram", format: "qcow2" },
+						{ what: "The UEFI variable store", maxBytes: NVRAM_MAX_BYTES },
+					);
+					await rm(nvramCopy, { force: true });
+				}
+				ctx.step(1, "running");
+				let index = 0;
+				for (const disk of manifest.disks) {
+					ctx.signal.throwIfAborted();
+					const pool = poolOf(disk.target, disk.pool);
+					const volume = volumeOf(disk.target);
+					const copyPath = join(stage, `${disk.target}.img`);
+					ctx.progress(
+						(index / manifest.disks.length) * 100,
+						`Reading ${disk.target} from the backup`,
+					);
+					const copy = await copyHashed(
+						join(dir, disk.file),
+						copyPath,
+						ctx.signal,
+					);
+					if (copy.sha256 !== disk.sha256)
+						throw new NeoError(
+							"INVALID",
+							`The backup changed after it was checked (${disk.file}); nothing was restored`,
+						);
+					await assertRestorable(
+						describeFile(disk.format),
+						ctx.signal,
+						copyPath,
+						disk,
+					);
+					ctx.progress(
+						(index / manifest.disks.length) * 100,
+						`Copying ${disk.target} into ${pool}`,
+					);
+					// A raw volume of exactly the file's size: the upload lands on zeros (the qcow2 file is the content).
+					await vm.createVolume(
+						pool as never,
+						volume,
+						Math.max(copy.bytes, 1),
+						"raw",
+					);
+					created.push({ pool, volume });
+					await vm.uploadVolume(pool as never, volume, copyPath);
+					await rm(copyPath, { force: true });
+					index += 1;
+				}
+				await rm(stage, { recursive: true, force: true });
+				ctx.step(1, "done");
+
+				// ---- 3. firmware, definition, firmware ----
+				ctx.step(2, "running");
+				if (firmware) {
+					await helper.call("vm.firmware.write", {
+						name: p.name,
+						uuid: p.uuid,
+						step: "stage",
+						...(firmware.nvram !== null ? { nvram: firmware.nvram } : {}),
+						...(firmware.tpm.length > 0 ? { tpm: firmware.tpm } : {}),
+					});
+					staged = true;
+				}
+				ctx.step(2, "done");
+
+				ctx.step(3, "running");
+				if (overwrite) {
+					const next = await editDomain(oldXml, (doc) => {
+						for (const disk of manifest.disks)
+							doc.setDiskFile(
+								disk.target,
+								fileOf(disk.target, poolOf(disk.target, disk.pool)),
+								disk.format,
+							);
+					});
+					await vm.defineXml(next, "replace");
+					switched = true;
+				} else {
+					await vm.defineXml(newXml, "create");
+					defined = true;
+				}
+				if (staged) {
+					await helper.call("vm.firmware.write", {
+						name: p.name,
+						uuid: p.uuid,
+						step: "commit",
+					});
+					staged = false;
+				}
+				ctx.step(3, "done");
+			} catch (error) {
+				// Undo, newest first. The old machine is as it was before: its definition and its disks were never touched.
+				await rm(stage, { recursive: true, force: true }).catch(() => {});
+				if (staged)
+					await helper
+						.call("vm.firmware.write", {
+							name: p.name,
+							uuid: p.uuid,
+							step: "revert",
+						})
+						.catch((e) =>
+							ctx.log(
+								`firmware revert failed: ${e instanceof Error ? e.message : "?"}`,
+							),
+						);
+				if (switched)
+					await vm
+						.defineXml(oldXml, "replace")
+						.catch((e) =>
+							ctx.log(
+								`the old definition could not be put back: ${e instanceof Error ? e.message : "?"}`,
+							),
+						);
+				if (defined)
+					await vm
+						.deleteMachine(p.name, { deleteDisks: true })
+						.catch((e) =>
+							ctx.log(
+								`the new machine could not be removed: ${e instanceof Error ? e.message : "?"}`,
+							),
+						);
+				for (const v of created.reverse())
+					await vm.deleteVolume(v.pool as never, v.volume).catch(() => {});
+				throw error;
+			}
+
+			// ---- 4. the old disks are given up only now ----
+			let kept: string[] = [];
+			if (overwrite && current) {
+				const replaced = current.disks.filter((d) =>
+					manifest.disks.some((m) => m.target === d.target),
+				);
+				if (p.keepOldDisks) {
+					kept = replaced.flatMap((d) => (d.volume ? [d.volume] : []));
+				} else {
+					for (const d of replaced)
+						if (d.pool && d.volume)
+							await vm.deleteVolume(d.pool, d.volume).catch((e) => {
+								warnings.push(
+									`The old disk ${d.volume} could not be deleted: ${e instanceof Error ? e.message : "?"}`,
+								);
+							});
+				}
+			}
+			if (p.startAfter) {
+				try {
+					await vm.power(p.name, "start");
+				} catch (error) {
+					warnings.push(
+						`The machine was restored but did not start: ${error instanceof Error ? error.message : "?"}`,
+					);
+				}
+			}
+			return {
+				name: p.name,
+				uuid: p.uuid,
+				firmware: firmware ? "restored" : "fresh",
+				...(kept.length > 0 ? { keptDisks: kept } : {}),
+				...(warnings.length > 0 ? { warnings } : {}),
+			};
+		}
+	};
+	return defineJob({
+		kind: "vm.restore",
+		params: VmRestoreParams,
+		steps: () => [
+			"Check the backup",
+			"Copy the disks",
+			"UEFI and TPM state",
+			"Define the machine",
+		],
+		target: (p) => p.name,
+		offline: true,
+		stopTimeoutSec: 300,
+		async run(ctx: JobContext<VmRestoreParams>) {
+			const p = ctx.params;
+			if (!p.restic) {
+				if (!p.dir)
+					throw new NeoError(
+						"INVALID",
+						"The backup has no folder to restore from",
+					);
+				return restoreFrom(ctx, p.dir);
+			}
+			// A snapshot is restored into a folder of this job first (every file read back and compared, `--verify`), then the
+			// folder is restored like any backup folder. It is removed in every case.
+			if (!p.snapshotId)
+				throw new NeoError(
+					"INVALID",
+					"The backup has no snapshot to restore from",
+				);
+			const setup = await jobSetup(p.restic, ctx, deps.resticDeps?.());
+			const fetched = join(
+				p.stagingDir ??
+					deps.stagingRoot ??
+					process.env.NEO_STAGING_DIR ??
+					"/var/lib/neo/staging",
+				`${ctx.id}-snapshot`,
+			);
+			try {
+				ctx.step(0, "running");
+				ctx.progress(0, "Fetching the backup from the repository");
+				const dir = await restoreSnapshot(setup, p.snapshotId, fetched, {
+					verify: true,
+					signal: ctx.signal,
+					onPercent: (percent) =>
+						ctx.progress(
+							percent,
+							`Fetching the backup from the repository, ${Math.floor(percent)} %`,
+						),
+				});
+				return await restoreFrom(ctx, dir);
+			} finally {
+				await rm(fetched, { recursive: true, force: true }).catch(() => {});
+			}
+		},
+	});
+}
+
+export const vmRestoreJob = createVmRestoreJob();

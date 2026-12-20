@@ -1,0 +1,31 @@
+{
+	"name": "app",
+	"version": "0.0.0",
+	"private": true,
+	"license": "MIT-0",
+	"type": "module",
+	"scripts": {
+		"dev": "node dev.mjs",
+		"start": "node server/index.ts",
+		"test": "vitest run",
+		"build": "tsc --noEmit && vite build"
+	},
+	"engines": {
+		"node": ">=24"
+	},
+	"dependencies": {
+		"@hono/node-server": "^2.1.11",
+		"hono": "^5.0.2",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.12",
+		"@types/react": "^19.3.3",
+		"@types/react-dom": "^19.3.0",
+		"@vitejs/plugin-react": "^6.3.1",
+		"typescript": "^7.0.2",
+		"vite": "^8.4.2",
+		"vitest": "^5.1.2"
+	}
+}

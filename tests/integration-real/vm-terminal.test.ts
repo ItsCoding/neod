@@ -1,0 +1,416 @@
+import { execFileSync, spawn } from "node:child_process";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { container, ok, root, run, skipRealHost } from "./helpers.js";
+import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
+import {
+	addressOf,
+	runSecond,
+	SECOND_NAME,
+	startSecond,
+	stopSecond,
+} from "./second-target.js";
+
+// 2b.6 on a real host: neo opens terminals in a machine over ssh. The machine is the second dev-target container
+// (sshd with password login for one account, tmux); the machine list is stubbed because the container has no VMs, the
+// rest is the installed release's own code: enrolment with a password over ssh under a pty, the restricted
+// authorized_keys line, host key pinning by alias, tmux on the other side, the websocket, and what happens when the
+// machine's host key changes (tests/integration-real/vm-terminal-scenario.mjs runs as the neo user in the main container).
+// Not verified here: a real VM (cloud images, its own sshd, DHCP addresses changing), a guest without tmux.
+
+const remote = `/var/tmp/neo-vm-terminal-${process.pid}`;
+const SCRIPT = `${remote}/scenario.mjs`;
+const NODE = "/opt/neo/node/bin/node";
+const ACCOUNT = "vmuser";
+const ACCOUNT_PASSWORD = "a vm account password 42";
+const FEATURES = ["home", "machines", "terminal", "terminal.vms", "settings"];
+
+interface Scenario {
+	result: Record<string, any>;
+	checkpoints: string[];
+}
+
+/** Runs the scenario as neo; `onCheckpoint` runs while it waits at a checkpoint. */
+function scenario(
+	args: string[],
+	onCheckpoint: (name: string, detail: string) => void,
+): Promise<Scenario> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(
+			"docker",
+			[
+				"exec",
+				"-i",
+				container,
+				"runuser",
+				"-u",
+				"neo",
+				"--",
+				NODE,
+				SCRIPT,
+				...args,
+			],
+			{ stdio: ["pipe", "pipe", "pipe"] },
+		);
+		const checkpoints: string[] = [];
+		let buffer = "";
+		let err = "";
+		let result: Record<string, unknown> | undefined;
+		const timer = setTimeout(() => {
+			child.kill();
+			reject(new Error(`scenario timed out\n${buffer}\n${err}`));
+		}, 360_000);
+		child.stderr.on("data", (d) => {
+			err += d;
+		});
+		child.stdout.on("data", (d) => {
+			buffer += d;
+			let at = buffer.indexOf("\n");
+			while (at >= 0) {
+				const line = buffer.slice(0, at);
+				buffer = buffer.slice(at + 1);
+				at = buffer.indexOf("\n");
+				if (line.startsWith("CHECKPOINT ")) {
+					const [name = "", detail = ""] = line.slice(11).split(" ");
+					checkpoints.push(name);
+					try {
+						onCheckpoint(name, detail);
+					} finally {
+						child.stdin.write("go\n");
+					}
+				} else if (line.startsWith("RESULT ")) {
+					result = JSON.parse(line.slice(7));
+				}
+			}
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			if (code !== 0 || !result) {
+				reject(new Error(`scenario failed (${code}): ${buffer}\n${err}`));
+			} else resolve({ result, checkpoints });
+		});
+	});
+}
+
+const vmAsAccount = (script: string) =>
+	runSecond(["bash", "-c", script], { user: ACCOUNT });
+
+describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
+	let host: NeoHost | undefined;
+	let first: Scenario;
+	const seen: Record<string, any> = {};
+
+	beforeAll(async () => {
+		host = await installNeo(remote, FEATURES);
+		startSecond();
+		// The "machine": an account with a password, and sshd allowing passwords (the drop-in sorts before the image's own).
+		runSecond(["useradd", "--create-home", "--shell", "/bin/bash", ACCOUNT]);
+		runSecond(["chpasswd"], { input: `${ACCOUNT}:${ACCOUNT_PASSWORD}\n` });
+		// A sudo account that needs its password (the image's own admin has NOPASSWD): tmux is installed through it.
+		runSecond(["usermod", "-aG", "sudo", ACCOUNT]);
+		runSecond(["tee", "/etc/ssh/sshd_config.d/00-vm-password.conf"], {
+			input: "PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n",
+		});
+		runSecond(["systemctl", "reload", "ssh"]);
+		execFileSync("docker", [
+			"cp",
+			`${root}/tests/integration-real/vm-terminal-scenario.mjs`,
+			`${container}:${SCRIPT}`,
+		]);
+		ok(["chmod", "644", SCRIPT]);
+		const address = addressOf(SECOND_NAME);
+		first = await scenario(
+			[address, SECOND_NAME, ACCOUNT, ACCOUNT_PASSWORD],
+			(name, detail) => {
+				if (name === "wrong-password") {
+					seen[name] = {
+						sshDir: vmAsAccount("ls -A ~/.ssh 2>/dev/null || true").out.trim(),
+					};
+				} else if (name === "enrolled") {
+					seen[name] = {
+						authorizedKeys: vmAsAccount("cat ~/.ssh/authorized_keys").out,
+						sshMode: vmAsAccount("stat -c %a ~/.ssh ~/.ssh/authorized_keys")
+							.out.trim()
+							.split("\n"),
+						tmuxConf: vmAsAccount("cat ~/.config/neo/tmux.conf").out,
+						neoAddress: address,
+						neoClient: addressOf(container),
+					};
+				} else if (name === "remove-tmux") {
+					const removed = runSecond(["apt-get", "remove", "-y", "tmux"], {
+						timeoutMs: 300_000,
+					});
+					seen[name] = {
+						removed: removed.status,
+						binary: vmAsAccount("command -v tmux || echo gone").out.trim(),
+					};
+				} else if (name === "tmux-installed") {
+					seen[name] = {
+						binary: vmAsAccount("command -v tmux || echo gone").out.trim(),
+						processes: runSecond([
+							"bash",
+							"-c",
+							"ps -eo comm= | grep -cE '^(apt-get|dpkg|sudo)$' || true",
+						]).out.trim(),
+					};
+				} else if (name === "old-key-line") {
+					// A listener on the socket the VS Code server would use, and the key line of an older release.
+					runSecond(["apt-get", "install", "-y", "socat"], {
+						timeoutMs: 300_000,
+					});
+					runSecond(["tee", "/tmp/reply.sh"], {
+						input:
+							'#!/bin/sh\nprintf \'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 18\\r\\nConnection: close\\r\\n\\r\\n{"status":"alive"}\'\n',
+					});
+					runSecond(["chmod", "755", "/tmp/reply.sh"]);
+					vmAsAccount(
+						"mkdir -p ~/.local/share/neo/code-server-run && chmod 700 ~/.local/share/neo/code-server-run",
+					);
+					vmAsAccount(
+						"setsid nohup socat UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:/tmp/reply.sh </dev/null >/dev/null 2>&1 &",
+					);
+					vmAsAccount("sed -i 's/,port-forwarding / /' ~/.ssh/authorized_keys");
+					seen[name] = {
+						authorizedKeys: vmAsAccount("cat ~/.ssh/authorized_keys").out,
+					};
+				} else if (name === "key-line-upgraded") {
+					seen[name] = {
+						authorizedKeys: vmAsAccount("cat ~/.ssh/authorized_keys").out,
+						sshMode: vmAsAccount("stat -c %a ~/.ssh ~/.ssh/authorized_keys")
+							.out.trim()
+							.split("\n"),
+					};
+				} else if (name === "session") {
+					seen[name] = {
+						inMachine: vmAsAccount(
+							"tmux -L neo list-sessions -F '#{session_name}'",
+						).out,
+						onHost: run(
+							["tmux", "-L", "neo", "list-sessions", "-F", "#{session_name}"],
+							"user",
+						).out,
+						id: detail,
+					};
+				} else if (name === "restarted") {
+					seen[name] = {
+						inMachine: vmAsAccount(
+							"tmux -L neo list-sessions -F '#{session_name}'",
+						).out,
+					};
+				} else if (name === "hostkey-changed") {
+					seen[name] = {
+						stillThere: vmAsAccount(
+							"tmux -L neo list-sessions -F '#{session_name}'",
+						).out,
+					};
+				}
+				if (name === "restarted") {
+					// The machine gets new host keys (a rebuilt VM, or someone in the middle).
+					runSecond([
+						"bash",
+						"-c",
+						"rm -f /etc/ssh/ssh_host_* && ssh-keygen -A && systemctl restart ssh",
+					]);
+				}
+			},
+		);
+	}, 60 * 60_000);
+
+	afterAll(() => {
+		vmAsAccount("tmux -L neo kill-server");
+		run(["tmux", "-L", "neo", "kill-server"], "user");
+		if (host) removeNeoHost(host);
+		stopSecond();
+	}, 600_000);
+
+	it("the machine is not a target and has no access before the enrolment", () => {
+		const r = first.result;
+		expect(r.targetsBefore).toEqual(["host"]);
+		expect(r.statusBefore).toEqual({ enrolled: false, user: null, tmux: null });
+	});
+
+	it("a wrong password is refused as such and leaves nothing in the machine or in neo", () => {
+		const r = first.result;
+		expect(r.wrong).toMatchObject({
+			code: "INVALID",
+			message: "Wrong user or password",
+		});
+		expect(r.statusAfterWrong.enrolled).toBe(false);
+		expect(seen["wrong-password"].sshDir).toBe("");
+	});
+
+	it("the enrolment installs exactly one restricted key line and neo's tmux settings, and pins the host key", () => {
+		const r = first.result;
+		expect(r.enrolled).toEqual({ enrolled: true, user: ACCOUNT, tmux: true });
+		const e = seen.enrolled;
+		const keys = String(e.authorizedKeys).trim().split("\n");
+		expect(keys).toHaveLength(1);
+		expect(keys[0]).toMatch(
+			new RegExp(
+				`^from="${e.neoClient.replaceAll(".", "\\.")}",restrict,pty,port-forwarding ssh-ed25519 \\S+ .*neo-terminal$`,
+			),
+		);
+		expect(e.sshMode).toEqual(["700", "600"]);
+		expect(e.tmuxConf.length).toBeGreaterThan(0);
+		// Host key trust is by alias, not by the (changing) address.
+		const aliased = r.knownHosts.filter((k: { host: string }) =>
+			k.host.startsWith("neo-vm-"),
+		);
+		expect(aliased).toHaveLength(1);
+		expect(
+			r.knownHosts.some((k: { host: string }) => k.host === e.neoAddress),
+		).toBe(false);
+	});
+
+	it("the password is not kept, and the enrolment is audited without it", () => {
+		const r = first.result;
+		expect(r.passwordInDatabase).toBe(false);
+		expect(r.audit).toEqual([
+			expect.stringMatching(/^machine\.terminal\.enroll vmuser SHA256:/),
+		]);
+		expect(r.targetsAfter).toEqual(["host:", "dev-box:available"]);
+	});
+
+	it("a machine without tmux: the session command says so, neo remembers it across a restart, a wrong sudo password changes nothing", () => {
+		const r = first.result;
+		expect(seen["remove-tmux"]).toEqual({ removed: 0, binary: "gone" });
+		expect(r.noTmuxCreate).toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("tmux is not installed"),
+		});
+		expect(r.statusAfterMissing).toEqual({
+			enrolled: true,
+			user: ACCOUNT,
+			tmux: false,
+		});
+		// A new app on the same database (a restart of neo) still knows.
+		expect(r.statusAfterRestart.tmux).toBe(false);
+		expect(r.installWrong).toMatchObject({
+			code: "INVALID",
+			message: "Wrong password or no sudo rights",
+		});
+		expect(r.statusAfterWrongSudo.tmux).toBe(false);
+	});
+
+	it("tmux is installed in the machine through sudo with the account's password; neo keeps no password", () => {
+		const r = first.result;
+		expect(r.installed).toEqual({ enrolled: true, user: ACCOUNT, tmux: true });
+		expect(seen["tmux-installed"].binary).toMatch(/\/tmux$/);
+		expect(r.installAudit).toEqual([
+			`machine.terminal.install-tmux ${ACCOUNT} failed (INVALID)`,
+			`machine.terminal.install-tmux ${ACCOUNT} installed`,
+		]);
+		expect(r.passwordInDatabaseAfterInstall).toBe(false);
+		// Nothing of the install keeps running as root in the machine afterwards.
+		expect(seen["tmux-installed"].processes).toBe("0");
+	});
+
+	it("a key line of an older release (restrict,pty) refuses the unix forward; neo's upgrade makes it current in place and the forward then answers", () => {
+		const r = first.result;
+		const before = String(seen["old-key-line"].authorizedKeys).trim();
+		expect(before).toMatch(/",restrict,pty ssh-ed25519 \S+ .*neo-terminal$/);
+		expect(before).not.toContain("port-forwarding");
+		// the old line: ssh binds the socket and sshd refuses every channel
+		expect(r.forwardOldLine.status).not.toBe(200);
+		expect(r.accessUpgrade).toBe("updated");
+		const after = String(seen["key-line-upgraded"].authorizedKeys)
+			.trim()
+			.split("\n");
+		expect(after).toHaveLength(1);
+		expect(after[0]).toMatch(
+			/^from="[0-9.]+",restrict,pty,port-forwarding ssh-ed25519 \S+ .*neo-terminal$/,
+		);
+		expect(seen["key-line-upgraded"].sshMode).toEqual(["700", "600"]);
+		expect(r.forwardNewLine).toEqual({
+			status: 200,
+			body: '{"status":"alive"}',
+		});
+		// a current line: nothing to do, one ssh exec
+		expect(r.accessUpgradeAgain).toBe("unchanged");
+	});
+
+	it("a session on the machine runs there as that account, in the machine's own tmux", () => {
+		const r = first.result;
+		expect(r.created).toMatchObject({
+			target: "dev-box",
+			user: ACCOUNT,
+			state: "running",
+		});
+		expect(r.hello).toBe(true);
+		expect(r.ranInMachine).toBe(true);
+		expect(r.ranAsAccount).toBe(true);
+		const s = seen.session;
+		expect(s.inMachine).toContain(`neo-${s.id}`);
+		expect(s.onHost).not.toContain(s.id);
+	});
+
+	it("after neo restarts the session is still there and attaches again without a password", () => {
+		const r = first.result;
+		expect(r.afterRestartListed).toBe(true);
+		expect(r.restartHello).toBe(true);
+		expect(r.restartRepaint).toBe(true);
+		expect(r.restartTyped).toBe(true);
+		expect(r.history).toBe(true);
+		expect(seen.restarted.inMachine).toContain(`neo-${seen.session.id}`);
+	});
+
+	it("a changed host key is refused, not trusted; the machine counts as unreachable and its sessions are kept", () => {
+		const r = first.result;
+		expect(r.hostKeyChanged).toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("host key changed"),
+		});
+		// The socket is closed by the server (ssh refuses the changed key); it is not left hanging.
+		expect(typeof r.attachAfterChange.closeCode).toBe("number");
+		expect(r.unreachable).toBe(true);
+		expect(r.sessionKept).toBe("running");
+		expect(r.knownHostsAfterChange).toBe(1);
+		expect(seen["hostkey-changed"].stillThere).toContain(
+			`neo-${seen.session.id}`,
+		);
+	});
+
+	it("removing the access forgets the machine's host key and ends its sessions in neo's list, and leaves the machine alone", () => {
+		const r = first.result;
+		expect(r.removed).toEqual({ enrolled: false, user: null, tmux: null });
+		expect(r.afterRemove).toMatchObject({
+			knownHosts: 0,
+			session: "ended",
+			targets: ["host"],
+		});
+		expect(r.afterRemove.audit).toContain("machine.terminal.remove");
+		// What neo put into the machine stays (documented): the key line, and the tmux session is not killed.
+		expect(vmAsAccount("cat ~/.ssh/authorized_keys").out).toContain(
+			"neo-terminal",
+		);
+	});
+
+	it("the installed neo.service has the machine terminal wired in (no machine here, so nothing to enrol)", () => {
+		const api = host?.api;
+		if (!api) throw new Error("not installed");
+		const answer = api.mutate("machines.terminal.enroll", {
+			name: "nothing-here",
+			user: "x",
+			password: "y",
+		});
+		expect(answer.error?.data?.neoCode).toBe("NOT_FOUND");
+		expect(
+			api
+				.query<Array<{ id: string }>>("terminal.targets.list")
+				.map((t) => t.id),
+		).toEqual(["host"]);
+	});
+
+	it("the checkpoints came in order", () => {
+		expect(first.checkpoints).toEqual([
+			"wrong-password",
+			"enrolled",
+			"remove-tmux",
+			"tmux-installed",
+			"old-key-line",
+			"key-line-upgraded",
+			"session",
+			"restarted",
+			"hostkey-changed",
+		]);
+	});
+});

@@ -1,0 +1,38 @@
+/* The menu bar: the dot beside the globe, and the rows of the popover. Small on purpose: it ships with the desktop shell. */
+.mb-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--fg-3);
+	flex: none;
+}
+
+.mb-b.is-ok .mb-dot {
+	background: var(--ok);
+}
+
+.mb-b.is-warn .mb-dot {
+	background: var(--warn);
+}
+
+.mb-b.is-bad .mb-dot {
+	background: var(--bad);
+}
+
+.mb-cn-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 230px;
+	padding: 5px 10px;
+	font-size: 12.5px;
+}
+
+.mb-cn-l {
+	flex: 1;
+}
+
+.mb-cn-v {
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+}

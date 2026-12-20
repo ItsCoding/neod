@@ -1,0 +1,4 @@
+# version 0.18.1
+# The restic image of Docker backups (4.4), pinned by the digest of its multi-architecture index (the same pin as install/dev-target/images.lock).
+# Stage 72 writes the first line below into neo.env as NEO_RESTIC_IMAGE and pulls it. Change the digest in step with the version above.
+restic/restic@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76

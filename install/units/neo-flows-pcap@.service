@@ -1,0 +1,49 @@
+[Unit]
+Description=neod network flows: DNS, TLS ClientHello, ARP and ND packets (one connection)
+CollectMode=inactive-or-failed
+
+# Started by neo-flows-pcap.socket for every connection (Accept=yes). tcpdump writes the pcap stream of the packets that
+# the filter passes, and nothing else; the filter is part of this file, so nobody can widen the capture (neo only reads).
+# The filter passes DNS queries and answers, TLS ClientHello records, ARP, and IPv6 neighbour solicitations and
+# advertisements. The only capability is CAP_NET_RAW, held by tcpdump alone: a compromised neo sees those packets and no
+# others. This process parses nothing; the stream is parsed in neo's child without capabilities. Run as a user that is not
+# root, tcpdump does not drop to another account. The instance ends when neo closes the connection (the next write fails).
+[Service]
+Type=simple
+User=neo-flows
+Group=neo-flows
+ExecStart=/usr/bin/tcpdump -i any -nn -U -w - -s 2048 '(udp and port 53) or (tcp and port 53) or (tcp and (tcp[((tcp[12:1] & 0xf0) >> 2)] = 0x16 and tcp[((tcp[12:1] & 0xf0) >> 2) + 5] = 0x01)) or arp or (icmp6 and (ip6[40] = 135 or ip6[40] = 136))'
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+WorkingDirectory=/
+Restart=no
+# A reader that left ends the capture at the next packet that is written (see neo-flows-ct@.service).
+IgnoreSIGPIPE=no
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=128M
+CPUQuota=50%
+TasksMax=16

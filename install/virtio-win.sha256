@@ -1,0 +1,8 @@
+# SHA-256 of virtio-win-0.1.266.iso (724434944 bytes, Last-Modified 2024-11-04).
+# URL: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.266-1/virtio-win-0.1.266.iso
+# Trust on first download: the project publishes no checksum file. The hash was recorded on 2026-10-30 from one HTTPS
+# download (TLS to fedorapeople.org); compare it with a second source before relying on it for anything but a lab.
+# The cross-check is install/tools/virtio-win-crosscheck.sh: run it once from a second network (a phone hotspot) before
+# installing Windows guests. With a copy you already trust, `install.sh --virtio-win-iso PATH` uses it instead of the
+# download; the file must match the hash below or nothing is installed.
+57b0f6dc8dc92dc2ae8621f8b1bfbd8a873de9bedc788c4c4b305ea28acc77cd  virtio-win-0.1.266.iso

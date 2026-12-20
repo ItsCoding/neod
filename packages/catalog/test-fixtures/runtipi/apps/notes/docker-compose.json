@@ -1,0 +1,1 @@
+{"schemaVersion":2,"services":[{"name":"notes","image":"acme/notes:2","isMain":true,"internalPort":80}]}

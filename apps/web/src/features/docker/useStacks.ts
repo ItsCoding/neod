@@ -1,0 +1,221 @@
+import type { Stack, StackDetail, StackName, StacksEvent } from "@neo/shared";
+import {
+	type QueryClient,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback } from "react";
+import { useToast } from "@/components/ui/toast";
+import {
+	containersKey,
+	stackDetailKey,
+	stacksKey,
+} from "@/features/docker/queries";
+import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
+import { errorText, neoCode } from "@/lib/errors";
+import { meQueryKey } from "@/lib/session";
+import { useSharedSubscription } from "@/lib/shared-subscription";
+import { trpcClient } from "@/lib/trpc";
+
+export type StacksStatus = "loading" | "live" | "reconnecting";
+type Link = "connecting" | "live" | "reconnecting";
+
+/** Applies one `stacks.watch` event to the cached list. A snapshot replaces everything, so a reconnect cannot leave stale rows. */
+export function applyStacksEvent(
+	list: Stack[] | undefined,
+	event: StacksEvent,
+): Stack[] {
+	const current = list ?? [];
+	switch (event.kind) {
+		case "snapshot":
+			return event.stacks;
+		case "upsert": {
+			const { stack } = event;
+			return current.some((s) => s.name === stack.name)
+				? current.map((s) => (s.name === stack.name ? stack : s))
+				: [...current, stack];
+		}
+		case "remove":
+			return current.filter((s) => s.name !== event.name);
+	}
+}
+
+/** The list fields of a stack, merged into an open detail so it follows the stack without a refetch. */
+function mergeDetail(queryClient: QueryClient, stack: Stack) {
+	queryClient.setQueryData<StackDetail>(stackDetailKey(stack.name), (detail) =>
+		detail ? { ...detail, ...stack } : detail,
+	);
+}
+
+/**
+ * `stacks.watch` keeps the list cache and every loaded stack detail current. Every subscription starts with a full
+ * snapshot, so a reconnect replaces the cache. The list page and the detail page both call it (phase 2 lesson M3:
+ * a page that does not subscribe never shows what happens to its stack). One subscription serves every page and
+ * window that calls it (`useSharedSubscription`).
+ */
+export function useWatchStacks(): Link {
+	const queryClient = useQueryClient();
+	return useSharedSubscription<Link>(
+		"stacks.watch",
+		(set) => {
+			const subscription = trpcClient.stacks.watch.subscribe(undefined, {
+				onData: (event: StacksEvent) => {
+					queryClient.setQueryData<Stack[]>(stacksKey, (list) =>
+						applyStacksEvent(list, event),
+					);
+					if (event.kind === "upsert") mergeDetail(queryClient, event.stack);
+					if (event.kind === "snapshot") {
+						for (const stack of event.stacks) mergeDetail(queryClient, stack);
+					}
+					set("live");
+				},
+				onError: (error: unknown) => {
+					set("reconnecting");
+					if (neoCode(error) === "UNAUTHENTICATED") {
+						void queryClient.invalidateQueries({ queryKey: meQueryKey });
+					}
+				},
+			});
+			return () => subscription.unsubscribe();
+		},
+		"connecting",
+	);
+}
+
+/** The stacks list: `stacks.list` for the first paint, then `stacks.watch`. */
+export function useStacks(): {
+	stacks: Stack[];
+	status: StacksStatus;
+	error: Error | null;
+	retry: () => void;
+} {
+	const queryClient = useQueryClient();
+	const link = useWatchStacks();
+	const query = useQuery({
+		queryKey: stacksKey,
+		queryFn: () => trpcClient.stacks.list.query(),
+		meta: { persist: true },
+	});
+	const status: StacksStatus =
+		link === "reconnecting" || query.isError
+			? "reconnecting"
+			: query.isPending
+				? "loading"
+				: "live";
+	return {
+		stacks: query.data ?? [],
+		status,
+		error: query.error,
+		retry: () => void queryClient.invalidateQueries({ queryKey: stacksKey }),
+	};
+}
+
+/** `stacks.get`; the live list fields come from `stacks.watch` through `mergeDetail`. */
+export function useStackDetail(name: string) {
+	return useQuery({
+		queryKey: stackDetailKey(name),
+		queryFn: (): Promise<StackDetail> => trpcClient.stacks.get.query({ name }),
+		enabled: name !== "",
+		retry: false,
+	});
+}
+
+/**
+ * The list row of a stack, if the list was loaded (design rule 4: a detail opened from a list starts from what the list knows).
+ * Not a `placeholderData` of `useStackDetail`: the detail has fields the row lacks, and every tab reads them.
+ */
+export function useStackSeed(name: string): Stack | undefined {
+	const queryClient = useQueryClient();
+	return queryClient
+		.getQueryData<Stack[]>(stacksKey)
+		?.find((s) => s.name === name);
+}
+
+export const messageOf = (error: unknown, fallback = "That did not work.") =>
+	errorText(error, fallback);
+
+export type StackActionName = "up" | "down" | "restart" | "stop" | "start";
+
+/** What each action is called in a toast: "Could not stop jellyfin" / "jellyfin stopped". */
+const ACTION_WORDS: Record<StackActionName, { verb: string; done: string }> = {
+	up: { verb: "start", done: "started" },
+	start: { verb: "start", done: "started" },
+	down: { verb: "stop", done: "stopped" },
+	stop: { verb: "stop", done: "stopped" },
+	restart: { verb: "restart", done: "restarted" },
+};
+
+/** The stack shows as busy at once (design rule 5): in the list and in the open detail. Returns the way back. */
+function markBusy(queryClient: QueryClient, name: string, op: StackActionName) {
+	const busy = { op, jobId: null, since: Date.now() } as const;
+	const list = queryClient.getQueryData<Stack[]>(stacksKey);
+	const detail = queryClient.getQueryData<StackDetail>(stackDetailKey(name));
+	if (list)
+		queryClient.setQueryData<Stack[]>(
+			stacksKey,
+			list.map((s) => (s.name === name ? { ...s, busy } : s)),
+		);
+	if (detail)
+		queryClient.setQueryData<StackDetail>(stackDetailKey(name), {
+			...detail,
+			busy,
+		});
+	return () => {
+		if (list) queryClient.setQueryData(stacksKey, list);
+		if (detail) queryClient.setQueryData(stackDetailKey(name), detail);
+	};
+}
+
+/**
+ * `stacks.action` (design rules 3, 5, 6): the stack is busy at once, the job is followed to its end, and the end is a toast that
+ * names the stack ("jellyfin stopped" / "Could not stop jellyfin" with the reason). A second call on a busy stack is ignored.
+ * Each call gets a fresh `opId`. Resolves with the call's answer, or null when it failed.
+ */
+export function useStackAction() {
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	return useCallback(
+		async (name: StackName, action: StackActionName, service?: string) => {
+			const words = ACTION_WORDS[action];
+			const what = service ? `${service} of ${name}` : name;
+			const current = queryClient
+				.getQueryData<Stack[]>(stacksKey)
+				?.find((s) => s.name === name);
+			if (current?.busy) return null;
+			const undo = markBusy(queryClient, name, action);
+			try {
+				const result = await trpcClient.stacks.action.mutate({
+					name,
+					action,
+					opId: crypto.randomUUID(),
+					...(service ? { service } : {}),
+				});
+				const jobId = (result as { jobId?: string } | undefined)?.jobId;
+				const job = jobId ? await waitForJob(jobId) : null;
+				void queryClient.invalidateQueries({ queryKey: stacksKey });
+				void queryClient.invalidateQueries({
+					queryKey: stackDetailKey(name),
+				});
+				void queryClient.invalidateQueries({ queryKey: containersKey });
+				if (jobId && !job)
+					// The link to the job broke: its end is not known, so no success is claimed.
+					toast(`${what}: ${words.verb} was sent`, {
+						kind: "info",
+						sub: "The link to it broke, so the result is not known.",
+					});
+				else if (job && jobDidNotSucceed(job))
+					toast.error(
+						`Could not ${words.verb} ${what}`,
+						new Error(job.message || "The job stopped early."),
+					);
+				else toast(`${what} ${words.done}`, { kind: "success" });
+				return result;
+			} catch (error) {
+				undo();
+				toast.error(`Could not ${words.verb} ${what}`, error);
+				return null;
+			}
+		},
+		[toast, queryClient],
+	);
+}

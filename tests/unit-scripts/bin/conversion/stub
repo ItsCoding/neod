@@ -1,0 +1,537 @@
+#!/bin/bash
+# One stand-in for every command the conversion tools (install/tools/state-lock/*.sh) run against a disk or the system. The test links this file
+# under the names of the commands into a folder that is first on the PATH; nothing here touches a device. $STUB_STATE/calls gets one line per call,
+# $STUB_STATE/fx/ holds what the stand-ins answer (see the test). A command that must never run in these tests is recorded as FORBIDDEN and fails.
+name="$(basename "$0")"
+S="$STUB_STATE"
+FX="$S/fx"
+echo "$name $*" >>"$S/calls"
+fx() { [ -f "$FX/$1" ] && cat "$FX/$1"; }
+rc_of() { # file default
+	if [ -f "$FX/$1" ]; then cat "$FX/$1"; else echo "${2:-0}"; fi
+}
+last="${*: -1}"
+
+# A power cut: fx/kill-on-<command> kills the script that called the stand-in (SIGKILL: no trap runs, nothing is cleaned up) at the first call whose
+# arguments contain the text in the file (any call when it is empty).
+if [ -f "$FX/kill-on-$name" ]; then
+	pat="$(cat "$FX/kill-on-$name")"
+	case "$*" in *"$pat"*)
+		kill -9 "$PPID"
+		exit 137
+		;;
+	esac
+fi
+
+# A power cut at a moment named by the files on disk: fx/kill-on-<command>-if holds a bash condition (it sees NEO_CONV_ROOT); the first call of the
+# command for which it is true kills the calling script.
+if [ -f "$FX/kill-on-$name-if" ] && /bin/bash -c "$(cat "$FX/kill-on-$name-if")"; then
+	kill -9 "$PPID"
+	exit 137
+fi
+
+case "$name" in
+diskutil | mkfs | mkfs.ext2 | mkfs.ext3 | wipefs-real | losetup | sgdisk | fdisk | sfdisk | mkfs.vfat)
+	echo "FORBIDDEN $name $*" >>"$S/calls"
+	echo "stub: $name must not run in tests" >&2
+	exit 99
+	;;
+dd)
+	# The three writes convert.sh makes with dd (review 14, I1): the zero file on the mounted root (the disk is full at once, dd's message says so), the 16 MiB
+	# behind the shrunk file system on the root partition, and the whole new partition when blkdiscard -z is not supported. Anything else is FORBIDDEN.
+	of=""
+	for a in "$@"; do case "$a" in of=*) of="${a#of=}" ;; esac; done
+	case "$of" in
+	"$NEO_CONV_ROOT"/mnt/neo-root/*)
+		: >"$of"
+		if [ -f "$FX/dd-fill-error" ]; then
+			cat "$FX/dd-fill-error" >&2
+			exit "$(rc_of dd-fill-rc 1)"
+		fi
+		# the disk is full while the zero file is there (df says so, unless fx/dd-fill-leaves-free names how many KiB stay free)
+		echo "dd: error writing '$of': No space left on device" >&2
+		echo "53248+0 records in" >&2
+		exit "$(rc_of dd-fill-rc 1)"
+		;;
+	/dev/sda)
+		# bytes of the disk that no partition covers (zero_range of convert.sh): sector or MiB units, seek= and count= only
+		case " $* " in *" seek="*" count="*) ;; *) echo "FORBIDDEN $name $*" >>"$S/calls"; exit 99 ;; esac
+		exit "$(rc_of dd-slack-rc 0)"
+		;;
+	/dev/sda[0-9]*)
+		# with seek= and count=: the tail behind the file system of the root partition; without: all of the new partition
+		case " $* " in *" seek="*" count="*) exit "$(rc_of dd-tail-rc 0)" ;; esac
+		ksz="$(cat "$NEO_CONV_ROOT/sys/class/block/$(basename "$of")/size" 2>/dev/null || echo 0)"
+		[ ! -f "$FX/dd-device-short" ] || ksz=$((ksz - 2048))
+		if [ -f "$FX/dd-device-error" ]; then
+			cat "$FX/dd-device-error" >&2
+			exit "$(rc_of dd-device-rc 1)"
+		fi
+		echo "dd: error writing '$of': No space left on device" >&2
+		echo "$((ksz * 512)) bytes (x GB, y GiB) copied, 1 s, 1 MB/s" >&2
+		exit "$(rc_of dd-device-rc 1)"
+		;;
+	*)
+		echo "FORBIDDEN $name $*" >>"$S/calls"
+		echo "stub: dd must not write to $of in tests" >&2
+		exit 99
+		;;
+	esac
+	;;
+tune2fs)
+	# tune2fs -l <dev>: the features line (has_journal unless fx/journal-off); -O ^has_journal / -O has_journal change it
+	case "$*" in
+	"-l "*)
+		# fx/orphan-file: the file system has ext4's orphan_file feature
+		orphan=""
+		[ ! -f "$FX/orphan-file" ] || orphan=" orphan_file"
+		if [ -f "$FX/journal-off" ]; then printf 'Filesystem features:      ext_attr resize_inode dir_index filetype%s\n' "$orphan"; else printf 'Filesystem features:      has_journal ext_attr resize_inode dir_index filetype%s\n' "$orphan"; fi
+		;;
+	*"-O orphan_file"*)
+		[ "$(rc_of tune2fs-orphan-rc)" = 0 ] || exit "$(rc_of tune2fs-orphan-rc)"
+		: >"$FX/orphan-file"
+		;;
+	*"-O ^has_journal"*)
+		[ "$(rc_of tune2fs-remove-rc)" = 0 ] || exit "$(rc_of tune2fs-remove-rc)"
+		[ -f "$FX/tune2fs-keeps-journal" ] || : >"$FX/journal-off"
+		[ ! -f "$FX/tune2fs-drops-orphan-file" ] || rm -f "$FX/orphan-file"
+		;;
+	*"-O has_journal"*)
+		[ "$(rc_of tune2fs-add-rc)" = 0 ] || exit "$(rc_of tune2fs-add-rc)"
+		rm -f "$FX/journal-off"
+		;;
+	esac
+	exit 0
+	;;
+uname)
+	case "$1" in -m) echo x86_64 ;; *) fx uname || echo Linux ;; esac
+	;;
+id)
+	if [ "$1" = -u ]; then fx uid || echo 0; else /usr/bin/id "$@"; fi
+	;;
+lsblk)
+	# lsblk -dno FIELD dev | -bdno SIZE dev | -no PKNAME dev | -nro FIELD dev | -nro NAME,PARTUUID dev | -o ... (the listing)
+	dev="$last"
+	base="$(basename "$dev")"
+	flags="$1"
+	case "$flags" in
+	-dno | -bdno | -no) field="$2" ;;
+	-nro)
+		field="$2"
+		;;
+	-bnro)
+		# the partitions of a disk with their start (512 byte sectors) and size: NAME,TYPE,START,SIZE
+		[ -f "$FX/lsblk-parts/$base" ] && cat "$FX/lsblk-parts/$base"
+		exit 0
+		;;
+	*)
+		echo "listing"
+		exit 0
+		;;
+	esac
+	if [ "$field" = NAME ] && [ ! -f "$FX/lsblk/$base.NAME" ]; then
+		echo "$base"
+		exit 0
+	fi
+	if [ "$field" = NAME,PARTUUID ]; then
+		[ -f "$FX/lsblk/$base.NAME,PARTUUID" ] && cat "$FX/lsblk/$base.NAME,PARTUUID"
+		exit 0
+	fi
+	[ -f "$FX/lsblk/$base.$field" ] && cat "$FX/lsblk/$base.$field"
+	exit 0
+	;;
+findmnt)
+	# findmnt -no SOURCE / | -no UUID / | -no TARGET -T path | -no SOURCE <dir>
+	field="$2"
+	case "$*" in
+	*" -T "*)
+		path="$last"
+		if [ -f "$FX/findmnt-T/$(echo "$path" | tr '/' '_')" ]; then cat "$FX/findmnt-T/$(echo "$path" | tr '/' '_')"; else echo "$NEO_CONV_ROOT/"; fi
+		;;
+	*)
+		key="$(echo "$last" | tr '/' '_')"
+		if [ -f "$FX/findmnt/$field$key" ]; then cat "$FX/findmnt/$field$key"; else fx "findmnt-default-$field"; fi
+		;;
+	esac
+	;;
+mountpoint)
+	for a in "$@"; do last="$a"; done
+	grep -qx "$last" "$S/mounts" 2>/dev/null
+	;;
+mount)
+	dest="$last"
+	# fx/mount-fail-on: a mount whose arguments contain this text fails (a file system that does not mount)
+	if [ -s "$FX/mount-fail-on" ]; then
+		case "$*" in *"$(cat "$FX/mount-fail-on")"*)
+			echo "mount: wrong fs type, bad option, bad superblock" >&2
+			exit 32
+			;;
+		esac
+	fi
+	echo "$dest" >>"$S/mounts"
+	exit "$(rc_of mount-rc)"
+	;;
+umount)
+	grep -vx "$last" "$S/mounts" >"$S/mounts.new" 2>/dev/null
+	mv -f "$S/mounts.new" "$S/mounts"
+	;;
+cryptsetup)
+	sub="$1"
+	case "$sub" in
+	luksFormat)
+		cat >"$S/stdin.luksFormat" 2>/dev/null
+		echo "luksFormat-stdin $(cat "$S/stdin.luksFormat")" >>"$S/calls.stdin"
+		# a LUKS header on the device now (lsblk says crypto_LUKS until wipefs --all clears it)
+		[ ! -f "$FX/luksformat-sets-fstype" ] || echo crypto_LUKS >"$FX/lsblk/$(basename "$last").FSTYPE"
+		frc="$(rc_of cryptsetup-format-rc)"
+		# a device with its own isLuks answer (the USB disk) is LUKS from now on
+		if [ "$frc" = 0 ] && [ -f "$FX/cryptsetup-isluks-rc-$(basename "$last")" ]; then echo 0 >"$FX/cryptsetup-isluks-rc-$(basename "$last")"; fi
+		exit "$frc"
+		;;
+	open)
+		pw="$(cat)"
+		echo "open-stdin $pw" >>"$S/calls.stdin"
+		case " $* " in *" --test-passphrase "*)
+			if [ -f "$FX/recovery-passphrase" ] && [ "$pw" = "$(cat "$FX/recovery-passphrase")" ]; then exit 0; fi
+			[ -f "$FX/recovery-passphrase" ] || exit 0
+			exit 2
+			;;
+		esac
+		if [ -f "$FX/usb-password" ] && [ "$pw" != "$(cat "$FX/usb-password")" ]; then
+			dev="${*: -2:1}"
+			case "$dev" in *"/sdb" | *"/sdc") exit 2 ;; esac
+		fi
+		mapper="$last"
+		mkdir -p "$NEO_CONV_ROOT/dev/mapper"
+		: >"$NEO_CONV_ROOT/dev/mapper/$mapper"
+		exit "$(rc_of cryptsetup-open-rc)"
+		;;
+	close)
+		rm -f "$NEO_CONV_ROOT/dev/mapper/$last"
+		;;
+	isLuks)
+		# fx/cryptsetup-isluks-rc-<device> for one device, else fx/cryptsetup-isluks-rc for all
+		if [ -f "$FX/cryptsetup-isluks-rc-$(basename "$last")" ]; then exit "$(cat "$FX/cryptsetup-isluks-rc-$(basename "$last")")"; fi
+		exit "$(rc_of cryptsetup-isluks-rc)"
+		;;
+	luksAddKey)
+		pw="$(cat)"
+		echo "addkey-stdin $pw" >>"$S/calls.stdin"
+		echo "addkey-new $(cat "$last" 2>/dev/null)" >>"$S/calls.stdin"
+		;;
+	luksHeaderBackup)
+		while [ $# -gt 0 ]; do
+			if [ "$1" = --header-backup-file ]; then echo "luks header" >"$2"; fi
+			shift
+		done
+		;;
+	luksDump)
+		exit "$(rc_of cryptsetup-dump-rc)"
+		;;
+	esac
+	;;
+rsync)
+	# rsync <flags> -- src dst : copies like rsync -a (--delete: the destination folder is emptied first)
+	delete=0
+	filesfrom=
+	args=()
+	for a in "$@"; do
+		case "$a" in
+		--delete) delete=1 ;;
+		--files-from=*) filesfrom="${a#--files-from=}" ;;
+		-*) ;;
+		*) args+=("$a") ;;
+		esac
+	done
+	src="${args[0]}"
+	dst="${args[1]}"
+	echo "rsync-args $*" >>"$S/calls.rsync"
+	if [ -f "$FX/rsync-fail-on" ] && [ "$src" = "$(cat "$FX/rsync-fail-on")" ]; then exit 23; fi
+	# fails only the second time a source is copied (the final pass)
+	if [ -f "$FX/rsync-fail-second-on" ] && [ "$src" = "$(cat "$FX/rsync-fail-second-on")" ]; then
+		n="$(grep -c -F -- " -- $src " "$S/calls.rsync")"
+		[ "$n" -lt "$(rc_of rsync-fail-at 2)" ] || exit 23
+	fi
+	if [ -n "$filesfrom" ]; then
+		# only the named paths (relative to the source folder), like rsync --files-from
+		while IFS= read -r f; do
+			[ -n "$f" ] || continue
+			if [ -d "${src%/}$f" ]; then mkdir -p "${dst%/}$f"; else mkdir -p "$(dirname "${dst%/}$f")"; cp -p "${src%/}$f" "${dst%/}$f"; fi
+			case "$f" in */neo.db) if [ -f "$FX/rsync-corrupt" ]; then echo corrupt >"${dst%/}$f"; fi ;; esac
+		done <"$filesfrom"
+		exit "$(rc_of rsync-rc)"
+	fi
+	case "$src" in
+	*/)
+		mkdir -p "$dst"
+		if [ "$delete" = 1 ]; then find "$dst" -mindepth 1 -delete 2>/dev/null; fi
+		cp -pR "$src." "$dst" 2>/dev/null
+		;;
+	*)
+		mkdir -p "$(dirname "$dst")"
+		cp -p "$src" "$dst"
+		;;
+	esac
+	if [ -f "$FX/rsync-corrupt" ] && [ -f "$dst/neo.db" ]; then echo corrupt >"$dst/neo.db"; fi
+		# the first copy only (a file that rsync's quick check will not fix by itself): the next copy, with --checksum, repairs it
+		if [ -f "$FX/rsync-corrupt-first" ] && [ -f "$dst/neo.db" ] && [ ! -f "$S/corrupt-done" ]; then echo corrupt >"$dst/neo.db"; : >"$S/corrupt-done"; fi
+		# only the copy into the new volume is damaged
+		case "$dst" in */mnt/neo-newstate/*) if [ -f "$FX/rsync-corrupt-new" ] && [ -f "$dst/neo.db" ]; then echo corrupt >"$dst/neo.db"; fi ;; esac
+	exit "$(rc_of rsync-rc)"
+	;;
+systemctl)
+	# The root whose unit files count: `--root=R` (offline), or the root of the chroot it runs in. Without one, fx/not-installed decides.
+	uroot="${STUB_CHROOT:-}"
+	case "$1" in --root=*)
+		uroot="${1#--root=}"
+		shift
+		;;
+	esac
+	# has_unit_file <unit>: a unit file in one of systemd's folders of the root (not a link to /dev/null: masked)
+	has_unit_file() {
+		local d f
+		for d in etc/systemd/system run/systemd/system usr/local/lib/systemd/system usr/lib/systemd/system lib/systemd/system; do
+			f="$uroot/$d/$1"
+			[ -e "$f" ] || [ -L "$f" ] || continue
+			[ "$(readlink "$f" 2>/dev/null)" != /dev/null ]
+			return
+		done
+		return 1
+	}
+	sub="$1"
+	last="${*: -1}"
+	if [ -n "$uroot" ]; then
+		case "$sub" in
+		cat)
+			# like systemd: a unit with nothing but a <unit>.d folder of drop-ins is "found" too (review 12, I-A)
+			has_unit_file "$last" || [ -d "$uroot/etc/systemd/system/$last.d" ] || exit 1
+			exit 0
+			;;
+		list-unit-files)
+			if has_unit_file "$last"; then printf '%s enabled enabled\n' "$last"; fi
+			exit 0
+			;;
+		add-wants)
+			# systemctl add-wants resolves the unit's file: "Unit file <unit> does not exist."
+			has_unit_file "$last" || {
+				echo "Failed to add dependency: Unit file $last does not exist." >&2
+				exit 1
+			}
+			exit 0
+			;;
+		esac
+	fi
+	case "$sub" in
+	is-active)
+		unit="$last"
+		grep -qx "$unit" "$FX/active" 2>/dev/null
+		;;
+	stop)
+		grep -vx "$last" "$FX/active" >"$FX/active.new" 2>/dev/null
+		mv -f "$FX/active.new" "$FX/active"
+		;;
+	start)
+		echo "$last" >>"$FX/active"
+		;;
+	list-units)
+		fx jobs
+		;;
+	get-default)
+		fx default-target || echo multi-user.target
+		;;
+	set-default)
+		echo "$2" >"$FX/default-target"
+		;;
+	cat)
+		if [ -f "$FX/not-installed" ] && grep -qx "$last" "$FX/not-installed"; then exit 1; fi
+		exit 0
+		;;
+	list-unit-files)
+		if [ -f "$FX/not-installed" ] && grep -qx "$last" "$FX/not-installed"; then exit 0; fi
+		printf '%s enabled enabled\n' "$last"
+		;;
+	is-enabled)
+		echo enabled
+		;;
+	disable | enable | add-wants | daemon-reload | reload | restart | try-restart)
+		:
+		;;
+	*) : ;;
+	esac
+	;;
+virsh)
+	case "$1" in
+	list) fx vms ;;
+	shutdown)
+		if [ ! -f "$FX/vm-stubborn" ]; then
+			grep -vx "$2" "$FX/vms" >"$FX/vms.new" 2>/dev/null
+			mv -f "$FX/vms.new" "$FX/vms"
+		fi
+		;;
+	start) echo "$2" >>"$FX/vms" ;;
+	esac
+	;;
+df)
+	echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+	used="$(rc_of df-used 1000)"
+	# after the zero fill of convert.sh step 4 the root is full (every block used) except for the KiB fx/dd-fill-leaves-free names
+	if [ -e "$last/.neo-zero-fill" ]; then used=$((100000000 - $(rc_of dd-fill-leaves-free 0))); fi
+	echo "stub 100000000 $used $(rc_of df-avail 90000000) 1% $last"
+	;;
+dumpe2fs)
+	# dumpe2fs -h <dev>: the size of the file system after resize2fs (64 GiB of 4 KiB blocks; fx/dumpe2fs-blocks overrides the count)
+	printf 'Filesystem volume name:   <none>\nBlock count:              %s\nBlock size:               %s\n' "$(rc_of dumpe2fs-blocks 16777216)" "$(rc_of dumpe2fs-bsize 4096)"
+	exit "$(rc_of dumpe2fs-rc)"
+	;;
+find)
+	# the real find, except for the emptying of a bind target of the NUC's root that is told to stop (a power cut, or a failing command, in step 3 of
+	# convert.sh): fx/find-<mode> names the target. before-kill: nothing is deleted and the script is killed; partial-kill: the entry that sorts last goes
+	# and the first stays, then the script is killed; partial-fail: the same, then find fails
+	for mode in before-kill partial-kill partial-fail; do
+		if [ -f "$FX/find-$mode" ] && [[ " $* " == *" -delete "* ]] && [ "$1" = "$NEO_CONV_ROOT/mnt/neo-root$(cat "$FX/find-$mode")" ]; then
+			if [ "$mode" != before-kill ]; then
+				victim="$(/usr/bin/find "$1" -mindepth 1 -maxdepth 1 | sort | tail -n 1)"
+				[ -z "$victim" ] || rm -rf "$victim"
+			fi
+			if [ "$mode" != partial-fail ]; then
+				kill -9 "$PPID"
+				exit 137
+			fi
+			exit 1
+		fi
+	done
+	exec /usr/bin/find "$@"
+	;;
+sshd)
+	if [ "$1" = -T ]; then
+		# a host whose sshd settings go wrong once the lock is configured (a stage that wrote a conflicting drop-in)
+		if [ -f "$FX/sshd-bad-when-configured" ] && [ -e "$NEO_CONV_ROOT/mnt/neo-root/etc/neo/state-lock.conf" ]; then
+			printf 'authorizedkeysfile .ssh/authorized_keys\npubkeyauthentication yes\n'
+		elif [ -f "$FX/sshd-T" ]; then cat "$FX/sshd-T"; else printf 'authorizedkeysfile /etc/ssh/authorized_keys/%%u .ssh/authorized_keys\npubkeyauthentication yes\n'; fi
+	else
+		exit "$(rc_of sshd-t-rc)"
+	fi
+	;;
+chroot)
+	# chroot <root> cmd args : the command runs against the stand-ins, with the root named in the log; systemctl below reads the root's unit files
+	export STUB_CHROOT="$1"
+	shift
+	exec "$@"
+	;;
+getent)
+	case "$1" in
+	group) [ -f "$FX/groups" ] && grep -qx "$2" "$FX/groups" && echo "$2:x:990:" ;;
+	passwd) echo "$2:x:1000:1000::$NEO_CONV_ROOT/home/$2:/bin/bash" ;;
+	esac
+	;;
+groupadd) echo "${*: -1}" >>"$FX/groups" ;;
+usermod) : ;;
+install)
+	dir=0
+	args=()
+	ids=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-d) dir=1; shift ;;
+		-m) shift 2 ;;
+		-o | -g) ids+=("$1" "$2"); shift 2 ;;
+		*) args+=("$1"); shift ;;
+		esac
+	done
+	# install(1) on the live ISO resolves names in the LIVE /etc/passwd and /etc/group, which do not know the groups of the root that is being
+	# wired: into a mounted foreign root (/mnt/neo-root, /mnt/neo-newstate) only root and numbers are accepted. Phase 1 installs into its own
+	# running host, where the names resolve.
+	case " ${args[*]} " in
+	*"/mnt/neo-root"* | *"/mnt/neo-newstate"*)
+		i=0
+		while [ "$i" -lt "${#ids[@]}" ]; do
+			case "${ids[$((i + 1))]}" in root | [0-9]*) ;; *) echo "install: invalid ${ids[$i]/-o/user}: '${ids[$((i + 1))]}'" >&2; exit 1 ;; esac
+			i=$((i + 2))
+		done
+		;;
+	esac
+	if [ "$dir" = 1 ]; then mkdir -p "${args[@]}"; else mkdir -p "$(dirname "${args[1]}")"; cp "${args[0]}" "${args[1]}"; fi
+	;;
+tailscale) exit 1 ;;
+node)
+	# the host's neo-unlock CLI: conversion-check
+	exit "$(rc_of conversion-check-rc)"
+	;;
+base32) exit 99 ;;
+getfattr)
+	# the extended attributes: fx/getfattr-out holds what the tool would print (nothing by default)
+	fx getfattr-out
+	exit 0
+	;;
+blkid)
+	# blkid -p -o value -s TYPE -- <device>: the signature the device itself holds: fx/blkid/<dev>.TYPE when it exists (an empty file: none),
+	# else the same answer as lsblk's FSTYPE (fx/lsblk/<dev>.FSTYPE); exit 2 when there is none
+	b="$(basename "$last")"
+	[ "$(rc_of blkid-rc)" = 0 ] || exit "$(rc_of blkid-rc)"
+	# fx/blkid-rc-before-wipe: this exit until wipefs ran on the device (an unclear probe from leftover bytes)
+	[ ! -f "$FX/blkid-rc-before-wipe" ] || [ -f "$FX/wiped-$b" ] || exit "$(rc_of blkid-rc-before-wipe)"
+	if [ -f "$FX/blkid/$b.TYPE" ]; then t="$(head -n 1 "$FX/blkid/$b.TYPE")"; else t="$(fx "lsblk/$b.FSTYPE" | head -n 1)"; fi
+	# the answer of util-linux 2.41 on Debian 13 (blkid -p -o export): the partition's own tags (exit 0) with a TYPE when a signature is there; fx/blkid-nothing: exit 2
+	[ ! -f "$FX/blkid-nothing" ] || exit 2
+	printf 'DEVNAME=%s\nPART_ENTRY_SCHEME=gpt\nPART_ENTRY_NAME=neo-state\n' "$last"
+	[ -z "$t" ] || printf 'TYPE=%s\n' "$t"
+	;;
+fallocate | mkswap | blkdiscard | partprobe | udevadm | e2fsck | resize2fs | fstrim | mkfs.ext4 | wipefs | shred | sync | parted | chown | sleep)
+	case "$name" in
+	e2fsck)
+		# fx/e2fsck-repairs: a successful e2fsck makes the file system mount again
+		erc="$(rc_of e2fsck-rc)"
+		# e2fsck on a file system without journal clears orphan_file (what the QEMU dry run showed after a stop in the scrub, review 15, N1)
+		if [ -f "$FX/journal-off" ] && [ ! -f "$FX/e2fsck-keeps-orphan-file" ]; then rm -f "$FX/orphan-file"; fi
+		if [ "$erc" -le 1 ] && [ -f "$FX/e2fsck-repairs" ]; then rm -f "$FX/mount-fail-on"; fi
+		exit "$erc"
+		;;
+	resize2fs) exit "$(rc_of resize2fs-rc)" ;;
+	mkfs.ext4) exit "$(rc_of mkfs-rc)" ;;
+	blkdiscard)
+		# fx/blkdiscard-z-unsupported: blkdiscard -z fails (the dd fallback runs); a call without -z is the old TRIM-only call and fails the test that sees it
+		case " $* " in
+		*" -z "*) [ ! -f "$FX/blkdiscard-z-unsupported" ] || exit 1 ;;
+		*) echo "FORBIDDEN $name $* (a discard without -z gives no zeros)" >>"$S/calls" ;;
+		esac
+		exit "$(rc_of blkdiscard-rc)"
+		;;
+	fallocate)
+		# the last argument is the file; the size is only logged
+		: >"$last"
+		;;
+	shred)
+		[ "$(rc_of shred-rc)" = 0 ] || exit "$(rc_of shred-rc)"
+		rm -f "$last"
+		;;
+	wipefs)
+		# wipefs --all <device>: the signatures are gone (unless the test says wipefs fails or does nothing)
+		[ "$(rc_of wipefs-rc)" = 0 ] || exit "$(rc_of wipefs-rc)"
+		[ ! -f "$FX/wipefs-keeps-signature" ] || exit 0
+		: >"$FX/wiped-$(basename "$last")"
+		if [ -f "$FX/wipefs-lsblk-stale" ]; then
+			# the device is clean, but udev's database (what lsblk reads) still names the old signature for a while
+			mkdir -p "$FX/blkid"
+			: >"$FX/blkid/$(basename "$last").TYPE"
+		else
+			rm -f "$FX/lsblk/$(basename "$last").FSTYPE" "$FX/blkid/$(basename "$last").TYPE"
+		fi
+		;;
+	parted)
+		case " $* " in
+		*" print "*) fx parted-print ;;
+		esac
+		# a mkpart adds a partition to the answer of the next print
+		case " $* " in
+		*" mkpart "*) fx parted-print-after-mkpart >"$FX/parted-print" 2>/dev/null ;;
+		*" resizepart "*) fx parted-print-after-resize >"$FX/parted-print" 2>/dev/null ;;
+		esac
+		exit "$(rc_of parted-rc)"
+		;;
+	esac
+	;;
+*)
+	echo "stub: no handler for $name" >&2
+	exit 98
+	;;
+esac

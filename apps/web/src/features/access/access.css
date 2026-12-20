@@ -1,0 +1,16 @@
+/* The view only line at the top of an app (a window or the phone's app). */
+.acc-banner {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	min-height: 30px;
+	margin: 0 0 10px;
+	padding: 4px 12px;
+	border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--warn) 10%, transparent);
+	font-size: 12px;
+	color: var(--fg);
+}

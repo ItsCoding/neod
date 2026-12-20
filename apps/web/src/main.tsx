@@ -1,0 +1,29 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { RouterProvider } from "@tanstack/react-router";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { captureShareKey } from "@/features/drop/share-intake";
+import { startIdleWatch } from "@/lib/idle";
+import { queryClient } from "@/lib/trpc";
+import { installRandomUUID } from "@/lib/uuid-polyfill";
+import { registerServiceWorker } from "@/pwa-register";
+import { createAppRouter } from "@/router";
+import "@/styles/index.css";
+
+installRandomUUID();
+// A share from the OS menu arrives as `?share=<key>`; take the key before the router rewrites the address.
+captureShareKey();
+registerServiceWorker();
+// `data-idle` on the root while the window is in the background or unfocused: nothing animates then.
+startIdleWatch();
+const router = createAppRouter();
+
+createRoot(document.getElementById("root") as HTMLElement).render(
+	<StrictMode>
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>
+	</StrictMode>,
+);

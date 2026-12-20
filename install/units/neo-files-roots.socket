@@ -1,0 +1,15 @@
+[Unit]
+Description=neod file service for shares, stacks and VM images (socket; a helper per connection, as the neo user)
+
+[Socket]
+ListenStream=/run/neo-files/roots.sock
+SocketUser=root
+SocketGroup=neo
+SocketMode=0660
+DirectoryMode=0750
+Accept=yes
+MaxConnections=32
+ExecStartPost=/usr/bin/chgrp neo /run/neo-files
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,139 @@
+import { NeoError } from "@neo/shared";
+import { RateLimiter } from "../auth/ratelimit.js";
+import type { Auth } from "../auth/sessions.js";
+import type { DropParts } from "../context.js";
+import type { Db } from "../db/open.js";
+import { readDropSettings } from "../settings/drop.js";
+import type { StorageService } from "../storage/service.js";
+import { DropCleanup } from "./cleanup.js";
+import { DropDevices } from "./devices.js";
+import { DropEvents } from "./events.js";
+import { SystemdPlacement, TargetResolver } from "./files/target.js";
+import { DropItems } from "./items.js";
+import { DropLinks } from "./links.js";
+import { DropRooms } from "./rooms.js";
+import { DropStorage } from "./storage.js";
+import { DropUploads } from "./uploads.js";
+
+export interface DropWiringDeps {
+	db: Db;
+	auth: Pick<Auth, "isActive">;
+	/** The NAS shares; absent when the storage feature is off (a NAS target is then UNAVAILABLE). */
+	storage?: Pick<StorageService, "ensureMounted" | "pathOf">;
+	clock: () => number;
+	/** Where the local Drop folder is (`NEO_DROP_DIR`, default `/var/lib/neo/drop`). */
+	root?: string;
+	/** Tests point this at a file that does (not) exist. */
+	stateLockConf?: string;
+	/**
+	 * Production: the file process is the confined `neo-drop-files` unit, restarted through `restart`. Absent (dev, tests): the
+	 * same file server runs inside neo.
+	 */
+	files?: { runDir?: string; restart: () => Promise<void> };
+	/** Parts a test supplies instead. */
+	override?: Partial<DropParts>;
+	/** Where a failed clean-up says so. */
+	log?: (message: string, detail?: Record<string, unknown>) => void;
+}
+
+const noNas: Pick<StorageService, "ensureMounted" | "pathOf"> = {
+	ensureMounted: async () => {
+		throw new NeoError("UNAVAILABLE", "NAS shares are not available");
+	},
+	pathOf: () => {
+		throw new NeoError("UNAVAILABLE", "NAS shares are not available");
+	},
+};
+
+/** The Drop module's parts, put together in one place; `app.ts` calls this once. */
+export function createDrop(deps: DropWiringDeps): DropParts {
+	const events = deps.override?.events ?? new DropEvents();
+	const settings = () => readDropSettings(deps.db);
+	const nas = deps.storage ?? noNas;
+	const storage =
+		deps.override?.storage ??
+		new DropStorage({
+			db: deps.db,
+			settings,
+			storage: nas,
+			localRoot: deps.root,
+			stateLockConf: deps.stateLockConf,
+			files: deps.files
+				? new SystemdPlacement({
+						resolver: new TargetResolver({
+							settings,
+							storage: nas,
+							localRoot: deps.root,
+							stateLockConf: deps.stateLockConf,
+						}),
+						runDir: deps.files.runDir,
+						restart: deps.files.restart,
+					})
+				: undefined,
+			clock: deps.clock,
+		});
+	const uploads =
+		deps.override?.uploads ??
+		new DropUploads({
+			db: deps.db,
+			storage,
+			events,
+			clock: deps.clock,
+			log: deps.log,
+		});
+	const devices =
+		deps.override?.devices ??
+		new DropDevices({
+			db: deps.db,
+			events,
+			isActive: (id) => deps.auth.isActive(id),
+			clock: deps.clock,
+		});
+	const items =
+		deps.override?.items ??
+		new DropItems({ db: deps.db, storage, events, clock: deps.clock });
+	// One password limit for everything a guest can open: the tries of an address are counted over links and rooms together.
+	const limiter = new RateLimiter(5, 15 * 60 * 1000);
+	const targetLimiter = new RateLimiter(5, 15 * 60 * 1000);
+	const links =
+		deps.override?.links ??
+		new DropLinks({
+			db: deps.db,
+			items,
+			uploads,
+			settings,
+			clock: deps.clock,
+			limiter,
+			linkLimiter: targetLimiter,
+			log: deps.log,
+		});
+	const rooms =
+		deps.override?.rooms ??
+		new DropRooms({
+			db: deps.db,
+			items,
+			uploads,
+			events,
+			settings,
+			clock: deps.clock,
+			limiter,
+			roomLimiter: targetLimiter,
+			log: deps.log,
+		});
+	const cleanup =
+		deps.override?.cleanup ??
+		new DropCleanup({
+			hooks: [
+				{ name: "frozen copies", run: () => links.sweepFrozen() },
+				{ name: "rooms", run: (now) => rooms.sweep(now) },
+			],
+			db: deps.db,
+			storage,
+			items,
+			uploads,
+			isActive: (id) => deps.auth.isActive(id),
+			clock: deps.clock,
+			log: deps.log,
+		});
+	return { events, storage, uploads, items, devices, cleanup, links, rooms };
+}

@@ -1,0 +1,14 @@
+# Units of install/units/ that stay on the readable root and run while the host is locked (or are the lock machinery itself).
+# One unit per line. A unit that needs the state volume belongs in units.list instead (a test checks both files).
+# Tailscale and sshd are Debian's own and not in install/units/.
+neo-net-boot-rollback.service
+neo-unlock-open.socket
+neo-unlock-open.service
+neo-unlock-web.service
+neo-dns-locked-lan.service
+neo-dns-locked-ts.service
+neo-locked.target
+neo-unlocked.target
+neo-state-mount.service
+neo-state-binds.service
+media-neo.mount

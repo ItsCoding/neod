@@ -1,0 +1,13 @@
+{
+  "id": "notes",
+  "name": "Notes",
+  "version": "1.2.3",
+  "description": "A synthetic notes app that exists only for neo's tests.",
+  "logo": "logo.svg",
+  "links": {
+    "github": "https://github.com/acme/notes",
+    "website": "https://notes.example.org/",
+    "docs": "https://docs.notes.example.org/"
+  },
+  "tags": ["productivity", "notes"]
+}

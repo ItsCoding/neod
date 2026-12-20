@@ -1,0 +1,12 @@
+services:
+  notes:
+    image: example/notes:1.4
+    container_name: notes
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - POSTGRES_PASSWORD=pls-changeme-to-strong-pw
+      - SITE_TITLE=My notes
+    volumes:
+      - ${DOCKER_VOLUME_STORAGE:-/mnt/docker-volumes}/notes/data:/data

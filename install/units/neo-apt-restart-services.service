@@ -1,0 +1,21 @@
+[Unit]
+Description=neod: restart the services that need it after an update (needrestart -r a)
+
+# Started by neo-helper (op apt.needrestart.restart) only when the owner allowed restarts for the host item of auto-update
+# and the last neo-apt-needrestart listed services. `needrestart -r a` restarts what it lists. It runs WITHOUT -b on purpose:
+# in batch mode needrestart only prints `NEEDRESTART-SVC:` lines and restarts nothing. Without a tty and with
+# DEBIAN_FRONTEND=noninteractive it asks nothing. needrestart's own rules (`override_rc`: Debian's defaults such as dbus,
+# systemd-logind or libvirt, and /etc/needrestart/conf.d/neo.conf from install/apt/needrestart-neo.conf for neo's own units
+# and for containers) decide what it leaves alone; the host pipeline lists again afterwards and reports what is still
+# waiting. The command line is fixed here.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive
+StandardOutput=append:/var/lib/neo-apt/neo-apt-restart-services.log
+StandardError=inherit
+TimeoutStartSec=30min
+Nice=10
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-restart-services.log
+ExecStart=/usr/sbin/needrestart -r a

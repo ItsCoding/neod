@@ -1,0 +1,541 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { FakeRestic } from "../backups/docker/mock-restic.js";
+import type { NeoSelfPaths } from "../backups/neo-self/paths.js";
+import type { SwapDeps } from "../backups/neo-self/swap.js";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { owner } from "../db/schema.js";
+import { type CliIo, runNeo } from "./neo.js";
+import {
+	hasOwner,
+	parseRestoreSelfArgs,
+	type RestoreSelfDeps,
+	restoreSelf,
+	RESTORE_SELF_EXIT as X,
+} from "./restore-self.js";
+
+const PASSWORD = "p".repeat(43);
+const IMAGE = `restic/restic@sha256:${"a".repeat(64)}`;
+
+let base: string;
+let paths: NeoSelfPaths;
+let restic: FakeRestic;
+let out: string[];
+let err: string[];
+let mounts: { server: string; export: string; version: string; dir: string }[];
+let unmounted: string[];
+let systemctl: string[][];
+let uid: number;
+let password: string;
+let answers: string[];
+let env: Record<string, string>;
+
+const io = () => ({
+	out: (l: string) => out.push(l),
+	err: (l: string) => err.push(l),
+	readRepoPassword: async () => password,
+	ask: async (q: string) => {
+		out.push(q);
+		return answers.shift() ?? "";
+	},
+});
+
+function deps(over: Partial<RestoreSelfDeps> = {}): RestoreSelfDeps {
+	return {
+		uid: () => uid,
+		docker: { runOnce: restic.runOnce },
+		mount: async (spec, dir) => {
+			mounts.push({ ...spec, dir });
+		},
+		unmount: async (dir) => {
+			unmounted.push(dir);
+		},
+		tempDir: async () => mkdtempSync(join(base, "tmp-")),
+		swapDeps: async (): Promise<SwapDeps> => ({
+			paths,
+			neoUid: process.getuid?.() ?? 0,
+			neoGid: process.getgid?.() ?? 0,
+			rootUid: process.getuid?.() ?? 0,
+			systemctl: async (args) => {
+				systemctl.push(args);
+				return { code: 0 };
+			},
+			healthy: async () => true,
+			sleep: async () => {},
+			now: () => 1_000,
+			log: () => {},
+			settleMs: 0,
+			healthWaitMs: 100,
+			healthEveryMs: 10,
+		}),
+		now: () => Date.UTC(2026, 11, 15, 2, 30),
+		...over,
+	};
+}
+
+const text = (p: string) => readFileSync(p, "utf8");
+const write = (p: string, t: string) => {
+	mkdirSync(join(p, ".."), { recursive: true });
+	writeFileSync(p, t, { mode: 0o600 });
+};
+
+function seed(
+	time = Date.UTC(2026, 11, 14, 2, 30),
+	extra: Record<string, string> = {},
+) {
+	const files = new Map<string, Buffer>([
+		["/neo-self/database/neo.db", Buffer.from(`database of ${time}`)],
+		["/neo-self/vault-key/secret.key", Buffer.from("restored key")],
+		[
+			"/neo-self/stack-files/projects/app/compose.yaml",
+			Buffer.from("restored compose"),
+		],
+		...Object.entries(extra).map(
+			([k, v]) => [k, Buffer.from(v)] as [string, Buffer],
+		),
+	]);
+	return restic.seed({
+		time,
+		tags: ["neo", "item:neo"],
+		paths: [
+			"/neo-self/database",
+			"/neo-self/vault-key",
+			"/neo-self/stack-files/projects",
+		],
+		files,
+	});
+}
+
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-restore-self-test-"));
+	const at = (...p: string[]) => join(base, ...p);
+	paths = {
+		db: at("var", "neo.db"),
+		secretKey: at("var", "secret.key"),
+		stagingRoot: at("var", "staging"),
+		restoredRoot: at("var", "restored"),
+		stacksRoot: at("srv", "stacks"),
+		stacksState: at("var", "stacks"),
+		wallpaperDir: at("var", "wallpaper"),
+		iconsDir: at("var", "icons"),
+		notesDir: at("var", "notes"),
+		envFile: at("etc", "neo.env"),
+	};
+	env = {
+		NEO_DB: paths.db,
+		NEO_SECRET_KEY: paths.secretKey,
+		NEO_STAGING_DIR: paths.stagingRoot,
+		NEO_RESTORED_DIR: paths.restoredRoot,
+		NEO_STACKS_ROOT: paths.stacksRoot,
+		NEO_STACKS_STATE: paths.stacksState,
+		NEO_WALLPAPER_DIR: paths.wallpaperDir,
+		NEO_ICONS_DIR: paths.iconsDir,
+		NEO_NOTES_DIR: paths.notesDir,
+		NEO_RESTIC_IMAGE: IMAGE,
+	};
+	restic = new FakeRestic(() => 1_800_000_000_000);
+	restic.repo = { password: PASSWORD, snapshots: [] };
+	out = [];
+	err = [];
+	mounts = [];
+	unmounted = [];
+	systemctl = [];
+	uid = 0;
+	password = PASSWORD;
+	answers = [];
+	// a fresh install: a database without an owner, a key of its own
+	write(paths.secretKey, "fresh key");
+	const db = openDb(paths.db);
+	runMigrations(db);
+	db.$client.close();
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+describe("the arguments", () => {
+	test("a share with a folder, or a repository path, with an optional backup and --yes", () => {
+		expect(
+			parseRestoreSelfArgs([
+				"--share",
+				"nas.example.org:/volume1/backups",
+				"--folder",
+				"neo-backups/docker",
+			]),
+		).toEqual({
+			source: {
+				kind: "share",
+				server: "nas.example.org",
+				export: "/volume1/backups",
+				version: "3",
+				folder: "neo-backups/docker",
+			},
+			snapshot: null,
+			yes: false,
+		});
+		expect(
+			parseRestoreSelfArgs([
+				"--repo",
+				"/mnt/neo/nas/neo-backups/docker",
+				"--snapshot",
+				"abcdef12",
+				"--yes",
+			]),
+		).toEqual({
+			source: { kind: "repo", path: "/mnt/neo/nas/neo-backups/docker" },
+			snapshot: "abcdef12",
+			yes: true,
+		});
+		expect(parseRestoreSelfArgs([])).toMatchObject({ source: { kind: "ask" } });
+		expect(
+			parseRestoreSelfArgs([
+				"--share",
+				"192.0.2.10:/export",
+				"--nfs-version",
+				"4.1",
+			]),
+		).toMatchObject({
+			source: { kind: "share", version: "4.1", folder: "neo-backups/docker" },
+		});
+	});
+
+	test.each([
+		[["--password", "secret"], "never given as an argument"],
+		[["--password=secret"], "never given as an argument"],
+		[["--share", "nas.example.org:/x", "--repo", "/y"], "either --share"],
+		[["--repo", "/a/../etc"], "absolute path"],
+		[["--repo", "relative"], "absolute path"],
+		[["--share", "no-export"], "--share wants"],
+		[["--share", "nas.example.org:/x", "--folder", "../up"], "plain folder"],
+		[["--folder", "x"], "goes with --share"],
+		[["--snapshot", "not hex"], "hexadecimal"],
+		[["--snapshot"], "needs a value"],
+		[["--nfs-version", "2"], "3, 4, 4.1 or 4.2"],
+		[["--bogus"], "Unknown argument"],
+	])("refuses %j", (args, why) => {
+		const parsed = parseRestoreSelfArgs(args);
+		expect(typeof parsed).toBe("string");
+		expect(parsed).toContain(why);
+	});
+
+	test("the usage is printed with the reason and exits 2", async () => {
+		expect(await restoreSelf(["--password", "x"], env, io(), deps())).toBe(
+			X.usage,
+		);
+		expect(err.join("\n")).toContain("Usage: neo backups restore-self");
+	});
+});
+
+describe("who may run it", () => {
+	test("only root; nothing is looked at otherwise", async () => {
+		uid = 1000;
+		expect(await restoreSelf(["--repo", "/repo"], env, io(), deps())).toBe(
+			X.notRoot,
+		);
+		expect(err[0]).toContain("must run as root");
+		expect(restic.calls).toEqual([]);
+		expect(systemctl).toEqual([]);
+	});
+
+	test("through the neod command too: the words after `backups restore-self` reach it", async () => {
+		uid = 1000;
+		const cli: CliIo = {
+			out: (l) => out.push(l),
+			err: (l) => err.push(l),
+			readPassword: async () => "unused",
+			readRecoveryCode: async () => "unused",
+		};
+		expect(
+			await runNeo(
+				["backups", "restore-self", "--repo", "/repo"],
+				env,
+				cli,
+				Date.now,
+				{ restoreSelf: deps() },
+			),
+		).toBe(X.notRoot);
+	});
+
+	test("a database that cannot be read counts as having an owner, a missing one does not", () => {
+		expect(hasOwner(join(tmpdir(), "neo-no-such-db", "neo.db"))).toBe(false);
+		writeFileSync(paths.db, "not a database");
+		expect(hasOwner(paths.db)).toBe(true);
+	});
+
+	test("a neod that has an owner is refused without --yes, with the warning printed, and nothing changes", async () => {
+		const db = openDb(paths.db);
+		db.insert(owner)
+			.values({
+				id: 1,
+				username: "owner",
+				passwordHash: "x",
+				createdAt: 1,
+			} as never)
+			.run();
+		db.$client.close();
+		seed();
+		expect(hasOwner(paths.db)).toBe(true);
+		expect(await restoreSelf(["--repo", "/repo"], env, io(), deps())).toBe(
+			X.hasOwner,
+		);
+		expect(err.join("\n")).toContain("already has an owner");
+		expect(err.join("\n")).toContain("--yes");
+		expect(restic.calls).toEqual([]);
+		expect(text(paths.secretKey)).toBe("fresh key");
+		// with --yes it goes on
+		expect(
+			await restoreSelf(["--repo", "/repo", "--yes"], env, io(), deps()),
+		).toBe(X.done);
+		expect(text(paths.secretKey)).toBe("restored key");
+	});
+});
+
+describe("restoring after a total loss", () => {
+	test("restores the newest backup of neod from a repository folder and swaps it in", async () => {
+		seed(Date.UTC(2026, 11, 13, 2, 30));
+		seed(Date.UTC(2026, 11, 14, 2, 30));
+		restic.seed({
+			tags: ["neo", "item:other"],
+			paths: ["/x"],
+			time: Date.UTC(2026, 11, 15),
+		});
+		const code = await restoreSelf(
+			["--repo", "/mnt/neo/nas/neo-backups/docker"],
+			env,
+			io(),
+			deps(),
+		);
+		expect(code).toBe(X.done);
+		expect(text(paths.db)).toBe(`database of ${Date.UTC(2026, 11, 14, 2, 30)}`);
+		expect(text(paths.secretKey)).toBe("restored key");
+		expect(text(join(paths.stacksRoot, "app", "compose.yaml"))).toBe(
+			"restored compose",
+		);
+		// the fresh install's own database and key are kept
+		const kept = readdirSync(paths.restoredRoot).find((n) =>
+			n.startsWith("neo-before-"),
+		);
+		expect(kept).toBeTruthy();
+		expect(
+			text(join(paths.restoredRoot, kept as string, "vault-key", "secret.key")),
+		).toBe("fresh key");
+		expect(
+			existsSync(
+				join(paths.restoredRoot, kept as string, "database", "neo.db"),
+			),
+		).toBe(true);
+		expect(systemctl.map((c) => c[0])).toContain("stop");
+		expect(out.join("\n")).toContain("neod is restored");
+		// the repository is only read, the password reached restic through its env file, never an argument
+		const restore = restic.calledWith("restore")[0];
+		expect(
+			restore?.spec.mounts.find((m) => m.target === "/repo")?.readOnly,
+		).toBe(true);
+		expect(restore?.spec.mounts.find((m) => m.target === "/repo")?.source).toBe(
+			"/mnt/neo/nas/neo-backups/docker",
+		);
+		for (const call of restic.calls) {
+			expect(call.password).toBe(PASSWORD);
+			expect(call.args.join(" ")).not.toContain(PASSWORD);
+			expect(call.spec.args.join(" ")).not.toContain(PASSWORD);
+		}
+		expect([...out, ...err].join("\n")).not.toContain(PASSWORD);
+		// the staging folder is gone after a swap that went through
+		expect(readdirSync(join(paths.stagingRoot, "neo-self"))).toEqual([]);
+	});
+
+	test("a chosen backup is restored instead of the newest", async () => {
+		const older = seed(Date.UTC(2026, 11, 13, 2, 30));
+		seed(Date.UTC(2026, 11, 14, 2, 30));
+		expect(
+			await restoreSelf(
+				["--repo", "/r", "--snapshot", older.id.slice(0, 8)],
+				env,
+				io(),
+				deps(),
+			),
+		).toBe(X.done);
+		expect(text(paths.db)).toBe(`database of ${Date.UTC(2026, 11, 13, 2, 30)}`);
+	});
+
+	test("opens a share: mounts it read-only below a private folder, reads the folder on it, and lets it go", async () => {
+		seed();
+		const code = await restoreSelf(
+			[
+				"--share",
+				"nas.example.org:/volume1/backups",
+				"--folder",
+				"neo-backups/docker",
+				"--nfs-version",
+				"3",
+			],
+			env,
+			io(),
+			deps(),
+		);
+		expect(code).toBe(X.done);
+		expect(mounts).toHaveLength(1);
+		expect(mounts[0]).toMatchObject({
+			server: "nas.example.org",
+			export: "/volume1/backups",
+			version: "3",
+		});
+		const repoMount = restic.calls[0]?.spec.mounts.find(
+			(m) => m.target === "/repo",
+		);
+		expect(repoMount?.source).toBe(
+			join(mounts[0]?.dir as string, "neo-backups/docker"),
+		);
+		expect(unmounted).toEqual([mounts[0]?.dir]);
+	});
+
+	test("asks where the repository is when nothing was given", async () => {
+		seed();
+		answers = ["nas.example.org:/volume1/backups", ""];
+		expect(await restoreSelf([], env, io(), deps())).toBe(X.done);
+		expect(mounts[0]).toMatchObject({ export: "/volume1/backups" });
+		expect(
+			restic.calls[0]?.spec.mounts.find((m) => m.target === "/repo")?.source,
+		).toContain("neo-backups/docker");
+		answers = ["/mnt/neo/nas/repo"];
+		seed();
+		expect(await restoreSelf(["--yes"], env, io(), deps())).toBe(X.done);
+	});
+
+	test("without a terminal and without a source it says what to give", async () => {
+		const quiet = {
+			out: io().out,
+			err: io().err,
+			readRepoPassword: async () => PASSWORD,
+		};
+		expect(await restoreSelf([], env, quiet, deps())).toBe(X.usage);
+		expect(err.join("\n")).toContain("Say where the repository is");
+	});
+
+	test("a share that cannot be mounted ends with its own message and nothing is left behind", async () => {
+		const code = await restoreSelf(
+			["--share", "nas.example.org:/x"],
+			env,
+			io(),
+			deps({
+				mount: async () => {
+					throw new Error("mount.nfs: Connection timed out");
+				},
+			}),
+		);
+		expect(code).toBe(X.noRepo);
+		expect(err.join("\n")).toContain("could not be mounted");
+		expect(restic.calls).toEqual([]);
+	});
+
+	test("a wrong password, and a folder that is no repository", async () => {
+		seed();
+		password = "q".repeat(43);
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.noRepo,
+		);
+		expect(err.join("\n")).toContain("password does not open");
+		err = [];
+		restic.repo = null;
+		password = PASSWORD;
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.noRepo,
+		);
+		expect(err.join("\n")).toContain("no restic repository");
+		expect(text(paths.secretKey)).toBe("fresh key");
+	});
+
+	test("a password in the wrong form never reaches restic", async () => {
+		password = "short";
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.noRepo,
+		);
+		expect(restic.calls).toEqual([]);
+	});
+
+	test("a repository without a backup of neod, or without the chosen one", async () => {
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.noBackup,
+		);
+		expect(err.join("\n")).toContain("no backup of neod");
+		seed();
+		err = [];
+		expect(
+			await restoreSelf(
+				["--repo", "/r", "--snapshot", "deadbeef"],
+				env,
+				io(),
+				deps(),
+			),
+		).toBe(X.noBackup);
+		expect(err.join("\n")).toContain("deadbeef");
+		expect(text(paths.secretKey)).toBe("fresh key");
+	});
+
+	test("a backup that holds no database is refused by the swap and the host stays as it is", async () => {
+		restic.seed({
+			time: Date.UTC(2026, 11, 14),
+			tags: ["neo", "item:neo"],
+			paths: ["/neo-self/vault-key"],
+			files: new Map([["/neo-self/vault-key/secret.key", Buffer.from("k")]]),
+		});
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.failed,
+		);
+		expect(text(paths.secretKey)).toBe("fresh key");
+		expect(systemctl).toEqual([]);
+		expect([...out, ...err].join("\n")).toContain("no database");
+	});
+
+	test("without the restic image configured it says so", async () => {
+		const { NEO_RESTIC_IMAGE: _gone, ...without } = env;
+		expect(await restoreSelf(["--repo", "/r"], without, io(), deps())).toBe(
+			X.failed,
+		);
+		expect(err.join("\n")).toContain("NEO_RESTIC_IMAGE");
+	});
+
+	test("when neod does not come up with the restored data the old data is put back and the exit code says failed", async () => {
+		seed();
+		let starts = 0;
+		const code = await restoreSelf(
+			["--repo", "/r"],
+			env,
+			io(),
+			deps({
+				swapDeps: async () => ({
+					paths,
+					neoUid: process.getuid?.() ?? 0,
+					neoGid: process.getgid?.() ?? 0,
+					rootUid: process.getuid?.() ?? 0,
+					systemctl: async (args) => {
+						if (args[0] === "start" && args[1] === "neo.service") starts += 1;
+						return { code: 0 };
+					},
+					healthy: async () => starts > 1,
+					sleep: async () => {},
+					now: (() => {
+						let t = 0;
+						return () => (t += 50);
+					})(),
+					log: () => {},
+					settleMs: 0,
+					healthWaitMs: 100,
+					healthEveryMs: 10,
+				}),
+			}),
+		);
+		expect(code).toBe(X.failed);
+		expect(text(paths.secretKey)).toBe("fresh key");
+		expect(out.join("\n")).toContain("previous data is back");
+	});
+});

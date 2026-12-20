@@ -1,0 +1,7 @@
+# SHA-256 of https://download.docker.com/linux/debian/gpg (Docker's apt signing key, ASCII-armoured), recorded on
+# 2026-11-04 from one HTTPS download. Stage 72 checks this hash AND that the primary key fingerprint is
+# 9DC858229FC7DD38854AE2D88D81803C0EBFCD88 (Docker Release (CE deb) <docker@docker.com>, published at
+# https://docs.docker.com/engine/install/debian/) before apt is told to trust the file. When Docker re-issues the
+# key file (a new expiry or subkey) the hash changes while the fingerprint stays: compare the fingerprint against
+# Docker's documentation, then update this line.
+1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570  gpg

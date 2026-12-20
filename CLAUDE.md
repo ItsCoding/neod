@@ -1,0 +1,62 @@
+# neod
+
+neod is a self-hosted web panel for one small Linux server (Debian 13): virtual machines (libvirt), Docker stacks, files and
+shares, backups, terminals, a network and activity view, notes, an assistant. One owner signs in; a root helper does the few things
+that need root. This file is for coding agents and new contributors. If `CLAUDE.local.md` exists, read it too.
+
+## Layout
+
+pnpm monorepo, Node 26, TypeScript, Biome (tabs).
+
+- `apps/server`: Fastify + tRPC server, drizzle/better-sqlite3 database, hand-written SQL migrations in `apps/server/drizzle/`.
+- `apps/web`: React + TanStack Query, built with Vite. Features live in `apps/web/src/features/<name>/`.
+- `packages/shared`: types, zod schemas and pure logic shared by server and web.
+- `packages/host`: the host boundary (exec, libvirt, Docker, files, helper client) with a real implementation and a mock one.
+- `install/`: the installer (`install.sh`, numbered `stages/`), `verify.sh`, systemd units, the release builder, the dev target.
+- `e2e/`: Playwright specs that run against the mock host. `tests/`: unit-scripts (bash tools under vitest), fakes, real-host tests.
+- `docs/`: user and operator docs.
+
+## Dev loop (mock host)
+
+`pnpm install`, then `pnpm dev`: builds the server, runs it on :3000 on a **mock host** and Vite on :5173. The mock host fakes
+machines, containers, files, networks, disks, backups and the root helper, and keeps every folder the server writes to in a temporary
+directory, so nothing needs root and nothing outside it is touched. Features that need a real Caddy or Cloudflare account are off by
+default (see `scripts/dev.mjs`); set `NEO_FEATURES` to change the list. Look at a change in the browser before calling a UI task done.
+
+## Tests
+
+- `pnpm check`: Biome, `tsc -b`, the server test project, vitest (unit, contract) and the web tests. Run it before you commit.
+- `pnpm test`: vitest projects (`unit`, `contract`, `integration-real`). Single file: `pnpm exec vitest run <path>`.
+- Web tests read the built project references: run `pnpm exec tsc -b` before `pnpm --filter @neo/web test`.
+- e2e: `pnpm e2e '<spec>\.spec' --project=desktop` (and `--project=phone`). Never `pnpm e2e -- ...`.
+- `pnpm test:real`: starts the **dev target** (a privileged Debian 13 + systemd container, `install/dev-target/`, needs Docker) and runs
+  the real-host tests in it. The login user there is `NEO_DEV_TARGET_USER` (default `user`); personal settings go in the git-ignored
+  `install/dev-target/local.env`. The dev target is the only "real host" a test may touch.
+- Tests that assert changed copy are updated with the copy. Existing tests keep passing.
+
+## Migrations
+
+Hand-written SQL in `apps/server/drizzle/` with the next free number, a matching entry in `apps/server/drizzle/meta/_journal.json`,
+idempotent statements (`IF NOT EXISTS`), and a migration test in the style of the existing `*-migration.test.ts`. Do not generate
+migrations with drizzle-kit.
+
+## Safety rules
+
+- A test never touches a real host: no ssh to a real machine, no real Docker or libvirt outside the dev target, no real network
+  services. Use the mock host, fakes, or the dev target.
+- Anything that needs root goes through a helper operation (`apps/server/src/helper/`, called from the server through the helper
+  client). The server runs as an unprivileged service account; do not add `sudo`, setuid or a new root path outside the helper.
+- Secrets (passwords, API keys, tokens, private keys) are never logged, never put in an error message, and never sent to the browser.
+  Store them through the secret store; redact them in job output.
+- Every connection to the outside (update checks, API calls, downloads) is listed in `docs/outside-connections.md`. A change that
+  adds one updates that file.
+- Keep personal data out of the repository: use neutral values in code, tests and docs (`192.168.1.x`, `user`, `example.com`,
+  `example-tailnet.ts.net`, `neo-host`, locally administered MACs `02:00:00:00:00:xx`).
+- No new dependencies without a reason in the commit message.
+
+## Commits
+
+Small commits, Conventional Commits style: `type(scope): subject` (`feat`, `fix`, `docs`, `test`, `refactor`, `chore`), imperative,
+lower case. One concern per commit; tests and docs travel with the change they cover.
+
+If `CLAUDE.local.md` exists, read it too.

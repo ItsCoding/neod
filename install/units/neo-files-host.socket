@@ -1,0 +1,20 @@
+[Unit]
+Description=neod file service for the host (socket; a helper per connection, as the login user)
+
+[Socket]
+ListenStream=/run/neo-files/host.sock
+# The socket is the only access control (Node has no SO_PEERCRED): root:neo 0660 inside a root:neo 0750 directory means
+# root and the neo user. What the neo user may then do is what the login user may do, which the panel's own gate (login,
+# CSRF, the transport rule of the terminal) has already decided.
+SocketUser=root
+SocketGroup=neo
+SocketMode=0660
+DirectoryMode=0750
+# One service instance (neo-files-host@.service) per connection: a fresh process for every call, no state in between.
+Accept=yes
+MaxConnections=32
+# systemd makes the directory root:root (SocketGroup applies to the socket only); neo-files-roots.socket does the same.
+ExecStartPost=/usr/bin/chgrp neo /run/neo-files
+
+[Install]
+WantedBy=sockets.target

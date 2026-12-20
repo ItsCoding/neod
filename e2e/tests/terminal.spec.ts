@@ -1,0 +1,334 @@
+import type { Page } from "@playwright/test";
+import {
+	expect,
+	pinDomTerminalRenderer,
+	test,
+} from "../fixtures/mock-server.ts";
+import { appFrame, gotoApp, phoneDock } from "../fixtures/native.ts";
+import {
+	confirmWithPassword,
+	firstRunSetup,
+	PASSWORD,
+	signIn,
+	signOut,
+} from "../fixtures/session.ts";
+import { totpCode } from "../fixtures/totp.ts";
+
+const DESKTOP = { viewport: { width: 1440, height: 900 } };
+const PHONE = {
+	viewport: { width: 390, height: 844 },
+	isMobile: true,
+	hasTouch: true,
+};
+
+/** The xterm DOM renderer: one `div` per screen line. */
+const screen = (page: Page) => page.locator(".xterm-rows");
+/** A screen line that is exactly `text`: the echo of a typed command ("$ echo x") is another line. */
+const line = (page: Page, text: string) =>
+	page
+		.locator(".xterm-rows > div")
+		.filter({ hasText: new RegExp(`^${text}\\s*$`) });
+const status = (page: Page) => page.locator(".trm-status");
+
+/** Types one command line into the focused terminal and presses Enter. */
+async function run(page: Page, command: string) {
+	await page.keyboard.type(command);
+	await page.keyboard.press("Enter");
+}
+
+/** Creates a host session from the new-session dialog and waits until this page controls it. */
+async function createSession(page: Page, name: string): Promise<string> {
+	await page.goto("/terminal/new");
+	await page.getByLabel("Session name").fill(name);
+	await page.getByRole("button", { name: "Create session" }).click();
+	await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
+	await expect(status(page)).toContainText("Controller");
+	return new URL(page.url()).pathname;
+}
+
+/** Step one of a sign-in with two-factor on: the password, then the code field appears. */
+async function submitPassword(page: Page) {
+	await page.goto("/login");
+	await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+	await page.getByRole("button", { name: "Sign in" }).click();
+	await expect(page.getByLabel("Code", { exact: true })).toBeVisible();
+}
+
+// Two devices of one owner are two browser contexts, each with its own localStorage (so its own device id).
+// Both contexts are opened here, so the two-device tests run once, in the desktop project.
+test.describe("two devices, one session", () => {
+	test("desktop and phone share a session: mirror, takeover, and a closed tab reopens with its output", async ({
+		browser,
+		server,
+	}, testInfo) => {
+		test.skip(
+			testInfo.project.name !== "desktop",
+			"opens its own desktop and phone contexts",
+		);
+		const desktopContext = await browser.newContext({
+			...DESKTOP,
+			baseURL: server.baseURL,
+		});
+		const phoneContext = await browser.newContext({
+			...PHONE,
+			baseURL: server.baseURL,
+		});
+		await pinDomTerminalRenderer(desktopContext);
+		await pinDomTerminalRenderer(phoneContext);
+		const desk = await desktopContext.newPage();
+		await firstRunSetup(desk, server);
+		const path = await createSession(desk, "shared");
+		await run(desk, "echo hello");
+		await expect(line(desk, "hello")).toHaveCount(1);
+
+		// The phone opens the same session while the desktop controls it, so it attaches as a mirror.
+		const phone = await phoneContext.newPage();
+		await signIn(phone, server, PASSWORD);
+		await phone.goto(path);
+		// The phone shows no role in its status line; a mirror is the one that offers "Take over".
+		await expect(
+			phone.getByRole("button", { name: "Take over" }),
+		).toBeVisible();
+		await expect(line(phone, "hello")).toHaveCount(1);
+
+		// A mirror cannot type: the phone's keys go nowhere. The desktop's next line still reaches the mirror.
+		await phone.keyboard.type("echo mirror-typed");
+		await phone.keyboard.press("Enter");
+		await run(desk, "echo desk-line");
+		await expect(line(phone, "desk-line")).toHaveCount(1);
+		await expect(screen(phone)).not.toContainText("mirror-typed");
+
+		// Take over from the phone: the desktop is demoted to a mirror and is told the session moved.
+		await phone.getByRole("button", { name: "Take over" }).first().click();
+		await expect(phone.getByRole("button", { name: "Take over" })).toHaveCount(
+			0,
+		);
+		await expect(desk.getByText(/Session moved to/)).toBeVisible();
+		await run(phone, "echo phone-line");
+		await expect(line(phone, "phone-line")).toHaveCount(1);
+		await expect(line(desk, "phone-line")).toHaveCount(1);
+		await expect(screen(desk)).not.toContainText("mirror-typed");
+
+		// Close the desktop tab and open the session again: the earlier output is still on screen.
+		await desk.close();
+		const reopened = await desktopContext.newPage();
+		await reopened.goto(path);
+		await expect(line(reopened, "hello")).toHaveCount(1);
+		await expect(line(reopened, "phone-line")).toHaveCount(1);
+
+		await Promise.all([desktopContext.close(), phoneContext.close()]);
+	});
+
+	test("killing a session from the sessions manager ends it", async ({
+		page,
+		server,
+	}, testInfo) => {
+		test.skip(
+			testInfo.project.name !== "desktop",
+			"the sessions table is checked on desktop",
+		);
+		await firstRunSetup(page, server);
+		await createSession(page, "doomed");
+		await page.goto("/terminal/sessions");
+		await page.getByRole("button", { name: "More actions" }).first().click();
+		await page.getByRole("menuitem", { name: "Kill session…" }).click();
+		const confirm = page.getByRole("dialog", { name: /Kill “doomed”\?/ });
+		await expect(confirm).toBeVisible();
+		await confirm.getByRole("button", { name: "Kill session" }).click();
+		await expect(page.getByText("Session killed")).toBeVisible();
+		await expect(page.getByText("Ended", { exact: true })).toBeVisible();
+	});
+});
+
+test.describe("two-factor sign-in", () => {
+	// RFC 6238 appendix B, SHA-1: the secret is the ASCII "12345678901234567890".
+	test("the TOTP helper matches the RFC 6238 vectors", () => {
+		const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+		expect(totpCode(secret, 59_000)).toBe("287082");
+		expect(totpCode(secret, 1_111_111_109_000)).toBe("081804");
+		expect(totpCode(secret, 1_234_567_890_000)).toBe("005924");
+	});
+
+	test("set up, sign in with a code, and sign in once with a recovery code", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await page.goto("/settings/security");
+		await page.getByRole("button", { name: "Set up two-factor" }).click();
+		await confirmWithPassword(page);
+		const setup = page.getByRole("dialog", { name: /two-factor/i });
+		// The setup key is shown on the first step; the next step asks for the first code.
+		const secret = (
+			await setup.getByLabel("Setup key", { exact: true }).inputValue()
+		).replace(/\s/g, "");
+		await setup.getByRole("button", { name: "Next" }).click();
+		await setup.getByLabel("6-digit code").fill(totpCode(secret));
+		await setup.getByRole("button", { name: "Turn on two-factor" }).click();
+		await expect(setup.locator(".set-codes code")).toHaveCount(10);
+		const codes = await setup.locator(".set-codes code").allTextContents();
+		await setup.getByLabel("I have stored these recovery codes").check();
+		await setup.getByRole("button", { name: "Done" }).click();
+		await expect(page.getByText("Authenticator app is on")).toBeVisible();
+
+		// Setup used this time step's code, and a step is accepted once: sign in with the next step's code.
+		await signOut(page);
+		await submitPassword(page);
+		await page
+			.getByLabel("Code", { exact: true })
+			.fill(totpCode(secret, Date.now() + 30_000));
+		await page.getByRole("button", { name: "Sign in" }).click();
+		await expect(page).toHaveURL(/\/home$/);
+
+		// A recovery code signs in once; the same code is refused at the next sign-in.
+		const recovery = codes[0] ?? "";
+		await signOut(page);
+		await submitPassword(page);
+		await page.getByLabel("Code", { exact: true }).fill(recovery);
+		await page.getByRole("button", { name: "Sign in" }).click();
+		await expect(page).toHaveURL(/\/home$/);
+		await page.goto("/settings/security");
+		await expect(page.getByText("9 of 10 recovery codes left")).toBeVisible();
+		await signOut(page);
+		await submitPassword(page);
+		await page.getByLabel("Code", { exact: true }).fill(recovery);
+		await page.getByRole("button", { name: "Sign in" }).click();
+		await expect(page.getByRole("alert")).toHaveText("Invalid credentials");
+		await expect(page.getByLabel("Code", { exact: true })).toBeVisible();
+	});
+});
+
+// Native UI B2: the Terminal is one window (desktop) or one app (phone); its sessions are tabs in the title bar.
+test.describe("the Terminal in the native shell", () => {
+	test.use({
+		serverEnv: { NEO_FEATURES: "home,machines,terminal,settings,desktop" },
+	});
+
+	// The desktop cases run in the desktop project, the cases whose title says "on the phone" in the phone project.
+	test.beforeEach(({ isMobile }, testInfo) => {
+		const phone = testInfo.title.includes("on the phone");
+		test.skip(Boolean(isMobile) !== phone, "runs in the other project");
+	});
+
+	const terminalWindow = (page: Page) =>
+		page
+			.locator("section.wm-win")
+			.filter({ has: page.locator('[data-app-frame="terminal"]') });
+	const barTabs = (page: Page) =>
+		terminalWindow(page).locator(".wm-bar").getByRole("tab");
+	/** The open session is attached: the desktop status bar says who controls it, the phone's status line says connected. */
+	const connected = (page: Page) =>
+		expect(page.locator(".trm-status, .trm-pstat")).toContainText(
+			/Controller|Connected/,
+		);
+	const tiles = (page: Page) =>
+		appFrame(page, "terminal").getByRole("region", { name: "Start" });
+
+	/** Creates a session from the New session tile (or from the title bar's "+" once tabs exist), as the owner does. */
+	async function newSession(page: Page, name: string) {
+		await page
+			.getByRole("region", { name: "Start" })
+			.getByRole("link", { name: /New session/ })
+			.click();
+		const dialog = page.getByRole("dialog", { name: "New terminal session" });
+		await dialog.getByLabel("Session name").fill(name);
+		await dialog.getByRole("button", { name: "Create session" }).click();
+		await connected(page);
+	}
+
+	test("two sessions are two tabs in the title bar of one Terminal window, and closing one leaves the other", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await expect(tiles(page)).toBeVisible();
+		await expect(
+			tiles(page).getByRole("link", { name: /Files/ }),
+		).toBeVisible();
+		await expect(
+			tiles(page).getByRole("button", { name: /VS Code/ }),
+		).toBeVisible();
+
+		await newSession(page, "alpha");
+		await expect(barTabs(page)).toHaveCount(1);
+		// "+" in the title bar goes to New session over the welcome screen; the second session is a second tab
+		await terminalWindow(page)
+			.locator(".wm-bar")
+			.getByRole("link", { name: "New session" })
+			.click();
+		const dialog = page.getByRole("dialog", { name: "New terminal session" });
+		await dialog.getByLabel("Session name").fill("beta");
+		await dialog.getByRole("button", { name: "Create session" }).click();
+		await connected(page);
+		await expect(barTabs(page)).toHaveCount(2);
+		await expect(barTabs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+		await expect(terminalWindow(page)).toHaveCount(1);
+
+		// Close tab asks, and leaving the session running only takes its tab away
+		await terminalWindow(page)
+			.getByRole("button", { name: "Close beta" })
+			.click();
+		await page
+			.getByRole("button", { name: "Leave running in the background" })
+			.click();
+		await expect(barTabs(page)).toHaveCount(1);
+		await expect(barTabs(page).first()).toContainText("alpha");
+		// ...and the last one shows the welcome screen again, the session still in the list
+		await terminalWindow(page)
+			.getByRole("button", { name: "Close alpha" })
+			.click();
+		await page
+			.getByRole("button", { name: "Leave running in the background" })
+			.click();
+		await expect(tiles(page)).toBeVisible();
+		await expect(
+			appFrame(page, "terminal").getByText("alpha").first(),
+		).toBeVisible();
+		await expect(terminalWindow(page)).toHaveCount(1);
+	});
+
+	test("the welcome screen offers New session, Files and VS Code; Files opens the Files app and VS Code says why it is off", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await expect(
+			tiles(page).getByRole("link", { name: /New session/ }),
+		).toBeVisible();
+		// the feature is not switched on here: the tile is disabled and names the way to switch it on
+		const vscode = tiles(page).getByRole("button", { name: /VS Code/ });
+		await expect(vscode).toHaveAttribute("aria-disabled", "true");
+		await expect(vscode).toContainText("NEO_FEATURES");
+		await tiles(page).getByRole("link", { name: /Files/ }).click();
+		await expect(
+			page
+				.getByRole("region", { name: "Files", exact: true })
+				.and(page.locator("section.wm-win")),
+		).toBeVisible();
+		await expect(terminalWindow(page)).toBeVisible();
+	});
+
+	test("the Terminal on the phone: a session hides the dock, Back shows the sessions and the dock again", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await expect(phoneDock(page)).toBeVisible();
+		await newSession(page, "pocket");
+		// full screen: no dock, no navigation bar, the 14-key bar under the terminal
+		await expect(phoneDock(page)).toBeHidden();
+		await expect(page.locator(".nx-nav")).toHaveCount(0);
+		await expect(
+			page.getByRole("group", { name: "Terminal keys" }),
+		).toBeVisible();
+		await page.getByRole("button", { name: "Back to Sessions" }).click();
+		await expect(tiles(page)).toBeVisible();
+		await expect(phoneDock(page)).toBeVisible();
+		await expect(
+			appFrame(page, "terminal").getByText("pocket").first(),
+		).toBeVisible();
+	});
+});

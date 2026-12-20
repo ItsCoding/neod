@@ -1,0 +1,19 @@
+[Unit]
+Description=neod: turn automatic security updates on (unattended-upgrades, Debian-Security only)
+After=network-online.target
+Wants=network-online.target
+
+# Started by neo-helper (op apt.security.set, enabled true). It installs unattended-upgrades when it is missing and then
+# copies ONE file, fixed by this release and installed root-owned by stage 69, to /etc/apt/apt.conf.d. Nothing the caller
+# sends reaches it. The file allows the Debian-Security origin only, never reboots by itself and never removes packages.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LC_ALL=C LANG=C DEBIAN_FRONTEND=noninteractive
+StandardOutput=append:/var/lib/neo-apt/neo-apt-security-on.log
+StandardError=inherit
+TimeoutStartSec=20min
+ExecStartPre=/usr/bin/truncate -s 0 /var/lib/neo-apt/neo-apt-security-on.log
+ExecStart=/usr/bin/apt-get -y -q -o DPkg::Lock::Timeout=300 -o APT::Color=0 install --no-remove --no-install-recommends unattended-upgrades
+ExecStart=/usr/bin/install -m 0644 -o root -g root -- /usr/share/neo/apt/52neo-security-updates /etc/apt/apt.conf.d/52neo-security-updates

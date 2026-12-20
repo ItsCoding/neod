@@ -1,0 +1,109 @@
+[Unit]
+Description=neo-power (the NUC's power button: one press approves a new device, two presses within 2 s shut the host down)
+After=neo.service
+PartOf=neo.service
+
+# What it does (apps/server/src/power/main.ts): reads the input devices of the power button (/proc/bus/input/devices names them;
+# a NUC has two, and the firmware decides which one the button fires) and reacts to the key:
+#   - one press, and no second press within 2 s: runs /usr/local/bin/neo device approve --button (when the 2 s are over), which
+#     approves the sign-in that waits for the button. That script (install/bin/neo) is root's way to run the CLI: it re-runs
+#     itself as the neo user with runuser, so the database stays neo's and nothing here opens it as root.
+#   - two presses within 2 s: /usr/bin/systemctl poweroff (a clean shutdown); the approval is not run.
+#   The devices are read by one /usr/bin/cat per device (a pipe to Node, apps/server/src/power/service.ts): a read of an input device
+#   that Node does itself blocks in a thread of its pool, and a process with such a read cannot exit on SIGTERM (systemd waited
+#   90 s for it and then killed it). On SIGTERM the service stops the cats, drops an open press window (no approval and no
+#   poweroff on the way out) and exits 0.
+#   A press is a key-down event. Nothing is timed while the key is down: the kernel's ACPI button driver (drivers/acpi/button.c)
+#   reports key down and key up together on each ACPI notify, so a hold cannot be measured. The two devices of a NUC (PNP0C0C
+#   and LNXPWRBN) are one button: a press of the other device within 100 ms of the previous one is the same press.
+# The logind drop-in neo-power.conf makes logind ignore the key. A host without a power button: the service logs "no power
+# button" and exits 0, and Restart=on-failure leaves it stopped. A VM gets neither the unit nor the drop-in (stage 61): its power button is
+# the hypervisor's way to ask for a clean shutdown.
+# PartOf=neo.service: a stop or restart of neo stops or restarts it too (the installer and the update stop neo to swap the
+# release, and this process must run the new code); install stage 61 and install/update/run.sh start it again. After=neo.service:
+# the database is migrated by neo's first start, and the CLI needs the tables. With the state lock the drop-in of install/state-lock
+# (units.list) makes it wait for the unlock, as neo.service does: its database is on the encrypted volume.
+#
+# The sandbox is the smallest that lets the two commands above run; each line says why. The service is root because the input
+# devices are root:input and systemctl poweroff is root's; nothing else about it needs root.
+#   - CapabilityBoundingSet=CAP_SETUID CAP_SETGID and AmbientCapabilities=CAP_SETUID CAP_SETGID: only what runuser needs to become
+#     the neo user (setgroups and setgid for the groups of the account, setuid for the user). An empty set would break the approve
+#     command. AmbientCapabilities is NOT redundant next to the bounding set: with User= set and a system call filter, systemd
+#     (src/core/exec-invoke.c, keep_seccomp_privileges) drops CAP_SETUID from the permitted set after it changes to the user, unless
+#     the cap is in AmbientCapabilities (CAP_SETGID is not touched). Without the ambient line this root process has only
+#     CAP_SETGID (CapPrm 0x40) and runuser fails with EPERM at setuid, even though the bounding set allows it. The ambient set can only
+#     hold caps of the bounding set, so nothing outside it is granted. The neo process that runuser starts has no permitted, effective
+#     or ambient caps (the change of user clears them); CapInh in its /proc/<pid>/status still shows the two caps, which is inert
+#     under NoNewPrivileges. Root without CAP_DAC_OVERRIDE still opens the devices (mode 0660, owner root) and still
+#     talks to systemd and logind (sockets, mode 0600 root and 0666); systemctl poweroff asks systemd to do the shutdown, so it
+#     needs no CAP_SYS_BOOT here. The two capabilities do let this service's own Node process become any user: it is root
+#     already, and the code is a state machine of about 100 lines that takes no input except the key events.
+#   - NoNewPrivileges=yes: no setuid file gets more than it has. runuser is not setuid when root runs it; it uses CAP_SETUID.
+#   - the system call filter is @system-service, which includes @setuid (setuid, setgid, setgroups, ... that runuser calls),
+#     @resources and @keyring (PAM's pam_limits and pam_keyinit in runuser's PAM stack) and capset. neo-helper.service takes
+#     @privileged out; here that would take out setuid, which runuser must call (@privileged lists it by name), so it stays in,
+#     and the capability set above already makes the rest of @privileged fail with EPERM. SystemCallErrorNumber=EPERM: a
+#     refused call is an error, not SIGSYS, which would kill Node.
+#   - ProtectSystem=strict makes the whole file system read-only, and ReadWritePaths=/var/lib/neo opens the one folder the neo
+#     CLI writes: the database (neo.db and its -wal and -shm) is there. The same path as neo.service; no other folder is writable.
+#     Without the state lock /var/lib/neo exists from install stage 20; with it, the binds unit mounts it before this service.
+#   - PrivateDevices=no with DevicePolicy=closed and DeviceAllow=char-input r: the real /dev is visible (the input devices are not in
+#     a private /dev), and the control group lets the service open only the standard pseudo devices (null, zero, full, random,
+#     urandom, tty, ptmx) and read the character devices of the "input" group of /proc/devices. It can neither write to them
+#     nor open a disk, a terminal or a USB device.
+#   - ProtectProc=invisible (and no ProcSubset=pid, which would hide /proc/bus/input/devices); ProtectKernelTunables=yes keeps
+#     /proc/bus readable.
+#   - PrivateNetwork=yes and RestrictAddressFamilies=AF_UNIX: no network. systemctl talks to systemd and logind over unix
+#     sockets, which are files and stay reachable. The neo CLI only reads and writes the database.
+#   - ProtectHome=yes: the neo user's home is /var/lib/neo, not /home. PrivateTmp=yes, UMask=0077: the files the CLI creates next
+#     to the database are neo's and private, as under neo.service.
+#   - MemoryMax and TasksMax: Node (about 50 MB), one /usr/bin/cat per input device and, for a moment, the CLI's Node as a further process.
+# Checked on a real host (systemd 257, Debian 13): with this sandbox and AmbientCapabilities, `neo device list` runs under
+# the unit (the start-up self-check passes). Not checked yet: a real press.
+# If a press or the self-check logs a failure with EPERM, first read CapPrm in /proc/<pid>/status of the runuser process: CAP_SETUID
+# (0x80) missing there means the ambient set is gone (that was the cause once); journalctl -u neo-power names the failing call.
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/power/main.js
+Restart=on-failure
+RestartSec=2
+# The service exits 0 on SIGTERM within a moment; this is only the safety net, instead of the default 90 s that every restart of neo,
+# every update and every shutdown would wait if the process hung (PartOf=neo.service).
+TimeoutStopSec=10
+UMask=0077
+
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/neo
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=char-input r
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+SystemCallArchitectures=native
+# Not MemoryDenyWriteExecute: Node's JIT needs writable and executable memory.
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

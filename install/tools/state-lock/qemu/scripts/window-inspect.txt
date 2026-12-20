@@ -1,0 +1,24 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+mkdir -p /mnt/r /mnt/s
+mount ${SSD}1 /mnt/r && echo mounted-root
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount -o ro /dev/mapper/neo-staging /mnt/s && echo mounted-usb
+echo "=== 91: LUKS parameters of the USB volume"; cryptsetup luksDump $USB | grep -E "Version|cipher:|PBKDF|Memory|Time cost|Threads|Keyslots|^  [0-9]+: " | head -16; cat /mnt/s/conversion.env | grep -v "^PASS"
+echo "=== markers"; cat /mnt/s/window.open; cat /mnt/r/etc/neo/conversion-window
+echo "=== 142: hold-back drop-ins of every unit of units.list that has a unit file on the root"
+n=0; m=0; for u in $(awk '$1 !~ /^#/ && NF { print $1 }' /mnt/s/neo-install/state-lock/units.list); do f=$(ls /mnt/r/usr/lib/systemd/system/$u /mnt/r/etc/systemd/system/$u 2>/dev/null | head -1); if [ -n "$f" ]; then n=$((n+1)); if [ -f /mnt/r/etc/systemd/system/$u.d/48-neo-conversion-window.conf ]; then m=$((m+1)); else echo "NO HOLD-BACK: $u"; fi; fi; done; echo "CHECK units with a unit file: $n, held back: $m"
+for u in neo.service docker.service containerd.service libvirtd.service; do ls /mnt/r/etc/systemd/system/$u.d/48-neo-conversion-window.conf; done
+cat /mnt/r/etc/systemd/system/neo.service.d/48-neo-conversion-window.conf
+echo "=== 141: list-unit-files on the real root"
+cd /mnt/r/etc/systemd/system && ln -s /dev/null zz-masked.service && ln -s /nonexistent/zz.service zz-dangling.service && mkdir -p zz-donly.service.d && cd /
+mount --bind /dev /mnt/r/dev; mount -t proc proc /mnt/r/proc
+for u in docker.service neo.service neo-files-host@.service zz-masked.service zz-dangling.service zz-donly.service zz-none.service; do echo "--- $u"; systemctl --root=/mnt/r list-unit-files --no-legend --full -- $u; echo "live-rc=$?"; chroot /mnt/r systemctl list-unit-files --no-legend --full -- $u; echo "chroot-rc=$?"; done
+echo "--- systemctl cat of the masked unit in the chroot"; chroot /mnt/r systemctl cat zz-masked.service; echo "cat-rc=$?"
+echo "=== neo_unit_installed on each"
+. /mnt/s/neo-install/state-lock/rewire.sh
+for u in docker.service neo.service neo-files-host@.service zz-masked.service zz-dangling.service zz-donly.service zz-none.service; do if neo_unit_installed $u /mnt/r; then echo "installed $u"; else echo "NOT installed $u"; fi; done
+echo "=== cleanup"
+rm -rf /mnt/r/etc/systemd/system/zz-masked.service /mnt/r/etc/systemd/system/zz-dangling.service /mnt/r/etc/systemd/system/zz-donly.service.d
+umount /mnt/r/proc /mnt/r/dev
+umount /mnt/s /mnt/r; cryptsetup close neo-staging; echo cleaned

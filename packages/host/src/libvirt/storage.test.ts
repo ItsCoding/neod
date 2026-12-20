@@ -1,0 +1,763 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, test } from "vitest";
+import type { HostExec } from "../ports.js";
+import { createDomains } from "./domains.js";
+import { createStorage, parseVolumeNames, parseVolumeXml } from "./storage.js";
+import { createVirsh } from "./virsh.js";
+
+const fixture = (name: string) =>
+	readFileSync(
+		new URL(`../../test/fixtures/libvirt/${name}`, import.meta.url),
+		"utf8",
+	);
+
+type Reply = { code?: number; stdout?: string; stderr?: string };
+
+function scripted(table: Record<string, Reply | ((input?: string) => Reply)>) {
+	const calls: { args: string[]; input?: string }[] = [];
+	const exec: HostExec = async (_file, args, opts) => {
+		const command = args.slice(2);
+		calls.push({ args: command, input: opts?.input });
+		const hit = table[command.join(" ")];
+		if (hit === undefined)
+			return {
+				code: 1,
+				stdout: "",
+				stderr: `error: unscripted: ${command.join(" ")}`,
+			};
+		const reply = typeof hit === "function" ? hit(opts?.input) : hit;
+		return {
+			code: reply.code ?? 0,
+			stdout: reply.stdout ?? "",
+			stderr: reply.stderr ?? "",
+		};
+	};
+	const virsh = createVirsh(exec);
+	return { storage: createStorage(virsh, createDomains(virsh)), calls, exec };
+}
+
+const MIB = 2 ** 20;
+const names = (calls: { args: string[] }[]) =>
+	calls.map((c) => c.args.join(" "));
+
+describe("parsers", () => {
+	test("vol-list rows become volume names, odd names are skipped", () => {
+		expect(parseVolumeNames(fixture("vol-list.txt"))).toEqual([
+			"fx-linux-disk0.qcow2",
+			"fx-win11-disk0.qcow2",
+			"fx-win11-disk1.qcow2",
+		]);
+		expect(
+			parseVolumeNames(
+				" Name   Path\n-----\n -x.iso   /p/-x.iso\n a.iso   /p/a.iso\n a..b.iso   /p/a..b.iso\n",
+			),
+		).toEqual(["a.iso"]);
+	});
+
+	test("vol-dumpxml gives format, sizes, path and mtime", () => {
+		expect(parseVolumeXml(fixture("vol-dumpxml.xml"))).toEqual({
+			name: "fx-linux-disk0.qcow2",
+			path: "/var/lib/libvirt/images/neo-vms/fx-linux-disk0.qcow2",
+			format: "qcow2",
+			capacityBytes: 67108864,
+			allocationBytes: 200704,
+			mtime: 1793326434799,
+		});
+	});
+
+	test("an unreadable volume is INTERNAL", () => {
+		expect(() => parseVolumeXml("<volume/>")).toThrowError(
+			expect.objectContaining({ code: "INTERNAL" }),
+		);
+	});
+});
+
+describe("pools", () => {
+	test("reads the state and the sizes of the neod pools", async () => {
+		const { storage, calls } = scripted({
+			"pool-list --all": { stdout: fixture("pool-list.txt") },
+			"pool-info --pool neo-iso --bytes": {
+				stdout: fixture("pool-info.txt").replace("neo-vms", "neo-iso"),
+			},
+			"pool-info --pool neo-vms --bytes": { stdout: fixture("pool-info.txt") },
+		});
+		const pools = await storage.pools();
+		expect(pools).toEqual([
+			{
+				name: "neo-iso",
+				path: "/var/lib/libvirt/images/neo-iso",
+				active: true,
+				capacityBytes: 67317051392,
+				allocationBytes: 64483737600,
+				availableBytes: 2833313792,
+			},
+			{
+				name: "neo-vms",
+				path: "/var/lib/libvirt/images/neo-vms",
+				active: true,
+				capacityBytes: 67317051392,
+				allocationBytes: 64483737600,
+				availableBytes: 2833313792,
+			},
+		]);
+		expect(names(calls)).toContain("pool-info --pool neo-vms --bytes");
+	});
+
+	test("pools with refresh runs pool-refresh before pool-info, without it does not", async () => {
+		const table = {
+			"pool-list --all": { stdout: " neo-vms   active   yes\n" },
+			"pool-refresh --pool neo-vms": { stdout: "" },
+			"pool-info --pool neo-vms --bytes": { stdout: fixture("pool-info.txt") },
+		};
+		const plain = scripted(table);
+		await plain.storage.pools();
+		expect(names(plain.calls)).not.toContain("pool-refresh --pool neo-vms");
+		const fresh = scripted(table);
+		await fresh.storage.pools({ refresh: true });
+		const order = names(fresh.calls);
+		expect(order.indexOf("pool-refresh --pool neo-vms")).toBeGreaterThan(-1);
+		expect(order.indexOf("pool-refresh --pool neo-vms")).toBeLessThan(
+			order.indexOf("pool-info --pool neo-vms --bytes"),
+		);
+	});
+
+	test("pools with refresh leaves the NAS pool alone (a hung mount must not stall every check)", async () => {
+		const { storage, calls } = scripted({
+			"pool-list --all": {
+				stdout: " neo-vms   active   yes\n neo-nas   active   yes\n",
+			},
+			"pool-refresh --pool neo-vms": { stdout: "" },
+			"pool-info --pool neo-vms --bytes": { stdout: fixture("pool-info.txt") },
+			"pool-info --pool neo-nas --bytes": { stdout: fixture("pool-info.txt") },
+			"pool-dumpxml --pool neo-nas": {
+				stdout: "<pool><target><path>/srv/nas</path></target></pool>",
+			},
+		});
+		await storage.pools({ refresh: true });
+		expect(names(calls)).toContain("pool-refresh --pool neo-vms");
+		expect(names(calls)).not.toContain("pool-refresh --pool neo-nas");
+	});
+
+	test("an inactive pool is reported inactive", async () => {
+		const { storage } = scripted({
+			"pool-list --all": { stdout: " neo-vms   inactive   yes\n" },
+			"pool-info --pool neo-vms --bytes": {
+				stdout:
+					"State:          inactive\nCapacity:       0\nAllocation:     0\nAvailable:      0\n",
+			},
+		});
+		expect((await storage.pools())[0]?.active).toBe(false);
+	});
+});
+
+describe("setNasPools", () => {
+	const pools = (rows: string) => ({
+		"pool-list --all": { stdout: rows },
+	});
+	const dump = (path: string) => ({
+		stdout: `<pool><target><path>${path}</path></target></pool>`,
+	});
+	const sub = "neo-nas-0a1b2c3d";
+
+	test("defines a directory pool per folder, sets autostart and starts it", async () => {
+		const { storage, calls } = scripted({
+			...pools(" neo-vms   active   yes\n"),
+			"pool-define-as --name neo-nas --type dir --target /mnt/neo/nas/isos": {},
+			"pool-autostart --pool neo-nas": {},
+			"pool-start --pool neo-nas": {},
+			[`pool-define-as --name ${sub} --type dir --target /mnt/neo/nas/isos/linux`]:
+				{},
+			[`pool-autostart --pool ${sub}`]: {},
+			[`pool-start --pool ${sub}`]: {},
+		});
+		await storage.setNasPools([
+			{ pool: "neo-nas", path: "/mnt/neo/nas/isos" },
+			{ pool: sub as never, path: "/mnt/neo/nas/isos/linux" },
+		]);
+		expect(names(calls)).toEqual([
+			"pool-list --all",
+			"pool-define-as --name neo-nas --type dir --target /mnt/neo/nas/isos",
+			"pool-autostart --pool neo-nas",
+			"pool-start --pool neo-nas",
+			`pool-define-as --name ${sub} --type dir --target /mnt/neo/nas/isos/linux`,
+			`pool-autostart --pool ${sub}`,
+			`pool-start --pool ${sub}`,
+		]);
+	});
+
+	test("a pool that is wanted unchanged is left alone", async () => {
+		const { storage, calls } = scripted({
+			...pools(" neo-vms   active   yes\n neo-nas   active   yes\n"),
+			"pool-dumpxml --pool neo-nas": dump("/mnt/neo/nas/isos"),
+		});
+		await storage.setNasPools([{ pool: "neo-nas", path: "/mnt/neo/nas/isos" }]);
+		expect(names(calls)).toEqual([
+			"pool-list --all",
+			"pool-dumpxml --pool neo-nas",
+		]);
+	});
+
+	test("a changed path destroys and undefines the old pool first; the files are never touched", async () => {
+		const { storage, calls } = scripted({
+			...pools(" neo-vms   active   yes\n neo-nas   active   yes\n"),
+			"pool-dumpxml --pool neo-nas": dump("/mnt/neo/nas/old"),
+			"pool-destroy --pool neo-nas": {},
+			"pool-undefine --pool neo-nas": {},
+			"pool-define-as --name neo-nas --type dir --target /mnt/other": {},
+			"pool-autostart --pool neo-nas": {},
+			"pool-start --pool neo-nas": {},
+		});
+		await storage.setNasPools([{ pool: "neo-nas", path: "/mnt/other" }]);
+		const order = names(calls);
+		expect(order.indexOf("pool-destroy --pool neo-nas")).toBeLessThan(
+			order.indexOf("pool-undefine --pool neo-nas"),
+		);
+		expect(order.indexOf("pool-undefine --pool neo-nas")).toBeLessThan(
+			order.indexOf(
+				"pool-define-as --name neo-nas --type dir --target /mnt/other",
+			),
+		);
+		// no build, no delete of anything
+		expect(order.some((c) => /build|delete|vol-/.test(c))).toBe(false);
+	});
+
+	test("pools that are no longer wanted are removed, an inactive one is only undefined; neo-vms is never touched", async () => {
+		const { storage, calls } = scripted({
+			...pools(
+				` neo-vms   active   yes\n neo-nas   inactive   yes\n ${sub}   active   yes\n`,
+			),
+			"pool-undefine --pool neo-nas": {},
+			[`pool-destroy --pool ${sub}`]: {},
+			[`pool-undefine --pool ${sub}`]: {},
+		});
+		await storage.setNasPools([]);
+		expect(names(calls)).toEqual([
+			"pool-list --all",
+			"pool-undefine --pool neo-nas",
+			`pool-destroy --pool ${sub}`,
+			`pool-undefine --pool ${sub}`,
+		]);
+	});
+
+	test("an empty list without NAS pools does nothing", async () => {
+		const { storage, calls } = scripted(pools(" neo-vms   active   yes\n"));
+		await storage.setNasPools([]);
+		expect(names(calls)).toEqual(["pool-list --all"]);
+	});
+
+	test("a pool that cannot start is undefined again", async () => {
+		const { storage, calls } = scripted({
+			...pools(""),
+			"pool-define-as --name neo-nas --type dir --target /srv/nas": {},
+			"pool-autostart --pool neo-nas": {},
+			"pool-start --pool neo-nas": {
+				code: 1,
+				stderr:
+					"error: Failed to start pool neo-nas\nerror: cannot open directory\n",
+			},
+			"pool-undefine --pool neo-nas": {},
+		});
+		await expect(
+			storage.setNasPools([{ pool: "neo-nas", path: "/srv/nas" }]),
+		).rejects.toThrow();
+		expect(names(calls).at(-1)).toBe("pool-undefine --pool neo-nas");
+	});
+
+	test.each([
+		"relative/path",
+		"/srv/../etc",
+		"/srv/nas/",
+		"/srv//nas",
+		"-rf",
+		"/srv/na\ns",
+		"/srv/<x>",
+		"",
+	])("the path %j is INVALID before virsh is called", async (path) => {
+		const { storage, calls } = scripted({});
+		await expect(
+			storage.setNasPools([{ pool: "neo-nas", path }]),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(calls).toHaveLength(0);
+	});
+
+	test.each(["neo-vms", "neo-iso", "neo-nas-xyz", "neo-nas-0A1B2C3D"])(
+		"the pool name %j is not a NAS pool and is refused before virsh is called",
+		async (pool) => {
+			const { storage, calls } = scripted({});
+			await expect(
+				storage.setNasPools([{ pool: pool as never, path: "/mnt/neo/nas" }]),
+			).rejects.toMatchObject({ code: "INVALID" });
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	test("a pool listed twice is refused", async () => {
+		const { storage, calls } = scripted({});
+		await expect(
+			storage.setNasPools([
+				{ pool: "neo-nas", path: "/mnt/neo/a" },
+				{ pool: "neo-nas", path: "/mnt/neo/b" },
+			]),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(calls).toHaveLength(0);
+	});
+
+	test("volumes of a NAS pool are not re-read unless asked; other pools always are", async () => {
+		const { storage, calls } = scripted({
+			"vol-list --pool neo-nas": { stdout: " Name  Path\n------\n" },
+			"pool-refresh --pool neo-nas": {},
+			"pool-refresh --pool neo-iso": {},
+			"vol-list --pool neo-iso": { stdout: " Name  Path\n------\n" },
+		});
+		await storage.volumes("neo-nas");
+		expect(names(calls)).not.toContain("pool-refresh --pool neo-nas");
+		await storage.volumes("neo-nas", { refresh: true });
+		expect(names(calls)).toContain("pool-refresh --pool neo-nas");
+		await storage.volumes("neo-iso");
+		expect(names(calls)).toContain("pool-refresh --pool neo-iso");
+	});
+});
+
+describe("volume commands", () => {
+	test("volumes refreshes the pool, lists it and dumps every volume", async () => {
+		const { storage, calls } = scripted({
+			"pool-refresh --pool neo-vms": {},
+			"vol-list --pool neo-vms": { stdout: fixture("vol-list.txt") },
+			"vol-dumpxml --pool neo-vms --vol fx-linux-disk0.qcow2": {
+				stdout: fixture("vol-dumpxml.xml"),
+			},
+			"vol-dumpxml --pool neo-vms --vol fx-win11-disk0.qcow2": {
+				code: 1,
+				stderr:
+					"error: failed to get vol 'x'\nerror: Storage volume not found\n",
+			},
+			"vol-dumpxml --pool neo-vms --vol fx-win11-disk1.qcow2": {
+				stdout: fixture("vol-dumpxml.xml"),
+			},
+		});
+		const volumes = await storage.volumes("neo-vms");
+		expect(volumes).toHaveLength(2);
+		expect(names(calls)[0]).toBe("pool-refresh --pool neo-vms");
+	});
+
+	test("createVolume: exact argv, qcow2 is thin (no --prealloc-metadata: with libvirt 11 it allocates the whole capacity), raw does not", async () => {
+		const { storage, calls } = scripted({
+			"vol-create-as --pool neo-vms --name a.qcow2 --capacity 16777216b --format qcow2":
+				{},
+			"vol-create-as --pool neo-iso --name a.iso --capacity 1048576b --format raw":
+				{},
+		});
+		await storage.createVolume("neo-vms", "a.qcow2", 16 * MIB, "qcow2");
+		await storage.createVolume("neo-iso", "a.iso", MIB, "raw");
+		expect(calls).toHaveLength(2);
+	});
+
+	test("createVolume of an existing volume is CONFLICT", async () => {
+		const { storage } = scripted({
+			"vol-create-as --pool neo-vms --name a.qcow2 --capacity 16777216b --format qcow2":
+				{
+					code: 1,
+					stderr:
+						"error: Failed to create vol a.qcow2\nerror: storage volume 'a.qcow2' exists already\n",
+				},
+		});
+		await expect(
+			storage.createVolume("neo-vms", "a.qcow2", 16 * MIB, "qcow2"),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+	});
+
+	test("deleteVolume, cloneVolume, uploadVolume and downloadVolume: exact argv", async () => {
+		const { storage, calls } = scripted({
+			"vol-delete --pool neo-vms --vol a.qcow2": {},
+			"vol-clone --pool neo-vms --vol a.qcow2 --newname b.qcow2": {},
+			"vol-upload --pool neo-iso --vol a.iso --file /var/lib/neo/uploads/x.part --sparse":
+				{},
+			"vol-download --pool neo-iso --vol a.iso --file /var/lib/neo/exports/a.iso --sparse":
+				{},
+		});
+		await storage.deleteVolume("neo-vms", "a.qcow2");
+		await storage.cloneVolume("neo-vms", "a.qcow2", "b.qcow2");
+		await storage.uploadVolume(
+			"neo-iso",
+			"a.iso",
+			"/var/lib/neo/uploads/x.part",
+		);
+		await storage.downloadVolume(
+			"neo-iso",
+			"a.iso",
+			"/var/lib/neo/exports/a.iso",
+		);
+		expect(calls).toHaveLength(4);
+	});
+
+	test("convertVolume sends the XML on stdin", async () => {
+		const { storage, calls } = scripted({
+			"vol-create-from --pool neo-vms --file /dev/stdin --inputpool neo-iso --vol a.img":
+				{},
+		});
+		await storage.convertVolume(
+			{ pool: "neo-iso", volume: "a.img" },
+			{ pool: "neo-vms", volume: "m-disk0.qcow2", format: "qcow2" },
+		);
+		expect(calls[0]?.input).toBe(
+			"<volume><name>m-disk0.qcow2</name><target><format type='qcow2'/></target></volume>",
+		);
+	});
+
+	test("resizeVolume grows with an absolute size", async () => {
+		const { storage, calls } = scripted({
+			"vol-info --pool neo-vms --vol a.qcow2 --bytes": {
+				stdout: `Capacity:       ${16 * MIB} bytes\nAllocation:     4096 bytes\n`,
+			},
+			"vol-resize --pool neo-vms --vol a.qcow2 --capacity 33554432b": {},
+		});
+		await storage.resizeVolume("neo-vms", "a.qcow2", 32 * MIB);
+		expect(names(calls)).toEqual([
+			"vol-info --pool neo-vms --vol a.qcow2 --bytes",
+			"vol-resize --pool neo-vms --vol a.qcow2 --capacity 33554432b",
+		]);
+		expect(names(calls).join(" ")).not.toMatch(/--shrink|--delta/);
+	});
+
+	test.each([16 * MIB, 8 * MIB])(
+		"resizeVolume to %d bytes is INVALID and never resizes",
+		async (size) => {
+			const { storage, calls } = scripted({
+				"vol-info --pool neo-vms --vol a.qcow2 --bytes": {
+					stdout: `Capacity:       ${16 * MIB} bytes\nAllocation:     4096 bytes\n`,
+				},
+			});
+			await expect(
+				storage.resizeVolume("neo-vms", "a.qcow2", size),
+			).rejects.toMatchObject({
+				code: "INVALID",
+			});
+			expect(names(calls).some((c) => c.startsWith("vol-resize"))).toBe(false);
+		},
+	);
+
+	test.each([
+		"-x.qcow2",
+		"../x.qcow2",
+		"a b.qcow2",
+		"a\nb.qcow2",
+		"a'b.qcow2",
+		"$(x).qcow2",
+		"x".repeat(201),
+	])(
+		"hostile volume name %j is INVALID before anything runs",
+		async (hostile) => {
+			const { storage, calls } = scripted({});
+			const attempts = [
+				storage.createVolume("neo-vms", hostile, MIB, "qcow2"),
+				storage.deleteVolume("neo-vms", hostile),
+				storage.resizeVolume("neo-vms", hostile, MIB),
+				storage.cloneVolume("neo-vms", hostile, "ok.qcow2"),
+				storage.cloneVolume("neo-vms", "ok.qcow2", hostile),
+				storage.convertVolume(
+					{ pool: "neo-vms", volume: hostile },
+					{ pool: "neo-vms", volume: "ok.qcow2", format: "raw" },
+				),
+				storage.convertVolume(
+					{ pool: "neo-vms", volume: "ok.qcow2" },
+					{ pool: "neo-vms", volume: hostile, format: "raw" },
+				),
+				storage.uploadVolume("neo-vms", hostile, "/tmp/x"),
+				storage.downloadVolume("neo-vms", hostile, "/tmp/x"),
+			];
+			for (const attempt of attempts)
+				await expect(attempt).rejects.toMatchObject({ code: "INVALID" });
+			expect(calls).toHaveLength(0);
+		},
+	);
+
+	test.each([
+		"-x",
+		"relative/path",
+		"../etc/shadow",
+		"/tmp/../etc/shadow",
+		"/tmp//x",
+		"/tmp/./x",
+		"/tmp/x/",
+		"/",
+		"/tmp/a\nb",
+		`/${"x".repeat(5000)}`,
+	])("host file %j is INVALID before anything runs", async (file) => {
+		const { storage, calls } = scripted({});
+		await expect(
+			storage.uploadVolume("neo-vms", "ok.qcow2", file),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		await expect(
+			storage.downloadVolume("neo-vms", "ok.qcow2", file),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(calls).toHaveLength(0);
+	});
+
+	test("an unknown pool, a zero size and an unknown format are INVALID", async () => {
+		const { storage, calls } = scripted({});
+		await expect(storage.volumes("neo-x" as never)).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		await expect(
+			storage.createVolume("neo-vms", "a.qcow2", 0, "qcow2"),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		await expect(
+			storage.createVolume("neo-vms", "a.qcow2", 1.5, "qcow2"),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		await expect(
+			storage.createVolume("neo-vms", "a.qcow2", MIB, "vmdk" as never),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(calls).toHaveLength(0);
+	});
+});
+
+describe("deleteMachine", () => {
+	const UUID = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61";
+	const OTHER = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a99";
+	const xmlOf = (
+		name: string,
+		uuid: string,
+		disk: string,
+		cd?: string,
+	) => `<domain type='qemu'><name>${name}</name><uuid>${uuid}</uuid><memory>1</memory><vcpu>1</vcpu><devices>
+<disk type='volume' device='disk'><driver name='qemu' type='qcow2'/><source pool='neo-vms' volume='${disk}'/><target dev='vda' bus='virtio'/></disk>
+${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><source pool='neo-iso' volume='${cd}'/><target dev='sda' bus='sata'/><readonly/></disk>` : ""}
+</devices></domain>`;
+	const listOf = (rows: [string, string][]) =>
+		rows.map(([u, n]) => `${u} ${n}\n`).join("");
+	const volList = (pool: string, vols: string[]) =>
+		` Name   Path\n-----\n${vols.map((v) => ` ${v}   /var/lib/libvirt/images/${pool}/${v}\n`).join("")}`;
+
+	function scenario(opts: { state?: string; sharedPrimary?: boolean } = {}) {
+		const deleted: string[] = [];
+		const table: Record<string, Reply> = {
+			"domstate --domain dev-01 --reason": {
+				stdout: `${opts.state ?? "shut off (unknown)"}\n`,
+			},
+			"dumpxml --domain dev-01 --inactive": {
+				stdout: xmlOf("dev-01", UUID, "dev-01-disk0.qcow2", "debian.iso"),
+			},
+			"destroy --domain dev-01": {},
+			"undefine --domain dev-01 --nvram --tpm --snapshots-metadata --checkpoints-metadata --managed-save":
+				{},
+			// The remaining domain keeps using one overlay of dev-01's chain.
+			"list --all --uuid --name": { stdout: listOf([[OTHER, "other"]]) },
+			[`dumpxml --domain ${OTHER} --inactive`]: {
+				stdout: xmlOf("other", OTHER, "other-disk0.qcow2"),
+			},
+			[`dumpxml --domain ${OTHER}`]: {
+				stdout: xmlOf(
+					"other",
+					OTHER,
+					opts.sharedPrimary ? "dev-01-disk0.qcow2" : "dev-01-disk0.1793313999",
+				),
+			},
+			"pool-refresh --pool neo-vms": {},
+			"pool-refresh --pool neo-iso": {},
+			"vol-list --pool neo-vms": {
+				stdout: volList("neo-vms", [
+					"dev-01-disk0.qcow2",
+					"dev-01-disk0.1793313026",
+					"dev-01-disk0.1793313999",
+					"dev-01-disk0.before-docker.qcow2",
+					"dev-01-disk0-extra.qcow2",
+					"dev-011-disk0.1793313026",
+					"other-disk0.qcow2",
+				]),
+			},
+			"vol-list --pool neo-iso": {
+				stdout: volList("neo-iso", [
+					"debian.iso",
+					"debian.1793313028",
+					"debian.1793313029",
+					"other.1793313028",
+				]),
+			},
+		};
+		for (const v of [
+			"dev-01-disk0.qcow2",
+			"dev-01-disk0.1793313026",
+			"dev-01-disk0.before-docker.qcow2",
+		])
+			table[`vol-delete --pool neo-vms --vol ${v}`] = {};
+		if (opts.sharedPrimary)
+			table["vol-delete --pool neo-vms --vol dev-01-disk0.1793313999"] = {};
+		for (const v of ["debian.1793313028", "debian.1793313029"])
+			table[`vol-delete --pool neo-iso --vol ${v}`] = {};
+		const s = scripted(table);
+		return { ...s, deleted };
+	}
+
+	test("with deleteDisks it removes the disk, revert overlays and CD overlays nobody uses, and keeps the ones another domain uses", async () => {
+		const { storage, calls } = scenario();
+		await storage.deleteMachine("dev-01", { deleteDisks: true });
+		const deleted = names(calls).filter((c) => c.startsWith("vol-delete"));
+		expect(deleted.sort()).toEqual(
+			[
+				"vol-delete --pool neo-vms --vol dev-01-disk0.qcow2",
+				"vol-delete --pool neo-vms --vol dev-01-disk0.1793313026",
+				"vol-delete --pool neo-vms --vol dev-01-disk0.before-docker.qcow2",
+				"vol-delete --pool neo-iso --vol debian.1793313028",
+				"vol-delete --pool neo-iso --vol debian.1793313029",
+			].sort(),
+		);
+		// The in-use overlay, the shared base name, a longer machine name and the library image stay.
+		expect(deleted.join(" ")).not.toContain("1793313999");
+		expect(deleted.join(" ")).not.toContain("dev-011");
+		expect(deleted.join(" ")).not.toContain("extra");
+		expect(deleted.join(" ")).not.toContain("--vol debian.iso");
+		expect(deleted.join(" ")).not.toContain("other.");
+	});
+
+	test("a machine with external snapshots: the overlay it runs on, the image under it and the memory files go (L9)", async () => {
+		const overlay = "dev-01-disk0.s1.qcow2";
+		const table: Record<string, Reply> = {
+			"domstate --domain dev-01 --reason": { stdout: "shut off (unknown)\n" },
+			"dumpxml --domain dev-01 --inactive": {
+				stdout: xmlOf("dev-01", UUID, overlay),
+			},
+			"undefine --domain dev-01 --nvram --tpm --snapshots-metadata --checkpoints-metadata --managed-save":
+				{},
+			"list --all --uuid --name": { stdout: listOf([[OTHER, "other"]]) },
+			[`dumpxml --domain ${OTHER} --inactive`]: {
+				stdout: xmlOf("other", OTHER, "other-disk0.raw"),
+			},
+			[`dumpxml --domain ${OTHER}`]: {
+				stdout: xmlOf("other", OTHER, "other-disk0.raw"),
+			},
+			[`vol-dumpxml --pool neo-vms --vol ${overlay}`]: {
+				stdout:
+					"<volume><name>x</name><backingStore><path>/var/lib/libvirt/images/neo-vms/dev-01-disk0.raw</path><format type='raw'/></backingStore></volume>",
+			},
+			"vol-dumpxml --pool neo-vms --vol dev-01-disk0.raw": {
+				stdout: "<volume><name>x</name></volume>",
+			},
+			"pool-refresh --pool neo-vms": {},
+			"vol-list --pool neo-vms": {
+				stdout: volList("neo-vms", [
+					overlay,
+					"dev-01-disk0.raw",
+					"dev-01.s1.mem",
+					"dev-01.live.mem",
+					"dev-011.s1.mem",
+					"other-disk0.raw",
+				]),
+			},
+		};
+		for (const v of [
+			overlay,
+			"dev-01-disk0.raw",
+			"dev-01.s1.mem",
+			"dev-01.live.mem",
+		])
+			table[`vol-delete --pool neo-vms --vol ${v}`] = {};
+		const { storage, calls } = scripted(table);
+		await storage.deleteMachine("dev-01", { deleteDisks: true });
+		const deleted = names(calls).filter((c) => c.startsWith("vol-delete"));
+		expect(deleted.sort()).toEqual(
+			[overlay, "dev-01-disk0.raw", "dev-01.s1.mem", "dev-01.live.mem"]
+				.map((v) => `vol-delete --pool neo-vms --vol ${v}`)
+				.sort(),
+		);
+	});
+
+	test("a primary disk that another domain also uses is kept (M-1)", async () => {
+		const { storage, calls } = scenario({ sharedPrimary: true });
+		await storage.deleteMachine("dev-01", { deleteDisks: true });
+		const deleted = names(calls).filter((c) => c.startsWith("vol-delete"));
+		expect(deleted.join(" ")).not.toContain("--vol dev-01-disk0.qcow2");
+		// what nobody else uses still goes
+		expect(deleted).toContain(
+			"vol-delete --pool neo-vms --vol dev-01-disk0.1793313026",
+		);
+	});
+
+	test("disks are collected from VM_DISK_POOLS only: a volume in a NAS pool is never deleted with the machine", async () => {
+		const nasXml = `<domain type='qemu'><name>dev-01</name><uuid>${UUID}</uuid><memory>1</memory><vcpu>1</vcpu><devices>
+<disk type='volume' device='disk'><driver name='qemu' type='qcow2'/><source pool='neo-nas-0a1b2c3d' volume='nas-disk.qcow2'/><target dev='vda' bus='virtio'/></disk>
+<disk type='volume' device='disk'><driver name='qemu' type='qcow2'/><source pool='neo-nas' volume='nas-disk2.qcow2'/><target dev='vdb' bus='virtio'/></disk>
+<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><source pool='neo-nas' volume='debian.iso'/><target dev='sda' bus='sata'/><readonly/></disk>
+</devices></domain>`;
+		const { storage, calls } = scripted({
+			"domstate --domain dev-01 --reason": { stdout: "shut off (unknown)\n" },
+			"dumpxml --domain dev-01 --inactive": { stdout: nasXml },
+			"undefine --domain dev-01 --nvram --tpm --snapshots-metadata --checkpoints-metadata --managed-save":
+				{},
+			"list --all --uuid --name": { stdout: "" },
+			"pool-refresh --pool neo-vms": {},
+			"vol-list --pool neo-vms": { stdout: volList("neo-vms", []) },
+			"pool-refresh --pool neo-iso": {},
+			"vol-list --pool neo-iso": { stdout: volList("neo-iso", []) },
+		});
+		await storage.deleteMachine("dev-01", { deleteDisks: true });
+		expect(names(calls).some((c) => c.startsWith("vol-delete"))).toBe(false);
+		expect(names(calls).some((c) => /neo-nas/.test(c))).toBe(false);
+	});
+
+	test("without deleteDisks no volume is removed", async () => {
+		const { storage, calls } = scenario();
+		await storage.deleteMachine("dev-01", { deleteDisks: false });
+		expect(names(calls).some((c) => c.startsWith("vol-delete"))).toBe(false);
+		expect(names(calls).some((c) => c.startsWith("vol-list"))).toBe(false);
+	});
+
+	test("undefine carries the L5 flags, after the inactive XML was read", async () => {
+		const { storage, calls } = scenario();
+		await storage.deleteMachine("dev-01", { deleteDisks: false });
+		const undefine = names(calls).find((c) => c.startsWith("undefine"));
+		expect(undefine).toBe(
+			"undefine --domain dev-01 --nvram --tpm --snapshots-metadata --checkpoints-metadata --managed-save",
+		);
+		expect(
+			names(calls).indexOf("dumpxml --domain dev-01 --inactive"),
+		).toBeLessThan(names(calls).indexOf(undefine as string));
+		expect(names(calls).some((c) => c.startsWith("destroy"))).toBe(false);
+	});
+
+	test("a running machine is destroyed first", async () => {
+		const { storage, calls } = scenario({ state: "running (booted)" });
+		await storage.deleteMachine("dev-01", { deleteDisks: false });
+		const order = names(calls);
+		expect(order.indexOf("destroy --domain dev-01")).toBeGreaterThan(-1);
+		expect(order.indexOf("destroy --domain dev-01")).toBeLessThan(
+			order.findIndex((c) => c.startsWith("undefine")),
+		);
+	});
+
+	test("an unknown machine is NOT_FOUND and nothing is undefined", async () => {
+		const { storage, calls } = scripted({
+			"domstate --domain nope --reason": {
+				code: 1,
+				stderr: "error: failed to get domain 'nope'\n",
+			},
+		});
+		await expect(
+			storage.deleteMachine("nope", { deleteDisks: true }),
+		).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		expect(names(calls).some((c) => c.startsWith("undefine"))).toBe(false);
+	});
+
+	test("a hostile name is INVALID before anything runs", async () => {
+		const { storage, calls } = scripted({});
+		await expect(
+			storage.deleteMachine("-rf", { deleteDisks: true }),
+		).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(calls).toHaveLength(0);
+	});
+});

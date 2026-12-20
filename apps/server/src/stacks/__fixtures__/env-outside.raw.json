@@ -1,0 +1,23 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default"
+		}
+	},
+	"services": {
+		"app": {
+			"command": ["sleep", "3600"],
+			"env_file": [
+				{
+					"path": "/var/lib/neo/x",
+					"required": false
+				}
+			],
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			}
+		}
+	}
+}

@@ -1,0 +1,667 @@
+import { createHash, randomBytes } from "node:crypto";
+import { posix } from "node:path";
+import {
+	type DropFreezeStatus,
+	type DropLinkCreated,
+	type DropLinkCreateInput,
+	type DropLinkView,
+	type DropOrigin,
+	type DropSettings,
+	LinkExpiryDays,
+	LinkPassword,
+	NeoError,
+} from "@neo/shared";
+import { and, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { hashPassword, verifyPassword } from "../auth/password.js";
+import { RateLimiter } from "../auth/ratelimit.js";
+import type { Db } from "../db/open.js";
+import { dropItem, dropLink, dropUpload } from "../db/schema.js";
+import type { ArchiveDownload, Download } from "../files/service.js";
+import { DropError } from "./errors.js";
+import { limitKeyOf } from "./internal-protocol.js";
+import type { DropItems } from "./items.js";
+import { normaliseName, sanitiseName } from "./names.js";
+import type { DropUploads } from "./uploads.js";
+import { liveItem } from "./view.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A copy of at most this many bytes is made inside the call; a bigger one goes on in the background and the page asks. */
+export const FREEZE_INLINE_BYTES = 100 * 1024 * 1024;
+/** A frozen copy younger than this is never removed: its link is about to be made. */
+const FROZEN_GRACE_MS = 10 * 60 * 1000;
+/** How long the result of a copy in the background can be asked for. */
+const FREEZE_KEEP_MS = 15 * 60 * 1000;
+/** Copies from Files that may run at once. */
+const FREEZE_MAX_RUNNING = 2;
+/** The uploads of a frozen copy are these owner's, apart from the panel's own open uploads. */
+export const FREEZE_OWNER = "owner:freeze";
+/** The owner of the uploads a guest makes through an upload-only link (the rows that hold the link's room). */
+export const linkUploadOwner = (linkId: string): string => `link:${linkId}`;
+
+type LinkRow = typeof dropLink.$inferSelect;
+
+/** A token: 128 random bits as base64url, and the SHA-256 hex of it (the only thing that is stored). */
+export function newToken(): { token: string; hash: string } {
+	const token = randomBytes(16).toString("base64url");
+	return { token, hash: hashToken(token) };
+}
+
+export const hashToken = (token: string): string =>
+	createHash("sha256").update(token).digest("hex");
+
+/** Every failure of a lookup looks the same: unknown, expired, revoked, a deleted item, a blocked address. */
+export type ResolveResult =
+	| { ok: false }
+	| { ok: "password"; wrong?: true }
+	| { ok: true; link: DropLinkView };
+
+/** What a share from Files needs of the file service (the host's or a machine's). */
+export interface FreezeSource {
+	stat(path: string): Promise<{ type: string; size: number }>;
+	download(path: string): Promise<Download>;
+	archivePlan(input: { dir: string; names: string[] }): Promise<{
+		name: string;
+		size: number;
+		skipped: {
+			links: number;
+			special: number;
+			mounts: number;
+			unreadable: number;
+		};
+	}>;
+	archive(input: { dir: string; names: string[] }): Promise<ArchiveDownload>;
+}
+
+export interface DropLinksDeps {
+	db: Db;
+	items: DropItems;
+	uploads: DropUploads;
+	settings: () => DropSettings;
+	clock: () => number;
+	/** The password tries per address, over all links: 5 in 15 minutes. */
+	limiter?: RateLimiter;
+	/** The password tries per address and link: 5 in 15 minutes. */
+	linkLimiter?: RateLimiter;
+	/** A copy of up to this many bytes is made inside the call (default 100 MB). */
+	inlineBytes?: number;
+	log?: (message: string, detail?: Record<string, unknown>) => void;
+}
+
+interface FreezeJob {
+	id: string;
+	state: "running" | "done" | "failed";
+	copiedBytes: number;
+	totalBytes: number;
+	created?: DropLinkCreated;
+	error?: string;
+	at: number;
+}
+
+const neutral = { ok: false } as const;
+
+/** The public links of Drop: download links to an item, upload-only links, their passwords, and the frozen copies "Share link" makes. */
+export class DropLinks {
+	private readonly limiter: RateLimiter;
+	private readonly linkLimiter: RateLimiter;
+	private readonly jobs = new Map<string, FreezeJob>();
+
+	constructor(private readonly deps: DropLinksDeps) {
+		this.limiter = deps.limiter ?? new RateLimiter(5, 15 * 60 * 1000);
+		this.linkLimiter = deps.linkLimiter ?? new RateLimiter(5, 15 * 60 * 1000);
+	}
+
+	/**
+	 * Counts a password try of `ip` on link `linkId`, before the password is checked and in one synchronous step: requests that
+	 * run at once cannot all pass a check and count afterwards. Two counters, both over 15 minutes: one for the address over all
+	 * links, one for the address and this link; a try is counted in both or in neither. Returns `null` when the address (or the
+	 * address on this link) has no tries left (nothing was counted), else whether this try used the last one.
+	 */
+	private takeTry(
+		ip: string,
+		linkId: string,
+		now: number,
+	): { last: boolean } | null {
+		const total = this.limiter.take(ip, now);
+		if (total === 0) return null;
+		const onLink = this.linkLimiter.take(`${ip}|${linkId}`, now);
+		if (onLink === 0) {
+			this.limiter.refund(ip);
+			return null;
+		}
+		return {
+			last: total >= this.limiter.max || onLink >= this.linkLimiter.max,
+		};
+	}
+
+	/** A right password is not a failed try: takes back the one try it counted, and nothing of any other try or link. */
+	private refundTry(ip: string, linkId: string): void {
+		this.limiter.refund(ip);
+		this.linkLimiter.refund(`${ip}|${linkId}`);
+	}
+
+	/** The address of a link: `https://<hostname>/l/<token>`. */
+	urlOf(token: string): string {
+		const host = this.deps.settings().publicHostname;
+		if (!host) throw hostnameMissing();
+		return `https://${host}/l/${token}`;
+	}
+
+	/**
+	 * Makes a link. The token is in the answer (in the address) and nowhere else: the row keeps its hash. A download link is for an
+	 * item of the history (a file, a folder or an image); an upload-only link for a title and a size cap.
+	 */
+	async create(input: DropLinkCreateInput): Promise<DropLinkCreated> {
+		const options = checkedOptions(input);
+		const passwordHash =
+			options.password === undefined
+				? null
+				: await hashPassword(options.password);
+		return this.insert(input, options, passwordHash);
+	}
+
+	private insert(
+		input: DropLinkCreateInput,
+		options: { expiresDays?: number; capBytes?: number },
+		passwordHash: string | null,
+	): DropLinkCreated {
+		const settings = this.deps.settings();
+		if (!settings.publicHostname) throw hostnameMissing();
+		let title: string;
+		let itemId: string | null = null;
+		if (input.kind === "download") {
+			const item = liveItem(this.deps.db, input.itemId);
+			if (!item) throw new DropError("not-found", "No such item");
+			if (item.kind === "text" || item.relPath === null) {
+				throw new DropError(
+					"bad-input",
+					"A text item cannot be shared by a link",
+				);
+			}
+			itemId = item.id;
+			title = item.name;
+		} else {
+			title = input.title;
+		}
+		const now = this.deps.clock();
+		const { token, hash } = newToken();
+		const row: LinkRow = {
+			id: newId(),
+			tokenHash: hash,
+			kind: input.kind,
+			itemId,
+			title,
+			passwordHash,
+			expiresAt:
+				now + (options.expiresDays ?? settings.defaultExpiryDays) * DAY_MS,
+			capBytes:
+				input.kind === "upload"
+					? (options.capBytes ?? settings.defaultCapBytes)
+					: null,
+			usedBytes: 0,
+			uses: 0,
+			lastUsedAt: null,
+			revokedAt: null,
+			createdAt: now,
+		};
+		this.deps.db.insert(dropLink).values(row).run();
+		return { link: this.view(row), url: this.urlOf(token) };
+	}
+
+	list(): DropLinkView[] {
+		return this.deps.db
+			.select()
+			.from(dropLink)
+			.orderBy(desc(dropLink.createdAt), desc(dropLink.id))
+			.all()
+			.map((row) => this.view(row));
+	}
+
+	get(id: string): DropLinkView | undefined {
+		const row = this.rowOf(id);
+		return row ? this.view(row) : undefined;
+	}
+
+	/** Revokes a link at once. A frozen copy that only this link needed goes with it. Revoking again changes nothing. */
+	async revoke(id: string): Promise<DropLinkView> {
+		const row = this.rowOf(id);
+		if (!row) throw new DropError("not-found", "No such link");
+		if (row.revokedAt === null) {
+			const now = this.deps.clock();
+			this.deps.db
+				.update(dropLink)
+				.set({ revokedAt: now })
+				.where(eq(dropLink.id, id))
+				.run();
+			row.revokedAt = now;
+			if (row.itemId) await this.removeFrozenIfUnused(row.itemId);
+		}
+		return this.view(row);
+	}
+
+	/**
+	 * The lookup of the public service. Unknown, expired and revoked links, a link whose item is gone, and an address that failed
+	 * the password five times in 15 minutes all give the same `{ ok: false }`. A link with a password answers `{ ok: "password" }`
+	 * until the right one comes (with `wrong` after a wrong one). A success counts a use.
+	 */
+	async resolve(
+		token: string,
+		password: string | undefined,
+		ip: string,
+	): Promise<ResolveResult> {
+		const row =
+			typeof token === "string" && token.length > 0 && token.length <= 200
+				? this.deps.db
+						.select()
+						.from(dropLink)
+						.where(eq(dropLink.tokenHash, hashToken(token)))
+						.get()
+				: undefined;
+		const now = this.deps.clock();
+		if (!row || row.revokedAt !== null || row.expiresAt <= now) return neutral;
+		if (row.kind === "download") {
+			const item = row.itemId ? liveItem(this.deps.db, row.itemId) : undefined;
+			if (!item) return neutral;
+		}
+		if (row.passwordHash !== null) {
+			// An IPv6 guest has a whole /64 to choose from: the limits count the /64.
+			const who = limitKeyOf(ip);
+			if (
+				this.limiter.blocked(who, now) ||
+				this.linkLimiter.blocked(`${who}|${row.id}`, now)
+			) {
+				return neutral;
+			}
+			if (password === undefined || password === "") return { ok: "password" };
+			// The try is counted BEFORE the (slow, asynchronous) check, so tries that run at once cannot all pass.
+			const attempt = this.takeTry(who, row.id, now);
+			if (!attempt) return neutral;
+			if (!(await verifyPassword(row.passwordHash, password))) {
+				this.deps.log?.("drop: a wrong link password", { linkId: row.id });
+				return attempt.last ? neutral : { ok: "password", wrong: true };
+			}
+			this.refundTry(who, row.id);
+		}
+		this.deps.db
+			.update(dropLink)
+			.set({ uses: row.uses + 1, lastUsedAt: now })
+			.where(eq(dropLink.id, row.id))
+			.run();
+		return {
+			ok: true,
+			link: this.view({ ...row, uses: row.uses + 1, lastUsedAt: now }),
+		};
+	}
+
+	/**
+	 * What an upload-only link has taken of its cap: the bytes of the uploads that were committed (`used_bytes`, added in the
+	 * same step as the commit) plus the room its open uploads hold, read from their rows (`declared_size` of the uploads of owner
+	 * `link:<id>` that are not committed). Nothing is kept in memory and nothing is given back by hand: the room goes when the
+	 * row goes (abort, the stale sweep) and stays when the upload stays open (a failed commit that can be asked again, a restart of neo).
+	 */
+	private takenBytes(row: LinkRow): number {
+		if (row.kind !== "upload") return row.usedBytes;
+		const open = this.deps.db
+			.select({
+				n: sql<number>`coalesce(sum(${dropUpload.declaredSize}), 0)`,
+			})
+			.from(dropUpload)
+			.where(
+				and(
+					eq(dropUpload.owner, linkUploadOwner(row.id)),
+					isNull(dropUpload.committedAt),
+				),
+			)
+			.get();
+		return row.usedBytes + (open?.n ?? 0);
+	}
+
+	/**
+	 * Whether an upload-only link has room for `bytes` more. The socket API asks it inside `DropUploads.begin`, in the step that
+	 * inserts the upload's row (no `await` between), so parallel begins cannot all see the same room.
+	 */
+	hasRoom(id: string, bytes: number): boolean {
+		const row = this.rowOf(id);
+		if (row?.kind !== "upload") return false;
+		const cap = row.capBytes ?? this.deps.settings().defaultCapBytes;
+		return this.takenBytes(row) + bytes <= cap;
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------------
+	// Share link from Files
+
+	/**
+	 * "Share link" in the Files app: a file (or a folder, as a zip) of the host or of a machine is copied into Drop as a frozen
+	 * copy (not in the history), and a download link is made for it. A link never points at a live path. Links, folders that hold
+	 * links and everything else that is not a file or folder are refused; what a folder's zip leaves out (links, special files) is
+	 * counted in `skipped`. A copy of up to 100 MB finishes in the call; a bigger one goes on in the background (`freezeStatus`).
+	 */
+	async shareFromFiles(
+		source: FreezeSource,
+		path: string,
+		options: { expiresDays?: number; password?: string; capBytes?: number },
+		origin: DropOrigin,
+		onCreated?: (created: DropLinkCreated, detail: { skipped: number }) => void,
+	): Promise<FreezeStarted> {
+		if (!this.deps.settings().publicHostname) throw hostnameMissing();
+		this.forgetOldJobs();
+		if (
+			[...this.jobs.values()].filter((j) => j.state === "running").length >=
+			FREEZE_MAX_RUNNING
+		) {
+			throw new NeoError(
+				"CONFLICT",
+				"Two copies for links are still running; wait for one to finish",
+			);
+		}
+		const clean = checkedOptions({ kind: "download", ...options });
+		const passwordHash =
+			clean.password === undefined ? null : await hashPassword(clean.password);
+		const info = await source.stat(path);
+		const isDir = info.type === "dir";
+		if (info.type !== "file" && !isDir) {
+			throw new DropError("bad-input", "Only files and folders can be shared");
+		}
+		const parent = posix.dirname(path);
+		const base = posix.basename(path);
+		if (isDir && base === "") {
+			throw new DropError(
+				"bad-input",
+				"Share a folder, not the root of the file system",
+			);
+		}
+		let size = info.size;
+		let skipped = 0;
+		let name = base;
+		if (isDir) {
+			const plan = await source.archivePlan({ dir: parent, names: [base] });
+			size = plan.size;
+			name = plan.name;
+			skipped =
+				plan.skipped.links +
+				plan.skipped.special +
+				plan.skipped.mounts +
+				plan.skipped.unreadable;
+		}
+		const itemName = normaliseName(sanitiseName(name));
+		const job: FreezeJob = {
+			id: newId(),
+			state: "running",
+			copiedBytes: 0,
+			totalBytes: size,
+			at: this.deps.clock(),
+		};
+		this.jobs.set(job.id, job);
+		const run = async (): Promise<DropLinkCreated> => {
+			const item = await this.deps.uploads.ingestFiles(
+				FREEZE_OWNER,
+				"owner",
+				origin,
+				{
+					name: itemName,
+					kind: "file",
+					hidden: true,
+					files: [
+						{
+							path: itemName,
+							size,
+							open: () => openSource(source, path, parent, base, isDir),
+						},
+					],
+					onProgress: (copied) => {
+						job.copiedBytes = copied;
+					},
+				},
+			);
+			try {
+				const created = this.insert(
+					{ kind: "download", itemId: item.id },
+					clean,
+					passwordHash,
+				);
+				job.state = "done";
+				job.created = created;
+				job.copiedBytes = size;
+				job.at = this.deps.clock();
+				try {
+					onCreated?.(created, { skipped });
+				} catch (error) {
+					this.deps.log?.("drop: after a share, recording it failed", {
+						name: error instanceof Error ? error.name : "unknown",
+					});
+				}
+				return created;
+			} catch (error) {
+				// No link: the copy is of no use to anybody.
+				await this.deps.items.remove(item.id).catch(() => {});
+				throw error;
+			}
+		};
+		const settled = run().catch((error: unknown) => {
+			job.state = "failed";
+			job.error =
+				error instanceof NeoError
+					? error.message
+					: "The copy could not be made";
+			job.at = this.deps.clock();
+			throw error;
+		});
+		if (size <= (this.deps.inlineBytes ?? FREEZE_INLINE_BYTES)) {
+			const created = await settled;
+			this.jobs.delete(job.id);
+			return { state: "done", jobId: job.id, created, skipped };
+		}
+		// A copy in the background: its failure is in the job, nothing rejects unhandled.
+		settled.catch((error: unknown) => {
+			this.deps.log?.("drop: a share from Files failed", {
+				name: error instanceof Error ? error.name : "unknown",
+			});
+		});
+		return {
+			state: "running",
+			jobId: job.id,
+			copiedBytes: 0,
+			totalBytes: size,
+			skipped,
+		};
+	}
+
+	/** Where a share that went on in the background is. */
+	freezeStatus(jobId: string): DropFreezeStatus {
+		const job = this.jobs.get(jobId);
+		if (!job) throw new DropError("not-found", "No such copy");
+		if (job.state === "running") {
+			return {
+				state: "running",
+				jobId,
+				copiedBytes: job.copiedBytes,
+				totalBytes: job.totalBytes,
+			};
+		}
+		if (job.state === "failed") {
+			return { state: "failed", jobId, error: job.error ?? "The copy failed" };
+		}
+		return { state: "done", jobId, created: job.created as DropLinkCreated };
+	}
+
+	private forgetOldJobs(): void {
+		const now = this.deps.clock();
+		for (const [id, job] of this.jobs) {
+			if (job.state !== "running" && now - job.at > FREEZE_KEEP_MS) {
+				this.jobs.delete(id);
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------------
+	// Clean-up
+
+	/**
+	 * Removes the frozen copies that no link needs any more: a link needs its item while it is not revoked and not expired. A copy
+	 * younger than ten minutes is left (its link is about to be made), and so is a copy that a running copy is still writing.
+	 * Items of the history are never touched here. Returns how many copies went.
+	 */
+	async sweepFrozen(): Promise<number> {
+		const now = this.deps.clock();
+		const frozen = this.deps.db
+			.select({ id: dropItem.id, createdAt: dropItem.createdAt })
+			.from(dropItem)
+			.where(and(isNull(dropItem.deletedAt), eq(dropItem.hidden, true)))
+			.all();
+		let removed = 0;
+		for (const item of frozen) {
+			if (now - item.createdAt < FROZEN_GRACE_MS) continue;
+			if (this.neededByLink(item.id, now)) continue;
+			try {
+				await this.deps.items.remove(item.id);
+				removed++;
+			} catch (error) {
+				this.deps.log?.("drop: a frozen copy could not be removed", {
+					name: error instanceof Error ? error.name : "unknown",
+				});
+			}
+		}
+		return removed;
+	}
+
+	private async removeFrozenIfUnused(itemId: string): Promise<void> {
+		const item = liveItem(this.deps.db, itemId);
+		if (!item?.hidden) return;
+		if (this.neededByLink(itemId, this.deps.clock())) return;
+		await this.deps.items.remove(itemId).catch((error: unknown) => {
+			this.deps.log?.("drop: a frozen copy could not be removed", {
+				name: error instanceof Error ? error.name : "unknown",
+			});
+		});
+	}
+
+	private neededByLink(itemId: string, now: number): boolean {
+		return (
+			this.deps.db
+				.select({ id: dropLink.id })
+				.from(dropLink)
+				.where(
+					and(
+						eq(dropLink.itemId, itemId),
+						isNull(dropLink.revokedAt),
+						gt(dropLink.expiresAt, now),
+					),
+				)
+				.get() !== undefined
+		);
+	}
+
+	// ---------------------------------------------------------------------------------------------------------------------
+
+	private rowOf(id: string): LinkRow | undefined {
+		return this.deps.db
+			.select()
+			.from(dropLink)
+			.where(eq(dropLink.id, id))
+			.get();
+	}
+
+	private view(row: LinkRow): DropLinkView {
+		const now = this.deps.clock();
+		const item = row.itemId
+			? this.deps.db
+					.select({ name: dropItem.name })
+					.from(dropItem)
+					.where(eq(dropItem.id, row.itemId))
+					.get()
+			: undefined;
+		return {
+			id: row.id,
+			kind: row.kind as DropLinkView["kind"],
+			title: row.title,
+			itemId: row.itemId,
+			itemName: item?.name ?? null,
+			createdAt: row.createdAt,
+			expiresAt: row.expiresAt,
+			hasPassword: row.passwordHash !== null,
+			capBytes: row.capBytes,
+			usedBytes: this.takenBytes(row),
+			uses: row.uses,
+			lastUsedAt: row.lastUsedAt,
+			revokedAt: row.revokedAt,
+			state:
+				row.revokedAt !== null
+					? "revoked"
+					: row.expiresAt <= now
+						? "expired"
+						: "active",
+		};
+	}
+}
+
+async function* openSource(
+	source: FreezeSource,
+	path: string,
+	parent: string,
+	base: string,
+	isDir: boolean,
+): AsyncGenerator<Uint8Array> {
+	const download = isDir
+		? await source.archive({ dir: parent, names: [base] })
+		: await source.download(path);
+	try {
+		for await (const piece of download.body) yield piece as Buffer;
+	} catch (error) {
+		download.abort();
+		throw error;
+	} finally {
+		download.done();
+	}
+}
+
+const hostnameMissing = () =>
+	new NeoError(
+		"CONFLICT",
+		"Publish a Drop hostname first (Drop settings, Public hostname)",
+	);
+
+const newId = (): string => randomBytes(9).toString("base64url");
+
+/** The options of a link, checked: 1 to 30 days, a password of 12 to 512 characters, a cap only on an upload-only link. */
+function checkedOptions(input: {
+	kind: "download" | "upload";
+	expiresDays?: number;
+	password?: string;
+	capBytes?: number;
+}): { expiresDays?: number; password?: string; capBytes?: number } {
+	if (
+		input.expiresDays !== undefined &&
+		!LinkExpiryDays.safeParse(input.expiresDays).success
+	) {
+		throw new DropError("bad-input", "A link lasts 1 to 30 days");
+	}
+	if (
+		input.password !== undefined &&
+		!LinkPassword.safeParse(input.password).success
+	) {
+		throw new DropError("bad-input", "A password has 12 to 512 characters");
+	}
+	if (
+		input.capBytes !== undefined &&
+		(!Number.isSafeInteger(input.capBytes) || input.capBytes <= 0)
+	) {
+		throw new DropError("bad-input", "The size limit must be more than 0");
+	}
+	if (input.kind === "download" && input.capBytes !== undefined) {
+		throw new DropError(
+			"bad-input",
+			"Only an upload-only link has a size limit",
+		);
+	}
+	return {
+		...(input.expiresDays !== undefined
+			? { expiresDays: input.expiresDays }
+			: {}),
+		...(input.password !== undefined ? { password: input.password } : {}),
+		...(input.capBytes !== undefined ? { capBytes: input.capBytes } : {}),
+	};
+}
+
+/** What `shareFromFiles` answers: the link when the copy was quick, the running copy when it was not; and what the zip left out. */
+export type FreezeStarted = Exclude<DropFreezeStatus, { state: "failed" }> & {
+	skipped: number;
+};

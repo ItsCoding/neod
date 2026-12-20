@@ -1,0 +1,13 @@
+{"event": "archive", "initialised": true}
+{"event": "stage", "name": "signin"}
+{"event": "log", "message": "Drive item of a kind neo does not know: hologram"}
+{"event": "skipped", "path": "Drive/new", "reason": "unknown_type"}
+{"event": "progress", "checked": 1, "downloaded": 1, "bytes": 6, "skipped": 1, "items": 0, "total": 1, "where": "2026-03"}
+{"event": "done", "totals": {"checked": 1, "downloaded": 1, "bytes": 6, "skipped": 1, "items": 1}, "versionsBytes": 0, "notes": [], "summary": {"photos": {"items": 1, "fresh": 1, "bytes": 6}, "albums": {"count": 0, "names": []}, "favorites": 0, "drive": {"folders": 0, "files": 0, "fresh": 0, "bytes": 0, "top": [], "topCount": 0}}}
+{"event": "drive-folders", "names": []}
+{"event": "probe", "sharedLibrary": false, "sharedAlbums": 0}
+{"event": "error", "code": "internal", "detail": "RuntimeError: x"}
+{"event": "code", "method": "trusted_device", "left": 3}
+{"event": "code-rejected", "resent": false, "left": 2}
+{"event": "signed-in"}
+{"event": "immich-done", "pending": 0}

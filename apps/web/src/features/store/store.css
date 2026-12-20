@@ -1,0 +1,796 @@
+/* App Store. Prefix .sto- ; colours from the tokens, apart from the tiles whose hue is the app's own (--h). */
+.sto {
+	container-type: inline-size;
+	max-width: 1040px;
+	margin-inline: auto;
+}
+.sto h1 {
+	margin: 0;
+	font-size: 28px;
+	font-weight: 650;
+	letter-spacing: -0.02em;
+	line-height: 1.15;
+}
+.sto-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: flex-end;
+	justify-content: space-between;
+	gap: 12px;
+	margin-bottom: 4px;
+}
+.sto-age {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+
+/* the sidebar of the window */
+.sto-side {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 0;
+	overflow: auto;
+}
+.sto-search {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 34px;
+	flex: none;
+	margin-bottom: 14px;
+	padding: 0 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--bg);
+	color: var(--fg-3);
+}
+.sto-search:focus-within {
+	border-color: var(--accent-line);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.sto-search input {
+	width: 100%;
+	min-width: 0;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+}
+.sto-side .sto-search {
+	margin: 12px 10px 0;
+}
+
+/* icons: the catalog's own, or a letter on the app's hue */
+.sto-ico {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 52px;
+	height: 52px;
+	overflow: hidden;
+	border-radius: 24%;
+	color: #fff;
+	font-size: 22px;
+	font-weight: 650;
+	background: linear-gradient(
+		145deg,
+		hsl(var(--h) 65% 52%),
+		hsl(calc(var(--h) + 35) 60% 32%)
+	);
+}
+.sto-ico-sm {
+	width: 38px;
+	height: 38px;
+	font-size: 17px;
+}
+.sto-ico-xl {
+	width: 104px;
+	height: 104px;
+	font-size: 44px;
+}
+.sto-ico-img {
+	background: var(--surface-2);
+}
+.sto-ico img {
+	width: 72%;
+	height: 72%;
+	object-fit: contain;
+}
+
+/* lists */
+.sto-sec {
+	margin: 30px 0 12px;
+	padding-top: 20px;
+	border-top: 1px solid var(--line);
+	font-size: 18px;
+	font-weight: 600;
+}
+.sto-shelf {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+	column-gap: 22px;
+}
+.sto-row {
+	display: flex;
+	align-items: center;
+	gap: 13px;
+	min-width: 0;
+	padding: 11px 0;
+	border-bottom: 1px solid var(--line);
+	color: inherit;
+	text-decoration: none;
+}
+.sto-row-text {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+}
+.sto-row-text b {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sto-row-sub {
+	overflow: hidden;
+	font-size: 12.5px;
+	color: var(--fg-3);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sto-row-meta,
+.sto-badges {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.sto-get {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	min-width: 62px;
+	height: 28px;
+	padding: 0 14px;
+	border-radius: 999px;
+	background: var(--surface-2);
+	color: var(--accent);
+	font-size: 13px;
+	font-weight: 650;
+}
+/* Discover */
+.sto-heroes {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+	gap: 16px;
+	margin-top: 18px;
+}
+.sto-hero {
+	display: flex;
+	flex-direction: column;
+	justify-content: space-between;
+	gap: 16px;
+	min-height: 220px;
+	padding: 20px;
+	border-radius: 18px;
+	color: #fff;
+	text-decoration: none;
+	background:
+		radial-gradient(
+			120% 90% at 85% 0%,
+			hsl(var(--h) 75% 50% / 0.75),
+			transparent 60%
+		),
+		radial-gradient(
+			90% 90% at 10% 110%,
+			hsl(calc(var(--h) + 60) 70% 40% / 0.55),
+			transparent 65%
+		),
+		#0a0d16;
+}
+.sto-hero small {
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	opacity: 0.75;
+}
+.sto-hero h2 {
+	flex: 1;
+	max-width: 24ch;
+	margin: 0;
+	font-size: 22px;
+	line-height: 1.2;
+}
+.sto-hero-foot {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.sto-hero-foot b {
+	flex: 1;
+	min-width: 0;
+}
+.sto-hero .sto-get {
+	background: rgb(255 255 255 / 0.16);
+	color: #fff;
+}
+.sto-row:hover .sto-get {
+	box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.sto-cats {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+	gap: 12px;
+}
+.sto-cat {
+	display: flex;
+	flex-direction: column;
+	justify-content: flex-end;
+	min-height: 88px;
+	padding: 14px;
+	border-radius: 14px;
+	color: #fff;
+	text-decoration: none;
+	background: linear-gradient(
+		140deg,
+		hsl(var(--h) 55% 38%),
+		hsl(calc(var(--h) + 40) 55% 20%)
+	);
+}
+.sto-cat .i {
+	margin-bottom: auto;
+	opacity: 0.9;
+}
+.sto-cat span {
+	font-size: 12px;
+	opacity: 0.75;
+}
+
+/* app page: the README, its pictures and the links */
+.sto-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 18px;
+	margin: 18px 0 0;
+	padding: 0;
+	list-style: none;
+}
+.sto-links a {
+	color: var(--accent);
+	text-decoration: none;
+}
+.sto-links a:hover {
+	text-decoration: underline;
+}
+.sto-gallery {
+	display: flex;
+	gap: 10px;
+	margin: 0 0 16px;
+	padding: 0 0 6px;
+	overflow-x: auto;
+	list-style: none;
+}
+.sto-shot {
+	display: block;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	overflow: hidden;
+	background: var(--surface);
+	cursor: zoom-in;
+}
+.sto-shot img {
+	display: block;
+	width: 220px;
+	height: 140px;
+	object-fit: cover;
+}
+.sto-big {
+	display: block;
+	max-width: 100%;
+	max-height: 70vh;
+	margin: 0 auto;
+	object-fit: contain;
+}
+.sto-readme {
+	overflow-wrap: anywhere;
+	color: var(--fg-2);
+}
+.sto-readme h1,
+.sto-readme h2,
+.sto-readme h3 {
+	font-size: 16px;
+	margin: 18px 0 6px;
+	color: var(--fg-1, inherit);
+}
+.sto-readme a {
+	color: var(--accent);
+}
+.sto-readme pre {
+	overflow-x: auto;
+}
+.sto-readme table {
+	display: block;
+	overflow-x: auto;
+}
+
+/* app page */
+.sto-back {
+	display: inline-block;
+	color: var(--accent);
+	text-decoration: none;
+}
+.sto-app {
+	max-width: 780px;
+}
+.sto-app-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 22px;
+	margin-top: 16px;
+}
+.sto-app-head .btn {
+	min-width: 110px;
+	margin-top: 10px;
+}
+.sto-sub {
+	margin: 6px 0;
+	color: var(--fg-2);
+}
+.sto-strip {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	margin: 22px 0 0;
+	border-block: 1px solid var(--line);
+	text-align: center;
+}
+.sto-strip div {
+	padding: 12px 6px;
+}
+.sto-strip div + div {
+	border-left: 1px solid var(--line);
+}
+.sto-strip dt {
+	font-size: 10.5px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--fg-3);
+}
+.sto-strip dd {
+	margin: 4px 0 0;
+	font-size: 17px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.sto-summary {
+	margin-top: 20px;
+	font-size: 15px;
+	color: var(--fg-2);
+}
+.sto-parts {
+	margin: 0 0 14px;
+	padding: 0;
+	list-style: none;
+}
+.sto-parts li {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 6px 16px;
+	padding: 9px 0;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+
+@container (max-width: 700px) {
+	.sto h1 {
+		font-size: 24px;
+	}
+	.sto-shelf,
+	.sto-heroes {
+		grid-template-columns: 1fr;
+	}
+	.sto-cats {
+		grid-template-columns: 1fr 1fr;
+	}
+}
+
+/* the install wizard: what gets built on the left, the step on the right */
+.sto-wizard {
+	max-width: 1100px;
+}
+.sto-split {
+	display: grid;
+	grid-template-columns: minmax(240px, 5fr) 7fr;
+	gap: 24px;
+}
+.sto-dev {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	padding: 18px;
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	background: var(--surface);
+}
+.sto-brand {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	font-weight: 600;
+}
+.sto-brand small {
+	display: block;
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--fg-3);
+}
+.sto-map {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	justify-content: center;
+	padding: 18px 0;
+}
+.sto-nodes {
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+}
+.sto-boxes {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 7px;
+}
+.sto-node {
+	min-width: 0;
+	padding: 9px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--bg);
+}
+.sto-node small {
+	display: block;
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.sto-node .mono {
+	display: block;
+	overflow: hidden;
+	font-size: 12.5px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sto-node-main {
+	border-color: var(--accent-line);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.sto-wire {
+	width: 1px;
+	height: 22px;
+	margin: 4px auto;
+	background: var(--line-2);
+}
+.sto-facts {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 7px 18px;
+	margin: 0;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+	font-size: 13px;
+}
+.sto-facts dt {
+	color: var(--fg-3);
+}
+.sto-facts dd {
+	margin: 0;
+}
+.sto-pane {
+	min-width: 0;
+	max-width: 580px;
+}
+.sto-dots {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-bottom: 20px;
+}
+.sto-dots i {
+	width: 22px;
+	height: 4px;
+	border-radius: 2px;
+	background: var(--line-2);
+}
+.sto-dots i.is-on {
+	background: var(--accent);
+}
+.sto-dots i.is-done {
+	background: var(--ok);
+}
+.sto-dots span {
+	margin-left: 8px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.sto-group {
+	margin-top: 20px;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--surface);
+}
+.sto-cell {
+	padding: 14px 16px;
+	border-top: 1px solid var(--line);
+}
+.sto-cell:first-child {
+	border-top: 0;
+}
+.sto-cell h3 {
+	margin: 0;
+	font-size: 14px;
+	font-weight: 600;
+}
+.sto-cell-h {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.sto-group summary {
+	cursor: pointer;
+}
+.sto-group .control {
+	height: 42px;
+}
+.sto-group textarea.control {
+	height: auto;
+}
+.sto-why {
+	margin: 14px 0 0;
+	font-size: 12.5px;
+	color: var(--fg-3);
+}
+.sto-actions {
+	display: flex;
+	gap: 10px;
+	margin-top: 22px;
+}
+.sto-actions .btn-primary {
+	flex: 1;
+}
+
+@container (max-width: 700px) {
+	.sto-split {
+		display: block;
+	}
+	.sto-dev {
+		margin-bottom: 18px;
+		padding: 12px 14px;
+	}
+	.sto-map,
+	.sto-facts {
+		display: none;
+	}
+}
+
+/* storage step and the folder sheet */
+fieldset.sto-group {
+	padding: 0;
+	min-width: 0;
+}
+.sto-lab {
+	display: block;
+	margin: 0 0 6px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.sto-cell .select + .sto-lab {
+	margin-top: 12px;
+}
+.sto-join {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.sto-join > .control,
+.sto-join > .input-group {
+	flex: 1;
+	min-width: 140px;
+}
+.sto-join .btn {
+	height: 42px;
+}
+.sto-crumbs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	font-size: 12.5px;
+}
+.sto-crumbs button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	cursor: pointer;
+}
+.sto-files {
+	height: 240px;
+	margin: 10px 0;
+	overflow: auto;
+}
+.sto-files button {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	height: 36px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: var(--fg);
+	text-align: left;
+	cursor: pointer;
+}
+.sto-files button:hover {
+	background: var(--hover);
+}
+.sto-files button:disabled {
+	background: none;
+	color: var(--fg-3);
+	cursor: default;
+}
+
+/* address cards */
+.sto-types {
+	display: flex;
+	flex: 1;
+	flex-wrap: wrap;
+	gap: 3px;
+	min-width: 0;
+	padding: 3px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--bg);
+}
+.sto-types button {
+	flex: 1 1 auto;
+	height: 30px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: 7px;
+	background: none;
+	color: var(--fg-2);
+	font-size: 13px;
+	cursor: pointer;
+}
+.sto-types button[aria-pressed="true"] {
+	background: var(--surface-2);
+	box-shadow: inset 0 0 0 1px var(--line-2);
+	color: var(--fg);
+}
+.sto-types button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.sto-two {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 10px;
+}
+.sto-wide {
+	grid-column: 1 / -1;
+}
+.sto-note {
+	margin: 8px 0 0;
+	font-size: 12.5px;
+}
+.sto-note-ok {
+	color: var(--ok);
+}
+.sto-note-warn {
+	color: var(--warn);
+}
+.sto-cell .seg + .control,
+.sto-cell .seg + .input-group {
+	width: 100%;
+	margin-top: 10px;
+}
+.sto-add {
+	width: 100%;
+	height: 42px;
+	margin-top: 12px;
+	border-style: dashed;
+	color: var(--accent);
+}
+
+@container (max-width: 700px) {
+	.sto-two {
+		grid-template-columns: 1fr;
+	}
+}
+
+/* review, install, installed */
+.sto-kv {
+	display: flex;
+	justify-content: space-between;
+	gap: 16px;
+}
+.sto-kv > span:first-child {
+	flex: none;
+	color: var(--fg-3);
+}
+.sto-kv > span:last-child {
+	min-width: 0;
+	text-align: right;
+	overflow-wrap: anywhere;
+}
+.sto-risk {
+	border-color: var(--warn);
+}
+.sto-risk ul {
+	margin: 8px 0 0;
+	padding-left: 18px;
+	overflow-wrap: anywhere;
+}
+.sto-pre {
+	max-height: 260px;
+	margin: 10px 0 0;
+	overflow: auto;
+	font-size: 12px;
+}
+.sto-done {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	padding-top: 40px;
+	text-align: center;
+}
+.sto-done-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 10px;
+	margin-top: 14px;
+}
+.sto-jobsteps {
+	padding: 0;
+	list-style: none;
+}
+.sto-jobsteps li {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+/* what the last refresh could not convert */
+.sto-failed {
+	font-size: 12.5px;
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+.sto-failed summary {
+	cursor: pointer;
+}
+
+.sto-choose {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin-block: 16px;
+}
+.sto-choose .field {
+	flex: 1 1 200px;
+}

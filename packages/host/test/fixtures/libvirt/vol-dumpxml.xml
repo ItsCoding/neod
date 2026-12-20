@@ -1,0 +1,23 @@
+<volume type='file'>
+  <name>fx-linux-disk0.qcow2</name>
+  <key>/var/lib/libvirt/images/neo-vms/fx-linux-disk0.qcow2</key>
+  <capacity unit='bytes'>67108864</capacity>
+  <allocation unit='bytes'>200704</allocation>
+  <physical unit='bytes'>196616</physical>
+  <target>
+    <path>/var/lib/libvirt/images/neo-vms/fx-linux-disk0.qcow2</path>
+    <format type='qcow2'/>
+    <permissions>
+      <mode>0600</mode>
+      <owner>0</owner>
+      <group>0</group>
+    </permissions>
+    <timestamps>
+      <atime>1793326472.181248003</atime>
+      <mtime>1793326434.798627014</mtime>
+      <ctime>1793326472.072699670</ctime>
+      <btime>0</btime>
+    </timestamps>
+  </target>
+</volume>
+

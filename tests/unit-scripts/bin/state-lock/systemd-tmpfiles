@@ -1,0 +1,8 @@
+#!/bin/bash
+# Stand-in: `--cat-config` prints the test's tmpfiles configuration ($STUB_STATE/tmpfiles.conf, none by default); every other call
+# is recorded.
+if [ "${1:-}" = --cat-config ]; then
+	cat "$STUB_STATE/tmpfiles.conf" 2>/dev/null || true
+	exit 0
+fi
+echo "systemd-tmpfiles $*" >>"$STUB_STATE/calls"

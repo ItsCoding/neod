@@ -1,0 +1,8 @@
+#!/bin/bash
+# Stand-in: a path is a mount point when it is a line of $STUB_STATE/mounts, except a path that $STUB_STATE/mountpoint-lies names
+# (a mountpoint that misreads: review 4, m2).
+path="${*: -1}"
+if [ -e "$STUB_STATE/mountpoint-lies" ] && grep -qxF -- "$path" "$STUB_STATE/mountpoint-lies"; then
+	exit 1
+fi
+grep -qxF -- "$path" "$STUB_STATE/mounts"

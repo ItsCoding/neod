@@ -1,0 +1,919 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import {
+	NEO_ITEM_ID,
+	NEO_SELF_CONTENTS,
+	NEO_SELF_STOPPED_FILE,
+	NeoSelfStagedMeta,
+	NeoSelfStoppedStacks,
+} from "@neo/shared";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { backupRun } from "../../db/schema.js";
+import type { JobImpl } from "../../jobs/service.js";
+import {
+	APP_COMPOSE,
+	type DockerBackupRig,
+	dockerBackupRig,
+} from "../docker/test-support.js";
+import type { ItemsService } from "../items/service.js";
+import { wireBackupItems } from "../items/wiring.js";
+import { createNeoBackupJob } from "./backup.js";
+import { attachNeoSelfBackup } from "./index.js";
+import { type NeoSelfPaths, SELF_MOUNTS } from "./paths.js";
+import { reportSelfRestore } from "./report.js";
+import { createNeoRestoreJob } from "./restore.js";
+
+let rig: DockerBackupRig;
+let items: ItemsService;
+let paths: NeoSelfPaths;
+let base: string;
+let helperCalls: { op: string; args: unknown }[];
+let started: { kind: string; params: Record<string, unknown> }[];
+let detach: (() => void) | undefined;
+
+const write = (path: string, text: string, mode = 0o600) => {
+	mkdirSync(join(path, ".."), { recursive: true });
+	writeFileSync(path, text, { mode });
+};
+
+beforeEach(async () => {
+	base = mkdtempSync(join(process.cwd(), "node_modules", ".neo-b2-"));
+	const at = (...p: string[]) => join(base, ...p);
+	paths = {
+		db: at("state", "neo.db"),
+		secretKey: at("state", "secret.key"),
+		stagingRoot: at("state", "staging"),
+		restoredRoot: at("state", "restored"),
+		stacksRoot: at("srv", "stacks"),
+		stacksState: at("state", "stacks"),
+		wallpaperDir: at("state", "wallpaper"),
+		iconsDir: at("state", "icons"),
+		notesDir: at("state", "notes"),
+		envFile: at("etc", "neo.env"),
+	};
+	write(paths.secretKey, "the vault key");
+	write(`${paths.secretKey}.recovery`, "the recovery blob");
+	write(paths.envFile, "NEO_PORT=8080\n", 0o640);
+	write(join(paths.stacksRoot, "app", "compose.yaml"), "services: {}\n");
+	write(join(paths.stacksState, "app.env"), "A=1\n");
+	write(join(paths.wallpaperDir, "w.webp"), "wallpaper");
+	write(join(paths.notesDir, "n.txt"), "note");
+	// no icons folder on this host: its mount is left out
+
+	const holder: { rig?: DockerBackupRig } = {};
+	const deps = () => (holder.rig as DockerBackupRig).jobDeps;
+	rig = await dockerBackupRig({
+		extraJobs: [
+			createNeoBackupJob(deps) as JobImpl<unknown>,
+			createNeoRestoreJob(deps, {
+				outcomeWaitMs: 200,
+				outcomePollMs: 10,
+			}) as JobImpl<unknown>,
+		],
+	});
+	holder.rig = rig;
+	await rig.setUp();
+	items = wireBackupItems({
+		db: rig.h.db,
+		clock: () => rig.h.now.value,
+		zone: () => rig.zone.value,
+		jobs: rig.h.jobs,
+		dockerBackups: rig.service,
+		restoredRoot: paths.restoredRoot,
+		onError: () => {},
+	});
+	helperCalls = [];
+	const call = rig.h.host.helper.call.bind(rig.h.host.helper);
+	rig.h.host.helper.call = ((op: string, args: unknown) => {
+		helperCalls.push({ op, args });
+		return call(op as never, args as never);
+	}) as typeof rig.h.host.helper.call;
+	started = [];
+	const start = rig.h.jobs.start.bind(rig.h.jobs);
+	rig.h.jobs.start = ((kind: string, params: Record<string, unknown>) => {
+		started.push({ kind, params });
+		return start(kind as never, params as never);
+	}) as typeof rig.h.jobs.start;
+	detach = attachNeoSelfBackup({
+		items,
+		db: rig.h.db,
+		jobs: rig.h.jobs,
+		restic: rig.service,
+		clock: () => rig.h.now.value,
+		zone: () => rig.zone.value,
+		paths,
+	})?.detach;
+});
+afterEach(async () => {
+	detach?.();
+	items.stop();
+	await rig.close();
+	rmSync(base, { recursive: true, force: true });
+});
+
+const stagingBase = () => join(paths.stagingRoot, "neo-self");
+const stagedRuns = () =>
+	existsSync(stagingBase()) ? readdirSync(stagingBase()) : [];
+
+async function backup(trigger: "manual" | "scheduled" = "manual") {
+	const { jobId } = await items.runNow(NEO_ITEM_ID);
+	await rig.done(jobId);
+	rig.h.now.value += 60_000;
+	return jobId;
+}
+
+describe("the neod item", () => {
+	test("can run once its backup is attached, and not before", async () => {
+		expect(items.neo?.canRun()).toBe(true);
+		detach?.();
+		detach = undefined;
+		expect(items.neo?.canRun()).toBe(false);
+		await expect(items.runNow(NEO_ITEM_ID)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+});
+
+describe("backing up neod", () => {
+	test("is one snapshot tagged item:neo with exactly the mounts of the contents list, all read-only", async () => {
+		const jobId = await backup();
+		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+		const [call] = rig.restic.calledWith("backup");
+		expect(call?.args).toEqual(
+			expect.arrayContaining([
+				"--host",
+				"neo",
+				"--tag",
+				"neo",
+				"--tag",
+				"item:neo",
+				"--one-file-system",
+			]),
+		);
+		const mine = (call?.spec.mounts ?? []).filter((m) =>
+			m.target.startsWith("/neo-self/"),
+		);
+		// icons do not exist on this host: no mount, no failure
+		const expected = SELF_MOUNTS.filter((m) => m.id !== "desktop-icons").map(
+			(m) => m.target,
+		);
+		expect(mine.map((m) => m.target).sort()).toEqual(expected.sort());
+		for (const m of mine) {
+			expect(m.readOnly).toBe(true);
+			expect(m.type).toBe("bind");
+		}
+		// the repository and the cache are the only other mounts
+		expect(
+			(call?.spec.mounts ?? [])
+				.filter((m) => !m.target.startsWith("/neo-self/"))
+				.map((m) => m.target)
+				.sort(),
+		).toEqual(["/cache", "/repo"]);
+		// what is backed up is the mount points, nothing else of the host
+		const backedUp = (call?.args ?? []).filter((a) =>
+			a.startsWith("/neo-self/"),
+		);
+		expect(backedUp.sort()).toEqual(expected.sort());
+		// every mounted entry of the contents list is there
+		const ids = new Set(
+			SELF_MOUNTS.filter((m) => mine.some((x) => x.target === m.target)).map(
+				(m) => m.content,
+			),
+		);
+		for (const c of NEO_SELF_CONTENTS.included)
+			expect(ids.has(c.id)).toBe(true);
+	});
+
+	test("the snapshot holds the database copy, the vault key (0600 while staged), the configuration and neod's folders", async () => {
+		const modes: Record<string, number> = {};
+		rig.restic.onBackup = (spec) => {
+			for (const [id, file] of [
+				["vault-key", "secret.key"],
+				["vault-key", "secret.key.recovery"],
+				["config", "neo.env"],
+				["database", "neo.db"],
+			] as const) {
+				const mount = spec.mounts.find((m) => m.target === `/neo-self/${id}`);
+				if (mount)
+					modes[`${id}/${file}`] =
+						statSync(join(mount.source, file)).mode & 0o777;
+			}
+			// the staging folder itself is private
+			const mount = spec.mounts.find((m) => m.target === "/neo-self/database");
+			modes.staged = statSync(join(mount?.source ?? "", "..")).mode & 0o777;
+		};
+		await backup();
+		expect(modes).toEqual({
+			"vault-key/secret.key": 0o600,
+			"vault-key/secret.key.recovery": 0o600,
+			"config/neo.env": 0o600,
+			"database/neo.db": 0o600,
+			staged: 0o700,
+		});
+		const snapshot = rig.restic.repo?.snapshots.find((s) =>
+			s.tags.includes("item:neo"),
+		);
+		const files = snapshot?.files ?? new Map();
+		expect(files.get("/neo-self/vault-key/secret.key")?.toString()).toBe(
+			"the vault key",
+		);
+		expect(
+			files.get("/neo-self/stack-files/projects/app/compose.yaml")?.toString(),
+		).toBe("services: {}\n");
+		expect(
+			files.get("/neo-self/stack-files/generated/app.env")?.toString(),
+		).toBe("A=1\n");
+		expect(files.get("/neo-self/notes-files/n.txt")?.toString()).toBe("note");
+		// the database copy is a real SQLite database with neo's tables
+		const copy = join(base, "copy.db");
+		writeFileSync(
+			copy,
+			files.get("/neo-self/database/neo.db") ?? Buffer.alloc(0),
+		);
+		const db = new Database(copy, { readonly: true });
+		expect(db.prepare("select count(*) as n from backup_item").get()).toEqual({
+			n: expect.any(Number),
+		});
+		db.close();
+	});
+
+	test("removes the staging folder when the run is over, and when it fails", async () => {
+		await backup();
+		expect(stagedRuns()).toEqual([]);
+		rig.restic.fail.backup = "no space left on device";
+		const { jobId } = await items.runNow(NEO_ITEM_ID);
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("failed");
+		expect(stagedRuns()).toEqual([]);
+		const runs = items.runs({ itemId: NEO_ITEM_ID, limit: 5 });
+		expect(runs[0]).toMatchObject({ result: "failed" });
+		expect(runs[0]?.error).toContain("no space left");
+	});
+
+	test("without the vault key nothing is staged and nothing is backed up", async () => {
+		rmSync(paths.secretKey);
+		await expect(items.runNow(NEO_ITEM_ID)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(stagedRuns()).toEqual([]);
+		expect(rig.restic.calledWith("backup")).toHaveLength(0);
+	});
+
+	test("a staging folder that no run owns is swept at the next start", async () => {
+		mkdirSync(join(stagingBase(), "stale"), { recursive: true });
+		rig.h.now.value += 3 * 24 * 3_600_000;
+		// the clock of the rig is far ahead of the real file time: the leftover is old
+		await backup();
+		expect(stagedRuns()).toEqual([]);
+	});
+
+	test("applies the item's retention to its own series and appears as restore points", async () => {
+		await backup();
+		const [forget] = rig.restic.forgets;
+		expect(forget).toMatchObject({
+			tagSets: [["item:neo"]],
+			groupBy: "",
+			keep: { last: 1, daily: 7, weekly: 4, monthly: 6 },
+		});
+		const points = await items.points(NEO_ITEM_ID);
+		expect(points).toHaveLength(1);
+		expect(items.list().find((i) => i.id === NEO_ITEM_ID)).toMatchObject({
+			state: "protected",
+		});
+	});
+
+	test("refuses a second run while one is running", async () => {
+		rig.restic.onBackup = async () => {
+			await expect(items.runNow(NEO_ITEM_ID)).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+		};
+		await backup();
+	});
+});
+
+describe("restoring neod", () => {
+	async function point() {
+		await backup();
+		return (await items.points(NEO_ITEM_ID))[0]?.pointId as string;
+	}
+	const restoreReq = (
+		pointId: string,
+		where: "copy" | "in-place",
+		confirm?: string,
+	) =>
+		({
+			itemId: NEO_ITEM_ID,
+			pointId,
+			what: { kind: "whole" },
+			where,
+			...(confirm ? { confirm } : {}),
+		}) as const;
+
+	test("as a copy goes into /var/lib/neo/restored/neo-<stamp>, owned by neod, and touches nothing live", async () => {
+		const id = await point();
+		const { jobId } = await items.restore(restoreReq(id, "copy"));
+		await rig.done(jobId);
+		const view = rig.h.jobs.get(jobId);
+		expect(view?.state).toBe("succeeded");
+		const dest = view?.result?.restoredTo as string;
+		expect(dest).toMatch(/\/restored\/neo-\d{8}-\d{4}$/);
+		expect(
+			readFileSync(join(dest, "neo-self", "vault-key", "secret.key"), "utf8"),
+		).toBe("the vault key");
+		expect(existsSync(join(dest, "neo-self", "database", "neo.db"))).toBe(true);
+		expect(helperCalls.filter((c) => c.op === "neo.self.restore")).toEqual([]);
+		expect(readFileSync(paths.secretKey, "utf8")).toBe("the vault key");
+	});
+
+	test("in place refuses without the typed name, whatever the sheet said", async () => {
+		const id = await point();
+		await expect(
+			items.restore(restoreReq(id, "in-place")),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			items.restore(restoreReq(id, "in-place", "Neo")),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(started.filter((s) => s.kind === "neo.restore")).toEqual([]);
+		expect(existsSync(paths.restoredRoot)).toBe(false);
+	});
+
+	test("in place takes the copy of the current database first, then restores into staging, then asks the helper", async () => {
+		const id = await point();
+		let copyAtStart: number | null = null;
+		const startNow = rig.h.jobs.start;
+		rig.h.jobs.start = ((kind: string, params: Record<string, unknown>) => {
+			const meta = params.meta as { preRestoreCopy?: string } | undefined;
+			if (kind === "neo.restore" && meta?.preRestoreCopy)
+				copyAtStart = existsSync(meta.preRestoreCopy)
+					? statSync(meta.preRestoreCopy).mode & 0o777
+					: null;
+			return startNow(kind as never, params as never);
+		}) as typeof rig.h.jobs.start;
+		const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+		await rig.done(jobId);
+		const view = rig.h.jobs.get(jobId);
+		expect(view?.state).toBe("succeeded");
+		// the copy existed, mode 0600, when the job started
+		expect(copyAtStart).toBe(0o600);
+		const params = started.find((s) => s.kind === "neo.restore")
+			?.params as Record<string, unknown>;
+		const meta = NeoSelfStagedMeta.parse(params.meta);
+		expect(meta.preRestoreCopy).toMatch(
+			/\/restored\/neo-before-\d{8}-\d{4}\/pre-restore\.db$/,
+		);
+		const copy = new Database(meta.preRestoreCopy as string, {
+			readonly: true,
+		});
+		expect(
+			copy.prepare("select count(*) as n from backup_item").get(),
+		).toBeTruthy();
+		copy.close();
+		// the result names where the old data is kept and where the copy is
+		expect(view?.result).toMatchObject({
+			keptAside: expect.stringMatching(/\/restored\/neo-before-\d{8}-\d{4}$/),
+			preRestoreCopy: meta.preRestoreCopy,
+		});
+		// the helper was asked once, with the staging id and nothing else
+		const asked = helperCalls.filter((c) => c.op === "neo.self.restore");
+		expect(asked).toHaveLength(1);
+		expect(asked[0]?.args).toEqual({ stagingId: params.stagingId });
+		// the restored tree and the meta file wait in staging for the swap
+		const staged = params.staged as string;
+		expect(
+			readFileSync(join(staged, "neo-self", "vault-key", "secret.key"), "utf8"),
+		).toBe("the vault key");
+		expect(
+			NeoSelfStagedMeta.parse(
+				JSON.parse(readFileSync(join(staged, "meta.json"), "utf8")),
+			).runId,
+		).toBe(meta.runId);
+		// live data is untouched by the job itself: the swap is root's
+		expect(readFileSync(paths.secretKey, "utf8")).toBe("the vault key");
+	});
+
+	test("in place refuses while other jobs run (neod stops during the swap)", async () => {
+		const id = await point();
+		rig.h.jobs.list = (() => [
+			{ id: "x", kind: "vm.backup", state: "running" },
+		]) as never;
+		await expect(
+			items.restore(restoreReq(id, "in-place", "neo")),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(existsSync(paths.restoredRoot)).toBe(false);
+	});
+
+	test("in place that fails before the swap removes the staged copy and never calls the helper", async () => {
+		const id = await point();
+		rig.restic.fail.restore = "pack is damaged";
+		const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("failed");
+		expect(stagedRuns()).toEqual([]);
+		expect(helperCalls.filter((c) => c.op === "neo.self.restore")).toEqual([]);
+	});
+
+	describe("the stacks whose folders the swap replaces", () => {
+		const running = async (name: string) =>
+			(await rig.h.host.docker.containers({ project: name })).filter(
+				(c) => c.state === "running",
+			).length;
+		const stoppedFile = () => join(paths.restoredRoot, NEO_SELF_STOPPED_FILE);
+
+		test("every running stack is stopped before the helper is asked, and named for the neod that starts afterwards", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			expect(await running("app")).toBeGreaterThan(0);
+			const id = await point();
+			let atHelper: number | null = null;
+			const call = rig.h.host.helper.call.bind(rig.h.host.helper);
+			rig.h.host.helper.call = (async (op: string, args: unknown) => {
+				if (op === "neo.self.restore") atHelper = await running("app");
+				return call(op as never, args as never);
+			}) as typeof rig.h.host.helper.call;
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+			expect(atHelper).toBe(0);
+			expect(
+				NeoSelfStoppedStacks.parse(
+					JSON.parse(readFileSync(stoppedFile(), "utf8")),
+				).stacks,
+			).toEqual(["app"]);
+			// neo restarts and starts them again; the job does not
+			expect(await running("app")).toBe(0);
+		});
+
+		test("a stack that is not running is left alone, a copy stops nothing", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			const copy = await items.restore(restoreReq(id, "copy"));
+			await rig.done(copy.jobId);
+			expect(await running("app")).toBeGreaterThan(0);
+			expect(existsSync(stoppedFile())).toBe(false);
+		});
+
+		test("when the helper cannot be asked the stacks run again and nothing is left behind", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			rig.h.host.helper.call = (async (op: string) => {
+				if (op === "neo.self.restore") throw new Error("helper is gone");
+				return {};
+			}) as typeof rig.h.host.helper.call;
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			expect(rig.h.jobs.get(jobId)?.state).toBe("failed");
+			expect(await running("app")).toBeGreaterThan(0);
+			expect(existsSync(stoppedFile())).toBe(false);
+		});
+
+		test("a swap that would be refused is found out before a single stack is stopped: the restore fails and the stacks keep running", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			// the folder for the replaced data holds something that is not the copy of the database: the swap refuses ("in use")
+			const startNow = rig.h.jobs.start;
+			rig.h.jobs.start = ((kind: string, params: Record<string, unknown>) => {
+				const meta = params.meta as { preRestoreCopy?: string } | undefined;
+				if (kind === "neo.restore" && meta?.preRestoreCopy)
+					writeFileSync(join(dirname(meta.preRestoreCopy), "other.txt"), "x");
+				return startNow(kind as never, params as never);
+			}) as typeof rig.h.jobs.start;
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			const view = rig.h.jobs.get(jobId);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(/nothing was changed.*in use/);
+			expect(await running("app")).toBeGreaterThan(0);
+			expect(existsSync(stoppedFile())).toBe(false);
+			expect(helperCalls.filter((c) => c.op === "neo.self.restore")).toEqual(
+				[],
+			);
+		});
+
+		test("a swap that the unit refuses while neod keeps running fails the restore, and the stacks run again (no fresh neod needed)", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			const call = rig.h.host.helper.call.bind(rig.h.host.helper);
+			rig.h.host.helper.call = (async (op: string, args: unknown) => {
+				const out = await call(op as never, args as never);
+				if (op === "neo.self.restore") {
+					// the unit refuses before it stops neo (it could not be stopped, a folder changed): its result is written and neo runs on
+					writeFileSync(
+						join(paths.restoredRoot, "neo-self-restore.json"),
+						JSON.stringify({
+							...swapResult(false, true),
+							stagingId: (args as { stagingId: string }).stagingId,
+							message: "The restore was refused; nothing was changed (test)",
+						}),
+					);
+				}
+				return out;
+			}) as typeof rig.h.host.helper.call;
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			const view = rig.h.jobs.get(jobId);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toContain("nothing was changed (test)");
+			expect(await running("app")).toBeGreaterThan(0);
+			expect(existsSync(stoppedFile())).toBe(false);
+			expect(
+				existsSync(join(paths.restoredRoot, "neo-self-restore.json")),
+			).toBe(false);
+		});
+
+		test("a result of another swap is not mistaken for this one", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			mkdirSync(paths.restoredRoot, { recursive: true });
+			writeFileSync(
+				join(paths.restoredRoot, "neo-self-restore.json"),
+				JSON.stringify(swapResult(false, true)),
+			);
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+			expect(await running("app")).toBe(0);
+		});
+
+		test("a refusal that comes later than the job waited (neod has run for longer than the old six minutes) is reported by the running neod, which starts the stacks", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			expect(await running("app")).toBe(0);
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+			try {
+				detach?.();
+				const attached = attachNeoSelfBackup({
+					items,
+					db: rig.h.db,
+					jobs: rig.h.jobs,
+					restic: rig.service,
+					clock: () => rig.h.now.value,
+					zone: () => rig.zone.value,
+					paths,
+				});
+				detach = attached?.detach;
+				await attached?.onReady();
+				await vi.advanceTimersByTimeAsync(20 * 60_000);
+				expect(await running("app")).toBe(0);
+				writeFileSync(
+					join(paths.restoredRoot, "neo-self-restore.json"),
+					JSON.stringify(swapResult(false, true)),
+				);
+				await vi.advanceTimersByTimeAsync(3100);
+				vi.useRealTimers();
+				await vi.waitFor(async () =>
+					expect(await running("app")).toBeGreaterThan(0),
+				);
+				await vi.waitFor(() => expect(existsSync(stoppedFile())).toBe(false));
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		test("the watch leaves the result to a restore job that still waits for it", async () => {
+			vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+			try {
+				detach?.();
+				let jobRuns = true;
+				const list = rig.h.jobs.list.bind(rig.h.jobs);
+				rig.h.jobs.list = ((filter?: { kind?: string; active?: boolean }) =>
+					filter?.kind === "neo.restore" && jobRuns
+						? [{ id: "x", kind: "neo.restore", state: "running" }]
+						: list(filter as never)) as never;
+				const attached = attachNeoSelfBackup({
+					items,
+					db: rig.h.db,
+					jobs: rig.h.jobs,
+					restic: rig.service,
+					clock: () => rig.h.now.value,
+					zone: () => rig.zone.value,
+					paths,
+				});
+				detach = attached?.detach;
+				await attached?.onReady();
+				mkdirSync(paths.restoredRoot, { recursive: true });
+				const file = join(paths.restoredRoot, "neo-self-restore.json");
+				writeFileSync(file, JSON.stringify(swapResult(false, true)));
+				await vi.advanceTimersByTimeAsync(9100);
+				expect(existsSync(file)).toBe(true);
+				jobRuns = false;
+				await vi.advanceTimersByTimeAsync(3100);
+				await vi.waitFor(() => expect(existsSync(file)).toBe(false));
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		const swapResult = (ok: boolean, healthy: boolean) => ({
+			v: 1,
+			stagingId: "20261215-0230",
+			at: 9_000,
+			ok,
+			healthy,
+			message: ok ? "ok" : "the previous data is back",
+			keptAside: "/x",
+			meta: null,
+		});
+		const afterSwap = async (result: unknown) => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			expect(await running("app")).toBe(0);
+			writeFileSync(
+				join(paths.restoredRoot, "neo-self-restore.json"),
+				JSON.stringify(result),
+			);
+			detach?.();
+			const attached = attachNeoSelfBackup({
+				items,
+				db: rig.h.db,
+				jobs: rig.h.jobs,
+				restic: rig.service,
+				clock: () => rig.h.now.value,
+				zone: () => rig.zone.value,
+				paths,
+			});
+			detach = attached?.detach;
+			await attached?.onReady();
+		};
+
+		test.each([
+			["restored", swapResult(true, true)],
+			["undone: the old data is back", swapResult(false, true)],
+		])(
+			"the neod that starts after the swap (%s) starts them again",
+			async (_n, result) => {
+				await afterSwap(result);
+				await vi.waitFor(async () =>
+					expect(await running("app")).toBeGreaterThan(0),
+				);
+				expect(existsSync(stoppedFile())).toBe(false);
+			},
+		);
+
+		test("a stack that is not in the restored database is skipped and reported, the others start", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			writeFileSync(
+				stoppedFile(),
+				JSON.stringify({ v: 1, at: 1, stacks: ["gone", "app"] }),
+			);
+			writeFileSync(
+				join(paths.restoredRoot, "neo-self-restore.json"),
+				JSON.stringify(swapResult(true, true)),
+			);
+			const errors: string[] = [];
+			detach?.();
+			const attached = attachNeoSelfBackup({
+				items,
+				db: rig.h.db,
+				jobs: rig.h.jobs,
+				restic: rig.service,
+				clock: () => rig.h.now.value,
+				zone: () => rig.zone.value,
+				paths,
+				onError: (what) => errors.push(what),
+			});
+			detach = attached?.detach;
+			await attached?.onReady();
+			await vi.waitFor(async () =>
+				expect(await running("app")).toBeGreaterThan(0),
+			);
+			expect(errors.join(" ")).toMatch(/gone/);
+		});
+
+		test("the stacks stay stopped while the swap has no result yet", async () => {
+			await rig.deploy("app", APP_COMPOSE);
+			const id = await point();
+			const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+			await rig.done(jobId);
+			detach?.();
+			const attached = attachNeoSelfBackup({
+				items,
+				db: rig.h.db,
+				jobs: rig.h.jobs,
+				restic: rig.service,
+				clock: () => rig.h.now.value,
+				zone: () => rig.zone.value,
+				paths,
+			});
+			detach = attached?.detach;
+			await attached?.onReady();
+			expect(await running("app")).toBe(0);
+			expect(existsSync(stoppedFile())).toBe(true);
+		});
+	});
+
+	test("a backup that holds no database is not swapped in", async () => {
+		const id = await point();
+		const snap = rig.restic.repo?.snapshots.find((s) =>
+			s.tags.includes("item:neo"),
+		);
+		snap?.files?.delete("/neo-self/database/neo.db");
+		const { jobId } = await items.restore(restoreReq(id, "in-place", "neo"));
+		await rig.done(jobId);
+		const view = rig.h.jobs.get(jobId);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toContain("no database");
+		expect(helperCalls.filter((c) => c.op === "neo.self.restore")).toEqual([]);
+	});
+
+	test("refuses single files until B4, a point of another item and an unknown point", async () => {
+		const id = await point();
+		await expect(
+			items.restore({
+				itemId: NEO_ITEM_ID,
+				pointId: id,
+				what: { kind: "paths", paths: ["/neo-self/config/neo.env"] },
+				where: "copy",
+			}),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		rig.restic.seed({
+			time: rig.h.now.value,
+			tags: ["neo", "item:other"],
+			paths: ["/neo-self/database"],
+		});
+		const other = rig.restic.repo?.snapshots.at(-1)?.id as string;
+		await expect(
+			items.restore(restoreReq(other, "copy")),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(
+			items.restore(restoreReq("deadbeef", "copy")),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+
+	test("deleting a point forgets only a snapshot of neod", async () => {
+		const id = await point();
+		await items.deletePoint(NEO_ITEM_ID, id);
+		expect(rig.restic.repo?.snapshots).toHaveLength(0);
+	});
+});
+
+describe("the result of a restore in place is reported by the neod that starts after it", () => {
+	const resultFile = () => join(paths.restoredRoot, "neo-self-restore.json");
+	const put = (value: unknown) => {
+		mkdirSync(paths.restoredRoot, { recursive: true });
+		writeFileSync(resultFile(), JSON.stringify(value));
+	};
+	const run = () =>
+		reportSelfRestore({
+			db: rig.h.db,
+			restoredRoot: paths.restoredRoot,
+			clock: () => rig.h.now.value,
+		});
+	const rows = () =>
+		rig.h.db
+			.select()
+			.from(backupRun)
+			.all()
+			.filter((r) => r.kind === "restore");
+
+	test("a restore that went through is written as a succeeded run, once", async () => {
+		put({
+			v: 1,
+			stagingId: "20261215-0230",
+			at: 9_000,
+			ok: true,
+			healthy: true,
+			message: "ok",
+			keptAside: "/x",
+			meta: {
+				runId: "run-9",
+				startedAt: 8_000,
+				snapshotId: "ab".repeat(8),
+				preRestoreCopy: null,
+			},
+		});
+		expect(await run()).toMatchObject({ ok: true });
+		expect(rows()).toEqual([
+			expect.objectContaining({
+				id: "run-9",
+				itemId: NEO_ITEM_ID,
+				result: "succeeded",
+				startedAt: 8_000,
+				finishedAt: 9_000,
+				error: null,
+			}),
+		]);
+		expect(existsSync(resultFile())).toBe(false);
+		expect(await run()).toBeNull();
+	});
+
+	test("an undone restore settles the run that began before it as failed, with the reason", async () => {
+		rig.h.db
+			.insert(backupRun)
+			.values({
+				id: "run-3",
+				itemId: NEO_ITEM_ID,
+				kind: "restore",
+				trigger: "manual",
+				startedAt: 1,
+				result: "succeeded",
+				finishedAt: 2,
+				jobId: null,
+			})
+			.run();
+		put({
+			v: 1,
+			stagingId: "20261215-0230",
+			at: 9_000,
+			ok: false,
+			healthy: true,
+			message:
+				"neod did not start with the restored data; the previous data is back",
+			keptAside: "/x",
+			meta: {
+				runId: "run-3",
+				startedAt: 1,
+				snapshotId: "ab".repeat(8),
+				preRestoreCopy: null,
+			},
+		});
+		await run();
+		expect(rows()).toEqual([
+			expect.objectContaining({
+				id: "run-3",
+				result: "failed",
+				error: expect.stringContaining("previous data is back"),
+			}),
+		]);
+	});
+
+	test("a restore without a run (the command line of a fresh install) is written as a new run", async () => {
+		put({
+			v: 1,
+			stagingId: "20261215-0230",
+			at: 9_000,
+			ok: true,
+			healthy: true,
+			message: "ok",
+			keptAside: "/x",
+			meta: null,
+		});
+		await run();
+		expect(rows()).toHaveLength(1);
+		expect(rows()[0]).toMatchObject({ result: "succeeded", startedAt: 9_000 });
+	});
+
+	test("a result that comes after neod started (the swap writes it once neod answers) is found by the watch that onReady starts", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+		try {
+			detach?.();
+			const attached = attachNeoSelfBackup({
+				items,
+				db: rig.h.db,
+				jobs: rig.h.jobs,
+				restic: rig.service,
+				clock: () => rig.h.now.value,
+				zone: () => rig.zone.value,
+				paths,
+			});
+			await attached?.onReady();
+			expect(rows()).toHaveLength(0);
+			put({
+				v: 1,
+				stagingId: "20261215-0230",
+				at: 9_000,
+				ok: true,
+				healthy: true,
+				message: "ok",
+				keptAside: "/x",
+				meta: {
+					runId: "run-7",
+					startedAt: 8_000,
+					snapshotId: "ab".repeat(8),
+					preRestoreCopy: null,
+				},
+			});
+			await vi.advanceTimersByTimeAsync(3100);
+			await vi.waitFor(() =>
+				expect(rows().map((r) => r.id)).toEqual(["run-7"]),
+			);
+			expect(existsSync(resultFile())).toBe(false);
+			attached?.detach();
+			detach = undefined;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("a file that is not a result is removed and reported as nothing", async () => {
+		put({ nonsense: true });
+		expect(await run()).toBeNull();
+		expect(existsSync(resultFile())).toBe(false);
+	});
+});

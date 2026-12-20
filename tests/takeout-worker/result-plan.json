@@ -1,0 +1,30 @@
+{
+ "auditAt": 0,
+ "counts": {
+  "albums": 1,
+  "dates": {
+   "high": 1,
+   "low": 0,
+   "medium": 0
+  },
+  "descriptions": 0,
+  "favourites": 0,
+  "googleOnly": {
+   "archived": 0,
+   "bytes": 0,
+   "items": 0
+  },
+  "memberships": 1,
+  "places": 1,
+  "skipped": {
+   "lowDate": 0,
+   "trashed": 0,
+   "undated": 0,
+   "xmp": 0
+  }
+ },
+ "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+ "planId": "00000000000000000000",
+ "rows": 2,
+ "seconds": 0
+}

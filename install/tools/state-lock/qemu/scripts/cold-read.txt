@@ -1,0 +1,23 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+M=/usr/local/lib/neo-convert/manifest.sh; ls -l $M
+mkdir -p /mnt/s
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount /dev/mapper/neo-staging /mnt/s && echo mounted-usb
+F=/mnt/s/binds/etc/neo/neo.env
+printf ':' | dd of=$F bs=1 seek=100 conv=notrunc 2>/dev/null; sync
+echo "=== 117: the earlier test byte put back; sha of the file: $(sha256sum $F | cut -c1-16)"
+B=$(filefrag -v -b4096 $F | awk '/^ *0:/ {gsub(/\./,"",$4); print $4}'); OFF=$(cryptsetup luksDump $USB | awk '/offset:/ {print $2; exit}'); echo "PHYS block=$B luks-offset=$OFF"
+POS=$((OFF + B * 4096 + 3)); echo "POS=$POS"
+umount /mnt/s; cryptsetup close neo-staging
+ORIGC=$(dd if=$USB bs=1 skip=$POS count=1 2>/dev/null | od -An -tx1 | tr -d ' '); echo "ORIGC=$ORIGC"
+printf 'U' | dd of=$USB bs=1 seek=$POS conv=notrunc 2>/dev/null; sync
+echo "FLIPPED=$(dd if=$USB bs=1 skip=$POS count=1 2>/dev/null | od -An -tx1 | tr -d ' ')"
+echo 3 > /proc/sys/vm/drop_caches
+printf %s 'dry run password one 2026' | cryptsetup open --key-file=- $USB neo-staging && mount -o ro /dev/mapper/neo-staging /mnt/s && echo reopened-usb
+#timeout 2400
+echo "sha of the file after the flip beneath dm-crypt: $(sha256sum $F | cut -c1-16)"
+bash $M verify --base /mnt/s/binds --list /mnt/s/binds.list --manifest /mnt/s/manifest.final.tsv --diff-out /tmp/cold.diff > /tmp/cold.out 2>&1; echo "COLD_VERIFY_RC=$?"
+grep -a "neo.env" /tmp/cold.diff | head -3 | cut -c1-200
+umount /mnt/s; cryptsetup close neo-staging
+echo "STICK DONE"

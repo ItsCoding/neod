@@ -1,0 +1,61 @@
+import type { HelperClient, MockApt } from "@neo/host";
+import type { RebootImpact } from "@neo/shared";
+import type { Db } from "../db/open.js";
+import type { DockerServices } from "../docker/services.js";
+import type { MachineService } from "../machines/service.js";
+import { type AptFiles, realAptFiles } from "./apt/files.js";
+import { AptService } from "./apt/service.js";
+
+/** Settings > Updates and Maintenance: the apt service. The image update policy is auto-update now (`autoupdate/`). */
+export interface UpdatesServices {
+	apt: AptService;
+}
+
+const hasMockApt = (helper: object): helper is { apt: MockApt } =>
+	typeof (helper as { apt?: { call?: unknown } }).apt?.call === "function";
+
+/** The files of the mock host: what the mock helper's units "left behind", not the machine neo happens to run on. */
+const mockFiles = (apt: MockApt): AptFiles => ({
+	...realAptFiles(),
+	rebootRequired: () => ({
+		required: apt.rebootPackages().length > 0,
+		packages: apt.rebootPackages(),
+	}),
+	securityState: () => ({ enabled: apt.securityEnabled(), byNeo: true }),
+	unattendedInstalled: () => apt.securityEnabled(),
+	unattendedLog: () => null,
+	listsChangedAt: () => null,
+});
+
+export interface UpdatesOptions {
+	db: Db;
+	helper: HelperClient;
+	clock: () => number;
+	machines?: MachineService;
+	docker?: DockerServices;
+	onError: (what: string, error: unknown) => void;
+	/** A host apt upgrade succeeded (Maintenance scans the host again). */
+	onHostUpgraded?: () => void;
+}
+
+export function createUpdates(o: UpdatesOptions): UpdatesServices {
+	const impact = async (): Promise<RebootImpact> => ({
+		machines: (o.machines?.list() ?? [])
+			.filter((m) => m.state === "running" || m.state === "paused")
+			.map((m) => m.name)
+			.sort(),
+		containers: o.docker
+			? (await o.docker.containers.list(false).catch(() => [])).length
+			: 0,
+	});
+	const apt = new AptService({
+		db: o.db,
+		helper: o.helper,
+		clock: o.clock,
+		impact,
+		onError: o.onError,
+		...(o.onHostUpgraded ? { onUpgraded: o.onHostUpgraded } : {}),
+		...(hasMockApt(o.helper) ? { files: mockFiles(o.helper.apt) } : {}),
+	});
+	return { apt };
+}

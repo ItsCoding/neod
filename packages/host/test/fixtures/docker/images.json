@@ -1,0 +1,111 @@
+[
+    {
+        "Id": "sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c",
+        "RepoTags": [
+            "busybox:1.37"
+        ],
+        "RepoDigests": [
+            "busybox@sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c"
+        ],
+        "Created": "2024-09-26T21:31:42Z",
+        "Config": {
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "sh"
+            ]
+        },
+        "Architecture": "arm64",
+        "Variant": "v8",
+        "Os": "linux",
+        "Size": 6141220,
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:eb380aebecfca9bc8f9229d9aefcb5b08b26a21c3a8467090b1bc55309729d93"
+            ]
+        },
+        "Metadata": {
+            "LastTagTime": "2026-11-04T19:33:10.104863885Z"
+        },
+        "Descriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:d82c2ab94640ded77cf76514ce6a84870761105058a4a9e51b05a8a79be97a6c",
+            "size": 610,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "arm64v8",
+                "containerd.io/distribution.source.docker.io": "library/busybox",
+                "org.opencontainers.image.base.name": "scratch",
+                "org.opencontainers.image.created": "2026-09-08T23:04:09Z",
+                "org.opencontainers.image.revision": "b6edf7d5c5200d629d7c3f7758293a3675471dde",
+                "org.opencontainers.image.source": "https://github.com/docker-library/busybox.git",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/busybox",
+                "org.opencontainers.image.version": "1.37.0-glibc"
+            }
+        }
+    },
+    {
+        "Id": "sha256:271591ba794f68af935b71c1c7c353e6b9b242d6a4a7ee1b3e1c2f1b290dc341",
+        "RepoTags": [
+            "registry:3"
+        ],
+        "RepoDigests": [
+            "registry@sha256:271591ba794f68af935b71c1c7c353e6b9b242d6a4a7ee1b3e1c2f1b290dc341"
+        ],
+        "Comment": "buildkit.dockerfile.v0",
+        "Created": "2026-10-21T23:18:42.145550998Z",
+        "Config": {
+            "ExposedPorts": {
+                "5000/tcp": {}
+            },
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "OTEL_TRACES_EXPORTER=none"
+            ],
+            "Entrypoint": [
+                "/entrypoint.sh"
+            ],
+            "Cmd": [
+                "/etc/distribution/config.yml"
+            ],
+            "Volumes": {
+                "/var/lib/registry": {}
+            },
+            "WorkingDir": "/"
+        },
+        "Architecture": "arm64",
+        "Variant": "v8",
+        "Os": "linux",
+        "Size": 82119334,
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:a278e6f39431cd0ed74238a3d377893ad0d905d68b676bf9a65529080669756b",
+                "sha256:bcc8cb4d2cf4c398d4bfe2832a0e7d3e59ac20ad696ad5fa162b2843b4948464",
+                "sha256:4fbd071bb26535487529ae2d724982ac6853beb52f2f37058e5cca0a2c91667d",
+                "sha256:71671b615fa16c8d93671d57434703d8985ec3cef27636d3e42e194d283eb347",
+                "sha256:45c6b6a924e4b1cc7a691f94f68235b77edd94b6ec9555f73bc6bf990c2f295f"
+            ]
+        },
+        "Metadata": {
+            "LastTagTime": "2026-11-04T19:33:15.233068054Z"
+        },
+        "Descriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:271591ba794f68af935b71c1c7c353e6b9b242d6a4a7ee1b3e1c2f1b290dc341",
+            "size": 1918,
+            "annotations": {
+                "com.docker.official-images.bashbrew.arch": "arm64v8",
+                "containerd.io/distribution.source.docker.io": "library/registry",
+                "org.opencontainers.image.base.digest": "sha256:e311ae748be7f56ae5cba304bc488f0786df68ee507513f654a5cc8597cffb42",
+                "org.opencontainers.image.base.name": "alpine:3.24",
+                "org.opencontainers.image.created": "2026-10-21T23:18:34Z",
+                "org.opencontainers.image.revision": "775973b655bb4b11561db92a1cf50113148ce530",
+                "org.opencontainers.image.source": "https://github.com/distribution/distribution-library-image.git#775973b655bb4b11561db92a1cf50113148ce530:.",
+                "org.opencontainers.image.url": "https://hub.docker.com/_/registry",
+                "org.opencontainers.image.version": "3.1.2"
+            }
+        }
+    }
+]

@@ -1,0 +1,35 @@
+{
+	"format": {
+		"format_name": "matroska,webm",
+		"duration": "5400.000000",
+		"bit_rate": "5000000"
+	},
+	"streams": [
+		{
+			"index": 0,
+			"codec_type": "video",
+			"codec_name": "av1",
+			"profile": "Main",
+			"width": 1920,
+			"height": 1080,
+			"pix_fmt": "yuv420p",
+			"bits_per_raw_sample": "8",
+			"avg_frame_rate": "24000/1001",
+			"r_frame_rate": "24000/1001",
+			"bit_rate": "4500000",
+			"color_primaries": "bt709",
+			"color_transfer": "bt709",
+			"color_space": "bt709",
+			"field_order": "progressive",
+			"disposition": { "default": 1, "attached_pic": 0 }
+		},
+		{
+			"index": 1,
+			"codec_type": "audio",
+			"codec_name": "aac",
+			"channels": 2,
+			"tags": { "language": "eng" },
+			"disposition": { "default": 1, "forced": 0 }
+		}
+	]
+}

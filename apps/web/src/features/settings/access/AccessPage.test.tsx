@@ -1,0 +1,726 @@
+import {
+	APP_IDS,
+	APP_LABELS,
+	type AppId,
+	CODE_LEVEL_GONE,
+	LAN_KEEPS_PASSWORD,
+	type Level,
+	NETWORKS,
+	type Network,
+	PASSKEY_ONLY_INACTIVE,
+	PASSKEY_ONLY_NEEDS_PASSKEY,
+	PASSKEY_ONLY_SUGGESTED,
+	PASSWORDLESS_OVERRIDES,
+	type Policy,
+	PRESET,
+} from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { confirmRequiredError, trpcError } from "@/test/errors";
+import { mockViewport } from "@/test/media";
+import { AccessPage } from "./AccessPage";
+
+const api = vi.hoisted(() => ({
+	auth: { confirm: { mutate: vi.fn() } },
+	features: { list: { query: vi.fn() } },
+	totp: { status: { query: vi.fn() } },
+	passkeys: { list: { query: vi.fn() } },
+	access: {
+		policy: { query: vi.fn() },
+		mine: { query: vi.fn() },
+		save: { mutate: vi.fn() },
+	},
+}));
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+
+const clone = (policy: Policy): Policy => structuredClone(policy);
+
+/** What the server stores: the preset, with Docker open on Tailscale (so it differs from the recommended one). */
+const stored = (): Policy => {
+	const policy = clone(PRESET);
+	policy.levels.docker.tailscale = "full";
+	return policy;
+};
+
+const levelsOn = (policy: Policy, network: Network) =>
+	Object.fromEntries(
+		APP_IDS.map((app) => [app, policy.levels[app][network]]),
+	) as Record<AppId, Level>;
+
+function serve(
+	network: Network,
+	options: {
+		policy?: Policy;
+		totpEnrolled?: boolean;
+		lanCidr?: string | null;
+		hadCodeCells?: boolean;
+	} = {},
+) {
+	const policy = options.policy ?? stored();
+	const totpEnrolled = options.totpEnrolled ?? true;
+	api.access.policy.query.mockResolvedValue({
+		policy,
+		hadCodeCells: options.hadCodeCells ?? false,
+		network,
+		totpEnrolled,
+		lanCidr: options.lanCidr === undefined ? "192.168.1.0/24" : options.lanCidr,
+	});
+	api.access.mine.query.mockResolvedValue({
+		network,
+		ip: network === "tailscale" ? "100.101.102.103" : "192.168.1.5",
+		levels: levelsOn(policy, network),
+		totpEnrolled,
+	});
+}
+
+function renderPage() {
+	const root = createRootRoute();
+	const routeTree = root.addChildren([
+		createRoute({
+			getParentRoute: () => root,
+			path: "/settings/access",
+			component: AccessPage,
+		}),
+	]);
+	const router = createRouter({
+		routeTree,
+		history: createMemoryHistory({ initialEntries: ["/settings/access"] }),
+	});
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={client}>
+			<ToastProvider>
+				<ConfirmProvider>
+					<RouterProvider router={router} />
+				</ConfirmProvider>
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+}
+
+const cell = (app: AppId, network: Network) =>
+	screen.getByLabelText(
+		`${APP_LABELS[app]} on ${network === "lan" ? "LAN" : network === "tailscale" ? "Tailscale" : "Internet"}`,
+	) as HTMLSelectElement;
+
+/** The policy of the first `access.save` call. */
+const sentPolicy = (): Policy =>
+	(api.access.save.mutate.mock.calls as [{ policy: Policy }][])[0]?.[0]
+		.policy as Policy;
+
+const NET_LABEL = { lan: "LAN", tailscale: "Tailscale", internet: "Internet" };
+const signinSwitch = (network: Network) =>
+	screen.getByLabelText(`Sign-in on ${NET_LABEL[network]}`) as HTMLInputElement;
+const newDevices = (network: Network) =>
+	screen.getByLabelText(
+		`New devices on ${NET_LABEL[network]}`,
+	) as HTMLSelectElement;
+const idleMinutes = (network: Network) =>
+	screen.getByLabelText(
+		`Minutes until an idle session ends on ${NET_LABEL[network]}`,
+	) as HTMLInputElement;
+const stayOpen = (network: Network) =>
+	screen.getByLabelText(
+		`Idle sessions stay open on ${NET_LABEL[network]}`,
+	) as HTMLInputElement;
+const maxHours = (network: Network) =>
+	screen.getByLabelText(
+		`Hours a session may last on ${NET_LABEL[network]}`,
+	) as HTMLInputElement;
+
+const saveButton = () =>
+	screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+
+beforeEach(() => {
+	mockViewport(true);
+	api.features.list.query.mockReset().mockResolvedValue(["settings"]);
+	api.totp.status.query
+		.mockReset()
+		.mockResolvedValue({ enabled: true, recoveryCodesRemaining: 10 });
+	api.auth.confirm.mutate.mockReset().mockResolvedValue({ csrfToken: "fresh" });
+	api.access.save.mutate
+		.mockReset()
+		.mockImplementation(async ({ policy }: { policy: Policy }) => ({
+			policy,
+		}));
+	serve("lan");
+});
+
+describe("Settings > Network access", () => {
+	it("says which network you are on and draws the table from the stored policy", async () => {
+		serve("tailscale", { policy: stored() });
+		renderPage();
+		expect(
+			await screen.findByText(
+				"This browser counts as Tailscale (100.101.102.103)",
+			),
+		).toBeTruthy();
+		// A read-only page on Tailscale (Settings is view there): the cells show the stored levels all the same.
+		for (const app of APP_IDS) {
+			if (app === "settings") continue;
+			for (const network of NETWORKS)
+				expect(cell(app, network).value).toBe(stored().levels[app][network]);
+		}
+		expect(cell("docker", "tailscale").value).toBe("full");
+		expect(cell("hostTerminal", "tailscale").value).toBe("full");
+	});
+
+	it("offers three levels in words and names the apps as the server does", async () => {
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		const options = within(cell("docker", "internet"))
+			.getAllByRole("option")
+			.map((o) => [(o as HTMLOptionElement).value, o.textContent]);
+		expect(options).toEqual([
+			["hidden", "Hidden"],
+			["view", "View only"],
+			["full", "Full"],
+		]);
+		for (const app of APP_IDS)
+			expect(screen.getAllByText(APP_LABELS[app]).length).toBeGreaterThan(0);
+	});
+
+	it("shows the LAN cell of Settings locked at Full", async () => {
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.queryByLabelText("Settings and system on LAN")).toBeNull();
+		expect(screen.getByText("Always full on your LAN")).toBeTruthy();
+		// The other two cells of the row are pickers.
+		expect(cell("settings", "tailscale")).toBeTruthy();
+		expect(cell("settings", "internet")).toBeTruthy();
+	});
+
+	it("sends the whole policy when a cell changes and Save is pressed", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(saveButton().disabled).toBe(true);
+
+		await user.selectOptions(cell("machines", "internet"), "view");
+		expect(saveButton().disabled).toBe(false);
+		await user.click(saveButton());
+
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
+		);
+		const expected = stored();
+		expected.levels.machines.internet = "view";
+		expect(sentPolicy()).toEqual(expected);
+		expect(await screen.findByText("Access by network saved")).toBeTruthy();
+	});
+
+	it("shows the server's sentence when the save is refused, and keeps the form", async () => {
+		const user = userEvent.setup();
+		serve("lan");
+		api.access.save.mutate.mockRejectedValue(
+			trpcError(
+				"This would stop you from changing the policy from your LAN.",
+				"FORBIDDEN",
+			),
+		);
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.selectOptions(cell("files", "lan"), "view");
+		await user.click(saveButton());
+		const alert = await screen.findByText(
+			"This would stop you from changing the policy from your LAN.",
+		);
+		expect(alert.closest('[role="alert"]')).toBeTruthy();
+		expect(cell("files", "lan").value).toBe("view");
+		expect(saveButton().disabled).toBe(false);
+	});
+
+	it("fills the recommended preset into the form on Use recommended, and saves only on Save", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(cell("docker", "tailscale").value).toBe("full");
+
+		await user.click(screen.getByRole("button", { name: "Use recommended" }));
+		expect(cell("docker", "tailscale").value).toBe("view");
+		expect(api.access.save.mutate).not.toHaveBeenCalled();
+		expect(saveButton().disabled).toBe(false);
+
+		await user.click(saveButton());
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
+		);
+		expect(sentPolicy()).toEqual(PRESET);
+	});
+
+	it("asks for the password again when the server asks for a confirmation, then saves", async () => {
+		const user = userEvent.setup();
+		api.access.save.mutate.mockRejectedValueOnce(confirmRequiredError());
+		api.totp.status.query.mockResolvedValue({
+			enabled: false,
+			recoveryCodesRemaining: 0,
+		});
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.selectOptions(cell("notes", "internet"), "view");
+		await user.click(saveButton());
+
+		await user.type(await screen.findByLabelText("Password"), "pw");
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(2),
+		);
+		expect(api.auth.confirm.mutate).toHaveBeenCalled();
+		expect(await screen.findByText("Access by network saved")).toBeTruthy();
+	});
+
+	it("the password confirm lists what it confirms and has the password field in focus", async () => {
+		const user = userEvent.setup();
+		api.access.save.mutate.mockRejectedValueOnce(confirmRequiredError());
+		api.totp.status.query.mockResolvedValue({
+			enabled: false,
+			recoveryCodesRemaining: 0,
+		});
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.selectOptions(cell("notes", "internet"), "view");
+		await user.selectOptions(cell("machines", "internet"), "view");
+		await user.click(saveButton());
+
+		const dialog = await screen.findByRole("dialog", {
+			name: "Confirm it's you",
+		});
+		const list = within(dialog).getByRole("list", {
+			name: "Changes to confirm",
+		});
+		const lines = within(list)
+			.getAllByRole("listitem")
+			.map((li) => li.textContent);
+		expect(lines).toEqual([
+			expect.stringMatching(/^Virtual machines from Internet: .* → View only$/),
+			expect.stringMatching(/^Notes from Internet: .* → View only$/),
+		]);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				within(dialog).getByLabelText("Password"),
+			),
+		);
+	});
+
+	it("has one save for the whole page, in a footer that counts the unsaved changes, with Discard", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
+		// The page is headed once: no second "Access by network" or "Network access" heading inside it.
+		expect(
+			screen.queryByRole("heading", { name: "Network access" }),
+		).toBeNull();
+		expect(screen.queryByText("Always on on your LAN")).toBeNull();
+		await user.click(signinSwitch("internet"));
+		await user.selectOptions(cell("notes", "internet"), "view");
+		expect(screen.getByText("2 unsaved changes")).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Discard" }));
+		expect(screen.queryByText(/unsaved change/)).toBeNull();
+		expect(saveButton().disabled).toBe(true);
+	});
+
+	it("warns before the save when sign-in is on for a network that takes no new devices", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		// Internet starts with sign-in off and new devices "Not allowed".
+		expect(screen.queryByText("Check this combination")).toBeNull();
+		await user.click(signinSwitch("internet"));
+		expect(await screen.findByText("Check this combination")).toBeTruthy();
+		expect(screen.getByText(/new devices are not allowed there/)).toBeTruthy();
+	});
+
+	it("edits the extra LAN ranges: add, remove, a hint for what is no network, trimmed on save", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.getByText(/192\.168\.1\.0\/24/)).toBeTruthy();
+
+		await user.click(screen.getByRole("button", { name: "Add range" }));
+		const first = screen.getByLabelText("Extra LAN range 1");
+		await user.type(first, "10.9.0.0/16 ");
+		expect(screen.queryByText(/not a network like/)).toBeNull();
+
+		await user.click(screen.getByRole("button", { name: "Add range" }));
+		const second = screen.getByLabelText("Extra LAN range 2");
+		await user.type(second, "banana");
+		expect(await screen.findByText(/not a network like/)).toBeTruthy();
+
+		await user.click(screen.getByRole("button", { name: "Remove range 2" }));
+		expect(screen.queryByLabelText("Extra LAN range 2")).toBeNull();
+		expect(screen.queryByText(/not a network like/)).toBeNull();
+
+		await user.click(saveButton());
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
+		);
+		expect(sentPolicy().extraLan).toEqual(["10.9.0.0/16"]);
+	});
+
+	it("is read only when Settings is view only from this network: the cells are disabled and there is no Save", async () => {
+		serve("tailscale");
+		renderPage();
+		await screen.findByText(
+			"This browser counts as Tailscale (100.101.102.103)",
+		);
+		for (const select of screen.getAllByRole("combobox"))
+			expect((select as HTMLSelectElement).disabled).toBe(true);
+		expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: "Use recommended" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "Add range" })).toBeNull();
+	});
+
+	it("says so when the policy cannot be loaded", async () => {
+		api.access.policy.query.mockRejectedValue(new Error("Database is busy"));
+		renderPage();
+		expect(await screen.findByText("Database is busy")).toBeTruthy();
+	});
+
+	it("is axe clean", async () => {
+		const { container } = renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("is axe clean with the Sign-in block", async () => {
+		serve("lan", { hadCodeCells: true });
+		const { container } = renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(await screen.findByText(CODE_LEVEL_GONE)).toBeTruthy();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+});
+
+describe("Settings > Network access > Sign-in", () => {
+	beforeEach(() => {
+		localStorage.clear();
+		mockViewport(true);
+		api.features.list.query.mockReset().mockResolvedValue(["settings"]);
+		api.totp.status.query
+			.mockReset()
+			.mockResolvedValue({ enabled: false, recoveryCodesRemaining: 0 });
+		api.auth.confirm.mutate
+			.mockReset()
+			.mockResolvedValue({ csrfToken: "fresh" });
+		api.access.save.mutate
+			.mockReset()
+			.mockImplementation(async ({ policy }: { policy: Policy }) => ({
+				policy,
+			}));
+		passkeyList({});
+		serve("lan");
+	});
+
+	const passkeyList = (over: { working?: boolean; passwordless?: boolean }) =>
+		api.passkeys.list.query.mockReset().mockResolvedValue({
+			passkeys:
+				over.working === false
+					? []
+					: [{ id: "p1", name: "MacBook", works: true, rpId: "example.test" }],
+			rpId: "example.test",
+			suggestedName: "Mac",
+			account: {
+				passwordless: over.passwordless ?? false,
+				codeWithPasskey: false,
+			},
+			codeOffAt: null,
+		});
+	const signWith = (network: Network) =>
+		screen.getByLabelText(
+			`Sign in with on ${NET_LABEL[network]}`,
+		) as HTMLSelectElement;
+
+	it("has a 'Sign in with' row: the LAN locked with its hint, the others choose", async () => {
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.queryByLabelText("Sign in with on LAN")).toBeNull();
+		expect(screen.getByText(LAN_KEEPS_PASSWORD)).toBeTruthy();
+		expect(signWith("tailscale").value).toBe("either");
+		expect(
+			within(signWith("internet"))
+				.getAllByRole("option")
+				.map((o) => o.textContent),
+		).toEqual(["Passkey or password + code", "Passkey only"]);
+	});
+
+	it("suggests Passkey only for the Internet while it is off", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.getByText(PASSKEY_ONLY_SUGGESTED)).toBeTruthy();
+		await user.selectOptions(signWith("internet"), "passkey");
+		expect(screen.queryByText(PASSKEY_ONLY_SUGGESTED)).toBeNull();
+	});
+
+	it("Passkey only is disabled, with its reason, without a passkey that works", async () => {
+		passkeyList({ working: false });
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		const only = within(signWith("internet")).getByRole("option", {
+			name: "Passkey only",
+		}) as HTMLOptionElement;
+		expect(only.disabled).toBe(true);
+		expect(
+			screen.getAllByText(PASSKEY_ONLY_NEEDS_PASSKEY).length,
+		).toBeGreaterThan(0);
+	});
+
+	it("says a stored Passkey only is not in force when no passkey works", async () => {
+		passkeyList({ working: false });
+		const policy = stored();
+		policy.signin.internet.passkeyOnly = true;
+		serve("lan", { policy });
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(
+			screen.getByText(PASSKEY_ONLY_INACTIVE("example.test")),
+		).toBeTruthy();
+	});
+
+	it("says passwordless overrides the row while it is in force", async () => {
+		passkeyList({ passwordless: true });
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(await screen.findByText(PASSWORDLESS_OVERRIDES)).toBeTruthy();
+		// The cells stay editable for the day it is turned off.
+		expect(signWith("internet").disabled).toBe(false);
+	});
+
+	it("a save sends passkeyOnly", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.selectOptions(signWith("internet"), "passkey");
+		await user.click(saveButton());
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
+		);
+		expect(sentPolicy().signin.internet.passkeyOnly).toBe(true);
+		expect(sentPolicy().signin.tailscale.passkeyOnly).toBe(false);
+		expect(sentPolicy().signin.lan.passkeyOnly).toBe(false);
+	});
+
+	it("shows one column per network with the stored rules, above the table of apps", async () => {
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(signinSwitch("tailscale").checked).toBe(true);
+		expect(signinSwitch("internet").checked).toBe(false);
+		expect(newDevices("lan").value).toBe("button");
+		expect(newDevices("tailscale").value).toBe("cli");
+		expect(newDevices("internet").value).toBe("none");
+		// Stays open is said in words, not as a disabled field.
+		expect(
+			screen.queryByLabelText("Minutes until an idle session ends on LAN"),
+		).toBeNull();
+		expect(stayOpen("lan").checked).toBe(true);
+		expect(idleMinutes("tailscale").value).toBe("10");
+		expect(stayOpen("tailscale").checked).toBe(false);
+		expect(maxHours("lan").value).toBe("168");
+		expect(maxHours("tailscale").value).toBe("12");
+		// above the apps
+		const heading = screen.getByRole("heading", { name: "Sign-in" });
+		const table = cell("docker", "lan");
+		expect(
+			heading.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy();
+	});
+
+	it("locks the LAN: sign-in is always on there and new devices cannot be turned away", async () => {
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.queryByLabelText("Sign-in on LAN")).toBeNull();
+		expect(screen.getByText("The LAN cannot be switched off")).toBeTruthy();
+		const none = within(newDevices("lan")).getByRole("option", {
+			name: "Not allowed",
+		}) as HTMLOptionElement;
+		expect(none.disabled).toBe(true);
+		const tailscaleNone = within(newDevices("tailscale")).getByRole("option", {
+			name: "Not allowed",
+		}) as HTMLOptionElement;
+		expect(tailscaleNone.disabled).toBe(false);
+		expect(
+			within(newDevices("tailscale"))
+				.getAllByRole("option")
+				.map((o) => o.textContent),
+		).toEqual(["Button or CLI", "CLI only", "Not allowed"]);
+	});
+
+	it("sends the changed rules with Save", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+
+		await user.click(signinSwitch("internet"));
+		await user.selectOptions(newDevices("internet"), "cli");
+		await user.clear(idleMinutes("tailscale"));
+		await user.type(idleMinutes("tailscale"), "30");
+		await user.clear(maxHours("tailscale"));
+		await user.type(maxHours("tailscale"), "48");
+		await user.click(stayOpen("internet"));
+		expect(
+			screen.queryByLabelText("Minutes until an idle session ends on Internet"),
+		).toBeNull();
+		await user.click(saveButton());
+
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
+		);
+		const sent = sentPolicy().signin;
+		expect(sent.internet).toEqual({
+			allowed: true,
+			newDevices: "cli",
+			idleMinutes: null,
+			maxHours: 12,
+			passkeyOnly: false,
+		});
+		expect(sent.tailscale).toEqual({
+			allowed: true,
+			newDevices: "cli",
+			idleMinutes: 30,
+			maxHours: 48,
+			passkeyOnly: false,
+		});
+		expect(sent.lan).toEqual(PRESET.signin.lan);
+		expect(await screen.findByText("Access by network saved")).toBeTruthy();
+	});
+
+	it("gives a minute count back to a network that stops staying open", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.click(stayOpen("lan"));
+		expect(idleMinutes("lan").value).toBe("10");
+		await user.click(saveButton());
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(1),
+		);
+		expect(sentPolicy().signin.lan.idleMinutes).toBe(10);
+	});
+
+	it("says what is out of range and keeps Save off until it is fixed", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.clear(idleMinutes("tailscale"));
+		await user.type(idleMinutes("tailscale"), "4");
+		expect(await screen.findByText("5 to 1440 minutes.")).toBeTruthy();
+		expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+		await user.clear(idleMinutes("tailscale"));
+		await user.type(idleMinutes("tailscale"), "5");
+		expect(screen.queryByText("5 to 1440 minutes.")).toBeNull();
+		await user.clear(maxHours("lan"));
+		expect(await screen.findByText("1 to 720 hours.")).toBeTruthy();
+		await user.type(maxHours("lan"), "721");
+		expect(screen.getByText("1 to 720 hours.")).toBeTruthy();
+		expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+		await user.clear(maxHours("lan"));
+		await user.type(maxHours("lan"), "720");
+		expect(saveButton().disabled).toBe(false);
+	});
+
+	it("shows the server's sentence when the save would stop you from signing in", async () => {
+		const user = userEvent.setup();
+		serve("tailscale", {
+			policy: (() => {
+				const p = stored();
+				p.levels.settings.tailscale = "full";
+				return p;
+			})(),
+		});
+		api.access.save.mutate.mockRejectedValue(
+			trpcError(
+				"This would stop you from signing in from Tailscale.",
+				"FORBIDDEN",
+			),
+		);
+		renderPage();
+		await screen.findByText(
+			"This browser counts as Tailscale (100.101.102.103)",
+		);
+		await user.click(signinSwitch("tailscale"));
+		await user.click(saveButton());
+		const alert = await screen.findByText(
+			"This would stop you from signing in from Tailscale.",
+		);
+		expect(alert.closest('[role="alert"]')).toBeTruthy();
+		expect(signinSwitch("tailscale").checked).toBe(false);
+	});
+
+	it("saves through the confirm dialog: the call is refused once, the dialog asks, the save goes through", async () => {
+		const user = userEvent.setup();
+		api.access.save.mutate.mockRejectedValueOnce(confirmRequiredError());
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		await user.click(signinSwitch("internet"));
+		await user.click(saveButton());
+		await user.type(await screen.findByLabelText("Password"), "pw");
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+		await waitFor(() =>
+			expect(api.access.save.mutate).toHaveBeenCalledTimes(2),
+		);
+		expect(api.auth.confirm.mutate).toHaveBeenCalledWith({ password: "pw" });
+		expect(sentPolicy().signin.internet.allowed).toBe(true);
+	});
+
+	it("Use recommended puts the recommended rules back into the form", async () => {
+		const user = userEvent.setup();
+		const odd = stored();
+		odd.signin.tailscale.idleMinutes = 99;
+		serve("lan", { policy: odd });
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(idleMinutes("tailscale").value).toBe("99");
+		await user.click(screen.getByRole("button", { name: "Use recommended" }));
+		expect(idleMinutes("tailscale").value).toBe("10");
+	});
+
+	it("is read only with the rest of the page when Settings is view only from this network", async () => {
+		serve("tailscale");
+		renderPage();
+		await screen.findByText(
+			"This browser counts as Tailscale (100.101.102.103)",
+		);
+		expect(signinSwitch("internet").disabled).toBe(true);
+		expect(newDevices("tailscale").disabled).toBe(true);
+		expect(idleMinutes("tailscale").disabled).toBe(true);
+		expect(stayOpen("lan").disabled).toBe(true);
+		expect(maxHours("tailscale").disabled).toBe(true);
+	});
+
+	it("says once that the 2FA code level is gone when the stored policy had it, and not again after Got it", async () => {
+		const user = userEvent.setup();
+		serve("lan", { hadCodeCells: true });
+		const first = renderPage();
+		expect(await screen.findByText(CODE_LEVEL_GONE)).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Got it" }));
+		expect(screen.queryByText(CODE_LEVEL_GONE)).toBeNull();
+		first.unmount();
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.queryByText(CODE_LEVEL_GONE)).toBeNull();
+	});
+
+	it("says nothing about the code level when the stored policy never had it", async () => {
+		renderPage();
+		await screen.findByText("This browser counts as LAN (192.168.1.5)");
+		expect(screen.queryByText(CODE_LEVEL_GONE)).toBeNull();
+	});
+});

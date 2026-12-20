@@ -1,0 +1,18 @@
+[Unit]
+Description=neod: folders of removable drives (a small tmpfs, root's)
+Documentation=file:/opt/neo/current/docs/disk.md
+# neo-helper mounts every removable drive on its own folder below /media/neo and makes and removes those folders itself. They are
+# named after the drive's label, so they must not reach the root disk (the state lock keeps names off the readable root), and a
+# folder left over from before a reboot must not outlive the mount it was made for: a tmpfs gives both. It is 1 MiB with a few
+# hundred entries (folders only, no data), root's and 0755 (the helper refuses to use a folder that is not), and nothing on it
+# can be run or hold a device node or a set-uid file. Each drive is a mount of its own on top, with its own options.
+# The unit name is the path (systemd's rule): /media/neo is media-neo.mount.
+
+[Mount]
+What=tmpfs
+Where=/media/neo
+Type=tmpfs
+Options=mode=0755,uid=0,gid=0,nosuid,nodev,noexec,size=1m,nr_inodes=512
+
+[Install]
+WantedBy=local-fs.target

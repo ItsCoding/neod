@@ -1,0 +1,9 @@
+[Unit]
+Description=neod, unlocked: the state volume is mounted and bound into place, then everything that needs it starts
+# Started by neo-unlock-open.service after a good password (`systemctl start --no-block neo-unlocked.target`). The units that
+# need the volume are not listed here: install stages 58 and 89 add them with `systemctl add-wants` from
+# install/state-lock/units.list, so that the list in the repo is the only one. Each of them also has the drop-in
+# 50-neo-state.conf (Requires and After neo-state-binds.service), so none of them can start before the binds.
+Requires=neo-state-binds.service
+After=neo-state-binds.service
+AllowIsolate=no

@@ -1,0 +1,335 @@
+/* Activity app. Prefixes: .act- (page), .actw- (desktop widgets). Tokens only; both themes and phone width. */
+.act {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.act-tab,
+.act-overview,
+.act-system {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+/* the host now */
+.act-tiles {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 12px;
+}
+.act-tile {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 12px 14px;
+}
+.act-tile span {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.act-tile b {
+	font-size: 22px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+.act-tile em {
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+/* who uses what */
+.act-who {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.act-rank {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+}
+.act-rank li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 7px 0;
+	border-top: 1px solid var(--line);
+}
+.act-rank li:first-child {
+	border-top: 0;
+}
+.act-rank-name {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.act-rank-name a {
+	color: var(--fg);
+	font-weight: 500;
+}
+
+/* charts */
+.act-charts {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16px 20px;
+}
+.act-chart h2 {
+	margin: 0 0 6px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.act-collecting {
+	margin: 0;
+	padding: 18px 0;
+	font-size: 12.5px;
+}
+
+/* tables */
+.act-search {
+	max-width: 320px;
+	margin-bottom: 8px;
+}
+
+/* events */
+.act-events {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+}
+.act-ev {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr) auto auto;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+	font-size: 13px;
+}
+.act-ev:first-child {
+	border-top: 0;
+}
+.act-ev.is-error .i {
+	color: var(--err);
+}
+.act-ev.is-warn .i {
+	color: var(--warn);
+}
+.act-ev-text {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.act-ev-kind {
+	font-size: 12px;
+}
+
+/* system */
+.act-grid {
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 12px;
+}
+.act-disks,
+.act-sensors,
+.act-failed,
+.act-units {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.act-disk-h {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 6px;
+}
+.act-disk-h span:last-child {
+	margin-left: auto;
+}
+.act-disk p {
+	margin: 6px 0 0;
+	font-size: 12.5px;
+}
+.act-sensors li,
+.act-units li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.act-units li {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 70px 80px 90px;
+	gap: 8px;
+}
+.act-units .act-units-h {
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.act-units .act-unit-name {
+	text-align: left;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.act-units li span {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.act-sensors .is-hot {
+	color: var(--err);
+}
+.act-failed li {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+/* strips and breakdown cards */
+.act-strip {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 10px 14px;
+	flex-wrap: wrap;
+}
+.act-strip-h {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: 600;
+}
+.act-strip-top {
+	display: flex;
+	gap: 16px;
+	flex-wrap: wrap;
+	flex: 1;
+	min-width: 0;
+}
+.act-strip-top span {
+	display: inline-flex;
+	gap: 6px;
+	align-items: baseline;
+	font-size: 13px;
+}
+.act-strip-top b {
+	font-variant-numeric: tabular-nums;
+}
+.act-break {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.act-break-share {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+}
+.act-break-share li {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+/* desktop widgets: small cards on the wallpaper, behind the windows */
+.actw-layer {
+	position: absolute;
+	top: 16px;
+	right: 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	width: 220px;
+	pointer-events: none;
+	z-index: 0;
+}
+.actw {
+	pointer-events: auto;
+	padding: 10px 12px;
+	border-radius: 14px;
+	background: var(--head-bg);
+	-webkit-backdrop-filter: saturate(1.5) blur(16px);
+	backdrop-filter: saturate(1.5) blur(16px);
+	border: 1px solid var(--line);
+	box-shadow: var(--shadow-1, 0 4px 18px rgba(0, 0, 0, 0.12));
+	color: var(--fg);
+	position: relative;
+}
+.actw-h {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.actw-v {
+	font-size: 22px;
+	font-weight: 600;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+.actw-sub {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.actw-x {
+	opacity: 0;
+	transition: opacity 0.12s;
+}
+.actw:hover .actw-x,
+.actw:focus-within .actw-x {
+	opacity: 1;
+}
+
+/* The width of the app frame, not the screen: a window counts its sidebar (232 px) as part of its width. */
+@container app (max-width: 1171.98px) {
+	.act-grid {
+		grid-template-columns: 1fr;
+	}
+}
+@container app (max-width: 639.98px) {
+	.act-tiles {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.act-charts {
+		grid-template-columns: 1fr;
+	}
+	.act-ev {
+		grid-template-columns: 16px minmax(0, 1fr) auto;
+	}
+	.act-ev .act-ev-kind {
+		display: none;
+	}
+	.act-units li {
+		grid-template-columns: minmax(0, 1fr) 56px 70px;
+	}
+	.act-units li span:last-child {
+		display: none;
+	}
+}
+
+.act-note {
+	margin: 8px 0 0;
+	font-size: 12px;
+}

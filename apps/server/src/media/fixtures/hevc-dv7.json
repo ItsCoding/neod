@@ -1,0 +1,47 @@
+{
+	"format": {
+		"format_name": "matroska,webm",
+		"duration": "7000.000000",
+		"bit_rate": "52000000"
+	},
+	"streams": [
+		{
+			"index": 0,
+			"codec_type": "video",
+			"codec_name": "hevc",
+			"profile": "Main 10",
+			"width": 3840,
+			"height": 2160,
+			"pix_fmt": "yuv420p10le",
+			"avg_frame_rate": "24/1",
+			"r_frame_rate": "24/1",
+			"bit_rate": "50000000",
+			"color_primaries": "bt2020",
+			"color_transfer": "smpte2084",
+			"color_space": "bt2020nc",
+			"disposition": { "default": 1, "attached_pic": 0 },
+			"side_data_list": [
+				{
+					"side_data_type": "DOVI configuration record",
+					"dv_version_major": 1,
+					"dv_version_minor": 0,
+					"dv_profile": 7,
+					"dv_level": 6,
+					"rpu_present_flag": 1,
+					"el_present_flag": 1,
+					"bl_present_flag": 1,
+					"dv_bl_signal_compatibility_id": 6
+				}
+			]
+		},
+		{
+			"index": 1,
+			"codec_type": "audio",
+			"codec_name": "dts",
+			"profile": "DTS-HD MA",
+			"channels": 8,
+			"tags": { "language": "eng" },
+			"disposition": { "default": 1, "forced": 0 }
+		}
+	]
+}

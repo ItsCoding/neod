@@ -1,0 +1,16 @@
+bind 'set enable-bracketed-paste off'
+dev() { lsblk -dno NAME,SERIAL | awk -v s="$1" '$2 == s { print "/dev/" $1 }'; }
+SSD=$(dev NEOSSD000001); USB=$(dev NEOUSB000001); echo "SSD=$SSD USB=$USB"
+echo "=== after the cut in the scrub: features of the root (no has_journal), the zero file, partitions"
+tune2fs -l ${SSD}2 | grep -E '^Filesystem features|^Filesystem state'
+debugfs -R "stat /.neo-zero-fill" ${SSD}2 2>&1 | sed -n '1,3p'
+parted -ms ${SSD} unit B print
+printf '%s\n' 'dry run password one 2026' "rollback $(basename ${SSD}2)" > /tmp/ans-rb
+date +%s > /tmp/rollback-start
+#timeout 7200
+neo-rollback --root ${SSD}2 --usb $USB --no-state-part < /tmp/ans-rb > /tmp/rollback.log 2>&1; echo "RB_RC=$?"
+tail -n 12 /tmp/rollback.log | cut -c1-250
+echo "=== after the rollback: features of the root, the zero file"
+tune2fs -l ${SSD}2 | grep -E '^Filesystem features|^Filesystem state'
+mkdir -p /mnt/chk && mount -o ro ${SSD}2 /mnt/chk && ls -a /mnt/chk | grep -c neo-zero-fill; umount /mnt/chk
+echo "STICK DONE"

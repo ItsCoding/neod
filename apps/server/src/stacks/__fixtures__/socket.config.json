@@ -1,0 +1,27 @@
+{
+	"name": "fixture",
+	"networks": {
+		"default": {
+			"name": "fixture_default",
+			"ipam": {}
+		}
+	},
+	"services": {
+		"manager": {
+			"command": ["sleep", "3600"],
+			"entrypoint": null,
+			"image": "busybox:1.37",
+			"networks": {
+				"default": null
+			},
+			"volumes": [
+				{
+					"type": "bind",
+					"source": "/var/run/docker.sock",
+					"target": "/var/run/docker.sock",
+					"bind": {}
+				}
+			]
+		}
+	}
+}

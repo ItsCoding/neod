@@ -1,0 +1,64 @@
+[Unit]
+Description=neo-unlock-web (the lock page: HTTPS on the LAN and Tailscale addresses until the state volume is open)
+After=network-online.target neo-unlock-open.socket
+Wants=network-online.target
+Requires=neo-unlock-open.socket
+# Only while the binds are not up: without the config the host is not locked, and once the state is bound Caddy owns port 443. A
+# mounted /var/lib/neo, not the mapper device, so that after a failed unlock (volume open, binds not up) a crashed page is restarted (review m6).
+ConditionPathExists=/etc/neo/state-lock.conf
+ConditionPathIsMountPoint=!/var/lib/neo
+
+# One page (apps/server/src/statelock/web.ts). It holds no key material besides its TLS key, /etc/neo/unlock-tls/key.pem,
+# and forwards the password to /run/neo-unlock/open.sock. systemd reads the two TLS files as root (LoadCredential) and hands
+# them over in $CREDENTIALS_DIRECTORY: /etc/neo is root:neo 0750, which the dynamic user cannot enter, and its mode stays.
+# It listens on the LAN address of the default route and on tailscale0, never on a wildcard (the listener list is built
+# in code and tested). It ends by itself a few seconds after neo's panel answers, so that Caddy can bind port 443 on the
+# same addresses. That exit is status 0, which Restart=on-failure does not restart; a crash is restarted after 5 s (a locked host
+# with a dead page has only ssh). If a TLS file is missing, LoadCredential fails the unit before node starts and systemd tries
+# again every 5 s: the page's own "no certificate: stay up and retry" path (web.ts) is for runs outside this unit.
+#
+# Port 443 is below 1024: CAP_NET_BIND_SERVICE, ambient, and nothing else.
+# NEO_UNLOCK_HEALTH_URL (the loopback URL of neo's /healthz) is set by install stage 58 in a drop-in of this unit, because
+# neo.env lives in the encrypted volume and cannot be read while locked.
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=neo-unlock
+LoadCredential=cert.pem:/etc/neo/unlock-tls/cert.pem
+LoadCredential=key.pem:/etc/neo/unlock-tls/key.pem
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/statelock/web-main.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Off on purpose: with PrivateDevices the page could not see /dev/mapper/neo-state and would always say "locked".
+PrivateDevices=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+# AF_NETLINK: os.networkInterfaces() (getifaddrs) opens a netlink socket; without it the page never learns its addresses and never listens (E3b bug 7)
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=yes
+SystemCallArchitectures=native
+# Not MemoryDenyWriteExecute: Node's JIT needs writable and executable memory.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=neo-locked.target

@@ -1,0 +1,62 @@
+[Unit]
+Description=neo-unlock-open (root: opens the encrypted state volume with the owner's password)
+Requires=neo-unlock-open.socket
+After=neo-unlock-open.socket
+ConditionPathExists=/etc/neo/state-lock.conf
+
+# Started by neo-unlock-open.socket (socket activation), ends after 60 s without a connection. It holds no state: the
+# attempts file in /run/neo-unlock is the log. It answers one JSON line per connection (apps/server/src/statelock/open.ts):
+# {op:"open", secret, source}. The secret goes to `cryptsetup open --key-file=-` on stdin; it is never in argv, the
+# environment or a log line. After a good open it runs `systemctl start --no-block neo-unlocked.target`.
+#
+# The sandbox is the smallest that cryptsetup and systemctl need:
+#   - CAP_SYS_ADMIN for the device-mapper ioctls, CAP_SYS_RAWIO is not needed; root reads the block device by its owner.
+#   - PrivateDevices is off on purpose: cryptsetup needs /dev/mapper/control and the by-partuuid links, and the new
+#     /dev/mapper/neo-state node must appear in the host's /dev for the mount unit.
+#   - /run/neo-unlock is the only writable place (the attempts file); RuntimeDirectory=cryptsetup gives cryptsetup the
+#     lock directory it wants in /run and nothing more.
+#   - Group=neo-unlock and UMask=0027 make the attempts file root:neo-unlock 0640 without CAP_CHOWN.
+#   - no network (PrivateNetwork): systemctl talks to systemd over its unix socket. AF_NETLINK and AF_ALG are for
+#     libcryptsetup and libdevmapper (kernel crypto API, uevents).
+#   - not MemoryDenyWriteExecute: Node's JIT needs writable and executable memory.
+#   - MemoryMax leaves room for the argon2id memory cost (512 MiB) next to Node; TasksMax covers node (main, libuv pool, V8
+#     pool) and cryptsetup's argon2 threads.
+#   - RuntimeDirectoryMode=0700: /run/cryptsetup is cryptsetup's own lock directory, root only.
+# The system call filter and the capability set could not be tried on a real host from this branch: the QEMU dry run
+# (milestone E3) is where they are checked, and a rebuilt unit is part of the conversion visit's rehearsal.
+
+[Service]
+Type=simple
+User=root
+Group=neo-unlock
+UMask=0027
+ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/statelock/open-main.js
+Restart=no
+
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/run/neo-unlock
+RuntimeDirectory=cryptsetup
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_ALG
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryMax=1536M
+TasksMax=128

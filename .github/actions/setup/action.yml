@@ -1,0 +1,19 @@
+# The setup every CI job shares: pnpm (with its store cache), Node from .nvmrc and the locked install. A job checks the
+# repository out first (a local action needs the files), then uses this. Every action is pinned to a full commit SHA.
+
+name: Set up the workspace
+description: pnpm with its store cache, Node from .nvmrc, and pnpm install --frozen-lockfile
+
+runs:
+  using: composite
+  steps:
+    # Node first: pnpm runs on it from the start, so its version must be the one of .nvmrc and not the runner's own.
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version-file: .nvmrc
+    # pnpm's version comes from "packageManager" in package.json; the store is cached by the hash of the lockfile.
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        cache: true
+    - run: pnpm install --frozen-lockfile
+      shell: bash

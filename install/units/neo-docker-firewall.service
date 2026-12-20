@@ -1,0 +1,27 @@
+[Unit]
+Description=neod: keep bridged and NAT VMs on the LAN and containers off it (NEO-DOCKER chain)
+Documentation=file:///usr/local/lib/neo/docker/neo-docker-firewall.sh
+# The rules go in BEFORE Docker starts, so that no container Docker restarts at boot runs without them; the script creates
+# DOCKER-USER itself when Docker has not (Docker keeps a chain it finds). The rules are keyed on interface names, so they
+# need no Docker network to exist.
+After=network-online.target
+Wants=network-online.target
+Before=docker.service
+# A restart of Docker starts this unit again, so the rules are in place after every daemon start.
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/neo/docker/neo-docker-firewall.sh apply
+# No ExecStop: the rules stay when Docker is stopped. With Docker stopped, its FORWARD policy DROP may still stand and
+# the rules are what keeps bridged VMs on the LAN; with live-restore the containers keep running and stay fenced. The
+# rules are harmless without Docker. "neo-docker-firewall.sh remove" is for the uninstall by hand.
+# Root, because it edits firewall rules; nothing else about it needs to be writable or visible.
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=docker.service multi-user.target
