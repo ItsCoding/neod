@@ -8,9 +8,10 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { request } from "node:http";
+import { request, type ServerResponse } from "node:http";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { Readable } from "node:stream";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DropError } from "../errors.js";
 import { MAX_COMPONENT_BYTES, MAX_PATH_BYTES } from "./protocol.js";
 import { type FilesRig, piecesOf, startFiles } from "./test-support.js";
@@ -578,5 +579,62 @@ describe("the request itself", () => {
 		expect(missing.text).not.toContain(rig.dir);
 		const loop = await raw("POST", "/read", '{"tree":"root","path":"nope"}');
 		expect(loop.text).not.toContain(rig.dir);
+	});
+});
+
+describe("read for a caller that is already gone", () => {
+	test("the file stream is destroyed (and with it the handle), not left to the garbage collector", async () => {
+		writeFileSync(join(rig.root, "big"), Buffer.from(bytes(200_000)));
+		type Internals = {
+			locate(...args: unknown[]): Promise<string>;
+			read(res: ServerResponse, ...rest: unknown[]): Promise<void>;
+		};
+		const server = rig.server as unknown as Internals;
+		// The request is held inside `read`, before the file is opened, while the client leaves; then it goes on.
+		let open: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		let inside: () => void = () => {};
+		const reached = new Promise<void>((resolve) => {
+			inside = resolve;
+		});
+		const locate = server.locate.bind(server);
+		vi.spyOn(server, "locate").mockImplementation(async (...args) => {
+			inside();
+			await gate;
+			return locate(...args);
+		});
+		const sources: Readable[] = [];
+		let answer!: ServerResponse;
+		const read = server.read.bind(server);
+		vi.spyOn(server, "read").mockImplementation((res, ...rest) => {
+			answer = res;
+			res.on("pipe", (source: Readable) => sources.push(source));
+			return read(res, ...rest);
+		});
+		const client = request({
+			socketPath: rig.socket,
+			method: "POST",
+			path: "/read",
+			agent: false,
+		});
+		client.on("error", () => {});
+		client.end(JSON.stringify({ tree: "root", path: "big" }));
+		await reached;
+		client.destroy();
+		await vi.waitFor(
+			() => expect(answer.closed || answer.destroyed).toBe(true),
+			{
+				timeout: 10_000,
+			},
+		);
+		open();
+		await vi.waitFor(() => expect(sources).toHaveLength(1), {
+			timeout: 10_000,
+		});
+		await vi.waitFor(() => expect(sources[0]?.destroyed).toBe(true), {
+			timeout: 10_000,
+		});
 	});
 });

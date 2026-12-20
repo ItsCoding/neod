@@ -13,7 +13,7 @@ import { NOTES_FILE_LIMITS, type NoteFileInfo, noteFileUrl } from "@neo/shared";
 import { eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { note, noteFile } from "../db/schema.js";
-import { DeadlineError, within } from "../storage/browse.js";
+import { DeadlineError, within, withinOrLate } from "../storage/browse.js";
 import {
 	cleanFileName,
 	downloadName,
@@ -161,9 +161,12 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 	const activeByNote = new Map<string, number>();
 
 	// Calls on the storage go through a few slots. A slot comes back when the call itself has come back, not when its deadline
-	// has passed: on a hung share the stuck calls keep their slots, so at most `maxShareIo` threads are ever stuck in this
-	// service, however many images a note shows. A call that finds no free slot waits for one up to the deadline (a healthy share
-	// frees them in milliseconds), and at most MAX_WAITING wait at once.
+	// has passed: on a hung share the stuck calls keep their slots, so at most `maxShareIo` threads are stuck in calls that take
+	// a slot, however many images a note shows. A call that finds no free slot waits for one up to the deadline (a healthy share
+	// frees them in milliseconds), and at most MAX_WAITING wait at once. The closes of handles that are given up take no slot
+	// (a refused slot must never leave a handle unclosed, and an unclosed handle ends the process when it is collected), so each
+	// running upload (at most `maxConcurrent`) can have one stuck close on top. That is bounded too: a new upload is refused
+	// while the check of the storage root is stuck.
 	const maxShareIo = deps.limits?.maxShareIo ?? 4;
 	const MAX_WAITING = 64;
 	let inUse = 0;
@@ -194,7 +197,15 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		if (next) next();
 		else inUse--;
 	};
-	const io = async <T>(call: () => Promise<T>): Promise<T> => {
+	/**
+	 * `late` is for a call whose result must be closed: when the answer comes after the deadline, nobody owns it any more and
+	 * `late` gets it. The slot then stays taken until `late` has finished too. A close on a share that has just been answering
+	 * late is the call most likely to hang as well, and its thread must count against `maxShareIo` like the open's did.
+	 */
+	const io = async <T>(
+		call: () => Promise<T>,
+		late?: (value: T) => Promise<unknown>,
+	): Promise<T> => {
 		await acquire();
 		let promise: Promise<T>;
 		try {
@@ -203,9 +214,46 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			release();
 			throw error;
 		}
-		promise.then(release, release);
-		return within(promise, fileMs);
+		if (!late) {
+			promise.then(release, release);
+			return within(promise, fileMs);
+		}
+		const lateRun: { current: Promise<unknown> | null } = { current: null };
+		const result = withinOrLate(promise, fileMs, (value) => {
+			lateRun.current = late(value);
+			return lateRun.current;
+		});
+		// registered after the one inside `withinOrLate`, so it runs after it: `lateRun` is set by then if the call was late
+		promise.then(
+			() => {
+				if (lateRun.current) lateRun.current.then(release, release);
+				else release();
+			},
+			() => release(),
+		);
+		return result;
 	};
+	/** `open` through a slot. `made`: the path the call creates (`wx`), removed again if the handle comes too late. */
+	const ioOpen = (
+		call: () => Promise<FileHandle>,
+		made?: string,
+	): Promise<FileHandle> =>
+		io(call, async (handle) => {
+			await handle.close().catch(() => {});
+			if (made) await unlink(made).catch(() => {});
+		});
+	/**
+	 * Closes a handle that is no longer needed. Not through a slot: a refused slot must never leave a handle unclosed, because
+	 * an unclosed handle is closed by the garbage collector and that ends the process (the read streams close theirs outside
+	 * the slots as well). Bounded by the deadline.
+	 */
+	const closeHandle = (handle: FileHandle): Promise<void> =>
+		within(handle.close(), fileMs);
+	const closeQuietly = (handle: FileHandle): Promise<void> =>
+		closeHandle(handle).then(
+			() => {},
+			() => {},
+		);
 
 	const usableRoot = async (): Promise<NotesRoot & { root: string }> => {
 		const r = await deps.root();
@@ -230,8 +278,8 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			`clock-${randomBytes(6).toString("hex")}`,
 		);
 		try {
-			const probe = await io(() => open(path, "wx", 0o600));
-			await io(() => probe.close());
+			const probe = await ioOpen(() => open(path, "wx", 0o600), path);
+			await closeHandle(probe);
 			const info = await io(() => lstat(path));
 			return info.mtimeMs;
 		} catch (error) {
@@ -301,7 +349,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		};
 		try {
 			if (input.signal?.aborted) onAbort();
-			handle = await io(() => open(tmpPath, "wx", 0o600));
+			handle = await ioOpen(() => open(tmpPath, "wx", 0o600), tmpPath);
 			const file: FileHandle = handle;
 			const hash = createHash("sha256");
 			const head: Buffer[] = [];
@@ -350,8 +398,9 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				);
 			if (sniffed === null) judge(false);
 			const kind = sniffed as unknown as Sniffed;
-			await io(() => file.close());
+			// given up whatever the answer: a close that hit its deadline is still running, and closing again would wait again
 			handle = null;
+			await closeHandle(file);
 			const storedName = `${randomBytes(16).toString("hex")}.${kind.storedExt}`;
 			const finalPath = joinInside(root, FILES_DIR, storedName);
 			await io(() => rename(tmpPath, finalPath));
@@ -408,9 +457,13 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		} finally {
 			clearTimeout(timer);
 			input.signal?.removeEventListener("abort", onAbort);
-			if (handle) await handle.close().catch(() => {});
-			await unlink(tmpPath).catch(() => {});
-			if (renamedTo) await unlink(renamedTo).catch(() => {});
+			if (handle) await closeQuietly(handle);
+			// through a slot and under the deadline: an unlink on a hung share must not hold the request (and its upload slot)
+			await io(() => unlink(tmpPath)).catch(() => {});
+			if (renamedTo) {
+				const moved = renamedTo;
+				await io(() => unlink(moved)).catch(() => {});
+			}
 		}
 	}
 
@@ -459,7 +512,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		}
 		let handle: Awaited<ReturnType<typeof open>>;
 		try {
-			handle = await io(() =>
+			handle = await ioOpen(() =>
 				open(path, constants.O_RDONLY | constants.O_NOFOLLOW),
 			);
 		} catch (error) {
@@ -477,7 +530,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			if (!info.isFile() || info.size !== row.size)
 				throw new AttachmentFailure(404, "The stored file does not match");
 		} catch (error) {
-			await handle.close().catch(() => {});
+			await closeQuietly(handle);
 			return mapFsError(error);
 		}
 		const inline = isInlineMime(row.mime);

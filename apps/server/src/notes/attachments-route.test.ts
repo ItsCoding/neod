@@ -5,8 +5,11 @@ import {
 	readFileSync,
 	rmSync,
 } from "node:fs";
+import { get as httpGet } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { lanOf } from "../../test/signin.js";
@@ -16,7 +19,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, note } from "../db/schema.js";
 import type { PanelPolicy } from "../panel-policy.js";
-import { createAttachments } from "./attachments.js";
+import { type Attachments, createAttachments } from "./attachments.js";
 import { registerNotesFiles } from "./attachments-route.js";
 import type { NoteTreeNode, NoteTreeReader } from "./ports.js";
 import type { NotesRoot } from "./storage.js";
@@ -397,5 +400,62 @@ describe("GET /api/notes/files/:fileId", () => {
 		expect(res.json().error).toMatch(/nas/);
 		enabled = false;
 		expect((await get(id)).statusCode).toBe(404);
+	});
+});
+
+describe("GET /api/notes/files/:fileId when the client leaves while the file is being opened", () => {
+	test("the stream that is handed back afterwards is destroyed, not left holding the file", async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let asked = 0;
+		const stream = new PassThrough();
+		const solo = Fastify();
+		registerNotesFiles(solo, {
+			db,
+			clock: () => 1_800_000_000_000,
+			auth,
+			networkOf: lanOf,
+			csrf,
+			policy,
+			refusal,
+			peerAddress: () => "127.0.0.1",
+			enabled: () => true,
+			tree,
+			attachments: {
+				open: async () => {
+					asked++;
+					await gate;
+					return {
+						name: "a.png",
+						downloadName: "a.png",
+						mime: "image/png",
+						size: PNG.length,
+						inline: true,
+						stream,
+					};
+				},
+			} as unknown as Attachments,
+		});
+		await solo.listen({ port: 0, host: "127.0.0.1" });
+		try {
+			const { port } = solo.server.address() as AddressInfo;
+			const request = httpGet({
+				port,
+				host: "127.0.0.1",
+				path: "/api/notes/files/abcdefghijkl",
+				headers: { cookie: COOKIE, "sec-fetch-site": "same-origin" },
+			});
+			request.on("error", () => {});
+			await vi.waitFor(() => expect(asked).toBe(1));
+			request.destroy();
+			// the server has seen the connection close before the file comes back
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			release();
+			await vi.waitFor(() => expect(stream.destroyed).toBe(true));
+		} finally {
+			await solo.close();
+		}
 	});
 });
