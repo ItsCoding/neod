@@ -247,10 +247,20 @@ describe("run.sh", () => {
 
 	test("runs the installer with the derived flags, says running while it works, and succeeded when it is done", () => {
 		stage(`${record()}\nexit 0`);
+		// run.sh asks the real probes (command -v, a file in the unit folder), so the host's own tools must not matter (a CI
+		// runner has Docker, a Mac has neither Docker nor the NFS client): every optional part is made present here, and the
+		// one flag left to derive is the owner's opt-out of network flows.
+		for (const tool of ["docker", "mount.nfs", "tailscale"]) {
+			writeFileSync(p(`bin/${tool}`), "#!/bin/bash\nexit 0\n");
+			chmodSync(p(`bin/${tool}`), 0o755);
+		}
+		for (const unit of ["neo-caddy.service", "neo-cloudflared.service"])
+			writeFileSync(p(`systemd/${unit}`), "");
+		writeFileSync(p("neo.env"), "NEO_PORT=8080\nNEO_NETFLOWS=off\n");
 		const r = sh("run.sh", [RUN]);
 		expect(r.status, r.stderr + r.stdout).toBe(0);
 		expect(readFileSync(p("install-args"), "utf8").trim()).toBe(
-			"--yes --skip-bridge --no-virtio-win --no-docker --skip-gateway --no-cloudflared --no-nas --no-tailscale",
+			"--yes --skip-bridge --no-virtio-win --no-netflows",
 		);
 		expect(JSON.parse(readFileSync(p("status-during"), "utf8"))).toMatchObject({
 			runId: RUN,
