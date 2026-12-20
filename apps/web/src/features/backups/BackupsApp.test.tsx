@@ -882,4 +882,27 @@ describe("the pruned mark on the item's Backups tab", () => {
 		).toBeTruthy();
 		expect(within(tab).queryByText(PRUNED)).toBeNull();
 	});
+
+	it("does not call a run pruned while the list of restore points is still loading", async () => {
+		let release: () => void = () => {};
+		api.backups.items.points.query.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve([]);
+				}),
+		);
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				pruned: true,
+				snapshotId: "ffff0000",
+			}),
+		]);
+		const tab = await open();
+		expect(await within(tab).findByTestId("bk-point")).toBeTruthy();
+		expect(within(tab).queryByText(PRUNED)).toBeNull();
+		release();
+		expect(await within(tab).findByText(PRUNED)).toBeTruthy();
+	});
 });

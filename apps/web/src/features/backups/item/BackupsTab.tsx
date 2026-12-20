@@ -118,10 +118,10 @@ export function BackupsTab({
 		{ running: item.running },
 	);
 	const points = usePoints(item.id);
-	// A backup is called pruned only while the list of restore points can be read: when it cannot, the page says so below and
-	// does not call anything pruned (what the server knew from an earlier look is not shown as a fact).
+	// A backup is called pruned only once the list of restore points has been read: while it loads, or when it cannot be read, the
+	// page does not call anything pruned (what the server knew from an earlier look is not shown as a fact; on an error the page says so below).
 	const prunedNow = (run: BackupRunView): boolean =>
-		run.pruned && !points.isError;
+		run.pruned && points.isSuccess;
 	// The server judges each run by the list it read for the points. The runs may have been asked for before that list was read
 	// (both start together), and a request that is in flight is not asked again by an invalidation: once the runs are in, ask
 	// once more for each list that was read.
