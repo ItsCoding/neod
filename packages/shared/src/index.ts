@@ -64,6 +64,7 @@ export * from "./stack-templates.js";
 export * from "./stacks.js";
 export * from "./statelock.js";
 export * from "./storage.js";
+export * from "./storage-layout.js";
 export * from "./takeout.js";
 export * from "./terminal.js";
 export * from "./terminal-paste.js";
