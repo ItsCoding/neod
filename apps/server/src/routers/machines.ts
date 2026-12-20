@@ -1030,7 +1030,12 @@ export const machinesRouter = router({
 		.input(ExportInput)
 		.output(z.object({ jobId: JobId }))
 		.mutation(async ({ ctx, input }) => {
-			const result = await startExport(ctx, machinesOf(ctx), input);
+			const result = await startExport(
+				ctx,
+				machinesOf(ctx),
+				input,
+				ctx.deps.exportFreeBytes,
+			);
 			auditMachine(ctx, "machine.export", `${input.name} ${input.target}`);
 			return result;
 		}),

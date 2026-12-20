@@ -141,6 +141,8 @@ function ctx(): Context {
 			clock: () => T0,
 			config: { features },
 			auth: { isActive: () => true },
+			// the room of the NAS folder is a test's to say, not the disk of the machine it runs on
+			exportFreeBytes: () => 2 ** 40,
 		},
 		csrf: { valid: () => true },
 		csrfHeader: "csrf",
