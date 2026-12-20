@@ -6,6 +6,7 @@ import {
 	STAMP,
 	VolumeRestoreParams,
 } from "../../jobs/kinds/volume-restore.js";
+import { selectToKeep } from "../retention.js";
 import { stampOf } from "./service.js";
 import {
 	APP_COMPOSE,
@@ -68,6 +69,81 @@ describe("retention", () => {
 		// restic's own --keep-* counts days in UTC: the host-zone policy decides, restic only deletes the ids
 		expect(forgets[0]?.args.some((a) => a.startsWith("--keep"))).toBe(false);
 		expect(rig.h.jobs.get(jobId)?.result).toMatchObject({ forgotten: 3 });
+	});
+
+	test("sixty snapshots of a stack: exactly what the keep rules say goes, never the newest or a pre-update one", async () => {
+		await rig.setUp();
+		await rig.deploy("app", APP_COMPOSE);
+		const policy = { daily: 7, weekly: 4, monthly: 6 };
+		await rig.service.update({ retention: policy });
+		const now = rig.h.now.value;
+		const old = Array.from({ length: 60 }, (_, i) =>
+			rig.restic.seed({
+				time: now - (i + 1) * DAY,
+				tags: ["neo", "stack:app"],
+				paths: ["/data/app_data"],
+			}),
+		);
+		const safety = [3, 40].map((d) =>
+			rig.restic.seed({
+				time: now - d * DAY - 3_600_000,
+				tags: ["neo", "stack:app", "pre-update"],
+				paths: ["/data/app_data"],
+			}),
+		);
+		const other = rig.restic.seed({
+			time: now - 70 * DAY,
+			tags: ["neo", "stack:other"],
+			paths: ["/data/x"],
+		});
+		const { jobId } = await rig.service.runNow("app");
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+		const made = rig.restic.repo?.snapshots.find(
+			(s) =>
+				s.tags.includes("stack:app") &&
+				!s.tags.includes("pre-update") &&
+				!old.some((o) => o.id === s.id),
+		);
+		expect(made).toBeDefined();
+		const series = [
+			...old.map((s) => ({ id: s.id, createdAt: s.time })),
+			{ id: made?.id as string, createdAt: made?.time as number },
+		];
+		const keep = selectToKeep(series, policy, rig.zone.value);
+		expect(keep.size).toBeLessThan(series.length);
+		const left = new Set(rig.restic.repo?.snapshots.map((s) => s.id));
+		for (const s of series) expect(left.has(s.id), s.id).toBe(keep.has(s.id));
+		expect(left.has(made?.id as string)).toBe(true);
+		for (const s of safety) expect(left.has(s.id)).toBe(true);
+		expect(left.has(other.id)).toBe(true);
+		expect(rig.h.jobs.get(jobId)?.result).toMatchObject({
+			forgotten: series.length - keep.size,
+			note: null,
+		});
+	});
+
+	test("a list of snapshots that cannot be read forgets nothing, and the run carries the retention note", async () => {
+		await rig.setUp();
+		await rig.deploy("app", APP_COMPOSE);
+		await rig.service.update({
+			retention: { daily: 1, weekly: 0, monthly: 0 },
+		});
+		for (let i = 1; i <= 10; i++)
+			rig.restic.seed({
+				time: rig.h.now.value - i * DAY,
+				tags: ["neo", "stack:app"],
+				paths: ["/data/app_data"],
+			});
+		rig.restic.cutList = 1500;
+		const { jobId } = await rig.service.runNow("app");
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+		expect(rig.restic.calledWith("forget")).toHaveLength(0);
+		expect(rig.restic.repo?.snapshots).toHaveLength(11);
+		const [run] = rig.service.runs({ limit: 1 });
+		expect(run?.result).toBe("succeeded");
+		expect(run?.error).toMatch(/retention did not finish/);
 	});
 
 	test("a retention that fails is a note on a good backup, not a failed backup", async () => {

@@ -221,8 +221,15 @@ export class RunLedger {
 			.map(view);
 	}
 
-	/** Marks the runs whose snapshot is not among `present` any more as pruned (`present` are full snapshot ids). */
-	markPruned(itemId: string, present: Set<string>): void {
+	/**
+	 * Brings the `pruned` mark of the item's succeeded runs in line with a list of snapshots (`present`, full ids) that was read
+	 * from the repository, starting at `readAt`: a run whose snapshot is not in it is marked, one that is in it is not (a mark
+	 * that an earlier, wrong reading left is taken back). A run that ended at or after the moment the read began is left as it is: its snapshot
+	 * cannot be expected in a list that was read before it was made.
+	 */
+	markPruned(itemId: string, present: Set<string>, readAt: number): void {
+		// the rows of finished jobs get their snapshot and end first
+		this.settle();
 		const rows = this.db
 			.select()
 			.from(backupRun)
@@ -231,17 +238,18 @@ export class RunLedger {
 			)
 			.all();
 		for (const row of rows) {
-			if (!row.snapshotId || row.pruned) continue;
+			if (!row.snapshotId) continue;
+			if (row.finishedAt === null || row.finishedAt >= readAt) continue;
 			const id = row.snapshotId;
 			const there = [...present].some(
 				(p) => p.startsWith(id) || id.startsWith(p),
 			);
-			if (!there)
-				this.db
-					.update(backupRun)
-					.set({ pruned: true })
-					.where(eq(backupRun.id, row.id))
-					.run();
+			if (row.pruned === !there) continue;
+			this.db
+				.update(backupRun)
+				.set({ pruned: !there })
+				.where(eq(backupRun.id, row.id))
+				.run();
 		}
 	}
 

@@ -108,6 +108,116 @@ describe("sniffFile", () => {
 	});
 
 	test.each([
+		["a bare svg", "<svg/>"],
+		["an svg tag with attributes", '<svg xmlns="http://www.w3.org/2000/svg">'],
+		["an upper-case svg tag", "<SVG>"],
+		["leading whitespace", " \n\t <svg>"],
+		["an XML declaration", '<?xml version="1.0" encoding="UTF-8"?><svg>'],
+		["an XML declaration and whitespace", '<?xml version="1.0"?>\n\n<svg>'],
+		[
+			"a doctype",
+			'<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd">\n<svg>',
+		],
+		["a lower-case doctype", "<!doctype svg>\n<svg>"],
+		["a leading comment", "<!-- made by hand -->\n<svg>"],
+		["several comments", "<!-- a --> <!-- b -->\n<!---->\n<svg>"],
+		[
+			"declaration, comments and doctype together",
+			'  <?xml version="1.0"?>\n<!-- a -->\n<!-- b -->\n<!DOCTYPE svg>\n<svg viewBox="0 0 1 1">',
+		],
+		[
+			"a comment with dashes and angle brackets inside",
+			"<!-- a <b> -- c -->\n<svg>",
+		],
+		["a byte order mark", "\ufeff<svg>"],
+	])("detects an svg with %s", (_name, text) => {
+		expect(sniffFile(Buffer.from(text), false)).toMatchObject({
+			mime: "image/svg+xml",
+			ext: "svg",
+			storedExt: "txt",
+			inline: false,
+		});
+	});
+
+	test.each([
+		["plain text", "hello world\n"],
+		["text that only mentions svg", "an svg file is xml"],
+		["a tag that merely starts like svg", "<svgx>"],
+		["a comment closed after a stray word", "<!-- a --> hello"],
+		["an XML declaration without a root", '<?xml version="1.0"?>\nhello'],
+		["a doctype of another kind", "<!DOCTYPE note>\n<note/>"],
+		["a comment and then nothing", "<!-- a -->"],
+	])("does not call %s an svg", (_name, text) => {
+		expect(sniffFile(Buffer.from(text), false)).toMatchObject({
+			mime: "text/plain",
+			ext: "txt",
+		});
+	});
+
+	test("an svg tag deeper in the text is still an svg, a page marker wins over it", () => {
+		expect(sniffFile(Buffer.from("some text <svg></svg>"), false)?.mime).toBe(
+			"image/svg+xml",
+		);
+		expect(
+			sniffFile(Buffer.from("<html><svg></svg></html>"), false)?.mime,
+		).toBe("text/html");
+		// an unterminated comment is not a start, but the tag inside it still marks the file as an svg
+		expect(sniffFile(Buffer.from("<!-- <svg>"), false)?.mime).toBe(
+			"image/svg+xml",
+		);
+	});
+
+	// A pattern that makes a backtracking regex exponential (`--><!--` repeated); sniffFile has to stay linear on it,
+	// whatever the number of repeats, because it runs on bytes a signed-in user chooses.
+	describe("hostile input", () => {
+		const timed = (head: Buffer, truncated = false) => {
+			const t = performance.now();
+			const out = sniffFile(head, truncated);
+			return { out, ms: performance.now() - t };
+		};
+
+		test.each([24, 400, 5000])(
+			"%i repeats of an unfinished comment pair take no time",
+			(reps) => {
+				const text = `<!--${"--><!--".repeat(reps)}`;
+				const { out, ms } = timed(Buffer.from(text), text.length > SNIFF_BYTES);
+				expect(ms).toBeLessThan(100);
+				expect(out?.mime).toBe("text/plain");
+			},
+		);
+
+		test("a full-size head of comment pairs takes no time", () => {
+			const head = Buffer.from(
+				`<!--${"--><!--".repeat(SNIFF_BYTES)}`.slice(0, SNIFF_BYTES),
+			);
+			expect(head.length).toBe(SNIFF_BYTES);
+			const { out, ms } = timed(head, true);
+			expect(ms).toBeLessThan(100);
+			expect(out?.mime).toBe("text/plain");
+		});
+
+		test("many comments and whitespace in front of an svg still end in an svg", () => {
+			const text = `${"<!-- x -->  ".repeat(150)}<svg>`;
+			const { out, ms } = timed(Buffer.from(text));
+			expect(ms).toBeLessThan(100);
+			expect(out?.mime).toBe("image/svg+xml");
+		});
+
+		test("long runs of whitespace and a long XML declaration take no time", () => {
+			for (const text of [
+				`${" ".repeat(8000)}x`,
+				`<?xml ${"?".repeat(8000)}`,
+				`<?xml ${" ".repeat(8000)}`,
+				`<!doctype svg${" ".repeat(8000)}`,
+				`<!-- ${"-".repeat(8000)}`,
+			]) {
+				const { ms } = timed(Buffer.from(text), true);
+				expect(ms, text.slice(0, 14)).toBeLessThan(100);
+			}
+		});
+	});
+
+	test.each([
 		["empty", Buffer.alloc(0)],
 		["an ELF binary", pad(bytes(0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0))],
 		["a Windows executable", pad(Buffer.from("MZ\x90\x00\x03\x00"))],
@@ -154,6 +264,14 @@ describe("cleanFileName", () => {
 		["  spaced   out  .txt", "spaced out .txt"],
 	])("cleans %j to %j", (input, expected) => {
 		expect(cleanFileName(input)).toBe(expected);
+	});
+
+	test("a long run of dots and spaces inside a name takes no time", () => {
+		const name = `a${". ".repeat(60_000)}b`;
+		const t = performance.now();
+		const cleaned = cleanFileName(name);
+		expect(performance.now() - t).toBeLessThan(100);
+		expect([...cleaned].length).toBeLessThanOrEqual(120);
 	});
 
 	test("a long name is cut and keeps its extension", () => {

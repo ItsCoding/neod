@@ -24,11 +24,11 @@ import {
 	passwordOf,
 } from "../docker/job-deps.js";
 import {
-	parseSnapshots,
 	type ResticSetup,
 	resticFailure,
 	resticLabels,
 	resticRun,
+	resticSnapshot,
 } from "../docker/restic.js";
 import { ASIDE_EXCLUDE } from "../folders/aside.js";
 import { GIVE_TO_NEO_SCRIPT } from "../folders/jobs.js";
@@ -262,14 +262,9 @@ export function createFilesRestoreJob(getDeps: () => BackupJobDeps) {
 			});
 			if (probe.code !== 0)
 				throw new Error(resticFailure(probe.lines, probe.code));
-			const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
-				readOnlyRepo: true,
-				json: true,
+			const snap = await resticSnapshot(setup, p.snapshotId, {
 				signal: ctx.signal,
 			});
-			const snap = parseSnapshots(listed.lines)[0];
-			if (listed.code !== 0 || !snap)
-				throw new Error("the backup to restore from is not in the repository");
 			const tag =
 				p.kind === "stack" ? `stack:${p.stack?.name ?? ""}` : itemTag(p.itemId);
 			if (!snap.tags.includes(tag))

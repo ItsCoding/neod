@@ -830,3 +830,79 @@ describe("the log of a run of a server item", () => {
 		).toBeTruthy();
 	});
 });
+
+describe("the pruned mark on the item's Backups tab", () => {
+	const PAGE = "/backups/item/stack-s1";
+	const open = async () => {
+		renderNative(PAGE, { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: "Backups" });
+		return within(win).findByTestId("bk-backups");
+	};
+	const PRUNED = "Pruned, cannot be restored";
+
+	it("shows a run whose snapshot is gone as pruned once the list of restore points was read", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-gone",
+				itemId: "stack-s1",
+				pruned: true,
+				snapshotId: "ffff0000",
+			}),
+		]);
+		const tab = await open();
+		expect(await within(tab).findByText(PRUNED)).toBeTruthy();
+	});
+
+	it("asks for the runs again after the list of restore points was read, so a mark from before it is not kept", async () => {
+		// the server called the run pruned from an earlier look; the list it reads now holds the snapshot
+		let listRead = false;
+		api.backups.items.points.query.mockImplementation(async () => {
+			listRead = true;
+			return [point()];
+		});
+		api.backups.items.runs.query.mockImplementation(async () => [
+			run({ id: "r-1", itemId: "stack-s1", pruned: !listRead }),
+		]);
+		const tab = await open();
+		await waitFor(() => expect(listRead).toBe(true));
+		await waitFor(() => expect(within(tab).queryByText(PRUNED)).toBeNull());
+		expect(within(tab).getByTestId("bk-point").dataset.result).toBe("done");
+	});
+
+	it("does not call anything pruned when the list of restore points cannot be read, and says so", async () => {
+		api.backups.items.points.query.mockRejectedValue(
+			new TRPCClientError("the list of backups from restic could not be read"),
+		);
+		api.backups.items.runs.query.mockResolvedValue([
+			run({ id: "r-1", itemId: "stack-s1", pruned: true }),
+		]);
+		const tab = await open();
+		expect(
+			await within(tab).findByText(/restore points could not be read/),
+		).toBeTruthy();
+		expect(within(tab).queryByText(PRUNED)).toBeNull();
+	});
+
+	it("does not call a run pruned while the list of restore points is still loading", async () => {
+		let release: () => void = () => {};
+		api.backups.items.points.query.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve([]);
+				}),
+		);
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				pruned: true,
+				snapshotId: "ffff0000",
+			}),
+		]);
+		const tab = await open();
+		expect(await within(tab).findByTestId("bk-point")).toBeTruthy();
+		expect(within(tab).queryByText(PRUNED)).toBeNull();
+		release();
+		expect(await within(tab).findByText(PRUNED)).toBeTruthy();
+	});
+});

@@ -367,6 +367,43 @@ describe("restoring after a total loss", () => {
 		expect(text(paths.db)).toBe(`database of ${Date.UTC(2026, 11, 13, 2, 30)}`);
 	});
 
+	test("fifty backups of neod in the repository: the newest is chosen, and an older one can be named", async () => {
+		const day = 86_400_000;
+		const start = Date.UTC(2026, 10, 1, 2, 30);
+		for (let i = 0; i < 50; i++) seed(start + i * day);
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(X.done);
+		expect(text(paths.db)).toBe(`database of ${start + 49 * day}`);
+		expect(out.join("\n")).toContain("Backups of neod in this repository: 50");
+	});
+
+	test("fifty backups of neod: the oldest can be named", async () => {
+		const day = 86_400_000;
+		const start = Date.UTC(2026, 10, 1, 2, 30);
+		const all = Array.from({ length: 50 }, (_, i) => seed(start + i * day));
+		expect(
+			await restoreSelf(
+				["--repo", "/r", "--snapshot", (all[0]?.id ?? "").slice(0, 8)],
+				env,
+				io(),
+				deps(),
+			),
+		).toBe(X.done);
+		expect(text(paths.db)).toBe(`database of ${start}`);
+	});
+
+	test("a list of backups that cannot be read is said, and is not 'no backup of neod'", async () => {
+		for (let i = 0; i < 5; i++) seed(Date.UTC(2026, 10, 1 + i, 2, 30));
+		restic.cutList = 1500;
+		expect(await restoreSelf(["--repo", "/r"], env, io(), deps())).toBe(
+			X.failed,
+		);
+		const said = err.join("\n");
+		expect(said).toContain("could not be read");
+		expect(said).not.toContain("holds no backup");
+		expect(text(paths.secretKey)).toBe("fresh key");
+		expect(restic.calledWith("restore")).toHaveLength(0);
+	});
+
 	test("opens a share: mounts it read-only below a private folder, reads the folder on it, and lets it go", async () => {
 		seed();
 		const code = await restoreSelf(

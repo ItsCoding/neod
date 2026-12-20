@@ -20,11 +20,11 @@ import {
 	passwordOf,
 } from "../../backups/docker/job-deps.js";
 import {
-	parseSnapshots,
 	type ResticSetup,
 	resticFailure,
 	resticLabels,
 	resticRun,
+	resticSnapshot,
 	stackTag,
 } from "../../backups/docker/restic.js";
 import { ASIDE_EXCLUDE, ASIDE_SCRIPT } from "../../backups/folders/aside.js";
@@ -168,16 +168,9 @@ export function createVolumeRestoreJob(getDeps: () => BackupJobDeps) {
 			let bindReal: string | null = null;
 			let bindIsFile = false;
 			if (bind) {
-				const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
-					readOnlyRepo: true,
-					json: true,
+				const snap = await resticSnapshot(setup, p.snapshotId, {
 					signal: ctx.signal,
 				});
-				const snap = parseSnapshots(listed.lines)[0];
-				if (listed.code !== 0 || !snap)
-					throw new Error(
-						"the backup to restore from is not in the repository",
-					);
 				if (!snap.tags.includes(stackTag(p.stack)))
 					throw new Error("the backup does not belong to this stack");
 				if (!snap.tags.includes(bindTag(bind.key)))

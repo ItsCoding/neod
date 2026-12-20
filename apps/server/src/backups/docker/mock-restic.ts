@@ -84,6 +84,46 @@ export interface FakeSnapshot {
 	links?: Map<string, string>;
 }
 
+/**
+ * One entry of `restic snapshots --json` as restic 0.18 prints it: with the host, the user, the tree, the parent, the program
+ * version and the whole `summary`, about 700 characters and more for one snapshot (the first two snapshots fit a line of 2000
+ * characters, the third does not: a reader that cuts the line loses the list).
+ */
+export function realSnapshotEntry(s: FakeSnapshot): Record<string, unknown> {
+	const hex = (seed: string): string =>
+		createHash("sha256").update(seed).digest("hex");
+	const at = new Date(s.time).toISOString().replace("Z", "123456789Z");
+	return {
+		time: at,
+		parent: hex(`parent:${s.id}`),
+		tree: hex(`tree:${s.id}`),
+		paths: s.paths,
+		hostname: "neo-host",
+		username: "root",
+		program_version: "restic 0.18.1",
+		summary: {
+			backup_start: at,
+			backup_end: at,
+			files_new: 12,
+			files_changed: 3,
+			files_unmodified: 4096,
+			dirs_new: 1,
+			dirs_changed: 2,
+			dirs_unmodified: 512,
+			data_blobs: 14,
+			tree_blobs: 3,
+			data_added: 1_048_576,
+			data_added_packed: 524_288,
+			total_files_processed: 4111,
+			total_bytes_processed: 734_003_200,
+		},
+		id: s.id,
+		short_id: s.id.slice(0, 8),
+		tags: s.tags,
+		excludes: s.excludes ?? [],
+	};
+}
+
 export interface ResticCall {
 	command: string;
 	args: string[];
@@ -109,6 +149,8 @@ export class FakeRestic {
 	noiseLines = 0;
 	/** A dry run of a backup prints no summary (an output that was cut). */
 	noSummary = false;
+	/** `snapshots --json` prints its list cut after this many characters (output that is not a whole list; restic never does). */
+	cutList: number | undefined = undefined;
 	/** `command -> message`: that command prints `Fatal: <message>` and stops with code 1. */
 	fail: Record<string, string> = {};
 	/** `forget` of an id that is not in the repository fails (restic's "no matching ID found") and removes nothing. */
@@ -142,6 +184,26 @@ export class FakeRestic {
 	seed(snapshot: Omit<FakeSnapshot, "id"> & { id?: string }): FakeSnapshot {
 		const made = { ...snapshot, id: snapshot.id ?? this.snapshotId() };
 		this.repo?.snapshots.push(made);
+		return made;
+	}
+
+	/**
+	 * Puts `count` older copies of a snapshot into the repository (same tags, paths and content, one hour apart, oldest
+	 * first in the returned list): a repository with a long history, as an installation has after a few weeks.
+	 */
+	seedHistory(of: FakeSnapshot, count: number): FakeSnapshot[] {
+		const made: FakeSnapshot[] = [];
+		for (let k = count; k >= 1; k--)
+			made.push(
+				this.seed({
+					time: of.time - k * 3_600_000,
+					tags: [...of.tags],
+					paths: [...of.paths],
+					...(of.excludes ? { excludes: [...of.excludes] } : {}),
+					...(of.files ? { files: new Map(of.files) } : {}),
+					...(of.links ? { links: new Map(of.links) } : {}),
+				}),
+			);
 		return made;
 	}
 
@@ -673,15 +735,10 @@ export class FakeRestic {
 							(wanted.length === 0 ||
 								wanted.some((tags) => tags.every((t) => s.tags.includes(t)))),
 					)
-					.map((s) => ({
-						id: s.id,
-						short_id: s.id.slice(0, 8),
-						time: new Date(s.time).toISOString(),
-						tags: s.tags,
-						paths: s.paths,
-						excludes: s.excludes ?? [],
-					}));
-				say(json ? JSON.stringify(list) : "ID Time Host Tags Paths");
+					.map((s) => realSnapshotEntry(s));
+				// restic 0.18 prints `[]` for a list without a snapshot (older ones `null`; both are read as none)
+				const text = JSON.stringify(list).slice(0, this.cutList);
+				say(json ? text : "ID Time Host Tags Paths");
 				return { code: 0 };
 			}
 			case "forget": {

@@ -35,12 +35,12 @@ import {
 } from "../docker/job-deps.js";
 import {
 	itemForgetArgs,
-	parseSnapshots,
 	parseSummary,
 	type ResticSetup,
 	resticFailure,
 	resticLabels,
 	resticRun,
+	resticSnapshot,
 } from "../docker/restic.js";
 import {
 	DUMP_TIMEOUT_MS,
@@ -1058,14 +1058,9 @@ export function createServerRestoreJob(getDeps: () => BackupJobDeps) {
 			});
 			if (probe.code !== 0)
 				throw new Error(resticFailure(probe.lines, probe.code));
-			const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
-				readOnlyRepo: true,
-				json: true,
+			const snap = await resticSnapshot(setup, p.snapshotId, {
 				signal: ctx.signal,
 			});
-			const snap = parseSnapshots(listed.lines)[0];
-			if (listed.code !== 0 || !snap)
-				throw new Error("the backup to restore from is not in the repository");
 			if (!snap.tags.includes(itemTag(p.itemId)))
 				throw new Error("the backup does not belong to this item");
 			const manifestText = await resticRun(

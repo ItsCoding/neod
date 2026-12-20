@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { mkdir, statfs, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -1376,6 +1376,8 @@ export class BackupService {
 export const newBackupId = (): string => {
 	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
 	let id = "";
-	for (const byte of randomBytes(12)) id += alphabet[byte % 36];
+	// randomInt rejects the values that would make some characters likelier than others (a byte modulo 36 does).
+	for (let i = 0; i < 12; i++)
+		id += alphabet.charAt(randomInt(alphabet.length));
 	return id;
 };

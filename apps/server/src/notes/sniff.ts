@@ -74,8 +74,41 @@ function decodeText(head: Buffer, truncated: boolean): string | null {
 	return null;
 }
 
-const SVG_START =
-	/^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!doctype svg[^>]*>\s*)?<svg[\s>/]/i;
+const SPACE = /\s/;
+const skipSpace = (s: string, from: number): number => {
+	let i = from;
+	while (i < s.length && SPACE.test(s.charAt(i))) i++;
+	return i;
+};
+const hasAt = (s: string, at: number, lowerText: string): boolean =>
+	s.slice(at, at + lowerText.length).toLowerCase() === lowerText;
+
+/**
+ * True when the text opens like an SVG document: optional whitespace, an XML declaration, comments, a `svg` doctype, then
+ * the `<svg` tag. Written as a scan with `indexOf`, one pass from left to right: the one-regex form of this backtracked
+ * exponentially on a run of `--><!--` (the comments loop could split that run in too many ways), and the text is chosen
+ * by whoever uploads it.
+ */
+function startsLikeSvg(s: string): boolean {
+	let i = skipSpace(s, 0);
+	if (hasAt(s, i, "<?xml")) {
+		const end = s.indexOf(">", i + 5);
+		if (end < i + 6 || s.charAt(end - 1) !== "?") return false;
+		i = skipSpace(s, end + 1);
+	}
+	while (hasAt(s, i, "<!--")) {
+		const end = s.indexOf("-->", i + 4);
+		if (end < 0) return false;
+		i = skipSpace(s, end + 3);
+	}
+	if (hasAt(s, i, "<!doctype svg")) {
+		const end = s.indexOf(">", i + 13);
+		if (end < 0) return false;
+		i = skipSpace(s, end + 1);
+	}
+	return hasAt(s, i, "<svg") && /[\s>/]/.test(s.charAt(i + 4));
+}
+
 const HTML_MARK =
 	/<!doctype html|<(?:html|head|body|script|iframe|object|embed|meta|link|style|form|base)[\s>/]/i;
 const SVG_ANY = /<svg[\s>/]/i;
@@ -115,7 +148,7 @@ export function sniffFile(head: Buffer, truncated: boolean): Sniffed | null {
 			return null;
 	}
 	const sample = text.replace(/^﻿/, "").slice(0, 2048);
-	if (SVG_START.test(sample)) return download("image/svg+xml", "svg", "txt");
+	if (startsLikeSvg(sample)) return download("image/svg+xml", "svg", "txt");
 	if (HTML_MARK.test(sample)) return download("text/html", "html", "txt");
 	if (SVG_ANY.test(sample)) return download("image/svg+xml", "svg", "txt");
 	return download("text/plain", "txt");
@@ -157,7 +190,16 @@ export function cleanFileName(raw: string): string {
 		.replace(/[<>:"|?*]/g, "_")
 		.replace(/\s+/g, " ")
 		.trim();
-	const tidy = (s: string) => s.replace(/^[.\s]+/, "").replace(/[.\s]+$/, "");
+	// Dots and whitespace off both ends. A scan, not `/[.\s]+$/`: that regex retries from every start of a long run of
+	// dots and spaces and goes quadratic on a name made of them.
+	const trimmable = (ch: string) => ch === "." || SPACE.test(ch);
+	const tidy = (s: string) => {
+		let from = 0;
+		let to = s.length;
+		while (from < to && trimmable(s.charAt(from))) from++;
+		while (to > from && trimmable(s.charAt(to - 1))) to--;
+		return s.slice(from, to);
+	};
 	name = tidy(name);
 	if (name === "") return "file";
 	if (RESERVED.test(name)) name = `_${name}`;

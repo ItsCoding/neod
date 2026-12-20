@@ -227,6 +227,36 @@ describe("forgetPreUpdate", () => {
 		expect(ids).not.toContain(drop.id);
 	});
 
+	test("with fifty safety copies it forgets the ones that are not kept, and a list that cannot be read forgets none", async () => {
+		await rig.setUp();
+		await rig.deploy("app", APP_COMPOSE);
+		const copies = Array.from({ length: 50 }, (_, i) =>
+			rig.restic.seed({
+				time: rig.h.now.value - i * 3_600_000,
+				tags: ["neo", "stack:app", "pre-update"],
+				paths: ["/data/x"],
+			}),
+		);
+		const plain = rig.restic.seed({
+			time: rig.h.now.value,
+			tags: ["neo", "stack:app"],
+			paths: ["/data/x"],
+		});
+		const kept = copies.slice(0, 2).map((s) => s.id);
+		rig.restic.cutList = 1500;
+		await expect(
+			rig.service.forgetPreUpdate("app", kept),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(rig.restic.calledWith("forget")).toHaveLength(0);
+		expect(rig.restic.repo?.snapshots).toHaveLength(51);
+
+		rig.restic.cutList = undefined;
+		expect(await rig.service.forgetPreUpdate("app", kept)).toBe(48);
+		const ids = rig.restic.repo?.snapshots.map((s) => s.id) ?? [];
+		expect(ids).toHaveLength(3);
+		expect(ids).toEqual(expect.arrayContaining([...kept, plain.id]));
+	});
+
 	test("does nothing and forgets nothing when there is nothing to forget", async () => {
 		await rig.setUp();
 		await rig.deploy("app", APP_COMPOSE);

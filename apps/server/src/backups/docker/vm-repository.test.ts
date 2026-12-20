@@ -74,6 +74,33 @@ describe("the repository for VM backups", () => {
 		});
 	});
 
+	test("with fifty snapshots forget finds the one that is gone in the whole list; a list that cannot be read counts nothing as gone", async () => {
+		await rig.setUp();
+		const repo = await rig.service.vmRepository();
+		if (!repo.ok) throw new Error("no repository");
+		rig.restic.strictForget = true;
+		const all = Array.from({ length: 50 }, (_, i) =>
+			rig.restic.seed({ time: i + 1, tags: ["neo", "vm:x"], paths: ["/vm"] }),
+		);
+		const gone = "9".repeat(64);
+		const last = all[49] as { id: string };
+		// the list is cut: it says nothing about which of them are there, so the forget does not end quietly
+		rig.restic.cutList = 1500;
+		await expect(
+			rig.service.vmForget([gone, last.id], repo),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(rig.restic.repo?.snapshots).toHaveLength(50);
+		await expect(rig.service.vmSnapshots("x", repo)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		// the whole list: the one that is gone is left out, the last of fifty (which a cut list does not show) is removed
+		rig.restic.cutList = undefined;
+		expect(await rig.service.vmSnapshots("x", repo)).toHaveLength(50);
+		await rig.service.vmForget([gone, last.id], repo);
+		expect(rig.restic.repo?.snapshots).toHaveLength(49);
+		expect(rig.restic.repo?.snapshots.map((s) => s.id)).not.toContain(last.id);
+	});
+
 	test("forget waits for the repository lock for less time than it gives up after (review 6, N-I1)", async () => {
 		await rig.setUp();
 		const repo = await rig.service.vmRepository();
