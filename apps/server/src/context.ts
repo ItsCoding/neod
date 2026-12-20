@@ -21,6 +21,11 @@ import type { BackupScheduler } from "./backups/scheduler.js";
 import type { ServersService } from "./backups/servers/service.js";
 import type { CatalogService } from "./catalog/service.js";
 import type { CatchUpGate } from "./catchup.js";
+import type { ApprovalService } from "./claude-view/approval/service.js";
+import type { ClaudeBridgeServices } from "./claude-view/bridge/services.js";
+import type { EventHub } from "./claude-view/events.js";
+import type { ClaudeViewService } from "./claude-view/service.js";
+import type { TmuxSender } from "./claude-view/tmux-sender.js";
 import type { CloudflareService } from "./cloudflare/service.js";
 import type {
 	ConnectivityOptions,
@@ -225,6 +230,16 @@ export interface AppServices {
 	files?: FilesService;
 	/** "Open in VS Code": code-server on the machine of a terminal session; present with the feature `vscode` and `terminal`. */
 	vscode?: VsCodeService;
+	/** The chat view of terminal sessions that run Claude Code (read-only live view); present with the feature `terminal`. */
+	claudeView?: ClaudeViewService;
+	/** The hook events of the neo plugin on the watched machines (the chat view's live status); present with the feature `terminal`. */
+	claudeEvents?: EventHub;
+	/** The mod sender of the chat view (inbox, send policy, bridge server, config writer); present with the feature `terminal`. */
+	claudeBridge?: ClaudeBridgeServices;
+	/** The tmux route of the chat view: types into the pane when the mod is not loaded; present with the feature `terminal` and a bridge. */
+	claudeTmux?: TmuxSender;
+	/** Answering Claude Code's dialogs from the chat view (arm records, the per-machine approval socket, the inbox); present with the feature `terminal`. */
+	claudeApprovals?: ApprovalService;
 	/** Which file service answers a call: the host's, or (with a terminal session) the machine's that session runs on. */
 	machineFiles?: MachineFiles;
 	/** The prepared downloads of zips (a list of names does not fit a link): see files/tickets.ts and `files.archivePrepare`. */
@@ -537,6 +552,8 @@ export interface Context {
 	apiToken?: { id: string; name: string };
 	/** Whether this request's session cookie is the Secure `__Host-` one. */
 	secureCookie: boolean;
+	/** Bytes written to this request's WebSocket that the peer has not taken yet; absent on a plain HTTP request. */
+	backlog?: () => number;
 	/** Throws unless this is a plain HTTP request: a WebSocket has no response headers to set a cookie on. */
 	requireHttp(): void;
 	setCookie(value: string): void;
@@ -607,6 +624,9 @@ export function contextFor(
 				policy.allowedOrigins(),
 				origin,
 			),
+			...("bufferedAmount" in res
+				? { backlog: () => (res as { bufferedAmount: number }).bufferedAmount }
+				: {}),
 			requireHttp: () => void httpReply(),
 			setCookie: (value) => void httpReply().header("set-cookie", value),
 		};

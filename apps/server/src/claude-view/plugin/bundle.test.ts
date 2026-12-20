@@ -1,0 +1,169 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { BUNDLE } from "./bundle.gen.js";
+import { encodeBundle, readBundle, renderBundleModule } from "./bundle.js";
+
+const pluginDir = dirname(fileURLToPath(import.meta.url));
+const genPath = join(pluginDir, "bundle.gen.ts");
+
+describe("the embedded bundle", () => {
+	it("the generated module is the plugin directory as it is", () => {
+		const text = renderBundleModule(readBundle(pluginDir));
+		if (process.env.NEO_UPDATE_BUNDLE === "1") writeFileSync(genPath, text);
+		expect(readFileSync(genPath, "utf8")).toBe(text);
+	});
+
+	it("a changed file needs a new version", () => {
+		// KNOWN maps every released bundle version to its sha256; a content change under the same version fails here.
+		const KNOWN: Record<string, string> = {
+			"1.0.0":
+				"b5ebbbcf68e954dd2d78e192f66efc84049cd71e001fcac2fbfe0a84e5069772",
+			"1.1.0":
+				"2a223d75b07b5815a26af7aac21baba8d82a55d2e08506c38f74e48f6f5b56d4",
+			"1.2.0":
+				"39cd674f8829fb29fcf64d5b7e5b7448db8231e98e0afaccf9939d1500e92893",
+			"1.2.1":
+				"f07211abbbc2632d81acbfdb4e504512defcaa70eb0b662808c88d6865548ffd",
+			"1.2.2":
+				"d350d0567ca5bbfe8d4d8d1e84a5e7ec6a8fc62bf014a41537b9ba1f2c33d769",
+			"1.2.3":
+				"905e4b9163b660369326a306b2a2d3a1f5ba4073ce95217ec495277a1a49d6c0",
+			"1.3.0":
+				"0f1648b56c87623f2b52ce626f3a185e0f94079734e49a7d831f0b5550005a82",
+			"1.3.1":
+				"0b9779516ed9fe32668a827d32dcae4ef67ac34f4027e89c582ef50a174d47aa",
+			"1.3.2":
+				"17b63a84d3678c2d9dc94268e790c8d4294721f6cc4cb0e8bff74e1411144034",
+			"1.3.3":
+				"4f3df049cd51eda10c74189af3f6913d731ef7ecde1f06180d0e2d4361019695",
+			"1.3.4":
+				"5e2039b1573ae570d40ca40a2c76cfa2b5f24ad320ed28c37ea78a4f764291c2",
+			"1.3.5":
+				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
+		};
+		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
+		const manifest = BUNDLE.files.find(
+			(f) => f.path === "neo/.claude-plugin/plugin.json",
+		);
+		expect(JSON.parse(manifest?.content ?? "{}").version).toBe(BUNDLE.version);
+	});
+
+	it("ships the marketplace file and the plugin files with the mod, the script executable", () => {
+		expect(BUNDLE.files.map((f) => [f.path, f.mode])).toEqual([
+			[".claude-plugin/marketplace.json", 0o644],
+			["neo/.claude-plugin/plugin.json", 0o644],
+			["neo/hooks/hooks.json", 0o644],
+			["neo/hooks/neo-event.sh", 0o755],
+			["neo/hooks/neo-approve.sh", 0o755],
+			["neo/hooks/register.ts", 0o644],
+		]);
+		const market = JSON.parse(
+			BUNDLE.files.find((f) => f.path === ".claude-plugin/marketplace.json")
+				?.content ?? "{}",
+		);
+		expect(market.name).toBe("neo-os");
+		expect(market.plugins[0]).toMatchObject({
+			name: "neo",
+			source: "./neo",
+			version: BUNDLE.version,
+		});
+	});
+
+	it("is version 1.3.5 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.3.5");
+		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
+		expect(mod?.content).toBe(
+			readFileSync(
+				join(pluginDir, "..", "mod", "hooks", "register.ts"),
+				"utf8",
+			),
+		);
+		const hooks = JSON.parse(
+			BUNDLE.files.find((f) => f.path === "neo/hooks/hooks.json")?.content ??
+				"{}",
+		);
+		expect(hooks.modules).toEqual(["./register.ts"]);
+		expect(Object.keys(hooks.hooks).length).toBeGreaterThan(10);
+		const market = JSON.parse(
+			BUNDLE.files.find((f) => f.path === ".claude-plugin/marketplace.json")
+				?.content ?? "{}",
+		);
+		expect(market.plugins[0].description).toContain(
+			"send the prompts and allowed commands you type in neod's chat view",
+		);
+		expect(market.plugins[0].description).toContain(
+			"answer its permission dialogs, questions and plans from neod after you switch that on for a session.",
+		);
+	});
+
+	it("1.3.x ships the decision hook in the foreground with 930 s, beside every event hook and the mod", () => {
+		const text = (path: string) =>
+			BUNDLE.files.find((f) => f.path === path)?.content ?? "";
+		const hooks = JSON.parse(text("neo/hooks/hooks.json")) as {
+			modules: string[];
+			hooks: Record<
+				string,
+				{
+					matcher?: string;
+					hooks: { command: string; async?: boolean; timeout?: number }[];
+				}[]
+			>;
+		};
+		const approve = (event: string) =>
+			(hooks.hooks[event] ?? []).filter((g) =>
+				g.hooks.some((h) => h.command.includes("neo-approve")),
+			);
+		const asks = {
+			type: "command",
+			command: expect.stringMatching(
+				/^"\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/neo-approve\.sh"$/,
+			),
+			timeout: 930,
+		};
+		for (const event of ["PermissionRequest", "PreToolUse", "Elicitation"]) {
+			expect(approve(event), event).toHaveLength(1);
+			expect(approve(event)[0]?.hooks, event).toEqual([asks]);
+		}
+		expect(approve("PreToolUse")[0]?.matcher).toBe(
+			"AskUserQuestion|ExitPlanMode",
+		);
+		expect(approve("PermissionRequest")[0]?.matcher).toBeUndefined();
+		// the event hooks stay where they were, async with 5 s
+		for (const event of ["PermissionRequest", "PreToolUse"]) {
+			const events = (hooks.hooks[event] ?? []).filter((g) =>
+				g.hooks.some((h) => h.command.includes("neo-event")),
+			);
+			expect(events, event).toHaveLength(1);
+			expect(events[0]?.hooks[0]).toMatchObject({ async: true, timeout: 5 });
+		}
+		expect(hooks.modules).toEqual(["./register.ts"]);
+		expect(JSON.stringify(hooks)).not.toContain("neo-wait");
+		const file = BUNDLE.files.find(
+			(f) => f.path === "neo/hooks/neo-approve.sh",
+		);
+		expect(file?.mode).toBe(0o755);
+		expect(file?.content).toBe(
+			readFileSync(join(pluginDir, "hooks", "neo-approve.sh"), "utf8"),
+		);
+	});
+
+	it("encodes one line per file and an end line, and the encoding round-trips", () => {
+		const lines = encodeBundle(BUNDLE).split("\n");
+		expect(lines.at(-1)).toBe("");
+		expect(lines.at(-2)).toBe("end");
+		const files = lines.slice(0, -2);
+		expect(files).toHaveLength(BUNDLE.files.length);
+		files.forEach((line, i) => {
+			const [k, mode, path, data] = line.split(" ");
+			const file = BUNDLE.files[i];
+			expect(k).toBe("f");
+			expect(mode).toBe(file?.mode === 0o755 ? "755" : "644");
+			expect(path).toBe(file?.path);
+			expect(Buffer.from(data ?? "", "base64").toString("utf8")).toBe(
+				file?.content,
+			);
+		});
+	});
+});

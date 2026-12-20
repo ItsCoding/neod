@@ -11,5 +11,6 @@
 		"noEmit": true
 	},
 	"include": ["src", "../../tests/support"],
-	"exclude": []
+	// The mod's own tests import `claude-code/testing`, which only `claude plugin test` provides.
+	"exclude": ["src/claude-view/mod/tests"]
 }

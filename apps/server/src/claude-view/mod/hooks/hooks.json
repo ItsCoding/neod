@@ -1,0 +1,4 @@
+{
+	"description": "neod bridge: polls neod's inbox and submits prompts / allowlisted commands while the session is idle",
+	"modules": ["./register.ts"]
+}

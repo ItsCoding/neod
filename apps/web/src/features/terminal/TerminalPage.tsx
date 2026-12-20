@@ -14,11 +14,13 @@ export function TerminalPage({
 	mode,
 	takeover,
 	history,
+	view,
 }: {
 	sessionId?: string;
 	mode?: TerminalRole;
 	takeover?: boolean;
 	history?: boolean;
+	view?: "chat";
 }) {
 	if (sessionId === undefined) return <Landing />;
 	if (!SessionId.safeParse(sessionId).success) {
@@ -31,6 +33,7 @@ export function TerminalPage({
 			mode={mode}
 			takeover={takeover}
 			history={history}
+			view={view}
 		/>
 	);
 }

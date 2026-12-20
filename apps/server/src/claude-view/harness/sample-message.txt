@@ -1,0 +1,4 @@
+/forecast opens at line one
+second line with "quotes", $HOME and `backticks`
+third line ends with a backslash\
+fourth line after the backslash

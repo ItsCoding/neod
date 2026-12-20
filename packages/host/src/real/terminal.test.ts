@@ -3,13 +3,21 @@ import {
 	execFileSync,
 	spawn as spawn_,
 } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { IPty, spawn } from "@lydell/node-pty";
 import { NeoError } from "@neo/shared";
 import { describe, expect, test, vi } from "vitest";
+import { CLAUDE_READ_MAX_BYTES } from "../claude-read.js";
 import {
 	createRealTerminal,
 	type ExecResult,
@@ -1230,6 +1238,75 @@ describe("real terminal driver: scripts, tunnels and the pane directory (VS Code
 		child?.kill();
 	});
 
+	test("openReverseTunnel runs ssh -N -R remote:local with the forward-failure exit", async () => {
+		const calls: string[][] = [];
+		let child: ChildProcess | undefined;
+		const { driver, events } = build((file, args) => {
+			calls.push([file, ...args]);
+			child = spawn_("/bin/sh", ["-c", "exec sleep 30"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+			return child;
+		});
+		const tunnel = await driver.openReverseTunnel?.({
+			target: "dev-box",
+			remoteSocket: "/home/user/.local/state/neo/claude/events.sock",
+			localSocket: "/tmp/cv-x/1.sock",
+		});
+		const args = calls[0] ?? [];
+		expect(args[0]).toBe("ssh");
+		expect(args).toContain("-N");
+		expect(args).toContain("-R");
+		expect(args).toContain(
+			"/home/user/.local/state/neo/claude/events.sock:/tmp/cv-x/1.sock",
+		);
+		expect(args).toContain("ExitOnForwardFailure=yes");
+		expect(args).toContain("ServerAliveInterval=15");
+		expect(args).toContain("ServerAliveCountMax=3");
+		// the StreamLocalBind options belong to the client's own binds, which a reverse forward does not make
+		expect(args).not.toContain("StreamLocalBindUnlink=yes");
+		expect(args).not.toContain("-L");
+		expect(args.join(" ")).not.toContain("127.0.0.1:");
+		expect(args.at(-1)).toBe("devuser@192.168.122.41");
+		const exited = new Promise<number | null>((resolve) =>
+			tunnel?.onExit((code) => resolve(code)),
+		);
+		tunnel?.close();
+		expect(await exited).toBeNull();
+		expect(events.at(-1)).toBe("dispose");
+		child?.kill();
+	});
+
+	test("openReverseTunnel refuses paths that are not plain absolute socket paths, before ssh starts", async () => {
+		const calls: string[][] = [];
+		const { driver } = build((file, args) => {
+			calls.push([file, ...args]);
+			return spawn_("/bin/sh", ["-c", "true"], {
+				stdio: ["pipe", "pipe", "pipe"],
+			});
+		});
+		const ok = "/tmp/cv-x/1.sock";
+		const remote = "/home/user/.local/state/neo/claude/events.sock";
+		const bad: Array<[string, string]> = [
+			["relative.sock", ok],
+			["/a/../b.sock", ok],
+			["/a b.sock", ok],
+			[`/${"a".repeat(120)}`, ok],
+			[remote, "relative.sock"],
+			[remote, "/tmp/x y"],
+			[remote, remote],
+		];
+		for (const [remoteSocket, localSocket] of bad)
+			await expect(
+				driver.openReverseTunnel?.({
+					target: "dev-box",
+					remoteSocket,
+					localSocket,
+				}),
+			).rejects.toThrow("not a socket path");
+		expect(calls).toHaveLength(0);
+	});
+
 	test("a tunnel that ssh ends by itself says what ssh said", async () => {
 		const { driver } = build(() =>
 			spawn_(
@@ -1645,5 +1722,239 @@ describe("real terminal driver: what a machine can say in ssh's name", () => {
 			command: ["x"],
 		});
 		await expect(proc?.exited).resolves.toMatchObject({ code: 0 });
+	});
+});
+
+describe("real terminal driver: reading a Claude Code transcript", () => {
+	const UUID = "11111111-1111-4111-8111-111111111111";
+	const PATH = `.claude/projects/-work-demo/${UUID}.jsonl`;
+	const vm = {
+		host: "192.168.122.41",
+		port: 22,
+		user: "devuser",
+		hostKeyAlias: "neo-vm-abc",
+	};
+
+	function setup() {
+		const home = mkdtempSync(join(tmpdir(), "neo-claude-read-"));
+		const calls: string[][] = [];
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: { resolve: async () => vm, targets: async () => [] },
+			identity: {
+				async open() {
+					return {
+						keyFile: "/run/neo/key",
+						knownHostsFile: "/run/neo/known_hosts",
+						async dispose() {},
+					};
+				},
+			},
+			exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+			// ssh would run the remote command string on the other machine: here, with the local sh and a temp HOME
+			spawnProcess: (file: string, args: string[]) => {
+				calls.push([file, ...args]);
+				return spawn_("/bin/sh", ["-c", args.at(-1) ?? ""], {
+					stdio: ["pipe", "pipe", "pipe"],
+					env: { PATH: process.env.PATH, HOME: home },
+				});
+			},
+		});
+		const put = (path: string, data: Buffer | string) => {
+			mkdirSync(dirname(join(home, path)), { recursive: true });
+			writeFileSync(join(home, path), data);
+		};
+		return { driver, calls, put, home };
+	}
+
+	test("readClaudeTranscript reads a byte range of a transcript as raw bytes, over the target's ssh", async () => {
+		const { driver, calls, put } = setup();
+		const content = "a\nb\u20ac\n";
+		put(PATH, content);
+		const result = await driver.readClaudeTranscript?.({
+			target: "dev-box",
+			path: PATH,
+			from: 2,
+			maxBytes: 100,
+		});
+		expect(result?.size).toBe(Buffer.byteLength(content));
+		expect(result?.start).toBe(2);
+		expect(result?.bytes.toString("utf8")).toBe("b\u20ac\n");
+		expect(result?.ino).toMatch(/^\d+$/);
+		expect(calls[0]?.[0]).toBe("ssh");
+		expect(calls[0]).toContain("devuser@192.168.122.41");
+		expect(calls[0]?.at(-1)?.endsWith(` '${PATH}' '2' '100' 'from'`)).toBe(
+			true,
+		);
+	});
+
+	test("readClaudeTranscript fromEnd reads the last maxBytes and says where it started", async () => {
+		const { driver, put } = setup();
+		put(PATH, "0123456789");
+		const result = await driver.readClaudeTranscript?.({
+			path: PATH,
+			from: 99,
+			maxBytes: 4,
+			fromEnd: true,
+		});
+		expect(result).toMatchObject({ size: 10, start: 6 });
+		expect(result?.bytes.toString()).toBe("6789");
+		const whole = await driver.readClaudeTranscript?.({
+			path: PATH,
+			from: 0,
+			maxBytes: 100,
+			fromEnd: true,
+		});
+		expect(whole).toMatchObject({ size: 10, start: 0 });
+	});
+
+	test("readClaudeTranscript answers nothing past the end of the file", async () => {
+		const { driver, put } = setup();
+		put(PATH, "abc");
+		const result = await driver.readClaudeTranscript?.({
+			path: PATH,
+			from: 3,
+			maxBytes: 10,
+		});
+		expect(result).toMatchObject({ size: 3, start: 3 });
+		expect(result?.bytes.length).toBe(0);
+	});
+
+	test("readClaudeTranscript answers null for a missing file", async () => {
+		const { driver } = setup();
+		await expect(
+			driver.readClaudeTranscript?.({ path: PATH, from: 0, maxBytes: 10 }),
+		).resolves.toBeNull();
+	});
+
+	test("readClaudeTranscript refuses any path outside the transcript pattern before ssh starts", async () => {
+		const { driver, calls } = setup();
+		for (const path of [
+			"/etc/passwd",
+			".claude/projects/x/../../.ssh/id_ed25519",
+			".claude/sessions/1.json",
+			".claude/projects/-w/not-a-uuid.jsonl",
+			`.claude/projects/-w/${UUID}.jsonl;id`,
+			`.claude/projects/-w/${UUID}.jsonl\n`,
+			`../.claude/projects/-w/${UUID}.jsonl`,
+		])
+			await expect(
+				driver.readClaudeTranscript?.({ path, from: 0, maxBytes: 10 }),
+			).rejects.toMatchObject({ code: "INVALID" });
+		expect(calls).toHaveLength(0);
+	});
+
+	const SUB = `.claude/projects/-work-demo/${UUID}/subagents`;
+
+	test("readClaudeTranscript reads a subagent transcript under the session folder", async () => {
+		const { driver, put } = setup();
+		put(`${SUB}/agent-scout1.jsonl`, "a\n");
+		const result = await driver.readClaudeTranscript?.({
+			path: `${SUB}/agent-scout1.jsonl`,
+			from: 0,
+			maxBytes: 10,
+		});
+		expect(result?.bytes.toString()).toBe("a\n");
+	});
+
+	test("readClaudeTranscript refuses every path outside the three patterns before ssh starts", async () => {
+		const { driver, calls } = setup();
+		for (const path of [
+			`${SUB}/agent-x/../../../.ssh/id_ed25519.jsonl`,
+			`${SUB}/agent-.jsonl`,
+			`${SUB}/agent-a.meta.json`,
+			`${SUB}/agent-a b.jsonl`,
+			`${SUB}/agent-a;id.jsonl`,
+			`${SUB}/agent-$(id).jsonl`,
+			`${SUB}/agent-a@b.jsonl`,
+			`${SUB}/agent-${"a".repeat(129)}.jsonl`,
+			".claude/projects/-w/not-a-uuid/subagents/agent-a.jsonl",
+			`.claude/projects/-w/${UUID}/tool-results/.x`,
+			`.claude/projects/-w/${UUID}/tool-results/../x`,
+			`.claude/projects/-w/${UUID}/tool-results/a/b`,
+			`.claude/projects/-w/${UUID}/subagents/x/agent-a.jsonl`,
+			".claude/teams/m3t/config.json",
+		])
+			await expect(
+				driver.readClaudeTranscript?.({ path, from: 0, maxBytes: 10 }),
+			).rejects.toMatchObject({ code: "INVALID" });
+		expect(calls).toHaveLength(0);
+	});
+
+	test("readClaudeTranscript answers null for a symlinked transcript", async () => {
+		const { driver, put, home } = setup();
+		put("secret.jsonl", "SECRET\n");
+		mkdirSync(join(home, SUB), { recursive: true });
+		symlinkSync(join(home, "secret.jsonl"), join(home, `${SUB}/agent-a.jsonl`));
+		await expect(
+			driver.readClaudeTranscript?.({
+				path: `${SUB}/agent-a.jsonl`,
+				from: 0,
+				maxBytes: 10,
+			}),
+		).resolves.toBeNull();
+	});
+
+	test("readClaudeTranscript refuses a negative or fractional offset and a size outside 1 byte to 4 MiB", async () => {
+		const { driver, calls } = setup();
+		for (const bad of [
+			{ from: -1, maxBytes: 10 },
+			{ from: 1.5, maxBytes: 10 },
+			{ from: 0, maxBytes: 0 },
+			{ from: 0, maxBytes: CLAUDE_READ_MAX_BYTES + 1 },
+			{ from: Number.NaN, maxBytes: 10 },
+		])
+			await expect(
+				driver.readClaudeTranscript?.({ path: PATH, ...bad }),
+			).rejects.toMatchObject({ code: "INVALID" });
+		expect(calls).toHaveLength(0);
+	});
+
+	test("readClaudeTranscript returns a 3 MiB range intact (no text cap, no UTF-8 decoding)", async () => {
+		const { driver, put } = setup();
+		const data = Buffer.alloc(3 * 1024 * 1024 + 5000);
+		for (let i = 0; i < data.length; i++) data[i] = (i * 31 + (i >> 8)) & 0xff;
+		put(PATH, data);
+		const result = await driver.readClaudeTranscript?.({
+			path: PATH,
+			from: 1000,
+			maxBytes: 3 * 1024 * 1024,
+		});
+		expect(
+			result?.bytes.equals(data.subarray(1000, 1000 + 3 * 1024 * 1024)),
+		).toBe(true);
+		expect(result?.size).toBe(data.length);
+	});
+
+	test("ssh failing is an error that says so", async () => {
+		const driver = createRealTerminal({
+			loginUser: "user",
+			resolver: { resolve: async () => vm, targets: async () => [] },
+			identity: {
+				async open() {
+					return {
+						keyFile: "/k",
+						knownHostsFile: "/h",
+						async dispose() {},
+					};
+				},
+			},
+			exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+			spawnProcess: () =>
+				spawn_("/bin/sh", ["-c", "echo 'Connection timed out' >&2; exit 255"], {
+					stdio: ["pipe", "pipe", "pipe"],
+				}),
+		});
+		await expect(
+			driver.readClaudeTranscript?.({
+				target: "dev-box",
+				path: PATH,
+				from: 0,
+				maxBytes: 10,
+			}),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("Connection timed out"),
+		});
 	});
 });

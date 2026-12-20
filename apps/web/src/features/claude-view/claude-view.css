@@ -1,0 +1,887 @@
+/* Claude view: only what the Assistant styles (asst-*) do not already have. */
+.cv-tool .asst-tx {
+	white-space: normal;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.cv-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding: 2px 8px 4px;
+}
+.cv-chip,
+.cv-badge {
+	display: inline-flex;
+	align-items: center;
+	height: 18px;
+	padding: 0 7px;
+	border-radius: 9px;
+	border: 1px solid var(--line);
+	background: var(--surface-2);
+	color: var(--fg-3);
+	font-size: 11px;
+}
+.cv-chip.is-bad {
+	color: var(--bad);
+	background: var(--bad-pill);
+	border-color: var(--bad-line);
+}
+.cv-badges {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.cv-pre {
+	margin: 0;
+	font: inherit;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.cv-fold {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+}
+.cv-more {
+	border: 0;
+	background: none;
+	padding: 0;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+.cv-cap,
+.cv-lbl {
+	color: var(--fg-3);
+	font-family: var(--font-sans, inherit);
+	font-size: 11.5px;
+}
+.cv-err {
+	border-left: 2px solid var(--bad-line);
+	padding-left: 8px;
+}
+.cv-json summary {
+	cursor: pointer;
+	color: var(--fg-3);
+}
+.cv-diff {
+	display: flex;
+	flex-direction: column;
+}
+.cv-dh {
+	color: var(--fg-3);
+}
+.cv-dl {
+	display: flex;
+	gap: 6px;
+	min-width: 0;
+}
+.cv-dn {
+	flex: none;
+	width: 3ch;
+	text-align: right;
+	color: var(--fg-3);
+	user-select: none;
+}
+.cv-dt {
+	flex: 1;
+	min-width: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.cv-dw {
+	background: color-mix(in srgb, currentColor 22%, transparent);
+	color: inherit;
+	border-radius: 2px;
+}
+.cv-dl.is-add {
+	background: var(--ok-soft);
+}
+.cv-dl.is-del {
+	background: var(--bad-pill);
+}
+.cv-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--fg-3);
+	align-self: center;
+}
+.cv-dot.is-red {
+	background: #e5534b;
+}
+.cv-dot.is-blue {
+	background: #4f95ff;
+}
+.cv-dot.is-green {
+	background: #3fc57a;
+}
+.cv-dot.is-yellow {
+	background: #e3b341;
+}
+.cv-dot.is-purple {
+	background: #a371f7;
+}
+.cv-dot.is-orange {
+	background: #f5a524;
+}
+.cv-dot.is-pink {
+	background: #e86aa6;
+}
+.cv-dot.is-cyan {
+	background: #39c5cf;
+}
+.cv-links,
+.cv-todos {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.cv-links li {
+	display: flex;
+	flex-direction: column;
+	overflow-wrap: anywhere;
+}
+.cv-todos li {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.cv-todos li.is-doing {
+	color: var(--accent);
+	font-weight: 500;
+}
+.cv-ask {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.cv-opt {
+	height: 24px;
+	padding: 0 10px;
+	border-radius: 12px;
+	border: 1px solid var(--line);
+	background: var(--surface);
+	color: var(--fg-2);
+	font: inherit;
+}
+.cv-opt.is-on {
+	border-color: var(--accent-line);
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+.cv-opt:disabled {
+	cursor: default;
+}
+.cv-bubble {
+	padding: 6px 10px;
+	border-radius: 10px;
+	background: var(--surface-2);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-family: var(--font-sans, inherit);
+}
+.cv-plan {
+	font-family: var(--font-sans, inherit);
+	white-space: normal;
+}
+
+/* the chat view */
+.cv-chat {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	height: 100%;
+	width: 100%;
+}
+.cv-body {
+	flex: 1;
+	min-height: 0;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+}
+.cv-col {
+	padding-left: max(14px, 16px);
+	padding-right: 16px;
+	min-width: 0;
+}
+.cv-status {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	padding: 6px 16px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface);
+	font-size: 12.5px;
+}
+.cv-status-main {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.cv-meta {
+	color: var(--fg-3);
+}
+.cv-warn {
+	color: var(--warn);
+	font-size: 12px;
+	padding: 2px 0;
+}
+.cv-status .cv-warn {
+	padding-top: 4px;
+}
+.cv-state {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--fg-3);
+}
+.cv-state.is-busy {
+	background: var(--accent);
+}
+.cv-state.is-idle {
+	background: var(--ok);
+}
+.cv-state.is-waiting {
+	background: var(--warn);
+}
+.cv-state.is-unreachable {
+	background: var(--bad);
+}
+.cv-older {
+	align-self: center;
+}
+.cv-think summary {
+	cursor: pointer;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.cv-think .cv-pre {
+	color: var(--fg-2);
+	font-size: 12px;
+	overflow-x: auto;
+}
+.cv-cmd {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.cv-queued .asst-ut {
+	opacity: 0.6;
+}
+.cv-vt {
+	display: inline-flex;
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	overflow: hidden;
+}
+.cv-vt-b {
+	height: 26px;
+	padding: 0 12px;
+	border: 0;
+	background: transparent;
+	color: var(--fg-2);
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+.cv-vt-b[aria-pressed="true"] {
+	background: var(--accent-soft);
+	color: var(--accent);
+	font-weight: 500;
+}
+.cv-vt-b + .cv-vt-b {
+	border-left: 1px solid var(--line);
+}
+
+.cv-stage {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	background: var(--surface);
+	z-index: 3;
+}
+.cv-stage[hidden] {
+	display: none;
+}
+
+/* sending: the strip of sent messages, the unlock bar and the composer */
+.cv-sends {
+	flex: none;
+	max-height: 34%;
+	overflow-y: auto;
+	margin: 0;
+	padding: 6px 14px 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.cv-send {
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--surface-2);
+	padding: 6px 10px;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.cv-send.is-refused,
+.cv-send.is-error,
+.cv-send.is-unconfirmed,
+.cv-send.is-expired {
+	border-color: var(--bad-line);
+}
+.cv-send-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.cv-send-text {
+	flex: 1 1 12ch;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--fg);
+}
+.cv-send-state {
+	color: var(--fg-3);
+}
+.cv-send-cmd {
+	font-family: var(--font-mono);
+	color: var(--fg);
+}
+.cv-send-out {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+	margin-top: 4px;
+}
+.cv-send-output {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg-2);
+	max-width: 100%;
+	overflow-x: auto;
+}
+.cv-unlock {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 6px 14px 0;
+	padding: 4px 8px 4px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--surface-2);
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.cv-unlock.is-open {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	color: var(--accent);
+}
+.cv-comp {
+	flex: none;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 6px 14px max(12px, env(safe-area-inset-bottom));
+}
+.cv-comp-hint {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.cv-chips-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.cv-qchip {
+	height: 24px;
+	padding: 0 9px;
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	color: var(--fg-2);
+	font: inherit;
+	font-size: 12px;
+	font-family: var(--font-mono);
+	cursor: pointer;
+}
+.cv-qchip:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+.cv-box {
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+}
+.cv-box:focus-within {
+	border-color: var(--fg-3);
+}
+.cv-box.is-off {
+	background: var(--surface-2);
+}
+.cv-ta {
+	display: block;
+	width: 100%;
+	border: 0;
+	outline: 0;
+	resize: none;
+	background: none;
+	padding: 10px 12px 2px;
+	line-height: 1.5;
+	font-size: 16px; /* no zoom on a phone */
+	color: var(--fg);
+}
+.cv-ta:disabled {
+	cursor: not-allowed;
+}
+.cv-ta::placeholder {
+	color: var(--fg-3);
+}
+.cv-box-f {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 2px 6px 6px;
+}
+.cv-hint {
+	margin-right: auto;
+	padding-left: 6px;
+	font-size: 11px;
+	color: var(--fg-3);
+}
+.cv-sheet {
+	position: absolute;
+	left: 14px;
+	right: 14px;
+	bottom: 100%;
+	max-height: 40vh;
+	overflow-y: auto;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+	box-shadow: var(--shadow-2, 0 6px 24px rgb(0 0 0 / 0.18));
+	z-index: 4;
+}
+.cv-sheet-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 10px;
+	width: 100%;
+	padding: 8px 12px;
+	border: 0;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.cv-sheet-row.is-off {
+	color: var(--fg-3);
+	cursor: not-allowed;
+}
+.cv-sheet-row:hover:not(.is-off),
+.cv-sheet-row:focus-visible {
+	background: var(--surface-2);
+}
+.cv-sheet-name {
+	font-family: var(--font-mono);
+}
+.cv-sheet-desc {
+	flex: 1 1 12ch;
+	min-width: 0;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.cv-sheet-note {
+	font-size: 11px;
+	color: var(--accent);
+}
+.cv-sheet-empty {
+	padding: 10px 12px;
+	color: var(--fg-3);
+	font-size: 12.5px;
+}
+
+/* Settings: the owner's command list */
+.cv-owner-cmds {
+	margin-top: 14px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+}
+.cv-owner-problem {
+	color: var(--bad);
+}
+.cv-owner-result {
+	margin: 0;
+	padding-left: 16px;
+}
+
+/* Answering Claude Code's dialogs from neo */
+.cv-armswitch {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin: 6px 14px 0;
+	padding: 6px 10px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--surface-2);
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.cv-armswitch.is-on {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.cv-armswitch-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.cv-dock {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin: 6px 14px 0;
+	max-height: 55vh;
+	overflow-y: auto;
+}
+.cv-approval {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 12px;
+	border: 1px solid var(--accent);
+	border-radius: 10px;
+	background: var(--surface);
+}
+.cv-approval.is-critical {
+	border-color: var(--warn);
+}
+.cv-approval.is-ended {
+	border-color: var(--line);
+	opacity: 0.75;
+}
+.cv-approval-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.cv-approval-actions,
+.cv-approval-end {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.cv-reason {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.cv-countdown {
+	font-size: 12px;
+	color: var(--fg-3);
+	text-align: right;
+}
+.cv-hidden-char {
+	background: var(--bad-pill);
+	color: var(--bad);
+	border-radius: 3px;
+	padding: 0 2px;
+	font-weight: 600;
+}
+.cv-nonascii {
+	background: var(--warn-soft, var(--accent-soft));
+	color: var(--warn);
+	border-radius: 3px;
+	font-weight: 600;
+}
+.cv-hidden-note {
+	color: var(--bad);
+}
+.cv-always {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.cv-always-item[aria-disabled="true"] {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+.cv-always-item {
+	display: block;
+	width: 100%;
+	text-align: left;
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--surface-2);
+	color: var(--fg-2);
+	cursor: pointer;
+}
+.cv-always-warn {
+	display: block;
+	color: var(--bad);
+	font-size: 12px;
+	margin-top: 2px;
+}
+.cv-needs-factor {
+	color: var(--warn);
+}
+.cv-q {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.cv-q-option {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+}
+.cv-field {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.cv-flags {
+	margin: 0;
+	padding: 0 0 0 16px;
+	color: var(--bad);
+	font-size: 13px;
+}
+.cv-extras {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+/* the logical order of a command, a path or a diff is drawn as it is: strong right-to-left letters cannot reorder what follows */
+.cv-shown,
+.cv-dl {
+	unicode-bidi: bidi-override;
+	direction: ltr;
+}
+
+/* The screen sheet: the terminal pane as text, for what only the screen shows */
+.cv-screen {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin: 0 14px 8px;
+	padding: 8px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface);
+}
+.cv-screen-h,
+.cv-screen-f {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.cv-screen-pre {
+	max-height: 40vh;
+	margin: 0;
+	overflow: auto;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	white-space: pre;
+}
+.cv-screen-note {
+	color: var(--fg-3);
+	font-size: 12.5px;
+}
+.cv-attach-err {
+	flex: 1 0 100%;
+	order: 9;
+	padding: 0 6px;
+}
+.cv-box.is-drop {
+	outline: 2px dashed var(--accent);
+}
+
+/* An agent's own transcript, opened in place below its card or its notice: bounded, with its own scroll. */
+.cv-lane {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 60vh;
+	overflow-y: auto;
+	margin: 6px 0;
+	padding: 8px 12px;
+	border-left: 2px solid var(--line, var(--fg-3));
+	border-radius: 4px;
+	background: var(--bg-2, transparent);
+	overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+	.cv-lane {
+		padding: 8px 16px;
+	}
+}
+
+/* The header group: the status line, what needs the owner, the team and the tasks. At most 40 vh, with its own scroll. */
+.cv-head {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	flex: none;
+	max-height: 40vh;
+	overflow-y: auto;
+	background: var(--surface);
+}
+/* A lane in the header (the team panel) does not scroll on its own: the header does, so the phone has one scroll there. */
+.cv-head .cv-lane {
+	max-height: none;
+	overflow-y: visible;
+}
+.cv-needs {
+	padding: 6px 16px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12.5px;
+}
+.cv-needs ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.cv-needs li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.cv-team {
+	padding: 6px 16px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12.5px;
+}
+.cv-team-row {
+	display: flex;
+	gap: 12px;
+	overflow-x: auto;
+	white-space: nowrap;
+}
+.cv-member {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 0;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	flex: none;
+}
+button.cv-member {
+	cursor: pointer;
+}
+.cv-member.is-open {
+	color: var(--accent);
+}
+.cv-team-panel {
+	margin-top: 6px;
+}
+.cv-team-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+.cv-tasks {
+	padding: 6px 16px;
+	border-bottom: 1px solid var(--line);
+	font-size: 12.5px;
+}
+.cv-tasks-line {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 0;
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	text-align: left;
+}
+.cv-tasks .cv-todos {
+	margin-top: 6px;
+}
+
+.cv-images {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	align-items: flex-start;
+	margin-top: 4px;
+}
+
+.cv-image {
+	max-width: 100%;
+}
+
+.cv-img {
+	display: block;
+	max-width: 100%;
+	height: auto;
+	border-radius: 6px;
+}
+
+.cv-row {
+	display: contents;
+}
+.cv-row.is-hit > * {
+	outline: 2px solid var(--accent, currentColor);
+	outline-offset: 2px;
+	border-radius: 6px;
+}
+
+.cv-search {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	padding: 6px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.cv-search-in {
+	flex: 1 1 140px;
+	min-width: 0;
+}

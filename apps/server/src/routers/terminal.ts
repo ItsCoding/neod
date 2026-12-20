@@ -25,42 +25,11 @@ import {
 	readTerminalSettings,
 	writeTerminalSettings,
 } from "../terminal/settings.js";
-import {
-	authedProcedure,
-	router,
-	sessionActive,
-	terminalShellProcedure,
-} from "../trpc.js";
+import { authedProcedure, router, terminalShellProcedure } from "../trpc.js";
+import { changes } from "./changes.js";
 import { Ok } from "./stub.js";
-
-const HOST: TerminalTarget = { id: "host", label: "This host", kind: "host" };
-
-/**
- * The host; with `terminal.vms` the machines whose VM user got neo's key; with `docker` the running containers (a shell in
- * one is `docker exec -it`, judged as the host's terminal by `terminalAppOf`, except an app's proven dev container: the shells app). A machine whose last listing failed shows as
- * unreachable (its sessions are kept; see the registry).
- */
-async function targetsOf(ctx: Context): Promise<TerminalTarget[]> {
-	const features = ctx.deps.config.features;
-	const machines = features.includes("terminal.vms");
-	const containers = features.includes("docker");
-	if (!machines && !containers) return [HOST];
-	const listed = (await ctx.deps.host.terminal.targets?.()) ?? [HOST];
-	const unreachable = ctx.terminal?.unreachable();
-	return listed
-		.filter(
-			(target) =>
-				target.kind === "host" ||
-				(target.kind === "vm" ? machines : containers),
-		)
-		.map((target) =>
-			target.kind === "vm" &&
-			target.state === "available" &&
-			unreachable?.has(target.id)
-				? { ...target, state: "unreachable" as const }
-				: target,
-		);
-}
+import { terminalClaudeRouter } from "./terminal-claude.js";
+import { targetsOf } from "./terminal-targets.js";
 
 /**
  * The container targets with the access app a shell in them is judged as (`app`) and, for one that is not a dev container, the
@@ -143,46 +112,15 @@ const audit = (ctx: Context, action: string, target?: string) =>
 		ip: ctx.ip,
 	});
 
-/** Yields `read()` now and again every time `signal` fires, until the client leaves; the session is re-checked on each. */
-async function* changes<T>(
-	ctx: Context,
-	signal: AbortSignal | undefined,
-	subscribe: (notify: () => void) => () => void,
-	read: () => T[],
-): AsyncGenerator<T> {
-	let dirty = true;
-	let wake = () => {};
-	const unsubscribe = subscribe(() => {
-		dirty = true;
-		wake();
-	});
-	signal?.addEventListener("abort", () => wake());
-	try {
-		while (!signal?.aborted) {
-			if (dirty) {
-				dirty = false;
-				// The context was built when the socket opened: a revoked or expired session must not keep receiving.
-				if (!ctx.session || !sessionActive(ctx, ctx.session)) {
-					throw new NeoError("UNAUTHENTICATED", "Sign in first");
-				}
-				yield* read();
-				continue;
-			}
-			await new Promise<void>((resolve) => {
-				wake = resolve;
-			});
-		}
-	} finally {
-		unsubscribe();
-	}
-}
-
 export const terminalRouter = router({
 	targets: router({
 		list: authedProcedure
 			.output(z.array(TerminalTarget))
 			.query(async ({ ctx }) => withContainerLabels(ctx, await targetsOf(ctx))),
 	}),
+
+	/** The chat view of a session that runs Claude Code. */
+	claude: terminalClaudeRouter,
 
 	sessions: router({
 		list: authedProcedure

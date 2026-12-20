@@ -13,6 +13,13 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
 import { useAccess } from "@/features/access/useAccess";
+import { ClaudeChatView } from "@/features/claude-view/ClaudeChatView";
+import { useClaudeProbe } from "@/features/claude-view/useClaudeView";
+import {
+	readViewChoice,
+	type ViewChoice,
+	writeViewChoice,
+} from "@/features/claude-view/view-choice";
 import { filesAddress, filesRemoteHref } from "@/features/files/href";
 import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
@@ -373,6 +380,7 @@ export function Workspace({
 	mode = "controller",
 	takeover = false,
 	history = false,
+	view,
 }: {
 	sessionId: string;
 	/** How to attach: take the session or only watch it. */
@@ -381,6 +389,8 @@ export function Workspace({
 	takeover?: boolean;
 	/** `?history=true`: the read-only history viewer is open over the terminal. */
 	history?: boolean;
+	/** `?view=chat`: open the chat view (a push about a dialog of Claude Code links here). */
+	view?: "chat";
 }) {
 	const go = useGo();
 	// In a desktop window: one session per window, no tab strip, and "Detach" closes the window.
@@ -550,8 +560,10 @@ export function Workspace({
 	const interactiveRef = useRef(interactive);
 	interactiveRef.current = interactive;
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
+	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
+	const chatShownRef = useRef(false);
 	useEffect(() => {
-		if (interactive) termRef.current?.focus();
+		if (interactive && !chatShownRef.current) termRef.current?.focus();
 	}, [interactive]);
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);
@@ -570,6 +582,49 @@ export function Workspace({
 	});
 	const filesAccessNow = filesAccess(sessionTarget, targets);
 	const filesAvailable = filesAccessNow.available;
+
+	// Chat or Terminal: offered only while Claude Code runs in the session. The choice is remembered per session on this device.
+	// The terminal below stays mounted in Chat (hidden), so its socket and screen are never torn down by the toggle.
+	// Only a session on the host or on a machine can run the chat view: a container shell has no tmux, and asking would only make
+	// the server refuse it every 15 s. The kind comes from the targets list, so nothing is asked before it is known.
+	const chatTarget =
+		sessionTarget === "host" ||
+		targets.data?.find((target) => target.id === sessionTarget)?.kind === "vm";
+	const claude = useClaudeProbe(
+		sessionId,
+		session?.state === "running" && chatTarget,
+	);
+	const [chosen, setChosen] = useState<{ id: string; view: ViewChoice }>(
+		() => ({
+			id: sessionId,
+			view: view === "chat" ? "chat" : readViewChoice(sessionId),
+		}),
+	);
+	const viewChoice =
+		chosen.id === sessionId ? chosen.view : readViewChoice(sessionId);
+	const chooseView = (next: ViewChoice) => {
+		writeViewChoice(sessionId, next);
+		setChosen({ id: sessionId, view: next });
+	};
+	// A link to `?view=chat` (a push about this session) while it is already open switches to the chat as well. The choice is
+	// written down, then the query leaves the address (same page, so the window keeps its key): a reload, a saved desktop layout
+	// or the next click on "Terminal" must not be overruled by the old link.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: only a change of the address is the trigger
+	useEffect(() => {
+		if (view !== "chat") return;
+		chooseView("chat");
+		const url = new URL(router.state.location.href, "http://neo.invalid");
+		url.searchParams.delete("view");
+		router.history.replace(`${url.pathname}${url.search}${url.hash}`);
+	}, [view]);
+	const chat = claude.present && viewChoice === "chat";
+	chatShownRef.current = chat;
+	// The chat view stays mounted once opened, so its thread survives a switch to the terminal and back.
+	const chatSeen = useRef(false);
+	if (chat) chatSeen.current = true;
+	const toggle = claude.present
+		? { view: viewChoice, onView: chooseView }
+		: undefined;
 	const openFiles = () => {
 		const cwd = session?.cwd || undefined;
 		go(
@@ -591,7 +646,7 @@ export function Workspace({
 			return;
 		}
 		socketRef.current?.send(`\u0005\u0015cd ${shellQuote(path)}\r`);
-		termRef.current?.focus();
+		if (!chatShownRef.current) termRef.current?.focus();
 	};
 	// The Files app's "Open this folder in the terminal" reaches this session through here, only while this device controls it.
 	const openInTerminalRef = useRef(openInTerminal);
@@ -673,7 +728,7 @@ export function Workspace({
 				return;
 			}
 			target.paste(pastePaths(paths));
-			target.focus();
+			if (!chatShownRef.current) target.focus();
 		})();
 	};
 
@@ -855,6 +910,8 @@ export function Workspace({
 						onOpenFiles={openFiles}
 						onClipboard={() => setClipboardOpen(true)}
 						onAttach={(files) => onFilesRef.current(files)}
+						view={toggle?.view}
+						onView={toggle?.onView}
 					/>
 				</div>
 			) : (
@@ -873,15 +930,28 @@ export function Workspace({
 					onOpenFiles={openFiles}
 					onClipboard={() => setClipboardOpen(true)}
 					onAttach={(files) => onFilesRef.current(files)}
+					view={toggle?.view}
+					onView={toggle?.onView}
 				/>
 			)}
 			<div className="trm-main">
-				<div className="trm-stage" {...swipe}>
+				<div className="trm-stage" {...(chat ? {} : swipe)}>
 					<div
 						className={clsx("trm-term", socket.state !== "live" && "is-dim")}
+						hidden={chat}
 					>
 						<div className="trm-xt" ref={hostRef} />
 					</div>
+					{chatSeen.current && claude.present ? (
+						<div className="cv-stage" hidden={!chat}>
+							<ClaudeChatView
+								terminalId={sessionId}
+								active={chat}
+								onShowTerminal={() => chooseView("terminal")}
+								sessionName={name}
+							/>
+						</div>
+					) : null}
 					<Overlay
 						socket={socket}
 						name={name}
@@ -908,7 +978,8 @@ export function Workspace({
 					device={device}
 					size={size}
 				/>
-			) : (
+			) : // The chat view is read only: there is no key bar to type into it and no terminal size to show.
+			chat ? null : (
 				<>
 					<PhoneStatus
 						socket={socket}

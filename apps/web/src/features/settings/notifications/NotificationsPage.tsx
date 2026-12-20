@@ -5,6 +5,7 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
+import { ClaudeNotifyCard } from "./ClaudeNotifyCard";
 import { EmailCard } from "./EmailCard";
 import { LogCard } from "./LogCard";
 import { PushCard } from "./PushCard";
@@ -36,6 +37,10 @@ export function NotificationsPage() {
 					secretsAvailable={view.data.secretsAvailable}
 				/>
 				<PushCard devices={view.data.push.devices} />
+				<ClaudeNotifyCard
+					events={view.data.events}
+					pushDevices={view.data.push.devices.length}
+				/>
 				<section aria-label="Delivery log">
 					<SectionHead
 						title="Delivery log"

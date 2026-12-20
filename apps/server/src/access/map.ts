@@ -107,6 +107,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["notifications", "settings"],
 	["storage", "settings"],
 	["statelock", "settings"],
+	// the owner's list of plugin commands the chat view may run in Claude Code (Settings, with the critical confirmation)
+	["claudeBridge", "settings"],
 ];
 
 const BOTH_TERMINALS = ["hostTerminal", "shells"] as const;
@@ -167,6 +169,28 @@ function terminalProcedure(
 		case "terminal.history":
 		case "terminal.clipboard.list":
 		case "terminal.clipboard.clear":
+		case "terminal.claude.probe":
+		case "terminal.claude.watch":
+		case "terminal.claude.lane":
+		case "terminal.claude.history":
+		case "terminal.claude.full":
+		case "terminal.claude.image":
+		case "terminal.claude.arm":
+		case "terminal.claude.disarm":
+		case "terminal.claude.armed":
+		case "terminal.claude.send":
+		case "terminal.claude.cancel":
+		case "terminal.claude.commands":
+		case "terminal.claude.peek":
+		case "terminal.claude.closeOverlay":
+		case "terminal.claude.approvals.arm":
+		case "terminal.claude.approvals.disarm":
+		case "terminal.claude.approvals.watch":
+		case "terminal.claude.approvals.answer":
+		case "terminal.claude.plugin.status":
+		case "terminal.claude.plugin.install":
+		case "terminal.claude.plugin.remove":
+		case "terminal.claude.plugin.reload":
 			return terminalApp(terminalTargetOf(path, input, terminals));
 		default:
 			throw new Error(`no access mapping for procedure ${path}`);
@@ -186,7 +210,12 @@ export function terminalTargetOf(
 ): string | undefined {
 	switch (path) {
 		case "terminal.sessions.create":
-		case "terminal.sessions.clearEnded": {
+		case "terminal.sessions.clearEnded":
+		// the plugin calls name the machine in their input, like a new session does
+		case "terminal.claude.plugin.status":
+		case "terminal.claude.plugin.install":
+		case "terminal.claude.plugin.remove":
+		case "terminal.claude.plugin.reload": {
 			const target =
 				typeof input === "object" && input !== null
 					? (input as Record<string, unknown>).target
@@ -200,7 +229,25 @@ export function terminalTargetOf(
 		case "terminal.sessions.push":
 		case "terminal.history":
 		case "terminal.clipboard.list":
-		case "terminal.clipboard.clear": {
+		case "terminal.clipboard.clear":
+		case "terminal.claude.probe":
+		case "terminal.claude.watch":
+		case "terminal.claude.lane":
+		case "terminal.claude.history":
+		case "terminal.claude.full":
+		case "terminal.claude.image":
+		case "terminal.claude.arm":
+		case "terminal.claude.disarm":
+		case "terminal.claude.armed":
+		case "terminal.claude.send":
+		case "terminal.claude.cancel":
+		case "terminal.claude.commands":
+		case "terminal.claude.peek":
+		case "terminal.claude.closeOverlay":
+		case "terminal.claude.approvals.arm":
+		case "terminal.claude.approvals.disarm":
+		case "terminal.claude.approvals.watch":
+		case "terminal.claude.approvals.answer": {
 			const id = idOf(input);
 			return typeof id === "string" ? terminals?.targetOf(id) : undefined;
 		}
@@ -210,7 +257,21 @@ export function terminalTargetOf(
 }
 
 // Calls that read what a shell shows: the session list is all "view" lets through for the terminals.
-const SHELL_READS = new Set(["terminal.history", "terminal.clipboard.list"]);
+const SHELL_READS = new Set([
+	"terminal.history",
+	"terminal.clipboard.list",
+	"terminal.claude.probe",
+	"terminal.claude.watch",
+	"terminal.claude.lane",
+	"terminal.claude.history",
+	"terminal.claude.full",
+	"terminal.claude.image",
+	"terminal.claude.armed",
+	"terminal.claude.commands",
+	"terminal.claude.peek",
+	"terminal.claude.approvals.watch",
+	"terminal.claude.plugin.status",
+]);
 
 /** The kind of a tRPC call: a mutation changes; a subscription or query views, except what reads a shell's output or runs VS Code. */
 export function kindOfProcedure(

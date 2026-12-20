@@ -19,6 +19,7 @@
 			"!apps/server/src/stacks/__golden__",
 			"!apps/server/templates",
 			"!apps/server/src/lan/oui-data.ts",
+			"!apps/server/src/claude-view/plugin/bundle.gen.ts",
 			"!apps/server/takeout/schema.json",
 			"!tests/takeout-worker/result-*.json",
 			"!pnpm-lock.yaml",

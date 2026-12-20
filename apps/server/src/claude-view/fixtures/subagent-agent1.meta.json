@@ -1,0 +1,10 @@
+{
+	"agentType": "Explore",
+	"isBuiltIn": true,
+	"description": "Explore the tree",
+	"toolUseId": "toolu_agent1",
+	"spawnDepth": 1,
+	"model": "haiku",
+	"finished": true,
+	"isFork": false
+}

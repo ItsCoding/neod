@@ -1,0 +1,52 @@
+{
+	"name": "session-33333333",
+	"createdAt": 1767348000000,
+	"leadAgentId": "team-lead@session-33333333",
+	"leadSessionId": "33333333-3333-4333-8333-333333333333",
+	"leadProcess": {
+		"pid": 101,
+		"pidSpace": "host",
+		"procStart": "12345",
+		"claimedAt": 1767348000000
+	},
+	"members": [
+		{
+			"agentId": "team-lead@session-33333333",
+			"name": "team-lead",
+			"agentType": "team-lead",
+			"joinedAt": 1767348000000,
+			"tmuxPaneId": "leader",
+			"cwd": "/work/team",
+			"subscriptions": [],
+			"backendType": "in-process"
+		},
+		{
+			"agentId": "scout@session-33333333",
+			"name": "scout",
+			"agentType": "general-purpose",
+			"joinedAt": 1767348000000,
+			"tmuxPaneId": "%1",
+			"cwd": "/work/team",
+			"subscriptions": [],
+			"backendType": "tmux",
+			"color": "blue",
+			"model": "haiku",
+			"planModeRequired": false,
+			"isActive": false
+		},
+		{
+			"agentId": "critic@session-33333333",
+			"name": "critic",
+			"agentType": "general-purpose",
+			"joinedAt": 1767348000000,
+			"tmuxPaneId": "%2",
+			"cwd": "/work/team",
+			"subscriptions": [],
+			"backendType": "tmux",
+			"color": "green",
+			"model": "haiku",
+			"planModeRequired": false,
+			"isActive": true
+		}
+	]
+}

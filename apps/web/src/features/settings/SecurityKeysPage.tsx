@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SectionHead } from "@/components/ui/page-header";
+import { ClaudePluginCard } from "./ClaudePluginCard";
 import { DevicesCard } from "./DevicesCard";
 import { GenerateKeyDialog } from "./GenerateKeyDialog";
 import { ImportKeyDialog } from "./ImportKeyDialog";
@@ -62,6 +63,7 @@ export function SecurityKeysPage() {
 					<KnownHostsCard />
 				</section>
 				<VsCodeCard />
+				<ClaudePluginCard />
 				<UnlockLogCard />
 			</div>
 			{dialog === "generate" ? (

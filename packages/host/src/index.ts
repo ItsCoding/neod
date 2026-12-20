@@ -49,6 +49,16 @@ import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
 
 export {
+	CLAUDE_READ_MAX_BYTES,
+	CLAUDE_READ_SCRIPT,
+	CLAUDE_SUBAGENT_PATH,
+	CLAUDE_TOOL_RESULT_PATH,
+	CLAUDE_TRANSCRIPT_PATH,
+	type ClaudeReadOptions,
+	type ClaudeReadResult,
+	isClaudeReadPath,
+} from "./claude-read.js";
+export {
 	CONTAINER_SHELL_SCRIPT,
 	containerShellArgs,
 	targetIdOf,
@@ -221,6 +231,7 @@ export type {
 	RemoteProcess,
 	RemoteSession,
 	ResolvedTerminalTarget,
+	ReverseTunnelOptions,
 	RunOnceSpec,
 	RunOnceStreamSpec,
 	RunScriptOptions,

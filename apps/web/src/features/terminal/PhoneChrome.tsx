@@ -2,6 +2,8 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { type TouchEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { ViewToggle } from "@/features/claude-view/ViewToggle";
+import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { onResume } from "@/features/native/resume";
 import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
@@ -35,6 +37,8 @@ export function PhoneHeader({
 	onOpenFiles,
 	onClipboard,
 	onAttach,
+	view,
+	onView,
 }: {
 	socket: TerminalSocket;
 	name: string;
@@ -55,6 +59,9 @@ export function PhoneHeader({
 	onClipboard: () => void;
 	/** Files chosen with the Attach button: uploaded to the session's machine and their paths typed into the session. */
 	onAttach?: (files: File[]) => void;
+	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
+	view?: ViewChoice;
+	onView?: (view: ViewChoice) => void;
 }) {
 	const [switching, setSwitching] = useState(false);
 	const current = sessions?.find((s) => s.id === sessionId);
@@ -85,6 +92,7 @@ export function PhoneHeader({
 				</span>
 				<Icon name="chevrons-up-down" size="sm" />
 			</button>
+			{view && onView ? <ViewToggle value={view} onChange={onView} /> : null}
 			{socket.state === "live" ? (
 				<Button size="sm" icon="log-out" onClick={onDetach}>
 					{socket.role === "mirror" ? "Leave" : "Detach"}

@@ -1,13 +1,27 @@
 import { randomUUID } from "node:crypto";
 import {
 	NOTIFICATION_EVENTS,
+	NOTIFY_APPROVAL_KEY_PREFIX,
+	NOTIFY_CLAUDE_KEY_PREFIX,
 	type NotificationChannel,
 	type NotificationEvent,
 	type NotificationEventSwitches,
 	type NotificationLogEntry,
 	type NotificationResult,
 } from "@neo/shared";
-import { and, count, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import {
+	and,
+	count,
+	desc,
+	eq,
+	gte,
+	inArray,
+	like,
+	lt,
+	ne,
+	notLike,
+	sql,
+} from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	notificationLog,
@@ -221,7 +235,15 @@ export class NotifyStore {
 	}
 
 	/** Messages tried on a channel since `since`: one per event and time, however many devices got it. Tests of the channel are not counted. */
-	attemptsSince(channel: NotificationChannel, since: number): number {
+	attemptsSince(
+		channel: NotificationChannel,
+		since: number,
+		/**
+		 * `approval`: only the approval pushes; `claude`: the other Claude pushes; `other`: everything that is neither; unset: all
+		 * (the three budgets are kept apart).
+		 */
+		budget?: "approval" | "claude" | "other",
+	): number {
 		const row = this.db
 			.select({
 				n: sql<number>`count(distinct ${notificationLog.eventKey} || '|' || ${notificationLog.at})`,
@@ -233,6 +255,27 @@ export class NotifyStore {
 					gte(notificationLog.at, since),
 					ne(notificationLog.eventKey, "test"),
 					inArray(notificationLog.result, ["sent", "failed", "removed"]),
+					...(budget === "approval"
+						? [like(notificationLog.eventKey, `${NOTIFY_APPROVAL_KEY_PREFIX}%`)]
+						: budget === "claude"
+							? [
+									like(
+										notificationLog.eventKey,
+										`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
+									),
+									notLike(
+										notificationLog.eventKey,
+										`${NOTIFY_APPROVAL_KEY_PREFIX}%`,
+									),
+								]
+							: budget === "other"
+								? [
+										notLike(
+											notificationLog.eventKey,
+											`${NOTIFY_CLAUDE_KEY_PREFIX}%`,
+										),
+									]
+								: []),
 				),
 			)
 			.get();

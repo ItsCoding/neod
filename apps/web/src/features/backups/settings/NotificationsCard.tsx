@@ -1,6 +1,6 @@
 import {
 	NOTIFICATION_EVENT_LABEL,
-	NOTIFICATION_EVENTS,
+	NOTIFICATION_GROUPS,
 	type NotificationEvent,
 } from "@neo/shared";
 import { useState } from "react";
@@ -98,7 +98,7 @@ export function NotificationsCard() {
 		<section aria-label="Notifications">
 			<Card
 				title="Notifications"
-				subtitle="A neo-wide setting. Backups are the first thing to use it: you hear about a failed or overdue backup instead of finding out when you need it."
+				subtitle="A neod-wide setting. Backups are the first thing to use it: you hear about a failed or overdue backup instead of finding out when you need it."
 				actions={
 					<Button
 						size="sm"
@@ -123,7 +123,7 @@ export function NotificationsCard() {
 						<p className="t13">{channels.join(" · ")}</p>
 					)}
 					<div className="stack-16">
-						{NOTIFICATION_EVENTS.map((event) => (
+						{NOTIFICATION_GROUPS.backups.map((event) => (
 							<Switch
 								key={event}
 								label={NOTIFICATION_EVENT_LABEL[event].title}

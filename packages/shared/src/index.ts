@@ -11,6 +11,8 @@ export * from "./backup-servers.js";
 export * from "./backups.js";
 export * from "./catalog.js";
 export * from "./changelogs.js";
+export * from "./claude-approvals.js";
+export * from "./claude-view.js";
 export * from "./cloudflare.js";
 export * from "./cloudflare-health.js";
 export * from "./connectivity.js";

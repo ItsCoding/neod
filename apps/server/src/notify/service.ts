@@ -1,6 +1,8 @@
 import { createECDH } from "node:crypto";
 import {
 	NeoError,
+	NOTIFY_APPROVAL_MAX_PER_HOUR,
+	NOTIFY_CLAUDE_MAX_PER_HOUR,
 	NOTIFY_LOG_SHOWN,
 	NOTIFY_MAX_PER_HOUR,
 	NOTIFY_REMINDER_MS,
@@ -348,10 +350,23 @@ export class NotifyService {
 		);
 	}
 
-	private limited(channel: NotificationChannel, at: number): boolean {
-		return (
-			this.d.store.attemptsSince(channel, at - HOUR) >= NOTIFY_MAX_PER_HOUR
-		);
+	/**
+	 * Approval pushes are counted against their own budget, the other Claude pushes (waiting, finished, failed) against a second
+	 * one, and every other message against the shared one, so none of them can use up another's hour.
+	 */
+	private limited(
+		channel: NotificationChannel,
+		at: number,
+		event: NotifyEvent,
+	): boolean {
+		return event.kind === "claude.approval"
+			? this.d.store.attemptsSince(channel, at - HOUR, "approval") >=
+					NOTIFY_APPROVAL_MAX_PER_HOUR
+			: event.kind.startsWith("claude.")
+				? this.d.store.attemptsSince(channel, at - HOUR, "claude") >=
+					NOTIFY_CLAUDE_MAX_PER_HOUR
+				: this.d.store.attemptsSince(channel, at - HOUR, "other") >=
+					NOTIFY_MAX_PER_HOUR;
 	}
 
 	private heldBack(
@@ -360,14 +375,20 @@ export class NotifyService {
 		at: number,
 	): void {
 		// A heads-up is said once and never sent later (the run it announces has started by then): it is not "waiting", and each one
-		// is its own message.
-		if (event.kind === "icloud.starting") {
+		// is its own message. A Claude push is never sent later either (the dialog or the turn it announces is answered or old by then).
+		if (event.kind === "icloud.starting" || event.kind.startsWith("claude.")) {
+			const max =
+				event.kind === "claude.approval"
+					? NOTIFY_APPROVAL_MAX_PER_HOUR
+					: event.kind.startsWith("claude.")
+						? NOTIFY_CLAUDE_MAX_PER_HOUR
+						: NOTIFY_MAX_PER_HOUR;
 			this.d.store.log({
 				eventKey: event.key,
 				channel,
 				at,
 				result: "rate-limited",
-				error: `More than ${NOTIFY_MAX_PER_HOUR} messages in an hour; this one was not sent.`,
+				error: `More than ${max} messages in an hour; this one was not sent.`,
 			});
 			return;
 		}
@@ -405,7 +426,7 @@ export class NotifyService {
 			opts.only && opts.only !== "email" ? null : this.d.store.smtp();
 		if (smtp) {
 			tally.idle = false;
-			if (this.limited("email", at)) {
+			if (this.limited("email", at, event)) {
 				tally.held += 1;
 				this.heldBack(event, "email", at);
 			} else {
@@ -438,7 +459,7 @@ export class NotifyService {
 			opts.only && opts.only !== "push" ? [] : this.d.store.devices();
 		if (devices.length > 0) {
 			tally.idle = false;
-			if (this.limited("push", at)) {
+			if (this.limited("push", at, event)) {
 				tally.held += 1;
 				this.heldBack(event, "push", at);
 			} else {

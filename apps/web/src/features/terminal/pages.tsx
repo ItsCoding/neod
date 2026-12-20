@@ -8,11 +8,12 @@ const TerminalPage = lazyRouteComponent(
 	"TerminalPage",
 );
 
-/** `?mode=mirror` attaches read-only; `?takeover=true` takes the session at once; `?history=true` is read by the history viewer. */
+/** `?mode=mirror` attaches read-only; `?takeover=true` takes the session at once; `?history=true` is read by the history viewer; `?view=chat` opens the chat view of a session that runs Claude Code. */
 const validateTerminalSession = (search: Record<string, unknown>) => ({
 	mode: search.mode === "mirror" ? ("mirror" as const) : undefined,
 	takeover: search.takeover === true ? (true as const) : undefined,
 	history: search.history === true ? (true as const) : undefined,
+	view: search.view === "chat" ? ("chat" as const) : undefined,
 });
 
 /** `?target=<name>` preselects a target; `cwd` and `command` are the start directory and command of "Open in Terminal" (Docker). */
@@ -43,6 +44,7 @@ export const terminalPages: AnyPageDef[] = [
 				mode={search.mode}
 				takeover={search.takeover}
 				history={search.history}
+				view={search.view}
 			/>
 		),
 	}),

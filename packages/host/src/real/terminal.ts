@@ -7,6 +7,13 @@ import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
 import { NeoError, SessionId, tmuxName, VSCODE } from "@neo/shared";
 import {
+	CLAUDE_READ_SCRIPT,
+	CLAUDE_READ_TIMEOUT_MS,
+	checkClaudeRead,
+	claudeReadArgs,
+	parseClaudeRead,
+} from "../claude-read.js";
+import {
 	driveScript,
 	PASTE_SCRIPT,
 	parsePasteAnswer,
@@ -24,7 +31,13 @@ import type {
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
 import { remoteCommand } from "../quote.js";
-import { collectScript, SOCKET_PATH, SOCKET_PATH_MAX } from "../script.js";
+import {
+	collectBytes,
+	collectScript,
+	SOCKET_PATH,
+	SOCKET_PATH_MAX,
+	type Tunnel,
+} from "../script.js";
 
 /** The host's tmux settings (installed by the installer) and a VM's (written there by the enrolment, relative to its home). */
 export const HOST_TMUX_CONF = "/usr/share/neo/tmux.conf";
@@ -414,6 +427,71 @@ export function createRealTerminal(
 		return ep;
 	}
 
+	function checkSocketPaths(localSocket: string, remoteSocket: string): void {
+		for (const path of [localSocket, remoteSocket]) {
+			if (!SOCKET_PATH.test(path) || path.length > SOCKET_PATH_MAX)
+				throw new Error("not a socket path");
+		}
+		if (localSocket === remoteSocket) throw new Error("not a socket path");
+	}
+
+	/** One `ssh -N` that holds a forward (`-L` or `-R`) open; no command runs on the machine. */
+	async function openForward(
+		target: string,
+		forwardOptions: string[],
+	): Promise<Tunnel> {
+		const ep = await endpointOf(target);
+		const files = await openIdentity(ep);
+		let child: ChildProcess;
+		try {
+			child = spawnProcess(
+				"ssh",
+				sshArgs(ep, files, false, undefined, [
+					"-N",
+					"-o",
+					"ExitOnForwardFailure=yes",
+					"-o",
+					"ServerAliveInterval=15",
+					"-o",
+					"ServerAliveCountMax=3",
+					...forwardOptions,
+				]),
+			);
+		} catch (error) {
+			await files.dispose();
+			throw error;
+		}
+		let stderr = "";
+		child.stderr?.on("data", (chunk: Buffer) => {
+			if (stderr.length < 8192) stderr += chunk.toString("utf8");
+		});
+		const listeners: Array<(code: number | null, stderr: string) => void> = [];
+		let ended: { code: number | null } | undefined;
+		const finish = (code: number | null) => {
+			if (ended) return;
+			ended = { code };
+			// The key files stay until ssh is gone; a failure to delete them has nowhere to go.
+			void files
+				.dispose()
+				.catch(() => {})
+				.finally(() => {
+					for (const cb of listeners) cb(code, stderr);
+				});
+		};
+		child.once("close", (code) => finish(code));
+		child.once("error", () => finish(null));
+		return {
+			close() {
+				if (!ended) child.kill();
+			},
+			onExit(cb) {
+				if (ended) cb(ended.code, stderr);
+				else listeners.push(cb);
+			},
+			stderr: () => stderr,
+		};
+	}
+
 	return {
 		useResolver(next) {
 			resolver = next;
@@ -620,71 +698,54 @@ export function createRealTerminal(
 			}
 		},
 
+		async readClaudeTranscript(read) {
+			checkClaudeRead(read);
+			const ep = await endpointOf(read.target);
+			const files = await openIdentity(ep);
+			try {
+				const remote = remoteCommand(
+					"sh",
+					"-c",
+					CLAUDE_READ_SCRIPT,
+					"neo-script",
+					...claudeReadArgs(read),
+				);
+				const child = spawnProcess("ssh", sshArgs(ep, files, false, remote));
+				const result = await collectBytes(child, {
+					maxBytes: read.maxBytes,
+					timeoutMs: read.timeoutMs ?? CLAUDE_READ_TIMEOUT_MS,
+					signal: read.signal,
+					onExit: (code, stderr) => {
+						if (code === SSH_FAILED) sshFailed(ep, stderr);
+					},
+				});
+				return parseClaudeRead(result.code, result.stdout);
+			} finally {
+				await files.dispose();
+			}
+		},
+
 		async openTunnel({ target, localSocket, remoteSocket }) {
 			// Both paths go into one ssh option (`-L local:remote`): plain absolute paths, nothing that ssh could split or expand.
-			for (const path of [localSocket, remoteSocket]) {
-				if (!SOCKET_PATH.test(path) || path.length > SOCKET_PATH_MAX)
-					throw new Error("not a socket path");
-			}
-			if (localSocket === remoteSocket) throw new Error("not a socket path");
-			const ep = await endpointOf(target);
-			const files = await openIdentity(ep);
-			let child: ChildProcess;
-			try {
-				child = spawnProcess(
-					"ssh",
-					sshArgs(ep, files, false, undefined, [
-						"-N",
-						"-o",
-						"ExitOnForwardFailure=yes",
-						"-o",
-						"ServerAliveInterval=15",
-						"-o",
-						"ServerAliveCountMax=3",
-						// Replace a socket left behind by a forward that was killed; the file is made 0660 (owner and group:
-						// the group of the directory it lies in is the one that may open it, nobody else).
-						"-o",
-						"StreamLocalBindUnlink=yes",
-						"-o",
-						"StreamLocalBindMask=0117",
-						"-L",
-						`${localSocket}:${remoteSocket}`,
-					]),
-				);
-			} catch (error) {
-				await files.dispose();
-				throw error;
-			}
-			let stderr = "";
-			child.stderr?.on("data", (chunk: Buffer) => {
-				if (stderr.length < 8192) stderr += chunk.toString("utf8");
-			});
-			const listeners: Array<(code: number | null, stderr: string) => void> =
-				[];
-			let ended: { code: number | null } | undefined;
-			const finish = (code: number | null) => {
-				if (ended) return;
-				ended = { code };
-				// The key files stay until ssh is gone; a failure to delete them has nowhere to go.
-				void files
-					.dispose()
-					.catch(() => {})
-					.finally(() => {
-						for (const cb of listeners) cb(code, stderr);
-					});
-			};
-			child.once("close", (code) => finish(code));
-			child.once("error", () => finish(null));
-			return {
-				close() {
-					if (!ended) child.kill();
-				},
-				onExit(cb) {
-					if (ended) cb(ended.code, stderr);
-					else listeners.push(cb);
-				},
-				stderr: () => stderr,
-			};
+			checkSocketPaths(localSocket, remoteSocket);
+			return openForward(target, [
+				// Replace a socket left behind by a forward that was killed; the file is made 0660 (owner and group:
+				// the group of the directory it lies in is the one that may open it, nobody else).
+				"-o",
+				"StreamLocalBindUnlink=yes",
+				"-o",
+				"StreamLocalBindMask=0117",
+				"-L",
+				`${localSocket}:${remoteSocket}`,
+			]);
+		},
+
+		// The machine's sshd makes `remoteSocket` as the login user (mode 0600 under its default StreamLocalBindMask). The
+		// StreamLocalBind options are the client's own and do not apply to a socket the server binds. A stale socket on the
+		// machine blocks the forward (ExitOnForwardFailure ends ssh): the caller removes it before it opens the next one.
+		async openReverseTunnel({ target, remoteSocket, localSocket }) {
+			checkSocketPaths(localSocket, remoteSocket);
+			return openForward(target, ["-R", `${remoteSocket}:${localSocket}`]);
 		},
 
 		async paneCwd(id, target) {

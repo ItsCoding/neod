@@ -9,6 +9,7 @@ import { authRouter } from "./auth.js";
 import { autoUpdateRouter } from "./auto-update.js";
 import { backupsRouter } from "./backups.js";
 import { catalogRouter } from "./catalog.js";
+import { claudeBridgeRouter } from "./claude-bridge.js";
 import { cloudflareRouter } from "./cloudflare.js";
 import { connectivityRouter } from "./connectivity.js";
 import { desktopRouter } from "./desktop.js";
@@ -88,6 +89,7 @@ export const appRouter = router({
 	notifications: notificationsRouter,
 	passkeys: passkeysRouter,
 	processes: processesRouter,
+	claudeBridge: claudeBridgeRouter,
 	settings: settingsRouter,
 	speedtest: speedtestRouter,
 	sshKeys: sshKeysRouter,

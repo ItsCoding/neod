@@ -44,6 +44,19 @@ export interface TunnelOptions {
 }
 
 /**
+ * An `ssh -N -R` forward: `remoteSocket` on the machine (made by its sshd as the login user, mode 0600 under sshd's default
+ * StreamLocalBindMask) leads to `localSocket` on this host, where a neo process already listens.
+ */
+export interface ReverseTunnelOptions {
+	/** The terminal target: `host`, or a machine's name. */
+	target: string;
+	/** Absolute path of the socket to make on the machine, in a directory only its login user can enter. */
+	remoteSocket: string;
+	/** Absolute path of the socket on this host that something already listens on. */
+	localSocket: string;
+}
+
+/**
  * A socket path that goes into an ssh option: absolute, plain characters, short enough for `sun_path`. A segment may start
  * with one dot (`.local`) but is never `.` or `..`.
  */
@@ -150,5 +163,68 @@ export function collectScript(
 		const { stdin } = child;
 		stdin?.on("error", () => {});
 		stdin?.end(options.stdin ?? "");
+	});
+}
+
+/**
+ * Collects the raw bytes `child` prints (no decoding: a byte range of a file must come back exactly). More than `maxBytes`
+ * (plus a short header allowance) kills the child and fails; a timeout or an abort fails like `collectScript`.
+ */
+export function collectBytes(
+	child: ChildProcess,
+	options: {
+		maxBytes: number;
+		timeoutMs?: number;
+		signal?: AbortSignal;
+		onExit?: (code: number | null, stderr: string) => void;
+	},
+): Promise<{ code: number; stdout: Buffer; stderr: string }> {
+	return new Promise((resolve, reject) => {
+		const chunks: Buffer[] = [];
+		let total = 0;
+		let stderr = "";
+		let failure: unknown;
+		const limit = options.maxBytes + 128;
+		const kill = (error: unknown) => {
+			failure ??= error;
+			child.stdin?.destroy();
+			child.kill();
+		};
+		const onAbort = () =>
+			kill(new NeoError("UNAVAILABLE", "The machine did not answer in time"));
+		child.stderr?.setEncoding("utf8");
+		child.stdout?.on("data", (chunk: Buffer) => {
+			total += chunk.length;
+			if (total > limit) {
+				kill(new Error("The machine sent more than was asked for"));
+				return;
+			}
+			chunks.push(chunk);
+		});
+		child.stderr?.on("data", (chunk: string) => {
+			if (stderr.length < MAX_OUTPUT) stderr += chunk;
+		});
+		if (options.signal?.aborted) onAbort();
+		else options.signal?.addEventListener("abort", onAbort, { once: true });
+		const timer = setTimeout(
+			() =>
+				kill(new NeoError("UNAVAILABLE", "The machine did not answer in time")),
+			options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS,
+		);
+		timer.unref?.();
+		child.once("error", (error) => kill(error));
+		child.once("close", (code) => {
+			clearTimeout(timer);
+			options.signal?.removeEventListener("abort", onAbort);
+			if (failure !== undefined) return reject(failure);
+			try {
+				options.onExit?.(code, stderr);
+				resolve({ code: code ?? 1, stdout: Buffer.concat(chunks), stderr });
+			} catch (error) {
+				reject(error);
+			}
+		});
+		child.stdin?.on("error", () => {});
+		child.stdin?.end();
 	});
 }

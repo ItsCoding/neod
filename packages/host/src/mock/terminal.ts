@@ -3,6 +3,13 @@ import { chmod, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
+import {
+	CLAUDE_READ_SCRIPT,
+	CLAUDE_READ_TIMEOUT_MS,
+	checkClaudeRead,
+	claudeReadArgs,
+	parseClaudeRead,
+} from "../claude-read.js";
 import { keyAllowsForwarding, TERMINAL_KEY_OPTIONS } from "../key-options.js";
 import { driveScript, PASTE_SCRIPT, pasteArgs } from "../paste.js";
 import type {
@@ -14,7 +21,12 @@ import type {
 	TerminalSpec,
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
-import { collectScript, SOCKET_PATH, SOCKET_PATH_MAX } from "../script.js";
+import {
+	collectBytes,
+	collectScript,
+	SOCKET_PATH,
+	SOCKET_PATH_MAX,
+} from "../script.js";
 
 /** Output kept per session: replayed to a new attachment (tmux repaints the screen) and returned by `capture`. */
 const RING_BYTES = 256 * 1024;
@@ -215,6 +227,24 @@ export function createMockTerminal(
 			);
 		},
 
+		// The same for the Claude transcript reader: the real script runs here, under the HOME of `options.env`.
+		async readClaudeTranscript(read) {
+			checkClaudeRead(read);
+			const result = await collectBytes(
+				spawnChild(
+					"/bin/sh",
+					["-c", CLAUDE_READ_SCRIPT, "neo-script", ...claudeReadArgs(read)],
+					{ stdio: ["pipe", "pipe", "pipe"], env: options.env ?? process.env },
+				),
+				{
+					maxBytes: read.maxBytes,
+					timeoutMs: read.timeoutMs ?? CLAUDE_READ_TIMEOUT_MS,
+					signal: read.signal,
+				},
+			);
+			return parseClaudeRead(result.code, result.stdout);
+		},
+
 		// The mock's machines are this machine: the "forward" is a small relay between two unix sockets of it, made the way
 		// ssh makes it (an old file replaced, mode 0660), so the VS Code service works in dev mode and in tests.
 		async openTunnel({ localSocket, remoteSocket }) {
@@ -267,6 +297,89 @@ export function createMockTerminal(
 				for (const socket of open) socket.destroy();
 				server.close();
 				void rm(localSocket, { force: true });
+				for (const cb of listeners.splice(0)) cb(null, said);
+			};
+			server.once("error", finish);
+			return {
+				close: finish,
+				onExit(cb) {
+					if (ended) cb(null, said);
+					else listeners.push(cb);
+				},
+				stderr: () => said,
+			};
+		},
+
+		// The reverse forward of the mock: a relay that listens at `remoteSocket` (an old file replaced, mode 0600, as sshd
+		// makes it for the login user) and pipes each connection to `localSocket`. It refuses connections the way a key
+		// without `port-forwarding` does.
+		async openReverseTunnel({ remoteSocket, localSocket }) {
+			for (const path of [localSocket, remoteSocket]) {
+				if (!SOCKET_PATH.test(path) || path.length > SOCKET_PATH_MAX)
+					throw new Error("not a socket path");
+			}
+			if (localSocket === remoteSocket) throw new Error("not a socket path");
+			const keyAtOpen =
+				typeof options.keyOptions === "function"
+					? options.keyOptions()
+					: (options.keyOptions ?? TERMINAL_KEY_OPTIONS);
+			if (!keyAllowsForwarding(keyAtOpen)) {
+				// sshd refuses the forward request of a key without `port-forwarding`: no socket is made and `ssh -N -R` (with
+				// ExitOnForwardFailure) ends at once
+				const refused = `Error: remote port forwarding failed for listen path ${remoteSocket}: administratively prohibited\n`;
+				return {
+					close: () => {},
+					onExit(cb) {
+						cb(255, refused);
+					},
+					stderr: () => refused,
+				};
+			}
+			await rm(remoteSocket, { force: true });
+			const open = new Set<Socket>();
+			let said = "";
+			let channels = 0;
+			const server = createServer((client) => {
+				const keyOptions =
+					typeof options.keyOptions === "function"
+						? options.keyOptions()
+						: (options.keyOptions ?? TERMINAL_KEY_OPTIONS);
+				if (!keyAllowsForwarding(keyOptions)) {
+					if (said.length < 8192)
+						said += `channel ${channels++}: open failed: administratively prohibited\n`;
+					client.destroy();
+					return;
+				}
+				const upstream = connect(localSocket);
+				open.add(client);
+				open.add(upstream);
+				client.pipe(upstream);
+				upstream.pipe(client);
+				const drop = () => {
+					client.destroy();
+					upstream.destroy();
+					open.delete(client);
+					open.delete(upstream);
+				};
+				client.on("error", drop);
+				upstream.on("error", drop);
+				client.on("close", drop);
+				upstream.on("close", drop);
+			});
+			await new Promise<void>((resolve, reject) => {
+				server.once("error", reject);
+				server.listen(remoteSocket, () => resolve());
+			});
+			await chmod(remoteSocket, 0o600);
+			const listeners: Array<(code: number | null, stderr: string) => void> =
+				[];
+			let ended = false;
+			const finish = () => {
+				if (ended) return;
+				ended = true;
+				for (const socket of open) socket.destroy();
+				server.close();
+				void rm(remoteSocket, { force: true });
 				for (const cb of listeners.splice(0)) cb(null, said);
 			};
 			server.once("error", finish);

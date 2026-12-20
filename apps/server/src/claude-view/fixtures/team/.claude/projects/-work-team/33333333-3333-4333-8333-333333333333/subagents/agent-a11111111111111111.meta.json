@@ -1,0 +1,14 @@
+{
+	"agentType": "general-purpose",
+	"description": "echo check",
+	"finished": true,
+	"isBuiltIn": true,
+	"launchedWithDefaults": true,
+	"model": "haiku",
+	"modelNotNamed": false,
+	"pickedEffortModel": "haiku",
+	"requestNonInteractive": false,
+	"requestShape": "plain",
+	"spawnDepth": 1,
+	"toolUseId": "toolu_plain1"
+}

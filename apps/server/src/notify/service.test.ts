@@ -291,6 +291,101 @@ describe("send", () => {
 		expect(r.pushes).toHaveLength(1);
 	});
 
+	test("approval pushes have a budget of their own: 25 of them leave the backup alert alone, and past 60 they are not sent", async () => {
+		const r = rig();
+		await r.service.vapidPublicKey();
+		r.service.subscribe(sub(1));
+		const approval = (n: number): NotifyEvent => ({
+			key: `claude.approval:term${n}`,
+			kind: "claude.approval",
+			title: "Session needs approval",
+			body: "ls",
+			href: "/terminal/x?view=chat",
+		});
+		for (let n = 0; n < 25; n += 1) {
+			r.now.t += 1_000;
+			expect(await r.service.send(approval(n), { only: "push" })).toMatchObject(
+				{ delivered: 1, held: 0 },
+			);
+		}
+		// the shared budget of 20 is untouched: a backup failure still goes out, and 20 of them do too
+		for (let n = 0; n < 20; n += 1) {
+			r.now.t += 1_000;
+			expect(
+				await r.service.send(failed(`b${n}`), { only: "push" }),
+				`backup alert ${n}`,
+			).toMatchObject({ delivered: 1, held: 0 });
+		}
+		// 35 more approvals reach 60; the next one is not sent, says so (never "waits") and the next backup alert is still held by
+		// its own limit only
+		for (let n = 25; n < 60; n += 1) {
+			r.now.t += 1_000;
+			await r.service.send(approval(n), { only: "push" });
+		}
+		r.now.t += 1_000;
+		expect(await r.service.send(approval(60), { only: "push" })).toMatchObject({
+			delivered: 0,
+			held: 1,
+		});
+		const row = r.service
+			.log()
+			.find((x) => x.eventKey === "claude.approval:term60");
+		expect(row?.result).toBe("rate-limited");
+		expect(row?.error).toBe(
+			"More than 60 messages in an hour; this one was not sent.",
+		);
+		// an hour later they go again
+		r.now.t += HOUR;
+		expect(await r.service.send(approval(61), { only: "push" })).toMatchObject({
+			delivered: 1,
+		});
+	});
+
+	test("waiting, finished and failed pushes have a Claude budget of their own: 20 of them leave the backup alert alone, the 21st is not sent, and never later", async () => {
+		const r = rig();
+		await r.service.vapidPublicKey();
+		r.service.subscribe(sub(1));
+		const claude = (n: number): NotifyEvent => ({
+			key: `claude.finished:term${n}`,
+			kind: "claude.finished",
+			title: "Claude Code finished",
+			body: "done",
+			href: "/terminal/x?view=chat",
+		});
+		for (let n = 0; n < 20; n += 1) {
+			r.now.t += 1_000;
+			expect(await r.service.send(claude(n), { only: "push" })).toMatchObject({
+				delivered: 1,
+				held: 0,
+			});
+		}
+		// the shared budget is untouched, and so is the approval budget
+		for (let n = 0; n < 20; n += 1) {
+			r.now.t += 1_000;
+			expect(
+				await r.service.send(failed(`c${n}`), { only: "push" }),
+				`backup alert ${n}`,
+			).toMatchObject({ delivered: 1, held: 0 });
+		}
+		r.now.t += 1_000;
+		expect(await r.service.send(claude(20), { only: "push" })).toMatchObject({
+			delivered: 0,
+			held: 1,
+		});
+		const row = r.service
+			.log()
+			.find((x) => x.eventKey === "claude.finished:term20");
+		expect(row?.result).toBe("rate-limited");
+		expect(row?.error).toBe(
+			"More than 20 messages in an hour; this one was not sent.",
+		);
+		// an hour later they go again
+		r.now.t += HOUR;
+		expect(await r.service.send(claude(21), { only: "push" })).toMatchObject({
+			delivered: 1,
+		});
+	});
+
 	test("a heads-up held back by the hourly limit says it was not sent, each time; other messages still say they wait", async () => {
 		const r = rig();
 		await r.service.vapidPublicKey();

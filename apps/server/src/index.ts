@@ -1,2 +1,45 @@
 // Types only: the web app imports `AppRouter` and must never pull server code into its bundle.
+
+export type {
+	ApprovalDisplay,
+	ApprovalsMessage,
+	ApprovalView,
+	ArmView,
+	CriticalReason,
+	FormField,
+	Shown,
+	SuggestionView,
+} from "./claude-view/approval/wire.js";
+export type { CommandView } from "./claude-view/bridge/sender.js";
+export type {
+	AgentInfo,
+	CrewMember,
+	CrewState,
+	FullAnswer,
+	HistoryPage,
+	ImagePart,
+	LaneCloseReason,
+	LaneMessage,
+	LaneSnapshot,
+	LiveState,
+	LiveStatus,
+	MemberState,
+	NeedKind,
+	NeedsYou,
+	Patch,
+	PatchHunk,
+	PermissionView,
+	SenderStatus,
+	SendState,
+	SendView,
+	SessionSummary,
+	SnapshotMessage,
+	TaskItem,
+	TeamMember,
+	ThreadItem,
+	TodoItem,
+	ToolCallItem,
+	ToolResultView,
+	ViewMessage,
+} from "./claude-view/wire.js";
 export type { AppRouter } from "./routers/index.js";

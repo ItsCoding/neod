@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
+import { claudeFailedText } from "./claude-view.js";
 import {
 	MailAddress,
+	NOTIFICATION_EVENT_LABEL,
+	NOTIFICATION_GROUPS,
+	NotificationEvent,
 	NotificationHref,
 	PushEndpoint,
 	SmtpInput,
@@ -89,5 +93,41 @@ describe("PushEndpoint and NotificationHref", () => {
 			"/a b",
 		])
 			expect(NotificationHref.safeParse(v).success).toBe(false);
+	});
+});
+
+describe("NOTIFICATION_GROUPS", () => {
+	test("groups the kinds so the backup card shows only backup events", () => {
+		expect(
+			NOTIFICATION_GROUPS.backups.some((e) => e.startsWith("claude.")),
+		).toBe(false);
+		expect(NOTIFICATION_GROUPS.backups).toContain("icloud.starting");
+		expect(NOTIFICATION_GROUPS.claude).toEqual([
+			"claude.approval",
+			"claude.waiting",
+			"claude.finished",
+			"claude.failed",
+		]);
+		expect(
+			[...NOTIFICATION_GROUPS.backups, ...NOTIFICATION_GROUPS.claude].sort(),
+		).toEqual([...NotificationEvent.options].sort());
+	});
+
+	test("every kind has a label with a title and a hint", () => {
+		for (const kind of NotificationEvent.options) {
+			expect(NOTIFICATION_EVENT_LABEL[kind].title).not.toBe("");
+			expect(NOTIFICATION_EVENT_LABEL[kind].hint).not.toBe("");
+		}
+		expect(NOTIFICATION_EVENT_LABEL["claude.waiting"].title).toBe(
+			"Claude Code waits for you",
+		);
+	});
+});
+
+describe("claudeFailedText", () => {
+	test("says the reason in plain words and falls back to error", () => {
+		expect(claudeFailedText("rate_limit")).toBe("rate limit");
+		expect(claudeFailedText("max_output_tokens")).toBe("output limit reached");
+		expect(claudeFailedText("something new")).toBe("error");
 	});
 });

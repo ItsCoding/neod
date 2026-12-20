@@ -4,6 +4,8 @@ import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Menu } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
+import { ViewToggle } from "@/features/claude-view/ViewToggle";
+import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { AttachButton } from "./AttachButton";
 import { RENDERER_OPTIONS, type RendererMode } from "./renderer";
 import { VsCodeMenu } from "./VsCodeMenu";
@@ -28,6 +30,8 @@ export function Toolbar({
 	onOpenFiles,
 	onClipboard,
 	onAttach,
+	view,
+	onView,
 }: {
 	sessionId: string;
 	role: TerminalRole | null;
@@ -53,10 +57,14 @@ export function Toolbar({
 	onClipboard?: () => void;
 	/** Files chosen with the Attach button: uploaded to the session's machine and their paths typed into the session. */
 	onAttach?: (files: File[]) => void;
+	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
+	view?: ViewChoice;
+	onView?: (view: ViewChoice) => void;
 }) {
 	const current = SCHEME_OPTIONS.find((o) => o.id === scheme);
 	return (
 		<div className="trm-tools">
+			{view && onView ? <ViewToggle value={view} onChange={onView} /> : null}
 			<div className="trm-tg-g">
 				<Tip text="Smaller text">
 					<Button

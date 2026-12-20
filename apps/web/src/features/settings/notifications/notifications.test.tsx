@@ -17,6 +17,7 @@ import { NotificationsCard } from "../../backups/settings/NotificationsCard";
 import { NotificationsPage } from "./NotificationsPage";
 
 const api = vi.hoisted(() => ({
+	features: { list: { query: vi.fn() } },
 	notifications: {
 		get: { query: vi.fn() },
 		log: { query: vi.fn() },
@@ -47,6 +48,10 @@ const EVENTS = {
 	"backup.repository-unreachable": true,
 	"backup.check-failed": true,
 	"icloud.starting": true,
+	"claude.approval": true,
+	"claude.waiting": true,
+	"claude.finished": true,
+	"claude.failed": true,
 } as const;
 const view = (over: Partial<NotificationsView> = {}): NotificationsView => ({
 	smtp: null,
@@ -113,6 +118,7 @@ function renderIn(ui: React.ReactNode, path = "/settings/notifications") {
 }
 
 beforeEach(() => {
+	api.features.list.query.mockReset().mockResolvedValue(["terminal"]);
 	api.notifications.get.query.mockReset().mockResolvedValue(view());
 	api.notifications.log.query.mockReset().mockResolvedValue([]);
 	api.notifications.setSmtp.mutate
@@ -375,8 +381,69 @@ describe.each([
 	});
 });
 
+describe("Settings > Notifications > Claude Code sessions", () => {
+	beforeEach(() => mockViewport(true));
+
+	it("lists the Claude switches, saves a change and says push needs a device", async () => {
+		const user = userEvent.setup();
+		renderIn(<NotificationsPage />);
+		const card = await screen.findByRole("region", {
+			name: "Claude Code sessions",
+		});
+		expect(within(card).getAllByRole("switch")).toHaveLength(4);
+		expect(
+			within(card).getByText("Turn on push on a device first"),
+		).toBeTruthy();
+		const finished = within(card).getByRole("switch", {
+			name: "Claude Code finished",
+		});
+		expect((finished as HTMLInputElement).checked).toBe(true);
+		await user.click(finished);
+		await waitFor(() =>
+			expect(api.notifications.events.set.mutate).toHaveBeenCalledWith({
+				event: "claude.finished",
+				enabled: false,
+			}),
+		);
+	});
+
+	it("is not shown without the terminal feature, and has no banner once a device has push", async () => {
+		api.features.list.query.mockResolvedValue(["home"]);
+		renderIn(<NotificationsPage />);
+		await screen.findByRole("region", { name: "Delivery log" });
+		await waitFor(() => expect(api.features.list.query).toHaveBeenCalled());
+		expect(
+			screen.queryByRole("region", { name: "Claude Code sessions" }),
+		).toBeNull();
+	});
+
+	it("shows no banner when a device has push", async () => {
+		api.notifications.get.query.mockResolvedValue(
+			view({ push: { available: true, devices: [device] } }),
+		);
+		renderIn(<NotificationsPage />);
+		const card = await screen.findByRole("region", {
+			name: "Claude Code sessions",
+		});
+		expect(
+			within(card).queryByText("Turn on push on a device first"),
+		).toBeNull();
+	});
+});
+
 describe("Backups > Settings > Notifications card", () => {
 	beforeEach(() => mockViewport(true));
+
+	it("lists only the backup events, not the Claude ones", async () => {
+		renderIn(<NotificationsCard />, "/backups/settings");
+		await screen.findByRole("switch", { name: "An item was never backed up" });
+		expect(
+			screen.queryByRole("switch", { name: "Claude Code finished" }),
+		).toBeNull();
+		expect(
+			screen.queryByRole("switch", { name: "Claude Code needs you" }),
+		).toBeNull();
+	});
 
 	it("says where messages go, saves each event switch at once and links to the Settings page", async () => {
 		api.notifications.get.query.mockResolvedValue(

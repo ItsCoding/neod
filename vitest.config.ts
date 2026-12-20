@@ -24,6 +24,8 @@ export default defineConfig({
 						"**/*.contract.test.ts",
 						"**/*.real.test.ts",
 						"apps/web/**",
+						// run by `claude plugin test`, which provides the `claude-code/testing` import
+						"apps/server/src/claude-view/mod/tests/**",
 					],
 				},
 			},

@@ -1,0 +1,7 @@
+{
+	"name": "neo-bridge",
+	"version": "0.2.0",
+	"description": "Lets neod send prompts and allowlisted commands into this Claude Code session without a terminal",
+	"author": { "name": "neod" },
+	"license": "AGPL-3.0-or-later"
+}

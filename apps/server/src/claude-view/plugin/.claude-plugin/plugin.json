@@ -1,0 +1,9 @@
+{
+	"name": "neo",
+	"version": "1.3.5",
+	"description": "Tells neod when this Claude Code session waits for you, works or ends (metadata only, never blocks), lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session.",
+	"author": {
+		"name": "neod"
+	},
+	"license": "AGPL-3.0-or-later"
+}

@@ -1,0 +1,21 @@
+{
+	"pid": 101,
+	"sessionId": "33333333-3333-4333-8333-333333333333",
+	"cwd": "/work/team",
+	"startedAt": 1767348000000,
+	"procStart": "12345",
+	"version": "2.1.353",
+	"peerProtocol": 1,
+	"kind": "interactive",
+	"entrypoint": "cli",
+	"tmux": "neo-abcdefghij:@0.%0",
+	"status": "idle",
+	"updatedAt": 1767348060000,
+	"statusUpdatedAt": 1767348060000,
+	"name": "team session",
+	"nameSince": 1767348000000,
+	"nameSource": "auto",
+	"pidDomain": "host",
+	"peerFeatures": [],
+	"messagingSocketPath": "/tmp/x.sock"
+}

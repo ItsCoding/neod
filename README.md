@@ -18,7 +18,7 @@ neod is a self-hosted web panel for one small Linux server. One owner signs in; 
 - **Files and Disk:** a file browser (also inside VMs), network shares, drives and what uses the space.
 - **Backups:** restic backups of folders, VMs and Docker data, other servers over SSH, an iCloud copy and an import of Google Photos exports.
 - **Network:** devices on the LAN (with wake-on-LAN), traffic per flow, a speed test, a gateway (Caddy) with names for your apps, Tailscale and Cloudflare tunnels.
-- **Terminal, Notes, Drop:** terminals on the host and in VMs, a notes app, and file sharing with links.
+- **Terminal, Notes, Drop:** terminals on the host and in VMs, with a chat view of Claude Code sessions that can send messages and answer permission dialogs from a phone (`docs/claude-view.md`), a notes app, and file sharing with links.
 - **Maintenance and Activity:** pending updates on the host and in Debian VMs, an image vulnerability scan (Trivy), and a view of what the server is doing.
 - **Assistant:** a chat that works the panel's tools. It needs your own Anthropic API key. There is also an MCP endpoint with API tokens, so a coding agent can use the same tools.
 - **Sign-in:** a password with a one-time code, passkeys, and an approval step for new devices. Access can be limited per app and per network.

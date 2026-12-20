@@ -20,6 +20,7 @@ import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
 import { AccessProvider } from "@/features/access/useAccess";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { readViewChoice } from "@/features/claude-view/view-choice";
 import { terminalCdOf } from "@/features/files/terminal-bridge";
 import {
 	ScreenChromeProvider,
@@ -49,6 +50,9 @@ const mocks = vi.hoisted(() => ({
 	targets: vi.fn(),
 	kill: vi.fn(),
 	accessMine: vi.fn(),
+	claudeProbe: vi.fn(),
+	claudeWatch: vi.fn(),
+	approvalsWatch: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -85,6 +89,21 @@ vi.mock("@/lib/trpc", () => ({
 				clear: { mutate: mocks.clipClear },
 			},
 			targets: { list: { query: mocks.targets } },
+			claude: {
+				probe: { query: mocks.claudeProbe },
+				watch: { subscribe: mocks.claudeWatch },
+				history: { query: vi.fn() },
+				// sending from the chat view
+				armed: { query: () => Promise.resolve({ armedUntil: null }) },
+				commands: { query: () => Promise.resolve({ commands: [] }) },
+				// answering dialogs from the chat view
+				approvals: {
+					watch: { subscribe: mocks.approvalsWatch },
+					arm: { mutate: vi.fn() },
+					disarm: { mutate: vi.fn() },
+					answer: { mutate: vi.fn() },
+				},
+			},
 			// The push toast mounted on the terminal routes.
 			events: { subscribe: () => ({ unsubscribe: () => {} }) },
 		},
@@ -101,6 +120,7 @@ const screen_ = vi.hoisted(() => ({
 	writes: [] as string[],
 	pasted: [] as string[],
 	resets: 0,
+	focuses: 0,
 	readOnly: undefined as boolean | undefined,
 	font: undefined as number | undefined,
 	scheme: undefined as Scheme | undefined,
@@ -131,7 +151,9 @@ vi.mock("./xterm", async (importOriginal) => ({
 				screen_.writes.length = 0;
 			},
 			size: () => ({ cols: 100, rows: 30 }),
-			focus: () => {},
+			focus: () => {
+				screen_.focuses += 1;
+			},
 			setFont: (px: number) => {
 				screen_.font = px;
 			},
@@ -166,6 +188,9 @@ const SETTINGS = {
 
 /** The query client of the last `renderWorkspace` (a test that wants the server's answers to change invalidates them). */
 let lastQueryClient: QueryClient | undefined;
+let lastRouter:
+	| { state: { location: { href: string; search: unknown } } }
+	| undefined;
 
 function renderWorkspace(
 	props: Partial<React.ComponentProps<typeof Workspace>> = {},
@@ -196,13 +221,20 @@ function renderWorkspace(
 	const router = createRouter({
 		routeTree: root,
 		history: createMemoryHistory({
-			initialEntries: [props.takeover ? "/?takeover=true&keep=1" : "/"],
+			initialEntries: [
+				props.takeover
+					? "/?takeover=true&keep=1"
+					: props.view === "chat"
+						? "/?view=chat&mode=x"
+						: "/",
+			],
 		}),
 	});
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
 	lastQueryClient = queryClient;
+	lastRouter = router;
 	render(
 		<QueryClientProvider client={queryClient}>
 			<ThemeProvider>
@@ -274,6 +306,9 @@ beforeEach(() => {
 	]);
 	mocks.watch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.kill.mockResolvedValue({ ok: true });
+	mocks.claudeProbe.mockResolvedValue({ present: false, state: "none" });
+	mocks.claudeWatch.mockReturnValue({ unsubscribe: vi.fn() });
+	mocks.approvalsWatch.mockReturnValue({ unsubscribe: vi.fn() });
 	mocks.targets.mockResolvedValue([HOST_TARGET]);
 	mocks.settingsGet.mockResolvedValue(SETTINGS);
 	mocks.settingsSet.mockImplementation(async (patch) => ({
@@ -2254,5 +2289,217 @@ describe("pasting files", () => {
 		expect(
 			(await axe(phoneAttach.closest(".trm-ph") as HTMLElement)).violations,
 		).toEqual([]);
+	});
+});
+
+describe("the Chat/Terminal toggle", () => {
+	beforeEach(() => {
+		// jsdom has no ResizeObserver, which the chat thread's stick-to-bottom needs.
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+	});
+
+	it("shows the toggle only when Claude runs in the session", async () => {
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.claudeProbe).toHaveBeenCalled());
+		expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+		cleanup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace();
+		await live();
+		expect(await screen.findByRole("button", { name: "Chat" })).toBeTruthy();
+		expect(
+			screen
+				.getByRole("button", { name: "Terminal" })
+				.getAttribute("aria-pressed"),
+		).toBe("true");
+		expect(mocks.claudeWatch).not.toHaveBeenCalled();
+	});
+
+	it("switching to Chat keeps the terminal mounted and its socket open", async () => {
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace();
+		const socket = await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		expect(document.querySelector(".trm-xt")).not.toBeNull();
+		expect(document.querySelector(".trm-term")?.hasAttribute("hidden")).toBe(
+			true,
+		);
+		expect(socket.closedWith).toBeUndefined();
+		await waitFor(() => expect(mocks.claudeWatch).toHaveBeenCalledTimes(1));
+		expect(mocks.claudeWatch.mock.calls[0]?.[0]).toEqual({ id: ID });
+		// back: the terminal is shown again and the chat subscription is closed
+		const unsubscribe = mocks.claudeWatch.mock.results[0]?.value.unsubscribe;
+		await user.click(screen.getByRole("button", { name: "Terminal" }));
+		expect(document.querySelector(".trm-term")?.hasAttribute("hidden")).toBe(
+			false,
+		);
+		expect(unsubscribe).toHaveBeenCalled();
+	});
+
+	it("?view=chat opens the chat view, and the chat subscribes to its approvals", async () => {
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({ view: "chat" });
+		await live();
+		await waitFor(() => expect(mocks.claudeWatch).toHaveBeenCalledTimes(1));
+		expect(document.querySelector(".trm-term")?.hasAttribute("hidden")).toBe(
+			true,
+		);
+		expect(
+			screen.getByRole("button", { name: "Chat" }).getAttribute("aria-pressed"),
+		).toBe("true");
+		await waitFor(() => expect(mocks.approvalsWatch).toHaveBeenCalledTimes(1));
+		expect(mocks.approvalsWatch.mock.calls[0]?.[0]).toEqual({ id: ID });
+	});
+
+	it("?view=chat is written down as the choice and leaves the address, other parts stay", async () => {
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({ view: "chat" });
+		await live();
+		await waitFor(() =>
+			expect(lastRouter?.state.location.search).toEqual({ mode: "x" }),
+		);
+		expect(lastRouter?.state.location.href).toBe("/?mode=x");
+		expect(readViewChoice(ID)).toBe("chat");
+		expect(
+			screen.getByRole("button", { name: "Chat" }).getAttribute("aria-pressed"),
+		).toBe("true");
+	});
+
+	it("code does not focus the hidden terminal while the chat is shown, and does in the terminal view", async () => {
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({ view: "chat" });
+		const socket = await live();
+		await waitFor(() => expect(mocks.claudeWatch).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(terminalCdOf(ID)).toBeDefined());
+		const before = screen_.focuses;
+		act(() => terminalCdOf(ID)?.("/srv/it"));
+		expect(socket.stdin).toContain("\u0005\u0015cd '/srv/it'\r");
+		expect(screen_.focuses).toBe(before);
+		await user.click(screen.getByRole("button", { name: "Terminal" }));
+		act(() => terminalCdOf(ID)?.("/srv/other"));
+		expect(screen_.focuses).toBe(before + 1);
+	});
+
+	it("remembers the choice per session", async () => {
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace();
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		cleanup();
+		FakeWebSocket.reset();
+		renderWorkspace();
+		await live();
+		expect(
+			(await screen.findByRole("button", { name: "Chat" })).getAttribute(
+				"aria-pressed",
+			),
+		).toBe("true");
+		cleanup();
+		FakeWebSocket.reset();
+		renderWorkspace({ sessionId: OTHER });
+		await socketOf();
+		expect(
+			(await screen.findByRole("button", { name: "Terminal" })).getAttribute(
+				"aria-pressed",
+			),
+		).toBe("true");
+	});
+
+	it("goes back to the terminal when Claude Code is gone from the session", async () => {
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace();
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		mocks.claudeProbe.mockResolvedValue({ present: false, state: "none" });
+		await act(() => lastQueryClient?.invalidateQueries() ?? Promise.resolve());
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Chat" })).toBeNull(),
+		);
+		expect(document.querySelector(".trm-term")?.hasAttribute("hidden")).toBe(
+			false,
+		);
+	});
+
+	it("keeps the chat and its thread while the machine is unreachable, and when the session ends the chat goes", async () => {
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace();
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		await waitFor(() => expect(mocks.claudeWatch).toHaveBeenCalledTimes(1));
+		const unsubscribe = mocks.claudeWatch.mock.results[0]?.value.unsubscribe;
+		// the probe cannot reach the machine: nothing is learned about Claude, the view stays
+		mocks.claudeProbe.mockResolvedValue({
+			present: false,
+			state: "unreachable",
+		});
+		await act(() => lastQueryClient?.invalidateQueries() ?? Promise.resolve());
+		await waitFor(() =>
+			expect(mocks.claudeProbe.mock.calls.length).toBeGreaterThan(1),
+		);
+		expect(screen.getByRole("button", { name: "Chat" })).toBeTruthy();
+		expect(document.querySelector(".cv-chat")).not.toBeNull();
+		expect(unsubscribe).not.toHaveBeenCalled();
+		// the neo session ends: no toggle, no chat subscription, no more probing
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", state: "ended" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+		]);
+		await act(() => lastQueryClient?.invalidateQueries() ?? Promise.resolve());
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Chat" })).toBeNull(),
+		);
+		expect(unsubscribe).toHaveBeenCalled();
+		const probes = mocks.claudeProbe.mock.calls.length;
+		await act(() => lastQueryClient?.invalidateQueries() ?? Promise.resolve());
+		expect(mocks.claudeProbe.mock.calls.length).toBe(probes);
+	});
+
+	it("does not probe a container shell, and probes a machine's session", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST_TARGET,
+			{ id: "web-1", label: "web-1", kind: "container" },
+			vmTarget("available"),
+		]);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", target: "web-1" }),
+		]);
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.targets).toHaveBeenCalled());
+		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		expect(mocks.claudeProbe).not.toHaveBeenCalled();
+		cleanup();
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", target: "vm-web" }),
+		]);
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.claudeProbe).toHaveBeenCalled());
+	});
+
+	it("on the phone Chat takes away the key bar and the status line", async () => {
+		const user = userEvent.setup();
+		mockViewport(false);
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace();
+		await live();
+		expect(screen.getByRole("group", { name: "Terminal keys" })).toBeTruthy();
+		expect(document.querySelector(".trm-pstat")).not.toBeNull();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		expect(screen.queryByRole("group", { name: "Terminal keys" })).toBeNull();
+		expect(document.querySelector(".trm-pstat")).toBeNull();
 	});
 });

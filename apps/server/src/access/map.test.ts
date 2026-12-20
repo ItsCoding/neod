@@ -277,6 +277,24 @@ describe("appOfProcedure", () => {
 			"terminal.history",
 			"terminal.clipboard.list",
 			"terminal.clipboard.clear",
+			"terminal.claude.probe",
+			"terminal.claude.watch",
+			"terminal.claude.lane",
+			"terminal.claude.history",
+			"terminal.claude.full",
+			"terminal.claude.image",
+			"terminal.claude.arm",
+			"terminal.claude.disarm",
+			"terminal.claude.armed",
+			"terminal.claude.send",
+			"terminal.claude.cancel",
+			"terminal.claude.commands",
+			"terminal.claude.peek",
+			"terminal.claude.closeOverlay",
+			"terminal.claude.approvals.arm",
+			"terminal.claude.approvals.disarm",
+			"terminal.claude.approvals.watch",
+			"terminal.claude.approvals.answer",
 		]) {
 			expect(appOfProcedure(path, { id: "a" }, terminals)).toBe("hostTerminal");
 			expect(appOfProcedure(path, { id: "b" }, terminals)).toBe("shells");
@@ -286,7 +304,7 @@ describe("appOfProcedure", () => {
 			);
 			expect(appOfProcedure(path, { id: "b" })).toBe("hostTerminal");
 			expect(appOfProcedure(path, "junk", terminals)).toBe("hostTerminal");
-			// a `target` key added to the input decides nothing: the session's own target does (R4-I1)
+			// a `target` key added to the input decides nothing: the session's own target does
 			expect(
 				terminalTargetOf(path, { id: "a", target: "vm-1" }, terminals),
 			).toBe("host");
@@ -338,15 +356,110 @@ describe("kindOfProcedure", () => {
 		expect(kindOfProcedure("stacks.watch", "subscription")).toBe("view");
 		expect(kindOfProcedure("stacks.deploy", "mutation")).toBe("change");
 	});
+	test("the plugin calls are judged by the terminal app of the target in their input, at level change", () => {
+		const lookup = { targetOf: () => undefined };
+		for (const path of [
+			"terminal.claude.plugin.status",
+			"terminal.claude.plugin.install",
+			"terminal.claude.plugin.remove",
+			"terminal.claude.plugin.reload",
+		]) {
+			expect(appOfProcedure(path, { target: "host" }, lookup)).toBe(
+				"hostTerminal",
+			);
+			expect(appOfProcedure(path, { target: "dev-box" }, lookup)).toBe(
+				"shells",
+			);
+			// no target, or one that is not a plain name: the host's, the stricter reading
+			expect(appOfProcedure(path, {}, lookup)).toBe("hostTerminal");
+			expect(appOfProcedure(path, "junk", lookup)).toBe("hostTerminal");
+			expect(
+				kindOfProcedure(path, path.endsWith("status") ? "query" : "mutation"),
+			).toBe("change");
+		}
+	});
+	test("the approvals calls are judged by the terminal app of the session's target, at level change", () => {
+		const lookup = {
+			targetOf: (id: string) => (id === "hostsessio" ? "host" : "vm-1"),
+		};
+		for (const path of [
+			"terminal.claude.approvals.arm",
+			"terminal.claude.approvals.disarm",
+			"terminal.claude.approvals.watch",
+			"terminal.claude.approvals.answer",
+		]) {
+			expect(appOfProcedure(path, { id: "hostsessio" }, lookup)).toBe(
+				"hostTerminal",
+			);
+			expect(appOfProcedure(path, { id: "vmsession1" }, lookup)).toBe("shells");
+			expect(
+				kindOfProcedure(
+					path,
+					path.endsWith("watch") ? "subscription" : "mutation",
+				),
+			).toBe("change");
+		}
+	});
+	test("the tmux route's screen calls are judged by the terminal app of the session's target, at level change", () => {
+		const lookup = {
+			targetOf: (id: string) => (id === "hostsessio" ? "host" : "vm-1"),
+		};
+		for (const path of [
+			"terminal.claude.peek",
+			"terminal.claude.closeOverlay",
+		]) {
+			expect(appOfProcedure(path, { id: "hostsessio" }, lookup)).toBe(
+				"hostTerminal",
+			);
+			expect(appOfProcedure(path, { id: "vmsession1" }, lookup)).toBe("shells");
+			// reading a shell's screen is a change, like terminal.history
+			expect(
+				kindOfProcedure(path, path.endsWith("peek") ? "query" : "mutation"),
+			).toBe("change");
+		}
+	});
 	test("what reads a shell's output or runs VS Code is a change", () => {
 		expect(kindOfProcedure("terminal.history", "query")).toBe("change");
 		expect(kindOfProcedure("terminal.clipboard.list", "query")).toBe("change");
+		for (const path of [
+			"terminal.claude.probe",
+			"terminal.claude.history",
+			"terminal.claude.armed",
+			"terminal.claude.commands",
+		])
+			expect(kindOfProcedure(path, "query")).toBe("change");
+		for (const path of [
+			"terminal.claude.arm",
+			"terminal.claude.disarm",
+			"terminal.claude.send",
+			"terminal.claude.cancel",
+		])
+			expect(kindOfProcedure(path, "mutation")).toBe("change");
+		expect(appOfProcedure("claudeBridge.commands.set")).toBe("settings");
+		expect(appOfProcedure("claudeBridge.commands.get")).toBe("settings");
+		expect(kindOfProcedure("terminal.claude.watch", "subscription")).toBe(
+			"change",
+		);
+		expect(kindOfProcedure("terminal.claude.lane", "subscription")).toBe(
+			"change",
+		);
 		expect(kindOfProcedure("vscode.status", "query")).toBe("change");
 		expect(kindOfProcedure("terminal.sessions.list", "query")).toBe("view");
 	});
 	test("every procedure that is a shell read is a query that exists", () => {
-		for (const p of ["terminal.history", "terminal.clipboard.list"])
+		for (const p of [
+			"terminal.history",
+			"terminal.clipboard.list",
+			"terminal.claude.probe",
+			"terminal.claude.history",
+			"terminal.claude.plugin.status",
+			"terminal.claude.armed",
+			"terminal.claude.commands",
+			"claudeBridge.commands.get",
+		])
 			expect(procedures[p]?._def.type).toBe("query");
+		expect(procedures["terminal.claude.watch"]?._def.type).toBe("subscription");
+		expect(procedures["terminal.claude.lane"]?._def.type).toBe("subscription");
 	});
 });
 

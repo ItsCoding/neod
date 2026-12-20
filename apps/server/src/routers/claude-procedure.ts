@@ -1,0 +1,86 @@
+import { NeoError } from "@neo/shared";
+import { auditActor, writeAudit } from "../auth/audit.js";
+import type { ClaudeViewService } from "../claude-view/service.js";
+import type { Context } from "../context.js";
+import { TerminalError } from "../terminal/registry.js";
+import { requirePanelSession, terminalShellProcedure } from "../trpc.js";
+import { targetsOf } from "./terminal-targets.js";
+
+// What the calls about Claude Code in a terminal share (the chat view and neo's plugin): the access rule and the audit row.
+
+/** `terminal.history`'s procedure with the panel-only rule on top; the transport rule runs first. */
+export const claudeProcedure = terminalShellProcedure.use(({ ctx, next }) => {
+	requirePanelSession(ctx);
+	return next();
+});
+
+/** An audit row of the actor: ids, names and enum outcomes only, never what was said. */
+export const claudeAudit = (
+	ctx: Context,
+	action: string,
+	target: string,
+	detail?: Record<string, unknown>,
+) => {
+	const actor = auditActor(ctx);
+	writeAudit(ctx.deps.db, ctx.deps.clock(), {
+		actor: actor.actor,
+		action,
+		target,
+		ip: ctx.ip,
+		...(detail || actor.detail
+			? { detail: { ...detail, ...actor.detail } }
+			: {}),
+	});
+};
+
+export interface Checked {
+	service: ClaudeViewService;
+	/** `host` or the machine's name. */
+	target: string;
+}
+
+/**
+ * The session must exist, be running, and live on the host or on a machine; the feature and the service must be on. A container
+ * shell is refused and audited, or (`quiet`, for the probe the page repeats every 15 s) answered with `"container"` and no row.
+ */
+export async function checked(ctx: Context, id: string): Promise<Checked>;
+export async function checked(
+	ctx: Context,
+	id: string,
+	quiet: true,
+): Promise<Checked | "container">;
+export async function checked(
+	ctx: Context,
+	id: string,
+	quiet = false,
+): Promise<Checked | "container"> {
+	if (!ctx.deps.config.features.includes("terminal"))
+		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
+	const service = ctx.services?.claudeView;
+	if (!service)
+		throw new NeoError("UNAVAILABLE", "The chat view is not available");
+	const session = ctx.terminal?.get(id);
+	if (!session)
+		throw new NeoError(
+			"NOT_FOUND",
+			new TerminalError("NO_SESSION", `no such session: ${id}`).message,
+		);
+	if (session.state === "ended")
+		throw new NeoError("CONFLICT", `session ${id} has ended`);
+	if (session.target !== "host") {
+		const target = (await targetsOf(ctx)).find(
+			(candidate) => candidate.id === session.target,
+		);
+		if (!target)
+			throw new NeoError("UNAVAILABLE", "The machine is not available");
+		if (target.kind !== "vm") {
+			if (quiet) return "container";
+			claudeAudit(ctx, "claude.view.refused container", id);
+			throw new NeoError(
+				"FORBIDDEN",
+				"The chat view works on the host and on machines with tmux, not in container shells.",
+			);
+		}
+	}
+	return { service, target: session.target };
+}

@@ -1,4 +1,5 @@
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -261,6 +262,115 @@ describe("mock terminal driver: the forward between two unix sockets", () => {
 		}
 	});
 
+	test("the mock's reverse forward carries a connection from the machine's socket to neo's", async () => {
+		driver = createMockTerminal();
+		const dir = await mkdtemp("/tmp/cv-");
+		const local = join(dir, "n.sock");
+		const remote = join(dir, "r.sock");
+		const received: string[] = [];
+		const neo = createServer((c) => {
+			c.on("data", (d) => received.push(d.toString()));
+		});
+		await new Promise<void>((r) => neo.listen(local, () => r()));
+		try {
+			const tunnel = await driver.openReverseTunnel?.({
+				target: "host",
+				remoteSocket: remote,
+				localSocket: local,
+			});
+			expect((await stat(remote)).mode & 0o777).toBe(0o600);
+			await new Promise<void>((resolve, reject) => {
+				const c = connect(remote);
+				c.once("error", reject);
+				c.once("connect", () => c.write("x\n", () => resolve()));
+			});
+			await vi.waitFor(() => expect(received.join("")).toBe("x\n"));
+			tunnel?.close();
+		} finally {
+			neo.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the mock's reverse forward replaces a stale socket file and removes it on close", async () => {
+		driver = createMockTerminal();
+		const dir = await mkdtemp("/tmp/cv-");
+		const local = join(dir, "n.sock");
+		const remote = join(dir, "r.sock");
+		const received: string[] = [];
+		const neo = createServer((c) => {
+			c.on("data", (d) => received.push(d.toString()));
+		});
+		await new Promise<void>((r) => neo.listen(local, () => r()));
+		// a socket file left behind by a forward that was killed
+		spawnSync(process.execPath, [
+			"-e",
+			"require('node:net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))",
+			remote,
+		]);
+		try {
+			expect((await stat(remote)).isSocket()).toBe(true);
+			const tunnel = await driver.openReverseTunnel?.({
+				target: "host",
+				remoteSocket: remote,
+				localSocket: local,
+			});
+			await new Promise<void>((resolve, reject) => {
+				const c = connect(remote);
+				c.once("error", reject);
+				c.once("connect", () => c.write("again\n", () => resolve()));
+			});
+			await vi.waitFor(() => expect(received.join("")).toBe("again\n"));
+			const exited = new Promise<void>((r) => tunnel?.onExit(() => r()));
+			tunnel?.close();
+			await exited;
+			await vi.waitFor(async () =>
+				expect(await stat(remote).catch(() => null)).toBeNull(),
+			);
+		} finally {
+			neo.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the mock's reverse forward is refused when the key forbids forwarding: no socket, the forward ends and says why", async () => {
+		driver = createMockTerminal(Date.now, { keyOptions: "restrict,pty" });
+		const dir = await mkdtemp("/tmp/cv-");
+		const local = join(dir, "n.sock");
+		const remote = join(dir, "r.sock");
+		const neo = createServer((c) => c.resume());
+		await new Promise<void>((r) => neo.listen(local, () => r()));
+		try {
+			const tunnel = await driver.openReverseTunnel?.({
+				target: "host",
+				remoteSocket: remote,
+				localSocket: local,
+			});
+			// sshd makes no socket for a refused -R, so a connect finds nothing
+			expect(await stat(remote).catch(() => null)).toBeNull();
+			const exit = await new Promise<{ code: number | null; stderr: string }>(
+				(resolve) =>
+					tunnel?.onExit((code, stderr) => resolve({ code, stderr })),
+			);
+			expect(exit.stderr).toMatch(/administratively prohibited/);
+			expect(tunnel?.stderr()).toMatch(/administratively prohibited/);
+			// a key that allows it still gets its socket
+			driver = createMockTerminal(Date.now, {
+				keyOptions: "restrict,pty,port-forwarding",
+			});
+			const ok = await driver.openReverseTunnel?.({
+				target: "host",
+				remoteSocket: remote,
+				localSocket: local,
+			});
+			expect(await stat(remote).catch(() => null)).not.toBeNull();
+			ok?.close();
+		} finally {
+			neo.close();
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	// The options in front of neo's key decide, as in a real sshd: `restrict` alone also switches forwarding off.
 	test.each([
 		["restrict,pty", false],
@@ -303,6 +413,163 @@ describe("mock terminal driver: the forward between two unix sockets", () => {
 		} finally {
 			upstream.close();
 			await rm(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("mock terminal driver: transcripts", () => {
+	test("a symlink at the transcript path is not followed", async () => {
+		const home = await mkdtemp(join(tmpdir(), "neo-mock-claude-link-"));
+		try {
+			const uuid = "11111111-1111-4111-8111-111111111111";
+			const path = `.claude/projects/-work-demo/${uuid}.jsonl`;
+			await mkdir(join(home, ".claude/projects/-work-demo"), {
+				recursive: true,
+			});
+			await writeFile(join(home, "secret.txt"), "not a transcript\n");
+			await symlink(join(home, "secret.txt"), join(home, path));
+			driver = createMockTerminal(undefined, {
+				env: { PATH: process.env.PATH, HOME: home },
+			});
+			await expect(
+				driver.readClaudeTranscript?.({ path, from: 0, maxBytes: 100 }),
+			).resolves.toBeNull();
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
+	});
+
+	test("a symlinked folder on the way to the transcript is not followed either, and a normal read still gives the bytes", async () => {
+		const home = await mkdtemp(join(tmpdir(), "neo-mock-claude-parent-"));
+		try {
+			const uuid = "11111111-1111-4111-8111-111111111111";
+			const file = `${uuid}.jsonl`;
+			// the real folder, and one that is a link to it
+			await mkdir(join(home, "elsewhere/-work-real"), { recursive: true });
+			await writeFile(
+				join(home, `elsewhere/-work-real/${file}`),
+				"0123456789\n",
+			);
+			await mkdir(join(home, ".claude/projects"), { recursive: true });
+			await symlink(
+				join(home, "elsewhere/-work-real"),
+				join(home, ".claude/projects/-work-link"),
+			);
+			await mkdir(join(home, ".claude/projects/-work-plain"), {
+				recursive: true,
+			});
+			await writeFile(
+				join(home, `.claude/projects/-work-plain/${file}`),
+				"0123456789\n",
+			);
+			driver = createMockTerminal(undefined, {
+				env: { PATH: process.env.PATH, HOME: home },
+			});
+			await expect(
+				driver.readClaudeTranscript?.({
+					path: `.claude/projects/-work-link/${file}`,
+					from: 0,
+					maxBytes: 100,
+				}),
+			).resolves.toBeNull();
+			const from = await driver.readClaudeTranscript?.({
+				path: `.claude/projects/-work-plain/${file}`,
+				from: 3,
+				maxBytes: 4,
+			});
+			expect(from?.bytes.toString()).toBe("3456");
+			expect(from?.start).toBe(3);
+			expect(from?.size).toBe(11);
+			const end = await driver.readClaudeTranscript?.({
+				path: `.claude/projects/-work-plain/${file}`,
+				from: 0,
+				maxBytes: 4,
+				fromEnd: true,
+			});
+			expect(end?.bytes.toString()).toBe("789\n");
+			expect(end?.start).toBe(7);
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
+	});
+
+	test("the mock reads a subagent transcript and refuses paths outside the two patterns", async () => {
+		const home = await mkdtemp(join(tmpdir(), "neo-mock-claude-sub-"));
+		try {
+			const uuid = "11111111-1111-4111-8111-111111111111";
+			const dir = `.claude/projects/-work-demo/${uuid}/subagents`;
+			await mkdir(join(home, dir), { recursive: true });
+			await writeFile(join(home, `${dir}/agent-scout1.jsonl`), "a\n");
+			await writeFile(join(home, "secret.jsonl"), "SECRET\n");
+			await symlink(
+				join(home, "secret.jsonl"),
+				join(home, `${dir}/agent-link.jsonl`),
+			);
+			driver = createMockTerminal(undefined, {
+				env: { PATH: process.env.PATH, HOME: home },
+			});
+			const read = await driver.readClaudeTranscript?.({
+				path: `${dir}/agent-scout1.jsonl`,
+				from: 0,
+				maxBytes: 10,
+			});
+			expect(read?.bytes.toString()).toBe("a\n");
+			await expect(
+				driver.readClaudeTranscript?.({
+					path: `${dir}/agent-link.jsonl`,
+					from: 0,
+					maxBytes: 10,
+				}),
+			).resolves.toBeNull();
+			for (const path of [
+				`${dir}/agent-a;id.jsonl`,
+				`${dir}/agent-.jsonl`,
+				`${dir}/agent-a.meta.json`,
+				".claude/teams/m3t/config.json",
+			])
+				await expect(
+					driver.readClaudeTranscript?.({ path, from: 0, maxBytes: 10 }),
+				).rejects.toMatchObject({ code: "INVALID" });
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
+	});
+
+	test("the mock reads a transcript under its HOME with the same script", async () => {
+		const home = await mkdtemp(join(tmpdir(), "neo-mock-claude-"));
+		try {
+			const uuid = "11111111-1111-4111-8111-111111111111";
+			const path = `.claude/projects/-work-demo/${uuid}.jsonl`;
+			await mkdir(join(home, ".claude/projects/-work-demo"), {
+				recursive: true,
+			});
+			await writeFile(join(home, path), "line one\nline two\n");
+			driver = createMockTerminal(undefined, {
+				env: { PATH: process.env.PATH, HOME: home },
+			});
+			const result = await driver.readClaudeTranscript?.({
+				path,
+				from: 9,
+				maxBytes: 100,
+			});
+			expect(result).toMatchObject({ size: 18, start: 9 });
+			expect(result?.bytes.toString()).toBe("line two\n");
+			await expect(
+				driver.readClaudeTranscript?.({
+					path: `.claude/projects/-work-demo/22222222-2222-4222-8222-222222222222.jsonl`,
+					from: 0,
+					maxBytes: 10,
+				}),
+			).resolves.toBeNull();
+			await expect(
+				driver.readClaudeTranscript?.({
+					path: "/etc/passwd",
+					from: 0,
+					maxBytes: 1,
+				}),
+			).rejects.toMatchObject({ code: "INVALID" });
+		} finally {
+			await rm(home, { recursive: true, force: true });
 		}
 	});
 });

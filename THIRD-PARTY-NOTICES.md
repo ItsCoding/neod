@@ -135,3 +135,15 @@ licensed as their packages say (`pnpm licenses list`); this file lists what is c
 - File: `apps/web/src/features/network/traffic/land-110m.ts`, the 110m land polygons of Natural Earth (https://www.naturalearthdata.com),
   simplified.
 - Licence: public domain (Natural Earth's terms of use: no permission is needed, an attribution is welcome).
+
+## Claude Code (the chat view of terminal sessions)
+
+- neod does not contain, download or redistribute Claude Code. The chat view reads the files Claude Code writes in the login
+  user's `~/.claude` and installs a small plugin of its own (`apps/server/src/claude-view/plugin/`, under the licence of the
+  rest of neod) on a machine with the `claude plugin` commands, only when you press Install in Settings.
+- Test data: `apps/server/src/claude-view/fixtures/` imitates the file formats and the screens of Claude Code 2.1.348 to
+  2.1.353. Most files are written by hand. `fixtures/versions/2.1.353.jsonl` is the transcript of one short run (a prompt and one
+  command) with the ids and folder names replaced, and `fixtures/screens/*.txt` are screens of such runs with the path and
+  version words replaced; they hold the interface texts of Claude Code as drawn on the screen and are used only to test the
+  screen reader. No code of Claude Code is included.
+- Claude and Claude Code are products and trademarks of Anthropic, PBC. neod is not affiliated with or endorsed by Anthropic.

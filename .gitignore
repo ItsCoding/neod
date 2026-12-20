@@ -13,6 +13,8 @@ dist-release/
 .live-build/
 neo-convert.iso
 .claude/
+# the home of a team session that the chat view's tests read: a folder named like Claude Code's own
+!apps/server/src/claude-view/fixtures/team/.claude/
 .codegraph/
 CLAUDE.local.md
 AGENTS.local.md

@@ -1,0 +1,15 @@
+{
+	"agentType": "general-purpose",
+	"description": "nested check",
+	"finished": false,
+	"isBuiltIn": true,
+	"launchedWithDefaults": true,
+	"model": "haiku",
+	"modelNotNamed": false,
+	"pickedEffortModel": "haiku",
+	"requestNonInteractive": false,
+	"requestShape": "plain",
+	"spawnDepth": 2,
+	"toolUseId": "toolu_nested1",
+	"parentAgentId": "a11111111111111111"
+}

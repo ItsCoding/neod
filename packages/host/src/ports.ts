@@ -29,20 +29,24 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
+	ReverseTunnelOptions,
 	RunScriptOptions,
 	RunScriptResult,
 	Tunnel,
 	TunnelOptions,
 } from "./script.js";
 
+export type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 export type { PasteStored, PasteStoreOptions } from "./paste.js";
 export type {
+	ReverseTunnelOptions,
 	RunScriptOptions,
 	RunScriptResult,
 	Tunnel,
@@ -344,8 +348,21 @@ export interface TerminalDriver {
 	 * VS Code server. ssh itself failing (no route, refused key, a changed host key) is a `NeoError`, not a result.
 	 */
 	runScript?(options: RunScriptOptions): Promise<RunScriptResult>;
+	/**
+	 * Reads a byte range of a Claude Code transcript below the login user's home on a target, as raw bytes (the Claude session
+	 * web view). Only a path of the transcript pattern is accepted (`NeoError("INVALID")` before anything runs); null when
+	 * the file does not exist; ssh failing throws like `runScript`.
+	 */
+	readClaudeTranscript?(
+		options: ClaudeReadOptions,
+	): Promise<ClaudeReadResult | null>;
 	/** Forwards a loopback port of this host to a loopback port of a machine (`ssh -N -L`); the host needs none. */
 	openTunnel?(options: TunnelOptions): Promise<Tunnel>;
+	/**
+	 * Makes a unix socket on a machine lead to one of this host (`ssh -N -R`), so a program of the machine's login user can
+	 * reach a neo process that listens here. The forward lives as long as its ssh connection.
+	 */
+	openReverseTunnel?(options: ReverseTunnelOptions): Promise<Tunnel>;
 	/** The current directory of the session's pane (`tmux display -p '#{pane_current_path}'`), or null when it cannot be read. */
 	paneCwd?(id: string, target?: string): Promise<string | null>;
 	/**

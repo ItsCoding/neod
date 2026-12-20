@@ -14,6 +14,10 @@ export const NotificationEvent = z.enum([
 	"backup.repository-unreachable",
 	"backup.check-failed",
 	"icloud.starting",
+	"claude.approval",
+	"claude.waiting",
+	"claude.finished",
+	"claude.failed",
 ]);
 export type NotificationEvent = z.infer<typeof NotificationEvent>;
 export const NOTIFICATION_EVENTS = NotificationEvent.options;
@@ -47,6 +51,31 @@ export const NOTIFICATION_EVENT_LABEL: Record<
 		title: "A scheduled iCloud backup is about to start",
 		hint: "One minute before, so you know the Apple sign-in request that follows is neod's. Push only.",
 	},
+	"claude.approval": {
+		title: "Claude Code needs you",
+		hint: "A session you let neod answer waits for an approval, a question, a plan or a form.",
+	},
+	"claude.waiting": {
+		title: "Claude Code waits for you",
+		hint: "A session shows a permission prompt or a question for 20 seconds while nobody has its chat open. Push only.",
+	},
+	"claude.finished": {
+		title: "Claude Code finished",
+		hint: "A turn of a minute or more ended while nobody had the chat open. Push only.",
+	},
+	"claude.failed": {
+		title: "Claude Code stopped with an error",
+		hint: "A turn ended on a rate limit or another API error. Push only.",
+	},
+};
+
+/** The kinds, grouped by where the owner switches them: the backups card shows `backups`, the Claude card `claude`. */
+export const NOTIFICATION_GROUPS: {
+	backups: NotificationEvent[];
+	claude: NotificationEvent[];
+} = {
+	backups: NOTIFICATION_EVENTS.filter((e) => !e.startsWith("claude.")),
+	claude: NOTIFICATION_EVENTS.filter((e) => e.startsWith("claude.")),
 };
 
 export const NotificationChannel = z.enum(["email", "push"]);
@@ -54,6 +83,20 @@ export type NotificationChannel = z.infer<typeof NotificationChannel>;
 
 /** At most this many messages per channel in one hour; more are held back until the hour allows them. */
 export const NOTIFY_MAX_PER_HOUR = 20;
+/**
+ * Approval pushes (`claude.approval`) have a budget of their own, so a session that asks all the time can neither be starved by
+ * other alerts nor starve them (a backup failure must always get through).
+ */
+export const NOTIFY_APPROVAL_MAX_PER_HOUR = 60;
+/** The event kind whose log keys start with this are counted in the approval budget. */
+export const NOTIFY_APPROVAL_KEY_PREFIX = "claude.approval:";
+/**
+ * The other Claude pushes (waiting, finished, failed) have a third budget: they can neither use up the shared one (a backup
+ * failure must always get through) nor be starved by it. The notifier keeps its own, lower cap on top of this one.
+ */
+export const NOTIFY_CLAUDE_MAX_PER_HOUR = 20;
+/** Log keys of every Claude event start with this; those that are not approvals are counted in the Claude budget. */
+export const NOTIFY_CLAUDE_KEY_PREFIX = "claude.";
 /** A condition that lasts is mentioned again after this long. */
 export const NOTIFY_REMINDER_MS = 24 * 60 * 60 * 1000;
 /** How many log rows the page shows. */

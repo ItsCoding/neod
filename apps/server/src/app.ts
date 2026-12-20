@@ -110,6 +110,15 @@ import { registerReadmeImageRoute } from "./catalog/readme/route.js";
 import { ReadmeService } from "./catalog/readme/service.js";
 import { type CatalogDeps, CatalogService } from "./catalog/service.js";
 import { readRemoteLabels } from "./changelogs/images.js";
+import { readAuditKey } from "./claude-view/approval/audit-key.js";
+import { ApprovalService } from "./claude-view/approval/service.js";
+import { holdLinksWhileOpen } from "./claude-view/bridge/links.js";
+import { createClaudeBridge } from "./claude-view/bridge/services.js";
+import { EventHub } from "./claude-view/events.js";
+import { ClaudeNotifier, type Observation } from "./claude-view/notifier.js";
+import { NotifyLoop } from "./claude-view/notify-loop.js";
+import { ClaudeViewService } from "./claude-view/service.js";
+import { TmuxSender } from "./claude-view/tmux-sender.js";
 import { CLOUDFLARE_API } from "./cloudflare/client.js";
 import { Cloudflared } from "./cloudflare/cloudflared.js";
 import { CloudflareService } from "./cloudflare/service.js";
@@ -1740,6 +1749,192 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		port: config.port ?? 8080,
 		gateway: () => gateway,
 	});
+	// The chat view of terminal sessions that run Claude Code: followers of the transcripts, shared by viewers, polled over the
+	// terminal's own ssh only while a view is open.
+	// The mod sender: the inbox of messages for the Claude sessions, the send policy, the unlock, and the bridge server whose
+	// per-machine sockets the machines' links forward (only while a chat view of the machine is open).
+	const claudeBridge =
+		deps.services?.claudeBridge ??
+		(terminalOn && deps.host.terminal.runScript
+			? createClaudeBridge({
+					db: deps.db,
+					now: deps.clock,
+					run: (options) => {
+						const terminal = deps.host.terminal;
+						if (!terminal.runScript)
+							throw new Error("This host cannot run scripts on a machine");
+						return terminal.runScript(options);
+					},
+				})
+			: undefined);
+	if (claudeBridge) {
+		const sweep = setInterval(() => claudeBridge.inbox.sweep(), 5_000);
+		sweep.unref();
+		app.addHook("onClose", async () => {
+			clearInterval(sweep);
+			await claudeBridge.server.stop();
+		});
+	}
+	// Answering Claude Code's dialogs from the chat view: the arm records, the per-machine approval socket and the inbox. Its link and
+	// hook events come from the event hub below (read lazily: the hub needs the socket of this service first).
+	let claudeEventsRef: EventHub | undefined;
+	let approvalKey: Buffer | undefined;
+	const claudeApprovals =
+		deps.services?.claudeApprovals ??
+		(terminalOn && deps.host.terminal.runScript && claudeBridge
+			? new ApprovalService({
+					run: (options) => {
+						const driver = deps.host.terminal;
+						if (!driver.runScript)
+							throw new Error("This host cannot run scripts on a machine");
+						return driver.runScript(options);
+					},
+					driverTarget: (target) => (target === "host" ? undefined : target),
+					link: {
+						acquire: (target) => claudeEventsRef?.acquire(target) ?? (() => {}),
+						transport: (target) => claudeEventsRef?.transport(target) ?? "off",
+						pluginTrusted: (target) =>
+							claudeEventsRef?.pluginTrusted(target) ?? null,
+					},
+					hookEvents: (target, cb) =>
+						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
+					sendWindow: {
+						isOpen: (owner, id) =>
+							claudeBridge.arms.armedUntil(owner, id) !== null,
+						open: (owner, id) => {
+							claudeBridge.arms.arm(owner, id);
+						},
+						until: (owner, id) => claudeBridge.arms.armedUntil(owner, id),
+					},
+					sessionName: (id) => terminal.get(id)?.name,
+					terminalEnded: (id) => {
+						const session = terminal.get(id);
+						return !session || session.state === "ended";
+					},
+					notify,
+					audit: (row) =>
+						writeAudit(deps.db, deps.clock(), {
+							actor: row.actor ?? "system",
+							action: row.action,
+							target: row.target,
+							...(row.ip !== undefined ? { ip: row.ip } : {}),
+							detail: row.detail,
+						}),
+					// the HMAC key of the audit rows lives in the vault: 32 random bytes made on first use, none without the vault
+					auditKey: () => {
+						approvalKey ??= readAuditKey(secrets);
+						return approvalKey;
+					},
+					clock: deps.clock,
+				})
+			: undefined);
+	if (claudeApprovals)
+		app.addHook("onClose", async () => {
+			await claudeApprovals.stop();
+		});
+	// The hook events of the neo plugin: one link per watched machine, held by the followers of that machine.
+	const claudeEvents =
+		deps.services?.claudeEvents ??
+		(terminalOn
+			? new EventHub({
+					driver: () => deps.host.terminal,
+					...(claudeBridge
+						? {
+								forwards: async (target: string) => [
+									{
+										name: "bridge" as const,
+										localSocket: await claudeBridge.server.listen(target),
+									},
+									...(claudeApprovals
+										? [
+												{
+													name: "approve" as const,
+													localSocket: await claudeApprovals.listen(target),
+												},
+											]
+										: []),
+								],
+							}
+						: {}),
+				})
+			: undefined);
+	claudeEventsRef = claudeEvents;
+	// A message that waits for the mod (held while Claude works) keeps its machine's link open for up to 30 minutes, whether a chat view is open or not.
+	if (claudeBridge && claudeEvents) {
+		const letGo = holdLinksWhileOpen(claudeBridge.inbox, claudeEvents);
+		app.addHook("onClose", async () => letGo());
+	}
+	app.addHook("onClose", async () => claudeEvents?.stop());
+	const claudeView =
+		deps.services?.claudeView ??
+		(terminalOn
+			? new ClaudeViewService({
+					driver: () => deps.host.terminal,
+					...(claudeEvents ? { events: claudeEvents } : {}),
+					...(claudeBridge ? { bridge: claudeBridge.inbox } : {}),
+				})
+			: undefined);
+	app.addHook("onClose", async () => claudeView?.stop());
+	// Without the mod, a message is typed into the pane (the tmux route): one worker per pane, started by the sender and by the view.
+	const claudeTmux =
+		deps.services?.claudeTmux ??
+		(claudeBridge && claudeView && claudeEvents && deps.host.terminal.runScript
+			? new TmuxSender({
+					inbox: claudeBridge.inbox,
+					service: claudeView,
+					driver: () => deps.host.terminal,
+					hub: claudeEvents,
+					now: deps.clock,
+				})
+			: undefined);
+	if (claudeBridge && claudeView && claudeTmux) {
+		claudeView.enableTmuxRoute();
+		claudeBridge.sender.setTmux(claudeTmux);
+		app.addHook("onClose", async () => claudeTmux.stop());
+	}
+	// Push for Claude Code: a waiting prompt, a long turn that finished or a turn that failed. One look per machine with running
+	// sessions and the plugin's events; nothing is looked at while push is not set up (no device, or every Claude switch off).
+	if (
+		terminalOn &&
+		claudeView &&
+		deps.host.terminal.runScript &&
+		deps.host.terminal.readClaudeTranscript
+	) {
+		const driver = deps.host.terminal;
+		const claudeKinds = [
+			"claude.waiting",
+			"claude.finished",
+			"claude.failed",
+		] as const;
+		// the notifier asks the loop for a fresh look before it says that a prompt waits (the loop is made right after it)
+		let confirmWaiting: ((o: Observation) => Promise<boolean>) | undefined;
+		const notifyLoop = new NotifyLoop({
+			notifier: new ClaudeNotifier({
+				notify,
+				watched: (target, id) => claudeView.watched(target, id),
+				approvalPending: (target, session) =>
+					claudeApprovals?.hasPending(target, session) ?? false,
+				confirmWaiting: (o) => confirmWaiting?.(o) ?? Promise.resolve(true),
+			}),
+			roster: claudeView.roster,
+			...(claudeEvents ? { events: claudeEvents } : {}),
+			sessions: () => terminal.list(),
+			// a machine with terminal access set up; container shells and unknown targets have no chat view
+			isMachine: async (target) =>
+				config.features.includes("terminal.vms") &&
+				terminalTargets?.userOf(target) !== undefined,
+			enabled: () =>
+				notify.deviceCount() > 0 && claudeKinds.some((k) => notify.eventOn(k)),
+			read: (options) => {
+				if (!driver.readClaudeTranscript)
+					throw new Error("This host cannot read transcripts");
+				return driver.readClaudeTranscript(options);
+			},
+		});
+		confirmWaiting = (o) => notifyLoop.confirmWaiting(o);
+		notifyLoop.start();
+		app.addHook("onClose", async () => notifyLoop.stop());
+	}
 	// "Open in VS Code": code-server on the machine of a terminal session, published as a desktop-only gateway route.
 	let vscode = deps.services?.vscode;
 	if (!vscode && terminalOn && config.features.includes("vscode")) {
@@ -2579,6 +2774,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		speedtest,
 		lan,
 		vscode,
+		claudeView,
+		claudeEvents,
+		claudeBridge,
+		claudeApprovals,
+		claudeTmux,
 		notes: notesOn ? notes : undefined,
 		wallpaper,
 		desktop,
