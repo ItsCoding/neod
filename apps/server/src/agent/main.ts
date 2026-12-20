@@ -1,0 +1,89 @@
+import { readFile } from "node:fs/promises";
+import { hostname } from "node:os";
+import { createRealHelper } from "@neo/host";
+import { AgentHello, type HelperOp } from "@neo/shared";
+import {
+	readRunningRelease,
+	releaseRootOfModule,
+} from "../updates/releases.js";
+import {
+	type AgentHelper,
+	createAgentOps,
+	hashMachineId,
+	readBoxInfo,
+	realInfoSources,
+} from "./ops.js";
+import { runAgentSession } from "./session.js";
+
+/**
+ * neo-agent: what box 1 runs on a box through ssh. The box's sshd forces this program for box 1's control key, as the user `neo`,
+ * one process per session; box 1's protocol lines arrive on stdin and the answers leave on stdout (src/agent/session.ts). Nothing
+ * here listens on a port, and nothing but the table of operations in @neo/shared can be asked of it. stderr is for diagnostics:
+ * never an argument, a result or the message of an error.
+ *
+ * NEO_AGENT_RELEASE and NEO_AGENT_MACHINE_ID exist for tests and dev mode, where the agent runs as a local child process.
+ */
+
+const log = (line: string): void => {
+	process.stderr.write(`neo-agent: ${line}\n`);
+};
+
+async function machineId(): Promise<string> {
+	const fromEnv = process.env.NEO_AGENT_MACHINE_ID;
+	if (fromEnv) return fromEnv;
+	try {
+		return (await readFile("/etc/machine-id", "utf8")).trim();
+	} catch {
+		return hostname();
+	}
+}
+
+/** The helper client is only loaded when a helper operation is asked for (none is allowed yet). */
+const helper: AgentHelper = {
+	async call(op, args, opts) {
+		const client = createRealHelper();
+		return await client.call(op as HelperOp, args as never, {
+			signal: opts.signal,
+			onProgress: opts.onProgress as never,
+		});
+	},
+};
+
+async function main(): Promise<number> {
+	const release =
+		process.env.NEO_AGENT_RELEASE ??
+		readRunningRelease(releaseRootOfModule(), "0.0.0", "/nonexistent").version;
+	const hello = AgentHello.parse({
+		v: 1,
+		release,
+		machineId: hashMachineId(await machineId()),
+		role: "worker",
+	});
+	process.stdout.on("error", () => {
+		// box 1 is gone; the session notices through its own listener
+	});
+	const end = await runAgentSession({
+		input: process.stdin,
+		output: process.stdout,
+		hello,
+		ops: createAgentOps({
+			info: () => readBoxInfo(realInfoSources),
+			now: Date.now,
+			helper,
+		}),
+		log,
+	});
+	// everything written is out before the process leaves
+	await new Promise<void>((resolve) =>
+		process.stdout.write("", () => resolve()),
+	);
+	return end.code;
+}
+
+main().then(
+	(code) => process.exit(code),
+	(error: unknown) => {
+		log(`failed (${error instanceof Error ? error.name : typeof error})`);
+		process.exit(1);
+	},
+);
