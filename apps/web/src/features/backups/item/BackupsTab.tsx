@@ -3,6 +3,7 @@ import type {
 	BackupRunView,
 	RestorePointView,
 } from "@neo/shared";
+import { useEffect, useRef } from "react";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
@@ -117,6 +118,23 @@ export function BackupsTab({
 		{ running: item.running },
 	);
 	const points = usePoints(item.id);
+	// A backup is called pruned only while the list of restore points can be read: when it cannot, the page says so below and
+	// does not call anything pruned (what the server knew from an earlier look is not shown as a fact).
+	const prunedNow = (run: BackupRunView): boolean =>
+		run.pruned && !points.isError;
+	// The server judges each run by the list it read for the points. The runs may have been asked for before that list was read
+	// (both start together), and a request that is in flight is not asked again by an invalidation: once the runs are in, ask
+	// once more for each list that was read.
+	const askedFor = useRef(0);
+	const { isFetching, refetch } = runs;
+	const pointsAt = points.isSuccess ? points.dataUpdatedAt : 0;
+	const haveRuns = runs.data !== undefined;
+	useEffect(() => {
+		if (pointsAt === 0 || isFetching || !haveRuns) return;
+		if (pointsAt <= askedFor.current) return;
+		askedFor.current = pointsAt;
+		void refetch();
+	}, [pointsAt, haveRuns, isFetching, refetch]);
 	if (runs.isError)
 		return (
 			<LoadError
@@ -193,7 +211,7 @@ export function BackupsTab({
 						{day.runs.map((run) => {
 							const result = resultFilterOf(run);
 							const point =
-								result === "done" && !run.pruned
+								result === "done" && !prunedNow(run)
 									? pointOfRun(run, points.data ?? [])
 									: undefined;
 							const pointId = point?.pointId;
@@ -279,7 +297,7 @@ export function BackupsTab({
 											{run.trigger === "pre-update" ? (
 												<Badge kind="outline">Before an update</Badge>
 											) : null}
-											{result === "done" && run.pruned ? (
+											{result === "done" && prunedNow(run) ? (
 												<Badge kind="outline">Pruned, cannot be restored</Badge>
 											) : null}
 										</div>
