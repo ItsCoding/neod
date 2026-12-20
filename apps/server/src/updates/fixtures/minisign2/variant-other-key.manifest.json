@@ -1,0 +1,17 @@
+{
+  "format": "neo-release",
+  "v": 1,
+  "channel": "release",
+  "version": "9.9.9",
+  "arch": "amd64",
+  "file": "neo-9.9.9-linux-amd64.tar.gz",
+  "sha256": "26ec4fb0d1f242757ee5e6cbdb8e99d9fecae754313f68243f8643cf4bd170a2",
+  "size": 40,
+  "unpackedBytes": 4096,
+  "published": "2026-12-20T03:00:00Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "security": false,
+  "minFrom": "0.0.0",
+  "migrations": 1,
+  "notes": "Test vector for the release channel.\n"
+}

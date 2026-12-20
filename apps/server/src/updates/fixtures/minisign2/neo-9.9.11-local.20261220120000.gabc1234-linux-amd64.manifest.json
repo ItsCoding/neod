@@ -1,0 +1,17 @@
+{
+  "format": "neo-release",
+  "v": 1,
+  "channel": "local",
+  "version": "9.9.11-local.20261220120000.gabc1234",
+  "arch": "amd64",
+  "file": "neo-9.9.11-local.20261220120000.gabc1234-linux-amd64.tar.gz",
+  "sha256": "4b0b282c83e801a5fd245a2dd1457580e2ed94d1c5f169ea9ce4b3e468f1f40d",
+  "size": 71,
+  "unpackedBytes": 4096,
+  "published": "2026-12-20T03:00:00Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "security": false,
+  "minFrom": "0.0.0",
+  "migrations": 1,
+  "notes": "Test vector for the local channel.\n"
+}
