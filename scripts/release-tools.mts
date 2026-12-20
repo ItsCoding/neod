@@ -13,6 +13,10 @@
 //   node scripts/release-tools.mts nightly-cleanup --keep <N> --releases <file>
 //       The tags of the nightlies older than the newest N. Only pre-releases whose tag is exactly v<nightly version> count, so a
 //       release or a beta is never listed.
+//   node scripts/release-tools.mts comment --manifest <file>
+//       The trusted comment to sign for a manifest (channel, version, arch, file; the same text the verifiers compare with).
+//   node scripts/release-tools.mts field --manifest <file> --field <channel|version|arch|file|sha256|size|notes>
+//       One field of a manifest, as text.
 //
 // <releases file> is the output of `gh release list --json tagName,isDraft,isPrerelease`.
 import { readFileSync } from "node:fs";
@@ -20,6 +24,8 @@ import {
 	channelOf,
 	compareRelease,
 	nightlyVersion,
+	releaseComment,
+	tarballName,
 } from "../packages/shared/src/release-version.ts";
 
 interface ReleaseEntry {
@@ -156,6 +162,52 @@ switch (command) {
 			.filter((r) => !r.isDraft && r.isPrerelease && r.channel === "nightly")
 			.sort(newestFirst);
 		for (const old of nightlies.slice(keep)) console.log(old.tag);
+		break;
+	}
+	case "comment":
+	case "field": {
+		let m: Record<string, unknown>;
+		try {
+			m = JSON.parse(readFileSync(need(opts, "manifest"), "utf8"));
+		} catch {
+			fail("cannot read the manifest");
+		}
+		const { channel, version, arch, file } = m;
+		if (
+			typeof version !== "string" ||
+			typeof channel !== "string" ||
+			channelOf(version) !== channel ||
+			(arch !== "amd64" && arch !== "arm64") ||
+			file !== tarballName(version, arch)
+		) {
+			fail(
+				"the manifest does not name a channel, version, arch and file that agree",
+			);
+		}
+		if (command === "comment") {
+			console.log(
+				releaseComment({ channel: channel as "release", version, arch, file }),
+			);
+			break;
+		}
+		const name = need(opts, "field");
+		if (
+			![
+				"channel",
+				"version",
+				"arch",
+				"file",
+				"sha256",
+				"size",
+				"notes",
+			].includes(name)
+		) {
+			fail("unknown manifest field");
+		}
+		const value = m[name];
+		if (typeof value !== "string" && typeof value !== "number")
+			fail("the manifest field is missing");
+		process.stdout.write(`${value}${name === "notes" ? "" : "\n"}`);
 		break;
 	}
 	default:

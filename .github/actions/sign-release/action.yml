@@ -1,0 +1,141 @@
+# Signs the manifest of a release build with a minisign 2.0.1 SLH-DSA key and checks the result before anything is published
+# (spec 3.6 "sign-release"). Used by the two publish jobs only (release.yml, nightly.yml); those jobs run no `pnpm install` and no
+# build, so nothing from the dependency tree shares a machine with the key. The caller checks the repository out and sets Node up
+# first (scripts/release-tools.mts and scripts/verify-release.mts run under Node's type stripping, no dependencies), and downloads
+# the build's artifacts into `dir`.
+#
+# What it does, in order: re-checks the tarball's hash and size against its manifest; installs minisign 2.0.1 from the pinned
+# release tarball (never apt: Ubuntu's 0.11 cannot read SLH-DSA keys); writes the secret key with umask 077; signs the manifest
+# with the trusted comment built from the manifest (the password goes in through stdin from the printf builtin, so it is in no
+# command line); removes the key in an `always()` step; checks the signature with `minisign -V` AND neod's own verifier
+# (scripts/verify-release.mts, with the key folder the hosts get); attests the provenance of tarball and manifest.
+# Every value of the caller reaches the shell through `env:`, never through `${{ }}` inside a script.
+
+name: Sign release
+description: Signs the manifest of a release build and cross-checks it with minisign and with neod's verifier
+
+inputs:
+  version:
+    description: The version of the build (the files are neo-<version>-linux-<arch>.*)
+    required: true
+  arch:
+    description: The architecture of the build
+    default: amd64
+  channels:
+    description: The channels this key may sign here, separated by spaces (a manifest of another channel is refused before signing)
+    required: true
+  secret-key:
+    description: The minisign secret key file (with or without its `untrusted comment:` line)
+    required: true
+  password:
+    description: The password of the secret key
+    required: true
+  key-comment:
+    description: The untrusted comment line to add when the stored secret lacks one
+    default: neod secret key
+  public-key:
+    description: Path of the public key of the signing key, in this repository
+    required: true
+  dir:
+    description: The folder with the build's tarball and manifest
+    default: dist-release
+
+runs:
+  using: composite
+  steps:
+    - name: Check the build again
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ARCH: ${{ inputs.arch }}
+        DIR: ${{ inputs.dir }}
+        CHANNELS: ${{ inputs.channels }}
+      run: |
+        set -euo pipefail
+        [[ "$VERSION" =~ ^[0-9A-Za-z.-]{1,80}$ ]] || { echo "The version has an unexpected form." >&2; exit 1; }
+        [[ "$ARCH" =~ ^(amd64|arm64)$ ]] || { echo "The arch has an unexpected form." >&2; exit 1; }
+        tarball="$DIR/neo-$VERSION-linux-$ARCH.tar.gz"
+        manifest="$DIR/neo-$VERSION-linux-$ARCH.manifest.json"
+        test -f "$tarball" && test -f "$manifest"
+        want_sha="$(node scripts/release-tools.mts field --manifest "$manifest" --field sha256)"
+        want_size="$(node scripts/release-tools.mts field --manifest "$manifest" --field size)"
+        channel="$(node scripts/release-tools.mts field --manifest "$manifest" --field channel)"
+        got_sha="$(sha256sum "$tarball" | cut -d ' ' -f 1)"
+        got_size="$(stat -c %s "$tarball")"
+        [ "$got_sha" = "$want_sha" ] || { echo "The tarball does not match the SHA-256 of its manifest." >&2; exit 1; }
+        [ "$got_size" = "$want_size" ] || { echo "The tarball does not match the size of its manifest." >&2; exit 1; }
+        case " $CHANNELS " in
+          *" $channel "*) ;;
+          *) echo "This key may not sign a build of the channel $channel." >&2; exit 1 ;;
+        esac
+        # The tarball is listed in SHA256SUMS the way sha256sum -c wants it.
+        (cd "$DIR" && grep -F -- "  neo-$VERSION-linux-$ARCH.tar.gz" SHA256SUMS | sha256sum -c -)
+
+    - name: Install minisign 2.0.1
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir="$RUNNER_TEMP/minisign"
+        mkdir -p "$dir"
+        cd "$dir"
+        curl -fsSLo minisign-2.0.1-linux.tar.gz https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+        echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  minisign-2.0.1-linux.tar.gz" | sha256sum -c -
+        tar -xzf minisign-2.0.1-linux.tar.gz minisign-linux/x86_64/minisign
+        test "$(./minisign-linux/x86_64/minisign -v)" = "minisign 2.0.1"
+        echo "MINISIGN=$dir/minisign-linux/x86_64/minisign" >> "$GITHUB_ENV"
+
+    - name: Write the signing key
+      shell: bash
+      env:
+        MINISIGN_SECRET_KEY: ${{ inputs.secret-key }}
+        KEY_COMMENT: ${{ inputs.key-comment }}
+      run: |
+        set -eu
+        umask 077
+        key="$RUNNER_TEMP/signing.key"
+        first_line="${MINISIGN_SECRET_KEY%%$'\n'*}"
+        case "$first_line" in
+          "untrusted comment:"*) printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key" ;;
+          *) { printf 'untrusted comment: %s\n' "$KEY_COMMENT"; printf '%s\n' "$MINISIGN_SECRET_KEY"; } > "$key" ;;
+        esac
+
+    - name: Sign the manifest
+      shell: bash
+      env:
+        MINISIGN_PASSWORD: ${{ inputs.password }}
+        VERSION: ${{ inputs.version }}
+        ARCH: ${{ inputs.arch }}
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        manifest="$DIR/neo-$VERSION-linux-$ARCH.manifest.json"
+        comment="$(node scripts/release-tools.mts comment --manifest "$manifest")"
+        # minisign 2.0.1 reads the password from stdin when stdin is not a terminal; printf is a builtin, so the password is
+        # in no command line.
+        printf '%s\n' "$MINISIGN_PASSWORD" | "$MINISIGN" -S -s "$RUNNER_TEMP/signing.key" -m "$manifest" -x "$manifest.minisig2" -t "$comment"
+
+    - name: Remove the signing key
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/signing.key"
+
+    - name: Check the signature with minisign and with neod's verifier
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        ARCH: ${{ inputs.arch }}
+        DIR: ${{ inputs.dir }}
+        PUBLIC_KEY: ${{ inputs.public-key }}
+      run: |
+        set -euo pipefail
+        tarball="$DIR/neo-$VERSION-linux-$ARCH.tar.gz"
+        manifest="$DIR/neo-$VERSION-linux-$ARCH.manifest.json"
+        "$MINISIGN" -V -p "$PUBLIC_KEY" -m "$manifest" -x "$manifest.minisig2"
+        node scripts/verify-release.mts --keys install/update/keys "$manifest" "$manifest.minisig2" "$tarball"
+
+    - name: Attest the provenance
+      uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      with:
+        subject-path: |
+          ${{ inputs.dir }}/neo-${{ inputs.version }}-linux-${{ inputs.arch }}.tar.gz
+          ${{ inputs.dir }}/neo-${{ inputs.version }}-linux-${{ inputs.arch }}.manifest.json

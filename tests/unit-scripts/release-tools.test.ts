@@ -245,6 +245,78 @@ describe("newest-nightly, nightly-version, nightly-cleanup", () => {
 	});
 });
 
+describe("comment and field", () => {
+	const manifestFile = (extra: Record<string, unknown> = {}): string => {
+		const file = join(work, `manifest-${counter++}.json`);
+		writeFileSync(
+			file,
+			JSON.stringify({
+				channel: "beta",
+				version: "1.4.0-rc.1",
+				arch: "amd64",
+				file: "neo-1.4.0-rc.1-linux-amd64.tar.gz",
+				sha256: "a".repeat(64),
+				size: 1234,
+				notes: "## Notes\n\nline\n",
+				...extra,
+			}),
+		);
+		return file;
+	};
+
+	test("comment is the text the verifiers compare with", () => {
+		const r = tools(["comment", "--manifest", manifestFile()]);
+		expect(r.status, r.err).toBe(0);
+		expect(r.out).toBe(
+			"neo-release format=1 channel=beta version=1.4.0-rc.1 arch=amd64 file=neo-1.4.0-rc.1-linux-amd64.tar.gz",
+		);
+	});
+
+	test("field prints one field; notes without an added line end", () => {
+		const file = manifestFile();
+		expect(tools(["field", "--manifest", file, "--field", "version"]).out).toBe(
+			"1.4.0-rc.1",
+		);
+		expect(tools(["field", "--manifest", file, "--field", "size"]).out).toBe(
+			"1234",
+		);
+		const notes = spawnSync(
+			process.execPath,
+			[SCRIPT, "field", "--manifest", file, "--field", "notes"],
+			{
+				encoding: "utf8",
+			},
+		);
+		expect(notes.stdout).toBe("## Notes\n\nline\n");
+		expect(
+			tools(["field", "--manifest", file, "--field", "commit"]).status,
+		).toBe(1);
+		expect(
+			tools(["field", "--manifest", file, "--field", "unpackedBytes"]).status,
+		).toBe(1);
+	});
+
+	test("a manifest whose channel, version, arch and file disagree gives neither", () => {
+		for (const bad of [
+			{ channel: "release" },
+			{ arch: "arm64" },
+			{ file: "neo-1.4.0-rc.2-linux-amd64.tar.gz" },
+			{ version: "1.4" },
+		]) {
+			expect(tools(["comment", "--manifest", manifestFile(bad)]).status).toBe(
+				1,
+			);
+			expect(
+				tools(["field", "--manifest", manifestFile(bad), "--field", "version"])
+					.status,
+			).toBe(1);
+		}
+		expect(
+			tools(["comment", "--manifest", join(work, "none.json")]).status,
+		).toBe(1);
+	});
+});
+
 describe("calls", () => {
 	test("an unknown command, a missing option and a bad file fail", () => {
 		expect(tools(["frobnicate"]).status).toBe(1);
