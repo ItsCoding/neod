@@ -1118,6 +1118,23 @@ describe("randomBufferName", () => {
 		expect(randomBufferName()).toMatch(BUFFER_NAME);
 		expect(randomBufferName()).not.toBe(randomBufferName());
 	});
+
+	it("gives every character the same chance: each byte value maps onto the alphabet evenly", () => {
+		// 64 names take 768 bytes: three full runs of 0..255, so an unbiased mapping counts every character equally.
+		let next = 0;
+		const counted = new Map<string, number>();
+		for (let n = 0; n < 64; n++) {
+			const name = randomBufferName((size) =>
+				Buffer.from(Array.from({ length: size }, () => next++ % 256)),
+			);
+			expect(name).toMatch(BUFFER_NAME);
+			for (const ch of name.slice("neo-cv-".length))
+				counted.set(ch, (counted.get(ch) ?? 0) + 1);
+		}
+		expect(next).toBe(768);
+		expect(counted.size).toBe(32);
+		expect(new Set(counted.values())).toEqual(new Set([24]));
+	});
 });
 
 const keyInput = {

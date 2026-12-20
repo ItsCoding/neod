@@ -53,16 +53,20 @@ export interface TmuxIo {
 	bufferName(): string;
 }
 
-const BUFFER_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+/**
+ * 32 characters, all within [a-z0-9]. A power of two, so `byte & 31` maps the 256 byte values onto them evenly; a
+ * 36-character alphabet cannot (256 is not a multiple of 36, and the first characters would come up more often).
+ */
+const BUFFER_CHARS = "abcdefghijklmnopqrstuvwxyz234567";
 
-/** `neo-cv-` + 12 characters of [a-z0-9] from `random` (default: node's CSPRNG). */
+/** `neo-cv-` + 12 characters of [a-z0-9] from `random` (default: node's CSPRNG), each drawn without bias. */
 export function randomBufferName(
 	random: (size: number) => Buffer = randomBytes,
 ): string {
 	const bytes = random(12);
 	let name = "neo-cv-";
 	for (let i = 0; i < 12; i++)
-		name += BUFFER_CHARS[(bytes[i] ?? 0) % BUFFER_CHARS.length];
+		name += BUFFER_CHARS.charAt((bytes[i] ?? 0) & 31);
 	return name;
 }
 
