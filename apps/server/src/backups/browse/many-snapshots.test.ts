@@ -44,7 +44,7 @@ describe("fifty backups of one item", () => {
 
 		expect(notPruned(item.id)).toEqual([]);
 		const view = rig.items.list().find((i) => i.id === item.id);
-		expect(view?.lastBackup).not.toBeNull();
+		expect(view?.newest).not.toBeNull();
 
 		const listing = await rig.browse.browse({
 			id: item.id,
