@@ -23,11 +23,11 @@ import {
 	passwordOf,
 } from "../../backups/docker/job-deps.js";
 import {
-	parseSnapshots,
 	parseSummary,
 	type ResticSetup,
 	resticFailure,
 	resticRun,
+	resticSnapshots,
 	stackTag,
 } from "../../backups/docker/restic.js";
 import {
@@ -570,15 +570,16 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 				};
 			}
 			try {
-				const listed = await resticRun(
+				// a list that cannot be read throws: nothing is forgotten on it, and the note below says so
+				const listed = await resticSnapshots(
 					setup,
-					["snapshots", "--tag", stackTag(p.stack)],
-					{ json: true, readOnlyRepo: true, signal: ctx.signal },
+					["--tag", stackTag(p.stack)],
+					{
+						signal: ctx.signal,
+					},
 				);
-				if (listed.code !== 0)
-					throw new Error(resticFailure(listed.lines, listed.code));
 				// the safety copies of auto-update are not this policy's to forget
-				const snapshots = parseSnapshots(listed.lines).filter(
+				const snapshots = listed.filter(
 					(s) => !s.tags.includes(PRE_UPDATE_TAG),
 				);
 				const keep = selectToKeep(

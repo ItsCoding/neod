@@ -23,10 +23,12 @@ import {
 } from "@neo/shared";
 import Database from "better-sqlite3";
 import {
-	parseSnapshots,
 	type ResticSetup,
 	resticFailure,
 	resticRun,
+	resticSnapshots,
+	type Snapshot,
+	SnapshotListError,
 } from "../backups/docker/restic.js";
 import { stampOf } from "../backups/docker/service.js";
 import {
@@ -406,16 +408,21 @@ export async function restoreSelf(
 			io.err(resticFailure(probe.lines, probe.code));
 			return X.noRepo;
 		}
-		const listed = await resticRun(
-			setup,
-			["snapshots", "--tag", itemTag(NEO_ITEM_ID)],
-			{ readOnlyRepo: true, json: true },
-		);
-		if (listed.code !== 0) {
-			io.err(resticFailure(listed.lines, listed.code));
-			return X.noRepo;
+		let listed: Snapshot[];
+		try {
+			listed = await resticSnapshots(setup, ["--tag", itemTag(NEO_ITEM_ID)]);
+		} catch (error) {
+			// restic's own failure is a repository that cannot be opened; a list that cannot be read says nothing about the backups in it
+			if (error instanceof SnapshotListError && error.reason === "restic") {
+				io.err(error.message);
+				return X.noRepo;
+			}
+			io.err(
+				`The list of backups in this repository could not be read: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			return X.failed;
 		}
-		const mine = parseSnapshots(listed.lines)
+		const mine = listed
 			.filter(
 				(s) =>
 					s.tags.includes(itemTag(NEO_ITEM_ID)) &&

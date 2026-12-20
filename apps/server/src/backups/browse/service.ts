@@ -16,7 +16,12 @@ import type { Db } from "../../db/open.js";
 import { isNeoState } from "../../jobs/kinds/volume-backup.js";
 import type { StackRow } from "../../stacks/store.js";
 import { checkBind } from "../docker/binds.js";
-import { parseSnapshots, resticFailure, resticRun } from "../docker/restic.js";
+import {
+	resticFailure,
+	resticRun,
+	resticSnapshots,
+	SnapshotListError,
+} from "../docker/restic.js";
 import type { DockerBackupService } from "../docker/service.js";
 import {
 	checkHostFolder,
@@ -315,17 +320,18 @@ export class BrowseService {
 		try {
 			const ix = await this.indexes();
 			if (!ix) return;
-			const out = await resticRun(
-				await this.d.restic.resticSetup(),
-				["snapshots"],
-				{
-					readOnlyRepo: true,
-					json: true,
+			let listed: Awaited<ReturnType<typeof resticSnapshots>>;
+			try {
+				listed = await resticSnapshots(await this.d.restic.resticSetup(), [], {
 					signal: AbortSignal.timeout(LIST_MS),
-				},
-			);
-			if (out.code !== 0) return;
-			const ids = new Set(parseSnapshots(out.lines).map((s) => s.id));
+				});
+			} catch (error) {
+				// restic itself failed: try again in an hour; a list that could not be read is reported, and nothing is removed
+				if (error instanceof SnapshotListError && error.reason === "restic")
+					return;
+				throw error;
+			}
+			const ids = new Set(listed.map((s) => s.id));
 			// an empty answer is more likely a failure than a repository without any backup: nothing is removed on it
 			if (ids.size > 0) ix.idx.prune({ repo: ix.repo, ids });
 		} catch (error) {

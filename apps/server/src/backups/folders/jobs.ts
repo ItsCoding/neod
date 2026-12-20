@@ -19,12 +19,12 @@ import {
 } from "../docker/job-deps.js";
 import {
 	itemForgetArgs,
-	parseSnapshots,
 	parseSummary,
 	type ResticSetup,
 	resticFailure,
 	resticLabels,
 	resticRun,
+	resticSnapshot,
 } from "../docker/restic.js";
 import { copyRoomProblem, restoreAreaProblem, spaceDepsOf } from "../space.js";
 import { ASIDE_EXCLUDE, ASIDE_PREFIX, ASIDE_SCRIPT } from "./aside.js";
@@ -250,14 +250,9 @@ export function createFolderRestoreJob(getDeps: () => BackupJobDeps) {
 			});
 			if (probe.code !== 0)
 				throw new Error(resticFailure(probe.lines, probe.code));
-			const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
-				readOnlyRepo: true,
-				json: true,
+			const snap = await resticSnapshot(setup, p.snapshotId, {
 				signal: ctx.signal,
 			});
-			const snap = parseSnapshots(listed.lines)[0];
-			if (listed.code !== 0 || !snap)
-				throw new Error("the backup to restore from is not in the repository");
 			if (!snap.tags.includes(itemTag(p.itemId)))
 				throw new Error("the backup does not belong to this item");
 			// what the backup left out by pattern is not restored, so what is there for it must not be moved

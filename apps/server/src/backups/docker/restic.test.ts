@@ -10,14 +10,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunOnceSpec } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type FakeSnapshot, realSnapshotEntry } from "./mock-restic.js";
 import {
-	parseSnapshots,
+	parseSnapshotList,
 	parseSummary,
 	RESTIC_LABELS,
 	type ResticSetup,
 	resticFailure,
 	resticRun,
+	resticSnapshot,
+	resticSnapshots,
 	SERVER_LABEL,
+	SNAPSHOT_LIST_MAX_BYTES,
+	SNAPSHOT_NOT_THERE,
+	SnapshotListError,
 	stackTag,
 } from "./restic.js";
 
@@ -307,9 +313,8 @@ describe("restic output", () => {
 				paths: ["/data/v"],
 				excludes: ["*.tmp"],
 			},
-			{ id: "bad", time: "not a time" },
 		]);
-		expect(parseSnapshots(["using temporary cache", one])).toEqual([
+		expect(parseSnapshotList(`using temporary cache\n${one}\n`)).toEqual([
 			{
 				id: "a".repeat(64),
 				time: Date.parse("2027-01-15T08:00:00.123Z"),
@@ -318,9 +323,23 @@ describe("restic output", () => {
 				excludes: ["*.tmp"],
 			},
 		]);
-		expect(parseSnapshots(["null"])).toEqual([]);
-		expect(parseSnapshots(["[not json"])).toEqual([]);
-		expect(parseSnapshots([])).toEqual([]);
+		expect(parseSnapshotList("null\n")).toEqual([]);
+	});
+
+	test("a list that cannot be read is an error, never an empty list", () => {
+		for (const text of [
+			"",
+			"using temporary cache\n",
+			"[not json",
+			'{"message_type":"error"}',
+			// an entry that is no snapshot
+			JSON.stringify([{ id: "bad", time: "not a time" }]),
+			// a list that was cut
+			JSON.stringify([
+				{ id: "a".repeat(64), time: "2027-01-15T08:00:00Z" },
+			]).slice(0, -5),
+		])
+			expect(() => parseSnapshotList(text), text).toThrow(SnapshotListError);
 	});
 
 	test("backup summary comes from the last summary message", () => {
@@ -359,5 +378,115 @@ describe("restic output", () => {
 			"restic stopped with code 12",
 		);
 		expect(resticFailure(["Fatal: x".padEnd(900, "y")], 1).length).toBe(300);
+	});
+});
+
+describe("the list of snapshots", () => {
+	const snapshot = (n: number): FakeSnapshot => ({
+		id: String(n).padStart(8, "0").padEnd(64, "ab"),
+		time: Date.parse("2027-01-15T08:00:00Z") + n * 60_000,
+		tags: ["neo", stackTag("app"), "item:x"],
+		paths: ["/data/v"],
+	});
+	/** A restic that prints these lines and ends with `code`. */
+	const printing = (lines: string[], code = 0): ResticSetup => ({
+		...setup,
+		docker: {
+			async runOnce(spec) {
+				for (const line of lines) spec.onLine(line);
+				return { code };
+			},
+		},
+	});
+	const listOf = (n: number): string =>
+		JSON.stringify(
+			Array.from({ length: n }, (_, i) => realSnapshotEntry(snapshot(i + 1))),
+		);
+
+	test("an entry of restic is longer than 700 characters, so three of them do not fit the 2000 characters resticRun keeps", async () => {
+		const line = listOf(3);
+		expect(line.length).toBeGreaterThan(2000);
+		const kept = await resticRun(printing([line]), ["snapshots"], {
+			json: true,
+		});
+		expect(kept.lines[0]?.length).toBe(2000);
+	});
+
+	test("the whole list is read, however long the line", async () => {
+		const got = await resticSnapshots(printing([listOf(50)]), []);
+		expect(got.map((s) => s.id)).toEqual(
+			Array.from({ length: 50 }, (_, i) => snapshot(i + 1).id),
+		);
+		expect(got[0]).toMatchObject({
+			tags: ["neo", "stack:app", "item:x"],
+			bytes: 734_003_200,
+			addedBytes: 1_048_576,
+		});
+	});
+
+	test("none is an empty list; restic failing, a cut line and no list at all are errors", async () => {
+		expect(await resticSnapshots(printing(["null"]), [])).toEqual([]);
+		await expect(
+			resticSnapshots(
+				printing(["Fatal: wrong password or no key found"], 1),
+				[],
+			),
+		).rejects.toMatchObject({
+			reason: "restic",
+			message: "The repository password does not open this repository",
+		});
+		await expect(
+			resticSnapshots(printing([listOf(3).slice(0, 1500)]), []),
+		).rejects.toMatchObject({ reason: "unreadable" });
+		await expect(
+			resticSnapshots(printing(["something else"]), []),
+		).rejects.toBeInstanceOf(SnapshotListError);
+		// an output over the cap is cut, and a cut list is not read
+		await expect(
+			resticSnapshots(
+				printing([`[${"x".repeat(SNAPSHOT_LIST_MAX_BYTES)}]`]),
+				[],
+			),
+		).rejects.toMatchObject({ reason: "unreadable" });
+	});
+
+	test("one snapshot: not there says what the jobs always said, a list that cannot be read says its own", async () => {
+		const one = await resticSnapshot(printing([listOf(1)]), snapshot(1).id);
+		expect(one.id).toBe(snapshot(1).id);
+		await expect(
+			resticSnapshot(printing(["null"]), "feedface"),
+		).rejects.toThrow(SNAPSHOT_NOT_THERE);
+		await expect(
+			resticSnapshot(printing(["Fatal: no matching ID found"], 1), "feedface"),
+		).rejects.toThrow(SNAPSHOT_NOT_THERE);
+		await expect(
+			resticSnapshot(printing([listOf(1).slice(0, 300)]), snapshot(1).id),
+		).rejects.not.toThrow(SNAPSHOT_NOT_THERE);
+	});
+
+	test("it reads the repository without taking its lock", async () => {
+		const asked: string[][] = [];
+		const s: ResticSetup = {
+			...setup,
+			docker: {
+				async runOnce(spec) {
+					asked.push(spec.args ?? []);
+					spec.onLine("null");
+					return { code: 0 };
+				},
+			},
+		};
+		await resticSnapshots(s, ["--tag", "vm:x"]);
+		expect(asked[0]).toEqual([
+			"--repo",
+			"/repo",
+			"--cache-dir",
+			"/cache",
+			"--json",
+			"--no-lock",
+			"snapshots",
+			"--tag",
+			"vm:x",
+		]);
 	});
 });

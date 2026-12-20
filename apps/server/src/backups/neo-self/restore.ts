@@ -12,10 +12,10 @@ import { z } from "zod";
 import { defineJob } from "../../jobs/service.js";
 import { type BackupJobDeps, envBackupJobDeps } from "../docker/job-deps.js";
 import {
-	parseSnapshots,
 	resticFailure,
 	resticLabels,
 	resticRun,
+	resticSnapshot,
 } from "../docker/restic.js";
 import { GIVE_TO_NEO_SCRIPT } from "../folders/jobs.js";
 import { setupOf } from "./backup.js";
@@ -108,14 +108,9 @@ export function createNeoRestoreJob(
 			});
 			if (probe.code !== 0)
 				throw new Error(resticFailure(probe.lines, probe.code));
-			const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
-				readOnlyRepo: true,
-				json: true,
+			const snap = await resticSnapshot(setup, p.snapshotId, {
 				signal: ctx.signal,
 			});
-			const snap = parseSnapshots(listed.lines)[0];
-			if (listed.code !== 0 || !snap)
-				throw new Error("the backup to restore from is not in the repository");
 			if (!snap.tags.includes(itemTag(p.itemId)))
 				throw new Error("the backup does not belong to neod");
 			ctx.step(0, "done");

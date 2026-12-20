@@ -17,11 +17,11 @@ import {
 	passwordOf,
 } from "../docker/job-deps.js";
 import {
-	parseSnapshots,
 	type ResticSetup,
 	resticFailure,
 	resticLabels,
 	resticRun,
+	resticSnapshot,
 	stackTag,
 } from "../docker/restic.js";
 import { loadDump } from "./load.js";
@@ -103,14 +103,9 @@ export function createDumpRestoreJob(getDeps: () => BackupJobDeps) {
 			});
 			if (probe.code !== 0)
 				throw new Error(resticFailure(probe.lines, probe.code));
-			const listed = await resticRun(setup, ["snapshots", p.snapshotId], {
-				readOnlyRepo: true,
-				json: true,
+			const snap = await resticSnapshot(setup, p.snapshotId, {
 				signal: ctx.signal,
 			});
-			const snap = parseSnapshots(listed.lines)[0];
-			if (listed.code !== 0 || !snap)
-				throw new Error("the backup to restore from is not in the repository");
 			// the snapshot must be this stack's and hold this service's dump before anything is stopped or written
 			if (!snap.tags.includes(stackTag(p.stack)))
 				throw new Error("the backup does not belong to this stack");

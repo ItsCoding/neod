@@ -84,6 +84,46 @@ export interface FakeSnapshot {
 	links?: Map<string, string>;
 }
 
+/**
+ * One entry of `restic snapshots --json` as restic 0.18 prints it: with the host, the user, the tree, the parent, the program
+ * version and the whole `summary`, about 700 characters and more for one snapshot (the first two snapshots fit a line of 2000
+ * characters, the third does not: a reader that cuts the line loses the list).
+ */
+export function realSnapshotEntry(s: FakeSnapshot): Record<string, unknown> {
+	const hex = (seed: string): string =>
+		createHash("sha256").update(seed).digest("hex");
+	const at = new Date(s.time).toISOString().replace("Z", "123456789Z");
+	return {
+		time: at,
+		parent: hex(`parent:${s.id}`),
+		tree: hex(`tree:${s.id}`),
+		paths: s.paths,
+		hostname: "neo-host",
+		username: "root",
+		program_version: "restic 0.18.1",
+		summary: {
+			backup_start: at,
+			backup_end: at,
+			files_new: 12,
+			files_changed: 3,
+			files_unmodified: 4096,
+			dirs_new: 1,
+			dirs_changed: 2,
+			dirs_unmodified: 512,
+			data_blobs: 14,
+			tree_blobs: 3,
+			data_added: 1_048_576,
+			data_added_packed: 524_288,
+			total_files_processed: 4111,
+			total_bytes_processed: 734_003_200,
+		},
+		id: s.id,
+		short_id: s.id.slice(0, 8),
+		tags: s.tags,
+		excludes: s.excludes ?? [],
+	};
+}
+
 export interface ResticCall {
 	command: string;
 	args: string[];
@@ -673,15 +713,15 @@ export class FakeRestic {
 							(wanted.length === 0 ||
 								wanted.some((tags) => tags.every((t) => s.tags.includes(t)))),
 					)
-					.map((s) => ({
-						id: s.id,
-						short_id: s.id.slice(0, 8),
-						time: new Date(s.time).toISOString(),
-						tags: s.tags,
-						paths: s.paths,
-						excludes: s.excludes ?? [],
-					}));
-				say(json ? JSON.stringify(list) : "ID Time Host Tags Paths");
+					.map((s) => realSnapshotEntry(s));
+				// restic prints `null` for a list without a snapshot
+				say(
+					json
+						? list.length === 0
+							? "null"
+							: JSON.stringify(list)
+						: "ID Time Host Tags Paths",
+				);
 				return { code: 0 };
 			}
 			case "forget": {
