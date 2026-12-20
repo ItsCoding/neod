@@ -68,8 +68,10 @@ let nodes: NoteTreeNode[] = [];
 let tracked: Tracked[] = [];
 let held: Held[] = [];
 let writers: BackupWriter[] = [];
-/** Calls that were started and will never answer. */
+/** Calls of this test that were started and will never answer. */
 let stuck = 0;
+/** Of these, the calls the test means (the open, the sync or the close of the first page), see `hangs`. */
+let entered = 0;
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => unhandled.push(reason);
 
@@ -89,10 +91,21 @@ const watch = (handle: FileHandle, path: string): Tracked => {
 	tracked.push(t);
 	return t;
 };
-/** A call that never answers. */
-const hang = () => {
-	stuck++;
+// The hooks and the hung calls belong to one test, the one whose folder `owner` is. A run of an earlier test that is still
+// on its way (a real close that comes back after the test has ended, then the unlink of its temporary file) reaches the
+// hooks of the next test with a path of its own folder: that call runs for real, and is never counted by the next test. If
+// it were, the clock of the next test would move while that test's first run is still in a real file call, and the
+// deadline would hit that call.
+const ownedBy = (owner: string, path: string) => path.startsWith(`${owner}/`);
+/** A call that never answers. A call of an earlier test is not counted. */
+const hang = (owner: string) => {
+	if (owner === root) stuck++;
 	return never();
+};
+/** The call the test means to hang: the clock moves on only after this one was entered. */
+const hangMeant = (owner: string) => {
+	if (owner === root) entered++;
+	return hang(owner);
 };
 
 /** Runs `work` to its end; the deadline of every call that hangs passes (see test/hang.ts). */
@@ -100,7 +113,8 @@ const drive = driver(() => stuck + held.length, DEADLINE_MS);
 /** Holds back the `open` of the paths that match; the other opens run for real. */
 const holdOpens = (match: (path: string) => boolean) => {
 	hooks.open = (path, ...rest) => {
-		if (!match(path)) return real("open", path, ...rest);
+		if (!ownedBy(root, path) || !match(path))
+			return real("open", path, ...rest);
 		return new Promise((resolve, reject) => {
 			held.push({
 				path,
@@ -125,6 +139,10 @@ const page = (n: number): NoteTreeNode => ({
 	updatedAt,
 });
 const make = (): BackupWriter => {
+	// The writer keeps the folder of its own test. A run that is still on its way when the test ends (a stuck call that comes
+	// back) goes on later, and the queued runs after it with it: they must write into their own, removed folder, not into
+	// the folder of the next test, where their file calls would run at the same time as the first run of that test.
+	const mine = root;
 	const w = createBackupWriter({
 		tree: {
 			nodes: () => nodes,
@@ -134,7 +152,7 @@ const make = (): BackupWriter => {
 			slateJson: async () => [{ type: "p", children: [{ text: body }] }],
 		},
 		files: { lookup: () => null },
-		root: async () => ({ kind: "nas", root, share: "nas" }),
+		root: async () => ({ kind: "nas", root: mine, share: "nas" }),
 		clock: () => 1_000_000,
 		timers: { set: () => 0, clear: () => {} },
 		fileDeadlineMs: DEADLINE_MS,
@@ -159,6 +177,7 @@ beforeEach(() => {
 	held = [];
 	writers = [];
 	stuck = 0;
+	entered = 0;
 	unhandled.length = 0;
 	process.on("unhandledRejection", onUnhandled);
 });
@@ -225,28 +244,33 @@ describe("a handle that arrives after the deadline", () => {
 // tests pin that behaviour, and that one file that does not answer in time stops no other page.
 describe("a share that hangs", () => {
 	const PAGES = 30;
-	/** What the hang is: the call itself, and the unlink of the temporary file (a stuck create holds `.tmp/`). */
-	const hangs: Record<string, () => void> = {
-		open: () => {
+	/**
+	 * What the hang is: the call itself (`hangMeant` counts it), and, set in the test, the unlink of the temporary file (a stuck
+	 * create holds `.tmp/`). `owner` is the folder of the test: the calls of its temporary files hang, no other.
+	 */
+	const hangs: Record<string, (owner: string) => void> = {
+		open: (owner) => {
 			hooks.open = (path, ...rest) =>
-				path.includes("/.tmp/bk-") ? hang() : real("open", path, ...rest);
+				ownedBy(owner, path) && path.includes("/.tmp/bk-")
+					? hangMeant(owner)
+					: real("open", path, ...rest);
 		},
-		sync: () => {
+		sync: (owner) => {
 			hooks.open = async (path, ...rest) => {
 				const h = (await real("open", path, ...rest)) as FileHandle;
-				if (path.includes("/.tmp/bk-")) {
+				if (ownedBy(owner, path) && path.includes("/.tmp/bk-")) {
 					watch(h, path);
-					h.sync = () => hang();
+					h.sync = () => hangMeant(owner);
 				}
 				return h;
 			};
 		},
-		close: () => {
+		close: (owner) => {
 			hooks.open = async (path, ...rest) => {
 				const h = (await real("open", path, ...rest)) as FileHandle;
-				if (path.includes("/.tmp/bk-")) {
+				if (ownedBy(owner, path) && path.includes("/.tmp/bk-")) {
 					watch(h, path);
-					h.close = () => hang();
+					h.close = () => hangMeant(owner);
 				}
 				return h;
 			};
@@ -259,14 +283,19 @@ describe("a share that hangs", () => {
 			nodes = Array.from({ length: PAGES }, (_, i) => page(i + 1));
 			const w = make();
 			for (const n of nodes) w.schedule(n.id);
-			(hangs[kind] as () => void)();
+			const owner = root;
+			(hangs[kind] as (owner: string) => void)(owner);
 			hooks.unlink = (path, ...rest) =>
-				path.includes("/.tmp/bk-") ? hang() : real("unlink", path, ...rest);
+				ownedBy(owner, path) && path.includes("/.tmp/bk-")
+					? hang(owner)
+					: real("unlink", path, ...rest);
 			let finished = false;
 			void w.flushAll().then(() => {
 				finished = true;
 			});
-			await until(() => stuck >= 1);
+			// The first run is still in real file calls (the folder checks, the create, the write) until the call that hangs
+			// has been entered; the clock moves only after that, or the deadline would hit one of those calls.
+			await until(() => entered >= 1);
 			// time passes, and the pages are asked for again and again; the folder checks (`ensureDirs`) answer
 			for (let retry = 0; retry < 20; retry++) {
 				await turns();
@@ -289,8 +318,11 @@ describe("a share that hangs", () => {
 		await w.flushAll();
 		expect(jsonFiles()).toHaveLength(10);
 		// the copy of the first page sits on a bad spot of the share: reading it never comes back
+		const owner = root;
 		hooks.readFile = (path, ...rest) =>
-			path.endsWith("Page 1.json") ? hang() : real("readFile", path, ...rest);
+			ownedBy(owner, path) && path.endsWith("Page 1.json")
+				? hang(owner)
+				: real("readFile", path, ...rest);
 		body = "edited";
 		const edited = () =>
 			jsonFiles().filter((f) =>
