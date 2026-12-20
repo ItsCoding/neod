@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -283,7 +284,9 @@ describe("room on this host", () => {
 		expect(t.rig.restic.repo?.snapshots).toHaveLength(0);
 	});
 
-	// 1000 bytes above the reserve; the dump of the fake database is a few hundred bytes (B6-m2)
+	// 64 KiB above the reserve (B6-m2). The dump of the fake database is made of random text, which a compressor cannot shrink:
+	// about 24 KiB in the file, more than the room the pull leaves and less than the room there is.
+	const ROOM = 64 * 1024;
 	async function dumpWithPull(pullBytes: number) {
 		const { item } = await project(
 			{
@@ -292,9 +295,12 @@ describe("room on this host", () => {
 			},
 			{ root: true },
 		);
+		t.databases.setRows("mockdb000001", [
+			randomBytes(18 * 1024).toString("base64"),
+		]);
 		t.rig.jobDeps.statfs = () => ({
 			capacityBytes: 100 * GIB,
-			availableBytes: 10 * GIB + 1000,
+			availableBytes: 10 * GIB + ROOM,
 		});
 		t.remote.fakeBytes = pullBytes;
 		await t.backup(item);
@@ -308,8 +314,10 @@ describe("room on this host", () => {
 	});
 
 	test("the dumps get what the pull leaves of the room, not all of it again (B6-m2)", async () => {
-		// the pull fits (999 of the 1000 bytes), but the dump then has 1 byte and stops
-		const run = await dumpWithPull(999);
+		// The pull fits (all but one byte of the room), the dump then has what is left, which is a few KiB at most: the mirror
+		// that exists when the pull is counted is a folder, and a file system counts a folder in blocks (none on APFS, 4 KiB on
+		// ext4). The dump is far bigger than that, so the test does not depend on the file system.
+		const run = await dumpWithPull(ROOM - 1);
 		expect(run?.result).toBe("failed");
 		expect(run?.error).toContain("The dump of db failed");
 	});
