@@ -228,13 +228,17 @@ worker_sshd_applies() {
 }
 # A locked account (neo has no password) only logs in with a key when sshd runs PAM.
 worker_sshd_uses_pam() {
-	worker_sshd_for_neo | grep -qxi 'usepam yes'
+	local settings
+	# not `sshd -T | grep -q`: grep ends early, sshd gets SIGPIPE and pipefail fails the check
+	settings="$(worker_sshd_for_neo)" || return 1
+	grep -qxi 'usepam yes' <<<"$settings"
 }
 worker_sshd_terminal_key() {
-	local login
+	local login settings
 	login="$(env_get "$NEO_ENV_FILE" NEO_LOGIN_USER)"
 	[ -n "$login" ] || return 1
-	"$(command -v sshd || echo /usr/sbin/sshd)" -T -C "user=$login,host=localhost,addr=127.0.0.1" | grep -i '^authorizedkeysfile ' | grep -qF "$NEO_TERMINAL_KEYS"
+	settings="$("$(command -v sshd || echo /usr/sbin/sshd)" -T -C "user=$login,host=localhost,addr=127.0.0.1")" || return 1
+	grep -i '^authorizedkeysfile ' <<<"$settings" | grep -qF "$NEO_TERMINAL_KEYS"
 }
 # neo cannot write what lets box 1 in: the files, the folder, the drop-in.
 worker_neo_cannot_write() {
