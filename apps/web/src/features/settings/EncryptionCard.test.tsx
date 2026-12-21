@@ -42,6 +42,8 @@ const status = (over: Partial<EncryptionStatus> = {}): EncryptionStatus => ({
 	pinnedKernel: "6.12.57",
 	recoveryKeyPresent: true,
 	recoveryKeyUnseen: false,
+	reencryptOnline: false,
+	inplaceStep: null,
 	grubSavedEntry: "gnulinux-advanced-0f1e>gnulinux-6.12.57-advanced-0f1e",
 	sshLogins: 2,
 	sshPort: 2222,

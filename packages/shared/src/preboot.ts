@@ -63,6 +63,10 @@ export const EncryptionStatus = z.strictObject({
 	recoveryKeyPresent: z.boolean(),
 	/** The owner has not yet confirmed that the recovery key was saved. */
 	recoveryKeyUnseen: z.boolean(),
+	/** The header of the volume still says `online-reencrypt`: the background pass has not ended (the header is the truth, the progress file is a hint). */
+	reencryptOnline: z.boolean(),
+	/** The step record of an in-place encryption on the ESP (`encrypt-running` ...), or null when there is none or it cannot be read. */
+	inplaceStep: z.string().max(40).nullable(),
 	/** The GRUB entry that boots next (`saved_entry` of grubenv), or null when it is not known. */
 	grubSavedEntry: z.string().max(200).nullable(),
 	/** How many ssh logins (public keys, with the forced unlock command) the unlock environment is built with. Only the number leaves. */

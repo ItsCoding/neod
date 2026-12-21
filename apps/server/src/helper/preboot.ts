@@ -14,6 +14,7 @@ import {
 	PB_ATTEMPTS_FILE,
 	PB_CONF,
 	PB_DIR,
+	PB_ESP_JOURNAL,
 	PB_REENCRYPT_FILE,
 	PB_STATE,
 } from "../preboot/paths.js";
@@ -52,6 +53,10 @@ export interface PrebootDeps {
 		state: string;
 		attempts: string;
 		reencrypt: string;
+		/** The copy of the progress that survived a restart. */
+		reencryptLast: string;
+		/** The step record of an in-place encryption on the ESP. */
+		journal: string;
 	};
 	/** The uid that must own the files read here (0). Tests use their own. */
 	rootUid: number;
@@ -71,6 +76,8 @@ export const defaultPrebootDeps = (): PrebootDeps => ({
 		state: PB_STATE,
 		attempts: PB_ATTEMPTS_FILE,
 		reencrypt: PB_REENCRYPT_FILE,
+		reencryptLast: `${PB_STATE}/reencrypt.last.json`,
+		journal: `/boot/efi/${PB_ESP_JOURNAL}`,
 	},
 	rootUid: 0,
 	now: Date.now,
@@ -196,6 +203,13 @@ export function deviceOf(partUuid: string, dump: string): Device | null {
 }
 
 /** `saved_entry=...` of `grub-editenv list`. */
+/** The `step` of the step record on the ESP (one flat JSON line), or null. */
+export function stepOf(text: string | null): string | null {
+	const step =
+		text === null ? undefined : /"step":"([a-z-]{1,40})"/.exec(text)?.[1];
+	return step ?? null;
+}
+
 export function savedEntryOf(text: string): string | null {
 	for (const line of text.split("\n")) {
 		if (line.startsWith("saved_entry=")) {
@@ -272,6 +286,8 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 			pinnedKernel: null,
 			recoveryKeyPresent: false,
 			recoveryKeyUnseen: false,
+			reencryptOnline: false,
+			inplaceStep: null,
 			grubSavedEntry: null,
 			sshLogins: 0,
 			sshPort: 2222,
@@ -305,27 +321,37 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 		const soft = async (path: string, max: number): Promise<string | null> =>
 			readRootFile(deps, path, max).catch(() => null);
 
-		const [checkText, pinnedText, reText, keysText, dump, grub] =
-			await Promise.all([
-				soft(state("check.json"), TEXT_MAX),
-				soft(state("pinned"), 256),
-				soft(deps.paths.reencrypt, 4096),
-				soft(`${deps.paths.dir}/authorized_keys`, TEXT_MAX),
-				unit(
-					"luksdump",
-					deps.cryptsetup,
-					[
-						"luksDump",
-						"--dump-json-metadata",
-						`/dev/disk/by-partuuid/${PartUuid.parse(conf.partUuid)}`,
-					],
-					{ timeoutMs: 20_000, maxOutputBytes: DUMP_MAX },
-				).catch(() => null),
-				unit("grubenv", deps.grubEditenv, ["list"], {
-					timeoutMs: 10_000,
-					maxOutputBytes: 64 * 1024,
-				}).catch(() => null),
-			]);
+		const [
+			checkText,
+			pinnedText,
+			reText,
+			lastText,
+			journalText,
+			keysText,
+			dump,
+			grub,
+		] = await Promise.all([
+			soft(state("check.json"), TEXT_MAX),
+			soft(state("pinned"), 256),
+			soft(deps.paths.reencrypt, 4096),
+			soft(deps.paths.reencryptLast, 4096),
+			conf.layout === "inplace" ? soft(deps.paths.journal, 4096) : null,
+			soft(`${deps.paths.dir}/authorized_keys`, TEXT_MAX),
+			unit(
+				"luksdump",
+				deps.cryptsetup,
+				[
+					"luksDump",
+					"--dump-json-metadata",
+					`/dev/disk/by-partuuid/${PartUuid.parse(conf.partUuid)}`,
+				],
+				{ timeoutMs: 20_000, maxOutputBytes: DUMP_MAX },
+			).catch(() => null),
+			unit("grubenv", deps.grubEditenv, ["list"], {
+				timeoutMs: 10_000,
+				maxOutputBytes: 64 * 1024,
+			}).catch(() => null),
+		]);
 
 		let initramfs: EncryptionStatus["initramfs"] = [];
 		if (checkText !== null) {
@@ -339,10 +365,12 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 				// an unreadable verdict file is "no verdict": the pinned kernel then counts as not ok
 			}
 		}
+		// The progress of this boot, else the copy that survived the restart (the unit has not started yet after a reboot).
 		let reencrypt: EncryptionStatus["reencrypt"] = null;
-		if (reText !== null) {
+		for (const text of [reText, lastText]) {
+			if (text === null || reencrypt !== null) continue;
 			try {
-				const parsed = ReencryptProgress.safeParse(JSON.parse(reText));
+				const parsed = ReencryptProgress.safeParse(JSON.parse(text));
 				if (parsed.success) reencrypt = parsed.data;
 			} catch {
 				// not progress
@@ -362,6 +390,11 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 			pinnedKernel: pinned === "" ? null : oneLine(pinned, 120),
 			recoveryKeyPresent: await present(deps, recovery("recovery-key")),
 			recoveryKeyUnseen: await present(deps, recovery("recovery-key.unseen")),
+			reencryptOnline:
+				dump !== null &&
+				dump.code === 0 &&
+				/online-reencrypt/.test(dump.stdout),
+			inplaceStep: stepOf(journalText),
 			grubSavedEntry:
 				grub !== null && grub.code === 0 ? savedEntryOf(grub.stdout) : null,
 			sshLogins: keysText === null ? 0 : countLogins(keysText),
@@ -387,8 +420,7 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 			},
 
 			async "preboot.refresh"() {
-				if (!(await present(deps, deps.paths.conf)))
-					throw new NeoError("CONFLICT", "This host has no preboot encryption");
+				// The flag is taken before the first await: two calls that arrive together cannot both pass the check.
 				if (refreshing)
 					throw new NeoError(
 						"CONFLICT",
@@ -396,6 +428,11 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 					);
 				refreshing = true;
 				try {
+					if (!(await present(deps, deps.paths.conf)))
+						throw new NeoError(
+							"CONFLICT",
+							"This host has no preboot encryption",
+						);
 					const out = await unit(
 						"refresh",
 						deps.neoPreboot,

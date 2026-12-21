@@ -103,6 +103,8 @@ const deps = (): PrebootDeps => ({
 		state: join(dir, "state"),
 		attempts: join(dir, "run", "attempts"),
 		reencrypt: join(dir, "run", "reencrypt.json"),
+		reencryptLast: join(dir, "state", "reencrypt.last.json"),
+		journal: join(dir, "esp", "EFI", "neod", "inplace.json"),
 	},
 	rootUid: uid,
 	now: () => 1766300000000,
@@ -169,6 +171,92 @@ beforeEach(() => {
 	uid = process.getuid?.() ?? 0;
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe("an in-place host: the header and the step record say whether the pass has ended", () => {
+	const inplaceConf = () =>
+		put(
+			join(dir, "preboot.conf"),
+			JSON.stringify({ ...CONF, layout: "inplace" }),
+		);
+	const status = async () => EncryptionStatus.parse(await op("preboot.status"));
+
+	test("reads the step record of the ESP and whether the header still says online-reencrypt", async () => {
+		inplaceConf();
+		put(
+			join(dir, "esp", "EFI", "neod", "inplace.json"),
+			'{"version":1,"step":"encrypt-running","at":1}\n',
+		);
+		answers["/usr/sbin/cryptsetup"] = { code: 0, stdout: DUMP };
+		expect(await status()).toMatchObject({
+			layout: "inplace",
+			inplaceStep: "encrypt-running",
+			reencryptOnline: false,
+		});
+	});
+
+	test("the header text decides online-reencrypt, whatever the progress file says", async () => {
+		inplaceConf();
+		answers["/usr/sbin/cryptsetup"] = {
+			code: 0,
+			stdout: `${DUMP} online-reencrypt`,
+		};
+		expect((await status()).reencryptOnline).toBe(true);
+		answers["/usr/sbin/cryptsetup"] = { code: 1, stdout: "" };
+		expect((await status()).reencryptOnline).toBe(false);
+	});
+
+	test("the copy of the progress that survived a restart is used when the file of /run is gone", async () => {
+		inplaceConf();
+		answers["/usr/sbin/cryptsetup"] = { code: 0, stdout: DUMP };
+		put(
+			join(dir, "state", "reencrypt.last.json"),
+			JSON.stringify({
+				state: "failed",
+				bytesDone: 5,
+				bytesTotal: 10,
+				rateBps: 0,
+				etaSeconds: null,
+				at: 1766300000000,
+			}),
+		);
+		expect((await status()).reencrypt).toMatchObject({
+			state: "failed",
+			bytesDone: 5,
+		});
+		// the file of /run wins
+		put(
+			join(dir, "run", "reencrypt.json"),
+			JSON.stringify({
+				state: "running",
+				bytesDone: 7,
+				bytesTotal: 10,
+				rateBps: 1,
+				etaSeconds: 1,
+				at: 1766300000000,
+			}),
+		);
+		expect((await status()).reencrypt).toMatchObject({
+			state: "running",
+			bytesDone: 7,
+		});
+	});
+
+	test("no step record, an unreadable one or a fresh host: no step", async () => {
+		inplaceConf();
+		expect((await status()).inplaceStep).toBeNull();
+		put(join(dir, "esp", "EFI", "neod", "inplace.json"), "no step");
+		expect((await status()).inplaceStep).toBeNull();
+		put(
+			join(dir, "preboot.conf"),
+			JSON.stringify({ ...CONF, layout: "fresh" }),
+		);
+		put(
+			join(dir, "esp", "EFI", "neod", "inplace.json"),
+			'{"step":"encrypt-running"}',
+		);
+		expect((await status()).inplaceStep).toBeNull();
+	});
+});
 
 describe("the operations are on the allow-list with no argument", () => {
 	test("each takes an empty object only", () => {

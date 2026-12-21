@@ -13,7 +13,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
 import { unwrapWithRecovery } from "../secrets/recovery.js";
 import { headerPendingPath } from "./header-list.js";
@@ -434,4 +434,247 @@ test("reencryptRunning: running and paused are running; done, failed and an abse
 	expect(await reencryptRunning(file)).toBe(true);
 	put({ state: "maybe" });
 	expect(await reencryptRunning(file)).toBe(true);
+});
+
+// ---- an in-place host: the header and the step record are the truth, anything missing or unreadable refuses ----------------------
+
+describe("an in-place host", () => {
+	const at = 1_766_300_000_000;
+	const progress = (state: string) =>
+		JSON.stringify({
+			state,
+			bytesDone: 1,
+			bytesTotal: 2,
+			rateBps: 1,
+			etaSeconds: null,
+			at,
+		});
+	const CLEAN_DUMP =
+		"LUKS header information\nVersion: 2\nRequirements: (none)\n";
+	const REENCRYPT_DUMP =
+		"LUKS header information\nVersion: 2\nRequirements: online-reencrypt\n";
+
+	/** The files of an in-place host; a key set to null is absent. */
+	function inplace(
+		files: {
+			progress?: string | null;
+			last?: string | null;
+			journal?: string | null;
+			dump?: string | null;
+			key?: boolean;
+			staged?: string | null;
+		} = {},
+	) {
+		const dir = mkdtempSync(join(base, "ip-"));
+		const recoveryDir = join(dir, "recovery");
+		mkdirSync(recoveryDir, { mode: 0o700 });
+		const put = (name: string, text: string | null | undefined) => {
+			if (text) writeFileSync(join(dir, name), text);
+		};
+		put("progress.json", files.progress);
+		put("last.json", files.last);
+		put("inplace.json", files.journal);
+		if (files.key)
+			writeFileSync(join(recoveryDir, "recovery-key"), "AAAAAAA-BBBBBBB\n", {
+				mode: 0o600,
+			});
+		if (files.staged)
+			writeFileSync(
+				join(recoveryDir, "recovery-key.new"),
+				`${files.staged}\n`,
+				{ mode: 0o600 },
+			);
+		const conf = join(dir, "preboot.conf");
+		writeFileSync(conf, JSON.stringify({ ...PREBOOT_CONF, layout: "inplace" }));
+		const dumps: string[] = [];
+		return {
+			recoveryDir,
+			deps: realRecoveryDeps({
+				preboot: true,
+				prebootConf: conf,
+				recoveryDir,
+				reencryptFile: join(dir, "progress.json"),
+				lastFile: join(dir, "last.json"),
+				journalFile: join(dir, "inplace.json"),
+				luksDump: async (device) => {
+					dumps.push(device);
+					return files.dump === undefined ? CLEAN_DUMP : files.dump;
+				},
+				dbPath: join(dir, "neo.db"),
+				keyPath: join(dir, "secret.key"),
+				readLine: async () => "",
+			}),
+			dumps,
+		};
+	}
+	const FINISHED = '{"version":1,"step":"encrypt-finished","at":1}\n';
+
+	test("everything says finished: a header copy may be made", async () => {
+		const h = inplace({
+			progress: progress("done"),
+			last: progress("done"),
+			journal: FINISHED,
+		});
+		expect(await h.deps.reencryptRunning?.()).toBe(false);
+		expect(h.dumps).toEqual([`/dev/disk/by-partuuid/${PREBOOT_CONF.partUuid}`]);
+	});
+
+	test("no progress file at all (after a restart, before the unit started) is not enough to allow it when the header or the step record say otherwise", async () => {
+		expect(
+			await inplace({
+				journal: '{"step":"encrypt-running"}\n',
+			}).deps.reencryptRunning?.(),
+		).toBe(true);
+		expect(
+			await inplace({
+				dump: REENCRYPT_DUMP,
+				journal: FINISHED,
+			}).deps.reencryptRunning?.(),
+		).toBe(true);
+		// last.json says running although the file of /run is gone
+		expect(
+			await inplace({
+				last: progress("running"),
+				journal: FINISHED,
+			}).deps.reencryptRunning?.(),
+		).toBe(true);
+	});
+
+	test.each(["running", "paused", "failed"])(
+		"a progress file in state %s refuses (a failed pass is tried again by the unit)",
+		async (state) => {
+			expect(
+				await inplace({
+					progress: progress(state),
+					journal: FINISHED,
+				}).deps.reencryptRunning?.(),
+			).toBe(true);
+			expect(
+				await inplace({
+					last: progress(state),
+					journal: FINISHED,
+				}).deps.reencryptRunning?.(),
+			).toBe(true);
+		},
+	);
+
+	test.each(["encrypt-requested", "encrypt-initializing", "encrypt-running"])(
+		"the step record at %s refuses",
+		async (step) => {
+			expect(
+				await inplace({
+					journal: `{"version":1,"step":"${step}","at":1}\n`,
+				}).deps.reencryptRunning?.(),
+			).toBe(true);
+		},
+	);
+
+	test("a header that cannot be read refuses (fail closed)", async () => {
+		expect(
+			await inplace({
+				dump: null,
+				journal: FINISHED,
+			}).deps.reencryptRunning?.(),
+		).toBe(true);
+	});
+
+	test("an unreadable progress file, step record or preboot.conf refuses", async () => {
+		expect(
+			await inplace({
+				progress: "{",
+				journal: FINISHED,
+			}).deps.reencryptRunning?.(),
+		).toBe(true);
+		expect(
+			await inplace({ journal: "no step here" }).deps.reencryptRunning?.(),
+		).toBe(true);
+		const bad = join(base, "bad.conf");
+		writeFileSync(bad, "{");
+		const deps = realRecoveryDeps({
+			preboot: true,
+			prebootConf: bad,
+			recoveryDir: join(base, "r"),
+			dbPath: join(base, "neo.db"),
+			keyPath: join(base, "secret.key"),
+			readLine: async () => "",
+		});
+		expect(await deps.reencryptRunning?.()).toBe(true);
+	});
+
+	test("a fresh host keeps the old rule: an absent file is not a pass", async () => {
+		const conf = join(base, "fresh.conf");
+		writeFileSync(conf, JSON.stringify(PREBOOT_CONF));
+		const deps = realRecoveryDeps({
+			preboot: true,
+			prebootConf: conf,
+			recoveryDir: join(base, "r"),
+			reencryptFile: join(base, "none.json"),
+			dbPath: join(base, "neo.db"),
+			keyPath: join(base, "secret.key"),
+			readLine: async () => "",
+		});
+		expect(await deps.reencryptRunning?.()).toBe(false);
+	});
+
+	test("reencryptEnded: only when no progress is running or paused and the header shows no online re-encryption", async () => {
+		expect(
+			await inplace({
+				journal: '{"step":"encrypt-running"}\n',
+			}).deps.reencryptEnded?.(),
+		).toBe(true);
+		expect(
+			await inplace({ progress: progress("failed") }).deps.reencryptEnded?.(),
+		).toBe(true);
+		expect(
+			await inplace({ progress: progress("running") }).deps.reencryptEnded?.(),
+		).toBe(false);
+		expect(
+			await inplace({ last: progress("paused") }).deps.reencryptEnded?.(),
+		).toBe(false);
+		expect(
+			await inplace({ dump: REENCRYPT_DUMP }).deps.reencryptEnded?.(),
+		).toBe(false);
+		expect(await inplace({ dump: null }).deps.reencryptEnded?.()).toBe(false);
+		expect(await inplace({ progress: "{" }).deps.reencryptEnded?.()).toBe(
+			false,
+		);
+	});
+
+	test("the recovery key files: stage before, staged finds it, commit renames it and sets the unseen marker (0600)", async () => {
+		const h = inplace();
+		const files = h.deps.recoveryKeyFiles;
+		expect(await files?.staged()).toBeNull();
+		await files?.stage(
+			"AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH",
+		);
+		expect(statSync(join(h.recoveryDir, "recovery-key.new")).mode & 0o777).toBe(
+			0o600,
+		);
+		expect(await files?.staged()).toMatch(/^AAAAAAA-/);
+		expect(readdirSync(h.recoveryDir)).toEqual(["recovery-key.new"]);
+		await files?.commit();
+		expect(readdirSync(h.recoveryDir).sort()).toEqual([
+			"recovery-key",
+			"recovery-key.unseen",
+		]);
+		expect(statSync(join(h.recoveryDir, "recovery-key")).mode & 0o777).toBe(
+			0o600,
+		);
+		expect(
+			statSync(join(h.recoveryDir, "recovery-key.unseen")).mode & 0o777,
+		).toBe(0o600);
+		expect((await h.deps.material()).recoveryKey).toMatch(/^AAAAAAA-/);
+	});
+
+	test("a plain bind-lock host has none of these hooks", () => {
+		const deps = realRecoveryDeps({
+			recoveryDir: join(base, "recovery"),
+			dbPath: join(base, "neo.db"),
+			keyPath: join(base, "secret.key"),
+			readLine: async () => "",
+		});
+		expect(deps.reencryptEnded).toBeUndefined();
+		expect(deps.recoveryKeyFiles).toBeUndefined();
+		expect(deps.finishInplace).toBeUndefined();
+	});
 });

@@ -1092,3 +1092,268 @@ describe("on a preboot host", () => {
 		expect(shareFiles()).toEqual([]);
 	});
 });
+
+describe("passwd --recovery-key on a host encrypted in place that has no recovery key", () => {
+	/** A volume whose keyslot 1 is empty: `luksAddKey --key-slot 1` fills it. */
+	class NoKeyLuks {
+		slot0: string = OLD;
+		slot1: string | null = null;
+		adds: { slot: number; secret: string; stdin: string }[] = [];
+		fail: Record<string, number> = {};
+		argvs: string[][] = [];
+		run = async (args: string[], stdin?: string): Promise<number> => {
+			this.argvs.push(args);
+			const cmd = args[0] === "open" ? "open" : (args[0] as string);
+			if (this.fail[cmd] !== undefined) return this.fail[cmd] as number;
+			const slotOpt = args.includes("--key-slot")
+				? Number(args[args.indexOf("--key-slot") + 1])
+				: null;
+			if (cmd === "open") {
+				const slots: [number, string | null][] = [
+					[0, this.slot0],
+					[1, this.slot1],
+				];
+				return slots.some(
+					([n, s]) =>
+						s !== null && s === stdin && (slotOpt === null || slotOpt === n),
+				)
+					? 0
+					: 2;
+			}
+			if (cmd === "luksAddKey") {
+				if (stdin !== this.slot0) return 2;
+				const secret = readFileSync(args[2] as string, "utf8");
+				this.adds.push({ slot: slotOpt ?? -1, secret, stdin: stdin ?? "" });
+				if (slotOpt === 1 && this.slot1 === null) {
+					this.slot1 = secret;
+					return 0;
+				}
+				return 1;
+			}
+			if (cmd === "luksHeaderBackup") {
+				writeFileSync(
+					args[args.indexOf("--header-backup-file") + 1] as string,
+					`LUKS-HEADER slot0=${this.slot0} slot1=${this.slot1}`,
+				);
+				return 0;
+			}
+			return 1;
+		};
+	}
+
+	function make(
+		opts: {
+			layout?: "inplace" | "fresh";
+			ended?: boolean | "throws";
+			staged?: string | null;
+			finish?: number | "throws";
+			luks?: NoKeyLuks;
+			secrets?: string[];
+			stdin?: string;
+			tty?: boolean;
+			recoveryKey?: string | null;
+		} = {},
+	) {
+		const luks = opts.luks ?? new NoKeyLuks();
+		const h = harness({
+			secrets: opts.secrets ?? [OLD],
+			...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+			...(opts.tty !== undefined ? { tty: opts.tty } : {}),
+			material: { recoveryKey: opts.recoveryKey ?? null },
+		});
+		const files = {
+			staged: opts.staged === undefined ? null : opts.staged,
+			stagedCalls: 0,
+			committed: 0,
+			events: [] as string[],
+		};
+		const base0 = h.deps.recovery as RecoveryDeps;
+		const events = files.events;
+		h.deps.recovery = {
+			...base0,
+			config: async () =>
+				({
+					partUuid: PART,
+					layout: opts.layout ?? "inplace",
+				}) as never,
+			cryptsetup: async (args, stdin) => {
+				events.push(`cryptsetup ${args[0]}`);
+				return luks.run(args, stdin);
+			},
+			headerPending: {
+				set: async () => {
+					events.push("pending set");
+				},
+				clear: async () => {
+					events.push("pending clear");
+				},
+			},
+			material: async () => ({
+				...(await base0.material()),
+				recoveryKey:
+					files.committed > 0
+						? (files.staged ?? null)
+						: (opts.recoveryKey ?? null),
+			}),
+			reencryptRunning: async () => false,
+			reencryptEnded: async () => {
+				if (opts.ended === "throws") throw new Error("boom");
+				return opts.ended ?? true;
+			},
+			recoveryKeyFiles: {
+				staged: async () => files.staged,
+				stage: async (dashed) => {
+					events.push("stage");
+					files.staged = dashed;
+				},
+				commit: async () => {
+					events.push("commit");
+					files.committed += 1;
+				},
+			},
+			finishInplace: async () => {
+				events.push("finish");
+				if (opts.finish === "throws") throw new Error("x");
+				return opts.finish ?? 0;
+			},
+		};
+		return { ...h, luks, files, events };
+	}
+
+	test("asks for the password (not a key), stages the key BEFORE adding it, checks it, commits, finishes, makes the header copy", async () => {
+		const t = make();
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(EXIT_OK);
+		expect(t.prompts).toEqual(["Password: "]);
+		expect(t.events.filter((e) => !e.startsWith("cryptsetup open"))).toEqual([
+			"stage",
+			"pending set",
+			"cryptsetup luksAddKey",
+			"commit",
+			"finish",
+			"cryptsetup luksHeaderBackup",
+			"pending clear",
+		]);
+		// the key that was added is the one that was staged, in the 56-character form
+		const staged = t.files.staged as string;
+		expect(parseRecoveryKey(staged)).not.toBeNull();
+		expect(t.luks.slot1).toBe(staged.replace(/-/g, ""));
+		expect(t.luks.adds).toEqual([
+			{ slot: 1, secret: staged.replace(/-/g, ""), stdin: OLD },
+		]);
+		// the password never reaches an argument list, the key file was a private file that is gone
+		for (const argv of t.luks.argvs) expect(argv.join(" ")).not.toContain(OLD);
+		expect(t.out.join("\n")).toContain("sudo neo-unlock recovery-kit");
+		expect(t.out.join("\n")).not.toContain(staged);
+		expect(leftovers()).toEqual([]);
+		// and the key itself is not printed
+		expect(t.err.join("\n")).not.toContain(staged.replace(/-/g, ""));
+	});
+
+	test("--stdin: line 1 is the password", async () => {
+		const t = make({ tty: false, stdin: `${OLD}\n`, secrets: [] });
+		expect(await runCli(["passwd", "--recovery-key", "--stdin"], t.deps)).toBe(
+			EXIT_OK,
+		);
+		expect(t.luks.slot1).not.toBeNull();
+	});
+
+	test("the pass is not over (or the header cannot be read): nothing is asked, nothing changes", async () => {
+		for (const ended of [false, "throws"] as const) {
+			const t = make({ ended });
+			expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(
+				EXIT_FAILED,
+			);
+			expect(t.err.join("\n")).toContain("still being encrypted");
+			expect(t.prompts).toEqual([]);
+			expect(t.luks.argvs).toEqual([]);
+			expect(t.events).toEqual([]);
+		}
+	});
+
+	test("a wrong password stages and changes nothing", async () => {
+		const t = make({ secrets: ["not it"] });
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(EXIT_WRONG);
+		expect(t.files.staged).toBeNull();
+		expect(t.luks.slot1).toBeNull();
+		expect(t.events.some((e) => e === "stage" || e === "pending set")).toBe(
+			false,
+		);
+	});
+
+	test("a cut after the key was staged: the next run reuses that key", async () => {
+		const key = formatRecoveryKey(newRecoveryKey());
+		const t = make({ staged: key });
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(EXIT_OK);
+		expect(t.events).not.toContain("stage");
+		expect(t.luks.slot1).toBe(key.replace(/-/g, ""));
+	});
+
+	test("a cut after luksAddKey: the key is in slot 1 already, nothing is added twice, the rest is done", async () => {
+		const key = formatRecoveryKey(newRecoveryKey());
+		const luks = new NoKeyLuks();
+		luks.slot1 = key.replace(/-/g, "");
+		const t = make({ staged: key, luks });
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(EXIT_OK);
+		expect(luks.adds).toEqual([]);
+		expect(t.files.committed).toBe(1);
+	});
+
+	test("a staged key that is no key is refused and nothing is changed", async () => {
+		const t = make({ staged: "garbage" });
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(
+			EXIT_FAILED,
+		);
+		expect(t.luks.slot1).toBeNull();
+		expect(t.files.committed).toBe(0);
+	});
+
+	test("luksAddKey fails: the key stays staged, no commit, no header copy", async () => {
+		const luks = new NoKeyLuks();
+		luks.fail.luksAddKey = 1;
+		const t = make({ luks });
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(
+			EXIT_FAILED,
+		);
+		expect(t.err.join("\n")).toContain("recovery-key.new");
+		expect(t.files.committed).toBe(0);
+		expect(t.events).not.toContain("finish");
+		expect(shareFiles()).toEqual([]);
+		expect(leftovers()).toEqual([]);
+	});
+
+	test("the note that a header copy is owed cannot be written: nothing is added", async () => {
+		const t = make();
+		(t.deps.recovery as RecoveryDeps).headerPending = {
+			set: async () => {
+				throw new Error("read-only file system");
+			},
+			clear: async () => {},
+		};
+		expect(await runCli(["passwd", "--recovery-key"], t.deps)).toBe(
+			EXIT_FAILED,
+		);
+		expect(t.luks.adds).toEqual([]);
+		expect(t.files.committed).toBe(0);
+	});
+
+	test("a finish that fails is told and the key stays made", async () => {
+		const t = make({ finish: 1 });
+		const code = await runCli(["passwd", "--recovery-key"], t.deps);
+		expect(t.files.committed).toBe(1);
+		expect(t.err.join("\n")).toContain("sudo neo-preboot inplace finish");
+		expect(code).toBe(EXIT_OK);
+		const crash = make({ finish: "throws" });
+		await runCli(["passwd", "--recovery-key"], crash.deps);
+		expect(crash.err.join("\n")).toContain("sudo neo-preboot inplace finish");
+	});
+
+	test("a host that has a recovery key, or a fresh host, keeps the old behaviour (asks for the recovery key)", async () => {
+		const has = make({ recoveryKey: RECOVERY_TEXT, secrets: ["not a key"] });
+		await runCli(["passwd", "--recovery-key"], has.deps);
+		expect(has.prompts[0]).toBe("Recovery key: ");
+		expect(has.luks.adds).toEqual([]);
+		const fresh = make({ layout: "fresh", secrets: ["not a key"] });
+		await runCli(["passwd", "--recovery-key"], fresh.deps);
+		expect(fresh.prompts[0]).toBe("Recovery key: ");
+	});
+});

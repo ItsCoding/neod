@@ -126,6 +126,51 @@ describe("prebootAttention", () => {
 		expect(items[0]?.detail).toContain("sudo neo-unlock recovery-kit");
 	});
 
+	test("in place, pass over, no recovery key: one error that names the command; not while the pass runs or the header says it does, and not on a fresh host", () => {
+		const inplace = status({
+			layout: "inplace",
+			recoveryKeyPresent: false,
+			inplaceStep: "encrypt-running",
+		});
+		const items = prebootAttention(inplace);
+		expect(items.map((i) => i.id)).toEqual(["preboot-no-recovery-key"]);
+		expect(items[0]).toMatchObject({
+			level: "error",
+			title: "The disk is encrypted but has no recovery key",
+		});
+		expect(items[0]?.detail).toContain("sudo neo-unlock passwd --recovery-key");
+		expect(ids({ ...inplace, reencryptOnline: true })).toEqual([]);
+		expect(ids({ ...inplace, recoveryKeyPresent: true })).toEqual([]);
+		expect(
+			ids({
+				...inplace,
+				reencrypt: {
+					state: "running",
+					bytesDone: 1,
+					bytesTotal: 2,
+					rateBps: 1,
+					etaSeconds: null,
+					at: 1,
+				},
+			}),
+		).toEqual(["preboot-reencrypt"]);
+		expect(ids({ ...inplace, layout: "fresh" })).toEqual([]);
+		// a failed pass whose header no longer shows the pass is reported as what it is, plus the missing key
+		expect(
+			ids({
+				...inplace,
+				reencrypt: {
+					state: "failed",
+					bytesDone: 1,
+					bytesTotal: 2,
+					rateBps: 0,
+					etaSeconds: null,
+					at: 1,
+				},
+			}),
+		).toEqual(["preboot-reencrypt-failed", "preboot-no-recovery-key"]);
+	});
+
 	test("a broken config is one error and nothing else is said", () => {
 		const items = prebootAttention({
 			...NOT_CONFIGURED,

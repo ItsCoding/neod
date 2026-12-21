@@ -15,7 +15,13 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { MOUNT_ROOT, ReencryptProgress } from "@neo/shared";
-import { PB_DIR, PB_REENCRYPT_FILE, PB_RUN } from "../preboot/paths.js";
+import {
+	PB_DIR,
+	PB_ESP_JOURNAL,
+	PB_REENCRYPT_FILE,
+	PB_RUN,
+	PB_STATE,
+} from "../preboot/paths.js";
 import { readPrebootConfig } from "../preboot-host/config.js";
 import { loadKeyFile } from "../secrets/keyfile.js";
 import { wrapKeyForRecovery } from "../secrets/recovery.js";
@@ -249,6 +255,12 @@ export interface RecoveryHostOptions {
 	/** Preboot: the config file and the pass's progress file; tests give their own. */
 	prebootConf?: string;
 	reencryptFile?: string;
+	/** Preboot, in place: the copy of the progress that survived a restart, the step record on the ESP, and how the header is read (tests). */
+	lastFile?: string;
+	journalFile?: string;
+	luksDump?: (device: string) => Promise<string | null>;
+	/** Preboot, in place: runs `neo-preboot inplace finish` (tests). */
+	finishInplace?: () => Promise<number>;
 	dbPath: string;
 	keyPath: string;
 	mountRoot?: string;
@@ -418,6 +430,147 @@ export async function reencryptRunning(
 	}
 }
 
+// ---- an in-place encryption that may not be finished ----------------------------------------------------------------------------
+//
+// On a host that is encrypted in place the header describes a disk that is half converted until the pass has ended AND the finish
+// (recovery key, markers, step record) is done. The LUKS header is the source of truth (`online-reencrypt` in the dump), and the files
+// are only hints that can be missing: after a restart the progress file of /run does not exist until the unit has started, a pass that
+// failed is tried again every 30 s, and the step record on the ESP says `encrypt-*` until the finish wrote `encrypt-finished`. So on
+// such a host everything that cannot be read, and everything that is not clearly "done", counts as unfinished: no header copy is made.
+
+export const PB_LAST_PROGRESS_FILE = `${PB_STATE}/reencrypt.last.json`;
+/** The step record of the in-place encryption on the ESP (mounted at /boot/efi). */
+export const ESP_JOURNAL_FILE = `/boot/efi/${PB_ESP_JOURNAL}`;
+const UNFINISHED_STEPS = new Set([
+	"encrypt-requested",
+	"encrypt-initializing",
+	"encrypt-running",
+]);
+
+export interface InplaceChecks {
+	progress: string;
+	last: string;
+	journal: string;
+	/** The text of `cryptsetup luksDump` of the volume, or null when it cannot be read. */
+	luksDump: () => Promise<string | null>;
+}
+
+/** A progress file: absent → "none"; readable and valid → its state; anything else → "unreadable". */
+async function progressState(
+	path: string,
+): Promise<"none" | "unreadable" | ReencryptProgress["state"]> {
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "ENOENT"
+			? "none"
+			: "unreadable";
+	}
+	try {
+		const p = ReencryptProgress.safeParse(JSON.parse(text));
+		return p.success ? p.data.state : "unreadable";
+	} catch {
+		return "unreadable";
+	}
+}
+
+/** The `Requirements` of a luksDump name `online-reencrypt` while the pass has not ended. */
+export const dumpShowsReencrypt = (dump: string): boolean =>
+	/online-reencrypt/.test(dump);
+
+/**
+ * Whether the pass itself is over: no progress file says running or paused, and the header shows no `online-reencrypt`. A header that
+ * cannot be read counts as "not over". The recovery key can be made once this is true.
+ */
+export async function inplacePassEnded(c: InplaceChecks): Promise<boolean> {
+	for (const f of [c.progress, c.last]) {
+		const s = await progressState(f);
+		if (s === "running" || s === "paused" || s === "unreadable") return false;
+	}
+	const dump = await c.luksDump().catch(() => null);
+	return dump !== null && !dumpShowsReencrypt(dump);
+}
+
+/**
+ * Whether anything says the in-place encryption is not finished (fail closed): a progress file (of this boot or the copy that
+ * survived the restart) that is not `done` or cannot be read, `online-reencrypt` in the header, a step record that is not past
+ * `encrypt-running` or cannot be read, a header that cannot be read.
+ */
+export async function inplaceReencryptRunning(
+	c: InplaceChecks,
+): Promise<boolean> {
+	for (const f of [c.progress, c.last]) {
+		const s = await progressState(f);
+		if (s !== "none" && s !== "done") return true;
+	}
+	const dump = await c.luksDump().catch(() => null);
+	if (dump === null || dumpShowsReencrypt(dump)) return true;
+	let journal: string;
+	try {
+		journal = await readFile(c.journal, "utf8");
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code !== "ENOENT";
+	}
+	const step = /"step":"([a-z-]+)"/.exec(journal)?.[1];
+	return step === undefined || UNFINISHED_STEPS.has(step);
+}
+
+/** `cryptsetup luksDump <device>` as text (at most 1 MiB), or null when it fails. Never prints a key: the dump has none. */
+export function runLuksDump(device: string): Promise<string | null> {
+	return new Promise((resolve) => {
+		const child = spawn(CRYPTSETUP, ["luksDump", device], {
+			stdio: ["ignore", "pipe", "ignore"],
+			env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" },
+		});
+		let out = "";
+		const kill = setTimeout(() => child.kill("SIGKILL"), 60_000);
+		child.stdout.on("data", (d: Buffer) => {
+			if (out.length < 1024 * 1024) out += d.toString("utf8");
+		});
+		child.on("error", () => {
+			clearTimeout(kill);
+			resolve(null);
+		});
+		child.on("close", (code) => {
+			clearTimeout(kill);
+			resolve(code === 0 ? out : null);
+		});
+	});
+}
+
+/** `neo-preboot inplace finish` (the finish that needs no password: markers, step record, image). Resolves with its exit code. */
+export function runInplaceFinish(): Promise<number> {
+	return new Promise((resolve) => {
+		const child = spawn("/usr/local/sbin/neo-preboot", ["inplace", "finish"], {
+			stdio: ["ignore", "ignore", "ignore"],
+			env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL: "C" },
+		});
+		const kill = setTimeout(() => child.kill("SIGKILL"), 20 * 60_000);
+		child.on("error", () => {
+			clearTimeout(kill);
+			resolve(1);
+		});
+		child.on("close", (code) => {
+			clearTimeout(kill);
+			resolve(code ?? 1);
+		});
+	});
+}
+
+function inplaceChecks(
+	o: RecoveryHostOptions,
+	partUuid: string,
+): InplaceChecks {
+	const device = `/dev/disk/by-partuuid/${partUuid.toLowerCase()}`;
+	return {
+		progress: o.reencryptFile ?? PB_REENCRYPT_FILE,
+		last: o.lastFile ?? PB_LAST_PROGRESS_FILE,
+		journal: o.journalFile ?? ESP_JOURNAL_FILE,
+		luksDump: () => (o.luksDump ?? runLuksDump)(device),
+	};
+}
+
 export function realRecoveryDeps(o: RecoveryHostOptions): RecoveryDeps {
 	const dir =
 		o.recoveryDir ?? (o.preboot ? PREBOOT_RECOVERY_DIR : RECOVERY_DIR);
@@ -430,7 +583,52 @@ export function realRecoveryDeps(o: RecoveryHostOptions): RecoveryDeps {
 		privateRoot: o.privateRoot ?? (o.preboot ? PB_RUN : UNLOCK_RUN_DIR),
 		...(o.preboot
 			? {
-					reencryptRunning: () => reencryptRunning(o.reencryptFile),
+					reencryptRunning: async () => {
+						let conf: Awaited<ReturnType<typeof readPrebootConfig>>;
+						try {
+							conf = await readPrebootConfig(o.prebootConf);
+						} catch {
+							return true;
+						}
+						if (conf?.layout !== "inplace")
+							return reencryptRunning(o.reencryptFile);
+						return inplaceReencryptRunning(inplaceChecks(o, conf.partUuid));
+					},
+					reencryptEnded: async () => {
+						try {
+							const conf = await readPrebootConfig(o.prebootConf);
+							return (
+								conf?.layout === "inplace" &&
+								(await inplacePassEnded(inplaceChecks(o, conf.partUuid)))
+							);
+						} catch {
+							return false;
+						}
+					},
+					finishInplace: o.finishInplace ?? runInplaceFinish,
+					recoveryKeyFiles: {
+						staged: () => readPrivate(dir, "recovery-key.new"),
+						stage: async (text: string) => {
+							await mkdir(dir, { recursive: true, mode: 0o700 });
+							await chmod(dir, 0o700);
+							await writeFresh(
+								join(dir, "recovery-key.tmp"),
+								`${text}\n`,
+								0o600,
+							);
+							await rename(
+								join(dir, "recovery-key.tmp"),
+								join(dir, "recovery-key.new"),
+							);
+						},
+						commit: async () => {
+							await rename(
+								join(dir, "recovery-key.new"),
+								join(dir, "recovery-key"),
+							);
+							await writeFresh(join(dir, RECOVERY_UNSEEN), "", 0o600);
+						},
+					},
 					recoveryKeyShown: async () => {
 						await rm(join(dir, RECOVERY_UNSEEN), { force: true });
 					},

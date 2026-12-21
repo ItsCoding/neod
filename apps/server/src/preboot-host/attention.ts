@@ -85,6 +85,24 @@ export function prebootAttention(
 			href: HREF,
 		});
 	}
+	// In place: the pass is over (the header shows no online re-encryption) but no recovery key was made, because the password was gone from
+	// memory before the finish (a restart in between). The disk is encrypted; the key can only be made with the password.
+	const passRunning = re?.state === "running" || re?.state === "paused";
+	if (
+		status.layout === "inplace" &&
+		!status.reencryptOnline &&
+		!passRunning &&
+		!status.recoveryKeyPresent
+	) {
+		items.push({
+			id: "preboot-no-recovery-key",
+			level: "error",
+			title: "The disk is encrypted but has no recovery key",
+			detail:
+				"The encryption has ended, but the recovery key could not be made because the password was gone from memory. Without it a lost password means a lost disk. Run sudo neo-unlock passwd --recovery-key on the host (it asks for the password, makes the key and a header backup).",
+			href: HREF,
+		});
+	}
 	if (status.recoveryKeyUnseen) {
 		items.push({
 			id: "preboot-recovery-key-unseen",
