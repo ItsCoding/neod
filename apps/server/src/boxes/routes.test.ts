@@ -45,7 +45,9 @@ async function rig(
 				}
 			: o.release;
 	const db = openDb(":memory:");
-	cleanup.push(() => db.$client.close());
+	cleanup.push(() => {
+		db.$client.close();
+	});
 	runMigrations(db);
 	let now = 1_000_000;
 	const admitted: string[] = [];

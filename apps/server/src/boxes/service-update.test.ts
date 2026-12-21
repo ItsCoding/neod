@@ -52,7 +52,9 @@ function rig(o: { withUpdater?: boolean; waitMs?: number } = {}): {
 	source: { value: UpdateSource | null };
 } {
 	const db = openDb(":memory:");
-	cleanup.push(() => db.$client.close());
+	cleanup.push(() => {
+		db.$client.close();
+	});
 	runMigrations(db);
 	const store = new BoxStore(db);
 	const secrets = new SecretStore(db, Buffer.alloc(32, 3));
