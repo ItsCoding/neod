@@ -15,6 +15,7 @@ import {
 	BoxLoginUser,
 	NeoError,
 } from "@neo/shared";
+import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentContext, AgentOps } from "./session.js";
 
@@ -131,6 +132,8 @@ export interface AgentDeps {
 	release?: ReleaseOpsDeps;
 	/** `NEO_LOGIN_USER` of this box (the account box 1's terminal key opens); null when it is not known. */
 	loginUser?: () => Promise<string | null>;
+	/** The clock of the network test streams (tests). */
+	net?: NetOpsDeps;
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -144,9 +147,12 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 	const noReleases = (): never => {
 		throw new NeoError("UNAVAILABLE", "Releases are not available here");
 	};
+	const net = createNetOps(deps.net);
 	return {
 		defs: AGENT_OPS,
 		handlers: {
+			"net.sink": (args, ctx) => net.sink(args, ctx),
+			"net.source": (args, ctx) => net.source(args, ctx),
 			"release.put": async (args, ctx) =>
 				releases ? await releases.put(args, ctx) : noReleases(),
 			"release.apply": async (args, ctx) =>
