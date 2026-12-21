@@ -123,7 +123,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		const finish = (jobId: string, minutes = 10) =>
 			host.api.job(jobId, minutes * MINUTES);
 		const points = (id: string) =>
-			host.api.query<PointView[]>("backups.items.points", { id });
+			host.api.queryOnShare<PointView[]>("backups.items.points", { id });
 		const backup = async (id: string) => {
 			const started = host.api.do<{ jobId: string }>("backups.items.runNow", {
 				id,

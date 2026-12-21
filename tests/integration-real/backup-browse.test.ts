@@ -89,7 +89,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		const NAME = "Browse folders";
 
 		const points = () =>
-			host.api.query<PointView[]>("backups.items.points", { id });
+			host.api.queryOnShare<PointView[]>("backups.items.points", { id });
 		const browse = (pointId: string, path: string) =>
 			host.api.queryOnShare<Listing>("backups.items.browse", {
 				id,
@@ -97,7 +97,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				path,
 			});
 		const changes = (pointId: string, paths?: string[]) =>
-			host.api.query<Changes>("backups.items.changes", {
+			host.api.queryOnShare<Changes>("backups.items.changes", {
 				id,
 				pointId,
 				...(paths ? { paths } : {}),
@@ -445,9 +445,12 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			});
 			const ran = await host.api.job(started.jobId, 10 * MINUTES);
 			expect(ran.state, ran.message).toBe("succeeded");
-			const [point] = host.api.query<PointView[]>("backups.items.points", {
-				id: stackId,
-			});
+			const [point] = host.api.queryOnShare<PointView[]>(
+				"backups.items.points",
+				{
+					id: stackId,
+				},
+			);
 			const pointId = point?.pointId ?? "";
 			const key = point?.binds?.[0] ?? "";
 			expect(key).toMatch(/^[a-z0-9][a-z0-9-]*$/);
