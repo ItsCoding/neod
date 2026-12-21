@@ -180,6 +180,13 @@ REQUIRED=(
   install/update/run.sh
   install/update/rollback.sh
   install/update/lib.sh
+  install/update/keys.sh
+  install/update/recover.sh
+  install/update/cli.sh
+  install/update/trusted-keys.txt
+  install/update/keys/release-1.pub
+  install/update/keys/nightly/nightly-1.pub
+  install/units/neo-update-recover.service
   install/units/neo-cloudflared.service
   app/dist/drop/public/main.js
   app/dist/drop/public/listen.js

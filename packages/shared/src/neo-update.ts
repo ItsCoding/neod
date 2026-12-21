@@ -257,6 +257,8 @@ export const NeoRunStatusFile = z.object({
 	channel: ReleaseChannel.optional(),
 	keyId: KeyId.optional(),
 	reason: z.string().max(300).optional(),
+	/** A rollback: whether it puts the database copy back (a boot-time rerun does the same). */
+	restoreDatabase: z.boolean().optional(),
 });
 export type NeoRunStatusFile = z.infer<typeof NeoRunStatusFile>;
 

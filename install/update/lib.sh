@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 # Shared by run.sh and rollback.sh (the scripts of neo's self-update, installed to /usr/local/lib/neo/update by stage 78).
 # Sourced, never run. Every path can be moved by an environment variable so the tests can run the scripts against a temporary
 # tree; the unit that starts them (neo-update, made by the root helper) sets none of them.
@@ -25,16 +25,21 @@ update_json_text() {
 
 # update_status <run id> <kind> <state> <exit code or -> <version> <message or ->: replaces status.json (readable by neo, written by
 # root only). Same shape as NeoRunStatusFile in packages/shared/src/neo-update.ts.
+#
+# Signed updates add optional fields, written when the UPDATE_* variables below are set (run.sh sets them once from what the
+# helper's `apply` wrote, so every later status keeps them): UPDATE_FROM, UPDATE_FROM_MIGRATIONS, UPDATE_TO_MIGRATIONS,
+# UPDATE_CHANNEL, UPDATE_KEY_ID, UPDATE_REASON, UPDATE_RESTORE_DB (true|false). A value of the wrong shape is left out.
 update_status() {
 	local run_id="$1" kind="$2" state="$3" code="$4" version="$5" message="$6"
-	local file="$NEO_UPDATE_ROOT/status.json" tmp="$NEO_UPDATE_ROOT/.status.json.tmp" code_json message_json
+	local file="$NEO_UPDATE_ROOT/status.json" tmp="$NEO_UPDATE_ROOT/.status.json.tmp" code_json message_json extras
 	if [ "$code" = - ]; then code_json=null; else code_json="$code"; fi
 	if [ "$message" = - ]; then message_json=null; else message_json="\"$(update_json_text "$message")\""; fi
+	extras="$(update_status_extras)"
 	rm -f "$tmp"
 	(
 		umask 022
-		printf '{"runId":"%s","kind":"%s","state":"%s","exitCode":%s,"version":"%s","message":%s,"at":%s}\n' \
-			"$run_id" "$kind" "$state" "$code_json" "$version" "$message_json" "$(($(date +%s) * 1000))" >"$tmp"
+		printf '{"runId":"%s","kind":"%s","state":"%s","exitCode":%s,"version":"%s","message":%s,"at":%s%s}\n' \
+			"$run_id" "$kind" "$state" "$code_json" "$version" "$message_json" "$(($(date +%s) * 1000))" "$extras" >"$tmp"
 	)
 	chmod 0644 "$tmp"
 	mv -f "$tmp" "$file"
@@ -73,4 +78,141 @@ update_root_owned() {
 	mode="$(stat -c '%a' "$path" 2>/dev/null || stat -f '%Lp' "$path")"
 	[ "$owner" = "${NEO_UPDATE_ROOT_UID:-0}" ] || return 1
 	[ "$((8#$mode & 8#022))" -eq 0 ]
+}
+
+# ---- signed updates (spec 3.7): the pieces run.sh, rollback.sh and recover.sh share ------------------------------------------
+# Kept in this one block so the second box's worker role (update_health_ok is what it replaces) merges without touching the rest.
+
+NEO_UPDATE_HEALTH_SECONDS="${NEO_UPDATE_HEALTH_SECONDS:-120}"
+NEO_UPDATE_HEALTH_AGAIN="${NEO_UPDATE_HEALTH_AGAIN:-30}"
+NEO_UPDATE_KEEP_BUILDS=2
+
+# update_status_extras: the optional fields of status.json as `,"name":value` text, from the UPDATE_* variables.
+update_status_extras() {
+	local out=""
+	if [[ "${UPDATE_FROM:-}" =~ $NEO_UPDATE_VERSION_RE ]]; then out="$out,\"from\":\"$UPDATE_FROM\""; fi
+	if [[ "${UPDATE_FROM_MIGRATIONS:-}" =~ ^[0-9]{1,9}$ ]]; then out="$out,\"fromMigrations\":$UPDATE_FROM_MIGRATIONS"; fi
+	if [[ "${UPDATE_TO_MIGRATIONS:-}" =~ ^[0-9]{1,9}$ ]]; then out="$out,\"toMigrations\":$UPDATE_TO_MIGRATIONS"; fi
+	case "${UPDATE_CHANNEL:-}" in release | beta | nightly | local) out="$out,\"channel\":\"$UPDATE_CHANNEL\"" ;; esac
+	if [[ "${UPDATE_KEY_ID:-}" =~ ^[0-9A-F]{16}$ ]]; then out="$out,\"keyId\":\"$UPDATE_KEY_ID\""; fi
+	if [ -n "${UPDATE_REASON:-}" ]; then out="$out,\"reason\":\"$(update_json_text "$UPDATE_REASON")\""; fi
+	case "${UPDATE_RESTORE_DB:-}" in true | false) out="$out,\"restoreDatabase\":$UPDATE_RESTORE_DB" ;; esac
+	printf '%s' "$out"
+}
+
+# update_json_field <file> <name>: a string or number field of one of the one-line JSON files root writes (status.json,
+# staged.json, highest.json); empty when it is not there. The values are checked by the caller before use.
+update_json_field() {
+	local file="$1" name="$2" text value
+	text="$(head -c 4096 "$file" 2>/dev/null)" || return 1
+	value="$(printf '%s' "$text" | sed -n "s/.*\"$name\":\"\([^\"]*\)\".*/\1/p" | head -n 1)"
+	if [ -z "$value" ]; then
+		value="$(printf '%s' "$text" | sed -n "s/.*\"$name\":\([0-9][0-9]*\).*/\1/p" | head -n 1)"
+	fi
+	if [ -z "$value" ]; then
+		value="$(printf '%s' "$text" | sed -nE "s/.*\"$name\":(true|false).*/\1/p" | head -n 1)"
+	fi
+	printf '%s' "$value"
+}
+
+# update_journal_count <_journal.json>: the number of migrations a release lists.
+update_journal_count() {
+	grep -o '"idx"' "$1" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# update_healthz_says <version>: neod is active and /healthz answers with that version.
+update_healthz_says() {
+	local version="$1" port bind hosts host body got
+	systemctl is-active --quiet neo.service || return 1
+	port="$(sed -n 's/^NEO_PORT=//p' "$NEO_UPDATE_ENV" 2>/dev/null | tail -n 1)"
+	bind="$(sed -n 's/^NEO_BIND=//p' "$NEO_UPDATE_ENV" 2>/dev/null | tail -n 1)"
+	hosts=(127.0.0.1)
+	case "$bind" in '' | 0.0.0.0 | :: | 127.0.0.1) ;; *) hosts+=("$bind") ;; esac
+	for host in "${hosts[@]}"; do
+		body="$(curl -fsS --max-time 2 "http://$host:${port:-8080}/healthz" 2>/dev/null)" || continue
+		got="$(printf '%s' "$body" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | head -n 1)"
+		if [ "$got" = "$version" ]; then return 0; fi
+	done
+	return 1
+}
+
+# update_health_ok <version> <seconds>: the health gate after an install. Neod must answer with <version> within <seconds>, and
+# answer again, still with that version, NEO_UPDATE_HEALTH_AGAIN seconds later. The ONE function that decides this: a worker box
+# (no panel, no /healthz) replaces it with "the agent answers with the new release".
+update_health_ok() {
+	local version="$1" seconds="${2:-$NEO_UPDATE_HEALTH_SECONDS}" i=0
+	while [ "$i" -lt "$seconds" ]; do
+		if update_healthz_says "$version"; then
+			sleep "$NEO_UPDATE_HEALTH_AGAIN"
+			update_healthz_says "$version"
+			return $?
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+	return 1
+}
+
+# update_write_highest <version>: root's record of the highest version installed here (0644, replaced atomically).
+update_write_highest() {
+	local file="$NEO_UPDATE_ROOT/highest.json" tmp="$NEO_UPDATE_ROOT/.highest.json.tmp"
+	rm -f "$tmp"
+	(
+		umask 022
+		printf '{"version":"%s"}\n' "$1" >"$tmp"
+	)
+	chmod 0644 "$tmp"
+	mv -f "$tmp" "$file"
+}
+
+# update_keep_build <version>: moves the three signed files `stage` kept (staged-files/) to kept/<version>/ (root 0755, files
+# 0644) and keeps the newest NEO_UPDATE_KEEP_BUILDS versions (by the time they were kept). Never fails the update.
+update_keep_build() {
+	local version="$1" files="$NEO_UPDATE_ROOT/staged-files" kept="$NEO_UPDATE_ROOT/kept" dir file count=0 name
+	update_root_owned "$files" d || {
+		update_say "no signed files to keep (staged-files is missing or not root's)"
+		return 0
+	}
+	[[ "$version" =~ $NEO_UPDATE_VERSION_RE ]] || return 0
+	if [ -L "$kept" ]; then
+		update_say "kept is a link; not keeping this build"
+		return 0
+	fi
+	install -d -m 0755 -o root -g root "$kept" || return 0
+	dir="$kept/$version"
+	rm -rf "$dir.partial" "$dir"
+	install -d -m 0755 -o root -g root "$dir.partial" || return 0
+	for file in "$files"/*; do
+		[ -f "$file" ] && [ ! -L "$file" ] || continue
+		mv -f "$file" "$dir.partial/${file##*/}" && chmod 0644 "$dir.partial/${file##*/}" || {
+			rm -rf "$dir.partial"
+			return 0
+		}
+	done
+	mv "$dir.partial" "$dir" && touch "$dir"
+	rm -rf "$files"
+	while IFS= read -r name; do
+		[[ "$name" =~ $NEO_UPDATE_VERSION_RE ]] || continue
+		[ -d "$kept/$name" ] && [ ! -L "$kept/$name" ] || continue
+		count=$((count + 1))
+		if [ "$count" -gt "$NEO_UPDATE_KEEP_BUILDS" ]; then rm -rf "${kept:?}/$name"; fi
+	done < <(ls -1t "$kept" 2>/dev/null)
+	update_say "kept the signed build of $version in $dir"
+}
+
+# update_undo <run id> <from release> <with-db|no-db> <reason> <version> [--boot]: the one automatic undo of an update that did not
+# stay up: rollback.sh --auto, then the run's status says `rolled-back` (or `failed`, naming the command for the owner when going
+# back failed too). Never runs twice, never loops. Returns 0 when the old release is back.
+update_undo() {
+	local run_id="$1" from="$2" mode="$3" reason="$4" version="$5" flag="${6:---auto}" here
+	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	update_say "undoing the update: $reason"
+	if bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag"; then
+		UPDATE_REASON="$reason"
+		update_status "$run_id" update rolled-back - "$version" "The update was undone and $from is running again"
+		return 0
+	fi
+	UPDATE_REASON="$reason; going back failed: run 'sudo neo update rollback $from'"
+	update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
+	return 1
 }

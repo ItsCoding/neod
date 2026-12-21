@@ -899,7 +899,7 @@ export function createNeoUpdateModule(deps: NeoUpdateDeps): OpsModule {
 					);
 			}
 			const script = await checkScript("rollback.sh");
-			const runId = await begin("rollback", release);
+			const runId = await begin("rollback", release, { restoreDatabase });
 			try {
 				await startUnit(`neod rollback to ${release}`, [
 					script,

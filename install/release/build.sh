@@ -86,6 +86,8 @@ fi
 
 cp -R install/. "$TREE/neo/install/"
 rm -rf "$TREE/neo/install/release" "$TREE/neo/install/dev-target"
+# stage 78 checks the shipped keys against this list on the host (the release folder is not shipped, the list is)
+cp install/release/trusted-keys.txt "$TREE/neo/install/update/trusted-keys.txt"
 mkdir -p "$TREE/neo/spike"
 cp -R install/dev-target/spike/. "$TREE/neo/spike/"
 
