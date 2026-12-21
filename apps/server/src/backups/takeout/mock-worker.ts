@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import type { DockerDriver, RunOnceSpec } from "@neo/host";
 import { runOnceHostFlags } from "@neo/host";
+import { MOVE_MODES, playMove } from "../../storage/move-mock.js";
 import { TAKEOUT_LABEL } from "./jobs.js";
 import { playDuplicates } from "./mock-duplicates.js";
 import { playRepair } from "./mock-repair.js";
@@ -56,6 +57,8 @@ async function play(spec: RunOnceSpec): Promise<number> {
 	const archive = source("/archive");
 	const input = JSON.parse(readFileSync(join(job, "input.json"), "utf8"));
 	rmSync(join(job, "input.json"));
+	// moving the copy (Move...): the same mover as iCloud's, only the mounted folders
+	if (MOVE_MODES.includes(input.mode)) return playMove(spec, input);
 	const say = (event: string, fields: Record<string, unknown> = {}) =>
 		spec.onLine(JSON.stringify({ event, ...fields }));
 	// the audit as the last stages of an import and as a run of its own: the mock's report is a fixed one (`mock-report.ts`)

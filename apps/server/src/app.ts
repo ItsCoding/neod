@@ -1300,11 +1300,29 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			storage,
 			repositoryDir: async () =>
 				(await dockerBackups?.settings())?.repository.path ?? null,
+			// a folder in the login user's home folder: looked at and made through the file service only
+			...(deps.files
+				? {
+						home: {
+							targets: new HomeTargets({ files: deps.files }),
+							files: deps.files,
+						},
+					}
+				: {}),
+			zone: hostZone,
+			layout: () => readLayout(deps.db, hostname),
 			...(process.env.NEO_HOST === "mock"
 				? {
+						moveRoot: join(
+							process.env.NEO_TAKEOUT_ROOT
+								? dirname(process.env.NEO_TAKEOUT_ROOT)
+								: tmpdir(),
+							"storage-move",
+						),
 						mock: {
 							localRoot: process.env.NEO_TAKEOUT_ROOT,
 							stateDir: process.env.NEO_TAKEOUT_STATE,
+							homeRoot: process.env.NEO_MOCK_FILES_DIR,
 						},
 					}
 				: {}),

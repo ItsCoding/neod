@@ -13,10 +13,7 @@ import { createMoveDeps } from "../../storage/move-deps.js";
 import { fsReader, type MoveDeps } from "../../storage/move-folder.js";
 import type { StorageService } from "../../storage/service.js";
 import type { ItemsService } from "../items/service.js";
-import {
-	locationPath,
-	DEFAULT_ROOTS as TAKEOUT_ROOTS,
-} from "../takeout/paths.js";
+import { pathOf, DEFAULT_ROOTS as TAKEOUT_ROOTS } from "../takeout/paths.js";
 import { TakeoutStore } from "../takeout/store.js";
 import { ICloudAccount } from "./account.js";
 import type { Announcer } from "./announce.js";
@@ -71,7 +68,7 @@ export interface ICloudWiring {
 	/** Where the journals of moves are kept; `/var/lib/neo/storage-move` by default. */
 	moveRoot?: string;
 	/** Tests: the folders of the Google Photos import (its Takeout and its copy), instead of those the import has stored. */
-	takeoutFolders?: () => string[];
+	takeoutFolders?: () => string[] | Promise<string[]>;
 	/** Waits of a scheduled run that found Apple or the network down (tests shorten them). */
 	retryMs?: readonly number[];
 	/** The heads-up before a scheduled run (the notification service, or a stand-in in tests). None: it starts at once. */
@@ -155,13 +152,19 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 	};
 	const takeoutFolders =
 		w.takeoutFolders ??
-		(() => {
+		(async () => {
 			const settings = takeoutStore.settings();
-			return settings
-				? [settings.source, settings.archive].map((l) =>
-						locationPath(takeoutRoots, l),
-					)
-				: [];
+			if (!settings) return [];
+			const deps = {
+				roots: takeoutRoots,
+				...(paths.home ? { home: paths.home } : {}),
+			};
+			const found = await Promise.all(
+				[settings.source, settings.archive].map((l) =>
+					pathOf(deps, l).catch(() => null),
+				),
+			);
+			return found.filter((p): p is string => p !== null);
 		});
 	const service = new ICloudService({
 		account,

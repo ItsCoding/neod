@@ -10,6 +10,9 @@ import {
 	TakeoutFolderList,
 	TakeoutFoldersInput,
 	TakeoutImmichConnectInput,
+	TakeoutMoveInput,
+	TakeoutMovePreview,
+	TakeoutMoveState,
 	TakeoutPlanMakeInput,
 	TakeoutPlanPage,
 	TakeoutPlanRowsInput,
@@ -19,6 +22,7 @@ import {
 	TakeoutReportTiles,
 	TakeoutSetFoldersInput,
 	TakeoutStackInput,
+	TakeoutSuggestions,
 	TakeoutSurvey,
 	TakeoutUndoInput,
 	TakeoutUnstackInput,
@@ -46,6 +50,12 @@ function takeoutOf(ctx: Context) {
 	const service = ctx.services.takeout;
 	if (!service) throw new NeoError("UNAVAILABLE", NEEDS);
 	return service;
+}
+
+function moverOf(ctx: Context) {
+	const mover = takeoutOf(ctx).move;
+	if (!mover) throw new NeoError("UNAVAILABLE", NEEDS);
+	return mover;
 }
 
 /** Written after the action succeeded. */
@@ -103,9 +113,12 @@ export const takeoutRouter = router({
 	folders: authedProcedure
 		.input(TakeoutFoldersInput)
 		.output(TakeoutFolderList)
-		.query(({ ctx, input }) =>
-			takeoutOf(ctx).folders(input.share, input.folder),
-		),
+		.query(({ ctx, input }) => takeoutOf(ctx).folders(input)),
+
+	/** The folders offered to a new import (the page of M7 reads it). */
+	suggestions: authedProcedure
+		.output(TakeoutSuggestions)
+		.query(({ ctx }) => takeoutOf(ctx).suggestions()),
 
 	createFolder: authedProcedure
 		.input(TakeoutCreateFolderInput)
@@ -135,6 +148,44 @@ export const takeoutRouter = router({
 		const started = await takeoutOf(ctx).import();
 		audit(ctx, "import");
 		return started;
+	}),
+
+	/**
+	 * Move neod's copy to another folder (docs/google-photos-import.md). The preview changes nothing; starting and the undo ask for the
+	 * second factor again. The Takeout itself is the owner's and is never moved.
+	 */
+	move: router({
+		preview: authedProcedure
+			.input(TakeoutMoveInput)
+			.output(TakeoutMovePreview)
+			.query(({ ctx, input }) => moverOf(ctx).preview(input)),
+
+		start: criticalProcedure
+			.input(TakeoutMoveInput)
+			.output(ItemJob)
+			.mutation(async ({ ctx, input }) => {
+				const started = await moverOf(ctx).start(input);
+				audit(ctx, "move");
+				return started;
+			}),
+
+		undo: criticalProcedure.output(Ok).mutation(async ({ ctx }) => {
+			await moverOf(ctx).undo();
+			audit(ctx, "move-undo");
+			return ok;
+		}),
+
+		state: authedProcedure.output(TakeoutMoveState).query(({ ctx }) => {
+			requirePanelSession(ctx);
+			return (
+				ctx.services.takeout?.move?.state() ?? {
+					jobId: null,
+					phase: null,
+					error: null,
+					undo: null,
+				}
+			);
+		}),
 	}),
 
 	/** The report again, from the index and the iCloud archive as they are now. */

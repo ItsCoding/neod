@@ -1,4 +1,4 @@
-import { mkdir, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { chown, mkdir, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	emptyTakeoutCounts,
@@ -38,12 +38,13 @@ import { ensureTakeoutImage } from "./image.js";
 import { IndexRefused, openIndex } from "./index-reader.js";
 import { createLive, type Live, refusalLine, Tracker } from "./live.js";
 import {
+	archiveDisk,
 	checkArchive,
 	checkSource,
 	DEFAULT_ROOTS,
-	diskOf,
 	makeFolder,
 	overlapRefused,
+	recheck,
 	type TakeoutDeps,
 	TakeoutError,
 } from "./paths.js";
@@ -56,6 +57,7 @@ import {
 	surveyCounts,
 } from "./result-file.js";
 import { TakeoutStore } from "./store.js";
+import { shareTree, WhoParams, whoOf } from "./who.js";
 
 // The jobs of the Google Photos import. The copy itself is a confined container of the worker image: it gets the Takeout
 // read-only, the copy, the index folder and a work folder of its own, and no network. The job follows what it says (JSON lines,
@@ -240,13 +242,19 @@ export const TakeoutFolderParams = z.strictObject({
 	root: Path,
 });
 
-export const TakeoutSurveyParams = z.strictObject({ source: Path });
+export const TakeoutSurveyParams = z.strictObject({
+	source: Path,
+	...WhoParams,
+});
 
 export const TakeoutImportParams = z.strictObject({
 	source: Path,
 	archive: Path,
-	/** The share's mount or `/srv/takeout` the copy lies in. */
-	root: Path,
+	/** The share's mount or `/srv/takeout` the copy lies in; null for a copy in the home folder (the unit writes nothing there). */
+	root: Path.nullable(),
+	/** What the copy's disk keeps free (the server looked at the disk of a copy in the home folder; the job cannot). */
+	reserveBytes: z.number().int().nonnegative().optional(),
+	...WhoParams,
 });
 
 /** What a failure says to the owner: the text of its code; for a worker that did not start, the reason too. */
@@ -335,6 +343,14 @@ export async function runWorker(
 	await mkdir(deps.stateDir, { recursive: true, mode: 0o700 });
 	// the worker gets the index's folder, not the state directory: what neo keeps next to it is out of its reach
 	await mkdir(indexDir(deps.stateDir), { recursive: true, mode: 0o700 });
+	// A worker that is the login user (the copy is theirs) shares the work folder and the index with neo through the group
+	// `neo-stacks`: both stay neo's and nobody else can enter them. Never root (`whoOf` refuses 0).
+	const who = whoOf(ctx.params);
+	const gid = who?.groupAdd[0];
+	if (gid !== undefined) {
+		await shareTree(work, gid);
+		await shareTree(indexDir(deps.stateDir), gid);
+	}
 	const reserve = deps.stateReserveBytes ?? STATE_RESERVE_BYTES;
 	const disk = await statfs(deps.stateDir);
 	// closing a repair changes one row of the index: it is how an owner gets out of a repair that cannot be taken back, so it does
@@ -345,9 +361,13 @@ export async function runWorker(
 			`${TAKEOUT_ERROR_TEXT.storage_full} neod's own disk has ${((disk.bavail * disk.bsize) / 1e9).toFixed(1)} GB free and the index needs ${(reserve / 1e9).toFixed(1)} GB kept free.`,
 		);
 	run.input.stateReserveBytes = reserve;
-	await writeFile(join(work, "input.json"), JSON.stringify(run.input), {
-		mode: 0o600,
+	// the worker makes what it writes in the index group-writable, so that neo (and a later run as neo) can go on with it
+	if (gid !== undefined) run.input.sharedState = true;
+	const inputFile = join(work, "input.json");
+	await writeFile(inputFile, JSON.stringify(run.input), {
+		mode: gid !== undefined ? 0o660 : 0o600,
 	});
+	if (gid !== undefined) await chown(inputFile, -1, gid);
 
 	const result: WorkerResult = {
 		exit: 1,
@@ -473,7 +493,8 @@ export async function runWorker(
 				image,
 				args: [],
 				mounts,
-				user: deps.user,
+				user: who ? who.user : deps.user,
+				...(who ? { groupAdd: who.groupAdd.map(String) } : {}),
 				network: run.network ? "bridge" : "none",
 				...(run.network?.join ? { joinNetwork: run.network.join } : {}),
 				confined: { memoryMiB: 1536, pids: 256, cpus: 2 },
@@ -598,9 +619,13 @@ async function survey(
 	if (!settings) throw new TakeoutError("internal", "The import is not set up");
 	steps.run(0);
 	ctx.progress(null, "Check the folder");
-	const source = await checkSource(deps.paths, settings.source);
-	if (source.path !== ctx.params.source)
-		throw new Error("The Takeout folder was changed; start again");
+	const source = await recheck(
+		deps.paths,
+		settings.source,
+		ctx.params.source,
+		() => checkSource(deps.paths, settings.source),
+		"The Takeout folder was changed; start again",
+	);
 	steps.next(1);
 	ctx.progress(null, "Prepare the worker");
 	const image = await prepareImage(ctx, deps);
@@ -708,7 +733,7 @@ export function createTakeoutImportJob(getDeps: () => TakeoutJobDeps) {
 		params: TakeoutImportParams,
 		steps: () => IMPORT_STEPS,
 		target: () => TAKEOUT_ITEM_ID,
-		readWritePaths: (p) => [p.root],
+		readWritePaths: (p) => (p.root === null ? [] : [p.root]),
 		stopTimeoutSec: STOP_SECONDS,
 		async run(ctx) {
 			const deps = getDeps();
@@ -786,26 +811,29 @@ async function importRun(
 	if (!settings) throw new TakeoutError("internal", "The import is not set up");
 	steps.run(0);
 	ctx.progress(null, "Check the folders");
-	const source = await checkSource(deps.paths, settings.source);
-	if (source.path !== ctx.params.source)
-		throw new Error("The Takeout folder was changed; start again");
-	const archive = await checkArchive(
+	const source = await recheck(
+		deps.paths,
+		settings.source,
+		ctx.params.source,
+		() => checkSource(deps.paths, settings.source),
+		"The Takeout folder was changed; start again",
+	);
+	const archive = await recheck(
 		deps.paths,
 		settings.archive,
-		settings.archiveId,
+		ctx.params.archive,
+		() => checkArchive(deps.paths, settings.archive, settings.archiveId),
+		"The folder of the copy was changed; start again",
 	);
-	if (archive.path !== ctx.params.archive)
-		throw new Error("The folder of the copy was changed; start again");
 	if (
 		overlapRefused([source.path, archive.path, ...deps.icloudFolders()]) !==
 		null
 	)
 		throw new TakeoutError("overlap");
-	const disk =
-		settings.archive.share === null
-			? await diskOf(deps.paths, archive.path)
-			: null;
-	const reserveBytes = disk?.reserveBytes ?? icloudReserve(0, false);
+	// a copy in the home folder: the server looked at its disk when it started the job (this unit cannot) and said what to keep free
+	const disk = await archiveDisk(deps.paths, settings.archive, archive.path);
+	const reserveBytes =
+		disk?.reserveBytes ?? ctx.params.reserveBytes ?? icloudReserve(0, false);
 	if (disk && disk.freeBytes < reserveBytes) {
 		const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
 		throw new TakeoutError(
@@ -935,7 +963,10 @@ const AUDIT_STEPS = [
 	"Build the report",
 ];
 
-export const TakeoutAuditParams = z.strictObject({ archive: Path });
+export const TakeoutAuditParams = z.strictObject({
+	archive: Path,
+	...WhoParams,
+});
 
 /** The report again, from the index and the iCloud archive: both are only read, and nothing is written but neo's own index. */
 export function createTakeoutAuditJob(getDeps: () => TakeoutJobDeps) {
@@ -976,13 +1007,18 @@ async function auditRun(
 	steps.run(0);
 	ctx.progress(null, "Check the folders");
 	// this unit may write no folder (`readWritePaths`), so it sees the copy read-only: EROFS says nothing here
-	const archive = await checkArchive(
-		{ ...deps.paths, sandboxed: true },
+	const archive = await recheck(
+		deps.paths,
 		settings.archive,
-		settings.archiveId,
+		ctx.params.archive,
+		() =>
+			checkArchive(
+				{ ...deps.paths, sandboxed: true },
+				settings.archive,
+				settings.archiveId,
+			),
+		"The folder of the copy was changed; start again",
 	);
-	if (archive.path !== ctx.params.archive)
-		throw new Error("The folder of the copy was changed; start again");
 	steps.next(1);
 	ctx.progress(null, "Prepare the worker");
 	const image = await prepareImage(ctx, deps);

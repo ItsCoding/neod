@@ -62,7 +62,7 @@ export interface ICloudServiceDeps {
 	/** The restic repository's folder, which an archive must not be in; null when there is none. */
 	repositoryDir: () => Promise<string | null>;
 	/** The folders of the Google Photos import (its Takeout and its copy): an archive must not be in or around them. */
-	takeoutFolders?: () => string[];
+	takeoutFolders?: () => string[] | Promise<string[]>;
 	/** The heads-up before a scheduled run: says whether it could reach the owner now. */
 	announce?: Pick<Announcer, "reach"> | undefined;
 }
@@ -239,7 +239,7 @@ export class ICloudService {
 				"INVALID",
 				"The archive cannot be in the folder of the backup repository",
 			);
-		this.notBesideTakeout(path);
+		await this.notBesideTakeout(path);
 		await checkArchive({ ...this.d.paths, sandboxed: true }, destination, {
 			email,
 			initialised,
@@ -248,11 +248,13 @@ export class ICloudService {
 
 	/**
 	 * The archive and the Google Photos import must not share a tree: Immich would read the copy of the import, and the import's
-	 * jobs and the worker would write in each other's folders. Only share and `/srv` paths can meet (the home folder is below `/home`).
+	 * jobs and the worker would write in each other's folders. A folder in the home folder is compared by the path the file helper gives it, as the import's own folders in the home folder are.
 	 * The import refuses the same from its side (`takeout/service.ts`).
 	 */
-	private notBesideTakeout(path: string): void {
-		if (this.d.takeoutFolders?.().some((other) => overlaps(path, other)))
+	private async notBesideTakeout(path: string): Promise<void> {
+		if (
+			(await this.d.takeoutFolders?.())?.some((other) => overlaps(path, other))
+		)
 			throw new NeoError(
 				"INVALID",
 				"The archive cannot be in, or around, a folder of the Google Photos import (its Takeout folder or its copy).",
@@ -274,7 +276,7 @@ export class ICloudService {
 					"INVALID",
 					"The archive cannot be in the folder of the backup repository",
 				);
-			this.notBesideTakeout(place.path);
+			await this.notBesideTakeout(place.path);
 		}
 		await checkTarget(
 			{ ...this.d.paths, sandboxed: true },
@@ -300,7 +302,7 @@ export class ICloudService {
 					"INVALID",
 					"The archive cannot be in the folder of the backup repository",
 				);
-			this.notBesideTakeout(place.path);
+			await this.notBesideTakeout(place.path);
 			await this.folderJob(
 				{ share: target.share, folder: target.folder },
 				false,

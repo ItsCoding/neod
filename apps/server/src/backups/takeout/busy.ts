@@ -16,6 +16,7 @@ const KINDS = [
 	"takeout.undo",
 	"takeout.close",
 	"takeout.duplicates",
+	"takeout.move",
 ] as const satisfies readonly JobKind[];
 
 /** The kinds that write into the copy (an import; the repair writes the copy's `Immich/` folder and the iCloud archive too). */
