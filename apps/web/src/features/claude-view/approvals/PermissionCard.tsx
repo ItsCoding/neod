@@ -202,9 +202,7 @@ export function PermissionCard({
 			{pending ? (
 				<>
 					{critical ? (
-						<div className="cv-cap cv-needs-factor">
-							Needs your password or passkey
-						</div>
+						<div className="cv-cap cv-needs-factor">Asks you to confirm</div>
 					) : null}
 					<label className="cv-reason">
 						<span className="cv-cap">Reason for Claude (optional)</span>

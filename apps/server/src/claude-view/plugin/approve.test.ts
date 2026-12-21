@@ -268,7 +268,7 @@ describe.skipIf(!ready)(
 			]);
 		});
 
-		it("a mode change to bypassPermissions is echoed only when neo says it took the second factor", async () => {
+		it("a mode change to bypassPermissions is echoed only when neo says the owner confirmed it", async () => {
 			arm();
 			await listen(verdict("allow", { alwaysIndex: 2 }));
 			expect(

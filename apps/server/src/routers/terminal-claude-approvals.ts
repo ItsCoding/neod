@@ -10,7 +10,7 @@ import { shown } from "../claude-view/approval/display.js";
 import type { ApprovalService } from "../claude-view/approval/service.js";
 import type { ApprovalsMessage } from "../claude-view/approval/wire.js";
 import type { Context } from "../context.js";
-import { consumeConfirmation, requirePanelSession, router } from "../trpc.js";
+import { requirePanelSession, router } from "../trpc.js";
 import { changes } from "./changes.js";
 import {
 	claudeAudit as audit,
@@ -48,7 +48,8 @@ const labelOf = (label: string | undefined): string | undefined =>
 export const terminalClaudeApprovalsRouter = router({
 	/**
 	 * Switches "Answer dialogs from neo" on for this session. Like typing into the terminal session it needs the terminal's access
-	 * and nothing more; what an answer allows (a critical request, an "Always") still asks for its own confirmation.
+	 * and nothing more. What an answer allows (a critical request, an "Always") is confirmed in the chat view's own dialog, with
+	 * no password or code.
 	 */
 	arm: claudeProcedure
 		.input(ClaudeApprovalsArmInput)
@@ -92,7 +93,7 @@ export const terminalClaudeApprovalsRouter = router({
 		);
 	}),
 
-	/** Answers one request. The first answer wins; a later one learns who answered. A critical one needs a fresh confirmation. */
+	/** Answers one request. The first answer wins; a later one learns who answered. A critical one is no different here: the dialog in the chat view is its confirmation. */
 	answer: claudeProcedure
 		.input(ClaudeApprovalAnswerInput)
 		.mutation(async ({ ctx, input }) => {
@@ -115,7 +116,6 @@ export const terminalClaudeApprovalsRouter = router({
 						? { deviceLabel: labelOf(input.deviceLabel) as string }
 						: {}),
 				},
-				() => consumeConfirmation(ctx),
 				{ actor: actor.actor, ip: ctx.ip },
 			);
 		}),

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import { createHost, type RunScriptOptions } from "@neo/host";
-import { CONFIRM_MESSAGE, TRANSPORT_REFUSED_MESSAGE } from "@neo/shared";
+import { TRANSPORT_REFUSED_MESSAGE } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { signIn } from "../../test/signin.js";
 import { PRESET, writePolicy } from "../access/policy.js";
@@ -166,9 +166,6 @@ async function setup(withClaude = true) {
 		approvals,
 		path,
 		bridge,
-		confirm: () => auth.confirm(login.session, PASSWORD, undefined, "10.0.0.5"),
-		confirm2: () =>
-			auth.confirm(second.session, PASSWORD, undefined, "10.0.0.6"),
 		auditRows: () => db.select().from(audit).all(),
 		serviceRows: rows,
 	};
@@ -263,7 +260,7 @@ describe("terminal.claude.approvals", () => {
 		]);
 	});
 
-	test("answers need what the terminal needs: an ordinary one nothing more, a critical one its own confirmation", async () => {
+	test("answers need what the terminal needs and nothing more: a critical one asks for no fresh confirmation either", async () => {
 		const t = await setup();
 		const id = await hostSession(t);
 		await t.caller.terminal.claude.approvals.arm({ id });
@@ -278,21 +275,33 @@ describe("terminal.claude.approvals", () => {
 				verdict: "allow",
 			}),
 		).resolves.toEqual({ outcome: "delivered" });
-		// a Bash command is critical by what it does: it asks for the fresh confirmation, and spends it
+		// a Bash command is critical by what it does: the chat's confirm dialog is its confirmation, the server asks for no
+		// password or code. An API token and an Assistant run are still refused, and the card keeps waiting.
 		const bash = hook(t.path, {
 			tool: "Bash",
 			input: { command: "npm test" },
 		});
 		await until(() => t.approvals.message(id).requests.length === 2);
-		await expect(
-			t.caller.terminal.claude.approvals.answer({
-				id,
-				request: bash.id,
-				verdict: "allow",
-			}),
-		).rejects.toMatchObject({ code: "FORBIDDEN", message: CONFIRM_MESSAGE });
+		expect(t.approvals.message(id).requests[1]).toMatchObject({
+			class: "critical",
+		});
+		for (const marker of [
+			{ apiToken: { id: "tok1", name: "ci" } },
+			{ assistant: { chatId: "c1" } },
+		]) {
+			const refused = appRouter.createCaller({
+				...t.ctx,
+				...marker,
+			} as Context);
+			await expect(
+				refused.terminal.claude.approvals.answer({
+					id,
+					request: bash.id,
+					verdict: "allow",
+				}),
+			).rejects.toMatchObject({ code: "FORBIDDEN" });
+		}
 		expect(bash.reply).toBeNull();
-		await t.confirm();
 		await expect(
 			t.caller.terminal.claude.approvals.answer({
 				id,
@@ -300,6 +309,8 @@ describe("terminal.claude.approvals", () => {
 				verdict: "allow",
 			}),
 		).resolves.toEqual({ outcome: "delivered" });
+		await until(() => bash.reply !== null);
+		expect(bash.reply).toMatchObject({ verdict: "allow" });
 	});
 
 	describe("the chat's dialog answers are judged like the terminal's own input", () => {

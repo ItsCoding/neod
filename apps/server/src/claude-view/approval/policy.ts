@@ -26,7 +26,7 @@ export interface Classification {
 	class: "ordinary" | "critical";
 	reasons: CriticalReason[];
 	readOnly: boolean;
-	/** A read of a path outside the project (a note on the card, no second factor; only writes ask for one). */
+	/** A read of a path outside the project (a note on the card, asks for no confirmation; only writes do). */
 	readsOutside?: boolean;
 }
 
@@ -400,20 +400,6 @@ export function offeredSuggestions(
 		if (view) offered.push(view);
 	});
 	return offered;
-}
-
-export type Factor = "none" | "fresh";
-
-/**
- * `none`: the terminal's own access is enough (the call is judged like typing into that session). `fresh`: this very answer
- * spends a confirmation (password and code, or passkey), because of what it allows: a critical request, or an "Always".
- */
-export function factorFor(
-	c: Classification,
-	answer: { verdict: "allow" | "deny"; suggestion?: SuggestionView },
-): Factor {
-	if (answer.verdict === "deny") return "none";
-	return c.class === "critical" || answer.suggestion ? "fresh" : "none";
 }
 
 // a name that holds a secret word (`DB_PASSWORD`, `GITHUB_TOKEN`, `MYSQL_PWD`), the sign and what follows. The part before the word is
