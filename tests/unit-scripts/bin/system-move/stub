@@ -87,6 +87,14 @@ dd)
 		echo "stub: dd must not run in these tests" >&2
 		exit 99
 	fi
+	# the raw bytes of a device: fx/raw/<device name>, with __CANARY__ replaced by the canary token of the run folder
+	for a in "$@"; do
+		case "$a" in if=*) src="$(base_of "${a#if=}")" ;; esac
+	done
+	if [ -n "${src:-}" ] && [ -f "$FX/raw/$src" ]; then
+		tok="$(cat "$R/var/lib/neo-move/canary" 2>/dev/null)"
+		sed "s/__CANARY__/$tok/" "$FX/raw/$src"
+	fi
 	exit "$(rc_of dd-rc 0)"
 	;;
 uname)
