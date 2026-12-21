@@ -2255,3 +2255,10 @@ export const boxAdoption = sqliteTable("box_adoption", {
 	failure: text("failure"),
 	createdAt: integer("created_at").notNull(),
 });
+
+/** The last list of the machines of a box (JSON), kept for the time the box is away. */
+export const boxMachine = sqliteTable("box_machine", {
+	boxId: text("box_id").primaryKey(),
+	machines: text("machines").notNull(),
+	seenAt: integer("seen_at").notNull(),
+});
