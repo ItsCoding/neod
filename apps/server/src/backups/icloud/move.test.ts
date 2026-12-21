@@ -730,6 +730,16 @@ describe("Immich's stack", () => {
 		expect(stack.text).toContain(nas("Pictures", "iCloud"));
 	});
 
+	it("warns that a stack cannot bind a folder in the home folder yet", async () => {
+		const preview = await mover().preview({
+			part: "photos",
+			photos: { place: "home", share: null, folder: "Pictures/iCloud" },
+		});
+		expect(preview.notes.join(" ")).toMatch(
+			/cannot bind a folder in your home folder/,
+		);
+	});
+
 	it("makes a new revision and deploys it, then switches; the path Immich sees stays", async () => {
 		const view = await start({
 			part: "photos",

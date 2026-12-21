@@ -510,6 +510,14 @@ export class ICloudMover {
 			notes.push(
 				"The new Photos folder belongs to you and is closed to others. Immich must run as you, or in your group, to read it.",
 			);
+		if (
+			stack?.change &&
+			stack.change.mode !== "none" &&
+			legs.some((l) => l.part === "photos" && l.to.kind === "home")
+		)
+			notes.push(
+				"A stack cannot bind a folder in your home folder yet, so Immich's stack would be refused. Choose a NAS share for Photos while Immich reads them.",
+			);
 		if (settings.immich && !stack)
 			notes.push(
 				"Immich is not running here, so its folder is not changed. Change it when it runs again.",
