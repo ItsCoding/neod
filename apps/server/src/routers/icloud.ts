@@ -7,6 +7,7 @@ import {
 	ICloudImmichTarget,
 	ICloudImmichTargetsInput,
 	ICloudPasswordInput,
+	ICloudSuggestions,
 	ICloudUpdateInput,
 	ICloudView,
 	ItemJob,
@@ -127,5 +128,10 @@ export const icloudRouter = router({
 	immichTargets: authedProcedure
 		.input(ICloudImmichTargetsInput)
 		.output(z.array(ICloudImmichTarget))
-		.query(({ ctx, input }) => icloudOf(ctx).immichTargets(input.destination)),
+		.query(({ ctx, input }) => icloudOf(ctx).immichTargets(input)),
+
+	/** The folders offered to a new connection: Drive in the home folder, Photos on the Home share (see the storage layout). */
+	suggestions: authedProcedure
+		.output(ICloudSuggestions)
+		.query(({ ctx }) => icloudOf(ctx).suggestions()),
 });

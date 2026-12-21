@@ -1,6 +1,11 @@
 import { existsSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import type { DockerDriver } from "@neo/host";
-import { MOUNT_ROOT } from "@neo/shared";
+import {
+	EMPTY_STORAGE_LAYOUT,
+	MOUNT_ROOT,
+	type StorageLayout,
+} from "@neo/shared";
 import type { Db } from "../../db/open.js";
 import type { JobImpl, JobService } from "../../jobs/service.js";
 import type { SecretStore } from "../../secrets/store.js";
@@ -17,7 +22,8 @@ import {
 	userOfProcess,
 } from "./jobs.js";
 import { mockICloudRunOnce } from "./mock-worker.js";
-import { DEFAULT_ROOTS, type PathDeps } from "./paths.js";
+import { DEFAULT_ROOTS, type HomeAccess, type PathDeps } from "./paths.js";
+import { groupId, type RunFolderDeps } from "./run-folders.js";
 import { ICloudService } from "./service.js";
 
 export interface ICloudWiring {
@@ -30,9 +36,17 @@ export interface ICloudWiring {
 	docker: DockerDriver;
 	storage?: StorageService | undefined;
 	repositoryDir: () => Promise<string | null>;
+	/** The login user's home folder, through the file service; none: a folder in it cannot be chosen. */
+	home?: Pick<HomeAccess, "targets" | "files">;
+	/** The storage layout (which share is the Home share). Absent: none is set. */
+	layout?: () => StorageLayout;
+	/** The id of the group `neo-stacks`; by default read from `/etc/group`. */
+	stacksGid?: () => Promise<number | null>;
 	/** The mock host: a worker that only plays, and its own folder for archives on this host. */
 	mock?: {
 		localRoot: string | undefined;
+		/** Where the mock file service's root really is (a folder in the home folder is a folder below it). */
+		homeRoot?: string | undefined;
 		/** Tests: the disk of the archive folder, and the folders of neo on it. */
 		statfs?: NonNullable<PathDeps["statfs"]>;
 		systemPaths?: string[];
@@ -45,13 +59,23 @@ export interface ICloudWiring {
 
 /** The item kind, its jobs and the service of the panel. */
 export function wireICloud(w: ICloudWiring): ICloudService {
-	let paths: PathDeps = { roots: DEFAULT_ROOTS };
+	const homeRoot = w.mock?.homeRoot;
+	const home: HomeAccess | undefined = w.home
+		? {
+				...w.home,
+				...(homeRoot
+					? { hostPath: (path: string) => join(homeRoot, path) }
+					: {}),
+			}
+		: undefined;
+	let paths: PathDeps = { roots: DEFAULT_ROOTS, ...(home ? { home } : {}) };
 	if (w.mock) {
 		w.docker.runOnce = mockICloudRunOnce(w.docker.runOnce);
 		const local = w.mock.localRoot;
 		if (local && existsSync(local))
 			paths = {
 				roots: { local: realpathSync(local), shares: MOUNT_ROOT },
+				...(home ? { home } : {}),
 				mountinfo: async () => "",
 				// a disk of the test's or the developer's machine is no judge of neo's own folders
 				systemPaths: w.mock.systemPaths ?? [],
@@ -59,6 +83,17 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 			};
 	}
 	const account = new ICloudAccount(w.db, w.secrets, w.clock);
+	const folders: RunFolderDeps = {
+		paths,
+		layout: w.layout ?? (() => EMPTY_STORAGE_LAYOUT),
+		neoUser: userOfProcess(),
+		// the mock host has no such group: its jobs run in the server's own process
+		stacksGid:
+			w.stacksGid ??
+			(w.mock
+				? async () => process.getgid?.() ?? null
+				: () => groupId("neo-stacks")),
+	};
 	const deps: ICloudJobDeps = {
 		account,
 		paths,
@@ -81,7 +116,7 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 			account,
 			ledger: w.items.ledger,
 			jobs: w.jobs,
-			roots: paths.roots,
+			folders,
 			clock: w.clock,
 		}),
 	);
@@ -89,6 +124,7 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 		account,
 		jobs: w.jobs,
 		paths,
+		folders,
 		storage: w.storage,
 		docker: w.docker,
 		repositoryDir: w.repositoryDir,

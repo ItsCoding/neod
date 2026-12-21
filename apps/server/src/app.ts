@@ -261,6 +261,8 @@ import {
 import { HeaderBackupWatch } from "./statelock/header-watch.js";
 import { LockoutWatch } from "./statelock/lockout.js";
 import { UnlockTlsSync } from "./statelock/unlock-tls.js";
+import { HomeTargets } from "./storage/home-targets.js";
+import { readLayout } from "./storage/layout.js";
 import { StorageService } from "./storage/service.js";
 import { diskExportUser } from "./storage/users.js";
 import type { WhereDeps } from "./storage/where.js";
@@ -1248,8 +1250,23 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			repositoryDir: async () =>
 				(await dockerBackups?.settings())?.repository.path ?? null,
 			announce: createAnnouncer(notify),
+			// a folder in the login user's home folder: looked at and made through the file service only
+			...(deps.files
+				? {
+						home: {
+							targets: new HomeTargets({ files: deps.files }),
+							files: deps.files,
+						},
+					}
+				: {}),
+			layout: () => readLayout(deps.db, hostname),
 			...(process.env.NEO_HOST === "mock"
-				? { mock: { localRoot: process.env.NEO_ICLOUD_ROOT } }
+				? {
+						mock: {
+							localRoot: process.env.NEO_ICLOUD_ROOT,
+							homeRoot: process.env.NEO_MOCK_FILES_DIR,
+						},
+					}
 				: {}),
 		});
 		icloud = wired;

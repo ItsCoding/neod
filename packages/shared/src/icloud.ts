@@ -118,7 +118,7 @@ const Email = z.string().trim().toLowerCase().pipe(z.email().max(254));
  *
  * An account made before Drive and Photos had folders of their own is stored as it always was: one `destination` (the "legacy"
  * folder, which holds `Drive/`, `Photos/`, `Hidden/`, `Shared Albums/` and `.neo/`). It is never rewritten, so a release before
- * this one still reads it. A new account has `drive` and/or `photos` instead (see `resolveSettings`).
+ * this one still reads it. A new account has `drive` and/or `photos` instead (see `resolveICloudSettings`).
  */
 export const ICloudSettings = z.strictObject({
 	email: Email,
@@ -168,7 +168,9 @@ export function targetsProblem(v: {
 }
 
 /** The account as it is, or null when the stored row is not a consistent choice (it then reads as not connected). */
-export function resolveSettings(s: ICloudSettings): ICloudAccountConfig | null {
+export function resolveICloudSettings(
+	s: ICloudSettings,
+): ICloudAccountConfig | null {
 	if (targetsProblem(s) !== null) return null;
 	return {
 		email: s.email,
@@ -181,7 +183,7 @@ export function resolveSettings(s: ICloudSettings): ICloudAccountConfig | null {
 }
 
 /** The row to store: a legacy account in the shape it always had, a new one with its folders. */
-export function storedSettings(c: ICloudAccountConfig): ICloudSettings {
+export function storedICloudSettings(c: ICloudAccountConfig): ICloudSettings {
 	if (c.legacy)
 		return {
 			email: c.email,
@@ -573,7 +575,10 @@ export const ICloudView = z.strictObject({
 			drive: ICloudTargetView.nullable(),
 			photos: ICloudTargetView.nullable(),
 			/** `legacy`, or a placeholder (this host, no folder) for an account with folders of its own; only for pages that know no better. */
-			destination: ICloudDestination,
+			destination: z.strictObject({
+				share: MountName.nullable(),
+				folder: z.string().max(400),
+			}),
 			/**
 			 * A scheduled run is announced by a push message one minute before it signs in (and before each try again): Apple asks
 			 * the owner to confirm every sign-in, and the message says that request is neo's. On unless the owner turns it off; a run

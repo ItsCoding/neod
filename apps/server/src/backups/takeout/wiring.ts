@@ -105,8 +105,8 @@ export function wireTakeout(w: TakeoutWiring): WiredTakeout {
 	const account = new ICloudAccount(w.db, w.secrets, w.clock);
 	const icloudPath = () => {
 		const settings = account.settings();
-		return settings
-			? destinationPath(ICLOUD_ROOTS, settings.destination)
+		return settings?.legacy
+			? destinationPath(ICLOUD_ROOTS, settings.legacy)
 			: null;
 	};
 	const lastRunAt = () =>

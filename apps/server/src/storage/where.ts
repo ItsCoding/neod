@@ -84,6 +84,11 @@ const ShareFolder = z.looseObject({
 	folder: z.string(),
 });
 const MaybeShareFolder = ShareFolder.nullable();
+const IcloudTarget = z.looseObject({
+	place: z.enum(["home", "share"]),
+	share: MountName.nullable(),
+	folder: z.string(),
+});
 const HostOrShare = z.looseObject({
 	share: MountName.nullable(),
 	folder: z.string(),
@@ -342,6 +347,38 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 		switch (c.kind) {
 			case "icloud": {
 				const user = { type: "icloud", name: "iCloud" } as const;
+				// an account made before Drive and Photos had folders of their own has one `destination`; a newer one a `drive` and a
+				// `photos` folder, each in the home folder or on a share
+				for (const field of ["drive", "photos"] as const) {
+					const t = c[field];
+					if (t === undefined || t === null) continue;
+					const target = IcloudTarget.safeParse(t);
+					if (!target.success) {
+						broken(user, "table", key, `config.${field}`);
+					} else if (target.data.place === "share" && target.data.share) {
+						shareRef(
+							user,
+							"table",
+							key,
+							`config.${field}`,
+							target.data.share,
+							target.data.folder,
+						);
+					} else if (deps.env.loginHome) {
+						add(
+							user,
+							"table",
+							key,
+							`config.${field}`,
+							`${deps.env.loginHome}/${target.data.folder}`,
+						);
+					}
+				}
+				if (
+					c.destination === undefined &&
+					(c.drive !== undefined || c.photos !== undefined)
+				)
+					break;
 				const p = HostOrShare.safeParse(c.destination);
 				if (!p.success) {
 					broken(user, "table", key, "config.destination");

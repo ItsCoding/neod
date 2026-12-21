@@ -18,11 +18,15 @@ import {
 	type ICloudDisk,
 	type ICloudErrorCode,
 	ICloudFolder,
+	type ICloudPart,
+	type ICloudTarget,
 	icloudReserve,
 	MOUNT_ROOT,
 } from "@neo/shared";
+import { FilesFailure, type FilesService } from "../../files/service.js";
 import { findMount } from "../../mountinfo.js";
 import { onShare } from "../../storage/browse.js";
+import type { HomeTargets } from "../../storage/home-targets.js";
 
 // Where the archive is. The server checks a folder when it is chosen and the job checks it again before every run; the
 // worker checks once more inside the container (marker, the folder's identity, the share's file system).
@@ -62,13 +66,27 @@ export const accountDigest = (email: string): string =>
 	createHash("sha256").update(email).digest("hex").slice(0, 20);
 
 const MARKER = ".neo-account";
+/** The marker of a folder that holds one part (Drive or Photos): the legacy one is still read. */
+const PART_MARKER = join(".neo", "account");
 const CONTENT = ["Photos", "Hidden", "Shared Albums", "Drive", ".neo"];
 const SYSTEM = new Set(["lost+found", "#recycle", "@eaDir", ".Trash-1000"]);
 const SHARE_TYPES = new Set(["nfs", "nfs4", "cifs", "smb3"]);
 const MS = 8000;
 
+/**
+ * The login user's home folder, through the file service (the helper that runs as the login user): neo.service is shut out of
+ * /home (`ProtectHome=yes`) and stays so. Only the server has it; a job process (which never looks into the home folder) has none.
+ */
+export interface HomeAccess {
+	targets: Pick<HomeTargets, "home" | "prepare" | "check">;
+	files: Pick<FilesService, "list" | "statfs">;
+	/** The mock host: where the file helper's folders really are (its answers are paths of a folder tree of its own). */
+	hostPath?: (path: string) => string;
+}
+
 export interface PathDeps {
 	roots: ICloudRoots;
+	home?: HomeAccess;
 	mountinfo?: () => Promise<string>;
 	/**
 	 * Set where the caller only looks: neo.service sees the file system read-only (`ProtectSystem=strict`), so EROFS says
@@ -148,11 +166,15 @@ export interface ArchiveCheck {
 	dev: number;
 }
 
-/** The archive folder, ready to be written: there, writable, and either empty or this account's archive. */
+/**
+ * The archive folder, ready to be written: there, writable, and either empty or this account's archive. `part`: the folder holds
+ * only Drive or only Photos (marker in its own `.neo`, nothing of the legacy layout is expected); absent: the one legacy folder.
+ */
 export async function checkArchive(
 	deps: PathDeps,
 	destination: ICloudDestination,
 	account: { email: string; initialised: boolean },
+	part?: ICloudPart,
 ): Promise<ArchiveCheck> {
 	const path = destinationPath(deps.roots, destination);
 	const real = await realFolder(deps, destination.share, path);
@@ -163,12 +185,17 @@ export async function checkArchive(
 		).catch((error: NodeJS.ErrnoException) => {
 			if (!(deps.sandboxed && error.code === "EROFS")) throw error;
 		});
-		const marker = await readFile(join(real, MARKER), "utf8").catch(
-			(error: NodeJS.ErrnoException) => {
-				if (error.code === "ENOENT") return null;
-				throw error;
-			},
-		);
+		const read = (name: string) =>
+			readFile(join(real, name), "utf8").catch(
+				(error: NodeJS.ErrnoException) => {
+					if (error.code === "ENOENT") return null;
+					throw error;
+				},
+			);
+		const marker =
+			part === undefined
+				? await read(MARKER)
+				: ((await read(PART_MARKER)) ?? (await read(MARKER)));
 		if (marker !== null) {
 			if (marker.trim() !== JSON.stringify(accountDigest(account.email)))
 				throw new ICloudError("archive_account");
@@ -178,7 +205,7 @@ export async function checkArchive(
 			for (const entry of await readdir(real, { withFileTypes: true })) {
 				if (SYSTEM.has(entry.name)) continue;
 				const unused =
-					CONTENT.includes(entry.name) &&
+					(part === undefined ? CONTENT : [".neo"]).includes(entry.name) &&
 					entry.isDirectory() &&
 					(await readdir(join(real, entry.name))).length === 0;
 				if (!unused) throw new ICloudError("archive_not_empty");
@@ -251,4 +278,174 @@ export async function makeFolder(
 			throw new ICloudError("filesystem", "That name is not a folder.");
 	}
 	return path;
+}
+
+// ---- the folders of Drive and of Photos ----
+
+const noHome = () =>
+	new ICloudError(
+		"storage_unavailable",
+		"The home folder is not available on this host.",
+	);
+
+/** A refusal or failure of the file helper, in words for the owner (they carry no secret). */
+function homeFailure(error: unknown): never {
+	if (error instanceof ICloudError) throw error;
+	if (error instanceof FilesFailure && error.filesCode === "INVALID")
+		throw new ICloudError("filesystem", error.message);
+	if (error instanceof FilesFailure && error.filesCode === "NOT_FOUND")
+		throw new ICloudError("filesystem", "That folder does not exist.");
+	throw new ICloudError("storage_unavailable");
+}
+
+/** The folder of a target: what the file helper calls it, and where Docker mounts it from (the same, except on the mock host). */
+export async function targetPlace(
+	deps: PathDeps,
+	target: ICloudTarget,
+): Promise<{ path: string; host: string }> {
+	if (target.place === "share") {
+		const path = join(deps.roots.shares, target.share ?? "", target.folder);
+		return { path, host: path };
+	}
+	if (!deps.home) throw noHome();
+	const base = (await deps.home.targets.home().catch(homeFailure)).path;
+	const path = join(base, target.folder);
+	return { path, host: deps.home.hostPath?.(path) ?? path };
+}
+
+/** The folder neo's job unit may write below: the share's mount; none for the home folder (which neo never writes). */
+export const targetRoot = (
+	deps: PathDeps,
+	target: ICloudTarget,
+): string | null =>
+	target.place === "share" ? join(deps.roots.shares, target.share ?? "") : null;
+
+export interface TargetCheck {
+	/** Where Docker mounts it from. */
+	path: string;
+	/** The writable root of a job unit (a share's mount); null for the home folder. */
+	root: string | null;
+	/** The folder's identity, so that it cannot be swapped for another one in between; null where neo cannot look (the home folder). */
+	ino: number | null;
+	dev: number | null;
+	/** The disk of a folder in the home folder (it shares one with neo, perhaps); null for a share. */
+	disk: ICloudDisk | null;
+	reserveBytes: number;
+}
+
+async function homeDisk(
+	deps: PathDeps,
+	path: string,
+	dev: string,
+	total: number,
+	free: number,
+): Promise<ICloudDisk> {
+	let withNeo = false;
+	for (const other of deps.systemPaths ?? SYSTEM_PATHS)
+		if (String((await stat(other).catch(() => null))?.dev) === dev)
+			withNeo = true;
+	void path;
+	return {
+		freeBytes: free,
+		totalBytes: total,
+		reserveBytes: icloudReserve(total, withNeo),
+		withNeo,
+	};
+}
+
+/**
+ * The folder of one part, ready to be written. A folder on a share is looked at as the legacy folder is. A folder in the home folder
+ * goes through `HomeTargets` only (no link on the way, no dot folder, never the home folder itself); `make` makes what is missing,
+ * as the login user. Whether it is empty or holds this account's archive is looked at through the file helper too; the worker looks
+ * again inside the container.
+ */
+export async function checkTarget(
+	deps: PathDeps,
+	target: ICloudTarget,
+	account: { email: string; initialised: boolean },
+	part: ICloudPart,
+	make = false,
+): Promise<TargetCheck> {
+	if (target.place === "share") {
+		const found = await checkArchive(
+			deps,
+			{ share: target.share, folder: target.folder },
+			account,
+			part,
+		);
+		return {
+			path: found.path,
+			root: targetRoot(deps, target),
+			ino: found.ino,
+			dev: found.dev,
+			disk: null,
+			reserveBytes: icloudReserve(0, false),
+		};
+	}
+	const home = deps.home;
+	if (!home) throw noHome();
+	const place = await targetPlace(deps, target);
+	try {
+		if (make) await home.targets.prepare(target.folder);
+		else if (!(await home.targets.check(place.path)).exists)
+			throw new ICloudError("filesystem", "That folder does not exist.");
+		const names = (await home.files.list(place.path)).entries;
+		const has = (name: string) => names.some((e) => e.name === name);
+		let marked = has(MARKER);
+		if (!marked && has(".neo"))
+			marked = (await home.files.list(join(place.path, ".neo"))).entries.some(
+				(e) => e.name === "account",
+			);
+		if (!marked && account.initialised)
+			throw new ICloudError("archive_missing");
+		if (!marked) {
+			for (const entry of names) {
+				if (SYSTEM.has(entry.name)) continue;
+				const emptyMeta =
+					entry.name === ".neo" &&
+					(await home.files.list(join(place.path, ".neo"))).entries.length ===
+						0;
+				if (!emptyMeta) throw new ICloudError("archive_not_empty");
+			}
+		}
+		const fs = await home.files.statfs(place.path);
+		const disk = await homeDisk(
+			deps,
+			place.path,
+			fs.dev,
+			fs.totalBytes,
+			fs.freeBytes,
+		);
+		return {
+			path: place.host,
+			root: null,
+			ino: null,
+			dev: null,
+			disk,
+			reserveBytes: disk.reserveBytes,
+		};
+	} catch (error) {
+		return homeFailure(error);
+	}
+}
+
+/** The disk of a folder in the home folder (it may share one with neod itself); null for a share, whose reserve is small. */
+export async function diskOfTarget(
+	deps: PathDeps,
+	target: ICloudTarget,
+): Promise<ICloudDisk | null> {
+	if (target.place !== "home" || !deps.home) return null;
+	try {
+		const place = await targetPlace(deps, target);
+		const fs = await deps.home.files.statfs(place.path);
+		return await homeDisk(
+			deps,
+			place.path,
+			fs.dev,
+			fs.totalBytes,
+			fs.freeBytes,
+		);
+	} catch {
+		return null;
+	}
 }

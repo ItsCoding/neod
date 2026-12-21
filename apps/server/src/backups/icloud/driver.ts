@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
 	ICLOUD_ITEM_ID,
-	type ICloudSettings,
+	type ICloudAccountConfig,
 	type ItemConfig,
 	NeoError,
 	ICloudSettings as Settings,
+	storedICloudSettings,
 } from "@neo/shared";
 import { z } from "zod";
 import type { JobService } from "../../jobs/service.js";
@@ -12,12 +13,8 @@ import type { DriverItem, ItemKindDriver } from "../items/kinds.js";
 import type { RunLedger } from "../items/runs.js";
 import { ownScheduleOf } from "../items/store.js";
 import type { ICloudAccount } from "./account.js";
-import {
-	destinationPath,
-	type ICloudRoots,
-	overlaps,
-	rootOf,
-} from "./paths.js";
+import { ICloudError, overlaps } from "./paths.js";
+import { planRun, type RunFolderDeps } from "./run-folders.js";
 
 // iCloud as a backup item (kind `icloud`, one row with a fixed id). Its runs are `backup_run`; a run is the job
 // `icloud.sync`. The archive is files in a folder, not restic snapshots: restoring is opening it in Files.
@@ -28,7 +25,8 @@ export interface ICloudDriverDeps {
 	account: ICloudAccount;
 	ledger: RunLedger;
 	jobs: Pick<JobService, "start" | "activeParams">;
-	roots: ICloudRoots;
+	/** Where the folders of a run are, and who the worker is (see `planRun`). */
+	folders: RunFolderDeps;
 	clock: () => number;
 }
 
@@ -37,7 +35,19 @@ const skippedLine = (count: number): string[] =>
 		? [`${count} ${count === 1 ? "item" : "items"} (named on the iCloud page)`]
 		: [];
 
-const paramsPath = z.object({ path: z.string() });
+/** The folders a run writes: the legacy `path`, or the folder of each part. */
+const paramsPath = z.object({
+	path: z.string().optional(),
+	drive: z.object({ path: z.string() }).nullish(),
+	photos: z.object({ path: z.string() }).nullish(),
+});
+const writtenBy = (params: unknown): string[] => {
+	const p = paramsPath.safeParse(params);
+	if (!p.success) return [];
+	return [p.data.path, p.data.drive?.path, p.data.photos?.path].filter(
+		(path): path is string => typeof path === "string",
+	);
+};
 const paramsPaths = z.object({ paths: z.array(z.string()) });
 
 /** An iCloud run that writes into one of `paths` now: a folder backup or restore of them has to wait. */
@@ -45,17 +55,21 @@ export function icloudWriting(
 	jobs: Pick<JobService, "activeParams">,
 	paths: readonly string[],
 ): boolean {
-	return jobs.activeParams("icloud.sync").some((row) => {
-		const p = paramsPath.safeParse(row.params);
-		return p.success && paths.some((path) => overlaps(path, p.data.path));
-	});
+	return jobs
+		.activeParams("icloud.sync")
+		.some((row) =>
+			writtenBy(row.params).some((own) =>
+				paths.some((path) => overlaps(path, own)),
+			),
+		);
 }
 
 /** One iCloud job at a time, and never while the folder it writes is being read by a backup or written by a restore. */
 export function assertICloudFree(
 	jobs: Pick<JobService, "activeParams">,
-	path: string,
+	folders: string | readonly string[],
 ): void {
+	const written = typeof folders === "string" ? [folders] : folders;
 	if (
 		jobs.activeParams("icloud.sync").length > 0 ||
 		jobs.activeParams("icloud.test").length > 0
@@ -73,7 +87,12 @@ export function assertICloudFree(
 	for (const kind of ["folder.backup", "folder.restore"] as const)
 		for (const row of jobs.activeParams(kind)) {
 			const p = paramsPaths.safeParse(row.params);
-			if (p.success && p.data.paths.some((other) => overlaps(other, path)))
+			if (
+				p.success &&
+				p.data.paths.some((other) =>
+					written.some((own) => overlaps(other, own)),
+				)
+			)
 				throw new NeoError(
 					"CONFLICT",
 					"busy: a folder backup or restore is using the archive folder",
@@ -82,7 +101,7 @@ export function assertICloudFree(
 }
 
 export function createICloudDriver(d: ICloudDriverDeps): ItemKindDriver {
-	const need = (): ICloudSettings => {
+	const need = (): ICloudAccountConfig => {
 		const settings = d.account.settings();
 		if (!settings) throw new NeoError("NOT_FOUND", "iCloud is not connected");
 		return settings;
@@ -130,16 +149,21 @@ export function createICloudDriver(d: ICloudDriverDeps): ItemKindDriver {
 
 		async start(_id, trigger, opts) {
 			const settings = need();
-			const path = destinationPath(d.roots, settings.destination);
-			assertICloudFree(d.jobs, path);
+			const plan = await planRun(d.folders, settings, d.account).catch(
+				(error: unknown) => {
+					if (error instanceof ICloudError)
+						throw new NeoError("INVALID", error.message);
+					throw error;
+				},
+			);
+			assertICloudFree(d.jobs, plan.paths);
 			const runId = randomUUID();
 			const job = await d.jobs.start("icloud.sync", {
 				runId,
 				trigger,
 				// only while the owner waits at the item's page is a verification code asked for
 				interactive: opts?.interactive ?? trigger === "manual",
-				path,
-				root: rootOf(d.roots, settings.destination),
+				...plan.params,
 				immich: settings.immich !== null,
 				// a run the owner starts at the screen needs no heads-up
 				announce: trigger === "scheduled" && d.account.notifyBefore(),
@@ -176,7 +200,7 @@ export function createICloudDriver(d: ICloudDriverDeps): ItemKindDriver {
 		},
 
 		async getConfig(): Promise<ItemConfig> {
-			return { kind: "icloud", ...need() };
+			return { kind: "icloud", ...storedICloudSettings(need()) };
 		},
 
 		async setConfig() {

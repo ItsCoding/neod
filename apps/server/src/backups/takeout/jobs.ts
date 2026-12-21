@@ -132,8 +132,8 @@ export function envTakeoutJobDeps(): TakeoutJobDeps {
 		stateDir: process.env.NEO_TAKEOUT_STATE ?? DEFAULT_STATE_DIR,
 		icloudPath: () => {
 			const settings = account.settings();
-			return settings
-				? destinationPath(ICLOUD_ROOTS, settings.destination)
+			return settings?.legacy
+				? destinationPath(ICLOUD_ROOTS, settings.legacy)
 				: null;
 		},
 		icloudArchive: () => icloudArchiveOf(account),
@@ -170,13 +170,17 @@ export function immichOf(
 	return { chosen: own, key, source: "takeout" };
 }
 
-/** The iCloud item's archive folder and account digest, or null when iCloud is not connected. */
+/**
+ * The iCloud item's archive folder and account digest, or null when iCloud is not connected. Only an account that keeps everything
+ * in one folder has one: for an account with a folder for Drive and one for Photos, Takeout follows the same rules (M6) and
+ * until then sees no iCloud archive.
+ */
 export function icloudArchiveOf(account: ICloudAccount): IcloudArchive | null {
 	const settings = account.settings();
-	return settings
+	return settings?.legacy
 		? {
-				path: destinationPath(ICLOUD_ROOTS, settings.destination),
-				root: icloudRootOf(ICLOUD_ROOTS, settings.destination),
+				path: destinationPath(ICLOUD_ROOTS, settings.legacy),
+				root: icloudRootOf(ICLOUD_ROOTS, settings.legacy),
 				digest: accountDigest(settings.email),
 			}
 		: null;

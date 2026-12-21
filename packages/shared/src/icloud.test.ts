@@ -14,8 +14,8 @@ import {
 	ICloudSummary,
 	ICloudUpdateInput,
 	icloudReserve,
-	resolveSettings,
-	storedSettings,
+	resolveICloudSettings,
+	storedICloudSettings,
 	suggestTargets,
 	workerUser,
 } from "./icloud.js";
@@ -235,13 +235,15 @@ describe("separate folders for Drive and Photos", () => {
 			content,
 			immich: null,
 		});
-		const account = resolveSettings(stored);
+		const account = resolveICloudSettings(stored);
 		expect(account).toMatchObject({
 			legacy: { share: null, folder: "me" },
 			drive: null,
 			photos: null,
 		});
-		expect(storedSettings(account as ICloudAccountConfig)).toEqual(stored);
+		expect(storedICloudSettings(account as ICloudAccountConfig)).toEqual(
+			stored,
+		);
 	});
 
 	it("takes only Drive, only Photos, or both, as far as they are chosen", () => {
@@ -285,9 +287,9 @@ describe("separate folders for Drive and Photos", () => {
 
 	it("refuses a stored row that is not a consistent choice", () => {
 		const row = { email: "me@example.com", content, immich: null };
-		expect(resolveSettings(ICloudSettings.parse(row))).toBeNull();
+		expect(resolveICloudSettings(ICloudSettings.parse(row))).toBeNull();
 		expect(
-			resolveSettings(
+			resolveICloudSettings(
 				ICloudSettings.parse({
 					...row,
 					photos,
@@ -296,7 +298,7 @@ describe("separate folders for Drive and Photos", () => {
 			),
 		).toBeNull();
 		expect(
-			resolveSettings(ICloudSettings.parse({ ...row, photos })),
+			resolveICloudSettings(ICloudSettings.parse({ ...row, photos })),
 		).toMatchObject({
 			photos,
 			drive: null,
