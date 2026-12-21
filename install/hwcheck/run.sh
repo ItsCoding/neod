@@ -1,0 +1,730 @@
+#!/bin/bash
+# neo-hwcheck: the fixed script of the hardware check (second box, phase 2, milestone 4). Installed by stage 78 as
+# /usr/share/neo/hwcheck/run.sh (root, 0755) and run as root by the fixed unit neo-hwcheck.service:
+#   ExecStart=/usr/share/neo/hwcheck/run.sh run        the check (or a SMART reading)
+#   ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup  removes the test files after any end: done, cancelled, crashed, killed
+#
+# What it runs is decided by ONE file that only neo-helper (root) writes: $STATE/request, four fixed lines
+#   run=<16 hex>   mode=check|smart   parts=<memory,disk,cpu in any order>   disk=quick|full   install=0|1
+# Every value is checked here again against a fixed list; a request that is not exactly this stops the run. No argument, path or
+# word of the request reaches a shell, and no command is built from it. The test files are in ONE folder, $STATE/files: it is
+# emptied at the next start, when the run ends, when it is cancelled (TERM) and after a crash (ExecStopPost).
+#
+# Output: $STATE/status (key=value lines: state, run, part, percent, message, started, ended) and $STATE/report (the transcript
+# neod parses, apps/server/src/hwcheck/parse.ts). A line of the report that starts with "@@" is the script's own; every line of
+# a tool's output is prefixed with "| " so that nothing a tool prints (a drive's model name) can look like one.
+#
+# Written for bash 3.2+ and POSIX tools so that the tests can run it anywhere; on the host it runs under Debian 13's bash.
+# Test overrides (small sizes, fake tools, other folders) are read ONLY from a root-owned file whose first line is
+# `neo-hwcheck-test-only` (/etc/neo/hwcheck-test.env; the tests set NEO_HWCHECK_TEST_CONF to another path). A host has no such file.
+
+set -u
+set -o pipefail
+export LC_ALL=C LANG=C
+
+MODE_ARG="${1:-}"
+
+# ---- defaults and the test overrides -------------------------------------------------------------------------------------
+STATE=/var/lib/neo-hwcheck
+BIN_EXTRA=""
+MISSING=""              # tests: tools to treat as not installed until $STATE/installed exists (the fake apt-get makes it)
+PROC=/proc
+SYS=/sys
+FILE_MIB=1024           # size of one test file
+QUICK_MIB=10240         # what the quick disk test writes
+FULL_RESERVE_MIB=20480  # the full test leaves at least this free (and a tenth)
+QUICK_RESERVE_MIB=5120  # the quick test leaves at least this free (and a tenth)
+DISK_MIN_MIB=1024       # a disk test of less than this is not made
+MEM_RESERVE_MIB=2048    # the memory test leaves at least this free (and a fifth)
+MEM_MIN_MIB=256
+MEM_MAX_MIB=0           # 0: no cap
+FLOOR_MIN_MIB=2048      # the writing stops when less than this (and half the reserve) would stay free
+CPU_SINGLE_S=10
+CPU_MULTI_S=60
+FIO_S=15
+DROP_CACHES=1
+RAW_CAP=100000
+SMART_CAP=60000
+
+TEST_CONF="${NEO_HWCHECK_TEST_CONF:-/etc/neo/hwcheck-test.env}"
+load_test_conf() {
+	[ -f "$TEST_CONF" ] && [ ! -L "$TEST_CONF" ] || return 0
+	local first key value
+	IFS= read -r first <"$TEST_CONF" || return 0
+	[ "$first" = "neo-hwcheck-test-only" ] || return 0
+	while IFS='=' read -r key value; do
+		case "$value" in
+		*[!A-Za-z0-9_./,-]*) continue ;;
+		esac
+		case "$key" in
+		STATE) STATE="$value" ;;
+		BIN_EXTRA) BIN_EXTRA="$value" ;;
+		MISSING) MISSING="$value" ;;
+		PROC) PROC="$value" ;;
+		SYS) SYS="$value" ;;
+		FILE_MIB) FILE_MIB="$value" ;;
+		QUICK_MIB) QUICK_MIB="$value" ;;
+		FULL_RESERVE_MIB) FULL_RESERVE_MIB="$value" ;;
+		QUICK_RESERVE_MIB) QUICK_RESERVE_MIB="$value" ;;
+		DISK_MIN_MIB) DISK_MIN_MIB="$value" ;;
+		MEM_RESERVE_MIB) MEM_RESERVE_MIB="$value" ;;
+		MEM_MIN_MIB) MEM_MIN_MIB="$value" ;;
+		MEM_MAX_MIB) MEM_MAX_MIB="$value" ;;
+		FLOOR_MIN_MIB) FLOOR_MIN_MIB="$value" ;;
+		CPU_SINGLE_S) CPU_SINGLE_S="$value" ;;
+		CPU_MULTI_S) CPU_MULTI_S="$value" ;;
+		FIO_S) FIO_S="$value" ;;
+		DROP_CACHES) DROP_CACHES="$value" ;;
+		esac
+	done <"$TEST_CONF"
+}
+load_test_conf
+
+isnum() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; }
+for v in FILE_MIB QUICK_MIB FULL_RESERVE_MIB QUICK_RESERVE_MIB DISK_MIN_MIB MEM_RESERVE_MIB MEM_MIN_MIB MEM_MAX_MIB \
+	FLOOR_MIN_MIB CPU_SINGLE_S CPU_MULTI_S FIO_S DROP_CACHES RAW_CAP SMART_CAP; do
+	val=""
+	eval "val=\${$v}"
+	isnum "$val" || {
+		echo "neo-hwcheck: bad setting $v" >&2
+		exit 2
+	}
+done
+[ "$FILE_MIB" -ge 1 ] || FILE_MIB=1
+case "$STATE" in
+/?*) ;;
+*)
+	echo "neo-hwcheck: bad state folder" >&2
+	exit 2
+	;;
+esac
+case "$STATE" in
+*..* | */) echo "neo-hwcheck: bad state folder" >&2; exit 2 ;;
+esac
+
+PATH="${BIN_EXTRA:+$BIN_EXTRA:}/usr/sbin:/usr/bin:/sbin:/bin"
+export PATH
+REQUEST="$STATE/request"
+STATUS="$STATE/status"
+REPORT="$STATE/report"
+SMARTTXT="$STATE/smart.txt"
+FILES="$STATE/files"
+SAMPLES="$STATE/samples.tmp"
+KEY=6e656f2d6877636865636b2d6b657921
+
+# ---- status and report -----------------------------------------------------------------------------------------------------
+RUN=""
+ST_state=running
+ST_part=""
+ST_percent=0
+ST_message=""
+ST_started=0
+ST_ended=0
+OUT="$REPORT"
+
+now() { date +%s; }
+
+write_status() {
+	local tmp="$STATUS.tmp.$$"
+	{
+		printf 'state=%s\n' "$ST_state"
+		printf 'run=%s\n' "$RUN"
+		printf 'part=%s\n' "$ST_part"
+		printf 'percent=%s\n' "$ST_percent"
+		printf 'message=%s\n' "$ST_message"
+		printf 'started=%s\n' "$ST_started"
+		printf 'ended=%s\n' "$ST_ended"
+	} >"$tmp" 2>/dev/null && mv -f "$tmp" "$STATUS"
+}
+
+say() { printf '%s\n' "$*" >>"$OUT"; }
+kv() { say "@@ kv $1=$2"; }
+
+# The tool's own output goes through this: control characters out, a size cap, and "| " in front of every line.
+rawfilter() { tr -d '\000-\010\013-\037\177' | head -c "${1:-$RAW_CAP}" | sed 's/^/| /'; }
+
+# emit_raw <name> <cap> <command...>: the command's output (stdout and stderr) as a block of the report; its exit code as a kv.
+emit_raw() {
+	local name="$1" cap="$2" rc
+	shift 2
+	say "@@ begin raw $name"
+	"$@" 2>&1 | rawfilter "$cap" >>"$OUT"
+	rc=${PIPESTATUS[0]}
+	say "@@ end raw $name"
+	kv "${name}_exit" "$rc"
+}
+
+# ---- progress: each part has a weight (about its seconds); the percent is the share of all weights done ------------------------
+PARTS=""
+TOTAL_W=0
+DONE_W=0
+CUR_W=0
+INSTALLED=0
+has_part() { case ",$PARTS," in *,"$1",*) return 0 ;; esac; return 1; }
+part_begin() {
+	ST_part="$1"
+	CUR_W="$2"
+	ST_message="$3"
+	write_status
+}
+# part_progress <0-100 of this part> [message]
+part_progress() {
+	local frac="$1"
+	[ "$frac" -le 100 ] || frac=100
+	ST_percent=$(((DONE_W * 100 + CUR_W * frac) / (TOTAL_W > 0 ? TOTAL_W : 1)))
+	[ "$ST_percent" -le 99 ] || ST_percent=99
+	[ -z "${2:-}" ] || ST_message="$2"
+	write_status
+}
+part_end() {
+	DONE_W=$((DONE_W + CUR_W))
+	CUR_W=0
+	part_progress 0
+}
+
+# ---- cleaning up -----------------------------------------------------------------------------------------------------------
+clean_files() {
+	# only the one folder this script makes, and only when its path is what it must be
+	[ "$FILES" = "$STATE/files" ] || return 0
+	[ -d "$FILES" ] && [ ! -L "$FILES" ] || return 0
+	rm -rf "$FILES"
+}
+
+end_run() { # <state> <message>
+	ST_state="$1"
+	ST_message="$2"
+	ST_ended=$(now)
+	[ "$1" != "done" ] || ST_percent=100
+	write_status
+}
+
+# shellcheck disable=SC2329  # runs from the trap
+on_term() {
+	trap '' TERM INT HUP
+	# the whole process group of the unit: the tool that runs, the pipes, the sampler
+	kill -TERM 0 2>/dev/null
+	sleep 1
+	clean_files
+	ST_part=""
+	end_run cancelled "Cancelled"
+	say "@@ end cancelled"
+	exit 143
+}
+
+# ---- reading the request ---------------------------------------------------------------------------------------------------
+REQ_run=""
+REQ_mode=""
+REQ_parts=""
+REQ_disk=""
+REQ_install=""
+read_request() {
+	[ -f "$REQUEST" ] && [ ! -L "$REQUEST" ] || return 1
+	local line n=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		n=$((n + 1))
+		[ "$n" -le 5 ] || return 1
+		case "$line" in
+		run=*) REQ_run="${line#run=}" ;;
+		mode=*) REQ_mode="${line#mode=}" ;;
+		parts=*) REQ_parts="${line#parts=}" ;;
+		disk=*) REQ_disk="${line#disk=}" ;;
+		install=*) REQ_install="${line#install=}" ;;
+		*) return 1 ;;
+		esac
+	done <"$REQUEST"
+	[ "${#REQ_run}" -eq 16 ] || return 1
+	case "$REQ_run" in *[!0-9a-f]*) return 1 ;; esac
+	case "$REQ_mode" in check | smart) ;; *) return 1 ;; esac
+	case "$REQ_disk" in quick | full) ;; *) return 1 ;; esac
+	case "$REQ_install" in 0 | 1) ;; *) return 1 ;; esac
+	# the parts: each one of three words, no word twice
+	local rest="$REQ_parts" word seen=","
+	[ -n "$rest" ] || [ "$REQ_mode" = smart ] || return 1
+	while [ -n "$rest" ]; do
+		word="${rest%%,*}"
+		if [ "$word" = "$rest" ]; then rest=""; else rest="${rest#*,}"; fi
+		case "$word" in memory | disk | cpu) ;; *) return 1 ;; esac
+		case "$seen" in *,"$word",*) return 1 ;; esac
+		seen="$seen$word,"
+	done
+	RUN="$REQ_run"
+	PARTS="$REQ_parts"
+	return 0
+}
+
+# ---- packages (only when the owner agreed: install=1) -----------------------------------------------------------------------
+tool_missing() {
+	case ",$MISSING," in
+	*,"$1",*) [ -e "$STATE/installed" ] || return 0 ;;
+	esac
+	! command -v "$1" >/dev/null 2>&1
+}
+needed_packages() {
+	local out=""
+	if [ "$REQ_mode" = smart ]; then
+		tool_missing smartctl && out="smartmontools"
+	else
+		has_part memory && tool_missing memtester && out="$out memtester"
+		has_part disk && tool_missing smartctl && out="$out smartmontools"
+		has_part disk && tool_missing fio && out="$out fio"
+		has_part cpu && tool_missing sysbench && out="$out sysbench"
+	fi
+	printf '%s' "${out# }"
+}
+
+install_packages() {
+	local need="$1"
+	part_begin install 1 "Installing $need"
+	say "@@ section install"
+	say "@@ kv packages=$need"
+	# the names come from the fixed list above, never from the request
+	say "@@ begin raw apt"
+	{
+		DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 -o APT::Color=0 update
+		# shellcheck disable=SC2086
+		DEBIAN_FRONTEND=noninteractive apt-get -q -y --no-install-recommends -o DPkg::Lock::Timeout=300 -o APT::Color=0 install $need
+	} 2>&1 | rawfilter 40000 >>"$OUT"
+	local rc=${PIPESTATUS[0]}
+	say "@@ end raw apt"
+	kv apt_exit "$rc"
+	return "$rc"
+}
+
+# ---- sizes (the same numbers as hwDiskTestBytes and hwMemoryTestBytes in packages/shared/src/hwcheck.ts) ---------------------------
+max() { if [ "$1" -ge "$2" ]; then echo "$1"; else echo "$2"; fi; }
+min() { if [ "$1" -le "$2" ]; then echo "$1"; else echo "$2"; fi; }
+
+# disk_target_mib <mode> <free_mib>: what the test writes; 0 when there is no room
+disk_target_mib() {
+	local mode="$1" free="$2" reserve size floor
+	if [ "$mode" = full ]; then floor="$FULL_RESERVE_MIB"; else floor="$QUICK_RESERVE_MIB"; fi
+	reserve=$(max $((free / 10)) "$floor")
+	size=$((free - reserve))
+	[ "$mode" != quick ] || size=$(min "$size" "$QUICK_MIB")
+	if [ "$size" -ge "$DISK_MIN_MIB" ]; then echo "$size"; else echo 0; fi
+}
+disk_reserve_mib() {
+	local mode="$1" free="$2" floor
+	if [ "$mode" = full ]; then floor="$FULL_RESERVE_MIB"; else floor="$QUICK_RESERVE_MIB"; fi
+	max $((free / 10)) "$floor"
+}
+# mem_target_mib <avail_mib>
+mem_target_mib() {
+	local avail="$1" reserve size
+	reserve=$(max $((avail / 5)) "$MEM_RESERVE_MIB")
+	size=$((avail - reserve))
+	[ "$MEM_MAX_MIB" -eq 0 ] || size=$(min "$size" "$MEM_MAX_MIB")
+	if [ "$size" -ge "$MEM_MIN_MIB" ]; then echo "$size"; else echo 0; fi
+}
+
+meminfo_kb() { sed -n "s/^$1:[[:space:]]*\([0-9][0-9]*\) kB.*/\1/p" "$PROC/meminfo" 2>/dev/null | head -n 1; }
+# df_mib <path> <column: 2 total, 4 available>: the numbers of `df -P -k` in MiB
+df_mib() {
+	local kb
+	kb=$(df -P -k "$1" 2>/dev/null | awk -v c="$2" 'NR == 2 { print $c }')
+	isnum "${kb:-x}" || kb=0
+	echo $((kb / 1024))
+}
+
+# ---- memory ----------------------------------------------------------------------------------------------------------------
+MEM_MIB=0
+DISK_MIB=0
+plan() {
+	local total avail
+	total=$(meminfo_kb MemTotal)
+	avail=$(meminfo_kb MemAvailable)
+	[ -n "$avail" ] || avail=$(meminfo_kb MemFree)
+	isnum "${total:-x}" || total=0
+	isnum "${avail:-x}" || avail=0
+	MEM_TOTAL_KB="$total"
+	MEM_AVAIL_KB="$avail"
+	MEM_MIB=$(mem_target_mib $((avail / 1024)))
+	mkdir -p "$FILES" && chmod 0700 "$FILES"
+	DISK_FREE_MIB=$(df_mib "$FILES" 4)
+	DISK_TOTAL_MIB=$(df_mib "$FILES" 2)
+	DISK_MIB=$(disk_target_mib "$REQ_disk" "$DISK_FREE_MIB")
+	TOTAL_W=0
+	has_part memory && TOTAL_W=$((TOTAL_W + 30 + MEM_MIB * 180 / 1024))
+	has_part disk && TOTAL_W=$((TOTAL_W + 150 + DISK_MIB * 8 / 1024))
+	has_part cpu && TOTAL_W=$((TOTAL_W + 180))
+	[ "$INSTALLED" = 0 ] || TOTAL_W=$((TOTAL_W + 60))
+	[ "$TOTAL_W" -gt 0 ] || TOTAL_W=1
+}
+
+run_memory() {
+	local w=$((30 + MEM_MIB * 180 / 1024))
+	part_begin memory "$w" "Testing memory"
+	say "@@ section memory"
+	kv mem_total_kb "$MEM_TOTAL_KB"
+	kv mem_avail_kb "$MEM_AVAIL_KB"
+	kv mem_tested_mib "$MEM_MIB"
+	if command -v dmidecode >/dev/null 2>&1; then
+		emit_raw dmidecode "$RAW_CAP" dmidecode -t memory
+	else
+		kv dmidecode missing
+	fi
+	if [ "$MEM_MIB" -eq 0 ]; then
+		kv memtester skipped
+		say "@@ end section memory"
+		part_end
+		return 0
+	fi
+	local out="$STATE/memtester.tmp" pid rc oks
+	: >"$out"
+	memtester "${MEM_MIB}M" 1 >"$out" 2>&1 &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		oks=$(tr '\010\015' '\n' <"$out" 2>/dev/null | grep -c '^ok$')
+		part_progress $((oks * 100 / 18))
+		sleep 1
+	done
+	wait "$pid"
+	rc=$?
+	say "@@ begin raw memtester"
+	tr '\010\015' '\n' <"$out" | grep -v '^$' | rawfilter "$RAW_CAP" >>"$OUT"
+	say "@@ end raw memtester"
+	kv memtester_exit "$rc"
+	rm -f "$out"
+	say "@@ end section memory"
+	part_end
+}
+
+# ---- disk ------------------------------------------------------------------------------------------------------------------
+gen_stream() { # <index> <bytes>: the pattern of a file: AES-CTR keystream with the file's index in the high half of the counter
+	local iv
+	iv=$(printf '%016x%016x' "$1" 0)
+	head -c "$2" /dev/zero | openssl enc -aes-128-ctr -K "$KEY" -iv "$iv" 2>/dev/null
+}
+DIRECT=0
+read_file() {
+	if [ "$DIRECT" = 1 ]; then
+		dd if="$1" bs=1048576 iflag=direct 2>/dev/null
+	else
+		dd if="$1" bs=1048576 2>/dev/null
+	fi
+}
+
+smart_all() { # the readings of every drive smartctl finds, each in its own block
+	local line dev kind n=0
+	say "@@ begin raw smartscan"
+	smartctl --scan 2>&1 | rawfilter 20000 >>"$OUT"
+	say "@@ end raw smartscan"
+	smartctl --scan 2>/dev/null | while IFS= read -r line; do
+		# shellcheck disable=SC2086  # the words of one line of smartctl --scan
+		set -- $line
+		dev="${1:-}"
+		kind=""
+		[ "${2:-}" != "-d" ] || kind="${3:-}"
+		case "$dev" in /dev/*) ;; *) continue ;; esac
+		case "$dev" in *[!A-Za-z0-9/_-]* | *..*) continue ;; esac
+		case "$kind" in *[!a-z0-9,+]*) continue ;; esac
+		n=$((n + 1))
+		[ "$n" -le 16 ] || break
+		say "@@ begin smart $dev"
+		if [ -n "$kind" ]; then
+			smartctl --json -a -d "$kind" "$dev" 2>&1 | rawfilter "$SMART_CAP" >>"$OUT"
+		else
+			smartctl --json -a "$dev" 2>&1 | rawfilter "$SMART_CAP" >>"$OUT"
+		fi
+		say "@@ end smart $dev"
+	done
+}
+
+run_disk() {
+	local w=$((150 + DISK_MIB * 8 / 1024))
+	part_begin disk "$w" "Reading SMART"
+	say "@@ section disk"
+	kv disk_mode "$REQ_disk"
+	kv disk_fs_total_mib "$DISK_TOTAL_MIB"
+	kv disk_free_mib "$DISK_FREE_MIB"
+	kv disk_planned_mib "$DISK_MIB"
+	kv disk_file_mib "$FILE_MIB"
+	smart_all
+	part_progress 5
+
+	local sizes="$STATE/sizes.tmp" stopped=none written=0 idx=0 left size need free floor rc
+	: >"$sizes"
+	if [ "$DISK_MIB" -eq 0 ]; then
+		kv disk_test skipped
+		say "@@ end section disk"
+		part_end
+		return 0
+	fi
+	if ! command -v openssl >/dev/null 2>&1; then
+		kv disk_test skipped_no_openssl
+		say "@@ end section disk"
+		part_end
+		return 0
+	fi
+	if dd if=/dev/zero of="$FILES/probe" bs=4096 count=1 oflag=direct 2>/dev/null; then DIRECT=1; fi
+	rm -f "$FILES/probe"
+	kv disk_direct "$DIRECT"
+
+	# the writing stops when this little would stay free: half the reserve, never less than FLOOR_MIN_MIB
+	floor=$(max $(($(disk_reserve_mib "$REQ_disk" "$DISK_FREE_MIB") / 2)) "$FLOOR_MIN_MIB")
+	kv disk_floor_mib "$floor"
+	left="$DISK_MIB"
+	ST_message="Writing test files"
+	local t0
+	t0=$(now)
+	while [ "$left" -gt 0 ]; do
+		size=$(min "$left" "$FILE_MIB")
+		free=$(df_mib "$FILES" 4)
+		if [ $((free - size)) -lt "$floor" ]; then
+			stopped=space
+			break
+		fi
+		gen_stream "$idx" $((size * 1048576)) | dd of="$FILES/f$idx" bs=1048576 2>/dev/null
+		rc=$?
+		if [ "$rc" -ne 0 ]; then
+			stopped=enospc
+			size=$(($(wc -c 2>/dev/null <"$FILES/f$idx" || echo 0) / 1048576))
+			[ "$size" -le 0 ] || echo "$idx $size" >>"$sizes"
+			written=$((written + size))
+			break
+		fi
+		echo "$idx $size" >>"$sizes"
+		written=$((written + size))
+		left=$((left - size))
+		idx=$((idx + 1))
+		part_progress $((5 + 40 * written / DISK_MIB))
+	done
+	sync
+	local t1
+	t1=$(now)
+	kv disk_write_seconds $((t1 - t0))
+	kv disk_written_mib "$written"
+	kv disk_stopped "$stopped"
+	[ "$DROP_CACHES" != 1 ] || echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || kv disk_cache_not_dropped 1
+
+	# read back what was written and compare it with the pattern; every file, so that a hole in the middle is seen
+	ST_message="Reading the test files back"
+	local verified=0 first_bad="" bad_off=0 read_idx read_size at out t2 done_mib=0
+	t2=$(now)
+	while read -r read_idx read_size; do
+		[ -n "$read_idx" ] || continue
+		if out=$(cmp -- <(gen_stream "$read_idx" $((read_size * 1048576))) <(read_file "$FILES/f$read_idx") 2>&1); then
+			verified=$((verified + read_size))
+			say "@@ kv file=$read_idx mib=$read_size result=ok"
+		else
+			case "$out" in
+			*EOF*) at=$(printf '%s' "$out" | sed -n 's/.*after byte \([0-9][0-9]*\).*/\1/p') ;;
+			*) at=$(printf '%s' "$out" | sed -n 's/.*byte \([0-9][0-9]*\).*/\1/p') ; at=$(( ${at:-1} - 1 )) ;;
+			esac
+			isnum "${at:-x}" || at=0
+			say "@@ kv file=$read_idx mib=$read_size result=bad at=$at"
+			if [ -z "$first_bad" ]; then
+				first_bad="$read_idx"
+				bad_off=$((read_idx * FILE_MIB * 1048576 + at))
+			fi
+		fi
+		done_mib=$((done_mib + read_size))
+		part_progress $((45 + 40 * done_mib / (written > 0 ? written : 1)))
+	done <"$sizes"
+	kv disk_verified_mib "$verified"
+	kv disk_read_seconds $(($(now) - t2))
+	if [ -n "$first_bad" ]; then
+		kv disk_readback bad
+		kv disk_bad_at "$bad_off"
+	else
+		kv disk_readback ok
+	fi
+
+	# speed with fio on the first test file (read, then write over it: the pattern is no longer needed)
+	if [ -f "$FILES/f0" ] && command -v fio >/dev/null 2>&1; then
+		local fsize
+		fsize=$(sed -n '1s/^[0-9]* //p' "$sizes")
+		isnum "${fsize:-x}" || fsize=1
+		ST_message="Measuring speed"
+		part_progress 88
+		emit_raw fio_read "$RAW_CAP" fio --name=neo-read --filename="$FILES/f0" --rw=read --bs=1M --size="${fsize}M" \
+			--direct="$DIRECT" --runtime="$FIO_S" --output-format=json
+		part_progress 94
+		emit_raw fio_write "$RAW_CAP" fio --name=neo-write --filename="$FILES/f0" --rw=write --bs=1M --size="${fsize}M" \
+			--direct="$DIRECT" --end_fsync=1 --runtime="$FIO_S" --output-format=json
+	else
+		kv fio missing
+	fi
+	rm -f "$sizes"
+	clean_files
+	say "@@ end section disk"
+	part_end
+}
+
+# ---- processor -------------------------------------------------------------------------------------------------------------
+sample_mhz() {
+	local sum=0 n=0 f v
+	for f in "$SYS"/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq; do
+		[ -r "$f" ] || continue
+		v=$(cat "$f" 2>/dev/null)
+		isnum "${v:-x}" || continue
+		sum=$((sum + v))
+		n=$((n + 1))
+	done
+	if [ "$n" -gt 0 ]; then
+		echo $((sum / n / 1000))
+		return
+	fi
+	awk -F: '/^cpu MHz/ { s += $2; n++ } END { if (n > 0) printf "%d\n", s / n; else print "-" }' "$PROC/cpuinfo" 2>/dev/null
+}
+sample_temp() { # the highest temperature of the thermal zones and hwmon sensors, in millidegrees
+	local best="" f v
+	for f in "$SYS"/class/thermal/thermal_zone*/temp "$SYS"/class/hwmon/hwmon*/temp*_input; do
+		[ -r "$f" ] || continue
+		v=$(cat "$f" 2>/dev/null)
+		isnum "${v:-x}" || continue
+		if [ -z "$best" ] || [ "$v" -gt "$best" ]; then best="$v"; fi
+	done
+	echo "${best:--}"
+}
+throttle_count() {
+	local sum=0 n=0 f v
+	for f in "$SYS"/devices/system/cpu/cpu[0-9]*/thermal_throttle/*_throttle_count; do
+		[ -r "$f" ] || continue
+		v=$(cat "$f" 2>/dev/null)
+		isnum "${v:-x}" || continue
+		sum=$((sum + v))
+		n=$((n + 1))
+	done
+	echo "$n $sum"
+}
+
+run_cpu() {
+	part_begin cpu 180 "Testing the processor"
+	say "@@ section cpu"
+	local threads model cores
+	threads=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+	isnum "${threads:-x}" || threads=1
+	model=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' "$PROC/cpuinfo" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9 ()@.,_/-')
+	cores=$(awk -F: '/^physical id/ { p = $2 } /^core id/ { seen[p ":" $2] = 1 } END { n = 0; for (k in seen) n++; print n }' "$PROC/cpuinfo" 2>/dev/null)
+	isnum "${cores:-x}" || cores=0
+	[ "$cores" -gt 0 ] || cores="$threads"
+	kv cpu_model "${model:-unknown}"
+	kv cpu_threads "$threads"
+	kv cpu_cores "$cores"
+	local before after
+	before=$(throttle_count)
+	part_progress 5 "Processor, one thread"
+	emit_raw sysbench_single "$RAW_CAP" sysbench cpu --threads=1 --time="$CPU_SINGLE_S" run
+
+	part_progress 20 "Processor, all threads under load"
+	: >"$SAMPLES"
+	(
+		local t=0
+		while :; do
+			t=$((t + 1))
+			printf '@@ sample t=%s mhz=%s temp_mc=%s\n' "$t" "$(sample_mhz)" "$(sample_temp)" >>"$SAMPLES"
+			sleep 1
+		done
+	) &
+	local sampler=$!
+	sysbench cpu --threads="$threads" --time="$CPU_MULTI_S" run >"$STATE/sysbench.tmp" 2>&1 &
+	local pid=$! rc elapsed=0
+	while kill -0 "$pid" 2>/dev/null; do
+		elapsed=$((elapsed + 1))
+		part_progress $((20 + 75 * elapsed / (CPU_MULTI_S > 0 ? CPU_MULTI_S : 1)))
+		sleep 1
+	done
+	wait "$pid"
+	rc=$?
+	kill "$sampler" 2>/dev/null
+	wait "$sampler" 2>/dev/null
+	say "@@ begin raw sysbench_multi"
+	rawfilter "$RAW_CAP" <"$STATE/sysbench.tmp" >>"$OUT"
+	say "@@ end raw sysbench_multi"
+	kv sysbench_multi_exit "$rc"
+	grep '^@@ sample ' "$SAMPLES" >>"$OUT"
+	after=$(throttle_count)
+	kv throttle_before "$before"
+	kv throttle_after "$after"
+	rm -f "$STATE/sysbench.tmp" "$SAMPLES"
+	say "@@ end section cpu"
+	part_end
+}
+
+# ---- the run ---------------------------------------------------------------------------------------------------------------
+do_run() {
+	umask 022
+	mkdir -p "$STATE" || exit 2
+	trap on_term TERM INT HUP
+	if ! read_request; then
+		RUN=""
+		ST_started=$(now)
+		: >"$REPORT"
+		end_run failed "The request was not valid"
+		exit 2
+	fi
+	ST_started=$(now)
+	clean_files
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/report" "$STATE/smart.txt"
+	if [ "$REQ_mode" = smart ]; then OUT="$SMARTTXT"; else OUT="$REPORT"; fi
+	: >"$OUT"
+	say "@@ neo-hwcheck 1"
+	say "@@ run id=$RUN started=$ST_started mode=$REQ_mode parts=$PARTS disk=$REQ_disk"
+	ST_state=running
+	write_status
+
+	local need
+	need=$(needed_packages)
+	if [ -n "$need" ]; then
+		if [ "$REQ_install" != 1 ] || [ "$REQ_mode" = smart ]; then
+			end_run failed "Needs $need; install it first"
+			say "@@ end failed"
+			exit 3
+		fi
+		TOTAL_W=60
+		if ! install_packages "$need"; then
+			clean_files
+			end_run failed "The packages could not be installed"
+			say "@@ end failed"
+			exit 4
+		fi
+		INSTALLED=1
+		DONE_W=60
+	fi
+
+	if [ "$REQ_mode" = smart ]; then
+		part_begin disk 1 "Reading SMART"
+		smart_all
+		clean_files
+		end_run "done" "SMART read"
+		say "@@ end done"
+		exit 0
+	fi
+
+	plan
+	has_part memory && run_memory
+	has_part disk && run_disk
+	has_part cpu && run_cpu
+	clean_files
+	ST_part=""
+	end_run "done" "Finished"
+	say "@@ end done"
+	exit 0
+}
+
+do_cleanup() {
+	umask 022
+	clean_files
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp"
+	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
+	if [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && grep -q '^state=running$' "$STATUS" 2>/dev/null; then
+		RUN=$(sed -n 's/^run=//p' "$STATUS" | head -n 1)
+		ST_started=$(sed -n 's/^started=//p' "$STATUS" | head -n 1)
+		isnum "${ST_started:-x}" || ST_started=0
+		ST_percent=$(sed -n 's/^percent=//p' "$STATUS" | head -n 1)
+		isnum "${ST_percent:-x}" || ST_percent=0
+		ST_part=""
+		end_run failed "The check stopped unexpectedly"
+	fi
+	exit 0
+}
+
+case "$MODE_ARG" in
+run) do_run ;;
+cleanup) do_cleanup ;;
+*)
+	echo "usage: run.sh run|cleanup" >&2
+	exit 2
+	;;
+esac

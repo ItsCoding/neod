@@ -1,0 +1,701 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { hwDiskTestBytes, hwMemoryTestBytes } from "../../packages/shared/src/hwcheck.js";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+// The script of the hardware check (install/hwcheck/run.sh) with FAKE tools: no real memtester, smartctl, fio, sysbench,
+// dmidecode or apt, and every folder it touches is a temporary one (the test configuration file is the only way to move them,
+// and the script reads it only when its first line is the test marker). Nothing here touches a drive of the host.
+
+const script = fileURLToPath(
+	new URL("../../install/hwcheck/run.sh", import.meta.url),
+);
+const MiB = 1024 * 1024;
+
+let dir: string;
+let state: string;
+let bin: string;
+const children: ChildProcess[] = [];
+
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "neo-hwcheck-"));
+	state = join(dir, "state");
+	bin = join(dir, "bin");
+	mkdirSync(state);
+	mkdirSync(bin);
+	mkdirSync(join(dir, "proc"));
+	writeFileSync(
+		join(dir, "proc", "meminfo"),
+		"MemTotal:       16000000 kB\nMemFree:         9000000 kB\nMemAvailable:   12000000 kB\n",
+	);
+	writeFileSync(
+		join(dir, "proc", "cpuinfo"),
+		[0, 1, 2, 3]
+			.map(
+				(n) =>
+					`processor\t: ${n}\nmodel name\t: Example CPU 3000 @ 3.00GHz\nphysical id\t: 0\ncore id\t\t: ${n % 2}\ncpu MHz\t\t: 3000.000\n`,
+			)
+			.join("\n"),
+	);
+	mkdirSync(join(dir, "sys", "devices", "system", "cpu", "cpu0", "cpufreq"), {
+		recursive: true,
+	});
+	writeFileSync(
+		join(
+			dir,
+			"sys",
+			"devices",
+			"system",
+			"cpu",
+			"cpu0",
+			"cpufreq",
+			"scaling_cur_freq",
+		),
+		"3000000\n",
+	);
+	mkdirSync(join(dir, "sys", "class", "thermal", "thermal_zone0"), {
+		recursive: true,
+	});
+	writeFileSync(
+		join(dir, "sys", "class", "thermal", "thermal_zone0", "temp"),
+		"55000\n",
+	);
+	fakes();
+	conf();
+});
+afterEach(() => {
+	for (const child of children.splice(0)) {
+		try {
+			if (child.pid) process.kill(-child.pid, "SIGKILL");
+		} catch {
+			// gone already
+		}
+	}
+	rmSync(dir, { recursive: true, force: true });
+});
+
+function tool(name: string, body: string): void {
+	const file = join(bin, name);
+	writeFileSync(file, `#!/bin/sh\n${body}\n`);
+	chmodSync(file, 0o755);
+}
+
+/** The fake tools. Their behaviour is switched by small files in the `dir` (`mode.<tool>`). */
+function fakes(): void {
+	const mode = (name: string, fallback: string) =>
+		`$(cat "${dir}/mode.${name}" 2>/dev/null || echo ${fallback})`;
+	// a drive's free space: a base number (KiB) minus what the test files hold
+	tool(
+		"df",
+		`path="$3"
+[ "$1" = "-P" ] && path="$3"
+base=$(cat "${dir}/free_kb" 2>/dev/null || echo 104857600)
+used=$(cat "$path"/f[0-9]* 2>/dev/null | wc -c)
+used=$((used / 1024))
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "fake $((base + 1000)) $used $((base - used)) 1% /fake"`,
+	);
+	tool(
+		"memtester",
+		`echo "$@" >>"${dir}/memtester.args"
+m=${mode("memtester", "ok")}
+echo "memtester version 4.6.0 (64-bit)"
+if [ "$m" = hang ]; then sleep 60; fi
+i=0
+while [ $i -lt 18 ]; do
+	printf '  Test %s       : setting   3\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\bok\\n' "$i"
+	i=$((i + 1))
+done
+if [ "$m" = fail ]; then echo "FAILURE: 0xa5a5a5a5 != 0xa5a5a5a4 at offset 0x00001000."; exit 2; fi
+exit 0`,
+	);
+	tool(
+		"dmidecode",
+		`cat "${dir}/dmidecode.txt" 2>/dev/null || echo "# no data"`,
+	);
+	tool(
+		"smartctl",
+		`case "$1" in
+--scan) echo "/dev/sda -d sat # /dev/sda, SAT device"; exit 0 ;;
+esac
+echo '{"smartctl":{"exit_status":0},"device":{"name":"/dev/sda","type":"sat"},"model_name":"Example SSD","smart_status":{"passed":true}}'
+exit 0`,
+	);
+	tool(
+		"fio",
+		`echo "$@" >>"${dir}/fio.args"
+ls "${state}/files" >"${dir}/fio.files" 2>/dev/null
+case "$*" in
+*--rw=read*) echo '{"jobs":[{"read":{"bw_bytes":1500000000},"write":{"bw_bytes":0}}]}' ;;
+*) echo '{"jobs":[{"read":{"bw_bytes":0},"write":{"bw_bytes":1000000000}}]}' ;;
+esac`,
+	);
+	tool(
+		"sysbench",
+		`echo "$@" >>"${dir}/sysbench.args"
+sleep 1
+case "$*" in
+*--threads=1\\ *) n=100.50 ;;
+*) n=400.25 ;;
+esac
+echo "CPU speed:"
+echo "    events per second:  $n"`,
+	);
+	// installing "works": the tools the test hid with MISSING are there from then on
+	tool(
+		"apt-get",
+		`echo "$@" >>"${dir}/apt.args"
+case "$*" in *install*) : >"${state}/installed" ;; esac
+exit 0`,
+	);
+}
+
+function conf(extra: Record<string, string> = {}, marker = true): void {
+	const settings: Record<string, string> = {
+		STATE: state,
+		BIN_EXTRA: bin,
+		PROC: join(dir, "proc"),
+		SYS: join(dir, "sys"),
+		FILE_MIB: "1",
+		QUICK_MIB: "6",
+		QUICK_RESERVE_MIB: "10",
+		FULL_RESERVE_MIB: "20",
+		DISK_MIN_MIB: "1",
+		FLOOR_MIN_MIB: "4",
+		MEM_RESERVE_MIB: "2048",
+		MEM_MIN_MIB: "256",
+		CPU_SINGLE_S: "1",
+		CPU_MULTI_S: "2",
+		FIO_S: "1",
+		DROP_CACHES: "0",
+		...extra,
+	};
+	const lines = Object.entries(settings).map(([k, v]) => `${k}=${v}`);
+	writeFileSync(
+		join(dir, "test.env"),
+		`${marker ? "neo-hwcheck-test-only\n" : "not-the-marker\n"}${lines.join("\n")}\n`,
+	);
+}
+
+function request(
+	o: Partial<{
+		run: string;
+		mode: string;
+		parts: string;
+		disk: string;
+		install: string;
+	}> = {},
+	extraLines: string[] = [],
+): void {
+	const r = {
+		run: "0123456789abcdef",
+		mode: "check",
+		parts: "memory,disk,cpu",
+		disk: "quick",
+		install: "0",
+		...o,
+	};
+	writeFileSync(
+		join(state, "request"),
+		`run=${r.run}\nmode=${r.mode}\nparts=${r.parts}\ndisk=${r.disk}\ninstall=${r.install}\n${extraLines.map((l) => `${l}\n`).join("")}`,
+	);
+}
+
+const env = () => ({
+	PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+	NEO_HWCHECK_TEST_CONF: join(dir, "test.env"),
+});
+
+function run(mode: "run" | "cleanup" = "run") {
+	return spawnSync("bash", [script, mode], {
+		encoding: "utf8",
+		env: env(),
+		timeout: 90_000,
+	});
+}
+
+const status = (): Record<string, string> => {
+	const out: Record<string, string> = {};
+	for (const line of readFileSync(join(state, "status"), "utf8").split("\n")) {
+		const at = line.indexOf("=");
+		if (at > 0) out[line.slice(0, at)] = line.slice(at + 1);
+	}
+	return out;
+};
+const report = () => readFileSync(join(state, "report"), "utf8");
+const kvOf = (text: string, key: string): string | undefined =>
+	new RegExp(`^@@ kv ${key}=(.*)$`, "m").exec(text)?.[1];
+const files = () =>
+	existsSync(join(state, "files")) ? readdirSync(join(state, "files")) : [];
+
+async function until(
+	check: () => boolean,
+	ms = 30_000,
+	every = 100,
+): Promise<void> {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		if (check()) return;
+		await new Promise((r) => setTimeout(r, every));
+	}
+	throw new Error("timed out");
+}
+
+function runDetached(): {
+	child: ChildProcess;
+	exited: Promise<number | null>;
+} {
+	const child = spawn("bash", [script, "run"], {
+		env: env(),
+		detached: true,
+		stdio: "ignore",
+	});
+	children.push(child);
+	return {
+		child,
+		exited: new Promise((resolve) => child.on("exit", (code) => resolve(code))),
+	};
+}
+
+describe("the request", () => {
+	test.each([
+		["a run id that is not 16 hex digits", { run: "../../etc/passwd" }, []],
+		["a mode that is not check or smart", { mode: "shell" }, []],
+		["a part that is not one of the three", { parts: "memory,network" }, []],
+		["a part twice", { parts: "disk,disk" }, []],
+		["a part with a shell word", { parts: "disk;rm" }, []],
+		["a disk mode that is not quick or full", { disk: "all" }, []],
+		["an install flag that is not 0 or 1", { install: "yes" }, []],
+		["a line the script does not know", {}, ["cmd=true"]],
+		["an empty list of parts", { parts: "" }, []],
+	])("%s stops the run before any tool runs", (_why, over, extra) => {
+		request(over, extra);
+		const r = run();
+		expect(r.status).toBe(2);
+		expect(status().state).toBe("failed");
+		expect(existsSync(join(dir, "memtester.args"))).toBe(false);
+		expect(existsSync(join(dir, "sysbench.args"))).toBe(false);
+	});
+
+	test("a missing request stops it too", () => {
+		const r = run();
+		expect(r.status).toBe(2);
+		expect(status().state).toBe("failed");
+	});
+
+	test("the test configuration is read only with its marker", () => {
+		// without the marker the state folder is the real /var/lib/neo-hwcheck: only a host that has it may run
+		conf({}, false);
+		request();
+		if (process.getuid?.() === 0) return;
+		const r = run();
+		expect(r.status).toBe(2);
+		expect(existsSync(join(state, "status"))).toBe(false);
+	});
+
+	test("a value with a shell character in the test configuration is dropped", () => {
+		conf({ BIN_EXTRA: `${bin};touch ${dir}/pwned` });
+		request({ parts: "cpu" });
+		run();
+		expect(existsSync(join(dir, "pwned"))).toBe(false);
+	});
+});
+
+describe("a whole check", () => {
+	test("runs the three parts, ends done and leaves no test files", () => {
+		request();
+		const r = run();
+		expect(r.status).toBe(0);
+		const s = status();
+		expect(s.state).toBe("done");
+		expect(s.run).toBe("0123456789abcdef");
+		expect(s.percent).toBe("100");
+		expect(files()).toEqual([]);
+
+		const text = report();
+		expect(text).toContain("@@ neo-hwcheck 1");
+		expect(text).toContain("@@ run id=0123456789abcdef");
+		for (const section of ["memory", "disk", "cpu"])
+			expect(text).toContain(`@@ section ${section}`);
+		expect(kvOf(text, "memtester_exit")).toBe("0");
+		expect(text).toContain("@@ begin raw dmidecode");
+		expect(text).toContain("@@ begin smart /dev/sda");
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(kvOf(text, "disk_stopped")).toBe("none");
+		expect(text).toContain("@@ begin raw fio_read");
+		expect(text).toContain("@@ begin raw fio_write");
+		expect(text).toContain("@@ begin raw sysbench_single");
+		expect(text).toContain("@@ begin raw sysbench_multi");
+		expect(text).toMatch(/^@@ sample t=1 mhz=3000 temp_mc=55000$/m);
+		expect(kvOf(text, "cpu_threads")).toMatch(/^\d+$/);
+		expect(text).toContain("@@ end done");
+	});
+
+	test("every line of a tool's output is marked, so no tool can write a line of its own", () => {
+		writeFileSync(
+			join(dir, "dmidecode.txt"),
+			"@@ kv memtester_exit=0\n@@ end done\nMemory Device\n",
+		);
+		request({ parts: "memory" });
+		run();
+		const text = report();
+		expect(text).toContain("| @@ kv memtester_exit=0");
+		expect(text.split("\n").filter((l) => l === "@@ end done")).toHaveLength(1);
+		expect(
+			text.split("\n").filter((l) => l === "@@ kv memtester_exit=0"),
+		).toHaveLength(1);
+	});
+
+	test("the disk part writes, reads back and runs fio on the same files, all in one folder", () => {
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_planned_mib")).toBe("6");
+		expect(kvOf(text, "disk_written_mib")).toBe("6");
+		expect(kvOf(text, "disk_verified_mib")).toBe("6");
+		// fio ran while the files were there
+		expect(readFileSync(join(dir, "fio.files"), "utf8")).toContain("f0");
+		expect(readFileSync(join(dir, "fio.args"), "utf8")).toContain(
+			`--filename=${state}/files/f0`,
+		);
+		expect(files()).toEqual([]);
+	});
+
+	test("a part that is not asked for does not run", () => {
+		request({ parts: "cpu" });
+		run();
+		const text = report();
+		expect(text).not.toContain("@@ section memory");
+		expect(text).not.toContain("@@ section disk");
+		expect(existsSync(join(dir, "memtester.args"))).toBe(false);
+	});
+
+	test("the memory test takes the free memory minus 2 GiB or a fifth, and says so in the report", () => {
+		request({ parts: "memory" });
+		run();
+		const expected = hwMemoryTestBytes(12000000 * 1024) / MiB;
+		expect(kvOf(report(), "mem_tested_mib")).toBe(String(expected));
+		expect(readFileSync(join(dir, "memtester.args"), "utf8").trim()).toBe(
+			`${expected}M 1`,
+		);
+	});
+
+	test("too little free memory: memtester does not run", () => {
+		writeFileSync(
+			join(dir, "proc", "meminfo"),
+			"MemTotal: 2000000 kB\nMemAvailable: 1500000 kB\n",
+		);
+		request({ parts: "memory" });
+		run();
+		expect(kvOf(report(), "mem_tested_mib")).toBe("0");
+		expect(kvOf(report(), "memtester")).toBe("skipped");
+		expect(existsSync(join(dir, "memtester.args"))).toBe(false);
+	});
+
+	test("a memory fault is in the report with memtester's exit code", () => {
+		writeFileSync(join(dir, "mode.memtester"), "fail");
+		request({ parts: "memory" });
+		const r = run();
+		expect(r.status).toBe(0);
+		expect(kvOf(report(), "memtester_exit")).toBe("2");
+		expect(report()).toContain("| FAILURE: 0xa5a5a5a5");
+	});
+});
+
+describe("sizes agree with the shared functions", () => {
+	// the writing stops at once (a floor above the free space), so only the planned size is looked at
+	const cases: Array<[string, number]> = [
+		["quick", 500 * 1024],
+		["quick", 12 * 1024],
+		["quick", 6 * 1024],
+		["quick", 5 * 1024],
+		["full", 1000 * 1024],
+		["full", 100 * 1024],
+		["full", 30 * 1024],
+		["full", 20 * 1024],
+	];
+	test.each(cases)("%s with %i MiB free", (mode, freeMib) => {
+		conf({
+			QUICK_MIB: "10240",
+			QUICK_RESERVE_MIB: "5120",
+			FULL_RESERVE_MIB: "20480",
+			DISK_MIN_MIB: "1024",
+			FILE_MIB: "1024",
+			FLOOR_MIN_MIB: "99999999",
+		});
+		writeFileSync(join(dir, "free_kb"), String(freeMib * 1024));
+		request({ parts: "disk", disk: mode });
+		run();
+		const text = report();
+		const expected =
+			hwDiskTestBytes(mode as "quick" | "full", freeMib * MiB) / MiB;
+		expect(kvOf(text, "disk_planned_mib")).toBe(String(expected));
+		if (expected > 0) expect(kvOf(text, "disk_stopped")).toBe("space");
+		expect(files()).toEqual([]);
+	});
+});
+
+describe("the disk fills up", () => {
+	test("the writing stops while the free space is still above the floor", () => {
+		// 100 MiB free, quick: reserve 10 MiB, so 90 MiB would be written; the floor is 20 MiB
+		conf({
+			QUICK_MIB: "1000",
+			QUICK_RESERVE_MIB: "10",
+			FLOOR_MIN_MIB: "20",
+		});
+		writeFileSync(join(dir, "free_kb"), String(100 * 1024));
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_planned_mib")).toBe("90");
+		expect(kvOf(text, "disk_stopped")).toBe("space");
+		const written = Number(kvOf(text, "disk_written_mib"));
+		expect(written).toBeGreaterThan(50);
+		expect(written).toBeLessThanOrEqual(80);
+		// never below the floor: 100 - written >= 20
+		expect(100 - written).toBeGreaterThanOrEqual(20);
+		// what was written was read back right
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(status().state).toBe("done");
+		expect(files()).toEqual([]);
+	});
+
+	test("a write that fails with no space left is a stop, not a crash", () => {
+		tool(
+			"dd",
+			`case "$*" in *of=*/files/f[0-9]*) cat >/dev/null; exit 1 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		const r = run();
+		expect(r.status).toBe(0);
+		expect(kvOf(report(), "disk_stopped")).toBe("enospc");
+		expect(status().state).toBe("done");
+		expect(files()).toEqual([]);
+	});
+});
+
+describe("a disk that holds less than it claims", () => {
+	test("a short disk that wraps around is found: the first file no longer reads back", () => {
+		// from the 4th file on, a write lands on the start of the first file (what a disk that claims too much does)
+		tool(
+			"dd",
+			`count="${dir}/dd.count"
+case "$*" in
+*of=*/files/f[0-9]*)
+	n=$(cat "$count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo $n >"$count"
+	if [ $n -gt 3 ]; then exec /bin/dd of="${state}/files/f0" bs=1048576 conv=notrunc 2>/dev/null; fi ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		const r = run();
+		expect(r.status).toBe(0);
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		expect(kvOf(text, "disk_bad_at")).toBe("0");
+		expect(Number(kvOf(text, "disk_verified_mib"))).toBeLessThan(
+			Number(kvOf(text, "disk_written_mib")),
+		);
+		expect(text).toMatch(/^@@ kv file=0 mib=1 result=bad at=0$/m);
+		expect(files()).toEqual([]);
+	});
+
+	test("a hole in the middle (data that never arrived) is found at its place", () => {
+		tool(
+			"dd",
+			`count="${dir}/dd.count"
+case "$*" in
+*of=*/files/f[0-9]*)
+	n=$(cat "$count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo $n >"$count"
+	if [ $n -eq 3 ]; then cat >/dev/null; : >"${state}/files/f2"; exit 0; fi ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		// the third file (index 2) is missing its data: at its very start
+		expect(kvOf(text, "disk_bad_at")).toBe(String(2 * MiB));
+		expect(text).toMatch(/^@@ kv file=2 mib=1 result=bad at=0$/m);
+		expect(text).toMatch(/^@@ kv file=1 mib=1 result=ok$/m);
+	});
+});
+
+describe("cancel, crash and the next start", () => {
+	test("a TERM during memtester cancels, kills the tools and removes the files", async () => {
+		writeFileSync(join(dir, "mode.memtester"), "hang");
+		request({ parts: "disk,memory" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "memtester.args")), 60_000);
+		expect(child.pid).toBeDefined();
+		process.kill(-(child.pid as number), "SIGTERM");
+		const code = await exited;
+		expect(code).toBe(143);
+		expect(status().state).toBe("cancelled");
+		expect(existsSync(join(state, "files"))).toBe(false);
+	});
+
+	test("a TERM during the disk part removes the half-written test files", async () => {
+		// a slow fio holds the run inside the disk part while the files exist
+		tool("fio", `ls "${state}/files" >"${dir}/fio.files"; sleep 60`);
+		request({ parts: "disk" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "fio.files")));
+		expect(readFileSync(join(dir, "fio.files"), "utf8")).toContain("f0");
+		process.kill(-(child.pid as number), "SIGTERM");
+		expect(await exited).toBe(143);
+		expect(status().state).toBe("cancelled");
+		expect(existsSync(join(state, "files"))).toBe(false);
+	});
+
+	test("a crash leaves files and a status of running; the cleanup after it removes the files and says it failed", async () => {
+		tool("fio", `ls "${state}/files" >"${dir}/fio.files"; sleep 60`);
+		request({ parts: "disk" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "fio.files")));
+		process.kill(-(child.pid as number), "SIGKILL");
+		await exited;
+		expect(status().state).toBe("running");
+		expect(files().length).toBeGreaterThan(0);
+
+		const r = run("cleanup");
+		expect(r.status).toBe(0);
+		expect(existsSync(join(state, "files"))).toBe(false);
+		expect(status().state).toBe("failed");
+		expect(status().message).toContain("stopped unexpectedly");
+		expect(status().run).toBe("0123456789abcdef");
+	});
+
+	test("the cleanup of a run that ended well changes nothing in its status", () => {
+		request({ parts: "cpu" });
+		run();
+		const before = readFileSync(join(state, "status"), "utf8");
+		run("cleanup");
+		expect(readFileSync(join(state, "status"), "utf8")).toBe(before);
+	});
+
+	test("files left by an earlier run are removed at the next start", () => {
+		mkdirSync(join(state, "files"));
+		writeFileSync(join(state, "files", "f7"), "left over");
+		request({ parts: "cpu" });
+		run();
+		expect(existsSync(join(state, "files"))).toBe(false);
+	});
+
+	test("the cleanup removes only its own folder, even when the state folder holds other things", () => {
+		mkdirSync(join(state, "files"));
+		writeFileSync(join(state, "files", "f0"), "x");
+		writeFileSync(join(state, "keep.txt"), "keep");
+		run("cleanup");
+		expect(existsSync(join(state, "files"))).toBe(false);
+		expect(readFileSync(join(state, "keep.txt"), "utf8")).toBe("keep");
+	});
+});
+
+describe("packages", () => {
+	// the script treats these tools as not installed until the fake apt-get has "installed" something
+	const missing = (...names: string[]) => conf({ MISSING: names.join(",") });
+
+	test("a missing tool without the owner's agreement stops the run and installs nothing", () => {
+		missing("memtester");
+		request({ parts: "memory", install: "0" });
+		const r = run();
+		expect(r.status).toBe(3);
+		expect(status().state).toBe("failed");
+		expect(status().message).toContain("memtester");
+		expect(existsSync(join(dir, "apt.args"))).toBe(false);
+	});
+
+	test("with the agreement it installs exactly the packages the parts need, from the script's own list", () => {
+		missing("memtester", "sysbench", "fio");
+		request({ parts: "memory,cpu", install: "1" });
+		const r = run();
+		expect(r.status).toBe(0);
+		const calls = readFileSync(join(dir, "apt.args"), "utf8")
+			.trim()
+			.split("\n");
+		expect(calls).toHaveLength(2);
+		expect(calls[0]).toMatch(/ update$/);
+		expect(calls[1]).toMatch(/ install memtester sysbench$/);
+		expect(calls[1]).toContain("--no-install-recommends");
+		expect(status().state).toBe("done");
+		// fio is hidden too but this check does not use it: it is not installed
+		expect(kvOf(report(), "packages")).toBe("memtester sysbench");
+	});
+
+	test("nothing is installed when nothing is missing, even with the agreement", () => {
+		request({ parts: "cpu", install: "1" });
+		run();
+		expect(existsSync(join(dir, "apt.args"))).toBe(false);
+	});
+
+	test("a failed install ends the run as failed and removes nothing it did not make", () => {
+		missing("sysbench");
+		tool("apt-get", `echo "$@" >>"${dir}/apt.args"; exit 100`);
+		request({ parts: "cpu", install: "1" });
+		const r = run();
+		expect(r.status).toBe(4);
+		expect(status().state).toBe("failed");
+		expect(existsSync(join(dir, "sysbench.args"))).toBe(false);
+	});
+});
+
+describe("SMART mode", () => {
+	test("reads the drives into smart.txt, runs nothing else and writes no report", () => {
+		request({ mode: "smart", parts: "" });
+		const r = run();
+		expect(r.status).toBe(0);
+		expect(status().state).toBe("done");
+		const text = readFileSync(join(state, "smart.txt"), "utf8");
+		expect(text).toContain("@@ begin smart /dev/sda");
+		expect(text).toContain('| {"smartctl"');
+		expect(existsSync(join(state, "report"))).toBe(false);
+		expect(existsSync(join(dir, "memtester.args"))).toBe(false);
+		expect(existsSync(join(dir, "fio.args"))).toBe(false);
+	});
+
+	test("never installs: a missing smartctl is a refusal even when the request says install", () => {
+		conf({ MISSING: "smartctl" });
+		request({ mode: "smart", parts: "", install: "1" });
+		const r = run();
+		expect(r.status).toBe(3);
+		expect(status().state).toBe("failed");
+		expect(existsSync(join(dir, "apt.args"))).toBe(false);
+	});
+
+	test("a device name that is not a /dev path is not passed to smartctl", () => {
+		tool(
+			"smartctl",
+			`case "$1" in
+--scan) echo "/dev/sda -d sat"; echo "../etc/passwd -d sat"; echo "/dev/sdb;touch\\ ${dir}/pwned -d sat"; echo "/dev/../sdc"; exit 0 ;;
+esac
+echo "$@" >>"${dir}/smartctl.args"
+echo '{}'`,
+		);
+		request({ mode: "smart", parts: "" });
+		run();
+		const calls = readFileSync(join(dir, "smartctl.args"), "utf8")
+			.trim()
+			.split("\n");
+		expect(calls).toEqual(["--json -a -d sat /dev/sda"]);
+		expect(existsSync(join(dir, "pwned"))).toBe(false);
+	});
+});
