@@ -101,7 +101,11 @@ export function DrivesPage() {
 								<ul className="dsk-fs" aria-label="Internal drives">
 									{internal.map((drive) => (
 										<li key={drive.id}>
-											<DriveCard drive={drive} formats={drives.data?.formats} />
+											<DriveCard
+												drive={drive}
+												formats={drives.data?.formats}
+												systemMove={drives.data?.systemMove}
+											/>
 										</li>
 									))}
 								</ul>
@@ -117,7 +121,11 @@ export function DrivesPage() {
 								<ul className="dsk-fs" aria-label="Removable drives">
 									{removable.map((drive) => (
 										<li key={drive.id}>
-											<DriveCard drive={drive} formats={drives.data?.formats} />
+											<DriveCard
+												drive={drive}
+												formats={drives.data?.formats}
+												systemMove={drives.data?.systemMove}
+											/>
 										</li>
 									))}
 								</ul>

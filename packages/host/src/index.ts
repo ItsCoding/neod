@@ -129,6 +129,10 @@ export {
 	type MockDockerOptions,
 } from "./mock/docker.js";
 export { mockRemoteDigest } from "./mock/docker-seed.js";
+export {
+	type MockSystemMoveMode,
+	mockSystemMoveMode,
+} from "./mock/drives.js";
 export { createMockHardware } from "./mock/hardware.js";
 export {
 	createMockHelper,
