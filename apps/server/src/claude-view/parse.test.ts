@@ -555,6 +555,46 @@ describe("agent teams (Claude Code 2.1.353)", () => {
 		expect(summary).not.toContain("<");
 	});
 
+	const untagged = (content: string) =>
+		parseLine(
+			JSON.stringify({
+				type: "user",
+				uuid: "u10",
+				timestamp: "2026-01-01T00:00:00.000Z",
+				origin: { kind: "task-notification" },
+				message: { role: "user", content },
+			}),
+		).events;
+
+	it("an untagged notification keeps its status, so a failed one is not shown as finished", () => {
+		const events = untagged(
+			"<task-id>abc123</task-id><output-file>/tmp/x/a.output</output-file><status>failed</status><summary>Background command build failed</summary>",
+		);
+		expect(events).toHaveLength(1);
+		expect(events[0]).toMatchObject({
+			kind: "task-notice",
+			status: "failed",
+			summary: "Background command build failed",
+		});
+	});
+
+	it("an unclosed or cut element of an untagged notification never leaves a path or result text", () => {
+		const unclosed = untagged(
+			"Task done <output-file>/tmp/x/a.output and more words",
+		)[0] as { summary: string };
+		expect(unclosed.summary).toBe("Task done");
+		const cut = untagged(
+			`<summary>all good</summary><result>${"R".repeat(25_000)}</result>`,
+		)[0] as { summary: string };
+		expect(cut.summary).toBe("all good");
+		expect(cut.summary).not.toContain("R");
+		const noCloser = untagged(
+			`<status>completed</status><summary>ok</summary><result>${"R".repeat(25_000)}`,
+		)[0] as { summary: string; status: string };
+		expect(noCloser.status).toBe("completed");
+		expect(noCloser.summary).toBe("ok");
+	});
+
 	it("each notification of one record is its own notice", () => {
 		const one = (n: number) =>
 			`<task-notification><task-id>t${n}</task-id><status>completed</status><summary>job ${n}</summary></task-notification>`;

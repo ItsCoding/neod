@@ -348,20 +348,31 @@ function taskNotices(
 		isRec(rec.origin) &&
 		str(rec.origin.kind) === "task-notification"
 	) {
-		// the elements that hold ids, paths and results go whole, then the tags: only the words around them stay
+		// the status is read first (a failed or killed one must not look finished); then the elements that hold the status, ids,
+		// paths and results go whole, an unclosed one to the end of the text, then the tags: only the words around them stay
 		let words = text.slice(0, 20_000);
-		for (const name of ["output-file", "task-id", "tool-use-id", "result"]) {
+		const status = noticeWords(tag(words, "status") ?? "", 40);
+		for (const name of [
+			"output-file",
+			"task-id",
+			"tool-use-id",
+			"status",
+			"result",
+		]) {
 			for (;;) {
 				const from = words.indexOf(`<${name}>`);
-				const to = from < 0 ? -1 : words.indexOf(`</${name}>`, from);
-				if (to < 0) break;
-				words = `${words.slice(0, from)} ${words.slice(to + name.length + 3)}`;
+				if (from < 0) break;
+				const to = words.indexOf(`</${name}>`, from);
+				words =
+					to < 0
+						? words.slice(0, from)
+						: `${words.slice(0, from)} ${words.slice(to + name.length + 3)}`;
 			}
 		}
 		found.push({
 			...base,
 			kind: "task-notice",
-			status: "",
+			status,
 			summary: noticeWords(withoutTags(words), 500),
 		});
 	}
