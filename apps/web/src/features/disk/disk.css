@@ -725,3 +725,17 @@ a.dsk-owner:hover {
 	grid-column: 1 / -1;
 	justify-self: start;
 }
+
+/* Where things are: a table can be wider than the window; it scrolls sideways instead of running out of the page */
+.dsk-where-scroll {
+	overflow-x: auto;
+}
+.dsk-where-table {
+	min-width: 760px;
+}
+.dsk-where-table code {
+	overflow-wrap: anywhere;
+}
+.dsk-where-size {
+	white-space: nowrap;
+}

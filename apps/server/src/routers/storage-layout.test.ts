@@ -1,4 +1,4 @@
-import { CONFIRM_MESSAGE } from "@neo/shared";
+import { CONFIRM_MESSAGE, NeoError } from "@neo/shared";
 import type { TRPCError } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -21,6 +21,9 @@ let auth: ReturnType<typeof createAuth>;
 let session: Session;
 let ctx: Context;
 let shares: string[];
+/** The share folders (`share/rel`) the fake says hold something; the real check is in service.test.ts. */
+let filled: Set<string>;
+let unanswered: Set<string>;
 
 beforeEach(async () => {
 	db = openDb(":memory:");
@@ -31,6 +34,8 @@ beforeEach(async () => {
 	if (!("session" in login)) throw new Error("expected a session");
 	session = login.session;
 	shares = ["nas", "private"];
+	filled = new Set();
+	unanswered = new Set();
 	const csrf = createCsrf(db, T0);
 	ctx = {
 		deps: {
@@ -43,6 +48,14 @@ beforeEach(async () => {
 		services: {
 			storage: {
 				list: async () => shares.map((name) => ({ spec: { name } })),
+				folderIsEmpty: async (name: string, rel: string) => {
+					if (unanswered.has(name))
+						throw new NeoError(
+							"UNAVAILABLE",
+							`The NAS share ${name} is not answering`,
+						);
+					return !filled.has(`${name}/${rel}`);
+				},
 				pathOf: (name: string, rel = "") =>
 					rel === "" ? `/mnt/neo/${name}` : `/mnt/neo/${name}/${rel}`,
 			},
@@ -149,6 +162,55 @@ describe("storage.layout", () => {
 			caller().storage.layout.set({ ...layout, neoShare: "gone" }),
 		);
 		expect(unknown.code).toBe("NOT_FOUND");
+		expect(stored()).toEqual(before);
+	});
+});
+
+describe("storage.layout box folder rename", () => {
+	const named = (local: string) => ({ ...layout, boxFolders: { local } });
+	async function saveFirst() {
+		await confirm();
+		await caller().storage.layout.set(named("neo-host"));
+	}
+
+	test("refused while the folder on the neo share holds something, and the row stays", async () => {
+		await saveFirst();
+		filled.add("nas/neo-host");
+		const before = stored();
+		await confirm();
+		const refused = await errorOf(() =>
+			caller().storage.layout.set(named("renamed")),
+		);
+		expect(refused.code).toBe("BAD_REQUEST");
+		expect(refused.message).toContain("holds files or folders");
+		expect(refused.message).toContain("neo-host");
+		expect(stored()).toEqual(before);
+	});
+
+	test("allowed while the folder is empty or missing", async () => {
+		await saveFirst();
+		await confirm();
+		const saved = await caller().storage.layout.set(named("renamed"));
+		expect(saved.boxFolders.local).toBe("renamed");
+	});
+
+	test("an unchanged name is allowed even when the folder holds something", async () => {
+		await saveFirst();
+		filled.add("nas/neo-host");
+		await confirm();
+		const saved = await caller().storage.layout.set(named("neo-host"));
+		expect(saved.boxFolders.local).toBe("neo-host");
+	});
+
+	test("refused when the share does not answer, so the emptiness is unknown", async () => {
+		await saveFirst();
+		unanswered.add("nas");
+		const before = stored();
+		await confirm();
+		const refused = await errorOf(() =>
+			caller().storage.layout.set(named("renamed")),
+		);
+		expect(refused.message).toContain("not answering");
 		expect(stored()).toEqual(before);
 	});
 });

@@ -647,7 +647,7 @@ export async function usedFolders(deps: WhereDeps): Promise<UsedFolder[]> {
 		if (box)
 			Object.assign(entry(normal(`${neoMount}/${box}`)), {
 				kind: "neod",
-				purpose: "This box's folder on neod's share",
+				purpose: "This server's folder on neod's share",
 			});
 	}
 	if (homeMount)

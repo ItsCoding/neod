@@ -11,7 +11,11 @@ import {
 	Switch,
 } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
-import { useDockerShares } from "@/features/docker/nas";
+import {
+	stackFolderSuggestion,
+	useDockerShares,
+	useStorageLayout,
+} from "@/features/docker/nas";
 import { useDockerFeatures } from "@/features/docker/queries";
 import { NasPathPicker } from "@/features/docker/stack/NasPathPicker";
 import { messageOf } from "@/features/docker/useStacks";
@@ -45,6 +49,8 @@ export function AddMountDialog({
 
 	// the share the picker shows (its first one until the owner chooses another)
 	const dockerShares = useDockerShares(features.nas);
+	const layout = useStorageLayout(features.nas);
+	const suggestion = stackFolderSuggestion(layout.data, stack.name);
 	const chosenShare =
 		dockerShares.data?.find((s) => s.spec.name === nas.share) ??
 		dockerShares.data?.[0];
@@ -222,6 +228,7 @@ export function AddMountDialog({
 						value={nas}
 						onChange={setNas}
 						wholeShare={kind === "nas" ? { readOnly } : undefined}
+						suggestion={suggestion}
 					/>
 				) : null}
 				<Field label="Path in the container" htmlFor="mount-target">

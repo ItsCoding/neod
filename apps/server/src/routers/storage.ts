@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import {
 	BackupTarget,
+	type MountName,
 	NasEntry,
 	NasMount,
 	NeoError,
@@ -28,6 +29,37 @@ function storageOf(ctx: Context) {
 	const storage = ctx.services.storage;
 	if (!storage) throw new NeoError("UNAVAILABLE", "Storage is not enabled");
 	return storage;
+}
+
+/**
+ * This server's folder on the neo share is renamed only while it is empty: its name is the path of everything neod keeps
+ * there, so a rename would orphan it. Checked here, not only on the page. The old folder is looked for on the share that
+ * holds the layout now and on the share the new layout names. A missing folder counts as empty; a share that does not
+ * answer refuses (the check throws).
+ */
+async function refuseRenameOfFullFolder(
+	storage: ReturnType<typeof storageOf>,
+	before: StorageLayout,
+	next: StorageLayout,
+): Promise<void> {
+	const oldFolder = before.boxFolders.local;
+	const newFolder = next.boxFolders.local;
+	if (oldFolder === undefined || newFolder === undefined) return;
+	if (newFolder === oldFolder) return;
+	const shares = [
+		...new Set(
+			[before.neoShare, next.neoShare].filter(
+				(name): name is string => name !== null,
+			),
+		),
+	];
+	for (const share of shares) {
+		if (!(await storage.folderIsEmpty(share as MountName, oldFolder)))
+			throw new NeoError(
+				"INVALID",
+				`The folder ${oldFolder} on the NAS share ${share} holds files or folders, so it cannot be renamed. Empty it first, or keep the name.`,
+			);
+	}
 }
 
 export const storageRouter = router({
@@ -60,9 +92,15 @@ export const storageRouter = router({
 			.input(StorageLayout)
 			.output(StorageLayout)
 			.mutation(async ({ ctx, input }) => {
-				const shares = (await storageOf(ctx).list())
+				const storage = storageOf(ctx);
+				const shares = (await storage.list())
 					.filter((m) => m.foreign !== true)
 					.map((m) => m.spec.name);
+				await refuseRenameOfFullFolder(
+					storage,
+					readLayout(ctx.deps.db, hostname),
+					input,
+				);
 				const saved = saveLayout(
 					ctx.deps.db,
 					hostname,

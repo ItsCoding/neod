@@ -712,3 +712,62 @@ describe("the timer", () => {
 		]);
 	});
 });
+
+describe("folderIsEmpty (the box folder rename check)", () => {
+	const nas = "nas" as MountName;
+
+	async function share() {
+		const made = make();
+		await made.service.add(spec("nas"));
+		const dir = join(mountRoot, "nas");
+		mkdirSync(dir, { recursive: true });
+		return { ...made, dir };
+	}
+
+	test("an empty folder is empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(true);
+	});
+
+	test("a folder with only a dot file is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		writeFileSync(join(dir, "neo-host", ".keep"), "");
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a folder with only a symlink is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		symlinkSync(join(base, "elsewhere"), join(dir, "neo-host", "link"));
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a folder with an entry of any other kind is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		writeFileSync(join(dir, "neo-host", "notes.txt"), "x");
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a missing folder is empty", async () => {
+		const { service } = await share();
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(true);
+	});
+
+	test("a symlink at the folder's own name is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(base, "target"));
+		symlinkSync(join(base, "target"), join(dir, "neo-host"));
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a folder with more entries than browse would show is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		for (let i = 0; i < 510; i += 1)
+			writeFileSync(join(dir, "neo-host", `.f${i}`), "");
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+});
