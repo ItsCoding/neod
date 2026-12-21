@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +57,47 @@ describe.skipIf(skipRealHost)("docker driver on a real host", () => {
 		"logs",
 		"exec",
 	]);
+
+	test(
+		"runOnceStream with stdin: 8 MiB piped into a restic image running cat come back unchanged, and the end of the pipe ends the container",
+		async () => {
+			const driver = createRealDocker({
+				exec: dockerExec,
+				spawn: dockerSpawn,
+				tmpDir: tmpdir(),
+			});
+			const image = TEST_IMAGES.restic?.pinned ?? "";
+			const data = randomBytes(8 * 1024 * 1024);
+			const child = driver.runOnceStream({
+				image,
+				entrypoint: "cat",
+				args: [],
+				mounts: [],
+				network: "none",
+				labels: { "dev.neo.test": "stdin" },
+				name: `neo-stdin-${randomBytes(4).toString("hex")}`,
+				stdin: true,
+			});
+			const exit = new Promise<number | null>((resolve) =>
+				child.onExit(resolve),
+			);
+			const received: Buffer[] = [];
+			const reading = (async () => {
+				for await (const chunk of child.stdout)
+					received.push(Buffer.from(chunk as Buffer));
+			})();
+			child.stdin?.write(data);
+			child.stdin?.end();
+			await reading;
+			expect(await exit).toBe(0);
+			const back = Buffer.concat(received);
+			expect(back.length).toBe(data.length);
+			expect(createHash("sha256").update(back).digest("hex")).toBe(
+				createHash("sha256").update(data).digest("hex"),
+			);
+		},
+		5 * MINUTES,
+	);
 
 	test("info describes the dev target", async () => {
 		const info = await createRealDocker({ exec: dockerExec }).info();

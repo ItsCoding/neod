@@ -1,0 +1,459 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import type { VolumeStream } from "@neo/host";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { StreamSetup } from "./browse/stream.js";
+import { FakeRestic, IMAGE } from "./docker/mock-restic.js";
+import {
+	INSPECT_BYTES,
+	streamDiskFromRestic,
+	streamDiskToRestic,
+} from "./vm-stream.js";
+
+const PASSWORD = "s".repeat(43);
+const MIB = 2 ** 20;
+const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+const bytesOf = (n: number, seed = 7) => {
+	const out = Buffer.alloc(n);
+	for (let i = 0; i < n; i++) out[i] = (i * 31 + seed) & 0xff;
+	return out;
+};
+
+let dir = "";
+let restic: FakeRestic;
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "neo-vm-stream-"));
+	restic = new FakeRestic(() => 1_800_000_000_000);
+	restic.repo = { password: PASSWORD, snapshots: [] };
+});
+afterEach(() => {
+	rmSync(dir, { recursive: true, force: true });
+});
+
+const setup = (): StreamSetup => ({
+	docker: { runOnceStream: restic.runOnceStream },
+	image: IMAGE,
+	repoDir: join(dir, "repo"),
+	cacheDir: join(dir, "cache"),
+	scratchDir: dir,
+	password: PASSWORD,
+	jobId: "abcdefghijkl",
+});
+
+interface FakeSource extends VolumeStream {
+	killed: boolean;
+}
+
+/**
+ * What virsh does: pieces of `data` on stdout, then an exit. `mode`: `ok` exits 0 after the last byte, `fail` writes `failAt`
+ * bytes and exits 1, `hang` writes `failAt` bytes and then neither ends nor fails (until it is killed).
+ */
+function source(
+	data: Buffer,
+	mode: "ok" | "fail" | "hang" = "ok",
+	failAt = 0,
+): FakeSource {
+	const stdout = new PassThrough();
+	let resolve!: () => void;
+	let reject!: (error: Error) => void;
+	const done = new Promise<void>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	done.catch(() => {});
+	const self: FakeSource = {
+		stdout,
+		done,
+		killed: false,
+		kill() {
+			if (self.killed) return;
+			self.killed = true;
+			stdout.destroy();
+			reject(new Error("stopped"));
+		},
+	};
+	const limit = mode === "ok" ? data.length : failAt;
+	void (async () => {
+		for (let at = 0; at < limit && !self.killed; at += 65_536) {
+			const piece = data.subarray(at, Math.min(at + 65_536, limit));
+			if (!stdout.write(piece))
+				await new Promise((r) => stdout.once("drain", r));
+		}
+		if (self.killed || mode === "hang") return;
+		stdout.end();
+		if (mode === "ok") resolve();
+		else
+			reject(
+				Object.assign(new Error("cannot receive data from volume x"), {
+					code: "INTERNAL",
+				}),
+			);
+	})();
+	return self;
+}
+
+const base = (over: Partial<Parameters<typeof streamDiskToRestic>[0]> = {}) =>
+	({
+		setup: setup(),
+		expectedBytes: 0,
+		filename: "vda.qcow2",
+		tags: [
+			"vm:6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61",
+			"backup:abc",
+			"part:disk",
+			"disk:vda",
+		],
+		signal: new AbortController().signal,
+		...over,
+	}) as Parameters<typeof streamDiskToRestic>[0];
+
+describe("streamDiskToRestic", () => {
+	test("3 MiB become one snapshot whose dump gives the same bytes, with the right hash, count, tags and argv", async () => {
+		const data = bytesOf(3 * MIB);
+		const out = await streamDiskToRestic(
+			base({ source: source(data), expectedBytes: data.length }),
+		);
+		expect(out.bytes).toBe(data.length);
+		expect(out.sha256).toBe(sha(data));
+		expect(out.snapshotId).toMatch(/^[0-9a-f]{64}$/);
+		const snapshot = restic.repo?.snapshots.find(
+			(s) => s.id === out.snapshotId,
+		);
+		expect(snapshot?.tags).toEqual([
+			"neo",
+			"vm:6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61",
+			"backup:abc",
+			"part:disk",
+			"disk:vda",
+		]);
+		expect(snapshot?.files?.get("/vda.qcow2")?.equals(data)).toBe(true);
+		const call = restic.calledWith("backup")[0];
+		expect(call?.args).toEqual(
+			expect.arrayContaining(["--stdin", "--stdin-filename", "vda.qcow2"]),
+		);
+		expect(call?.args).toContain("--retry-lock");
+		expect(call?.args).not.toContain("--no-lock");
+		expect(call?.spec.stdin).toBe(true);
+		// the repository is writable for a backup
+		expect(call?.spec.mounts.find((m) => m.target === "/repo")?.readOnly).toBe(
+			false,
+		);
+		// the password reached restic through its env file only
+		expect(call?.password).toBe(PASSWORD);
+		expect(
+			JSON.stringify(restic.calls.map((c) => [c.args, c.spec.args])),
+		).not.toContain(PASSWORD);
+		// the bytes dump back
+		const back: Buffer[] = [];
+		const dumped = await streamDiskFromRestic({
+			setup: setup(),
+			snapshotId: out.snapshotId,
+			filename: "vda.qcow2",
+			sink: new Writable({
+				write(chunk, _e, cb) {
+					back.push(chunk);
+					cb();
+				},
+			}),
+			signal: new AbortController().signal,
+		});
+		expect(Buffer.concat(back).equals(data)).toBe(true);
+		expect(dumped).toEqual({ sha256: sha(data), bytes: data.length });
+	});
+
+	test("a source that fails after 1 MiB rejects with its message; restic is killed with no end of input and no snapshot", async () => {
+		const data = bytesOf(3 * MIB);
+		const src = source(data, "fail", MIB);
+		await expect(
+			streamDiskToRestic(base({ source: src, expectedBytes: data.length })),
+		).rejects.toThrow("cannot receive data from volume x");
+		expect(restic.stdinBackups).toHaveLength(1);
+		expect(restic.stdinBackups[0]).toMatchObject({ eof: false, killed: true });
+		expect(restic.repo?.snapshots).toEqual([]);
+		expect(restic.streamKills).toBe(1);
+	});
+
+	test("a source that ends cleanly but short: 'read short', restic killed, no snapshot", async () => {
+		const data = bytesOf(2 * MIB);
+		const src = source(data);
+		await expect(
+			streamDiskToRestic(base({ source: src, expectedBytes: data.length + 1 })),
+		).rejects.toThrow(
+			`The disk vda.qcow2 was read short (${data.length} of ${data.length + 1} bytes); nothing was kept`,
+		);
+		expect(restic.stdinBackups[0]).toMatchObject({ eof: false, killed: true });
+		expect(restic.repo?.snapshots).toEqual([]);
+		expect(src.killed).toBe(true);
+	});
+
+	test("more bytes than expected is refused too", async () => {
+		const data = bytesOf(MIB);
+		await expect(
+			streamDiskToRestic(
+				base({ source: source(data), expectedBytes: data.length - 1 }),
+			),
+		).rejects.toThrow(/delivered .* nothing was kept/);
+		expect(restic.repo?.snapshots).toEqual([]);
+	});
+
+	test("abort mid-stream: both are killed, the abort's reason is the error, no snapshot", async () => {
+		const data = bytesOf(3 * MIB);
+		const src = source(data, "hang", MIB);
+		const controller = new AbortController();
+		const result = streamDiskToRestic(
+			base({
+				source: src,
+				expectedBytes: data.length,
+				signal: controller.signal,
+			}),
+		);
+		result.catch(() => {});
+		await new Promise((r) => setTimeout(r, 100));
+		controller.abort(new Error("The machine wrote too much"));
+		await expect(result).rejects.toThrow("The machine wrote too much");
+		expect(src.killed).toBe(true);
+		expect(restic.stdinBackups[0]).toMatchObject({ eof: false, killed: true });
+		expect(restic.repo?.snapshots).toEqual([]);
+	});
+
+	test("an abort that came before anything started stops the source and starts no restic", async () => {
+		const src = source(bytesOf(MIB));
+		const controller = new AbortController();
+		controller.abort();
+		await expect(
+			streamDiskToRestic(
+				base({ source: src, expectedBytes: MIB, signal: controller.signal }),
+			),
+		).rejects.toBeInstanceOf(Error);
+		expect(src.killed).toBe(true);
+		expect(restic.calls).toEqual([]);
+	});
+
+	test("restic exiting 1 (repository locked) rejects with restic's line and the source is killed", async () => {
+		restic.fail.backup =
+			"unable to create lock in backend: repository is already locked exclusively by PID 12";
+		const data = bytesOf(3 * MIB);
+		const src = source(data, "hang", MIB);
+		await expect(
+			streamDiskToRestic(base({ source: src, expectedBytes: data.length })),
+		).rejects.toThrow(/repository is already locked/);
+		expect(src.killed).toBe(true);
+		expect(restic.repo?.snapshots).toEqual([]);
+	});
+
+	test("a wrong password never shows in the error", async () => {
+		const wrong = {
+			...base({ source: source(bytesOf(MIB)), expectedBytes: MIB }),
+		};
+		wrong.setup = { ...wrong.setup, password: "w".repeat(43) };
+		const error = await streamDiskToRestic(wrong).catch((e: Error) => e);
+		expect((error as Error).message).toBe(
+			"The repository password does not open this repository",
+		);
+		expect(JSON.stringify(error)).not.toContain("w".repeat(43));
+	});
+
+	test.each([
+		"../x",
+		"vda.raw",
+		"vda.qcow2;x",
+		"vda.qcow2\n",
+		"",
+		"a/vda.qcow2",
+	])(
+		"the file name %j is INVALID, the source is stopped, restic never starts",
+		async (filename) => {
+			const src = source(bytesOf(MIB));
+			await expect(
+				streamDiskToRestic(base({ source: src, expectedBytes: MIB, filename })),
+			).rejects.toMatchObject({ code: "INVALID" });
+			expect(src.killed).toBe(true);
+			expect(restic.calls).toEqual([]);
+		},
+	);
+
+	test("a tag with a comma or a space is INVALID", async () => {
+		for (const tag of ["a,b", "a b", "--stdin", ""]) {
+			await expect(
+				streamDiskToRestic(
+					base({
+						source: source(bytesOf(MIB)),
+						expectedBytes: MIB,
+						tags: [tag],
+					}),
+				),
+			).rejects.toMatchObject({ code: "INVALID" });
+		}
+		expect(restic.calls).toEqual([]);
+	});
+
+	test("progress is reported and ends at the full count", async () => {
+		const data = bytesOf(2 * MIB);
+		const seen: number[] = [];
+		await streamDiskToRestic(
+			base({
+				source: source(data),
+				expectedBytes: data.length,
+				onBytes: (b) => seen.push(b),
+			}),
+		);
+		expect(seen.at(-1)).toBe(data.length);
+	});
+});
+
+describe("streamDiskFromRestic", () => {
+	async function stored(data: Buffer) {
+		const out = await streamDiskToRestic(
+			base({ source: source(data), expectedBytes: data.length }),
+		);
+		return out.snapshotId;
+	}
+	const collect = () => {
+		const chunks: Buffer[] = [];
+		const sink = new Writable({
+			write(chunk, _e, cb) {
+				chunks.push(chunk);
+				cb();
+			},
+		});
+		return { sink, size: () => chunks.reduce((n, c) => n + c.length, 0) };
+	};
+
+	test("inspect gets exactly the first 2 MiB before the sink gets anything", async () => {
+		const data = bytesOf(5 * MIB);
+		const snapshotId = await stored(data);
+		const out = collect();
+		let seen: Buffer | null = null;
+		let sinkAtInspect = -1;
+		const result = await streamDiskFromRestic({
+			setup: setup(),
+			snapshotId,
+			filename: "vda.qcow2",
+			sink: out.sink,
+			signal: new AbortController().signal,
+			inspect: (head) => {
+				seen = head;
+				sinkAtInspect = out.size();
+			},
+		});
+		expect(sinkAtInspect).toBe(0);
+		expect((seen as unknown as Buffer).length).toBe(INSPECT_BYTES);
+		expect(
+			(seen as unknown as Buffer).equals(data.subarray(0, INSPECT_BYTES)),
+		).toBe(true);
+		expect(out.size()).toBe(data.length);
+		expect(result).toEqual({ sha256: sha(data), bytes: data.length });
+	});
+
+	test("a disk shorter than 2 MiB is inspected whole, before the sink", async () => {
+		const data = bytesOf(MIB / 2);
+		const snapshotId = await stored(data);
+		const out = collect();
+		let sinkAtInspect = -1;
+		let length = -1;
+		await streamDiskFromRestic({
+			setup: setup(),
+			snapshotId,
+			filename: "vda.qcow2",
+			sink: out.sink,
+			signal: new AbortController().signal,
+			inspect: (head) => {
+				length = head.length;
+				sinkAtInspect = out.size();
+			},
+		});
+		expect(length).toBe(data.length);
+		expect(sinkAtInspect).toBe(0);
+		expect(out.size()).toBe(data.length);
+	});
+
+	test("a throwing inspect kills the dump, the sink got nothing, and the error propagates", async () => {
+		const snapshotId = await stored(bytesOf(5 * MIB));
+		const out = collect();
+		await expect(
+			streamDiskFromRestic({
+				setup: setup(),
+				snapshotId,
+				filename: "vda.qcow2",
+				sink: out.sink,
+				signal: new AbortController().signal,
+				inspect: () => {
+					throw new Error("it needs a backing file");
+				},
+			}),
+		).rejects.toThrow("it needs a backing file");
+		expect(out.size()).toBe(0);
+		expect(out.sink.writableEnded).toBe(false);
+	});
+
+	test("without a sink the bytes are only hashed", async () => {
+		const data = bytesOf(3 * MIB);
+		const snapshotId = await stored(data);
+		expect(
+			await streamDiskFromRestic({
+				setup: setup(),
+				snapshotId,
+				filename: "vda.qcow2",
+				signal: new AbortController().signal,
+			}),
+		).toEqual({ sha256: sha(data), bytes: data.length });
+	});
+
+	test("a snapshot that does not exist fails and the sink is not ended", async () => {
+		const out = collect();
+		await expect(
+			streamDiskFromRestic({
+				setup: setup(),
+				snapshotId: "ab".repeat(32),
+				filename: "vda.qcow2",
+				sink: out.sink,
+				signal: new AbortController().signal,
+			}),
+		).rejects.toBeInstanceOf(Error);
+		expect(out.sink.writableEnded).toBe(false);
+	});
+
+	test.each(["../x", "vda.raw", "vda.qcow2;x"])(
+		"the file name %j is INVALID",
+		async (filename) => {
+			await expect(
+				streamDiskFromRestic({
+					setup: setup(),
+					snapshotId: "ab".repeat(32),
+					filename,
+					signal: new AbortController().signal,
+				}),
+			).rejects.toMatchObject({ code: "INVALID" });
+		},
+	);
+
+	test("a snapshot id that is not hex is INVALID", async () => {
+		await expect(
+			streamDiskFromRestic({
+				setup: setup(),
+				snapshotId: "--password-file=/x",
+				filename: "vda.qcow2",
+				signal: new AbortController().signal,
+			}),
+		).rejects.toMatchObject({ code: "INVALID" });
+	});
+
+	test("an abort stops the dump with the abort's reason", async () => {
+		const snapshotId = await stored(bytesOf(3 * MIB));
+		restic.holdStream = new Promise(() => {});
+		const controller = new AbortController();
+		const result = streamDiskFromRestic({
+			setup: setup(),
+			snapshotId,
+			filename: "vda.qcow2",
+			signal: controller.signal,
+		});
+		result.catch(() => {});
+		await new Promise((r) => setTimeout(r, 50));
+		controller.abort(new Error("cancelled by the owner"));
+		await expect(result).rejects.toThrow("cancelled by the owner");
+	});
+});

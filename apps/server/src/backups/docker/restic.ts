@@ -33,7 +33,7 @@ const LINE_MAX = 2000;
 /** The cut of a line for `onFullLine`: a path of 4096 characters, in JSON with its escapes, fits. */
 const FULL_LINE_MAX = 32_768;
 /** How long a command waits for restic's repository lock (`--retry-lock`, restic 0.16 and later) before it fails. */
-const RETRY_LOCK: Record<string, string | undefined> = {
+export const RETRY_LOCK: Record<string, string | undefined> = {
 	backup: "5m",
 	forget: "30m",
 	prune: "30m",

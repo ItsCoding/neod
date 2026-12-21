@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import {
 	isDockerImageRef,
 	isLocalImageRef,
@@ -1427,6 +1427,16 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			return {
 				stdout: out,
 				stderr: Readable.from([]),
+				// with `stdin` the caller writes to a pipe that goes nowhere
+				...(spec.stdin
+					? {
+							stdin: new Writable({
+								write(_chunk, _encoding, callback) {
+									callback();
+								},
+							}),
+						}
+					: {}),
 				kill: () => out.destroy(),
 				onExit: (cb) => {
 					exited.push(cb);

@@ -20,6 +20,10 @@ interface Call {
 	env?: Record<string, string>;
 	configFile?: string;
 	configMode?: number;
+	/** The program was started with a pipe on its standard input. */
+	stdin?: boolean;
+	/** What was written to that pipe. */
+	stdinBytes?: Buffer[];
 }
 
 let scratch = "";
@@ -71,6 +75,10 @@ function driver(
 		streamed.push(call);
 		const out = new PassThrough();
 		const err = new PassThrough();
+		const stdin = new PassThrough();
+		call.stdin = opts?.stdin === true;
+		call.stdinBytes = [];
+		stdin.on("data", (chunk: Buffer) => call.stdinBytes?.push(chunk));
 		let done: ((c: number | null) => void) | null = null;
 		const r = answer(args);
 		queueMicrotask(() => {
@@ -83,6 +91,7 @@ function driver(
 		return {
 			stdout: out,
 			stderr: err,
+			...(opts?.stdin ? { stdin } : {}),
 			kill() {},
 			onExit(cb) {
 				done = cb;
@@ -395,6 +404,22 @@ describe("runOnceStream", () => {
 		expect(() => docker.runOnceStream(noName as typeof stream)).toThrowError(
 			/needs a name/,
 		);
+	});
+
+	test("with stdin the container gets -i and the child's stdin is exposed; without it, neither", async () => {
+		const { docker, streamed } = driver();
+		const plain = docker.runOnceStream(stream);
+		expect(plain.stdin).toBeUndefined();
+		expect(streamed[0]?.args).not.toContain("-i");
+		expect(streamed[0]?.stdin).toBe(false);
+		const piped = docker.runOnceStream({ ...stream, stdin: true });
+		expect(streamed[1]?.args.slice(0, 3)).toEqual(["run", "-i", "--rm"]);
+		expect(streamed[1]?.stdin).toBe(true);
+		expect(piped.stdin).toBeDefined();
+		piped.stdin?.write("abc");
+		piped.stdin?.end();
+		await new Promise((r) => setTimeout(r, 10));
+		expect(Buffer.concat(streamed[1]?.stdinBytes ?? []).toString()).toBe("abc");
 	});
 
 	test("a bad image, user, name or mount is refused before docker runs", () => {

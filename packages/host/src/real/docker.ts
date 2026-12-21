@@ -586,7 +586,10 @@ export function createRealDocker(
 				throw new NeoError("INVALID", "a streamed container needs a name");
 			const { argv, envValues } = runOnceArgv(spec);
 			const name = spec.name;
-			const child = cli.open(argv, { env: cli.env(envValues) });
+			const child = cli.open(argv, {
+				env: cli.env(envValues),
+				...(spec.stdin ? { stdin: true } : {}),
+			});
 			// A `docker run` client that is killed leaves its container running, so the container is removed by name; a second try
 			// covers a kill that came while it was still starting (the same as `readVolume`).
 			const remove = () => {

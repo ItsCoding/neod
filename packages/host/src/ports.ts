@@ -1131,6 +1131,8 @@ export interface RunOnceSpec {
 /** `RunOnceSpec` without the line callback and the abort signal (the caller owns the stream and `kill()`); the name is required. */
 export type RunOnceStreamSpec = Omit<RunOnceSpec, "onLine" | "signal"> & {
 	name: string;
+	/** `docker run -i`: the child's `stdin` is a pipe the caller writes to (and ends, which is the container's EOF). */
+	stdin?: boolean;
 };
 
 /** What `DockerDriver.exec` runs: an argv (never a shell line, the caller wraps `sh -c`) in a running container. */

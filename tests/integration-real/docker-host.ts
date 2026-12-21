@@ -131,8 +131,18 @@ export const dockerSpawn: SpawnStream = (file, args, opts) => {
 	const config = putConfig(opts?.env);
 	const child = spawnStream(
 		"docker",
-		["exec", "-u", "neo", container, ...envWords(opts?.env), file, ...args],
-		{ stderr: opts?.stderr === true },
+		[
+			"exec",
+			// a program that reads its standard input: docker keeps it open only with -i
+			...(opts?.stdin ? ["-i"] : []),
+			"-u",
+			"neo",
+			container,
+			...envWords(opts?.env),
+			file,
+			...args,
+		],
+		{ stderr: opts?.stderr === true, stdin: opts?.stdin === true },
 	);
 	child.onExit(() => dropConfig(config));
 	return child;
