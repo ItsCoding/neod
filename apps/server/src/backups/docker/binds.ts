@@ -29,7 +29,11 @@ export interface BindEnv {
 export function bindProblem(source: string, env: BindEnv): string | null {
 	// A stack may bind a folder of the login user's home (docs/storage-order.md), but a backup reads it in neod's own process and
 	// the unit is shut out of /home (ProtectHome=yes): nothing there is read, so it is not a "missing folder" but not taken at all.
-	if (source === "/home" || source.startsWith("/home/"))
+	// Only roots a test (or the mock host) gives may lie below /home: a real host passes none, so there the whole of /home is refused.
+	const inGivenRoot = (env.roots ?? []).some(
+		(root) => root.startsWith("/home/") && isUnder(source, root),
+	);
+	if ((source === "/home" || source.startsWith("/home/")) && !inGivenRoot)
 		return "A folder in your home folder is not part of a stack backup: neod cannot read /home (to have a folder in a stack backup, keep it on a share or under /srv)";
 	// one rule with the compose file's (D7): its refused places, and neo's own folders wherever neo.env puts them right now (read at
 	// every call, so a change of neo.env counts). A folder that holds one of those cannot be bound whole either.
