@@ -184,6 +184,7 @@ import { spawnGit } from "./git/git.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import { createHwcheck } from "./hwcheck/wire.js";
 import { createIngressApp } from "./ingress/app.js";
 import { ingressOf } from "./ingress/mark.js";
 import { NasService } from "./iso/nas.js";
@@ -2656,6 +2657,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => boxesParts.start());
 		app.addHook("onClose", async () => boxesParts.stop());
 	}
+	// The hardware check of a box: one fixed unit per box (through the helper, here or through the agent), the history of its runs.
+	// Built with the feature `settings`; `deps.services.hwcheck` replaces it (tests). A check that was running is looked up again.
+	const hwcheckParts =
+		!deps.services?.hwcheck && config.features.includes("settings")
+			? createHwcheck({
+					db: deps.db,
+					host: deps.host,
+					clock: deps.clock,
+					jobs,
+					boxes,
+					onError: (what, error) => failed(what)(error),
+				})
+			: undefined;
+	const hwcheck = deps.services?.hwcheck ?? hwcheckParts?.service;
+	if (hwcheckParts) {
+		app.addHook("onReady", async () => hwcheckParts.start());
+		app.addHook("onClose", async () => hwcheckParts.stop());
+	}
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
@@ -2897,6 +2916,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		speedtest,
 		lan,
 		boxes,
+		hwcheck,
 		vscode,
 		claudeView,
 		claudeEvents,
