@@ -1,4 +1,3 @@
-"use strict";
 // SPIKE prototype of the unlock program (T4/T5): node built-ins only. THROW-AWAY.
 //   parent (root): the opener. It spawns the page child with a socketpair on fd 3, answers {op:"open",secret} by running
 //                  `cryptsetup open --key-file=- DEV neo-root` with the secret on stdin, and exits 0 after the first success.
@@ -61,7 +60,11 @@ if (role === "page") {
 		}
 		if (req.method === "GET" && req.url === "/stats") {
 			res.setHeader("content-type", "application/json");
-			const mi = readSafe("/proc/meminfo").split("\n").filter((l) => /^(MemTotal|MemFree|MemAvailable|Cached|Shmem|Buffers):/.test(l));
+			const mi = readSafe("/proc/meminfo")
+				.split("\n")
+				.filter((l) =>
+					/^(MemTotal|MemFree|MemAvailable|Cached|Shmem|Buffers):/.test(l),
+				);
 			return res.end(
 				JSON.stringify({
 					uid: process.getuid(),
@@ -85,7 +88,11 @@ if (role === "page") {
 				try {
 					pw = JSON.parse(body).password;
 				} catch {}
-				const r = await ask({ op: "open", secret: pw, source: req.socket.remoteAddress });
+				const r = await ask({
+					op: "open",
+					secret: pw,
+					source: req.socket.remoteAddress,
+				});
 				if (r.result === "opened") state = "opened";
 				res.statusCode = r.result === "opened" ? 200 : 401;
 				res.end(JSON.stringify({ result: r.result }));
@@ -99,12 +106,17 @@ if (role === "page") {
 		const before = { uid: process.getuid(), gid: process.getgid() };
 		process.setgid(65534);
 		process.setuid(65534);
-		console.log(`page: listening on 443 as ${before.uid}; now uid=${process.getuid()} gid=${process.getgid()} rss=${process.memoryUsage().rss}`);
+		console.log(
+			`page: listening on 443 as ${before.uid}; now uid=${process.getuid()} gid=${process.getgid()} rss=${process.memoryUsage().rss}`,
+		);
 	});
 } else {
 	const dev = process.argv[2];
 	fs.mkdirSync(R, { recursive: true });
-	const child = cp.spawn(process.execPath, [__filename], { env: { ROLE: "page" }, stdio: ["ignore", "inherit", "inherit", "pipe"] });
+	const child = cp.spawn(process.execPath, [__filename], {
+		env: { ROLE: "page" },
+		stdio: ["ignore", "inherit", "inherit", "pipe"],
+	});
 	const sock = child.stdio[3];
 	let buf = "";
 	let opened = false;
@@ -115,13 +127,33 @@ if (role === "page") {
 			const line = buf.slice(0, i);
 			buf = buf.slice(i + 1);
 			const m = JSON.parse(line);
-			const r = cp.spawnSync("cryptsetup", ["open", "--type", "luks2", "--allow-discards", "--key-file=-", dev, "neo-root"], { input: m.secret ?? "" });
-			const result = r.status === 0 ? "opened" : r.status === 2 ? "wrong" : "error";
-			fs.appendFileSync(`${R}/attempts`, `${JSON.stringify({ at: new Date().toISOString(), source: String(m.source).replace(/[^A-Za-z0-9:._%-]/g, "_"), result })}\n`);
+			const r = cp.spawnSync(
+				"cryptsetup",
+				[
+					"open",
+					"--type",
+					"luks2",
+					"--allow-discards",
+					"--key-file=-",
+					dev,
+					"neo-root",
+				],
+				{ input: m.secret ?? "" },
+			);
+			const result =
+				r.status === 0 ? "opened" : r.status === 2 ? "wrong" : "error";
+			fs.appendFileSync(
+				`${R}/attempts`,
+				`${JSON.stringify({ at: new Date().toISOString(), source: String(m.source).replace(/[^A-Za-z0-9:._%-]/g, "_"), result })}\n`,
+			);
 			sock.write(`${JSON.stringify({ result })}\n`);
 			if (result === "opened" && !opened) {
 				opened = true;
-				fs.writeFileSync(`${R}/opened`, JSON.stringify({ at: new Date().toISOString(), recovered: false }), { mode: 0o600 });
+				fs.writeFileSync(
+					`${R}/opened`,
+					JSON.stringify({ at: new Date().toISOString(), recovered: false }),
+					{ mode: 0o600 },
+				);
 				fs.chmodSync(`${R}/opened`, 0o600);
 				setTimeout(() => {
 					child.kill("SIGTERM");
