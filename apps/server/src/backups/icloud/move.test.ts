@@ -56,6 +56,7 @@ let stack: FakeStack;
 let containers: ContainerRecord[];
 let sameDisk: boolean;
 let stopAfter: number | null;
+let breakAside: boolean;
 let mounts: { spec: Record<string, unknown>; foreign: boolean }[];
 const files = () => join(base, "files");
 const home = (...parts: string[]) => join(files(), HOME, ...parts);
@@ -211,6 +212,7 @@ async function setup() {
 	layout = EMPTY_STORAGE_LAYOUT;
 	sameDisk = true;
 	stopAfter = null;
+	breakAside = false;
 	mounts = [mount("nas"), mount("private")];
 	containers = [immichContainer(nas("Pictures", "iCloud"))];
 	stack = new FakeStack((text) => {
@@ -293,6 +295,9 @@ async function setup() {
 	const inner = host.docker.runOnce;
 	host.docker.runOnce = async (spec) => {
 		specs.push(spec);
+		// the container that renames the old folder cannot start
+		if (breakAside && spec.mounts.some((m) => m.target === "/parent"))
+			return { code: 125 };
 		// a test that stops a move after some files: it says how many, and the job is cancelled when they are copied
 		if (stopAfter !== null && spec.mounts.some((m) => m.target === "/from")) {
 			const line = spec.onLine;
@@ -469,6 +474,21 @@ describe("moving Drive out of the home folder", () => {
 				(n) => !n.startsWith("aside-"),
 			),
 		).toEqual([]);
+	});
+
+	it("is done when the old folder cannot be renamed: it is said, the old folder keeps its name, the undo is there", async () => {
+		breakAside = true;
+		const view = await start({ part: "drive", drive: target });
+		expect(view.state).toBe("succeeded");
+		expect(stored().drive).toEqual(target);
+		expect(mover().state().error).toMatch(/could not be renamed/);
+		expect(
+			readFileSync(home("iCloud Drive", "Documents", "note.txt"), "utf8"),
+		).toBe("a note");
+		expect(readOld(db)).toEqual([]);
+		expect(mover().state().undo).toMatchObject({ canUndo: true, kept: [] });
+		await mover().undo();
+		expect(stored().drive).toEqual(drive);
 	});
 
 	it("switches nothing when the new folder is not what the old one was", async () => {

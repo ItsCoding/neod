@@ -808,70 +808,77 @@ export class ICloudMover {
 			this.d.account.save(switched(settings, input), "");
 			this.d.account.patch({
 				lastTest: null,
-				// the marker came with the files: both parts hold the archive
 				...(input.part === "split"
 					? {
 							initialised: false,
+							// the marker came with the files, unless the archive was never started
 							parts: {
-								drive: settings.content.drive,
-								photos: settings.content.photos,
+								drive: before.state.initialised && settings.content.drive,
+								photos: before.state.initialised && settings.content.photos,
 							},
 						}
 					: {}),
 			});
 
-			// the old folder stays, beside itself, under a new name (once for a folder that two parts were cut from)
-			const kept: Last["legs"] = [];
-			const named = new Map<string, string>();
+			// What is needed to undo it is kept as soon as the folders are switched, before the old folder is touched.
+			const kept: Last["legs"] = results.map(({ leg, mode }) => ({
+				part: leg.part,
+				from: leg.from,
+				to: leg.to,
+				oldName: null,
+				mode,
+			}));
+			const last: Last = {
+				at: this.d.clock(),
+				how: input.how,
+				legs: kept,
+				settings: before.settings,
+				...(before.state.parts ? { parts: before.state.parts } : {}),
+				initialised: before.state.initialised,
+				stack: stackUndo,
+				undone: false,
+			};
+			this.put({ pending: null, last });
+
+			// The old folder stays, beside itself, under a new name (once for a folder that two parts were cut from). That it cannot
+			// be renamed does not undo the move: the folders are switched and checked; it is said, and the old folder keeps its name.
 			if (input.how !== "panel") go("Set", "Set the old folder aside");
-			for (const { leg, mode } of results) {
-				let oldName: string | null = null;
+			let asideProblem: string | null = null;
+			const named = new Map<string, string>();
+			for (const [i, { leg, mode }] of results.entries()) {
 				if (mode === "copy") {
-					oldName = named.get(leg.from.path) ?? null;
+					let oldName = named.get(leg.from.path) ?? null;
 					if (oldName === null) {
-						const aside = await setAside(
-							leg.from,
-							await this.moveRun(
-								ctx,
-								image,
-								[leg.from],
-								new AbortController().signal,
-							),
-						);
-						oldName = aside.oldName;
-						named.set(leg.from.path, oldName);
-						recordOld(this.d.db, {
-							path: aside.oldPath,
-							at: this.d.clock(),
-							by: "icloud-move",
-						});
+						try {
+							const aside = await setAside(
+								leg.from,
+								await this.moveRun(
+									ctx,
+									image,
+									[leg.from],
+									new AbortController().signal,
+								),
+							);
+							oldName = aside.oldName;
+							named.set(leg.from.path, oldName);
+							recordOld(this.d.db, {
+								path: aside.oldPath,
+								at: this.d.clock(),
+								by: "icloud-move",
+							});
+						} catch (error) {
+							asideProblem = `The folders are switched, but the old folder could not be renamed: ${text(error)}`;
+						}
 					}
+					(last.legs[i] as Last["legs"][number]).oldName = oldName;
+					this.put({ pending: null, last });
 				}
 				if (mode !== "panel")
 					await clearJournal(this.d.journalRoot, leg.from, leg.to);
-				kept.push({
-					part: leg.part,
-					from: leg.from,
-					to: leg.to,
-					oldName,
-					mode,
-				});
 			}
-			this.put({
-				pending: null,
-				last: {
-					at: this.d.clock(),
-					how: input.how,
-					legs: kept,
-					settings: before.settings,
-					...(before.state.parts ? { parts: before.state.parts } : {}),
-					initialised: before.state.initialised,
-					stack: stackUndo,
-					undone: false,
-				},
-			});
 			ctx.step(current, "done");
 			this.phase = null;
+			this.error = asideProblem;
 			return { moved: kept.length };
 		} catch (error) {
 			if (current >= 0) ctx.step(current, "failed");
