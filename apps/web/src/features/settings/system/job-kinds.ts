@@ -55,6 +55,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"takeout.undo": "Undo a photo repair",
 	"takeout.close": "Close a photo repair",
 	"takeout.duplicates": "Duplicates in Immich",
+	"takeout.move": "Move the Google Photos copy",
 	"catalog.folder": "Make a folder for an app",
 };
 

@@ -59,6 +59,7 @@ export const JobKind = z.enum([
 	"takeout.undo",
 	"takeout.close",
 	"takeout.duplicates",
+	"takeout.move",
 	"catalog.folder",
 ]);
 export type JobKind = z.infer<typeof JobKind>;

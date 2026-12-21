@@ -79,6 +79,7 @@ describe("job enums", () => {
 			"takeout.undo",
 			"takeout.close",
 			"takeout.duplicates",
+			"takeout.move",
 			"catalog.folder",
 		]);
 		expect(JobState.options).toEqual([
