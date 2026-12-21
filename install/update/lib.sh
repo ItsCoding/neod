@@ -7,7 +7,8 @@
 # for its two paths and keys.sh for the two variables it reads.
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
 	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
-		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
+		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR \
+		NEO_UPDATE_AGENT
 fi
 
 NEO_UPDATE_ROOT="${NEO_UPDATE_ROOT:-/var/lib/neo-update}"
@@ -16,6 +17,8 @@ NEO_UPDATE_STATE="${NEO_UPDATE_STATE:-/var/lib/neo}"
 NEO_UPDATE_ENV="${NEO_UPDATE_ENV:-/etc/neo/neo.env}"
 NEO_UPDATE_SYSTEMD="${NEO_UPDATE_SYSTEMD:-/etc/systemd/system}"
 NEO_UPDATE_USER="${NEO_UPDATE_USER:-neo}"
+# The forced command of box 1's key on a worker (install stage 59): `neo-agent` says hello with the release it runs, then waits.
+NEO_UPDATE_AGENT="${NEO_UPDATE_AGENT:-/opt/neo/bin/neo-agent}"
 NEO_UPDATE_RUN_ID_RE='^[0-9a-f]{16}$'
 # The same shape the installer accepts for VERSION and the rollback names (stage 10, packages/shared ReleaseVersion).
 NEO_UPDATE_VERSION_RE='^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$'
@@ -148,15 +151,26 @@ update_healthz_says() {
 	return 1
 }
 
+# update_agent_says <version>: on a worker, the agent of the active release answers with that release. It is started the way sshd
+# starts it for box 1 (as the service user, through the forced command) with nothing on stdin: it says hello (one JSON line with the
+# release it runs) and leaves. A worker has no panel and no /healthz; the agent is what box 1 talks to, so this is what "up" means.
+update_agent_says() {
+	local version="$1" hello got
+	hello="$(runuser -u "$NEO_UPDATE_USER" -- "$NEO_UPDATE_AGENT" </dev/null 2>/dev/null | head -n 1)" || return 1
+	got="$(printf '%s' "$hello" | sed -n 's/.*"release":"\([^"]*\)".*/\1/p' | head -n 1)"
+	[ "$got" = "$version" ]
+}
+
 # update_health_ok <version> <seconds>: the health gate after an install. Neod must answer with <version> within <seconds>, and
 # answer again, still with that version, NEO_UPDATE_HEALTH_AGAIN seconds later. The ONE function that decides this: a worker box
-# (no panel, no /healthz) replaces it with "the agent answers with the new release".
+# (no panel, no /healthz) asks the agent instead (update_agent_says), the same two times.
 update_health_ok() {
-	local version="$1" seconds="${2:-$NEO_UPDATE_HEALTH_SECONDS}" i=0
+	local version="$1" seconds="${2:-$NEO_UPDATE_HEALTH_SECONDS}" i=0 says=update_healthz_says
+	if update_is_worker; then says=update_agent_says; fi
 	while [ "$i" -lt "$seconds" ]; do
-		if update_healthz_says "$version"; then
+		if "$says" "$version"; then
 			sleep "$NEO_UPDATE_HEALTH_AGAIN"
-			update_healthz_says "$version"
+			"$says" "$version"
 			return $?
 		fi
 		sleep 1
@@ -227,6 +241,8 @@ update_keep_build() {
 update_undo() {
 	local run_id="$1" from="$2" mode="$3" reason="$4" version="$5" flag="${6:---auto}" here marker
 	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	# A worker has no database: there is no copy to put back, whatever the migrations of the two releases say.
+	if update_is_worker; then mode=no-db; fi
 	marker="$NEO_UPDATE_ROOT/undoing"
 	update_say "undoing the update: $reason"
 	# While the undo runs, the status still says `running`. The marker is what lets recover.sh tell a restart in the middle of the
