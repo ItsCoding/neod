@@ -24,6 +24,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 stop() {
 	update_say "$3; nothing was started"
 	update_status "$1" update failed - "$2" "$3"
+	update_clear_staged
 }
 
 main() {
@@ -45,6 +46,7 @@ main() {
 		! update_root_owned "$staged/neo/VERSION" f; then
 		update_say "the staged release is missing or not intact; nothing was started"
 		update_status "$run_id" update failed - "unknown" "The staged release is missing or not intact"
+		update_clear_staged
 		return 3
 	fi
 
@@ -116,6 +118,7 @@ main() {
 			# the Drop socket and file process, and the power button service, are PartOf neo: stopped with it, not started again by it
 			systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-power.service 2>/dev/null || true
 		fi
+		update_clear_staged
 		return "$rc"
 	fi
 
@@ -127,7 +130,7 @@ main() {
 			update_write_highest "$highest_after"
 			update_keep_build "$version"
 			update_status "$run_id" update succeeded 0 "$version" -
-			rm -rf "$staged" "$info"
+			update_clear_staged
 			return 0
 		fi
 		reason="neod did not answer with $version within $((NEO_UPDATE_HEALTH_SECONDS / 60)) minutes of the install, or stopped answering"
@@ -138,7 +141,9 @@ main() {
 
 	mode=no-db
 	[ "$UPDATE_FROM_MIGRATIONS" = "$UPDATE_TO_MIGRATIONS" ] || mode=with-db
-	if update_undo "$run_id" "$UPDATE_FROM" "$mode" "$reason" "$version"; then return 1; fi
+	update_undo "$run_id" "$UPDATE_FROM" "$mode" "$reason" "$version" || true
+	# Undone or not, the unpacked build is of no use any more: the next update stages again.
+	update_clear_staged
 	return 1
 }
 

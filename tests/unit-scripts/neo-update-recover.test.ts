@@ -17,6 +17,7 @@ import {
 	releases,
 	setup,
 	sh,
+	staged,
 	status,
 	teardown,
 } from "./neo-update-harness.js";
@@ -102,6 +103,78 @@ describe("recover.sh", () => {
 			reason: "interrupted before the switch; nothing was changed",
 		});
 	});
+
+	test("a restart in the middle of the automatic undo, after the switch back: rolled back, not 'nothing was changed' (N3a)", () => {
+		releases(OLD, [OLD, NEW]);
+		writeFileSync(p("state/neo.db"), "restored");
+		// the marker update_undo writes before it calls rollback.sh; the status still says `running`
+		writeFileSync(p("root/undoing"), `${RUN}\n`);
+		interrupted({});
+		const r = sh("recover.sh", []);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		expect(status()).toMatchObject({
+			state: "rolled-back",
+			version: NEW,
+			from: OLD,
+			reason: "interrupted by a restart during the undo",
+			message: `The update was undone and ${OLD} is running again`,
+		});
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("restored");
+		expect(existsSync(p("root/undoing"))).toBe(false);
+		expect(calls()).toEqual([]);
+	});
+
+	test("the old release is current but no undo had started (or the marker is another run's, or not root's): nothing was changed", () => {
+		releases(OLD, [OLD, NEW]);
+		interrupted({});
+		sh("recover.sh", []);
+		expect(status()).toMatchObject({
+			state: "failed",
+			reason: "interrupted before the switch; nothing was changed",
+		});
+		writeFileSync(p("root/undoing"), "ffffffffffffffff\n");
+		interrupted({});
+		sh("recover.sh", []);
+		expect(status().state).toBe("failed");
+		writeFileSync(p("root/undoing"), `${RUN}\n`);
+		chmodSync(p("root/undoing"), 0o666);
+		interrupted({});
+		sh("recover.sh", []);
+		expect(status().state).toBe("failed");
+	});
+
+	test("a restart during a manual rollback after the switch: the run succeeded, nothing is run again (N3b)", () => {
+		releases(OLD, [OLD, NEW]);
+		writeFileSync(p("state/neo.db"), "kept");
+		interrupted({ kind: "rollback", version: OLD, restoreDatabase: true });
+		const r = sh("recover.sh", []);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		expect(status()).toMatchObject({
+			kind: "rollback",
+			state: "succeeded",
+			version: OLD,
+		});
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("kept");
+		expect(calls()).toEqual([]);
+	});
+
+	test.each([
+		["before the switch", "starting"],
+		["after the switch (undone)", "running"],
+	])(
+		"an interrupted update, %s, leaves no staged tree behind",
+		(_label, state) => {
+			releases(NEW);
+			oldCopy();
+			staged("exit 0");
+			interrupted({ state });
+			sh("recover.sh", []);
+			for (const name of ["staged", "staged.json", "staged-files"])
+				expect(existsSync(p(`root/${name}`)), name).toBe(false);
+		},
+	);
 
 	test("an undo that fails is a failed run that names the command", () => {
 		releases(NEW);

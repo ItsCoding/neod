@@ -6,8 +6,13 @@
 #   update, `current` already at the new release      -> the same undo as the health gate (rollback.sh --boot): the old release is
 #                                                        switched back before neod starts; status `rolled-back`, reason "interrupted
 #                                                        by a restart of the host"
+#   update, `current` at the old release, and the undo had started (the `undoing` marker names the run)
+#                                                     -> status `rolled-back`, reason "interrupted by a restart during the undo"
 #   update, `current` still at the old release        -> status `failed`, "interrupted before the switch; nothing was changed"
+#   rollback, `current` already at that release      -> status `succeeded` (the switch was made; running it again would be refused)
 #   rollback                                          -> the rollback is run again (the database copy too, when it asked for it)
+#
+# An update that ends here, one way or the other, also loses its staged leftovers (the unpacked tree, staged.json, staged-files).
 #
 # neo.service starts after this unit by itself, so nothing here starts or waits for it. Spec 3.7 "Health gate and automatic undo".
 set -u
@@ -46,21 +51,36 @@ main() {
 			mode=no-db
 			[ "$UPDATE_FROM_MIGRATIONS" = "$UPDATE_TO_MIGRATIONS" ] || mode=with-db
 			update_undo "$run_id" "$UPDATE_FROM" "$mode" "interrupted by a restart of the host" "$version" --boot || true
+		elif [[ "$UPDATE_FROM" =~ $NEO_UPDATE_VERSION_RE ]] && [ "$current" = "releases/$UPDATE_FROM" ] && update_undo_started "$run_id"; then
+			# The automatic undo had already switched back (the database copy is restored before the switch) when the host went down:
+			# the new release did run, and what neod saved while it ran is gone with the copy. Not "nothing was changed".
+			update_say "the update to $version was installed and undone; a restart came in the middle of the undo"
+			UPDATE_REASON="interrupted by a restart during the undo"
+			update_status "$run_id" update rolled-back - "$version" "The update was undone and $UPDATE_FROM is running again"
+			rm -f "$NEO_UPDATE_ROOT/undoing"
 		else
 			update_say "the update to $version was interrupted before the switch; nothing was changed"
 			UPDATE_REASON="interrupted before the switch; nothing was changed"
 			update_status "$run_id" update failed - "$version" "The update was interrupted by a restart of the host; nothing was changed"
 		fi
+		update_clear_staged
 		;;
 	rollback)
 		UPDATE_RESTORE_DB="$(update_json_field "$status" restoreDatabase)"
 		mode=no-db
 		[ "$UPDATE_RESTORE_DB" != true ] || mode=with-db
-		update_say "a rollback to $version was interrupted by a restart of the host: running it again ($mode)"
-		if bash "$HERE/rollback.sh" "$run_id" "$version" "$mode" --boot; then
+		if [ "$current" = "releases/$version" ]; then
+			# The switch was made (the database copy is restored before it) and the host went down before the status was written.
+			# Running it again would be refused ("is the one that is running"), and the run did succeed.
+			update_say "a rollback to $version had already switched when the host restarted: nothing to run again"
 			update_status "$run_id" rollback succeeded 0 "$version" -
 		else
-			update_status "$run_id" rollback failed - "$version" "The rollback was interrupted by a restart of the host and could not be finished (sudo neo update rollback $version)"
+			update_say "a rollback to $version was interrupted by a restart of the host: running it again ($mode)"
+			if bash "$HERE/rollback.sh" "$run_id" "$version" "$mode" --boot; then
+				update_status "$run_id" rollback succeeded 0 "$version" -
+			else
+				update_status "$run_id" rollback failed - "$version" "The rollback was interrupted by a restart of the host and could not be finished (sudo neo update rollback $version)"
+			fi
 		fi
 		;;
 	esac

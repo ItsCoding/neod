@@ -257,8 +257,7 @@ describe("run.sh", () => {
 			channel: "release",
 			keyId: KEY_ID,
 		});
-		expect(existsSync(p("root/staged"))).toBe(false);
-		expect(existsSync(p("root/staged.json"))).toBe(false);
+		noStaged();
 		expect(calls().filter((c) => c.includes("start"))).toEqual([]);
 		expect(r.stdout).toContain(`update to ${NEW}`);
 	});
@@ -306,7 +305,13 @@ describe("run.sh", () => {
 		]);
 	});
 
-	test("a failed update leaves highest.json, kept/ and the signed files as they were", () => {
+	/** Nothing of a staged build stays on disk: the tree, the record and the three signed files. */
+	const noStaged = () => {
+		for (const name of ["staged", "staged.json", "staged-files"])
+			expect(existsSync(p(`root/${name}`)), name).toBe(false);
+	};
+
+	test("a failed update leaves highest.json and kept/ as they were, and no staged build behind", () => {
 		oldHost();
 		writeFileSync(p("root/highest.json"), '{"version":"0.0.5"}\n');
 		staged(`${switchTo()}\nexit 0`);
@@ -318,7 +323,7 @@ describe("run.sh", () => {
 			'{"version":"0.0.5"}\n',
 		);
 		expect(existsSync(p("root/kept"))).toBe(false);
-		expect(existsSync(p("root/staged-files"))).toBe(true);
+		noStaged();
 	});
 
 	test("the installer fails before the switch: failed, nothing was changed, neod started again when it is down", () => {
@@ -331,7 +336,7 @@ describe("run.sh", () => {
 			exitCode: 7,
 			message: "The installer failed (exit code 7); nothing was changed",
 		});
-		expect(existsSync(p("root/staged/neo/VERSION"))).toBe(true);
+		noStaged();
 		expect(calls()).toContain("systemctl start neo.service");
 		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
 		expect(existsSync(p("root/highest.json"))).toBe(false);
@@ -355,6 +360,7 @@ describe("run.sh", () => {
 			state: "failed",
 			message: expect.stringContaining("did not switch"),
 		});
+		noStaged();
 	});
 
 	test("the installer fails after the switch: undone once, to the old release, with the database of stage 40 when the migrations differ", () => {
@@ -378,6 +384,9 @@ describe("run.sh", () => {
 			calls().filter((c) => c === "systemctl stop neo.service"),
 		).toHaveLength(1);
 		expect(existsSync(p("root/highest.json"))).toBe(false);
+		noStaged();
+		// the marker of the undo is gone once the status says how it ended
+		expect(existsSync(p("root/undoing"))).toBe(false);
 	});
 
 	test("exit 0 but neod does not answer: undone once, without the database when the migrations did not change", () => {
@@ -428,6 +437,8 @@ describe("run.sh", () => {
 		});
 		expect(last.reason).toContain(`sudo neo update rollback ${OLD}`);
 		expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+		noStaged();
+		expect(existsSync(p("root/undoing"))).toBe(false);
 	});
 
 	test("without staged.json, or with one for another version, nothing is installed", () => {
@@ -438,6 +449,9 @@ describe("run.sh", () => {
 			state: "failed",
 			message: expect.stringContaining("no record of a signature check"),
 		});
+		// a run that cannot start clears what was staged, so each case stages again
+		noStaged();
+		staged(`${record()}\nexit 0`);
 		writeFileSync(
 			p("root/staged.json"),
 			JSON.stringify({
@@ -448,6 +462,8 @@ describe("run.sh", () => {
 			}),
 		);
 		expect(sh("run.sh", [RUN]).status).toBe(3);
+		noStaged();
+		staged(`${record()}\nexit 0`);
 		writeFileSync(
 			p("root/staged.json"),
 			JSON.stringify({
@@ -458,6 +474,8 @@ describe("run.sh", () => {
 			}),
 		);
 		expect(sh("run.sh", [RUN]).status).toBe(3);
+		noStaged();
+		staged(`${record()}\nexit 0`);
 		// a record anybody can write is not a record
 		writeFileSync(
 			p("root/staged.json"),
@@ -494,23 +512,26 @@ describe("run.sh", () => {
 
 	test("a staged tree anybody else can write, a link in its place, or a bad VERSION is not run", () => {
 		oldHost();
-		staged(`${record()}\nexit 0`);
-		chmodSync(p("root/staged/neo/install/install.sh"), 0o775);
-		expect(sh("run.sh", [RUN]).status).toBe(3);
-		expect(status()).toMatchObject({
-			state: "failed",
-			message: "The staged release is missing or not intact",
-		});
-		chmodSync(p("root/staged/neo/install/install.sh"), 0o755);
-		chmodSync(p("root/staged/neo"), 0o777);
-		expect(sh("run.sh", [RUN]).status).toBe(3);
-		chmodSync(p("root/staged/neo"), 0o755);
-		writeFileSync(p("root/staged/neo/VERSION"), "../../etc\n");
-		expect(sh("run.sh", [RUN]).status).toBe(3);
-		writeFileSync(p("root/staged/neo/VERSION"), `${NEW}\n`);
-		rmSync(p("root/staged/neo/install/install.sh"));
-		symlinkSync("/bin/true", p("root/staged/neo/install/install.sh"));
-		expect(sh("run.sh", [RUN]).status).toBe(3);
+		const tampers: Array<() => void> = [
+			() => chmodSync(p("root/staged/neo/install/install.sh"), 0o775),
+			() => chmodSync(p("root/staged/neo"), 0o777),
+			() => writeFileSync(p("root/staged/neo/VERSION"), "../../etc\n"),
+			() => {
+				rmSync(p("root/staged/neo/install/install.sh"));
+				symlinkSync("/bin/true", p("root/staged/neo/install/install.sh"));
+			},
+		];
+		for (const tamper of tampers) {
+			// a run that cannot start clears what was staged: each case stages again
+			staged(`${record()}\nexit 0`);
+			tamper();
+			expect(sh("run.sh", [RUN]).status).toBe(3);
+			expect(status()).toMatchObject({
+				state: "failed",
+				message: "The staged release is missing or not intact",
+			});
+			noStaged();
+		}
 		expect(existsSync(p("install-args"))).toBe(false);
 	});
 

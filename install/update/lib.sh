@@ -172,6 +172,15 @@ update_write_highest() {
 	mv -f "$tmp" "$file"
 }
 
+# update_clear_staged: removes what `stage` left for a run (the unpacked tree, the record and the three signed files). Called at
+# every end of a run, so a failed or undone run leaves neither hundreds of MB behind nor something `apply` could start later: the
+# record goes first. The next update stages again. Never fails.
+update_clear_staged() {
+	rm -f "$NEO_UPDATE_ROOT/staged.json"
+	rm -rf "$NEO_UPDATE_ROOT/staged" "$NEO_UPDATE_ROOT/staged-files"
+	return 0
+}
+
 # update_keep_build <version>: moves the three signed files `stage` kept (staged-files/) to kept/<version>/ (root 0755, files
 # 0644) and keeps the newest NEO_UPDATE_KEEP_BUILDS versions (by the time they were kept). Never fails the update.
 update_keep_build() {
@@ -211,15 +220,31 @@ update_keep_build() {
 # stay up: rollback.sh --auto, then the run's status says `rolled-back` (or `failed`, naming the command for the owner when going
 # back failed too). Never runs twice, never loops. Returns 0 when the old release is back.
 update_undo() {
-	local run_id="$1" from="$2" mode="$3" reason="$4" version="$5" flag="${6:---auto}" here
+	local run_id="$1" from="$2" mode="$3" reason="$4" version="$5" flag="${6:---auto}" here marker
 	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	marker="$NEO_UPDATE_ROOT/undoing"
 	update_say "undoing the update: $reason"
+	# While the undo runs, the status still says `running`. The marker is what lets recover.sh tell a restart in the middle of the
+	# undo (the old release is back, the new one ran) from a restart before the new release was ever switched to.
+	(
+		umask 022
+		printf '%s\n' "$run_id" >"$marker"
+	) 2>/dev/null || true
 	if bash "$here/rollback.sh" "$run_id" "$from" "$mode" "$flag"; then
 		UPDATE_REASON="$reason"
 		update_status "$run_id" update rolled-back - "$version" "The update was undone and $from is running again"
+		rm -f "$marker"
 		return 0
 	fi
 	UPDATE_REASON="$reason; going back failed: run 'sudo neo update rollback $from'"
 	update_status "$run_id" update failed - "$version" "The update failed and going back also failed"
+	rm -f "$marker"
 	return 1
+}
+
+# update_undo_started <run id>: true when update_undo of this run was started and did not finish (the marker is root's and names it).
+update_undo_started() {
+	local marker="$NEO_UPDATE_ROOT/undoing"
+	update_root_owned "$marker" f || return 1
+	[ "$(head -c 17 "$marker" 2>/dev/null | tr -d '\n')" = "$1" ]
 }
