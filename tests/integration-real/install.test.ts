@@ -188,7 +188,9 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		expect(journal).not.toContain(RECOVERY.exec(r.out)?.[0] ?? "x");
 		expect(journal).not.toContain(firstToken);
 		expect(journal).toMatch(/No owner yet: run .*neo setup-token/);
-	}, 300_000);
+		// The first install on a pristine target also downloads and installs every package (libvirt, qemu, Docker, ...): it took
+		// 315 s on a new dev target with Docker busy elsewhere, so 5 min was too tight. Later installs of the file take under a minute.
+	}, 900_000);
 
 	it("verify.sh passes", () => {
 		const r = run(["bash", `${remote}/a/neo/install/verify.sh`]);
