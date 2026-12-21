@@ -5,6 +5,7 @@ import { isatty, ReadStream } from "node:tty";
 import { connectOpener } from "./client.js";
 import { readUnlockConf } from "./conf.js";
 import { runConsolePrompt } from "./console.js";
+import { finishAfterOpen } from "./finish.js";
 import { startOpener } from "./opener.js";
 import { createPageSupervisor, spawnPageChild } from "./page-supervisor.js";
 import {
@@ -100,10 +101,11 @@ async function main(): Promise<number> {
 	const stop = new AbortController();
 	const tty = openConsole();
 	if (tty) void runConsolePrompt(tty, connectOpener(), { signal: stop.signal });
-	await started.done;
-	pages.close();
-	stop.abort();
-	await started.close();
+	await finishAfterOpen({
+		started,
+		pages,
+		stopConsole: () => stop.abort(),
+	});
 	return 0;
 }
 

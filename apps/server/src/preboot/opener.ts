@@ -257,11 +257,30 @@ export function createOpener(deps: OpenerDeps): Opener {
 	};
 }
 
+/** The answers on their way out: `drain` must see them written before the page processes are stopped (they relay the answer to the browser). */
+interface Outbox {
+	writes: Set<Promise<void>>;
+	/** An `opened` answer went to a page process: it still has to put it on the wire to the browser. */
+	relayPending: boolean;
+}
+
 /** Serves the lines of a stream: one JSON answer line for each request line, answers in the order the requests were finished. */
-function serve(opener: Opener, socket: Socket, network: boolean): void {
+function serve(
+	opener: Opener,
+	socket: Socket,
+	network: boolean,
+	outbox: Outbox,
+): void {
 	let buffer = "";
 	socket.setEncoding("utf8");
 	socket.on("error", () => socket.destroy());
+	const reply = (a: object): Promise<void> =>
+		new Promise((resolve) => {
+			if (socket.destroyed) return resolve();
+			if (network && "result" in a && a.result === "opened")
+				outbox.relayPending = true;
+			socket.write(`${JSON.stringify(a)}\n`, () => resolve());
+		});
 	socket.on("data", (chunk: string) => {
 		buffer += chunk;
 		for (;;) {
@@ -269,15 +288,11 @@ function serve(opener: Opener, socket: Socket, network: boolean): void {
 			if (nl < 0) break;
 			const line = buffer.slice(0, nl);
 			buffer = buffer.slice(nl + 1);
-			opener.handle(line, network).then(
-				(a) => {
-					if (!socket.destroyed) socket.write(`${JSON.stringify(a)}\n`);
-				},
-				() => {
-					if (!socket.destroyed)
-						socket.write(`${JSON.stringify({ result: "error" })}\n`);
-				},
-			);
+			const w = opener
+				.handle(line, network)
+				.then(reply, () => reply({ result: "error" }))
+				.finally(() => outbox.writes.delete(w));
+			outbox.writes.add(w);
 		}
 		if (buffer.length > MAX_LINE) {
 			socket.write(`${JSON.stringify({ result: "error" })}\n`);
@@ -292,13 +307,19 @@ export interface StartedOpener {
 	/** Serves an already connected stream (the socket pair of the page child). Its tries are network tries: never the console. */
 	attach(socket: Socket): void;
 	done: Promise<OpenedInfo>;
+	/**
+	 * Resolves once every answer is written to its stream and, when an `opened` answer went to a page process, `graceMs` later (the page
+	 * process needs a moment to answer the browser). Call it after `done` and before the page processes are stopped.
+	 */
+	drain(graceMs?: number): Promise<void>;
 	close(): Promise<void>;
 }
 
 export function startOpener(deps: OpenerDeps): StartedOpener {
 	const opener = createOpener(deps);
 	const path = deps.socketPath ?? PB_OPEN_SOCKET;
-	const server = createServer((socket) => serve(opener, socket, false));
+	const outbox: Outbox = { writes: new Set(), relayPending: false };
+	const server = createServer((socket) => serve(opener, socket, false, outbox));
 	unlink(path)
 		.catch(() => {})
 		.then(() => {
@@ -310,8 +331,12 @@ export function startOpener(deps: OpenerDeps): StartedOpener {
 	return {
 		server,
 		opener,
-		attach: (socket) => serve(opener, socket, true),
+		attach: (socket) => serve(opener, socket, true, outbox),
 		done: opener.done,
+		drain: async (graceMs = 1500) => {
+			await Promise.allSettled([...outbox.writes]);
+			if (outbox.relayPending) await new Promise((r) => setTimeout(r, graceMs));
+		},
 		close: () =>
 			new Promise<void>((resolve) => {
 				opener.close();
