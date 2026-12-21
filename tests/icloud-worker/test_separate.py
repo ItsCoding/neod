@@ -1,6 +1,7 @@
 """A folder for Drive and a folder for Photos, each with its own `.neo` (the layout of an account that is not legacy)."""
 
 import json
+import os
 from unittest.mock import patch
 
 import drive
@@ -121,12 +122,60 @@ class Changes(Separate):
         # the original was not touched here: the old version is the one iCloud had, and is not kept for a photo
         self.assertFalse(list((self.photos / ".neo/versions").rglob("*.jpg")))
 
-    def test_a_file_changed_only_here_stays_as_it_is(self):
+    def edit(self, name, data):
+        """An edit made here: the bytes, and a modified time that cannot be mistaken for the one neod left."""
+        path = self.photos / "2026" / name
+        before = path.stat().st_mtime_ns
+        path.write_bytes(data)
+        os.utime(path, ns=(before + 5_000_000_000, before + 5_000_000_000))
+
+    def kept(self):
+        return sorted(p.read_bytes() for p in (self.photos / ".neo/versions").rglob("*") if p.is_file())
+
+    def test_a_file_changed_only_here_is_replaced_by_icloud_whatever_the_size_and_the_edit_is_kept(self):
+        for number, edited in enumerate([b"edited here", b"a shorter edit", b"an edit that is much longer than the original was"]):
+            archive = self.open("photos")
+            name = f"{number}.jpg"
+            self.put(archive, name, b"from icloud", "v1")
+            archive.checkpoint()
+            self.edit(name, edited)
+            # iCloud's version did not change: the same version tag, so only this folder's file differs
+            self.assertTrue(self.put(archive, name, b"from icloud", "v1"), edited)
+            self.assertEqual((self.photos / "2026" / name).read_bytes(), b"from icloud")
+            self.assertIn(edited, self.kept())
+            archive.checkpoint()
+            archive.close()
+            # and once replaced, the next run leaves it alone
+            again = self.open("photos")
+            self.assertFalse(self.put(again, name, b"from icloud", "v1"))
+            again.close()
+
+    def test_a_file_that_was_not_touched_stays_untouched(self):
         archive = self.open("photos")
         self.put(archive, "a.jpg", b"from icloud", "v1")
-        (self.photos / "2026/a.jpg").write_bytes(b"edited here")
         self.assertFalse(self.put(archive, "a.jpg", b"from icloud", "v1"))
-        self.assertEqual((self.photos / "2026/a.jpg").read_bytes(), b"edited here")
+        self.assertEqual(self.kept(), [])
+
+    def test_the_edits_of_the_owner_are_never_cut_down_but_icloud_s_older_versions_are(self):
+        archive = self.open("photos", keep_versions=2)
+        path = archive.directory("Photos", "2026") / "a.jpg"
+
+        def put(data, version):
+            return archive.copy(path, [version], len(data), lambda: Download(data), versioned=True)
+
+        put(b"from icloud", "v0")
+        for number in range(1, 5):
+            self.edit("a.jpg", f"my edit {number}".encode())
+            # the owner edits, and iCloud has a new version too: the edit is kept, iCloud's version stands
+            self.assertTrue(put(f"icloud {number}".encode(), f"v{number}"))
+        for number in range(5, 9):
+            self.assertTrue(put(f"icloud {number}".encode(), f"v{number}"))
+        folder = self.photos / ".neo/versions"
+        mine = sorted(p.read_bytes() for p in folder.rglob("*.mine"))
+        self.assertEqual(mine, [f"my edit {n}".encode() for n in range(1, 5)])
+        # what was iCloud's own is cut down to two (the last two it replaced)
+        theirs = sorted(p.read_bytes() for p in folder.rglob("*") if p.is_file() and p.name.isdigit())
+        self.assertEqual(theirs, [b"icloud 6", b"icloud 7"])
 
     def test_a_file_the_owner_put_there_is_never_overwritten_or_removed(self):
         self.sync_drive(node("a", content=b"one"))

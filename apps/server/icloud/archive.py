@@ -313,7 +313,14 @@ class Archive:
         return count, sha
 
     def _hash_of(self, path, entry):
-        if entry and entry.get("sha256") and entry.get("size") == path.stat().st_size:
+        stat = path.stat()
+        # the sha of the list is only good for a file that still looks as neod left it (size, and the time where the list has it)
+        if (
+            entry
+            and entry.get("sha256")
+            and entry.get("size") == stat.st_size
+            and entry.get("mtime") in (None, stat.st_mtime_ns)
+        ):
             return entry["sha256"]
         sha = hashlib.sha256()
         with path.open("rb") as old:
@@ -355,10 +362,13 @@ class Archive:
         self.write(path, [data])
         self.sidecars[key] = wanted
 
-    def _keep_version(self, path, key):
+    def _keep_version(self, path, key, mine=False):
+        """Moves the file into `.neo/versions/<file>/`. Only iCloud's own older versions (named by the time, digits only) are cut
+        down to `keep_versions`; what the owner changed here is named `<time>.mine` and is never removed by neod."""
         folder = self.directory(".neo", "versions", *key.split("/"))
-        path.replace(folder / str(time.time_ns()))
-        kept = sorted(folder.iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else 0)
+        stamp = str(time.time_ns())
+        path.replace(folder / (stamp + ".mine" if mine else stamp))
+        kept = sorted((p for p in folder.iterdir() if p.name.isdigit()), key=lambda p: int(p.name))
         for old in kept[: -self.keep_versions]:
             old.unlink()
 
@@ -376,6 +386,9 @@ class Archive:
             and entry
             and entry.get("version") == version
             and path.stat().st_size == entry.get("size")
+            # in a folder of its own a file that looks otherwise than neod left it (size, or the time where the list has it) was
+            # changed here: it is looked at below, whatever the change, so that the outcome never depends on the size
+            and not (self.separate and self._changed_here(path, entry))
         ):
             self.progress()
             return False
@@ -396,9 +409,10 @@ class Archive:
             if there and self.separate and entry is None:
                 # Not in the list: the owner put it there. It is never removed or overwritten.
                 raise Fail("user_file", "A file that is not from iCloud is in the way")
-            if there and (versioned or (self.separate and self._changed_here(path, entry))):
-                # Changed here and in iCloud: the version from here is kept under the old versions.
-                self._keep_version(path, key)
+            mine = there and self.separate and self._changed_here(path, entry)
+            if there and (versioned or mine):
+                # Changed here (and in iCloud, or iCloud's version is back): the version from here is kept under the old versions.
+                self._keep_version(path, key, mine=mine)
             self._publish(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
