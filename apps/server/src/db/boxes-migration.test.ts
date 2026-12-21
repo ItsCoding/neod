@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migration 0074: the boxes and their adoptions.
+// Migration 0081: the boxes and their adoptions.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = () =>
 	JSON.parse(
@@ -24,12 +24,12 @@ const fresh = () => {
 	return db;
 };
 
-describe("migration 0074_boxes", () => {
-	test("is in the journal after 0073 with a later `when`", () => {
+describe("migration 0081_boxes", () => {
+	test("is in the journal after the signed-update migration with a later `when`", () => {
 		const { entries } = journal();
-		const at = entries.findIndex((e) => e.tag === "0074_boxes");
+		const at = entries.findIndex((e) => e.tag === "0081_boxes");
 		expect(at).toBeGreaterThan(0);
-		expect(entries[at - 1]?.tag).toBe("0073_stack_icon");
+		expect(entries[at - 1]?.tag).toBe("0080_neo_update_signed");
 		expect(entries[at]?.when).toBeGreaterThan(entries[at - 1]?.when ?? 0);
 		expect(entries[at]?.idx).toBe(at);
 	});

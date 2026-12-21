@@ -188,6 +188,7 @@ describe("helper protocol", () => {
 			"mount.write",
 			"neo.self.restore",
 			"neo.update.apply",
+			"neo.update.kept",
 			"neo.update.rollback",
 			"neo.update.stage",
 			"notes.bind.start",

@@ -288,9 +288,6 @@ describe("appOfProcedure", () => {
 			"terminal.claude.history",
 			"terminal.claude.full",
 			"terminal.claude.image",
-			"terminal.claude.arm",
-			"terminal.claude.disarm",
-			"terminal.claude.armed",
 			"terminal.claude.send",
 			"terminal.claude.cancel",
 			"terminal.claude.commands",
@@ -423,22 +420,47 @@ describe("kindOfProcedure", () => {
 			).toBe("change");
 		}
 	});
+	test("typing into a session from the chat is judged exactly as the terminal's own writes: same app, same level, whatever the target", () => {
+		const lookup = {
+			targetOf: (id: string) =>
+				id === "hostsessio" ? "host" : id === "vmsession1" ? "vm-1" : undefined,
+		};
+		// the terminal's own writes (the socket, a paste, a kill) are the `terminal` app of the target at level change
+		const writes = [
+			"terminal.claude.send",
+			"terminal.claude.cancel",
+			"terminal.claude.closeOverlay",
+			"terminal.claude.approvals.arm",
+			"terminal.claude.approvals.disarm",
+			"terminal.claude.approvals.answer",
+		];
+		for (const id of ["hostsessio", "vmsession1", "nosuchsess"]) {
+			const terminalApp = appOfProcedure(
+				"terminal.sessions.kill",
+				{ id },
+				lookup,
+			);
+			for (const path of writes) {
+				expect(appOfProcedure(path, { id }, lookup), `${path} ${id}`).toEqual(
+					terminalApp,
+				);
+				expect(kindOfProcedure(path, "mutation")).toBe("change");
+			}
+		}
+		// there is no unlock procedure of its own to map
+		for (const gone of ["arm", "disarm", "armed"])
+			expect(() => appOfProcedure(`terminal.claude.${gone}`)).toThrow();
+	});
 	test("what reads a shell's output or runs VS Code is a change", () => {
 		expect(kindOfProcedure("terminal.history", "query")).toBe("change");
 		expect(kindOfProcedure("terminal.clipboard.list", "query")).toBe("change");
 		for (const path of [
 			"terminal.claude.probe",
 			"terminal.claude.history",
-			"terminal.claude.armed",
 			"terminal.claude.commands",
 		])
 			expect(kindOfProcedure(path, "query")).toBe("change");
-		for (const path of [
-			"terminal.claude.arm",
-			"terminal.claude.disarm",
-			"terminal.claude.send",
-			"terminal.claude.cancel",
-		])
+		for (const path of ["terminal.claude.send", "terminal.claude.cancel"])
 			expect(kindOfProcedure(path, "mutation")).toBe("change");
 		expect(appOfProcedure("claudeBridge.commands.set")).toBe("settings");
 		expect(appOfProcedure("claudeBridge.commands.get")).toBe("settings");
@@ -458,7 +480,6 @@ describe("kindOfProcedure", () => {
 			"terminal.claude.probe",
 			"terminal.claude.history",
 			"terminal.claude.plugin.status",
-			"terminal.claude.armed",
 			"terminal.claude.commands",
 			"claudeBridge.commands.get",
 		])

@@ -227,7 +227,6 @@ describe.skipIf(skipRealHost || !optedIn)(
 			link = launch(SCRIPT, ["link", id, DB], 25 * 60_000);
 			await link.at("linked", 90_000);
 			link.go();
-			link.write(JSON.stringify({ arm: true }));
 			await untilSender(45_000);
 		};
 		const endLink = async () => {

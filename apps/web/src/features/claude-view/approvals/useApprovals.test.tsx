@@ -1,5 +1,4 @@
 import type { ApprovalsMessage, ApprovalView } from "@neo/server";
-import { CONFIRM_MESSAGE } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { TRPCClientError } from "@trpc/client";
@@ -11,7 +10,6 @@ const api = vi.hoisted(() => ({
 	arm: vi.fn(),
 	disarm: vi.fn(),
 	answer: vi.fn(),
-	requestConfirm: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -29,25 +27,7 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
-vi.mock("@/features/auth/ConfirmDialog", async () => {
-	const { isConfirmRequired } = await import("@/lib/errors");
-	class ConfirmCancelledError extends Error {}
-	return {
-		ConfirmCancelledError,
-		useRetryAfterConfirm:
-			() => async (run: () => Promise<unknown>, options: unknown) => {
-				try {
-					return await run();
-				} catch (cause) {
-					if (!isConfirmRequired(cause)) throw cause;
-					await api.requestConfirm(options);
-					return run();
-				}
-			},
-	};
-});
-
-import { summaryOf, useApprovals } from "./useApprovals";
+import { needsConfirmation, summaryOf, useApprovals } from "./useApprovals";
 
 const T = "abcdefghij";
 const serverError = (message: string, neoCode: string) =>
@@ -122,29 +102,59 @@ describe("useApprovals", () => {
 		unmount();
 	});
 
-	it("an Allow on a critical card goes through the confirm dialog", async () => {
-		api.answer
-			.mockRejectedValueOnce(serverError(CONFIRM_MESSAGE, "FORBIDDEN"))
-			.mockResolvedValueOnce({ outcome: "delivered" });
+	it("an Allow on a critical card waits for the plain confirmation and sends nothing before it", async () => {
 		const { result } = renderHook(() => useApprovals(T, true, "build"), {
 			wrapper,
 		});
 		await act(() => result.current.answer(view(), { verdict: "allow" }));
-		expect(api.requestConfirm).toHaveBeenCalledWith({
-			summary: ["Allow Bash in session build"],
+		expect(api.answer).not.toHaveBeenCalled();
+		expect(result.current.confirming).toMatchObject({
+			summary: "Allow Bash in session build",
+			command: "npm test",
 		});
-		expect(api.answer).toHaveBeenCalledTimes(2);
-		expect(api.answer.mock.calls[1]?.[0]).toMatchObject({
+		await act(() => result.current.confirm());
+		expect(api.answer).toHaveBeenCalledTimes(1);
+		expect(api.answer.mock.calls[0]?.[0]).toMatchObject({
 			id: T,
 			request: "1766000000-1-0123456789ab",
 			verdict: "allow",
 			deviceId: expect.any(String),
 			deviceLabel: expect.any(String),
 		});
+		expect(result.current.confirming).toBeNull();
 		expect(result.current.error).toBeNull();
 	});
 
-	it("says what went wrong in the server's words, and arms through a confirmation", async () => {
+	it("cancelling the confirmation sends nothing", async () => {
+		const { result } = renderHook(() => useApprovals(T, true, "build"), {
+			wrapper,
+		});
+		await act(() => result.current.answer(view(), { verdict: "allow" }));
+		expect(result.current.confirming).not.toBeNull();
+		act(() => result.current.cancel());
+		expect(result.current.confirming).toBeNull();
+		await act(() => result.current.confirm());
+		expect(api.answer).not.toHaveBeenCalled();
+	});
+
+	it("an Always asks for the confirmation too, a Deny and an ordinary Allow go out at once", async () => {
+		const { result } = renderHook(() => useApprovals(T, true, "build"), {
+			wrapper,
+		});
+		const ordinary = view({ class: "ordinary", reasons: [] });
+		await act(() =>
+			result.current.answer(ordinary, { verdict: "allow", alwaysIndex: 0 }),
+		);
+		expect(api.answer).not.toHaveBeenCalled();
+		expect(result.current.confirming).not.toBeNull();
+		act(() => result.current.cancel());
+		await act(() => result.current.answer(ordinary, { verdict: "allow" }));
+		await act(() => result.current.answer(view(), { verdict: "deny" }));
+		expect(api.answer).toHaveBeenCalledTimes(2);
+		expect(result.current.confirming).toBeNull();
+	});
+
+	it("says what went wrong in the server's words, and arms with no confirmation of its own", async () => {
 		api.answer.mockRejectedValueOnce(
 			serverError("Already answered on Phone.", "CONFLICT"),
 		);
@@ -154,33 +164,25 @@ describe("useApprovals", () => {
 		await act(() => result.current.answer(view(), { verdict: "deny" }));
 		expect(result.current.error).toBe("Already answered on Phone.");
 
-		api.arm
-			.mockRejectedValueOnce(serverError(CONFIRM_MESSAGE, "FORBIDDEN"))
-			.mockResolvedValueOnce({ ok: true });
 		await act(() => result.current.arm("read-only"));
-		await waitFor(() => expect(api.arm).toHaveBeenCalledTimes(2));
-		expect(api.arm.mock.calls[0]?.[0]).toEqual({ id: T, scope: "read-only" });
-		expect(api.requestConfirm.mock.calls[0]?.[0].summary[0]).toContain(
-			"read-only tools",
-		);
+		expect(api.arm).toHaveBeenCalledTimes(1);
+		expect(api.arm).toHaveBeenCalledWith({ id: T, scope: "read-only" });
+		expect(result.current.confirming).toBeNull();
 		expect(result.current.error).toBeNull();
 	});
 
-	it("tells the send hook after an answer or an arm went through, not after a refusal", async () => {
-		const onConfirmed = vi.fn();
-		const { result } = renderHook(
-			() => useApprovals(T, true, "build", onConfirmed),
-			{ wrapper },
-		);
-		await act(() => result.current.answer(view(), { verdict: "allow" }));
-		expect(onConfirmed).toHaveBeenCalledTimes(1);
-		await act(() => result.current.arm("all"));
-		expect(onConfirmed).toHaveBeenCalledTimes(2);
-		api.answer.mockRejectedValueOnce(
-			serverError("Already answered on Phone.", "CONFLICT"),
-		);
-		await act(() => result.current.answer(view(), { verdict: "deny" }));
-		expect(onConfirmed).toHaveBeenCalledTimes(2);
+	it("needsConfirmation: a critical Allow and every Always, never a Deny", () => {
+		const critical = view();
+		const ordinary = view({ class: "ordinary", reasons: [] });
+		expect(needsConfirmation(critical, { verdict: "allow" })).toBe(true);
+		expect(needsConfirmation(ordinary, { verdict: "allow" })).toBe(false);
+		expect(
+			needsConfirmation(ordinary, { verdict: "allow", alwaysIndex: 0 }),
+		).toBe(true);
+		expect(needsConfirmation(critical, { verdict: "deny" })).toBe(false);
+		expect(
+			needsConfirmation(critical, { verdict: "deny", alwaysIndex: 0 }),
+		).toBe(false);
 	});
 
 	it("names the suggestion in the line of the confirm dialog", () => {

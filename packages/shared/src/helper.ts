@@ -26,6 +26,8 @@ import { DomainName, IsoName, MachineUuid } from "./machines.js";
 import { NeoSelfRestoreArgs, NeoSelfRestoreResult } from "./neo-self.js";
 import {
 	NeoUpdateApplyArgs,
+	NeoUpdateKeptArgs,
+	NeoUpdateKeptResult,
 	NeoUpdateRollbackArgs,
 	NeoUpdateRunResult,
 	NeoUpdateStageArgs,
@@ -408,6 +410,12 @@ export const HELPER_OPS = {
 		args: NeoUpdateRollbackArgs,
 		result: NeoUpdateRunResult,
 		timeoutMs: 30_000,
+	},
+	// Read only: the signed builds this host kept after its updates (`/var/lib/neo-update/kept`), for the second box.
+	"neo.update.kept": {
+		args: NeoUpdateKeptArgs,
+		result: NeoUpdateKeptResult,
+		timeoutMs: 15_000,
 	},
 	// neo's own restore in place (backups, B2): checks the staged folder `neo-self/<staging id>` of the staging area (a real folder
 	// owned by neo, nothing else) and starts the transient unit that stops neo, swaps the database, the vault key and the restored

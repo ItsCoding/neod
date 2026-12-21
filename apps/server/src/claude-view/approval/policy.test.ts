@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-	type Classification,
 	classify,
-	factorFor,
 	offeredSuggestions,
 	pathPlace,
 	projectRootOf,
@@ -369,33 +367,6 @@ describe("offeredSuggestions", () => {
 		expect(
 			offeredSuggestions(req({ tool: "Bash", suggestions: [huge] }), "all"),
 		).toEqual([]);
-	});
-});
-
-describe("factorFor", () => {
-	it("needs a fresh factor for critical allows and every Always", () => {
-		const ordinary: Classification = {
-			class: "ordinary",
-			reasons: [],
-			readOnly: false,
-		};
-		const critical: Classification = {
-			class: "critical",
-			reasons: ["bash"],
-			readOnly: false,
-		};
-		const suggestion = {
-			index: 0,
-			type: "addRules",
-			label: "x",
-			bypass: false,
-		} as const;
-		expect(factorFor(critical, { verdict: "deny" })).toBe("window");
-		expect(factorFor(ordinary, { verdict: "deny" })).toBe("window");
-		expect(factorFor(ordinary, { verdict: "allow" })).toBe("window");
-		expect(factorFor(ordinary, { verdict: "allow", suggestion })).toBe("fresh");
-		expect(factorFor(critical, { verdict: "allow" })).toBe("fresh");
-		expect(factorFor(critical, { verdict: "deny", suggestion })).toBe("window");
 	});
 });
 

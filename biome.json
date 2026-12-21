@@ -23,6 +23,7 @@
 			"!apps/server/takeout/schema.json",
 			"!tests/takeout-worker/result-*.json",
 			"!pnpm-lock.yaml",
+			"!apps/server/src/updates/fixtures/minisign2",
 			"!apps/web/src/styles/tokens.css",
 			"!apps/web/src/styles/components.css"
 		]

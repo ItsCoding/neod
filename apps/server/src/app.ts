@@ -553,6 +553,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					helper: deps.host.helper,
 					fallbackVersion: config.version,
 					options: deps.neoUpdate,
+					autoUpdateBusy: () =>
+						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -841,6 +843,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const attentionSources: (() => AttentionItem[])[] = [
 		...(deps.services?.attentionSources ?? []),
 	];
+	if (neoUpdate) attentionSources.push(() => neoUpdate.attention());
 	let git = deps.services?.git;
 	let cloudflareRef: CloudflareService | undefined = deps.services?.cloudflare;
 	if (stacks && !git && !deps.services?.stacks) {
@@ -1753,7 +1756,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 	// The chat view of terminal sessions that run Claude Code: followers of the transcripts, shared by viewers, polled over the
 	// terminal's own ssh only while a view is open.
-	// The mod sender: the inbox of messages for the Claude sessions, the send policy, the unlock, and the bridge server whose
+	// The mod sender: the inbox of messages for the Claude sessions, the send policy, and the bridge server whose
 	// per-machine sockets the machines' links forward (only while a chat view of the machine is open).
 	const claudeBridge =
 		deps.services?.claudeBridge ??
@@ -1800,14 +1803,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					hookEvents: (target, cb) =>
 						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
-					sendWindow: {
-						isOpen: (owner, id) =>
-							claudeBridge.arms.armedUntil(owner, id) !== null,
-						open: (owner, id) => {
-							claudeBridge.arms.arm(owner, id);
-						},
-						until: (owner, id) => claudeBridge.arms.armedUntil(owner, id),
-					},
 					sessionName: (id) => terminal.get(id)?.name,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);

@@ -3,10 +3,10 @@
 Every connection neod makes to a host outside the server it runs on, what it is for, when it happens and how to turn it off. This
 list was written from the code (the files are named so you can check them). A change that adds a connection updates this file.
 
-What is not here: nothing contacts the project's own servers. neod has no telemetry, no update check and no analytics, and the
-browser interface loads no font, script or image from another site (links in the interface open another site only when you
-click them). An update is installed from a release file you give it (Settings > Updates). The constant `releasesApiUrl` in
-`packages/shared/src/project.ts` is not called by any code.
+What is not here: nothing contacts the project's own servers. neod has no telemetry and no analytics, and the browser interface loads
+no font, script or image from another site (links in the interface open another site only when you click them). The one thing neod
+asks GitHub is for new neod releases (the first row below); it can be switched off, and a release can always be installed from
+files you give it (Settings > Updates).
 
 Features are switched with `NEO_FEATURES` in `/etc/neo/neo.env` (the settings file keeps the name `neo`); restart the service
 afterwards. A feature that is off does not start the code below.
@@ -15,6 +15,7 @@ afterwards. A feature that is off does not start the code below.
 
 | What | To where | When | How to turn it off |
 | --- | --- | --- | --- |
+| **neod release check and "Update now"** (`updates/feed.ts`, `updates/service.ts`) | The list of releases at `api.github.com` (unauthenticated, fixed User-Agent `neod-update-check`); on "Update now" the three files of the build (manifest, signature, tarball) from `github.com/<repository>/releases/download/`, which GitHub redirects to `objects.githubusercontent.com` or `release-assets.githubusercontent.com` (any other host, any http address and more than three redirects are refused). Nothing about this host is sent. Everything downloaded is checked against the release keys this host trusts, and again as root, before anything is unpacked | About 10 minutes after start and then every 12 hours (while "Check for new releases automatically" is on), on "Check now" (at most once a minute) and when you change the channel; the download only when you press "Update now" | Switch off "Check for new releases automatically" in Settings > Updates, or remove the feature `updates`. Releases can still be installed from files you give it |
 | **Speed test** (`apps/server/src/speedtest/`) | `speed.cloudflare.com` (downloads, uploads, latency); the list of Cloudflare's edge locations, kept 7 days | On a schedule, every 360 minutes by default, and when you press the button | Activity > Speed: set the schedule to off (the setting is `null`); or remove the feature `activity` |
 | **Connectivity monitor** (`connectivity/probes.ts`, defaults in `packages/shared/src/connectivity.ts`) | The targets in its list. The defaults are your router, the host's DNS resolver (a lookup of `example.com`), `1.1.1.1`, `8.8.8.8` and `9.9.9.9` (ping, or a TCP connect when the host cannot ping) and `https://cp.cloudflare.com/generate_204`; no probe keeps anything the far side sends | Every 30 seconds per target by default | Delete or disable a target in Activity > Connectivity; or remove the feature `activity` |
 | **Network flows: country and ASN databases** (`jobs/kinds/geoip-update.ts`, `netflows/service.ts`) | `download.db-ip.com` (DB-IP Lite, a redirect must stay on `db-ip.com`) | Only while Network flows is turned on, when a database is missing or older than 35 days, tried at most once a day; and on "Update now" | Leave Network flows turned off (it is off until you turn it on), or turn it off again |

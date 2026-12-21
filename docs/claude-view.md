@@ -29,6 +29,11 @@ line (working, idle, waiting for you, with the reason) and, when Claude uses age
 outputs, diffs and images are loaded when you ask for them, and "Search older messages" looks through the whole conversation.
 Switching to Terminal does not detach the terminal or reload the chat.
 
+When a background task or agent ends, Claude Code writes a notification into the conversation. The chat shows it as one muted
+line with the task's own summary (never the raw record), not as a message from you. Several in a row fold into one line such as
+"3 background tasks finished" that opens to the list. A task that failed or was killed is never folded: it stays visible in the
+warning colour.
+
 Reading is as sensitive as the terminal's own history: a conversation holds file contents, command output and anything you typed.
 So the chat follows the access rules of the Terminal app (see "Who may do this" below).
 
@@ -60,9 +65,10 @@ If a hook cannot reach neod, it does nothing and Claude Code carries on as if it
 
 ## Send a message, a command or Stop
 
-The composer is **locked** until you press **Unlock for 10 minutes**. That asks for your password and one-time code (or a
-passkey) once; then you can send without asking again until the time is over, and **Lock** ends it early. Sending is as powerful as
-typing into the terminal, because Claude Code runs commands as the login user.
+Sending needs exactly what typing into that terminal session needs: you are signed in, and the Terminal app is allowed to change
+things on the network you are on (see "Who may do this"). There is no unlock, no timer and no extra password: the composer is ready
+whenever Claude Code is running in the session and neod can reach it. Sending is as powerful as typing into the terminal, because
+Claude Code runs commands as the login user.
 
 - A message goes in as if you had typed it. It waits, and the chat says why, while Claude is working ("Waiting: Claude is
   working"), while you have a draft in the terminal or the terminal is in use, or while a dialog is open. It is never typed twice.
@@ -87,9 +93,9 @@ typing into the terminal, because Claude Code runs commands as the login user.
 By default Claude Code's dialogs (a tool wants permission, a question with choices, a plan to approve, a form from an MCP
 server) stay in the terminal. In the chat, **Answer dialogs from neod** switches that on for **one session**:
 
-1. Choose which tools neod may answer for, **all tools** or **read-only tools**, and switch it on. neod asks for your password
-   and code (or a passkey) once. The switch stays on until you switch it off, the session ends or 24 hours pass, and the card says
-   until when.
+1. Choose which tools neod may answer for, **all tools** or **read-only tools**, and switch it on. Nothing is asked
+   beyond what the terminal asks. The switch stays on until you switch it off, the session ends or 24 hours pass, and the card
+   says until when.
 2. When Claude Code asks, the chat shows a card with the real thing: the actual command, path or diff from the tool call, not
    Claude's description of it. Claude's own words are shown apart and labelled. The text is shown as plain text with hidden and
    direction-changing characters marked, and a plan is shown as the exact text first ("Formatting can hide parts of it").
@@ -103,17 +109,17 @@ server) stay in the terminal. In the chat, **Answer dialogs from neod** switches
 **What an answer means.** An Allow is the same as pressing Yes in the terminal: Claude Code then runs that command as the login
 user, with that user's rights. neod never allows anything by itself and has no "approve everything" mode.
 
-Some requests are **critical**. To Allow one you give a fresh confirmation (password and code, or a passkey) for that single
-answer. Critical are: Bash commands, writes outside the project, edits of files that give permissions or run code (hooks,
+Some requests are **critical**. To Allow one you confirm it in a dialog that says what will happen (for a Bash command, the
+command line) with **Confirm** and **Cancel**: no password, no code, no passkey. Cancel sends nothing and the card keeps waiting.
+Critical are: Bash commands, writes outside the project, edits of files that give permissions or run code (hooks,
 settings, shell profiles, `.git` hooks), reads of credential files, MCP tools and forms from an MCP server, a web fetch of a site you have not allowed in this
-session before, a plan unless neod saw it begin from the default mode, every "Always", and anything neod does not know. A command
-that turns off every permission prompt (bypass) asks again even right after another confirmation.
+session before, a plan unless neod saw it begin from the default mode, every "Always", and anything neod does not know. Every one of
+them is confirmed on its own, also a command that turns off every permission prompt (bypass).
 
 Everything else is **ordinary**: reading files, also outside the project (the card then says "reads outside the project"), edits
 inside the project, questions, a web fetch of a site you already allowed in this session, a plan that goes back to the default
-mode. An ordinary answer is one tap, but only while the 10-minute unlock is open (switching answers on opens it). When it has
-ended, every answer, a Deny included, asks for the confirmation first, which opens it again. A Deny of a critical request needs
-no more than the open unlock. A URL sign-in requested by an MCP server always stays in the terminal.
+mode. An ordinary answer is one tap, and so is a Deny, even of a critical request: they need nothing more than the terminal's
+own access. A URL sign-in requested by an MCP server always stays in the terminal.
 
 If two devices have the same card open, the first answer wins and the other sees who answered. If you answer in the terminal, the
 card says "Answered in the terminal". When neod restarts, the session is no longer switched on and Claude Code shows its own dialog
@@ -140,6 +146,12 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
 - Everything uses the Terminal app's access level, per network, like the terminal itself (the per-network access levels in
   Settings): reading and answering need **change** level on the host's terminal or on the machine's shells, and the connection
   has to be local, over Tailscale or over HTTPS.
+- Sending a message, Stop, an allowed command, attaching a file, closing a screen and answering dialogs need **the same access
+  as typing into that session's terminal and nothing more**: the same per-network level of the Terminal app (or of the shells, for
+  a machine) and the same connection rule. A network where the Terminal app is off or view-only cannot send, stop or answer from
+  the chat either. If the Terminal app ever asks for a step-up on a network, the chat asks for that same step-up, because both
+  are judged by the same rule. Only what an answer lets through (a critical request, an
+  "Always") and `/clear` ask you to confirm, in a plain dialog that needs no password and no code.
 - Sending and answering work from a signed-in panel only: never with an API token and never from the Assistant. The Assistant and
   `/mcp` have no tool for this feature.
 - Every send, switch-on and answer is written to the audit log with ids, kinds, lengths and outcomes. The text of a prompt, a

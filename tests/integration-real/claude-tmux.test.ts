@@ -745,7 +745,6 @@ async function rig(env: Record<string, string> = {}): Promise<Rig> {
 	svc.enableTmuxRoute();
 	bridge.sender.setTmux(tmux);
 	const handle = await svc.open("host", f.id);
-	bridge.arms.arm(OWNER, f.id);
 	await untilTrue(
 		"the view follows the session",
 		() => svc.live("host", f.id) !== null,

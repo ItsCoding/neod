@@ -229,6 +229,31 @@ describe("disk guard", () => {
 		expect(() => release()).not.toThrow();
 	});
 
+	test("samePool tells whether a directory shares its free space with the VM pool", async () => {
+		const own = rig({});
+		// the test rig gives every path its own device
+		expect(await own.guard.samePool?.("/var/lib/neo/staging")).toBe(false);
+		const one = rig({ oneDisk: true });
+		expect(await one.guard.samePool?.("/var/lib/neo/staging")).toBe(true);
+		// a device that cannot be told counts as shared, like everywhere else in the guard
+		const unknown = rig({ unknownDevice: true });
+		expect(await unknown.guard.samePool?.("/var/lib/neo/staging")).toBe(true);
+	});
+
+	test("reserveBytes is the Disk > VM reserve of the pool, read at every call", async () => {
+		const { guard, state } = rig({ vms: { capacityBytes: 200 * GIB } });
+		expect(await guard.reserveBytes?.()).toBe(20 * GIB);
+		state.percent = 5;
+		expect(await guard.reserveBytes?.()).toBe(10 * GIB);
+		expect(await permissiveGuard.reserveBytes?.()).toBeUndefined();
+	});
+
+	test("the permissive guard says nothing is shared", async () => {
+		expect(await permissiveGuard.samePool?.("/var/lib/neo/staging")).toBe(
+			false,
+		);
+	});
+
 	test("the real device lookup puts two directories of one filesystem together", async () => {
 		const guard = createDiskGuard({
 			driver: {

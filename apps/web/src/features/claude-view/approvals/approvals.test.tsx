@@ -1,6 +1,7 @@
 import type { ApprovalView, ArmView } from "@neo/server";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalDock, FADE_MS, LOCK_MS } from "./ApprovalDock";
 import { ArmSwitch } from "./ArmSwitch";
@@ -88,7 +89,7 @@ describe("PermissionCard", () => {
 		expect(screen.getByText(/Claude's words:/).textContent).toContain(
 			"Clean up the build folder",
 		);
-		expect(screen.getByText("Needs your password or passkey")).toBeTruthy();
+		expect(screen.getByText("Asks you to confirm")).toBeTruthy();
 		expect(screen.getByText("Bash", { selector: ".cv-chip" })).toBeTruthy();
 		expect(
 			screen.getByText(/Claude Code shows its own dialog in 15:00/),
@@ -219,7 +220,6 @@ const arm = (over: Partial<ArmView> = {}): ArmView => ({
 	armedAt: NOW,
 	expiresAt: NOW + 24 * 3_600_000,
 	claudeSession: "11111111-1111-4111-8111-111111111111",
-	sendWindowUntil: NOW + 600_000,
 	socket: "ready",
 	hook: "ready",
 	...over,
@@ -298,15 +298,14 @@ describe("ArmSwitch", () => {
 		expect(screen.getByText(/on until/).textContent).toContain(
 			"read-only tools",
 		);
-		expect(
-			screen.getByText("Sending allowed for 10 more minutes"),
-		).toBeTruthy();
+		// sending needs nothing of its own any more: no word about a window
+		expect(screen.queryByText(/Sending (allowed|is locked)/)).toBeNull();
 	});
 
 	it("says honestly when neo cannot see the dialogs", () => {
 		render(
 			<ArmSwitch
-				arm={arm({ socket: "down", hook: "outdated", sendWindowUntil: null })}
+				arm={arm({ socket: "down", hook: "outdated" })}
 				permissionMode="auto"
 				onArm={() => {}}
 				onDisarm={() => {}}
@@ -317,7 +316,6 @@ describe("ArmSwitch", () => {
 			screen.getByText(/plugin on this machine is out of date/),
 		).toBeTruthy();
 		expect(screen.getByText(/auto mode, so few dialogs/)).toBeTruthy();
-		expect(screen.getByText(/Sending is locked/)).toBeTruthy();
 	});
 
 	it("switches off", async () => {
@@ -328,6 +326,45 @@ describe("ArmSwitch", () => {
 	});
 });
 
+const heldOf = (request: ApprovalView) => ({
+	request,
+	parts: { verdict: "allow" as const },
+	summary: `Allow Bash ${request.id}`,
+});
+
+interface HarnessBridge {
+	open(request: ApprovalView): void;
+	finish(): void;
+}
+
+/** The dock with a stand-in for the hook: Confirm clears the held answer and returns a send that ends when the test says so. */
+function ConfirmHarness({
+	base,
+	first,
+	bridge,
+}: {
+	base: Approvals;
+	first: ApprovalView;
+	bridge: HarnessBridge;
+}) {
+	const [confirming, setConfirming] = useState<ReturnType<
+		typeof heldOf
+	> | null>(heldOf(first));
+	bridge.open = (request) => setConfirming(heldOf(request));
+	const api = {
+		...base,
+		confirming,
+		confirm: () => {
+			setConfirming(null);
+			return new Promise<void>((resolve) => {
+				bridge.finish = resolve;
+			});
+		},
+		cancel: () => setConfirming(null),
+	} as unknown as Approvals;
+	return <ApprovalDock approvals={api} onShowTerminal={() => {}} />;
+}
+
 describe("ApprovalDock", () => {
 	const approvals = (requests: ApprovalView[]) =>
 		({
@@ -336,7 +373,149 @@ describe("ApprovalDock", () => {
 			arm: vi.fn(),
 			disarm: vi.fn(),
 			answer: vi.fn(),
+			confirming: null,
+			confirm: vi.fn(async () => {}),
+			cancel: vi.fn(),
 		}) as unknown as Approvals;
+
+	it("a held answer shows the plain confirm dialog with the command, and no password or code field", async () => {
+		const held = view();
+		const confirm = vi.fn(async () => {});
+		const cancel = vi.fn();
+		render(
+			<ApprovalDock
+				approvals={
+					{
+						...approvals([held]),
+						confirming: {
+							request: held,
+							parts: { verdict: "allow" },
+							summary: "Allow Bash in session build",
+							command: "npm test",
+						},
+						confirm,
+						cancel,
+					} as unknown as Approvals
+				}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain("Allow Bash in session build");
+		expect(dialog.textContent).toContain("npm test");
+		expect(dialog.querySelector("input")).toBeNull();
+		expect(dialog.textContent).not.toMatch(/password|code|passkey/i);
+		act(() => {
+			vi.advanceTimersByTime(LOCK_MS + 100);
+		});
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+		});
+		// closing the dialog after the confirmation calls cancel too, which is harmless: the hook cleared the answer before sending it
+		expect(confirm).toHaveBeenCalledTimes(1);
+	});
+
+	it("Cancel closes the dialog and confirms nothing", async () => {
+		const held = view();
+		const confirm = vi.fn(async () => {});
+		const cancel = vi.fn();
+		render(
+			<ApprovalDock
+				approvals={
+					{
+						...approvals([held]),
+						confirming: {
+							request: held,
+							parts: { verdict: "allow" },
+							summary: "Allow Bash in session build",
+						},
+						confirm,
+						cancel,
+					} as unknown as Approvals
+				}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		});
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(confirm).not.toHaveBeenCalled();
+	});
+
+	it("Confirm ignores taps for LOCK_MS after the dialog opened (the second tap of a double tap on Allow)", async () => {
+		const held = view();
+		const confirm = vi.fn(async () => {});
+		render(
+			<ApprovalDock
+				approvals={
+					{
+						...approvals([held]),
+						confirming: {
+							request: held,
+							parts: { verdict: "allow" },
+							summary: "Allow Bash in session build",
+						},
+						confirm,
+					} as unknown as Approvals
+				}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		const button = screen.getByRole("button", {
+			name: "Confirm",
+		}) as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		await act(async () => {
+			fireEvent.click(button);
+		});
+		expect(confirm).not.toHaveBeenCalled();
+		act(() => {
+			vi.advanceTimersByTime(LOCK_MS - 100);
+		});
+		expect(button.disabled).toBe(true);
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(button.disabled).toBe(false);
+		await act(async () => {
+			fireEvent.click(button);
+		});
+		expect(confirm).toHaveBeenCalledTimes(1);
+	});
+
+	it("the end of one send does not close the dialog of the next confirmation", async () => {
+		const a = view({ id: "1766000000-1-0123456789ab" });
+		const b = view({ id: "1766000000-2-0123456789ab" });
+		const bridge: HarnessBridge = { open: () => {}, finish: () => {} };
+		render(
+			<ConfirmHarness base={approvals([a, b])} first={a} bridge={bridge} />,
+		);
+		act(() => {
+			vi.advanceTimersByTime(LOCK_MS + 100);
+		});
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+		// the owner taps Allow on the second critical card while the first send is still in flight
+		act(() => bridge.open(b));
+		expect(screen.getByRole("dialog").textContent).toContain(b.id);
+		await act(async () => {
+			bridge.finish();
+		});
+		expect(screen.getByRole("dialog").textContent).toContain(b.id);
+	});
+
+	it("no dialog while nothing waits for a confirmation", () => {
+		render(
+			<ApprovalDock
+				approvals={approvals([view()])}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
 
 	it("lists the cards oldest first and fades an ended card after ten seconds", () => {
 		const first = view({

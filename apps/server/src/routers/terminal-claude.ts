@@ -1,5 +1,4 @@
 import {
-	ClaudeArmState,
 	ClaudeCancelInput,
 	ClaudeCloseInput,
 	ClaudeCloseResult,
@@ -23,7 +22,7 @@ import {
 } from "../claude-view/bridge/sender.js";
 import type { ClaudeViewService } from "../claude-view/service.js";
 import type { Context } from "../context.js";
-import { consumeConfirmation, requirePanelSession, router } from "../trpc.js";
+import { requirePanelSession, router } from "../trpc.js";
 import { changes } from "./changes.js";
 import {
 	claudeAudit as audit,
@@ -76,12 +75,12 @@ function refusalAudited(ctx: Context, key: string): boolean {
 	return false;
 }
 
-// ---- sending (the mod sender): the unlock, a prompt, a command or a Stop -------------------------------------------------------
-// Every call goes through `claudeProcedure` (panel session only, the terminal's access and transport rules) and `checked`. The
-// machine and the Claude session are resolved on the server from the terminal session id; nothing about them comes from the client.
+// ---- sending (the mod sender): a prompt, a command or a Stop -------------------------------------------------------------------
+// Every call goes through `claudeProcedure` (panel session only, the terminal's access and transport rules) and `checked`. That is
+// all the access sending needs: what typing into the session's terminal needs, nothing in between (no unlock, no confirmation).
+// The machine and the Claude session are resolved on the server from the terminal session id; nothing about them comes from the client.
 
 const REFUSALS: Record<SendRefusal, [NeoErrorCode, string]> = {
-	"not-armed": ["FORBIDDEN", "Unlock sending first."],
 	"no-claude": ["CONFLICT", "Claude Code is not running in this session."],
 	"mod-not-loaded": [
 		"CONFLICT",
@@ -281,39 +280,6 @@ export const terminalClaudeRouter = router({
 			);
 		}),
 
-	/** One confirmation (password and code) unlocks sending in this session, for this sign-in, for 10 minutes. */
-	arm: claudeProcedure
-		.input(SessionIdInput)
-		.output(ClaudeArmState)
-		.mutation(async ({ ctx, input }) => {
-			const { target } = await checked(ctx, input.id);
-			const bridge = bridgeOf(ctx);
-			consumeConfirmation(ctx);
-			const armedUntil = bridge.arms.arm(ownerOf(ctx), input.id);
-			audit(ctx, "claude.arm", input.id, { machine: target });
-			return { armedUntil };
-		}),
-
-	/** Lock again: the unlock ends and what waited is cancelled. */
-	disarm: claudeProcedure
-		.input(SessionIdInput)
-		.mutation(async ({ ctx, input }) => {
-			const { to, machine } = await sendTargetOf(ctx, input.id);
-			const cancelled = bridgeOf(ctx).sender.disarm(ownerOf(ctx), to);
-			audit(ctx, "claude.disarm", input.id, { machine, cancelled });
-			return { armedUntil: null, cancelled };
-		}),
-
-	armed: claudeProcedure
-		.input(SessionIdInput)
-		.output(ClaudeArmState)
-		.query(async ({ ctx, input }) => {
-			await checked(ctx, input.id);
-			return {
-				armedUntil: bridgeOf(ctx).arms.armedUntil(ownerOf(ctx), input.id),
-			};
-		}),
-
 	/** Queues a prompt, an allowed command or a Stop for the mod of the session. Delivery is reported through `watch`. */
 	send: claudeProcedure
 		.input(ClaudeSendInput)
@@ -397,7 +363,7 @@ export const terminalClaudeRouter = router({
 
 	/**
 	 * The pane of the session as text (the screen sheet: a TUI-only command's screen, or "Show terminal screen"). A read of the
-	 * shell like `terminal.history`: no unlock, not audited, panel only through `claudeProcedure`.
+	 * shell like `terminal.history`: not audited, panel only through `claudeProcedure`.
 	 */
 	peek: claudeProcedure
 		.input(SessionIdInput)
@@ -407,15 +373,12 @@ export const terminalClaudeRouter = router({
 			return tmuxOf(ctx).peek(target, input.id);
 		}),
 
-	/** Escape for the screen the owner looked at, only while it still has the checksum they saw. Needs the unlock. */
+	/** Escape for the screen the owner looked at, only while it still has the checksum they saw. */
 	closeOverlay: claudeProcedure
 		.input(ClaudeCloseInput)
 		.output(ClaudeCloseResult)
 		.mutation(async ({ ctx, input }) => {
 			const { target } = await checked(ctx, input.id);
-			const bridge = bridgeOf(ctx);
-			if (bridge.arms.armedUntil(ownerOf(ctx), input.id) === null)
-				throw new NeoError("FORBIDDEN", "Unlock sending first.");
 			const closed = await tmuxOf(ctx).closeOverlay(
 				target,
 				input.id,

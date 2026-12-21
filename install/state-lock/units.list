@@ -52,6 +52,9 @@ apt-daily-upgrade.service ondemand
 unattended-upgrades.service
 neo-helper.socket
 neo-helper.service ondemand
+# The boot-time update recovery (install/update/recover.sh) rolls back /opt/neo/current and, for a with-db run, restores neo.db on the
+# volume. It needs the volume, so it waits for the unlock and runs before neo.service (its Before=neo.service).
+neo-update-recover.service
 neo.service
 # The power button (stage 61): its single press runs the neo CLI, which opens the database on the volume.
 neo-power.service

@@ -1,18 +1,12 @@
 import type { CommandView, LiveStatus } from "@neo/server";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-	ConfirmCancelledError,
-	useRetryAfterConfirm,
-} from "@/features/auth/ConfirmDialog";
+import { useCallback, useEffect, useState } from "react";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { parseComposerInput } from "./composer-input";
 
-// Sending from the chat view: the unlock (arm), a prompt, a command, Stop, cancel, and why sending is off right now. The server
-// decides everything (it resolves the Claude session itself and judges each command); this only keeps the state the view needs.
-
-const UNLOCK_SUMMARY = ["Send to Claude Code in this session for 10 minutes"];
-const NOT_ARMED = /^Unlock sending first/;
+// Sending from the chat view: a prompt, a command, Stop, cancel, and why sending is off right now. The server decides everything
+// (the access is the terminal's own; it resolves the Claude session itself and judges each command); this only keeps the state the
+// view needs.
 
 export type { CommandView };
 
@@ -26,10 +20,7 @@ function messageOf(cause: unknown, fallback: string): string {
 const newClientId = () => crypto.randomUUID();
 
 /** Why sending is off now, or null. First match wins; a session without Claude never has a mod, so it reads as "not running". */
-export function blockedReason(
-	status: LiveStatus | null,
-	armedUntil: number | null,
-): string | null {
+export function blockedReason(status: LiveStatus | null): string | null {
 	if (!status) return "Waiting for the session.";
 	if (status.state === "none")
 		return "Claude Code is not running in this session.";
@@ -38,45 +29,19 @@ export function blockedReason(
 	// the tmux route types into the pane: there is no mod to load or pause
 	if (status.sender.kind === "mod" && status.sender.paused)
 		return "Sending is paused in the terminal (/neo-resume).";
-	if (armedUntil === null) return "Unlock to send.";
 	return null;
 }
 
 export function useClaudeSend(terminalId: string, status: LiveStatus | null) {
-	const retryAfterConfirm = useRetryAfterConfirm();
-	const [armedUntil, setArmedUntil] = useState<number | null>(null);
 	const [commands, setCommands] = useState<CommandView[]>([]);
 	const [error, setError] = useState<string | null>(null);
-	const live = useRef(terminalId);
-	live.current = terminalId;
 
-	// another terminal session has its own unlock
+	// another terminal session has its own commands and its own error
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the session id is the trigger
 	useEffect(() => {
-		setArmedUntil(null);
 		setCommands([]);
 		setError(null);
-		let stale = false;
-		trpcClient.terminal.claude.armed
-			.query({ id: terminalId })
-			.then((answer) => {
-				if (!stale) setArmedUntil(answer.armedUntil);
-			})
-			.catch(() => {
-				// not unlocked, as far as anyone knows
-			});
-		return () => {
-			stale = true;
-		};
 	}, [terminalId]);
-
-	// the unlock ends by itself
-	useEffect(() => {
-		if (armedUntil === null) return;
-		const timer = setInterval(() => {
-			if (Date.now() >= armedUntil) setArmedUntil(null);
-		}, 1_000);
-		return () => clearInterval(timer);
-	}, [armedUntil]);
 
 	// the list of the commands: the mod's own, or (typing through the terminal) the safe ones and the owner's; ask again when the
 	// sender changes (or a mod is reloaded to another version)
@@ -99,42 +64,6 @@ export function useClaudeSend(terminalId: string, status: LiveStatus | null) {
 		};
 	}, [terminalId, senderKind, modVersion]);
 
-	/** Asks the server again; a confirmation given for an approval opens the send window too, and the unlock bar should show it. */
-	const refreshArmed = useCallback(() => {
-		trpcClient.terminal.claude.armed
-			.query({ id: live.current })
-			.then((answer) => {
-				if (live.current === terminalId) setArmedUntil(answer.armedUntil);
-			})
-			.catch(() => {
-				// the bar stays as it was
-			});
-	}, [terminalId]);
-
-	const arm = useCallback(async () => {
-		setError(null);
-		try {
-			const answer = await retryAfterConfirm(
-				() => trpcClient.terminal.claude.arm.mutate({ id: terminalId }),
-				{ summary: UNLOCK_SUMMARY },
-			);
-			setArmedUntil(answer.armedUntil);
-		} catch (cause) {
-			if (cause instanceof ConfirmCancelledError) return;
-			setError(messageOf(cause, "Sending could not be unlocked."));
-		}
-	}, [terminalId, retryAfterConfirm]);
-
-	const disarm = useCallback(async () => {
-		setError(null);
-		try {
-			await trpcClient.terminal.claude.disarm.mutate({ id: terminalId });
-			setArmedUntil(null);
-		} catch (cause) {
-			setError(messageOf(cause, "Sending could not be locked."));
-		}
-	}, [terminalId]);
-
 	/** One call of send; a failure without an answer from the server (the network) is tried once more with the same id. */
 	const submit = useCallback(
 		async (
@@ -150,10 +79,7 @@ export function useClaudeSend(terminalId: string, status: LiveStatus | null) {
 				}
 				return true;
 			} catch (cause) {
-				const message = messageOf(cause, "The message was not sent.");
-				// the server's word beats the clock: it says the unlock is over
-				if (NOT_ARMED.test(message)) setArmedUntil(null);
-				setError(message);
+				setError(messageOf(cause, "The message was not sent."));
 				return false;
 			}
 		},
@@ -209,15 +135,11 @@ export function useClaudeSend(terminalId: string, status: LiveStatus | null) {
 	);
 
 	return {
-		armedUntil,
-		refreshArmed,
-		arm,
-		disarm,
 		send,
 		stop,
 		cancel,
 		commands,
-		blocked: blockedReason(status, armedUntil),
+		blocked: blockedReason(status),
 		error,
 	};
 }

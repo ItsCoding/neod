@@ -1,0 +1,183 @@
+# The nightly build of neod (spec 3.6): once a day, from main, when main has changed since the last nightly and its CI run passed.
+# The version is one patch above the newest release (X.Y.(Z+1)-nightly.<UTC time>.g<sha>). It is signed with the NIGHTLY key, which
+# hosts accept only for channel=nightly, and published as a GitHub pre-release; the newest 7 nightlies are kept.
+#
+# The nightly key lives in the GitHub environment `nightly` (deployment branch: main only, no required reviewer) because a schedule
+# cannot wait for the approval that the `release` environment requires. Without its secrets (MINISIGN_NIGHTLY_SECRET_KEY,
+# MINISIGN_NIGHTLY_PASSWORD) the publish job says so and publishes nothing. This workflow never touches the release key.
+#
+# Safety: no pull_request trigger; `permissions: {}` here, each job asks only for what it needs; the publish job runs no `pnpm` and
+# no build; the cleanup job has no secrets and deletes only pre-releases whose tag is exactly a nightly version. Actions are pinned
+# to a full commit SHA. A release created with the workflow token does not start release.yml (events of that token start nothing).
+
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Is there something to build
+    # The deployment rule of the `nightly` environment is main only; a run from another branch would stop there anyway.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proceed: ${{ steps.plan.outputs.proceed }}
+      version: ${{ steps.plan.outputs.version }}
+      base: ${{ steps.plan.outputs.base }}
+      since: ${{ steps.plan.outputs.since }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Plan
+        id: plan
+        env:
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          short="${SHA:0:7}"
+          gh release list --limit 200 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          last="$(node scripts/release-tools.mts newest-nightly --releases "$RUNNER_TEMP/releases.json")"
+          since="${last##*.g}"
+          if [ -n "$last" ] && [ "$since" = "$short" ]; then
+            echo "::notice::main has not changed since $last."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          passed="$(gh run list --workflow ci.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
+          if [ "$passed" -lt 1 ]; then
+            echo "::notice::CI has not finished with success for $short; no nightly today."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="$(node scripts/release-tools.mts newest-release --package-json package.json --releases "$RUNNER_TEMP/releases.json")"
+          version="$(node scripts/release-tools.mts nightly-version --base "$base" --sha "$SHA")"
+          {
+            echo "proceed=true"
+            echo "version=$version"
+            echo "base=$base"
+            echo "since=$since"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.proceed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      channel: nightly
+      nightly_base: ${{ needs.check.outputs.base }}
+      since: ${{ needs.check.outputs.since }}
+      require_notes: false
+
+  publish:
+    name: Sign and publish
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # No required reviewer; deployment branch main only. Its secrets: MINISIGN_NIGHTLY_SECRET_KEY, MINISIGN_NIGHTLY_PASSWORD.
+    environment: nightly
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Are the signing secrets there
+        id: keys
+        env:
+          HAVE_KEY: ${{ secrets.MINISIGN_NIGHTLY_SECRET_KEY != '' && secrets.MINISIGN_NIGHTLY_PASSWORD != '' }}
+        run: |
+          if [ "$HAVE_KEY" = true ]; then
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The environment nightly has no signing secrets, so nothing is published."
+            echo "have=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.keys.outputs.have == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.keys.outputs.have == 'true'
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.keys.outputs.have == 'true'
+        with:
+          name: release-files
+          path: dist-release
+      - uses: ./.github/actions/sign-release
+        if: steps.keys.outputs.have == 'true'
+        with:
+          version: ${{ needs.check.outputs.version }}
+          channel: nightly
+          channels: nightly
+          secret-key: ${{ secrets.MINISIGN_NIGHTLY_SECRET_KEY }}
+          password: ${{ secrets.MINISIGN_NIGHTLY_PASSWORD }}
+          key-comment: neod nightly secret key
+          public-key: install/update/keys/nightly/nightly-1.pub
+      - name: Publish the nightly
+        if: steps.keys.outputs.have == 'true'
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prefix="dist-release/neo-$VERSION-linux-amd64"
+          node scripts/release-tools.mts field --manifest "$prefix.manifest.json" --field notes > "$RUNNER_TEMP/notes.txt"
+          gh release create "v$VERSION" --target "$SHA" --prerelease --title "neod $VERSION (nightly)" --notes-file "$RUNNER_TEMP/notes.txt" \
+            "$prefix.tar.gz" "$prefix.manifest.json" "$prefix.manifest.json.minisig2" dist-release/SHA256SUMS
+
+  # No environment and no secrets: it only deletes old nightlies. Only a pre-release whose tag is exactly v<nightly version> is
+  # ever listed (scripts/release-tools.mts nightly-cleanup), so a release or a beta can not be deleted by it.
+  cleanup:
+    name: Keep the newest 7 nightlies
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Delete the older nightlies
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release list --limit 200 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          node scripts/release-tools.mts nightly-cleanup --keep 7 --releases "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/old.txt"
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            gh release delete "$tag" --cleanup-tag --yes
+          done < "$RUNNER_TEMP/old.txt"

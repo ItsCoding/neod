@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Builds the neo release tarball for one architecture (NEO_RELEASE_ARCH=amd64|arm64, default amd64).
 # Output: dist-release/neo-<version>-linux-<arch>.tar.gz and dist-release/SHA256SUMS (lists that tarball only).
-# <version> is <package version>-<short sha>, plus -dirty when the working tree has changes.
+# <version> comes from version.sh (release_version): a local version `X.Y.(Z+1)-local.<UTC time>.g<sha>` (plus `.dirty` when the tree
+# has changes; a dirty build can never be signed), or, in CI, NEO_RELEASE_VERSION (release, beta or nightly form; spec 3.6).
+# NEO_RELEASE_STRICT=1 (CI) refuses a dirty tree and a version that does not fit package.json (nightly: NEO_RELEASE_NIGHTLY_BASE).
+# Before anything is built, install/update/keys/ is checked against install/release/trusted-keys.txt, so no test key can ship.
 # NEO_RELEASE_NO_CACHE=1 builds without Docker's layer cache (cold-cache reproducibility checks).
 # Works with GNU tar or bsdtar, and with sha256sum or shasum.
 # Layout under neo/: VERSION, app/ (dist/, drizzle/, templates/ = the app templates, node_modules/), web/, node/, install/,
@@ -27,11 +30,10 @@ sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
 
-PKG_VERSION="$(node -p 'require("./package.json").version')"
-VERSION="$PKG_VERSION-$(git rev-parse --short HEAD)"
-if [ -n "$(git status --porcelain)" ]; then
-  VERSION="$VERSION-dirty"
-fi
+# shellcheck source=install/release/version.sh
+. "$ROOT/install/release/version.sh"
+check_shipped_keys
+VERSION="$(release_version)"
 NAME="neo-$VERSION-linux-$ARCH"
 OUT="$ROOT/dist-release"
 TREE="$OUT/tree-$ARCH"
@@ -84,6 +86,8 @@ fi
 
 cp -R install/. "$TREE/neo/install/"
 rm -rf "$TREE/neo/install/release" "$TREE/neo/install/dev-target"
+# stage 78 checks the shipped keys against this list on the host (the release folder is not shipped, the list is)
+cp install/release/trusted-keys.txt "$TREE/neo/install/update/trusted-keys.txt"
 mkdir -p "$TREE/neo/spike"
 cp -R install/dev-target/spike/. "$TREE/neo/spike/"
 

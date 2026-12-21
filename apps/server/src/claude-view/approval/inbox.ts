@@ -253,15 +253,10 @@ export class ApprovalInbox {
 	}
 
 	/**
-	 * One synchronous step: look the request up, check it is pending, let `beforeCommit` spend the confirmation (it
-	 * throws when there is none, and nothing has changed then), mark it answered and write the reply to its own connection.
+	 * One synchronous step: look the request up, check it is pending, mark it answered and write the reply to its own
+	 * connection.
 	 */
-	answer(
-		target: string,
-		id: string,
-		answer: Answer,
-		beforeCommit: () => void,
-	): AnswerOutcome {
+	answer(target: string, id: string, answer: Answer): AnswerOutcome {
 		const held = this.#entries.get(keyOf(target, id));
 		if (!held) return { ok: false, reason: "unknown" };
 		if (held.state === "answered")
@@ -278,7 +273,6 @@ export class ApprovalInbox {
 				reason: held.state,
 				...(held.endReason ? { endReason: held.endReason } : {}),
 			};
-		beforeCommit();
 		held.state = "answered";
 		const { reply, ...kept } = answer;
 		held.answer = { ...kept, at: this.#clock() };

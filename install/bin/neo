@@ -12,6 +12,16 @@ if [ "${1:-}" = box ] && [ "${2:-}" = leave ]; then
 	echo "The panel can no longer reach this host. Nothing here was stopped."
 	exit 0
 fi
+# `neo update rollback|keys` is root's and runs the fixed scripts of the self-update (install/update/cli.sh): as another user it is
+# refused with a hint, and there is no command here that allows an unsigned build or adds a key.
+if [ "${1:-}" = update ]; then
+	if [ "$(id -u)" -ne 0 ]; then
+		echo "Run this with sudo: sudo neo update ${2:-keys}" >&2
+		exit 1
+	fi
+	shift
+	exec /usr/local/lib/neo/update/cli.sh "$@"
+fi
 # Unlike the installer's runuser calls this one is NOT wrapped in `setsid --wait`: it is interactive (reset-password and
 # secrets recover read a secret from the terminal), and a child in its own session would not get Ctrl-C from the
 # terminal and would be left running. The child here is neo's own admin code, not the login user's processes.

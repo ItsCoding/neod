@@ -680,6 +680,23 @@ for update_script in run.sh rollback.sh lib.sh; do
 done
 check "the helper can write /var/lib/neo-update (ReadWritePaths of neo-helper.service)" "neo-helper.service does not list /var/lib/neo-update" \
 	bash -c "systemctl show neo-helper.service --property ReadWritePaths --value | tr ' ' '\\n' | grep -qx -- '-/var/lib/neo-update'"
+# The release keys of the signed update: the two folders are root's 0755, every key in them is a root-owned 0644 file (the helper
+# refuses a key that anybody else could write), and the host has at least one key at the top (any channel).
+update_keys_are_roots() {
+	local dir file count=0
+	for dir in /usr/local/lib/neo/update/keys /usr/local/lib/neo/update/keys/nightly; do
+		[ ! -L "$dir" ] && [ "$(stat -c '%a %U:%G' "$dir")" = '755 root:root' ] || return 1
+	done
+	for file in /usr/local/lib/neo/update/keys/*.pub /usr/local/lib/neo/update/keys/nightly/*.pub; do
+		[ -e "$file" ] || continue
+		[ ! -L "$file" ] && [ -f "$file" ] && [ "$(stat -c '%a %U:%G' "$file")" = '644 root:root' ] || return 1
+		count=$((count + 1))
+	done
+	[ "$count" -ge 1 ]
+}
+check "the update keys are root's: folders 0755, key files 0644, at least one key" "/usr/local/lib/neo/update/keys (or nightly/) or a .pub file in it is missing or has the wrong mode or owner (stage 78 makes them)" update_keys_are_roots
+check "/var/lib/neo-update/kept is 0755 root:root" "missing, a link, or the wrong mode or owner (stage 78 makes it)" mode_is /var/lib/neo-update/kept 755 root:root
+check "neo-update-recover.service starts at boot" "neo-update-recover.service is not enabled (stage 78 enables it)" unit_enabled neo-update-recover.service
 
 # The file browser's services (stage 73): both sockets listen with the right owner and mode, the host service runs as the
 # login user, and the neo user gets an answer from each (`home` for the host, a `stat` of /mnt/neo for the roots: a missing

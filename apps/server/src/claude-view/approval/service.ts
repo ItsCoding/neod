@@ -22,7 +22,6 @@ import { listenApprovals } from "./listener.js";
 import {
 	type ArmScope,
 	classify,
-	factorFor,
 	offeredSuggestions,
 	pushLine,
 	type SuggestionView,
@@ -39,15 +38,8 @@ import type { ApprovalsMessage, ArmView } from "./wire.js";
 // line to that hook (answer), and what Claude Code does meanwhile (the dialog answered in the terminal, an interrupt, the end of
 // the session) closes the card (hook events). The rules that matter: a request counts only for a Claude session the owner armed on
 // THAT machine (neo's record decides, never the arm file); the reply goes to the connection of the request it answers; the first
-// answer wins in one synchronous step with the confirmation it asks for; every audit row holds ids and enums
-// and an HMAC of the tool input, never the content.
-
-/** The send window (`ArmRegistry`): `owner` is the panel login session, `open` is also what a spent confirmation does. */
-export interface SendWindowPort {
-	isOpen(owner: string, terminalId: string): boolean;
-	open(owner: string, terminalId: string): void;
-	until(owner: string, terminalId: string): number | null;
-}
+// answer wins in one synchronous step; every audit row holds ids and enums and an HMAC of the tool input, never the content.
+// What a critical answer or an "Always" lets through is confirmed by the owner in the chat view's own dialog, not by a step-up here.
 
 export interface AnswerInput {
 	request: string;
@@ -78,7 +70,6 @@ export interface ApprovalServiceDeps {
 	hookEvents?: (target: string, cb: (event: SpoolEvent) => void) => () => void;
 	/** neo's private socket folder (mode 0700); default: made on the first listen. */
 	socketDir?: string;
-	sendWindow: SendWindowPort;
 	sessionName(terminalId: string): string | undefined;
 	terminalEnded(terminalId: string): boolean;
 	/** Pushes to the owner's devices (never mail); `send` does not throw. */
@@ -251,11 +242,6 @@ export class ApprovalService {
 
 	async commitArm(plan: ArmPlan, scope: ArmScope): Promise<void> {
 		await this.#arms.commit(plan, scope);
-	}
-
-	/** The same unlock that switches this on opens the send window for the owner's sign-in. */
-	openSendWindow(owner: string, terminalId: string): void {
-		this.#deps.sendWindow.open(owner, terminalId);
 	}
 
 	disarm(terminalId: string, reason: DisarmReason = "owner"): Promise<void> {
@@ -633,7 +619,7 @@ export class ApprovalService {
 		return this.#inbox.hasPending(target, claudeSession);
 	}
 
-	message(terminalId: string, owner: string): ApprovalsMessage {
+	message(terminalId: string): ApprovalsMessage {
 		const record = this.#arms.get(terminalId);
 		const trusted = this.#deps.link.pluginTrusted?.(record?.target ?? "");
 		const arm: ArmView | null = record
@@ -642,7 +628,6 @@ export class ApprovalService {
 					armedAt: record.armedAt,
 					expiresAt: record.expiresAt,
 					claudeSession: record.claudeSession,
-					sendWindowUntil: this.#deps.sendWindow.until(owner, terminalId),
 					socket: this.#arms.socket(record.target),
 					hook:
 						trusted === true
@@ -783,14 +768,11 @@ export class ApprovalService {
 
 	/**
 	 * The owner's answer to one request of a terminal session. Everything after the lookups is one synchronous step:
-	 * the state check, the confirmation (`spendConfirmation` throws when there is none, and nothing has changed then), the
-	 * state change and the write to the hook's own connection.
+	 * the state check, the state change and the write to the hook's own connection.
 	 */
 	answer(
 		terminalId: string,
-		owner: string,
 		input: AnswerInput,
-		spendConfirmation: () => void,
 		who: { actor?: string | undefined; ip?: string | undefined } = {},
 	): { outcome: "delivered" } {
 		const entry = this.#inbox.find(terminalId, input.request);
@@ -805,32 +787,15 @@ export class ApprovalService {
 				? entry.suggestions.find((s) => s.index === input.alwaysIndex)
 				: undefined;
 		const reply = this.#reply(entry, input, suggestion);
-		const factor = factorFor(entry.classification, {
+		const outcome = this.#inbox.answer(entry.target, entry.request.id, {
 			verdict: input.verdict,
-			...(suggestion ? { suggestion } : {}),
+			always: alwaysKind(suggestion),
+			reply,
+			...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+			...(input.deviceLabel !== undefined
+				? { deviceLabel: input.deviceLabel }
+				: {}),
 		});
-		const outcome = this.#inbox.answer(
-			entry.target,
-			entry.request.id,
-			{
-				verdict: input.verdict,
-				always: alwaysKind(suggestion),
-				reply,
-				...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
-				...(input.deviceLabel !== undefined
-					? { deviceLabel: input.deviceLabel }
-					: {}),
-			},
-			() => {
-				if (
-					factor === "fresh" ||
-					!this.#deps.sendWindow.isOpen(owner, terminalId)
-				) {
-					spendConfirmation();
-					this.#deps.sendWindow.open(owner, terminalId);
-				}
-			},
-		);
 		const reasons = [
 			...entry.classification.reasons,
 			...(suggestion ? ["always"] : []),

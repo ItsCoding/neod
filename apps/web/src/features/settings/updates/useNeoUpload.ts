@@ -1,4 +1,4 @@
-import { NEO_UPDATE, parseSha256Sums } from "@neo/shared";
+import { NEO_UPDATE } from "@neo/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/lib/errors";
@@ -88,8 +88,8 @@ const messageOf = (error: unknown) =>
 
 /**
  * Uploads a release tarball to neo in chunks (`neoUpdate.upload.begin`, then `PUT /upload/neo-update/<id>`, then
- * `neoUpdate.upload.finish` with the SHA-256 text, which makes the server check and preview it). The SHA-256 is looked up in
- * the text before anything is sent, so a wrong paste costs no upload. Given `resume` (the upload the server still holds, same
+ * `neoUpdate.upload.finish` with the manifest and signature text, which makes the server check and preview it). The texts are checked for
+ * being there before anything is sent. Given `resume` (the upload the server still holds, same
  * file name and size) it continues from what the server has. Leaving the page stops the sending, not the upload.
  */
 export function useNeoUpload(options: {
@@ -111,15 +111,17 @@ export function useNeoUpload(options: {
 	const start = useCallback(
 		async (
 			file: File,
-			sums: string,
+			manifest: string,
+			signature: string,
 			resume?: { uploadId: string; receivedBytes: number },
 		) => {
 			if (running.current) return;
-			if (parseSha256Sums(sums, file.name) === null) {
+			if (manifest.trim() === "" || signature.trim() === "") {
 				setProgress({
 					...IDLE,
 					phase: "failed",
-					error: `There is no SHA-256 for ${file.name} in that text. Paste the line of SHA256SUMS (hash, two spaces, file name) or the bare hash.`,
+					error:
+						"Pick the release manifest and its signature as well as the tarball.",
 				});
 				return;
 			}
@@ -163,7 +165,11 @@ export function useNeoUpload(options: {
 					update({ sentBytes: offset });
 				}
 				update({ phase: "checking" });
-				await trpcClient.neoUpdate.upload.finish.mutate({ uploadId, sums });
+				await trpcClient.neoUpdate.upload.finish.mutate({
+					uploadId,
+					manifest,
+					signature,
+				});
 				update({ phase: "done" });
 				onFinished.current();
 			} catch (error) {

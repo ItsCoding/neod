@@ -1,0 +1,140 @@
+# Releases and pre-releases of neod (spec 3.6). Pushing a tag v<version> builds, waits for the owner's approval of the `release`
+# environment, signs with the release key and publishes. Running it by hand (workflow_dispatch) is a DRY RUN: it checks and builds
+# the package.json version on the chosen branch and never signs or publishes anything.
+#
+# Tags: vX.Y.Z is a release; vX.Y.Z-alpha.N, -beta.N and -rc.N are pre-releases of the beta channel. docs/releasing.md has the steps.
+#
+# Safety: no pull_request trigger; `permissions: {}` here and each job asks only for what it needs; the secrets are secrets of the
+# GitHub environment `release` (required reviewer: the owner; deployment rule: tags v*), which only the publish job uses, and that
+# job runs no `pnpm` and no build. Every action is pinned to a full commit SHA (the tag is in the comment).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      channel: ${{ steps.tag.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The commit must be an ancestor of origin/main.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: The version of the tag
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # Dry run: the package.json version as a release; the tag rules do not apply and nothing is published.
+            version="$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')"
+            echo '[]' > "$RUNNER_TEMP/releases.json"
+            node scripts/release-tools.mts tag-check --tag "v$version" --package-json package.json --releases "$RUNNER_TEMP/releases.json" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ "$REF_TYPE" = tag ] || { echo "Not a tag." >&2; exit 1; }
+          gh release list --limit 200 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          node scripts/release-tools.mts tag-check --tag "$REF_NAME" --package-json package.json --releases "$RUNNER_TEMP/releases.json" >> "$GITHUB_OUTPUT"
+      - name: The commit is on main and its CI run passed
+        if: github.event_name == 'push'
+        env:
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "The tagged commit is not on main." >&2; exit 1; }
+          passed="$(gh run list --workflow ci.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
+          [ "$passed" -ge 1 ] || { echo "CI has not finished with success for the tagged commit." >&2; exit 1; }
+      - name: A release has release notes
+        if: github.event_name == 'push' && steps.tag.outputs.channel == 'release'
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: test -f "docs/releases/$VERSION.md" || { echo "A release needs docs/releases/$VERSION.md." >&2; exit 1; }
+
+  build:
+    name: Build
+    needs: check
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-release.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      channel: ${{ needs.check.outputs.channel }}
+      require_notes: ${{ github.event_name == 'push' }}
+
+  publish:
+    name: Sign and publish
+    needs: [check, build]
+    # Only a pushed tag publishes; a dry run stops after the build.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The required reviewer of this environment is the approval; its secrets are MINISIGN_SECRET_KEY and MINISIGN_PASSWORD.
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist-release
+      - uses: ./.github/actions/sign-release
+        with:
+          version: ${{ needs.check.outputs.version }}
+          channel: ${{ needs.check.outputs.channel }}
+          channels: release beta
+          secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
+          password: ${{ secrets.MINISIGN_PASSWORD }}
+          key-comment: neod release secret key
+          public-key: install/update/keys/release-1.pub
+      - name: Publish the release
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prefix="dist-release/neo-$VERSION-linux-amd64"
+          node scripts/release-tools.mts field --manifest "$prefix.manifest.json" --field notes > "$RUNNER_TEMP/notes.md"
+          flags=()
+          if [ "$CHANNEL" = beta ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --verify-tag --target "$SHA" --title "neod $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
+            "$prefix.tar.gz" "$prefix.manifest.json" "$prefix.manifest.json.minisig2" dist-release/SHA256SUMS

@@ -1,26 +1,18 @@
 import type { CommandView, LiveStatus } from "@neo/server";
-import { CONFIRM_MESSAGE } from "@neo/shared";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { TRPCClientError } from "@trpc/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
-	armed: vi.fn(),
-	arm: vi.fn(),
-	disarm: vi.fn(),
 	send: vi.fn(),
 	cancel: vi.fn(),
 	commands: vi.fn(),
-	requestConfirm: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		terminal: {
 			claude: {
-				armed: { query: api.armed },
-				arm: { mutate: api.arm },
-				disarm: { mutate: api.disarm },
 				send: { mutate: api.send },
 				cancel: { mutate: api.cancel },
 				commands: { query: api.commands },
@@ -28,25 +20,6 @@ vi.mock("@/lib/trpc", () => ({
 		},
 	},
 }));
-
-// The real hook opens a dialog; here the confirmation is a spy that resolves, with the same retry rule.
-vi.mock("@/features/auth/ConfirmDialog", async () => {
-	const { isConfirmRequired } = await import("@/lib/errors");
-	class ConfirmCancelledError extends Error {}
-	return {
-		ConfirmCancelledError,
-		useRetryAfterConfirm:
-			() => async (run: () => Promise<unknown>, options: unknown) => {
-				try {
-					return await run();
-				} catch (cause) {
-					if (!isConfirmRequired(cause)) throw cause;
-					await api.requestConfirm(options);
-					return run();
-				}
-			},
-	};
-});
 
 import { blockedReason, useClaudeSend } from "./useClaudeSend";
 
@@ -64,13 +37,11 @@ const serverError = (message: string, neoCode: string) =>
 	new TRPCClientError(message, {
 		result: { error: { message, code: -32603, data: { neoCode } } } as never,
 	});
-const confirmRequired = () => serverError(CONFIRM_MESSAGE, "FORBIDDEN");
 
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	vi.setSystemTime(NOW);
 	for (const fn of Object.values(api)) fn.mockReset();
-	api.armed.mockResolvedValue({ armedUntil: null });
 	api.commands.mockResolvedValue({ commands: [] });
 });
 afterEach(() => vi.useRealTimers());
@@ -78,33 +49,24 @@ afterEach(() => vi.useRealTimers());
 describe("blockedReason", () => {
 	it("says why sending is off, first match wins", () => {
 		const none = status({ sender: { kind: "none" } });
-		expect(blockedReason(none, NOW + 1)).toBe(
+		expect(blockedReason(none)).toBe(
 			"The neod mod is not loaded in this Claude session.",
 		);
 		expect(
-			blockedReason(status({ sender: { kind: "mod", paused: true } }), NOW + 1),
+			blockedReason(status({ sender: { kind: "mod", paused: true } })),
 		).toBe("Sending is paused in the terminal (/neo-resume).");
-		expect(blockedReason(status(), null)).toBe("Unlock to send.");
 		expect(
-			blockedReason(status({ state: "none", sender: { kind: "none" } }), null),
+			blockedReason(status({ state: "none", sender: { kind: "none" } })),
 		).toBe("Claude Code is not running in this session.");
-		expect(blockedReason(status(), NOW + 1)).toBeNull();
+		// there is no unlock to wait for: a live session with a way to send is not blocked
+		expect(blockedReason(status())).toBeNull();
 		// working or waiting does not block: the message waits until Claude is free
-		expect(blockedReason(status({ state: "busy" }), NOW + 1)).toBeNull();
-		expect(blockedReason(null, NOW + 1)).toBe("Waiting for the session.");
+		expect(blockedReason(status({ state: "busy" }))).toBeNull();
+		expect(blockedReason(null)).toBe("Waiting for the session.");
 	});
 
 	it("does not block a session that is typed into through the terminal", () => {
-		const typed = status({ sender: { kind: "tmux" } });
-		expect(blockedReason(typed, NOW + 1)).toBeNull();
-		// the unlock and a missing session still block it
-		expect(blockedReason(typed, null)).toBe("Unlock to send.");
-		expect(
-			blockedReason(
-				status({ state: "none", sender: { kind: "none" } }),
-				NOW + 1,
-			),
-		).toBe("Claude Code is not running in this session.");
+		expect(blockedReason(status({ sender: { kind: "tmux" } }))).toBeNull();
 	});
 });
 
@@ -124,54 +86,15 @@ describe("useClaudeSend, typing through the terminal", () => {
 });
 
 describe("useClaudeSend", () => {
-	it("reads the unlock of the session, and the unlock ends by itself", async () => {
-		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-		vi.setSystemTime(NOW);
-		api.armed.mockResolvedValue({ armedUntil: NOW + 5_000 });
+	it("is ready to send as soon as the session is known: no unlock, no confirmation", async () => {
 		const { result } = renderHook(() => useClaudeSend(T, status()));
 		await act(async () => {
 			await Promise.resolve();
 		});
-		expect(result.current.armedUntil).toBe(NOW + 5_000);
 		expect(result.current.blocked).toBeNull();
-		act(() => {
-			vi.setSystemTime(NOW + 5_001);
-			vi.advanceTimersByTime(1_000);
-		});
-		expect(result.current.armedUntil).toBeNull();
-		expect(result.current.blocked).toBe("Unlock to send.");
-	});
-
-	it("refreshArmed reads the unlock again, for a window an approval confirmation opened", async () => {
-		const { result } = renderHook(() => useClaudeSend(T, status()));
-		await act(async () => {
-			await Promise.resolve();
-		});
-		expect(result.current.armedUntil).toBeNull();
-		api.armed.mockResolvedValue({ armedUntil: NOW + 120_000 });
-		await act(async () => {
-			result.current.refreshArmed();
-			await Promise.resolve();
-		});
-		await waitFor(() => expect(result.current.armedUntil).toBe(NOW + 120_000));
-	});
-
-	it("arm asks for the confirmation and keeps the end time", async () => {
-		api.arm
-			.mockRejectedValueOnce(confirmRequired())
-			.mockResolvedValueOnce({ armedUntil: NOW + 600_000 });
-		api.requestConfirm.mockResolvedValue(undefined);
-		const { result } = renderHook(() => useClaudeSend(T, status()));
-		await act(() => result.current.arm());
-		expect(api.requestConfirm).toHaveBeenCalledWith({
-			summary: ["Send to Claude Code in this session for 10 minutes"],
-		});
-		expect(api.arm).toHaveBeenCalledTimes(2);
-		expect(api.arm).toHaveBeenCalledWith({ id: T });
-		expect(result.current.armedUntil).toBe(NOW + 600_000);
-		expect(result.current.blocked).toBeNull();
-		await act(() => result.current.disarm());
-		expect(result.current.armedUntil).toBeNull();
+		expect(result.current).not.toHaveProperty("armedUntil");
+		expect(result.current).not.toHaveProperty("arm");
+		expect(result.current).not.toHaveProperty("disarm");
 	});
 
 	it("send turns /name args into a command and a plain text into a prompt", async () => {
@@ -218,17 +141,13 @@ describe("useClaudeSend", () => {
 	});
 
 	it("shows a refusal and does not retry an answer of the server", async () => {
-		api.armed.mockResolvedValue({ armedUntil: NOW + 5_000 });
 		api.send.mockRejectedValue(
-			serverError("Unlock sending first.", "FORBIDDEN"),
+			serverError("Not available on this network.", "FORBIDDEN"),
 		);
 		const { result } = renderHook(() => useClaudeSend(T, status()));
-		await waitFor(() => expect(result.current.armedUntil).not.toBeNull());
 		expect(await act(() => result.current.send("hi"))).toBe(false);
 		expect(api.send).toHaveBeenCalledTimes(1);
-		expect(result.current.error).toBe("Unlock sending first.");
-		// the server says the unlock is over: so does the hook
-		expect(result.current.armedUntil).toBeNull();
+		expect(result.current.error).toBe("Not available on this network.");
 	});
 
 	it("stop sends a stop and cancel takes a message back", async () => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2034  # the UPDATE_* variables are read by lib.sh
 # neo rollback: points /opt/neo/current back at an installed release and restarts neo, as root, in the transient systemd unit
 # `neo-update` (started by `neo.update.rollback` of neo-helper). Arguments: <run id> <release> <with-db|no-db>.
 #
@@ -9,16 +10,48 @@
 #
 # Nothing here is chosen by a client: the helper checked that <release> is an installed release folder other than the running one
 # and that the copy exists; this script checks the same again, as root, before it stops anything.
+#
+# A fourth argument `--auto` is the undo of an update that did not stay up (run.sh and recover.sh): the status of the run is then
+# written by the caller, not here, and `with-db` takes the newest copy stage 40 made with neod stopped
+# (backup-pre-upgrade/<time>-<release>/, restored through the neo user like the other copy) before the online
+# `pre-update-<release>.db`. `--boot` is `--auto` at boot, before neo.service starts (recover.sh): neod is neither stopped nor
+# started nor waited for, because the unit that runs this one is ordered before it.
 set -u
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 
+AUTO=0
+BOOT=0
+
 fail() {
 	update_say "$1"
-	update_status "$RUN_ID" rollback failed "${2:--}" "$RELEASE" "$1"
+	if [ "$AUTO" -eq 0 ]; then update_status "$RUN_ID" rollback failed "${2:--}" "$RELEASE" "$1"; fi
 	return "${2:-1}"
+}
+
+# newest_upgrade_copy: the newest folder `backup-pre-upgrade/<UTC time>-<release>` of stage 40 that holds a regular neo.db.
+newest_upgrade_copy() {
+	local root="$NEO_UPDATE_STATE/backup-pre-upgrade" dir best=""
+	[ -d "$root" ] && [ ! -L "$root" ] || return 1
+	for dir in "$root"/*; do
+		[[ "${dir##*/}" =~ ^[0-9]{8}T[0-9]{6}Z-(.+)$ ]] || continue
+		[ "${BASH_REMATCH[1]}" = "$RELEASE" ] || continue
+		[ -d "$dir" ] && [ ! -L "$dir" ] && [ -f "$dir/neo.db" ] && [ ! -L "$dir/neo.db" ] || continue
+		best="$dir"
+	done
+	[ -n "$best" ] || return 1
+	printf '%s' "$best"
+}
+
+# restore_file <source> <destination>: the file is read and written with neo's rights, never by root, because neo owns both places.
+restore_file() {
+	rm -f "$2.restore"
+	if ! runuser -u "$NEO_UPDATE_USER" -- sh -c 'umask 077 && cat -- "$1" > "$2"' sh "$1" "$2.restore" || ! mv -f "$2.restore" "$2"; then
+		rm -f "$2.restore"
+		return 1
+	fi
 }
 
 wait_for_neo() {
@@ -48,7 +81,20 @@ start_neo() {
 main() {
 	RUN_ID="${1:-}"
 	RELEASE="${2:-unknown}"
-	local mode="${3:-}" target active copy db
+	local mode="${3:-}" target active copy db upgrade_copy="" file
+	case "${4:-}" in
+	'') ;;
+	--auto) AUTO=1 ;;
+	--boot)
+		AUTO=1
+		BOOT=1
+		;;
+	*)
+		RELEASE=unknown
+		fail "bad arguments; nothing was changed" 2
+		return 2
+		;;
+	esac
 	[[ "$RUN_ID" =~ $NEO_UPDATE_RUN_ID_RE ]] || {
 		echo "neo-update: the run id is not a run id" >&2
 		return 2
@@ -58,6 +104,8 @@ main() {
 		fail "bad arguments; nothing was changed" 2
 		return 2
 	fi
+	# the status of a rollback says whether it restores the database, so a boot-time rerun (recover.sh) does the same
+	if [ "$mode" = with-db ]; then UPDATE_RESTORE_DB=true; else UPDATE_RESTORE_DB=false; fi
 	target="$NEO_UPDATE_OPT/releases/$RELEASE"
 	active="$(readlink "$NEO_UPDATE_OPT/current" 2>/dev/null || true)"
 	copy="$NEO_UPDATE_STATE/backups/pre-update-$RELEASE.db"
@@ -77,14 +125,18 @@ main() {
 		fail "release $RELEASE has no Node that runs ($target/node); nothing was changed" 3
 		return 3
 	}
-	if [ "$mode" = with-db ] && { [ -L "$copy" ] || [ ! -f "$copy" ]; }; then
-		fail "there is no database copy for $RELEASE; nothing was changed" 3
-		return 3
+	if [ "$mode" = with-db ]; then
+		# The undo of an update prefers the copy stage 40 made with neod stopped: it holds the last write before the update.
+		if [ "$AUTO" -eq 1 ]; then upgrade_copy="$(newest_upgrade_copy || true)"; fi
+		if [ -z "$upgrade_copy" ] && { [ -L "$copy" ] || [ ! -f "$copy" ]; }; then
+			fail "there is no database copy for $RELEASE; nothing was changed" 3
+			return 3
+		fi
 	fi
 
-	update_status "$RUN_ID" rollback running - "$RELEASE" -
+	if [ "$AUTO" -eq 0 ]; then update_status "$RUN_ID" rollback running - "$RELEASE" -; fi
 	update_say "rollback to $RELEASE ($mode), run $RUN_ID"
-	systemctl stop neo.service
+	if [ "$BOOT" -eq 0 ]; then systemctl stop neo.service; fi
 
 	if [ "$mode" = with-db ]; then
 		update_say "restoring the database copy"
@@ -92,10 +144,20 @@ main() {
 		# The copy and the folder belong to neo, which could swap the file for a link between the check above and here: neo
 		# itself reads it and writes the new file (umask 077), so root never opens a path that neo controls. Whatever stood
 		# at `$db.restore` goes first (neo is stopped now).
-		rm -f "$db.restore"
-		if ! runuser -u "$NEO_UPDATE_USER" -- sh -c 'umask 077 && cat -- "$1" > "$2"' sh "$copy" "$db.restore" || ! mv -f "$db.restore" "$db"; then
-			rm -f "$db.restore"
-			start_neo
+		if [ -n "$upgrade_copy" ]; then
+			# neo.db, and the -wal and -shm of the same moment when the copy has them
+			if ! restore_file "$upgrade_copy/neo.db" "$db"; then
+				if [ "$BOOT" -eq 0 ]; then start_neo; fi
+				fail "the database copy could not be restored; the release was not changed" 4
+				return 4
+			fi
+			for file in neo.db-wal neo.db-shm; do
+				if [ -f "$upgrade_copy/$file" ] && [ ! -L "$upgrade_copy/$file" ]; then
+					restore_file "$upgrade_copy/$file" "$NEO_UPDATE_STATE/$file" || update_say "$file of the copy could not be restored"
+				fi
+			done
+		elif ! restore_file "$copy" "$db"; then
+			if [ "$BOOT" -eq 0 ]; then start_neo; fi
 			fail "the database copy could not be restored; the release was not changed" 4
 			return 4
 		fi
@@ -109,12 +171,17 @@ main() {
 	systemctl stop neo-helper.service 2>/dev/null || true
 	# The newest modification time marks the release activated last (stage 40 keeps the newest ones).
 	touch "$target"
+	if [ "$BOOT" -eq 1 ]; then
+		# neo.service starts after the unit that runs this (Before=neo.service); starting it from here would wait for ourselves
+		update_say "current points at releases/$RELEASE; neo.service starts after this unit"
+		return 0
+	fi
 	update_say "current points at releases/$RELEASE; starting neo.service"
 	start_neo
 
 	if wait_for_neo; then
 		update_say "neod answers"
-		update_status "$RUN_ID" rollback succeeded 0 "$RELEASE" -
+		if [ "$AUTO" -eq 0 ]; then update_status "$RUN_ID" rollback succeeded 0 "$RELEASE" -; fi
 		return 0
 	fi
 	fail "neod did not answer within 60 seconds after the rollback (journalctl -u neo.service)" 5

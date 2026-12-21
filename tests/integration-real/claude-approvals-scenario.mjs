@@ -1,7 +1,6 @@
 // Throwaway helper for claude-approvals.test.ts. It is not shipped. It runs INSIDE the dev target, as the neo user, with the
 // installed app's own code: the real terminal driver from @neo/host over ssh to localhost as the login user (the identity setup
-// of claude-bridge-scenario.mjs), the event hub with the approve forward, and an ApprovalService. The send window is a stand-in
-// that is always open and the confirmation a no-op (the factor rules are the router's and the exit test's); the probe is canned:
+// of claude-bridge-scenario.mjs), the event hub with the approve forward, and an ApprovalService. The confirmation is a no-op (the factor rules are the router's and the exit test's); the probe is canned:
 // each terminal id names a Claude session.
 //
 //   node claude-approvals-scenario.mjs install                       installPlugin (the hook script lands in the login user's marketplace)
@@ -145,11 +144,6 @@ if (step === "link") {
 			pluginTrusted: (target) => hub.pluginTrusted(target),
 		},
 		hookEvents: (target, cb) => hub.subscribe(target, cb),
-		sendWindow: {
-			isOpen: () => true,
-			open: () => {},
-			until: () => Date.now() + 600_000,
-		},
 		sessionName: () => "scenario",
 		terminalEnded: () => false,
 		audit: () => {},
@@ -169,7 +163,7 @@ if (step === "link") {
 				event({
 					at: Date.now(),
 					terminal: id,
-					message: service.message(id, "scenario"),
+					message: service.message(id),
 				}),
 			),
 		);
@@ -193,12 +187,7 @@ if (step === "link") {
 				await service.commitArm(plan, command.arm);
 				event({ at: Date.now(), answered: "arm", terminal: id });
 			} else if (command.answer) {
-				const outcome = service.answer(
-					id,
-					"scenario",
-					command.answer,
-					() => {},
-				);
+				const outcome = service.answer(id, command.answer, () => {});
 				event({ at: Date.now(), answered: "answer", outcome });
 			} else if (command.disarm) {
 				await service.disarm(id, "owner");

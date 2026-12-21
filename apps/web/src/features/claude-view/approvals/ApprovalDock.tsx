@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { useNow } from "./Countdown";
 import { AnswerLockContext } from "./context";
 import { FormCard } from "./FormCard";
@@ -143,23 +144,73 @@ export function ApprovalDock({
 		for (const child of Array.from(root.children)) watcher.observe(child);
 		return () => watcher.disconnect();
 	}, [ids]);
-	if (visible.length === 0) return null;
+	const { confirming } = approvals;
+	// Confirm ignores taps for LOCK_MS after the dialog opened, like the cards: the second tap of a double tap on Allow must not
+	// land on Confirm. The dialog counts as unlocked only once the timer ran for this very confirmation.
+	const [unlocked, setUnlocked] = useState<unknown>(null);
+	useEffect(() => {
+		if (confirming === null) return;
+		const timer = setTimeout(() => setUnlocked(confirming), LOCK_MS);
+		return () => clearTimeout(timer);
+	}, [confirming]);
 	return (
-		<div className="cv-dock" aria-live="polite" ref={dock}>
-			{visible.map((view, index) => (
-				<Slot
-					key={view.id}
-					index={index}
-					ended={!(view.state === "pending" && now < view.deadline)}
-				>
-					<Card
-						view={view}
-						now={now}
-						approvals={approvals}
-						onShowTerminal={onShowTerminal}
-					/>
-				</Slot>
-			))}
-		</div>
+		<>
+			{visible.length === 0 ? null : (
+				<div className="cv-dock" aria-live="polite" ref={dock}>
+					{visible.map((view, index) => (
+						<Slot
+							key={view.id}
+							index={index}
+							ended={!(view.state === "pending" && now < view.deadline)}
+						>
+							<Card
+								view={view}
+								now={now}
+								approvals={approvals}
+								onShowTerminal={onShowTerminal}
+							/>
+						</Slot>
+					))}
+				</div>
+			)}
+			<ConfirmDialog
+				open={confirming !== null}
+				onOpenChange={(open) => {
+					if (!open) approvals.cancel();
+				}}
+				title={
+					confirming?.parts.alwaysIndex !== undefined
+						? "Allow this and more?"
+						: "Allow this?"
+				}
+				message={
+					confirming ? (
+						<>
+							{confirming.summary}
+							{confirming.command !== undefined ? (
+								<code
+									className="m"
+									style={{
+										display: "block",
+										marginTop: 8,
+										whiteSpace: "pre-wrap",
+										wordBreak: "break-all",
+									}}
+								>
+									{confirming.command}
+								</code>
+							) : null}
+						</>
+					) : null
+				}
+				confirmLabel="Confirm"
+				danger
+				confirmDisabled={confirming !== null && unlocked !== confirming}
+				// not returned: the end of this send must not close the dialog of the next confirmation
+				onConfirm={() => {
+					void approvals.confirm();
+				}}
+			/>
+		</>
 	);
 }

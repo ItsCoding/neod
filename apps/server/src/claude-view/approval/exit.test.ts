@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHost, createMockTerminal } from "@neo/host";
-import { CONFIRM_MESSAGE } from "@neo/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { signIn } from "../../../test/signin.js";
 import { writeAudit } from "../../auth/audit.js";
@@ -74,7 +73,6 @@ let env: Record<string, string>;
 let terminalId: string;
 let caller: ReturnType<typeof appRouter.createCaller>;
 let caller2: ReturnType<typeof appRouter.createCaller>;
-let confirm: () => unknown;
 let approvals: ApprovalService;
 let hub: EventHub;
 let db: ReturnType<typeof openDb>;
@@ -146,9 +144,7 @@ const questions = [
 ];
 
 const pending = () =>
-	approvals
-		.message(terminalId, "x")
-		.requests.filter((r) => r.state === "pending");
+	approvals.message(terminalId).requests.filter((r) => r.state === "pending");
 /** The id of the next pending card that is not one of `known`. */
 async function nextCard(known: string[] = []) {
 	await until(
@@ -159,20 +155,12 @@ async function nextCard(known: string[] = []) {
 	return pending().find((r) => !known.includes(r.id));
 }
 
-/** Answers; where the server asks for the second factor, confirms and answers again (the dialog of the web does the same). */
-async function answer(
+/** Answers; a critical card asks for no password or code (the chat's own confirm dialog is its confirmation). */
+function answer(
 	who: typeof caller,
 	input: Parameters<typeof caller.terminal.claude.approvals.answer>[0],
-	confirmWith: () => unknown = confirm,
 ) {
-	try {
-		return await who.terminal.claude.approvals.answer(input);
-	} catch (cause) {
-		if (!(cause instanceof Error) || cause.message !== CONFIRM_MESSAGE)
-			throw cause;
-		await confirmWith();
-		return who.terminal.claude.approvals.answer(input);
-	}
+	return who.terminal.claude.approvals.answer(input);
 }
 
 beforeAll(async () => {
@@ -228,13 +216,6 @@ beforeAll(async () => {
 			};
 		},
 		socketDir: join(home, "approve"),
-		sendWindow: {
-			isOpen: (o, t) => bridge.arms.armedUntil(o, t) !== null,
-			open: (o, t) => {
-				bridge.arms.arm(o, t);
-			},
-			until: (o, t) => bridge.arms.armedUntil(o, t),
-		},
 		sessionName: () => "build",
 		terminalEnded: () => false,
 		audit: (row) =>
@@ -306,7 +287,6 @@ beforeAll(async () => {
 	ctx = contextOf(first.session);
 	caller = appRouter.createCaller(ctx);
 	caller2 = appRouter.createCaller(contextOf(second.session));
-	confirm = () => auth.confirm(first.session, PASSWORD, undefined, "10.0.0.5");
 	cleanup.push(
 		() => approvals.stop(),
 		() => hub.stop(),
@@ -314,7 +294,6 @@ beforeAll(async () => {
 		() => rmSync(home, { recursive: true, force: true }),
 	);
 	terminalId = (await caller.terminal.sessions.create({ target: "host" })).id;
-	await confirm();
 	await caller.terminal.claude.approvals.arm({ id: terminalId });
 	const sock = join(home, ".local/state/neo/claude/approve.sock");
 	await until(
@@ -335,15 +314,7 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 		const allow = runHook(bash("echo SECRETCMD"));
 		const card = await nextCard();
 		expect(card).toMatchObject({ class: "critical", tool: "Bash" });
-		// a critical card needs a fresh confirmation: without it the tap is refused and the hook still waits
-		await expect(
-			caller.terminal.claude.approvals.answer({
-				id: terminalId,
-				request: card?.id ?? "",
-				verdict: "allow",
-			}),
-		).rejects.toMatchObject({ code: "FORBIDDEN", message: CONFIRM_MESSAGE });
-		await sleep(300);
+		// a critical card needs no fresh confirmation on the server: one answer is enough
 		expect(pending()).toHaveLength(1);
 		await answer(caller, {
 			id: terminalId,
@@ -394,7 +365,7 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 		]);
 	});
 
-	it("a mode change by Always: bypassPermissions and acceptEdits each need a fresh confirmation, only bypass carries confirmBypass", async () => {
+	it("a mode change by Always: bypassPermissions and acceptEdits are answered like any other, only bypass carries confirmBypass", async () => {
 		const modes = [
 			{ type: "setMode", mode: "acceptEdits", destination: "session" },
 			{ type: "setMode", mode: "bypassPermissions", destination: "session" },
@@ -405,15 +376,6 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 		].entries()) {
 			const run = runHook(bash("echo mode", { permission_suggestions: modes }));
 			const card = await nextCard();
-			await expect(
-				caller.terminal.claude.approvals.answer({
-					id: terminalId,
-					request: card?.id ?? "",
-					verdict: "allow",
-					alwaysIndex: index,
-				}),
-			).rejects.toMatchObject({ code: "FORBIDDEN" });
-			await sleep(200);
 			expect(pending()).toHaveLength(1);
 			await answer(caller, {
 				id: terminalId,
@@ -547,7 +509,6 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 	it("a double tap from two devices answers once", async () => {
 		const run = runHook(bash("echo double"));
 		const card = await nextCard();
-		await confirm();
 		const base = {
 			id: terminalId,
 			request: card?.id ?? "",
@@ -586,7 +547,6 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 		const out = await run.out;
 		expect(out.code).toBe(0);
 		expect(out.stdout).toBe("");
-		await confirm();
 		await expect(
 			caller.terminal.claude.approvals.answer({
 				id: terminalId,
@@ -600,13 +560,13 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 	});
 
 	it("an unarmed session never reaches neo and the hook returns at once", async () => {
-		const before = approvals.message(terminalId, "x").requests.length;
+		const before = approvals.message(terminalId).requests.length;
 		const out = await runHook(bash("echo nobody", { session_id: OTHER })).out;
 		expect(out.code).toBe(0);
 		expect(out.stdout).toBe("");
 		expect(out.ms).toBeLessThan(500);
 		await sleep(200);
-		expect(approvals.message(terminalId, "x").requests.length).toBe(before);
+		expect(approvals.message(terminalId).requests.length).toBe(before);
 	});
 
 	it("the audit log of the whole run holds no command, path, answer, message or plan", async () => {

@@ -1,0 +1,16 @@
+[Unit]
+Description=neod update recovery (finishes or undoes an update that a restart of the host interrupted)
+# Runs once per boot, before neod starts: an update whose run was cut off (power cut, reboot) must not leave the new release
+# started on a half-updated database. recover.sh reads /var/lib/neo-update/status.json and does nothing unless a run is still
+# marked starting or running; it never runs an installer. See install/update/recover.sh.
+ConditionPathExists=/var/lib/neo-update/status.json
+After=local-fs.target
+Before=neo.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/neo/update/recover.sh
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
