@@ -6,6 +6,12 @@ S="$STUB_STATE"
 case "$name" in
 tailscaled)
 	echo "tailscaled TS_NO_LOGS_NO_SUPPORT=${TS_NO_LOGS_NO_SUPPORT:-unset} $*" >>"$S/calls"
+	# the real one writes its state file once the node has joined (tests: `fx/ts-no-state` makes it not join)
+	if [ ! -f "$S/fx/ts-no-state" ]; then
+		for a in "$@"; do
+			case "$a" in --state=*) [ -f "${a#--state=}" ] || echo "state of a tailscale node" >"${a#--state=}" ;; esac
+		done
+	fi
 	exec /bin/sleep 20
 	;;
 dnsmasq)
@@ -29,6 +35,63 @@ node)
 		mv "$rcfile.new" "$rcfile"
 	fi
 	exit "$rc"
+	;;
+uname)
+	echo "Linux"
+	exit 0
+	;;
+id)
+	echo "0"
+	exit 0
+	;;
+hostname)
+	echo "neo-host"
+	exit 0
+	;;
+getent)
+	echo "getent $*" >>"$S/calls"
+	if [ -f "$S/fx/getent-passwd" ]; then cat "$S/fx/getent-passwd"; else echo "$2:x:1000:1000::/home/$2:/bin/bash"; fi
+	exit 0
+	;;
+ip)
+	echo "ip $*" >>"$S/calls"
+	[ "$*" = "route show default" ] && [ -f "$S/fx/ip-route" ] && cat "$S/fx/ip-route"
+	exit 0
+	;;
+nmcli)
+	echo "nmcli $*" >>"$S/calls"
+	case "$*" in
+	"-g GENERAL.CONNECTION device show "*) [ -f "$S/fx/nmcli-conn" ] && cat "$S/fx/nmcli-conn" ;;
+	"-g ipv4.method connection show "*) [ -f "$S/fx/nmcli-method" ] && cat "$S/fx/nmcli-method" ;;
+	"-g IP4.ADDRESS device show "*) [ -f "$S/fx/nmcli-addr" ] && cat "$S/fx/nmcli-addr" ;;
+	"-g IP4.GATEWAY device show "*) [ -f "$S/fx/nmcli-gw" ] && cat "$S/fx/nmcli-gw" ;;
+	"-g IP4.DNS device show "*) [ -f "$S/fx/nmcli-dns" ] && cat "$S/fx/nmcli-dns" ;;
+	esac
+	exit 0
+	;;
+ssh-keygen)
+	echo "ssh-keygen $*" >>"$S/calls"
+	# the bits of a test key are in its blob: RSA2048 / RSA3072
+	file="${*: -1}"
+	case "$(cat "$file")" in *RSA2048*) echo "2048 SHA256:x test (RSA)" ;; *RSA3072*) echo "3072 SHA256:x test (RSA)" ;; *) echo "256 SHA256:x test (ED25519)" ;; esac
+	exit 0
+	;;
+lsinitramfs)
+	echo "lsinitramfs $*" >>"$S/calls"
+	cat "$S/fx/lsinitramfs-$(basename "$1")"
+	exit 0
+	;;
+update-initramfs)
+	echo "update-initramfs $*" >>"$S/calls"
+	exit "$(cat "$S/fx/update-initramfs-rc" 2>/dev/null || echo 0)"
+	;;
+cryptsetup)
+	echo "cryptsetup $*" >>"$S/calls"
+	case "$1" in
+	status) [ -f "$S/fx/cryptsetup-status" ] && cat "$S/fx/cryptsetup-status" ;;
+	luksDump) [ -f "$S/fx/cryptsetup-dump" ] && cat "$S/fx/cryptsetup-dump" ;;
+	esac
+	exit 0
 	;;
 mknod)
 	echo "mknod $*" >>"$S/calls"
