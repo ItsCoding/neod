@@ -43,9 +43,9 @@ fi
 # which the flows view reads) on the runner, and nfsd for the NFS tests, which skip themselves with a reason when it is missing.
 # Only on a CI runner: the script must not load modules on a developer's Linux host.
 if [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
-	for module in br_netfilter nf_conntrack nfsd; do
+	for module in br_netfilter nf_conntrack nfsd nfs nfsv4; do
 		sudo modprobe "$module" 2>&1 | sed "s/^/modprobe $module: /" || true
 	done
 fi
 if in_target test -d /proc/sys/net/bridge; then echo "br_netfilter: /proc/sys/net/bridge is there in the target"; else echo "br_netfilter: /proc/sys/net/bridge is missing in the target (verify.sh will fail the bridge checks)"; fi
-if in_target grep -qw nfsd /proc/filesystems; then echo "NFS: the kernel has nfsd and the NFS client"; else echo "NFS: no nfsd in this kernel, the NFS tests skip with that reason"; fi
+if in_target grep -qw nfsd /proc/filesystems && in_target grep -qw nfs /proc/filesystems; then echo "NFS: the kernel has nfsd and the NFS client"; else echo "NFS: the kernel lacks nfsd or the NFS client, the NFS tests skip with that reason"; fi
