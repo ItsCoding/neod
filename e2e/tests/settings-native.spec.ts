@@ -88,11 +88,15 @@ test("Settings opens its pages from the list on the phone and the bar goes back 
 	await expect(settings.getByText("Account and security")).toHaveCount(0);
 	await settings.getByRole("button", { name: "Back to Settings" }).click();
 	await expect(settings.getByText("Account and security")).toBeVisible();
-	// the groups end with Appearance & Dock and System
+	// the groups end with Appearance & Dock, System and About
 	const hrefs = await settings
 		.locator("[data-href]")
 		.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-href")));
-	expect(hrefs.slice(-2)).toEqual(["/settings/appearance", "/settings/system"]);
+	expect(hrefs.slice(-3)).toEqual([
+		"/settings/appearance",
+		"/settings/system",
+		"/settings/about",
+	]);
 });
 
 test("Backups opens its own app from Settings, and Settings stays where it was", async ({
