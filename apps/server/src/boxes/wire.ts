@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostDrivers } from "@neo/host";
@@ -77,7 +77,7 @@ export function createBoxes(
 	o: BoxesOptions = {},
 ): BoxesParts {
 	const release = o.release ?? runningRelease() ?? d.version;
-	const tmpDir = o.tmpDir ?? join(tmpdir(), `neo-boxes-${process.pid}`);
+	const tmpDir = o.tmpDir ?? join(tmpdir(), "neo-boxes");
 	const packagesDir =
 		o.packagesDir ?? process.env.NEO_PACKAGES_DIR ?? DEFAULT_PACKAGES_DIR;
 	const addresses = async (): Promise<string[]> =>
@@ -129,7 +129,6 @@ export function createBoxes(
 	return {
 		service,
 		async start() {
-			mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
 			await refresh();
 			if (o.mock) seedMockBox(store, d.secrets, d.clock());
 			await service.start();

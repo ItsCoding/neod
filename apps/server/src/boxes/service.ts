@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
 import {
 	BoxConnection,
@@ -301,6 +302,8 @@ export class BoxService {
 		privateKey: string,
 	): BoxTransport & { dispose?(): Promise<void> } {
 		if (this.d.transportFor) return this.d.transportFor(box, privateKey);
+		// the folder of the key files is made when the first transport needs it, so a host with no box has none
+		mkdirSync(this.d.tmpDir, { recursive: true, mode: 0o700 });
 		return sshTransport({
 			address: box.address,
 			port: box.port,
