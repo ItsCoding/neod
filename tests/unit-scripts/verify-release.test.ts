@@ -10,6 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+	NEO_RELEASE,
+	NEO_UPDATE,
+} from "../../packages/shared/src/neo-update.js";
+import { makeReleaseTestKey } from "../support/release-test-key.js";
 
 // scripts/verify-release.mts against the public vectors of apps/server/src/updates/fixtures/minisign2 (made by minisign 2.0.1).
 const REPO = join(import.meta.dirname, "..", "..");
@@ -215,6 +220,68 @@ describe("verify-release.mts", () => {
 		expect(run([]).status).toBe(2);
 		expect(run(["--keys", keys, manifestOf("9.9.9")]).status).toBe(2);
 		expect(run([manifestOf("9.9.9"), sigOf("9.9.9")]).status).toBe(2);
+	});
+
+	test("a manifest with a field the host's schema would refuse is refused even when it is signed (M6 minor m7)", () => {
+		const key = makeReleaseTestKey("node");
+		const dir = join(work, "own-keys");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "own.pub"), key.pubText);
+		const good = JSON.parse(
+			readFileSync(manifestOf("9.9.9"), "utf8"),
+		) as Record<string, unknown>;
+		const check = (over: Record<string, unknown>) => {
+			const manifest = join(work, "own.manifest.json");
+			const fields = { ...good, ...over };
+			writeFileSync(manifest, `${JSON.stringify(fields, null, 2)}\n`);
+			writeFileSync(
+				`${manifest}.minisig2`,
+				key.sign(
+					readFileSync(manifest),
+					`neo-release format=1 channel=${fields.channel} version=${fields.version} arch=${fields.arch} file=${fields.file}`,
+				),
+			);
+			return verify(dir, manifest, `${manifest}.minisig2`);
+		};
+		// the signed manifest as it is passes; each change below is refused with the one sentence
+		expect(check({}).status).toBe(0);
+		for (const over of [
+			{ unpackedBytes: 0 },
+			{ unpackedBytes: 3 * 1_073_741_824 + 1 },
+			{ size: 1_073_741_825 },
+			{ published: "2026-12-20 03:00:00" },
+			{ published: "2026-13-45T03:00:00Z" },
+			{ commit: "0123456" },
+			{ security: "false" },
+			{ minFrom: "1.0" },
+			{ minFrom: "1.0.0-beta.1" },
+			{ migrations: -1 },
+			{ migrations: 1.5 },
+			{ notes: 5 },
+			{ notes: "x".repeat(16_385) },
+		]) {
+			const r = check(over);
+			expect(r.status, JSON.stringify(over).slice(0, 60)).toBe(1);
+			expect(r.err).toBe(
+				"verify-release: the manifest is not a valid release manifest",
+			);
+		}
+	});
+
+	test("the limits of the script are the limits of the host's schema", () => {
+		const text = readFileSync(SCRIPT, "utf8");
+		const limit = (name: string) =>
+			Number(
+				new RegExp(`${name}: ([0-9_ *]+),`)
+					.exec(text)?.[1]
+					?.replaceAll("_", "") ?? "nan",
+			);
+		expect(limit("maxBytes")).toBe(NEO_UPDATE.MAX_BYTES);
+		expect(limit("notesBytes")).toBe(NEO_RELEASE.NOTES_MAX_BYTES);
+		expect(limit("commentBytes")).toBe(NEO_RELEASE.COMMENT_MAX_BYTES);
+		expect(text).toContain(
+			`maxUnpackedBytes: ${NEO_UPDATE.MAX_UNPACKED_BYTES / 1_073_741_824} * 1_073_741_824`,
+		);
 	});
 
 	test("a file over the cap is refused before it is read", () => {

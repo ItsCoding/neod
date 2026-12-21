@@ -116,6 +116,7 @@ jobs:
       - uses: ./.github/actions/sign-release
         with:
           version: ${{ needs.check.outputs.version }}
+          channel: ${{ needs.check.outputs.channel }}
           channels: release beta
           secret-key: ${{ secrets.MINISIGN_SECRET_KEY }}
           password: ${{ secrets.MINISIGN_PASSWORD }}
@@ -126,6 +127,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.check.outputs.version }}
           CHANNEL: ${{ needs.check.outputs.channel }}
+          SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -134,5 +136,5 @@ jobs:
           node scripts/release-tools.mts field --manifest "$prefix.manifest.json" --field notes > "$RUNNER_TEMP/notes.md"
           flags=()
           if [ "$CHANNEL" = beta ]; then flags+=(--prerelease); fi
-          gh release create "$TAG" --verify-tag --title "neod $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
+          gh release create "$TAG" --verify-tag --target "$SHA" --title "neod $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
             "$prefix.tar.gz" "$prefix.manifest.json" "$prefix.manifest.json.minisig2" dist-release/SHA256SUMS

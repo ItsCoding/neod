@@ -132,6 +132,7 @@ jobs:
         if: steps.keys.outputs.have == 'true'
         with:
           version: ${{ needs.check.outputs.version }}
+          channel: nightly
           channels: nightly
           secret-key: ${{ secrets.MINISIGN_NIGHTLY_SECRET_KEY }}
           password: ${{ secrets.MINISIGN_NIGHTLY_PASSWORD }}

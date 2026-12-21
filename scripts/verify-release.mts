@@ -21,11 +21,20 @@ import {
 } from "../apps/server/src/updates/signature.ts";
 import {
 	channelOf,
+	MAX_VERSION_CHARS,
+	PLAIN_VERSION,
 	releaseComment,
 	tarballName,
 } from "../packages/shared/src/release-version.ts";
 
 const MANIFEST_MAX_BYTES = 65_536;
+/** The limits of NeoReleaseManifest; tests/unit-scripts/verify-release.test.ts holds them to the schema. */
+const LIMITS = {
+	maxBytes: 1_073_741_824,
+	maxUnpackedBytes: 3 * 1_073_741_824,
+	notesBytes: 16_384,
+	commentBytes: 192,
+};
 const SIGNATURE_MAX_BYTES = 16_384;
 const FIELDS = [
 	"format",
@@ -131,7 +140,46 @@ if (
 	!/^[a-f0-9]{64}$/.test(sha256) ||
 	typeof size !== "number" ||
 	!Number.isInteger(size) ||
-	size <= 0
+	size <= 0 ||
+	size > LIMITS.maxBytes
+) {
+	fail("the manifest is not a valid release manifest");
+}
+// The rest of what the host's schema (NeoReleaseManifest in packages/shared) demands: a manifest the hosts would refuse must not
+// be signed. This file cannot import that schema (it needs zod, and the publish job installs nothing); a test holds the limits
+// and this check to the schema.
+const {
+	unpackedBytes,
+	published,
+	commit,
+	security,
+	minFrom,
+	migrations,
+	notes,
+} = manifest;
+if (
+	typeof unpackedBytes !== "number" ||
+	!Number.isInteger(unpackedBytes) ||
+	unpackedBytes <= 0 ||
+	unpackedBytes > LIMITS.maxUnpackedBytes ||
+	typeof published !== "string" ||
+	!/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(published) ||
+	Number.isNaN(Date.parse(published)) ||
+	typeof commit !== "string" ||
+	!/^[a-f0-9]{40}$/.test(commit) ||
+	typeof security !== "boolean" ||
+	typeof minFrom !== "string" ||
+	!PLAIN_VERSION.test(minFrom) ||
+	typeof migrations !== "number" ||
+	!Number.isInteger(migrations) ||
+	migrations < 0 ||
+	typeof notes !== "string" ||
+	Buffer.byteLength(notes, "utf8") > LIMITS.notesBytes ||
+	version.length > MAX_VERSION_CHARS ||
+	Buffer.byteLength(
+		releaseComment({ channel: channel as "release", version, arch, file }),
+		"utf8",
+	) > LIMITS.commentBytes
 ) {
 	fail("the manifest is not a valid release manifest");
 }

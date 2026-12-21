@@ -18,6 +18,9 @@ inputs:
   version:
     description: The version of the build (the files are neo-<version>-linux-<arch>.*)
     required: true
+  channel:
+    description: The channel the caller's check job found for this build (the manifest must say exactly this, and its version must be `version`)
+    required: true
   arch:
     description: The architecture of the build
     default: amd64
@@ -50,9 +53,11 @@ runs:
         ARCH: ${{ inputs.arch }}
         DIR: ${{ inputs.dir }}
         CHANNELS: ${{ inputs.channels }}
+        EXPECT_CHANNEL: ${{ inputs.channel }}
       run: |
         set -euo pipefail
         [[ "$VERSION" =~ ^[0-9A-Za-z.-]{1,80}$ ]] || { echo "The version has an unexpected form." >&2; exit 1; }
+        [[ "$EXPECT_CHANNEL" =~ ^(release|beta|nightly)$ ]] || { echo "The channel has an unexpected form." >&2; exit 1; }
         [[ "$ARCH" =~ ^(amd64|arm64)$ ]] || { echo "The arch has an unexpected form." >&2; exit 1; }
         tarball="$DIR/neo-$VERSION-linux-$ARCH.tar.gz"
         manifest="$DIR/neo-$VERSION-linux-$ARCH.manifest.json"
@@ -60,6 +65,10 @@ runs:
         want_sha="$(node scripts/release-tools.mts field --manifest "$manifest" --field sha256)"
         want_size="$(node scripts/release-tools.mts field --manifest "$manifest" --field size)"
         channel="$(node scripts/release-tools.mts field --manifest "$manifest" --field channel)"
+        # What the check job found for the tag is what the manifest must say, before anything is signed.
+        manifest_version="$(node scripts/release-tools.mts field --manifest "$manifest" --field version)"
+        [ "$manifest_version" = "$VERSION" ] || { echo "The manifest is for another version than the one the tag names." >&2; exit 1; }
+        [ "$channel" = "$EXPECT_CHANNEL" ] || { echo "The manifest is for another channel than the one the tag names." >&2; exit 1; }
         got_sha="$(sha256sum "$tarball" | cut -d ' ' -f 1)"
         got_size="$(stat -c %s "$tarball")"
         [ "$got_sha" = "$want_sha" ] || { echo "The tarball does not match the SHA-256 of its manifest." >&2; exit 1; }

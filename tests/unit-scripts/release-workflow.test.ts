@@ -334,6 +334,29 @@ describe("signing", () => {
 		).toBeLessThan(a.indexOf("-S -s"));
 	});
 
+	test("the manifest's version and channel are those the check job found, before signing (M6 minor m1)", () => {
+		const a = code("action").join("\n");
+		const sign = a.indexOf("-S -s");
+		for (const sentence of [
+			"The manifest is for another version than the one the tag names.",
+			"The manifest is for another channel than the one the tag names.",
+		]) {
+			expect(a.indexOf(sentence), sentence).toBeGreaterThan(-1);
+			expect(a.indexOf(sentence), sentence).toBeLessThan(sign);
+		}
+		// both callers hand the action the channel their own check found, never a constant of the other workflow
+		expect(code("release").join("\n")).toContain(
+			"channel: ${{ needs.check.outputs.channel }}",
+		);
+		expect(code("nightly").join("\n")).toContain("channel: nightly");
+	});
+
+	test("the release is created at the tagged commit (M6 minor m2)", () => {
+		const r = code("release").join("\n");
+		expect(r).toContain('--verify-tag --target "$SHA"');
+		expect(r).toContain("SHA: ${{ github.sha }}");
+	});
+
 	test("the build is re-checked against its manifest first", () => {
 		const a = code("action").join("\n");
 		expect(a).toContain("sha256sum");
