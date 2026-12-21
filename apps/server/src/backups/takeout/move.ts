@@ -24,6 +24,7 @@ import {
 } from "../../jobs/service.js";
 import {
 	clearJournal,
+	crossDevice,
 	type FolderEnd,
 	forgetOld,
 	type MoveDeps,
@@ -262,8 +263,17 @@ export class TakeoutMover {
 		return { from, to: next };
 	}
 
-	private plan(from: FolderEnd, to: FolderEnd): Promise<MovePlan> {
-		return planMove({ from, to, deps: this.d.moveDeps });
+	private plan(
+		from: FolderEnd,
+		to: FolderEnd,
+		noRename = false,
+	): Promise<MovePlan> {
+		return planMove({
+			from,
+			to,
+			deps: this.d.moveDeps,
+			...(noRename ? { noRename } : {}),
+		});
 	}
 
 	// ---- preview ----
@@ -483,7 +493,7 @@ export class TakeoutMover {
 
 			go(1, "Copy and check");
 			const renamed = await this.renamedAlready(from, to);
-			const plan = renamed
+			let plan: MovePlan = renamed
 				? ({
 						from,
 						to,
@@ -499,7 +509,7 @@ export class TakeoutMover {
 			if (!renamed) await this.d.prepare(target);
 			// the files belong to whoever runs the worker after the move; a rename keeps the owner, so it is only for folders of one owner
 			// (`planMove`)
-			const writer = plan.sameFs ? plan.from : plan.to;
+			const writerOf = (p: MovePlan) => (p.sameFs ? p.from : p.to);
 			if (plan.sameFs && !renamed)
 				this.put({
 					...this.row(),
@@ -509,13 +519,20 @@ export class TakeoutMover {
 				try {
 					await runMove(
 						plan,
-						await this.moveRun(ctx, image, writer, ctx.signal),
+						await this.moveRun(ctx, image, writerOf(plan), ctx.signal),
 					);
 				} catch (error) {
+					const wasRename = plan.sameFs;
 					// a rename that did not happen leaves nothing to resume
-					if (plan.sameFs && (await this.d.moveDeps.info(from, "")))
+					if (wasRename && (await this.d.moveDeps.info(from, "")))
 						this.put({ ...this.row(), half: null });
-					throw error;
+					if (!(wasRename && crossDevice(error))) throw error;
+					// two mounts of one file system: the rename cannot cross them, so the folder is copied (and checked) instead
+					plan = await this.plan(from, to, true);
+					await runMove(
+						plan,
+						await this.moveRun(ctx, image, writerOf(plan), ctx.signal),
+					);
 				}
 
 			go(2, "Switch the folder");

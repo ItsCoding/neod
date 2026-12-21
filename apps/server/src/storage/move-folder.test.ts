@@ -108,6 +108,74 @@ describe("planMove", () => {
 		expect(other.sameFs).toBe(false);
 	});
 
+	it("is a rename only inside one mount, whatever the file system ids say", async () => {
+		// two shares of one NAS volume can show one device id: they are still two mounts, and a rename across them is EXDEV
+		const other: FolderEnd = {
+			...share("/mnt/neo/private/new/iCloud"),
+			share: "private",
+		};
+		const across = await planMove({ from, to: other, deps: fakeDeps({}) });
+		expect(across.sameFs).toBe(false);
+		expect(across.freeBytes).toBeGreaterThan(0);
+		const home = (path: string): FolderEnd => ({
+			kind: "home",
+			path,
+			owner: "login",
+		});
+		const local = (path: string): FolderEnd => ({
+			kind: "local",
+			path,
+			owner: "neo",
+		});
+		// the same dev for a home folder and a share, or a share and a local folder: copy
+		const mixed = await planMove({
+			from: home("/home/user/old/iCloud"),
+			to: { ...share("/mnt/neo/nas/new/iCloud"), owner: "login" },
+			deps: fakeDeps({}),
+		});
+		expect(mixed.sameFs).toBe(false);
+		const toLocal = await planMove({
+			from,
+			to: local("/srv/data/new/iCloud"),
+			deps: fakeDeps({}),
+		});
+		expect(toLocal.sameFs).toBe(false);
+		// one share, the home folder, and the local folders of one file system are renames
+		const inHome = await planMove({
+			from: home("/home/user/old/iCloud"),
+			to: home("/home/user/new/iCloud"),
+			deps: fakeDeps({}),
+		});
+		expect(inHome.sameFs).toBe(true);
+		const inLocal = await planMove({
+			from: local("/srv/data/old/iCloud"),
+			to: local("/srv/data/new/iCloud"),
+			deps: fakeDeps({}),
+		});
+		expect(inLocal.sameFs).toBe(true);
+		// a share end without a share name is never trusted to be the same share
+		const unnamed = (path: string): FolderEnd => ({
+			kind: "share",
+			path,
+			owner: "neo",
+			share: null,
+		});
+		const nameless = await planMove({
+			from: unnamed("/mnt/neo/nas/old/iCloud"),
+			to: unnamed("/mnt/neo/nas/new/iCloud"),
+			deps: fakeDeps({}),
+		});
+		expect(nameless.sameFs).toBe(false);
+		// and a rename that failed with EXDEV is planned as a copy
+		const noRename = await planMove({
+			from,
+			to,
+			deps: fakeDeps({}),
+			noRename: true,
+		});
+		expect(noRename.sameFs).toBe(false);
+	});
+
 	it("is a copy, never a rename, between a folder of the login user and one of neod's", async () => {
 		const login: FolderEnd = { ...to, owner: "login" };
 		const mixed = await planMove({ from, to: login, deps: fakeDeps({}) });

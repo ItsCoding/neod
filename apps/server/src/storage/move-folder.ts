@@ -158,10 +158,26 @@ const renameRoot = (from: FolderEnd, to: FolderEnd): string | null => {
 	return root.split("/").length >= 3 ? root : null;
 };
 
+/**
+ * Whether two ends are in one mount, the only place where a rename can work. The same device id is not enough: two shares of one NAS
+ * volume can show one id (the NFS client shares the superblock) and are still two mount points, and `rename(2)` across them is EXDEV.
+ * So: both in the home folder, both on one share, or both local (one file system by id; a bind mount that still splits them is
+ * caught when the rename fails, see `crossDevice`).
+ */
+const oneMount = (a: FolderEnd, b: FolderEnd): boolean =>
+	a.kind === b.kind &&
+	(a.kind !== "share" || (a.share != null && a.share === b.share));
+
+/** The worker's rename ended with EXDEV: the two folders are not in one mount after all, so the move is a copy. */
+export const crossDevice = (error: unknown): boolean =>
+	error instanceof MoveFailed && error.code === "cross_device";
+
 export interface PlanOptions {
 	from: FolderEnd;
 	to: FolderEnd;
 	deps: MoveDeps;
+	/** Never plan the one-rename route (a rename of these two failed with EXDEV): copy. */
+	noRename?: boolean;
 	/** What goes where; the whole folder when absent. */
 	pieces?: Piece[];
 	transforms?: Transform[];
@@ -218,8 +234,10 @@ export async function planMove(o: PlanOptions): Promise<MovePlan> {
 	const here = whole ? await deps.space(from).catch(() => null) : null;
 	const root = renameRoot(from, to);
 	const sameFs =
+		o.noRename !== true &&
 		pieces === WHOLE &&
 		whole !== null &&
+		oneMount(from, to) &&
 		here !== null &&
 		here.dev === there.dev &&
 		root !== null &&

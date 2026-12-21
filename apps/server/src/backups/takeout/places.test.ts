@@ -54,6 +54,8 @@ let homeDown: boolean;
 let free: { total: number; free: number };
 let icloudHome: string[];
 let sameDisk: boolean;
+/** The next rename (a `/space` container) ends with EXDEV, as a rename across two mounts of one file system does. */
+let exdevOnRename: boolean;
 let stopAfter: number | null;
 let seen: { mode: number; group: number }[];
 let icloudArchive: IcloudArchive | null;
@@ -126,6 +128,7 @@ beforeEach(() => {
 	free = { total: 1000 * GiB, free: 900 * GiB };
 	icloudHome = [];
 	sameDisk = true;
+	exdevOnRename = false;
 	stopAfter = null;
 	seen = [];
 	icloudArchive = null;
@@ -216,6 +219,17 @@ beforeEach(() => {
 		if (job && spec.labels["dev.neo.takeout"] === "1") {
 			const info = statSync(job);
 			seen.push({ mode: info.mode & 0o7777, group: info.gid });
+		}
+		if (exdevOnRename && spec.mounts.some((m) => m.target === "/space")) {
+			exdevOnRename = false;
+			spec.onLine(
+				JSON.stringify({
+					event: "error",
+					code: "cross_device",
+					detail: "mock",
+				}),
+			);
+			return { code: 1 };
 		}
 		// a test that stops a move after some files: it says how many, and the job is cancelled when they are copied
 		if (stopAfter !== null && spec.mounts.some((m) => m.target === "/from")) {
@@ -643,6 +657,62 @@ describe("Move... for the copy", () => {
 			share: "nas",
 			folder: "G/two",
 		});
+	});
+
+	it("is a copy between two shares, also when both show one file system id", async () => {
+		await takeout.createFolder(legacySource);
+		put(local("google", PART), "zip");
+		await takeout.createFolder({
+			place: "share",
+			share: "nas",
+			folder: "G/one",
+		});
+		await takeout.setFolders({
+			source: legacySource,
+			archive: { place: "share", share: "nas", folder: "G/one" },
+		});
+		await finished(takeout.import());
+		const to = { place: "share", share: "private", folder: "G/one" } as const;
+		expect((await mover().preview({ archive: to })).sameFs).toBe(false);
+		specs = [];
+		expect((await start(to)).state).toBe("succeeded");
+		expect(specs.some((s) => s.mounts.some((m) => m.target === "/space"))).toBe(
+			false,
+		);
+		expect(
+			existsSync(join(base, "mnt", "private", "G", "one", ".neo-takeout")),
+		).toBe(true);
+	});
+
+	it("falls back to a copy when a planned rename ends with EXDEV", async () => {
+		await takeout.createFolder(legacySource);
+		put(local("google", PART), "zip");
+		await takeout.createFolder({
+			place: "share",
+			share: "nas",
+			folder: "G/one",
+		});
+		await takeout.setFolders({
+			source: legacySource,
+			archive: { place: "share", share: "nas", folder: "G/one" },
+		});
+		await finished(takeout.import());
+		specs = [];
+		exdevOnRename = true;
+		const view = await start({ place: "share", share: "nas", folder: "G/two" });
+		expect(view.state).toBe("succeeded");
+		expect(
+			specs.filter((s) => s.mounts.some((m) => m.target === "/space")),
+		).toHaveLength(1);
+		expect(existsSync(nas("G", "two", ".neo-takeout"))).toBe(true);
+		// copied, so the old folder is kept beside itself
+		expect(readdirSync(nas("G")).some((n) => n.startsWith("_old-"))).toBe(true);
+		expect(store.state().settings?.archive).toEqual({
+			place: "share",
+			share: "nas",
+			folder: "G/two",
+		});
+		expect(mover().state().undo).not.toBeNull();
 	});
 
 	it("undoes the move: the old folder gets its name back, the stored folder too, the new copy stays", async () => {

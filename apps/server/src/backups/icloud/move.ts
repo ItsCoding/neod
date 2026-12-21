@@ -42,6 +42,7 @@ import { isFinal } from "../../jobs/store.js";
 import type { StackService } from "../../stacks/service.js";
 import {
 	clearJournal,
+	crossDevice,
 	type Fingerprint,
 	type FolderEnd,
 	fingerprint,
@@ -481,11 +482,12 @@ export class ICloudMover {
 		];
 	}
 
-	private plan(leg: Leg): Promise<MovePlan> {
+	private plan(leg: Leg, noRename = false): Promise<MovePlan> {
 		return planMove({
 			from: leg.from,
 			to: leg.to,
 			deps: this.d.moveDeps,
+			...(noRename ? { noRename } : {}),
 			...(leg.pieces ? { pieces: leg.pieces, transforms: leg.transforms } : {}),
 		});
 	}
@@ -943,25 +945,34 @@ export class ICloudMover {
 							results.push({ leg, mode: "rename" });
 							continue;
 						}
-						const plan = await this.plan(leg);
+						let plan = await this.plan(leg);
 						await this.d.prepare(leg.target);
 						// the files belong to whoever runs the worker after the move; a rename keeps the owner, so it is only for
 						// folders of one owner (`planMove`)
-						const owned = plan.sameFs
-							? [plan.from]
-							: [{ ...plan.to, owner: writer }];
+						const ownedBy = (p: MovePlan) =>
+							p.sameFs ? [p.from] : [{ ...p.to, owner: writer }];
 						if (plan.sameFs)
 							this.setHalf([
 								...this.half(),
 								{ from: leg.from.path, to: leg.to.path },
 							]);
 						try {
-							await runMove(plan, await this.moveRun(ctx, image, owned));
+							await runMove(
+								plan,
+								await this.moveRun(ctx, image, ownedBy(plan)),
+							);
 						} catch (error) {
+							const renamed = plan.sameFs;
 							// a rename that did not happen leaves nothing to resume
-							if (plan.sameFs && (await this.d.moveDeps.info(leg.from, "")))
+							if (renamed && (await this.d.moveDeps.info(leg.from, "")))
 								this.dropHalf(leg);
-							throw error;
+							if (!(renamed && crossDevice(error))) throw error;
+							// two mounts of one file system: the rename cannot cross them, so the folder is copied (and checked) instead
+							plan = await this.plan(leg, true);
+							await runMove(
+								plan,
+								await this.moveRun(ctx, image, ownedBy(plan)),
+							);
 						}
 						results.push({ leg, mode: plan.sameFs ? "rename" : "copy" });
 					}

@@ -59,6 +59,8 @@ let containers: ContainerRecord[];
 let sameDisk: boolean;
 let stopAfter: number | null;
 let breakAside: boolean;
+/** The next rename (a `/space` container) ends with EXDEV, as a rename across two mounts of one file system does. */
+let exdevOnRename: boolean;
 /** What the stack and the worker did, in the order it happened: `stack save`, `worker rename`, `worker back`, ... */
 let events: string[];
 /** Every `/space` container (the one rename) after this many fail to start, or never when null. */
@@ -233,6 +235,7 @@ async function setup() {
 	sameDisk = true;
 	stopAfter = null;
 	breakAside = false;
+	exdevOnRename = false;
 	events = [];
 	breakRenameAfter = null;
 	holdRenameBack = null;
@@ -323,6 +326,17 @@ async function setup() {
 		// the container that renames the old folder cannot start
 		if (breakAside && spec.mounts.some((m) => m.target === "/parent"))
 			return { code: 125 };
+		if (exdevOnRename && spec.mounts.some((m) => m.target === "/space")) {
+			exdevOnRename = false;
+			spec.onLine(
+				JSON.stringify({
+					event: "error",
+					code: "cross_device",
+					detail: "mock",
+				}),
+			);
+			return { code: 1 };
+		}
 		if (spec.mounts.some((m) => m.target === "/space")) {
 			const seen = specs.filter((s) =>
 				s.mounts.some((m) => m.target === "/space"),
@@ -705,6 +719,57 @@ describe("moving Photos on one file system", () => {
 			readFileSync(nas("Pictures", "iCloud", "2026", "p.jpg"), "utf8"),
 		).toBe("picture");
 		expect(stored().photos).toMatchObject({ folder: "Pictures/iCloud" });
+	});
+
+	it("is a copy, not a rename, between two shares whose file system id is the same (two mounts of one NAS volume)", async () => {
+		// the fake disk id is the same everywhere (`sameDisk`), as the NFS client shows it for two exports of one volume
+		const preview = await mover().preview({
+			part: "photos",
+			photos: { place: "share", share: "private", folder: "Pictures/iCloud" },
+		});
+		expect(preview.legs[0]?.sameFs).toBe(false);
+		const view = await start({
+			part: "photos",
+			photos: { place: "share", share: "private", folder: "Pictures/iCloud" },
+		});
+		expect(view.state).toBe("succeeded");
+		expect(specs.some((s) => s.mounts.some((m) => m.target === "/space"))).toBe(
+			false,
+		);
+		expect(
+			readFileSync(private_("Pictures", "iCloud", "2026", "p.jpg"), "utf8"),
+		).toBe("picture");
+		expect(mover().state().undo?.kept).toHaveLength(1);
+	});
+
+	it("falls back to a copy when a planned rename ends with EXDEV; nothing is left half done", async () => {
+		exdevOnRename = true;
+		const view = await start({
+			part: "photos",
+			photos: { place: "share", share: "nas", folder: "Pictures/Mine" },
+		});
+		expect(view.state).toBe("succeeded");
+		// the rename was tried once, then the folder was copied and checked
+		expect(
+			specs.filter((s) => s.mounts.some((m) => m.target === "/space")),
+		).toHaveLength(1);
+		expect(specs.some((s) => s.mounts.some((m) => m.target === "/from"))).toBe(
+			true,
+		);
+		expect(readFileSync(nas("Pictures", "Mine", "2026", "p.jpg"), "utf8")).toBe(
+			"picture",
+		);
+		// the old folder stays beside itself under its new name, the settings follow, and no half-done rename is remembered
+		expect(
+			readdirSync(nas("Pictures")).some((n) => /^_old-\d{8}-iCloud/.test(n)),
+		).toBe(true);
+		expect(stored().photos).toMatchObject({ folder: "Pictures/Mine" });
+		const row = db.$client
+			.prepare("select value from setting where key = 'storage.move.icloud'")
+			.get() as { value: string };
+		expect(JSON.parse(row.value).half ?? null).toBeNull();
+		expect(mover().state().undo).toMatchObject({ canUndo: true });
+		expect(mover().state().undo?.kept).toHaveLength(1);
 	});
 });
 
