@@ -47,6 +47,12 @@ describe("what a bind mount may be (server side)", () => {
 		).toMatch(/project folders/);
 		expect(bindProblem(join(base, "stacksfoo"), env())).toBeNull();
 	});
+
+	test("a folder in the home is refused with the true reason: neod cannot read /home, it is not a missing folder", () => {
+		for (const p of ["/home/user/Pictures", "/home/user", "/home"])
+			expect(bindProblem(p, env()), p).toMatch(/cannot read \/home/);
+		expect(bindProblem("/homework/x", env())).not.toMatch(/cannot read/);
+	});
 });
 
 describe("neod's own places are refused by the same rule as the compose file's (RB3 I1)", () => {
