@@ -2201,3 +2201,43 @@ export const stackOrigin = sqliteTable("stack_origin", {
 	compose: text("compose").notNull(),
 	installedAt: integer("installed_at").notNull(),
 });
+
+// ---- Boxes (a second server that this panel runs) ----
+
+/** An adopted box. The row is written only after the box said hello; its private keys are in the secret store. */
+export const box = sqliteTable("box", {
+	/** `box-` plus 8 hex digits; the id of the adoption it came from. */
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	color: text("color").notNull(),
+	address: text("address").notNull(),
+	port: integer("port").notNull(),
+	/** The pinned host key, `ssh-ed25519 AAAA...`. */
+	hostKey: text("host_key").notNull(),
+	/** The hash the agent sends as its machine id (never the machine id itself). */
+	machineId: text("machine_id").notNull(),
+	/** For Wake-on-LAN. */
+	mac: text("mac"),
+	release: text("release"),
+	terminalEnabled: integer("terminal_enabled", { mode: "boolean" })
+		.notNull()
+		.default(true),
+	createdAt: integer("created_at").notNull(),
+	lastSeenAt: integer("last_seen_at"),
+});
+
+/** The one-time offer of a command that turns a host into a box. Only the hash of the secret is kept. */
+export const boxAdoption = sqliteTable("box_adoption", {
+	id: text("id").primaryKey(),
+	secretHash: text("secret_hash").notNull(),
+	expiresAt: integer("expires_at").notNull(),
+	usedAt: integer("used_at"),
+	name: text("name").notNull(),
+	color: text("color").notNull(),
+	controlPublic: text("control_public").notNull(),
+	terminalPublic: text("terminal_public").notNull(),
+	/** `waiting`, `installing`, `connecting`, `done` or `failed`; `expired` is read from `expiresAt`. */
+	state: text("state").notNull().default("waiting"),
+	failure: text("failure"),
+	createdAt: integer("created_at").notNull(),
+});
