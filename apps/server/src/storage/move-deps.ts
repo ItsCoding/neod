@@ -17,7 +17,7 @@ const SYSTEM = new Set(["lost+found", "#recycle", "@eaDir", ".Trash-1000"]);
 
 /** The part of the file service the move needs; the real service has it. */
 export interface HomeFiles {
-	count(path: string): Promise<FileCount>;
+	count?: (path: string) => Promise<FileCount>;
 	statfs(path: string): Promise<FileFsStats>;
 	list(path: string): Promise<{ entries: { name: string }[] }>;
 }
@@ -66,6 +66,8 @@ export function createMoveDeps(o: MoveDepsOptions): MoveDeps {
 				const files = home();
 				try {
 					const names = (await files.list(path)).entries;
+					if (!files.count)
+						throw new Error("The home folder cannot be sized here");
 					const [count, fs] = await Promise.all([
 						files.count(path),
 						files.statfs(path),

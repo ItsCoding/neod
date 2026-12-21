@@ -29,6 +29,7 @@ import type { Announcer } from "./announce.js";
 import { assertICloudFree } from "./driver.js";
 import { immichTargets, isImmich } from "./immich.js";
 import { codeFile, ICLOUD_LABEL, stateFile } from "./jobs.js";
+import type { ICloudMover } from "./move.js";
 import {
 	checkArchive,
 	checkTarget,
@@ -73,6 +74,9 @@ const invalid = (error: unknown): never => {
 };
 
 export class ICloudService {
+	/** "Move..." of the folders; set by the wiring (it needs the service's checks). */
+	move: ICloudMover | undefined;
+
 	constructor(private readonly d: ICloudServiceDeps) {}
 
 	// ---- reading ----
@@ -279,6 +283,37 @@ export class ICloudService {
 			part,
 			target.place === "home",
 		).catch(invalid);
+	}
+
+	/**
+	 * The new folder of a move is there, and fit to be written: a share is mounted, the folder is not in the backup repository's folder
+	 * or around the Google Photos import, what is missing of it is made (on a share by a job as neo, in the home folder as the login
+	 * user). Whether it is empty is the move's to say: a stopped move leaves files in it, and goes on.
+	 */
+	async prepareTarget(target: ICloudTarget): Promise<void> {
+		if (target.place === "share") {
+			await this.shareUp(target.share);
+			const place = await targetPlace(this.d.paths, target);
+			const repository = await this.d.repositoryDir();
+			if (repository && overlaps(place.path, repository))
+				throw new NeoError(
+					"INVALID",
+					"The archive cannot be in the folder of the backup repository",
+				);
+			this.notBesideTakeout(place.path);
+			await this.folderJob(
+				{ share: target.share, folder: target.folder },
+				false,
+			);
+			return;
+		}
+		const home = this.d.paths.home;
+		if (!home)
+			throw new NeoError(
+				"UNAVAILABLE",
+				"The home folder is not available on this host",
+			);
+		await home.targets.prepare(target.folder).catch(invalid);
 	}
 
 	/**

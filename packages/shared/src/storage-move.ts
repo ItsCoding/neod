@@ -74,8 +74,11 @@ export const ICloudMoveStack = z.strictObject({
 	container: z.string().max(128),
 	/** The stack (compose project) the container belongs to; null: not a stack of this panel. */
 	stack: z.string().max(100).nullable(),
-	/** `auto`: neod makes a new revision and deploys it after the owner agrees; `manual`: the owner changes the file and presses Done. */
-	mode: z.enum(["auto", "manual"]),
+	/**
+	 * `auto`: neod makes a new revision and deploys it after the owner agrees; `manual`: the owner changes the file and presses Done;
+	 * `none`: the container sees the new folder already, only the library's import path may change.
+	 */
+	mode: z.enum(["auto", "manual", "none"]),
 	why: z.string().max(300).nullable(),
 	oldLine: z.string().max(700).nullable(),
 	newLine: z.string().max(700),

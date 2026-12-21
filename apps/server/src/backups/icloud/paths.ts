@@ -111,7 +111,9 @@ const MS = 8000;
  */
 export interface HomeAccess {
 	targets: Pick<HomeTargets, "home" | "prepare" | "check">;
-	files: Pick<FilesService, "list" | "statfs">;
+	/** `count` sizes a folder for a move; the real service has it. */
+	files: Pick<FilesService, "list" | "statfs"> &
+		Partial<Pick<FilesService, "count">>;
 	/** The mock host: where the file helper's folders really are (its answers are paths of a folder tree of its own). */
 	hostPath?: (path: string) => string;
 }

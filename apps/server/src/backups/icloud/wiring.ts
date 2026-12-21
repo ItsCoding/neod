@@ -9,6 +9,8 @@ import {
 import type { Db } from "../../db/open.js";
 import type { JobImpl, JobService } from "../../jobs/service.js";
 import type { SecretStore } from "../../secrets/store.js";
+import { createMoveDeps } from "../../storage/move-deps.js";
+import { fsReader, type MoveDeps } from "../../storage/move-folder.js";
 import type { StorageService } from "../../storage/service.js";
 import type { ItemsService } from "../items/service.js";
 import {
@@ -27,6 +29,7 @@ import {
 	userOfProcess,
 } from "./jobs.js";
 import { mockICloudRunOnce } from "./mock-worker.js";
+import { ICloudMover, type StackOps } from "./move.js";
 import { DEFAULT_ROOTS, type HomeAccess, type PathDeps } from "./paths.js";
 import { groupId, type RunFolderDeps } from "./run-folders.js";
 import { ICloudService } from "./service.js";
@@ -61,6 +64,12 @@ export interface ICloudWiring {
 		statfs?: NonNullable<PathDeps["statfs"]>;
 		systemPaths?: string[];
 	};
+	/** The stacks service, for the change of Immich's stack when Photos move. Absent: such a change is made by hand. */
+	stacks?: StackOps;
+	/** Tests: what is looked at before a move (the sizes, the room, whether two folders are on one file system). */
+	moveDeps?: (real: MoveDeps) => MoveDeps;
+	/** Where the journals of moves are kept; `/var/lib/neo/storage-move` by default. */
+	moveRoot?: string;
 	/** Tests: the folders of the Google Photos import (its Takeout and its copy), instead of those the import has stored. */
 	takeoutFolders?: () => string[];
 	/** Waits of a scheduled run that found Apple or the network down (tests shorten them). */
@@ -154,7 +163,7 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 					)
 				: [];
 		});
-	return new ICloudService({
+	const service = new ICloudService({
 		account,
 		jobs: w.jobs,
 		paths,
@@ -165,4 +174,38 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 		repositoryDir: w.repositoryDir,
 		announce: w.announce,
 	});
+	const journalRoot = w.moveRoot ?? MOVE_ROOT;
+	service.move = new ICloudMover({
+		db: w.db,
+		clock: w.clock,
+		account,
+		jobs: w.jobs,
+		paths,
+		folders,
+		docker: w.docker,
+		storage: w.storage,
+		stacks: w.stacks,
+		moveDeps: (w.moveDeps ?? ((real: MoveDeps) => real))(
+			createMoveDeps({ home: paths.home?.files, journalRoot }),
+		),
+		reader: fsReader,
+		journalRoot,
+		prepare: (target) => service.prepareTarget(target),
+		today: () => today(w.zone(), w.clock()),
+	});
+	return service;
+}
+
+/** The journals of moves: neod's own state, below its state folder (not a fixed path of anybody else's). */
+export const MOVE_ROOT = "/var/lib/neo/storage-move";
+
+/** `YYYYMMDD` of an instant in a time zone. */
+export function today(zone: string, at: number): string {
+	const parts = new Intl.DateTimeFormat("en-CA", {
+		timeZone: zone,
+		year: "numeric",
+		month: "2-digit",
+		day: "2-digit",
+	}).format(at);
+	return parts.replaceAll("-", "");
 }

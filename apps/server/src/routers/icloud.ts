@@ -6,6 +6,11 @@ import {
 	ICloudFoldersInput,
 	ICloudImmichTarget,
 	ICloudImmichTargetsInput,
+	ICloudMoveInput,
+	ICloudMovePanelServerInput,
+	ICloudMovePreview,
+	ICloudMoveStartInput,
+	ICloudMoveState,
 	ICloudPasswordInput,
 	ICloudSuggestions,
 	ICloudUpdateInput,
@@ -45,6 +50,13 @@ const audit = (ctx: Context, action: string) =>
 		target: "icloud",
 		ip: ctx.ip,
 	});
+
+/** "Move..." of the folders: what the move needs is wired with the account. */
+function moverOf(ctx: Context) {
+	const mover = icloudOf(ctx).move;
+	if (!mover) throw new NeoError("UNAVAILABLE", NEEDS);
+	return mover;
+}
 
 const ok = { ok: true as const };
 
@@ -129,6 +141,68 @@ export const icloudRouter = router({
 		.input(ICloudImmichTargetsInput)
 		.output(z.array(ICloudImmichTarget))
 		.query(({ ctx, input }) => icloudOf(ctx).immichTargets(input)),
+
+	/**
+	 * Move the folders of the archive (docs/icloud-backup.md). The preview changes nothing; starting, "I moved it" (a move in the NAS
+	 * panel), "Done" (Immich's stack changed by hand), what a NAS is and the undo are confirmed again.
+	 */
+	move: router({
+		preview: authedProcedure
+			.input(ICloudMoveInput)
+			.output(ICloudMovePreview)
+			.query(({ ctx, input }) => moverOf(ctx).preview(input)),
+
+		start: criticalProcedure
+			.input(ICloudMoveStartInput)
+			.output(ItemJob)
+			.mutation(async ({ ctx, input }) => {
+				const started = await moverOf(ctx).start(input);
+				audit(ctx, "move");
+				return started;
+			}),
+
+		panelDone: criticalProcedure.output(Ok).mutation(({ ctx }) => {
+			moverOf(ctx).panelDone();
+			audit(ctx, "move-panel-done");
+			return ok;
+		}),
+
+		stackDone: criticalProcedure.output(Ok).mutation(({ ctx }) => {
+			moverOf(ctx).stackDone();
+			audit(ctx, "move-stack-done");
+			return ok;
+		}),
+
+		/** What kind of NAS a server is, said once (neod never asks the NAS). */
+		setPanel: criticalProcedure
+			.input(ICloudMovePanelServerInput)
+			.output(Ok)
+			.mutation(({ ctx, input }) => {
+				moverOf(ctx).setPanel(input.server, input.kind);
+				audit(ctx, "move-nas");
+				return ok;
+			}),
+
+		undo: criticalProcedure.output(Ok).mutation(async ({ ctx }) => {
+			await moverOf(ctx).undo();
+			audit(ctx, "move-undo");
+			return ok;
+		}),
+
+		state: authedProcedure.output(ICloudMoveState).query(({ ctx }) => {
+			requirePanelSession(ctx);
+			return (
+				icloudOf(ctx).move?.state() ?? {
+					jobId: null,
+					phase: null,
+					waiting: null,
+					panel: [],
+					error: null,
+					undo: null,
+				}
+			);
+		}),
+	}),
 
 	/** The folders offered to a new connection: Drive in the home folder, Photos on the Home share (see the storage layout). */
 	suggestions: authedProcedure

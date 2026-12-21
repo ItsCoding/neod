@@ -9,7 +9,7 @@ import {
 import { access, readdir, rm } from "node:fs/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import {
@@ -84,6 +84,7 @@ import { FakeDatabases } from "./backups/dumps/mock-databases.js";
 import { localDumpTransport } from "./backups/dumps/transport.js";
 import { BackupService } from "./backups/engine.js";
 import { createAnnouncer } from "./backups/icloud/announce.js";
+import { stackOpsOf } from "./backups/icloud/move.js";
 import { keptWorkerImages } from "./backups/icloud/pinned.js";
 import { wireICloud } from "./backups/icloud/wiring.js";
 import { attachItemsNotify } from "./backups/items/notify.js";
@@ -1260,8 +1261,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					}
 				: {}),
 			layout: () => readLayout(deps.db, hostname),
+			// Immich's stack changes with the folder of the Photos when they move
+			...(stacks ? { stacks: stackOpsOf(stacks) } : {}),
 			...(process.env.NEO_HOST === "mock"
 				? {
+						moveRoot: join(
+							process.env.NEO_ICLOUD_ROOT
+								? dirname(process.env.NEO_ICLOUD_ROOT)
+								: tmpdir(),
+							"storage-move",
+						),
 						mock: {
 							localRoot: process.env.NEO_ICLOUD_ROOT,
 							takeoutLocalRoot: process.env.NEO_TAKEOUT_ROOT,

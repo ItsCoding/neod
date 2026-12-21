@@ -75,6 +75,9 @@ export function assertICloudFree(
 		jobs.activeParams("icloud.test").length > 0
 	)
 		throw new NeoError("CONFLICT", "busy: iCloud is being copied or tested");
+	// the folders are being moved: a scheduled run waits ("busy:"), it does not start in the middle of a move
+	if (jobs.activeParams("icloud.move").length > 0)
+		throw new NeoError("CONFLICT", "busy: the iCloud folders are being moved");
 	// a Google Photos repair writes into this archive (sidecars, `.neo/overrides.json`): two writers of one folder never run together
 	if (
 		jobs.activeParams("takeout.apply").length > 0 ||
