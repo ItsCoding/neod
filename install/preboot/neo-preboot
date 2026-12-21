@@ -558,6 +558,8 @@ check_json_ok() { # version -> true|false
 inputs_hash() {
 	local f
 	{
+		# the step of an in-place encryption: the image of an encrypted host drops the set-password mode and the in-place tools when it ends
+		printf 'inplace-step %s\n' "$(ip_step)"
 		for f in "$PB_DIR/authorized_keys" "$PB_DIR/net.env" "$UNLOCK_TLS/cert.pem" "$UNLOCK_TLS/key.pem" "$PB_DIR/ts-unlock/tailscaled.state" \
 			"$UNLOCK_DNS/lan.conf" "$UNLOCK_DNS/ts.conf" "$PB_CONF" "$IP_CONF" "$NODE" \
 			/etc/initramfs-tools/hooks/neo-preboot /etc/initramfs-tools/scripts/init-premount/neo-preboot \

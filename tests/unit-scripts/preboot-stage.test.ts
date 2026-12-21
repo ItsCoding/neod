@@ -162,9 +162,17 @@ describe("stage 80 on a host that is not encrypted", () => {
 		expect(
 			mode(root, "etc/systemd/system/neo-preboot-inplace-finish.service"),
 		).toBe(0o644);
+		// the background pass: its script and unit are installed everywhere, the unit is enabled and skipped without resume.key
+		expect(mode(root, "usr/local/lib/neo/preboot/reencrypt-run.sh")).toBe(
+			0o755,
+		);
+		expect(mode(root, "etc/systemd/system/neo-preboot-reencrypt.service")).toBe(
+			0o644,
+		);
 		expect(r.calls).toEqual([
 			"systemctl daemon-reload",
 			"systemctl enable neo-preboot-inplace-finish.service",
+			"systemctl enable neo-preboot-reencrypt.service",
 		]);
 		expect(r.stdout).toContain("this host is not encrypted");
 	});
@@ -175,9 +183,10 @@ describe("stage 80 on a host that is not encrypted", () => {
 		expect(r.calls.some((c) => c.startsWith("apt-get"))).toBe(false);
 		expect(existsSync(join(r.root, "etc/initramfs-tools/conf.d"))).toBe(false);
 		expect(existsSync(join(r.root, "etc/dropbear"))).toBe(false);
-		// only the finish service of the /boot split is enabled (dormant without the step record); the refresh units are not
+		// only the finish service of the /boot split and the background pass are enabled (both dormant: no step record, no resume.key); the refresh units are not
 		expect(r.calls.filter((c) => c.includes("enable"))).toEqual([
 			"systemctl enable neo-preboot-inplace-finish.service",
+			"systemctl enable neo-preboot-reencrypt.service",
 		]);
 	});
 

@@ -197,6 +197,7 @@ REQUIRED=(
   install/preboot/inplace-lib.sh
   install/preboot/inplace-journal.sh
   install/preboot/inplace-boot.sh
+  install/preboot/reencrypt-run.sh
   install/preboot/neo-preboot
   install/preboot/allow-list.txt
   install/preboot/hooks/neo-preboot
@@ -211,6 +212,7 @@ REQUIRED=(
   install/preboot/units/neo-preboot-refresh.path
   install/preboot/units/neo-preboot-refresh.timer
   install/preboot/units/neo-preboot-inplace-finish.service
+  install/preboot/units/neo-preboot-reencrypt.service
   app/dist/preboot/main.js
   app/dist/preboot/page-main.js
   app/dist/preboot/ssh-menu-main.js

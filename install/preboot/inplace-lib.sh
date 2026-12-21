@@ -414,8 +414,23 @@ cmd_inplace_finish() {
 	case "$step" in
 	split-done) ip_finish_split ;;
 	split-finished) ip_cleanup_old_boot ;;
+	encrypt-running) ip_finish_pass ;;
 	*) return 0 ;;
 	esac
+}
+
+# After a restart: the pass ended and the finish was cut before the step record (the password is gone from memory with the restart, so only the steps
+# that need none are left). While the pass is unfinished, or while resume.key is there, the unit does it all and this does nothing.
+ip_finish_pass() {
+	local dev dump
+	[ ! -s "$(p "$PB_RUN/resume.key")" ] || return 0
+	[ -f "$(p "$PB_CONF")" ] || return 0
+	dev="$(p "/dev/disk/by-partuuid/$(conf_value partUuid)")"
+	dump="$(cryptsetup luksDump "$dev" 2>/dev/null || true)"
+	case "$dump" in *'Version:'*) ;; *) return 0 ;; esac
+	case "$dump" in *online-reencrypt*) return 0 ;; esac
+	conv_say "the background pass had ended: finishing what was left"
+	"$PB_LIB_DIR/reencrypt-run.sh" tail || conv_warn "the finish of the in-place encryption is not complete; see above"
 }
 
 # ============================================================ step 2: encrypt
@@ -495,6 +510,75 @@ cmd_inplace_cancel() {
 	conv_say "the encryption request is cancelled; the disk was not touched"
 }
 
+# ============================================================ the background pass: status, pause, resume
+
+IP_PASS_UNIT=neo-preboot-reencrypt.service
+
+# the progress of this boot (/run), else the copy that survived the restart
+ip_progress_file() {
+	local f
+	for f in "$(p "$PB_RUN/reencrypt.json")" "$(p "$PB_STATE/reencrypt.last.json")"; do
+		if [ -f "$f" ]; then
+			printf '%s' "$f"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# ip_json_num <name> <text>
+ip_json_num() { printf '%s' "$2" | sed -n 's/.*"'"$1"'":\([0-9][0-9]*\).*/\1/p' | head -n 1; }
+
+cmd_inplace_status() {
+	local json=0 f text state done_b total rate eta step pct=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--json) json=1; shift ;;
+		*) usage ;;
+		esac
+	done
+	f="$(ip_progress_file || true)"
+	text=""
+	[ -z "$f" ] || text="$(cat "$f")"
+	if [ "$json" = 1 ]; then
+		printf '%s\n' "${text:-null}"
+		return 0
+	fi
+	step="$(ip_step)"
+	printf 'step: %s\n' "${step:-none}"
+	if [ -z "$text" ]; then
+		printf 'pass: not started\n'
+		return 0
+	fi
+	state="$(printf '%s' "$text" | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
+	done_b="$(ip_json_num bytesDone "$text")"
+	total="$(ip_json_num bytesTotal "$text")"
+	rate="$(ip_json_num rateBps "$text")"
+	eta="$(printf '%s' "$text" | sed -n 's/.*"etaSeconds":\([0-9][0-9]*\).*/\1/p')"
+	if [ "${total:-0}" -gt 0 ]; then pct=$((${done_b:-0} * 100 / total)); fi
+	printf 'pass: %s, %s %% (%s of %s MiB)\n' "${state:-?}" "$pct" "$((${done_b:-0} / 1048576))" "$((${total:-0} / 1048576))"
+	if [ "${state:-}" = running ]; then
+		printf 'speed: %s MB/s%s\n' "$((${rate:-0} / 1000000))" "$([ -n "$eta" ] && printf ', about %s minutes left' "$(((eta + 59) / 60))" || true)"
+	fi
+	[ "$f" = "$(p "$PB_RUN/reencrypt.json")" ] || conv_note "this is the last copy from before the restart; the unit writes a new one when it runs"
+}
+
+# pause: the unit stops, cryptsetup finishes its step and leaves the volume resumable (SPIKE S6). Nothing is lost; the pass goes on with resume.
+cmd_inplace_pause() {
+	[ $# -eq 0 ] || usage
+	[ "$(ip_step)" = encrypt-running ] || conv_die "there is no background pass to pause (step: $(ip_step || true))."
+	systemctl stop "$IP_PASS_UNIT" || conv_die "$IP_PASS_UNIT could not be stopped."
+	conv_say "the pass is paused (it finished its step first); 'neo-preboot inplace resume' goes on"
+}
+
+cmd_inplace_resume() {
+	[ $# -eq 0 ] || usage
+	[ "$(ip_step)" = encrypt-running ] || conv_die "there is no background pass to resume (step: $(ip_step || true))."
+	[ -s "$(p "$PB_RUN/resume.key")" ] || conv_die "the password is not in memory ($PB_RUN/resume.key is gone after a restart). Restart the host and unlock it: the pass goes on by itself."
+	systemctl start "$IP_PASS_UNIT" || conv_die "$IP_PASS_UNIT could not be started."
+	conv_say "the pass goes on; 'neo-preboot inplace status' shows it"
+}
+
 cmd_inplace() {
 	local sub="${1:-}"
 	[ -n "$sub" ] || usage
@@ -506,6 +590,9 @@ cmd_inplace() {
 	encrypt) cmd_inplace_encrypt "$@" ;;
 	cancel) cmd_inplace_cancel "$@" ;;
 	finish) cmd_inplace_finish "$@" ;;
+	status) cmd_inplace_status "$@" ;;
+	pause) cmd_inplace_pause "$@" ;;
+	resume) cmd_inplace_resume "$@" ;;
 	*) usage ;;
 	esac
 }

@@ -71,6 +71,7 @@ const COMMANDS = [
 	"udevadm",
 	"shred",
 	"sleep",
+	"neo-preboot",
 ];
 
 /** the file name the stub looks for: the arguments with every character outside A-Za-z0-9.=,- turned into `_` */
@@ -242,6 +243,39 @@ export class InplaceHost {
 				STUB_STATE: this.state,
 				...opts.env,
 			},
+			encoding: "utf8",
+			input: opts.input ?? "",
+		});
+		return {
+			status: r.status,
+			signal: r.signal,
+			stdout: r.stdout,
+			stderr: r.stderr,
+		};
+	}
+
+	/** The environment of a run on the running system (the CLI, reencrypt-run.sh). */
+	env(extra: Record<string, string> = {}): Record<string, string> {
+		return {
+			PATH: `${this.bin}:/usr/bin:/bin`,
+			NEO_CONV_TESTING: "1",
+			NEO_CONV_ROOT: this.root,
+			NEO_CONV_NOW: String(Math.floor(Date.now() / 1000)),
+			NEO_CONV_POLL_SECONDS: "1",
+			NEO_PREBOOT_FILE_AS_DEVICE: "1",
+			STUB_STATE: this.state,
+			...extra,
+		};
+	}
+
+	/** Runs a bash script of install/preboot on the fake running system. */
+	script(
+		file: string,
+		args: string[] = [],
+		opts: { input?: string; env?: Record<string, string> } = {},
+	) {
+		const r = spawnSync(TEST_BASH, [file, ...args], {
+			env: this.env(opts.env),
 			encoding: "utf8",
 			input: opts.input ?? "",
 		});

@@ -1,0 +1,22 @@
+[Unit]
+Description=Encrypt the rest of the disk in the background (the second half of the in-place encryption)
+Documentation=file:///usr/local/lib/neo/preboot/reencrypt-run.sh
+# Only while the password is in memory: the unlock environment writes /run/neo-preboot/resume.key after every unlock of a volume whose pass is unfinished,
+# and reencrypt-run.sh shreds it when the pass has ended. Without the file the unit is skipped, not failed.
+ConditionPathExists=/run/neo-preboot/resume.key
+RequiresMountsFor=/boot/efi
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/neo/preboot/reencrypt-run.sh run
+# the pass must not slow the panel: low CPU and idle I/O priority
+Nice=10
+IOSchedulingClass=idle
+# a stop (neo-preboot inplace pause) lets cryptsetup finish its step; the script then ends 0, so the unit is not started again
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target
