@@ -172,7 +172,7 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 						"mkdir -p ~/.local/share/neo/code-server-run && chmod 700 ~/.local/share/neo/code-server-run",
 					);
 					vmAsAccount(
-						"setsid nohup socat -d -d UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:/tmp/reply.sh </dev/null >/dev/null 2>$HOME/socat.log &",
+						"setsid nohup socat -d -d UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:'sh /tmp/reply.sh' </dev/null >/dev/null 2>$HOME/socat.log &",
 					);
 					vmAsAccount("sed -i 's/,port-forwarding / /' ~/.ssh/authorized_keys");
 					seen[name] = {
