@@ -51,14 +51,16 @@ class Immich:
             raise Fail("immich_path", f"The Immich library does not import {import_path}")
         return library
 
-    def library(self, wanted, import_path):
-        """The library over `import_path`, created when there is none."""
+    def library(self, wanted, import_path, exclude=()):
+        """The library over `import_path`, created when there is none. `exclude`: patterns of what Immich leaves out."""
         if wanted:
             return self._checked(wanted, import_path)
         owner = self.api("GET", "/users/me")["id"]
         matches = self._libraries_at(import_path)
         if not matches:
             body = {"name": "iCloud (neo)", "ownerId": owner, "importPaths": [import_path]}
+            if exclude:
+                body["exclusionPatterns"] = list(exclude)
             return self.api("POST", "/libraries", body)["id"]
         if len(matches) == 1 and matches[0]["ownerId"] == owner:
             return matches[0]["id"]
@@ -73,10 +75,10 @@ class Immich:
         else:
             self._libraries_at(import_path)
 
-    def sync(self, assets, albums, wanted_library, import_path):
+    def sync(self, assets, albums, wanted_library, import_path, exclude=()):
         """Returns how many pictures Immich has not imported yet."""
         prefix = import_path.rstrip("/")
-        library = self.library(wanted_library, prefix)
+        library = self.library(wanted_library, prefix, exclude)
         self.api("POST", f"/libraries/{library}/scan")
         wanted = {
             f"{prefix}/{entry['path'][len(PHOTOS):]}": key

@@ -2,6 +2,13 @@
 
 Nothing is ever deleted because iCloud no longer has it. Temporary files live in `.neo/tmp` on the same file system, so a
 killed run leaves nothing between the owner's files and the next run sweeps them.
+
+Two layouts. An archive made before Drive and Photos had folders of their own is one folder with `Drive/`, `Photos/`, `Hidden/`,
+`Shared Albums/` and one `.neo/` (`part` is None, nothing below changes for it). With a folder for each part (`part` is "drive" or
+"photos") a folder holds only its part: Drive files lie directly in it, the Photos folder holds what `Photos/` held with `Hidden/`
+and `Shared Albums/` beside it, and each has its own `.neo/` (versions, lists, tmp, the account marker). The names the rest of the
+worker and the lists use stay the old ones (`Drive/...`, `Photos/...`): `directory()` and `relative()` translate, so a list entry
+means the same in both. In that layout a file that is not in the list was put there by the owner and is never overwritten.
 """
 
 import errno
@@ -19,6 +26,11 @@ from errors import RUN_WIDE, TRANSIENT, Fail, classify
 from summary import group_of
 
 MARKER = ".neo-account"
+# The marker of a folder that holds one part, and the names at its top that neod keeps for itself.
+PART_MARKER = "account"
+OWN_NAMES = (".neo", MARKER)
+# Beside the photos, in the Photos folder.
+PHOTO_SIDE_FOLDERS = ("Hidden", "Shared Albums")
 CONTENT_FOLDERS = ("Photos", "Hidden", "Shared Albums", "Drive")
 # What a new folder may hold already without being in use: a disk's or a NAS's own entries.
 SYSTEM_ENTRIES = frozenset({"lost+found", "#recycle", "@eaDir", ".Trash-1000"})
@@ -84,6 +96,19 @@ def file_system_of(root, mountinfo):
     return found
 
 
+class Run:
+    """What the folders of one run share: the counts, what was skipped, where the copy is."""
+
+    def __init__(self):
+        self.totals = {"checked": 0, "downloaded": 0, "bytes": 0, "skipped": 0, "items": 0}
+        self.total = None
+        # what this run saved, by part of the archive (see `summary.py`): `{group: {"items", "files", "bytes"}}`
+        self.fresh = {}
+        # where the copy is (a Drive folder, the month of the photos); shown beside the counts
+        self.where = None
+        self.skips = []
+
+
 class Archive:
     def __init__(
         self,
@@ -96,18 +121,18 @@ class Archive:
         reserve=256 * 1024 * 1024,
         keep_versions=10,
         sleep=time.sleep,
+        part=None,
+        run=None,
     ):
         self.root = Path(root)
         self.reserve = reserve
         self.keep_versions = keep_versions
         self.sleep = sleep
-        self.totals = {"checked": 0, "downloaded": 0, "bytes": 0, "skipped": 0, "items": 0}
-        self.total = None
-        # what this run saved, by part of the archive (see `summary.py`): `{group: {"items", "files", "bytes"}}`
-        self.fresh = {}
-        # where the copy is (a Drive folder, the month of the photos); shown beside the counts
-        self.where = None
-        self.skips = []
+        self.part = part
+        self.separate = part is not None
+        self.run = run or Run()
+        # what was skipped in this folder (the list in its own `.neo/skipped.json`)
+        self.own_skips = []
         self._last_progress = 0.0
         self._last_checkpoint = time.monotonic()
         self._network_failures = 0
@@ -126,19 +151,40 @@ class Archive:
             left.unlink(missing_ok=True)
         self.manifest = self.child(self.meta, "files.json")
         self.files = self._load(self.manifest, {})
+        # the XMP files made next to the pictures, by what they held when neod wrote them (only where files of the owner may lie beside)
+        self.sidecars = self._load(self.child(self.meta, "sidecars.json"), {}) if self.separate else {}
         # corrections of the Google Photos import (`overrides.py`): read once, never a failed run
         self.overrides = overrides.load(str(self.meta), report.log)
 
+    # the run's state, whichever folder asks
+    totals = property(lambda self: self.run.totals)
+    fresh = property(lambda self: self.run.fresh)
+    skips = property(lambda self: self.run.skips)
+    total = property(lambda self: self.run.total, lambda self, value: setattr(self.run, "total", value))
+    where = property(lambda self: self.run.where, lambda self, value: setattr(self.run, "where", value))
+
+    def _marker(self):
+        """The file that says whose archive this is. A folder with its own `.neo` keeps it there; the legacy marker is still read."""
+        legacy = self.child(self.root, MARKER)
+        if not self.separate:
+            return legacy
+        meta = self.child(self.root, ".neo")
+        if meta.is_dir() and (meta / PART_MARKER).exists() or not legacy.exists():
+            meta.mkdir(exist_ok=True)
+            return self.child(meta, PART_MARKER)
+        return legacy
+
     def _claim(self, account, initialised):
-        marker = self.child(self.root, MARKER)
+        marker = self._marker()
         if not marker.exists():
             if initialised:
                 # An unmounted disk or share leaves its empty mount point behind: never fill the system disk instead.
                 raise Fail("archive_missing", "The archive is not there; its disk or share may not be mounted")
+            allowed = (".neo",) if self.separate else (*CONTENT_FOLDERS, ".neo")
             for entry in self.root.iterdir():
                 if entry.name in SYSTEM_ENTRIES:
                     continue
-                if entry.name in (*CONTENT_FOLDERS, ".neo") and entry.is_dir() and not any(entry.iterdir()):
+                if entry.name in allowed and entry.is_dir() and not any(entry.iterdir()):
                     continue
                 raise Fail("archive_not_empty", "Choose an empty folder for the archive")
             with open(marker, "x", encoding="utf-8") as out:
@@ -178,13 +224,32 @@ class Archive:
         return path
 
     def directory(self, *names):
+        # the parts that have a folder of their own do not have the level of their name
+        if self.part == "drive" and names[:1] == ("Drive",):
+            names = names[1:]
+        elif self.part == "photos" and names[:1] == ("Photos",):
+            names = names[1:]
         path = self.root
         for name in names:
             path = self.folder(path, name)
         return path
 
+    def top_name(self, name):
+        """The name of an item of Drive at the top of its folder: neod's own `.neo` is never taken by one of the owner's."""
+        if self.part == "drive" and name.casefold() in OWN_NAMES:
+            return "_" + name
+        return name
+
     def relative(self, path):
-        return path.relative_to(self.root).as_posix()
+        """The name of a file in the lists: below the folder of the archive as it was before (`Drive/...`, `Photos/...`)."""
+        rel = path.relative_to(self.root).as_posix()
+        if rel == ".":
+            rel = ""
+        if self.part == "drive":
+            return f"Drive/{rel}" if rel else "Drive"
+        if self.part == "photos" and rel.split("/")[0] not in PHOTO_SIDE_FOLDERS:
+            return f"Photos/{rel}" if rel else "Photos"
+        return rel
 
     # ---- writing ----
 
@@ -256,6 +321,40 @@ class Archive:
                 sha.update(block)
         return sha.hexdigest()
 
+    def _entry(self, path, version, size, sha):
+        entry = {"version": version, "size": size, "sha256": sha}
+        if self.separate:
+            # what the file looked like when neod left it: a file that looks otherwise later was changed here
+            entry["mtime"] = path.stat().st_mtime_ns
+        return entry
+
+    def _changed_here(self, path, entry):
+        """Whether the file differs from what neod last saved (size, or modified time where the list knows it)."""
+        stat = path.stat()
+        if entry is None or stat.st_size != entry.get("size"):
+            return True
+        return entry.get("mtime") is not None and stat.st_mtime_ns != entry["mtime"]
+
+    def put_sidecar(self, path, data):
+        """The XMP next to a picture. In a folder of its own, where the owner's files may lie beside, one that neod did not write
+        or that changed since stays as it is."""
+        if not self.separate:
+            if not path.exists() or path.read_bytes() != data:
+                self.write(path, [data])
+            return
+        key = self.relative(path)
+        wanted = hashlib.sha256(data).hexdigest()
+        if path.exists():
+            current = hashlib.sha256(path.read_bytes()).hexdigest()
+            if current == wanted:
+                self.sidecars[key] = current
+                return
+            if self.sidecars.get(key) != current:
+                # not written by neod, or the owner changed it since
+                return
+        self.write(path, [data])
+        self.sidecars[key] = wanted
+
     def _keep_version(self, path, key):
         folder = self.directory(".neo", "versions", *key.split("/"))
         path.replace(folder / str(time.time_ns()))
@@ -291,15 +390,19 @@ class Archive:
                 count, sha = self._download(tmp, source, size, exact)
             if there and path.stat().st_size == count and self._hash_of(path, entry) == sha:
                 # Same bytes (a stale or lost manifest, or an item without a version tag): keep the file.
-                self.files[key] = {"version": version, "size": count, "sha256": sha}
+                self.files[key] = self._entry(path, version, count, sha)
                 self.progress()
                 return False
-            if there and versioned:
+            if there and self.separate and entry is None:
+                # Not in the list: the owner put it there. It is never removed or overwritten.
+                raise Fail("user_file", "A file that is not from iCloud is in the way")
+            if there and (versioned or (self.separate and self._changed_here(path, entry))):
+                # Changed here and in iCloud: the version from here is kept under the old versions.
                 self._keep_version(path, key)
             self._publish(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
-        self.files[key] = {"version": version, "size": count, "sha256": sha}
+        self.files[key] = self._entry(path, version, count, sha)
         self.totals["downloaded"] += 1
         self.totals["bytes"] += count
         group = self._fresh(key)
@@ -331,6 +434,7 @@ class Archive:
         if detail:
             entry["detail"] = report.redact(detail)
         self.skips.append(entry)
+        self.own_skips.append(entry)
         if len(self.skips) <= 500:
             report.emit("skipped", **entry)
 
@@ -343,6 +447,10 @@ class Archive:
                 code = classify(error)
                 if code in RUN_WIDE:
                     raise
+                if code == "user_file":
+                    # the owner's file: left as it is, said once, and not a sign that everything is failing
+                    self.skip(label, code, f"{type(error).__name__}: {error}")
+                    return False
                 if code in TRANSIENT or code == "incomplete":
                     if number < ATTEMPTS:
                         self.sleep(2 if number == 1 else 10)
@@ -375,7 +483,9 @@ class Archive:
 
     def checkpoint(self):
         self.save(self.manifest, self.files)
-        self.save(self.child(self.meta, "skipped.json"), self.skips)
+        self.save(self.child(self.meta, "skipped.json"), self.own_skips)
+        if self.separate:
+            self.save(self.child(self.meta, "sidecars.json"), self.sidecars)
         self._last_checkpoint = time.monotonic()
 
     def index(self):
