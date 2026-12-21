@@ -55,6 +55,10 @@ class FakeBox {
 	/** The account the box says its terminal opens (`null`: it does not know). */
 	loginUser: string | null = "user";
 	helperFails = false;
+	/** While set, every helper call waits for it (a slow box); the ones in flight are counted. */
+	helperGate: Promise<void> | null = null;
+	helperActive = 0;
+	helperMostActive = 0;
 	opened = 0;
 	disposed = 0;
 	private readonly sessions = new Set<{ kill(): void }>();
@@ -152,8 +156,18 @@ class FakeBox {
 					call: async (op, args) => {
 						this.helperCalls.push(op);
 						this.helperArgs.push(args);
-						if (this.helperFails) throw new Error("no");
-						return { ok: true };
+						this.helperActive += 1;
+						this.helperMostActive = Math.max(
+							this.helperMostActive,
+							this.helperActive,
+						);
+						try {
+							await this.helperGate;
+							if (this.helperFails) throw new Error("no");
+							return { ok: true };
+						} finally {
+							this.helperActive -= 1;
+						}
 					},
 				},
 			}),
@@ -845,6 +859,62 @@ describe("the terminal of a box", () => {
 		await until(() => r.box.helperCalls.length > 0, "the order");
 		expect(r.box.helperCalls).toEqual(["box.terminal.set"]);
 		expect(r.box.helperArgs).toEqual([{ enabled: false }]);
+	});
+
+	test("an on and an off at the same time reach the box one after the other, and the last word of the owner stands", async () => {
+		const r = rig();
+		const row = seed(r, "box-0000000a", { terminalEnabled: false });
+		const id = await online(r, row);
+		r.box.helperCalls.length = 0;
+		r.box.helperArgs.length = 0;
+		let open = () => {};
+		r.box.helperGate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const on = r.service.setTerminal(id, true);
+		const onSettled = on.then(
+			() => "ok",
+			() => "refused",
+		);
+		await until(() => r.box.helperActive === 1, "the on order");
+		// the owner switches off while the box is still busy with "on"
+		const off = r.service.setTerminal(id, false);
+		// off is certain on box 1's side at once, before the box answers anything
+		expect(r.store.get(id)?.terminalEnabled).toBe(false);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(r.box.helperArgs).toEqual([{ enabled: true }]);
+		open();
+		await expect(off).resolves.toEqual({ applied: true });
+		await onSettled;
+		expect(r.box.helperMostActive).toBe(1);
+		expect(r.box.helperArgs).toEqual([{ enabled: true }, { enabled: false }]);
+		// the finished "on" must not turn the switch back on over the owner's "off"
+		expect(r.store.get(id)?.terminalEnabled).toBe(false);
+	});
+
+	test("the order a connect repeats waits for a switch on that is under way and then finds the box on: it sends nothing", async () => {
+		const r = rig();
+		const row = seed(r, "box-0000000a", { terminalEnabled: false });
+		const id = await online(r, row);
+		r.box.helperCalls.length = 0;
+		r.box.helperArgs.length = 0;
+		let open = () => {};
+		r.box.helperGate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const on = r.service.setTerminal(id, true);
+		await until(() => r.box.helperActive === 1, "the on order");
+		// what the connect handler runs when the box is online (the store still says off)
+		const enforce = (
+			r.service as unknown as { enforceTerminal(id: string): Promise<void> }
+		).enforceTerminal(id);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(r.box.helperArgs).toEqual([{ enabled: true }]);
+		open();
+		await Promise.all([on, enforce]);
+		expect(r.box.helperMostActive).toBe(1);
+		expect(r.box.helperArgs).toEqual([{ enabled: true }]);
+		expect(r.store.get(id)?.terminalEnabled).toBe(true);
 	});
 
 	test("a box whose terminal is on gets no order at connect", async () => {

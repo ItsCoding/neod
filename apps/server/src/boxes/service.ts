@@ -106,6 +106,10 @@ export class BoxService {
 	private readonly terminalOff = new Set<
 		(id: string, why: TerminalOffWhy) => void
 	>();
+	/** The terminal orders to one box go to it one at a time (the helper moves a key line: two at once could lose it). */
+	private readonly terminalQueue = new Map<string, Promise<unknown>>();
+	/** Counts the owner's off orders of a box: an "on" that was overtaken by an "off" must not switch the box back on. */
+	private readonly terminalOffs = new Map<string, number>();
 	/** When each box that is not there was last seen there (or when neod began waiting for it). */
 	private readonly away = new Map<string, number>();
 	private sweeper: ReturnType<typeof setInterval> | undefined;
@@ -625,40 +629,70 @@ export class BoxService {
 					"UNAVAILABLE",
 					`${box.name} has to answer to switch its terminal on, because it moves a key on the box. Try again when it is online`,
 				);
-			try {
-				await this.helper(id, "box.terminal.set", { enabled: true });
-			} catch {
-				throw new NeoError(
-					"UNAVAILABLE",
-					`${box.name} did not switch its terminal on. Try again`,
-				);
-			}
-			this.d.store.update(id, { terminalEnabled: true });
-			this.emit();
-			return { applied: true };
+			const offsBefore = this.terminalOffs.get(id) ?? 0;
+			return await this.inTerminalQueue(id, async () => {
+				try {
+					await this.helper(id, "box.terminal.set", { enabled: true });
+				} catch {
+					throw new NeoError(
+						"UNAVAILABLE",
+						`${box.name} did not switch its terminal on. Try again`,
+					);
+				}
+				// The owner switched it off while the box was busy: that order was queued after this one and wins.
+				if ((this.terminalOffs.get(id) ?? 0) !== offsBefore)
+					throw new NeoError(
+						"UNAVAILABLE",
+						`${box.name}'s terminal was switched off meanwhile`,
+					);
+				if (!this.d.store.get(id)) return { applied: true };
+				this.d.store.update(id, { terminalEnabled: true });
+				this.emit();
+				return { applied: true };
+			});
 		}
+		this.terminalOffs.set(id, (this.terminalOffs.get(id) ?? 0) + 1);
 		this.d.store.update(id, { terminalEnabled: false });
 		this.emitTerminalOff(id, "off");
 		this.emit();
 		if (!online) return { applied: false };
-		try {
-			await this.helper(id, "box.terminal.set", { enabled: false });
-			return { applied: true };
-		} catch {
-			// the order is repeated at the next connect
-			return { applied: false };
-		}
+		return await this.inTerminalQueue(id, async () => {
+			try {
+				await this.helper(id, "box.terminal.set", { enabled: false });
+				return { applied: true };
+			} catch {
+				// the order is repeated at the next connect
+				return { applied: false };
+			}
+		});
+	}
+
+	/** Runs a terminal order of one box after the ones before it have finished (whatever became of them). */
+	private inTerminalQueue<T>(id: string, task: () => Promise<T>): Promise<T> {
+		const run = (this.terminalQueue.get(id) ?? Promise.resolve()).then(
+			task,
+			task,
+		);
+		const tail = run.catch(() => {});
+		this.terminalQueue.set(id, tail);
+		void tail.then(() => {
+			if (this.terminalQueue.get(id) === tail) this.terminalQueue.delete(id);
+		});
+		return run;
 	}
 
 	/** A box whose terminal is off gets the order again whenever it connects (it may have been away, or the first order failed). */
 	private async enforceTerminal(id: string): Promise<void> {
-		const box = this.d.store.get(id);
-		if (!box || box.terminalEnabled) return;
-		try {
-			await this.helper(id, "box.terminal.set", { enabled: false });
-		} catch {
-			// a box on another release refuses it (it is being updated); the next connect asks again
-		}
+		await this.inTerminalQueue(id, async () => {
+			// read the store when it is this order's turn: a switch on that went before it has changed the answer
+			const box = this.d.store.get(id);
+			if (!box || box.terminalEnabled) return;
+			try {
+				await this.helper(id, "box.terminal.set", { enabled: false });
+			} catch {
+				// a box on another release refuses it (it is being updated); the next connect asks again
+			}
+		});
 	}
 
 	/** Tells attention that a box is expected to be away for a while (the owner started it). */
