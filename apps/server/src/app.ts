@@ -150,6 +150,7 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
 import { Dns } from "./dns/service.js";
 import { imageProjectFiles } from "./docker/image-projects/files.js";
@@ -2720,6 +2721,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		override: deps.services?.disk,
 	});
 	attentionSources.push(() => disk.parts.attention.attention());
+	// A move of the system to another disk: "finish the move", "the old disk can be erased", a record that cannot be read.
+	const systemMove = new SystemMoveWatch({
+		helper: deps.host.helper,
+		onError: (what, error) => failed(what)(error),
+	});
+	attentionSources.push(() => systemMove.attention());
+	app.addHook("onReady", async () => systemMove.start());
+	app.addHook("onClose", async () => systemMove.stop());
 	// Scans a stopped neo left running are over before the job service settles its own rows.
 	app.addHook("onReady", async () => disk.start());
 	app.addHook("onClose", async () => disk.stop());

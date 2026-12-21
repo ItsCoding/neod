@@ -203,6 +203,8 @@ describe("helper protocol", () => {
 			"qemu.log.tail",
 			"statelock.lockout.check",
 			"statelock.tls.sync",
+			"system-move.erase-old",
+			"system-move.erase-plan",
 			"system.poweroff",
 			"system.reboot",
 			"tailscale.routes.set",

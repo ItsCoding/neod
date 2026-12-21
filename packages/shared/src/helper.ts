@@ -19,6 +19,8 @@ import {
 	DrivesArgs,
 	DriveUnmountArgs,
 	DriveUnmountResult,
+	SystemMoveEraseArgs,
+	SystemMoveErasePlan,
 } from "./drives.js";
 import { NeoErrorCode } from "./errors.js";
 import { PowerReadArgs, PowerReadResult } from "./hardware.js";
@@ -49,6 +51,11 @@ import {
 	UnlockTlsSyncResult,
 } from "./statelock.js";
 import { MountName, NfsMountSpec, NfsMountStatus } from "./storage.js";
+import {
+	SYSTEM_MOVE_ERASE_TIMEOUT_MS,
+	SystemMoveEraseProgress,
+	SystemMoveEraseResult,
+} from "./system-move.js";
 import {
 	APT_MAX_PACKAGES,
 	APT_PACKAGE_NAME,
@@ -541,6 +548,20 @@ export const HELPER_OPS = {
 		args: DrivePartitionArgs,
 		result: DrivePartitionResult,
 		timeoutMs: 20 * 60_000,
+	},
+	// The old system disk after a move (install/tools/system-move/): `erase-plan` says which methods would be tried (read only),
+	// `erase-old` erases it. The helper reads the move record and the drives again; the arguments only name the disk. Hours long on
+	// a big SATA disk: it reports bytes and the step as it goes, and can be run again after a cut.
+	"system-move.erase-plan": {
+		args: SystemMoveEraseArgs,
+		result: SystemMoveErasePlan,
+		timeoutMs: 60_000,
+	},
+	"system-move.erase-old": {
+		args: SystemMoveEraseArgs,
+		result: SystemMoveEraseResult,
+		timeoutMs: SYSTEM_MOVE_ERASE_TIMEOUT_MS,
+		progress: SystemMoveEraseProgress,
 	},
 } as const;
 

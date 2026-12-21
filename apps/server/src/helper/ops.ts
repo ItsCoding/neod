@@ -80,6 +80,11 @@ import {
 	type UnlockTlsDeps,
 } from "./statelock-tls.js";
 import {
+	createSystemMoveEraseModule,
+	defaultEraseDeps,
+	type EraseDeps,
+} from "./system-move-erase.js";
+import {
 	createTailscaleModule,
 	defaultTailscaleDeps,
 	type TailscaleDeps,
@@ -152,6 +157,8 @@ export interface OpsDeps {
 	drives?: DrivesDeps;
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
+	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
+	systemMoveErase?: EraseDeps;
 }
 
 export const defaultOpsDeps = (version: () => string): OpsDeps => ({
@@ -422,6 +429,10 @@ export function createOps(deps: OpsDeps): Handlers {
 	registerOps(
 		handlers,
 		createDriveOpsModule(deps.driveOps ?? defaultDriveOpsDeps()),
+	);
+	registerOps(
+		handlers,
+		createSystemMoveEraseModule(deps.systemMoveErase ?? defaultEraseDeps()),
 	);
 	return complete(handlers);
 }

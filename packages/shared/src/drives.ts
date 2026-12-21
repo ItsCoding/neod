@@ -439,6 +439,33 @@ export const DrivePartitionInput = z.strictObject({
 });
 export type DrivePartitionInput = z.infer<typeof DrivePartitionInput>;
 
+// ---- the old system disk (install/tools/system-move/): what the helper is told, and what the owner sends ---------------------------
+//
+// The helper reads the record of the move and the drives again; the three values below only say which disk the owner means. The
+// serial and the table id are the identity of the disk (`/dev` names are not), the helper compares both with the record.
+
+/** The disk the owner means: its id in the list and the identity the page showed (the table id is empty after a cut erase). */
+export const SystemMoveEraseArgs = z.strictObject({
+	driveId: DriveId,
+	serial: z.string().max(128),
+	tableId: z.string().max(64),
+});
+export type SystemMoveEraseArgs = z.infer<typeof SystemMoveEraseArgs>;
+
+/** What the page sends to erase it: the same, the layout digest it looked at and the device name typed by hand. */
+export const SystemMoveEraseInput = SystemMoveEraseArgs.extend({
+	expect: DriveDigest,
+	confirm: TypedName,
+});
+export type SystemMoveEraseInput = z.infer<typeof SystemMoveEraseInput>;
+
+/** What the erase would try, in this order, and why a stronger method is not on the list (a frozen drive, a missing program). */
+export const SystemMoveErasePlan = z.strictObject({
+	methods: z.array(EraseMethod).min(1).max(8),
+	note: z.string().max(400),
+});
+export type SystemMoveErasePlan = z.infer<typeof SystemMoveErasePlan>;
+
 /**
  * Where a new partition table puts its partitions, in bytes. The table keeps 1 MiB free at the start and 1 MiB at the end (the
  * backup copy of a GPT), every size is a whole MiB, and the sizes must fit. `rest` takes what the others leave and must still be

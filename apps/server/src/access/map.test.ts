@@ -221,6 +221,12 @@ describe("appOfProcedure", () => {
 		expect(appOfProcedure("storage.mounts.add")).toBe(
 			appOfProcedure("disk.drive.mount"),
 		);
+		// the erase of the old system disk after a move is a drive change too (its plan is a read of the same row)
+		for (const path of ["disk.systemMove.erase", "disk.systemMove.plan"]) {
+			expect(paths, path).toContain(path);
+			expect(appOfProcedure(path), path).toBe("settings");
+		}
+		expect(kindOfProcedure("disk.systemMove.erase", "mutation")).toBe("change");
 		// reading the list of drives is the Disk app's own view, as before
 		expect(appOfProcedure("disk.drives")).toBe("activity");
 		expect(kindOfProcedure("disk.drives", "query")).toBe("view");

@@ -67,6 +67,11 @@ export const SystemMoveRecord = z
 		/** Written by neod when the old disk was erased (`erased` is written last). */
 		erasedAt: Ms.optional(),
 		method: EraseMethod.optional(),
+		/**
+		 * Set before neod puts the temporary ATA password `neod` on the old disk (firmware secure erase) and removed when it is gone, so
+		 * that a cut in between can be unlocked by a second run (`hdparm --security-disable neod`). Not a secret: the word is fixed.
+		 */
+		ataPasswordSet: z.literal("neod").optional(),
 	})
 	.superRefine((record, ctx) => {
 		const allowed: readonly string[] =
@@ -107,3 +112,6 @@ export const SystemMoveEraseResult = z.strictObject({
 	note: z.string().max(400),
 });
 export type SystemMoveEraseResult = z.infer<typeof SystemMoveEraseResult>;
+
+/** The helper's kill timer for the erase of the old disk: a big SATA disk needs hours (firmware erase, or a zero fill at 150 MB/s). */
+export const SYSTEM_MOVE_ERASE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
