@@ -98,8 +98,8 @@ export const sha = (path: string) => sh(`sha256sum ${path}`).split(" ")[0];
 
 /** Runs install.sh of an extracted release (`<dir>/neo/install/install.sh`). */
 // The first install on a host also downloads and installs Docker (stage 72): more than the 240 s of an ordinary call.
-export const install = (dir: string, ...flags: string[]) =>
-	run(
+export const install = (dir: string, ...flags: string[]) => {
+	const r = run(
 		[
 			"bash",
 			`${dir}/neo/install/install.sh`,
@@ -111,6 +111,17 @@ export const install = (dir: string, ...flags: string[]) =>
 		undefined,
 		900_000,
 	);
+	// The tests report r.err, and install.sh says what failed on stdout (the FAIL lines of verify.sh): put them in the log.
+	if (r.status !== 0) {
+		const lines = r.out
+			.split("\n")
+			.filter((l) => /^(FAIL|verify:|error)/.test(l));
+		console.error(
+			`install.sh exited ${r.status}${lines.length > 0 ? `:\n${lines.join("\n")}` : `; stdout ends:\n${r.out.split("\n").slice(-15).join("\n")}`}`,
+		);
+	}
+	return r;
+};
 
 /** Like install(), but `setup` (a shell snippet, e.g. a mount) runs first in a private mount namespace, so the host-wide view is untouched. */
 export const installIn = (dir: string, setup: string) =>
