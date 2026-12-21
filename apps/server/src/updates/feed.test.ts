@@ -644,6 +644,41 @@ describe("download", () => {
 		expect(seen.at(-1)).toBe(entry.build.tarball.length);
 	});
 
+	test("an I/O error on the file fails the download instead of crashing the process", async () => {
+		const entry = rel("1.2.0");
+		serve([entry]);
+		const f = feed();
+		await f.check();
+		const uncaught: unknown[] = [];
+		const onUncaught = (error: unknown) => uncaught.push(error);
+		process.on("uncaughtException", onUncaught);
+		// only the pause between the attempts is faked: the stream needs the real event loop
+		vi.useFakeTimers({ toFake: ["setTimeout"] });
+		try {
+			// the folder is not there: the stream's open fails (a full disk fails the same way, on a write)
+			const attempt = f.download(
+				{ version: "1.2.0", size: entry.build.tarball.length },
+				join(tmp, "no-such-folder", "pending.tar.gz"),
+				() => undefined,
+			);
+			let finished = false;
+			const settled = expect(attempt)
+				.rejects.toThrow(/could not be written/)
+				.finally(() => {
+					finished = true;
+				});
+			// the file work takes real turns of the loop, so the pause between the attempts is moved on until the download is over
+			while (!finished) {
+				await vi.advanceTimersByTimeAsync(2000);
+				await new Promise<void>((r) => setImmediate(r));
+			}
+			await settled;
+		} finally {
+			process.off("uncaughtException", onUncaught);
+		}
+		expect(uncaught).toEqual([]);
+	});
+
 	test("more bytes than the manifest says end the download", async () => {
 		const entry = rel("1.2.0");
 		serve([entry]);

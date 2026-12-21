@@ -475,11 +475,24 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		if (!reader) throw new FeedError("The download is empty");
 		const hash = createHash("sha256");
 		const out = createWriteStream(into, { flags: "w", mode: 0o600 });
+		// An I/O error (a full disk, a folder that is gone) is an event on the stream: without a listener it would be thrown from
+		// nowhere and take neod down. It fails this download instead; the stream is closed by then, so nothing waits for a drain.
+		let writeFailed = false;
+		out.on("error", () => {
+			writeFailed = true;
+		});
+		const closed = new Promise<void>((r) => out.once("close", () => r()));
+		const writeError = () =>
+			new FeedError("The download could not be written to disk");
 		let bytes = 0;
 		try {
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (done) break;
+				if (writeFailed) {
+					await reader.cancel().catch(() => undefined);
+					throw writeError();
+				}
 				bytes += value.length;
 				if (bytes > max) {
 					await reader.cancel().catch(() => undefined);
@@ -487,12 +500,17 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 				}
 				hash.update(value);
 				if (!out.write(value))
-					await new Promise<void>((r) => out.once("drain", () => r()));
+					await Promise.race([
+						new Promise<void>((r) => out.once("drain", () => r())),
+						closed,
+					]);
 				onProgress(bytes);
 			}
 		} finally {
-			await new Promise<void>((r) => out.end(() => r()));
+			if (!out.destroyed) out.end();
+			await closed;
 		}
+		if (writeFailed) throw writeError();
 		return { bytes, sha256: hash.digest("hex") };
 	}
 }
