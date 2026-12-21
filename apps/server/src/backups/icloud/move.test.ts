@@ -67,6 +67,8 @@ let events: string[];
 let breakRenameAfter: number | null;
 /** A test holds the rename back of a stopped move until it lets go. */
 let holdRenameBack: Promise<void> | null;
+/** Runs once, before the next worker container (a test that changes the iCloud page in the middle of an undo). */
+let beforeNextRun: (() => Promise<void>) | null;
 /** Called with each progress line of a copy (a test that changes the source while it is copied). */
 let whileCopying: ((count: number) => void) | null;
 let mounts: { spec: Record<string, unknown>; foreign: boolean }[];
@@ -239,6 +241,7 @@ async function setup() {
 	events = [];
 	breakRenameAfter = null;
 	holdRenameBack = null;
+	beforeNextRun = null;
 	whileCopying = null;
 	mounts = [mount("nas"), mount("private")];
 	containers = [immichContainer(nas("Pictures", "iCloud"))];
@@ -323,6 +326,9 @@ async function setup() {
 	host.docker.runOnce = async (spec) => {
 		specs.push(spec);
 		events.push(`worker ${spec.name?.split("-").at(-1)}`);
+		const before = beforeNextRun;
+		beforeNextRun = null;
+		await before?.();
 		// the container that renames the old folder cannot start
 		if (breakAside && spec.mounts.some((m) => m.target === "/parent"))
 			return { code: 125 };
@@ -631,6 +637,26 @@ describe("moving Drive out of the home folder", () => {
 		await expect(mover().undo()).rejects.toThrow(/changed after the move/);
 		expect(stored().drive).toMatchObject({ folder: "Other Drive" });
 		expect(readdirSync(home())).toEqual(folders);
+		expect(mover().state().undo).not.toBeNull();
+	});
+
+	it("does not overwrite folders changed on the iCloud page while it runs", async () => {
+		await start({ part: "drive", drive: target });
+		const other = {
+			place: "home",
+			share: null,
+			folder: "Other Drive",
+		} as const;
+		beforeNextRun = async () => {
+			await icloud.update({
+				drive: other,
+				content: { ...content, photos: false },
+				immich: null,
+			});
+		};
+		await expect(mover().undo()).rejects.toThrow(/while the undo ran/);
+		expect(beforeNextRun).toBeNull();
+		expect(stored().drive).toMatchObject({ folder: "Other Drive" });
 		expect(mover().state().undo).not.toBeNull();
 	});
 

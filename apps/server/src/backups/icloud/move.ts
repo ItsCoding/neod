@@ -1426,13 +1426,12 @@ export class ICloudMover {
 			);
 		// the account must still be the one that was moved, with the folders the move gave it: after anything else (the folders
 		// changed on the iCloud page, a disconnect and another Apple ID) the old folders are no longer what the settings should have
-		const current = this.d.account.settings();
-		if (
-			!current ||
-			current.email !== stored.data.email ||
+		const changed = (c: ICloudAccountConfig | null): boolean =>
+			!c ||
+			c.email !== stored.data.email ||
 			!last.after ||
-			!isDeepStrictEqual(foldersOf(current), last.after)
-		)
+			!isDeepStrictEqual(foldersOf(c), last.after);
+		if (changed(this.d.account.settings()))
 			throw new NeoError(
 				"CONFLICT",
 				"The folders were changed after the move (or the account is another one), so it cannot be undone. Nothing was undone. Change the folders on the iCloud page instead.",
@@ -1535,6 +1534,13 @@ export class ICloudMover {
 		const earlier = resolveICloudSettings(stored.data);
 		// only the folders go back: what was changed meanwhile (Immich, the content, the notice) stays as it is now
 		const now = this.d.account.settings();
+		// the undo can take long (the stack rollback is a job) and the iCloud page is not locked meanwhile: the folders are checked
+		// again right before the save (no await between this read and the save), so a change made meanwhile is never overwritten
+		if (changed(now))
+			throw new NeoError(
+				"CONFLICT",
+				"The folders were changed on the iCloud page while the undo ran, so the settings were left as they are now. The old folders are back under their names; check the folders on the iCloud page.",
+			);
 		const back = now && earlier ? { ...now, ...foldersOf(earlier) } : null;
 		if (!back || resolveICloudSettings(storedICloudSettings(back)) === null)
 			throw new NeoError(
