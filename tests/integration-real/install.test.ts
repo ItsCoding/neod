@@ -422,8 +422,13 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			expect(r.status, r.err).toBe(0);
 			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
 		}
-		// Leave the default behind for the tests after this one.
+		// Leave the default behind for the tests after this one, in the file and in the running server: an install that adds
+		// `desktop` to an owner's list restarts neo, one that changes nothing does not, so the server may still run the last list.
 		setFeatures(DEFAULT_FEATURES);
+		ok(["systemctl", "restart", "neo.service"]);
+		sh(
+			"for i in $(seq 1 60); do curl -fsS -o /dev/null http://127.0.0.1:8080/healthz && exit 0; sleep 1; done; exit 1",
+		);
 	}, 900_000);
 
 	it("fresh install enables the docker features (3.N)", () => {
