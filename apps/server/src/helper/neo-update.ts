@@ -265,21 +265,22 @@ export function createNeoUpdateModule(deps: NeoUpdateDeps): OpsModule {
 		return id;
 	}
 
+	/**
+	 * True while the update unit is up in any sense: `is-active` exits 0 only for `active`, so a unit that was just started with
+	 * `--no-block` (`activating`) or is stopping (`deactivating`) is read from the state it prints.
+	 */
 	async function unitActive(): Promise<boolean> {
 		const out = await deps.run({
 			file: deps.systemctl,
-			args: [
-				"--no-pager",
-				"--no-ask-password",
-				"is-active",
-				"--quiet",
-				`${UNIT}.service`,
-			],
+			args: ["--no-pager", "--no-ask-password", "is-active", `${UNIT}.service`],
 			timeoutMs: 15_000,
 			maxOutputBytes: 1024,
 			label: "systemctl",
 		});
-		return out.code === 0;
+		if (out.code === 0) return true;
+		return ["activating", "deactivating", "reloading", "refreshing"].includes(
+			out.stdout.trim(),
+		);
 	}
 
 	/** True while one of the apt units is starting, running or stopping (an `active (exited)` unit of an earlier run is not). */

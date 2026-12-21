@@ -65,6 +65,8 @@ const sha = (buffer: Buffer | string) =>
 let dir: string;
 let calls: ChildCall[];
 let unitActive: boolean;
+/** What `systemctl is-active` prints when it exits non-zero ("inactive", "activating", ...). */
+let unitState: string;
 let systemdRunCode: number;
 /** What `systemctl show` of the five apt units prints, and its exit code. */
 let aptShow: string;
@@ -136,7 +138,10 @@ function make(over: Partial<NeoUpdateDeps> = {}, base = dir) {
 			if (call.file.endsWith("systemctl") && call.args.includes("show"))
 				return { code: showCode, stdout: aptShow };
 			if (call.file.endsWith("systemctl"))
-				return { code: unitActive ? 0 : 3, stdout: "" };
+				return {
+					code: unitActive ? 0 : 3,
+					stdout: unitActive ? "active\n" : unitState,
+				};
 			return { code: systemdRunCode, stdout: "" };
 		},
 		// no /proc here: the descriptor is the file that was opened, as far as a test can know
@@ -314,6 +319,7 @@ beforeEach(() => {
 	layout(dir);
 	calls = [];
 	unitActive = false;
+	unitState = "inactive\n";
 	systemdRunCode = 0;
 	aptShow = APT_IDLE;
 	showCode = 0;
@@ -919,6 +925,24 @@ describe("neo.update.stage: the check as root", () => {
 			code: "CONFLICT",
 		});
 		stagedNothing();
+	});
+
+	test.each(["activating", "deactivating"])(
+		"a unit that is still %s counts as running: stage is refused",
+		async (state) => {
+			const { ops } = ready();
+			unitState = `${state}\n`;
+			await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			stagedNothing();
+		},
+	);
+
+	test("a unit that is failed or inactive does not block staging", async () => {
+		const { ops } = ready();
+		unitState = "failed\n";
+		await expect(ops["neo.update.stage"]({})).resolves.toBeDefined();
 	});
 
 	test("the old { sha256 } call is refused by the protocol", async () => {
