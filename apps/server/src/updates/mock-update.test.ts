@@ -163,7 +163,7 @@ describe("the mock update path", () => {
 		const fixturesDir = join(dir, "fixtures");
 		const mock = createMockUpdate({
 			clock: () => now,
-			running: { version: "0.0.0", migrations: 80 },
+			running: { version: "0.0.0", migrations: 80, arch: "amd64" },
 			dir: join(dir, "updates"),
 			rootDir: join(dir, "root"),
 			fixturesDir,
