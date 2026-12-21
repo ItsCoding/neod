@@ -1,0 +1,150 @@
+#!/bin/sh
+# pre-push: refuses a push whose new commits carry something personal.
+#
+# Every commit that the push would add to the remote (the new commits only, not the history that is already there) is
+# checked: the changed file paths and the lines the commit adds are matched against the patterns of
+# publish/personal-patterns.local.txt (git-ignored; format in publish/personal-patterns.example.txt: one case-insensitive
+# regular expression per line, a line that is not a valid expression is matched literally). On a match the push is
+# refused and only the NAMES of the files are printed, never the matched text.
+#
+# Allow-list: publish/personal-patterns.allow.local.txt (git-ignored), one fixed string per line, case-insensitive. Every
+# occurrence of such a string is taken out of a line before the patterns are applied (a NAS panel's enum value that happens to
+# be a brand name, say). A line that also holds something else that matches is still refused.
+#
+# Without a patterns file (or without a pattern in it) the hook prints a warning and lets the push through: it cannot know
+# what is personal. Install with `sh scripts/install-hooks.sh`. `git push --no-verify` skips it; do not.
+set -u
+
+remote_name="${1:-}"
+zero=0000000000000000000000000000000000000000
+top="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+	echo "pre-push: not inside a git work tree, personal-pattern check skipped." >&2
+	exit 0
+}
+patterns_file="$top/publish/personal-patterns.local.txt"
+allow_file="$top/publish/personal-patterns.allow.local.txt"
+
+if [ ! -f "$patterns_file" ]; then
+	echo "pre-push: WARNING: publish/personal-patterns.local.txt is missing, the push is NOT checked for personal values." >&2
+	echo "          Copy publish/personal-patterns.example.txt there and replace the examples." >&2
+	exit 0
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/neo-pre-push.XXXXXX")" || exit 0
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+regex="$work/regex"
+fixed="$work/fixed"
+allow="$work/allow"
+hits="$work/hits"
+: >"$regex"
+: >"$fixed"
+: >"$allow"
+: >"$hits"
+
+# Sort the pattern lines into regular expressions and literal strings (a line that grep cannot compile is a literal).
+count=0
+while IFS= read -r line || [ -n "$line" ]; do
+	line="$(printf '%s' "$line" | tr -d '\r')"
+	case "$line" in '' | '#'*) continue ;; esac
+	# A pattern that matches the empty string would match everything.
+	if printf '\n' | grep -E -i -q -e "$line" 2>/dev/null; then
+		echo "pre-push: a pattern of publish/personal-patterns.local.txt matches the empty string and is ignored." >&2
+		continue
+	fi
+	printf '' | grep -E -i -q -e "$line" 2>/dev/null
+	if [ "$?" -eq 2 ]; then
+		printf '%s\n' "$line" >>"$fixed"
+	else
+		printf '%s\n' "$line" >>"$regex"
+	fi
+	count=$((count + 1))
+done <"$patterns_file"
+
+if [ "$count" -eq 0 ]; then
+	echo "pre-push: WARNING: publish/personal-patterns.local.txt holds no usable pattern, the push is NOT checked." >&2
+	exit 0
+fi
+
+if [ -f "$allow_file" ]; then
+	tr -d '\r' <"$allow_file" | grep -v '^#' | grep '[^[:space:]]' >"$allow" || true
+fi
+
+# Reads text on stdin, takes the allowed strings out of every line (replaced by one space), writes the rest.
+strip_allowed() {
+	if [ -s "$allow" ]; then
+		awk -v allowfile="$allow" '
+			BEGIN {
+				n = 0
+				while ((getline a < allowfile) > 0) {
+					if (a ~ /[^ \t]/) al[++n] = tolower(a)
+				}
+			}
+			{
+				line = $0
+				low = tolower(line)
+				for (i = 1; i <= n; i++) {
+					while ((p = index(low, al[i])) > 0) {
+						line = substr(line, 1, p - 1) " " substr(line, p + length(al[i]))
+						low = substr(low, 1, p - 1) " " substr(low, p + length(al[i]))
+					}
+				}
+				print line
+			}'
+	else
+		cat
+	fi
+}
+
+# Reads text on stdin; succeeds when a line matches one of the patterns.
+matches() {
+	strip_allowed >"$work/line"
+	if [ -s "$regex" ] && grep -E -i -q -f "$regex" "$work/line" 2>/dev/null; then return 0; fi
+	if [ -s "$fixed" ] && grep -F -i -q -f "$fixed" "$work/line" 2>/dev/null; then return 0; fi
+	return 1
+}
+
+is_remote_name() {
+	[ -n "$remote_name" ] && git remote 2>/dev/null | grep -qx -- "$remote_name"
+}
+
+check_commit() {
+	commit="$1"
+	git -c core.quotepath=false diff-tree -r --root --no-commit-id --name-only "$commit" 2>/dev/null >"$work/names"
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		if printf '%s\n' "$name" | matches; then
+			printf '%s\n' "$name" >>"$hits"
+			continue
+		fi
+		if git diff-tree -r --root --no-commit-id -p -U0 --no-color --no-ext-diff "$commit" -- "$name" 2>/dev/null |
+			grep '^+' | grep -v '^+++' | cut -c2- | matches; then
+			printf '%s\n' "$name" >>"$hits"
+		fi
+	done <"$work/names"
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ -n "${local_sha:-}" ] || continue
+	[ "$local_sha" = "$zero" ] && continue # a deletion pushes no commits
+	: "$local_ref" "$remote_ref"
+	if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+		git rev-list "$remote_sha..$local_sha" >"$work/commits" 2>/dev/null
+	elif is_remote_name; then
+		git rev-list "$local_sha" --not --remotes="$remote_name" >"$work/commits" 2>/dev/null
+	else
+		git rev-list "$local_sha" >"$work/commits" 2>/dev/null
+	fi
+	while IFS= read -r commit; do
+		[ -n "$commit" ] || continue
+		check_commit "$commit"
+	done <"$work/commits"
+done
+
+if [ -s "$hits" ]; then
+	echo "pre-push: refused. A personal pattern (publish/personal-patterns.local.txt) matches in:" >&2
+	sort -u "$hits" | sed 's/^/  /' >&2
+	echo "Remove the value from those files (the matched text is not printed on purpose), amend or rewrite the commits, push again." >&2
+	echo "A known harmless match goes into publish/personal-patterns.allow.local.txt (one fixed string per line)." >&2
+	exit 1
+fi
+exit 0
