@@ -1,0 +1,89 @@
+# A second box
+
+neod runs on one computer, the **box** you installed it on. Settings > Boxes lets you add a second computer to the same panel: the
+panel (the first box) connects to it over SSH and can look at it, reboot it, switch it off and wake it. The first box stays
+the only place you sign in. The second box has no panel of its own: it only does what the first one asks.
+
+This page covers the first part, the boxes themselves. Machines and apps that run on the second box come after it, and have
+their own pages.
+
+Everywhere outside Settings > Boxes the panel names a box by its own name and its colour (a small coloured dot), never by the
+word "box". With no second box added, nothing else in the panel changes. Once one is added, Home shows one line under the host
+with its name and state, and a box that is away for two minutes shows up in the list of things that need attention.
+
+## What the second computer needs
+
+- Debian 13, installed and updated, on the same network as the first box, with a fixed address (a DHCP reservation in your
+  router is enough).
+- A user that can run `sudo`, and `curl` (the setup installs the rest).
+- At least 8 GiB free on `/`.
+- The first box must have the packed copy of its release that the installer keeps (`/opt/neo/packages`). A box installed by
+  hand with an old installer has none; update neod with the installer of this release first.
+
+## Adding a box
+
+1. Open Settings > Boxes and choose Add a box (it is on the card "A second box").
+2. Give it a name (letters, digits, spaces, dots, dashes) and a colour. They are what you will see in every list, and the
+   colour is the only thing that tells two boxes apart at a glance. Choose Next. The panel asks for your password: adding a
+   box is a critical action.
+3. The panel shows one command and a countdown. Run the command on the new computer, at its own screen or over SSH, as a user
+   that can use `sudo`. The command downloads the setup script from the first box and checks its checksum before it runs; the
+   script asks the first box whether this computer may become a box, installs the same neod release, and reports back.
+4. The dialog follows the setup (waiting, calling in, connected). When it says connected, the box is in the list, online, with
+   its address and version.
+
+The command holds a one-time code. It works once, runs out after 30 minutes and is shown only here: the panel keeps only a
+hash of the code. Anyone who can read the line (in your shell history, or in the list of processes on the new computer while
+the setup runs) can use it until it has been used or has run out, so run it on a computer you control and use an `https` address
+of the panel if you have one.
+
+- **Closing the dialog.** While the dialog still waits for the command to be run, Cancel (or the X) ends the offer and the
+  code stops working. Once the new computer has called in, closing the dialog changes nothing: the setup goes on, and the box
+  shows up in the list when it is done.
+- **The code ran out, or the setup failed.** The dialog says so and why. Make a new command (the panel asks for the password
+  again); nothing was changed on the new computer apart from what the setup had installed.
+- **The computer is a box already.** The setup asks before it installs anything and stops with a message. Remove the box
+  first (below), or run `sudo neo box leave` on that computer.
+
+## What a box card shows
+
+Each card shows the box's name, colour and state, its address, the neod version it runs, its memory and its free disk space.
+The first box has no actions; to reboot it, use Settings > Updates.
+
+For another box:
+
+- **Reboot** and **Shut down** ask first, name the box, and take the password. A reboot brings the box back by itself; after
+  a shut down it stays off until you wake it from here (if its network card allows Wake-on-LAN) or press its power button.
+  Nothing is raised as a problem for ten minutes after you started either.
+- **Wake** is offered while the box is offline and the panel knows its network address.
+- **Remove** asks first, and takes the password.
+
+A button that cannot be used says why (for example "box-2 is offline").
+
+## Removing a box
+
+Remove deletes the panel's key on the box and the pin the panel kept for it. Nothing on the box is stopped, and the box can be
+added again later.
+
+- If the panel still lists machines or apps on that box, it refuses and offers to forget them. They keep running on the box;
+  the panel stops showing them.
+- If the box was online, it deletes the panel's key files itself, and the panel says it was removed.
+- If the box was offline, it could not, and the panel says so. Run `sudo neo box leave` on that computer later; it removes the
+  two key files, and until then the panel's old key still opens the box.
+
+## When a box is off
+
+The card and the line on Home say what is wrong, and the actions that need the box online are off with a reason.
+
+- **Offline.** The box does not answer. Its card shows since when, and the panel keeps trying. Its machines and apps stay in the
+  lists, greyed out, until it is back; the panel changes nothing on them. After two minutes without an answer the panel raises
+  an item that links here (not while you rebooted or shut it down yourself). If the box can be woken, Wake is on its card;
+  otherwise press its power button. When it answers again the card turns online by itself.
+- **Connecting.** The panel is opening the connection. It is not an error.
+- **Version mismatch.** The box runs another neod release than the first one. You can look at it and remove it; reboot and
+  shut down are off until the two match. Update the box with the installer of the first box's release.
+- **Refused.** The box answered, but the panel does not trust it: its SSH host key changed, or the key the panel uses is
+  gone. The card says why. Remove the box and add it again, after you have made sure the computer at that address is the one
+  you set up.
+
+A box that is off never stops the panel on the first box: only what runs on the second box waits for it.
