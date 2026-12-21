@@ -6,10 +6,11 @@
 #   headscale.sh down [--purge]             removes the containers and the network (--purge also deletes the headscale data folder)
 #   headscale.sh authkey [--tag TAG] [--once]   prints ONLY a pre-auth key (reusable, 24 h unless --once); TAG must be tag:neod-unlock or tag:neod-test
 #   headscale.sh client-up                  starts the test client container neo-hs-client and joins it (a key of its own, tag:neod-test)
+#   headscale.sh ca                         prints the path of the test CA certificate (the guest and the test client trust it; copy it into a guest)
 #   headscale.sh status                     prints running or stopped
 #
 # How the guest reaches it: QEMU user-mode networking sends 10.0.2.2 to the Mac's loopback, where headscale is published (127.0.0.1:$NEO_HS_PORT, default
-# 18080). The server URL is http://neo-headscale:$NEO_HS_PORT: the Docker network resolves the name for the test client, and the guest gets
+# 18080). The server URL is https://neo-headscale:$NEO_HS_PORT: the Docker network resolves the name for the test client, and the guest gets
 # `10.0.2.2 neo-headscale` in its /etc/hosts. Both images are pinned by digest (multi-arch index digests), so a test never pulls a moved tag.
 # Everything lives under $NEO_QEMU_CACHE/headscale (config, policy, data), never in the repository.
 set -euo pipefail
@@ -33,10 +34,27 @@ cmd="${1:-}"
 shift || true
 qc_require_tools docker
 
+# A private CA and a server certificate for neo-headscale. Needed because the embedded DERP relay only works over TLS (a plain-http control server leaves
+# the two nodes without a data path: measured in the preboot spike), and because the real control plane is https too: the unlock environment must carry a
+# CA bundle (spike S2). The CA is only ever trusted by the test guest and the test client.
+write_tls() {
+	[ -f "$HSD/tls/server.pem" ] || {
+		mkdir -p "$HSD/tls"
+		openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=neo test CA" -keyout "$HSD/tls/ca.key" -out "$HSD/tls/ca.pem" 2>/dev/null
+		openssl req -newkey rsa:2048 -nodes -subj "/CN=$HS" -keyout "$HSD/tls/server.key" -out "$HSD/tls/server.csr" 2>/dev/null
+		printf 'subjectAltName=DNS:%s,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n' "$HS" >"$HSD/tls/san.ext"
+		openssl x509 -req -in "$HSD/tls/server.csr" -CA "$HSD/tls/ca.pem" -CAkey "$HSD/tls/ca.key" -CAcreateserial -days 30 -extfile "$HSD/tls/san.ext" -out "$HSD/tls/server.pem" 2>/dev/null
+		chmod 0644 "$HSD/tls/server.key"
+	}
+}
+
 write_config() {
 	mkdir -p "$HSD/data"
+	write_tls
 	cat >"$HSD/config.yaml" <<EOF
-server_url: http://$HS:$PORT
+server_url: https://$HS:$PORT
+tls_cert_path: /etc/headscale/tls/server.pem
+tls_key_path: /etc/headscale/tls/server.key
 listen_addr: 0.0.0.0:$PORT
 metrics_listen_addr: 127.0.0.1:9090
 grpc_listen_addr: 127.0.0.1:50443
@@ -152,6 +170,7 @@ up() {
 			-p "127.0.0.1:$PORT:$PORT" \
 			-v "$HSD/config.yaml:/etc/headscale/config.yaml:ro" \
 			-v "$HSD/policy.json:/etc/headscale/policy.json:ro" \
+			-v "$HSD/tls:/etc/headscale/tls:ro" \
 			-v "$HSD/data:/var/lib/headscale" \
 			"$HEADSCALE_IMAGE" serve >/dev/null
 	fi
@@ -162,7 +181,7 @@ up() {
 		t=$((t + 1))
 	done
 	user_id >/dev/null
-	say "headscale is up: http://$HS:$PORT (guest: 10.0.2.2 neo-headscale, port $PORT)"
+	say "headscale is up: https://$HS:$PORT (guest: 10.0.2.2 neo-headscale, port $PORT)"
 }
 
 client_up() {
@@ -173,7 +192,8 @@ client_up() {
 	# the key goes into the container's environment (a throw-away key of a throw-away server), never onto a command line of the Mac's ps list
 	docker run -d --name "$CLIENT" --network "$NET" --hostname neod-test-client \
 		--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun \
-		-e "TS_AUTHKEY=$key" -e "TS_EXTRA_ARGS=--login-server=http://$HS:$PORT" -e TS_STATE_DIR=/var/lib/tailscale -e TS_HOSTNAME=neod-test-client \
+		-v "$HSD/tls/ca.pem:/neo-test-ca.pem:ro" -e SSL_CERT_FILE=/neo-test-ca.pem \
+		-e "TS_AUTHKEY=$key" -e "TS_EXTRA_ARGS=--login-server=https://$HS:$PORT" -e TS_STATE_DIR=/var/lib/tailscale -e TS_HOSTNAME=neod-test-client \
 		"$TAILSCALE_IMAGE" >/dev/null
 	local t=0
 	until docker exec "$CLIENT" tailscale ip -4 >/dev/null 2>&1; do
@@ -197,6 +217,7 @@ up) up ;;
 down) down "$@" ;;
 authkey) authkey "$@" ;;
 client-up) client_up ;;
+ca) printf '%s\n' "$HSD/tls/ca.pem" ;;
 status) if running "$HS"; then echo running; else echo stopped; fi ;;
 *) die "unknown command $cmd" ;;
 esac

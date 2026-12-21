@@ -7,6 +7,7 @@
 #                     [--ssh-port N] [--https-port N] [--http-port N] [--fresh-vars] [--lan listen:PORT|connect:PORT] [--lan-mac MAC] [--sata]
 #   --sata (or NEO_QEMU_SATA=1): the main disk is a SATA SSD (q35 AHCI, ide-hd) instead of a virtio-scsi disk, as the NUC's M.2 SATA disk is
 #   --nvme FILE: a second disk as an NVMe SSD (serial NEOMOVE000002, bootindex 2: the new system disk of a move). FILE must be under $NEO_QEMU_CACHE
+#   --fwd HOSTPORT:GUESTPORT: one more forward from 127.0.0.1:HOSTPORT to the guest's 10.0.2.15:GUESTPORT (e.g. the unlock environment's ssh, 2224:2222); repeatable
 #   --no-main: start without the main (SATA) disk, so that the machine can only boot from the NVMe disk (--disk is then not needed)
 #   --vars FILE: use FILE (under $NEO_QEMU_CACHE) as the UEFI variable store; a file that does not exist yet is made empty from the template.
 #                A new FILE after a run simulates an NVRAM reset (all boot entries gone)
@@ -52,7 +53,7 @@ qmp() { # json lines...
 }
 
 start() {
-	local hot="" lan="" lan_mac=52:54:00:77:00:02 usb2="" disk="" usb="" iso="" boot_iso=0 direct=0 seed=0 smp=4 mem=4096 ssh_port=2222 https_port=8443 http_port=8080 fresh=0 extras=() sata="${NEO_QEMU_SATA:-0}" nvme="" no_main=0 vars=""
+	local hot="" lan="" lan_mac=52:54:00:77:00:02 usb2="" disk="" usb="" iso="" boot_iso=0 direct=0 seed=0 smp=4 mem=4096 ssh_port=2222 https_port=8443 http_port=8080 fresh=0 extras=() sata="${NEO_QEMU_SATA:-0}" nvme="" no_main=0 vars="" fwds=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--sata) sata=1; shift ;;
@@ -61,6 +62,7 @@ start() {
 		--nvme) nvme="${2:?}"; shift 2 ;;
 		--no-main) no_main=1; shift ;;
 		--vars) vars="${2:?}"; shift 2 ;;
+		--fwd) fwds="$fwds,hostfwd=tcp:127.0.0.1:${2%%:*}-10.0.2.15:${2##*:}"; shift 2 ;;
 		--usb) usb="${2:?}"; shift 2 ;;
 		--usb2) usb2="${2:?}"; shift 2 ;;
 		--hot) hot="${2:?}"; shift 2 ;;
@@ -125,7 +127,7 @@ start() {
 		-drive "if=pflash,format=raw,unit=0,readonly=on,file=$QEMU_SHARE/edk2-x86_64-code.fd"
 		-drive "if=pflash,format=raw,unit=1,file=$vars"
 		-device virtio-scsi-pci,id=scsi0
-		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$ssh_port-:22,hostfwd=tcp:127.0.0.1:$https_port-10.0.2.15:443,hostfwd=tcp:127.0.0.1:$http_port-10.0.2.15:8080"
+		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$ssh_port-:22,hostfwd=tcp:127.0.0.1:$https_port-10.0.2.15:443,hostfwd=tcp:127.0.0.1:$http_port-10.0.2.15:8080$fwds"
 		-device virtio-net-pci,netdev=n0
 		-device VGA
 		-display none

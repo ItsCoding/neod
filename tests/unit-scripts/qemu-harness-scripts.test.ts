@@ -250,6 +250,25 @@ describe("run.sh starts the VM with an NVMe disk, without the main disk, with it
 		expect(bad.out).toContain("the vars file must be under");
 	});
 
+	test("--fwd adds one forward to the guest's own address, repeatable", () => {
+		const { qc, run } = setup();
+		const r = run(
+			"start",
+			"t9",
+			"--disk",
+			`${qc}/disks/nuc.qcow2`,
+			"--fwd",
+			"2224:2222",
+			"--fwd",
+			"9443:443",
+		);
+		expect(r.status).toBe(0);
+		const nd = r.args.find((a) => a.startsWith("user,id=n0,")) ?? "";
+		expect(nd).toContain(",hostfwd=tcp:127.0.0.1:2224-10.0.2.15:2222");
+		expect(nd).toContain(",hostfwd=tcp:127.0.0.1:9443-10.0.2.15:443");
+		expect(nd).toContain("hostfwd=tcp:127.0.0.1:2222-:22");
+	});
+
 	test("without --vars the per-VM store is used as before", () => {
 		const { qc, run } = setup();
 		const r = run("start", "t8", "--disk", `${qc}/disks/nuc.qcow2`);
@@ -356,6 +375,9 @@ describe("headscale.sh runs the control server and a test client from pinned ima
 				expect(m[2]).toMatch(/^@sha256:[0-9a-f]{64}/);
 		}
 		const cfg = readFileSync(join(qc, "headscale", "config.yaml"), "utf8");
+		// https: the embedded DERP relay does not work over plain http (measured), so the control server has a private CA
+		expect(cfg).toContain("server_url: https://neo-headscale:18080");
+		expect(cfg).toContain("tls_cert_path:");
 		expect(cfg).toContain("urls: []");
 		expect(cfg).toContain("disable_check_updates: true");
 		expect(cfg).not.toContain("controlplane.tailscale.com");
