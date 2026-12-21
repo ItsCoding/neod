@@ -162,6 +162,9 @@ export function removeNeo() {
 		"-c",
 		// The NEO-FLOWS-MARK chain names neo's uid (stage 70, installed by the release): a new install gets another uid after the userdel
 		// below, and verify.sh fails on the old rule. The uninstaller removes the chain; this cleanup does not run it.
-		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; rm -rf /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; userdel neo; getent group neo && groupdel neo; true",
+		// The same goes for what /run holds that is owned by the old uid: the flows sockets (a running socket unit is not restarted when
+		// its unit files are unchanged) and /run/neo-drop (its id files are neo's, mode 0700). They are stopped and removed here, and the
+		// next install makes them again for the new uid; on a runner the uid of neo was 989 at the first install and 999 at the next.
+		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; systemctl stop neo-drop-files.service neo-drop-public.service neo-drop-public.socket neo-flows-ct.socket neo-flows-ctdump.socket neo-flows-pcap.socket 2>/dev/null; rm -rf /run/neo-drop /run/neo-flows /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; userdel neo; getent group neo && groupdel neo; true",
 	]);
 }
