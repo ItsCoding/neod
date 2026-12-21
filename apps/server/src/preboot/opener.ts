@@ -1,6 +1,7 @@
 import { chmod, unlink } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { luksSecretOf, parseRecoveryKey } from "../statelock/recovery.js";
+import { checkNewPassword, type NewPasswordProblem } from "./new-password.js";
 import { PB_OPEN_SOCKET } from "./paths.js";
 
 // The opener of the unlock environment: the one process (root, in the initramfs) that opens the LUKS volume. Everything that wants it open
@@ -12,9 +13,14 @@ import { PB_OPEN_SOCKET } from "./paths.js";
 export type OpenResult =
 	"opened" | "wrong" | "busy" | "already-open" | "rate-limited" | "error";
 
+/** What this boot asks for: the password of the volume (unlock), or a new one for the in-place encryption (set-password, plan T31). */
+export type OpenerMode = "unlock" | "set-password";
+
 export interface OpenAnswer {
 	result: OpenResult;
 	retryAfterS?: number;
+	/** set-password only: the rule that a refused password broke. */
+	reason?: NewPasswordProblem;
 	/** Echo of the request's `id`, so a connection that carries several requests can match the answers. */
 	id?: string | number;
 }
@@ -46,6 +52,13 @@ export interface OpenerDeps {
 	/** Whether /dev/mapper/neo-root exists (the volume was opened some other way). */
 	mapperExists?(): Promise<boolean>;
 	writeOpened?(info: OpenedInfo): Promise<void>;
+	/** What this process asks for. Default `unlock`. */
+	mode?: OpenerMode;
+	/**
+	 * set-password mode: starts the in-place encryption with the chosen password (fsck, shrink, `cryptsetup reencrypt --init-only`) and resolves
+	 * true when the volume is encrypted and open. The password goes to that program's stdin and nowhere else.
+	 */
+	setPassword?(password: string): Promise<boolean>;
 	/** Defaults to /run/neo-preboot/open.sock. */
 	socketPath?: string;
 	/** A line of diagnostics. Never a secret. */
@@ -72,7 +85,7 @@ export const CRYPTSETUP_OPEN_ARGS = (
 ];
 
 interface Request {
-	op: "open" | "status";
+	op: "open" | "status" | "set-password";
 	secret?: string;
 	source?: string;
 	id?: string | number;
@@ -91,7 +104,7 @@ function parseRequest(line: string): Request | null {
 		typeof o.id === "string" || typeof o.id === "number" ? o.id : undefined;
 	if (o.op === "status")
 		return { op: "status", ...(id !== undefined && { id }) };
-	if (o.op !== "open") return null;
+	if (o.op !== "open" && o.op !== "set-password") return null;
 	if (
 		typeof o.secret !== "string" ||
 		o.secret.length === 0 ||
@@ -100,7 +113,7 @@ function parseRequest(line: string): Request | null {
 		return null;
 	if (typeof o.source !== "string" || !SOURCE.test(o.source)) return null;
 	return {
-		op: "open",
+		op: o.op,
 		secret: o.secret,
 		source: o.source,
 		...(id !== undefined && { id }),
@@ -112,7 +125,9 @@ export interface Opener {
 	handle(
 		line: string,
 		network: boolean,
-	): Promise<OpenAnswer | { state: OpenState; id?: string | number }>;
+	): Promise<
+		OpenAnswer | { state: OpenState; mode: OpenerMode; id?: string | number }
+	>;
 	state(): OpenState;
 	/** Resolves after the first `opened`, or when the mapper appears by another way. */
 	done: Promise<OpenedInfo>;
@@ -121,6 +136,8 @@ export interface Opener {
 
 export function createOpener(deps: OpenerDeps): Opener {
 	let state: OpenState = "locked";
+	const mode: OpenerMode = deps.mode ?? "unlock";
+	let passwordTaken = false;
 	let failures: number[] = [];
 	let noiseLines = 0;
 	let resolveDone: (i: OpenedInfo) => void = () => {};
@@ -176,7 +193,7 @@ export function createOpener(deps: OpenerDeps): Opener {
 		if (!req) return { result: "error" };
 		const withId = <T extends object>(a: T): T & { id?: string | number } =>
 			req.id !== undefined ? { ...a, id: req.id } : a;
-		if (req.op === "status") return withId({ state });
+		if (req.op === "status") return withId({ state, mode });
 		const source = req.source as string;
 		// A connection that carries network tries must not claim to be the console: the console is exempt from the global limit.
 		if (network && source === "console") return withId({ result: "error" });
@@ -184,13 +201,49 @@ export function createOpener(deps: OpenerDeps): Opener {
 		const answer = async (
 			result: OpenResult,
 			retryAfterS?: number,
+			reason?: NewPasswordProblem,
 		): Promise<OpenAnswer> => {
 			await record(source, result);
 			return withId({
 				result,
 				...(retryAfterS !== undefined && { retryAfterS }),
+				...(reason !== undefined && { reason }),
 			});
 		};
+
+		if (req.op === "set-password") {
+			// One request per boot, whatever its outcome: a second one is refused (a failed try ends the program, which starts again).
+			if (mode !== "set-password" || !deps.setPassword) return answer("error");
+			if (state === "opened" || passwordTaken) return answer("busy");
+			const problem = checkNewPassword(req.secret as string);
+			if (problem) return answer("error", undefined, problem);
+			passwordTaken = true;
+			state = "opening";
+			let ok = false;
+			try {
+				ok = await deps.setPassword(req.secret as string);
+			} catch {
+				ok = false;
+			}
+			if (!ok) {
+				state = "locked";
+				return answer("error");
+			}
+			const info: OpenedInfo = {
+				at: new Date(deps.now()).toISOString(),
+				source,
+				recovered: false,
+			};
+			try {
+				await deps.writeOpened?.(info);
+			} catch {
+				deps.log?.("could not write the opened marker");
+			}
+			const a = await answer("opened");
+			finish(info);
+			return a;
+		}
+		if (mode === "set-password") return answer("error");
 
 		if (state === "opened") return answer("already-open");
 		if (isNetwork) {

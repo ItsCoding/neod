@@ -1,10 +1,19 @@
 import { spawn } from "node:child_process";
-import { access, appendFile, chmod, mkdir, writeFile } from "node:fs/promises";
+import {
+	access,
+	appendFile,
+	chmod,
+	mkdir,
+	readFile,
+	writeFile,
+} from "node:fs/promises";
 import { dirname } from "node:path";
 import type { OpenedInfo } from "./opener.js";
 import {
 	PB_ATTEMPTS_FILE,
+	PB_INPLACE_SCRIPT,
 	PB_MAPPER_DEVICE,
+	PB_MODE_FILE,
 	PB_OPENED_FILE,
 	PB_RESUME_KEY,
 } from "./paths.js";
@@ -95,4 +104,53 @@ export async function mapperExists(path = PB_MAPPER_DEVICE): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+/** `cryptsetup isLuks`: true for a LUKS volume, false for anything else it can read, null when it cannot tell (cannot run, device busy or gone). */
+export async function isLuks(
+	device: string,
+	bin = "cryptsetup",
+): Promise<boolean | null> {
+	try {
+		const code = await runCryptsetup(["isLuks", "--", device], "", bin);
+		if (code === 0) return true;
+		if (code === 1) return false;
+		return null;
+	} catch {
+		return null;
+	}
+}
+
+/** What this boot asks for, as the boot script wrote it: only `set-password` is a mode, anything else (or no file) is the unlock. */
+export async function readMode(
+	path = PB_MODE_FILE,
+): Promise<"unlock" | "set-password"> {
+	try {
+		return (await readFile(path, "utf8")).trim() === "set-password"
+			? "set-password"
+			: "unlock";
+	} catch {
+		return "unlock";
+	}
+}
+
+/**
+ * The first step of the in-place encryption: `sh inplace-boot.sh encrypt-run` with the new password as the only line on its stdin (never argv, never the
+ * environment). It checks the record and the partition itself, runs fsck, the shrink and `cryptsetup reencrypt --init-only`, and ends 0 only when the
+ * volume is encrypted and active. Its output is text for the console and holds no secret.
+ */
+export function runInplaceEncrypt(
+	password: string,
+	script = PB_INPLACE_SCRIPT,
+	shell = "/bin/sh",
+): Promise<boolean> {
+	return new Promise((resolve) => {
+		const child = spawn(shell, [script, "encrypt-run"], {
+			stdio: ["pipe", "inherit", "inherit"],
+		});
+		child.on("error", () => resolve(false));
+		child.on("close", (code) => resolve(code === 0));
+		child.stdin.on("error", () => {});
+		child.stdin.end(`${password}\n`);
+	});
 }

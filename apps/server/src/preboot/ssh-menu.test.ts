@@ -31,6 +31,9 @@ interface Rig {
 	stdinIsTty: { on: boolean };
 	state: { v: "locked" | "opening" | "opened" };
 	answers: { result: string }[];
+	mode: { v: "unlock" | "set-password" };
+	passwords: { secret: string; source: string }[];
+	pwAnswers: { result: string; reason?: string }[];
 }
 
 function rig(
@@ -51,6 +54,9 @@ function rig(
 		stdinIsTty: { on: false },
 		state: { v: "locked" },
 		answers: [{ result: "opened" }],
+		mode: { v: "unlock" },
+		passwords: [],
+		pwAnswers: [{ result: "opened" }],
 		deps: undefined as never,
 	};
 	const client: OpenerClient = {
@@ -59,6 +65,11 @@ function rig(
 			return (r.answers.shift() ?? { result: "error" }) as never;
 		},
 		status: async () => r.state.v,
+		mode: async () => r.mode.v,
+		setPassword: async (secret, source) => {
+			r.passwords.push({ secret, source });
+			return (r.pwAnswers.shift() ?? { result: "error" }) as never;
+		},
 	};
 	r.deps = {
 		env: {
@@ -178,6 +189,37 @@ describe("the ssh menu", () => {
 			expect(await runSshMenu(x.deps)).toBe(2);
 			expect(x.shell.calls).toBe(0);
 		}
+	});
+
+	test.each([undefined, "set-password"])(
+		"%j in the set-password mode asks twice and sends the new password once",
+		async (cmd) => {
+			const r = rig(cmd);
+			r.mode.v = "set-password";
+			const p = runSshMenu(r.deps);
+			await tick();
+			r.t.type("a-new-disk-password\n");
+			await tick();
+			r.t.type("a-new-disk-password\n");
+			expect(await p).toBe(0);
+			expect(r.passwords).toEqual([
+				{ secret: "a-new-disk-password", source: "ssh:192.168.1.5" },
+			]);
+			expect(r.tries).toHaveLength(0);
+			expect(r.t.out()).not.toContain("a-new-disk-password");
+		},
+	);
+
+	test("set-password outside its mode, and unlock inside it, are refused with a hint", async () => {
+		const a = rig("set-password");
+		expect(await runSshMenu(a.deps)).toBe(2);
+		expect(a.errs.join()).toContain("not waiting for a new disk password");
+		const b = rig("unlock");
+		b.mode.v = "set-password";
+		expect(await runSshMenu(b.deps)).toBe(2);
+		expect(b.errs.join()).toContain("set-password");
+		expect(b.tries).toHaveLength(0);
+		expect(b.passwords).toHaveLength(0);
 	});
 
 	test("anything else prints the usage and exits 2", async () => {

@@ -1,5 +1,6 @@
 import { StringDecoder } from "node:string_decoder";
-import type { OpenResult, OpenState } from "./opener.js";
+import { checkNewPassword, newPasswordProblemText } from "./new-password.js";
+import type { OpenerMode, OpenResult, OpenState } from "./opener.js";
 
 // The console prompt of the unlock environment, and the line reader the ssh menu shares. A typed secret is never echoed and never
 // printed; it goes from here to the opener and nowhere else. Node built-ins only (imports.test.ts).
@@ -11,6 +12,13 @@ export interface OpenerClient {
 		source: string,
 	): Promise<{ result: OpenResult; retryAfterS?: number }>;
 	status(): Promise<OpenState>;
+	/** set-password mode (in-place encryption): the new password, once. `reason` names the rule a refused password broke. */
+	setPassword?(
+		secret: string,
+		source: string,
+	): Promise<{ result: OpenResult; reason?: string }>;
+	/** What the opener of this boot asks for. */
+	mode?(): Promise<OpenerMode>;
 }
 
 export type ReadResult =
@@ -211,6 +219,79 @@ export async function runConsolePrompt(
 			tty.write(`${answerText(answer)}\r\n`);
 			if (answer.result === "opened" || answer.result === "already-open")
 				return "opened";
+		}
+	} finally {
+		reader.close();
+	}
+}
+
+export const SET_PASSWORD_PROMPT =
+	"Choose the disk password (12 to 512 characters): ";
+export const SET_PASSWORD_AGAIN = "Again: ";
+
+/** What the person is told for the answer of a set-password request. Never the password. */
+export function setPasswordAnswerText(a: {
+	result: OpenResult;
+	reason?: string;
+}): string {
+	switch (a.result) {
+		case "opened":
+			return "Done. The disk is encrypted from here on; the rest of it is encrypted in the background after the start. Starting the system...";
+		case "busy":
+			return "A password was chosen already in this start. Restart the host to choose again.";
+		default:
+			return a.reason
+				? "That password was not accepted. Choose another one."
+				: "The encryption could not be started. The disk is as it was; restart the host to try again.";
+	}
+}
+
+/**
+ * Asks for the new password twice on a terminal (the in-place encryption's set-password mode), checks it, and sends it once. Resolves "done" after the
+ * opener accepted it, "failed" when the opener could not start the encryption (the program ends and the boot script starts it again), "aborted" when the
+ * signal fires, "eof" when the terminal is gone. A password that breaks a rule, or a pair that differs, is asked again without sending anything.
+ */
+export async function runSetPasswordPrompt(
+	tty: Tty,
+	client: OpenerClient,
+	opts: { source?: string; signal?: AbortSignal } = {},
+): Promise<"done" | "failed" | "aborted" | "eof"> {
+	const reader = createLineReader(tty);
+	const source = opts.source ?? "console";
+	const ask = (prompt: string) =>
+		reader.ask(prompt, {
+			echo: false,
+			...(opts.signal && { signal: opts.signal }),
+		});
+	try {
+		for (;;) {
+			const first = await ask(SET_PASSWORD_PROMPT);
+			if (first.kind === "aborted") return "aborted";
+			if (first.kind === "eof") return "eof";
+			if (first.kind === "interrupt" || first.text === "") continue;
+			const problem = checkNewPassword(first.text);
+			if (problem) {
+				tty.write(`${newPasswordProblemText(problem)}\r\n`);
+				continue;
+			}
+			const second = await ask(SET_PASSWORD_AGAIN);
+			if (second.kind === "aborted") return "aborted";
+			if (second.kind === "eof") return "eof";
+			if (second.kind === "interrupt") continue;
+			if (second.text !== first.text) {
+				tty.write("The two entries differ. Try again.\r\n");
+				continue;
+			}
+			if (!client.setPassword) return "failed";
+			let answer: Awaited<ReturnType<NonNullable<OpenerClient["setPassword"]>>>;
+			try {
+				answer = await client.setPassword(first.text, source);
+			} catch {
+				answer = { result: "error" };
+			}
+			tty.write(`${setPasswordAnswerText(answer)}\r\n`);
+			if (answer.result === "opened") return "done";
+			if (answer.result === "busy" || !answer.reason) return "failed";
 		}
 	} finally {
 		reader.close();

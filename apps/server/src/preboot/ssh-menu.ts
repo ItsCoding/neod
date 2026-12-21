@@ -3,10 +3,12 @@ import {
 	createLineReader,
 	type OpenerClient,
 	runConsolePrompt,
+	runSetPasswordPrompt,
 } from "./console.js";
 
 // The forced command of the unlock environment's ssh (dropbear, port 2222, `command="/neo-preboot/ssh-menu"` in every authorized key). It reads
-// SSH_ORIGINAL_COMMAND and offers exactly: unlock (also the default), status, restore-header, shell. Anything else is refused with the usage.
+// SSH_ORIGINAL_COMMAND and offers exactly: unlock (also the default), set-password (the default while the in-place encryption waits for its password),
+// status, restore-header, shell. Anything else is refused with the usage.
 // A password typed here goes to the opener as `ssh:<client address>` and nowhere else. Node built-ins and preboot files only.
 
 type Tty = NodeJS.ReadableStream &
@@ -46,7 +48,7 @@ export interface MenuDeps {
 }
 
 export const MENU_USAGE =
-	"usage: ssh -t -p 2222 <user>@<host> [unlock | status | restore-header | shell]";
+	"usage: ssh -t -p 2222 <user>@<host> [unlock | set-password | status | restore-header | shell]";
 
 const ADDRESS =
 	/^(\d{1,3}(\.\d{1,3}){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(%[A-Za-z0-9._-]{1,10})?)$/;
@@ -64,7 +66,26 @@ export async function runSshMenu(deps: MenuDeps): Promise<number> {
 	const command = deps.env.SSH_ORIGINAL_COMMAND ?? "";
 	switch (command) {
 		case "":
-		case "unlock": {
+		case "unlock":
+		case "set-password": {
+			// While the host waits for the password of its in-place encryption, the menu asks for a new one; otherwise for the unlock password.
+			const mode = (await deps.client.mode?.()) ?? "unlock";
+			if (command === "set-password" && mode !== "set-password") {
+				deps.err("This host is not waiting for a new disk password.\n");
+				return 2;
+			}
+			if (command === "unlock" && mode === "set-password") {
+				deps.err(
+					"This host waits for the password of its in-place encryption: run  ssh -t -p 2222 <user>@<host> set-password\n",
+				);
+				return 2;
+			}
+			if (mode === "set-password") {
+				const r = await runSetPasswordPrompt(deps.tty, deps.client, {
+					source: sshSource(deps.env),
+				});
+				return r === "done" ? 0 : 1;
+			}
 			const r = await runConsolePrompt(deps.tty, deps.client, {
 				source: sshSource(deps.env),
 			});

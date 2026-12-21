@@ -4,7 +4,7 @@
 #
 #   $STUB_STATE/calls                  one line per call: `name args`
 #   $STUB_STATE/stdin/<name>.<n>       what the call read on stdin (sfdisk, cryptsetup, mount: only when stdin is not a terminal)
-#   $STUB_STATE/fx/out/<name>/<key>    what the call prints (key = the arguments, every character outside A-Za-z0-9.=,- turned into `_`; `default` otherwise)
+#   $STUB_STATE/fx/out/<name>/<key>    what the call prints (key = the arguments, every character outside A-Za-z0-9.=,- turned into `_`, the first 160; `default` otherwise)
 #   $STUB_STATE/fx/rc/<name>/<key>     its exit code (default 0); a file with several lines gives the codes of successive calls
 #   $STUB_STATE/fx/effect/<name>       shell code run after the call (the effect on the fake disk); sees the arguments as $@
 #   $STUB_STATE/fx/kill-before-<name>  the call kills its parent (the script under test) and ends: a power cut just before the command
@@ -29,6 +29,30 @@ sleep)
 	# the waits of the scripts do not wait in the tests
 	exit 0
 	;;
+install)
+	# install(1) without -o/-g (the tests do not run as root): install -d -m MODE DIR... | install -m MODE SRC DST
+	echo "install $*" >>"$STUB_STATE/calls"
+	d=0
+	mode=0755
+	files=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-d) d=1 ;;
+		-m) mode="$2"; shift ;;
+		-o | -g) shift ;;
+		*) files="$files $1" ;;
+		esac
+		shift
+	done
+	# shellcheck disable=SC2086
+	set -- $files
+	if [ "$d" = 1 ]; then
+		for dir in "$@"; do mkdir -p "$dir" && chmod "$mode" "$dir"; done
+	else
+		mkdir -p "$(dirname "$2")" && cp "$1" "$2" && chmod "$mode" "$2"
+	fi
+	exit 0
+	;;
 esac
 mkdir -p "$S/stdin" "$S/count"
 # `sfdisk -d` (the table dump) is a read: it is not one of the numbered calls of the writing ones
@@ -50,7 +74,7 @@ if [ -f "$S/fx/kill-before-$name" ] || [ -f "$S/fx/kill-before-$cname-$n" ]; the
 	kill -9 "$PPID"
 	exit 137
 fi
-key="$(printf '%s' "$*" | LC_ALL=C tr -c 'A-Za-z0-9.=,-' '_')"
+key="$(printf '%s' "$*" | LC_ALL=C tr -c 'A-Za-z0-9.=,-' '_' | cut -c1-160)"
 out="$S/fx/out/$name/$key"
 [ -f "$out" ] || out="$S/fx/out/$name/default"
 [ -f "$out" ] && cat "$out"

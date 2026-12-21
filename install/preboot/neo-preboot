@@ -12,7 +12,7 @@
 #   neo-preboot refresh [--now]
 #       rebuilds the images when an input changed (at most once an hour unless --now), then check + pin.
 #   neo-preboot status [--json]
-#   neo-preboot inplace check|split|encrypt|finish|status|pause|resume
+#   neo-preboot inplace check|split|encrypt|cancel|finish|status|pause|resume
 #       the in-place encryption of a single-SSD host (inplace-lib.sh, docs/encrypt-in-place.md). `check` is read-only.
 #   neo-preboot ensure
 #       the packages and files an encrypted host needs before its first image build: dropbear-initramfs, its options, the lean image setting and
@@ -61,7 +61,7 @@ usage: neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-f
        neo-preboot ensure
        neo-preboot inplace check --root-part /dev/sdXN [--for split|encrypt]
        neo-preboot inplace split|encrypt --root-part /dev/sdXN
-       neo-preboot inplace finish | status [--json] | pause | resume
+       neo-preboot inplace finish | cancel | status [--json] | pause | resume
 USAGE
 	exit 2
 }

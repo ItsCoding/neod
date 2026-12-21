@@ -157,20 +157,20 @@ ip_check() {
 	[ -z "$line" ] || ip_problem "$line"
 
 	# 6. nothing of the preboot or the state lock is configured yet
-	if [ -e "$(p "$PB_CONF")" ]; then ip_problem "$PB_CONF exists: this host is encrypted already, or an encryption was requested"; fi
+	if [ -e "$(p "$PB_CONF")" ]; then ip_problem "$PB_CONF exists: this host is encrypted already, or an encryption was requested (a request that did not run or was refused: neo-preboot inplace cancel)"; fi
 	if [ -e "$(p /etc/neo/state-lock.conf)" ]; then ip_problem "/etc/neo/state-lock.conf exists: this host has the old state lock; retire it first"; fi
 	step="$(ip_step)"
 	case "$want:$step" in
-	split:'' | split:split-refused | encrypt:split-finished | encrypt:encrypt-refused) ;;
-	encrypt:'')
-		[ "$IP_SPLIT_NEEDED" = 0 ] || ip_problem "/boot is still a folder of /: run  neo-preboot inplace split --root-part $part  first"
-		;;
-	*)
-		if [ -n "$step" ]; then ip_problem "an earlier in-place run is not finished (step $step in $(ip_journal)); see docs/encrypt-in-place.md"; fi
-		;;
+	split:'' | split:split-refused | encrypt:'' | encrypt:split-finished | encrypt:encrypt-refused) ;;
+	*) ip_problem "an earlier in-place run is not finished (step $step in $(ip_journal)); see docs/encrypt-in-place.md" ;;
 	esac
-	if [ "$want" = encrypt ] && [ -n "$step" ] && [ "$step" != split-finished ] && [ "$step" != encrypt-refused ] && [ "$IP_SPLIT_NEEDED" = 1 ]; then
-		ip_problem "/boot is still a folder of /: the boot split is not finished (step $step)"
+	# the encryption needs the /boot of its own, whatever the record says
+	if [ "$want" = encrypt ] && [ "$IP_SPLIT_NEEDED" = 1 ]; then
+		if [ -z "$step" ]; then
+			ip_problem "/boot is still a folder of /: run  neo-preboot inplace split --root-part $part  first"
+		else
+			ip_problem "/boot is still a folder of / (the boot split is not finished: step $step)"
+		fi
 	fi
 
 	# 7. the unlock inputs
@@ -418,6 +418,83 @@ cmd_inplace_finish() {
 	esac
 }
 
+# ============================================================ step 2: encrypt
+
+# a request for the encryption that could not be armed: the configuration and the record go, and the images are built without them
+ip_encrypt_withdraw() {
+	rm -f "$(p "$PB_CONF")" "$(p "$PB_CONF").new" "$(ip_journal)" "$(ip_journal).new"
+	sync
+	update-initramfs -u -k all || conv_warn "the images could not be rebuilt without the step; the next kernel update or 'neo-preboot refresh' does it"
+}
+
+cmd_inplace_encrypt() {
+	local ts shrink32=false journal
+	IP_SUB="encrypt"
+	ip_parse_args encrypt "$@"
+	[ "$IP_ARG_FOR" = encrypt ] || usage
+	conv_say "checking $IP_ARG_PART first (nothing is written yet)"
+	if ! ip_check "$IP_ARG_PART" encrypt; then
+		ip_show_problems
+		conv_die "the check found problems (above). Nothing was changed."
+	fi
+	# the file system must be at most 32 MiB smaller than the partition for the header: after the split it is; otherwise the unlock environment shrinks it
+	if [ "$IP_FS_BYTES" -gt $((IP_PART_BYTES - IP_SLACK_MIB * 1048576)) ]; then shrink32=true; fi
+	conv_confirm "encrypt this disk in place" "Step 2 of 2: ENCRYPT $IP_ARG_PART ($IP_PARTUUID) IN PLACE.
+At the NEXT BOOT (nothing happens before it) the unlock environment asks for a NEW DISK PASSWORD (the unlock page of this host, ssh -t -p $PB_SSH_PORT, or the
+console), then starts the encryption$([ "$shrink32" = true ] && echo ' after shrinking the file system by up to 32 MiB'). The system starts normally after that and encrypts
+the rest of the disk in the background (the pass: hours for a big disk; a reboot or a power cut during it is survived). Until the pass has ended there is
+no recovery key and no header backup. Your backups are the safety net: in-place encryption rewrites every block of this disk."
+	ts=off
+	[ ! -s "$(p "$PB_DIR/ts-unlock/tailscaled.state")" ] || ts=host
+	journal="$(ip_journal)"
+	mkdir -p "$(dirname "$journal")"
+	ij_write "$journal" version 1 step encrypt-requested partUuid "$IP_PARTUUID" fsUuid "$IP_FSUUID" bootMiB "$IP_BOOT_MIB" espPartUuid "$IP_ESP_PARTUUID" shrink32 "$shrink32" at "$(ip_now_ms)" ||
+		conv_die "the step record could not be written on the ESP. Nothing was changed."
+	# plaintext on the root, and fine: it holds no secret (layout inplace)
+	if ! (pb_conf_write "$(p "$PB_CONF")" "$IP_PARTUUID" inplace "$ts"); then
+		rm -f "$journal" "$journal.new"
+		conv_die "$PB_CONF could not be written. Nothing was changed."
+	fi
+	# dropbear-initramfs, its options, the lean image setting, the kernel hooks: the one helper (needs the config, so it comes after it)
+	if ! (cmd_ensure); then
+		ip_encrypt_withdraw
+		conv_die "the unlock environment's packages could not be installed. The request is withdrawn; nothing on the disk was changed."
+	fi
+	if ! update-initramfs -u -k all; then
+		ip_encrypt_withdraw
+		conv_die "the initramfs images could not be built with the unlock program. The request is withdrawn; nothing on the disk was changed."
+	fi
+	# the image GRUB boots must carry the step and the unlock program, and every image must pass the allow-list
+	local v img
+	v="$(default_kernel)"
+	img="$(p "/boot/initrd.img-$v")"
+	if ! { [ -f "$img" ] && lsinitramfs "$img" | grep -qx 'neo-preboot/inplace-boot.sh' && lsinitramfs "$img" | grep -qx 'neo-preboot/preboot/main.js'; } || ! cmd_check >/dev/null; then
+		ip_encrypt_withdraw
+		conv_die "the image of the kernel $v does not carry the unlock program or does not pass the check. The request is withdrawn; nothing on the disk was changed."
+	fi
+	cmd_pin || conv_warn "pin did not move the GRUB default; check  neo-preboot status"
+	conv_say "the encryption is armed. It starts at the next boot."
+	conv_note "reboot when ready: the next boot stops at the unlock page and asks for the new disk password (docs/encrypt-in-place.md). It never reboots by itself."
+	conv_note "the page is served on the address of this host, https, port 443, with the certificate of the panel's name; ssh -t -p $PB_SSH_PORT <user>@<host> and the console ask for it too."
+}
+
+# a request that never ran (or was refused): the way back, only while the partition is not LUKS
+cmd_inplace_cancel() {
+	local step dev
+	[ $# -eq 0 ] || usage
+	step="$(ip_step)"
+	case "$step" in encrypt-requested | encrypt-refused) ;; *) conv_die "there is no encryption request to cancel (step: ${step:-none})." ;; esac
+	[ -f "$(p "$PB_CONF")" ] && [ "$(conf_value layout)" = inplace ] || conv_die "$PB_CONF is not the configuration of an in-place encryption: nothing to cancel."
+	dev="$(p "/dev/disk/by-partuuid/$(conf_value partUuid)")"
+	if cryptsetup isLuks -- "$dev" 2>/dev/null; then
+		conv_die "$dev is encrypted already: it cannot be cancelled any more."
+	fi
+	rm -f "$(p "$PB_CONF")" "$(ip_journal)" "$(ip_journal).new"
+	sync
+	update-initramfs -u -k all || conv_warn "the images could not be rebuilt without the unlock program; 'neo-preboot refresh --now' does it"
+	conv_say "the encryption request is cancelled; the disk was not touched"
+}
+
 cmd_inplace() {
 	local sub="${1:-}"
 	[ -n "$sub" ] || usage
@@ -426,6 +503,8 @@ cmd_inplace() {
 	case "$sub" in
 	check) cmd_inplace_check "$@" ;;
 	split) cmd_inplace_split "$@" ;;
+	encrypt) cmd_inplace_encrypt "$@" ;;
+	cancel) cmd_inplace_cancel "$@" ;;
 	finish) cmd_inplace_finish "$@" ;;
 	*) usage ;;
 	esac

@@ -12,9 +12,12 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	appendAttempt,
 	cryptsetupOutput,
+	isLuks,
 	isReencrypting,
 	mapperExists,
+	readMode,
 	runCryptsetup,
+	runInplaceEncrypt,
 	writeOpened,
 	writeResumeKey,
 } from "./system.js";
@@ -113,5 +116,44 @@ describe("files of /run/neo-preboot", () => {
 		expect(await mapperExists(join(dir, "nope"))).toBe(false);
 		writeFileSync(join(dir, "there"), "");
 		expect(await mapperExists(join(dir, "there"))).toBe(true);
+	});
+});
+
+describe("in-place encryption helpers", () => {
+	test("isLuks: 0 is true, 1 is false, anything else (or no program) is null", async () => {
+		expect(await isLuks("/dev/x", fakeCryptsetup(0))).toBe(true);
+		expect(await isLuks("/dev/x", fakeCryptsetup(1))).toBe(false);
+		expect(await isLuks("/dev/x", fakeCryptsetup(4))).toBeNull();
+		expect(await isLuks("/dev/x", join(dir, "absent"))).toBeNull();
+		expect(readFileSync(join(dir, "argv"), "utf8")).toContain("isLuks");
+	});
+	test("readMode: only set-password is a mode", async () => {
+		const f = join(dir, "mode");
+		expect(await readMode(f)).toBe("unlock");
+		writeFileSync(f, "set-password\n");
+		expect(await readMode(f)).toBe("set-password");
+		writeFileSync(f, "something else\n");
+		expect(await readMode(f)).toBe("unlock");
+	});
+	test("runInplaceEncrypt: the password is the only line on stdin, never in argv, and the exit code decides", async () => {
+		const sh = join(dir, "fake-sh");
+		writeFileSync(
+			sh,
+			`#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv"\ncat > "${dir}/stdin"\nexit $(cat "${dir}/rc")\n`,
+		);
+		chmodSync(sh, 0o755);
+		writeFileSync(join(dir, "rc"), "0");
+		expect(
+			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
+		).toBe(true);
+		expect(readFileSync(join(dir, "stdin"), "utf8")).toBe("pw-secret-text\n");
+		const argv = readFileSync(join(dir, "argv"), "utf8");
+		expect(argv).toContain("encrypt-run");
+		expect(argv).not.toContain("pw-secret-text");
+		writeFileSync(join(dir, "rc"), "1");
+		expect(
+			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
+		).toBe(false);
+		expect(await runInplaceEncrypt("p", "/x", join(dir, "absent"))).toBe(false);
 	});
 });

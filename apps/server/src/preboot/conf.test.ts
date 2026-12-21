@@ -17,7 +17,13 @@ describe("readUnlockConf", () => {
 		expect(readUnlockConf(JSON.stringify(good))).toEqual({
 			device: `/dev/disk/by-partuuid/${UUID}`,
 			mapper: "neo-root",
+			layout: "fresh",
 		});
+	});
+	test("knows the in-place layout", () => {
+		expect(
+			readUnlockConf(JSON.stringify({ ...good, layout: "inplace" })).layout,
+		).toBe("inplace");
 	});
 	test.each([
 		["not json", "nope"],

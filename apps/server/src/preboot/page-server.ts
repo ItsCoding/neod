@@ -3,6 +3,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { isLoopback, isWildcard } from "../statelock/addresses.js";
 import { lockPageHtml } from "../statelock/page.js";
 import { createRateLimiter } from "../statelock/rate.js";
+import { checkNewPassword, newPasswordProblemText } from "./new-password.js";
 import type { OpenResult, OpenState } from "./opener.js";
 
 // The lock page of the unlock environment, `node:https` only (no fastify, no zod: the image has no node_modules). One process serves one
@@ -12,7 +13,8 @@ import type { OpenResult, OpenState } from "./opener.js";
 
 export const BODY_LIMIT = 2048;
 const PASSWORD_MAX = 512;
-const NEW_PASSWORD_MIN = 12;
+// A new password is checked against its rules after parsing, so the person is told which rule a short or long one breaks.
+const SET_PARSE_MAX = 4096;
 const SOURCE = /^[A-Za-z0-9:._%-]{1,64}$/;
 
 export interface PageDeps {
@@ -24,8 +26,14 @@ export interface PageDeps {
 		source: string;
 	}): Promise<{ result: OpenResult; retryAfterS?: number }>;
 	status(): Promise<OpenState>;
-	/** T31: starts the in-place encryption with the chosen password (only in the set-password mode). */
-	setPassword?(password: string): Promise<{ ok: boolean }>;
+	/**
+	 * The in-place encryption with the chosen password (only in the set-password mode). `busy`: a password was chosen already in this start;
+	 * `reason`: the opener's own rules refused it.
+	 */
+	setPassword?(
+		password: string,
+		source: string,
+	): Promise<{ ok: boolean; busy?: boolean; reason?: string }>;
 	now(): number;
 	/** One line of diagnostics: never a body, never a password. */
 	log(line: string): void;
@@ -127,7 +135,10 @@ function readBody(req: IncomingMessage, res: Res): Promise<string | null> {
 	});
 }
 
-function passwordOf(body: string, min: number): string | null {
+function passwordOf(
+	body: string,
+	max: number,
+): { password: string; again: string | null } | null {
 	let v: unknown;
 	try {
 		v = JSON.parse(body);
@@ -136,9 +147,9 @@ function passwordOf(body: string, min: number): string | null {
 	}
 	if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
 	const pw = (v as { password?: unknown }).password;
-	if (typeof pw !== "string" || pw.length < min || pw.length > PASSWORD_MAX)
-		return null;
-	return pw;
+	if (typeof pw !== "string" || pw.length < 1 || pw.length > max) return null;
+	const again = (v as { again?: unknown }).again;
+	return { password: pw, again: typeof again === "string" ? again : null };
 }
 
 const HTTP_OF: Record<OpenResult, number> = {
@@ -190,14 +201,39 @@ export function createPageHandler(deps: PageDeps): RequestListener {
 			if (!isSameOrigin(req.headers)) return plain(res, 403, "refused");
 			const body = await readBody(req, res);
 			if (body === null) return;
-			const password = passwordOf(body, isSet ? NEW_PASSWORD_MIN : 1);
-			if (password === null) return plain(res, 400, "bad request");
+			const parsed = passwordOf(body, isSet ? SET_PARSE_MAX : PASSWORD_MAX);
+			if (parsed === null) return plain(res, 400, "bad request");
+			const password = parsed.password;
 
 			if (isSet) {
+				// the same rules as the console and the opener, so that the person is told which one a password breaks; and the second entry must match
+				const problem = checkNewPassword(password);
+				if (problem)
+					return send(res, 400, {
+						result: "invalid",
+						message: newPasswordProblemText(problem),
+					});
+				if (parsed.again !== password)
+					return send(res, 400, {
+						result: "invalid",
+						message: "The two passwords differ.",
+					});
+				const source = sourceOf(remote(req));
 				try {
-					const r = await (deps.setPassword?.(password) ??
-						Promise.resolve({ ok: false }));
-					return send(res, r.ok ? 200 : 503, { result: r.ok ? "ok" : "error" });
+					const r: { ok: boolean; busy?: boolean; reason?: string } =
+						await (deps.setPassword?.(password, source) ??
+							Promise.resolve({ ok: false }));
+					deps.log(
+						`set-password from ${source}: ${r.ok ? "accepted" : "not accepted"}`,
+					);
+					if (r.ok) return send(res, 200, { result: "ok" });
+					if (r.busy)
+						return send(res, 409, {
+							result: "busy",
+							message:
+								"A password was chosen already in this start. Restart the host to choose again.",
+						});
+					return send(res, 503, { result: "error" });
 				} catch {
 					return send(res, 503, { result: "error" });
 				}

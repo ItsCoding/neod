@@ -290,38 +290,63 @@ describe("POST /unlock", () => {
 });
 
 describe("POST /set-password", () => {
+	const PW = "twelve chars!";
+	const both = (password: string, again = password) =>
+		JSON.stringify({ password, again });
 	test("exists only in the set-password mode", async () => {
 		const unlock = await serve(rig("unlock").deps);
-		expect(
-			(
-				await unlock.post(
-					"/set-password",
-					JSON.stringify({ password: "twelve chars!" }),
-				)
-			).status,
-		).toBe(404);
+		expect((await unlock.post("/set-password", both(PW))).status).toBe(404);
 		const r = rig("set-password");
 		const c = await serve(r.deps);
-		const res = await c.post(
-			"/set-password",
-			JSON.stringify({ password: "twelve chars!" }),
-		);
+		const res = await c.post("/set-password", both(PW));
 		expect(res.status).toBe(200);
-		expect(r.passwords).toEqual(["twelve chars!"]);
+		expect(await res.json()).toEqual({ result: "ok" });
+		expect(r.passwords).toEqual([PW]);
 		expect(
 			(await c.post("/unlock", JSON.stringify({ password: SECRET }))).status,
 		).toBe(404);
 	});
-	test("refuses a password outside 12 to 512 characters", async () => {
+	test("refuses a password outside 12 to 512 characters, and says which rule", async () => {
 		const r = rig("set-password");
 		const c = await serve(r.deps);
 		for (const pw of ["short", "a".repeat(513)]) {
-			expect(
-				(await c.post("/set-password", JSON.stringify({ password: pw })))
-					.status,
-			).toBe(400);
+			const res = await c.post("/set-password", both(pw));
+			expect(res.status).toBe(400);
+			const body = (await res.json()) as { result: string; message: string };
+			expect(body.result).toBe("invalid");
+			expect(body.message.length).toBeGreaterThan(0);
 		}
 		expect(r.passwords).toEqual([]);
+	});
+	test("refuses two entries that differ, and a request without the second entry", async () => {
+		const r = rig("set-password");
+		const c = await serve(r.deps);
+		expect(
+			(await c.post("/set-password", both(PW, "twelve chars?"))).status,
+		).toBe(400);
+		expect(
+			(await c.post("/set-password", JSON.stringify({ password: PW }))).status,
+		).toBe(400);
+		expect(r.passwords).toEqual([]);
+	});
+	test("a second choice in the same start is a 409 and a failure is a 503", async () => {
+		const r = rig("set-password");
+		const c = await serve(r.deps);
+		r.deps.setPassword = async () => ({ ok: false, busy: true });
+		expect((await c.post("/set-password", both(PW))).status).toBe(409);
+		r.deps.setPassword = async () => ({ ok: false });
+		expect((await c.post("/set-password", both(PW))).status).toBe(503);
+		r.deps.setPassword = async () => {
+			throw new Error("boom");
+		};
+		expect((await c.post("/set-password", both(PW))).status).toBe(503);
+	});
+	test("the log line never holds the password", async () => {
+		const r = rig("set-password");
+		const c = await serve(r.deps);
+		await c.post("/set-password", both(PW));
+		expect(r.logs.join("\n")).not.toContain(PW);
+		expect(r.logs.join("\n")).toContain("set-password from");
 	});
 });
 

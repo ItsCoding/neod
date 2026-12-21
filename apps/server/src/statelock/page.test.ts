@@ -23,6 +23,8 @@ describe("lockPageHtml", () => {
 		expect(set).toContain("12 to 512 characters");
 		expect(set).toContain("Encrypt this disk");
 		expect(set).toContain("/set-password");
+		expect(set).toContain("Password again");
+		expect(set).toContain("payload.again = again");
 		expect(set).not.toContain("start the system.");
 	});
 	test("no variant loads anything from outside", () => {

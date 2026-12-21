@@ -3,7 +3,7 @@
 # the initramfs, from scripts/local-top/neo-preboot, before the root file system is mounted:
 #
 #   sh /neo-preboot/inplace-boot.sh run            mounts the ESP, reads the step record (EFI/neod/inplace.json) and does what the step says
-#   sh /neo-preboot/inplace-boot.sh encrypt-run    step 2 (T31): the password on stdin, then fsck, shrink, `cryptsetup reencrypt --init-only`
+#   sh /neo-preboot/inplace-boot.sh encrypt-run    step 2: the new password on stdin, then fsck, shrink, `cryptsetup reencrypt --init-only`
 #
 # Step 1, the split (split-requested | split-resizing | split-partitioning): shrink the root file system, shrink the root partition by bootMiB, add a
 # `neo-boot` partition after it, copy /boot into it, add its fstab line. Every step looks at the state it finds and goes on from there, so a power cut
@@ -25,6 +25,9 @@ JOURNAL_REL="EFI/neod/inplace.json"
 SLACK_SECTORS=65536 # 32 MiB
 LINUX_GUID=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 IB_MOUNTED=""
+# the LUKS parameters of every volume neod makes: CONV_LUKS_ARGS of install/tools/state-lock/common.sh (a test keeps the two equal)
+LUKS_ARGS="--type luks2 --pbkdf argon2id --pbkdf-memory 524288 --iter-time 2000"
+MAPPER=neo-root
 
 # shellcheck disable=SC1091
 . "$IB_HERE/inplace-journal.sh"
@@ -279,21 +282,150 @@ ib_fstab() { # boot-fs-uuid
 	sync
 }
 
-# ---------------------------------------------------------------- run
+# ---------------------------------------------------------------- step 2: the encryption
 
-ib_run() {
-	_env="$IB_IMAGE/inplace.env"
-	[ -f "$_env" ] || return 0
-	_esp="$(sed -n 's/^ESP_PARTUUID=//p' "$_env" | head -n 1)"
-	case "$_esp" in *[!0-9a-f-]* | '') ib_log "inplace.env has no valid ESP"; return 0 ;; esac
+# the partition of the record, as a device: sets D, or returns 1 with the reason in IB_WHY
+ib_find_root() {
+	_part="$(ib_get partUuid)"
+	_fsuuid="$(ib_get fsUuid)"
+	case "$_part" in *[!0-9a-f-]* | '') IB_WHY="the record has no valid partUuid"; return 1 ;; esac
+	D="$R/dev/disk/by-partuuid/$_part"
+	if ! ib_wait_dev "$D" 60; then IB_WHY="the partition $_part is not there"; return 1; fi
+	if grep -q "^$(readlink -f "$D") " "$R/proc/mounts" 2>/dev/null; then IB_WHY="the root partition is mounted"; return 1; fi
+	return 0
+}
+# 0: LUKS, 1: not LUKS, 2: cannot tell
+ib_luks_state() {
+	cryptsetup isLuks -- "$1" >/dev/null 2>&1
+	case "$?" in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
+}
+ib_is_plain_ext4() { # a plain ext4 with the file system of the request
+	[ "$(blkid -s UUID -o value "$D" 2>/dev/null)" = "$_fsuuid" ] && [ "$(blkid -s TYPE -o value "$D" 2>/dev/null)" = ext4 ]
+}
+
+# Before the unlock program starts: the record says what this boot is. A LUKS partition is the normal unlock (a cut after `--init-only` leaves one:
+# the record moves on to encrypt-running). A plain ext4 with the file system of the request waits for its password: the unlock program is told by the
+# file /run/neo-preboot/mode. Anything else changes nothing.
+ib_encrypt_prepare() {
+	_step="$(ib_get step)"
+	if ! ib_find_root; then ib_refuse "$IB_WHY"; return 0; fi
+	ib_luks_state "$D"
+	case "$?" in
+	0)
+		if [ "$_step" = encrypt-initializing ]; then ib_set step encrypt-running || ib_log "the record could not be advanced to encrypt-running"; fi
+		return 0
+		;;
+	2)
+		ib_log "cryptsetup cannot tell whether the partition is LUKS: no in-place step this boot"
+		return 0
+		;;
+	esac
+	case "$_step" in
+	encrypt-requested | encrypt-initializing) ;;
+	*)
+		ib_log "the partition is not LUKS but the record says $_step: nothing is done (restore the header, or see docs/encrypt-in-place.md)"
+		return 0
+		;;
+	esac
+	if ! ib_is_plain_ext4; then ib_refuse "the partition does not carry the ext4 file system $_fsuuid of the request"; return 0; fi
+	(
+		umask 077
+		printf 'set-password\n' >"$RUN/mode"
+	)
+	ib_log "this disk waits for its new password (the unlock page, ssh -p 2222 or the console ask for it)"
+	return 0
+}
+
+# The password is the only line on stdin; it goes to cryptsetup's stdin and nowhere else (no argv, no environment, no log). Ends 0 only when the
+# volume is encrypted and active as /dev/mapper/neo-root, with the password kept for `--resume-only` in /run/neo-preboot/resume.key (0600, tmpfs: the
+# one place a password is kept, docs/encrypt-in-place.md).
+ib_encrypt_run() {
+	IFS= read -r _pw || {
+		ib_log "no password was given"
+		return 1
+	}
+	[ -n "$_pw" ] || return 1
 	mkdir -p "$RUN"
 	chmod 0700 "$RUN"
+	if ! ib_mount_esp; then ib_log "the ESP cannot be mounted"; return 1; fi
+	ij_recover "$(ib_j)"
+	_step="$(ib_get step)"
+	case "$_step" in
+	encrypt-requested | encrypt-initializing) ;;
+	*)
+		ib_log "the record says $_step: the encryption is not asked for"
+		ib_cleanup
+		return 1
+		;;
+	esac
+	if ! ib_find_root; then ib_log "$IB_WHY"; ib_cleanup; return 1; fi
+	ib_luks_state "$D"
+	if [ "$?" != 1 ]; then ib_log "the partition is LUKS already or cannot be read: nothing is done"; ib_cleanup; return 1; fi
+	if ! ib_is_plain_ext4; then ib_log "the partition does not carry the ext4 file system of the request"; ib_cleanup; return 1; fi
+	# the file system must be clean, and at most 32 MiB smaller than the partition (the header and the parked data go there)
+	e2fsck -fp "$D"
+	_rc=$?
+	if [ "$_rc" -gt 1 ]; then ib_log "e2fsck found errors it could not repair (exit $_rc)"; ib_cleanup; return 1; fi
+	_name="$(ib_partname "$D")"
+	_bs="$(tune2fs -l "$D" 2>/dev/null | sed -n 's/^Block size:[[:space:]]*//p' | head -n 1)"
+	_blocks="$(tune2fs -l "$D" 2>/dev/null | sed -n 's/^Block count:[[:space:]]*//p' | head -n 1)"
+	_sectors="$(ib_ksize "$_name")"
+	for _v in "$_bs" "$_blocks" "$_sectors"; do
+		case "$_v" in *[!0-9]* | '' | 0) ib_log "the size of the partition or of the file system cannot be read"; ib_cleanup; return 1 ;; esac
+	done
+	_target=$(((_sectors * 512 - SLACK_SECTORS * 512) / _bs))
+	if [ "$_blocks" -gt "$_target" ]; then
+		ib_log "shrinking the root file system to $_target blocks first (several minutes; do not cut the power)"
+		if ! resize2fs "$D" "$_target"; then
+			e2fsck -fy "$D" >/dev/null 2>&1
+			ib_log "resize2fs failed: nothing was encrypted"
+			ib_cleanup
+			return 1
+		fi
+	fi
+	ib_set step encrypt-initializing || { ib_log "the record could not be written"; ib_cleanup; return 1; }
+	# shellcheck disable=SC2086 # LUKS_ARGS is a list of words
+	if ! printf '%s' "$_pw" | cryptsetup reencrypt --encrypt $LUKS_ARGS --init-only --reduce-device-size 32m --key-file=- "$D" "$MAPPER"; then
+		_pw=""
+		ib_log "cryptsetup could not start the encryption (the record stays at encrypt-initializing; the next boot looks at the partition again)"
+		ib_cleanup
+		return 1
+	fi
+	ib_set step encrypt-running || ib_log "the record could not be advanced to encrypt-running (the next boot does it)"
+	# O9: the password for `cryptsetup reencrypt --resume-only --key-file`, until the pass has ended
+	(
+		umask 077
+		printf '%s' "$_pw" >"$RUN/resume.key"
+	)
+	chmod 0600 "$RUN/resume.key"
+	_pw=""
+	ib_cleanup
+	ib_log "the disk is encrypted from here on; the rest of it is encrypted in the background after the start"
+	return 0
+}
+
+# ---------------------------------------------------------------- run
+
+# the ESP of inplace.env at $ESP_MNT; returns 1 (with a line on the console) when it cannot be mounted
+ib_mount_esp() {
+	_env="$IB_IMAGE/inplace.env"
+	[ -f "$_env" ] || return 1
+	_esp="$(sed -n 's/^ESP_PARTUUID=//p' "$_env" | head -n 1)"
+	case "$_esp" in *[!0-9a-f-]* | '') ib_log "inplace.env has no valid ESP"; return 1 ;; esac
 	_dev="$R/dev/disk/by-partuuid/$_esp"
-	if ! ib_wait_dev "$_dev" 60; then ib_log "the ESP is not there: no in-place step this boot"; return 0; fi
-	if ! ib_mount "$_dev" "$ESP_MNT" rw,noatime,nodev,nosuid,noexec; then ib_log "the ESP cannot be mounted: no in-place step this boot"; return 0; fi
+	if ! ib_wait_dev "$_dev" 60; then ib_log "the ESP is not there"; return 1; fi
+	ib_mount "$_dev" "$ESP_MNT" rw,noatime,nodev,nosuid,noexec
+}
+
+ib_run() {
+	[ -f "$IB_IMAGE/inplace.env" ] || return 0
+	mkdir -p "$RUN"
+	chmod 0700 "$RUN"
+	if ! ib_mount_esp; then ib_log "no in-place step this boot"; return 0; fi
 	ij_recover "$(ib_j)"
 	case "$(ib_get step)" in
 	split-requested | split-resizing | split-partitioning) ib_split ;;
+	encrypt-requested | encrypt-initializing | encrypt-running) ib_encrypt_prepare ;;
 	esac
 	ib_cleanup
 	return 0
@@ -301,9 +433,10 @@ ib_run() {
 
 case "${1:-}" in
 run) ib_run ;;
+encrypt-run) ib_encrypt_run ;;
 "") : ;; # sourced by a test
 *)
-	echo "usage: inplace-boot.sh run" >&2
+	echo "usage: inplace-boot.sh run | encrypt-run" >&2
 	exit 2
 	;;
 esac

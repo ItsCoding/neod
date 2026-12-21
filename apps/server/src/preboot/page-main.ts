@@ -32,6 +32,14 @@ function main(): void {
 		tls,
 		forward: (req) => pair.forward(req),
 		status: () => pair.status(),
+		setPassword: async (password, source) => {
+			const r = await pair.setPassword({ secret: password, source });
+			return {
+				ok: r.result === "opened",
+				busy: r.result === "busy",
+				...(r.reason !== undefined && { reason: r.reason }),
+			};
+		},
 		now: () => Date.now(),
 		log,
 		dropPrivileges: () => {

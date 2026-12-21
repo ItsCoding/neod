@@ -96,3 +96,27 @@ describe("createPairClient", () => {
 		c.close();
 	});
 });
+
+describe("createPairClient set-password and mode", () => {
+	test("setPassword sends op set-password and returns the reason", async () => {
+		const seen: Record<string, unknown>[] = [];
+		const sock = await opener((req, s) => {
+			seen.push(req);
+			s.write(
+				`${JSON.stringify({ result: "error", reason: "too-short", id: req.id })}\n`,
+			);
+		});
+		const c = createPairClient(sock, 5000);
+		expect(await c.setPassword({ secret: "x", source: "192.168.1.5" })).toEqual(
+			{
+				result: "error",
+				reason: "too-short",
+			},
+		);
+		expect(seen[0]).toMatchObject({
+			op: "set-password",
+			source: "192.168.1.5",
+		});
+		c.close();
+	});
+});

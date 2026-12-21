@@ -326,6 +326,7 @@ describe("the opener", () => {
 			await o.handle(JSON.stringify({ op: "status", id: 7 }), true),
 		).toEqual({
 			state: "locked",
+			mode: "unlock",
 			id: 7,
 		});
 		const a = (await o.handle(
@@ -335,6 +336,7 @@ describe("the opener", () => {
 		expect(a).toEqual({ result: "opened", id: 9 });
 		expect(await o.handle(JSON.stringify({ op: "status" }), true)).toEqual({
 			state: "opened",
+			mode: "unlock",
 		});
 		o.close();
 	});
@@ -442,5 +444,105 @@ describe("the sockets", () => {
 		serverSide?.destroy();
 		helper.close();
 		await s.close();
+	});
+});
+
+describe("set-password mode (in-place encryption)", () => {
+	const PW = "a-new-disk-password";
+	const setPw = (secret: string, source = "console", id?: number) =>
+		JSON.stringify({
+			op: "set-password",
+			secret,
+			source,
+			...(id ? { id } : {}),
+		});
+	function pwFake(ok = true) {
+		const got: string[] = [];
+		const f = fake({
+			mode: "set-password",
+			setPassword: async (pw) => {
+				got.push(pw);
+				return ok;
+			},
+		});
+		return { f, got };
+	}
+	test("status names the mode", async () => {
+		const { f } = pwFake();
+		const o = createOpener(f.deps);
+		expect(await o.handle(JSON.stringify({ op: "status" }), true)).toEqual({
+			state: "locked",
+			mode: "set-password",
+		});
+		o.close();
+	});
+	test("takes one valid password: opening, then opened with the marker, and never opens by cryptsetup", async () => {
+		const { f, got } = pwFake();
+		const o = createOpener(f.deps);
+		const a = (await o.handle(
+			setPw(PW, "192.168.1.20", 4),
+			true,
+		)) as OpenAnswer;
+		expect(a).toEqual({ result: "opened", id: 4 });
+		expect(got).toEqual([PW]);
+		expect(f.opened).toHaveLength(1);
+		expect(f.calls).toEqual([]);
+		expect(o.state()).toBe("opened");
+		expect((await o.done).source).toBe("192.168.1.20");
+		o.close();
+	});
+	test("a second request is busy, whatever the first one did", async () => {
+		const { f, got } = pwFake(false);
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(PW), false)).toMatchObject({ result: "error" });
+		expect(o.state()).toBe("locked");
+		expect(await o.handle(setPw(PW), false)).toMatchObject({ result: "busy" });
+		expect(got).toEqual([PW]);
+		o.close();
+	});
+	test("a password that breaks a rule is refused with the rule, and never reaches setPassword", async () => {
+		const { f, got } = pwFake();
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw("short"), false)).toEqual({
+			result: "error",
+			reason: "too-short",
+		});
+		expect(got).toEqual([]);
+		// the try is not used up: a valid one still goes through
+		expect(await o.handle(setPw(PW), false)).toMatchObject({
+			result: "opened",
+		});
+		o.close();
+	});
+	test("a throwing setPassword is an error, not a crash", async () => {
+		const f = fake({
+			mode: "set-password",
+			setPassword: async () => {
+				throw new Error("boom");
+			},
+		});
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(PW), false)).toMatchObject({ result: "error" });
+		expect(o.state()).toBe("locked");
+		o.close();
+	});
+	test("a plain open is an error in this mode, and set-password is an error in the unlock mode", async () => {
+		const { f } = pwFake();
+		const o = createOpener(f.deps);
+		expect(await o.handle(open(SECRET), false)).toMatchObject({
+			result: "error",
+		});
+		expect(f.calls).toEqual([]);
+		o.close();
+		const u = createOpener(fake().deps);
+		expect(await u.handle(setPw(PW), false)).toMatchObject({ result: "error" });
+		u.close();
+	});
+	test("the password is not written to the attempts file", async () => {
+		const { f } = pwFake();
+		const o = createOpener(f.deps);
+		await o.handle(setPw(PW), false);
+		expect(f.attempts.join("\n")).not.toContain(PW);
+		o.close();
 	});
 });

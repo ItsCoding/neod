@@ -4,15 +4,18 @@ import { networkInterfaces } from "node:os";
 import { isatty, ReadStream } from "node:tty";
 import { connectOpener } from "./client.js";
 import { readUnlockConf } from "./conf.js";
-import { runConsolePrompt } from "./console.js";
+import { runConsolePrompt, runSetPasswordPrompt } from "./console.js";
 import { finishAfterOpen } from "./finish.js";
 import { startOpener } from "./opener.js";
 import { createPageSupervisor, spawnPageChild } from "./page-supervisor.js";
 import {
 	appendAttempt,
+	isLuks,
 	isReencrypting,
 	mapperExists,
+	readMode,
 	runCryptsetup,
+	runInplaceEncrypt,
 	writeOpened,
 	writeResumeKey,
 } from "./system.js";
@@ -75,9 +78,28 @@ async function main(): Promise<number> {
 		);
 		return 1;
 	}
+	// An in-place host whose partition is not encrypted (yet): either the boot script found it waiting for its password (set-password mode), or
+	// there is nothing to unlock and the system starts as it is (a request that was refused, or never reached). A LUKS partition is always unlocked.
+	let mode: "unlock" | "set-password" = "unlock";
+	if (conf.layout === "inplace" && (await isLuks(conf.device)) === false) {
+		if ((await readMode()) !== "set-password") {
+			process.stderr.write(
+				"neo-preboot: this disk is not encrypted: nothing to unlock, the system starts as it is\n",
+			);
+			return 0;
+		}
+		mode = "set-password";
+	}
 	const started = startOpener({
 		device: conf.device,
 		mapper: conf.mapper,
+		mode,
+		setPassword: async (password) => {
+			const ok = await runInplaceEncrypt(password);
+			// a failed start ends the program (after the answer is out): the boot script starts it again, and the person chooses a password again
+			if (!ok) setTimeout(() => process.exit(1), 3000);
+			return ok;
+		},
 		cryptsetup: (args, stdin) => runCryptsetup(args, stdin),
 		appendAttempt: (line) => appendAttempt(line),
 		now: () => Date.now(),
@@ -91,7 +113,7 @@ async function main(): Promise<number> {
 	const pages = createPageSupervisor({
 		interfaces: () => networkInterfaces(),
 		routeText: () => readFileSync("/proc/net/route", "utf8"),
-		mode: "unlock",
+		mode,
 		spawnChild: spawnPageChild,
 		attach: (stream) => started.attach(stream),
 		now: () => Date.now(),
@@ -100,7 +122,12 @@ async function main(): Promise<number> {
 	pages.start();
 	const stop = new AbortController();
 	const tty = openConsole();
-	if (tty) void runConsolePrompt(tty, connectOpener(), { signal: stop.signal });
+	if (tty) {
+		const client = connectOpener();
+		void (mode === "set-password"
+			? runSetPasswordPrompt(tty, client, { signal: stop.signal })
+			: runConsolePrompt(tty, client, { signal: stop.signal }));
+	}
 	await finishAfterOpen({
 		started,
 		pages,

@@ -1,6 +1,11 @@
 import { connect } from "node:net";
 import type { OpenerClient } from "./console.js";
-import type { OpenAnswer, OpenResult, OpenState } from "./opener.js";
+import type {
+	OpenAnswer,
+	OpenerMode,
+	OpenResult,
+	OpenState,
+} from "./opener.js";
 import { PB_OPEN_SOCKET } from "./paths.js";
 
 // The client of the opener's socket for the console prompt and the ssh menu: one connection and one JSON line per call.
@@ -57,6 +62,24 @@ export function connectOpener(path: string = PB_OPEN_SOCKET): OpenerClient {
 					retryAfterS: a.retryAfterS,
 				}),
 			};
+		},
+		async setPassword(secret, source) {
+			const a = (await exchange(path, {
+				op: "set-password",
+				secret,
+				source,
+			})) as OpenAnswer | null;
+			if (!a || !RESULTS.includes(a.result)) return { result: "error" };
+			return {
+				result: a.result,
+				...(typeof a.reason === "string" && { reason: a.reason }),
+			};
+		},
+		async mode() {
+			const a = (await exchange(path, { op: "status" })) as {
+				mode?: OpenerMode;
+			} | null;
+			return a?.mode === "set-password" ? "set-password" : "unlock";
 		},
 		async status() {
 			const a = (await exchange(path, { op: "status" })) as {

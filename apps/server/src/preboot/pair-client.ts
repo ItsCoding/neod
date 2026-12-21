@@ -1,4 +1,5 @@
 import type { Socket } from "node:net";
+import type { NewPasswordProblem } from "./new-password.js";
 import type { OpenAnswer, OpenResult, OpenState } from "./opener.js";
 
 // The page child's way to the opener: the already connected socket pair that the opener's process gave it at spawn (fd 3). One JSON line per
@@ -19,6 +20,11 @@ export interface PairClient {
 		secret: string;
 		source: string;
 	}): Promise<{ result: OpenResult; retryAfterS?: number }>;
+	/** set-password mode: the new password of the in-place encryption (the opener accepts one request per boot). */
+	setPassword(req: { secret: string; source: string }): Promise<{
+		result: OpenResult;
+		reason?: NewPasswordProblem;
+	}>;
 	status(): Promise<OpenState>;
 	close(): void;
 }
@@ -100,6 +106,14 @@ export function createPairClient(
 				...(typeof a.retryAfterS === "number" && {
 					retryAfterS: a.retryAfterS,
 				}),
+			};
+		},
+		async setPassword(req) {
+			const a = (await call({ op: "set-password", ...req })) as OpenAnswer;
+			if (!RESULTS.includes(a.result)) throw new Error("bad answer");
+			return {
+				result: a.result,
+				...(typeof a.reason === "string" && { reason: a.reason }),
 			};
 		},
 		async status() {

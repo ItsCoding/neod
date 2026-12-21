@@ -56,6 +56,10 @@ const COMMANDS = [
 	"cryptsetup",
 	"mount",
 	"mountpoint",
+	"dpkg-query",
+	"install",
+	"apt-get",
+	"grub-editenv",
 	"umount",
 	"update-initramfs",
 	"update-grub",
@@ -71,7 +75,7 @@ const COMMANDS = [
 
 /** the file name the stub looks for: the arguments with every character outside A-Za-z0-9.=,- turned into `_` */
 export const stubKey = (args: string): string =>
-	args.replace(/[^A-Za-z0-9.=,-]/g, "_");
+	args.replace(/[^A-Za-z0-9.=,-]/g, "_").slice(0, 160);
 
 export function neoDb(
 	path: string,
@@ -348,6 +352,8 @@ export class InplaceHost {
 		);
 		// nothing is a mount point unless a test says so
 		this.rc("mountpoint", "default", 1);
+		// dropbear-initramfs is installed unless a test says otherwise
+		this.out("dpkg-query", "default", "install ok installed");
 		this.out("df", "-B1 --output=used /", `        Used\n ${used}\n`);
 	}
 }
@@ -444,7 +450,7 @@ export class Initramfs {
 			"mkfs.ext4",
 			[
 				'for _a in "$@"; do _dev="$_a"; done',
-				'_k() { printf "%s" "$1" | LC_ALL=C tr -c "A-Za-z0-9.=,-" "_"; }',
+				'_k() { printf "%s" "$1" | LC_ALL=C tr -c "A-Za-z0-9.=,-" "_" | cut -c1-160; }',
 				`_o="${join(h.state, "fx/out/blkid")}"`,
 				'mkdir -p "$_o"',
 				'echo ext4 >"$_o/$(_k "-s TYPE -o value $_dev")"',
@@ -453,6 +459,25 @@ export class Initramfs {
 			].join("\n"),
 		);
 		this.setJournal(opts.step ?? "split-requested", opts.extra ?? {});
+		// a plain ext4 partition: `cryptsetup isLuks` says no, until `reencrypt --init-only` has run (its effect: the header is there, the record is
+		// copied for the test to see in which step it was called)
+		h.rc("cryptsetup", `isLuks -- ${D}`, 1);
+		h.effect(
+			"cryptsetup",
+			[
+				'case "$1" in',
+				"reencrypt)",
+				`	cp "${this.journalFile}" "${join(h.state, "journal-at-reencrypt")}"`,
+				`	echo 0 >"${join(h.state, "fx/rc/cryptsetup", stubKey(`isLuks -- ${D}`))}"`,
+				"	;;",
+				"esac",
+			].join("\n"),
+		);
+	}
+
+	/** the partition is LUKS from now on (a header written by `reencrypt --init-only`, or found at a boot) */
+	setLuks(yes = true): void {
+		this.h.rc("cryptsetup", `isLuks -- ${this.rootDevPath}`, yes ? 0 : 1);
 	}
 
 	setBlocks(count: number): void {
