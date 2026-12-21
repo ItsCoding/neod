@@ -281,8 +281,11 @@ export class ICloudMover {
 	private error: string | null = null;
 	/** What the last failed move did to put things back (said in its error). */
 	private notes: string[] = [];
-	/** A failed or stopped move is putting back what it changed. */
-	private settling = false;
+	/**
+	 * A move is running, or a failed or stopped one is still putting back what it changed. A stop ends the job at once, but the run
+	 * goes on a little longer; nothing else may start or undo meanwhile.
+	 */
+	private running = false;
 	private panel: ICloudMoveState["panel"] = [];
 
 	constructor(private readonly d: MoverDeps) {
@@ -553,7 +556,11 @@ export class ICloudMover {
 		const writer = this.writerOf(settings, input);
 		if (plans.some((p) => !p.sameFs && p.from.owner !== writer))
 			notes.push(
-				`The files are written as the owner of the new folder (${writer === "login" ? "you" : "neod"}). If that user cannot read the old folder, the move stops before it copies a file and the old folder stays as it is.`,
+				`The files are written as the owner of the new folder (${writer === "login" ? "you" : "neod"}). If that user cannot read the old folder, the move stops before it copies a file and the old folder stays as it is.${
+					writer === "login"
+						? ""
+						: " A folder in your home folder is usually closed to neod; then move it by hand."
+				}`,
 			);
 		if (
 			settings.immich &&
@@ -613,7 +620,7 @@ export class ICloudMover {
 	async start(input: ICloudMoveStartInput): Promise<{ jobId: string }> {
 		const parsed = ICloudMoveStartInput.parse(input);
 		const settings = this.need();
-		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.settling)
+		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.running)
 			throw new NeoError("CONFLICT", MOVING);
 		const legs = await this.legsOf(parsed);
 		assertICloudFree(
@@ -863,6 +870,7 @@ export class ICloudMover {
 			ctx.progress(null, phase);
 			ctx.step(current, "running");
 		};
+		this.running = true;
 		try {
 			go("Check", "Check the folders");
 			// one iCloud job at a time: a copy or a test may not run while the folders move
@@ -985,15 +993,9 @@ export class ICloudMover {
 			} catch (error) {
 				// once the settings are switched the move is done, whatever else fails
 				if (committed) throw error;
-				// a stop ends the job at once; putting back goes on a little longer, and nothing else may start meanwhile
-				this.settling = true;
-				try {
-					const notes = await this.compensate(image, ctx, results, stackState);
-					this.notes = notes;
-					throw withNotes(error, notes);
-				} finally {
-					this.settling = false;
-				}
+				const notes = await this.compensate(image, ctx, results, stackState);
+				this.notes = notes;
+				throw withNotes(error, notes);
 			}
 
 			// The old folder stays, beside itself, under a new name (once for a folder that two parts were cut from). That it cannot
@@ -1051,6 +1053,7 @@ export class ICloudMover {
 		} finally {
 			this.waiting = null;
 			this.panel = [];
+			this.running = false;
 		}
 	}
 
@@ -1350,7 +1353,7 @@ export class ICloudMover {
 		const last = row.last;
 		if (!last || last.undone || last.how !== "neod")
 			throw new NeoError("CONFLICT", "There is nothing neod can undo.");
-		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.settling)
+		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.running)
 			throw new NeoError("CONFLICT", MOVING);
 		assertICloudFree(
 			this.d.jobs,

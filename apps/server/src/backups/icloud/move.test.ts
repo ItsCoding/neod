@@ -30,7 +30,7 @@ import { JobService } from "../../jobs/service.js";
 import { isFinal } from "../../jobs/store.js";
 import { SecretStore } from "../../secrets/store.js";
 import { HomeTargets } from "../../storage/home-targets.js";
-import { readOld } from "../../storage/move-folder.js";
+import { MOVE_ERROR_TEXT, readOld } from "../../storage/move-folder.js";
 import type { ItemsService } from "../items/service.js";
 import { wireBackupItems } from "../items/wiring.js";
 import type { StackLook } from "./immich-stack.js";
@@ -62,6 +62,8 @@ let breakAside: boolean;
 let events: string[];
 /** Every `/space` container (the one rename) after this many fail to start, or never when null. */
 let breakRenameAfter: number | null;
+/** A test holds the rename back of a stopped move until it lets go. */
+let holdRenameBack: Promise<void> | null;
 /** Called with each progress line of a copy (a test that changes the source while it is copied). */
 let whileCopying: ((count: number) => void) | null;
 let mounts: { spec: Record<string, unknown>; foreign: boolean }[];
@@ -229,6 +231,7 @@ async function setup() {
 	breakAside = false;
 	events = [];
 	breakRenameAfter = null;
+	holdRenameBack = null;
 	whileCopying = null;
 	mounts = [mount("nas"), mount("private")];
 	containers = [immichContainer(nas("Pictures", "iCloud"))];
@@ -322,6 +325,8 @@ async function setup() {
 			).length;
 			if (breakRenameAfter !== null && seen > breakRenameAfter)
 				return { code: 125 };
+			// the second rename of a move is the one that puts the folder back
+			if (holdRenameBack && seen > 1) await holdRenameBack;
 		}
 		if (whileCopying && spec.mounts.some((m) => m.target === "/from")) {
 			const line = spec.onLine;
@@ -948,6 +953,32 @@ describe("a move that is one rename, and then fails", () => {
 		expect(stack.calls).toEqual([]);
 	});
 
+	it("lets no new start in from the moment of the stop until the folder is put back", async () => {
+		stack.kind = "git";
+		let release: () => void = () => {};
+		holdRenameBack = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { jobId } = await keptStart(true);
+		await until(() => mover().state().waiting === "stack");
+		await jobs.cancel(jobId);
+		await settled(jobId);
+		// the job has ended, the folder is not back yet
+		expect(existsSync(nas("Pictures", "Mine", "2026", "p.jpg"))).toBe(true);
+		await expect(keptStart(true)).rejects.toThrow(/busy: .* being moved/);
+		expect(existsSync(nas("Pictures", "Mine", "2026", "p.jpg"))).toBe(true);
+		release();
+		await until(() => mover().state().error !== null);
+		expect(existsSync(nas("Pictures", "iCloud", "2026", "p.jpg"))).toBe(true);
+		// now a new start is allowed again
+		holdRenameBack = null;
+		const again = await keptStart(true);
+		await until(() => mover().state().waiting === "stack");
+		containers = [immichContainer(nas("Pictures", "Mine"))];
+		mover().stackDone();
+		expect((await settled(again.jobId)).state).toBe("succeeded");
+	});
+
 	it("can be started again where it was when the folder cannot be put back, and leaves the stack alone meanwhile", async () => {
 		stack.kind = "git";
 		breakRenameAfter = 1;
@@ -1012,6 +1043,25 @@ describe("a move that is written as the owner of the new folder", () => {
 		});
 		expect(view.state).toBe("succeeded");
 		expect(copyOf()).toMatchObject({ user: "1000:1001" });
+	});
+
+	it("says in plain words that a folder of the home folder may have to be moved by hand, and never points to the NAS panel", async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, photos: false },
+			drive,
+		});
+		const target = {
+			place: "share",
+			share: "nas",
+			folder: "Moved/iCloud Drive",
+		} as const;
+		const preview = await mover().preview({ part: "drive", drive: target });
+		expect(preview.notes.join(" ")).toMatch(/written as the owner/);
+		expect(preview.notes.join(" ")).toMatch(/move it by hand/);
+		expect(preview.notes.join(" ")).not.toMatch(/NAS panel/);
+		expect(MOVE_ERROR_TEXT.source_unreadable).toMatch(/by hand/);
+		expect(MOVE_ERROR_TEXT.source_unreadable).not.toMatch(/NAS panel/);
 	});
 
 	it("is a copy, not a rename, between a share of neod's and the Home share, even on one disk", async () => {
