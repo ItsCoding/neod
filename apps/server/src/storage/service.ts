@@ -20,7 +20,13 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { nasMount } from "../db/schema.js";
-import { browseShare, confine, onShare, sharePath } from "./browse.js";
+import {
+	browseShare,
+	confine,
+	folderEmpty,
+	onShare,
+	sharePath,
+} from "./browse.js";
 import { isUnhealthy, storageAttention } from "./health.js";
 import { clearShareRoles } from "./layout.js";
 import { type ActivityLog, NfsActivity } from "./nfs-activity.js";
@@ -397,6 +403,15 @@ export class StorageService {
 	async browse(name: MountName, rel: string): Promise<NasEntry[]> {
 		await this.ensureMounted(name);
 		return browseShare(this.root, name, rel, this.fileMs);
+	}
+
+	/**
+	 * True when `<share>/<rel>` holds nothing, or does not exist: every entry counts, hidden ones and symlinks too (not
+	 * `browse`, which hides entries and stops at 500). A share that does not answer throws, so the caller refuses.
+	 */
+	async folderIsEmpty(name: MountName, rel: string): Promise<boolean> {
+		await this.ensureMounted(name);
+		return folderEmpty(this.root, name, rel, this.fileMs);
 	}
 
 	/** The folder `<share>/<rel>` as a real path, proven to be inside the share and not a symlink. */
