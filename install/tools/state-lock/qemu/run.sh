@@ -6,6 +6,10 @@
 #   run.sh start NAME --disk FILE [--usb FILE] [--usb2 FILE] [--iso FILE] [--boot-iso] [--direct-iso] [--seed] [--extra FILE]... [--smp N] [--mem MB]
 #                     [--ssh-port N] [--https-port N] [--http-port N] [--fresh-vars] [--lan listen:PORT|connect:PORT] [--lan-mac MAC] [--sata]
 #   --sata (or NEO_QEMU_SATA=1): the main disk is a SATA SSD (q35 AHCI, ide-hd) instead of a virtio-scsi disk, as the NUC's M.2 SATA disk is
+#   --nvme FILE: a second disk as an NVMe SSD (serial NEOMOVE000002, bootindex 2: the new system disk of a move). FILE must be under $NEO_QEMU_CACHE
+#   --no-main: start without the main (SATA) disk, so that the machine can only boot from the NVMe disk (--disk is then not needed)
+#   --vars FILE: use FILE (under $NEO_QEMU_CACHE) as the UEFI variable store; a file that does not exist yet is made empty from the template.
+#                A new FILE after a run simulates an NVRAM reset (all boot entries gone)
 #   run.sh stop NAME [--wait S]      clean ACPI power off, killed after S seconds (default 180)
 #   run.sh kill NAME                 SIGKILL: the power cut of the scenarios
 #   run.sh status NAME               prints running or stopped
@@ -48,12 +52,15 @@ qmp() { # json lines...
 }
 
 start() {
-	local hot="" lan="" lan_mac=52:54:00:77:00:02 usb2="" disk="" usb="" iso="" boot_iso=0 direct=0 seed=0 smp=4 mem=4096 ssh_port=2222 https_port=8443 http_port=8080 fresh=0 extras=() sata="${NEO_QEMU_SATA:-0}"
+	local hot="" lan="" lan_mac=52:54:00:77:00:02 usb2="" disk="" usb="" iso="" boot_iso=0 direct=0 seed=0 smp=4 mem=4096 ssh_port=2222 https_port=8443 http_port=8080 fresh=0 extras=() sata="${NEO_QEMU_SATA:-0}" nvme="" no_main=0 vars=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--sata) sata=1; shift ;;
 		--no-sata) sata=0; shift ;;
 		--disk) disk="${2:?}"; shift 2 ;;
+		--nvme) nvme="${2:?}"; shift 2 ;;
+		--no-main) no_main=1; shift ;;
+		--vars) vars="${2:?}"; shift 2 ;;
 		--usb) usb="${2:?}"; shift 2 ;;
 		--usb2) usb2="${2:?}"; shift 2 ;;
 		--hot) hot="${2:?}"; shift 2 ;;
@@ -73,7 +80,19 @@ start() {
 		*) die "unknown option $1" ;;
 		esac
 	done
-	[ -f "$disk" ] || die "--disk FILE is needed (a qcow2 file under $QC)"
+	if [ "$no_main" = 1 ]; then
+		[ -n "$nvme" ] || die "--no-main needs --nvme FILE (the machine would have no disk at all)"
+		[ -z "$disk" ] || die "--no-main and --disk exclude each other"
+	else
+		[ -f "$disk" ] || die "--disk FILE is needed (a qcow2 file under $QC)"
+	fi
+	if [ -n "$nvme" ]; then
+		case "$nvme" in "$QC"/*) ;; *) die "the nvme disk must be under $QC" ;; esac
+		[ -f "$nvme" ] || die "--nvme FILE does not exist: $nvme"
+	fi
+	if [ -n "$vars" ]; then
+		case "$vars" in "$QC"/*) ;; *) die "the vars file must be under $QC" ;; esac
+	fi
 	# The main disk: virtio-scsi (the default) or, with --sata (or NEO_QEMU_SATA=1), a SATA SSD on the q35 AHCI controller like the NUC's M.2 SATA disk
 	# (E3b review 14: /dev/sda, rotation_rate 1 = SSD, TRIM with a 512 byte granularity; no NVMe anywhere)
 	local main_dev bi d0opts="discard=unmap,detect-zeroes=unmap"
@@ -87,22 +106,25 @@ start() {
 	else
 		main_dev=(-device "scsi-hd,drive=d0,bus=scsi0.0,scsi-id=0,serial=NEOSSD000001,bootindex=$bi")
 	fi
-	case "$disk" in "$QC"/*) ;; *) die "the disk must be under $QC" ;; esac
+	[ "$no_main" = 1 ] || case "$disk" in "$QC"/*) ;; *) die "the disk must be under $QC" ;; esac
 	[ -z "$usb" ] || case "$usb" in "$QC"/*) ;; *) die "the usb disk must be under $QC" ;; esac
 	! running || die "$NAME is already running"
 	qc_footprint_check
 	mkdir -p "$D"
-	[ "$fresh" = 0 ] && [ -f "$D/vars.fd" ] || cp "$QC/OVMF_VARS.template.fd" "$D/vars.fd"
+	if [ -n "$vars" ]; then
+		[ -f "$vars" ] || cp "$QC/OVMF_VARS.template.fd" "$vars"
+	else
+		[ "$fresh" = 0 ] && [ -f "$D/vars.fd" ] || cp "$QC/OVMF_VARS.template.fd" "$D/vars.fd"
+		vars="$D/vars.fd"
+	fi
 	rm -f "$D/qmp.sock" "$D/pid"
 	printf '%s' "$ssh_port" >"$D/ssh-port"
 	local args=(
 		-name "neo-$NAME"
 		-machine q35 -accel tcg,thread=multi -cpu max -smp "$smp" -m "$mem"
 		-drive "if=pflash,format=raw,unit=0,readonly=on,file=$QEMU_SHARE/edk2-x86_64-code.fd"
-		-drive "if=pflash,format=raw,unit=1,file=$D/vars.fd"
+		-drive "if=pflash,format=raw,unit=1,file=$vars"
 		-device virtio-scsi-pci,id=scsi0
-		-drive "if=none,id=d0,file=$disk,format=qcow2,$d0opts"
-		"${main_dev[@]}"
 		-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$ssh_port-:22,hostfwd=tcp:127.0.0.1:$https_port-10.0.2.15:443,hostfwd=tcp:127.0.0.1:$http_port-10.0.2.15:8080"
 		-device virtio-net-pci,netdev=n0
 		-device VGA
@@ -113,6 +135,14 @@ start() {
 		-pidfile "$D/pid"
 		-daemonize
 	)
+	if [ "$no_main" = 0 ]; then
+		args+=(-drive "if=none,id=d0,file=$disk,format=qcow2,$d0opts" "${main_dev[@]}")
+	fi
+	if [ -n "$nvme" ]; then
+		# the new system disk of a move (an NVMe SSD, as the NUC's new 1 TB disk is); it boots second, after the main disk
+		args+=(-drive "if=none,id=n0,file=$nvme,format=qcow2,discard=unmap,detect-zeroes=unmap"
+			-device "nvme,drive=n0,serial=NEOMOVE000002,bootindex=2")
+	fi
 	if [ -n "$lan" ]; then
 		# a second NIC joined to the other VM by a socket (listen:PORT on one side, connect:PORT on the other): the "NAS" segment 192.168.77.0/24
 		args+=(-netdev "socket,id=lan,${lan%%:*}=127.0.0.1:${lan##*:}" -device "virtio-net-pci,netdev=lan,mac=$lan_mac")

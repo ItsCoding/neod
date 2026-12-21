@@ -113,3 +113,298 @@ describe("guest/luks-uuid.sh reads the UUID of the neo-state partition (review 1
 		expect(text).not.toMatch(/luksUUID \$\{SSD\}3 \|/);
 	});
 });
+
+describe("run.sh starts the VM with an NVMe disk, without the main disk, with its own UEFI variables (preboot M1, T2)", () => {
+	// A fake qemu-system-x86_64 on PATH prints one argument per line into a file: the tests read the exact arguments run.sh builds.
+	function setup() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-qemu-args-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const bin = join(dir, "bin");
+		mkdirSync(join(qc, "disks"), { recursive: true });
+		mkdirSync(join(qc, "run"), { recursive: true });
+		mkdirSync(bin);
+		writeFileSync(join(qc, "OVMF_VARS.template.fd"), "template");
+		for (const f of ["nuc.qcow2", "nvme.qcow2"])
+			writeFileSync(join(qc, "disks", f), "x");
+		const argsFile = join(dir, "args.txt");
+		writeFileSync(
+			join(bin, "qemu-system-x86_64"),
+			`#!/bin/bash\nprintf '%s\\n' "$@" > "${argsFile}"\n`,
+		);
+		chmodSync(join(bin, "qemu-system-x86_64"), 0o755);
+		const run = (...args: string[]) => {
+			const r = spawnSync(TEST_BASH, [join(QEMU, "run.sh"), ...args], {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					PATH: `${bin}:${process.env.PATH}`,
+					NEO_QEMU_CACHE: qc,
+					NEO_QEMU_SHARE: join(dir, "share"),
+				},
+			});
+			let qemuArgs: string[] = [];
+			try {
+				qemuArgs = readFileSync(argsFile, "utf8").split("\n").filter(Boolean);
+			} catch {}
+			return {
+				status: r.status,
+				out: `${r.stdout}${r.stderr}`,
+				args: qemuArgs,
+			};
+		};
+		return { qc, run };
+	}
+
+	test("--nvme FILE adds exactly the NVMe drive and device, and the SATA disk stays", () => {
+		const { qc, run } = setup();
+		const r = run(
+			"start",
+			"t1",
+			"--sata",
+			"--disk",
+			`${qc}/disks/nuc.qcow2`,
+			"--nvme",
+			`${qc}/disks/nvme.qcow2`,
+		);
+		expect(r.status).toBe(0);
+		expect(r.args).toContain(
+			`if=none,id=n0,file=${qc}/disks/nvme.qcow2,format=qcow2,discard=unmap,detect-zeroes=unmap`,
+		);
+		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002,bootindex=2");
+		expect(r.args.some((a) => a.startsWith("if=none,id=d0,"))).toBe(true);
+		expect(r.args.some((a) => a.includes("serial=NEOSSD000001"))).toBe(true);
+	});
+
+	test("an NVMe file outside the cache is refused and qemu never starts", () => {
+		const { qc, run } = setup();
+		const r = run(
+			"start",
+			"t2",
+			"--disk",
+			`${qc}/disks/nuc.qcow2`,
+			"--nvme",
+			"/tmp/x.qcow2",
+		);
+		expect(r.status).not.toBe(0);
+		expect(r.out).toContain("the nvme disk must be under");
+		expect(r.args).toEqual([]);
+	});
+
+	test("--no-main starts without any SATA or main drive and boots from the NVMe disk", () => {
+		const { qc, run } = setup();
+		const r = run(
+			"start",
+			"t3",
+			"--no-main",
+			"--nvme",
+			`${qc}/disks/nvme.qcow2`,
+		);
+		expect(r.status).toBe(0);
+		expect(r.args.some((a) => a.includes("id=d0"))).toBe(false);
+		expect(r.args.some((a) => a.includes("drive=d0"))).toBe(false);
+		expect(r.args.some((a) => a.includes("NEOSSD000001"))).toBe(false);
+		expect(r.args.some((a) => a.includes("id=n0"))).toBe(true);
+	});
+
+	test("--no-main without --nvme, or together with --disk, is refused", () => {
+		const { qc, run } = setup();
+		expect(run("start", "t4", "--no-main").status).not.toBe(0);
+		const both = run(
+			"start",
+			"t5",
+			"--no-main",
+			"--disk",
+			`${qc}/disks/nuc.qcow2`,
+			"--nvme",
+			`${qc}/disks/nvme.qcow2`,
+		);
+		expect(both.status).not.toBe(0);
+		expect(both.args).toEqual([]);
+	});
+
+	test("--vars FILE is the UEFI variable store, made from the template when new, and must be under the cache", () => {
+		const { qc, run } = setup();
+		const r = run(
+			"start",
+			"t6",
+			"--disk",
+			`${qc}/disks/nuc.qcow2`,
+			"--vars",
+			`${qc}/run/reset-vars.fd`,
+		);
+		expect(r.status).toBe(0);
+		expect(r.args).toContain(
+			`if=pflash,format=raw,unit=1,file=${qc}/run/reset-vars.fd`,
+		);
+		expect(readFileSync(`${qc}/run/reset-vars.fd`, "utf8")).toBe("template");
+		const bad = run(
+			"start",
+			"t7",
+			"--disk",
+			`${qc}/disks/nuc.qcow2`,
+			"--vars",
+			"/tmp/vars.fd",
+		);
+		expect(bad.status).not.toBe(0);
+		expect(bad.out).toContain("the vars file must be under");
+	});
+
+	test("without --vars the per-VM store is used as before", () => {
+		const { qc, run } = setup();
+		const r = run("start", "t8", "--disk", `${qc}/disks/nuc.qcow2`);
+		expect(r.status).toBe(0);
+		expect(r.args).toContain(
+			`if=pflash,format=raw,unit=1,file=${qc}/run/t8/vars.fd`,
+		);
+	});
+});
+
+describe("disks.sh fresh nvme makes a sparse NVMe disk and save/load/drop carry it (preboot M1, T2)", () => {
+	test("fresh nvme creates nvme.qcow2 of NEO_QEMU_NVME_GIB (default 240)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-qemu-disks-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const bin = join(dir, "bin");
+		mkdirSync(join(qc, "disks"), { recursive: true });
+		mkdirSync(join(qc, "run"), { recursive: true });
+		mkdirSync(bin);
+		const log = join(dir, "img.txt");
+		writeFileSync(
+			join(bin, "qemu-img"),
+			`#!/bin/bash\nprintf '%s\\n' "$*" >> "${log}"\ntouch "\${@: -2:1}"\n`,
+		);
+		chmodSync(join(bin, "qemu-img"), 0o755);
+		const run = (gib?: string) =>
+			spawnSync(TEST_BASH, [join(QEMU, "disks.sh"), "fresh", "nvme"], {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					PATH: `${bin}:${process.env.PATH}`,
+					NEO_QEMU_CACHE: qc,
+					...(gib ? { NEO_QEMU_NVME_GIB: gib } : {}),
+				},
+			});
+		expect(run().status).toBe(0);
+		expect(run("512").status).toBe(0);
+		const lines = readFileSync(log, "utf8").trim().split("\n");
+		expect(lines[0]).toBe(`create -q -f qcow2 ${qc}/disks/nvme.qcow2 240G`);
+		expect(lines[1]).toBe(`create -q -f qcow2 ${qc}/disks/nvme.qcow2 512G`);
+		const src = read("disks.sh");
+		expect(src).toContain("for f in neo-host nas usb nvme; do");
+		expect(src).toContain('"$D/$tag"-nvme.qcow2');
+	});
+});
+
+describe("headscale.sh runs the control server and a test client from pinned images (preboot M1, T2)", () => {
+	// A fake docker on PATH records every call and answers like the few commands the script reads.
+	function setup() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-hs-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const bin = join(dir, "bin");
+		mkdirSync(qc, { recursive: true });
+		mkdirSync(bin);
+		const calls = join(dir, "calls.txt");
+		writeFileSync(
+			join(bin, "docker"),
+			[
+				"#!/bin/bash",
+				`printf '%s\\n' "$*" >> "${calls}"`,
+				'case "$*" in',
+				'  "inspect -f"*) echo "${FAKE_RUNNING:-false}" ;;',
+				'  "network inspect"*) exit 1 ;;',
+				'  *"users list -o json"*) echo \'[{"id": 7, "name": "neo"}]\' ;;',
+				'  *"preauthkeys create"*) echo "key created"; echo "hskey-auth-0123456789abcdefABCDEF_xyz" ;;',
+				'  *"tailscale ip -4"*) echo 100.64.0.2 ;;',
+				"esac",
+				"exit 0",
+				"",
+			].join("\n"),
+		);
+		chmodSync(join(bin, "docker"), 0o755);
+		const run = (...args: string[]) => runWith({}, ...args);
+		const runWith = (extra: Record<string, string>, ...args: string[]) => {
+			const r = spawnSync(TEST_BASH, [join(QEMU, "headscale.sh"), ...args], {
+				encoding: "utf8",
+				env: {
+					...process.env,
+					...extra,
+					PATH: `${bin}:${process.env.PATH}`,
+					NEO_QEMU_CACHE: qc,
+				},
+			});
+			let log: string[] = [];
+			try {
+				log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+			} catch {}
+			return { status: r.status, stdout: r.stdout, err: r.stderr, calls: log };
+		};
+		return { qc, run, runWith };
+	}
+
+	test("up starts headscale and uses only image@sha256: references, loopback publishing and no outside DERP map", () => {
+		const { qc, run } = setup();
+		const r = run("up");
+		expect(r.status).toBe(0);
+		const runs = r.calls.filter((c) => c.startsWith("run "));
+		expect(runs).toHaveLength(1);
+		expect(runs[0]).toMatch(/headscale\/headscale@sha256:[0-9a-f]{64} serve$/);
+		expect(runs[0]).toContain("-p 127.0.0.1:18080:18080");
+		for (const c of r.calls) {
+			for (const m of c.matchAll(/ ((?:headscale|tailscale)\/[a-z]+)(\S*)/g))
+				expect(m[2]).toMatch(/^@sha256:[0-9a-f]{64}/);
+		}
+		const cfg = readFileSync(join(qc, "headscale", "config.yaml"), "utf8");
+		expect(cfg).toContain("urls: []");
+		expect(cfg).toContain("disable_check_updates: true");
+		expect(cfg).not.toContain("controlplane.tailscale.com");
+		const policy = JSON.parse(
+			readFileSync(join(qc, "headscale", "policy.json"), "utf8"),
+		);
+		expect(policy.acls[0].dst).toEqual(["tag:neod-unlock:443,2222"]);
+	});
+
+	test("authkey prints only the key", () => {
+		const { runWith } = setup();
+		const r = runWith(
+			{ FAKE_RUNNING: "true" },
+			"authkey",
+			"--tag",
+			"tag:neod-unlock",
+		);
+		expect(r.status).toBe(0);
+		expect(r.stdout).toBe("hskey-auth-0123456789abcdefABCDEF_xyz\n");
+		const create = r.calls.find((c) => c.includes("preauthkeys create"));
+		expect(create).toContain("--user 7");
+		expect(create).toContain("--tags tag:neod-unlock");
+	});
+
+	test("authkey refuses a tag outside the two the policy knows", () => {
+		const { runWith } = setup();
+		const r = runWith(
+			{ FAKE_RUNNING: "true" },
+			"authkey",
+			"--tag",
+			"tag:other",
+		);
+		expect(r.status).not.toBe(0);
+		expect(r.stdout).toBe("");
+	});
+
+	test("client-up joins a pinned tailscale container with a key tagged tag:neod-test", () => {
+		const { runWith } = setup();
+		const r = runWith({ FAKE_RUNNING: "true" }, "client-up");
+		expect(r.status).toBe(0);
+		const runs = r.calls.filter((c) => c.startsWith("run "));
+		expect(runs).toHaveLength(1);
+		expect(runs[0]).toMatch(/tailscale\/tailscale@sha256:[0-9a-f]{64}$/);
+		expect(r.calls.some((c) => c.includes("--tags tag:neod-test"))).toBe(true);
+	});
+
+	test("without a running headscale, authkey and client-up refuse", () => {
+		const { run } = setup();
+		expect(run("authkey").status).not.toBe(0);
+		expect(run("client-up").status).not.toBe(0);
+	});
+});
