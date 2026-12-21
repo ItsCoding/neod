@@ -40,7 +40,7 @@ const LAYOUT: StorageLayout = {
 	neoShare: "nas",
 	homeShare: "private",
 	labels: { nas: "neo", private: "Personal" },
-	boxFolders: { local: "nuc" },
+	boxFolders: { local: "neo-host" },
 };
 
 const folder = (over: Partial<UsedFolder>): UsedFolder => ({
@@ -58,7 +58,7 @@ const folder = (over: Partial<UsedFolder>): UsedFolder => ({
 const FOLDERS: UsedFolder[] = [
 	folder({}),
 	folder({
-		path: "/mnt/neo/nas/nuc/backups",
+		path: "/mnt/neo/nas/neo-host/backups",
 		purpose: "Backups of this server",
 		users: [{ type: "backup", name: "vms", refs: [] }],
 		backedUp: "partly",
@@ -149,7 +149,7 @@ describe("Where things are", () => {
 			.getAllByRole("heading", { level: 3 })
 			.map((h) => h.textContent);
 		expect(headings).toEqual(["Yours", "Apps", "neod"]);
-		expect(screen.getByText("/mnt/neo/nas/nuc/backups")).toBeTruthy();
+		expect(screen.getByText("/mnt/neo/nas/neo-host/backups")).toBeTruthy();
 		expect(screen.getByText("/srv/stacks/kiwix")).toBeTruthy();
 		// one fixed place in the list is flagged with its text
 		expect(screen.getAllByText("Fixed place").length).toBe(1);
@@ -158,7 +158,7 @@ describe("Where things are", () => {
 
 	it("says not scanned yet without a scan, and shows the size and its date of a scanned folder", async () => {
 		wrap(<WherePage />);
-		await screen.findByText("/mnt/neo/nas/nuc/backups");
+		await screen.findByText("/mnt/neo/nas/neo-host/backups");
 		// four folders were not in a scan: /var/lib/neo, /home/user, /mnt/neo/private and /srv/stacks/kiwix
 		expect(screen.getAllByText("Not scanned yet").length).toBe(4);
 		expect(screen.getByText("2 GB")).toBeTruthy();
@@ -167,8 +167,8 @@ describe("Where things are", () => {
 
 	it("shows who uses a folder and whether the backup holds it", async () => {
 		wrap(<WherePage />);
-		await screen.findByText("/mnt/neo/nas/nuc/backups");
-		const row = screen.getByText("/mnt/neo/nas/nuc/backups").closest("tr");
+		await screen.findByText("/mnt/neo/nas/neo-host/backups");
+		const row = screen.getByText("/mnt/neo/nas/neo-host/backups").closest("tr");
 		expect(row).toBeTruthy();
 		expect(within(row as HTMLElement).getByText("Backup: vms")).toBeTruthy();
 		expect(within(row as HTMLElement).getByText("Partly")).toBeTruthy();
@@ -182,12 +182,12 @@ describe("Where things are", () => {
 		expect(await screen.findByText("Personal")).toBeTruthy();
 		// a folder is named by its last part; the path column has the whole path
 		expect(screen.getByText("backups")).toBeTruthy();
-		expect(screen.getByText("/mnt/neo/nas/nuc/backups")).toBeTruthy();
+		expect(screen.getByText("/mnt/neo/nas/neo-host/backups")).toBeTruthy();
 	});
 
 	it("offers a copy button for each path", async () => {
 		wrap(<WherePage />);
-		await screen.findByText("/mnt/neo/nas/nuc/backups");
+		await screen.findByText("/mnt/neo/nas/neo-host/backups");
 		expect(
 			screen.getByRole("button", { name: "Copy path /home/user" }),
 		).toBeTruthy();
@@ -215,14 +215,14 @@ describe("box folder", () => {
 
 	it("the card names the share by its display name and the box folder", async () => {
 		wrap(<WherePage />);
-		expect(await screen.findByText("neo · nuc")).toBeTruthy();
+		expect(await screen.findByText("neo · neo-host")).toBeTruthy();
 	});
 
 	it("is read only when files are in it", async () => {
 		api.storage.mounts.browse.query.mockImplementation(
 			async ({ rel }: { rel: string }) =>
 				rel === ""
-					? [{ name: "nuc", dir: true, sizeBytes: null }]
+					? [{ name: "neo-host", dir: true, sizeBytes: null }]
 					: [{ name: "backups", dir: true, sizeBytes: null }],
 		);
 		wrap(<WherePage />);

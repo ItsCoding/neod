@@ -7,7 +7,7 @@ const layout = {
 	neoShare: "nas" as const,
 	homeShare: "private" as const,
 	labels: { nas: "neo", private: "Personal" },
-	boxFolders: { local: "nuc" },
+	boxFolders: { local: "neo-host" },
 };
 
 const folder = (over: Partial<UsedFolder>): UsedFolder => ({
@@ -29,7 +29,7 @@ describe("folderName", () => {
 
 	it("names a folder by its last part", () => {
 		expect(at("/var/lib/neo")).toBe("neo");
-		expect(at("/mnt/neo/nas/nuc/backups")).toBe("backups");
+		expect(at("/mnt/neo/nas/neo-host/backups")).toBe("backups");
 		expect(at("/srv/stacks/kiwix/", "apps")).toBe("kiwix");
 	});
 

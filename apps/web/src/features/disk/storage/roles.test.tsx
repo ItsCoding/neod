@@ -26,7 +26,7 @@ const LAYOUT: StorageLayout = {
 	neoShare: "nas",
 	homeShare: "private",
 	labels: { nas: "Backups" },
-	boxFolders: { local: "nuc" },
+	boxFolders: { local: "neo-host" },
 };
 
 const mount = (name: string): NasMount => ({

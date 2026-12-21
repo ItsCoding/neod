@@ -51,7 +51,7 @@ export const BACKED_UP_TEXT: Record<BackedUp, string> = {
 };
 
 /**
- * The name a folder is shown by: its last part ("/var/lib/neo" is "neo", "…/nuc/backups" is "backups"); the path column shows the
+ * The name a folder is shown by: its last part ("/var/lib/neo" is "neo", "…/neo-host/backups" is "backups"); the path column shows the
  * whole of it. The Home share's root is shown by its display name. The share roots are not stored with the folders, so a share
  * is recognised by its name (`shares`) and only among the folders of the user.
  */

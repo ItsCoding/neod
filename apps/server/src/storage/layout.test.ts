@@ -124,15 +124,19 @@ describe("saveLayout", () => {
 describe("assignBoxFolder", () => {
 	const box = "box-0a1b2c3d";
 	test("makes a folder from the name and keeps it", () => {
-		expect(assignBoxFolder(db, box, "Garage NUC", 1, host)).toBe("garage-nuc");
-		expect(assignBoxFolder(db, box, "Renamed box", 2, host)).toBe("garage-nuc");
-		expect(readLayout(db, host).boxFolders[box]).toBe("garage-nuc");
+		expect(assignBoxFolder(db, box, "Garage Box", 1, host)).toBe("garage-box");
+		expect(assignBoxFolder(db, box, "Renamed box", 2, host)).toBe("garage-box");
+		expect(readLayout(db, host).boxFolders[box]).toBe("garage-box");
 	});
 
 	test("each box has its own folder", () => {
-		expect(assignBoxFolder(db, box, "nuc", 1, host)).toBe("nuc");
-		expect(assignBoxFolder(db, "box-11111111", "nuc", 2, host)).toBe("nuc-2");
-		expect(assignBoxFolder(db, "box-22222222", "NUC", 3, host)).toBe("nuc-3");
+		expect(assignBoxFolder(db, box, "neo-host", 1, host)).toBe("neo-host");
+		expect(assignBoxFolder(db, "box-11111111", "neo-host", 2, host)).toBe(
+			"neo-host-2",
+		);
+		expect(assignBoxFolder(db, "box-22222222", "NEO-HOST", 3, host)).toBe(
+			"neo-host-3",
+		);
 	});
 
 	test("the local folder, stored or not, is taken", () => {
@@ -156,14 +160,16 @@ describe("assignBoxFolder", () => {
 			["nas"],
 			1,
 		);
-		assignBoxFolder(db, box, "nuc", 2, host);
+		assignBoxFolder(db, box, "neo-host", 2, host);
 		const l = readLayout(db, host);
 		expect(l.neoShare).toBe("nas");
 		expect(l.labels.nas).toBe("neo");
 	});
 
 	test("refuses a box id that is not one", () => {
-		expect(() => assignBoxFolder(db, "../x", "nuc", 1, host)).toThrow(NeoError);
+		expect(() => assignBoxFolder(db, "../x", "neo-host", 1, host)).toThrow(
+			NeoError,
+		);
 	});
 });
 

@@ -139,7 +139,7 @@ beforeEach(() => {
 		neoShare: "media",
 		homeShare: null,
 		labels: {},
-		boxFolders: { local: "nuc" },
+		boxFolders: { local: "neo-host" },
 	});
 	mocks.volumeCreate.mockReset().mockResolvedValue({ ok: true });
 	mocks.hostInfo.mockReset().mockResolvedValue({ timeZone: "Europe/Berlin" });
@@ -170,12 +170,12 @@ describe("StorageTab", () => {
 		);
 		await user.click(await screen.findByText("NAS folder"));
 		expect(
-			await screen.findByText("/mnt/neo/media/nuc/docker/webapp"),
+			await screen.findByText("/mnt/neo/media/neo-host/docker/webapp"),
 		).toBeTruthy();
 		await user.click(screen.getByRole("button", { name: "Use it" }));
 		expect(
 			await within(screen.getByRole("dialog")).findByText(
-				"/mnt/neo/media/nuc/docker/webapp",
+				"/mnt/neo/media/neo-host/docker/webapp",
 			),
 		).toBeTruthy();
 		expect(screen.queryByRole("button", { name: "Use it" })).toBeNull();
@@ -198,7 +198,7 @@ describe("StorageTab", () => {
 	it("does not say so when the suggested folder is already there", async () => {
 		const user = userEvent.setup();
 		mocks.browse.mockImplementation(async ({ rel }: { rel: string }) =>
-			rel === "nuc/docker"
+			rel === "neo-host/docker"
 				? [{ name: "webapp", dir: true }]
 				: [{ name: "movies", dir: true }],
 		);
@@ -212,7 +212,7 @@ describe("StorageTab", () => {
 		await waitFor(() =>
 			expect(mocks.browse).toHaveBeenCalledWith({
 				name: "media",
-				rel: "nuc/docker",
+				rel: "neo-host/docker",
 			}),
 		);
 		expect(screen.queryByText(/This folder is not there yet/)).toBeNull();

@@ -14,7 +14,7 @@ import {
 /** The relative path a subfolder choice stands for: segments joined, no leading slash. */
 export const relOf = (parts: string[]) => parts.join("/");
 
-/** A relative path split into the folder it sits in and its last part: "nuc/docker/webapp" is "nuc/docker" and "webapp". */
+/** A relative path split into the folder it sits in and its last part: "neo-host/docker/webapp" is "neo-host/docker" and "webapp". */
 function splitRel(rel: string): { parent: string; leaf: string } {
 	const parts = rel.split("/");
 	return {

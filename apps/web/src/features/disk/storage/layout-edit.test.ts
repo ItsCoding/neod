@@ -7,7 +7,7 @@ const layout = (over: Partial<StorageLayout> = {}): StorageLayout => ({
 	neoShare: "nas",
 	homeShare: "private",
 	labels: { nas: "neo", private: "Personal" },
-	boxFolders: { local: "nuc" },
+	boxFolders: { local: "neo-host" },
 	...over,
 });
 
@@ -52,7 +52,7 @@ describe("nextLayout", () => {
 
 	it("keeps the box folders as they are", () => {
 		expect(nextLayout(layout(), "movies", null, "").boxFolders).toEqual({
-			local: "nuc",
+			local: "neo-host",
 		});
 	});
 
