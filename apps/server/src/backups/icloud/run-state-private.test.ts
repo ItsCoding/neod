@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import { cleanLine, containerLog, RunTracker } from "./run-state.js";
 
 const SECRETS = ["me@example.com", "hunter22-secret"];
+// What a cut or a scan of megabytes may take. These cases run in 40-100 ms on an idle host and a quadratic cut of 4 MB takes
+// seconds, so a budget of 3 s still catches it and no longer trips on a loaded CI runner.
+const MEGABYTE_BUDGET_MS = 3000;
 
 describe("cleanLine hides what identifies the owner", () => {
 	it.each([
@@ -50,7 +53,7 @@ describe("cleanLine hides what identifies the owner", () => {
 			SECRETS,
 			300,
 		);
-		expect(Date.now() - started).toBeLessThan(100);
+		expect(Date.now() - started).toBeLessThan(MEGABYTE_BUDGET_MS);
 		expect(out.length).toBeLessThanOrEqual(300);
 	});
 
@@ -162,7 +165,7 @@ describe("cleanLine at the cut", () => {
 		const started = Date.now();
 		cleanLine("a b ".repeat(1_000_000), [SECRET, ID], 300);
 		cleanLine("A".repeat(4_000_000), [SECRET, ID], 300);
-		expect(Date.now() - started).toBeLessThan(200);
+		expect(Date.now() - started).toBeLessThan(MEGABYTE_BUDGET_MS);
 	});
 
 	it.each([
@@ -182,7 +185,9 @@ describe("cleanLine at the cut", () => {
 			best = Math.min(best, performance.now() - started);
 		}
 		// generous for loaded CI runners; a quadratic cut of 4 MB takes seconds
-		expect(best).toBeLessThan(250);
+		expect(best).toBeLessThan(
+			text.length > 1_000_000 ? MEGABYTE_BUDGET_MS : 250,
+		);
 	});
 
 	it("keeps the head of a long line without spaces (an Apple JSON error), marked as cut", () => {
@@ -248,7 +253,7 @@ describe("cleanLine hides every secret whole", () => {
 		(_name, text) => {
 			const started = performance.now();
 			const out = cleanLine(text, ["passσ1", "me@example.com"], 300);
-			expect(performance.now() - started).toBeLessThan(400);
+			expect(performance.now() - started).toBeLessThan(MEGABYTE_BUDGET_MS);
 			expect(out).not.toMatch(/PASS/);
 		},
 	);
@@ -260,7 +265,7 @@ describe("cleanLine hides every secret whole", () => {
 		] as const) {
 			const started = performance.now();
 			const out = cleanLine(text, [secret], 300);
-			expect(performance.now() - started).toBeLessThan(200);
+			expect(performance.now() - started).toBeLessThan(MEGABYTE_BUDGET_MS);
 			expect(out).toBe("<redacted>");
 		}
 	});
