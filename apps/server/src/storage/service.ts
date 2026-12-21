@@ -22,6 +22,7 @@ import type { Db } from "../db/open.js";
 import { nasMount } from "../db/schema.js";
 import { browseShare, confine, onShare, sharePath } from "./browse.js";
 import { isUnhealthy, storageAttention } from "./health.js";
+import { clearShareRoles } from "./layout.js";
 import { type ActivityLog, NfsActivity } from "./nfs-activity.js";
 
 /** Why a share is in use: one sentence per reason, shown in the refusal. */
@@ -309,6 +310,8 @@ export class StorageService {
 		await this.requireFree(name, "remove");
 		await this.deps.helper.call("mount.remove", { name });
 		this.deps.db.delete(nasMount).where(eq(nasMount.name, name)).run();
+		// a removed share keeps no role ("neod's share", "Home share") and no display name
+		clearShareRoles(this.deps.db, name, this.deps.clock());
 		this.statuses.delete(name);
 		this.emit(
 			this.mountOf(row, absentStatus(name, "The share was removed", "missing")),

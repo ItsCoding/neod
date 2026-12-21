@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { onShare } from "./browse.js";
+import { readLayout, writeLayout } from "./layout.js";
 import { StorageService } from "./service.js";
 
 let base: string;
@@ -145,6 +146,31 @@ describe("adding, listing and removing", () => {
 		await expect(service.remove("nas" as MountName)).rejects.toMatchObject({
 			code: "NOT_FOUND",
 		});
+	});
+});
+
+describe("the storage layout", () => {
+	test("removing a share clears its role and display name, and only its own", async () => {
+		const { db, service } = make();
+		await service.add(spec("nas"));
+		await service.add(spec("other"));
+		writeLayout(
+			db,
+			{
+				v: 1,
+				neoShare: "nas",
+				homeShare: "other",
+				labels: { nas: "neo", other: "Personal" },
+				boxFolders: { local: "neo-host" },
+			},
+			["nas", "other"],
+			1,
+		);
+		await service.remove("nas" as MountName);
+		const layout = readLayout(db, () => "neo-host");
+		expect(layout.neoShare).toBeNull();
+		expect(layout.homeShare).toBe("other");
+		expect(layout.labels).toEqual({ other: "Personal" });
 	});
 });
 
