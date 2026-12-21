@@ -121,6 +121,14 @@ interface Active {
 
 type Row = typeof hwCheck.$inferSelect;
 
+/** neod is stopping: the check goes on in its unit and is looked up again at the next start. */
+class Stopped extends Error {
+	constructor() {
+		super("neod is stopping");
+		this.name = "Stopped";
+	}
+}
+
 const sleepDefault = (ms: number, signal: AbortSignal): Promise<void> =>
 	new Promise((resolve) => {
 		if (signal.aborted) return resolve();
@@ -141,6 +149,7 @@ export class HwcheckService {
 	private readonly netSeconds: number;
 	private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 	private stopped = false;
+	private readonly stopCtl = new AbortController();
 
 	constructor(private readonly d: HwcheckServiceDeps) {
 		this.pollMs = d.pollMs ?? 2000;
@@ -431,6 +440,11 @@ export class HwcheckService {
 				if (net) result = { ...result, network: net };
 			}
 		} catch (error) {
+			if (error instanceof Stopped) {
+				// the row stays `running`: the next start of neod finds the check again
+				this.active.delete(active.box);
+				return;
+			}
 			if (error instanceof HwCancelled) {
 				state = "cancelled";
 				message = "Cancelled";
@@ -469,6 +483,7 @@ export class HwcheckService {
 		const startedWait = this.d.clock();
 		let cancelSent = false;
 		for (;;) {
+			if (this.stopped) throw new Stopped();
 			if (active.abort.signal.aborted && !cancelSent) {
 				cancelSent = true;
 				await target
@@ -486,18 +501,16 @@ export class HwcheckService {
 						message: `Lost contact with ${active.boxName}: ${messageOf(error)}`,
 						result: {},
 					};
-				await this.sleep(this.pollMs, new AbortController().signal);
+				await this.sleep(this.pollMs, this.stopCtl.signal);
 				continue;
 			}
 			const mine = status.run === active.id;
-			if (status.state === "running") {
+			if (status.state === "running" && mine) {
 				seenRunning = true;
-				if (mine || status.run === null) {
-					active.part = isPart(status.part) ? status.part : active.part;
-					active.installing = status.part === "install";
-					active.percent = Math.round(share * status.percent);
-					active.message = status.message || active.message;
-				}
+				active.part = isPart(status.part) ? status.part : active.part;
+				active.installing = status.part === "install";
+				active.percent = Math.round(share * status.percent);
+				active.message = status.message || active.message;
 			} else if (
 				mine &&
 				(status.state === "done" ||
@@ -505,21 +518,24 @@ export class HwcheckService {
 					status.state === "cancelled")
 			) {
 				return this.settleUnit(active, status, unitParts, install);
-			} else if (!seenRunning && this.d.clock() - startedWait > this.graceMs) {
+			} else if (seenRunning || (status.run !== null && !mine)) {
+				// it ran, and now the box says idle or shows another run: the unit is gone (the box was restarted) or was replaced
+				return {
+					state: "interrupted",
+					message:
+						status.state === "idle"
+							? `The check on ${active.boxName} stopped without a report (was the box restarted?)`
+							: `The check on ${active.boxName} was replaced by another run`,
+					result: {},
+				};
+			} else if (this.d.clock() - startedWait > this.graceMs) {
 				return {
 					state: "failed",
 					message: `The check did not start on ${active.boxName} (is the neod installer up to date there?)`,
 					result: {},
 				};
-			} else if (seenRunning && !mine && status.state !== "idle") {
-				// the files on the box belong to another run: ours is gone
-				return {
-					state: "interrupted",
-					message: `The check on ${active.boxName} was replaced by another run`,
-					result: {},
-				};
 			}
-			await this.sleep(this.pollMs, new AbortController().signal);
+			await this.sleep(this.pollMs, this.stopCtl.signal);
 		}
 	}
 
@@ -558,7 +574,7 @@ export class HwcheckService {
 			const m = await measure(
 				this.d.boxes.connection(peer.id),
 				this.netSeconds,
-				active.abort.signal,
+				AbortSignal.any([active.abort.signal, this.stopCtl.signal]),
 			);
 			return networkResult({
 				peer: peer.name,
@@ -569,6 +585,7 @@ export class HwcheckService {
 				seconds: this.netSeconds,
 			});
 		} catch (error) {
+			if (this.stopped) throw new Stopped();
 			if (error instanceof HwCancelled || active.abort.signal.aborted)
 				throw new HwCancelled();
 			return {
@@ -619,8 +636,8 @@ export class HwcheckService {
 			.from(hwCheck)
 			.where(eq(hwCheck.box, box))
 			.orderBy(desc(hwCheck.startedAt))
-			.offset(KEEP_PER_BOX)
-			.all();
+			.all()
+			.slice(KEEP_PER_BOX);
 		for (const { id } of old)
 			this.d.db.delete(hwCheck).where(eq(hwCheck.id, id)).run();
 	}
@@ -788,9 +805,8 @@ export class HwcheckService {
 	/** Stops following (the checks themselves go on in their units). */
 	async stop(): Promise<void> {
 		this.stopped = true;
-		const running = [...this.active.values()];
-		for (const a of running) a.abort.abort();
-		await Promise.allSettled(running.map((a) => a.done));
+		this.stopCtl.abort();
+		await Promise.allSettled([...this.active.values()].map((a) => a.done));
 	}
 
 	/** Waits for the check on a box to end (tests). */
