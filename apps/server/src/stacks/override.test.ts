@@ -220,6 +220,103 @@ describe("buildOverride goldens", () => {
 	});
 });
 
+describe("binds in the login user's home folder never create the host folder", () => {
+	const volumesOf = (yaml: string) =>
+		(
+			parseDocument(yaml).toJS() as {
+				services: { web: { volumes: Record<string, unknown>[] } };
+			}
+		).services.web.volumes;
+	const bind = (source: string, target: string) => ({
+		type: "bind",
+		source,
+		target,
+		read_only: false,
+		bind: { create_host_path: true },
+	});
+
+	test("a panel mount below the home folder is written with create_host_path false, one below /srv keeps true", () => {
+		const out = buildOverride(
+			input(WEB, {
+				home: "/home/user",
+				mounts: [
+					{
+						service: "web",
+						kind: "bind",
+						source: "/home/user/Pictures",
+						target: "/pictures",
+						readOnly: false,
+					},
+					{
+						service: "web",
+						kind: "bind",
+						source: "/srv/data/x",
+						target: "/x",
+						readOnly: false,
+					},
+				],
+			}),
+		);
+		expect(out.issues).toEqual([]);
+		expect(volumesOf(out.yaml)).toEqual([
+			{
+				type: "bind",
+				source: "/home/user/Pictures",
+				target: "/pictures",
+				read_only: false,
+				bind: { create_host_path: false },
+			},
+			{
+				type: "bind",
+				source: "/srv/data/x",
+				target: "/x",
+				read_only: false,
+				bind: { create_host_path: true },
+			},
+		]);
+	});
+
+	test("a bind of the compose file below the home folder is re-stated with create_host_path false", () => {
+		const out = buildOverride(
+			input(
+				{
+					web: {
+						image: "nginx:1.27",
+						volumes: [
+							bind("/home/user/Pictures", "/pictures"),
+							bind("/srv/data/x", "/x"),
+							bind("/home/user", "/whole"),
+						],
+					},
+				},
+				{ home: "/home/user" },
+			),
+		);
+		// only the one below the home: /srv/data stays as Compose reads it, and the home itself is refused before this
+		expect(volumesOf(out.yaml)).toEqual([
+			{
+				type: "bind",
+				source: "/home/user/Pictures",
+				target: "/pictures",
+				read_only: false,
+				bind: { create_host_path: false },
+			},
+		]);
+	});
+
+	test("without a home folder nothing is added", () => {
+		const out = buildOverride(
+			input({
+				web: {
+					image: "nginx:1.27",
+					volumes: [bind("/home/user/Pictures", "/pictures")],
+				},
+			}),
+		);
+		expect(out.yaml).not.toContain("create_host_path");
+	});
+});
+
 describe("buildOverride safety", () => {
 	test("the output is valid yaml with the reset tag on ports", () => {
 		const { yaml } = buildOverride(input(WEB));
