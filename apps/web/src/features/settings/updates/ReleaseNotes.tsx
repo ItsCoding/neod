@@ -17,13 +17,38 @@ export type NoteBlock = {
 	parts: NotePart[];
 };
 
+/**
+ * Drops every tag (`<` or `</`, a letter, `!` or `?`, and up to the next `>`). A scan, not a pattern: a line of `<a<a<a` with no
+ * `>` must not make every `<` read to the end. When no `>` is left, no later tag can close either, and the rest stays as it is.
+ */
+function dropTags(text: string): string {
+	let out = "";
+	let kept = 0;
+	let from = 0;
+	let gt = -2;
+	while (true) {
+		const lt = text.indexOf("<", from);
+		if (lt < 0) break;
+		const first = text[lt + 1] === "/" ? text[lt + 2] : text[lt + 1];
+		if (first !== undefined && /[A-Za-z!?]/.test(first)) {
+			if (gt < lt) gt = text.indexOf(">", lt + 1);
+			if (gt < 0) break;
+			out += text.slice(kept, lt);
+			kept = gt + 1;
+			from = gt + 1;
+		} else from = lt + 1;
+	}
+	return out + text.slice(kept);
+}
+
 /** Drops raw HTML: whole script and style elements with their content, comments, and every tag. */
 export function stripHtml(text: string): string {
-	return text
-		.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-		.replace(/<(script|style)\b[^>]*>[\s\S]*$/gi, "")
-		.replace(/<!--[\s\S]*?(-->|$)/g, "")
-		.replace(/<\/?[A-Za-z!?][^>]*>/g, "");
+	return dropTags(
+		text
+			.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+			.replace(/<(script|style)\b[^>]*>[\s\S]*$/gi, "")
+			.replace(/<!--[\s\S]*?(-->|$)/g, ""),
+	);
 }
 
 /**
