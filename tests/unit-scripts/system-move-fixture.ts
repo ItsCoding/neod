@@ -5,6 +5,7 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -90,6 +91,10 @@ export interface Move {
 		stdin?: string[],
 		env?: Record<string, string | undefined>,
 	): RunResult;
+	/** `prepare` for the mode with the typed lines; throws when it fails */
+	prepare(mode: "plain" | "encrypted", extra?: string[]): RunResult;
+	/** a power cut and the boot after it */
+	reboot(): void;
 	/** sources move.sh and runs a bash snippet (the functions of the tool, called directly) */
 	call(
 		body: string,
@@ -239,6 +244,26 @@ export function moveHost(): Move {
 		h,
 		run(args, stdin = [], env = {}) {
 			return spawn([move, ...args], stdin, env);
+		},
+		prepare(mode, extra = []) {
+			const typed =
+				mode === "encrypted"
+					? [NEW_SERIAL, "encrypt the new disk", PW, PW]
+					: [NEW_SERIAL];
+			const r = spawn(
+				[move, "prepare", "--from", OLD, "--to", NEW, `--${mode}`, ...extra],
+				typed,
+				{},
+			);
+			if (r.status !== 0)
+				throw new Error(`prepare failed: ${r.stdout}\n${r.stderr}`);
+			return r;
+		},
+		reboot() {
+			// a power cut and the boot after it: mounts and mappers are gone, the disks keep what they hold
+			writeFileSync(join(h.state, "mounts"), "");
+			rmSync(join(h.root, "dev/mapper"), { recursive: true, force: true });
+			mkdirSync(join(h.root, "dev/mapper"), { recursive: true });
 		},
 		call(body, stdin = [], env = {}) {
 			return spawn(

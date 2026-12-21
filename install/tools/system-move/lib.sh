@@ -169,6 +169,7 @@ move_record_write() {
 	started=""
 	old="$(move_record_get "$file" startedAt 2>/dev/null || true)"
 	[[ "$old" =~ ^[0-9]+$ ]] && started="$old"
+	[[ "${MOVE_STARTED_AT:-}" =~ ^[0-9]+$ ]] && started="$MOVE_STARTED_AT"
 	[ -n "$started" ] || started=$(($(conv_now) * 1000))
 	text="$(printf '{\n  "version": 1,\n  "role": %s,\n  "state": %s,\n  "mode": %s,\n  "startedAt": %s,\n  "cutoverAt": %s,\n  "finishedAt": %s,\n  "keepUntil": %s,\n  "source": %s,\n  "target": %s\n}\n' \
 		"$(move_json_value "$role")" "$(move_json_value "$state")" "$(move_json_value "$mode")" "$(move_json_num "$started")" \
@@ -183,6 +184,27 @@ move_record_write() {
 	sync
 	mv -f "$file.new" "$file"
 	sync
+}
+
+# The identity string of one side of a record file (what move_record_write takes).
+move_record_ident() { # file source|target
+	local p k out="" part
+	for k in path serial model tableId sizeBytes partUuids; do
+		part="$(move_record_get "$1" "$2.$k" || true)"
+		out="$out${out:+|}$part"
+	done
+	p="$out"
+	printf '%s' "$p"
+}
+
+# move_record_derive <from file> <to root prefix> <role> <state> [cutoverAt] [finishedAt] [keepUntil]: the same two disks and mode as in <from file>,
+# written to <to prefix>/etc/neo/system-move.json with another role or state (startedAt stays). Used for every change of state.
+move_record_derive() {
+	local from="$1" prefix="$2" role="$3" state="$4" cut="${5:-}" fin="${6:-}" keep="${7:-}" mode started
+	[ -f "$from" ] || conv_die "$from does not exist."
+	mode="$(move_record_get "$from" mode || true)"
+	started="$(move_record_get "$from" startedAt || true)"
+	MOVE_STARTED_AT="$started" move_record_write "$prefix" "$role" "$state" "$mode" "$(move_record_ident "$from" source)" "$(move_record_ident "$from" target)" "$cut" "$fin" "$keep"
 }
 
 # move_record_get <file> <key>: a flat key (state, role, mode, startedAt, ...) or source.serial / target.tableId / target.partUuids (comma list).
