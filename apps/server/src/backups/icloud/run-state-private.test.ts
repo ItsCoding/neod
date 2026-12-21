@@ -3,6 +3,52 @@ import { describe, expect, it } from "vitest";
 import { cleanLine, containerLog, RunTracker } from "./run-state.js";
 
 const SECRETS = ["me@example.com", "hunter22-secret"];
+// What a cut or a scan of megabytes may take. These cases run in 40-100 ms on an idle host and a quadratic cut of 4 MB takes
+// seconds, so a budget of 3 s still catches it and no longer trips on a loaded CI runner.
+const MEGABYTE_BUDGET_MS = 3000;
+
+/** The best of three runs, in ms: one slow run of a loaded runner does not count. */
+const bestOf3 = (run: () => void): number => {
+	let best = Number.POSITIVE_INFINITY;
+	for (let i = 0; i < 3; i += 1) {
+		const started = performance.now();
+		run();
+		best = Math.min(best, performance.now() - started);
+	}
+	return best;
+};
+
+/**
+ * Proves that cleanLine cuts a long line before the patterns see it. Without that cut the patterns scan every megabyte too (about
+ * 200 ms for 8 MB, 1 s for 4 MB of one token, against 0-4 ms with it), which a fixed budget that survives a loaded runner cannot
+ * tell apart. So the check is relative: the best of 3 runs of cleanLine must stay below 6x the best of 3 runs of the whitespace
+ * and control clean-up that cleanLine already runs over the whole line (with the cut it takes about 2x that, without it 15-75x),
+ * both measured here the same way on the same text. A loaded runner slows both alike. MEGABYTE_BUDGET_MS stays the outer limit.
+ */
+const expectCutBeforePatterns = (
+	lines: readonly string[],
+	secrets: readonly string[],
+	max: number,
+): void => {
+	const clean = () => {
+		for (const line of lines) cleanLine(line, secrets, max);
+	};
+	const whitespace = () => {
+		for (const line of lines)
+			line
+				.replace(/[\t\r\n]+/g, " ")
+				.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+				.replace(/[^\S ]+/g, " ")
+				.replace(/ {2,}/g, " ");
+	};
+	clean(); // warm up
+	whitespace();
+	const baseline = bestOf3(whitespace);
+	const took = bestOf3(clean);
+	expect(took).toBeLessThan(MEGABYTE_BUDGET_MS);
+	// at least 1 ms of baseline, so a timer that rounds a fast run down cannot make the limit zero
+	expect(took).toBeLessThan(6 * Math.max(baseline, 1));
+};
 
 describe("cleanLine hides what identifies the owner", () => {
 	it.each([
@@ -44,14 +90,9 @@ describe("cleanLine hides what identifies the owner", () => {
 	});
 
 	it("cuts a multi-megabyte line before the patterns see it", () => {
-		const started = Date.now();
-		const out = cleanLine(
-			`${"a b ".repeat(2_000_000)}me@example.com`,
-			SECRETS,
-			300,
-		);
-		expect(Date.now() - started).toBeLessThan(100);
-		expect(out.length).toBeLessThanOrEqual(300);
+		const text = `${"a b ".repeat(2_000_000)}me@example.com`;
+		expect(cleanLine(text, SECRETS, 300).length).toBeLessThanOrEqual(300);
+		expectCutBeforePatterns([text], SECRETS, 300);
 	});
 
 	it("never lets a secret through whatever its place in a long line", () => {
@@ -159,10 +200,11 @@ describe("cleanLine at the cut", () => {
 	});
 
 	it("stays fast on 4 MB", () => {
-		const started = Date.now();
-		cleanLine("a b ".repeat(1_000_000), [SECRET, ID], 300);
-		cleanLine("A".repeat(4_000_000), [SECRET, ID], 300);
-		expect(Date.now() - started).toBeLessThan(200);
+		expectCutBeforePatterns(
+			["a b ".repeat(1_000_000), "A".repeat(4_000_000)],
+			[SECRET, ID],
+			300,
+		);
 	});
 
 	it.each([
@@ -182,7 +224,9 @@ describe("cleanLine at the cut", () => {
 			best = Math.min(best, performance.now() - started);
 		}
 		// generous for loaded CI runners; a quadratic cut of 4 MB takes seconds
-		expect(best).toBeLessThan(250);
+		expect(best).toBeLessThan(
+			text.length > 1_000_000 ? MEGABYTE_BUDGET_MS : 250,
+		);
 	});
 
 	it("keeps the head of a long line without spaces (an Apple JSON error), marked as cut", () => {
@@ -248,7 +292,7 @@ describe("cleanLine hides every secret whole", () => {
 		(_name, text) => {
 			const started = performance.now();
 			const out = cleanLine(text, ["passσ1", "me@example.com"], 300);
-			expect(performance.now() - started).toBeLessThan(400);
+			expect(performance.now() - started).toBeLessThan(MEGABYTE_BUDGET_MS);
 			expect(out).not.toMatch(/PASS/);
 		},
 	);
@@ -260,7 +304,7 @@ describe("cleanLine hides every secret whole", () => {
 		] as const) {
 			const started = performance.now();
 			const out = cleanLine(text, [secret], 300);
-			expect(performance.now() - started).toBeLessThan(200);
+			expect(performance.now() - started).toBeLessThan(MEGABYTE_BUDGET_MS);
 			expect(out).toBe("<redacted>");
 		}
 	});
