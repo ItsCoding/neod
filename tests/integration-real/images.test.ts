@@ -446,7 +446,29 @@ describe.skipIf(skipRealHost)(
 									"{{.ID}} image={{.Image}} {{.Names}} {{.Status}}",
 								]).out,
 							].join("\n");
-				expect(left, why).toEqual([]);
+				// why the prune left them: what Docker itself says to removing each one, and the engine's image store
+				const attempts =
+					left.length === 0
+						? ""
+						: [
+								...left.map((id) => {
+									const r = run(["docker", "image", "rm", id]);
+									return `rm ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+								}),
+								...left.map((id) => {
+									const r = run([
+										"docker",
+										"image",
+										"inspect",
+										"--format",
+										"{{.Id}} parent={{.Parent}} digests={{.RepoDigests}} created={{.Created}}",
+										id,
+									]);
+									return `inspect ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+								}),
+								run(["docker", "info", "--format", "{{.DriverStatus}}"]).out,
+							].join("\n");
+				expect(left, `${why}\n${attempts}`).toEqual([]);
 				expect(run(["docker", "image", "inspect", BUSYBOX]).status).toBe(0);
 				expect(stackContainer()).not.toBe("");
 			},
