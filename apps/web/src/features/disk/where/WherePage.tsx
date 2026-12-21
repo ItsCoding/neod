@@ -227,7 +227,7 @@ function BoxFolderCard({ layout }: { layout: StorageLayout }) {
 
 	const why =
 		share === null
-			? "Choose neod's share under NAS shares first. Until then neod keeps nothing of this box on a share."
+			? "Choose neod's share under NAS shares first. Until then neod keeps nothing of this server on a share."
 			: state.data === "used"
 				? "Files are in this folder, so its name stays as it is."
 				: state.data === "unknown"
@@ -236,7 +236,7 @@ function BoxFolderCard({ layout }: { layout: StorageLayout }) {
 
 	return (
 		<Card
-			title="Folder of this box on neod's share"
+			title="This server's folder on neod's share"
 			subtitle={
 				share === null ? undefined : `${shareLabel(layout, share)} · ${current}`
 			}
@@ -246,7 +246,7 @@ function BoxFolderCard({ layout }: { layout: StorageLayout }) {
 				htmlFor="where-box-folder"
 				help={
 					why ??
-					"Lower case letters, digits and -. The box keeps its backups, machine images and ISO images in this folder."
+					"Lower case letters, digits and -. This server keeps its backups, machine images and ISO images in this folder."
 				}
 				error={editable ? problem : undefined}
 			>

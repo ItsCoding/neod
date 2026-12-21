@@ -27,12 +27,12 @@ const OPTIONS: { value: ShareRole | null; title: string; desc: string }[] = [
 	{
 		value: "neod",
 		title: "neod's share",
-		desc: "Each box keeps its backups, machine images and ISO images in a folder of its own here.",
+		desc: "Each server keeps its backups, machine images and ISO images in a folder of its own here.",
 	},
 	{
 		value: "home",
 		title: "Home share",
-		desc: "Your files on the NAS, the same on every box. Not linked into your home folder.",
+		desc: "Your files on the NAS, the same on every server. Not linked into your home folder.",
 	},
 ];
 

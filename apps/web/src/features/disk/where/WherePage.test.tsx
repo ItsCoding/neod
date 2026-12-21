@@ -59,7 +59,7 @@ const FOLDERS: UsedFolder[] = [
 	folder({}),
 	folder({
 		path: "/mnt/neo/nas/nuc/backups",
-		purpose: "Backups of this box",
+		purpose: "Backups of this server",
 		users: [{ type: "backup", name: "vms", refs: [] }],
 		backedUp: "partly",
 		sizeBytes: 2_000_000_000,
