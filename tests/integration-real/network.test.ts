@@ -363,7 +363,14 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		"a re-run while a change waits for confirmation does not finish; a confirmed change keeps br0",
 		async () => {
 			const mac = sh(`cat /sys/class/net/${NIC}/address`).trim();
-			const job = installNetBackground("--nic", NIC, "--confirm-seconds", "90");
+			// The window must outlast the full verify.sh below (about a minute and a half on a 4-core runner, 90 s here
+			// was over before the confirmation and the change was rolled back); the test confirms, so it never runs out.
+			const job = installNetBackground(
+				"--nic",
+				NIC,
+				"--confirm-seconds",
+				"300",
+			);
 			await until(
 				"br0",
 				() => exists("/sys/class/net/br0/bridge"),
@@ -375,7 +382,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 				30_000,
 			);
 			// The owner re-runs the installer instead of confirming: it reports the pending state, changes nothing.
-			const again = installNet("--nic", NIC, "--confirm-seconds", "90");
+			const again = installNet("--nic", NIC, "--confirm-seconds", "300");
 			expect(again.status, again.out).not.toBe(0);
 			expect(again.err).toMatch(
 				/a bridge change is waiting for confirmation \(\d+ s left/,
