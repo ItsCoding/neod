@@ -105,11 +105,15 @@ move_system_filters() {
 	done < <(move_swapfiles)
 }
 
+# The flags of every rsync of the move, the copy passes and the verify's dry run alike: -x keeps each of them to the one file system it was told to
+# copy, so /proc, /sys, /dev, /run and the NAS shares are not walked by any of them.
+MOVE_RSYNC_BASE=(-aHAX -x --numeric-ids --sparse)
+
 # rsync of one pass; exit 24 (files vanished while copying: logs, temp files) is not an error
 move_rsync() { # delete(0|1) source dest filters...
 	local delete="$1" src="$2" dst="$3" rc=0
 	shift 3
-	local flags=(-aHAX -x --numeric-ids --sparse)
+	local flags=("${MOVE_RSYNC_BASE[@]}")
 	[ "$delete" != 1 ] || flags+=(--delete)
 	rsync "${flags[@]}" "$@" -- "$src" "$dst" || rc=$?
 	if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then

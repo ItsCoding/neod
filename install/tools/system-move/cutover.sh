@@ -28,10 +28,27 @@ move_save_running() { # file
 	mv -f "$1.new" "$1"
 }
 
-# the verification of the final copy: the manifest of the stopped system against the new root, the system rsync as a checksummed dry run that must
-# list nothing, and the same for /boot. One retry with the paths the manifest names (rsync's quick check cannot see a file that kept size and time).
+# The checksummed dry run of one copied file system: it must list nothing. It takes the flags of the copy (MOVE_RSYNC_BASE, with -x) so it walks only what
+# the copy walked, and it fails when rsync itself fails (read error, killed, a mount that went away): the status of rsync is read apart from the
+# differences it lists, never hidden behind the filter. Exit 24 (a file vanished) is the one status that is not a failure. Prints the differences;
+# returns 1 and prints the failure when rsync failed.
+move_dry_run() { # source dest filters...
+	local src="$1" dst="$2" out rc=0
+	shift 2
+	out="$(rsync "${MOVE_RSYNC_BASE[@]}" -n --checksum --delete --itemize-changes "$@" -- "$src" "$dst")" || rc=$?
+	if [ "$rc" -ne 0 ] && [ "$rc" -ne 24 ]; then
+		printf 'rsync failed (exit %s)\n' "$rc"
+		return 1
+	fi
+	# a folder whose time changed is not a difference in content (the run folder gets files while this runs)
+	printf '%s\n' "$out" | grep -Ev '^\.d\.\.t\.{6} ' || true
+}
+
+# The verification of the final copy: the manifest of the stopped system against the new root (it hashes every file of both sides), and for /boot,
+# which the manifest does not cover, the checksummed dry run. One retry of the manifest with the paths it names (rsync's quick check cannot see a file
+# that kept size and time). The root has no second whole-system checksum pass: that would read both disks in full again, outside the downtime estimate.
 move_verify_copy() { # manifest
-	local manifest="$1" root diff n out line filters=() bad=""
+	local manifest="$1" root diff n out
 	root="$(move_root_mnt)"
 	diff="$(mktemp)"
 	if ! bash "$TOOLS/manifest.sh" verify --base "$root" --list "$MOVE_HOME/root.list" --manifest "$manifest" --volatile "$(move_volatile)" --diff-out "$diff"; then
@@ -46,16 +63,8 @@ move_verify_copy() { # manifest
 		fi
 	fi
 	rm -f "$diff"
-	while IFS= read -r line; do filters+=("$line"); done < <(move_system_filters)
-	# a folder whose time changed is not a difference in content (the run folder gets files while this runs)
-	out="$(rsync -aHAXn --checksum --delete --itemize-changes "${filters[@]}" --exclude=/var/log/ --exclude=/var/tmp/ -- "$(mp /)" "$root/" | grep -Ev '^\.d\.\.t\.{6} ' || true)"
-	[ -z "$out" ] || bad="$bad${bad:+
-}$(printf '%s\n' "$out" | head -n 20)"
-	out="$(rsync -aHAXn --checksum --delete --itemize-changes --exclude=/efi/\* -- "$(mp /boot)/" "$root/boot/" | grep -Ev '^\.d\.\.t\.{6} ' || true)"
-	[ -z "$out" ] || bad="$bad${bad:+
-}/boot: $(printf '%s\n' "$out" | head -n 20)"
-	if [ -n "$bad" ]; then
-		printf 'the copy still differs from the system (rsync --checksum --dry-run):\n%s\n' "$bad" >&2
+	if ! out="$(move_dry_run "$(mp /boot)/" "$root/boot/" --exclude=/efi/\*)" || [ -n "$out" ]; then
+		printf 'the copy still differs from the system (rsync --checksum --dry-run of /boot):\n%s\n' "$(printf '%s\n' "$out" | head -n 20)" >&2
 		return 1
 	fi
 }

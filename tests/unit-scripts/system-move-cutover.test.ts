@@ -51,7 +51,7 @@ describe("cutover, the happy path", () => {
 			.split("\n")
 			.filter((l) => l.startsWith("rsync-args "));
 		const finalPass = rs.filter(
-			(l) => l.includes(" --delete ") && !l.includes(" -aHAXn "),
+			(l) => l.includes(" --delete ") && !l.includes(" -n "),
 		);
 		expect(finalPass).toHaveLength(2);
 		expect(finalPass[0]).toContain(
@@ -60,11 +60,15 @@ describe("cutover, the happy path", () => {
 		expect(finalPass[1]).toContain(
 			`-- ${m.h.root}/boot/ ${m.h.root}/mnt/neo-move/root/boot/`,
 		);
-		const dry = rs.filter((l) => l.includes("-aHAXn"));
-		expect(dry).toHaveLength(2);
-		expect(dry[0]).toContain("--checksum --delete --itemize-changes");
-		expect(dry[0]).toContain("--exclude=/var/log/ --exclude=/var/tmp/");
-		expect(dry[1]).toContain("--exclude=/efi/*");
+		// the checksummed dry run is for /boot only (I7: the root is verified by the manifest), and it keeps to the copied file system like the copy (C1)
+		const dry = rs.filter((l) => l.includes(" -n "));
+		expect(dry).toHaveLength(1);
+		expect(dry[0]).toContain("-aHAX -x --numeric-ids --sparse -n --checksum");
+		expect(dry[0]).toContain("--delete --itemize-changes");
+		expect(dry[0]).toContain("--exclude=/efi/*");
+		expect(dry[0]).toContain(
+			`-- ${m.h.root}/boot/ ${m.h.root}/mnt/neo-move/root/boot/`,
+		);
 		// the manifest of the stopped system is in the run folder
 		expect(m.exists("var/lib/neo-move/manifest.final.tsv")).toBe(true);
 		// what ran is recorded for `finish`
@@ -191,6 +195,52 @@ describe("cutover, a copy that does not verify", () => {
 		expect(existsSync(newRoot("etc/neo/system-move.json"))).toBe(false);
 		// the target is unmounted again
 		expect(readFileSync(join(m.h.state, "mounts"), "utf8").trim()).toBe("");
+	});
+
+	test("the checksummed dry run keeps to the copied file system: a mount below /boot is not a difference (C1)", () => {
+		ready();
+		// another file system below /boot: -x keeps the copy out of it, so the dry run must stay out too (without -x it lists every file as new)
+		m.put("boot/extra/data", "on another file system\n");
+		m.h.set("rsync-mounts", "/boot/extra\n");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("superseded");
+		expect(existsSync(newRoot("boot/extra/data"))).toBe(false);
+	});
+
+	test("every rsync of the move, copy and verify, runs with -x (C1)", () => {
+		ready();
+		expect(cut().status).toBe(0);
+		const rs = stateRead("calls.rsync")
+			.split("\n")
+			.filter((l) => l.startsWith("rsync-args "));
+		expect(rs.length).toBeGreaterThanOrEqual(5);
+		for (const l of rs) expect(l, l).toContain(" -x ");
+	});
+
+	test("an rsync that fails in the verify fails the verify, it is not read as 'no differences' (I1)", () => {
+		ready();
+		m.h.set("vms", "vm-one\n");
+		// the dry run dies (an I/O error, a mount that went away): no list of differences, only a failure
+		m.h.set("rsync-dry-rc", "23");
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("rsync failed (exit 23)");
+		expect(r.stderr).toContain("the copy differs");
+		const calls = callsAfter(before);
+		expect(calls).toContain("systemctl start -- neo.service");
+		expect(calls).toContain("virsh start vm-one");
+		expect(m.record("state")).toBe("copied");
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+	});
+
+	test("rsync's exit 24 in the verify (a file vanished) is not a failure (I1)", () => {
+		ready();
+		m.h.set("rsync-dry-rc", "24");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("superseded");
 	});
 
 	test("a file that kept its size and time is repaired once with a full checksum", () => {

@@ -347,11 +347,13 @@ shred)
 	;;
 rsync)
 	# rsync <flags> [--include=P|--exclude=P ...] -- src dst, like rsync -a. -n --itemize-changes lists the differences and copies nothing.
-	delete=0 dry=0 filesfrom='' rules=() args=()
+	delete=0 dry=0 one_fs=0 filesfrom='' rules=() args=()
 	for a in "$@"; do
 		case "$a" in
 		--delete) delete=1 ;;
 		--checksum) : ;;
+		# -x: do not cross a file system. fx/rsync-mounts lists the mount points (one per line, as paths of the fake root) that are other file systems
+		-x) one_fs=1 ;;
 		--files-from=*) filesfrom="${a#--files-from=}" ;;
 		--include=* | --exclude=*) rules+=("$a") ;;
 		-n | -aHAXn | -*n) case "$a" in --*) ;; *) dry=1 ;; esac ;;
@@ -365,8 +367,20 @@ rsync)
 	echo "rsync-dst $dst" >>"$S/calls.rsync"
 	if [ -f "$FX/rsync-fail-on" ] && [ "$src" = "$(cat "$FX/rsync-fail-on")" ]; then exit 23; fi
 	[ "$(rc_of rsync-rc)" = 0 ] || exit "$(rc_of rsync-rc)"
+	# fx/rsync-dry-rc: only a dry run (-n) fails, without a word
+	if [ "$dry" = 1 ] && [ -f "$FX/rsync-dry-rc" ]; then exit "$(cat "$FX/rsync-dry-rc")"; fi
 	src="${src%/}"
 	dst="${dst%/}"
+	# is this path (of the fake root) below a mount point that -x keeps rsync out of?
+	crosses() { # abs path
+		local m
+		[ "$one_fs" = 1 ] && [ -f "$FX/rsync-mounts" ] || return 1
+		while IFS= read -r m; do
+			[ -n "$m" ] || continue
+			case "$1" in "$m"/*) return 0 ;; esac
+		done <"$FX/rsync-mounts"
+		return 1
+	}
 	# does the path (relative to the source, with a leading /) match a rule? first match wins; no match: copied
 	decide() { # rel -> include|exclude
 		local r kind p base
@@ -405,6 +419,7 @@ rsync)
 	while IFS= read -r -d '' f; do
 		rel="${f#"$src"}"
 		[ -n "$rel" ] || continue
+		! crosses "${f#"$R"}" || continue
 		act="$(decide "$rel")"
 		[ "$act" = include ] || continue
 		# a parent that is excluded (a directory rule such as /mnt/neo-move) hides everything below it
