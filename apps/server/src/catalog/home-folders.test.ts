@@ -94,6 +94,14 @@ describe("the locations", () => {
 		expect(list.map((l) => l.id)).toEqual([HOME_LOCATION]);
 	});
 
+	test("the mock host offers the local disk although the machine that runs it has no /srv/data", async () => {
+		const list = await listLocations({
+			...sources(undefined, inRoot("srv/missing")),
+			localAlways: true,
+		});
+		expect(list.map((l) => l.id)).toEqual(["local"]);
+	});
+
 	test("no home folder (the mock host's `/`, no file helper, a helper that fails): no Your files", async () => {
 		const down = new HomeTargets({
 			files: {

@@ -48,6 +48,7 @@ const homeOf = (ctx: Context): HomeTargets | undefined =>
 export const locationsOf = (ctx: Context): Promise<Location[]> =>
 	listLocations({
 		localRoot: ctx.deps.catalog?.localRoot ?? "/srv/data",
+		localAlways: ctx.deps.catalog?.mock === true,
 		storage: ctx.services.nasStorage,
 		helper: ctx.deps.host.helper,
 		home: homeOf(ctx),

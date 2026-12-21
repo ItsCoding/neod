@@ -19,6 +19,8 @@ export interface Location {
 export interface LocationSources {
 	/** The folder of this server's disk (`/srv/data`); offered only while the folder is there. */
 	localRoot: string;
+	/** The mock host has no /srv/data on the machine that runs it: the local disk is offered all the same. */
+	localAlways?: boolean | undefined;
 	storage: NasStorage | undefined;
 	helper: HostDrivers["helper"];
 	/** The login user's home folder, reached through the file helper (neo cannot see /home). */
@@ -58,7 +60,7 @@ export async function listLocations(o: LocationSources): Promise<Location[]> {
 			freeBytes: await o.home.free(),
 		});
 	// /srv/data is a legacy folder: a host that never had it does not offer it
-	if (await isFolder(o.localRoot))
+	if (o.localAlways || (await isFolder(o.localRoot)))
 		out.push({
 			id: "local",
 			label: "This server (local disk)",
