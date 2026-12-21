@@ -199,8 +199,9 @@ cryptsetup)
 	luksAddKey)
 		pw="$(cat)"
 		echo "addkey-stdin $pw" >>"$S/calls.stdin"
-		echo "addkey-new $(cat "$last" 2>/dev/null)" >>"$S/calls.stdin"
-		cat "$last" >"$FX/luks-key1-$(base_of "${*: -2:1}")" 2>/dev/null
+		newkey="$(cat "$last" 2>/dev/null)"
+		echo "addkey-new $newkey" >>"$S/calls.stdin"
+		printf '%s\n' "$newkey" >"$FX/luks-key1-$(base_of "${*: -2:1}")"
 		exit "$(rc_of cryptsetup-addkey-rc)"
 		;;
 	luksKillSlot)
@@ -296,7 +297,7 @@ blkid)
 	b="$(base_of "$last")"
 	if [ "$(rc_of blkid-rc)" != 0 ]; then exit "$(rc_of blkid-rc)"; fi
 	case "$*" in
-	*" -s UUID "*)
+	*"-s UUID "*)
 		[ -f "$FX/lsblk/$b.UUID" ] && cat "$FX/lsblk/$b.UUID"
 		exit 0
 		;;
