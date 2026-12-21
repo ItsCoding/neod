@@ -733,13 +733,9 @@ a.dsk-owner:hover {
 .dsk-where-table {
 	min-width: 760px;
 }
-.dsk-where-table td,
-.dsk-where-table th {
-	vertical-align: top;
-}
 .dsk-where-table code {
 	overflow-wrap: anywhere;
 }
-.dsk-where-table td:nth-child(3) {
+.dsk-where-size {
 	white-space: nowrap;
 }

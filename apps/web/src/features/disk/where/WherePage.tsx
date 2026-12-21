@@ -165,7 +165,7 @@ function FolderRow({ folder, ...names }: Names & { folder: UsedFolder }) {
 					/>
 				</span>
 			</td>
-			<td className="r">
+			<td className="r dsk-where-size">
 				{sizeText(folder)}
 				{folder.sizeAt !== null ? (
 					<div className="dim t12">{timeAgo(folder.sizeAt)}</div>
