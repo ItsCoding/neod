@@ -63,6 +63,29 @@ For another box:
 
 A button that cannot be used says why (for example "box-2 is offline").
 
+## A terminal on the second box
+
+The Terminal app lists the second box under "Other computers", next to this host. A session there is a shell, in its own tmux,
+as the account the setup chose on the box (the login user; it has `sudo`, like the one on the first box), so it follows the
+same rules as the terminal of the first box: it needs the same access, it asks for the password when the panel is locked, and a
+session survives a closed window or a dropped connection.
+
+- **The way in.** The panel opens the shell over SSH with a key it made for that box alone (not the key it uses to talk to the
+  agent), only from the first box's address, and only to the host key it pinned when the box was added. A host key that is not
+  that one is refused, never trusted for the first time and never retried. Sessions and pasted files are all that runs over this
+  key: the file browser, scripts and port forwards do not.
+- **The switch.** Each box card has a Terminal switch (the password is asked, both ways). Off closes the terminals that are open
+  to that box at once, stops the panel from opening new ones, and asks the box to move the key out of the file its SSH server
+  reads (`/etc/neo/ssh/terminal.keys`, root's) into one it does not read (`terminal.keys.off`). So the box refuses the key
+  itself, not only the panel. The sessions stay in the box's tmux and come back when you switch it on again. Machines, apps and
+  updates are not affected, and the connection stays up. The switch can only move the key the setup wrote: it takes no key and no
+  path from the panel, so it cannot give the first box a way in it did not have.
+- **A box that is away.** Off works at once on the panel's side and is passed on to the box when it is back (the panel says so).
+  On needs the box to answer, because it puts the key back.
+- **Removing the box** ends its sessions in the panel's list (the shells keep running on the box until it is switched off or
+  you close them there) and deletes the key files, the one kept aside included.
+- **What is not there yet.** The Assistant's host shell stays on the first box.
+
 ## Removing a box
 
 Remove deletes the panel's key on the box and the pin the panel kept for it. Nothing on the box is stopped, and the box can be
