@@ -85,6 +85,40 @@ test.describe("with a box added", () => {
 		await expect(box.getByText("Online")).toBeVisible();
 	});
 
+	test("the terminal switch of the box asks for the password and switches it off", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/settings/boxes");
+		const settings = appFrame(page, "settings");
+		const box = settings.getByRole("article", { name: "box-2" });
+		const terminal = box.getByRole("switch", { name: "Terminal" });
+		await expect(terminal).toBeChecked();
+		// this box has no such switch
+		await expect(
+			settings
+				.getByRole("article", { name: /^(?!box-2)/ })
+				.first()
+				.getByRole("switch", { name: "Terminal" }),
+		).toHaveCount(0);
+
+		// the input sits under its own switch graphic; the click asks, the list says whether it is on
+		await terminal.click({ force: true });
+		const dialog = page.getByRole("dialog", {
+			name: "Switch off the terminal of box-2?",
+		});
+		await expect(dialog).toBeVisible();
+		await dialog
+			.getByRole("button", { name: "Switch off the terminal" })
+			.click();
+		await confirmWithPassword(page);
+		await expect(page.getByText(/terminal of box-2 is off/)).toBeVisible();
+		await expect(terminal).not.toBeChecked();
+		// the box itself is still connected
+		await expect(box.getByText("Online")).toBeVisible();
+	});
+
 	test("removes the box and offers to add one again", async ({
 		page,
 		server,
