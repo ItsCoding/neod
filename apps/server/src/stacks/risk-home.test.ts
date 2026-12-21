@@ -1,11 +1,11 @@
 // A bind of the login user's home folder is a finding of its own ("uses your home folder"), for every bind.
 import type { ComposeModel } from "@neo/host";
 import { describe, expect, test } from "vitest";
-import { DEFAULT_POLICY, homeRefsOf, riskFlags } from "./risk.js";
+import { DEFAULT_POLICY, homeRefsOf, type Policy, riskFlags } from "./risk.js";
 
 const DIR = "/srv/stacks/photos";
 const HOME = "/home/user";
-const withHome = { ...DEFAULT_POLICY, home: HOME };
+const withHome: Policy = { ...DEFAULT_POLICY, home: HOME };
 const bind = (
 	source: string,
 	over: Record<string, unknown> = {},

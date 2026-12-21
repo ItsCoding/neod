@@ -97,7 +97,6 @@ describe("the locations", () => {
 	test("no home folder (the mock host's `/`, no file helper, a helper that fails): no Your files", async () => {
 		const down = new HomeTargets({
 			files: {
-				...(targets as unknown as { files: never }).files,
 				home: async () => {
 					throw new Error("down");
 				},
