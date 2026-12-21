@@ -269,6 +269,29 @@ describe("run.sh starts the VM with an NVMe disk, without the main disk, with it
 		expect(nd).toContain("hostfwd=tcp:127.0.0.1:2222-:22");
 	});
 
+	test("--fwd takes two port numbers only, and --nvme/--vars refuse a .. path out of the cache", () => {
+		const { qc, run } = setup();
+		const disk = ["--disk", `${qc}/disks/nuc.qcow2`];
+		const inject = run(
+			"start",
+			"f1",
+			...disk,
+			"--fwd",
+			"1:2,hostfwd=tcp::3-:4",
+		);
+		expect(inject.status).not.toBe(0);
+		expect(inject.out).toContain("--fwd needs HOSTPORT:GUESTPORT");
+		expect(inject.args).toEqual([]);
+		expect(run("start", "f2", ...disk, "--fwd", "2224").status).not.toBe(0);
+		const nvme = run("start", "f3", ...disk, "--nvme", `${qc}/../x.qcow2`);
+		expect(nvme.status).not.toBe(0);
+		expect(nvme.out).toContain("must not contain ..");
+		const vars = run("start", "f4", ...disk, "--vars", `${qc}/run/../../v.fd`);
+		expect(vars.status).not.toBe(0);
+		expect(vars.out).toContain("must not contain ..");
+		expect(vars.args).toEqual([]);
+	});
+
 	test("without --vars the per-VM store is used as before", () => {
 		const { qc, run } = setup();
 		const r = run("start", "t8", "--disk", `${qc}/disks/nuc.qcow2`);

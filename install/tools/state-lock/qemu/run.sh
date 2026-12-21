@@ -62,7 +62,7 @@ start() {
 		--nvme) nvme="${2:?}"; shift 2 ;;
 		--no-main) no_main=1; shift ;;
 		--vars) vars="${2:?}"; shift 2 ;;
-		--fwd) fwds="$fwds,hostfwd=tcp:127.0.0.1:${2%%:*}-10.0.2.15:${2##*:}"; shift 2 ;;
+		--fwd) [[ "${2:-}" =~ ^[0-9]{1,5}:[0-9]{1,5}$ ]] || die "--fwd needs HOSTPORT:GUESTPORT (numbers), got: ${2:-}"; fwds="$fwds,hostfwd=tcp:127.0.0.1:${2%%:*}-10.0.2.15:${2##*:}"; shift 2 ;;
 		--usb) usb="${2:?}"; shift 2 ;;
 		--usb2) usb2="${2:?}"; shift 2 ;;
 		--hot) hot="${2:?}"; shift 2 ;;
@@ -89,11 +89,11 @@ start() {
 		[ -f "$disk" ] || die "--disk FILE is needed (a qcow2 file under $QC)"
 	fi
 	if [ -n "$nvme" ]; then
-		case "$nvme" in "$QC"/*) ;; *) die "the nvme disk must be under $QC" ;; esac
+		case "$nvme" in */../* | */..) die "the nvme disk path must not contain .." ;; "$QC"/*) ;; *) die "the nvme disk must be under $QC" ;; esac
 		[ -f "$nvme" ] || die "--nvme FILE does not exist: $nvme"
 	fi
 	if [ -n "$vars" ]; then
-		case "$vars" in "$QC"/*) ;; *) die "the vars file must be under $QC" ;; esac
+		case "$vars" in */../* | */..) die "the vars file path must not contain .." ;; "$QC"/*) ;; *) die "the vars file must be under $QC" ;; esac
 	fi
 	# The main disk: virtio-scsi (the default) or, with --sata (or NEO_QEMU_SATA=1), a SATA SSD on the q35 AHCI controller like the NUC's M.2 SATA disk
 	# (E3b review 14: /dev/sda, rotation_rate 1 = SSD, TRIM with a 512 byte granularity; no NVMe anywhere)
