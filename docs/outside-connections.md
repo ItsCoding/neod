@@ -40,6 +40,7 @@ afterwards. A feature that is off does not start the code below.
 | **Mail** (`notify/smtp.ts`) | The SMTP server you entered; the certificate is checked against the host you typed, STARTTLS is never skipped | When a notification fires and mail is switched on | Leave mail unset or switch it off in Settings > Notifications |
 | **iCloud copy** (`apps/server/icloud/`, `backups/icloud/`) | Apple's iCloud, through the `pyicloud` library in a worker container, with the Apple ID you entered | On its schedule and when you start a run | Disconnect the account in Backups |
 | **Backups of other servers** (`backups/servers/`) | The servers you added, over SSH with neod's own key; the host key is remembered and a changed one is refused | On the schedule and once a day to look for new containers | Remove the server in Backups |
+| **Boxes** (`apps/server/src/boxes/`, `packages/host/src/box/`) | The second servers you added in Settings > Boxes, on your own network: one SSH session each, to the address and port the box told when it was added, with the host key pinned (a changed one is refused and never retried) and a key neod made for that box. The only thing run on the box is its agent, with a fixed list of operations. A box that is switched off is woken with a Wake-on-LAN packet to the LAN broadcast address when you ask | While a box is added: the session stays open and is pinged every 15 seconds; it is tried again after a break (1, 2, 5, 10, then every 30 seconds) | Remove the box in Settings > Boxes. With no box added nothing connects |
 
 ## At install and update
 
@@ -53,6 +54,7 @@ These run when you run the installer (`install/install.sh`), as root, and need t
 - **The restic image** pinned by digest in `install/restic.image`, pulled with `docker pull` (stage 72).
 - **The iCloud and Google Photos import worker images** are built with `docker build` from the release (stage 72), which needs Docker Hub and PyPI.
 - **Node.js, Caddy and `cloudflared`** are not downloaded at install: they are part of the release tarball, which `pnpm release` builds from `nodejs.org` and from GitHub (`install/release/build.sh`).
+- **Adding a box** (`apps/server/src/boxes/setup-script.ts`): the command from Settings > Boxes is run by you on the new computer. It downloads a script and the packed release of this server **from this server** (not from the internet), checks both against SHA-256 values, installs them, and tells this server when it is done. The new computer then installs its own Debian packages from its mirrors, as in the list above. The routes answer only while an adoption is open (30 minutes, one box) and never through the tunnel.
 
 A virtual machine's code-server (feature `vscode`, off by default) is downloaded by the machine itself from `github.com/coder/code-server`, one pinned file checked against a SHA-256 (`vscode/pins.ts`), when you enable it.
 
