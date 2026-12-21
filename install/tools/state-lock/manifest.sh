@@ -162,7 +162,7 @@ emit_target() { # base kind target volatile
 		done <"$tmp/all0"
 		mv "$tmp/keep0" "$tmp/all0"
 		for v in $volatile; do
-			case "$v" in "$target" | "$target"/*) printf 'V\t%s\n' "$v" ;; esac
+			case "$v" in "$target" | "${target%/}"/*) printf 'V\t%s\n' "$v" ;; esac
 		done
 	fi
 	files="$(tr -cd '\0' <"$tmp/files0" | wc -c | tr -d '[:space:]')"

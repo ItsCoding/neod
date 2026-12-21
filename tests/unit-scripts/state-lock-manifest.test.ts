@@ -308,3 +308,87 @@ describe("manifest.sh verify", () => {
 		expect(r.stderr).toContain(path);
 	});
 });
+
+// The system move hashes the whole root: one target `dir /` (install/tools/system-move/root.list) with the folders it leaves out as volatile paths.
+describe("manifest.sh with the root as the only target", () => {
+	function rootTree() {
+		const root = mkdtempSync(join(base, "r-"));
+		put(root, "tree/etc/hostname", "neo-host\n");
+		put(root, "tree/var/lib/neo/neo.db", "database\n");
+		put(root, "tree/var/log/syslog", "changing\n");
+		put(root, "tree/mnt/neo-move/root/etc/hostname", "the copy itself\n");
+		writeFileSync(join(root, "root.list"), "dir /\n");
+		return { base: join(root, "tree"), list: join(root, "root.list") };
+	}
+	const rootVolatile = ["--volatile", "/var/log /mnt/neo-move"];
+
+	test("hashes every file below / except the volatile folders, and names the volatile folders", () => {
+		const t = rootTree();
+		const r = run([
+			"build",
+			"--base",
+			`${t.base}/`,
+			"--list",
+			t.list,
+			...rootVolatile,
+		]);
+		expect(r.status, r.stderr).toBe(0);
+		const lines = r.stdout.trim().split("\n");
+		expect(lines).toContain("D\t/\t2\t18");
+		expect(
+			lines.some(
+				(l) => l.endsWith("\t/etc/hostname") && l.startsWith("F\t9\t"),
+			),
+		).toBe(true);
+		expect(lines.some((l) => l.endsWith("/syslog") && l.startsWith("F"))).toBe(
+			false,
+		);
+		expect(
+			lines.some(
+				(l) =>
+					l.includes("the copy itself") ||
+					l.endsWith("/mnt/neo-move/root/etc/hostname"),
+			),
+		).toBe(false);
+		expect(lines).toContain("V\t/var/log");
+		expect(lines).toContain("V\t/mnt/neo-move");
+	});
+
+	test("the same tree under another base verifies against it, and a changed file fails", () => {
+		const t = rootTree();
+		const m = join(t.base, "..", "m.tsv");
+		const built = run([
+			"build",
+			"--base",
+			`${t.base}/`,
+			"--list",
+			t.list,
+			...rootVolatile,
+		]);
+		writeFileSync(m, built.stdout);
+		const ok = run([
+			"verify",
+			"--base",
+			t.base,
+			"--list",
+			t.list,
+			"--manifest",
+			m,
+			...rootVolatile,
+		]);
+		expect(ok.status, ok.stderr).toBe(0);
+		put(t.base, "etc/hostname", "other-host\n");
+		const bad = run([
+			"verify",
+			"--base",
+			t.base,
+			"--list",
+			t.list,
+			"--manifest",
+			m,
+			...rootVolatile,
+		]);
+		expect(bad.status).not.toBe(0);
+		expect(bad.stderr).toContain("hostname");
+	});
+});
