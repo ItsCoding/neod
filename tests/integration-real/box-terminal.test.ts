@@ -338,7 +338,15 @@ describe.skipIf(skipRealHost)("the terminal on box 2", () => {
 			{ send: "echo after-restart-$((1+1))\r" },
 			{ expect: "after-restart-2" },
 		]);
-		expect(again.expected).toEqual([true, true]);
+		expect(
+			again.expected,
+			JSON.stringify({
+				opened: again.opened,
+				closeCode: again.closeCode,
+				hello: again.hello,
+				text: again.text.slice(-1500),
+			}),
+		).toEqual([true, true]);
 		expect(sessions().find((s) => s.id === sessionId)?.state).toBe("running");
 	}, 300_000);
 
