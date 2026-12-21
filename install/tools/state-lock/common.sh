@@ -266,6 +266,54 @@ conv_luks_open() { # device mapper [extra args]
 	printf '%s' "$CONV_PASSWORD" | cryptsetup open --key-file=- "$@" -- "$dev" "$name"
 }
 
+# ---- the recovery key ----
+# In the form neo shows it (recovery.ts: key + 3 bytes of sha256("neo-recovery-key" || key), base32, 8 groups of 7). Used by convert.sh (the
+# state volume), the system move and the in-place encryption.
+conv_recovery_key_hex() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+conv_hex_bytes() { # hex -> bytes on stdout
+	local hex="$1" i
+	for ((i = 0; i < ${#hex}; i += 2)); do printf '%b' "\\x${hex:i:2}"; done
+}
+conv_recovery_passphrase() { # hex of the 32 bytes -> the 56 characters
+	local hex="$1" check
+	check="$({ printf 'neo-recovery-key'; conv_hex_bytes "$hex"; } | openssl dgst -sha256 -binary | od -An -tx1 -N3 | tr -d ' \n')"
+	printf '%s%s' "$hex" "$check" | awk '
+		BEGIN { a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; h = "0123456789abcdef" }
+		{
+			n = length($0); bits = ""
+			for (i = 1; i <= n; i++) {
+				v = index(h, substr($0, i, 1)) - 1
+				bits = bits (v >= 8 ? "1" : "0") ((v % 8) >= 4 ? "1" : "0") ((v % 4) >= 2 ? "1" : "0") ((v % 2) >= 1 ? "1" : "0")
+			}
+			out = ""
+			for (i = 1; i + 4 <= length(bits); i += 5) {
+				c = 0
+				for (j = 0; j < 5; j++) c = c * 2 + (substr(bits, i + j, 1) == "1" ? 1 : 0)
+				out = out substr(a, c + 1, 1)
+			}
+			printf "%s", out
+		}'
+}
+conv_recovery_dashed() { # 56 characters -> 8 groups of 7
+	printf '%s' "$1" | awk '{ for (i = 1; i <= length($0); i += 7) printf "%s%s", (i > 1 ? "-" : ""), substr($0, i, 7) }'
+}
+
+# conv_add_recovery_key <partition> <passphrase of 56 characters>: keyslot 1. The password (CONV_PASSWORD) goes to cryptsetup on stdin, the new
+# passphrase through a descriptor (/dev/fd/N): neither is ever in argv. Then the passphrase is proven by --test-passphrase. Returns 1 on a failure
+# (CONV_RECOVERY_ERROR names which: added|test).
+CONV_RECOVERY_ERROR=""
+conv_add_recovery_key() {
+	CONV_RECOVERY_ERROR=""
+	printf '%s' "$CONV_PASSWORD" | cryptsetup luksAddKey --key-file=- --key-slot 1 --pbkdf argon2id --pbkdf-memory 524288 --iter-time 2000 -- "$1" <(printf '%s' "$2") || {
+		CONV_RECOVERY_ERROR=added
+		return 1
+	}
+	printf '%s' "$2" | cryptsetup open --test-passphrase --key-file=- -- "$1" || {
+		CONV_RECOVERY_ERROR="test"
+		return 1
+	}
+}
+
 # ---- numbers ----
 conv_gib_bytes() { printf '%s' $(($1 * 1024 * 1024 * 1024)); }
 
@@ -376,9 +424,16 @@ conv_marker_get() { # file key
 # list-unit-files`), so the hold-back and the wiring agree. Sets CONV_HELD to the number of units held back; returns 1 when a drop-in could not
 # be written.
 CONV_HELD=0
-conv_holdback_write() { # root units.list rewire.sh
-	local root="$1" unit _flag dir
+#
+# The system move (install/tools/system-move/move.sh) holds back the OLD root the same way, with its own marker and its own drop-in name: the optional
+# 4th and 5th argument. The defaults are the conversion's, so its callers are unchanged. The drop-in names the marker it waits for.
+conv_holdback_write() { # root units.list rewire.sh [marker path (default: the conversion window marker)] [drop-in name]
+	local root="$1" unit _flag dir marker="${4:-$CONV_WINDOW_ROOT_FILE}" name="${5:-$CONV_HOLDBACK_DROPIN}" writer
 	CONV_HELD=0
+	[[ "$name" =~ ^[A-Za-z0-9._-]+\.conf$ ]] || return 1
+	case "$marker" in /?*) ;; *) return 1 ;; esac
+	writer="the conversion (install/tools/state-lock/convert.sh)"
+	[ "$marker" = "$CONV_WINDOW_ROOT_FILE" ] || writer="the system move (install/tools/system-move/move.sh)"
 	# shellcheck source=/dev/null
 	. "$3" || return 1
 	while read -r unit _flag; do
@@ -386,17 +441,17 @@ conv_holdback_write() { # root units.list rewire.sh
 		neo_unit_installed "$unit" "$root" || continue
 		dir="$root/etc/systemd/system/$unit.d"
 		mkdir -p "$dir" || return 1
-		printf '[Unit]\n# Written by the conversion (install/tools/state-lock/convert.sh) with %s: nothing that uses the state starts while that\n# file is there (a stop inside the conversion). Removed with it.\nConditionPathExists=!%s\n' "$CONV_WINDOW_ROOT_FILE" "$CONV_WINDOW_ROOT_FILE" >"$dir/$CONV_HOLDBACK_DROPIN" || return 1
+		printf '[Unit]\n# Written by %s with %s: nothing that uses the state starts while that\n# file is there (a stop inside the conversion). Removed with it.\nConditionPathExists=!%s\n' "$writer" "$marker" "$marker" >"$dir/$name" || return 1
 		CONV_HELD=$((CONV_HELD + 1))
 	done <"$2"
 	sync
 }
 
-conv_holdback_remove() { # root
-	local dir
+conv_holdback_remove() { # root [drop-in name]
+	local dir name="${2:-$CONV_HOLDBACK_DROPIN}"
 	for dir in "$1"/etc/systemd/system/*.d; do
-		[ -e "$dir/$CONV_HOLDBACK_DROPIN" ] || continue
-		rm -f "$dir/$CONV_HOLDBACK_DROPIN"
+		[ -e "$dir/$name" ] || continue
+		rm -f "$dir/$name"
 		rmdir "$dir" 2>/dev/null || true
 	done
 }
@@ -749,4 +804,78 @@ conv_sync_named() {
 	fi
 	rm -f "$list"
 	printf '%s' "${n:-0}"
+}
+
+# ---- stopping and starting the host's services (copy.sh, the system move) ----
+# conv_units_to_stop <units.list>: the active units of the list, last first, as one line "a b c ".
+# conv_stop_units <units...> records them in CONV_STOPPED_UNITS and sets CONV_SERVICES_STOPPED=1 BEFORE the first stop, so a stop that fails half-way is
+# still undone by conv_restart_services; it dies when a unit is still active afterwards. conv_shut_down_vms shuts every running VM down with ACPI
+# (CONV_STOPPED_VMS) and dies when one does not stop in NEO_CONV_VM_WAIT_SECONDS (default 180).
+CONV_STOPPED_UNITS=()
+CONV_STOPPED_VMS=()
+CONV_SERVICES_STOPPED=0
+
+conv_units_to_stop() { # units.list
+	local entries unit out=""
+	entries="$(grep -Ev '^[[:space:]]*(#|$)' "$1" | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) print a[i] }' || true)"
+	while read -r unit _; do
+		[ -n "$unit" ] || continue
+		if systemctl is-active --quiet -- "$unit" 2>/dev/null; then out="$out$unit "; fi
+	done <<<"$entries"
+	printf '%s' "$out"
+}
+
+conv_running_vms() { virsh list --name 2>/dev/null | grep -v '^[[:space:]]*$' || true; }
+
+conv_running_jobs() { systemctl list-units --no-legend --plain --state=active 'neo-job-*' 2>/dev/null | awk '{ print $1 }' || true; }
+
+conv_shut_down_vms() {
+	local vm waited vms
+	vms="$(conv_running_vms)"
+	[ -n "$vms" ] || return 0
+	while read -r vm; do
+		[ -n "$vm" ] || continue
+		conv_note "shutting down the VM $vm (ACPI)"
+		virsh shutdown "$vm" >/dev/null 2>&1 || true
+		CONV_STOPPED_VMS+=("$vm")
+	done <<<"$vms"
+	waited=0
+	while [ -n "$(conv_running_vms)" ]; do
+		if [ "$waited" -ge "${NEO_CONV_VM_WAIT_SECONDS:-180}" ]; then
+			conv_die "these VMs did not shut down in time: $(conv_running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. Nothing else was stopped."
+		fi
+		sleep "${NEO_CONV_POLL_SECONDS:-5}"
+		waited=$((waited + ${NEO_CONV_POLL_SECONDS:-5}))
+	done
+}
+
+conv_stop_units() { # units...
+	local unit
+	for unit in "$@"; do
+		CONV_STOPPED_UNITS+=("$unit")
+	done
+	CONV_SERVICES_STOPPED=1
+	for unit in "$@"; do
+		conv_note "stopping $unit"
+		systemctl stop -- "$unit" || true
+	done
+	for unit in "$@"; do
+		if systemctl is-active --quiet -- "$unit" 2>/dev/null; then
+			conv_die "$unit is still running after the stop: the final pass is not consistent. The services are started again."
+		fi
+	done
+}
+
+conv_restart_services() {
+	local unit i vm
+	[ "$CONV_SERVICES_STOPPED" = 1 ] || return 0
+	conv_say "starting the services again"
+	for ((i = ${#CONV_STOPPED_UNITS[@]} - 1; i >= 0; i--)); do
+		unit="${CONV_STOPPED_UNITS[$i]}"
+		systemctl start -- "$unit" || conv_warn "$unit could not be started; start it by hand"
+	done
+	for vm in ${CONV_STOPPED_VMS[@]+"${CONV_STOPPED_VMS[@]}"}; do
+		virsh start "$vm" >/dev/null 2>&1 || conv_warn "the VM $vm could not be started; start it in neo"
+	done
+	CONV_SERVICES_STOPPED=0
 }

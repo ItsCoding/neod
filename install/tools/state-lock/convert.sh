@@ -610,35 +610,7 @@ step_resize() {
 }
 
 # ---- step 5 ----
-# The recovery key in the form neo shows it (recovery.ts: key + 3 bytes of sha256("neo-recovery-key" || key), base32, 8 groups of 7).
-conv_recovery_key_hex() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
-conv_hex_bytes() { # hex -> bytes on stdout
-	local hex="$1" i
-	for ((i = 0; i < ${#hex}; i += 2)); do printf '%b' "\\x${hex:i:2}"; done
-}
-conv_recovery_passphrase() { # hex of the 32 bytes -> the 56 characters
-	local hex="$1" check
-	check="$({ printf 'neo-recovery-key'; conv_hex_bytes "$hex"; } | openssl dgst -sha256 -binary | od -An -tx1 -N3 | tr -d ' \n')"
-	printf '%s%s' "$hex" "$check" | awk '
-		BEGIN { a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"; h = "0123456789abcdef" }
-		{
-			n = length($0); bits = ""
-			for (i = 1; i <= n; i++) {
-				v = index(h, substr($0, i, 1)) - 1
-				bits = bits (v >= 8 ? "1" : "0") ((v % 8) >= 4 ? "1" : "0") ((v % 4) >= 2 ? "1" : "0") ((v % 2) >= 1 ? "1" : "0")
-			}
-			out = ""
-			for (i = 1; i + 4 <= length(bits); i += 5) {
-				c = 0
-				for (j = 0; j < 5; j++) c = c * 2 + (substr(bits, i + j, 1) == "1" ? 1 : 0)
-				out = out substr(a, c + 1, 1)
-			}
-			printf "%s", out
-		}'
-}
-conv_recovery_dashed() { # 56 characters -> 8 groups of 7
-	printf '%s' "$1" | awk '{ for (i = 1; i <= length($0); i += 7) printf "%s%s", (i > 1 ? "-" : ""), substr($0, i, 7) }'
-}
+# The recovery key functions (conv_recovery_key_hex, conv_recovery_passphrase, conv_recovery_dashed, conv_add_recovery_key) are in common.sh.
 
 # The signature on a device as the device itself says (blkid -p: a low-level probe, no cache, no udev): PROBE_RC is blkid's exit (2: nothing
 # found, 0: PROBE_TYPE names it, anything else, e.g. 8 for an ambivalent result from leftover bytes: unknown).
@@ -818,10 +790,11 @@ step_volume() {
 	hex="$(conv_recovery_key_hex)"
 	passphrase="$(conv_recovery_passphrase "$hex")"
 	[ "${#passphrase}" -eq 56 ] || conv_die "the recovery key could not be made."
-	printf '%s' "$CONV_PASSWORD" | cryptsetup luksAddKey --key-file=- --key-slot 1 --pbkdf argon2id --pbkdf-memory 524288 --iter-time 2000 -- "$NEW_PART" <(printf '%s' "$passphrase") ||
-		conv_die "the recovery key could not be added to keyslot 1."
 	RECOVERY_KEY="$(conv_recovery_dashed "$passphrase")"
-	printf '%s' "$passphrase" | cryptsetup open --test-passphrase --key-file=- -- "$NEW_PART" || conv_die "the recovery key does not open the new volume."
+	conv_add_recovery_key "$NEW_PART" "$passphrase" || case "$CONV_RECOVERY_ERROR" in
+	added) conv_die "the recovery key could not be added to keyslot 1." ;;
+	*) conv_die "the recovery key does not open the new volume." ;;
+	esac
 	conv_luks_open "$NEW_PART" "$CONV_STATE_MAPPER" --allow-discards || conv_die "the new volume does not open."
 	S_NEW_OPEN=1
 	mkfs.ext4 -q -L neo-state "$(p "/dev/mapper/$CONV_STATE_MAPPER")"
