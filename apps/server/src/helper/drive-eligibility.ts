@@ -20,6 +20,16 @@ export interface DriveFacts {
 	heldDisks: readonly string[];
 	/** The loop-device test aid is on (the root-owned file `/etc/neo/drives-allow-loop` exists). Never set on a real install. */
 	allowLoop?: boolean;
+	/** The old system disk, kept as the way back (`/etc/neo/system-move.json`); `keptReason` is the sentence. Matched by serial and table id. */
+	keptDisks?: readonly string[];
+	keptReason?: string;
+	/** The disk a system move writes to, or that holds a newer copy of the system; `moveTargetReason` is the sentence. */
+	moveTargetDisks?: readonly string[];
+	moveTargetReason?: string;
+	/** The record of a system move exists but cannot be read: no internal drive may be changed. */
+	moveRecordBroken?: boolean;
+	/** How far an in-place encryption of the system disk is (0 to 100); set only while it runs or is paused. */
+	encryptingPercent?: number | null;
 }
 
 const LOOP_PATH = /^\/dev\/loop\d+$/;
@@ -71,11 +81,26 @@ export function eligibility(
 	const uses = usesOf(drive);
 	if (drive.sizeBytes <= 0) return locked("There is no medium in this drive");
 	if (uses.has("system") || facts.systemDisks.includes(drive.path))
-		return locked("Holds the system");
+		return locked(
+			uses.has("encrypting") && facts.encryptingPercent != null
+				? `Being encrypted: ${facts.encryptingPercent} %`
+				: "Holds the system",
+		);
 	if (uses.has("neo-state") || facts.stateDisks.includes(drive.path))
 		return locked("Holds neod's own data");
 	if (uses.has("vm-pool") || facts.poolDisks.includes(drive.path))
 		return locked("Holds the disks of the machines");
+	// A system move (install/tools/system-move/): the way back and the new disk are not for Format, whatever else is on them.
+	if (uses.has("old-system") || facts.keptDisks?.includes(drive.path))
+		return locked(facts.keptReason || "The old system disk: the way back");
+	if (uses.has("move-target") || facts.moveTargetDisks?.includes(drive.path))
+		return locked(
+			facts.moveTargetReason || "Being prepared as the new system disk",
+		);
+	if (facts.moveRecordBroken && !drive.removable)
+		return locked(
+			"The record of the system move cannot be read (/etc/neo/system-move.json)",
+		);
 	const mountpoint = firstMountpoint(drive);
 	if (mountpoint !== null)
 		return locked(`A partition is mounted at ${mountpoint}`);

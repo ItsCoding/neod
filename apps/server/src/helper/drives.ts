@@ -12,12 +12,20 @@ import {
 	type DriveUse,
 	isControlChar,
 	NeoError,
+	ReencryptProgress,
 } from "@neo/shared";
 import { z } from "zod";
 import { type MountInfoEntry, parseMountinfo } from "../mountinfo.js";
+import { PB_REENCRYPT_FILE } from "../preboot/paths.js";
 import { type DriveFacts, eligibility } from "./drive-eligibility.js";
 import { type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { readRootFile } from "./preboot.js";
+import {
+	type MoveRecordRead,
+	moveFacts,
+	readMoveRecord,
+} from "./system-move.js";
 
 /**
  * `disk.drives` (Disk > Drives, read only): the physical drives of the host with their partitions, what uses each of them and
@@ -282,6 +290,10 @@ export interface RawHost {
 	 * `/etc/neo/drives-allow-loop` exists. Absent on a real install; see `loopAllowed`.
 	 */
 	allowLoop?: boolean;
+	/** The record of a system move (`/etc/neo/system-move.json`); absent: none was looked for. */
+	move?: MoveRecordRead;
+	/** The progress of an in-place encryption of the system disk (`/run/neo-preboot/reencrypt.json`); null or absent: none. */
+	reencrypt?: ReencryptProgress | null;
 }
 
 /** A loop device (`loop0`, never one of its partitions). */
@@ -417,6 +429,9 @@ function place(
 
 const ORDER: DriveUse[] = [
 	"system",
+	"encrypting",
+	"old-system",
+	"move-target",
 	"neo-state",
 	"vm-pool",
 	"nas",
@@ -502,6 +517,16 @@ function toPartition(
 		usedBytes: used,
 		use: ordered(placed.uses),
 	};
+}
+
+/** How far an in-place encryption is, in whole percent; null when it is not running (done, failed or none). */
+function percentOf(progress: ReencryptProgress): number | null {
+	if (progress.state !== "running" && progress.state !== "paused") return null;
+	if (progress.bytesTotal <= 0) return 0;
+	return Math.min(
+		100,
+		Math.floor((progress.bytesDone / progress.bytesTotal) * 100),
+	);
 }
 
 /** The drives of a host, each with what uses it, and the facts the rule of `eligibility` reads. */
@@ -595,6 +620,22 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 		});
 	}
 
+	// The system move and the encryption of the system disk: matched by serial and table id, never by `/dev` name.
+	const move = moveFacts(
+		host.move?.record ?? null,
+		host.move?.broken ?? false,
+		drives,
+		host.now,
+	);
+	const encryptingPercent = host.reencrypt ? percentOf(host.reencrypt) : null;
+	const addUse = (paths: readonly string[], use: DriveUse): void => {
+		for (const drive of drives)
+			if (paths.includes(drive.path)) drive.use = ordered([...drive.use, use]);
+	};
+	addUse(move.keptDisks, "old-system");
+	addUse(move.moveTargetDisks, "move-target");
+	if (encryptingPercent !== null) addUse(systemDisks, "encrypting");
+
 	const facts: DriveFacts = {
 		systemKnown,
 		systemDisks,
@@ -602,13 +643,31 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 		poolDisks,
 		heldDisks,
 		...(allowLoop ? { allowLoop: true } : {}),
+		...(move.keptDisks.length > 0
+			? { keptDisks: move.keptDisks, keptReason: move.keptReason }
+			: {}),
+		...(move.moveTargetDisks.length > 0
+			? {
+					moveTargetDisks: move.moveTargetDisks,
+					moveTargetReason: move.moveTargetReason,
+				}
+			: {}),
+		...(move.moveRecordBroken ? { moveRecordBroken: true } : {}),
+		...(encryptingPercent !== null ? { encryptingPercent } : {}),
 	};
 	for (const drive of drives) {
 		const verdict = eligibility(drive, facts);
 		drive.changeable = verdict.changeable;
 		drive.lockedReason = verdict.lockedReason;
 	}
-	return { list: { drives, at: host.now }, facts };
+	return {
+		list: {
+			drives,
+			at: host.now,
+			...(move.systemMove ? { systemMove: move.systemMove } : {}),
+		},
+		facts,
+	};
 }
 
 // ---- reading the host ------------------------------------------------------------------------------------------------------
@@ -624,6 +683,22 @@ export interface DrivesDeps {
 	allowLoop?: () => Promise<boolean>;
 	/** Whether a program is installed (the file systems the host can make). Absent: only ext4 is offered. */
 	exists?: (path: string) => Promise<boolean>;
+	/** The record of a system move. Absent: none (tests that do not care). */
+	moveRecord?: () => Promise<MoveRecordRead>;
+	/** The progress of an in-place encryption. Absent or null: none. An unreadable file counts as none (the system lock does not depend on it). */
+	reencrypt?: () => Promise<ReencryptProgress | null>;
+}
+
+/** The progress file of an in-place encryption; anything that is not a valid progress file reads as none. */
+async function readReencrypt(): Promise<ReencryptProgress | null> {
+	try {
+		const text = await readRootFile({ rootUid: 0 }, PB_REENCRYPT_FILE, 4096);
+		if (text === null) return null;
+		const parsed = ReencryptProgress.safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : null;
+	} catch {
+		return null;
+	}
 }
 
 async function readCapped(path: string, max: number): Promise<string | null> {
@@ -665,6 +740,8 @@ export const defaultDrivesDeps = (): DrivesDeps => ({
 		}
 	},
 	now: Date.now,
+	moveRecord: () => readMoveRecord(),
+	reencrypt: readReencrypt,
 	allowLoop: () => loopAllowed(),
 	exists: async (path) => {
 		try {
@@ -775,8 +852,12 @@ export async function readHost(deps: DrivesDeps): Promise<RawHost> {
 				.slice(0, DRIVES_LIMITS.maxSysEntries);
 	}
 
+	const move = deps.moveRecord ? await deps.moveRecord() : undefined;
+	const reencrypt = deps.reencrypt ? await deps.reencrypt() : null;
 	return {
 		lsblk,
+		...(move ? { move } : {}),
+		...(reencrypt ? { reencrypt } : {}),
 		swaps: swaps === null ? [] : parseSwaps(swaps),
 		mounts: parseMountinfo(mountinfo),
 		mdMembers: mdstat === null ? new Set() : parseMdstat(mdstat),

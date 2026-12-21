@@ -75,3 +75,6 @@ export async function openConfined(
 		throw error;
 	}
 }
+
+/** The record of a move of the system to another disk (written by `install/tools/system-move/`, read by the helper). */
+export const SYSTEM_MOVE_RECORD = "/etc/neo/system-move.json";
