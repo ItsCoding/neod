@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import {
+	ICLOUD_ERROR_TEXT,
 	type ICloudAccountConfig,
 	type ICloudPart,
 	icloudReserve,
@@ -104,6 +105,14 @@ export async function planRun(
 				{ email: settings.email, initialised: account.initialised(part) },
 				part,
 			);
+			// the job cannot look into the home folder, so a full disk is found here, before anything signs in to Apple
+			if (found.disk && found.disk.freeBytes < found.disk.reserveBytes) {
+				const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+				throw new ICloudError(
+					"storage_full",
+					`${ICLOUD_ERROR_TEXT.storage_full} The disk of the folder for ${part === "drive" ? "Drive" : "Photos"} has ${gb(found.disk.freeBytes)} free and neod keeps ${gb(found.disk.reserveBytes)} free.`,
+				);
+			}
 			params[part] = {
 				path: found.path,
 				root: null,

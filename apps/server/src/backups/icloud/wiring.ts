@@ -47,6 +47,9 @@ export interface ICloudWiring {
 		localRoot: string | undefined;
 		/** Where the mock file service's root really is (a folder in the home folder is a folder below it). */
 		homeRoot?: string | undefined;
+		/** Tests: where the shares are mounted, and what `/proc/self/mountinfo` says (a share is only used while it is mounted). */
+		sharesRoot?: string;
+		mountinfo?: () => Promise<string>;
 		/** Tests: the disk of the archive folder, and the folders of neo on it. */
 		statfs?: NonNullable<PathDeps["statfs"]>;
 		systemPaths?: string[];
@@ -74,9 +77,12 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 		const local = w.mock.localRoot;
 		if (local && existsSync(local))
 			paths = {
-				roots: { local: realpathSync(local), shares: MOUNT_ROOT },
+				roots: {
+					local: realpathSync(local),
+					shares: w.mock.sharesRoot ?? MOUNT_ROOT,
+				},
 				...(home ? { home } : {}),
-				mountinfo: async () => "",
+				mountinfo: w.mock.mountinfo ?? (async () => ""),
 				// a disk of the test's or the developer's machine is no judge of neo's own folders
 				systemPaths: w.mock.systemPaths ?? [],
 				...(w.mock.statfs ? { statfs: w.mock.statfs } : {}),

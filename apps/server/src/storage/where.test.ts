@@ -200,6 +200,37 @@ const find = (
 	);
 
 describe("pathRefs", () => {
+	test("an iCloud account with a folder for Drive and one for Photos has a reference for each", async () => {
+		db.insert(backupItem)
+			.values({
+				id: "icloud-1",
+				kind: "icloud",
+				name: "iCloud",
+				config: {
+					kind: "icloud",
+					drive: { place: "home", share: null, folder: "iCloud Drive" },
+					photos: {
+						place: "share",
+						share: "private",
+						folder: "Pictures/iCloud",
+					},
+				},
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const refs = await pathRefs(deps());
+		expect(find(refs, "backup_item:icloud-1", "config.drive")[0]?.value).toBe(
+			"/home/user/iCloud Drive",
+		);
+		expect(find(refs, "backup_item:icloud-1", "config.photos")[0]?.value).toBe(
+			"/mnt/neo/private/Pictures/iCloud",
+		);
+		expect(find(refs, "backup_item:icloud-1", "config.destination")).toEqual(
+			[],
+		);
+	});
+
 	test("one reference for each source that holds a path", async () => {
 		seedAll();
 		const refs = await pathRefs(
