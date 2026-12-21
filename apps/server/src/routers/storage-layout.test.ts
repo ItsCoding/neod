@@ -98,6 +98,22 @@ describe("storage.layout", () => {
 		expect(stored()).toBeUndefined();
 	});
 
+	test("defaults follow the layout: none without one, the box's folders with one", async () => {
+		expect(await caller().storage.layout.defaults()).toEqual({
+			vms: null,
+			docker: null,
+		});
+		await confirm();
+		await caller().storage.layout.set({
+			...layout,
+			boxFolders: { local: "neo-host" },
+		});
+		expect(await caller().storage.layout.defaults()).toEqual({
+			vms: { mount: "nas", folder: "neo-host/backups/vms" },
+			docker: { mount: "nas", folder: "neo-host/backups/docker" },
+		});
+	});
+
 	test("set is a critical call: refused without the confirmation, one set per confirmation", async () => {
 		const refused = await errorOf(() => caller().storage.layout.set(layout));
 		expect(refused.code).toBe("FORBIDDEN");

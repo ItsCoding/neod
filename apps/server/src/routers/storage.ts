@@ -1,5 +1,6 @@
 import { hostname } from "node:os";
 import {
+	BackupTarget,
 	NasEntry,
 	NasMount,
 	NeoError,
@@ -15,6 +16,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import type { Context } from "../context.js";
+import { defaultBackupTarget } from "../storage/defaults.js";
 import { readLayout, saveLayout } from "../storage/layout.js";
 import { usedFolders } from "../storage/where.js";
 import { authedProcedure, criticalProcedure, router } from "../trpc.js";
@@ -35,6 +37,23 @@ export const storageRouter = router({
 			storageOf(ctx);
 			return readLayout(ctx.deps.db, hostname);
 		}),
+
+		/** The share and folder a new VM backup and a new Docker backup start with (null: no layout, the legacy folders stay). */
+		defaults: authedProcedure
+			.output(
+				z.object({
+					vms: BackupTarget.nullable(),
+					docker: BackupTarget.nullable(),
+				}),
+			)
+			.query(({ ctx }) => {
+				storageOf(ctx);
+				const layout = readLayout(ctx.deps.db, hostname);
+				return {
+					vms: defaultBackupTarget(layout, "vms"),
+					docker: defaultBackupTarget(layout, "docker"),
+				};
+			}),
 
 		/** Critical: it decides where new folders of neod go, and what the Files sidebar calls "neod's share" and "Home". */
 		set: criticalProcedure

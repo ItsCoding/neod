@@ -944,7 +944,7 @@ export class BackupService {
 			at: defaults.at,
 			days: defaults.days,
 			// The share is chosen by the owner; until then a placeholder the UI shows as "not chosen".
-			target: { mount: "nas" as MountName, folder: DEFAULT_BACKUP_FOLDER },
+			target: this.store.suggestedTarget(),
 			encryptFirmware: defaults.encryptFirmware,
 			excludeDisks: [],
 		};
