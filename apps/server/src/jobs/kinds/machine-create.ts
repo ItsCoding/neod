@@ -20,6 +20,7 @@ import {
 import { z } from "zod";
 import { specFor, VIRTIO_WIN_ISO } from "../../machines/presets.js";
 import { defineJob } from "../service.js";
+import { boxesOf, vmOfJob } from "./on-box.js";
 
 export const GIB = 2 ** 30;
 /** The largest disk a machine may have (`CreateMachineInput.diskGiB`); an imported image is held to it too. */
@@ -219,13 +220,14 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			...(p.startAfter ? ["Start the machine"] : []),
 		],
 		target: (p) => p.name,
+		boxes: (p) => boxesOf(p),
 		// It converts and decompresses images from the library: no network.
 		offline: true,
 		// A cancel waits for the undo; a volume that libvirt is still building is waited for (see `deleteVolumeWhenFree`).
 		stopTimeoutSec: 600,
 		async run(ctx) {
 			const p = ctx.params;
-			const vm = ctx.host.vm;
+			const vm = vmOfJob(ctx.host, p.box);
 			const stepDelay =
 				deps.stepDelayMs ??
 				(() => Number(process.env.NEO_JOB_STEP_DELAY_MS ?? 0) || 0);
@@ -301,7 +303,16 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						);
 					// The source's NVRAM carries its boot entries over, as long as there is one to start from.
 					let nvramTemplate: string | undefined;
-					if (source.firmware !== "bios" && source.managed) {
+					if (
+						source.firmware !== "bios" &&
+						source.managed &&
+						boxesOf(p).length > 0
+					)
+						// the variables are a file of the other box, which this process cannot look at
+						ctx.log(
+							"boot entries were not copied (the source is on another box)",
+						);
+					else if (source.firmware !== "bios" && source.managed) {
 						const path = `${NVRAM_DIR}/${src}_VARS.qcow2`;
 						if (fileExists(path)) nvramTemplate = path;
 						else

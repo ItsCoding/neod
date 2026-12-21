@@ -166,6 +166,14 @@ export const isoUpload = sqliteTable("iso_upload", {
 		.default("open"),
 });
 
+/** The box whose image library an upload goes into, when it is not this server (no row: this server). */
+export const isoUploadBox = sqliteTable("iso_upload_box", {
+	uploadId: text("upload_id")
+		.primaryKey()
+		.references(() => isoUpload.id, { onDelete: "cascade" }),
+	box: text("box").notNull(),
+});
+
 /** A line of a machine's Logs tab (2a.14). The newest 2000 per machine are kept. */
 export const machineEvent = sqliteTable(
 	"machine_event",

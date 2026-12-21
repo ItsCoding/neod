@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { DomainName, IsoName, NasPoolName } from "./machines.js";
 import { MountName, ShareRelPath } from "./storage.js";
@@ -42,6 +43,8 @@ const UploadId = z.string().regex(/^[a-f0-9]{32}$/);
 export const IsoUploadBeginInput = z.object({
 	name: IsoName,
 	sizeBytes: z.number().int().min(1).max(ISO_UPLOAD.MAX_BYTES),
+	/** The box whose library the image goes into; absent means this server. */
+	box: BoxId.optional(),
 });
 export type IsoUploadBeginInput = z.infer<typeof IsoUploadBeginInput>;
 
@@ -69,7 +72,12 @@ export type IsoUploadFinishInput = z.infer<typeof IsoUploadFinishInput>;
 export const IsoUploadFinishResult = z.object({ jobId: JobId });
 export type IsoUploadFinishResult = z.infer<typeof IsoUploadFinishResult>;
 
-export const IsoNameInput = z.object({ name: IsoName, pool: IsoPool });
+export const IsoNameInput = z.object({
+	name: IsoName,
+	pool: IsoPool,
+	/** The box whose library holds the image; absent means this server. */
+	box: BoxId.optional(),
+});
 export type IsoNameInput = z.infer<typeof IsoNameInput>;
 
 export const IsoDownloadInput = z.object({
@@ -77,6 +85,8 @@ export const IsoDownloadInput = z.object({
 	name: IsoName,
 	sha256: Sha256.optional(),
 	allowLan: z.boolean(),
+	/** The box whose library the image goes into (box 1 fetches it and sends it over); absent means this server. */
+	box: BoxId.optional(),
 });
 export type IsoDownloadInput = z.infer<typeof IsoDownloadInput>;
 
@@ -102,3 +112,7 @@ export const NasEntry = z.object({
 	sizeBytes: z.number().int().nonnegative().nullable(),
 });
 export type NasEntry = z.infer<typeof NasEntry>;
+
+/** Which box's library to list; absent means this server. */
+export const IsoListInput = z.object({ box: BoxId.optional() }).optional();
+export type IsoListInput = z.infer<typeof IsoListInput>;

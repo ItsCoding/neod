@@ -3,8 +3,9 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, open, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { VmDriver } from "@neo/host";
+import { type VmDriver, vmOn } from "@neo/host";
 import {
+	type BoxId,
 	ISO_UPLOAD,
 	IsoName,
 	type IsoUploadBeginInput,
@@ -14,8 +15,8 @@ import {
 } from "@neo/shared";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { isoUpload } from "../db/schema.js";
-import type { DiskGuard, Release } from "../machines/guard.js";
+import { isoUpload, isoUploadBox } from "../db/schema.js";
+import { boxNeed, type DiskGuard, type Release } from "../machines/guard.js";
 
 const IDLE_MS = 24 * 3_600_000;
 /** A finished or aborted upload row is kept this long, so a late status call still gets an answer. */
@@ -100,6 +101,16 @@ export class UploadStore {
 		return this.db.select().from(isoUpload).where(eq(isoUpload.id, id)).get();
 	}
 
+	/** The box whose library an upload goes into: this server unless a row says otherwise. */
+	private boxOf(id: string): BoxId {
+		const row = this.db
+			.select()
+			.from(isoUploadBox)
+			.where(eq(isoUploadBox.uploadId, id))
+			.get();
+		return row ? (row.box as BoxId) : "local";
+	}
+
 	private openRow(id: string) {
 		this.file(id);
 		const row = this.row(id);
@@ -108,7 +119,7 @@ export class UploadStore {
 		return row;
 	}
 
-	private async nameTaken(name: string): Promise<boolean> {
+	private async nameTaken(name: string, box: BoxId): Promise<boolean> {
 		const open = this.db
 			.select()
 			.from(isoUpload)
@@ -120,7 +131,9 @@ export class UploadStore {
 			)
 			.get();
 		if (open) return true;
-		return (await this.driver.volumes("neo-iso")).some((v) => v.name === name);
+		return (await vmOn(this.driver, box).volumes("neo-iso")).some(
+			(v) => v.name === name,
+		);
 	}
 
 	async begin(input: IsoUploadBeginInput): Promise<IsoUploadBeginResult> {
@@ -147,12 +160,14 @@ export class UploadStore {
 		input: IsoUploadBeginInput,
 	): Promise<IsoUploadBeginResult> {
 		const name = input.name;
-		if (await this.nameTaken(name))
+		const box = input.box ?? "local";
+		if (await this.nameTaken(name, box))
 			throw new NeoError("CONFLICT", `An image named ${name} already exists`);
 		// The staging file plus the copy in the pool.
 		const unspace = await this.guard.check({
 			bytes: 2 * input.sizeBytes,
 			purpose: "upload",
+			...boxNeed(box),
 		});
 
 		const id = randomBytes(16).toString("hex");
@@ -173,6 +188,8 @@ export class UploadStore {
 					state: "open",
 				})
 				.run();
+			if (box !== "local")
+				this.db.insert(isoUploadBox).values({ uploadId: id, box }).run();
 		} catch (error) {
 			unspace();
 			throw error;
@@ -270,7 +287,7 @@ export class UploadStore {
 	finish(
 		uploadId: string,
 		sha256?: string,
-	): Promise<{ file: string; name: string; sizeBytes: number }> {
+	): Promise<{ file: string; name: string; sizeBytes: number; box?: BoxId }> {
 		return this.serial(uploadId, async () => {
 			this.file(uploadId);
 			const row = this.row(uploadId);
@@ -301,8 +318,9 @@ export class UploadStore {
 					);
 				}
 			}
+			const box = this.boxOf(row.id);
 			// The name may have been taken since `begin`.
-			const clash = (await this.driver.volumes("neo-iso")).some(
+			const clash = (await vmOn(this.driver, box).volumes("neo-iso")).some(
 				(v) => v.name === row.name,
 			);
 			if (clash) {
@@ -317,7 +335,12 @@ export class UploadStore {
 				.set({ state: "finishing", updatedAt: this.clock() })
 				.where(eq(isoUpload.id, uploadId))
 				.run();
-			return { file: path, name: row.name, sizeBytes: row.sizeBytes };
+			return {
+				file: path,
+				name: row.name,
+				sizeBytes: row.sizeBytes,
+				...(box === "local" ? {} : { box }),
+			};
 		});
 	}
 
@@ -349,6 +372,7 @@ export class UploadStore {
 					await this.guard.restore({
 						bytes: 2 * row.sizeBytes,
 						purpose: "upload",
+						...boxNeed(this.boxOf(row.id)),
 						// The staging file is complete once the upload is finishing.
 						writtenBytes:
 							row.state === "finishing" ? row.sizeBytes : row.receivedBytes,

@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import { fetchToFile } from "../../iso/download.js";
 import { defineJob } from "../service.js";
+import { boxesOf, vmOfJob } from "./on-box.js";
 
 const Params = IsoDownloadInput.extend({
 	/** The staging directory (`NEO_UPLOADS_DIR`); the file is `dl-<jobId>.part` in it. */
@@ -37,9 +38,10 @@ export function createIsoDownloadJob(
 		params: Params,
 		steps: () => ["Download the file", "Add it to the library"],
 		target: (p) => p.name,
+		boxes: (p) => boxesOf(p),
 		async run(ctx) {
 			const { name, url, dir, maxBytes, allowLan, sha256 } = ctx.params;
-			const vm = ctx.host.vm;
+			const vm = vmOfJob(ctx.host, ctx.params.box);
 			const file = join(dir, `dl-${ctx.id}.part`);
 			if ((await vm.volumes("neo-iso")).some((v) => v.name === name))
 				throw new Error(`An image named ${name} already exists`);

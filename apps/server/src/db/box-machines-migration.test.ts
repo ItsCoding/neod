@@ -56,3 +56,24 @@ describe("migration 0082_box_machines", () => {
 		expect(() => insert.run("box-00000001")).toThrow();
 	});
 });
+
+describe("migration 0082_box_machines, iso_upload_box", () => {
+	test("an upload has no box row unless it goes to a box, and the row goes with the upload", () => {
+		const db = fresh();
+		db.$client.pragma("foreign_keys = ON");
+		db.$client
+			.prepare(
+				"insert into iso_upload (id, name, size_bytes, received_bytes, created_at, updated_at) values ('a', 'x.iso', 1, 0, 1, 1)",
+			)
+			.run();
+		const count = () =>
+			db.$client.prepare("select count(*) from iso_upload_box").pluck().get();
+		expect(count()).toBe(0);
+		db.$client
+			.prepare("insert into iso_upload_box (upload_id, box) values ('a', ?)")
+			.run("box-00000001");
+		expect(count()).toBe(1);
+		db.$client.prepare("delete from iso_upload where id = 'a'").run();
+		expect(count()).toBe(0);
+	});
+});

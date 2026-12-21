@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { IsoName, NormalisedAbsolutePath } from "@neo/shared";
 import { z } from "zod";
 import { defineJob } from "../service.js";
+import { boxesOf, JobBox, vmOfJob } from "./on-box.js";
 
 const Params = z.object({
 	uploadId: z.string().regex(/^[a-f0-9]{32}$/),
@@ -13,6 +14,8 @@ const Params = z.object({
 		.string()
 		.regex(/^[a-f0-9]{64}$/)
 		.optional(),
+	/** The box whose library the image goes into; absent means this server. */
+	box: JobBox,
 });
 
 /**
@@ -24,11 +27,12 @@ export const isoUploadJob = defineJob({
 	params: Params,
 	steps: () => ["Create the image", "Copy the upload"],
 	target: (p) => p.name,
+	boxes: (p) => boxesOf(p),
 	async run(ctx) {
 		const { name, file, uploadId } = ctx.params;
 		if (basename(file) !== `${uploadId}.part`)
 			throw new Error("the staging file does not belong to this upload");
-		const vm = ctx.host.vm;
+		const vm = vmOfJob(ctx.host, ctx.params.box);
 		let created = false;
 		try {
 			const size = (await stat(file)).size;
