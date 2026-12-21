@@ -303,8 +303,19 @@ move_encrypted_prepare_root() { # newroot
 	conv_note "preboot.conf, the recovery key (0600) and the header-backup marker are in the new root; the unlock inputs are complete"
 }
 
+# the number of lines of a device (from MiB `skip`, 0 = from the start) that hold the token. A dd that fails is a failed check, never "0 hits".
+move_raw_hits() { # device token [skip_mib]
+	local dev="$1" token="$2" skip="${3:-0}" flag n
+	flag="$(move_tmp_dir)/dd-failed"
+	rm -f -- "$flag"
+	n="$({ dd "if=$dev" bs=1M "skip=$skip" status=none 2>/dev/null || : >"$flag"; } | grep -a -c -F -- "$token" || true)"
+	[ ! -e "$flag" ] || conv_die "the leak check cannot read $dev. The old disk is unchanged; the new disk must not be used."
+	printf '%s' "${n:-0}"
+}
+
 # The leak check after the final pass and the chroot work: the canary (a token the run folder carried through rsync) must be in the new root through the
-# mapping, and nowhere on the readable parts of the disk: the ESP, /boot and the reserve at the end.
+# mapping, and nowhere on the parts that are readable without the password: the ESP, /boot and the reserve at the end. (The ciphertext of the root is
+# not scanned: it would be a read of the whole disk inside the downtime.)
 move_leak_check() { # newroot
 	local root="$1" token n part end_mib disk
 	disk="$(conv_parent_disk "$L_ROOT_PART")"
@@ -313,15 +324,12 @@ move_leak_check() { # newroot
 	n="$(grep -c -F -- "$token" "$root/var/lib/neo-move/canary" 2>/dev/null || true)"
 	[ "${n:-0}" -ge 1 ] || conv_die "the canary did not arrive in the new root through the mapping: the copy is not what it should be. The old disk is unchanged."
 	for part in "$L_ESP_PART" "$L_BOOT_PART"; do
-		n="$(dd "if=$part" bs=1M status=none 2>/dev/null | grep -a -c -F -- "$token" || true)"
-		[ "${n:-0}" = 0 ] || conv_die "LEAK: the canary is on $part, which is readable without the password. The old disk is unchanged; the new disk must not be used."
+		n="$(move_raw_hits "$part" "$token")"
+		[ "$n" = 0 ] || conv_die "LEAK: the canary is on $part, which is readable without the password. The old disk is unchanged; the new disk must not be used."
 	done
 	end_mib="$(move_layout "$(lsblk -bdno SIZE "$disk" | head -n 1 | tr -d '[:space:]')" "$L_MODE" | sed -n 3p | awk '{ print $1 + $2 }')"
-	n="$(dd "if=$disk" bs=1M "skip=$end_mib" status=none 2>/dev/null | grep -a -c -F -- "$token" || true)"
-	[ "${n:-0}" = 0 ] || conv_die "LEAK: the canary is in the reserve at the end of $disk. The old disk is unchanged; the new disk must not be used."
-	# the root partition itself, raw: only ciphertext may be there
-	n="$(dd "if=$L_ROOT_PART" bs=1M status=none 2>/dev/null | grep -a -c -F -- "$token" || true)"
-	[ "${n:-0}" = 0 ] || conv_die "LEAK: the canary is in the raw bytes of $L_ROOT_PART. The old disk is unchanged; the new disk must not be used."
+	n="$(move_raw_hits "$disk" "$token" "$end_mib")"
+	[ "$n" = 0 ] || conv_die "LEAK: the canary is in the reserve at the end of $disk. The old disk is unchanged; the new disk must not be used."
 	rm -f -- "$root/var/lib/neo-move/canary"
 	conv_note "leak check: the canary is in the new root (through the mapping) and not on the ESP, /boot or the reserve"
 }

@@ -1,0 +1,207 @@
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { type Move, moveHost, PW } from "./system-move-fixture.js";
+
+// The encrypted cut-over: the preboot config and the recovery key go into the new root, the unlock inputs are checked again, the chroot builds the
+// images with the unlock environment, the canary proves nothing leaked, and the key is shown once.
+
+let m: Move;
+afterEach(() => m?.cleanup());
+
+const PHRASE = "stop neod and move";
+const KEY_FILE = "run/neo-move/recovery-key";
+const newRoot = (rel: string) => join(m.h.root, "mnt/neo-move/root", rel);
+const layout = (key: string) =>
+	readFileSync(join(m.h.root, "var/lib/neo-move/layout.env"), "utf8")
+		.split("\n")
+		.find((l) => l.startsWith(`${key}=`))
+		?.slice(key.length + 1) ?? "";
+const preboot = () => {
+	try {
+		return readFileSync(join(m.h.state, "calls.preboot"), "utf8")
+			.split("\n")
+			.filter(Boolean);
+	} catch {
+		return [];
+	}
+};
+const inputs = (skip: string[] = []) => {
+	const all: Record<string, string> = {
+		"etc/neo/preboot/authorized_keys": "ssh-ed25519 AAAA user\n",
+		"etc/neo/preboot/net.env": "IFACE=eth0\nMODE=dhcp\n",
+		"etc/neo/unlock-tls/cert.pem": "cert\n",
+		"etc/neo/unlock-tls/key.pem": "key\n",
+	};
+	for (const [f, t] of Object.entries(all)) if (!skip.includes(f)) m.put(f, t);
+};
+const ready = (skip: string[] = []) => {
+	m = moveHost();
+	inputs(skip);
+	m.h.set("allow-dd", "1");
+	m.prepare("encrypted");
+	const r = m.run(["copy"], [PW]);
+	expect(r.status, r.stdout + r.stderr).toBe(0);
+};
+const cut = () => m.run(["cutover"], [PW, PHRASE]);
+const count = (text: string, needle: string) => text.split(needle).length - 1;
+
+describe("cutover, encrypted", () => {
+	test("preboot.conf, the key file (0600) and the markers are in the new root; the chroot work runs in order", () => {
+		ready();
+		const key = m.file(KEY_FILE).trim();
+		expect(key).toMatch(/^([A-Z0-9]{7}-){7}[A-Z0-9]{7}$/);
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const conf = JSON.parse(
+			readFileSync(newRoot("etc/neo/preboot.conf"), "utf8"),
+		);
+		expect(conf).toMatchObject({
+			version: 1,
+			partUuid: layout("ROOT_PARTUUID"),
+			mapper: "neo-root",
+			layout: "fresh",
+			sshPort: 2222,
+			tailscale: "off",
+		});
+		const keyPath = newRoot("etc/neo/preboot/recovery/recovery-key");
+		expect(readFileSync(keyPath, "utf8").trim()).toBe(key);
+		expect(statSync(keyPath).mode & 0o777).toBe(0o600);
+		expect(statSync(newRoot("etc/neo/preboot/recovery")).mode & 0o777).toBe(
+			0o700,
+		);
+		expect(
+			existsSync(newRoot("etc/neo/preboot/recovery/recovery-key.unseen")),
+		).toBe(true);
+		expect(existsSync(newRoot("var/lib/neo/header-backup.pending"))).toBe(true);
+		const p = preboot().map((l) =>
+			l.replace(/^neo-preboot\[chroot=[^\]]*\] /, ""),
+		);
+		expect(p.indexOf("ensure")).toBeLessThan(p.indexOf("refresh --now"));
+		expect(p.indexOf("refresh --now")).toBeLessThan(p.indexOf("pin"));
+		expect(p).toContain("check");
+		// the plain way is not taken
+		expect(m.h.calls().some((c) => c.startsWith("update-initramfs"))).toBe(
+			false,
+		);
+		// no crypttab line for the root: the unlock environment opens it
+		expect(existsSync(newRoot("etc/crypttab"))).toBe(false);
+	});
+
+	test("the key is printed exactly once, shredded, and never an argument", () => {
+		ready();
+		const key = m.file(KEY_FILE).trim();
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(count(r.stdout, key)).toBe(1);
+		expect(r.stderr).not.toContain(key);
+		expect(m.exists(KEY_FILE)).toBe(false);
+		expect(m.h.calls().some((c) => c.startsWith("shred"))).toBe(true);
+		const plain = key.replace(/-/g, "");
+		for (const c of m.h.calls()) {
+			expect(c).not.toContain(key);
+			expect(c).not.toContain(plain);
+			expect(c).not.toContain(PW);
+		}
+		// a second cutover (resume) does not show it again
+		m.reboot();
+		m.h.set("active", "docker.service\nneo.service\n");
+		const r2 = m.run(["cutover"], []);
+		expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+		expect(count(r2.stdout, key)).toBe(0);
+	});
+
+	test("the volume is closed at the end and the canary is gone from the new root", () => {
+		ready();
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.h.calls()).toContain("cryptsetup close neo-move-root");
+		expect(existsSync(newRoot("var/lib/neo-move/canary"))).toBe(false);
+		expect(r.stdout).toContain("leak check");
+	});
+
+	test("an unlock input that did not come over stops it before the records; the services start again and the key stays unshown", () => {
+		ready(["etc/neo/preboot/net.env"]);
+		const key = m.file(KEY_FILE).trim();
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("incomplete");
+		expect(r.stderr).toContain("/etc/neo/preboot/net.env");
+		expect(r.stdout).not.toContain(key);
+		expect(m.record("state")).toBe("copied");
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		expect(m.h.calls().some((c) => c.startsWith("systemctl start"))).toBe(true);
+		expect(m.exists(KEY_FILE)).toBe(true);
+		expect(m.h.calls().some((c) => c.startsWith("grub-install"))).toBe(false);
+	});
+
+	test("a Tailscale host needs its state file in the new root", () => {
+		m = moveHost();
+		inputs();
+		m.put("etc/neo/preboot/ts-unlock/tailscaled.state", "{}\n");
+		m.h.set("allow-dd", "1");
+		m.prepare("encrypted");
+		expect(m.run(["copy"], [PW]).status).toBe(0);
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(readFileSync(newRoot("etc/neo/preboot.conf"), "utf8")).toContain(
+			'"tailscale": "host"',
+		);
+	});
+
+	test("a canary found on p2 is a leak: no records, the new disk is not to be used", () => {
+		ready();
+		m.h.set("raw/nvme0n1p2", "junk __CANARY__ junk\n");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("LEAK");
+		expect(r.stderr).toContain("nvme0n1p2");
+		expect(m.record("state")).toBe("copied");
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		expect(r.stdout).not.toContain(m.file(KEY_FILE).trim());
+	});
+
+	test("a canary in the reserve at the end of the disk is a leak, too", () => {
+		ready();
+		m.h.set("raw/nvme0n1", "__CANARY__\n");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("reserve");
+		expect(m.record("state")).toBe("copied");
+	});
+
+	test("a dd that fails is a failed check, not zero hits", () => {
+		ready();
+		m.h.set("dd-rc", "1");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("cannot read");
+		expect(m.record("state")).toBe("copied");
+	});
+
+	test("a reboot between prepare and cutover loses the key in RAM: keyslot 1 is made new and the new key is shown", () => {
+		ready();
+		const old = m.file(KEY_FILE).trim();
+		m.reboot();
+		m.h.set("active", "docker.service\nneo.service\n");
+		m.h.set("allow-dd", "1");
+		// the tmpfs is empty after the reboot
+		rmSync(join(m.h.root, KEY_FILE));
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stderr).toContain("NEW key");
+		expect(
+			m.h.calls().some((c) => c.startsWith("cryptsetup luksKillSlot")),
+		).toBe(true);
+		expect(m.h.calls().some((c) => c.startsWith("cryptsetup luksAddKey"))).toBe(
+			true,
+		);
+		const shown = readFileSync(
+			newRoot("etc/neo/preboot/recovery/recovery-key"),
+			"utf8",
+		).trim();
+		expect(shown).not.toBe(old);
+		expect(count(r.stdout, shown)).toBe(1);
+		expect(count(r.stdout, old)).toBe(0);
+	});
+});
