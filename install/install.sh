@@ -172,5 +172,8 @@ for stage in "$HERE"/stages/*.sh; do
 	. "$stage"
 done
 
+# ~/.neo/deploy keeps the last three deploys by hand, ~/.neo/logs drops logs older than 30 days (stage 73; as the login user).
+files_home_tidy "$RELEASE_SRC"
+
 log "checking the installation"
 bash "$HERE/verify.sh"

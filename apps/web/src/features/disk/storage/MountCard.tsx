@@ -1,4 +1,9 @@
-import type { MountPurpose, NasMount } from "@neo/shared";
+import {
+	type MountPurpose,
+	type NasMount,
+	type StorageLayout,
+	shareLabel,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -16,7 +21,11 @@ import { errorText, timeAgo } from "@/features/settings/format";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { FolderPicker } from "./FolderPicker";
+import { roleOf } from "./layout-edit";
 import { MOUNTS_KEY, sourceOf, stateLabel, versionLabel } from "./queries";
+import { RoleDialog } from "./RoleDialog";
+
+const ROLE_LABEL = { neod: "neod's share", home: "Home share" } as const;
 
 export const PURPOSE_LABEL: Record<MountPurpose, string> = {
 	iso: "ISO images",
@@ -163,14 +172,23 @@ function BrowseDialog({
 export function MountCard({
 	mount,
 	features,
+	layout,
 }: {
 	mount: NasMount;
 	features?: readonly string[];
+	/** The storage rule's layout: the share's role and display name. Without it the card shows no role and no name. */
+	layout?: StorageLayout;
 }) {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
-	const [dialog, setDialog] = useState<"remove" | "purposes" | "browse">();
+	const [dialog, setDialog] = useState<
+		"remove" | "purposes" | "browse" | "role"
+	>();
+	const role = layout ? roleOf(layout, mount.spec.name) : null;
+	const displayName = layout
+		? shareLabel(layout, mount.spec.name)
+		: mount.spec.name;
 	const [busy, setBusy] = useState(false);
 	/** Which button started the running call: that one shows the spinner, the others are only off. */
 	const [which, setWhich] = useState<"mount" | "unmount" | "force">();
@@ -218,6 +236,11 @@ export function MountCard({
 					<Badge kind="outline" sq>
 						{versionLabel(spec.version)}
 					</Badge>
+					{role ? (
+						<Badge kind="outline" sq>
+							{ROLE_LABEL[role]}
+						</Badge>
+					) : null}
 					{spec.readOnly ? (
 						<Badge kind="outline" sq>
 							Read-only
@@ -230,7 +253,7 @@ export function MountCard({
 					) : null}
 				</span>
 			}
-			subtitle={`${spec.name} · mounted at /mnt/neo/${spec.name}`}
+			subtitle={`${displayName === spec.name ? "" : `${displayName} · `}${spec.name} · mounted at /mnt/neo/${spec.name}`}
 			actions={<Status kind={label.kind}>{label.text}</Status>}
 		>
 			{status.state === "mounted" && used !== null && status.sizeBytes ? (
@@ -314,6 +337,11 @@ export function MountCard({
 							Browse
 						</Button>
 					) : null}
+					{layout ? (
+						<Button icon="settings" onClick={() => setDialog("role")}>
+							Name and role
+						</Button>
+					) : null}
 					<Button icon="settings" onClick={() => setDialog("purposes")}>
 						Edit
 					</Button>
@@ -347,6 +375,13 @@ export function MountCard({
 			) : null}
 			{dialog === "browse" ? (
 				<BrowseDialog mount={mount} onClose={() => setDialog(undefined)} />
+			) : null}
+			{dialog === "role" && layout ? (
+				<RoleDialog
+					mount={mount}
+					layout={layout}
+					onClose={() => setDialog(undefined)}
+				/>
 			) : null}
 			{dialog === "purposes" ? (
 				<EditDialog

@@ -96,9 +96,7 @@ def _sidecar(archive, photo, folder, name):
             data, applied = overrides.corrected(data, entry)
             if not applied:
                 report.log("One correction of the Google Photos import could not be applied")
-        path = archive.child(folder, name + ".xmp")
-        if not path.exists() or path.read_bytes() != data:
-            archive.write(path, [data])
+        archive.put_sidecar(archive.child(folder, name + ".xmp"), data)
     except OSError:
         raise
     except Exception as error:

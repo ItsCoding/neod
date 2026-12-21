@@ -36,6 +36,7 @@ let specs: RunOnceSpec[];
 let inputs: Record<string, unknown>[];
 let logs: string[];
 let icloudArchive: IcloudArchive | null;
+let icloudFolders: string[];
 let copy: { running: boolean; lastRunAt: number | null };
 
 const local = () => join(base, "local");
@@ -45,6 +46,7 @@ const PART = "takeout-20261220T101500Z-001.zip";
 
 beforeEach(() => {
 	icloudArchive = null;
+	icloudFolders = [];
 	copy = { running: false, lastRunAt: null };
 	base = realpathSync(mkdtempSync(join(tmpdir(), "neo-takeout-flow-")));
 	for (const dir of ["local", "jobs", "state"]) mkdirSync(join(base, dir));
@@ -66,7 +68,11 @@ beforeEach(() => {
 		jobs,
 		docker,
 		repositoryDir: async () => null,
-		icloud: { archive: () => icloudArchive, copy: () => copy },
+		icloud: {
+			archive: () => icloudArchive,
+			copy: () => copy,
+			folders: () => icloudFolders,
+		},
 		mock: {
 			localRoot: local(),
 			stateDir: join(base, "state"),
@@ -147,6 +153,39 @@ describe("choosing the folders", () => {
 		await expect(
 			takeout.setFolders({ source: SOURCE, archive: SOURCE }),
 		).rejects.toThrow(/inside the Takeout folder/);
+	});
+
+	it("refuses a Takeout or copy folder in or around any folder of an iCloud account with folders for Drive and Photos", async () => {
+		// an account that keeps Drive and Photos apart has no one archive folder: each of its folders counts
+		icloudFolders = [join(local(), "pictures"), join(local(), "drive")];
+		await takeout.createFolder(SOURCE);
+		await takeout.createFolder(COPY);
+		await takeout.createFolder({ share: null, folder: "pictures/google" });
+		await takeout.createFolder({ share: null, folder: "drive/google" });
+		for (const inside of ["pictures/google", "drive/google"])
+			await expect(
+				takeout.setFolders({
+					source: SOURCE,
+					archive: { share: null, folder: inside },
+				}),
+			).rejects.toThrow(/must not be inside/);
+		// the other way round: the copy holds a folder of the account, and the Takeout does
+		await takeout.createFolder({ share: null, folder: "pictures/more" });
+		for (const around of ["pictures", "drive"])
+			await expect(
+				takeout.setFolders({
+					source: { share: null, folder: around },
+					archive: COPY,
+				}),
+			).rejects.toThrow(/must not be inside/);
+		// folders that are apart are fine
+		await takeout.setFolders({ source: SOURCE, archive: COPY });
+	});
+
+	it("refuses to import when an iCloud folder came inside the copy afterwards", async () => {
+		await setUp();
+		icloudFolders = [join(local(), "copy", "photos")];
+		await expect(takeout.import()).rejects.toThrow(/must not be inside/);
 	});
 
 	it("refuses a copy folder that holds other things and another import's copy", async () => {

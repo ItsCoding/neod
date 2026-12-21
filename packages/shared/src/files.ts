@@ -190,6 +190,14 @@ export const FileCount = z.object({
 });
 export type FileCount = z.infer<typeof FileCount>;
 
+/** The file system a path is on (`statfs` of the file helper): free and total bytes, and an id that tells two file systems apart. */
+export const FileFsStats = z.object({
+	freeBytes: z.number().int().nonnegative(),
+	totalBytes: z.number().int().nonnegative(),
+	dev: z.string().regex(/^\d{1,20}$/),
+});
+export type FileFsStats = z.infer<typeof FileFsStats>;
+
 /**
  * Whose files a call is about. Without it: the host's, as the login user. With `session`, the files of the machine that
  * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, the
@@ -230,6 +238,9 @@ export const FilesHome = z.object({
 	home: z.string(),
 	/** The account files are accessed as. */
 	user: z.string(),
+	/** The ids of that account (what a folder made as it belongs to); absent from an older helper. */
+	uid: z.number().int().nonnegative().optional(),
+	gid: z.number().int().nonnegative().optional(),
 	/** The largest upload, in bytes. */
 	maxUploadBytes: z.number().int().positive(),
 	places: z.array(FilePlace),

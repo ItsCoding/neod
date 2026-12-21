@@ -69,6 +69,7 @@ describe("job enums", () => {
 			"icloud.sync",
 			"icloud.test",
 			"icloud.folder",
+			"icloud.move",
 			"takeout.folder",
 			"takeout.survey",
 			"takeout.import",
@@ -78,6 +79,7 @@ describe("job enums", () => {
 			"takeout.undo",
 			"takeout.close",
 			"takeout.duplicates",
+			"takeout.move",
 			"catalog.folder",
 		]);
 		expect(JobState.options).toEqual([

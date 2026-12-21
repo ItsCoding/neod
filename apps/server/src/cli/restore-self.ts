@@ -20,6 +20,7 @@ import {
 	NfsExport,
 	NfsServer,
 	ShareRelPath,
+	StorageLayout,
 } from "@neo/shared";
 import Database from "better-sqlite3";
 import {
@@ -43,6 +44,7 @@ import {
 	swapIn,
 } from "../backups/neo-self/swap.js";
 import { realSwapDeps } from "../backups/neo-self/system.js";
+import { backupFolderCandidates } from "../storage/defaults.js";
 
 // `neo backups restore-self`: the way back after a total loss. On a fresh install of neo, as root, it opens the backup repository
 // (an NFS share it mounts read-only for the time of the restore, or a folder that is there already), lists the backups of neo,
@@ -275,6 +277,62 @@ export async function giveTreeTo(
 
 const LINE_MAX = 200;
 
+/** The storage layout the database at `path` holds, read-only; null when there is none, it is damaged or the database cannot be read. */
+export function readStoredLayout(path: string): StorageLayout | null {
+	if (!existsSync(path)) return null;
+	let client: Database.Database | null = null;
+	try {
+		client = new Database(path, { readonly: true, fileMustExist: true });
+		const row = client
+			.prepare("select value from setting where key = 'storage.layout'")
+			.get() as { value: string } | undefined;
+		if (!row) return null;
+		const parsed = StorageLayout.safeParse(JSON.parse(row.value));
+		return parsed.success ? parsed.data : null;
+	} catch {
+		return null;
+	} finally {
+		client?.close();
+	}
+}
+
+const isRepository = (dir: string): boolean => existsSync(join(dir, "config"));
+
+/**
+ * The folder of the Docker backups' repository on a mounted share when the owner gave no --folder: the box's folder of the storage
+ * layout (when this neod has one), then the folder from before the storage rule; on a fresh install there is no layout, so a folder
+ * `<box>/backups/docker` at the top of the share is looked for. Two of them are not guessed between.
+ */
+async function findRepoFolder(
+	mounted: string,
+	layout: StorageLayout | null,
+): Promise<{ folder: string } | { ambiguous: string[] }> {
+	const [legacy] = backupFolderCandidates(null, "docker") as [string];
+	for (const folder of backupFolderCandidates(layout, "docker"))
+		if (isRepository(join(mounted, folder))) return { folder };
+	const found: string[] = [];
+	let names: string[] = [];
+	try {
+		names = (await readdir(mounted, { withFileTypes: true }))
+			.filter((e) => e.isDirectory() && !e.name.startsWith("."))
+			.map((e) => e.name)
+			.sort()
+			.slice(0, 200);
+	} catch {
+		// an unreadable share has no repository to find; restic says so when the legacy folder is opened
+	}
+	for (const name of names) {
+		const folder = `${name}/backups/docker`;
+		if (
+			ShareRelPath.safeParse(folder).success &&
+			isRepository(join(mounted, folder))
+		)
+			found.push(folder);
+	}
+	if (found.length > 1) return { ambiguous: found };
+	return { folder: found[0] ?? legacy };
+}
+
 export async function restoreSelf(
 	args: string[],
 	env: Record<string, string | undefined>,
@@ -324,6 +382,8 @@ export async function restoreSelf(
 	}
 
 	let source = parsed.source;
+	// a --folder is used as given; without one the repository is looked for (the box's folder, then the legacy one)
+	let folderGiven = args.includes("--folder");
 	if (source.kind === "ask") {
 		if (!io.ask) {
 			io.err(
@@ -346,8 +406,11 @@ export async function restoreSelf(
 			source = again.source;
 		} else {
 			const folder = (
-				await io.ask(`Folder on the share [${DEFAULT_DOCKER_BACKUP_FOLDER}]: `)
+				await io.ask(
+					`Folder on the share (empty: look for it, else ${DEFAULT_DOCKER_BACKUP_FOLDER}): `,
+				)
 			).trim();
+			folderGiven = folder !== "";
 			const again = parseRestoreSelfArgs([
 				"--share",
 				where,
@@ -389,7 +452,22 @@ export async function restoreSelf(
 				);
 				return X.noRepo;
 			}
-			repoDir = join(mounted, source.folder);
+			let folder = source.folder;
+			if (!folderGiven) {
+				const looked = await findRepoFolder(
+					mounted,
+					readStoredLayout(paths.db),
+				);
+				if ("ambiguous" in looked) {
+					io.err(
+						`This share holds the Docker backups of more than one box: ${looked.ambiguous.join(", ")}. Say which one with --folder.`,
+					);
+					return X.noRepo;
+				}
+				folder = looked.folder;
+				if (folder !== source.folder) io.out(`The repository is in ${folder}.`);
+			}
+			repoDir = join(mounted, folder);
 		} else repoDir = source.path as string;
 
 		const cacheDir = join(tmp, "cache");

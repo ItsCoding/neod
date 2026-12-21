@@ -1,11 +1,14 @@
 import {
 	ICLOUD_ITEM_ID,
+	type ICloudAccountConfig,
 	ICloudErrorCode,
 	ICloudLastRun,
 	ICloudLastRunView,
 	ICloudSettings,
 	ICloudSummary,
 	ICloudTestResult,
+	resolveICloudSettings,
+	storedICloudSettings,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
@@ -46,6 +49,10 @@ const Trusted = z.object({
 const State = z.object({
 	/** The folder holds the archive's marker: a run that does not find it there stops instead of starting again. */
 	initialised: z.boolean(),
+	/** The same for each folder of an account with a folder for Drive and one for Photos (`initialised` is then unused). */
+	parts: z
+		.object({ drive: z.boolean().optional(), photos: z.boolean().optional() })
+		.optional(),
 	/** Set by a real sign-in failure; the schedule waits until the owner signs in. */
 	signIn: z.object({ code: z.string(), at: z.number() }).nullable(),
 	lastTest: ICloudTestResult.nullable(),
@@ -96,10 +103,11 @@ export class ICloudAccount {
 		return this.secrets.available;
 	}
 
-	settings(): ICloudSettings | null {
+	/** The account as it is: one legacy folder, or a folder for each part. Null when none is connected (or the row makes no sense). */
+	settings(): ICloudAccountConfig | null {
 		const row = this.store.get(ICLOUD_ITEM_ID);
 		const parsed = ICloudSettings.safeParse(row?.config);
-		return parsed.success ? parsed.data : null;
+		return parsed.success ? resolveICloudSettings(parsed.data) : null;
 	}
 
 	private rawState(): unknown {
@@ -113,6 +121,20 @@ export class ICloudAccount {
 	state(): ICloudState {
 		const parsed = State.safeParse(knownCodes(this.rawState()));
 		return parsed.success ? parsed.data : { ...NEW_STATE };
+	}
+
+	/** Whether the folder of a part holds the archive's marker (the legacy folder: no `part`). */
+	initialised(part?: "drive" | "photos"): boolean {
+		const state = this.state();
+		return part === undefined
+			? state.initialised
+			: (state.parts?.[part] ?? false);
+	}
+
+	/** The worker found or made the marker of a folder. */
+	markInitialised(part?: "drive" | "photos"): void {
+		if (part === undefined) this.patch({ initialised: true });
+		else this.patch({ parts: { ...this.state().parts, [part]: true } });
 	}
 
 	patch(patch: Partial<ICloudState>): void {
@@ -225,7 +247,7 @@ export class ICloudAccount {
 	}
 
 	create(
-		settings: ICloudSettings,
+		settings: ICloudAccountConfig,
 		password: string,
 		immichKey: string,
 		notifyBefore = true,
@@ -241,16 +263,20 @@ export class ICloudAccount {
 			id: ICLOUD_ITEM_ID,
 			kind: "icloud",
 			name: "iCloud",
-			config: settings,
+			config: storedICloudSettings(settings),
 			now: this.clock(),
 		});
 	}
 
 	/** `immichKey` empty keeps the stored one. */
-	save(settings: ICloudSettings, immichKey: string): void {
+	save(settings: ICloudAccountConfig, immichKey: string): void {
 		if (settings.immich === null) this.secrets.delete(IMMICH_KEY);
 		else if (immichKey) this.secrets.put(IMMICH_KEY, immichKey);
-		this.store.update(ICLOUD_ITEM_ID, { config: settings }, this.clock());
+		this.store.update(
+			ICLOUD_ITEM_ID,
+			{ config: storedICloudSettings(settings) },
+			this.clock(),
+		);
 	}
 
 	/** A new password starts over: the old session and what was said about it do not count. */

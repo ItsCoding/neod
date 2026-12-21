@@ -1,4 +1,4 @@
-import type { NasMount } from "@neo/shared";
+import { EMPTY_STORAGE_LAYOUT, type NasMount } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -37,6 +37,10 @@ const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	features: { list: { query: vi.fn() } },
 	storage: {
+		layout: {
+			get: { query: vi.fn() },
+			set: { mutate: vi.fn() },
+		},
 		mounts: {
 			list: { query: vi.fn() },
 			add: { mutate: vi.fn() },
@@ -130,6 +134,7 @@ beforeEach(() => {
 					f.mockReset();
 	api.features.list.query.mockResolvedValue(["home", "settings.storage"]);
 	api.storage.mounts.list.query.mockResolvedValue([]);
+	api.storage.layout.get.query.mockResolvedValue(EMPTY_STORAGE_LAYOUT);
 	api.machines.storage.get.query.mockResolvedValue({ reservePercent: 10 });
 });
 

@@ -1,4 +1,4 @@
-import { opendir, realpath, stat } from "node:fs/promises";
+import { lstat, opendir, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	IsoName,
@@ -184,4 +184,34 @@ export async function browseShare(
 		.sort(
 			(a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name),
 		);
+}
+
+/**
+ * True when `<share>/<rel>` holds nothing at all, or does not exist. Every entry counts: hidden ones, symlinks and every
+ * file type. Unlike `browseShare` nothing is filtered and nothing is capped; the first entry settles it. A symlink or a file
+ * at that name is not empty. The caller makes sure the share is mounted (a missing share would look empty).
+ */
+export async function folderEmpty(
+	root: string,
+	name: MountName,
+	rel: string,
+	ms: number,
+): Promise<boolean> {
+	const target = sharePath(root, name, rel);
+	const link = await onShare(name, lstat(target), ms).then(
+		(info) => info,
+		(error) => {
+			if (error instanceof NeoError && error.code === "NOT_FOUND") return null;
+			throw error;
+		},
+	);
+	if (link === null) return true;
+	if (!link.isDirectory()) return false;
+	const dir = await confine(root, name, rel, ms);
+	const handle = await onShare(name, opendir(dir), ms, (late) => late.close());
+	try {
+		return (await onShare(name, handle.read(), ms)) === null;
+	} finally {
+		await within(handle.close(), ms).catch(() => {});
+	}
 }

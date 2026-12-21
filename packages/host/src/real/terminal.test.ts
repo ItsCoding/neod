@@ -919,7 +919,7 @@ describe("real terminal driver: pasted files", () => {
 				size: 5,
 				stream: Readable.from([Buffer.from("hello")]),
 			});
-			expect(stored?.path).toBe(join(cache, "neo", "paste", NAME));
+			expect(stored?.path).toBe(join(cache, ".neo", "uploads", NAME));
 			expect(readFileSync(stored?.path ?? "", "utf8")).toBe("hello");
 			expect(events).toEqual(["open devuser@neo-vm-abc", "dispose"]);
 			const [file, ...args] = calls[0] ?? [];

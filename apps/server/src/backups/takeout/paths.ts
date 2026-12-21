@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import {
+	type ICloudDisk,
 	ICloudFolder,
 	MOUNT_ROOT,
 	TAKEOUT_ERROR_TEXT,
@@ -17,10 +18,17 @@ import {
 	type TakeoutErrorCode,
 	type TakeoutFolderList,
 	type TakeoutLocation,
+	takeoutPlace,
 } from "@neo/shared";
+import { FilesFailure } from "../../files/service.js";
 import { findMount } from "../../mountinfo.js";
 import { onShare } from "../../storage/browse.js";
-import { diskOf, overlaps, type PathDeps } from "../icloud/paths.js";
+import {
+	diskOf,
+	diskOfTarget,
+	overlaps,
+	type PathDeps,
+} from "../icloud/paths.js";
 
 // Where the Takeout is and where its copy goes. The server checks a folder when it is chosen and the job checks it again before
 // every run; the worker checks once more inside the container (marker, the folder's identity). The source is only ever read:
@@ -50,11 +58,64 @@ export class TakeoutError extends Error {
 	}
 }
 
-export const rootOf = (roots: TakeoutRoots, d: { share: string | null }) =>
-	d.share === null ? roots.local : join(roots.shares, d.share);
+/**
+ * The folder a job unit may write below: the share's mount, or `/srv/takeout`; null for the home folder (neo never writes there:
+ * the worker, as the login user, does).
+ */
+export const rootOf = (
+	roots: TakeoutRoots,
+	d: { place?: "home" | "share" | undefined; share: string | null },
+): string | null => {
+	const place = takeoutPlace(d);
+	if (place === "home") return null;
+	return place === "local" ? roots.local : join(roots.shares, d.share ?? "");
+};
 
-export const locationPath = (roots: TakeoutRoots, d: TakeoutLocation) =>
-	join(rootOf(roots, d), d.folder);
+const noHome = () =>
+	new TakeoutError(
+		"storage_unavailable",
+		"The home folder is not available on this host.",
+	);
+
+/** A refusal or failure of the file helper, in words for the owner (they carry no secret). */
+function homeFailure(error: unknown): never {
+	if (error instanceof TakeoutError) throw error;
+	if (error instanceof FilesFailure && error.filesCode === "INVALID")
+		throw new TakeoutError("internal", error.message);
+	if (error instanceof FilesFailure && error.filesCode === "NOT_FOUND")
+		throw new TakeoutError("internal", "That folder does not exist.");
+	throw new TakeoutError("storage_unavailable");
+}
+
+/**
+ * The folder of a location: `path` is what the file helper calls it, `host` where Docker mounts it from (the same, except on the
+ * mock host). A folder in the home folder is named through the file helper: neo.service is shut out of `/home`.
+ */
+export async function locationPlace(
+	deps: TakeoutDeps,
+	d: TakeoutLocation,
+): Promise<{ path: string; host: string }> {
+	if (takeoutPlace(d) === "home") {
+		if (!deps.home) throw noHome();
+		const base = (await deps.home.targets.home().catch(homeFailure)).path;
+		const path = join(base, d.folder);
+		return { path, host: deps.home.hostPath?.(path) ?? path };
+	}
+	const path = join(rootOf(deps.roots, d) ?? "", d.folder);
+	return { path, host: path };
+}
+
+/** The folder of a location that is not in the home folder (a share, or the legacy `/srv/takeout`). */
+export const locationPath = (roots: TakeoutRoots, d: TakeoutLocation) => {
+	const root = rootOf(roots, d);
+	if (root === null)
+		throw new Error("A folder in the home folder needs locationPlace");
+	return join(root, d.folder);
+};
+
+/** The path of a location for a comparison or a check, wherever it is. */
+export const pathOf = (deps: TakeoutDeps, d: TakeoutLocation) =>
+	locationPlace(deps, d).then((p) => p.path);
 
 /** The folders must not lie inside each other (the Takeout, neo's copy of it, the iCloud archive): `overlap` when two do. */
 export function overlapRefused(
@@ -117,9 +178,55 @@ async function realFolder(
 }
 
 export interface FolderCheck {
+	/** Where Docker mounts it from. */
 	path: string;
-	ino: number;
-	dev: number;
+	/** The folder's identity, so that it cannot be swapped in between; null where neo cannot look (the home folder). */
+	ino: number | null;
+	dev: number | null;
+}
+
+/**
+ * A folder in the home folder, looked at through `HomeTargets` only (no link on the way, no dot folder, never the home folder
+ * itself) and listed through the file helper. neo never opens it.
+ */
+async function homeFolder(
+	deps: TakeoutDeps,
+	loc: TakeoutLocation,
+): Promise<{ path: string; host: string; names: string[] }> {
+	const home = deps.home;
+	if (!home) throw noHome();
+	const place = await locationPlace(deps, loc);
+	try {
+		if (!(await home.targets.check(place.path)).exists)
+			throw new TakeoutError("internal", "That folder does not exist.");
+		const names = (await home.files.list(place.path)).entries.map(
+			(e) => e.name,
+		);
+		return { ...place, names };
+	} catch (error) {
+		return homeFailure(error);
+	}
+}
+
+/**
+ * The folder of a run in a job process, which cannot look into the home folder: the server did when the job was started, and the
+ * path the job was given is what that look found. A folder in the home folder is taken as given (it must still end in the chosen
+ * folder); the worker checks the marker and the rest inside the container. Anything else is looked at again.
+ */
+export async function recheck(
+	deps: TakeoutDeps,
+	loc: TakeoutLocation,
+	given: string,
+	look: () => Promise<FolderCheck>,
+	changed: string,
+): Promise<FolderCheck> {
+	if (takeoutPlace(loc) === "home" && !deps.home) {
+		if (!given.endsWith(`/${loc.folder}`)) throw new Error(changed);
+		return { path: given, ino: null, dev: null };
+	}
+	const found = await look();
+	if (found.path !== given) throw new Error(changed);
+	return found;
 }
 
 /** The Takeout folder, ready to be read: there, a real folder (no link on the way), readable. Its content is the survey's to judge. */
@@ -127,6 +234,10 @@ export async function checkSource(
 	deps: TakeoutDeps,
 	loc: TakeoutLocation,
 ): Promise<FolderCheck> {
+	if (takeoutPlace(loc) === "home") {
+		const found = await homeFolder(deps, loc);
+		return { path: found.host, ino: null, dev: null };
+	}
 	const real = await realFolder(deps, loc.share, locationPath(deps.roots, loc));
 	try {
 		await (deps.access ?? access)(real, constants.R_OK | constants.X_OK);
@@ -166,6 +277,8 @@ export async function checkArchive(
 	loc: TakeoutLocation,
 	archiveId: string | null,
 ): Promise<FolderCheck> {
+	if (takeoutPlace(loc) === "home")
+		return checkHomeArchive(deps, loc, archiveId);
 	const real = await realFolder(deps, loc.share, locationPath(deps.roots, loc));
 	try {
 		await (deps.access ?? access)(
@@ -210,13 +323,93 @@ export async function checkArchive(
 	return { path: real, ino: info.ino, dev: info.dev };
 }
 
+/**
+ * The copy in the home folder, through the file helper: its marker is there (the worker compares its id inside the container, where
+ * the folder can be read) or the folder is empty. The same answers as for a share.
+ */
+async function checkHomeArchive(
+	deps: TakeoutDeps,
+	loc: TakeoutLocation,
+	archiveId: string | null,
+): Promise<FolderCheck> {
+	const home = deps.home;
+	if (!home) throw noHome();
+	const found = await homeFolder(deps, loc);
+	try {
+		const marked = found.names.includes(MARKER);
+		if (marked) {
+			if (archiveId === null) throw new TakeoutError("archive_other");
+		} else if (archiveId !== null) {
+			throw new TakeoutError("archive_missing");
+		} else {
+			for (const name of found.names) {
+				if (SYSTEM.has(name)) continue;
+				const unused =
+					CONTENT.includes(name) &&
+					(await home.files.list(join(found.path, name))).entries.length === 0;
+				if (!unused) throw new TakeoutError("archive_not_empty");
+			}
+		}
+	} catch (error) {
+		return homeFailure(error);
+	}
+	return { path: found.host, ino: null, dev: null };
+}
+
+/** The disk the copy is on, when neo's own disk may be the same one (this host, or the home folder); null for a share. */
+export async function archiveDisk(
+	deps: TakeoutDeps,
+	loc: TakeoutLocation,
+	path: string,
+): Promise<ICloudDisk | null> {
+	const place = takeoutPlace(loc);
+	if (place === "share") return null;
+	if (place === "home")
+		return diskOfTarget(deps as PathDeps, {
+			place: "home",
+			share: null,
+			folder: loc.folder,
+		});
+	return diskOf(deps as PathDeps, path).catch(() => null);
+}
+
 /** The folders one level below `folder` (empty: the root), those that can be chosen. */
 export async function listFolders(
 	deps: TakeoutDeps,
-	share: string | null,
+	where: Pick<TakeoutLocation, "place" | "share"> | string | null,
 	folder: string,
 ): Promise<TakeoutFolderList> {
-	const path = join(rootOf(deps.roots, { share }), folder);
+	// a share name (or null: `/srv/takeout`) alone is what the folders of an earlier release were asked with
+	if (where === null || typeof where === "string") where = { share: where };
+	const { share } = where;
+	if (takeoutPlace(where) === "home") {
+		const home = deps.home;
+		if (!home) throw noHome();
+		try {
+			const base = (await home.targets.home()).path;
+			const path = folder === "" ? base : join(base, folder);
+			if (folder !== "") await home.targets.check(path);
+			const entries = (await home.files.list(path)).entries;
+			return {
+				path,
+				folders: entries
+					.filter(
+						(e) => e.type === "dir" && ICloudFolder.safeParse(e.name).success,
+					)
+					.map((e) => e.name)
+					.sort((a, b) => a.localeCompare(b))
+					.slice(0, 1000),
+				disk: await diskOfTarget(deps as PathDeps, {
+					place: "home",
+					share: null,
+					folder: folder === "" ? "." : folder,
+				}),
+			};
+		} catch (error) {
+			return homeFailure(error);
+		}
+	}
+	const path = join(rootOf(deps.roots, where) ?? "", folder);
 	const real = await realFolder(deps, share, path);
 	const entries = await onShare(
 		share ?? "local",
@@ -244,7 +437,17 @@ export async function makeFolder(
 	loc: TakeoutLocation,
 ): Promise<string> {
 	const { share, folder } = loc;
-	let path = rootOf(deps.roots, loc);
+	if (takeoutPlace(loc) === "home") {
+		// the login user makes it, one level at a time (the file helper refuses links and dot folders)
+		if (!deps.home) throw noHome();
+		try {
+			await deps.home.targets.prepare(ICloudFolder.parse(folder));
+		} catch (error) {
+			return homeFailure(error);
+		}
+		return (await locationPlace(deps, loc)).host;
+	}
+	let path = rootOf(deps.roots, loc) ?? "";
 	await realFolder(deps, share, path);
 	for (const part of ICloudFolder.parse(folder).split("/")) {
 		path = join(path, part);

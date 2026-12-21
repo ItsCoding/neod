@@ -1,4 +1,4 @@
-import { mkdir, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { chown, mkdir, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	emptyTakeoutCounts,
@@ -23,6 +23,7 @@ import {
 	accountDigest,
 	destinationPath,
 	DEFAULT_ROOTS as ICLOUD_ROOTS,
+	icloudFolders,
 	rootOf as icloudRootOf,
 } from "../icloud/paths.js";
 import { cleanLine, containerLog, stepCursor } from "../icloud/run-state.js";
@@ -37,12 +38,13 @@ import { ensureTakeoutImage } from "./image.js";
 import { IndexRefused, openIndex } from "./index-reader.js";
 import { createLive, type Live, refusalLine, Tracker } from "./live.js";
 import {
+	archiveDisk,
 	checkArchive,
 	checkSource,
 	DEFAULT_ROOTS,
-	diskOf,
 	makeFolder,
 	overlapRefused,
+	recheck,
 	type TakeoutDeps,
 	TakeoutError,
 } from "./paths.js";
@@ -55,6 +57,7 @@ import {
 	surveyCounts,
 } from "./result-file.js";
 import { TakeoutStore } from "./store.js";
+import { sharedGroupOf, shareTree, WhoParams, whoOf } from "./who.js";
 
 // The jobs of the Google Photos import. The copy itself is a confined container of the worker image: it gets the Takeout
 // read-only, the copy, the index folder and a work folder of its own, and no network. The job follows what it says (JSON lines,
@@ -69,8 +72,11 @@ export interface TakeoutJobDeps {
 	user: string;
 	/** `/var/lib/neo/takeout`: the index and the survey the panel reads. */
 	stateDir: string;
-	/** The iCloud archive's folder (the copy must not overlap it); null when iCloud is not connected. */
-	icloudPath: () => string | null;
+	/**
+	 * Every folder of the iCloud archive (the legacy one, or the folders for Drive and for Photos on a share): the Takeout and the
+	 * copy must not overlap any of them. Empty when iCloud is not connected.
+	 */
+	icloudFolders: () => string[];
 	/** The iCloud archive the audit reads (its folder and the account's digest); null when iCloud is not connected. */
 	icloudArchive?: () => IcloudArchive | null;
 	/**
@@ -130,12 +136,7 @@ export function envTakeoutJobDeps(): TakeoutJobDeps {
 		clock: env.clock,
 		user: userOfProcess(),
 		stateDir: process.env.NEO_TAKEOUT_STATE ?? DEFAULT_STATE_DIR,
-		icloudPath: () => {
-			const settings = account.settings();
-			return settings
-				? destinationPath(ICLOUD_ROOTS, settings.destination)
-				: null;
-		},
+		icloudFolders: () => icloudFolders(ICLOUD_ROOTS, account.settings()),
 		icloudArchive: () => icloudArchiveOf(account),
 		icloudCopy: () => icloudCopyOf(account, new JobStore(env.db)),
 		immich: () => {
@@ -170,20 +171,31 @@ export function immichOf(
 	return { chosen: own, key, source: "takeout" };
 }
 
-/** The iCloud item's archive folder and account digest, or null when iCloud is not connected. */
+/**
+ * The iCloud item's archive folder and account digest, or null when iCloud is not connected. Only an account that keeps everything
+ * in one folder has one: for an account with a folder for Drive and one for Photos, Takeout follows the same rules (M6) and
+ * until then sees no iCloud archive.
+ */
 export function icloudArchiveOf(account: ICloudAccount): IcloudArchive | null {
 	const settings = account.settings();
-	return settings
+	return settings?.legacy
 		? {
-				path: destinationPath(ICLOUD_ROOTS, settings.destination),
-				root: icloudRootOf(ICLOUD_ROOTS, settings.destination),
+				path: destinationPath(ICLOUD_ROOTS, settings.legacy),
+				root: icloudRootOf(ICLOUD_ROOTS, settings.legacy),
 				digest: accountDigest(settings.email),
 			}
 		: null;
 }
 
-/** The iCloud jobs that copy the archive: a sync, and a test run (which copies a few files). */
-export const ICLOUD_COPY_KINDS = ["icloud.sync", "icloud.test"] as const;
+/**
+ * The iCloud jobs that write the archive: a sync, a test run (which copies a few files) and a move of its folders (a repair would
+ * write into a folder that is being copied, switched or set aside).
+ */
+export const ICLOUD_COPY_KINDS = [
+	"icloud.sync",
+	"icloud.test",
+	"icloud.move",
+] as const;
 
 /**
  * What a job unit knows of iCloud's copying: whether a copy job is queued or running (the jobs table is shared with the server,
@@ -237,13 +249,19 @@ export const TakeoutFolderParams = z.strictObject({
 	root: Path,
 });
 
-export const TakeoutSurveyParams = z.strictObject({ source: Path });
+export const TakeoutSurveyParams = z.strictObject({
+	source: Path,
+	...WhoParams,
+});
 
 export const TakeoutImportParams = z.strictObject({
 	source: Path,
 	archive: Path,
-	/** The share's mount or `/srv/takeout` the copy lies in. */
-	root: Path,
+	/** The share's mount or `/srv/takeout` the copy lies in; null for a copy in the home folder (the unit writes nothing there). */
+	root: Path.nullable(),
+	/** What the copy's disk keeps free (the server looked at the disk of a copy in the home folder; the job cannot). */
+	reserveBytes: z.number().int().nonnegative().optional(),
+	...WhoParams,
 });
 
 /** What a failure says to the owner: the text of its code; for a worker that did not start, the reason too. */
@@ -332,6 +350,20 @@ export async function runWorker(
 	await mkdir(deps.stateDir, { recursive: true, mode: 0o700 });
 	// the worker gets the index's folder, not the state directory: what neo keeps next to it is out of its reach
 	await mkdir(indexDir(deps.stateDir), { recursive: true, mode: 0o700 });
+	// A worker that is the login user (the copy is theirs) shares the work folder and the index with neo through the group
+	// `neo-stacks`: both stay neo's and nobody else can enter them. Never root (`whoOf` refuses 0).
+	const who = whoOf(ctx.params);
+	const gid = who?.groupAdd[0];
+	if (gid !== undefined) await shareTree(work, gid);
+	// The index outlives a run: once the login user shared it, a later run as neo (the move was undone) must still write what they
+	// made, so it joins the same group. Nothing is shared for a neo index that the login user never touched.
+	const shared = gid ?? (await sharedGroupOf(indexDir(deps.stateDir)));
+	if (shared !== undefined) await shareTree(indexDir(deps.stateDir), shared);
+	const groupAdd = who
+		? who.groupAdd
+		: shared !== undefined
+			? [shared]
+			: undefined;
 	const reserve = deps.stateReserveBytes ?? STATE_RESERVE_BYTES;
 	const disk = await statfs(deps.stateDir);
 	// closing a repair changes one row of the index: it is how an owner gets out of a repair that cannot be taken back, so it does
@@ -342,9 +374,13 @@ export async function runWorker(
 			`${TAKEOUT_ERROR_TEXT.storage_full} neod's own disk has ${((disk.bavail * disk.bsize) / 1e9).toFixed(1)} GB free and the index needs ${(reserve / 1e9).toFixed(1)} GB kept free.`,
 		);
 	run.input.stateReserveBytes = reserve;
-	await writeFile(join(work, "input.json"), JSON.stringify(run.input), {
-		mode: 0o600,
+	// the worker makes what it writes in the index group-writable, so that neo (and a later run as neo) can go on with it
+	if (shared !== undefined) run.input.sharedState = true;
+	const inputFile = join(work, "input.json");
+	await writeFile(inputFile, JSON.stringify(run.input), {
+		mode: gid !== undefined ? 0o660 : 0o600,
 	});
+	if (gid !== undefined) await chown(inputFile, -1, gid);
 
 	const result: WorkerResult = {
 		exit: 1,
@@ -470,7 +506,8 @@ export async function runWorker(
 				image,
 				args: [],
 				mounts,
-				user: deps.user,
+				user: who ? who.user : deps.user,
+				...(groupAdd ? { groupAdd: groupAdd.map(String) } : {}),
 				network: run.network ? "bridge" : "none",
 				...(run.network?.join ? { joinNetwork: run.network.join } : {}),
 				confined: { memoryMiB: 1536, pids: 256, cpus: 2 },
@@ -595,9 +632,13 @@ async function survey(
 	if (!settings) throw new TakeoutError("internal", "The import is not set up");
 	steps.run(0);
 	ctx.progress(null, "Check the folder");
-	const source = await checkSource(deps.paths, settings.source);
-	if (source.path !== ctx.params.source)
-		throw new Error("The Takeout folder was changed; start again");
+	const source = await recheck(
+		deps.paths,
+		settings.source,
+		ctx.params.source,
+		() => checkSource(deps.paths, settings.source),
+		"The Takeout folder was changed; start again",
+	);
 	steps.next(1);
 	ctx.progress(null, "Prepare the worker");
 	const image = await prepareImage(ctx, deps);
@@ -705,7 +746,7 @@ export function createTakeoutImportJob(getDeps: () => TakeoutJobDeps) {
 		params: TakeoutImportParams,
 		steps: () => IMPORT_STEPS,
 		target: () => TAKEOUT_ITEM_ID,
-		readWritePaths: (p) => [p.root],
+		readWritePaths: (p) => (p.root === null ? [] : [p.root]),
 		stopTimeoutSec: STOP_SECONDS,
 		async run(ctx) {
 			const deps = getDeps();
@@ -783,27 +824,29 @@ async function importRun(
 	if (!settings) throw new TakeoutError("internal", "The import is not set up");
 	steps.run(0);
 	ctx.progress(null, "Check the folders");
-	const source = await checkSource(deps.paths, settings.source);
-	if (source.path !== ctx.params.source)
-		throw new Error("The Takeout folder was changed; start again");
-	const archive = await checkArchive(
+	const source = await recheck(
+		deps.paths,
+		settings.source,
+		ctx.params.source,
+		() => checkSource(deps.paths, settings.source),
+		"The Takeout folder was changed; start again",
+	);
+	const archive = await recheck(
 		deps.paths,
 		settings.archive,
-		settings.archiveId,
+		ctx.params.archive,
+		() => checkArchive(deps.paths, settings.archive, settings.archiveId),
+		"The folder of the copy was changed; start again",
 	);
-	if (archive.path !== ctx.params.archive)
-		throw new Error("The folder of the copy was changed; start again");
-	const icloud = deps.icloudPath();
 	if (
-		overlapRefused([source.path, archive.path, ...(icloud ? [icloud] : [])]) !==
+		overlapRefused([source.path, archive.path, ...deps.icloudFolders()]) !==
 		null
 	)
 		throw new TakeoutError("overlap");
-	const disk =
-		settings.archive.share === null
-			? await diskOf(deps.paths, archive.path)
-			: null;
-	const reserveBytes = disk?.reserveBytes ?? icloudReserve(0, false);
+	// a copy in the home folder: the server looked at its disk when it started the job (this unit cannot) and said what to keep free
+	const disk = await archiveDisk(deps.paths, settings.archive, archive.path);
+	const reserveBytes =
+		disk?.reserveBytes ?? ctx.params.reserveBytes ?? icloudReserve(0, false);
 	if (disk && disk.freeBytes < reserveBytes) {
 		const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
 		throw new TakeoutError(
@@ -933,7 +976,10 @@ const AUDIT_STEPS = [
 	"Build the report",
 ];
 
-export const TakeoutAuditParams = z.strictObject({ archive: Path });
+export const TakeoutAuditParams = z.strictObject({
+	archive: Path,
+	...WhoParams,
+});
 
 /** The report again, from the index and the iCloud archive: both are only read, and nothing is written but neo's own index. */
 export function createTakeoutAuditJob(getDeps: () => TakeoutJobDeps) {
@@ -974,13 +1020,18 @@ async function auditRun(
 	steps.run(0);
 	ctx.progress(null, "Check the folders");
 	// this unit may write no folder (`readWritePaths`), so it sees the copy read-only: EROFS says nothing here
-	const archive = await checkArchive(
-		{ ...deps.paths, sandboxed: true },
+	const archive = await recheck(
+		deps.paths,
 		settings.archive,
-		settings.archiveId,
+		ctx.params.archive,
+		() =>
+			checkArchive(
+				{ ...deps.paths, sandboxed: true },
+				settings.archive,
+				settings.archiveId,
+			),
+		"The folder of the copy was changed; start again",
 	);
-	if (archive.path !== ctx.params.archive)
-		throw new Error("The folder of the copy was changed; start again");
 	steps.next(1);
 	ctx.progress(null, "Prepare the worker");
 	const image = await prepareImage(ctx, deps);

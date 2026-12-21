@@ -14,6 +14,8 @@ import {
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { stackMount } from "../db/schema.js";
+import type { HomeBinds, HomeReport } from "./home-binds.js";
+import { homeClass, plainPath } from "./home-path.js";
 import { isInside } from "./layout.js";
 import { isOnNas, type NasStorage, nasPathFor, subdirSegments } from "./nas.js";
 import type { NeoMount } from "./override.js";
@@ -74,6 +76,30 @@ export function panelSourceProblem(source: string): string | null {
 	return null;
 }
 
+/**
+ * The deploy job's look at a panel mount that may be in the login user's home folder. The job cannot see /home, so it goes by
+ * the server's look (`home`, made by `HomeBinds`): `null` when the source is not in a home folder (the other checks judge it),
+ * "ok" when the server allowed it, else why not. A source in a home folder that nobody looked at is refused, and so is any
+ * path in /home when no home folder is known at all.
+ */
+export function panelHomeVerdict(
+	source: string,
+	home: HomeReport | null | undefined,
+): string | null {
+	const written = plainPath(source);
+	if (!home)
+		return written === "/home" || written.startsWith("/home/")
+			? `the panel mount ${source} is in a home folder, which cannot be looked at now (the file helper does not answer); try again when it is back, or remove the mount`
+			: null;
+	if (homeClass(home.folder, written) === null) return null;
+	const verdict = home.verdicts[written];
+	if (!verdict)
+		return `the panel mount ${source} is in your home folder and was not looked at; deploy again from the panel`;
+	if (verdict.problem !== null)
+		return `the panel mount ${source} cannot be mounted: ${verdict.problem}`;
+	return "ok";
+}
+
 /** The share a `/mnt/neo/<share>/...` source belongs to. */
 const shareOfPath = (path: string): string | null =>
 	path.startsWith(`${MOUNT_ROOT}/`)
@@ -121,6 +147,14 @@ export interface MountsDeps {
 	overrideText: (row: StackRow) => string | null;
 	/** The projects root (`/srv/stacks`): no panel source may lie inside it. */
 	projectsRoot?: string;
+	/** A folder below the login user's home folder may be a source, looked at through the file helper (never by `realPath`). */
+	homeBinds?: HomeBinds;
+}
+
+/** A bind source as it is stored, and whether it lies in the login user's home folder (judged by `HomeBinds`, not on disk). */
+interface BindSource {
+	source: string;
+	home: boolean;
 }
 
 export class StackMounts {
@@ -141,7 +175,16 @@ export class StackMounts {
 		const view = await this.d.composeView(name);
 		const all = await this.d.volumes().catch(() => []);
 		const volumes = all.filter((v) => v.stack === name);
-		const added: MountView[] = readNeoMounts(this.d.db, row.id).map((m) => {
+		const stored = readNeoMounts(this.d.db, row.id);
+		// neo cannot see a folder in the home: the file helper says whether it is there
+		const inHome = new Map<string, boolean>();
+		const folder = (await this.d.homeBinds?.folder()) ?? null;
+		for (const m of stored)
+			if (m.kind === "bind" && folder !== null && homeClass(folder, m.source)) {
+				const verdict = await this.d.homeBinds?.verdict(folder, m.source);
+				inHome.set(m.source, verdict?.problem === null && verdict.exists);
+			}
+		const added: MountView[] = stored.map((m) => {
 			const nasMount =
 				m.kind === "nas"
 					? shareOfPath(m.source)
@@ -156,7 +199,7 @@ export class StackMounts {
 				origin: "neo" as const,
 				exists:
 					m.kind === "bind"
-						? existsSync(realPath(m.source))
+						? (inHome.get(m.source) ?? existsSync(realPath(m.source)))
 						: m.kind === "nas"
 							? mountedOf(nasMount ?? "")
 							: null,
@@ -213,12 +256,16 @@ export class StackMounts {
 	}
 
 	/** The host folder of a bind mount as it is stored, or why it cannot be one. */
-	private bindSource(written: string): string {
+	private async bindSource(written: string): Promise<BindSource> {
 		if (!isAbsolute(written) || /[\0\n\r]/.test(written))
 			throw new NeoError("INVALID", "A folder must be an absolute path");
 		// judged as written (after `..`) and after symlinks: a link in /srv to /etc is not a folder of /srv
 		// G1-7 m-23: without a trailing `/`, which `realPath` would not have
-		const source = normalize(written).replace(/(.)\/+$/, "$1");
+		const source = plainPath(written);
+		// A folder in the login user's home: neo cannot see /home, so it is looked at through the file helper, never by
+		// `realPath`. The folders below /srv, /mnt and /media keep their own rules.
+		const home = await this.homeSource(source);
+		if (home) return { source, home: true };
 		const below = (path: string) =>
 			BIND_ROOTS.some((r) => path === r || path.startsWith(`${r}/`));
 		if (!below(source) || !below(realPath(source)))
@@ -243,7 +290,28 @@ export class StackMounts {
 				"INVALID",
 				"A folder inside a stack's project folder is mounted by the compose file, not added here",
 			);
-		return source;
+		return { source, home: false };
+	}
+
+	/**
+	 * True when `source` is a folder of the login user's home that may be bound; throws when it is in a home folder and may
+	 * not be (the home itself, a dot folder, a link on the way, another user's home). False for any other path, and when there
+	 * is no home folder to judge by (then /home stays outside the allowed roots, as before).
+	 */
+	private async homeSource(source: string): Promise<boolean> {
+		const binds = this.d.homeBinds;
+		const folder = binds ? await binds.folder() : null;
+		if (!binds || folder === null || homeClass(folder, source) === null)
+			return false;
+		const verdict = await binds.verdict(folder, source);
+		if (!verdict || verdict.problem !== null)
+			throw new NeoError(
+				"INVALID",
+				`That folder cannot be mounted: ${verdict?.problem ?? "it is not in your home folder"}`,
+			);
+		if (isRefusedPath(source))
+			throw new NeoError("INVALID", "That folder cannot be mounted");
+		return true;
 	}
 
 	/**
@@ -271,6 +339,7 @@ export class StackMounts {
 		this.checkFree(row.id, view, input.service, target);
 		let source = input.source;
 		let readOnly = input.readOnly;
+		let home = false;
 		if (input.kind === "nas") {
 			if (!source.startsWith(`${MOUNT_ROOT}/`))
 				throw new NeoError("INVALID", `A NAS folder is below ${MOUNT_ROOT}`);
@@ -287,7 +356,7 @@ export class StackMounts {
 			);
 			readOnly ||= share?.spec.readOnly === true;
 		} else if (input.kind === "bind") {
-			source = this.bindSource(source);
+			({ source, home } = await this.bindSource(source));
 		} else {
 			if (!VOLUME_NAME.test(source))
 				throw new NeoError("INVALID", "That volume name is not valid");
@@ -303,7 +372,9 @@ export class StackMounts {
 				readOnly ||= share.spec.readOnly;
 			}
 		}
-		if (input.kind === "bind" || input.kind === "nas") this.refuseLink(source);
+		// a home folder was looked at link by link through the file helper; neo's own `realPath` cannot see it
+		if ((input.kind === "bind" && !home) || input.kind === "nas")
+			this.refuseLink(source);
 		try {
 			this.d.db
 				.insert(stackMount)
@@ -337,6 +408,15 @@ export class StackMounts {
 			eq(stackMount.service, input.service),
 			eq(stackMount.target, edited),
 		);
+		// The folder is looked at before the transaction (a folder in the home waits for the file helper); a refusal is
+		// thrown below, where the checks of the row come first, as they did.
+		let looked: BindSource | NeoError;
+		try {
+			looked = await this.bindSource(input.source);
+		} catch (error) {
+			if (!(error instanceof NeoError)) throw error;
+			looked = error;
+		}
 		this.d.db.transaction((tx) => {
 			const old = tx.select().from(stackMount).where(key).get();
 			if (!old) throw new NeoError("NOT_FOUND", "No such mount on this stack");
@@ -347,8 +427,9 @@ export class StackMounts {
 				);
 			const target = this.target(input.newTarget);
 			this.checkFree(row.id, view, input.service, target, edited);
-			const source = this.bindSource(input.source);
-			this.refuseLink(source);
+			if (looked instanceof NeoError) throw looked;
+			const { source, home } = looked;
+			if (!home) this.refuseLink(source);
 			tx.delete(stackMount).where(key).run();
 			tx.insert(stackMount)
 				.values({ ...old, target, source, readOnly: input.readOnly })

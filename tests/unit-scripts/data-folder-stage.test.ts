@@ -61,11 +61,20 @@ const made = (path: string) => [
 ];
 
 describe("stage 72: the folders", () => {
-	test("makes the data folder like the stacks folder when there is none", () => {
+	// a fresh install: the owner's files live in the home folder (docs/storage-order.md), so no new /srv/data
+	test("does not make the data folder when there is none, but makes the stacks folder", () => {
 		const data = join(base, "absent");
 		const done = foldersBlock(data);
-		expect(of(done, data)).toEqual(made(data));
+		expect(of(done, data)).toEqual([]);
 		expect(of(done, "/srv/stacks")).toEqual(made("/srv/stacks"));
+	});
+
+	test("does not make anything of a link that points nowhere, and warns", () => {
+		const dangling = join(base, "dangling");
+		symlinkSync(join(base, "nowhere"), dangling);
+		const done = of(foldersBlock(dangling), dangling);
+		expect(done).toHaveLength(1);
+		expect(done[0]).toMatch(/^warn .*left as it is/);
 	});
 
 	// the state lock's binds make such a folder before this stage, on an encrypted host

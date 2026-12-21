@@ -55,7 +55,12 @@ export const WorkerEvent = z.discriminatedUnion("event", [
 		sharedLibrary: z.boolean().nullable(),
 		sharedAlbums: Count.nullable(),
 	}),
-	z.object({ event: z.literal("archive"), initialised: z.boolean() }),
+	z.object({
+		event: z.literal("archive"),
+		initialised: z.boolean(),
+		/** The folder of Drive or of Photos (absent: the one legacy folder). */
+		part: z.enum(["drive", "photos"]).optional(),
+	}),
 	z.object({
 		event: z.literal("done"),
 		totals: Totals.optional(),

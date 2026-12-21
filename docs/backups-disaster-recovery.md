@@ -31,7 +31,7 @@ Write these down and keep them somewhere that does not depend on this host (a pa
 1. **The repository password.** Backups › Storage › Repository › Show (it asks you to sign in again). Without it nobody, not even
    you, can read the repository.
 2. **Where the repository is:** the share (`<server>:/<export>`, for example `nas.example.org:/volume1/backups`) and the folder
-   on it (default `neo-backups/docker`).
+   on it (`neo-backups/docker`, or `<box>/backups/docker` once the storage order is set up: `docs/storage-order.md`).
 3. **Your sign-in** (the password, and the authenticator if you use one). The restored database brings your account, the
    two-factor secret and the recovery codes with it.
 
@@ -53,6 +53,9 @@ Nothing else is needed: not the old host, not the old disk.
    from standard input; it is never an argument), lists the backups of neod it finds and restores the newest one. Choose another
    with `--snapshot <id>` (the ids are printed). If the repository is a folder that is already there, give it instead:
    `sudo neo backups restore-self --repo /mnt/neo/nas/neo-backups/docker`. Without `--share` and `--repo` the command asks.
+   Without `--folder` it looks for the repository itself: in the folder of this neod's storage layout, then in `neo-backups/docker`,
+   then in a `<box>/backups/docker` at the top of the share (when there is exactly one). With repositories of several boxes on the
+   share it lists them and asks for `--folder`.
 3. **What it does:** restores the backup into neod's staging folder, stops neod, puts the database, the vault key and the folders
    in place, starts neod and checks that it answers. If neod does not answer with the restored data, it puts everything back as it
    was and says so.

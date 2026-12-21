@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import {
 	BackupConsistency,
 	BackupDefaults,
@@ -13,6 +14,8 @@ import {
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { backupItem, backupSchedule, setting, vmBackup } from "../db/schema.js";
+import { defaultBackupTarget } from "../storage/defaults.js";
+import { readLayout } from "../storage/layout.js";
 
 const DEFAULTS_KEY = "backup.defaults";
 
@@ -167,6 +170,19 @@ export class BackupStore {
 			follows: false,
 			updatedAt: null,
 		};
+	}
+
+	/**
+	 * The share and folder offered while a machine has no target chosen: the box's folder on neod's share when the storage layout has
+	 * one, else the folder from before the storage rule. A placeholder only: nothing stored is changed by it.
+	 */
+	suggestedTarget(): BackupTarget {
+		return (
+			defaultBackupTarget(readLayout(this.db, hostname), "vms") ?? {
+				mount: "nas",
+				folder: DEFAULT_BACKUP_FOLDER,
+			}
+		);
 	}
 
 	/** The target of a machine that has no own schedule yet: the defaults', else the conventional folder is not guessed. */

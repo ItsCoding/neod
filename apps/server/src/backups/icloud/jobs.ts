@@ -1,5 +1,7 @@
 import { renameSync, writeFileSync } from "node:fs";
 import {
+	chmod,
+	chown,
 	lstat,
 	mkdir,
 	readdir,
@@ -13,12 +15,13 @@ import {
 	ICLOUD_ERROR_TEXT,
 	ICLOUD_ITEM_ID,
 	ICLOUD_SIGN_IN_CODES,
+	type ICloudAccountConfig,
 	ICloudDestination,
 	type ICloudDisk,
 	type ICloudErrorCode,
 	type ICloudLastRun,
+	type ICloudPart,
 	type ICloudProblem,
-	type ICloudSettings,
 	type ICloudSkip,
 	type ICloudTestResult,
 	icloudReserve,
@@ -42,6 +45,7 @@ import { ensureICloudImage } from "./image.js";
 import { immichEndpoint } from "./immich.js";
 import {
 	checkArchive,
+	checkTarget,
 	DEFAULT_ROOTS,
 	diskOf,
 	ICloudError,
@@ -192,10 +196,20 @@ interface WorkerRun {
 	input: Record<string, unknown>;
 	/** The sign-in of the last run; empty for Immich. */
 	session: SessionFiles;
-	archive?: { path: string; readOnly: boolean };
+	/** The folders the worker sees: `/archive` (the legacy folder), or `/drive` and `/photos`. */
+	folders?: { path: string; target: Mount; readOnly: boolean }[];
+	/** Who the container is when it is not neo (a target in the login user's home folder, see `workerUser`). */
+	who?: Who;
 	joinNetwork?: string | null;
 	name: string;
 	signal: AbortSignal;
+}
+
+type Mount = "/archive" | "/drive" | "/photos";
+
+interface Who {
+	user: string;
+	groupAdd: number[];
 }
 
 interface WorkerResult {
@@ -241,13 +255,25 @@ async function runWorker(
 	const sessionDir = join(work, "session");
 	await rm(work, { recursive: true, force: true });
 	await mkdir(sessionDir, { recursive: true, mode: 0o700 });
-	for (const [name, data] of Object.entries(run.session))
-		await writeFile(join(sessionDir, name), Buffer.from(data, "base64"), {
-			mode: 0o600,
-		});
+	// A worker that is not neo (the login user) reads and writes its sign-in here as a member of the group `neo-stacks`: the
+	// folder is neo's, group `neo-stacks`, mode 2770, and nothing in it is readable by anybody else.
+	const gid = run.who?.groupAdd[0];
+	const shared = async (path: string, mode: number) => {
+		if (gid === undefined) return;
+		await chown(path, -1, gid);
+		await chmod(path, mode);
+	};
+	await shared(work, 0o2770);
+	await shared(sessionDir, 0o2770);
+	for (const [name, data] of Object.entries(run.session)) {
+		const file = join(sessionDir, name);
+		await writeFile(file, Buffer.from(data, "base64"), { mode: 0o600 });
+		await shared(file, 0o660);
+	}
 	await writeFile(join(work, "input.json"), JSON.stringify(run.input), {
 		mode: 0o600,
 	});
+	await shared(join(work, "input.json"), 0o660);
 
 	const result: WorkerResult = {
 		exit: 1,
@@ -324,7 +350,7 @@ async function runWorker(
 				};
 				break;
 			case "archive":
-				if (event.initialised) deps.account.patch({ initialised: true });
+				if (event.initialised) deps.account.markInitialised(event.part);
 				break;
 			case "done":
 				result.done = event;
@@ -352,12 +378,12 @@ async function runWorker(
 		const mounts = [
 			{ type: "bind" as const, source: work, target: "/job", readOnly: false },
 		];
-		if (run.archive)
+		for (const folder of run.folders ?? [])
 			mounts.push({
 				type: "bind",
-				source: run.archive.path,
-				target: "/archive",
-				readOnly: run.archive.readOnly,
+				source: folder.path,
+				target: folder.target,
+				readOnly: folder.readOnly,
 			});
 		let heard = false;
 		try {
@@ -365,7 +391,10 @@ async function runWorker(
 				image,
 				args: [],
 				mounts,
-				user: deps.user,
+				user: run.who?.user ?? deps.user,
+				...(run.who?.groupAdd.length
+					? { groupAdd: run.who.groupAdd.map(String) }
+					: {}),
 				network: "bridge",
 				...(run.joinNetwork ? { joinNetwork: run.joinNetwork } : {}),
 				confined: { memoryMiB: 1536, pids: 256, cpus: 2 },
@@ -414,16 +443,32 @@ async function runWorker(
 
 type Steps = ReturnType<typeof stepCursor>;
 
-interface Prepared {
-	settings: ICloudSettings;
-	password: string;
-	archive: { path: string; ino: number; dev: number };
-	/** The disk of an archive on this host. */
+/** One folder the worker writes: the legacy folder, or the folder of one part. */
+interface Folder {
+	part: ICloudPart | "legacy";
+	mount: Mount;
+	path: string;
+	/** The folder that was checked, so that it cannot be swapped for another one in between; null for the home folder. */
+	ino: number | null;
+	dev: number | null;
+	/** The disk of a folder on this host. */
 	disk: ICloudDisk | null;
-	/** What the copy leaves free: much where the archive shares its disk with neo itself. */
+	/** What the copy leaves free: much where the folder shares its disk with neo itself. */
 	reserveBytes: number;
+	/** On a NAS share: the worker checks that it is mounted. */
+	share: boolean;
+}
+
+interface Prepared {
+	settings: ICloudAccountConfig;
+	password: string;
+	folders: Folder[];
+	/** The container's account when it is not neo. */
+	who: Who | undefined;
 	image: string;
 }
+
+const CHANGED = "The archive folder was changed; start the run again";
 
 /** The image of the run is in Docker. */
 async function requireImage(
@@ -436,7 +481,7 @@ async function requireImage(
 
 /** The checks every run starts with, and the worker's image. */
 async function prepare(
-	ctx: JobContext<{ path: string }>,
+	ctx: JobContext<RunFolders>,
 	deps: ICloudJobDeps,
 	steps: Steps,
 ): Promise<Prepared> {
@@ -449,12 +494,68 @@ async function prepare(
 		throw new Error(
 			"The saved Apple password cannot be read; enter it again on the iCloud page",
 		);
-	const archive = await checkArchive(deps.paths, settings.destination, {
-		email: settings.email,
-		initialised: deps.account.state().initialised,
-	});
-	if (archive.path !== ctx.params.path)
-		throw new Error("The archive folder was changed; start the run again");
+	const folders: Folder[] = [];
+	const { email } = settings;
+	if (settings.legacy) {
+		const archive = await checkArchive(deps.paths, settings.legacy, {
+			email,
+			initialised: deps.account.initialised(),
+		});
+		if (archive.path !== ctx.params.path) throw new Error(CHANGED);
+		const disk =
+			settings.legacy.share === null
+				? await diskOf(deps.paths, archive.path)
+				: null;
+		folders.push({
+			part: "legacy",
+			mount: "/archive",
+			path: archive.path,
+			ino: archive.ino,
+			dev: archive.dev,
+			disk,
+			reserveBytes: disk?.reserveBytes ?? icloudReserve(0, false),
+			share: settings.legacy.share !== null,
+		});
+	} else {
+		for (const part of ["drive", "photos"] as const) {
+			const target = settings[part];
+			if (!target) continue;
+			const given = ctx.params[part];
+			if (!given) throw new Error(CHANGED);
+			if (target.place === "share") {
+				const found = await checkTarget(
+					deps.paths,
+					target,
+					{ email, initialised: deps.account.initialised(part) },
+					part,
+				);
+				if (found.path !== given.path) throw new Error(CHANGED);
+				folders.push({
+					part,
+					mount: `/${part}`,
+					path: found.path,
+					ino: found.ino,
+					dev: found.dev,
+					disk: null,
+					reserveBytes: found.reserveBytes,
+					share: true,
+				});
+			} else {
+				// The home folder is the login user's: neo.service cannot look into it, and must not. The server looked when it
+				// started this run (`HomeTargets`: no link, no dot folder); the worker looks again inside the container.
+				folders.push({
+					part,
+					mount: `/${part}`,
+					path: given.path,
+					ino: null,
+					dev: null,
+					disk: null,
+					reserveBytes: given.reserveBytes,
+					share: false,
+				});
+			}
+		}
+	}
 	steps.next(1);
 	ctx.progress(null, "Prepare the worker");
 	// By ID: the name of the image is one any stack or image build could take. Read once: every container of this run (the
@@ -477,19 +578,34 @@ async function prepare(
 		throw new ICloudError("worker_start", WORKER_IMAGE_MISSING);
 	});
 	steps.done(1);
-	const disk =
-		settings.destination.share === null
-			? await diskOf(deps.paths, archive.path)
-			: null;
 	return {
 		settings,
 		password,
-		archive,
-		disk,
-		reserveBytes: disk?.reserveBytes ?? icloudReserve(0, false),
+		folders,
+		who: whoOf(ctx.params),
 		image,
 	};
 }
+
+/** The account of the container, as the server chose it (never root: the parameters refuse it). */
+const whoOf = (params: {
+	user?: string | undefined;
+	groupAdd?: number[] | undefined;
+}): Who | undefined =>
+	params.user
+		? { user: params.user, groupAdd: params.groupAdd ?? [] }
+		: undefined;
+
+const folderInput = (deps: ICloudJobDeps, f: Folder) => ({
+	initialised: deps.account.initialised(
+		f.part === "legacy" ? undefined : f.part,
+	),
+	requireShare: f.share,
+	// the folder that was checked, so that it cannot be swapped for another one in between
+	ino: f.ino,
+	dev: f.dev,
+	reserveBytes: f.reserveBytes,
+});
 
 const workerInput = (
 	deps: ICloudJobDeps,
@@ -504,14 +620,13 @@ const workerInput = (
 	content: p.settings.content,
 	zone: deps.zone(),
 	codeWaitSeconds: deps.codeWaitSeconds,
-	archive: {
-		initialised: deps.account.state().initialised,
-		requireShare: p.settings.destination.share !== null,
-		// the folder that was checked, so that it cannot be swapped for another one in between
-		ino: p.archive.ino,
-		dev: p.archive.dev,
-		reserveBytes: p.reserveBytes,
-	},
+	...(p.settings.legacy
+		? { archive: folderInput(deps, p.folders[0] as Folder) }
+		: {
+				targets: Object.fromEntries(
+					p.folders.map((f) => [f.part, folderInput(deps, f)]),
+				),
+			}),
 });
 
 /** Hands the archive to Immich (`sync`) or only asks whether that would work (`check`). */
@@ -531,10 +646,13 @@ async function immich(
 				"immich_auth",
 				"The saved Immich API key cannot be read; enter it again",
 			);
+		const photos = p.folders.find((f) => f.part === "photos");
+		const legacy = p.folders.find((f) => f.part === "legacy");
+		const shown = photos?.path ?? join(legacy?.path ?? "", "Photos");
 		const endpoint = immichEndpoint(
 			await ctx.host.docker.containers({ all: true }),
 			chosen,
-			join(p.archive.path, "Photos"),
+			shown,
 		);
 		live.tracker.hide(key);
 		// the run's one image: it was there when the run started, and an install keeps the image of every release it keeps. If
@@ -549,10 +667,24 @@ async function immich(
 					key,
 					library: chosen.library,
 					path: endpoint.importPath,
+					// a folder that holds only Photos also holds what Immich must not import (the hidden album, shared albums, ours)
+					exclude: photos ? IMMICH_EXCLUDE : [],
 				},
 			},
 			session: {},
-			...(check ? {} : { archive: { path: p.archive.path, readOnly: true } }),
+			...(check
+				? {}
+				: {
+						// the worker reads `.neo/library.json` of the folder of the pictures, as it always did
+						folders: [
+							{
+								path: (photos ?? legacy)?.path ?? "",
+								target: "/archive" as const,
+								readOnly: true,
+							},
+						],
+						who: p.who,
+					}),
 			joinNetwork: endpoint.joinNetwork,
 			name: `neo-icloud-${ctx.id}-immich`,
 			signal,
@@ -594,7 +726,52 @@ const sleep = (ms: number, signal: AbortSignal) =>
 		else signal.addEventListener("abort", done, { once: true });
 	});
 
-const Path = { path: NormalisedAbsolutePath, root: NormalisedAbsolutePath };
+/** What a run needs of the folder of one part: where Docker mounts it, the share's mount a job unit may write below, the reserve. */
+const RunTarget = z.strictObject({
+	path: NormalisedAbsolutePath,
+	/** The share's mount; null for the home folder, which neo never writes. */
+	root: NormalisedAbsolutePath.nullable(),
+	reserveBytes: z.number().int().nonnegative(),
+});
+
+/**
+ * The folders of a run: `path` and `root` for an account with one legacy folder (as they always were), or a folder for each part.
+ * `user` and `groupAdd` say who the container is when a folder is the login user's (`workerUser`); never root (0 is refused).
+ */
+const Folders = {
+	path: NormalisedAbsolutePath.optional(),
+	root: NormalisedAbsolutePath.optional(),
+	drive: RunTarget.nullable().optional(),
+	photos: RunTarget.nullable().optional(),
+	user: z
+		.string()
+		.regex(/^[1-9][0-9]{0,9}:[1-9][0-9]{0,9}$/)
+		.optional(),
+	groupAdd: z.array(z.number().int().min(1).max(2147483647)).max(4).optional(),
+};
+type RunFolders = {
+	path?: string | undefined;
+	drive?: z.infer<typeof RunTarget> | null | undefined;
+	photos?: z.infer<typeof RunTarget> | null | undefined;
+	user?: string | undefined;
+	groupAdd?: number[] | undefined;
+};
+
+/** What a job unit may write: the legacy root, or the mounts of the shares that hold a part. */
+export const writableRoots = (p: {
+	root?: string | undefined;
+	drive?: { root: string | null } | null | undefined;
+	photos?: { root: string | null } | null | undefined;
+}): string[] => [
+	...new Set(
+		[p.root, p.drive?.root, p.photos?.root].filter(
+			(root): root is string => typeof root === "string",
+		),
+	),
+];
+
+/** Immich leaves out what only neod or the owner's hidden album holds. */
+const IMMICH_EXCLUDE = ["**/Hidden/**", "**/Shared Albums/**", "**/.neo/**"];
 
 export const ICloudSyncParams = z.strictObject({
 	/** The `backup_run` row this job reports into. */
@@ -602,8 +779,8 @@ export const ICloudSyncParams = z.strictObject({
 	trigger: z.enum(["manual", "scheduled"]),
 	/** Somebody is at the item's page to enter a verification code. */
 	interactive: z.boolean(),
-	/** The archive folder, and the share's mount or `/srv/icloud` it lies in. */
-	...Path,
+	/** The archive folders, and the mounts they lie in. */
+	...Folders,
 	immich: z.boolean(),
 	/** A scheduled run that tells the owner a minute before it signs in to Apple (absent in a job of an older neo: no). */
 	announce: z.boolean().optional(),
@@ -625,7 +802,7 @@ export function createICloudSyncJob(getDeps: () => ICloudJobDeps) {
 			...(p.immich ? ["Update Immich"] : []),
 		],
 		target: () => ICLOUD_ITEM_ID,
-		readWritePaths: (p) => [p.root],
+		readWritePaths: (p) => writableRoots(p),
 		stopTimeoutSec: STOP_SECONDS,
 		async run(ctx) {
 			// the steps after the worker is ready move one place when there is an "Announce" step
@@ -706,13 +883,14 @@ async function sync(
 ) {
 	const p = ctx.params;
 	const prepared = await prepare(ctx, deps, steps);
-	// no sign-in to Apple (and no code on the owner's phone) for a copy that would stop at once
-	if (prepared.disk && prepared.disk.freeBytes < prepared.reserveBytes) {
-		const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
-		throw new Error(
-			`${ICLOUD_ERROR_TEXT.storage_full} This host's disk has ${gb(prepared.disk.freeBytes)} free and neod keeps ${gb(prepared.reserveBytes)} free for itself.`,
-		);
-	}
+	// no sign-in to Apple (and no code on the owner's phone) for a copy that would stop at once; each folder has its own disk
+	for (const f of prepared.folders)
+		if (f.disk && f.disk.freeBytes < f.reserveBytes) {
+			const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+			throw new Error(
+				`${ICLOUD_ERROR_TEXT.storage_full} This host's disk has ${gb(f.disk.freeBytes)} free and neod keeps ${gb(f.reserveBytes)} free for itself.`,
+			);
+		}
 	const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(MAX_RUN_MS)]);
 	const live = createLive(ctx, deps, [
 		prepared.settings.email,
@@ -732,7 +910,12 @@ async function sync(
 			onSignedIn: () => steps.next(3),
 			input: workerInput(deps, prepared, "sync", p.interactive),
 			session: deps.account.session(),
-			archive: { path: prepared.archive.path, readOnly: false },
+			folders: prepared.folders.map((f) => ({
+				path: f.path,
+				target: f.mount,
+				readOnly: false,
+			})),
+			who: prepared.who,
 			name: `neo-icloud-${ctx.id}`,
 			signal,
 		});
@@ -824,7 +1007,7 @@ async function sync(
 }
 
 export const ICloudTestParams = z.strictObject({
-	...Path,
+	...Folders,
 	immich: z.boolean(),
 });
 
@@ -841,7 +1024,7 @@ export function createICloudTestJob(getDeps: () => ICloudJobDeps) {
 			...(p.immich ? ["Check Immich"] : []),
 		],
 		target: () => ICLOUD_ITEM_ID,
-		readWritePaths: (p) => [p.root],
+		readWritePaths: (p) => writableRoots(p),
 		stopTimeoutSec: STOP_SECONDS,
 		async run(ctx) {
 			const steps = stepCursor((i, s) => ctx.step(i, s));

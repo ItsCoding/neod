@@ -15,7 +15,7 @@ import type { NeoSelfPaths } from "../backups/neo-self/paths.js";
 import type { SwapDeps } from "../backups/neo-self/swap.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { owner } from "../db/schema.js";
+import { owner, setting } from "../db/schema.js";
 import { type CliIo, runNeo } from "./neo.js";
 import {
 	hasOwner,
@@ -574,5 +574,153 @@ describe("restoring after a total loss", () => {
 		expect(code).toBe(X.failed);
 		expect(text(paths.secretKey)).toBe("fresh key");
 		expect(out.join("\n")).toContain("previous data is back");
+	});
+});
+
+describe("finding the repository on a share without --folder", () => {
+	/** A mount that puts a restic repository (its `config` file) in these folders of the share. */
+	const sharesWith =
+		(...folders: string[]): RestoreSelfDeps["mount"] =>
+		async (spec, dir) => {
+			mounts.push({ ...spec, dir });
+			for (const f of folders) write(join(dir, f, "config"), "restic");
+		};
+	const usedFolder = () => {
+		const source = restic.calls[0]?.spec.mounts.find(
+			(m) => m.target === "/repo",
+		)?.source;
+		return (source ?? "").split("/share/")[1];
+	};
+	const withLayout = (value: unknown) => {
+		const db = openDb(paths.db);
+		db.insert(setting)
+			.values({ key: "storage.layout", value, updatedAt: 1 })
+			.run();
+		db.$client.close();
+	};
+	const layout = {
+		v: 1,
+		neoShare: "nas",
+		homeShare: null,
+		labels: {},
+		boxFolders: { local: "neo-host" },
+	};
+	const ARGS = ["--share", "nas.example.org:/volume1/backups"];
+
+	test("without a layout it is the folder from before the storage rule, as always", async () => {
+		seed();
+		expect(
+			await restoreSelf(
+				ARGS,
+				env,
+				io(),
+				deps({ mount: sharesWith("neo-backups/docker") }),
+			),
+		).toBe(X.done);
+		expect(usedFolder()).toBe("neo-backups/docker");
+	});
+
+	test("with a layout it tries the box's folder first", async () => {
+		seed();
+		withLayout(layout);
+		expect(
+			await restoreSelf(
+				ARGS,
+				env,
+				io(),
+				deps({
+					mount: sharesWith("neo-host/backups/docker", "neo-backups/docker"),
+				}),
+			),
+		).toBe(X.done);
+		expect(usedFolder()).toBe("neo-host/backups/docker");
+	});
+
+	test("with a layout it falls back to the legacy folder when the new one has no repository", async () => {
+		seed();
+		withLayout(layout);
+		expect(
+			await restoreSelf(
+				ARGS,
+				env,
+				io(),
+				deps({ mount: sharesWith("neo-backups/docker") }),
+			),
+		).toBe(X.done);
+		expect(usedFolder()).toBe("neo-backups/docker");
+	});
+
+	test("a damaged layout row is no layout", async () => {
+		seed();
+		withLayout({ v: 9 });
+		expect(
+			await restoreSelf(
+				ARGS,
+				env,
+				io(),
+				deps({ mount: sharesWith("neo-backups/docker") }),
+			),
+		).toBe(X.done);
+		expect(usedFolder()).toBe("neo-backups/docker");
+	});
+
+	test("on a fresh install (no layout) the one box folder on the share is found", async () => {
+		seed();
+		expect(
+			await restoreSelf(
+				ARGS,
+				env,
+				io(),
+				deps({ mount: sharesWith("neo-host/backups/docker") }),
+			),
+		).toBe(X.done);
+		expect(usedFolder()).toBe("neo-host/backups/docker");
+		expect(out.join("\n")).toContain("neo-host/backups/docker");
+	});
+
+	test("two boxes' repositories: it names them and asks for --folder, and changes nothing", async () => {
+		seed();
+		expect(
+			await restoreSelf(
+				ARGS,
+				env,
+				io(),
+				deps({
+					mount: sharesWith("box-a/backups/docker", "box-b/backups/docker"),
+				}),
+			),
+		).toBe(X.noRepo);
+		const said = err.join("\n");
+		expect(said).toContain("box-a/backups/docker");
+		expect(said).toContain("box-b/backups/docker");
+		expect(said).toContain("--folder");
+		expect(restic.calls).toEqual([]);
+		expect(text(paths.secretKey)).toBe("fresh key");
+		expect(unmounted).toHaveLength(1);
+	});
+
+	test("an explicit --folder is used as given, with no looking around", async () => {
+		seed();
+		withLayout(layout);
+		expect(
+			await restoreSelf(
+				[...ARGS, "--folder", "neo-backups/docker"],
+				env,
+				io(),
+				deps({
+					mount: sharesWith("neo-host/backups/docker", "neo-backups/docker"),
+				}),
+			),
+		).toBe(X.done);
+		expect(usedFolder()).toBe("neo-backups/docker");
+	});
+
+	test("nothing found: it opens the legacy folder and restic says there is no repository", async () => {
+		restic.repo = null;
+		expect(
+			await restoreSelf(ARGS, env, io(), deps({ mount: sharesWith() })),
+		).toBe(X.noRepo);
+		expect(usedFolder()).toBe("neo-backups/docker");
+		expect(err.join("\n")).toContain("no restic repository");
 	});
 });

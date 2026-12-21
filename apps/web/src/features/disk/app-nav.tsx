@@ -14,6 +14,13 @@ export const diskNav: AppNav = {
 			icon: "hard-drive",
 			feature: "settings.storage",
 		},
+		{
+			id: "where",
+			label: "Where things are",
+			href: "/disk/where",
+			icon: "folder",
+			feature: "settings.storage",
+		},
 		{ id: "drives", label: "Drives", href: "/disk/drives", icon: "plug" },
 		{
 			id: "reserve",

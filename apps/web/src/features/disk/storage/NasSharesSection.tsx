@@ -7,12 +7,13 @@ import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
 import { AddMountDialog } from "./AddMountDialog";
 import { MountCard } from "./MountCard";
-import { useMounts } from "./queries";
+import { useLayout, useMounts } from "./queries";
 
-/** The NFS shares: each one with its state, and the dialog that adds another. */
+/** The NFS shares: each one with its state, its role and name, and the dialog that adds another. */
 export function NasSharesSection() {
 	const features = useFeatures();
 	const mounts = useMounts();
+	const layout = useLayout();
 	const [adding, setAdding] = useState(false);
 	return (
 		<section aria-label="NAS shares">
@@ -58,6 +59,7 @@ export function NasSharesSection() {
 							key={mount.spec.name}
 							mount={mount}
 							features={features}
+							layout={layout.data}
 						/>
 					))}
 				</div>

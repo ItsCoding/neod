@@ -207,7 +207,10 @@ describe("job kinds", () => {
 
 	test("every Google Photos kind has an implementation in the job process (a job unit finds its kind there, not in the server)", () => {
 		const kinds = enabledJobKinds({}).map((k) => k.kind as string);
-		for (const kind of JobKind.options.filter((k) => k.startsWith("takeout.")))
+		// `takeout.move` is `inProcess` and registered by `TakeoutMover` in the server, so it is not a job-process kind.
+		for (const kind of JobKind.options.filter(
+			(k) => k.startsWith("takeout.") && k !== "takeout.move",
+		))
 			expect(kinds, kind).toContain(kind);
 	});
 

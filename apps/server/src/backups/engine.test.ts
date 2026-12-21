@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { createMockVm } from "@neo/host";
 import { BackupManifest, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { writeLayout } from "../storage/layout.js";
 import { backupFirmwareKey, keyFingerprint, openFirmware } from "./key.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
@@ -702,5 +703,66 @@ describe("verify finds what changed on the share", () => {
 		rmSync(join(dir, "vda.qcow2"));
 		view = await finished(rig.jobs, (await rig.backups.verify(id)).jobId);
 		expect(view.message).toMatch(/vda\.qcow2: missing/);
+	});
+});
+
+describe("the target offered before one is chosen", () => {
+	test("without a storage layout it is the folder from before the storage rule", () => {
+		const settings = rig.backups.settingsOf(WIN);
+		expect(settings.targetChosen).toBe(false);
+		expect(settings.schedule.target).toEqual({
+			mount: "nas",
+			folder: "neo-backups/vms",
+		});
+	});
+
+	test("with a neo share and a box folder it is the box's folder on that share", () => {
+		writeLayout(
+			rig.db,
+			{
+				v: 1,
+				neoShare: "nas",
+				homeShare: null,
+				labels: {},
+				boxFolders: { local: "neo-host" },
+			},
+			["nas"],
+			1,
+		);
+		const settings = rig.backups.settingsOf(WIN);
+		expect(settings.targetChosen).toBe(false);
+		expect(settings.schedule.target).toEqual({
+			mount: "nas",
+			folder: "neo-host/backups/vms",
+		});
+	});
+
+	test("a target the owner saved is never changed by the layout", () => {
+		rig.backups.store.saveSchedule(
+			WIN_UUID,
+			{
+				enabled: true,
+				at: "03:00",
+				days: [],
+				target: TARGET,
+				encryptFirmware: false,
+				excludeDisks: [],
+			},
+			rig.backups.store.settings(WIN_UUID).retention,
+			1,
+		);
+		writeLayout(
+			rig.db,
+			{
+				v: 1,
+				neoShare: "nas",
+				homeShare: null,
+				labels: {},
+				boxFolders: { local: "neo-host" },
+			},
+			["nas"],
+			2,
+		);
+		expect(rig.backups.settingsOf(WIN).schedule.target).toEqual(TARGET);
 	});
 });

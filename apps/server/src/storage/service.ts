@@ -20,8 +20,15 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { nasMount } from "../db/schema.js";
-import { browseShare, confine, onShare, sharePath } from "./browse.js";
+import {
+	browseShare,
+	confine,
+	folderEmpty,
+	onShare,
+	sharePath,
+} from "./browse.js";
 import { isUnhealthy, storageAttention } from "./health.js";
+import { clearShareRoles } from "./layout.js";
 import { type ActivityLog, NfsActivity } from "./nfs-activity.js";
 
 /** Why a share is in use: one sentence per reason, shown in the refusal. */
@@ -309,6 +316,8 @@ export class StorageService {
 		await this.requireFree(name, "remove");
 		await this.deps.helper.call("mount.remove", { name });
 		this.deps.db.delete(nasMount).where(eq(nasMount.name, name)).run();
+		// a removed share keeps no role ("neod's share", "Home share") and no display name
+		clearShareRoles(this.deps.db, name, this.deps.clock());
 		this.statuses.delete(name);
 		this.emit(
 			this.mountOf(row, absentStatus(name, "The share was removed", "missing")),
@@ -394,6 +403,15 @@ export class StorageService {
 	async browse(name: MountName, rel: string): Promise<NasEntry[]> {
 		await this.ensureMounted(name);
 		return browseShare(this.root, name, rel, this.fileMs);
+	}
+
+	/**
+	 * True when `<share>/<rel>` holds nothing, or does not exist: every entry counts, hidden ones and symlinks too (not
+	 * `browse`, which hides entries and stops at 500). A share that does not answer throws, so the caller refuses.
+	 */
+	async folderIsEmpty(name: MountName, rel: string): Promise<boolean> {
+		await this.ensureMounted(name);
+		return folderEmpty(this.root, name, rel, this.fileMs);
 	}
 
 	/** The folder `<share>/<rel>` as a real path, proven to be inside the share and not a symlink. */

@@ -23,6 +23,9 @@ const read = (path: string) => readFileSync(here(path), "utf8");
 const sha256 = (data: Buffer | string) =>
 	createHash("sha256").update(data).digest("hex");
 
+const HAS_SHA256SUM =
+	spawnSync("bash", ["-c", "command -v sha256sum"]).status === 0;
+
 let root: string;
 beforeAll(() => {
 	root = mkdtempSync(join(tmpdir(), "neo-trivy-stage-"));
@@ -58,6 +61,15 @@ function fetchVerified(opts: {
 		].join("\n"),
 	);
 	chmodSync(join(bin, "curl"), 0o755);
+	// The stage calls GNU `sha256sum -c --status`. macOS has it only in /sbin (since macOS 15), which a shell's PATH may not
+	// list; there the stand-in is the real check through `shasum -a 256`, so the digest comparison is still the one tested.
+	if (!HAS_SHA256SUM) {
+		writeFileSync(
+			join(bin, "sha256sum"),
+			'#!/bin/bash\nexec shasum -a 256 "$@"\n',
+		);
+		chmodSync(join(bin, "sha256sum"), 0o755);
+	}
 	const asset = opts.asset ?? "trivy_9.9.9_Linux-64bit.tar.gz";
 	const script = [
 		"set -eu",

@@ -1,3 +1,4 @@
+import { normalize } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import {
 	type ComposeIssue,
@@ -10,6 +11,7 @@ import {
 } from "@neo/shared";
 import { Document, isMap, isSeq, type Node, Scalar, YAMLSeq } from "yaml";
 import { NAS_ROOT } from "./analyze.js";
+import { isInside } from "./layout.js";
 import { isRefusedPath, realPath } from "./risk.js";
 
 type Obj = Record<string, unknown>;
@@ -43,6 +45,11 @@ export interface OverrideInput {
 	mounts: NeoMount[];
 	/** service -> `repo@sha256:<digest>`; build services are skipped. */
 	pins: Record<string, string>;
+	/**
+	 * The login user's home folder, when it is known. A bind below it is written with `create_host_path: false`: Docker
+	 * would make a missing folder for root, in a place that belongs to the login user.
+	 */
+	home?: string | null;
 }
 
 export const PROXY_NETWORK = "neo-proxy";
@@ -75,6 +82,12 @@ export function buildOverride(input: OverrideInput): {
 			issues: [error("syntax", null, "not a valid stack name or id")],
 		};
 
+	const home = input.home ?? null;
+	const inHome = (source: string): boolean => {
+		if (home === null) return false;
+		const path = normalize(source);
+		return path !== home && isInside(home, path);
+	};
 	const services: Record<string, Obj> = {};
 	const tagged: {
 		path: string[];
@@ -294,7 +307,7 @@ export function buildOverride(input: OverrideInput): {
 				source: m.source,
 				target: m.target,
 				read_only: m.readOnly,
-				bind: { create_host_path: m.kind !== "nas" },
+				bind: { create_host_path: m.kind !== "nas" && !inHome(m.source) },
 			});
 		} else {
 			if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(m.source)) {
@@ -310,13 +323,17 @@ export function buildOverride(input: OverrideInput): {
 			topVolumes[m.source] = m.kind === "nfs-volume" ? { external: true } : {};
 		}
 	}
-	// The user's own binds below the NAS root are made safe too: re-stated by target with create_host_path false.
+	// The user's own binds below the NAS root, and in the login user's home folder, are made safe too: re-stated by target
+	// with create_host_path false.
 	for (const [svc, raw] of Object.entries(input.model.services)) {
 		if (!services[svc] || !isObj(raw) || !Array.isArray(raw.volumes)) continue;
 		for (const v of raw.volumes) {
 			if (!isObj(v) || v.type !== "bind" || typeof v.source !== "string")
 				continue;
-			if (!v.source.startsWith(`${NAS_ROOT}/`) || typeof v.target !== "string")
+			if (
+				!(v.source.startsWith(`${NAS_ROOT}/`) || inHome(v.source)) ||
+				typeof v.target !== "string"
+			)
 				continue;
 			if (input.mounts.some((m) => m.service === svc && m.target === v.target))
 				continue;

@@ -34,6 +34,8 @@ let shell = "/bin/sh";
 let root = "";
 let cache = "";
 let base = "";
+/** The folder of earlier versions: only swept now, never made. */
+let oldBase = "";
 
 const env = (extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({
 	PATH: process.env.PATH,
@@ -68,7 +70,8 @@ beforeEach(() => {
 	mkdirSync(join(root, "home"));
 	cache = join(root, "cache");
 	mkdirSync(cache);
-	base = join(cache, "neo", "paste");
+	base = join(root, "home", ".neo", "uploads");
+	oldBase = join(cache, "neo", "paste");
 });
 
 afterEach(() => {
@@ -90,12 +93,12 @@ describe.each(SHELLS)("the paste script under %s", (name) => {
 		expect(readdirSync(base)).toEqual([NAME]);
 	});
 
-	test("without XDG_CACHE_HOME (or with a relative one) the folder is ~/.cache/neo/paste", async () => {
+	test("the folder is ~/.neo/uploads whatever XDG_CACHE_HOME says, and ~/.neo is private too", async () => {
 		const home = join(root, "home");
 		const first = await store(NAME, Buffer.from("a"), {
 			XDG_CACHE_HOME: undefined,
 		});
-		expect(first.path).toBe(join(home, ".cache", "neo", "paste", NAME));
+		expect(first.path).toBe(join(home, ".neo", "uploads", NAME));
 		const second = await store(
 			"paste-20260101120000-ffffffffffffffff.png",
 			Buffer.from("b"),
@@ -104,12 +107,33 @@ describe.each(SHELLS)("the paste script under %s", (name) => {
 		expect(second.path).toBe(
 			join(
 				home,
-				".cache",
-				"neo",
-				"paste",
+				".neo",
+				"uploads",
 				"paste-20260101120000-ffffffffffffffff.png",
 			),
 		);
+		expect(statSync(join(home, ".neo")).mode & 0o777).toBe(0o700);
+		expect(existsSync(join(home, ".cache"))).toBe(false);
+		expect(existsSync(oldBase)).toBe(false);
+	});
+
+	test("a user without a home directory is refused", async () => {
+		await expect(
+			store(NAME, Buffer.from("x"), { HOME: undefined }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(
+			store(NAME, Buffer.from("x"), { HOME: "relative" }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+	});
+
+	test("refuses ~/.neo when it is a symlink, and writes nothing through it", async () => {
+		const elsewhere = join(root, "elsewhere");
+		mkdirSync(elsewhere);
+		symlinkSync(elsewhere, join(root, "home", ".neo"));
+		await expect(store(NAME, Buffer.from("x"))).rejects.toMatchObject({
+			code: "FORBIDDEN",
+		});
+		expect(readdirSync(elsewhere)).toEqual([]);
 	});
 
 	test("handles bytes that are not text, and an empty file", async () => {
@@ -153,7 +177,7 @@ describe.each(SHELLS)("the paste script under %s", (name) => {
 	});
 
 	test("refuses a folder that is a symlink", async () => {
-		mkdirSync(join(cache, "neo"));
+		mkdirSync(join(root, "home", ".neo"));
 		const elsewhere = join(root, "elsewhere");
 		mkdirSync(elsewhere);
 		symlinkSync(elsewhere, base);
@@ -332,6 +356,47 @@ describe.each(SHELLS)("the paste script under %s", (name) => {
 			expect(existsSync(join(oldDir, "paste-inside.png"))).toBe(true);
 			expect(lstatSync(link).isSymbolicLink()).toBe(true);
 			expect(readFileSync(outside, "utf8")).toBe("precious");
+		});
+
+		test("also clears our old paste-* files in ~/.cache/neo/paste once they are a day old, and leaves the rest of that folder", async () => {
+			mkdirSync(oldBase, { recursive: true });
+			const oldPaste = join(
+				oldBase,
+				"paste-20250101000000-1111111111111111.png",
+			);
+			const freshPaste = join(
+				oldBase,
+				"paste-20260101000000-2222222222222222.png",
+			);
+			const notOurs = join(oldBase, "notes.txt");
+			writeFileSync(oldPaste, "x");
+			writeFileSync(freshPaste, "x");
+			writeFileSync(notOurs, "x");
+			for (const path of [oldPaste, notOurs]) age(path, 3 * DAY);
+
+			await store(NAME, Buffer.from("new"));
+
+			expect(existsSync(oldPaste)).toBe(false);
+			expect(existsSync(freshPaste)).toBe(true);
+			expect(existsSync(notOurs)).toBe(true);
+			expect(existsSync(oldBase)).toBe(true);
+		});
+
+		test("does not enter the old folder when it is a symlink", async () => {
+			const elsewhere = join(root, "elsewhere");
+			mkdirSync(elsewhere);
+			const victim = join(
+				elsewhere,
+				"paste-20250101000000-1111111111111111.png",
+			);
+			writeFileSync(victim, "keep");
+			age(victim, 3 * DAY);
+			mkdirSync(join(cache, "neo"), { recursive: true });
+			symlinkSync(elsewhere, oldBase);
+
+			await store(NAME, Buffer.from("new"));
+
+			expect(readFileSync(victim, "utf8")).toBe("keep");
 		});
 
 		test("sweep does the same without storing anything", async () => {

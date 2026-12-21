@@ -80,10 +80,18 @@ address to anybody, and be careful with a public name without a login in front o
 ## Limits
 
 - No updates of installed apps from the catalog.
-- On this server's disk, your files live below `/srv/data`; the installer makes that folder when there is none. A
-  `/srv/data` of your own is left as it is: then "New folder" fails there, and an app's folder below it is made by Docker
-  for root (the installer prints the command that lets neod write there). "New folder" can only make folders where neod's
-  own user may write, also on a NAS share or a drive.
+- **Your files (home folder)** is offered first: a folder below the login user's home, for apps that work on your own files
+  (photos, documents). Pick a subfolder (`Pictures/Immich`), never the home folder itself. A dot folder (`.ssh`,
+  `.config`, `.neo`), a link on the way and another user's home are refused. "New folder" makes it as the login user through
+  the file helper (neod itself cannot see `/home`), only what is missing, and neod never removes it again, also when the
+  install fails. The folder is not given to the app's user: an app that must write there has to run as you, or in your group.
+  The install's check lists the bind as "uses your home folder" and asks you to confirm it like any other finding; the stack
+  is written with `create_host_path: false`, so Docker never makes a missing folder for root. App-only data stays in a Docker
+  volume or in the stack's own folder.
+- On this server's disk, your files may also live below `/srv/data` (older installs). A fresh install no longer makes that
+  folder, and it is offered only while it exists. A `/srv/data` of your own is left as it is: then "New folder" fails there,
+  and an app's folder below it is made by Docker for root (the installer prints the command that lets neod write there).
+  "New folder" can only make folders where neod's own user may write, also on a NAS share or a drive.
 - Where an app's template names the user it runs as, neod sets the owner of the app's Docker volumes with a small
   one-off container (`neo-owner-...`) before the app starts. The default folder for your files, when the install has to
   make it, is given to that user too: once, the folder itself only. When that does not work, the install goes on and

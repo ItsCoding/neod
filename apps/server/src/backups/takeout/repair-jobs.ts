@@ -37,7 +37,14 @@ import {
 	type WorkerResult,
 } from "./jobs.js";
 import { createLive, Tracker } from "./live.js";
-import { checkArchive, diskOf, overlapRefused, TakeoutError } from "./paths.js";
+import {
+	archiveDisk,
+	checkArchive,
+	overlapRefused,
+	recheck,
+	TakeoutError,
+} from "./paths.js";
+import { WhoParams } from "./who.js";
 
 // The repair jobs (spec 9): the preview (`takeout.plan`), the repair itself (`takeout.apply`) and taking it back
 // (`takeout.undo`). A repair writes only files neo owns: XMP sidecars and `.neo/overrides.json` in the iCloud archive, links or
@@ -53,13 +60,15 @@ export const TakeoutPlanParams = z.strictObject({
 	archive: Path,
 	icloud: Path,
 	options: TakeoutPlanOptions,
+	...WhoParams,
 });
 
 /** `archive` and `icloud` are the folders both written (a folder backup waits for them: `takeoutWriting`); `root`s are the units' write paths. */
 export const TakeoutApplyParams = z.strictObject({
 	archive: Path,
 	icloud: Path,
-	root: Path,
+	/** The share's mount or `/srv/takeout`; null for a copy in the home folder (the unit writes nothing there). */
+	root: Path.nullable(),
 	icloudRoot: Path,
 	planId: PlanId,
 	digest: z.string().regex(/^[0-9a-f]{64}$/),
@@ -68,22 +77,27 @@ export const TakeoutApplyParams = z.strictObject({
 	first20: z.boolean(),
 	/** Only ask Immich again about the photos this repair has pending: no file is written, no new repair is made. */
 	recheck: z.boolean().default(false),
+	/** What the disk of a copy in the home folder keeps free (the server looked; a unit cannot). */
+	reserveBytes: z.number().int().nonnegative().optional(),
+	...WhoParams,
 });
 
 export const TakeoutUndoParams = z.strictObject({
 	archive: Path,
 	icloud: Path,
-	root: Path,
+	root: Path.nullable(),
 	icloudRoot: Path,
 	planId: PlanId,
 	applyId: PlanId,
 	/** Finish a repair that waits for Immich without it (what neo set in Immich stays). */
 	withoutImmich: z.boolean().default(false),
+	...WhoParams,
 });
 
 /** Closing a damaged repair changes one row of neo's own index: no archive is named, mounted or written. */
 export const TakeoutCloseParams = z.strictObject({
 	applyId: PlanId,
+	...WhoParams,
 });
 
 const PLAN_STAGES: Record<string, number> = { plan: 2 };
@@ -136,13 +150,13 @@ export async function inputs(
 	const settings = deps.store.settings();
 	if (!settings?.archiveId)
 		throw new TakeoutError("internal", "Import the photos first");
-	const archive = await checkArchive(
+	const archive = await recheck(
 		deps.paths,
 		settings.archive,
-		settings.archiveId,
+		archivePath,
+		() => checkArchive(deps.paths, settings.archive, settings.archiveId),
+		"The folder of the copy was changed; start again",
 	);
-	if (archive.path !== archivePath)
-		throw new Error("The folder of the copy was changed; start again");
 	const icloud = await icloudInput(deps);
 	if (!icloud)
 		throw new TakeoutError(
@@ -325,7 +339,8 @@ export function createTakeoutApplyJob(getDeps: () => TakeoutJobDeps) {
 		params: TakeoutApplyParams,
 		steps: () => APPLY_STEPS,
 		target: () => TAKEOUT_ITEM_ID,
-		readWritePaths: (p) => [p.root, p.icloudRoot],
+		readWritePaths: (p) =>
+			p.root === null ? [p.icloudRoot] : [p.root, p.icloudRoot],
 		stopTimeoutSec: STOP_SECONDS,
 		async run(ctx) {
 			const deps = getDeps();
@@ -357,11 +372,9 @@ async function applyRun(
 		p.icloud,
 		!p.recheck,
 	);
-	const disk =
-		settings.archive.share === null
-			? await diskOf(deps.paths, archive.path)
-			: null;
-	const reserveBytes = disk?.reserveBytes ?? 0;
+	const disk = await archiveDisk(deps.paths, settings.archive, archive.path);
+	// a unit cannot look at the disk of a copy in the home folder: the server did, and said what it keeps free
+	const reserveBytes = disk?.reserveBytes ?? p.reserveBytes ?? 0;
 	// the Immich part is looked at before anything is written: a repair that cannot finish says so first
 	const immich = await immichTarget(ctx, deps, archive.path, icloud.path);
 	if (p.recheck && !immich)
@@ -480,7 +493,8 @@ export function createTakeoutUndoJob(getDeps: () => TakeoutJobDeps) {
 		params: TakeoutUndoParams,
 		steps: () => UNDO_STEPS,
 		target: () => TAKEOUT_ITEM_ID,
-		readWritePaths: (p) => [p.root, p.icloudRoot],
+		readWritePaths: (p) =>
+			p.root === null ? [p.icloudRoot] : [p.root, p.icloudRoot],
 		stopTimeoutSec: STOP_SECONDS,
 		async run(ctx) {
 			const deps = getDeps();

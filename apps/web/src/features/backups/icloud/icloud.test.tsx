@@ -63,6 +63,9 @@ type Account = NonNullable<ICloudView["account"]>;
 const account = (over: Partial<Account> = {}): Account => ({
 	email: "me@example.com",
 	destination: { share: null, folder: "me" },
+	legacy: { share: null, folder: "me" },
+	drive: null,
+	photos: null,
 	content: {
 		photos: true,
 		sharedLibrary: false,

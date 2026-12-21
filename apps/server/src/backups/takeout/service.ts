@@ -3,10 +3,13 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DockerDriver } from "@neo/host";
 import {
+	EMPTY_STORAGE_LAYOUT,
 	type ICloudImmichTarget,
 	type JobView,
 	type MountName,
 	NeoError,
+	type StorageLayout,
+	suggestTakeout,
 	TAKEOUT_ERROR_TEXT,
 	TakeoutActive,
 	TakeoutApplyInput,
@@ -34,10 +37,13 @@ import {
 	TakeoutSetFoldersInput,
 	type TakeoutSettings,
 	TakeoutStackInput,
+	type TakeoutSuggestions,
 	type TakeoutSurvey,
 	TakeoutUndoInput,
 	TakeoutUnstackInput,
 	type TakeoutView,
+	takeoutFoldersProblem,
+	takeoutPlace,
 } from "@neo/shared";
 import type { z } from "zod";
 import type { JobService } from "../../jobs/service.js";
@@ -53,14 +59,17 @@ import {
 } from "./index-reader.js";
 import { TAKEOUT_LABEL } from "./jobs.js";
 import { stateFile } from "./live.js";
+import type { TakeoutMover } from "./move.js";
 import {
+	archiveDisk,
 	checkArchive,
 	checkSource,
-	diskOf,
 	listFolders,
-	locationPath,
+	locationPlace,
+	makeFolder,
 	overlapRefused,
 	overlaps,
+	pathOf,
 	rootOf,
 	type TakeoutDeps,
 	TakeoutError,
@@ -90,8 +99,16 @@ export interface TakeoutServiceDeps {
 	docker: Pick<DockerDriver, "containers" | "containerAction">;
 	/** The restic repository's folder, which neither folder may be in; null when there is none. */
 	repositoryDir: () => Promise<string | null>;
-	/** The iCloud archive's folder; null when iCloud is not connected. */
-	icloudPath: () => string | null;
+	/** Every folder of the iCloud archive (legacy, or Drive and Photos on a share); empty when iCloud is not connected. */
+	icloudFolders: () => string[];
+	/** The folders of the iCloud archive that are in the login user's home folder (names below it). */
+	icloudHomeFolders?: () => string[];
+	/** The storage layout (which share is the Home share). Absent: none is set. */
+	layout?: () => StorageLayout;
+	/** Who the worker is for a copy at this place (`planWho`): `user` and `groupAdd` for the login user, nothing for neo. */
+	workerUser?: (
+		archive: TakeoutLocation,
+	) => Promise<{ user?: string; groupAdd?: number[] }>;
 	/** `/var/lib/neo/takeout`. */
 	stateDir: string;
 	/** When the iCloud archive's last copy ended; null when there was none. */
@@ -137,6 +154,8 @@ const ACTIVE_KINDS = [
 /** An apply that went on to a stop, a failure or the Immich part is gone on with by the next apply of the same plan. */
 const RESUMABLE = new Set(["running", "files", "stopped", "failed"]);
 
+const REPAIR_WRITES_TWO_OWNERS =
+	"A repair writes in the Google Photos copy and in the iCloud archive. The copy is yours (in the home folder or on the Home share), and the iCloud archive is still in one folder that only neod can write, so no single user can write both. Nothing was changed. Keep the copy in a folder neod owns (undo the move, or choose a folder on another share) until iCloud and Google Photos use the new folders.";
 const REPORT_FIRST = "Make the photos report first (the Report tab).";
 
 /** What the page may read from a job's `state.json`; anything else in the file is left out. */
@@ -149,6 +168,9 @@ const Shown = TakeoutActive.pick({
 }).partial();
 
 export class TakeoutService {
+	/** "Move..." for the copy; wired with the service (`wiring.ts`). */
+	move: TakeoutMover | undefined;
+
 	constructor(private readonly d: TakeoutServiceDeps) {}
 
 	/** One start at a time: the check that nothing runs and the start of the job are one step (two fast clicks queue no pair). */
@@ -164,8 +186,9 @@ export class TakeoutService {
 	async view(): Promise<TakeoutView> {
 		const state = this.d.store.state();
 		const settings = state.settings;
+		// a copy in the home folder is named through the file helper; when it is away the page just has no path
 		const archive = settings
-			? locationPath(this.d.paths.roots, settings.archive)
+			? await pathOf(this.d.paths, settings.archive).catch(() => null)
 			: null;
 		return {
 			available: true,
@@ -173,8 +196,10 @@ export class TakeoutService {
 			settings,
 			archivePath: archive,
 			disk:
-				settings && archive && settings.archive.share === null
-					? await diskOf(this.d.paths, archive).catch(() => null)
+				settings && archive
+					? await archiveDisk(this.d.paths, settings.archive, archive).catch(
+							() => null,
+						)
 					: null,
 			survey: state.survey,
 			lastImport: state.lastImport,
@@ -360,6 +385,12 @@ export class TakeoutService {
 	}
 
 	private idle(): void {
+		// the copy is being moved: its folder is not the one to choose from now on
+		if (this.d.jobs.activeParams("takeout.move").length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				"busy: the Google Photos copy is being moved",
+			);
 		for (const kind of ACTIVE_KINDS)
 			if (this.d.jobs.activeParams(`takeout.${kind}`).length > 0)
 				throw new NeoError(
@@ -381,10 +412,10 @@ export class TakeoutService {
 
 	/** A folder job, waited for: `/srv` is root's and the server's sandbox writes neither there nor on a share. */
 	private async folderJob(loc: TakeoutLocation): Promise<void> {
-		const job = await this.d.jobs.start("takeout.folder", {
-			...loc,
-			root: rootOf(this.d.paths.roots, loc),
-		});
+		const root = rootOf(this.d.paths.roots, loc);
+		if (root === null)
+			throw new NeoError("INVALID", "A folder in the home folder needs no job");
+		const job = await this.d.jobs.start("takeout.folder", { ...loc, root });
 		const view = await new Promise<JobView>((resolve) => {
 			const off = this.d.jobs.watch(job.id, (v) => {
 				if (!isFinal(v.state)) return;
@@ -398,19 +429,27 @@ export class TakeoutService {
 
 	// ---- choosing ----
 
+	/** What the page offers a new import: the Takeout in Downloads, the copy next to the iCloud photos. */
+	suggestions(): TakeoutSuggestions {
+		return suggestTakeout(this.d.layout?.() ?? EMPTY_STORAGE_LAYOUT);
+	}
+
 	async folders(
-		share: MountName | null,
-		folder: string,
+		input: z.input<typeof TakeoutFoldersInput>,
 	): Promise<TakeoutFolderList> {
-		const input = TakeoutFoldersInput.parse({ share, folder });
-		await this.shareUp(input.share);
-		return listFolders(this.d.paths, input.share, input.folder).catch(invalid);
+		const parsed = TakeoutFoldersInput.parse(input);
+		await this.shareUp(parsed.share);
+		return listFolders(this.d.paths, parsed, parsed.folder).catch(invalid);
 	}
 
 	async createFolder(loc: TakeoutLocation): Promise<void> {
 		const parsed = TakeoutLocation.parse(loc);
 		await this.shareUp(parsed.share);
-		await this.folderJob(parsed);
+		// a folder in the home folder is made by the login user through the file helper; the others by a job (`/srv` is root's
+		// and the server's sandbox writes neither there nor on a share)
+		if (takeoutPlace(parsed) === "home")
+			await makeFolder(this.d.paths, parsed).catch(invalid);
+		else await this.folderJob(parsed);
 	}
 
 	/**
@@ -426,17 +465,26 @@ export class TakeoutService {
 		await this.shareUp(next.source.share);
 		await this.shareUp(next.archive.share);
 		const sandboxed = { ...this.d.paths, sandboxed: true };
+		const problem = takeoutFoldersProblem(
+			next.source,
+			next.archive,
+			this.d.layout?.() ?? EMPTY_STORAGE_LAYOUT,
+		);
+		if (problem) throw new NeoError("INVALID", problem);
 		const source = await checkSource(sandboxed, next.source).catch(invalid);
-		const archivePath = locationPath(this.d.paths.roots, next.archive);
+		const archivePath = (
+			await locationPlace(this.d.paths, next.archive).catch(invalid)
+		).host;
 		const sameArchive =
 			old !== null &&
-			locationPath(this.d.paths.roots, old.archive) === archivePath;
-		const icloud = this.d.icloudPath();
+			(await locationPlace(this.d.paths, old.archive).catch(() => null))
+				?.host === archivePath;
 		// before the copy folder is looked into: a folder that holds the Takeout is "inside", not "not empty"
 		const refused = overlapRefused([
 			source.path,
 			archivePath,
-			...(icloud ? [icloud] : []),
+			...this.d.icloudFolders(),
+			...(await this.icloudHomeFolders()),
 		]);
 		if (refused) throw new NeoError("INVALID", TAKEOUT_ERROR_TEXT[refused]);
 		const archive = await checkArchive(
@@ -452,8 +500,10 @@ export class TakeoutService {
 			);
 		const sameSource =
 			old !== null &&
-			locationPath(this.d.paths.roots, old.source) ===
-				locationPath(this.d.paths.roots, next.source);
+			(await locationPlace(this.d.paths, old.source).catch(() => null))
+				?.host ===
+				(await locationPlace(this.d.paths, next.source).catch(() => null))
+					?.host;
 		if (!sameArchive || !sameSource) {
 			await rm(join(this.d.stateDir, "survey.json"), { force: true });
 			this.d.store.patch({ survey: null });
@@ -486,10 +536,12 @@ export class TakeoutService {
 			{ ...this.d.paths, sandboxed: true },
 			settings.source,
 		).catch(invalid);
+		const who = await this.who();
 		return this.exclusive(async () => {
 			assertTakeoutFree(this.d.jobs, []);
 			const job = await this.d.jobs.start("takeout.survey", {
 				source: source.path,
+				...who,
 			});
 			return { jobId: job.id };
 		});
@@ -506,21 +558,93 @@ export class TakeoutService {
 			settings.archive,
 			settings.archiveId,
 		).catch(invalid);
-		const icloud = this.d.icloudPath();
 		const refused = overlapRefused([
 			source.path,
 			archive.path,
-			...(icloud ? [icloud] : []),
+			...this.d.icloudFolders(),
+			...(await this.icloudHomeFolders()),
 		]);
 		if (refused) throw new NeoError("INVALID", TAKEOUT_ERROR_TEXT[refused]);
+		// a copy in the home folder: this is where its disk can be looked at (the job unit cannot look into the home folder)
+		const disk = await archiveDisk(
+			this.d.paths,
+			settings.archive,
+			archive.path,
+		);
+		if (disk && disk.freeBytes < disk.reserveBytes) {
+			const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+			throw new NeoError(
+				"INVALID",
+				`${TAKEOUT_ERROR_TEXT.storage_full} The disk of the copy has ${gb(disk.freeBytes)} free and neod keeps ${gb(disk.reserveBytes)} free for itself.`,
+			);
+		}
+		const who = await this.who();
 		return this.exclusive(async () => {
 			assertTakeoutFree(this.d.jobs, [archive.path]);
 			const job = await this.d.jobs.start("takeout.import", {
 				source: source.path,
 				archive: archive.path,
 				root: rootOf(this.d.paths.roots, settings.archive),
+				...(takeoutPlace(settings.archive) === "home" && disk
+					? { reserveBytes: disk.reserveBytes }
+					: {}),
+				...who,
 			});
 			return { jobId: job.id };
+		});
+	}
+
+	// ---- who the worker is ----
+
+	/**
+	 * The job parameters that say who the worker is (nothing for neo; the login user with the group `neo-stacks` when the copy is
+	 * theirs). Every run of the import has the same one.
+	 */
+	private async who(): Promise<{ user?: string; groupAdd?: number[] }> {
+		const settings = this.need();
+		try {
+			return (await this.d.workerUser?.(settings.archive)) ?? {};
+		} catch (error) {
+			if (error instanceof RangeError)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The login user or the group neo-stacks is not known on this host, so the copy cannot be written for them.",
+				);
+			throw error;
+		}
+	}
+
+	/**
+	 * A repair (and taking one back) writes in the copy and in the iCloud archive, and one container is one user. An iCloud archive of
+	 * the old kind (one folder) is neod's own (`neo:neo-stacks`, group read only), so a copy that is the login user's cannot be
+	 * repaired with it: it is said before anything is changed, never half done. Reading it (the report, the preview, duplicates) is
+	 * fine. Until Takeout reads the new iCloud folders (the photo sources), the way out is a copy that neo writes.
+	 */
+	private async assertRepairCanWrite(): Promise<void> {
+		if (!(this.d.icloudArchive?.() ?? null)) return;
+		const who = await this.who();
+		if (who.user !== undefined)
+			throw new NeoError("CONFLICT", REPAIR_WRITES_TWO_OWNERS);
+	}
+
+	private whoIn(where: { user?: string; groupAdd?: number[] }): {
+		user?: string;
+		groupAdd?: number[];
+	} {
+		return {
+			...(where.user !== undefined ? { user: where.user } : {}),
+			...(where.groupAdd !== undefined ? { groupAdd: where.groupAdd } : {}),
+		};
+	}
+
+	/** The folders of the iCloud archive that are in the login user's home folder, as paths (named by the file helper). */
+	private async icloudHomeFolders(): Promise<string[]> {
+		const names = this.d.icloudHomeFolders?.() ?? [];
+		if (names.length === 0 || !this.d.paths.home) return [];
+		const base = (await this.d.paths.home.targets.home()).path;
+		return names.map((folder) => {
+			const path = join(base, folder);
+			return this.d.paths.home?.hostPath?.(path) ?? path;
 		});
 	}
 
@@ -535,10 +659,12 @@ export class TakeoutService {
 			settings.archive,
 			settings.archiveId,
 		).catch(invalid);
+		const who = await this.who();
 		return this.exclusive(async () => {
 			assertTakeoutFree(this.d.jobs, [archive.path]);
 			const job = await this.d.jobs.start("takeout.audit", {
 				archive: archive.path,
+				...who,
 			});
 			return { jobId: job.id };
 		});
@@ -549,9 +675,11 @@ export class TakeoutService {
 	/** What a repair needs to start: the checked folders, the report it is made from, and nothing running. */
 	private async repairInputs(): Promise<{
 		archive: string;
-		root: string;
+		root: string | null;
 		icloud: string;
 		icloudRoot: string;
+		user?: string;
+		groupAdd?: number[];
 	}> {
 		const settings = this.need();
 		if (!settings.archiveId)
@@ -570,6 +698,7 @@ export class TakeoutService {
 			root: rootOf(this.d.paths.roots, settings.archive),
 			icloud: icloud.path,
 			icloudRoot: icloud.root ?? icloud.path,
+			...(await this.who()),
 		};
 	}
 
@@ -589,6 +718,7 @@ export class TakeoutService {
 				archive: where.archive,
 				icloud: where.icloud,
 				options,
+				...this.whoIn(where),
 			});
 			return { jobId: job.id };
 		});
@@ -615,6 +745,7 @@ export class TakeoutService {
 		applyId: string;
 	}> {
 		const { planId, digest, first20 } = TakeoutApplyInput.parse(input);
+		await this.assertRepairCanWrite();
 		const blocked = this.repairBlocked();
 		if (blocked) throw new NeoError("CONFLICT", blocked);
 		const where = await this.repairInputs();
@@ -671,8 +802,15 @@ export class TakeoutService {
 			assertTakeoutFree(this.d.jobs, [where.archive, where.icloud], {
 				icloud: true,
 			});
+			// a copy in the home folder: this is where its disk can be looked at (the unit cannot), and the sidecars need room
+			const disk = await archiveDisk(
+				this.d.paths,
+				this.need().archive,
+				where.archive,
+			);
 			const job = await this.d.jobs.start("takeout.apply", {
 				...where,
+				...(disk ? { reserveBytes: disk.reserveBytes } : {}),
 				planId,
 				digest,
 				applyId,
@@ -756,6 +894,7 @@ export class TakeoutService {
 				"Close a damaged repair, or finish one without Immich: not both.",
 			);
 		// closing changes one row of neo's own index: it needs neither archive, and does not wait for iCloud
+		if (!close) await this.assertRepairCanWrite();
 		const where = close ? null : await this.repairInputs();
 		// iCloud is settled for the restore too: the iCloud worker must not write the sidecars while they are put back
 		if (!close) assertICloudSettled(this.d.icloudCopy?.(), false);
@@ -787,7 +926,10 @@ export class TakeoutService {
 		return this.exclusive(async () => {
 			if (close || !where) {
 				assertTakeoutFree(this.d.jobs, []);
-				const job = await this.d.jobs.start("takeout.close", { applyId });
+				const job = await this.d.jobs.start("takeout.close", {
+					applyId,
+					...(await this.who()),
+				});
 				return { jobId: job.id };
 			}
 			assertTakeoutFree(this.d.jobs, [where.archive, where.icloud], {
@@ -882,6 +1024,7 @@ export class TakeoutService {
 			const job = await this.d.jobs.start("takeout.duplicates", {
 				archive: where.archive,
 				icloud: where.icloud,
+				...this.whoIn(where),
 				...params,
 			});
 			return { jobId: job.id };
