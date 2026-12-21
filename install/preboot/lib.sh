@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034
 # Shared helpers of the preboot tools (neo-preboot, the system move, the in-place encryption). Sourced, never run.
 # docs/encrypted-state.md. It sources the conversion helpers (common.sh) from its own folder when the installer put a copy there
-# (stage 59: /usr/local/lib/neo/preboot/common.sh), otherwise from the source tree (install/tools/state-lock/common.sh).
+# (stage 80: /usr/local/lib/neo/preboot/common.sh), otherwise from the source tree (install/tools/state-lock/common.sh).
 #
 # The promises of common.sh hold for every tool that sources this file: only a block device the operator names, only Linux and root, no
 # stray test switches (NEO_CONV_* and NEO_PREBOOT_* are refused unless NEO_CONV_TESTING=1), typed confirmations that name the device, and a

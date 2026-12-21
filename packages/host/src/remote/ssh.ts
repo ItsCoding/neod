@@ -423,7 +423,7 @@ export interface SshFiles {
 }
 
 /** Overwrites with zeros, then removes (best effort on the overwrite). */
-async function shred(dir: string, files: string[]): Promise<void> {
+export async function shred(dir: string, files: string[]): Promise<void> {
 	for (const file of files) {
 		try {
 			const { size } = await stat(file);

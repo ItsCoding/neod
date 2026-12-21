@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { container, root } from "./helpers.js";
@@ -16,13 +17,28 @@ const env = () => ({
 	NEO_DEV_TARGET_SSH_PORT: SECOND_SSH_PORT,
 });
 
-/** Starts the second container (idempotent) and waits until its systemd is up. */
+/** Starts the second container (idempotent) and waits until its systemd is up. It gets a machine id of its own (see below). */
 export function startSecond(): void {
 	execFileSync("bash", [join(root, "install/dev-target/up.sh")], {
 		env: env(),
 		stdio: "inherit",
 		timeout: 600_000,
 	});
+	giveSecondOwnMachineId();
+}
+
+/**
+ * Both containers are made from one image and so start with the same /etc/machine-id (and the same D-Bus copy of it). To a box it
+ * is the same computer then: the panel refuses a box with its own machine id. A real second computer has its own id, so the
+ * second container gets a new random one.
+ */
+export function giveSecondOwnMachineId(): void {
+	const id = `${randomBytes(16).toString("hex")}\n`;
+	for (const file of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+		const r = runSecond(["tee", file], { input: id });
+		if (r.status !== 0)
+			throw new Error(`could not write ${file} in ${SECOND_NAME}: ${r.err}`);
+	}
 }
 
 /** Removes the second container. */

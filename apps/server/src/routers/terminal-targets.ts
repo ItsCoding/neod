@@ -16,17 +16,23 @@ export async function targetsOf(ctx: Context): Promise<TerminalTarget[]> {
 	const features = ctx.deps.config.features;
 	const machines = features.includes("terminal.vms");
 	const containers = features.includes("docker");
-	if (!machines && !containers) return [HOST];
+	// the boxes the panel runs (the driver lists one only while its terminal is switched on)
+	const boxes = ctx.services?.boxes !== undefined;
+	if (!machines && !containers && !boxes) return [HOST];
 	const listed = (await ctx.deps.host.terminal.targets?.()) ?? [HOST];
 	const unreachable = ctx.terminal?.unreachable();
 	return listed
 		.filter(
 			(target) =>
 				target.kind === "host" ||
-				(target.kind === "vm" ? machines : containers),
+				(target.kind === "vm"
+					? machines
+					: target.kind === "box"
+						? boxes
+						: containers),
 		)
 		.map((target) =>
-			target.kind === "vm" &&
+			(target.kind === "vm" || target.kind === "box") &&
 			target.state === "available" &&
 			unreachable?.has(target.id)
 				? { ...target, state: "unreachable" as const }

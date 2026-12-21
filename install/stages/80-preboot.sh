@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034
-# Stage 59: the unlock environment of the preboot disk encryption (docs/encrypted-state.md). The tools and the initramfs hook are installed on every
+# Stage 80: the unlock environment of the preboot disk encryption (docs/encrypted-state.md). The tools and the initramfs hook are installed on every
 # host; without /etc/neo/preboot.conf (written when a host is encrypted: the system move or the in-place encryption) the hook ends at once and
 # copies nothing, so a plain host's initramfs images are exactly what they were.
 #

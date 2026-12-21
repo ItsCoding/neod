@@ -1,5 +1,5 @@
 #!/bin/sh
-# initramfs-tools init-premount script of the unlock environment (installed by stage 59): the network, tailscaled on a tmpfs copy of its state,
+# initramfs-tools init-premount script of the unlock environment (installed by stage 80): the network, tailscaled on a tmpfs copy of its state,
 # dnsmasq for the house DNS. Runs after dropbear-initramfs' own premount (PREREQ), which also calls configure_networking: a second call is harmless.
 # Only a host with the unlock environment in its image has /neo-preboot: anywhere else this does nothing. POSIX sh (busybox ash).
 PREREQ="dropbear"

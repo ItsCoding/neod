@@ -19,6 +19,7 @@ import type { BackupService } from "./backups/engine.js";
 import type { ItemsService } from "./backups/items/service.js";
 import type { BackupScheduler } from "./backups/scheduler.js";
 import type { ServersService } from "./backups/servers/service.js";
+import type { BoxService } from "./boxes/service.js";
 import type { CatalogService } from "./catalog/service.js";
 import type { CatchUpGate } from "./catchup.js";
 import type { ApprovalService } from "./claude-view/approval/service.js";
@@ -268,6 +269,8 @@ export interface AppServices {
 	speedtest?: SpeedtestParts;
 	/** The Network app's LAN devices: discovery rounds, presence, names, Wake-on-LAN; present with the feature `activity`. */
 	lan?: LanParts;
+	/** The boxes (second servers) this panel runs and the adding of one; present with the feature `settings`. */
+	boxes?: BoxService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
 	processes?: ProcessesService;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
@@ -457,6 +460,8 @@ export interface AppDeps {
 	speedtest?: SpeedtestOptions;
 	/** The LAN module: the real host resolves names and pings; tests replace the timers and the lookups. */
 	lan?: LanOptions;
+	/** Boxes: where the packed release is, where the keys of the ssh transports are written, and a stand-in for ssh (tests, the mock box). */
+	boxes?: BoxesOptions;
 	/**
 	 * For the e2e specs on the mock host only (`main` sets it from `NEO_GEOIP_DIR` and `NEO_NETFLOWS_LEARNING_MS` when
 	 * `NEO_HOST=mock`): a folder with test GeoIP databases, and a learning period of seconds. A real host ignores both.
@@ -635,4 +640,24 @@ export function contextFor(
 			setCookie: (value) => void httpReply().header("set-cookie", value),
 		};
 	};
+}
+
+/** What `main` and the tests give the boxes module (see `boxes/wire.ts`). */
+export interface BoxesOptions {
+	/** `NEO_PACKAGES_DIR`; default `/opt/neo/packages`. */
+	packagesDir?: string;
+	/** Where the keys of the ssh transports live while they are in use; default a temporary folder. */
+	tmpDir?: string;
+	/** The release this server runs; default read from `<release>/VERSION`, else `config.version`. */
+	release?: string;
+	/** Another way to reach a box than ssh (the mock box runs the agent as a local child process). */
+	transportFor?: import("./boxes/service.js").BoxServiceDeps["transportFor"];
+	/** Dev mode (`NEO_MOCK_BOX=1`): one mock box whose agent runs as a child process with this entry, no ssh. */
+	mock?: { entry: string };
+	/** Waits and timers (tests). */
+	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
+	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */
+	update?: Partial<
+		NonNullable<import("./boxes/service.js").BoxServiceDeps["update"]>
+	>;
 }

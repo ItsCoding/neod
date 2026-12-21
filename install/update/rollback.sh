@@ -56,6 +56,14 @@ restore_file() {
 
 wait_for_neo() {
 	local port bind hosts host i
+	# A worker has no panel: it is back when the agent says it runs the release (the same check as after an update).
+	if update_is_worker; then
+		for i in $(seq 1 60); do
+			if update_agent_says "$RELEASE"; then return 0; fi
+			sleep 1
+		done
+		return 1
+	fi
 	port="$(sed -n 's/^NEO_PORT=//p' "$NEO_UPDATE_ENV" 2>/dev/null | tail -n 1)"
 	bind="$(sed -n 's/^NEO_BIND=//p' "$NEO_UPDATE_ENV" 2>/dev/null | tail -n 1)"
 	hosts=(127.0.0.1)
@@ -74,6 +82,8 @@ wait_for_neo() {
 # neo and what is PartOf it: stopping neo.service stops the power button service, the Drop socket and the Drop file process too,
 # and starting neo.service does not bring them back.
 start_neo() {
+	# a worker has no neo.service, and none of what is PartOf it
+	if update_is_worker; then return 0; fi
 	systemctl start neo.service || true
 	systemctl start --no-block neo-drop-files.service neo-drop-public.socket neo-power.service 2>/dev/null || true
 }
@@ -136,7 +146,7 @@ main() {
 
 	if [ "$AUTO" -eq 0 ]; then update_status "$RUN_ID" rollback running - "$RELEASE" -; fi
 	update_say "rollback to $RELEASE ($mode), run $RUN_ID"
-	if [ "$BOOT" -eq 0 ]; then systemctl stop neo.service; fi
+	if [ "$BOOT" -eq 0 ] && ! update_is_worker; then systemctl stop neo.service; fi
 
 	if [ "$mode" = with-db ]; then
 		update_say "restoring the database copy"

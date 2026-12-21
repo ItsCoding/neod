@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { TEST_BASH } from "./test-bash.js";
 
-// install/stages/59-preboot.sh on a fake root: the tools and the hook are installed everywhere, the encrypted-host part only with
+// install/stages/80-preboot.sh on a fake root: the tools and the hook are installed everywhere, the encrypted-host part only with
 // /etc/neo/preboot.conf, and a plain host's initramfs is not touched (the hook is dormant, dropbear-initramfs is not installed).
 
 const INSTALL = join(process.cwd(), "install");
@@ -56,7 +56,7 @@ function stage(
 	if (!dir) throw new Error("setup first");
 	const root = join(dir, "root");
 	const log = join(dir, "log");
-	const script = `${PRELUDE}\n. "$NEO_TEST_INSTALL/stages/59-preboot.sh"\n${opts.again ? `: >"$LOG"\n. "$NEO_TEST_INSTALL/stages/59-preboot.sh"\n` : ""}`;
+	const script = `${PRELUDE}\n. "$NEO_TEST_INSTALL/stages/80-preboot.sh"\n${opts.again ? `: >"$LOG"\n. "$NEO_TEST_INSTALL/stages/80-preboot.sh"\n` : ""}`;
 	const r = spawnSync(TEST_BASH, ["-c", script], {
 		encoding: "utf8",
 		env: {
@@ -91,7 +91,7 @@ const same = (root: string, installed: string, source: string) =>
 	readFileSync(join(root, installed), "utf8") ===
 	readFileSync(join(INSTALL, source), "utf8");
 
-describe("stage 59 on a host that is not encrypted", () => {
+describe("stage 80 on a host that is not encrypted", () => {
 	test("installs the tools, the hook, the boot scripts, the post-update check and the units", () => {
 		setup(false);
 		const r = stage();
@@ -184,7 +184,7 @@ describe("stage 59 on a host that is not encrypted", () => {
 	});
 });
 
-describe("stage 59 on an encrypted host", () => {
+describe("stage 80 on an encrypted host", () => {
 	test("installs dropbear-initramfs once, its options, the lean image setting, and enables the refresh units", () => {
 		setup(true);
 		const r = stage();

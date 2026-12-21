@@ -234,10 +234,188 @@ proc_status() {
 	awk -F':[ \t]*' -v key="$2" '$1 == key { print $2 }' "/proc/$1/status"
 }
 
+# ---- a worker (second box, stage 59) ----
+# Everything the worker role has to be, in one function so that the checks of the panel below stay as they are. A worker has no
+# neo.service and no panel, so the panel's checks (service, /healthz, hardening of the unit, Drop, gateway, ...) do not apply; what is
+# checked is what box 1 depends on: the way in (sshd, the two root-owned key files, the forced command), the agent's hello, libvirt, the
+# helper, jobs, the bridge, the update files, and that nothing of the panel is installed.
+
+# True when the file has no key line but the ones matching the pattern: at most $3 lines, at least $4. $1 file, $2 extended regex.
+worker_key_lines_ok() {
+	local lines count
+	lines="$(grep -Ev '^(#|$)' "$1" || true)"
+	count=0
+	if [ -n "$lines" ]; then count="$(printf '%s\n' "$lines" | wc -l)"; fi
+	[ "$count" -le "$3" ] && [ "$count" -ge "$4" ] || return 1
+	[ -z "$lines" ] || ! printf '%s\n' "$lines" | grep -Evq "$2"
+}
+worker_agent_key_re='^restrict,from="[0-9A-Fa-f.:,]+" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} '"$NEO_AGENT_KEY_COMMENT"'$'
+worker_terminal_key_re='^'"$NEO_BOX_TERMINAL_OPTIONS"',from="[0-9A-Fa-f.:,]+" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} '"$NEO_BOX_TERMINAL_COMMENT"'$'
+# What sshd applies to neo from box 1's address (the first one of agent.keys), as `sshd -T` prints it.
+worker_sshd_for_neo() {
+	local from
+	from="$(neo_agent_keys_installed_from)"
+	[ -n "$from" ] || return 1
+	"$(command -v sshd || echo /usr/sbin/sshd)" -T -C "user=$NEO_USER,host=localhost,addr=${from%%,*}"
+}
+worker_sshd_applies() {
+	local settings want
+	settings="$(worker_sshd_for_neo)" || return 1
+	for want in "authorizedkeysfile $NEO_AGENT_KEYS" "forcecommand $NEO_AGENT_BIN" 'permittty no' 'passwordauthentication no' 'kbdinteractiveauthentication no' \
+		'allowtcpforwarding no' 'allowagentforwarding no' 'allowstreamlocalforwarding no' 'x11forwarding no' 'permittunnel no' 'pubkeyauthentication yes'; do
+		grep -qxi "$want" <<<"$settings" || {
+			printf 'sshd does not apply "%s" to %s\n' "$want" "$NEO_USER" >&2
+			return 1
+		}
+	done
+}
+# A locked account (neo has no password) only logs in with a key when sshd runs PAM.
+worker_sshd_uses_pam() {
+	local settings
+	# not `sshd -T | grep -q`: grep ends early, sshd gets SIGPIPE and pipefail fails the check
+	settings="$(worker_sshd_for_neo)" || return 1
+	grep -qxi 'usepam yes' <<<"$settings"
+}
+worker_sshd_terminal_key() {
+	local login settings
+	login="$(env_get "$NEO_ENV_FILE" NEO_LOGIN_USER)"
+	[ -n "$login" ] || return 1
+	settings="$("$(command -v sshd || echo /usr/sbin/sshd)" -T -C "user=$login,host=localhost,addr=127.0.0.1")" || return 1
+	grep -i '^authorizedkeysfile ' <<<"$settings" | grep -qF "$NEO_TERMINAL_KEYS"
+}
+# neo cannot write what lets box 1 in: the files, the folder, the drop-in.
+worker_neo_cannot_write() {
+	local path
+	for path in "$NEO_SSH_DIR" "$NEO_AGENT_KEYS" "$NEO_TERMINAL_KEYS" "$NEO_AGENT_SSHD_DROPIN" "$NEO_AGENT_BIN" "$NEO_OPT/bin"; do
+		if setsid --wait runuser -u "$NEO_USER" -- test -w "$path"; then
+			printf '%s is writable by %s\n' "$path" "$NEO_USER" >&2
+			return 1
+		fi
+	done
+}
+neo_password_locked() {
+	[ "$(passwd -S "$NEO_USER" | awk '{ print $2 }')" = L ]
+}
+# The agent's hello, with the command sshd forces for neo (not a guess at the path), started as neo, stdin closed.
+worker_agent_hello() {
+	local settings cmd out version
+	settings="$(worker_sshd_for_neo)" || return 1
+	cmd="$(awk '$1 == "forcecommand" { $1 = ""; sub(/^ /, ""); print }' <<<"$settings")"
+	[ "$cmd" = "$NEO_AGENT_BIN" ] || return 1
+	version="$(tr -d '\n' <"$NEO_OPT/current/VERSION")"
+	out="$(setsid --wait runuser -u "$NEO_USER" -- timeout 20 /bin/sh -c "$cmd" </dev/null 2>/dev/null | head -n 1 || true)"
+	[[ "$out" == '{'*'"v":1'* ]] && [[ "$out" == *'"role":"worker"'* ]] && [[ "$out" == *'"release":"'"$version"'"'* ]]
+}
+worker_libvirt_pool_ok() {
+	local info
+	info="$(setsid --wait runuser -u "$NEO_USER" -- virsh -c qemu:///system pool-info --pool "$1")" || return 1
+	grep -Eq '^State:[[:space:]]+running' <<<"$info" && grep -Eq '^Autostart:[[:space:]]+yes' <<<"$info"
+}
+worker_neo_groups_have_libvirt() {
+	local groups
+	groups=" $(id -nG "$NEO_USER") "
+	[[ "$groups" == *" libvirt "* && "$groups" == *" libvirt-qemu "* ]]
+}
+worker_helper_answers_neo() {
+	local request='{"v":1,"id":"verify","op":"helper.ping","args":{}}' script
+	script='const s=require("node:net").connect(process.argv[1]);let b="";s.on("data",d=>{b+=d;if(b.includes("\n")){console.log(b);process.exit(0)}});s.on("error",()=>process.exit(1));s.write(process.argv[2]+"\n");setTimeout(()=>process.exit(1),15000)'
+	setsid --wait runuser -u "$NEO_USER" -- timeout 20 "$NEO_OPT/node/bin/node" -e "$script" "$NEO_HELPER_RUN/helper.sock" "$request" | grep -q '"ok":true'
+}
+# The units and files of the panel: none of them exists on a worker.
+worker_panel_leftovers() {
+	local pattern found=0 file
+	for pattern in neo.service 'neo-caddy*' 'neo-dns-*' 'neo-drop-*' 'neo-cloudflared*' 'neo-flows-*' neo-power.service 'neo-unlock-*' neo-state-*; do
+		for file in "$NEO_SYSTEMD_DIR"/$pattern; do
+			[ -e "$file" ] || continue
+			printf 'found %s\n' "$file" >&2
+			found=1
+		done
+	done
+	[ "$found" -eq 0 ]
+}
+verify_worker() {
+	local version
+	version="$(tr -d '\n' <"$NEO_OPT/current/VERSION")"
+	info "role: worker (second box); the panel's checks do not apply"
+	check "the role is recorded: NEO_ROLE=worker in neo.env" "$NEO_ENV_FILE has no NEO_ROLE=worker" test "$(env_get "$NEO_ENV_FILE" NEO_ROLE)" = worker
+	check "release link points into /opt/neo/releases" "current is not a link to releases/<version>" test "$(readlink "$NEO_OPT/current")" = "releases/$version"
+	check "node is the one of the current release" "$NEO_OPT/node must be a link to current/node, and current/node a link to a Node folder that runs" node_follows_release
+	check "the release's agent is there" "$NEO_OPT/current/app/dist/agent/main.js is missing" test -f "$NEO_OPT/current/app/dist/agent/main.js"
+	check "the packed copy of this release is in $NEO_PACKAGES_DIR (root's, readable)" "neo-$version-linux-*.tar.gz or its .sha256 is missing" \
+		bash -c "set -e; f=\$(ls $NEO_PACKAGES_DIR/neo-$version-linux-*.tar.gz); [ -f \"\$f.sha256\" ]; [ \"\$(stat -c '%a %U:%G' \"\$f\")\" = '644 root:root' ]; cd $NEO_PACKAGES_DIR; sha256sum -c --status \"\$f.sha256\""
+
+	check "/opt/neo is root-owned 0755" "wrong mode or owner" mode_is "$NEO_OPT" 755 root:root
+	check "/var/lib/neo is 0750 neo:neo" "wrong mode or owner" mode_is "$NEO_STATE" 750 "$NEO_USER:$NEO_USER"
+	check "/etc/neo is 0751 root:neo (the login user's terminal key is read from /etc/neo/ssh)" "wrong mode or owner" mode_is "$NEO_ETC" 751 "root:$NEO_USER"
+	check "neo.env is 0640 root:neo" "wrong mode or owner" mode_is "$NEO_ENV_FILE" 640 "root:$NEO_USER"
+
+	# The neo user: a locked password, /bin/sh only because sshd needs a shell for the forced command, nothing else.
+	check "neo has the shell /bin/sh (a worker only: sshd needs a shell for the forced command)" "the shell of neo is not /bin/sh" test "$(getent passwd "$NEO_USER" | cut -d: -f7)" = /bin/sh
+	check "neo's password is locked" "passwd -S neo does not say L" neo_password_locked
+	check "neo is in no privileged group (sudo, docker, ...)" "neo is in: $(id -nG "$NEO_USER")" no_privileged_groups
+	check "neo has no sudoers entry" "sudoers mentions neo" no_sudoers_entry
+
+	# The way in for box 1.
+	check "$NEO_SSH_DIR is 0755 root:root" "missing, or wrong mode or owner" mode_is "$NEO_SSH_DIR" 755 root:root
+	check "agent.keys is 0644 root:root" "missing, or wrong mode or owner" mode_is "$NEO_AGENT_KEYS" 644 root:root
+	check "agent.keys has exactly one line: restrict, from= box 1, one ed25519 key" "the file has another line, or none" worker_key_lines_ok "$NEO_AGENT_KEYS" "$worker_agent_key_re" 1 1
+	check "terminal.keys is 0644 root:root" "missing, or wrong mode or owner" mode_is "$NEO_TERMINAL_KEYS" 644 root:root
+	check "terminal.keys has no line, or one: restrict,pty,port-forwarding, from= box 1, one ed25519 key" "the file has another line" worker_key_lines_ok "$NEO_TERMINAL_KEYS" "$worker_terminal_key_re" 1 0
+	check "the sshd drop-in is 0644 root:root" "$NEO_AGENT_SSHD_DROPIN is missing, or has the wrong mode or owner" mode_is "$NEO_AGENT_SSHD_DROPIN" 644 root:root
+	check "the forced command $NEO_AGENT_BIN is 0755 root:root in a root folder" "missing, or wrong mode or owner" bash -c "[ \"\$(stat -c '%a %U:%G' $NEO_AGENT_BIN)\" = '755 root:root' ] && [ \"\$(stat -c '%a %U:%G' $NEO_OPT/bin)\" = '755 root:root' ]"
+	check "neo cannot write the key files, the drop-in or the forced command" "see above" worker_neo_cannot_write
+	check "sshd is active" "ssh.service is not running" systemctl is-active --quiet ssh.service
+	check "sshd starts at boot" "ssh.service is not enabled" systemctl is-enabled --quiet ssh.service
+	check "sshd applies the worker rules to neo from box 1's address (agent.keys only, forced command, no tty, no forwarding, no password)" "see above (sshd -T -C user=neo,host=localhost,addr=<box 1>)" worker_sshd_applies
+	check "sshd runs PAM (a locked account logs in with a key only then)" "UsePAM is off" worker_sshd_uses_pam
+	check "sshd reads terminal.keys for the login user" "the login user's AuthorizedKeysFile does not list $NEO_TERMINAL_KEYS" worker_sshd_terminal_key
+	check "the agent answers with its hello (protocol 1, role worker, release $version), started as sshd starts it" "the forced command did not print the hello of release $version as its first line (run it as neo: $NEO_AGENT_BIN)" worker_agent_hello
+	check "tmux is installed" "tmux is not on the PATH" command -v tmux
+	check "tmux.conf is 0644 root:root" "$NEO_TMUX_CONF is missing, or has the wrong mode or owner" mode_is "$NEO_TMUX_CONF" 644 root:root
+
+	# What the agent works with: libvirt, neo-helper, jobs, the bridge, the update files.
+	check "libvirtd is active" "libvirtd.service is not running" systemctl is-active --quiet libvirtd.service
+	check "libvirtd starts at boot" "libvirtd.service is not enabled" unit_enabled libvirtd.service
+	check "neo is in the groups libvirt and libvirt-qemu" "id -nG neo: $(id -nG "$NEO_USER")" worker_neo_groups_have_libvirt
+	check "pool $NEO_POOL_VMS is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_VMS as neo" worker_libvirt_pool_ok "$NEO_POOL_VMS"
+	check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" worker_libvirt_pool_ok "$NEO_POOL_ISO"
+	if [ -c /dev/kvm ]; then
+		pass "KVM available"
+	elif [ "$(env_get "$NEO_ENV_FILE" NEO_VM_ACCEL)" = tcg ]; then
+		warn_check "no KVM: VMs run under TCG (test host only)"
+	else
+		fail "KVM" "/dev/kvm is missing and NEO_VM_ACCEL is not tcg"
+	fi
+	check "neo-helper.socket is active" "neo-helper.socket is not listening" systemctl is-active --quiet neo-helper.socket
+	check "neo-helper.socket starts at boot" "neo-helper.socket is not enabled" unit_enabled neo-helper.socket
+	check "the neo user gets an answer from neo-helper" "a helper.ping from the neo user failed (journalctl -u neo-helper)" worker_helper_answers_neo
+	check "polkit rule is 0644 root:root" "$NEO_POLKIT_RULE is missing, or has the wrong mode or owner" mode_is "$NEO_POLKIT_RULE" 644 root:root
+	check "jobs directory is 0700 neo:neo" "$NEO_JOBS_DIR is missing, or has the wrong mode or owner" mode_is "$NEO_JOBS_DIR" 700 "$NEO_USER:$NEO_USER"
+	if [ "$(env_get "$NEO_ENV_FILE" NEO_BRIDGE)" = br0 ]; then
+		check "br0 exists" "no bridge named br0" test -d /sys/class/net/br0/bridge
+		check "br0 has an IPv4 address" "br0 has no IPv4 address" bash -c "[ -n \"\$(ip -4 -o addr show dev br0)\" ]"
+	else
+		info "no br0: VMs can use NAT only"
+	fi
+	check "/var/lib/neo-update is 0755 root:root" "wrong mode or owner (stage 78 makes it)" mode_is /var/lib/neo-update 755 root:root
+	check "the update scripts in /usr/local/lib/neo/update are 0755 root:root" "a script is missing, or has the wrong mode or owner" \
+		bash -c "for f in run.sh rollback.sh lib.sh; do [ \"\$(stat -c '%a %U:%G' /usr/local/lib/neo/update/\$f)\" = '755 root:root' ] || exit 1; done"
+	check "neo.service and the units of the panel (gateway, DNS, Drop, cloudflared, flows) do not exist" "see above" worker_panel_leftovers
+}
+
 [ "$(id -u)" -eq 0 ] || {
 	echo "run verify.sh as root" >&2
 	exit 2
 }
+
+# A worker is checked by its own list and ends here.
+if neo_is_worker; then
+	verify_worker
+	echo
+	printf 'verify: %d passed, %d failed\n' "$PASSED" "$FAILED"
+	[ "$FAILED" -eq 0 ]
+	exit $?
+fi
 
 expected_version="$(tr -d '\n' <"$NEO_OPT/current/VERSION")"
 check "service is active" "neo.service is not running" systemctl is-active --quiet neo.service
@@ -1232,7 +1410,7 @@ else
 	info "state lock: not configured (the encrypted state volume is not in use)"
 fi
 
-# ---- the preboot unlock environment (stage 59): the tools and the initramfs hook are always installed; they do nothing without /etc/neo/preboot.conf ----
+# ---- the preboot unlock environment (stage 80): the tools and the initramfs hook are always installed; they do nothing without /etc/neo/preboot.conf ----
 preboot_tools_installed() {
 	local f
 	for f in /usr/local/lib/neo/preboot/lib.sh /usr/local/lib/neo/preboot/common.sh /usr/local/lib/neo/preboot/allow-list.txt \

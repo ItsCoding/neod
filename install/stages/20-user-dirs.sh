@@ -7,6 +7,20 @@ fi
 
 install -d -m 0755 -o root -g root "$NEO_OPT" "$NEO_OPT/releases"
 install -d -m 0750 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE"
+# A worker (second box) has no panel settings, no Notes folder and no catalog: its neo.env holds the host mode and the role, which is
+# written once. /etc/neo is 0751 there: the login user's terminal key lives in /etc/neo/ssh and sshd reads it as that user, so the folder
+# must be passable (not listable) for everyone; neo.env itself stays 0640 root:neo.
+if neo_is_worker; then
+	install -d -m 0751 -o root -g "$NEO_USER" "$NEO_ETC"
+	if [ ! -e "$NEO_ENV_FILE" ]; then
+		install -m 0640 -o root -g "$NEO_USER" /dev/null "$NEO_ENV_FILE"
+	fi
+	env_add_missing "$NEO_ENV_FILE" NEO_HOST real
+	env_add_missing "$NEO_ENV_FILE" NEO_ROLE worker
+	chown root:"$NEO_USER" "$NEO_ENV_FILE"
+	chmod 0640 "$NEO_ENV_FILE"
+	return 0
+fi
 install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/catalog"
 install -d -m 0750 -o root -g "$NEO_USER" "$NEO_ETC"
 # The mount point of the Notes folder of a NAS share (neo-helper mounts onto it as root, so it is root's, not neo's, and it must

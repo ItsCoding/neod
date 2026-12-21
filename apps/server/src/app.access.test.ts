@@ -1,6 +1,16 @@
 import { randomBytes } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHost } from "@neo/host";
 import {
 	CONFIRM_MESSAGE,
@@ -23,6 +33,7 @@ import { openDb } from "./db/open.js";
 import { audit } from "./db/schema.js";
 import { appRouter } from "./routers/index.js";
 
+const AGENT = fileURLToPath(new URL("../dist/agent/main.js", import.meta.url));
 const ORIGIN = "https://neo.test";
 const PASSWORD = "correct horse battery";
 const T0 = 1_800_000_000_000;
@@ -56,6 +67,7 @@ async function setup(
 	features: FeatureId[] = ["home", "terminal", "docker"],
 	extraConfig: { mockNetworkHeader?: boolean } = {},
 	services: Parameters<typeof createApp>[0]["services"] = undefined,
+	boxes: Parameters<typeof createApp>[0]["boxes"] = undefined,
 ) {
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -73,6 +85,7 @@ async function setup(
 		clock: () => clock.now,
 		terminal: { peerAddress: (_request: IncomingMessage) => peer },
 		...(services ? { services } : {}),
+		...(boxes ? { boxes } : {}),
 		config: {
 			origins: [ORIGIN],
 			features,
@@ -575,6 +588,74 @@ describe("WebSocket upgrades", () => {
 		);
 		expect(await upgrade(port, `/ws/terminal/${id}`, t.cookie)).toBe(403);
 	});
+
+	test.skipIf(!existsSync(AGENT))(
+		"a session on a box is the host terminal's on the socket and the paste route: the shells level does not open it",
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), "neo-access-box-"));
+			cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+			mkdirSync(join(dir, "packages"));
+			for (const arch of ["amd64", "arm64"])
+				writeFileSync(
+					join(dir, "packages", `neo-1.0.0-linux-${arch}.tar.gz`),
+					"pretend",
+				);
+			const t = await setup(["home", "terminal", "settings"], {}, undefined, {
+				packagesDir: join(dir, "packages"),
+				tmpDir: join(dir, "tmp"),
+				release: "1.0.0",
+				mock: { entry: AGENT },
+			});
+			const port = await listening(t);
+			const BOX = "box-00000b02";
+			for (let i = 0; i < 100; i++) {
+				const boxes = (await t.call("boxes.list", undefined, true)).json()
+					.result.data as Array<{ link: string }>;
+				if (boxes[1]?.link === "online") break;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			const created = await t.call("terminal.sessions.create", { target: BOX });
+			expect(created.statusCode, created.body).toBe(200);
+			const id = created.json().result.data.id as string;
+			expect(await upgrade(port, `/ws/terminal/${id}`, t.cookie)).toBe("open");
+
+			// Tailscale may use shells, not the host's terminal
+			const policy = structuredClone(BASE);
+			policy.levels.shells.tailscale = "full";
+			writePolicy(t.db, policy, "owner", T0);
+			t.from(TAILSCALE);
+			const paste = () =>
+				t.app.inject({
+					method: "POST",
+					url: `/api/terminal/${id}/paste?device=11111111-1111-4111-8111-111111111111&name=a.png`,
+					headers: {
+						origin: ORIGIN,
+						cookie: t.cookie,
+						"x-neo-csrf": t.csrf,
+						"content-type": "application/octet-stream",
+					},
+					payload: Buffer.from([1, 2, 3]),
+				});
+			expect(await upgrade(port, `/ws/terminal/${id}`, t.cookie)).toBe(403);
+			expect(t.actions()).toContain("access.refused hostTerminal change");
+			const refused = await paste();
+			expect(refused.statusCode).toBe(403);
+			expect(refused.json().error).toBe(
+				"Host terminal is view only from Tailscale. Changes need your LAN.",
+			);
+			// a query that names another target decides nothing
+			expect(
+				await upgrade(port, `/ws/terminal/${id}?target=vm-1`, t.cookie),
+			).toBe(403);
+
+			// with the host terminal raised the same requests pass the gate (the paste is then refused for its own reasons)
+			policy.levels.hostTerminal.tailscale = "full";
+			writePolicy(t.db, policy, "owner", T0);
+			expect(await upgrade(port, `/ws/terminal/${id}`, t.cookie)).toBe("open");
+			expect(String((await paste()).body)).not.toMatch(/view only/);
+		},
+		30_000,
+	);
 
 	test("terminal.targets.list labels a container that can reach the host (information only); the level is the host terminal's either way", async () => {
 		const t = await setup();

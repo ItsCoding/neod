@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# neo-preboot: the command of the preboot disk encryption (docs/encrypted-state.md). Installed by stage 59 as /usr/local/sbin/neo-preboot.
+# neo-preboot: the command of the preboot disk encryption (docs/encrypted-state.md). Installed by stage 80 as /usr/local/sbin/neo-preboot.
 #
 #   neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-file FILE] [--wait-minutes N] [--check]
 #       the inputs of the unlock environment on a host that runs normally: the login user's ssh keys (each forced into the unlock menu), net.env and the
@@ -17,7 +17,7 @@
 # (the Tailscale auth key) is read from a file, never from argv or the environment.
 set -euo pipefail
 
-# resolve a symlink to this script (stage 59 links /usr/local/sbin/neo-preboot to the installed copy)
+# resolve a symlink to this script (stage 80 links /usr/local/sbin/neo-preboot to the installed copy)
 self="${BASH_SOURCE[0]}"
 while [ -L "$self" ]; do
 	target="$(readlink "$self")"

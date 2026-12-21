@@ -108,6 +108,7 @@ describe.skipIf(skipRealHost)("release tarball (arm64)", () => {
 			"caddy/caddy",
 			"app/dist/helper/main.js",
 			"app/dist/power/main.js",
+			"app/dist/agent/main.js",
 			"app/dist/power/button.js",
 			"install/stages/61-power.sh",
 			"install/units/neo-power.service",

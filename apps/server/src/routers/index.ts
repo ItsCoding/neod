@@ -8,6 +8,7 @@ import { attentionRouter } from "./attention.js";
 import { authRouter } from "./auth.js";
 import { autoUpdateRouter } from "./auto-update.js";
 import { backupsRouter } from "./backups.js";
+import { boxesRouter } from "./boxes.js";
 import { catalogRouter } from "./catalog.js";
 import { claudeBridgeRouter } from "./claude-bridge.js";
 import { cloudflareRouter } from "./cloudflare.js";
@@ -60,6 +61,7 @@ export const appRouter = router({
 	autoUpdate: autoUpdateRouter,
 	// `backups.docker` (4.4) is mounted inside the backups router, next to the VM backups of 2c.
 	backups: backupsRouter,
+	boxes: boxesRouter,
 	catalog: catalogRouter,
 	cloudflare: cloudflareRouter,
 	connectivity: connectivityRouter,

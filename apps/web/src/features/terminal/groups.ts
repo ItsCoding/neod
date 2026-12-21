@@ -7,7 +7,7 @@ export type SessionGroup = {
 	/** The target id. */
 	id: string;
 	label: string;
-	kind: "host" | "vm" | "container";
+	kind: "host" | "vm" | "container" | "box";
 	state: GroupState;
 	/** Newest activity first. */
 	sessions: TerminalSession[];

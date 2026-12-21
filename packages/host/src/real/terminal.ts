@@ -22,15 +22,18 @@ import {
 import type {
 	AttachOptions,
 	HostSshIdentity,
+	PinnedSshTarget,
 	PtyAttachment,
 	RemoteExit,
 	RemoteSession,
+	ResolvedTerminalTarget,
 	TerminalDriver,
 	TerminalSpec,
 	TerminalTargetResolver,
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
 import { remoteCommand } from "../quote.js";
+import { makeSshFiles, parseHostKey, sshOptions } from "../remote/ssh.js";
 import {
 	collectBytes,
 	collectScript,
@@ -97,6 +100,8 @@ export interface RealTerminalOptions {
 	spawnPty?: typeof spawn;
 	/** Starts a command with pipes (the paste upload feeds its standard input). Defaults to `child_process.spawn`; a seam for tests. */
 	spawnProcess?: (file: string, args: string[]) => ChildProcess;
+	/** Where the key files of a box's terminal are made (a private folder inside); `RUNTIME_DIRECTORY`, else the temp folder. */
+	pinnedKeyDir?: string;
 }
 
 const execFileResult = (file: string, args: string[]): Promise<ExecResult> =>
@@ -129,12 +134,19 @@ interface Endpoint {
 	alias: string | null;
 	tmux: string[];
 	vm: boolean;
+	/** A box: reached with its own key and its pinned host key (see `ResolvedTerminalTarget.pinned`). */
+	pinned?: PinnedSshTarget;
 	/** The terminal target id of a machine (what the resolver knows it by). */
 	target?: string;
 }
 
 /** Where `sshArgs` connects: the address, the account and the name the host key is trusted under. */
-export type SshEndpoint = Pick<Endpoint, "host" | "port" | "user" | "alias">;
+export type SshEndpoint = Pick<Endpoint, "host" | "port" | "user" | "alias"> & {
+	/** A box: ssh trusts this host key and no other (the fixed strict options of `sshOptions`). */
+	pinned?: Pick<PinnedSshTarget, "hostKey">;
+};
+
+const BOX_ADDRESS = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/;
 
 /**
  * The arguments of one `ssh` call with the vault's key (shared with the host shell, `host-exec.ts`): no ssh config, the one key,
@@ -151,6 +163,20 @@ export function sshArgs(
 	/** A long transfer: a dead connection is noticed within about a minute instead of never. */
 	keepAlive = false,
 ): string[] {
+	if (ep.pinned) {
+		// A box: the options of every ssh call to another server (remote/ssh.ts): strict host key checking against the one line of
+		// the known_hosts file, no agent, no forwarding. `--` keeps the address from being read as an option.
+		return [
+			...sshOptions({ port: ep.port, hostKey: ep.pinned.hostKey }, files),
+			...(tty ? ["-tt"] : []),
+			...extra,
+			"-l",
+			ep.user,
+			"--",
+			ep.host,
+			...(remote === undefined ? [] : [remote]),
+		];
+	}
 	return [
 		...(tty ? ["-tt"] : []),
 		// Neither a user nor a system ssh config: only what is listed here.
@@ -221,6 +247,7 @@ export function createRealTerminal(
 			};
 		if (!resolver) throw new Error(`unknown terminal target: ${targetId}`);
 		const at = await resolver.resolve(targetId);
+		if (at.pinned) return boxEndpoint(at, at.pinned, targetId);
 		return {
 			host: at.host,
 			port: at.port,
@@ -232,13 +259,82 @@ export function createRealTerminal(
 		};
 	}
 
+	/**
+	 * A box: everything the resolver says is checked again before a key file is written or ssh runs (the address and the account go
+	 * into `ssh -l user -- address`, the host key into known_hosts). The box has the host's tmux settings, not a VM's.
+	 */
+	function boxEndpoint(
+		at: ResolvedTerminalTarget,
+		pinned: PinnedSshTarget,
+		targetId: string,
+	): Endpoint {
+		const hostKey = parseHostKey(pinned.hostKey);
+		if (
+			!BOX_ADDRESS.test(at.host) ||
+			!LOGIN_USER.test(at.user) ||
+			!Number.isInteger(at.port) ||
+			at.port < 1 ||
+			at.port > 65535 ||
+			!hostKey ||
+			pinned.privateKey.trim() === "" ||
+			pinned.privateKey.includes("\0")
+		)
+			throw new NeoError("INVALID", "The box has settings ssh cannot use");
+		return {
+			host: at.host,
+			port: at.port,
+			user: at.user,
+			alias: null,
+			tmux: tmuxWords(HOST_TMUX_CONF),
+			vm: false,
+			pinned: { privateKey: pinned.privateKey, hostKey: hostKey.key },
+			target: targetId,
+		};
+	}
+
+	/** Boxes take terminal sessions and pasted files only: no script, no transcript, no forward and no command of the file browser. */
+	async function machineEndpointOf(
+		targetId: string | undefined,
+	): Promise<Endpoint> {
+		const ep = await endpointOf(targetId);
+		if (ep.pinned)
+			throw new NeoError(
+				"INVALID",
+				"That is not available on a box, only its terminal",
+			);
+		return ep;
+	}
+
 	/** The name known_hosts entries use: the alias when there is one. */
 	const trustName = (ep: Endpoint) => ep.alias ?? ep.host;
-	const openIdentity = (ep: Endpoint) =>
-		identity.open({ host: trustName(ep), port: ep.port, user: ep.user });
+	const openIdentity = (
+		ep: Endpoint,
+	): Promise<{
+		keyFile: string;
+		knownHostsFile: string;
+		dispose(): Promise<void>;
+	}> =>
+		ep.pinned
+			? // a box has its own key and its own pin: the vault's key and trusted hosts are not involved
+				makeSshFiles(
+					{
+						address: ep.host,
+						port: ep.port,
+						hostKey: ep.pinned.hostKey,
+						privateKey: ep.pinned.privateKey,
+					},
+					options.pinnedKeyDir,
+				)
+			: identity.open({ host: trustName(ep), port: ep.port, user: ep.user });
 
 	/** What `ssh` itself failing (exit 255: connection, authentication or the pinned host key) is told as. */
 	function sshFailure(ep: Endpoint, stderr: string): Error {
+		// A box's key is pinned too, and nothing is ever trusted for the first time here: ssh refuses another key, and it is said so.
+		if (ep.pinned && HOST_KEY_CHANGED.test(stderr))
+			return new NeoError(
+				"CONFLICT",
+				"ssh to the box failed: its host key is not the one that was pinned. Remove the box in Settings and add it again if this is expected",
+			);
 		// A machine's key is pinned: a changed one is refused by ssh itself, and said so (never trusted silently).
 		if (ep.vm && HOST_KEY_CHANGED.test(stderr))
 			return new NeoError(
@@ -251,6 +347,8 @@ export function createRealTerminal(
 			.trim()
 			.split("\n")[0]
 			?.slice(0, 200);
+		if (ep.pinned)
+			return new NeoError("UNAVAILABLE", `ssh to the box failed: ${said}`);
 		if (ep.vm)
 			return new NeoError("UNAVAILABLE", `ssh to the machine failed: ${said}`);
 		return new Error(`ssh to localhost failed: ${said}`);
@@ -440,7 +538,7 @@ export function createRealTerminal(
 		target: string,
 		forwardOptions: string[],
 	): Promise<Tunnel> {
-		const ep = await endpointOf(target);
+		const ep = await machineEndpointOf(target);
 		const files = await openIdentity(ep);
 		let child: ChildProcess;
 		try {
@@ -673,7 +771,7 @@ export function createRealTerminal(
 		},
 
 		async runScript(run) {
-			const ep = await endpointOf(run.target);
+			const ep = await machineEndpointOf(run.target);
 			const files = await openIdentity(ep);
 			try {
 				const remote = remoteCommand(
@@ -700,7 +798,7 @@ export function createRealTerminal(
 
 		async readClaudeTranscript(read) {
 			checkClaudeRead(read);
-			const ep = await endpointOf(read.target);
+			const ep = await machineEndpointOf(read.target);
 			const files = await openIdentity(ep);
 			try {
 				const remote = remoteCommand(
@@ -768,7 +866,7 @@ export function createRealTerminal(
 					"A command runs on a machine, not the host",
 				);
 			}
-			const ep = await endpointOf(target);
+			const ep = await machineEndpointOf(target);
 			const files = await openIdentity(ep);
 			let child: ChildProcess;
 			try {

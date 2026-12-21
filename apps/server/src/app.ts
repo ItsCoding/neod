@@ -98,6 +98,9 @@ import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
+import { isBoxSetupPostPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { BoxTerminalTargets, TerminalResolvers } from "./boxes/terminal.js";
+import { createBoxes } from "./boxes/wire.js";
 import {
 	activeSources,
 	checkoutIcons,
@@ -384,13 +387,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const terminalOn = config.features.includes("terminal");
 	// The machines come later; sessions on a machine need to know its account by then.
 	let terminalTargets: TerminalTargets | undefined;
+	// The boxes come later too: a box is a terminal target by its id, with its own account.
+	let boxTerminal: BoxTerminalTargets | undefined;
 	const terminal =
 		deps.terminal?.registry ??
 		new TerminalRegistry({
 			db: deps.db,
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
-			userFor: (target) => terminalTargets?.userOf(target),
+			userFor: (target) =>
+				terminalTargets?.userOf(target) ?? boxTerminal?.userOf(target),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			onError: (error) =>
@@ -2613,6 +2619,43 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => lan.start());
 		app.addHook("onClose", async () => lan.stop());
 	}
+	// Boxes: the second servers this panel runs (one ssh connection each, kept while the box is stored) and the adding of one.
+	// With none adopted it holds a timer and no connection. Built with the feature `settings`; `deps.services.boxes` replaces it (tests).
+	const boxesParts = deps.services?.boxes
+		? undefined
+		: config.features.includes("settings")
+			? createBoxes(
+					{
+						db: deps.db,
+						secrets,
+						host: deps.host,
+						clock: deps.clock,
+						policy,
+						port: config.port ?? 8080,
+						version: config.version,
+						lan,
+						log: app.log,
+					},
+					deps.boxes,
+				)
+			: undefined;
+	const boxes = deps.services?.boxes ?? boxesParts?.service;
+	if (boxes) attentionSources.push(() => boxes.attention());
+	// A box is a terminal target next to this host (and the machines): the driver resolves its id through the boxes. Switching its
+	// terminal off closes the open ones; removing the box ends its sessions.
+	if (boxes && terminalOn) {
+		boxTerminal = new BoxTerminalTargets({ source: boxes, secrets });
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal),
+		);
+		boxes.onTerminalOff((id, why) =>
+			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
+		);
+	}
+	if (boxesParts) {
+		app.addHook("onReady", async () => boxesParts.start());
+		app.addHook("onClose", async () => boxesParts.stop());
+	}
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
@@ -2853,6 +2896,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		connectivity,
 		speedtest,
 		lan,
+		boxes,
 		vscode,
 		claudeView,
 		claudeEvents,
@@ -3053,6 +3097,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (!upgrade && request.url.split("?")[0] === MCP_PATH) return;
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
+		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
+		if (!upgrade && isBoxSetupPostPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
 			// Node does not track the socket of an upgrade request, so close it ourselves once the 403 is out,
 			// or app.close() waits for it forever.
@@ -3320,6 +3366,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		items: drop.items,
 		originAllowed: (origin) => isAllowedOrigin(policy.allowedOrigins(), origin),
 	});
+
+	// The setup script of a new box, its release and its ready message (served only while an adoption is open).
+	if (boxes)
+		registerBoxSetupRoutes(app, {
+			service: boxes,
+			clock: deps.clock,
+			policy,
+			peerAddress: deps.terminal?.peerAddress,
+		});
 
 	registerBackupDownloadRoute(app, {
 		db: deps.db,

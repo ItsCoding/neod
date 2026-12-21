@@ -48,6 +48,7 @@ import { createRealTerminal } from "./real/terminal.js";
 import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
 
+export * from "./box/index.js";
 export {
 	CLAUDE_READ_MAX_BYTES,
 	CLAUDE_READ_SCRIPT,

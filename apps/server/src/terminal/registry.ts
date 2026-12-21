@@ -268,6 +268,27 @@ export class TerminalRegistry {
 		return this.#require(id);
 	}
 
+	/**
+	 * Lets go of every device on the running sessions of a target (their sockets close with the "detached" code, and with them the
+	 * ssh programs). The sessions stay in the list: they live in the target's tmux and come back when the target is opened again.
+	 * A box whose terminal is switched off is closed this way.
+	 */
+	closeTarget(target: string): void {
+		const rows = this.#db
+			.select({
+				sessionId: terminalAttachment.sessionId,
+				deviceId: terminalAttachment.deviceId,
+			})
+			.from(terminalAttachment)
+			.innerJoin(
+				terminalSession,
+				eq(terminalSession.id, terminalAttachment.sessionId),
+			)
+			.where(eq(terminalSession.target, target))
+			.all();
+		for (const row of rows) this.detach(row.sessionId, row.deviceId);
+	}
+
 	/** Drops the running sessions of a target from the list without touching the target (its enrolment was removed). */
 	endTarget(target: string): void {
 		for (const row of this.#db
@@ -561,7 +582,11 @@ export class TerminalRegistry {
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
 		const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
 		for (const target of targets) {
-			if (target.kind !== "vm" || target.state === "stopped") continue;
+			if (
+				(target.kind !== "vm" && target.kind !== "box") ||
+				target.state === "stopped"
+			)
+				continue;
 			try {
 				changed =
 					(await this.#reconcileTarget(target.id, startedAt, known)) || changed;
@@ -573,7 +598,9 @@ export class TerminalRegistry {
 		// A shell in a container lives in this process, in no tmux: it is gone with the container (which is then no target) or when
 		// its process exits. So the containers asked are those the running sessions are in, not the targets.
 		const machines = new Set(
-			targets.filter((t) => t.kind === "vm").map((t) => t.id),
+			targets
+				.filter((t) => t.kind === "vm" || t.kind === "box")
+				.map((t) => t.id),
 		);
 		const inContainers = new Set(
 			[...known.values()]

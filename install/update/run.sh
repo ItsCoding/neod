@@ -111,8 +111,8 @@ main() {
 			update_status "$run_id" update failed "$rc" "$version" "The installer failed (exit code $rc); nothing was changed"
 		fi
 		# Stage 40 stops neo.service before it swaps the release; a failure later leaves it stopped. Start whatever is `current`
-		# now, so the panel can show this log.
-		if ! systemctl is-active --quiet neo.service; then
+		# now, so the panel can show this log. A worker has no neo.service: nothing to start.
+		if ! update_is_worker && ! systemctl is-active --quiet neo.service; then
 			update_say "starting neo.service again"
 			systemctl start neo.service || update_say "neo.service did not start (systemctl status neo.service)"
 			# the Drop socket and file process, and the power button service, are PartOf neo: stopped with it, not started again by it

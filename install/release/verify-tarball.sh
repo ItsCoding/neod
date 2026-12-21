@@ -67,6 +67,7 @@ REQUIRED=(
   app/dist/main.js
   app/dist/jobs/entry.js
   app/dist/helper/main.js
+  app/dist/agent/main.js
   app/icloud/Dockerfile
   app/icloud/IMAGE_TAG
   app/icloud/requirements.txt
@@ -189,7 +190,7 @@ REQUIRED=(
   install/update/keys/release-1.pub
   install/update/keys/nightly/nightly-1.pub
   install/units/neo-update-recover.service
-  install/stages/59-preboot.sh
+  install/stages/80-preboot.sh
   install/tools/state-lock/common.sh
   install/preboot/lib.sh
   install/preboot/neo-preboot
