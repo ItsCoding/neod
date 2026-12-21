@@ -7,15 +7,17 @@ import { NeoError, type NeoErrorCode } from "@neo/shared";
  * user (`sh -c <script> neo-paste <mode> <name> <size>`, over the same ssh that carries the session; for a mock session
  * locally), reads the file from standard input and answers with one line: `OK <absolute path>` or `ERR <CODE> <text>`.
  *
- * - The folder is `$XDG_CACHE_HOME/neo/paste` (an absolute `XDG_CACHE_HOME` only, as the XDG rules say) or
- *   `~/.cache/neo/paste`, created 0700. It must be a real directory (not a symlink) owned by the user; a loose mode is
- *   put right (the user owns it), anything else is refused. Nothing is written to an unchecked place.
+ * - The folder is `~/.neo/uploads`, created 0700 (the user's own `.neo` folder, where neod keeps what it makes for the login
+ *   user; before, it was `$XDG_CACHE_HOME/neo/paste` or `~/.cache/neo/paste`). Neither `~/.neo` nor the folder may be a
+ *   symlink; the folder must be a real directory owned by the user; a loose mode is put right (the user owns it),
+ *   anything else is refused. Nothing is written to an unchecked place.
  * - `name` must be `paste-` plus `[A-Za-z0-9._-]` only. The file is made as `<name>.part` with `set -C` (O_EXCL: never an
  *   existing file, never through a symlink), filled with exactly `size` bytes, checked, then hard-linked to `<name>`
  *   (which fails when `<name>` exists: nothing is ever overwritten) and the `.part` removed. A file that is not whole
  *   is removed, also on a signal or when the connection drops.
- * - Every `store` first deletes our own `paste-*` regular files older than 24 h from that folder (`sweep` does only that);
- *   `find -type f -name 'paste-*' -user <me>` never matches a symlink, a directory or another user's file.
+ * - Every `store` first deletes our own `paste-*` regular files older than 24 h from that folder and from the old one
+ *   (`sweep` does only that); `find -type f -name 'paste-*' -user <me>` never matches a symlink, a directory or another
+ *   user's file. The old folder is never made, and not entered when it is a symlink.
  * - `remove` deletes one `<name>` / `<name>.part` (after an upload broke off).
  *
  * POSIX sh with `find`, `head -c`, `ls`, `id`, `wc`, `tr`, `ln`: all there in Debian, Alpine (busybox) and macOS.
@@ -25,9 +27,12 @@ mode=\${1:-}; name=\${2:-}; size=\${3:-}
 fail() { printf 'ERR %s %s\\n' "$1" "$2"; exit 1; }
 umask 077
 me=$(id -u) || fail NOID "cannot tell who the user is"
-case \${XDG_CACHE_HOME:-} in /*) cache=$XDG_CACHE_HOME ;; *) cache=\${HOME:-}/.cache ;; esac
-case $cache in /*) ;; *) fail NOHOME "the user has no home directory" ;; esac
-base=$cache/neo/paste
+case \${HOME:-} in /*) ;; *) fail NOHOME "the user has no home directory" ;; esac
+case \${XDG_CACHE_HOME:-} in /*) cache=$XDG_CACHE_HOME ;; *) cache=$HOME/.cache ;; esac
+neodir=$HOME/.neo
+base=$neodir/uploads
+old=$cache/neo/paste
+if [ -L "$neodir" ]; then fail BADDIR "$neodir is not a plain directory"; fi
 mkdir -p -- "$base" 2>/dev/null
 if [ ! -d "$base" ] || [ -L "$base" ]; then fail BADDIR "$base is not a plain directory"; fi
 set -f; set -- $(ls -ldn -- "$base"); set +f
@@ -35,7 +40,15 @@ perms=$1; owner=$3
 [ "$owner" = "$me" ] || fail FOREIGN "$base belongs to another user"
 case $perms in d???------*) ;; *) chmod -- 700 "$base" 2>/dev/null || fail BADMODE "cannot make $base private" ;; esac
 valid() { case $1 in paste-*) case $1 in *[!A-Za-z0-9._-]*) return 1 ;; esac; [ \${#1} -le 80 ] ;; *) return 1 ;; esac; }
-sweep() { find "$base" -maxdepth 1 -type f -name 'paste-*' -user "$me" -mmin +1440 -exec rm -f -- {} + 2>/dev/null; return 0; }
+sweep() {
+  find "$base" -maxdepth 1 -type f -name 'paste-*' -user "$me" -mmin +1440 -exec rm -f -- {} + 2>/dev/null
+  # The folder of earlier versions (~/.cache/neo/paste): its paste files go the same way once they are a day old. The folder
+  # itself and anything else in it are left alone, and a link in its place is not entered.
+  if [ -d "$old" ] && [ ! -L "$old" ]; then
+    find "$old" -maxdepth 1 -type f -name 'paste-*' -user "$me" -mmin +1440 -exec rm -f -- {} + 2>/dev/null
+  fi
+  return 0
+}
 case $mode in
 sweep) sweep; printf 'OK %s\\n' "$base"; exit 0 ;;
 remove)

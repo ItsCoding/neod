@@ -138,7 +138,7 @@ const post = (
 		payload: body,
 	});
 const audits = () => db.select().from(audit).all();
-const folder = () => join(cache, "neo", "paste");
+const folder = () => join(root, "home", ".neo", "uploads");
 const stored = () => (existsSync(folder()) ? readdirSync(folder()) : []);
 
 describe("POST /api/terminal/:sessionId/paste", () => {
@@ -275,7 +275,7 @@ describe("POST /api/terminal/:sessionId/paste", () => {
 	});
 
 	test("the machine's refusal (a folder that is not private) is an error, and no file appears", async () => {
-		mkdirSync(join(cache, "neo"));
+		mkdirSync(join(root, "home", ".neo"));
 		const elsewhere = join(root, "elsewhere");
 		mkdirSync(elsewhere);
 		const { symlinkSync } = await import("node:fs");

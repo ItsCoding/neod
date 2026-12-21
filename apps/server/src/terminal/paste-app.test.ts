@@ -31,7 +31,9 @@ afterEach(async () => {
 
 async function setup(features: string[] = ["home", "terminal"]) {
 	const cache = mkdtempSync(join(tmpdir(), "neo-paste-app-"));
-	vi.stubEnv("XDG_CACHE_HOME", cache);
+	// The paste folder is ~/.neo/uploads: the mock host runs the script here, so HOME is the temporary folder (never the real one).
+	vi.stubEnv("HOME", cache);
+	vi.stubEnv("XDG_CACHE_HOME", join(cache, ".cache"));
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => T0 });
@@ -128,9 +130,9 @@ describe("the paste route in the app", () => {
 		const res = await t.paste(DEVICE, PNG);
 		expect(res.status).toBe(200);
 		const body = (await res.json()) as { path: string; name: string };
-		expect(body.path.startsWith(join(t.cache, "neo", "paste", "paste-"))).toBe(
-			true,
-		);
+		expect(
+			body.path.startsWith(join(t.cache, ".neo", "uploads", "paste-")),
+		).toBe(true);
 		expect(readFileSync(body.path)).toEqual(PNG);
 		expect(body.name).toBe("shot.png");
 		expect(

@@ -66,10 +66,9 @@ describe("verify.sh: the folder of iCloud archives", () => {
 		]);
 	});
 
-	test("an absent folder fails: the installer should have made it", () => {
-		const out = verifyDir(join(base, "absent"));
-		expect(out[0]).toMatch(/^FAIL /);
-		expect(out.at(-1)).toBe("failed=1");
+	// a fresh install does not make it (docs/storage-order.md)
+	test("an absent folder is not checked: nothing is said and nothing fails", () => {
+		expect(verifyDir(join(base, "absent"))).toEqual(["failed=0"]);
 	});
 
 	test("a link the installer left as it is is a warning, never a failure", () => {

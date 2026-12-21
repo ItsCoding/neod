@@ -129,6 +129,8 @@ REQUIRED=(
   install/units/neo-helper.socket
   install/units/neo-helper.service
   install/stages/73-files.sh
+  install/tools/home-folders.sh
+  install/tools/home-tidy.sh
   install/units/neo-files-host.socket
   install/units/neo-files-host@.service
   install/units/neo-files-roots.socket

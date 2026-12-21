@@ -44,10 +44,12 @@ icloud_dir_is_neos() {
 	[ -d "$NEO_ICLOUD_DIR" ] && [ ! -L "$NEO_ICLOUD_DIR" ] && setsid --wait runuser -u "$NEO_USER" -- test -w "$NEO_ICLOUD_DIR"
 }
 
-# An absent folder fails. One that is there and that neo cannot write (the owner's own, or a link: stage 72 left it as it is and
-# said so) is a warning: failing here would fail every install and update of a host whose owner keeps /srv/icloud.
+# A fresh install does not make this folder (legacy: docs/storage-order.md), so an absent one is not checked. One that is there and
+# that neo cannot write (the owner's own, or a link: stage 72 left it as it is and said so) is a warning: failing here would fail
+# every install and update of a host whose owner keeps /srv/icloud.
 icloud_dir_verify() {
-	if icloud_dir_is_neos || { [ ! -e "$NEO_ICLOUD_DIR" ] && [ ! -L "$NEO_ICLOUD_DIR" ]; }; then
+	[ -e "$NEO_ICLOUD_DIR" ] || [ -L "$NEO_ICLOUD_DIR" ] || return 0
+	if icloud_dir_is_neos; then
 		check "$NEO_ICLOUD_DIR is a folder (not a link) that $NEO_USER can write (iCloud archives)" "missing" icloud_dir_is_neos
 	else
 		warn_check "$NEO_ICLOUD_DIR is a link or was there before neod and is left as it is: $NEO_USER cannot write in it, so iCloud archives on this host cannot be made. To let neod write there: chown $NEO_USER:$NEO_STACKS_GROUP $NEO_ICLOUD_DIR && chmod 2750 $NEO_ICLOUD_DIR"
@@ -60,11 +62,33 @@ takeout_dir_is_neos() {
 }
 
 takeout_dir_verify() {
-	if takeout_dir_is_neos || { [ ! -e "$NEO_TAKEOUT_DIR" ] && [ ! -L "$NEO_TAKEOUT_DIR" ]; }; then
+	[ -e "$NEO_TAKEOUT_DIR" ] || [ -L "$NEO_TAKEOUT_DIR" ] || return 0
+	if takeout_dir_is_neos; then
 		check "$NEO_TAKEOUT_DIR is a folder (not a link) that $NEO_USER can write (Google Photos import)" "missing" takeout_dir_is_neos
 	else
 		warn_check "$NEO_TAKEOUT_DIR is a link or was there before neod and is left as it is: $NEO_USER cannot write in it, so the Google Photos import on this host cannot make its folders. To let neod write there: chown $NEO_USER:$NEO_STACKS_GROUP $NEO_TAKEOUT_DIR && chmod 2750 $NEO_TAKEOUT_DIR"
 	fi
+}
+
+# The login user's own folders in the home folder (stage 73): Documents, Downloads and Pictures (a link to a folder is fine: the user
+# may have one), and ~/.neo with deploy, logs and uploads (plain folders of that user). A mode other than 0700 on ~/.neo or below
+# is said, not failed: the installer never touches what exists.
+home_neo_dir_ok() {
+	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %U "$1")" = "$2" ]
+}
+home_folders_verify() {
+	local user="$1" home name
+	home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)"
+	[ -n "$home" ] && [ -d "$home" ] || return 0
+	for name in Documents Downloads Pictures; do
+		check "$home/$name is there (a folder, or a link to one)" "missing: stage 73 makes it" test -d "$home/$name"
+	done
+	for name in "" /deploy /logs /uploads; do
+		check "$home/.neo$name is a plain folder of $user" "missing, a link, or somebody else's: stage 73 makes it" home_neo_dir_ok "$home/.neo$name" "$user"
+		if [ -d "$home/.neo$name" ] && [ ! -L "$home/.neo$name" ] && [ "$(stat -c %a "$home/.neo$name")" != 700 ]; then
+			warn_check "$home/.neo$name has mode $(stat -c %a "$home/.neo$name"), not 700: it was there before neod and is left as it is. Make it private: chmod 700 $home/.neo$name"
+		fi
+	done
 }
 
 worker_image_exists() {
@@ -524,6 +548,7 @@ check "the host file service runs as the login user ($files_login_user_now)" "ne
 	bash -c "[ \"\$(systemctl show -p User --value neo-files-host@verify.service)\" = '$files_login_user_now' ]"
 check "the roots file service answers the neo user" "a file call over $NEO_FILES_RUN/roots.sock failed (journalctl -u 'neo-files-roots@*')" \
 	files_answers_neo "$NEO_FILES_RUN/roots.sock" '{"op":"stat","path":"/mnt/neo"}'
+home_folders_verify "$files_login_user_now"
 
 # neo Drop (stage 74): the confined file process and the public service run, the public one is sandboxed as a throwaway user with
 # no IP address at all (it listens on the unix socket neo-drop-public.socket makes for Caddy), the socket neo makes for it is 0660
