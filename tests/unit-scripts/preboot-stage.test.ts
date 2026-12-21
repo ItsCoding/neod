@@ -107,6 +107,16 @@ describe("stage 80 on a host that is not encrypted", () => {
 				"tools/state-lock/common.sh",
 			),
 		).toBe(true);
+		// what `neo-preboot ensure` installs from (the system move runs it in the chroot of a new root) is kept next to the tool
+		for (const f of [
+			"ensure.sh",
+			"conf/dropbear.conf",
+			"conf/initramfs.conf.d/neo-preboot.conf",
+			"post-kernel/zzz-neo-preboot-pin",
+		])
+			expect(same(root, `usr/local/lib/neo/preboot/${f}`, `preboot/${f}`)).toBe(
+				true,
+			);
 		expect(
 			lstatSync(join(root, "usr/local/sbin/neo-preboot")).isSymbolicLink(),
 		).toBe(true);

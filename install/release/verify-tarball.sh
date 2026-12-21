@@ -193,6 +193,7 @@ REQUIRED=(
   install/stages/80-preboot.sh
   install/tools/state-lock/common.sh
   install/preboot/lib.sh
+  install/preboot/ensure.sh
   install/preboot/neo-preboot
   install/preboot/allow-list.txt
   install/preboot/hooks/neo-preboot

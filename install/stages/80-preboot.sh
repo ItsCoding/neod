@@ -5,7 +5,7 @@
 #
 # always   /usr/local/lib/neo/preboot (neo-preboot, lib.sh, common.sh, allow-list.txt), the link /usr/local/sbin/neo-preboot, the hook, the three boot
 #          scripts and the post-update check in the initramfs-tools folders, and the units of the refresh
-# with the config (an encrypted host):
+# with the config (an encrypted host), through install/preboot/ensure.sh (the one helper; `neo-preboot ensure` runs it for a new root):
 #          dropbear-initramfs (apt) with its options file, the lean image setting (MODULES=dep), the kernel hook that pins GRUB after
 #          update-grub (/etc/kernel/{postinst,postrm}.d/zzz-neo-preboot-pin), and the refresh path and timer enabled
 # not on a plain host: dropbear-initramfs. Its hook has no off switch (measured on Debian 13: it adds dropbear, host keys and a passwd to every image
@@ -35,6 +35,12 @@ pb_put 0755 "$pb_src/neo-preboot" "$pb_lib/neo-preboot"
 pb_put 0644 "$pb_src/lib.sh" "$pb_lib/lib.sh"
 pb_put 0644 "$pb_src/allow-list.txt" "$pb_lib/allow-list.txt"
 pb_put 0644 "$HERE/tools/state-lock/common.sh" "$pb_lib/common.sh"
+# what `neo-preboot ensure` installs from (the system move runs it in the chroot of a new root): the helper, the dropbear options, the image settings
+# and the kernel hook, kept next to the tool
+pb_put 0644 "$pb_src/ensure.sh" "$pb_lib/ensure.sh"
+pb_put 0644 "$pb_src/conf/dropbear.conf" "$pb_lib/conf/dropbear.conf"
+pb_put 0644 "$pb_src/conf/initramfs.conf.d/neo-preboot.conf" "$pb_lib/conf/initramfs.conf.d/neo-preboot.conf"
+pb_put 0755 "$pb_src/post-kernel/zzz-neo-preboot-pin" "$pb_lib/post-kernel/zzz-neo-preboot-pin"
 install -d -m 0755 -o root -g root "$pb_root/usr/local/sbin"
 ln -sfn /usr/local/lib/neo/preboot/neo-preboot "$pb_root/usr/local/sbin/neo-preboot"
 
@@ -49,19 +55,12 @@ for pb_unit in neo-preboot-refresh.service neo-preboot-refresh.path neo-preboot-
 done
 
 if [ -f "$pb_root/etc/neo/preboot.conf" ]; then
-	# an encrypted host: the options of the unlock environment's ssh and the lean image
-	pb_put 0644 "$pb_src/conf/initramfs.conf.d/neo-preboot.conf" "$pb_initramfs/conf.d/neo-preboot.conf"
-	if ! dpkg-query -W -f='${Status}' dropbear-initramfs 2>/dev/null | grep -q 'install ok installed'; then
-		log "preboot: installing dropbear-initramfs (the unlock environment's ssh)"
-		if ! { DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dropbear-initramfs; }; then
-			warn "preboot: dropbear-initramfs could not be installed; the next initramfs build refuses to go on without it, so the previous image is kept (apt-get install dropbear-initramfs)"
-		fi
-	fi
-	pb_put 0644 "$pb_src/conf/dropbear.conf" "$pb_root/etc/dropbear/initramfs/dropbear.conf"
-	# the pin after update-grub (zz-update-grub sorts before zzz-): a new kernel's GRUB entry exists only then
-	for pb_kdir in postinst.d postrm.d; do
-		pb_put 0755 "$pb_src/post-kernel/zzz-neo-preboot-pin" "$pb_root/etc/kernel/$pb_kdir/zzz-neo-preboot-pin"
-	done
+	# an encrypted host: dropbear-initramfs, its options, the lean image setting and the kernel hook that pins GRUB after update-grub, all through the
+	# one helper that the system move and the in-place encryption use too
+	# shellcheck source=/dev/null
+	. "$pb_src/ensure.sh"
+	pb_ensure_encrypted_host "$pb_root" "$pb_src" || true
+	[ "$PB_ENSURE_CHANGED" != 1 ] || pb_changed=1
 	if [ "$pb_changed" = 1 ]; then systemctl daemon-reload; fi
 	systemctl enable neo-preboot-refresh.path neo-preboot-refresh.timer >/dev/null
 	systemctl start neo-preboot-refresh.path neo-preboot-refresh.timer >/dev/null || true
