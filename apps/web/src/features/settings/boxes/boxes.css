@@ -215,6 +215,7 @@
 	color: #000;
 	opacity: 0;
 	stroke-width: 2.4;
+	pointer-events: none;
 }
 
 .bx-sw label:has(input:checked) .i {
