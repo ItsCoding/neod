@@ -62,7 +62,8 @@ type HelperOp =
 			force: boolean;
 			size: number;
 	  }
-	| { op: "create"; path: string; kind: "file" | "dir" }
+	/** `mode` (permission bits, 0 to 0o777) is for a folder: a private one is made 0o700. The umask still applies. */
+	| { op: "create"; path: string; kind: "file" | "dir"; mode?: number }
 	| { op: "rename"; from: string; to: string }
 	| { op: "remove"; path: string; recursive: boolean }
 	| {
@@ -124,6 +125,11 @@ type HelperOp =
 	| { op: "tree"; path: string; maxDepth: number; maxEntries: number }
 	/** What `stat` says, plus the owner and group of the entry itself (a link is not followed) as ids and, if known, names. */
 	| { op: "info"; path: string }
+	/**
+	 * The free and the total bytes of the file system the path (a link is followed) is on, and an id of that file system (the
+	 * `st_dev` of the path, as a decimal string) to tell two places apart. Answer: `{ freeBytes, totalBytes, dev }`.
+	 */
+	| { op: "statfs"; path: string }
 	/**
 	 * Everything below the folder `path`: bytes, files, folders and how many entries could not be looked at. Links are not
 	 * followed and other file systems not entered. It stops at `maxEntries` (1 to 200 000) or after `budgetMs` (1 to
