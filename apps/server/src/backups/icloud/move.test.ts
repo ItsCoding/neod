@@ -657,7 +657,13 @@ describe("moving Drive out of the home folder", () => {
 		await expect(mover().undo()).rejects.toThrow(/while the undo ran/);
 		expect(beforeNextRun).toBeNull();
 		expect(stored().drive).toMatchObject({ folder: "Other Drive" });
-		expect(mover().state().undo).not.toBeNull();
+		// the old folder is back, so the undo is finished: it is not offered again and a second press does not claim to do anything
+		expect(
+			readFileSync(home("iCloud Drive", "Documents", "note.txt"), "utf8"),
+		).toBe("a note");
+		expect(mover().state().undo).toBeNull();
+		await expect(mover().undo()).rejects.toThrow(/nothing neod can undo/);
+		expect(stored().drive).toMatchObject({ folder: "Other Drive" });
 	});
 
 	it("is refused for a move row written before the folders were kept with it", async () => {

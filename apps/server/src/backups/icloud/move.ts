@@ -1536,11 +1536,15 @@ export class ICloudMover {
 		const now = this.d.account.settings();
 		// the undo can take long (the stack rollback is a job) and the iCloud page is not locked meanwhile: the folders are checked
 		// again right before the save (no await between this read and the save), so a change made meanwhile is never overwritten
-		if (changed(now))
+		if (changed(now)) {
+			// the folders and the stack are back, only the settings are left as the owner changed them: the undo is done, so it is not
+			// offered again (a second press would find the changed folders and say that nothing was undone, which is not true)
+			this.put({ ...row, last: { ...last, undone: true } });
 			throw new NeoError(
 				"CONFLICT",
 				"The folders were changed on the iCloud page while the undo ran, so the settings were left as they are now. The old folders are back under their names; check the folders on the iCloud page.",
 			);
+		}
 		const back = now && earlier ? { ...now, ...foldersOf(earlier) } : null;
 		if (!back || resolveICloudSettings(storedICloudSettings(back)) === null)
 			throw new NeoError(
