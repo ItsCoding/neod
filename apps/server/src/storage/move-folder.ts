@@ -292,7 +292,7 @@ export const MOVE_ERROR_TEXT: Record<string, string> = {
 	filesystem:
 		"The folder could not be written. A share must let the owner of the new folder write.",
 	source_unreadable:
-		"The folder to move cannot be read by the owner of the new folder (a folder of yours and a folder of neod's are read by different users). Nothing was switched and the old folder is untouched. Move it with the NAS panel, or give the new folder's owner read access first.",
+		"The folder to move cannot be read by the owner of the new folder (a folder of yours and a folder of neod's are read by different users). Nothing was switched and the old folder is untouched. Move the folder by hand, or give the new folder's owner read access first.",
 	name_taken:
 		"The old folder's name is taken by something that is not empty. Nothing was changed.",
 	stopped: "The move was stopped. Start it again to go on where it was.",
