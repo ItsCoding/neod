@@ -177,9 +177,7 @@ function RunningCard({
 		<Card
 			title="neod"
 			subtitle={
-				data.available
-					? checkedLine(data.feed.check, Date.now())
-					: "The release of neod this host runs."
+				data.available ? undefined : "The release of neod this host runs."
 			}
 			actions={
 				data.available ? (
@@ -229,6 +227,11 @@ function RunningCard({
 				]}
 			/>
 			{data.available ? (
+				<p className="muted t13 mt12">
+					{checkedLine(data.feed.check, Date.now())}
+				</p>
+			) : null}
+			{data.available && !data.active ? (
 				<div className="mt16">
 					<FeedControls feed={data.feed} />
 				</div>
@@ -258,7 +261,7 @@ function LastResult({ run }: { run: NeoUpdateRun }) {
 				</Banner>
 			) : run.state === "rolled-back" ? (
 				<Banner kind="warn" title={`${what} was undone`}>
-					{`neod is back on ${run.fromVersion}. ${run.reason ?? run.message ?? "The new release did not stay up."} The database from before the update was put back, so what neod saved since the update started is gone.`}
+					{`neod is back on ${run.fromVersion}. ${(run.reason ?? run.message ?? "The new release did not stay up").replace(/[.\s]*$/, ".")} The database from before the update was put back, so what neod saved since the update started is gone.`}
 				</Banner>
 			) : (
 				<Banner kind="error" title={`${what} did not finish`}>

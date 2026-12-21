@@ -256,7 +256,7 @@ export function ReleaseFileCard({ data }: { data: NeoUpdateState }) {
 						</>
 					)}
 				</div>
-			) : null}
+			) : undefined}
 		</Card>
 	);
 }
