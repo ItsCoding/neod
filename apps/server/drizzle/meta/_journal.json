@@ -498,6 +498,13 @@
 			"when": 1793500075000,
 			"tag": "0081_boxes",
 			"breakpoints": true
+		},
+		{
+			"idx": 71,
+			"version": "6",
+			"when": 1793500076000,
+			"tag": "0082_hw_check",
+			"breakpoints": true
 		}
 	]
 }

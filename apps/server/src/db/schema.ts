@@ -2255,3 +2255,29 @@ export const boxAdoption = sqliteTable("box_adoption", {
 	failure: text("failure"),
 	createdAt: integer("created_at").notNull(),
 });
+
+// ---- Hardware check (a check of a box's memory, disk, processor and network) ----
+
+/** One check of one box. `result` is the parsed result as JSON, never the raw report. */
+export const hwCheck = sqliteTable(
+	"hw_check",
+	{
+		id: text("id").primaryKey(),
+		/** `local` or a box id. */
+		box: text("box").notNull(),
+		/** The box's name when the check ran. */
+		boxName: text("box_name").notNull(),
+		/** `running`, `succeeded`, `failed`, `cancelled` or `interrupted`. */
+		state: text("state").notNull(),
+		/** JSON array of the parts asked for. */
+		parts: text("parts").notNull(),
+		disk: text("disk").notNull(),
+		verdict: text("verdict"),
+		result: text("result"),
+		message: text("message"),
+		actor: text("actor"),
+		startedAt: integer("started_at").notNull(),
+		endedAt: integer("ended_at"),
+	},
+	(t) => [index("hw_check_box_started").on(t.box, t.startedAt)],
+);
