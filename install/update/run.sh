@@ -127,6 +127,7 @@ main() {
 		update_say "the installer finished; waiting for neod to answer with $version"
 		if update_health_ok "$version" "$NEO_UPDATE_HEALTH_SECONDS"; then
 			update_say "neod answers with $version"
+			update_preboot_refresh "$version"
 			update_write_highest "$highest_after"
 			update_keep_build "$version"
 			update_status "$run_id" update succeeded 0 "$version" -

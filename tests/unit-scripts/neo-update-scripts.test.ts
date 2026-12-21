@@ -415,6 +415,77 @@ describe("run.sh", () => {
 		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
 	});
 
+	describe("the unlock environment of an encrypted host", () => {
+		/** An encrypted host: preboot.conf exists, and a stand-in for neo-preboot that records its arguments. */
+		const encryptedHost = (rc = 0) => {
+			writeFileSync(p("preboot.conf"), '{ "version": 1 }\n');
+			writeFileSync(
+				p("neo-preboot"),
+				`#!/bin/bash\necho "neo-preboot $*" >> '${p("calls")}'\nexit ${rc}\n`,
+			);
+			chmodSync(p("neo-preboot"), 0o755);
+		};
+		const paths = () => ({
+			NEO_UPDATE_PREBOOT_CONF: p("preboot.conf"),
+			NEO_UPDATE_PREBOOT_BIN: p("neo-preboot"),
+		});
+
+		test("is rebuilt once neod answers with the new version, so the images carry the new preboot program", () => {
+			oldHost();
+			encryptedHost();
+			staged(switchTo());
+			answers();
+			const r = sh("run.sh", [RUN], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(calls()).toContain("neo-preboot refresh --now");
+			expect(status().state).toBe("succeeded");
+			expect(r.stdout).toContain("unlock environment");
+		});
+
+		test("a rebuild that fails does not fail the update", () => {
+			oldHost();
+			encryptedHost(1);
+			staged(switchTo());
+			answers();
+			const r = sh("run.sh", [RUN], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(status().state).toBe("succeeded");
+			expect(r.stdout).toContain("could not be rebuilt");
+		});
+
+		test("is not rebuilt for a release that was undone", () => {
+			oldHost();
+			encryptedHost();
+			staged(switchTo());
+			answers("9.9.9");
+			sh("run.sh", [RUN], paths());
+			expect(status().state).toBe("rolled-back");
+			expect(calls().some((c) => c.startsWith("neo-preboot"))).toBe(false);
+		});
+
+		test("a host that is not encrypted never calls it", () => {
+			oldHost();
+			encryptedHost();
+			rmSync(p("preboot.conf"));
+			staged(switchTo());
+			answers();
+			const r = sh("run.sh", [RUN], paths());
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(calls().some((c) => c.startsWith("neo-preboot"))).toBe(false);
+		});
+
+		test("the two paths are not honoured without the test marker", () => {
+			oldHost();
+			encryptedHost();
+			staged(switchTo());
+			answers();
+			rmSync(p("test-only"));
+			const r = sh("run.sh", [RUN], paths());
+			expect(calls().some((c) => c.startsWith("neo-preboot"))).toBe(false);
+			expect(r.stdout + r.stderr).not.toContain("unlock environment");
+		});
+	});
+
 	test("neod answers once and not again 30 seconds later: undone", () => {
 		oldHost();
 		staged(switchTo());

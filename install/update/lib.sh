@@ -7,7 +7,8 @@
 # for its two paths and keys.sh for the two variables it reads.
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
 	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
-		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
+		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR \
+		NEO_UPDATE_PREBOOT_CONF NEO_UPDATE_PREBOOT_BIN
 fi
 
 NEO_UPDATE_ROOT="${NEO_UPDATE_ROOT:-/var/lib/neo-update}"
@@ -16,12 +17,25 @@ NEO_UPDATE_STATE="${NEO_UPDATE_STATE:-/var/lib/neo}"
 NEO_UPDATE_ENV="${NEO_UPDATE_ENV:-/etc/neo/neo.env}"
 NEO_UPDATE_SYSTEMD="${NEO_UPDATE_SYSTEMD:-/etc/systemd/system}"
 NEO_UPDATE_USER="${NEO_UPDATE_USER:-neo}"
+NEO_UPDATE_PREBOOT_CONF="${NEO_UPDATE_PREBOOT_CONF:-/etc/neo/preboot.conf}"
+NEO_UPDATE_PREBOOT_BIN="${NEO_UPDATE_PREBOOT_BIN:-/usr/local/sbin/neo-preboot}"
 NEO_UPDATE_RUN_ID_RE='^[0-9a-f]{16}$'
 # The same shape the installer accepts for VERSION and the rollback names (stage 10, packages/shared ReleaseVersion).
 NEO_UPDATE_VERSION_RE='^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$'
 
 update_say() {
 	printf '%s neo-update: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
+}
+
+# update_preboot_refresh: on an encrypted host the initramfs images carry a copy of neod's node and of the unlock program (docs/encrypted-state.md).
+# Called once the new release answers with its own version: an image built earlier would carry a program that was never proven. A rebuild that
+# fails never fails the update: the previous images stay, and the refresh timer tries again.
+update_preboot_refresh() {
+	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
+	update_say "rebuilding the unlock environment's initramfs images for $1"
+	"$NEO_UPDATE_PREBOOT_BIN" refresh --now ||
+		update_say "the unlock environment's images could not be rebuilt; the previous images stay and the daily check tries again (sudo neo-preboot refresh --now)"
+	return 0
 }
 
 # update_json_text <text>: the text with what would break a JSON string taken out (quotes, backslashes, control characters).
