@@ -65,6 +65,13 @@ export interface BoxServiceDeps {
 	admitTimeoutMs?: number;
 	/** How many machines (and, later, stacks) neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
+	/** Called when a box is connected (at start or when it was added); the function it returns is called when the connection ends. */
+	/** Called when a box is removed (its connection is gone already): what neo kept about it goes. */
+	onRemoved?(id: string): void;
+	onConnection?(
+		box: { id: string; name: string },
+		connection: BoxConnection,
+	): () => void;
 	/** Wake-on-LAN for a MAC address (the LAN service: it adds the device when it is not listed). */
 	wake?(mac: string, name: string): Promise<unknown>;
 	/** What the adoption needs of its surroundings (the rest it gets from here). */
@@ -416,6 +423,12 @@ export class BoxService {
 		transport: BoxTransport & { dispose?(): Promise<void> },
 	): void {
 		const live: Live = { conn, transport, info: null, off: [] };
+		// the machines of this box join the lists of the VM driver for as long as the connection is kept
+		const leaveVm = this.d.onConnection?.(
+			{ id, name: this.d.store.get(id)?.name ?? "The box" },
+			conn,
+		);
+		if (leaveVm) live.off.push(leaveVm);
 		const there =
 			conn.state.link === "online" || conn.state.link === "mismatch";
 		// when the box was last known to be there: attention counts from here, not from the last retry
@@ -528,6 +541,7 @@ export class BoxService {
 		this.away.delete(id);
 		this.loginUsers.delete(id);
 		this.emitTerminalOff(id, "removed");
+		this.d.onRemoved?.(id);
 		this.emit();
 		return { released };
 	}

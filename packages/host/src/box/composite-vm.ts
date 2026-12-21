@@ -39,6 +39,10 @@ export interface CompositeVm extends BoxedVmDriver {
 	detach(box: BoxId): void;
 	/** The boxes that are attached (not box 1). */
 	boxes(): BoxId[];
+	/** The machines a box had when it was last asked (empty for a box that is not attached): what a removal checks. */
+	known(box: BoxId): Machine[];
+	/** Where the last lists are kept; set once the database is there (a list that was stored is read when its box is attached). */
+	setOfflineStore(store: OfflineMachines): void;
 }
 
 interface Attached {
@@ -64,6 +68,7 @@ export function createCompositeVm(o: {
 	offline?: OfflineMachines;
 }): CompositeVm {
 	const local = o.local;
+	let offline = o.offline;
 	const attached = new Map<BoxId, Attached>();
 	/** Which box each machine was last seen on. A hint only: a call that finds the machine gone asks again. */
 	const owners = new Map<string, BoxId>();
@@ -183,7 +188,7 @@ export function createCompositeVm(o: {
 					const fresh = await entry.driver.list();
 					entry.last = fresh;
 					entry.fresh = true;
-					o.offline?.save(box, fresh);
+					offline?.save(box, fresh);
 					for (const m of fresh) owners.set(m.name, box);
 					merged.push(...fresh);
 				} catch (error) {
@@ -370,7 +375,7 @@ export function createCompositeVm(o: {
 				driver,
 				link,
 				offLink: link.onChange(() => emit({ type: "resync" })),
-				last: o.offline?.load(box) ?? [],
+				last: offline?.load(box) ?? [],
 				fresh: false,
 			};
 			attached.set(box, entry);
@@ -381,9 +386,13 @@ export function createCompositeVm(o: {
 		},
 		detach(box) {
 			driverGone(box);
-			o.offline?.forget(box);
+			offline?.forget(box);
 		},
 		boxes: () => [...attached.keys()],
+		known: (box) => attached.get(box)?.last ?? [],
+		setOfflineStore(store) {
+			offline = store;
+		},
 	};
 
 	function driverGone(box: BoxId): void {
@@ -419,4 +428,30 @@ export function connectionLink(
 			});
 		},
 	};
+}
+
+/** Whether `vm` is the composite driver (a host that was not made by `createHost`, a test's own mock, is not). */
+export function isCompositeVm(vm: VmDriver): vm is CompositeVm {
+	const candidate = vm as Partial<CompositeVm>;
+	return (
+		typeof candidate.on === "function" && typeof candidate.attach === "function"
+	);
+}
+
+/**
+ * The driver of one box, for a caller that follows a machine's disks (backup, restore, export, disk owners, the ISO library): the
+ * pool and volume calls say which box. A driver that is not the composite has only box 1.
+ */
+export function vmOn(vm: VmDriver, box: BoxId = "local"): VmDriver {
+	if (typeof (vm as Partial<BoxedVmDriver>).on === "function")
+		return (vm as BoxedVmDriver).on(box);
+	if (box === "local") return vm;
+	throw new NeoError("NOT_FOUND", "There is no such box");
+}
+
+/** The box a machine lives on: "local" for a driver that has only box 1; NOT_FOUND when no box has it. */
+export async function boxOfMachine(vm: VmDriver, name: string): Promise<BoxId> {
+	if (typeof (vm as Partial<BoxedVmDriver>).boxOf === "function")
+		return await (vm as BoxedVmDriver).boxOf(name);
+	return "local";
 }

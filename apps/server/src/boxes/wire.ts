@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HostDrivers } from "@neo/host";
+import {
+	connectionLink,
+	createMockVm,
+	createRemoteVm,
+	type HostDrivers,
+	isCompositeVm,
+} from "@neo/host";
+import type { BoxId } from "@neo/shared";
 import { NEO_UPDATE_PATHS } from "@neo/shared";
 import { hashMachineId } from "../agent/ops.js";
 import type { BoxesOptions } from "../context.js";
@@ -9,6 +16,7 @@ import type { Db } from "../db/open.js";
 import type { LanParts } from "../lan/wire.js";
 import type { PanelPolicy } from "../panel-policy.js";
 import type { SecretStore } from "../secrets/store.js";
+import { BoxMachineStore } from "./machines.js";
 import { mockTransportFor, seedMockBox } from "./mock.js";
 import {
 	DEFAULT_PACKAGES_DIR,
@@ -96,6 +104,12 @@ export function createBoxes(
 	};
 	const machineId = ownMachineHash();
 	const store = new BoxStore(d.db);
+	// The machines of a box join the VM driver of the host (the composite) while its connection is kept; the last list of each box is
+	// stored, so that a box that is away is still shown. A host that was not made by `createHost` has no composite and no machines on boxes.
+	const vm = isCompositeVm(d.host.vm) ? d.host.vm : null;
+	vm?.setOfflineStore(new BoxMachineStore(d.db, d.clock));
+	// the machines of the mock box (dev mode) are a mock host of their own, shared by all sessions of its in-process agent
+	const mockBoxVm = o.mock ? createMockVm() : undefined;
 	const service = new BoxService({
 		store,
 		secrets: d.secrets,
@@ -105,7 +119,30 @@ export function createBoxes(
 		local: () => ({ name: hostname(), address: lan ?? "" }),
 		transportFor:
 			o.transportFor ??
-			(o.mock ? mockTransportFor({ entry: o.mock.entry, release }) : undefined),
+			(o.mock
+				? mockTransportFor({ entry: o.mock.entry, release, vm: mockBoxVm })
+				: undefined),
+		machinesOn: vm ? (id) => vm.known(id as BoxId).length : undefined,
+		onRemoved: vm ? (id) => vm.detach(id as BoxId) : undefined,
+		onConnection: vm
+			? (box, connection) => {
+					const id = box.id as BoxId;
+					const driver = createRemoteVm({
+						connection,
+						box: id,
+						local: d.host.vm,
+					});
+					const leave = vm.attach(
+						id,
+						driver,
+						connectionLink(connection, box.name),
+					);
+					return () => {
+						leave();
+						void driver.dispose();
+					};
+				}
+			: undefined,
 		timing: o.timing,
 		update: {
 			// the signed build this server kept when it was installed by the self-update: what a box on another release is sent

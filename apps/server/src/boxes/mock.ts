@@ -1,13 +1,22 @@
-import { localTransport } from "@neo/host";
-import { hashMachineId } from "../agent/ops.js";
+import { createMockHelper, localTransport, type VmDriver } from "@neo/host";
+import { AgentHello, type HelperOp } from "@neo/shared";
+import { inProcessTransport } from "../agent/in-process.js";
+import {
+	type AgentHelper,
+	createAgentOps,
+	hashMachineId,
+	readBoxInfo,
+	realInfoSources,
+} from "../agent/ops.js";
 import type { SecretStore } from "../secrets/store.js";
 import { makeBoxKeys, saveBoxKeys } from "./keys.js";
 import type { BoxServiceDeps } from "./service.js";
 import type { BoxStore } from "./store.js";
 
-// A second box for the dev loop (`NEO_MOCK_BOX=1` on the mock host): the real agent runs as a child process of the server, with the
-// mock helper behind it, and one box row for it is stored when there is none. Nothing leaves the machine and no ssh is used. It is
-// the only box of a dev server: removing it brings it back at the next start.
+// A second box for the dev loop (`NEO_MOCK_BOX=1` on the mock host): the real agent with the mock helper behind it, and one box row for
+// it is stored when there is none. Nothing leaves the machine and no ssh is used. It is the only box of a dev server: removing it brings
+// it back at the next start. With a `vm` (the mock host's VM driver of the box) the agent runs inside this process, so the machines of the
+// box keep their state from one session to the next; without one it is a child process, as in phase 1.
 
 export const MOCK_BOX_ID = "box-00000b02";
 const MOCK_MACHINE = "mock-box-2";
@@ -16,10 +25,43 @@ const MOCK_MACHINE = "mock-box-2";
 const MOCK_HOST_KEY =
 	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockBoxHostKeyMockBoxHostKeyMockBoxHost00";
 
+/** The mock helper behind the agent: made when an operation is asked for, as in agent/main.ts. */
+const mockHelper: AgentHelper = {
+	async call(op, args, opts) {
+		return await createMockHelper().call(op as HelperOp, args as never, {
+			signal: opts.signal,
+			onProgress: opts.onProgress as never,
+		});
+	},
+};
+
 export function mockTransportFor(o: {
 	entry: string;
 	release: string;
+	vm?: VmDriver;
 }): NonNullable<BoxServiceDeps["transportFor"]> {
+	if (o.vm) {
+		const vm = o.vm;
+		const transport = inProcessTransport({
+			ops: () =>
+				createAgentOps({
+					info: () => readBoxInfo(realInfoSources),
+					now: Date.now,
+					// the account the terminal of the mock box opens as (the mock terminal runs a local shell)
+					loginUser: async () => "user",
+					helper: mockHelper,
+					vm,
+				}),
+			hello: () =>
+				AgentHello.parse({
+					v: 1,
+					release: o.release,
+					machineId: hashMachineId(MOCK_MACHINE),
+					role: "worker",
+				}),
+		});
+		return () => transport;
+	}
 	const transport = localTransport({
 		entry: o.entry,
 		env: {

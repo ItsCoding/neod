@@ -1,3 +1,4 @@
+import { createCompositeVm } from "./box/composite-vm.js";
 import {
 	dockerShellSpawner,
 	localShellSpawner,
@@ -365,7 +366,8 @@ export function createHost(
 				docker,
 				spawnShell: dockerShellSpawner(options.docker ?? {}),
 			}),
-			vm: createRealVm(options.vm ?? {}),
+			// box 1 only until a box is adopted: with no other box every call is the local driver's
+			vm: createCompositeVm({ local: createRealVm(options.vm ?? {}) }),
 			docker,
 			tailscale,
 			helper: createRealHelper(options.helper ?? {}),
@@ -395,7 +397,7 @@ export function createHost(
 			docker,
 			spawnShell: localShellSpawner(),
 		}),
-		vm,
+		vm: createCompositeVm({ local: vm }),
 		docker,
 		tailscale,
 		helper: createMockHelper({
