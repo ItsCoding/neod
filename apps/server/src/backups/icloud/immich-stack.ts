@@ -25,6 +25,8 @@ export function changeVolume(
 	oldHost: string,
 	newHost: string,
 ): VolumeChange | null {
+	// a path with a quote, a backslash or a line break cannot be written into the file safely: the owner does that by hand
+	if (/["\\\r\n\0]/.test(newHost)) return null;
 	const old = regexSafe(oldHost);
 	const short = new RegExp(
 		`^(\\s*-\\s*)(["']?)${old}(:[^"'\\s#]+)\\2(\\s*(?:#.*)?)$`,

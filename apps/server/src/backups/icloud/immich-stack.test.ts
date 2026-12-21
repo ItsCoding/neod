@@ -51,6 +51,12 @@ describe("changeVolume", () => {
 		expect(changeVolume(two, OLD, NEW)).toBeNull();
 	});
 
+	it("leaves a path with a quote, a backslash or a line break to the owner", () => {
+		const text = compose(`      - "${OLD}:/external/icloud:ro"`);
+		for (const odd of ['/mnt/a"b', "/mnt/a\\b", "/mnt/a\nb"])
+			expect(changeVolume(text, OLD, odd)).toBeNull();
+	});
+
 	it("quotes a path that YAML would read differently", () => {
 		const text = compose(`      - ${OLD}:/external/icloud:ro`);
 		expect(changeVolume(text, OLD, "/mnt/neo/x #1/p")?.newLine).toBe(
