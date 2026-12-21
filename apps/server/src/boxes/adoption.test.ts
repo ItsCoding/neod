@@ -46,6 +46,8 @@ function rig(over: Partial<AdoptionDeps> = {}) {
 	const secrets = new SecretStore(db, Buffer.alloc(32, 9));
 	let now = 1_000_000;
 	const admitted: Candidate[] = [];
+	/** A test that sets a promise here holds `admit` until it settles. */
+	const hold: { current: Promise<void> | null } = { current: null };
 	const deps: AdoptionDeps = {
 		store,
 		secrets,
@@ -55,6 +57,7 @@ function rig(over: Partial<AdoptionDeps> = {}) {
 		release: async () => RELEASE,
 		self: () => ({ machineId: "f".repeat(32), addresses: ["192.168.1.10"] }),
 		admit: async (c) => {
+			await hold.current;
 			admitted.push(c);
 			store.insert({
 				id: c.id,
@@ -80,6 +83,7 @@ function rig(over: Partial<AdoptionDeps> = {}) {
 		secrets,
 		service,
 		admitted,
+		hold,
 		advance: (ms: number) => {
 			now += ms;
 		},
@@ -477,6 +481,32 @@ describe("ready", () => {
 });
 
 describe("cancel and sweep", () => {
+	test("cancel while ready is connecting keeps the keys of the box that admit then stores", async () => {
+		let release: () => void = () => {};
+		const { service, secrets, store, hold } = rig();
+		hold.current = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const a = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		const finishing = service.ready(
+			a.id,
+			proof(secretOf(a.command)),
+			"192.168.1.20",
+		);
+		expect(service.state(a.id)).toBe("connecting");
+		// the owner (or a second tab) cancels while box 1 waits for the hello
+		service.cancel(a.id);
+		expect(secrets.has(controlKeyName(a.id))).toBe(true);
+		expect(secrets.has(terminalKeyName(a.id))).toBe(true);
+		expect(store.adoption(a.id)).toBeDefined();
+		release();
+		await finishing;
+		expect(service.state(a.id)).toBe("done");
+		expect(store.get(a.id)).toMatchObject({ name: "box-2" });
+		expect(secrets.has(controlKeyName(a.id))).toBe(true);
+		expect(secrets.has(terminalKeyName(a.id))).toBe(true);
+	});
+
 	test("cancel removes the offer and its keys; a box that is done is left alone", async () => {
 		const { service, secrets, store } = rig();
 		const a = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
