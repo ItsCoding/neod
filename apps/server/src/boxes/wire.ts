@@ -12,6 +12,7 @@ import type { SecretStore } from "../secrets/store.js";
 import { mockTransportFor, seedMockBox } from "./mock.js";
 import {
 	DEFAULT_PACKAGES_DIR,
+	ownUpdateRunning,
 	packedRelease,
 	runningRelease,
 	signedBuild,
@@ -116,6 +117,10 @@ export function createBoxes(
 						keptDir: NEO_UPDATE_PATHS.kept,
 						version: release,
 					})),
+			ownUpdateRunning:
+				o.update?.ownUpdateRunning ??
+				(() => ownUpdateRunning(NEO_UPDATE_PATHS.status)),
+			sourceWaitMs: o.update?.sourceWaitMs,
 			waitMs: o.update?.waitMs,
 			pollMs: o.update?.pollMs,
 		},

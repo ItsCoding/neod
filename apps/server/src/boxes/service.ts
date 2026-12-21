@@ -76,6 +76,8 @@ export interface BoxServiceDeps {
 	 */
 	update?: {
 		source: BoxUpdaterDeps["source"];
+		ownUpdateRunning?: BoxUpdaterDeps["ownUpdateRunning"];
+		sourceWaitMs?: number;
 		waitMs?: number;
 		pollMs?: number;
 	};
@@ -114,6 +116,8 @@ export class BoxService {
 					connection: (id) => this.live.get(id)?.conn ?? null,
 					name: (id) => this.d.store.get(id)?.name ?? "The box",
 					source: update.source,
+					ownUpdateRunning: update.ownUpdateRunning,
+					sourceWaitMs: update.sourceWaitMs,
 					onChange: () => this.emit(),
 					expectOffline: (id, ms) => this.expectOffline(id, ms),
 					waitMs: update.waitMs,

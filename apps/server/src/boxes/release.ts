@@ -6,6 +6,7 @@ import {
 	NEO_RELEASE,
 	type NeoKeptBuild,
 	NeoReleaseManifest,
+	NeoRunStatusFile,
 	tarballName,
 } from "@neo/shared";
 import type { UpdateSource } from "./updater.js";
@@ -150,4 +151,22 @@ async function readSmall(path: string, max: number): Promise<string> {
 	if (!info.isFile() || info.size < 1 || info.size > max)
 		throw new Error("size");
 	return await readFile(path, "utf8");
+}
+
+/**
+ * Whether this host's own update is still going on (root's `status.json` says starting or running). The installer keeps the signed
+ * build only after the new release passed its health check, which neod outlives: a box that finds this server on a release a moment
+ * after the update waits for the build instead of finding none.
+ */
+export async function ownUpdateRunning(statusFile: string): Promise<boolean> {
+	try {
+		const info = await stat(statusFile);
+		if (!info.isFile() || info.size > 4096) return false;
+		const status = NeoRunStatusFile.parse(
+			JSON.parse(await readFile(statusFile, "utf8")),
+		);
+		return status.state === "starting" || status.state === "running";
+	} catch {
+		return false;
+	}
 }

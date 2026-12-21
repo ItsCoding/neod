@@ -56,6 +56,10 @@ export interface BoxUpdaterDeps {
 	name(id: string): string;
 	/** The signed build of `release`, or null when this server has none to send (installed by hand and never updated). */
 	source(): Promise<UpdateSource | null>;
+	/** This server's own update (the installer of the release it runs) has not ended yet: the build it keeps is not there yet. */
+	ownUpdateRunning?(): Promise<boolean>;
+	/** How long a build that is not there yet is waited for while the own update runs (default 10 minutes). */
+	sourceWaitMs?: number;
 	/** Something changed that the lists show. */
 	onChange(): void;
 	/** The box is expected to be away for about this long (the installer restarts things). */
@@ -82,12 +86,14 @@ export class BoxUpdater {
 	private readonly entries = new Map<string, Entry>();
 	private readonly waitMs: number;
 	private readonly pollMs: number;
+	private readonly sourceWaitMs: number;
 	private readonly now: () => number;
 	private closed = false;
 
 	constructor(private readonly d: BoxUpdaterDeps) {
 		this.waitMs = d.waitMs ?? UPDATE_WAIT_MS;
 		this.pollMs = d.pollMs ?? POLL_MS;
+		this.sourceWaitMs = d.sourceWaitMs ?? 10 * 60_000;
 		this.now = d.now ?? Date.now;
 	}
 
@@ -261,7 +267,23 @@ export class BoxUpdater {
 				await link.request("release.rollback", { version: target }, { signal })
 			).runId;
 		} else {
-			const source = await this.d.source();
+			// This server may have come up on this release a minute ago: the installer keeps the signed build only after its own health
+			// check, and neod is already running by then. While its own update is still running the build is waited for.
+			let source = await this.d.source();
+			const until = this.now() + this.sourceWaitMs;
+			while (
+				(!source || source.version !== target) &&
+				this.now() < until &&
+				(await this.d.ownUpdateRunning?.())
+			) {
+				this.set(
+					entry,
+					"sending",
+					`Waiting for this server to finish updating itself`,
+				);
+				await sleep(this.pollMs, signal);
+				source = await this.d.source();
+			}
 			if (!source || source.version !== target)
 				throw new NeoError(
 					"UNAVAILABLE",

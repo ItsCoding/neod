@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+	ownUpdateRunning,
 	packedRelease,
 	releaseArch,
 	runningRelease,
@@ -180,5 +181,35 @@ describe("signedBuild", () => {
 		expect(await build()).toBeNull();
 		keep("{not json");
 		expect(await build()).toBeNull();
+	});
+});
+
+describe("ownUpdateRunning", () => {
+	const status = (state: string) =>
+		JSON.stringify({
+			runId: "0123456789abcdef",
+			kind: "update",
+			state,
+			exitCode: null,
+			version: "0.2.0",
+			message: null,
+			at: 1,
+		});
+
+	test("is true while the installer runs (starting or running), false after, and false when there is no file", async () => {
+		const file = join(dir, "status.json");
+		expect(await ownUpdateRunning(file)).toBe(false);
+		for (const [state, running] of [
+			["starting", true],
+			["running", true],
+			["succeeded", false],
+			["failed", false],
+			["rolled-back", false],
+		] as const) {
+			writeFileSync(file, status(state));
+			expect(await ownUpdateRunning(file), state).toBe(running);
+		}
+		writeFileSync(file, "{not json");
+		expect(await ownUpdateRunning(file)).toBe(false);
 	});
 });

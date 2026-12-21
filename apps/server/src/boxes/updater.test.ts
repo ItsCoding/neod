@@ -48,6 +48,7 @@ interface Rig {
 	source: { value: UpdateSource | null; calls: number };
 	steps: BoxUpdateStep[];
 	changes: () => number;
+	own: { running: boolean };
 	sourceDir: string;
 	/** Starts the connection and the way the service uses the updater: every change of the link is a check. */
 	connect(): Promise<void>;
@@ -58,11 +59,14 @@ function rig(
 		boxRelease?: string;
 		release?: string;
 		waitMs?: number;
+		sourceWaitMs?: number;
 		source?: UpdateSource | null;
 		installed?: string[];
 	} = {},
 ): Rig {
 	const box = new UpdateBox();
+	/** Whether this server's own update is still going on (the build it keeps is not there yet). */
+	const own = { running: false };
 	if (o.boxRelease) box.release = o.boxRelease;
 	for (const name of o.installed ?? []) box.install(name);
 	const sourceDir = mkdtempSync(join(tmpdir(), "neo-update-source-"));
@@ -92,6 +96,8 @@ function rig(
 			const step = updater.state(ID).step;
 			if (steps.at(-1) !== step) steps.push(step);
 		},
+		ownUpdateRunning: async () => own.running,
+		sourceWaitMs: o.sourceWaitMs ?? 300,
 		waitMs: o.waitMs ?? 3000,
 		pollMs: 10,
 	});
@@ -109,6 +115,7 @@ function rig(
 		source,
 		steps,
 		changes: () => count,
+		own,
 		sourceDir,
 		async connect() {
 			conn.start();
@@ -311,6 +318,38 @@ describe("when the update does not work", () => {
 		expect(message).toContain("has no signed copy of its own release");
 		expect(message).toContain("Update this server once in Settings > Updates");
 		expect(r.box.helperCalls).toEqual([]);
+	});
+
+	test("a server that has just been updated itself waits for the signed build the installer keeps after its health check, instead of finding none", async () => {
+		const r = rig({ source: null, sourceWaitMs: 5000 });
+		const good = makeSource(r.sourceDir, RELEASE_NEW);
+		r.own.running = true;
+		await r.connect();
+		await until("waiting for the own update", () => r.source.calls >= 2);
+		expect(r.updater.state(ID)).toMatchObject({ step: "sending" });
+		expect(r.updater.state(ID).message).toContain("finish updating itself");
+		// the installer is done: the build is kept, and box 1 sends it
+		r.source.value = good;
+		r.own.running = false;
+		await until("the update to end", () => r.steps.includes("current"));
+		expect(r.box.release).toBe(RELEASE_NEW);
+	});
+
+	test("it does not wait forever, and not at all when no update of this server is running", async () => {
+		const waiting = rig({ source: null, sourceWaitMs: 60 });
+		waiting.own.running = true;
+		await waiting.connect();
+		await until(
+			"the failure",
+			() => waiting.updater.state(ID).step === "failed",
+		);
+		expect(waiting.updater.state(ID).message).toContain(
+			"has no signed copy of its own release",
+		);
+		const idle = rig({ source: null });
+		await idle.connect();
+		await until("the failure", () => idle.updater.state(ID).step === "failed");
+		expect(idle.source.calls).toBe(1);
 	});
 
 	test("a copy of another release is not sent as this one", async () => {
