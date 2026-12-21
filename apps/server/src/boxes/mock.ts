@@ -27,6 +27,8 @@ export function mockTransportFor(o: {
 			NEO_AGENT_MOCK: "1",
 			NEO_AGENT_RELEASE: o.release,
 			NEO_AGENT_MACHINE_ID: MOCK_MACHINE,
+			// the account the terminal of the mock box opens as (the mock terminal runs a local shell)
+			NEO_AGENT_LOGIN_USER: "user",
 		},
 	});
 	return () => transport;

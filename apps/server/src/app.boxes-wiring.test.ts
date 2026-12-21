@@ -295,3 +295,84 @@ describe.skipIf(!existsSync(agent))("the mock box of the dev loop", () => {
 		expect(rebooted.statusCode).toBe(200);
 	}, 30_000);
 });
+
+describe.skipIf(!existsSync(agent))("the terminal of the mock box", () => {
+	const BOX = "box-00000b02";
+
+	async function online(t: Awaited<ReturnType<typeof setup>>) {
+		for (let i = 0; i < 100; i++) {
+			const boxes = (await t.query("boxes.list")).json().result.data;
+			if (boxes[1]?.link === "online") return;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		throw new Error("the mock box did not come online");
+	}
+	const targetIds = async (t: Awaited<ReturnType<typeof setup>>) =>
+		(
+			(await t.query("terminal.targets.list")).json().result.data as Array<{
+				id: string;
+				kind: string;
+			}>
+		).map((x) => `${x.id}:${x.kind}`);
+
+	test("the box is a target, opens a session, and the switch closes and reopens it", async () => {
+		const t = await setup(["settings", "terminal"], {
+			transportFor: undefined,
+			mock: { entry: agent },
+		});
+		await online(t);
+		expect(await targetIds(t)).toEqual(["host:host", `${BOX}:box`]);
+
+		const made = await t.mutate("terminal.sessions.create", { target: BOX });
+		expect(made.statusCode, made.body).toBe(200);
+		const session = made.json().result.data as { id: string; target: string };
+		expect(session.target).toBe(BOX);
+
+		// off: no target, no new session, the session stays in the list
+		const off = await t.mutate(
+			"boxes.setTerminal",
+			{ id: BOX, enabled: false },
+			true,
+		);
+		expect(off.statusCode, off.body).toBe(200);
+		expect(off.json().result.data).toEqual({ applied: true });
+		expect(await targetIds(t)).toEqual(["host:host"]);
+		const refused = await t.mutate("terminal.sessions.create", { target: BOX });
+		expect(refused.statusCode).not.toBe(200);
+		expect(refused.body).toContain("Unknown target");
+		const listed = (await t.query("terminal.sessions.list")).json().result
+			.data as Array<{ id: string; state: string }>;
+		expect(listed.find((s) => s.id === session.id)?.state).toBe("running");
+		// the box itself is still connected
+		const view = (await t.query("boxes.list")).json().result.data[1];
+		expect(view).toMatchObject({ link: "online", terminalEnabled: false });
+
+		// on again
+		const on = await t.mutate(
+			"boxes.setTerminal",
+			{ id: BOX, enabled: true },
+			true,
+		);
+		expect(on.statusCode, on.body).toBe(200);
+		expect(await targetIds(t)).toEqual(["host:host", `${BOX}:box`]);
+		const again = await t.mutate("terminal.sessions.create", { target: BOX });
+		expect(again.statusCode, again.body).toBe(200);
+	}, 30_000);
+
+	test("the switch is audited and the audit holds no key", async () => {
+		const t = await setup(["settings", "terminal"], {
+			transportFor: undefined,
+			mock: { entry: agent },
+		});
+		await online(t);
+		await t.mutate("boxes.setTerminal", { id: BOX, enabled: false }, true);
+		const rows = t.db.select().from(audit).all();
+		expect(rows.map((r) => r.action)).toContain("box.terminal.off");
+		expect(JSON.stringify(rows)).not.toContain("PRIVATE KEY");
+	}, 30_000);
+
+	test("a terminal is not offered without the box feature of settings", async () => {
+		const t = await setup(["terminal"]);
+		expect(await targetIds(t)).toEqual(["host:host"]);
+	});
+});
