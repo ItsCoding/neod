@@ -11,6 +11,7 @@ import { isFinal } from "../jobs/store.js";
 import { sha256Hex } from "./compose-file.js";
 import type { StackEnv } from "./env.js";
 import { pruneDeployments } from "./history.js";
+import type { HomeReport } from "./home-binds.js";
 import type { StackLayout } from "./layout.js";
 import { finishRevision, settleRunningRevisions } from "./revisions.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
@@ -34,6 +35,11 @@ export interface DeployHost {
 	>;
 	/** Throws when storage the stack needs is not there (3.18): nothing is created and no job starts. */
 	gate?(row: StackRow): Promise<void>;
+	/**
+	 * The look at every path of the stack in the login user's home folder (the job cannot see /home): null without a home
+	 * folder. The job refuses a home path that is not in it.
+	 */
+	home?(row: StackRow): Promise<HomeReport | null>;
 	/** The owner stopped or downed the stack (3.18 forgets that it wants it running). */
 	stopped?(row: StackRow): void;
 	touch(name: string): void;
@@ -127,6 +133,9 @@ export class Deployer {
 				composeText = text;
 			}
 		}
+		// before the revision exists: the look takes a while (the file helper, a compose check), and a stack with a revision
+		// and no job yet would look idle
+		const home = this.host.home ? await this.host.home(row) : null;
 		const now = this.host.clock();
 		const rev = store.maxRev(row.id) + 1;
 		const deployed =
@@ -177,6 +186,7 @@ export class Deployer {
 				row.hooks.post.trim() !== "",
 			nasMounts:
 				(await this.host.nasMounts()) as StackDeployParams["nasMounts"],
+			...(home ? { home } : {}),
 		};
 		let job: { id: string };
 		try {

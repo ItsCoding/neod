@@ -14,7 +14,8 @@ import {
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { stackMount } from "../db/schema.js";
-import { type HomeBinds, homeClass, plainPath } from "./home-binds.js";
+import type { HomeBinds, HomeReport } from "./home-binds.js";
+import { homeClass, plainPath } from "./home-path.js";
 import { isInside } from "./layout.js";
 import { isOnNas, type NasStorage, nasPathFor, subdirSegments } from "./nas.js";
 import type { NeoMount } from "./override.js";
@@ -73,6 +74,30 @@ export function panelSourceProblem(source: string): string | null {
 	if (real !== written)
 		return `the panel mount ${source} now points to ${real}; remove it, and add ${real} instead if that is the folder you mean`;
 	return null;
+}
+
+/**
+ * The deploy job's look at a panel mount that may be in the login user's home folder. The job cannot see /home, so it goes by
+ * the server's look (`home`, made by `HomeBinds`): `null` when the source is not in a home folder (the other checks judge it),
+ * "ok" when the server allowed it, else why not. A source in a home folder that nobody looked at is refused, and so is any
+ * path in /home when no home folder is known at all.
+ */
+export function panelHomeVerdict(
+	source: string,
+	home: HomeReport | null | undefined,
+): string | null {
+	const written = plainPath(source);
+	if (!home)
+		return written === "/home" || written.startsWith("/home/")
+			? `the panel mount ${source} is in a home folder, which cannot be looked at now; remove it`
+			: null;
+	if (homeClass(home.folder, written) === null) return null;
+	const verdict = home.verdicts[written];
+	if (!verdict)
+		return `the panel mount ${source} is in your home folder and was not looked at; deploy again from the panel`;
+	if (verdict.problem !== null)
+		return `the panel mount ${source} cannot be mounted: ${verdict.problem}`;
+	return "ok";
 }
 
 /** The share a `/mnt/neo/<share>/...` source belongs to. */

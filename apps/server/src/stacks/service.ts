@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
+	type ComposeModel,
 	type ComposeProject,
 	type ContainerRecord,
 	type DockerDriver,
@@ -77,6 +78,7 @@ import { protectedPaths } from "./files-protect.js";
 import { StackFiles } from "./files-snapshot.js";
 import { deployedFootprints } from "./footprint.js";
 import { listDeployments, pruneDeployments } from "./history.js";
+import type { HomeBinds, HomeReport } from "./home-binds.js";
 import {
 	composeProjectOf,
 	type StackLayout,
@@ -91,7 +93,12 @@ import {
 	checkDirectorySource,
 	DIRECTORY_ROOTS,
 } from "./paths.js";
-import { acknowledgeable, DEFAULT_POLICY, type Policy } from "./risk.js";
+import {
+	acknowledgeable,
+	DEFAULT_POLICY,
+	homeRefsOf,
+	type Policy,
+} from "./risk.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -115,6 +122,8 @@ export interface StackServiceOptions {
 	roots: StackRoots;
 	/** The address plan and projects root the compose policy judges by (default: the D6 values). */
 	policy?: Policy;
+	/** Looks at the paths of a stack in the login user's home folder through the file helper (the job cannot see /home). */
+	homeBinds?: HomeBinds;
 	clock: () => number;
 	/** 2c `AppServices.storage`; without it no share is listed and every `/mnt/neo/...` bind is a `nas-path` error. */
 	storage?: NasShares;
@@ -301,6 +310,8 @@ export class StackService {
 					(share) => share.name.length <= 100 && share.path.startsWith("/"),
 				),
 			gate: (row) => this.nasGate(row),
+			// only with a file helper: a host without one has no home folder, and the deploy then has nothing more to wait for
+			...(opts.homeBinds ? { home: (row: StackRow) => this.homeFor(row) } : {}),
 			stopped: (row) => this.nas?.stopped(row),
 			touch: (name) => this.touch(name),
 			onError: (error) => opts.onError?.(error),
@@ -955,6 +966,50 @@ export class StackService {
 		);
 	}
 
+	// ---- home folder ----
+
+	/**
+	 * The look at every path of `model` and of the panel mounts that lies in the login user's home folder; null when there is
+	 * no home folder to judge by (no file helper, or the mock host's `/`).
+	 */
+	private async homeReport(
+		model: ComposeModel,
+		dirs: { root: string; base: string },
+		panel: { source: string }[],
+	): Promise<HomeReport | null> {
+		const binds = this.opts.homeBinds;
+		const folder = binds ? await binds.folder() : null;
+		if (!binds || folder === null) return null;
+		return binds.report([
+			...homeRefsOf(model, dirs, folder).map((ref) => ref.path),
+			...panel.map((m) => m.source),
+		]);
+	}
+
+	/**
+	 * What the deploy job is told about the home folder: the look at the panel mounts and at the paths of the stack's own
+	 * compose file. A git stack's file comes with the checkout inside the job, so only its panel mounts are looked at here;
+	 * the job refuses a home path of such a file (nothing was looked at). Never throws: no answer is a missing look.
+	 */
+	private async homeFor(row: StackRow): Promise<HomeReport | null> {
+		const binds = this.opts.homeBinds;
+		if (!binds || (await binds.folder()) === null) return null;
+		const panel = panelMountsOf(this.opts.db, row.id);
+		try {
+			if (row.source.kind !== "git") {
+				const text = await this.composeText(row);
+				if (text !== null) {
+					const out: { report: HomeReport | null } = { report: null };
+					await this.validate({ name: row.name, text }, { homeOut: out });
+					if (out.report) return out.report;
+				}
+			}
+		} catch {
+			// the job refuses what was not looked at
+		}
+		return binds.report(panel.map((m) => m.source));
+	}
+
 	// ---- validate ----
 
 	/**
@@ -964,7 +1019,11 @@ export class StackService {
 	async validate(
 		input: ComposeValidateInput,
 		/** The variables a new stack will get (the App Store's preview, with placeholders for the secrets). */
-		o: { env?: EnvVarInput[] } = {},
+		o: {
+			env?: EnvVarInput[];
+			/** Gets the look at the home folder paths that this check made (the deploy hands it to its job). */
+			homeOut?: { report: HomeReport | null };
+		} = {},
 	): Promise<ComposeCheck> {
 		const row = input.name ? this.store.byName(input.name) : null;
 		const source: StackSource = row?.source ??
@@ -1045,10 +1104,17 @@ export class StackService {
 						volumes: () => this.opts.docker.volumes(),
 					}).catch(() => [])
 				: [];
+			const home = await this.homeReport(
+				interpolated.model,
+				{ root: projectRoot ?? directory, base: directory },
+				panel,
+			);
+			if (o.homeOut) o.homeOut.report = home;
 			const result = analyzeCompose(interpolated.model, {
 				projectDir: projectRoot ?? directory,
 				baseDir: directory,
 				panel,
+				home,
 				others,
 				nasMounts,
 				warnings: interpolated.warnings,

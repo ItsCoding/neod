@@ -242,6 +242,7 @@ import { SecretStore } from "./secrets/store.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
+import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
 	ProxyIpam,
@@ -732,10 +733,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// NAS shares for stacks (3.18): 2c's StorageService (the root helper owns the mount units and answers for their state).
 	const nasStorage: NasStorage =
 		deps.services?.nasStorage ?? storage ?? makeStorage();
+	// A stack may bind a subfolder of the login user's home: looked at through the file helper only (neo cannot see /home)
+	const homeBinds = deps.files
+		? new HomeBinds({ targets: new HomeTargets({ files: deps.files }) })
+		: undefined;
 	const stacks =
 		deps.services?.stacks ??
 		(dockerOn
 			? new StackService({
+					...(homeBinds ? { homeBinds } : {}),
 					// only shares Docker may use are listed to the compose analysis
 					storage: {
 						list: async () =>
@@ -970,6 +976,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
 		const mounts = new StackMounts({
+			...(homeBinds ? { homeBinds } : {}),
 			db: deps.db,
 			store: stacks.store,
 			docker: deps.host.docker,

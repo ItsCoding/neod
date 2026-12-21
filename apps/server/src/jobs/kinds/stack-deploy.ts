@@ -41,6 +41,7 @@ import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
 import {
 	nasMountError,
+	panelHomeVerdict,
 	panelMountsOf,
 	panelSourceProblem,
 	readNeoMounts,
@@ -91,6 +92,24 @@ export const StackDeployParams = z.object({
 			}),
 		)
 		.max(200),
+	/**
+	 * The look at every path of the stack in the login user's home folder, made by the server through the file helper (the job
+	 * unit is shut out of /home). A home path with no verdict here is refused. Absent: no home folder is known.
+	 */
+	home: z
+		.object({
+			folder: NormalisedAbsolutePath,
+			verdicts: z
+				.record(
+					z.string().max(4096),
+					z.object({
+						problem: z.string().max(500).nullable(),
+						exists: z.boolean(),
+					}),
+				)
+				.refine((all) => Object.keys(all).length <= 500, "too many paths"),
+		})
+		.optional(),
 });
 export type StackDeployParams = z.infer<typeof StackDeployParams>;
 
@@ -416,7 +435,14 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 						readOnly: m.readOnly,
 					}));
 				for (const m of mine) {
-					const problem = panelSourceProblem(m.source);
+					// a folder in the home was looked at by the server; the job cannot see it and does not try
+					const home = panelHomeVerdict(m.source, p.home);
+					const problem =
+						home === null
+							? panelSourceProblem(m.source)
+							: home === "ok"
+								? null
+								: home;
 					if (problem) throw new NeoError("INVALID", problem);
 				}
 				const panelOf = (stackId: string) =>
@@ -443,6 +469,8 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					strictExternal: true,
 					others: await footprints(false),
 					panel: mine,
+					home: p.home ?? null,
+					strictHome: true,
 					policy: policyFrom({
 						projects: deps.roots.projects,
 						proxySubnet: deps.proxySubnet,
@@ -615,6 +643,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					restartPolicy: row.restartPolicy,
 					limits: row.limits,
 					mounts: neoMounts,
+					home: p.home?.folder ?? null,
 					pins: p.trigger === "rollback" ? pinsOf(revision.images) : {},
 				});
 				const bad = built.issues.find((i) => i.severity === "error");
