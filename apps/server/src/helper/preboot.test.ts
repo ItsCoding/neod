@@ -241,6 +241,29 @@ describe("an in-place host: the header and the step record say whether the pass 
 		});
 	});
 
+	test("a refusal carries its reason (one line, cut); a record without one has none", async () => {
+		inplaceConf();
+		put(
+			join(dir, "esp", "EFI", "neod", "inplace.json"),
+			JSON.stringify({
+				step: "split-refused",
+				reason: `the file system\nneeds a check ${"x".repeat(400)}`,
+			}),
+		);
+		const s = await status();
+		expect(s.inplaceStep).toBe("split-refused");
+		expect(s.inplaceReason?.startsWith("the file system needs a check")).toBe(
+			true,
+		);
+		expect(s.inplaceReason).not.toContain("\n");
+		expect(s.inplaceReason?.length).toBeLessThanOrEqual(200);
+		put(
+			join(dir, "esp", "EFI", "neod", "inplace.json"),
+			'{"step":"encrypt-running"}',
+		);
+		expect((await status()).inplaceReason).toBeNull();
+	});
+
 	test("no step record, an unreadable one or a fresh host: no step", async () => {
 		inplaceConf();
 		expect((await status()).inplaceStep).toBeNull();

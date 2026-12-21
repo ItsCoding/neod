@@ -173,6 +173,26 @@ export function EncryptionCard() {
 							or run sudo neo-preboot refresh --now on the host.
 						</Banner>
 					) : null}
+					{s.inplaceStep === "encrypt-requested" ||
+					s.inplaceStep === "split-requested" ? (
+						<Banner
+							kind="warn"
+							title="The system disk will be encrypted at the next reboot"
+						>
+							At the next reboot the host stops at the unlock page and waits for
+							a new password. Nothing starts without it.
+						</Banner>
+					) : null}
+					{s.inplaceStep === "encrypt-refused" ||
+					s.inplaceStep === "split-refused" ? (
+						<Banner
+							kind="warn"
+							title="Encrypting the system disk was refused; the host boots as before"
+						>
+							{s.inplaceReason ?? "The step record gives no reason."} Nothing
+							was encrypted.
+						</Banner>
+					) : null}
 					<Kv items={items} />
 					{s.reencrypt &&
 					(s.reencrypt.state === "running" ||

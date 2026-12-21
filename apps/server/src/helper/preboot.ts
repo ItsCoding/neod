@@ -210,6 +210,19 @@ export function stepOf(text: string | null): string | null {
 	return step ?? null;
 }
 
+/** The `reason` of the step record (why a refusal happened): one line, cut; null when there is none. */
+export function reasonOf(text: string | null): string | null {
+	if (text === null) return null;
+	try {
+		const v = (JSON.parse(text) as { reason?: unknown }).reason;
+		if (typeof v !== "string") return null;
+		const line = oneLine(v, 200);
+		return line === "" ? null : line;
+	} catch {
+		return null;
+	}
+}
+
 export function savedEntryOf(text: string): string | null {
 	for (const line of text.split("\n")) {
 		if (line.startsWith("saved_entry=")) {
@@ -288,6 +301,7 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 			recoveryKeyUnseen: false,
 			reencryptOnline: false,
 			inplaceStep: null,
+			inplaceReason: null,
 			grubSavedEntry: null,
 			sshLogins: 0,
 			sshPort: 2222,
@@ -395,6 +409,7 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 				dump.code === 0 &&
 				/online-reencrypt/.test(dump.stdout),
 			inplaceStep: stepOf(journalText),
+			inplaceReason: reasonOf(journalText),
 			grubSavedEntry:
 				grub !== null && grub.code === 0 ? savedEntryOf(grub.stdout) : null,
 			sshLogins: keysText === null ? 0 : countLogins(keysText),

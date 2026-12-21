@@ -171,6 +171,58 @@ describe("prebootAttention", () => {
 		).toEqual(["preboot-reencrypt-failed", "preboot-no-recovery-key"]);
 	});
 
+	test("in place, no readable header: no 'no recovery key' error (nobody knows whether the pass is over)", () => {
+		expect(
+			ids(
+				status({
+					layout: "inplace",
+					device: null,
+					recoveryKeyPresent: false,
+					inplaceStep: "encrypt-running",
+				}),
+			),
+		).toEqual([]);
+	});
+
+	test("in place: an armed request, a refusal with its reason, an unfinished boot split", () => {
+		const armed = prebootAttention(
+			status({ layout: "inplace", inplaceStep: "encrypt-requested" }),
+		);
+		expect(armed.map((i) => i.id)).toEqual(["preboot-request-armed"]);
+		expect(armed[0]?.level).toBe("warn");
+		expect(armed[0]?.detail).toContain("waits for a new password");
+		const refused = prebootAttention(
+			status({
+				layout: "inplace",
+				inplaceStep: "split-refused",
+				inplaceReason: "the file system needs a check",
+			}),
+		);
+		expect(refused.map((i) => i.id)).toEqual(["preboot-inplace-refused"]);
+		expect(refused[0]?.detail).toContain("the file system needs a check");
+		expect(
+			ids(status({ layout: "inplace", inplaceStep: "encrypt-refused" })),
+		).toEqual(["preboot-inplace-refused"]);
+		const split = prebootAttention(
+			status({
+				layout: "inplace",
+				inplaceStep: "split-finished",
+				initramfs: [
+					ok("6.12.1"),
+					bad("boot-split", ["boot split not finished: the image failed"]),
+				],
+			}),
+		);
+		expect(split.map((i) => i.id)).toEqual(["preboot-boot-split"]);
+		expect(split[0]?.level).toBe("error");
+		expect(split[0]?.detail).toContain("boot split not finished");
+		expect(split[0]?.detail).toContain("sudo neo-preboot inplace finish");
+		// a finished encryption says none of this
+		expect(
+			ids(status({ layout: "inplace", inplaceStep: "encrypt-finished" })),
+		).toEqual([]);
+	});
+
 	test("a broken config is one error and nothing else is said", () => {
 		const items = prebootAttention({
 			...NOT_CONFIGURED,

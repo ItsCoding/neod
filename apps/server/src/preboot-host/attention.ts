@@ -88,8 +88,10 @@ export function prebootAttention(
 	// In place: the pass is over (the header shows no online re-encryption) but no recovery key was made, because the password was gone from
 	// memory before the finish (a restart in between). The disk is encrypted; the key can only be made with the password.
 	const passRunning = re?.state === "running" || re?.state === "paused";
+	// The header must be readable: with no dump nobody knows whether the pass is over, and the card says the device is unknown.
 	if (
 		status.layout === "inplace" &&
+		status.device !== null &&
 		!status.reencryptOnline &&
 		!passRunning &&
 		!status.recoveryKeyPresent
@@ -100,6 +102,52 @@ export function prebootAttention(
 			title: "The disk is encrypted but has no recovery key",
 			detail:
 				"The encryption has ended, but the recovery key could not be made because the password was gone from memory. Without it a lost password means a lost disk. Run sudo neo-unlock passwd --recovery-key on the host (it asks for the password, makes the key and a header backup).",
+			href: HREF,
+		});
+	}
+	// In place, before and between the passes: a request that waits for the next reboot, a refusal with its reason, a split that left
+	// the boot partition half done (the `boot-split` entry of check.json).
+	if (
+		status.inplaceStep === "encrypt-requested" ||
+		status.inplaceStep === "split-requested"
+	) {
+		items.push({
+			id: "preboot-request-armed",
+			level: "warn",
+			title: "The system disk will be encrypted at the next reboot",
+			detail:
+				"The request is armed. At the next reboot the host stops at the unlock page and waits for a new password; nothing starts without it. Do not reboot unless you want that now.",
+			href: HREF,
+		});
+	}
+	if (
+		status.inplaceStep === "encrypt-refused" ||
+		status.inplaceStep === "split-refused"
+	) {
+		items.push({
+			id: "preboot-inplace-refused",
+			level: "warn",
+			title: "Encrypting the system disk was refused; the host boots as before",
+			detail: `${
+				status.inplaceReason ?? "The step record gives no reason."
+			} Nothing was encrypted. Open the Encryption card for what to do next.`.slice(
+				0,
+				500,
+			),
+			href: HREF,
+		});
+	}
+	const bootSplit = status.initramfs.find((c) => c.kernel === "boot-split");
+	if (bootSplit && !bootSplit.ok) {
+		items.push({
+			id: "preboot-boot-split",
+			level: "error",
+			title: "The boot partition split is not finished",
+			detail:
+				`${bootSplit.missing.slice(0, 2).join("; ") || "The split of /boot did not complete."} Do not reboot until it is finished: run sudo neo-preboot inplace finish.`.slice(
+					0,
+					500,
+				),
 			href: HREF,
 		});
 	}

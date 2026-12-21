@@ -44,6 +44,7 @@ const status = (over: Partial<EncryptionStatus> = {}): EncryptionStatus => ({
 	recoveryKeyUnseen: false,
 	reencryptOnline: false,
 	inplaceStep: null,
+	inplaceReason: null,
 	grubSavedEntry: "gnulinux-advanced-0f1e>gnulinux-6.12.57-advanced-0f1e",
 	sshLogins: 2,
 	sshPort: 2222,
@@ -96,6 +97,32 @@ describe("EncryptionCard", () => {
 		expect(await screen.findByText("Off")).toBeTruthy();
 		expect(screen.queryByRole("button", { name: /Rebuild now/ })).toBeNull();
 		expect(api.network.gateway.status.query).not.toHaveBeenCalled();
+	});
+
+	it("in place: an armed request and a refusal with its reason are said in words", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({ layout: "inplace", inplaceStep: "encrypt-requested" }),
+		);
+		const first = mount();
+		expect(
+			await screen.findByText(
+				"The system disk will be encrypted at the next reboot",
+			),
+		).toBeTruthy();
+		first.unmount();
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				layout: "inplace",
+				inplaceStep: "split-refused",
+				inplaceReason: "the file system needs a check",
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText(/Encrypting the system disk was refused/),
+		).toBeTruthy();
+		expect(screen.getByText(/the file system needs a check/)).toBeTruthy();
+		expect(screen.queryByText(/at the next reboot/)).toBeNull();
 	});
 
 	it("fresh: on, the device, how it is unlocked, Tailscale, the recovery key and every kernel with its tick", async () => {

@@ -23,6 +23,7 @@ export const NOT_CONFIGURED: EncryptionStatus = {
 	recoveryKeyUnseen: false,
 	reencryptOnline: false,
 	inplaceStep: null,
+	inplaceReason: null,
 	grubSavedEntry: null,
 	sshLogins: 0,
 	sshPort: 2222,

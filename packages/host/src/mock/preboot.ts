@@ -82,6 +82,7 @@ export function createMockPreboot(
 				recoveryKeyUnseen: false,
 				reencryptOnline: false,
 				inplaceStep: null,
+				inplaceReason: null,
 				grubSavedEntry: null,
 				sshLogins: 0,
 				sshPort: 2222,
@@ -138,6 +139,7 @@ export function createMockPreboot(
 					? "encrypt-running"
 					: "encrypt-finished"
 				: null,
+			inplaceReason: null,
 			grubSavedEntry:
 				"gnulinux-advanced-0f1e2d3c>gnulinux-6.12.57+deb13-amd64-advanced-0f1e2d3c",
 			sshLogins: 2,

@@ -67,6 +67,8 @@ export const EncryptionStatus = z.strictObject({
 	reencryptOnline: z.boolean(),
 	/** The step record of an in-place encryption on the ESP (`encrypt-running` ...), or null when there is none or it cannot be read. */
 	inplaceStep: z.string().max(40).nullable(),
+	/** Why the in-place run refused (`encrypt-refused`, `split-refused`): the reason the step record carries, one line, or null. */
+	inplaceReason: z.string().max(200).nullable(),
 	/** The GRUB entry that boots next (`saved_entry` of grubenv), or null when it is not known. */
 	grubSavedEntry: z.string().max(200).nullable(),
 	/** How many ssh logins (public keys, with the forced unlock command) the unlock environment is built with. Only the number leaves. */
