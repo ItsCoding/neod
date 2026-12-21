@@ -23,6 +23,7 @@ import {
 import { groupId } from "../icloud/run-folders.js";
 import { MOVE_ROOT, today } from "../icloud/wiring.js";
 import { hostZone } from "../time.js";
+import { icloudWriting } from "./busy.js";
 import { createTakeoutDuplicatesJob } from "./duplicate-jobs.js";
 import {
 	createTakeoutAuditJob,
@@ -201,9 +202,7 @@ export function wireTakeout(w: TakeoutWiring): WiredTakeout {
 		icloudCopy:
 			w.icloud?.copy ??
 			(() => ({
-				running:
-					w.jobs.activeParams("icloud.sync").length > 0 ||
-					w.jobs.activeParams("icloud.test").length > 0,
+				running: icloudWriting(w.jobs),
 				lastRunAt: account.state().lastRun?.at ?? null,
 				unfinished: icloudUnfinished(w.jobs),
 			})),

@@ -59,6 +59,12 @@ describe("whether iCloud is being copied, as a job unit sees it", () => {
 		expect(icloudCopyOf(account(null), jobs).running).toBe(true);
 	});
 
+	it("is while the iCloud folders are being moved", () => {
+		const { jobs, add } = store();
+		add("a", "icloud.move", "running");
+		expect(icloudCopyOf(account(null), jobs).running).toBe(true);
+	});
+
 	it("is not known without the jobs table (the caller then only has the last run)", () => {
 		expect(icloudCopyOf(account(5))).toEqual({
 			running: false,

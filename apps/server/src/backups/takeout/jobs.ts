@@ -187,8 +187,15 @@ export function icloudArchiveOf(account: ICloudAccount): IcloudArchive | null {
 		: null;
 }
 
-/** The iCloud jobs that copy the archive: a sync, and a test run (which copies a few files). */
-export const ICLOUD_COPY_KINDS = ["icloud.sync", "icloud.test"] as const;
+/**
+ * The iCloud jobs that write the archive: a sync, a test run (which copies a few files) and a move of its folders (a repair would
+ * write into a folder that is being copied, switched or set aside).
+ */
+export const ICLOUD_COPY_KINDS = [
+	"icloud.sync",
+	"icloud.test",
+	"icloud.move",
+] as const;
 
 /**
  * What a job unit knows of iCloud's copying: whether a copy job is queued or running (the jobs table is shared with the server,

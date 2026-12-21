@@ -35,6 +35,12 @@ const paramsArchive = z.object({
 
 type Jobs = Pick<JobService, "activeParams">;
 
+/** An iCloud job that writes the archive is queued or running: a copy, a test run, or a move of its folders. */
+export const icloudWriting = (jobs: Jobs): boolean =>
+	(["icloud.sync", "icloud.test", "icloud.move"] as const).some(
+		(kind) => jobs.activeParams(kind).length > 0,
+	);
+
 /** A Google Photos job that is queued or running now, of any kind. */
 export const takeoutActive = (jobs: Jobs) =>
 	KINDS.flatMap((kind) => jobs.activeParams(kind));
@@ -56,6 +62,9 @@ export function assertTakeoutFree(
 			jobs.activeParams("icloud.test").length > 0)
 	)
 		throw new NeoError("CONFLICT", "busy: iCloud is being copied or tested");
+	// a move of the iCloud folders copies, switches and renames the archive: nothing may write into it meanwhile
+	if (opts.icloud && jobs.activeParams("icloud.move").length > 0)
+		throw new NeoError("CONFLICT", "busy: the iCloud folders are being moved");
 	for (const kind of ["folder.backup", "folder.restore"] as const)
 		for (const row of jobs.activeParams(kind)) {
 			const p = paramsPaths.safeParse(row.params);
