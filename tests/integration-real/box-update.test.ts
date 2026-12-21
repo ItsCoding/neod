@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -420,6 +420,175 @@ describe.skipIf(skipRealHost)("both boxes on one release", () => {
 			).toEqual([]);
 		},
 		60 * 60_000,
+	);
+
+	it(
+		"a build box 2's root helper does not trust (a changed tarball, a changed manifest, a key it does not know) is refused on the put and apply route: nothing is installed, nothing is staged, nothing is left",
+		async () => {
+			const stranger = newTestKey();
+			const release = box2Current();
+			const runBefore = box2Status().runId;
+			const releasesBefore = runSecond(["ls", "/opt/neo/releases"]).out;
+			const highest = () =>
+				runSecond(["bash", "-c", `cat ${ROOT}/highest.json 2>&1`]).out;
+			const highestBefore = highest();
+			// a build box 2 has never had, newer than everything installed, signed the way box 1's builds are: the way this
+			// would be accepted is known (the update above), so a refusal can only be the check that is under test
+			const build = makeBuild(9);
+			const host = `${tmpdir()}/neo-box-update-send-${process.pid}`;
+			const good = "/var/tmp/neo-send-good.tar.gz";
+			const bad = "/var/tmp/neo-send-bad.tar.gz";
+			const open = "/var/tmp/neo-send-open.json";
+			try {
+				execFileSync("docker", ["cp", `${container}:${build.path}`, host]);
+				execFileSync("docker", ["cp", host, `${SECOND_NAME}:${good}`]);
+			} finally {
+				rmSync(host, { force: true });
+			}
+			expect(
+				runSecond(["chmod", "0644", good]).status,
+				"the build is readable on box 2",
+			).toBe(0);
+			// the same bytes with one byte changed (the size stays): "changed after signing"
+			const flip = runSecond([
+				"bash",
+				"-c",
+				`cp ${good} ${bad} && printf '\\x00\\xff\\x00\\xff' | dd of=${bad} bs=1 seek=4096 conv=notrunc status=none && chmod 0644 ${bad}`,
+			]);
+			expect(flip.status, flip.err).toBe(0);
+			const sum = (file: string) =>
+				runSecond(["sha256sum", file]).out.split(" ")[0] ?? "";
+			expect(sum(bad)).not.toBe(sum(good));
+
+			/** What box 1 does for `release.put`, on box 2's real agent as the service user: the open line, then the bytes. */
+			const put = (file: string, manifest: string, signature: string) => {
+				const bytes = Number(runSecond(["stat", "-c", "%s", file]).out.trim());
+				const line = `${JSON.stringify({
+					kind: "stream",
+					op: "release.put",
+					args: { sha256: sum(file), bytes, manifest, signature },
+				})}\n`;
+				expect(runSecond(["tee", open], { input: line }).status).toBe(0);
+				const r = runSecond(
+					[
+						"bash",
+						"-c",
+						`{ cat ${open}; cat ${file}; } | /opt/neo/bin/neo-agent`,
+					],
+					{ user: "neo", timeoutMs: 600_000 },
+				);
+				expect(r.status, r.err).toBe(0);
+				// hello, the answer to the first line, the end of the transfer
+				expect(r.out).toContain('"done":true');
+			};
+			/** `release.apply` on box 2's real agent: the answer line. */
+			const applyOnBox2 = () =>
+				new Promise<{
+					ok: boolean;
+					error?: { code: string; message: string };
+					result?: unknown;
+				}>((resolve, reject) => {
+					const child = spawn("docker", [
+						"exec",
+						"-i",
+						"-u",
+						"neo",
+						SECOND_NAME,
+						"/opt/neo/bin/neo-agent",
+					]);
+					const timer = setTimeout(() => {
+						child.kill();
+						reject(new Error("release.apply did not answer"));
+					}, 600_000);
+					let text = "";
+					child.stdout.on("data", (chunk: Buffer) => {
+						text += chunk.toString("utf8");
+						for (const line of text.split("\n")) {
+							try {
+								const parsed = JSON.parse(line) as { ok?: boolean };
+								if (typeof parsed.ok === "boolean") {
+									clearTimeout(timer);
+									child.stdin.end();
+									resolve(parsed as never);
+								}
+							} catch {
+								// a partial line, or the hello
+							}
+						}
+					});
+					child.on("error", reject);
+					child.stdin.write(
+						`${JSON.stringify({ kind: "call", op: "release.apply", args: {} })}\n`,
+					);
+				});
+			/** Nothing was installed, staged, started or left for a later apply: the box is as it was. */
+			const expectBox2AsBefore = () => {
+				expect(box2Current()).toBe(release);
+				expect(box2Status().runId).toBe(runBefore);
+				expect(runSecond(["ls", "/opt/neo/releases"]).out).toBe(releasesBefore);
+				expect(highest()).toBe(highestBefore);
+				const rootFiles = runSecond(["ls", ROOT]).out;
+				expect(rootFiles).not.toMatch(/staged/);
+				expect(
+					runSecond([
+						"bash",
+						"-c",
+						"ls -A /var/lib/neo/updates | wc -l",
+					]).out.trim(),
+				).toBe("0");
+				expectVmUntouched(vm.pid, vm.libvirt);
+			};
+
+			const cases: {
+				name: string;
+				file: string;
+				manifest: string;
+				signature: string;
+				message: RegExp;
+			}[] = [];
+			const trustedSigned = signManifest(build.facts, { key });
+			cases.push({
+				name: "a tarball changed after signing",
+				file: bad,
+				...trustedSigned,
+				message: /does not match its manifest/,
+			});
+			cases.push({
+				name: "a manifest changed after signing",
+				file: good,
+				manifest: trustedSigned.manifest.replace(
+					"A build made by a real-host test.",
+					"A build made by a real-host test, changed.",
+				),
+				signature: trustedSigned.signature,
+				message: /does not match/,
+			});
+			const strangerSigned = signManifest(build.facts, { key: stranger });
+			cases.push({
+				name: "a build signed by a key box 2 does not trust",
+				file: good,
+				...strangerSigned,
+				message: /does not trust/,
+			});
+			try {
+				for (const c of cases) {
+					expect(c.manifest, c.name).not.toBe("");
+					put(c.file, c.manifest, c.signature);
+					const answer = await applyOnBox2();
+					expect(answer.ok, `${c.name}: ${JSON.stringify(answer)}`).toBe(false);
+					expect(answer.error?.code, c.name).toBe("INVALID");
+					expect(answer.error?.message ?? "", c.name).toMatch(c.message);
+					expectBox2AsBefore();
+				}
+				// the manifest of the one case that changed it really is another text than the signed one
+				expect(cases[1]?.manifest).not.toBe(trustedSigned.manifest);
+				// and box 1's view is the same: both boxes still on one release, no attention item
+				expect(box2()?.update).toBeUndefined();
+			} finally {
+				runSecond(["rm", "-f", good, bad, open]);
+			}
+		},
+		30 * 60_000,
 	);
 
 	it(
