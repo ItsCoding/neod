@@ -459,6 +459,10 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 	}, 60_000);
 
 	it("ends after 60 s without a request and the next request starts it again", async () => {
+		// A neo.service that an earlier file of the shard left installed asks the helper (mount.list) every 60 s, as often as the
+		// helper's idle time: the helper would never end. No request but this test's own: the service is stopped for the wait.
+		// (Files that need it install it again.)
+		run(["systemctl", "stop", "neo.service"]);
 		await helperAs("neo").call("helper.ping", {});
 		expect(
 			run(["systemctl", "is-active", "neo-helper.service"]).out.trim(),
