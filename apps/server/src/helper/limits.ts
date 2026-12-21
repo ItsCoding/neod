@@ -101,6 +101,8 @@ export const FIXED = {
 	swtpmRunDir: "/run/libvirt/qemu/swtpm",
 	/** Where the five neo-apt-* units write their logs (root-owned, made by install stage 69). */
 	aptDir: "/var/lib/neo-apt",
+	/** The hardware check: the folder of its request, status, report and test files (root 0755, made by install stage 78). */
+	hwcheckDir: "/var/lib/neo-hwcheck",
 	/** Where the host bundles of auto-update are written (root 0700, made by install stage 69). */
 	autoUpdateDir: "/var/lib/neo-apt/auto-update",
 	tar: "/usr/bin/tar",

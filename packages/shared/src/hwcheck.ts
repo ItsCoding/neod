@@ -118,6 +118,7 @@ export const HW_PACKAGES = [
 	"sysbench",
 ] as const;
 export const HwPackage = z.enum(HW_PACKAGES);
+export type HwPackage = z.infer<typeof HwPackage>;
 
 /** The packages `parts` need that are in `missing`. */
 export function hwMissingFor(

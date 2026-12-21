@@ -36,6 +36,11 @@ import {
 	defaultFirmwareDeps,
 	type FirmwareDeps,
 } from "./firmware.js";
+import {
+	createHwcheckModule,
+	defaultHwcheckDeps,
+	type HwcheckDeps,
+} from "./hwcheck.js";
 import { FIXED, LIMITS, runChild } from "./limits.js";
 import {
 	createMountModule,
@@ -145,6 +150,8 @@ export interface OpsDeps {
 	drives?: DrivesDeps;
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
+	/** `hwcheck.*` and `smart.read` (the hardware check); tests replace systemd, the folder and the tools. */
+	hwcheck?: HwcheckDeps;
 }
 
 export const defaultOpsDeps = (version: () => string): OpsDeps => ({
@@ -411,6 +418,10 @@ export function createOps(deps: OpsDeps): Handlers {
 	registerOps(
 		handlers,
 		createDriveOpsModule(deps.driveOps ?? defaultDriveOpsDeps()),
+	);
+	registerOps(
+		handlers,
+		createHwcheckModule(deps.hwcheck ?? defaultHwcheckDeps()),
 	);
 	return complete(handlers);
 }
