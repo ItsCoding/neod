@@ -838,6 +838,27 @@ export function createNeoUpdateModule(deps: NeoUpdateDeps): OpsModule {
 					"utf8",
 				),
 			);
+			// The version rules again, against what runs and what was installed NOW: `stage` checked them at its own time, and a release
+			// may have been installed by hand since (the documented recovery does not touch `highest.json`). `minFrom` is not read
+			// again: it is the floor for the running release, and the rules that guard against a downgrade are the other three.
+			const highest = await readHighest();
+			let verdict: ReturnType<typeof candidateVerdict>;
+			try {
+				verdict = candidateVerdict({
+					running: running.version,
+					runningMigrations: running.migrations,
+					highest,
+					candidate: version,
+					minFrom: "0.0.0",
+					migrations: toMigrations,
+				});
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The release that is running has no version this check can compare",
+				);
+			}
+			if (verdict !== "ok") throw refusal(verdictMessage(verdict, "0.0.0"));
 			const script = await checkScript("run.sh");
 			const runId = await begin("update", version, {
 				from: running.version,

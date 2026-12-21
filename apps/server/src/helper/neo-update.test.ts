@@ -1028,6 +1028,32 @@ describe("neo.update.apply", () => {
 		expect(calls.filter((c) => c.file.endsWith("systemd-run"))).toEqual([]);
 	});
 
+	test("the version rules are checked again: a release installed by hand since the stage, or a higher highest.json, refuses the apply", async () => {
+		const { ops } = await staged("1.1.0");
+		setHighest("2.0.0");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("older than one that was installed"),
+		});
+		rmSync(path("root/highest.json"));
+		writeFileSync(path("current/VERSION"), "1.2.0\n");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("not newer"),
+		});
+		writeFileSync(path("current/VERSION"), "1.1.0\n");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("not newer"),
+		});
+		writeFileSync(path("root/highest.json"), "not json");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(calls.filter((c) => c.file.endsWith("systemd-run"))).toEqual([]);
+		expect(existsSync(path("root/status.json"))).toBe(false);
+	});
+
 	test("a staged.json of another version, a damaged one and a writable one are refused", async () => {
 		const { ops } = await staged();
 		const text = readFileSync(path("root/staged.json"), "utf8");
