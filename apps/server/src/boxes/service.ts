@@ -508,8 +508,7 @@ export class BoxService {
 					id: `box-key:${box.id}`,
 					level: "error",
 					title: `${box.name} cannot be reached`,
-					detail:
-						"The key for this box is missing. Remove the box and add it again.",
+					detail: `The key for ${box.name} is missing. Remove ${box.name} in Settings > Boxes and add it again.`,
 					href: "/settings/boxes",
 				});
 				continue;
@@ -519,8 +518,7 @@ export class BoxService {
 					id: `box-refused:${box.id}`,
 					level: "error",
 					title: `${box.name} was refused`,
-					detail:
-						"Its host key changed or it no longer accepts this server's key. neod does not connect until you decide: remove the box and add it again if you trust it.",
+					detail: `The host key of ${box.name} changed, or it no longer accepts this server's key. neod does not connect until you decide: remove ${box.name} in Settings > Boxes and add it again if you trust it.`,
 					href: "/settings/boxes",
 				});
 				continue;

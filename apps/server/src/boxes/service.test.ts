@@ -404,7 +404,10 @@ describe("start and stop", () => {
 			link: "refused",
 			reason: "The key for this box is missing",
 		});
-		expect(r.service.attention()[0]).toMatchObject({ level: "error" });
+		expect(r.service.attention()[0]).toMatchObject({
+			level: "error",
+			detail: expect.stringContaining(`Remove ${row.name} in Settings`),
+		});
 		expect(r.box.opened).toBe(0);
 	});
 });
@@ -561,6 +564,12 @@ describe("remove", () => {
 			released: true,
 		});
 	});
+
+	// The machines of a box come with the milestone that places a machine on a box: it must pass `machinesOn` to the service
+	// (wire.ts gives none yet), or a box with machines is removed without the warning.
+	test.todo(
+		"remove is refused in the app while the box has machines, through the wiring",
+	);
 
 	test("is refused while machines are listed on the box, unless they are forgotten", async () => {
 		const r = rig({ machinesOn: () => 2 });
