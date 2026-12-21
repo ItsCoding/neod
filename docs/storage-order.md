@@ -81,6 +81,31 @@ With a neod's share and a folder for the box:
 
 `apps/server/src/storage/move-folder.ts` is the generic part of a move that iCloud (and the Google Photos import and the one-time move tool after it) share: `planMove` (the refusals above, the sizes, one rename or a copy), `runMove` / `setAside` / `putBack` (a container as the target's owner, journal per file, `_old-` beside the old folder), `fingerprint` / `samePlace` (a folder moved in the NAS panel), `suggestPanel` and the settings `storage.nasPanels` (which NFS server has a panel) and `storage.old` (the old folders that are kept). The worker is `apps/server/icloud/move.py`. See `docs/icloud-backup.md` for what the owner sees.
 
+## Home binds for stacks (the owner's files)
+
+A stack may bind a **subfolder of the login user's home folder** (`~/Pictures`, `~/Documents/scans`): from the compose file
+(the App Store's "Your files (home folder)") and from a folder added to the stack in the panel. Never the home folder itself,
+never a path with a dot segment (`.ssh`, `.config`, `.neo`, also below an allowed folder), never another user's home, never a
+path that is or lies below a link (a link inside the home that points back into it counts too).
+
+- neod cannot see `/home` (`ProtectHome=yes`, and the job units neither), so it never resolves or `realpath`s a path there in
+  its own process. `apps/server/src/stacks/home-binds.ts` (`HomeBinds`) asks `HomeTargets.check`, which goes through the file
+  helper that runs as the login user, and adds the dot rule (`HomeTargets.check` lets neod's own `~/.neo` pass; a stack never
+  gets it). The text is judged after `..` is resolved. The mock host's home is `/`: that is no home folder, so nothing is judged.
+- The deploy job cannot ask, so the server does, before the job starts (`StackService.homeFor`): it checks the stack's compose
+  file (the same `compose config` the editor's check uses) and its panel mounts and hands the verdicts to the job
+  (`StackDeployParams.home`). The job refuses a home path that has no verdict, a refused one, and, as `create_host_path` is
+  off, a folder that is not there. A **git stack** brings its compose file with the checkout inside the job, so its home paths
+  have no verdict there and are refused; use a panel mount, or an inline stack.
+- Every home bind is a finding: "uses your home folder: `<path>`" (risk code `bind_outside_roots`, the path as its detail),
+  acknowledged like any other. The override writes the bind with `create_host_path: false`.
+- The App Store location `home` ("Your files (home folder)") is offered first; `local` (`/srv/data`) only while that folder
+  exists. A folder below the home is made through `HomeTargets.prepare` as the login user, never given to the app's user and
+  never removed again by neod. Immich's stack in the iCloud move (`docs/icloud-backup.md`) takes a Photos folder in the home
+  with the same rules.
+- Not changed: a stack's own **project** folder cannot be in the home (`stacks/paths.ts` still refuses it), and the folder
+  picker of the panel does not browse `/home`. Backups of a stack's binds do not read the home folder either.
+
 ## Constants
 
 `packages/shared/src/storage-layout.ts` holds the rule's values: the three folders neod makes in a home folder (`Documents`,

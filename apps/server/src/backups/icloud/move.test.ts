@@ -119,6 +119,8 @@ class FakeStack implements StackOps {
 	text = "";
 	rev = 3;
 	calls: string[] = [];
+	/** What each deploy was told the owner agreed to. */
+	acks: string[][] = [];
 	failDeploy = false;
 	failRollback = false;
 	/** The deploy works but Immich's container does not get the new bind (a stack that does not apply the line). */
@@ -143,7 +145,8 @@ class FakeStack implements StackOps {
 		this.revisions.set(this.rev, this.text);
 		this.text = text;
 	}
-	async deploy(_name: string) {
+	async deploy(_name: string, acknowledge: string[] = []) {
+		this.acks.push(acknowledge);
 		this.calls.push("deploy");
 		events.push("stack deploy");
 		if (this.failDeploy) return { jobId: await failedJob() };
@@ -804,14 +807,38 @@ describe("Immich's stack", () => {
 		expect(stack.text).toContain(nas("Pictures", "iCloud"));
 	});
 
-	it("warns that a stack cannot bind a folder in the home folder yet", async () => {
+	it("says that Immich's stack will bind a folder in the home folder, and what the owner confirms by starting", async () => {
 		const preview = await mover().preview({
 			part: "photos",
 			photos: { place: "home", share: null, folder: "Pictures/iCloud" },
 		});
-		expect(preview.notes.join(" ")).toMatch(
-			/cannot bind a folder in your home folder/,
-		);
+		const notes = preview.notes.join(" ");
+		expect(notes).toMatch(/will bind a folder in your home folder/);
+		expect(notes).toMatch(/uses your home folder/);
+		expect(notes).not.toMatch(/cannot bind|would be refused/);
+		// a Photos folder on a share has no such note
+		const onShare = await mover().preview({ part: "photos", photos: to });
+		expect(onShare.notes.join(" ")).not.toMatch(/home folder/);
+	});
+
+	it("deploys Immich's stack with the home folder finding acknowledged, and only then", async () => {
+		const view = await start({
+			part: "photos",
+			photos: { place: "home", share: null, folder: "Pictures/iCloud" },
+			confirmStack: true,
+		});
+		expect(view.state).toBe("succeeded");
+		expect(stack.acks).toEqual([["bind_outside_roots"]]);
+	});
+
+	it("acknowledges nothing for a Photos folder on a share", async () => {
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("succeeded");
+		expect(stack.acks).toEqual([[]]);
 	});
 
 	it("makes a new revision and deploys it, then switches; the path Immich sees stays", async () => {

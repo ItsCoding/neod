@@ -18,6 +18,7 @@ import {
 	type NasMount,
 	type NasPanel,
 	NeoError,
+	type RiskCode,
 	resolveICloudSettings,
 	runsAsLogin,
 	type StackName,
@@ -86,7 +87,8 @@ import type { RunFolderDeps } from "./run-folders.js";
 export interface StackOps {
 	look(name: string): Promise<(StackLook & { sha256: string | null }) | null>;
 	save(name: string, text: string, baseSha256: string): Promise<void>;
-	deploy(name: string): Promise<{ jobId: string }>;
+	/** `acknowledge`: the findings the owner agreed to (by code); a bind of the home folder is one ("uses your home folder"). */
+	deploy(name: string, acknowledge?: RiskCode[]): Promise<{ jobId: string }>;
 	rollback(name: string, rev: number): Promise<{ jobId: string }>;
 }
 
@@ -586,7 +588,7 @@ export class ICloudMover {
 			legs.some((l) => l.part === "photos" && l.to.kind === "home")
 		)
 			notes.push(
-				"A stack cannot bind a folder in your home folder yet, so Immich's stack would be refused. Choose a NAS share for Photos while Immich reads them.",
+				"Immich's stack will bind a folder in your home folder. The stack's check lists that as \"uses your home folder\", and starting the move confirms it for this one change. The folder must stay a plain folder of yours: no link, no dot folder.",
 			);
 		if (settings.immich && !stack)
 			notes.push(
@@ -1237,8 +1239,12 @@ export class ICloudMover {
 					await this.d.stacks.save(name, found.auto.text, look.sha256);
 				// from here a failure leaves the stack changed: the caller rolls it back to the revision recorded above
 				st.touched = true;
+				// A bind of the home folder is a finding the stack's deploy asks the owner to acknowledge. Starting this move after the
+				// preview said so is that word, for this one finding (a bind outside the roots), and only for a Photos folder in the home.
+				const ack: RiskCode[] =
+					photos?.to.kind === "home" ? ["bind_outside_roots"] : [];
 				await this.deployed(
-					(await this.d.stacks.deploy(name)).jobId,
+					(await this.d.stacks.deploy(name, ack)).jobId,
 					" Nothing was switched.",
 				);
 			} else {
@@ -1556,11 +1562,11 @@ export function stackOpsOf(
 		async save(name, text, baseSha256) {
 			await stacks.composeSave({ name: name as StackName, text, baseSha256 });
 		},
-		async deploy(name) {
+		async deploy(name, acknowledge = []) {
 			const done = await stacks.deploy({
 				name: name as StackName,
 				opId: randomUUID(),
-				acknowledge: [],
+				acknowledge,
 			});
 			return { jobId: done.jobId };
 		},
