@@ -100,7 +100,7 @@ describe.skipIf(skipRealHost)("gateway stage (Caddy, accounts, polkit)", () => {
 	});
 
 	it(
-		"--skip-gateway installs no unit, account, directory or rule, and the neo service still starts",
+		"--skip-gateway installs no unit, directory or rule (only the account Drop needs), and the neo service still starts",
 		() => {
 			// stage 77 installs the same polkit rule for cloudflared's unit (a host without the gateway needs it), so it is left out too
 			const r = install(remote, "--skip-gateway", "--no-cloudflared");
@@ -114,7 +114,9 @@ describe.skipIf(skipRealHost)("gateway stage (Caddy, accounts, polkit)", () => {
 				"/etc/polkit-1/rules.d/51-neo-gateway.rules",
 			])
 				expect(run(["test", "-e", path]).status, path).not.toBe(0);
-			expect(run(["getent", "passwd", "neo-caddy"]).status).not.toBe(0);
+			// The account neo-caddy owns Drop's public socket: stage 74 makes it when it is missing, with or without the gateway
+			// (install/stages/74-drop.sh), so it is there; what the gateway adds (the unit, binary and folders above) is not.
+			expect(run(["getent", "passwd", "neo-caddy"]).status).toBe(0);
 			// ReadWritePaths names a directory that does not exist here; the "-" keeps the unit startable.
 			expect(
 				sh(

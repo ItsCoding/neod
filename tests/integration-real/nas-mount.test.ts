@@ -124,7 +124,7 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 		expect(r.out).toContain("nas: no change");
 	}, 300_000);
 
-	it("the helper unit may write the unit directory, /mnt/neo, the two libvirt firmware folders and the update folder, and nothing else", () => {
+	it("the helper unit may write the unit directory, /mnt/neo, /media/neo, the two libvirt firmware folders and the update and apt state folders, and nothing else", () => {
 		const props = sh(
 			"systemctl show neo-helper.service -p ReadWritePaths -p ProtectSystem -p CapabilityBoundingSet",
 		);
@@ -138,9 +138,11 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 			.sort();
 		expect(paths).toEqual([
 			"/etc/systemd/system",
+			"/media/neo",
 			"/mnt/neo",
 			"/var/lib/libvirt/qemu/nvram",
 			"/var/lib/libvirt/swtpm",
+			"/var/lib/neo-apt",
 			"/var/lib/neo-update",
 		]);
 		// The four capabilities vm.firmware.write needs on top of the read one (4.3c), plus CAP_SYS_PTRACE for the holder
