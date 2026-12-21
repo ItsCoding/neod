@@ -423,6 +423,14 @@ export class BackupService {
 			);
 
 		const need = included.reduce((sum, d) => sum + d.allocationBytes, 0);
+		// A running machine's disk is copied into the VM pool first and moved to the staging folder after, one disk at a time.
+		// When the staging folder is on the file system of the pool, the staged copies and the pool copy of the largest disk
+		// are on the disk together at the end: both must fit (not each on its own).
+		const scratch =
+			detail.state !== "stopped"
+				? Math.max(...included.map((d) => d.allocationBytes))
+				: 0;
+		let stagedWithScratch = false;
 		let machineDir: string | undefined;
 		if (restic) {
 			// The copy is staged on neo's own disk first (restic reads the staged folder), so that is where the room must be.
@@ -441,13 +449,19 @@ export class BackupService {
 					"neod's staging folder cannot be read",
 				);
 			}
-			if (free < need) {
+			// Whether the pool says it shares the disk; when it cannot say (the pool is down), assume it does.
+			stagedWithScratch =
+				scratch > 0 &&
+				(await machines.guard.samePool?.(staging).catch(() => true)) === true;
+			const staged = need + (stagedWithScratch ? scratch : 0);
+			if (free < staged) {
 				if (this.deps.stateLocked?.())
 					throw new NeoError(
 						"CONFLICT",
-						`There is not enough free space on this host to stage the backup: ${gb(need)} GB needed, ${gb(free)} GB free. ${LOCK_REFUSAL}`,
+						`There is not enough free space on this host to stage the backup: ${gb(staged)} GB needed${stagedWithScratch ? ` (${gb(need)} GB of copies and ${gb(scratch)} GB for the working copy of the largest disk)` : ""}, ${gb(free)} GB free. ${LOCK_REFUSAL}`,
 					);
 				restic = null;
+				stagedWithScratch = false;
 				fallbackNote = FALLBACK_NOTE;
 			}
 		}
@@ -505,17 +519,21 @@ export class BackupService {
 		let unscratch: () => void = () => {};
 		try {
 			if (detail.state !== "stopped") {
-				const biggest = Math.max(...included.map((d) => d.allocationBytes));
+				// The staged copies share the disk with the pool copy: the pool is asked for both at once, and a request that
+				// arrives meanwhile sees the room as taken.
+				const asked = scratch + (stagedWithScratch ? need : 0);
 				try {
 					unscratch = await machines.guard.check({
-						bytes: biggest,
+						bytes: asked,
 						purpose: "disk",
 					});
 				} catch (error) {
 					if (error instanceof NeoError && error.code === "CONFLICT")
 						throw new NeoError(
 							"CONFLICT",
-							`Not enough local space for a consistent copy of the largest disk; free ${gb(biggest)} GB. ${error.message}`,
+							stagedWithScratch
+								? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GB. ${error.message}`
+								: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GB. ${error.message}`,
 						);
 					throw error;
 				}

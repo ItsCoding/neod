@@ -52,6 +52,12 @@ export interface DiskGuard {
 	 * both fit. Nothing is reserved. A guard without it (the permissive one) sets no limit.
 	 */
 	headroom?(): Promise<number>;
+	/**
+	 * Whether a directory is on the file system of the VM pool, so that both draw on one pool of free space (a backup of a
+	 * running machine has the pool copy of a disk and the staged copies side by side). A file system that cannot be told
+	 * counts as shared. A guard without it (the permissive one) says no.
+	 */
+	samePool?(dir: string): Promise<boolean>;
 }
 
 /** Lets everything through (tests and the mock without a pool). */
@@ -61,6 +67,9 @@ export const permissiveGuard: DiskGuard = {
 	},
 	async restore() {
 		return () => {};
+	},
+	async samePool() {
+		return false;
 	},
 };
 
@@ -337,6 +346,12 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			const release = take(places);
 			release.progress?.(need.writtenBytes);
 			return release;
+		},
+
+		async samePool(dir) {
+			const vms = await pool("neo-vms");
+			const there = keyOf(dir);
+			return !vms.known || !there.known || vms.key === there.key;
 		},
 
 		async headroom() {

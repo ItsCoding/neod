@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
 // Where the VM backups and exports go (review 5, I1; lead decision, spec section 5): never a stop because of the encryption.
@@ -243,5 +243,73 @@ describe("a host without the Docker backups at all", () => {
 			/state lock/i,
 		);
 		plain.dispose();
+	});
+});
+
+// A running machine is copied into the VM pool first and moved to the staging folder after (one disk at a time), so when both
+// are on one file system the staged copies and the pool copy of the largest disk exist together. A failed first backup of a
+// 130 GB disk on a 183 GB free disk (the staging check alone said yes) ran the disk full halfway through the move.
+describe("a running machine whose staging folder shares the file system of the VM pool", () => {
+	const sizes = async () => {
+		const detail = await rig.vm.get(WIN);
+		const disks = detail?.disks ?? [];
+		return {
+			running: detail?.state !== "stopped",
+			need: disks.reduce((sum, d) => sum + d.allocationBytes, 0),
+			biggest: Math.max(...disks.map((d) => d.allocationBytes)),
+		};
+	};
+	let shared: ReturnType<typeof vi.spyOn>;
+	beforeEach(() => {
+		shared = vi
+			.spyOn(rig.machines.guard, "samePool")
+			.mockResolvedValue(true) as never;
+	});
+	afterEach(() => shared.mockRestore());
+
+	test("room for the staged copies alone is not enough: a host without the lock falls back to the folder", async () => {
+		const { running, need } = await sizes();
+		expect(running).toBe(true);
+		rig.world.stagingFree = need + 1;
+		const { id, view } = await backup();
+		expect(view.state).toBe("succeeded");
+		expect(rig.backups.get(id).format).toBe("folder");
+	});
+
+	test("room for the staged copies and the pool copy of the largest disk goes to the repository", async () => {
+		const { need, biggest } = await sizes();
+		rig.world.stagingFree = need + biggest;
+		const check = vi.spyOn(rig.machines.guard, "check");
+		const { id, view } = await backup();
+		expect(view.state).toBe("succeeded");
+		expect(rig.backups.get(id).format).toBe("restic");
+		// the pool is asked for both at once, so a second request sees the room as taken
+		expect(check).toHaveBeenCalledWith({
+			bytes: need + biggest,
+			purpose: "disk",
+		});
+		check.mockRestore();
+	});
+
+	test("under the state lock it is refused, and the numbers include the pool copy", async () => {
+		rig.world.locked = true;
+		const { need, biggest } = await sizes();
+		rig.world.stagingFree = need + 1;
+		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
+			/not enough free space on this host to stage the backup/,
+		);
+		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
+			new RegExp(`${((need + biggest) / 2 ** 30).toFixed(1)} GB needed`),
+		);
+		expect(rig.backups.list()).toEqual([]);
+	});
+
+	test("a staging folder on another file system needs the staged copies only", async () => {
+		shared.mockResolvedValue(false);
+		const { need } = await sizes();
+		rig.world.stagingFree = need;
+		const { id, view } = await backup();
+		expect(view.state).toBe("succeeded");
+		expect(rig.backups.get(id).format).toBe("restic");
 	});
 });
