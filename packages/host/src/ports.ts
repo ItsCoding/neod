@@ -634,6 +634,35 @@ export interface VmDriver {
 	uploadVolume(pool: PoolName, name: string, file: string): Promise<void>;
 	downloadVolume(pool: PoolName, name: string, file: string): Promise<void>;
 	/**
+	 * The bytes of a volume's file as a stream (what `downloadVolume` writes to a file, without the file): a raw volume is its
+	 * capacity long, a qcow2 volume the size of its file. `bytes` is exactly what the stream carries. NOT_FOUND for a volume that
+	 * is not there. `signal` ends the read (the stream is destroyed with the signal's reason).
+	 */
+	readVolume(
+		pool: PoolName,
+		name: string,
+		opts?: { signal?: AbortSignal },
+	): Promise<{ bytes: number; stream: Readable }>;
+	/**
+	 * Writes `bytes` bytes from `source` into a volume that exists (what `uploadVolume` does with a file). The volume must be at
+	 * least that large (INVALID, nothing written); a source that ends early or runs on fails the write (INVALID) and leaves the
+	 * volume half written: the caller deletes it. `signal` ends the write.
+	 */
+	writeVolume(
+		pool: PoolName,
+		name: string,
+		bytes: number,
+		source: Readable,
+		opts?: { signal?: AbortSignal },
+	): Promise<void>;
+	/**
+	 * Takes a stopped machine out of libvirt without losing anything: the definition is returned (as `dumpXml` writes it), and the
+	 * machine is undefined with its UEFI variables, its TPM state and its disks kept, so that `defineXml(xml, "create")` brings it
+	 * back as it was. What is not defined cannot be started by neo, virsh or at boot. CONFLICT unless the machine is stopped and
+	 * has no snapshots; NOT_FOUND when it is not there.
+	 */
+	retire(name: string): Promise<{ xml: string }>;
+	/**
 	 * The JSON text `qemu-img info --output=json -f <format>` prints for a file of this process. Only the mock host
 	 * answers it (it holds no disk data, so there is no qemu-img to run); the real driver leaves it out and the jobs run
 	 * `qemu-img` themselves, under their own limits.

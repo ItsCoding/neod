@@ -1,3 +1,5 @@
+import { PassThrough, Transform, type Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
 	IsoName,
 	isNasPool,
@@ -8,10 +10,12 @@ import {
 	PoolName,
 } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
-import type { PoolInfo, VmDriver, VolumeInfo } from "../ports.js";
+import { spawnStream } from "../exec.js";
+import type { PoolInfo, SpawnStream, VmDriver, VolumeInfo } from "../ports.js";
 import { type Domains, domainRef } from "./domains.js";
+import { virshError } from "./errors.js";
 import { POOL_DIRS, parseDomainXml } from "./parse.js";
-import type { Virsh } from "./virsh.js";
+import { VIRSH_URI, type Virsh } from "./virsh.js";
 import { escapeXml } from "./xml/escape.js";
 
 const MAX_BYTES = 2 ** 50;
@@ -33,6 +37,8 @@ type StorageMethods = Pick<
 	| "convertVolume"
 	| "uploadVolume"
 	| "downloadVolume"
+	| "readVolume"
+	| "writeVolume"
 	| "deleteMachine"
 >;
 
@@ -82,6 +88,7 @@ interface VolDump {
 	volume?: {
 		name?: string;
 		capacity?: { "#text"?: string } | string;
+		physical?: { "#text"?: string } | string;
 		allocation?: { "#text"?: string } | string;
 		target?: {
 			path?: string;
@@ -146,7 +153,11 @@ async function mapLimited<T, R>(
 const baseOf = (volume: string): string => volume.replace(/\.[^.]*$/, "");
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-export function createStorage(virsh: Virsh, domains: Domains): StorageMethods {
+export function createStorage(
+	virsh: Virsh,
+	domains: Domains,
+	spawn: SpawnStream = spawnStream,
+): StorageMethods {
 	async function volumeNames(
 		pool: PoolName,
 		refresh = true,
@@ -168,6 +179,26 @@ export function createStorage(virsh: Virsh, domains: Domains): StorageMethods {
 			capacity: infoField(out, "Capacity"),
 			allocation: infoField(out, "Allocation"),
 		};
+	}
+
+	/** How many bytes `vol-download` delivers: the size of the file (`physical`), for a raw volume its capacity. */
+	async function volumeFileBytes(
+		pool: PoolName,
+		volume: string,
+	): Promise<number> {
+		const dump = xml.parse(
+			await virsh.run(["vol-dumpxml", "--pool", pool, "--vol", volume]),
+		) as VolDump;
+		const v = dump.volume;
+		const physical = number(textOf(v?.physical));
+		if (physical > 0) return physical;
+		const capacity = number(textOf(v?.capacity));
+		if (v?.target?.format?.["@_type"] === "raw" && capacity > 0)
+			return capacity;
+		throw new NeoError(
+			"UNAVAILABLE",
+			"libvirt does not say how large the volume file is",
+		);
 	}
 
 	/** Every volume name that some domain's definition (saved or running) still points at, per pool. */
@@ -446,6 +477,144 @@ export function createStorage(virsh: Virsh, domains: Domains): StorageMethods {
 				],
 				{ timeoutMs: LONG_MS },
 			);
+		},
+
+		async readVolume(pool, name, opts) {
+			const p = poolOf(pool);
+			const volume = volumeOf(name);
+			opts?.signal?.throwIfAborted();
+			const bytes = await volumeFileBytes(p, volume);
+			opts?.signal?.throwIfAborted();
+			// `/dev/stdout` of a child is a socket for Node, and virsh cannot open that: a real pipe (`cat`) stands between them.
+			// pipefail makes a failed virsh the exit status of the whole pipeline.
+			const child = spawn(
+				"bash",
+				[
+					"-c",
+					'set -o pipefail; "$@" | cat',
+					"bash",
+					"virsh",
+					"-c",
+					VIRSH_URI,
+					"vol-download",
+					"--pool",
+					p,
+					"--vol",
+					volume,
+					"--file",
+					"/dev/stdout",
+				],
+				{ stderr: true },
+			);
+			let errText = "";
+			child.stderr?.on("data", (chunk: Buffer | string) => {
+				if (errText.length < 4096) errText += chunk.toString();
+			});
+			const out = new PassThrough();
+			let seen = 0;
+			child.stdout.on("data", (chunk: Buffer | string) => {
+				const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+				seen += buf.length;
+				if (!out.write(buf)) {
+					child.stdout.pause();
+					out.once("drain", () => child.stdout.resume());
+				}
+			});
+			child.onExit((code) => {
+				// the data is all read before the exit status is looked at: stdout's end comes first
+				setImmediate(() => {
+					if (out.destroyed) return;
+					if (code !== 0) out.destroy(virshError(errText));
+					else if (seen !== bytes)
+						out.destroy(
+							new NeoError(
+								"INTERNAL",
+								"libvirt gave another number of bytes than the volume has",
+							),
+						);
+					else out.end();
+				});
+			});
+			out.once("close", () => child.kill());
+			const stop = (): void => {
+				out.destroy(opts?.signal?.reason);
+			};
+			opts?.signal?.addEventListener("abort", stop, { once: true });
+			out.once("close", () => opts?.signal?.removeEventListener("abort", stop));
+			return { bytes, stream: out };
+		},
+
+		async writeVolume(pool, name, bytes, source, opts) {
+			const p = poolOf(pool);
+			const volume = volumeOf(name);
+			if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_BYTES)
+				invalid("Invalid size");
+			opts?.signal?.throwIfAborted();
+			const info = await volumeInfo(p, volume);
+			const format = parseVolumeXml(
+				await virsh.run(["vol-dumpxml", "--pool", p, "--vol", volume]),
+			).format;
+			// a raw file is its capacity long; a qcow2 file grows as it is written
+			if (format === "raw" && bytes > info.capacity)
+				invalid("The data is larger than the volume");
+			// `/dev/stdin` of a child is a socket for Node (see exec.ts): `cat` makes it a pipe
+			const child = spawn(
+				"sh",
+				[
+					"-c",
+					'cat | "$@"',
+					"sh",
+					"virsh",
+					"-c",
+					VIRSH_URI,
+					"vol-upload",
+					"--pool",
+					p,
+					"--vol",
+					volume,
+					"--file",
+					"/dev/stdin",
+				],
+				{ stderr: true, stdin: true },
+			);
+			let errText = "";
+			child.stderr?.on("data", (chunk: Buffer | string) => {
+				if (errText.length < 4096) errText += chunk.toString();
+			});
+			const exited = new Promise<number | null>((resolve) =>
+				child.onExit(resolve),
+			);
+			const stop = (): void => {
+				child.kill();
+				source.destroy(opts?.signal?.reason);
+			};
+			opts?.signal?.addEventListener("abort", stop, { once: true });
+			let seen = 0;
+			const counter = new Transform({
+				transform(chunk: Buffer, _encoding, done) {
+					seen += chunk.length;
+					if (seen > bytes)
+						done(
+							new NeoError("INVALID", "The source gave more bytes than said"),
+						);
+					else done(null, chunk);
+				},
+			});
+			try {
+				const stdin = child.stdin;
+				if (!stdin) throw new NeoError("INTERNAL", "virsh has no input");
+				await pipeline(source, counter, stdin as Writable);
+				const code = await exited;
+				opts?.signal?.throwIfAborted();
+				if (seen !== bytes) invalid("The source gave fewer bytes than said");
+				if (code !== 0) throw virshError(errText);
+			} catch (error) {
+				child.kill();
+				if (opts?.signal?.aborted) throw opts.signal.reason ?? error;
+				throw error;
+			} finally {
+				opts?.signal?.removeEventListener("abort", stop);
+			}
 		},
 
 		async deleteMachine(name, opts) {

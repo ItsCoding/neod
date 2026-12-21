@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
 	DiskBus,
 	DiskTarget,
@@ -23,7 +24,7 @@ import {
 	type NasPoolName,
 	NeoError,
 	NormalisedAbsolutePath,
-	type PoolName,
+	PoolName,
 	type PowerAction,
 	type Snapshot,
 	SnapshotName,
@@ -134,6 +135,13 @@ interface Vol {
 	allocationBytes: number;
 	format: "qcow2" | "raw";
 	mtime: number;
+	/** What `writeVolume` stored; the mock holds no other disk data. */
+	data?: Buffer;
+}
+
+function checkPool(pool: string): void {
+	if (!PoolName.safeParse(pool).success)
+		throw invalid(`Unknown storage pool: ${pool.slice(0, 40)}`);
 }
 
 /** What an external snapshot's overlay file takes before the guest writes (a qcow2 header and tables). */
@@ -1173,6 +1181,81 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			volumeOf(pool, name);
 			// The mock holds no data: the file is empty.
 			await writeFile(file, "");
+		},
+
+		async readVolume(pool, name, opts) {
+			checkPool(pool);
+			opts?.signal?.throwIfAborted();
+			const v = volumeOf(pool, name);
+			// What the file holds: a raw volume is its capacity long (what was written first, zeros after it); a qcow2 volume is the
+			// bytes written to it, or a header's worth.
+			const bytes =
+				v.format === "raw"
+					? v.capacityBytes
+					: (v.data?.length ?? Math.min(v.capacityBytes, QCOW2_HEADER_BYTES));
+			const data = v.data;
+			const chunk = 1024 * 1024;
+			async function* chunks(): AsyncGenerator<Buffer> {
+				for (let at = 0; at < bytes; at += chunk) {
+					const end = Math.min(bytes, at + chunk);
+					const out = Buffer.alloc(end - at);
+					if (data && at < data.length)
+						data.copy(out, 0, at, Math.min(end, data.length));
+					yield out;
+				}
+			}
+			const stream = Readable.from(chunks(), { objectMode: false });
+			const stop = () => stream.destroy(opts?.signal?.reason);
+			opts?.signal?.addEventListener("abort", stop, { once: true });
+			stream.once("close", () =>
+				opts?.signal?.removeEventListener("abort", stop),
+			);
+			return { bytes, stream };
+		},
+
+		async writeVolume(pool, name, bytes, source, opts) {
+			checkPool(pool);
+			opts?.signal?.throwIfAborted();
+			const v = volumeOf(pool, name);
+			if (!Number.isSafeInteger(bytes) || bytes < 0)
+				throw invalid("the byte count must be a whole number");
+			if (v.format === "raw" && bytes > v.capacityBytes)
+				throw invalid("the data is larger than the volume");
+			const parts: Buffer[] = [];
+			let got = 0;
+			const stop = () => source.destroy(opts?.signal?.reason);
+			opts?.signal?.addEventListener("abort", stop, { once: true });
+			try {
+				for await (const part of source) {
+					const buf = Buffer.isBuffer(part)
+						? part
+						: Buffer.from(part as string);
+					got += buf.length;
+					if (got > bytes)
+						throw invalid("the source gave more bytes than said");
+					parts.push(buf);
+				}
+				opts?.signal?.throwIfAborted();
+			} finally {
+				opts?.signal?.removeEventListener("abort", stop);
+			}
+			if (got !== bytes) throw invalid("the source gave fewer bytes than said");
+			v.data = Buffer.concat(parts);
+			if (v.format === "qcow2") v.allocationBytes = v.data.length;
+			v.mtime = clock();
+		},
+
+		async retire(name) {
+			const r = recOf(name);
+			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
+				throw conflict(`${name} must be shut down before it is taken over`);
+			if (r.snapshots.length > 0)
+				throw conflict(`${name} has snapshots; delete them first`);
+			const xml = buildDomainXml(specOfDetail(r.detail));
+			// like the real driver: the definition goes, the disks stay (and so would the UEFI variables and the TPM state)
+			machines.delete(name);
+			emit(name, "lifecycle", "Undefined Removed");
+			return { xml };
 		},
 
 		async describeImage(file, format) {

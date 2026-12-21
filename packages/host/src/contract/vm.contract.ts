@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
 	type GuestExecResult,
 	type InputEvent,
@@ -482,6 +483,65 @@ export function runVmContract(
 					expect(detail?.nics).toHaveLength(1);
 				});
 
+				describe("retire", () => {
+					test("a stopped machine is undefined and gives its definition back; its disks stay and the definition defines it again", async () => {
+						const n = contractName("retire");
+						await fx.scratch(n, { tpm: true });
+						const before = await driver.get(n);
+						const { xml } = await driver.retire(n);
+						expect(xml).toContain(n);
+						expect(xml).toContain(before?.id ?? "no-id");
+						expect(await driver.get(n)).toBeNull();
+						expect((await driver.list()).some((m) => m.name === n)).toBe(false);
+						// the disk is still there
+						expect(
+							(await driver.volumes("neo-vms")).some(
+								(v) => v.name === `${n}-disk0.qcow2`,
+							),
+						).toBe(true);
+						// and the machine comes back as it was: the same UUID, UEFI and TPM
+						const again = await driver.defineXml(xml, "create");
+						expect(again).toEqual({ name: n, uuid: before?.id });
+						const detail = await driver.get(n);
+						expect(detail).toMatchObject({
+							id: before?.id,
+							firmware: before?.firmware,
+							tpm: true,
+							state: "stopped",
+						});
+						expect(detail?.disks.map((d) => d.volume)).toEqual(
+							before?.disks.map((d) => d.volume),
+						);
+					});
+
+					test("a machine that runs is CONFLICT and stays defined", async () => {
+						const n = contractName("retirerun");
+						await fx.scratch(n, { running: true });
+						await rejectsWith(driver.retire(n), "CONFLICT");
+						expect(await driver.get(n)).not.toBeNull();
+					}, 120_000);
+
+					test("a machine with snapshots is CONFLICT and stays defined", async () => {
+						const n = contractName("retiresnap");
+						await fx.scratch(n);
+						await driver.createSnapshot(n, {
+							snapshot: "first",
+							description: "",
+							memory: false,
+						});
+						await rejectsWith(driver.retire(n), "CONFLICT");
+						expect(await driver.get(n)).not.toBeNull();
+					});
+
+					test("an unknown machine is NOT_FOUND", async () => {
+						await rejectsWith(driver.retire(contractName("gone")), "NOT_FOUND");
+					});
+
+					test.each(HOSTILE)("hostile name %j is INVALID", async (hostile) => {
+						await rejectsWith(driver.retire(hostile), "INVALID");
+					});
+				});
+
 				test("start, pause, resume, forceOff move through running, paused, running, stopped", async () => {
 					const n = contractName("power");
 					await fx.scratch(n);
@@ -938,6 +998,157 @@ export function runVmContract(
 							}),
 						).rejects.toThrow();
 						expect(await left()).toEqual([]);
+					});
+				});
+
+				describe("readVolume and writeVolume", () => {
+					const collect = async (stream: Readable): Promise<Buffer> => {
+						const chunks: Buffer[] = [];
+						for await (const chunk of stream) chunks.push(chunk as Buffer);
+						return Buffer.concat(chunks);
+					};
+					const rawVolume = async (size = 16 * MIB) => {
+						const v = `${contractName("rawv")}.img`;
+						await driver.createVolume("neo-vms", v, size, "raw");
+						return v;
+					};
+
+					test("a volume is read whole: the byte count is what the stream carries, and a copy of it reads back the same", async () => {
+						const src = await rawVolume();
+						const dst = await rawVolume();
+						const head = randomBytes(4 * MIB);
+						await driver.writeVolume(
+							"neo-vms",
+							src,
+							head.length,
+							Readable.from([head]),
+						);
+						const read = await driver.readVolume("neo-vms", src);
+						// a raw volume is its capacity long, the written part first and zeros after it
+						expect(read.bytes).toBe(16 * MIB);
+						const whole = await collect(read.stream);
+						expect(whole.length).toBe(read.bytes);
+						expect(whole.subarray(0, head.length).equals(head)).toBe(true);
+						expect(whole.subarray(head.length).every((b) => b === 0)).toBe(
+							true,
+						);
+						await driver.writeVolume(
+							"neo-vms",
+							dst,
+							read.bytes,
+							Readable.from([whole]),
+						);
+						const back = await driver.readVolume("neo-vms", dst);
+						expect((await collect(back.stream)).equals(whole)).toBe(true);
+					});
+
+					test("a sparse qcow2 volume is read as the bytes of its file, far less than its capacity", async () => {
+						const v = vol();
+						await driver.createVolume("neo-vms", v, 64 * MIB, "qcow2");
+						const read = await driver.readVolume("neo-vms", v);
+						expect(read.bytes).toBeGreaterThan(0);
+						expect(read.bytes).toBeLessThan(64 * MIB);
+						expect((await collect(read.stream)).length).toBe(read.bytes);
+					});
+
+					test("a volume that does not exist is NOT_FOUND to read and to write", async () => {
+						await rejectsWith(driver.readVolume("neo-vms", vol()), "NOT_FOUND");
+						await rejectsWith(
+							driver.writeVolume("neo-vms", vol(), 4, Readable.from(["abcd"])),
+							"NOT_FOUND",
+						);
+					});
+
+					test("more bytes than the volume holds are refused before anything is written", async () => {
+						const v = await rawVolume(MIB);
+						const result = driver.writeVolume(
+							"neo-vms",
+							v,
+							2 * MIB,
+							Readable.from([Buffer.alloc(2 * MIB, 1)]),
+						);
+						await expect(result).rejects.toBeInstanceOf(Error);
+						const read = await driver.readVolume("neo-vms", v);
+						expect((await collect(read.stream)).every((b) => b === 0)).toBe(
+							true,
+						);
+					});
+
+					test("a source that gives fewer bytes than it said fails the write", async () => {
+						const v = await rawVolume();
+						await expect(
+							driver.writeVolume(
+								"neo-vms",
+								v,
+								MIB,
+								Readable.from([Buffer.alloc(MIB / 2, 1)]),
+							),
+						).rejects.toBeInstanceOf(Error);
+					});
+
+					test("a signal that has fired stops both", async () => {
+						const v = await rawVolume();
+						const stopped = AbortSignal.abort();
+						await expect(
+							driver.readVolume("neo-vms", v, { signal: stopped }),
+						).rejects.toBeInstanceOf(Error);
+						await expect(
+							driver.writeVolume(
+								"neo-vms",
+								v,
+								MIB,
+								Readable.from([Buffer.alloc(MIB)]),
+								{ signal: stopped },
+							),
+						).rejects.toBeInstanceOf(Error);
+					});
+
+					test("the signal ends a read that is under way", async () => {
+						const v = await rawVolume(64 * MIB);
+						const stop = new AbortController();
+						const read = await driver.readVolume("neo-vms", v, {
+							signal: stop.signal,
+						});
+						let seen = 0;
+						const outcome = (async () => {
+							for await (const chunk of read.stream) {
+								seen += (chunk as Buffer).length;
+								if (seen > 0) stop.abort();
+							}
+						})();
+						// either the stream throws or it ends early; it never delivers all of a volume that was told to stop
+						await outcome.catch(() => undefined);
+						expect(seen).toBeLessThan(64 * MIB);
+					});
+
+					test.each(HOSTILE_VOLUMES)(
+						"hostile volume name %j is INVALID",
+						async (hostile) => {
+							await rejectsWith(
+								driver.readVolume("neo-vms", hostile),
+								"INVALID",
+							);
+							await rejectsWith(
+								driver.writeVolume("neo-vms", hostile, 1, Readable.from(["a"])),
+								"INVALID",
+							);
+						},
+					);
+
+					test("an unknown pool is INVALID", async () => {
+						await rejectsWith(
+							driver.readVolume("neo-other" as never, "x.img"),
+							"INVALID",
+						);
+						await rejectsWith(
+							driver.writeVolume(
+								"neo-other" as never,
+								"x.img",
+								1,
+								Readable.from(["a"]),
+							),
+							"INVALID",
+						);
 					});
 				});
 

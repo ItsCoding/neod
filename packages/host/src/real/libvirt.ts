@@ -153,7 +153,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 			inputDelayMs: options.inputDelayMs,
 		},
 	);
-	const storage = createStorage(virsh, domains);
+	const storage = createStorage(virsh, domains, spawn);
 	const hardware = createHardware({ virsh, domains, storage, capabilities });
 	const statsMethods = createStats(virsh, domains);
 	const tpmLiveSnapshots = options.tpmLiveSnapshots ?? false;
@@ -272,6 +272,35 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 
 		...storage,
 		...createBackup({ virsh, domains, storage }),
+
+		async retire(name) {
+			assertDomainName(name);
+			const ref = await domainRef(virsh, name);
+			const data = await domains.getDomain(name);
+			if (!data) throw new NeoError("NOT_FOUND", `No machine named ${name}`);
+			if (data.state !== "stopped")
+				throw new NeoError(
+					"CONFLICT",
+					`${name} must be shut down before it is taken over`,
+				);
+			if ((await snapshotCount(data.parsed.uuid)) > 0)
+				throw new NeoError(
+					"CONFLICT",
+					`${name} has snapshots; delete them first`,
+				);
+			const xml = await virsh.run(["dumpxml", "--domain", ref, "--inactive"]);
+			// What libvirt keeps with the definition stays: the UEFI variables and the TPM state (and the disks, which undefine never
+			// touches). Defining the XML again finds them where the definition says.
+			await virsh.run([
+				"undefine",
+				"--domain",
+				ref,
+				"--keep-nvram",
+				"--keep-tpm",
+			]);
+			domains.invalidate(name);
+			return { xml };
+		},
 
 		async setTitle(name, title) {
 			assertDomainName(name);

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
+import { PassThrough, Readable } from "node:stream";
 import { describe, expect, test } from "vitest";
-import type { HostExec } from "../ports.js";
+import type { HostExec, SpawnStream } from "../ports.js";
 import { createDomains } from "./domains.js";
 import { createStorage, parseVolumeNames, parseVolumeXml } from "./storage.js";
 import { createVirsh } from "./virsh.js";
@@ -759,5 +760,146 @@ ${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><sour
 			code: "INVALID",
 		});
 		expect(calls).toHaveLength(0);
+	});
+});
+
+describe("readVolume and writeVolume", () => {
+	const dump = (physical: string, format = "qcow2") =>
+		`<volume><name>a.img</name><capacity unit='bytes'>1048576</capacity><physical unit='bytes'>${physical}</physical><target><path>/p/a.img</path><format type='${format}'/></target></volume>`;
+	function fakeSpawn(run: { out?: string; code?: number; err?: string }) {
+		const calls: { file: string; args: string[] }[] = [];
+		const received: Buffer[] = [];
+		const spawn: SpawnStream = (file, args, opts) => {
+			calls.push({ file, args });
+			const stdout = new PassThrough();
+			const stderr = new PassThrough();
+			const stdin = new PassThrough();
+			stdin.on("data", (chunk: Buffer) => received.push(chunk));
+			let onExit: (code: number | null) => void = () => {};
+			const done = (): void => {
+				stdout.end(run.out ?? "");
+				stderr.end(run.err ?? "");
+				setImmediate(() => onExit(run.code ?? 0));
+			};
+			if (opts?.stdin) stdin.once("finish", done);
+			else setImmediate(done);
+			return {
+				stdout,
+				stderr,
+				...(opts?.stdin ? { stdin } : {}),
+				kill() {},
+				onExit(cb) {
+					onExit = cb;
+				},
+			};
+		};
+		return { spawn, calls, received };
+	}
+	const make = (
+		table: Record<string, Reply>,
+		spawn: SpawnStream,
+	): ReturnType<typeof createStorage> => {
+		const { exec } = scripted(table);
+		const virsh = createVirsh(exec);
+		return createStorage(virsh, createDomains(virsh), spawn);
+	};
+	const collect = async (stream: Readable): Promise<Buffer> => {
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) chunks.push(chunk as Buffer);
+		return Buffer.concat(chunks);
+	};
+
+	test("a volume is read through a pipe, as many bytes as the file has", async () => {
+		const { spawn, calls } = fakeSpawn({ out: "hello" });
+		const storage = make(
+			{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("5") } },
+			spawn,
+		);
+		const read = await storage.readVolume("neo-vms", "a.img");
+		expect(read.bytes).toBe(5);
+		expect((await collect(read.stream)).toString()).toBe("hello");
+		expect(calls[0]?.args.join(" ")).toContain(
+			"vol-download --pool neo-vms --vol a.img --file /dev/stdout",
+		);
+	});
+
+	test("another number of bytes than the file has fails the stream", async () => {
+		const { spawn } = fakeSpawn({ out: "hel" });
+		const storage = make(
+			{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("5") } },
+			spawn,
+		);
+		const read = await storage.readVolume("neo-vms", "a.img");
+		await expect(collect(read.stream)).rejects.toMatchObject({
+			code: "INTERNAL",
+		});
+	});
+
+	test("a failed virsh fails the stream with its words", async () => {
+		const { spawn } = fakeSpawn({
+			out: "",
+			code: 1,
+			err: "error: Storage volume not found: no storage vol with matching name 'a.img'",
+		});
+		const storage = make(
+			{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("5") } },
+			spawn,
+		);
+		const read = await storage.readVolume("neo-vms", "a.img");
+		await expect(collect(read.stream)).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await expect(
+			make(
+				{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("0") } },
+				spawn,
+			).readVolume("neo-vms", "a.img"),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("a volume is written from the source through a pipe", async () => {
+		const { spawn, calls, received } = fakeSpawn({});
+		const storage = make(
+			{
+				"vol-info --pool neo-vms --vol a.img --bytes": {
+					stdout: "Capacity:       1048576 bytes\nAllocation:     0 bytes\n",
+				},
+				"vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("0", "raw") },
+			},
+			spawn,
+		);
+		await storage.writeVolume("neo-vms", "a.img", 5, Readable.from(["hello"]));
+		expect(Buffer.concat(received).toString()).toBe("hello");
+		expect(calls[0]?.args.join(" ")).toContain(
+			"vol-upload --pool neo-vms --vol a.img --file /dev/stdin",
+		);
+	});
+
+	test("a source that ends early, runs on, or is larger than a raw volume is INVALID", async () => {
+		const table = {
+			"vol-info --pool neo-vms --vol a.img --bytes": {
+				stdout: "Capacity:       1048576 bytes\nAllocation:     0 bytes\n",
+			},
+			"vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("0", "raw") },
+		};
+		const early = make(table, fakeSpawn({}).spawn);
+		await expect(
+			early.writeVolume("neo-vms", "a.img", 5, Readable.from(["hel"])),
+		).rejects.toMatchObject({ code: "INVALID" });
+		const long = make(table, fakeSpawn({}).spawn);
+		await expect(
+			long.writeVolume("neo-vms", "a.img", 5, Readable.from(["hello world"])),
+		).rejects.toMatchObject({ code: "INVALID" });
+		const spawned = fakeSpawn({});
+		const big = make(table, spawned.spawn);
+		await expect(
+			big.writeVolume(
+				"neo-vms",
+				"a.img",
+				2 * MIB,
+				Readable.from([Buffer.alloc(2 * MIB)]),
+			),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(spawned.calls).toEqual([]);
 	});
 });
