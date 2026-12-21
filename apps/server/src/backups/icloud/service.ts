@@ -486,6 +486,8 @@ export class ICloudService {
 	disconnect(): void {
 		this.need();
 		this.idle();
+		// what the last move kept (its undo) belongs to this account; refused while a move runs
+		this.move?.forget();
 		this.d.account.remove();
 	}
 

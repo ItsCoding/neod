@@ -601,6 +601,66 @@ describe("moving Drive out of the home folder", () => {
 		await expect(mover().undo()).rejects.toThrow(/nothing/);
 	});
 
+	it("is refused when the folders were changed after the move; nothing is touched", async () => {
+		await start({ part: "drive", drive: target });
+		const other = {
+			place: "home",
+			share: null,
+			folder: "Other Drive",
+		} as const;
+		await icloud.update({
+			drive: other,
+			content: { ...content, photos: false },
+			immich: null,
+		});
+		const folders = readdirSync(home());
+		await expect(mover().undo()).rejects.toThrow(/changed after the move/);
+		expect(stored().drive).toMatchObject({ folder: "Other Drive" });
+		expect(readdirSync(home())).toEqual(folders);
+		expect(mover().state().undo).not.toBeNull();
+	});
+
+	it("is refused for a move row written before the folders were kept with it", async () => {
+		await start({ part: "drive", drive: target });
+		const row = db.$client
+			.prepare("select value from setting where key = 'storage.move.icloud'")
+			.get() as { value: string };
+		const parsed = JSON.parse(row.value);
+		parsed.last.after = undefined;
+		db.$client
+			.prepare("update setting set value = ? where key = 'storage.move.icloud'")
+			.run(JSON.stringify(parsed));
+		await expect(mover().undo()).rejects.toThrow(/cannot be undone/);
+		expect(stored().drive).toEqual(target);
+	});
+
+	it("puts back only the folders: what was changed meanwhile stays", async () => {
+		await start({ part: "drive", drive: target });
+		await icloud.update({
+			drive: target,
+			content: { ...content, photos: false, driveFolders: ["Documents"] },
+			immich: null,
+			notifyBefore: false,
+		});
+		await mover().undo();
+		expect(stored().drive).toEqual(drive);
+		expect(stored().content.driveFolders).toEqual(["Documents"]);
+		expect(readdirSync(home()).some((n) => OLD_NAME.test(n))).toBe(false);
+	});
+
+	it("is gone when the account is disconnected: another Apple ID is not offered it", async () => {
+		await start({ part: "drive", drive: target });
+		expect(mover().state().undo).not.toBeNull();
+		icloud.disconnect();
+		expect(mover().state().undo).toBeNull();
+		expect(
+			db.$client
+				.prepare("select value from setting where key = 'storage.move.icloud'")
+				.get(),
+		).toBeUndefined();
+		await expect(mover().undo()).rejects.toThrow(/nothing/);
+	});
+
 	it("is refused while iCloud copies, and a run waits while the folders move", async () => {
 		const running = await icloud.test();
 		await expect(

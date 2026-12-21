@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ContainerRecord, DockerDriver } from "@neo/host";
 import {
 	type ICloudAccountConfig,
+	ICloudDestination,
 	type ICloudImmich,
 	type ICloudMoveInput,
 	type ICloudMoveLeg,
@@ -13,7 +15,7 @@ import {
 	type ICloudMoveUndo,
 	type ICloudMoveWaiting,
 	ICloudSettings,
-	type ICloudTarget,
+	ICloudTarget,
 	type JobView,
 	type NasMount,
 	type NasPanel,
@@ -158,6 +160,18 @@ const Pending = z.object({
 	ack: z.boolean(),
 	at: z.number(),
 });
+/** The folder fields of an account: what a move changes and an undo puts back. */
+const Folders = z.object({
+	legacy: ICloudDestination.nullable(),
+	drive: ICloudTarget.nullable(),
+	photos: ICloudTarget.nullable(),
+});
+type Folders = z.infer<typeof Folders>;
+const foldersOf = (c: ICloudAccountConfig): Folders => ({
+	legacy: c.legacy,
+	drive: c.drive,
+	photos: c.photos,
+});
 const Last = z.object({
 	at: z.number(),
 	how: z.enum(["neod", "panel"]),
@@ -171,8 +185,13 @@ const Last = z.object({
 			mode: z.enum(["copy", "rename", "panel"]),
 		}),
 	),
-	/** What was stored before: an undo writes this back. */
+	/** What was stored before: an undo writes back its email check and its folders, nothing else of it. */
 	settings: z.unknown(),
+	/**
+	 * The folders as the move switched them. An undo is refused when the account's folders are not these any more (they were changed
+	 * since, or the account is another one). Absent: a row written before this was kept; such an undo is refused too.
+	 */
+	after: Folders.optional(),
 	parts: z
 		.object({ drive: z.boolean().optional(), photos: z.boolean().optional() })
 		.optional(),
@@ -997,6 +1016,8 @@ export class ICloudMover {
 					how: input.how,
 					legs: kept,
 					settings: before.settings,
+					// as the store reads them back, so that the undo compares like with like
+					after: foldersOf(this.need()),
 					...(before.state.parts ? { parts: before.state.parts } : {}),
 					initialised: before.state.initialised,
 					stack: stackState.undo,
@@ -1362,6 +1383,16 @@ export class ICloudMover {
 		}
 	}
 
+	/**
+	 * The account is disconnected: what the last move kept (its undo, a wait in the NAS panel, a half-done rename) belonged to
+	 * that account and is dropped, so that another Apple ID connected later is not offered an undo of it.
+	 */
+	forget(): void {
+		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.running)
+			throw new NeoError("CONFLICT", MOVING);
+		this.d.db.delete(setting).where(eq(setting.key, KEY)).run();
+	}
+
 	// ---- undo ----
 
 	/** Brings the folders back as they were: the stack, the old folder's name and the settings. The new copy stays where it is. */
@@ -1381,6 +1412,19 @@ export class ICloudMover {
 			throw new NeoError(
 				"INTERNAL",
 				"What was stored before the move cannot be read.",
+			);
+		// the account must still be the one that was moved, with the folders the move gave it: after anything else (the folders
+		// changed on the iCloud page, a disconnect and another Apple ID) the old folders are no longer what the settings should have
+		const current = this.d.account.settings();
+		if (
+			!current ||
+			current.email !== stored.data.email ||
+			!last.after ||
+			!isDeepStrictEqual(foldersOf(current), last.after)
+		)
+			throw new NeoError(
+				"CONFLICT",
+				"The folders were changed after the move (or the account is another one), so it cannot be undone. Nothing was undone. Change the folders on the iCloud page instead.",
 			);
 		const image = await this.imageFor({
 			signal: new AbortController().signal,
@@ -1478,12 +1522,15 @@ export class ICloudMover {
 			}
 		}
 		const earlier = resolveICloudSettings(stored.data);
-		if (!earlier)
+		// only the folders go back: what was changed meanwhile (Immich, the content, the notice) stays as it is now
+		const now = this.d.account.settings();
+		const back = now && earlier ? { ...now, ...foldersOf(earlier) } : null;
+		if (!back || resolveICloudSettings(storedICloudSettings(back)) === null)
 			throw new NeoError(
 				"INTERNAL",
 				"What was stored before the move cannot be read.",
 			);
-		this.d.account.save(earlier, "");
+		this.d.account.save(back, "");
 		this.d.account.patch({
 			lastTest: null,
 			initialised: last.initialised,
