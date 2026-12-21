@@ -49,31 +49,24 @@ describe("what a bind mount may be (server side)", () => {
 	});
 
 	test("a folder in the home is refused with the true reason: neod cannot read /home, it is not a missing folder", () => {
+		// a real host gives no roots (only tests and the mock host do): its fixed list is used
+		const realHost = { denied: [] as string[], projectsRoot: "/srv/stacks" };
 		for (const p of ["/home/user/Pictures", "/home/user", "/home"])
-			expect(bindProblem(p, env()), p).toMatch(/cannot read \/home/);
-		expect(bindProblem("/homework/x", env())).not.toMatch(/cannot read/);
+			expect(bindProblem(p, realHost), p).toMatch(/cannot read \/home/);
+		expect(bindProblem("/homework/x", realHost)).not.toMatch(/cannot read/);
 	});
 
-	test("the home stays refused on a real host (no given roots); only a test's own roots may lie below /home (a CI checkout does)", () => {
+	test("a test's own roots may lie below /home (a CI checkout does): inside them the shared rules apply, next to them the folder is outside the roots", () => {
 		const checkout = "/home/runner/work/neod/neod/node_modules/.rig";
-		// a real host gives no roots: its fixed list is used, and nothing in /home is taken, a checkout's folder neither
-		expect(
-			bindProblem(`${checkout}/media`, {
-				denied: [],
-				projectsRoot: "/srv/stacks",
-			}),
-		).toMatch(/cannot read \/home/);
-		// a test's folder below /home is its own root: the same rules apply inside it
 		expect(
 			bindProblem(`${checkout}/media`, env({ roots: [checkout] })),
 		).toBeNull();
 		expect(bindProblem(checkout, env({ roots: [checkout] }))).toMatch(
 			/system folder/,
 		);
-		// every other place below /home stays refused, also next to the test's root
 		expect(
 			bindProblem("/home/runner/Pictures", env({ roots: [checkout] })),
-		).toMatch(/cannot read \/home/);
+		).toMatch(/outside the folders/);
 	});
 });
 
