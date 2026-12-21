@@ -179,9 +179,8 @@ describe("apply", () => {
 			"neo.update.stage",
 			"neo.update.apply",
 		]);
-		expect(calls[0]?.args).toEqual({
-			sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
-		});
+		// the root check takes no argument: the files have fixed names
+		expect(calls[0]?.args).toEqual({});
 		const state = await service.state();
 		expect(state.active).toMatchObject({
 			id: started.id,

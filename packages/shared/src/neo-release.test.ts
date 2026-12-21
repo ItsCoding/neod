@@ -12,7 +12,7 @@ import {
 	NeoReleaseManifest,
 	NeoRunStatusFile,
 	NeoUpdateCheck,
-	NeoUpdateStageArgsV2,
+	NeoUpdateStageArgs,
 	NeoUploadFinishInputV2,
 	nightlyVersion,
 	releaseComment,
@@ -561,11 +561,11 @@ describe("highestAfter", () => {
 
 describe("helper args and files", () => {
 	test("the new stage args take nothing: `{ sha256 }` and any key are refused", () => {
-		expect(NeoUpdateStageArgsV2.safeParse({}).success).toBe(true);
+		expect(NeoUpdateStageArgs.safeParse({}).success).toBe(true);
 		expect(
-			NeoUpdateStageArgsV2.safeParse({ sha256: "a".repeat(64) }).success,
+			NeoUpdateStageArgs.safeParse({ sha256: "a".repeat(64) }).success,
 		).toBe(false);
-		expect(NeoUpdateStageArgsV2.safeParse({ unsigned: true }).success).toBe(
+		expect(NeoUpdateStageArgs.safeParse({ unsigned: true }).success).toBe(
 			false,
 		);
 	});

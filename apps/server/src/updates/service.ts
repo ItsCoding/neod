@@ -428,7 +428,7 @@ export class NeoUpdateService {
 	private async runApply(
 		id: string,
 		uploadId: string,
-		sha256: string,
+		_sha256: string,
 		who: Who,
 	): Promise<void> {
 		const copy = await this.backupDatabase(
@@ -440,7 +440,7 @@ export class NeoUpdateService {
 			.set({ dbCopy: copy })
 			.where(eq(neoUpdate.id, id))
 			.run();
-		await this.d.helper.call("neo.update.stage", { sha256 });
+		await this.d.helper.call("neo.update.stage", {});
 		const { runId } = await this.d.helper.call("neo.update.apply", {});
 		// The installer is going: neo's copy of the upload is no longer needed (a failure before this point keeps it, so
 		// the owner can press Apply again without sending the file twice).

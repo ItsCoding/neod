@@ -3,6 +3,8 @@ import { HELPER_OPS } from "./helper.js";
 import {
 	dbCopyName,
 	NeoUpdateApplyArgs,
+	NeoUpdateKeptArgs,
+	NeoUpdateKeptResult,
 	NeoUpdateRollbackArgs,
 	NeoUpdateStageArgs,
 	NeoUploadBeginInput,
@@ -118,12 +120,14 @@ describe("upload input", () => {
 });
 
 describe("the helper operations", () => {
-	test("stage takes a hash and nothing else; apply takes nothing", () => {
-		expect(NeoUpdateStageArgs.safeParse({ sha256: H1 }).success).toBe(true);
-		expect(
-			NeoUpdateStageArgs.safeParse({ sha256: H1, path: "/x" }).success,
-		).toBe(false);
-		expect(NeoUpdateStageArgs.safeParse({ sha256: "zz" }).success).toBe(false);
+	test("stage and kept take nothing (the old { sha256 } shape is refused); apply takes nothing", () => {
+		expect(NeoUpdateStageArgs.safeParse({}).success).toBe(true);
+		expect(NeoUpdateStageArgs.safeParse({ sha256: H1 }).success).toBe(false);
+		expect(NeoUpdateStageArgs.safeParse({ path: "/x" }).success).toBe(false);
+		expect(NeoUpdateKeptArgs.safeParse({}).success).toBe(true);
+		expect(NeoUpdateKeptArgs.safeParse({ version: "1.0.0" }).success).toBe(
+			false,
+		);
 		expect(NeoUpdateApplyArgs.safeParse({}).success).toBe(true);
 		expect(NeoUpdateApplyArgs.safeParse({ dir: "/tmp" }).success).toBe(false);
 	});
@@ -145,11 +149,29 @@ describe("the helper operations", () => {
 				.success,
 		).toBe(false);
 	});
-	test("the three operations are in the allow-list, with a kill timer", () => {
+	test("the kept list answers builds with file names, never paths", () => {
+		const ok = {
+			version: "1.0.0",
+			files: {
+				tarball: "neo-1.0.0-linux-amd64.tar.gz",
+				manifest: "neo-1.0.0-linux-amd64.manifest.json",
+				signature: "neo-1.0.0-linux-amd64.manifest.json.minisig2",
+			},
+			sizes: { tarball: 10, manifest: 2, signature: 3 },
+		};
+		expect(NeoUpdateKeptResult.safeParse([ok]).success).toBe(true);
+		expect(
+			NeoUpdateKeptResult.safeParse([
+				{ ...ok, files: { ...ok.files, tarball: "../x" } },
+			]).success,
+		).toBe(false);
+	});
+	test("the four operations are in the allow-list, with a kill timer", () => {
 		for (const op of [
 			"neo.update.stage",
 			"neo.update.apply",
 			"neo.update.rollback",
+			"neo.update.kept",
 		] as const)
 			expect(HELPER_OPS[op].timeoutMs).toBeGreaterThan(0);
 	});

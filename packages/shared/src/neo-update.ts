@@ -230,8 +230,6 @@ export type NeoRunLog = z.infer<typeof NeoRunLog>;
 
 // ---- helper operations ----
 
-export const NeoUpdateStageArgs = z.strictObject({ sha256: Sha256Hex });
-export const NeoUpdateStageResult = ReleaseScan;
 /** `neo.update.apply` takes nothing: the staged release is at one fixed place. */
 export const NeoUpdateApplyArgs = z.strictObject({});
 export const NeoUpdateRunResult = z.object({
@@ -282,6 +280,10 @@ export const NEO_UPDATE_PATHS = {
 	hostKeys: "/etc/neo/update-keys.d",
 	highest: "/var/lib/neo-update/highest.json",
 	stagedInfo: "/var/lib/neo-update/staged.json",
+	/** root-owned: the root copy of the tarball with the manifest and signature `stage` verified, until a run moves them to `kept/`. */
+	stagedFiles: "/var/lib/neo-update/staged-files",
+	/** root-owned, 0755: `kept/<version>/` holds the three signed files of the newest 2 installed builds. */
+	kept: "/var/lib/neo-update/kept",
 	/** neo-owned, next to `pending.tar.gz`: the signed manifest and its signature of the finished download. */
 	pendingManifest: "/var/lib/neo/updates/pending.manifest.json",
 	pendingSignature: "/var/lib/neo/updates/pending.manifest.json.minisig2",
@@ -504,12 +506,37 @@ export type NeoChannelInput = z.infer<typeof NeoChannelInput>;
 // ---- helper operations and root files ----
 
 /** `neo.update.stage` takes nothing: the files have fixed names. The `{ sha256 }` shape of the unsigned update is refused. */
-export const NeoUpdateStageArgsV2 = z.strictObject({});
-export const NeoUpdateStageResultV2 = ReleaseScan.extend({
+export const NeoUpdateStageArgs = z.strictObject({});
+export const NeoUpdateStageResult = ReleaseScan.extend({
 	channel: ReleaseChannel,
 	keyId: KeyId,
 });
-export type NeoUpdateStageResultV2 = z.infer<typeof NeoUpdateStageResultV2>;
+export type NeoUpdateStageResult = z.infer<typeof NeoUpdateStageResult>;
+
+/** `neo.update.kept` (read only, takes nothing): the signed builds of the releases this host installed (second box, spec 3.7). */
+export const NeoUpdateKeptArgs = z.strictObject({});
+const KeptFileName = z
+	.string()
+	.min(1)
+	.max(200)
+	.regex(/^[A-Za-z0-9][A-Za-z0-9._+-]*$/);
+export const NeoKeptBuild = z.object({
+	version: z.string().max(MAX_VERSION_CHARS),
+	/** File names inside `/var/lib/neo-update/kept/<version>/` (root 0755, files 0644), never paths. */
+	files: z.object({
+		tarball: KeptFileName,
+		manifest: KeptFileName,
+		signature: KeptFileName,
+	}),
+	sizes: z.object({
+		tarball: z.number().int().nonnegative(),
+		manifest: z.number().int().nonnegative(),
+		signature: z.number().int().nonnegative(),
+	}),
+});
+export type NeoKeptBuild = z.infer<typeof NeoKeptBuild>;
+export const NeoUpdateKeptResult = z.array(NeoKeptBuild).max(8);
+export type NeoUpdateKeptResult = z.infer<typeof NeoUpdateKeptResult>;
 
 /** `/var/lib/neo-update/staged.json`, written by `stage` as root after the check. */
 export const NeoStagedFile = z.object({
