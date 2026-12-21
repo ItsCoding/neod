@@ -92,6 +92,26 @@ describe("verifyRelease", () => {
 		}
 	});
 
+	test("the nightly key cannot sign a build that is labelled nightly but has a release-shaped version (the channel is bound to the version form, not to the key scope)", () => {
+		const keys = [keyOf(nightlyKey, "nightly")];
+		for (const version of [
+			"1.2.0",
+			"1.2.0-beta.1",
+			"1.2.0-rc.1",
+			"1.1.1-local.20270112100411.gabc1234",
+		]) {
+			// manifest and comment agree with each other: channel "nightly" over this version, signed with the nightly-scope key
+			const m = manifestOf(version, "nightly");
+			const body = bytes(m);
+			expect(
+				reason(() =>
+					verifyRelease(body, nightlyKey.sign(body, commentOf(m)), keys),
+				),
+				version,
+			).toBe("manifest");
+		}
+	});
+
 	test("the signed comment must name this manifest's version, channel, arch and file", () => {
 		const m = manifestOf("1.2.0", "release");
 		const body = bytes(m);

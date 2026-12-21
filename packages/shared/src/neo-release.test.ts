@@ -304,6 +304,19 @@ describe("NeoReleaseManifest", () => {
 			}).success,
 		).toBe(false);
 	});
+	test("refused: a release-shaped version labelled nightly (this binding is what bounds the nightly key)", () => {
+		for (const version of ["1.2.0", "1.2.0-beta.1", "1.2.0-rc.1"]) {
+			expect(
+				NeoReleaseManifest.safeParse({
+					...EXAMPLE,
+					channel: "nightly",
+					version,
+					file: tarballName(version, "amd64"),
+				}).success,
+				version,
+			).toBe(false);
+		}
+	});
 	test("refused: file does not match version and arch", () => {
 		expect(
 			NeoReleaseManifest.safeParse({ ...EXAMPLE, arch: "arm64" }).success,
