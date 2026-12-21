@@ -107,7 +107,7 @@ describe("stage 80 on a host that is not encrypted", () => {
 				"tools/state-lock/common.sh",
 			),
 		).toBe(true);
-		// what `neo-preboot ensure` installs from (the system move runs it in the chroot of a new root) is kept next to the tool
+		// what `neo-preboot ensure-packages` installs from (the system move runs it in the chroot of a new root) is kept next to the tool
 		for (const f of [
 			"ensure.sh",
 			"conf/dropbear.conf",

@@ -5,7 +5,7 @@
 #
 # always   /usr/local/lib/neo/preboot (neo-preboot, lib.sh, common.sh, allow-list.txt), the link /usr/local/sbin/neo-preboot, the hook, the three boot
 #          scripts and the post-update check in the initramfs-tools folders, and the units of the refresh
-# with the config (an encrypted host), through install/preboot/ensure.sh (the one helper; `neo-preboot ensure` runs it for a new root):
+# with the config (an encrypted host), through install/preboot/ensure.sh (the one helper; `neo-preboot ensure-packages` runs it for a new root):
 #          dropbear-initramfs (apt) with its options file, the lean image setting (MODULES=dep), the kernel hook that pins GRUB after
 #          update-grub (/etc/kernel/{postinst,postrm}.d/zzz-neo-preboot-pin), and the refresh path and timer enabled
 # not on a plain host: dropbear-initramfs. Its hook has no off switch (measured on Debian 13: it adds dropbear, host keys and a passwd to every image

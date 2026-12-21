@@ -2,14 +2,15 @@
 # shellcheck disable=SC2034
 # The ONE place that makes a host ready for the unlock environment's first image build: the package dropbear-initramfs, its options, the image
 # settings (the lean image) and the kernel hooks that pin GRUB after update-grub. Sourced by stage 80 (a host that already has /etc/neo/preboot.conf),
-# by `neo-preboot ensure` (run inside the chroot of a new root by the system move, and by the in-place encryption), never copied into those tasks.
+# by `neo-preboot ensure-packages` (run inside the chroot of a new root by the system move, and by the in-place encryption), never copied into those tasks.
 #
 #   pb_ensure_encrypted_host <root prefix> <source dir>
 #
 # <source dir> holds conf/dropbear.conf, conf/initramfs.conf.d/neo-preboot.conf and post-kernel/zzz-neo-preboot-pin: the release's install/preboot
 # folder, or /usr/local/lib/neo/preboot where stage 80 keeps a copy. The package is installed through apt (an existing outside connection, see
-# docs/outside-connections.md); a failed apt run is a warning, and the next image build refuses to go on without the package, so the previous image is
-# kept. It sets PB_ENSURE_CHANGED=1 when a file changed. It never rebuilds an image.
+# docs/outside-connections.md); a failed apt run still puts the files in place and returns 2 (stage 80 only warns; `neo-preboot ensure-packages` fails), and the next
+# image build refuses to go on without the package, so the previous image is kept. Idempotent. It sets PB_ENSURE_CHANGED=1 when a file changed. It
+# never rebuilds an image.
 
 PB_ENSURE_CHANGED=0
 
@@ -26,7 +27,7 @@ pb_ensure_put() {
 }
 
 pb_ensure_encrypted_host() { # root prefix, source dir
-	local root="$1" src="$2" kdir
+	local root="$1" src="$2" kdir rc=0
 	PB_ENSURE_CHANGED=0
 	[ -f "$src/conf/dropbear.conf" ] && [ -f "$src/conf/initramfs.conf.d/neo-preboot.conf" ] && [ -f "$src/post-kernel/zzz-neo-preboot-pin" ] || {
 		pb_ensure_warn "preboot: $src lacks the dropbear options, the image settings or the kernel hook: nothing was installed"
@@ -38,6 +39,7 @@ pb_ensure_encrypted_host() { # root prefix, source dir
 		pb_ensure_log "preboot: installing dropbear-initramfs (the unlock environment's ssh)"
 		if ! { DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dropbear-initramfs; }; then
 			pb_ensure_warn "preboot: dropbear-initramfs could not be installed; the next initramfs build refuses to go on without it, so the previous image is kept (apt-get install dropbear-initramfs)"
+			rc=2
 		fi
 	fi
 	pb_ensure_put 0644 "$src/conf/dropbear.conf" "$root/etc/dropbear/initramfs/dropbear.conf"
@@ -45,5 +47,5 @@ pb_ensure_encrypted_host() { # root prefix, source dir
 	for kdir in postinst.d postrm.d; do
 		pb_ensure_put 0755 "$src/post-kernel/zzz-neo-preboot-pin" "$root/etc/kernel/$kdir/zzz-neo-preboot-pin"
 	done
-	return 0
+	return "$rc"
 }

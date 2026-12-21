@@ -12,7 +12,7 @@
 #   neo-preboot refresh [--now]
 #       rebuilds the images when an input changed (at most once an hour unless --now), then check + pin.
 #   neo-preboot status [--json]
-#   neo-preboot ensure
+#   neo-preboot ensure-packages
 #       the packages and files an encrypted host needs before its first image build: dropbear-initramfs, its options, the lean image setting and
 #       the kernel hooks that pin GRUB after update-grub (install/preboot/ensure.sh: the ONE helper that stage 80, the system move's chroot of the
 #       new root and the in-place encryption all use). Needs /etc/neo/preboot.conf. Never rebuilds an image.
@@ -53,7 +53,7 @@ usage: neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-f
        neo-preboot pin
        neo-preboot refresh [--now]
        neo-preboot status [--json]
-       neo-preboot ensure
+       neo-preboot ensure-packages
 USAGE
 	exit 2
 }
@@ -655,16 +655,16 @@ cmd_status() {
 		"$layout" "$uuid" "${cipher:-?}" "${keysize:-?}" "${sector:-?}" "${pbkdf:-?}" "${keyslots:-?}" "${ssh:-2222}" "${ts:-off}" "${pinned:-none}" "$checks"
 }
 
-# ============================================================ ensure
+# ============================================================ ensure-packages
 
-cmd_ensure() {
+cmd_ensure_packages() {
 	[ $# -eq 0 ] || usage
 	[ -f "$(p "$PB_CONF")" ] || conv_die "there is no $PB_CONF: this host is not encrypted, so there is nothing to make ready (the system move and the in-place encryption write it first)."
 	[ -f "$PB_LIB_DIR/ensure.sh" ] || conv_die "$PB_LIB_DIR/ensure.sh is missing: this installation of neo-preboot is older than the helper. Run the installer (stage 80)."
 	# shellcheck source=ensure.sh
 	# shellcheck source-path=SCRIPTDIR
 	. "$PB_LIB_DIR/ensure.sh"
-	pb_ensure_encrypted_host "$ROOT" "$PB_LIB_DIR" || conv_die "the unlock environment's files could not be installed."
+	pb_ensure_encrypted_host "$ROOT" "$PB_LIB_DIR" || conv_die "the unlock environment could not be made ready (above): dropbear-initramfs or its files are missing."
 	conv_say "dropbear-initramfs, its options, the lean image setting and the kernel hooks are in place (nothing was rebuilt)"
 }
 
@@ -682,7 +682,7 @@ main() {
 	pin) cmd_pin "$@" ;;
 	refresh) cmd_refresh "$@" ;;
 	status) cmd_status "$@" ;;
-	ensure) cmd_ensure "$@" ;;
+	ensure-packages) cmd_ensure_packages "$@" ;;
 	*) usage ;;
 	esac
 }

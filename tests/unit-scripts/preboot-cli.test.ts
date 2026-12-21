@@ -968,7 +968,7 @@ describe("the tool's guards", () => {
 	});
 });
 
-describe("ensure: the one helper that makes a host ready for its first image build", () => {
+describe("ensure-packages: the one helper that makes a host ready for its first image build", () => {
 	const encrypted = () => {
 		h = new Host();
 		h.put("etc/neo/preboot.conf", '{ "version": 1 }\n');
@@ -976,7 +976,7 @@ describe("ensure: the one helper that makes a host ready for its first image bui
 
 	test("installs dropbear-initramfs, its options, the lean image setting and both kernel hooks; rebuilds nothing", () => {
 		encrypted();
-		const r = h.run(["ensure"]);
+		const r = h.run(["ensure-packages"]);
 		expect(r.status, r.stderr).toBe(0);
 		expect(
 			h
@@ -999,27 +999,27 @@ describe("ensure: the one helper that makes a host ready for its first image bui
 	test("does not install the package again, and a second run changes nothing", () => {
 		encrypted();
 		h.fx("dropbear-installed", "1\n");
-		expect(h.run(["ensure"]).status).toBe(0);
+		expect(h.run(["ensure-packages"]).status).toBe(0);
 		expect(h.calls().some((c) => c.startsWith("apt-get"))).toBe(false);
 		const installs = h.calls().filter((c) => c.startsWith("install ")).length;
-		expect(h.run(["ensure"]).status).toBe(0);
+		expect(h.run(["ensure-packages"]).status).toBe(0);
 		expect(h.calls().filter((c) => c.startsWith("install ")).length).toBe(
 			installs,
 		);
 	});
 
-	test("a failed apt run is a warning: the files are still in place", () => {
+	test("a failed apt run exits non-zero, with a warning, and the files are still in place", () => {
 		encrypted();
 		h.fx("apt-rc", "100\n");
-		const r = h.run(["ensure"]);
-		expect(r.status, r.stderr).toBe(0);
+		const r = h.run(["ensure-packages"]);
+		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("dropbear-initramfs could not be installed");
 		expect(h.exists("etc/dropbear/initramfs/dropbear.conf")).toBe(true);
 	});
 
 	test("refuses on a host that is not encrypted: nothing is installed", () => {
 		h = new Host();
-		const r = h.run(["ensure"]);
+		const r = h.run(["ensure-packages"]);
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("there is no /etc/neo/preboot.conf");
 		expect(

@@ -77,7 +77,7 @@ describe("cutover, encrypted", () => {
 		const p = preboot().map((l) =>
 			l.replace(/^neo-preboot\[chroot=[^\]]*\] /, ""),
 		);
-		expect(p.indexOf("ensure")).toBeLessThan(p.indexOf("refresh --now"));
+		expect(p.indexOf("ensure-packages")).toBeLessThan(p.indexOf("refresh --now"));
 		expect(p.indexOf("refresh --now")).toBeLessThan(p.indexOf("pin"));
 		expect(p).toContain("check");
 		// the plain way is not taken

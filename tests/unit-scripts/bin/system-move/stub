@@ -591,7 +591,7 @@ lsinitramfs)
 	if [ -f "$FX/lsinitramfs/$(base_of "$last")" ]; then cat "$FX/lsinitramfs/$(base_of "$last")"; else fx lsinitramfs-default || printf 'usr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme.ko\nusr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme-core.ko\n'; fi
 	;;
 neo-preboot)
-	# neo-preboot prepare --check | ensure | refresh --now | pin | check
+	# neo-preboot prepare --check | ensure-packages | refresh --now | pin | check
 	root="${STUB_CHROOT:-}"
 	echo "neo-preboot[chroot=$root] $*" >>"$S/calls.preboot"
 	sub="$1"

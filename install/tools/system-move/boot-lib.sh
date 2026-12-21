@@ -116,7 +116,7 @@ move_chroot_bootloader() { # newroot
 	local root="$1"
 	move_chroot_bind "$root"
 	if [ "$L_MODE" = encrypted ]; then
-		chroot "$root" neo-preboot ensure || conv_die "neo-preboot ensure failed in the new root (above). The old disk is unchanged."
+		chroot "$root" neo-preboot ensure-packages || conv_die "neo-preboot ensure-packages failed in the new root (above). The old disk is unchanged."
 		chroot "$root" neo-preboot refresh --now || conv_die "the images with the unlock environment could not be built in the new root (above). The old disk is unchanged."
 	else
 		chroot "$root" update-initramfs -u -k all || conv_die "update-initramfs failed in the new root (above). The old disk is unchanged."

@@ -324,7 +324,7 @@ chk_unlock_inputs() {
 	if dpkg-query -W dropbear-initramfs >/dev/null 2>&1; then
 		chk_ok "dropbear-initramfs is installed"
 	elif apt-cache policy dropbear-initramfs 2>/dev/null | grep -q 'Candidate: [^(]'; then
-		chk_note "dropbear-initramfs is not installed here; it is installed in the new root (neo-preboot ensure) before the first image is built"
+		chk_note "dropbear-initramfs is not installed here; it is installed in the new root (neo-preboot ensure-packages) before the first image is built"
 	else
 		chk_problem "dropbear-initramfs is neither installed nor available from apt: the unlock environment has no ssh"
 	fi
