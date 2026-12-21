@@ -101,7 +101,12 @@ export function createMockUpdate(o: MockUpdateOptions): MockUpdate {
 		versions.beta,
 		versions.nightly,
 	].map((version) => {
-		const built = signedBuild(signer, { version, arch, migrations });
+		const built = signedBuild(signer, {
+			version,
+			arch,
+			migrations,
+			notes: `## What changed\n- A pretend note for ${version}\n- A link shows as text: [the log](https://example.com/log)`,
+		});
 		return o.fail === "signature"
 			? { ...built, signature: flipSignature(built.signature) }
 			: built;
