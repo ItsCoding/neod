@@ -142,7 +142,7 @@ function serve(entries: Entry[], extra: Partial<Record<string, Handler>> = {}) {
 		);
 		files.set(
 			`${base}/${tarballName(b.version, "amd64")}`,
-			() => new Response(b.tarball),
+			() => new Response(new Uint8Array(b.tarball)),
 		);
 	}
 	for (const [url, handler] of Object.entries(extra))

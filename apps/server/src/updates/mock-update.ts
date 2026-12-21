@@ -133,7 +133,12 @@ export function createMockUpdate(o: MockUpdateOptions): MockUpdate {
 			return new Response(JSON.stringify(entries), { status: 200 });
 		const body = files.get(url);
 		if (body === undefined) return new Response("not found", { status: 404 });
-		return new Response(body, { status: 200 });
+		return new Response(
+			typeof body === "string" ? body : new Uint8Array(body),
+			{
+				status: 200,
+			},
+		);
 	}) as typeof fetch;
 
 	// ---- the pretend root helper ----
