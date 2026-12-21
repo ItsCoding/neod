@@ -28,6 +28,16 @@ TAIL_MAX = 64 * 2**20
 MAX_LINE = 1024 * 1024
 HEX = frozenset("0123456789abcdef")
 PERMANENT = frozenset({errno.ELOOP, errno.EISDIR, errno.ENOTDIR, errno.ENXIO})
+# What the undo log and its folder are made with. A worker that runs as the login user shares neo's state with neo through the group
+# `neo-stacks` (`share_state`): then neo, and a later run as neo, can go on with them. Otherwise they are private to the one user.
+DIR_MODE = 0o700
+FILE_MODE = 0o600
+
+
+def share_state():
+    global DIR_MODE, FILE_MODE
+    DIR_MODE = 0o770
+    FILE_MODE = 0o660
 
 
 def path_of(state, apply_id):
@@ -184,9 +194,9 @@ class Journal:
         self.conn = conn
         self.key = apply_id
         folder = os.path.dirname(self.path)
-        os.makedirs(folder, mode=0o700, exist_ok=True)
+        os.makedirs(folder, mode=DIR_MODE, exist_ok=True)
         try:
-            self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+            self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), FILE_MODE)
         except OSError as error:
             if error.errno not in PERMANENT:
                 raise

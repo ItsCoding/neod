@@ -4,6 +4,7 @@ at the start of every mode, a newer version than this file knows is refused (`in
 """
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -358,9 +359,22 @@ def _version(conn):
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
-def open(path, create=True):  # noqa: A001 - the module's one entry point
-    """The index at `path`, migrated to `SCHEMA_VERSION`. WAL, foreign keys on. Raises `IndexNewer` for a newer index."""
+def open(path, create=True, share=False):  # noqa: A001 - the module's one entry point
+    """The index at `path`, migrated to `SCHEMA_VERSION`. WAL, foreign keys on. Raises `IndexNewer` for a newer index.
+
+    `share`: the worker is the login user and neo (and a later run as neo) must go on with the file, through the group `neo-stacks`: the
+    file is made group-writable before SQLite makes it (SQLite gives its `-wal` and `-shm` the mode of the database file, and makes the
+    database itself 0644 whatever the umask). A file neo made is not the login user's to change: that is left as it is."""
     path = Path(path)
+    if share:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660)
+            try:
+                os.fchmod(fd, 0o660)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
     conn = sqlite3.connect(path, isolation_level=None, timeout=30)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
