@@ -1,0 +1,154 @@
+# Builds one release for every channel the same way (spec 3.6): tags, nightlies and dry runs all call this workflow. It builds the
+# tarball in Docker, checks that it loads on a clean Debian, writes the unsigned manifest and checks it against the shared schema
+# and the pinned key list, and uploads the files as one artifact. It has no secrets and no write access; signing happens later, in a
+# publish job that runs no build and no `pnpm install` (the sign-release action).
+#
+# Called with the version and channel the caller decided (release.yml, nightly.yml). The build is strict: a dirty tree, a release
+# that is not the package.json version or a nightly that is not one patch above its base fails (NEO_RELEASE_STRICT).
+
+name: Build release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version to build (X.Y.Z, X.Y.Z-(alpha|beta|rc).N or the nightly form)
+        type: string
+        required: true
+      channel:
+        description: release, beta or nightly
+        type: string
+        required: true
+      nightly_base:
+        description: For a nightly, the newest release (X.Y.Z) the version is one patch above
+        type: string
+        default: ""
+      since:
+        description: For a nightly, the short sha of the previous nightly (the notes list the commits after it)
+        type: string
+        default: ""
+      require_notes:
+        description: A release must have docs/releases/<X.Y.Z>.md (false for a dry run)
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build ${{ inputs.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      # First, before any tool is installed: a hosted runner has about 12 GB free and the build needs more (preflight.sh asks Docker
+      # for 20 GB by default). Toolchains this build never uses go.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The notes of a nightly list the commits since the previous one.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: Build the tarball
+        env:
+          NEO_RELEASE_VERSION: ${{ inputs.version }}
+          NEO_RELEASE_STRICT: "1"
+          NEO_RELEASE_NO_CACHE: "1"
+          NEO_RELEASE_NIGHTLY_BASE: ${{ inputs.nightly_base }}
+          # After the cleanup above a runner has well over this free.
+          NEO_DEV_TARGET_MIN_FREE_GB: "15"
+        run: bash install/release/build.sh
+      - name: Load the native modules on a clean Debian
+        env:
+          VERSION: ${{ inputs.version }}
+        run: bash install/release/verify-tarball.sh --fresh "dist-release/neo-$VERSION-linux-amd64.tar.gz"
+      - name: The notes
+        id: notes
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          SINCE: ${{ inputs.since }}
+          REQUIRE_NOTES: ${{ inputs.require_notes }}
+        run: |
+          set -euo pipefail
+          core="${VERSION%%-*}"
+          file="docs/releases/$core.md"
+          # A nightly is of the next version: it never takes the notes written for that release.
+          if [ "$CHANNEL" != nightly ] && [ -f "$file" ]; then
+            echo "flag=--notes" >> "$GITHUB_OUTPUT"
+            echo "file=$file" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$CHANNEL" = release ] && [ "$REQUIRE_NOTES" = true ]; then
+            echo "A release needs $file." >&2
+            exit 1
+          fi
+          full="$RUNNER_TEMP/notes-full.txt"
+          out="$RUNNER_TEMP/notes.txt"
+          if [ "$CHANNEL" = nightly ]; then
+            {
+              echo "Nightly build of main at ${GITHUB_SHA:0:7}."
+              echo
+              if [ -n "$SINCE" ] && git cat-file -e "$SINCE^{commit}" 2>/dev/null; then
+                git log --no-merges --format='- %s' "$SINCE..HEAD"
+              else
+                git log --no-merges --format='- %s' -n 20
+              fi
+            } > "$full"
+          else
+            echo "Pre-release of $core from $GITHUB_SHA." > "$full"
+          fi
+          # At most 15000 bytes: the manifest takes 16 KiB of notes and a cut inside a character costs two more.
+          head -c 15000 "$full" > "$out"
+          echo "flag=--notes-text" >> "$GITHUB_OUTPUT"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+      - name: Write the manifest
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+          NOTES_FLAG: ${{ steps.notes.outputs.flag }}
+          NOTES_FILE: ${{ steps.notes.outputs.file }}
+        run: |
+          set -euo pipefail
+          node install/release/manifest.mjs \
+            --channel "$CHANNEL" \
+            --version "$VERSION" \
+            --commit "$GITHUB_SHA" \
+            --published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --journal apps/server/drizzle/meta/_journal.json \
+            --out-dir dist-release \
+            "$NOTES_FLAG" "$NOTES_FILE" \
+            "dist-release/neo-$VERSION-linux-amd64.tar.gz"
+      # The manifest and its tarball must satisfy the strict schema of the shared package (built here) and each other.
+      - name: Check the manifest against the shared schema
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          pnpm exec tsc -b packages/shared
+          node scripts/check-release-manifest.mjs "dist-release/neo-$VERSION-linux-amd64.manifest.json"
+      # No test key (whatever its id) may be in what hosts will install: the key folder inside the tarball must equal the pinned list.
+      - name: Check the keys inside the tarball
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/keycheck"
+          mkdir -p "$dir"
+          tar -xzf "dist-release/neo-$VERSION-linux-amd64.tar.gz" -C "$dir" neo/install/update/keys
+          node install/release/check-shipped-keys.mts "$dir/neo/install/update/keys" install/release/trusted-keys.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: |
+            dist-release/neo-${{ inputs.version }}-linux-amd64.tar.gz
+            dist-release/neo-${{ inputs.version }}-linux-amd64.manifest.json
+            dist-release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

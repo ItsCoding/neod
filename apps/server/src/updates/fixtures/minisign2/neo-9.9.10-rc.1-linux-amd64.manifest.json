@@ -1,0 +1,17 @@
+{
+  "format": "neo-release",
+  "v": 1,
+  "channel": "beta",
+  "version": "9.9.10-rc.1",
+  "arch": "amd64",
+  "file": "neo-9.9.10-rc.1-linux-amd64.tar.gz",
+  "sha256": "a058cbe3f42b1ce32523287a4a706521b2984335767cf4ca06d847841d201529",
+  "size": 46,
+  "unpackedBytes": 4096,
+  "published": "2026-12-20T03:00:00Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "security": false,
+  "minFrom": "0.0.0",
+  "migrations": 1,
+  "notes": "Test vector for the beta channel.\n"
+}

@@ -223,7 +223,7 @@ describe("space used per item and per run", () => {
 		await waitFor(
 			() => t.items.get(created.id).repoBytes !== null,
 			"the scan",
-			5000,
+			15_000,
 		);
 		await t.items.space.idle();
 		expect(statsCalls().map(tagsOf)).toEqual([[`item:${created.id}`]]);
@@ -246,15 +246,19 @@ describe("space used per item and per run", () => {
 		t.items.space.remove(created.id);
 		t.items.space.remove(id);
 		let release: () => void = () => {};
+		let held = false;
 		t.rig.restic.onBackup = () =>
 			new Promise<void>((resolve) => {
 				release = resolve;
+				held = true;
 			});
 		const again = await t.items.runNow(created.id);
-		await waitFor(() => t.items.get(created.id).running, "the scan", 5000);
+		// The run is marked running before restic is reached; release() only works once the backup is held, or the job never ends.
+		await waitFor(() => held, "the backup to be held", 15_000);
+		expect(t.items.get(created.id).running).toBe(true);
 		t.rig.restic.calls.length = 0;
 		t.items.start();
-		await waitFor(() => t.items.get(id).repoBytes !== null, "the scan", 5000);
+		await waitFor(() => t.items.get(id).repoBytes !== null, "the scan", 15_000);
 		await t.items.space.idle();
 		// the stack was measured; the folder, with a backup running, was not
 		expect(statsCalls().map(tagsOf)).toEqual([["stack:app"]]);

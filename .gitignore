@@ -27,3 +27,8 @@ publish/scan-exceptions.local.txt
 e2e/screenshots/out/
 EXPORT-MANIFEST.txt
 *-EXPORT-MANIFEST.txt
+# a stray tsc run must not leave compiled test helpers that shadow the .ts source
+tests/support/**/*.js
+tests/support/**/*.js.map
+tests/support/**/*.d.ts
+tests/support/**/*.d.ts.map

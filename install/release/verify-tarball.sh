@@ -6,16 +6,23 @@
 # ELF of that arch. With --run-foreign the modules are also loaded under emulation:
 #   docker run --platform linux/<arch> <the Dockerfile's pinned debian image> <bundled node> -e <check>
 # That is slow (minutes under emulation), so it is off by default.
-# Usage: bash install/release/verify-tarball.sh [--run-foreign] <dist-release/neo-<version>-linux-<arch>.tar.gz>
+# With --fresh the modules and Caddy of the tarball's own arch are loaded the same way, in a throwaway `docker run --rm` of the
+# Dockerfile's pinned image: no dev target container is needed (CI builds and checks a release on a bare runner this way).
+# Usage: bash install/release/verify-tarball.sh [--fresh] [--run-foreign] <dist-release/neo-<version>-linux-<arch>.tar.gz>
 set -euo pipefail
 
 RUN_FOREIGN=0
-if [ "${1:-}" = "--run-foreign" ]; then
-  RUN_FOREIGN=1
+FRESH=0
+while [ "$#" -gt 1 ]; do
+  case "$1" in
+    --run-foreign) RUN_FOREIGN=1 ;;
+    --fresh) FRESH=1 ;;
+    *) break ;;
+  esac
   shift
-fi
-if [ "$#" -ne 1 ]; then
-  echo "usage: $0 [--run-foreign] <tarball>" >&2
+done
+if [ "$#" -ne 1 ] || [ "${1#--}" != "$1" ]; then
+  echo "usage: $0 [--fresh] [--run-foreign] <tarball>" >&2
   exit 2
 fi
 TARBALL_DIR="$(cd "$(dirname "$1")" && pwd)"
@@ -173,6 +180,13 @@ REQUIRED=(
   install/update/run.sh
   install/update/rollback.sh
   install/update/lib.sh
+  install/update/keys.sh
+  install/update/recover.sh
+  install/update/cli.sh
+  install/update/trusted-keys.txt
+  install/update/keys/release-1.pub
+  install/update/keys/nightly/nightly-1.pub
+  install/units/neo-update-recover.service
   install/units/neo-cloudflared.service
   app/dist/drop/public/main.js
   app/dist/drop/public/listen.js
@@ -291,7 +305,7 @@ case "$HOST_ARCH" in
   x86_64) HOST_ARCH=amd64 ;;
 esac
 
-if [ "$ARCH" = "$HOST_ARCH" ]; then
+if [ "$ARCH" = "$HOST_ARCH" ] && [ "$FRESH" -eq 0 ]; then
   # Load the modules with the bundled Node, inside the real-host container.
   docker exec "$CONTAINER" mkdir -p "$REMOTE"
   docker cp "$WORK/." "$CONTAINER:$REMOTE/"
@@ -311,14 +325,14 @@ else
     [ "$found" -eq 1 ] || { echo "missing native module for $ARCH: $name" >&2; exit 1; }
   done
   echo "argon2, better-sqlite3 and node-pty native files for $ARCH are $ELF_MACHINE ELF"
-  if [ "$RUN_FOREIGN" -eq 1 ]; then
-    echo "loading the modules under emulation (linux/$ARCH, $DEBIAN_IMAGE; this is slow)"
+  if [ "$RUN_FOREIGN" -eq 1 ] || [ "$FRESH" -eq 1 ]; then
+    echo "loading the modules in a throwaway container (linux/$ARCH, $DEBIAN_IMAGE)"
     # Node 26 needs libatomic.so.1 (Debian's libatomic1), which the plain image lacks; stage 30 of the installer adds it on a host.
     LOADED="$(docker run --rm -e DEBIAN_FRONTEND=noninteractive --platform "linux/$ARCH" -v "$NEO:/neo:ro" -v "$WORK/nodebin:/nodebin:ro" -w /neo/app "$DEBIAN_IMAGE" \
       bash -c 'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libatomic1 >/dev/null && exec /nodebin/bin/node -e "$1"' bash "$CHECK")"
     echo "$LOADED"
     [[ "$LOADED" == *"native modules and workspace packages load"* ]] \
-      || { echo "the $ARCH modules did not load under emulation" >&2; exit 1; }
+      || { echo "the $ARCH modules did not load in the throwaway container" >&2; exit 1; }
   else
     echo "skipped the load check under emulation (pass --run-foreign to run it)"
   fi
@@ -331,12 +345,12 @@ case "$CADDY_MACHINE" in
   *"$ELF_MACHINE"*) ;;
   *) echo "wrong ELF machine for $ARCH: caddy/caddy: $CADDY_MACHINE" >&2; exit 1 ;;
 esac
-if [ "$ARCH" = "$HOST_ARCH" ]; then
+if [ "$ARCH" = "$HOST_ARCH" ] && [ "$FRESH" -eq 0 ]; then
   MODULES="$(docker exec "$CONTAINER" "$REMOTE/neo/caddy/caddy" list-modules)"
   VERSION_LINE="$(docker exec "$CONTAINER" "$REMOTE/neo/caddy/caddy" version)"
   [[ "$MODULES" == *"dns.providers.cloudflare"* ]] || { echo "caddy has no dns.providers.cloudflare module" >&2; exit 1; }
   echo "caddy $VERSION_LINE runs and has dns.providers.cloudflare"
-elif [ "$RUN_FOREIGN" -eq 1 ]; then
+elif [ "$RUN_FOREIGN" -eq 1 ] || [ "$FRESH" -eq 1 ]; then
   MODULES="$(docker run --rm --platform "linux/$ARCH" -v "$NEO:/neo:ro" "$DEBIAN_IMAGE" /neo/caddy/caddy list-modules)"
   [[ "$MODULES" == *"dns.providers.cloudflare"* ]] || { echo "caddy ($ARCH, emulated) has no dns.providers.cloudflare module" >&2; exit 1; }
   echo "caddy for $ARCH runs under emulation and has dns.providers.cloudflare"

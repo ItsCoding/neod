@@ -12,25 +12,35 @@ import {
 import { join } from "node:path";
 import type { HelperClient } from "@neo/host";
 import {
+	type AttentionItem,
+	candidateVerdict,
+	channelTakes,
 	dbCopyName,
 	NEO_UPDATE,
 	NeoError,
 	type NeoRunLog,
 	NeoRunStatusFile,
+	NeoUpdateCheck,
+	type NeoUpdateKeyInfo,
 	type NeoUpdateRun,
 	type NeoUpdateState,
 	type ReleaseVersion,
+	type UpdateChannel,
 } from "@neo/shared";
 import { desc, eq, inArray } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { neoUpdate } from "../db/schema.js";
+import { neoUpdate, setting } from "../db/schema.js";
 import { redact } from "../jobs/redact.js";
+import { neoUpdateAttention } from "./attention.js";
+import type { ReleaseFeed } from "./feed.js";
+import { releaseCheckMessage, verifyRelease } from "./release-check.js";
 import {
 	listReleases,
 	type ReleaseFolders,
 	type RunningRelease,
 } from "./releases.js";
+import type { ReleaseKey } from "./signature.js";
 import type { UpdateUploadStore } from "./upload.js";
 
 const LOG_TAIL_BYTES = 256 * 1024;
@@ -53,8 +63,33 @@ export interface NeoUpdateServiceDeps {
 	rootDir: string;
 	/** Only a real host with the helper can update itself. */
 	enabled: boolean;
+	/** The release feed (GitHub, or the mock's in-process one). Without it Check now has nothing to ask. */
+	feed?: ReleaseFeed;
+	/** The keys this host trusts, for the early look and for the page ("Signed with neod's release key"). */
+	keys?: () => Promise<ReleaseKey[]>;
+	keyInfo?: () => Promise<NeoUpdateKeyInfo[]>;
+	/** root's `highest.json`. */
+	highest?: () => Promise<string | null>;
+	/** Whether an auto-update run of a stack or an app is going: no update starts meanwhile. */
+	autoUpdateBusy?: () => Promise<boolean> | boolean;
 	onError?: (what: string, error: unknown) => void;
 }
+
+/** `check` was asked again within a minute. The router makes it TOO_MANY_REQUESTS. */
+export class CheckTooSoon extends Error {
+	constructor(readonly retryInSeconds: number) {
+		super(`Checked a moment ago: try again in ${retryInSeconds} seconds`);
+		this.name = "CheckTooSoon";
+	}
+}
+
+const CHECK_EVERY_MS = 60_000;
+const FIRST_CHECK_MS = 10 * 60_000;
+const NEXT_CHECK_MS = 12 * 3_600_000;
+const NEXT_CHECK_JITTER_MS = 30 * 60_000;
+const KEY_CHANNEL = "neoUpdate.channel";
+const KEY_AUTO = "neoUpdate.autoCheck";
+const KEY_CHECK = "neoUpdate.check";
 
 export interface Who {
 	actor: string | undefined;
@@ -73,6 +108,10 @@ const toRun = (row: typeof neoUpdate.$inferSelect): NeoUpdateRun => ({
 	message: row.message,
 	startedAt: row.startedAt,
 	finishedAt: row.finishedAt,
+	source: row.source ?? "upload",
+	channel: row.channel ?? null,
+	signedBy: row.signedBy ?? null,
+	reason: row.reason ?? null,
 });
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
@@ -91,6 +130,8 @@ export class NeoUpdateService {
 	/** Runs this process is working on in the background. */
 	private readonly inflight = new Map<string, Promise<void>>();
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private checkTimer: ReturnType<typeof setTimeout> | undefined;
+	private lastManual = Number.NEGATIVE_INFINITY;
 
 	constructor(deps: NeoUpdateServiceDeps) {
 		this.d = deps;
@@ -137,13 +178,20 @@ export class NeoUpdateService {
 
 	private finish(
 		id: string,
-		state: "succeeded" | "failed",
+		state: "succeeded" | "failed" | "rolled-back",
 		message: string | null,
 		who: Who | null = null,
+		extra: { reason?: string | null; signedBy?: string | null } = {},
 	): void {
 		this.d.db
 			.update(neoUpdate)
-			.set({ state, message, finishedAt: this.d.clock() })
+			.set({
+				state,
+				message,
+				finishedAt: this.d.clock(),
+				...(extra.reason !== undefined ? { reason: extra.reason } : {}),
+				...(extra.signedBy ? { signedBy: extra.signedBy } : {}),
+			})
 			.where(eq(neoUpdate.id, id))
 			.run();
 		const row = this.rowById(id);
@@ -169,11 +217,98 @@ export class NeoUpdateService {
 			);
 		}, 10_000);
 		this.timer.unref();
+		// The feed: 10 minutes after the start, then every 12 hours give or take half an hour; only while "check automatically" is on.
+		if (this.d.feed) this.scheduleCheck(FIRST_CHECK_MS);
 	}
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
 		this.timer = undefined;
+		if (this.checkTimer) clearTimeout(this.checkTimer);
+		this.checkTimer = undefined;
+	}
+
+	private scheduleCheck(delay: number): void {
+		this.checkTimer = setTimeout(() => {
+			void this.scheduledCheck();
+		}, delay);
+		this.checkTimer.unref();
+	}
+
+	/** One round of the scheduler: a look at the feed when the switch is on, then the next round. Tests call it directly. */
+	async scheduledCheck(): Promise<void> {
+		try {
+			if (this.autoCheck()) await this.runCheck();
+		} catch (error) {
+			this.d.onError?.("update check failed", error);
+		}
+		this.scheduleCheck(
+			NEXT_CHECK_MS + (Math.random() * 2 - 1) * NEXT_CHECK_JITTER_MS,
+		);
+	}
+
+	// ---- the feed: settings and the last look ----
+
+	private setting(key: string): unknown {
+		return this.d.db.select().from(setting).where(eq(setting.key, key)).get()
+			?.value;
+	}
+
+	private store(key: string, value: unknown): void {
+		this.d.db
+			.insert(setting)
+			.values({ key, value, updatedAt: this.d.clock() })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value, updatedAt: this.d.clock() },
+			})
+			.run();
+	}
+
+	channel(): UpdateChannel {
+		const value = this.setting(KEY_CHANNEL);
+		return value === "beta" || value === "nightly" ? value : "release";
+	}
+
+	autoCheck(): boolean {
+		return this.setting(KEY_AUTO) !== false;
+	}
+
+	private lastCheck(): NeoUpdateCheck | null {
+		const parsed = NeoUpdateCheck.safeParse(this.setting(KEY_CHECK));
+		return parsed.success ? parsed.data : null;
+	}
+
+	/** One look at the feed, stored. */
+	private async runCheck(): Promise<NeoUpdateCheck | null> {
+		if (!this.d.feed) return this.lastCheck();
+		const result = await this.d.feed.check();
+		this.store(KEY_CHECK, result);
+		return result;
+	}
+
+	/** "Check now": at most once a minute. */
+	async check(): Promise<NeoUpdateCheck | null> {
+		const wait = this.lastManual + CHECK_EVERY_MS - this.d.clock();
+		if (wait > 0) throw new CheckTooSoon(Math.ceil(wait / 1000));
+		this.lastManual = this.d.clock();
+		return this.runCheck();
+	}
+
+	setAutoCheck(autoCheck: boolean, who: Who): void {
+		this.store(KEY_AUTO, autoCheck);
+		this.audit(who, `neo.update autocheck ${autoCheck ? "on" : "off"}`, "feed");
+	}
+
+	/** The owner's channel; the feed is looked at again at once because what it offers depends on it. */
+	async setChannel(channel: UpdateChannel, who: Who): Promise<void> {
+		this.store(KEY_CHANNEL, channel);
+		this.audit(who, `neo.update channel ${channel}`, "feed");
+		try {
+			await this.runCheck();
+		} catch (error) {
+			this.d.onError?.("update check failed", error);
+		}
 	}
 
 	// ---- reading ----
@@ -205,15 +340,32 @@ export class NeoUpdateService {
 		}
 		const status = await this.readStatus();
 		if (status && status.runId === row.runId) {
+			const extra = {
+				reason: status.reason ?? null,
+				signedBy: status.keyId ?? null,
+			};
 			if (status.state === "succeeded") {
 				const reached = this.d.running.version === row.toVersion;
-				if (reached) this.finish(row.id, "succeeded", null);
+				if (reached) this.finish(row.id, "succeeded", null, null, extra);
 				else
 					this.finish(
 						row.id,
 						"failed",
 						`The installer finished, but neod still runs ${this.d.running.version}`,
+						null,
+						extra,
 					);
+				return;
+			}
+			if (status.state === "rolled-back") {
+				// The new release did not stay up and the old one came back by itself: the page says what happened.
+				this.finish(
+					row.id,
+					"rolled-back",
+					status.message ?? "The update was undone",
+					null,
+					extra,
+				);
 				return;
 			}
 			if (status.state === "failed") {
@@ -222,6 +374,8 @@ export class NeoUpdateService {
 					"failed",
 					status.message ??
 						`The installer failed (exit code ${status.exitCode ?? "unknown"})`,
+					null,
+					extra,
 				);
 				return;
 			}
@@ -257,7 +411,40 @@ export class NeoUpdateService {
 			active: active ? toRun(active) : null,
 			last: last ? toRun(last) : null,
 			available: this.d.enabled,
+			feed: {
+				channel: this.channel(),
+				autoCheck: this.autoCheck(),
+				check: this.lastCheck(),
+				keys: (await this.d.keyInfo?.().catch(() => [])) ?? [],
+			},
 		};
+	}
+
+	/** The last look at the feed (Home's attention items read it without asking GitHub). */
+	lastLook(): NeoUpdateCheck | null {
+		return this.lastCheck();
+	}
+
+	/** Home's items: a new release, a refused one, a failed or undone run. Read from what is stored. */
+	attention(): AttentionItem[] {
+		if (!this.d.enabled) return [];
+		return neoUpdateAttention({
+			check: this.lastCheck(),
+			last: this.lastRun(),
+			now: this.d.clock(),
+			active: this.activeRow() !== undefined,
+		});
+	}
+
+	/** The most recent run, for the attention items. */
+	lastRun(): NeoUpdateRun | null {
+		const row = this.d.db
+			.select()
+			.from(neoUpdate)
+			.orderBy(desc(neoUpdate.startedAt))
+			.limit(1)
+			.get();
+		return row ? toRun(row) : null;
 	}
 
 	history(): NeoUpdateRun[] {
@@ -384,6 +571,9 @@ export class NeoUpdateService {
 				toMigrations: summary.migrations,
 				actor: who.actor ?? "owner",
 				startedAt: now,
+				source: summary.source,
+				channel: summary.channel,
+				signedBy: summary.keyId,
 			})
 			.run();
 		this.audit(
@@ -395,6 +585,160 @@ export class NeoUpdateService {
 			this.runApply(id, pending.uploadId, summary.sha256, who),
 		);
 		return toRun(this.rowById(id) as typeof neoUpdate.$inferSelect);
+	}
+
+	/**
+	 * "Update now": the build the last check offered, on the owner's click (panel session only; the router checks). Steps on the
+	 * run: download (the file is kept for "Try again" once it is whole), check against the manifest and the keys, a copy of the
+	 * database, the helper's check as root, the installer. A build whose download does not match its manifest is thrown away.
+	 */
+	async update(version: string, who: Who): Promise<NeoUpdateRun> {
+		this.requireEnabled();
+		if (this.activeRow())
+			throw new NeoError("CONFLICT", "An update is already running");
+		if (await this.d.autoUpdateBusy?.())
+			throw new NeoError(
+				"CONFLICT",
+				"An automatic update of a stack or an app is running: try again when it is done",
+			);
+		const feed = this.d.feed;
+		if (!feed) throw new NeoError("UNAVAILABLE", "There is no update feed");
+		// Only a check that worked counts: a failed one still carries the last good candidate (and the panel hides it).
+		const check = this.lastCheck();
+		const offered = check?.ok ? check.candidate : undefined;
+		if (!offered || offered.version !== version)
+			throw new NeoError(
+				"CONFLICT",
+				"That build is not the one the last check offered: check again",
+			);
+		// The stored manifest again, with today's keys and today's version rules: the host may have changed since the check.
+		const keys = (await this.d.keys?.()) ?? [];
+		let manifest: ReturnType<typeof verifyRelease>["manifest"];
+		let keyId: string;
+		try {
+			const verified = verifyRelease(
+				Buffer.from(offered.manifest, "utf8"),
+				offered.signature,
+				keys,
+			);
+			manifest = verified.manifest;
+			keyId = verified.key.id;
+		} catch (error) {
+			const message = releaseCheckMessage(error);
+			if (message !== null) throw new NeoError("INVALID", message);
+			throw error;
+		}
+		if (manifest.version !== version)
+			throw new NeoError("INVALID", "The manifest is for another version");
+		// The channel the host follows today, not the one of the check: a switch since then must not install the old offer.
+		if (
+			check?.channel !== this.channel() ||
+			!channelTakes(this.channel(), manifest.channel)
+		)
+			throw new NeoError(
+				"CONFLICT",
+				"This build is not on the channel this host follows: check again",
+			);
+		const verdict = candidateVerdict({
+			running: this.d.running.version,
+			runningMigrations: this.d.running.migrations,
+			highest: (await this.d.highest?.()) ?? null,
+			candidate: manifest.version,
+			minFrom: manifest.minFrom,
+			migrations: manifest.migrations,
+		});
+		if (verdict !== "ok")
+			throw new NeoError(
+				"CONFLICT",
+				"This build can no longer be installed over the release that is running: check again",
+			);
+		// The slot: a download of this build that is already whole ("Try again") is used as it is; anything else must be free.
+		const waiting = this.d.uploads.pending();
+		let downloadId: string | null = null;
+		if (waiting) {
+			if (
+				waiting.summary.source !== "feed" ||
+				waiting.summary.version !== version
+			)
+				throw new NeoError(
+					"CONFLICT",
+					"A release is already uploaded and waits for you: apply it or discard it first",
+				);
+		} else {
+			const begun = await this.d.uploads.begin(
+				{ fileName: manifest.file, sizeBytes: manifest.size },
+				"feed",
+			);
+			downloadId = begun.uploadId;
+		}
+		const id = randomBytes(8).toString("hex");
+		this.d.db
+			.insert(neoUpdate)
+			.values({
+				id,
+				kind: "update",
+				fromVersion: this.d.running.version,
+				toVersion: version,
+				state: "preparing",
+				fromMigrations: this.d.running.migrations,
+				toMigrations: manifest.migrations,
+				actor: who.actor ?? "owner",
+				startedAt: this.d.clock(),
+				source: "feed",
+				channel: manifest.channel,
+				signedBy: keyId,
+			})
+			.run();
+		this.audit(
+			who,
+			"neo.update start",
+			`${this.d.running.version} -> ${version} (${manifest.channel})`,
+		);
+		this.track(
+			id,
+			"neod update failed before the installer started",
+			who,
+			async () => {
+				if (downloadId !== null) {
+					try {
+						await this.download(feed, downloadId, offered);
+					} catch (error) {
+						await this.d.uploads.abandon(downloadId).catch(() => undefined);
+						throw error;
+					}
+				}
+				const pending = this.d.uploads.pending();
+				if (!pending) throw new NeoError("INTERNAL", "The download vanished");
+				await this.runApply(id, pending.uploadId, pending.summary.sha256, who);
+			},
+		);
+		return toRun(this.rowById(id) as typeof neoUpdate.$inferSelect);
+	}
+
+	/** Fetches the tarball of `offered` into its upload slot, checks it against the manifest and makes it the pending build. */
+	private async download(
+		feed: ReleaseFeed,
+		uploadId: string,
+		offered: NonNullable<NeoUpdateCheck["candidate"]>,
+	): Promise<void> {
+		const part = this.d.uploads.partFile(uploadId);
+		const got = await feed.download(
+			{ version: offered.version, size: offered.size },
+			part,
+			(bytes) => this.d.uploads.markReceived(uploadId, bytes),
+		);
+		this.d.uploads.markReceived(uploadId, got.bytes);
+		if (got.bytes !== offered.size)
+			throw new NeoError(
+				"INVALID",
+				"The download does not have the size its manifest says",
+			);
+		// the signature check, the hash against the manifest and a look at every header are in finishFeed
+		await this.d.uploads.finishFeed(
+			uploadId,
+			offered.manifest,
+			offered.signature,
+		);
 	}
 
 	/**
@@ -428,7 +772,7 @@ export class NeoUpdateService {
 	private async runApply(
 		id: string,
 		uploadId: string,
-		sha256: string,
+		_sha256: string,
 		who: Who,
 	): Promise<void> {
 		const copy = await this.backupDatabase(
@@ -440,7 +784,7 @@ export class NeoUpdateService {
 			.set({ dbCopy: copy })
 			.where(eq(neoUpdate.id, id))
 			.run();
-		await this.d.helper.call("neo.update.stage", { sha256 });
+		await this.d.helper.call("neo.update.stage", {});
 		const { runId } = await this.d.helper.call("neo.update.apply", {});
 		// The installer is going: neo's copy of the upload is no longer needed (a failure before this point keeps it, so
 		// the owner can press Apply again without sending the file twice).

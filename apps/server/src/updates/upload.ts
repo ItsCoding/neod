@@ -13,19 +13,22 @@ import {
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
+	candidateVerdict,
 	NEO_UPDATE,
 	NeoError,
+	type NeoReleaseManifest,
 	type NeoUpdateSummary,
 	type NeoUploadBeginInput,
 	type NeoUploadBeginResult,
 	type NeoUploadStatus,
-	parseSha256Sums,
 	type ReleaseArch,
 } from "@neo/shared";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { neoUpdateUpload } from "../db/schema.js";
 import { scanRelease } from "./release.js";
+import { releaseCheckMessage, verifyRelease } from "./release-check.js";
+import type { ReleaseKey } from "./signature.js";
 
 const IDLE_MS = 24 * 3_600_000;
 /** A release that waited for the owner's go this long is thrown away: it only takes room. */
@@ -35,6 +38,9 @@ const UPLOAD_ID = /^[a-f0-9]{32}$/;
 
 /** The finished upload, where the root helper reads it (a fixed name; `neo.update.stage` takes no path). */
 export const PENDING_FILE = "pending.tar.gz";
+/** The signed manifest and its signature next to it (the helper reads these too, by fixed names). */
+export const PENDING_MANIFEST = "pending.manifest.json";
+export const PENDING_SIGNATURE = "pending.manifest.json.minisig2";
 
 /** A failure of a chunk write that the HTTP route turns into a status code. */
 export class UpdateUploadError extends Error {
@@ -63,6 +69,10 @@ export interface UpdateUploadOptions {
 	installed: () => Promise<string[]>;
 	/** Free bytes of `dir`'s file system (statfs by default). */
 	freeBytes?: (dir: string) => Promise<number>;
+	/** The keys this host trusts (neod's early look; the helper checks again as root). */
+	keys: () => Promise<ReleaseKey[]>;
+	/** root's `highest.json`: the highest version ever installed here, or null. */
+	highest: () => Promise<string | null>;
 }
 
 const defaultFree = async (dir: string): Promise<number> => {
@@ -84,6 +94,8 @@ export class UpdateUploadStore {
 	private readonly running: UpdateUploadOptions["running"];
 	private readonly installed: UpdateUploadOptions["installed"];
 	private readonly freeBytes: (dir: string) => Promise<number>;
+	private readonly keys: UpdateUploadOptions["keys"];
+	private readonly highest: UpdateUploadOptions["highest"];
 	private readonly locks = new Map<string, Promise<unknown>>();
 	private beginning = false;
 
@@ -94,6 +106,21 @@ export class UpdateUploadStore {
 		this.running = opts.running;
 		this.installed = opts.installed;
 		this.freeBytes = opts.freeBytes ?? defaultFree;
+		this.keys = opts.keys;
+		this.highest = opts.highest;
+	}
+
+	get pendingManifestPath(): string {
+		return join(this.dir, PENDING_MANIFEST);
+	}
+
+	get pendingSignaturePath(): string {
+		return join(this.dir, PENDING_SIGNATURE);
+	}
+
+	/** Where the bytes of a download of the feed are written until they are checked (`upload-<id>.part`). */
+	partFile(id: string): string {
+		return this.part(id);
 	}
 
 	get pendingPath(): string {
@@ -143,7 +170,10 @@ export class UpdateUploadStore {
 		return row;
 	}
 
-	async begin(input: NeoUploadBeginInput): Promise<NeoUploadBeginResult> {
+	async begin(
+		input: NeoUploadBeginInput,
+		source: "upload" | "feed" = "upload",
+	): Promise<NeoUploadBeginResult> {
 		if (this.beginning || this.live()) {
 			const row = this.live();
 			throw new NeoError(
@@ -176,6 +206,7 @@ export class UpdateUploadStore {
 					sizeBytes: input.sizeBytes,
 					receivedBytes: 0,
 					state: "open",
+					source,
 					createdAt: now,
 					updatedAt: now,
 				})
@@ -299,7 +330,11 @@ export class UpdateUploadStore {
 	 * Checks the finished upload and, if it is a release this host can take, makes it the pending one. Every refusal deletes
 	 * the file and says why.
 	 */
-	finish(uploadId: string, sums: string): Promise<NeoUpdateSummary> {
+	finish(
+		uploadId: string,
+		manifestText: string,
+		signatureText: string,
+	): Promise<NeoUpdateSummary> {
 		return this.serial(uploadId, async () => {
 			const row = this.openRow(uploadId);
 			if (row.receivedBytes !== row.sizeBytes)
@@ -316,68 +351,242 @@ export class UpdateUploadStore {
 					"The uploaded file is missing or the wrong size; upload it again",
 				);
 			}
-			const expected = parseSha256Sums(sums, row.fileName);
-			if (expected === null)
-				throw new NeoError(
-					"INVALID",
-					`There is no SHA-256 for ${row.fileName} in the text you gave: paste the line of SHA256SUMS or the bare hash`,
-				);
-			const hash = createHash("sha256");
-			await pipeline(createReadStream(path), hash);
-			const actual = hash.digest("hex");
-			if (actual !== expected) {
-				await this.drop(uploadId);
-				throw new NeoError(
-					"INVALID",
-					"The SHA-256 does not match the uploaded file; the upload was discarded",
-				);
-			}
 			let summary: NeoUpdateSummary;
 			try {
-				const scan = await scanRelease(createReadStream(path));
-				const running = this.running();
-				if (running.arch !== null && scan.arch !== running.arch)
-					throw new NeoError(
-						"INVALID",
-						`This release is built for ${scan.arch}, this host is ${running.arch}`,
-					);
-				if (scan.version === running.version)
-					throw new NeoError(
-						"CONFLICT",
-						`${scan.version} is the release that is running now`,
-					);
-				if ((await this.installed()).includes(scan.version))
-					throw new NeoError(
-						"CONFLICT",
-						`${scan.version} is already installed on this host: use "Roll back" to return to it`,
-					);
-				summary = {
-					...scan,
-					fileName: row.fileName,
-					sizeBytes: row.sizeBytes,
-					sha256: actual,
-					runningVersion: running.version,
-					runningMigrations: running.migrations,
-				};
+				summary = await this.check(
+					path,
+					row,
+					manifestText,
+					signatureText,
+					"upload",
+				);
 			} catch (error) {
 				await this.drop(uploadId);
 				throw error;
 			}
-			await rm(this.pendingPath, { force: true });
-			await rename(path, this.pendingPath);
-			await chmod(this.pendingPath, 0o600);
-			this.db
-				.update(neoUpdateUpload)
-				.set({
-					state: "ready",
-					sha256: actual,
-					summary: JSON.stringify(summary),
-					updatedAt: this.clock(),
-				})
-				.where(eq(neoUpdateUpload.id, uploadId))
-				.run();
+			await this.makePending(
+				uploadId,
+				path,
+				manifestText,
+				signatureText,
+				summary,
+			);
 			return summary;
 		});
+	}
+
+	/**
+	 * The early look at a finished tarball with its manifest and signature (the helper repeats it all as root): the signature with
+	 * the keys this host trusts (any channel, `local` included), the arch, the file's size and SHA-256 against the manifest, the
+	 * version and migration rules, and the archive's own headers.
+	 */
+	private async check(
+		path: string,
+		row: { fileName: string; sizeBytes: number },
+		manifestText: string,
+		signatureText: string,
+		source: "upload" | "feed",
+	): Promise<NeoUpdateSummary> {
+		const keys = await this.keys();
+		if (keys.length === 0)
+			throw new NeoError("UNAVAILABLE", "This host has no release key");
+		let manifest: NeoReleaseManifest;
+		let keyId: string;
+		try {
+			const verified = verifyRelease(
+				Buffer.from(manifestText, "utf8"),
+				signatureText,
+				keys,
+			);
+			manifest = verified.manifest;
+			keyId = verified.key.id;
+		} catch (error) {
+			const message = releaseCheckMessage(error);
+			if (message !== null) throw new NeoError("INVALID", message);
+			throw error;
+		}
+		const running = this.running();
+		if (running.arch !== null && manifest.arch !== running.arch)
+			throw new NeoError(
+				"INVALID",
+				`This release is built for ${manifest.arch}, this host is ${running.arch}`,
+			);
+		if (row.fileName !== manifest.file || row.sizeBytes !== manifest.size)
+			throw new NeoError(
+				"INVALID",
+				"The file is not the one its manifest describes",
+			);
+		const hash = createHash("sha256");
+		await pipeline(createReadStream(path), hash);
+		const actual = hash.digest("hex");
+		if (actual !== manifest.sha256)
+			throw new NeoError(
+				"INVALID",
+				"The file does not match its manifest; it was discarded",
+			);
+		if (manifest.version === running.version)
+			throw new NeoError(
+				"CONFLICT",
+				`${manifest.version} is the release that is running now`,
+			);
+		let verdict: ReturnType<typeof candidateVerdict>;
+		try {
+			verdict = candidateVerdict({
+				running: running.version,
+				runningMigrations: running.migrations,
+				highest: await this.highest(),
+				candidate: manifest.version,
+				minFrom: manifest.minFrom,
+				migrations: manifest.migrations,
+			});
+		} catch {
+			throw new NeoError(
+				"INVALID",
+				"The release that is running has no version this check can compare",
+			);
+		}
+		if (verdict === "lower")
+			throw new NeoError(
+				"CONFLICT",
+				"This build is not newer than the release that is running",
+			);
+		if (verdict === "below-highest")
+			throw new NeoError(
+				"CONFLICT",
+				"This build is older than one that was installed on this host before",
+			);
+		if (verdict === "min-from")
+			throw new NeoError(
+				"CONFLICT",
+				`This build can only be installed over ${manifest.minFrom} or newer: update to that first`,
+			);
+		if (verdict === "migrations")
+			throw new NeoError(
+				"CONFLICT",
+				"This build has fewer database migrations than the running one",
+			);
+		const scan = await scanRelease(createReadStream(path));
+		if (
+			scan.version !== manifest.version ||
+			scan.arch !== manifest.arch ||
+			scan.migrations !== manifest.migrations
+		)
+			throw new NeoError(
+				"INVALID",
+				"What is inside the file is not what its manifest says",
+			);
+		if ((await this.installed()).includes(scan.version))
+			throw new NeoError(
+				"CONFLICT",
+				`${scan.version} is already installed on this host: use "Roll back" to return to it`,
+			);
+		return {
+			...scan,
+			fileName: row.fileName,
+			sizeBytes: row.sizeBytes,
+			sha256: actual,
+			runningVersion: running.version,
+			runningMigrations: running.migrations,
+			channel: manifest.channel,
+			keyId,
+			security: manifest.security,
+			published: manifest.published,
+			notes: manifest.notes,
+			source,
+		};
+	}
+
+	/** The three files of the helper's fixed names (0600), and the row that says a build waits for the owner's go. */
+	private async makePending(
+		uploadId: string,
+		path: string,
+		manifestText: string,
+		signatureText: string,
+		summary: NeoUpdateSummary,
+	): Promise<void> {
+		await rm(this.pendingPath, { force: true });
+		await rename(path, this.pendingPath);
+		await chmod(this.pendingPath, 0o600);
+		for (const [file, text] of [
+			[this.pendingManifestPath, manifestText],
+			[this.pendingSignaturePath, signatureText],
+		] as const) {
+			await rm(file, { force: true });
+			const handle = await open(file, "wx", 0o600);
+			try {
+				await handle.writeFile(text, "utf8");
+			} finally {
+				await handle.close();
+			}
+		}
+		this.db
+			.update(neoUpdateUpload)
+			.set({
+				state: "ready",
+				sha256: summary.sha256,
+				summary: JSON.stringify(summary),
+				manifest: manifestText,
+				signature: signatureText,
+				updatedAt: this.clock(),
+			})
+			.where(eq(neoUpdateUpload.id, uploadId))
+			.run();
+	}
+
+	/**
+	 * A download of the feed whose bytes lie in `partFile(id)`: the same early look, then it waits as the pending build (the
+	 * download is kept for "Try again"). A refusal deletes the file and the row.
+	 */
+	finishFeed(
+		uploadId: string,
+		manifestText: string,
+		signatureText: string,
+	): Promise<NeoUpdateSummary> {
+		return this.serial(uploadId, async () => {
+			const row = this.openRow(uploadId);
+			const path = this.part(uploadId);
+			let summary: NeoUpdateSummary;
+			try {
+				summary = await this.check(
+					path,
+					row,
+					manifestText,
+					signatureText,
+					"feed",
+				);
+			} catch (error) {
+				await this.drop(uploadId);
+				throw error;
+			}
+			await this.makePending(
+				uploadId,
+				path,
+				manifestText,
+				signatureText,
+				summary,
+			);
+			return summary;
+		});
+	}
+
+	/** The row of a feed download in progress, to give it the bytes it has: only the service writes to its part file. */
+	markReceived(uploadId: string, bytes: number): void {
+		this.db
+			.update(neoUpdateUpload)
+			.set({ receivedBytes: bytes, updatedAt: this.clock() })
+			.where(eq(neoUpdateUpload.id, uploadId))
+			.run();
+	}
+
+	/** The source of the build that waits (an upload or a download of the feed). */
+	pendingSource(): "upload" | "feed" | null {
+		const row = this.live();
+		return row?.state === "ready" ? row.source : null;
+	}
+
+	/** Ends a feed download that did not finish: its file and row go. */
+	abandon(uploadId: string): Promise<void> {
+		return this.serial(uploadId, () => this.drop(uploadId));
 	}
 
 	/** Throws the upload away, whatever state it is in (a pending release too). */
@@ -395,7 +604,11 @@ export class UpdateUploadStore {
 	private async drop(uploadId: string): Promise<void> {
 		const row = this.row(uploadId);
 		await rm(this.part(uploadId), { force: true });
-		if (row?.state === "ready") await rm(this.pendingPath, { force: true });
+		if (row?.state === "ready") {
+			await rm(this.pendingPath, { force: true });
+			await rm(this.pendingManifestPath, { force: true });
+			await rm(this.pendingSignaturePath, { force: true });
+		}
 		this.db
 			.update(neoUpdateUpload)
 			.set({ state: "aborted", updatedAt: this.clock() })
@@ -451,7 +664,12 @@ export class UpdateUploadStore {
 			const match = /^upload-([a-f0-9]{32})\.part$/.exec(entry);
 			if (match && !(live?.state === "open" && live.id === match[1]))
 				await rm(join(this.dir, entry), { force: true });
-			if (entry === PENDING_FILE && live?.state !== "ready")
+			if (
+				(entry === PENDING_FILE ||
+					entry === PENDING_MANIFEST ||
+					entry === PENDING_SIGNATURE) &&
+				live?.state !== "ready"
+			)
 				await rm(join(this.dir, entry), { force: true });
 		}
 	}

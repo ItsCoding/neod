@@ -3,59 +3,17 @@ import { HELPER_OPS } from "./helper.js";
 import {
 	dbCopyName,
 	NeoUpdateApplyArgs,
+	NeoUpdateKeptArgs,
+	NeoUpdateKeptResult,
 	NeoUpdateRollbackArgs,
 	NeoUpdateStageArgs,
 	NeoUploadBeginInput,
-	parseSha256Sums,
 	ReleaseVersion,
 	releaseArchOf,
 } from "./neo-update.js";
 
 const H1 = "a".repeat(64);
-const H2 = "b".repeat(64);
 const NAME = "neo-0.0.0-abc1234-linux-amd64.tar.gz";
-
-describe("parseSha256Sums", () => {
-	test("the line `sha256sum` writes, with two spaces", () => {
-		expect(parseSha256Sums(`${H1}  ${NAME}\n`, NAME)).toBe(H1);
-	});
-	test("binary mode marker, one space, a ./ prefix and CRLF", () => {
-		expect(parseSha256Sums(`${H1} *${NAME}\r\n`, NAME)).toBe(H1);
-		expect(parseSha256Sums(`${H1} ./${NAME}`, NAME)).toBe(H1);
-		expect(parseSha256Sums(`${H1}\t${NAME}`, NAME)).toBe(H1);
-	});
-	test("a bare hash is accepted, upper case is folded", () => {
-		expect(parseSha256Sums(` ${H1.toUpperCase()} \n`, NAME)).toBe(H1);
-	});
-	test("picks the line of this file out of several", () => {
-		const text = `${H2}  other.tar.gz\n${H1}  ${NAME}\n`;
-		expect(parseSha256Sums(text, NAME)).toBe(H1);
-	});
-	test("no line for the file, or two different hashes for it, is no answer", () => {
-		expect(parseSha256Sums(`${H1}  other.tar.gz\n`, NAME)).toBeNull();
-		expect(
-			parseSha256Sums(`${H1}  ${NAME}\n${H2}  ${NAME}\n`, NAME),
-		).toBeNull();
-		// the same hash twice is still one answer
-		expect(parseSha256Sums(`${H1}  ${NAME}\n${H1}  ${NAME}\n`, NAME)).toBe(H1);
-	});
-	test("two bare hashes, a short hash, text and an empty string are no answer", () => {
-		expect(parseSha256Sums(`${H1}\n${H2}\n`, NAME)).toBeNull();
-		expect(parseSha256Sums("abc123", NAME)).toBeNull();
-		expect(parseSha256Sums("hello world", NAME)).toBeNull();
-		expect(parseSha256Sums("", NAME)).toBeNull();
-		expect(parseSha256Sums("\n\n", NAME)).toBeNull();
-	});
-	test("a name that only contains the file name does not match", () => {
-		expect(parseSha256Sums(`${H1}  x${NAME}\n`, NAME)).toBeNull();
-		expect(parseSha256Sums(`${H1}  ../${NAME}\n`, NAME)).toBeNull();
-	});
-	test("a very long text is refused before it is looked at", () => {
-		expect(
-			parseSha256Sums(`${H1}  ${NAME}\n${"x".repeat(20_000)}`, NAME),
-		).toBeNull();
-	});
-});
 
 describe("versions and architectures", () => {
 	test.each([
@@ -118,12 +76,14 @@ describe("upload input", () => {
 });
 
 describe("the helper operations", () => {
-	test("stage takes a hash and nothing else; apply takes nothing", () => {
-		expect(NeoUpdateStageArgs.safeParse({ sha256: H1 }).success).toBe(true);
-		expect(
-			NeoUpdateStageArgs.safeParse({ sha256: H1, path: "/x" }).success,
-		).toBe(false);
-		expect(NeoUpdateStageArgs.safeParse({ sha256: "zz" }).success).toBe(false);
+	test("stage and kept take nothing (the old { sha256 } shape is refused); apply takes nothing", () => {
+		expect(NeoUpdateStageArgs.safeParse({}).success).toBe(true);
+		expect(NeoUpdateStageArgs.safeParse({ sha256: H1 }).success).toBe(false);
+		expect(NeoUpdateStageArgs.safeParse({ path: "/x" }).success).toBe(false);
+		expect(NeoUpdateKeptArgs.safeParse({}).success).toBe(true);
+		expect(NeoUpdateKeptArgs.safeParse({ version: "1.0.0" }).success).toBe(
+			false,
+		);
 		expect(NeoUpdateApplyArgs.safeParse({}).success).toBe(true);
 		expect(NeoUpdateApplyArgs.safeParse({ dir: "/tmp" }).success).toBe(false);
 	});
@@ -145,11 +105,29 @@ describe("the helper operations", () => {
 				.success,
 		).toBe(false);
 	});
-	test("the three operations are in the allow-list, with a kill timer", () => {
+	test("the kept list answers builds with file names, never paths", () => {
+		const ok = {
+			version: "1.0.0",
+			files: {
+				tarball: "neo-1.0.0-linux-amd64.tar.gz",
+				manifest: "neo-1.0.0-linux-amd64.manifest.json",
+				signature: "neo-1.0.0-linux-amd64.manifest.json.minisig2",
+			},
+			sizes: { tarball: 10, manifest: 2, signature: 3 },
+		};
+		expect(NeoUpdateKeptResult.safeParse([ok]).success).toBe(true);
+		expect(
+			NeoUpdateKeptResult.safeParse([
+				{ ...ok, files: { ...ok.files, tarball: "../x" } },
+			]).success,
+		).toBe(false);
+	});
+	test("the four operations are in the allow-list, with a kill timer", () => {
 		for (const op of [
 			"neo.update.stage",
 			"neo.update.apply",
 			"neo.update.rollback",
+			"neo.update.kept",
 		] as const)
 			expect(HELPER_OPS[op].timeoutMs).toBeGreaterThan(0);
 	});
