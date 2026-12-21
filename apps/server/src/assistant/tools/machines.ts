@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
 	ActivityEventsInput,
 	ActivityHistoryInput,
+	type BoxId,
 	CreateMachineInput,
 	DeleteMachineInput,
 	ExpandDiskInput,
@@ -188,6 +189,41 @@ function activityFields<T>(
 	);
 }
 
+/** The id of the box with this name (the name the owner gave it); box 1 is "this server" and has no id to give. */
+async function boxIdOf(
+	ctx: ToolCtx,
+	name: string | undefined,
+): Promise<BoxId | undefined> {
+	if (name === undefined || /^(local|this server)$/i.test(name.trim()))
+		return undefined;
+	const boxes = await ctx.caller.boxes.list().catch(() => []);
+	const found = boxes.find(
+		(b) => b.name.toLowerCase() === name.trim().toLowerCase(),
+	);
+	if (!found)
+		throw new ToolFailure(
+			boxes.length === 0
+				? `There is no box named ${name}; this server has no other box.`
+				: `There is no box named ${name}. The boxes are: ${boxes.map((b) => b.name).join(", ")}.`,
+		);
+	return found.id;
+}
+
+/** Box id to box name, for the lists (empty when there is no other box or the boxes cannot be read). */
+async function boxNames(ctx: ToolCtx): Promise<Map<string, string>> {
+	const boxes = await ctx.caller.boxes.list().catch(() => []);
+	return new Map(boxes.map((b) => [b.id, b.name]));
+}
+
+const BoxByName = z
+	.string()
+	.min(1)
+	.max(64)
+	.optional()
+	.describe(
+		"The name of the box to use; leave it out for this server. A machine is made on one box and stays there.",
+	);
+
 const BackupsStatusInput = z.object({
 	machine: MachineName.optional(),
 	limit: z.number().int().min(1).max(100).optional(),
@@ -210,7 +246,9 @@ const ModelImageRef = z.object({
 const CreateInput = CreateMachineInput.omit({
 	opId: true,
 	source: true,
+	box: true,
 }).extend({
+	box: BoxByName,
 	source: z.discriminatedUnion("kind", [
 		z.object({ kind: z.literal("iso"), image: ModelImageRef }),
 		z.object({ kind: z.literal("blank") }),
@@ -240,7 +278,11 @@ const SnapshotRevertToolInput = SnapshotRevertInput.omit({ opId: true });
 const DeleteToolInput = DeleteMachineInput.omit({ opId: true });
 const SnapshotDeleteToolInput = SnapshotDeleteInput.omit({ opId: true });
 // The download's allowLan is not offered: the Assistant fetches from the internet only (spec 5, no web-fetch tool at the LAN).
-const IsoFetchInput = IsoDownloadInput.omit({ allowLan: true });
+const IsoFetchInput = IsoDownloadInput.omit({
+	allowLan: true,
+	box: true,
+}).extend({ box: BoxByName });
+const IsoListToolInput = z.object({ box: BoxByName });
 
 const EMPTY = z.object({});
 
@@ -347,10 +389,14 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			run: async (_input, ctx) => {
 				const list = await expectFailures(() => ctx.caller.machines.list());
 				if (list.length === 0) return "No machines.";
+				// Machines on another box say which one (and that the box is away); machines of this server say nothing extra.
+				const names = list.some((m) => m.box !== "local")
+					? await boxNames(ctx)
+					: new Map<string, string>();
 				return list
 					.map(
 						(m) =>
-							`${m.name} | ${m.state} | ${m.preset ?? "custom"} | ${m.vcpus} vCPU | ${m.memoryMiB} MiB | disk ${gib(m.diskCapacityBytes)} | ip ${m.ip ?? "none"}${m.busy ? ` | busy: ${m.busy.op}` : ""}`,
+							`${m.name} | ${m.state} | ${m.preset ?? "custom"} | ${m.vcpus} vCPU | ${m.memoryMiB} MiB | disk ${gib(m.diskCapacityBytes)} | ip ${m.ip ?? "none"}${m.busy ? ` | busy: ${m.busy.op}` : ""}${m.box !== "local" ? ` | box ${names.get(m.box) ?? m.box}${m.offline ? " (offline, last known state)" : ""}` : ""}`,
 					)
 					.join("\n");
 			},
@@ -438,9 +484,12 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			description:
 				"The ISO images and disk images in the library, with their size and the machines that use them.",
 			risk: "read",
-			input: EMPTY,
-			run: async (_input, ctx) => {
-				const images = await expectFailures(() => ctx.caller.iso.list());
+			input: IsoListToolInput,
+			run: async (input, ctx) => {
+				const box = await boxIdOf(ctx, input.box);
+				const images = await expectFailures(() =>
+					ctx.caller.iso.list(box ? { box } : undefined),
+				);
 				if (images.length === 0) return "No images.";
 				return images
 					.map((i) => {
@@ -502,9 +551,12 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			input: CreateInput,
 			machine: (input) => input.name,
 			run: async (input, ctx) => {
+				const { box: boxName, ...rest } = input;
+				const box = await boxIdOf(ctx, boxName);
 				const started = await expectFailures(() =>
 					ctx.caller.machines.create({
-						...input,
+						...rest,
+						...(box ? { box } : {}),
 						source: sourceOf(input.source),
 						opId: randomUUID(),
 					}),
@@ -668,8 +720,14 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			input: IsoFetchInput,
 			run: async (input, ctx) => {
 				// The address may carry a token: the reply names the image only, never the address.
+				const { box: boxName, ...rest } = input;
+				const box = await boxIdOf(ctx, boxName);
 				const started = await expectFailures(() =>
-					ctx.caller.iso.download({ ...input, allowLan: false }),
+					ctx.caller.iso.download({
+						...rest,
+						...(box ? { box } : {}),
+						allowLan: false,
+					}),
 				);
 				return `Download of ${input.name} started (job ${started.jobId}). Look at it with job_get.`;
 			},
