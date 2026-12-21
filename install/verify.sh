@@ -1414,6 +1414,7 @@ fi
 preboot_tools_installed() {
 	local f
 	for f in /usr/local/lib/neo/preboot/lib.sh /usr/local/lib/neo/preboot/common.sh /usr/local/lib/neo/preboot/allow-list.txt \
+		/usr/local/lib/neo/preboot/inplace-lib.sh /usr/local/lib/neo/preboot/inplace-journal.sh \
 		/usr/local/lib/neo/preboot/neo-preboot /etc/initramfs-tools/hooks/neo-preboot \
 		/etc/initramfs-tools/scripts/init-premount/neo-preboot /etc/initramfs-tools/scripts/local-top/neo-preboot \
 		/etc/initramfs-tools/scripts/init-bottom/neo-preboot /etc/initramfs/post-update.d/neo-preboot-check; do

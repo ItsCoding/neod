@@ -98,7 +98,13 @@ describe("stage 80 on a host that is not encrypted", () => {
 		expect(r.status, r.stderr).toBe(0);
 		const { root } = r;
 		expect(mode(root, "usr/local/lib/neo/preboot/neo-preboot")).toBe(0o755);
-		for (const f of ["lib.sh", "common.sh", "allow-list.txt"])
+		for (const f of [
+			"lib.sh",
+			"common.sh",
+			"allow-list.txt",
+			"inplace-lib.sh",
+			"inplace-journal.sh",
+		])
 			expect(mode(root, `usr/local/lib/neo/preboot/${f}`)).toBe(0o644);
 		expect(
 			same(

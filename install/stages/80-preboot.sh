@@ -33,6 +33,10 @@ pb_put() {
 
 pb_put 0755 "$pb_src/neo-preboot" "$pb_lib/neo-preboot"
 pb_put 0644 "$pb_src/lib.sh" "$pb_lib/lib.sh"
+# the in-place encryption of a single-SSD host: the running system's half, the step record's reader/writer and the unlock environment's half
+for pb_inplace in inplace-lib.sh inplace-journal.sh; do
+	pb_put 0644 "$pb_src/$pb_inplace" "$pb_lib/$pb_inplace"
+done
 pb_put 0644 "$pb_src/allow-list.txt" "$pb_lib/allow-list.txt"
 pb_put 0644 "$HERE/tools/state-lock/common.sh" "$pb_lib/common.sh"
 # what `neo-preboot ensure` installs from (the system move runs it in the chroot of a new root): the helper, the dropbear options, the image settings

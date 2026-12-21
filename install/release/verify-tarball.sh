@@ -194,6 +194,8 @@ REQUIRED=(
   install/tools/state-lock/common.sh
   install/preboot/lib.sh
   install/preboot/ensure.sh
+  install/preboot/inplace-lib.sh
+  install/preboot/inplace-journal.sh
   install/preboot/neo-preboot
   install/preboot/allow-list.txt
   install/preboot/hooks/neo-preboot
