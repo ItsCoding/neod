@@ -41,14 +41,60 @@ function dropTags(text: string): string {
 	return out + text.slice(kept);
 }
 
+const ELEMENT_NAMES = ["script", "style"] as const;
+const WORD_CHAR = /[A-Za-z0-9_]/;
+
+/** The index just after `</name` plus spaces and `>`, when a closing tag of that name starts at `at`; otherwise -1. */
+function closingTagEnd(text: string, at: number, name: string): number {
+	if (text.slice(at, at + 2 + name.length).toLowerCase() !== `</${name}`)
+		return -1;
+	let i = at + 2 + name.length;
+	while (i < text.length && /\s/.test(text[i] ?? "")) i += 1;
+	return text[i] === ">" ? i + 1 : -1;
+}
+
+/**
+ * Drops whole script and style elements with their content: from the opening tag to the matching closing tag, or to the end of the
+ * text when there is none. A scan, not a pattern (the same reason as `dropTags`): every `<` is looked at once, and the search for
+ * an opening tag's `>` and for a closing tag only ever moves forward, so a hostile text costs time in proportion to its length.
+ */
+function dropElements(text: string): string {
+	let out = "";
+	let kept = 0;
+	let from = 0;
+	let gt = -2;
+	while (true) {
+		const lt = text.indexOf("<", from);
+		if (lt < 0) break;
+		from = lt + 1;
+		const name = ELEMENT_NAMES.find(
+			(n) => text.slice(lt + 1, lt + 1 + n.length).toLowerCase() === n,
+		);
+		if (name === undefined) continue;
+		if (WORD_CHAR.test(text[lt + 1 + name.length] ?? "")) continue;
+		// The opening tag ends at the next `>`. When no `>` is left, no later opening tag can end either.
+		if (gt < lt) gt = text.indexOf(">", lt + 1);
+		if (gt < 0) break;
+		let end = text.length;
+		let close = text.indexOf("</", gt + 1);
+		while (close >= 0) {
+			const after = closingTagEnd(text, close, name);
+			if (after >= 0) {
+				end = after;
+				break;
+			}
+			close = text.indexOf("</", close + 2);
+		}
+		out += text.slice(kept, lt);
+		kept = end;
+		from = end;
+	}
+	return out + text.slice(kept);
+}
+
 /** Drops raw HTML: whole script and style elements with their content, comments, and every tag. */
 export function stripHtml(text: string): string {
-	return dropTags(
-		text
-			.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-			.replace(/<(script|style)\b[^>]*>[\s\S]*$/gi, "")
-			.replace(/<!--[\s\S]*?(-->|$)/g, ""),
-	);
+	return dropTags(dropElements(text).replace(/<!--[\s\S]*?(-->|$)/g, ""));
 }
 
 /**

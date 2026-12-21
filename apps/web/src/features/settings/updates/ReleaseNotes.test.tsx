@@ -29,6 +29,29 @@ describe("stripHtml", () => {
 		expect(stripHtml("a <b and more")).toBe("a <b and more");
 	});
 
+	it("matches the element names in any case and a closing tag with spaces", () => {
+		expect(stripHtml("a<SCRIPT type=x>1</ScRiPt  >b<Style>2</STYLE\n>c")).toBe(
+			"abc",
+		);
+	});
+
+	it("drops each element up to its own closing tag", () => {
+		expect(stripHtml("a<script>1</script>b<script>2</script>c")).toBe("abc");
+		expect(stripHtml("a<script>1</style>b</script>c")).toBe("ac");
+		expect(stripHtml("a<script>1</style>b")).toBe("a");
+		expect(stripHtml("a<script>1</scripts>b</script>c")).toBe("ac");
+	});
+
+	it("does not take a longer tag name for a script or style element", () => {
+		expect(stripHtml("a<scripty>b</scripty>c")).toBe("abc");
+		expect(stripHtml("a<styles>b</styles>c")).toBe("abc");
+	});
+
+	it("leaves an opening tag that never ends", () => {
+		expect(stripHtml("a<script x")).toBe("a<script x");
+		expect(stripHtml("a<script x<script y")).toBe("a<script x<script y");
+	});
+
 	it("keeps a plain comparison", () => {
 		expect(stripHtml("1 < 2 and 3 > 2")).toBe("1 < 2 and 3 > 2");
 	});
@@ -99,6 +122,10 @@ describe("hostile notes", () => {
 		"spaces before text": `${" ".repeat(KIB16 - 1)}x`,
 		"heading marks and spaces": `#${" ".repeat(KIB16 - 1)}`,
 		"script starts": "<script>".repeat(2000),
+		"script starts without an end": "<script ".repeat(2000),
+		"closing tag starts after a script": `<script>${"</script ".repeat(2000)}`,
+		"closing tags of the other element": `<script>${"</style>".repeat(2300)}`,
+		"many closed elements": "<style></style>".repeat(1000),
 		"comment starts": "<!--".repeat(4000),
 	};
 
