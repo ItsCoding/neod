@@ -192,6 +192,16 @@ REQUIRED=(
   install/units/neo-update-recover.service
   install/stages/80-preboot.sh
   install/tools/state-lock/common.sh
+  install/tools/state-lock/manifest.sh
+  install/tools/system-move/move.sh
+  install/tools/system-move/lib.sh
+  install/tools/system-move/checks.sh
+  install/tools/system-move/copy-lib.sh
+  install/tools/system-move/boot-lib.sh
+  install/tools/system-move/prepare.sh
+  install/tools/system-move/cutover.sh
+  install/tools/system-move/after.sh
+  install/tools/system-move/root.list
   install/preboot/lib.sh
   install/preboot/neo-preboot
   install/preboot/allow-list.txt

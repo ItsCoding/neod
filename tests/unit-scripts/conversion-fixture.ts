@@ -107,7 +107,15 @@ export class Harness {
 	readonly install: string;
 	readonly tools: string;
 
-	constructor(opts: { realList?: boolean; realReadableRoot?: boolean } = {}) {
+	constructor(
+		opts: {
+			realList?: boolean;
+			realReadableRoot?: boolean;
+			/** another stand-in (default: the conversion's) and the commands it is linked under (default: STUBBED) */
+			stub?: string;
+			commands?: string[];
+		} = {},
+	) {
 		this.base = mkdtempSync(join(tmpdir(), "neo-conv-"));
 		this.root = join(this.base, "root");
 		this.state = join(this.base, "state");
@@ -122,7 +130,8 @@ export class Harness {
 		writeFileSync(join(this.state, "calls"), "");
 		writeFileSync(join(this.state, "mounts"), "");
 		writeFileSync(join(this.fx, "active"), "");
-		for (const name of STUBBED) symlinkSync(STUB, join(this.bin, name));
+		for (const name of opts.commands ?? STUBBED)
+			symlinkSync(opts.stub ?? STUB, join(this.bin, name));
 		// the scripts call `bash other.sh`: the same bash as the one the test runs them with (review 11, I3)
 		symlinkSync(TEST_BASH, join(this.bin, "bash"));
 		// the real install/ files the scripts read, copied next to the scripts as in a release

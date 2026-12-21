@@ -1,0 +1,611 @@
+#!/bin/bash
+# One stand-in for every command the system move (install/tools/system-move/*.sh) runs against a disk, the firmware or the system. The test links it
+# under the names of the commands into a folder that is first on the PATH; nothing here touches a device. $STUB_STATE/calls gets one line per call,
+# $STUB_STATE/fx/ holds what the stand-ins answer and the little world they keep (disks, partitions, NVRAM), $NEO_CONV_ROOT is the fake root.
+# A command that must never run in these tests is recorded as FORBIDDEN and fails (dd without fx/allow-dd, parted, resize2fs).
+name="$(basename "$0")"
+S="$STUB_STATE"
+FX="$S/fx"
+R="${NEO_CONV_ROOT:-}"
+echo "$name $*" >>"$S/calls"
+fx() { [ -f "$FX/$1" ] && cat "$FX/$1"; }
+rc_of() { # file default
+	if [ -f "$FX/$1" ]; then cat "$FX/$1"; else echo "${2:-0}"; fi
+}
+last="${*: -1}"
+base_of() { basename "$1"; }
+# a counter that makes ids that differ from call to call
+next() { # name -> number
+	local n
+	n="$(cat "$S/counter-$1" 2>/dev/null || echo 0)"
+	n=$((n + 1))
+	echo "$n" >"$S/counter-$1"
+	printf '%s' "$n"
+}
+setfx() { mkdir -p "$(dirname "$FX/$1")"; printf '%s\n' "$2" >"$FX/$1"; }
+
+# A power cut: fx/kill-on-<command> kills the script that called the stand-in (SIGKILL: no trap runs) at the first call whose arguments contain the
+# text in the file (any call when it is empty). fx/kill-on-<command>-n: only the nth matching call (default: the first).
+if [ -f "$FX/kill-on-$name" ]; then
+	pat="$(cat "$FX/kill-on-$name")"
+	case "$*" in *"$pat"*)
+		hits="$(next "kill-$name")"
+		if [ "$hits" -ge "$(rc_of "kill-on-$name-n" 1)" ]; then
+			kill -9 "$PPID"
+			exit 137
+		fi
+		;;
+	esac
+fi
+# a power cut at a moment named by the files on disk: fx/kill-on-<command>-if holds a bash condition (it sees NEO_CONV_ROOT and STUB_STATE)
+if [ -f "$FX/kill-on-$name-if" ] && /bin/bash -c "$(cat "$FX/kill-on-$name-if")"; then
+	kill -9 "$PPID"
+	exit 137
+fi
+# fx/fail-on-<command>: a call whose arguments contain the text fails with fx/fail-on-<command>-rc (default 1)
+if [ -f "$FX/fail-on-$name" ]; then
+	pat="$(cat "$FX/fail-on-$name")"
+	case "$*" in *"$pat"*) exit "$(rc_of "fail-on-$name-rc" 1)" ;; esac
+fi
+
+# ---- the little world of disks: fx/lsblk/<name>.<FIELD> and fx/lsblk-parts/<disk> (NAME TYPE START SIZE-IN-BYTES) ----
+set_part_fx() { # name disk idx start-sectors size-sectors label partuuid
+	setfx "lsblk/$1.TYPE" part
+	setfx "lsblk/$1.PKNAME" "$(base_of "$2")"
+	setfx "lsblk/$1.PARTLABEL" "$6"
+	setfx "lsblk/$1.PARTUUID" "$7"
+	setfx "lsblk/$1.SIZE" "$(($5 * 512))"
+	mkdir -p "$R/sys/class/block/$1"
+	echo "$4" >"$R/sys/class/block/$1/start"
+	echo "$5" >"$R/sys/class/block/$1/size"
+}
+clear_disk_fx() { # disk: forget every partition and the table
+	local d="$1" n
+	if [ -f "$FX/lsblk-parts/$d" ]; then
+		while read -r n _; do
+			[ "$n" = "$d" ] && continue
+			rm -f "$FX"/lsblk/"$n".* 2>/dev/null
+			rm -rf "$R/sys/class/block/$n"
+		done <"$FX/lsblk-parts/$d"
+		rm -f "$FX/lsblk-parts/$d"
+	fi
+	rm -f "$FX/lsblk/$d.PTTYPE" "$FX/lsblk/$d.PTUUID"
+}
+partdev_of() { # disk number
+	case "$1" in *[0-9]) printf '%sp%s' "$1" "$2" ;; *) printf '%s%s' "$1" "$2" ;; esac
+}
+
+case "$name" in
+parted | resize2fs | mkfs | mkfs.ext2 | mkfs.ext3 | losetup | sgdisk | fdisk | diskutil)
+	echo "FORBIDDEN $name $*" >>"$S/calls"
+	echo "stub: $name must not run in these tests" >&2
+	exit 99
+	;;
+dd)
+	if [ ! -f "$FX/allow-dd" ]; then
+		echo "FORBIDDEN $name $*" >>"$S/calls"
+		echo "stub: dd must not run in these tests" >&2
+		exit 99
+	fi
+	exit "$(rc_of dd-rc 0)"
+	;;
+uname)
+	case "$1" in -m) echo x86_64 ;; *) fx uname || echo Linux ;; esac
+	;;
+id)
+	if [ "$1" = -u ]; then fx uid || echo 0; else /usr/bin/id "$@"; fi
+	;;
+hostname) echo neo-host ;;
+sleep | sync | partprobe | udevadm | chown | blkdiscard | wipefs-real)
+	case "$name" in
+	blkdiscard) exit "$(rc_of blkdiscard-rc 0)" ;;
+	esac
+	exit 0
+	;;
+lsblk)
+	flags="$1"
+	dev="$last"
+	d="$(base_of "$dev")"
+	case "$flags" in
+	-dno | -bdno | -no)
+		field="$2"
+		[ -f "$FX/lsblk/$d.$field" ] && cat "$FX/lsblk/$d.$field"
+		exit 0
+		;;
+	-nro)
+		field="$2"
+		if [ -f "$FX/lsblk-parts/$d" ]; then names="$(awk '{ print $1 }' "$FX/lsblk-parts/$d")"; else names="$d"; fi
+		case "$field" in
+		NAME,PARTUUID)
+			for n in $names; do
+				if [ -f "$FX/lsblk/$n.PARTUUID" ]; then echo "$n $(cat "$FX/lsblk/$n.PARTUUID")"; else echo "$n"; fi
+			done
+			;;
+		NAME) for n in $names; do echo "$n"; done ;;
+		*)
+			for n in $names; do
+				if [ -f "$FX/lsblk/$n.$field" ]; then cat "$FX/lsblk/$n.$field"; else echo; fi
+			done
+			;;
+		esac
+		exit 0
+		;;
+	-bnro)
+		# NAME,TYPE,START,SIZE of a disk and its partitions
+		[ -f "$FX/lsblk-parts/$d" ] && cat "$FX/lsblk-parts/$d"
+		exit 0
+		;;
+	*)
+		echo "listing"
+		exit 0
+		;;
+	esac
+	;;
+findmnt)
+	# findmnt -no FIELD [-T] path
+	field="$2"
+	path="$last"
+	rel="${path#"$R"}"
+	case "$rel" in "") rel=/ ;; esac
+	key="$(echo "$rel" | tr '/' '_')"
+	case "$*" in
+	*" -T "*)
+		if [ -f "$FX/findmnt-T/$field$key" ]; then cat "$FX/findmnt-T/$field$key"; exit 0; fi
+		case "$field" in
+		TARGET) if [ -f "$FX/findmnt-T/$key" ]; then cat "$FX/findmnt-T/$key"; else echo "$R/"; fi ;;
+		FSTYPE) case "$rel" in /run | /run/*) echo tmpfs ;; *) echo ext4 ;; esac ;;
+		*) : ;;
+		esac
+		;;
+	*)
+		if [ -f "$FX/findmnt/$field$key" ]; then cat "$FX/findmnt/$field$key"; else exit 1; fi
+		;;
+	esac
+	;;
+mountpoint)
+	grep -qx "$last" "$S/mounts" 2>/dev/null
+	;;
+mount)
+	if [ -s "$FX/mount-fail-on" ]; then
+		case "$*" in *"$(cat "$FX/mount-fail-on")"*)
+			echo "mount: wrong fs type, bad option, bad superblock" >&2
+			exit 32
+			;;
+		esac
+	fi
+	echo "$last" >>"$S/mounts"
+	exit "$(rc_of mount-rc)"
+	;;
+umount)
+	grep -vx "$last" "$S/mounts" >"$S/mounts.new" 2>/dev/null
+	mv -f "$S/mounts.new" "$S/mounts"
+	exit "$(rc_of umount-rc)"
+	;;
+cryptsetup)
+	sub="$1"
+	case "$sub" in
+	luksFormat)
+		pw="$(cat)"
+		echo "luksFormat-stdin $pw" >>"$S/calls.stdin"
+		frc="$(rc_of cryptsetup-format-rc)"
+		if [ "$frc" = 0 ]; then
+			echo "$pw" >"$FX/luks-password-$(base_of "$last")"
+			setfx "lsblk/$(base_of "$last").FSTYPE" crypto_LUKS
+			setfx "cryptsetup-isluks-rc-$(base_of "$last")" 0
+			echo "$*" >>"$S/calls.luksformat"
+		fi
+		exit "$frc"
+		;;
+	luksAddKey)
+		pw="$(cat)"
+		echo "addkey-stdin $pw" >>"$S/calls.stdin"
+		echo "addkey-new $(cat "$last" 2>/dev/null)" >>"$S/calls.stdin"
+		cat "$last" >"$FX/luks-key1-$(base_of "${*: -2:1}")" 2>/dev/null
+		exit "$(rc_of cryptsetup-addkey-rc)"
+		;;
+	luksKillSlot)
+		pw="$(cat)"
+		echo "killslot-stdin $pw" >>"$S/calls.stdin"
+		rm -f "$FX/luks-key1-$(base_of "${*: -2:1}")"
+		exit "$(rc_of cryptsetup-killslot-rc)"
+		;;
+	open)
+		pw="$(cat)"
+		echo "open-stdin $pw" >>"$S/calls.stdin"
+		dev=""
+		for a in "$@"; do case "$a" in /dev/*) dev="$a" ;; esac; done
+		b="$(base_of "$dev")"
+		ok=1
+		if [ -f "$FX/luks-password-$b" ] && [ "$pw" != "$(cat "$FX/luks-password-$b")" ]; then ok=0; fi
+		if [ "$ok" = 0 ] && [ -f "$FX/luks-key1-$b" ] && [ "$pw" = "$(cat "$FX/luks-key1-$b")" ]; then ok=1; fi
+		if [ "$ok" = 0 ]; then
+			echo "No key available with this passphrase." >&2
+			exit 2
+		fi
+		case " $* " in *" --test-passphrase "*) exit 0 ;; esac
+		mapper="$last"
+		mkdir -p "$R/dev/mapper"
+		: >"$R/dev/mapper/$mapper"
+		# the mapper's own file system, when the partition had one inside
+		[ ! -f "$FX/inner-uuid-$b" ] || { setfx "lsblk/$mapper.UUID" "$(cat "$FX/inner-uuid-$b")"; setfx "lsblk/$mapper.FSTYPE" ext4; }
+		echo "$b" >"$FX/mapper-of-$mapper"
+		exit "$(rc_of cryptsetup-open-rc)"
+		;;
+	close)
+		rm -f "$R/dev/mapper/$last"
+		exit "$(rc_of cryptsetup-close-rc)"
+		;;
+	isLuks)
+		if [ -f "$FX/cryptsetup-isluks-rc-$(base_of "$last")" ]; then exit "$(cat "$FX/cryptsetup-isluks-rc-$(base_of "$last")")"; fi
+		exit "$(rc_of cryptsetup-isluks-rc 1)"
+		;;
+	luksDump) exit "$(rc_of cryptsetup-dump-rc)" ;;
+	esac
+	;;
+sfdisk)
+	case "$1" in
+	--dump | -d) exit 0 ;;
+	--delete)
+		clear_disk_fx "$(base_of "$last")"
+		exit 0
+		;;
+	esac
+	disk="$last"
+	d="$(base_of "$disk")"
+	script="$(cat)"
+	echo "$script" >"$S/sfdisk-script"
+	echo "$script" >>"$S/calls.sfdisk"
+	[ "$(rc_of sfdisk-rc)" = 0 ] || exit "$(rc_of sfdisk-rc)"
+	clear_disk_fx "$d"
+	n="$(next table)"
+	table="$(printf 'f00d%04d-0000-4000-8000-%012d' "$n" 0)"
+	setfx "lsblk/$d.PTTYPE" gpt
+	setfx "lsblk/$d.PTUUID" "$table"
+	size="$(cat "$FX/lsblk/$d.SIZE" 2>/dev/null || echo 0)"
+	echo "$d disk 0 $size" >"$FX/lsblk-parts/$d"
+	i=0
+	echo "$script" | while IFS= read -r line; do
+		case "$line" in start=*) ;; *) continue ;; esac
+		i=$((i + 1))
+		start="$(echo "$line" | sed -n 's/.*start=\([0-9]*\).*/\1/p')"
+		size_s="$(echo "$line" | sed -n 's/.*size=\([0-9]*\).*/\1/p')"
+		label="$(echo "$line" | sed -n 's/.*name="\([^"]*\)".*/\1/p')"
+		pdev="$(partdev_of "$d" "$i")"
+		pn="$(base_of "$pdev")"
+		# a table that disagrees with what sfdisk was told (fx/sfdisk-shifts: the kernel sees every partition 2048 sectors later)
+		kstart="$start"
+		[ ! -f "$FX/sfdisk-shifts" ] || kstart=$((start + 2048))
+		echo "$pn part $kstart $((size_s * 512))" >>"$FX/lsblk-parts/$d"
+		set_part_fx "$pn" "$disk" "$i" "$kstart" "$size_s" "$label" "$(printf 'f00d%04d-0000-4000-8000-%012d' "$n" "$i")"
+	done
+	exit 0
+	;;
+wipefs)
+	[ "$(rc_of wipefs-rc)" = 0 ] || exit "$(rc_of wipefs-rc)"
+	b="$(base_of "$last")"
+	if [ -f "$FX/lsblk-parts/$b" ]; then
+		# the whole disk: its table is gone (and the kernel's partitions with it, after the re-read)
+		clear_disk_fx "$b"
+	else
+		rm -f "$FX/lsblk/$b.FSTYPE" "$FX/lsblk/$b.UUID" "$FX/blkid/$b.TYPE"
+		rm -f "$FX/cryptsetup-isluks-rc-$b"
+	fi
+	: >"$FX/wiped-$b"
+	;;
+blkid)
+	b="$(base_of "$last")"
+	if [ "$(rc_of blkid-rc)" != 0 ]; then exit "$(rc_of blkid-rc)"; fi
+	case "$*" in
+	*" -s UUID "*)
+		[ -f "$FX/lsblk/$b.UUID" ] && cat "$FX/lsblk/$b.UUID"
+		exit 0
+		;;
+	esac
+	t="$(cat "$FX/lsblk/$b.FSTYPE" 2>/dev/null | head -n 1)"
+	pt="$(cat "$FX/lsblk/$b.PTTYPE" 2>/dev/null | head -n 1)"
+	[ -f "$FX/blkid/$b.TYPE" ] && t="$(head -n 1 "$FX/blkid/$b.TYPE")"
+	if [ -z "$t" ] && [ -z "$pt" ]; then exit 2; fi
+	printf 'DEVNAME=%s\n' "$last"
+	[ -z "$t" ] || printf 'TYPE=%s\n' "$t"
+	[ -z "$pt" ] || printf 'PTTYPE=%s\n' "$pt"
+	;;
+mkfs.vfat | mkfs.ext4)
+	[ "$(rc_of mkfs-rc)" = 0 ] || exit "$(rc_of mkfs-rc)"
+	b="$(base_of "$last")"
+	label=""
+	while [ $# -gt 0 ]; do
+		case "$1" in -L | -n) label="$2"; shift 2 ;; *) shift ;; esac
+	done
+	n="$(next fsid)"
+	if [ "$name" = mkfs.vfat ]; then
+		setfx "lsblk/$b.FSTYPE" vfat
+		setfx "lsblk/$b.UUID" "$(printf 'A%03d-%04d' "$n" "$n")"
+	else
+		setfx "lsblk/$b.FSTYPE" ext4
+		setfx "lsblk/$b.UUID" "$(printf '5afe%04d-aaaa-4bbb-8ccc-%012d' "$n" "$n")"
+		# a file system made on a mapper is what the mapper holds from now on
+		[ ! -f "$FX/mapper-of-$b" ] || cp "$FX/lsblk/$b.UUID" "$FX/inner-uuid-$(cat "$FX/mapper-of-$b")"
+	fi
+	setfx "lsblk/$b.LABEL" "$label"
+	;;
+fallocate)
+	: >"$last"
+	;;
+mkswap) ;;
+shred)
+	[ "$(rc_of shred-rc)" = 0 ] || exit "$(rc_of shred-rc)"
+	rm -f "$last"
+	;;
+rsync)
+	# rsync <flags> [--include=P|--exclude=P ...] -- src dst, like rsync -a. -n --itemize-changes lists the differences and copies nothing.
+	delete=0 dry=0 rules=() args=()
+	for a in "$@"; do
+		case "$a" in
+		--delete) delete=1 ;;
+		--checksum) : ;;
+		--include=* | --exclude=*) rules+=("$a") ;;
+		-n | -aHAXn | -*n) case "$a" in --*) ;; *) dry=1 ;; esac ;;
+		-*) ;;
+		*) args+=("$a") ;;
+		esac
+	done
+	src="${args[0]}"
+	dst="${args[1]}"
+	echo "rsync-args $*" >>"$S/calls.rsync"
+	echo "rsync-dst $dst" >>"$S/calls.rsync"
+	if [ -f "$FX/rsync-fail-on" ] && [ "$src" = "$(cat "$FX/rsync-fail-on")" ]; then exit 23; fi
+	[ "$(rc_of rsync-rc)" = 0 ] || exit "$(rc_of rsync-rc)"
+	src="${src%/}"
+	dst="${dst%/}"
+	# does the path (relative to the source, with a leading /) match a rule? first match wins; no match: copied
+	decide() { # rel -> include|exclude
+		local r kind p base
+		for r in ${rules[@]+"${rules[@]}"}; do
+			kind="${r#--}"
+			kind="${kind%%=*}"
+			p="${r#--*=}"
+			case "$p" in
+			*/\*)
+				base="${p%/\*}"
+				case "$1" in "$base"/*) echo "$kind"; return ;; esac
+				;;
+			*/)
+				base="${p%/}"
+				if [ "$1" = "$base" ]; then echo "$kind"; return; fi
+				;;
+			*)
+				case "$1" in "$p" | "$p"/*) echo "$kind"; return ;; esac
+				;;
+			esac
+		done
+		echo include
+	}
+	mkdir -p "$dst"
+	: >"$S/rsync-seen"
+	while IFS= read -r -d '' f; do
+		rel="${f#"$src"}"
+		[ -n "$rel" ] || continue
+		act="$(decide "$rel")"
+		[ "$act" = include ] || continue
+		# a parent that is excluded (a directory rule such as /mnt/neo-move) hides everything below it
+		skip=0
+		par="$rel"
+		while [ "$par" != "" ] && [ "$par" != "/" ]; do
+			par="${par%/*}"
+			[ -n "$par" ] || break
+			[ "$(decide "$par")" = include ] || { skip=1; break; }
+		done
+		[ "$skip" = 0 ] || continue
+		echo "$rel" >>"$S/rsync-seen"
+		if [ "$dry" = 1 ]; then
+			if [ ! -e "$dst$rel" ] && [ ! -L "$dst$rel" ]; then echo ">f+++++++++ ${rel#/}"
+			elif [ -f "$f" ] && [ ! -L "$f" ] && ! cmp -s "$f" "$dst$rel"; then echo ">fc.t...... ${rel#/}"; fi
+			continue
+		fi
+		if [ -L "$f" ]; then rm -rf "$dst$rel" 2>/dev/null; cp -P "$f" "$dst$rel"
+		elif [ -d "$f" ]; then mkdir -p "$dst$rel"
+		else mkdir -p "$(dirname "$dst$rel")"; cp -p "$f" "$dst$rel"; fi
+	done < <(/usr/bin/find "$src" -mindepth 1 -print0 | sort -z)
+	if [ "$delete" = 1 ]; then
+		while IFS= read -r -d '' f; do
+			rel="${f#"$dst"}"
+			[ -n "$rel" ] || continue
+			if grep -qxF -- "$rel" "$S/rsync-seen"; then continue; fi
+			# excluded paths are protected from the deletion, like rsync
+			[ "$(decide "$rel")" = include ] || continue
+			par="$rel"
+			prot=0
+			while [ -n "$par" ]; do
+				par="${par%/*}"
+				[ -n "$par" ] || break
+				[ "$(decide "$par")" = include ] || { prot=1; break; }
+			done
+			[ "$prot" = 0 ] || continue
+			if [ "$dry" = 1 ]; then echo "*deleting   ${rel#/}"; else rm -rf "$f"; fi
+		done < <(/usr/bin/find "$dst" -mindepth 1 -print0 | sort -rz)
+	fi
+	exit 0
+	;;
+systemctl)
+	sub="$1"
+	case "$sub" in
+	is-active) grep -qx "$last" "$FX/active" 2>/dev/null ;;
+	stop)
+		grep -vx "$last" "$FX/active" >"$FX/active.new" 2>/dev/null
+		mv -f "$FX/active.new" "$FX/active"
+		;;
+	start) echo "$last" >>"$FX/active" ;;
+	list-units) fx jobs ;;
+	get-default) fx default-target || echo multi-user.target ;;
+	is-enabled) echo enabled ;;
+	cat | list-unit-files)
+		if [ -f "$FX/not-installed" ] && grep -qx "$last" "$FX/not-installed"; then exit 1; fi
+		root="${STUB_CHROOT:-}"
+		case "$1" in --root=*) root="${1#--root=}" ;; esac
+		if [ -n "$root" ]; then
+			found=1
+			for dd in etc/systemd/system run/systemd/system usr/local/lib/systemd/system usr/lib/systemd/system lib/systemd/system; do
+				if [ -e "$root/$dd/$last" ] || [ -L "$root/$dd/$last" ]; then found=0; fi
+			done
+			[ "$sub" != list-unit-files ] || { [ "$found" = 0 ] && printf '%s enabled enabled\n' "$last"; exit 0; }
+			exit "$found"
+		fi
+		[ "$sub" != list-unit-files ] || printf '%s enabled enabled\n' "$last"
+		;;
+	*) : ;;
+	esac
+	;;
+virsh)
+	case "$1" in
+	list) fx vms ;;
+	shutdown)
+		if [ ! -f "$FX/vm-stubborn" ]; then
+			grep -vx "$2" "$FX/vms" >"$FX/vms.new" 2>/dev/null
+			mv -f "$FX/vms.new" "$FX/vms"
+		fi
+		;;
+	start) echo "$2" >>"$FX/vms" ;;
+	esac
+	;;
+docker)
+	# docker ps --format ...: the running compose projects (fx/compose-projects, one per line)
+	case "$1" in ps) fx compose-projects || true ;; esac
+	;;
+df)
+	rel="${last#"$R"}"
+	case "$rel" in "") rel=/ ;; esac
+	key="$(echo "$rel" | tr '/' '_')"
+	echo "Filesystem 1024-blocks Used Available Capacity Mounted"
+	if [ -f "$FX/df/$key" ]; then read -r total used avail <"$FX/df/$key"; else total=100000000; used="$(rc_of df-used 1000)"; avail="$(rc_of df-avail 90000000)"; fi
+	echo "stub $total $used $avail 1% $last"
+	;;
+du)
+	rel="${last#"$R"}"
+	key="$(echo "$rel" | tr '/' '_')"
+	if [ -f "$FX/du/$key" ]; then echo "$(cat "$FX/du/$key") $last"; else echo "100 $last"; fi
+	;;
+chroot)
+	export STUB_CHROOT="$1"
+	shift
+	exec "$@"
+	;;
+efibootmgr)
+	efi="$FX/efi"
+	[ -f "$efi" ] || { echo "EFI variables are not supported on this system." >&2; exit 2; }
+	[ "$(rc_of efibootmgr-rc)" = 0 ] || exit "$(rc_of efibootmgr-rc)"
+	get() { sed -n "s/^$1: //p" "$efi" | head -n 1; }
+	setkey() { # key value (an empty value removes the line)
+		awk -v k="$1" -v v="$2" 'BEGIN { done = 0 } $0 ~ "^" k ": " { if (v != "" && !done) print k ": " v; done = 1; next } { print } END { if (!done && v != "") print k ": " v }' "$efi" >"$efi.new"
+		mv -f "$efi.new" "$efi"
+	}
+	case " $* " in
+	*" -c "*)
+		disk="" part=1 label="" loader=""
+		while [ $# -gt 0 ]; do
+			case "$1" in -d) disk="$2"; shift 2 ;; -p) part="$2"; shift 2 ;; -L) label="$2"; shift 2 ;; -l) loader="$2"; shift 2 ;; *) shift ;; esac
+		done
+		num=0
+		while grep -q "^Boot$(printf '%04X' "$num")[* ]" "$efi"; do num=$((num + 1)); done
+		id="$(printf '%04X' "$num")"
+		puuid="$(cat "$FX/lsblk/$(partdev_of "$(base_of "$disk")" "$part" | xargs basename).PARTUUID" 2>/dev/null || echo 00000000-0000-0000-0000-000000000000)"
+		echo "Boot$id* $label	HD($part,GPT,$puuid,0x800,0x100000)/File($loader)" >>"$efi"
+		# a created entry goes first in BootOrder, like the real tool
+		order="$(get BootOrder)"
+		setkey BootOrder "$id${order:+,$order}"
+		exit 0
+		;;
+	*" -o "*)
+		while [ $# -gt 0 ]; do case "$1" in -o) setkey BootOrder "$2"; shift 2 ;; *) shift ;; esac; done
+		exit 0
+		;;
+	*" -n "*)
+		while [ $# -gt 0 ]; do case "$1" in -n) grep -q "^Boot$2[* ]" "$efi" || { echo "no such entry" >&2; exit 1; }; setkey BootNext "$2"; shift 2 ;; *) shift ;; esac; done
+		exit 0
+		;;
+	*" -N "*) setkey BootNext ""; exit 0 ;;
+	*" -B "*)
+		bn=""
+		while [ $# -gt 0 ]; do case "$1" in -b) bn="$2"; shift 2 ;; *) shift ;; esac; done
+		grep -v "^Boot${bn}[* ]" "$efi" >"$efi.new" && mv -f "$efi.new" "$efi"
+		order="$(get BootOrder | tr ',' '\n' | grep -vx "$bn" | paste -sd, -)"
+		setkey BootOrder "$order"
+		exit 0
+		;;
+	esac
+	cat "$efi"
+	;;
+grub-install)
+	root="${STUB_CHROOT:-}"
+	[ "$(rc_of grub-install-rc)" = 0 ] || exit "$(rc_of grub-install-rc)"
+	# the ESP stub of the signed GRUB searches the file system that holds /boot (what the new fstab says)
+	bootuuid="$(awk '$2 == "/boot" { sub(/^UUID=/, "", $1); print $1 }' "$root/etc/fstab" 2>/dev/null)"
+	[ ! -f "$FX/grub-search-uuid" ] || bootuuid="$(cat "$FX/grub-search-uuid")"
+	mkdir -p "$root/boot/efi/EFI/debian"
+	[ -f "$FX/no-shim" ] || echo shim >"$root/boot/efi/EFI/debian/shimx64.efi"
+	# shellcheck disable=SC2016
+	printf 'search.fs_uuid %s root hd0,gpt2\nset prefix=($root)/grub\nconfigfile $prefix/grub.cfg\n' "$bootuuid" >"$root/boot/efi/EFI/debian/grub.cfg"
+	case " $* " in *" --removable "*) mkdir -p "$root/boot/efi/EFI/BOOT"; echo shim >"$root/boot/efi/EFI/BOOT/BOOTX64.EFI" ;; esac
+	;;
+update-grub)
+	root="${STUB_CHROOT:-}"
+	[ "$(rc_of update-grub-rc)" = 0 ] || exit "$(rc_of update-grub-rc)"
+	rootuuid="$(awk '$2 == "/" { sub(/^UUID=/, "", $1); print $1 }' "$root/etc/fstab" 2>/dev/null)"
+	[ ! -f "$FX/grub-root-uuid" ] || rootuuid="$(cat "$FX/grub-root-uuid")"
+	mkdir -p "$root/boot/grub"
+	printf 'menuentry "Debian" {\n\tlinux /vmlinuz-6.12.0 root=UUID=%s ro quiet\n\tinitrd /initrd.img-6.12.0\n}\n' "$rootuuid" >"$root/boot/grub/grub.cfg"
+	;;
+update-initramfs)
+	root="${STUB_CHROOT:-}"
+	[ "$(rc_of update-initramfs-rc)" = 0 ] || exit "$(rc_of update-initramfs-rc)"
+	mkdir -p "$root/boot"
+	: >"$root/boot/vmlinuz-6.12.0"
+	echo "initramfs of 6.12.0" >"$root/boot/initrd.img-6.12.0"
+	;;
+lsinitramfs)
+	if [ -f "$FX/lsinitramfs/$(base_of "$last")" ]; then cat "$FX/lsinitramfs/$(base_of "$last")"; else fx lsinitramfs-default || printf 'usr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme.ko\nusr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme-core.ko\n'; fi
+	;;
+neo-preboot)
+	# neo-preboot prepare --check | ensure | refresh --now | pin | check
+	root="${STUB_CHROOT:-}"
+	echo "neo-preboot[chroot=$root] $*" >>"$S/calls.preboot"
+	sub="$1"
+	rc="$(rc_of "neo-preboot-$sub-rc")"
+	[ "$rc" = 0 ] || exit "$rc"
+	case "$sub" in
+	refresh) mkdir -p "$root/boot"; echo "initramfs with the unlock environment" >"$root/boot/initrd.img-6.12.0" ;;
+	esac
+	;;
+dpkg-query)
+	pkg="$last"
+	if [ -f "$FX/dpkg-installed" ] && grep -qx "$pkg" "$FX/dpkg-installed"; then
+		case "$*" in *Status*) printf 'install ok installed' ;; *) printf '%s\t1.0\n' "$pkg" ;; esac
+		exit 0
+	fi
+	exit 1
+	;;
+apt-cache)
+	echo "$last:"
+	if [ -f "$FX/apt-candidate" ]; then echo "  Candidate: 1.0"; else echo "  Candidate: (none)"; fi
+	;;
+mokutil)
+	fx sb-state || echo "SecureBoot disabled"
+	;;
+smartctl)
+	b="$(base_of "$last")"
+	case "$1" in
+	-t) exit "$(rc_of smartctl-selftest-rc)" ;;
+	-c) fx smart-capabilities || echo "Self-test execution status:      (   0)	The previous self-test routine completed without error" ;;
+	*)
+		if [ -f "$FX/smart/$b.json" ]; then cat "$FX/smart/$b.json"; else echo '{"smart_status":{"passed":true},"power_on_time":{"hours":100},"nvme_smart_health_information_log":{"percentage_used":2}}'; fi
+		;;
+	esac
+	;;
+getent)
+	case "$1" in passwd) echo "$2:x:1000:1000::$R/home/$2:/bin/bash" ;; esac
+	;;
+tune2fs | e2fsck) exit 0 ;;
+*)
+	echo "stub: no handler for $name" >&2
+	exit 98
+	;;
+esac
