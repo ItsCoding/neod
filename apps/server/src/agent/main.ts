@@ -13,6 +13,7 @@ import {
 	readBoxInfo,
 	realInfoSources,
 } from "./ops.js";
+import { defaultReleaseOpsDeps } from "./release-ops.js";
 import { runAgentSession } from "./session.js";
 
 /**
@@ -75,6 +76,7 @@ async function main(): Promise<number> {
 			info: () => readBoxInfo(realInfoSources),
 			now: Date.now,
 			helper,
+			release: defaultReleaseOpsDeps(() => release, helper),
 		}),
 		log,
 	});

@@ -196,6 +196,86 @@ export const AGENT_HELPER_OPS: readonly string[] = [
 	"box.release",
 ];
 
+// ---- the release on a box (milestone 4: both boxes on one release) ----
+//
+// Box 1 sends the signed build it runs to the box (`release.put`: the tarball's bytes, and its manifest and signature as text),
+// which stores it where neo-helper's update operations look (`/var/lib/neo/updates/pending.*`). The box's own `neo-helper` then
+// checks the signature as root with the keys root owns, exactly like a self-update (`release.apply` = `neo.update.stage` +
+// `neo.update.apply`). There is no other way in: no unsigned build and no checksum given by box 1 stands in for the signature.
+// A rollback (`release.rollback`) only goes back to a release that is installed on the box already.
+
+/** The same bounds `NEO_RELEASE` and `NEO_UPDATE` (neo-update.ts) give; a test holds the two equal. */
+export const BOX_RELEASE_LIMITS = {
+	MANIFEST_MAX_BYTES: 65_536,
+	SIGNATURE_MAX_BYTES: 16_384,
+	TARBALL_MAX_BYTES: 1_073_741_824,
+} as const;
+
+/** `<package version>-<short sha>`, the shape neo-helper accepts for a release (`ReleaseVersion` in neo-update.ts). */
+const BoxReleaseVersion = z.string().regex(/^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$/);
+const RunId = z.string().regex(/^[a-f0-9]{16}$/);
+
+/** What box 1 says about the build it sends. The bytes follow on the same session; the box answers once more when they are in. */
+export const ReleasePutArgs = z.strictObject({
+	/** SHA-256 (hex) of the tarball's bytes: the box compares it with what arrived. The signed manifest holds the one that counts. */
+	sha256: z.string().regex(/^[a-f0-9]{64}$/),
+	bytes: z.number().int().min(1).max(BOX_RELEASE_LIMITS.TARBALL_MAX_BYTES),
+	/** The signed manifest and its signature, as the release workflow made them. Checked only by the root helper of the box. */
+	manifest: z.string().min(1).max(BOX_RELEASE_LIMITS.MANIFEST_MAX_BYTES),
+	signature: z.string().min(1).max(BOX_RELEASE_LIMITS.SIGNATURE_MAX_BYTES),
+});
+export type ReleasePutArgs = z.infer<typeof ReleasePutArgs>;
+
+/** The first line of `release.put`: the box is ready for exactly `bytes` bytes. */
+export const ReleasePutReady = z.strictObject({ ready: z.literal(true) });
+/** The line after the bytes: they arrived whole, or why not (never anything the box read from them). */
+export const ReleasePutDone = z.union([
+	z.strictObject({ done: z.literal(true) }),
+	z.strictObject({ failed: AgentError }),
+]);
+export type ReleasePutDone = z.infer<typeof ReleasePutDone>;
+
+export const ReleaseApplyResult = z.strictObject({
+	runId: RunId,
+	/** The version the box's helper staged (what the manifest says). */
+	version: BoxReleaseVersion,
+});
+export type ReleaseApplyResult = z.infer<typeof ReleaseApplyResult>;
+
+export const ReleaseRollbackArgs = z.strictObject({
+	version: BoxReleaseVersion,
+});
+export type ReleaseRollbackArgs = z.infer<typeof ReleaseRollbackArgs>;
+
+/** What the box tells about its releases and the last update run (read from the files root keeps for the helper's scripts). */
+export const ReleaseStatus = z.strictObject({
+	/** The release the agent process that answers runs from: the release that was `current` when the session began. */
+	release: BoxReleaseVersion,
+	/** The releases installed on the box (folders of `/opt/neo/releases`), newest first. A rollback may go to one of these. */
+	installed: z.array(BoxReleaseVersion).max(20),
+	/** The last run of `neo-update` (an update or a rollback), or null when there was none. */
+	run: z
+		.strictObject({
+			runId: RunId,
+			kind: z.enum(["update", "rollback"]),
+			state: z.enum([
+				"starting",
+				"running",
+				"succeeded",
+				"failed",
+				"rolled-back",
+			]),
+			version: z.string().max(80),
+			/** A fixed phrase of the scripts, never a path or a log line. */
+			message: z.string().max(300).nullable(),
+			reason: z.string().max(300).nullable(),
+		})
+		.nullable(),
+	/** Free bytes for the agent's user on the file system of the staging folder. */
+	diskFreeBytes: z.number().int().min(0),
+});
+export type ReleaseStatus = z.infer<typeof ReleaseStatus>;
+
 export const AGENT_OPS = {
 	"box.info": {
 		args: z.strictObject({}),
@@ -213,6 +293,34 @@ export const AGENT_OPS = {
 		progress: z.unknown(),
 		mode: "call",
 		timeoutMs: 120_000,
+	},
+	// The four operations that keep both boxes on one release. They are core: an older box must still take a newer release.
+	"release.put": {
+		args: ReleasePutArgs,
+		result: ReleasePutReady,
+		mode: "stream",
+		core: true,
+	},
+	"release.apply": {
+		args: z.strictObject({}),
+		result: ReleaseApplyResult,
+		mode: "call",
+		core: true,
+		// the root check unpacks the release (a few minutes on a slow disk) before the installer is started
+		timeoutMs: 600_000,
+	},
+	"release.rollback": {
+		args: ReleaseRollbackArgs,
+		result: z.strictObject({ runId: RunId }),
+		core: true,
+		timeoutMs: 45_000,
+	},
+	// A call, so that each answer comes from a session of its own: a new session runs the release that is installed now.
+	"release.status": {
+		args: z.strictObject({}),
+		result: ReleaseStatus,
+		mode: "call",
+		core: true,
 	},
 } as const satisfies AgentOpTable;
 
@@ -267,6 +375,14 @@ export const BoxLinkView = z.enum([
 	"refused",
 ]);
 
+/** Where a box is on its way to the release box 1 runs (`current` when it runs it already). */
+export const BoxUpdateView = z.strictObject({
+	step: z.enum(["current", "sending", "installing", "waiting", "failed"]),
+	/** What is happening, or why it failed: a sentence for the owner. */
+	message: z.string().max(500).nullable(),
+});
+export type BoxUpdateView = z.infer<typeof BoxUpdateView>;
+
 /** A box as the panel shows it. `local` is box 1 itself and is always online. */
 export const BoxView = z.strictObject({
 	id: BoxId,
@@ -287,6 +403,8 @@ export const BoxView = z.strictObject({
 	terminalEnabled: z.boolean(),
 	/** A MAC address is known, so Wake-on-LAN can be tried. */
 	canWake: z.boolean(),
+	/** The update to box 1's release; absent for a box that is up to date and for box 1 itself. */
+	update: BoxUpdateView.optional(),
 });
 export type BoxView = z.infer<typeof BoxView>;
 

@@ -14,6 +14,7 @@ import {
 	type BoxInfo,
 	NeoError,
 } from "@neo/shared";
+import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentContext, AgentOps } from "./session.js";
 
 // The operations the agent answers (the table is `AGENT_OPS` in @neo/shared). In this milestone: who the box is, a ping, and a
@@ -125,13 +126,32 @@ export interface AgentDeps {
 	helper?: AgentHelper;
 	/** The helper operations box 1 may call (default `AGENT_HELPER_OPS`, which is empty for now). */
 	helperAllow?: readonly string[];
+	/** Where this box keeps releases (see release-ops.ts). Without it the `release.*` operations answer UNAVAILABLE. */
+	release?: ReleaseOpsDeps;
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 	const allow = deps.helperAllow ?? AGENT_HELPER_OPS;
+	const releases = deps.release
+		? createReleaseHandlers({
+				...deps.release,
+				helper: deps.release.helper ?? deps.helper,
+			})
+		: null;
+	const noReleases = (): never => {
+		throw new NeoError("UNAVAILABLE", "Releases are not available here");
+	};
 	return {
 		defs: AGENT_OPS,
 		handlers: {
+			"release.put": async (args, ctx) =>
+				releases ? await releases.put(args, ctx) : noReleases(),
+			"release.apply": async (args, ctx) =>
+				releases ? await releases.apply(args, ctx) : noReleases(),
+			"release.rollback": async (args, ctx) =>
+				releases ? await releases.rollback(args, ctx) : noReleases(),
+			"release.status": async (_args, _ctx) =>
+				releases ? await releases.status() : noReleases(),
 			"box.ping": async () => ({ t: deps.now() }),
 			"box.info": () => deps.info(),
 			"helper.call": async (args, ctx: AgentContext) => {

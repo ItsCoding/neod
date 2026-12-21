@@ -7,11 +7,14 @@ import {
 	AgentHello,
 	AgentOpen,
 	AgentRequest,
+	BOX_RELEASE_LIMITS,
 	BoxId,
 	BoxInfo,
 	isCoreOp,
 	parseWireLine,
+	ReleasePutDone,
 } from "./boxes.js";
+import { NEO_RELEASE, NEO_UPDATE } from "./neo-update.js";
 
 const hello = {
 	v: 1,
@@ -122,6 +125,10 @@ describe("AGENT_OPS", () => {
 			"box.info",
 			"box.ping",
 			"helper.call",
+			"release.apply",
+			"release.put",
+			"release.rollback",
+			"release.status",
 		]);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);
@@ -192,5 +199,81 @@ describe("parseWireLine", () => {
 			AgentHello,
 		);
 		expect(version).toEqual({ ok: false, reason: "unexpected message" });
+	});
+});
+
+describe("the release operations", () => {
+	const sha = "a".repeat(64);
+	const put = {
+		sha256: sha,
+		bytes: 10,
+		manifest: '{"format":"neo-release"}',
+		signature: "untrusted comment: signature",
+	};
+
+	test("all four are core operations: a newer box must still be able to update an older one", () => {
+		for (const op of [
+			"release.put",
+			"release.apply",
+			"release.rollback",
+			"release.status",
+		])
+			expect(isCoreOp(op), op).toBe(true);
+		expect(AGENT_OPS["release.put"].mode).toBe("stream");
+		expect(AGENT_OPS["release.apply"].mode).toBe("call");
+		// each answer of the status comes from a session of its own: a new session runs the release that is installed now
+		expect(AGENT_OPS["release.status"].mode).toBe("call");
+	});
+
+	test("the bounds of what is sent are the bounds of a release", () => {
+		expect(BOX_RELEASE_LIMITS).toEqual({
+			MANIFEST_MAX_BYTES: NEO_RELEASE.MANIFEST_MAX_BYTES,
+			SIGNATURE_MAX_BYTES: NEO_RELEASE.SIGNATURE_MAX_BYTES,
+			TARBALL_MAX_BYTES: NEO_UPDATE.MAX_BYTES,
+		});
+		// manifest and signature travel on the one line of the opening: they fit under the line limit together
+		expect(
+			BOX_RELEASE_LIMITS.MANIFEST_MAX_BYTES +
+				BOX_RELEASE_LIMITS.SIGNATURE_MAX_BYTES,
+		).toBeLessThan(AGENT_MAX_LINE_BYTES / 2);
+	});
+
+	test("release.put needs the signature and the manifest, a checksum and a size", () => {
+		const args = AGENT_OPS["release.put"].args;
+		expect(args.safeParse(put).success).toBe(true);
+		for (const missing of [
+			"sha256",
+			"bytes",
+			"manifest",
+			"signature",
+		] as const) {
+			const { [missing]: _gone, ...rest } = put;
+			expect(args.safeParse(rest).success, missing).toBe(false);
+		}
+		expect(args.safeParse({ ...put, signature: "" }).success).toBe(false);
+		expect(args.safeParse({ ...put, bytes: 0 }).success).toBe(false);
+		expect(args.safeParse({ ...put, sha256: "A".repeat(64) }).success).toBe(
+			false,
+		);
+		expect(args.safeParse({ ...put, path: "/tmp/x" }).success).toBe(false);
+	});
+
+	test("release.rollback takes a version and nothing else", () => {
+		const args = AGENT_OPS["release.rollback"].args;
+		expect(args.safeParse({ version: "0.1.0-abc1234" }).success).toBe(true);
+		expect(args.safeParse({ version: "../current" }).success).toBe(false);
+		expect(
+			args.safeParse({ version: "1.0.0", restoreDatabase: true }).success,
+		).toBe(false);
+	});
+
+	test("the answer after the bytes says done, or why not", () => {
+		expect(ReleasePutDone.safeParse({ done: true }).success).toBe(true);
+		expect(
+			ReleasePutDone.safeParse({
+				failed: { code: "CONFLICT", message: "no room" },
+			}).success,
+		).toBe(true);
+		expect(ReleasePutDone.safeParse({ done: false }).success).toBe(false);
 	});
 });
