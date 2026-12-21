@@ -6,6 +6,7 @@ import { type AnyPageDef, definePage } from "@/page-def";
 import { AboutPage } from "./about/AboutPage";
 import { AccessPage } from "./access/AccessPage";
 import { ApiTokensPage } from "./api-tokens/ApiTokensPage";
+import { BoxesPage } from "./boxes/BoxesPage";
 import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
@@ -63,6 +64,7 @@ export const settingsPages: AnyPageDef[] = [
 	settingsBackupsRedirect,
 	settingsPage("/settings/appearance", () => <DesktopSettingsPage />),
 	desktopRedirect,
+	settingsPage("/settings/boxes", () => <BoxesPage />),
 	settingsPage("/settings/system", () => <SystemPage />),
 	settingsPage("/settings/about", () => <AboutPage />),
 	settingsPage("/settings/docker", () => <DockerSettingsPage />),

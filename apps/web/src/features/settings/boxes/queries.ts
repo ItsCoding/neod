@@ -1,0 +1,47 @@
+import type { BoxView } from "@neo/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSharedSubscription } from "@/lib/shared-subscription";
+import { trpcClient } from "@/lib/trpc";
+
+export const boxesKey = ["boxes", "list"] as const;
+
+/** Without a live feed the list is read again this often (Home asks; it needs no more than a line). */
+const IDLE_MS = 30_000;
+
+/**
+ * The boxes: this one first, then the ones that were added. With `watch` the server pushes every change (the page of Settings >
+ * Boxes); without it the list is read now and then (the line on Home). `enabled` is false where the feature is off.
+ */
+export function useBoxes({
+	watch = false,
+	enabled = true,
+}: {
+	watch?: boolean;
+	enabled?: boolean;
+} = {}) {
+	const queryClient = useQueryClient();
+	const query = useQuery({
+		queryKey: boxesKey,
+		queryFn: (): Promise<BoxView[]> => trpcClient.boxes.list.query(),
+		enabled,
+		refetchInterval: watch ? false : IDLE_MS,
+	});
+	useSharedSubscription<null>(
+		enabled && watch ? "boxes.watch" : null,
+		() => {
+			const subscription = trpcClient.boxes.watch.subscribe(undefined, {
+				onData: (items: BoxView[]) => queryClient.setQueryData(boxesKey, items),
+				onError: () => {
+					// the list stays as it was; the next read or push brings it up to date
+				},
+			});
+			return () => subscription.unsubscribe();
+		},
+		null,
+	);
+	return query;
+}
+
+/** The boxes that were added (everything but this one). */
+export const addedBoxes = (boxes: readonly BoxView[] | undefined): BoxView[] =>
+	(boxes ?? []).filter((box) => box.id !== "local");

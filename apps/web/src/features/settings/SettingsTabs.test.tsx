@@ -61,6 +61,7 @@ describe("SettingsTabs", () => {
 			"Backups",
 			"Notifications",
 			"Appearance & Dock",
+			"Boxes",
 			"System",
 			"About",
 		]);

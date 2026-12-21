@@ -57,7 +57,7 @@ describe("settingsNav", () => {
 			["Network", ["Network", "Access by network", "Cloudflare"]],
 			["Apps and data", ["Docker", "Updates", "Backups", "Notifications"]],
 			["Appearance", ["Appearance & Dock"]],
-			["System", ["System", "About"]],
+			["System", ["Boxes", "System", "About"]],
 		]);
 	});
 
@@ -76,6 +76,7 @@ describe("settingsNav", () => {
 			["updates", "/settings/updates"],
 			["notifications", "/settings/notifications"],
 			["appearance", "/settings/appearance"],
+			["boxes", "/settings/boxes"],
 			["system", "/settings/system"],
 			["about", "/settings/about"],
 		]);
@@ -119,7 +120,7 @@ describe("settingsNav", () => {
 			["Network", ["Access by network"]],
 			["Apps and data", ["Notifications"]],
 			["Appearance", ["Appearance & Dock"]],
-			["System", ["System", "About"]],
+			["System", ["Boxes", "System", "About"]],
 		]);
 		expect(labels(["settings", "docker"])).toContain("Docker");
 	});
@@ -132,6 +133,7 @@ describe("settingsNav", () => {
 			"Access by network",
 			"Notifications",
 			"Appearance & Dock",
+			"Boxes",
 			"System",
 			"About",
 		]);

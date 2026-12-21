@@ -13,6 +13,7 @@ export type SectionId =
 	| "backups"
 	| "notifications"
 	| "appearance"
+	| "boxes"
 	| "system"
 	| "about";
 
@@ -145,6 +146,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		group: "appearance",
 		icon: "sliders",
 		sub: "Theme, Dock, wallpaper, windows",
+	},
+	{
+		id: "boxes",
+		label: "Boxes",
+		href: "/settings/boxes",
+		group: "system",
+		icon: "box",
+		sub: "Add a second computer to run things on",
 	},
 	{
 		id: "system",
