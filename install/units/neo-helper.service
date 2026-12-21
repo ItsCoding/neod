@@ -121,6 +121,11 @@ After=media-neo.mount
 #     new ReadWritePaths entry above; /media/neo is a tmpfs that is root's (media-neo.mount, install stage 63, mode 0755) and the helper checks that, and that the
 #     new folder is root's, before every mount. Only removable drives are mounted, with nosuid,nodev (and neo's uid and gid on FAT
 #     and exFAT). One operation per drive at a time; every call is journaled with its arguments (no quiet success).
+#   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
+#     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
+#     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new
+#     ReadWritePaths entry above (the "-" lets the unit start on a panel, which has none, and the operation is refused there).
+#     system.poweroff asks systemd for a switch-off, as system.reboot does for a reboot, and is refused on a panel too. No capability.
 #   - no network (PrivateNetwork, AF_UNIX only): systemctl talks to systemd over its unix socket.
 #   - the system call filter keeps @system-service and drops @privileged. @resources stays allowed on purpose: the
 #     helper starts qemu-img through /usr/bin/prlimit, and prlimit64 is in @resources (a filter is inherited by children).
@@ -137,7 +142,7 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER 
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt
+ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt -/etc/neo/ssh
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes

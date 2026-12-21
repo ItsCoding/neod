@@ -189,8 +189,12 @@ export interface AgentOpDef {
 
 export type AgentOpTable = Readonly<Record<string, AgentOpDef>>;
 
-/** The helper operations the agent passes on to `neo-helper` for box 1. Empty until an operation needs it. */
-export const AGENT_HELPER_OPS: readonly string[] = [];
+/** The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, and let go of this box. */
+export const AGENT_HELPER_OPS: readonly string[] = [
+	"system.reboot",
+	"system.poweroff",
+	"box.release",
+];
 
 export const AGENT_OPS = {
 	"box.info": {
@@ -228,3 +232,111 @@ export type AgentResult<O extends AgentOp> = z.output<
 export function isCoreOp(op: string, table: AgentOpTable = AGENT_OPS): boolean {
 	return table[op]?.core === true;
 }
+
+// ---- Adding, showing and removing a box (box 1's own side) ----
+
+export const BOX_COLORS = [
+	"blue",
+	"green",
+	"amber",
+	"red",
+	"violet",
+	"teal",
+	"pink",
+	"gray",
+] as const;
+export const BoxColor = z.enum(BOX_COLORS);
+export type BoxColor = z.infer<typeof BoxColor>;
+
+/** What the owner calls a box: letters, digits, spaces, dots, dashes and underscores. `local` is box 1's own id, never a name. */
+export const BoxName = z
+	.string()
+	.trim()
+	.regex(
+		/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,39}$/u,
+		"Use letters, digits, spaces, dots and dashes",
+	)
+	.refine((name) => name.toLowerCase() !== "local", "That name is taken");
+export type BoxName = z.infer<typeof BoxName>;
+
+export const BoxLinkView = z.enum([
+	"connecting",
+	"online",
+	"offline",
+	"mismatch",
+	"refused",
+]);
+
+/** A box as the panel shows it. `local` is box 1 itself and is always online. */
+export const BoxView = z.strictObject({
+	id: BoxId,
+	name: z.string(),
+	color: BoxColor,
+	address: z.string(),
+	link: BoxLinkView,
+	/** When the link last changed (epoch ms). */
+	since: z.number(),
+	/** Why it is offline or refused: a fixed phrase, never anything the box sent. */
+	reason: z.string().nullable(),
+	release: z.string().nullable(),
+	memoryBytes: z.number().nullable(),
+	memoryFreeBytes: z.number().nullable(),
+	diskBytes: z.number().nullable(),
+	diskFreeBytes: z.number().nullable(),
+	threads: z.number().nullable(),
+	terminalEnabled: z.boolean(),
+	/** A MAC address is known, so Wake-on-LAN can be tried. */
+	canWake: z.boolean(),
+});
+export type BoxView = z.infer<typeof BoxView>;
+
+export const BoxAddStartInput = z.strictObject({
+	name: BoxName,
+	color: BoxColor,
+});
+export type BoxAddStartInput = z.infer<typeof BoxAddStartInput>;
+
+/** The command is shown once to the owner; it holds the one-time secret. */
+export const BoxAddStartResult = z.strictObject({
+	id: BoxId,
+	command: z.string(),
+	expiresAt: z.number(),
+});
+export type BoxAddStartResult = z.infer<typeof BoxAddStartResult>;
+
+export const BoxAdoptionState = z.union([
+	z.enum(["waiting", "installing", "connecting", "done", "expired"]),
+	z.strictObject({ failed: z.string() }),
+]);
+export type BoxAdoptionState = z.infer<typeof BoxAdoptionState>;
+
+export const BoxIdInput = z.strictObject({ id: BoxId });
+export const BoxRenameInput = z.strictObject({
+	id: BoxId,
+	name: BoxName,
+	color: BoxColor,
+});
+export type BoxRenameInput = z.infer<typeof BoxRenameInput>;
+export const BoxRemoveInput = z.strictObject({
+	id: BoxId,
+	/** Remove the box although neo still lists machines on it (they keep running there). */
+	forget: z.boolean().default(false),
+});
+export type BoxRemoveInput = z.infer<typeof BoxRemoveInput>;
+
+/** What the setup script sends when the installer is done (`POST /api/boxes/setup/:id/ready`). */
+export const BoxReady = z.strictObject({
+	/** The same hash the agent says in its hello. */
+	machineId: z.string().regex(/^[0-9a-f]{32}$/),
+	port: z.number().int().min(1).max(65535),
+	/** `ssh-ed25519 AAAA...` of the box's sshd. */
+	hostKey: z.string().max(300),
+	/** HMAC-SHA256 over `machineId`, `port` and `hostKey` (see `boxReadyMessage`), hex. */
+	hmac: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type BoxReady = z.infer<typeof BoxReady>;
+
+/** The text the HMAC of `ready` covers: one line per value, so no value can run into the next. */
+export const boxReadyMessage = (
+	r: Pick<BoxReady, "machineId" | "port" | "hostKey">,
+): string => `neo-box-ready\n${r.machineId}\n${r.port}\n${r.hostKey}`;

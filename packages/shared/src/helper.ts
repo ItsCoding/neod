@@ -381,6 +381,18 @@ export const HELPER_OPS = {
 		result: HelperOk,
 		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
 	},
+	// Switches the host off (a box's owner asked from box 1; a box that is switched off is woken with Wake-on-LAN).
+	"system.poweroff": {
+		args: HelperPingArgs,
+		result: HelperOk,
+		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
+	},
+	// On a box (the worker role): deletes the two key files of box 1, so that box 1 cannot come in again. Refused on a panel.
+	"box.release": {
+		args: HelperPingArgs,
+		result: HelperOk,
+		timeoutMs: 15_000,
+	},
 	// neo's self-update (wave 2, lane UN): stage the uploaded release as root, start the installer, start a rollback.
 	"neo.update.stage": {
 		args: NeoUpdateStageArgs,

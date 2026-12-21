@@ -129,8 +129,12 @@ describe("AGENT_OPS", () => {
 		expect(isCoreOp("no.such")).toBe(false);
 	});
 
-	test("the helper allow-list is empty for now", () => {
-		expect(AGENT_HELPER_OPS).toEqual([]);
+	test("the helper allow-list names reboot, switch off and release", () => {
+		expect(AGENT_HELPER_OPS).toEqual([
+			"system.reboot",
+			"system.poweroff",
+			"box.release",
+		]);
 	});
 
 	test("box.info checks its result", () => {

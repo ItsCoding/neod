@@ -505,6 +505,9 @@ export function createMockHelperHandle(
 					now(),
 				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
+			// A mock host stands in for a box in dev mode: it is switched off and let go of in words only.
+			if (op === "system.poweroff" || op === "box.release")
+				return { ok: true } as never;
 			if (op === "tailscale.routes.set") {
 				const { routes } = checked.data as { routes: string[] };
 				// The real helper checks again whatever the server sent.

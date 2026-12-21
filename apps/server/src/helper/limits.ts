@@ -114,6 +114,9 @@ export const FIXED = {
 	powercapDir: "/sys/class/powercap",
 	/** Where the links of `powercapDir` lead; an entry that resolves anywhere else is ignored. */
 	powercapDevicesDir: "/sys/devices/virtual/powercap",
+	/** `box.release` reads the role in neo.env and deletes the two key files of box 1 in the ssh folder (a box only). */
+	neoEnv: "/etc/neo/neo.env",
+	boxSshDir: "/etc/neo/ssh",
 	/** The state lock config: while it exists the helper writes the share mount units to the volume, not to the readable root. */
 	stateLockConf: "/etc/neo/state-lock.conf",
 	/** With the state lock: the units go to tmpfs (what systemd loads) and to the volume (what comes back after a reboot). */
