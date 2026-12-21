@@ -73,6 +73,9 @@ describe("adoptions", () => {
 		color: "teal" as const,
 		controlPublic: "ssh-ed25519 AAAA",
 		terminalPublic: "ssh-ed25519 BBBB",
+		releaseFile: "neo-1.0.0-linux-amd64.tar.gz",
+		releaseSha256: "r".repeat(64),
+		script: "#!/bin/bash\n",
 		createdAt: 1,
 	});
 

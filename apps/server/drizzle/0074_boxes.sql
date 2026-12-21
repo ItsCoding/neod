@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS `box_adoption` (
 	`color` text NOT NULL,
 	`control_public` text NOT NULL,
 	`terminal_public` text NOT NULL,
+	`release_file` text NOT NULL,
+	`release_sha256` text NOT NULL,
+	`script` text NOT NULL,
 	`state` text DEFAULT 'waiting' NOT NULL,
 	`failure` text,
 	`created_at` integer NOT NULL

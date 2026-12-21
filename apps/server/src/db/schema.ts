@@ -2236,6 +2236,11 @@ export const boxAdoption = sqliteTable("box_adoption", {
 	color: text("color").notNull(),
 	controlPublic: text("control_public").notNull(),
 	terminalPublic: text("terminal_public").notNull(),
+	/** The packed release of this server that the box downloads (a name in the packages folder), and its SHA-256. */
+	releaseFile: text("release_file").notNull(),
+	releaseSha256: text("release_sha256").notNull(),
+	/** The setup script exactly as its checksum in the command covers it. It holds no secret. */
+	script: text("script").notNull(),
 	/** `waiting`, `installing`, `connecting`, `done` or `failed`; `expired` is read from `expiresAt`. */
 	state: text("state").notNull().default("waiting"),
 	failure: text("failure"),

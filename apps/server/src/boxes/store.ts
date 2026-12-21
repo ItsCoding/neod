@@ -73,6 +73,9 @@ export class BoxStore {
 		color: BoxColor;
 		controlPublic: string;
 		terminalPublic: string;
+		releaseFile: string;
+		releaseSha256: string;
+		script: string;
 		createdAt: number;
 	}): void {
 		this.db.insert(boxAdoption).values(row).run();
