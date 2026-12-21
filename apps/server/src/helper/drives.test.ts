@@ -1223,7 +1223,7 @@ describe("a system move and an encryption in progress", () => {
 	});
 
 	it("the system disk shows the use 'encrypting' and its percentage while an in-place pass runs", () => {
-		const progress = (state: "running" | "paused" | "done") => ({
+		const progress = (state: "running" | "paused" | "done" | "failed") => ({
 			state,
 			bytesDone: 420,
 			bytesTotal: 1000,
@@ -1239,6 +1239,13 @@ describe("a system move and an encryption in progress", () => {
 			find(run({ reencrypt: progress("paused") }).list.drives, "/dev/nvme0n1")
 				.lockedReason,
 		).toBe("Being encrypted: 42 %");
+		// a failed pass is tried again by the unit: the disk is still "being encrypted", and the reason says it stopped
+		const failed = find(
+			run({ reencrypt: progress("failed") }).list.drives,
+			"/dev/nvme0n1",
+		);
+		expect(failed.use.slice(0, 2)).toEqual(["system", "encrypting"]);
+		expect(failed.lockedReason).toBe("Encryption stopped at 42 %");
 		const done = find(
 			run({ reencrypt: progress("done") }).list.drives,
 			"/dev/nvme0n1",

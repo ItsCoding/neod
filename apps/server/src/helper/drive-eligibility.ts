@@ -30,6 +30,8 @@ export interface DriveFacts {
 	moveRecordBroken?: boolean;
 	/** How far an in-place encryption of the system disk is (0 to 100); set only while it runs or is paused. */
 	encryptingPercent?: number | null;
+	/** The pass failed and is tried again: the reason says so. */
+	encryptingFailed?: boolean;
 }
 
 const LOOP_PATH = /^\/dev\/loop\d+$/;
@@ -83,7 +85,9 @@ export function eligibility(
 	if (uses.has("system") || facts.systemDisks.includes(drive.path))
 		return locked(
 			uses.has("encrypting") && facts.encryptingPercent != null
-				? `Being encrypted: ${facts.encryptingPercent} %`
+				? facts.encryptingFailed
+					? `Encryption stopped at ${facts.encryptingPercent} %`
+					: `Being encrypted: ${facts.encryptingPercent} %`
 				: "Holds the system",
 		);
 	if (uses.has("neo-state") || facts.stateDisks.includes(drive.path))

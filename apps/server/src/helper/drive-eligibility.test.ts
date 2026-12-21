@@ -332,6 +332,16 @@ describe("eligibility: a system move and an encryption in progress", () => {
 				facts({ systemDisks: ["/dev/sdb"], encryptingPercent: 42 }),
 			).lockedReason,
 		).toBe("Being encrypted: 42 %");
+		expect(
+			eligibility(
+				d,
+				facts({
+					systemDisks: ["/dev/sdb"],
+					encryptingPercent: 42,
+					encryptingFailed: true,
+				}),
+			).lockedReason,
+		).toBe("Encryption stopped at 42 %");
 		// still locked when the percentage is unknown
 		expect(eligibility(d, facts({ systemDisks: ["/dev/sdb"] }))).toEqual({
 			changeable: false,

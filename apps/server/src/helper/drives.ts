@@ -16,7 +16,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { type MountInfoEntry, parseMountinfo } from "../mountinfo.js";
-import { PB_REENCRYPT_FILE } from "../preboot/paths.js";
+import { PB_REENCRYPT_FILE, PB_STATE } from "../preboot/paths.js";
 import { type DriveFacts, eligibility } from "./drive-eligibility.js";
 import { type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
@@ -519,9 +519,14 @@ function toPartition(
 	};
 }
 
-/** How far an in-place encryption is, in whole percent; null when it is not running (done, failed or none). */
+/** How far an in-place encryption is, in whole percent; null when it is not running (done or none). A failed pass counts: it starts again. */
 function percentOf(progress: ReencryptProgress): number | null {
-	if (progress.state !== "running" && progress.state !== "paused") return null;
+	if (
+		progress.state !== "running" &&
+		progress.state !== "paused" &&
+		progress.state !== "failed"
+	)
+		return null;
 	if (progress.bytesTotal <= 0) return 0;
 	return Math.min(
 		100,
@@ -634,6 +639,7 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 	};
 	addUse(move.keptDisks, "old-system");
 	addUse(move.moveTargetDisks, "move-target");
+	const encryptingFailed = host.reencrypt?.state === "failed";
 	if (encryptingPercent !== null) addUse(systemDisks, "encrypting");
 
 	const facts: DriveFacts = {
@@ -654,6 +660,7 @@ export function analyse(host: RawHost): { list: DriveList; facts: DriveFacts } {
 			: {}),
 		...(move.moveRecordBroken ? { moveRecordBroken: true } : {}),
 		...(encryptingPercent !== null ? { encryptingPercent } : {}),
+		...(encryptingFailed ? { encryptingFailed: true } : {}),
 	};
 	for (const drive of drives) {
 		const verdict = eligibility(drive, facts);
@@ -689,16 +696,22 @@ export interface DrivesDeps {
 	reencrypt?: () => Promise<ReencryptProgress | null>;
 }
 
-/** The progress file of an in-place encryption; anything that is not a valid progress file reads as none. */
+/**
+ * The progress file of an in-place encryption, else the copy that survived the restart (the unit has not started yet after a reboot);
+ * anything that is not a valid progress file reads as none.
+ */
 async function readReencrypt(): Promise<ReencryptProgress | null> {
-	try {
-		const text = await readRootFile({ rootUid: 0 }, PB_REENCRYPT_FILE, 4096);
-		if (text === null) return null;
-		const parsed = ReencryptProgress.safeParse(JSON.parse(text));
-		return parsed.success ? parsed.data : null;
-	} catch {
-		return null;
+	for (const path of [PB_REENCRYPT_FILE, `${PB_STATE}/reencrypt.last.json`]) {
+		try {
+			const text = await readRootFile({ rootUid: 0 }, path, 4096);
+			if (text === null) continue;
+			const parsed = ReencryptProgress.safeParse(JSON.parse(text));
+			if (parsed.success) return parsed.data;
+		} catch {
+			// not progress: try the next file
+		}
 	}
+	return null;
 }
 
 async function readCapped(path: string, max: number): Promise<string | null> {

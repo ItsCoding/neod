@@ -30,7 +30,7 @@ export type DriveBus = z.infer<typeof DriveBus>;
  * neo's own data or the encrypted state volume. `nas`: mounted under the folder neo keeps its NAS share mounts in.
  * `old-system`: the disk the system moved away from, kept as the way back until it is erased. `move-target`: the disk a move is
  * writing to, or one that holds a newer copy of the system after the way back. `encrypting`: the system disk while an in-place
- * encryption runs (it is locked as the system anyway; the use only changes the reason).
+ * encryption runs, is paused or has failed and starts again (it is locked as the system anyway; the use only changes the reason).
  */
 export const DriveUse = z.enum([
 	"system",
