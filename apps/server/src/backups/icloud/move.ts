@@ -259,6 +259,8 @@ const stackNote = {
 		"Immich's stack was changed by you and stays as it is. Put its folder line back.",
 	stays:
 		"Immich's stack was changed and stays as it is, because the folder is at its new place.",
+	panelStays:
+		"You moved the folder in the NAS panel, so Immich's stack stays on the new folder, where the pictures are. The old folder is not there any more and the stored folders are not switched yet. Start the move again to finish it.",
 };
 
 /** The error with what was done about the damage added to its text. A stop stays a stop. */
@@ -1109,8 +1111,19 @@ export class ICloudMover {
 				);
 			}
 		}
+		// A folder the owner moved in the panel has no old place to go back to: the stack is rolled back only when the old folder is
+		// really there with the files in it. Otherwise Docker would make an empty folder at the old path (and Immich would take its
+		// pictures for gone), so the stack stays on the folder where the data is.
+		let panelMoved = false;
+		if (st.touched)
+			for (const { leg, mode } of results) {
+				if (mode !== "panel") continue;
+				const old = await this.d.moveDeps.info(leg.from, "").catch(() => null);
+				if (old === null || old.empty) panelMoved = true;
+			}
 		if (!st.touched) return notes;
-		if (!folderBack) notes.push(stackNote.stays);
+		if (panelMoved) notes.push(stackNote.panelStays);
+		else if (!folderBack) notes.push(stackNote.stays);
 		else if (!st.auto) notes.push(stackNote.byHand);
 		else if (st.undo === null || st.undo.rev === null || !this.d.stacks)
 			notes.push(stackNote.noRevision);

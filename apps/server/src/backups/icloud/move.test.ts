@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -1346,5 +1347,93 @@ describe("a move in the NAS panel", () => {
 				confirmStack: false,
 			}),
 		).rejects.toThrow(/not an option/);
+	});
+});
+
+describe("a move in the NAS panel that fails at Immich's stack", () => {
+	const to = {
+		place: "share",
+		share: "private",
+		folder: "Pictures/iCloud",
+	} as const;
+	beforeEach(async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+			immich: IMMICH,
+		});
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+		sameDisk = false;
+		mover().setPanel("192.168.1.5", "ugreen");
+	});
+
+	/** The owner has the folder moved in the panel (or copied there, when `keep` is set) and says so. */
+	async function movedInPanel(keep = false) {
+		const { jobId } = await mover().start({
+			part: "photos",
+			photos: to,
+			how: "panel",
+			confirmStack: true,
+		});
+		await until(() => mover().state().waiting === "panel");
+		mkdirSync(private_("Pictures"), { recursive: true });
+		if (keep)
+			cpSync(nas("Pictures", "iCloud"), private_("Pictures", "iCloud"), {
+				recursive: true,
+			});
+		else renameSync(nas("Pictures", "iCloud"), private_("Pictures", "iCloud"));
+		return jobId;
+	}
+
+	it("keeps the stack on the new folder when the old folder is gone, and a second start finishes", async () => {
+		stack.failDeploy = true;
+		const jobId = await movedInPanel();
+		mover().panelDone();
+		const view = await settled(jobId);
+		expect(view.state).toBe("failed");
+		// no rollback: Docker would make an empty folder where the old one was
+		expect(stack.calls).toEqual(["save", "deploy"]);
+		expect(stack.text).toBe(composeWith(private_("Pictures", "iCloud")));
+		expect(existsSync(nas("Pictures", "iCloud"))).toBe(false);
+		expect(view.message).toMatch(/stays on the new folder/);
+		expect(view.message).not.toMatch(/put back as it was/);
+		expect(stored().photos).toMatchObject({ share: "nas" });
+		// the answer is kept: pressing Start again checks the new place and goes on
+		stack.failDeploy = false;
+		const again = await mover().start({
+			part: "photos",
+			photos: to,
+			how: "panel",
+			confirmStack: true,
+		});
+		expect((await settled(again.jobId)).state).toBe("succeeded");
+		expect(stored().photos).toMatchObject({ share: "private" });
+		expect(stack.text).toBe(composeWith(private_("Pictures", "iCloud")));
+	});
+
+	it("keeps the stack on the new folder when something empty is at the old name", async () => {
+		stack.failDeploy = true;
+		const jobId = await movedInPanel();
+		// what Docker makes for a bind to a folder that is not there
+		mkdirSync(nas("Pictures", "iCloud"));
+		mover().panelDone();
+		const view = await settled(jobId);
+		expect(view.state).toBe("failed");
+		expect(stack.calls).toEqual(["save", "deploy"]);
+		expect(stack.text).toBe(composeWith(private_("Pictures", "iCloud")));
+		expect(view.message).toMatch(/stays on the new folder/);
+	});
+
+	it("rolls the stack back when the old folder is still there", async () => {
+		stack.failDeploy = true;
+		const jobId = await movedInPanel(true);
+		mover().panelDone();
+		const view = await settled(jobId);
+		expect(view.state).toBe("failed");
+		expect(stack.calls).toEqual(["save", "deploy", "rollback 3"]);
+		expect(stack.text).toBe(composeWith(nas("Pictures", "iCloud")));
+		expect(view.message).toMatch(/put back as it was/);
+		expect(stored().photos).toMatchObject({ share: "nas" });
 	});
 });
