@@ -57,7 +57,8 @@ const audit = (ctx: Context, action: string, target: string) =>
 /**
  * Settings > Updates > neo (spec 3.7): look at the signed release feed, "Update now" on a build it offered, or upload a build with
  * its manifest and signature; roll back. The root helper checks every build again before it unpacks anything. The chunks of the upload go through `PUT /upload/neo-update/<id>`, not tRPC. Everything that starts a
- * run needs a signed-in session; every mutation is audited by the service or here.
+ * run (`update`, `install`, `rollback`) and the settings (`setChannel`, `setAutoCheck`) need the panel's own session, never an API
+ * token or an Assistant run; every mutation is audited by the service or here.
  */
 export const neoUpdateRouter = router({
 	/** The running version, the releases kept, a pending upload, the active run and the last result. */
@@ -167,18 +168,25 @@ export const neoUpdateRouter = router({
 		return { ok: true as const };
 	}),
 
-	/** The owner's go: signed-in session and the version typed. Returns at once; the page follows the run with `get`. */
+	/** The owner's go: the panel's session and the version typed. Returns at once; the page follows the run with `get`. */
 	install: authedProcedure
 		.input(NeoApplyInput)
 		.output(NeoUpdateRun)
-		.mutation(({ ctx, input }) =>
-			updatesOf(ctx).apply(input.confirm, whoOf(ctx)),
-		),
+		.mutation(({ ctx, input }) => {
+			requirePanelSession(ctx);
+			return updatesOf(ctx).apply(input.confirm, whoOf(ctx));
+		}),
 
+	/** Back to the release the last update left, with the database copy when it is needed: the panel's session and the version typed. */
 	rollback: authedProcedure
 		.input(NeoRollbackInput)
 		.output(NeoUpdateRun)
-		.mutation(({ ctx, input }) =>
-			updatesOf(ctx).rollback(input.confirm, input.restoreDatabase, whoOf(ctx)),
-		),
+		.mutation(({ ctx, input }) => {
+			requirePanelSession(ctx);
+			return updatesOf(ctx).rollback(
+				input.confirm,
+				input.restoreDatabase,
+				whoOf(ctx),
+			);
+		}),
 });

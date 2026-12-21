@@ -11,6 +11,24 @@ import { appRouter } from "./index.js";
 const db = openDb(":memory:");
 runMigrations(db);
 
+const RUN = {
+	id: "0123456789abcdef",
+	kind: "update",
+	fromVersion: "1.0.0",
+	toVersion: "1.1.0",
+	state: "preparing",
+	dbCopy: null,
+	fromMigrations: 28,
+	toMigrations: 29,
+	message: null,
+	startedAt: 1_800_000_000_000,
+	finishedAt: null,
+	source: "feed",
+	channel: "release",
+	signedBy: null,
+	reason: null,
+};
+
 const touched: string[] = [];
 const service = {
 	check: async () => {
@@ -22,6 +40,14 @@ const service = {
 	update: async () => {
 		touched.push("update");
 		return {};
+	},
+	apply: async () => {
+		touched.push("apply");
+		return RUN;
+	},
+	rollback: async () => {
+		touched.push("rollback");
+		return RUN;
 	},
 };
 
@@ -65,6 +91,30 @@ describe("the feed procedures", () => {
 				await expect(call()).rejects.toBeInstanceOf(Error);
 		}
 		expect(touched).toEqual([]);
+	});
+
+	// The refusal must be the panel-session one (FORBIDDEN), not a failure of the input or of the service, and the service must not be
+	// reached: `install` starts a run and `rollback` can put the database back.
+	for (const [name, who] of [
+		["an API token", { apiToken: { id: "t" } }],
+		["an Assistant run", { assistant: { runId: "r" } }],
+	] as const)
+		test(`${name} cannot install a pending build or roll back`, async () => {
+			const c = caller(ctx(who));
+			await expect(c.install({ confirm: "1.1.0" })).rejects.toMatchObject({
+				code: "FORBIDDEN",
+			});
+			await expect(
+				c.rollback({ confirm: "1.0.0", restoreDatabase: true }),
+			).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(touched).toEqual([]);
+		});
+
+	test("the owner's panel session can install and roll back", async () => {
+		const c = caller(ctx());
+		await c.install({ confirm: "1.1.0" });
+		await c.rollback({ confirm: "1.0.0", restoreDatabase: false });
+		expect(touched).toEqual(["apply", "rollback"]);
 	});
 
 	test("a check asked twice within a minute answers 'too many requests' with the wait", async () => {
