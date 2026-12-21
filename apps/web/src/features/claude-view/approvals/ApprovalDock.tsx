@@ -145,6 +145,14 @@ export function ApprovalDock({
 		return () => watcher.disconnect();
 	}, [ids]);
 	const { confirming } = approvals;
+	// Confirm ignores taps for LOCK_MS after the dialog opened, like the cards: the second tap of a double tap on Allow must not
+	// land on Confirm. The dialog counts as unlocked only once the timer ran for this very confirmation.
+	const [unlocked, setUnlocked] = useState<unknown>(null);
+	useEffect(() => {
+		if (confirming === null) return;
+		const timer = setTimeout(() => setUnlocked(confirming), LOCK_MS);
+		return () => clearTimeout(timer);
+	}, [confirming]);
 	return (
 		<>
 			{visible.length === 0 ? null : (
@@ -197,7 +205,11 @@ export function ApprovalDock({
 				}
 				confirmLabel="Confirm"
 				danger
-				onConfirm={() => approvals.confirm()}
+				confirmDisabled={confirming !== null && unlocked !== confirming}
+				// not returned: the end of this send must not close the dialog of the next confirmation
+				onConfirm={() => {
+					void approvals.confirm();
+				}}
 			/>
 		</>
 	);

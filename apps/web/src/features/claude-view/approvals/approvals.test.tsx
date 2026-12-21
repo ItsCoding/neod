@@ -1,6 +1,7 @@
 import type { ApprovalView, ArmView } from "@neo/server";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalDock, FADE_MS, LOCK_MS } from "./ApprovalDock";
 import { ArmSwitch } from "./ArmSwitch";
@@ -325,6 +326,45 @@ describe("ArmSwitch", () => {
 	});
 });
 
+const heldOf = (request: ApprovalView) => ({
+	request,
+	parts: { verdict: "allow" as const },
+	summary: `Allow Bash ${request.id}`,
+});
+
+interface HarnessBridge {
+	open(request: ApprovalView): void;
+	finish(): void;
+}
+
+/** The dock with a stand-in for the hook: Confirm clears the held answer and returns a send that ends when the test says so. */
+function ConfirmHarness({
+	base,
+	first,
+	bridge,
+}: {
+	base: Approvals;
+	first: ApprovalView;
+	bridge: HarnessBridge;
+}) {
+	const [confirming, setConfirming] = useState<ReturnType<
+		typeof heldOf
+	> | null>(heldOf(first));
+	bridge.open = (request) => setConfirming(heldOf(request));
+	const api = {
+		...base,
+		confirming,
+		confirm: () => {
+			setConfirming(null);
+			return new Promise<void>((resolve) => {
+				bridge.finish = resolve;
+			});
+		},
+		cancel: () => setConfirming(null),
+	} as unknown as Approvals;
+	return <ApprovalDock approvals={api} onShowTerminal={() => {}} />;
+}
+
 describe("ApprovalDock", () => {
 	const approvals = (requests: ApprovalView[]) =>
 		({
@@ -365,6 +405,9 @@ describe("ApprovalDock", () => {
 		expect(dialog.textContent).toContain("npm test");
 		expect(dialog.querySelector("input")).toBeNull();
 		expect(dialog.textContent).not.toMatch(/password|code|passkey/i);
+		act(() => {
+			vi.advanceTimersByTime(LOCK_MS + 100);
+		});
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
 		});
@@ -398,6 +441,70 @@ describe("ApprovalDock", () => {
 		});
 		expect(cancel).toHaveBeenCalledTimes(1);
 		expect(confirm).not.toHaveBeenCalled();
+	});
+
+	it("Confirm ignores taps for LOCK_MS after the dialog opened (the second tap of a double tap on Allow)", async () => {
+		const held = view();
+		const confirm = vi.fn(async () => {});
+		render(
+			<ApprovalDock
+				approvals={
+					{
+						...approvals([held]),
+						confirming: {
+							request: held,
+							parts: { verdict: "allow" },
+							summary: "Allow Bash in session build",
+						},
+						confirm,
+					} as unknown as Approvals
+				}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		const button = screen.getByRole("button", {
+			name: "Confirm",
+		}) as HTMLButtonElement;
+		expect(button.disabled).toBe(true);
+		await act(async () => {
+			fireEvent.click(button);
+		});
+		expect(confirm).not.toHaveBeenCalled();
+		act(() => {
+			vi.advanceTimersByTime(LOCK_MS - 100);
+		});
+		expect(button.disabled).toBe(true);
+		act(() => {
+			vi.advanceTimersByTime(200);
+		});
+		expect(button.disabled).toBe(false);
+		await act(async () => {
+			fireEvent.click(button);
+		});
+		expect(confirm).toHaveBeenCalledTimes(1);
+	});
+
+	it("the end of one send does not close the dialog of the next confirmation", async () => {
+		const a = view({ id: "1766000000-1-0123456789ab" });
+		const b = view({ id: "1766000000-2-0123456789ab" });
+		const bridge: HarnessBridge = { open: () => {}, finish: () => {} };
+		render(
+			<ConfirmHarness base={approvals([a, b])} first={a} bridge={bridge} />,
+		);
+		act(() => {
+			vi.advanceTimersByTime(LOCK_MS + 100);
+		});
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+		// the owner taps Allow on the second critical card while the first send is still in flight
+		act(() => bridge.open(b));
+		expect(screen.getByRole("dialog").textContent).toContain(b.id);
+		await act(async () => {
+			bridge.finish();
+		});
+		expect(screen.getByRole("dialog").textContent).toContain(b.id);
 	});
 
 	it("no dialog while nothing waits for a confirmation", () => {

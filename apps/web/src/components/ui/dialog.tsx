@@ -267,6 +267,7 @@ export function ConfirmDialog({
 	cancelLabel = "Cancel",
 	danger,
 	confirmText,
+	confirmDisabled,
 	onConfirm,
 	trigger,
 }: {
@@ -278,6 +279,8 @@ export function ConfirmDialog({
 	cancelLabel?: string;
 	danger?: boolean;
 	confirmText?: string;
+	/** The Confirm button ignores taps while this is true (e.g. just after the dialog opened). */
+	confirmDisabled?: boolean;
 	onConfirm: () => void | Promise<unknown>;
 	trigger?: ReactElement;
 }) {
@@ -339,7 +342,7 @@ export function ConfirmDialog({
 					<Button
 						variant={danger ? "danger" : "primary"}
 						solid={danger}
-						disabled={blocked}
+						disabled={blocked || confirmDisabled === true}
 						loading={busy}
 						onClick={() => void confirm()}
 					>
