@@ -2849,6 +2849,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (preboot?.enabled) {
 			// Home: the incomplete unlock environment, the progress of an encryption pass, the recovery key that was not written down
 			attentionSources.push(() => preboot.attention());
+			// After "Rebuild now" the answer of before (the kept one, up to ten seconds old) is wrong: the card, the reboot guard and Home read again.
+			const stopWatching = jobs.onSettled((view) => {
+				if (view.kind !== "preboot.refresh") return;
+				preboot.invalidate();
+				void preboot.status({ fresh: true }).catch(() => {});
+			});
+			app.addHook("onClose", async () => stopWatching());
 			app.addHook("onReady", async () => preboot.start());
 			app.addHook("onClose", async () => preboot.stop());
 		}

@@ -83,6 +83,11 @@ export class PrebootHost {
 		return read;
 	}
 
+	/** Marks the kept answer as too old: the next read asks the helper (after a rebuild, the answer of before is wrong). Home keeps its items meanwhile. */
+	invalidate(): void {
+		if (this.last) this.last = { ...this.last, at: Number.NEGATIVE_INFINITY };
+	}
+
 	/** The last status that was read, without asking. */
 	cached(): EncryptionStatus | null {
 		return this.last?.status ?? null;

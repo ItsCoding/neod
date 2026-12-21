@@ -296,6 +296,21 @@ describe("PrebootHost", () => {
 		expect(calls).toHaveLength(3);
 	});
 
+	test("after invalidate() the next read asks the helper again, and Home keeps its items until it answers", async () => {
+		const { host, calls } = make({
+			answer: status({ recoveryKeyUnseen: true }),
+		});
+		await host.status();
+		host.invalidate();
+		expect(host.attention().map((i) => i.id)).toEqual([
+			"preboot-recovery-key-unseen",
+		]);
+		await host.status();
+		expect(calls).toHaveLength(2);
+		await host.status();
+		expect(calls).toHaveLength(2);
+	});
+
 	test("an answer that does not match the schema is an UNAVAILABLE error, and items come from the last good answer", async () => {
 		const good = make({ answer: status({ recoveryKeyUnseen: true }) });
 		await good.host.status();
