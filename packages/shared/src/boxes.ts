@@ -447,6 +447,16 @@ export const BoxRenameInput = z.strictObject({
 	color: BoxColor,
 });
 export type BoxRenameInput = z.infer<typeof BoxRenameInput>;
+/** The terminal switch of a box: on lets box 1 open a shell on it, off ends the ones that are open and puts the key line away. */
+export const BoxTerminalInput = z.strictObject({
+	id: BoxId,
+	enabled: z.boolean(),
+});
+export type BoxTerminalInput = z.infer<typeof BoxTerminalInput>;
+/** `applied` is false when box 1 stopped at once but the box could not be asked to remove the key line (it is asked again when it is back). */
+export const BoxTerminalResult = z.strictObject({ applied: z.boolean() });
+export type BoxTerminalResult = z.infer<typeof BoxTerminalResult>;
+
 export const BoxRemoveInput = z.strictObject({
 	id: BoxId,
 	/** Remove the box although neo still lists machines on it (they keep running there). */
