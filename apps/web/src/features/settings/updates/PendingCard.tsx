@@ -143,7 +143,7 @@ export function PendingCard({ summary }: { summary: NeoUpdateSummary }) {
 						title="This release has fewer migrations than the database"
 					>
 						It is older than the release that runs now and may not be able to
-						read the database. Go on only if you know why.
+						read the database.
 					</Banner>
 				</div>
 			) : null}

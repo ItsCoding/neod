@@ -72,7 +72,7 @@ export function RollbackCard({
 						title="That release cannot read the current database"
 					>
 						{copyMissing
-							? "It has fewer migrations than the database and the copy made before the update is gone, so neod cannot roll back by itself. See install/README.md (Rollback) to do it by hand."
+							? "It has fewer migrations than the database and the copy made before the update is gone, so neod cannot roll back by itself. The Rollback section of /opt/neo/current/install/README.md on the host says how to do it by hand."
 							: "It has fewer migrations than the database, so the rollback puts the copy made before the update back. Everything neod saved since the update is lost; a copy of the current database is kept first."}
 					</Banner>
 				</div>

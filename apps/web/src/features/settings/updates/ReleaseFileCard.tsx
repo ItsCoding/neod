@@ -140,7 +140,7 @@ export function ReleaseFileCard({ data }: { data: NeoUpdateState }) {
 					aria-label={
 						open ? "Hide the build file form" : "Show the build file form"
 					}
-					aria-controls="neo-update-file-card"
+					aria-controls={open ? "neo-update-file-card" : undefined}
 					onClick={() => setOpen(!open)}
 				>
 					{open ? "Hide" : "Show"}
