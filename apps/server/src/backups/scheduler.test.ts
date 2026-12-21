@@ -11,6 +11,8 @@ import type { BackupSchedule, BackupSubject } from "@neo/shared";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { isFinal } from "../jobs/store.js";
+import type { NotifyEvent } from "../notify/service.js";
+import { attachItemsNotify } from "./items/notify.js";
 import { wireBackupItems } from "./items/wiring.js";
 import { BackupScheduler, dueSoonUser } from "./scheduler.js";
 import { finished, makeRig, type Rig, T0 } from "./test-rig.js";
@@ -293,6 +295,73 @@ describe("a busy machine and failures", () => {
 		});
 		expect(item?.detail).toMatch(/share lost/);
 		expect(rig.backups.attention().map((i) => i.id)).toEqual([]);
+	});
+});
+
+// A VM backup that does not fit the repository route is refused before anything is copied (owner decision 2026-12-21). On a
+// schedule that refusal must become one failed entry with the message and one notification, and must not start again before the
+// next planned time.
+describe("a scheduled VM backup that does not fit the repository route", () => {
+	beforeEach(async () => {
+		scheduler.stop();
+		rig.dispose();
+		rig = await makeRig({ restic: true });
+		scheduler = new BackupScheduler({
+			clock: () => rig.now.value,
+			jobs: rig.jobs,
+		});
+		scheduler.registerSubjectKind("machine", rig.backups.machineKind());
+	});
+
+	test("is one failed entry with the message and one notification, and is not tried again before the next planned time", async () => {
+		const items = wireBackupItems({
+			db: rig.db,
+			clock: () => rig.now.value,
+			zone: () => "UTC",
+			jobs: rig.jobs,
+			backups: rig.backups,
+			restoredRoot: join(rig.base, "restored"),
+		});
+		const reconciled: NotifyEvent[][] = [];
+		const watcher = attachItemsNotify({
+			items,
+			notify: { reconcile: async (events) => void reconciled.push(events) },
+			startMs: 1e9,
+			tickMs: 1e9,
+			settleMs: 1,
+		});
+		try {
+			rig.world.stagingFree = 1;
+			await schedule(WIN, {}, T0 - 2 * DAY, T0 + DAY);
+			await scheduler.tick();
+			expect(runningJobs()).toHaveLength(0);
+			const [row, ...others] = rows(WIN_UUID);
+			expect(others).toEqual([]);
+			expect(row).toMatchObject({ state: "failed", kind: "scheduled" });
+			expect(row?.message).toMatch(/needs about [\d.]+ GiB free.*GiB are free/);
+			await watcher.look();
+			const told = () =>
+				(reconciled.at(-1) ?? []).filter(
+					(e) => e.kind === "backup.failed" && e.key.includes(WIN_UUID),
+				);
+			expect(told()).toHaveLength(1);
+			expect(told()[0]?.body).toMatch(/needs about [\d.]+ GiB free/);
+			// the failed time counts as the run for that time: no retry every 30 seconds, nor an hour later
+			rig.now.value += 30_000;
+			await scheduler.tick();
+			rig.now.value += 3_600_000;
+			await scheduler.tick();
+			expect(rows(WIN_UUID)).toHaveLength(1);
+			expect(runningJobs()).toHaveLength(0);
+			await watcher.look();
+			expect(told()).toHaveLength(1);
+			// the next planned time tries again
+			rig.now.value = T0 + 2 * DAY + 60_000;
+			await scheduler.tick();
+			expect(rows(WIN_UUID)).toHaveLength(2);
+		} finally {
+			watcher.detach();
+		}
 	});
 });
 

@@ -314,7 +314,7 @@ describe("a running machine whose staging folder shares the file system of the V
 		await expect(
 			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
 		).rejects.toThrow(
-			`This backup needs about ${gib(need + biggest)} GiB free on the system disk for its two working copies`,
+			`This backup needs about ${gib(need + biggest)} GiB free on the disk that the VM pool and neod's staging folder share, for its two working copies`,
 		);
 		await expect(
 			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
@@ -343,7 +343,7 @@ describe("a running machine whose staging folder shares the file system of the V
 		rig.world.stagingFree = need + 1;
 		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
 			new RegExp(
-				`needs about ${((need + biggest) / 2 ** 30).toFixed(1)} GiB free on the system disk`,
+				`needs about ${((need + biggest) / 2 ** 30).toFixed(1)} GiB free on the disk that the VM pool and neod's staging folder share`,
 			),
 		);
 		expect(rig.backups.list()).toEqual([]);
@@ -399,7 +399,7 @@ describe("with the real disk guard on a running machine whose staging folder sha
 		await expect(
 			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
 		).rejects.toThrow(
-			`needs about ${gib(need + biggest + reserve)} GiB free on the system disk`,
+			`needs about ${gib(need + biggest + reserve)} GiB free on the disk that the VM pool and neod's staging folder share`,
 		);
 		await expect(
 			rig.backups.run({ name: WIN, target: SCHEDULE.target }),

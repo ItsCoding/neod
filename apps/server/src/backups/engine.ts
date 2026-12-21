@@ -466,7 +466,7 @@ export class BackupService {
 				throw new NeoError(
 					"CONFLICT",
 					stagedWithScratch
-						? `This backup needs about ${gb(staged)} GiB free on the system disk for its two working copies (${gb(need)} GiB for the staged copies, ${gb(scratch)} GiB for the working copy of the largest disk${reserve > 0 ? `, ${gb(reserve)} GiB that Disk > VM reserve keeps free` : ""}); ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`
+						? `This backup needs about ${gb(staged)} GiB free on the disk that the VM pool and neod's staging folder share, for its two working copies (${gb(need)} GiB for the staged copies, ${gb(scratch)} GiB for the working copy of the largest disk${reserve > 0 ? `, ${gb(reserve)} GiB that Disk > VM reserve keeps free` : ""}); ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`
 						: `This backup needs about ${gb(staged)} GiB free in neod's staging folder for its working copies; ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`,
 				);
 		}
