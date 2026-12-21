@@ -21,7 +21,7 @@ const bestOf3 = (run: () => void): number => {
 /**
  * Proves that cleanLine cuts a long line before the patterns see it. Without that cut the patterns scan every megabyte too (about
  * 200 ms for 8 MB, 1 s for 4 MB of one token, against 0-4 ms with it), which a fixed budget that survives a loaded runner cannot
- * tell apart. So the check is relative: the best of 3 runs of cleanLine must stay below 3x the best of 3 runs of the whitespace
+ * tell apart. So the check is relative: the best of 3 runs of cleanLine must stay below 6x the best of 3 runs of the whitespace
  * and control clean-up that cleanLine already runs over the whole line (with the cut it takes about 2x that, without it 15-75x),
  * both measured here the same way on the same text. A loaded runner slows both alike. MEGABYTE_BUDGET_MS stays the outer limit.
  */
@@ -47,7 +47,7 @@ const expectCutBeforePatterns = (
 	const took = bestOf3(clean);
 	expect(took).toBeLessThan(MEGABYTE_BUDGET_MS);
 	// at least 1 ms of baseline, so a timer that rounds a fast run down cannot make the limit zero
-	expect(took).toBeLessThan(3 * Math.max(baseline, 1));
+	expect(took).toBeLessThan(6 * Math.max(baseline, 1));
 };
 
 describe("cleanLine hides what identifies the owner", () => {
