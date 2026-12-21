@@ -8,6 +8,10 @@
 		".": {
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
+		},
+		"./box": {
+			"types": "./dist/box/index.d.ts",
+			"default": "./dist/box/index.js"
 		}
 	},
 	"dependencies": {
@@ -15,5 +19,8 @@
 		"@neo/shared": "workspace:*",
 		"fast-xml-parser": "5.12.1",
 		"yaml": "2.9.1"
+	},
+	"devDependencies": {
+		"zod": "4.6.7"
 	}
 }

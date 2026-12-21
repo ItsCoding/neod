@@ -14,6 +14,10 @@ import type {
 	UpdateMountInput,
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createLocalExecutor } from "../files/executor.js";
+import { FilesService } from "../files/service.js";
+import { HomeTargets } from "../storage/home-targets.js";
+import { HomeBinds } from "./home-binds.js";
 import {
 	nasMountError,
 	panelSourceProblem,
@@ -585,5 +589,193 @@ describe("panelSourceProblem (G1-5 I-14)", () => {
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("a bind in the login user's home folder", () => {
+	const HOME = "/home/user";
+	let root = "";
+	let homeMounts: StackMounts;
+	const inRoot = (path: string) => join(root, path);
+
+	beforeEach(() => {
+		root = realpathSync(mkdtempSync(join(tmpdir(), "neo-mounts-home-")));
+		for (const dir of [
+			"home/user/Pictures",
+			"home/user/Pictures/.thumbs",
+			"home/user/.ssh",
+			"home/other/Pictures",
+			"etc",
+		])
+			mkdirSync(inRoot(dir), { recursive: true });
+		symlinkSync(inRoot("etc"), inRoot("home/user/Pictures/x"));
+		const service = new FilesService({
+			user: "tester",
+			maxUploadBytes: 1024,
+			executor: createLocalExecutor({ root, user: "tester" }),
+		});
+		const files = {
+			home: async () => ({
+				home: HOME,
+				user: "tester",
+				uid: 1000,
+				gid: 1001,
+				maxUploadBytes: 1,
+				places: [],
+			}),
+			stat: service.stat.bind(service),
+			create: service.create.bind(service),
+			statfs: service.statfs.bind(service),
+			list: service.list.bind(service),
+		};
+		homeMounts = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => volumes,
+			composeView: async () => ({
+				services: composeServices,
+				mounts: composeMounts,
+			}),
+			composeText: (row) => h.service.composeText(row),
+			overrideText: () => null,
+			projectsRoot: "/srv/stacks",
+			homeBinds: new HomeBinds({ targets: new HomeTargets({ files }) }),
+		});
+	});
+	afterEach(() => {
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	const addHome = (source: string, over: Partial<AddMountInput> = {}) =>
+		homeMounts.add({
+			name: "blog",
+			service: "web",
+			kind: "bind",
+			source,
+			target: "/pictures",
+			readOnly: false,
+			...over,
+		} as AddMountInput);
+
+	test("a subfolder is stored as written (after `..`) and listed as there", async () => {
+		await addHome(`${HOME}/Pictures`);
+		await addHome(`${HOME}/Pictures/../Pictures/`, { target: "/again" });
+		expect(readNeoMounts(h.db, idOf()).map((m) => m.source)).toEqual([
+			`${HOME}/Pictures`,
+			`${HOME}/Pictures`,
+		]);
+		const list = await homeMounts.list("blog");
+		expect(list.mounts).toMatchObject([
+			{ source: `${HOME}/Pictures`, exists: true },
+			{ source: `${HOME}/Pictures`, exists: true },
+		]);
+	});
+
+	test("a folder that is not there yet is stored and listed as missing", async () => {
+		await addHome(`${HOME}/Music`);
+		expect((await homeMounts.list("blog")).mounts).toMatchObject([
+			{ source: `${HOME}/Music`, exists: false },
+		]);
+	});
+
+	test.each([
+		["the home folder itself", HOME],
+		["the home folder with a slash", `${HOME}/`],
+		["a dot folder", `${HOME}/.ssh`],
+		["a dot folder below an allowed one", `${HOME}/Pictures/.thumbs`],
+		["a dot folder through `..`", `${HOME}/Pictures/../.ssh`],
+		["neod's own dot folder", `${HOME}/.neo/uploads`],
+		["a link to another folder", `${HOME}/Pictures/x`],
+		["a path below a link", `${HOME}/Pictures/x/passwd`],
+		[
+			"a link inside an allowed path, written with `..`",
+			`${HOME}/Pictures/../Pictures/x`,
+		],
+		["another user's home", "/home/other/Pictures"],
+		["/home", "/home"],
+		["another home reached through `..`", `${HOME}/../other/Pictures`],
+	])("is refused: %s", async (_why, source) => {
+		expect(await code(addHome(source))).toBe("INVALID");
+		expect(readNeoMounts(h.db, idOf())).toEqual([]);
+	});
+
+	test("without a home folder to judge by, /home stays outside the allowed roots", async () => {
+		expect(await code(add({ source: `${HOME}/Pictures` }))).toBe("INVALID");
+	});
+
+	test("the mock host's `/` is no home folder: /srv binds keep their rules", async () => {
+		const mock = new StackMounts({
+			db: h.db,
+			store: h.service.store,
+			docker: h.host.docker,
+			storage: nas,
+			volumes: async () => volumes,
+			composeView: async () => ({ services: composeServices, mounts: [] }),
+			composeText: (row) => h.service.composeText(row),
+			overrideText: () => null,
+			projectsRoot: "/srv/stacks",
+			homeBinds: new HomeBinds({
+				targets: {
+					home: async () => ({ path: "/", uid: 1, gid: 1 }),
+					check: async () => {
+						throw new Error("must not be asked");
+					},
+				},
+			}),
+		});
+		await mock.add({
+			name: "blog",
+			service: "web",
+			kind: "bind",
+			source: "/srv/data",
+			target: "/data",
+			readOnly: false,
+		} as AddMountInput);
+		expect(
+			await code(
+				mock.add({
+					name: "blog",
+					service: "web",
+					kind: "bind",
+					source: "/home/user/Pictures",
+					target: "/p",
+					readOnly: false,
+				} as AddMountInput),
+			),
+		).toBe("INVALID");
+	});
+
+	test("an edit to a home folder is checked the same way, and a refusal leaves the row as it was", async () => {
+		await add({});
+		await homeMounts.update({
+			name: "blog",
+			service: "web",
+			target: "/data",
+			newTarget: "/data",
+			source: `${HOME}/Pictures`,
+			readOnly: true,
+		} as UpdateMountInput);
+		expect(readNeoMounts(h.db, idOf())).toMatchObject([
+			{ source: `${HOME}/Pictures`, readOnly: true },
+		]);
+		for (const source of [HOME, `${HOME}/.ssh`, `${HOME}/Pictures/x`]) {
+			expect(
+				await code(
+					homeMounts.update({
+						name: "blog",
+						service: "web",
+						target: "/data",
+						newTarget: "/data",
+						source,
+						readOnly: false,
+					} as UpdateMountInput),
+				),
+			).toBe("INVALID");
+		}
+		expect(readNeoMounts(h.db, idOf())).toMatchObject([
+			{ source: `${HOME}/Pictures`, readOnly: true },
+		]);
 	});
 });

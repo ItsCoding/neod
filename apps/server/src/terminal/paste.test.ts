@@ -267,6 +267,15 @@ describe("PasteService.store", () => {
 		expect(fake.stored).toHaveLength(0);
 	});
 
+	test("a session on a box does not need terminal.vms, but a machine named almost like a box id does", async () => {
+		const box = setup({ session: { target: "box-0a1b2c3d" }, vms: false });
+		const result = await upload(box, PNG);
+		expect(result.target).toBe("box-0a1b2c3d");
+		expect(box.stored).toHaveLength(1);
+		const near = setup({ session: { target: "box-0a1b2c3" }, vms: false });
+		await expect(upload(near, PNG)).rejects.toMatchObject({ status: 501 });
+	});
+
 	test("a driver without paste support gives the clear error and writes nothing anywhere", async () => {
 		const fake = setup({ driver: { storePaste: undefined } });
 		await expect(upload(fake, PNG)).rejects.toMatchObject({

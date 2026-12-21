@@ -252,6 +252,20 @@ export interface ResolvedTerminalTarget {
 	user: string;
 	/** ssh `HostKeyAlias`: the name the machine's host keys are trusted under (so another IP is not another machine). */
 	hostKeyAlias: string | null;
+	/**
+	 * A box (a second server of this panel): the key of its own and its host key come with the target, ssh trusts nothing else
+	 * (`StrictHostKeyChecking=yes`, no first use) and nothing but terminal sessions and pasted files may run over it. Without it
+	 * the target is a VM, reached with the vault's key.
+	 */
+	pinned?: PinnedSshTarget;
+}
+
+/** The terminal key of a box and the host key it is pinned to. The private key is never logged and never put in a message. */
+export interface PinnedSshTarget {
+	/** The OpenSSH private key (box 1's terminal key for this box). */
+	privateKey: string;
+	/** `ssh-ed25519 AAAA...`: the only host key accepted. */
+	hostKey: string;
 }
 
 /** Turns a terminal target other than `host` (a VM) into an address, and lists the targets (2b.6). */

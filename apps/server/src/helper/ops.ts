@@ -15,6 +15,7 @@ import {
 	createAutoUpdateModule,
 	defaultAutoUpdateDeps,
 } from "./autoupdate.js";
+import { type BoxOpsDeps, createBoxModule } from "./box.js";
 import {
 	createDiskModule,
 	type DiskDeps,
@@ -130,6 +131,8 @@ export interface OpsDeps {
 	proc?: ProcDeps;
 	/** `power.read` (the RAPL energy counters); tests use a temporary folder for /sys/class/powercap. */
 	power?: PowerDeps;
+	/** `system.poweroff` and `box.release` (a box only); tests use temporary files and a stand-in for systemd. */
+	box?: BoxOpsDeps;
 	/** `tailscale.routes.set` (the routes the NUC advertises); tests use a stand-in for the CLI. */
 	tailscale?: TailscaleDeps;
 	/** `statelock.tls.sync` (the lock page's certificate); tests use temporary folders. */
@@ -390,6 +393,7 @@ export function createOps(deps: OpsDeps): Handlers {
 	);
 	registerOps(handlers, createProcModule(deps.proc ?? defaultProcDeps()));
 	registerOps(handlers, createPowerModule(deps.power ?? defaultPowerDeps()));
+	registerOps(handlers, createBoxModule(deps.box ?? {}));
 	registerOps(
 		handlers,
 		createTailscaleModule(deps.tailscale ?? defaultTailscaleDeps()),

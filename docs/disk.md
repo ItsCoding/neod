@@ -4,7 +4,7 @@ The Disk app shows what uses the space on the host: a treemap, a sunburst and a 
 much each grew since an earlier scan and who uses it (a stack, a container, a machine, neod itself). Settings > Storage moved into
 it. It only looks; it deletes nothing.
 
-Open it from the Dock (or the phone's app library). It is on every host. Only the NAS shares section needs the `settings.storage` feature and the VM reserve section the machines feature; without them those sections are left out.
+Open it from the Dock (or the phone's app library). It is on every host. Only the NAS shares and Where things are sections need the `settings.storage` feature and the VM reserve section the machines feature; without them those sections are left out.
 
 ## Sections
 
@@ -12,7 +12,8 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 |---|---|
 | Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. |
 | Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
-| NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Was Settings > Storage. |
+| NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
+| Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it. System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
 | Drives | The physical drives of the host: a card each with model, device, bus, size and what may be done with it, a partition bar and a table of partitions, a **Removable** group while a USB stick or card is plugged in, and the mounted NAS shares below (read-only). Was Mounts. |
 | VM reserve | The share of the machines' pool that is kept free. Was on Settings > Storage. |
 
@@ -164,6 +165,18 @@ disk".
   a summary of the biggest items.
 - **Open in Files** opens the folder (for a file, the folder that holds it) in the Files app.
 - On the phone the chart is above the list.
+
+## Shares' roles and names
+
+A NAS share takes one of two roles, each on one share at most:
+
+- **neod's share**: each server keeps its folder there (`<server folder>/docker/<stack>`, `<server folder>/backups/…`,
+  `<server folder>/machines`, `<server folder>/images`). The stack NAS folder picker suggests `<server folder>/docker/<stack>` on
+  this share, and says so when that folder is not there yet.
+- **Home share**: the login user's files on the NAS, the same on every server. It is not linked into the home folder.
+
+Giving a role that another share holds asks first and moves only the role. Nothing is copied or moved on the NAS by that.
+The display name (up to 40 characters) is shown instead of the mount name; an empty name shows the mount name again.
 
 ## Who uses a folder
 

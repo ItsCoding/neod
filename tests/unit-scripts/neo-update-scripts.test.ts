@@ -575,6 +575,115 @@ describe("update_health_ok", () => {
 	});
 });
 
+// A worker box (second server) has no panel: no neo.service and no /healthz. What "up" means there is the agent of box 1's key
+// answering with the new release (install/update/lib.sh, update_agent_says).
+describe("a worker box", () => {
+	/** A fake `neo-agent` (the forced command of box 1's key) that says hello with `release`, or does not start (`null`). */
+	const agent = (release: string | null) => {
+		writeFileSync(
+			p("bin/neo-agent"),
+			release === null
+				? "#!/bin/bash\nexit 1\n"
+				: `#!/bin/bash\necho "agent $*" >> '${p("calls")}'\necho '{"v":1,"release":"${release}","machineId":"0123456789abcdef0123456789abcdef","role":"worker"}'\nread -r _line || true\n`,
+		);
+		chmodSync(p("bin/neo-agent"), 0o755);
+	};
+	const workerEnv = () => ({ NEO_UPDATE_AGENT: p("bin/neo-agent") });
+	beforeEach(() => {
+		writeFileSync(p("neo.env"), "NEO_HOST=real\nNEO_ROLE=worker\n");
+	});
+
+	test("update_health_ok asks the agent, twice, and never neo.service or /healthz", () => {
+		agent(NEW);
+		const r = spawnSync(
+			"bash",
+			["-c", `. '${join(dirOfScripts, "lib.sh")}'; update_health_ok ${NEW} 3`],
+			{ encoding: "utf8", env: env(workerEnv()) },
+		);
+		expect(r.status, r.stderr).toBe(0);
+		expect(calls().filter((c) => c.startsWith("agent"))).toHaveLength(2);
+		expect(calls().filter((c) => c.startsWith("curl"))).toEqual([]);
+		expect(calls().filter((c) => c.includes("neo.service"))).toEqual([]);
+		// the agent is started as the service user, like sshd starts it for box 1
+		expect(calls().some((c) => c.startsWith("runuser -u neo -- "))).toBe(true);
+	});
+
+	test("update_health_ok is false for another release and for an agent that does not start", () => {
+		for (const release of ["9.9.9", null]) {
+			agent(release);
+			const r = spawnSync(
+				"bash",
+				[
+					"-c",
+					`. '${join(dirOfScripts, "lib.sh")}'; update_health_ok ${NEW} 3`,
+				],
+				{ encoding: "utf8", env: env(workerEnv()) },
+			);
+			expect(r.status, String(release)).toBe(1);
+		}
+	});
+
+	test("a panel host is still asked through /healthz, whatever an agent says", () => {
+		writeFileSync(p("neo.env"), "NEO_PORT=8080\n");
+		agent(NEW);
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), `{"ok":true,"version":"${NEW}"}`);
+		const r = spawnSync(
+			"bash",
+			["-c", `. '${join(dirOfScripts, "lib.sh")}'; update_health_ok ${NEW} 3`],
+			{ encoding: "utf8", env: env(workerEnv()) },
+		);
+		expect(r.status).toBe(0);
+		expect(calls().filter((c) => c.startsWith("agent"))).toEqual([]);
+	});
+
+	test("run.sh: the update succeeds when the agent answers with the new release, with the role passed to the installer", () => {
+		releases(OLD, [OLD]);
+		agent(NEW);
+		staged(
+			`echo "$*" > '${p("install-args")}'\nmkdir -p '${p(`opt/releases/${NEW}`)}'; ln -sfn releases/${NEW} '${p("opt/current")}'\nexit 0`,
+		);
+		const r = sh("run.sh", [RUN], workerEnv());
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(readFileSync(p("install-args"), "utf8")).toContain("--role worker");
+		expect(status()).toMatchObject({ state: "succeeded", version: NEW });
+		expect(calls().filter((c) => c.includes("neo.service"))).toEqual([]);
+	});
+
+	test("run.sh: an agent that does not answer with the new release undoes the update", () => {
+		releases(OLD, [OLD]);
+		agent(OLD);
+		staged(
+			`mkdir -p '${p(`opt/releases/${NEW}`)}'; ln -sfn releases/${NEW} '${p("opt/current")}'\nexit 0`,
+		);
+		const r = sh("run.sh", [RUN], workerEnv());
+		expect(r.status).not.toBe(0);
+		// the old release is back (the undo of rollback.sh asks the same agent, which says the old release)
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		expect(status()).toMatchObject({ state: "rolled-back" });
+		expect(calls().filter((c) => c.includes("neo.service"))).toEqual([]);
+	});
+
+	test("rollback.sh waits for the agent, not for neod, and does not stop or start neo.service", () => {
+		releases(NEW, [OLD, NEW]);
+		agent(OLD);
+		const r = sh("rollback.sh", [RUN, OLD, "no-db"], workerEnv());
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		expect(status()).toMatchObject({ state: "succeeded", kind: "rollback" });
+		expect(calls().filter((c) => c.includes("neo.service"))).toEqual([]);
+		expect(calls().filter((c) => c.startsWith("curl"))).toEqual([]);
+	});
+
+	test("rollback.sh says failed when the agent does not come back with that release", () => {
+		releases(NEW, [OLD, NEW]);
+		agent(NEW);
+		const r = sh("rollback.sh", [RUN, OLD, "no-db"], workerEnv());
+		expect(r.status).toBe(5);
+		expect(status()).toMatchObject({ state: "failed", exitCode: 5 });
+	});
+});
+
 describe("rollback.sh", () => {
 	const dbWith = (text: string) => writeFileSync(p("state/neo.db"), text);
 	beforeEach(() => {

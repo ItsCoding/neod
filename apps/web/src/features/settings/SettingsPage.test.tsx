@@ -145,6 +145,7 @@ describe("SettingsPage in a native app", () => {
 			"Backups",
 			"Notifications",
 			"Appearance & Dock",
+			"Boxes",
 			"System",
 			"About",
 		];

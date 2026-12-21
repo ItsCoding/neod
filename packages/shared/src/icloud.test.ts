@@ -3,6 +3,7 @@ import { BackupItemGroup, ItemConfig } from "./backup-items.js";
 import {
 	ICLOUD_ERROR_TEXT,
 	ICLOUD_SIGN_IN_CODES,
+	type ICloudAccountConfig,
 	ICloudConnectInput,
 	ICloudContent,
 	ICloudErrorCode,
@@ -13,11 +14,16 @@ import {
 	ICloudSummary,
 	ICloudUpdateInput,
 	icloudReserve,
+	resolveICloudSettings,
+	storedICloudSettings,
+	suggestTargets,
+	workerUser,
 } from "./icloud.js";
 import {
 	NOTIFICATION_EVENT_LABEL,
 	NotificationEvent,
 } from "./notifications.js";
+import { EMPTY_STORAGE_LAYOUT } from "./storage-layout.js";
 
 const content = {
 	photos: true,
@@ -209,5 +215,187 @@ describe("the free space neod keeps", () => {
 		expect(icloudReserve(4000 * GiB, false)).toBe(256 * 2 ** 20);
 		expect(icloudReserve(100 * GiB, true)).toBe(10 * GiB);
 		expect(icloudReserve(1000 * GiB, true)).toBe(100 * GiB);
+	});
+});
+
+describe("separate folders for Drive and Photos", () => {
+	const both = { ...content, drive: true };
+	const drive = { place: "home", share: null, folder: "iCloud Drive" } as const;
+	const photos = {
+		place: "share",
+		share: "private",
+		folder: "Pictures/iCloud",
+	} as const;
+	const { destination: _legacy, ...base } = connect;
+
+	it("reads a row stored before as one legacy folder and writes it back as it was", () => {
+		const stored = ICloudSettings.parse({
+			email: "me@example.com",
+			destination: { share: null, folder: "me" },
+			content,
+			immich: null,
+		});
+		const account = resolveICloudSettings(stored);
+		expect(account).toMatchObject({
+			legacy: { share: null, folder: "me" },
+			drive: null,
+			photos: null,
+		});
+		expect(storedICloudSettings(account as ICloudAccountConfig)).toEqual(
+			stored,
+		);
+	});
+
+	it("takes only Drive, only Photos, or both, as far as they are chosen", () => {
+		for (const input of [
+			{ ...base, content: both, drive, photos },
+			{ ...base, content: { ...content, photos: false, drive: true }, drive },
+			{ ...base, content, photos },
+		])
+			expect(ICloudConnectInput.safeParse(input).success).toBe(true);
+	});
+
+	it("refuses no folder, a folder that is not chosen, both ways at once and folders inside each other", () => {
+		for (const input of [
+			base,
+			{ ...base, content: both, photos },
+			{ ...base, content, drive, photos },
+			{ ...base, content, photos, destination: connect.destination },
+			{
+				...base,
+				content: both,
+				drive,
+				photos: { ...drive, folder: "iCloud Drive/Pics" },
+			},
+			{ ...base, content, photos: { ...photos, folder: "a/../b" } },
+			{
+				...base,
+				content,
+				photos: { place: "home", share: "nas", folder: "a" },
+			},
+			{
+				...base,
+				content,
+				photos: { place: "share", share: null, folder: "a" },
+			},
+		])
+			expect(
+				ICloudConnectInput.safeParse(input).success,
+				JSON.stringify(input),
+			).toBe(false);
+	});
+
+	it("compares the folders of one share without regard to case", () => {
+		for (const input of [
+			{
+				...base,
+				content: both,
+				drive: { ...photos, folder: "Pictures" },
+				photos,
+			},
+			{
+				...base,
+				content: both,
+				drive: { ...photos, folder: "pictures/ICLOUD" },
+				photos,
+			},
+			{
+				...base,
+				content: both,
+				drive: { ...photos, folder: "pictures" },
+				photos,
+			},
+		])
+			expect(
+				ICloudConnectInput.safeParse(input).success,
+				JSON.stringify(input),
+			).toBe(false);
+		// two folders that really differ are fine, also in different shares or places
+		expect(
+			ICloudConnectInput.safeParse({
+				...base,
+				content: both,
+				drive: { ...photos, folder: "Pictures2" },
+				photos,
+			}).success,
+		).toBe(true);
+	});
+
+	it("refuses a stored row that is not a consistent choice", () => {
+		const row = { email: "me@example.com", content, immich: null };
+		expect(resolveICloudSettings(ICloudSettings.parse(row))).toBeNull();
+		expect(
+			resolveICloudSettings(
+				ICloudSettings.parse({
+					...row,
+					photos,
+					destination: connect.destination,
+				}),
+			),
+		).toBeNull();
+		expect(
+			resolveICloudSettings(ICloudSettings.parse({ ...row, photos })),
+		).toMatchObject({
+			photos,
+			drive: null,
+			legacy: null,
+		});
+	});
+
+	it("suggests Drive in the home folder and Photos on the Home share, else in the home folder", () => {
+		expect(
+			suggestTargets({ ...EMPTY_STORAGE_LAYOUT, homeShare: "private" }),
+		).toEqual({
+			drive: { place: "home", share: null, folder: "iCloud Drive" },
+			photos: { place: "share", share: "private", folder: "Pictures/iCloud" },
+		});
+		expect(suggestTargets(EMPTY_STORAGE_LAYOUT)).toEqual({
+			drive: { place: "home", share: null, folder: "iCloud Drive" },
+			photos: { place: "home", share: null, folder: "Pictures/iCloud" },
+		});
+	});
+
+	describe("workerUser", () => {
+		const ids = {
+			neo: "990:990",
+			login: { uid: 1000, gid: 1000 },
+			stacksGid: 991,
+		};
+		const layout = {
+			...EMPTY_STORAGE_LAYOUT,
+			homeShare: "private",
+			neoShare: "nas",
+		};
+		it("is the login user with neo-stacks for a target in the home folder", () => {
+			expect(workerUser({ drive, photos: null }, layout, ids)).toEqual({
+				user: "1000:1000",
+				groupAdd: [991],
+			});
+		});
+		it("is the login user for a target on the Home share (a mix included)", () => {
+			expect(workerUser({ drive: null, photos }, layout, ids).user).toBe(
+				"1000:1000",
+			);
+		});
+		it("is neo for targets on other shares only", () => {
+			expect(
+				workerUser(
+					{ drive: null, photos: { ...photos, share: "nas" } },
+					layout,
+					ids,
+				),
+			).toEqual({ user: "990:990", groupAdd: [] });
+		});
+		it("never runs as root", () => {
+			expect(() =>
+				workerUser({ drive, photos: null }, layout, {
+					...ids,
+					login: { uid: 0, gid: 0 },
+				}),
+			).toThrow(RangeError);
+			expect(() =>
+				workerUser({ drive, photos: null }, layout, { ...ids, stacksGid: 0 }),
+			).toThrow(RangeError);
+		});
 	});
 });

@@ -7,12 +7,15 @@ import { useFeatures } from "@/lib/features";
 import { diskNav } from "./app-nav";
 import "./disk.css";
 
-export type DiskSectionId = "overview" | "space" | "nas" | "drives" | "reserve";
+export type DiskSectionId =
+	"overview" | "space" | "nas" | "where" | "drives" | "reserve";
 
 const SECTION_SUBTITLE: Record<DiskSectionId, string> = {
 	overview: "How full each disk is and when it was last scanned",
 	space: "What uses the space, with growth and who uses it",
 	nas: "NFS shares that neod mounts for ISO images and backups",
+	where:
+		"Which folders neod uses, who uses them and whether a backup holds them",
 	drives: "The drives of this host, their partitions and what uses them",
 	reserve: "Space the machines' pool keeps free",
 };

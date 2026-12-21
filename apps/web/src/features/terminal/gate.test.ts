@@ -34,6 +34,19 @@ describe("appOfSession", () => {
 		expect(appOfSession("bbbbbbbbbbbb", targets)).toBe("shells");
 	});
 
+	test("a box is the host terminal's: its login user has sudo like the host's", () => {
+		const withBox: TerminalTarget[] = [
+			...targets,
+			{
+				id: "box-0a1b2c3d",
+				label: "box-2",
+				kind: "box",
+				state: "available",
+			},
+		];
+		expect(appOfSession("box-0a1b2c3d", withBox)).toBe("hostTerminal");
+	});
+
 	test("a target the list does not know is taken for a machine's; the server decides again", () => {
 		expect(appOfSession("dddddddddddd", targets)).toBe("shells");
 		expect(appOfSession("dddddddddddd")).toBe("shells");

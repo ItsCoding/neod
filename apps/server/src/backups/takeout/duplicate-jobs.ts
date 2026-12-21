@@ -21,6 +21,7 @@ import {
 import { createLive, Tracker } from "./live.js";
 import { TakeoutError } from "./paths.js";
 import { ended, immichTarget, inputs, stopped } from "./repair-jobs.js";
+import { WhoParams } from "./who.js";
 
 // `takeout.duplicates` (spec 10): what Immich says of the Takeout's files and of its own duplicates (`check`), and the stacks neo
 // makes of the iCloud archive's exact duplicates (`stack`) and takes apart again (`unstack`). Immich only: the container has the key
@@ -38,6 +39,7 @@ export const TakeoutDuplicatesParams = z.strictObject({
 	runId: PlanId.optional(),
 	/** `stack`: when the groups the owner saw were made (the run refuses when the report was made again since). */
 	builtAt: z.number().int().positive().optional(),
+	...WhoParams,
 });
 
 const STEPS = ["Check", "Prepare the worker", "Ask Immich"];

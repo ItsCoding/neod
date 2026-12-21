@@ -28,6 +28,7 @@ import archive as archive_module  # noqa: E402
 import audit  # noqa: E402
 import immich as immich_module  # noqa: E402
 import index  # noqa: E402
+import journal as journal_module  # noqa: E402
 import media  # noqa: E402
 import pairing  # noqa: E402
 import parts  # noqa: E402
@@ -259,6 +260,7 @@ def _write_portable(conn, root):
             columns = [c[1] for c in conn.execute(f"PRAGMA table_info({table})")]
             for row in conn.execute(f"SELECT * FROM {table}"):
                 out.write(json.dumps({"t": table, **dict(zip(columns, row))}, ensure_ascii=True, separators=(",", ":")) + "\n")
+    os.chmod(tmp, 0o640)
     os.replace(tmp, Path(root) / ".neo" / "index.jsonl.gz")
 
 
@@ -368,9 +370,13 @@ def main(
         # whatever the input held leaves the disk as soon as it is read
         (Path(job) / "input.json").unlink(missing_ok=True)
         report.hide(*[str(v) for v in (cfg.get("secrets") or [])])
+        if cfg.get("sharedState"):
+            # the login user's worker keeps the index and the undo logs in neo's state: group-writable, so that neo goes on with them
+            os.umask(0o007)
+            journal_module.share_state()
         mode = cfg["mode"]
         try:
-            conn = index.open(Path(state) / "index.sqlite")
+            conn = index.open(Path(state) / "index.sqlite", share=bool(cfg.get("sharedState")))
         except index.IndexNewer as error:
             raise Fail("index_newer", "The index was made by a newer neo") from error
         if mode == "survey":

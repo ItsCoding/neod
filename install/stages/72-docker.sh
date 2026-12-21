@@ -273,17 +273,19 @@ done
 install -d -m 2775 -o root -g "$NEO_STACKS_GROUP" "$NEO_STACKS_DIR"
 chgrp "$NEO_STACKS_GROUP" "$NEO_STACKS_DIR"
 chmod 2775 "$NEO_STACKS_DIR"
-# The App Store's folders for the owner's files, made as neo (a member of the group). What is already there is the
-# owner's and is left as it is, except an empty folder of root's: nobody's data (on an encrypted host the state lock's
-# binds make one before this stage).
-if [ ! -e "$NEO_DATA_DIR" ] && [ ! -L "$NEO_DATA_DIR" ] ||
-	{ [ -d "$NEO_DATA_DIR" ] && [ ! -L "$NEO_DATA_DIR" ] && [ "$(stat -c %u:%g "$NEO_DATA_DIR")" = 0:0 ] &&
-		[ -z "$(ls -A "$NEO_DATA_DIR")" ]; }; then
-	install -d -m 2775 -o root -g "$NEO_STACKS_GROUP" "$NEO_DATA_DIR"
-	chgrp "$NEO_STACKS_GROUP" "$NEO_DATA_DIR"
-	chmod 2775 "$NEO_DATA_DIR"
-elif [ -L "$NEO_DATA_DIR" ] || [ ! -d "$NEO_DATA_DIR" ] || [ "$(stat -L -c '%G %a' "$NEO_DATA_DIR")" != "$NEO_STACKS_GROUP 2775" ]; then
-	warn "$NEO_DATA_DIR is already there and is left as it is. neod may not be able to make folders in it: the App Store's New folder then fails, and an app's folder below it is made by Docker for root. To let neod write there: chgrp $NEO_STACKS_GROUP $NEO_DATA_DIR && chmod 2775 $NEO_DATA_DIR"
+# The App Store's folders for the owner's files (legacy: the owner's files live in the home folder, docs/storage-order.md).
+# A fresh install does not make this folder. One that is there is handled as before: what is there is the owner's and is left
+# as it is, except an empty folder of root's: nobody's data (on an encrypted host the state lock's binds make one before this
+# stage).
+if [ -e "$NEO_DATA_DIR" ] || [ -L "$NEO_DATA_DIR" ]; then
+	if [ -d "$NEO_DATA_DIR" ] && [ ! -L "$NEO_DATA_DIR" ] && [ "$(stat -c %u:%g "$NEO_DATA_DIR")" = 0:0 ] &&
+		[ -z "$(ls -A "$NEO_DATA_DIR")" ]; then
+		install -d -m 2775 -o root -g "$NEO_STACKS_GROUP" "$NEO_DATA_DIR"
+		chgrp "$NEO_STACKS_GROUP" "$NEO_DATA_DIR"
+		chmod 2775 "$NEO_DATA_DIR"
+	elif [ -L "$NEO_DATA_DIR" ] || [ ! -d "$NEO_DATA_DIR" ] || [ "$(stat -L -c '%G %a' "$NEO_DATA_DIR")" != "$NEO_STACKS_GROUP 2775" ]; then
+		warn "$NEO_DATA_DIR is already there and is left as it is. neod may not be able to make folders in it: the App Store's New folder then fails, and an app's folder below it is made by Docker for root. To let neod write there: chgrp $NEO_STACKS_GROUP $NEO_DATA_DIR && chmod 2775 $NEO_DATA_DIR"
+	fi
 fi
 install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STACKS_STATE" "$NEO_DOCKER_STATE"
 
@@ -353,12 +355,13 @@ fi
 
 # ---- the Google Photos import folder (its own section, like the iCloud folder below: tests/unit-scripts/takeout-stage.test.ts runs it alone) ----
 # The Takeout files (uploaded by the owner, only ever read by neo) and neo's copy of the photos live below it. Same rules as the
-# iCloud folder: made when absent, handed over when it is an empty folder of root's (the state lock binds an empty one first),
-# an owner's folder or a link is left as it is.
+# iCloud folder: not made on a fresh install (legacy), handed over when it is an empty folder of root's (the state lock binds an
+# empty one first), an owner's folder or a link is left as it is.
 if [ -L "$NEO_TAKEOUT_DIR" ]; then
 	warn "$NEO_TAKEOUT_DIR is a symbolic link and stays as it is: the Google Photos import on this host needs a real folder that $NEO_USER can write"
 elif [ ! -e "$NEO_TAKEOUT_DIR" ]; then
-	install -d -m 2750 -o "$NEO_USER" -g "$NEO_STACKS_GROUP" "$NEO_TAKEOUT_DIR"
+	# legacy: a fresh install does not make it (the files live in the home folder or on the Home share, docs/storage-order.md)
+	:
 elif [ -d "$NEO_TAKEOUT_DIR" ] && [ "$(stat -c %u:%g "$NEO_TAKEOUT_DIR")" = 0:0 ] && [ -z "$(find "$NEO_TAKEOUT_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
 	chown "$NEO_USER:$NEO_STACKS_GROUP" "$NEO_TAKEOUT_DIR"
 	chmod 2750 "$NEO_TAKEOUT_DIR"
@@ -367,12 +370,14 @@ elif [ ! -d "$NEO_TAKEOUT_DIR" ] || [ "$(stat -c '%U:%G %a' "$NEO_TAKEOUT_DIR")"
 fi
 
 # ---- the iCloud archive folder (its own section: tests/unit-scripts/data-folder-stage.test.ts runs the folders section alone) ----
-# /srv is root's: neo can only make archive folders below a folder that is its own. Made when it is absent, or handed over when
-# it is an empty folder of root's (the state lock binds an empty one first); an owner's folder, or a link, is left as it is.
+# /srv is root's: neo can only make archive folders below a folder that is its own. Not made on a fresh install (legacy: the
+# archive goes to the home folder or the Home share, docs/storage-order.md); handed over when it is an empty folder of root's
+# (the state lock binds an empty one first); an owner's folder, or a link, is left as it is.
 if [ -L "$NEO_ICLOUD_DIR" ]; then
 	warn "$NEO_ICLOUD_DIR is a symbolic link and stays as it is: iCloud archives on this host need a real folder that $NEO_USER can write"
 elif [ ! -e "$NEO_ICLOUD_DIR" ]; then
-	install -d -m 2750 -o "$NEO_USER" -g "$NEO_STACKS_GROUP" "$NEO_ICLOUD_DIR"
+	# legacy: a fresh install does not make it (the files live in the home folder or on the Home share, docs/storage-order.md)
+	:
 elif [ -d "$NEO_ICLOUD_DIR" ] && [ "$(stat -c %u:%g "$NEO_ICLOUD_DIR")" = 0:0 ] && [ -z "$(find "$NEO_ICLOUD_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
 	chown "$NEO_USER:$NEO_STACKS_GROUP" "$NEO_ICLOUD_DIR"
 	chmod 2750 "$NEO_ICLOUD_DIR"

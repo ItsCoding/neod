@@ -19,6 +19,7 @@ import type {
 	RemoteSession,
 	TerminalDriver,
 	TerminalSpec,
+	TerminalTargetResolver,
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
 import {
@@ -58,7 +59,12 @@ interface Entry {
 	/** Attachments that asked to pause: the one shared PTY is read only while nobody has. */
 	paused: number;
 	exits: Set<(code: number | null) => void>;
+	/** The target the session was made for: `host`, or a box (whose shell is a local one here, as the mock has no second machine). */
+	target: string;
 }
+
+/** The id of a box (see BoxId in @neo/shared): the only target other than the host that the mock keeps sessions for. */
+const BOX_TARGET = /^box-[0-9a-f]{8}$/;
 
 /**
  * One local PTY per session (`/bin/sh -i`, or `/bin/sh -c <command>`), in memory. Detaching does not kill it,
@@ -78,6 +84,7 @@ export function createMockTerminal(
 	} = {},
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
+	let resolver: TerminalTargetResolver | undefined;
 
 	const entryFor = (id: string): Entry => {
 		const entry = sessions.get(id);
@@ -85,8 +92,26 @@ export function createMockTerminal(
 		return entry;
 	};
 
+	/** A box answers like the real driver: a box that is switched off, offline or unknown is refused before anything runs. */
+	const reach = async (target: string | undefined): Promise<void> => {
+		if (target !== undefined && BOX_TARGET.test(target))
+			await resolver?.resolve(target);
+	};
+
 	return {
+		useResolver(next) {
+			resolver = next;
+		},
+
+		async targets() {
+			const boxes = ((await resolver?.targets()) ?? []).filter(
+				(target) => target.kind === "box",
+			);
+			return [{ id: "host", label: "This host", kind: "host" }, ...boxes];
+		},
+
 		async ensure(spec: TerminalSpec) {
+			await reach(spec.target);
 			if (sessions.has(spec.id)) return;
 			const cwd = spec.cwd ?? process.env.HOME ?? process.cwd();
 			const pty = spawn(
@@ -116,6 +141,7 @@ export function createMockTerminal(
 				paused: 0,
 				listeners: new Set(),
 				exits: new Set(),
+				target: spec.target,
 			};
 			sessions.set(spec.id, entry);
 			pty.onData((data) => {
@@ -129,15 +155,18 @@ export function createMockTerminal(
 			});
 		},
 
-		async list(): Promise<RemoteSession[]> {
-			return [...sessions].map(([id, entry]) => ({
-				id,
-				name: `neo-${id}`,
-				createdAt: entry.createdAt,
-				attachedClients: entry.clients,
-				paneCommand: entry.command ?? "sh",
-				cwd: entry.cwd,
-			}));
+		async list(target?: string): Promise<RemoteSession[]> {
+			await reach(target);
+			return [...sessions]
+				.filter(([, entry]) => entry.target === (target ?? "host"))
+				.map(([id, entry]) => ({
+					id,
+					name: `neo-${id}`,
+					createdAt: entry.createdAt,
+					attachedClients: entry.clients,
+					paneCommand: entry.command ?? "sh",
+					cwd: entry.cwd,
+				}));
 		},
 
 		async adopt() {
@@ -145,6 +174,7 @@ export function createMockTerminal(
 		},
 
 		async attach(id: string, options: AttachOptions): Promise<PtyAttachment> {
+			await reach(options.target);
 			const entry = entryFor(id);
 			const control = options.mode === "control";
 			if (control) entry.pty.resize(options.cols, options.rows);

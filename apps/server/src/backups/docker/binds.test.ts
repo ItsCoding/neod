@@ -47,6 +47,27 @@ describe("what a bind mount may be (server side)", () => {
 		).toMatch(/project folders/);
 		expect(bindProblem(join(base, "stacksfoo"), env())).toBeNull();
 	});
+
+	test("a folder in the home is refused with the true reason: neod cannot read /home, it is not a missing folder", () => {
+		// a real host gives no roots (only tests and the mock host do): its fixed list is used
+		const realHost = { denied: [] as string[], projectsRoot: "/srv/stacks" };
+		for (const p of ["/home/user/Pictures", "/home/user", "/home"])
+			expect(bindProblem(p, realHost), p).toMatch(/cannot read \/home/);
+		expect(bindProblem("/homework/x", realHost)).not.toMatch(/cannot read/);
+	});
+
+	test("a test's own roots may lie below /home (a CI checkout does): inside them the shared rules apply, next to them the folder is outside the roots", () => {
+		const checkout = "/home/runner/work/neod/neod/node_modules/.rig";
+		expect(
+			bindProblem(`${checkout}/media`, env({ roots: [checkout] })),
+		).toBeNull();
+		expect(bindProblem(checkout, env({ roots: [checkout] }))).toMatch(
+			/system folder/,
+		);
+		expect(
+			bindProblem("/home/runner/Pictures", env({ roots: [checkout] })),
+		).toMatch(/outside the folders/);
+	});
 });
 
 describe("neod's own places are refused by the same rule as the compose file's (RB3 I1)", () => {

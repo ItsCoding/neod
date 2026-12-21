@@ -4,8 +4,12 @@ import {
 	ICloudDisk,
 	ICloudFolder,
 	ICloudImmich,
+	type ICloudTarget,
+	runsAsLogin,
+	workerUser,
 } from "./icloud.js";
 import { MountName } from "./storage.js";
+import type { StorageLayout } from "./storage-layout.js";
 import { EpochMs } from "./terminal.js";
 
 // The Google Photos import: a Google Takeout read from a folder the owner chose and kept in an archive of neo's own
@@ -43,13 +47,97 @@ export const TAKEOUT_LIMITS = {
 
 const FOLDER_ID = /^[0-9a-f]{20}$/;
 
-/** A folder of the Takeout or of its copy: a share, or this host below `/srv/takeout`; the folder is a plain relative path. */
-export const TakeoutLocation = z.strictObject({
-	/** A NAS share mounted by neo; null: this host, below `/srv/takeout`. */
-	share: MountName.nullable(),
-	folder: ICloudFolder,
-});
+/**
+ * A folder of the Takeout or of its copy: a folder in the login user's home folder (`place: "home"`), a folder below a NAS share
+ * (`place: "share"`), or, in a row stored before the storage order, a folder below `/srv/takeout` (`share: null` and no `place`: a
+ * "legacy" row, read exactly as it was). The folder is a plain relative path.
+ */
+export const TakeoutLocation = z
+	.strictObject({
+		/** Absent in a row stored earlier: then `share` decides (a share, or `/srv/takeout`). */
+		place: z.enum(["home", "share"]).optional(),
+		/** A NAS share mounted by neo; null: the home folder, or (without `place`) this host, below `/srv/takeout`. */
+		share: MountName.nullable(),
+		folder: ICloudFolder,
+	})
+	.refine(
+		(l) => l.place === undefined || (l.place === "home") === (l.share === null),
+		{
+			message:
+				"A folder in the home folder has no share; a NAS folder needs one.",
+			path: ["share"],
+		},
+	);
 export type TakeoutLocation = z.infer<typeof TakeoutLocation>;
+
+/** Where a location is: the home folder, a share, or the legacy `/srv/takeout` (a row with `share: null` and no `place`). */
+export type TakeoutPlace = "home" | "share" | "local";
+
+export const takeoutPlace = (l: {
+	place?: "home" | "share" | undefined;
+	share: string | null;
+}): TakeoutPlace => l.place ?? (l.share === null ? "local" : "share");
+
+/** A location as an iCloud target (home or share), for the rules both features share; null for the legacy `/srv/takeout`. */
+const asTarget = (l: TakeoutLocation): ICloudTarget | null => {
+	const place = takeoutPlace(l);
+	return place === "local"
+		? null
+		: { place, share: place === "home" ? null : l.share, folder: l.folder };
+};
+
+/**
+ * The folders offered to a new import: the Takeout in the Downloads of the home folder, neod's copy next to the iCloud photos (the
+ * Home share when there is one, else the home folder), as `Pictures/Google Photos` (the storage rule, docs/storage-order.md).
+ */
+export function suggestTakeout(l: StorageLayout): {
+	source: TakeoutLocation;
+	archive: TakeoutLocation;
+} {
+	return {
+		source: { place: "home", share: null, folder: "Downloads/Takeout" },
+		archive:
+			l.homeShare !== null
+				? {
+						place: "share",
+						share: l.homeShare,
+						folder: "Pictures/Google Photos",
+					}
+				: { place: "home", share: null, folder: "Pictures/Google Photos" },
+	};
+}
+
+/**
+ * Whether the copy is the login user's (the home folder, or a folder on the Home share). Then the worker is the login user: the
+ * files it writes belong to them (the same rule as iCloud's, `runsAsLogin`). The Takeout itself is only read.
+ */
+export const takeoutRunsAsLogin = (
+	archive: TakeoutLocation,
+	l: StorageLayout,
+): boolean => runsAsLogin({ drive: null, photos: asTarget(archive) }, l);
+
+/**
+ * Who the worker's container runs as, for every run of the import (the index it writes in neo's state has one owner): the login
+ * user with the group `neo-stacks` when the copy is the login user's, else neo. Never root. See `workerUser`.
+ */
+export function takeoutWorkerUser(
+	archive: TakeoutLocation,
+	l: StorageLayout,
+	ids: Parameters<typeof workerUser>[2],
+): { user: string; groupAdd: number[] } {
+	return workerUser({ drive: null, photos: asTarget(archive) }, l, ids);
+}
+
+/** A Takeout in the home folder is read by the login user only: the copy must be the login user's too, or nothing could read it. */
+export function takeoutFoldersProblem(
+	source: TakeoutLocation,
+	archive: TakeoutLocation,
+	l: StorageLayout,
+): string | null {
+	if (takeoutPlace(source) === "home" && !takeoutRunsAsLogin(archive, l))
+		return "A Takeout in the home folder needs a folder for the copy in the home folder or on the Home share.";
+	return null;
+}
 
 /** Stored in the `takeout` setting row. No secret is ever in here. */
 export const TakeoutSettings = z.strictObject({
@@ -921,11 +1009,28 @@ export type TakeoutUnstackInput = z.infer<typeof TakeoutUnstackInput>;
 
 // ---- procedure inputs ----
 
-/** `folder` empty: the root of the share or of `/srv/takeout`. */
-export const TakeoutFoldersInput = z.strictObject({
-	share: MountName.nullable(),
-	folder: z.union([z.literal(""), ICloudFolder]),
+/** `folder` empty: the root of the share, of the home folder (`place: "home"`) or of `/srv/takeout`. */
+export const TakeoutFoldersInput = z
+	.strictObject({
+		place: z.enum(["home", "share"]).optional(),
+		share: MountName.nullable(),
+		folder: z.union([z.literal(""), ICloudFolder]),
+	})
+	.refine(
+		(l) => l.place === undefined || (l.place === "home") === (l.share === null),
+		{
+			message:
+				"A folder in the home folder has no share; a NAS folder needs one.",
+			path: ["share"],
+		},
+	);
+
+/** What the page offers a new import (`suggestTakeout`). */
+export const TakeoutSuggestions = z.strictObject({
+	source: TakeoutLocation,
+	archive: TakeoutLocation,
 });
+export type TakeoutSuggestions = z.infer<typeof TakeoutSuggestions>;
 
 export const TakeoutFolderList = z.strictObject({
 	/** The folder on this host that was listed. */
@@ -943,3 +1048,45 @@ export const TakeoutSetFoldersInput = z.strictObject({
 	archive: TakeoutLocation,
 });
 export type TakeoutSetFoldersInput = z.infer<typeof TakeoutSetFoldersInput>;
+
+// ---- Move... for the copy ----
+
+/**
+ * Where neod's copy goes. The Takeout folder is the owner's own raw material and is never moved here. Not the legacy
+ * `/srv/takeout`: that is for rows stored before the storage order.
+ */
+export const TakeoutMoveInput = z.strictObject({
+	archive: TakeoutLocation.refine((l) => takeoutPlace(l) !== "local", {
+		message: "Choose a folder in the home folder or on a NAS share.",
+	}),
+});
+export type TakeoutMoveInput = z.infer<typeof TakeoutMoveInput>;
+
+export const TakeoutMovePreview = z.strictObject({
+	from: z.string().max(600),
+	to: z.string().max(600),
+	files: z.number().int().nonnegative(),
+	bytes: z.number().int().nonnegative(),
+	freeBytes: z.number().int().nonnegative(),
+	/** One rename on one file system: no copy, no old folder to keep. */
+	sameFs: z.boolean(),
+	/** A stopped move of these two folders is there: it goes on where it was. */
+	resume: z.boolean(),
+	notes: z.array(z.string().max(300)).max(10),
+});
+export type TakeoutMovePreview = z.infer<typeof TakeoutMovePreview>;
+
+export const TakeoutMoveState = z.strictObject({
+	jobId: z.string().nullable(),
+	/** The step the move is on, in words; null when none runs. */
+	phase: z.string().max(200).nullable(),
+	error: z.string().max(900).nullable(),
+	undo: z
+		.strictObject({
+			at: EpochMs,
+			/** The old folder that was kept (named `_old-...`); null for a rename. */
+			kept: z.string().max(600).nullable(),
+		})
+		.nullable(),
+});
+export type TakeoutMoveState = z.infer<typeof TakeoutMoveState>;

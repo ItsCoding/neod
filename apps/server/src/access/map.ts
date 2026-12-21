@@ -1,4 +1,5 @@
 import type { AppId, Kind } from "./policy.js";
+import { terminalAppOfName } from "./terminal-target.js";
 
 /**
  * Where every way into the panel belongs: each tRPC procedure and each HTTP/WebSocket route maps to one app of the policy, to
@@ -106,6 +107,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["backups", "settings"],
 	["notifications", "settings"],
 	["storage", "settings"],
+	// Settings > Boxes: the second servers of this panel (adding, removing, rebooting and switching off are critical calls)
+	["boxes", "settings"],
 	["statelock", "settings"],
 	// the owner's list of plugin commands the chat view may run in Claude Code (Settings, with the critical confirmation)
 	["claudeBridge", "settings"],
@@ -114,9 +117,11 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 const BOTH_TERMINALS = ["hostTerminal", "shells"] as const;
 
 const terminalApp = (target: unknown): AppId =>
-	// A target that is not a plain name (or no target) is treated as the host: the stricter reading.
-	typeof target === "string" && target !== "host" && target !== ""
-		? "shells"
+	// A target that is not a plain name (or no target) is treated as the host: the stricter reading. The rest is the one rule of
+	// `terminalAppOfName` (the host and a box are the host terminal's); a container id answers `shells` here and `trpc.ts` asks
+	// Docker again for it.
+	typeof target === "string"
+		? (terminalAppOfName(target) ?? "shells")
 		: "hostTerminal";
 
 const idOf = (input: unknown): unknown =>
@@ -286,6 +291,8 @@ const ROUTES: ReadonlyArray<readonly [RegExp, AppId | "open" | "outside"]> = [
 	[/^\/mcp(\/|$)/, "open"],
 	[/^\/hooks(\/|$)/, "outside"],
 	[/^\/api\/drop\/inbox(\/|$)/, "outside"],
+	// the setup script of a new box, its release and its ready message: the adoption id and a proof are their own credential
+	[/^\/api\/boxes\/setup(\/|$)/, "outside"],
 	[/^\/api\/drop(\/|$)/, "drop"],
 	[/^\/api\/files(\/|$)/, "files"],
 	// the one-time downloads of files of a backup: the Backups app is part of Settings

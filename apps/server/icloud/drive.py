@@ -41,6 +41,9 @@ def export(archive, service, selected):
         nodes, folder, depth, top = stack.pop()
         archive.where = top
         names = place([(_key(node), node.name) for node in nodes])
+        if depth == 0:
+            # Drive's items lie directly in the folder of Drive: none may take the name of neod's own `.neo`
+            names = {key: archive.top_name(name) for key, name in names.items()}
         for node in nodes:
             name = names[_key(node)]
             label = f"{archive.relative(folder)}/{name}"

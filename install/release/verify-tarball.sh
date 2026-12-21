@@ -67,6 +67,7 @@ REQUIRED=(
   app/dist/main.js
   app/dist/jobs/entry.js
   app/dist/helper/main.js
+  app/dist/agent/main.js
   app/icloud/Dockerfile
   app/icloud/IMAGE_TAG
   app/icloud/requirements.txt
@@ -136,6 +137,8 @@ REQUIRED=(
   install/units/neo-helper.socket
   install/units/neo-helper.service
   install/stages/73-files.sh
+  install/tools/home-folders.sh
+  install/tools/home-tidy.sh
   install/units/neo-files-host.socket
   install/units/neo-files-host@.service
   install/units/neo-files-roots.socket

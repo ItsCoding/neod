@@ -21,6 +21,7 @@ import {
 	rename,
 	rmdir,
 	stat,
+	statfs,
 	unlink,
 } from "node:fs/promises";
 import os from "node:os";
@@ -573,6 +574,7 @@ function buildOps(options: OpsOptions): Ops {
 			case "tree":
 			case "grep":
 			case "count":
+			case "statfs":
 				return mustBeInside(checkPath(request.path), "follow");
 			case "stat":
 			case "info":
@@ -972,8 +974,18 @@ function buildOps(options: OpsOptions): Ops {
 		const path = checkPath(request.path);
 		if (path === "/") throw new FsError("EXISTS", "Already exists");
 		checkName(basename(path));
+		if (request.mode !== undefined) {
+			if (
+				request.kind !== "dir" ||
+				!Number.isInteger(request.mode) ||
+				request.mode < 0 ||
+				request.mode > 0o777
+			) {
+				throw new FsError("INVALID", "That is not a valid mode");
+			}
+		}
 		if (request.kind === "dir") {
-			await mkdir(real(path));
+			await mkdir(real(path), request.mode);
 		} else {
 			const handle = await open(
 				real(path),
@@ -2031,6 +2043,21 @@ function buildOps(options: OpsOptions): Ops {
 		};
 	}
 
+	/** Free and total bytes of the file system `path` is on (a link is followed), and its device id. */
+	async function fsStats(path: string): Promise<Reply> {
+		const st = await stat(real(path), { bigint: true });
+		const fs = await statfs(real(path), { bigint: true });
+		// bavail: what an ordinary account may still use, not what only root may.
+		const unit = fs.bsize;
+		return {
+			result: {
+				freeBytes: Number(fs.bavail * unit),
+				totalBytes: Number(fs.blocks * unit),
+				dev: st.dev.toString(),
+			},
+		};
+	}
+
 	const deviceOf = options.deviceOf ?? ((st: { dev: bigint }) => st.dev);
 
 	async function count(
@@ -2467,6 +2494,11 @@ function buildOps(options: OpsOptions): Ops {
 							result: {
 								home: root === undefined ? os.homedir() : "/",
 								user,
+								// The account the helper runs as: what a folder made in the home folder belongs to.
+								// Left out where the platform has no ids: a made-up 0 would pass for root.
+								...(process.getuid && process.getgid
+									? { uid: process.getuid(), gid: process.getgid() }
+									: {}),
 							},
 						};
 					case "list":
@@ -2502,6 +2534,8 @@ function buildOps(options: OpsOptions): Ops {
 						return await grep(request);
 					case "info":
 						return await info(checkPath(request.path));
+					case "statfs":
+						return await fsStats(checkPath(request.path));
 					case "count":
 						return await count(request);
 					default:

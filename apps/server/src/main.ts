@@ -606,6 +606,18 @@ const app = await createApp({
 			metrics: env.NEO_CLOUDFLARED_METRICS,
 		},
 	},
+	// Boxes: a real host keeps the keys of its ssh transports in neo's own folder (0700); the mock host can add a second box that is
+	// a child process of this dev server (`NEO_MOCK_BOX=1`, never read on a real host).
+	boxes:
+		env.NEO_HOST === "mock"
+			? process.env.NEO_MOCK_BOX === "1"
+				? {
+						mock: {
+							entry: new URL("./agent/main.js", import.meta.url).pathname,
+						},
+					}
+				: undefined
+			: { tmpDir: process.env.NEO_TMP || "/var/lib/neo/tmp" },
 	dns: {
 		dir: env.NEO_DNS_DIR,
 		...(env.NEO_HOST === "mock"

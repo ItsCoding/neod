@@ -84,6 +84,7 @@ describe("APP_NAVS", () => {
 			["Overview", "/disk"],
 			["Space", "/disk/space"],
 			["NAS shares", "/disk/nas"],
+			["Where things are", "/disk/where"],
 			["Drives", "/disk/drives"],
 			["Machine reserve", "/disk/reserve"],
 		]);

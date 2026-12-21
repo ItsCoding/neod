@@ -130,6 +130,13 @@ export type QemuImgInfo = z.infer<typeof QemuImgInfo>;
 // ---- NFS mounts (4.2a): the only write operations of the helper, and they write nothing but the two unit files of a share ----
 
 export const HelperOk = z.object({ ok: z.literal(true) });
+
+/**
+ * `box.terminal.set`: puts box 1's terminal key line back into `terminal.keys` (on) or keeps it aside in a file sshd does not
+ * read (off). It takes no key and no address: the line is the one the installer wrote at adoption.
+ */
+export const BoxTerminalSetArgs = z.strictObject({ enabled: z.boolean() });
+export type BoxTerminalSetArgs = z.infer<typeof BoxTerminalSetArgs>;
 /** `tailscale.routes.set`: the whole list of routes to advertise (the helper's own rules decide which are allowed). */
 export const TailscaleRoutesSetArgs = z
 	.object({ routes: z.array(z.string().max(18)).max(20) })
@@ -382,6 +389,24 @@ export const HELPER_OPS = {
 		args: HelperPingArgs,
 		result: HelperOk,
 		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
+	},
+	// Switches the host off (a box's owner asked from box 1; a box that is switched off is woken with Wake-on-LAN).
+	"system.poweroff": {
+		args: HelperPingArgs,
+		result: HelperOk,
+		timeoutMs: APT_OP_TIMEOUT_MS.reboot,
+	},
+	// On a box (the worker role): deletes the two key files of box 1, so that box 1 cannot come in again. Refused on a panel.
+	"box.release": {
+		args: HelperPingArgs,
+		result: HelperOk,
+		timeoutMs: 15_000,
+	},
+	// On a box: the switch of the terminal. Moves box 1's terminal key line out of terminal.keys or back in. Refused on a panel.
+	"box.terminal.set": {
+		args: BoxTerminalSetArgs,
+		result: HelperOk,
+		timeoutMs: 15_000,
 	},
 	// neo's self-update (wave 2, lane UN): stage the uploaded release as root, start the installer, start a rollback.
 	"neo.update.stage": {

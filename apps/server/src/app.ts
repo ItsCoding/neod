@@ -9,7 +9,7 @@ import {
 import { access, readdir, rm } from "node:fs/promises";
 import type { IncomingHttpHeaders } from "node:http";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import fastifyStatic from "@fastify/static";
 import fastifyWebsocket from "@fastify/websocket";
 import {
@@ -84,6 +84,7 @@ import { FakeDatabases } from "./backups/dumps/mock-databases.js";
 import { localDumpTransport } from "./backups/dumps/transport.js";
 import { BackupService } from "./backups/engine.js";
 import { createAnnouncer } from "./backups/icloud/announce.js";
+import { stackOpsOf } from "./backups/icloud/move.js";
 import { keptWorkerImages } from "./backups/icloud/pinned.js";
 import { wireICloud } from "./backups/icloud/wiring.js";
 import { attachItemsNotify } from "./backups/items/notify.js";
@@ -97,6 +98,9 @@ import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
+import { isBoxSetupPostPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { BoxTerminalTargets, TerminalResolvers } from "./boxes/terminal.js";
+import { createBoxes } from "./boxes/wire.js";
 import {
 	activeSources,
 	checkoutIcons,
@@ -241,6 +245,7 @@ import { SecretStore } from "./secrets/store.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
+import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
 	ProxyIpam,
@@ -261,8 +266,11 @@ import {
 import { HeaderBackupWatch } from "./statelock/header-watch.js";
 import { LockoutWatch } from "./statelock/lockout.js";
 import { UnlockTlsSync } from "./statelock/unlock-tls.js";
+import { HomeTargets } from "./storage/home-targets.js";
+import { readLayout } from "./storage/layout.js";
 import { StorageService } from "./storage/service.js";
 import { diskExportUser } from "./storage/users.js";
+import type { WhereDeps } from "./storage/where.js";
 import { PasteService } from "./terminal/paste.js";
 import { registerTerminalPaste } from "./terminal/paste-route.js";
 import { TerminalRegistry } from "./terminal/registry.js";
@@ -379,13 +387,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const terminalOn = config.features.includes("terminal");
 	// The machines come later; sessions on a machine need to know its account by then.
 	let terminalTargets: TerminalTargets | undefined;
+	// The boxes come later too: a box is a terminal target by its id, with its own account.
+	let boxTerminal: BoxTerminalTargets | undefined;
 	const terminal =
 		deps.terminal?.registry ??
 		new TerminalRegistry({
 			db: deps.db,
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
-			userFor: (target) => terminalTargets?.userOf(target),
+			userFor: (target) =>
+				terminalTargets?.userOf(target) ?? boxTerminal?.userOf(target),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			onError: (error) =>
@@ -730,10 +741,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// NAS shares for stacks (3.18): 2c's StorageService (the root helper owns the mount units and answers for their state).
 	const nasStorage: NasStorage =
 		deps.services?.nasStorage ?? storage ?? makeStorage();
+	// A stack may bind a subfolder of the login user's home: looked at through the file helper only (neo cannot see /home)
+	const homeBinds = deps.files
+		? new HomeBinds({ targets: new HomeTargets({ files: deps.files }) })
+		: undefined;
 	const stacks =
 		deps.services?.stacks ??
 		(dockerOn
 			? new StackService({
+					...(homeBinds ? { homeBinds } : {}),
 					// only shares Docker may use are listed to the compose analysis
 					storage: {
 						list: async () =>
@@ -969,6 +985,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	if (stacks && dockerServices && !stackMounts && !deps.services?.stacks) {
 		const docker = dockerServices;
 		const mounts = new StackMounts({
+			...(homeBinds ? { homeBinds } : {}),
 			db: deps.db,
 			store: stacks.store,
 			docker: deps.host.docker,
@@ -1250,8 +1267,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			repositoryDir: async () =>
 				(await dockerBackups?.settings())?.repository.path ?? null,
 			announce: createAnnouncer(notify),
+			// a folder in the login user's home folder: looked at and made through the file service only
+			...(deps.files
+				? {
+						home: {
+							targets: new HomeTargets({ files: deps.files }),
+							files: deps.files,
+						},
+					}
+				: {}),
+			layout: () => readLayout(deps.db, hostname),
+			// Immich's stack changes with the folder of the Photos when they move
+			...(stacks ? { stacks: stackOpsOf(stacks) } : {}),
 			...(process.env.NEO_HOST === "mock"
-				? { mock: { localRoot: process.env.NEO_ICLOUD_ROOT } }
+				? {
+						moveRoot: join(
+							process.env.NEO_ICLOUD_ROOT
+								? dirname(process.env.NEO_ICLOUD_ROOT)
+								: tmpdir(),
+							"storage-move",
+						),
+						mock: {
+							localRoot: process.env.NEO_ICLOUD_ROOT,
+							takeoutLocalRoot: process.env.NEO_TAKEOUT_ROOT,
+							homeRoot: process.env.NEO_MOCK_FILES_DIR,
+						},
+					}
 				: {}),
 		});
 		icloud = wired;
@@ -1275,11 +1316,29 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			storage,
 			repositoryDir: async () =>
 				(await dockerBackups?.settings())?.repository.path ?? null,
+			// a folder in the login user's home folder: looked at and made through the file service only
+			...(deps.files
+				? {
+						home: {
+							targets: new HomeTargets({ files: deps.files }),
+							files: deps.files,
+						},
+					}
+				: {}),
+			zone: hostZone,
+			layout: () => readLayout(deps.db, hostname),
 			...(process.env.NEO_HOST === "mock"
 				? {
+						moveRoot: join(
+							process.env.NEO_TAKEOUT_ROOT
+								? dirname(process.env.NEO_TAKEOUT_ROOT)
+								: tmpdir(),
+							"storage-move",
+						),
 						mock: {
 							localRoot: process.env.NEO_TAKEOUT_ROOT,
 							stateDir: process.env.NEO_TAKEOUT_STATE,
+							homeRoot: process.env.NEO_MOCK_FILES_DIR,
 						},
 					}
 				: {}),
@@ -2560,6 +2619,43 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => lan.start());
 		app.addHook("onClose", async () => lan.stop());
 	}
+	// Boxes: the second servers this panel runs (one ssh connection each, kept while the box is stored) and the adding of one.
+	// With none adopted it holds a timer and no connection. Built with the feature `settings`; `deps.services.boxes` replaces it (tests).
+	const boxesParts = deps.services?.boxes
+		? undefined
+		: config.features.includes("settings")
+			? createBoxes(
+					{
+						db: deps.db,
+						secrets,
+						host: deps.host,
+						clock: deps.clock,
+						policy,
+						port: config.port ?? 8080,
+						version: config.version,
+						lan,
+						log: app.log,
+					},
+					deps.boxes,
+				)
+			: undefined;
+	const boxes = deps.services?.boxes ?? boxesParts?.service;
+	if (boxes) attentionSources.push(() => boxes.attention());
+	// A box is a terminal target next to this host (and the machines): the driver resolves its id through the boxes. Switching its
+	// terminal off closes the open ones; removing the box ends its sessions.
+	if (boxes && terminalOn) {
+		boxTerminal = new BoxTerminalTargets({ source: boxes, secrets });
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal),
+		);
+		boxes.onTerminalOff((id, why) =>
+			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
+		);
+	}
+	if (boxesParts) {
+		app.addHook("onReady", async () => boxesParts.start());
+		app.addHook("onClose", async () => boxesParts.stop());
+	}
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
@@ -2753,6 +2849,38 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.
+	const storageWhere =
+		deps.services?.storageWhere ??
+		(storage
+			? async (): Promise<WhereDeps> => ({
+					db: deps.db,
+					storage,
+					env: {
+						stacksRoot: stackRoots.projects,
+						stacksState: stackRoots.state,
+						loginHome: deps.files
+							? await deps.files.home().then(
+									(h) => h.home,
+									() => null,
+								)
+							: null,
+					},
+					machines: machines
+						? {
+								list: async () =>
+									Promise.all(
+										machines.list().map(async (m) => ({
+											name: m.name,
+											disks: (await machines.get(m.name)).disks.map(
+												(d) => d.path,
+											),
+										})),
+									),
+							}
+						: undefined,
+				})
+			: undefined);
 	const services: AppServices = {
 		...deps.services,
 		access: accessService,
@@ -2768,6 +2896,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		connectivity,
 		speedtest,
 		lan,
+		boxes,
 		vscode,
 		claudeView,
 		claudeEvents,
@@ -2810,6 +2939,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dns,
 		webAddress,
 		storage,
+		storageWhere,
 		backups,
 		backupItems,
 		icloud,
@@ -2967,6 +3097,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (!upgrade && request.url.split("?")[0] === MCP_PATH) return;
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
+		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
+		if (!upgrade && isBoxSetupPostPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
 			// Node does not track the socket of an upgrade request, so close it ourselves once the 403 is out,
 			// or app.close() waits for it forever.
@@ -3234,6 +3366,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		items: drop.items,
 		originAllowed: (origin) => isAllowedOrigin(policy.allowedOrigins(), origin),
 	});
+
+	// The setup script of a new box, its release and its ready message (served only while an adoption is open).
+	if (boxes)
+		registerBoxSetupRoutes(app, {
+			service: boxes,
+			clock: deps.clock,
+			policy,
+			peerAddress: deps.terminal?.peerAddress,
+		});
 
 	registerBackupDownloadRoute(app, {
 		db: deps.db,

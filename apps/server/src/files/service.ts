@@ -8,6 +8,7 @@ import {
 	type FileEntry,
 	type FileExtractResult,
 	type FileExtractSkipReason,
+	type FileFsStats,
 	type FileGrepResult,
 	type FileInfo,
 	type FileListResult,
@@ -296,6 +297,8 @@ export class FilesService {
 		return {
 			home,
 			user: String(result.user),
+			...(nonNegativeInt(result.uid) ? { uid: result.uid as number } : {}),
+			...(nonNegativeInt(result.gid) ? { gid: result.gid as number } : {}),
 			maxUploadBytes: this.maxUploadBytes,
 			places,
 			...(this.machine === undefined ? {} : { machine: this.machine }),
@@ -355,6 +358,12 @@ export class FilesService {
 	async info(path: string): Promise<FileInfo> {
 		const { result } = await this.#quickCall({ op: "info", path });
 		return result as unknown as FileInfo;
+	}
+
+	/** Free and total bytes of the file system `path` is on. A path that does not answer ends with the quick-call time limit. */
+	async statfs(path: string): Promise<FileFsStats> {
+		const { result } = await this.#quickCall({ op: "statfs", path });
+		return result as unknown as FileFsStats;
 	}
 
 	/** The size of a folder; the helper stops at its limits and answers `complete: false`. */
@@ -422,8 +431,17 @@ export class FilesService {
 		});
 	}
 
-	async create(path: string, kind: "file" | "dir"): Promise<void> {
-		await this.#quickCall({ op: "create", path, kind });
+	async create(
+		path: string,
+		kind: "file" | "dir",
+		options: { mode?: number } = {},
+	): Promise<void> {
+		await this.#quickCall({
+			op: "create",
+			path,
+			kind,
+			...(options.mode === undefined ? {} : { mode: options.mode }),
+		});
 	}
 
 	rename(from: string, to: string): Promise<void> {
@@ -1178,6 +1196,15 @@ export class FilesService {
 				!nonNegativeInt(result.gid) ||
 				!name(result.owner) ||
 				!name(result.group)
+			) {
+				throw nonsense();
+			}
+		} else if (request.op === "statfs") {
+			if (
+				!nonNegativeInt(result.freeBytes) ||
+				!nonNegativeInt(result.totalBytes) ||
+				typeof result.dev !== "string" ||
+				!/^\d{1,20}$/.test(result.dev)
 			) {
 				throw nonsense();
 			}

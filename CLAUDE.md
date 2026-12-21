@@ -69,6 +69,13 @@ migrations with drizzle-kit.
   `example-tailnet.ts.net`, `neo-host`, locally administered MACs `02:00:00:00:00:xx`).
 - No new dependencies without a reason in the commit message.
 
+## Storage rule
+
+Every stored thing is one of three kinds: **yours** (home folder, Home share), **apps** (`/srv/stacks/<stack>`, volumes,
+`<neo share>/<box>/docker`) or **neod** (`/var/lib/neo`, `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images}`).
+A new feature names its kind and puts its data there. Fixed system paths are never moved. NAS paths of a box come from
+`neoFolder()` (`packages/shared/src/storage-layout.ts`), never from a literal `neo-backups/...`. See `docs/storage-order.md`.
+
 ## Commits
 
 Small commits, Conventional Commits style: `type(scope): subject` (`feat`, `fix`, `docs`, `test`, `refactor`, `chore`), imperative,

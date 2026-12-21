@@ -5,6 +5,7 @@ import { DrivesPage } from "./drives/DrivesPage";
 import { OverviewPage } from "./OverviewPage";
 import { SpaceView } from "./space/SpaceView";
 import { NasSharesPage, VmReservePage } from "./storage/pages";
+import { WherePage } from "./where/WherePage";
 
 const row = (
 	path: string,
@@ -41,6 +42,7 @@ export const diskPages: AnyPageDef[] = [
 		"/disk/space",
 	),
 	row("/disk/nas", () => <NasSharesPage />, "Disk", "/disk"),
+	row("/disk/where", () => <WherePage />, "Disk", "/disk"),
 	row("/disk/drives", () => <DrivesPage />, "Disk", "/disk"),
 	// Mounts became Drives: the old address (a saved link, layout or Home item) still resolves.
 	row(

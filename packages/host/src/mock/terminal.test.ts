@@ -573,3 +573,82 @@ describe("mock terminal driver: transcripts", () => {
 		}
 	});
 });
+
+describe("mock terminal driver: a box as a target", () => {
+	const BOX = "box-0a1b2c3d";
+	const boxes = [
+		{
+			id: BOX,
+			label: "box-2",
+			kind: "box" as const,
+			state: "available" as const,
+		},
+	];
+	let refusal: Error | null = null;
+	const resolved: string[] = [];
+
+	const fresh = () => {
+		resolved.length = 0;
+		const d = createMockTerminal();
+		d.useResolver?.({
+			resolve: async (target) => {
+				resolved.push(target);
+				if (refusal) throw refusal;
+				return {
+					host: "192.168.1.20",
+					port: 22,
+					user: "user",
+					hostKeyAlias: null,
+				};
+			},
+			targets: async () => boxes,
+		});
+		return d;
+	};
+
+	afterEach(async () => {
+		refusal = null;
+		for (const target of [undefined, BOX])
+			for (const session of await driver.list(target))
+				if (session.id) await driver.kill(session.id, target);
+	});
+
+	test("the targets are the host and the boxes the resolver knows", async () => {
+		driver = fresh();
+		expect((await driver.targets?.())?.map((t) => t.id)).toEqual(["host", BOX]);
+	});
+
+	test("a session on a box is listed on the box only, and every call asks the resolver", async () => {
+		driver = fresh();
+		await driver.ensure({ id: ID, target: BOX });
+		expect((await driver.list(BOX)).map((s) => s.id)).toEqual([ID]);
+		expect(await driver.list()).toEqual([]);
+		const attachment = await driver.attach(ID, {
+			target: BOX,
+			mode: "control",
+			cols: 80,
+			rows: 24,
+		});
+		attachment.close();
+		expect(resolved.length).toBeGreaterThanOrEqual(3);
+	});
+
+	test("a box that is switched off or offline refuses what the real driver would refuse", async () => {
+		driver = fresh();
+		refusal = new Error("The terminal of box-2 is switched off");
+		await expect(driver.ensure({ id: ID, target: BOX })).rejects.toThrow(
+			"switched off",
+		);
+		await expect(driver.list(BOX)).rejects.toThrow("switched off");
+		await expect(
+			driver.attach(ID, { target: BOX, mode: "control", cols: 80, rows: 24 }),
+		).rejects.toThrow("switched off");
+		expect(await driver.list()).toEqual([]);
+	});
+
+	test("the host does not ask the resolver", async () => {
+		driver = fresh();
+		await driver.ensure({ id: ID, target: "host" });
+		expect(resolved).toEqual([]);
+	});
+});

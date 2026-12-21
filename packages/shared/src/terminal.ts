@@ -228,9 +228,12 @@ export const TerminalTarget = z.object({
 	id: ResourceName,
 	/** What a person reads: the machine's name, or the container's. */
 	label: z.string().min(1),
-	/** `container`: a running container (its `id` is the container id; `label` its name); a shell in it is `docker exec -it`, with no tmux. */
-	kind: z.enum(["host", "vm", "container"]),
-	/** VM targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions. */
+	/**
+	 * `container`: a running container (its `id` is the container id; `label` its name); a shell in it is `docker exec -it`, with no tmux.
+	 * `box`: a second server of this panel (its `id` is the box id, `label` its name); a shell as the box's login user, in tmux, judged as the host's terminal.
+	 */
+	kind: z.enum(["host", "vm", "container", "box"]),
+	/** VM and box targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions (a box that is offline). */
 	state: z.enum(["available", "stopped", "unreachable"]).optional(),
 	/** Container targets only: the stack the container belongs to, when it does. */
 	stack: z.string().min(1).optional(),

@@ -5,7 +5,7 @@ import type {
 	TerminalDriver,
 	TerminalSpec,
 } from "@neo/host";
-import type { TerminalTarget } from "@neo/shared";
+import type { DeviceInfo, TerminalTarget } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -13,6 +13,12 @@ import { TerminalRegistry } from "./registry.js";
 
 // Sessions on machines (2b.6): the registry lists each target on its own, and a machine that is stopped or cannot be
 // reached keeps its sessions `running`.
+
+const device = (n: number): DeviceInfo => ({
+	id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+	label: `Device ${n}`,
+	kind: "desktop",
+});
 
 const open: Db[] = [];
 afterEach(() => {
@@ -413,5 +419,74 @@ describe("sessions in a container", () => {
 		t.calls.length = 0;
 		await t.registry.reconcile();
 		expect(t.calls).not.toContain(`list ${WEB}`);
+	});
+});
+
+describe("sessions on a box", () => {
+	const BOX = "box-0a1b2c3d";
+	const withBox = (t: ReturnType<typeof rig>) => {
+		t.sessions.set(BOX, []);
+		t.setTargets([
+			{ id: "host", label: "This host", kind: "host" },
+			{ id: BOX, label: "box-2", kind: "box", state: "available" },
+		]);
+	};
+
+	test("a session is made on the box and survives a reconcile that lists it; one it no longer lists ends", async () => {
+		const t = rig();
+		withBox(t);
+		const session = await t.registry.create({ target: BOX });
+		expect(session).toMatchObject({ target: BOX, state: "running" });
+		t.advance(1000);
+		await t.registry.reconcile();
+		expect(t.registry.get(session.id)?.state).toBe("running");
+		t.sessions.set(BOX, []);
+		await t.registry.reconcile();
+		expect(t.registry.get(session.id)?.state).toBe("ended");
+	});
+
+	test("a box that does not answer keeps its sessions running, like a machine", async () => {
+		const t = rig();
+		withBox(t);
+		const session = await t.registry.create({ target: BOX });
+		t.advance(1000);
+		t.down.add(BOX);
+		await t.registry.reconcile();
+		expect(t.registry.get(session.id)?.state).toBe("running");
+		expect([...t.registry.unreachable()]).toEqual([BOX]);
+	});
+
+	test("closeTarget lets go of every device on the box's sessions and keeps the sessions (they live in the box's tmux)", async () => {
+		const t = rig();
+		withBox(t);
+		const onBox = await t.registry.create({ target: BOX });
+		const onHost = await t.registry.create({ target: "host" });
+		t.registry.attach(onBox.id, device(1), "controller");
+		t.registry.attach(onBox.id, device(2), "mirror");
+		t.registry.attach(onHost.id, device(1), "controller");
+		const detached: string[] = [];
+		t.registry.events.on("detached", (e) =>
+			detached.push(`${e.sessionId}:${e.deviceId}`),
+		);
+		t.registry.closeTarget(BOX);
+		expect(detached.sort()).toEqual(
+			[`${onBox.id}:${device(1).id}`, `${onBox.id}:${device(2).id}`].sort(),
+		);
+		const after = t.registry.get(onBox.id);
+		expect(after?.state).toBe("running");
+		expect(after?.controller).toBeNull();
+		expect(after?.mirrors).toEqual([]);
+		// another target's attachments stay
+		expect(t.registry.get(onHost.id)?.controller).not.toBeNull();
+	});
+
+	test("endTarget ends the terminals of a box and tells the sockets", async () => {
+		const t = rig();
+		withBox(t);
+		const session = await t.registry.create({ target: BOX });
+		const ended: string[] = [];
+		t.registry.events.on("ended", (e) => ended.push(e.sessionId));
+		t.registry.endTarget(BOX);
+		expect(ended).toEqual([session.id]);
 	});
 });

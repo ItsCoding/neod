@@ -96,6 +96,7 @@ describe("Settings in a desktop window", () => {
 			"Backups",
 			"Notifications",
 			"Appearance & Dock",
+			"Boxes",
 			"System",
 			"About",
 		]);
@@ -178,6 +179,7 @@ describe("Settings in a desktop window", () => {
 			"Access by network",
 			"Notifications",
 			"Appearance & Dock",
+			"Boxes",
 			"System",
 			"About",
 		]);
@@ -256,8 +258,9 @@ describe("Settings on a phone", () => {
 		await within(frame).findByText("Account and security");
 		const rows = [...frame.querySelectorAll<HTMLElement>("[data-href]")];
 		const hrefs = rows.map((r) => r.dataset.href);
-		expect(hrefs.slice(-3)).toEqual([
+		expect(hrefs.slice(-4)).toEqual([
 			"/settings/appearance",
+			"/settings/boxes",
 			"/settings/system",
 			"/settings/about",
 		]);

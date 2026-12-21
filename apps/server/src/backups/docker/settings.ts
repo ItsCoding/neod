@@ -5,11 +5,13 @@ import {
 	DEFAULT_RETENTION,
 	DockerBackupSchedule,
 	RetentionPolicy,
+	type StorageLayout,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
 import { setting } from "../../db/schema.js";
+import { defaultBackupFolder } from "../../storage/defaults.js";
 
 // What neo remembers about Docker backups, in the `setting` table (key `backups.docker`). The repository password is not
 // here: it is the sealed secret `backups/docker/password`.
@@ -41,10 +43,18 @@ export const DEFAULT_DOCKER_BACKUP: StoredDockerBackup = {
 	lastMaintained: null,
 };
 
-/** The folder offered when the owner picks a share and has not typed one. */
-export const defaultTarget = (mount: string): BackupTarget => ({
+/**
+ * The folder offered when the owner picks a share and has not typed one: the box's folder on neod's share when the share is that
+ * one (see the storage layout), else the folder from before the storage rule.
+ */
+export const defaultTarget = (
+	mount: string,
+	layout?: StorageLayout,
+): BackupTarget => ({
 	mount,
-	folder: DEFAULT_DOCKER_BACKUP_FOLDER,
+	folder: layout
+		? defaultBackupFolder(layout, "docker", mount)
+		: DEFAULT_DOCKER_BACKUP_FOLDER,
 });
 
 export function readDockerBackup(db: Db): StoredDockerBackup {

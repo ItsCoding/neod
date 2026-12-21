@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertTakeoutFree, takeoutWriting } from "./busy.js";
+import { assertTakeoutFree, icloudWriting, takeoutWriting } from "./busy.js";
 
 const jobs = (active: Record<string, unknown[]>) => ({
 	activeParams: (kind: string) =>
@@ -46,6 +46,20 @@ describe("who may run", () => {
 		expect(() => assertTakeoutFree(running, [], { icloud: true })).toThrow(
 			/iCloud/,
 		);
+	});
+
+	it("waits for a move of the iCloud folders where the job reads or writes the archive", () => {
+		const moving = jobs({ "icloud.move": [{}] }) as never;
+		expect(() => assertTakeoutFree(moving, [])).not.toThrow();
+		expect(() => assertTakeoutFree(moving, [], { icloud: true })).toThrow(
+			/being moved/,
+		);
+	});
+
+	it("counts a copy, a test and a move of the folders as iCloud writing (what a repair waits for)", () => {
+		expect(icloudWriting(jobs({}) as never)).toBe(false);
+		for (const kind of ["icloud.sync", "icloud.test", "icloud.move"])
+			expect(icloudWriting(jobs({ [kind]: [{}] }) as never)).toBe(true);
 	});
 
 	it("tells a folder backup that an import is writing into its folder", () => {

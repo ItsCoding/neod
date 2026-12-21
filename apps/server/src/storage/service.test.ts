@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { onShare } from "./browse.js";
+import { readLayout, writeLayout } from "./layout.js";
 import { StorageService } from "./service.js";
 
 let base: string;
@@ -145,6 +146,31 @@ describe("adding, listing and removing", () => {
 		await expect(service.remove("nas" as MountName)).rejects.toMatchObject({
 			code: "NOT_FOUND",
 		});
+	});
+});
+
+describe("the storage layout", () => {
+	test("removing a share clears its role and display name, and only its own", async () => {
+		const { db, service } = make();
+		await service.add(spec("nas"));
+		await service.add(spec("other"));
+		writeLayout(
+			db,
+			{
+				v: 1,
+				neoShare: "nas",
+				homeShare: "other",
+				labels: { nas: "neo", other: "Personal" },
+				boxFolders: { local: "neo-host" },
+			},
+			["nas", "other"],
+			1,
+		);
+		await service.remove("nas" as MountName);
+		const layout = readLayout(db, () => "neo-host");
+		expect(layout.neoShare).toBeNull();
+		expect(layout.homeShare).toBe("other");
+		expect(layout.labels).toEqual({ other: "Personal" });
 	});
 });
 
@@ -684,5 +710,64 @@ describe("the timer", () => {
 		expect(list.map((m) => [m.spec.name, m.foreign])).toEqual([
 			["other", true],
 		]);
+	});
+});
+
+describe("folderIsEmpty (the box folder rename check)", () => {
+	const nas = "nas" as MountName;
+
+	async function share() {
+		const made = make();
+		await made.service.add(spec("nas"));
+		const dir = join(mountRoot, "nas");
+		mkdirSync(dir, { recursive: true });
+		return { ...made, dir };
+	}
+
+	test("an empty folder is empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(true);
+	});
+
+	test("a folder with only a dot file is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		writeFileSync(join(dir, "neo-host", ".keep"), "");
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a folder with only a symlink is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		symlinkSync(join(base, "elsewhere"), join(dir, "neo-host", "link"));
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a folder with an entry of any other kind is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		writeFileSync(join(dir, "neo-host", "notes.txt"), "x");
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a missing folder is empty", async () => {
+		const { service } = await share();
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(true);
+	});
+
+	test("a symlink at the folder's own name is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(base, "target"));
+		symlinkSync(join(base, "target"), join(dir, "neo-host"));
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
+	});
+
+	test("a folder with more entries than browse would show is not empty", async () => {
+		const { service, dir } = await share();
+		mkdirSync(join(dir, "neo-host"));
+		for (let i = 0; i < 510; i += 1)
+			writeFileSync(join(dir, "neo-host", `.f${i}`), "");
+		expect(await service.folderIsEmpty(nas, "neo-host")).toBe(false);
 	});
 });

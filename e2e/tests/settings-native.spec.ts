@@ -59,6 +59,7 @@ test("the sidebar lists the sections of Settings, with no strip of tabs, and Bac
 		"Backups",
 		"Notifications",
 		"Appearance & Dock",
+		"Boxes",
 		"System",
 		"About",
 	]);
@@ -88,12 +89,13 @@ test("Settings opens its pages from the list on the phone and the bar goes back 
 	await expect(settings.getByText("Account and security")).toHaveCount(0);
 	await settings.getByRole("button", { name: "Back to Settings" }).click();
 	await expect(settings.getByText("Account and security")).toBeVisible();
-	// the groups end with Appearance & Dock, System and About
+	// the groups end with Appearance & Dock, Boxes, System and About
 	const hrefs = await settings
 		.locator("[data-href]")
 		.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-href")));
-	expect(hrefs.slice(-3)).toEqual([
+	expect(hrefs.slice(-4)).toEqual([
 		"/settings/appearance",
+		"/settings/boxes",
 		"/settings/system",
 		"/settings/about",
 	]);

@@ -48,6 +48,7 @@ describe("settings sections", () => {
 			"backups",
 			"notifications",
 			"appearance",
+			"boxes",
 			"system",
 			"about",
 		]);

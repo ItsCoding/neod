@@ -11,6 +11,7 @@ import { useHostInfo } from "@/lib/host";
 import { useCover } from "@/lib/signed-out";
 import { AttentionPills } from "./AttentionCard";
 import { AttentionList } from "./AttentionList";
+import { BoxesLine } from "./BoxesLine";
 import { RANGE_NAME, type Range } from "./series";
 import type { Connection } from "./useHostMetrics";
 
@@ -124,6 +125,7 @@ export function StatusLine({
 					) : null}
 				</div>
 			</div>
+			{cover ? null : <BoxesLine />}
 			{cover ? null : <AttentionList items={attention} />}
 		</section>
 	);

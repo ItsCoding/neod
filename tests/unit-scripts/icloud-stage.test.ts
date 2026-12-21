@@ -53,11 +53,9 @@ describe("stage 72: the folder of iCloud archives", () => {
 		return path;
 	};
 
-	test("makes it when there is none", () => {
-		const dir = join(base, "absent");
-		expect(folderBlock(dir)).toEqual([
-			`install -d -m 2750 -o neo -g neo-stacks ${dir}`,
-		]);
+	// a fresh install: the archive goes to the home folder or the Home share (docs/storage-order.md)
+	test("does not make it when there is none", () => {
+		expect(folderBlock(join(base, "absent"))).toEqual([]);
 	});
 
 	// the state lock's binds make such a folder before this stage, on an encrypted host

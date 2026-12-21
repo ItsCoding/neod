@@ -8,6 +8,7 @@ import {
 import { join } from "node:path";
 import type { DockerDriver, RunOnceSpec } from "@neo/host";
 import { runOnceHostFlags } from "@neo/host";
+import { MOVE_MODES, playMove } from "../../storage/move-mock.js";
 import { ICLOUD_LABEL } from "./jobs.js";
 import { accountDigest } from "./paths.js";
 
@@ -24,8 +25,13 @@ async function play(spec: RunOnceSpec): Promise<number> {
 		spec.mounts.find((m) => m.target === target)?.source;
 	const job = source("/job") as string;
 	const archive = source("/archive");
+	// an account with a folder for Drive and one for Photos: each is mounted by itself
+	const driveRoot = source("/drive");
+	const photosRoot = source("/photos");
 	const input = JSON.parse(readFileSync(join(job, "input.json"), "utf8"));
 	rmSync(join(job, "input.json"));
+	// moving a folder (iCloud's Move..., the move tool): no Apple, no network, only the mounted folders
+	if (MOVE_MODES.includes(input.mode)) return playMove(spec, input);
 	const say = (event: string, fields: Record<string, unknown> = {}) =>
 		spec.onLine(JSON.stringify({ event, ...fields }));
 	const fail = (code: string) => {
@@ -111,12 +117,20 @@ async function play(spec: RunOnceSpec): Promise<number> {
 		return 0;
 	}
 
-	const root = archive as string;
-	writeFileSync(
-		join(root, ".neo-account"),
-		JSON.stringify(accountDigest(input.email)),
-	);
-	say("archive", { initialised: true });
+	const mark = JSON.stringify(accountDigest(input.email));
+	if (archive) {
+		writeFileSync(join(archive, ".neo-account"), mark);
+		say("archive", { initialised: true });
+	}
+	for (const [part, folder] of [
+		["drive", driveRoot],
+		["photos", photosRoot],
+	] as const) {
+		if (!folder) continue;
+		mkdirSync(join(folder, ".neo"), { recursive: true });
+		writeFileSync(join(folder, ".neo", "account"), mark);
+		say("archive", { initialised: true, part });
+	}
 	const totals = {
 		checked: 0,
 		downloaded: 0,
@@ -124,10 +138,14 @@ async function play(spec: RunOnceSpec): Promise<number> {
 		skipped: 0,
 		items: 0,
 	};
-	const put = (folder: string, name: string) => {
-		mkdirSync(join(root, folder), { recursive: true });
+	// the legacy folder has `Drive/` and `Photos/`; a folder of its own has the part's files directly in it
+	const put = (part: "Drive" | "Photos", folder: string, name: string) => {
+		const root =
+			archive ?? ((part === "Drive" ? driveRoot : photosRoot) as string);
+		const below = archive ? join(part, folder) : folder;
+		mkdirSync(join(root, below), { recursive: true });
 		totals.checked += 1;
-		const path = join(root, folder, name);
+		const path = join(root, below, name);
 		if (existsSync(path)) return;
 		writeFileSync(path, "mock");
 		totals.downloaded += 1;
@@ -135,12 +153,12 @@ async function play(spec: RunOnceSpec): Promise<number> {
 	};
 	if (input.content.drive) {
 		say("stage", { name: "drive" });
-		put("Drive/Documents", "note.txt");
+		put("Drive", "Documents", "note.txt");
 	}
 	if (input.content.photos) {
 		say("stage", { name: "counting" });
 		say("stage", { name: "library" });
-		put("Photos/2026/12", "picture.jpg");
+		put("Photos", "2026/12", "picture.jpg");
 		totals.items = 1;
 	}
 	if (input.password === "slow-copy") {

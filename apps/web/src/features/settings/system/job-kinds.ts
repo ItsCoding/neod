@@ -45,6 +45,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"icloud.sync": "Copy iCloud",
 	"icloud.test": "Test the iCloud connection",
 	"icloud.folder": "Make an archive folder",
+	"icloud.move": "Move the iCloud folders",
 	"takeout.folder": "Make a folder for the Google Photos copy",
 	"takeout.survey": "Look at the Takeout folder",
 	"takeout.import": "Import Google Photos",
@@ -54,6 +55,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"takeout.undo": "Undo a photo repair",
 	"takeout.close": "Close a photo repair",
 	"takeout.duplicates": "Duplicates in Immich",
+	"takeout.move": "Move the Google Photos copy",
 	"catalog.folder": "Make a folder for an app",
 };
 

@@ -16,6 +16,7 @@ if (build.status !== 0) process.exit(build.status ?? 1);
 // All features of the e2e fixtures plus Notes, Activity, the Desktop view, Docker and Machines with their sub-features, and the
 // Settings pages. Left out because they need a real Caddy and Cloudflare account: "gateway", "gateway.lan-dns",
 // "machines.web-address", "desktop.services" and "vscode". Set NEO_FEATURES yourself to change the list.
+// NEO_MOCK_BOX=1 adds a second box (box-2): the real agent runs as a child process of the dev server with the mock helper behind it (no ssh).
 const DEV_FEATURES = [
 	"home",
 	"machines",

@@ -38,6 +38,8 @@ export const attentionRouter = router({
 		const offStorage = ctx.services.storage?.onChange(onChange);
 		// A chat that needs the owner (an approval, a failed run, a sign-in) is an item that appears or goes at once.
 		const offAssistant = ctx.services.assistant?.onAttentionChange(onChange);
+		// A box that goes away or comes back, or is refused, is an item that appears or goes at once.
+		const offBoxes = ctx.services.boxes?.onChange(onChange);
 		signal?.addEventListener("abort", () => wake());
 		const active = () => {
 			if (!ctx.session || !sessionActive(ctx, ctx.session))
@@ -72,6 +74,7 @@ export const attentionRouter = router({
 			stacks?.events.off("change", onChange);
 			offStorage?.();
 			offAssistant?.();
+			offBoxes?.();
 		}
 	}),
 });
