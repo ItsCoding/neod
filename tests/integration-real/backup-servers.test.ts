@@ -411,7 +411,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(made.state, made.message).toBe("succeeded");
 			const pointId = points(files.item)[0]?.pointId ?? "";
 			const browse = (path: string) =>
-				host.api.query<Listing>("backups.items.browse", {
+				host.api.queryOnShare<Listing>("backups.items.browse", {
 					id: files.item,
 					pointId,
 					path,
