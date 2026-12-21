@@ -87,7 +87,18 @@ const inTarget: HostExec = async (file, args, opts) => {
 
 function mirrorIn(dir: string) {
 	ok(["mkdir", "-p", dir]);
-	execFileSync("docker", ["cp", `${dir}/.`, `${container}:${dir}`]);
+	// tar through `docker exec`, not `docker cp`: cp does not see the target's tmpfs mounts (the target has /tmp as one), and on a
+	// Linux host the temp folder IS /tmp (on macOS it is under /var/folders, which is not a mount). COPYFILE_DISABLE keeps
+	// macOS's tar from adding `._` files.
+	const archive = execFileSync("tar", ["-C", dir, "-cf", "-", "."], {
+		env: { ...process.env, COPYFILE_DISABLE: "1" },
+		maxBuffer: 256 * 1024 * 1024,
+	});
+	execFileSync(
+		"docker",
+		["exec", "-i", container, "tar", "-xf", "-", "-C", dir],
+		{ input: archive, maxBuffer: 16 * 1024 * 1024 },
+	);
 	ok(["chown", "-R", "neo:neo", dir]);
 }
 
