@@ -242,7 +242,7 @@ export function setPasswordAnswerText(a: {
 		default:
 			return a.reason
 				? "That password was not accepted. Choose another one."
-				: "The encryption could not be started. The disk is as it was; restart the host to try again.";
+				: "The encryption was not started and nothing on the disk changed. The host goes on starting as it was; the reason is in  neo-preboot inplace status  once it runs.";
 	}
 }
 

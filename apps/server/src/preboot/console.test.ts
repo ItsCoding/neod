@@ -250,7 +250,7 @@ describe("runSetPasswordPrompt", () => {
 		await tick();
 		t.type(`${PW}\n`);
 		expect(await done).toBe("failed");
-		expect(t.out()).toContain("disk is as it was");
+		expect(t.out()).toContain("nothing on the disk changed");
 	});
 	test("busy ends with failed and says to restart", async () => {
 		const t = fakeTty();

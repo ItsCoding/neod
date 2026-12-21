@@ -336,60 +336,113 @@ ib_encrypt_prepare() {
 	return 0
 }
 
+# The exit codes of `encrypt-run` (apps/server/src/preboot/system.ts maps them): 0, the volume is encrypted and active; 1, the partition is LUKS already
+# or cryptsetup cannot tell, so the unlock program starts again and takes the normal unlock path; anything else (3: refused), the disk is plain and the
+# boot goes on plain. A failure that asking for the password again cannot fix is a refusal written to the record: it never makes the host ask again
+# and again (docs/encrypt-in-place.md).
+IB_EXIT_LUKS=1
+IB_EXIT_REFUSED=3
+
+# ib_encrypt_refuse REASON: the reason goes to the record (encrypt-refused) and to the console, the password is dropped, the boot goes on plain
+ib_encrypt_refuse() {
+	_pw=""
+	ib_refuse "$1"
+	ib_cleanup
+	return "$IB_EXIT_REFUSED"
+}
+
 # The password is the only line on stdin; it goes to cryptsetup's stdin and nowhere else (no argv, no environment, no log). Ends 0 only when the
 # volume is encrypted and active as /dev/mapper/neo-root, with the password kept for `--resume-only` in /run/neo-preboot/resume.key (0600, tmpfs: the
 # one place a password is kept, docs/encrypt-in-place.md).
 ib_encrypt_run() {
-	IFS= read -r _pw || {
-		ib_log "no password was given"
-		return 1
-	}
-	[ -n "$_pw" ] || return 1
+	IFS= read -r _pw || _pw=""
+	if [ -z "$_pw" ]; then
+		ib_log "no password was given: the system starts as it was"
+		return "$IB_EXIT_REFUSED"
+	fi
 	mkdir -p "$RUN"
 	chmod 0700 "$RUN"
-	if ! ib_mount_esp; then ib_log "the ESP cannot be mounted"; return 1; fi
+	if ! ib_mount_esp; then
+		_pw=""
+		ib_log "the ESP cannot be mounted: the system starts as it was"
+		return "$IB_EXIT_REFUSED"
+	fi
 	ij_recover "$(ib_j)"
 	_step="$(ib_get step)"
 	case "$_step" in
 	encrypt-requested | encrypt-initializing) ;;
 	*)
-		ib_log "the record says $_step: the encryption is not asked for"
+		_pw=""
+		ib_log "the record says $_step: the encryption is not asked for; the system starts as it was"
 		ib_cleanup
-		return 1
+		return "$IB_EXIT_REFUSED"
 		;;
 	esac
-	if ! ib_find_root; then ib_log "$IB_WHY"; ib_cleanup; return 1; fi
+	if ! ib_find_root; then
+		ib_encrypt_refuse "$IB_WHY"
+		return $?
+	fi
 	ib_luks_state "$D"
-	if [ "$?" != 1 ]; then ib_log "the partition is LUKS already or cannot be read: nothing is done"; ib_cleanup; return 1; fi
-	if ! ib_is_plain_ext4; then ib_log "the partition does not carry the ext4 file system of the request"; ib_cleanup; return 1; fi
-	# the file system must be clean, and at most 32 MiB smaller than the partition (the header and the parked data go there)
-	e2fsck -fp "$D"
+	_ls=$?
+	if [ "$_ls" != 1 ]; then
+		_pw=""
+		ib_log "the partition is LUKS already or cannot be read: nothing is done here, the normal unlock follows"
+		ib_cleanup
+		return "$IB_EXIT_LUKS"
+	fi
+	if ! ib_is_plain_ext4; then
+		ib_encrypt_refuse "the partition does not carry the ext4 file system $_fsuuid of the request"
+		return $?
+	fi
+	# the file system must be clean, and at most 32 MiB smaller than the partition (the header and the parked data go there). A re-entry (the record
+	# says encrypt-initializing) may follow a cut shrink, which `e2fsck -fp` does not repair: it repairs with -fy, as the split does.
+	_fsck=-fp
+	[ "$_step" = encrypt-requested ] || _fsck=-fy
+	e2fsck "$_fsck" "$D"
 	_rc=$?
-	if [ "$_rc" -gt 1 ]; then ib_log "e2fsck found errors it could not repair (exit $_rc)"; ib_cleanup; return 1; fi
+	if [ "$_rc" -gt 1 ]; then
+		ib_encrypt_refuse "e2fsck found errors it could not repair (exit $_rc)"
+		return $?
+	fi
 	_name="$(ib_partname "$D")"
 	_bs="$(tune2fs -l "$D" 2>/dev/null | sed -n 's/^Block size:[[:space:]]*//p' | head -n 1)"
 	_blocks="$(tune2fs -l "$D" 2>/dev/null | sed -n 's/^Block count:[[:space:]]*//p' | head -n 1)"
 	_sectors="$(ib_ksize "$_name")"
 	for _v in "$_bs" "$_blocks" "$_sectors"; do
-		case "$_v" in *[!0-9]* | '' | 0) ib_log "the size of the partition or of the file system cannot be read"; ib_cleanup; return 1 ;; esac
+		case "$_v" in
+		*[!0-9]* | '' | 0)
+			ib_encrypt_refuse "the size of the partition or of the file system cannot be read"
+			return $?
+			;;
+		esac
 	done
 	_target=$(((_sectors * 512 - SLACK_SECTORS * 512) / _bs))
+	# from here on the file system may be cut in the middle of a shrink: the record says so, so that the next entry repairs with -fy
+	if ! ib_set step encrypt-initializing; then
+		ib_encrypt_refuse "the record could not be written"
+		return $?
+	fi
 	if [ "$_blocks" -gt "$_target" ]; then
 		ib_log "shrinking the root file system to $_target blocks first (several minutes; do not cut the power)"
 		if ! resize2fs "$D" "$_target"; then
 			e2fsck -fy "$D" >/dev/null 2>&1
-			ib_log "resize2fs failed: nothing was encrypted"
-			ib_cleanup
-			return 1
+			ib_encrypt_refuse "resize2fs failed: nothing was encrypted"
+			return $?
 		fi
 	fi
-	ib_set step encrypt-initializing || { ib_log "the record could not be written"; ib_cleanup; return 1; }
 	# shellcheck disable=SC2086 # LUKS_ARGS is a list of words
 	if ! printf '%s' "$_pw" | cryptsetup reencrypt --encrypt $LUKS_ARGS --init-only --reduce-device-size 32m --key-file=- "$D" "$MAPPER"; then
-		_pw=""
-		ib_log "cryptsetup could not start the encryption (the record stays at encrypt-initializing; the next boot looks at the partition again)"
-		ib_cleanup
-		return 1
+		ib_luks_state "$D"
+		_ls=$?
+		if [ "$_ls" = 0 ]; then
+			# the header is there although cryptsetup said no: the volume is LUKS, the next start unlocks it (and the record moves on then)
+			_pw=""
+			ib_log "cryptsetup reported an error, but the partition carries a LUKS header: the normal unlock follows"
+			ib_cleanup
+			return "$IB_EXIT_LUKS"
+		fi
+		ib_encrypt_refuse "cryptsetup could not start the encryption (the disk is still plain)"
+		return $?
 	fi
 	ib_set step encrypt-running || ib_log "the record could not be advanced to encrypt-running (the next boot does it)"
 	# O9: the password for `cryptsetup reencrypt --resume-only --key-file`, until the pass has ended

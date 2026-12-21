@@ -212,7 +212,7 @@ export function createOpener(deps: OpenerDeps): Opener {
 		};
 
 		if (req.op === "set-password") {
-			// One request per boot, whatever its outcome: a second one is refused (a failed try ends the program, which starts again).
+			// One request per boot, whatever its outcome: a second one is refused (a failed try ends the program: main.ts lets the boot go on plain after a refusal).
 			if (mode !== "set-password" || !deps.setPassword) return answer("error");
 			if (state === "opened" || passwordTaken) return answer("busy");
 			const problem = checkNewPassword(req.secret as string);

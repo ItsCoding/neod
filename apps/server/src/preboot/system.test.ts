@@ -145,15 +145,25 @@ describe("in-place encryption helpers", () => {
 		writeFileSync(join(dir, "rc"), "0");
 		expect(
 			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
-		).toBe(true);
+		).toBe("ok");
 		expect(readFileSync(join(dir, "stdin"), "utf8")).toBe("pw-secret-text\n");
 		const argv = readFileSync(join(dir, "argv"), "utf8");
 		expect(argv).toContain("encrypt-run");
 		expect(argv).not.toContain("pw-secret-text");
+		// 1: the partition is LUKS (or cannot be read): the unlock program starts again
 		writeFileSync(join(dir, "rc"), "1");
 		expect(
 			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
-		).toBe(false);
-		expect(await runInplaceEncrypt("p", "/x", join(dir, "absent"))).toBe(false);
+		).toBe("unlock");
+		// 3 (the script refused and wrote the record), any other code, a script that cannot run: the disk is plain, the host starts as it was
+		for (const rc of ["3", "2", "127"]) {
+			writeFileSync(join(dir, "rc"), rc);
+			expect(await runInplaceEncrypt("pw", "/x/inplace-boot.sh", sh)).toBe(
+				"refused",
+			);
+		}
+		expect(await runInplaceEncrypt("p", "/x", join(dir, "absent"))).toBe(
+			"refused",
+		);
 	});
 });

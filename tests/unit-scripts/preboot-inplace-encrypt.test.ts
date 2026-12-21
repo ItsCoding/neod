@@ -411,29 +411,49 @@ describe("the encryption in the unlock environment", () => {
 			expect(h.callsOf("resize2fs")).toEqual([]);
 		});
 
-		test("a failed resize2fs: nothing is encrypted, the record stays", () => {
+		test("a failed resize2fs: nothing is encrypted, the refusal is written with its reason, exit 3 (a plain boot, no new prompt)", () => {
 			setup();
 			u.setBlocks((ROOT_SECTORS * 512) / BLOCK_SIZE);
 			h.rc("resize2fs", "default", 1);
 			const r = run();
-			expect(r.status).toBe(1);
+			expect(r.status).toBe(3);
+			expect(r.stderr).toContain("refused");
 			expect(
 				h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
 			).toEqual([]);
-			expect(u.journal().step).toBe("encrypt-requested");
+			expect(u.journal().step).toBe("encrypt-refused");
+			expect(u.journal().reason).toMatch(/resize2fs failed/);
 			expect(h.exists("run/neo-preboot/resume.key")).toBe(false);
+			// the file system is repaired after the failed shrink, and the ESP is let go
+			expect(h.callsOf("e2fsck")).toEqual([`-fp ${D()}`, `-fy ${D()}`]);
+			expect(h.callsOf("umount").length).toBe(h.callsOf("mount").length);
 		});
 
-		test("e2fsck that could not repair everything: nothing is encrypted", () => {
+		test("e2fsck that could not repair everything: refused with the reason, nothing is encrypted", () => {
 			setup();
 			h.rc("e2fsck", `-fp ${D()}`, 4);
-			expect(run().status).toBe(1);
+			const r = run();
+			expect(r.status).toBe(3);
+			expect(
+				h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
+			).toEqual([]);
+			expect(u.journal().step).toBe("encrypt-refused");
+			expect(u.journal().reason).toMatch(/e2fsck found errors .*exit 4/);
+		});
+
+		test("a size that cannot be read: refused", () => {
+			setup();
+			h.out("tune2fs", `-l ${D()}`, "nothing useful\n");
+			const r = run();
+			expect(r.status).toBe(3);
+			expect(u.journal().step).toBe("encrypt-refused");
+			expect(u.journal().reason).toMatch(/cannot be read/);
 			expect(
 				h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
 			).toEqual([]);
 		});
 
-		test("a failing cryptsetup: the record stays at encrypt-initializing, no resume key", () => {
+		test("a failing cryptsetup on a partition that is still plain: refused, no resume key, no password anywhere", () => {
 			setup();
 			h.rc(
 				"cryptsetup",
@@ -441,24 +461,72 @@ describe("the encryption in the unlock environment", () => {
 				1,
 			);
 			const r = run();
-			expect(r.status).toBe(1);
-			expect(u.journal().step).toBe("encrypt-initializing");
+			expect(r.status).toBe(3);
+			expect(u.journal().step).toBe("encrypt-refused");
+			expect(u.journal().reason).toMatch(/cryptsetup could not start/);
 			expect(h.exists("run/neo-preboot/resume.key")).toBe(false);
 			expect(r.stderr + r.stdout).not.toContain("CANARY");
+			expect(readFileSync(u.journalFile, "utf8")).not.toContain("CANARY");
 		});
 
+		test("a failing cryptsetup that left a LUKS header: exit 1 (the unlock program takes the normal unlock), the record is not refused", () => {
+			setup();
+			h.rc(
+				"cryptsetup",
+				`reencrypt --encrypt ${LUKS_ARGS} --init-only --reduce-device-size 32m --key-file=- ${D()} neo-root`,
+				1,
+			);
+			// the third call of cryptsetup is the look at the partition after the failed one: the header is there
+			h.rc("cryptsetup", `isLuks -- ${D()}`, 1, 1, 0);
+			const r = run();
+			expect(r.status).toBe(1);
+			expect(u.journal().step).toBe("encrypt-initializing");
+		});
+
+		test("a refusal ends it: the next boot asks nothing (no mode file), however often it boots", () => {
+			setup();
+			h.rc("e2fsck", `-fp ${D()}`, 4);
+			expect(run().status).toBe(3);
+			for (let i = 0; i < 3; i++) {
+				expect(u.boot().status).toBe(0);
+				expect(h.exists("run/neo-preboot/mode")).toBe(false);
+				expect(u.journal().step).toBe("encrypt-refused");
+			}
+		});
+
+		test("a re-entry after a cut shrink repairs with -fy: the same call that failed with -fp goes through", () => {
+			setup("encrypt-requested", { shrink32: true });
+			u.setBlocks((ROOT_SECTORS * 512) / BLOCK_SIZE);
+			h.cut("before", "resize2fs");
+			// the first run is cut before the shrink: the record already says encrypt-initializing
+			expect(u.boot("encrypt-run", { input: `${PASSWORD}\n` }).signal).toBe(
+				"SIGKILL",
+			);
+			h.clearCuts();
+			expect(u.journal().step).toBe("encrypt-initializing");
+			// after a cut resize2fs `e2fsck -fp` does not pass (exit 4); `-fy` does
+			h.rc("e2fsck", `-fp ${D()}`, 4);
+			expect(u.boot().status).toBe(0);
+			expect(readFileSync(modeFile(), "utf8")).toBe("set-password\n");
+			h.resetCalls();
+			const r = u.boot("encrypt-run", { input: `${PASSWORD}\n` });
+			expect(r.status, r.stderr).toBe(0);
+			expect(h.callsOf("e2fsck")).toEqual([`-fy ${D()}`]);
+			expect(u.journal().step).toBe("encrypt-running");
+		});
 		test("without a password, with an empty one, or at another step: nothing runs", () => {
 			setup();
-			expect(run("").status).toBe(1);
-			expect(run("\n").status).toBe(1);
+			expect(run("").status).toBe(3);
+			expect(run("\n").status).toBe(3);
 			expect(h.callsOf("e2fsck")).toEqual([]);
 			h.cleanup();
 			setup("encrypt-running");
-			expect(run().status).toBe(1);
+			expect(run().status).toBe(3);
 			expect(h.callsOf("e2fsck")).toEqual([]);
+			expect(u.journal().step).toBe("encrypt-running");
 			h.cleanup();
 			setup("split-requested");
-			expect(run().status).toBe(1);
+			expect(run().status).toBe(3);
 		});
 
 		test("a partition that is LUKS already is never encrypted again", () => {
@@ -474,10 +542,11 @@ describe("the encryption in the unlock environment", () => {
 			setup();
 			expect(run().status).toBe(0);
 			h.resetCalls();
-			expect(run().status).toBe(1);
+			expect(run().status).toBe(3);
 			expect(
 				h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
 			).toEqual([]);
+			expect(u.journal().step).toBe("encrypt-running");
 		});
 
 		test("a password with a backslash and spaces arrives unchanged", () => {

@@ -135,21 +135,32 @@ export async function readMode(
 }
 
 /**
+ * What the first step of the in-place encryption came to:
+ * - `ok`: the volume is encrypted and active (exit 0);
+ * - `unlock`: the partition is LUKS already, or cryptsetup cannot tell (exit 1): the program starts again and takes the normal unlock path;
+ * - `refused`: anything else, the script's own refusal (exit 3, written to the step record) or a script that could not run. The disk is plain and the
+ *   host starts as it was: asking for the password again would only fail the same way (docs/encrypt-in-place.md).
+ */
+export type InplaceEncryptOutcome = "ok" | "unlock" | "refused";
+
+/**
  * The first step of the in-place encryption: `sh inplace-boot.sh encrypt-run` with the new password as the only line on its stdin (never argv, never the
- * environment). It checks the record and the partition itself, runs fsck, the shrink and `cryptsetup reencrypt --init-only`, and ends 0 only when the
- * volume is encrypted and active. Its output is text for the console and holds no secret.
+ * environment). It checks the record and the partition itself, runs fsck, the shrink and `cryptsetup reencrypt --init-only`, and says in its exit code
+ * what came of it (InplaceEncryptOutcome). Its output is text for the console and holds no secret.
  */
 export function runInplaceEncrypt(
 	password: string,
 	script = PB_INPLACE_SCRIPT,
 	shell = "/bin/sh",
-): Promise<boolean> {
+): Promise<InplaceEncryptOutcome> {
 	return new Promise((resolve) => {
 		const child = spawn(shell, [script, "encrypt-run"], {
 			stdio: ["pipe", "inherit", "inherit"],
 		});
-		child.on("error", () => resolve(false));
-		child.on("close", (code) => resolve(code === 0));
+		child.on("error", () => resolve("refused"));
+		child.on("close", (code) =>
+			resolve(code === 0 ? "ok" : code === 1 ? "unlock" : "refused"),
+		);
 		child.stdin.on("error", () => {});
 		child.stdin.end(`${password}\n`);
 	});

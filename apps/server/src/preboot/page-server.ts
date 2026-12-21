@@ -16,6 +16,8 @@ const PASSWORD_MAX = 512;
 // A new password is checked against its rules after parsing, so the person is told which rule a short or long one breaks.
 const SET_PARSE_MAX = 4096;
 const SOURCE = /^[A-Za-z0-9:._%-]{1,64}$/;
+const NOT_STARTED =
+	"The encryption was not started and nothing on the disk changed. The host goes on starting as it was; the reason is in neo-preboot inplace status once it runs.";
 
 export interface PageDeps {
 	mode: "unlock" | "set-password";
@@ -233,9 +235,9 @@ export function createPageHandler(deps: PageDeps): RequestListener {
 							message:
 								"A password was chosen already in this start. Restart the host to choose again.",
 						});
-					return send(res, 503, { result: "error" });
+					return send(res, 503, { result: "error", message: NOT_STARTED });
 				} catch {
-					return send(res, 503, { result: "error" });
+					return send(res, 503, { result: "error", message: NOT_STARTED });
 				}
 			}
 

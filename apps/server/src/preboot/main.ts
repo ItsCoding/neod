@@ -90,15 +90,23 @@ async function main(): Promise<number> {
 		}
 		mode = "set-password";
 	}
+	const stop = new AbortController();
 	const started = startOpener({
 		device: conf.device,
 		mapper: conf.mapper,
 		mode,
 		setPassword: async (password) => {
-			const ok = await runInplaceEncrypt(password);
-			// a failed start ends the program (after the answer is out): the boot script starts it again, and the person chooses a password again
-			if (!ok) setTimeout(() => process.exit(1), 3000);
-			return ok;
+			const outcome = await runInplaceEncrypt(password);
+			if (outcome === "ok") return true;
+			// The program ends (after the answer is out). `refused`: the script wrote the reason to the step record and the disk is plain, so the program
+			// ends 0 and the boot goes on as it was: it never asks for a password again and again. `unlock`: the partition is LUKS (or cannot be read), so
+			// the boot script starts the program again and it takes the normal unlock path.
+			setTimeout(() => {
+				pages.close();
+				stop.abort();
+				process.exit(outcome === "unlock" ? 1 : 0);
+			}, 3000);
+			return false;
 		},
 		cryptsetup: (args, stdin) => runCryptsetup(args, stdin),
 		appendAttempt: (line) => appendAttempt(line),
@@ -120,7 +128,6 @@ async function main(): Promise<number> {
 		log: (line) => process.stderr.write(`neo-preboot: ${line}\n`),
 	});
 	pages.start();
-	const stop = new AbortController();
 	const tty = openConsole();
 	if (tty) {
 		const client = connectOpener();

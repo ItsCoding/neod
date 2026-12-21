@@ -335,7 +335,12 @@ describe("POST /set-password", () => {
 		r.deps.setPassword = async () => ({ ok: false, busy: true });
 		expect((await c.post("/set-password", both(PW))).status).toBe(409);
 		r.deps.setPassword = async () => ({ ok: false });
-		expect((await c.post("/set-password", both(PW))).status).toBe(503);
+		const failed = await c.post("/set-password", both(PW));
+		expect(failed.status).toBe(503);
+		// the person is told that the host goes on starting (a refusal ends the program with a plain boot)
+		expect(((await failed.json()) as { message: string }).message).toContain(
+			"nothing on the disk changed",
+		);
 		r.deps.setPassword = async () => {
 			throw new Error("boom");
 		};
