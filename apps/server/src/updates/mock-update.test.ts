@@ -12,6 +12,7 @@ import {
 	type MockUpdateFail,
 } from "./mock-update.js";
 import { createNeoUpdateService } from "./neo-wiring.js";
+import { verifyRelease } from "./release-check.js";
 import type { NeoUpdateService } from "./service.js";
 
 const WHO = { actor: "owner-1", ip: "10.0.0.5" };
@@ -156,6 +157,30 @@ describe("the mock update path", () => {
 			rootDir: join(dir, "root"),
 		});
 		expect(other.signer.keyId).not.toBe(mock.signer.keyId);
+	});
+
+	test("a fixtures folder gets a local build signed with the mock key, which the host trusts", async () => {
+		const fixturesDir = join(dir, "fixtures");
+		const mock = createMockUpdate({
+			clock: () => now,
+			running: { version: "0.0.0", migrations: 80 },
+			dir: join(dir, "updates"),
+			rootDir: join(dir, "root"),
+			fixturesDir,
+		});
+		const names = readdirSync(fixturesDir).sort();
+		expect(names).toHaveLength(3);
+		const manifest = names.find((n) => n.endsWith(".manifest.json"));
+		const signature = names.find((n) => n.endsWith(".minisig2"));
+		const tarball = names.find((n) => n.endsWith(".tar.gz"));
+		expect(manifest && signature && tarball).toBeTruthy();
+		const verified = verifyRelease(
+			readFileSync(join(fixturesDir, manifest ?? "")),
+			readFileSync(join(fixturesDir, signature ?? ""), "utf8"),
+			await mock.keys(),
+		);
+		expect(verified.manifest.channel).toBe("local");
+		expect(verified.manifest.version).toBe(mock.versions.local);
 	});
 
 	test("NEO_MOCK_UPDATE_FAIL=install: the run fails with a message and the version stays", async () => {

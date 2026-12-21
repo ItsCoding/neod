@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HelperClient } from "@neo/host";
@@ -43,6 +43,11 @@ export interface MockUpdateOptions {
 	fail?: MockUpdateFail;
 	/** How long the pretend install takes (default 3 s). */
 	installMs?: number;
+	/**
+	 * For the e2e specs: a folder that gets the three files of a build signed with the mock key on the `local` channel (what the
+	 * owner's machine makes), to try the upload of a build file. They are written once, at start; nothing else reads them.
+	 */
+	fixturesDir?: string;
 	signer?: MockSigner;
 }
 
@@ -60,7 +65,13 @@ export interface MockUpdate {
 	/** `base` with the three update operations answered by the mock; every other operation goes to `base`. */
 	helper: (base: HelperClient) => HelperClient;
 	/** Versions on offer, for the specs and the docs. */
-	versions: { release: string; beta: string; nightly: string };
+	versions: {
+		release: string;
+		beta: string;
+		nightly: string;
+		/** The build written to `fixturesDir`. */
+		local: string;
+	};
 }
 
 const REPO_DOWNLOADS = `https://github.com/${PROJECT.repo}/releases/download`;
@@ -82,6 +93,7 @@ export function createMockUpdate(o: MockUpdateOptions): MockUpdate {
 		release: "1.0.0",
 		beta: "1.1.0-beta.1",
 		nightly: "1.1.0-nightly.202701011000.g1234567",
+		local: "1.0.1-local.20270112100411.gabcdef1",
 	};
 	const migrations = o.running.migrations + 1;
 	const builds: SignedBuild[] = [
@@ -94,6 +106,26 @@ export function createMockUpdate(o: MockUpdateOptions): MockUpdate {
 			? { ...built, signature: flipSignature(built.signature) }
 			: built;
 	});
+	if (o.fixturesDir !== undefined) {
+		const local = signedBuild(signer, {
+			version: versions.local,
+			arch,
+			migrations,
+		});
+		mkdirSync(o.fixturesDir, { recursive: true, mode: 0o700 });
+		writeFileSync(
+			join(o.fixturesDir, tarballName(local.version, arch)),
+			local.tarball,
+		);
+		writeFileSync(
+			join(o.fixturesDir, manifestName(local.version, arch)),
+			local.manifest,
+		);
+		writeFileSync(
+			join(o.fixturesDir, signatureName(local.version, arch)),
+			local.signature,
+		);
+	}
 	let highest: string | null = null;
 	const key = parsePublicKey(signer.pubText, "mock", "any");
 	const keys = async () => [key];

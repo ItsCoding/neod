@@ -211,12 +211,14 @@ const Env = z.object({
 	NEO_MOCK_PASSKEY_RP_ID: z.literal("localhost").optional().catch(undefined),
 	// Mock host only: "1" gives Settings > Updates a pretend GitHub with one signed build per channel and a pretend install
 	// (updates/mock-update.ts); NEO_MOCK_UPDATE_FAIL makes one step fail, NEO_MOCK_UPDATE_MS sets how long the install takes. A real
-	// host ignores all three.
+	// host ignores all of them. NEO_MOCK_UPDATE_FIXTURES names a folder that gets the three files of a signed `local` build (for the e2e
+	// specs of the build file upload).
 	NEO_MOCK_RELEASE_FEED: z.enum(["1"]).optional().catch(undefined),
 	NEO_MOCK_UPDATE_FAIL: z
 		.enum(["install", "health", "signature"])
 		.optional()
 		.catch(undefined),
+	NEO_MOCK_UPDATE_FIXTURES: z.string().min(1).optional().catch(undefined),
 	NEO_MOCK_UPDATE_MS: z.coerce
 		.number()
 		.int()
@@ -334,6 +336,7 @@ const mockUpdate =
 					rootDir: join(base, "root"),
 					fail: env.NEO_MOCK_UPDATE_FAIL,
 					installMs: env.NEO_MOCK_UPDATE_MS,
+					fixturesDir: env.NEO_MOCK_UPDATE_FIXTURES,
 				});
 				return { update, running, base };
 			})()
