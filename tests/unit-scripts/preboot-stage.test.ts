@@ -24,7 +24,7 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const PRELUDE = `
 set -euo pipefail
-HERE="${INSTALL}"
+HERE="$NEO_TEST_INSTALL"
 NEO_SYSTEMD_DIR=/etc/systemd/system
 log() { echo "log: $*"; }
 warn() { echo "warn: $*"; }
@@ -56,13 +56,14 @@ function stage(
 	if (!dir) throw new Error("setup first");
 	const root = join(dir, "root");
 	const log = join(dir, "log");
-	const script = `${PRELUDE}\n. "${INSTALL}/stages/59-preboot.sh"\n${opts.again ? `: >"$LOG"\n. "${INSTALL}/stages/59-preboot.sh"\n` : ""}`;
+	const script = `${PRELUDE}\n. "$NEO_TEST_INSTALL/stages/59-preboot.sh"\n${opts.again ? `: >"$LOG"\n. "$NEO_TEST_INSTALL/stages/59-preboot.sh"\n` : ""}`;
 	const r = spawnSync(TEST_BASH, ["-c", script], {
 		encoding: "utf8",
 		env: {
 			PATH: process.env.PATH,
 			NEO_CONV_TESTING: "1",
 			NEO_PREBOOT_ROOT: root,
+			NEO_TEST_INSTALL: INSTALL,
 			LOG: log,
 			HAVE_DROPBEAR: opts.haveDropbear ? "1" : "0",
 			APT_RC: String(opts.aptRc ?? 0),

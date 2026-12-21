@@ -450,7 +450,12 @@ function bootHost(
 		TEST_BASH,
 		[
 			"-c",
-			`. "${REPO}/install/preboot/lib.sh"; pb_conf_write "${h.path("etc/neo/preboot.conf")}" ${UUID} fresh ${ts}`,
+			'. "$1/install/preboot/lib.sh"; pb_conf_write "$2" "$3" fresh "$4"',
+			"bash",
+			REPO,
+			h.path("etc/neo/preboot.conf"),
+			UUID,
+			ts,
 		],
 		{
 			env: {

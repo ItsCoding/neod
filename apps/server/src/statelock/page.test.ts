@@ -1,14 +1,11 @@
-import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { LOCK_PAGE_HTML, lockPageHtml } from "./page.js";
 
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
-
 describe("lockPageHtml", () => {
-	test("the state variant is byte-identical to the page before the variants existed", () => {
-		// sha256 of LOCK_PAGE_HTML taken before the change.
-		expect(sha(LOCK_PAGE_HTML)).toBe(
-			"f3c26ca344281b14bc2b4c2cfb0f762efe78aeea4cdd57a5c54345f334ce1461",
+	test("the state variant is byte-identical to the page before the variants existed", async () => {
+		// The file is the page as it was before the change (its sha256 was f3c26ca3…1461).
+		await expect(LOCK_PAGE_HTML).toMatchFileSnapshot(
+			"./__snapshots__/lock-page-state.txt",
 		);
 		expect(lockPageHtml("state")).toBe(LOCK_PAGE_HTML);
 	});

@@ -103,7 +103,13 @@ export class FakeHost {
 			TEST_BASH,
 			[
 				"-c",
-				`. "${LIB}"; pb_conf_write "${this.path("etc/neo/preboot.conf")}" ${UUID} ${this.opts.inplace ? "inplace" : "fresh"} ${tailscale}`,
+				'. "$1"; pb_conf_write "$2" "$3" "$4" "$5"',
+				"bash",
+				LIB,
+				this.path("etc/neo/preboot.conf"),
+				UUID,
+				this.opts.inplace ? "inplace" : "fresh",
+				tailscale,
 			],
 			{
 				env: {
