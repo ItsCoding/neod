@@ -15,6 +15,7 @@ import {
 	type RiskCode,
 } from "@neo/shared";
 import { parse as parseYaml } from "yaml";
+import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
 
@@ -198,6 +199,8 @@ const READ_ONLY_OK: readonly string[] = [
 export interface Policy {
 	projectsRoot: string;
 	pools: { default: string; proxy: string; lan: string };
+	/** The login user's home folder, when it is known: a bind below it is a finding that says "your home folder". */
+	home?: string | undefined;
 }
 export const DEFAULT_POLICY: Policy = {
 	projectsRoot: "/srv/stacks",
@@ -984,6 +987,43 @@ const BUILD_KEYS = new Set(
 	),
 );
 
+/** A host path of the model that lies in a home folder, as the check of the home reads it. */
+export interface HomeRef {
+	service: string | null;
+	what: string;
+	raw: string;
+	/** The path as Docker will read it (relative paths resolved, `..` gone). */
+	path: string;
+	/** A bind mount of a service (it may write), not a build input or a file. */
+	mount: boolean;
+}
+
+/**
+ * Every host path of the model that is in a home folder (below `folder`, the folder itself, or another user's home), as
+ * written. Nothing is looked at on disk here: the server asks the file helper for each, the job uses what it was told.
+ */
+export function homeRefsOf(
+	model: ComposeModel,
+	dirs: string | ProjectDirs,
+	folder: string,
+): HomeRef[] {
+	const out: HomeRef[] = [];
+	for (const ref of hostRefs(model, dirs)) {
+		const path = plainPath(
+			isAbsolute(ref.raw) ? ref.raw : resolve(ref.base, ref.raw),
+		);
+		if (homeClass(folder, path) === null) continue;
+		out.push({
+			service: ref.service,
+			what: ref.what,
+			raw: ref.raw,
+			path,
+			mount: ref.mount,
+		});
+	}
+	return out;
+}
+
 /** The pseudo-service of flags that belong to a top-level section (volumes, networks, secrets). */
 export const TOP_LEVEL = "(project)";
 
@@ -1262,6 +1302,20 @@ export function riskFlags(
 				"can reach the Docker socket: root on the host",
 				real,
 			);
+		// A folder in the login user's home is not "outside" like /opt: it is the owner's own files, and says so. Every one
+		// is a finding; the owner acknowledges it with the rest. (The detail is the path, as it was before this wording.)
+		const home = policy.home;
+		// (judged as written: neo does not look at the home folder's disk, so its own `realPath` says nothing about it)
+		const asWritten = plainPath(written);
+		if (home && asWritten !== home && isInside(home, asWritten)) {
+			add(
+				"bind_outside_roots",
+				service,
+				`uses your home folder: ${asWritten}`,
+				asWritten,
+			);
+			return;
+		}
 		const inside = isInside(project, real);
 		const otherStack = !inside && isInside(stacksRoot, real);
 		if (otherStack || (!inside && !roots.some((root) => isInside(root, real))))
