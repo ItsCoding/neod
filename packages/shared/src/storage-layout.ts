@@ -88,9 +88,10 @@ export function neoFolder(
 	...rest: string[]
 ): { share: MountName; folder: string } | null {
 	const share = layout.neoShare;
-	const boxFolder = (layout.boxFolders as Record<string, string | undefined>)[
-		box
-	];
+	// an own key only: `constructor` or `__proto__` of a box id from elsewhere is no folder
+	const boxFolder = Object.hasOwn(layout.boxFolders, box)
+		? layout.boxFolders[box]
+		: undefined;
 	if (share === null || boxFolder === undefined) return null;
 	for (const segment of rest)
 		if (!isSegment(segment) || segment === "." || segment === "..")

@@ -130,6 +130,15 @@ describe("neoFolder", () => {
 		expect(neoFolder({ ...l, neoShare: null }, "local", "backups")).toBeNull();
 		expect(neoFolder(l, "box-ffffffff", "backups")).toBeNull();
 	});
+	test("a box id that is a property of every object is no box", () => {
+		for (const box of [
+			"constructor",
+			"__proto__",
+			"toString",
+			"hasOwnProperty",
+		])
+			expect(neoFolder(l, box, "backups")).toBeNull();
+	});
 	test("refuses a segment that is not a plain name", () => {
 		for (const bad of ["", ".", "..", "a/b", "a\\b"])
 			expect(() => neoFolder(l, "local", "docker", bad)).toThrow(RangeError);
