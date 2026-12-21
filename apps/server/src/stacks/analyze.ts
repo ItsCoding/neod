@@ -9,9 +9,13 @@ import {
 	type RiskCode,
 	ServiceName,
 } from "@neo/shared";
+import type { HomeReport } from "./home-binds.js";
+import { homeClass, plainPath } from "./home-path.js";
 import {
+	DEFAULT_POLICY,
 	type ExternalInventory,
 	type Footprint,
+	homeRefsOf,
 	outsideReferences,
 	type PanelMount,
 	type Policy,
@@ -60,6 +64,50 @@ export interface AnalyzeContext {
 	others?: Footprint[];
 	/** The owner's panel mounts of the stack (G1-4 I-12). */
 	panel?: PanelMount[];
+	/**
+	 * The look at every path of the model in the login user's home folder (`HomeBinds.report`). Without it a path there is
+	 * only flagged, as any bind outside the roots; with it, a path nobody looked at is refused, and so is a refused one.
+	 */
+	home?: HomeReport | null | undefined;
+	/** A home folder that is not there is an error (the deploy job: `create_host_path` is off) or a warning (the preview). */
+	strictHome?: boolean;
+}
+
+/**
+ * Errors for the paths of the model in a home folder: one nobody looked at, one that was refused (a dot folder, a link,
+ * the home itself, another user's home) and, for a mount, a folder that is not there.
+ */
+export function homeIssues(
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+	report: HomeReport,
+	strict: boolean,
+): ComposeIssue[] {
+	const out: ComposeIssue[] = [];
+	for (const ref of homeRefsOf(model, dirs, report.folder)) {
+		const verdict = report.verdicts[ref.path];
+		const refuse = (severity: "error" | "warning", message: string) =>
+			out.push({
+				severity,
+				code: "refused-path",
+				service: ref.service,
+				message: `${ref.what} ${ref.raw} ${message}`,
+				line: null,
+			});
+		if (!verdict)
+			refuse(
+				"error",
+				"is in your home folder and was not looked at; deploy again from the panel",
+			);
+		else if (verdict.problem !== null)
+			refuse("error", `is not allowed: ${verdict.problem}`);
+		else if (ref.mount && !verdict.exists)
+			refuse(
+				strict ? "error" : "warning",
+				"is in your home folder and the folder is not there; neod does not make it for Docker",
+			);
+	}
+	return out;
 }
 
 /**
@@ -197,7 +245,12 @@ function mountsOf(
 				target,
 				readOnly,
 				origin: "compose",
-				exists: nas ? nas.mounted : existsSync(realPath(absolute)),
+				// a folder in the home is not visible to neo: the file helper's answer, or not there
+				exists: nas
+					? nas.mounted
+					: ctx.home && homeClass(ctx.home.folder, absolute)
+						? (ctx.home.verdicts[plainPath(absolute)]?.exists ?? false)
+						: existsSync(realPath(absolute)),
 				nas,
 				service: name,
 			});
@@ -321,6 +374,8 @@ export function analyzeCompose(
 	issues.push(
 		...refusedPaths(model, dirs, ctx.rawModel, ctx.policy, ctx.existing),
 	);
+	if (ctx.home)
+		issues.push(...homeIssues(model, dirs, ctx.home, ctx.strictHome === true));
 	if (ctx.composeFile)
 		issues.push(
 			...outsideReferences(
@@ -347,7 +402,9 @@ export function analyzeCompose(
 	const flags = riskFlags(
 		model,
 		dirs,
-		ctx.policy,
+		ctx.home
+			? { ...(ctx.policy ?? DEFAULT_POLICY), home: ctx.home.folder }
+			: ctx.policy,
 		ctx.existing,
 		ctx.others,
 		ctx.panel,
