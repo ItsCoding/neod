@@ -313,6 +313,8 @@ export const HwPlan = z.strictObject({
 	/** Memory: what will be tested of what is free (0: too little to test). */
 	memoryTestBytes: z.number().int().min(0),
 	memoryAvailableBytes: z.number().int().min(0).nullable(),
+	/** The memory figures are a guess (a box that is not this one says only how much memory it has); the test itself measures. */
+	memoryEstimated: z.boolean(),
 	/** Disk: what will be written (0: too little room). The files are in one folder and removed at the end. */
 	diskWriteBytes: z.number().int().min(0),
 	diskFreeBytes: z.number().int().min(0).nullable(),
