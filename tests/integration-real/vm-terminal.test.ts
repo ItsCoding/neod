@@ -157,9 +157,15 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 					runSecond(["apt-get", "install", "-y", "socat"], {
 						timeoutMs: 300_000,
 					});
+					// The reply reads the request head first: an answer sent by a process that is gone before the request arrives
+					// ends in a reset on a slow machine (curl: "Empty reply from server"), as on a runner without KVM.
 					runSecond(["tee", "/tmp/reply.sh"], {
-						input:
-							'#!/bin/sh\nprintf \'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 18\\r\\nConnection: close\\r\\n\\r\\n{"status":"alive"}\'\n',
+						input: [
+							"#!/bin/sh",
+							'while IFS= read -r l; do l=$(printf %s "$l" | tr -d \'\\r\'); [ -z "$l" ] && break; done',
+							'printf \'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 18\\r\\nConnection: close\\r\\n\\r\\n{"status":"alive"}\'',
+							"",
+						].join("\n"),
 					});
 					runSecond(["chmod", "755", "/tmp/reply.sh"]);
 					vmAsAccount(
