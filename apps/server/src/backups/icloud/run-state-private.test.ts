@@ -181,7 +181,8 @@ describe("cleanLine at the cut", () => {
 			cleanLine(text, [SECRET, ID]);
 			best = Math.min(best, performance.now() - started);
 		}
-		expect(best).toBeLessThan(20);
+		// generous for loaded CI runners; a quadratic cut of 4 MB takes seconds
+		expect(best).toBeLessThan(250);
 	});
 
 	it("keeps the head of a long line without spaces (an Apple JSON error), marked as cut", () => {
