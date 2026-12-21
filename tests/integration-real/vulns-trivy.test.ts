@@ -557,8 +557,10 @@ describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 	it(
 		"scans an image straight from its registry at a digest",
 		async () => {
-			const digest = await dockerHubDigest("registry", "3");
-			const report = await trivy.scanRemote("registry:3", digest);
+			// A tag that stays on one Alpine release: a moving tag such as registry:3 follows the newest Alpine (3.25 in December
+			// 2026), which no released Trivy has on its EOL list yet (0.77.0 ends at 3.24), so it warns "not on the EOL list".
+			const digest = await dockerHubDigest("alpine", "3.24");
+			const report = await trivy.scanRemote("alpine:3.24", digest);
 			expect(report.os?.family).toBe("alpine");
 			expect(report.packages).toBeNull();
 			// a current release: nothing the scanner could not judge
