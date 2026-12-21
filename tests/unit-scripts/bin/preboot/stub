@@ -93,6 +93,39 @@ cryptsetup)
 	esac
 	exit 0
 	;;
+install)
+	# install(1) without -o/-g (the tests do not run as root): install -d -m MODE DIR... | install -m MODE SRC DST
+	echo "install $*" >>"$S/calls"
+	d=0
+	mode=0755
+	files=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-d) d=1 ;;
+		-m) mode="$2"; shift ;;
+		-o | -g) shift ;;
+		*) files="$files $1" ;;
+		esac
+		shift
+	done
+	# shellcheck disable=SC2086
+	set -- $files
+	if [ "$d" = 1 ]; then
+		for dir in "$@"; do mkdir -p "$dir" && chmod "$mode" "$dir"; done
+	else
+		mkdir -p "$(dirname "$2")" && cp "$1" "$2" && chmod "$mode" "$2"
+	fi
+	exit 0
+	;;
+dpkg-query)
+	echo "dpkg-query $*" >>"$S/calls"
+	if [ -f "$S/fx/dropbear-installed" ]; then printf 'install ok installed'; exit 0; fi
+	exit 1
+	;;
+apt-get)
+	echo "apt-get $*" >>"$S/calls"
+	exit "$(cat "$S/fx/apt-rc" 2>/dev/null || echo 0)"
+	;;
 mknod)
 	echo "mknod $*" >>"$S/calls"
 	# the "device node" is a plain file in the fake root, so that a second call is visible

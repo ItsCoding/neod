@@ -203,6 +203,7 @@ REQUIRED=(
   install/tools/system-move/after.sh
   install/tools/system-move/root.list
   install/preboot/lib.sh
+  install/preboot/ensure.sh
   install/preboot/neo-preboot
   install/preboot/allow-list.txt
   install/preboot/hooks/neo-preboot
