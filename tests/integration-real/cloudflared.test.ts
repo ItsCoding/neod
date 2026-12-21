@@ -738,7 +738,7 @@ describe.skipIf(skipRealHost)(
 							return { text: r.body, headers: r.headers };
 						};
 						const answer = call(path, body, sessionCookie);
-						const challenge = answer.text.includes('"totpRequired":true')
+						const challenge = answer.text.includes('"kind":"code"')
 							? /"challenge":"([^"]+)"/.exec(answer.text)?.[1]
 							: undefined;
 						return path === "auth.login" && challenge
