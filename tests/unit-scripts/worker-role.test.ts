@@ -1000,7 +1000,8 @@ describe("stage 40 packs the release", () => {
 			encoding: "utf8",
 		}).stdout;
 		expect(tarArgs).toContain(`-C ${s.p("src")}`);
-		expect(tarArgs).toContain("--transform s,^\\.,neo,");
+		// the S flag: the new top folder is not put into the targets of symbolic links (../.pnpm/... must stay as it is)
+		expect(tarArgs).toContain("--transform s,^\\.,neo,S");
 		expect(tarArgs).toContain("--owner=0 --group=0 --numeric-owner --mtime=@0");
 		expect(readdirSync(s.p("opt/packages")).sort()).toEqual([
 			NAME,

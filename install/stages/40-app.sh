@@ -148,7 +148,7 @@ pack_release() {
 	else
 		[ -z "${RELEASE_ARCHIVE:-}" ] || warn "--release-archive is not named $name: packing the release tree instead"
 		# The layout of install/release/build.sh (a top folder neo/), the same metadata flags, so the same tree gives the same package.
-		tar -C "$RELEASE_SRC" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --transform 's,^\.,neo,' -cf - . | gzip -n -9 >"$file.partial" || {
+		tar -C "$RELEASE_SRC" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --transform 's,^\.,neo,S' -cf - . | gzip -n -9 >"$file.partial" || {
 			rm -f "$file.partial"
 			return 1
 		}
