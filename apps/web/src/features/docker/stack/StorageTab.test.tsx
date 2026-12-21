@@ -181,6 +181,43 @@ describe("StorageTab", () => {
 		expect(screen.queryByRole("button", { name: "Use it" })).toBeNull();
 	});
 
+	it("says the suggested folder is not there yet when its parent does not list it", async () => {
+		const user = userEvent.setup();
+		renderTab(["docker", "docker.nas"]);
+		await screen.findAllByRole("table");
+		await user.click(
+			screen.getAllByRole("button", { name: "Add mount" })[0] as HTMLElement,
+		);
+		await user.click(await screen.findByText("NAS folder"));
+		expect(
+			await screen.findByText(/This folder is not there yet/),
+		).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Use it" })).toBeTruthy();
+	});
+
+	it("does not say so when the suggested folder is already there", async () => {
+		const user = userEvent.setup();
+		mocks.browse.mockImplementation(async ({ rel }: { rel: string }) =>
+			rel === "nuc/docker"
+				? [{ name: "webapp", dir: true }]
+				: [{ name: "movies", dir: true }],
+		);
+		renderTab(["docker", "docker.nas"]);
+		await screen.findAllByRole("table");
+		await user.click(
+			screen.getAllByRole("button", { name: "Add mount" })[0] as HTMLElement,
+		);
+		await user.click(await screen.findByText("NAS folder"));
+		expect(await screen.findByRole("button", { name: "Use it" })).toBeTruthy();
+		await waitFor(() =>
+			expect(mocks.browse).toHaveBeenCalledWith({
+				name: "media",
+				rel: "nuc/docker",
+			}),
+		);
+		expect(screen.queryByText(/This folder is not there yet/)).toBeNull();
+	});
+
 	it("NAS mounts are absent without docker.nas", async () => {
 		renderTab(["docker"]);
 		const tables = await screen.findAllByRole("table");

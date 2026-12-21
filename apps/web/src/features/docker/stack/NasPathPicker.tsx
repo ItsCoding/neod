@@ -14,6 +14,15 @@ import {
 /** The relative path a subfolder choice stands for: segments joined, no leading slash. */
 export const relOf = (parts: string[]) => parts.join("/");
 
+/** A relative path split into the folder it sits in and its last part: "nuc/docker/webapp" is "nuc/docker" and "webapp". */
+function splitRel(rel: string): { parent: string; leaf: string } {
+	const parts = rel.split("/");
+	return {
+		parent: parts.slice(0, -1).join("/"),
+		leaf: parts[parts.length - 1] ?? "",
+	};
+}
+
 /**
  * Picks a folder below a NAS share. A container gets a subfolder; the share root itself only with `wholeShare` (a NAS
  * folder mount) and only when the share is read-only in neo and the mount is read-only too (the server enforces the same
@@ -41,6 +50,23 @@ export function NasPathPicker({
 		enabled: share !== undefined && isOnline(share),
 		retry: false,
 	});
+	// The suggested folder exists only when its parent lists it; a parent that does not answer means it is not there yet.
+	const suggested =
+		suggestion && suggestion.share === share?.spec.name ? suggestion : null;
+	const suggestedSplit = splitRel(suggested?.rel ?? "");
+	const suggestedParent = useQuery({
+		queryKey: ["docker", "nas-browse", suggested?.share, suggestedSplit.parent],
+		queryFn: () => browseShare(suggested?.share ?? "", suggestedSplit.parent),
+		enabled: suggested !== null && share !== undefined && isOnline(share),
+		retry: false,
+	});
+	const suggestionMissing =
+		suggested !== null &&
+		(suggestedParent.isError ||
+			(suggestedParent.isSuccess &&
+				!suggestedParent.data.some(
+					(e) => e.dir && e.name === suggestedSplit.leaf,
+				)));
 	if (shares.isError) {
 		return (
 			<Banner kind="warn" title="NAS shares are not available">
@@ -129,18 +155,24 @@ export function NasPathPicker({
 							) : null}
 						</div>
 					</div>
-					{suggestion &&
-					suggestion.share === share.spec.name &&
-					value.rel === "" ? (
-						<p className="help">
-							Suggested for neod's share:{" "}
-							<span className="mono">
-								/mnt/neo/{suggestion.share}/{suggestion.rel}
-							</span>{" "}
-							<Button size="sm" onClick={() => onChange(suggestion)}>
-								Use it
-							</Button>
-						</p>
+					{suggested && value.rel === "" ? (
+						<>
+							<p className="help">
+								Suggested for neod's share:{" "}
+								<span className="mono">
+									/mnt/neo/{suggested.share}/{suggested.rel}
+								</span>{" "}
+								<Button size="sm" onClick={() => onChange(suggested)}>
+									Use it
+								</Button>
+							</p>
+							{suggestionMissing ? (
+								<p className="help">
+									This folder is not there yet. Create it on the share first: if
+									the stack starts before that, Docker creates it as root.
+								</p>
+							) : null}
+						</>
 					) : null}
 					{value.rel === "" && wholeShare && share.spec.readOnly ? (
 						wholeShare.readOnly ? (
