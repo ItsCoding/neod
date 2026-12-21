@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
 	runNow: vi.fn(),
 	shares: vi.fn(),
 	browse: vi.fn(),
+	layout: vi.fn(),
 	volumeCreate: vi.fn(),
 	hostInfo: vi.fn(),
 }));
@@ -66,6 +67,7 @@ vi.mock("@/lib/trpc", () => ({
 				list: { query: mocks.shares },
 				browse: { query: mocks.browse },
 			},
+			layout: { get: { query: mocks.layout } },
 		},
 	},
 }));
@@ -132,6 +134,13 @@ beforeEach(() => {
 		{ name: "movies", dir: true },
 		{ name: "notes.txt", dir: false },
 	]);
+	mocks.layout.mockReset().mockResolvedValue({
+		v: 1,
+		neoShare: "media",
+		homeShare: null,
+		labels: {},
+		boxFolders: { local: "nuc" },
+	});
 	mocks.volumeCreate.mockReset().mockResolvedValue({ ok: true });
 	mocks.hostInfo.mockReset().mockResolvedValue({ timeZone: "Europe/Berlin" });
 	mockViewport(true);
@@ -150,6 +159,26 @@ describe("StorageTab", () => {
 		expect(within(binds).getByText("Path missing")).toBeTruthy();
 		expect(within(binds).getByText("On the NAS")).toBeTruthy();
 		expect(screen.getByText(/Path missing: \/srv\/missing/)).toBeTruthy();
+	});
+
+	it("suggests the stack's folder on neod's share and fills it on Use it", async () => {
+		const user = userEvent.setup();
+		renderTab(["docker", "docker.nas"]);
+		await screen.findAllByRole("table");
+		await user.click(
+			screen.getAllByRole("button", { name: "Add mount" })[0] as HTMLElement,
+		);
+		await user.click(await screen.findByText("NAS folder"));
+		expect(
+			await screen.findByText("/mnt/neo/media/nuc/docker/webapp"),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Use it" }));
+		expect(
+			await within(screen.getByRole("dialog")).findByText(
+				"/mnt/neo/media/nuc/docker/webapp",
+			),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Use it" })).toBeNull();
 	});
 
 	it("NAS mounts are absent without docker.nas", async () => {

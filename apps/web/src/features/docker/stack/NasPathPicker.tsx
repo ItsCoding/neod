@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/fields";
 import {
 	browseShare,
@@ -22,10 +23,13 @@ export function NasPathPicker({
 	value,
 	onChange,
 	wholeShare,
+	suggestion,
 }: {
 	value: { share: string; rel: string };
 	onChange: (value: { share: string; rel: string }) => void;
 	wholeShare?: { readOnly: boolean } | undefined;
+	/** The folder the stack's data suggests on neod's share; offered while nothing is chosen on that share. */
+	suggestion?: { share: string; rel: string } | null;
 }) {
 	const shares = useDockerShares(true);
 	const list: NasShare[] = shares.data ?? [];
@@ -125,6 +129,19 @@ export function NasPathPicker({
 							) : null}
 						</div>
 					</div>
+					{suggestion &&
+					suggestion.share === share.spec.name &&
+					value.rel === "" ? (
+						<p className="help">
+							Suggested for neod's share:{" "}
+							<span className="mono">
+								/mnt/neo/{suggestion.share}/{suggestion.rel}
+							</span>{" "}
+							<Button size="sm" onClick={() => onChange(suggestion)}>
+								Use it
+							</Button>
+						</p>
+					) : null}
 					{value.rel === "" && wholeShare && share.spec.readOnly ? (
 						wholeShare.readOnly ? (
 							<p className="help">
