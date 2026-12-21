@@ -48,11 +48,9 @@ describe("stage 72: the folder of the Google Photos import", () => {
 		return path;
 	};
 
-	test("makes it, 2750 neo:neo-stacks, when there is none", () => {
-		const dir = join(base, "absent");
-		expect(folderBlock(dir)).toEqual([
-			`install -d -m 2750 -o neo -g neo-stacks ${dir}`,
-		]);
+	// a fresh install: the files live in the home folder or on the Home share (docs/storage-order.md)
+	test("does not make it when there is none", () => {
+		expect(folderBlock(join(base, "absent"))).toEqual([]);
 	});
 
 	test("hands over an empty folder of root's (the state lock makes one first)", () => {
