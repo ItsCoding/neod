@@ -2,6 +2,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -232,6 +233,35 @@ describe("box.terminal.set", () => {
 		await ops["box.terminal.set"]({ enabled: false });
 		expect(readFileSync(stash(), "utf8")).toBe(`${LINE}\n`);
 		expect(readFileSync(live(), "utf8")).toBe(HEADER);
+	});
+
+	test("an off and an on at the same time never lose the key, in either order, and leave no temporary file", async () => {
+		asWorker();
+		for (const order of [
+			[false, true],
+			[true, false],
+		]) {
+			for (let round = 0; round < 15; round++) {
+				withKey();
+				rmSync(stash(), { force: true });
+				const { ops } = module();
+				await Promise.allSettled(
+					order.map((enabled) => ops["box.terminal.set"]({ enabled })),
+				);
+				const inLive = readFileSync(live(), "utf8").includes(LINE);
+				const inStash =
+					existsSync(stash()) && readFileSync(stash(), "utf8").includes(LINE);
+				expect(inLive || inStash, `order ${order} round ${round}`).toBe(true);
+				// the last call decides where it is, and it is never in both once both finished
+				expect(inLive && inStash, `order ${order} round ${round}`).toBe(false);
+				expect(inLive, `order ${order} round ${round}`).toBe(
+					order[order.length - 1],
+				);
+				expect(readdirSync(sshDir).filter((n) => n.includes(".new"))).toEqual(
+					[],
+				);
+			}
+		}
 	});
 
 	test("on with no key anywhere says so and changes nothing", async () => {

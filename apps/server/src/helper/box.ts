@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
 	chmod,
 	lstat,
@@ -111,11 +112,24 @@ export function createBoxModule(deps: BoxOpsDeps = {}): OpsModule & {
 		mode: number,
 	): Promise<void> {
 		const path = join(sshDir, name);
-		const next = `${path}.new`;
-		await unlink(next).catch(() => {});
-		await writeFile(next, text, { flag: "wx", mode });
-		await chmod(next, mode);
-		await rename(next, path);
+		// A name of its own for every write (never a fixed `<file>.new`): nothing that is already there, a link included, is reused.
+		const next = `${path}.new-${randomBytes(6).toString("hex")}`;
+		try {
+			await writeFile(next, text, { flag: "wx", mode });
+			await chmod(next, mode);
+			await rename(next, path);
+		} catch (error) {
+			await unlink(next).catch(() => {});
+			throw error;
+		}
+	}
+
+	/** The reads and writes of the key files are a read-modify-write: one at a time, so two switches cannot lose the key line. */
+	let keyFileQueue: Promise<unknown> = Promise.resolve();
+	function oneAtATime<T>(task: () => Promise<T>): Promise<T> {
+		const run = keyFileQueue.then(task, task);
+		keyFileQueue = run.catch(() => {});
+		return run;
 	}
 
 	/** Comment lines and the (at most one) key line of a terminal key file; anything else makes the file "not as installed". */
@@ -166,53 +180,55 @@ export function createBoxModule(deps: BoxOpsDeps = {}): OpsModule & {
 				return { ok: true as const };
 			},
 
-			async "box.release"() {
-				await requireBox();
-				await requireFolder();
-				for (const name of [...BOX_KEY_FILES, BOX_TERMINAL_STASH]) {
-					try {
-						// unlink removes a link itself and never follows it
-						await unlink(join(sshDir, name));
-					} catch (error) {
-						if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-							throw new NeoError(
-								"UNAVAILABLE",
-								"A key file could not be removed",
-							);
+			"box.release": () =>
+				oneAtATime(async () => {
+					await requireBox();
+					await requireFolder();
+					for (const name of [...BOX_KEY_FILES, BOX_TERMINAL_STASH]) {
+						try {
+							// unlink removes a link itself and never follows it
+							await unlink(join(sshDir, name));
+						} catch (error) {
+							if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+								throw new NeoError(
+									"UNAVAILABLE",
+									"A key file could not be removed",
+								);
+						}
 					}
-				}
-				return { ok: true as const };
-			},
-
-			async "box.terminal.set"(args) {
-				await requireBox();
-				await requireFolder();
-				const live = split(await readKeyFile("terminal.keys"));
-				const kept = split(await readKeyFile(BOX_TERMINAL_STASH));
-				if (!args.enabled) {
-					// The key is kept aside first: a stop in between leaves it in both files (on), never in neither.
-					if (live.keys.length === 0) return { ok: true as const };
-					await putKeyFile(BOX_TERMINAL_STASH, joined(live.keys), 0o600);
-					await putKeyFile("terminal.keys", joined(live.comments), 0o644);
 					return { ok: true as const };
-				}
-				if (live.keys.length > 0) {
+				}),
+
+			"box.terminal.set": (args) =>
+				oneAtATime(async () => {
+					await requireBox();
+					await requireFolder();
+					const live = split(await readKeyFile("terminal.keys"));
+					const kept = split(await readKeyFile(BOX_TERMINAL_STASH));
+					if (!args.enabled) {
+						// The key is kept aside first: a stop in between leaves it in both files (on), never in neither.
+						if (live.keys.length === 0) return { ok: true as const };
+						await putKeyFile(BOX_TERMINAL_STASH, joined(live.keys), 0o600);
+						await putKeyFile("terminal.keys", joined(live.comments), 0o644);
+						return { ok: true as const };
+					}
+					if (live.keys.length > 0) {
+						await unlink(join(sshDir, BOX_TERMINAL_STASH)).catch(() => {});
+						return { ok: true as const };
+					}
+					if (kept.keys.length === 0)
+						throw new NeoError(
+							"UNAVAILABLE",
+							"This box has no terminal key to switch on. Add the box again to get one",
+						);
+					await putKeyFile(
+						"terminal.keys",
+						joined([...live.comments, ...kept.keys]),
+						0o644,
+					);
 					await unlink(join(sshDir, BOX_TERMINAL_STASH)).catch(() => {});
 					return { ok: true as const };
-				}
-				if (kept.keys.length === 0)
-					throw new NeoError(
-						"UNAVAILABLE",
-						"This box has no terminal key to switch on. Add the box again to get one",
-					);
-				await putKeyFile(
-					"terminal.keys",
-					joined([...live.comments, ...kept.keys]),
-					0o644,
-				);
-				await unlink(join(sshDir, BOX_TERMINAL_STASH)).catch(() => {});
-				return { ok: true as const };
-			},
+				}),
 		},
 	};
 }
