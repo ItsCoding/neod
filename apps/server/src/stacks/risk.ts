@@ -992,15 +992,33 @@ export interface HomeRef {
 	service: string | null;
 	what: string;
 	raw: string;
-	/** The path as Docker will read it (relative paths resolved, `..` gone). */
+	/**
+	 * The path the verdict is about: as Docker will read it (relative paths resolved, `..` gone) when that is in a home
+	 * folder, otherwise the real path the written one leads to through a link (see `real`).
+	 */
 	path: string;
+	/** Set when the written path is outside a home folder but a link on the way leads into one: the real path (= `path`). */
+	real: string | null;
 	/** A bind mount of a service (it may write), not a build input or a file. */
 	mount: boolean;
 }
 
 /**
- * Every host path of the model that is in a home folder (below `folder`, the folder itself, or another user's home), as
- * written. Nothing is looked at on disk here: the server asks the file helper for each, the job uses what it was told.
+ * A real path under the name `/home` has for this process: where `/home` is itself a link (`/var/home`, a Mac's
+ * `/System/Volumes/Data/home`), the real path of a link into it starts with the target, and is written `/home/…` again.
+ */
+function underHome(real: string): string {
+	const home = realPath("/home");
+	if (home === "/home") return real;
+	if (real === home) return "/home";
+	return real.startsWith(`${home}/`) ? `/home${real.slice(home.length)}` : real;
+}
+
+/**
+ * Every host path of the model that is in a home folder (below `folder`, the folder itself, or another user's home): as
+ * written, or, when the written path is elsewhere, as its real path (a link `/srv/x -> /home/user` is the home, not /srv).
+ * The real path is read the way the panel mounts' is (`realPath`, which follows a link by hand even where this process
+ * cannot see the target, as /home is shut out); a link that is in /home itself is for the file helper's verdict to find.
  */
 export function homeRefsOf(
 	model: ComposeModel,
@@ -1012,14 +1030,19 @@ export function homeRefsOf(
 		const path = plainPath(
 			isAbsolute(ref.raw) ? ref.raw : resolve(ref.base, ref.raw),
 		);
-		if (homeClass(folder, path) === null) continue;
-		out.push({
+		const base = {
 			service: ref.service,
 			what: ref.what,
 			raw: ref.raw,
-			path,
 			mount: ref.mount,
-		});
+		};
+		if (homeClass(folder, path) !== null) {
+			out.push({ ...base, path, real: null });
+			continue;
+		}
+		const real = underHome(plainPath(realPath(path)));
+		if (real !== path && homeClass(folder, real) !== null)
+			out.push({ ...base, path: real, real });
 	}
 	return out;
 }

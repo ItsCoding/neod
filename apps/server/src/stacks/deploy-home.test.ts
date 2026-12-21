@@ -156,6 +156,71 @@ describe("a compose file that binds a folder of the home", () => {
 		expect(view?.state).toBe("succeeded");
 	});
 
+	describe("through a link from outside /home", () => {
+		const link = (name: string, target: string) => {
+			symlinkSync(target, inRoot(name));
+			return inRoot(name);
+		};
+
+		test("a link to a subfolder of the home is deployed as a home bind", async () => {
+			await make("linkok", compose(link("to-pics", `${HOME}/Pictures`)));
+			const { view } = await deploy("linkok", ["bind_outside_roots"]);
+			expect(view?.state).toBe("succeeded");
+		});
+
+		test.each([
+			["the home itself", HOME, /home folder itself/],
+			["a dot folder", `${HOME}/.ssh`, /dot/],
+			["another user's home", "/home/other/Pictures", /another/],
+		])(
+			"a link to %s is refused, not an acknowledgement",
+			async (_why, target, reason) => {
+				await make("linkbad", compose(link("to-x", target)));
+				const { view } = await deploy("linkbad", ["bind_outside_roots"]);
+				expect(view?.state).toBe("failed");
+				expect(view?.message).toMatch(reason);
+				expect(await h.host.docker.containers({ project: "linkbad" })).toEqual(
+					[],
+				);
+			},
+		);
+
+		test("a path below a link to the home that names a dot folder is refused", async () => {
+			link("to-home", HOME);
+			await make("linkbad2", compose(`${inRoot("to-home")}/.ssh`));
+			const { view } = await deploy("linkbad2", ["bind_outside_roots"]);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(/dot/);
+		});
+
+		test.each([
+			["a subfolder", `${HOME}/Pictures`],
+			["the home itself", HOME],
+			["a dot folder", `${HOME}/.ssh`],
+		])(
+			"with the file helper down, a link to %s is refused",
+			async (_why, target) => {
+				await h.close();
+				h = stackHarness({ homeBinds: binds(HOME, true) });
+				await make("linkdown", compose(link("to-y", target)));
+				const { view } = await deploy("linkdown", ["bind_outside_roots"]);
+				expect(view?.state).toBe("failed");
+				expect(view?.message).toMatch(/cannot be looked at/);
+				expect(await h.host.docker.containers({ project: "linkdown" })).toEqual(
+					[],
+				);
+			},
+		);
+
+		test("with the file helper down, a link that leads elsewhere deploys as before", async () => {
+			await h.close();
+			h = stackHarness({ homeBinds: binds(HOME, true) });
+			await make("linkelse", compose(link("to-srv", "/srv/data/media")));
+			const { view } = await deploy("linkelse", ["bind_outside_roots"]);
+			expect(view?.state).toBe("succeeded");
+		});
+	});
+
 	test("the preview says the same before anything is deployed", async () => {
 		const check = await h.service.validate({
 			name: "preview",

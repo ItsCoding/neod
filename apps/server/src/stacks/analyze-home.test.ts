@@ -1,7 +1,10 @@
 // The compose analysis of a bind in the login user's home folder: judged by the verdicts the server got from the file helper.
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
-import { describe, expect, test } from "vitest";
-import { analyzeCompose } from "./analyze.js";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { analyzeCompose, homeDownIssues } from "./analyze.js";
 import type { HomeReport } from "./home-binds.js";
 
 const DIR = "/srv/stacks/photos";
@@ -81,6 +84,8 @@ describe("analyzeCompose with a home folder report", () => {
 		const check = run(model(`${HOME}/Pictures`), report({}));
 		expect(check.ok).toBe(false);
 		expect(check.issues[0]?.message).toContain("was not looked at");
+		// a git stack's own file is read inside the deploy: the text says what to do instead
+		expect(check.issues[0]?.message).toContain("panel mount");
 	});
 
 	test("a `..` path is read as Docker reads it: the verdict of the resolved folder counts", () => {
@@ -113,6 +118,78 @@ describe("analyzeCompose with a home folder report", () => {
 		const check = run(model("/srv/data/photos"), report({}));
 		expect(check.ok).toBe(true);
 		expect(check.issues).toEqual([]);
+	});
+
+	describe("a bind outside /home that is a link into it", () => {
+		let dir = "";
+		beforeEach(() => {
+			dir = realpathSync(mkdtempSync(join(tmpdir(), "neo-analyze-home-")));
+			// the targets do not exist for this process (/home is shut out for neod): the link is followed by hand
+			symlinkSync(HOME, join(dir, "home-link"));
+			symlinkSync(`${HOME}/.ssh`, join(dir, "dot-link"));
+			symlinkSync(`${HOME}/Pictures`, join(dir, "pics-link"));
+		});
+		afterEach(() => rmSync(dir, { recursive: true, force: true }));
+		const dirs = () => ({ root: DIR, base: DIR });
+
+		test("is judged by its real path: the verdict of the home folder's subfolder lets it pass", () => {
+			const m = model(join(dir, "pics-link"));
+			const check = run(m, report({ [`${HOME}/Pictures`]: ok }));
+			expect(check.issues).toEqual([]);
+			expect(check.ok).toBe(true);
+		});
+
+		test.each([
+			["the home folder itself", "home-link", /home folder itself/],
+			["a dot folder", "dot-link", /dot folder/],
+			["a path below the link to the home", "home-link/.ssh", /dot folder/],
+		])(
+			"is refused with the verdict of the real path: %s",
+			(_why, link, reason) => {
+				const verdicts = {
+					[HOME]: {
+						problem: "the home folder itself cannot be used",
+						exists: true,
+					},
+					[`${HOME}/.ssh`]: {
+						problem: "a dot folder is not used",
+						exists: false,
+					},
+				};
+				const check = run(model(join(dir, link)), report(verdicts));
+				expect(check.ok).toBe(false);
+				expect(check.issues[0]).toMatchObject({ code: "refused-path" });
+				expect(check.issues[0]?.message).toMatch(reason);
+				expect(check.issues[0]?.message).toContain("a link to /home/user");
+			},
+		);
+
+		test("is not looked at: refused, not let through", () => {
+			const check = run(model(join(dir, "pics-link")), report({}));
+			expect(check.ok).toBe(false);
+			expect(check.issues[0]?.message).toContain("was not looked at");
+		});
+
+		test("with no home folder known (the file helper is down) every one is refused", () => {
+			const issues = homeDownIssues(
+				model(
+					join(dir, "pics-link"),
+					join(dir, "home-link"),
+					join(dir, "dot-link"),
+					"/srv/data/photos",
+				),
+				dirs(),
+			);
+			expect(issues).toHaveLength(3);
+			expect(issues.every((i) => i.severity === "error")).toBe(true);
+			expect(issues.every((i) => i.code === "refused-path")).toBe(true);
+		});
+
+		test("a link that leads somewhere else is no home bind", () => {
+			symlinkSync("/srv/data", join(dir, "srv-link"));
+			expect(homeDownIssues(model(join(dir, "srv-link")), dirs())).toEqual([]);
+			expect(run(model(join(dir, "srv-link")), report({})).issues).toEqual([]);
+		});
 	});
 
 	test("without a report nothing changes: the bind is flagged as outside the roots", () => {

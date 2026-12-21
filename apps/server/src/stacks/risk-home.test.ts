@@ -1,6 +1,9 @@
 // A bind of the login user's home folder is a finding of its own ("uses your home folder"), for every bind.
+import { mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { DEFAULT_POLICY, homeRefsOf, type Policy, riskFlags } from "./risk.js";
 
 const DIR = "/srv/stacks/photos";
@@ -121,5 +124,50 @@ describe("homeRefsOf", () => {
 
 	test("a relative path is read from the project folder", () => {
 		expect(homeRefsOf(bind("./data"), DIR, HOME)).toEqual([]);
+	});
+
+	describe("a path outside /home that is a link into it", () => {
+		let dir = "";
+		beforeEach(() => {
+			dir = realpathSync(mkdtempSync(join(tmpdir(), "neo-risk-home-")));
+			symlinkSync(HOME, join(dir, "home-link"));
+			symlinkSync(`${HOME}/.ssh`, join(dir, "dot-link"));
+			symlinkSync(`${HOME}/Pictures`, join(dir, "pics-link"));
+			symlinkSync("/srv/data", join(dir, "srv-link"));
+		});
+		afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+		test("is a home path by its real path; the written one stays for the message", () => {
+			const refs = homeRefsOf(bind(join(dir, "pics-link", "2024")), DIR, HOME);
+			expect(refs).toMatchObject([
+				{
+					raw: join(dir, "pics-link", "2024"),
+					path: `${HOME}/Pictures/2024`,
+					real: `${HOME}/Pictures/2024`,
+					mount: true,
+				},
+			]);
+		});
+
+		test.each([
+			["the home itself", "home-link", HOME],
+			["a dot folder", "dot-link", `${HOME}/.ssh`],
+			[
+				"a dot folder below the link to the home",
+				"home-link/.ssh",
+				`${HOME}/.ssh`,
+			],
+		])("%s is found", (_why, link, path) => {
+			expect(
+				homeRefsOf(bind(join(dir, link)), DIR, HOME).map((r) => r.path),
+			).toEqual([path]);
+		});
+
+		test("a link to somewhere else, and a path that is in /home as written, are as before", () => {
+			expect(homeRefsOf(bind(join(dir, "srv-link")), DIR, HOME)).toEqual([]);
+			expect(homeRefsOf(bind(`${HOME}/Pictures`), DIR, HOME)).toMatchObject([
+				{ path: `${HOME}/Pictures`, real: null },
+			]);
+		});
 	});
 });

@@ -78,6 +78,10 @@ export interface AnalyzeContext {
 	homeDown?: boolean;
 }
 
+/** " (a link to /home/…)" for a path that is outside /home as written and in it as a real path. */
+const via = (ref: { real: string | null }): string =>
+	ref.real ? ` (a link to ${ref.real})` : "";
+
 /** Errors for every host path of the model in /home when the home folder cannot be determined: nothing there is let through. */
 export function homeDownIssues(
 	model: ComposeModel,
@@ -87,7 +91,7 @@ export function homeDownIssues(
 		severity: "error",
 		code: "refused-path",
 		service: ref.service,
-		message: `${ref.what} ${ref.raw} is in a home folder, which cannot be looked at now (the file helper does not answer); try again when it is back`,
+		message: `${ref.what} ${ref.raw}${via(ref)} is in a home folder, which cannot be looked at now (the file helper does not answer); try again when it is back`,
 		line: null,
 	}));
 }
@@ -110,7 +114,7 @@ export function homeIssues(
 				severity,
 				code: "refused-path",
 				service: ref.service,
-				message: `${ref.what} ${ref.raw} ${message}`,
+				message: `${ref.what} ${ref.raw}${via(ref)} ${message}`,
 				line: null,
 			});
 		if (!verdict)
