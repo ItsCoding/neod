@@ -941,6 +941,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				stoppedAt: null,
 				cpuPercent: null,
 				memoryUsedMiB: null,
+				box: "local",
+				offline: false,
 				arch: spec.arch,
 				machineType: spec.arch === "x86_64" ? "q35" : "virt",
 				cpuModel: spec.accel === "kvm" ? "host-passthrough" : "max",

@@ -1,6 +1,7 @@
 import type { Duplex, Readable, Writable } from "node:stream";
 import type {
 	BootDevice,
+	BoxId,
 	Container,
 	DiskBus,
 	ExportFormat,
@@ -529,6 +530,8 @@ export interface DomainSpec {
 	clipboard: boolean;
 	/** UTC epoch ms */
 	createdAt: number;
+	/** The box the machine is made on; absent or "local" is this server. The drivers of one box ignore it (the composite routes by it). */
+	box?: BoxId;
 }
 
 export interface PoolInfo {

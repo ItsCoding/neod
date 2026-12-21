@@ -1,0 +1,502 @@
+import { z } from "zod";
+import type { AgentOpTable } from "./boxes.js";
+import { NeoErrorCode } from "./errors.js";
+import { BoxId } from "./ids.js";
+import {
+	BootDevice,
+	DiskBus,
+	DiskTarget,
+	DomainName,
+	DriveTarget,
+	HardwarePatch,
+	HardwareResult,
+	ImageRef,
+	IsoName,
+	Keymap,
+	MacAddress,
+	Machine,
+	MachineDetail,
+	MachineUuid,
+	PoolName,
+	PowerAction,
+	Preset,
+	Snapshot,
+	SnapshotName,
+	VideoModel,
+} from "./machines.js";
+import { GuestExecRequest, GuestExecResult, InputEvent } from "./vm-input.js";
+
+// The virtual machine operations of the agent on a second box (second-box phase 2). Every method of the VM driver (packages/host
+// ports.ts) has one; box 1's `RemoteVmDriver` calls them and the agent answers them with the box's own driver (apps/server/src/agent/
+// vm-ops.ts). A name, a pool or a volume is checked against the same schemas as everywhere else, and again by the driver. Nothing here
+// takes a path of the other side: a file is always streamed. `setNasPools` and the NAS pools stay on box 1 (phase 5).
+
+const HOUR_MS = 3_600_000;
+/** Hours-long work: clones and copies of big images, a snapshot with memory. */
+const LONG_MS = 6 * HOUR_MS;
+const SHORT_ACTION_MS = 120_000;
+
+const count = z.number().int().min(0);
+const Bytes = z
+	.number()
+	.int()
+	.min(0)
+	.max(2 ** 50);
+const Volume = IsoName;
+
+/** The files of a pool: the NAS pools stay on box 1 until phase 5, so the agent answers them with an error and never reads them. */
+const Pool = PoolName;
+
+const Name = z.strictObject({ name: DomainName });
+const Nothing = z.null();
+
+export const VmCapabilitiesWire = z.object({
+	arch: z.enum(["x86_64", "aarch64"]),
+	accel: z.enum(["kvm", "tcg"]),
+	libvirtVersion: z.string().max(100),
+	qemuVersion: z.string().max(100),
+	hostThreads: count,
+	hostMemoryMiB: count,
+	bridges: z.array(z.string().max(40)).max(64),
+	natAvailable: z.boolean(),
+	presets: z.array(Preset).max(8),
+	secureBoot: z.boolean(),
+	tpmLiveSnapshots: z.boolean(),
+});
+
+export const PoolInfoWire = z.object({
+	name: z.string().max(100),
+	path: z.string().max(500),
+	active: z.boolean(),
+	capacityBytes: count,
+	allocationBytes: count,
+	availableBytes: count,
+});
+
+export const VolumeInfoWire = z.object({
+	name: z.string().max(300),
+	path: z.string().max(600),
+	format: z.string().max(40),
+	capacityBytes: count,
+	allocationBytes: count,
+	mtime: z.number().nullable(),
+});
+
+export const DomainStatsWire = z.object({
+	name: DomainName,
+	uuid: z.string().max(64),
+	state: z.number().int(),
+	at: z.number(),
+	cpuTimeNs: z.number(),
+	vcpus: count,
+	balloonCurrentKiB: z.number().nullable(),
+	balloonAvailableKiB: z.number().nullable(),
+	balloonUnusedKiB: z.number().nullable(),
+	blockRdBytes: z.number(),
+	blockWrBytes: z.number(),
+	netRxBytes: z.number(),
+	netTxBytes: z.number(),
+});
+
+/** The only NVRAM template a definition may name: a UEFI variable file libvirt keeps (a clone's boot entries come from the source's). */
+export const NVRAM_TEMPLATE_PATH =
+	/^\/var\/lib\/libvirt\/qemu\/nvram\/[A-Za-z0-9._-]{1,200}_VARS\.qcow2$/;
+
+export const DomainSpecWire = z.strictObject({
+	name: DomainName,
+	uuid: MachineUuid,
+	title: z.string().max(200).nullable(),
+	arch: z.enum(["x86_64", "aarch64"]),
+	accel: z.enum(["kvm", "tcg"]),
+	preset: Preset,
+	vcpus: z.number().int().min(1).max(4096),
+	memoryMiB: z
+		.number()
+		.int()
+		.min(1)
+		.max(2 ** 24),
+	maxMemoryMiB: z
+		.number()
+		.int()
+		.min(1)
+		.max(2 ** 24),
+	firmware: z.discriminatedUnion("kind", [
+		z.strictObject({ kind: z.literal("bios") }),
+		z.strictObject({
+			kind: z.literal("uefi"),
+			secureBoot: z.boolean(),
+			nvramTemplate: z.string().regex(NVRAM_TEMPLATE_PATH).optional(),
+		}),
+	]),
+	tpm: z.boolean(),
+	disks: z
+		.array(
+			z.strictObject({
+				target: DriveTarget,
+				bus: DiskBus,
+				pool: z.literal("neo-vms"),
+				volume: Volume,
+				format: z.enum(["qcow2", "raw"]),
+			}),
+		)
+		.max(32),
+	cdroms: z
+		.array(z.strictObject({ target: DriveTarget, image: ImageRef.nullable() }))
+		.max(8),
+	nics: z
+		.array(
+			z.strictObject({
+				mac: MacAddress,
+				model: z.enum(["virtio", "e1000e"]),
+				source: z.discriminatedUnion("kind", [
+					z.strictObject({
+						kind: z.literal("bridge"),
+						bridge: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$/),
+					}),
+					z.strictObject({ kind: z.literal("nat") }),
+				]),
+			}),
+		)
+		.max(8),
+	keymap: Keymap,
+	video: VideoModel,
+	bootOrder: z.array(BootDevice).max(3),
+	clipboard: z.boolean(),
+	createdAt: z.number().int().min(0),
+	box: BoxId.optional(),
+});
+
+/** What the driver's `watch` tells: pushed on the control session as the event `vm.event`. */
+export const VmEventWire = z.discriminatedUnion("type", [
+	z.strictObject({
+		type: z.literal("domain"),
+		name: z.string().max(200),
+		event: z.string().max(100),
+		detail: z.string().max(300),
+		at: z.number(),
+	}),
+	z.strictObject({ type: z.literal("resync") }),
+	z.strictObject({
+		type: z.literal("notice"),
+		name: z.string().max(200),
+		code: z.string().max(100),
+		message: z.string().max(500),
+	}),
+]);
+export const VM_EVENT_TOPIC = "vm.event";
+
+const Safety = z.discriminatedUnion("ok", [
+	z.strictObject({ ok: z.literal(true) }),
+	z.strictObject({
+		ok: z.literal(false),
+		reason: z.string().max(500),
+		leftover: z.boolean().optional(),
+		leftoverId: z.string().max(100).optional(),
+	}),
+]);
+
+const VolumeRef = z.strictObject({ pool: Pool, name: Volume });
+const Xml = z
+	.string()
+	.min(1)
+	.max(256 * 1024);
+
+/**
+ * The line after the bytes of a write (`vm.volume.write`, `vm.guest.write`): the bytes arrived and were written, or why not. The
+ * agent only sends it once exactly the announced number of bytes has come in; it never repeats anything the other side sent.
+ */
+export const VmWriteDone = z.union([
+	z.strictObject({ done: z.literal(true) }),
+	z.strictObject({
+		failed: z.strictObject({
+			code: NeoErrorCode,
+			message: z.string().max(500),
+		}),
+	}),
+]);
+export type VmWriteDone = z.infer<typeof VmWriteDone>;
+
+/** The progress line of a copy: percent, or the single mark that the copy point of a backup is fixed. */
+export const VmProgressWire = z.union([
+	z.strictObject({ percent: z.number().min(0).max(100) }),
+	z.strictObject({ begun: z.literal(true) }),
+]);
+export type VmProgressWire = z.infer<typeof VmProgressWire>;
+
+export const VM_OPS = {
+	"vm.capabilities": { args: z.strictObject({}), result: VmCapabilitiesWire },
+	"vm.list": { args: z.strictObject({}), result: z.array(Machine).max(2000) },
+	"vm.get": { args: Name, result: MachineDetail.nullable() },
+	"vm.power": {
+		args: z.strictObject({ name: DomainName, action: PowerAction }),
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.define": {
+		args: z.strictObject({ spec: DomainSpecWire }),
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.delete": {
+		args: z.strictObject({ name: DomainName, deleteDisks: z.boolean() }),
+		result: Nothing,
+		timeoutMs: 600_000,
+	},
+	"vm.dumpxml": { args: Name, result: z.strictObject({ xml: Xml }) },
+	"vm.definexml": {
+		args: z.strictObject({ xml: Xml, mode: z.enum(["create", "replace"]) }),
+		result: z.strictObject({ name: DomainName, uuid: MachineUuid }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.nvram.materialize": {
+		args: Name,
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.title": {
+		args: z.strictObject({
+			name: DomainName,
+			title: z.string().max(200).nullable(),
+		}),
+		result: Nothing,
+	},
+	"vm.retire": {
+		args: Name,
+		result: z.strictObject({ xml: Xml }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.pools": {
+		args: z.strictObject({ refresh: z.boolean().optional() }),
+		result: z.array(PoolInfoWire).max(64),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.volumes": {
+		args: z.strictObject({ pool: Pool, refresh: z.boolean().optional() }),
+		result: z.array(VolumeInfoWire).max(5000),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.volume.create": {
+		args: z.strictObject({
+			pool: Pool,
+			name: Volume,
+			capacityBytes: Bytes,
+			format: z.enum(["qcow2", "raw"]),
+		}),
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.volume.delete": {
+		args: VolumeRef,
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.volume.resize": {
+		args: z.strictObject({ pool: Pool, name: Volume, capacityBytes: Bytes }),
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.volume.clone": {
+		args: z.strictObject({ pool: Pool, from: Volume, to: Volume }),
+		result: Nothing,
+		mode: "call",
+		progress: VmProgressWire,
+		timeoutMs: LONG_MS,
+	},
+	"vm.volume.convert": {
+		args: z.strictObject({
+			from: z.strictObject({ pool: Pool, volume: Volume }),
+			to: z.strictObject({
+				pool: Pool,
+				volume: Volume,
+				format: z.enum(["qcow2", "raw"]),
+			}),
+		}),
+		result: Nothing,
+		mode: "call",
+		progress: VmProgressWire,
+		timeoutMs: LONG_MS,
+	},
+	// The bytes of a volume's file: the answer says how many, and that many bytes follow.
+	"vm.volume.read": {
+		args: VolumeRef,
+		result: z.strictObject({ bytes: Bytes }),
+		mode: "stream",
+	},
+	// `bytes` bytes follow the answer and are written into the volume, which exists and is large enough.
+	"vm.volume.write": {
+		args: z.strictObject({ pool: Pool, name: Volume, bytes: Bytes }),
+		result: Nothing,
+		mode: "stream",
+	},
+	"vm.backup.disk": {
+		args: z.strictObject({
+			name: DomainName,
+			target: DiskTarget,
+			id: z.string().min(1).max(64),
+			quiesce: z.boolean(),
+			scratchDir: z.string().min(1).max(500),
+		}),
+		result: z.strictObject({
+			file: z.string().max(600),
+			format: z.literal("qcow2"),
+			bytes: Bytes,
+			quiesced: z.boolean(),
+		}),
+		mode: "call",
+		progress: VmProgressWire,
+		timeoutMs: LONG_MS,
+	},
+	"vm.hardware.update": {
+		args: z.strictObject({ name: DomainName, patch: HardwarePatch }),
+		result: HardwareResult,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.disk.expand": {
+		args: z.strictObject({
+			name: DomainName,
+			target: DiskTarget,
+			newBytes: Bytes,
+		}),
+		result: Nothing,
+		mode: "call",
+		timeoutMs: 600_000,
+	},
+	"vm.disk.add": {
+		args: z.strictObject({ name: DomainName, sizeBytes: Bytes, bus: DiskBus }),
+		result: z.strictObject({ target: z.string().max(40) }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.cdrom.set": {
+		args: z.strictObject({
+			name: DomainName,
+			target: DriveTarget.nullable(),
+			image: ImageRef.nullable(),
+		}),
+		result: Nothing,
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	"vm.safety.support": { args: Name, result: Safety },
+	"vm.safety.snapshot": {
+		args: z.strictObject({ name: DomainName, id: z.string().min(1).max(64) }),
+		result: z.strictObject({
+			id: z.string().max(64),
+			overlays: z.array(z.string().max(600)).max(32),
+			savedXml: Xml,
+		}),
+		mode: "call",
+		timeoutMs: 600_000,
+	},
+	"vm.safety.revert": {
+		args: z.strictObject({
+			name: DomainName,
+			id: z.string().min(1).max(64),
+			savedXml: Xml,
+		}),
+		result: Nothing,
+		mode: "call",
+		timeoutMs: 600_000,
+	},
+	"vm.safety.release": {
+		args: z.strictObject({ name: DomainName, id: z.string().min(1).max(64) }),
+		result: Nothing,
+		mode: "call",
+		timeoutMs: LONG_MS,
+	},
+	"vm.snapshots": { args: Name, result: z.array(Snapshot).max(500) },
+	"vm.snapshot.create": {
+		args: z.strictObject({
+			name: DomainName,
+			snapshot: SnapshotName,
+			description: z.string().max(2000),
+			memory: z.boolean(),
+		}),
+		result: Snapshot,
+		mode: "call",
+		timeoutMs: LONG_MS,
+	},
+	"vm.snapshot.revert": {
+		args: z.strictObject({ name: DomainName, snapshot: SnapshotName }),
+		result: Nothing,
+		mode: "call",
+		timeoutMs: LONG_MS,
+	},
+	"vm.snapshot.delete": {
+		args: z.strictObject({ name: DomainName, snapshot: SnapshotName }),
+		result: Nothing,
+		mode: "call",
+		timeoutMs: LONG_MS,
+	},
+	"vm.stats": {
+		args: z.strictObject({}),
+		result: z.array(DomainStatsWire).max(2000),
+	},
+	"vm.address": {
+		args: Name,
+		result: z
+			.strictObject({
+				ip: z.string().max(64),
+				source: z.enum(["agent", "lease", "arp"]),
+			})
+			.nullable(),
+	},
+	"vm.agentinfo": {
+		args: Name,
+		result: z.array(z.string().max(200)).max(200).nullable(),
+	},
+	// The screen's RFB socket as bytes both ways (what the console bridge on box 1 hands to a viewer).
+	"vm.console": { args: Name, result: Nothing, mode: "stream" },
+	// The PNG of the screen follows the answer.
+	"vm.screenshot": {
+		args: Name,
+		result: z.strictObject({ bytes: Bytes }),
+		mode: "stream",
+	},
+	"vm.input": {
+		args: z.strictObject({
+			name: DomainName,
+			events: z.array(InputEvent).max(2000),
+		}),
+		result: Nothing,
+		mode: "call",
+		timeoutMs: 600_000,
+	},
+	"vm.screensize": {
+		args: Name,
+		result: z.strictObject({ width: count, height: count }),
+	},
+	"vm.guest.exec": {
+		args: z.strictObject({ name: DomainName, request: GuestExecRequest }),
+		result: GuestExecResult,
+		mode: "call",
+		timeoutMs: 900_000,
+	},
+	"vm.guest.read": {
+		args: z.strictObject({
+			name: DomainName,
+			path: z.string().min(1).max(4096),
+			maxBytes: z
+				.number()
+				.int()
+				.min(1)
+				.max(16 * 1024 * 1024),
+		}),
+		result: z.strictObject({ bytes: Bytes }),
+		mode: "stream",
+	},
+	"vm.guest.write": {
+		args: z.strictObject({
+			name: DomainName,
+			path: z.string().min(1).max(4096),
+			bytes: z
+				.number()
+				.int()
+				.min(0)
+				.max(16 * 1024 * 1024),
+			mode: z.number().int().min(0).max(0o7777).optional(),
+		}),
+		result: Nothing,
+		mode: "stream",
+	},
+} as const satisfies AgentOpTable;
+
+export type VmOp = keyof typeof VM_OPS;

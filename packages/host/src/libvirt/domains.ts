@@ -153,6 +153,8 @@ export function toMachine(data: DomainSnapshotData): Machine {
 		stoppedAt: null,
 		cpuPercent: null,
 		memoryUsedMiB: null,
+		box: "local",
+		offline: false,
 	};
 }
 

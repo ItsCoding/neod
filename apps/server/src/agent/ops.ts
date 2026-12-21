@@ -8,6 +8,7 @@ import {
 	totalmem,
 	uptime,
 } from "node:os";
+import type { VmDriver } from "@neo/host";
 import {
 	AGENT_HELPER_OPS,
 	AGENT_OPS,
@@ -17,6 +18,7 @@ import {
 } from "@neo/shared";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentContext, AgentOps } from "./session.js";
+import { createVmHandlers, vmEvents } from "./vm-ops.js";
 
 // The operations the agent answers (the table is `AGENT_OPS` in @neo/shared). In this milestone: who the box is, a ping, and a
 // gate to neo-helper with an allow-list that is empty until an operation needs it.
@@ -131,6 +133,8 @@ export interface AgentDeps {
 	release?: ReleaseOpsDeps;
 	/** `NEO_LOGIN_USER` of this box (the account box 1's terminal key opens); null when it is not known. */
 	loginUser?: () => Promise<string | null>;
+	/** The box's own VM driver: what the `vm.*` operations ask. Without it they answer UNAVAILABLE. */
+	vm?: VmDriver;
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -146,7 +150,9 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 	};
 	return {
 		defs: AGENT_OPS,
+		events: vmEvents(deps.vm),
 		handlers: {
+			...createVmHandlers(deps.vm),
 			"release.put": async (args, ctx) =>
 				releases ? await releases.put(args, ctx) : noReleases(),
 			"release.apply": async (args, ctx) =>

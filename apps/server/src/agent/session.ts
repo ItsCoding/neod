@@ -60,9 +60,17 @@ export type AgentHandlers<T extends AgentOpTable> = {
 	[K in keyof T]: HandlerOf<T[K]>;
 };
 
+/** What the agent pushes on a control session without being asked (the events of the VM driver). */
+export interface AgentEvents {
+	/** Starts pushing; the returned function stops it. `push` is called with a topic and the data of one event. */
+	subscribe(push: (topic: string, data: unknown) => void): () => void;
+}
+
 export interface AgentOps<T extends AgentOpTable> {
 	defs: T;
 	handlers: AgentHandlers<T>;
+	/** Pushed on every control session for as long as it lasts. */
+	events?: AgentEvents | null;
 }
 
 export interface AgentSessionOptions<T extends AgentOpTable = AgentOpTable> {
@@ -198,10 +206,32 @@ export async function runAgentSession<T extends AgentOpTable>(
 
 	async function control(): Promise<AgentSessionEnd> {
 		const open = new Map<number, AbortController>();
+		const idleMs = o.idleMs ?? AGENT_IDLE_MS;
+		// events the agent pushes on its own (the machines of this box): checked against the line schema and the size limit like any line
+		let unsubscribe: (() => void) | undefined;
+		try {
+			unsubscribe = o.ops.events?.subscribe((topic, data) => {
+				if (topic.length === 0 || topic.length > 64) return;
+				const event = { event: { topic, data: data ?? null } };
+				if (AgentControlOut.safeParse(event).success) send(event);
+			});
+		} catch {
+			log("the events could not be started");
+		}
+		try {
+			return await controlLoop(open, idleMs);
+		} finally {
+			unsubscribe?.();
+		}
+	}
+
+	async function controlLoop(
+		open: Map<number, AbortController>,
+		idleMs: number,
+	): Promise<AgentSessionEnd> {
 		const abortAll = (): void => {
 			for (const controller of open.values()) controller.abort();
 		};
-		const idleMs = o.idleMs ?? AGENT_IDLE_MS;
 		for (;;) {
 			const idle = after(idleMs);
 			let line: string | null | typeof TIMEOUT;

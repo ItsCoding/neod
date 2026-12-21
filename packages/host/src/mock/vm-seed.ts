@@ -103,6 +103,8 @@ function machine(input: {
 				: null,
 		cpuPercent: running ? input.cpuPercent : null,
 		memoryUsedMiB: running ? input.memoryUsedMiB : null,
+		box: "local",
+		offline: false,
 		arch: "x86_64",
 		machineType: "q35",
 		cpuModel: "host-passthrough",

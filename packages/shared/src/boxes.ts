@@ -8,9 +8,11 @@ import { NeoErrorCode } from "./errors.js";
 // what the session is for in its first line (`AgentOpen`). Every line is checked against a schema and a size limit on both sides;
 // an unknown operation, a malformed line or an oversized one ends the session with a reason. A line never echoes what it refused.
 
-/** `local` (this server) or `box-` plus 8 hex digits (an adopted box). */
-export const BoxId = z.string().regex(/^(?:local|box-[0-9a-f]{8})$/);
-export type BoxId = z.infer<typeof BoxId>;
+// BoxId lives in ids.ts (machines.ts needs it, and boxes.ts needs machines.ts through box-vm.ts); it is exported here as well.
+import { VM_OPS } from "./box-vm.js";
+import { BoxId } from "./ids.js";
+
+export { BoxId };
 
 /** The wire protocol number. The format of the core operations never changes without a new one. */
 export const AGENT_PROTOCOL = 1;
@@ -190,14 +192,19 @@ export interface AgentOpDef {
 export type AgentOpTable = Readonly<Record<string, AgentOpDef>>;
 
 /**
- * The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, let go of this box, and the terminal
- * switch (which can only move the key line the installer wrote, see helper/box.ts).
+ * The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, let go of this box, the terminal
+ * switch (which can only move the key line the installer wrote, see helper/box.ts), and what a machine on the box needs from root:
+ * its UEFI variables and TPM state (read and write), the tail of its QEMU log and the header of a disk image.
  */
 export const AGENT_HELPER_OPS: readonly string[] = [
 	"system.reboot",
 	"system.poweroff",
 	"box.release",
 	"box.terminal.set",
+	"vm.firmware.read",
+	"vm.firmware.write",
+	"qemu.log.tail",
+	"qemu-img.info",
 ];
 
 // ---- the release on a box (milestone 4: both boxes on one release) ----
@@ -334,6 +341,8 @@ export const AGENT_OPS = {
 		mode: "call",
 		core: true,
 	},
+	// The virtual machine operations of phase 2 (box-vm.ts); none is core: an older box must not be asked to run machines.
+	...VM_OPS,
 } as const satisfies AgentOpTable;
 
 /** The arguments an operation takes, and the result it gives, as its schemas say. */

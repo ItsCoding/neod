@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ResourceName } from "./ids.js";
+import { BoxId, ResourceName } from "./ids.js";
 import {
 	CONTROL_MESSAGE,
 	DisplayName,
@@ -214,6 +214,10 @@ export const Machine = z.object({
 	stoppedAt: EpochMs.nullable(),
 	cpuPercent: z.number().nullable(),
 	memoryUsedMiB: z.number().nullable(),
+	/** The box the machine lives on ("local" is this server). */
+	box: BoxId.default("local"),
+	/** The box it lives on is away: every field is what was known last, and every action is refused. */
+	offline: z.boolean().default(false),
 });
 export type Machine = z.infer<typeof Machine>;
 
@@ -370,6 +374,8 @@ export const CreateMachineInput = z.object({
 	network: NetworkChoice,
 	mac: MacAddress.optional(),
 	startAfter: z.boolean(),
+	/** The box the machine is made on; absent means this server. */
+	box: BoxId.optional(),
 });
 export type CreateMachineInput = z.infer<typeof CreateMachineInput>;
 

@@ -121,7 +121,12 @@ describe("AgentControlOut", () => {
 
 describe("AGENT_OPS", () => {
 	test("lists the operations of this milestone, core ones marked", () => {
-		expect(Object.keys(AGENT_OPS).sort()).toEqual([
+		// the operations of the first phase; the vm.* ones (phase 2) are in box-vm.ts and none of them is core
+		expect(
+			Object.keys(AGENT_OPS)
+				.filter((op) => !op.startsWith("vm."))
+				.sort(),
+		).toEqual([
 			"box.info",
 			"box.ping",
 			"helper.call",
@@ -131,6 +136,8 @@ describe("AGENT_OPS", () => {
 			"release.status",
 			"terminal.info",
 		]);
+		for (const op of Object.keys(AGENT_OPS))
+			if (op.startsWith("vm.")) expect(isCoreOp(op)).toBe(false);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);
 		expect(isCoreOp("helper.call")).toBe(false);
@@ -143,6 +150,10 @@ describe("AGENT_OPS", () => {
 			"system.poweroff",
 			"box.release",
 			"box.terminal.set",
+			"vm.firmware.read",
+			"vm.firmware.write",
+			"qemu.log.tail",
+			"qemu-img.info",
 		]);
 	});
 
