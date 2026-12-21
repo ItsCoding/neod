@@ -66,3 +66,16 @@ qcow2 does not grow, and a raw scan afterwards (guest/name-scan.sh) reads zeros.
 - The scripted live boot (`run.sh --direct-iso`) boots the ISO's kernel and initrd with `systemd.unit=rescue.target systemd.setenv=SYSTEMD_SULOGIN_FORCE=1`, because the live
   user has no usable login on the serial line; `run.sh --boot-iso` boots through the ISO's own bootloader for the screenshot check.
 - `mkhot.sh` + the HOT CD copy the current scripts over the stick's for quick iterations; those runs are not proof. Proof runs use a stick from `build-all.sh`.
+
+## Preboot encryption proofs: an NVMe disk, a boot without the SATA disk, headscale (plan 2026-12-21, M1)
+
+The unlock environment (initramfs on an unencrypted `/boot`, one LUKS2 volume with the whole system) and the move to a new disk need three more things from the harness:
+
+| Piece | How |
+| ----- | --- |
+| New system disk | `disks.sh fresh nvme` makes a sparse `nvme.qcow2` (`NEO_QEMU_NVME_GIB`, default 240). `run.sh start NAME --nvme FILE` adds it as an NVMe SSD (serial `NEOMOVE000002`, `bootindex=2`; FILE must be under `$NEO_QEMU_CACHE`). `disks.sh save/load/drop` carry it. |
+| Boot from it alone | `run.sh start NAME --no-main --nvme FILE` starts without the SATA disk (`--disk` is not needed). `--vars FILE` uses a variable store of its own (made empty from the template when new): a new file after a run is an NVRAM reset, and the machine boots through the fallback path `EFI/BOOT/BOOTX64.EFI`. `--fwd HOST:GUEST` (repeatable) forwards a port of the guest's own address, e.g. the unlock environment's ssh `2224:2222`. |
+| Tailscale control server | `headscale.sh up` runs headscale (embedded DERP, no outside DERP map or update check, private CA, https) and `client-up` a tailscale test client (kernel tun, `tag:neod-test`) from images pinned by digest, on the Docker network `neo-hs`. `authkey [--tag tag:neod-unlock]` prints only a pre-auth key. The ACL in `$QC/headscale/policy.json` lets only the owner's nodes and the test client reach `tag:neod-unlock` on 443 and 2222. A guest reaches it as `https://neo-headscale:18080` after `10.0.2.2 neo-headscale` in its `/etc/hosts` and the CA from `headscale.sh ca`. The owner's real tailnet is never used. |
+
+Smoke (recorded 2026-12-21): `run.sh start a --sata --disk … --nvme …` and `lsblk` in the guest show `sda` (serial NEOSSD000001, TRAN sata) and `nvme0n1` (NEOMOVE000002, TRAN nvme, 240G); `--no-main --nvme … --vars <new file>` boots the encrypted target to the lock page.
+`spike/` holds the throw-away guest scripts of the preboot spike (`install/preboot/SPIKE.md` has the measured results); nothing in it is run by a test.

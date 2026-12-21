@@ -193,7 +193,7 @@ client_up() {
 	docker run -d --name "$CLIENT" --network "$NET" --hostname neod-test-client \
 		--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun \
 		-v "$HSD/tls/ca.pem:/neo-test-ca.pem:ro" -e SSL_CERT_FILE=/neo-test-ca.pem \
-		-e "TS_AUTHKEY=$key" -e "TS_EXTRA_ARGS=--login-server=https://$HS:$PORT" -e TS_STATE_DIR=/var/lib/tailscale -e TS_HOSTNAME=neod-test-client \
+		-e "TS_AUTHKEY=$key" -e "TS_EXTRA_ARGS=--login-server=https://$HS:$PORT" -e TS_USERSPACE=false -e TS_STATE_DIR=/var/lib/tailscale -e TS_HOSTNAME=neod-test-client \
 		"$TAILSCALE_IMAGE" >/dev/null
 	local t=0
 	until docker exec "$CLIENT" tailscale ip -4 >/dev/null 2>&1; do
