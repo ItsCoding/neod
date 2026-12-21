@@ -373,6 +373,49 @@ describe("pathRefs", () => {
 		expect(JSON.stringify(refs)).not.toMatch(/leaked|s3cr3t/);
 	});
 
+	test("a path is listed only as the whole value, never a piece of a longer one", async () => {
+		seedStack(
+			"whole",
+			"ffffffffffff",
+			[
+				"services:",
+				"  app:",
+				"    environment:",
+				"      - PASS=abc=/srv/leaked-c1",
+				'      - "TOKEN=a b /home/leaked-c2"',
+				"      - K=x,/mnt/neo/leaked-c3",
+				"      - OK=/srv/data/c-env",
+				"    volumes:",
+				"      - /srv/data/c-bind:/data:ro",
+				'      - "/mnt/neo/nas/c-quoted:/q"',
+				"      - /srv/leaked-c4,/srv/leaked-c5:/z",
+				"x-secret: abc=/srv/leaked-c6",
+				"x-other: pass /home/leaked-c7",
+				"",
+			].join("\n"),
+			[
+				"PASS=abc=/srv/leaked-e1",
+				'TOKEN="a b /home/leaked-e2"',
+				"K=x,/mnt/neo/leaked-e3",
+				"SP=pass /srv/leaked-e4",
+				"DIR=/srv/data/x",
+				'DIRQ="/srv/data/y"',
+				"",
+			].join("\n"),
+		);
+		const refs = await pathRefs(deps());
+		const of = (where: string) =>
+			refs
+				.filter((r) => r.where === where && r.key === "whole")
+				.map((r) => r.value)
+				.sort();
+		expect(of("env")).toEqual(["/srv/data/x", "/srv/data/y"]);
+		expect(of("compose")).toEqual(
+			["/mnt/neo/nas/c-quoted", "/srv/data/c-bind", "/srv/data/c-env"].sort(),
+		);
+		expect(JSON.stringify(refs)).not.toMatch(/leaked/);
+	});
+
 	test("an unreadable compose file is reported, a missing one is not", async () => {
 		seedStack("none", "bbbbbbbbbbbb");
 		seedStack("dir", "cccccccccccc");

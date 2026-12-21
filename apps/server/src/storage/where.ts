@@ -77,10 +77,78 @@ const DEFAULT_LEGACY_ROOTS = [
 	ICLOUD_LOCAL_ROOT,
 	TAKEOUT_LOCAL_ROOT,
 ];
-// A path starts where a value does: at the start, after a space, `=`, a quote, `,`, a bracket, or `:-` of `${NAME:-default}`. Inside a
-// word (`abc/srv/def` in a secret's value) it does not, so no fragment of a `.env` value is taken for a folder and shown.
-const TOKEN =
-	/(?<=^|[\s="'`,[({]|:-)(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+/gm;
+// A path in a `.env` or compose text is listed only when it is the WHOLE value of a key (quotes and blanks trimmed, or the default of
+// `${NAME:-default}`) or the whole source of a compose bind (`/srv/x:/data`). Never a piece of a longer value: a secret that holds
+// `=`, `,`, a quote or a space before `/srv` shows nothing of itself.
+const PATH_VALUE = /^(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+$/;
+const DEFAULTED = /^\$\{[^}:]*:-(.*)\}$/;
+const ASSIGNED = /^[A-Za-z_][\w.-]*=(.*)$/;
+const MAPPED = /^["']?[A-Za-z_][\w.-]*["']?:(?:\s+(.*))?$/;
+
+/** A value without its quotes and trailing comment; an unterminated quote gives nothing. */
+function scalarOf(raw: string): string {
+	const v = raw.trim();
+	const q = v[0];
+	if (q === '"' || q === "'" || q === "`") {
+		const end = v.indexOf(q, 1);
+		return end < 0 ? "" : v.slice(1, end).trim();
+	}
+	return v.replace(/\s#.*$/, "").trim();
+}
+
+/** The path a value is, when the whole value is one (`bind`: the source of `source:target[:options]`). */
+function wholePath(raw: string, bind: boolean): string | null {
+	let v = scalarOf(raw);
+	const d = DEFAULTED.exec(v);
+	if (d) v = scalarOf(d[1] ?? "");
+	if (bind) v = v.split(":")[0] ?? "";
+	return PATH_VALUE.test(v) ? v : null;
+}
+
+/** One list entry or flow element: `KEY=value` (an environment entry) or a bind. */
+function entryPath(raw: string): string | null {
+	const u = scalarOf(raw);
+	const a = ASSIGNED.exec(u);
+	return a ? wholePath(a[1] ?? "", false) : wholePath(u, true);
+}
+
+/** The paths of a `.env` text: the whole value of each `KEY=value` line. */
+function envPaths(text: string): string[] {
+	const out: string[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const m = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*=(.*)$/.exec(line);
+		const p = m ? wholePath(m[1] ?? "", false) : null;
+		if (p) out.push(p);
+	}
+	return out;
+}
+
+/** The paths of a compose text: whole values of keys, `KEY=value` entries and bind sources. */
+function composePaths(text: string): string[] {
+	const out: string[] = [];
+	const push = (p: string | null): void => {
+		if (p) out.push(p);
+	};
+	for (const line of text.split(/\r?\n/)) {
+		let l = line.trim();
+		if (l === "" || l.startsWith("#")) continue;
+		const listed = /^-(\s+|$)/.test(l);
+		if (listed) l = l.slice(1).trim();
+		const key = MAPPED.exec(l);
+		if (key) {
+			const v = (key[1] ?? "").trim();
+			if (v.startsWith("[") && v.endsWith("]"))
+				for (const e of v.slice(1, -1).split(",")) push(entryPath(e));
+			else if (v.startsWith("{") && v.endsWith("}"))
+				for (const e of v.slice(1, -1).split(",")) {
+					const kv = MAPPED.exec(e.trim());
+					if (kv) push(wholePath(kv[1] ?? "", false));
+				}
+			else push(wholePath(v, false));
+		} else if (listed) push(entryPath(l));
+	}
+	return out;
+}
 
 const ShareFolder = z.looseObject({
 	mount: MountName,
@@ -530,7 +598,8 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 					broken(user, where, s.name, field);
 				continue;
 			}
-			for (const token of new Set(text.match(TOKEN) ?? []))
+			const paths = where === "env" ? envPaths(text) : composePaths(text);
+			for (const token of new Set(paths))
 				add(user, where, s.name, field, token);
 		}
 	}
