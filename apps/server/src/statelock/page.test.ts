@@ -25,6 +25,12 @@ describe("lockPageHtml", () => {
 		expect(set).toContain("/set-password");
 		expect(set).toContain("Password again");
 		expect(set).toContain("payload.again = again");
+		// the one-time code of the request: a field, sent in the body, and the server's own message for a wrong one is shown
+		expect(set).toContain("One-time code");
+		expect(set).toContain('id="code"');
+		expect(set).toContain("payload.code = code");
+		expect(set).toContain("r.body.message");
+		expect(unlock).not.toContain("One-time code");
 		expect(set).not.toContain("start the system.");
 	});
 	test("no variant loads anything from outside", () => {

@@ -15,6 +15,7 @@ import {
 	isLuks,
 	isReencrypting,
 	mapperExists,
+	readCodeHash,
 	readMode,
 	runCryptsetup,
 	runInplaceEncrypt,
@@ -165,5 +166,22 @@ describe("in-place encryption helpers", () => {
 		expect(await runInplaceEncrypt("p", "/x", join(dir, "absent"))).toBe(
 			"refused",
 		);
+	});
+	test("readCodeHash: only a well-formed sha256:<64 hex> counts", async () => {
+		const f = join(dir, "code.hash");
+		const hash = `sha256:${"ab12".repeat(16)}`;
+		writeFileSync(f, `${hash}\n`);
+		expect(await readCodeHash(f)).toBe(hash);
+		for (const bad of [
+			"",
+			"sha256:abc",
+			`sha256:${"AB12".repeat(16)}`,
+			`md5:${"ab12".repeat(16)}`,
+			`${hash} extra`,
+		]) {
+			writeFileSync(f, `${bad}\n`);
+			expect(await readCodeHash(f), JSON.stringify(bad)).toBeNull();
+		}
+		expect(await readCodeHash(join(dir, "absent"))).toBeNull();
 	});
 });

@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -107,6 +109,73 @@ describe("inplace encrypt: the request on the running system", () => {
 					),
 				),
 		).toEqual([]);
+	});
+
+	describe("the one-time code", () => {
+		const codeOf = (stdout: string): string => {
+			const m = /ONE-TIME CODE: ([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})/.exec(
+				stdout,
+			);
+			expect(m, stdout).not.toBeNull();
+			return `${m?.[1]}${m?.[2]}`;
+		};
+		const containing = (needle: string, ...dirs: string[]) =>
+			spawnSync("grep", ["-rlF", needle, ...dirs], { encoding: "utf8" })
+				.stdout.trim()
+				.split("\n")
+				.filter(Boolean);
+
+		test("is shown once, as 8 letters and digits without look-alikes in two groups, and only its sha256 is in the record", () => {
+			ready();
+			const r = encrypt();
+			expect(r.status, r.stderr).toBe(0);
+			const code = codeOf(r.stdout);
+			expect(code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+			// shown exactly once, in the shape the person types
+			expect(
+				r.stdout.split(`${code.slice(0, 4)}-${code.slice(4)}`),
+			).toHaveLength(2);
+			expect(r.stdout).toContain("shown only this once");
+			expect(h.journal()?.codeHash).toBe(
+				`sha256:${createHash("sha256").update(code).digest("hex")}`,
+			);
+		});
+
+		test("is nowhere else: not in the record, the config, a command line, the stand-ins' stdin, a file of the host or the error output", () => {
+			ready();
+			const r = encrypt();
+			expect(r.status, r.stderr).toBe(0);
+			const code = codeOf(r.stdout);
+			expect(r.stderr).not.toContain(code);
+			expect(containing(code, h.root, h.state)).toEqual([]);
+			expect(
+				containing(`${code.slice(0, 4)}-${code.slice(4)}`, h.root, h.state),
+			).toEqual([]);
+		});
+
+		test("every request makes a new code", () => {
+			ready();
+			const first = codeOf(encrypt().stdout);
+			h.rc(
+				"cryptsetup",
+				`isLuks -- ${h.path(`dev/disk/by-partuuid/${ROOT_PARTUUID}`)}`,
+				1,
+			);
+			const cancelled = h.run(["inplace", "cancel"]);
+			expect(cancelled.status, cancelled.stderr).toBe(0);
+			h.putJournal({ version: 1, step: "split-finished", cleaned: true });
+			const second = encrypt();
+			expect(second.status, second.stderr).toBe(0);
+			expect(codeOf(second.stdout)).not.toBe(first);
+		});
+
+		test("a request that is withdrawn (the images failed) shows no code", () => {
+			ready();
+			h.rc("update-initramfs", "-u -k all", 1, 0);
+			const r = encrypt();
+			expect(r.status).toBe(1);
+			expect(r.stdout).not.toContain("ONE-TIME CODE");
+		});
 	});
 
 	test("installs dropbear-initramfs through the helper when it is not there", () => {
@@ -314,6 +383,66 @@ describe("the encryption in the unlock environment", () => {
 			u.boot();
 			expect(h.exists("run/neo-preboot/mode")).toBe(false);
 			expect(u.journal().step).toBe("encrypt-requested");
+		});
+		describe("the one-time code of the request", () => {
+			const HASH = `sha256:${"0123456789abcdef".repeat(4)}`;
+			const codeFile = () => join(u.runDir, "code.hash");
+			test("its hash is handed to the unlock program next to the mode file: root-only, and the mode never exists without it", () => {
+				setup("encrypt-requested", { codeHash: HASH });
+				expect(u.boot().status).toBe(0);
+				expect(readFileSync(codeFile(), "utf8")).toBe(`${HASH}\n`);
+				expect(statSync(codeFile()).mode & 0o777).toBe(0o600);
+				expect(readFileSync(modeFile(), "utf8")).toBe("set-password\n");
+			});
+			test("a record without a valid hash leaves no file, and the host still waits (the console can set the password); it says so", () => {
+				for (const bad of [
+					undefined,
+					"sha256:abc",
+					`sha256:${"0123456789ABCDEF".repeat(4)}`,
+					`md5:${"0123456789abcdef".repeat(4)}`,
+					`sha256:${"0123456789abcdef".repeat(4)}0`,
+				]) {
+					setup(
+						"encrypt-requested",
+						bad === undefined ? {} : { codeHash: bad },
+					);
+					const r = u.boot();
+					expect(r.status, String(bad)).toBe(0);
+					expect(h.exists("run/neo-preboot/code.hash"), String(bad)).toBe(
+						false,
+					);
+					expect(readFileSync(modeFile(), "utf8")).toBe("set-password\n");
+					expect(r.stderr).toContain("only the console can set the password");
+					h.cleanup();
+				}
+			});
+			test("a stale hash file of an earlier try is removed when the record has none", () => {
+				setup("encrypt-requested");
+				h.put("run/neo-preboot/code.hash", `${HASH}\n`, 0o600);
+				expect(u.boot().status).toBe(0);
+				expect(h.exists("run/neo-preboot/code.hash")).toBe(false);
+			});
+			test("the hash file is gone once the encryption started, and once it was refused", () => {
+				setup("encrypt-requested", { codeHash: HASH });
+				expect(u.boot().status).toBe(0);
+				expect(u.boot("encrypt-run", { input: `${PASSWORD}\n` }).status).toBe(
+					0,
+				);
+				expect(h.exists("run/neo-preboot/code.hash")).toBe(false);
+				h.cleanup();
+				setup("encrypt-requested", { codeHash: HASH });
+				expect(u.boot().status).toBe(0);
+				h.rc("e2fsck", `-fp ${D()}`, 4);
+				expect(u.boot("encrypt-run", { input: `${PASSWORD}\n` }).status).toBe(
+					3,
+				);
+				expect(h.exists("run/neo-preboot/code.hash")).toBe(false);
+			});
+			test("the hash is in the record and never in a log line", () => {
+				setup("encrypt-requested", { codeHash: HASH });
+				const r = u.boot();
+				expect(r.stderr + r.stdout).not.toContain("0123456789abcdef");
+			});
 		});
 		test("another file system UUID: encrypt-refused, no mode", () => {
 			setup();

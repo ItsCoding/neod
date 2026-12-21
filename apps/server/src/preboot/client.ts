@@ -63,16 +63,20 @@ export function connectOpener(path: string = PB_OPEN_SOCKET): OpenerClient {
 				}),
 			};
 		},
-		async setPassword(secret, source) {
+		async setPassword(secret, source, code) {
 			const a = (await exchange(path, {
 				op: "set-password",
 				secret,
 				source,
+				...(code !== undefined && { code }),
 			})) as OpenAnswer | null;
 			if (!a || !RESULTS.includes(a.result)) return { result: "error" };
 			return {
 				result: a.result,
 				...(typeof a.reason === "string" && { reason: a.reason }),
+				...(typeof a.retryAfterS === "number" && {
+					retryAfterS: a.retryAfterS,
+				}),
 			};
 		},
 		async mode() {

@@ -27,3 +27,5 @@ export const PB_REENCRYPT_FILE = `${PB_RUN}/reencrypt.json`;
 export const PB_MODE_FILE = `${PB_RUN}/mode`;
 /** In place only: the script of the encryption's first step, inside the image. It reads the password on stdin. */
 export const PB_INPLACE_SCRIPT = `${PB_IMAGE_DIR}/inplace-boot.sh`;
+/** In place only: `sha256:<hex>` of the one-time code of the encryption request, written next to the mode file by inplace-boot.sh (not a secret, root-only). */
+export const PB_CODE_HASH_FILE = `${PB_RUN}/code.hash`;

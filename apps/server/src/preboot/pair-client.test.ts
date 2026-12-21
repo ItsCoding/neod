@@ -119,4 +119,24 @@ describe("createPairClient set-password and mode", () => {
 		});
 		c.close();
 	});
+
+	test("setPassword carries the one-time code to the opener and brings the wait of a rate limit back", async () => {
+		const seen: Record<string, unknown>[] = [];
+		const sock = await opener((req, s) => {
+			seen.push(req);
+			s.write(
+				`${JSON.stringify({ result: "rate-limited", retryAfterS: 90, id: req.id })}\n`,
+			);
+		});
+		const c = createPairClient(sock, 5000);
+		expect(
+			await c.setPassword({
+				secret: "x",
+				source: "192.168.1.5",
+				code: "K7QM-2XRD",
+			}),
+		).toEqual({ result: "rate-limited", retryAfterS: 90 });
+		expect(seen[0]).toMatchObject({ op: "set-password", code: "K7QM-2XRD" });
+		c.close();
+	});
 });

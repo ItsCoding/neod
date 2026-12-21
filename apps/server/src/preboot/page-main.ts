@@ -32,11 +32,15 @@ function main(): void {
 		tls,
 		forward: (req) => pair.forward(req),
 		status: () => pair.status(),
-		setPassword: async (password, source) => {
-			const r = await pair.setPassword({ secret: password, source });
+		setPassword: async (password, source, code) => {
+			const r = await pair.setPassword({ secret: password, source, code });
 			return {
 				ok: r.result === "opened",
 				busy: r.result === "busy",
+				wrong: r.result === "wrong",
+				...(r.result === "rate-limited" && {
+					retryAfterS: r.retryAfterS ?? 60,
+				}),
 				...(r.reason !== undefined && { reason: r.reason }),
 			};
 		},

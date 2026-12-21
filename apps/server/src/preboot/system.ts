@@ -11,6 +11,7 @@ import { dirname } from "node:path";
 import type { OpenedInfo } from "./opener.js";
 import {
 	PB_ATTEMPTS_FILE,
+	PB_CODE_HASH_FILE,
 	PB_INPLACE_SCRIPT,
 	PB_MAPPER_DEVICE,
 	PB_MODE_FILE,
@@ -131,6 +132,18 @@ export async function readMode(
 			: "unlock";
 	} catch {
 		return "unlock";
+	}
+}
+
+/** The hash of the request's one-time code as the boot script left it (`sha256:<64 hex>`), or null when there is none or it is malformed. */
+export async function readCodeHash(
+	path = PB_CODE_HASH_FILE,
+): Promise<string | null> {
+	try {
+		const text = (await readFile(path, "utf8")).trim();
+		return /^sha256:[0-9a-f]{64}$/.test(text) ? text : null;
+	} catch {
+		return null;
 	}
 }
 

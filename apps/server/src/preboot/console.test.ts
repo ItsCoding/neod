@@ -6,6 +6,7 @@ import {
 	runConsolePrompt,
 	runSetPasswordPrompt,
 	SET_PASSWORD_AGAIN,
+	SET_PASSWORD_CODE_PROMPT,
 	SET_PASSWORD_PROMPT,
 } from "./console.js";
 
@@ -261,6 +262,98 @@ describe("runSetPasswordPrompt", () => {
 		t.type(`${PW}\n`);
 		expect(await done).toBe("failed");
 		expect(t.out()).toContain("Restart the host");
+	});
+	describe("askCode (a network session: the ssh menu)", () => {
+		function codeClient(answers: { result: string; retryAfterS?: number }[]) {
+			const sent: { secret: string; source: string; code?: string }[] = [];
+			const c: OpenerClient = {
+				open: async () => ({ result: "error" }) as never,
+				status: async () => "locked",
+				setPassword: async (secret, source, code) => {
+					sent.push({ secret, source, ...(code !== undefined && { code }) });
+					return (answers.shift() ?? { result: "error" }) as never;
+				},
+			};
+			return { c, sent };
+		}
+		test("asks the code first, never echoes it, and sends it with the password", async () => {
+			const t = fakeTty();
+			const { c, sent } = codeClient([{ result: "opened" }]);
+			const done = runSetPasswordPrompt(t.tty, c, {
+				source: "ssh:192.168.1.5",
+				askCode: true,
+			});
+			await tick();
+			expect(t.out()).toContain(SET_PASSWORD_CODE_PROMPT);
+			t.type("  K7QM-2XRD \n");
+			await tick();
+			t.type(`${PW}\n`);
+			await tick();
+			t.type(`${PW}\n`);
+			expect(await done).toBe("done");
+			expect(sent).toEqual([
+				{ secret: PW, source: "ssh:192.168.1.5", code: "K7QM-2XRD" },
+			]);
+			expect(t.out()).not.toContain("K7QM");
+			expect(t.out()).not.toContain(PW);
+		});
+		test("an empty code is asked again; the console (no askCode) never asks for one", async () => {
+			const t = fakeTty();
+			const { c, sent } = codeClient([{ result: "opened" }]);
+			const done = runSetPasswordPrompt(t.tty, c, { askCode: true });
+			await tick();
+			t.type("\n");
+			await tick();
+			expect(sent).toEqual([]);
+			t.type("K7QM-2XRD\n");
+			await tick();
+			t.type(`${PW}\n`);
+			await tick();
+			t.type(`${PW}\n`);
+			expect(await done).toBe("done");
+			const plain = fakeTty();
+			const p = codeClient([{ result: "opened" }]);
+			const d = runSetPasswordPrompt(plain.tty, p.c);
+			plain.type(`${PW}\n`);
+			await tick();
+			plain.type(`${PW}\n`);
+			expect(await d).toBe("done");
+			expect(plain.out()).not.toContain(SET_PASSWORD_CODE_PROMPT);
+			expect(p.sent).toEqual([{ secret: PW, source: "console" }]);
+		});
+		test("a wrong code asks for the code again and keeps the password pair", async () => {
+			const t = fakeTty();
+			const { c, sent } = codeClient([
+				{ result: "wrong" },
+				{ result: "opened" },
+			]);
+			const done = runSetPasswordPrompt(t.tty, c, { askCode: true });
+			await tick();
+			t.type("AAAA-BBBB\n");
+			await tick();
+			t.type(`${PW}\n`);
+			await tick();
+			t.type(`${PW}\n`);
+			await tick();
+			expect(t.out()).toContain("That code is not right");
+			t.type("K7QM-2XRD\n");
+			expect(await done).toBe("done");
+			expect(sent.map((s) => s.code)).toEqual(["AAAA-BBBB", "K7QM-2XRD"]);
+			expect(sent.map((s) => s.secret)).toEqual([PW, PW]);
+		});
+		test("the network limit ends the prompt and names the wait", async () => {
+			const t = fakeTty();
+			const { c } = codeClient([{ result: "rate-limited", retryAfterS: 600 }]);
+			const done = runSetPasswordPrompt(t.tty, c, { askCode: true });
+			await tick();
+			t.type("AAAA-BBBB\n");
+			await tick();
+			t.type(`${PW}\n`);
+			await tick();
+			t.type(`${PW}\n`);
+			expect(await done).toBe("failed");
+			expect(t.out()).toContain("Wait 600 seconds");
+		});
 	});
 	test("the end of the stream ends the prompt", async () => {
 		const t = fakeTty();

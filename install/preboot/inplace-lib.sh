@@ -270,6 +270,26 @@ cmd_inplace_check() {
 
 ip_now_ms() { printf '%s' $(($(conv_now) * 1000)); }
 
+# The one-time code of an encryption request (docs/encrypt-in-place.md): 8 characters of a 32-letter alphabet without look-alikes (40 bits), made when the
+# owner arms the request on the running host and shown once. Only its SHA-256 goes into the step record; the unlock page and the ssh menu need the code
+# with the new password (the console does not: whoever sits at the keyboard is the owner). The code is never an argument of a command or in the
+# environment: it moves through builtins and pipes only.
+IP_CODE_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+ip_new_code() {
+	local code
+	code="$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc "$IP_CODE_ALPHABET" | cut -c1-8)" || return 1
+	[ "${#code}" -eq 8 ] || return 1
+	printf '%s' "$code"
+}
+# ip_sha256 TEXT: the hex digest (sha256sum on a host, shasum where there is no sha256sum)
+ip_sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		printf '%s' "$1" | sha256sum | cut -d' ' -f1
+	else
+		printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1
+	fi
+}
+
 # update-initramfs for every kernel, and proof that the image GRUB boots carries the in-place script (a build that the hook refused keeps the old
 # image, which would reboot into a normal boot and leave the step waiting forever)
 ip_build_images() {
@@ -443,7 +463,7 @@ ip_encrypt_withdraw() {
 }
 
 cmd_inplace_encrypt() {
-	local ts shrink32=false journal
+	local ts shrink32=false journal code code_hash
 	IP_SUB="encrypt"
 	ip_parse_args encrypt "$@"
 	[ "$IP_ARG_FOR" = encrypt ] || usage
@@ -461,9 +481,12 @@ the rest of the disk in the background (the pass: hours for a big disk; a reboot
 no recovery key and no header backup. Your backups are the safety net: in-place encryption rewrites every block of this disk."
 	ts=off
 	[ ! -s "$(p "$PB_DIR/ts-unlock/tailscaled.state")" ] || ts=host
+	# the one-time code (shown below, once): the record holds its hash only
+	code="$(ip_new_code)" || conv_die "no one-time code could be made (/dev/urandom). Nothing was changed."
+	code_hash="sha256:$(ip_sha256 "$code")"
 	journal="$(ip_journal)"
 	mkdir -p "$(dirname "$journal")"
-	ij_write "$journal" version 1 step encrypt-requested partUuid "$IP_PARTUUID" fsUuid "$IP_FSUUID" bootMiB "$IP_BOOT_MIB" espPartUuid "$IP_ESP_PARTUUID" shrink32 "$shrink32" at "$(ip_now_ms)" ||
+	ij_write "$journal" version 1 step encrypt-requested partUuid "$IP_PARTUUID" fsUuid "$IP_FSUUID" bootMiB "$IP_BOOT_MIB" espPartUuid "$IP_ESP_PARTUUID" shrink32 "$shrink32" codeHash "$code_hash" at "$(ip_now_ms)" ||
 		conv_die "the step record could not be written on the ESP. Nothing was changed."
 	# plaintext on the root, and fine: it holds no secret (layout inplace)
 	if ! (pb_conf_write "$(p "$PB_CONF")" "$IP_PARTUUID" inplace "$ts"); then
@@ -489,8 +512,12 @@ no recovery key and no header backup. Your backups are the safety net: in-place 
 	fi
 	cmd_pin || conv_warn "pin did not move the GRUB default; check  neo-preboot status"
 	conv_say "the encryption is armed. It starts at the next boot."
-	conv_note "reboot when ready: the next boot stops at the unlock page and asks for the new disk password (docs/encrypt-in-place.md). It never reboots by itself."
+	conv_note "reboot when ready: the next boot stops at the unlock page and waits there for the new disk password: an unattended host stays down at that prompt (docs/encrypt-in-place.md). It never reboots by itself."
 	conv_note "the page is served on the address of this host, https, port 443, with the certificate of the panel's name; ssh -t -p $PB_SSH_PORT <user>@<host> and the console ask for it too."
+	printf '\n'
+	conv_say "ONE-TIME CODE: ${code:0:4}-${code:4:4}"
+	conv_note "Write it down now: it is shown only this once and only its hash is kept. The unlock page and the ssh menu ask for it together with the new password;"
+	conv_note "the console at the machine does not. A request that is older than 24 hours is not run: run this command again then (a new code is made)."
 }
 
 # a request that never ran (or was refused): the way back, only while the partition is not LUKS

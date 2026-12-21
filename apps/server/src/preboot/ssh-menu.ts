@@ -81,8 +81,10 @@ export async function runSshMenu(deps: MenuDeps): Promise<number> {
 				return 2;
 			}
 			if (mode === "set-password") {
+				// a session over the network is not the owner at the machine: it needs the one-time code of the request as well
 				const r = await runSetPasswordPrompt(deps.tty, deps.client, {
 					source: sshSource(deps.env),
+					askCode: true,
 				});
 				return r === "done" ? 0 : 1;
 			}

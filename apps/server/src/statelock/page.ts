@@ -121,17 +121,18 @@ const PREBOOT_COMMON_JS = `  var msg = document.getElementById("msg"), go = docu
       function again() { tries++; if (tries > 300) { say("The panel is not answering yet. Reload this page in a minute.", true); return; } setTimeout(poll, 2000); }
     })();
   }
-  function post(path, password, form, field, again) {
+  function post(path, password, form, field, again, code) {
     go.disabled = true; say("Checking...");
     var payload = { password: password };
     if (again !== undefined) payload.again = again;
+    if (code !== undefined) payload.code = code;
     fetch(path, { method: "POST", cache: "no-store", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) })
       .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }, function () { return { status: r.status, body: {} }; }); })
       .then(function (r) {
         field.value = ""; if (form.pw2) form.pw2.value = "";
         if (r.status === 200) { waitForPanel(); return; }
         go.disabled = false;
-        if (r.status === 401) say("Wrong password or recovery key.", true);
+        if (r.status === 401) say(r.body && r.body.message ? r.body.message : "Wrong password or recovery key.", true);
         else if (r.status === 429) { var s = r.body.retryAfterS || 60; go.disabled = true; say("Too many tries. Wait " + s + " seconds.", true); setTimeout(function () { go.disabled = false; say(""); }, s * 1000); }
         else if (r.status === 409) say(r.body && r.body.message ? r.body.message : "Another try is running. Wait a moment.", true);
         else say(r.body && r.body.message ? r.body.message : "Something went wrong.", true);
@@ -163,10 +164,12 @@ ${PREBOOT_COMMON_JS}  form.addEventListener("submit", function (e) {
 
 const PREBOOT_SET_PASSWORD_BODY = `<main>
 <h1>Encrypt this disk</h1>
-<p>Choose the password that opens it after every start. 12 to 512 characters.</p>
+<p>Choose the password that opens it after every start. 12 to 512 characters. The one-time code is the one that <code>neo-preboot inplace encrypt</code> showed when the request was armed.</p>
 <form id="f" autocomplete="off">
-<label for="pw">Password</label>
-<input id="pw" name="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus required minlength="12" maxlength="512">
+<label for="code">One-time code</label>
+<input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required maxlength="16">
+<label for="pw" style="margin-top:12px">Password</label>
+<input id="pw" name="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required minlength="12" maxlength="512">
 <label for="pw2" style="margin-top:12px">Password again</label>
 <input id="pw2" name="pw2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required minlength="12" maxlength="512">
 <button id="go" type="submit">Encrypt this disk</button>
@@ -175,13 +178,14 @@ const PREBOOT_SET_PASSWORD_BODY = `<main>
 </main>
 <script>
 (function () {
-  var form = document.getElementById("f"), pw = document.getElementById("pw"), pw2 = document.getElementById("pw2");
+  var form = document.getElementById("f"), pw = document.getElementById("pw"), pw2 = document.getElementById("pw2"), code = document.getElementById("code");
   form.pw2 = pw2;
 ${PREBOOT_COMMON_JS}  form.addEventListener("submit", function (e) {
     e.preventDefault();
+    if (code.value.replace(/[^A-Za-z0-9]/g, "").length < 4) { say("Enter the one-time code.", true); return; }
     if (pw.value.length < 12 || pw.value.length > 512) { say("The password needs 12 to 512 characters.", true); return; }
     if (pw.value !== pw2.value) { say("The two passwords differ.", true); return; }
-    post("/set-password", pw.value, form, pw, pw2.value);
+    post("/set-password", pw.value, form, pw, pw2.value, code.value);
   });
 })();
 `;

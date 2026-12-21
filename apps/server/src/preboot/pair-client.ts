@@ -21,9 +21,10 @@ export interface PairClient {
 		source: string;
 	}): Promise<{ result: OpenResult; retryAfterS?: number }>;
 	/** set-password mode: the new password of the in-place encryption (the opener accepts one request per boot). */
-	setPassword(req: { secret: string; source: string }): Promise<{
+	setPassword(req: { secret: string; source: string; code?: string }): Promise<{
 		result: OpenResult;
 		reason?: NewPasswordProblem;
+		retryAfterS?: number;
 	}>;
 	status(): Promise<OpenState>;
 	close(): void;
@@ -114,6 +115,9 @@ export function createPairClient(
 			return {
 				result: a.result,
 				...(typeof a.reason === "string" && { reason: a.reason }),
+				...(typeof a.retryAfterS === "number" && {
+					retryAfterS: a.retryAfterS,
+				}),
 			};
 		},
 		async status() {

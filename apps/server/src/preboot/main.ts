@@ -13,6 +13,7 @@ import {
 	isLuks,
 	isReencrypting,
 	mapperExists,
+	readCodeHash,
 	readMode,
 	runCryptsetup,
 	runInplaceEncrypt,
@@ -95,6 +96,8 @@ async function main(): Promise<number> {
 		device: conf.device,
 		mapper: conf.mapper,
 		mode,
+		// set-password: the page and ssh need the one-time code of the request (the boot script left its hash); the console does not
+		codeHash: mode === "set-password" ? await readCodeHash() : null,
 		setPassword: async (password) => {
 			const outcome = await runInplaceEncrypt(password);
 			if (outcome === "ok") return true;

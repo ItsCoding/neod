@@ -367,11 +367,25 @@ ib_encrypt_prepare() {
 	esac
 	if ! ib_is_plain_ext4; then ib_refuse "the partition does not carry the ext4 file system $_fsuuid of the request"; return 0; fi
 	if [ "$_step" = encrypt-requested ] && ! ib_request_fresh; then ib_refuse "$IB_WHY"; return 0; fi
+	# The hash of the one-time code, for the opener (the page and the ssh menu ask for the code, the console does not). Written before the mode file, so
+	# that a mode never exists without it. A record without a valid hash leaves no file: the opener then refuses the page and ssh (fail closed).
+	rm -f "$RUN/code.hash"
+	_ch="$(ib_get codeHash)"
+	_chex="${_ch#sha256:}"
 	(
 		umask 077
+		case "$_ch:${#_chex}" in
+		sha256:*:64)
+			case "$_chex" in
+			*[!0-9a-f]*) ;;
+			*) printf '%s\n' "$_ch" >"$RUN/code.hash" ;;
+			esac
+			;;
+		esac
 		printf 'set-password\n' >"$RUN/mode"
 	)
-	ib_log "this disk waits for its new password (the unlock page, ssh -p 2222 or the console ask for it)"
+	[ -f "$RUN/code.hash" ] || ib_log "the request has no valid one-time code: only the console can set the password (run the command again to make a new request)"
+	ib_log "this disk waits for its new password (the console asks for it; the unlock page and ssh -p 2222 ask for the one-time code too)"
 	return 0
 }
 
@@ -385,6 +399,7 @@ IB_EXIT_REFUSED=3
 # ib_encrypt_refuse REASON: the reason goes to the record (encrypt-refused) and to the console, the password is dropped, the boot goes on plain
 ib_encrypt_refuse() {
 	_pw=""
+	rm -f "$RUN/code.hash"
 	ib_refuse "$1"
 	ib_cleanup
 	return "$IB_EXIT_REFUSED"
@@ -496,6 +511,7 @@ ib_encrypt_run() {
 	)
 	chmod 0600 "$RUN/resume.key"
 	_pw=""
+	rm -f "$RUN/code.hash"
 	ib_cleanup
 	ib_log "the disk is encrypted from here on; the rest of it is encrypted in the background after the start"
 	return 0
