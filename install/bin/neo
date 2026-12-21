@@ -3,6 +3,15 @@
 # root this runs itself as neo; the settings come from the same file as the service.
 set -euo pipefail
 cd /
+# `neo box leave` runs on a box (the second server of a panel): it lets the panel go when the panel cannot be asked to, by deleting the
+# two key files that are its only way in (what the helper operation box.release does). Nothing on this host is stopped.
+if [ "${1:-}" = box ] && [ "${2:-}" = leave ]; then
+	[ "$(id -u)" -eq 0 ] || { echo "neo box leave needs root: sudo neo box leave" >&2; exit 1; }
+	grep -qx "NEO_ROLE=worker" /etc/neo/neo.env 2>/dev/null || { echo "This host is not a box, so there is nothing to leave." >&2; exit 1; }
+	rm -f /etc/neo/ssh/agent.keys /etc/neo/ssh/terminal.keys
+	echo "The panel can no longer reach this host. Nothing here was stopped."
+	exit 0
+fi
 # Unlike the installer's runuser calls this one is NOT wrapped in `setsid --wait`: it is interactive (reset-password and
 # secrets recover read a secret from the terminal), and a child in its own session would not get Ctrl-C from the
 # terminal and would be left running. The child here is neo's own admin code, not the login user's processes.
