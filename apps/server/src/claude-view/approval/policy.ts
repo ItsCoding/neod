@@ -26,7 +26,7 @@ export interface Classification {
 	class: "ordinary" | "critical";
 	reasons: CriticalReason[];
 	readOnly: boolean;
-	/** A read of a path outside the project (a note on the card, no second factor; only writes ask for one). */
+	/** A read of a path outside the project (a note on the card, asks for no confirmation; only writes do). */
 	readsOutside?: boolean;
 }
 
