@@ -10,8 +10,8 @@
 #   gate        decides whether the heavy jobs run (the rule above).
 #   release     builds the arm64 release tarball once (install/release/build.sh); the real-host shards download it.
 #   real-host   the dev target (install/dev-target/up.sh: a privileged Debian 13 container with systemd, libvirt, Docker) and
-#               `vitest run --project integration-real`, split into 12 parts by file (every part starts its own
-#               dev target on its own runner).
+#               `vitest run --project integration-real`, split into shards by file (the count is set in one place, the
+#               step `shards` of the gate job; every shard starts its own dev target on its own runner).
 #   e2e         `pnpm e2e` for the desktop and the phone project, in shards, against the mock host.
 #
 # The real-host tests are written for an arm64 dev target (they install the arm64 release and name its files), so these jobs run
@@ -64,8 +64,24 @@ jobs:
     timeout-minutes: 5
     outputs:
       run: ${{ github.event_name != 'pull_request' || ((github.event.action != 'labeled' || github.event.label.name == 'real-host') && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'real-host'))) }}
+      real_host_shards: ${{ steps.shards.outputs.real_host_shards }}
+      real_host_list: ${{ steps.shards.outputs.real_host_list }}
+      e2e_shards: ${{ steps.shards.outputs.e2e_shards }}
+      e2e_list: ${{ steps.shards.outputs.e2e_list }}
     steps:
       - run: echo "the heavy jobs are wanted for this event"
+      # The ONLY place that says how many shards there are: the matrices, the job names and `--shard=` all read it from here.
+      - id: shards
+        env:
+          REAL_HOST_SHARDS: "12"
+          E2E_SHARDS: "3"
+        run: |
+          {
+            echo "real_host_shards=$REAL_HOST_SHARDS"
+            echo "real_host_list=[$(seq -s, 1 "$REAL_HOST_SHARDS")]"
+            echo "e2e_shards=$E2E_SHARDS"
+            echo "e2e_list=[$(seq -s, 1 "$E2E_SHARDS")]"
+          } >> "$GITHUB_OUTPUT"
 
   release:
     name: Release tarball (arm64)
@@ -95,8 +111,8 @@ jobs:
           if-no-files-found: error
 
   real-host:
-    # The shard count (12) stands in three places: this name, the matrix and `--shard=` below. Change all three together.
-    name: Real host (${{ matrix.shard }}/12)
+    # The shard count comes from the gate job (one place, the step `shards`).
+    name: Real host (${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }})
     needs: [gate, release]
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
@@ -104,7 +120,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: ${{ fromJSON(needs.gate.outputs.real_host_list) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -124,16 +140,28 @@ jobs:
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
       - name: Level the runner with the dev machines
         run: bash install/dev-target/ci-prepare.sh
-      - name: Real-host tests (shard ${{ matrix.shard }}/12)
+      # One test (desktop-forward-auth.spike) drives a real Chromium.
+      - name: Cache the Playwright browsers
+        id: browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install the browser
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Install the browser's system packages
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
+      - name: Real-host tests (shard ${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }})
         run: >
           pnpm exec vitest run --project integration-real
-          --shard=${{ matrix.shard }}/12
+          --shard=${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }}
           --reporter=default --reporter=junit --outputFile.junit=real-host-logs/junit-${{ matrix.shard }}.xml
         env:
           NEO_DEV_TARGET: "1"
           # The release of the release job (same version): global-setup.ts does not build it again.
           NEO_REUSE_RELEASE: "1"
-          NEO_CI: "1"
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
       - name: Collect logs
         if: failure()
@@ -147,7 +175,7 @@ jobs:
           if-no-files-found: ignore
 
   e2e:
-    name: e2e ${{ matrix.project }} (${{ matrix.shard }}/3)
+    name: e2e ${{ matrix.project }} (${{ matrix.shard }}/${{ needs.gate.outputs.e2e_shards }})
     needs: gate
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
@@ -156,7 +184,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [desktop, phone]
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.gate.outputs.e2e_list) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,7 +203,7 @@ jobs:
         if: steps.browsers.outputs.cache-hit == 'true'
         run: pnpm exec playwright install-deps chromium
       # `pnpm e2e` builds the server and the web app, then runs Playwright with the extra arguments.
-      - run: pnpm e2e --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
+      - run: pnpm e2e --project=${{ matrix.project }} --shard=${{ matrix.shard }}/${{ needs.gate.outputs.e2e_shards }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
