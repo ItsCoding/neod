@@ -165,7 +165,7 @@ export {
 	type MockAdvertisedRoutes,
 } from "./mock/tailscale.js";
 export { createMockTerminal } from "./mock/terminal.js";
-export { createMockVm } from "./mock/vm.js";
+export { createMockVm, type MockVm, type MockVmOptions } from "./mock/vm.js";
 export {
 	createMockVmApt,
 	linkGuest,

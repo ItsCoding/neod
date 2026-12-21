@@ -358,6 +358,15 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 		args: AgentArgsOf<T[O]>,
 		opts: { signal?: AbortSignal } = {},
 	): Promise<Duplex> {
+		return (await this.streamWithResult(op, args, opts)).stream;
+	}
+
+	/** `stream`, and the result the box put in its first line (checked against the operation's schema). */
+	async streamWithResult<O extends keyof T & string>(
+		op: O,
+		args: AgentArgsOf<T[O]>,
+		opts: { signal?: AbortSignal } = {},
+	): Promise<{ stream: Duplex; result: AgentResultOf<T[O]> }> {
 		const { def, parsed } = this.checkOp(op, "stream", args);
 		this.usableControl(def);
 		opts.signal?.throwIfAborted();
@@ -390,12 +399,16 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 			if ("fatal" in out)
 				throw new NeoError(out.fatal.code, plain(out.fatal.message));
 			if (!out.ok) throw new NeoError(out.error.code, plain(out.error.message));
-			if (!def.result.safeParse(out.result).success) throw this.badAnswer();
+			const result = def.result.safeParse(out.result);
+			if (!result.success) throw this.badAnswer();
 			clearTimeout(timer);
 			if (opts.signal?.aborted)
 				throw opts.signal.reason ?? new Error("aborted");
 			reader.takeover();
-			return session.stream;
+			return {
+				stream: session.stream,
+				result: result.data as AgentResultOf<T[O]>,
+			};
 		} catch (error) {
 			session.stream.destroy();
 			if (error instanceof LineError) throw this.unexpected(error.message);
