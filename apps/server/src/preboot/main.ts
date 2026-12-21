@@ -1,10 +1,12 @@
-import { closeSync, openSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { networkInterfaces } from "node:os";
 import { isatty, ReadStream } from "node:tty";
 import { connectOpener } from "./client.js";
 import { readUnlockConf } from "./conf.js";
 import { runConsolePrompt } from "./console.js";
 import { startOpener } from "./opener.js";
+import { createPageSupervisor, spawnPageChild } from "./page-supervisor.js";
 import {
 	appendAttempt,
 	isReencrypting,
@@ -85,10 +87,21 @@ async function main(): Promise<number> {
 		global: { max: 20, windowMs: 900_000 },
 		log: (line) => process.stderr.write(`neo-preboot: ${line}\n`),
 	});
+	const pages = createPageSupervisor({
+		interfaces: () => networkInterfaces(),
+		routeText: () => readFileSync("/proc/net/route", "utf8"),
+		mode: "unlock",
+		spawnChild: spawnPageChild,
+		attach: (stream) => started.attach(stream),
+		now: () => Date.now(),
+		log: (line) => process.stderr.write(`neo-preboot: ${line}\n`),
+	});
+	pages.start();
 	const stop = new AbortController();
 	const tty = openConsole();
 	if (tty) void runConsolePrompt(tty, connectOpener(), { signal: stop.signal });
 	await started.done;
+	pages.close();
 	stop.abort();
 	await started.close();
 	return 0;
