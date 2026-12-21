@@ -81,6 +81,17 @@ describe("install/tools/home-tidy.sh: deploy", () => {
 		expect(deployed()).toEqual(["neo-b", "neo-c", "neo-old"]);
 	});
 
+	test("a release started through a link is recognised by its real folder and kept", () => {
+		release("neo-old", 100);
+		release("neo-a", 3);
+		release("neo-b", 2);
+		release("neo-c", 1);
+		const latest = join(home, ".neo", "deploy", "latest");
+		symlinkSync(join(home, ".neo", "deploy", "neo-old"), latest);
+		tidy(join(latest, "neo"));
+		expect(deployed()).toEqual(["latest", "neo-b", "neo-c", "neo-old"]);
+	});
+
 	test("also tidies a tarball next to the folders (an entry is an entry)", () => {
 		release("neo-1", 9);
 		release("neo-2", 8);
@@ -227,6 +238,10 @@ describe("install/tools/home-tidy.sh: logs", () => {
 		expect(existsSync(old)).toBe(false);
 		expect(existsSync(edge)).toBe(true);
 		expect(existsSync(fresh)).toBe(true);
+	});
+
+	test("does not leave the file system of ~/.neo/logs (find -xdev is in the script)", () => {
+		expect(readFileSync(SCRIPT, "utf8")).toMatch(/find -P "\$logs" -xdev /);
 	});
 
 	test("an old file in a subfolder goes, the subfolder stays; a link is never followed", () => {

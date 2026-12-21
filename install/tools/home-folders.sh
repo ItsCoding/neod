@@ -2,7 +2,7 @@
 # Makes the login user's own folders in the home folder. Run AS THE LOGIN USER (stage 73 feeds it to `runuser -u <user> -- bash -s`),
 # never as root: what it makes belongs to that user, and root never writes in a user's home.
 #   bash home-folders.sh <home folder>
-# Makes, only when they are missing: Documents, Downloads, Pictures (the account's umask), and ~/.neo with deploy, logs and uploads
+# Makes, only when they are missing: Documents, Downloads, Pictures (the umask of the installer that fed this script), and ~/.neo with deploy, logs and uploads
 # (mode 0700). It never touches what is there: not an existing folder, not a file, not a link (a link named Pictures stays as it is,
 # also when it points nowhere). Nothing is renamed, moved or removed. Prints one line per folder it made.
 set -u

@@ -71,8 +71,11 @@ takeout_dir_verify() {
 }
 
 # The login user's own folders in the home folder (stage 73): Documents, Downloads and Pictures (a link to a folder is fine: the user
-# may have one), and ~/.neo with deploy, logs and uploads (plain folders of that user). A mode other than 0700 on ~/.neo or below
-# is said, not failed: the installer never touches what exists.
+# may have one), and ~/.neo with deploy, logs and uploads (plain folders of that user). They are a convenience ("neod works without
+# them"): stage 73 only warns when it cannot make them and leaves a link, a folder of somebody else's or a home folder it cannot
+# write as it is. So this says the same, as warnings, and never fails: failing here would fail every install and self-update of a
+# host whose owner moved ~/.neo behind a link or whose home folder is on a root-squash NFS. A mode other than 0700 on ~/.neo or
+# below is said too: the installer never touches what exists.
 home_neo_dir_ok() {
 	[ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %U "$1")" = "$2" ]
 }
@@ -80,13 +83,29 @@ home_folders_verify() {
 	local user="$1" home name
 	home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6 || true)"
 	[ -n "$home" ] && [ -d "$home" ] || return 0
+	if [ -L "$home" ] || [ "$(stat -c %U "$home")" != "$user" ]; then
+		warn_check "the home folder $home is a link or not owned by $user: stage 73 made no folders in it (Documents, Downloads, Pictures, ~/.neo) and neod works without them"
+		return 0
+	fi
 	for name in Documents Downloads Pictures; do
-		check "$home/$name is there (a folder, or a link to one)" "missing: stage 73 makes it" test -d "$home/$name"
+		if [ -d "$home/$name" ]; then
+			pass "$home/$name is there (a folder, or a link to one)"
+		else
+			warn_check "$home/$name is not there: stage 73 makes it when it can; neod works without it"
+		fi
 	done
+	if ! home_neo_dir_ok "$home/.neo" "$user"; then
+		warn_check "$home/.neo is missing, a link or somebody else's: stage 73 leaves it as it is, so the deploy, logs and uploads folders below it are not used; neod works without them"
+		return 0
+	fi
 	for name in "" /deploy /logs /uploads; do
-		check "$home/.neo$name is a plain folder of $user" "missing, a link, or somebody else's: stage 73 makes it" home_neo_dir_ok "$home/.neo$name" "$user"
-		if [ -d "$home/.neo$name" ] && [ ! -L "$home/.neo$name" ] && [ "$(stat -c %a "$home/.neo$name")" != 700 ]; then
-			warn_check "$home/.neo$name has mode $(stat -c %a "$home/.neo$name"), not 700: it was there before neod and is left as it is. Make it private: chmod 700 $home/.neo$name"
+		if home_neo_dir_ok "$home/.neo$name" "$user"; then
+			pass "$home/.neo$name is a plain folder of $user"
+			if [ "$(stat -c %a "$home/.neo$name")" != 700 ]; then
+				warn_check "$home/.neo$name has mode $(stat -c %a "$home/.neo$name"), not 700: it was there before neod and is left as it is. Make it private: chmod 700 $home/.neo$name"
+			fi
+		else
+			warn_check "$home/.neo$name is missing, a link or somebody else's: stage 73 leaves it as it is; neod works without it"
 		fi
 	done
 }

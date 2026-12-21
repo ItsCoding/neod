@@ -11,9 +11,10 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "vitest";
 import { TEST_BASH } from "./test-bash";
 
-// verify.sh on the login user's folders in the home folder: all there passes, a missing one fails, a link in place of ~/.neo
-// fails, a loose mode of ~/.neo is a warning only, and a link named Pictures is fine. The functions are cut out of verify.sh;
-// `stat` and `getent` are stand-ins (the real ones are GNU only).
+// verify.sh on the login user's folders in the home folder: all there passes; every state that stage 73 leaves alone and only
+// warns about (a missing folder, a link in place of ~/.neo, somebody else's folders, a home folder that is a link or not the
+// user's) is a warning here too and never fails the install; a loose mode is a warning; a link named Pictures is fine. The
+// functions are cut out of verify.sh; `stat` and `getent` are stand-ins (the real ones are GNU only).
 const verify = readFileSync(
 	join(import.meta.dirname, "..", "..", "install", "verify.sh"),
 	"utf8",
@@ -45,15 +46,18 @@ function made(skip: string[] = []) {
 	return home;
 }
 
-function verifyHome(home: string, owner = "user", mode = "700") {
+function verifyHome(
+	home: string,
+	o: { homeOwner?: string; neoOwner?: string; mode?: string } = {},
+) {
+	const { homeOwner = "user", neoOwner = "user", mode = "700" } = o;
 	const script = [
 		"PASSED=0 FAILED=0",
 		`getent() { echo "user:x:1000:1000::${home}:/bin/bash"; }`,
-		`stat() { case "$2" in %U) echo '${owner}' ;; %a) echo '${mode}' ;; esac; }`,
+		`stat() { case "$2" in %U) case "$3" in */.neo|*/.neo/*) echo '${neoOwner}' ;; *) echo '${homeOwner}' ;; esac ;; %a) echo '${mode}' ;; esac; }`,
 		fn("pass"),
 		fn("fail"),
 		fn("warn_check"),
-		fn("check"),
 		fn("home_neo_dir_ok"),
 		fn("home_folders_verify"),
 		"home_folders_verify user",
@@ -70,10 +74,12 @@ describe("verify.sh: the login user's folders in the home folder", () => {
 		expect(out.filter((l) => l.startsWith("WARN"))).toEqual([]);
 	});
 
-	test("a missing Documents fails", () => {
+	test("a missing Documents is a warning, never a failure", () => {
 		const out = verifyHome(made(["Documents"]));
-		expect(out.some((l) => /^FAIL .*Documents/.test(l))).toBe(true);
-		expect(out.at(-1)).toBe("failed=1 passed=6");
+		expect(out.some((l) => /^WARN .*Documents is not there/.test(l))).toBe(
+			true,
+		);
+		expect(out.at(-1)).toBe("failed=0 passed=6");
 	});
 
 	test("a link named Pictures that leads to a folder passes", () => {
@@ -83,28 +89,47 @@ describe("verify.sh: the login user's folders in the home folder", () => {
 		expect(verifyHome(home).at(-1)).toBe("failed=0 passed=7");
 	});
 
-	test("a missing ~/.neo/uploads fails", () => {
+	test("a missing ~/.neo/uploads is a warning, never a failure", () => {
 		const out = verifyHome(made([".neo/uploads"]));
-		expect(out.some((l) => /^FAIL .*uploads/.test(l))).toBe(true);
+		expect(out.some((l) => /^WARN .*uploads is missing/.test(l))).toBe(true);
+		expect(out.at(-1)).toBe("failed=0 passed=6");
 	});
 
-	test("~/.neo as a link fails (nothing below it is trusted)", () => {
+	test("~/.neo as a link is a warning that nothing below it is used, never a failure", () => {
 		const home = made([".neo/", ".neo/deploy", ".neo/logs", ".neo/uploads"]);
 		mkdirSync(join(base, `neo-target-${n}`));
 		symlinkSync(join(base, `neo-target-${n}`), join(home, ".neo"));
 		const out = verifyHome(home);
-		expect(out.some((l) => /^FAIL .*\.neo is a plain folder/.test(l))).toBe(
-			true,
-		);
+		const warns = out.filter((l) => l.startsWith("WARN"));
+		expect(warns).toHaveLength(1);
+		expect(warns[0]).toMatch(/\.neo is missing, a link or somebody else's/);
+		expect(out.at(-1)).toBe("failed=0 passed=3");
 	});
 
-	test("somebody else's ~/.neo fails", () => {
-		const out = verifyHome(made(), "root");
-		expect(out.at(-1)).toMatch(/^failed=4 /);
+	test("somebody else's ~/.neo is a warning, never a failure", () => {
+		const out = verifyHome(made(), { neoOwner: "root" });
+		expect(out.filter((l) => l.startsWith("WARN"))).toHaveLength(1);
+		expect(out.at(-1)).toBe("failed=0 passed=3");
+	});
+
+	test("a home folder that is not the user's (root-squash NFS) is one warning, never a failure", () => {
+		const out = verifyHome(made(), { homeOwner: "nobody" });
+		expect(out.filter((l) => l.startsWith("WARN"))).toHaveLength(1);
+		expect(out[0]).toMatch(/home folder .* link or not owned by user/);
+		expect(out.at(-1)).toBe("failed=0 passed=0");
+	});
+
+	test("a home folder that is a link is one warning, never a failure", () => {
+		const home = join(base, `home-link-${n}`);
+		mkdirSync(join(base, `home-real-${n}`));
+		symlinkSync(join(base, `home-real-${n}`), home);
+		const out = verifyHome(home);
+		expect(out.filter((l) => l.startsWith("WARN"))).toHaveLength(1);
+		expect(out.at(-1)).toBe("failed=0 passed=0");
 	});
 
 	test("a loose mode is a warning that says how to fix it, never a failure", () => {
-		const out = verifyHome(made(), "user", "755");
+		const out = verifyHome(made(), { mode: "755" });
 		expect(out.at(-1)).toBe("failed=0 passed=7");
 		const warns = out.filter((l) => l.startsWith("WARN"));
 		expect(warns).toHaveLength(4);

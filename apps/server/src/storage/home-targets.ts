@@ -151,7 +151,10 @@ export class HomeTargets {
 		}
 	}
 
-	/** Is `path` below the login user's home folder (the folder itself is not)? Looks at the text of the path only. */
+	/**
+	 * Is `path` below the login user's home folder (the folder itself is not)? Looks at the text of the path only, so a path below a
+	 * link is "inside" too: go through `prepare` or `check` (they look at every level) before writing anything there.
+	 */
 	async isInsideHome(path: string): Promise<boolean> {
 		let plain: string;
 		try {

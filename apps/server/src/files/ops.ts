@@ -2495,8 +2495,10 @@ function buildOps(options: OpsOptions): Ops {
 								home: root === undefined ? os.homedir() : "/",
 								user,
 								// The account the helper runs as: what a folder made in the home folder belongs to.
-								uid: process.getuid?.() ?? 0,
-								gid: process.getgid?.() ?? 0,
+								// Left out where the platform has no ids: a made-up 0 would pass for root.
+								...(process.getuid && process.getgid
+									? { uid: process.getuid(), gid: process.getgid() }
+									: {}),
 							},
 						};
 					case "list":

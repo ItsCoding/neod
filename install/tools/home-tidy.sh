@@ -30,10 +30,17 @@ plain_dir "$home" && plain_dir "$neo" || exit 0
 deploy="$neo/deploy"
 if plain_dir "$deploy"; then
 	current=""
-	case "$release" in
-	"$deploy"/*)
-		below="${release#"$deploy"/}"
-		current="${below%%/*}"
+	# Both paths are made physical (links resolved), so a release started through a link (~/.neo/deploy/latest -> neo-x) or a home
+	# folder behind a link is still recognised as the one in use.
+	deploy_real="$(cd -P -- "$deploy" 2>/dev/null && pwd -P)" || deploy_real=""
+	release_real=""
+	[ -z "$release" ] || release_real="$(cd -P -- "$release" 2>/dev/null && pwd -P)" || release_real=""
+	case "$release_real" in
+	"$deploy_real"/*)
+		if [ -n "$deploy_real" ]; then
+			below="${release_real#"$deploy_real"/}"
+			current="${below%%/*}"
+		fi
 		;;
 	esac
 	if [ -n "$current" ]; then
@@ -67,6 +74,7 @@ logs="$neo/logs"
 if plain_dir "$logs"; then
 	# find does not follow links (-P is the default, spelled out): a link is not a plain file and is not matched.
 	# -print after -exec: only what rm really removed is said.
-	find -P "$logs" -type f -user "$(id -u)" -mmin "+$KEEP_LOG_MINUTES" -exec rm -f -- {} \; -exec printf 'removed %s\n' {} \; 2>/dev/null </dev/null
+	# -xdev: it stays on the file system of ~/.neo/logs.
+	find -P "$logs" -xdev -type f -user "$(id -u)" -mmin "+$KEEP_LOG_MINUTES" -exec rm -f -- {} \; -exec printf 'removed %s\n' {} \; 2>/dev/null </dev/null
 fi
 exit 0
