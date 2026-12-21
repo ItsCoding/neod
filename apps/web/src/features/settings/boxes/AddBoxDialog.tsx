@@ -6,7 +6,7 @@ import {
 	type BoxView,
 } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { BoxChip } from "@/components/BoxChip";
 import { Icon, type IconName } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -45,6 +45,17 @@ function phaseOf(state: BoxAdoptionState | undefined): Phase {
 	if (state === "installing" || state === "connecting") return "calling";
 	if (state === "done" || state === "expired") return state;
 	return state;
+}
+
+/** Selects the text of an element, so that the owner can copy it by hand. */
+function selectContents(element: HTMLElement | null): void {
+	if (!element) return;
+	const selection = window.getSelection();
+	if (!selection) return;
+	const range = document.createRange();
+	range.selectNodeContents(element);
+	selection.removeAllRanges();
+	selection.addRange(range);
 }
 
 function Steps({ at }: { at: 1 | 2 | 3 }) {
@@ -106,6 +117,7 @@ export function AddBoxDialog({
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const commandRef = useRef<HTMLElement>(null);
 	const [name, setName] = useState("box-2");
 	const [color, setColor] = useState<Color>("green");
 	const [started, setStarted] = useState<BoxAddStartResult>();
@@ -299,14 +311,28 @@ export function AddBoxDialog({
 					<li>Come back here. This page notices when the box calls in.</li>
 				</ol>
 				<div className="bx-cmd">
-					<code data-testid="bx-command">{command}</code>
+					<code data-testid="bx-command" ref={commandRef}>
+						{command}
+					</code>
 					<Button
 						size="sm"
 						icon="copy"
 						onClick={() => {
-							void copyText(command);
-							toast("Copied. Paste it on the new computer.", {
-								kind: "success",
+							void copyText(command).then((copied) => {
+								if (copied) {
+									toast("Copied. Paste it on the new computer.", {
+										kind: "success",
+									});
+									return;
+								}
+								// No clipboard for the page (plain http): select the line, so that copying it by hand is one key.
+								selectContents(commandRef.current);
+								toast(
+									"Could not copy. The line is selected: copy it with Ctrl+C.",
+									{
+										kind: "warn",
+									},
+								);
 							});
 						}}
 					>

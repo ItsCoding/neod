@@ -563,6 +563,37 @@ describe("adding a box", () => {
 		expect(await screen.findByText(/Copied/)).toBeTruthy();
 	});
 
+	it("does not say Copied when the page cannot copy (plain http): it selects the line and says so", async () => {
+		const user = await openAdd();
+		await toCommand(user);
+		const clipboard = vi
+			.spyOn(navigator, "clipboard", "get")
+			.mockReturnValue(undefined as unknown as Clipboard);
+		try {
+			await user.click(await dialog().findByRole("button", { name: "Copy" }));
+			expect(await screen.findByText(/Could not copy/)).toBeTruthy();
+			expect(screen.queryByText(/Copied/)).toBeNull();
+			expect(window.getSelection()?.toString()).toBe(COMMAND);
+		} finally {
+			clipboard.mockRestore();
+		}
+	});
+
+	it("does not say Copied when the clipboard refuses the text", async () => {
+		const user = await openAdd();
+		await toCommand(user);
+		const clipboard = vi.spyOn(navigator, "clipboard", "get").mockReturnValue({
+			writeText: () => Promise.reject(new Error("denied")),
+		} as unknown as Clipboard);
+		try {
+			await user.click(await dialog().findByRole("button", { name: "Copy" }));
+			expect(await screen.findByText(/Could not copy/)).toBeTruthy();
+			expect(screen.queryByText(/Copied/)).toBeNull();
+		} finally {
+			clipboard.mockRestore();
+		}
+	});
+
 	it("ends the offer when the dialog is cancelled while the box is still being waited for", async () => {
 		const user = await openAdd();
 		await toCommand(user);

@@ -48,10 +48,15 @@ export function useControllable<T>(
 	return [current, set] as const;
 }
 
-export async function copyText(text: string) {
+/** Copies the text; true when the browser took it, false when there is no clipboard (plain http) or it refused. */
+export async function copyText(text: string): Promise<boolean> {
 	try {
-		await navigator.clipboard?.writeText(text);
+		const clipboard = navigator.clipboard;
+		if (!clipboard) return false;
+		await clipboard.writeText(text);
+		return true;
 	} catch {
-		// clipboard unavailable (insecure context): nothing to do
+		// clipboard unavailable (insecure context) or refused
+		return false;
 	}
 }
