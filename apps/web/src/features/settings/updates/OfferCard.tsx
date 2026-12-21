@@ -19,8 +19,8 @@ import {
 	signedByLine,
 } from "./releaseText";
 
-/** Where the keys of this host and the way to install a build signed with another one are explained. */
-const KEYS_DOCS = docsUrl("releasing");
+/** The user page that explains what the keys are and that only root on the host can trust another one (`docs/updates.md`). */
+const KEYS_DOCS = docsUrl("updates#how-keys-work");
 
 /**
  * What the last look at the feed found, one state at a time: a build to install ("Update now" and "Later"), a channel whose
