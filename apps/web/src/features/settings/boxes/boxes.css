@@ -85,6 +85,16 @@
 	color: var(--fg-2);
 }
 
+/* The terminal switch of a box: a settings row between the facts and the buttons. */
+.bx-term {
+	padding: 4px 16px 12px;
+}
+
+.bx-term .bx-acts-why {
+	display: block;
+	margin-top: 4px;
+}
+
 .bx-acts {
 	display: flex;
 	align-items: center;

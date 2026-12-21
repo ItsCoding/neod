@@ -40,6 +40,8 @@ export const appOfSession = (
 	if (target === undefined || target === "host") return "hostTerminal";
 	const known = targets?.find((t) => t.id === target);
 	if (known?.kind === "container") return known.app ?? "hostTerminal";
+	// a box's shell is the box's login user, who has sudo like the host's: the host terminal's rules
+	if (known?.kind === "box") return "hostTerminal";
 	return "shells";
 };
 

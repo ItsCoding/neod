@@ -15,6 +15,7 @@ import "../settings.css";
 import { AddBoxDialog } from "./AddBoxDialog";
 import { BoxCard } from "./BoxCard";
 import { BoxPowerDialog, type PowerAction } from "./BoxPowerDialog";
+import { BoxTerminalDialog } from "./BoxTerminalDialog";
 import { addedBoxes, useBoxes } from "./queries";
 import { RemoveBoxDialog } from "./RemoveBoxDialog";
 import "./boxes.css";
@@ -64,6 +65,7 @@ export function BoxesPage() {
 	const [adding, setAdding] = useState(false);
 	const [removing, setRemoving] = useState<BoxView>();
 	const [power, setPower] = useState<{ box: BoxView; action: PowerAction }>();
+	const [terminal, setTerminal] = useState<{ box: BoxView; enable: boolean }>();
 	const wake = useMutation({
 		mutationFn: (box: BoxView) => trpcClient.boxes.wake.mutate({ id: box.id }),
 		onSuccess: (_data, box) =>
@@ -132,6 +134,7 @@ export function BoxesPage() {
 							retryUpdate.isPending && retryUpdate.variables?.id === box.id
 						}
 						onRetryUpdate={(b) => retryUpdate.mutate(b)}
+						onTerminal={(b, enable) => setTerminal({ box: b, enable })}
 						onWake={(b) => wake.mutate(b)}
 						onReboot={(b) => setPower({ box: b, action: "reboot" })}
 						onShutdown={(b) => setPower({ box: b, action: "shutdown" })}
@@ -159,6 +162,13 @@ export function BoxesPage() {
 				<RemoveBoxDialog
 					box={removing}
 					onClose={() => setRemoving(undefined)}
+				/>
+			) : null}
+			{terminal ? (
+				<BoxTerminalDialog
+					box={terminal.box}
+					enable={terminal.enable}
+					onClose={() => setTerminal(undefined)}
 				/>
 			) : null}
 			{power ? (

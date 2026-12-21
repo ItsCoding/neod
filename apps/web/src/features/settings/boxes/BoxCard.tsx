@@ -4,6 +4,7 @@ import { BoxTile } from "@/components/BoxChip";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
 import { awayText, boxSub, sinceClock, whyNot } from "./labels";
@@ -148,6 +149,7 @@ export function BoxCard({
 	onShutdown,
 	onRemove,
 	onRetryUpdate,
+	onTerminal,
 	waking,
 	retrying,
 }: {
@@ -158,6 +160,8 @@ export function BoxCard({
 	onShutdown: (box: BoxView) => void;
 	onRemove: (box: BoxView) => void;
 	onRetryUpdate?: (box: BoxView) => void;
+	/** The terminal switch was used: ask whether to switch it on (`enable`) or off. */
+	onTerminal?: (box: BoxView, enable: boolean) => void;
 	waking?: boolean;
 	retrying?: boolean;
 }) {
@@ -245,6 +249,27 @@ export function BoxCard({
 					{box.diskBytes === null ? "—" : formatBytes(box.diskBytes)}
 				</Fact>
 			</dl>
+			{self || !onTerminal ? null : (
+				<div className="bx-term">
+					<Switch
+						label="Terminal"
+						desc={
+							box.terminalEnabled
+								? `The Terminal app can open a shell on ${box.name}, as the account that was set up there.`
+								: `Off: nothing can open a shell on ${box.name} from here. Everything else keeps working.`
+						}
+						checked={box.terminalEnabled}
+						// off can always be asked for; on puts a key back on the box, so the box has to answer
+						disabled={!box.terminalEnabled && box.link !== "online"}
+						onChange={() => onTerminal(box, !box.terminalEnabled)}
+					/>
+					{!box.terminalEnabled && box.link !== "online" ? (
+						<span className="bx-acts-why">
+							{box.name} has to answer to switch the terminal on.
+						</span>
+					) : null}
+				</div>
+			)}
 			{self ? (
 				<div className="bx-acts">
 					<span className="t12 dim">To reboot {box.name}, use Updates.</span>

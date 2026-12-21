@@ -32,6 +32,7 @@ const api = vi.hoisted(() => ({
 		shutdown: { mutate: vi.fn() },
 		wake: { mutate: vi.fn() },
 		updateRetry: { mutate: vi.fn() },
+		setTerminal: { mutate: vi.fn() },
 	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
@@ -138,6 +139,7 @@ beforeEach(() => {
 	api.boxes.remove.mutate.mockReset().mockResolvedValue({ released: true });
 	api.boxes.reboot.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.shutdown.mutate.mockReset().mockResolvedValue(undefined);
+	api.boxes.setTerminal.mutate.mockReset().mockResolvedValue({ applied: true });
 	api.boxes.wake.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.updateRetry.mutate.mockReset().mockResolvedValue(undefined);
 });
@@ -684,5 +686,151 @@ describe("on a phone", () => {
 			await screen.findByRole("article", { name: "neo-host" }),
 		).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Add a box" })).toBeTruthy();
+	});
+});
+
+describe("the terminal switch of a box", () => {
+	beforeEach(() => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+	});
+
+	const terminalSwitch = (box: ReturnType<typeof card>) =>
+		box.getByRole("switch", { name: "Terminal" });
+
+	it("shows the switch on the added box, on, and not on this box", async () => {
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		const box = card("box-2");
+		expect((terminalSwitch(box) as HTMLInputElement).checked).toBe(true);
+		expect(
+			within(screen.getByRole("article", { name: "neo-host" })).queryByRole(
+				"switch",
+				{ name: "Terminal" },
+			),
+		).toBeNull();
+	});
+
+	it("asks before switching it off, with the password, and says what happens", async () => {
+		const user = userEvent.setup();
+		api.boxes.setTerminal.mutate
+			.mockRejectedValueOnce(confirmRequiredError())
+			.mockResolvedValueOnce({ applied: true });
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		await user.click(terminalSwitch(card("box-2")));
+		expect(
+			dialog().getByText("Switch off the terminal of box-2?"),
+		).toBeTruthy();
+		expect(dialog().getByText(/open terminals to box-2 close/i)).toBeTruthy();
+		await user.click(
+			dialog().getByRole("button", { name: "Switch off the terminal" }),
+		);
+		await user.type(await screen.findByLabelText("Password"), "pw");
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+		await waitFor(() =>
+			expect(api.boxes.setTerminal.mutate).toHaveBeenLastCalledWith({
+				id: second.id,
+				enabled: false,
+			}),
+		);
+		expect(await screen.findByText(/terminal of box-2 is off/i)).toBeTruthy();
+	});
+
+	it("leaves it on when the dialog is cancelled", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		await user.click(terminalSwitch(card("box-2")));
+		await user.click(dialog().getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(api.boxes.setTerminal.mutate).not.toHaveBeenCalled();
+		expect((terminalSwitch(card("box-2")) as HTMLInputElement).checked).toBe(
+			true,
+		);
+	});
+
+	it("says when the box could not be asked to put the key away yet", async () => {
+		const user = userEvent.setup();
+		api.boxes.setTerminal.mutate.mockResolvedValue({ applied: false });
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		await user.click(terminalSwitch(card("box-2")));
+		await user.click(
+			dialog().getByRole("button", { name: "Switch off the terminal" }),
+		);
+		expect(await screen.findByText(/as soon as it is back/i)).toBeTruthy();
+	});
+
+	it("switches it on again from the off state", async () => {
+		const user = userEvent.setup();
+		api.boxes.list.query.mockResolvedValue([
+			local,
+			{ ...second, terminalEnabled: false },
+		]);
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		expect((terminalSwitch(card("box-2")) as HTMLInputElement).checked).toBe(
+			false,
+		);
+		await user.click(terminalSwitch(card("box-2")));
+		expect(dialog().getByText("Switch on the terminal of box-2?")).toBeTruthy();
+		await user.click(
+			dialog().getByRole("button", { name: "Switch on the terminal" }),
+		);
+		await waitFor(() =>
+			expect(api.boxes.setTerminal.mutate).toHaveBeenCalledWith({
+				id: second.id,
+				enabled: true,
+			}),
+		);
+	});
+
+	it("switching on needs the box to answer, and says so; switching off does not", async () => {
+		api.boxes.list.query.mockResolvedValue([
+			local,
+			{ ...offline, terminalEnabled: false },
+		]);
+		const { container } = renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		const on = terminalSwitch(card("box-2")) as HTMLInputElement;
+		expect(on.disabled).toBe(true);
+		expect(
+			within(screen.getByRole("article", { name: "box-2" })).getByText(
+				/answer to switch the terminal on/i,
+			),
+		).toBeTruthy();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("an offline box whose terminal is on can still be switched off", async () => {
+		api.boxes.list.query.mockResolvedValue([local, offline]);
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		expect((terminalSwitch(card("box-2")) as HTMLInputElement).disabled).toBe(
+			false,
+		);
+	});
+
+	it("shows why the box refused and keeps the dialog open", async () => {
+		const user = userEvent.setup();
+		api.boxes.list.query.mockResolvedValue([
+			local,
+			{ ...second, terminalEnabled: false },
+		]);
+		api.boxes.setTerminal.mutate.mockRejectedValue(
+			trpcError(
+				"box-2 did not switch its terminal on. Try again",
+				"UNAVAILABLE",
+			),
+		);
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		await user.click(terminalSwitch(card("box-2")));
+		await user.click(
+			dialog().getByRole("button", { name: "Switch on the terminal" }),
+		);
+		expect(
+			await dialog().findByText(/did not switch its terminal on/),
+		).toBeTruthy();
 	});
 });

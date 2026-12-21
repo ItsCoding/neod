@@ -29,11 +29,13 @@ const TARGET_ICON = {
 	host: "hard-drive",
 	vm: "monitor",
 	container: "container",
+	box: "box",
 } as const;
 
 /** The target list is grouped by what it is; a search field shows from this many targets on. */
 const GROUPS = [
 	{ kind: "host", title: "This host" },
+	{ kind: "box", title: "Other computers" },
 	{ kind: "vm", title: "Machines" },
 	{ kind: "container", title: "Containers" },
 ] as const;
