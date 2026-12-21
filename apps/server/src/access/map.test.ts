@@ -249,6 +249,28 @@ describe("appOfProcedure", () => {
 		);
 	});
 
+	test("a shell on a box is the host terminal's: the login user of a box is sudo-capable, like the host's", () => {
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "box-0a1b2c3d" }),
+		).toBe("hostTerminal");
+		const terminals = {
+			targetOf: (id: string) => (id === "b" ? "box-0a1b2c3d" : undefined),
+		};
+		for (const path of [
+			"terminal.sessions.kill",
+			"terminal.history",
+			"terminal.sessions.rename",
+		])
+			expect(appOfProcedure(path, { id: "b" }, terminals)).toBe("hostTerminal");
+		// a machine whose name only looks a little like a box id stays a machine's
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "box-1" }),
+		).toBe("shells");
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "box-0a1b2c3d0" }),
+		).toBe("shells");
+	});
+
 	test("a shell in a container is the shells app, like a machine's", () => {
 		const WEB = "0123456789ab";
 		expect(appOfProcedure("terminal.sessions.create", { target: WEB })).toBe(

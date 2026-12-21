@@ -116,10 +116,16 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 const BOTH_TERMINALS = ["hostTerminal", "shells"] as const;
 
 const terminalApp = (target: unknown): AppId =>
-	// A target that is not a plain name (or no target) is treated as the host: the stricter reading.
-	typeof target === "string" && target !== "host" && target !== ""
+	// A target that is not a plain name (or no target) is treated as the host: the stricter reading. A box (its id) is a shell as the
+	// box's login user, which has sudo like the host's: judged as the host terminal.
+	typeof target === "string" &&
+	target !== "host" &&
+	target !== "" &&
+	!BOX_TARGET.test(target)
 		? "shells"
 		: "hostTerminal";
+
+const BOX_TARGET = /^box-[0-9a-f]{8}$/;
 
 const idOf = (input: unknown): unknown =>
 	typeof input === "object" && input !== null

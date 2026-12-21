@@ -51,6 +51,9 @@ class FakeBox {
 	/** What ssh would say when it fails (empty: just no answer). */
 	failure = "";
 	helperCalls: string[] = [];
+	helperArgs: unknown[] = [];
+	/** The account the box says its terminal opens (`null`: it does not know). */
+	loginUser: string | null = "user";
 	helperFails = false;
 	opened = 0;
 	disposed = 0;
@@ -144,9 +147,11 @@ class FakeBox {
 						}),
 					}),
 				now: Date.now,
+				loginUser: async () => this.loginUser,
 				helper: {
-					call: async (op) => {
+					call: async (op, args) => {
 						this.helperCalls.push(op);
+						this.helperArgs.push(args);
 						if (this.helperFails) throw new Error("no");
 						return { ok: true };
 					},
@@ -701,5 +706,170 @@ describe("secrets", () => {
 		expect(JSON.stringify(r.service.list())).not.toContain(body);
 		expect(JSON.stringify(r.service.attention())).not.toContain(body);
 		expect(body.length).toBeGreaterThan(20);
+	});
+});
+
+describe("the terminal of a box", () => {
+	const online = async (r: ReturnType<typeof rig>, row: StoredBox) => {
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		return row.id;
+	};
+
+	test("the boxes that can be opened as terminals say their address, pin and link", async () => {
+		const r = rig();
+		const row = seed(r);
+		await online(r, row);
+		expect(r.service.terminalBoxes()).toEqual([
+			{
+				id: row.id,
+				name: "box-2",
+				address: "192.168.1.20",
+				port: 22,
+				hostKey: HOST_KEY,
+				enabled: true,
+				link: "online",
+			},
+		]);
+	});
+
+	test("the login user is asked of the box, and a box that does not know it is unavailable", async () => {
+		const r = rig();
+		const row = seed(r);
+		const id = await online(r, row);
+		await expect(r.service.terminalLogin(id)).resolves.toBe("user");
+		r.box.loginUser = null;
+		r.service.dropLoginUsers();
+		await expect(r.service.terminalLogin(id)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+
+	test("the login user of a box that is away is unavailable, not stale", async () => {
+		const r = rig();
+		const row = seed(r);
+		const id = await online(r, row);
+		await r.service.terminalLogin(id);
+		r.box.up = false;
+		r.box.dropAll();
+		await until(() => linkOf(r, id) !== "online", "away");
+		await expect(r.service.terminalLogin(id)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+
+	test("off: the box is asked to move the key line, box 1 stops at once and open terminals end", async () => {
+		const r = rig();
+		const row = seed(r);
+		const id = await online(r, row);
+		const ended: string[] = [];
+		r.service.onTerminalOff((box, why) => ended.push(`${box} ${why}`));
+		await expect(r.service.setTerminal(id, false)).resolves.toEqual({
+			applied: true,
+		});
+		expect(r.box.helperCalls).toEqual(["box.terminal.set"]);
+		expect(r.box.helperArgs).toEqual([{ enabled: false }]);
+		expect(r.store.get(id)?.terminalEnabled).toBe(false);
+		expect(r.service.list().find((b) => b.id === id)?.terminalEnabled).toBe(
+			false,
+		);
+		expect(ended).toEqual([`${id} off`]);
+		// control keeps working
+		expect(linkOf(r, id)).toBe("online");
+	});
+
+	test("on: the box puts the line back first, then box 1 opens terminals again", async () => {
+		const r = rig();
+		const row = seed(r, "box-0000000a", { terminalEnabled: false });
+		const id = await online(r, row);
+		const ended: string[] = [];
+		r.service.onTerminalOff((box, why) => ended.push(`${box} ${why}`));
+		await expect(r.service.setTerminal(id, true)).resolves.toEqual({
+			applied: true,
+		});
+		expect(r.box.helperArgs).toContainEqual({ enabled: true });
+		expect(r.store.get(id)?.terminalEnabled).toBe(true);
+		expect(ended).toEqual([]);
+	});
+
+	test("on does not happen when the box does not do it, and says so", async () => {
+		const r = rig();
+		const row = seed(r, "box-0000000a", { terminalEnabled: false });
+		const id = await online(r, row);
+		r.box.helperFails = true;
+		await expect(r.service.setTerminal(id, true)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(r.store.get(id)?.terminalEnabled).toBe(false);
+	});
+
+	test("on needs the box to answer", async () => {
+		const r = rig();
+		const row = seed(r, "box-0000000a", { terminalEnabled: false });
+		r.box.up = false;
+		await r.service.start();
+		await expect(r.service.setTerminal(row.id, true)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(r.store.get(row.id)?.terminalEnabled).toBe(false);
+	});
+
+	test("off holds even when the box does not do it: box 1 stops and says the box was not asked", async () => {
+		const r = rig();
+		const row = seed(r);
+		const id = await online(r, row);
+		r.box.helperFails = true;
+		const ended: string[] = [];
+		r.service.onTerminalOff((box, why) => ended.push(`${box} ${why}`));
+		await expect(r.service.setTerminal(id, false)).resolves.toEqual({
+			applied: false,
+		});
+		expect(r.store.get(id)?.terminalEnabled).toBe(false);
+		expect(ended).toEqual([`${id} off`]);
+	});
+
+	test("a box that was away when it was switched off gets the order when it is back", async () => {
+		const r = rig();
+		const row = seed(r);
+		r.box.up = false;
+		await r.service.start();
+		await until(() => linkOf(r, row.id) !== "online", "away");
+		await expect(r.service.setTerminal(row.id, false)).resolves.toEqual({
+			applied: false,
+		});
+		expect(r.box.helperCalls).toEqual([]);
+		r.box.up = true;
+		await until(() => linkOf(r, row.id) === "online", "back");
+		await until(() => r.box.helperCalls.length > 0, "the order");
+		expect(r.box.helperCalls).toEqual(["box.terminal.set"]);
+		expect(r.box.helperArgs).toEqual([{ enabled: false }]);
+	});
+
+	test("a box whose terminal is on gets no order at connect", async () => {
+		const r = rig();
+		const row = seed(r);
+		await online(r, row);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(r.box.helperCalls).toEqual([]);
+	});
+
+	test("removing a box ends its terminals", async () => {
+		const r = rig();
+		const row = seed(r);
+		const id = await online(r, row);
+		const ended: string[] = [];
+		r.service.onTerminalOff((box, why) => ended.push(`${box} ${why}`));
+		await r.service.remove(id, { forget: false });
+		expect(ended).toEqual([`${id} removed`]);
+	});
+
+	test("an unknown box and the box itself are refused", async () => {
+		const r = rig();
+		await expect(
+			r.service.setTerminal("box-ffffffff", false),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(r.service.setTerminal("local", false)).rejects.toMatchObject({
+			code: "INVALID",
+		});
 	});
 });

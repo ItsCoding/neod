@@ -76,6 +76,10 @@ function stub() {
 		shutdown: async (id: string) => {
 			calls.push(["shutdown", id]);
 		},
+		setTerminal: async (id: string, enabled: boolean) => {
+			calls.push(["setTerminal", id, enabled]);
+			return { applied: enabled };
+		},
 		wake: async (id: string) => {
 			calls.push(["wake", id]);
 		},
@@ -173,6 +177,16 @@ describe("the critical calls", () => {
 			(t: Awaited<ReturnType<typeof setup>>) =>
 				t.caller.boxes.shutdown({ id: "box-0a1b2c3d" }),
 		],
+		[
+			"setTerminal on",
+			(t: Awaited<ReturnType<typeof setup>>) =>
+				t.caller.boxes.setTerminal({ id: "box-0a1b2c3d", enabled: true }),
+		],
+		[
+			"setTerminal off",
+			(t: Awaited<ReturnType<typeof setup>>) =>
+				t.caller.boxes.setTerminal({ id: "box-0a1b2c3d", enabled: false }),
+		],
 	])(
 		"%s needs the confirmation, and one confirmation lets one call through",
 		async (_name, run) => {
@@ -235,6 +249,41 @@ describe("the calls", () => {
 			t.caller.boxes.remove({ id: "box-0a1b2c3d", forget: true }),
 		).resolves.toEqual({ released: true });
 		expect(t.calls[0]).toEqual(["remove", "box-0a1b2c3d", { forget: true }]);
+	});
+
+	test("setTerminal passes the switch on and says whether the box did it", async () => {
+		const t = await setup();
+		await t.confirm();
+		await expect(
+			t.caller.boxes.setTerminal({ id: "box-0a1b2c3d", enabled: false }),
+		).resolves.toEqual({ applied: false });
+		expect(t.calls[0]).toEqual(["setTerminal", "box-0a1b2c3d", false]);
+		await t.confirm();
+		await t.caller.boxes.setTerminal({ id: "box-0a1b2c3d", enabled: true });
+		expect(t.rows().map((r) => r.action)).toEqual(
+			expect.arrayContaining(["box.terminal.off", "box.terminal.on"]),
+		);
+		// the box, not a key or an address, is what the audit names
+		expect(JSON.stringify(t.rows())).not.toContain("192.168.1.20");
+	});
+
+	test("setTerminal takes a box id and a boolean, nothing else", async () => {
+		const t = await setup();
+		await t.confirm();
+		await expect(
+			t.caller.boxes.setTerminal({
+				id: "../etc",
+				enabled: true,
+			}),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		await t.confirm();
+		await expect(
+			t.caller.boxes.setTerminal({
+				id: "box-0a1b2c3d",
+				enabled: "yes" as unknown as boolean,
+			}),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		expect(t.calls).toEqual([]);
 	});
 
 	test("refuses input that is not a box id, a name or a colour", async () => {

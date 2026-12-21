@@ -98,6 +98,7 @@ import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
 import { isBoxSetupPostPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { BoxTerminalTargets, TerminalResolvers } from "./boxes/terminal.js";
 import { createBoxes } from "./boxes/wire.js";
 import {
 	activeSources,
@@ -381,13 +382,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const terminalOn = config.features.includes("terminal");
 	// The machines come later; sessions on a machine need to know its account by then.
 	let terminalTargets: TerminalTargets | undefined;
+	// The boxes come later too: a box is a terminal target by its id, with its own account.
+	let boxTerminal: BoxTerminalTargets | undefined;
 	const terminal =
 		deps.terminal?.registry ??
 		new TerminalRegistry({
 			db: deps.db,
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
-			userFor: (target) => terminalTargets?.userOf(target),
+			userFor: (target) =>
+				terminalTargets?.userOf(target) ?? boxTerminal?.userOf(target),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			onError: (error) =>
@@ -2584,6 +2588,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	const boxes = deps.services?.boxes ?? boxesParts?.service;
 	if (boxes) attentionSources.push(() => boxes.attention());
+	// A box is a terminal target next to this host (and the machines): the driver resolves its id through the boxes. Switching its
+	// terminal off closes the open ones; removing the box ends its sessions.
+	if (boxes && terminalOn) {
+		boxTerminal = new BoxTerminalTargets({ source: boxes, secrets });
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal),
+		);
+		boxes.onTerminalOff((id, why) =>
+			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
+		);
+	}
 	if (boxesParts) {
 		app.addHook("onReady", async () => boxesParts.start());
 		app.addHook("onClose", async () => boxesParts.stop());

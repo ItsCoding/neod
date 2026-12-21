@@ -35,6 +35,8 @@ import { BoxUpdater, type BoxUpdaterDeps } from "./updater.js";
 // the owner does to them: add, rename, remove, reboot, switch off, wake. Adding is `AdoptionService`; a box is stored only after
 // its first hello.
 
+export type TerminalOffWhy = "off" | "removed";
+
 /** A box that stays offline this long raises attention (a host key that changed or a refused key raises it at once). */
 export const OFFLINE_ATTENTION_MS = 2 * 60_000;
 /** After the owner starts a reboot, a switch-off, a wake or an update, nothing is raised for up to this long. */
@@ -99,6 +101,11 @@ export class BoxService {
 	private readonly live = new Map<string, Live>();
 	private readonly listeners = new Set<() => void>();
 	private readonly planned = new Map<string, number>();
+	/** The account each online box's terminal key opens, as the box said; forgotten when the box goes away. */
+	private readonly loginUsers = new Map<string, string>();
+	private readonly terminalOff = new Set<
+		(id: string, why: TerminalOffWhy) => void
+	>();
 	/** When each box that is not there was last seen there (or when neod began waiting for it). */
 	private readonly away = new Map<string, number>();
 	private sweeper: ReturnType<typeof setInterval> | undefined;
@@ -419,8 +426,13 @@ export class BoxService {
 						release: state.release,
 						lastSeenAt: this.d.clock(),
 					});
-					if (state.link === "online") void this.refreshInfo(id);
+					if (state.link === "online") {
+						void this.refreshInfo(id);
+						void this.enforceTerminal(id);
+					}
 				} else if (!this.away.has(id)) this.away.set(id, this.d.clock());
+				// a box that went away may come back as another login (a reinstall): ask again
+				if (state.link !== "online") this.loginUsers.delete(id);
 				this.emit();
 				// every connect compares the releases
 				this.updater?.check(id);
@@ -510,17 +522,143 @@ export class BoxService {
 		deleteBoxKeys(this.d.secrets, id);
 		this.planned.delete(id);
 		this.away.delete(id);
+		this.loginUsers.delete(id);
+		this.emitTerminalOff(id, "removed");
 		this.emit();
 		return { released };
 	}
 
-	private async helper(id: string, op: string): Promise<void> {
+	private async helper(
+		id: string,
+		op: string,
+		args: Record<string, unknown> = {},
+	): Promise<void> {
 		const conn = this.connection(id);
 		await conn.call(
 			"helper.call",
-			{ op, args: {} },
+			{ op, args },
 			{ signal: AbortSignal.timeout(HELPER_CALL_MS) },
 		);
+	}
+
+	// ---- the terminal of a box ----
+
+	/** The boxes a terminal may be opened to, as the terminal targets see them: where each is, its pin and whether it is there. */
+	terminalBoxes(): Array<{
+		id: string;
+		name: string;
+		address: string;
+		port: number;
+		hostKey: string;
+		enabled: boolean;
+		link: BoxView["link"];
+	}> {
+		return this.d.store.list().map((box) => ({
+			id: box.id,
+			name: box.name,
+			address: box.address,
+			port: box.port,
+			hostKey: box.hostKey,
+			enabled: box.terminalEnabled,
+			link: this.live.get(box.id)?.conn.state.link ?? "refused",
+		}));
+	}
+
+	/**
+	 * The account the box's terminal key opens a shell as, as the box says (its `NEO_LOGIN_USER`). Only a box that answers is asked;
+	 * the answer is kept until the box goes away.
+	 */
+	async terminalLogin(id: string): Promise<string> {
+		const box = this.box(id);
+		const live = this.live.get(id);
+		if (live?.conn.state.link !== "online")
+			throw new NeoError("UNAVAILABLE", `${box.name} is not answering`);
+		const known = this.loginUsers.get(id);
+		if (known) return known;
+		const { loginUser } = await live.conn.request("terminal.info", {});
+		// asked while the box went away: the answer is not kept
+		if (this.live.get(id) === live && live.conn.state.link === "online")
+			this.loginUsers.set(id, loginUser);
+		return loginUser;
+	}
+
+	/** Forgets what boxes said about their login user (tests). */
+	dropLoginUsers(): void {
+		this.loginUsers.clear();
+	}
+
+	/**
+	 * Calls `callback(id, why)` when box 1 stops opening terminals to a box: `off` (switched off: open terminals close, the sessions
+	 * stay in the box's tmux) or `removed` (the box is gone: its sessions end).
+	 */
+	onTerminalOff(
+		callback: (id: string, why: TerminalOffWhy) => void,
+	): () => void {
+		this.terminalOff.add(callback);
+		return () => this.terminalOff.delete(callback);
+	}
+
+	private emitTerminalOff(id: string, why: TerminalOffWhy): void {
+		for (const callback of [...this.terminalOff]) {
+			try {
+				callback(id, why);
+			} catch {
+				// a listener that throws must not stop the others
+			}
+		}
+	}
+
+	/**
+	 * The terminal switch. Off is certain on box 1's side at once (no terminal is opened, open ones end) and then the box is asked
+	 * to move the key line out of `terminal.keys`; a box that cannot be asked gets the order when it is back (`applied` false).
+	 * On needs the box: it puts the line back first, and only then does box 1 open terminals again.
+	 */
+	async setTerminal(
+		id: string,
+		enabled: boolean,
+	): Promise<{ applied: boolean }> {
+		const box = this.box(id);
+		const online = this.live.get(id)?.conn.state.link === "online";
+		if (enabled) {
+			if (!online)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`${box.name} has to answer to switch its terminal on, because it moves a key on the box. Try again when it is online`,
+				);
+			try {
+				await this.helper(id, "box.terminal.set", { enabled: true });
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					`${box.name} did not switch its terminal on. Try again`,
+				);
+			}
+			this.d.store.update(id, { terminalEnabled: true });
+			this.emit();
+			return { applied: true };
+		}
+		this.d.store.update(id, { terminalEnabled: false });
+		this.emitTerminalOff(id, "off");
+		this.emit();
+		if (!online) return { applied: false };
+		try {
+			await this.helper(id, "box.terminal.set", { enabled: false });
+			return { applied: true };
+		} catch {
+			// the order is repeated at the next connect
+			return { applied: false };
+		}
+	}
+
+	/** A box whose terminal is off gets the order again whenever it connects (it may have been away, or the first order failed). */
+	private async enforceTerminal(id: string): Promise<void> {
+		const box = this.d.store.get(id);
+		if (!box || box.terminalEnabled) return;
+		try {
+			await this.helper(id, "box.terminal.set", { enabled: false });
+		} catch {
+			// a box on another release refuses it (it is being updated); the next connect asks again
+		}
 	}
 
 	/** Tells attention that a box is expected to be away for a while (the owner started it). */

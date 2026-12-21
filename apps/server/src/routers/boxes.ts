@@ -5,6 +5,8 @@ import {
 	BoxIdInput,
 	BoxRemoveInput,
 	BoxRenameInput,
+	BoxTerminalInput,
+	BoxTerminalResult,
 	BoxView,
 	NeoError,
 } from "@neo/shared";
@@ -151,6 +153,24 @@ export const boxesRouter = router({
 			const service = serviceOf(ctx);
 			await service.shutdown(input.id);
 			audit(ctx, "box.shutdown", nameOf(service, input.id), { id: input.id });
+		}),
+
+	/**
+	 * The terminal switch (critical, both ways). Off is certain on box 1 at once and open terminals end; `applied` says whether the box
+	 * also moved its key line (a box that is away is told when it is back).
+	 */
+	setTerminal: criticalProcedure
+		.input(BoxTerminalInput)
+		.output(BoxTerminalResult)
+		.mutation(async ({ ctx, input }) => {
+			const service = serviceOf(ctx);
+			const name = nameOf(service, input.id);
+			const result = await service.setTerminal(input.id, input.enabled);
+			audit(ctx, input.enabled ? "box.terminal.on" : "box.terminal.off", name, {
+				id: input.id,
+				applied: result.applied,
+			});
+			return result;
 		}),
 
 	wake: authedProcedure.input(BoxIdInput).mutation(async ({ ctx, input }) => {
