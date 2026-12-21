@@ -1,0 +1,218 @@
+import { StringDecoder } from "node:string_decoder";
+import type { OpenResult, OpenState } from "./opener.js";
+
+// The console prompt of the unlock environment, and the line reader the ssh menu shares. A typed secret is never echoed and never
+// printed; it goes from here to the opener and nowhere else. Node built-ins only (imports.test.ts).
+
+/** What the console and the ssh menu use to reach the opener (client.ts connects to its socket; tests give a fake). */
+export interface OpenerClient {
+	open(
+		secret: string,
+		source: string,
+	): Promise<{ result: OpenResult; retryAfterS?: number }>;
+	status(): Promise<OpenState>;
+}
+
+export type ReadResult =
+	| { kind: "line"; text: string }
+	| { kind: "interrupt" }
+	| { kind: "eof" }
+	| { kind: "aborted" };
+
+type Tty = NodeJS.ReadableStream &
+	NodeJS.WritableStream & {
+		isTTY?: boolean;
+		setRawMode?: (mode: boolean) => unknown;
+	};
+
+const MAX_LINE = 4096;
+
+export interface LineReader {
+	ask(
+		prompt: string,
+		opts: { echo: boolean; signal?: AbortSignal },
+	): Promise<ReadResult>;
+	close(): void;
+}
+
+/**
+ * Reads lines from a terminal (raw mode when it has one: no echo by the line discipline, backspace and ^C handled here) or from a
+ * plain stream (a pipe). Input that comes before the next `ask` is kept for it. A line is cut at 4096 characters.
+ */
+export function createLineReader(tty: Tty): LineReader {
+	const decoder = new StringDecoder("utf8");
+	let pending = "";
+	let ended = false;
+	let cur = "";
+	let escState = 0;
+	let swallowLF = false;
+	let current: {
+		echo: boolean;
+		resolve: (r: ReadResult) => void;
+		signal?: AbortSignal;
+		onAbort?: () => void;
+	} | null = null;
+
+	const finish = (r: ReadResult) => {
+		const c = current;
+		if (!c) return;
+		current = null;
+		cur = "";
+		escState = 0;
+		if (c.signal && c.onAbort) c.signal.removeEventListener("abort", c.onAbort);
+		if (tty.isTTY && tty.setRawMode) tty.setRawMode(false);
+		c.resolve(r);
+	};
+
+	const pump = () => {
+		while (current && pending.length > 0) {
+			const ch = pending[0] as string;
+			pending = pending.slice(1);
+			if (escState === 1) {
+				escState = ch === "[" || ch === "O" ? 2 : 0;
+				continue;
+			}
+			if (escState === 2) {
+				if (!/[0-9;]/.test(ch)) escState = 0;
+				continue;
+			}
+			if (ch === "\n" && swallowLF) {
+				swallowLF = false;
+				continue;
+			}
+			swallowLF = false;
+			if (ch === "\r" || ch === "\n") {
+				swallowLF = ch === "\r";
+				tty.write("\r\n");
+				const text = cur;
+				finish({ kind: "line", text });
+				return;
+			}
+			if (ch === "\x03" || ch === "\x04") {
+				tty.write("\r\n");
+				finish({ kind: "interrupt" });
+				return;
+			}
+			if (ch === "\x1b") {
+				escState = 1;
+				continue;
+			}
+			if (ch === "\x7f" || ch === "\b") {
+				const chars = [...cur];
+				const last = chars.pop();
+				cur = chars.join("");
+				if (last !== undefined && current.echo) tty.write("\b \b");
+				continue;
+			}
+			if (ch < " ") continue;
+			if (cur.length < MAX_LINE) {
+				cur += ch;
+				if (current.echo) tty.write(ch);
+			}
+		}
+		if (current && ended && pending.length === 0) {
+			if (cur.length > 0) {
+				const text = cur;
+				finish({ kind: "line", text });
+			} else finish({ kind: "eof" });
+		}
+	};
+
+	const onData = (chunk: Buffer | string) => {
+		pending += typeof chunk === "string" ? chunk : decoder.write(chunk);
+		pump();
+	};
+	const onEnd = () => {
+		ended = true;
+		pump();
+	};
+	tty.on("data", onData);
+	tty.on("end", onEnd);
+	tty.on("close", onEnd);
+
+	return {
+		ask(prompt, opts) {
+			return new Promise<ReadResult>((resolve) => {
+				if (opts.signal?.aborted) return resolve({ kind: "aborted" });
+				tty.write(prompt);
+				current = { echo: opts.echo, resolve };
+				if (opts.signal) {
+					current.signal = opts.signal;
+					current.onAbort = () => {
+						tty.write("\r\n");
+						finish({ kind: "aborted" });
+					};
+					opts.signal.addEventListener("abort", current.onAbort, {
+						once: true,
+					});
+				}
+				if (tty.isTTY && tty.setRawMode) tty.setRawMode(true);
+				pump();
+			});
+		},
+		close() {
+			tty.removeListener("data", onData);
+			tty.removeListener("end", onEnd);
+			tty.removeListener("close", onEnd);
+			if (current) finish({ kind: "aborted" });
+		},
+	};
+}
+
+export const CONSOLE_PROMPT = "neod is locked. Password or recovery key: ";
+
+/** What the person at the keyboard is told for one answer of the opener. Never more than the answer's name and a wait time. */
+export function answerText(a: {
+	result: OpenResult;
+	retryAfterS?: number;
+}): string {
+	switch (a.result) {
+		case "opened":
+		case "already-open":
+			return "Opened. Starting the system...";
+		case "wrong":
+			return "Wrong password or recovery key.";
+		case "busy":
+			return "Another try is running. Wait a moment.";
+		case "rate-limited":
+			return `Too many wrong tries from the network. Wait ${a.retryAfterS ?? 900} seconds.`;
+		default:
+			return "The disk could not be opened. Try again.";
+	}
+}
+
+/**
+ * Asks for the password (or the recovery key) on a terminal until the volume is open. `source` is "console" for the keyboard and
+ * "ssh:<address>" for the ssh menu. Resolves "opened" after an open, "aborted" when the signal fires (something else opened it),
+ * "eof" when the terminal is gone.
+ */
+export async function runConsolePrompt(
+	tty: Tty,
+	client: OpenerClient,
+	opts: { source?: string; signal?: AbortSignal } = {},
+): Promise<"opened" | "aborted" | "eof"> {
+	const reader = createLineReader(tty);
+	const source = opts.source ?? "console";
+	try {
+		for (;;) {
+			const r = await reader.ask(CONSOLE_PROMPT, {
+				echo: false,
+				...(opts.signal && { signal: opts.signal }),
+			});
+			if (r.kind === "aborted") return "aborted";
+			if (r.kind === "eof") return "eof";
+			if (r.kind === "interrupt" || r.text === "") continue;
+			let answer: Awaited<ReturnType<OpenerClient["open"]>>;
+			try {
+				answer = await client.open(r.text, source);
+			} catch {
+				answer = { result: "error" };
+			}
+			tty.write(`${answerText(answer)}\r\n`);
+			if (answer.result === "opened" || answer.result === "already-open")
+				return "opened";
+		}
+	} finally {
+		reader.close();
+	}
+}

@@ -1,0 +1,446 @@
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { UnlockResult } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+	formatRecoveryKey,
+	newRecoveryKey,
+	recoveryPassphrase,
+} from "../statelock/recovery.js";
+import {
+	createOpener,
+	type OpenAnswer,
+	type OpenedInfo,
+	type OpenerDeps,
+	type OpenResult,
+	startOpener,
+} from "./opener.js";
+
+// Every answer of the opener is a name of the unlock log (compile-time check).
+const _sameNames: UnlockResult = "rate-limited" as OpenResult;
+void _sameNames;
+
+const DEVICE = "/dev/disk/by-partuuid/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+const SECRET = "correct horse battery staple";
+const WRONG = "wrong horse battery staple";
+
+interface Fake {
+	deps: OpenerDeps;
+	calls: { args: string[]; stdin: string }[];
+	attempts: string[];
+	resumeKeys: string[];
+	opened: OpenedInfo[];
+	clock: { t: number };
+	reencrypting: { on: boolean };
+	exitFor: (stdin: string) => number;
+	gate: { hold?: Promise<void> };
+}
+
+function fake(over: Partial<OpenerDeps> = {}): Fake {
+	const f: Fake = {
+		calls: [],
+		attempts: [],
+		resumeKeys: [],
+		opened: [],
+		clock: { t: Date.parse("2026-12-21T10:00:00Z") },
+		reencrypting: { on: false },
+		exitFor: (stdin) => (stdin === SECRET ? 0 : 2),
+		gate: {},
+		deps: undefined as never,
+	};
+	f.deps = {
+		device: DEVICE,
+		mapper: "neo-root",
+		cryptsetup: async (args, stdin) => {
+			f.calls.push({ args, stdin });
+			if (f.gate.hold) await f.gate.hold;
+			return f.exitFor(stdin);
+		},
+		appendAttempt: async (line) => {
+			f.attempts.push(line);
+		},
+		now: () => f.clock.t,
+		isReencrypting: async () => f.reencrypting.on,
+		writeResumeKey: async (s) => {
+			f.resumeKeys.push(s);
+		},
+		writeOpened: async (i) => {
+			f.opened.push(i);
+		},
+		global: { max: 20, windowMs: 900_000 },
+		...over,
+	};
+	return f;
+}
+
+const open = (secret: string, source = "192.168.1.20", id?: number) =>
+	JSON.stringify({ op: "open", secret, source, ...(id ? { id } : {}) });
+
+describe("the opener", () => {
+	test("runs cryptsetup with the secret only on stdin", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		const a = (await o.handle(open(SECRET), false)) as OpenAnswer;
+		expect(a.result).toBe("opened");
+		expect(f.calls).toHaveLength(1);
+		expect(f.calls[0]?.args).toEqual([
+			"open",
+			"--type",
+			"luks2",
+			"--allow-discards",
+			"--key-file=-",
+			DEVICE,
+			"neo-root",
+		]);
+		expect(f.calls[0]?.stdin).toBe(SECRET);
+		for (const arg of f.calls[0]?.args ?? []) expect(arg).not.toContain(SECRET);
+		o.close();
+	});
+
+	test("exit 2 is `wrong`, logged as an attempt line without the secret", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		const a = (await o.handle(
+			open(WRONG, "192.168.1.20"),
+			false,
+		)) as OpenAnswer;
+		expect(a).toEqual({ result: "wrong" });
+		expect(f.attempts).toHaveLength(1);
+		expect(JSON.parse(f.attempts[0] as string)).toEqual({
+			at: "2026-12-21T10:00:00.000Z",
+			source: "192.168.1.20",
+			result: "wrong",
+		});
+		expect(f.attempts.join("\n")).not.toContain(WRONG);
+		expect(o.state()).toBe("locked");
+		o.close();
+	});
+
+	test("another exit code is `error`, with no text of any kind", async () => {
+		const f = fake();
+		f.exitFor = () => 5;
+		const o = createOpener(f.deps);
+		const a = await o.handle(open(SECRET), false);
+		expect(a).toEqual({ result: "error" });
+		expect(JSON.stringify(a) + f.attempts.join("")).not.toContain(SECRET);
+		o.close();
+	});
+
+	test("a cryptsetup that cannot run is `error` and the opener goes on", async () => {
+		const f = fake({
+			cryptsetup: async () => {
+				throw new Error(`spawn failed for ${SECRET}`);
+			},
+		});
+		const o = createOpener(f.deps);
+		expect(await o.handle(open(SECRET), false)).toEqual({ result: "error" });
+		expect(o.state()).toBe("locked");
+		expect(f.attempts.join("")).not.toContain(SECRET);
+		o.close();
+	});
+
+	test("after 20 wrong network tries in 15 minutes every network try is refused, the console is not", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		for (let i = 0; i < 20; i++) {
+			// different addresses: the per-address limit is the page's business
+			const a = (await o.handle(
+				open(WRONG, `192.168.1.${i + 10}`),
+				true,
+			)) as OpenAnswer;
+			expect(a.result).toBe("wrong");
+			f.clock.t += 1000;
+		}
+		const callsBefore = f.calls.length;
+		const blocked = (await o.handle(
+			open(SECRET, "192.168.1.99"),
+			true,
+		)) as OpenAnswer;
+		expect(blocked.result).toBe("rate-limited");
+		expect(blocked.retryAfterS).toBeGreaterThan(800);
+		expect(blocked.retryAfterS).toBeLessThanOrEqual(900);
+		const ssh = (await o.handle(
+			open(SECRET, "ssh:192.168.1.5"),
+			false,
+		)) as OpenAnswer;
+		expect(ssh.result).toBe("rate-limited");
+		// not even a correct secret reached cryptsetup
+		expect(f.calls.length).toBe(callsBefore);
+		expect(
+			f.attempts.some((l) => JSON.parse(l).result === "rate-limited"),
+		).toBe(true);
+		const console_ = (await o.handle(
+			open(SECRET, "console"),
+			false,
+		)) as OpenAnswer;
+		expect(console_.result).toBe("opened");
+		o.close();
+	});
+
+	test("the block ends 15 minutes after the last wrong try", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		for (let i = 0; i < 20; i++) await o.handle(open(WRONG), true);
+		expect(((await o.handle(open(SECRET), true)) as OpenAnswer).result).toBe(
+			"rate-limited",
+		);
+		f.clock.t += 900_001;
+		expect(((await o.handle(open(SECRET), true)) as OpenAnswer).result).toBe(
+			"opened",
+		);
+		o.close();
+	});
+
+	test("wrong tries of the console never count towards the limit", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		for (let i = 0; i < 30; i++) await o.handle(open(WRONG, "console"), false);
+		expect(((await o.handle(open(SECRET), true)) as OpenAnswer).result).toBe(
+			"opened",
+		);
+		o.close();
+	});
+
+	test("a connection that carries network tries cannot claim to be the console", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		const a = (await o.handle(open(SECRET, "console"), true)) as OpenAnswer;
+		expect(a.result).toBe("error");
+		expect(f.calls).toHaveLength(0);
+		o.close();
+	});
+
+	test("a second request while one runs is `busy`", async () => {
+		const f = fake();
+		let release: () => void = () => {};
+		f.gate.hold = new Promise<void>((r) => {
+			release = r;
+		});
+		const o = createOpener(f.deps);
+		const first = o.handle(open(SECRET, "192.168.1.20"), true);
+		await Promise.resolve();
+		const second = (await o.handle(
+			open(SECRET, "192.168.1.21"),
+			true,
+		)) as OpenAnswer;
+		expect(second.result).toBe("busy");
+		expect(o.state()).toBe("opening");
+		release();
+		expect(((await first) as OpenAnswer).result).toBe("opened");
+		expect(f.calls).toHaveLength(1);
+		o.close();
+	});
+
+	test("a recovery key with dashes and lower case opens with the 56-character form", async () => {
+		const key = newRecoveryKey();
+		const f = fake();
+		f.exitFor = (stdin) => (stdin === recoveryPassphrase(key) ? 0 : 2);
+		const o = createOpener(f.deps);
+		const typed = formatRecoveryKey(key).toLowerCase();
+		expect(typed).toContain("-");
+		const a = (await o.handle(open(typed), true)) as OpenAnswer;
+		expect(a.result).toBe("opened");
+		expect(f.calls[0]?.stdin).toBe(recoveryPassphrase(key));
+		expect(f.calls[0]?.stdin).toHaveLength(56);
+		expect(f.opened[0]?.recovered).toBe(true);
+		expect(f.attempts.join("")).not.toContain(recoveryPassphrase(key));
+		o.close();
+	});
+
+	test("an opened volume resolves `done`, writes the marker, and answers already-open afterwards", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		await o.handle(open(SECRET, "ssh:192.168.1.5"), false);
+		await expect(o.done).resolves.toEqual({
+			at: "2026-12-21T10:00:00.000Z",
+			source: "ssh:192.168.1.5",
+			recovered: false,
+		});
+		expect(f.opened).toHaveLength(1);
+		expect(o.state()).toBe("opened");
+		const again = (await o.handle(open(SECRET), true)) as OpenAnswer;
+		expect(again.result).toBe("already-open");
+		expect(f.calls).toHaveLength(1);
+		o.close();
+	});
+
+	test("during an encryption pass the password is kept once, after the open", async () => {
+		const f = fake();
+		f.reencrypting.on = true;
+		const o = createOpener(f.deps);
+		await o.handle(open(WRONG), true);
+		expect(f.resumeKeys).toEqual([]);
+		await o.handle(open(SECRET), true);
+		expect(f.resumeKeys).toEqual([SECRET]);
+		o.close();
+	});
+
+	test("outside a pass nothing is kept", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		await o.handle(open(SECRET), true);
+		expect(f.resumeKeys).toEqual([]);
+		o.close();
+	});
+
+	test("a resume key that cannot be written does not undo the open", async () => {
+		const f = fake({
+			isReencrypting: async () => true,
+			writeResumeKey: async () => {
+				throw new Error(`disk full ${SECRET}`);
+			},
+		});
+		const log = vi.fn();
+		f.deps.log = log;
+		const o = createOpener(f.deps);
+		const a = (await o.handle(open(SECRET), true)) as OpenAnswer;
+		expect(a.result).toBe("opened");
+		expect(JSON.stringify(log.mock.calls)).not.toContain(SECRET);
+		o.close();
+	});
+
+	test("a request that is not valid never reaches cryptsetup", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		for (const bad of [
+			"not json",
+			"[]",
+			JSON.stringify({ op: "open", secret: "", source: "x" }),
+			JSON.stringify({ op: "open", secret: "a".repeat(2049), source: "x" }),
+			JSON.stringify({ op: "open", secret: SECRET, source: "bad source!" }),
+			JSON.stringify({ op: "open", secret: SECRET, source: "a".repeat(65) }),
+			JSON.stringify({ op: "open", secret: 5, source: "x" }),
+			JSON.stringify({ op: "format", secret: SECRET, source: "x" }),
+		])
+			expect(await o.handle(bad, true)).toEqual({ result: "error" });
+		expect(f.calls).toHaveLength(0);
+		o.close();
+	});
+
+	test("status says locked, opening and opened; ids are echoed", async () => {
+		const f = fake();
+		const o = createOpener(f.deps);
+		expect(
+			await o.handle(JSON.stringify({ op: "status", id: 7 }), true),
+		).toEqual({
+			state: "locked",
+			id: 7,
+		});
+		const a = (await o.handle(
+			open(SECRET, "192.168.1.20", 9),
+			true,
+		)) as OpenAnswer;
+		expect(a).toEqual({ result: "opened", id: 9 });
+		expect(await o.handle(JSON.stringify({ op: "status" }), true)).toEqual({
+			state: "opened",
+		});
+		o.close();
+	});
+
+	test("noise lines (busy, rate-limited) are capped; opened and wrong are not", async () => {
+		const f = fake({ global: { max: 1, windowMs: 900_000 } });
+		const o = createOpener(f.deps);
+		await o.handle(open(WRONG), true);
+		for (let i = 0; i < 700; i++) await o.handle(open(WRONG), true);
+		const noise = f.attempts.filter(
+			(l) => JSON.parse(l).result === "rate-limited",
+		);
+		expect(noise).toHaveLength(500);
+		f.clock.t += 1_000_000;
+		await o.handle(open(SECRET), true);
+		expect(JSON.parse(f.attempts.at(-1) as string).result).toBe("opened");
+		o.close();
+	});
+
+	test("a mapper that appears by another way resolves `done`", async () => {
+		vi.useFakeTimers();
+		try {
+			let exists = false;
+			const f = fake({ mapperExists: async () => exists });
+			const o = createOpener(f.deps);
+			await vi.advanceTimersByTimeAsync(1500);
+			expect(o.state()).toBe("locked");
+			exists = true;
+			await vi.advanceTimersByTimeAsync(1500);
+			expect(o.state()).toBe("opened");
+			await expect(o.done).resolves.toMatchObject({ source: "other" });
+			o.close();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("the sockets", () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), "neo-opener-"));
+	});
+	afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+	const ask = (path: string, line: string): Promise<OpenAnswer> =>
+		new Promise((resolve, reject) => {
+			const c = connect(path);
+			c.setEncoding("utf8");
+			let got = "";
+			c.on("data", (d: string) => {
+				got += d;
+				if (got.includes("\n")) {
+					c.end();
+					resolve(JSON.parse(got.trim()));
+				}
+			});
+			c.on("error", reject);
+			c.on("connect", () => c.write(`${line}\n`));
+		});
+
+	test("the socket is 0600 and answers one line per request", async () => {
+		const f = fake({ socketPath: join(dir, "open.sock") });
+		const s = startOpener(f.deps);
+		await new Promise((r) => s.server.once("listening", r));
+		await new Promise((r) => setTimeout(r, 50));
+		expect(statSync(join(dir, "open.sock")).mode & 0o777).toBe(0o600);
+		expect(
+			await ask(join(dir, "open.sock"), open(WRONG, "ssh:192.168.1.5")),
+		).toEqual({ result: "wrong" });
+		expect(
+			await ask(join(dir, "open.sock"), open(SECRET, "ssh:192.168.1.5")),
+		).toEqual({ result: "opened" });
+		await expect(s.done).resolves.toMatchObject({ source: "ssh:192.168.1.5" });
+		await s.close();
+	});
+
+	test("an attached stream (the page's socket pair) serves several requests and may not be the console", async () => {
+		const f = fake({ socketPath: join(dir, "open.sock") });
+		const s = startOpener(f.deps);
+		const pair = join(dir, "pair.sock");
+		let serverSide: Socket | undefined;
+		const helper = createServer((sock) => {
+			serverSide = sock;
+			s.attach(sock);
+		});
+		await new Promise<void>((r) => helper.listen(pair, r));
+		const client = connect(pair);
+		client.setEncoding("utf8");
+		const lines: string[] = [];
+		client.on("data", (d: string) =>
+			lines.push(...d.split("\n").filter(Boolean)),
+		);
+		await new Promise((r) => client.once("connect", r));
+		client.write(
+			`${open(SECRET, "console", 1)}\n${open(WRONG, "192.168.1.20", 2)}\n`,
+		);
+		await vi.waitFor(() => expect(lines).toHaveLength(2));
+		const byId = Object.fromEntries(
+			lines.map((l) => [JSON.parse(l).id ?? "none", JSON.parse(l)]),
+		);
+		expect(byId[1]).toMatchObject({ result: "error" });
+		expect(byId[2]).toMatchObject({ result: "wrong" });
+		client.destroy();
+		serverSide?.destroy();
+		helper.close();
+		await s.close();
+	});
+});

@@ -1,0 +1,321 @@
+import { chmod, unlink } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
+import { luksSecretOf, parseRecoveryKey } from "../statelock/recovery.js";
+import { PB_OPEN_SOCKET } from "./paths.js";
+
+// The opener of the unlock environment: the one process (root, in the initramfs) that opens the LUKS volume. Everything that wants it open
+// (the lock page, the ssh menu, the console prompt) sends it one JSON line per try. The secret goes to cryptsetup on stdin and nowhere else:
+// not into argv, not into the environment, not into a log or an attempt line, not into an answer. Node built-ins and files of the preboot
+// image only (imports.test.ts).
+
+/** The answers of one try. The same names as UnlockResult in @neo/shared (opener.test.ts checks that). */
+export type OpenResult =
+	"opened" | "wrong" | "busy" | "already-open" | "rate-limited" | "error";
+
+export interface OpenAnswer {
+	result: OpenResult;
+	retryAfterS?: number;
+	/** Echo of the request's `id`, so a connection that carries several requests can match the answers. */
+	id?: string | number;
+}
+
+export type OpenState = "locked" | "opening" | "opened";
+
+export interface OpenedInfo {
+	/** ISO time. */
+	at: string;
+	source: string;
+	/** The volume was opened with the recovery key, not the password. */
+	recovered: boolean;
+}
+
+export interface OpenerDeps {
+	/** The LUKS device (/dev/disk/by-partuuid/<uuid>). */
+	device: string;
+	mapper: "neo-root";
+	/** Runs cryptsetup with these arguments and the text on its stdin; resolves with the exit code. Never given the secret in `args`. */
+	cryptsetup(args: string[], stdin: string): Promise<number>;
+	/** Appends one line (no newline) to /run/neo-preboot/attempts. */
+	appendAttempt(line: string): Promise<void>;
+	now(): number;
+	/** Whether the device is in the middle of an in-place encryption pass (the password must then be kept for `--resume-only`, O9). */
+	isReencrypting(): Promise<boolean>;
+	writeResumeKey(secret: string): Promise<void>;
+	/** At most `max` wrong tries from all network sources together within `windowMs`; then every network try is refused until the window passes. */
+	global: { max: number; windowMs: number };
+	/** Whether /dev/mapper/neo-root exists (the volume was opened some other way). */
+	mapperExists?(): Promise<boolean>;
+	writeOpened?(info: OpenedInfo): Promise<void>;
+	/** Defaults to /run/neo-preboot/open.sock. */
+	socketPath?: string;
+	/** A line of diagnostics. Never a secret. */
+	log?(line: string): void;
+}
+
+const SOURCE = /^[A-Za-z0-9:._%-]{1,64}$/;
+const MAX_SECRET = 2048;
+const MAX_LINE = MAX_SECRET + 512;
+/** Lines of the attempts file that are not `opened` or `wrong` (busy, rate-limited, ...): a flood must not fill the tmpfs. */
+const MAX_NOISE_LINES = 500;
+
+export const CRYPTSETUP_OPEN_ARGS = (
+	device: string,
+	mapper: string,
+): string[] => [
+	"open",
+	"--type",
+	"luks2",
+	"--allow-discards",
+	"--key-file=-",
+	device,
+	mapper,
+];
+
+interface Request {
+	op: "open" | "status";
+	secret?: string;
+	source?: string;
+	id?: string | number;
+}
+
+function parseRequest(line: string): Request | null {
+	let v: unknown;
+	try {
+		v = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+	const o = v as Record<string, unknown>;
+	const id =
+		typeof o.id === "string" || typeof o.id === "number" ? o.id : undefined;
+	if (o.op === "status")
+		return { op: "status", ...(id !== undefined && { id }) };
+	if (o.op !== "open") return null;
+	if (
+		typeof o.secret !== "string" ||
+		o.secret.length === 0 ||
+		o.secret.length > MAX_SECRET
+	)
+		return null;
+	if (typeof o.source !== "string" || !SOURCE.test(o.source)) return null;
+	return {
+		op: "open",
+		secret: o.secret,
+		source: o.source,
+		...(id !== undefined && { id }),
+	};
+}
+
+export interface Opener {
+	/** One request in, one answer out. `network`: the request came from a connection that must never claim to be the console. */
+	handle(
+		line: string,
+		network: boolean,
+	): Promise<OpenAnswer | { state: OpenState; id?: string | number }>;
+	state(): OpenState;
+	/** Resolves after the first `opened`, or when the mapper appears by another way. */
+	done: Promise<OpenedInfo>;
+	close(): void;
+}
+
+export function createOpener(deps: OpenerDeps): Opener {
+	let state: OpenState = "locked";
+	let failures: number[] = [];
+	let noiseLines = 0;
+	let resolveDone: (i: OpenedInfo) => void = () => {};
+	const done = new Promise<OpenedInfo>((r) => {
+		resolveDone = r;
+	});
+	let watch: NodeJS.Timeout | undefined;
+
+	const finish = (info: OpenedInfo) => {
+		state = "opened";
+		if (watch) clearInterval(watch);
+		resolveDone(info);
+	};
+
+	if (deps.mapperExists) {
+		const exists = deps.mapperExists;
+		watch = setInterval(() => {
+			if (state === "opened") return;
+			exists().then(
+				(yes) => {
+					if (yes && state !== "opened")
+						finish({
+							at: new Date(deps.now()).toISOString(),
+							source: "other",
+							recovered: false,
+						});
+				},
+				() => {},
+			);
+		}, 1000);
+		watch.unref();
+	}
+
+	const record = async (source: string, result: OpenResult) => {
+		if (result !== "opened" && result !== "wrong") {
+			if (noiseLines >= MAX_NOISE_LINES) return;
+			noiseLines++;
+		}
+		const line = JSON.stringify({
+			at: new Date(deps.now()).toISOString(),
+			source,
+			result,
+		});
+		try {
+			await deps.appendAttempt(line);
+		} catch {
+			deps.log?.("could not append to the attempts file");
+		}
+	};
+
+	const handle: Opener["handle"] = async (line, network) => {
+		const req = parseRequest(line);
+		if (!req) return { result: "error" };
+		const withId = <T extends object>(a: T): T & { id?: string | number } =>
+			req.id !== undefined ? { ...a, id: req.id } : a;
+		if (req.op === "status") return withId({ state });
+		const source = req.source as string;
+		// A connection that carries network tries must not claim to be the console: the console is exempt from the global limit.
+		if (network && source === "console") return withId({ result: "error" });
+		const isNetwork = source !== "console";
+		const answer = async (
+			result: OpenResult,
+			retryAfterS?: number,
+		): Promise<OpenAnswer> => {
+			await record(source, result);
+			return withId({
+				result,
+				...(retryAfterS !== undefined && { retryAfterS }),
+			});
+		};
+
+		if (state === "opened") return answer("already-open");
+		if (isNetwork) {
+			const t = deps.now();
+			failures = failures.filter((f) => f > t - deps.global.windowMs);
+			if (failures.length >= deps.global.max) {
+				const last = failures[failures.length - 1] as number;
+				return answer(
+					"rate-limited",
+					Math.max(1, Math.ceil((last + deps.global.windowMs - t) / 1000)),
+				);
+			}
+		}
+		if (state === "opening") return answer("busy");
+
+		state = "opening";
+		const secret = luksSecretOf(req.secret as string);
+		const recovered = parseRecoveryKey(req.secret as string) !== null;
+		let code: number;
+		try {
+			code = await deps.cryptsetup(
+				CRYPTSETUP_OPEN_ARGS(deps.device, deps.mapper),
+				secret,
+			);
+		} catch {
+			code = -1;
+		}
+		if (code === 0) {
+			try {
+				if (await deps.isReencrypting()) await deps.writeResumeKey(secret);
+			} catch {
+				// The volume is open and the system can start; the pass just cannot resume on its own until the next unlock.
+				deps.log?.("could not keep the password for the encryption pass");
+			}
+			const info: OpenedInfo = {
+				at: new Date(deps.now()).toISOString(),
+				source,
+				recovered,
+			};
+			try {
+				await deps.writeOpened?.(info);
+			} catch {
+				deps.log?.("could not write the opened marker");
+			}
+			const a = await answer("opened");
+			finish(info);
+			return a;
+		}
+		state = "locked";
+		if (code === 2) {
+			if (isNetwork) failures.push(deps.now());
+			return answer("wrong");
+		}
+		return answer("error");
+	};
+
+	return {
+		handle,
+		state: () => state,
+		done,
+		close: () => {
+			if (watch) clearInterval(watch);
+		},
+	};
+}
+
+/** Serves the lines of a stream: one JSON answer line for each request line, answers in the order the requests were finished. */
+function serve(opener: Opener, socket: Socket, network: boolean): void {
+	let buffer = "";
+	socket.setEncoding("utf8");
+	socket.on("error", () => socket.destroy());
+	socket.on("data", (chunk: string) => {
+		buffer += chunk;
+		for (;;) {
+			const nl = buffer.indexOf("\n");
+			if (nl < 0) break;
+			const line = buffer.slice(0, nl);
+			buffer = buffer.slice(nl + 1);
+			opener.handle(line, network).then(
+				(a) => {
+					if (!socket.destroyed) socket.write(`${JSON.stringify(a)}\n`);
+				},
+				() => {
+					if (!socket.destroyed)
+						socket.write(`${JSON.stringify({ result: "error" })}\n`);
+				},
+			);
+		}
+		if (buffer.length > MAX_LINE) {
+			socket.write(`${JSON.stringify({ result: "error" })}\n`);
+			socket.destroy();
+		}
+	});
+}
+
+export interface StartedOpener {
+	server: Server;
+	opener: Opener;
+	/** Serves an already connected stream (the socket pair of the page child). Its tries are network tries: never the console. */
+	attach(socket: Socket): void;
+	done: Promise<OpenedInfo>;
+	close(): Promise<void>;
+}
+
+export function startOpener(deps: OpenerDeps): StartedOpener {
+	const opener = createOpener(deps);
+	const path = deps.socketPath ?? PB_OPEN_SOCKET;
+	const server = createServer((socket) => serve(opener, socket, false));
+	unlink(path)
+		.catch(() => {})
+		.then(() => {
+			server.listen(path, () => {
+				// The folder is 0700 root, so nobody else gets to the socket in between.
+				chmod(path, 0o600).catch(() => {});
+			});
+		});
+	return {
+		server,
+		opener,
+		attach: (socket) => serve(opener, socket, true),
+		done: opener.done,
+		close: () =>
+			new Promise<void>((resolve) => {
+				opener.close();
+				server.close(() => resolve());
+			}),
+	};
+}
