@@ -163,6 +163,39 @@ describe("scripts/hooks/pre-push", () => {
 		expect(r.status).toBe(0);
 	});
 
+	it("warns, by line number only, about a pattern that uses \\d or (?...)", () => {
+		patterns("# a comment", "port-[0-9]+", "host-\\d+", "(?:abc)xyz");
+		const sha = commit({ "a.txt": "nothing personal here\n" });
+		const r = push(sha);
+		expect(r.status).toBe(0);
+		expect(r.err).toContain("line 3 of publish/personal-patterns.local.txt");
+		expect(r.err).toContain("line 4 of publish/personal-patterns.local.txt");
+		expect(r.err).not.toContain("line 2 ");
+		expect(r.err).not.toContain("host-");
+		expect(r.err).not.toContain("abc");
+	});
+
+	it("refuses when the new commits cannot be listed", () => {
+		patterns("my-login-name");
+		commit({ "a.txt": "clean\n" });
+		const r = push("1".repeat(40));
+		expect(r.status).toBe(1);
+		expect(r.err).toContain("could not list the new commits");
+	});
+
+	it("refuses when no temporary folder can be made", () => {
+		patterns("my-login-name");
+		const sha = commit({ "a.txt": "clean\n" });
+		const r = spawnSync("sh", [hook, "origin", "/nowhere"], {
+			cwd: repo,
+			encoding: "utf8",
+			env: { ...env(), TMPDIR: join(work, "no-such-folder") },
+			input: `refs/heads/main ${sha} refs/heads/main ${ZERO}\n`,
+		});
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("no temporary folder");
+	});
+
 	it("does not count commits that the remote already has when the branch is new", () => {
 		patterns("my-login-name");
 		const remote = join(work, "remote.git");

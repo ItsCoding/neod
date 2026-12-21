@@ -30,7 +30,10 @@ if [ ! -f "$patterns_file" ]; then
 	exit 0
 fi
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/neo-pre-push.XXXXXX")" || exit 0
+work="$(mktemp -d "${TMPDIR:-/tmp}/neo-pre-push.XXXXXX")" || {
+	echo "pre-push: refused: no temporary folder could be made, so the push cannot be checked for personal values." >&2
+	exit 1
+}
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 regex="$work/regex"
 fixed="$work/fixed"
@@ -43,9 +46,16 @@ hits="$work/hits"
 
 # Sort the pattern lines into regular expressions and literal strings (a line that grep cannot compile is a literal).
 count=0
+lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
+	lineno=$((lineno + 1))
 	line="$(printf '%s' "$line" | tr -d '\r')"
 	case "$line" in '' | '#'*) continue ;; esac
+	# The file is shared with publish-export.mjs (JavaScript regular expressions), but grep -E has no \d and no (?...) groups:
+	# \d would match a plain "d" on Linux and (?:...) is an error, which would make the line a literal. Say so, by line number.
+	if printf '%s\n' "$line" | grep -E -q '\\[dD]|\(\?' 2>/dev/null; then
+		echo "pre-push: WARNING: line $lineno of publish/personal-patterns.local.txt uses \\d or (?...), which grep -E does not know: it guards nothing here. Write [0-9] and plain groups." >&2
+	fi
 	# A pattern that matches the empty string would match everything.
 	if printf '\n' | grep -E -i -q -e "$line" 2>/dev/null; then
 		echo "pre-push: a pattern of publish/personal-patterns.local.txt matches the empty string and is ignored." >&2
@@ -53,6 +63,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 	fi
 	printf '' | grep -E -i -q -e "$line" 2>/dev/null
 	if [ "$?" -eq 2 ]; then
+		echo "pre-push: WARNING: line $lineno of publish/personal-patterns.local.txt is not a valid extended regular expression for grep, it is matched literally." >&2
 		printf '%s\n' "$line" >>"$fixed"
 	else
 		printf '%s\n' "$line" >>"$regex"
@@ -133,7 +144,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
 		git rev-list "$local_sha" --not --remotes="$remote_name" >"$work/commits" 2>/dev/null
 	else
 		git rev-list "$local_sha" >"$work/commits" 2>/dev/null
-	fi
+	fi || {
+		echo "pre-push: refused: git could not list the new commits of $local_ref, so they cannot be checked for personal values." >&2
+		exit 1
+	}
 	while IFS= read -r commit; do
 		[ -n "$commit" ] || continue
 		check_commit "$commit"
