@@ -284,6 +284,50 @@ describe("pathRefs", () => {
 		expect(refs.some((r) => r.unreadable)).toBe(false);
 	});
 
+	test("a Takeout in the home folder or on a share is listed where it really is, a legacy row at /srv/takeout", async () => {
+		const at = async (settings: unknown, over?: Partial<WhereDeps>) => {
+			db.delete(setting).run();
+			setSetting("backups.takeout", { settings });
+			const refs = await pathRefs(deps(over));
+			return (field: string) => find(refs, "backups.takeout", field)[0];
+		};
+		const home = await at({
+			source: { place: "home", share: null, folder: "Downloads/Takeout" },
+			archive: { place: "home", share: null, folder: "Pictures/Google Photos" },
+		});
+		expect(home("settings.source")?.value).toBe("/home/user/Downloads/Takeout");
+		expect(home("settings.archive")?.value).toBe(
+			"/home/user/Pictures/Google Photos",
+		);
+		const share = await at({
+			source: { place: "home", share: null, folder: "Downloads/Takeout" },
+			archive: { place: "share", share: "private", folder: "Pictures/Google" },
+		});
+		expect(share("settings.archive")?.value).toBe(
+			"/mnt/neo/private/Pictures/Google",
+		);
+		const legacy = await at({
+			source: { share: null, folder: "unzipped" },
+			archive: { share: "private", folder: "photos/takeout" },
+		});
+		expect(legacy("settings.source")?.value).toBe("/srv/takeout/unzipped");
+		expect(legacy("settings.archive")?.value).toBe(
+			"/mnt/neo/private/photos/takeout",
+		);
+		// a home folder whose path is not known is a reference that cannot be read, never a made-up /srv/takeout path
+		const unknown = await at(
+			{
+				source: { place: "home", share: null, folder: "Downloads/Takeout" },
+				archive: { share: "private", folder: "photos/takeout" },
+			},
+			{ env: { ...deps().env, loginHome: null } },
+		);
+		expect(unknown("settings.source")).toMatchObject({
+			unreadable: true,
+			value: "",
+		});
+	});
+
 	test("a corrupt setting row gives an unreadable reference, not a gap", async () => {
 		setSetting("backups.docker", { target: { mount: "BAD NAME", folder: 3 } });
 		setSetting("notes.storage", "not an object");

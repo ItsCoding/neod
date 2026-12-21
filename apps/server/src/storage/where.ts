@@ -93,6 +93,12 @@ const HostOrShare = z.looseObject({
 	share: MountName.nullable(),
 	folder: z.string(),
 });
+/** A Takeout folder: a row stored before the storage order has no `place` (`share: null` is then `/srv/takeout`). */
+const TakeoutFolder = z.looseObject({
+	place: z.enum(["home", "share"]).optional(),
+	share: MountName.nullable(),
+	folder: z.string(),
+});
 
 const normal = (path: string): string => {
 	const n = posix.normalize(path);
@@ -262,7 +268,7 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 		const p = z
 			.looseObject({
 				settings: z
-					.looseObject({ source: HostOrShare, archive: HostOrShare })
+					.looseObject({ source: TakeoutFolder, archive: TakeoutFolder })
 					.nullable(),
 			})
 			.safeParse(value);
@@ -270,7 +276,24 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 		for (const field of ["source", "archive"] as const) {
 			const loc = p.data.settings?.[field];
 			if (!loc) continue;
-			if (loc.share === null)
+			if (loc.place === "home") {
+				// in the login user's home folder; without a known home folder the path cannot be named
+				if (deps.env.loginHome)
+					add(
+						takeoutUser,
+						"setting",
+						"backups.takeout",
+						`settings.${field}`,
+						`${deps.env.loginHome}/${loc.folder}`,
+					);
+				else
+					broken(
+						takeoutUser,
+						"setting",
+						"backups.takeout",
+						`settings.${field}`,
+					);
+			} else if (loc.share === null)
 				add(
 					takeoutUser,
 					"setting",
