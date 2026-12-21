@@ -5,7 +5,7 @@
 // The password is only ever in the input field and in the body of one POST to /unlock. It is not stored, not put in a URL,
 // a form action or a title, and the field has autocomplete off.
 
-export const LOCK_PAGE_HTML = `<!doctype html>
+const STATE_PAGE_HTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -92,3 +92,112 @@ button:disabled { opacity: .5; cursor: default; }
 </body>
 </html>
 `;
+
+// ---------------------------------------------------------------- variants
+
+/**
+ * The page of the lock screen. `state` is the page of the bind-based state lock (LOCK_PAGE_HTML, unchanged). The two preboot variants are
+ * served by the unlock environment (apps/server/src/preboot/page-server.ts): the same look (the head and the style of the state page are
+ * reused byte for byte), other words and another script.
+ */
+export type LockPageVariant =
+	"state" | "preboot-unlock" | "preboot-set-password";
+
+const MAIN_AT = STATE_PAGE_HTML.indexOf("<main>\n");
+const PAGE_HEAD = STATE_PAGE_HTML.slice(0, MAIN_AT);
+const PAGE_TAIL = "</script>\n</body>\n</html>\n";
+
+const PREBOOT_COMMON_JS = `  var msg = document.getElementById("msg"), go = document.getElementById("go"), waiting = false;
+  function say(text, bad) { msg.textContent = text; msg.className = bad ? "bad" : ""; }
+  function waitForPanel() {
+    if (waiting) return; waiting = true; go.disabled = true;
+    say("Starting… this page opens the panel when it answers");
+    var tries = 0;
+    (function poll() {
+      fetch("/healthz", { cache: "no-store", credentials: "omit" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+        if (j && j.ok === true) { location.replace("/"); return; }
+        again();
+      }, again);
+      function again() { tries++; if (tries > 300) { say("The panel is not answering yet. Reload this page in a minute.", true); return; } setTimeout(poll, 2000); }
+    })();
+  }
+  function post(path, password, form, field) {
+    go.disabled = true; say("Checking...");
+    fetch(path, { method: "POST", cache: "no-store", credentials: "omit", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: password }) })
+      .then(function (r) { return r.json().then(function (j) { return { status: r.status, body: j }; }, function () { return { status: r.status, body: {} }; }); })
+      .then(function (r) {
+        field.value = ""; if (form.pw2) form.pw2.value = "";
+        if (r.status === 200) { waitForPanel(); return; }
+        go.disabled = false;
+        if (r.status === 401) say("Wrong password or recovery key.", true);
+        else if (r.status === 429) { var s = r.body.retryAfterS || 60; go.disabled = true; say("Too many tries. Wait " + s + " seconds.", true); setTimeout(function () { go.disabled = false; say(""); }, s * 1000); }
+        else if (r.status === 409) say("Another try is running. Wait a moment.", true);
+        else say(r.body && r.body.message ? r.body.message : "Something went wrong.", true);
+      }, function () { go.disabled = false; say("Could not reach the host.", true); });
+  }
+`;
+
+const PREBOOT_UNLOCK_BODY = `<main>
+<h1>neod is locked</h1>
+<p>Enter the password or the recovery key to start the system.</p>
+<form id="f" autocomplete="off">
+<label for="pw">Password or recovery key</label>
+<input id="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus required maxlength="512">
+<button id="go" type="submit">Unlock</button>
+</form>
+<div id="msg" role="status" aria-live="polite"></div>
+</main>
+<script>
+(function () {
+  var form = document.getElementById("f"), pw = document.getElementById("pw");
+${PREBOOT_COMMON_JS}  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (!pw.value) return;
+    post("/unlock", pw.value, form, pw);
+  });
+  fetch("/status", { cache: "no-store", credentials: "omit" }).then(function (r) { return r.json(); }).then(function (s) { if (s.state === "opened") waitForPanel(); }, function () {});
+})();
+`;
+
+const PREBOOT_SET_PASSWORD_BODY = `<main>
+<h1>Encrypt this disk</h1>
+<p>Choose the password that opens it after every start. 12 to 512 characters.</p>
+<form id="f" autocomplete="off">
+<label for="pw">Password</label>
+<input id="pw" name="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus required minlength="12" maxlength="512">
+<label for="pw2" style="margin-top:12px">Password again</label>
+<input id="pw2" name="pw2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required minlength="12" maxlength="512">
+<button id="go" type="submit">Encrypt this disk</button>
+</form>
+<div id="msg" role="status" aria-live="polite"></div>
+</main>
+<script>
+(function () {
+  var form = document.getElementById("f"), pw = document.getElementById("pw"), pw2 = document.getElementById("pw2");
+  form.pw2 = pw2;
+${PREBOOT_COMMON_JS}  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (pw.value.length < 12 || pw.value.length > 512) { say("The password needs 12 to 512 characters.", true); return; }
+    if (pw.value !== pw2.value) { say("The two passwords differ.", true); return; }
+    post("/set-password", pw.value, form, pw);
+  });
+})();
+`;
+
+const withTitle = (title: string): string =>
+	PAGE_HEAD.replace("<title>neod is locked</title>", `<title>${title}</title>`);
+
+export function lockPageHtml(variant: LockPageVariant): string {
+	switch (variant) {
+		case "state":
+			return STATE_PAGE_HTML;
+		case "preboot-unlock":
+			return withTitle("neod is locked") + PREBOOT_UNLOCK_BODY + PAGE_TAIL;
+		case "preboot-set-password":
+			return (
+				withTitle("Encrypt this disk") + PREBOOT_SET_PASSWORD_BODY + PAGE_TAIL
+			);
+	}
+}
+
+export const LOCK_PAGE_HTML = lockPageHtml("state");
