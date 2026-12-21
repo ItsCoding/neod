@@ -5,6 +5,8 @@
 #     container sees the runner's /dev/kvm when there is one (the arm64 runners have none), so it is removed inside the target.
 #   - AppArmor: on an Ubuntu runner the kernel has AppArmor, which a container cannot load profiles into, and libvirt would
 #     try. The target's libvirt gets security_driver = "none", as on a Docker Desktop kernel (which has no AppArmor).
+#   - kernel modules: br_netfilter, nf_conntrack and nfsd are loaded on the runner (the target cannot load modules itself), as
+#     they are built in on a Docker Desktop kernel.
 # Usage: ci-prepare.sh   (container name: NEO_DEV_TARGET_NAME, default neo-dev-target)
 set -euo pipefail
 
@@ -35,8 +37,15 @@ else
 	echo "AppArmor: not visible in the target; libvirt unchanged"
 fi
 
-# The NFS tests skip themselves with a reason when the kernel has no nfsd; the runner's kernel may load it on request.
-if [ "$(uname -s)" = Linux ] && ! grep -qw nfsd /proc/filesystems 2>/dev/null; then
-	sudo modprobe nfsd 2>&1 | sed 's/^/modprobe nfsd: /' || true
+# Kernel modules. The target shares the runner's kernel but has no /lib/modules, so nothing inside it can load a module. A Docker
+# Desktop kernel has br_netfilter built in; an Ubuntu runner kernel has it as a module that nobody has loaded, and verify.sh then
+# fails "netflows: br_netfilter is there now" and the two bridge-nf-call sysctls at every install. Load it (and nf_conntrack,
+# which the flows view reads) on the runner, and nfsd for the NFS tests, which skip themselves with a reason when it is missing.
+# Only on a CI runner: the script must not load modules on a developer's Linux host.
+if [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
+	for module in br_netfilter nf_conntrack nfsd; do
+		sudo modprobe "$module" 2>&1 | sed "s/^/modprobe $module: /" || true
+	done
 fi
+if in_target test -d /proc/sys/net/bridge; then echo "br_netfilter: /proc/sys/net/bridge is there in the target"; else echo "br_netfilter: /proc/sys/net/bridge is missing in the target (verify.sh will fail the bridge checks)"; fi
 if in_target grep -qw nfsd /proc/filesystems; then echo "NFS: the kernel has nfsd and the NFS client"; else echo "NFS: no nfsd in this kernel, the NFS tests skip with that reason"; fi

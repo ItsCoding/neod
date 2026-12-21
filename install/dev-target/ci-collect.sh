@@ -14,5 +14,7 @@ for c in $(docker ps -a --filter label=neo.dev-target=1 --format '{{.Names}}'); 
 	docker logs --tail 2000 "$c" >"$out/$c.container.log" 2>&1
 	docker exec "$c" systemctl --failed --no-pager >"$out/$c.failed-units.txt" 2>&1
 	docker exec "$c" journalctl -n 3000 --no-pager >"$out/$c.journal.txt" 2>&1
+	# Owners of the runtime folders (a reinstall gives neo another uid) and the state of the units that depend on them.
+	docker exec "$c" sh -c 'getent passwd neo; ls -lnA /run/neo-flows /run/neo-drop /run/neo-drop/files 2>&1; systemctl status neo-drop-files.service neo-flows-ct.socket --no-pager 2>&1' >"$out/$c.runtime-state.txt" 2>&1
 done
 exit 0
