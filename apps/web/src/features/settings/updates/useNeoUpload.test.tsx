@@ -19,7 +19,8 @@ vi.mock("@/features/auth/ConfirmDialog", () => ({
 			fn(),
 }));
 
-const HASH = "b".repeat(64);
+const MANIFEST = '{"format":1}';
+const SIGNATURE = "untrusted comment: x\nRWQ\n";
 const file = (size = 2500) =>
 	new File([new Uint8Array(size)], "neo-1-linux-amd64.tar.gz");
 const ok = (offset: number, body: Blob) =>
@@ -46,11 +47,11 @@ afterEach(() => {
 });
 
 describe("useNeoUpload", () => {
-	it("a text without this file's hash fails before anything is sent", async () => {
+	it("a missing manifest or signature fails before anything is sent", async () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
 		const { result } = renderHook(() => useNeoUpload({ onFinished: vi.fn() }));
-		await act(() => result.current.start(file(), "zzz"));
+		await act(() => result.current.start(file(), "", SIGNATURE));
 		expect(result.current.progress.phase).toBe("failed");
 		expect(api.neoUpdate.upload.begin.mutate).not.toHaveBeenCalled();
 		expect(fetchMock).not.toHaveBeenCalled();
@@ -70,11 +71,12 @@ describe("useNeoUpload", () => {
 		);
 		const onFinished = vi.fn();
 		const { result } = renderHook(() => useNeoUpload({ onFinished }));
-		await act(() => result.current.start(file(), HASH));
+		await act(() => result.current.start(file(), MANIFEST, SIGNATURE));
 		expect(offsets).toEqual(["0", "1000", "2000"]);
 		expect(api.neoUpdate.upload.finish.mutate).toHaveBeenCalledWith({
 			uploadId: "c".repeat(32),
-			sums: HASH,
+			manifest: MANIFEST,
+			signature: SIGNATURE,
 		});
 		expect(result.current.progress.phase).toBe("done");
 		expect(onFinished).toHaveBeenCalledTimes(1);
@@ -96,7 +98,7 @@ describe("useNeoUpload", () => {
 		const { result } = renderHook(() =>
 			useNeoUpload({ onFinished: vi.fn(), retryDelaysMs: [1] }),
 		);
-		await act(() => result.current.start(file(500), HASH));
+		await act(() => result.current.start(file(500), MANIFEST, SIGNATURE));
 		expect(result.current.progress.phase).toBe("done");
 		expect(calls).toBe(2);
 	});
@@ -111,7 +113,7 @@ describe("useNeoUpload", () => {
 		const { result } = renderHook(() =>
 			useNeoUpload({ onFinished: vi.fn(), retryDelaysMs: [1, 1] }),
 		);
-		await act(() => result.current.start(file(500), HASH));
+		await act(() => result.current.start(file(500), MANIFEST, SIGNATURE));
 		expect(result.current.progress.phase).toBe("failed");
 		expect(result.current.progress.error).toMatch(/Pick the same file/);
 		expect(api.neoUpdate.upload.finish.mutate).not.toHaveBeenCalled();
@@ -137,7 +139,7 @@ describe("useNeoUpload", () => {
 			}),
 		);
 		const { result } = renderHook(() => useNeoUpload({ onFinished: vi.fn() }));
-		await act(() => result.current.start(file(1500), HASH));
+		await act(() => result.current.start(file(1500), MANIFEST, SIGNATURE));
 		expect(offsets).toEqual([0, 1000]);
 		expect(result.current.progress.phase).toBe("done");
 	});
@@ -160,7 +162,7 @@ describe("useNeoUpload", () => {
 		);
 		const { result } = renderHook(() => useNeoUpload({ onFinished: vi.fn() }));
 		await act(() =>
-			result.current.start(file(), HASH, {
+			result.current.start(file(), MANIFEST, SIGNATURE, {
 				uploadId: "c".repeat(32),
 				receivedBytes: 1,
 			}),
@@ -175,7 +177,7 @@ describe("useNeoUpload", () => {
 			vi.fn(async () => new Response(null, { status: 413 })),
 		);
 		const { result } = renderHook(() => useNeoUpload({ onFinished: vi.fn() }));
-		await act(() => result.current.start(file(500), HASH));
+		await act(() => result.current.start(file(500), MANIFEST, SIGNATURE));
 		await waitFor(() => expect(result.current.progress.phase).toBe("failed"));
 		expect(result.current.progress.error).toMatch(/larger than/);
 		act(() => result.current.reset());

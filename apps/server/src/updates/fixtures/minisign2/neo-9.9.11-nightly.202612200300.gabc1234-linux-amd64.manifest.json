@@ -1,0 +1,17 @@
+{
+  "format": "neo-release",
+  "v": 1,
+  "channel": "nightly",
+  "version": "9.9.11-nightly.202612200300.gabc1234",
+  "arch": "amd64",
+  "file": "neo-9.9.11-nightly.202612200300.gabc1234-linux-amd64.tar.gz",
+  "sha256": "5f291c671a24e681f961097de7f92b11646124480f7f9d38c7bf283e71cd4ce6",
+  "size": 71,
+  "unpackedBytes": 4096,
+  "published": "2026-12-20T03:00:00Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "security": false,
+  "minFrom": "0.0.0",
+  "migrations": 1,
+  "notes": "Test vector for the nightly channel.\n"
+}

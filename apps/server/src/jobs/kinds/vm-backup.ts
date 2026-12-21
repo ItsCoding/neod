@@ -5,6 +5,7 @@ import {
 	rename,
 	rm,
 	stat,
+	statfs,
 	unlink,
 	writeFile,
 } from "node:fs/promises";
@@ -116,6 +117,57 @@ export async function takeFirmwareKey(
 
 const sparseExt = (format: "qcow2" | "raw") => format;
 
+/** Less room than this after a failed move means the move filled the disk. */
+const FULL_BYTES = 64 * 2 ** 20;
+
+const freeOn = (dir: string): Promise<number> =>
+	statfs(dir).then((s) => s.bavail * s.bsize);
+
+/**
+ * libvirt's `vol-download` answers every failure of the stream with "cannot receive data from volume <name>", also when
+ * the write into the destination failed because the disk is full (a first backup of a 130 GB disk ended like this after
+ * 52 minutes). When that is the message, look at the room in the destination and say so; otherwise keep the message and
+ * say that it carries no cause.
+ */
+export async function explainMove(
+	error: unknown,
+	dir: string,
+	file: string,
+	/** Where the backup is written, for the advice ("on this host", "on the NAS share"). */
+	where: string,
+	freeBytes: (dir: string) => Promise<number> = freeOn,
+): Promise<unknown> {
+	if (
+		!(error instanceof NeoError) ||
+		!/cannot receive data from volume/i.test(error.message)
+	)
+		return error;
+	let free: number | null = null;
+	let timer: NodeJS.Timeout | undefined;
+	try {
+		// A share that hangs must not hold the report back.
+		free = await Promise.race([
+			freeBytes(dir),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error("timeout")), 5_000);
+			}),
+		]);
+	} catch {
+		free = null;
+	} finally {
+		clearTimeout(timer);
+	}
+	if (free !== null && free < FULL_BYTES)
+		return new NeoError(
+			"CONFLICT",
+			`The disk is full: ${error.message}. Moving the copy of ${file} filled it up (${(free / 2 ** 20).toFixed(1)} MB free where the backup is written). Free up space ${where} and try again`,
+		);
+	return new NeoError(
+		error.code,
+		`${error.message}. libvirt gives no reason for this; its log (journalctl -u virtqemud -u virtstoraged) may have one`,
+	);
+}
+
 /** Writes a file 0600 (explicit chmod: the share may squash and the umask is not a promise). */
 async function put(path: string, data: Buffer | string): Promise<void> {
 	await writeFile(path, data, { mode: 0o600 });
@@ -131,6 +183,8 @@ async function put(path: string, data: Buffer | string): Promise<void> {
 export function createVmBackupJob(
 	deps: {
 		poolDirOf?: (pool: PoolName) => string;
+		/** Room in a folder after a failed move (default: `statfs`); tests give a fixed number. */
+		freeBytes?: (dir: string) => Promise<number>;
 		/** The restic side (cache folder): only read when a backup goes into the repository. The password is a file of the job. */
 		resticDeps?: () => VmResticJobDeps;
 	} = {},
@@ -167,6 +221,20 @@ export function createVmBackupJob(
 			let sender: ResticSetup | null = null;
 			const stopped = async (): Promise<boolean> =>
 				(await vm.get(p.machine))?.state === "stopped";
+			const move = (pool: PoolName, volume: string, file: string) =>
+				vm
+					.downloadVolume(pool, volume, join(partial, file))
+					.catch(async (error) => {
+						throw await explainMove(
+							error,
+							partial,
+							file,
+							p.restic
+								? "on this host (neod's staging folder)"
+								: "on the NAS share the backup is written to",
+							deps.freeBytes,
+						);
+					});
 			try {
 				ctx.step(0, "running");
 				if (p.restic)
@@ -262,13 +330,13 @@ export function createVmBackupJob(
 							from + share * 0.5,
 							`${label}: moving it to the share`,
 						);
-						await vm.downloadVolume(pool, scratch.volume, join(partial, file));
+						await move(pool, scratch.volume, file);
 						const gone = scratch;
 						scratch = null;
 						await vm.deleteVolume(gone.pool, gone.volume);
 					} else {
 						if (index === 0 && needFirmware) firmware = await readFirmware();
-						await vm.downloadVolume(pool, volume, join(partial, file));
+						await move(pool, volume, file);
 						// A copy of a disk the guest was writing to is not a backup.
 						if (!(await stopped()))
 							throw new NeoError(

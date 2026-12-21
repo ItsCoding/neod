@@ -1,9 +1,17 @@
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HelperClient } from "@neo/host";
-import { NEO_UPDATE_PATHS } from "@neo/shared";
+import {
+	NEO_UPDATE_PATHS,
+	NeoHighestFile,
+	type NeoUpdateKeyInfo,
+	releaseArchOf,
+	type UpdateChannel,
+} from "@neo/shared";
 import type { Db } from "../db/open.js";
+import { createReleaseFeed, type ReleaseFeed } from "./feed.js";
 import {
 	listReleases,
 	type ReleaseFolders,
@@ -12,6 +20,11 @@ import {
 	releaseRootOfModule,
 } from "./releases.js";
 import { NeoUpdateService } from "./service.js";
+import {
+	type KeyScope,
+	loadReleaseKeys,
+	type ReleaseKey,
+} from "./signature.js";
 import { UpdateUploadStore } from "./upload.js";
 
 /** What `main` sets for neo's self-update (`AppDeps.neoUpdate`); every part has the production place as its default. */
@@ -27,6 +40,56 @@ export interface NeoUpdateOptions {
 	folders?: ReleaseFolders;
 	running?: RunningRelease;
 	freeBytes?: (dir: string) => Promise<number>;
+	/** The release feed: GitHub by default on a real host, the mock host's in-process one when it brings its own. */
+	feed?: (deps: {
+		keys: () => Promise<ReleaseKey[]>;
+		channel: () => UpdateChannel;
+		running: () => { version: string; migrations: number };
+		highest: () => Promise<string | null>;
+	}) => ReleaseFeed | undefined;
+	/** The keys this host trusts; default: the shipped folders and the dev-target folder, read as neo (no ownership rules). */
+	keys?: () => Promise<ReleaseKey[]>;
+	keyInfo?: () => Promise<NeoUpdateKeyInfo[]>;
+	highest?: () => Promise<string | null>;
+}
+
+const KEY_SOURCES: {
+	dir: string;
+	scope: KeyScope;
+	where: "shipped" | "host";
+}[] = [
+	{ dir: NEO_UPDATE_PATHS.keys, scope: "any", where: "shipped" },
+	{
+		dir: `${NEO_UPDATE_PATHS.keys}/nightly`,
+		scope: "nightly",
+		where: "shipped",
+	},
+	{ dir: NEO_UPDATE_PATHS.hostKeys, scope: "any", where: "host" },
+];
+
+/** The keys as files say. The helper applies the ownership rules as root; here the keys only serve the early look. */
+async function readKeys(): Promise<ReleaseKey[]> {
+	return loadReleaseKeys(KEY_SOURCES, null).catch(() => []);
+}
+
+async function readKeyInfo(): Promise<NeoUpdateKeyInfo[]> {
+	const out: NeoUpdateKeyInfo[] = [];
+	for (const source of KEY_SOURCES) {
+		const keys = await loadReleaseKeys([source], null).catch(() => []);
+		for (const k of keys)
+			out.push({ id: k.id, name: k.name, scope: k.scope, where: source.where });
+	}
+	return out;
+}
+
+/** root's `highest.json` (0644); unreadable counts as "unknown": the helper reads it again and fails closed. */
+async function readHighest(): Promise<string | null> {
+	try {
+		const text = await readFile(NEO_UPDATE_PATHS.highest, "utf8");
+		return NeoHighestFile.parse(JSON.parse(text)).version;
+	} catch {
+		return null;
+	}
 }
 
 /** Builds the service for the app. Without options it is a disabled one over temporary folders (tests, the mock host). */
@@ -37,6 +100,8 @@ export function createNeoUpdateService(opts: {
 	fallbackVersion: string;
 	options?: NeoUpdateOptions;
 	onError: (what: string, error: unknown) => void;
+	/** Whether an auto-update run is going (the jobs service); no neod update starts meanwhile. */
+	autoUpdateBusy?: () => boolean;
 }): NeoUpdateService {
 	const o = opts.options ?? {};
 	const enabled = o.enabled ?? false;
@@ -56,6 +121,24 @@ export function createNeoUpdateService(opts: {
 				new URL("../../drizzle/meta/_journal.json", import.meta.url),
 			),
 		);
+	const keys = o.keys ?? readKeys;
+	const keyInfo = o.keyInfo ?? readKeyInfo;
+	const highest = o.highest ?? readHighest;
+	// The feed and the service need each other (the channel is a setting the service owns): the service exists before the first look.
+	let service: NeoUpdateService | undefined;
+	const channel = (): UpdateChannel => service?.channel() ?? "release";
+	const feed = enabled
+		? (o.feed?.({ keys, channel, running: () => running, highest }) ??
+			createReleaseFeed({
+				fetch: (input, init) => fetch(input, init),
+				keys,
+				channel,
+				running: () => running,
+				highest,
+				hostArch: releaseArchOf(process.arch),
+				clock: opts.clock,
+			}))
+		: undefined;
 	const uploads = new UpdateUploadStore({
 		db: opts.db,
 		dir,
@@ -64,8 +147,15 @@ export function createNeoUpdateService(opts: {
 		installed: async () =>
 			enabled ? (await listReleases(folders)).map((r) => r.version) : [],
 		freeBytes: o.freeBytes,
+		keys,
+		highest,
 	});
-	return new NeoUpdateService({
+	service = new NeoUpdateService({
+		feed,
+		keys,
+		keyInfo,
+		highest,
+		autoUpdateBusy: opts.autoUpdateBusy,
 		db: opts.db,
 		clock: opts.clock,
 		helper: opts.helper,
@@ -80,4 +170,5 @@ export function createNeoUpdateService(opts: {
 		enabled,
 		onError: opts.onError,
 	});
+	return service;
 }

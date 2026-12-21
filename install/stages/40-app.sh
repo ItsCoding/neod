@@ -46,6 +46,16 @@ backup_database() {
 }
 
 release="$NEO_OPT/releases/$VERSION"
+# A folder of this version is the release only if it holds the files this installer came with. A signed update must never end up
+# running an older or other build of the same version (a hand-installed one, a re-signed one): such a folder is replaced, and when
+# it is the release that runs, the installer stops (the running code is not swapped underneath neod; the next version number is).
+if [ -d "$release" ] && ! neo_release_matches "$release" "$RELEASE_SRC"; then
+	if [ "$(readlink "$NEO_OPT/current" || true)" = "releases/$VERSION" ]; then
+		die "release $VERSION is installed and running with other content than this release ($release); nothing was changed. Install a release with a new version number"
+	fi
+	log "release $VERSION is installed with other content than this release: replacing it"
+	rm -rf "$release"
+fi
 if [ -d "$release" ]; then
 	log "release $VERSION is already installed"
 	# a release that has no Node link (stage 30 gives the ones of an earlier layout theirs): this tarball's is the one it was built with

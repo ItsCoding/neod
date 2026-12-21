@@ -52,6 +52,9 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		NEO_PORT: "3000",
 		NEO_ORIGINS: "http://localhost:5173",
 		NEO_FEATURES: process.env.NEO_FEATURES ?? DEV_FEATURES,
+		// Settings > Updates works against a pretend GitHub (signed builds per channel, a pretend install); NEO_MOCK_UPDATE_FAIL
+		// (install, health, signature) makes one step fail.
+		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
 		NEO_DB: join(dir, "neo.db"),
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.
 		NEO_JOBS_DIR: join(dir, "jobs"),

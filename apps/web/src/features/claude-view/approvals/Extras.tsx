@@ -30,10 +30,8 @@ export function Extras({ display }: { display: ApprovalDisplay }) {
 	);
 }
 
-/** The note of a question or plan that needs more than a tap because of what it carries. */
+/** The note of a question or plan that asks for a confirmation after the tap because of what it carries. */
 export function FactorNote({ view }: { view: ApprovalView }) {
 	if (view.class !== "critical") return null;
-	return (
-		<div className="cv-cap cv-needs-factor">Needs your password or passkey</div>
-	);
+	return <div className="cv-cap cv-needs-factor">Asks you to confirm</div>;
 }

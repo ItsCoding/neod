@@ -176,7 +176,7 @@ describe("extra fields on the question and plan cards", () => {
 		expect(container.querySelector(".cv-extras")?.textContent).toContain(
 			"allowedPrompts",
 		);
-		expect(screen.getByText("Needs your password or passkey")).toBeTruthy();
+		expect(screen.getByText("Asks you to confirm")).toBeTruthy();
 	});
 
 	it("a question with an unknown field shows the extra block and the factor note", () => {
@@ -197,7 +197,7 @@ describe("extra fields on the question and plan cards", () => {
 		expect(container.querySelector(".cv-extras")?.textContent).toContain(
 			"questions[0].preview",
 		);
-		expect(screen.getByText("Needs your password or passkey")).toBeTruthy();
+		expect(screen.getByText("Asks you to confirm")).toBeTruthy();
 	});
 
 	it("an ordinary plan and question show none of it", () => {
@@ -218,7 +218,7 @@ describe("extra fields on the question and plan cards", () => {
 			).not.toBeNull();
 			expect(container.querySelector(".cv-extras")).toBeNull();
 			expect(container.querySelector(".cv-flags")).toBeNull();
-			expect(screen.queryByText("Needs your password or passkey")).toBeNull();
+			expect(screen.queryByText("Asks you to confirm")).toBeNull();
 			expect(screen.queryByText("Other settings Claude asked for")).toBeNull();
 			unmount();
 		}

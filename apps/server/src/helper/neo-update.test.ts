@@ -7,6 +7,7 @@ import {
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -14,28 +15,64 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	channelOf,
+	manifestName,
+	NeoStagedFile,
+	releaseComment,
+	signatureName,
+	tarballName,
+} from "@neo/shared";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
+import {
+	makeReleaseTestKey,
+	type ReleaseTestKey,
+} from "../../../../tests/support/release-test-key.js";
+import { extractTarGz } from "../updates/extract.js";
 import {
 	gz,
 	releaseEntries,
 	releaseTarGz,
 	tarBytes,
 } from "../updates/fixtures.js";
+import { scanRelease } from "../updates/release.js";
 import type { ChildCall } from "./child.js";
 import { createNeoUpdateModule, type NeoUpdateDeps } from "./neo-update.js";
 import type { Handlers } from "./ops.js";
 import { runOp } from "./ops.js";
 
-const sha = (buffer: Buffer) =>
+// What the root check must never reach before the signature, the version rules and the tarball's hash passed.
+vi.mock("../updates/release.js", async (original) => {
+	const real = await original<typeof import("../updates/release.js")>();
+	return { ...real, scanRelease: vi.fn(real.scanRelease) };
+});
+vi.mock("../updates/extract.js", async (original) => {
+	const real = await original<typeof import("../updates/extract.js")>();
+	return { ...real, extractTarGz: vi.fn(real.extractTarGz) };
+});
+
+const sha = (buffer: Buffer | string) =>
 	createHash("sha256").update(buffer).digest("hex");
 
 let dir: string;
 let calls: ChildCall[];
 let unitActive: boolean;
+/** What `systemctl is-active` prints when it exits non-zero ("inactive", "activating", ...). */
+let unitState: string;
 let systemdRunCode: number;
 /** What `systemctl show` of the five apt units prints, and its exit code. */
 let aptShow: string;
 let showCode: number;
+/** Free bytes the fake `statfs` reports. */
+let freeBytes: number;
 
 const aptBlock = (id: string, active: string, sub: string, load = "loaded") =>
 	`Id=${id}\nLoadState=${load}\nActiveState=${active}\nSubState=${sub}\n`;
@@ -54,20 +91,46 @@ const APT_IDLE = [
 	)
 	.join("\n");
 
-const path = (name: string) => join(dir, name);
+const uid = () => process.getuid?.() ?? 0;
+const pathIn = (base: string, name: string) => join(base, name);
+const path = (name: string) => pathIn(dir, name);
 
-function make(over: Partial<NeoUpdateDeps> = {}) {
-	const uid = process.getuid?.() ?? 0;
+/** Makes the folders of one host in `base`. */
+function layout(base: string) {
+	for (const name of [
+		"uploads",
+		"backups",
+		"root",
+		"releases",
+		"scripts",
+		"keys",
+		"keys/nightly",
+	]) {
+		mkdirSync(pathIn(base, name), { mode: 0o755, recursive: true });
+		chmodSync(pathIn(base, name), 0o755);
+	}
+	writeFileSync(
+		pathIn(base, "passwd"),
+		`root:x:0:0::/root:/bin/sh\nneo:x:${uid()}:1::/var/lib/neo:/usr/sbin/nologin\n`,
+	);
+	for (const script of ["run.sh", "rollback.sh"])
+		writeFileSync(pathIn(base, `scripts/${script}`), "#!/bin/sh\n", {
+			mode: 0o755,
+		});
+}
+
+function make(over: Partial<NeoUpdateDeps> = {}, base = dir) {
+	const p = (name: string) => pathIn(base, name);
 	const deps: NeoUpdateDeps = {
-		uploadsDir: path("uploads"),
-		backupsDir: path("backups"),
-		rootDir: path("root"),
-		releasesDir: path("releases"),
-		currentLink: path("current"),
-		scriptsDir: path("scripts"),
-		passwd: path("passwd"),
+		uploadsDir: p("uploads"),
+		backupsDir: p("backups"),
+		rootDir: p("root"),
+		releasesDir: p("releases"),
+		currentLink: p("current"),
+		scriptsDir: p("scripts"),
+		passwd: p("passwd"),
 		neoUser: "neo",
-		rootUid: uid,
+		rootUid: uid(),
 		systemdRun: "/usr/bin/systemd-run",
 		systemctl: "/usr/bin/systemctl",
 		run: async (call) => {
@@ -75,222 +138,829 @@ function make(over: Partial<NeoUpdateDeps> = {}) {
 			if (call.file.endsWith("systemctl") && call.args.includes("show"))
 				return { code: showCode, stdout: aptShow };
 			if (call.file.endsWith("systemctl"))
-				return { code: unitActive ? 0 : 3, stdout: "" };
+				return {
+					code: unitActive ? 0 : 3,
+					stdout: unitActive ? "active\n" : unitState,
+				};
 			return { code: systemdRunCode, stdout: "" };
 		},
-		// no /proc here: the descriptor is the pending file, as far as a test can know
-		resolveFd: async () =>
-			join(realpathSync(path("uploads")), "pending.tar.gz"),
+		// no /proc here: the descriptor is the file that was opened, as far as a test can know
+		resolveFd: async (_fd, expected) => expected,
 		hostArch: "amd64",
 		now: () => 1_700_000_000_000,
 		newRunId: () => "0123456789abcdef",
 		maxBytes: 50 * 1024 * 1024,
+		keySources: [
+			{ dir: p("keys"), scope: "any" },
+			{ dir: p("keys/nightly"), scope: "nightly" },
+			{ dir: p("hostkeys"), scope: "any" },
+		],
+		highestFile: p("root/highest.json"),
+		stagedInfoFile: p("root/staged.json"),
+		stagedFilesDir: p("root/staged-files"),
+		keptDir: p("root/kept"),
+		statfs: async () => ({ bavail: freeBytes / 4096, bsize: 4096 }),
 		...over,
 	};
 	const module = createNeoUpdateModule(deps);
 	return { deps, ops: module.ops as Handlers };
 }
 
-function put(buffer: Buffer, mode = 0o600) {
-	writeFileSync(path("uploads/pending.tar.gz"), buffer, { mode });
-	chmodSync(path("uploads/pending.tar.gz"), mode);
+// ---- signed builds -----------------------------------------------------------------------------------------------------------
+
+let key: ReleaseTestKey;
+let other: ReleaseTestKey;
+
+beforeAll(() => {
+	// Ephemeral keys made once for the file (SLH-DSA signing is slow); the secrets never reach the disk of the repository.
+	key = makeReleaseTestKey("node");
+	other = makeReleaseTestKey("node");
+});
+
+interface BuildOptions {
+	version?: string;
+	channel?: string;
+	arch?: "amd64" | "arm64";
+	migrations?: number;
+	minFrom?: string;
+	signer?: "key" | "other";
+	/** The trusted comment, when it should not be the one the manifest asks for. */
+	comment?: string;
+	/** The VERSION / architecture / migrations inside the tarball, when they should differ from the manifest. */
+	tar?: { version?: string; arch?: "amd64" | "arm64"; migrations?: number };
+	tarball?: Buffer;
+	manifest?: Record<string, unknown>;
+	flipSignature?: boolean;
 }
+
+interface Build {
+	tarball: Buffer;
+	manifest: Buffer;
+	signature: string;
+	version: string;
+	channel: string;
+}
+
+const built = new Map<string, Build>();
+
+function build(options: BuildOptions = {}): Build {
+	const cacheKey = JSON.stringify({
+		...options,
+		tarball: options.tarball ? sha(options.tarball) : undefined,
+	});
+	const cached = built.get(cacheKey);
+	if (cached) return cached;
+	const version = options.version ?? "1.1.0";
+	const arch = options.arch ?? "amd64";
+	const channel = options.channel ?? channelOf(version) ?? "release";
+	const migrations = options.migrations ?? 30;
+	const tarball =
+		options.tarball ??
+		releaseTarGz({
+			version: options.tar?.version ?? version,
+			arch: options.tar?.arch ?? arch,
+			migrations: options.tar?.migrations ?? migrations,
+		});
+	const fields = {
+		format: "neo-release",
+		v: 1,
+		channel,
+		version,
+		arch,
+		file: tarballName(version, arch),
+		sha256: sha(tarball),
+		size: tarball.length,
+		unpackedBytes: 5_000_000,
+		published: "2027-01-12T10:04:11Z",
+		commit: "a".repeat(40),
+		security: false,
+		minFrom: options.minFrom ?? "0.0.0",
+		migrations,
+		notes: "",
+		...options.manifest,
+	};
+	const manifest = Buffer.from(`${JSON.stringify(fields, null, 2)}\n`);
+	const signer = options.signer === "other" ? other : key;
+	const comment =
+		options.comment ??
+		releaseComment({
+			channel: channel as "release",
+			version,
+			arch,
+			file: tarballName(version, arch),
+		});
+	let signature = signer.sign(manifest, comment);
+	if (options.flipSignature) signature = flipSignature(signature);
+	const out = { tarball, manifest, signature, version, channel };
+	built.set(cacheKey, out);
+	return out;
+}
+
+/** One bit of the signature changed (the base64 line is decoded, the last byte flipped and encoded again). */
+function flipSignature(text: string): string {
+	const lines = text.split("\n");
+	const raw = Buffer.from(lines[1] ?? "", "base64");
+	raw[raw.length - 1] = (raw[raw.length - 1] ?? 0) ^ 0x01;
+	lines[1] = raw.toString("base64");
+	return lines.join("\n");
+}
+
+/** Writes the three files a download leaves for the helper. */
+function put(b: Build, mode = 0o600, base = dir) {
+	const up = (name: string) => pathIn(base, `uploads/${name}`);
+	for (const [name, data] of [
+		["pending.tar.gz", b.tarball],
+		["pending.manifest.json", b.manifest],
+		["pending.manifest.json.minisig2", b.signature],
+	] as const) {
+		writeFileSync(up(name), data, { mode });
+		chmodSync(up(name), mode);
+	}
+}
+
+function installKey(
+	k: ReleaseTestKey,
+	where: "keys" | "keys/nightly" | "hostkeys" = "keys",
+	base = dir,
+	mode = 0o644,
+) {
+	mkdirSync(pathIn(base, where), { recursive: true, mode: 0o755 });
+	chmodSync(pathIn(base, where), 0o755);
+	const file = pathIn(base, `${where}/${k.keyId}.pub`);
+	writeFileSync(file, k.pubText, { mode });
+	chmodSync(file, mode);
+}
+
+/** The release that runs: `current` is a link to a folder with `VERSION` and a journal of `migrations` entries. */
+function installRunning(version: string, migrations = 28, base = dir) {
+	const folder = pathIn(base, `releases/${version}`);
+	mkdirSync(pathIn(folder, "app/drizzle/meta"), { recursive: true });
+	writeFileSync(pathIn(folder, "VERSION"), `${version}\n`);
+	writeFileSync(
+		pathIn(folder, "app/drizzle/meta/_journal.json"),
+		JSON.stringify({
+			version: "7",
+			dialect: "sqlite",
+			entries: Array.from({ length: migrations }, (_, idx) => ({ idx })),
+		}),
+	);
+	rmSync(pathIn(base, "current"), { force: true });
+	symlinkSync(`releases/${version}`, pathIn(base, "current"));
+}
+
+const setHighest = (version: string, base = dir) =>
+	writeFileSync(
+		pathIn(base, "root/highest.json"),
+		`{"version":"${version}"}\n`,
+	);
 
 beforeEach(() => {
 	dir = realpathSync(mkdtempSync(join(tmpdir(), "neo-helper-update-")));
-	for (const name of ["uploads", "backups", "root", "releases", "scripts"])
-		mkdirSync(path(name), { mode: 0o755 });
-	chmodSync(path("root"), 0o755);
-	writeFileSync(
-		path("passwd"),
-		`root:x:0:0::/root:/bin/sh\nneo:x:${process.getuid?.() ?? 0}:1::/var/lib/neo:/usr/sbin/nologin\n`,
-	);
-	for (const script of ["run.sh", "rollback.sh"])
-		writeFileSync(path(`scripts/${script}`), "#!/bin/sh\n", { mode: 0o755 });
+	layout(dir);
 	calls = [];
 	unitActive = false;
+	unitState = "inactive\n";
 	systemdRunCode = 0;
 	aptShow = APT_IDLE;
 	showCode = 0;
+	freeBytes = 1e12;
+	vi.mocked(scanRelease).mockClear();
+	vi.mocked(extractTarGz).mockClear();
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const rootFiles = () => readdirSync(path("root")).sort();
+const stagedNothing = () => {
+	expect(vi.mocked(scanRelease)).not.toHaveBeenCalled();
+	expect(vi.mocked(extractTarGz)).not.toHaveBeenCalled();
+};
 
-describe("neo.update.stage", () => {
-	test("copies, hashes, scans and unpacks into root's folder, and leaves only `staged`", async () => {
-		const tarball = releaseTarGz({ version: "0.0.0-new0001", migrations: 31 });
-		put(tarball);
-		const { ops } = make();
-		const scan = await ops["neo.update.stage"]({ sha256: sha(tarball) });
-		expect(scan).toMatchObject({
-			version: "0.0.0-new0001",
+/** A host with one trusted key, a running release and the build in the upload slot. */
+function ready(b: Build = build(), running = "1.0.0") {
+	installKey(key);
+	installRunning(running);
+	put(b);
+	return make();
+}
+
+describe("neo.update.stage: the check as root", () => {
+	test("a good build: copies, hashes, scans, unpacks and writes staged.json", async () => {
+		const b = build();
+		const { ops } = ready(b);
+		const result = await ops["neo.update.stage"]({});
+		expect(result).toMatchObject({
+			version: "1.1.0",
 			arch: "amd64",
-			migrations: 31,
+			migrations: 30,
+			channel: "release",
+			keyId: key.keyId,
 		});
-		expect(rootFiles()).toEqual(["staged"]);
+		expect(rootFiles()).toEqual(["staged", "staged-files", "staged.json"]);
 		expect(readFileSync(path("root/staged/neo/VERSION"), "utf8")).toBe(
-			"0.0.0-new0001\n",
+			"1.1.0\n",
 		);
 		expect(
 			statSync(path("root/staged/neo/install/install.sh")).mode & 0o777,
 		).toBe(0o755);
-		// the uploaded file is left to its owner
+		const info = NeoStagedFile.parse(
+			JSON.parse(readFileSync(path("root/staged.json"), "utf8")),
+		);
+		expect(info).toEqual({
+			channel: "release",
+			version: "1.1.0",
+			keyId: key.keyId,
+			manifestSha256: sha(b.manifest),
+			sha256: sha(b.tarball),
+			highestAfter: "1.1.0",
+			stagedAt: 1_700_000_000_000,
+		});
+		expect(statSync(path("root/staged.json")).mode & 0o777).toBe(0o644);
+		// the files neod made stay with their owner
 		expect(existsSync(path("uploads/pending.tar.gz"))).toBe(true);
 	});
 
-	test("a second stage replaces the first", async () => {
-		const { ops } = make();
-		for (const version of ["0.0.0-one0001", "0.0.0-two0002"]) {
-			const tarball = releaseTarGz({ version });
-			put(tarball);
-			await ops["neo.update.stage"]({ sha256: sha(tarball) });
-		}
-		expect(readFileSync(path("root/staged/neo/VERSION"), "utf8")).toBe(
-			"0.0.0-two0002\n",
+	test("the three signed files land in staged-files, byte for byte what was verified", async () => {
+		const b = build();
+		const { ops } = ready(b);
+		await ops["neo.update.stage"]({});
+		const files = path("root/staged-files");
+		expect(readdirSync(files).sort()).toEqual(
+			[
+				tarballName("1.1.0", "amd64"),
+				manifestName("1.1.0", "amd64"),
+				signatureName("1.1.0", "amd64"),
+			].sort(),
 		);
-		expect(rootFiles()).toEqual(["staged"]);
+		expect(readFileSync(join(files, tarballName("1.1.0", "amd64")))).toEqual(
+			b.tarball,
+		);
+		expect(readFileSync(join(files, manifestName("1.1.0", "amd64")))).toEqual(
+			b.manifest,
+		);
+		expect(
+			readFileSync(join(files, signatureName("1.1.0", "amd64")), "utf8"),
+		).toBe(b.signature);
+		expect(statSync(files).mode & 0o777).toBe(0o700);
 	});
 
-	test("a wrong checksum is refused and leaves nothing, and keeps an earlier staged release", async () => {
-		const { ops } = make();
-		const first = releaseTarGz({ version: "0.0.0-one0001" });
-		put(first);
-		await ops["neo.update.stage"]({ sha256: sha(first) });
-		const second = releaseTarGz({ version: "0.0.0-two0002" });
-		put(second);
-		await expect(
-			ops["neo.update.stage"]({ sha256: sha(first) }),
-		).rejects.toMatchObject({
-			code: "INVALID",
-			message: expect.stringContaining("checksum"),
-		});
-		expect(rootFiles()).toEqual(["staged"]);
+	test("a second stage replaces the first, and a refused one leaves nothing to apply", async () => {
+		const { ops } = ready(build({ version: "1.1.0" }));
+		await ops["neo.update.stage"]({});
+		put(build({ version: "1.2.0" }));
+		await ops["neo.update.stage"]({});
 		expect(readFileSync(path("root/staged/neo/VERSION"), "utf8")).toBe(
-			"0.0.0-one0001\n",
+			"1.2.0\n",
 		);
-	});
-
-	test("a release for the other architecture is refused", async () => {
-		const tarball = releaseTarGz({ arch: "arm64" });
-		put(tarball);
-		await expect(
-			make().ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({
+		put(build({ version: "1.3.0", flipSignature: true }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
 			code: "INVALID",
-			message: expect.stringContaining("built for arm64"),
 		});
 		expect(rootFiles()).toEqual([]);
 	});
 
-	test("a hostile archive with the right checksum is refused before anything is unpacked", async () => {
+	test("the manifest or the signature missing is refused", async () => {
+		const { ops } = ready();
+		rmSync(path("uploads/pending.manifest.json"));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "NOT_FOUND",
+			message: expect.stringContaining("manifest"),
+		});
+		put(build());
+		rmSync(path("uploads/pending.manifest.json.minisig2"));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "NOT_FOUND",
+			message: expect.stringContaining("signature"),
+		});
+		stagedNothing();
+	});
+
+	test("a link, a group-writable file, another owner and an oversized file are refused", async () => {
+		const { ops } = ready();
+		// a link in place of the manifest
+		rmSync(path("uploads/pending.manifest.json"));
+		writeFileSync(path("elsewhere"), build().manifest);
+		symlinkSync(path("elsewhere"), path("uploads/pending.manifest.json"));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		// group-writable signature
+		put(build());
+		chmodSync(path("uploads/pending.manifest.json.minisig2"), 0o660);
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		// another owner (the passwd seam names another uid for neo)
+		put(build());
+		const foreign = make({ passwd: path("other-passwd") });
+		writeFileSync(path("other-passwd"), `neo:x:${uid() + 1}:1::/:/bin/false\n`);
+		await expect(foreign.ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		// no neo user at all
+		writeFileSync(path("other-passwd"), "root:x:0:0::/:/bin/sh\n");
+		await expect(foreign.ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		// over the cap
+		rmSync(path("uploads/pending.manifest.json"), { force: true });
+		writeFileSync(path("uploads/pending.manifest.json"), "x".repeat(70_000), {
+			mode: 0o600,
+		});
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("size"),
+		});
+		stagedNothing();
+	});
+
+	test("an unknown key, a flipped signature byte and a manifest of other bytes are refused", async () => {
+		const { ops } = ready(build({ signer: "other" }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("does not trust"),
+		});
+		put(build({ flipSignature: true }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("does not match"),
+		});
+		put(build());
+		writeFileSync(
+			path("uploads/pending.manifest.json"),
+			`${readFileSync(path("uploads/pending.manifest.json"), "utf8")} `,
+		);
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		stagedNothing();
+	});
+
+	test("a trusted comment of another version, arch or channel is refused", async () => {
+		const { ops } = ready();
+		for (const comment of [
+			releaseComment({
+				channel: "release",
+				version: "1.1.1",
+				arch: "amd64",
+				file: tarballName("1.1.1", "amd64"),
+			}),
+			releaseComment({
+				channel: "release",
+				version: "1.1.0",
+				arch: "arm64",
+				file: tarballName("1.1.0", "arm64"),
+			}),
+			releaseComment({
+				channel: "beta",
+				version: "1.1.0",
+				arch: "amd64",
+				file: tarballName("1.1.0", "amd64"),
+			}),
+		]) {
+			put(build({ comment }));
+			await expect(ops["neo.update.stage"]({}), comment).rejects.toMatchObject({
+				code: "INVALID",
+				message: expect.stringContaining("signed comment"),
+			});
+		}
+		stagedNothing();
+	});
+
+	test("a key of the nightly folder signs a nightly build only", async () => {
+		installKey(other, "keys/nightly");
+		installRunning("1.0.0");
+		const { ops } = make();
+		for (const version of ["1.1.0", "1.1.0-beta.1"]) {
+			put(build({ version, signer: "other" }));
+			await expect(ops["neo.update.stage"]({}), version).rejects.toMatchObject({
+				code: "INVALID",
+				message: expect.stringContaining("may not sign"),
+			});
+		}
+		// a local build too
+		put(
+			build({
+				version: "1.0.1-local.20270112100411.gabc1234",
+				signer: "other",
+			}),
+		);
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("may not sign"),
+		});
+		stagedNothing();
+		put(
+			build({
+				version: "1.0.1-nightly.202701150300.g1a2b3c4",
+				signer: "other",
+			}),
+		);
+		await expect(ops["neo.update.stage"]({})).resolves.toMatchObject({
+			channel: "nightly",
+			keyId: other.keyId,
+		});
+	});
+
+	test("a key of the release folder signs any channel, a local build included", async () => {
+		const { ops } = ready(
+			build({ version: "1.0.1-local.20270112100411.gabc1234" }),
+		);
+		await expect(ops["neo.update.stage"]({})).resolves.toMatchObject({
+			channel: "local",
+		});
+	});
+
+	test("no key at all: this host has no release key", async () => {
+		installRunning("1.0.0");
+		put(build());
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: "This host has no release key",
+		});
+		stagedNothing();
+	});
+
+	test("a key file that anybody could write is not a key", async () => {
+		installKey(key, "keys", dir, 0o664);
+		installRunning("1.0.0");
+		put(build());
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: "This host has no release key",
+		});
+		chmodSync(path("keys"), 0o775);
+		chmodSync(path(`keys/${key.keyId}.pub`), 0o644);
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: "This host has no release key",
+		});
+	});
+
+	test("a key only in the host-keys folder works (the dev target), and a missing folder is fine", async () => {
+		installKey(key, "hostkeys");
+		installRunning("1.0.0");
+		put(build());
+		await expect(make().ops["neo.update.stage"]({})).resolves.toMatchObject({
+			keyId: key.keyId,
+		});
+		rmSync(path("hostkeys"), { recursive: true });
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: "This host has no release key",
+		});
+	});
+
+	test("the same key id in two folders is refused, in plain words", async () => {
+		installKey(key, "keys");
+		installKey(key, "hostkeys");
+		installRunning("1.0.0");
+		put(build());
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("same key id"),
+		});
+	});
+
+	test("the manifest names another architecture than this host", async () => {
+		const { ops } = ready(build({ arch: "arm64" }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("built for arm64"),
+		});
+		stagedNothing();
+	});
+
+	test("version rules: not newer, below the highest, minFrom, fewer migrations", async () => {
+		const { ops } = ready(build({ version: "1.0.0" }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: expect.stringContaining("not newer"),
+		});
+		put(build({ version: "0.9.0" }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: expect.stringContaining("not newer"),
+		});
+		setHighest("2.0.0");
+		put(build({ version: "1.1.0" }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: expect.stringContaining("older than one that was installed"),
+		});
+		rmSync(path("root/highest.json"));
+		put(build({ version: "1.1.0", minFrom: "1.0.5" }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: expect.stringContaining("1.0.5"),
+		});
+		put(build({ version: "1.1.0", migrations: 27 }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: expect.stringContaining("fewer database migrations"),
+		});
+		stagedNothing();
+	});
+
+	test("a build from before signed releases (0.0.0-<sha>) takes a release with the default minFrom", async () => {
+		const { ops } = ready(
+			build({ version: "1.1.0", minFrom: "0.0.0" }),
+			"0.0.0-abc1234",
+		);
+		await expect(ops["neo.update.stage"]({})).resolves.toMatchObject({
+			version: "1.1.0",
+		});
+	});
+
+	test("a damaged highest.json or an unreadable running release fails closed", async () => {
+		const { ops } = ready();
+		writeFileSync(path("root/highest.json"), "not json");
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		rmSync(path("root/highest.json"));
+		rmSync(path("current"));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		stagedNothing();
+	});
+
+	test("the pre-release table of the spec, end to end", async () => {
+		const rows: {
+			running: string;
+			migrations?: number;
+			highest: string;
+			candidate: string;
+			minFrom?: string;
+			candidateMigrations?: number;
+			taken: boolean;
+			highestAfter?: string;
+		}[] = [
+			{
+				running: "1.3.0",
+				highest: "1.3.0",
+				candidate: "1.4.0-beta.1",
+				taken: true,
+			},
+			{
+				running: "1.4.0-beta.1",
+				highest: "1.4.0-beta.1",
+				candidate: "1.4.0-rc.1",
+				taken: true,
+			},
+			{
+				running: "1.4.0-rc.1",
+				highest: "1.4.0-rc.1",
+				candidate: "1.4.0",
+				taken: true,
+				highestAfter: "1.4.0",
+			},
+			{
+				running: "1.4.1-nightly.202701150300.g1a2b3c4",
+				highest: "1.4.1-nightly.202701150300.g1a2b3c4",
+				candidate: "1.4.0",
+				taken: false,
+			},
+			{
+				running: "1.4.1-nightly.202701150300.g1a2b3c4",
+				highest: "1.4.1-nightly.202701150300.g1a2b3c4",
+				candidate: "1.4.1",
+				taken: true,
+			},
+			{
+				running: "1.4.0",
+				highest: "1.4.1-rc.1",
+				candidate: "1.4.1-rc.1",
+				taken: true,
+				highestAfter: "1.4.1-rc.1",
+			},
+			{
+				running: "1.4.0",
+				highest: "1.4.1-rc.1",
+				candidate: "1.4.1-beta.3",
+				taken: false,
+			},
+			{
+				running: "1.3.0-beta.2",
+				highest: "1.3.0-beta.2",
+				candidate: "1.4.0",
+				minFrom: "1.3.0",
+				taken: false,
+			},
+			{
+				running: "1.3.1-nightly.202701010300.gabc1234",
+				highest: "1.3.1-nightly.202701010300.gabc1234",
+				candidate: "1.4.0",
+				minFrom: "1.3.0",
+				taken: true,
+			},
+			{
+				running: "1.4.1-nightly.202701150300.g1a2b3c4",
+				migrations: 90,
+				highest: "1.4.1-nightly.202701150300.g1a2b3c4",
+				candidate: "1.4.1-rc.1",
+				candidateMigrations: 88,
+				taken: false,
+			},
+		];
+		for (const row of rows) {
+			const label = `${row.running} -> ${row.candidate}`;
+			rmSync(path("root/staged.json"), { force: true });
+			installKey(key);
+			installRunning(row.running, row.migrations ?? 28);
+			setHighest(row.highest);
+			put(
+				build({
+					version: row.candidate,
+					minFrom: row.minFrom ?? "0.0.0",
+					migrations: row.candidateMigrations ?? 30,
+				}),
+			);
+			const { ops } = make();
+			if (row.taken) {
+				await expect(ops["neo.update.stage"]({}), label).resolves.toBeDefined();
+				const info = NeoStagedFile.parse(
+					JSON.parse(readFileSync(path("root/staged.json"), "utf8")),
+				);
+				expect(info.highestAfter, label).toBe(
+					row.highestAfter ?? row.candidate,
+				);
+			} else
+				await expect(ops["neo.update.stage"]({}), label).rejects.toMatchObject({
+					code: "INVALID",
+				});
+			rmSync(path(`releases/${row.running}`), { recursive: true });
+		}
+	});
+
+	test("a tarball that is not the manifest's (hash or size) is refused before a header is read", async () => {
+		const good = build();
+		const { ops } = ready(good);
+		// another tarball, same name: the size differs
+		writeFileSync(
+			path("uploads/pending.tar.gz"),
+			releaseTarGz({ version: "1.1.0", migrations: 31 }),
+			{ mode: 0o600 },
+		);
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		// same size, one byte changed: the hash differs
+		const changed = Buffer.from(good.tarball);
+		changed[changed.length - 20] = (changed[changed.length - 20] ?? 0) ^ 0x01;
+		writeFileSync(path("uploads/pending.tar.gz"), changed, { mode: 0o600 });
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("does not match its manifest"),
+		});
+		// longer than the manifest says
+		writeFileSync(
+			path("uploads/pending.tar.gz"),
+			Buffer.concat([good.tarball, Buffer.alloc(100)]),
+			{ mode: 0o600 },
+		);
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		stagedNothing();
+		expect(rootFiles()).toEqual([]);
+	});
+
+	test("what the manifest says about the archive must be what is in it", async () => {
+		const { ops } = ready();
+		for (const [tar, text] of [
+			[{ version: "1.1.9" }, "version"],
+			[{ arch: "arm64" as const }, "architecture"],
+			[{ migrations: 31 }, "migrations"],
+		] as const) {
+			put(build({ tar }));
+			await expect(ops["neo.update.stage"]({}), text).rejects.toMatchObject({
+				code: "INVALID",
+				message: expect.stringContaining(text),
+			});
+		}
+		put(build({ manifest: { unpackedBytes: 10 } }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			message: expect.stringContaining("unpacks to more"),
+		});
+		expect(rootFiles()).toEqual([]);
+	});
+
+	test("a hostile archive with a good signature is refused before anything is unpacked", async () => {
 		const tarball = gz(
 			tarBytes([
-				...releaseEntries(),
+				...releaseEntries({ version: "1.1.0" }),
 				{ name: "neo/web/escape", type: "2", linkname: "../../../../etc" },
 				{ name: "neo/web/escape/passwd", content: "x" },
 			]),
 		);
-		put(tarball);
-		await expect(
-			make().ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({
+		const { ops } = ready(build({ tarball }));
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
 			code: "INVALID",
 		});
+		expect(vi.mocked(extractTarGz)).not.toHaveBeenCalled();
 		expect(rootFiles()).toEqual([]);
 	});
 
-	test("not gzip at all, with the right checksum, leaves nothing", async () => {
-		const junk = Buffer.from("this is not a release");
-		put(junk);
-		await expect(
-			make().ops["neo.update.stage"]({ sha256: sha(junk) }),
-		).rejects.toBeTruthy();
-		expect(rootFiles()).toEqual([]);
-	});
-
-	test("the uploaded file must be a regular file of neod's that nobody else can write", async () => {
-		const tarball = releaseTarGz();
-		const { ops } = make();
-		put(tarball, 0o666);
-		await expect(
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "INVALID" });
-		put(tarball, 0o620);
-		await expect(
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "INVALID" });
-		// another owner
-		put(tarball);
-		const other = make({ passwd: path("other-passwd") });
-		writeFileSync(
-			path("other-passwd"),
-			`neo:x:${(process.getuid?.() ?? 0) + 1}:1::/:/bin/false\n`,
+	test("not gzip at all, with a good signature, leaves nothing", async () => {
+		const { ops } = ready(
+			build({ tarball: Buffer.from("this is not a release") }),
 		);
-		await expect(
-			other.ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "INVALID" });
-		// no neo user at all
-		writeFileSync(path("other-passwd"), "root:x:0:0::/:/bin/sh\n");
-		await expect(
-			other.ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		await expect(ops["neo.update.stage"]({})).rejects.toBeTruthy();
 		expect(rootFiles()).toEqual([]);
 	});
 
-	test("a link in place of the uploaded file, a missing file and a folder are refused", async () => {
-		const { ops } = make();
-		const tarball = releaseTarGz();
-		writeFileSync(path("elsewhere"), tarball);
-		symlinkSync(path("elsewhere"), path("uploads/pending.tar.gz"));
-		await expect(
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toBeTruthy();
+	test("the tarball must be a regular file of neod's that nobody else can write", async () => {
+		const { ops } = ready();
+		chmodSync(path("uploads/pending.tar.gz"), 0o666);
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		chmodSync(path("uploads/pending.tar.gz"), 0o600);
 		rmSync(path("uploads/pending.tar.gz"));
-		await expect(
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		writeFileSync(path("elsewhere"), build().tarball);
+		symlinkSync(path("elsewhere"), path("uploads/pending.tar.gz"));
+		await expect(ops["neo.update.stage"]({})).rejects.toBeTruthy();
+		rmSync(path("uploads/pending.tar.gz"));
 		mkdirSync(path("uploads/pending.tar.gz"));
-		await expect(
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toBeTruthy();
+		await expect(ops["neo.update.stage"]({})).rejects.toBeTruthy();
 		expect(rootFiles()).toEqual([]);
 	});
 
-	test("a file over the size limit is refused", async () => {
-		const tarball = releaseTarGz();
-		put(tarball);
+	test("a tarball over the limit is refused", async () => {
+		ready();
 		await expect(
-			make({ maxBytes: 100 }).ops["neo.update.stage"]({ sha256: sha(tarball) }),
+			make({ maxBytes: 100 }).ops["neo.update.stage"]({}),
 		).rejects.toMatchObject({ code: "INVALID" });
+	});
+
+	test("without room on the disk nothing is copied", async () => {
+		const { ops } = ready();
+		freeBytes = 1_000_000;
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("free disk space"),
+		});
+		stagedNothing();
+		expect(rootFiles()).toEqual([]);
 	});
 
 	test("root's folder must exist and be root's alone", async () => {
-		const tarball = releaseTarGz();
-		put(tarball);
+		ready();
 		rmSync(path("root"), { recursive: true });
-		await expect(
-			make().ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
 		mkdirSync(path("root"));
 		chmodSync(path("root"), 0o777);
-		await expect(
-			make().ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		await expect(make().ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
 		chmodSync(path("root"), 0o755);
-		const foreign = make({ rootUid: (process.getuid?.() ?? 0) + 1 });
+		const foreign = make({ rootUid: uid() + 1 });
+		await expect(foreign.ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+	});
+
+	test("while the installer runs, nothing is staged over it", async () => {
+		const { ops } = ready();
+		unitActive = true;
+		await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		stagedNothing();
+	});
+
+	test.each(["activating", "deactivating"])(
+		"a unit that is still %s counts as running: stage is refused",
+		async (state) => {
+			const { ops } = ready();
+			unitState = `${state}\n`;
+			await expect(ops["neo.update.stage"]({})).rejects.toMatchObject({
+				code: "CONFLICT",
+			});
+			stagedNothing();
+		},
+	);
+
+	test("a unit that is failed or inactive does not block staging", async () => {
+		const { ops } = ready();
+		unitState = "failed\n";
+		await expect(ops["neo.update.stage"]({})).resolves.toBeDefined();
+	});
+
+	test("the old { sha256 } call is refused by the protocol", async () => {
+		const { deps } = ready();
+		const handlers = createNeoUpdateModule(deps).ops as Handlers;
 		await expect(
-			foreign.ops["neo.update.stage"]({ sha256: sha(tarball) }),
-		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+			runOp(handlers, "neo.update.stage", { sha256: sha("x") }),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			runOp(handlers, "neo.update.stage", { path: "/tmp/x" }),
+		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
 	test("two stages at once: the second is refused", async () => {
-		const tarball = releaseTarGz();
-		put(tarball);
-		const { ops } = make();
+		const { ops } = ready();
 		const results = await Promise.allSettled([
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
-			ops["neo.update.stage"]({ sha256: sha(tarball) }),
+			ops["neo.update.stage"]({}),
+			ops["neo.update.stage"]({}),
 		]);
 		expect(results.map((r) => r.status).sort()).toEqual([
 			"fulfilled",
@@ -304,18 +974,13 @@ describe("neo.update.stage", () => {
 });
 
 describe("neo.update.apply", () => {
-	async function staged(
-		version = "0.0.0-new0001",
-		over: Partial<NeoUpdateDeps> = {},
-	) {
-		const tarball = releaseTarGz({ version });
-		put(tarball);
-		const made = make(over);
-		await made.ops["neo.update.stage"]({ sha256: sha(tarball) });
+	async function staged(version = "1.1.0") {
+		const made = ready(build({ version }));
+		await made.ops["neo.update.stage"]({});
 		return made;
 	}
 
-	test("starts the unit with a fixed command line and writes the status first", async () => {
+	test("starts the unit with a fixed command line and writes the status first, with what run.sh needs", async () => {
 		const { ops } = await staged();
 		const result = await ops["neo.update.apply"]({});
 		expect(result).toEqual({ runId: "0123456789abcdef" });
@@ -324,7 +989,7 @@ describe("neo.update.apply", () => {
 			"--no-ask-password",
 			"--quiet",
 			"--unit=neo-update",
-			"--description=neod update to 0.0.0-new0001",
+			"--description=neod update to 1.1.0",
 			"--collect",
 			"--no-block",
 			`--property=StandardOutput=file:${path("root/install.log")}`,
@@ -334,18 +999,79 @@ describe("neo.update.apply", () => {
 			"0123456789abcdef",
 		]);
 		const status = JSON.parse(readFileSync(path("root/status.json"), "utf8"));
-		expect(status).toMatchObject({
+		expect(status).toEqual({
 			runId: "0123456789abcdef",
 			kind: "update",
 			state: "starting",
-			version: "0.0.0-new0001",
+			exitCode: null,
+			version: "1.1.0",
+			message: null,
+			at: 1_700_000_000_000,
+			from: "1.0.0",
+			fromMigrations: 28,
+			toMigrations: 30,
+			channel: "release",
+			keyId: key.keyId,
 		});
 		expect(statSync(path("root/status.json")).mode & 0o777).toBe(0o644);
 	});
 
-	test("nothing staged: refused, nothing started", async () => {
-		await expect(make().ops["neo.update.apply"]({})).rejects.toMatchObject({
+	test("nothing staged, or no staged.json: refused, nothing started", async () => {
+		await expect(ready().ops["neo.update.apply"]({})).rejects.toMatchObject({
 			code: "NOT_FOUND",
+		});
+		const { ops } = await staged();
+		rmSync(path("root/staged.json"));
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		expect(calls.filter((c) => c.file.endsWith("systemd-run"))).toEqual([]);
+	});
+
+	test("the version rules are checked again: a release installed by hand since the stage, or a higher highest.json, refuses the apply", async () => {
+		const { ops } = await staged("1.1.0");
+		setHighest("2.0.0");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("older than one that was installed"),
+		});
+		rmSync(path("root/highest.json"));
+		writeFileSync(path("current/VERSION"), "1.2.0\n");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("not newer"),
+		});
+		writeFileSync(path("current/VERSION"), "1.1.0\n");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringContaining("not newer"),
+		});
+		writeFileSync(path("root/highest.json"), "not json");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(calls.filter((c) => c.file.endsWith("systemd-run"))).toEqual([]);
+		expect(existsSync(path("root/status.json"))).toBe(false);
+	});
+
+	test("a staged.json of another version, a damaged one and a writable one are refused", async () => {
+		const { ops } = await staged();
+		const text = readFileSync(path("root/staged.json"), "utf8");
+		writeFileSync(
+			path("root/staged.json"),
+			text.replace('"version":"1.1.0"', '"version":"1.1.1"'),
+		);
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		writeFileSync(path("root/staged.json"), "{}");
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		writeFileSync(path("root/staged.json"), text);
+		chmodSync(path("root/staged.json"), 0o666);
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
+			code: "INVALID",
 		});
 		expect(calls.filter((c) => c.file.endsWith("systemd-run"))).toEqual([]);
 	});
@@ -367,10 +1093,7 @@ describe("neo.update.apply", () => {
 
 	test("a staged tree owned by somebody else is refused", async () => {
 		const { deps } = await staged();
-		const other = createNeoUpdateModule({
-			...deps,
-			rootUid: (process.getuid?.() ?? 0) + 1,
-		});
+		const other = createNeoUpdateModule({ ...deps, rootUid: uid() + 1 });
 		await expect(
 			other.ops["neo.update.apply"]?.({} as never),
 		).rejects.toBeTruthy();
@@ -430,9 +1153,8 @@ describe("neo.update.apply", () => {
 		const { ops } = await staged();
 		aptShow = `${APT_IDLE}\n${aptBlock("neo-apt-upgrade.service", "inactive", "dead", "not-found")}`;
 		await expect(ops["neo.update.apply"]({})).resolves.toBeDefined();
-		const next = await staged("0.0.0-new0002");
 		showCode = 1;
-		await expect(next.ops["neo.update.apply"]({})).rejects.toMatchObject({
+		await expect(ops["neo.update.apply"]({})).rejects.toMatchObject({
 			code: "UNAVAILABLE",
 		});
 	});
@@ -454,6 +1176,131 @@ describe("neo.update.apply", () => {
 		await expect(
 			runOp(handlers, "neo.update.apply", { dir: "/tmp" }),
 		).rejects.toMatchObject({ code: "INVALID" });
+	});
+});
+
+describe("neo.update.kept", () => {
+	const names = (v: string, arch: "amd64" | "arm64" = "amd64") => [
+		tarballName(v, arch),
+		manifestName(v, arch),
+		signatureName(v, arch),
+	];
+	function keep(v: string, files = names(v), mode = 0o644) {
+		const folder = path(`root/kept/${v}`);
+		mkdirSync(folder, { recursive: true, mode: 0o755 });
+		chmodSync(folder, 0o755);
+		for (const name of files) {
+			writeFileSync(join(folder, name), `data of ${name}`, { mode });
+			chmodSync(join(folder, name), mode);
+		}
+	}
+	beforeEach(() => {
+		mkdirSync(path("root/kept"), { mode: 0o755 });
+		chmodSync(path("root/kept"), 0o755);
+	});
+
+	test("lists the whole builds, with file names and sizes", async () => {
+		keep("1.0.0");
+		keep("1.1.0");
+		const list = await make().ops["neo.update.kept"]({});
+		expect(list.map((b) => b.version).sort()).toEqual(["1.0.0", "1.1.0"]);
+		const first = list.find((b) => b.version === "1.0.0");
+		expect(first?.files).toEqual({
+			tarball: tarballName("1.0.0", "amd64"),
+			manifest: manifestName("1.0.0", "amd64"),
+			signature: signatureName("1.0.0", "amd64"),
+		});
+		expect(first?.sizes.tarball).toBe(
+			`data of ${tarballName("1.0.0", "amd64")}`.length,
+		);
+	});
+
+	test("leaves out what is not whole, not regular, not root's or not safe", async () => {
+		keep("1.0.0", names("1.0.0").slice(0, 2));
+		keep("1.1.0", names("1.1.0"), 0o666);
+		keep("1.2.0");
+		rmSync(path(`root/kept/1.2.0/${tarballName("1.2.0", "amd64")}`));
+		symlinkSync(
+			"/bin/sh",
+			path(`root/kept/1.2.0/${tarballName("1.2.0", "amd64")}`),
+		);
+		mkdirSync(path("root/kept/not-a-version!"));
+		keep("1.3.0");
+		const foreign = make({ rootUid: uid() + 1 });
+		expect(await foreign.ops["neo.update.kept"]({})).toEqual([]);
+		const list = await make().ops["neo.update.kept"]({});
+		expect(list.map((b) => b.version)).toEqual(["1.3.0"]);
+	});
+
+	test("no kept folder is an empty list; the op takes no arguments", async () => {
+		rmSync(path("root/kept"), { recursive: true });
+		const { deps, ops } = make();
+		expect(await ops["neo.update.kept"]({})).toEqual([]);
+		const handlers = createNeoUpdateModule(deps).ops as Handlers;
+		await expect(
+			runOp(handlers, "neo.update.kept", { version: "1.0.0" }),
+		).rejects.toMatchObject({ code: "INVALID" });
+	});
+});
+
+describe("the second box", () => {
+	test("the three kept files, put into the upload slot of another host with its own keys, stage there", async () => {
+		// box 1 stages the build; its run.sh would move staged-files to kept/<version>/
+		const b = build({ version: "1.1.0" });
+		const first = ready(b);
+		await first.ops["neo.update.stage"]({});
+		const folder = path("root/kept/1.1.0");
+		mkdirSync(path("root/kept"), { mode: 0o755 });
+		renameSync(path("root/staged-files"), folder);
+		chmodSync(folder, 0o755);
+		const list = await first.ops["neo.update.kept"]({});
+		expect(list).toHaveLength(1);
+		const sent = list[0] as NonNullable<(typeof list)[number]>;
+		// box 2: its own folders, its own copy of the key, an older release
+		const dir2 = realpathSync(mkdtempSync(join(tmpdir(), "neo-helper-box2-")));
+		try {
+			layout(dir2);
+			installKey(key, "keys", dir2);
+			installRunning("1.0.0", 28, dir2);
+			for (const [from, to] of [
+				[sent.files.tarball, "pending.tar.gz"],
+				[sent.files.manifest, "pending.manifest.json"],
+				[sent.files.signature, "pending.manifest.json.minisig2"],
+			] as const) {
+				writeFileSync(
+					join(dir2, "uploads", to),
+					readFileSync(join(folder, from)),
+					{ mode: 0o600 },
+				);
+			}
+			const second = make({}, dir2);
+			await expect(second.ops["neo.update.stage"]({})).resolves.toMatchObject({
+				version: "1.1.0",
+				keyId: key.keyId,
+			});
+			// another host that does not trust the key refuses the same files
+			const dir3 = realpathSync(
+				mkdtempSync(join(tmpdir(), "neo-helper-box3-")),
+			);
+			try {
+				layout(dir3);
+				installKey(other, "keys", dir3);
+				installRunning("1.0.0", 28, dir3);
+				for (const name of readdirSync(join(dir2, "uploads")))
+					writeFileSync(
+						join(dir3, "uploads", name),
+						readFileSync(join(dir2, "uploads", name)),
+						{ mode: 0o600 },
+					);
+				await expect(
+					make({}, dir3).ops["neo.update.stage"]({}),
+				).rejects.toMatchObject({ code: "INVALID" });
+			} finally {
+				rmSync(dir3, { recursive: true, force: true });
+			}
+		} finally {
+			rmSync(dir2, { recursive: true, force: true });
+		}
 	});
 });
 

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
 	existsSync,
 	mkdirSync,
@@ -12,7 +11,19 @@ import { join } from "node:path";
 import { createHost, type HelperClient } from "@neo/host";
 import { NEO_UPDATE } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+	vi,
+} from "vitest";
+import {
+	makeReleaseTestKey,
+	type ReleaseTestKey,
+} from "../../../../tests/support/release-test-key.js";
 import { knownDevice, sessionCookieOf } from "../../test/signin.js";
 import { createApp } from "../app.js";
 import { createAuth } from "../auth/sessions.js";
@@ -20,17 +31,18 @@ import { issueSetupToken } from "../auth/setup-token.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
-import { releaseTarGz } from "../updates/fixtures.js";
+import { asReleaseKey, signedBuild } from "../updates/signed-fixtures.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const ORIGIN = "https://neo.test";
 const PASSWORD = "correct horse battery";
 const T0 = 1_800_000_000_000;
-const OLD = "0.0.0-old0001";
-const NEW = "0.0.0-new0002";
+const OLD = "1.0.0";
+const NEW = "1.1.0";
 const NAME = `neo-${NEW}-linux-amd64.tar.gz`;
 
+let key: ReleaseTestKey;
 let dir: string;
 let app: FastifyInstance;
 let cookie: string;
@@ -89,6 +101,8 @@ async function boot(features: string[] = ["updates"], enabled = true) {
 			},
 			running: { version: OLD, migrations: 28, arch: "amd64" },
 			freeBytes: async () => 2 ** 40,
+			keys: async () => [asReleaseKey(key)],
+			highest: async () => null,
 		},
 		config: {
 			origins: [ORIGIN],
@@ -117,6 +131,9 @@ async function boot(features: string[] = ["updates"], enabled = true) {
 	csrf = (login.json().result.data as { csrfToken: string }).csrfToken;
 }
 
+beforeAll(() => {
+	key = makeReleaseTestKey("node");
+});
 beforeEach(() => {
 	helperCalls = [];
 });
@@ -178,8 +195,9 @@ const put = (
 
 /** begin, send in two chunks, finish: leaves the release pending. */
 async function upload(
-	tarball = releaseTarGz({ version: NEW, migrations: 31 }),
+	build = signedBuild(key, { version: NEW, migrations: 31 }),
 ) {
+	const { tarball } = build;
 	const begun = await post("neoUpdate.upload.begin", {
 		fileName: NAME,
 		sizeBytes: tarball.length,
@@ -193,8 +211,12 @@ async function upload(
 	expect((await put(uploadId, half, tarball.subarray(half))).statusCode).toBe(
 		204,
 	);
-	const sums = `${createHash("sha256").update(tarball).digest("hex")}  ${NAME}\n`;
-	return { uploadId, sums, tarball };
+	return {
+		uploadId,
+		manifest: build.manifest,
+		signature: build.signature,
+		tarball,
+	};
 }
 
 describe("access", () => {
@@ -269,19 +291,23 @@ describe("the whole way through the API", () => {
 		});
 		expect(initial.releases.map((r) => r.version)).toEqual([OLD]);
 
-		const { uploadId, sums } = await upload();
+		const { uploadId, manifest, signature } = await upload();
 		const status = data<{ receivedBytes: number; sizeBytes: number }>(
 			await get("neoUpdate.upload.status", { uploadId }),
 		);
 		expect(status.receivedBytes).toBe(status.sizeBytes);
 
-		// a hash for another file does not pass
-		const wrong = await post("neoUpdate.upload.finish", {
+		// no sums any more: a finish without manifest and signature is not a request at all
+		const old = await post("neoUpdate.upload.finish", {
 			uploadId,
-			sums: `${"0".repeat(64)}  other.tar.gz`,
+			sums: `${"0".repeat(64)}  ${NAME}`,
 		});
-		expect(wrong.statusCode).toBe(400);
-		const finished = await post("neoUpdate.upload.finish", { uploadId, sums });
+		expect(old.statusCode).toBe(400);
+		const finished = await post("neoUpdate.upload.finish", {
+			uploadId,
+			manifest,
+			signature,
+		});
 		expect(finished.statusCode).toBe(200);
 		expect(data(finished)).toMatchObject({
 			version: NEW,

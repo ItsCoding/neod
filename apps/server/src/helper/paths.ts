@@ -8,7 +8,7 @@ import { NeoError } from "@neo/shared";
  * their own. This is the check that cannot race: the descriptor is already open, so whatever the path becomes later,
  * this is the file that gets read.
  */
-export type ResolveFd = (fd: number) => Promise<string>;
+export type ResolveFd = (fd: number, expected: string) => Promise<string>;
 export const procResolveFd: ResolveFd = (fd) => readlink(`/proc/self/fd/${fd}`);
 
 export interface ConfinedFile {
@@ -66,7 +66,7 @@ export async function openConfined(
 	try {
 		const info = await handle.stat();
 		if (!info.isFile()) throw new NeoError("INVALID", "Not a regular file");
-		const actual = await resolveFd(handle.fd).catch(() => "");
+		const actual = await resolveFd(handle.fd, expected).catch(() => "");
 		if (actual !== expected || dirname(actual) !== rootReal)
 			throw new NeoError("INVALID", "Not a regular file in the expected place");
 		return { handle, size: info.size };

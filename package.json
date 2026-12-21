@@ -1,6 +1,6 @@
 {
 	"name": "neo-os",
-	"version": "0.0.0",
+	"version": "0.1.0",
 	"private": true,
 	"license": "AGPL-3.0-or-later",
 	"repository": {
@@ -20,6 +20,7 @@
 		"check": "sh scripts/check.sh",
 		"dev": "node scripts/dev.mjs",
 		"release": "bash install/release/build.sh",
+		"release:sign": "bash install/release/sign.sh",
 		"test": "vitest run",
 		"test:state-lock-bash5": "sh scripts/test-state-lock-bash5.sh",
 		"dev-target:up": "bash install/dev-target/up.sh",

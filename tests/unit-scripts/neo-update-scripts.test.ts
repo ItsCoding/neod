@@ -3,7 +3,7 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	rmSync,
@@ -12,101 +12,33 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { NeoRunStatusFile } from "../../packages/shared/src/neo-update.js";
+import {
+	calls,
+	dirOfScripts,
+	env,
+	KEY_ID,
+	NEW,
+	OLD,
+	p,
+	RUN,
+	releases,
+	setup,
+	sh,
+	staged,
+	status,
+	teardown,
+} from "./neo-update-harness.js";
 
 // install/update/{lib,run,rollback}.sh: the commands of the transient unit `neo-update` that neo-helper starts. They run here
-// against a temporary tree (the NEO_UPDATE_* variables move every path) with fake systemctl, curl, sleep, install and mv, so
-// what is checked is what they decide: which flags the installer gets, what status.json says at each point, that a failed
-// installer brings neo back, and that a rollback changes nothing when its checks fail.
-const dirOfScripts = join(import.meta.dirname, "..", "..", "install", "update");
-const RUN = "0123456789abcdef";
-const OLD = "0.0.0-old0001";
-const NEW = "0.0.0-new0002";
-const uid = String(process.getuid?.() ?? 0);
+// against a temporary tree with fakes, so what is checked is what they decide: which flags the installer gets, what status.json
+// says at each point, that a failed installer brings neo back, that an update that does not stay up is undone once, and that a
+// rollback changes nothing when its checks fail. recover.sh, the keys and the root commands are in neo-update-recover.test.ts and
+// neo-update-keys.test.ts.
 
-let dir = "";
-const p = (name: string) => join(dir, name);
-
-function fakeBin() {
-	const bin = p("bin");
-	mkdirSync(bin);
-	const script = (name: string, body: string) => {
-		writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`);
-		chmodSync(join(bin, name), 0o755);
-	};
-	// records every call; `is-active` answers from the file `neo-active` (absent: inactive)
-	script(
-		"systemctl",
-		`echo "systemctl $*" >> '${p("calls")}'\nif [ "$1" = is-active ]; then [ -e '${p("neo-active")}' ]; exit $?; fi\nif [ "$1" = start ]; then : > '${p("neo-active")}'; fi\nif [ "$1" = stop ]; then rm -f '${p("neo-active")}'; fi\nexit 0`,
-	);
-	script(
-		"curl",
-		`echo "curl $*" >> '${p("calls")}'\n[ -e '${p("neo-answers")}' ]`,
-	);
-	script("sleep", "exit 0");
-	// `runuser -u <user> -- cmd ...`: records the call and runs cmd as the test user
-	script(
-		"runuser",
-		`echo "runuser $*" >> '${p("calls")}'\nshift 2\n[ "$1" = -- ] && shift\nexec "$@"`,
-	);
-	// no -o/-g off root: copy
-	script(
-		"install",
-		'mode=""; files=(); while [ $# -gt 0 ]; do case "$1" in -m) mode="$2"; shift 2;; -o|-g) shift 2;; *) files+=("$1"); shift;; esac; done\ncp "${files[0]}" "${files[1]}" && chmod "$mode" "${files[1]}"',
-	);
-	// GNU `mv -T`
-	script(
-		"mv",
-		// GNU `mv -T` replaces the destination even when it is a link to a folder; BSD mv would move into the folder
-		'args=(); t=0; for a in "$@"; do if [ "$a" = -T ]; then t=1; else args+=("$a"); fi; done\nif [ "$t" = 1 ]; then dest="${args[${#args[@]}-1]}"; [ -L "$dest" ] && rm -f "$dest"; fi\nexec /bin/mv "${args[@]}"',
-	);
-	return bin;
-}
-
-function env(extra: Record<string, string> = {}): Record<string, string> {
-	return {
-		PATH: `${p("bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
-		HOME: dir,
-		NEO_UPDATE_ROOT: p("root"),
-		NEO_UPDATE_OPT: p("opt"),
-		NEO_UPDATE_STATE: p("state"),
-		NEO_UPDATE_ENV: p("neo.env"),
-		NEO_UPDATE_SYSTEMD: p("systemd"),
-		NEO_UPDATE_ROOT_UID: uid,
-		...extra,
-	};
-}
-
-const sh = (
-	script: string,
-	args: string[],
-	extra: Record<string, string> = {},
-) =>
-	spawnSync("bash", [join(dirOfScripts, script), ...args], {
-		encoding: "utf8",
-		env: env(extra),
-	});
-
-const calls = () =>
-	existsSync(p("calls"))
-		? readFileSync(p("calls"), "utf8").trim().split("\n")
-		: [];
-const status = () =>
-	NeoRunStatusFile.parse(
-		JSON.parse(readFileSync(p("root/status.json"), "utf8")),
-	);
-
-beforeEach(() => {
-	dir = mkdtempSync(join(tmpdir(), "neo-update-scripts-"));
-	for (const name of ["root", "opt/releases", "state/backups", "systemd"])
-		mkdirSync(p(name), { recursive: true });
-	writeFileSync(p("neo.env"), "NEO_PORT=8080\nNEO_BIND=127.0.0.1\n");
-	fakeBin();
-});
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+beforeEach(setup);
+afterEach(teardown);
 
 describe("update_flags", () => {
 	const flags = (probes: string, extra: Record<string, string> = {}) => {
@@ -221,32 +153,74 @@ newline'`,
 			message: null,
 		});
 	});
+
+	test("the optional fields of a signed update are written when they are well formed and left out when they are not", () => {
+		const run = (vars: string) =>
+			spawnSync(
+				"bash",
+				[
+					"-c",
+					`. '${join(dirOfScripts, "lib.sh")}'; ${vars}; update_status ${RUN} update rolled-back - ${NEW} 'undone'`,
+				],
+				{ encoding: "utf8", env: env() },
+			);
+		run(
+			`UPDATE_FROM=${OLD} UPDATE_FROM_MIGRATIONS=28 UPDATE_TO_MIGRATIONS=30 UPDATE_CHANNEL=beta UPDATE_KEY_ID=${KEY_ID} UPDATE_REASON='it "failed"' UPDATE_RESTORE_DB=true`,
+		);
+		expect(status()).toMatchObject({
+			state: "rolled-back",
+			from: OLD,
+			fromMigrations: 28,
+			toMigrations: 30,
+			channel: "beta",
+			keyId: KEY_ID,
+			restoreDatabase: true,
+		});
+		expect(status().reason).not.toMatch(/"/);
+		run(
+			"UPDATE_FROM='a b' UPDATE_FROM_MIGRATIONS=x UPDATE_TO_MIGRATIONS=-1 UPDATE_CHANNEL=other UPDATE_KEY_ID=abc UPDATE_RESTORE_DB=maybe",
+		);
+		const bare = status();
+		for (const field of [
+			"from",
+			"fromMigrations",
+			"toMigrations",
+			"channel",
+			"keyId",
+			"reason",
+			"restoreDatabase",
+		])
+			expect(bare, field).not.toHaveProperty(field);
+	});
 });
 
 describe("run.sh", () => {
-	/** A staged release whose install.sh records what it was run with and what status.json said at that moment. */
-	function stage(installBody: string, version = NEW) {
-		const install = p("root/staged/neo/install");
-		mkdirSync(install, { recursive: true });
-		writeFileSync(p("root/staged/neo/VERSION"), `${version}\n`);
-		writeFileSync(
-			join(install, "install.sh"),
-			`#!/usr/bin/env bash\n${installBody}\n`,
-		);
-		for (const path of [
-			"root/staged",
-			"root/staged/neo",
-			"root/staged/neo/install",
-		])
-			chmodSync(p(path), 0o755);
-		chmodSync(join(install, "install.sh"), 0o755);
-		chmodSync(p("root/staged/neo/VERSION"), 0o644);
-	}
 	const record = () =>
 		`echo "$*" > '${p("install-args")}'; cp '${p("root/status.json")}' '${p("status-during")}'`;
+	/** What a real install.sh does that matters here: `current` points at the new release. */
+	const switchTo = (version = NEW) =>
+		`mkdir -p '${p(`opt/releases/${version}`)}'; ln -sfn releases/${version} '${p("opt/current")}'`;
+	const answers = (version = NEW) => {
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), `{"ok":true,"version":"${version}"}`);
+	};
+	/** The old release is installed and running, with the copy stage 40 made of the database. */
+	const oldHost = () => {
+		releases(OLD, [OLD]);
+		mkdirSync(p("state/backup-pre-upgrade/20270101T000000Z-" + OLD), {
+			recursive: true,
+		});
+		writeFileSync(
+			p(`state/backup-pre-upgrade/20270101T000000Z-${OLD}/neo.db`),
+			"old data",
+		);
+		writeFileSync(p("state/neo.db"), "new data");
+	};
 
-	test("runs the installer with the derived flags, says running while it works, and succeeded when it is done", () => {
-		stage(`${record()}\nexit 0`);
+	test("runs the installer with the derived flags, says running while it works, and succeeded when neod answers with the new version", () => {
+		oldHost();
+		staged(`${record()}\n${switchTo()}\nexit 0`);
+		answers();
 		// run.sh asks the real probes (command -v, a file in the unit folder), so the host's own tools must not matter (a CI
 		// runner has Docker, a Mac has neither Docker nor the NFS client): every optional part is made present here, and the
 		// one flag left to derive is the owner's opt-out of network flows.
@@ -266,6 +240,9 @@ describe("run.sh", () => {
 			runId: RUN,
 			state: "running",
 			version: NEW,
+			from: OLD,
+			channel: "release",
+			keyId: KEY_ID,
 		});
 		expect(status()).toMatchObject({
 			runId: RUN,
@@ -274,35 +251,250 @@ describe("run.sh", () => {
 			exitCode: 0,
 			version: NEW,
 			message: null,
+			from: OLD,
+			fromMigrations: 28,
+			toMigrations: 30,
+			channel: "release",
+			keyId: KEY_ID,
 		});
-		expect(existsSync(p("root/staged"))).toBe(false);
+		noStaged();
 		expect(calls().filter((c) => c.includes("start"))).toEqual([]);
 		expect(r.stdout).toContain(`update to ${NEW}`);
 	});
 
-	test("a failed installer: status failed with the exit code, the staged tree kept, and neod started again when it is down", () => {
-		stage(`${record()}\nexit 7`);
+	test("a run that passed writes highestAfter into highest.json (0644), and keeps the three signed files of the build", () => {
+		oldHost();
+		staged(switchTo(), NEW, { record: { highestAfter: "9.9.9-rc.1" } });
+		answers();
+		const r = sh("run.sh", [RUN]);
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(readFileSync(p("root/highest.json"), "utf8")).toBe(
+			'{"version":"9.9.9-rc.1"}\n',
+		);
+		expect(statSync(p("root/highest.json")).mode & 0o777).toBe(0o644);
+		expect(readdirSync(p(`root/kept/${NEW}`)).sort()).toEqual([
+			`neo-${NEW}-linux-amd64.manifest.json`,
+			`neo-${NEW}-linux-amd64.manifest.json.minisig2`,
+			`neo-${NEW}-linux-amd64.tar.gz`,
+		]);
+		expect(statSync(p(`root/kept/${NEW}`)).mode & 0o777).toBe(0o755);
+		for (const name of readdirSync(p(`root/kept/${NEW}`)))
+			expect(statSync(p(`root/kept/${NEW}/${name}`)).mode & 0o777).toBe(0o644);
+		expect(existsSync(p("root/staged-files"))).toBe(false);
+	});
+
+	test("only the newest two builds stay in kept/", () => {
+		oldHost();
+		for (const [i, v] of ["0.0.1", "0.0.2"].entries()) {
+			mkdirSync(p(`root/kept/${v}`), { recursive: true });
+			writeFileSync(p(`root/kept/${v}/x`), "x");
+			utimesSync(
+				p(`root/kept/${v}`),
+				new Date(2020, 1, 1 + i),
+				new Date(2020, 1, 1 + i),
+			);
+		}
+		mkdirSync(p("root/kept/not a version"), { recursive: true });
+		staged(switchTo());
+		answers();
+		expect(sh("run.sh", [RUN]).status).toBe(0);
+		expect(readdirSync(p("root/kept")).sort()).toEqual([
+			NEW,
+			"0.0.2",
+			"not a version",
+		]);
+	});
+
+	/** Nothing of a staged build stays on disk: the tree, the record and the three signed files. */
+	const noStaged = () => {
+		for (const name of ["staged", "staged.json", "staged-files"])
+			expect(existsSync(p(`root/${name}`)), name).toBe(false);
+	};
+
+	test("a failed update leaves highest.json and kept/ as they were, and no staged build behind", () => {
+		oldHost();
+		writeFileSync(p("root/highest.json"), '{"version":"0.0.5"}\n');
+		staged(`${switchTo()}\nexit 0`);
+		// neod never answers with the new version
+		answers(OLD);
+		sh("run.sh", [RUN]);
+		expect(status().state).toBe("rolled-back");
+		expect(readFileSync(p("root/highest.json"), "utf8")).toBe(
+			'{"version":"0.0.5"}\n',
+		);
+		expect(existsSync(p("root/kept"))).toBe(false);
+		noStaged();
+	});
+
+	test("the installer fails before the switch: failed, nothing was changed, neod started again when it is down", () => {
+		oldHost();
+		staged(`${record()}\nexit 7`);
 		const r = sh("run.sh", [RUN]);
 		expect(r.status).toBe(7);
 		expect(status()).toMatchObject({
 			state: "failed",
 			exitCode: 7,
-			message: "The installer failed (exit code 7)",
+			message: "The installer failed (exit code 7); nothing was changed",
 		});
-		expect(existsSync(p("root/staged/neo/VERSION"))).toBe(true);
+		noStaged();
 		expect(calls()).toContain("systemctl start neo.service");
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		expect(existsSync(p("root/highest.json"))).toBe(false);
 	});
 
-	test("a failed installer with neod still running does not restart it", () => {
+	test("an installer that fails before the switch with neod still running does not restart it", () => {
+		oldHost();
 		writeFileSync(p("neo-active"), "");
-		stage("exit 1");
+		staged("exit 1");
 		sh("run.sh", [RUN]);
 		expect(calls().filter((c) => c.includes("start"))).toEqual([]);
 		expect(status().state).toBe("failed");
 	});
 
+	test("an installer that finishes without switching is a failure, not a success", () => {
+		oldHost();
+		staged("exit 0");
+		answers(OLD);
+		expect(sh("run.sh", [RUN]).status).toBe(1);
+		expect(status()).toMatchObject({
+			state: "failed",
+			message: expect.stringContaining("did not switch"),
+		});
+		noStaged();
+	});
+
+	test("the installer fails after the switch: undone once, to the old release, with the database of stage 40 when the migrations differ", () => {
+		oldHost();
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), "");
+		staged(`${switchTo()}\nexit 9`);
+		const r = sh("run.sh", [RUN]);
+		expect(r.status).toBe(1);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		// 28 -> 30 migrations: the copy replaces the database
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("old data");
+		expect(status()).toMatchObject({
+			kind: "update",
+			state: "rolled-back",
+			version: NEW,
+			from: OLD,
+			reason: expect.stringContaining("exit code 9"),
+		});
+		expect(
+			calls().filter((c) => c === "systemctl stop neo.service"),
+		).toHaveLength(1);
+		expect(existsSync(p("root/highest.json"))).toBe(false);
+		noStaged();
+		// the marker of the undo is gone once the status says how it ended
+		expect(existsSync(p("root/undoing"))).toBe(false);
+	});
+
+	test("exit 0 but neod does not answer: undone once, without the database when the migrations did not change", () => {
+		oldHost();
+		staged(switchTo(), NEW, { fromMigrations: 30, toMigrations: 30 });
+		writeFileSync(p("neo-active"), "");
+		// answers only after the undo (the old release)
+		writeFileSync(p("neo-answers"), "");
+		const r = sh("run.sh", [RUN]);
+		expect(r.status).toBe(1);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+		// no database restore: the database is left as it was
+		expect(readFileSync(p("state/neo.db"), "utf8")).toBe("new data");
+		expect(status()).toMatchObject({
+			state: "rolled-back",
+			reason: expect.stringContaining("did not answer"),
+		});
+	});
+
+	test("exit 0 but neod answers with another version: undone", () => {
+		oldHost();
+		staged(switchTo());
+		answers("9.9.9");
+		sh("run.sh", [RUN]);
+		expect(status().state).toBe("rolled-back");
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+	});
+
+	test("neod answers once and not again 30 seconds later: undone", () => {
+		oldHost();
+		staged(switchTo());
+		answers();
+		writeFileSync(p("neo-answers-once"), "");
+		sh("run.sh", [RUN]);
+		expect(status().state).toBe("rolled-back");
+	});
+
+	test("the undo fails: failed, and the reason names the command for the owner", () => {
+		oldHost();
+		// the old release has no Node that runs: rollback.sh refuses it before it stops anything
+		rmSync(p(`opt/releases/${OLD}/node`));
+		staged(`${switchTo()}\nexit 0`);
+		sh("run.sh", [RUN]);
+		const last = status();
+		expect(last).toMatchObject({
+			state: "failed",
+			message: "The update failed and going back also failed",
+		});
+		expect(last.reason).toContain(`sudo neo update rollback ${OLD}`);
+		expect(readlinkSync(p("opt/current"))).toBe(`releases/${NEW}`);
+		noStaged();
+		expect(existsSync(p("root/undoing"))).toBe(false);
+	});
+
+	test("without staged.json, or with one for another version, nothing is installed", () => {
+		oldHost();
+		staged(`${record()}\nexit 0`, NEW, { record: null });
+		expect(sh("run.sh", [RUN]).status).toBe(3);
+		expect(status()).toMatchObject({
+			state: "failed",
+			message: expect.stringContaining("no record of a signature check"),
+		});
+		// a run that cannot start clears what was staged, so each case stages again
+		noStaged();
+		staged(`${record()}\nexit 0`);
+		writeFileSync(
+			p("root/staged.json"),
+			JSON.stringify({
+				channel: "release",
+				version: "0.0.0-other",
+				keyId: KEY_ID,
+				highestAfter: NEW,
+			}),
+		);
+		expect(sh("run.sh", [RUN]).status).toBe(3);
+		noStaged();
+		staged(`${record()}\nexit 0`);
+		writeFileSync(
+			p("root/staged.json"),
+			JSON.stringify({
+				channel: "release",
+				version: NEW,
+				keyId: "nothex",
+				highestAfter: NEW,
+			}),
+		);
+		expect(sh("run.sh", [RUN]).status).toBe(3);
+		noStaged();
+		staged(`${record()}\nexit 0`);
+		// a record anybody can write is not a record
+		writeFileSync(
+			p("root/staged.json"),
+			JSON.stringify({
+				channel: "release",
+				version: NEW,
+				keyId: KEY_ID,
+				highestAfter: NEW,
+			}),
+		);
+		chmodSync(p("root/staged.json"), 0o666);
+		expect(sh("run.sh", [RUN]).status).toBe(3);
+		expect(existsSync(p("install-args"))).toBe(false);
+	});
+
 	test("a run id that is not 16 hex digits starts nothing and writes nothing", () => {
-		stage(`${record()}\nexit 0`);
+		oldHost();
+		staged(`${record()}\nexit 0`);
+		rmSync(p("root/status.json"));
 		for (const id of [
 			"",
 			"xyz",
@@ -319,23 +511,27 @@ describe("run.sh", () => {
 	});
 
 	test("a staged tree anybody else can write, a link in its place, or a bad VERSION is not run", () => {
-		stage(`${record()}\nexit 0`);
-		chmodSync(p("root/staged/neo/install/install.sh"), 0o775);
-		expect(sh("run.sh", [RUN]).status).toBe(3);
-		expect(status()).toMatchObject({
-			state: "failed",
-			message: "The staged release is missing or not intact",
-		});
-		chmodSync(p("root/staged/neo/install/install.sh"), 0o755);
-		chmodSync(p("root/staged/neo"), 0o777);
-		expect(sh("run.sh", [RUN]).status).toBe(3);
-		chmodSync(p("root/staged/neo"), 0o755);
-		writeFileSync(p("root/staged/neo/VERSION"), "../../etc\n");
-		expect(sh("run.sh", [RUN]).status).toBe(3);
-		writeFileSync(p("root/staged/neo/VERSION"), `${NEW}\n`);
-		rmSync(p("root/staged/neo/install/install.sh"));
-		symlinkSync("/bin/true", p("root/staged/neo/install/install.sh"));
-		expect(sh("run.sh", [RUN]).status).toBe(3);
+		oldHost();
+		const tampers: Array<() => void> = [
+			() => chmodSync(p("root/staged/neo/install/install.sh"), 0o775),
+			() => chmodSync(p("root/staged/neo"), 0o777),
+			() => writeFileSync(p("root/staged/neo/VERSION"), "../../etc\n"),
+			() => {
+				rmSync(p("root/staged/neo/install/install.sh"));
+				symlinkSync("/bin/true", p("root/staged/neo/install/install.sh"));
+			},
+		];
+		for (const tamper of tampers) {
+			// a run that cannot start clears what was staged: each case stages again
+			staged(`${record()}\nexit 0`);
+			tamper();
+			expect(sh("run.sh", [RUN]).status).toBe(3);
+			expect(status()).toMatchObject({
+				state: "failed",
+				message: "The staged release is missing or not intact",
+			});
+			noStaged();
+		}
 		expect(existsSync(p("install-args"))).toBe(false);
 	});
 
@@ -345,29 +541,53 @@ describe("run.sh", () => {
 	});
 });
 
+describe("update_health_ok", () => {
+	const health = (seconds = 3) =>
+		spawnSync(
+			"bash",
+			[
+				"-c",
+				`. '${join(dirOfScripts, "lib.sh")}'; update_health_ok ${NEW} ${seconds}`,
+			],
+			{ encoding: "utf8", env: env() },
+		).status;
+
+	test("true when neod answers with the version, twice", () => {
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), `{"ok":true,"version":"${NEW}"}`);
+		expect(health()).toBe(0);
+		// asked twice: once, then again after the wait
+		expect(calls().filter((c) => c.startsWith("curl"))).toHaveLength(2);
+	});
+
+	test("false for another version, for no answer, for a service that is not active, and for a second answer that does not come", () => {
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers"), '{"ok":true,"version":"9.9.9"}');
+		expect(health()).toBe(1);
+		rmSync(p("neo-answers"));
+		expect(health()).toBe(1);
+		writeFileSync(p("neo-answers"), `{"ok":true,"version":"${NEW}"}`);
+		rmSync(p("neo-active"));
+		expect(health()).toBe(1);
+		writeFileSync(p("neo-active"), "");
+		writeFileSync(p("neo-answers-once"), "");
+		expect(health()).toBe(1);
+	});
+});
+
 describe("rollback.sh", () => {
-	function releases() {
-		// a Node a release runs on: <release>/node is a link to ../../node-<version> (rollback.sh refuses a release without one)
-		mkdirSync(p("opt/node-v1.0.0/bin"), { recursive: true });
-		writeFileSync(p("opt/node-v1.0.0/bin/node"), "#!/bin/sh\necho v1.0.0\n");
-		chmodSync(p("opt/node-v1.0.0/bin/node"), 0o755);
-		for (const v of [OLD, NEW]) {
-			mkdirSync(p(`opt/releases/${v}`));
-			chmodSync(p(`opt/releases/${v}`), 0o755);
-			symlinkSync("../../node-v1.0.0", p(`opt/releases/${v}/node`));
-		}
-		symlinkSync(`releases/${NEW}`, p("opt/current"));
+	const dbWith = (text: string) => writeFileSync(p("state/neo.db"), text);
+	beforeEach(() => {
+		releases();
+		writeFileSync(p("neo-answers"), "");
 		utimesSync(
 			p(`opt/releases/${OLD}`),
 			new Date(2020, 1, 1),
 			new Date(2020, 1, 1),
 		);
-		writeFileSync(p("neo-answers"), "");
-	}
-	const dbWith = (text: string) => writeFileSync(p("state/neo.db"), text);
+	});
 
 	test("no-db: stops neod, points current at the older release, touches it, starts neod, and says succeeded", () => {
-		releases();
 		const r = sh("rollback.sh", [RUN, OLD, "no-db"]);
 		expect(r.status, r.stderr + r.stdout).toBe(0);
 		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
@@ -396,11 +616,11 @@ describe("rollback.sh", () => {
 			state: "succeeded",
 			exitCode: 0,
 			version: OLD,
+			restoreDatabase: false,
 		});
 	});
 
 	test("with-db: the copy replaces the database while neod is stopped, and the newer release's -wal and -shm go", () => {
-		releases();
 		dbWith("new data");
 		writeFileSync(p("state/neo.db-wal"), "wal");
 		writeFileSync(p("state/neo.db-shm"), "shm");
@@ -415,10 +635,10 @@ describe("rollback.sh", () => {
 		expect(existsSync(p(`state/backups/pre-update-${OLD}.db`))).toBe(true);
 		// the copy lies in neo's folder: it is read with neo's rights, never by root
 		expect(calls().some((c) => c.startsWith("runuser -u neo -- "))).toBe(true);
+		expect(status().restoreDatabase).toBe(true);
 	});
 
 	test("with-db: a link that stands where the copy is written is replaced, not followed", () => {
-		releases();
 		dbWith("new data");
 		writeFileSync(p(`state/backups/pre-update-${OLD}.db`), "old data");
 		writeFileSync(p("elsewhere"), "keep");
@@ -430,7 +650,6 @@ describe("rollback.sh", () => {
 	});
 
 	test("refuses, before it stops anything, the running release, an unknown one, a missing copy, and bad arguments", () => {
-		releases();
 		dbWith("new data");
 		for (const args of [
 			[RUN, NEW, "no-db"],
@@ -439,6 +658,7 @@ describe("rollback.sh", () => {
 			[RUN, "../x", "no-db"],
 			[RUN, OLD, "maybe"],
 			["bad", OLD, "no-db"],
+			[RUN, OLD, "no-db", "--unknown"],
 		]) {
 			const r = sh("rollback.sh", args);
 			expect(r.status, args.join(" ")).not.toBe(0);
@@ -449,7 +669,6 @@ describe("rollback.sh", () => {
 	});
 
 	test("a copy that is a link is not used", () => {
-		releases();
 		writeFileSync(p("elsewhere.db"), "x");
 		symlinkSync(p("elsewhere.db"), p(`state/backups/pre-update-${OLD}.db`));
 		expect(sh("rollback.sh", [RUN, OLD, "with-db"]).status).toBe(3);
@@ -457,7 +676,6 @@ describe("rollback.sh", () => {
 	});
 
 	test("a neod that does not answer afterwards is reported as failed", () => {
-		releases();
 		rmSync(p("neo-answers"));
 		const r = sh("rollback.sh", [RUN, OLD, "no-db"]);
 		expect(r.status).toBe(5);
@@ -467,5 +685,75 @@ describe("rollback.sh", () => {
 			message: expect.stringContaining("did not answer"),
 		});
 		expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+	});
+
+	describe("--auto (the undo of an update)", () => {
+		const upgradeCopy = (time: string, db: string, extra = false) => {
+			const folder = p(`state/backup-pre-upgrade/${time}-${OLD}`);
+			mkdirSync(folder, { recursive: true });
+			writeFileSync(join(folder, "neo.db"), db);
+			if (extra) {
+				writeFileSync(join(folder, "neo.db-wal"), "old wal");
+				writeFileSync(join(folder, "neo.db-shm"), "old shm");
+			}
+		};
+
+		test("writes no status itself: the caller's status stays", () => {
+			writeFileSync(p("root/status.json"), '{"runId":"mine"}');
+			const r = sh("rollback.sh", [RUN, OLD, "no-db", "--auto"]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readFileSync(p("root/status.json"), "utf8")).toBe(
+				'{"runId":"mine"}',
+			);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+			expect(calls()).toContain("systemctl stop neo.service");
+			expect(calls()).toContain("systemctl start neo.service");
+		});
+
+		test("with-db prefers the newest copy stage 40 made, with its -wal and -shm, over the online copy", () => {
+			dbWith("new data");
+			writeFileSync(p("state/neo.db-wal"), "new wal");
+			writeFileSync(p(`state/backups/pre-update-${OLD}.db`), "online copy");
+			upgradeCopy("20270101T000000Z", "older stage 40 copy");
+			upgradeCopy("20270102T000000Z", "newest stage 40 copy", true);
+			// a copy of another release is not taken
+			mkdirSync(p("state/backup-pre-upgrade/20270103T000000Z-0.0.0-other"), {
+				recursive: true,
+			});
+			writeFileSync(
+				p("state/backup-pre-upgrade/20270103T000000Z-0.0.0-other/neo.db"),
+				"other release",
+			);
+			const r = sh("rollback.sh", [RUN, OLD, "with-db", "--auto"]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe(
+				"newest stage 40 copy",
+			);
+			expect(readFileSync(p("state/neo.db-wal"), "utf8")).toBe("old wal");
+			expect(readFileSync(p("state/neo.db-shm"), "utf8")).toBe("old shm");
+			// restored through the neo user
+			expect(calls().filter((c) => c.startsWith("runuser -u neo")).length).toBe(
+				3,
+			);
+		});
+
+		test("with-db falls back to the online copy, and refuses before it stops anything when there is none", () => {
+			dbWith("new data");
+			let r = sh("rollback.sh", [RUN, OLD, "with-db", "--auto"]);
+			expect(r.status).toBe(3);
+			expect(calls().filter((c) => c.includes("stop"))).toEqual([]);
+			writeFileSync(p(`state/backups/pre-update-${OLD}.db`), "online copy");
+			r = sh("rollback.sh", [RUN, OLD, "with-db", "--auto"]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readFileSync(p("state/neo.db"), "utf8")).toBe("online copy");
+		});
+
+		test("--boot switches the release and touches neither the service nor the health check", () => {
+			const r = sh("rollback.sh", [RUN, OLD, "no-db", "--boot"]);
+			expect(r.status, r.stderr + r.stdout).toBe(0);
+			expect(readlinkSync(p("opt/current"))).toBe(`releases/${OLD}`);
+			expect(calls().filter((c) => /neo\.service/.test(c))).toEqual([]);
+			expect(calls().filter((c) => c.startsWith("curl"))).toEqual([]);
+		});
 	});
 });

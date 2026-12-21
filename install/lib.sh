@@ -593,6 +593,17 @@ neo_link_release_node() {
 	mv -T "$1/node.new" "$1/node"
 }
 
+# neo_release_matches <installed release folder> <release being installed>: true when the VERSION, app and web of the installed
+# folder are the same files as the ones in the tree this installer came with (what stage 40 would copy). IMAGE_ID files are
+# left out: stage 72 writes them into the installed app after the copy (the image a worker was built as). A missing path
+# counts as a difference. Stage 40 uses it so that a folder of the same version but other content is never taken for the release.
+neo_release_matches() {
+	[ -d "$1" ] || return 1
+	diff -rq -x IMAGE_ID "$1/VERSION" "$2/VERSION" >/dev/null 2>&1 || return 1
+	diff -rq -x IMAGE_ID "$1/app" "$2/app" >/dev/null 2>&1 || return 1
+	diff -rq -x IMAGE_ID "$1/web" "$2/web" >/dev/null 2>&1
+}
+
 # Removes the Node folders (/opt/neo/node-<version>, stage 30) that no release in /opt/neo/releases links to with its `node` link.
 # Stage 40 runs it after it removed the old releases; the Node of `current` is a kept release's, and so stays.
 neo_prune_nodes() {

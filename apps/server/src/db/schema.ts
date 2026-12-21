@@ -970,7 +970,7 @@ export const neoUpdate = sqliteTable(
 		fromVersion: text("from_version").notNull(),
 		toVersion: text("to_version").notNull(),
 		state: text("state")
-			.$type<"preparing" | "running" | "succeeded" | "failed">()
+			.$type<"preparing" | "running" | "succeeded" | "failed" | "rolled-back">()
 			.notNull(),
 		runId: text("run_id"),
 		dbCopy: text("db_copy"),
@@ -980,6 +980,11 @@ export const neoUpdate = sqliteTable(
 		actor: text("actor").notNull(),
 		startedAt: integer("started_at").notNull(),
 		finishedAt: integer("finished_at"),
+		// Signed updates (migration 0080); null on rows from before.
+		source: text("source").$type<"upload" | "feed">(),
+		channel: text("channel").$type<"release" | "beta" | "nightly" | "local">(),
+		signedBy: text("signed_by"),
+		reason: text("reason"),
 	},
 	(table) => [index("neo_update_started_idx").on(table.startedAt)],
 );
@@ -995,6 +1000,10 @@ export const neoUpdateUpload = sqliteTable("neo_update_upload", {
 	summary: text("summary"),
 	createdAt: integer("created_at").notNull(),
 	updatedAt: integer("updated_at").notNull(),
+	// Signed updates (migration 0080): a manual upload or a build the feed found, and its signed manifest and signature.
+	source: text("source").$type<"upload" | "feed">().default("upload").notNull(),
+	manifest: text("manifest"),
+	signature: text("signature"),
 });
 /**
  * Activity: the saved history of what uses the host (migration 0031). One row per series (kind and key), tier and step; `cpuPct`
