@@ -321,18 +321,6 @@ describe("limits", () => {
 		inbox.poll("host", req());
 		expect(inbox.cancel(K, c.id)).toBeUndefined(); // offered: the mod holds it
 		expect(inbox.cancel(K, "s_none")).toBeUndefined();
-
-		const K2: InboxKey = { target: "host", claudeSession: B };
-		inbox.enqueue(K2, prompt("x", { owner: "o1" }));
-		inbox.enqueue(K2, prompt("y", { owner: "o1" }));
-		inbox.enqueue(K2, prompt("z", { owner: "o2" }));
-		expect(inbox.cancelWaiting(K2, "o1")).toBe(2);
-		expect(inbox.sends(K2).map((s) => s.state)).toEqual([
-			"cancelled",
-			"cancelled",
-			"queued",
-		]);
-		expect(inbox.cancelWaiting(K2)).toBe(1);
 	});
 
 	it("supersede settles every open message of the session", () => {
@@ -512,20 +500,7 @@ describe("a message the mod has in hand", () => {
 		expect(settled.map((s) => s.view.state)).toEqual(["cancelled"]);
 	});
 
-	it("a second disarm does not count what the first one already took back", () => {
-		const a = inHand("one");
-		expect(inbox.cancelWaiting(K, "login1")).toBe(1);
-		expect(inbox.cancelWaiting(K, "login1")).toBe(0);
-		inbox.poll("host", req({ acks: [{ id: a.id, outcome: "held:busy" }] }));
-		expect(inbox.sends(K)[0]?.state).toBe("cancelled");
-	});
-
-	it("disarm and supersede do the same", () => {
-		const a = inHand("one");
-		expect(inbox.cancelWaiting(K, "login1")).toBe(1);
-		inbox.poll("host", req({ acks: [{ id: a.id, outcome: "submitted" }] }));
-		expect(inbox.sends(K)[0]?.state).toBe("submitted");
-
+	it("supersede ends a message the mod answers with held", () => {
 		const K2: InboxKey = { target: "host", claudeSession: B };
 		const b = inbox.enqueue(K2, prompt("two"));
 		inbox.poll("host", req({ session: B }));

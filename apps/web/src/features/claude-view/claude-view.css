@@ -313,7 +313,7 @@
 	display: none;
 }
 
-/* sending: the strip of sent messages, the unlock bar and the composer */
+/* sending: the strip of sent messages and the composer */
 .cv-sends {
 	flex: none;
 	max-height: 34%;

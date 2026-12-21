@@ -44,7 +44,6 @@ vi.mock("./approvals/useApprovals", () => ({
 vi.mock("./approvals/ApprovalDock", () => ({ ApprovalDock: () => null }));
 vi.mock("./approvals/ArmSwitch", () => ({ ArmSwitch: () => null }));
 vi.mock("./Composer", () => ({ Composer: () => null }));
-vi.mock("./UnlockBar", () => ({ UnlockBar: () => null }));
 
 import { ClaudeChatView } from "./ClaudeChatView";
 

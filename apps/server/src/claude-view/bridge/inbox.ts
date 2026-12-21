@@ -511,24 +511,6 @@ export class BridgeInbox {
 		return { ...entry.view };
 	}
 
-	/** Disarm: queued and held messages of that owner (every owner when none is named), in the same way as `cancel`. */
-	cancelWaiting(key: InboxKey, owner?: string): number {
-		const box = this.box(key, false);
-		if (!box) return 0;
-		let count = 0;
-		for (const entry of box.entries) {
-			if (owner !== undefined && entry.owner !== owner) continue;
-			if (entry.view.state !== "queued" && entry.view.state !== "held")
-				continue;
-			// taken back already, the mod's answer ends it: a second press must not count (or audit) it again
-			if (entry.pending) continue;
-			this.takeBack(box, entry, "cancelled");
-			count += 1;
-		}
-		if (count > 0) this.emit(key);
-		return count;
-	}
-
 	/**
 	 * The session was cleared or resumed: whatever waited for it can no longer be delivered. A message the mod took and has not answered
 	 * yet (state `offered`) is not touched: it ends by its ack, which may come under the new session's id (the `/clear` itself), or by the

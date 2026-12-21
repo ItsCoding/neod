@@ -1751,7 +1751,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 	// The chat view of terminal sessions that run Claude Code: followers of the transcripts, shared by viewers, polled over the
 	// terminal's own ssh only while a view is open.
-	// The mod sender: the inbox of messages for the Claude sessions, the send policy, the unlock, and the bridge server whose
+	// The mod sender: the inbox of messages for the Claude sessions, the send policy, and the bridge server whose
 	// per-machine sockets the machines' links forward (only while a chat view of the machine is open).
 	const claudeBridge =
 		deps.services?.claudeBridge ??

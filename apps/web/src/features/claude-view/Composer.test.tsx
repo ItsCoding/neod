@@ -401,7 +401,7 @@ describe("Composer, attached files", () => {
 	});
 
 	it("is off while sending is off", () => {
-		render(<Host send={fakeSend({ blocked: "Unlock to send." })} />);
+		render(<Host send={fakeSend({ blocked: "Waiting for the session." })} />);
 		expect(
 			(screen.getByRole("button", { name: "Attach file" }) as HTMLButtonElement)
 				.disabled,
