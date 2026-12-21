@@ -546,7 +546,11 @@ inputs_hash() {
 	local f
 	{
 		for f in "$PB_DIR/authorized_keys" "$PB_DIR/net.env" "$UNLOCK_TLS/cert.pem" "$UNLOCK_TLS/key.pem" "$PB_DIR/ts-unlock/tailscaled.state" \
-			"$UNLOCK_DNS/lan.conf" "$UNLOCK_DNS/ts.conf" "$PB_CONF" "$IP_CONF" "$NODE"; do
+			"$UNLOCK_DNS/lan.conf" "$UNLOCK_DNS/ts.conf" "$PB_CONF" "$IP_CONF" "$NODE" \
+			/etc/initramfs-tools/hooks/neo-preboot /etc/initramfs-tools/scripts/init-premount/neo-preboot \
+			/etc/initramfs-tools/scripts/local-top/neo-preboot /etc/initramfs-tools/scripts/init-bottom/neo-preboot \
+			/etc/initramfs-tools/conf.d/neo-preboot.conf /etc/dropbear/initramfs/dropbear.conf \
+			/etc/dropbear/initramfs/dropbear_rsa_host_key /etc/dropbear/initramfs/dropbear_ecdsa_host_key /etc/dropbear/initramfs/dropbear_ed25519_host_key; do
 			if [ -f "$(p "$f")" ]; then printf '%s %s\n' "$f" "$(sha256_of "$(p "$f")")"; fi
 		done
 		for f in "$(p "$DIST")"/preboot/*.js "$(p "$DIST")"/statelock/{recovery,header-backup,rate,addresses,page}.js; do

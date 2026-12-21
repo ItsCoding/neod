@@ -1,0 +1,247 @@
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	readlinkSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { TEST_BASH } from "./test-bash.js";
+
+// install/stages/59-preboot.sh on a fake root: the tools and the hook are installed everywhere, the encrypted-host part only with
+// /etc/neo/preboot.conf, and a plain host's initramfs is not touched (the hook is dormant, dropbear-initramfs is not installed).
+
+const INSTALL = join(process.cwd(), "install");
+let dir: string;
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const PRELUDE = `
+set -euo pipefail
+HERE="${INSTALL}"
+NEO_SYSTEMD_DIR=/etc/systemd/system
+log() { echo "log: $*"; }
+warn() { echo "warn: $*"; }
+systemctl() { echo "systemctl $*" >>"$LOG"; }
+apt-get() { echo "apt-get $*" >>"$LOG"; return "\${APT_RC:-0}"; }
+dpkg-query() { if [ "\${HAVE_DROPBEAR:-0}" = 1 ]; then printf 'install ok installed'; else return 1; fi; }
+install() {
+	local d=0 mode=0755 args=()
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-d) d=1; shift ;;
+		-m) mode="$2"; shift 2 ;;
+		-o | -g) shift 2 ;;
+		*) args+=("$1"); shift ;;
+		esac
+	done
+	if [ "$d" = 1 ]; then mkdir -p "\${args[@]}"; chmod "$mode" "\${args[@]}"; else cp "\${args[0]}" "\${args[1]}"; chmod "$mode" "\${args[1]}"; fi
+}
+`;
+
+function stage(
+	opts: {
+		conf?: boolean;
+		haveDropbear?: boolean;
+		aptRc?: number;
+		again?: boolean;
+	} = {},
+) {
+	if (!dir) throw new Error("setup first");
+	const root = join(dir, "root");
+	const log = join(dir, "log");
+	const script = `${PRELUDE}\n. "${INSTALL}/stages/59-preboot.sh"\n${opts.again ? `: >"$LOG"\n. "${INSTALL}/stages/59-preboot.sh"\n` : ""}`;
+	const r = spawnSync(TEST_BASH, ["-c", script], {
+		encoding: "utf8",
+		env: {
+			PATH: process.env.PATH,
+			NEO_CONV_TESTING: "1",
+			NEO_PREBOOT_ROOT: root,
+			LOG: log,
+			HAVE_DROPBEAR: opts.haveDropbear ? "1" : "0",
+			APT_RC: String(opts.aptRc ?? 0),
+		},
+	});
+	return {
+		status: r.status,
+		stdout: r.stdout,
+		stderr: r.stderr,
+		root,
+		calls: existsSync(log)
+			? readFileSync(log, "utf8").split("\n").filter(Boolean)
+			: [],
+	};
+}
+
+const setup = (conf: boolean) => {
+	dir = mkdtempSync(join(tmpdir(), "neo-pb-stage-"));
+	mkdirSync(join(dir, "root/etc/neo"), { recursive: true });
+	if (conf)
+		writeFileSync(join(dir, "root/etc/neo/preboot.conf"), '{ "version": 1 }\n');
+};
+const mode = (root: string, p: string) => statSync(join(root, p)).mode & 0o777;
+const same = (root: string, installed: string, source: string) =>
+	readFileSync(join(root, installed), "utf8") ===
+	readFileSync(join(INSTALL, source), "utf8");
+
+describe("stage 59 on a host that is not encrypted", () => {
+	test("installs the tools, the hook, the boot scripts, the post-update check and the units", () => {
+		setup(false);
+		const r = stage();
+		expect(r.status, r.stderr).toBe(0);
+		const { root } = r;
+		expect(mode(root, "usr/local/lib/neo/preboot/neo-preboot")).toBe(0o755);
+		for (const f of ["lib.sh", "common.sh", "allow-list.txt"])
+			expect(mode(root, `usr/local/lib/neo/preboot/${f}`)).toBe(0o644);
+		expect(
+			same(
+				root,
+				"usr/local/lib/neo/preboot/common.sh",
+				"tools/state-lock/common.sh",
+			),
+		).toBe(true);
+		expect(
+			lstatSync(join(root, "usr/local/sbin/neo-preboot")).isSymbolicLink(),
+		).toBe(true);
+		expect(readlinkSync(join(root, "usr/local/sbin/neo-preboot"))).toBe(
+			"/usr/local/lib/neo/preboot/neo-preboot",
+		);
+		expect(mode(root, "etc/initramfs-tools/hooks/neo-preboot")).toBe(0o755);
+		expect(
+			same(
+				root,
+				"etc/initramfs-tools/hooks/neo-preboot",
+				"preboot/hooks/neo-preboot",
+			),
+		).toBe(true);
+		for (const phase of ["init-premount", "local-top", "init-bottom"]) {
+			expect(
+				mode(root, `etc/initramfs-tools/scripts/${phase}/neo-preboot`),
+			).toBe(0o755);
+			expect(
+				same(
+					root,
+					`etc/initramfs-tools/scripts/${phase}/neo-preboot`,
+					`preboot/scripts/${phase}/neo-preboot`,
+				),
+			).toBe(true);
+		}
+		expect(mode(root, "etc/initramfs/post-update.d/neo-preboot-check")).toBe(
+			0o755,
+		);
+		for (const u of ["service", "path", "timer"])
+			expect(mode(root, `etc/systemd/system/neo-preboot-refresh.${u}`)).toBe(
+				0o644,
+			);
+		expect(r.calls).toEqual(["systemctl daemon-reload"]);
+		expect(r.stdout).toContain("this host is not encrypted");
+	});
+
+	test("does not install dropbear-initramfs, the image settings or the ssh options (a plain host's images stay as they are)", () => {
+		setup(false);
+		const r = stage();
+		expect(r.calls.some((c) => c.startsWith("apt-get"))).toBe(false);
+		expect(existsSync(join(r.root, "etc/initramfs-tools/conf.d"))).toBe(false);
+		expect(existsSync(join(r.root, "etc/dropbear"))).toBe(false);
+		expect(r.calls.some((c) => c.includes("enable"))).toBe(false);
+	});
+
+	test("the installed hook is dormant: it copies nothing", () => {
+		setup(false);
+		const r = stage();
+		const dest = join(dir, "image");
+		mkdirSync(dest);
+		const h = spawnSync(
+			"sh",
+			[join(r.root, "etc/initramfs-tools/hooks/neo-preboot")],
+			{
+				encoding: "utf8",
+				env: {
+					PATH: process.env.PATH,
+					DESTDIR: dest,
+					NEO_CONV_TESTING: "1",
+					NEO_PREBOOT_ROOT: r.root,
+				},
+			},
+		);
+		expect(h.status, h.stderr).toBe(0);
+		expect(h.stdout + h.stderr).toBe("");
+		expect(spawnSync("ls", ["-A", dest], { encoding: "utf8" }).stdout).toBe("");
+	});
+
+	test("is safe to run again: nothing is installed twice and no daemon-reload is needed", () => {
+		setup(false);
+		const r = stage({ again: true });
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.calls).toEqual([]);
+	});
+});
+
+describe("stage 59 on an encrypted host", () => {
+	test("installs dropbear-initramfs once, its options, the lean image setting, and enables the refresh units", () => {
+		setup(true);
+		const r = stage();
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.calls.filter((c) => c.startsWith("apt-get")).join("\n")).toContain(
+			"install -y -qq --no-install-recommends dropbear-initramfs",
+		);
+		expect(
+			same(
+				r.root,
+				"etc/dropbear/initramfs/dropbear.conf",
+				"preboot/conf/dropbear.conf",
+			),
+		).toBe(true);
+		expect(
+			readFileSync(
+				join(r.root, "etc/dropbear/initramfs/dropbear.conf"),
+				"utf8",
+			),
+		).toContain('DROPBEAR_OPTIONS="-p 2222 -s -j -k -I 600"');
+		expect(
+			readFileSync(
+				join(r.root, "etc/initramfs-tools/conf.d/neo-preboot.conf"),
+				"utf8",
+			),
+		).toMatch(/^MODULES=dep$/m);
+		expect(r.calls).toContain(
+			"systemctl enable neo-preboot-refresh.path neo-preboot-refresh.timer",
+		);
+		expect(r.calls).toContain(
+			"systemctl start neo-preboot-refresh.path neo-preboot-refresh.timer",
+		);
+		expect(r.stdout).toContain("encrypted host");
+	});
+
+	test("does not install the package again when it is there", () => {
+		setup(true);
+		const r = stage({ haveDropbear: true });
+		expect(r.calls.some((c) => c.startsWith("apt-get"))).toBe(false);
+	});
+
+	test("a failed apt run is a warning, not the end of the installer", () => {
+		setup(true);
+		const r = stage({ aptRc: 100 });
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout).toContain(
+			"warn: preboot: dropbear-initramfs could not be installed",
+		);
+	});
+
+	test("never rebuilds an image itself", () => {
+		setup(true);
+		const r = stage();
+		expect(
+			r.calls.some(
+				(c) =>
+					c.includes("update-initramfs") || c.includes("neo-preboot refresh"),
+			),
+		).toBe(false);
+	});
+});
