@@ -8,6 +8,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { useNow } from "./Countdown";
 import { AnswerLockContext } from "./context";
 import { FormCard } from "./FormCard";
@@ -143,23 +144,61 @@ export function ApprovalDock({
 		for (const child of Array.from(root.children)) watcher.observe(child);
 		return () => watcher.disconnect();
 	}, [ids]);
-	if (visible.length === 0) return null;
+	const { confirming } = approvals;
 	return (
-		<div className="cv-dock" aria-live="polite" ref={dock}>
-			{visible.map((view, index) => (
-				<Slot
-					key={view.id}
-					index={index}
-					ended={!(view.state === "pending" && now < view.deadline)}
-				>
-					<Card
-						view={view}
-						now={now}
-						approvals={approvals}
-						onShowTerminal={onShowTerminal}
-					/>
-				</Slot>
-			))}
-		</div>
+		<>
+			{visible.length === 0 ? null : (
+				<div className="cv-dock" aria-live="polite" ref={dock}>
+					{visible.map((view, index) => (
+						<Slot
+							key={view.id}
+							index={index}
+							ended={!(view.state === "pending" && now < view.deadline)}
+						>
+							<Card
+								view={view}
+								now={now}
+								approvals={approvals}
+								onShowTerminal={onShowTerminal}
+							/>
+						</Slot>
+					))}
+				</div>
+			)}
+			<ConfirmDialog
+				open={confirming !== null}
+				onOpenChange={(open) => {
+					if (!open) approvals.cancel();
+				}}
+				title={
+					confirming?.parts.alwaysIndex !== undefined
+						? "Allow this and more?"
+						: "Allow this?"
+				}
+				message={
+					confirming ? (
+						<>
+							{confirming.summary}
+							{confirming.command !== undefined ? (
+								<code
+									className="m"
+									style={{
+										display: "block",
+										marginTop: 8,
+										whiteSpace: "pre-wrap",
+										wordBreak: "break-all",
+									}}
+								>
+									{confirming.command}
+								</code>
+							) : null}
+						</>
+					) : null
+				}
+				confirmLabel="Confirm"
+				danger
+				onConfirm={() => approvals.confirm()}
+			/>
+		</>
 	);
 }

@@ -88,7 +88,7 @@ describe("PermissionCard", () => {
 		expect(screen.getByText(/Claude's words:/).textContent).toContain(
 			"Clean up the build folder",
 		);
-		expect(screen.getByText("Needs your password or passkey")).toBeTruthy();
+		expect(screen.getByText("Asks you to confirm")).toBeTruthy();
 		expect(screen.getByText("Bash", { selector: ".cv-chip" })).toBeTruthy();
 		expect(
 			screen.getByText(/Claude Code shows its own dialog in 15:00/),
@@ -333,7 +333,82 @@ describe("ApprovalDock", () => {
 			arm: vi.fn(),
 			disarm: vi.fn(),
 			answer: vi.fn(),
+			confirming: null,
+			confirm: vi.fn(async () => {}),
+			cancel: vi.fn(),
 		}) as unknown as Approvals;
+
+	it("a held answer shows the plain confirm dialog with the command, and no password or code field", async () => {
+		const held = view();
+		const confirm = vi.fn(async () => {});
+		const cancel = vi.fn();
+		render(
+			<ApprovalDock
+				approvals={
+					{
+						...approvals([held]),
+						confirming: {
+							request: held,
+							parts: { verdict: "allow" },
+							summary: "Allow Bash in session build",
+							command: "npm test",
+						},
+						confirm,
+						cancel,
+					} as unknown as Approvals
+				}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain("Allow Bash in session build");
+		expect(dialog.textContent).toContain("npm test");
+		expect(dialog.querySelector("input")).toBeNull();
+		expect(dialog.textContent).not.toMatch(/password|code|passkey/i);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+		});
+		// closing the dialog after the confirmation calls cancel too, which is harmless: the hook cleared the answer before sending it
+		expect(confirm).toHaveBeenCalledTimes(1);
+	});
+
+	it("Cancel closes the dialog and confirms nothing", async () => {
+		const held = view();
+		const confirm = vi.fn(async () => {});
+		const cancel = vi.fn();
+		render(
+			<ApprovalDock
+				approvals={
+					{
+						...approvals([held]),
+						confirming: {
+							request: held,
+							parts: { verdict: "allow" },
+							summary: "Allow Bash in session build",
+						},
+						confirm,
+						cancel,
+					} as unknown as Approvals
+				}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		});
+		expect(cancel).toHaveBeenCalledTimes(1);
+		expect(confirm).not.toHaveBeenCalled();
+	});
+
+	it("no dialog while nothing waits for a confirmation", () => {
+		render(
+			<ApprovalDock
+				approvals={approvals([view()])}
+				onShowTerminal={() => {}}
+			/>,
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
 
 	it("lists the cards oldest first and fades an ended card after ten seconds", () => {
 		const first = view({

@@ -109,11 +109,12 @@ server) stay in the terminal. In the chat, **Answer dialogs from neod** switches
 **What an answer means.** An Allow is the same as pressing Yes in the terminal: Claude Code then runs that command as the login
 user, with that user's rights. neod never allows anything by itself and has no "approve everything" mode.
 
-Some requests are **critical**. To Allow one you give a fresh confirmation (password and code, or a passkey) for that single
-answer. Critical are: Bash commands, writes outside the project, edits of files that give permissions or run code (hooks,
+Some requests are **critical**. To Allow one you confirm it in a dialog that says what will happen (for a Bash command, the
+command line) with **Confirm** and **Cancel**: no password, no code, no passkey. Cancel sends nothing and the card keeps waiting.
+Critical are: Bash commands, writes outside the project, edits of files that give permissions or run code (hooks,
 settings, shell profiles, `.git` hooks), reads of credential files, MCP tools and forms from an MCP server, a web fetch of a site you have not allowed in this
-session before, a plan unless neod saw it begin from the default mode, every "Always", and anything neod does not know. A command
-that turns off every permission prompt (bypass) asks again even right after another confirmation.
+session before, a plan unless neod saw it begin from the default mode, every "Always", and anything neod does not know. Every one of
+them is confirmed on its own, also a command that turns off every permission prompt (bypass).
 
 Everything else is **ordinary**: reading files, also outside the project (the card then says "reads outside the project"), edits
 inside the project, questions, a web fetch of a site you already allowed in this session, a plan that goes back to the default
@@ -149,8 +150,8 @@ Settings > Notifications has a **Claude Code sessions** card with four switches.
   as typing into that session's terminal and nothing more**: the same per-network level of the Terminal app (or of the shells, for
   a machine) and the same connection rule. A network where the Terminal app is off or view-only cannot send, stop or answer from
   the chat either. If the Terminal app ever asks for a step-up on a network, the chat asks for that same step-up, because both
-  are judged by the same rule. The only confirmations that remain are about what an answer lets through (a critical request, an
-  "Always") and `/clear`.
+  are judged by the same rule. Only what an answer lets through (a critical request, an
+  "Always") and `/clear` ask you to confirm, in a plain dialog that needs no password and no code.
 - Sending and answering work from a signed-in panel only: never with an API token and never from the Assistant. The Assistant and
   `/mcp` have no tool for this feature.
 - Every send, switch-on and answer is written to the audit log with ids, kinds, lengths and outcomes. The text of a prompt, a

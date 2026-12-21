@@ -450,7 +450,7 @@ describe("ApprovalService", () => {
 		});
 	});
 
-	it("Always sends only an offered index, and bypass only with confirmBypass after a fresh confirmation", async () => {
+	it("Always sends only an offered index, and bypass only with confirmBypass", async () => {
 		const s = await setup();
 		const rules = hook(s.path);
 		const r1 = request();
@@ -701,7 +701,7 @@ describe("ApprovalService", () => {
 		});
 	});
 
-	it("a plan is approved once with no Always, and a form needs a fresh confirmation", async () => {
+	it("a plan is approved once with no Always, and a form is answered like any other", async () => {
 		const s = await setup();
 		// neo saw the session enter plan mode from default itself, so the plan is an ordinary tap
 		s.emit({ event: "PreToolUse", tool: "EnterPlanMode", mode: "default" });
