@@ -1,0 +1,258 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { neoDb } from "./conversion-visit.js";
+import { type Move, moveHost, NEW, OLD } from "./system-move-fixture.js";
+
+// install/tools/system-move/cutover.sh: stop, the final copy, verify, the records and the hold-back of the old root. The boot chain and the encrypted
+// part have their own suites (system-move-boot, system-move-cutover-encrypted).
+
+let m: Move;
+afterEach(() => m?.cleanup());
+
+const PHRASE = "stop neod and move";
+const cut = (typed: string[] = [PHRASE]) => m.run(["cutover"], typed);
+const ready = () => {
+	m = moveHost();
+	m.prepare("plain");
+	const r = m.run(["copy"]);
+	expect(r.status, r.stdout + r.stderr).toBe(0);
+};
+/** the boot after a power cut: the mounts are gone, the old system starts its services as before */
+const boot = () => {
+	m.reboot();
+	m.h.set("active", "docker.service\nneo.service\n");
+};
+const stateRead = (name: string) => readFileSync(join(m.h.state, name), "utf8");
+const newRoot = (rel: string) => join(m.h.root, "mnt/neo-move/root", rel);
+const callsAfter = (n: number) => m.h.calls().slice(n);
+
+describe("cutover, the happy path", () => {
+	test("stops the services, copies with --delete, verifies, writes both records and holds the old root back", () => {
+		ready();
+		m.h.set("vms", "vm-one\n");
+		m.h.set("compose-projects", "web\nmail\n");
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const calls = callsAfter(before);
+		const idx = (c: string) => calls.findIndex((x) => x.startsWith(c));
+		// the order: VMs, units last first, rsync --delete, umount/mount (reopen), the verify's checksum dry run
+		const shutdown = idx("virsh shutdown vm-one");
+		const stopNeo = idx("systemctl stop -- neo.service");
+		const stopDocker = idx("systemctl stop -- docker.service");
+		expect(shutdown).toBeGreaterThan(-1);
+		expect(stopNeo).toBeGreaterThan(shutdown);
+		expect(stopDocker).toBeGreaterThan(stopNeo);
+		const rs = stateRead("calls.rsync")
+			.split("\n")
+			.filter((l) => l.startsWith("rsync-args "));
+		const finalPass = rs.filter(
+			(l) => l.includes(" --delete ") && !l.includes(" -aHAXn "),
+		);
+		expect(finalPass).toHaveLength(2);
+		expect(finalPass[0]).toContain(
+			`-- ${m.h.root}/ ${m.h.root}/mnt/neo-move/root/`,
+		);
+		expect(finalPass[1]).toContain(
+			`-- ${m.h.root}/boot/ ${m.h.root}/mnt/neo-move/root/boot/`,
+		);
+		const dry = rs.filter((l) => l.includes("-aHAXn"));
+		expect(dry).toHaveLength(2);
+		expect(dry[0]).toContain("--checksum --delete --itemize-changes");
+		expect(dry[0]).toContain("--exclude=/var/log/ --exclude=/var/tmp/");
+		expect(dry[1]).toContain("--exclude=/efi/*");
+		// the manifest of the stopped system is in the run folder
+		expect(m.exists("var/lib/neo-move/manifest.final.tsv")).toBe(true);
+		// what ran is recorded for `finish`
+		expect(m.file("var/lib/neo-move/running.env")).toBe(
+			"VMS=vm-one\nPROJECTS=mail,web\n",
+		);
+		expect(readFileSync(newRoot("var/lib/neo-move/running.env"), "utf8")).toBe(
+			"VMS=vm-one\nPROJECTS=mail,web\n",
+		);
+		// the services stay stopped: nothing starts them again
+		expect(calls.some((c) => c.startsWith("systemctl start"))).toBe(false);
+		// the records
+		expect(m.record("role")).toBe("source");
+		expect(m.record("state")).toBe("superseded");
+		expect(m.record("cutoverAt")).toMatch(/^\d{13}$/);
+		const target = readFileSync(newRoot("etc/neo/system-move.json"), "utf8");
+		expect(target).toContain('"role": "target"');
+		expect(target).toContain('"state": "trial"');
+		expect(target).toContain('"serial": "NEOMOVE000002"');
+		// the hold-back: the marker, drop-ins for the installed units only; ssh and tailscaled are not held
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(true);
+		for (const u of ["docker.service", "neo.service"]) {
+			const d = m.file(`etc/systemd/system/${u}.d/59-neo-system-move.conf`);
+			expect(d).toContain(
+				"ConditionPathExists=!/etc/neo/system-move-superseded",
+			);
+		}
+		expect(m.exists("etc/systemd/system/neo-helper.service.d")).toBe(false);
+		expect(m.exists("etc/systemd/system/ssh.service.d")).toBe(false);
+		expect(m.exists("etc/systemd/system/tailscaled.service.d")).toBe(false);
+		// and the next boot of the old disk says what to do
+		const st = m.run(["status"]);
+		expect(st.stdout).toContain("move.sh boot-new");
+		expect(r.stdout).toContain("next: reboot");
+	});
+
+	test("the typed phrase lists the VMs and the units, and names both disks", () => {
+		ready();
+		m.h.set("vms", "vm-one\n");
+		const r = cut(["no"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("vm-one");
+		expect(r.stderr).toContain("neo.service docker.service");
+		expect(r.stderr).toContain(`${NEW} (serial NEOMOVE000002)`);
+		expect(r.stderr).toContain(`${OLD} (serial NEOSSD000001)`);
+	});
+
+	test("a wrong phrase stops nothing", () => {
+		ready();
+		const before = m.h.calls().length;
+		const r = cut(["go"]);
+		expect(r.status).toBe(1);
+		expect(
+			callsAfter(before).filter((c) =>
+				/^(systemctl stop|virsh shutdown|rsync)/.test(c),
+			),
+		).toEqual([]);
+		expect(m.record("state")).toBe("copied");
+	});
+});
+
+describe("cutover, refusals before anything is stopped", () => {
+	const nothingStopped = (before: number) =>
+		expect(
+			callsAfter(before).filter((c) =>
+				/^(systemctl stop|virsh shutdown|rsync)/.test(c),
+			),
+		).toEqual([]);
+
+	test("a stack without a recent backup is a problem now", () => {
+		ready();
+		neoDb(join(m.h.root, "var/lib/neo/neo.db"), { stackBackupAt: null });
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stdout).toContain("no successful backup");
+		nothingStopped(before);
+	});
+
+	test("a running neod job refuses", () => {
+		ready();
+		m.h.set("jobs", "neo-job-1.service loaded active running x\n");
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stdout).toContain("neod jobs are running");
+		nothingStopped(before);
+	});
+
+	test("before a finished copy: copy first", () => {
+		m = moveHost();
+		m.prepare("plain");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("needs a finished copy");
+	});
+
+	test("without a record: prepare first", () => {
+		m = moveHost();
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("run prepare and copy first");
+	});
+});
+
+describe("cutover, a copy that does not verify", () => {
+	test("the services are started again, no record is written, no marker, no hold-back; the old disk is unchanged", () => {
+		ready();
+		m.h.set("vms", "vm-one\n");
+		m.h.set("rsync-corrupt", "");
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("the copy differs");
+		const calls = callsAfter(before);
+		expect(calls).toContain("systemctl start -- docker.service");
+		expect(calls).toContain("systemctl start -- neo.service");
+		expect(calls).toContain("virsh start vm-one");
+		expect(m.record("state")).toBe("copied");
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		expect(existsSync(join(m.h.root, "etc/systemd/system/neo.service.d"))).toBe(
+			false,
+		);
+		expect(existsSync(newRoot("etc/neo/system-move.json"))).toBe(false);
+		// the target is unmounted again
+		expect(readFileSync(join(m.h.state, "mounts"), "utf8").trim()).toBe("");
+	});
+
+	test("a file that kept its size and time is repaired once with a full checksum", () => {
+		ready();
+		m.h.set("rsync-corrupt-first", "");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(readFileSync(newRoot("etc/hostname"), "utf8")).toBe("neo-host\n");
+		expect(m.record("state")).toBe("superseded");
+	});
+});
+
+describe("cutover, a power cut at each step, then cutover again", () => {
+	const again = () => {
+		boot();
+		rmSync(join(m.h.fx, "kill-on-virsh"), { force: true });
+		rmSync(join(m.h.fx, "kill-on-rsync"), { force: true });
+		rmSync(join(m.h.fx, "kill-on-umount"), { force: true });
+		rmSync(join(m.h.fx, "kill-on-umount-n"), { force: true });
+		const st = m.run(["status"]);
+		expect(st.stdout).toContain("move.sh cutover");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("superseded");
+	};
+	const untouched = () => {
+		// the old disk boots normally: no marker, no drop-ins, the record still says copied
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		expect(existsSync(join(m.h.root, "etc/systemd/system/neo.service.d"))).toBe(
+			false,
+		);
+		expect(m.record("state")).toBe("copied");
+	};
+
+	test("step 2: while the VMs are shut down", () => {
+		ready();
+		m.h.set("vms", "vm-one\n");
+		m.h.set("kill-on-virsh", "shutdown");
+		expect(cut().status).not.toBe(0);
+		untouched();
+		again();
+	});
+
+	test("step 3: in the final copy", () => {
+		ready();
+		m.h.set("kill-on-rsync", "--delete");
+		expect(cut().status).not.toBe(0);
+		untouched();
+		again();
+	});
+
+	test("step 4: between the final copy and the verify (the target is closed and opened)", () => {
+		ready();
+		m.h.set("kill-on-umount", "boot/efi");
+		m.h.set("kill-on-umount-n", "2");
+		expect(cut().status).not.toBe(0);
+		untouched();
+		again();
+	});
+
+	test("after step 6 a cut leaves 'boot-new' as the next step", () => {
+		ready();
+		expect(cut().status).toBe(0);
+		boot();
+		const st = m.run(["status"]);
+		expect(st.stdout).toContain("move.sh boot-new");
+	});
+});

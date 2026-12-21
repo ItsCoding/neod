@@ -195,6 +195,15 @@ export function moveHost(): Move {
 	);
 	put("boot/efi/EFI/debian/shimx64.efi", "shim\n");
 	neoDb(join(h.root, "var/lib/neo/neo.db"));
+	// units that exist on this host (the hold-back writes drop-ins for the installed ones only)
+	put("etc/systemd/system/docker.service", "[Unit]\n");
+	put("etc/systemd/system/neo.service", "[Unit]\n");
+	// verify.sh of the release (the exit code is fx/verify-rc)
+	put(
+		"../install/verify.sh",
+		'#!/bin/bash\necho "verify" >>"$STUB_STATE/calls"\nexit "$(cat "$STUB_STATE/fx/verify-rc" 2>/dev/null || echo 0)"\n',
+		0o755,
+	);
 	mkdirSync(join(h.root, "sys/firmware/efi"), { recursive: true });
 	mkdirSync(join(h.root, "sys/class/block/sda/queue"), { recursive: true });
 	h.set(

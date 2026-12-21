@@ -339,11 +339,12 @@ shred)
 	;;
 rsync)
 	# rsync <flags> [--include=P|--exclude=P ...] -- src dst, like rsync -a. -n --itemize-changes lists the differences and copies nothing.
-	delete=0 dry=0 rules=() args=()
+	delete=0 dry=0 filesfrom= rules=() args=()
 	for a in "$@"; do
 		case "$a" in
 		--delete) delete=1 ;;
 		--checksum) : ;;
+		--files-from=*) filesfrom="${a#--files-from=}" ;;
 		--include=* | --exclude=*) rules+=("$a") ;;
 		-n | -aHAXn | -*n) case "$a" in --*) ;; *) dry=1 ;; esac ;;
 		-*) ;;
@@ -382,6 +383,16 @@ rsync)
 		echo include
 	}
 	mkdir -p "$dst"
+	if [ -n "$filesfrom" ]; then
+		# only the named paths (relative to the source folder), with a full copy
+		while IFS= read -r f; do
+			[ -n "$f" ] || continue
+			f="/${f#/}"
+			if [ -d "$src$f" ]; then mkdir -p "$dst$f"; else mkdir -p "$(dirname "$dst$f")"; cp -p "$src$f" "$dst$f"; fi
+		done <"$filesfrom"
+		[ ! -f "$FX/rsync-corrupt" ] || [ ! -f "$dst/etc/hostname" ] || echo corrupt >"$dst/etc/hostname"
+		exit 0
+	fi
 	: >"$S/rsync-seen"
 	while IFS= read -r -d '' f; do
 		rel="${f#"$src"}"
@@ -407,6 +418,11 @@ rsync)
 		elif [ -d "$f" ]; then mkdir -p "$dst$rel"
 		else mkdir -p "$(dirname "$dst$rel")"; cp -p "$f" "$dst$rel"; fi
 	done < <(/usr/bin/find "$src" -mindepth 1 -print0 | sort -z)
+	# fx/rsync-corrupt: every pass leaves a damaged /etc/hostname behind (a disk that does not keep what it is told); -first: only the first pass
+	if [ "$dry" = 0 ] && [ -f "$dst/etc/hostname" ]; then
+		if [ -f "$FX/rsync-corrupt" ]; then echo corrupt >"$dst/etc/hostname"; fi
+		if [ -f "$FX/rsync-corrupt-first" ] && [ ! -f "$S/corrupt-done" ]; then echo corrupt >"$dst/etc/hostname"; : >"$S/corrupt-done"; fi
+	fi
 	if [ "$delete" = 1 ]; then
 		while IFS= read -r -d '' f; do
 			rel="${f#"$dst"}"
@@ -428,6 +444,8 @@ rsync)
 	exit 0
 	;;
 systemctl)
+	unitroot=""
+	case "$1" in --root=*) unitroot="${1#--root=}"; shift ;; esac
 	sub="$1"
 	case "$sub" in
 	is-active) grep -qx "$last" "$FX/active" 2>/dev/null ;;
@@ -441,8 +459,7 @@ systemctl)
 	is-enabled) echo enabled ;;
 	cat | list-unit-files)
 		if [ -f "$FX/not-installed" ] && grep -qx "$last" "$FX/not-installed"; then exit 1; fi
-		root="${STUB_CHROOT:-}"
-		case "$1" in --root=*) root="${1#--root=}" ;; esac
+		root="${unitroot:-${STUB_CHROOT:-}}"
 		if [ -n "$root" ]; then
 			found=1
 			for dd in etc/systemd/system run/systemd/system usr/local/lib/systemd/system usr/lib/systemd/system lib/systemd/system; do
