@@ -10,6 +10,12 @@ A host follows one channel: **Release** (the default), **Beta** or **Nightly**. 
 three. Moving to a less stable channel asks you to confirm. neod stays on the version it runs when the channel's newest build is
 older; it never goes down by itself.
 
+A nightly build is named after the release it comes before, for example `0.1.1-nightly.…`. By the version rules (semver) it sorts
+**below** the release `0.1.1` and above the one before, and, inside the same `X.Y.Z`, between a beta and a release candidate:
+`alpha` < `beta` < `nightly` < `rc`. So a host on the Nightly channel that runs `0.1.1-nightly.…` is not offered `0.1.1-alpha.N` or
+`0.1.1-beta.N` (they are lower), only a `0.1.1-rc.N` or the release itself. After a switch from Nightly to Beta the host stays on
+the nightly it runs until a release candidate or the release comes; the page says so ("behind") instead of offering a lower build.
+
 ## How keys work
 
 neod installs only a build that is signed with a key this host trusts. There is no way to install an unsigned build, and no
@@ -21,12 +27,39 @@ its notes are not shown.
   with the keys of the release it installs, so keys can be changed from one release to the next (a new key is shipped first, and
   the old one is dropped in a later release).
 - **neod cannot add a key.** The Updates page has no place to paste one, and neither the panel nor an API token can add one. A key
-  of your own, for example for a build you made on your own machine, is trusted only when someone with root on the host puts the
-  public key file in `/etc/neo/update-keys.d/`. A build signed with it can then be uploaded (channel `local`); it is never offered
-  by the feed.
+  of your own, for example for a build you made on your own machine, is trusted only when someone with root on the host adds it:
+  - Create `/etc/neo/update-keys.d/` as root (it does not exist by default; it must be owned by root and not writable by anybody
+    else, and so must each file in it), and put the public key there as a real minisign 2 `.pub` file (SLH-DSA; an Ed25519 key is
+    refused). A folder or file that neo or another user can write is ignored.
+  - A key in this folder has **scope any**: it is valid for every channel, not only `local`. What a build may be called is decided
+    by its version, not by the key: a build with a `local` version (`X.Y.Z-local.<time>.g<sha>`) is a local build, one with a
+    release version is a release. So treat such a key like the release key: whoever holds its secret can sign a build that this host
+    installs, whatever the channel says.
+  - A build signed with it can be uploaded on the Updates page. The feed never offers a `local` build.
 - **Look at the keys on the host:** `sudo neo update keys` lists the keys this host trusts.
 - **The root helper checks again.** After neod has checked the signature, the version rules and the file hashes, the helper checks
   everything once more on a root-owned copy before anything is unpacked.
+
+## What the keys do not protect against
+
+The signature decides what may be installed; these limits are worth knowing. None of them lets a build that no trusted key signed
+onto the host.
+
+- **The nightly key only bounds what the feed offers.** The nightly key is valid for nightly builds only, and the version form is
+  bound to the channel, so it cannot sign a release or a beta. But the root helper accepts any channel that a trusted key signed
+  (it has to: an upload and the second box need that). So a nightly build can reach a host on the Release or Beta channel in three
+  ways, and none of them is the feed of that host: (1) neod on that host is compromised and stages it by hand; (2) you upload it
+  yourself on the Updates page; (3) another host on the Nightly channel passes it on to a second box. "Only hosts that chose Nightly
+  are exposed to a leaked nightly key" is true for what hosts fetch by themselves.
+- **A compromised neod can roll the host back.** Rolling back goes to any release that is still installed on the host, and the root
+  helper switches to it, including the helper's own code. With a rollback without the database copy the helper does not compare
+  the database migrations; only the panel refuses that. A rollback therefore is a bounded downgrade: to a build that a trusted key
+  signed, and that is still on the disk. Keep only releases you are happy to run (`/opt/neo/releases/`).
+- **A compromised neod can hold the host back.** It can stage an older build that is still newer than the one running, instead of the
+  newest one, and so keep the host from the newest fixes. The host never installs a build below `highest.json` (the highest version
+  it has ever installed), but it cannot know that a newer one exists.
+- **The keys of an undone update stay.** An update replaces the keys with those of the release it installs. When the update is
+  undone, the keys stay as the new release left them (they came from a build a trusted key signed).
 
 ## If an update does not stay up
 
