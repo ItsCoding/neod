@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { hashSecret, readyHmac } from "./keys.js";
+import { checkHmac, hashSecret, readyHmac } from "./keys.js";
 import {
 	renderSetupScript,
 	type SetupScriptParams,
@@ -279,6 +279,96 @@ describe("report", () => {
 		expect(r.stderr).toContain("did not accept this computer (409)");
 		expect(r.stderr).toContain("already added");
 		expect(r.stderr).not.toContain(secret);
+	});
+});
+
+describe("preflight", () => {
+	const secret = "ab".repeat(32);
+	const STEPS = [
+		"check_machine",
+		"prepare_tools",
+		"fetch_release",
+		"write_keys",
+		"run_installer",
+		"report",
+	];
+	const setup = () => {
+		stub("sha256sum", "exec shasum -a 256");
+		writeFileSync(
+			join(dir, "machine-id"),
+			"0123456789abcdef0123456789abcdef\n",
+		);
+		return `MACHINE_ID_FILE="${dir}/machine-id"`;
+	};
+	const reply = (text: string, code: number) =>
+		`printf '%s\\n%s' '${text}' ${code}`;
+	/** Runs main with every step but the preflight replaced by a function that only logs its name. */
+	const runMain = (curl: string) => {
+		const s = setup();
+		stub("curl", curl);
+		const log = join(dir, "log");
+		const steps = STEPS.map((n) => `${n}() { echo ${n} >> "${log}"; }`).join(
+			"; ",
+		);
+		const r = call(renderSetupScript(params), "main", `${s}; ${steps}`, [
+			secret,
+		]);
+		return { r, steps: readFileSync(log, "utf8").trim().split("\n") };
+	};
+
+	test("asks the panel's check route with a proof of its own, and never sends the secret", () => {
+		const s = setup();
+		stub(
+			"curl",
+			`for last; do :; done; printf '%s' "$last" > "${dir}/url"; while [ $# -gt 0 ]; do [ "$1" = --data ] && printf '%s' "$2" > "${dir}/body"; shift; done; ${reply('{"ok":true}', 200)}`,
+		);
+		const r = call(renderSetupScript(params), "preflight", s, [secret]);
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		expect(readFileSync(join(dir, "url"), "utf8")).toBe(
+			"https://192.168.1.10/api/boxes/setup/box-0a1b2c3d/check",
+		);
+		const body = readFileSync(join(dir, "body"), "utf8");
+		const sent = JSON.parse(body) as { machineId: string; hmac: string };
+		expect(Object.keys(sent).sort()).toEqual(["hmac", "machineId"]);
+		// the panel's own computation of the proof gives the same value
+		expect(sent.hmac).toBe(checkHmac(hashSecret(secret), sent));
+		expect(body).not.toContain(secret);
+		expect(body).not.toContain(hashSecret(secret));
+	});
+
+	test("dies with the panel's reason when the computer is a box already", () => {
+		const s = setup();
+		stub(
+			"curl",
+			reply('{"error":"That computer is already added as a box"}', 409),
+		);
+		const r = call(renderSetupScript(params), "preflight", s, [secret]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("did not accept this computer (409)");
+		expect(r.stderr).toContain("already added as a box");
+	});
+
+	test("says to ask for a new command when the offer is not open", () => {
+		const s = setup();
+		stub("curl", reply('{"error":"This setup is not open"}', 404));
+		const r = call(renderSetupScript(params), "preflight", s, [secret]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("new command");
+	});
+
+	test("main asks before it downloads, writes a key file or runs the installer, and stops on a refusal", () => {
+		const { r, steps } = runMain(
+			reply('{"error":"That computer is already added as a box"}', 409),
+		);
+		expect(r.status).toBe(1);
+		expect(steps).toEqual(["check_machine", "prepare_tools"]);
+	});
+
+	test("main runs every step in order when the panel accepts", () => {
+		const { r, steps } = runMain(reply('{"ok":true}', 200));
+		expect(r.status).toBe(0);
+		expect(steps).toEqual(STEPS);
 	});
 });
 

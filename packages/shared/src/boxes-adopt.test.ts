@@ -2,9 +2,11 @@ import { describe, expect, test } from "vitest";
 import {
 	AGENT_HELPER_OPS,
 	BoxAddStartInput,
+	BoxCheck,
 	BoxName,
 	BoxReady,
 	BoxRemoveInput,
+	boxCheckMessage,
 	boxReadyMessage,
 } from "./boxes.js";
 import { HELPER_OPS } from "./helper.js";
@@ -77,5 +79,27 @@ describe("ready", () => {
 describe("helper operations of a box", () => {
 	test("every one the agent passes on is a helper operation", () => {
 		for (const op of AGENT_HELPER_OPS) expect(HELPER_OPS).toHaveProperty(op);
+	});
+});
+
+describe("check", () => {
+	const check = {
+		machineId: "0123456789abcdef0123456789abcdef",
+		hmac: "a".repeat(64),
+	};
+
+	test("is strict", () => {
+		expect(BoxCheck.safeParse(check).success).toBe(true);
+		expect(BoxCheck.safeParse({ ...check, machineId: "xyz" }).success).toBe(
+			false,
+		);
+		expect(BoxCheck.safeParse({ ...check, extra: 1 }).success).toBe(false);
+	});
+
+	test("its message is not the one of ready", () => {
+		expect(boxCheckMessage(check)).toBe(`neo-box-check\n${check.machineId}`);
+		expect(boxCheckMessage(check)).not.toBe(
+			boxReadyMessage({ ...check, port: 22, hostKey: "k" }),
+		);
 	});
 });

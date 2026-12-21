@@ -508,6 +508,7 @@ describe("appOfRoute", () => {
 			// the setup of a new box: the adoption id and a proof are its own credential
 			["GET", "/api/boxes/setup/box-0a1b2c3d/script", "outside"],
 			["GET", "/api/boxes/setup/box-0a1b2c3d/release", "outside"],
+			["POST", "/api/boxes/setup/box-0a1b2c3d/check", "outside"],
 			["POST", "/api/boxes/setup/box-0a1b2c3d/ready", "outside"],
 			// The web app itself.
 			["GET", "/", "open"],

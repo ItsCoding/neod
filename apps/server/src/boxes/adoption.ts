@@ -3,12 +3,14 @@ import {
 	type BoxAddStartInput,
 	type BoxAddStartResult,
 	type BoxAdoptionState,
+	type BoxCheck,
 	type BoxColor,
 	type BoxReady,
 	NeoError,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
+	checkHmac,
 	deleteBoxKeys,
 	hashSecret,
 	hmacMatches,
@@ -256,6 +258,36 @@ export class AdoptionService {
 		throw new NeoError("CONFLICT", reason);
 	}
 
+	/** A wrong proof counts against the adoption; the fifth ends it. */
+	private proveOrThrow(id: string, expected: string, given: string): void {
+		if (hmacMatches(expected, given)) return;
+		const wrong = (this.wrongProofs.get(id) ?? 0) + 1;
+		this.wrongProofs.set(id, wrong);
+		if (wrong >= MAX_WRONG_PROOFS)
+			this.fail(id, "The box sent a wrong proof too many times");
+		throw new NeoError("FORBIDDEN", "That proof is not right");
+	}
+
+	/**
+	 * The question the setup script asks box 1 before it installs anything: may this computer become this box? It changes nothing
+	 * (the offer stays open for the right computer), and it shares the counter of wrong proofs with `ready`. A computer that is a box
+	 * already, or is box 1 itself, is refused here, so its key files are never replaced by the keys of a second adoption.
+	 */
+	check(id: string, body: BoxCheck): void {
+		const a = this.openOrThrow(id);
+		if (this.working.has(id))
+			throw new NeoError("CONFLICT", "This setup is already being finished");
+		this.proveOrThrow(id, checkHmac(a.secretHash, body), body.hmac);
+		const self = this.d.self();
+		if (self.machineId !== null && self.machineId === body.machineId)
+			throw new NeoError(
+				"CONFLICT",
+				"That is the computer neod runs on, not another one",
+			);
+		if (this.d.store.byMachineId(body.machineId))
+			throw new NeoError("CONFLICT", "That computer is already added as a box");
+	}
+
 	/**
 	 * The box says it is ready. The proof is checked first (a wrong one counts against the adoption); then the refusals, each
 	 * ending the adoption with its reason; then box 1 connects and stores the box. One `ready` per adoption.
@@ -268,13 +300,7 @@ export class AdoptionService {
 		const a = this.openOrThrow(id);
 		if (this.working.has(id))
 			throw new NeoError("CONFLICT", "This setup is already being finished");
-		if (!hmacMatches(readyHmac(a.secretHash, body), body.hmac)) {
-			const wrong = (this.wrongProofs.get(id) ?? 0) + 1;
-			this.wrongProofs.set(id, wrong);
-			if (wrong >= MAX_WRONG_PROOFS)
-				this.fail(id, "The box sent a wrong proof too many times");
-			throw new NeoError("FORBIDDEN", "That proof is not right");
-		}
+		this.proveOrThrow(id, readyHmac(a.secretHash, body), body.hmac);
 		// From here on the adoption is used up: a second call, even a good one, finds it closed.
 		this.working.add(id);
 		this.d.store.setAdoption(id, "connecting", { usedAt: this.d.clock() });

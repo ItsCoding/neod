@@ -97,7 +97,7 @@ import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
-import { isBoxReadyPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { isBoxSetupPostPath, registerBoxSetupRoutes } from "./boxes/routes.js";
 import { createBoxes } from "./boxes/wire.js";
 import {
 	activeSources,
@@ -3002,7 +3002,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
 		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
-		if (!upgrade && isBoxReadyPath(request.url)) return;
+		if (!upgrade && isBoxSetupPostPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
 			// Node does not track the socket of an upgrade request, so close it ourselves once the 403 is out,
 			// or app.close() waits for it forever.

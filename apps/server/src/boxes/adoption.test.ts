@@ -12,6 +12,7 @@ import {
 	usableAddress,
 } from "./adoption.js";
 import {
+	checkHmac,
 	controlKeyName,
 	hashSecret,
 	readyHmac,
@@ -477,6 +478,90 @@ describe("ready", () => {
 			expect(secrets.has(controlKeyName(r.id))).toBe(false);
 			expect(JSON.stringify(service.state(r.id))).not.toContain("deep inside");
 		});
+	});
+});
+
+describe("check", () => {
+	const asked = (secret: string, machineId = MACHINE) => ({
+		machineId,
+		hmac: checkHmac(hashSecret(secret), { machineId }),
+	});
+
+	test("answers for a computer that is new, and changes nothing", async () => {
+		const { service, store, secrets, admitted } = rig();
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		expect(() => service.check(r.id, asked(secretOf(r.command)))).not.toThrow();
+		expect(service.state(r.id)).toBe("waiting");
+		expect(store.get(r.id)).toBeUndefined();
+		expect(secrets.has(controlKeyName(r.id))).toBe(true);
+		expect(admitted).toEqual([]);
+		// the offer is still good for ready
+		await service.ready(r.id, proof(secretOf(r.command)), "192.168.1.20");
+		expect(service.state(r.id)).toBe("done");
+	});
+
+	test("refuses a computer that is a box already, without ending the offer or touching any key", async () => {
+		const { service, store, secrets } = rig();
+		store.insert({
+			id: "box-0000000f",
+			name: "kitchen",
+			color: "blue",
+			address: "192.168.1.30",
+			port: 22,
+			hostKey: HOST_KEY,
+			machineId: MACHINE,
+			mac: null,
+			release: null,
+			terminalEnabled: true,
+			createdAt: 1,
+			lastSeenAt: null,
+		});
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		expect(() => service.check(r.id, asked(secretOf(r.command)))).toThrowError(
+			/already added as a box/,
+		);
+		expect(service.state(r.id)).toBe("waiting");
+		expect(secrets.has(controlKeyName(r.id))).toBe(true);
+		// another computer may still use the command
+		expect(() =>
+			service.check(r.id, asked(secretOf(r.command), "1".repeat(32))),
+		).not.toThrow();
+	});
+
+	test("refuses the computer neod runs on", async () => {
+		const { service } = rig();
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		expect(() =>
+			service.check(r.id, asked(secretOf(r.command), "f".repeat(32))),
+		).toThrowError(/computer neod runs on/);
+	});
+
+	test("a wrong proof, or the proof of ready, is refused and counted with the others; the fifth ends the offer", async () => {
+		const { service } = rig();
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		const secret = secretOf(r.command);
+		expect(() =>
+			service.check(r.id, { machineId: MACHINE, hmac: proof(secret).hmac }),
+		).toThrowError(/proof is not right/);
+		for (let i = 1; i < MAX_WRONG_PROOFS - 1; i++)
+			expect(() =>
+				service.check(r.id, { machineId: MACHINE, hmac: "0".repeat(64) }),
+			).toThrowError(/proof is not right/);
+		// the fifth wrong one is a wrong proof of ready: it ends the offer
+		await expect(
+			service.ready(r.id, { ...proof(secret), port: 23 }, "192.168.1.20"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(() => service.check(r.id, asked(secret))).toThrowError(/not open/);
+		expect(service.state(r.id)).toMatchObject({ failed: expect.any(String) });
+	});
+
+	test("an offer that is not open is the one NOT_FOUND", async () => {
+		const { service, advance } = rig();
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		advance(ADOPTION_VALID_MS + 1);
+		expect(() => service.check(r.id, asked(secretOf(r.command)))).toThrowError(
+			/not open/,
+		);
 	});
 });
 

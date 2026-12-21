@@ -4,7 +4,12 @@ import {
 	randomBytes,
 	timingSafeEqual,
 } from "node:crypto";
-import { type BoxReady, boxReadyMessage } from "@neo/shared";
+import {
+	type BoxCheck,
+	type BoxReady,
+	boxCheckMessage,
+	boxReadyMessage,
+} from "@neo/shared";
 import { generateEd25519 } from "../secrets/sshkey.js";
 import type { SecretStore } from "../secrets/store.js";
 
@@ -77,6 +82,13 @@ export const readyHmac = (
 	ready: Pick<BoxReady, "machineId" | "port" | "hostKey">,
 ): string =>
 	createHmac("sha256", secretHash).update(boxReadyMessage(ready)).digest("hex");
+
+/** The proof of the pre-flight `check`: the same key as `readyHmac`, over a message of its own. */
+export const checkHmac = (
+	secretHash: string,
+	check: Pick<BoxCheck, "machineId">,
+): string =>
+	createHmac("sha256", secretHash).update(boxCheckMessage(check)).digest("hex");
 
 /** Constant-time comparison of two hex HMACs. */
 export function hmacMatches(expected: string, given: string): boolean {

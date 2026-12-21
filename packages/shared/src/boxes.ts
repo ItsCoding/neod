@@ -340,3 +340,16 @@ export type BoxReady = z.infer<typeof BoxReady>;
 export const boxReadyMessage = (
 	r: Pick<BoxReady, "machineId" | "port" | "hostKey">,
 ): string => `neo-box-ready\n${r.machineId}\n${r.port}\n${r.hostKey}`;
+
+/** What the setup script asks before it installs anything (`POST /api/boxes/setup/:id/check`): may this computer become the box? */
+export const BoxCheck = z.strictObject({
+	/** The same hash the agent says in its hello. */
+	machineId: z.string().regex(/^[0-9a-f]{32}$/),
+	/** HMAC-SHA256 over `boxCheckMessage`, hex, keyed like the one of `ready`. */
+	hmac: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type BoxCheck = z.infer<typeof BoxCheck>;
+
+/** The text the HMAC of `check` covers. It differs from the one of `ready`, so neither proof can stand in for the other. */
+export const boxCheckMessage = (r: Pick<BoxCheck, "machineId">): string =>
+	`neo-box-check\n${r.machineId}`;

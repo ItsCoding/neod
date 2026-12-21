@@ -27,7 +27,7 @@ die() {
 cleanup() { [ -z "$WORK" ] || rm -rf "$WORK"; }
 
 # What this computer must be before anything is downloaded: root, Debian 13, the processor type of the release, free space, and
-# not already the panel itself.
+# not already the panel itself. (Whether the panel accepts it is asked in preflight, once curl and openssl are there.)
 check_machine() {
 	local id version arch free
 	[ "$(id -u)" -eq 0 ] || die "run this as root: sudo bash neo-setup.sh SECRET"
@@ -94,26 +94,46 @@ machine_hash() {
 	printf 'neo-box-agent:%s' "$mid" | sha256sum | cut -c1-32
 }
 
-# Tells the panel that this box is ready. The proof is an HMAC, keyed with the SHA-256 of the secret, over the machine, the ssh
-# port and the host key: the secret itself is never sent.
-report() {
-	local hash mid port key msg hmac body reply code text
+# The HMAC proof of a message, keyed with the SHA-256 of the secret (the secret itself is never sent).
+proof() {
+	local hash
 	hash=$(printf '%s' "$1" | sha256sum | awk '{ print $1 }')
+	printf '%s' "$2" | openssl dgst -sha256 -hmac "$hash" -hex | awk '{ print $NF }'
+}
+
+# Posts a JSON body to a route of this adoption and dies with the panel's reason unless it answers 200.
+panel_post() {
+	local reply code text
+	reply=$(curl -sS --insecure --max-time 180 -X POST -H 'content-type: application/json' --data "$2" \
+		-w '\n%{http_code}' "$PANEL/api/boxes/setup/$ADOPTION/$1") || die "the panel could not be reached"
+	code=$(printf '%s' "$reply" | tail -n 1)
+	if [ "$code" != 200 ]; then
+		text=$(printf '%s' "$reply" | sed '$d' | tr -cd '[:print:]' | cut -c1-300)
+		[ "$code" != 404 ] || text="$text. Ask the panel for a new command (Settings > Boxes) and run that one"
+		die "the panel did not accept this computer ($code): $text"
+	fi
+}
+
+# Asks the panel, before anything on this computer is touched, whether it may become this box. A computer that is a box already
+# (its key files belong to that adoption) is refused here, so running a second command on it cannot lock it out of the panel.
+preflight() {
+	local mid
+	mid=$(machine_hash)
+	say "Asking the panel whether this computer may be added."
+	panel_post check "$(printf '{"machineId":"%s","hmac":"%s"}' "$mid" "$(proof "$1" "$(printf 'neo-box-check\n%s' "$mid")")")"
+}
+
+# Tells the panel that this box is ready. The proof is an HMAC over the machine, the ssh port and the host key.
+report() {
+	local mid port key hmac body
 	mid=$(machine_hash)
 	port=$("$SSHD" -T 2>/dev/null | awk '$1 == "port" { print $2; exit }')
 	key=$(awk '$1 == "ssh-ed25519" { print $1 " " $2; exit }' "$HOST_KEY_FILE")
 	[ -n "$port" ] && [ -n "$key" ] || die "the ssh port or host key of this computer could not be read"
-	msg=$(printf 'neo-box-ready\n%s\n%s\n%s' "$mid" "$port" "$key")
-	hmac=$(printf '%s' "$msg" | openssl dgst -sha256 -hmac "$hash" -hex | awk '{ print $NF }')
+	hmac=$(proof "$1" "$(printf 'neo-box-ready\n%s\n%s\n%s' "$mid" "$port" "$key")")
 	body=$(printf '{"machineId":"%s","port":%s,"hostKey":"%s","hmac":"%s"}' "$mid" "$port" "$key" "$hmac")
 	say "Telling the panel that this computer is ready."
-	reply=$(curl -sS --insecure --max-time 180 -X POST -H 'content-type: application/json' --data "$body" \
-		-w '\n%{http_code}' "$PANEL/api/boxes/setup/$ADOPTION/ready") || die "the panel could not be reached"
-	code=$(printf '%s' "$reply" | tail -n 1)
-	if [ "$code" != 200 ]; then
-		text=$(printf '%s' "$reply" | sed '$d' | tr -cd '[:print:]' | cut -c1-300)
-		die "the panel did not accept this computer ($code): $text"
-	fi
+	panel_post ready "$body"
 	say "Done. The panel now shows this computer as a box."
 }
 
@@ -126,6 +146,7 @@ main() {
 	trap cleanup EXIT
 	check_machine
 	prepare_tools
+	preflight "$secret"
 	fetch_release
 	write_keys
 	run_installer "$@"
