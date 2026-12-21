@@ -647,6 +647,17 @@ describe.skipIf(skipRealHost)(
 					{ name: GIT },
 				).deployKey;
 				authorizeKey(key.publicKey);
+				// the owner confirms the fingerprints the first answer showed (trustHost alone trusts nothing, see git.test.ts)
+				const seen = api().do<{ hostKey?: { fingerprints?: string[] } }>(
+					"stacks.git.testAccess",
+					{
+						url: gitUrl,
+						branch: "main",
+						auth: "deployKey",
+						allowLan: true,
+						name: GIT,
+					},
+				);
 				const trusted = api().do<{ error: string | null }>(
 					"stacks.git.testAccess",
 					{
@@ -656,6 +667,7 @@ describe.skipIf(skipRealHost)(
 						allowLan: true,
 						name: GIT,
 						trustHost: true,
+						trustFingerprints: seen.hostKey?.fingerprints ?? [],
 					},
 				);
 				expect(trusted.error).toBeNull();
