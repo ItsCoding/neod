@@ -66,6 +66,32 @@ class Immich:
             return matches[0]["id"]
         raise Fail("immich_path", f"More than one Immich library, or another user's, imports {import_path}")
 
+    def retarget(self, wanted, old_path, new_path):
+        """The library that imports `old_path` imports `new_path` instead (the folder was moved and the volume of Immich changed).
+        Nothing else of the library is touched; a library that does not import the old path (or already the new one) is not changed
+        twice. Returns the library's id."""
+        old, new = old_path.rstrip("/"), new_path.rstrip("/")
+        if wanted:
+            found = self.api("GET", "/libraries/" + quote(wanted, safe=""))
+            library = wanted
+        else:
+            matches = self._libraries_at(old)
+            if not matches:
+                matches = self._libraries_at(new)
+            owner = self.api("GET", "/users/me")["id"]
+            matches = [m for m in matches if m["ownerId"] == owner]
+            if len(matches) != 1:
+                raise Fail("immich_path", f"No single Immich library of yours imports {old}")
+            found, library = matches[0], matches[0]["id"]
+        paths = [p.rstrip("/") for p in found["importPaths"]]
+        if new in paths and old not in paths:
+            return library
+        if old not in paths:
+            raise Fail("immich_path", f"The Immich library does not import {old}")
+        paths = [new if p == old else p for p in paths]
+        self.api("PUT", "/libraries/" + quote(library, safe=""), {"importPaths": paths})
+        return library
+
     def test(self, wanted, import_path):
         """Changes nothing."""
         self.api("GET", "/server/ping")

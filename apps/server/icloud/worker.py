@@ -1,7 +1,9 @@
 """One run in the container neo starts: reads `/job/input.json`, reports JSON lines on stdout.
 
 Modes: `sync` (copy iCloud into the archive), `test` (sign in and look around, changes nothing), `immich` (hand the
-archive to Immich) and `immich-test`. Only the first two get Apple credentials; only `immich*` reach Immich.
+archive to Immich), `immich-test` and `immich-path` (an Immich library imports a moved folder). Only the first two get Apple
+credentials; only `immich*` reach Immich. `move`, `rename` and `aside` (`move.py`) move a folder on this host: no credentials, no
+network.
 """
 
 import json
@@ -12,6 +14,7 @@ import sys
 from pathlib import Path
 
 import drive
+import move
 import photos
 import report
 import summary
@@ -186,6 +189,15 @@ def _immich(cfg, root, check):
     report.emit("done")
 
 
+def _immich_path(cfg):
+    """The Immich library that imported the old path imports the new one (the folder moved; Immich's volume changed)."""
+    immich = cfg["immich"]
+    client = Immich(immich["url"], immich["key"])
+    report.emit("stage", name="immich")
+    client.retarget(immich["library"], cfg["from"], cfg["to"])
+    report.emit("done")
+
+
 def _detail(error):
     """What the job log shows of a failure. An OSError carries the path it failed on (a photo's or a document's name, the
     owner's): the reason stays, the path does not."""
@@ -210,6 +222,10 @@ def main(job=Path("/job"), root=Path("/archive"), login=sign_in, drive_root=Path
             _test(cfg, job, login)
         elif mode in ("immich", "immich-test"):
             _immich(cfg, root, check=mode == "immich-test")
+        elif mode == "immich-path":
+            _immich_path(cfg)
+        elif mode in move.MODES:
+            move.main(cfg, job)
         else:
             raise Fail("internal", "Unknown mode")
     except Stopped:
