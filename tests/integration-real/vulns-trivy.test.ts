@@ -7,7 +7,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compareDebianVersions } from "../../apps/server/src/vulns/debver.js";
@@ -351,6 +351,12 @@ describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 				localBase,
 				async ({ dir }) => {
 					mirrorIn(dir);
+					// The sandbox has PrivateTmp, which hides /tmp (where a Linux host's temp folder is): the folder the scan reads is
+					// copied to neo's scratch folder, which the sandbox can see.
+					const inside = `${SCRATCH}/sandboxed-${basename(dir)}`;
+					ok(["mkdir", "-p", SCRATCH]);
+					ok(["cp", "-a", dir, inside]);
+					ok(["chown", "-R", "neo:neo", inside]);
 					try {
 						const out = execFileSync(
 							"docker",
@@ -421,13 +427,13 @@ describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 								"os",
 								"--list-all-pkgs",
 								"--",
-								dir,
+								inside,
 							],
 							{ encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
 						);
 						return readTrivyReport(out);
 					} finally {
-						run(["rm", "-rf", dir]);
+						run(["rm", "-rf", dir, inside]);
 					}
 				},
 			);
