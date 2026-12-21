@@ -4,7 +4,7 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Duplex, type Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
-import { hostPattern, shred, sshOptions } from "../remote/ssh.js";
+import { hostPattern, parseHostKey, shred, sshOptions } from "../remote/ssh.js";
 
 // How box 1 reaches the agent of a box: a process whose stdin and stdout are the session. Over ssh it is `ssh` with the box's forced
 // command behind it; in tests and in dev mode it is the agent as a local child process. Either way one `open()` is one session.
@@ -107,15 +107,34 @@ export function localTransport(o: {
 
 const ADDRESS = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/;
 
+/** The address, port and host key of a box, checked; returns the host key as one clean `type base64` (no second line can hide in it). */
+function checkTarget(o: {
+	address: string;
+	port: number;
+	hostKey: string;
+	privateKey?: string;
+}): string {
+	if (!ADDRESS.test(o.address))
+		throw new NeoError("INVALID", "The box has an address ssh cannot use");
+	if (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535)
+		throw new NeoError("INVALID", "The box has a port ssh cannot use");
+	const key = parseHostKey(o.hostKey);
+	if (!key)
+		throw new NeoError("INVALID", "The box has a host key ssh cannot use");
+	if (
+		o.privateKey !== undefined &&
+		(o.privateKey.trim() === "" || o.privateKey.includes("\0"))
+	)
+		throw new NeoError("INVALID", "The key for the box is not usable");
+	return key.key;
+}
+
 /** The command line of `ssh` for one session of a box: the fixed options of `sshOptions`, the user `neo` and one fixed word. */
 export function boxSshArgv(
 	o: { address: string; port: number; hostKey: string },
 	files: { keyFile: string; knownHostsFile: string },
 ): string[] {
-	if (!ADDRESS.test(o.address))
-		throw new NeoError("INVALID", "The box has an address ssh cannot use");
-	if (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535)
-		throw new NeoError("INVALID", "The box has a port ssh cannot use");
+	checkTarget(o);
 	return [
 		...sshOptions({ port: o.port, hostKey: o.hostKey }, files),
 		"-T",
@@ -156,6 +175,8 @@ export function sshTransport(o: {
 	/** For tests: another program in place of `ssh`, with arguments in front of ssh's own. */
 	ssh?: { command: string; args?: string[] };
 }): BoxTransport & { dispose(): Promise<void> } {
+	// checked before anything is written, so a refused box leaves no key folder behind
+	const hostKey = checkTarget(o);
 	const dir = mkdtempSync(join(o.tmpDir, KEY_FOLDER));
 	const keyFile = join(dir, "id");
 	const knownHostsFile = join(dir, "known_hosts");
@@ -168,14 +189,14 @@ export function sshTransport(o: {
 		);
 		writeFileSync(
 			knownHostsFile,
-			`${hostPattern(o.address, o.port)} ${o.hostKey}\n`,
+			`${hostPattern(o.address, o.port)} ${hostKey}\n`,
 			{ flag: "wx", mode: 0o600 },
 		);
 	} catch (error) {
 		void shred(dir, [keyFile, knownHostsFile]);
 		throw error;
 	}
-	const argv = boxSshArgv(o, { keyFile, knownHostsFile });
+	const argv = boxSshArgv({ ...o, hostKey }, { keyFile, knownHostsFile });
 	const open = new Set<BoxSession>();
 	let disposed: Promise<void> | undefined;
 	return {

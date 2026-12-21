@@ -174,6 +174,42 @@ describe("sshTransport", () => {
 		await transport.dispose();
 	});
 
+	test("refuses an address, a port, a host key or a key it cannot use, before writing anything", () => {
+		const base = tmp();
+		const good = options(base);
+		for (const bad of [
+			{ address: "-oProxyCommand=x" },
+			{ address: "host name" },
+			{ address: "" },
+			{ port: 0 },
+			{ port: 70000 },
+			{ hostKey: "not a key" },
+			{ hostKey: "ssh-ed25519 AAAA" },
+			{ privateKey: "  " },
+		])
+			expect(
+				() => sshTransport({ ...good, ...bad }),
+				JSON.stringify(bad),
+			).toThrow(/cannot use|not usable/);
+		expect(readdirSync(base)).toEqual([]);
+	});
+
+	test("a second key line hidden behind a newline in the host key does not reach known_hosts", async () => {
+		const base = tmp();
+		const good = options(base);
+		const transport = sshTransport({
+			...good,
+			hostKey: `${good.hostKey}\nevil.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl`,
+		});
+		const session = transport.open();
+		const seen = JSON.parse(
+			(await new LineReader(session.stream, 65536).readLine()) ?? "null",
+		) as { knownHosts: string };
+		expect(seen.knownHosts).not.toContain("evil.example.com");
+		expect(seen.knownHosts.trim().split("\n")).toHaveLength(1);
+		await transport.dispose();
+	});
+
 	test("cleanBoxKeyLeftovers removes old key folders and nothing else", async () => {
 		const base = tmp();
 		await mkdir(join(base, "neo-box-old1"), { recursive: true });

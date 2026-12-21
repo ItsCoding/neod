@@ -94,8 +94,8 @@ const loose = (connection: BoxConnection<typeof ops>) =>
 const FAST: BoxConnectionTiming = {
 	reconnectMs: [20, 20, 50],
 	pingIntervalMs: 100,
-	pingDeadMs: 500,
-	helloTimeoutMs: 600,
+	pingDeadMs: 5000,
+	helloTimeoutMs: 10_000,
 	timeoutSlackMs: 50,
 	stableMs: 10_000,
 };
@@ -297,7 +297,9 @@ describe("connecting", () => {
 		wrong.start();
 		await until(wrong, (l, r) => l === "offline" && r !== null);
 		expect(wrong.state.reason).toMatch(/unexpected/);
-		const mute = connect({ FAKE_MODE: "mute" });
+		const mute = connect({ FAKE_MODE: "mute" }, "1.0.0", {
+			helloTimeoutMs: 600,
+		});
 		mute.start();
 		await until(mute, (l, r) => l === "offline" && r !== null);
 		expect(mute.state.reason).toMatch(/did not answer/);
@@ -596,7 +598,9 @@ describe("a box that misbehaves", () => {
 	});
 
 	test("an agent that hangs is closed when box.ping gets no answer", async () => {
-		const connection = connect({ FAKE_MODE: "hang" });
+		const connection = connect({ FAKE_MODE: "hang" }, "1.0.0", {
+			pingDeadMs: 500,
+		});
 		connection.start();
 		await until(connection, (l) => l === "online");
 		await until(connection, (l) => l === "offline");

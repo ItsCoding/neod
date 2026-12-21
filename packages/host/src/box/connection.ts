@@ -679,7 +679,11 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 	): Promise<Opened> {
 		let opened: Opened;
 		try {
-			opened = await this.openSession(open, signal);
+			// stop() ends a session that is still waiting for its hello, too
+			opened = await this.openSession(
+				open,
+				signal ? AbortSignal.any([this.halt.signal, signal]) : this.halt.signal,
+			);
 		} catch (error) {
 			if (error instanceof SessionFailure)
 				throw new NeoError("UNAVAILABLE", error.message);
