@@ -226,3 +226,24 @@ describe("the hold-back drop-ins", () => {
 		expect(b.status).not.toBe(0);
 	});
 });
+
+describe("device names", () => {
+	const ok = (dev: string, testing: boolean) => {
+		const env: Record<string, string> = { PATH: "/usr/bin:/bin" };
+		if (testing) env.NEO_CONV_TESTING = "1";
+		const script = `set -euo pipefail\n. "${join(h.tools, "common.sh")}"\nconv_device_name_ok ${dev} && echo yes || echo no\n`;
+		const r = spawnSync(TEST_BASH, ["-c", script], { encoding: "utf8", env });
+		return r.stdout.trim();
+	};
+
+	test("loop devices are a disk of the tests only: the dev target's loop disks pass under the tests' switch, never on a host", () => {
+		h = new Harness();
+		expect(ok("/dev/loop3", true)).toBe("yes");
+		expect(ok("/dev/loop3p2", true)).toBe("yes");
+		expect(ok("/dev/loop3", false)).toBe("no");
+		expect(ok("/dev/loop", true)).toBe("no");
+		expect(ok("/dev/sda", false)).toBe("yes");
+		expect(ok("/dev/nvme0n1p3", false)).toBe("yes");
+		expect(ok("/dev/dm-0", true)).toBe("no");
+	});
+});

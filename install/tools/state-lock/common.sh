@@ -130,7 +130,9 @@ conv_lsfield() { lsblk -dno "$1" "$2" 2>/dev/null | head -n 1 | sed 's/^[[:space
 # A device name that the tools accept: a whole disk or a partition of the usual Linux kinds. Never /dev/disk*, never a path in
 # another folder, never a link (resolved by the caller with conv_block_device).
 conv_device_name_ok() {
-	[[ "$1" =~ ^/dev/(sd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?|mmcblk[0-9]+(p[0-9]+)?)$ ]]
+	[[ "$1" =~ ^/dev/(sd[a-z]+[0-9]*|vd[a-z]+[0-9]*|xvd[a-z]+[0-9]*|nvme[0-9]+n[0-9]+(p[0-9]+)?|mmcblk[0-9]+(p[0-9]+)?)$ ]] && return 0
+	# loop devices are no disk of a host: only the tests' switch (the dev target's loop disks) lets them through
+	[ "${NEO_CONV_TESTING:-}" = 1 ] && [[ "$1" =~ ^/dev/loop[0-9]+(p[0-9]+)?$ ]]
 }
 
 # conv_block_device <dev> <what>: dies unless it is the name of a Linux block device (type disk or part per lsblk).
