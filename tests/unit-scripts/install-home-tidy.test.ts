@@ -129,9 +129,9 @@ describe("install/tools/home-tidy.sh: deploy", () => {
 		release("neo-4", 6);
 		tidy(join(home, ".neo", "deploy", "neo-4", "neo"));
 		expect(deployed()).toEqual(["neo-2", "neo-3", "neo-4", "neo-link"]);
-		expect(lstatSync(join(home, ".neo", "deploy", "neo-link")).isSymbolicLink()).toBe(
-			true,
-		);
+		expect(
+			lstatSync(join(home, ".neo", "deploy", "neo-link")).isSymbolicLink(),
+		).toBe(true);
 		expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("keep");
 	});
 

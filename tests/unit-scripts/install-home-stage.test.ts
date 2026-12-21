@@ -86,9 +86,7 @@ describe("stage 73: the login user's folders", () => {
 		expect(done.status).toBe(0);
 		expect(lstatSync(join(home, "Pictures")).isSymbolicLink()).toBe(true);
 		expect(readdirSync(elsewhere)).toEqual([]);
-		expect(readFileSync(join(home, "Documents", "a.txt"), "utf8")).toBe(
-			"keep",
-		);
+		expect(readFileSync(join(home, "Documents", "a.txt"), "utf8")).toBe("keep");
 		expect(existsSync(join(home, "Downloads"))).toBe(true);
 	});
 
@@ -132,7 +130,9 @@ describe("stage 73: the login user's folders", () => {
 			.split("\n")
 			.filter((line) => !line.trim().startsWith("#"))
 			.join("\n");
-		expect(code).not.toMatch(/\b(mkdir|install -d|chown|chmod|rm|mv|cp|ln|touch|tee)\b/);
+		expect(code).not.toMatch(
+			/\b(mkdir|install -d|chown|chmod|rm|mv|cp|ln|touch|tee)\b/,
+		);
 		expect(code).toMatch(/runuser -u "\$files_login_user" -- bash -s --/);
 	});
 });
@@ -143,7 +143,9 @@ describe("install.sh", () => {
 	test("tidies ~/.neo after the stages and before the checks, with the folder it runs from", () => {
 		const call = installer.indexOf('files_home_tidy "$RELEASE_SRC"');
 		expect(call).toBeGreaterThan(installer.indexOf("for stage in"));
-		expect(call).toBeLessThan(installer.indexOf('log "checking the installation"'));
+		expect(call).toBeLessThan(
+			installer.indexOf('log "checking the installation"'),
+		);
 	});
 
 	test("the tools are in the release's required files", () => {
