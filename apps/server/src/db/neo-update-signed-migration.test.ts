@@ -24,13 +24,16 @@ const columns = (db: ReturnType<typeof openDb>, table: string) =>
 		.all() as string[];
 
 describe("migration 0080_neo_update_signed", () => {
-	test("is in the journal after 0073 with a later `when` (0074 to 0079 belong to another lane)", () => {
+	// Not "right after 0073": a parallel branch may add its own migrations before this one, and the journal then moves on.
+	test("is in the journal after the preceding entry, with the next `idx` and a later `when`", () => {
 		const { entries } = journal();
 		const at = entries.findIndex((e) => e.tag === "0080_neo_update_signed");
 		expect(at).toBeGreaterThan(0);
-		expect(entries[at - 1]?.tag).toBe("0073_stack_icon");
-		expect(entries[at]?.when).toBeGreaterThan(entries[at - 1]?.when ?? 0);
+		const before = entries[at - 1];
+		expect(before).toBeDefined();
 		expect(entries[at]?.idx).toBe(at);
+		expect(entries[at]?.idx).toBe((before?.idx ?? -2) + 1);
+		expect(entries[at]?.when).toBeGreaterThan(before?.when ?? Number.MAX_VALUE);
 	});
 
 	test("adds the columns, keeps old rows readable, and running twice is fine", () => {
