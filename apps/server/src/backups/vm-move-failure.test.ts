@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { finished, makeRig, type Rig } from "./test-rig.js";
@@ -12,12 +13,23 @@ const VIRSH_LINE = "cannot receive data from volume neo-backup-abc-sda.qcow2";
 let rig: Rig;
 afterEach(() => rig.dispose());
 
-async function failedMove(room: number) {
-	rig = await makeRig({ restic: true, jobFreeBytes: async () => room });
+async function failedMove(
+	room: number,
+	route: "repository" | "folder" = "repository",
+) {
+	rig = await makeRig({
+		restic: route === "repository",
+		jobFreeBytes: async () => room,
+	});
 	vi.spyOn(rig.vm, "downloadVolume").mockRejectedValue(
 		new NeoError("INTERNAL", VIRSH_LINE),
 	);
-	const started = await rig.backups.run({ name: WIN });
+	const started = await rig.backups.run({
+		name: WIN,
+		...(route === "folder"
+			? { target: { mount: "nas", folder: "neo-backups/vms" } }
+			: {}),
+	});
 	return finished(rig.jobs, started.jobId);
 }
 
@@ -38,9 +50,25 @@ describe("a disk that is moved to the staging folder and fails", () => {
 		expect(view.message).toMatch(/libvirt/i);
 	});
 
+	test("on the repository route the advice names this host, on the folder route the NAS share", async () => {
+		const staged = await failedMove(3 * 2 ** 20);
+		expect(staged.message).toMatch(/Free up space on this host/);
+		expect(staged.message).not.toMatch(/NAS share/);
+		rig.dispose();
+		const folder = await failedMove(3 * 2 ** 20, "folder");
+		expect(folder.state).toBe("failed");
+		expect(folder.message).toMatch(
+			/Free up space on the NAS share the backup is written to/,
+		);
+		expect(folder.message).not.toMatch(/on this host/);
+	});
+
 	test("the pool copy and the staging folder are gone afterwards", async () => {
 		const view = await failedMove(3 * 2 ** 20);
 		expect(view.state).toBe("failed");
+		expect(
+			existsSync(rig.stagingDir) ? readdirSync(rig.stagingDir) : [],
+		).toEqual([]);
 		expect(await rig.vm.volumes("neo-vms")).not.toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({

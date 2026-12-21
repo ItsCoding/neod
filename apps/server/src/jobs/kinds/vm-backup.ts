@@ -133,6 +133,8 @@ export async function explainMove(
 	error: unknown,
 	dir: string,
 	file: string,
+	/** Where the backup is written, for the advice ("on this host", "on the NAS share"). */
+	where: string,
 	freeBytes: (dir: string) => Promise<number> = freeOn,
 ): Promise<unknown> {
 	if (
@@ -158,7 +160,7 @@ export async function explainMove(
 	if (free !== null && free < FULL_BYTES)
 		return new NeoError(
 			"CONFLICT",
-			`The disk is full: ${error.message}. Moving the copy of ${file} filled it up (${(free / 2 ** 20).toFixed(1)} MB free where the backup is written). Free up space on this host and try again`,
+			`The disk is full: ${error.message}. Moving the copy of ${file} filled it up (${(free / 2 ** 20).toFixed(1)} MB free where the backup is written). Free up space ${where} and try again`,
 		);
 	return new NeoError(
 		error.code,
@@ -223,7 +225,15 @@ export function createVmBackupJob(
 				vm
 					.downloadVolume(pool, volume, join(partial, file))
 					.catch(async (error) => {
-						throw await explainMove(error, partial, file, deps.freeBytes);
+						throw await explainMove(
+							error,
+							partial,
+							file,
+							p.restic
+								? "on this host (neod's staging folder)"
+								: "on the NAS share the backup is written to",
+							deps.freeBytes,
+						);
 					});
 			try {
 				ctx.step(0, "running");
