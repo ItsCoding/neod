@@ -25,7 +25,7 @@ function partOf(rootPart: string | undefined): string {
 
 export const ENCRYPT_IN_PLACE_TITLE = "Encrypt this disk";
 export const ENCRYPT_IN_PLACE_INTRO =
-	"This host is not encrypted. With one SSD the disk is encrypted in place: /boot is split off, then the root partition is encrypted in the background. It needs you at the host (two reboots, a password typed at the unlock page, ssh or the console), so there is no button. Back up first: the backups are the safety net.";
+	"This host is not encrypted. With one SSD the disk is encrypted in place: /boot is split off, then the root partition is encrypted in the background. It needs you at the host (two reboots, a password typed at the console, or at the unlock page or ssh with a one-time code), so there is no button. After the request is armed, the host waits at the password prompt after a reboot and stays down until someone answers. The steps were tested with stand-ins, not yet on a real disk: back up first, the backups are the safety net.";
 export const ENCRYPT_IN_PLACE_SSD_NOTE =
 	"Old plaintext can stay in blocks the SSD remapped. For full assurance use a new disk (the move tool).";
 
@@ -45,17 +45,17 @@ export function encryptInPlaceSteps(rootPart?: string): HelpStep[] {
 		},
 		{
 			title: "Request the encryption",
-			text: "Asks you to type a phrase, then arms the encryption. Reboot, then choose the disk password at the unlock page, over ssh or at the console.",
+			text: "Asks you to type a phrase, then arms the encryption and shows a one-time code once: write it down. Reboot, then choose the disk password at the console, or at the unlock page or over ssh with the code. The host waits there until you do; a request older than 24 hours is refused.",
 			command: `sudo neo-preboot inplace encrypt --root-part ${part}`,
 		},
 		{
 			title: "Follow the pass",
-			text: "The rest of the disk is encrypted in the background. You can pause it, and restart the host: it goes on after the unlock.",
+			text: "The rest of the disk is encrypted in the background. You can pause it, and restart the host: it goes on after the unlock. The command prints the step of the record and the progress; a refusal's reason is in /boot/efi/EFI/neod/inplace.json.",
 			command: "sudo neo-preboot inplace status",
 		},
 		{
 			title: "Recovery key and header backup",
-			text: "When the pass ends the recovery key exists. Show it once and keep it off the box, then back up the header.",
+			text: "When the pass ends the recovery key exists (until then there is none). Show it once and keep it off the box, then back up the header. Do not back up the header before the pass has ended.",
 			command: "sudo neo-unlock recovery-kit && sudo neo-unlock header-backup",
 		},
 	];
@@ -80,7 +80,7 @@ export function reencryptLine(p: ReencryptProgress): string {
 		case "paused":
 			return `Encryption paused at ${pct} %. Resume with: sudo neo-preboot inplace resume`;
 		case "failed":
-			return `Encryption stopped at ${pct} % and starts again by itself. See: sudo neo-preboot inplace status`;
+			return `Encryption stopped at ${pct} %. The service tries again every 30 seconds; if it keeps stopping, see: sudo neo-preboot inplace status`;
 		case "running": {
 			const rate = Math.round(p.rateBps / 1_000_000);
 			const left =

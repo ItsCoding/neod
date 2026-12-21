@@ -59,6 +59,23 @@ describe("encryptInPlaceSteps", () => {
 		expect(ENCRYPT_IN_PLACE_SSD_NOTE).toContain("remapped");
 		expect(ENCRYPT_IN_PLACE_SSD_NOTE).toContain("new disk");
 	});
+	test("tells what the host really does: it waits at the prompt, the one-time code, 24 hours, not tested on a real disk", () => {
+		expect(ENCRYPT_IN_PLACE_INTRO).toContain("waits at the password prompt");
+		expect(ENCRYPT_IN_PLACE_INTRO).toContain("one-time code");
+		expect(ENCRYPT_IN_PLACE_INTRO).toContain("not yet on a real disk");
+		const encrypt = encryptInPlaceSteps("/dev/sda2").find(
+			(s) => s.title === "Request the encryption",
+		);
+		expect(encrypt?.text).toContain("one-time code");
+		expect(encrypt?.text).toContain("24 hours");
+		const doc = readFileSync(ENCRYPT_IN_PLACE_DOC, "utf8");
+		expect(doc).toContain("ONE-TIME CODE");
+		expect(doc).toContain("waits there");
+		// no claim the tests of the doc's own page contradict
+		expect(doc).not.toContain("plain and complete or LUKS; the in-place");
+		expect(doc).not.toContain("with a power cut at every step");
+		expect(doc).not.toContain('say "boot split not finished"');
+	});
 	test("every command it prints exists in the CLI and in the doc", () => {
 		const cli = readFileSync("install/preboot/neo-preboot", "utf8");
 		const doc = readFileSync(ENCRYPT_IN_PLACE_DOC, "utf8");
@@ -92,9 +109,16 @@ describe("reencryptLine", () => {
 		expect(reencryptLine(progress({ state: "paused" }))).toContain(
 			"sudo neo-preboot inplace resume",
 		);
-		expect(reencryptLine(progress({ state: "failed" }))).toContain(
-			"starts again by itself",
-		);
+		const failed = reencryptLine(progress({ state: "failed" }));
+		// the unit restarts on failure every 30 s (units/neo-preboot-reencrypt.service); the line says no more than that
+		expect(failed).toContain("every 30 seconds");
+		expect(failed).not.toContain("by itself");
+		expect(
+			readFileSync(
+				"install/preboot/units/neo-preboot-reencrypt.service",
+				"utf8",
+			),
+		).toMatch(/Restart=on-failure\nRestartSec=30\n/);
 		expect(reencryptLine(progress({ state: "done" }))).toContain(
 			"recovery key",
 		);

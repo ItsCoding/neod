@@ -8,7 +8,8 @@
 # Step 1, the split (split-requested | split-resizing | split-partitioning): shrink the root file system, shrink the root partition by bootMiB, add a
 # `neo-boot` partition after it, copy /boot into it, add its fstab line. Every step looks at the state it finds and goes on from there, so a power cut
 # at any point is followed by the same call: the plan (sizes) is made once, at split-requested, and kept in the record. Anything that does not match
-# what the record says is a refusal (split-refused + a reason) and the boot goes on normally: the root is plain and untouched at every moment.
+# what the record says is a refusal (split-refused + a reason) and the boot goes on normally. (Not "untouched at every moment": between the first
+# resize2fs and the end of the copy the file system and the partition table are being changed, and a cut there is repaired by e2fsck on re-entry.)
 #
 # This script never blocks the boot: every path ends with return 0, and a refusal is only written to the record and the console.
 # NEO_PREBOOT_* variables (a fake root and the record's place for the tests) are honoured only with NEO_CONV_TESTING=1.

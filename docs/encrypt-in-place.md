@@ -9,6 +9,19 @@ or console) before the system starts.
 It takes a person at the machine: a reboot, a password typed at the unlock page, `ssh` or the console, and a few commands.
 There is no button in the panel for it. The Encryption card shows the commands.
 
+**Read this before you start:**
+
+- **Not proven on a real disk yet.** Every step was tested with stand-ins for the commands (`e2fsck`, `resize2fs`, `sfdisk`,
+  `cryptsetup` and so on) and with cuts simulated by stopping the script at a chosen point. No real SSD, no real power cut and no
+  real initramfs were part of those tests; that is the next milestone. The backup is the plan for everything the tests cannot show.
+- **After the request is armed, a reboot stops the host at a prompt.** The next boot waits for the new disk password (step 6) for as
+  long as it takes: the host does not boot, and nothing else on it runs, until someone answers or the request is taken back.
+  An unattended host (a power cut, a kernel-update reboot) stays down. Arm it only when you can be at the machine, or on the network
+  with the code, for the next reboot.
+- **A request that is older than 24 hours is not run.** The backup check is as fresh as the moment you armed the request. After a day
+  the unlock environment refuses it (`split-refused` / `encrypt-refused`, reason "request too old") and the host starts as it was. Run
+  the command again.
+
 **What you need first:** the host boots in UEFI mode; backups of every stack and VM and a copy of the neod database less than a day
 old on a network share (the check refuses without them); at least 1 GiB of free memory; a swap *file*, not a swap partition; and the
 BIOS set to power on after an AC loss (a host that is off cannot unlock itself).
@@ -60,9 +73,16 @@ At the next boot the unlock environment (the initramfs, before `/` is mounted) d
 3. `/boot` is copied into the new partition and compared; the line for it is added to `/etc/fstab`.
 
 It takes minutes. The host then boots normally (still unencrypted). A service (`neo-preboot-inplace-finish`) reinstalls GRUB on the
-new `/boot`, rebuilds the images and only then removes the old `/boot` files from the root. Until it is done, the Encryption card
-and `neo-preboot inplace status` say "boot split not finished". **`/boot` now shows as a mount of its own** (`findmnt /boot`) and
-the old files under it are gone from the root file system.
+new `/boot`, rebuilds the images and only then removes the old `/boot` files from the root. If that finishing fails, it writes
+"boot split not finished: <reason>" into `/var/lib/neo-preboot/check.json` (the file `neo-preboot status` reads); the old `/boot`
+files then stay where they are. `neo-preboot inplace status` does **not** print that text: it prints `step: split-done` and the pass
+line only. **`/boot` now shows as a mount of its own** (`findmnt /boot`) and the old files under it are gone from the root file
+system.
+
+If something in the unlock environment does not match the plan (the partition changed, `e2fsck` fails, the copy of `/boot` differs),
+it writes `split-refused` and a reason into the record and the host starts as it was, **except** when the refusal comes after the
+`/boot` line was written into `/etc/fstab`: then `/boot` is already the new partition and a retry plans from the shrunk size. Look
+at `findmnt /boot` and the record before you try again (`cat /boot/efi/EFI/neod/inplace.json`).
 
 Check that the host starts normally and that `sudo neo-preboot inplace check --root-part /dev/sda2 --for encrypt` is clean.
 
@@ -77,12 +97,26 @@ It repeats the check, then asks you to type `encrypt this disk in place`. It wri
 and builds and pins the images. **It does not reboot and it does not touch the disk.** Changed your mind before the reboot?
 `sudo neo-preboot inplace cancel` takes the request back.
 
+**It prints a one-time code, once:** `ONE-TIME CODE: XXXX-XXXX` (8 letters and digits). Write it down now. Only its SHA-256 is kept in
+the step record; there is no way to show it again. If you lose it, take the request back (`inplace cancel`) and arm a new one (a new
+code), or use the console at the machine, which does not ask for it. The code is why a stranger on your network cannot set the
+disk password first (see step 6).
+
 ### 6. Reboot (the encryption starts, you set the password)
 
 The unlock environment does not find a LUKS volume but the plain partition of the request, so it asks for a **new disk
-password** instead of an unlock password. Choose it in one of three places: the unlock page of this host in a browser,
-`ssh -t -p 2222 <user>@<host>` (or the word `set-password` after it), or the console. 12 to 512 characters, typed twice; nothing
-else is asked. The password is in no file of the disk, no argument list and no log.
+password** instead of an unlock password, and **it waits there**: the host does not start until a password was chosen (or a
+refusal, below). Choose it in one of three places:
+
+- the console at the machine: the new password, twice;
+- the unlock page of this host in a browser: the **one-time code**, the new password, the password again;
+- `ssh -t -p 2222 <user>@<host>` (or the word `set-password` after it): the one-time code, then the password twice.
+
+The console does not ask for the code (whoever sits at the keyboard is you); the page and ssh do, because anyone on your LAN or
+tailnet can reach them. A wrong code counts like a wrong unlock password (5 tries per address and 20 in all per 15 minutes); someone
+who guesses wrong on purpose can use up the 20 and lock the network out of this step, and then only the console is left. The password
+is 12 to 512 characters; control characters and the form of a recovery key are refused. It is in no file of the disk, no argument
+list and no log. The first accepted request per boot wins.
 
 Then, still before the system starts:
 
@@ -90,6 +124,12 @@ Then, still before the system starts:
 2. `cryptsetup reencrypt --encrypt --type luks2 … --init-only --reduce-device-size 32m` (argon2id, 512 MiB of memory where the
    machine has it, 2 s). The header is written, the volume is active, and the system starts from the (so far only partly
    encrypted) volume.
+
+If `e2fsck` (after an automatic repair attempt) or `resize2fs` fails, or `cryptsetup` cannot make the header, or the size cannot
+be read, the unlock environment writes `encrypt-refused` and the reason into the record, drops the password and **the host
+starts plain, as it was**. The reason is on the console and in `cat /boot/efi/EFI/neod/inplace.json`. Take the request back with
+`sudo neo-preboot inplace cancel` or arm it again. Where the disk is no longer plain (the header exists), nothing is refused: the
+volume is opened as every other.
 
 ### 7. The background pass
 
@@ -102,6 +142,11 @@ sudo neo-preboot inplace status
 sudo neo-preboot inplace pause     # stops after the current step; nothing is lost
 sudo neo-preboot inplace resume
 ```
+
+`inplace status` prints two lines: `step: <the step of the record>` (for example `encrypt-running`, or `encrypt-refused`, `none` when
+there is no record) and `pass: <state>, <n> % (<done> of <total> MiB)`, plus `speed:` while it runs. It does **not** print the reason of
+a refusal (that is in `inplace.json`) and not the "boot split not finished" text (that is in `check.json`). After a restart it
+shows the last copy of the progress and says so. `inplace status --json` prints the progress record, or `null`.
 
 For the pass to be able to resume after every restart, the password must be in memory. **This is the one place the password is
 kept:** `/run/neo-preboot/resume.key` (tmpfs, root only, mode 0600), written by the unlock environment after every unlock while the
@@ -124,31 +169,52 @@ sudo neo-unlock recovery-kit        # shows the recovery key once; print it, kee
 sudo neo-unlock header-backup       # an encrypted copy of the LUKS header on the NAS
 ```
 
-`header-backup` refuses while the pass is unfinished (a copy of a half-finished header is no use). Make it right after the pass.
+Do **not** make a header backup before the pass has ended and the recovery key exists: a copy of a half-finished header is no use.
+`neo-unlock header-backup` is meant to refuse then, but its check looks only at the progress file of the running pass; it can let a
+copy through while the pass service is failing or right after a reboot, before the service has started. Until that check is
+widened (a change on the neod side), the rule is on you.
+
+If the pass has ended but no recovery key was made (a cut in the short window between the two), the host says so and names
+`sudo neo-unlock passwd --recovery-key` as the way to make it. That command must work on a host in this layout without an existing
+recovery key; it has not been tried on one. The finish service at the next boot completes the rest of the step.
 
 ## What a power cut does
 
 Every step looks at what it finds and goes on from there. The step record on the ESP is replaced whole (written next to the old one,
-synced, renamed), so a cut leaves the old line or the new one, never half of one. At every moment the root partition is either
-plain and complete or LUKS; the in-place steps never leave a state that the next boot cannot recognise.
+synced, renamed), so a cut should leave the old line or the new one, never half of one. The unlock environment also takes up a
+complete leftover `inplace.json.new` when `inplace.json` is missing or damaged (the FAT rename case); the running system does not:
+if the record is lost on a running host, the hook stays dormant and the step is ignored until you arm it again.
+
+The root partition is **not** always "plain and complete or LUKS". There are three windows in which it is something else, and the
+next boot can only repair them, not skip them:
+
+- **During `resize2fs`** (the split, or the shrink before the header): the file system is half moved and needs `e2fsck`. The unlock
+  environment runs `e2fsck -fy` on re-entry and goes on, or refuses if that fails.
+- **While the LUKS header is written** (`--init-only`): not measured, see the table.
+- **During the pass:** the volume is LUKS, but its blocks are partly plain, partly encrypted, with a "hybrid" mapping in between.
+  LUKS resumes it; nothing else should touch it.
 
 | When the power goes | What the next boot does |
 | --- | --- |
 | Before the reboot of step 4 or 6 (the request is written) | The step runs at the next boot as planned. `inplace cancel` takes back a request for the encryption (step 5) that has not run; a split request is harmless and just runs. |
-| During the split (file system shrink, partition table, copy of `/boot`) | The unlock environment sees the step record, checks the state against its plan and goes on: `e2fsck` first, then the step that was open. Anything it does not recognise is a **refusal**: it writes `split-refused` with the reason into the record, and the host starts as it was. |
+| During the split (file system shrink, partition table, copy of `/boot`) | The unlock environment sees the step record, checks the state against its plan and goes on: `e2fsck -fy` first, then the step that was open. Anything it does not recognise is a **refusal**: it writes `split-refused` with the reason into the record, and the host starts as it was (the exception after the `/boot` line is in `/etc/fstab` is under step 4). |
 | After the split, before GRUB is on the new `/boot` | The old `/boot` is still in place and still works; the finish service does the rest at the next boot. |
-| During the first encryption step (before the header exists) | The partition is still plain: the next boot asks for the password again and starts over (or refuses with `encrypt-refused` and boots normally). |
-| In the few milliseconds when the LUKS header is being written | **Not measured yet** (the QEMU matrix of M7 covers it). The backup is the plan for this window. |
-| During the background pass | The next boot opens the volume (LUKS recovers an interrupted pass by itself), asks for the password as always, and the pass resumes. A file system check of the volume may report the orphan-file note; it is not an error. |
-| After the pass, before the recovery key | The disk is encrypted, the password is gone with the power. Run `sudo neo-unlock passwd --recovery-key` to make the recovery key. |
+| During the first encryption step (before the header exists) | The partition is still plain. If the step had begun (`encrypt-initializing`), the next boot repairs the file system with `e2fsck -fy` and asks for the password again; a failure that asking again cannot fix is an `encrypt-refused` and a plain boot. `inplace cancel` works only from `encrypt-requested` and `encrypt-refused`, not from `encrypt-initializing`. |
+| While the LUKS header is being written | **Not measured** (the QEMU matrix of M7 covers it), and so is a cut that loses the disk's write cache. The backup is the plan for this window. |
+| During the background pass | The next boot opens the volume (LUKS resumes an interrupted pass, which the QEMU kills of the spike showed on an idle machine), asks for the password as always, and the pass resumes. A file system check of the volume may report the orphan-file note; it is not an error. |
+| After the pass, before the recovery key | The disk is encrypted and has no recovery key yet. The key was stored before it was added, so the step can repeat; `resume.key` (the password in memory) is gone with the power, so the host names `sudo neo-unlock passwd --recovery-key` (see step 8; not tried on a real host). |
 | Between the recovery key and the step record | The next boot's finish service sees a finished pass and a recovery key and does the rest (markers, step record, image). No second key is added. |
 
-A refusal is not a failure: it means the host was not changed in a way the tool could not take back. Read the reason with
-`sudo neo-preboot inplace status` and `cat /boot/efi/EFI/neod/inplace.json`.
+A refusal is not a failure: it means the unlock environment found something it did not expect and left the disk as it was. It
+holds for the checks made before the first write; once a step has begun, the host goes on from the open step instead. Read the reason
+with `cat /boot/efi/EFI/neod/inplace.json` (`step` and `reason`); `inplace status` shows the step only.
 
-Everything above was tested against a stand-in for every command with a power cut at every step (`tests/unit-scripts/`).
-What a real SSD does when the power goes (lost write cache, reordered writes) is **not** covered by these tests; QEMU process
-kills on an idle machine are the only cuts measured so far (`install/preboot/SPIKE.md`). Take the backup seriously.
+What was tested, and what not: every shell step was run against stand-ins for the commands (`e2fsck`, `resize2fs`, `sfdisk`, `partx`,
+`mkfs.ext4`, `cryptsetup`, `mount` and others) on a fake disk table, and a cut was simulated by stopping the script before or after
+a chosen command, and by tearing the step record file (before the rename, after it, half written). That shows the control flow and the
+order of the steps. It does not show what a real disk, a real kernel (`partx` re-reads), `resize2fs` on a real file system, GRUB on the
+new partition or an SSD that loses its write cache do. QEMU process kills on an idle machine are the only cuts measured so far
+(`install/preboot/SPIKE.md`). Take the backup seriously.
 
 ## What stays unencrypted, and the SSD caveat
 
@@ -162,9 +228,13 @@ kills on an idle machine are the only cuts measured so far (`install/preboot/SPI
 
 ## Taking it back
 
-Before the reboot of step 6: `sudo neo-preboot inplace cancel` (it rebuilds the images without the unlock program).
+Before the reboot of step 6: `sudo neo-preboot inplace cancel` (it rebuilds the images without the unlock program). It works while
+the step is `encrypt-requested` or `encrypt-refused` and the partition is not LUKS; it takes away the configuration and the record.
+A host that already waits at the set-password prompt cannot run it (the system is not up): choose the password, or restart it more
+than 24 hours after the request was armed, when the request is refused and the host starts plain.
 After the split, `/boot` stays a partition of its own: that is harmless and needs nothing from you.
-After step 6 started encrypting, there is no way back except a restore from the backup.
+Once step 6 began (`encrypt-initializing` and on), `cancel` does not work, and once the header exists there is no way back except a
+restore from the backup.
 
 ## For neod
 
