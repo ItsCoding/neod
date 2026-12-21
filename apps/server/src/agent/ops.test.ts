@@ -189,7 +189,34 @@ describe("the operations", () => {
 		expect(called).toBe(0);
 	});
 
-	test("the default allow-list is reboot, switch-off and release, and nothing else", async () => {
+	test("terminal.info says the login user the terminal key opens, and nothing else", async () => {
+		const ops = make({ loginUser: async () => "user" });
+		expect(await ops.handlers["terminal.info"]({}, ctx())).toEqual({
+			loginUser: "user",
+		});
+	});
+
+	test("terminal.info is unavailable when the box does not know its login user, and never passes a odd name on", async () => {
+		for (const name of [
+			null,
+			"",
+			"-oProxyCommand=x",
+			"a b",
+			"Root",
+			"x".repeat(40),
+		])
+			await expect(
+				make({ loginUser: async () => name }).handlers["terminal.info"](
+					{},
+					ctx(),
+				),
+			).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		await expect(
+			make().handlers["terminal.info"]({}, ctx()),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("the default allow-list is reboot, switch-off, release and the terminal switch, and nothing else", async () => {
 		const seen: string[] = [];
 		const ops = make({
 			helper: {
@@ -199,9 +226,19 @@ describe("the operations", () => {
 				},
 			},
 		});
-		for (const op of ["system.reboot", "system.poweroff", "box.release"])
+		for (const op of [
+			"system.reboot",
+			"system.poweroff",
+			"box.release",
+			"box.terminal.set",
+		])
 			await ops.handlers["helper.call"]({ op, args: {} }, ctx());
-		expect(seen).toEqual(["system.reboot", "system.poweroff", "box.release"]);
+		expect(seen).toEqual([
+			"system.reboot",
+			"system.poweroff",
+			"box.release",
+			"box.terminal.set",
+		]);
 		for (const op of [
 			"mount.start",
 			"neo.update.apply",
@@ -211,7 +248,7 @@ describe("the operations", () => {
 			await expect(
 				ops.handlers["helper.call"]({ op, args: {} }, ctx()),
 			).rejects.toMatchObject({ code: "FORBIDDEN" });
-		expect(seen).toHaveLength(3);
+		expect(seen).toHaveLength(4);
 	});
 
 	test("helper.call passes an allowed operation on, with the abort signal and progress", async () => {

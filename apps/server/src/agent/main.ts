@@ -22,7 +22,7 @@ import { runAgentSession } from "./session.js";
  * here listens on a port, and nothing but the table of operations in @neo/shared can be asked of it. stderr is for diagnostics:
  * never an argument, a result or the message of an error.
  *
- * NEO_AGENT_RELEASE and NEO_AGENT_MACHINE_ID exist for tests and dev mode, where the agent runs as a local child process (with
+ * NEO_AGENT_RELEASE, NEO_AGENT_MACHINE_ID and NEO_AGENT_LOGIN_USER exist for tests and dev mode, where the agent runs as a local child process (with
  * NEO_AGENT_MOCK=1 it asks the mock helper instead of neo-helper).
  */
 
@@ -37,6 +37,19 @@ async function machineId(): Promise<string> {
 		return (await readFile("/etc/machine-id", "utf8")).trim();
 	} catch {
 		return hostname();
+	}
+}
+
+/** The account of box 1's terminal: `NEO_LOGIN_USER` in neo.env (root's file, readable by the group of neo; the installer wrote it). */
+async function loginUser(): Promise<string | null> {
+	const fromEnv = process.env.NEO_AGENT_LOGIN_USER;
+	if (fromEnv) return fromEnv;
+	try {
+		const text = (await readFile("/etc/neo/neo.env", "utf8")).slice(0, 65536);
+		const line = text.split("\n").find((l) => l.startsWith("NEO_LOGIN_USER="));
+		return line ? line.slice("NEO_LOGIN_USER=".length).trim() : null;
+	} catch {
+		return null;
 	}
 }
 
@@ -75,6 +88,7 @@ async function main(): Promise<number> {
 		ops: createAgentOps({
 			info: () => readBoxInfo(realInfoSources),
 			now: Date.now,
+			loginUser,
 			helper,
 			release: defaultReleaseOpsDeps(() => release, helper),
 		}),

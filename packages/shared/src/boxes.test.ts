@@ -129,6 +129,7 @@ describe("AGENT_OPS", () => {
 			"release.put",
 			"release.rollback",
 			"release.status",
+			"terminal.info",
 		]);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);

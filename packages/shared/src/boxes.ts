@@ -280,6 +280,9 @@ export const ReleaseStatus = z.strictObject({
 });
 export type ReleaseStatus = z.infer<typeof ReleaseStatus>;
 
+/** A login user name as the installer accepts it (stage 59): what ssh may be given as `user@`. Never starts with a dash. */
+export const BoxLoginUser = z.string().regex(/^[a-z_][a-z0-9_.-]{0,31}$/);
+
 export const AGENT_OPS = {
 	"box.info": {
 		args: z.strictObject({}),
@@ -290,6 +293,11 @@ export const AGENT_OPS = {
 		args: z.strictObject({}),
 		result: z.strictObject({ t: z.number().int().min(0) }),
 		core: true,
+	},
+	// The account box 1's terminal key opens a shell as (NEO_LOGIN_USER of the box). Not core: only a terminal needs it.
+	"terminal.info": {
+		args: z.strictObject({}),
+		result: z.strictObject({ loginUser: BoxLoginUser }),
 	},
 	"helper.call": {
 		args: z.strictObject({ op: z.string().min(1).max(64), args: z.unknown() }),

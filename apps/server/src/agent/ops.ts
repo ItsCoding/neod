@@ -12,6 +12,7 @@ import {
 	AGENT_HELPER_OPS,
 	AGENT_OPS,
 	type BoxInfo,
+	BoxLoginUser,
 	NeoError,
 } from "@neo/shared";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
@@ -128,6 +129,8 @@ export interface AgentDeps {
 	helperAllow?: readonly string[];
 	/** Where this box keeps releases (see release-ops.ts). Without it the `release.*` operations answer UNAVAILABLE. */
 	release?: ReleaseOpsDeps;
+	/** `NEO_LOGIN_USER` of this box (the account box 1's terminal key opens); null when it is not known. */
+	loginUser?: () => Promise<string | null>;
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -152,6 +155,17 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 				releases ? await releases.rollback(args, ctx) : noReleases(),
 			"release.status": async (_args, _ctx) =>
 				releases ? await releases.status() : noReleases(),
+			"terminal.info": async () => {
+				const name = deps.loginUser ? await deps.loginUser() : null;
+				// the name goes into `ssh user@host` on box 1: only a plain account name is ever passed on
+				const checked = BoxLoginUser.safeParse(name);
+				if (!checked.success)
+					throw new NeoError(
+						"UNAVAILABLE",
+						"This box does not say which account its terminal opens",
+					);
+				return { loginUser: checked.data };
+			},
 			"box.ping": async () => ({ t: deps.now() }),
 			"box.info": () => deps.info(),
 			"helper.call": async (args, ctx: AgentContext) => {
