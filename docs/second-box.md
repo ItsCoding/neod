@@ -44,6 +44,9 @@ of the panel if you have one.
   again); nothing was changed on the new computer apart from what the setup had installed.
 - **The computer is a box already.** The setup asks before it installs anything and stops with a message. Remove the box
   first (below), or run `sudo neo box leave` on that computer.
+- **The computer has the same machine id as the first box.** A virtual machine that was cloned from the first box keeps its
+  machine id, and the panel takes it for the first box and refuses it before anything is installed. On the copy run
+  `sudo rm -f /etc/machine-id /var/lib/dbus/machine-id`, then `sudo systemd-machine-id-setup`, and run the command again.
 
 ## What a box card shows
 

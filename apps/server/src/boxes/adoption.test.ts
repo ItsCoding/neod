@@ -9,6 +9,8 @@ import {
 	type Candidate,
 	MAX_OPEN_ADOPTIONS,
 	MAX_WRONG_PROOFS,
+	REFUSED_SAME_MACHINE_ID,
+	REFUSED_SELF,
 	usableAddress,
 } from "./adoption.js";
 import {
@@ -392,16 +394,12 @@ describe("ready", () => {
 					proof(secretOf(r.command), { machineId: "f".repeat(32) }),
 					"192.168.1.20",
 				),
-			).rejects.toMatchObject({
-				message: expect.stringContaining("computer neod runs on"),
-			});
+			).rejects.toMatchObject({ message: REFUSED_SAME_MACHINE_ID });
 			const b = rig();
 			const s = await b.service.start({ name: "box-2", color: "teal" }, ORIGIN);
 			await expect(
 				b.service.ready(s.id, proof(secretOf(s.command)), "192.168.1.10"),
-			).rejects.toMatchObject({
-				message: expect.stringContaining("computer neod runs on"),
-			});
+			).rejects.toMatchObject({ message: REFUSED_SELF });
 			expect(b.service.state(s.id)).toMatchObject({
 				failed: expect.any(String),
 			});
@@ -534,6 +532,27 @@ describe("check", () => {
 		expect(() =>
 			service.check(r.id, asked(secretOf(r.command), "f".repeat(32))),
 		).toThrowError(/computer neod runs on/);
+	});
+
+	test("a copy with the machine id of box 1 is refused with words that say how to give it its own id", async () => {
+		const { service } = rig();
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		let message = "";
+		try {
+			service.check(r.id, asked(secretOf(r.command), "f".repeat(32)));
+		} catch (error) {
+			message = (error as Error).message;
+		}
+		expect(message).toBe(REFUSED_SAME_MACHINE_ID);
+		expect(message).toContain("same machine id");
+		expect(message).toContain("cloned virtual machine");
+		expect(message).toContain("sudo systemd-machine-id-setup");
+		expect(message).toContain("/etc/machine-id");
+		expect(message).toContain("run the command again");
+		// printed as it comes by the setup script: nothing that needs escaping in JSON
+		expect(message).not.toMatch(/["\\]/);
+		// the offer stays open for the right computer
+		expect(service.state(r.id)).toBe("waiting");
 	});
 
 	test("a wrong proof, or the proof of ready, is refused and counted with the others; the fifth ends the offer", async () => {

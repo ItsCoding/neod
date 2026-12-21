@@ -36,6 +36,20 @@ export const MAX_OPEN_ADOPTIONS = 4;
 /** A box that sends a wrong proof this often closes its adoption. */
 export const MAX_WRONG_PROOFS = 5;
 
+/** The new computer is the one neod runs on (its address is this panel's own). */
+export const REFUSED_SELF =
+	"That is the computer neod runs on, not another one";
+
+/**
+ * The new computer has the machine id of the one neod runs on: it is that computer, or a copy of it (a cloned virtual machine
+ * keeps the id of the original). The copy needs an id of its own before it can be a box. No quotes in it: the setup script prints
+ * the answer as it comes.
+ */
+export const REFUSED_SAME_MACHINE_ID =
+	"This computer has the same machine id as the computer neod runs on. If it is the computer neod runs on, it cannot be another " +
+	"box. If it is a copy of that computer (for example a cloned virtual machine), give the copy its own id: on the copy run " +
+	"sudo rm -f /etc/machine-id /var/lib/dbus/machine-id and then sudo systemd-machine-id-setup, and run the command again.";
+
 /** What `admit` gets once the proof, the address and the refusals have passed. */
 export interface Candidate {
 	id: string;
@@ -280,10 +294,7 @@ export class AdoptionService {
 		this.proveOrThrow(id, checkHmac(a.secretHash, body), body.hmac);
 		const self = this.d.self();
 		if (self.machineId !== null && self.machineId === body.machineId)
-			throw new NeoError(
-				"CONFLICT",
-				"That is the computer neod runs on, not another one",
-			);
+			throw new NeoError("CONFLICT", REFUSED_SAME_MACHINE_ID);
 		if (this.d.store.byMachineId(body.machineId))
 			throw new NeoError("CONFLICT", "That computer is already added as a box");
 	}
@@ -310,11 +321,10 @@ export class AdoptionService {
 			if (!address)
 				this.fail(id, "neod could not tell the address of the new box");
 			const self = this.d.self();
-			if (
-				(self.machineId !== null && self.machineId === body.machineId) ||
-				self.addresses.includes(address as string)
-			)
-				this.fail(id, "That is the computer neod runs on, not another one");
+			if (self.addresses.includes(address as string))
+				this.fail(id, REFUSED_SELF);
+			if (self.machineId !== null && self.machineId === body.machineId)
+				this.fail(id, REFUSED_SAME_MACHINE_ID);
 			if (this.d.store.byMachineId(body.machineId))
 				this.fail(id, "That computer is already added as a box");
 			if (this.d.store.nameTaken(a.name))
