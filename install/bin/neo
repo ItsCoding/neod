@@ -8,7 +8,7 @@ cd /
 if [ "${1:-}" = box ] && [ "${2:-}" = leave ]; then
 	[ "$(id -u)" -eq 0 ] || { echo "neo box leave needs root: sudo neo box leave" >&2; exit 1; }
 	grep -qx "NEO_ROLE=worker" /etc/neo/neo.env 2>/dev/null || { echo "This host is not a box, so there is nothing to leave." >&2; exit 1; }
-	rm -f /etc/neo/ssh/agent.keys /etc/neo/ssh/terminal.keys
+	rm -f /etc/neo/ssh/agent.keys /etc/neo/ssh/terminal.keys /etc/neo/ssh/terminal.keys.off
 	echo "The panel can no longer reach this host. Nothing here was stopped."
 	exit 0
 fi

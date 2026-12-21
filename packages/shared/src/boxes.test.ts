@@ -141,6 +141,7 @@ describe("AGENT_OPS", () => {
 			"system.reboot",
 			"system.poweroff",
 			"box.release",
+			"box.terminal.set",
 		]);
 	});
 

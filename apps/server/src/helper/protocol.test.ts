@@ -172,6 +172,7 @@ describe("helper protocol", () => {
 			"autoupdate.bundle.create",
 			"autoupdate.bundle.prune",
 			"box.release",
+			"box.terminal.set",
 			"disk.drives",
 			"disk.scan",
 			"drive.eject",

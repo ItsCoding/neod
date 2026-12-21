@@ -506,7 +506,11 @@ export function createMockHelperHandle(
 				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
 			// A mock host stands in for a box in dev mode: it is switched off and let go of in words only.
-			if (op === "system.poweroff" || op === "box.release")
+			if (
+				op === "system.poweroff" ||
+				op === "box.release" ||
+				op === "box.terminal.set"
+			)
 				return { ok: true } as never;
 			if (op === "tailscale.routes.set") {
 				const { routes } = checked.data as { routes: string[] };

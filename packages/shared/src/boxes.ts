@@ -189,11 +189,15 @@ export interface AgentOpDef {
 
 export type AgentOpTable = Readonly<Record<string, AgentOpDef>>;
 
-/** The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, and let go of this box. */
+/**
+ * The helper operations the agent passes on to `neo-helper` for box 1: reboot, switch off, let go of this box, and the terminal
+ * switch (which can only move the key line the installer wrote, see helper/box.ts).
+ */
 export const AGENT_HELPER_OPS: readonly string[] = [
 	"system.reboot",
 	"system.poweroff",
 	"box.release",
+	"box.terminal.set",
 ];
 
 // ---- the release on a box (milestone 4: both boxes on one release) ----

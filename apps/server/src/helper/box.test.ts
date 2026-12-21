@@ -2,7 +2,9 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -185,5 +187,129 @@ describe("registered in the helper", () => {
 		).rejects.toMatchObject({ code: "INVALID" });
 		expect(helperOpTimeoutMs("system.poweroff")).toBeGreaterThan(0);
 		expect(HELPER_OPS["box.release"]).toBeDefined();
+	});
+});
+
+describe("box.terminal.set", () => {
+	const LINE =
+		'restrict,pty,port-forwarding,from="192.168.1.10" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyExampleKeyExampleKeyExample00 neo-box-terminal';
+	const HEADER = "# Written by the neo installer\n";
+	const live = () => join(sshDir, "terminal.keys");
+	const stash = () => join(sshDir, "terminal.keys.off");
+	const withKey = () => writeFileSync(live(), `${HEADER}${LINE}\n`);
+
+	test("off moves the key line out of terminal.keys into a file sshd does not read", async () => {
+		asWorker();
+		withKey();
+		await expect(
+			module().ops["box.terminal.set"]({ enabled: false }),
+		).resolves.toEqual({ ok: true });
+		expect(readFileSync(live(), "utf8")).toBe(HEADER);
+		expect(readFileSync(stash(), "utf8")).toBe(`${LINE}\n`);
+		expect(statSync(stash()).mode & 0o777).toBe(0o600);
+	});
+
+	test("on moves it back, and the stash is gone", async () => {
+		asWorker();
+		withKey();
+		const { ops } = module();
+		await ops["box.terminal.set"]({ enabled: false });
+		await expect(ops["box.terminal.set"]({ enabled: true })).resolves.toEqual({
+			ok: true,
+		});
+		expect(readFileSync(live(), "utf8")).toBe(`${HEADER}${LINE}\n`);
+		expect(existsSync(stash())).toBe(false);
+		expect(statSync(live()).mode & 0o777).toBe(0o644);
+	});
+
+	test("both directions are idempotent", async () => {
+		asWorker();
+		withKey();
+		const { ops } = module();
+		await ops["box.terminal.set"]({ enabled: true });
+		expect(readFileSync(live(), "utf8")).toBe(`${HEADER}${LINE}\n`);
+		await ops["box.terminal.set"]({ enabled: false });
+		await ops["box.terminal.set"]({ enabled: false });
+		expect(readFileSync(stash(), "utf8")).toBe(`${LINE}\n`);
+		expect(readFileSync(live(), "utf8")).toBe(HEADER);
+	});
+
+	test("on with no key anywhere says so and changes nothing", async () => {
+		asWorker();
+		writeFileSync(live(), HEADER);
+		await expect(
+			module().ops["box.terminal.set"]({ enabled: true }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(readFileSync(live(), "utf8")).toBe(HEADER);
+		expect(existsSync(stash())).toBe(false);
+	});
+
+	test("takes no key from the caller: a key in the arguments is refused", async () => {
+		asWorker();
+		withKey();
+		const handlers = createOps({
+			...defaultOpsDeps(() => "test"),
+			box: { envFile, sshDir, ownerUid: process.getuid?.() ?? 0 },
+		});
+		await expect(
+			runOp(handlers, "box.terminal.set", { enabled: true, key: LINE }),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			runOp(handlers, "box.terminal.set", { enabled: false }),
+		).resolves.toMatchObject({ result: { ok: true } });
+		expect(readFileSync(live(), "utf8")).toBe(HEADER);
+	});
+
+	test("is refused on a panel and touches nothing", async () => {
+		asPanel();
+		withKey();
+		await expect(
+			module().ops["box.terminal.set"]({ enabled: false }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(readFileSync(live(), "utf8")).toBe(`${HEADER}${LINE}\n`);
+	});
+
+	test("refuses a key file that is a link, and a folder with another owner", async () => {
+		asWorker();
+		const target = join(dir, "target.txt");
+		writeFileSync(target, `${HEADER}${LINE}\n`);
+		rmSync(live());
+		symlinkSync(target, live());
+		await expect(
+			module().ops["box.terminal.set"]({ enabled: false }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(readFileSync(target, "utf8")).toBe(`${HEADER}${LINE}\n`);
+		rmSync(live());
+		withKey();
+		const other = createBoxModule({
+			envFile,
+			sshDir,
+			ownerUid: (process.getuid?.() ?? 0) + 1,
+		});
+		await expect(
+			other.ops["box.terminal.set"]({ enabled: false }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("a line that is not a key line never lands in the stash as a key", async () => {
+		asWorker();
+		writeFileSync(
+			live(),
+			`${HEADER}${LINE}\n${LINE.repeat(2).replace(/\n/g, " ")}\n`,
+		);
+		await expect(
+			module().ops["box.terminal.set"]({ enabled: false }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(existsSync(stash())).toBe(false);
+	});
+
+	test("release removes the stash too", async () => {
+		asWorker();
+		withKey();
+		const { ops } = module();
+		await ops["box.terminal.set"]({ enabled: false });
+		await ops["box.release"]({});
+		expect(existsSync(stash())).toBe(false);
+		expect(existsSync(live())).toBe(false);
 	});
 });

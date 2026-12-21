@@ -69,6 +69,8 @@ install -d -m 0755 -o root -g root "$NEO_SSH_DIR"
 if [ -n "${NEO_AGENT_KEY:-}" ]; then
 	agent_put "$NEO_AGENT_KEYS" "$(neo_agent_keys_text)"
 	agent_put "$NEO_TERMINAL_KEYS" "$(neo_terminal_keys_text)"
+	# a new key pair of box 1 means the terminal is on again: the key kept aside by the switch (helper op box.terminal.set) is an old one
+	rm -f "$NEO_TERMINAL_KEYS.off"
 	log "box 1's keys are in $NEO_SSH_DIR"
 else
 	[ -s "$NEO_AGENT_KEYS" ] || die "$NEO_AGENT_KEYS is missing: pass --agent-keys FILE"

@@ -26,7 +26,12 @@ beforeEach(() => {
 	dir = mkdtempSync(join(tmpdir(), "neo-box-leave-"));
 	mkdirSync(join(dir, "etc", "neo", "ssh"), { recursive: true });
 	mkdirSync(join(dir, "bin"));
-	for (const name of ["agent.keys", "terminal.keys", "keep.txt"])
+	for (const name of [
+		"agent.keys",
+		"terminal.keys",
+		"terminal.keys.off",
+		"keep.txt",
+	])
 		writeFileSync(join(dir, "etc", "neo", "ssh", name), "x\n");
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -52,6 +57,8 @@ describe("neo box leave", () => {
 		expect(r.status).toBe(0);
 		expect(existsSync(keys("agent.keys"))).toBe(false);
 		expect(existsSync(keys("terminal.keys"))).toBe(false);
+		// the terminal key kept aside by the switch goes too
+		expect(existsSync(keys("terminal.keys.off"))).toBe(false);
 		expect(existsSync(keys("keep.txt"))).toBe(true);
 		expect(r.stdout).toContain("can no longer reach this host");
 	});

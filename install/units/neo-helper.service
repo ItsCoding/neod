@@ -126,6 +126,9 @@ After=media-neo.mount
 #     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new
 #     ReadWritePaths entry above (the "-" lets the unit start on a panel, which has none, and the operation is refused there).
 #     system.poweroff asks systemd for a switch-off, as system.reboot does for a reboot, and is refused on a panel too. No capability.
+#     box.terminal.set { enabled } is the terminal switch: it moves the one line of terminal.keys (the installer's terminal key of
+#     box 1, checked against its fixed shape) to terminal.keys.off, which sshd does not read, and back. It takes no key and no path,
+#     so it cannot add access that the installer did not give; box.release deletes the kept-aside file too.
 #   - no network (PrivateNetwork, AF_UNIX only): systemctl talks to systemd over its unix socket.
 #   - the system call filter keeps @system-service and drops @privileged. @resources stays allowed on purpose: the
 #     helper starts qemu-img through /usr/bin/prlimit, and prlimit64 is in @resources (a filter is inherited by children).
