@@ -223,6 +223,9 @@ export async function planMove(o: PlanOptions): Promise<MovePlan> {
 		here !== null &&
 		here.dev === there.dev &&
 		root !== null &&
+		// a rename keeps whoever owns the files: between a folder of the login user and one of neo's it would leave the files in the
+		// wrong hands, so such a move is a copy, written as the owner of the new folder
+		from.owner === to.owner &&
 		(target === null || target.empty) &&
 		!resume;
 	if (!sameFs && there.freeBytes < Math.ceil(bytes * 1.05))
@@ -288,6 +291,10 @@ export const MOVE_ERROR_TEXT: Record<string, string> = {
 	cross_device: "The two folders are not on one file system.",
 	filesystem:
 		"The folder could not be written. A share must let the owner of the new folder write.",
+	source_unreadable:
+		"The folder to move cannot be read by the owner of the new folder (a folder of yours and a folder of neod's are read by different users). Nothing was switched and the old folder is untouched. Move it with the NAS panel, or give the new folder's owner read access first.",
+	name_taken:
+		"The old folder's name is taken by something that is not empty. Nothing was changed.",
 	stopped: "The move was stopped. Start it again to go on where it was.",
 };
 
@@ -485,6 +492,13 @@ export async function clearJournal(
 	});
 }
 
+/** The job folder of a rename beside (the folder holds the input of one run only, and is removed after it). */
+const asideDir = (o: MoveRun, path: string) =>
+	join(
+		o.journalRoot,
+		`aside-${createHash("sha256").update(path).digest("hex").slice(0, 16)}`,
+	);
+
 /** `_old-<yyyymmdd>-<name>`: the old folder, beside itself. */
 export const oldNameOf = (name: string, today: string): string =>
 	`${OLD_PREFIX}${today}-${name}`;
@@ -498,34 +512,39 @@ export async function setAside(
 	o: MoveRun,
 ): Promise<{ oldName: string; oldPath: string }> {
 	const name = basename(from.path);
+	const dir = asideDir(o, from.path);
 	const got = await worker(
 		o,
-		join(
-			o.journalRoot,
-			`aside-${createHash("sha256").update(from.path).digest("hex").slice(0, 16)}`,
-		),
+		dir,
 		{ mode: "aside", name, new: oldNameOf(name, o.today()) },
 		[{ source: dirname(hostOf(from)), target: "/parent", readOnly: false }],
 		"aside",
-	);
+	).finally(() => rm(dir, { recursive: true, force: true }).catch(() => {}));
 	const oldName = got.aside ?? oldNameOf(name, o.today());
 	return { oldName, oldPath: join(dirname(from.path), oldName) };
 }
 
-/** An old folder gets its name back (an undo). The folder with its name must not be there: the container refuses to rename over it. */
+/**
+ * An old folder gets its name back (an undo). The name is exact: the worker never numbers it. A folder with nothing in it (one that
+ * Docker made for a bind whose folder was missing) is taken away; anything else in the way stops this with `name_taken` and nothing
+ * moves. Returns the name the folder has now.
+ */
 export async function putBack(
 	oldPath: string,
 	originalName: string,
 	end: Pick<FolderEnd, "host" | "path">,
 	o: MoveRun,
-): Promise<void> {
-	await worker(
+): Promise<{ name: string }> {
+	const dir = asideDir(o, oldPath);
+	const got = await worker(
 		o,
-		join(
-			o.journalRoot,
-			`aside-${createHash("sha256").update(oldPath).digest("hex").slice(0, 16)}`,
-		),
-		{ mode: "aside", name: basename(oldPath), new: originalName },
+		dir,
+		{
+			mode: "aside",
+			name: basename(oldPath),
+			new: originalName,
+			exact: true,
+		},
 		[
 			{
 				source: dirname(end.host ?? end.path),
@@ -534,7 +553,8 @@ export async function putBack(
 			},
 		],
 		"back",
-	);
+	).finally(() => rm(dir, { recursive: true, force: true }).catch(() => {}));
+	return { name: got.aside ?? originalName };
 }
 
 // ---- the old folders that were kept ----

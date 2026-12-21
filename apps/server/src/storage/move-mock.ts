@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	renameSync,
+	rmdirSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -21,6 +22,8 @@ import type { RunOnceSpec } from "@neo/host";
 
 const SYSTEM = new Set(["lost+found", "#recycle", "@eaDir", ".Trash-1000"]);
 const PART = ".neo-part";
+/** Passes over the source: what was added during one is copied in the next; a source that still changes after the last is refused. */
+const PASSES = 3;
 
 interface Piece {
 	src: string;
@@ -166,13 +169,16 @@ async function move(
 	const root = at("/from") as string;
 	const to = at("/to") as string;
 	say("stage", { name: "survey" });
-	const { files, folders } = survey(root, input.pieces);
-	const totalBytes = files.reduce((n, f) => n + f.size, 0);
+	let { files, folders } = survey(root, input.pieces);
+	let totalBytes = files.reduce((n, f) => n + f.size, 0);
 	say("survey", { files: files.length, bytes: totalBytes });
 	if (!to || !existsSync(to)) throw new Fail("storage_unavailable");
 	const journalFile = join(job, "journal.jsonl");
 	const done = new Map<string, { s: number; m: number }>();
 	const journaled = existsSync(journalFile);
+	// a refused run leaves no journal: the next run asks the same question again
+	if (!journaled && readdirSync(to).some((name) => !SYSTEM.has(name)))
+		throw new Fail("target_not_empty");
 	if (journaled)
 		for (const line of readFileSync(journalFile, "utf8").split("\n")) {
 			try {
@@ -183,70 +189,94 @@ async function move(
 			}
 		}
 	else writeFileSync(journalFile, "");
-	if (!journaled && readdirSync(to).some((name) => !SYSTEM.has(name)))
-		throw new Fail("target_not_empty");
 	say("stage", { name: "copy" });
-	for (const rel of [...folders].sort())
-		mkdirSync(join(to, rel), { recursive: true });
-	let count = 0;
-	let bytes = 0;
-	for (const file of files) {
-		if (spec.signal?.aborted) throw new Fail("stopped");
-		const final = join(to, file.dst);
-		mkdirSync(join(final, ".."), { recursive: true });
-		const known = done.get(file.dst);
-		const have = existsSync(final) ? lstatSync(final) : null;
-		if (
-			known &&
-			have?.isFile() &&
-			have.size === file.size &&
-			known.s === file.size &&
-			known.m === file.mtimeMs
-		) {
-			// done before the stop
-		} else {
-			if (have && !done.has(file.dst)) throw new Fail("target_not_empty");
-			const part = `${final}${PART}`;
-			rmSync(part, { force: true });
-			copyFileSync(file.src, part);
-			if (lstatSync(part).size !== file.size || sha(part) !== sha(file.src)) {
+	for (let pass = 0; pass < PASSES; pass += 1) {
+		for (const rel of [...folders].sort())
+			mkdirSync(join(to, rel), { recursive: true });
+		let count = 0;
+		let bytes = 0;
+		for (const file of files) {
+			if (spec.signal?.aborted) throw new Fail("stopped");
+			const final = join(to, file.dst);
+			mkdirSync(join(final, ".."), { recursive: true });
+			const known = done.get(file.dst);
+			const have = existsSync(final) ? lstatSync(final) : null;
+			if (
+				known &&
+				have?.isFile() &&
+				have.size === file.size &&
+				known.s === file.size &&
+				known.m === file.mtimeMs
+			) {
+				// done before the stop
+			} else {
+				if (have && !done.has(file.dst)) throw new Fail("target_not_empty");
+				const part = `${final}${PART}`;
 				rmSync(part, { force: true });
-				throw new Fail("verify_failed");
+				if (!existsSync(file.src)) throw new Fail("source_changed");
+				copyFileSync(file.src, part);
+				if (lstatSync(part).size !== file.size || sha(part) !== sha(file.src)) {
+					rmSync(part, { force: true });
+					throw new Fail("verify_failed");
+				}
+				chmodSync(part, (lstatSync(file.src).mode & 0o777) | 0o600);
+				utimesSync(part, file.mtimeMs / 1000, file.mtimeMs / 1000);
+				renameSync(part, final);
+				const entry = {
+					p: file.dst,
+					s: file.size,
+					h: sha(final),
+					m: file.mtimeMs,
+				};
+				appendFileSync(journalFile, `${JSON.stringify(entry)}\n`);
+				done.set(file.dst, entry);
 			}
-			chmodSync(part, (lstatSync(file.src).mode & 0o777) | 0o600);
-			utimesSync(part, file.mtimeMs / 1000, file.mtimeMs / 1000);
-			renameSync(part, final);
-			appendFileSync(
-				journalFile,
-				`${JSON.stringify({ p: file.dst, s: file.size, h: sha(final), m: file.mtimeMs })}\n`,
-			);
+			count += 1;
+			bytes += file.size;
+			say("progress", { files: count, bytes, total: files.length, totalBytes });
 		}
-		count += 1;
-		bytes += file.size;
-		say("progress", { files: count, bytes, total: files.length, totalBytes });
-	}
-	const made: [string, number][] = [];
-	for (const spec2 of input.transforms ?? []) {
-		const item = transform(spec2, root, to);
-		if (item) made.push(item);
-	}
-	const expected = new Map<string, number>([
-		...files.map((f) => [f.dst, f.size] as [string, number]),
-		...made,
-	]);
-	const found = walkTarget(to);
-	let bad = 0;
-	for (const [rel, size] of expected) if (found.get(rel) !== size) bad += 1;
-	for (const rel of found.keys())
-		if (!expected.has(rel) && !rel.endsWith(PART)) bad += 1;
-	if (bad) throw new Fail("verify_failed");
-	for (const file of files) {
-		const info = existsSync(file.src) ? lstatSync(file.src) : null;
-		if (!info || info.size !== file.size || info.mtimeMs !== file.mtimeMs)
+		const made: [string, number][] = [];
+		for (const spec2 of input.transforms ?? []) {
+			const item = transform(spec2, root, to);
+			if (item) made.push(item);
+		}
+		const expected = new Map<string, number>([
+			...files.map((f) => [f.dst, f.size] as [string, number]),
+			...made,
+		]);
+		const found = walkTarget(to);
+		let bad = 0;
+		for (const [rel, size] of expected) if (found.get(rel) !== size) bad += 1;
+		for (const rel of found.keys())
+			if (!expected.has(rel) && !rel.endsWith(PART)) bad += 1;
+		if (bad) throw new Fail("verify_failed");
+		// the source is surveyed again: what it holds now is what was copied, or only more of it (one more pass)
+		const again = survey(root, input.pieces);
+		const before = listing(files);
+		const after = listing(again.files);
+		if (
+			![...folders].every((f) => again.folders.has(f)) ||
+			!grew(before, after)
+		)
 			throw new Fail("source_changed");
+		if (after.size === before.size && again.folders.size === folders.size) {
+			say("done", { files: count, bytes });
+			return;
+		}
+		files = again.files;
+		folders = again.folders;
+		totalBytes = files.reduce((n, f) => n + f.size, 0);
+		say("survey", { files: files.length, bytes: totalBytes });
 	}
-	say("done", { files: count, bytes });
+	throw new Fail("source_changed");
 }
+
+/** Every file of a survey with its size and time. */
+const listing = (files: { dst: string; size: number; mtimeMs: number }[]) =>
+	new Map(files.map((f) => [f.dst, `${f.size}:${f.mtimeMs}`]));
+/** The source holds everything it held, with the same size and time, and perhaps more. */
+const grew = (before: Map<string, string>, after: Map<string, string>) =>
+	[...before].every(([rel, item]) => after.get(rel) === item);
 
 function rename(
 	spec: RunOnceSpec,
@@ -271,7 +301,7 @@ function rename(
 
 function aside(
 	spec: RunOnceSpec,
-	input: { name: string; new: string },
+	input: { name: string; new: string; exact?: boolean },
 	say: (event: string, fields?: Record<string, unknown>) => void,
 ): void {
 	const parent = spec.mounts.find((m) => m.target === "/parent")
@@ -287,8 +317,23 @@ function aside(
 	if (!existsSync(from) || !lstatSync(from).isDirectory())
 		throw new Fail("source_missing");
 	let name = input.new;
-	for (let n = 2; existsSync(join(parent, name)) && n < 100; n += 1)
-		name = `${input.new}-${n}`;
+	if (input.exact) {
+		// never numbered: a folder with nothing in it is taken away, anything else stops the move
+		const taken = join(parent, input.new);
+		let other = null;
+		try {
+			other = lstatSync(taken);
+		} catch {
+			// the name is free
+		}
+		if (other) {
+			if (!other.isDirectory() || readdirSync(taken).length > 0)
+				throw new Fail("name_taken");
+			rmdirSync(taken);
+		}
+	} else
+		for (let n = 2; existsSync(join(parent, name)) && n < 100; n += 1)
+			name = `${input.new}-${n}`;
 	renameSync(from, join(parent, name));
 	say("aside", { name });
 	say("done", { files: 0, bytes: 0 });

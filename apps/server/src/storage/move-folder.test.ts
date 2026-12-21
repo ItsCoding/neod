@@ -108,6 +108,18 @@ describe("planMove", () => {
 		expect(other.sameFs).toBe(false);
 	});
 
+	it("is a copy, never a rename, between a folder of the login user and one of neod's", async () => {
+		const login: FolderEnd = { ...to, owner: "login" };
+		const mixed = await planMove({ from, to: login, deps: fakeDeps({}) });
+		expect(mixed.sameFs).toBe(false);
+		const same = await planMove({
+			from: { ...from, owner: "login" },
+			to: login,
+			deps: fakeDeps({}),
+		});
+		expect(same.sameFs).toBe(true);
+	});
+
 	it("refuses overlapping folders, whatever their case, and paths that are not plain", async () => {
 		expect(
 			await refused(
@@ -377,6 +389,62 @@ describe("runMove", () => {
 		);
 	});
 
+	it("copies a file that was added to the source while the folder was copied, then checks the whole", async () => {
+		for (let n = 0; n < 3; n += 1) put(at(`a/f${n}.txt`), `data ${n}`);
+		mkdirSync(at("b"));
+		const plan = { ...(await planOf(at("a"), at("b"))), sameFs: false };
+		let seen = 0;
+		await runMove(
+			plan,
+			run({
+				onProgress: (p) => {
+					seen += 1;
+					if (p.phase === "copy" && seen === 2)
+						put(at("a/new/late.txt"), "late");
+				},
+			}),
+		);
+		expect(tree(at("b"))["new/late.txt"]).toBe("late");
+		expect(Object.keys(tree(at("b")))).toHaveLength(4);
+	});
+
+	it("stops without calling it done when the source keeps changing, or loses a file", async () => {
+		for (let n = 0; n < 3; n += 1) put(at(`a/f${n}.txt`), `data ${n}`);
+		mkdirSync(at("b"));
+		const plan = { ...(await planOf(at("a"), at("b"))), sameFs: false };
+		let more = 0;
+		await expect(
+			runMove(
+				plan,
+				run({
+					onProgress: (p) => {
+						if (p.phase !== "copy") return;
+						more += 1;
+						put(at(`a/more${more}.txt`), "m");
+					},
+				}),
+			),
+		).rejects.toMatchObject({ code: "source_changed" });
+		rmSync(at("b"), { recursive: true });
+		rmSync(at(`journals/${moveKey(plan.from, plan.to)}`), { recursive: true });
+		mkdirSync(at("b"));
+		const plan2 = { ...(await planOf(at("a"), at("b"))), sameFs: false };
+		let once = false;
+		await expect(
+			runMove(
+				plan2,
+				run({
+					onProgress: (p) => {
+						if (p.phase === "copy" && !once) {
+							once = true;
+							rmSync(at("a/f0.txt"), { force: true });
+						}
+					},
+				}),
+			),
+		).rejects.toMatchObject({ code: "source_changed" });
+	});
+
 	it("stops before the first file when the folder holds a link, and says nothing about its name", async () => {
 		put(at("a/one.txt"), "one");
 		symlinkSync(at("a/one.txt"), at("a/secret-link-name"));
@@ -469,6 +537,8 @@ describe("setAside and putBack", () => {
 			readOnly: false,
 		});
 		expect(oldNameOf("x", "20261221")).toBe("_old-20261221-x");
+		// the job folder of the rename is not left behind
+		expect(readdirSync(at("journals"))).toEqual([]);
 	});
 
 	it("takes the next name when the name is taken, and never renames over a folder", async () => {
@@ -483,6 +553,38 @@ describe("setAside and putBack", () => {
 
 	it("puts an old folder back under its name", async () => {
 		put(at("parent/_old-20261221-iCloud/one.txt"), "one");
+		const back = await putBack(
+			at("parent/_old-20261221-iCloud"),
+			"iCloud",
+			{ path: at("parent/_old-20261221-iCloud") },
+			run(),
+		);
+		expect(back).toEqual({ name: "iCloud" });
+		expect(tree(at("parent/iCloud"))).toEqual({ "one.txt": "one" });
+		expect(calls[0]).toBeDefined();
+	});
+
+	it("never numbers the name it puts back: something in the way stops it and nothing moves", async () => {
+		put(at("parent/_old-20261221-iCloud/one.txt"), "one");
+		put(at("parent/iCloud/mine.txt"), "mine");
+		await expect(
+			putBack(
+				at("parent/_old-20261221-iCloud"),
+				"iCloud",
+				{ path: at("parent/_old-20261221-iCloud") },
+				run(),
+			),
+		).rejects.toMatchObject({ code: "name_taken" });
+		expect(tree(at("parent/iCloud"))).toEqual({ "mine.txt": "mine" });
+		expect(tree(at("parent/_old-20261221-iCloud"))).toEqual({
+			"one.txt": "one",
+		});
+		expect(existsSync(at("parent/iCloud-2"))).toBe(false);
+	});
+
+	it("takes away a folder with nothing in it that is in the way (Docker makes one for a bind whose folder is missing)", async () => {
+		put(at("parent/_old-20261221-iCloud/one.txt"), "one");
+		mkdirSync(at("parent/iCloud"));
 		await putBack(
 			at("parent/_old-20261221-iCloud"),
 			"iCloud",
