@@ -110,6 +110,11 @@ export const StackDeployParams = z.object({
 				.refine((all) => Object.keys(all).length <= 500, "too many paths"),
 		})
 		.optional(),
+	/**
+	 * The file helper did not answer when the server looked for the home folder: nobody can say where it is, so the job
+	 * refuses every path of the stack in /home (fail closed). Absent with no `home`: the host has no home folder.
+	 */
+	homeDown: z.boolean().optional(),
 });
 export type StackDeployParams = z.infer<typeof StackDeployParams>;
 
@@ -470,6 +475,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					others: await footprints(false),
 					panel: mine,
 					home: p.home ?? null,
+					homeDown: p.homeDown === true,
 					strictHome: true,
 					policy: policyFrom({
 						projects: deps.roots.projects,

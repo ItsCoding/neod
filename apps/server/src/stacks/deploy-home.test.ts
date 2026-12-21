@@ -33,7 +33,8 @@ let root = "";
 let h: StackHarness;
 const inRoot = (path: string) => join(root, path);
 
-function binds(home = HOME) {
+/** `down`: the file helper does not answer when asked for the home folder (not up yet, restarting). */
+function binds(home = HOME, down = false) {
 	const service = new FilesService({
 		user: "tester",
 		maxUploadBytes: 1024,
@@ -42,14 +43,17 @@ function binds(home = HOME) {
 	return new HomeBinds({
 		targets: new HomeTargets({
 			files: {
-				home: async () => ({
-					home,
-					user: "tester",
-					uid: 1000,
-					gid: 1001,
-					maxUploadBytes: 1,
-					places: [],
-				}),
+				home: async () => {
+					if (down) throw new Error("the file helper is not up");
+					return {
+						home,
+						user: "tester",
+						uid: 1000,
+						gid: 1001,
+						maxUploadBytes: 1,
+						places: [],
+					};
+				},
 				stat: service.stat.bind(service),
 				create: service.create.bind(service),
 				statfs: service.statfs.bind(service),
@@ -200,7 +204,7 @@ describe("a panel mount in the home", () => {
 });
 
 describe("without a home folder to judge by", () => {
-	test("the mock host's `/` is no home: a /home bind is flagged as before, nothing is looked at", async () => {
+	test("the mock host's `/` is no home folder (the file helper answered): a /home bind is flagged as before, nothing is looked at", async () => {
 		await h.close();
 		h = stackHarness({ homeBinds: binds("/") });
 		const row = await make("nohome", compose("/home/user/Pictures"));
@@ -209,6 +213,66 @@ describe("without a home folder to judge by", () => {
 		expect(h.service.store.revision(row.id, 1)?.riskKeys.join(" ")).toContain(
 			"bind_outside_roots|web|",
 		);
+	});
+
+	test.each([
+		["a folder of the home", "/home/user/Pictures"],
+		["the home itself", "/home/user"],
+		["a dot folder", "/home/user/.ssh"],
+		["another user's home", "/home/other/Pictures"],
+	])(
+		"the file helper is down: %s in a compose bind is refused, not left to an acknowledgement",
+		async (_why, source) => {
+			await h.close();
+			h = stackHarness({ homeBinds: binds(HOME, true) });
+			await make("down", compose(source));
+			const { view } = await deploy("down", ["bind_outside_roots"]);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(
+				/refused: .*home folder, which cannot be looked at/,
+			);
+			expect(await h.host.docker.containers({ project: "down" })).toEqual([]);
+			expect(h.service.store.byName("down")?.deployedRev ?? null).toBeNull();
+		},
+	);
+
+	test("the file helper is down: a /home path of an unacknowledged bind says the same, not 'outside the project folder'", async () => {
+		await h.close();
+		h = stackHarness({ homeBinds: binds(HOME, true) });
+		await make("down2", compose("/home/user/.ssh"));
+		const { view } = await deploy("down2", []);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/cannot be looked at/);
+	});
+
+	test("the file helper is down: a stored panel mount in /home is refused too", async () => {
+		await h.close();
+		h = stackHarness({ homeBinds: binds(HOME, true) });
+		const row = await make("down3", compose());
+		h.db
+			.insert(stackMount)
+			.values({
+				stackId: row.id,
+				service: "web",
+				target: "/lib",
+				kind: "bind",
+				source: "/home/user/Pictures",
+				readOnly: false,
+			})
+			.run();
+		const { view } = await deploy("down3", ["bind_outside_roots"]);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/cannot be looked at/);
+	});
+
+	test("the file helper is down: a bind outside /home and a stack with no bind deploy as before", async () => {
+		await h.close();
+		h = stackHarness({ homeBinds: binds(HOME, true) });
+		await make("down4", compose());
+		expect((await deploy("down4", [])).view?.state).toBe("succeeded");
+		await make("down5", compose("/srv/data/media"));
+		const { view } = await deploy("down5", ["bind_outside_roots"]);
+		expect(view?.state).toBe("succeeded");
 	});
 
 	test("a stored panel mount in /home is refused by the job: nobody can say it is safe", async () => {

@@ -96,7 +96,9 @@ path that is or lies below a link (a link inside the home that points back into 
   file (the same `compose config` the editor's check uses) and its panel mounts and hands the verdicts to the job
   (`StackDeployParams.home`). The job refuses a home path that has no verdict, a refused one, and, as `create_host_path` is
   off, a folder that is not there. A **git stack** brings its compose file with the checkout inside the job, so its home paths
-  have no verdict there and are refused; use a panel mount, or an inline stack.
+  have no verdict there and are refused; use a panel mount, or an inline stack. When the file helper does not answer, no home
+  folder is known (`StackDeployParams.homeDown`): the job then refuses every path of the stack in `/home` (the home itself and
+  dot folders included, panel mounts too) and goes on as before for a stack with none.
 - Every home bind is a finding: "uses your home folder: `<path>`" (risk code `bind_outside_roots`, the path as its detail),
   acknowledged like any other. The override writes the bind with `create_host_path: false`.
 - The App Store location `home` ("Your files (home folder)") is offered first; `local` (`/srv/data`) only while that folder
@@ -104,7 +106,7 @@ path that is or lies below a link (a link inside the home that points back into 
   never removed again by neod. Immich's stack in the iCloud move (`docs/icloud-backup.md`) takes a Photos folder in the home
   with the same rules.
 - Not changed: a stack's own **project** folder cannot be in the home (`stacks/paths.ts` still refuses it), and the folder
-  picker of the panel does not browse `/home`. Backups of a stack's binds do not read the home folder either.
+  picker of the panel does not browse `/home`. Backups of a stack's binds do not take a home folder: neod's own process cannot read `/home` (`ProtectHome`), and the stack's bind list says so.
 
 ## Constants
 

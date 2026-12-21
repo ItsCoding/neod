@@ -41,11 +41,20 @@ export class HomeBinds {
 	 * mock host's file root), which is no home folder and would make every path "in the home".
 	 */
 	async folder(): Promise<string | null> {
+		const found = await this.probe();
+		return found === "down" ? null : found;
+	}
+
+	/**
+	 * Like `folder`, but a file helper that does not answer is told apart from a host with no home folder: the folder, null
+	 * (the host has none: the mock host's `/`) or "down" (nobody can say). The deploy refuses home paths on "down".
+	 */
+	async probe(): Promise<string | null | "down"> {
 		try {
 			const { path } = await this.#targets.home();
 			return path === "/" ? null : path;
 		} catch {
-			return null;
+			return "down";
 		}
 	}
 

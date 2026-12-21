@@ -37,9 +37,10 @@ export interface DeployHost {
 	gate?(row: StackRow): Promise<void>;
 	/**
 	 * The look at every path of the stack in the login user's home folder (the job cannot see /home): null without a home
-	 * folder. The job refuses a home path that is not in it.
+	 * folder; "down": the file helper does not answer (the job refuses every home path). The job refuses a home path that is
+	 * not in the report.
 	 */
-	home?(row: StackRow): Promise<HomeReport | null>;
+	home?(row: StackRow): Promise<HomeReport | "down" | null>;
 	/** The owner stopped or downed the stack (3.18 forgets that it wants it running). */
 	stopped?(row: StackRow): void;
 	touch(name: string): void;
@@ -186,7 +187,7 @@ export class Deployer {
 				row.hooks.post.trim() !== "",
 			nasMounts:
 				(await this.host.nasMounts()) as StackDeployParams["nasMounts"],
-			...(home ? { home } : {}),
+			...(home === "down" ? { homeDown: true } : home ? { home } : {}),
 		};
 		let job: { id: string };
 		try {

@@ -989,11 +989,15 @@ export class StackService {
 	/**
 	 * What the deploy job is told about the home folder: the look at the panel mounts and at the paths of the stack's own
 	 * compose file. A git stack's file comes with the checkout inside the job, so only its panel mounts are looked at here;
-	 * the job refuses a home path of such a file (nothing was looked at). Never throws: no answer is a missing look.
+	 * the job refuses a home path of such a file (nothing was looked at). Never throws: no answer is a missing look. "down":
+	 * the file helper does not answer, so no home folder is known; the job then refuses every path of the stack in /home.
 	 */
-	private async homeFor(row: StackRow): Promise<HomeReport | null> {
+	private async homeFor(row: StackRow): Promise<HomeReport | "down" | null> {
 		const binds = this.opts.homeBinds;
-		if (!binds || (await binds.folder()) === null) return null;
+		if (!binds) return null;
+		const probed = await binds.probe();
+		if (probed === "down") return "down";
+		if (probed === null) return null;
 		const panel = panelMountsOf(this.opts.db, row.id);
 		try {
 			if (row.source.kind !== "git") {
