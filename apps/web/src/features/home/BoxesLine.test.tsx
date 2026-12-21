@@ -10,6 +10,18 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
+// What this session's network allows (the provider is not mounted in this test): no levels = nothing is restricted.
+const access = vi.hoisted(() => ({
+	levels: undefined as Record<string, string> | undefined,
+}));
+vi.mock("@/features/access/useAccess", () => ({
+	useAccess: () => ({
+		network: access.levels ? "lan" : undefined,
+		ip: undefined,
+		levels: access.levels,
+	}),
+}));
+
 const local: BoxView = {
 	id: "local",
 	name: "neo-host",
@@ -47,6 +59,7 @@ function renderLine() {
 }
 
 beforeEach(() => {
+	access.levels = undefined;
 	api.features.list.query.mockReset().mockResolvedValue(["home", "settings"]);
 	api.boxes.list.query.mockReset().mockResolvedValue([local]);
 });
@@ -80,6 +93,50 @@ describe("the line of boxes on Home", () => {
 		]);
 		renderLine();
 		expect(await screen.findByText(/^offline since /)).toBeTruthy();
+	});
+
+	it("does not ask again every half minute while no box is added", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			renderLine();
+			await waitFor(() =>
+				expect(api.boxes.list.query).toHaveBeenCalledTimes(1),
+			);
+			await vi.advanceTimersByTimeAsync(95_000);
+			expect(api.boxes.list.query).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps reading the state of an added box", async () => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			renderLine();
+			await waitFor(() =>
+				expect(api.boxes.list.query).toHaveBeenCalledTimes(1),
+			);
+			await vi.advanceTimersByTimeAsync(65_000);
+			expect(api.boxes.list.query.mock.calls.length).toBeGreaterThanOrEqual(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not ask for the boxes where this network hides Settings (no refused call, no audit row)", async () => {
+		access.levels = { settings: "hidden" };
+		const { container } = renderLine();
+		await waitFor(() => expect(api.features.list.query).toHaveBeenCalled());
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		expect(api.boxes.list.query).not.toHaveBeenCalled();
+		expect(container.querySelector(".hm-boxes")).toBeNull();
+	});
+
+	it("asks where Settings is only view-only", async () => {
+		access.levels = { settings: "view" };
+		renderLine();
+		await waitFor(() => expect(api.boxes.list.query).toHaveBeenCalled());
 	});
 
 	it("does not ask for the boxes where Settings is off", async () => {

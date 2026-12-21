@@ -24,7 +24,12 @@ export function useBoxes({
 		queryKey: boxesKey,
 		queryFn: (): Promise<BoxView[]> => trpcClient.boxes.list.query(),
 		enabled,
-		refetchInterval: watch ? false : IDLE_MS,
+		// A host with no added box is read once (and again when the tab is shown): nothing to keep fresh, and every read from a
+		// network that may not use Settings would be a refused call in the audit log.
+		refetchInterval: watch
+			? false
+			: (query) =>
+					addedBoxes(query.state.data).length === 0 ? false : IDLE_MS,
 	});
 	useSharedSubscription<null>(
 		enabled && watch ? "boxes.watch" : null,

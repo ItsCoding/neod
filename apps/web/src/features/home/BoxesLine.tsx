@@ -1,6 +1,8 @@
 import type { BoxView } from "@neo/shared";
 import { BoxChip } from "@/components/BoxChip";
 import { isPlainClick, useGo } from "@/components/shell/nav";
+import { mayOpen } from "@/features/access/model";
+import { useAccess } from "@/features/access/useAccess";
 import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { useFeatures } from "@/lib/features";
 import { formatTime } from "@/lib/format";
@@ -27,7 +29,10 @@ function stateWords(box: BoxView): string {
  */
 export function BoxesLine() {
 	const go = useGo();
-	const on = useFeatures()?.includes("settings") === true;
+	// The feature is on and this network may see Settings: a hidden app would refuse the read, and the refusal is audited.
+	const featureOn = useFeatures()?.includes("settings") === true;
+	const levels = useAccess()?.levels;
+	const on = featureOn && mayOpen(levels, "settings");
 	const boxes = useBoxes({ enabled: on });
 	const added = addedBoxes(boxes.data);
 	if (!on || added.length === 0) return null;
