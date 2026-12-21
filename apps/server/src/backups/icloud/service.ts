@@ -60,6 +60,8 @@ export interface ICloudServiceDeps {
 	docker: Pick<DockerDriver, "containers" | "containerAction">;
 	/** The restic repository's folder, which an archive must not be in; null when there is none. */
 	repositoryDir: () => Promise<string | null>;
+	/** The folders of the Google Photos import (its Takeout and its copy): an archive must not be in or around them. */
+	takeoutFolders?: () => string[];
 	/** The heads-up before a scheduled run: says whether it could reach the owner now. */
 	announce?: Pick<Announcer, "reach"> | undefined;
 }
@@ -233,10 +235,24 @@ export class ICloudService {
 				"INVALID",
 				"The archive cannot be in the folder of the backup repository",
 			);
+		this.notBesideTakeout(path);
 		await checkArchive({ ...this.d.paths, sandboxed: true }, destination, {
 			email,
 			initialised,
 		}).catch(invalid);
+	}
+
+	/**
+	 * The archive and the Google Photos import must not share a tree: Immich would read the copy of the import, and the import's
+	 * jobs and the worker would write in each other's folders. Only share and `/srv` paths can meet (the home folder is below `/home`).
+	 * The import refuses the same from its side (`takeout/service.ts`).
+	 */
+	private notBesideTakeout(path: string): void {
+		if (this.d.takeoutFolders?.().some((other) => overlaps(path, other)))
+			throw new NeoError(
+				"INVALID",
+				"The archive cannot be in, or around, a folder of the Google Photos import (its Takeout folder or its copy).",
+			);
 	}
 
 	/** The folder of one part, looked at (and, in the home folder, made) before it is stored. */
@@ -254,6 +270,7 @@ export class ICloudService {
 					"INVALID",
 					"The archive cannot be in the folder of the backup repository",
 				);
+			this.notBesideTakeout(place.path);
 		}
 		await checkTarget(
 			{ ...this.d.paths, sandboxed: true },
@@ -451,6 +468,17 @@ export class ICloudService {
 		return { jobId: job.id };
 	}
 
+	/** Whether the worker of this run is the login user (the job was started with `groupAdd`), not neo. */
+	private runsAsLogin(jobId: string): boolean {
+		for (const kind of ["icloud.sync", "icloud.test"] as const) {
+			const row = this.d.jobs.activeParams(kind).find((r) => r.id === jobId);
+			const groups = (row?.params as { groupAdd?: unknown } | undefined)
+				?.groupAdd;
+			if (Array.isArray(groups) && groups.length > 0) return true;
+		}
+		return false;
+	}
+
 	/** Hands the code to the waiting job, which hands it to the worker. */
 	async verifyCode(jobId: string, code: string): Promise<void> {
 		const active = this.active();
@@ -460,10 +488,13 @@ export class ICloudService {
 				"Nothing is waiting for that code any more",
 			);
 		const file = codeFile(this.d.jobs.dirOf(jobId));
+		// A run as neo (the legacy account, and every folder that is not the login user's) keeps the code `0600` as it always was.
+		// A worker that is the login user only reads it, as a member of the group `neo-stacks` of the (setgid) work folder, so the
+		// group gets read and nothing more: `0640` (never write, never world).
+		const mode = this.runsAsLogin(jobId) ? 0o640 : 0o600;
 		// `wx`: never through a link in the folder the worker can write
-		// a worker that is the login user reads it as a member of the group of the (setgid) work folder: `0o660`, less the umask
-		await writeFile(`${file}.tmp`, code, { mode: 0o660, flag: "wx" });
-		await chmod(`${file}.tmp`, 0o660);
+		await writeFile(`${file}.tmp`, code, { mode, flag: "wx" });
+		await chmod(`${file}.tmp`, mode);
 		await rename(`${file}.tmp`, file);
 	}
 

@@ -11,6 +11,11 @@ import type { JobImpl, JobService } from "../../jobs/service.js";
 import type { SecretStore } from "../../secrets/store.js";
 import type { StorageService } from "../../storage/service.js";
 import type { ItemsService } from "../items/service.js";
+import {
+	locationPath,
+	DEFAULT_ROOTS as TAKEOUT_ROOTS,
+} from "../takeout/paths.js";
+import { TakeoutStore } from "../takeout/store.js";
 import { ICloudAccount } from "./account.js";
 import type { Announcer } from "./announce.js";
 import { createICloudDriver } from "./driver.js";
@@ -45,6 +50,8 @@ export interface ICloudWiring {
 	/** The mock host: a worker that only plays, and its own folder for archives on this host. */
 	mock?: {
 		localRoot: string | undefined;
+		/** Where the import's own folders on this host are (`/srv/takeout` on a real host). */
+		takeoutLocalRoot?: string | undefined;
 		/** Where the mock file service's root really is (a folder in the home folder is a folder below it). */
 		homeRoot?: string | undefined;
 		/** Tests: where the shares are mounted, and what `/proc/self/mountinfo` says (a share is only used while it is mounted). */
@@ -54,6 +61,8 @@ export interface ICloudWiring {
 		statfs?: NonNullable<PathDeps["statfs"]>;
 		systemPaths?: string[];
 	};
+	/** Tests: the folders of the Google Photos import (its Takeout and its copy), instead of those the import has stored. */
+	takeoutFolders?: () => string[];
 	/** Waits of a scheduled run that found Apple or the network down (tests shorten them). */
 	retryMs?: readonly number[];
 	/** The heads-up before a scheduled run (the notification service, or a stand-in in tests). None: it starts at once. */
@@ -126,11 +135,31 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 			clock: w.clock,
 		}),
 	);
+	// the Takeout's folders (its source and its copy), which an archive must not be in or around; read when a folder is chosen
+	const takeoutStore = new TakeoutStore(w.db, w.clock);
+	const takeoutRoots = {
+		local:
+			w.mock?.takeoutLocalRoot && existsSync(w.mock.takeoutLocalRoot)
+				? realpathSync(w.mock.takeoutLocalRoot)
+				: TAKEOUT_ROOTS.local,
+		shares: w.mock?.sharesRoot ?? TAKEOUT_ROOTS.shares,
+	};
+	const takeoutFolders =
+		w.takeoutFolders ??
+		(() => {
+			const settings = takeoutStore.settings();
+			return settings
+				? [settings.source, settings.archive].map((l) =>
+						locationPath(takeoutRoots, l),
+					)
+				: [];
+		});
 	return new ICloudService({
 		account,
 		jobs: w.jobs,
 		paths,
 		folders,
+		takeoutFolders,
 		storage: w.storage,
 		docker: w.docker,
 		repositoryDir: w.repositoryDir,

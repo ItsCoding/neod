@@ -23,6 +23,7 @@ import {
 	accountDigest,
 	destinationPath,
 	DEFAULT_ROOTS as ICLOUD_ROOTS,
+	icloudFolders,
 	rootOf as icloudRootOf,
 } from "../icloud/paths.js";
 import { cleanLine, containerLog, stepCursor } from "../icloud/run-state.js";
@@ -69,8 +70,11 @@ export interface TakeoutJobDeps {
 	user: string;
 	/** `/var/lib/neo/takeout`: the index and the survey the panel reads. */
 	stateDir: string;
-	/** The iCloud archive's folder (the copy must not overlap it); null when iCloud is not connected. */
-	icloudPath: () => string | null;
+	/**
+	 * Every folder of the iCloud archive (the legacy one, or the folders for Drive and for Photos on a share): the Takeout and the
+	 * copy must not overlap any of them. Empty when iCloud is not connected.
+	 */
+	icloudFolders: () => string[];
 	/** The iCloud archive the audit reads (its folder and the account's digest); null when iCloud is not connected. */
 	icloudArchive?: () => IcloudArchive | null;
 	/**
@@ -130,12 +134,7 @@ export function envTakeoutJobDeps(): TakeoutJobDeps {
 		clock: env.clock,
 		user: userOfProcess(),
 		stateDir: process.env.NEO_TAKEOUT_STATE ?? DEFAULT_STATE_DIR,
-		icloudPath: () => {
-			const settings = account.settings();
-			return settings?.legacy
-				? destinationPath(ICLOUD_ROOTS, settings.legacy)
-				: null;
-		},
+		icloudFolders: () => icloudFolders(ICLOUD_ROOTS, account.settings()),
 		icloudArchive: () => icloudArchiveOf(account),
 		icloudCopy: () => icloudCopyOf(account, new JobStore(env.db)),
 		immich: () => {
@@ -797,9 +796,8 @@ async function importRun(
 	);
 	if (archive.path !== ctx.params.archive)
 		throw new Error("The folder of the copy was changed; start again");
-	const icloud = deps.icloudPath();
 	if (
-		overlapRefused([source.path, archive.path, ...(icloud ? [icloud] : [])]) !==
+		overlapRefused([source.path, archive.path, ...deps.icloudFolders()]) !==
 		null
 	)
 		throw new TakeoutError("overlap");

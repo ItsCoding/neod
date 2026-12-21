@@ -8,8 +8,8 @@ import type { SecretStore } from "../../secrets/store.js";
 import type { StorageService } from "../../storage/service.js";
 import { ICloudAccount } from "../icloud/account.js";
 import {
-	destinationPath,
 	DEFAULT_ROOTS as ICLOUD_ROOTS,
+	icloudFolders,
 	type PathDeps,
 } from "../icloud/paths.js";
 import { createTakeoutDuplicatesJob } from "./duplicate-jobs.js";
@@ -57,6 +57,8 @@ export interface TakeoutWiring {
 		};
 		/** The Immich the iCloud item is connected to and its key. */
 		immich?: () => ImmichConnection | null;
+		/** Every folder of the iCloud archive, instead of those of the account (the folders of a test are not `/mnt/neo`). */
+		folders?: () => string[];
 	};
 	/** The mock host: a worker that only plays, and its own folders for the copy and the index on this host. */
 	mock?: {
@@ -103,12 +105,9 @@ export function wireTakeout(w: TakeoutWiring): WiredTakeout {
 	}
 	const store = new TakeoutStore(w.db, w.clock);
 	const account = new ICloudAccount(w.db, w.secrets, w.clock);
-	const icloudPath = () => {
-		const settings = account.settings();
-		return settings?.legacy
-			? destinationPath(ICLOUD_ROOTS, settings.legacy)
-			: null;
-	};
+	const icloudFolderList =
+		w.icloud?.folders ??
+		(() => icloudFolders(ICLOUD_ROOTS, account.settings()));
 	const lastRunAt = () =>
 		(w.icloud ? w.icloud.copy().lastRunAt : account.state().lastRun?.at) ??
 		null;
@@ -118,7 +117,7 @@ export function wireTakeout(w: TakeoutWiring): WiredTakeout {
 		clock: w.clock,
 		user: userOfProcess(),
 		stateDir,
-		icloudPath,
+		icloudFolders: icloudFolderList,
 		icloudArchive: w.icloud?.archive ?? (() => icloudArchiveOf(account)),
 		// the iCloud item's Immich when it has one, else the one made in the Repair tab (D14)
 		immich: () => {
@@ -162,7 +161,7 @@ export function wireTakeout(w: TakeoutWiring): WiredTakeout {
 			storage: w.storage,
 			docker: w.docker,
 			repositoryDir: w.repositoryDir,
-			icloudPath,
+			icloudFolders: icloudFolderList,
 			icloudLastRunAt: lastRunAt,
 			icloudArchive: deps.icloudArchive as NonNullable<
 				TakeoutJobDeps["icloudArchive"]

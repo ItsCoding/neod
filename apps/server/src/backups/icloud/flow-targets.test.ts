@@ -32,6 +32,7 @@ import { HomeTargets } from "../../storage/home-targets.js";
 import type { ItemsService } from "../items/service.js";
 import { wireBackupItems } from "../items/wiring.js";
 import { userOfProcess } from "./jobs.js";
+import { accountDigest } from "./paths.js";
 import type { ICloudService } from "./service.js";
 import { wireICloud } from "./wiring.js";
 
@@ -48,6 +49,10 @@ let items: ItemsService;
 let icloud: ICloudService;
 let specs: RunOnceSpec[];
 let seen: { mode: number; group: number; world: boolean }[];
+/** The mode of the verification code file, caught while the (mock) worker waits for it. */
+let codeMode: number | undefined;
+let takeoutFolders: string[];
+let homeDown: boolean;
 let layout: StorageLayout;
 let free: { total: number; free: number };
 const files = () => join(base, "files");
@@ -104,6 +109,8 @@ async function setup(withHome = true) {
 		restoredRoot: join(base, "restored"),
 	});
 	layout = EMPTY_STORAGE_LAYOUT;
+	takeoutFolders = [];
+	homeDown = false;
 	free = { total: 1000 * GiB, free: 900 * GiB };
 	const service = new FilesService({
 		user: "tester",
@@ -114,14 +121,18 @@ async function setup(withHome = true) {
 		}),
 	});
 	const homeFiles = {
-		home: async () => ({
-			home: HOME,
-			user: "tester",
-			uid: 1000,
-			gid: 1001,
-			maxUploadBytes: 1,
-			places: [],
-		}),
+		home: async () => {
+			// the file helper being away
+			if (homeDown) throw new Error("the file helper is down");
+			return {
+				home: HOME,
+				user: "tester",
+				uid: 1000,
+				gid: 1001,
+				maxUploadBytes: 1,
+				places: [],
+			};
+		},
 		stat: service.stat.bind(service),
 		create: service.create.bind(service),
 		list: service.list.bind(service),
@@ -154,6 +165,7 @@ async function setup(withHome = true) {
 				}
 			: {}),
 		layout: () => layout,
+		takeoutFolders: () => takeoutFolders,
 		mock: {
 			localRoot: join(base, "local"),
 			homeRoot: join(base, "files"),
@@ -173,6 +185,7 @@ async function setup(withHome = true) {
 	// what the container is told: the mock worker plays it, this looks at what it was given
 	specs = [];
 	seen = [];
+	codeMode = undefined;
 	const inner = host.docker.runOnce;
 	host.docker.runOnce = async (spec) => {
 		specs.push(spec);
@@ -193,7 +206,19 @@ async function setup(withHome = true) {
 				world: (top.mode & 0o007) !== 0,
 			});
 		}
-		return inner(spec);
+		// the mock worker takes the code and removes it within 100 ms: look for it more often than that
+		const timer = setInterval(() => {
+			try {
+				if (job) codeMode ??= statSync(join(job, "code")).mode & 0o7777;
+			} catch {
+				// not there yet
+			}
+		}, 5);
+		try {
+			return await inner(spec);
+		} finally {
+			clearInterval(timer);
+		}
 	};
 }
 
@@ -310,6 +335,71 @@ describe("connecting with a folder for each part", () => {
 		).rejects.toThrow();
 	});
 
+	it("refuses a folder in or around a folder of the Google Photos import, at connecting and at changing", async () => {
+		const copy = nas("Pictures", "iCloud", "Google Photos");
+		takeoutFolders = [copy, nas("Takeout")];
+		// the Photos folder is the parent of the import's copy
+		await expect(icloud.connect({ ...account, drive, photos })).rejects.toThrow(
+			/Google Photos import/,
+		);
+		// the other way round: the Photos folder is inside the import's copy
+		takeoutFolders = [nas("Pictures")];
+		await expect(icloud.connect({ ...account, drive, photos })).rejects.toThrow(
+			/Google Photos import/,
+		);
+		// a share's paths are compared without regard to case
+		takeoutFolders = [nas("pictures", "icloud")];
+		await expect(icloud.connect({ ...account, drive, photos })).rejects.toThrow(
+			/Google Photos import/,
+		);
+		expect((await icloud.view()).account).toBeNull();
+		// apart from each other, it connects; a move into the import's folder is then refused too
+		takeoutFolders = [nas("Takeout")];
+		await icloud.connect({ ...account, drive, photos });
+		mkdirSync(nas("Takeout", "iCloud"), { recursive: true });
+		await expect(
+			icloud.update({
+				content,
+				immich: null,
+				drive,
+				photos: { ...photos, folder: "Takeout/iCloud" },
+			}),
+		).rejects.toThrow(/Google Photos import/);
+	});
+
+	it("refuses an old-style folder in the import's folder too", async () => {
+		mkdirSync(nas("Takeout", "old"), { recursive: true });
+		takeoutFolders = [nas("Takeout")];
+		await expect(
+			icloud.connect({
+				...account,
+				destination: { share: "nas", folder: "Takeout/old" },
+			}),
+		).rejects.toThrow(/Google Photos import/);
+	});
+
+	it("does not take the folder of a disconnected single-folder account for a new account's folder", async () => {
+		mkdirSync(nas("Pictures", "iCloud", "Drive"), { recursive: true });
+		writeFileSync(
+			nas("Pictures", "iCloud", ".neo-account"),
+			JSON.stringify(accountDigest("me@example.com")),
+		);
+		await expect(
+			icloud.connect({
+				...account,
+				content: { ...content, drive: false },
+				photos,
+			}),
+		).rejects.toThrow(/single-folder archive/);
+		// a legacy folder that has no folder of the new kind in it is still one of this account's
+		rmSync(nas("Pictures", "iCloud", "Drive"), { recursive: true });
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+		});
+	});
+
 	it("suggests Drive in the home folder and Photos on the Home share", async () => {
 		layout = { ...EMPTY_STORAGE_LAYOUT, homeShare: "nas" };
 		expect(icloud.suggestions()).toEqual({
@@ -370,6 +460,46 @@ describe("a run", () => {
 		await until(async () => (await icloud.view()).active?.code);
 		await icloud.verifyCode(jobId, "123456");
 		await ended(jobId);
+	});
+
+	it("keeps the verification code readable by the group for the login user's worker, and to neo alone otherwise", async () => {
+		await icloud.connect({ ...account, drive, photos });
+		await run();
+		// the worker is the login user, a member of the group of the work folder
+		expect(codeMode).toBe(0o640);
+		icloud.disconnect();
+		codeMode = undefined;
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+		});
+		await run();
+		// neo is the worker: as before, nobody else reads the code
+		expect(codeMode).toBe(0o600);
+	});
+
+	it("runs and tests a share-only account without the file helper, but needs it for a folder that is the login user's", async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+		});
+		homeDown = true;
+		await run();
+		const spec = specs.find((s) =>
+			s.mounts.some((m) => m.target === "/photos"),
+		);
+		expect(spec?.user).toBe(userOfProcess());
+		// the sign-in of the first run is kept: no code is asked for
+		const { jobId } = await icloud.test();
+		expect((await ended(jobId)).state).toBe("succeeded");
+		// with a folder in the home folder, the ids are needed: it does not start
+		await icloud.disconnect();
+		homeDown = false;
+		await icloud.connect({ ...account, drive, photos });
+		homeDown = true;
+		await expect(items.runNow(ICLOUD_ITEM_ID)).rejects.toThrow();
 	});
 
 	it("is neo that writes when every folder is on a share other than the Home share", async () => {

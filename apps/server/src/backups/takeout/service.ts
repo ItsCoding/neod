@@ -90,8 +90,8 @@ export interface TakeoutServiceDeps {
 	docker: Pick<DockerDriver, "containers" | "containerAction">;
 	/** The restic repository's folder, which neither folder may be in; null when there is none. */
 	repositoryDir: () => Promise<string | null>;
-	/** The iCloud archive's folder; null when iCloud is not connected. */
-	icloudPath: () => string | null;
+	/** Every folder of the iCloud archive (legacy, or Drive and Photos on a share); empty when iCloud is not connected. */
+	icloudFolders: () => string[];
 	/** `/var/lib/neo/takeout`. */
 	stateDir: string;
 	/** When the iCloud archive's last copy ended; null when there was none. */
@@ -431,12 +431,11 @@ export class TakeoutService {
 		const sameArchive =
 			old !== null &&
 			locationPath(this.d.paths.roots, old.archive) === archivePath;
-		const icloud = this.d.icloudPath();
 		// before the copy folder is looked into: a folder that holds the Takeout is "inside", not "not empty"
 		const refused = overlapRefused([
 			source.path,
 			archivePath,
-			...(icloud ? [icloud] : []),
+			...this.d.icloudFolders(),
 		]);
 		if (refused) throw new NeoError("INVALID", TAKEOUT_ERROR_TEXT[refused]);
 		const archive = await checkArchive(
@@ -506,11 +505,10 @@ export class TakeoutService {
 			settings.archive,
 			settings.archiveId,
 		).catch(invalid);
-		const icloud = this.d.icloudPath();
 		const refused = overlapRefused([
 			source.path,
 			archive.path,
-			...(icloud ? [icloud] : []),
+			...this.d.icloudFolders(),
 		]);
 		if (refused) throw new NeoError("INVALID", TAKEOUT_ERROR_TEXT[refused]);
 		return this.exclusive(async () => {

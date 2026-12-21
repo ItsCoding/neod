@@ -61,14 +61,15 @@ export type ICloudTarget = z.infer<typeof ICloudTarget>;
 /** The two parts that have a folder of their own. */
 export type ICloudPart = "drive" | "photos";
 
-/** Folders of one place that lie in one another (or are the same). */
+/**
+ * Folders of one place that lie in one another (or are the same). Without regard to case, as the server's `overlaps` does: a share
+ * (SMB, NFS from a Mac) can be case-insensitive, and refusing `Pictures` next to `pictures/iCloud` on one that is not is the safe side.
+ */
 export function targetsOverlap(a: ICloudTarget, b: ICloudTarget): boolean {
 	if (a.place !== b.place || a.share !== b.share) return false;
-	return (
-		a.folder === b.folder ||
-		a.folder.startsWith(`${b.folder}/`) ||
-		b.folder.startsWith(`${a.folder}/`)
-	);
+	const x = a.folder.toLowerCase();
+	const y = b.folder.toLowerCase();
+	return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 }
 
 export const ICloudContent = z
@@ -214,6 +215,18 @@ export function suggestTargets(l: StorageLayout): {
 	};
 }
 
+/** Whether a folder is the login user's (the home folder, or a folder on the Home share): then the worker is the login user. */
+export function runsAsLogin(
+	t: { drive: ICloudTarget | null; photos: ICloudTarget | null },
+	l: StorageLayout,
+): boolean {
+	return [t.drive, t.photos].some(
+		(x) =>
+			x !== null &&
+			(x.place === "home" || (x.share !== null && x.share === l.homeShare)),
+	);
+}
+
 /**
  * Who the worker's container runs as. Files in the login user's home folder (and on the Home share) must belong to the login user,
  * so the container is that user, plus the group `neo-stacks` so that it can write its sign-in into the job folder, which stays neo's
@@ -228,12 +241,7 @@ export function workerUser(
 		stacksGid: number;
 	},
 ): { user: string; groupAdd: number[] } {
-	const asLogin = [t.drive, t.photos].some(
-		(x) =>
-			x !== null &&
-			(x.place === "home" || (x.share !== null && x.share === l.homeShare)),
-	);
-	if (!asLogin) return { user: ids.neo, groupAdd: [] };
+	if (!runsAsLogin(t, l)) return { user: ids.neo, groupAdd: [] };
 	const ok = (n: number) => Number.isInteger(n) && n > 0 && n < 2 ** 31;
 	if (!ok(ids.login.uid) || !ok(ids.login.gid) || !ok(ids.stacksGid))
 		throw new RangeError("The worker never runs as root or as an unknown id");

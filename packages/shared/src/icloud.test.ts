@@ -285,6 +285,42 @@ describe("separate folders for Drive and Photos", () => {
 			).toBe(false);
 	});
 
+	it("compares the folders of one share without regard to case", () => {
+		for (const input of [
+			{
+				...base,
+				content: both,
+				drive: { ...photos, folder: "Pictures" },
+				photos,
+			},
+			{
+				...base,
+				content: both,
+				drive: { ...photos, folder: "pictures/ICLOUD" },
+				photos,
+			},
+			{
+				...base,
+				content: both,
+				drive: { ...photos, folder: "pictures" },
+				photos,
+			},
+		])
+			expect(
+				ICloudConnectInput.safeParse(input).success,
+				JSON.stringify(input),
+			).toBe(false);
+		// two folders that really differ are fine, also in different shares or places
+		expect(
+			ICloudConnectInput.safeParse({
+				...base,
+				content: both,
+				drive: { ...photos, folder: "Pictures2" },
+				photos,
+			}).success,
+		).toBe(true);
+	});
+
 	it("refuses a stored row that is not a consistent choice", () => {
 		const row = { email: "me@example.com", content, immich: null };
 		expect(resolveICloudSettings(ICloudSettings.parse(row))).toBeNull();

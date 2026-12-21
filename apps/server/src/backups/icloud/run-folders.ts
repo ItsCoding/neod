@@ -4,6 +4,7 @@ import {
 	type ICloudAccountConfig,
 	type ICloudPart,
 	icloudReserve,
+	runsAsLogin,
 	type StorageLayout,
 	workerUser,
 } from "@neo/shared";
@@ -121,7 +122,14 @@ export async function planRun(
 			paths.push(found.path);
 		}
 	}
-	const login = d.paths.home ? await d.paths.home.targets.home() : null;
+	// the file helper is asked for the login user's ids only when a folder is the login user's: a run with folders on other shares
+	// does not need it (and goes on when it is down)
+	const asLogin = runsAsLogin(
+		{ drive: settings.drive, photos: settings.photos },
+		d.layout(),
+	);
+	const login =
+		asLogin && d.paths.home ? await d.paths.home.targets.home() : null;
 	try {
 		const who = workerUser(
 			{ drive: settings.drive, photos: settings.photos },

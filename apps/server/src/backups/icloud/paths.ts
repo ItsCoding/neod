@@ -14,6 +14,7 @@ import { join } from "node:path";
 import {
 	ICLOUD_ERROR_TEXT,
 	ICLOUD_LOCAL_ROOT,
+	type ICloudAccountConfig,
 	type ICloudDestination,
 	type ICloudDisk,
 	type ICloudErrorCode,
@@ -58,8 +59,36 @@ export const rootOf = (roots: ICloudRoots, d: { share: string | null }) =>
 export const destinationPath = (roots: ICloudRoots, d: ICloudDestination) =>
 	join(rootOf(roots, d), d.folder);
 
-export const overlaps = (a: string, b: string): boolean =>
-	a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+/**
+ * Two folders that are the same or lie in one another. Compared without regard to case: an SMB or NFS share (and a Mac's disk behind
+ * it) can be case-insensitive, and then `Pictures` and `pictures/iCloud` are one tree. On a case-sensitive file system this refuses
+ * two folders that differ only in case, which is the safe side for a check whose answer is "keep them apart". Every share path is
+ * compared this way, on both sides of the check (iCloud, Takeout, the backup repository).
+ */
+export const overlaps = (a: string, b: string): boolean => {
+	const x = a.toLowerCase();
+	const y = b.toLowerCase();
+	return x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
+};
+
+/**
+ * Every folder of the account that another feature must keep out of: the legacy folder, and each folder for Drive or Photos that is
+ * on `/srv/icloud` or a share. A folder in the login user's home folder is left out on purpose: it lies below `/home`, where no
+ * other folder of neod is (Takeout's are `/srv/takeout` and the shares), so nothing can overlap it, and a job process cannot look
+ * into the home folder to name it.
+ */
+export function icloudFolders(
+	roots: ICloudRoots,
+	settings: Pick<ICloudAccountConfig, "legacy" | "drive" | "photos"> | null,
+): string[] {
+	if (!settings) return [];
+	const out: string[] = [];
+	if (settings.legacy) out.push(destinationPath(roots, settings.legacy));
+	for (const target of [settings.drive, settings.photos])
+		if (target?.place === "share")
+			out.push(join(roots.shares, target.share ?? "", target.folder));
+	return out;
+}
 
 /** The same as `digest` of the worker's `archive.py`: who the archive belongs to, without saying the address. */
 export const accountDigest = (email: string): string =>
@@ -69,6 +98,9 @@ const MARKER = ".neo-account";
 /** The marker of a folder that holds one part (Drive or Photos): the legacy one is still read. */
 const PART_MARKER = join(".neo", "account");
 const CONTENT = ["Photos", "Hidden", "Shared Albums", "Drive", ".neo"];
+const isLegacyLevel = (name: string) => name === "Drive" || name === "Photos";
+const LEGACY_FOLDER_TEXT =
+	"That folder holds the single-folder archive of this account (it has Drive or Photos folders of its own). Choose an empty folder.";
 const SYSTEM = new Set(["lost+found", "#recycle", "@eaDir", ".Trash-1000"]);
 const SHARE_TYPES = new Set(["nfs", "nfs4", "cifs", "smb3"]);
 const MS = 8000;
@@ -192,10 +224,18 @@ export async function checkArchive(
 					throw error;
 				},
 			);
-		const marker =
-			part === undefined
-				? await read(MARKER)
-				: ((await read(PART_MARKER)) ?? (await read(MARKER)));
+		let marker: string | null;
+		if (part === undefined) marker = await read(MARKER);
+		else {
+			marker = await read(PART_MARKER);
+			if (marker === null) {
+				marker = await read(MARKER);
+				// the folder of a legacy account (also a disconnected one) holds `Drive/` and `Photos/` of its own: a new account would
+				// write beside them and copy everything twice
+				if (marker !== null && (await readdir(real)).some(isLegacyLevel))
+					throw new ICloudError("archive_not_empty", LEGACY_FOLDER_TEXT);
+			}
+		}
 		if (marker !== null) {
 			if (marker.trim() !== JSON.stringify(accountDigest(account.email)))
 				throw new ICloudError("archive_account");
@@ -391,11 +431,15 @@ export async function checkTarget(
 			throw new ICloudError("filesystem", "That folder does not exist.");
 		const names = (await home.files.list(place.path)).entries;
 		const has = (name: string) => names.some((e) => e.name === name);
-		let marked = has(MARKER);
-		if (!marked && has(".neo"))
-			marked = (await home.files.list(join(place.path, ".neo"))).entries.some(
+		const own =
+			has(".neo") &&
+			(await home.files.list(join(place.path, ".neo"))).entries.some(
 				(e) => e.name === "account",
 			);
+		// a legacy folder with `Drive/` or `Photos/` of its own is not a place for a new account (see `checkArchive`)
+		if (!own && has(MARKER) && names.some((e) => isLegacyLevel(e.name)))
+			throw new ICloudError("archive_not_empty", LEGACY_FOLDER_TEXT);
+		const marked = own || has(MARKER);
 		if (!marked && account.initialised)
 			throw new ICloudError("archive_missing");
 		if (!marked) {

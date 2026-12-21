@@ -1264,6 +1264,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				? {
 						mock: {
 							localRoot: process.env.NEO_ICLOUD_ROOT,
+							takeoutLocalRoot: process.env.NEO_TAKEOUT_ROOT,
 							homeRoot: process.env.NEO_MOCK_FILES_DIR,
 						},
 					}
