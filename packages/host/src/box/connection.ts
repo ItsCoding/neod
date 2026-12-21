@@ -135,6 +135,7 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 	private readonly sessions = new Set<BoxSession>();
 	private stopped = true;
 	private everOnline = false;
+	private seenMachineId: string | null = null;
 	private attempt = 0;
 	private timer: ReturnType<typeof setTimeout> | undefined;
 	private running: Promise<void> = Promise.resolve();
@@ -166,6 +167,11 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 
 	get state(): Readonly<BoxState> {
 		return this.current;
+	}
+
+	/** The machine id hash the box said in its last hello (null before the first). It is no secret, but the agent never sends the id itself. */
+	get machineId(): string | null {
+		return this.seenMachineId;
 	}
 
 	onState(callback: (state: BoxState) => void): () => void {
@@ -540,6 +546,7 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 			return;
 		}
 		const first = !this.everOnline;
+		this.seenMachineId = opened.hello.machineId;
 		this.everOnline = true;
 		const control: Control = {
 			opened,

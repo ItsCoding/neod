@@ -220,6 +220,7 @@ describe("connecting", () => {
 		const connection = connect();
 		const links: string[] = [];
 		connection.onState((s) => links.push(s.link));
+		expect(connection.machineId).toBeNull();
 		expect(connection.state.link).toBe("offline");
 		connection.start();
 		await until(connection, (l) => l === "online");
@@ -227,6 +228,7 @@ describe("connecting", () => {
 		expect(connection.state.release).toBe("1.0.0");
 		expect(connection.state.reason).toBeNull();
 		expect(connection.state.since).toBeGreaterThan(0);
+		expect(connection.machineId).toBe("0123456789abcdef0123456789abcdef");
 	});
 
 	test("a call before start, and after stop, fails at once as offline", async () => {
