@@ -78,6 +78,28 @@ export function runAsync(
 	});
 }
 
+/**
+ * Copies the content of a folder of this machine to `remote` inside the target, which must exist. A tar through `docker exec`,
+ * not `docker cp`: cp does not see the target's tmpfs mounts, and /tmp is one. A Linux host's temp folder is /tmp; a Mac's is
+ * under /var/folders, which is not a mount, so a cp of a temp folder to the same path worked there only.
+ */
+export function copyDirInto(local: string, remote: string): void {
+	const archive = spawnSync("tar", ["-C", local, "-cf", "-", "."], {
+		// COPYFILE_DISABLE keeps macOS's tar from adding `._` files
+		env: { ...process.env, COPYFILE_DISABLE: "1" },
+		maxBuffer: 256 * 1024 * 1024,
+	});
+	if (archive.status !== 0)
+		throw new Error(`tar of ${local} failed: ${archive.stderr}`);
+	const unpack = spawnSync(
+		"docker",
+		["exec", "-i", container, "tar", "-xf", "-", "-C", remote],
+		{ input: archive.stdout, encoding: "utf8" },
+	);
+	if (unpack.status !== 0)
+		throw new Error(`unpacking into ${remote} failed: ${unpack.stderr}`);
+}
+
 /** A command that must succeed; returns stdout. */
 export function ok(args: string[], user?: string): string {
 	const r = run(args, user);

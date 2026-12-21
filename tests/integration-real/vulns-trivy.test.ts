@@ -24,7 +24,14 @@ import {
 	type HostExec,
 } from "../../packages/host/src/index.js";
 import { stageRelease } from "./docker-install.js";
-import { container, ok, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	copyDirInto,
+	ok,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 
 // Trivy (Maintenance M2) against the real binary on the dev target, run the way neo runs it: as the `neo` account, offline,
 // with the folder of rootfs.ts. The stage installs the pinned release (and checks its digest), the database is the real one.
@@ -87,18 +94,7 @@ const inTarget: HostExec = async (file, args, opts) => {
 
 function mirrorIn(dir: string) {
 	ok(["mkdir", "-p", dir]);
-	// tar through `docker exec`, not `docker cp`: cp does not see the target's tmpfs mounts (the target has /tmp as one), and on a
-	// Linux host the temp folder IS /tmp (on macOS it is under /var/folders, which is not a mount). COPYFILE_DISABLE keeps
-	// macOS's tar from adding `._` files.
-	const archive = execFileSync("tar", ["-C", dir, "-cf", "-", "."], {
-		env: { ...process.env, COPYFILE_DISABLE: "1" },
-		maxBuffer: 256 * 1024 * 1024,
-	});
-	execFileSync(
-		"docker",
-		["exec", "-i", container, "tar", "-xf", "-", "-C", dir],
-		{ input: archive, maxBuffer: 16 * 1024 * 1024 },
-	);
+	copyDirInto(dir, dir);
 	ok(["chown", "-R", "neo:neo", dir]);
 }
 
