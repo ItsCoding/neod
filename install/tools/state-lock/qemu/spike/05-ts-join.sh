@@ -8,6 +8,8 @@ name="${2:-neo-host}"
 grep -q neo-headscale /etc/hosts || echo '10.0.2.2 neo-headscale' >>/etc/hosts
 install -m 0644 /home/user/neo-test-ca.pem /usr/local/share/ca-certificates/neo-test-ca.crt
 update-ca-certificates 2>&1 | tail -1
+# no uploads to Tailscale's log service from a test node (tailscaled.service reads /etc/default/tailscaled)
+grep -q "^TS_NO_LOGS_NO_SUPPORT=true" /etc/default/tailscaled 2>/dev/null || echo "TS_NO_LOGS_NO_SUPPORT=true" >>/etc/default/tailscaled
 systemctl stop tailscaled || true
 rm -f /var/lib/tailscale/tailscaled.state
 systemctl enable --now tailscaled

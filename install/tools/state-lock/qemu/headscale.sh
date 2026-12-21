@@ -189,11 +189,11 @@ client_up() {
 	docker rm -f "$CLIENT" >/dev/null 2>&1 || true
 	local key
 	key="$(authkey --tag tag:neod-test)"
-	# the key goes into the container's environment (a throw-away key of a throw-away server), never onto a command line of the Mac's ps list
+	# the key is an argument of docker run (visible in ps and docker inspect while the container exists): a throw-away key (24 h) of a throw-away server
 	docker run -d --name "$CLIENT" --network "$NET" --hostname neod-test-client \
 		--cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun \
 		-v "$HSD/tls/ca.pem:/neo-test-ca.pem:ro" -e SSL_CERT_FILE=/neo-test-ca.pem \
-		-e "TS_AUTHKEY=$key" -e "TS_EXTRA_ARGS=--login-server=https://$HS:$PORT" -e TS_USERSPACE=false -e TS_STATE_DIR=/var/lib/tailscale -e TS_HOSTNAME=neod-test-client \
+		-e "TS_AUTHKEY=$key" -e "TS_EXTRA_ARGS=--login-server=https://$HS:$PORT" -e TS_USERSPACE=false -e TS_NO_LOGS_NO_SUPPORT=true -e TS_STATE_DIR=/var/lib/tailscale -e TS_HOSTNAME=neod-test-client \
 		"$TAILSCALE_IMAGE" >/dev/null
 	local t=0
 	until docker exec "$CLIENT" tailscale ip -4 >/dev/null 2>&1; do

@@ -511,6 +511,8 @@ describe("headscale.sh runs the control server and a test client from pinned ima
 		const runs = r.calls.filter((c) => c.startsWith("run "));
 		expect(runs).toHaveLength(1);
 		expect(runs[0]).toMatch(/tailscale\/tailscale@sha256:[0-9a-f]{64}$/);
+		// a test node never uploads logs to Tailscale's log service
+		expect(runs[0]).toContain("-e TS_NO_LOGS_NO_SUPPORT=true");
 		expect(r.calls.some((c) => c.includes("--tags tag:neod-test"))).toBe(true);
 	});
 
