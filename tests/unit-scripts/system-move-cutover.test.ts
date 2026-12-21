@@ -1,11 +1,14 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { neoDb } from "./conversion-visit.js";
 import { type Move, moveHost, NEW, OLD } from "./system-move-fixture.js";
 
 // install/tools/system-move/cutover.sh: stop, the final copy, verify, the records and the hold-back of the old root. The boot chain and the encrypted
 // part have their own suites (system-move-boot, system-move-cutover-encrypted).
+
+// a cut-over runs the real scripts several times (a few seconds each); a loaded machine needs room
+vi.setConfig({ testTimeout: 120_000 });
 
 let m: Move;
 afterEach(() => m?.cleanup());

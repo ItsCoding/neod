@@ -41,6 +41,7 @@ move_root_partition() {
 move_need_new_disk() { # record
 	local disk part want got
 	disk="$(move_root_disk 2>/dev/null || true)"
+	# shellcheck disable=SC2015
 	[ -n "$disk" ] && move_disk_matches "$disk" "$1" target ||
 		conv_die "the disk that / is on (${disk:-unknown}) is not the new disk of the record (serial $(move_record_get "$1" target.serial || true)). Nothing was changed."
 	part="$(move_root_partition || true)"
@@ -110,6 +111,7 @@ cmd_finish() {
 	if [ "$AFTER_MODE" = encrypted ]; then
 		conv_say "step 2: the unlock environment"
 		neo-preboot check || conv_die "neo-preboot check found problems (above). Nothing was changed."
+		# shellcheck disable=SC2015
 		[ -e "$(mp /run/neo-preboot/opened)" ] && cat "$(mp /run/neo-preboot/opened)" >/dev/null 2>&1 ||
 			conv_die "/run/neo-preboot/opened is missing: this boot was not unlocked by the unlock environment (a manual open does not prove it works). Reboot, unlock at the page, and run finish again. Nothing was changed."
 	fi

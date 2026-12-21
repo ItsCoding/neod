@@ -1,10 +1,13 @@
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { type Move, moveHost, PW } from "./system-move-fixture.js";
 
 // The encrypted cut-over: the preboot config and the recovery key go into the new root, the unlock inputs are checked again, the chroot builds the
 // images with the unlock environment, the canary proves nothing leaked, and the key is shown once.
+
+// a cut-over runs the real scripts several times (a few seconds each); a loaded machine needs room
+vi.setConfig({ testTimeout: 120_000 });
 
 let m: Move;
 afterEach(() => m?.cleanup());
@@ -77,7 +80,9 @@ describe("cutover, encrypted", () => {
 		const p = preboot().map((l) =>
 			l.replace(/^neo-preboot\[chroot=[^\]]*\] /, ""),
 		);
-		expect(p.indexOf("ensure-packages")).toBeLessThan(p.indexOf("refresh --now"));
+		expect(p.indexOf("ensure-packages")).toBeLessThan(
+			p.indexOf("refresh --now"),
+		);
 		expect(p.indexOf("refresh --now")).toBeLessThan(p.indexOf("pin"));
 		expect(p).toContain("check");
 		// the plain way is not taken

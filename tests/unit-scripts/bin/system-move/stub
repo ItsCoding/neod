@@ -347,7 +347,7 @@ shred)
 	;;
 rsync)
 	# rsync <flags> [--include=P|--exclude=P ...] -- src dst, like rsync -a. -n --itemize-changes lists the differences and copies nothing.
-	delete=0 dry=0 filesfrom= rules=() args=()
+	delete=0 dry=0 filesfrom='' rules=() args=()
 	for a in "$@"; do
 		case "$a" in
 		--delete) delete=1 ;;

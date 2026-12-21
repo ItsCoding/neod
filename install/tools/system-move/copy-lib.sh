@@ -28,6 +28,7 @@ move_load_layout() {
 	L_ROOT_PARTUUID="$(conv_env_get "$f" ROOT_PARTUUID)"
 	L_TAILSCALE="$(conv_env_get "$f" TAILSCALE)"
 	case "$L_MODE" in encrypted | plain) ;; *) conv_die "$f names the mode '$L_MODE'." ;; esac
+	# shellcheck disable=SC2015
 	conv_device_name_ok "$L_ESP_PART" && conv_device_name_ok "$L_BOOT_PART" && conv_device_name_ok "$L_ROOT_PART" ||
 		conv_die "$f names a device that is not a Linux partition."
 }

@@ -53,6 +53,7 @@ move_recreate_swapfile() { # newroot
 			conv_warn "the fstab names the swap file $sw but there is none: no swap file is made"
 			continue
 		fi
+		# shellcheck disable=SC2012
 		size="$(ls -ln "$old" | awk '{ print $5 }')"
 		[[ "$size" =~ ^[0-9]+$ ]] || conv_die "cannot read the size of $sw."
 		new="$root$sw"
@@ -148,6 +149,7 @@ move_boot_checks() { # newroot old_root_uuid
 		chroot "$root" neo-preboot check >/dev/null 2>&1 || bad="$bad
   neo-preboot check fails in the new root (the image lacks a piece of the unlock environment, or carries a forbidden file)"
 	else
+		# shellcheck disable=SC2012
 		img="$(ls -1 "$root"/boot/initrd.img-* 2>/dev/null | sort -V | tail -n 1 || true)"
 		if [ -z "$img" ] || ! lsinitramfs "$img" 2>/dev/null | grep -q nvme; then bad="$bad
   the initramfs of the new root has no nvme driver"; fi

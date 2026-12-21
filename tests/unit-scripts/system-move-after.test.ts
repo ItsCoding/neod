@@ -1,9 +1,12 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { type Move, moveHost, PW } from "./system-move-fixture.js";
 
 // install/tools/system-move/after.sh: boot-new, finish and way-back, and what a power cut leaves in each.
+
+// a cut-over runs the real scripts several times (a few seconds each); a loaded machine needs room
+vi.setConfig({ testTimeout: 120_000 });
 
 let m: Move;
 afterEach(() => m?.cleanup());

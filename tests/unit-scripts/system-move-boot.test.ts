@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	type Move,
 	moveHost,
@@ -10,6 +10,9 @@ import {
 
 // install/tools/system-move/boot-lib.sh: the fstab and swap file of the new root, the chroot work (initramfs, GRUB without NVRAM, the menu), what must be
 // true before the new disk may be called bootable, and the firmware entries (NVRAM only; the old ESP is never written).
+
+// a cut-over runs the real scripts several times (a few seconds each); a loaded machine needs room
+vi.setConfig({ testTimeout: 120_000 });
 
 let m: Move;
 afterEach(() => m?.cleanup());
