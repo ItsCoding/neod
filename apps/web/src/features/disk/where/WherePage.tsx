@@ -2,6 +2,7 @@ import {
 	BoxFolder,
 	type StorageKind,
 	type StorageLayout,
+	shareLabel,
 	type UsedFolder,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
@@ -18,7 +19,12 @@ import { errorText, timeAgo } from "@/features/settings/format";
 import { copyText } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
 import { DiskPage } from "../DiskPage";
-import { LAYOUT_KEY, useLayout, WHERE_KEY } from "../storage/queries";
+import {
+	LAYOUT_KEY,
+	useLayout,
+	useMounts,
+	WHERE_KEY,
+} from "../storage/queries";
 import {
 	BACKED_UP_TEXT,
 	FIXED_TEXT,
@@ -35,6 +41,8 @@ import { useBoxFolderState, useWhere } from "./queries";
 export function WherePage() {
 	const layout = useLayout();
 	const where = useWhere();
+	const mounts = useMounts();
+	const shares = mounts.data?.map((mount) => mount.spec.name) ?? [];
 	return (
 		<DiskPage current="where">
 			<section aria-label="Where things are" className="stack-16">
@@ -51,7 +59,11 @@ export function WherePage() {
 				) : (
 					<>
 						<BoxFolderCard layout={layout.data} />
-						<WhereTables layout={layout.data} folders={where.data} />
+						<WhereTables
+							layout={layout.data}
+							folders={where.data}
+							shares={shares}
+						/>
 					</>
 				)}
 			</section>
@@ -59,13 +71,13 @@ export function WherePage() {
 	);
 }
 
-function WhereTables({
-	layout,
-	folders,
-}: {
+type Names = {
 	layout: StorageLayout;
-	folders: UsedFolder[];
-}) {
+	/** The names of the NAS shares: a folder that is a Home share's root is shown by its display name. */
+	shares: readonly string[];
+};
+
+function WhereTables({ folders, ...names }: Names & { folders: UsedFolder[] }) {
 	if (folders.length === 0)
 		return (
 			<Empty
@@ -78,12 +90,7 @@ function WhereTables({
 	return (
 		<>
 			{KIND_ORDER.map((kind) => (
-				<KindTable
-					key={kind}
-					kind={kind}
-					folders={groups[kind]}
-					layout={layout}
-				/>
+				<KindTable key={kind} kind={kind} folders={groups[kind]} {...names} />
 			))}
 		</>
 	);
@@ -92,12 +99,8 @@ function WhereTables({
 function KindTable({
 	kind,
 	folders,
-	layout,
-}: {
-	kind: StorageKind;
-	folders: UsedFolder[];
-	layout: StorageLayout;
-}) {
+	...names
+}: Names & { kind: StorageKind; folders: UsedFolder[] }) {
 	const heading = `where-${kind}`;
 	return (
 		<section aria-labelledby={heading} className="stack-8">
@@ -108,41 +111,37 @@ function KindTable({
 			{folders.length === 0 ? (
 				<p className="dim t12">Nothing of this kind yet.</p>
 			) : (
-				<table className="dsk-table">
-					<thead>
-						<tr>
-							<th scope="col">Name</th>
-							<th scope="col">Path</th>
-							<th scope="col">Size</th>
-							<th scope="col">What it is for</th>
-							<th scope="col">Used by</th>
-							<th scope="col">In the backup</th>
-						</tr>
-					</thead>
-					<tbody>
-						{folders.map((folder) => (
-							<FolderRow key={folder.path} folder={folder} layout={layout} />
-						))}
-					</tbody>
-				</table>
+				<div className="dsk-where-scroll">
+					<table className="dsk-table dsk-where-table">
+						<thead>
+							<tr>
+								<th scope="col">Name</th>
+								<th scope="col">Path</th>
+								<th scope="col">Size</th>
+								<th scope="col">What it is for</th>
+								<th scope="col">Used by</th>
+								<th scope="col">In the backup</th>
+							</tr>
+						</thead>
+						<tbody>
+							{folders.map((folder) => (
+								<FolderRow key={folder.path} folder={folder} {...names} />
+							))}
+						</tbody>
+					</table>
+				</div>
 			)}
 		</section>
 	);
 }
 
-function FolderRow({
-	folder,
-	layout,
-}: {
-	folder: UsedFolder;
-	layout: StorageLayout;
-}) {
+function FolderRow({ folder, ...names }: Names & { folder: UsedFolder }) {
 	const [copied, setCopied] = useState(false);
 	return (
 		<tr>
 			<td>
 				<span className="row g8 wrap-f">
-					<span>{folderName(folder.path, layout)}</span>
+					<span>{folderName(folder, names.layout, names.shares)}</span>
 					{folder.fixed ? (
 						<Badge kind="outline" sq>
 							Fixed place
@@ -238,7 +237,9 @@ function BoxFolderCard({ layout }: { layout: StorageLayout }) {
 	return (
 		<Card
 			title="Folder of this box on neod's share"
-			subtitle={share === null ? undefined : `${share} · ${current}`}
+			subtitle={
+				share === null ? undefined : `${shareLabel(layout, share)} · ${current}`
+			}
 		>
 			<Field
 				label="Folder name"

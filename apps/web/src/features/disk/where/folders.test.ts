@@ -23,17 +23,23 @@ const folder = (over: Partial<UsedFolder>): UsedFolder => ({
 });
 
 describe("folderName", () => {
-	it("shows a share folder with the display name of its share", () => {
-		expect(folderName("/mnt/neo/nas/nuc/backups", layout)).toBe(
-			"neo/nuc/backups",
-		);
-		expect(folderName("/mnt/neo/private", layout)).toBe("Personal");
+	const shares = ["nas", "private", "movies"];
+	const at = (path: string, kind: UsedFolder["kind"] = "neod") =>
+		folderName(folder({ path, kind }), layout, shares);
+
+	it("names a folder by its last part", () => {
+		expect(at("/var/lib/neo")).toBe("neo");
+		expect(at("/mnt/neo/nas/nuc/backups")).toBe("backups");
+		expect(at("/srv/stacks/kiwix/", "apps")).toBe("kiwix");
 	});
 
-	it("names any other folder by its last part", () => {
-		expect(folderName("/var/lib/neo", layout)).toBe("neo");
-		expect(folderName("/srv/stacks/kiwix/", layout)).toBe("kiwix");
-		expect(folderName("/mnt/neo/movies/films", layout)).toBe("movies/films");
+	it("names the Home share's root by the display name of its share", () => {
+		expect(at("/mnt/neo/private", "yours")).toBe("Personal");
+		expect(at("/mnt/neo/movies", "yours")).toBe("movies");
+	});
+
+	it("does not take a stack folder named like a share for the share", () => {
+		expect(at("/srv/stacks/private", "apps")).toBe("private");
 	});
 });
 
