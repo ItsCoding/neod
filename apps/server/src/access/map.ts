@@ -106,6 +106,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["backups", "settings"],
 	["notifications", "settings"],
 	["storage", "settings"],
+	// Settings > Boxes: the second servers of this panel (adding, removing, rebooting and switching off are critical calls)
+	["boxes", "settings"],
 	["statelock", "settings"],
 	// the owner's list of plugin commands the chat view may run in Claude Code (Settings, with the critical confirmation)
 	["claudeBridge", "settings"],
@@ -293,6 +295,8 @@ const ROUTES: ReadonlyArray<readonly [RegExp, AppId | "open" | "outside"]> = [
 	[/^\/mcp(\/|$)/, "open"],
 	[/^\/hooks(\/|$)/, "outside"],
 	[/^\/api\/drop\/inbox(\/|$)/, "outside"],
+	// the setup script of a new box, its release and its ready message: the adoption id and a proof are their own credential
+	[/^\/api\/boxes\/setup(\/|$)/, "outside"],
 	[/^\/api\/drop(\/|$)/, "drop"],
 	[/^\/api\/files(\/|$)/, "files"],
 	// the one-time downloads of files of a backup: the Backups app is part of Settings

@@ -146,6 +146,11 @@ describe("appOfProcedure", () => {
 			["speedtest.run", "network"],
 			["lan.devices", "network"],
 			["lan.wake", "network"],
+			// Settings > Boxes
+			["boxes.list", "settings"],
+			["boxes.addStart", "settings"],
+			["boxes.remove", "settings"],
+			["boxes.reboot", "settings"],
 			["lan.setPosition", "network"],
 			["attention.list", "activity"],
 			["network.status", "publishing"],
@@ -500,6 +505,10 @@ describe("appOfRoute", () => {
 			["POST", "/api/drop/inbox", "outside"],
 			["POST", "/api/drop/inbox/x", "outside"],
 			["POST", "/hooks/git/abc", "outside"],
+			// the setup of a new box: the adoption id and a proof are its own credential
+			["GET", "/api/boxes/setup/box-0a1b2c3d/script", "outside"],
+			["GET", "/api/boxes/setup/box-0a1b2c3d/release", "outside"],
+			["POST", "/api/boxes/setup/box-0a1b2c3d/ready", "outside"],
 			// The web app itself.
 			["GET", "/", "open"],
 			["GET", "/assets/index-abc.js", "open"],
