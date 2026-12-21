@@ -399,6 +399,7 @@ describe("rollback", () => {
 		for (const name of ["root", "state/backups", "systemd"])
 			mkdirSync(p(name), { recursive: true });
 		writeFileSync(p("neo.env"), "NEO_PORT=8080\nNEO_BIND=127.0.0.1\n");
+		writeFileSync(p("test-only"), "neo-update-test-only\n");
 		return spawnSync(
 			"bash",
 			[join(install, "update", "rollback.sh"), RUN, releaseName, "no-db"],
@@ -407,6 +408,7 @@ describe("rollback", () => {
 				env: {
 					PATH: `${b}:/usr/bin:/bin:/usr/sbin:/sbin`,
 					HOME: dir,
+					NEO_UPDATE_TEST_MARKER: p("test-only"),
 					NEO_UPDATE_ROOT: p("root"),
 					NEO_UPDATE_OPT: p("opt"),
 					NEO_UPDATE_STATE: p("state"),

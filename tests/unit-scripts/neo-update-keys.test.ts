@@ -53,6 +53,36 @@ function keysCopy(name: string) {
 	return p(name);
 }
 
+describe("test-only overrides (install/update/lib.sh and keys.sh)", () => {
+	const show = (file: string, extra: Record<string, string> = {}) =>
+		bash(
+			`. '${join(dirOfScripts, file)}'; printf '%s|%s|%s' "\${NEO_UPDATE_ROOT:-}" "\${NEO_UPDATE_ROOT_UID:-}" "\${NEO_UPDATE_HOST_KEYS:-}"`,
+			{ NEO_UPDATE_HOST_KEYS: "/elsewhere/keys", ...extra },
+		).stdout;
+
+	test("are honoured while the marker file is there", () => {
+		for (const file of ["lib.sh", "keys.sh"])
+			expect(show(file)).toBe(
+				`${p("root")}|${process.getuid?.() ?? 0}|/elsewhere/keys`,
+			);
+	});
+
+	test.each([
+		["no marker variable", ""],
+		["a marker that does not exist", "/nonexistent"],
+		["a marker with other content", "OTHER"],
+	])("are dropped with %s", (_, marker) => {
+		if (marker === "OTHER")
+			writeFileSync(p("other-marker"), "something else\n");
+		const extra = {
+			NEO_UPDATE_TEST_MARKER: marker === "OTHER" ? p("other-marker") : marker,
+		};
+		// lib.sh falls back to the production path; keys.sh has no path of its own, so the variables are simply gone
+		expect(show("lib.sh", extra)).toBe("/var/lib/neo-update||");
+		expect(show("keys.sh", extra)).toBe("||");
+	});
+});
+
 describe("update_key_id", () => {
 	test("gives the id minisign shows, for the owner's shipped keys and for a generated key", () => {
 		expect(

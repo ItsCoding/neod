@@ -82,6 +82,8 @@ export function env(
 	return {
 		PATH: `${p("bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
 		HOME: dir,
+		// the scripts honour the NEO_UPDATE_* overrides below only with this marker (see install/update/lib.sh)
+		NEO_UPDATE_TEST_MARKER: p("test-only"),
 		NEO_UPDATE_ROOT: p("root"),
 		NEO_UPDATE_OPT: p("opt"),
 		NEO_UPDATE_STATE: p("state"),
@@ -118,6 +120,7 @@ export function setup() {
 	for (const name of ["root", "opt/releases", "state/backups", "systemd"])
 		mkdirSync(p(name), { recursive: true });
 	writeFileSync(p("neo.env"), "NEO_PORT=8080\nNEO_BIND=127.0.0.1\n");
+	writeFileSync(p("test-only"), "neo-update-test-only\n");
 	fakeBin();
 }
 export const teardown = () => rmSync(dir, { recursive: true, force: true });

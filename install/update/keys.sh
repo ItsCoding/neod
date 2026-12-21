@@ -4,6 +4,12 @@
 # tests); self-contained (no lib.sh). Nothing here reads a key's secret half or creates a key: a key reaches the host only through a
 # release that an earlier key signed.
 
+# Test-only overrides: dropped unless NEO_UPDATE_TEST_MARKER names a file with the line below (see lib.sh; keep the four lines equal).
+if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
+	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
+		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
+fi
+
 # update_key_id <file>: the key id of a public key file as minisign shows it (the 8 id bytes reversed, 16 upper-case hex
 # characters). Fails for anything that is not a two-line, SLH-DSA ("SL"), 42-byte key file of at most 1 KiB.
 update_key_id() {

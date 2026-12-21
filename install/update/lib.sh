@@ -1,7 +1,14 @@
 # shellcheck shell=bash disable=SC2034
 # Shared by run.sh and rollback.sh (the scripts of neo's self-update, installed to /usr/local/lib/neo/update by stage 78).
 # Sourced, never run. Every path can be moved by an environment variable so the tests can run the scripts against a temporary
-# tree; the unit that starts them (neo-update, made by the root helper) sets none of them.
+# tree, but ONLY while NEO_UPDATE_TEST_MARKER names a file whose content is the line below (the unit tests make one in their
+# temporary folder; no host has one). Anywhere else (a root shell with a leftover variable, `sudo -E neo update ...`) the
+# variables are dropped before they are read, so they cannot move a path or weaken an ownership check. The same four lines open
+# keys.sh and stage 78: keep them equal.
+if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
+	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
+		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
+fi
 
 NEO_UPDATE_ROOT="${NEO_UPDATE_ROOT:-/var/lib/neo-update}"
 NEO_UPDATE_OPT="${NEO_UPDATE_OPT:-/opt/neo}"
