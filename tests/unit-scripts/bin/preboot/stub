@@ -1,0 +1,43 @@
+#!/bin/sh
+# One stand-in for every command the preboot boot scripts run in the initramfs (ip, modprobe, mknod, tailscaled, dnsmasq, node, sleep, ...).
+# $STUB_STATE/calls gets one line per call. $STUB_STATE/fx/node-rcs lists the exit codes of successive `node` calls (default 0).
+name="$(basename "$0")"
+S="$STUB_STATE"
+case "$name" in
+tailscaled)
+	echo "tailscaled TS_NO_LOGS_NO_SUPPORT=${TS_NO_LOGS_NO_SUPPORT:-unset} $*" >>"$S/calls"
+	exec /bin/sleep 20
+	;;
+dnsmasq)
+	echo "dnsmasq $*" >>"$S/calls"
+	pidfile=""
+	for a in "$@"; do
+		case "$a" in --pid-file=*) pidfile="${a#--pid-file=}" ;; esac
+	done
+	# like the real one: it goes to the background and returns
+	/bin/sleep 20 >/dev/null 2>&1 &
+	[ -n "$pidfile" ] && echo "$!" >"$pidfile"
+	exit 0
+	;;
+node)
+	echo "node $*" >>"$S/calls"
+	rcfile="$S/fx/node-rcs"
+	rc=0
+	if [ -s "$rcfile" ]; then
+		rc="$(head -n 1 "$rcfile")"
+		tail -n +2 "$rcfile" >"$rcfile.new"
+		mv "$rcfile.new" "$rcfile"
+	fi
+	exit "$rc"
+	;;
+mknod)
+	echo "mknod $*" >>"$S/calls"
+	# the "device node" is a plain file in the fake root, so that a second call is visible
+	: >"$1"
+	exit 0
+	;;
+*)
+	echo "$name $*" >>"$S/calls"
+	exit 0
+	;;
+esac

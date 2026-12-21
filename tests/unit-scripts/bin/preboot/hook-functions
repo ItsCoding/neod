@@ -1,0 +1,22 @@
+# Stand-in for /usr/share/initramfs-tools/hook-functions (the hook sources it through NEO_PREBOOT_HOOK_FUNCTIONS, tests only).
+# copy_exec SRC [TARGET]: records the call and copies SRC (already a path inside the fake root) to $DESTDIR/TARGET. It copies the one file, not its
+# libraries. manual_add_modules NAME...: records the call.
+copy_exec() {
+	echo "copy_exec $*" >>"$STUB_STATE/calls"
+	[ -f "$1" ] || {
+		echo "copy_exec: cannot copy $1" >&2
+		return 1
+	}
+	_dst="${2:-$1}"
+	mkdir -p "$DESTDIR$(dirname "$_dst")"
+	cp -p "$1" "$DESTDIR$_dst"
+}
+copy_file() {
+	echo "copy_file $*" >>"$STUB_STATE/calls"
+	_dst="${3:-$2}"
+	mkdir -p "$DESTDIR$(dirname "$_dst")"
+	cp -p "$2" "$DESTDIR$_dst"
+}
+manual_add_modules() {
+	echo "manual_add_modules $*" >>"$STUB_STATE/calls"
+}

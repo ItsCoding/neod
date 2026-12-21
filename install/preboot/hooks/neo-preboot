@@ -1,0 +1,181 @@
+#!/bin/sh
+# initramfs-tools hook of the preboot encryption (installed to /etc/initramfs-tools/hooks/neo-preboot by stage 59). It runs on every mkinitramfs, so
+# every kernel update rebuilds the unlock environment too. docs/encrypted-state.md.
+#
+# Dormant (copies nothing, succeeds) on a host without /etc/neo/preboot.conf. Otherwise it copies the allow-list of install/preboot/allow-list.txt
+# into the image and nothing else: neod's node and the preboot program, the TLS pair of the panel name, the unlock node's Tailscale state, the locked
+# DNS configs, the ssh keys, cryptsetup, tailscaled, dnsmasq. It never copies the recovery key, neo.env, /var/lib/neo, /srv, /home or /root.
+# When a piece is missing it FAILS the build (exit 1): update-initramfs then keeps the previous, working image.
+#
+# POSIX sh: no bashisms. NEO_PREBOOT_* variables (a fake root and stand-in functions for the tests) are refused unless NEO_CONV_TESTING=1.
+
+PREREQ="dropbear"
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+if [ "${NEO_CONV_TESTING:-}" != 1 ] && env | grep -q '^NEO_PREBOOT_'; then
+	echo "neo-preboot: a NEO_PREBOOT_* variable is set in the environment. These variables are for the tests; unset it. The previous image is kept" >&2
+	exit 1
+fi
+R="${NEO_PREBOOT_ROOT:-}"
+
+fail() {
+	echo "neo-preboot: the unlock environment would be incomplete: $1; the previous image is kept" >&2
+	exit 1
+}
+
+CONF="$R/etc/neo/preboot.conf"
+INPLACE=0
+[ -f "$R/boot/efi/EFI/neod/inplace.json" ] && INPLACE=1
+# Dormant: not an encrypted host, and no in-place request waiting on the ESP.
+if [ ! -f "$CONF" ] && [ "$INPLACE" = 0 ]; then exit 0; fi
+
+# shellcheck disable=SC1090
+. "${NEO_PREBOOT_HOOK_FUNCTIONS:-/usr/share/initramfs-tools/hook-functions}"
+
+DIR="$R/etc/neo/preboot"
+DIST="$R/opt/neo/current/app/dist"
+NODE="$R/opt/neo/current/node/bin/node"
+TLS="$R/etc/neo/unlock-tls"
+DNS="$R/etc/neo/unlock-dns"
+N="$DESTDIR/neo-preboot"
+
+# ---- 1. check everything first; nothing is copied before all of it is there ----
+
+# the config: exactly the one line that install/preboot/lib.sh writes
+SHAPE='^\{ "version": 1, "partUuid": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "mapper": "neo-root", "layout": "(fresh|inplace)", "sshPort": [0-9]{1,5}, "tailscale": "(host|off)", "createdAt": [0-9]{1,16} \}$'
+# shellcheck disable=SC2015 # intended: any failure of the three checks is the same failure
+[ -f "$CONF" ] && [ "$(wc -l <"$CONF" | tr -d ' ')" = 1 ] && grep -Eq "$SHAPE" "$CONF" || fail "a valid /etc/neo/preboot.conf"
+TS="$(sed -n 's/.*"tailscale": "\([a-z]*\)".*/\1/p' "$CONF")"
+
+[ -x "$NODE" ] || fail "the neod node binary"
+for f in preboot/main preboot/page-main preboot/ssh-menu-main statelock/recovery statelock/header-backup statelock/rate statelock/addresses statelock/page; do
+	[ -f "$DIST/$f.js" ] || fail "the preboot program files"
+done
+[ -f "$TLS/cert.pem" ] || fail "the TLS certificate"
+[ -f "$TLS/key.pem" ] || fail "the TLS key"
+
+KEYS="$DIR/authorized_keys"
+[ -s "$KEYS" ] || fail "an authorized ssh key"
+NKEYS="$(grep -Ec '^[^#[:space:]]' "$KEYS" || true)"
+[ "${NKEYS:-0}" -ge 1 ] || fail "an authorized ssh key"
+# every key must force the menu, once: a key without it would be a root shell
+BAD="$(grep -E '^[^#[:space:]]' "$KEYS" | grep -Evc '^command="/neo-preboot/ssh-menu"[, ]' || true)"
+TWICE="$(grep -Ec 'command=.*command=' "$KEYS" || true)"
+{ [ "${BAD:-1}" = 0 ] && [ "${TWICE:-1}" = 0 ]; } || fail "authorized ssh keys that all force the unlock menu"
+
+NETENV="$DIR/net.env"
+[ -f "$NETENV" ] || fail "net.env"
+IFACE="$(sed -n 's/^IFACE=//p' "$NETENV" | head -n 1)"
+printf '%s' "$IFACE" | grep -Eq '^[A-Za-z0-9._-]{1,15}$' || fail "net.env"
+
+# tools: the first of these folders that has it; installed at /usr/sbin/<name>
+find_tool() {
+	for d in /usr/sbin /sbin /usr/bin /bin; do
+		if [ -x "$R$d/$1" ]; then
+			echo "$R$d/$1"
+			return 0
+		fi
+	done
+	return 1
+}
+CRYPTSETUP="$(find_tool cryptsetup)" || fail "cryptsetup"
+
+MODDIR="${MODULESDIR:-$R/lib/modules/$version}"
+{ find "$MODDIR" -name 'dm-crypt.ko*' 2>/dev/null | grep -q . || grep -qs 'dm-crypt\.ko' "$MODDIR/modules.builtin"; } || fail "the dm_crypt kernel module"
+
+# MODULES=dep adds no network driver: the one of the interface is mandatory (measured: the boot waits 180 s and there is no network)
+MODLINK="$R/sys/class/net/$IFACE/device/driver/module"
+[ -e "$MODLINK" ] || fail "the network driver of $IFACE"
+NIC="$(basename "$(readlink -f "$MODLINK")")"
+[ -n "$NIC" ] || fail "the network driver of $IFACE"
+
+if [ "$TS" = host ]; then
+	TSSTATE="$DIR/ts-unlock/tailscaled.state"
+	[ -f "$TSSTATE" ] || fail "the Tailscale state of the unlock node"
+	TAILSCALED="$(find_tool tailscaled)" || fail "tailscaled"
+	[ -f "$R/etc/ssl/certs/ca-certificates.crt" ] || fail "the CA certificate bundle"
+fi
+
+HAVE_DNS=0
+if [ -f "$DNS/lan.conf" ] || [ -f "$DNS/ts.conf" ]; then
+	HAVE_DNS=1
+	DNSMASQ="$(find_tool dnsmasq)" || fail "dnsmasq"
+fi
+
+INPLACE_TOOLS=""
+if [ "$INPLACE" = 1 ]; then
+	for t in e2fsck resize2fs sfdisk mkfs.ext4 blkid wipefs; do
+		p="$(find_tool "$t")" || fail "the in-place tool $t"
+		INPLACE_TOOLS="$INPLACE_TOOLS $p"
+	done
+fi
+
+# dropbear-initramfs' own hook ran first (PREREQ) and made the folder of root's home in the image
+DB=""
+for d in "$DESTDIR"/root-*; do
+	if [ -d "$d" ]; then
+		DB="$d"
+		break
+	fi
+done
+[ -n "$DB" ] || fail "the files of dropbear-initramfs"
+
+# ---- 2. copy the allow-list ----
+
+mkdir -p "$N/bin" "$N/preboot" "$N/statelock" "$N/tls"
+copy_exec "$NODE" /neo-preboot/bin/node || fail "the neod node binary"
+for f in "$DIST"/preboot/*.js; do
+	case "$f" in *.test.js) continue ;; esac
+	cp "$f" "$N/preboot/"
+done
+for f in recovery header-backup rate addresses page; do cp "$DIST/statelock/$f.js" "$N/statelock/"; done
+printf '{"type":"module"}\n' >"$N/package.json"
+sed 's/ }$/, "iface": "'"$IFACE"'" }/' "$CONF" >"$N/conf.json"
+printf '#!/bin/sh\nexec /neo-preboot/bin/node /neo-preboot/preboot/ssh-menu-main.js\n' >"$N/ssh-menu"
+chmod 0755 "$N/ssh-menu"
+
+cp "$TLS/cert.pem" "$N/tls/cert.pem"
+cp "$TLS/key.pem" "$N/tls/key.pem"
+chmod 0644 "$N/tls/cert.pem"
+chmod 0600 "$N/tls/key.pem"
+
+mkdir -p "$DB/.ssh"
+chmod 0700 "$DB/.ssh"
+cp "$KEYS" "$DB/.ssh/authorized_keys"
+chmod 0600 "$DB/.ssh/authorized_keys"
+
+copy_exec "$CRYPTSETUP" /usr/sbin/cryptsetup || fail "cryptsetup"
+manual_add_modules dm_crypt dm_mod tun aesni_intel xts cryptd crypto_simd gf128mul af_alg algif_skcipher "$NIC"
+
+if [ "$TS" = host ]; then
+	copy_exec "$TAILSCALED" /usr/sbin/tailscaled || fail "tailscaled"
+	mkdir -p "$N/ts" "$DESTDIR/etc/ssl/certs"
+	cp "$TSSTATE" "$N/ts/tailscaled.state"
+	chmod 0600 "$N/ts/tailscaled.state"
+	cp "$R/etc/ssl/certs/ca-certificates.crt" "$DESTDIR/etc/ssl/certs/ca-certificates.crt"
+fi
+
+if [ "$HAVE_DNS" = 1 ]; then
+	copy_exec "$DNSMASQ" /usr/sbin/dnsmasq || fail "dnsmasq"
+	mkdir -p "$N/dns"
+	for f in lan ts; do
+		[ -f "$DNS/$f.conf" ] || continue
+		# the initramfs has no user `dnsmasq` or `nobody`: the config runs as root there
+		{
+			grep -Ev '^(user|group)=' "$DNS/$f.conf" || true
+			echo "user=root"
+		} >"$N/dns/$f.conf"
+	done
+fi
+
+for p in $INPLACE_TOOLS; do
+	copy_exec "$p" "/usr/sbin/$(basename "$p")" || fail "the in-place tool $(basename "$p")"
+done
+
+exit 0

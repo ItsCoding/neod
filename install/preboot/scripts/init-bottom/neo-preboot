@@ -1,0 +1,37 @@
+#!/bin/sh
+# initramfs-tools init-bottom script of the unlock environment (installed by stage 59): stops tailscaled and dnsmasq before the switch to the
+# real system. dropbear-initramfs' own init-bottom already stops dropbear and brings every interface down (IFDOWN="*"), so the network is not
+# touched here. /run/neo-preboot/{attempts,opened,resume.key} stay: /run moves into the real root. POSIX sh (busybox ash).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+R=""
+[ "${NEO_CONV_TESTING:-}" = 1 ] && R="${NEO_PREBOOT_ROOT:-}"
+[ -d "$R/neo-preboot" ] || exit 0
+RUN="$R/run/neo-preboot"
+
+if [ -f "$RUN/pids" ]; then
+	while read -r p; do
+		[ -n "$p" ] || continue
+		kill -TERM "$p" 2>/dev/null || continue
+		t=0
+		while kill -0 "$p" 2>/dev/null && [ "$t" -lt 5 ]; do
+			sleep 1
+			t=$((t + 1))
+		done
+	done <"$RUN/pids"
+fi
+for pf in "$RUN"/dnsmasq-*.pid; do
+	[ -f "$pf" ] || continue
+	kill -TERM "$(cat "$pf")" 2>/dev/null
+	rm -f "$pf"
+done
+# the tmpfs copy of the Tailscale state goes; the lock page's own files stay for the real system to read
+rm -rf "$RUN/ts" "$RUN/pids" "$RUN/tailscaled.log" "$RUN/dnsmasq.log"
+exit 0

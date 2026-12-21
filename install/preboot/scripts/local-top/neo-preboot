@@ -1,0 +1,27 @@
+#!/bin/sh
+# initramfs-tools local-top script of the unlock environment (installed by stage 59): runs the unlock program in the foreground until the
+# encrypted volume is open. It never drops to a shell by itself: the console prompt, the lock page and ssh stay up, and a crash of the program
+# only makes it start again after 5 seconds. POSIX sh (busybox ash).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+prereqs)
+	prereqs
+	exit 0
+	;;
+esac
+
+R=""
+[ "${NEO_CONV_TESTING:-}" = 1 ] && R="${NEO_PREBOOT_ROOT:-}"
+[ -d "$R/neo-preboot" ] || exit 0
+# the volume is open already (an earlier run of this script, or a manual open)
+[ -e "$R/dev/mapper/neo-root" ] && exit 0
+
+while :; do
+	if "$R/neo-preboot/bin/node" "$R/neo-preboot/preboot/main.js" "$R/neo-preboot/conf.json"; then
+		break
+	fi
+	echo "neo-preboot: the unlock program ended without opening the volume; starting it again in 5 seconds" >&2
+	sleep 5
+done
+exit 0

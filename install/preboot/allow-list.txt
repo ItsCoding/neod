@@ -1,0 +1,66 @@
+# What the unlock environment's initramfs image may contain (the plaintext invariant of docs/encrypted-state.md): outside the encrypted volume
+# the disk holds the ESP and /boot, and /boot holds these images. Read by `neo-preboot check` (against `lsinitramfs`) and by the tests of the hook
+# (install/preboot/hooks/neo-preboot). Paths are as lsinitramfs prints them (no leading slash).
+#
+#   allow          a file the hook adds (shell glob). Files that copy_exec brings along as libraries of an allowed program are not listed.
+#   require        a file every image must contain (shell glob; `|` separates alternatives)
+#   require-if-ts  ... when preboot.conf says tailscale=host
+#   require-if-dns ... when neod wrote the locked DNS configs (/etc/neo/unlock-dns)
+#   forbid         an extended regular expression: no path of the image may match it
+#
+# The libraries and kernel modules of the base image (and of cryptsetup-initramfs, dropbear-initramfs) are not covered by `allow`: the check only
+# looks for what must be there and for what must never be there.
+
+allow   neo-preboot/bin/node
+allow   neo-preboot/ssh-menu
+allow   neo-preboot/package.json
+allow   neo-preboot/conf.json
+allow   neo-preboot/preboot/*.js
+allow   neo-preboot/statelock/*.js
+allow   neo-preboot/tls/cert.pem
+allow   neo-preboot/tls/key.pem
+allow   neo-preboot/ts/tailscaled.state
+allow   neo-preboot/dns/lan.conf
+allow   neo-preboot/dns/ts.conf
+allow   usr/sbin/cryptsetup
+allow   usr/sbin/tailscaled
+allow   usr/sbin/dnsmasq
+allow   usr/sbin/e2fsck
+allow   usr/sbin/resize2fs
+allow   usr/sbin/sfdisk
+allow   usr/sbin/mkfs.ext4
+allow   usr/sbin/blkid
+allow   usr/sbin/wipefs
+allow   etc/ssl/certs/ca-certificates.crt
+allow   root-*/.ssh/authorized_keys
+
+require neo-preboot/bin/node
+require neo-preboot/ssh-menu
+require neo-preboot/package.json
+require neo-preboot/conf.json
+require neo-preboot/preboot/main.js
+require neo-preboot/preboot/page-main.js
+require neo-preboot/preboot/ssh-menu-main.js
+require neo-preboot/statelock/recovery.js
+require neo-preboot/statelock/header-backup.js
+require neo-preboot/tls/cert.pem
+require neo-preboot/tls/key.pem
+require usr/sbin/cryptsetup|sbin/cryptsetup
+require root-*/.ssh/authorized_keys
+require scripts/init-premount/neo-preboot
+require scripts/local-top/neo-preboot
+require scripts/init-bottom/neo-preboot
+require-if-ts  usr/sbin/tailscaled|sbin/tailscaled
+require-if-ts  neo-preboot/ts/tailscaled.state
+require-if-ts  etc/ssl/certs/ca-certificates.crt
+require-if-dns usr/sbin/dnsmasq|sbin/dnsmasq
+
+# Never in an image (the recovery key, neod's secrets, its data, the owner's files, the real ssh host keys):
+forbid  ^etc/neo(/|$)
+forbid  ^var/lib/neo
+forbid  (^|/)recovery-key(\.|$)
+forbid  (^|/)neo-recovery-code
+forbid  (^|/)neo\.env$
+forbid  ^(srv|home|root|opt|mnt|media)/.
+forbid  ^etc/ssh/ssh_host_
+forbid  ^var/lib/tailscale
