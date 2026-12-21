@@ -1,0 +1,185 @@
+# The heavy half of the test suite (ci.yml has the rest): the real-host tests (vitest project `integration-real`, what
+# `pnpm test:real` runs locally) and the Playwright specs of e2e/. Together with ci.yml this is all of `pnpm check` and more, so
+# a full run never has to happen on a developer's machine; locally one runs single files for a quick loop.
+#
+# When it runs: on a pull request that is not a draft, or a draft that carries the label `real-host`; on every push to main;
+# and by hand (Actions > Real host and e2e > Run workflow). Adding the label to a draft starts it, and so does every later push
+# to that branch; marking the pull request ready for review starts it as well. Adding any other label does nothing.
+#
+# Jobs:
+#   gate        decides whether the heavy jobs run (the rule above).
+#   release     builds the arm64 release tarball once (install/release/build.sh); the real-host shards download it.
+#   real-host   the dev target (install/dev-target/up.sh: a privileged Debian 13 container with systemd, libvirt, Docker) and
+#               `vitest run --project integration-real`, split into 12 parts by file (every part starts its own
+#               dev target on its own runner).
+#   e2e         `pnpm e2e` for the desktop and the phone project, in shards, against the mock host.
+#
+# The real-host tests are written for an arm64 dev target (they install the arm64 release and name its files), so these jobs run
+# on the arm64 runners (`ubuntu-24.04-arm`, free for public repositories). Those have no /dev/kvm: guests run under TCG, as on
+# the development machines the tests were written on. install/dev-target/ci-prepare.sh prints what the runner has and levels
+# the two differences that would fail tests for reasons that are not bugs (see there). Tests that need something the runner
+# cannot give skip themselves with a reason that is printed in the log (the NFS tests, when the kernel has no nfsd);
+# the opt-in ones (real Claude, determinism, foreign-arch builds) stay opt-in and skip.
+#
+# Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets (so a fork's pull
+# request runs with the same rights; the job runs its code on a throw-away runner). Every action is pinned to a full commit SHA
+# (the tag is in the comment). The only artifacts are logs of a failed run (7 days) and the release tarball handed from one job to
+# the shards (1 day). Caches: the pnpm store (setup action) and the Playwright browsers, keyed by the lockfile hash; GitHub keeps
+# the caches of a pull request apart from the ones of main.
+
+name: Real host and e2e
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces its running heavy run. A label other than `real-host` gets a group of its own, so that
+  # it neither cancels a running run nor is cancelled (its jobs are skipped by the gate anyway).
+  group: real-host-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'real-host') && github.run_id || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tests that run a real git need an identity; nothing is written to a git config.
+  GIT_AUTHOR_NAME: ci
+  GIT_AUTHOR_EMAIL: ci@example.com
+  GIT_COMMITTER_NAME: ci
+  GIT_COMMITTER_EMAIL: ci@example.com
+  # The release is built in one job and found by its version (<package version>-<short sha>) in the others: the short sha must be
+  # the same length everywhere, whatever the size of the clone.
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: core.abbrev
+  GIT_CONFIG_VALUE_0: "10"
+
+jobs:
+  gate:
+    name: Heavy run wanted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ github.event_name != 'pull_request' || ((github.event.action != 'labeled' || github.event.label.name == 'real-host') && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'real-host'))) }}
+    steps:
+      - run: echo "the heavy jobs are wanted for this event"
+
+  release:
+    name: Release tarball (arm64)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/setup
+      - run: bash install/release/build.sh
+        env:
+          NEO_RELEASE_ARCH: arm64
+          NEO_DEV_TARGET_MIN_FREE_GB: "6"
+          NEO_MAC_MIN_FREE_GB: "3"
+      - run: ls -l dist-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-arm64
+          path: |
+            dist-release/neo-*-linux-arm64.tar.gz
+            dist-release/SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
+
+  real-host:
+    # The shard count (12) stands in three places: this name, the matrix and `--shard=` below. Change all three together.
+    name: Real host (${{ matrix.shard }}/12)
+    needs: [gate, release]
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/free-disk
+      - uses: ./.github/actions/setup
+      # The tests import the other packages through their built output.
+      - run: pnpm exec tsc -b
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-arm64
+          path: dist-release
+      - run: ls -l dist-release
+      - name: Start the dev target
+        run: bash install/dev-target/up.sh
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "6"
+      - name: Level the runner with the dev machines
+        run: bash install/dev-target/ci-prepare.sh
+      - name: Real-host tests (shard ${{ matrix.shard }}/12)
+        run: >
+          pnpm exec vitest run --project integration-real
+          --shard=${{ matrix.shard }}/12
+          --reporter=default --reporter=junit --outputFile.junit=real-host-logs/junit-${{ matrix.shard }}.xml
+        env:
+          NEO_DEV_TARGET: "1"
+          # The release of the release job (same version): global-setup.ts does not build it again.
+          NEO_REUSE_RELEASE: "1"
+          NEO_CI: "1"
+          NEO_DEV_TARGET_MIN_FREE_GB: "6"
+      - name: Collect logs
+        if: failure()
+        run: bash install/dev-target/ci-collect.sh real-host-logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: real-host-logs-${{ matrix.shard }}
+          path: real-host-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  e2e:
+    name: e2e ${{ matrix.project }} (${{ matrix.shard }}/3)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [desktop, phone]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Cache the Playwright browsers
+        id: browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install the browser
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Install the browser's system packages
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps chromium
+      # `pnpm e2e` builds the server and the web app, then runs Playwright with the extra arguments.
+      - run: pnpm e2e --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-results-${{ matrix.project }}-${{ matrix.shard }}
+          path: e2e/test-results
+          retention-days: 7
+          if-no-files-found: ignore

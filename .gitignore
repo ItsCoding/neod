@@ -10,6 +10,7 @@ docs/design/click-dummy/tools/out/
 install/dev-target/.state/
 *.tsbuildinfo
 dist-release/
+real-host-logs/
 .live-build/
 neo-convert.iso
 .claude/
