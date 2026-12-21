@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPIKE prototype (T6 init-bottom): stop what premount started, flush the interface, keep /run/neo-preboot (it moves to the real root with /run).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in
+prereqs) prereqs; exit 0 ;;
+esac
+[ -d /neo-preboot ] || exit 0
+. /neo-preboot/conf.env
+R=/run/neo-preboot
+{
+	echo "bottom start $(cut -d' ' -f1 /proc/uptime)s"
+	if [ -f "$R/pids" ]; then
+		for p in $(cat "$R/pids"); do
+			kill -TERM "$p" 2>/dev/null
+			t=0
+			while [ -d "/proc/$p" ] && [ "$t" -lt 5 ]; do
+				sleep 1
+				t=$((t + 1))
+			done
+			echo "tailscaled $p gone after ${t}s"
+		done
+	fi
+	[ -f "$R/dnsmasq.pid" ] && kill -TERM "$(cat "$R/dnsmasq.pid")" 2>/dev/null
+	rm -rf "$R/ts"
+	ip addr show dev "$IFACE" 2>&1 | grep -E 'inet '
+	ip addr flush dev "$IFACE"
+	ip link set "$IFACE" down
+	ls -la "$R"
+} >>"$R/spike.log" 2>&1
+exit 0
