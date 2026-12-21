@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -607,5 +607,116 @@ describe("the encryption in the unlock environment", () => {
 		setup();
 		expect(u.boot("encrypt-run", { input: `${PASSWORD}\n` }).status).toBe(0);
 		expect(readFileSync(u.journalFile, "utf8")).not.toContain("CANARY");
+	});
+});
+
+// ------------------------------------------------------------------------------------------------------------------ the age of an armed request
+
+describe("an armed request is not run when it is older than 24 hours", () => {
+	const HOUR = 3_600_000;
+	let u: Initramfs;
+	const setup = (step: string, at: number | null, extra = {}) => {
+		h = new InplaceHost({ bootSeparate: true });
+		u = new Initramfs(h, { step, extra: { shrink32: false, ...extra } });
+		if (at !== null) u.setJournal(step, { shrink32: false, at, ...extra });
+		u.setBlocks((ROOT_SECTORS * 512 - 32 * 1024 * 1024) / BLOCK_SIZE);
+	};
+	const untouched = () => {
+		for (const c of ["resize2fs", "sfdisk", "mkfs.ext4", "wipefs", "partx"])
+			expect(h.callsOf(c), c).toEqual([]);
+		expect(
+			h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
+		).toEqual([]);
+	};
+
+	test("the limit is a constant: 24 hours", () => {
+		expect(
+			readFileSync(
+				join(process.cwd(), "install/preboot/inplace-boot.sh"),
+				"utf8",
+			),
+		).toContain("IB_MAX_AGE_S=86400");
+	});
+
+	test("encrypt-requested, 25 hours old: refused with the reason, no set-password mode, nothing run", () => {
+		setup("encrypt-requested", Date.now() - 25 * HOUR);
+		const r = u.boot();
+		expect(r.status, r.stderr).toBe(0);
+		expect(u.journal().step).toBe("encrypt-refused");
+		expect(u.journal().reason).toMatch(
+			/older than 24 hours \(run the command again\)/,
+		);
+		expect(h.exists("run/neo-preboot/mode")).toBe(false);
+		untouched();
+	});
+
+	test("encrypt-requested, 23 hours old: still armed, the host waits for its password", () => {
+		setup("encrypt-requested", Date.now() - 23 * HOUR);
+		expect(u.boot().status).toBe(0);
+		expect(u.journal().step).toBe("encrypt-requested");
+		expect(readFileSync(join(u.runDir, "mode"), "utf8")).toBe("set-password\n");
+	});
+
+	test("a password typed after the wait turned 24 hours old is refused too (the request aged at the prompt)", () => {
+		setup("encrypt-requested", Date.now() - 23 * HOUR);
+		expect(u.boot().status).toBe(0);
+		// the record is now older than the limit, as if the host had waited at the prompt
+		u.setJournal("encrypt-requested", {
+			shrink32: false,
+			at: Date.now() - 25 * HOUR,
+		});
+		const r = u.boot("encrypt-run", { input: `${PASSWORD}\n` });
+		expect(r.status).toBe(3);
+		expect(u.journal().step).toBe("encrypt-refused");
+		expect(u.journal().reason).toMatch(/older than 24 hours/);
+		untouched();
+		expect(r.stderr + r.stdout).not.toContain("CANARY");
+	});
+
+	test("split-requested, 25 hours old: split-refused before any disk is looked at", () => {
+		setup("split-requested", Date.now() - 25 * HOUR);
+		const r = u.boot();
+		expect(r.status, r.stderr).toBe(0);
+		expect(u.journal().step).toBe("split-refused");
+		expect(u.journal().reason).toMatch(/older than 24 hours/);
+		expect(h.callsOf("e2fsck")).toEqual([]);
+		untouched();
+	});
+
+	test("split-requested, 23 hours old: runs", () => {
+		setup("split-requested", Date.now() - 23 * HOUR);
+		expect(u.boot().status).toBe(0);
+		expect(u.journal().step).toBe("split-done");
+	});
+
+	test("a step that is under way is never refused for its age", () => {
+		// (the split after a cut, days later, is in preboot-inplace-split.test.ts)
+		// the encryption after a cut before the header
+		setup("encrypt-initializing", Date.now() - 72 * HOUR);
+		expect(u.boot().status).toBe(0);
+		expect(u.journal().step).toBe("encrypt-initializing");
+		expect(readFileSync(join(u.runDir, "mode"), "utf8")).toBe("set-password\n");
+	});
+
+	test("a record without a time, or with a time far in the future (a clock that is behind), is refused", () => {
+		setup("encrypt-requested", Date.now() + 5 * HOUR);
+		u.boot();
+		expect(u.journal().step).toBe("encrypt-refused");
+		expect(u.journal().reason).toMatch(/clock of this host is behind/);
+		h.cleanup();
+		setup("encrypt-requested", null, {});
+		// remove `at` from the record
+		const text = readFileSync(u.journalFile, "utf8").replace(/,"at":\d+/, "");
+		writeFileSync(u.journalFile, text);
+		u.boot();
+		expect(u.journal().step).toBe("encrypt-refused");
+		expect(u.journal().reason).toMatch(/no valid time/);
+	});
+
+	test("a LUKS partition at an old encrypt-requested is left alone (nothing to refuse)", () => {
+		setup("encrypt-requested", Date.now() - 48 * HOUR);
+		u.setLuks();
+		u.boot();
+		expect(u.journal().step).toBe("encrypt-requested");
 	});
 });

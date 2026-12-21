@@ -534,7 +534,7 @@ export class Initramfs {
 			fsUuid: FS_UUID,
 			bootMiB: 1024,
 			espPartUuid: ESP_PARTUUID,
-			at: 1766300000000,
+			at: Date.now(),
 			...extra,
 		};
 		writeFileSync(

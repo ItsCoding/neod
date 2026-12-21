@@ -80,6 +80,40 @@ ib_refused_step() {
 	case "$(ib_get step)" in encrypt-*) echo encrypt-refused ;; *) echo split-refused ;; esac
 }
 
+# An armed request (split-requested, encrypt-requested) is only as safe as the check that armed it: the backups were fresh at that moment. After
+# IB_MAX_AGE_S it is not run, whatever made the host reboot (a power cut on Thursday for a request of Monday): the reason says to run the command again.
+# A step that is under way (split-resizing, encrypt-initializing, ...) is never refused for its age: stopping it halfway would leave the disk worse.
+# `at` of the record is in milliseconds. A clock that is more than an hour behind the request cannot be trusted either.
+IB_MAX_AGE_S=86400
+IB_CLOCK_SKEW_S=3600
+# ib_request_fresh: 0, or 1 with the reason in IB_WHY
+ib_request_fresh() {
+	_at="$(ib_get at)"
+	case "$_at" in
+	*[!0-9]* | '')
+		IB_WHY="the request has no valid time (run the command again)"
+		return 1
+		;;
+	esac
+	_now="$(date +%s 2>/dev/null)"
+	case "$_now" in
+	*[!0-9]* | '')
+		IB_WHY="the clock cannot be read, so the age of the request is unknown (run the command again)"
+		return 1
+		;;
+	esac
+	_age=$((_now - _at / 1000))
+	if [ "$_age" -gt "$IB_MAX_AGE_S" ]; then
+		IB_WHY="the request is older than $((IB_MAX_AGE_S / 3600)) hours (run the command again)"
+		return 1
+	fi
+	if [ "$_age" -lt $((0 - IB_CLOCK_SKEW_S)) ]; then
+		IB_WHY="the clock of this host is behind the time of the request (run the command again)"
+		return 1
+	fi
+	return 0
+}
+
 # ---- the disk, as the kernel and the table say ----
 
 # the name of a partition from its /dev/disk/by-partuuid link: sda2, nvme0n1p2
@@ -108,6 +142,10 @@ ib_line_field() { # line field -> value
 # ---------------------------------------------------------------- step 1: the split
 
 ib_split() {
+	if [ "$(ib_get step)" = split-requested ] && ! ib_request_fresh; then
+		ib_refuse "$IB_WHY"
+		return 0
+	fi
 	_part="$(ib_get partUuid)"
 	_fsuuid="$(ib_get fsUuid)"
 	_bootmib="$(ib_get bootMiB)"
@@ -328,6 +366,7 @@ ib_encrypt_prepare() {
 		;;
 	esac
 	if ! ib_is_plain_ext4; then ib_refuse "the partition does not carry the ext4 file system $_fsuuid of the request"; return 0; fi
+	if [ "$_step" = encrypt-requested ] && ! ib_request_fresh; then ib_refuse "$IB_WHY"; return 0; fi
 	(
 		umask 077
 		printf 'set-password\n' >"$RUN/mode"
@@ -378,6 +417,11 @@ ib_encrypt_run() {
 		return "$IB_EXIT_REFUSED"
 		;;
 	esac
+	# a request that waited too long does not run (the wait at the prompt may have been days)
+	if [ "$_step" = encrypt-requested ] && ! ib_request_fresh; then
+		ib_encrypt_refuse "$IB_WHY"
+		return $?
+	fi
 	if ! ib_find_root; then
 		ib_encrypt_refuse "$IB_WHY"
 		return $?

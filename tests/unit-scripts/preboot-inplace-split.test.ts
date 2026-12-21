@@ -411,6 +411,25 @@ describe("the split in the unlock environment", () => {
 			],
 			["while the copy's mounts are unmounted", "before", "umount", 1],
 		];
+		test("a split that is under way finishes however old the request is (I3: only an armed request has an age limit)", () => {
+			setup();
+			h.cut("before", "sfdisk", 1);
+			expect(u.boot().signal).toBe("SIGKILL");
+			h.clearCuts();
+			expect(u.journal().step).toBe("split-partitioning");
+			// three days later
+			writeFileSync(
+				u.journalFile,
+				readFileSync(u.journalFile, "utf8").replace(
+					/"at":\d+/,
+					`"at":${Date.now() - 72 * 3_600_000}`,
+				),
+			);
+			const r = u.boot();
+			expect(r.status, r.stderr).toBe(0);
+			expect(u.journal().step).toBe("split-done");
+		});
+
 		for (const [name, when, cmd, n] of cuts) {
 			test(`cut ${name}`, () => {
 				setup();
