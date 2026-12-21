@@ -8,8 +8,8 @@ import {
 	KEEP_OLD_DAYS,
 	neoFolder,
 	OLD_PREFIX,
-	shareLabel,
 	StorageLayout,
+	shareLabel,
 	UsedFolder,
 } from "./storage-layout.js";
 
@@ -98,8 +98,9 @@ describe("boxFolderFromHostname", () => {
 		expect(long.length).toBeLessThanOrEqual(31);
 		expect(long).toBe(`${"a".repeat(30)}`);
 		expect(boxFolderFromHostname("x".repeat(80))).toHaveLength(31);
-		expect(StorageLayout.safeParse(layout({ boxFolders: { local: long } }))
-			.success).toBe(true);
+		expect(
+			StorageLayout.safeParse(layout({ boxFolders: { local: long } })).success,
+		).toBe(true);
 	});
 });
 
@@ -126,9 +127,7 @@ describe("neoFolder", () => {
 	});
 	test("is null without a neo share or a box folder", () => {
 		expect(neoFolder(EMPTY_STORAGE_LAYOUT, "local", "backups")).toBeNull();
-		expect(
-			neoFolder({ ...l, neoShare: null }, "local", "backups"),
-		).toBeNull();
+		expect(neoFolder({ ...l, neoShare: null }, "local", "backups")).toBeNull();
 		expect(neoFolder(l, "box-ffffffff", "backups")).toBeNull();
 	});
 	test("refuses a segment that is not a plain name", () => {

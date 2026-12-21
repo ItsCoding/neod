@@ -125,9 +125,7 @@ describe("assignBoxFolder", () => {
 	const box = "box-0a1b2c3d";
 	test("makes a folder from the name and keeps it", () => {
 		expect(assignBoxFolder(db, box, "Garage NUC", 1, host)).toBe("garage-nuc");
-		expect(assignBoxFolder(db, box, "Renamed box", 2, host)).toBe(
-			"garage-nuc",
-		);
+		expect(assignBoxFolder(db, box, "Renamed box", 2, host)).toBe("garage-nuc");
 		expect(readLayout(db, host).boxFolders[box]).toBe("garage-nuc");
 	});
 
@@ -165,9 +163,7 @@ describe("assignBoxFolder", () => {
 	});
 
 	test("refuses a box id that is not one", () => {
-		expect(() => assignBoxFolder(db, "../x", "nuc", 1, host)).toThrow(
-			NeoError,
-		);
+		expect(() => assignBoxFolder(db, "../x", "nuc", 1, host)).toThrow(NeoError);
 	});
 });
 

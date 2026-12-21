@@ -1,0 +1,538 @@
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { DiskNode, MountName } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrate.js";
+import { type Db, openDb } from "../db/open.js";
+import {
+	backupItem,
+	backupSchedule,
+	imageProject,
+	nasMount,
+	setting,
+	stack,
+	stackMount,
+	vmBackup,
+} from "../db/schema.js";
+import { DiskStore } from "../disk/store.js";
+import { writeLayout } from "./layout.js";
+import { pathRefs, usedFolders, type WhereDeps } from "./where.js";
+
+let base: string;
+let db: Db;
+let present: Set<string>;
+
+beforeEach(() => {
+	base = realpathSync(mkdtempSync(join(tmpdir(), "neo-where-")));
+	db = openDb(":memory:");
+	runMigrations(db);
+	present = new Set();
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const SHARES = ["nas", "private"];
+
+function deps(over: Partial<WhereDeps> = {}): WhereDeps {
+	return {
+		db,
+		storage: {
+			list: async () => SHARES.map((name) => ({ spec: { name } })) as never,
+			pathOf: (name: MountName, rel = "") => {
+				if (!SHARES.includes(name)) throw new Error(`no share ${name}`);
+				return rel === "" ? `/mnt/neo/${name}` : `/mnt/neo/${name}/${rel}`;
+			},
+		},
+		env: {
+			stacksRoot: join(base, "stacks"),
+			stacksState: join(base, "state"),
+			loginHome: "/home/user",
+			exists: (path) => present.has(path),
+			hostname: () => "neo-host",
+		},
+		...over,
+	};
+}
+
+const setSetting = (key: string, value: unknown) =>
+	db.insert(setting).values({ key, value, updatedAt: 1 }).run();
+
+const SEED_TIME = 1_000;
+function seedStack(name: string, id: string, compose?: string, env?: string) {
+	db.insert(stack)
+		.values({
+			id,
+			name,
+			sourceKind: "inline",
+			source: { kind: "inline" },
+			tags: [],
+			autoDeploy: { mode: "manual", pollMinutes: 5 },
+			restartPolicy: "compose",
+			hooks: {},
+			limits: {},
+			createdAt: SEED_TIME,
+			updatedAt: SEED_TIME,
+		})
+		.run();
+	const dir = join(base, "stacks", name);
+	mkdirSync(dir, { recursive: true });
+	if (compose !== undefined) writeFileSync(join(dir, "compose.yaml"), compose);
+	if (env !== undefined) writeFileSync(join(dir, ".env"), env);
+}
+
+/** One row of everything that names a path. */
+function seedAll() {
+	db.insert(nasMount)
+		.values({
+			name: "nas",
+			spec: { name: "nas" },
+			purposes: [],
+			createdAt: 1,
+			updatedAt: 1,
+		})
+		.run();
+	setSetting("backups.docker", {
+		enabled: true,
+		target: { mount: "nas", folder: "neo-backups/docker" },
+	});
+	setSetting("backup.defaults", {
+		target: { mount: "nas", folder: "neo-backups/vms" },
+	});
+	setSetting("nas", { mount: "nas", folder: "isos", includeSubfolders: false });
+	setSetting("notes.storage", { share: "nas" });
+	setSetting("apps.root", { path: "/srv/apps-root" });
+	setSetting("apps.offload", { share: "nas", days: 7 });
+	setSetting("backups.takeout", {
+		settings: {
+			source: { share: null, folder: "unzipped" },
+			archive: { share: "private", folder: "photos/takeout" },
+		},
+	});
+	db.insert(backupSchedule)
+		.values({
+			machineUuid: "uuid-1",
+			enabled: true,
+			schedule: {},
+			retention: {},
+			target: { mount: "nas", folder: "neo-backups/vms" },
+			updatedAt: 1,
+		})
+		.run();
+	db.insert(vmBackup)
+		.values({
+			id: "a1",
+			machineUuid: "uuid-1",
+			machineName: "web",
+			mount: "nas",
+			path: "neo-backups/vms/web-12345678/20261201-040000",
+			kind: "scheduled",
+			state: "succeeded",
+			startedAt: 1,
+			format: "folder",
+		})
+		.run();
+	db.insert(backupItem)
+		.values({
+			id: "icloud-1",
+			kind: "icloud",
+			name: "iCloud",
+			config: {
+				kind: "icloud",
+				destination: { share: "private", folder: "iCloud Drive" },
+			},
+			createdAt: 1,
+			updatedAt: 1,
+		})
+		.run();
+	db.insert(backupItem)
+		.values({
+			id: "folders-1",
+			kind: "host-folders",
+			name: "Folders",
+			config: { kind: "host-folders", paths: ["/home/user/Documents"] },
+			createdAt: 1,
+			updatedAt: 1,
+		})
+		.run();
+	seedStack(
+		"web",
+		"aaaaaaaaaaaa",
+		"volumes:\n  - /mnt/neo/nas/media:/m\n  - /srv/data/x:/d\n  - /home/user/Pictures:/p\n",
+		"DIR=/mnt/neo/private/files\n",
+	);
+	db.insert(stackMount)
+		.values({
+			stackId: "aaaaaaaaaaaa",
+			service: "app",
+			target: "/data",
+			kind: "nas",
+			source: "/mnt/neo/nas/web-data",
+			readOnly: false,
+		})
+		.run();
+	db.insert(imageProject)
+		.values({
+			id: "p1",
+			name: "site",
+			buildArgs: {},
+			createdAt: 1,
+			updatedAt: 1,
+			folder: "/srv/apps/site",
+			offloadShare: "nas",
+		})
+		.run();
+}
+
+const find = (
+	refs: Awaited<ReturnType<typeof pathRefs>>,
+	key: string,
+	field?: string,
+) =>
+	refs.filter(
+		(r) => r.key === key && (field === undefined || r.field === field),
+	);
+
+describe("pathRefs", () => {
+	test("one reference for each source that holds a path", async () => {
+		seedAll();
+		const refs = await pathRefs(
+			deps({
+				machines: {
+					list: async () => [
+						{ name: "vm1", disks: ["/var/lib/libvirt/images/vm1.qcow2"] },
+					],
+				},
+			}),
+		);
+		const at = (key: string, field?: string) =>
+			find(refs, key, field)[0]?.value;
+		expect(at("backups.docker")).toBe("/mnt/neo/nas/neo-backups/docker");
+		expect(at("backup.defaults")).toBe("/mnt/neo/nas/neo-backups/vms");
+		expect(at("nas")).toBe("/mnt/neo/nas/isos");
+		expect(at("notes.storage")).toBe("/mnt/neo/nas/neo-notes");
+		expect(at("apps.root")).toBe("/srv/apps-root");
+		expect(at("apps.offload")).toBe("/mnt/neo/nas/neo-apps");
+		expect(at("backups.takeout", "settings.source")).toBe(
+			"/srv/takeout/unzipped",
+		);
+		expect(at("backups.takeout", "settings.archive")).toBe(
+			"/mnt/neo/private/photos/takeout",
+		);
+		expect(at("nas_mount:nas")).toBe("/mnt/neo/nas");
+		expect(at("backup_schedule:uuid-1")).toBe("/mnt/neo/nas/neo-backups/vms");
+		expect(at("vm_backup:web")).toBe("/mnt/neo/nas/neo-backups/vms");
+		expect(at("backup_item:icloud-1")).toBe("/mnt/neo/private/iCloud Drive");
+		expect(at("backup_item:folders-1")).toBe("/home/user/Documents");
+		expect(at("image_project:site", "folder")).toBe("/srv/apps/site");
+		expect(at("image_project:site", "offload_share")).toBe(
+			"/mnt/neo/nas/neo-apps",
+		);
+		expect(refs.find((r) => r.where === "stack_mount")?.value).toBe(
+			"/mnt/neo/nas/web-data",
+		);
+		const compose = refs
+			.filter((r) => r.where === "compose")
+			.map((r) => r.value);
+		expect(compose.sort()).toEqual(
+			["/home/user/Pictures", "/mnt/neo/nas/media", "/srv/data/x"].sort(),
+		);
+		expect(refs.find((r) => r.where === "env")?.value).toBe(
+			"/mnt/neo/private/files",
+		);
+		expect(refs.find((r) => r.where === "libvirt")).toMatchObject({
+			key: "vm1",
+			value: "/var/lib/libvirt/images/vm1.qcow2",
+		});
+		expect(refs.some((r) => r.unreadable)).toBe(false);
+	});
+
+	test("a corrupt setting row gives an unreadable reference, not a gap", async () => {
+		setSetting("backups.docker", { target: { mount: "BAD NAME", folder: 3 } });
+		setSetting("notes.storage", "not an object");
+		const refs = await pathRefs(deps());
+		expect(
+			refs
+				.filter((r) => r.unreadable)
+				.map((r) => r.key)
+				.sort(),
+		).toEqual(["backups.docker", "notes.storage"]);
+		expect(refs.every((r) => r.value === "")).toBe(true);
+	});
+
+	test("a share that is not configured any more is unreadable too", async () => {
+		setSetting("notes.storage", { share: "gone" });
+		const refs = await pathRefs(deps());
+		expect(refs).toHaveLength(1);
+		expect(refs[0]).toMatchObject({ key: "notes.storage", unreadable: true });
+	});
+
+	test("an unreadable compose file is reported, a missing one is not", async () => {
+		seedStack("none", "bbbbbbbbbbbb");
+		seedStack("dir", "cccccccccccc");
+		mkdirSync(join(base, "stacks", "dir", "compose.yaml"));
+		const refs = await pathRefs(deps());
+		expect(refs.filter((r) => r.unreadable)).toEqual([
+			expect.objectContaining({ where: "compose", key: "dir" }),
+		]);
+	});
+
+	test("a machine list that fails is one unreadable reference", async () => {
+		const refs = await pathRefs(
+			deps({
+				machines: {
+					list: async () => {
+						throw new Error("libvirt is down");
+					},
+				},
+			}),
+		);
+		expect(refs).toEqual([
+			expect.objectContaining({ where: "libvirt", unreadable: true }),
+		]);
+	});
+
+	test("no rows, no references", async () => {
+		expect(await pathRefs(deps())).toEqual([]);
+	});
+});
+
+describe("usedFolders", () => {
+	const FIXED = [
+		"/opt/neo",
+		"/var/lib/neo",
+		"/etc/neo",
+		"/var/lib/neo-update",
+		"/var/lib/libvirt",
+		"/var/lib/neonotesnas",
+		"/media/neo",
+	];
+
+	test("the fixed system folders are always there, flagged, with a purpose", async () => {
+		const folders = await usedFolders(deps());
+		for (const path of [...FIXED, join(base, "stacks")]) {
+			const f = folders.find((x) => x.path === path);
+			expect(f, path).toBeDefined();
+			expect(f?.fixed).toBe(true);
+			expect(f?.purpose.length).toBeGreaterThan(5);
+		}
+		expect(folders.find((f) => f.path === "/var/lib/neo")?.kind).toBe("neod");
+		expect(folders.find((f) => f.path === join(base, "stacks"))?.kind).toBe(
+			"apps",
+		);
+	});
+
+	test("the legacy /srv folders are listed only when they are there", async () => {
+		let folders = await usedFolders(deps());
+		expect(folders.some((f) => f.path === "/srv/data")).toBe(false);
+		present.add("/srv/icloud");
+		folders = await usedFolders(deps());
+		const legacy = folders.filter(
+			(f) => !f.fixed && f.path.startsWith("/srv/"),
+		);
+		expect(legacy.map((f) => f.path)).toEqual(["/srv/icloud"]);
+		expect(legacy[0]?.kind).toBe("yours");
+		expect(legacy[0]?.purpose).toMatch(/moved/);
+	});
+
+	test("the home folder is yours", async () => {
+		const folders = await usedFolders(deps());
+		expect(folders.find((f) => f.path === "/home/user")).toMatchObject({
+			kind: "yours",
+			fixed: false,
+		});
+		const none = await usedFolders(
+			deps({ env: { ...deps().env, loginHome: null } }),
+		);
+		expect(none.some((f) => f.path === "/home/user")).toBe(false);
+	});
+
+	test("referenced share folders get their users, and the kind of the use", async () => {
+		seedAll();
+		const folders = await usedFolders(deps());
+		const vms = folders.find((f) => f.path === "/mnt/neo/nas/neo-backups/vms");
+		expect(vms?.kind).toBe("neod");
+		expect(vms?.users.map((u) => u.type)).toContain("backup");
+		expect(vms?.backedUp).toBe("no");
+		const icloud = folders.find(
+			(f) => f.path === "/mnt/neo/private/iCloud Drive",
+		);
+		expect(icloud?.kind).toBe("yours");
+		expect(icloud?.users[0]?.type).toBe("icloud");
+		const media = folders.find((f) => f.path === "/mnt/neo/nas/media");
+		expect(media?.users[0]).toMatchObject({ type: "stack", name: "web" });
+		expect(media?.kind).toBe("apps");
+		// a share's own mount point is not a folder somebody uses
+		expect(folders.some((f) => f.path === "/mnt/neo/nas")).toBe(false);
+	});
+
+	test("a folder a host-folders item lists is in a backup", async () => {
+		seedAll();
+		const folders = await usedFolders(deps());
+		expect(
+			folders.find((f) => f.path === "/home/user/Documents")?.backedUp,
+		).toBe("yes");
+	});
+
+	test("disks of machines join the fixed libvirt folder as users", async () => {
+		const folders = await usedFolders(
+			deps({
+				machines: {
+					list: async () => [
+						{ name: "vm1", disks: ["/var/lib/libvirt/images/vm1.qcow2"] },
+					],
+				},
+			}),
+		);
+		const libvirt = folders.find((f) => f.path === "/var/lib/libvirt");
+		expect(libvirt?.users).toEqual([
+			expect.objectContaining({ type: "machine", name: "vm1" }),
+		]);
+		expect(
+			folders.some((f) => f.path.startsWith("/var/lib/libvirt/images")),
+		).toBe(false);
+	});
+
+	test("the roles of the layout list the box folder and the Home share", async () => {
+		writeLayout(
+			db,
+			{
+				v: 1,
+				neoShare: "nas",
+				homeShare: "private",
+				labels: {},
+				boxFolders: { local: "neo-host" },
+			},
+			SHARES,
+			1,
+		);
+		const folders = await usedFolders(deps());
+		expect(folders.find((f) => f.path === "/mnt/neo/nas/neo-host")?.kind).toBe(
+			"neod",
+		);
+		expect(folders.find((f) => f.path === "/mnt/neo/private")?.kind).toBe(
+			"yours",
+		);
+	});
+
+	test("below the neo share, <box>/docker is apps and the rest neod; below the Home share, yours", async () => {
+		writeLayout(
+			db,
+			{
+				v: 1,
+				neoShare: "nas",
+				homeShare: "private",
+				labels: {},
+				boxFolders: { local: "neo-host" },
+			},
+			SHARES,
+			1,
+		);
+		seedStack(
+			"wiki",
+			"dddddddddddd",
+			"x: /mnt/neo/nas/neo-host/docker/wiki\ny: /mnt/neo/private/Pictures\nz: /mnt/neo/nas/neo-host/misc\n",
+		);
+		const folders = await usedFolders(deps());
+		const kind = (p: string) => folders.find((f) => f.path === p)?.kind;
+		expect(kind("/mnt/neo/nas/neo-host/docker/wiki")).toBe("apps");
+		expect(kind("/mnt/neo/private/Pictures")).toBe("yours");
+		expect(kind("/mnt/neo/nas/neo-host/misc")).toBe("neod");
+	});
+
+	test("sizes and their date come from the last scan; a folder not in a scan has none", async () => {
+		seedAll();
+		const store = new DiskStore(db, () => 5_000);
+		const tree: DiskNode = {
+			name: "/mnt/neo/nas",
+			disk: 900,
+			size: 900,
+			dir: true,
+			children: [
+				{
+					name: "neo-backups",
+					disk: 600,
+					size: 600,
+					dir: true,
+					children: [{ name: "vms", disk: 500, size: 500, dir: true }],
+				},
+				{ name: "media", disk: 300, size: 300, dir: true },
+			],
+		};
+		const id = store.begin("/mnt/neo/nas", "nas");
+		await store.finish(id, {
+			root: tree.name,
+			fsType: "nfs4",
+			device: "nas:/vol",
+			total: { disk: 900, size: 900 },
+			files: 1,
+			dirs: 3,
+			unreadable: 0,
+			skipped: [],
+			complete: true,
+			tree,
+		});
+		const folders = await usedFolders(deps({ disk: store }));
+		const get = (p: string) => folders.find((f) => f.path === p);
+		expect(get("/mnt/neo/nas/neo-backups/vms")).toMatchObject({
+			sizeBytes: 500,
+			sizeAt: 5_000,
+		});
+		expect(get("/mnt/neo/nas/media")).toMatchObject({ sizeBytes: 300 });
+		expect(get("/mnt/neo/private/iCloud Drive")).toMatchObject({
+			sizeBytes: null,
+			sizeAt: null,
+		});
+		expect(get("/var/lib/neo")).toMatchObject({
+			sizeBytes: null,
+			sizeAt: null,
+		});
+	});
+
+	test("backedUp follows the switched-on backup items", async () => {
+		const d = deps();
+		const stacks = join(base, "stacks");
+		// the migration made the item of neod itself, switched on
+		db.update(backupItem)
+			.set({ enabled: false })
+			.where(eq(backupItem.id, "neo"))
+			.run();
+		expect(
+			(await usedFolders(d)).find((f) => f.path === stacks)?.backedUp,
+		).toBe("no");
+		const item = (id: string, kind: string, enabled: boolean) =>
+			db
+				.insert(backupItem)
+				.values({
+					id,
+					kind,
+					name: id,
+					enabled,
+					config: { kind },
+					createdAt: 1,
+					updatedAt: 1,
+				})
+				.run();
+		item("stack-a", "stack", true);
+		item("stack-b", "stack", false);
+		expect(
+			(await usedFolders(d)).find((f) => f.path === "/var/lib/neo")?.backedUp,
+		).toBe("no");
+		db.update(backupItem)
+			.set({ enabled: true })
+			.where(eq(backupItem.id, "neo"))
+			.run();
+		const folders = await usedFolders(d);
+		expect(folders.find((f) => f.path === stacks)?.backedUp).toBe("partly");
+		expect(folders.find((f) => f.path === "/var/lib/neo")?.backedUp).toBe(
+			"partly",
+		);
+		expect(folders.find((f) => f.path === "/opt/neo")?.backedUp).toBe("no");
+	});
+});

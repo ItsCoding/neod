@@ -70,7 +70,12 @@ export const EMPTY_STORAGE_LAYOUT: StorageLayout = {
 /** The four kinds of folder neod keeps for a box below the neo share. */
 export type NeoPart = "docker" | "backups" | "machines" | "images";
 
-const SEGMENT = /^[^/\\\u0000-\u001f]+$/;
+/** A plain folder name: not empty, no `/` or `\`, no control character. */
+const isSegment = (segment: string): boolean =>
+	segment !== "" &&
+	!segment.includes("/") &&
+	!segment.includes("\\") &&
+	![...segment].some((ch) => (ch.codePointAt(0) ?? 0) < 0x20);
 
 /**
  * A folder below the neo share: `<box folder>/<part>/<rest...>` and the share it is on. Null when no neo share is set or the box has
@@ -88,7 +93,7 @@ export function neoFolder(
 	];
 	if (share === null || boxFolder === undefined) return null;
 	for (const segment of rest)
-		if (!SEGMENT.test(segment) || segment === "." || segment === "..")
+		if (!isSegment(segment) || segment === "." || segment === "..")
 			throw new RangeError(`Not a plain folder name: ${segment}`);
 	return { share, folder: [boxFolder, part, ...rest].join("/") };
 }

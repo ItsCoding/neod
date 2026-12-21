@@ -263,6 +263,7 @@ import { LockoutWatch } from "./statelock/lockout.js";
 import { UnlockTlsSync } from "./statelock/unlock-tls.js";
 import { StorageService } from "./storage/service.js";
 import { diskExportUser } from "./storage/users.js";
+import type { WhereDeps } from "./storage/where.js";
 import { PasteService } from "./terminal/paste.js";
 import { registerTerminalPaste } from "./terminal/paste-route.js";
 import { TerminalRegistry } from "./terminal/registry.js";
@@ -2758,6 +2759,38 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.
+	const storageWhere =
+		deps.services?.storageWhere ??
+		(storage
+			? async (): Promise<WhereDeps> => ({
+					db: deps.db,
+					storage,
+					env: {
+						stacksRoot: stackRoots.projects,
+						stacksState: stackRoots.state,
+						loginHome: deps.files
+							? await deps.files.home().then(
+									(h) => h.home,
+									() => null,
+								)
+							: null,
+					},
+					machines: machines
+						? {
+								list: async () =>
+									Promise.all(
+										machines.list().map(async (m) => ({
+											name: m.name,
+											disks: (await machines.get(m.name)).disks.map(
+												(d) => d.path,
+											),
+										})),
+									),
+							}
+						: undefined,
+				})
+			: undefined);
 	const services: AppServices = {
 		...deps.services,
 		access: accessService,
@@ -2815,6 +2848,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dns,
 		webAddress,
 		storage,
+		storageWhere,
 		backups,
 		backupItems,
 		icloud,

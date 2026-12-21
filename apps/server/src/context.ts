@@ -170,6 +170,8 @@ export interface AppServices {
 	webAddress?: WebAddressService;
 	/** NFS shares under /mnt/neo (4.2b); present with `settings.storage` or `machines.iso-nas`. Phase 3 and backups consume it. */
 	storage?: StorageService;
+	/** What the storage registry reads (Disk > Where things are): the settings, the shares, the stack folders, the machines. Present with `storage`. */
+	storageWhere?: () => Promise<import("./storage/where.js").WhereDeps>;
 	/** VM backups (4.3); present with `machines.backups`, `machines` and the storage service. */
 	backups?: BackupService;
 	/** The one scheduler of every kind of backup (4.3b); phase 3 registers the `stack` subject kind on it. */

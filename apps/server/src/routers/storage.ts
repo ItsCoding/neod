@@ -1,18 +1,23 @@
+import { hostname } from "node:os";
 import {
 	NasEntry,
 	NasMount,
 	NeoError,
 	StorageAddInput,
 	StorageBrowseInput,
+	StorageLayout,
 	StorageNameInput,
 	StorageTestInput,
 	StorageTestResult,
 	StorageUnmountInput,
 	StorageUpdateInput,
+	UsedFolder,
 } from "@neo/shared";
 import { z } from "zod";
 import type { Context } from "../context.js";
-import { authedProcedure, router } from "../trpc.js";
+import { readLayout, saveLayout } from "../storage/layout.js";
+import { usedFolders } from "../storage/where.js";
+import { authedProcedure, criticalProcedure, router } from "../trpc.js";
 import { auditMachine, featureOn } from "./machines.js";
 import { Ok } from "./stub.js";
 
@@ -24,6 +29,44 @@ function storageOf(ctx: Context) {
 }
 
 export const storageRouter = router({
+	/** The storage rule's roles and names (docs/storage-order.md): neod's share, the Home share, display names, the folder of each box. */
+	layout: router({
+		get: authedProcedure.output(StorageLayout).query(({ ctx }) => {
+			storageOf(ctx);
+			return readLayout(ctx.deps.db, hostname);
+		}),
+
+		/** Critical: it decides where new folders of neod go, and what the Files sidebar calls "neod's share" and "Home". */
+		set: criticalProcedure
+			.input(StorageLayout)
+			.output(StorageLayout)
+			.mutation(async ({ ctx, input }) => {
+				const shares = (await storageOf(ctx).list())
+					.filter((m) => m.foreign !== true)
+					.map((m) => m.spec.name);
+				const saved = saveLayout(
+					ctx.deps.db,
+					hostname,
+					input,
+					shares,
+					ctx.deps.clock(),
+				);
+				auditMachine(ctx, "storage.layout.set", "layout");
+				return saved;
+			}),
+	}),
+
+	/** Which folders neod uses, who uses each and where a path is written. */
+	where: router({
+		list: authedProcedure.output(z.array(UsedFolder)).query(async ({ ctx }) => {
+			storageOf(ctx);
+			const where = ctx.services.storageWhere;
+			if (!where)
+				throw new NeoError("UNAVAILABLE", "Folders are not listed here");
+			return usedFolders(await where());
+		}),
+	}),
+
 	mounts: router({
 		list: authedProcedure
 			.output(z.array(NasMount))
