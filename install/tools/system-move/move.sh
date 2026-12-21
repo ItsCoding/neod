@@ -84,9 +84,17 @@ cmd_devices() {
 # The disk that / is on, matched against the record (serial + tableId, never the /dev name alone).
 move_root_disk() {
 	local src
-	src="$(findmnt -no SOURCE / 2>/dev/null | head -n 1 || true)"
+	src="$(findmnt -no SOURCE / 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
 	[ -n "$src" ] || return 1
-	conv_parent_disk "$src"
+	# an opened volume sits on a partition: go up until the device is a disk
+	local n=0 up
+	while [ "$n" -lt 4 ] && [ "$(conv_lsfield TYPE "$src")" != disk ]; do
+		up="$(conv_parent_disk "$src")"
+		[ "$up" != "$src" ] || break
+		src="$up"
+		n=$((n + 1))
+	done
+	printf '%s' "$src"
 }
 
 move_status_next() { # role state mode

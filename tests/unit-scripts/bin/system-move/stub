@@ -561,7 +561,7 @@ efibootmgr)
 	cat "$efi"
 	;;
 grub-install)
-	root="${STUB_CHROOT:-}"
+	root="${STUB_CHROOT:-$R}"
 	[ "$(rc_of grub-install-rc)" = 0 ] || exit "$(rc_of grub-install-rc)"
 	# the ESP stub of the signed GRUB searches the file system that holds /boot (what the new fstab says)
 	bootuuid="$(awk '$2 == "/boot" { sub(/^UUID=/, "", $1); print $1 }' "$root/etc/fstab" 2>/dev/null)"
@@ -573,7 +573,7 @@ grub-install)
 	case " $* " in *" --removable "*) mkdir -p "$root/boot/efi/EFI/BOOT"; echo shim >"$root/boot/efi/EFI/BOOT/BOOTX64.EFI" ;; esac
 	;;
 update-grub)
-	root="${STUB_CHROOT:-}"
+	root="${STUB_CHROOT:-$R}"
 	[ "$(rc_of update-grub-rc)" = 0 ] || exit "$(rc_of update-grub-rc)"
 	rootuuid="$(awk '$2 == "/" { sub(/^UUID=/, "", $1); print $1 }' "$root/etc/fstab" 2>/dev/null)"
 	[ ! -f "$FX/grub-root-uuid" ] || rootuuid="$(cat "$FX/grub-root-uuid")"

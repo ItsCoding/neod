@@ -1,0 +1,330 @@
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { type Move, moveHost, PW } from "./system-move-fixture.js";
+
+// install/tools/system-move/after.sh: boot-new, finish and way-back, and what a power cut leaves in each.
+
+let m: Move;
+afterEach(() => m?.cleanup());
+
+const PHRASE = "stop neod and move";
+const FINISH = "finish the move";
+const BACK_NEW = "go back to the old disk";
+const BACK_OLD = "use the old disk again";
+const DAY = 86_400_000;
+
+/** the old disk after a finished cut-over (state superseded) */
+const cutOver = (mode: "plain" | "encrypted" = "plain", vms = "") => {
+	m = moveHost();
+	if (mode === "encrypted") {
+		m.put("etc/neo/preboot/authorized_keys", "ssh-ed25519 AAAA user\n");
+		m.put("etc/neo/preboot/net.env", "IFACE=eth0\nMODE=dhcp\n");
+		m.put("etc/neo/unlock-tls/cert.pem", "cert\n");
+		m.put("etc/neo/unlock-tls/key.pem", "key\n");
+	}
+	m.h.set("allow-dd", "1");
+	if (vms) m.h.set("vms", vms);
+	m.h.set("compose-projects", "web\n");
+	m.prepare(mode);
+	const pw = mode === "encrypted" ? [PW] : [];
+	let r = m.run(["copy"], pw);
+	expect(r.status, r.stdout + r.stderr).toBe(0);
+	r = m.run(["cutover"], [...pw, PHRASE]);
+	expect(r.status, r.stdout + r.stderr).toBe(0);
+};
+const calls = () => m.h.calls();
+const bootOld = () => {
+	m.reboot();
+	m.h.set("active", "");
+};
+const order = () => (/BootOrder: (.*)/.exec(m.efi())?.[1] ?? "").split(",");
+const id = (label: string) =>
+	new RegExp(`Boot(\\w{4})\\* ${label}`).exec(m.efi())?.[1];
+
+describe("boot-new", () => {
+	test("after a power cut at BootNext it sets the entries and the next boot, once, without doubling anything", () => {
+		m = moveHost();
+		m.h.set("kill-on-efibootmgr", "-n 0");
+		m.prepare("plain");
+		expect(m.run(["copy"]).status).toBe(0);
+		expect(m.run(["cutover"], [PHRASE]).status).not.toBe(0);
+		expect(m.efi()).not.toContain("BootNext");
+		bootOld();
+		m.h.set("kill-on-efibootmgr", "never-matches-this");
+		const r = m.run(["boot-new"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).toContain("Reboot now");
+		expect(m.efi().match(/neod new disk/g)).toHaveLength(1);
+		expect(m.efi().match(/neod old disk/g)).toHaveLength(1);
+		expect(/BootNext: (.*)/.exec(m.efi())?.[1]).toBe(id("neod new disk"));
+	});
+
+	test("it can be repeated and says what to expect on an encrypted host", () => {
+		cutOver("encrypted");
+		bootOld();
+		const r = m.run(["boot-new"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).toContain("unlock");
+		expect(m.efi().match(/neod new disk/g)).toHaveLength(1);
+	});
+
+	test("it refuses before the cut-over", () => {
+		m = moveHost();
+		m.prepare("plain");
+		const r = m.run(["boot-new"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("needs a finished cut-over");
+	});
+
+	test("it refuses when the disk behind the new name is not the recorded one", () => {
+		cutOver();
+		bootOld();
+		m.h.set("lsblk/nvme0n1.PTUUID", "00000000");
+		const before = calls().length;
+		const r = m.run(["boot-new"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("not the new disk of the record");
+		expect(
+			calls()
+				.slice(before)
+				.filter((c) => /^efibootmgr -[cnoB]/.test(c)),
+		).toHaveLength(0);
+	});
+
+	test("on the new disk it refuses", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		const r = m.run(["boot-new"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("runs on the old disk");
+	});
+});
+
+describe("finish", () => {
+	test("the happy path: verify, the permanent boot, the record kept for 7 days", () => {
+		cutOver("plain", "vm-one\n");
+		m.h.set("vms", "vm-one\n");
+		m.asNewDisk("plain");
+		const before = calls().length;
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const c = calls().slice(before);
+		expect(c).toContain("verify");
+		// grub-install with the firmware entry, then the removable fallback
+		const gi = c.filter((x) => x.startsWith("grub-install"));
+		expect(gi).toHaveLength(2);
+		expect(gi[0]).not.toContain("--no-nvram");
+		expect(gi[1]).toContain("--removable");
+		// the trial entry is gone; debian first, then the old disk, then the rest as they were
+		expect(m.efi()).not.toContain("neod new disk");
+		const o = order();
+		expect(o[0]).toBe("0001");
+		expect(o[1]).toBe(id("neod old disk"));
+		expect(o).toContain("0000");
+		expect(m.record("state")).toBe("kept");
+		const fin = Number(m.record("finishedAt"));
+		expect(fin).toBeGreaterThan(0);
+		expect(Number(m.record("keepUntil")) - fin).toBe(7 * DAY);
+		expect(m.record("cutoverAt")).toMatch(/^\d{13}$/);
+		expect(m.run(["status"]).stdout).toContain("the way back until");
+		// a second finish only reports
+		const r2 = m.run(["finish"], []);
+		expect(r2.status).toBe(0);
+		expect(r2.stdout).toContain("finished already");
+	});
+
+	test("verify.sh failing stops it: the record stays trial and the firmware is untouched", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		m.h.set("verify-rc", "1");
+		const before = calls().length;
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("verify.sh found problems");
+		expect(m.record("state")).toBe("trial");
+		expect(
+			calls()
+				.slice(before)
+				.some((x) => x.startsWith("grub-install")),
+		).toBe(false);
+	});
+
+	test("a machine or stack that ran before and does not run now stops it, unless it is accepted by name", () => {
+		cutOver("plain", "vm-one\n");
+		m.asNewDisk("plain");
+		m.h.set("vms", "");
+		m.h.set("compose-projects", "");
+		let r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("vm:vm-one");
+		expect(r.stderr).toContain("stack:web");
+		expect(m.record("state")).toBe("trial");
+		r = m.run(["finish", "--accept-missing", "vm-one"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("stack:web");
+		r = m.run(["finish", "--accept-missing", "vm-one,web"], [FINISH]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("kept");
+	});
+
+	test("a wrong phrase changes nothing", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		const r = m.run(["finish"], ["yes"]);
+		expect(r.status).toBe(1);
+		expect(m.record("state")).toBe("trial");
+		expect(
+			calls().some((x) =>
+				x.startsWith(
+					"grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --removable",
+				),
+			),
+		).toBe(false);
+	});
+
+	test("on the old disk it refuses", () => {
+		cutOver();
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("runs on the new disk");
+	});
+
+	test("on a disk that is not the recorded new disk it refuses", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		m.h.set("lsblk/nvme0n1.PTUUID", "00000000");
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("not the new disk of the record");
+		expect(m.record("state")).toBe("trial");
+	});
+
+	test("on a root partition other than the recorded one it refuses", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		m.h.set("findmnt/SOURCE_", "/dev/nvme0n1p2");
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("not the root partition");
+	});
+
+	test("encrypted: it needs neo-preboot check and the proof that the unlock environment opened the volume", () => {
+		cutOver("encrypted");
+		m.asNewDisk("encrypted");
+		m.h.set("neo-preboot-check-rc", "1");
+		let r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("neo-preboot check");
+		m.h.set("neo-preboot-check-rc", "0");
+		rmSync(join(m.h.root, "run/neo-preboot/opened"));
+		r = m.run(["finish"], [FINISH]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("opened");
+		expect(m.record("state")).toBe("trial");
+		m.put("run/neo-preboot/opened", "1\n");
+		r = m.run(["finish"], [FINISH]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("kept");
+	});
+
+	test("a power cut at BootOrder leaves the trial; finish again goes through with one debian entry first", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		m.h.set("kill-on-efibootmgr", "-o");
+		const r1 = m.run(["finish"], [FINISH]);
+		expect(r1.status).not.toBe(0);
+		expect(m.record("state")).toBe("trial");
+		m.h.set("kill-on-efibootmgr", "never-matches-this");
+		const r2 = m.run(["finish"], [FINISH]);
+		expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+		expect(m.record("state")).toBe("kept");
+		expect(m.efi()).not.toContain("neod new disk");
+		expect(order()[0]).toBe("0001");
+		expect(order().filter((x) => x === "0001")).toHaveLength(1);
+	});
+});
+
+describe("way-back", () => {
+	test("on the new disk: the typed phrase names both disks, then the next boot is the old disk", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		let r = m.run(["way-back"], ["no"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("NEOSSD000001");
+		expect(r.stderr).toContain("NEOMOVE000002");
+		expect(r.stderr).toContain("NOT on the old disk");
+		expect(m.efi()).not.toContain(`BootNext: ${id("neod old disk")}`);
+		r = m.run(["way-back"], [BACK_NEW]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(/BootNext: (.*)/.exec(m.efi())?.[1]).toBe(id("neod old disk"));
+		expect(m.record("state")).toBe("trial");
+	});
+
+	test("on the new disk after finish it works too", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		expect(m.run(["finish"], [FINISH]).status).toBe(0);
+		const r = m.run(["way-back"], [BACK_NEW]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(/BootNext: (.*)/.exec(m.efi())?.[1]).toBe(id("neod old disk"));
+		expect(m.record("state")).toBe("kept");
+	});
+
+	test("on the old disk it needs --confirm and the typed phrase", () => {
+		cutOver("plain", "vm-one\n");
+		bootOld();
+		let r = m.run(["way-back"], [BACK_OLD]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("--confirm");
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(true);
+		r = m.run(["way-back", "--confirm"], ["yes"]);
+		expect(r.status).toBe(1);
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(true);
+		expect(m.record("state")).toBe("superseded");
+	});
+
+	test("on the old disk: the hold-back goes, the record says way-back, the old disk is first, the held units and VMs start", () => {
+		cutOver("plain", "vm-one\n");
+		bootOld();
+		m.h.set("vms", "");
+		const before = calls().length;
+		const r = m.run(["way-back", "--confirm"], [BACK_OLD]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		for (const u of ["docker.service", "neo.service"])
+			expect(existsSync(join(m.h.root, "etc/systemd/system", `${u}.d`))).toBe(
+				false,
+			);
+		expect(m.record("state")).toBe("way-back");
+		expect(order()[0]).toBe(id("neod old disk"));
+		expect(m.efi()).not.toContain("BootNext");
+		const c = calls().slice(before);
+		expect(c.some((x) => x === "systemctl start -- neo.service")).toBe(true);
+		expect(c.some((x) => x === "systemctl start -- docker.service")).toBe(true);
+		expect(c).toContain("virsh start vm-one");
+		expect(m.run(["status"]).stdout).toContain("prepare --redo");
+	});
+
+	test("a power cut at BootOrder leaves a usable old disk; way-back --confirm finishes it", () => {
+		cutOver();
+		bootOld();
+		m.h.set("kill-on-efibootmgr", "-o");
+		const r1 = m.run(["way-back", "--confirm"], [BACK_OLD]);
+		expect(r1.status).not.toBe(0);
+		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		expect(m.record("state")).toBe("way-back");
+		m.h.set("kill-on-efibootmgr", "never-matches-this");
+		const r2 = m.run(["way-back", "--confirm"], [BACK_OLD]);
+		expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+		expect(order()[0]).toBe(id("neod old disk"));
+	});
+
+	test("before the cut-over there is nothing to go back from", () => {
+		m = moveHost();
+		m.prepare("plain");
+		const r = m.run(["way-back", "--confirm"], [BACK_OLD]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("nothing to go back from");
+	});
+});

@@ -95,6 +95,11 @@ export interface Move {
 	prepare(mode: "plain" | "encrypted", extra?: string[]): RunResult;
 	/** a power cut and the boot after it */
 	reboot(): void;
+	/**
+	 * After a cut-over: the same fake root now plays the new disk after its first boot. / is on the new root partition (or on the opened volume), the
+	 * record is the new root's (role target, state trial), nothing is held back, the services run.
+	 */
+	asNewDisk(mode: "plain" | "encrypted"): void;
 	/** sources move.sh and runs a bash snippet (the functions of the tool, called directly) */
 	call(
 		body: string,
@@ -273,6 +278,30 @@ export function moveHost(): Move {
 			writeFileSync(join(h.state, "mounts"), "");
 			rmSync(join(h.root, "dev/mapper"), { recursive: true, force: true });
 			mkdirSync(join(h.root, "dev/mapper"), { recursive: true });
+		},
+		asNewDisk(mode) {
+			const newRoot = join(h.root, "mnt/neo-move/root");
+			writeFileSync(
+				join(h.root, "etc/neo/system-move.json"),
+				readFileSync(join(newRoot, "etc/neo/system-move.json")),
+			);
+			rmSync(join(h.root, "etc/neo/system-move-superseded"), { force: true });
+			for (const u of ["docker.service", "neo.service"])
+				rmSync(join(h.root, "etc/systemd/system", `${u}.d`), {
+					recursive: true,
+					force: true,
+				});
+			writeFileSync(join(h.state, "mounts"), "");
+			if (mode === "encrypted") {
+				h.set("findmnt/SOURCE_", "/dev/mapper/neo-root");
+				h.set("lsblk/neo-root.TYPE", "crypt");
+				h.set("lsblk/neo-root.PKNAME", "nvme0n1p3");
+				mkdirSync(join(h.root, "run/neo-preboot"), { recursive: true });
+				writeFileSync(join(h.root, "run/neo-preboot/opened"), "1\n");
+			} else {
+				h.set("findmnt/SOURCE_", "/dev/nvme0n1p3");
+			}
+			h.set("active", "docker.service\nneo.service\n");
 		},
 		call(body, stdin = [], env = {}) {
 			return spawn(
