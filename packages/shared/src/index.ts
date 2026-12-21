@@ -32,6 +32,7 @@ export * from "./files.js";
 export * from "./gateway.js";
 export * from "./hardware.js";
 export * from "./helper.js";
+export * from "./hwcheck.js";
 export * from "./home-layout.js";
 export * from "./home-tiles.js";
 export * from "./icloud.js";
