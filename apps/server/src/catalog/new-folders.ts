@@ -14,6 +14,8 @@ import {
 import { CatalogFolderParams } from "../jobs/kinds/catalog-folder.js";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
+import type { HomeTargets } from "../storage/home-targets.js";
+import { homePlace } from "./home-folders.js";
 import { type Location, locationOf } from "./locations.js";
 
 /** The end of a job, also of one that runs as its own unit (where `jobs.ended` does not wait). */
@@ -33,6 +35,8 @@ export interface NewFolderDeps {
 	jobs: JobService;
 	docker: Pick<DockerDriver, "runOnce">;
 	locations: Location[];
+	/** Makes a folder below the login user's home folder, as that user (never as neo, which cannot see /home). */
+	home?: Pick<HomeTargets, "prepare"> | undefined;
 	audit(action: string, target: string): void;
 	onError(error: unknown): void;
 }
@@ -120,7 +124,13 @@ export async function makeNewFolders(
 	const wanted = new Map<string, string | null>();
 	for (const choice of input.folders) {
 		const { path } = choice;
-		if (path === null || !(await missing(path))) continue;
+		if (path === null) continue;
+		// a folder in the home is made (or found) through the file helper; neo's own look at /home says nothing
+		if (homePlace(d.locations, path)) {
+			wanted.set(path, null);
+			continue;
+		}
+		if (!(await missing(path))) continue;
 		const folder = app.folders.find((f) => f.id === choice.id);
 		const usual =
 			local && folder?.kind === "user"
@@ -140,6 +150,24 @@ export async function makeNewFolders(
 			"The image that sets the owner of the app's folders could not be run",
 		);
 	for (const [path, owner] of wanted) {
+		const inHome = homePlace(d.locations, path);
+		if (inHome) {
+			// the login user's own folder: made as that user, never given to the app's user, never taken away again by neod
+			// (a failed install leaves an empty folder in the owner's home; deleting there is the owner's choice)
+			if (inHome.rel.split("/").some((segment) => segment.startsWith(".")))
+				throw new NeoError("INVALID", `${path} is a dot folder`);
+			try {
+				if (!d.home) throw new Error("no file helper");
+				await d.home.prepare(inHome.rel);
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					`${path} could not be made in your home folder`,
+				);
+			}
+			d.audit("catalog.folder", path);
+			continue;
+		}
 		const root = locationOf(d.locations, path)?.path;
 		const parsed = root === undefined ? undefined : params(root, path);
 		if (root === undefined || !parsed?.success) continue;

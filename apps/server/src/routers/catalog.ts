@@ -19,12 +19,19 @@ import { z } from "zod";
 import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import { ItemStore } from "../backups/items/store.js";
+import { assertHomeFolders, makeHomeFolder } from "../catalog/home-folders.js";
 import { type InstallDeps, installApp } from "../catalog/install.js";
-import { type Location, listLocations } from "../catalog/locations.js";
+import {
+	HOME_LOCATION,
+	type Location,
+	listLocations,
+} from "../catalog/locations.js";
 import { finished } from "../catalog/new-folders.js";
 import type { CatalogService } from "../catalog/service.js";
 import type { Context } from "../context.js";
 import { CatalogFolderParams } from "../jobs/kinds/catalog-folder.js";
+import { HomeBinds } from "../stacks/home-binds.js";
+import { HomeTargets } from "../storage/home-targets.js";
 import { authedProcedure, isPanelSession, router } from "../trpc.js";
 import { auditStack, stacksOf } from "./stacks.js";
 
@@ -34,12 +41,22 @@ export function catalogOf(ctx: Context): CatalogService {
 	return catalog;
 }
 
+/** The owner's home folder as a place for an app's files: looked at and made through the file helper only. */
+const homeOf = (ctx: Context): HomeTargets | undefined =>
+	ctx.deps.files ? new HomeTargets({ files: ctx.deps.files }) : undefined;
+
 export const locationsOf = (ctx: Context): Promise<Location[]> =>
 	listLocations({
 		localRoot: ctx.deps.catalog?.localRoot ?? "/srv/data",
 		storage: ctx.services.nasStorage,
 		helper: ctx.deps.host.helper,
+		home: homeOf(ctx),
 	});
+
+const homeBindsOf = (ctx: Context): HomeBinds | undefined => {
+	const targets = homeOf(ctx);
+	return targets ? new HomeBinds({ targets }) : undefined;
+};
 
 /** Installing and making folders act as root does: the owner's browser only, never an API token or the Assistant. */
 function ownSession(ctx: Context): void {
@@ -67,6 +84,8 @@ async function installDeps(
 		zones: ctx.services.cloudflare?.publicZones() ?? [],
 		serverAddress: ctx.deps.stacks?.lanIp ?? "",
 		locations: await locationsOf(ctx),
+		homeBinds: homeBindsOf(ctx),
+		home: homeOf(ctx),
 		clock: ctx.deps.clock,
 		setBackup: async ({ id, name }, on, folders) => {
 			if (!docker) return;
@@ -172,9 +191,11 @@ export const catalogRouter = router({
 	preview: authedProcedure
 		.input(CatalogPreviewInput)
 		.output(CatalogPreview)
-		.mutation(async ({ ctx, input }) =>
-			catalogOf(ctx).preview(input, await locationsOf(ctx)),
-		),
+		.mutation(async ({ ctx, input }) => {
+			const locations = await locationsOf(ctx);
+			await assertHomeFolders(input.folders, locations, homeBindsOf(ctx));
+			return catalogOf(ctx).preview(input, locations);
+		}),
 
 	install: authedProcedure
 		.input(InstallInput)
@@ -202,6 +223,22 @@ export const catalogRouter = router({
 			const location = (await locationsOf(ctx)).find(
 				(l) => l.id === input.location,
 			);
+			// "Your files": made as the login user through the file helper, never by a job of neo's (which cannot see /home)
+			if (location?.id === HOME_LOCATION) {
+				const folder = await makeHomeFolder(
+					homeOf(ctx),
+					homeBindsOf(ctx),
+					location,
+					input.rel,
+				);
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "catalog.folder",
+					target: folder,
+					ip: ctx.ip,
+				});
+				return { path: folder };
+			}
 			const params = CatalogFolderParams.safeParse({
 				root: location?.path,
 				rel: input.rel,

@@ -76,23 +76,34 @@ function signedIn(withCatalog = true): Context {
 const caller = (ctx: Context = signedIn()) => appRouter.createCaller(ctx);
 
 describe("the local disk the App Store offers", () => {
-	test("is /srv/data: no stack folder and nothing of neod's lies in it", async () => {
+	test("is /srv/data while that folder is there: no stack folder and nothing of neod's lies in it", async () => {
+		// a test cannot make /srv/data: the folder of the test stands in for it, the rules are the same
 		const ctx = signedIn();
 		const locations = await locationsOf({
 			...ctx,
 			services: {},
-			deps: { ...ctx.deps, catalog: {} },
+			deps: { ...ctx.deps, catalog: { localRoot: srv } },
 		} as Context);
-		expect(locations.find((l) => l.id === "local")?.path).toBe("/srv/data");
-		expect(locationOf(locations, "/srv/data/gallery/photos")).not.toBeNull();
+		expect(locations.find((l) => l.id === "local")?.path).toBe(srv);
+		expect(locationOf(locations, `${srv}/gallery/photos`)).not.toBeNull();
 		for (const path of [
 			"/srv",
-			"/srv/data",
+			srv,
+			`${srv}/../stacks/other`,
 			"/srv/stacks/other",
 			"/srv/neo-state/x",
-			"/srv/data/../stacks/other",
 		])
 			expect(locationOf(locations, path), path).toBeNull();
+	});
+
+	test("is not offered on a host without /srv/data (a fresh install no longer makes it)", async () => {
+		const ctx = signedIn();
+		const locations = await locationsOf({
+			...ctx,
+			services: {},
+			deps: { ...ctx.deps, catalog: { localRoot: join(srv, "missing") } },
+		} as Context);
+		expect(locations.some((l) => l.id === "local")).toBe(false);
 	});
 });
 

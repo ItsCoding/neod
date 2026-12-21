@@ -165,6 +165,15 @@ export class HomeTargets {
 		return this.#below((await this.home()).path, plain);
 	}
 
+	/** What an ordinary account may still use in the home folder, in bytes; null when the file helper does not say. */
+	async free(): Promise<number | null> {
+		try {
+			return (await this.#files.statfs((await this.home()).path)).freeBytes;
+		} catch {
+			return null;
+		}
+	}
+
 	#base(home: string): string {
 		return home === "/" ? "" : home;
 	}

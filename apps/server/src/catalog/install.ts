@@ -16,8 +16,11 @@ import {
 import type { CloudflareService } from "../cloudflare/service.js";
 import type { JobService } from "../jobs/service.js";
 import type { Publishing } from "../publishing/service.js";
+import type { HomeBinds } from "../stacks/home-binds.js";
 import { acknowledgeable } from "../stacks/risk.js";
 import type { StackService } from "../stacks/service.js";
+import type { HomeTargets } from "../storage/home-targets.js";
+import { assertHomeFolders } from "./home-folders.js";
 import type { Location } from "./locations.js";
 import {
 	finished,
@@ -46,6 +49,10 @@ export interface InstallDeps {
 	zones: string[];
 	serverAddress: string;
 	locations: Location[];
+	/** Looks at a folder of the owner's home folder (a dot folder, a link on the way, another user's home are refused). */
+	homeBinds?: Pick<HomeBinds, "verdict"> | undefined;
+	/** Makes a folder below the login user's home folder, as that user. */
+	home?: Pick<HomeTargets, "prepare"> | undefined;
 	clock: () => number;
 	/** The backup switch of the new stack: `folders` are the host folders the owner chose for it. */
 	setBackup(
@@ -152,6 +159,7 @@ export async function installApp(
 	if (d.stacks.store.byName(name))
 		throw new NeoError("CONFLICT", `A stack named ${name} already exists`);
 	assertFolders(input.folders, d.locations);
+	await assertHomeFolders(input.folders, d.locations, d.homeBinds);
 	assertAddresses(app, input.addresses, d, input.desktopAcknowledged === true);
 	const address =
 		input.primary === null ? undefined : input.addresses[input.primary];
