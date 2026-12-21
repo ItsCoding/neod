@@ -57,6 +57,12 @@ let containers: ContainerRecord[];
 let sameDisk: boolean;
 let stopAfter: number | null;
 let breakAside: boolean;
+/** What the stack and the worker did, in the order it happened: `stack save`, `worker rename`, `worker back`, ... */
+let events: string[];
+/** Every `/space` container (the one rename) after this many fail to start, or never when null. */
+let breakRenameAfter: number | null;
+/** Called with each progress line of a copy (a test that changes the source while it is copied). */
+let whileCopying: ((count: number) => void) | null;
 let mounts: { spec: Record<string, unknown>; foreign: boolean }[];
 const files = () => join(base, "files");
 const home = (...parts: string[]) => join(files(), HOME, ...parts);
@@ -110,6 +116,9 @@ class FakeStack implements StackOps {
 	rev = 3;
 	calls: string[] = [];
 	failDeploy = false;
+	failRollback = false;
+	/** The deploy works but Immich's container does not get the new bind (a stack that does not apply the line). */
+	ignoreDeploy = false;
 	private revisions = new Map<number, string>();
 
 	constructor(private readonly onDeployed: (text: string) => void) {}
@@ -125,19 +134,23 @@ class FakeStack implements StackOps {
 	}
 	async save(_name: string, text: string, base: string) {
 		this.calls.push("save");
+		events.push("stack save");
 		if (base !== `sha-${this.text.length}`) throw new Error("the file changed");
 		this.revisions.set(this.rev, this.text);
 		this.text = text;
 	}
 	async deploy(_name: string) {
 		this.calls.push("deploy");
+		events.push("stack deploy");
 		if (this.failDeploy) return { jobId: await failedJob() };
 		this.rev += 1;
-		this.onDeployed(this.text);
+		if (!this.ignoreDeploy) this.onDeployed(this.text);
 		return { jobId: await succeededJob() };
 	}
 	async rollback(_name: string, rev: number) {
 		this.calls.push(`rollback ${rev}`);
+		events.push("stack rollback");
+		if (this.failRollback) return { jobId: await failedJob() };
 		this.text = this.revisions.get(rev) ?? this.text;
 		this.onDeployed(this.text);
 		return { jobId: await succeededJob() };
@@ -213,6 +226,9 @@ async function setup() {
 	sameDisk = true;
 	stopAfter = null;
 	breakAside = false;
+	events = [];
+	breakRenameAfter = null;
+	whileCopying = null;
 	mounts = [mount("nas"), mount("private")];
 	containers = [immichContainer(nas("Pictures", "iCloud"))];
 	stack = new FakeStack((text) => {
@@ -295,9 +311,28 @@ async function setup() {
 	const inner = host.docker.runOnce;
 	host.docker.runOnce = async (spec) => {
 		specs.push(spec);
+		events.push(`worker ${spec.name?.split("-").at(-1)}`);
 		// the container that renames the old folder cannot start
 		if (breakAside && spec.mounts.some((m) => m.target === "/parent"))
 			return { code: 125 };
+		if (spec.mounts.some((m) => m.target === "/space")) {
+			const seen = specs.filter((s) =>
+				s.mounts.some((m) => m.target === "/space"),
+			).length;
+			if (breakRenameAfter !== null && seen > breakRenameAfter)
+				return { code: 125 };
+		}
+		if (whileCopying && spec.mounts.some((m) => m.target === "/from")) {
+			const line = spec.onLine;
+			let copied = 0;
+			spec.onLine = (text) => {
+				line(text);
+				if (text.includes('"event":"progress"')) {
+					copied += 1;
+					whileCopying?.(copied);
+				}
+			};
+		}
 		// a test that stops a move after some files: it says how many, and the job is cancelled when they are copied
 		if (stopAfter !== null && spec.mounts.some((m) => m.target === "/from")) {
 			const line = spec.onLine;
@@ -432,13 +467,20 @@ describe("moving Drive out of the home folder", () => {
 		).toBe("a note");
 		expect(existsSync(home("iCloud Drive"))).toBe(false);
 		expect(readOld(db).map((e) => e.path)).toEqual([`${HOME}/${old}`]);
-		// the container is the login user (the folder is theirs) with the group that shares the journal folder, and has no network
+		// the files are written as the owner of the new folder: the share is neod's, so the copy is neo, not the login user whose
+		// folder it is read from; no extra group, no network, and the old folder is mounted read only
 		const copy = specs.find((s) => s.mounts.some((m) => m.target === "/from"));
-		expect(copy).toMatchObject({ user: "1000:1001", network: "none" });
-		expect(copy?.groupAdd).toHaveLength(1);
+		expect(copy).toMatchObject({ network: "none" });
+		expect(copy?.user).not.toBe("1000:1001");
+		expect(copy?.groupAdd).toBeUndefined();
 		expect(copy?.mounts.find((m) => m.target === "/from")).toMatchObject({
 			readOnly: true,
 		});
+		// the old folder is renamed by its own owner, the login user
+		const aside = specs.find((s) =>
+			s.mounts.some((m) => m.target === "/parent"),
+		);
+		expect(aside).toMatchObject({ user: "1000:1001" });
 		expect(mover().state()).toMatchObject({
 			jobId: null,
 			error: null,
@@ -828,6 +870,368 @@ describe("Immich's stack", () => {
 		];
 		const preview = await mover().preview({ part: "photos", photos: to });
 		expect(preview.stack).toMatchObject({ mode: "none" });
+	});
+});
+
+describe("a move that is one rename, and then fails", () => {
+	const to = {
+		place: "share",
+		share: "nas",
+		folder: "Pictures/Mine",
+	} as const;
+	const keptStart = (jobStack: boolean) =>
+		mover().start({
+			part: "photos",
+			photos: to,
+			how: "neod",
+			confirmStack: jobStack,
+		});
+	beforeEach(async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+			immich: IMMICH,
+		});
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+	});
+
+	it("puts the folder back, then the stack, when the deploy fails: the name and the settings agree and a new start works", async () => {
+		stack.failDeploy = true;
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/not deployed/);
+		expect(view.message).toMatch(/put back/);
+		expect(
+			readFileSync(nas("Pictures", "iCloud", "2026", "p.jpg"), "utf8"),
+		).toBe("picture");
+		expect(existsSync(nas("Pictures", "Mine"))).toBe(false);
+		expect(stored().photos).toMatchObject({ folder: "Pictures/iCloud" });
+		expect(stack.text).toBe(composeWith(nas("Pictures", "iCloud")));
+		// the folder is back before the stack is: Docker would make a missing bind folder itself
+		expect(events).toEqual([
+			"worker rename",
+			"stack save",
+			"stack deploy",
+			"worker rename",
+			"stack rollback",
+		]);
+		expect(mover().state().undo).toBeNull();
+		stack.failDeploy = false;
+		const again = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(again.state).toBe("succeeded");
+		expect(stored().photos).toMatchObject({ folder: "Pictures/Mine" });
+	});
+
+	it("puts the folder back when the owner stops it while it waits for Immich's stack", async () => {
+		stack.kind = "git";
+		const { jobId } = await keptStart(true);
+		await until(() => mover().state().waiting === "stack");
+		expect(existsSync(nas("Pictures", "Mine", "2026", "p.jpg"))).toBe(true);
+		await jobs.cancel(jobId);
+		await settled(jobId);
+		// the job ends at once; what it puts back is done a little later
+		await until(() => mover().state().error !== null);
+		expect(existsSync(nas("Pictures", "iCloud", "2026", "p.jpg"))).toBe(true);
+		expect(existsSync(nas("Pictures", "Mine"))).toBe(false);
+		expect(stored().photos).toMatchObject({ folder: "Pictures/iCloud" });
+		expect(events).toEqual(["worker rename", "worker rename"]);
+		expect(stack.calls).toEqual([]);
+	});
+
+	it("can be started again where it was when the folder cannot be put back, and leaves the stack alone meanwhile", async () => {
+		stack.kind = "git";
+		breakRenameAfter = 1;
+		const { jobId } = await keptStart(true);
+		await until(() => mover().state().waiting === "stack");
+		await jobs.cancel(jobId);
+		await settled(jobId);
+		await until(() => mover().state().error !== null);
+		expect(mover().state().error).toMatch(/could not be put back/);
+		// the folder is where the move left it; nothing else changed
+		expect(existsSync(nas("Pictures", "Mine", "2026", "p.jpg"))).toBe(true);
+		expect(stored().photos).toMatchObject({ folder: "Pictures/iCloud" });
+		expect(stack.calls).toEqual([]);
+		// starting again does not look for the old folder: it goes on from the new place
+		breakRenameAfter = null;
+		events = [];
+		const again = await keptStart(true);
+		await until(() => mover().state().waiting === "stack");
+		containers = [immichContainer(nas("Pictures", "Mine"))];
+		mover().stackDone();
+		expect((await settled(again.jobId)).state).toBe("succeeded");
+		expect(events).toEqual([]);
+		expect(stored().photos).toMatchObject({ folder: "Pictures/Mine" });
+		const row = db.$client
+			.prepare("select value from setting where key = 'storage.move.icloud'")
+			.get() as { value: string };
+		expect(JSON.parse(row.value).half ?? null).toBeNull();
+		await mover().undo();
+		expect(existsSync(nas("Pictures", "iCloud", "2026", "p.jpg"))).toBe(true);
+	});
+});
+
+describe("a move that is written as the owner of the new folder", () => {
+	const copyOf = () =>
+		specs.find((s) => s.mounts.some((m) => m.target === "/from"));
+	beforeEach(() => {
+		sameDisk = false;
+	});
+
+	it("writes into a folder of the login user as the login user, also from a folder of neod's", async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+		});
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+		const view = await start({
+			part: "photos",
+			photos: { place: "home", share: null, folder: "Pictures/iCloud" },
+		});
+		expect(view.state).toBe("succeeded");
+		expect(copyOf()).toMatchObject({ user: "1000:1001" });
+		expect(copyOf()?.groupAdd).toHaveLength(1);
+	});
+
+	it("writes as the login user while the account's worker will run as the login user (Drive stays in the home folder)", async () => {
+		await icloud.connect({ ...account, drive, photos });
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+		const view = await start({
+			part: "photos",
+			photos: { place: "share", share: "private", folder: "Pictures/iCloud" },
+		});
+		expect(view.state).toBe("succeeded");
+		expect(copyOf()).toMatchObject({ user: "1000:1001" });
+	});
+
+	it("is a copy, not a rename, between a share of neod's and the Home share, even on one disk", async () => {
+		sameDisk = true;
+		layout = { ...EMPTY_STORAGE_LAYOUT, homeShare: "private" };
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+		});
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+		const target = {
+			place: "share",
+			share: "private",
+			folder: "Pictures/iCloud",
+		} as const;
+		const preview = await mover().preview({ part: "photos", photos: target });
+		expect(preview.legs[0]).toMatchObject({ sameFs: false });
+		expect(preview.notes.join(" ")).toMatch(/written as the owner/);
+		expect((await start({ part: "photos", photos: target })).state).toBe(
+			"succeeded",
+		);
+		expect(copyOf()).toMatchObject({ user: "1000:1001" });
+		expect(specs.some((s) => s.mounts.some((m) => m.target === "/space"))).toBe(
+			false,
+		);
+	});
+});
+
+describe("a folder that is written to while it is copied", () => {
+	const target = {
+		place: "share",
+		share: "nas",
+		folder: "Moved/iCloud Drive",
+	} as const;
+	beforeEach(async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, photos: false },
+			drive,
+		});
+		for (let n = 0; n < 3; n += 1)
+			put(home("iCloud Drive", `f${n}.txt`), `data ${n}`);
+		sameDisk = false;
+	});
+
+	it("copies and checks a file that was added meanwhile before it switches", async () => {
+		whileCopying = (n) => {
+			if (n === 1) put(home("iCloud Drive", "late", "added.txt"), "late");
+		};
+		const view = await start({ part: "drive", drive: target });
+		expect(view.state).toBe("succeeded");
+		expect(tree(nas("Moved", "iCloud Drive"))["late/added.txt"]).toBe("late");
+		const old = readdirSync(home()).find((n) => OLD_NAME.test(n)) as string;
+		expect(readFileSync(home(old, "late", "added.txt"), "utf8")).toBe("late");
+	});
+
+	it("switches nothing and leaves the old folder under its name when the folder keeps changing", async () => {
+		let more = 0;
+		whileCopying = () => {
+			more += 1;
+			put(home("iCloud Drive", `more${more}.txt`), "more");
+		};
+		const view = await start({ part: "drive", drive: target });
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/changed/);
+		expect(stored().drive).toEqual(drive);
+		expect(existsSync(home("iCloud Drive", "f0.txt"))).toBe(true);
+		expect(readdirSync(home()).some((n) => OLD_NAME.test(n))).toBe(false);
+		expect(mover().state().undo).toBeNull();
+	});
+});
+
+describe("a move that fails after Immich's stack was changed", () => {
+	const to = {
+		place: "share",
+		share: "private",
+		folder: "Pictures/iCloud",
+	} as const;
+	beforeEach(async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+			immich: IMMICH,
+		});
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+		sameDisk = false;
+	});
+
+	it("rolls the stack back to the revision it had, and says so", async () => {
+		stack.failDeploy = true;
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("failed");
+		expect(stack.calls).toEqual(["save", "deploy", "rollback 3"]);
+		expect(stack.text).toBe(composeWith(nas("Pictures", "iCloud")));
+		expect(view.message).toMatch(/put back as it was/);
+		expect(stored().photos).toMatchObject({ share: "nas" });
+	});
+
+	it("rolls the stack back when Immich still does not see the new folder after the deploy", async () => {
+		stack.ignoreDeploy = true;
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/cannot see the new folder/);
+		expect(stack.calls).toEqual(["save", "deploy", "rollback 3"]);
+		expect(stack.text).toBe(composeWith(nas("Pictures", "iCloud")));
+		expect(stored().photos).toMatchObject({ share: "nas" });
+	});
+
+	it("does not claim the stack is as it was when it could not be rolled back", async () => {
+		stack.failDeploy = true;
+		stack.failRollback = true;
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/could not be rolled back/);
+		expect(view.message).not.toMatch(/put back as it was/);
+	});
+
+	it("says that a stack the owner changed by hand stays as it is", async () => {
+		stack.kind = "git";
+		const { jobId } = await mover().start({
+			part: "photos",
+			photos: to,
+			how: "neod",
+			confirmStack: true,
+		});
+		await until(() => mover().state().waiting === "stack");
+		mover().stackDone();
+		const view = await settled(jobId);
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/changed by you/);
+	});
+});
+
+describe("undoing a move with Immich's stack", () => {
+	const to = {
+		place: "share",
+		share: "private",
+		folder: "Pictures/iCloud",
+	} as const;
+	beforeEach(async () => {
+		await icloud.connect({
+			...account,
+			content: { ...content, drive: false },
+			photos,
+			immich: IMMICH,
+		});
+		put(nas("Pictures", "iCloud", "2026", "p.jpg"), "picture");
+		sameDisk = false;
+		await start({ part: "photos", photos: to, confirmStack: true });
+		events = [];
+	});
+
+	it("gives the old folder its name back before the stack is rolled back", async () => {
+		await mover().undo();
+		expect(events).toEqual(["worker back", "stack rollback"]);
+		expect(
+			readFileSync(nas("Pictures", "iCloud", "2026", "p.jpg"), "utf8"),
+		).toBe("picture");
+		expect(stored().photos).toMatchObject({ share: "nas" });
+	});
+
+	it("takes away an empty folder Docker made at the old name, and never picks another name", async () => {
+		mkdirSync(nas("Pictures", "iCloud"));
+		await mover().undo();
+		expect(
+			readFileSync(nas("Pictures", "iCloud", "2026", "p.jpg"), "utf8"),
+		).toBe("picture");
+		expect(existsSync(nas("Pictures", "iCloud-2"))).toBe(false);
+		expect(readdirSync(nas("Pictures")).some((n) => /-\d$/.test(n))).toBe(
+			false,
+		);
+	});
+
+	it("stops with nothing changed when the old name holds anything else", async () => {
+		put(nas("Pictures", "iCloud", "mine.txt"), "mine");
+		await expect(mover().undo()).rejects.toThrow(/taken/);
+		expect(events).toEqual([]);
+		expect(stack.calls.at(-1)).toBe("deploy");
+		expect(stored().photos).toMatchObject({ share: "private" });
+		expect(readdirSync(nas("Pictures")).some((n) => OLD_NAME.test(n))).toBe(
+			true,
+		);
+		expect(readFileSync(nas("Pictures", "iCloud", "mine.txt"), "utf8")).toBe(
+			"mine",
+		);
+		expect(mover().state().undo).not.toBeNull();
+		// when the owner has cleared the name, the undo works
+		rmSync(nas("Pictures", "iCloud"), { recursive: true });
+		await mover().undo();
+		expect(stored().photos).toMatchObject({ share: "nas" });
+	});
+
+	it("says it when the stack cannot be rolled back after the folder is back, and a second undo finishes", async () => {
+		stack.failRollback = true;
+		await expect(mover().undo()).rejects.toThrow(
+			/folder is back.*could not be rolled back/s,
+		);
+		expect(
+			readFileSync(nas("Pictures", "iCloud", "2026", "p.jpg"), "utf8"),
+		).toBe("picture");
+		expect(stored().photos).toMatchObject({ share: "private" });
+		expect(mover().state().undo).not.toBeNull();
+		stack.failRollback = false;
+		await mover().undo();
+		expect(stored().photos).toMatchObject({ share: "nas" });
+		expect(stack.text).toBe(composeWith(nas("Pictures", "iCloud")));
+		expect(mover().state().undo).toBeNull();
 	});
 });
 

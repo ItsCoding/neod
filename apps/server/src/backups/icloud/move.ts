@@ -19,6 +19,7 @@ import {
 	type NasPanel,
 	NeoError,
 	resolveICloudSettings,
+	runsAsLogin,
 	type StackName,
 	shareLabel,
 	storedICloudSettings,
@@ -172,7 +173,13 @@ const Last = z.object({
 	stack: z.object({ name: z.string(), rev: z.number().nullable() }).nullable(),
 	undone: z.boolean(),
 });
-const Row = z.object({ pending: Pending.nullable(), last: Last.nullable() });
+/** Folders that were renamed by a move that is not done yet (the one-rename route): starting the move again goes on from the new place. */
+const Half = z.array(z.object({ from: z.string(), to: z.string() }));
+const Row = z.object({
+	pending: Pending.nullable(),
+	last: Last.nullable(),
+	half: Half.nullable().optional(),
+});
 type Row = z.infer<typeof Row>;
 type Pending = z.infer<typeof Pending>;
 type Last = z.infer<typeof Last>;
@@ -232,10 +239,48 @@ interface StackLook2 {
 	auto: VolumeChange | null;
 }
 
+/** What the move did to Immich's stack so far, so that a failure can put it back. */
+interface StackState {
+	/** The stack and the revision that was deployed before the move changed it. */
+	undo: Last["stack"];
+	/** The stack's file or deployment has been changed (by neod, or by the owner who said Done). */
+	touched: boolean;
+	/** neod changed it itself, so neod can roll it back. */
+	auto: boolean;
+}
+
+const stackNote = {
+	back: "Immich's stack was put back as it was.",
+	failed: (why: string) =>
+		`Immich's stack could not be rolled back (${why}). Roll it back on its page.`,
+	noRevision:
+		"Immich's stack was changed and had no earlier revision to go back to. Put its folder line back by hand.",
+	byHand:
+		"Immich's stack was changed by you and stays as it is. Put its folder line back.",
+	stays:
+		"Immich's stack was changed and stays as it is, because the folder is at its new place.",
+};
+
+/** The error with what was done about the damage added to its text. A stop stays a stop. */
+function withNotes(error: unknown, notes: string[]): unknown {
+	if (notes.length === 0) return error;
+	if (error instanceof MoveFailed)
+		return error.code === "stopped"
+			? error
+			: new MoveFailed(error.code, `${error.message} ${notes.join(" ")}`);
+	if (error instanceof NeoError)
+		return new NeoError(error.code, `${error.message} ${notes.join(" ")}`);
+	return error;
+}
+
 export class ICloudMover {
 	private waiting: { kind: ICloudMoveWaiting; resolve(): void } | null = null;
 	private phase: string | null = null;
 	private error: string | null = null;
+	/** What the last failed move did to put things back (said in its error). */
+	private notes: string[] = [];
+	/** A failed or stopped move is putting back what it changed. */
+	private settling = false;
 	private panel: ICloudMoveState["panel"] = [];
 
 	constructor(private readonly d: MoverDeps) {
@@ -503,6 +548,11 @@ export class ICloudMover {
 			notes.push(
 				"A move of these folders was stopped before. It goes on where it was.",
 			);
+		const writer = this.writerOf(settings, input);
+		if (plans.some((p) => !p.sameFs && p.from.owner !== writer))
+			notes.push(
+				`The files are written as the owner of the new folder (${writer === "login" ? "you" : "neod"}). If that user cannot read the old folder, the move stops before it copies a file and the old folder stays as it is.`,
+			);
 		if (
 			settings.immich &&
 			legs.some((l) => l.part === "photos" && l.to.owner === "login")
@@ -561,7 +611,7 @@ export class ICloudMover {
 	async start(input: ICloudMoveStartInput): Promise<{ jobId: string }> {
 		const parsed = ICloudMoveStartInput.parse(input);
 		const settings = this.need();
-		if (this.d.jobs.activeParams("icloud.move").length > 0)
+		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.settling)
 			throw new NeoError("CONFLICT", MOVING);
 		const legs = await this.legsOf(parsed);
 		assertICloudFree(
@@ -571,13 +621,24 @@ export class ICloudMover {
 		// a move in the panel that was started before has no old folder to look at any more (the owner moved it): its fingerprint is
 		// what it is checked against
 		const resumed = parsed.how === "panel" ? this.pendingFor(legs) : null;
+		// a folder that an earlier try renamed (the one-rename route) is at its new place: there is no old folder to look at
+		const renamed =
+			parsed.how === "panel"
+				? []
+				: await Promise.all(legs.map((leg) => this.renamedAlready(leg)));
 		const plans: Pick<MovePlan, "from" | "to" | "bytes">[] = resumed
 			? legs.map((leg, i) => ({
 					from: leg.from,
 					to: leg.to,
 					bytes: resumed.legs[i]?.before.bytes ?? 0,
 				}))
-			: await Promise.all(legs.map((leg) => this.plan(leg)));
+			: await Promise.all(
+					legs.map((leg, i) =>
+						renamed[i]
+							? { from: leg.from, to: leg.to, bytes: 0 }
+							: this.plan(leg),
+					),
+				);
 		const stack = await this.immichStack(
 			settings,
 			legs.find((l) => l.part === "photos"),
@@ -608,6 +669,27 @@ export class ICloudMover {
 		this.error = null;
 		const job = await this.d.jobs.start("icloud.move", parsed);
 		return { jobId: job.id };
+	}
+
+	/** What an earlier try of this move renamed and has not finished (the one-rename route). */
+	private half(): { from: string; to: string }[] {
+		return this.row().half ?? [];
+	}
+
+	private setHalf(next: { from: string; to: string }[]): void {
+		this.put({ ...this.row(), half: next.length > 0 ? next : null });
+	}
+
+	/** An earlier try renamed the folder and did not switch: the old folder is gone and the new one is there. */
+	private async renamedAlready(leg: Leg): Promise<boolean> {
+		if (
+			!this.half().some((h) => h.from === leg.from.path && h.to === leg.to.path)
+		)
+			return false;
+		return (
+			(await this.d.moveDeps.info(leg.from, "")) === null &&
+			(await this.d.moveDeps.info(leg.to, "")) !== null
+		);
 	}
 
 	/** The move in the NAS panel that waits, when it is about these folders. */
@@ -672,6 +754,23 @@ export class ICloudMover {
 	}
 
 	// ---- the job ----
+
+	/**
+	 * Who owns what is written: whoever the account's worker will be after the move. The worker is the login user when any of the
+	 * account's folders is theirs, else neo, and it has to read and update what the move wrote.
+	 */
+	private writerOf(
+		settings: ICloudAccountConfig,
+		input: ICloudMoveInput,
+	): "login" | "neo" {
+		const after = switched(settings, input);
+		return runsAsLogin(
+			{ drive: after.drive, photos: after.photos },
+			this.d.folders.layout(),
+		)
+			? "login"
+			: "neo";
+	}
 
 	/** Who the container is: the login user (and the group `neo-stacks`, which shares the journal folder) when a folder is theirs. */
 	private async who(ends: FolderEnd[]): Promise<MoveRun["who"]> {
@@ -750,6 +849,7 @@ export class ICloudMover {
 		ctx: JobContext<ICloudMoveStartInput>,
 	): Promise<Record<string, unknown>> {
 		const input = ctx.params;
+		this.notes = [];
 		const names = stepNames(input);
 		const at = (name: string) => names.findIndex((n) => n.startsWith(name));
 		let current = -1;
@@ -774,79 +874,125 @@ export class ICloudMover {
 					"Stop the running iCloud job first (or wait until it has ended)",
 				);
 			const settings = this.need();
-			const before = {
-				settings: storedICloudSettings(settings),
-				state: this.d.account.state(),
-			};
 			const legs = await this.legsOf(input);
 			const image = await this.imageFor(ctx);
 
 			const results: { leg: Leg; mode: "copy" | "rename" | "panel" }[] = [];
-			if (input.how === "panel") {
-				go("Move in", "Waiting for the move in the NAS panel");
-				await this.panelRoute(ctx, legs);
-				for (const leg of legs) results.push({ leg, mode: "panel" });
-			} else {
-				go("Copy", "Copy and check");
-				for (const leg of legs) {
-					await this.d.prepare(leg.target);
-					const plan = await this.plan(leg);
-					await runMove(
-						plan,
-						await this.moveRun(ctx, image, [plan.from, plan.to]),
+			const stackState: StackState = {
+				undo: null,
+				touched: false,
+				auto: false,
+			};
+			const writer = this.writerOf(settings, input);
+			let kept: Last["legs"];
+			let last: Last;
+			let committed = false;
+			// Everything up to the switch can fail. A folder that was renamed (the one-rename route) goes back under its name and a
+			// stack that was changed goes back to what was deployed, so that the stored folders and the folders on disk agree again.
+			try {
+				if (input.how === "panel") {
+					go("Move in", "Waiting for the move in the NAS panel");
+					await this.panelRoute(ctx, legs);
+					for (const leg of legs) results.push({ leg, mode: "panel" });
+				} else {
+					go("Copy", "Copy and check");
+					for (const leg of legs) {
+						if (await this.renamedAlready(leg)) {
+							results.push({ leg, mode: "rename" });
+							continue;
+						}
+						const plan = await this.plan(leg);
+						await this.d.prepare(leg.target);
+						// the files belong to whoever runs the worker after the move; a rename keeps the owner, so it is only for
+						// folders of one owner (`planMove`)
+						const owned = plan.sameFs
+							? [plan.from]
+							: [{ ...plan.to, owner: writer }];
+						if (plan.sameFs)
+							this.setHalf([
+								...this.half(),
+								{ from: leg.from.path, to: leg.to.path },
+							]);
+						try {
+							await runMove(plan, await this.moveRun(ctx, image, owned));
+						} catch (error) {
+							// a rename that did not happen leaves nothing to resume
+							if (plan.sameFs && (await this.d.moveDeps.info(leg.from, "")))
+								this.dropHalf(leg);
+							throw error;
+						}
+						results.push({ leg, mode: plan.sameFs ? "rename" : "copy" });
+					}
+				}
+
+				// Immich reads the new folder: its stack mounts it, and its library imports it
+				if (input.confirmStack) {
+					go("Change", "Change Immich's stack");
+					await this.changeStack(
+						ctx,
+						settings,
+						legs.find((l) => l.part === "photos"),
+						image,
+						stackState,
 					);
-					results.push({ leg, mode: plan.sameFs ? "rename" : "copy" });
+				}
+
+				// switch what is stored: only now, and only what was checked. What the owner changed in the settings meanwhile (the
+				// schedule, the choice of Immich) is kept, and what the undo writes back is what stood here.
+				go("Switch", "Switch the folders");
+				const now = this.need();
+				const before = {
+					settings: storedICloudSettings(now),
+					state: this.d.account.state(),
+				};
+				this.d.account.save(switched(now, input), "");
+				committed = true;
+				this.d.account.patch({
+					lastTest: null,
+					...(input.part === "split"
+						? {
+								initialised: false,
+								// the marker came with the files, unless the archive was never started
+								parts: {
+									drive: before.state.initialised && now.content.drive,
+									photos: before.state.initialised && now.content.photos,
+								},
+							}
+						: {}),
+				});
+
+				// What is needed to undo it is kept as soon as the folders are switched, before the old folder is touched.
+				kept = results.map(({ leg, mode }) => ({
+					part: leg.part,
+					from: leg.from,
+					to: leg.to,
+					oldName: null,
+					mode,
+				}));
+				last = {
+					at: this.d.clock(),
+					how: input.how,
+					legs: kept,
+					settings: before.settings,
+					...(before.state.parts ? { parts: before.state.parts } : {}),
+					initialised: before.state.initialised,
+					stack: stackState.undo,
+					undone: false,
+				};
+				this.put({ pending: null, last, half: null });
+			} catch (error) {
+				// once the settings are switched the move is done, whatever else fails
+				if (committed) throw error;
+				// a stop ends the job at once; putting back goes on a little longer, and nothing else may start meanwhile
+				this.settling = true;
+				try {
+					const notes = await this.compensate(image, ctx, results, stackState);
+					this.notes = notes;
+					throw withNotes(error, notes);
+				} finally {
+					this.settling = false;
 				}
 			}
-
-			// Immich reads the new folder: its stack mounts it, and its library imports it
-			let stackUndo: Last["stack"] = null;
-			if (input.confirmStack) {
-				go("Change", "Change Immich's stack");
-				stackUndo = await this.changeStack(
-					ctx,
-					settings,
-					legs.find((l) => l.part === "photos"),
-					image,
-				);
-			}
-
-			// switch what is stored: only now, and only what was checked
-			go("Switch", "Switch the folders");
-			this.d.account.save(switched(settings, input), "");
-			this.d.account.patch({
-				lastTest: null,
-				...(input.part === "split"
-					? {
-							initialised: false,
-							// the marker came with the files, unless the archive was never started
-							parts: {
-								drive: before.state.initialised && settings.content.drive,
-								photos: before.state.initialised && settings.content.photos,
-							},
-						}
-					: {}),
-			});
-
-			// What is needed to undo it is kept as soon as the folders are switched, before the old folder is touched.
-			const kept: Last["legs"] = results.map(({ leg, mode }) => ({
-				part: leg.part,
-				from: leg.from,
-				to: leg.to,
-				oldName: null,
-				mode,
-			}));
-			const last: Last = {
-				at: this.d.clock(),
-				how: input.how,
-				legs: kept,
-				settings: before.settings,
-				...(before.state.parts ? { parts: before.state.parts } : {}),
-				initialised: before.state.initialised,
-				stack: stackUndo,
-				undone: false,
-			};
-			this.put({ pending: null, last });
 
 			// The old folder stays, beside itself, under a new name (once for a folder that two parts were cut from). That it cannot
 			// be renamed does not undo the move: the folders are switched and checked; it is said, and the old folder keeps its name.
@@ -890,16 +1036,95 @@ export class ICloudMover {
 			return { moved: kept.length };
 		} catch (error) {
 			if (current >= 0) ctx.step(current, "failed");
+			// a stop keeps its own text; the notes of what was put back are added to it (they are in the text of any other failure)
 			this.error =
 				error instanceof MoveFailed && error.code === "stopped"
-					? "The move was stopped. Start it again to go on where it was."
-					: text(error).slice(0, 500);
+					? [
+							"The move was stopped. Start it again to go on where it was.",
+							...this.notes,
+						].join(" ")
+					: text(error).slice(0, 900);
 			this.phase = null;
 			throw error;
 		} finally {
 			this.waiting = null;
 			this.panel = [];
 		}
+	}
+
+	private dropHalf(leg: Leg): void {
+		this.setHalf(
+			this.half().filter(
+				(h) => !(h.from === leg.from.path && h.to === leg.to.path),
+			),
+		);
+	}
+
+	/** One rename back: the folder at its new place gets its old name. A run of its own that a stop does not reach. */
+	private async renameBack(
+		ctx: JobContext<ICloudMoveStartInput>,
+		image: string,
+		leg: Leg,
+	): Promise<void> {
+		const plan: MovePlan = {
+			from: leg.to,
+			to: leg.from,
+			sameFs: true,
+			files: 0,
+			bytes: 0,
+			freeBytes: 0,
+			pieces: [{ src: "", dst: "" }],
+			transforms: [],
+			resume: false,
+		};
+		await runMove(
+			plan,
+			await this.moveRun(ctx, image, [leg.from], new AbortController().signal),
+		);
+	}
+
+	/**
+	 * A move failed before the settings were switched. Puts back what it changed, in the order that keeps Docker from making a folder
+	 * of its own: first a renamed folder gets its name back, then the stack goes back to what was deployed. Says what it did (and what
+	 * it could not do), so the owner is never told that nothing happened when something did.
+	 */
+	private async compensate(
+		image: string,
+		ctx: JobContext<ICloudMoveStartInput>,
+		results: { leg: Leg; mode: "copy" | "rename" | "panel" }[],
+		st: StackState,
+	): Promise<string[]> {
+		const notes: string[] = [];
+		let folderBack = true;
+		for (const { leg, mode } of results) {
+			if (mode !== "rename") continue;
+			try {
+				await this.renameBack(ctx, image, leg);
+				this.dropHalf(leg);
+				notes.push("The folder was put back under its old name.");
+			} catch (error) {
+				folderBack = false;
+				notes.push(
+					`The folder could not be put back under its old name (${text(error)}). It is at its new place; start the move again to go on from there.`,
+				);
+			}
+		}
+		if (!st.touched) return notes;
+		if (!folderBack) notes.push(stackNote.stays);
+		else if (!st.auto) notes.push(stackNote.byHand);
+		else if (st.undo === null || st.undo.rev === null || !this.d.stacks)
+			notes.push(stackNote.noRevision);
+		else
+			try {
+				await this.deployed(
+					(await this.d.stacks.rollback(st.undo.name, st.undo.rev)).jobId,
+					"",
+				);
+				notes.push(stackNote.back);
+			} catch (error) {
+				notes.push(stackNote.failed(text(error)));
+			}
+		return notes;
 	}
 
 	// ---- the NAS panel ----
@@ -964,10 +1189,10 @@ export class ICloudMover {
 		settings: ICloudAccountConfig,
 		photos: Leg | undefined,
 		image: string,
-	): Promise<Last["stack"]> {
+		st: StackState,
+	): Promise<void> {
 		const found = await this.immichStack(settings, photos);
-		if (!found) return null;
-		let undo: Last["stack"] = null;
+		if (!found) return;
 		const change = found.change;
 		if (change && change.mode !== "none") {
 			if (
@@ -978,28 +1203,35 @@ export class ICloudMover {
 			) {
 				const name = change.stack;
 				const look = await this.d.stacks.look(name);
-				undo = { name, rev: look?.deployedRev ?? null };
+				st.undo = { name, rev: look?.deployedRev ?? null };
+				st.auto = true;
 				// the revision is made only now, after the owner agreed to the change shown before
 				if (look?.sha256 && found.auto.text !== look.text)
 					await this.d.stacks.save(name, found.auto.text, look.sha256);
-				await this.deployed((await this.d.stacks.deploy(name)).jobId);
+				// from here a failure leaves the stack changed: the caller rolls it back to the revision recorded above
+				st.touched = true;
+				await this.deployed(
+					(await this.d.stacks.deploy(name)).jobId,
+					" Nothing was switched.",
+				);
 			} else {
-				if (change.stack) undo = { name: change.stack, rev: null };
+				if (change.stack) st.undo = { name: change.stack, rev: null };
 				this.phase = "Waiting for you to change Immich's stack";
 				ctx.progress(null, `${this.phase}: ${change.newLine}`);
 				await this.wait("stack", ctx.signal);
+				st.touched = true;
 			}
 		}
 		// Immich must see the new folder now; where it sees it decides what its library imports
 		const containers = await this.d.docker.containers({ all: true });
 		const immich = settings.immich as ICloudImmich;
 		const container = containers.find((c) => c.name === immich.container);
-		if (!container) return undo;
+		if (!container) return;
 		const newImport = importPathOf(container, found.newHost);
 		if (newImport === null)
 			throw new NeoError(
 				"INVALID",
-				"Immich cannot see the new folder yet. Nothing was switched; the copy is kept.",
+				"Immich cannot see the new folder yet. Nothing was switched.",
 			);
 		const oldImport =
 			change?.oldImportPath ?? importPathOf(found.container, found.oldHost);
@@ -1013,10 +1245,10 @@ export class ICloudMover {
 				newImport,
 				image,
 			);
-		return undo;
 	}
 
-	private async deployed(jobId: string): Promise<void> {
+	/** Waits for the stack's deploy (or rollback) job; `then` is added to the message of a failure. */
+	private async deployed(jobId: string, then: string): Promise<void> {
 		const view = await new Promise<JobView>((resolve) => {
 			const known = this.d.jobs.get(jobId);
 			if (known && isFinal(known.state)) return resolve(known);
@@ -1029,7 +1261,7 @@ export class ICloudMover {
 		if (view.state !== "succeeded")
 			throw new NeoError(
 				"INVALID",
-				`Immich's stack was not deployed: ${view.message || "the job failed"}. Nothing was switched; the copy is kept.`,
+				`Immich's stack was not deployed: ${view.message || "the job failed"}.${then}`,
 			);
 	}
 
@@ -1090,7 +1322,7 @@ export class ICloudMover {
 			if (out.code !== 0 || said.failed || !said.done)
 				throw new NeoError(
 					"INVALID",
-					"Immich did not accept the new folder for its library. Nothing was switched; the copy is kept.",
+					"Immich did not accept the new folder for its library. Nothing was switched.",
 				);
 		} finally {
 			await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -1105,7 +1337,7 @@ export class ICloudMover {
 		const last = row.last;
 		if (!last || last.undone || last.how !== "neod")
 			throw new NeoError("CONFLICT", "There is nothing neod can undo.");
-		if (this.d.jobs.activeParams("icloud.move").length > 0)
+		if (this.d.jobs.activeParams("icloud.move").length > 0 || this.settling)
 			throw new NeoError("CONFLICT", MOVING);
 		assertICloudFree(
 			this.d.jobs,
@@ -1135,18 +1367,40 @@ export class ICloudMover {
 		const origins = new Map<string, Last["legs"][number]>();
 		for (const leg of last.legs)
 			if (leg.mode !== "panel") origins.set(leg.from.path, leg);
-		// the folder gets its name back, unless something took the name meanwhile: nothing is undone then
-		for (const leg of origins.values())
-			if (leg.oldName !== null && (await this.d.moveDeps.info(leg.from, "")))
+		// Look first, change nothing until every folder can be put back. What is at the old name must be nothing, or a folder with
+		// nothing in it (Docker makes one for a bind whose folder is missing); anything else stops the undo here. A folder that an
+		// earlier undo already put back is not touched again, so that an undo that stopped after the folders can be pressed again.
+		const todo: Last["legs"] = [];
+		for (const leg of origins.values()) {
+			if (leg.mode !== "rename" && leg.oldName === null) continue;
+			const kept =
+				leg.mode === "rename"
+					? leg.to
+					: {
+							...leg.from,
+							path: join(dirname(leg.from.path), leg.oldName ?? ""),
+						};
+			const there = await this.d.moveDeps.info(kept, "");
+			const here = await this.d.moveDeps.info(leg.from, "");
+			if (there === null) {
+				if (here !== null) continue;
+				throw new NeoError(
+					"CONFLICT",
+					"The folder that was kept is not there any more. Nothing was undone.",
+				);
+			}
+			if (
+				here !== null &&
+				!(here.empty && here.files === 0 && here.special === 0)
+			)
 				throw new NeoError(
 					"CONFLICT",
 					"The old folder's name is taken again. Nothing was undone.",
 				);
-		if (this.d.stacks && last.stack && last.stack.rev !== null)
-			await this.deployed(
-				(await this.d.stacks.rollback(last.stack.name, last.stack.rev)).jobId,
-			);
-		for (const leg of origins.values()) {
+			todo.push(leg);
+		}
+		// the folders first, so that the stack finds its old folder when it is rolled back
+		for (const leg of todo) {
 			if (leg.mode === "rename") {
 				// one rename back
 				const plan: MovePlan = {
@@ -1160,7 +1414,7 @@ export class ICloudMover {
 					transforms: [],
 					resume: false,
 				};
-				await runMove(plan, await run([leg.from, leg.to]));
+				await runMove(plan, await run([leg.from]));
 			} else if (leg.oldName !== null) {
 				const oldPath = join(dirname(leg.from.path), leg.oldName);
 				const oldHost = join(
@@ -1174,6 +1428,20 @@ export class ICloudMover {
 					await run([leg.from]),
 				);
 				forgetOld(this.d.db, oldPath, this.d.clock());
+			}
+		}
+		if (this.d.stacks && last.stack && last.stack.rev !== null) {
+			try {
+				await this.deployed(
+					(await this.d.stacks.rollback(last.stack.name, last.stack.rev)).jobId,
+					"",
+				);
+			} catch (error) {
+				// said as it is: the folders are back, the stack and the settings are not; pressing Undo again goes on from here
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The old folder is back under its name, but Immich's stack could not be rolled back (${text(error)}). Press Undo again, or roll the stack back on its page.`,
+				);
 			}
 		}
 		const earlier = resolveICloudSettings(stored.data);
@@ -1207,7 +1475,7 @@ const stepNames = (
 /** The account as it is after the move: only the folders change. */
 function switched(
 	settings: ICloudAccountConfig,
-	input: ICloudMoveStartInput,
+	input: ICloudMoveInput,
 ): ICloudAccountConfig {
 	if (input.part === "split")
 		return {
