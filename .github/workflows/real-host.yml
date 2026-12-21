@@ -117,6 +117,10 @@ jobs:
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    env:
+      # The tests start a second dev target (up.sh) while the first one is busy: `docker run` for the disk check then needs more
+      # than the 10 s of a developer's machine (shard 4 of the second run failed with "docker did not answer within 10 s").
+      NEO_PREFLIGHT_WAIT_S: "120"
     strategy:
       fail-fast: false
       matrix:
@@ -134,6 +138,8 @@ jobs:
           name: release-arm64
           path: dist-release
       - run: ls -l dist-release
+      - name: Give the runner's Docker the cgroup driver of a developer's machine
+        run: bash install/dev-target/ci-runner-docker.sh
       - name: Start the dev target
         run: bash install/dev-target/up.sh
         env:
