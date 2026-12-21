@@ -1,0 +1,539 @@
+import { availableParallelism, totalmem } from "node:os";
+import {
+	BoxConnection,
+	type BoxConnectionTiming,
+	type BoxState,
+	type BoxTransport,
+	cleanBoxKeyLeftovers,
+	sshTransport,
+} from "@neo/host";
+import {
+	type AttentionItem,
+	type BoxAddStartInput,
+	type BoxAddStartResult,
+	type BoxAdoptionState,
+	type BoxColor,
+	type BoxId,
+	type BoxInfo,
+	type BoxRenameInput,
+	type BoxView,
+	NeoError,
+} from "@neo/shared";
+import type { SecretStore } from "../secrets/store.js";
+import {
+	type AdoptionDeps,
+	AdoptionService,
+	type Candidate,
+} from "./adoption.js";
+import { deleteBoxKeys, loadControlKey } from "./keys.js";
+import type { BoxStore, StoredBox } from "./store.js";
+
+// The boxes this panel runs: one connection to each (kept for as long as the box is stored), their state for the lists, and what
+// the owner does to them: add, rename, remove, reboot, switch off, wake. Adding is `AdoptionService`; a box is stored only after
+// its first hello.
+
+/** A box that stays offline this long raises attention (a host key that changed or a refused key raises it at once). */
+export const OFFLINE_ATTENTION_MS = 2 * 60_000;
+/** After the owner starts a reboot, a switch-off, a wake or an update, nothing is raised for up to this long. */
+export const PLANNED_OFFLINE_MS = 10 * 60_000;
+/** Adding waits this long for the first hello. */
+const ADMIT_TIMEOUT_MS = 60_000;
+const SWEEP_EVERY_MS = 5 * 60_000;
+const HELPER_CALL_MS = 20_000;
+
+export interface BoxServiceDeps {
+	store: BoxStore;
+	secrets: SecretStore;
+	clock: () => number;
+	/** The release this server runs: a box that runs another one is in `mismatch`. */
+	release: string;
+	/** Where ssh keys of the transports are written (a 0700 folder inside is made per box). */
+	tmpDir: string;
+	/** What box 1 is called and where it is, for the first row of the list. */
+	local: () => { name: string; address: string };
+	/** Replaces the ssh transport (tests and the mock box run the agent as a child process). */
+	transportFor?(
+		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
+		privateKey: string,
+	): BoxTransport & { dispose?(): Promise<void> };
+	timing?: Partial<BoxConnectionTiming>;
+	admitTimeoutMs?: number;
+	/** How many machines (and, later, stacks) neo lists on a box; remove refuses while it is more than none. */
+	machinesOn?(id: string): number;
+	/** Wake-on-LAN for a MAC address (the LAN service: it adds the device when it is not listed). */
+	wake?(mac: string, name: string): Promise<unknown>;
+	/** What the adoption needs of its surroundings (the rest it gets from here). */
+	adoption: Pick<
+		AdoptionDeps,
+		"panelBase" | "panelAddresses" | "release" | "self"
+	>;
+	log?: { warn(o: object, msg: string): void };
+}
+
+interface Live {
+	conn: BoxConnection;
+	transport: BoxTransport & { dispose?(): Promise<void> };
+	info: BoxInfo | null;
+	off: Array<() => void>;
+}
+
+const bytes = (n: number | undefined): number | null =>
+	n === undefined ? null : n;
+
+export class BoxService {
+	readonly adoption: AdoptionService;
+	private readonly live = new Map<string, Live>();
+	private readonly listeners = new Set<() => void>();
+	private readonly planned = new Map<string, number>();
+	/** When each box that is not there was last seen there (or when neod began waiting for it). */
+	private readonly away = new Map<string, number>();
+	private sweeper: ReturnType<typeof setInterval> | undefined;
+	private started = false;
+	private readonly startedAt: number;
+
+	constructor(private readonly d: BoxServiceDeps) {
+		this.startedAt = d.clock();
+		this.adoption = new AdoptionService({
+			store: d.store,
+			secrets: d.secrets,
+			clock: d.clock,
+			...d.adoption,
+			admit: (candidate) => this.admit(candidate),
+			onChange: () => this.emit(),
+		});
+	}
+
+	// ---- life ----
+
+	/** Connects to every stored box and starts the sweep of old offers. Call once, when the server is ready. */
+	async start(): Promise<void> {
+		if (this.started) return;
+		this.started = true;
+		await cleanBoxKeyLeftovers(this.d.tmpDir);
+		for (const box of this.d.store.list()) this.attach(box, true);
+		this.adoption.sweep();
+		this.sweeper = setInterval(() => this.adoption.sweep(), SWEEP_EVERY_MS);
+		this.sweeper.unref();
+	}
+
+	/** Ends every connection (the processes are gone when this resolves) and removes the keys written for ssh. */
+	async stop(): Promise<void> {
+		if (this.sweeper) clearInterval(this.sweeper);
+		this.sweeper = undefined;
+		this.started = false;
+		await Promise.all([...this.live.keys()].map((id) => this.detach(id)));
+	}
+
+	// ---- what the lists show ----
+
+	list(): BoxView[] {
+		const local = this.d.local();
+		const own: BoxView = {
+			id: "local",
+			name: local.name,
+			color: "blue",
+			address: local.address,
+			link: "online",
+			since: this.startedAt,
+			reason: null,
+			release: this.d.release,
+			memoryBytes: totalmem(),
+			memoryFreeBytes: null,
+			diskBytes: null,
+			diskFreeBytes: null,
+			threads: availableParallelism(),
+			terminalEnabled: true,
+			canWake: false,
+		};
+		return [own, ...this.d.store.list().map((box) => this.view(box))];
+	}
+
+	private view(box: StoredBox): BoxView {
+		const live = this.live.get(box.id);
+		const state: BoxState = live?.conn.state ?? {
+			link: "refused",
+			since: this.d.clock(),
+			release: box.release,
+			reason: "The key for this box is missing",
+		};
+		const info = live?.info ?? null;
+		return {
+			id: box.id as BoxId,
+			name: box.name,
+			color: box.color as BoxColor,
+			address: box.address,
+			link: state.link,
+			// for a box that is not there, since when it was last seen (not since the last retry)
+			since: this.away.get(box.id) ?? state.since,
+			reason: state.reason,
+			release: state.release ?? box.release,
+			memoryBytes: bytes(info?.memoryBytes),
+			memoryFreeBytes: null,
+			diskBytes: null,
+			diskFreeBytes: bytes(info?.diskFreeBytes),
+			threads: bytes(info?.threads),
+			terminalEnabled: box.terminalEnabled,
+			canWake: box.mac !== null,
+		};
+	}
+
+	/** The connection to a box (for the services that talk to it). */
+	connection(id: string): BoxConnection {
+		if (id === "local")
+			throw new NeoError("UNAVAILABLE", "That is this server itself");
+		const live = this.live.get(id);
+		if (!live || !this.d.store.get(id))
+			throw new NeoError("NOT_FOUND", "There is no such box");
+		return live.conn;
+	}
+
+	onChange(callback: () => void): () => void {
+		this.listeners.add(callback);
+		return () => this.listeners.delete(callback);
+	}
+
+	private emit(): void {
+		for (const callback of [...this.listeners]) {
+			try {
+				callback();
+			} catch {
+				// a listener that throws must not stop the others
+			}
+		}
+	}
+
+	// ---- adding ----
+
+	startAdoption(
+		input: BoxAddStartInput,
+		origin: string | undefined,
+	): Promise<BoxAddStartResult> {
+		return this.adoption.start(input, origin);
+	}
+
+	adoptionState(id: string): BoxAdoptionState {
+		return this.adoption.state(id);
+	}
+
+	/** Connects to a box that proved itself, waits for its first hello, and only then stores it. */
+	private async admit(c: Candidate): Promise<void> {
+		const key = loadControlKey(this.d.secrets, c.id);
+		if (!key)
+			throw new NeoError("UNAVAILABLE", "The key for the new box is missing");
+		const target = {
+			id: c.id,
+			address: c.address,
+			port: c.port,
+			hostKey: c.hostKey,
+		};
+		const transport = this.makeTransport(target, key);
+		const conn = new BoxConnection({
+			name: c.name,
+			release: this.d.release,
+			transport,
+			timing: this.d.timing,
+		});
+		const dropped = async (): Promise<void> => {
+			await conn.stop().catch(() => {});
+			await transport.dispose?.().catch(() => {});
+		};
+		const first = new Promise<BoxState>((resolve) => {
+			const timer = setTimeout(
+				() => resolve(conn.state),
+				this.d.admitTimeoutMs ?? ADMIT_TIMEOUT_MS,
+			);
+			const off = conn.onState((state) => {
+				if (
+					state.link === "online" ||
+					state.link === "mismatch" ||
+					state.link === "refused"
+				) {
+					clearTimeout(timer);
+					off();
+					resolve(state);
+				}
+			});
+		});
+		conn.start();
+		const state = await first;
+		if (state.link !== "online" && state.link !== "mismatch") {
+			await dropped();
+			throw new NeoError(
+				"UNAVAILABLE",
+				`neod could not connect to the new box: ${state.reason ?? "no answer"}`,
+			);
+		}
+		if (conn.machineId !== c.machineId) {
+			await dropped();
+			throw new NeoError(
+				"CONFLICT",
+				"The computer that answered is not the one that was set up",
+			);
+		}
+		const now = this.d.clock();
+		try {
+			this.d.store.insert({
+				id: c.id,
+				name: c.name,
+				color: c.color,
+				address: c.address,
+				port: c.port,
+				hostKey: c.hostKey,
+				machineId: c.machineId,
+				mac: null,
+				release: state.release,
+				terminalEnabled: true,
+				createdAt: now,
+				lastSeenAt: now,
+			});
+		} catch {
+			await dropped();
+			throw new NeoError("CONFLICT", "That computer or name is already added");
+		}
+		// later: storage assignBoxFolder at adoption
+		this.register(c.id, conn, transport);
+		this.emit();
+		void this.refreshInfo(c.id);
+	}
+
+	private makeTransport(
+		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
+		privateKey: string,
+	): BoxTransport & { dispose?(): Promise<void> } {
+		if (this.d.transportFor) return this.d.transportFor(box, privateKey);
+		return sshTransport({
+			address: box.address,
+			port: box.port,
+			hostKey: box.hostKey,
+			privateKey,
+			tmpDir: this.d.tmpDir,
+		});
+	}
+
+	// ---- connections ----
+
+	/** Makes the connection of a stored box (at start) and starts it. A box whose key is gone is shown as refused. */
+	private attach(box: StoredBox, begin: boolean): void {
+		const key = loadControlKey(this.d.secrets, box.id);
+		if (!key) {
+			this.d.log?.warn({ box: box.id }, "the key of a box is missing");
+			return;
+		}
+		let transport: BoxTransport & { dispose?(): Promise<void> };
+		try {
+			transport = this.makeTransport(box, key);
+		} catch (error) {
+			this.d.log?.warn(
+				{ box: box.id, name: error instanceof Error ? error.name : "unknown" },
+				"a box could not be set up",
+			);
+			return;
+		}
+		const conn = new BoxConnection({
+			name: box.name,
+			release: this.d.release,
+			transport,
+			timing: this.d.timing,
+		});
+		this.register(box.id, conn, transport);
+		if (begin) conn.start();
+	}
+
+	private register(
+		id: string,
+		conn: BoxConnection,
+		transport: BoxTransport & { dispose?(): Promise<void> },
+	): void {
+		const live: Live = { conn, transport, info: null, off: [] };
+		const there =
+			conn.state.link === "online" || conn.state.link === "mismatch";
+		// when the box was last known to be there: attention counts from here, not from the last retry
+		if (there) this.away.delete(id);
+		else this.away.set(id, this.d.clock());
+		live.off.push(
+			conn.onState((state) => {
+				if (state.link === "online" || state.link === "mismatch") {
+					this.away.delete(id);
+					this.planned.delete(id);
+					this.d.store.update(id, {
+						release: state.release,
+						lastSeenAt: this.d.clock(),
+					});
+					if (state.link === "online") void this.refreshInfo(id);
+				} else if (!this.away.has(id)) this.away.set(id, this.d.clock());
+				this.emit();
+			}),
+		);
+		this.live.set(id, live);
+		if (conn.state.link === "online") void this.refreshInfo(id);
+	}
+
+	/** Asks a box who it is (memory, disk, MAC) and keeps the answer for the lists. */
+	private async refreshInfo(id: string): Promise<void> {
+		const live = this.live.get(id);
+		if (!live) return;
+		try {
+			const info = await live.conn.request("box.info", {});
+			if (this.live.get(id) !== live) return;
+			live.info = info;
+			const stored = this.d.store.get(id);
+			if (stored && info.mac && stored.mac !== info.mac)
+				this.d.store.update(id, { mac: info.mac });
+			this.emit();
+		} catch {
+			// offline again or an answer neod does not understand: the lists keep what they had
+		}
+	}
+
+	private async detach(id: string): Promise<void> {
+		const live = this.live.get(id);
+		if (!live) return;
+		this.live.delete(id);
+		for (const off of live.off) off();
+		await live.conn.stop().catch(() => {});
+		await live.transport.dispose?.().catch(() => {});
+	}
+
+	// ---- what the owner does to a box ----
+
+	private box(id: string): StoredBox {
+		if (id === "local")
+			throw new NeoError("INVALID", "That is this server itself");
+		const box = this.d.store.get(id);
+		if (!box) throw new NeoError("NOT_FOUND", "There is no such box");
+		return box;
+	}
+
+	rename(id: string, input: Pick<BoxRenameInput, "name" | "color">): void {
+		const box = this.box(id);
+		if (this.d.store.nameTaken(input.name, id))
+			throw new NeoError("CONFLICT", "That name is already in use");
+		this.d.store.update(box.id, { name: input.name, color: input.color });
+		this.emit();
+	}
+
+	/**
+	 * Takes a box out of neo: the pin, the keys and the row go; nothing on the box is stopped. A box that is online is asked to
+	 * delete its key files (`box.release`); if it cannot, nothing is removed, so the owner can try again. An offline box keeps
+	 * its files and the owner runs `sudo neo box leave` on it. `released` says which of the two happened.
+	 */
+	async remove(
+		id: string,
+		o: { forget: boolean },
+	): Promise<{ released: boolean }> {
+		const box = this.box(id);
+		const machines = this.d.machinesOn?.(id) ?? 0;
+		if (machines > 0 && !o.forget)
+			throw new NeoError(
+				"CONFLICT",
+				`neod still lists ${machines} ${machines === 1 ? "machine" : "machines"} on ${box.name}. Remove them first, or choose to forget them`,
+			);
+		const live = this.live.get(id);
+		let released = false;
+		if (live?.conn.state.link === "online") {
+			try {
+				await this.helper(id, "box.release");
+				released = true;
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					`${box.name} did not let go. Try again, or run "sudo neo box leave" on it and remove it once it shows as offline`,
+				);
+			}
+		}
+		await this.detach(id);
+		this.d.store.delete(id);
+		deleteBoxKeys(this.d.secrets, id);
+		this.planned.delete(id);
+		this.away.delete(id);
+		this.emit();
+		return { released };
+	}
+
+	private async helper(id: string, op: string): Promise<void> {
+		const conn = this.connection(id);
+		await conn.call(
+			"helper.call",
+			{ op, args: {} },
+			{ signal: AbortSignal.timeout(HELPER_CALL_MS) },
+		);
+	}
+
+	/** Tells attention that a box is expected to be away for a while (the owner started it). */
+	expectOffline(id: string, ms: number = PLANNED_OFFLINE_MS): void {
+		this.planned.set(id, this.d.clock() + ms);
+	}
+
+	async reboot(id: string): Promise<void> {
+		this.box(id);
+		await this.helper(id, "system.reboot");
+		this.expectOffline(id);
+		this.emit();
+	}
+
+	async shutdown(id: string): Promise<void> {
+		this.box(id);
+		await this.helper(id, "system.poweroff");
+		this.expectOffline(id);
+		this.emit();
+	}
+
+	async wake(id: string): Promise<void> {
+		const box = this.box(id);
+		if (!box.mac || !this.d.wake)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`neod does not know the network address to wake ${box.name} with`,
+			);
+		if (this.live.get(id)?.conn.state.link === "online")
+			throw new NeoError("CONFLICT", `${box.name} is on already`);
+		await this.d.wake(box.mac, box.name);
+		this.expectOffline(id);
+		this.emit();
+	}
+
+	// ---- attention ----
+
+	/** A box that is away for 2 minutes, or one that refuses (a changed host key) at once; nothing while the owner expects it. */
+	attention(): AttentionItem[] {
+		const now = this.d.clock();
+		const items: AttentionItem[] = [];
+		for (const box of this.d.store.list()) {
+			const state = this.live.get(box.id)?.conn.state;
+			if (!state) {
+				items.push({
+					id: `box-key:${box.id}`,
+					level: "error",
+					title: `${box.name} cannot be reached`,
+					detail:
+						"The key for this box is missing. Remove the box and add it again.",
+					href: "/settings/boxes",
+				});
+				continue;
+			}
+			if (state.link === "refused") {
+				items.push({
+					id: `box-refused:${box.id}`,
+					level: "error",
+					title: `${box.name} was refused`,
+					detail:
+						"Its host key changed or it no longer accepts this server's key. neod does not connect until you decide: remove the box and add it again if you trust it.",
+					href: "/settings/boxes",
+				});
+				continue;
+			}
+			if (state.link === "online" || state.link === "mismatch") continue;
+			if ((this.planned.get(box.id) ?? 0) > now) continue;
+			const since = this.away.get(box.id) ?? state.since;
+			if (now - since < OFFLINE_ATTENTION_MS) continue;
+			items.push({
+				id: `box-offline:${box.id}`,
+				level: "warn",
+				title: `${box.name} is offline`,
+				detail: `It has been away since ${new Date(since).toISOString().slice(0, 16).replace("T", " ")} UTC. Things on it are shown as they were.`,
+				href: "/settings/boxes",
+			});
+		}
+		return items;
+	}
+}

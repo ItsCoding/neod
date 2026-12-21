@@ -170,7 +170,7 @@ describe("the operations", () => {
 		});
 	});
 
-	test("helper.call refuses everything while the allow-list is empty", async () => {
+	test("helper.call refuses an operation that is not on the allow-list", async () => {
 		let called = 0;
 		const ops = make({
 			helper: {
@@ -187,6 +187,31 @@ describe("the operations", () => {
 		expect(error).toBeInstanceOf(NeoError);
 		expect(error).toMatchObject({ code: "FORBIDDEN" });
 		expect(called).toBe(0);
+	});
+
+	test("the default allow-list is reboot, switch-off and release, and nothing else", async () => {
+		const seen: string[] = [];
+		const ops = make({
+			helper: {
+				call: async (op) => {
+					seen.push(op);
+					return { ok: true };
+				},
+			},
+		});
+		for (const op of ["system.reboot", "system.poweroff", "box.release"])
+			await ops.handlers["helper.call"]({ op, args: {} }, ctx());
+		expect(seen).toEqual(["system.reboot", "system.poweroff", "box.release"]);
+		for (const op of [
+			"mount.start",
+			"neo.update.apply",
+			"drive.format",
+			"apt.upgrade",
+		])
+			await expect(
+				ops.handlers["helper.call"]({ op, args: {} }, ctx()),
+			).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(seen).toHaveLength(3);
 	});
 
 	test("helper.call passes an allowed operation on, with the abort signal and progress", async () => {

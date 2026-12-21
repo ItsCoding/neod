@@ -125,7 +125,7 @@ describe("the agent behind a BoxConnection", () => {
 		expect(info).toMatchObject({ hostName: "box-2", threads: 2 });
 	});
 
-	test("helper.call is refused for every operation while the allow-list is empty", async () => {
+	test("helper.call is refused for an operation that is not on the allow-list", async () => {
 		const connection = await online(inMemory("2026.12.20-1"));
 		await expect(
 			connection.call("helper.call", { op: "power.read", args: {} }, {}),
