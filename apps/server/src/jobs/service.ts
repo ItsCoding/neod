@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { HostDrivers, JobRunner } from "@neo/host";
 import {
+	type BoxCredentials,
+	type BoxId,
 	type JobKind,
 	type JobStep,
 	type JobView,
@@ -11,12 +13,14 @@ import type { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
 	appendLog,
+	dropBoxCredentials,
 	type JobStatus,
 	jobDir,
 	readLogLines,
 	readProgress,
 	readStatus,
 	removeJobDir,
+	writeBoxCredentials,
 	writeParams,
 	writeProgress,
 	writeStatus,
@@ -62,6 +66,11 @@ export interface JobImpl<P> {
 	 * state directory, so a runner makes exactly these writable.
 	 */
 	readWritePaths?(params: P): string[];
+	/**
+	 * The boxes the job works on (not "local"): the runner process gets what it takes to reach them, in a 0600 file it reads and deletes
+	 * before it does anything else, and opens its own connections. A job that has some is not started without a network.
+	 */
+	boxes?(params: P): BoxId[];
 	/** How long a cancel lets the job undo what it did before the runner kills it (seconds). */
 	stopTimeoutSec?: number;
 	// biome-ignore lint/suspicious/noConfusingVoidType: a job that has no result simply returns nothing
@@ -86,6 +95,8 @@ export interface JobServiceOptions {
 	mode: "in-process" | "runner";
 	runner?: JobRunner;
 	host: HostDrivers;
+	/** What a job process needs to reach the boxes it works on (see `JobImpl.boxes`); without it such a job is refused. */
+	boxes?: { credentials(ids: BoxId[]): BoxCredentials };
 	/** argv prefix of the process a runner starts; `<kind> <id>` follows. Default: this build's `entry.js`. */
 	entry?: string[];
 	/** How often the progress and status files of running jobs are read. Default 1000. */
@@ -163,6 +174,18 @@ export class JobService {
 		}
 		const inProcess =
 			this.opts.mode === "in-process" || impl.inProcess === true;
+		// a job in a process of its own opens its own connections to the boxes its machines live on (a job in this process uses ours)
+		const boxIds = inProcess
+			? []
+			: [...new Set(impl.boxes?.(parsed.data) ?? [])].filter(
+					(box) => box !== "local",
+				);
+		let credentials: BoxCredentials = [];
+		if (boxIds.length > 0) {
+			if (!this.opts.boxes)
+				throw new NeoError("UNAVAILABLE", "Other boxes are not available");
+			credentials = this.opts.boxes.credentials(boxIds);
+		}
 		const id = newJobId();
 		const steps: JobStep[] = impl
 			.steps(parsed.data)
@@ -184,7 +207,13 @@ export class JobService {
 		} else {
 			this.starting.add(id);
 			try {
-				await this.startRunner(id, kind, parsed.data);
+				// the job reads and deletes this file before it does anything else; when it never starts, it goes here
+				if (credentials.length > 0)
+					writeBoxCredentials(this.opts.root, id, credentials);
+				await this.startRunner(id, kind, parsed.data, boxIds.length > 0);
+			} catch (error) {
+				dropBoxCredentials(this.opts.root, id);
+				throw error;
 			} finally {
 				this.starting.delete(id);
 			}
@@ -449,6 +478,8 @@ export class JobService {
 		id: string,
 		kind: string,
 		params: unknown,
+		/** The job reaches other boxes: it needs the network even when its kind works offline. */
+		needsBoxes = false,
 	): Promise<void> {
 		const runner = this.opts.runner;
 		if (!runner) throw new Error("the runner mode needs a JobRunner");
@@ -461,7 +492,7 @@ export class JobService {
 			await runner.start({
 				id,
 				argv: [...entry, kind, id],
-				...(impl?.offline ? { offline: true } : {}),
+				...(impl?.offline && !needsBoxes ? { offline: true } : {}),
 				...(impl?.readWritePaths
 					? { readWritePaths: impl.readWritePaths(params) }
 					: {}),

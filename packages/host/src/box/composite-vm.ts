@@ -1,6 +1,6 @@
 import { type BoxId, type Machine, NeoError } from "@neo/shared";
 import { parseDomainXml } from "../libvirt/parse.js";
-import type { DomainStats, VmDriver, VmEvent } from "../ports.js";
+import type { DomainStats, HelperClient, VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
 
 // One VM driver for every box. A list merges the machines of box 1 and of the boxes that are adopted, each with its box; a call with a
@@ -34,7 +34,14 @@ export interface BoxLinkInfo {
 
 export interface CompositeVm extends BoxedVmDriver {
 	/** Adds a box: its machines show up in the lists, and its driver answers the calls of its machines. */
-	attach(box: BoxId, driver: VmDriver, link: BoxLinkInfo): () => void;
+	attach(
+		box: BoxId,
+		driver: VmDriver,
+		link: BoxLinkInfo,
+		helper?: HelperClient,
+	): () => void;
+	/** The neo-helper of a box, for job code that works on its machines (the helper operations the agent passes on). */
+	helperOf(box: BoxId): HelperClient;
 	/** Takes a box away (it was removed): its machines leave the lists and its last list is forgotten. */
 	detach(box: BoxId): void;
 	/** The boxes that are attached (not box 1). */
@@ -48,6 +55,7 @@ export interface CompositeVm extends BoxedVmDriver {
 interface Attached {
 	driver: VmDriver;
 	link: BoxLinkInfo;
+	helper: HelperClient | null;
 	offLink: () => void;
 	/** The last list that box gave (or the stored one), and whether it is the answer of a box that is there now. */
 	last: Machine[];
@@ -368,12 +376,13 @@ export function createCompositeVm(o: {
 			throw new NeoError("NOT_FOUND", `No machine named ${machine}`);
 		},
 
-		attach(box, driver, link) {
+		attach(box, driver, link, helper) {
 			if (box === "local") throw new NeoError("INVALID", "That is box 1");
 			attached.get(box)?.offLink();
 			const entry: Attached = {
 				driver,
 				link,
+				helper: helper ?? null,
 				offLink: link.onChange(() => emit({ type: "resync" })),
 				last: offline?.load(box) ?? [],
 				fresh: false,
@@ -390,6 +399,11 @@ export function createCompositeVm(o: {
 		},
 		boxes: () => [...attached.keys()],
 		known: (box) => attached.get(box)?.last ?? [],
+		helperOf(box) {
+			const helper = attached.get(box)?.helper;
+			if (!helper) throw new NeoError("NOT_FOUND", "There is no such box");
+			return helper;
+		},
 		setOfflineStore(store) {
 			offline = store;
 		},
@@ -454,4 +468,15 @@ export async function boxOfMachine(vm: VmDriver, name: string): Promise<BoxId> {
 	if (typeof (vm as Partial<BoxedVmDriver>).boxOf === "function")
 		return await (vm as BoxedVmDriver).boxOf(name);
 	return "local";
+}
+
+/** The neo-helper of a box: box 1's own for "local", the box's through its agent otherwise. */
+export function helperOn(
+	vm: VmDriver,
+	local: HelperClient,
+	box: BoxId = "local",
+): HelperClient {
+	if (box === "local") return local;
+	if (isCompositeVm(vm)) return vm.helperOf(box);
+	throw new NeoError("NOT_FOUND", "There is no such box");
 }

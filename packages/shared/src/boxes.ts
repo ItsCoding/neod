@@ -502,3 +502,21 @@ export type BoxCheck = z.infer<typeof BoxCheck>;
 /** The text the HMAC of `check` covers. It differs from the one of `ready`, so neither proof can stand in for the other. */
 export const boxCheckMessage = (r: Pick<BoxCheck, "machineId">): string =>
 	`neo-box-check\n${r.machineId}`;
+
+// ---- What a job process is given to reach a box (phase 2) ----
+//
+// A job runs in a process of its own and opens its own connections to the boxes it works on. The server writes this, once, into a 0600
+// file of the job's folder; the job reads and deletes the file before it does anything else. It is never part of the job's parameters,
+// its log or its result.
+
+export const BoxCredential = z.strictObject({
+	id: BoxId,
+	name: z.string().min(1).max(100),
+	address: z.string().min(1).max(253),
+	port: z.number().int().min(1).max(65535),
+	hostKey: z.string().min(1).max(2000),
+	privateKey: z.string().min(1).max(20_000),
+});
+export type BoxCredential = z.infer<typeof BoxCredential>;
+export const BoxCredentials = z.array(BoxCredential).max(8);
+export type BoxCredentials = z.infer<typeof BoxCredentials>;

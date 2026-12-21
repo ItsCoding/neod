@@ -14,6 +14,7 @@ import {
 	type BoxAddStartResult,
 	type BoxAdoptionState,
 	type BoxColor,
+	type BoxCredentials,
 	type BoxId,
 	type BoxInfo,
 	type BoxRenameInput,
@@ -259,6 +260,30 @@ export class BoxService {
 		if (!live || !this.d.store.get(id))
 			throw new NeoError("NOT_FOUND", "There is no such box");
 		return live.conn;
+	}
+
+	/**
+	 * What a job process needs to reach these boxes (address, pinned host key, the control key). Handed to the job through a 0600 file
+	 * (jobs/files.ts) and nowhere else; never logged, never part of an error.
+	 */
+	credentialsFor(ids: string[]): BoxCredentials {
+		return ids.map((id) => {
+			const box = this.box(id);
+			const key = loadControlKey(this.d.secrets, box.id);
+			if (!key)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The key for ${box.name} is missing`,
+				);
+			return {
+				id: box.id as BoxId,
+				name: box.name,
+				address: box.address,
+				port: box.port,
+				hostKey: box.hostKey,
+				privateKey: key,
+			};
+		});
 	}
 
 	onChange(callback: () => void): () => void {

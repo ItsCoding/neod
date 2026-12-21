@@ -3,6 +3,7 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	connectionLink,
+	createBoxHelper,
 	createMockVm,
 	createRemoteVm,
 	type HostDrivers,
@@ -136,6 +137,7 @@ export function createBoxes(
 						id,
 						driver,
 						connectionLink(connection, box.name),
+						createBoxHelper(connection),
 					);
 					return () => {
 						leave();

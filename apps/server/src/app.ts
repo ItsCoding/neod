@@ -20,6 +20,8 @@ import {
 } from "@neo/host";
 import {
 	type AttentionItem,
+	type BoxCredentials,
+	type BoxId,
 	FILES,
 	type GatewayNames,
 	internalUrl,
@@ -389,6 +391,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let terminalTargets: TerminalTargets | undefined;
 	// The boxes come later too: a box is a terminal target by its id, with its own account.
 	let boxTerminal: BoxTerminalTargets | undefined;
+	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
+	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
 		deps.terminal?.registry ??
 		new TerminalRegistry({
@@ -446,6 +450,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			entry: jobsConfig.entry,
 			pollMs: jobsConfig.pollMs,
 			env: jobsConfig.env,
+			boxes: {
+				credentials: (ids) => {
+					if (!boxCredentials)
+						throw new NeoError("UNAVAILABLE", "Other boxes are not available");
+					return boxCredentials(ids);
+				},
+			},
 			onError: (error) =>
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
@@ -2640,6 +2651,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				)
 			: undefined;
 	const boxes = deps.services?.boxes ?? boxesParts?.service;
+	if (boxes) boxCredentials = (ids) => boxes.credentialsFor(ids);
 	if (boxes) attentionSources.push(() => boxes.attention());
 	// A box is a terminal target next to this host (and the machines): the driver resolves its id through the boxes. Switching its
 	// terminal off closes the open ones; removing the box ends its sessions.

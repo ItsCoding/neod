@@ -12,7 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { JobId, JobStep } from "@neo/shared";
+import { BoxCredentials, JobId, JobStep } from "@neo/shared";
 import { z } from "zod";
 import { redact } from "./redact.js";
 
@@ -204,4 +204,44 @@ export function readLogLines(
 			line.length > MAX_LOG_LINE ? `${line.slice(0, MAX_LOG_LINE)}...` : line,
 		);
 	return { lines, next: from + lines.length, total: parts.length };
+}
+
+// ---- The boxes a job works on (phase 2) ----
+//
+// A job process opens its own connections to the boxes its machines live on. The server writes what that takes (address, host key, key)
+// into `boxes.json` of the job's folder, mode 0600, and the job reads and deletes it before it does anything else. Nothing of it is in
+// `params.json`, the log, the progress or the result.
+
+const BOXES_FILE = "boxes.json";
+
+export function writeBoxCredentials(
+	root: string,
+	id: string,
+	credentials: BoxCredentials,
+): void {
+	const dir = ensureDir(root, id);
+	// `wx`: a file that is there is never overwritten, and the mode is 0600 from the first byte
+	writeFileSync(join(dir, BOXES_FILE), JSON.stringify(credentials), {
+		flag: "wx",
+		mode: 0o600,
+	});
+}
+
+/** Reads the credentials and deletes the file at once, whether or not they are valid. Nothing is returned when there is no file. */
+export function takeBoxCredentials(root: string, id: string): BoxCredentials {
+	const path = join(jobDir(root, id), BOXES_FILE);
+	const text = readText(path);
+	if (text === null) return [];
+	rmSync(path, { force: true });
+	try {
+		const parsed = BoxCredentials.safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Removes the file when the job never started to read it. */
+export function dropBoxCredentials(root: string, id: string): void {
+	rmSync(join(jobDir(root, id), BOXES_FILE), { force: true });
 }
