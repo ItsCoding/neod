@@ -4,9 +4,13 @@ import { LineReader } from "@neo/host/box";
 import {
 	AGENT_MAX_LINE_BYTES,
 	AGENT_OPS,
+	AgentCallOut,
+	AgentControlOut,
 	type AgentHello,
 	type AgentOpTable,
+	AgentStreamOut,
 	NeoError,
+	parseWireLine,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
@@ -49,6 +53,19 @@ const defs = {
 	},
 	"t.sink": { mode: "stream", args: z.strictObject({}), result: z.null() },
 	"t.nostream": { mode: "stream", args: z.strictObject({}), result: z.null() },
+	// operations that return nothing: the answer must still carry a `result` key
+	"t.void": { args: z.strictObject({}), result: z.unknown() },
+	"t.voidcall": {
+		mode: "call",
+		args: z.strictObject({}),
+		result: z.unknown(),
+		progress: z.unknown(),
+	},
+	"t.voidstream": {
+		mode: "stream",
+		args: z.strictObject({}),
+		result: z.unknown(),
+	},
 } as const satisfies AgentOpTable;
 
 const seen = { aborted: [] as string[], secretLogged: [] as string[] };
@@ -135,6 +152,16 @@ const handlers: AgentHandlers<typeof defs> = {
 	"t.nostream": async () => {
 		throw new NeoError("NOT_FOUND", "no such thing");
 	},
+	"t.void": async (_args, ctx) => {
+		ctx.event("t.nothing", undefined);
+	},
+	"t.voidcall": async (_args, ctx) => {
+		ctx.progress(undefined);
+	},
+	"t.voidstream": async () => ({
+		result: undefined,
+		async run() {},
+	}),
 };
 
 function start(extra: Partial<Omit<AgentSessionOptions, "ops">> = {}) {
@@ -242,6 +269,19 @@ describe("control session", () => {
 		s.send({ id: 1, op: "t.strip", args: {} });
 		const out = await s.next();
 		expect(out).toEqual({ id: 1, ok: true, result: { a: 1 } });
+		s.input.end();
+	});
+
+	test("an operation that returns nothing answers null, and box 1's parser takes the line", async () => {
+		const s = await control();
+		s.send({ id: 3, op: "t.void", args: {} });
+		const lines = [await s.next(), await s.next()];
+		expect(lines).toContainEqual({ id: 3, ok: true, result: null });
+		expect(lines).toContainEqual({ event: { topic: "t.nothing", data: null } });
+		for (const line of lines)
+			expect(parseWireLine(JSON.stringify(line), AgentControlOut).ok).toBe(
+				true,
+			);
 		s.input.end();
 	});
 
@@ -399,6 +439,17 @@ describe("call session", () => {
 		expect(await s.done).toMatchObject({ code: 0 });
 	});
 
+	test("a call that returns nothing answers null, and so does its empty progress", async () => {
+		const s = await call("t.voidcall", {});
+		const first = await s.next();
+		const second = await s.next();
+		expect(first).toEqual({ progress: null });
+		expect(second).toEqual({ ok: true, result: null });
+		for (const line of [first, second])
+			expect(parseWireLine(JSON.stringify(line), AgentCallOut).ok).toBe(true);
+		expect(await s.done).toMatchObject({ code: 0 });
+	});
+
 	test("an unknown operation, or a request operation as a call, ends the session", async () => {
 		for (const op of ["no.such", "box.ping", "t.source"]) {
 			const s = await call(op, {});
@@ -464,6 +515,14 @@ describe("stream session", () => {
 		expect(rest).toHaveLength(300_000);
 		expect(rest[256]).toBe(0);
 		expect(rest[299_999]).toBe(299_999 & 0xff);
+		expect(await s.done).toMatchObject({ code: 0 });
+	});
+
+	test("a stream that starts with no result answers null", async () => {
+		const s = await stream("t.voidstream", {});
+		const line = await s.next();
+		expect(line).toEqual({ ok: true, result: null });
+		expect(parseWireLine(JSON.stringify(line), AgentStreamOut).ok).toBe(true);
 		expect(await s.done).toMatchObject({ code: 0 });
 	});
 

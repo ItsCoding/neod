@@ -152,12 +152,13 @@ export async function runAgentSession<T extends AgentOpTable>(
 		def: AgentOpDef,
 		result: unknown,
 	): { ok: true; result: unknown } | ReturnType<typeof errorLine> => {
-		const parsed = def.result.safeParse(result);
+		// An operation that returns nothing answers `null`: JSON drops an `undefined` property, and box 1 requires the `result` key.
+		const parsed = def.result.safeParse(result ?? null);
 		if (!parsed.success) {
 			log(`${op} produced a result that does not fit its schema`);
 			return errorLine("INTERNAL", "The agent produced an invalid result");
 		}
-		return { ok: true, result: parsed.data };
+		return { ok: true, result: parsed.data ?? null };
 	};
 
 	send(o.hello);
@@ -276,7 +277,7 @@ export async function runAgentSession<T extends AgentOpTable>(
 				progress: () => {},
 				event: (topic, data) => {
 					if (settled) return;
-					const event = { event: { topic, data } };
+					const event = { event: { topic, data: data ?? null } };
 					if (AgentControlOut.safeParse(event).success) send(event);
 				},
 			};
@@ -305,7 +306,7 @@ export async function runAgentSession<T extends AgentOpTable>(
 			progress: (value) => {
 				if (over || !def.progress) return;
 				const parsed = def.progress.safeParse(value);
-				if (parsed.success) send({ progress: parsed.data });
+				if (parsed.success) send({ progress: parsed.data ?? null });
 			},
 			event: () => {},
 		};
