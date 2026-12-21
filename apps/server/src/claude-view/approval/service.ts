@@ -42,13 +42,6 @@ import type { ApprovalsMessage, ArmView } from "./wire.js";
 // answer wins in one synchronous step with the confirmation it asks for; every audit row holds ids and enums
 // and an HMAC of the tool input, never the content.
 
-/** The send window (`ArmRegistry`): `owner` is the panel login session, `open` is also what a spent confirmation does. */
-export interface SendWindowPort {
-	isOpen(owner: string, terminalId: string): boolean;
-	open(owner: string, terminalId: string): void;
-	until(owner: string, terminalId: string): number | null;
-}
-
 export interface AnswerInput {
 	request: string;
 	verdict: "allow" | "deny";
@@ -78,7 +71,6 @@ export interface ApprovalServiceDeps {
 	hookEvents?: (target: string, cb: (event: SpoolEvent) => void) => () => void;
 	/** neo's private socket folder (mode 0700); default: made on the first listen. */
 	socketDir?: string;
-	sendWindow: SendWindowPort;
 	sessionName(terminalId: string): string | undefined;
 	terminalEnded(terminalId: string): boolean;
 	/** Pushes to the owner's devices (never mail); `send` does not throw. */
@@ -251,11 +243,6 @@ export class ApprovalService {
 
 	async commitArm(plan: ArmPlan, scope: ArmScope): Promise<void> {
 		await this.#arms.commit(plan, scope);
-	}
-
-	/** The same unlock that switches this on opens the send window for the owner's sign-in. */
-	openSendWindow(owner: string, terminalId: string): void {
-		this.#deps.sendWindow.open(owner, terminalId);
 	}
 
 	disarm(terminalId: string, reason: DisarmReason = "owner"): Promise<void> {
@@ -633,7 +620,7 @@ export class ApprovalService {
 		return this.#inbox.hasPending(target, claudeSession);
 	}
 
-	message(terminalId: string, owner: string): ApprovalsMessage {
+	message(terminalId: string): ApprovalsMessage {
 		const record = this.#arms.get(terminalId);
 		const trusted = this.#deps.link.pluginTrusted?.(record?.target ?? "");
 		const arm: ArmView | null = record
@@ -642,7 +629,6 @@ export class ApprovalService {
 					armedAt: record.armedAt,
 					expiresAt: record.expiresAt,
 					claudeSession: record.claudeSession,
-					sendWindowUntil: this.#deps.sendWindow.until(owner, terminalId),
 					socket: this.#arms.socket(record.target),
 					hook:
 						trusted === true
@@ -788,7 +774,6 @@ export class ApprovalService {
 	 */
 	answer(
 		terminalId: string,
-		owner: string,
 		input: AnswerInput,
 		spendConfirmation: () => void,
 		who: { actor?: string | undefined; ip?: string | undefined } = {},
@@ -822,13 +807,8 @@ export class ApprovalService {
 					: {}),
 			},
 			() => {
-				if (
-					factor === "fresh" ||
-					!this.#deps.sendWindow.isOpen(owner, terminalId)
-				) {
-					spendConfirmation();
-					this.#deps.sendWindow.open(owner, terminalId);
-				}
+				// only what the answer allows asks for more than the terminal's own access (a critical request, an "Always")
+				if (factor === "fresh") spendConfirmation();
 			},
 		);
 		const reasons = [

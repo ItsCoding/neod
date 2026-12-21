@@ -51,8 +51,6 @@ export function useApprovals(
 	terminalId: string,
 	enabled: boolean,
 	sessionName = "this session",
-	/** Called after an arm or an answer went through: a confirmation for it opens the send window as well. */
-	onConfirmed?: () => void,
 ) {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -86,31 +84,22 @@ export function useApprovals(
 		return () => subscription.unsubscribe();
 	}, [terminalId, enabled, shown, queryClient]);
 
+	// Switching it on needs what typing into the session needs, no confirmation of its own.
 	const arm = useCallback(
 		async (scope: "all" | "read-only") => {
 			setError(null);
 			try {
-				await retryAfterConfirm(
-					() =>
-						trpcClient.terminal.claude.approvals.arm.mutate({
-							id: terminalId,
-							scope,
-						}),
-					{
-						summary: [
-							`Let neod answer Claude Code's dialogs in session ${sessionName} for 24 hours (${scope === "all" ? "all tools" : "read-only tools"})`,
-						],
-					},
-				);
-				onConfirmed?.();
+				await trpcClient.terminal.claude.approvals.arm.mutate({
+					id: terminalId,
+					scope,
+				});
 			} catch (cause) {
-				if (cause instanceof ConfirmCancelledError) return;
 				setError(
 					messageOf(cause, "Answering from neod could not be switched on."),
 				);
 			}
 		},
-		[terminalId, sessionName, retryAfterConfirm, onConfirmed],
+		[terminalId],
 	);
 
 	const disarm = useCallback(async () => {
@@ -142,13 +131,12 @@ export function useApprovals(
 						}),
 					{ summary: [summaryOf(request, parts, sessionName)] },
 				);
-				onConfirmed?.();
 			} catch (cause) {
 				if (cause instanceof ConfirmCancelledError) return;
 				setError(messageOf(cause, "The answer was not delivered."));
 			}
 		},
-		[terminalId, sessionName, retryAfterConfirm, onConfirmed],
+		[terminalId, sessionName, retryAfterConfirm],
 	);
 
 	return { message, error, arm, disarm, answer };

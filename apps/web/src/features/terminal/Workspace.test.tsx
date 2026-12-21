@@ -94,7 +94,6 @@ vi.mock("@/lib/trpc", () => ({
 				watch: { subscribe: mocks.claudeWatch },
 				history: { query: vi.fn() },
 				// sending from the chat view
-				armed: { query: () => Promise.resolve({ armedUntil: null }) },
 				commands: { query: () => Promise.resolve({ commands: [] }) },
 				// answering dialogs from the chat view
 				approvals: {

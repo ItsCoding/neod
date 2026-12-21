@@ -47,8 +47,8 @@ const labelOf = (label: string | undefined): string | undefined =>
 
 export const terminalClaudeApprovalsRouter = router({
 	/**
-	 * Switches "Answer dialogs from neo" on for this session. The checks that can fail without the owner's fault (no Claude, the
-	 * machine not reachable) run first and keep the confirmation; the confirmation is spent only when the arm can be made.
+	 * Switches "Answer dialogs from neo" on for this session. Like typing into the terminal session it needs the terminal's access
+	 * and nothing more; what an answer allows (a critical request, an "Always") still asks for its own confirmation.
 	 */
 	arm: claudeProcedure
 		.input(ClaudeApprovalsArmInput)
@@ -56,10 +56,7 @@ export const terminalClaudeApprovalsRouter = router({
 			const { target } = await checked(ctx, input.id);
 			const service = serviceOf(ctx);
 			const plan = await service.prepareArm(target, input.id);
-			consumeConfirmation(ctx);
 			await service.commitArm(plan, input.scope);
-			// the 10-minute window of the sender: the same unlock opens both, so a tap on a card needs no second confirmation
-			service.openSendWindow(ownerOf(ctx), input.id);
 			audit(ctx, "claude.approvals.arm", input.id, {
 				machine: target,
 				claudeSession: plan.claudeSession,
@@ -87,12 +84,11 @@ export const terminalClaudeApprovalsRouter = router({
 	}): AsyncGenerator<ApprovalsMessage> {
 		await checked(ctx, input.id);
 		const service = serviceOf(ctx);
-		const owner = ownerOf(ctx);
 		yield* changes(
 			ctx,
 			signal,
 			(notify) => service.onChange(input.id, notify),
-			() => [service.message(input.id, owner)],
+			() => [service.message(input.id)],
 		);
 	}),
 
@@ -105,7 +101,6 @@ export const terminalClaudeApprovalsRouter = router({
 			const actor = auditActor(ctx);
 			return service.answer(
 				input.id,
-				ownerOf(ctx),
 				{
 					request: input.request,
 					verdict: input.verdict,

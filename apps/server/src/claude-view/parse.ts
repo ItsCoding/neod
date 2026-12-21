@@ -290,6 +290,95 @@ function agentIdOf(v: unknown): string | undefined {
 	return id !== undefined && CLAUDE_AGENT_ID.test(id) ? id : undefined;
 }
 
+const NOTIFICATION_CLOSE = "</task-notification>";
+
+/** The text without its `<...>` tags, in one pass (no pattern that can backtrack); a `<` with no `>` after it stays. */
+function withoutTags(text: string): string {
+	let out = "";
+	let at = 0;
+	for (;;) {
+		const open = text.indexOf("<", at);
+		const close = open < 0 ? -1 : text.indexOf(">", open);
+		if (close < 0) return out + text.slice(at);
+		out += `${text.slice(at, open)} `;
+		at = close + 1;
+	}
+}
+
+/** The shown form of a notification's own words: no control characters, cut. */
+function noticeWords(value: string, max: number): string {
+	return stripAnsi(value).replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+/**
+ * The `<task-notification>` blocks of a record, one `task-notice` each. A record Claude Code marks as a task notification
+ * (`origin.kind`) that carries no such tag is one notice too, with the text stripped of markup: it was not typed by the owner,
+ * and no raw XML, path or id is shown.
+ */
+function taskNotices(
+	text: string,
+	base: { id: string; at: string; lane: Lane },
+	rec: Rec,
+): ViewEvent[] {
+	const found: ViewEvent[] = [];
+	let at = 0;
+	while (found.length < 20) {
+		const open = text.indexOf("<task-notification>", at);
+		if (open < 0) break;
+		const close = text.indexOf(NOTIFICATION_CLOSE, open);
+		if (close < 0) break;
+		const notification = text.slice(open, close + NOTIFICATION_CLOSE.length);
+		const taskId = tag(notification, "task-id")?.trim();
+		const toolUseId = tag(notification, "tool-use-id")?.trim();
+		found.push({
+			...base,
+			...(found.length > 0 ? { id: `${base.id}~${found.length}` } : {}),
+			kind: "task-notice",
+			...(taskId && CLAUDE_AGENT_ID.test(taskId) ? { taskId } : {}),
+			...(toolUseId && /^[A-Za-z0-9_-]{1,128}$/.test(toolUseId)
+				? { toolUseId }
+				: {}),
+			status: noticeWords(tag(notification, "status") ?? "", 40),
+			summary: noticeWords(tag(notification, "summary") ?? "", 500),
+		});
+		at = close + NOTIFICATION_CLOSE.length;
+	}
+	if (
+		found.length === 0 &&
+		isRec(rec.origin) &&
+		str(rec.origin.kind) === "task-notification"
+	) {
+		// the status is read first (a failed or killed one must not look finished); then the elements that hold the status, ids,
+		// paths and results go whole, an unclosed one to the end of the text, then the tags: only the words around them stay
+		let words = text.slice(0, 20_000);
+		const status = noticeWords(tag(words, "status") ?? "", 40);
+		for (const name of [
+			"output-file",
+			"task-id",
+			"tool-use-id",
+			"status",
+			"result",
+		]) {
+			for (;;) {
+				const from = words.indexOf(`<${name}>`);
+				if (from < 0) break;
+				const to = words.indexOf(`</${name}>`, from);
+				words =
+					to < 0
+						? words.slice(0, from)
+						: `${words.slice(0, from)} ${words.slice(to + name.length + 3)}`;
+			}
+		}
+		found.push({
+			...base,
+			kind: "task-notice",
+			status,
+			summary: noticeWords(withoutTags(words), 500),
+		});
+	}
+	return found;
+}
+
 function parseUser(
 	rec: Rec,
 	base: { id: string; at: string; lane: Lane },
@@ -359,27 +448,11 @@ function parseUser(
 	}
 	if (rec.isMeta === true) return events;
 
-	const notification = tag(text, "task-notification");
-	if (notification !== undefined) {
-		const taskId = tag(notification, "task-id")?.trim();
-		const toolUseId = tag(notification, "tool-use-id")?.trim();
-		events.push({
-			...base,
-			kind: "task-notice",
-			...(taskId && CLAUDE_AGENT_ID.test(taskId) ? { taskId } : {}),
-			...(toolUseId && /^[A-Za-z0-9_-]{1,128}$/.test(toolUseId)
-				? { toolUseId }
-				: {}),
-			status: stripAnsi((tag(notification, "status") ?? "").trim()).slice(
-				0,
-				40,
-			),
-			summary: stripAnsi((tag(notification, "summary") ?? "").trim()).slice(
-				0,
-				500,
-			),
-		});
-		return events;
+	// what the owner typed (origin human) is never a notification, whatever it quotes
+	const typed = isRec(rec.origin) && str(rec.origin.kind) === "human";
+	if (!typed) {
+		const notices = taskNotices(text, base, rec);
+		if (notices.length > 0) return [...events, ...notices];
 	}
 
 	const mates = teammateMessages(text);
@@ -618,6 +691,11 @@ function parseRecordEvents(
 				operation !== "remove"
 			)
 				return { events: [], skipped: "unknown-type" };
+			// Claude Code queues its own task notifications the same way: they are no message of the owner
+			if (
+				(str(raw.content) ?? "").trimStart().startsWith("<task-notification>")
+			)
+				return { events: [], skipped: "internal" };
 			const reason = str(raw.reason);
 			return {
 				events: [

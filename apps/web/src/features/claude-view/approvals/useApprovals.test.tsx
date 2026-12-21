@@ -144,7 +144,7 @@ describe("useApprovals", () => {
 		expect(result.current.error).toBeNull();
 	});
 
-	it("says what went wrong in the server's words, and arms through a confirmation", async () => {
+	it("says what went wrong in the server's words, and arms with no confirmation of its own", async () => {
 		api.answer.mockRejectedValueOnce(
 			serverError("Already answered on Phone.", "CONFLICT"),
 		);
@@ -154,33 +154,25 @@ describe("useApprovals", () => {
 		await act(() => result.current.answer(view(), { verdict: "deny" }));
 		expect(result.current.error).toBe("Already answered on Phone.");
 
-		api.arm
-			.mockRejectedValueOnce(serverError(CONFIRM_MESSAGE, "FORBIDDEN"))
-			.mockResolvedValueOnce({ ok: true });
 		await act(() => result.current.arm("read-only"));
-		await waitFor(() => expect(api.arm).toHaveBeenCalledTimes(2));
-		expect(api.arm.mock.calls[0]?.[0]).toEqual({ id: T, scope: "read-only" });
-		expect(api.requestConfirm.mock.calls[0]?.[0].summary[0]).toContain(
-			"read-only tools",
-		);
+		expect(api.arm).toHaveBeenCalledTimes(1);
+		expect(api.arm).toHaveBeenCalledWith({ id: T, scope: "read-only" });
+		expect(api.requestConfirm).not.toHaveBeenCalled();
 		expect(result.current.error).toBeNull();
 	});
 
-	it("tells the send hook after an answer or an arm went through, not after a refusal", async () => {
-		const onConfirmed = vi.fn();
-		const { result } = renderHook(
-			() => useApprovals(T, true, "build", onConfirmed),
-			{ wrapper },
-		);
+	it("an answer that needs a confirmation (a critical one) still asks, with the line of what it lets through", async () => {
+		api.answer
+			.mockRejectedValueOnce(serverError(CONFIRM_MESSAGE, "FORBIDDEN"))
+			.mockResolvedValueOnce({ outcome: "delivered" });
+		const { result } = renderHook(() => useApprovals(T, true, "build"), {
+			wrapper,
+		});
 		await act(() => result.current.answer(view(), { verdict: "allow" }));
-		expect(onConfirmed).toHaveBeenCalledTimes(1);
-		await act(() => result.current.arm("all"));
-		expect(onConfirmed).toHaveBeenCalledTimes(2);
-		api.answer.mockRejectedValueOnce(
-			serverError("Already answered on Phone.", "CONFLICT"),
+		expect(api.answer).toHaveBeenCalledTimes(2);
+		expect(api.requestConfirm.mock.calls[0]?.[0].summary[0]).toContain(
+			"Allow Bash in session build",
 		);
-		await act(() => result.current.answer(view(), { verdict: "deny" }));
-		expect(onConfirmed).toHaveBeenCalledTimes(2);
 	});
 
 	it("names the suggestion in the line of the confirm dialog", () => {

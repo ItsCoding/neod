@@ -76,6 +76,14 @@ const text = (t: string) =>
 	});
 const SHAPES: Record<string, (t: string) => string> = {
 	"user text": text,
+	// a record Claude Code marks as a task notification: its words are read without the tag
+	"notification record": (t) =>
+		JSON.stringify({
+			type: "user",
+			uuid: "u1",
+			origin: { kind: "task-notification" },
+			message: { role: "user", content: t },
+		}),
 	"user blocks": (t) =>
 		JSON.stringify({
 			type: "user",

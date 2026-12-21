@@ -193,7 +193,6 @@ describe.skipIf(skipRealHost)("the bridge on the dev target", () => {
 
 	it("a message queued by the sender arrives in the next poll and its ack settles it", async (ctx) => {
 		if (realClaude || !link) return ctx.skip("the link scenario did not run");
-		link.write(JSON.stringify({ arm: true }));
 		link.write(
 			JSON.stringify({
 				send: { kind: "prompt", text: "hello", clientId: CLIENT_ID },

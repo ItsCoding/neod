@@ -25,10 +25,6 @@ vi.mock("./useClaudeView", () => ({
 }));
 vi.mock("./useClaudeSend", () => ({
 	useClaudeSend: () => ({
-		armedUntil: null,
-		refreshArmed: () => {},
-		arm: async () => {},
-		disarm: async () => {},
 		send: async () => true,
 		stop: async () => true,
 		cancel: async () => {},
@@ -44,7 +40,6 @@ vi.mock("./approvals/ApprovalDock", () => ({ ApprovalDock: () => null }));
 vi.mock("./approvals/ArmSwitch", () => ({ ArmSwitch: () => null }));
 vi.mock("./ClaudeThread", () => ({ ClaudeThread: () => null }));
 vi.mock("./Composer", () => ({ Composer: () => null }));
-vi.mock("./UnlockBar", () => ({ UnlockBar: () => null }));
 vi.mock("./ScreenSheet", () => ({
 	ScreenSheet: () => <div role="dialog" aria-label="sheet" />,
 }));

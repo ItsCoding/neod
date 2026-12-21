@@ -14,6 +14,7 @@ import {
 } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { signIn } from "../../test/signin.js";
+import { PRESET, writePolicy } from "../access/policy.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import type { PollRequest } from "../claude-view/bridge/protocol.js";
@@ -816,28 +817,10 @@ const C2 = "00000000-0000-4000-8000-000000000002";
 const C3 = "00000000-0000-4000-8000-000000000003";
 
 describe("terminal.claude sending", () => {
-	test("send needs the unlock, the unlock needs the confirmation", async () => {
+	test("send needs no unlock and no confirmation: signed in with terminal access is enough, at any time", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
 		t.poll();
-		await expect(
-			t.caller.terminal.claude.send({
-				id,
-				clientId: C1,
-				kind: "prompt",
-				text: "hi",
-			}),
-		).rejects.toThrow("Unlock sending first.");
-		await expect(t.caller.terminal.claude.arm({ id })).rejects.toThrow(
-			CONFIRM_MESSAGE,
-		);
-		await t.confirm();
-		expect((await t.caller.terminal.claude.arm({ id })).armedUntil).toBe(
-			t.clock.now + 600_000,
-		);
-		expect(await t.caller.terminal.claude.armed({ id })).toEqual({
-			armedUntil: t.clock.now + 600_000,
-		});
 		const sent = await t.caller.terminal.claude.send({
 			id,
 			clientId: C1,
@@ -853,22 +836,142 @@ describe("terminal.claude sending", () => {
 			text: "hi",
 		});
 		expect(again.send.id).toBe(sent.send.id);
-		// the unlock ends by itself
-		t.clock.now += 600_001;
-		expect(await t.caller.terminal.claude.armed({ id })).toEqual({
-			armedUntil: null,
+		// hours later: still nothing to unlock
+		t.clock.now += 3 * 3_600_000;
+		t.poll();
+		const later = await t.caller.terminal.claude.send({
+			id,
+			clientId: C2,
+			kind: "prompt",
+			text: "x",
 		});
-		await expect(
-			t.caller.terminal.claude.send({
-				id,
-				clientId: C2,
-				kind: "prompt",
-				text: "x",
-			}),
-		).rejects.toThrow("Unlock sending first.");
+		expect(later.send).toMatchObject({ state: "queued" });
 	});
 
-	test("an API token or an Assistant run is refused on every new procedure", async () => {
+	test("there is no unlock procedure any more", async () => {
+		const t = await setup(["home", "terminal"], { bridge: true });
+		const names = Object.keys(appRouter._def.procedures);
+		expect(names).toContain("terminal.claude.send");
+		for (const gone of ["arm", "disarm", "armed"])
+			expect(names).not.toContain(`terminal.claude.${gone}`);
+		expect(t.bridge).not.toHaveProperty("arms");
+	});
+
+	describe("the chat has the terminal's access, no more and no less", () => {
+		const policyWith = (level: "hidden" | "view" | "full") => {
+			const policy = structuredClone(PRESET);
+			policy.levels.hostTerminal.lan = level;
+			return policy;
+		};
+		/** Does a call of the terminal itself (its history, a read of the shell at `change`) get past the gate? */
+		const terminalPasses = async (
+			t: Awaited<ReturnType<typeof setup>>,
+			id: string,
+		) =>
+			t.caller.terminal.history({ id, lines: 5 }).then(
+				() => true,
+				(error: { code?: string }) => error.code !== "FORBIDDEN",
+			);
+		const calls = (
+			t: Awaited<ReturnType<typeof setup>>,
+			id: string,
+			who = t.caller,
+		) => ({
+			send: () =>
+				who.terminal.claude.send({
+					id,
+					clientId: C1,
+					kind: "prompt",
+					text: "hi",
+				}),
+			stop: () => who.terminal.claude.send({ id, clientId: C2, kind: "stop" }),
+			command: () =>
+				who.terminal.claude.send({
+					id,
+					clientId: C3,
+					kind: "command",
+					command: "model",
+				}),
+			cancel: () =>
+				who.terminal.claude.cancel({ id, sendId: `s_${"a".repeat(22)}` }),
+			commands: () => who.terminal.claude.commands({ id }),
+			closeOverlay: () => who.terminal.claude.closeOverlay({ id, sum: "2 10" }),
+		});
+
+		test.each([
+			["hidden", false],
+			["view", false],
+			["full", true],
+		] as const)(
+			"terminal app %s on this network: the chat may write = %s, exactly as the terminal may",
+			async (level, allowed) => {
+				const t = await setup(["home", "terminal"], {
+					bridge: true,
+					tmux: true,
+				});
+				const id = await hostSession(t);
+				t.poll();
+				await t.openView(id);
+				writePolicy(t.db, policyWith(level), "owner", T0);
+				expect(await terminalPasses(t, id)).toBe(allowed);
+				for (const [name, run] of Object.entries(calls(t, id))) {
+					const result = await run().then(
+						() => "passed",
+						(error: { code?: string; message?: string }) => error,
+					);
+					if (allowed)
+						// past the gate: whatever it says is about the message, never about access
+						expect(
+							result === "passed" ? "" : String((result as Error).message),
+							name,
+						).not.toMatch(/Not available|view only|not available|Unlock/i);
+					else expect(result, name).toMatchObject({ code: "FORBIDDEN" });
+				}
+			},
+		);
+
+		test("a send, a Stop and a command from a network where the Terminal app is off reach nothing", async () => {
+			const t = await setup(["home", "terminal"], { bridge: true, tmux: true });
+			const id = await hostSession(t);
+			t.poll();
+			writePolicy(t.db, policyWith("hidden"), "owner", T0);
+			const before = t.fake.runScript.mock.calls.length;
+			for (const run of Object.values(calls(t, id)))
+				await expect(run()).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(t.fake.runScript.mock.calls.length).toBe(before);
+			expect(
+				t.bridge?.inbox.sends({ target: "host", claudeSession: A }),
+			).toEqual([]);
+		});
+
+		test("the transport rule of the terminal applies to the chat's writes too", async () => {
+			const t = await setup(["home", "terminal"], { bridge: true });
+			const id = await hostSession(t);
+			t.ctx.forwardedProto = "http";
+			await expect(terminalPasses(t, id)).resolves.toBe(false);
+			for (const [name, run] of Object.entries(calls(t, id)))
+				await expect(run(), name).rejects.toMatchObject({
+					message: TRANSPORT_REFUSED_MESSAGE,
+				});
+		});
+
+		test("a machine's session is judged by the Shells app, like the machine's terminal", async () => {
+			const t = await setup(["home", "terminal"], { bridge: true });
+			const id = await hostSession(t);
+			// the app of the call is the one of the session's target: the host's here
+			const policy = structuredClone(PRESET);
+			policy.levels.shells.lan = "hidden";
+			policy.levels.hostTerminal.lan = "full";
+			writePolicy(t.db, policy, "owner", T0);
+			await expect(terminalPasses(t, id)).resolves.toBe(true);
+			t.poll();
+			await expect(calls(t, id).send()).resolves.toMatchObject({
+				send: { state: "queued" },
+			});
+		});
+	});
+
+	test("an API token or an Assistant run is refused on every procedure", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
 		for (const marker of [
@@ -880,9 +983,6 @@ describe("terminal.claude sending", () => {
 				...marker,
 			} as Context);
 			for (const call of [
-				() => refused.terminal.claude.arm({ id }),
-				() => refused.terminal.claude.disarm({ id }),
-				() => refused.terminal.claude.armed({ id }),
 				() => refused.terminal.claude.send({ id, clientId: C1, kind: "stop" }),
 				() =>
 					refused.terminal.claude.cancel({ id, sendId: `s_${"a".repeat(22)}` }),
@@ -911,7 +1011,6 @@ describe("terminal.claude sending", () => {
 			target: container?.id ?? "",
 		});
 		for (const run of [
-			() => t.caller.terminal.claude.arm({ id: session.id }),
 			() =>
 				t.caller.terminal.claude.send({
 					id: session.id,
@@ -927,8 +1026,6 @@ describe("terminal.claude sending", () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
 		t.poll();
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
 		const prompt = await t.caller.terminal.claude.send({
 			id,
 			clientId: C1,
@@ -950,13 +1047,12 @@ describe("terminal.claude sending", () => {
 		});
 		const rows = t.rows().filter((r) => r.action.startsWith("claude."));
 		expect(rows.map((r) => r.action)).toEqual([
-			"claude.arm",
 			"claude.send",
 			"claude.send",
 			"claude.send.settled",
 			"claude.send.settled",
 		]);
-		expect(rows[1]).toMatchObject({
+		expect(rows[0]).toMatchObject({
 			target: id,
 			actor: "owner",
 			detail: {
@@ -969,12 +1065,12 @@ describe("terminal.claude sending", () => {
 				sendId: prompt.send.id,
 			},
 		});
-		expect(rows[2]?.detail).toMatchObject({
+		expect(rows[1]?.detail).toMatchObject({
 			kind: "command",
 			command: "model",
 			length: 10,
 		});
-		expect(rows[3]).toMatchObject({
+		expect(rows[2]).toMatchObject({
 			target: id,
 			actor: "owner",
 			ip: "127.0.0.1",
@@ -986,7 +1082,7 @@ describe("terminal.claude sending", () => {
 				outcome: "submitted",
 			},
 		});
-		expect(rows[4]?.detail).toMatchObject({ command: "model", outcome: "ran" });
+		expect(rows[3]?.detail).toMatchObject({ command: "model", outcome: "ran" });
 		expect(JSON.stringify(t.rows())).not.toMatch(/SECRET|secret-arg/);
 	});
 
@@ -994,16 +1090,6 @@ describe("terminal.claude sending", () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
 		t.poll();
-		await expect(
-			t.caller.terminal.claude.send({
-				id,
-				clientId: C1,
-				kind: "prompt",
-				text: "hi",
-			}),
-		).rejects.toThrow("Unlock sending first.");
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
 		await expect(
 			t.caller.terminal.claude.send({
 				id,
@@ -1027,11 +1113,10 @@ describe("terminal.claude sending", () => {
 			.rows()
 			.filter((r) => r.action.startsWith("claude.send.refused"));
 		expect(rows.map((r) => r.action)).toEqual([
-			"claude.send.refused not-armed",
 			"claude.send.refused slash",
 			"claude.send.refused command-blocked",
 		]);
-		expect(rows[1]).toMatchObject({
+		expect(rows[0]).toMatchObject({
 			target: id,
 			detail: { machine: "host", kind: "prompt" },
 		});
@@ -1049,9 +1134,9 @@ describe("terminal.claude sending", () => {
 					kind: "prompt",
 					text: "hi",
 				}),
-			).rejects.toThrow("Unlock sending first.");
+			).rejects.toThrow("The neod mod is not loaded in this Claude session.");
 		const count = () =>
-			t.rows().filter((r) => r.action === "claude.send.refused not-armed")
+			t.rows().filter((r) => r.action === "claude.send.refused mod-not-loaded")
 				.length;
 		expect(count()).toBe(1);
 		t.clock.now += 61_000;
@@ -1062,15 +1147,13 @@ describe("terminal.claude sending", () => {
 				kind: "prompt",
 				text: "hi",
 			}),
-		).rejects.toThrow("Unlock sending first.");
+		).rejects.toThrow("The neod mod is not loaded in this Claude session.");
 		expect(count()).toBe(2);
 	});
 
 	test("a session without the mod says so, a paused one says that", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
 		await expect(
 			t.caller.terminal.claude.send({
 				id,
@@ -1098,8 +1181,6 @@ describe("terminal.claude sending", () => {
 			withClaude: false,
 		});
 		const noneId = await hostSession(none);
-		await none.confirm();
-		await none.caller.terminal.claude.arm({ id: noneId });
 		await expect(
 			none.caller.terminal.claude.send({
 				id: noneId,
@@ -1134,51 +1215,9 @@ describe("terminal.claude sending", () => {
 		});
 	});
 
-	test("disarm cancels what waits and says how many", async () => {
-		const t = await setup(["home", "terminal"], { bridge: true });
-		const id = await hostSession(t);
-		t.poll();
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
-		await t.caller.terminal.claude.send({
-			id,
-			clientId: C1,
-			kind: "prompt",
-			text: "a",
-		});
-		const b = await t.caller.terminal.claude.send({
-			id,
-			clientId: C2,
-			kind: "prompt",
-			text: "b",
-		});
-		expect(await t.caller.terminal.claude.disarm({ id })).toEqual({
-			armedUntil: null,
-			cancelled: 2,
-		});
-		expect(await t.caller.terminal.claude.armed({ id })).toEqual({
-			armedUntil: null,
-		});
-		expect(
-			t.bridge?.inbox
-				.sends({ target: "host", claudeSession: A })
-				.map((s) => s.state),
-		).toEqual(["cancelled", "cancelled"]);
-		expect(t.rows().find((r) => r.action === "claude.disarm")?.detail).toEqual({
-			machine: "host",
-			cancelled: 2,
-		});
-		// already cancelled by the lock: nothing left to take back
-		await expect(
-			t.caller.terminal.claude.cancel({ id, sendId: b.send.id }),
-		).rejects.toMatchObject({ code: "NOT_FOUND" });
-	});
-
 	test("cancel takes back a message that waits", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
 		t.poll();
 		const sent = await t.caller.terminal.claude.send({
 			id,
@@ -1195,44 +1234,9 @@ describe("terminal.claude sending", () => {
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 	});
 
-	test("a message can be taken back, or all that wait, after the unlock ended, with no password", async () => {
-		const t = await setup(["home", "terminal"], { bridge: true });
-		const id = await hostSession(t);
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
-		t.poll();
-		const a = await t.caller.terminal.claude.send({
-			id,
-			clientId: C1,
-			kind: "prompt",
-			text: "a",
-		});
-		const b = await t.caller.terminal.claude.send({
-			id,
-			clientId: C2,
-			kind: "prompt",
-			text: "b",
-		});
-		// the unlock runs out (a Lock ends it the same way, but Lock also cancels what waits)
-		t.clock.now += 11 * 60_000;
-		expect(
-			(await t.caller.terminal.claude.armed({ id })).armedUntil,
-		).toBeNull();
-		expect(
-			(await t.caller.terminal.claude.cancel({ id, sendId: a.send.id })).send
-				.state,
-		).toBe("cancelled");
-		expect(await t.caller.terminal.claude.disarm({ id })).toMatchObject({
-			cancelled: 1,
-		});
-		expect(b.send.state).toBe("queued");
-	});
-
 	test("a command that opens a panel in the terminal is refused with a word that says so", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true });
 		const id = await hostSession(t);
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
 		t.poll();
 		await expect(
 			t.caller.terminal.claude.send({
@@ -1250,17 +1254,15 @@ describe("terminal.claude sending", () => {
 	test("without the sender the calls are unavailable", async () => {
 		const t = await setup(["home", "terminal"]);
 		const id = await hostSession(t);
-		await expect(t.caller.terminal.claude.armed({ id })).rejects.toMatchObject({
+		await expect(
+			t.caller.terminal.claude.commands({ id }),
+		).rejects.toMatchObject({
 			code: "SERVICE_UNAVAILABLE",
 		});
 	});
 });
 
 describe("terminal.claude, the tmux route", () => {
-	const arm = async (t: Awaited<ReturnType<typeof setup>>, id: string) => {
-		await t.confirm();
-		await t.caller.terminal.claude.arm({ id });
-	};
 	const scripts = (t: Awaited<ReturnType<typeof setup>>) =>
 		t.fake.runScript.mock.calls.map((call) => call[0].script);
 
@@ -1268,7 +1270,6 @@ describe("terminal.claude, the tmux route", () => {
 		const t = await setup(["home", "terminal"], { bridge: true, tmux: true });
 		const id = await hostSession(t);
 		await t.openView(id);
-		await arm(t, id);
 		const sent = await t.caller.terminal.claude.send({
 			id,
 			clientId: C1,
@@ -1301,7 +1302,6 @@ describe("terminal.claude, the tmux route", () => {
 	test("without an open view there is no tmux route", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true, tmux: true });
 		const id = await hostSession(t);
-		await arm(t, id);
 		await expect(
 			t.caller.terminal.claude.send({
 				id,
@@ -1351,14 +1351,10 @@ describe("terminal.claude, the tmux route", () => {
 		).toEqual([]);
 	});
 
-	test("closeOverlay needs the unlock and refuses a malformed checksum at the input", async () => {
+	test("closeOverlay needs no unlock and refuses a malformed checksum at the input", async () => {
 		const t = await setup(["home", "terminal"], { bridge: true, tmux: true });
 		const id = await hostSession(t);
 		await t.openView(id);
-		await expect(
-			t.caller.terminal.claude.closeOverlay({ id, sum: "2 10" }),
-		).rejects.toThrow("Unlock sending first.");
-		await arm(t, id);
 		await expect(
 			t.caller.terminal.claude.closeOverlay({ id, sum: "1;2" }),
 		).rejects.toMatchObject({ code: "BAD_REQUEST" });
