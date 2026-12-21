@@ -309,9 +309,76 @@ describe("disks.sh fresh nvme makes a sparse NVMe disk and save/load/drop carry 
 		const lines = readFileSync(log, "utf8").trim().split("\n");
 		expect(lines[0]).toBe(`create -q -f qcow2 ${qc}/disks/nvme.qcow2 240G`);
 		expect(lines[1]).toBe(`create -q -f qcow2 ${qc}/disks/nvme.qcow2 512G`);
-		const src = read("disks.sh");
-		expect(src).toContain("for f in neo-host nas usb nvme; do");
-		expect(src).toContain('"$D/$tag"-nvme.qcow2');
+	});
+
+	// Runs the real script on small throw-away qcow2 files in a temp folder: no VM is started, status finds no run folder (= stopped).
+	test("save, load and drop act on the same files fresh creates (nuc, nas, usb, nvme)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-qemu-ckpt-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const disks = join(qc, "disks");
+		mkdirSync(disks, { recursive: true });
+		mkdirSync(join(qc, "run"), { recursive: true });
+		const names = ["nuc", "nas", "usb", "nvme"];
+		const make = (name: string, mib: number) => {
+			const f = join(disks, `${name}.qcow2`);
+			rmSync(f, { force: true });
+			const r = spawnSync("qemu-img", [
+				"create",
+				"-q",
+				"-f",
+				"qcow2",
+				f,
+				`${mib}M`,
+			]);
+			// a CI box without qemu-img: the scripts only copy, so distinct bytes do the same job
+			if (r.status !== 0) writeFileSync(f, `disk ${name} ${mib}`);
+		};
+		const bytes = (file: string) => readFileSync(join(disks, file));
+		const run = (...args: string[]) =>
+			spawnSync(TEST_BASH, [join(QEMU, "disks.sh"), ...args], {
+				encoding: "utf8",
+				env: { ...process.env, NEO_QEMU_CACHE: qc },
+			});
+		names.forEach((n, i) => {
+			make(n, i + 1);
+		});
+		const before = Object.fromEntries(
+			names.map((n) => [n, bytes(`${n}.qcow2`)]),
+		);
+
+		const save = run("save", "t1");
+		expect(save.status, save.stderr).toBe(0);
+		for (const n of names) {
+			expect(bytes(`t1-${n}.qcow2`).equals(before[n] as Buffer)).toBe(true);
+		}
+		// the main disk is carried under the name fresh gives it, never under "neo-host"
+		expect(() => bytes("t1-neo-host.qcow2")).toThrow();
+
+		// the machines moved on: every current disk differs from the checkpoint
+		names.forEach((n, i) => {
+			make(n, i + 11);
+		});
+		for (const n of names) {
+			expect(bytes(`${n}.qcow2`).equals(before[n] as Buffer)).toBe(false);
+		}
+
+		const load = run("load", "t1");
+		expect(load.status, load.stderr).toBe(0);
+		for (const n of names) {
+			expect(bytes(`${n}.qcow2`).equals(before[n] as Buffer)).toBe(true);
+			expect(bytes(`t1-${n}.qcow2`).equals(before[n] as Buffer)).toBe(true);
+		}
+
+		// a second checkpoint stays when the first is dropped
+		expect(run("save", "t2").status).toBe(0);
+		const drop = run("drop", "t1");
+		expect(drop.status, drop.stderr).toBe(0);
+		for (const n of names) {
+			expect(() => bytes(`t1-${n}.qcow2`)).toThrow();
+			expect(bytes(`t2-${n}.qcow2`).equals(before[n] as Buffer)).toBe(true);
+			expect(bytes(`${n}.qcow2`).equals(before[n] as Buffer)).toBe(true);
+		}
 	});
 });
 
