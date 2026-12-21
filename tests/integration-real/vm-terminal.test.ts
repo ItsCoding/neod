@@ -172,7 +172,7 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 						"mkdir -p ~/.local/share/neo/code-server-run && chmod 700 ~/.local/share/neo/code-server-run",
 					);
 					vmAsAccount(
-						"setsid nohup socat UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:/tmp/reply.sh </dev/null >/dev/null 2>&1 &",
+						"setsid nohup socat -d -d UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:/tmp/reply.sh </dev/null >/dev/null 2>$HOME/socat.log &",
 					);
 					vmAsAccount("sed -i 's/,port-forwarding / /' ~/.ssh/authorized_keys");
 					seen[name] = {
@@ -186,7 +186,7 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 							.split("\n"),
 						// for the message of a failed forward: is the listener up in the machine, and does it answer there?
 						listener: vmAsAccount(
-							"command -v socat; pgrep -a socat; ls -l ~/.local/share/neo/code-server-run; curl -sS --max-time 5 --unix-socket ~/.local/share/neo/code-server-run/s http://x/healthz; echo curl-rc=$?",
+							"command -v socat; pgrep -a socat; ls -l ~/.local/share/neo/code-server-run; curl -sS --max-time 5 --unix-socket ~/.local/share/neo/code-server-run/s http://x/healthz; echo curl-rc=$?; ls -l /tmp/reply.sh; printf 'GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n' | sh /tmp/reply.sh; echo reply-rc=$?; tail -n 20 ~/socat.log",
 						),
 					};
 				} else if (name === "session") {
