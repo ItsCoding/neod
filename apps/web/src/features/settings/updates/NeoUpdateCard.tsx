@@ -1,31 +1,23 @@
-import type {
-	NeoUpdateRun,
-	NeoUpdateState,
-	NeoUpdateSummary,
-} from "@neo/shared";
+import type { NeoUpdateRun, NeoUpdateState } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
-import { Badge } from "@/components/ui/badge";
+import { Badge, type BadgeKind } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
-import { Checkbox, Field, Textarea } from "@/components/ui/fields";
 import { Kv } from "@/components/ui/kv";
 import { Progress } from "@/components/ui/progress";
 import { RetryButton } from "@/components/ui/retry-button";
 import { ResponsiveTable } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
-import {
-	ConfirmCancelledError,
-	useRetryAfterConfirm,
-} from "@/features/auth/ConfirmDialog";
 import { formatBytes, formatDateTime } from "@/features/machines/format";
 import { trpcClient } from "@/lib/trpc";
 import { useRefreshWhenDone } from "@/lib/use-watch-job";
 import { errorText } from "../format";
+import { FeedControls } from "./FeedControls";
 import {
 	neoUpdateHistoryKey,
 	neoUpdateKey,
@@ -33,9 +25,22 @@ import {
 	useNeoUpdateHistory,
 	useNeoUpdateState,
 } from "./neoUpdateQueries";
-import { useNeoUpload } from "./useNeoUpload";
-
-const SUMS_MAX_BYTES = 16 * 1024;
+import { OfferCard } from "./OfferCard";
+import { PendingCard } from "./PendingCard";
+import { ReleaseFileCard } from "./ReleaseFileCard";
+import { RollbackCard } from "./RollbackCard";
+import {
+	activeStep,
+	CHANNEL_NAME,
+	checkedLine,
+	runningChannelName,
+	STEP_LABEL,
+	STEP_ORDER,
+	signedByLine,
+	stepStatuses,
+	undoneDataText,
+	whatRun,
+} from "./releaseText";
 
 /** The one line that says where the other updates went. */
 function MaintenanceLink() {
@@ -51,9 +56,10 @@ function MaintenanceLink() {
 }
 
 /**
- * The "neo" card of Settings > Updates: the running release, an upload of the next one with its SHA-256, the preview, the
- * owner's go (the version typed, a signed-in session), the progress of the installer while neo restarts, the result
- * and its log, and the way back. The Updates page lists this component in `cards.ts`.
+ * The "neod" cards of Settings > Updates: the running release with the channel and the look at GitHub's signed builds, the build on
+ * offer (Update now), the steps of a run while neod restarts, the result and its log, the way back, a build file to install by
+ * hand and the history. Every build is signed and checked as root; there is no way to install one that is not. The Updates page
+ * lists this component in `cards.ts`.
  */
 export function NeoUpdateCard() {
 	const state = useNeoUpdateState();
@@ -92,20 +98,30 @@ export function NeoUpdateCard() {
 			<RunningCard data={data} reconnecting={state.isError} />
 			{data.available ? (
 				data.active ? (
-					<ActiveRun run={data.active} reconnecting={state.isError} />
+					<ActiveRun
+						run={data.active}
+						state={data}
+						reconnecting={state.isError}
+					/>
 				) : (
 					<>
-						<UploadCard data={data} />
+						{data.pending?.source !== "upload" ? (
+							<OfferCard
+								check={data.feed.check}
+								running={data.runningVersion}
+							/>
+						) : null}
 						{data.pending ? <PendingCard summary={data.pending} /> : null}
 						{data.rollback ? (
 							<RollbackCard data={data} rollback={data.rollback} />
 						) : null}
+						<ReleaseFileCard data={data} />
 					</>
 				)
 			) : (
 				<Banner kind="info" title="neod cannot update itself on this host">
-					Updating by upload needs the root helper and the installer of a real
-					host. A development host shows the state only.
+					Updating needs the root helper and the installer of a real host. A
+					development host shows the state only.
 				</Banner>
 			)}
 			{history.data && history.data.length > 0 ? (
@@ -115,7 +131,20 @@ export function NeoUpdateCard() {
 	);
 }
 
-// ---- what runs now, and the last result ----
+// ---- what runs now, the look at the feed, and the last result ----
+
+function headBadge(data: NeoUpdateState): { kind: BadgeKind; text: string } {
+	const check = data.feed.check;
+	if (data.active) return { kind: "running", text: "Updating" };
+	if (!check) return { kind: "neutral", text: "Not checked" };
+	if (!check.ok) return { kind: "warn", text: "Check failed" };
+	if (check.candidate) return { kind: "warn", text: "Update available" };
+	if (check.blocked === "signature-invalid" || check.blocked === "no-key")
+		return { kind: "error", text: "Refused" };
+	if (check.blocked) return { kind: "warn", text: "Cannot be installed" };
+	if (check.behind) return { kind: "info", text: "Stays on this version" };
+	return { kind: "success", text: "Up to date" };
+}
 
 function RunningCard({
 	data,
@@ -124,15 +153,65 @@ function RunningCard({
 	data: NeoUpdateState;
 	reconnecting: boolean;
 }) {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const [checking, setChecking] = useState(false);
 	const last = data.last;
+	const badge = headBadge(data);
+
+	const checkNow = async () => {
+		setChecking(true);
+		try {
+			await trpcClient.neoUpdate.check.mutate();
+			await queryClient.invalidateQueries({ queryKey: neoUpdateKey });
+		} catch (error) {
+			toast("Could not look for new builds", {
+				kind: "error",
+				sub: errorText(error),
+			});
+		} finally {
+			setChecking(false);
+		}
+	};
+
 	return (
 		<Card
 			title="neod"
-			subtitle="The release of neod this host runs, and the ones kept for going back."
+			subtitle={
+				data.available ? undefined : "The release of neod this host runs."
+			}
+			actions={
+				data.available ? (
+					<>
+						<Badge kind={badge.kind} dot>
+							{badge.text}
+						</Badge>
+						<Button
+							size="sm"
+							icon="refresh"
+							loading={checking}
+							disabled={data.active !== null}
+							onClick={() => void checkNow()}
+						>
+							Check now
+						</Button>
+					</>
+				) : undefined
+			}
 		>
 			<Kv
 				items={[
-					{ k: "Running", value: data.runningVersion, mono: true },
+					{
+						k: "Running",
+						value: (
+							<span className="row g6 wrap-f">
+								<span className="mono">{data.runningVersion}</span>
+								<Badge kind="outline">
+									{runningChannelName(data.runningVersion)}
+								</Badge>
+							</span>
+						),
+					},
 					{ k: "Database migrations", value: String(data.runningMigrations) },
 					{
 						k: "Kept on this host",
@@ -148,6 +227,16 @@ function RunningCard({
 					},
 				]}
 			/>
+			{data.available ? (
+				<p className="muted t13 mt12">
+					{checkedLine(data.feed.check, Date.now())}
+				</p>
+			) : null}
+			{data.available && !data.active ? (
+				<div className="mt16">
+					<FeedControls feed={data.feed} />
+				</div>
+			) : null}
 			{last && !data.active ? <LastResult run={last} /> : null}
 			{reconnecting && data.active ? (
 				<p className="muted t12 mt8">
@@ -164,21 +253,37 @@ function LastResult({ run }: { run: NeoUpdateRun }) {
 		showLog || run.state === "failed" ? run.id : undefined,
 		false,
 	);
-	const what =
-		run.kind === "update"
-			? `Update to ${run.toVersion}`
-			: `Rollback to ${run.toVersion}`;
+	const what = whatRun(run);
 	return (
 		<div className="mt16 stack-8">
 			{run.state === "succeeded" ? (
 				<Banner kind="success" title={`${what} finished`}>
 					{formatDateTime(run.finishedAt ?? run.startedAt)}
 				</Banner>
+			) : run.state === "rolled-back" ? (
+				<Banner kind="warn" title={`${what} was undone`}>
+					{`neod is back on ${run.fromVersion}. ${(run.reason ?? run.message ?? "The new release did not stay up").replace(/[.\s]*$/, ".")} ${undoneDataText(run)}`}
+				</Banner>
 			) : (
 				<Banner kind="error" title={`${what} did not finish`}>
-					{run.message ?? "The installer reported a failure."}
+					{run.reason ?? run.message ?? "The installer reported a failure."}
 				</Banner>
 			)}
+			{run.state === "failed" && run.kind === "update" && run.dbCopy ? (
+				<p className="help">
+					If neod does not work after this, go back by hand on the host:
+					<code className="mono upd-cmd">
+						sudo neo update rollback {run.fromVersion}
+						{run.toMigrations > run.fromMigrations ? " --with-db" : ""}
+					</code>
+				</p>
+			) : null}
+			{run.channel && run.signedBy ? (
+				<p className="muted t12">
+					{CHANNEL_NAME[run.channel]} build.{" "}
+					{signedByLine(run.channel, run.signedBy)}.
+				</p>
+			) : null}
 			{run.state === "succeeded" && !showLog ? (
 				<Button size="sm" variant="ghost" onClick={() => setShowLog(true)}>
 					Show the installer log
@@ -220,23 +325,77 @@ function LogBox({ lines }: { lines: string[] }) {
 
 function ActiveRun({
 	run,
+	state,
 	reconnecting,
 }: {
 	run: NeoUpdateRun;
+	state: NeoUpdateState;
 	reconnecting: boolean;
 }) {
 	const log = useNeoRunLog(run.state === "running" ? run.id : undefined, true);
+	// the page saw neod not answering during this run: what comes after is the health check, not the install
+	const [restarted, setRestarted] = useState(false);
+	useEffect(() => {
+		if (reconnecting) setRestarted(true);
+	}, [reconnecting]);
 	const verb = run.kind === "update" ? "Installing" : "Rolling back to";
+	const active = activeStep({ run, state, restarted, reconnecting });
+	const status = stepStatuses(active);
+	const upload = state.upload;
 	return (
 		<Card
 			title={`${verb} ${run.toVersion}`}
-			subtitle={
-				run.state === "preparing"
-					? "Copying the database and handing the release to the root helper."
-					: "The installer is running as root. neod restarts during this; machines, containers and terminal sessions keep running."
-			}
+			subtitle="neod restarts during this; machines, containers and terminal sessions keep running."
 		>
-			<Progress indeterminate ariaLabel={`${verb} ${run.toVersion}`} />
+			{run.kind === "update" ? (
+				<ol className="upd-steps" aria-label="Steps of the update">
+					{STEP_ORDER.map((id) => (
+						<li
+							key={id}
+							data-status={status[id]}
+							aria-current={status[id] === "active" ? "step" : undefined}
+						>
+							<span className="upd-step-mark">
+								{status[id] === "done" ? (
+									<Icon name="check" size="sm" />
+								) : status[id] === "active" ? (
+									<Icon name="loader" size="sm" className="spin" />
+								) : (
+									<span className="upd-step-dot" />
+								)}
+							</span>
+							<span>
+								{STEP_LABEL[id]}
+								<span className="sr-only">
+									{status[id] === "done"
+										? " (done)"
+										: status[id] === "active"
+											? " (now)"
+											: ""}
+								</span>
+							</span>
+							{id === "download" && status[id] === "active" && upload ? (
+								<span className="mono t12">
+									{formatBytes(upload.receivedBytes)} of{" "}
+									{formatBytes(upload.sizeBytes)}
+								</span>
+							) : null}
+							{id === "download" && status[id] === "active" && upload ? (
+								<div className="upd-step-more">
+									<Progress
+										thin
+										ariaLabel="Download"
+										value={upload.receivedBytes}
+										max={Math.max(1, upload.sizeBytes)}
+									/>
+								</div>
+							) : null}
+						</li>
+					))}
+				</ol>
+			) : (
+				<Progress indeterminate ariaLabel={`${verb} ${run.toVersion}`} />
+			)}
 			{reconnecting ? (
 				<p className="muted t13 mt12">
 					neod is restarting. This page reconnects by itself.
@@ -251,425 +410,6 @@ function ActiveRun({
 	);
 }
 
-// ---- upload ----
-
-function readText(file: File): Promise<string> {
-	return new Promise((resolve, reject) => {
-		const reader = new FileReader();
-		reader.onload = () => resolve(String(reader.result ?? ""));
-		reader.onerror = () => reject(new Error("The file could not be read"));
-		reader.readAsText(file);
-	});
-}
-
-function UploadCard({ data }: { data: NeoUpdateState }) {
-	const queryClient = useQueryClient();
-	const retryAfterConfirm = useRetryAfterConfirm();
-	const toast = useToast();
-	const [file, setFile] = useState<File | null>(null);
-	const [sums, setSums] = useState("");
-	const [sumsError, setSumsError] = useState<string>();
-	const sumsInput = useRef<HTMLInputElement>(null);
-	const { start, reset, progress } = useNeoUpload({
-		onFinished: () => {
-			void queryClient.invalidateQueries({ queryKey: neoUpdateKey });
-			setFile(null);
-			setSums("");
-		},
-	});
-	const busy = progress.phase === "uploading" || progress.phase === "checking";
-	const waiting = data.upload;
-	const matches = Boolean(
-		waiting &&
-			file &&
-			waiting.fileName === file.name &&
-			waiting.sizeBytes === file.size,
-	);
-
-	const chooseSums = async (picked: File | undefined) => {
-		setSumsError(undefined);
-		if (!picked) return;
-		if (picked.size > SUMS_MAX_BYTES) {
-			setSumsError("That file is too large to be a SHA256SUMS file.");
-			return;
-		}
-		try {
-			setSums(await readText(picked));
-		} catch (error) {
-			setSumsError(errorText(error));
-		}
-	};
-
-	const discard = async () => {
-		try {
-			await retryAfterConfirm(() => trpcClient.neoUpdate.discard.mutate());
-		} catch (error) {
-			if (!(error instanceof ConfirmCancelledError))
-				toast("Could not discard", { kind: "error", sub: errorText(error) });
-			return;
-		}
-		reset();
-		await queryClient.invalidateQueries({ queryKey: neoUpdateKey });
-	};
-
-	const pending = data.pending !== null;
-	return (
-		<Card
-			title="Install a new release"
-			subtitle="Upload the release tarball that was built for this host's architecture together with its SHA-256."
-		>
-			{pending ? (
-				<p className="muted t13">
-					A release is uploaded and checked (below). Discard it to upload
-					another.
-				</p>
-			) : (
-				<div className="stack-16">
-					{waiting ? (
-						<Banner
-							kind="info"
-							title={`An upload of ${waiting.fileName} is waiting`}
-							action={
-								<Button size="sm" onClick={() => void discard()}>
-									Discard it
-								</Button>
-							}
-						>
-							{formatBytes(waiting.receivedBytes)} of{" "}
-							{formatBytes(waiting.sizeBytes)} arrived. Pick the same file again
-							to continue.
-						</Banner>
-					) : null}
-					<Field
-						label="Release tarball"
-						htmlFor="neo-update-file"
-						help={`neo-<version>-linux-<amd64 or arm64>.tar.gz, up to ${formatBytes(1024 ** 3)}.`}
-					>
-						<input
-							id="neo-update-file"
-							type="file"
-							accept=".gz,.tgz,application/gzip,application/x-gzip"
-							disabled={busy}
-							onChange={(event) => {
-								setFile(event.target.files?.[0] ?? null);
-								if (progress.phase === "failed") reset();
-							}}
-						/>
-					</Field>
-					<Field
-						label="SHA-256"
-						htmlFor="neo-update-sums"
-						help={
-							<>
-								Paste the line from the <span className="mono">SHA256SUMS</span>{" "}
-								file that came with the release (or just the hash), or{" "}
-								<Button
-									variant="link"
-									size="sm"
-									onClick={() => sumsInput.current?.click()}
-								>
-									choose that file
-								</Button>
-								. neod compares it with what you upload and refuses the file if
-								they differ.
-							</>
-						}
-						error={sumsError}
-					>
-						<Textarea
-							id="neo-update-sums"
-							mono
-							rows={2}
-							value={sums}
-							disabled={busy}
-							onChange={(event) => setSums(event.target.value)}
-							placeholder="0123456789abcdef...  neo-0.0.0-abc1234-linux-amd64.tar.gz"
-						/>
-						<input
-							ref={sumsInput}
-							type="file"
-							className="sr-only"
-							tabIndex={-1}
-							aria-label="SHA256SUMS file"
-							onChange={(event) => void chooseSums(event.target.files?.[0])}
-						/>
-					</Field>
-					{progress.phase !== "idle" ? (
-						<div aria-live="polite">
-							{progress.phase === "failed" ? (
-								<Banner kind="error" title="The upload did not finish">
-									{progress.error}
-								</Banner>
-							) : (
-								<Progress
-									label={
-										progress.phase === "checking"
-											? "Checking the release"
-											: matches
-												? "Uploading (continued)"
-												: "Uploading"
-									}
-									right={`${formatBytes(progress.sentBytes)} of ${formatBytes(progress.totalBytes)}`}
-									value={progress.sentBytes}
-									max={Math.max(1, progress.totalBytes)}
-									indeterminate={progress.phase === "checking"}
-								/>
-							)}
-						</div>
-					) : null}
-					<div className="row g8 wrap-f">
-						<Button
-							variant="primary"
-							icon="upload"
-							disabled={busy || !file || sums.trim() === ""}
-							loading={busy}
-							onClick={() =>
-								file &&
-								void start(
-									file,
-									sums,
-									matches && waiting
-										? {
-												uploadId: waiting.uploadId,
-												receivedBytes: waiting.receivedBytes,
-											}
-										: undefined,
-								)
-							}
-						>
-							{matches ? "Continue the upload" : "Upload and check"}
-						</Button>
-						{busy ? (
-							<Button variant="ghost" onClick={reset}>
-								Stop
-							</Button>
-						) : null}
-					</div>
-				</div>
-			)}
-		</Card>
-	);
-}
-
-// ---- the preview and the owner's go ----
-
-function PendingCard({ summary }: { summary: NeoUpdateSummary }) {
-	const queryClient = useQueryClient();
-	const retryAfterConfirm = useRetryAfterConfirm();
-	const toast = useToast();
-	const [confirming, setConfirming] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const delta = summary.migrations - summary.runningMigrations;
-
-	const install = async () => {
-		setBusy(true);
-		// A refusal reaches the confirm dialog, which stays open and shows it.
-		try {
-			await retryAfterConfirm(() =>
-				trpcClient.neoUpdate.install.mutate({ confirm: summary.version }),
-			);
-			await queryClient.invalidateQueries({ queryKey: neoUpdateKey });
-		} finally {
-			setBusy(false);
-		}
-	};
-	const discard = async () => {
-		try {
-			await retryAfterConfirm(() => trpcClient.neoUpdate.discard.mutate());
-			await queryClient.invalidateQueries({ queryKey: neoUpdateKey });
-		} catch (error) {
-			if (!(error instanceof ConfirmCancelledError))
-				toast("Could not discard", { kind: "error", sub: errorText(error) });
-		}
-	};
-
-	return (
-		<Card
-			title={`Ready to install ${summary.version}`}
-			subtitle="The file matches the SHA-256 you gave and is a complete release for this host."
-			footer={
-				<div className="row g8 wrap-f">
-					<Button
-						variant="primary"
-						disabled={busy}
-						onClick={() => setConfirming(true)}
-					>
-						{`Install ${summary.version}…`}
-					</Button>
-					<Button
-						variant="ghost"
-						disabled={busy}
-						onClick={() => void discard()}
-					>
-						Discard
-					</Button>
-				</div>
-			}
-		>
-			<Kv
-				items={[
-					{ k: "Version", value: summary.version, mono: true },
-					{ k: "Built for", value: summary.arch },
-					{
-						k: "File",
-						value: `${summary.fileName} (${formatBytes(summary.sizeBytes)})`,
-					},
-					{
-						k: "SHA-256",
-						value: summary.sha256,
-						mono: true,
-						copy: summary.sha256,
-					},
-					{
-						k: "Database migrations",
-						value:
-							delta === 0
-								? `${summary.migrations} (the same as now)`
-								: `${summary.runningMigrations} now, ${summary.migrations} in this release`,
-					},
-				]}
-			/>
-			{delta > 0 ? (
-				<div className="mt12">
-					<Banner
-						kind="info"
-						title={`${delta} new database migration${delta === 1 ? "" : "s"}`}
-					>
-						The database is migrated when the new release starts. neod copies it
-						first and keeps the last 3 copies, so a rollback can put the old
-						data back.
-					</Banner>
-				</div>
-			) : null}
-			{delta < 0 ? (
-				<div className="mt12">
-					<Banner
-						kind="warn"
-						title="This release has fewer migrations than the database"
-					>
-						It is older than the release that runs now and may not be able to
-						read the database. Go on only if you know why.
-					</Banner>
-				</div>
-			) : null}
-			<ConfirmDialog
-				open={confirming}
-				onOpenChange={setConfirming}
-				title={`Install ${summary.version}?`}
-				confirmLabel="Install update"
-				confirmText={summary.version}
-				message={
-					<>
-						The installer of this release runs as root on this host and replaces
-						the running neod. That is root code from the file you uploaded:
-						install only a release you built or trust. neod copies its database
-						first, restarts, and this page reconnects. Machines, containers and
-						terminal sessions keep running. Type the version to confirm.
-					</>
-				}
-				onConfirm={install}
-			/>
-		</Card>
-	);
-}
-
-// ---- the way back ----
-
-function RollbackCard({
-	data,
-	rollback,
-}: {
-	data: NeoUpdateState;
-	rollback: NonNullable<NeoUpdateState["rollback"]>;
-}) {
-	const queryClient = useQueryClient();
-	const retryAfterConfirm = useRetryAfterConfirm();
-	const [withDb, setWithDb] = useState(false);
-	const [confirming, setConfirming] = useState(false);
-	const needsCopy = rollback.needsDatabaseCopy;
-	const copyMissing = needsCopy && rollback.dbCopy === null;
-	const restore = needsCopy || withDb;
-
-	const run = async () => {
-		await retryAfterConfirm(() =>
-			trpcClient.neoUpdate.rollback.mutate({
-				confirm: rollback.version,
-				restoreDatabase: restore,
-			}),
-		);
-		await queryClient.invalidateQueries({ queryKey: neoUpdateKey });
-	};
-
-	return (
-		<Card
-			title={`Roll back to ${rollback.version}`}
-			subtitle="Switches neod back to the release it replaced, without uploading anything."
-			footer={
-				<Button
-					variant="danger"
-					disabled={copyMissing}
-					onClick={() => setConfirming(true)}
-				>
-					{`Roll back to ${rollback.version}…`}
-				</Button>
-			}
-		>
-			<Kv
-				items={[
-					{ k: "Goes back to", value: rollback.version, mono: true },
-					{
-						k: "Its database migrations",
-						value: `${rollback.migrations} (running: ${data.runningMigrations})`,
-					},
-					{
-						k: "Database copy",
-						value: rollback.dbCopy ?? "None",
-						mono: rollback.dbCopy !== null,
-					},
-				]}
-			/>
-			{needsCopy ? (
-				<div className="mt12">
-					<Banner
-						kind="warn"
-						title="That release cannot read the current database"
-					>
-						{copyMissing
-							? "It has fewer migrations than the database and the copy made before the update is gone, so neod cannot roll back by itself. See install/README.md (Rollback) to do it by hand."
-							: "It has fewer migrations than the database, so the rollback puts the copy made before the update back. Everything neod saved since the update is lost; a copy of the current database is kept first."}
-					</Banner>
-				</div>
-			) : rollback.dbCopy ? (
-				<div className="mt12">
-					<Checkbox
-						label="Also put the database copy back"
-						desc="Only needed if the newer release changed data the old one mishandles. Everything saved since the update is lost; a copy of the current database is kept first."
-						checked={withDb}
-						onChange={(event) => setWithDb(event.target.checked)}
-					/>
-				</div>
-			) : null}
-			<ConfirmDialog
-				open={confirming}
-				onOpenChange={setConfirming}
-				title={`Roll back to ${rollback.version}?`}
-				danger
-				confirmLabel="Roll back neod"
-				confirmText={rollback.version}
-				message={
-					<>
-						neod stops, points back at {rollback.version}
-						{restore ? ", restores the database copy" : ""} and starts again.
-						This page reconnects. Machines, containers and terminal sessions
-						keep running. Type the version to confirm.
-					</>
-				}
-				onConfirm={run}
-			/>
-		</Card>
-	);
-}
-
 // ---- history ----
 
 function RunBadge({ run }: { run: NeoUpdateRun }) {
@@ -679,6 +419,12 @@ function RunBadge({ run }: { run: NeoUpdateRun }) {
 				Done
 			</Badge>
 		);
+	if (run.state === "rolled-back")
+		return (
+			<Badge kind="warn" dot>
+				Undone
+			</Badge>
+		);
 	if (run.state === "failed")
 		return (
 			<Badge kind="error" dot>
@@ -686,6 +432,22 @@ function RunBadge({ run }: { run: NeoUpdateRun }) {
 			</Badge>
 		);
 	return <Badge kind="running">Running</Badge>;
+}
+
+/** "Release build, signed with neod's release key (…)" and, for a run that did not stay, why. */
+function RunBuild({ run }: { run: NeoUpdateRun }) {
+	return (
+		<span className="t12 muted">
+			{run.channel && run.signedBy
+				? `${CHANNEL_NAME[run.channel]} · ${signedByLine(run.channel, run.signedBy)}`
+				: run.kind === "rollback"
+					? "Back to a release kept on this host"
+					: ""}
+			{run.state === "rolled-back" || run.state === "failed"
+				? ` ${run.reason ?? run.message ?? ""}`
+				: ""}
+		</span>
+	);
 }
 
 function HistoryCard({ rows }: { rows: NeoUpdateRun[] }) {
@@ -711,12 +473,15 @@ function HistoryCard({ rows }: { rows: NeoUpdateRun[] }) {
 						key: "what",
 						label: "What",
 						render: (r) => (
-							<span>
-								{r.kind === "update" ? "Update" : "Rollback"}{" "}
-								<span className="mono">
-									{r.fromVersion} → {r.toVersion}
+							<div className="stack-8">
+								<span>
+									{r.kind === "update" ? "Update" : "Rollback"}{" "}
+									<span className="mono">
+										{r.fromVersion} → {r.toVersion}
+									</span>
 								</span>
-							</span>
+								<RunBuild run={r} />
+							</div>
 						),
 					},
 					{
@@ -728,7 +493,13 @@ function HistoryCard({ rows }: { rows: NeoUpdateRun[] }) {
 				title={(r) =>
 					`${r.kind === "update" ? "Update" : "Rollback"} to ${r.toVersion}`
 				}
-				sub={(r) => formatDateTime(r.startedAt)}
+				sub={(r) => (
+					<>
+						{formatDateTime(r.startedAt)}
+						<br />
+						<RunBuild run={r} />
+					</>
+				)}
 				trail={(r) => <RunBadge run={r} />}
 			/>
 		</Card>

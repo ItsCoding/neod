@@ -1,0 +1,6 @@
+# The keys that may ship in install/update/keys/ (spec 3.6). One line per key: <key id> <file below install/update/keys/> <scope>.
+# The scope is `nightly` for a file in nightly/ (accepted only for channel=nightly builds) and `any` for a file in the top folder.
+# build.sh, sign.sh and a unit test fail when the folder holds any other file or key, so a test key can never ship.
+# Changing a key means editing this list and the folder together, on purpose.
+1EA499032C73CC22 release-1.pub any
+E683D8227164ED83 nightly/nightly-1.pub nightly

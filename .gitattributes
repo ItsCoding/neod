@@ -1,0 +1,2 @@
+# Signed test vectors: the bytes are what was signed, whatever the checkout settings.
+apps/server/src/updates/fixtures/minisign2/* -text
