@@ -77,7 +77,10 @@ const DEFAULT_LEGACY_ROOTS = [
 	ICLOUD_LOCAL_ROOT,
 	TAKEOUT_LOCAL_ROOT,
 ];
-const TOKEN = /(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+/g;
+// A path starts where a value does: at the start, after a space, `=`, a quote, `,`, a bracket, or `:-` of `${NAME:-default}`. Inside a
+// word (`abc/srv/def` in a secret's value) it does not, so no fragment of a `.env` value is taken for a folder and shown.
+const TOKEN =
+	/(?<=^|[\s="'`,[({]|:-)(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+/gm;
 
 const ShareFolder = z.looseObject({
 	mount: MountName,

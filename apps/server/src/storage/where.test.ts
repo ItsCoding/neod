@@ -348,6 +348,31 @@ describe("pathRefs", () => {
 		expect(refs[0]).toMatchObject({ key: "notes.storage", unreadable: true });
 	});
 
+	test("a path inside a word of a .env value is no folder: no fragment of a secret reaches the list", async () => {
+		seedStack(
+			"leaky",
+			"eeeeeeeeeeee",
+			undefined,
+			[
+				"API_TOKEN=s3cr3t/srv/leaked-fragment",
+				"PASS=ab/home/user/leaked-two",
+				"KEY=zz/mnt/neo/nas/leaked-three",
+				"DIR=/srv/data/plain",
+				'QUOTED="/mnt/neo/nas/quoted"',
+				"DEFAULTED=$" + "{X:-/home/user/defaulted}",
+				"",
+			].join("\n"),
+		);
+		const refs = await pathRefs(deps());
+		const env = refs
+			.filter((r) => r.where === "env" && r.key === "leaky")
+			.map((r) => r.value);
+		expect(env.sort()).toEqual(
+			["/home/user/defaulted", "/mnt/neo/nas/quoted", "/srv/data/plain"].sort(),
+		);
+		expect(JSON.stringify(refs)).not.toMatch(/leaked|s3cr3t/);
+	});
+
 	test("an unreadable compose file is reported, a missing one is not", async () => {
 		seedStack("none", "bbbbbbbbbbbb");
 		seedStack("dir", "cccccccccccc");
