@@ -416,6 +416,105 @@ describe("pathRefs", () => {
 		expect(JSON.stringify(refs)).not.toMatch(/leaked/);
 	});
 
+	test("the default of a compose variable is listed in a bind, short and long, with or without a suffix", async () => {
+		const d = (name: string, value: string) =>
+			["$", "{", name, value, "}"].join("");
+		seedStack(
+			"defaults",
+			"aaaaaaaaaa11",
+			[
+				"services:",
+				"  app:",
+				"    volumes:",
+				`      - ${d("DATA", ":-/srv/dflt1")}:/data`,
+				`      - ${d("DATA", ":-/srv/dflt2")}/media:/media`,
+				`      - "${d("DATA", ":-/srv/dflt3")}/media:/media:ro"`,
+				`      - ${d("DATA", "-/srv/dflt4")}:/d`,
+				"      - type: bind",
+				`        source: ${d("DATA", ":-/srv/dflt5")}`,
+				"        target: /x",
+				`      - ${d("DATA", ":-/srv/dflt6")}/sub`,
+				"  other:",
+				`    volumes: ["${d("DATA", ":-/srv/dflt7")}:/f"]`,
+				"  last:",
+				"    volumes:",
+				// never a piece of a longer value
+				`      - abc${d("DATA", ":-/srv/leaked-1")}:/y`,
+				`      - ${d("DATA", ":-x")}/srv/leaked-2:/z`,
+				`      - ${d("DATA", ":-ab c /srv/leaked-3")}:/w`,
+				// a nested default is not read
+				`      - ${d("A", `:-${d("B", ":-/srv/leaked-4")}`)}:/n`,
+				"",
+			].join("\n"),
+			[
+				`PASS=${d("X", ":-ab c /srv/leaked-5")}`,
+				`DIR=${d("X", ":-/srv/dflt8")}/sub`,
+				"",
+			].join("\n"),
+		);
+		const refs = await pathRefs(deps());
+		const of = (where: string) =>
+			refs
+				.filter((r) => r.where === where && r.key === "defaults")
+				.map((r) => r.value)
+				.sort();
+		expect(of("compose")).toEqual(
+			[
+				"/srv/dflt1",
+				"/srv/dflt2/media",
+				"/srv/dflt3/media",
+				"/srv/dflt4",
+				"/srv/dflt5",
+				"/srv/dflt6/sub",
+				"/srv/dflt7",
+			].sort(),
+		);
+		expect(of("env")).toEqual(["/srv/dflt8/sub"]);
+		expect(JSON.stringify(refs)).not.toMatch(/leaked/);
+	});
+
+	test("an escaped or doubled quote does not end a quoted value early", async () => {
+		seedStack(
+			"quotes",
+			"bbbbbbbbbb22",
+			[
+				"services:",
+				"  app:",
+				"    environment:",
+				`      - "A=/srv/leaked-a\\"secret"`,
+				`      - 'B=/srv/leaked-b''secret'`,
+				"      - C=/srv/quoted-c",
+				"    volumes:",
+				`      - "/srv/leaked-d\\"secret:/d"`,
+				`      - "/srv/quoted-e:/e"  # note`,
+				`x-one: "/srv/leaked-f\\"secret"`,
+				`x-two: '/srv/leaked-g''secret'`,
+				`x-three: "/srv/leaked-h"secret`,
+				`x-four: "/srv/quoted-i"`,
+				"",
+			].join("\n"),
+			[
+				`KEY="/srv/leaked-1\\"secret"`,
+				`KEY2='/srv/leaked-2''secret'`,
+				`KEY3="/srv/leaked-3"secret`,
+				`KEY4="/srv/quoted-4" # c`,
+				`KEY5='/srv/quoted-5'`,
+				"",
+			].join("\n"),
+		);
+		const refs = await pathRefs(deps());
+		const of = (where: string) =>
+			refs
+				.filter((r) => r.where === where && r.key === "quotes")
+				.map((r) => r.value)
+				.sort();
+		expect(of("env")).toEqual(["/srv/quoted-4", "/srv/quoted-5"]);
+		expect(of("compose")).toEqual(
+			["/srv/quoted-c", "/srv/quoted-e", "/srv/quoted-i"].sort(),
+		);
+		expect(JSON.stringify(refs)).not.toMatch(/leaked/);
+	});
+
 	test("an unreadable compose file is reported, a missing one is not", async () => {
 		seedStack("none", "bbbbbbbbbbbb");
 		seedStack("dir", "cccccccccccc");

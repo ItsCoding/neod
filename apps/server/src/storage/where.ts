@@ -77,30 +77,49 @@ const DEFAULT_LEGACY_ROOTS = [
 	ICLOUD_LOCAL_ROOT,
 	TAKEOUT_LOCAL_ROOT,
 ];
-// A path in a `.env` or compose text is listed only when it is the WHOLE value of a key (quotes and blanks trimmed, or the default of
-// `${NAME:-default}`) or the whole source of a compose bind (`/srv/x:/data`). Never a piece of a longer value: a secret that holds
-// `=`, `,`, a quote or a space before `/srv` shows nothing of itself.
+// A path in a `.env` or compose text is listed only when it is the WHOLE value of a key (quotes and blanks trimmed; a `${NAME:-default}`
+// or `${NAME-default}` is read as its default first) or the whole source of a compose bind (`/srv/x:/data`). Never a piece of a longer
+// value: a secret that holds `=`, `,`, a quote or a space before `/srv` shows nothing of itself.
 const PATH_VALUE = /^(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+$/;
-const DEFAULTED = /^\$\{[^}:]*:-(.*)\}$/;
+// A default that holds no `$`, `{` or `}`; a nested `${A:-${B:-/srv/n}}` is not read (it lists nothing).
+const DEFAULTED = /\$\{[A-Za-z_]\w*:?-([^${}]*)\}/g;
 const ASSIGNED = /^[A-Za-z_][\w.-]*=(.*)$/;
 const MAPPED = /^["']?[A-Za-z_][\w.-]*["']?:(?:\s+(.*))?$/;
 
-/** A value without its quotes and trailing comment; an unterminated quote gives nothing. */
+/** The index of the quote that closes a value opened with `q` at 0: `\q` (double quotes) and `''` (single quotes) do not close it. */
+function closingQuote(v: string, q: string): number {
+	for (let i = 1; i < v.length; i++) {
+		const c = v[i];
+		if (q === '"' && c === "\\") i++;
+		else if (c === q) {
+			if (q === "'" && v[i + 1] === "'") i++;
+			else return i;
+		}
+	}
+	return -1;
+}
+
+/**
+ * A value without its quotes and trailing comment. An unterminated quote, or anything but blanks or a comment after the closing quote,
+ * gives nothing. An escaped or doubled quote stays in the text (so that it is no path).
+ */
 function scalarOf(raw: string): string {
 	const v = raw.trim();
 	const q = v[0];
 	if (q === '"' || q === "'" || q === "`") {
-		const end = v.indexOf(q, 1);
-		return end < 0 ? "" : v.slice(1, end).trim();
+		const end = closingQuote(v, q);
+		if (end < 0) return "";
+		const rest = v.slice(end + 1);
+		if (rest.trim() !== "" && !/^\s+#/.test(rest)) return "";
+		return v.slice(1, end).trim();
 	}
 	return v.replace(/\s#.*$/, "").trim();
 }
 
 /** The path a value is, when the whole value is one (`bind`: the source of `source:target[:options]`). */
 function wholePath(raw: string, bind: boolean): string | null {
-	let v = scalarOf(raw);
-	const d = DEFAULTED.exec(v);
-	if (d) v = scalarOf(d[1] ?? "");
+	// the defaults first, so that `${DATA:-/srv/data}/media:/media` is the bind source `/srv/data/media`
+	let v = scalarOf(raw).replace(DEFAULTED, "$1");
 	if (bind) v = v.split(":")[0] ?? "";
 	return PATH_VALUE.test(v) ? v : null;
 }
