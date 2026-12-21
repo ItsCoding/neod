@@ -1,4 +1,3 @@
-import { NeoError } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import type { ApprovalDisplay } from "./display.js";
 import { FakeTime } from "./fake-time.js";
@@ -110,18 +109,13 @@ describe("ApprovalInbox", () => {
 		const { inbox } = setup();
 		const e = entry();
 		added(inbox, e);
-		expect(inbox.answer("host", e.request.id, answer(), () => {})).toEqual({
+		expect(inbox.answer("host", e.request.id, answer())).toEqual({
 			ok: true,
 		});
 		expect(e.connection.replies).toEqual(['{"v":1}\n']);
 		expect(e.connection.closed).toBe(true);
 		expect(
-			inbox.answer(
-				"host",
-				e.request.id,
-				answer({ deviceLabel: "Laptop" }),
-				() => {},
-			),
+			inbox.answer("host", e.request.id, answer({ deviceLabel: "Laptop" })),
 		).toEqual({ ok: false, reason: "already-answered", by: "Phone" });
 		expect(e.connection.replies).toHaveLength(1);
 		const [view] = inbox.views("abcdefghij");
@@ -135,10 +129,11 @@ describe("ApprovalInbox", () => {
 		const { inbox } = setup();
 		const e = entry();
 		added(inbox, e);
-		expect(
-			inbox.answer("host", "9-9-aaaaaaaaaaaa", answer(), () => {}),
-		).toEqual({ ok: false, reason: "unknown" });
-		expect(inbox.answer("vm1", e.request.id, answer(), () => {})).toEqual({
+		expect(inbox.answer("host", "9-9-aaaaaaaaaaaa", answer())).toEqual({
+			ok: false,
+			reason: "unknown",
+		});
+		expect(inbox.answer("vm1", e.request.id, answer())).toEqual({
 			ok: false,
 			reason: "unknown",
 		});
@@ -154,7 +149,7 @@ describe("ApprovalInbox", () => {
 			state: "expired",
 			endReason: "closed",
 		});
-		expect(inbox.answer("host", e.request.id, answer(), () => {})).toEqual({
+		expect(inbox.answer("host", e.request.id, answer())).toEqual({
 			ok: false,
 			reason: "expired",
 			endReason: "closed",
@@ -162,45 +157,12 @@ describe("ApprovalInbox", () => {
 		expect(e.connection.replies).toEqual([]);
 	});
 
-	it("a missing confirmation leaves the request pending", () => {
-		const { inbox } = setup();
-		const e = entry();
-		added(inbox, e);
-		expect(() =>
-			inbox.answer("host", e.request.id, answer(), () => {
-				throw new NeoError("FORBIDDEN", "confirm first");
-			}),
-		).toThrow("confirm first");
-		expect(inbox.views("abcdefghij")[0]?.state).toBe("pending");
-		expect(e.connection.replies).toEqual([]);
-		expect(inbox.answer("host", e.request.id, answer(), () => {})).toEqual({
-			ok: true,
-		});
-	});
-
-	it("the state check, the confirmation and the reply are one synchronous step", () => {
-		const { inbox } = setup();
-		const e = entry();
-		added(inbox, e);
-		const order: string[] = [];
-		inbox.answer("host", e.request.id, answer(), () => {
-			// the entry is still pending while the confirmation is spent, and the connection has not been written to
-			order.push(
-				`before:${inbox.views("abcdefghij")[0]?.state}:${e.connection.replies.length}`,
-			);
-		});
-		order.push(
-			`after:${inbox.views("abcdefghij")[0]?.state}:${e.connection.replies.length}`,
-		);
-		expect(order).toEqual(["before:pending:0", "after:answered:1"]);
-	});
-
 	it("an undeliverable reply ends the request as undelivered", () => {
 		const { inbox } = setup();
 		const e = entry();
 		e.connection.accept = false;
 		added(inbox, e);
-		expect(inbox.answer("host", e.request.id, answer(), () => {})).toEqual({
+		expect(inbox.answer("host", e.request.id, answer())).toEqual({
 			ok: false,
 			reason: "undelivered",
 		});
@@ -311,7 +273,7 @@ describe("ApprovalInbox", () => {
 		]);
 		expect(a.connection.closed).toBe(true);
 		expect(b.connection.closed).toBe(false);
-		expect(inbox.answer("host", a.request.id, answer(), () => {})).toEqual({
+		expect(inbox.answer("host", a.request.id, answer())).toEqual({
 			ok: false,
 			reason: "superseded",
 			endReason: "answered-elsewhere",
@@ -373,7 +335,7 @@ describe("ApprovalInbox", () => {
 		for (let i = 0; i < 210; i++) {
 			const e = entry({ toolUse: `toolu_${i}` });
 			added(inbox, e);
-			inbox.answer("host", e.request.id, answer(), () => {});
+			inbox.answer("host", e.request.id, answer());
 		}
 		const list = inbox.answeredToolUses("abcdefghij");
 		expect(list).toHaveLength(200);
@@ -382,12 +344,7 @@ describe("ApprovalInbox", () => {
 		// a denial is answered in neo too
 		const denied = entry({ toolUse: "toolu_denied" });
 		added(inbox, denied);
-		inbox.answer(
-			"host",
-			denied.request.id,
-			answer({ verdict: "deny" }),
-			() => {},
-		);
+		inbox.answer("host", denied.request.id, answer({ verdict: "deny" }));
 		expect(inbox.answeredToolUses("abcdefghij")).toContain("toolu_denied");
 	});
 
@@ -395,7 +352,7 @@ describe("ApprovalInbox", () => {
 		const { inbox, changes } = setup();
 		const e = entry();
 		added(inbox, e);
-		inbox.answer("host", e.request.id, answer(), () => {});
+		inbox.answer("host", e.request.id, answer());
 		expect(changes).toEqual(["abcdefghij", "abcdefghij"]);
 		const f = entry();
 		added(inbox, f);
@@ -419,12 +376,7 @@ describe("ApprovalInbox", () => {
 		const { inbox } = setup();
 		const e = entry();
 		added(inbox, e);
-		inbox.answer(
-			"host",
-			e.request.id,
-			answer({ reply: "SECRET-REPLY\n" }),
-			() => {},
-		);
+		inbox.answer("host", e.request.id, answer({ reply: "SECRET-REPLY\n" }));
 		const json = JSON.stringify(inbox.views("abcdefghij"));
 		expect(json).not.toContain("SECRET-REPLY");
 		expect(json).not.toContain("connection");

@@ -2,7 +2,6 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { connect, type Socket } from "node:net";
 import type { RunScriptOptions } from "@neo/host";
-import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SpoolEvent } from "../plugin/spool.js";
 import { PROBE_SCRIPT } from "../probe.js";
@@ -264,7 +263,6 @@ const input = (
 	deviceLabel: "Phone",
 	...over,
 });
-const spend = () => vi.fn();
 
 describe("ApprovalService", () => {
 	it("an armed session's request becomes a pending card with its class", async () => {
@@ -401,17 +399,15 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 	});
 
-	it("a Bash allow spends a fresh confirmation and answers the hook", async () => {
+	it("a Bash allow answers the hook", async () => {
 		const s = await setup();
 		const h = hook(s.path);
 		const r = request();
 		h.send(r);
 		await until(() => s.pending().length === 1);
-		const spent = spend();
-		expect(s.service.answer(T1, input({ request: r.id }), spent)).toEqual({
+		expect(s.service.answer(T1, input({ request: r.id }))).toEqual({
 			outcome: "delivered",
 		});
-		expect(spent).toHaveBeenCalledTimes(1);
 		await until(() => h.reply !== null);
 		expect(h.reply).toEqual({ v: 1, id: r.id, verdict: "allow" });
 		await until(() => h.ended);
@@ -422,36 +418,29 @@ describe("ApprovalService", () => {
 		expect(s.service.message(T1).answeredToolUses).toEqual([r.toolUse]);
 	});
 
-	it("an ordinary answer, and a deny, spend nothing at any time: the terminal's access is all they need", async () => {
+	it("an ordinary answer, a deny and a critical allow ask for nothing but the terminal's access, at any time", async () => {
 		const s = await setup();
 		const a = hook(s.path);
 		const first = readRequest();
 		a.send(first);
 		await until(() => s.pending().length === 1);
-		const open = spend();
-		s.service.answer(T1, input({ request: first.id }), open);
-		expect(open).not.toHaveBeenCalled();
-		// hours later: still nothing to spend
+		s.service.answer(T1, input({ request: first.id }));
+		// hours later: the same
 		s.time.advance(3 * 3_600_000);
 		const b = hook(s.path);
 		const second = readRequest();
 		b.send(second);
 		await until(() => s.pending().length === 1);
-		const later = spend();
-		s.service.answer(T1, input({ request: second.id }), later);
-		expect(later).not.toHaveBeenCalled();
-		// a deny of a critical request needs nothing either
+		s.service.answer(T1, input({ request: second.id }));
+		// a deny of a critical request too
 		const c = hook(s.path);
 		const third = request();
 		c.send(third);
 		await until(() => s.pending().length === 1);
-		const deny = spend();
 		s.service.answer(
 			T1,
 			input({ request: third.id, verdict: "deny", message: "no" }),
-			deny,
 		);
-		expect(deny).not.toHaveBeenCalled();
 		await until(() => c.reply !== null);
 		expect(c.reply).toEqual({
 			v: 1,
@@ -461,28 +450,7 @@ describe("ApprovalService", () => {
 		});
 	});
 
-	it("a refused confirmation leaves the card pending and writes nothing to the hook", async () => {
-		const s = await setup();
-		const h = hook(s.path);
-		const r = request();
-		h.send(r);
-		await until(() => s.pending().length === 1);
-		expect(() =>
-			s.service.answer(T1, input({ request: r.id }), () => {
-				throw new NeoError(
-					"FORBIDDEN",
-					"Confirm with your password and code first.",
-				);
-			}),
-		).toThrow("Confirm");
-		expect(s.pending()).toHaveLength(1);
-		await sleep(50);
-		expect(h.raw).toBe("");
-		expect(h.ended).toBe(false);
-		expect(s.audit.some((a) => a.action === "claude.approve")).toBe(false);
-	});
-
-	it("Always sends only an offered index, and bypass only with confirmBypass after a fresh confirmation", async () => {
+	it("Always sends only an offered index, and bypass only with confirmBypass", async () => {
 		const s = await setup();
 		const rules = hook(s.path);
 		const r1 = request();
@@ -496,11 +464,9 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 3);
 		// an index that is not offered
 		expect(() =>
-			s.service.answer(T1, input({ request: r1.id, alwaysIndex: 7 }), spend()),
+			s.service.answer(T1, input({ request: r1.id, alwaysIndex: 7 })),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
-		const spent = spend();
-		s.service.answer(T1, input({ request: r1.id, alwaysIndex: 0 }), spent);
-		expect(spent).toHaveBeenCalledTimes(1);
+		s.service.answer(T1, input({ request: r1.id, alwaysIndex: 0 }));
 		await until(() => rules.reply !== null);
 		expect(rules.reply).toEqual({
 			v: 1,
@@ -508,8 +474,7 @@ describe("ApprovalService", () => {
 			verdict: "allow",
 			alwaysIndex: 0,
 		});
-		const spentMode = spend();
-		s.service.answer(T1, input({ request: r2.id, alwaysIndex: 1 }), spentMode);
+		s.service.answer(T1, input({ request: r2.id, alwaysIndex: 1 }));
 		await until(() => mode.reply !== null);
 		expect(mode.reply).toEqual({
 			v: 1,
@@ -517,13 +482,7 @@ describe("ApprovalService", () => {
 			verdict: "allow",
 			alwaysIndex: 1,
 		});
-		const spentBypass = spend();
-		s.service.answer(
-			T1,
-			input({ request: r3.id, alwaysIndex: 2 }),
-			spentBypass,
-		);
-		expect(spentBypass).toHaveBeenCalledTimes(1);
+		s.service.answer(T1, input({ request: r3.id, alwaysIndex: 2 }));
 		await until(() => bypass.reply !== null);
 		expect(bypass.reply).toEqual({
 			v: 1,
@@ -548,9 +507,7 @@ describe("ApprovalService", () => {
 		});
 		read.send(r4);
 		await until(() => s.pending().length === 1);
-		const spentRead = spend();
-		s.service.answer(T1, input({ request: r4.id, alwaysIndex: 0 }), spentRead);
-		expect(spentRead).toHaveBeenCalledTimes(1);
+		s.service.answer(T1, input({ request: r4.id, alwaysIndex: 0 }));
 		// Always goes only with Allow
 		const deny = hook(s.path);
 		const r5 = request();
@@ -560,7 +517,6 @@ describe("ApprovalService", () => {
 			s.service.answer(
 				T1,
 				input({ request: r5.id, verdict: "deny", alwaysIndex: 0 }),
-				spend(),
 			),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 	});
@@ -575,13 +531,13 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		b.send(rb);
 		await until(() => s.pending().length === 2);
-		s.service.answer(T1, input({ request: ra.id }), spend());
+		s.service.answer(T1, input({ request: ra.id }));
 		await until(() => a.reply !== null);
 		await sleep(50);
 		expect(b.raw).toBe("");
 		expect(s.pending().map((v) => v.id)).toEqual([rb.id]);
 		// and B's own answer carries B's id
-		s.service.answer(T1, input({ request: rb.id }), spend());
+		s.service.answer(T1, input({ request: rb.id }));
 		await until(() => b.reply !== null);
 		expect(b.reply).toMatchObject({ id: rb.id });
 	});
@@ -593,7 +549,7 @@ describe("ApprovalService", () => {
 		h.send(r);
 		await until(() => s.pending().length === 1);
 		expect(() =>
-			s.service.answer("klmnopqrst", input({ request: r.id }), spend()),
+			s.service.answer("klmnopqrst", input({ request: r.id })),
 		).toThrow(
 			expect.objectContaining({
 				code: "NOT_FOUND",
@@ -601,7 +557,7 @@ describe("ApprovalService", () => {
 			}),
 		);
 		expect(() =>
-			s.service.answer(T1, input({ request: "9-9-aaaaaaaaaaaa" }), spend()),
+			s.service.answer(T1, input({ request: "9-9-aaaaaaaaaaaa" })),
 		).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
 		expect(s.pending()).toHaveLength(1);
 	});
@@ -616,7 +572,6 @@ describe("ApprovalService", () => {
 			s.service.answer(
 				T1,
 				input({ request: rq.id, ...(answers ? { answers } : {}) }),
-				spend(),
 			);
 		expect(bad(undefined)).toThrow(
 			expect.objectContaining({ code: "INVALID" }),
@@ -641,7 +596,6 @@ describe("ApprovalService", () => {
 					answers: { "Which database?": "SQLite", "Which?": "a, b" },
 					alwaysIndex: 0,
 				}),
-				spend(),
 			),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 		s.service.answer(
@@ -650,7 +604,6 @@ describe("ApprovalService", () => {
 				request: rq.id,
 				answers: { "Which database?": "my own words", "Which?": "a, b" },
 			}),
-			spend(),
 		);
 		await until(() => q.reply !== null);
 		expect(q.reply).toEqual({
@@ -672,10 +625,9 @@ describe("ApprovalService", () => {
 					verdict: "deny",
 					answers: { "Which database?": "x", "Which?": "y" },
 				}),
-				spend(),
 			),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
-		s.service.answer(T1, input({ request: rd.id, verdict: "deny" }), spend());
+		s.service.answer(T1, input({ request: rd.id, verdict: "deny" }));
 		await until(() => d.reply !== null);
 		expect(d.reply).toEqual({ v: 1, id: rd.id, verdict: "deny" });
 
@@ -708,7 +660,6 @@ describe("ApprovalService", () => {
 				s.service.answer(
 					T1,
 					input({ request: rf.id, ...(content ? { content } : {}) }),
-					spend(),
 				);
 		expect(fill(undefined)).toThrow(
 			expect.objectContaining({ code: "INVALID" }),
@@ -750,7 +701,7 @@ describe("ApprovalService", () => {
 		});
 	});
 
-	it("a plan is approved once with no Always, and a form needs a fresh confirmation", async () => {
+	it("a plan is approved once with no Always, and a form is answered like any other", async () => {
 		const s = await setup();
 		// neo saw the session enter plan mode from default itself, so the plan is an ordinary tap
 		s.emit({ event: "PreToolUse", tool: "EnterPlanMode", mode: "default" });
@@ -766,11 +717,9 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		expect(s.pending()[0]?.suggestions).toEqual([]);
 		expect(() =>
-			s.service.answer(T1, input({ request: rp.id, alwaysIndex: 0 }), spend()),
+			s.service.answer(T1, input({ request: rp.id, alwaysIndex: 0 })),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
-		const none = spend();
-		s.service.answer(T1, input({ request: rp.id }), none);
-		expect(none).not.toHaveBeenCalled();
+		s.service.answer(T1, input({ request: rp.id }));
 		await until(() => p.reply !== null);
 		expect(p.reply).toEqual({ v: 1, id: rp.id, verdict: "allow" });
 		// feedback only goes with Keep planning
@@ -784,16 +733,11 @@ describe("ApprovalService", () => {
 		k.send(rk);
 		await until(() => s.pending().length === 1);
 		expect(() =>
-			s.service.answer(
-				T1,
-				input({ request: rk.id, message: "smaller steps" }),
-				spend(),
-			),
+			s.service.answer(T1, input({ request: rk.id, message: "smaller steps" })),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 		s.service.answer(
 			T1,
 			input({ request: rk.id, verdict: "deny", message: "smaller steps" }),
-			spend(),
 		);
 		await until(() => k.reply !== null);
 		expect(k.reply).toEqual({
@@ -816,9 +760,9 @@ describe("ApprovalService", () => {
 		});
 		f.send(rf);
 		await until(() => s.pending().length === 1);
-		const spent = spend();
-		s.service.answer(T1, input({ request: rf.id, content: { a: "x" } }), spent);
-		expect(spent).toHaveBeenCalledTimes(1);
+		expect(
+			s.service.answer(T1, input({ request: rf.id, content: { a: "x" } })),
+		).toEqual({ outcome: "delivered" });
 	});
 
 	it("a PostToolUse event for the tool use supersedes the card and closes the hook", async () => {
@@ -836,9 +780,7 @@ describe("ApprovalService", () => {
 		});
 		await until(() => h.ended);
 		expect(h.raw).toBe("");
-		expect(() =>
-			s.service.answer(T1, input({ request: r.id }), spend()),
-		).toThrow(
+		expect(() => s.service.answer(T1, input({ request: r.id }))).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
 				message: "This dialog was answered in the terminal.",
@@ -925,9 +867,7 @@ describe("ApprovalService", () => {
 		expect(s.service.hasPending("host", A)).toBe(true);
 		s.emit({ event: "SubagentStop", agent: "a2", at: 1_766_000_005 });
 		expect(s.service.hasPending("host", A)).toBe(false);
-		expect(() =>
-			s.service.answer(T1, input({ request: rs.id }), spend()),
-		).toThrow(
+		expect(() => s.service.answer(T1, input({ request: rs.id }))).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
 				message:
@@ -962,17 +902,9 @@ describe("ApprovalService", () => {
 		const ra = request();
 		a.send(ra);
 		await until(() => s.pending().length === 1);
-		s.service.answer(
-			T1,
-			input({ request: ra.id, deviceLabel: "Phone" }),
-			spend(),
-		);
+		s.service.answer(T1, input({ request: ra.id, deviceLabel: "Phone" }));
 		expect(() =>
-			s.service.answer(
-				T1,
-				input({ request: ra.id, deviceLabel: "Laptop" }),
-				spend(),
-			),
+			s.service.answer(T1, input({ request: ra.id, deviceLabel: "Laptop" })),
 		).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
@@ -985,9 +917,7 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		(sockets.at(-1) as Socket).destroy();
 		await until(() => s.pending().length === 0);
-		expect(() =>
-			s.service.answer(T1, input({ request: rb.id }), spend()),
-		).toThrow(
+		expect(() => s.service.answer(T1, input({ request: rb.id }))).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
 				message: "This dialog has closed. Answer it in the terminal.",
@@ -998,9 +928,7 @@ describe("ApprovalService", () => {
 		c.send(rc);
 		await until(() => s.pending().length === 1);
 		s.time.advance(900_000 + 2_001);
-		expect(() =>
-			s.service.answer(T1, input({ request: rc.id }), spend()),
-		).toThrow(
+		expect(() => s.service.answer(T1, input({ request: rc.id }))).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
 				message: "This dialog has closed. Answer it in the terminal.",
@@ -1021,9 +949,7 @@ describe("ApprovalService", () => {
 		});
 		expect(s.service.message(T1).arm).toBeNull();
 		await until(() => h.ended);
-		expect(() =>
-			s.service.answer(T1, input({ request: r.id }), spend()),
-		).toThrow(
+		expect(() => s.service.answer(T1, input({ request: r.id }))).toThrow(
 			expect.objectContaining({
 				message: "neod stopped asking for this session.",
 			}),
@@ -1066,7 +992,6 @@ describe("ApprovalService", () => {
 				verdict: "deny",
 				message: "no way, that is dangerous",
 			}),
-			spend(),
 		);
 		const q = hook(s.path);
 		const rq = question();
@@ -1078,7 +1003,6 @@ describe("ApprovalService", () => {
 				request: rq.id,
 				answers: { "Which database?": "PrivateAnswerLabel", "Which?": "a" },
 			}),
-			spend(),
 		);
 		const json = JSON.stringify(s.audit);
 		for (const text of [
@@ -1122,7 +1046,7 @@ describe("ApprovalService", () => {
 		});
 		oh.send(orq);
 		await until(() => other.pending().length === 1);
-		other.service.answer(T1, input({ request: orq.id }), spend());
+		other.service.answer(T1, input({ request: orq.id }));
 		const otherHash = other.audit.find((a) => a.action === "claude.approve")
 			?.detail.hash;
 		expect(otherHash).toMatch(/^[0-9a-f]{16}$/);
@@ -1132,7 +1056,7 @@ describe("ApprovalService", () => {
 		const brq = request();
 		bh.send(brq);
 		await until(() => bare.pending().length === 1);
-		bare.service.answer(T1, input({ request: brq.id }), spend());
+		bare.service.answer(T1, input({ request: brq.id }));
 		expect(
 			bare.audit.find((a) => a.action === "claude.approve")?.detail,
 		).not.toHaveProperty("hash");
@@ -1162,14 +1086,13 @@ describe("ApprovalService", () => {
 			Buffer.byteLength(JSON.stringify(s.service.message(T1))),
 		).toBeLessThanOrEqual(MESSAGE_BYTES);
 		// answered ones stay for ten minutes: the message still fits
-		for (const v of s.pending())
-			s.service.answer(T1, input({ request: v.id }), spend());
+		for (const v of s.pending()) s.service.answer(T1, input({ request: v.id }));
 		for (let i = 0; i < 8; i++) {
 			const h = hook(s.path);
 			const r = big(10 + i);
 			h.send(r);
 			await until(() => s.pending().length === 1);
-			s.service.answer(T1, input({ request: r.id }), spend());
+			s.service.answer(T1, input({ request: r.id }));
 		}
 		const h = hook(s.path);
 		for (let i = 0; i < 3; i++) hook(s.path).send(big(30 + i));
@@ -1210,9 +1133,7 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		// the time passes, no timer has run yet
 		s.time.now += 24 * 3_600_000 + 1_000;
-		expect(() =>
-			s.service.answer(T1, input({ request: r.id }), spend()),
-		).toThrow(
+		expect(() => s.service.answer(T1, input({ request: r.id }))).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
 				message: "neod stopped asking for this session.",
@@ -1264,7 +1185,6 @@ describe("ApprovalService", () => {
 			s.service.answer(
 				T1,
 				input({ request: p.id, verdict: "deny", message: "later" }),
-				spend(),
 			);
 			await until(() => h.reply !== null);
 			return view?.class;
@@ -1318,7 +1238,6 @@ describe("ApprovalService", () => {
 			s.service.answer(
 				T1,
 				input({ request: p.id, verdict: "deny", message: "later" }),
-				spend(),
 			);
 			await until(() => h.reply !== null);
 			return view?.class;
@@ -1452,7 +1371,6 @@ describe("ApprovalService", () => {
 			s.service.answer(
 				T1,
 				input({ request: p.id, verdict: "deny", message: "no" }),
-				spend(),
 			);
 			await until(() => h.reply !== null);
 			expect(await planClass(s)).toBe("critical");
@@ -1575,7 +1493,7 @@ describe("ApprovalService", () => {
 			const rb = request({ wait: 600 });
 			b.send(rb);
 			await until(() => s.sent.length === 2);
-			s.service.answer(T1, input({ request: rb.id }), spend());
+			s.service.answer(T1, input({ request: rb.id }));
 			await s.time.run(600_000 - 120_000 - 1);
 			expect(s.sent).toHaveLength(2);
 			await s.time.run(2);
