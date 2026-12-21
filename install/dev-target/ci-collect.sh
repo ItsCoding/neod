@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# CI only: after a failed real-host run, copies what helps to find out why into a folder that the workflow uploads:
+# the Docker view of the runner and, for every dev-target container (label neo.dev-target=1), its container log, the failed
+# systemd units and the last journal lines. Never fails (a missing container is just not in the folder).
+# Usage: ci-collect.sh <folder>
+set -uo pipefail
+
+out="${1:?usage: ci-collect.sh <folder>}"
+mkdir -p "$out"
+docker ps -a >"$out/docker-ps.txt" 2>&1
+docker system df >"$out/docker-df.txt" 2>&1
+df -h >"$out/df.txt" 2>&1
+for c in $(docker ps -a --filter label=neo.dev-target=1 --format '{{.Names}}'); do
+	docker logs --tail 2000 "$c" >"$out/$c.container.log" 2>&1
+	docker exec "$c" systemctl --failed --no-pager >"$out/$c.failed-units.txt" 2>&1
+	docker exec "$c" journalctl -n 3000 --no-pager >"$out/$c.journal.txt" 2>&1
+done
+exit 0
