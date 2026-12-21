@@ -53,6 +53,62 @@ describe("parseInline", () => {
 	});
 });
 
+describe("parseInline on unclosed marks", () => {
+	it("keeps an unclosed link, bold or code as plain text", () => {
+		expect(parseInline("a [b](c and **d and `e")).toEqual([
+			{ kind: "text", text: "a [b](c and **d and `e" },
+		]);
+		expect(parseInline("![x]( ")).toEqual([{ kind: "text", text: "![x]( " }]);
+	});
+
+	it("reads the address up to the first space and drops a title", () => {
+		expect(parseInline('[a](  https://example.com/x "title")')).toEqual([
+			{ kind: "text", text: "a " },
+			{ kind: "url", text: "(https://example.com/x)" },
+		]);
+		expect(parseInline("[a]()")).toEqual([{ kind: "text", text: "a " }]);
+	});
+
+	it("does not take an empty bold or code mark", () => {
+		expect(parseInline("**** ``")).toEqual([{ kind: "text", text: "**** ``" }]);
+	});
+});
+
+describe("hostile notes", () => {
+	// The notes may be 16 KiB (NEO_RELEASE.NOTES_MAX_BYTES). The old link pattern took minutes on these lines. The bound is generous
+	// (the linear scan takes a few milliseconds) so a loaded machine does not make this flaky.
+	const BOUND_MS = 200;
+	const KIB16 = 16 * 1024;
+	const hostile: Record<string, string> = {
+		"unclosed link starts": "[a](".repeat(4000),
+		"unclosed link starts with an address": "[a](x".repeat(3200),
+		"one start and a long address": `[a](${"x".repeat(KIB16)}`,
+		"brackets without a close": "[".repeat(KIB16),
+		"closed labels without an address": "[a]".repeat(5000),
+		"image starts": "![a](".repeat(3200),
+		"bold starts": "**a".repeat(5000),
+		"code starts": "`a".repeat(8000),
+		"tag starts": "<a".repeat(8000),
+		"script starts": "<script>".repeat(2000),
+		"comment starts": "<!--".repeat(4000),
+	};
+
+	for (const [name, text] of Object.entries(hostile)) {
+		it(`parses ${name} within the time bound`, () => {
+			const start = performance.now();
+			parseNotes(text);
+			expect(performance.now() - start).toBeLessThan(BOUND_MS);
+		});
+	}
+
+	it("renders a 16 KiB note of unclosed links within the time bound", () => {
+		const start = performance.now();
+		render(<ReleaseNotes notes={"[a](".repeat(4000)} />);
+		expect(performance.now() - start).toBeLessThan(BOUND_MS * 2);
+		expect(screen.getByRole("region", { name: "Release notes" })).toBeTruthy();
+	});
+});
+
 describe("parseNotes", () => {
 	it("makes one block per non-empty line: headings, bullets, plain lines", () => {
 		expect(
@@ -74,7 +130,7 @@ describe("ReleaseNotes", () => {
 		expect(container.querySelector("img")).toBeNull();
 		expect(container.querySelector("script")).toBeNull();
 		expect(
-			screen.getByRole("group", { name: "Release notes" }).textContent,
+			screen.getByRole("region", { name: "Release notes" }).textContent,
 		).toContain("(javascript:alert(1))");
 	});
 

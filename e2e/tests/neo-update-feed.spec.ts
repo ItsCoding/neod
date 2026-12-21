@@ -134,7 +134,7 @@ test.describe("a build with a bad signature", () => {
 			settings.getByText(/was refused: its signature does not match/),
 		).toBeVisible();
 		await expect(
-			settings.getByRole("group", { name: "Release notes" }),
+			settings.getByRole("region", { name: "Release notes" }),
 		).toHaveCount(0);
 		await expect(
 			settings.getByRole("button", { name: /update now|anyway|install/i }),

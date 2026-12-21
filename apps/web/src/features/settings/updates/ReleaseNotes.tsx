@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useMediaQuery } from "@/lib/hooks";
 
@@ -26,26 +26,75 @@ export function stripHtml(text: string): string {
 		.replace(/<\/?[A-Za-z!?][^>]*>/g, "");
 }
 
-const INLINE = /!?\[([^\]]*)\]\(\s*([^)\s]*)[^)]*\)|\*\*([^*]+)\*\*|`([^`]+)`/g;
-
-/** The inline marks of one line. A link `[text](address)` becomes "text" and the address as plain text. */
+/**
+ * The inline marks of one line, found by one pass over it (no regular expression with a lazy or nested quantifier: a hostile line
+ * of up to 16 KiB must cost time in proportion to its length). A link `[text](address)` becomes "text" and the address as plain
+ * text; `**bold**` and `` `code` `` are kept. A mark that is never closed stays plain text.
+ */
 export function parseInline(line: string): NotePart[] {
 	const parts: NotePart[] = [];
-	let at = 0;
-	for (const match of line.matchAll(INLINE)) {
-		const start = match.index ?? 0;
-		if (start > at) parts.push({ kind: "text", text: line.slice(at, start) });
-		if (match[2] !== undefined) {
-			const label = match[1] ?? "";
-			if (label !== "") parts.push({ kind: "text", text: `${label} ` });
-			if (match[2] !== "") parts.push({ kind: "url", text: `(${match[2]})` });
-		} else if (match[3] !== undefined)
-			parts.push({ kind: "bold", text: match[3] });
-		else if (match[4] !== undefined)
-			parts.push({ kind: "code", text: match[4] });
-		at = start + match[0].length;
+	let text = "";
+	const flush = () => {
+		if (text !== "") parts.push({ kind: "text", text });
+		text = "";
+	};
+	// The next place of a character at or after `from`. The starts only move forward, so a hit that is still ahead is still the
+	// first one, and a miss stays a miss: every character of the line is looked at once per search, however many starts there are.
+	const finder = (find: string) => {
+		let at = -2;
+		return (from: number): number => {
+			if (at === -1) return -1;
+			if (at < from) at = line.indexOf(find, from);
+			return at;
+		};
+	};
+	const nextBracket = finder("]");
+	const nextParen = finder(")");
+	const nextStar = finder("*");
+	const nextTick = finder("`");
+	let i = 0;
+	while (i < line.length) {
+		const ch = line[i];
+		const open = ch === "!" ? i + 1 : i;
+		if (line[open] === "[") {
+			const closeBracket = nextBracket(open + 1);
+			const closeParen =
+				closeBracket >= 0 && line[closeBracket + 1] === "("
+					? nextParen(closeBracket + 2)
+					: -1;
+			if (closeParen >= 0) {
+				const label = line.slice(open + 1, closeBracket);
+				const address = line
+					.slice(closeBracket + 2, closeParen)
+					.trimStart()
+					.split(/\s/, 1)[0];
+				flush();
+				if (label !== "") parts.push({ kind: "text", text: `${label} ` });
+				if (address) parts.push({ kind: "url", text: `(${address})` });
+				i = closeParen + 1;
+				continue;
+			}
+		} else if (ch === "*" && line[i + 1] === "*") {
+			const star = nextStar(i + 2);
+			if (star > i + 2 && line[star + 1] === "*") {
+				flush();
+				parts.push({ kind: "bold", text: line.slice(i + 2, star) });
+				i = star + 2;
+				continue;
+			}
+		} else if (ch === "`") {
+			const tick = nextTick(i + 1);
+			if (tick > i + 1) {
+				flush();
+				parts.push({ kind: "code", text: line.slice(i + 1, tick) });
+				i = tick + 1;
+				continue;
+			}
+		}
+		text += ch;
+		i += 1;
 	}
-	if (at < line.length) parts.push({ kind: "text", text: line.slice(at) });
+	flush();
 	return parts;
 }
 
@@ -102,13 +151,13 @@ export const NOTES_LINES = { desktop: 12, phone: 8 } as const;
 export function ReleaseNotes({ notes }: { notes: string }) {
 	const phone = useMediaQuery("(max-width: 719.98px)", false);
 	const [open, setOpen] = useState(false);
-	const blocks = parseNotes(notes);
+	const blocks = useMemo(() => parseNotes(notes), [notes]);
 	if (blocks.length === 0) return null;
 	const limit = phone ? NOTES_LINES.phone : NOTES_LINES.desktop;
 	const folded = blocks.length > limit && !open;
 	const shown = folded ? blocks.slice(0, limit) : blocks;
 	return (
-		<fieldset className="upd-notes" aria-label="Release notes">
+		<section className="upd-notes" aria-label="Release notes">
 			{shown.map((block, index) => {
 				const key = `b${index}`;
 				if (block.kind === "heading")
@@ -142,6 +191,6 @@ export function ReleaseNotes({ notes }: { notes: string }) {
 					{folded ? `Show all ${blocks.length} lines` : "Show less"}
 				</Button>
 			) : null}
-		</fieldset>
+		</section>
 	);
 }

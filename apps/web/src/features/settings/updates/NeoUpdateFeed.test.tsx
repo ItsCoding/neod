@@ -488,7 +488,7 @@ describe("behind, and the builds that are refused", () => {
 		expect(
 			screen.queryByRole("button", { name: /update|install/i }),
 		).toBeNull();
-		expect(screen.queryByRole("group", { name: "Release notes" })).toBeNull();
+		expect(screen.queryByRole("region", { name: "Release notes" })).toBeNull();
 	});
 
 	it("a signature that does not match is an error, shows no notes and never offers to go on", async () => {
@@ -512,7 +512,7 @@ describe("behind, and the builds that are refused", () => {
 		).toBeTruthy();
 		expect(screen.getByRole("alert")).toBeTruthy();
 		expect(container.textContent).toContain("cannot be installed");
-		expect(screen.queryByRole("group", { name: "Release notes" })).toBeNull();
+		expect(screen.queryByRole("region", { name: "Release notes" })).toBeNull();
 		expect(
 			screen.queryByRole("button", {
 				name: /update now|anyway|install|ignore/i,
