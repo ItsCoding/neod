@@ -31,6 +31,7 @@ const api = vi.hoisted(() => ({
 		reboot: { mutate: vi.fn() },
 		shutdown: { mutate: vi.fn() },
 		wake: { mutate: vi.fn() },
+		updateRetry: { mutate: vi.fn() },
 	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
@@ -138,6 +139,7 @@ beforeEach(() => {
 	api.boxes.reboot.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.shutdown.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.wake.mutate.mockReset().mockResolvedValue(undefined);
+	api.boxes.updateRetry.mutate.mockReset().mockResolvedValue(undefined);
 });
 
 describe("Settings > Boxes with no box added", () => {
@@ -263,6 +265,58 @@ describe("Settings > Boxes with a box added", () => {
 		expect(
 			box.getByRole("button", { name: "Remove" }).getAttribute("aria-disabled"),
 		).not.toBe("true");
+	});
+
+	it("says a box is being updated, keeps its buttons off, and offers nothing to press", async () => {
+		api.boxes.list.query.mockResolvedValue([
+			local,
+			{
+				...mismatch,
+				update: {
+					step: "installing",
+					message: "Installing release 0.9.4 on box-2",
+				},
+			},
+		]);
+		renderPage();
+		const box = within(await screen.findByRole("article", { name: "box-2" }));
+		expect(box.getByText("Updating")).toBeTruthy();
+		expect(box.getByText("box-2 is being updated")).toBeTruthy();
+		expect(box.getByText(/Installing release 0.9.4 on box-2/)).toBeTruthy();
+		expect(box.queryByRole("button", { name: "Try again" })).toBeNull();
+		expect(
+			box.getByRole("button", { name: "Reboot" }).getAttribute("aria-disabled"),
+		).toBe("true");
+		expect(box.getAllByText(/box-2 is being updated\./).length).toBeGreaterThan(
+			0,
+		);
+	});
+
+	it("shows an update that failed, with its reason, and Try again starts it once more", async () => {
+		api.boxes.list.query.mockResolvedValue([
+			local,
+			{
+				...mismatch,
+				update: {
+					step: "failed",
+					message: "box-2: There is not enough free disk space for the release",
+				},
+			},
+		]);
+		renderPage();
+		const box = within(await screen.findByRole("article", { name: "box-2" }));
+		expect(box.getByText("box-2 could not be updated")).toBeTruthy();
+		expect(
+			box.getByText(/There is not enough free disk space for the release/),
+		).toBeTruthy();
+		await userEvent
+			.setup()
+			.click(box.getByRole("button", { name: "Try again" }));
+		await waitFor(() =>
+			expect(api.boxes.updateRetry.mutate).toHaveBeenCalledWith({
+				id: second.id,
+			}),
+		);
 	});
 
 	it("shows a refused box with the reason it gives", async () => {

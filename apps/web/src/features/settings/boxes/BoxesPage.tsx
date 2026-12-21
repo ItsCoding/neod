@@ -77,6 +77,16 @@ export function BoxesPage() {
 			}),
 	});
 
+	const retryUpdate = useMutation({
+		mutationFn: (box: BoxView) =>
+			trpcClient.boxes.updateRetry.mutate({ id: box.id }),
+		onError: (error, box) =>
+			toast(`Could not start the update of ${box.name}`, {
+				kind: "error",
+				sub: errorText(error),
+			}),
+	});
+
 	const list = boxes.data;
 	const local = list?.find((b) => b.id === "local");
 	const added = addedBoxes(list);
@@ -118,6 +128,10 @@ export function BoxesPage() {
 						box={box}
 						local={local}
 						waking={wake.isPending && wake.variables?.id === box.id}
+						retrying={
+							retryUpdate.isPending && retryUpdate.variables?.id === box.id
+						}
+						onRetryUpdate={(b) => retryUpdate.mutate(b)}
 						onWake={(b) => wake.mutate(b)}
 						onReboot={(b) => setPower({ box: b, action: "reboot" })}
 						onShutdown={(b) => setPower({ box: b, action: "shutdown" })}

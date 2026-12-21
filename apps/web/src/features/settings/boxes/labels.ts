@@ -23,7 +23,9 @@ export function whyNot(box: BoxView, localName: string): string | undefined {
 		case "connecting":
 			return `${box.name} is connecting.`;
 		case "mismatch":
-			return `Update ${box.name} first: its version does not match ${localName}.`;
+			return box.update && box.update.step !== "failed"
+				? `${box.name} is being updated.`
+				: `Update ${box.name} first: its version does not match ${localName}.`;
 		case "refused":
 			return `${box.name} was refused. Remove it and add it again.`;
 	}

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostDrivers } from "@neo/host";
+import { NEO_UPDATE_PATHS } from "@neo/shared";
 import { hashMachineId } from "../agent/ops.js";
 import type { BoxesOptions } from "../context.js";
 import type { Db } from "../db/open.js";
@@ -13,6 +14,7 @@ import {
 	DEFAULT_PACKAGES_DIR,
 	packedRelease,
 	runningRelease,
+	signedBuild,
 } from "./release.js";
 import { BoxService } from "./service.js";
 import { BoxStore } from "./store.js";
@@ -104,6 +106,19 @@ export function createBoxes(
 			o.transportFor ??
 			(o.mock ? mockTransportFor({ entry: o.mock.entry, release }) : undefined),
 		timing: o.timing,
+		update: {
+			// the signed build this server kept when it was installed by the self-update: what a box on another release is sent
+			source:
+				o.update?.source ??
+				(() =>
+					signedBuild({
+						kept: () => d.host.helper.call("neo.update.kept", {}),
+						keptDir: NEO_UPDATE_PATHS.kept,
+						version: release,
+					})),
+			waitMs: o.update?.waitMs,
+			pollMs: o.update?.pollMs,
+		},
 		wake: d.lan
 			? async (mac, name) => {
 					try {

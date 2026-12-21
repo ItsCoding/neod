@@ -122,6 +122,7 @@ const plain = (text: string, max = 200): string =>
 export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 	private readonly name: string;
 	private readonly release: string;
+	private readonly mismatchMessage: (() => string) | undefined;
 	private readonly transport: BoxTransport;
 	private readonly ops: T;
 	private readonly timing: BoxConnectionTiming;
@@ -150,7 +151,10 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 		ops?: T;
 		timing?: Partial<BoxConnectionTiming>;
 		now?: () => number;
+		/** The refusal of an action while the box runs another release (default "<name> is being updated"). */
+		mismatchMessage?: () => string;
 	}) {
+		this.mismatchMessage = o.mismatchMessage;
 		this.name = o.name;
 		this.release = o.release;
 		this.transport = o.transport;
@@ -208,6 +212,25 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 		await this.running;
 		await Promise.all(sessions.map((s) => s.done));
 		this.setState("offline", null);
+	}
+
+	/**
+	 * Ends the control session and connects again at once. After an update the open session still runs the old agent and says the old
+	 * release; a new one says the release the box runs now.
+	 */
+	reconnect(): void {
+		if (this.stopped) return;
+		this.attempt = 0;
+		const control = this.control;
+		if (control) {
+			this.closeControl(control, `${this.name} is reconnecting`, true);
+			return;
+		}
+		if (this.timer) {
+			clearTimeout(this.timer);
+			this.timer = undefined;
+			this.running = this.connect();
+		}
 	}
 
 	/** One operation on the control session. */
@@ -430,6 +453,11 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 		);
 	}
 
+	/** What an action that is not a core operation is told while the box runs another release. */
+	private mismatchRefusal(): string {
+		return this.mismatchMessage?.() ?? `${this.name} is being updated`;
+	}
+
 	private badAnswer(): NeoError {
 		return new NeoError(
 			"INTERNAL",
@@ -462,10 +490,7 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 		)
 			throw this.offline();
 		if (link === "mismatch" && !def.core)
-			throw new NeoError(
-				"UNAVAILABLE",
-				`${this.name} runs another release of neod; update it first`,
-			);
+			throw new NeoError("UNAVAILABLE", this.mismatchRefusal());
 		return control;
 	}
 
@@ -700,10 +725,7 @@ export class BoxConnection<T extends AgentOpTable = typeof AGENT_OPS> {
 		void opened.session.done.then(() => this.sessions.delete(opened.session));
 		if (opened.hello.release !== this.release && !def.core) {
 			opened.session.kill();
-			throw new NeoError(
-				"UNAVAILABLE",
-				`${this.name} runs another release of neod; update it first`,
-			);
+			throw new NeoError("UNAVAILABLE", this.mismatchRefusal());
 		}
 		if (this.stopped) {
 			opened.session.kill();

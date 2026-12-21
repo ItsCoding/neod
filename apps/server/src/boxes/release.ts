@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import {
+	NEO_RELEASE,
+	type NeoKeptBuild,
+	NeoReleaseManifest,
+	tarballName,
+} from "@neo/shared";
+import type { UpdateSource } from "./updater.js";
 
 // The packed copy of the installed release that the installer keeps on every host (`/opt/neo/packages/neo-<version>-linux-<arch>
 // .tar.gz`, install stage 40). Box 1 gives it to a new box, which installs the same release.
@@ -75,4 +82,72 @@ export async function packedRelease(o: {
 		cache.set(key, sha256);
 	}
 	return { file, path, sha256, size: info.size, arch };
+}
+
+/**
+ * The signed build of `version` that this host kept after it installed it through the self-update (`neo.update.kept`, the files lie in
+ * root's folder `kept/<version>/`): the tarball, the signed manifest and its signature. Box 1 sends exactly these to a box, and the
+ * box's own root helper checks the signature. Null when there is no such build: a host installed by hand, or never updated since
+ * signed releases, has only the unsigned packed copy, and that one cannot be installed on a box.
+ */
+export async function signedBuild(o: {
+	kept(): Promise<NeoKeptBuild[]>;
+	keptDir: string;
+	version: string;
+	arch?: string;
+}): Promise<UpdateSource | null> {
+	const arch = releaseArch(o.arch);
+	if (!arch) return null;
+	let builds: NeoKeptBuild[];
+	try {
+		builds = await o.kept();
+	} catch {
+		return null;
+	}
+	const build = builds.find(
+		(b) =>
+			b.version === o.version &&
+			b.files.tarball === tarballName(o.version, arch),
+	);
+	if (!build) return null;
+	const dir = join(o.keptDir, build.version);
+	try {
+		const manifestText = await readSmall(
+			join(dir, build.files.manifest),
+			NEO_RELEASE.MANIFEST_MAX_BYTES,
+		);
+		const signature = await readSmall(
+			join(dir, build.files.signature),
+			NEO_RELEASE.SIGNATURE_MAX_BYTES,
+		);
+		const manifest = NeoReleaseManifest.parse(JSON.parse(manifestText));
+		const path = join(dir, build.files.tarball);
+		const info = await stat(path);
+		// what the root helper checked when it kept the build: a file that no longer fits its manifest is not sent
+		if (
+			manifest.version !== o.version ||
+			manifest.arch !== arch ||
+			manifest.file !== build.files.tarball ||
+			!info.isFile() ||
+			info.size !== manifest.size
+		)
+			return null;
+		return {
+			version: manifest.version,
+			path,
+			sha256: manifest.sha256,
+			bytes: manifest.size,
+			manifest: manifestText,
+			signature,
+		};
+	} catch {
+		return null;
+	}
+}
+
+async function readSmall(path: string, max: number): Promise<string> {
+	const info = await stat(path);
+	if (!info.isFile() || info.size < 1 || info.size > max)
+		throw new Error("size");
+	return await readFile(path, "utf8");
 }

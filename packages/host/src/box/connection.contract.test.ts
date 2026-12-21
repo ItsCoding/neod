@@ -283,6 +283,49 @@ describe("connecting", () => {
 		});
 	});
 
+	test("an action on a box of another release is refused with '<name> is being updated', or with the words the owner of the connection gives", async () => {
+		const connection = connect({ FAKE_RELEASE: "2.0.0" });
+		connection.start();
+		await until(connection, (l) => l === "mismatch");
+		await expect(connection.request("test.echo", 1)).rejects.toMatchObject({
+			message: "box-2 is being updated",
+		});
+		await expect(connection.stream("test.sink", {})).rejects.toMatchObject({
+			message: "box-2 is being updated",
+		});
+		const own = new BoxConnection({
+			name: "box-2",
+			release: "1.0.0",
+			transport: countingTransport({ FAKE_RELEASE: "2.0.0" }),
+			ops,
+			timing: FAST,
+			mismatchMessage: () => "box-2 could not be updated",
+		});
+		open.push(own);
+		own.start();
+		await until(own, (l) => l === "mismatch");
+		await expect(own.request("test.echo", 1)).rejects.toMatchObject({
+			message: "box-2 could not be updated",
+		});
+	});
+
+	test("reconnect ends the control session and opens a new one at once", async () => {
+		const connection = await online();
+		const before = spawned;
+		const offline = new Promise<void>((resolve) => {
+			const off = connection.onState((s) => {
+				if (s.link !== "offline") return;
+				off();
+				resolve();
+			});
+		});
+		connection.reconnect();
+		await offline;
+		await until(connection, (l) => l === "online");
+		expect(spawned).toBeGreaterThan(before);
+		await expect(connection.request("box.ping", {})).resolves.toMatchObject({});
+	});
+
 	test("a rejected key or host key is refused and not retried", async () => {
 		const connection = connect({ FAKE_MODE: "refuse" });
 		connection.start();

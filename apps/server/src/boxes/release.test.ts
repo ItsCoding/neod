@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { packedRelease, releaseArch, runningRelease } from "./release.js";
+import {
+	packedRelease,
+	releaseArch,
+	runningRelease,
+	signedBuild,
+} from "./release.js";
 
 let dir: string;
 beforeEach(() => {
@@ -74,5 +79,106 @@ describe("small helpers", () => {
 
 	test("a source tree has no VERSION file above it", () => {
 		expect(runningRelease()).toBeNull();
+	});
+});
+
+describe("signedBuild", () => {
+	const VERSION = "0.2.0";
+	const body = Buffer.from("signed release bytes");
+	const manifestOf = (over: Record<string, unknown> = {}) =>
+		`${JSON.stringify({
+			format: "neo-release",
+			v: 1,
+			channel: "release",
+			version: VERSION,
+			arch: "amd64",
+			file: `neo-${VERSION}-linux-amd64.tar.gz`,
+			sha256: createHash("sha256").update(body).digest("hex"),
+			size: body.length,
+			unpackedBytes: 1000,
+			published: "2027-01-12T10:04:11Z",
+			commit: "a".repeat(40),
+			security: false,
+			minFrom: "0.0.0",
+			migrations: 3,
+			notes: "",
+			...over,
+		})}\n`;
+	const keptEntry = (version = VERSION, arch = "amd64") => ({
+		version,
+		files: {
+			tarball: `neo-${version}-linux-${arch}.tar.gz`,
+			manifest: `neo-${version}-linux-${arch}.manifest.json`,
+			signature: `neo-${version}-linux-${arch}.manifest.json.minisig2`,
+		},
+		sizes: { tarball: body.length, manifest: 1, signature: 1 },
+	});
+	/** The folder the helper keeps (`kept/<version>/`) with the three files. */
+	const keep = (manifest = manifestOf(), tarball: Buffer = body) => {
+		const folder = join(dir, VERSION);
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, `neo-${VERSION}-linux-amd64.tar.gz`), tarball);
+		writeFileSync(
+			join(folder, `neo-${VERSION}-linux-amd64.manifest.json`),
+			manifest,
+		);
+		writeFileSync(
+			join(folder, `neo-${VERSION}-linux-amd64.manifest.json.minisig2`),
+			"untrusted comment: sig\nRWQ=\n",
+		);
+	};
+	const build = (kept = [keptEntry()], arch = "x64") =>
+		signedBuild({
+			kept: async () => kept,
+			keptDir: dir,
+			version: VERSION,
+			arch,
+		});
+
+	test("gives the tarball, with the checksum and size of its signed manifest, and the manifest and signature as they are", async () => {
+		keep();
+		const found = await build();
+		expect(found).toEqual({
+			version: VERSION,
+			path: join(dir, VERSION, `neo-${VERSION}-linux-amd64.tar.gz`),
+			sha256: createHash("sha256").update(body).digest("hex"),
+			bytes: body.length,
+			manifest: manifestOf(),
+			signature: "untrusted comment: sig\nRWQ=\n",
+		});
+	});
+
+	test("is null for a host that kept no signed build (installed by hand)", async () => {
+		expect(await build([])).toBeNull();
+		// a build of another version or another processor is not this one
+		keep();
+		expect(await build([keptEntry("0.1.0")])).toBeNull();
+		expect(await build([keptEntry(VERSION, "arm64")])).toBeNull();
+		expect(await build(undefined, "ia32")).toBeNull();
+	});
+
+	test("is null when the helper cannot say, or the files do not fit the manifest", async () => {
+		expect(
+			await signedBuild({
+				kept: async () => {
+					throw new Error("no helper");
+				},
+				keptDir: dir,
+				version: VERSION,
+				arch: "x64",
+			}),
+		).toBeNull();
+		// a tarball that is not the size the manifest says
+		keep(manifestOf(), Buffer.concat([body, Buffer.from("x")]));
+		expect(await build()).toBeNull();
+		// a manifest of another version, another file name, or a shape that is not a manifest
+		keep(manifestOf({ version: "0.3.0" }));
+		expect(await build()).toBeNull();
+		keep(manifestOf({ file: "neo-0.2.0-linux-arm64.tar.gz" }));
+		expect(await build()).toBeNull();
+		keep("{}");
+		expect(await build()).toBeNull();
+		keep("{not json");
+		expect(await build()).toBeNull();
 	});
 });

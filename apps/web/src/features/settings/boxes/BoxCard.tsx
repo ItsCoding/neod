@@ -22,7 +22,9 @@ function StatusBadge({ box }: { box: BoxView }) {
 		case "offline":
 			return <Badge icon="power">Offline since {sinceClock(box)}</Badge>;
 		case "mismatch":
-			return (
+			return box.update && box.update.step !== "failed" ? (
+				<Badge icon="loader">Updating</Badge>
+			) : (
 				<Badge kind="warn" icon="alert-triangle">
 					Version mismatch
 				</Badge>
@@ -62,7 +64,17 @@ function Fact({
 const usedPercent = (total: number | null, free: number | null) =>
 	total && free !== null ? Math.max(0, (1 - free / total) * 100) : null;
 
-function Banners({ box, local }: { box: BoxView; local: BoxView }) {
+function Banners({
+	box,
+	local,
+	onRetryUpdate,
+	retrying,
+}: {
+	box: BoxView;
+	local: BoxView;
+	onRetryUpdate?: (box: BoxView) => void;
+	retrying?: boolean;
+}) {
 	if (box.link === "offline")
 		return (
 			<Banner
@@ -75,6 +87,32 @@ function Banners({ box, local }: { box: BoxView; local: BoxView }) {
 				{box.canWake
 					? "If it is switched off, wake it from here."
 					: "If it is switched off, press its power button."}
+			</Banner>
+		);
+	if (box.link === "mismatch" && box.update?.step === "failed")
+		return (
+			<Banner
+				kind="error"
+				title={`${box.name} could not be updated`}
+				action={
+					<Button loading={retrying} onClick={() => onRetryUpdate?.(box)}>
+						Try again
+					</Button>
+				}
+			>
+				{box.update.message ?? "The update did not finish."} {box.name} runs{" "}
+				{box.release ?? "another version"}, {local.name} runs{" "}
+				{local.release ?? "another one"}. Machines and apps on {box.name} keep
+				running.
+			</Banner>
+		);
+	if (box.link === "mismatch" && box.update)
+		return (
+			<Banner kind="info" title={`${box.name} is being updated`}>
+				{box.update.message ??
+					`${box.name} is getting the version of ${local.name}.`}{" "}
+				Machines and apps on it keep running; you can only look at {box.name}{" "}
+				until it is done.
 			</Banner>
 		);
 	if (box.link === "mismatch")
@@ -109,7 +147,9 @@ export function BoxCard({
 	onReboot,
 	onShutdown,
 	onRemove,
+	onRetryUpdate,
 	waking,
+	retrying,
 }: {
 	box: BoxView;
 	local: BoxView;
@@ -117,7 +157,9 @@ export function BoxCard({
 	onReboot: (box: BoxView) => void;
 	onShutdown: (box: BoxView) => void;
 	onRemove: (box: BoxView) => void;
+	onRetryUpdate?: (box: BoxView) => void;
 	waking?: boolean;
+	retrying?: boolean;
 }) {
 	const self = box.id === "local";
 	const off = box.link === "offline";
@@ -147,7 +189,12 @@ export function BoxCard({
 					<StatusBadge box={box} />
 				</div>
 			</div>
-			<Banners box={box} local={local} />
+			<Banners
+				box={box}
+				local={local}
+				onRetryUpdate={onRetryUpdate}
+				retrying={retrying}
+			/>
 			<dl className="bx-facts">
 				<Fact
 					label="Address"

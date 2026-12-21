@@ -17,6 +17,7 @@ import {
 	type BoxId,
 	type BoxInfo,
 	type BoxRenameInput,
+	type BoxUpdateView,
 	type BoxView,
 	NeoError,
 } from "@neo/shared";
@@ -28,6 +29,7 @@ import {
 } from "./adoption.js";
 import { deleteBoxKeys, loadControlKey } from "./keys.js";
 import type { BoxStore, StoredBox } from "./store.js";
+import { BoxUpdater, type BoxUpdaterDeps } from "./updater.js";
 
 // The boxes this panel runs: one connection to each (kept for as long as the box is stored), their state for the lists, and what
 // the owner does to them: add, rename, remove, reboot, switch off, wake. Adding is `AdoptionService`; a box is stored only after
@@ -68,6 +70,15 @@ export interface BoxServiceDeps {
 		AdoptionDeps,
 		"panelBase" | "panelAddresses" | "release" | "self"
 	>;
+	/**
+	 * Keeps the boxes on this server's release (see updater.ts). Without it a box that runs another release stays in `mismatch`
+	 * and nothing is sent.
+	 */
+	update?: {
+		source: BoxUpdaterDeps["source"];
+		waitMs?: number;
+		pollMs?: number;
+	};
 	log?: { warn(o: object, msg: string): void };
 }
 
@@ -91,9 +102,25 @@ export class BoxService {
 	private sweeper: ReturnType<typeof setInterval> | undefined;
 	private started = false;
 	private readonly startedAt: number;
+	/** Brings a box that runs another release to this server's (null when no source of a build is given). */
+	readonly updater: BoxUpdater | null;
 
 	constructor(private readonly d: BoxServiceDeps) {
 		this.startedAt = d.clock();
+		const update = d.update;
+		this.updater = update
+			? new BoxUpdater({
+					release: d.release,
+					connection: (id) => this.live.get(id)?.conn ?? null,
+					name: (id) => this.d.store.get(id)?.name ?? "The box",
+					source: update.source,
+					onChange: () => this.emit(),
+					expectOffline: (id, ms) => this.expectOffline(id, ms),
+					waitMs: update.waitMs,
+					pollMs: update.pollMs,
+					log: d.log,
+				})
+			: null;
 		this.adoption = new AdoptionService({
 			store: d.store,
 			secrets: d.secrets,
@@ -122,6 +149,7 @@ export class BoxService {
 		if (this.sweeper) clearInterval(this.sweeper);
 		this.sweeper = undefined;
 		this.started = false;
+		await this.updater?.stop();
 		await Promise.all([...this.live.keys()].map((id) => this.detach(id)));
 	}
 
@@ -175,7 +203,30 @@ export class BoxService {
 			threads: bytes(info?.threads),
 			terminalEnabled: box.terminalEnabled,
 			canWake: box.mac !== null,
+			...this.updateView(box.id),
 		};
+	}
+
+	/** The update of a box, only while there is something to say (an update on its way, or one that failed). */
+	private updateView(id: string): { update?: BoxUpdateView } {
+		const state = this.updater?.state(id);
+		return state && state.step !== "current" ? { update: state } : {};
+	}
+
+	/** What an action is told while a box runs another release: it is being updated, or it could not be. */
+	private mismatchText(id: string, name: string): string {
+		const state = this.updater?.state(id);
+		return state?.step === "failed"
+			? `${name} runs another release of neod and could not be updated. Open Settings > Boxes and choose Try again`
+			: `${name} is being updated`;
+	}
+
+	/** "Try again" after an update that did not finish. */
+	retryUpdate(id: string): void {
+		this.box(id);
+		if (!this.updater)
+			throw new NeoError("UNAVAILABLE", "Updates of boxes are not available");
+		this.updater.retry(id);
 	}
 
 	/** The connection to a box (for the services that talk to it). */
@@ -233,6 +284,7 @@ export class BoxService {
 			release: this.d.release,
 			transport,
 			timing: this.d.timing,
+			mismatchMessage: () => this.mismatchText(c.id, c.name),
 		});
 		const dropped = async (): Promise<void> => {
 			await conn.stop().catch(() => {});
@@ -337,6 +389,7 @@ export class BoxService {
 			release: this.d.release,
 			transport,
 			timing: this.d.timing,
+			mismatchMessage: () => this.mismatchText(box.id, box.name),
 		});
 		this.register(box.id, conn, transport);
 		if (begin) conn.start();
@@ -365,10 +418,13 @@ export class BoxService {
 					if (state.link === "online") void this.refreshInfo(id);
 				} else if (!this.away.has(id)) this.away.set(id, this.d.clock());
 				this.emit();
+				// every connect compares the releases
+				this.updater?.check(id);
 			}),
 		);
 		this.live.set(id, live);
 		if (conn.state.link === "online") void this.refreshInfo(id);
+		if (there) this.updater?.check(id);
 	}
 
 	/** Asks a box who it is (memory, disk, MAC) and keeps the answer for the lists. */
@@ -444,6 +500,7 @@ export class BoxService {
 				);
 			}
 		}
+		this.updater?.forget(id);
 		await this.detach(id);
 		this.d.store.delete(id);
 		deleteBoxKeys(this.d.secrets, id);
@@ -535,6 +592,7 @@ export class BoxService {
 				href: "/settings/boxes",
 			});
 		}
+		if (this.updater) items.push(...this.updater.attention());
 		return items;
 	}
 }

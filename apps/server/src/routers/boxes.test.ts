@@ -79,6 +79,9 @@ function stub() {
 		wake: async (id: string) => {
 			calls.push(["wake", id]);
 		},
+		retryUpdate: (id: string) => {
+			calls.push(["retryUpdate", id]);
+		},
 	} as unknown as BoxService;
 	return { service, calls };
 }
@@ -192,6 +195,7 @@ describe("the critical calls", () => {
 			color: "red",
 		});
 		await t.caller.boxes.wake({ id: "box-0a1b2c3d" });
+		await t.caller.boxes.updateRetry({ id: "box-0a1b2c3d" });
 		await t.caller.boxes.addCancel({ id: "box-0a1b2c3d" });
 		expect(await t.caller.boxes.addState({ id: "box-0a1b2c3d" })).toBe(
 			"waiting",
@@ -199,9 +203,12 @@ describe("the critical calls", () => {
 		expect(t.calls.map((c) => c[0])).toEqual([
 			"rename",
 			"wake",
+			"retryUpdate",
 			"cancel",
 			"adoptionState",
 		]);
+		// "Try again" is audited under the box's name
+		expect(t.rows().map((r) => r.action)).toContain("box.update.retry");
 	});
 });
 

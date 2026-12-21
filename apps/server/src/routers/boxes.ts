@@ -158,4 +158,13 @@ export const boxesRouter = router({
 		await service.wake(input.id);
 		audit(ctx, "box.wake", nameOf(service, input.id), { id: input.id });
 	}),
+
+	/** "Try again" after an update to box 1's release that did not finish (the one automatic attempt per release is used up). */
+	updateRetry: authedProcedure.input(BoxIdInput).mutation(({ ctx, input }) => {
+		const service = serviceOf(ctx);
+		service.retryUpdate(input.id);
+		audit(ctx, "box.update.retry", nameOf(service, input.id), {
+			id: input.id,
+		});
+	}),
 });

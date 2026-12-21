@@ -654,4 +654,8 @@ export interface BoxesOptions {
 	mock?: { entry: string };
 	/** Waits and timers (tests). */
 	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
+	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */
+	update?: Partial<
+		NonNullable<import("./boxes/service.js").BoxServiceDeps["update"]>
+	>;
 }
