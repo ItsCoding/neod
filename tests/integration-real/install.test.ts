@@ -110,6 +110,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 	const tokens: string[] = [];
 	// The container's clock just before this suite's first install: the journal check reads only entries since then.
 	let installedAt = "";
+	let legacyAbsent: string[] = [];
 	let cookie = "";
 
 	beforeAll(() => {
@@ -127,6 +128,13 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		writeFileSync(appPkg, JSON.stringify(json));
 
 		removeNeo();
+		// The legacy folders a fresh install must not make: those that are not there now.
+		legacyAbsent = sh(
+			"for d in /srv/data /srv/icloud /srv/takeout; do [ -e $d ] || [ -L $d ] || echo $d; done",
+		)
+			.trim()
+			.split("\n")
+			.filter(Boolean);
 		ok(["mkdir", "-p", `${remote}/a`, `${remote}/b`]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
 		execFileSync("docker", ["cp", `${work}-b/.`, `${container}:${remote}/b/`]);
@@ -194,6 +202,60 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		expect(r.out).toContain(
 			"PASS  terminal: node-pty loads under the bundled Node as neo",
 		);
+	});
+
+	// Storage order M3 (docs/storage-order.md): the login user's own folders, made by that user, and no new legacy /srv folders.
+	it("the login user's home folders are made as that user, ~/.neo is private, and no legacy /srv folder is made", () => {
+		const lines = sh(
+			"stat -c '%n %U:%G %a' /home/user/Documents /home/user/Downloads /home/user/Pictures /home/user/.neo /home/user/.neo/deploy /home/user/.neo/logs /home/user/.neo/uploads",
+		)
+			.trim()
+			.split("\n");
+		expect(lines.map((l) => l.split(" ").slice(0, 2).join(" "))).toEqual(
+			[
+				"Documents",
+				"Downloads",
+				"Pictures",
+				".neo",
+				".neo/deploy",
+				".neo/logs",
+				".neo/uploads",
+			].map((name) => `/home/user/${name} user:user`),
+		);
+		for (const line of lines.slice(3)) expect(line.endsWith(" 700")).toBe(true);
+		// Folders that were not there before the install are still not there (a long-lived dev target may have kept some).
+		for (const path of legacyAbsent) {
+			expect(run(["test", "-e", path]).status, path).not.toBe(0);
+		}
+	});
+
+	it("the tidy, run as the login user, keeps the newest 3 deploys and drops old logs, on a real Debian", () => {
+		const deploy = "/home/user/.neo/deploy";
+		const logs = "/home/user/.neo/logs";
+		for (let i = 1; i <= 5; i++) {
+			ok(["mkdir", "-p", `${deploy}/neo-${i}/neo`], "user");
+			ok(["touch", "-d", `${20 - i} days ago`, `${deploy}/neo-${i}`], "user");
+		}
+		// Somebody else's entry (only root can make one) and a link out of the folder are not touched.
+		sh(
+			`mkdir -p ${deploy}/neo-foreign && chown 4242:4242 ${deploy}/neo-foreign && touch -d '90 days ago' ${deploy}/neo-foreign`,
+		);
+		ok(["ln", "-s", "/var/tmp", `${deploy}/neo-link`], "user");
+		ok(["touch", "-d", "40 days ago", `${logs}/old.log`], "user");
+		ok(["touch", `${logs}/new.log`], "user");
+		const tidy = `setsid --wait runuser -u user -- bash -s -- /home/user ${deploy}/neo-5/neo < ${remote}/a/neo/install/tools/home-tidy.sh`;
+		const r = run(["bash", "-c", tidy]);
+		expect(r.status, r.err).toBe(0);
+		const left = sh(`ls -A ${deploy}`).trim().split("\n").sort();
+		expect(left).toEqual([
+			"neo-3",
+			"neo-4",
+			"neo-5",
+			"neo-foreign",
+			"neo-link",
+		]);
+		expect(sh(`ls -A ${logs}`).trim()).toBe("new.log");
+		sh(`rm -rf ${deploy}/neo-* ${logs}/*`);
 	});
 
 	it("writes neo.env as specified and keeps the secrets private", () => {
