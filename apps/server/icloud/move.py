@@ -149,7 +149,12 @@ def _copy_file(source, size, mode, mtime_ns, final):
         os.unlink(part)
     digest = hashlib.sha256()
     read = 0
-    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
+    except PermissionError as error:
+        raise Fail("source_unreadable", "A file of the folder to move cannot be read by the owner of the new folder") from error
+    except FileNotFoundError as error:
+        raise Fail("source_changed", "A file changed while the folder was moved") from error
     with os.fdopen(fd, "rb") as src:
         opened = os.fstat(src.fileno())
         if not stat.S_ISREG(opened.st_mode) or opened.st_size != size or opened.st_mtime_ns != mtime_ns:
@@ -245,76 +250,116 @@ def _walk_target(to):
     return found
 
 
+def _bare(folder):
+    """A folder with nothing in it at all (not even an entry of the disk)."""
+    with os.scandir(folder) as entries:
+        return not any(True for _ in entries)
+
+
 def _empty(to):
     with os.scandir(to) as entries:
         return not any(entry.name not in SYSTEM_ENTRIES for entry in entries)
+
+
+def _survey(root, pieces):
+    """`survey`, with a folder or file that the owner of the target may not read named as that (never as a failed write)."""
+    try:
+        return survey(root, pieces)
+    except PermissionError as error:
+        raise Fail("source_unreadable", "The folder to move cannot be read by the owner of the new folder") from error
+
+
+def _listing(files, folders):
+    """What a survey saw: every file with its size and time, and every folder."""
+    return {rel: (size, mtime) for rel, _, size, _, mtime in files}, set(folders)
+
+
+def _only_grown(before, after):
+    """Whether the source now holds everything it held (the same size and time) and perhaps more."""
+    old_files, old_folders = before
+    new_files, new_folders = after
+    return old_folders <= new_folders and all(new_files.get(rel) == item for rel, item in old_files.items())
+
+
+# The source is looked at again after a pass; what was added meanwhile gets one more pass. A source that still changes after this many
+# passes is not moved: it is said so and nothing is switched.
+PASSES = 3
 
 
 def move(cfg, job, root=Path("/from"), to=Path("/to"), clock=time.monotonic):
     pieces = cfg["pieces"]
     transforms = cfg.get("transforms", [])
     report.emit("stage", name="survey")
-    files, folders = survey(root, pieces)
+    files, folders = _survey(root, pieces)
     total, total_bytes = len(files), sum(item[2] for item in files)
     report.emit("survey", files=total, bytes=total_bytes)
     if not to.is_dir() or to.is_symlink():
         raise Fail("storage_unavailable", "The target folder is not there")
+    # a refused run leaves no journal: the next run asks the same question again
+    if not (job / JOURNAL).exists() and not _empty(to):
+        raise Fail("target_not_empty", "The target folder is not empty")
     journal = Journal(job / JOURNAL)
     try:
-        if not journal.exists and not _empty(to):
-            raise Fail("target_not_empty", "The target folder is not empty")
         report.emit("stage", name="copy")
-        for rel in sorted(folders):
-            _folder(_join(to, rel), None)
         done = done_bytes = 0
         last = clock()
-        for rel, source, size, mode, mtime in files:
-            final = _join(to, rel)
-            _folder(final.parent, None)
-            known = journal.done.get(rel)
-            info = _lstat(final)
-            if (
-                known
-                and info is not None
-                and stat.S_ISREG(info.st_mode)
-                and info.st_size == size
-                and known["s"] == size
-                and known.get("m") == mtime
-            ):
-                pass  # done before the stop: checked then
-            else:
-                if info is not None and not stat.S_ISREG(info.st_mode):
-                    raise Fail("filesystem", "A folder or link is where a file of the target belongs")
-                if info is not None and rel not in journal.done:
-                    # a file the journal does not know is not ours to replace: never overwrite
-                    raise Fail("target_not_empty", "The target folder holds a file of its own")
-                sha = _copy_file(source, size, mode, mtime, final)
-                journal.add(rel, size, sha, mtime)
-            done += 1
-            done_bytes += size
-            now = clock()
-            if now - last >= FIRST_PROGRESS:
-                report.emit("progress", files=done, bytes=done_bytes, total=total, totalBytes=total_bytes)
-                last = now
-        made = []
-        for spec in transforms:
-            item = _transform(spec, root, to)
-            if item:
-                made.append(item)
-        # the same file system, the same files, the same sizes: counted again from what is on the target
-        expected = {rel: size for rel, _, size, _, _ in files}
-        expected.update(dict(made))
-        found = _walk_target(to)
-        missing = [rel for rel in expected if found.get(rel) != expected[rel]]
-        extra = [rel for rel in found if rel not in expected and not rel.endswith(PART)]
-        if missing or extra:
-            raise Fail("verify_failed", f"The target differs from the source: {len(missing)} missing or changed, {len(extra)} extra")
-        # a file that changed after it was copied: the source is looked at again
-        for rel, source, size, _, mtime in files:
-            info = _lstat(source)
-            if info is None or info.st_size != size or info.st_mtime_ns != mtime:
+        for attempt in range(PASSES):
+            for rel in sorted(folders):
+                _folder(_join(to, rel), None)
+            done = done_bytes = 0
+            for rel, source, size, mode, mtime in files:
+                final = _join(to, rel)
+                _folder(final.parent, None)
+                known = journal.done.get(rel)
+                info = _lstat(final)
+                if (
+                    known
+                    and info is not None
+                    and stat.S_ISREG(info.st_mode)
+                    and info.st_size == size
+                    and known["s"] == size
+                    and known.get("m") == mtime
+                ):
+                    pass  # done before the stop: checked then
+                else:
+                    if info is not None and not stat.S_ISREG(info.st_mode):
+                        raise Fail("filesystem", "A folder or link is where a file of the target belongs")
+                    if info is not None and rel not in journal.done:
+                        # a file the journal does not know is not ours to replace: never overwrite
+                        raise Fail("target_not_empty", "The target folder holds a file of its own")
+                    sha = _copy_file(source, size, mode, mtime, final)
+                    journal.add(rel, size, sha, mtime)
+                done += 1
+                done_bytes += size
+                now = clock()
+                if now - last >= FIRST_PROGRESS:
+                    report.emit("progress", files=done, bytes=done_bytes, total=total, totalBytes=total_bytes)
+                    last = now
+            made = []
+            for spec in transforms:
+                item = _transform(spec, root, to)
+                if item:
+                    made.append(item)
+            # the same file system, the same files, the same sizes: counted again from what is on the target
+            expected = {rel: size for rel, _, size, _, _ in files}
+            expected.update(dict(made))
+            found = _walk_target(to)
+            missing = [rel for rel in expected if found.get(rel) != expected[rel]]
+            extra = [rel for rel in found if rel not in expected and not rel.endswith(PART)]
+            if missing or extra:
+                raise Fail("verify_failed", f"The target differs from the source: {len(missing)} missing or changed, {len(extra)} extra")
+            # the source is surveyed again: what it holds now must be what was copied, or only more of it (copied in one more pass)
+            again_files, again_folders = _survey(root, pieces)
+            before, after = _listing(files, folders), _listing(again_files, again_folders)
+            if before == after:
+                report.emit("done", files=done, bytes=done_bytes)
+                return
+            if not _only_grown(before, after):
                 raise Fail("source_changed", "A file changed while the folder was moved")
-        report.emit("done", files=done, bytes=done_bytes)
+            files, folders = again_files, again_folders
+            total, total_bytes = len(files), sum(item[2] for item in files)
+            report.emit("survey", files=total, bytes=total_bytes)
+        raise Fail("source_changed", "The folder kept changing while it was moved")
     finally:
         journal.close()
 
@@ -346,12 +391,24 @@ def aside(cfg, parent=Path("/parent")):
     if info is None or not stat.S_ISDIR(info.st_mode):
         raise Fail("source_missing", "The folder is not there")
     final = new
-    for n in range(2, 100):
-        if _lstat(parent / final) is None:
-            break
-        final = f"{new}-{n}"
+    if cfg.get("exact"):
+        # a name that must be this one (an undo gives the old folder its own name back): never numbered. Only a folder with
+        # nothing in it (Docker makes one for a bind that was missing) is taken away; anything else stays and the move stops.
+        other = _lstat(parent / new)
+        if other is not None:
+            if not stat.S_ISDIR(other.st_mode) or not _bare(parent / new):
+                raise Fail("name_taken", "The name is taken by something else")
+            try:
+                os.rmdir(parent / new)
+            except OSError as error:
+                raise Fail("filesystem", "The empty folder in the way could not be taken away") from error
     else:
-        raise Fail("filesystem", "No free name for the old folder")
+        for n in range(2, 100):
+            if _lstat(parent / final) is None:
+                break
+            final = f"{new}-{n}"
+        else:
+            raise Fail("filesystem", "No free name for the old folder")
     os.rename(parent / name, parent / final)
     report.emit("aside", name=final)
     report.emit("done", files=0, bytes=0)

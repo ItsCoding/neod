@@ -118,6 +118,30 @@ class CopyAndCheck(Moving):
         self.assertFalse((self.dst / "a.txt").exists())
         self.assertFalse((self.dst / ("a.txt" + move.PART)).exists())
 
+    def test_a_refused_target_leaves_no_journal_behind(self):
+        put(self.src / "a.txt")
+        put(self.dst / "mine.txt", b"mine")
+        self.fails("target_not_empty", self.run_move)
+        self.assertFalse((self.job / "journal.jsonl").exists())
+        # so the next run refuses again instead of copying into a folder that holds something
+        self.fails("target_not_empty", self.run_move)
+        self.assertEqual(self.tree(), {"mine.txt": b"mine"})
+
+    def test_a_source_that_cannot_be_read_by_the_owner_of_the_target_is_named_as_such(self):
+        put(self.src / "a.txt")
+        with patch.object(move.os, "scandir", side_effect=PermissionError(13, "denied")):
+            self.fails("source_unreadable", self.run_move)
+        real = os.open
+
+        def deny(path, flags, *args):
+            if str(path).startswith(str(self.src)):
+                raise PermissionError(13, "denied")
+            return real(path, flags, *args)
+
+        with patch.object(move.os, "open", deny):
+            self.fails("source_unreadable", self.run_move)
+        self.assertEqual(self.tree(), {})
+
     def test_the_target_must_be_a_folder_that_is_there(self):
         put(self.src / "a.txt")
         self.dst.rmdir()
@@ -126,6 +150,64 @@ class CopyAndCheck(Moving):
     def test_a_missing_source_is_refused(self):
         self.src.rmdir()
         self.fails("source_missing", self.run_move)
+
+
+class SourceChanges(Moving):
+    """The source is looked at again after the copy: what is new is copied, anything else that differs stops the move."""
+
+    def during_copy(self, act):
+        real = move._copy_file
+        calls = []
+
+        def copy(*args):
+            calls.append(args[0].name)
+            act(len(calls))
+            return real(*args)
+
+        return patch.object(move, "_copy_file", copy), calls
+
+    def test_a_file_added_during_the_copy_is_copied_and_checked_too(self):
+        put(self.src / "a.txt", b"alpha")
+        patcher, calls = self.during_copy(lambda n: put(self.src / "new/late.txt", b"late") if n == 1 else None)
+        with patcher:
+            self.run_move()
+        self.assertEqual(self.tree(), {"a.txt": b"alpha", "new/late.txt": b"late"})
+        self.assertIn("late.txt", calls)
+        self.assertTrue((self.dst / "new").is_dir())
+
+    def test_a_folder_added_during_the_copy_is_made_in_the_target(self):
+        put(self.src / "a.txt", b"alpha")
+        patcher, _ = self.during_copy(lambda n: (self.src / "fresh").mkdir() if n == 1 else None)
+        with patcher:
+            self.run_move()
+        self.assertTrue((self.dst / "fresh").is_dir())
+
+    def test_a_source_that_keeps_growing_stops_the_move_without_calling_it_done(self):
+        put(self.src / "a.txt", b"alpha")
+        patcher, _ = self.during_copy(lambda n: put(self.src / f"more{n}.txt", b"m"))
+        with patcher:
+            self.fails("source_changed", self.run_move)
+        self.assertEqual(self.events("done"), [])
+
+    def test_a_file_that_is_removed_from_the_source_during_the_copy_stops_the_move(self):
+        put(self.src / "a.txt", b"alpha")
+        put(self.src / "b.txt", b"beta")
+        patcher, _ = self.during_copy(lambda n: (self.src / "b.txt").unlink(missing_ok=True) if n == 1 else None)
+        with patcher:
+            self.fails("source_changed", self.run_move)
+
+    def test_a_file_that_was_copied_and_changes_before_the_end_stops_the_move(self):
+        put(self.src / "a.txt", b"alpha")
+        real = move._walk_target
+
+        def walk(to):
+            found = real(to)
+            put(self.src / "a.txt", b"changed after the copy")
+            return found
+
+        with patch.object(move, "_walk_target", walk):
+            self.fails("source_changed", self.run_move)
+        self.assertEqual(self.events("done"), [])
 
 
 class Resuming(Moving):
@@ -328,6 +410,33 @@ class Aside(Moving):
         move.aside({"name": "iCloud", "new": "_old-20261221-iCloud"}, self.base / "parent")
         self.assertTrue((self.base / "parent/_old-20261221-iCloud/f.txt").exists())
         self.assertTrue((self.base / "parent/_old-20261221-iCloud-2/g.txt").exists())
+
+    def test_an_exact_name_is_never_numbered(self):
+        put(self.base / "parent/_old-20261221-iCloud/f.txt", b"old")
+        put(self.base / "parent/iCloud/other.txt", b"other")
+        error = self.fails("name_taken", move.aside, {"name": "_old-20261221-iCloud", "new": "iCloud", "exact": True}, self.base / "parent")
+        self.assertNotIn("other", str(error))
+        # a folder with something in it is not replaced and nothing moves
+        self.assertTrue((self.base / "parent/_old-20261221-iCloud/f.txt").exists())
+        self.assertTrue((self.base / "parent/iCloud/other.txt").exists())
+        self.assertEqual(self.events("aside"), [])
+        self.assertFalse((self.base / "parent/iCloud-2").exists())
+
+    def test_an_exact_name_taken_by_an_empty_folder_is_given_back(self):
+        put(self.base / "parent/_old-20261221-iCloud/f.txt", b"old")
+        (self.base / "parent/iCloud").mkdir()
+        move.aside({"name": "_old-20261221-iCloud", "new": "iCloud", "exact": True}, self.base / "parent")
+        self.assertEqual((self.base / "parent/iCloud/f.txt").read_bytes(), b"old")
+        self.assertEqual(self.events("aside")[0]["name"], "iCloud")
+
+    def test_an_exact_name_taken_by_a_file_or_a_link_is_not_touched(self):
+        put(self.base / "parent/_old-x/f.txt")
+        put(self.base / "parent/iCloud", b"a file")
+        self.fails("name_taken", move.aside, {"name": "_old-x", "new": "iCloud", "exact": True}, self.base / "parent")
+        (self.base / "parent/iCloud").unlink()
+        (self.base / "parent/iCloud").symlink_to(self.base)
+        self.fails("name_taken", move.aside, {"name": "_old-x", "new": "iCloud", "exact": True}, self.base / "parent")
+        self.assertTrue((self.base / "parent/iCloud").is_symlink())
 
     def test_names_with_a_slash_or_dots_are_refused(self):
         (self.base / "parent").mkdir()
