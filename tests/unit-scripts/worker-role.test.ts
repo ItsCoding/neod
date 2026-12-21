@@ -882,8 +882,12 @@ describe("update_flags", () => {
 		const dir = fresh();
 		const envFile = join(dir, "neo.env");
 		if (envText !== null) write(envFile, envText);
+		// lib.sh drops the NEO_UPDATE_* overrides unless NEO_UPDATE_TEST_MARKER names a file with this line (516cf554)
+		const marker = join(dir, "test-only");
+		write(marker, "neo-update-test-only\n");
 		return bash(
 			`NEO_UPDATE_ENV='${envFile}'; . "$INSTALL/update/lib.sh"; update_have_cmd() { return 0; }; update_have_file() { return 0; }; update_flags`,
+			{ NEO_UPDATE_TEST_MARKER: marker },
 		)
 			.stdout.trim()
 			.split("\n");
