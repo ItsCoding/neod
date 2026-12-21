@@ -210,3 +210,18 @@ export function whatRun(run: NeoUpdateRun): string {
 		? `Update to ${run.toVersion}`
 		: `Rollback to ${run.toVersion}`;
 }
+
+/**
+ * Whether the undo of this update put the database copy back. `run.sh` does that only when the new release had other migrations
+ * than the one that ran (`with-db`); with the same migrations it leaves the database as it is (`no-db`).
+ */
+export function databaseWasPutBack(run: NeoUpdateRun): boolean {
+	return run.fromMigrations !== run.toMigrations;
+}
+
+/** What happened to the data when an update was undone, in words. */
+export function undoneDataText(run: NeoUpdateRun): string {
+	return databaseWasPutBack(run)
+		? "The database from before the update was put back, so what neod saved since the update started is gone."
+		: "The database was not changed, so what neod saved since the update started is still there.";
+}

@@ -656,6 +656,30 @@ describe("how a run ended", () => {
 		expect(container.textContent).toContain(
 			"database from before the update was put back",
 		);
+		expect(container.textContent).not.toContain("was not changed");
+	});
+
+	it("an undone update with the same migrations says the database was not changed", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					last: run({
+						state: "rolled-back",
+						finishedAt: 1_800_000_100_000,
+						fromMigrations: 28,
+						toMigrations: 28,
+						reason: "neod did not answer its health check",
+					}),
+				},
+			),
+		);
+		const { container } = mount();
+		expect(await screen.findByText("Update to 1.2.0 was undone")).toBeTruthy();
+		expect(container.textContent).toContain("The database was not changed");
+		expect(container.textContent).toContain("is still there");
+		expect(container.textContent).not.toContain("was put back");
 	});
 
 	it("a failed update that was not undone shows the command for going back by hand", async () => {
@@ -677,7 +701,34 @@ describe("how a run ended", () => {
 		expect(
 			await screen.findByText("Update to 1.2.0 did not finish"),
 		).toBeTruthy();
+		expect(container.textContent).toContain(
+			"sudo neo update rollback 1.0.0 --with-db",
+		);
+	});
+
+	it("a failed update that left the migrations alone shows the command without the database copy", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					last: run({
+						state: "failed",
+						finishedAt: 1_800_000_100_000,
+						dbCopy: "pre-update-1.0.0.db",
+						fromMigrations: 28,
+						toMigrations: 28,
+						message: "The installer failed (exit code 7)",
+					}),
+				},
+			),
+		);
+		const { container } = mount();
+		expect(
+			await screen.findByText("Update to 1.2.0 did not finish"),
+		).toBeTruthy();
 		expect(container.textContent).toContain("sudo neo update rollback 1.0.0");
+		expect(container.textContent).not.toContain("--with-db");
 	});
 
 	it("the history shows the undone badge, the reason, the channel and who signed", async () => {

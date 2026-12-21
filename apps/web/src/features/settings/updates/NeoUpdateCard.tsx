@@ -38,6 +38,7 @@ import {
 	STEP_ORDER,
 	signedByLine,
 	stepStatuses,
+	undoneDataText,
 	whatRun,
 } from "./releaseText";
 
@@ -261,7 +262,7 @@ function LastResult({ run }: { run: NeoUpdateRun }) {
 				</Banner>
 			) : run.state === "rolled-back" ? (
 				<Banner kind="warn" title={`${what} was undone`}>
-					{`neod is back on ${run.fromVersion}. ${(run.reason ?? run.message ?? "The new release did not stay up").replace(/[.\s]*$/, ".")} The database from before the update was put back, so what neod saved since the update started is gone.`}
+					{`neod is back on ${run.fromVersion}. ${(run.reason ?? run.message ?? "The new release did not stay up").replace(/[.\s]*$/, ".")} ${undoneDataText(run)}`}
 				</Banner>
 			) : (
 				<Banner kind="error" title={`${what} did not finish`}>
@@ -273,6 +274,7 @@ function LastResult({ run }: { run: NeoUpdateRun }) {
 					If neod does not work after this, go back by hand on the host:
 					<code className="mono upd-cmd">
 						sudo neo update rollback {run.fromVersion}
+						{run.toMigrations > run.fromMigrations ? " --with-db" : ""}
 					</code>
 				</p>
 			) : null}
