@@ -124,7 +124,7 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 		expect(r.out).toContain("nas: no change");
 	}, 300_000);
 
-	it("the helper unit may write the unit directory, /mnt/neo, /media/neo, the two libvirt firmware folders and the update and apt state folders, and nothing else", () => {
+	it("the helper unit may write the unit directory, /mnt/neo, /media/neo, the two libvirt firmware folders and the update and apt state folders, the second-box key folder, and nothing else", () => {
 		const props = sh(
 			"systemctl show neo-helper.service -p ReadWritePaths -p ProtectSystem -p CapabilityBoundingSet",
 		);
@@ -137,6 +137,7 @@ describe.skipIf(skipRealHost)("nfs mounts on the dev target", () => {
 			.map((p) => p.replace(/^-/, ""))
 			.sort();
 		expect(paths).toEqual([
+			"/etc/neo/ssh",
 			"/etc/systemd/system",
 			"/media/neo",
 			"/mnt/neo",
