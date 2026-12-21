@@ -77,6 +77,10 @@ With a neod's share and a folder for the box:
 
 `vm_backup.target_kind` and `backups.items.defaults` hold no path and are not read.
 
+## Move… (managed folders)
+
+`apps/server/src/storage/move-folder.ts` is the generic part of a move that iCloud (and the Google Photos import and the one-time move tool after it) share: `planMove` (the refusals above, the sizes, one rename or a copy), `runMove` / `setAside` / `putBack` (a container as the target's owner, journal per file, `_old-` beside the old folder), `fingerprint` / `samePlace` (a folder moved in the NAS panel), `suggestPanel` and the settings `storage.nasPanels` (which NFS server has a panel) and `storage.old` (the old folders that are kept). The worker is `apps/server/icloud/move.py`. See `docs/icloud-backup.md` for what the owner sees.
+
 ## Constants
 
 `packages/shared/src/storage-layout.ts` holds the rule's values: the three folders neod makes in a home folder (`Documents`,
