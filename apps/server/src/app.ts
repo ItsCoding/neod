@@ -551,6 +551,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					helper: deps.host.helper,
 					fallbackVersion: config.version,
 					options: deps.neoUpdate,
+					autoUpdateBusy: () =>
+						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -839,6 +841,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const attentionSources: (() => AttentionItem[])[] = [
 		...(deps.services?.attentionSources ?? []),
 	];
+	if (neoUpdate) attentionSources.push(() => neoUpdate.attention());
 	let git = deps.services?.git;
 	let cloudflareRef: CloudflareService | undefined = deps.services?.cloudflare;
 	if (stacks && !git && !deps.services?.stacks) {

@@ -1,7 +1,8 @@
-import type {
-	NeoUpdateRun,
-	NeoUpdateState,
-	NeoUpdateSummary,
+import {
+	NEO_RELEASE,
+	type NeoUpdateRun,
+	type NeoUpdateState,
+	type NeoUpdateSummary,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
@@ -35,7 +36,8 @@ import {
 } from "./neoUpdateQueries";
 import { useNeoUpload } from "./useNeoUpload";
 
-const SUMS_MAX_BYTES = 16 * 1024;
+const MANIFEST_MAX = NEO_RELEASE.MANIFEST_MAX_BYTES;
+const SIGNATURE_MAX = NEO_RELEASE.SIGNATURE_MAX_BYTES;
 
 /** The one line that says where the other updates went. */
 function MaintenanceLink() {
@@ -51,7 +53,7 @@ function MaintenanceLink() {
 }
 
 /**
- * The "neo" card of Settings > Updates: the running release, an upload of the next one with its SHA-256, the preview, the
+ * The "neo" card of Settings > Updates: the running release, an upload of the next one with its signature, the preview, the
  * owner's go (the version typed, a signed-in session), the progress of the installer while neo restarts, the result
  * and its log, and the way back. The Updates page lists this component in `cards.ts`.
  */
@@ -267,14 +269,15 @@ function UploadCard({ data }: { data: NeoUpdateState }) {
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const toast = useToast();
 	const [file, setFile] = useState<File | null>(null);
-	const [sums, setSums] = useState("");
-	const [sumsError, setSumsError] = useState<string>();
-	const sumsInput = useRef<HTMLInputElement>(null);
+	const [manifest, setManifest] = useState("");
+	const [signature, setSignature] = useState("");
+	const [signedError, setSignedError] = useState<string>();
 	const { start, reset, progress } = useNeoUpload({
 		onFinished: () => {
 			void queryClient.invalidateQueries({ queryKey: neoUpdateKey });
 			setFile(null);
-			setSums("");
+			setManifest("");
+			setSignature("");
 		},
 	});
 	const busy = progress.phase === "uploading" || progress.phase === "checking";
@@ -286,17 +289,21 @@ function UploadCard({ data }: { data: NeoUpdateState }) {
 			waiting.sizeBytes === file.size,
 	);
 
-	const chooseSums = async (picked: File | undefined) => {
-		setSumsError(undefined);
+	const chooseText = async (
+		picked: File | undefined,
+		max: number,
+		set: (text: string) => void,
+	) => {
+		setSignedError(undefined);
 		if (!picked) return;
-		if (picked.size > SUMS_MAX_BYTES) {
-			setSumsError("That file is too large to be a SHA256SUMS file.");
+		if (picked.size > max) {
+			setSignedError("That file is too large to be part of a release.");
 			return;
 		}
 		try {
-			setSums(await readText(picked));
+			set(await readText(picked));
 		} catch (error) {
-			setSumsError(errorText(error));
+			setSignedError(errorText(error));
 		}
 	};
 
@@ -316,7 +323,7 @@ function UploadCard({ data }: { data: NeoUpdateState }) {
 	return (
 		<Card
 			title="Install a new release"
-			subtitle="Upload the release tarball that was built for this host's architecture together with its SHA-256."
+			subtitle="Upload the release tarball that was built for this host's architecture with its signed manifest and signature."
 		>
 			{pending ? (
 				<p className="muted t13">
@@ -357,41 +364,42 @@ function UploadCard({ data }: { data: NeoUpdateState }) {
 						/>
 					</Field>
 					<Field
-						label="SHA-256"
-						htmlFor="neo-update-sums"
-						help={
-							<>
-								Paste the line from the <span className="mono">SHA256SUMS</span>{" "}
-								file that came with the release (or just the hash), or{" "}
-								<Button
-									variant="link"
-									size="sm"
-									onClick={() => sumsInput.current?.click()}
-								>
-									choose that file
-								</Button>
-								. neod compares it with what you upload and refuses the file if
-								they differ.
-							</>
-						}
-						error={sumsError}
+						label="Manifest"
+						htmlFor="neo-update-manifest"
+						help="The manifest.json file of the release."
+						error={signedError}
 					>
-						<Textarea
-							id="neo-update-sums"
-							mono
-							rows={2}
-							value={sums}
-							disabled={busy}
-							onChange={(event) => setSums(event.target.value)}
-							placeholder="0123456789abcdef...  neo-0.0.0-abc1234-linux-amd64.tar.gz"
-						/>
 						<input
-							ref={sumsInput}
+							id="neo-update-manifest"
 							type="file"
-							className="sr-only"
-							tabIndex={-1}
-							aria-label="SHA256SUMS file"
-							onChange={(event) => void chooseSums(event.target.files?.[0])}
+							accept=".json,application/json"
+							disabled={busy}
+							onChange={(event) =>
+								void chooseText(
+									event.target.files?.[0],
+									MANIFEST_MAX,
+									setManifest,
+								)
+							}
+						/>
+					</Field>
+					<Field
+						label="Signature"
+						htmlFor="neo-update-signature"
+						help="The .minisig2 file next to it. neod checks it against the keys this host trusts before anything is unpacked."
+					>
+						<input
+							id="neo-update-signature"
+							type="file"
+							accept=".minisig2"
+							disabled={busy}
+							onChange={(event) =>
+								void chooseText(
+									event.target.files?.[0],
+									SIGNATURE_MAX,
+									setSignature,
+								)
+							}
 						/>
 					</Field>
 					{progress.phase !== "idle" ? (
@@ -421,13 +429,14 @@ function UploadCard({ data }: { data: NeoUpdateState }) {
 						<Button
 							variant="primary"
 							icon="upload"
-							disabled={busy || !file || sums.trim() === ""}
+							disabled={busy || !file || manifest === "" || signature === ""}
 							loading={busy}
 							onClick={() =>
 								file &&
 								void start(
 									file,
-									sums,
+									manifest,
+									signature,
 									matches && waiting
 										? {
 												uploadId: waiting.uploadId,
@@ -486,7 +495,7 @@ function PendingCard({ summary }: { summary: NeoUpdateSummary }) {
 	return (
 		<Card
 			title={`Ready to install ${summary.version}`}
-			subtitle="The file matches the SHA-256 you gave and is a complete release for this host."
+			subtitle="The signature is valid and the file is a complete release for this host."
 			footer={
 				<div className="row g8 wrap-f">
 					<Button

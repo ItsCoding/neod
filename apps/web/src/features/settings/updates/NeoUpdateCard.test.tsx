@@ -59,6 +59,10 @@ const run = (over: Partial<NeoUpdateRun> = {}): NeoUpdateRun => ({
 	message: null,
 	startedAt: 1_800_000_000_000,
 	finishedAt: 1_800_000_100_000,
+	source: "upload",
+	channel: "local",
+	signedBy: "0123456789ABCDEF",
+	reason: null,
 	...over,
 });
 
@@ -73,6 +77,12 @@ const summary = (over: Partial<NeoUpdateSummary> = {}): NeoUpdateSummary => ({
 	sha256: HASH,
 	runningVersion: OLD,
 	runningMigrations: 28,
+	channel: "local",
+	keyId: "0123456789ABCDEF",
+	security: false,
+	published: "2026-12-20T10:00:00Z",
+	notes: "",
+	source: "upload",
 	...over,
 });
 
@@ -86,6 +96,7 @@ const state = (over: Partial<NeoUpdateState> = {}): NeoUpdateState => ({
 	active: null,
 	last: null,
 	available: true,
+	feed: { channel: "release", autoCheck: true, check: null, keys: [] },
 	...over,
 });
 
@@ -134,6 +145,21 @@ afterEach(() => {
 const tarball = () =>
 	new File([new Uint8Array(3000)], FILE, { type: "application/gzip" });
 
+const MANIFEST = `{"format":1,"version":"${NEW}"}`;
+const SIGNATURE =
+	"untrusted comment: neo release\nRWQabc\ntrusted comment: neo-release\nsig\n";
+
+async function pickSigned(user: ReturnType<typeof userEvent.setup>) {
+	await user.upload(
+		screen.getByLabelText("Manifest"),
+		new File([MANIFEST], "m.json", { type: "application/json" }),
+	);
+	await user.upload(
+		screen.getByLabelText("Signature"),
+		new File([SIGNATURE], "m.minisig2"),
+	);
+}
+
 describe("what runs, and when updating is not possible", () => {
 	it("shows the running version, its migrations and the releases kept, and is axe clean", async () => {
 		api.neoUpdate.get.query.mockResolvedValue(
@@ -176,7 +202,7 @@ describe("what runs, and when updating is not possible", () => {
 });
 
 describe("uploading a release", () => {
-	it("the upload button waits for a file and a SHA-256", async () => {
+	it("the upload button waits for a file, a manifest and a signature", async () => {
 		mount();
 		const user = userEvent.setup();
 		const button = await screen.findByRole("button", {
@@ -185,21 +211,8 @@ describe("uploading a release", () => {
 		expect((button as HTMLButtonElement).disabled).toBe(true);
 		await user.upload(screen.getByLabelText("Release tarball"), tarball());
 		expect((button as HTMLButtonElement).disabled).toBe(true);
-		await user.type(screen.getByLabelText("SHA-256"), HASH);
+		await pickSigned(user);
 		expect((button as HTMLButtonElement).disabled).toBe(false);
-	});
-
-	it("a text without a hash for this file is refused before anything is sent", async () => {
-		mount();
-		const user = userEvent.setup();
-		await user.upload(
-			await screen.findByLabelText("Release tarball"),
-			tarball(),
-		);
-		await user.type(screen.getByLabelText("SHA-256"), "not a hash at all");
-		await user.click(screen.getByRole("button", { name: "Upload and check" }));
-		expect(await screen.findByText(/There is no SHA-256 for/)).toBeTruthy();
-		expect(api.neoUpdate.upload.begin.mutate).not.toHaveBeenCalled();
 	});
 
 	it("sends the file in chunks, asks the server to check it, and then shows the preview", async () => {
@@ -228,7 +241,7 @@ describe("uploading a release", () => {
 			await screen.findByLabelText("Release tarball"),
 			tarball(),
 		);
-		await user.type(screen.getByLabelText("SHA-256"), `${HASH}  ${FILE}`);
+		await pickSigned(user);
 		await user.click(screen.getByRole("button", { name: "Upload and check" }));
 		await waitFor(() =>
 			expect(api.neoUpdate.upload.finish.mutate).toHaveBeenCalled(),
@@ -242,7 +255,8 @@ describe("uploading a release", () => {
 		);
 		expect(api.neoUpdate.upload.finish.mutate).toHaveBeenCalledWith({
 			uploadId: "f".repeat(32),
-			sums: `${HASH}  ${FILE}`,
+			manifest: MANIFEST,
+			signature: SIGNATURE,
 		});
 		expect(await screen.findByText(`Ready to install ${NEW}`)).toBeTruthy();
 		vi.unstubAllGlobals();
@@ -279,7 +293,7 @@ describe("uploading a release", () => {
 			await screen.findByLabelText("Release tarball"),
 			tarball(),
 		);
-		await user.type(screen.getByLabelText("SHA-256"), HASH);
+		await pickSigned(user);
 		await user.click(screen.getByRole("button", { name: "Upload and check" }));
 		expect(await screen.findByText(/built for arm64/)).toBeTruthy();
 		expect(
@@ -330,7 +344,7 @@ describe("uploading a release", () => {
 			await screen.findByText(`An upload of ${FILE} is waiting`),
 		).toBeTruthy();
 		await user.upload(screen.getByLabelText("Release tarball"), tarball());
-		await user.type(screen.getByLabelText("SHA-256"), HASH);
+		await pickSigned(user);
 		await user.click(
 			screen.getByRole("button", { name: "Continue the upload" }),
 		);

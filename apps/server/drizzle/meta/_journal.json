@@ -484,6 +484,13 @@
 			"when": 1793500073000,
 			"tag": "0073_stack_icon",
 			"breakpoints": true
+		},
+		{
+			"idx": 69,
+			"version": "6",
+			"when": 1793500074000,
+			"tag": "0080_neo_update_signed",
+			"breakpoints": true
 		}
 	]
 }

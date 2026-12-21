@@ -15,20 +15,45 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { HelperClient } from "@neo/host";
-import { type HelperOp, NeoError, type NeoRunStatusFile } from "@neo/shared";
+import {
+	type HelperOp,
+	NeoError,
+	type NeoRunStatusFile,
+	type NeoUpdateCheck,
+} from "@neo/shared";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+} from "vitest";
+import {
+	makeReleaseTestKey,
+	type ReleaseTestKey,
+} from "../../../../tests/support/release-test-key.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit as auditTable } from "../db/schema.js";
-import { releaseTarGz } from "./fixtures.js";
-import { NeoUpdateService, type NeoUpdateServiceDeps } from "./service.js";
+import type { ReleaseFeed } from "./feed.js";
+import {
+	CheckTooSoon,
+	NeoUpdateService,
+	type NeoUpdateServiceDeps,
+} from "./service.js";
+import {
+	asReleaseKey,
+	type SignedBuild,
+	signedBuild,
+} from "./signed-fixtures.js";
 import { UpdateUploadStore } from "./upload.js";
 
-const NAME = "neo-0.0.0-new0002-linux-amd64.tar.gz";
+const NAME = "neo-1.1.0-linux-amd64.tar.gz";
 const WHO = { actor: "owner-1", ip: "10.0.0.5" };
-const OLD = "0.0.0-old0001";
-const NEW = "0.0.0-new0002";
+const OLD = "1.0.0";
+const NEW = "1.1.0";
 
 let dir: string;
 let now: number;
@@ -37,7 +62,11 @@ let failOp: { op: HelperOp; error: NeoError } | null;
 const cleanup: Array<() => void> = [];
 
 const p = (name: string) => join(dir, name);
-const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+
+let key: ReleaseTestKey;
+beforeAll(() => {
+	key = makeReleaseTestKey("node");
+});
 
 function release(version: string, migrations: number) {
 	const meta = p(`opt/releases/${version}/app/drizzle/meta`);
@@ -89,6 +118,8 @@ function make(
 		running: () => ({ ...running, arch: "amd64" }),
 		installed: async () => [],
 		freeBytes: async () => 2 ** 40,
+		keys: async () => [asReleaseKey(key)],
+		highest: async () => null,
 	});
 	const service = new NeoUpdateService({
 		db,
@@ -107,13 +138,14 @@ function make(
 
 /** Uploads and checks the release `NEW`, so that it is the pending one. */
 async function pend(uploads: UpdateUploadStore, migrations = 31) {
-	const tarball = releaseTarGz({ version: NEW, migrations });
+	const b = signedBuild(key, { version: NEW, migrations });
+	const { tarball } = b;
 	const { uploadId } = await uploads.begin({
 		fileName: NAME,
 		sizeBytes: tarball.length,
 	});
 	await uploads.write(uploadId, 0, Readable.from([tarball]), tarball.length);
-	await uploads.finish(uploadId, `${sha(tarball)}  ${NAME}`);
+	await uploads.finish(uploadId, b.manifest, b.signature);
 	return { tarball, uploadId };
 }
 
@@ -579,5 +611,263 @@ describe("rollback", () => {
 	test("with only one release there is nothing to roll back to", async () => {
 		const { service } = make();
 		expect((await service.state()).rollback).toBeNull();
+	});
+});
+
+// ---- the feed: check, channel, "Update now" ----
+
+describe("the feed", () => {
+	interface FakeFeed extends ReleaseFeed {
+		checks: number;
+		downloads: string[];
+		result: NeoUpdateCheck;
+		/** Bytes the download writes instead of the real tarball. */
+		bytes: Buffer | null;
+	}
+
+	function fakeFeed(candidate: SignedBuild | null): FakeFeed {
+		const feed: FakeFeed = {
+			checks: 0,
+			downloads: [],
+			bytes: null,
+			result: {
+				checkedAt: now,
+				ok: true,
+				channel: "release",
+				...(candidate
+					? {
+							latestSeen: {
+								version: candidate.version,
+								channel: "release",
+								published: "2027-01-12T10:04:11Z",
+							},
+							candidate: {
+								version: candidate.version,
+								channel: "release",
+								published: "2027-01-12T10:04:11Z",
+								security: false,
+								notes: "",
+								size: candidate.tarball.length,
+								keyId: key.keyId,
+								manifest: candidate.manifest,
+								signature: candidate.signature,
+							},
+						}
+					: {}),
+			},
+			async check() {
+				feed.checks += 1;
+				return feed.result;
+			},
+			async download(c, into, onProgress) {
+				feed.downloads.push(c.version);
+				const data = feed.bytes ?? candidate?.tarball ?? Buffer.alloc(0);
+				writeFileSync(into, data);
+				onProgress(data.length);
+				return {
+					bytes: data.length,
+					sha256: createHash("sha256").update(data).digest("hex"),
+				};
+			},
+		};
+		return feed;
+	}
+
+	const withFeed = (
+		feed: ReleaseFeed,
+		over: Partial<NeoUpdateServiceDeps> = {},
+	) =>
+		make({
+			feed,
+			keys: async () => [asReleaseKey(key)],
+			highest: async () => null,
+			...over,
+		});
+
+	test("check stores what the feed said, and a second check within a minute is refused", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		const { service } = withFeed(feed);
+		const first = await service.check();
+		expect(first?.candidate?.version).toBe(NEW);
+		expect((await service.state()).feed).toMatchObject({
+			channel: "release",
+			autoCheck: true,
+			check: { ok: true, candidate: { version: NEW } },
+			keys: [],
+		});
+		await expect(service.check()).rejects.toBeInstanceOf(CheckTooSoon);
+		now += 61_000;
+		await service.check();
+		expect(feed.checks).toBe(2);
+	});
+
+	test("the scheduled look runs only while 'check automatically' is on", async () => {
+		const feed = fakeFeed(null);
+		const { service, db } = withFeed(feed);
+		await service.scheduledCheck();
+		expect(feed.checks).toBe(1);
+		service.setAutoCheck(false, WHO);
+		await service.scheduledCheck();
+		expect(feed.checks).toBe(1);
+		service.setAutoCheck(true, WHO);
+		await service.scheduledCheck();
+		expect(feed.checks).toBe(2);
+		expect(
+			db
+				.select()
+				.from(auditTable)
+				.all()
+				.map((r) => r.action),
+		).toEqual(
+			expect.arrayContaining([
+				"neo.update autocheck off",
+				"neo.update autocheck on",
+			]),
+		);
+		service.stop();
+	});
+
+	test("a new channel is stored, audited, and looked at at once", async () => {
+		const feed = fakeFeed(null);
+		const { service, db } = withFeed(feed);
+		expect(service.channel()).toBe("release");
+		await service.setChannel("beta", WHO);
+		expect(service.channel()).toBe("beta");
+		expect(feed.checks).toBe(1);
+		expect(
+			db
+				.select()
+				.from(auditTable)
+				.all()
+				.map((r) => r.action),
+		).toContain("neo.update channel beta");
+	});
+
+	test("Update now downloads, checks, copies the database and starts the installer; the run says where it came from", async () => {
+		const build = signedBuild(key, { version: NEW, migrations: 31 });
+		const feed = fakeFeed(build);
+		const { service, uploads } = withFeed(feed);
+		await service.check();
+		const started = await service.update(NEW, WHO);
+		expect(started).toMatchObject({
+			kind: "update",
+			toVersion: NEW,
+			state: "preparing",
+			source: "feed",
+			channel: "release",
+			signedBy: key.keyId,
+		});
+		await service.settled();
+		expect(feed.downloads).toEqual([NEW]);
+		expect(calls.map((c) => c.op)).toEqual([
+			"neo.update.stage",
+			"neo.update.apply",
+		]);
+		expect((await service.state()).active?.state).toBe("running");
+		expect(uploads.pending()).toBeNull();
+	});
+
+	test("a download that does not match its manifest is thrown away: failed, nothing handed to the helper", async () => {
+		const build = signedBuild(key, { version: NEW });
+		const feed = fakeFeed(build);
+		feed.bytes = Buffer.concat([
+			build.tarball.subarray(0, -1),
+			Buffer.from([1]),
+		]);
+		const { service, uploads } = withFeed(feed);
+		await service.check();
+		const started = await service.update(NEW, WHO);
+		await service.settled();
+		expect((await service.state()).last).toMatchObject({
+			id: started.id,
+			state: "failed",
+		});
+		expect(calls).toEqual([]);
+		expect(uploads.pending()).toBeNull();
+		expect(uploads.inProgress()).toBeNull();
+		expect(
+			existsSync(p("var/updates")) ? readdirSync(p("var/updates")) : [],
+		).toEqual([]);
+	});
+
+	test("only the build the last check offered can be updated to", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		const { service } = withFeed(feed);
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		await service.check();
+		await expect(service.update("9.9.9", WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(feed.downloads).toEqual([]);
+	});
+
+	test("the stored manifest is checked again: a key that is gone since the check refuses the update", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		let trusted = true;
+		const { service } = withFeed(feed, {
+			keys: async () => (trusted ? [asReleaseKey(key)] : []),
+		});
+		await service.check();
+		trusted = false;
+		await expect(service.update(NEW, WHO)).rejects.toBeTruthy();
+		expect(feed.downloads).toEqual([]);
+	});
+
+	test("a build that the rules no longer allow (the running release moved on) is refused", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		const { service } = withFeed(feed, { highest: async () => "2.0.0" });
+		await service.check();
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(feed.downloads).toEqual([]);
+	});
+
+	test("an automatic update of a stack or an app that is running holds it back", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		const { service } = withFeed(feed, { autoUpdateBusy: () => true });
+		await service.check();
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(feed.downloads).toEqual([]);
+	});
+
+	test("an uploaded build that waits blocks Update now; a second update while one runs is refused", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		const { service, uploads } = withFeed(feed);
+		await service.check();
+		await pend(uploads);
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+	});
+
+	test("a rolled-back run: the installer's reason, the key and the state `rolled-back` are kept", async () => {
+		const build = signedBuild(key, { version: NEW });
+		const feed = fakeFeed(build);
+		const { service } = withFeed(feed);
+		await service.check();
+		await service.update(NEW, WHO);
+		await service.settled();
+		statusFile({
+			state: "rolled-back",
+			exitCode: 1,
+			reason: "The new release did not answer after the switch",
+			keyId: key.keyId,
+			channel: "release",
+		});
+		await service.reconcile();
+		const last = (await service.state()).last;
+		expect(last).toMatchObject({
+			state: "rolled-back",
+			reason: "The new release did not answer after the switch",
+			signedBy: key.keyId,
+		});
+		expect((await service.state()).active).toBeNull();
+		const items = service.attention();
+		expect(items.map((i) => i.id)).toContain(`neo-update-failed:${last?.id}`);
 	});
 });

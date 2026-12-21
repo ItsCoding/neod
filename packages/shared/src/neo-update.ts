@@ -10,9 +10,11 @@ import { Sha256Hex } from "./stacks.js";
 import { EpochMs } from "./terminal.js";
 
 /**
- * neo's self-update (spec 4.7, wave 2): the owner uploads a release tarball and its SHA-256, neo checks it, a root helper
- * stages it, and the release's own `install.sh` runs as a transient systemd unit. Everything below is wire shape and bounds;
- * the code that enforces them is in `apps/server/src/updates` and `apps/server/src/helper/neo-update.ts`.
+ * neo's self-update (spec 3.7): a signed build (a tarball, its manifest and the manifest's minisign 2 signature) comes from the
+ * release feed on GitHub or from a manual upload; neo checks it as a convenience, a root helper checks it again with the keys
+ * root owns and stages it, and the release's own `install.sh` runs as a transient systemd unit. There is no unsigned path.
+ * Everything below is wire shape and bounds; the code that enforces them is in `apps/server/src/updates` and
+ * `apps/server/src/helper/neo-update.ts`.
  */
 
 /** Wire constants of the chunked upload (`PUT /upload/neo-update/<uploadId>`) and the bounds of a release. */
@@ -29,8 +31,6 @@ export const NEO_UPDATE = {
 	MAX_DEPTH: 40,
 	/** The newest copies of the database that are kept (`pre-update-<version>.db`). */
 	KEEP_DB_COPIES: 3,
-	/** The SHA-256 text the owner pastes or uploads. */
-	MAX_SUMS_BYTES: 16 * 1024,
 	/** A run that shows no result for this long is called failed. */
 	RUN_TIMEOUT_MS: 20 * 60_000,
 } as const;
@@ -57,33 +57,6 @@ export const KeyId = z.string().regex(/^[0-9A-F]{16}$/);
 export const releaseArchOf = (nodeArch: string): ReleaseArch | null =>
 	nodeArch === "x64" ? "amd64" : nodeArch === "arm64" ? "arm64" : null;
 
-/**
- * The expected SHA-256 of the file `fileName` from what the owner gave: the text of a `SHA256SUMS` file (`<hash>  <name>`,
- * `<hash> *<name>`; the build writes one line for the tarball) or a bare hash. Null when there is no unambiguous answer: no
- * line for this file, two different hashes for it, or a text that is neither.
- */
-export function parseSha256Sums(text: string, fileName: string): string | null {
-	if (text.length > NEO_UPDATE.MAX_SUMS_BYTES) return null;
-	const lines = text
-		.split(/\r?\n/)
-		.map((l) => l.trim())
-		.filter((l) => l !== "");
-	if (lines.length === 0) return null;
-	if (lines.length === 1) {
-		const bare = lines[0]?.toLowerCase() ?? "";
-		if (/^[a-f0-9]{64}$/.test(bare)) return bare;
-	}
-	const found = new Set<string>();
-	for (const line of lines) {
-		const match = /^([A-Fa-f0-9]{64})[ \t]+\*?(.+)$/.exec(line);
-		if (!match) continue;
-		const name = (match[2] ?? "").trim().replace(/^\.\//, "");
-		if (name === fileName) found.add((match[1] ?? "").toLowerCase());
-	}
-	if (found.size !== 1) return null;
-	return [...found][0] ?? null;
-}
-
 // ---- what a scan of a release tells (server preview and helper stage use the same shape) ----
 
 export const ReleaseScan = z.object({
@@ -103,6 +76,14 @@ export const NeoUpdateSummary = ReleaseScan.extend({
 	sha256: Sha256Hex,
 	runningVersion: z.string().max(80),
 	runningMigrations: z.number().int().nonnegative(),
+	// From the signed manifest the root check will look at again: what kind of build it is and who signed it.
+	channel: ReleaseChannel,
+	keyId: KeyId,
+	security: z.boolean(),
+	published: z.string().max(40),
+	notes: z.string().max(16_384),
+	/** A build the feed found (`feed`: its download is kept for "Try again") or one the owner uploaded. */
+	source: z.enum(["upload", "feed"]),
 });
 export type NeoUpdateSummary = z.infer<typeof NeoUpdateSummary>;
 
@@ -130,12 +111,6 @@ export const NeoUploadStatus = z.object({
 	sizeBytes: z.number().int().nonnegative(),
 });
 export type NeoUploadStatus = z.infer<typeof NeoUploadStatus>;
-export const NeoUploadFinishInput = z.object({
-	uploadId: UploadId,
-	/** The text of a SHA256SUMS file or the bare hash, as the owner pasted or uploaded it. */
-	sums: z.string().max(NEO_UPDATE.MAX_SUMS_BYTES),
-});
-export type NeoUploadFinishInput = z.infer<typeof NeoUploadFinishInput>;
 
 // ---- state, history ----
 
@@ -164,6 +139,14 @@ export const NeoUpdateRun = z.object({
 	message: z.string().max(500).nullable(),
 	startedAt: EpochMs,
 	finishedAt: EpochMs.nullable(),
+	/** Where the build came from: the update feed or a manual upload (a rollback installs nothing new: `upload`). */
+	source: z.enum(["upload", "feed"]),
+	/** Null for a rollback, which installs nothing new. */
+	channel: ReleaseChannel.nullable(),
+	/** The key id the root check accepted, null for a rollback. */
+	signedBy: KeyId.nullable(),
+	/** Why a run ended as `failed` or `rolled-back`. */
+	reason: z.string().max(300).nullable(),
 });
 export type NeoUpdateRun = z.infer<typeof NeoUpdateRun>;
 
@@ -175,40 +158,6 @@ export const NeoReleaseInfo = z.object({
 	activatedAt: EpochMs,
 });
 export type NeoReleaseInfo = z.infer<typeof NeoReleaseInfo>;
-
-export const NeoUpdateState = z.object({
-	runningVersion: z.string().max(80),
-	runningMigrations: z.number().int().nonnegative(),
-	/** Releases kept on disk, newest first. */
-	releases: z.array(NeoReleaseInfo).max(20),
-	/** The release a rollback would switch to, and whether it needs the database copy. Null: no rollback possible. */
-	rollback: z
-		.object({
-			version: z.string().max(80),
-			migrations: z.number().int().nonnegative(),
-			/** The older release has fewer migrations than the running one: only with the database copy. */
-			needsDatabaseCopy: z.boolean(),
-			dbCopy: z.string().max(120).nullable(),
-		})
-		.nullable(),
-	/** A finished upload that waits for the owner's go. */
-	pending: NeoUpdateSummary.nullable(),
-	/** An upload in progress. */
-	upload: z
-		.object({
-			uploadId: UploadId,
-			fileName: z.string().max(200),
-			receivedBytes: z.number().int().nonnegative(),
-			sizeBytes: z.number().int().nonnegative(),
-		})
-		.nullable(),
-	/** The run that has not ended, if any. */
-	active: NeoUpdateRun.nullable(),
-	last: NeoUpdateRun.nullable(),
-	/** The installer can only run on a host with its helper; false on the mock host. */
-	available: z.boolean(),
-});
-export type NeoUpdateState = z.infer<typeof NeoUpdateState>;
 
 export const NeoApplyInput = z.object({
 	/** The owner types the version that will be installed. */
@@ -296,7 +245,7 @@ export const dbCopyName = (version: string): string =>
 	`pre-update-${version}.db`;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Signed releases (spec 3.6, 3.7). Everything below sits next to the unsigned shapes above, which the self-update still
+// Signed releases (spec 3.6, 3.7): the manifest, the feed state and what the update carries.
 // uses; the "V2" names are the signed ones. The self-update milestone switches the consumers, drops the old shapes and
 // drops the suffix.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -461,33 +410,51 @@ export const NeoUpdateFeed = z.object({
 });
 export type NeoUpdateFeed = z.infer<typeof NeoUpdateFeed>;
 
-export const NeoUpdateRunV2 = NeoUpdateRun.extend({
-	source: z.enum(["upload", "feed"]),
-	/** Null for a rollback, which installs nothing new. */
-	channel: ReleaseChannel.nullable(),
-	/** The key id the root check accepted, null for a rollback. */
-	signedBy: KeyId.nullable(),
-	/** Why a run ended as `failed` or `rolled-back`. */
-	reason: z.string().max(300).nullable(),
-});
-export type NeoUpdateRunV2 = z.infer<typeof NeoUpdateRunV2>;
-
-export const NeoUpdateStateV2 = NeoUpdateState.extend({
-	active: NeoUpdateRunV2.nullable(),
-	last: NeoUpdateRunV2.nullable(),
+export const NeoUpdateState = z.object({
+	runningVersion: z.string().max(80),
+	runningMigrations: z.number().int().nonnegative(),
+	/** Releases kept on disk, newest first. */
+	releases: z.array(NeoReleaseInfo).max(20),
+	/** The release a rollback would switch to, and whether it needs the database copy. Null: no rollback possible. */
+	rollback: z
+		.object({
+			version: z.string().max(80),
+			migrations: z.number().int().nonnegative(),
+			/** The older release has fewer migrations than the running one: only with the database copy. */
+			needsDatabaseCopy: z.boolean(),
+			dbCopy: z.string().max(120).nullable(),
+		})
+		.nullable(),
+	/** A finished download or upload that waits for the owner's go. */
+	pending: NeoUpdateSummary.nullable(),
+	/** An upload in progress. */
+	upload: z
+		.object({
+			uploadId: UploadId,
+			fileName: z.string().max(200),
+			receivedBytes: z.number().int().nonnegative(),
+			sizeBytes: z.number().int().nonnegative(),
+		})
+		.nullable(),
+	/** The run that has not ended, if any. */
+	active: NeoUpdateRun.nullable(),
+	last: NeoUpdateRun.nullable(),
+	/** The installer can only run on a host with its helper; false on the mock host. */
+	available: z.boolean(),
+	/** The update feed: channel, automatic check, the last look and the keys this host trusts. */
 	feed: NeoUpdateFeed,
 });
-export type NeoUpdateStateV2 = z.infer<typeof NeoUpdateStateV2>;
+export type NeoUpdateState = z.infer<typeof NeoUpdateState>;
 
 // ---- inputs ----
 
-/** The signed manifest and its signature, as text, with the finished upload of the tarball. */
-export const NeoUploadFinishInputV2 = z.strictObject({
+/** The signed manifest and its signature, as text, with the finished upload of the tarball. Both are required: there is no unsigned upload. */
+export const NeoUploadFinishInput = z.strictObject({
 	uploadId: UploadId,
 	manifest: z.string().min(1).max(NEO_RELEASE.MANIFEST_MAX_BYTES),
 	signature: z.string().min(1).max(NEO_RELEASE.SIGNATURE_MAX_BYTES),
 });
-export type NeoUploadFinishInputV2 = z.infer<typeof NeoUploadFinishInputV2>;
+export type NeoUploadFinishInput = z.infer<typeof NeoUploadFinishInput>;
 
 /** Update to a build the feed found; never `local` (those come by upload only). */
 export const NeoUpdateInput = z.strictObject({

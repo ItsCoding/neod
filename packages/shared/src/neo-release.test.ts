@@ -13,7 +13,7 @@ import {
 	NeoRunStatusFile,
 	NeoUpdateCheck,
 	NeoUpdateStageArgs,
-	NeoUploadFinishInputV2,
+	NeoUploadFinishInput,
 	nightlyVersion,
 	releaseComment,
 	signatureName,
@@ -572,23 +572,22 @@ describe("helper args and files", () => {
 	test("the finish input needs both texts, within the caps", () => {
 		const id = "a".repeat(32);
 		const ok = { uploadId: id, manifest: "{}", signature: "x" };
-		expect(NeoUploadFinishInputV2.safeParse(ok).success).toBe(true);
+		expect(NeoUploadFinishInput.safeParse(ok).success).toBe(true);
 		expect(
-			NeoUploadFinishInputV2.safeParse({ uploadId: id, manifest: "{}" })
+			NeoUploadFinishInput.safeParse({ uploadId: id, manifest: "{}" }).success,
+		).toBe(false);
+		expect(
+			NeoUploadFinishInput.safeParse({ uploadId: id, sums: "a".repeat(64) })
 				.success,
 		).toBe(false);
 		expect(
-			NeoUploadFinishInputV2.safeParse({ uploadId: id, sums: "a".repeat(64) })
-				.success,
-		).toBe(false);
-		expect(
-			NeoUploadFinishInputV2.safeParse({
+			NeoUploadFinishInput.safeParse({
 				...ok,
 				manifest: "a".repeat(NEO_RELEASE.MANIFEST_MAX_BYTES + 1),
 			}).success,
 		).toBe(false);
 		expect(
-			NeoUploadFinishInputV2.safeParse({
+			NeoUploadFinishInput.safeParse({
 				...ok,
 				signature: "a".repeat(NEO_RELEASE.SIGNATURE_MAX_BYTES + 1),
 			}).success,
