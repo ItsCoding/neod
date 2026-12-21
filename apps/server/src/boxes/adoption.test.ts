@@ -3,6 +3,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { SecretStore } from "../secrets/store.js";
 import {
+	ADOPTION_REFUSALS,
 	ADOPTION_VALID_MS,
 	type AdoptionDeps,
 	AdoptionService,
@@ -11,6 +12,7 @@ import {
 	MAX_WRONG_PROOFS,
 	REFUSED_SAME_MACHINE_ID,
 	REFUSED_SELF,
+	SETUP_SCRIPT_PRINT_LIMIT,
 	usableAddress,
 } from "./adoption.js";
 import {
@@ -531,7 +533,7 @@ describe("check", () => {
 		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
 		expect(() =>
 			service.check(r.id, asked(secretOf(r.command), "f".repeat(32))),
-		).toThrowError(/computer neod runs on/);
+		).toThrowError(/same machine id/);
 	});
 
 	test("a copy with the machine id of box 1 is refused with words that say how to give it its own id", async () => {
@@ -546,13 +548,27 @@ describe("check", () => {
 		expect(message).toBe(REFUSED_SAME_MACHINE_ID);
 		expect(message).toContain("same machine id");
 		expect(message).toContain("cloned virtual machine");
-		expect(message).toContain("sudo systemd-machine-id-setup");
-		expect(message).toContain("/etc/machine-id");
-		expect(message).toContain("run the command again");
+		expect(message).toContain(
+			"sudo rm -f /etc/machine-id /var/lib/dbus/machine-id && sudo systemd-machine-id-setup",
+		);
+		expect(message).toContain("run the add command again");
+		expect(message.length).toBeLessThanOrEqual(270);
 		// printed as it comes by the setup script: nothing that needs escaping in JSON
 		expect(message).not.toMatch(/["\\]/);
 		// the offer stays open for the right computer
 		expect(service.state(r.id)).toBe("waiting");
+	});
+
+	test("every refusal fits what the setup script prints of the panel's reply", () => {
+		expect(ADOPTION_REFUSALS).toContain(REFUSED_SAME_MACHINE_ID);
+		expect(ADOPTION_REFUSALS).toContain(REFUSED_SELF);
+		for (const message of ADOPTION_REFUSALS) {
+			// the reply as the panel sends it: {"error":"..."}; the script cuts it at the limit
+			const reply = JSON.stringify({ error: message });
+			expect(reply.length, message).toBeLessThanOrEqual(
+				SETUP_SCRIPT_PRINT_LIMIT,
+			);
+		}
 	});
 
 	test("a wrong proof, or the proof of ready, is refused and counted with the others; the fifth ends the offer", async () => {

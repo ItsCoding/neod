@@ -11,6 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	REFUSED_SAME_MACHINE_ID,
+	SETUP_SCRIPT_PRINT_LIMIT,
+} from "./adoption.js";
 import { checkHmac, hashSecret, readyHmac } from "./keys.js";
 import {
 	renderSetupScript,
@@ -347,6 +351,27 @@ describe("preflight", () => {
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("did not accept this computer (409)");
 		expect(r.stderr).toContain("already added as a box");
+	});
+
+	test("prints the whole refusal of a copy with the same machine id, command and closing sentence included", () => {
+		const s = setup();
+		stub(
+			"curl",
+			reply(JSON.stringify({ error: REFUSED_SAME_MACHINE_ID }), 409),
+		);
+		const r = call(renderSetupScript(params), "preflight", s, [secret]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain(
+			"sudo rm -f /etc/machine-id /var/lib/dbus/machine-id && sudo systemd-machine-id-setup",
+		);
+		expect(r.stderr).toContain("then run the add command again");
+		expect(r.stderr).toContain(REFUSED_SAME_MACHINE_ID);
+	});
+
+	test("the script's print limit is the one the refusals are held to", () => {
+		expect(renderSetupScript(params)).toContain(
+			`cut -c1-${SETUP_SCRIPT_PRINT_LIMIT}`,
+		);
 	});
 
 	test("says to ask for a new command when the offer is not open", () => {

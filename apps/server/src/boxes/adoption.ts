@@ -41,14 +41,41 @@ export const REFUSED_SELF =
 	"That is the computer neod runs on, not another one";
 
 /**
+ * The setup script prints at most this many characters of the panel's reply, the `{"error":"` start and the `"}` end included
+ * (`cut -c1-300` in `setup-script.ts`). A refusal longer than this reaches the owner cut off.
+ */
+export const SETUP_SCRIPT_PRINT_LIMIT = 300;
+
+/**
  * The new computer has the machine id of the one neod runs on: it is that computer, or a copy of it (a cloned virtual machine
- * keeps the id of the original). The copy needs an id of its own before it can be a box. No quotes in it: the setup script prints
- * the answer as it comes.
+ * keeps the id of the original). The copy needs an id of its own before it can be a box. Short, with the whole fix on one line,
+ * and no quotes in it: the setup script prints the answer as it comes, cut at `SETUP_SCRIPT_PRINT_LIMIT`.
  */
 export const REFUSED_SAME_MACHINE_ID =
-	"This computer has the same machine id as the computer neod runs on. If it is the computer neod runs on, it cannot be another " +
-	"box. If it is a copy of that computer (for example a cloned virtual machine), give the copy its own id: on the copy run " +
-	"sudo rm -f /etc/machine-id /var/lib/dbus/machine-id and then sudo systemd-machine-id-setup, and run the command again.";
+	"This computer has the same machine id as one already connected (a cloned virtual machine?). On the copy run: " +
+	"sudo rm -f /etc/machine-id /var/lib/dbus/machine-id && sudo systemd-machine-id-setup - then run the add command again.";
+
+/** The other refusals the adoption returns to the setup script (`check`, `ready` and the two routes). */
+const REFUSALS = {
+	notOpen: "This setup is not open",
+	releaseChanged:
+		"The release changed while this setup was open. Start a new one",
+	tooManyProofs: "The box sent a wrong proof too many times",
+	wrongProof: "That proof is not right",
+	beingFinished: "This setup is already being finished",
+	alreadyBox: "That computer is already added as a box",
+	noAddress: "neod could not tell the address of the new box",
+	nameTaken: "The name was taken in the meantime",
+	badHostKey: "The host key of the new box is not one neod can pin",
+	notConnected: "neod could not connect to the new box",
+} as const;
+
+/** Every refusal the adoption itself can return to the setup script. Each one has to fit `SETUP_SCRIPT_PRINT_LIMIT`. */
+export const ADOPTION_REFUSALS: readonly string[] = [
+	...Object.values(REFUSALS),
+	REFUSED_SELF,
+	REFUSED_SAME_MACHINE_ID,
+];
 
 /** What `admit` gets once the proof, the address and the refusals have passed. */
 export interface Candidate {
@@ -235,7 +262,7 @@ export class AdoptionService {
 		const a = this.d.store.adoption(id);
 		// one answer for "never was", "ran out", "used" and "ended": nothing tells a stranger which
 		if (!a || !open(a, this.d.clock()))
-			throw new NeoError("NOT_FOUND", "This setup is not open");
+			throw new NeoError("NOT_FOUND", REFUSALS.notOpen);
 		return a;
 	}
 
@@ -258,10 +285,7 @@ export class AdoptionService {
 			release.file !== a.releaseFile ||
 			release.sha256 !== a.releaseSha256
 		)
-			throw new NeoError(
-				"CONFLICT",
-				"The release changed while this setup was open. Start a new one",
-			);
+			throw new NeoError("CONFLICT", REFUSALS.releaseChanged);
 		return release;
 	}
 
@@ -277,9 +301,8 @@ export class AdoptionService {
 		if (hmacMatches(expected, given)) return;
 		const wrong = (this.wrongProofs.get(id) ?? 0) + 1;
 		this.wrongProofs.set(id, wrong);
-		if (wrong >= MAX_WRONG_PROOFS)
-			this.fail(id, "The box sent a wrong proof too many times");
-		throw new NeoError("FORBIDDEN", "That proof is not right");
+		if (wrong >= MAX_WRONG_PROOFS) this.fail(id, REFUSALS.tooManyProofs);
+		throw new NeoError("FORBIDDEN", REFUSALS.wrongProof);
 	}
 
 	/**
@@ -290,13 +313,13 @@ export class AdoptionService {
 	check(id: string, body: BoxCheck): void {
 		const a = this.openOrThrow(id);
 		if (this.working.has(id))
-			throw new NeoError("CONFLICT", "This setup is already being finished");
+			throw new NeoError("CONFLICT", REFUSALS.beingFinished);
 		this.proveOrThrow(id, checkHmac(a.secretHash, body), body.hmac);
 		const self = this.d.self();
 		if (self.machineId !== null && self.machineId === body.machineId)
 			throw new NeoError("CONFLICT", REFUSED_SAME_MACHINE_ID);
 		if (this.d.store.byMachineId(body.machineId))
-			throw new NeoError("CONFLICT", "That computer is already added as a box");
+			throw new NeoError("CONFLICT", REFUSALS.alreadyBox);
 	}
 
 	/**
@@ -310,7 +333,7 @@ export class AdoptionService {
 	): Promise<void> {
 		const a = this.openOrThrow(id);
 		if (this.working.has(id))
-			throw new NeoError("CONFLICT", "This setup is already being finished");
+			throw new NeoError("CONFLICT", REFUSALS.beingFinished);
 		this.proveOrThrow(id, readyHmac(a.secretHash, body), body.hmac);
 		// From here on the adoption is used up: a second call, even a good one, finds it closed.
 		this.working.add(id);
@@ -318,23 +341,21 @@ export class AdoptionService {
 		this.d.onChange?.();
 		try {
 			const address = usableAddress(from);
-			if (!address)
-				this.fail(id, "neod could not tell the address of the new box");
+			if (!address) this.fail(id, REFUSALS.noAddress);
 			const self = this.d.self();
 			if (self.addresses.includes(address as string))
 				this.fail(id, REFUSED_SELF);
 			if (self.machineId !== null && self.machineId === body.machineId)
 				this.fail(id, REFUSED_SAME_MACHINE_ID);
 			if (this.d.store.byMachineId(body.machineId))
-				this.fail(id, "That computer is already added as a box");
-			if (this.d.store.nameTaken(a.name))
-				this.fail(id, "The name was taken in the meantime");
+				this.fail(id, REFUSALS.alreadyBox);
+			if (this.d.store.nameTaken(a.name)) this.fail(id, REFUSALS.nameTaken);
 			if (
 				!/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$/.test(
 					body.hostKey,
 				)
 			)
-				this.fail(id, "The host key of the new box is not one neod can pin");
+				this.fail(id, REFUSALS.badHostKey);
 			try {
 				await this.d.admit({
 					id,
@@ -349,9 +370,7 @@ export class AdoptionService {
 				// the owner reads this: only a NeoError's own sentence, never what a lower layer happened to say
 				this.fail(
 					id,
-					error instanceof NeoError
-						? error.message
-						: "neod could not connect to the new box",
+					error instanceof NeoError ? error.message : REFUSALS.notConnected,
 				);
 			}
 			this.d.store.setAdoption(id, "done");
