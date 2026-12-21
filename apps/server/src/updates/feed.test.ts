@@ -553,6 +553,74 @@ describe("what goes over the wire", () => {
 		expect(result.error).toBeTruthy();
 		expect(result.candidate?.version).toBe("1.2.0");
 	});
+
+	test("a failed look after a switch of channel does not carry the candidate of the old channel", async () => {
+		const entry: Entry = {
+			tag: `v${NIGHTLY}`,
+			build: build({ version: NIGHTLY }, "nightlyOnly"),
+		};
+		keys = [asReleaseKey(nightlyOnly, "nightly")];
+		channel = "nightly";
+		serve([entry]);
+		const f = feed();
+		expect((await f.check()).candidate?.version).toBe(NIGHTLY);
+		channel = "release";
+		listHandler = () => {
+			throw new TypeError("fetch failed");
+		};
+		now += 3_600_000;
+		const failed = await f.check();
+		expect(failed).toMatchObject({ ok: false, channel: "release" });
+		expect(failed.candidate).toBeUndefined();
+		expect(failed.latestSeen).toBeUndefined();
+		expect(failed.blocked).toBeUndefined();
+		expect(failed.behind).toBeUndefined();
+	});
+
+	test("a rate-limit backoff after a switch of channel does not carry the candidate either", async () => {
+		const entry: Entry = {
+			tag: `v${NIGHTLY}`,
+			build: build({ version: NIGHTLY }, "nightlyOnly"),
+		};
+		keys = [asReleaseKey(nightlyOnly, "nightly")];
+		channel = "nightly";
+		serve([entry]);
+		const f = feed();
+		expect((await f.check()).candidate?.version).toBe(NIGHTLY);
+		const reset = Math.floor((T0 + 30 * 60_000) / 1000);
+		listHandler = () =>
+			new Response("{}", {
+				status: 403,
+				headers: {
+					"x-ratelimit-remaining": "0",
+					"x-ratelimit-reset": String(reset),
+				},
+			});
+		// The limit is hit on the next look, still on nightly: the candidate stays with the failed look of the same channel...
+		now += 3_600_000;
+		const limited = await f.check();
+		expect(limited).toMatchObject({ ok: false, channel: "nightly" });
+		expect(limited.candidate?.version).toBe(NIGHTLY);
+		// ...and after a switch, the backoff still holds but the old channel's candidate is gone.
+		channel = "release";
+		const held = await f.check();
+		expect(held).toMatchObject({ ok: false, channel: "release" });
+		expect(held.candidate).toBeUndefined();
+		expect(held.latestSeen).toBeUndefined();
+	});
+
+	test("a failed look in the same channel keeps the last good candidate", async () => {
+		serve([rel("1.2.0")]);
+		const f = feed();
+		await f.check();
+		listHandler = () => {
+			throw new TypeError("fetch failed");
+		};
+		now += 3_600_000;
+		const failed = await f.check();
+		expect(failed).toMatchObject({ ok: false, channel: "release" });
+		expect(failed.candidate?.version).toBe("1.2.0");
+	});
 });
 
 describe("download", () => {

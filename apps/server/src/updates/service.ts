@@ -14,6 +14,7 @@ import type { HelperClient } from "@neo/host";
 import {
 	type AttentionItem,
 	candidateVerdict,
+	channelTakes,
 	dbCopyName,
 	NEO_UPDATE,
 	NeoError,
@@ -602,7 +603,9 @@ export class NeoUpdateService {
 			);
 		const feed = this.d.feed;
 		if (!feed) throw new NeoError("UNAVAILABLE", "There is no update feed");
-		const offered = this.lastCheck()?.candidate;
+		// Only a check that worked counts: a failed one still carries the last good candidate (and the panel hides it).
+		const check = this.lastCheck();
+		const offered = check?.ok ? check.candidate : undefined;
 		if (!offered || offered.version !== version)
 			throw new NeoError(
 				"CONFLICT",
@@ -627,6 +630,15 @@ export class NeoUpdateService {
 		}
 		if (manifest.version !== version)
 			throw new NeoError("INVALID", "The manifest is for another version");
+		// The channel the host follows today, not the one of the check: a switch since then must not install the old offer.
+		if (
+			check?.channel !== this.channel() ||
+			!channelTakes(this.channel(), manifest.channel)
+		)
+			throw new NeoError(
+				"CONFLICT",
+				"This build is not on the channel this host follows: check again",
+			);
 		const verdict = candidateVerdict({
 			running: this.d.running.version,
 			runningMigrations: this.d.running.migrations,

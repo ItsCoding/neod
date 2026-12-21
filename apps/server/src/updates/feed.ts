@@ -401,13 +401,24 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 		return result;
 	}
 
+	/**
+	 * What a failed check still shows of the last good one. What the last look found belongs to the channel it looked at: after a
+	 * switch of channel, the candidate and what goes with it are dropped, so a nightly build is never kept as the offer of a host
+	 * that has since chosen the release channel.
+	 */
+	function fromLast(now: number): NeoUpdateCheck {
+		const channel = deps.channel();
+		if (!last || last.channel !== channel)
+			return { checkedAt: now, ok: true, channel };
+		return { ...last, checkedAt: now, channel };
+	}
+
 	return {
 		async check() {
 			const now = deps.clock();
 			if (backoffUntil > now) {
 				return {
-					...(last ?? { checkedAt: now, channel: deps.channel() }),
-					checkedAt: now,
+					...fromLast(now),
 					ok: false,
 					error: "GitHub asked neod to wait before it looks again",
 				};
@@ -418,13 +429,7 @@ export function createReleaseFeed(deps: ReleaseFeedDeps): ReleaseFeed {
 			} catch (error) {
 				const message =
 					error instanceof FeedError ? error.message : "The check failed";
-				return {
-					...(last ?? { checkedAt: now }),
-					channel: deps.channel(),
-					checkedAt: now,
-					ok: false,
-					error: message,
-				};
+				return { ...fromLast(now), ok: false, error: message };
 			}
 		},
 

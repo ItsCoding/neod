@@ -803,6 +803,45 @@ describe("the feed", () => {
 		expect(feed.downloads).toEqual([]);
 	});
 
+	test("a check that failed still holds the last candidate, but it cannot be installed", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		feed.result = { ...feed.result, ok: false, error: "The check failed" };
+		const { service } = withFeed(feed);
+		await service.check();
+		expect((await service.state()).feed?.check?.candidate?.version).toBe(NEW);
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(feed.downloads).toEqual([]);
+	});
+
+	test("a nightly build left in the stored check is refused on a host that follows the release channel", async () => {
+		const nightly = "1.1.0-nightly.202701141000.g1234567";
+		const feed = fakeFeed(signedBuild(key, { version: nightly }));
+		const { service } = withFeed(feed);
+		expect(service.channel()).toBe("release");
+		await service.check();
+		await expect(service.update(nightly, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("channel"),
+		});
+		expect(feed.downloads).toEqual([]);
+		expect(calls).toEqual([]);
+	});
+
+	test("a switch of channel since the check refuses the old offer", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		const { service } = withFeed(feed);
+		await service.check();
+		// the feed (a fake) keeps answering for the release channel, like a look that failed after the switch
+		await service.setChannel("beta", WHO);
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("channel"),
+		});
+		expect(feed.downloads).toEqual([]);
+	});
+
 	test("the stored manifest is checked again: a key that is gone since the check refuses the update", async () => {
 		const feed = fakeFeed(signedBuild(key, { version: NEW }));
 		let trusted = true;
