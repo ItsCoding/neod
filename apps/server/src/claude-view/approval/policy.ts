@@ -402,15 +402,18 @@ export function offeredSuggestions(
 	return offered;
 }
 
-export type Factor = "window" | "fresh";
+export type Factor = "none" | "fresh";
 
-/** `window`: the 10-minute send window is enough. `fresh`: this very answer spends a confirmation (password and code, or passkey). */
+/**
+ * `none`: the terminal's own access is enough (the call is judged like typing into that session). `fresh`: this very answer
+ * spends a confirmation (password and code, or passkey), because of what it allows: a critical request, or an "Always".
+ */
 export function factorFor(
 	c: Classification,
 	answer: { verdict: "allow" | "deny"; suggestion?: SuggestionView },
 ): Factor {
-	if (answer.verdict === "deny") return "window";
-	return c.class === "critical" || answer.suggestion ? "fresh" : "window";
+	if (answer.verdict === "deny") return "none";
+	return c.class === "critical" || answer.suggestion ? "fresh" : "none";
 }
 
 // a name that holds a secret word (`DB_PASSWORD`, `GITHUB_TOKEN`, `MYSQL_PWD`), the sign and what follows. The part before the word is

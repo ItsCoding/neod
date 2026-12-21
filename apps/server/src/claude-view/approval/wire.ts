@@ -63,8 +63,6 @@ export interface ArmView {
 	expiresAt: number;
 	/** The Claude session the arm follows now, null while the pane runs none. */
 	claudeSession: string | null;
-	/** This sign-in's 10-minute send window, or null when it is closed. */
-	sendWindowUntil: number | null;
 	/** `down`: the machine's link is not carrying (dialogs appear in the terminal). */
 	socket: "ready" | "down";
 	/** Whether the plugin on the machine carries the decision hook: `outdated` means neo's plugin there is not the installed current one. */

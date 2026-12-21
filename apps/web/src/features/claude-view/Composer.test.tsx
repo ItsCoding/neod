@@ -11,7 +11,6 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Composer } from "./Composer";
 import { parseComposerInput } from "./composer-input";
-import { UnlockBar } from "./UnlockBar";
 import type { useClaudeSend } from "./useClaudeSend";
 
 afterEach(cleanup);
@@ -62,10 +61,6 @@ function fakeSend(
 	over: Partial<ReturnType<typeof useClaudeSend>> = {},
 ): ReturnType<typeof useClaudeSend> {
 	return {
-		armedUntil: Date.now() + 600_000,
-		refreshArmed: vi.fn(),
-		arm: vi.fn(async () => {}),
-		disarm: vi.fn(async () => {}),
 		send: vi.fn(async () => true),
 		stop: vi.fn(async () => true),
 		cancel: vi.fn(async () => {}),
@@ -130,24 +125,25 @@ describe("Composer, typing through the terminal", () => {
 });
 
 describe("Composer", () => {
-	it("is locked until unlocked, and says why", async () => {
-		const send = fakeSend({ armedUntil: null, blocked: "Unlock to send." });
+	it("is ready as soon as the session can be typed into: no unlock bar, no lock", () => {
+		const { container } = render(<Host send={fakeSend()} />);
+		const box = screen.getByRole("textbox", { name: "Message Claude Code" });
+		expect((box as HTMLTextAreaElement).disabled).toBe(false);
+		expect(screen.queryByText(/unlock/i)).toBeNull();
+		expect(screen.queryByRole("button", { name: /^Lock$/ })).toBeNull();
+		expect(container.querySelector(".cv-unlock")).toBeNull();
+	});
+
+	it("is off with the reason as its placeholder while the session cannot be typed into", () => {
+		const send = fakeSend({ blocked: "Waiting for the session." });
 		render(<Host send={send} />);
 		const box = screen.getByRole("textbox", { name: "Message Claude Code" });
 		expect((box as HTMLTextAreaElement).disabled).toBe(true);
-		expect(box.getAttribute("placeholder")).toBe("Unlock to send.");
+		expect(box.getAttribute("placeholder")).toBe("Waiting for the session.");
 		for (const chip of screen.getAllByRole("button", {
 			name: /^\/(compact)$/,
 		}))
 			expect((chip as HTMLButtonElement).disabled).toBe(true);
-		// the unlock bar is what offers the unlock
-		const onArm = vi.fn();
-		render(<UnlockBar armedUntil={null} onArm={onArm} onLock={() => {}} />);
-		await userEvent.click(
-			screen.getByRole("button", { name: "Unlock for 10 minutes" }),
-		);
-		expect(onArm).toHaveBeenCalled();
-		expect(screen.getByText("Sending is locked.")).toBeTruthy();
 	});
 
 	it("sends a prompt and a command, chips run their command", async () => {
@@ -281,56 +277,6 @@ describe("Composer", () => {
 	it("shows the last refusal", () => {
 		render(<Host send={fakeSend({ error: "Too many messages." })} />);
 		expect(screen.getByRole("alert").textContent).toBe("Too many messages.");
-	});
-});
-
-describe("UnlockBar", () => {
-	it("says how long the unlock lasts and locks again", async () => {
-		const onLock = vi.fn();
-		render(
-			<UnlockBar
-				armedUntil={Date.now() + 7 * 60_000 - 1_000}
-				onArm={() => {}}
-				onLock={onLock}
-			/>,
-		);
-		expect(screen.getByText("Unlocked, 7 min left")).toBeTruthy();
-		await userEvent.click(screen.getByRole("button", { name: "Lock" }));
-		expect(onLock).toHaveBeenCalled();
-	});
-});
-
-describe("UnlockBar when locked with messages waiting", () => {
-	it("offers to cancel what waits, without an unlock", async () => {
-		const onCancelWaiting = vi.fn();
-		render(
-			<UnlockBar
-				armedUntil={null}
-				waiting={2}
-				onArm={() => {}}
-				onLock={() => {}}
-				onCancelWaiting={onCancelWaiting}
-			/>,
-		);
-		expect(screen.getByText("Sending is locked.")).toBeTruthy();
-		await userEvent.click(
-			screen.getByRole("button", { name: "Cancel what waits (2)" }),
-		);
-		expect(onCancelWaiting).toHaveBeenCalled();
-	});
-	it("shows nothing to cancel when nothing waits", () => {
-		render(
-			<UnlockBar
-				armedUntil={null}
-				waiting={0}
-				onArm={() => {}}
-				onLock={() => {}}
-				onCancelWaiting={() => {}}
-			/>,
-		);
-		expect(
-			screen.queryByRole("button", { name: /Cancel what waits/ }),
-		).toBeNull();
 	});
 });
 

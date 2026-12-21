@@ -175,9 +175,6 @@ function terminalProcedure(
 		case "terminal.claude.history":
 		case "terminal.claude.full":
 		case "terminal.claude.image":
-		case "terminal.claude.arm":
-		case "terminal.claude.disarm":
-		case "terminal.claude.armed":
 		case "terminal.claude.send":
 		case "terminal.claude.cancel":
 		case "terminal.claude.commands":
@@ -236,9 +233,6 @@ export function terminalTargetOf(
 		case "terminal.claude.history":
 		case "terminal.claude.full":
 		case "terminal.claude.image":
-		case "terminal.claude.arm":
-		case "terminal.claude.disarm":
-		case "terminal.claude.armed":
 		case "terminal.claude.send":
 		case "terminal.claude.cancel":
 		case "terminal.claude.commands":
@@ -266,7 +260,6 @@ const SHELL_READS = new Set([
 	"terminal.claude.history",
 	"terminal.claude.full",
 	"terminal.claude.image",
-	"terminal.claude.armed",
 	"terminal.claude.commands",
 	"terminal.claude.peek",
 	"terminal.claude.approvals.watch",

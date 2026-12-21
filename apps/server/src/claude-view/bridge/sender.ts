@@ -1,5 +1,4 @@
 import { NeoError } from "@neo/shared";
-import type { ArmRegistry } from "./arm.js";
 import {
 	COMMAND_NAME,
 	commandVerdict,
@@ -22,10 +21,9 @@ import type { ReportedCommand } from "./protocol.js";
 
 // The send policy of the mod sender: one place that decides whether a prompt, a command or a Stop from the chat view may be queued.
 // The caller (the tRPC procedure) has already established the panel session, the access level and the target; this class knows the
-// unlock, the Claude session, the mod's presence and the rules of the text.
+// Claude session, the mod's presence and the rules of the text.
 
 export type SendRefusal =
-	| "not-armed"
 	| "no-claude"
 	| "mod-not-loaded"
 	| "mod-paused"
@@ -99,7 +97,6 @@ const MINUTE_MS = 60_000;
 
 export class ClaudeSender {
 	readonly #inbox: BridgeInbox;
-	readonly #arms: ArmRegistry;
 	readonly #now: () => number;
 	readonly #ownerCommands: () => string[];
 	readonly #sentAt = new Map<string, number[]>();
@@ -107,13 +104,11 @@ export class ClaudeSender {
 
 	constructor(deps: {
 		inbox: BridgeInbox;
-		arms: ArmRegistry;
 		now: () => number;
 		ownerCommands: () => string[];
 		tmux?: TmuxRoute;
 	}) {
 		this.#inbox = deps.inbox;
-		this.#arms = deps.arms;
 		this.#now = deps.now;
 		this.#ownerCommands = deps.ownerCommands;
 		this.#tmux = deps.tmux;
@@ -138,7 +133,7 @@ export class ClaudeSender {
 	}
 
 	/**
-	 * Checks in this order: armed, Claude session known, mod loaded, not paused, input valid, command allowed, rate, then queues.
+	 * Checks in this order: Claude session known, mod loaded, not paused, input valid, command allowed, rate, then queues.
 	 * Without a loaded mod a message takes the tmux route when one can type into the pane: the same checks run, except "mod loaded",
 	 * "not paused" and the ones that ask the mod (its command list, its busy state, the panel commands it cannot run).
 	 * `audit` is the caller's context (actor, ip, machine), kept with the message and handed back when it settles.
@@ -149,8 +144,6 @@ export class ClaudeSender {
 		input: SendInput,
 		audit: Record<string, unknown>,
 	): SendResult {
-		if (this.#arms.armedUntil(owner, to.terminalId) === null)
-			throw new ClaudeSendRefused("not-armed");
 		if (to.claudeSession === null) throw new ClaudeSendRefused("no-claude");
 		const key = this.#key({ ...to, claudeSession: to.claudeSession });
 		const viaTmux = this.#tmuxRouteOf({
@@ -249,7 +242,7 @@ export class ClaudeSender {
 		return { view, audit: facts };
 	}
 
-	/** A message of this sign-in that waits can be taken back, unlocked or not: taking something back is never dangerous. */
+	/** A message of this sign-in that waits can be taken back: taking something back is never dangerous. */
 	cancel(owner: string, to: SendTarget, sendId: string): SendView {
 		const view =
 			to.claudeSession === null
@@ -265,16 +258,6 @@ export class ClaudeSender {
 				"That message cannot be cancelled any more.",
 			);
 		return view;
-	}
-
-	/** Lock: the unlock ends and what waited for that owner is cancelled. Returns how many messages were cancelled. */
-	disarm(owner: string, to: SendTarget): number {
-		this.#arms.disarm(owner, to.terminalId);
-		if (to.claudeSession === null) return 0;
-		return this.#inbox.cancelWaiting(
-			this.#key({ ...to, claudeSession: to.claudeSession }),
-			owner,
-		);
 	}
 
 	/** The mod's list (the safe built-ins and the owner's names when it reported none), each with neo's verdict. */

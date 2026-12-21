@@ -18,12 +18,11 @@ import { StatusLine } from "./StatusLine";
 import { TeamStrip } from "./TeamStrip";
 import { ThreadSearch } from "./ThreadSearch";
 import { TodoStrip } from "./TodoStrip";
-import { UnlockBar } from "./UnlockBar";
 import { useClaudeSend } from "./useClaudeSend";
 import { useClaudeView } from "./useClaudeView";
 
 /**
- * The live thread of the Claude Code session in a terminal session, and the way to send into it (unlock, composer, what became of each message). `active` is whether it is in front: the
+ * The live thread of the Claude Code session in a terminal session, and the way to send into it (the composer, what became of each message). `active` is whether it is in front: the
  * subscription is open only then, and the thread starts again from a fresh snapshot when the view comes back.
  */
 export function ClaudeChatView({
@@ -41,12 +40,7 @@ export function ClaudeChatView({
 	const { state, error, historyError, loadOlder, loadingOlder, reconnecting } =
 		useClaudeView(terminalId, active);
 	const send = useClaudeSend(terminalId, state.status);
-	const approvals = useApprovals(
-		terminalId,
-		active,
-		sessionName,
-		send.refreshArmed,
-	);
+	const approvals = useApprovals(terminalId, active, sessionName);
 	const [draft, setDraft] = useState("");
 	// the search in the thread: open or not, and the row it shows
 	const [searching, setSearching] = useState(false);
@@ -190,17 +184,6 @@ export function ClaudeChatView({
 							onSwitchToTerminal={onShowTerminal}
 						/>
 					) : null}
-					<UnlockBar
-						armedUntil={send.armedUntil}
-						onArm={() => void send.arm()}
-						onLock={() => void send.disarm()}
-						waiting={
-							state.sends.filter(
-								(s) => s.state === "queued" || s.state === "held",
-							).length
-						}
-						onCancelWaiting={() => void send.disarm()}
-					/>
 					<Composer
 						sessionId={terminalId}
 						send={send}

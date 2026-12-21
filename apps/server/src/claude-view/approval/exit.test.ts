@@ -146,9 +146,7 @@ const questions = [
 ];
 
 const pending = () =>
-	approvals
-		.message(terminalId, "x")
-		.requests.filter((r) => r.state === "pending");
+	approvals.message(terminalId).requests.filter((r) => r.state === "pending");
 /** The id of the next pending card that is not one of `known`. */
 async function nextCard(known: string[] = []) {
 	await until(
@@ -228,13 +226,6 @@ beforeAll(async () => {
 			};
 		},
 		socketDir: join(home, "approve"),
-		sendWindow: {
-			isOpen: (o, t) => bridge.arms.armedUntil(o, t) !== null,
-			open: (o, t) => {
-				bridge.arms.arm(o, t);
-			},
-			until: (o, t) => bridge.arms.armedUntil(o, t),
-		},
 		sessionName: () => "build",
 		terminalEnded: () => false,
 		audit: (row) =>
@@ -314,7 +305,6 @@ beforeAll(async () => {
 		() => rmSync(home, { recursive: true, force: true }),
 	);
 	terminalId = (await caller.terminal.sessions.create({ target: "host" })).id;
-	await confirm();
 	await caller.terminal.claude.approvals.arm({ id: terminalId });
 	const sock = join(home, ".local/state/neo/claude/approve.sock");
 	await until(
@@ -600,13 +590,13 @@ describe.skipIf(!ready)("approvals end to end (fakes)", () => {
 	});
 
 	it("an unarmed session never reaches neo and the hook returns at once", async () => {
-		const before = approvals.message(terminalId, "x").requests.length;
+		const before = approvals.message(terminalId).requests.length;
 		const out = await runHook(bash("echo nobody", { session_id: OTHER })).out;
 		expect(out.code).toBe(0);
 		expect(out.stdout).toBe("");
 		expect(out.ms).toBeLessThan(500);
 		await sleep(200);
-		expect(approvals.message(terminalId, "x").requests.length).toBe(before);
+		expect(approvals.message(terminalId).requests.length).toBe(before);
 	});
 
 	it("the audit log of the whole run holds no command, path, answer, message or plan", async () => {

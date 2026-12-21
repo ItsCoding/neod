@@ -390,12 +390,12 @@ describe("factorFor", () => {
 			label: "x",
 			bypass: false,
 		} as const;
-		expect(factorFor(critical, { verdict: "deny" })).toBe("window");
-		expect(factorFor(ordinary, { verdict: "deny" })).toBe("window");
-		expect(factorFor(ordinary, { verdict: "allow" })).toBe("window");
+		expect(factorFor(critical, { verdict: "deny" })).toBe("none");
+		expect(factorFor(ordinary, { verdict: "deny" })).toBe("none");
+		expect(factorFor(ordinary, { verdict: "allow" })).toBe("none");
 		expect(factorFor(ordinary, { verdict: "allow", suggestion })).toBe("fresh");
 		expect(factorFor(critical, { verdict: "allow" })).toBe("fresh");
-		expect(factorFor(critical, { verdict: "deny", suggestion })).toBe("window");
+		expect(factorFor(critical, { verdict: "deny", suggestion })).toBe("none");
 	});
 });
 

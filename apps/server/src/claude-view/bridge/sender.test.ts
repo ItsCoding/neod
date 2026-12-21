@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ArmRegistry } from "./arm.js";
 import { CHECKED_CLAUDE_VERSIONS } from "./commands.js";
 import { BridgeInbox, type InboxKey } from "./inbox.js";
 import type { PollRequest } from "./protocol.js";
@@ -19,7 +18,6 @@ const TO: SendTarget = { target: "host", terminalId: T, claudeSession: A };
 
 let now: number;
 let inbox: BridgeInbox;
-let arms: ArmRegistry;
 let sender: ClaudeSender;
 let owner: string[];
 let n: number;
@@ -29,10 +27,8 @@ beforeEach(() => {
 	n = 0;
 	owner = [];
 	inbox = new BridgeInbox({ now: () => now });
-	arms = new ArmRegistry(() => now);
 	sender = new ClaudeSender({
 		inbox,
-		arms,
 		now: () => now,
 		ownerCommands: () => owner,
 	});
@@ -57,7 +53,6 @@ const send = (input: Unsent<SendInput>, to = TO, by = "login1") =>
 		machine: "host",
 	});
 const ready = () => {
-	arms.arm("login1", T);
 	poll();
 };
 const refusal = (fn: () => unknown): SendRefusal | undefined => {
@@ -71,17 +66,17 @@ const refusal = (fn: () => unknown): SendRefusal | undefined => {
 };
 
 describe("the order of the checks", () => {
-	it("refuses a send that is not armed, and accepts it once armed", () => {
+	it("needs no unlock: a session with a mod takes a send from any sign-in, at any time", () => {
 		poll();
-		expect(refusal(() => send({ kind: "prompt", text: "hi" }))).toBe(
-			"not-armed",
-		);
-		arms.arm("login1", T);
 		expect(send({ kind: "prompt", text: "hi" }).view.state).toBe("queued");
+		now += 3 * 3_600_000;
+		poll();
+		expect(
+			send({ kind: "prompt", text: "later" }, TO, "login2").view.state,
+		).toBe("queued");
 	});
 
 	it("refuses when no mod polls for the session, or it is paused, or Claude is not there", () => {
-		arms.arm("login1", T);
 		expect(
 			refusal(() =>
 				send({ kind: "prompt", text: "hi" }, { ...TO, claudeSession: null }),
@@ -107,7 +102,7 @@ describe("the order of the checks", () => {
 	});
 });
 
-describe("delivery and the unlock", () => {
+describe("delivery", () => {
 	it("the same clientId twice queues one message", () => {
 		ready();
 		const id = clientId();
@@ -119,37 +114,7 @@ describe("delivery and the unlock", () => {
 		expect(inbox.sends(K)).toHaveLength(1);
 	});
 
-	it("a message accepted while armed is still delivered after the arm ran out", () => {
-		ready();
-		const sent = send({ kind: "prompt", text: "later" });
-		now += 11 * 60_000;
-		const offered = poll();
-		expect(offered).toEqual([
-			{ id: sent.view.id, kind: "prompt", text: "later" },
-		]);
-		expect(refusal(() => send({ kind: "prompt", text: "new" }))).toBe(
-			"not-armed",
-		);
-	});
-
-	it("disarm cancels what waits, only that owner's", () => {
-		ready();
-		arms.arm("login2", T);
-		send({ kind: "prompt", text: "a" });
-		send({ kind: "prompt", text: "b" });
-		send({ kind: "prompt", text: "c" }, TO, "login2");
-		expect(sender.disarm("login1", TO)).toBe(2);
-		expect(inbox.sends(K).map((s) => s.state)).toEqual([
-			"cancelled",
-			"cancelled",
-			"queued",
-		]);
-		expect(arms.armedUntil("login1", T)).toBeNull();
-		expect(arms.armedUntil("login2", T)).not.toBeNull();
-		expect(sender.disarm("login1", { ...TO, claudeSession: null })).toBe(0);
-	});
-
-	it("cancel takes back a message that waits, with or without the unlock, only the sender's own", () => {
+	it("cancel takes back a message that waits, only the sender's own", () => {
 		ready();
 		const sent = send({ kind: "prompt", text: "a" });
 		expect(sender.cancel("login1", TO, sent.view.id).state).toBe("cancelled");
@@ -162,8 +127,6 @@ describe("delivery and the unlock", () => {
 		expect(() => sender.cancel("login2", TO, third.view.id)).toThrow(
 			/cannot be cancelled/i,
 		);
-		// the unlock ran out: taking something back is never dangerous
-		arms.disarm("login1", T);
 		expect(sender.cancel("login1", TO, third.view.id).state).toBe("cancelled");
 	});
 });
@@ -284,7 +247,6 @@ describe("what may be sent", () => {
 			"queue-full",
 		);
 		const other = { ...TO, terminalId: "klmnopqrst" };
-		arms.arm("login1", "klmnopqrst");
 		const B = "22222222-2222-4222-8222-222222222222";
 		inbox.poll("host", {
 			v: 1,
@@ -361,11 +323,9 @@ describe("the audit facts", () => {
 		});
 		const s = new ClaudeSender({
 			inbox: box,
-			arms,
 			now: () => now,
 			ownerCommands: () => [],
 		});
-		arms.arm("login1", T);
 		box.poll("host", {
 			v: 1,
 			session: A,
@@ -454,14 +414,9 @@ describe("the tmux route", () => {
 			claudeVersion: () => version,
 		};
 		sender.setTmux(route);
-		arms.arm("login1", T);
 	});
 
 	it("without the mod, a message takes the tmux route under the same checks", () => {
-		const unarmed = "login2";
-		expect(
-			refusal(() => send({ kind: "prompt", text: "hi" }, TO, unarmed)),
-		).toBe("not-armed");
 		expect(refusal(() => send({ kind: "prompt", text: "/x" }))).toBe("slash");
 		expect(refusal(() => send({ kind: "prompt", text: "!ls" }))).toBe("bang");
 		expect(refusal(() => send({ kind: "prompt", text: "  " }))).toBe("empty");
@@ -592,7 +547,6 @@ describe("the tmux route", () => {
 		inbox = new BridgeInbox({ now: () => now });
 		sender = new ClaudeSender({
 			inbox,
-			arms,
 			now: () => now,
 			ownerCommands: () => owner,
 		});

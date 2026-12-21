@@ -1798,14 +1798,6 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					hookEvents: (target, cb) =>
 						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
-					sendWindow: {
-						isOpen: (owner, id) =>
-							claudeBridge.arms.armedUntil(owner, id) !== null,
-						open: (owner, id) => {
-							claudeBridge.arms.arm(owner, id);
-						},
-						until: (owner, id) => claudeBridge.arms.armedUntil(owner, id),
-					},
 					sessionName: (id) => terminal.get(id)?.name,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);

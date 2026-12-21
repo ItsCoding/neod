@@ -30,10 +30,6 @@ vi.mock("@/lib/trpc", () => ({
 }));
 vi.mock("./useClaudeSend", () => ({
 	useClaudeSend: () => ({
-		armedUntil: null,
-		refreshArmed: () => {},
-		arm: async () => {},
-		disarm: async () => {},
 		send: async () => true,
 		stop: async () => true,
 		cancel: async () => {},

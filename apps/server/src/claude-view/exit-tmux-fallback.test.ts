@@ -182,7 +182,6 @@ async function makeRig() {
 		svc.stop();
 		db.$client.close();
 	});
-	bridge.arms.arm(OWNER, ID);
 	await until(() => svc.live("host", ID) !== null, 10_000, "the view follows");
 	const seen: ViewMessage[] = [];
 	const to = { target: "host", terminalId: ID, claudeSession: A };
@@ -324,7 +323,7 @@ describe("the tmux fallback, end to end over stubs", () => {
 		await rig.untilState(draft.id, ["submitted"], 20_000);
 	});
 
-	it("Stop: Escape only while busy, only unlocked", async () => {
+	it("Stop: Escape only while busy", async () => {
 		const rig = await makeRig();
 		const idle = rig.send({ kind: "stop" });
 		const refused = await rig.untilState(idle.id, ["refused"]);
@@ -336,12 +335,6 @@ describe("the tmux fallback, end to end over stubs", () => {
 		await sleep(400);
 		const busy = rig.send({ kind: "stop" });
 		await rig.untilState(busy.id, ["stopped"]);
-		expect(tmuxLog().filter((l) => l.includes("Escape"))).toHaveLength(1);
-
-		// an owner session that did not unlock the terminal is refused before anything is queued
-		expect(() => rig.send({ kind: "stop" }, "somebody-else")).toThrow(
-			ClaudeSendRefused,
-		);
 		expect(tmuxLog().filter((l) => l.includes("Escape"))).toHaveLength(1);
 	});
 
