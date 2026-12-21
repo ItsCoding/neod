@@ -162,6 +162,11 @@ export function removeNeo() {
 		"-c",
 		// The NEO-FLOWS-MARK chain names neo's uid (stage 70, installed by the release): a new install gets another uid after the userdel
 		// below, and verify.sh fails on the old rule. The uninstaller removes the chain; this cleanup does not run it.
-		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; rm -rf /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; userdel neo; getent group neo && groupdel neo; true",
+		// The same goes for the units that hold a socket or a process as neo (neo-flows-*, neo-drop-*): left running they keep the old
+		// uid, and after the userdel the new install's verify.sh finds the sockets owned by a uid that no longer is neo. The folders
+		// neo made in /run/neo-drop (files/, files-id/) are neo's by uid too: the new neo cannot make the file process's socket in a
+		// folder of the old uid. A real host does not meet this: the uninstaller stops these units before the account can go, and
+		// /run is empty at every boot.
+		"systemctl disable --now neo-flows-marks.service 2>/dev/null; /usr/local/lib/neo/flows/neo-flows-marks.sh remove 2>/dev/null; systemctl disable --now neo.service; systemctl disable --now neo-flows-ct.socket neo-flows-ctdump.socket neo-flows-pcap.socket neo-drop-public.socket neo-drop-public.service neo-drop-files.service 2>/dev/null; systemctl stop 'neo-flows-ct@*.service' 'neo-flows-ctdump@*.service' 'neo-flows-pcap@*.service' 2>/dev/null; rm -rf /run/neo-flows /run/neo-drop-public.sock /run/neo-drop/*; rm -rf /opt/neo /etc/neo /var/lib/neo /etc/systemd/system/neo.service /etc/systemd/system/neo.service.d /usr/local/bin/neo /usr/share/neo /root/neo-recovery-code.txt; systemctl daemon-reload; userdel neo; getent group neo && groupdel neo; true",
 	]);
 }
