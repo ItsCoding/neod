@@ -74,6 +74,24 @@ added again later.
 - If the box was offline, it could not, and the panel says so. Run `sudo neo box leave` on that computer later; it removes the
   two key files, and until then the panel's old key still opens the box.
 
+## Updating both boxes
+
+Both boxes run the same neod release. Whenever the panel connects to a box (after the panel was updated, or when the box comes
+back), it compares the two releases.
+
+- **The box is older.** The panel sends it the signed build it runs itself, the one it kept when you updated it in Settings >
+  Updates. The box's own root helper checks the signature with the keys that came with its release, exactly as it does for an
+  update of the panel, and installs it. The panel then waits up to 15 minutes for the box to answer with the new release. A
+  box has no panel and no health page: it counts as healthy when its agent answers with the new release. If it does not, the
+  box puts its old release back by itself.
+- **The box is newer** (you went back to an older release on the first box). If the box still has that release installed, it
+  goes back to it too. A release the box does not have is never sent; the panel says so, and you update the first box instead.
+- **It is tried once.** If an update does not work (a full disk, a failed install, a box that does not come back) the panel
+  tries once per release, then raises an item and shows the reason on the box's card with **Try again**.
+- **Machines keep running.** Updating a box does not stop its machines or restart libvirt, QEMU or its network.
+- **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
+  again from a signed release); the panel says so on the box's card.
+
 ## When a box is off
 
 The card and the line on Home say what is wrong, and the actions that need the box online are off with a reason.
@@ -84,7 +102,8 @@ The card and the line on Home say what is wrong, and the actions that need the b
   otherwise press its power button. When it answers again the card turns online by itself.
 - **Connecting.** The panel is opening the connection. It is not an error.
 - **Version mismatch.** The box runs another neod release than the first one. You can look at it and remove it; reboot and
-  shut down are off until the two match. Update the box with the installer of the first box's release.
+  shut down are off until the two match, and an action says "box-2 is being updated". The panel brings the box to its own
+  release by itself, see "Updating both boxes" below.
 - **Refused.** The box answered, but the panel does not trust it: its SSH host key changed, or the key the panel uses is
   gone. The card says why. Remove the box and add it again, after you have made sure the computer at that address is the one
   you set up.
