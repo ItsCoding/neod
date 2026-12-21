@@ -274,9 +274,9 @@ describe.skipIf(skipRealHost)(
 		function replacePending(name: string, text: string) {
 			const tmp = mkdtempSync(join(tmpdir(), "neo-pending-"));
 			writeFileSync(join(tmp, "f"), text);
-			execFileSync("docker", ["cp", join(tmp, "f"), `${container}:/tmp/f`]);
+			execFileSync("docker", ["cp", join(tmp, "f"), `${container}:/var/tmp/f`]);
 			sh(
-				`install -m 0600 -o neo -g neo /tmp/f ${PENDING}/${name} && rm -f /tmp/f`,
+				`install -m 0600 -o neo -g neo /var/tmp/f ${PENDING}/${name} && rm -f /var/tmp/f`,
 			);
 		}
 

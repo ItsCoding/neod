@@ -34,18 +34,18 @@ export function putPublicKey(
 		execFileSync("docker", [
 			"cp",
 			join(tmp, `${name}.pub`),
-			`${container}:/tmp/${name}.pub`,
+			`${container}:/var/tmp/${name}.pub`,
 		]);
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
 	sh(
-		`install -d -m 0755 -o root -g root ${dir} && install -m 0644 -o root -g root /tmp/${name}.pub ${dir}/${name}.pub && rm -f /tmp/${name}.pub`,
+		`install -d -m 0755 -o root -g root ${dir} && install -m 0644 -o root -g root /var/tmp/${name}.pub ${dir}/${name}.pub && rm -f /var/tmp/${name}.pub`,
 	);
 }
 
 export const removePublicKey = (dir: string, name: string): void => {
-	sh(`rm -f ${dir}/${name}.pub /tmp/${name}.pub`);
+	sh(`rm -f ${dir}/${name}.pub /var/tmp/${name}.pub`);
 };
 
 /**
