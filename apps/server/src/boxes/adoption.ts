@@ -188,7 +188,8 @@ export class AdoptionService {
 	cancel(id: string): void {
 		const a = this.d.store.adoption(id);
 		if (!a) throw new NeoError("NOT_FOUND", "There is no such setup");
-		if (a.state === "done") return;
+		// the keys of a stored box are the box's, whatever the offer says
+		if (a.state === "done" || this.d.store.get(id)) return;
 		deleteBoxKeys(this.d.secrets, id);
 		this.d.store.deleteAdoption(id);
 		this.wrongProofs.delete(id);
@@ -199,7 +200,12 @@ export class AdoptionService {
 	sweep(): void {
 		const now = this.d.clock();
 		for (const a of this.d.store.adoptions()) {
-			if (a.state === "done" || this.working.has(a.id)) continue;
+			if (
+				a.state === "done" ||
+				this.working.has(a.id) ||
+				this.d.store.get(a.id)
+			)
+				continue;
 			const ended = a.state === "failed" || a.expiresAt <= now;
 			if (ended) deleteBoxKeys(this.d.secrets, a.id);
 		}

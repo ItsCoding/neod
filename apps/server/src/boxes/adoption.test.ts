@@ -491,6 +491,30 @@ describe("cancel and sweep", () => {
 		expect(service.state(b.id)).toBe("done");
 	});
 
+	test("the keys of a stored box are kept even when its offer never got to done (a crash between the two writes)", async () => {
+		const { service, secrets, store, advance } = rig();
+		const a = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		store.insert({
+			id: a.id,
+			name: "box-2",
+			color: "teal",
+			address: "192.168.1.20",
+			port: 22,
+			hostKey: HOST_KEY,
+			machineId: MACHINE,
+			mac: null,
+			release: null,
+			terminalEnabled: true,
+			createdAt: 1,
+			lastSeenAt: null,
+		});
+		advance(ADOPTION_VALID_MS + 1);
+		service.sweep();
+		service.cancel(a.id);
+		expect(secrets.has(controlKeyName(a.id))).toBe(true);
+		expect(secrets.has(terminalKeyName(a.id))).toBe(true);
+	});
+
 	test("an offer that ran out loses its keys at the next sweep", async () => {
 		const { service, secrets, advance } = rig();
 		const a = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
