@@ -25,13 +25,27 @@ default (see `scripts/dev.mjs`); set `NEO_FEATURES` to change the list. Look at 
 
 ## Tests
 
-- `pnpm check`: Biome, `tsc -b`, the server test project, vitest (unit, contract) and the web tests. Run it before you commit.
-- `pnpm test`: vitest projects (`unit`, `contract`, `integration-real`). Single file: `pnpm exec vitest run <path>`.
-- Web tests read the built project references: run `pnpm exec tsc -b` before `pnpm --filter @neo/web test`.
-- e2e: `pnpm e2e '<spec>\.spec' --project=desktop` (and `--project=phone`). Never `pnpm e2e -- ...`.
-- `pnpm test:real`: starts the **dev target** (a privileged Debian 13 + systemd container, `install/dev-target/`, needs Docker) and runs
-  the real-host tests in it. The login user there is `NEO_DEV_TARGET_USER` (default `user`); personal settings go in the git-ignored
-  `install/dev-target/local.env`. The dev target is the only "real host" a test may touch.
+Full and larger runs happen in CI, not locally. Run single files (or one spec) for a quick loop while you work, push, and let
+GitHub Actions do the rest. Do not run `pnpm check`, `pnpm test`, `pnpm test:real` or a whole `pnpm e2e` on your machine.
+
+- Quick loops: `pnpm exec vitest run <path>`, `pnpm exec biome check <path>`, `pnpm exec tsc -b`,
+  `pnpm e2e '<spec>\.spec' --project=desktop` (and `--project=phone`; never `pnpm e2e -- ...`).
+  Web tests read the built project references: run `pnpm exec tsc -b` before `pnpm --filter @neo/web test <path>`.
+- CI (`.github/workflows/ci.yml`, every pull request and push to main): Biome, `tsc -b`, the server test types, unit and
+  contract tests, web tests, the state-lock script tests under bash 5. `pnpm check` is the same list for a machine that has to
+  run it all (when CI is down, say).
+- Real host and e2e (`.github/workflows/real-host.yml`): the release build, the real-host tests in the dev target
+  (`vitest run --project integration-real`, 12 shards) and all Playwright specs (desktop and phone). It runs on every pull request
+  that is not a draft and on every push to main. A **draft** pull request gets it when it carries the label `real-host` (then every
+  push to the branch runs it too); marking the pull request ready for review starts it as well. By hand: Actions > Real host and
+  e2e > Run workflow. Failed shards upload their logs as artifacts (`real-host-logs-N`, `e2e-results-*`).
+- `pnpm test:real` (local, to reproduce one real-host file): starts the **dev target** (a privileged Debian 13 + systemd container,
+  `install/dev-target/`, needs Docker) and runs the real-host tests in it. Pass one file:
+  `bash install/dev-target/up.sh`, then `NEO_DEV_TARGET=1 pnpm exec vitest run --project integration-real <file>`. The login user is
+  `NEO_DEV_TARGET_USER` (default `user`); personal settings go in the git-ignored `install/dev-target/local.env`. The dev target is
+  the only "real host" a test may touch. The real-host tests are written for an arm64 target without KVM (TCG).
+- Pushing: run `sh scripts/install-hooks.sh` once per clone. The pre-push hook refuses a push whose new commits match
+  `publish/personal-patterns.local.txt` (see `docs/contributing.md`).
 - Tests that assert changed copy are updated with the copy. Existing tests keep passing.
 
 ## Migrations
