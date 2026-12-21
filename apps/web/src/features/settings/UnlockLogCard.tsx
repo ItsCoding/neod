@@ -22,6 +22,7 @@ const RESULT: Record<
 	"already-open": { label: "Already open", kind: "outline" },
 	wrong: { label: "Wrong password", kind: "warn" },
 	busy: { label: "Busy", kind: "outline" },
+	"rate-limited": { label: "Too many tries", kind: "outline" },
 	error: { label: "Error", kind: "outline" },
 };
 

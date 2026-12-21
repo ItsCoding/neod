@@ -10,6 +10,7 @@ export const UnlockResult = z.enum([
 	"wrong",
 	"busy",
 	"already-open",
+	"rate-limited",
 	"error",
 ]);
 export type UnlockResult = z.infer<typeof UnlockResult>;
