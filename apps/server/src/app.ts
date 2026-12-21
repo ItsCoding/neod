@@ -237,7 +237,13 @@ import {
 } from "./notes/wiring.js";
 import { createNotify } from "./notify/wiring.js";
 import { createPanelPolicy, registerOriginSource } from "./panel-policy.js";
-import { rebootBlocker, rebootNotes } from "./preboot-host/guard.js";
+import {
+	REBOOT_NOTE,
+	rebootBlocker,
+	rebootBlockerFromStatus,
+	rebootNotes,
+} from "./preboot-host/guard.js";
+import { prebootLockoutCheck } from "./preboot-host/lockout.js";
 import { exposuresOf } from "./publishing/routes.js";
 import { Publishing } from "./publishing/service.js";
 import { healthStatus } from "./routers/health.js";
@@ -2279,8 +2285,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself)
 					...(deps.services?.statelock?.configured
 						? {
-								rebootGuard: () => rebootBlocker(),
-								rebootNotes: () => rebootNotes(),
+								// with the status service (mock host, and the real one too) the helper's facts decide; else the files
+								rebootGuard: () =>
+									deps.services?.preboot?.enabled
+										? rebootBlockerFromStatus(deps.services.preboot)
+										: rebootBlocker(),
+								rebootNotes: async () =>
+									deps.services?.preboot?.enabled
+										? [REBOOT_NOTE]
+										: rebootNotes(),
 							}
 						: {}),
 					onError: (what, error) => failed(what)(error),
@@ -2804,8 +2817,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => clearInterval(unlockTimer));
 		// What would lock the owner out after a reboot (ssh keys, sshd settings, the lock page's certificate): the helper checks it
 		// read-only, a minute after neo starts and every few hours; Home shows a warning for as long as it names a problem (review m8).
+		// A preboot host asks another question (the pinned image passes the check and an ssh key feeds it), from the helper's status.
+		const preboot = deps.services?.preboot;
 		const lockout = new LockoutWatch({
-			check: (args) => deps.host.helper.call("statelock.lockout.check", args),
+			check: preboot?.enabled
+				? prebootLockoutCheck(preboot)
+				: (args) => deps.host.helper.call("statelock.lockout.check", args),
+			...(preboot?.enabled ? { needsLogin: false } : {}),
 			login: () => process.env.NEO_LOGIN_USER || undefined,
 			addresses: async () =>
 				(
@@ -2819,6 +2837,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() => lockout.attention());
 		app.addHook("onReady", async () => lockout.start());
 		app.addHook("onClose", async () => lockout.stop());
+		if (preboot?.enabled) {
+			// Home: the incomplete unlock environment, the progress of an encryption pass, the recovery key that was not written down
+			attentionSources.push(() => preboot.attention());
+			app.addHook("onReady", async () => preboot.start());
+			app.addHook("onClose", async () => preboot.stop());
+		}
 		// The backup of the disk's LUKS header on the NAS: Home asks for one while a keyslot change left none, or the share holds none.
 		const headerWatch = new HeaderBackupWatch({
 			mount: async () =>

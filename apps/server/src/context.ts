@@ -82,6 +82,7 @@ import type { NetflowsService } from "./netflows/service.js";
 import type { NotesService } from "./notes/events.js";
 import type { NotifyService } from "./notify/service.js";
 import type { PanelPolicy } from "./panel-policy.js";
+import type { PrebootHost } from "./preboot-host/service.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
 import type { StackMounts } from "./stacks/mounts.js";
@@ -147,6 +148,8 @@ export interface AppServices {
 	apiTokens?: TokenService;
 	/** The unlock log of the encrypted state volume (migration 0054). Present when the host is built with the state lock configured; main.ts makes it. */
 	statelock?: UnlockLog;
+	/** Preboot disk encryption: the facts the root helper reads (Settings > Security, Home, the lockout watch). Present when the host is built for it; main.ts makes it. */
+	preboot?: PrebootHost;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;
 	/** Chunked ISO uploads; present with `machines`. */

@@ -22,6 +22,12 @@ import {
 	mockDrivesFlag,
 } from "./drives.js";
 import {
+	createMockPreboot,
+	type MockEncryptionMode,
+	type MockPreboot,
+	mockEncryptionMode,
+} from "./preboot.js";
+import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
 } from "./tailscale.js";
@@ -55,6 +61,8 @@ export interface MockHelperOptions {
 	mediaRoot?: string;
 	/** The file systems the mock can make (default: the `NEO_MOCK_DRIVES=ext4only` flag says ext4 only, else all three). */
 	driveFormats?: ("ext4" | "exfat" | "vfat")[];
+	/** Preboot disk encryption of the mock host (`preboot.status`). Default: the `NEO_MOCK_ENCRYPTION` flag of the environment, else none. */
+	encryption?: MockEncryptionMode;
 	/** Where `tailscale.routes.set` keeps the routes the NUC advertises (the mock Tailscale reports them). Default: a store of its own. */
 	tailscaleRoutes?: MockAdvertisedRoutes;
 }
@@ -415,6 +423,10 @@ export function createMockHelperHandle(
 		};
 	};
 	const apt = createMockApt(opts.apt ?? {}, now);
+	const preboot = createMockPreboot(
+		opts.encryption ?? mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION),
+		now,
+	);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
 	const firmwareLog: {
@@ -598,6 +610,9 @@ export function createMockHelperHandle(
 				op === "system.reboot"
 			)
 				return HELPER_OPS[op].result.parse(apt.call(op, checked.data)) as never;
+			if (op === "preboot.status") return preboot.status() as never;
+			if (op === "preboot.attempts") return preboot.attempts() as never;
+			if (op === "preboot.refresh") return preboot.refresh() as never;
 			// The mock host has no systemd to stop neo and no data to swap: the restore of neo in place stages and ends here.
 			if (op === "neo.self.restore") return { started: true } as never;
 			if (op.startsWith("neo.update."))

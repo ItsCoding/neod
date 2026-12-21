@@ -1,0 +1,253 @@
+import { AttentionItem, type EncryptionStatus } from "@neo/shared";
+import { describe, expect, test } from "vitest";
+import { prebootAttention } from "./attention.js";
+import { NOT_CONFIGURED, PrebootHost } from "./service.js";
+
+const UUID = "0f1e2d3c-4b5a-4968-8777-6655443322ff";
+const ok = (kernel: string) => ({
+	kernel,
+	ok: true,
+	missing: [],
+	builtAt: 1766300000000,
+});
+const bad = (kernel: string, missing: string[]) => ({
+	kernel,
+	ok: false,
+	missing,
+	builtAt: 1766300000000,
+});
+const status = (over: Partial<EncryptionStatus> = {}): EncryptionStatus => ({
+	...NOT_CONFIGURED,
+	configured: true,
+	layout: "fresh",
+	device: {
+		partUuid: UUID,
+		cipher: "aes-xts-plain64",
+		keySize: 512,
+		pbkdf: "argon2id",
+		sectorSize: 4096,
+		keyslots: [0, 1],
+	},
+	initramfs: [ok("6.12.1")],
+	pinnedKernel: "6.12.1",
+	recoveryKeyPresent: true,
+	sshLogins: 1,
+	tailscale: "host",
+	...over,
+});
+const ids = (s: EncryptionStatus | null) =>
+	prebootAttention(s).map((i) => i.id);
+
+describe("prebootAttention", () => {
+	test("nothing for a plain host, an unread status or a healthy encrypted host", () => {
+		expect(prebootAttention(null)).toEqual([]);
+		expect(prebootAttention(NOT_CONFIGURED)).toEqual([]);
+		expect(prebootAttention(status())).toEqual([]);
+	});
+
+	test("an incomplete unlock environment is an error that says do not reboot and names what is missing", () => {
+		const items = prebootAttention(
+			status({
+				initramfs: [
+					ok("6.12.1"),
+					bad("6.12.2", ["dropbear", "tls key", "nic driver", "x"]),
+				],
+				pinnedKernel: "6.12.2",
+			}),
+		);
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			id: "preboot-incomplete",
+			level: "error",
+		});
+		expect(items[0]?.title).toBe(
+			"The unlock environment is incomplete: do not reboot",
+		);
+		expect(items[0]?.detail).toContain("6.12.2");
+		expect(items[0]?.detail).toContain(
+			"dropbear; tls key; nic driver (+1 more)",
+		);
+		expect(items[0]?.detail).toContain("sudo neo-preboot refresh --now");
+	});
+
+	test("nothing assumed good: no pinned kernel, or none with a verdict, is the same error", () => {
+		expect(ids(status({ pinnedKernel: null }))).toEqual(["preboot-incomplete"]);
+		expect(ids(status({ pinnedKernel: "6.12.9" }))).toEqual([
+			"preboot-incomplete",
+		]);
+		expect(ids(status({ initramfs: [] }))).toEqual(["preboot-incomplete"]);
+	});
+
+	test("a pass shows its percent and the time left; paused and failed say so; done shows nothing", () => {
+		const re = (
+			state: "running" | "paused" | "done" | "failed",
+			done = 42,
+			eta: number | null = 1500,
+		) => ({
+			state,
+			bytesDone: done,
+			bytesTotal: 100,
+			rateBps: 1,
+			etaSeconds: eta,
+			at: 1,
+		});
+		const running = prebootAttention(status({ reencrypt: re("running") }));
+		expect(running[0]).toMatchObject({
+			id: "preboot-reencrypt",
+			level: "warn",
+		});
+		expect(running[0]?.title).toBe(
+			"Encrypting the system disk: 42 %, about 25 min left",
+		);
+		expect(
+			prebootAttention(status({ reencrypt: re("running", 42, null) }))[0]
+				?.title,
+		).toBe("Encrypting the system disk: 42 %");
+		expect(
+			prebootAttention(status({ reencrypt: re("paused") }))[0]?.title,
+		).toContain("paused at 42 %");
+		expect(
+			prebootAttention(status({ reencrypt: re("failed") }))[0],
+		).toMatchObject({
+			id: "preboot-reencrypt-failed",
+			level: "error",
+		});
+		expect(ids(status({ reencrypt: re("done") }))).toEqual([]);
+		// never 100 % while it still runs
+		expect(
+			prebootAttention(status({ reencrypt: re("running", 100, 0) }))[0]?.title,
+		).toContain("99 %");
+	});
+
+	test("the recovery key that was not written down yet asks for it, and the item never carries a key", () => {
+		const items = prebootAttention(status({ recoveryKeyUnseen: true }));
+		expect(items.map((i) => i.id)).toEqual(["preboot-recovery-key-unseen"]);
+		expect(items[0]?.title).toBe("Write down the recovery key");
+		expect(items[0]?.detail).toContain("sudo neo-unlock recovery-kit");
+	});
+
+	test("a broken config is one error and nothing else is said", () => {
+		const items = prebootAttention({
+			...NOT_CONFIGURED,
+			configured: true,
+			broken: "preboot.conf is not valid",
+		});
+		expect(items.map((i) => i.id)).toEqual(["preboot-config-broken"]);
+		expect(items[0]?.level).toBe("error");
+	});
+
+	test("every item passes the Home schema", () => {
+		const all = prebootAttention(
+			status({
+				pinnedKernel: null,
+				recoveryKeyUnseen: true,
+				reencrypt: {
+					state: "running",
+					bytesDone: 1,
+					bytesTotal: 3,
+					rateBps: 1,
+					etaSeconds: 90_000,
+					at: 1,
+				},
+			}),
+		);
+		expect(all).toHaveLength(3);
+		for (const i of all)
+			expect(AttentionItem.safeParse(i).success, i.id).toBe(true);
+	});
+});
+
+describe("PrebootHost", () => {
+	const make = (
+		over: { enabled?: boolean; answer?: unknown; now?: () => number } = {},
+	) => {
+		const calls: string[] = [];
+		const clock = { t: 1000 };
+		const host = new PrebootHost({
+			helper: {
+				call: (async (op: string) => {
+					calls.push(op);
+					if (over.answer instanceof Error) throw over.answer;
+					return over.answer ?? status();
+				}) as never,
+			},
+			enabled: over.enabled ?? true,
+			now: over.now ?? (() => clock.t),
+			log: { warn: () => {} },
+		});
+		return { host, calls, clock };
+	};
+
+	test("a host that is not encrypted is never asked and has no items", async () => {
+		const { host, calls } = make({ enabled: false });
+		expect(await host.status()).toEqual(NOT_CONFIGURED);
+		expect(host.attention()).toEqual([]);
+		host.start();
+		expect(calls).toEqual([]);
+	});
+
+	test("an answer is reused for ten seconds, a fresh read can be asked for, readers in flight share one call", async () => {
+		const { host, calls, clock } = make();
+		await Promise.all([host.status(), host.status()]);
+		expect(calls).toEqual(["preboot.status"]);
+		await host.status();
+		expect(calls).toHaveLength(1);
+		clock.t += 10_001;
+		await host.status();
+		expect(calls).toHaveLength(2);
+		await host.status({ fresh: true });
+		expect(calls).toHaveLength(3);
+	});
+
+	test("an answer that does not match the schema is an UNAVAILABLE error, and items come from the last good answer", async () => {
+		const good = make({ answer: status({ recoveryKeyUnseen: true }) });
+		await good.host.status();
+		expect(good.host.attention().map((i) => i.id)).toEqual([
+			"preboot-recovery-key-unseen",
+		]);
+		const bad = make({ answer: { configured: true, extra: 1 } });
+		await expect(bad.host.status()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		expect(bad.host.attention()).toEqual([]);
+		expect(bad.host.cached()).toBeNull();
+	});
+
+	test("attempts: the text of the helper, null when there is none, an error when the answer is not the shape", async () => {
+		expect(await make({ answer: { text: "{}" } }).host.attempts()).toBe("{}");
+		expect(await make({ answer: { text: null } }).host.attempts()).toBeNull();
+		await expect(
+			make({ answer: { nope: 1 } }).host.attempts(),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
+	test("start reads the status at once and again on the timer; stop ends the timer", async () => {
+		const timers: (() => void)[] = [];
+		const cleared: unknown[] = [];
+		const calls: string[] = [];
+		const host = new PrebootHost({
+			helper: {
+				call: (async (op: string) => {
+					calls.push(op);
+					return status();
+				}) as never,
+			},
+			enabled: true,
+			now: () => 1,
+			setRepeat: (fn) => {
+				timers.push(fn);
+				return timers.length;
+			},
+			clearRepeat: (t) => cleared.push(t),
+		});
+		host.start();
+		host.start();
+		await new Promise((r) => setTimeout(r, 5));
+		expect(calls).toEqual(["preboot.status"]);
+		timers[0]?.();
+		await new Promise((r) => setTimeout(r, 5));
+		expect(calls).toHaveLength(2);
+		host.stop();
+		expect(cleared).toEqual([1]);
+	});
+});

@@ -155,6 +155,13 @@ export {
 } from "./mock/netflows.js";
 export * from "./mock/netflows-packets.js";
 export {
+	createMockPreboot,
+	MOCK_ENCRYPTION_MODES,
+	type MockEncryptionMode,
+	type MockPreboot,
+	mockEncryptionMode,
+} from "./mock/preboot.js";
+export {
 	createMockRemote,
 	type MockRemote,
 	type MockRemoteOptions,

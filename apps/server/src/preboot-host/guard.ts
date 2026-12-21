@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { InitramfsCheck } from "@neo/shared";
+import {
+	type EncryptionStatus,
+	InitramfsCheck,
+	pinnedImageOk,
+} from "@neo/shared";
 import { z } from "zod";
 import { PB_CONF, PB_STATE } from "../preboot/paths.js";
 
@@ -62,8 +66,7 @@ export async function rebootBlocker(
 		if (pinned === "" || text === null) return REBOOT_INCOMPLETE;
 		const checks = z.array(InitramfsCheck).safeParse(JSON.parse(text));
 		if (!checks.success) return REBOOT_INCOMPLETE;
-		const mine = checks.data.find((c) => c.kernel === pinned);
-		return mine?.ok === true ? null : REBOOT_INCOMPLETE;
+		return pinnedImageOk(pinned, checks.data) ? null : REBOOT_INCOMPLETE;
 	} catch {
 		return REBOOT_INCOMPLETE;
 	}
@@ -74,4 +77,22 @@ export async function rebootNotes(
 	paths: Partial<GuardPaths> = {},
 ): Promise<string[]> {
 	return (await isPrebootHost(paths)) ? [REBOOT_NOTE] : [];
+}
+
+/**
+ * The same guard from the helper's status instead of the files: used where the status service is the source of truth (the mock host has
+ * no files). A status that cannot be read blocks: nothing is assumed good.
+ */
+export async function rebootBlockerFromStatus(host: {
+	status: (o?: { fresh?: boolean }) => Promise<EncryptionStatus>;
+}): Promise<string | null> {
+	let s: EncryptionStatus;
+	try {
+		s = await host.status({ fresh: true });
+	} catch {
+		return "The unlock environment could not be checked, so a reboot is not safe now. Try again in a minute, or run sudo neo-preboot check";
+	}
+	if (!s.configured) return null;
+	if (s.broken !== null) return REBOOT_INCOMPLETE;
+	return pinnedImageOk(s.pinnedKernel, s.initramfs) ? null : REBOOT_INCOMPLETE;
 }

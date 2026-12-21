@@ -24,6 +24,11 @@ export interface LockoutWatchDeps {
 	}) => Promise<LockoutCheckResult>;
 	/** The ssh login user (NEO_LOGIN_USER), or undefined when none is known. */
 	login: () => string | undefined;
+	/**
+	 * False on a preboot host: its check (the pinned unlock environment passes `neo-preboot check` and holds an ssh key) needs neither the
+	 * login user nor the addresses, so neither is asked for nor required. Default: true (the bind lock's check).
+	 */
+	needsLogin?: boolean;
 	/** The LAN and Tailscale addresses of this host (as far as there are any). */
 	addresses: () => Promise<string[]>;
 	log: { warn: (o: object, m: string) => void };
@@ -53,22 +58,27 @@ export class LockoutWatch {
 	run(): Promise<void> {
 		const next = this.running.then(async () => {
 			const login = this.d.login();
-			if (login === undefined || login === "") {
+			const needsLogin = this.d.needsLogin !== false;
+			if (needsLogin && (login === undefined || login === "")) {
 				this.problems = [
 					"no login user is known (NEO_LOGIN_USER in neo.env), so ssh while the host is locked cannot be checked",
 				];
 				return;
 			}
 			// What the helper's op accepts (the schema it validates with): anything else is not sent (review 4, m3).
-			if (!LockoutLogin.safeParse(login).success) {
+			if (needsLogin && !LockoutLogin.safeParse(login).success) {
 				this.problems = [
 					"the login user in neo.env (NEO_LOGIN_USER) is not a plain lower-case user name of at most 32 characters, so ssh while the host is locked cannot be checked here: run install/verify.sh on the host",
 				];
 				return;
 			}
 			try {
-				const addresses = (await this.d.addresses()).slice(0, 3);
-				this.problems = (await this.d.check({ login, addresses })).problems;
+				const addresses = needsLogin
+					? (await this.d.addresses()).slice(0, 3)
+					: [];
+				this.problems = (
+					await this.d.check({ login: login ?? "", addresses })
+				).problems;
 				this.failures = 0;
 			} catch {
 				this.failures++;

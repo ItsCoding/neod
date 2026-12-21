@@ -2,7 +2,13 @@ import { describe, expect, test } from "vitest";
 import {
 	EncryptionStatus,
 	InitramfsCheck,
+	PrebootAttemptsArgs,
+	PrebootAttemptsResult,
 	PrebootConfig,
+	PrebootRefreshArgs,
+	PrebootRefreshResult,
+	PrebootStatusArgs,
+	pinnedImageOk,
 	ReencryptProgress,
 } from "./preboot.js";
 
@@ -122,6 +128,8 @@ describe("EncryptionStatus", () => {
 			pinnedKernel: null,
 			recoveryKeyPresent: false,
 			recoveryKeyUnseen: false,
+			grubSavedEntry: null,
+			sshLogins: 0,
 			sshPort: 2222,
 			tailscale: "off",
 		};
@@ -142,7 +150,47 @@ describe("EncryptionStatus", () => {
 			initramfs: [{ kernel: "6.12.0", ok: true, missing: [], builtAt: 1 }],
 			pinnedKernel: "6.12.0",
 			recoveryKeyPresent: true,
+			grubSavedEntry: "gnulinux-advanced-0f1e>gnulinux-6.12.0-advanced-0f1e",
+			sshLogins: 2,
 		};
 		expect(EncryptionStatus.parse(on)).toEqual(on);
+	});
+});
+
+describe("pinnedImageOk", () => {
+	const checks = [
+		{ kernel: "6.12.1", ok: true },
+		{ kernel: "6.12.2", ok: false },
+	];
+	test("only a pinned kernel with an ok verdict counts; nothing is assumed good", () => {
+		expect(pinnedImageOk("6.12.1", checks)).toBe(true);
+		expect(pinnedImageOk("6.12.2", checks)).toBe(false);
+		expect(pinnedImageOk("6.12.3", checks)).toBe(false);
+		expect(pinnedImageOk(null, checks)).toBe(false);
+		expect(pinnedImageOk("", checks)).toBe(false);
+		expect(pinnedImageOk("6.12.1", [])).toBe(false);
+	});
+});
+
+describe("the preboot helper operations", () => {
+	test("take no argument and refuse extra ones", () => {
+		for (const schema of [
+			PrebootStatusArgs,
+			PrebootAttemptsArgs,
+			PrebootRefreshArgs,
+		])
+			expect(schema.safeParse({ path: "/etc/shadow" }).success).toBe(false);
+		expect(PrebootRefreshArgs.parse({})).toEqual({});
+	});
+	test("the answers are bounded", () => {
+		expect(
+			PrebootRefreshResult.safeParse({ ok: true, lines: Array(51).fill("x") })
+				.success,
+		).toBe(false);
+		expect(
+			PrebootRefreshResult.safeParse({ ok: true, lines: ["x".repeat(301)] })
+				.success,
+		).toBe(false);
+		expect(PrebootAttemptsResult.parse({ text: null })).toEqual({ text: null });
 	});
 });

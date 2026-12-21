@@ -3,7 +3,12 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHost, E2E_FLOWS, type HostSshIdentity } from "@neo/host";
+import {
+	createHost,
+	E2E_FLOWS,
+	type HostSshIdentity,
+	mockEncryptionMode,
+} from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
 import { createApp } from "./app.js";
@@ -31,7 +36,9 @@ import { SystemdRunner } from "./jobs/systemd-runner.js";
 import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
+import { PB_CONF } from "./preboot/paths.js";
 import { isEncryptedHost } from "./preboot-host/config.js";
+import { PrebootHost } from "./preboot-host/service.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
 import { folderFailureText } from "./startup-error.js";
 import { UNLOCK_CERT_PREPARE_MARKER } from "./statelock/config.js";
@@ -404,17 +411,28 @@ if (env.NEO_HOST === "real" && env.NEO_LOGIN_USER) {
 	});
 }
 let stateLockConfigError: string | null = null;
+// Preboot encryption: a preboot.conf (valid or not) on the real host; the mock host takes its mode from NEO_MOCK_ENCRYPTION (dev loop, e2e).
+const mockEncryption = mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION);
+const prebootEnabled =
+	env.NEO_HOST === "real" ? existsSync(PB_CONF) : mockEncryption !== "none";
+const preboot = new PrebootHost({
+	helper: host.helper,
+	enabled: prebootEnabled,
+	now,
+});
 // `configured` means "this host is encrypted": the bind lock, preboot encryption, or a config file of either that is there but broken.
 // Every consumer of the unlock log that treats a locked host differently (no reboot by itself, no plain NAS export, ...) reads it.
 const unlockLog = new UnlockLog({
 	db,
 	configured:
-		env.NEO_HOST === "real" &&
-		(await isEncryptedHost({
-			onError: (e) => {
-				stateLockConfigError = e.message;
-			},
-		})),
+		(env.NEO_HOST === "real" &&
+			(await isEncryptedHost({
+				onError: (e) => {
+					stateLockConfigError = e.message;
+				},
+			}))) ||
+		(env.NEO_HOST !== "real" && prebootEnabled),
+	...(prebootEnabled ? { readPrebootAttempts: () => preboot.attempts() } : {}),
 	certificatePrepared:
 		env.NEO_HOST === "real" && existsSync(UNLOCK_CERT_PREPARE_MARKER),
 	now,
@@ -441,7 +459,7 @@ const hasButton =
 const app = await createApp({
 	db,
 	powerButton: () => hasButton,
-	services: { statelock: unlockLog },
+	services: { statelock: unlockLog, preboot },
 	// What neo missed while it was down (and, with the state lock, while it was locked) runs once, two minutes after the start and a
 	// minute apart; the mock host (dev, e2e) does not wait.
 	catchUp: createCatchUpGate(

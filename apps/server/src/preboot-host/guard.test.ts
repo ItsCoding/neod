@@ -7,8 +7,10 @@ import {
 	REBOOT_INCOMPLETE,
 	REBOOT_NOTE,
 	rebootBlocker,
+	rebootBlockerFromStatus,
 	rebootNotes,
 } from "./guard.js";
+import { NOT_CONFIGURED } from "./service.js";
 
 let dir: string;
 beforeEach(async () => {
@@ -119,5 +121,44 @@ describe("rebootNotes", () => {
 		expect(await rebootNotes(await host({}))).toEqual([REBOOT_NOTE]);
 		expect(REBOOT_NOTE).toContain("waits for the password");
 		expect(REBOOT_NOTE).toContain("2222");
+	});
+});
+
+describe("rebootBlockerFromStatus", () => {
+	const ok = { kernel: "6.12.1", ok: true, missing: [], builtAt: 1 };
+	const st = (over: Record<string, unknown>) =>
+		({
+			status: async () => ({
+				...NOT_CONFIGURED,
+				configured: true,
+				pinnedKernel: "6.12.1",
+				initramfs: [ok],
+				...over,
+			}),
+		}) as never;
+
+	test("a plain host and a checked image pass; everything else blocks", async () => {
+		expect(
+			await rebootBlockerFromStatus({ status: async () => NOT_CONFIGURED }),
+		).toBeNull();
+		expect(await rebootBlockerFromStatus(st({}))).toBeNull();
+		expect(
+			await rebootBlockerFromStatus(st({ initramfs: [{ ...ok, ok: false }] })),
+		).toBe(REBOOT_INCOMPLETE);
+		expect(await rebootBlockerFromStatus(st({ pinnedKernel: null }))).toBe(
+			REBOOT_INCOMPLETE,
+		);
+		expect(await rebootBlockerFromStatus(st({ broken: "x" }))).toBe(
+			REBOOT_INCOMPLETE,
+		);
+	});
+	test("a status that cannot be read blocks, with its own words", async () => {
+		const why = await rebootBlockerFromStatus({
+			status: async () => {
+				throw new Error("helper down");
+			},
+		});
+		expect(why).toContain("could not be checked");
+		expect(why).not.toContain("helper down");
 	});
 });
