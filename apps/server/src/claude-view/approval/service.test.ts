@@ -9,11 +9,7 @@ import { PROBE_SCRIPT } from "../probe.js";
 import { MESSAGE_BYTES } from "../wire.js";
 import { ARM_SCRIPT } from "./arm-script.js";
 import { FakeTime } from "./fake-time.js";
-import {
-	type AnswerInput,
-	ApprovalService,
-	type SendWindowPort,
-} from "./service.js";
+import { type AnswerInput, ApprovalService } from "./service.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -165,18 +161,6 @@ async function setup(
 	} = {},
 ) {
 	const time = new FakeTime();
-	const window = new Map<string, number>();
-	const wkey = (o: string, t: string) => `${o}\n${t}`;
-	const sendWindow: SendWindowPort = {
-		isOpen: (o, t) => (window.get(wkey(o, t)) ?? 0) > time.now,
-		open: (o, t) => {
-			window.set(wkey(o, t), time.now + 600_000);
-		},
-		until: (o, t) => {
-			const until = window.get(wkey(o, t));
-			return until !== undefined && until > time.now ? until : null;
-		},
-	};
 	const armCalls: string[][] = [];
 	const pane: { id: string | null } = { id: A };
 	const run = vi.fn(async (o: RunScriptOptions) => {
@@ -234,7 +218,6 @@ async function setup(
 			};
 		},
 		socketDir: dir,
-		sendWindow,
 		sessionName: () => options.name ?? "build",
 		terminalEnded: () => false,
 		audit: (row) => audit.push(row),
@@ -256,7 +239,7 @@ async function setup(
 			cb({ at: 1, session: A, ...event } as SpoolEvent);
 	};
 	const pending = () =>
-		service.message(T1, "owner").requests.filter((r) => r.state === "pending");
+		service.message(T1).requests.filter((r) => r.state === "pending");
 	return {
 		service,
 		time,
@@ -266,7 +249,6 @@ async function setup(
 		acquired,
 		released,
 		emit,
-		sendWindow,
 		pending,
 		pane,
 		sent,
@@ -274,7 +256,6 @@ async function setup(
 	};
 }
 
-const OWNER = "owner";
 const input = (
 	over: Partial<AnswerInput> & { request: string },
 ): AnswerInput => ({
@@ -292,7 +273,7 @@ describe("ApprovalService", () => {
 		const r = request();
 		h.send(r);
 		await until(() => s.pending().length === 1);
-		const [view] = s.service.message(T1, OWNER).requests;
+		const [view] = s.service.message(T1).requests;
 		expect(view).toMatchObject({
 			id: r.id,
 			state: "pending",
@@ -322,10 +303,9 @@ describe("ApprovalService", () => {
 			},
 		});
 		expect(JSON.stringify(row)).not.toContain("npm test");
-		expect(s.service.message(T1, OWNER).arm).toMatchObject({
+		expect(s.service.message(T1).arm).toMatchObject({
 			scope: "all",
 			claudeSession: A,
-			sendWindowUntil: null,
 			socket: "ready",
 		});
 	});
@@ -423,51 +403,44 @@ describe("ApprovalService", () => {
 
 	it("a Bash allow spends a fresh confirmation and answers the hook", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const h = hook(s.path);
 		const r = request();
 		h.send(r);
 		await until(() => s.pending().length === 1);
 		const spent = spend();
-		expect(
-			s.service.answer(T1, OWNER, input({ request: r.id }), spent),
-		).toEqual({
+		expect(s.service.answer(T1, input({ request: r.id }), spent)).toEqual({
 			outcome: "delivered",
 		});
 		expect(spent).toHaveBeenCalledTimes(1);
 		await until(() => h.reply !== null);
 		expect(h.reply).toEqual({ v: 1, id: r.id, verdict: "allow" });
 		await until(() => h.ended);
-		expect(s.service.message(T1, OWNER).requests[0]).toMatchObject({
+		expect(s.service.message(T1).requests[0]).toMatchObject({
 			state: "answered",
 			answer: { verdict: "allow", always: "none", deviceLabel: "Phone" },
 		});
-		expect(s.service.message(T1, OWNER).answeredToolUses).toEqual([r.toolUse]);
+		expect(s.service.message(T1).answeredToolUses).toEqual([r.toolUse]);
 	});
 
-	it("an ordinary answer with the window open spends nothing; with it closed it spends one and reopens it", async () => {
+	it("an ordinary answer, and a deny, spend nothing at any time: the terminal's access is all they need", async () => {
 		const s = await setup();
 		const a = hook(s.path);
 		const first = readRequest();
 		a.send(first);
 		await until(() => s.pending().length === 1);
 		const open = spend();
-		s.sendWindow.open(OWNER, T1);
-		s.service.answer(T1, OWNER, input({ request: first.id }), open);
+		s.service.answer(T1, input({ request: first.id }), open);
 		expect(open).not.toHaveBeenCalled();
-		// the window ends
-		s.time.advance(600_001);
-		expect(s.sendWindow.isOpen(OWNER, T1)).toBe(false);
+		// hours later: still nothing to spend
+		s.time.advance(3 * 3_600_000);
 		const b = hook(s.path);
 		const second = readRequest();
 		b.send(second);
 		await until(() => s.pending().length === 1);
-		const closed = spend();
-		s.service.answer(T1, OWNER, input({ request: second.id }), closed);
-		expect(closed).toHaveBeenCalledTimes(1);
-		expect(s.sendWindow.isOpen(OWNER, T1)).toBe(true);
-		// a deny needs the window too, and never a fresh factor beyond that
-		s.time.advance(600_001);
+		const later = spend();
+		s.service.answer(T1, input({ request: second.id }), later);
+		expect(later).not.toHaveBeenCalled();
+		// a deny of a critical request needs nothing either
 		const c = hook(s.path);
 		const third = request();
 		c.send(third);
@@ -475,11 +448,10 @@ describe("ApprovalService", () => {
 		const deny = spend();
 		s.service.answer(
 			T1,
-			OWNER,
 			input({ request: third.id, verdict: "deny", message: "no" }),
 			deny,
 		);
-		expect(deny).toHaveBeenCalledTimes(1);
+		expect(deny).not.toHaveBeenCalled();
 		await until(() => c.reply !== null);
 		expect(c.reply).toEqual({
 			v: 1,
@@ -487,8 +459,6 @@ describe("ApprovalService", () => {
 			verdict: "deny",
 			message: "no",
 		});
-		// the window is per sign-in: another owner's window is not this one's
-		expect(s.sendWindow.isOpen("someone else", T1)).toBe(false);
 	});
 
 	it("a refused confirmation leaves the card pending and writes nothing to the hook", async () => {
@@ -498,7 +468,7 @@ describe("ApprovalService", () => {
 		h.send(r);
 		await until(() => s.pending().length === 1);
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: r.id }), () => {
+			s.service.answer(T1, input({ request: r.id }), () => {
 				throw new NeoError(
 					"FORBIDDEN",
 					"Confirm with your password and code first.",
@@ -514,7 +484,6 @@ describe("ApprovalService", () => {
 
 	it("Always sends only an offered index, and bypass only with confirmBypass after a fresh confirmation", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const rules = hook(s.path);
 		const r1 = request();
 		rules.send(r1);
@@ -527,20 +496,10 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 3);
 		// an index that is not offered
 		expect(() =>
-			s.service.answer(
-				T1,
-				OWNER,
-				input({ request: r1.id, alwaysIndex: 7 }),
-				spend(),
-			),
+			s.service.answer(T1, input({ request: r1.id, alwaysIndex: 7 }), spend()),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 		const spent = spend();
-		s.service.answer(
-			T1,
-			OWNER,
-			input({ request: r1.id, alwaysIndex: 0 }),
-			spent,
-		);
+		s.service.answer(T1, input({ request: r1.id, alwaysIndex: 0 }), spent);
 		expect(spent).toHaveBeenCalledTimes(1);
 		await until(() => rules.reply !== null);
 		expect(rules.reply).toEqual({
@@ -550,12 +509,7 @@ describe("ApprovalService", () => {
 			alwaysIndex: 0,
 		});
 		const spentMode = spend();
-		s.service.answer(
-			T1,
-			OWNER,
-			input({ request: r2.id, alwaysIndex: 1 }),
-			spentMode,
-		);
+		s.service.answer(T1, input({ request: r2.id, alwaysIndex: 1 }), spentMode);
 		await until(() => mode.reply !== null);
 		expect(mode.reply).toEqual({
 			v: 1,
@@ -566,7 +520,6 @@ describe("ApprovalService", () => {
 		const spentBypass = spend();
 		s.service.answer(
 			T1,
-			OWNER,
 			input({ request: r3.id, alwaysIndex: 2 }),
 			spentBypass,
 		);
@@ -586,7 +539,7 @@ describe("ApprovalService", () => {
 			"mode:bypassPermissions",
 		]);
 		expect(done[2]?.detail.reasons).toEqual(["bash", "always", "bypass"]);
-		// an ordinary read with an Always still takes its own confirmation, even with the window open
+		// an ordinary read with an Always still takes its own confirmation, at any time
 		const read = hook(s.path);
 		const r4 = readRequest({
 			suggestions: [
@@ -596,12 +549,7 @@ describe("ApprovalService", () => {
 		read.send(r4);
 		await until(() => s.pending().length === 1);
 		const spentRead = spend();
-		s.service.answer(
-			T1,
-			OWNER,
-			input({ request: r4.id, alwaysIndex: 0 }),
-			spentRead,
-		);
+		s.service.answer(T1, input({ request: r4.id, alwaysIndex: 0 }), spentRead);
 		expect(spentRead).toHaveBeenCalledTimes(1);
 		// Always goes only with Allow
 		const deny = hook(s.path);
@@ -611,7 +559,6 @@ describe("ApprovalService", () => {
 		expect(() =>
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: r5.id, verdict: "deny", alwaysIndex: 0 }),
 				spend(),
 			),
@@ -620,7 +567,6 @@ describe("ApprovalService", () => {
 
 	it("an answer for request A never reaches request B with the same tool and input", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const a = hook(s.path);
 		const b = hook(s.path);
 		const ra = request({ toolUse: "toolu_a" });
@@ -629,13 +575,13 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		b.send(rb);
 		await until(() => s.pending().length === 2);
-		s.service.answer(T1, OWNER, input({ request: ra.id }), spend());
+		s.service.answer(T1, input({ request: ra.id }), spend());
 		await until(() => a.reply !== null);
 		await sleep(50);
 		expect(b.raw).toBe("");
 		expect(s.pending().map((v) => v.id)).toEqual([rb.id]);
 		// and B's own answer carries B's id
-		s.service.answer(T1, OWNER, input({ request: rb.id }), spend());
+		s.service.answer(T1, input({ request: rb.id }), spend());
 		await until(() => b.reply !== null);
 		expect(b.reply).toMatchObject({ id: rb.id });
 	});
@@ -647,7 +593,7 @@ describe("ApprovalService", () => {
 		h.send(r);
 		await until(() => s.pending().length === 1);
 		expect(() =>
-			s.service.answer("klmnopqrst", OWNER, input({ request: r.id }), spend()),
+			s.service.answer("klmnopqrst", input({ request: r.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				code: "NOT_FOUND",
@@ -655,19 +601,13 @@ describe("ApprovalService", () => {
 			}),
 		);
 		expect(() =>
-			s.service.answer(
-				T1,
-				OWNER,
-				input({ request: "9-9-aaaaaaaaaaaa" }),
-				spend(),
-			),
+			s.service.answer(T1, input({ request: "9-9-aaaaaaaaaaaa" }), spend()),
 		).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
 		expect(s.pending()).toHaveLength(1);
 	});
 
 	it("question answers must name every question; form content must fit the schema", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const q = hook(s.path);
 		const rq = question();
 		q.send(rq);
@@ -675,7 +615,6 @@ describe("ApprovalService", () => {
 		const bad = (answers: Record<string, string> | undefined) => () =>
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: rq.id, ...(answers ? { answers } : {}) }),
 				spend(),
 			);
@@ -697,7 +636,6 @@ describe("ApprovalService", () => {
 		expect(() =>
 			s.service.answer(
 				T1,
-				OWNER,
 				input({
 					request: rq.id,
 					answers: { "Which database?": "SQLite", "Which?": "a, b" },
@@ -708,7 +646,6 @@ describe("ApprovalService", () => {
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 		s.service.answer(
 			T1,
-			OWNER,
 			input({
 				request: rq.id,
 				answers: { "Which database?": "my own words", "Which?": "a, b" },
@@ -730,7 +667,6 @@ describe("ApprovalService", () => {
 		expect(() =>
 			s.service.answer(
 				T1,
-				OWNER,
 				input({
 					request: rd.id,
 					verdict: "deny",
@@ -739,12 +675,7 @@ describe("ApprovalService", () => {
 				spend(),
 			),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
-		s.service.answer(
-			T1,
-			OWNER,
-			input({ request: rd.id, verdict: "deny" }),
-			spend(),
-		);
+		s.service.answer(T1, input({ request: rd.id, verdict: "deny" }), spend());
 		await until(() => d.reply !== null);
 		expect(d.reply).toEqual({ v: 1, id: rd.id, verdict: "deny" });
 
@@ -776,7 +707,6 @@ describe("ApprovalService", () => {
 			(content: Record<string, string | number | boolean> | undefined) => () =>
 				s.service.answer(
 					T1,
-					OWNER,
 					input({ request: rf.id, ...(content ? { content } : {}) }),
 					spend(),
 				);
@@ -822,7 +752,6 @@ describe("ApprovalService", () => {
 
 	it("a plan is approved once with no Always, and a form needs a fresh confirmation", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		// neo saw the session enter plan mode from default itself, so the plan is an ordinary tap
 		s.emit({ event: "PreToolUse", tool: "EnterPlanMode", mode: "default" });
 		s.emit({ event: "PostToolUse", tool: "EnterPlanMode", mode: "plan" });
@@ -837,15 +766,10 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		expect(s.pending()[0]?.suggestions).toEqual([]);
 		expect(() =>
-			s.service.answer(
-				T1,
-				OWNER,
-				input({ request: rp.id, alwaysIndex: 0 }),
-				spend(),
-			),
+			s.service.answer(T1, input({ request: rp.id, alwaysIndex: 0 }), spend()),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 		const none = spend();
-		s.service.answer(T1, OWNER, input({ request: rp.id }), none);
+		s.service.answer(T1, input({ request: rp.id }), none);
 		expect(none).not.toHaveBeenCalled();
 		await until(() => p.reply !== null);
 		expect(p.reply).toEqual({ v: 1, id: rp.id, verdict: "allow" });
@@ -862,14 +786,12 @@ describe("ApprovalService", () => {
 		expect(() =>
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: rk.id, message: "smaller steps" }),
 				spend(),
 			),
 		).toThrow(expect.objectContaining({ code: "INVALID" }));
 		s.service.answer(
 			T1,
-			OWNER,
 			input({ request: rk.id, verdict: "deny", message: "smaller steps" }),
 			spend(),
 		);
@@ -895,12 +817,7 @@ describe("ApprovalService", () => {
 		f.send(rf);
 		await until(() => s.pending().length === 1);
 		const spent = spend();
-		s.service.answer(
-			T1,
-			OWNER,
-			input({ request: rf.id, content: { a: "x" } }),
-			spent,
-		);
+		s.service.answer(T1, input({ request: rf.id, content: { a: "x" } }), spent);
 		expect(spent).toHaveBeenCalledTimes(1);
 	});
 
@@ -913,14 +830,14 @@ describe("ApprovalService", () => {
 		s.emit({ event: "PostToolUse", toolUse: "something-else" });
 		expect(s.pending()).toHaveLength(1);
 		s.emit({ event: "PostToolUse", toolUse: r.toolUse as string });
-		expect(s.service.message(T1, OWNER).requests[0]).toMatchObject({
+		expect(s.service.message(T1).requests[0]).toMatchObject({
 			state: "superseded",
 			endReason: "answered-elsewhere",
 		});
 		await until(() => h.ended);
 		expect(h.raw).toBe("");
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: r.id }), spend()),
+			s.service.answer(T1, input({ request: r.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
@@ -943,7 +860,7 @@ describe("ApprovalService", () => {
 			expect(s.pending()).toHaveLength(1);
 			s.emit({ event });
 			expect(
-				s.service.message(T1, OWNER).requests.find((v) => v.id === rx.id),
+				s.service.message(T1).requests.find((v) => v.id === rx.id),
 			).toMatchObject({
 				state: "superseded",
 				endReason: reason,
@@ -969,7 +886,7 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 2);
 		s.emit({ event: "Stop" });
 		const state = (id: unknown) =>
-			s.service.message(T1, OWNER).requests.find((v) => v.id === id)?.state;
+			s.service.message(T1).requests.find((v) => v.id === id)?.state;
 		expect(state(rm.id)).toBe("superseded");
 		expect(state(rs.id)).toBe("pending");
 		s.emit({ event: "StopFailure" });
@@ -981,7 +898,6 @@ describe("ApprovalService", () => {
 
 	it("a subagent's card closes when that subagent ends, and an answer to it says so", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const main = hook(s.path);
 		const rm = request();
 		main.send(rm);
@@ -993,7 +909,7 @@ describe("ApprovalService", () => {
 		other.send(ro);
 		await until(() => s.pending().length === 3);
 		const state = (id: unknown) =>
-			s.service.message(T1, OWNER).requests.find((v) => v.id === id);
+			s.service.message(T1).requests.find((v) => v.id === id);
 		// the end of another subagent changes nothing here
 		s.emit({ event: "SubagentStop", agent: "a1", at: 1_766_000_005 });
 		expect(state(rs.id)).toMatchObject({
@@ -1010,7 +926,7 @@ describe("ApprovalService", () => {
 		s.emit({ event: "SubagentStop", agent: "a2", at: 1_766_000_005 });
 		expect(s.service.hasPending("host", A)).toBe(false);
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: rs.id }), spend()),
+			s.service.answer(T1, input({ request: rs.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
@@ -1028,7 +944,7 @@ describe("ApprovalService", () => {
 		sub.send(rs);
 		await until(() => s.pending().length === 1);
 		const state = () =>
-			s.service.message(T1, OWNER).requests.find((v) => v.id === rs.id);
+			s.service.message(T1).requests.find((v) => v.id === rs.id);
 		// the spool line of that stop is read now
 		s.emit({ event: "SubagentStop", agent: "a1", at: 1_765_999_900 });
 		expect(state()?.state).toBe("pending");
@@ -1042,21 +958,18 @@ describe("ApprovalService", () => {
 
 	it("the sentences of a refused tap say what happened", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const a = hook(s.path);
 		const ra = request();
 		a.send(ra);
 		await until(() => s.pending().length === 1);
 		s.service.answer(
 			T1,
-			OWNER,
 			input({ request: ra.id, deviceLabel: "Phone" }),
 			spend(),
 		);
 		expect(() =>
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: ra.id, deviceLabel: "Laptop" }),
 				spend(),
 			),
@@ -1073,7 +986,7 @@ describe("ApprovalService", () => {
 		(sockets.at(-1) as Socket).destroy();
 		await until(() => s.pending().length === 0);
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: rb.id }), spend()),
+			s.service.answer(T1, input({ request: rb.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
@@ -1086,7 +999,7 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		s.time.advance(900_000 + 2_001);
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: rc.id }), spend()),
+			s.service.answer(T1, input({ request: rc.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
@@ -1102,14 +1015,14 @@ describe("ApprovalService", () => {
 		h.send(r);
 		await until(() => s.pending().length === 1);
 		await s.service.disarm(T1);
-		expect(s.service.message(T1, OWNER).requests[0]).toMatchObject({
+		expect(s.service.message(T1).requests[0]).toMatchObject({
 			state: "superseded",
 			endReason: "disarmed",
 		});
-		expect(s.service.message(T1, OWNER).arm).toBeNull();
+		expect(s.service.message(T1).arm).toBeNull();
 		await until(() => h.ended);
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: r.id }), spend()),
+			s.service.answer(T1, input({ request: r.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				message: "neod stopped asking for this session.",
@@ -1131,17 +1044,16 @@ describe("ApprovalService", () => {
 		s.pane.id = B;
 		await s.time.run(30_000);
 		expect(s.pending()).toHaveLength(0);
-		expect(s.service.message(T1, OWNER).requests[0]).toMatchObject({
+		expect(s.service.message(T1).requests[0]).toMatchObject({
 			state: "superseded",
 			endReason: "session-ended",
 		});
-		expect(s.service.message(T1, OWNER).arm?.claudeSession).toBe(B);
+		expect(s.service.message(T1).arm?.claudeSession).toBe(B);
 		await until(() => h.ended);
 	});
 
 	it("audit rows hold ids, enums and the HMAC only", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const secret = "rm -rf /work/demo/secret-folder --password=hunter2";
 		const h = hook(s.path);
 		const r = request({ input: { command: secret, description: "tidies up" } });
@@ -1149,7 +1061,6 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		s.service.answer(
 			T1,
-			OWNER,
 			input({
 				request: r.id,
 				verdict: "deny",
@@ -1163,7 +1074,6 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length === 1);
 		s.service.answer(
 			T1,
-			OWNER,
 			input({
 				request: rq.id,
 				answers: { "Which database?": "PrivateAnswerLabel", "Which?": "a" },
@@ -1206,25 +1116,23 @@ describe("ApprovalService", () => {
 		expect(expected).toMatch(/^[0-9a-f]{16}$/);
 		// another key gives another hash; no key leaves the hash out
 		const other = await setup({ key: Buffer.from("z".repeat(32)) });
-		other.sendWindow.open(OWNER, T1);
 		const oh = hook(other.path);
 		const orq = request({
 			input: { command: secret, description: "tidies up" },
 		});
 		oh.send(orq);
 		await until(() => other.pending().length === 1);
-		other.service.answer(T1, OWNER, input({ request: orq.id }), spend());
+		other.service.answer(T1, input({ request: orq.id }), spend());
 		const otherHash = other.audit.find((a) => a.action === "claude.approve")
 			?.detail.hash;
 		expect(otherHash).toMatch(/^[0-9a-f]{16}$/);
 		expect(otherHash).not.toBe(expected);
 		const bare = await setup({ key: undefined });
-		bare.sendWindow.open(OWNER, T1);
 		const bh = hook(bare.path);
 		const brq = request();
 		bh.send(brq);
 		await until(() => bare.pending().length === 1);
-		bare.service.answer(T1, OWNER, input({ request: brq.id }), spend());
+		bare.service.answer(T1, input({ request: brq.id }), spend());
 		expect(
 			bare.audit.find((a) => a.action === "claude.approve")?.detail,
 		).not.toHaveProperty("hash");
@@ -1251,25 +1159,24 @@ describe("ApprovalService", () => {
 		await until(() => s.pending().length >= 3);
 		for (const v of s.pending()) expect(v.display.type).toBe("write");
 		expect(
-			Buffer.byteLength(JSON.stringify(s.service.message(T1, OWNER))),
+			Buffer.byteLength(JSON.stringify(s.service.message(T1))),
 		).toBeLessThanOrEqual(MESSAGE_BYTES);
 		// answered ones stay for ten minutes: the message still fits
-		s.sendWindow.open(OWNER, T1);
 		for (const v of s.pending())
-			s.service.answer(T1, OWNER, input({ request: v.id }), spend());
+			s.service.answer(T1, input({ request: v.id }), spend());
 		for (let i = 0; i < 8; i++) {
 			const h = hook(s.path);
 			const r = big(10 + i);
 			h.send(r);
 			await until(() => s.pending().length === 1);
-			s.service.answer(T1, OWNER, input({ request: r.id }), spend());
+			s.service.answer(T1, input({ request: r.id }), spend());
 		}
 		const h = hook(s.path);
 		for (let i = 0; i < 3; i++) hook(s.path).send(big(30 + i));
 		h.send(big(40));
 		await until(() => s.pending().length >= 3);
 		expect(
-			Buffer.byteLength(JSON.stringify(s.service.message(T1, OWNER))),
+			Buffer.byteLength(JSON.stringify(s.service.message(T1))),
 		).toBeLessThanOrEqual(MESSAGE_BYTES);
 		expect(s.pending().length).toBeGreaterThanOrEqual(3);
 	});
@@ -1282,7 +1189,7 @@ describe("ApprovalService", () => {
 		expect(s.released).toEqual(["host"]);
 	});
 
-	it("tells the owner's view when the arm or the send window changes", async () => {
+	it("tells the owner's view when the arm changes", async () => {
 		const s = await setup();
 		const seen: number[] = [];
 		const off = s.service.onChange(T1, () => seen.push(1));
@@ -1297,7 +1204,6 @@ describe("ApprovalService", () => {
 
 	it("refuses a tap that comes after the 24 h end of the arm, even before the next tick closes the card", async () => {
 		const s = await setup();
-		s.sendWindow.open(OWNER, T1);
 		const h = hook(s.path);
 		const r = readRequest();
 		h.send(r);
@@ -1305,7 +1211,7 @@ describe("ApprovalService", () => {
 		// the time passes, no timer has run yet
 		s.time.now += 24 * 3_600_000 + 1_000;
 		expect(() =>
-			s.service.answer(T1, OWNER, input({ request: r.id }), spend()),
+			s.service.answer(T1, input({ request: r.id }), spend()),
 		).toThrow(
 			expect.objectContaining({
 				code: "CONFLICT",
@@ -1357,7 +1263,6 @@ describe("ApprovalService", () => {
 			const view = s.pending()[0];
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: p.id, verdict: "deny", message: "later" }),
 				spend(),
 			);
@@ -1412,7 +1317,6 @@ describe("ApprovalService", () => {
 			const view = s.pending()[0];
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: p.id, verdict: "deny", message: "later" }),
 				spend(),
 			);
@@ -1547,7 +1451,6 @@ describe("ApprovalService", () => {
 			await until(() => s.pending().length === 1);
 			s.service.answer(
 				T1,
-				OWNER,
 				input({ request: p.id, verdict: "deny", message: "no" }),
 				spend(),
 			);
@@ -1566,7 +1469,7 @@ describe("ApprovalService", () => {
 		s.emit({ event: "UserPromptSubmit", session: B });
 		expect(s.pending()).toHaveLength(1);
 		s.emit({ event: "UserPromptSubmit" });
-		expect(s.service.message(T1, OWNER).requests[0]).toMatchObject({
+		expect(s.service.message(T1).requests[0]).toMatchObject({
 			state: "superseded",
 			endReason: "answered-elsewhere",
 		});
@@ -1672,8 +1575,7 @@ describe("ApprovalService", () => {
 			const rb = request({ wait: 600 });
 			b.send(rb);
 			await until(() => s.sent.length === 2);
-			s.sendWindow.open(OWNER, T1);
-			s.service.answer(T1, OWNER, input({ request: rb.id }), spend());
+			s.service.answer(T1, input({ request: rb.id }), spend());
 			await s.time.run(600_000 - 120_000 - 1);
 			expect(s.sent).toHaveLength(2);
 			await s.time.run(2);

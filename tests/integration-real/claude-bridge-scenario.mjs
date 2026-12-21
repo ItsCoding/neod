@@ -7,13 +7,13 @@
 //                                                                 [--owner a,b: the owner's command list is set first]
 //   node claude-bridge-scenario.mjs link <terminal id> <db>      the link, the bridge forward, one viewer of the terminal session;
 //                                                                 reads one JSON command per line from stdin after `linked`:
-//                                                                 {"send": {kind, text|command|args, clientId}} {"arm": true}
+//                                                                 {"send": {kind, text|command|args, clientId}}
 //                                                                 {"stop": true} {"inspect": "<claude session id>"} {"end": true}
 //   node claude-bridge-scenario.mjs remove <db>                  removePlugin (and the machine's token), then pluginStatus
 //
 // Prints `CHECKPOINT <name>` and waits for a line on stdin there, `EVENT <json>` for every `sends` and `status` message the
-// viewer gets and for every answer to a command, and a last line `RESULT <json>`. The scenario arms in-process
-// (arms.arm("scenario", id)): the confirmation itself is covered by the router tests.
+// viewer gets and for every answer to a command, and a last line `RESULT <json>`. Sending needs no unlock: the
+// chat sends with the terminal's own access, which the router tests cover.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -224,10 +224,7 @@ if (step === "link") {
 			continue;
 		}
 		if (command.end) break;
-		if (command.arm) {
-			bridge.arms.arm("scenario", arg);
-			event({ at: Date.now(), answered: "arm" });
-		} else if (command.inspect) {
+		if (command.inspect) {
 			// ids and states of what the inbox holds for one Claude session, even one the chat has moved away from
 			event({
 				at: Date.now(),

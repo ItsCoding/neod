@@ -328,7 +328,6 @@ async function makeRig() {
 	};
 	handle.onChange(collect);
 	collect();
-	bridge.arms.arm("owner-login", T);
 
 	const send = async (
 		input:

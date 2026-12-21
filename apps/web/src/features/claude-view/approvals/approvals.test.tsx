@@ -219,7 +219,6 @@ const arm = (over: Partial<ArmView> = {}): ArmView => ({
 	armedAt: NOW,
 	expiresAt: NOW + 24 * 3_600_000,
 	claudeSession: "11111111-1111-4111-8111-111111111111",
-	sendWindowUntil: NOW + 600_000,
 	socket: "ready",
 	hook: "ready",
 	...over,
@@ -298,15 +297,14 @@ describe("ArmSwitch", () => {
 		expect(screen.getByText(/on until/).textContent).toContain(
 			"read-only tools",
 		);
-		expect(
-			screen.getByText("Sending allowed for 10 more minutes"),
-		).toBeTruthy();
+		// sending needs nothing of its own any more: no word about a window
+		expect(screen.queryByText(/Sending (allowed|is locked)/)).toBeNull();
 	});
 
 	it("says honestly when neo cannot see the dialogs", () => {
 		render(
 			<ArmSwitch
-				arm={arm({ socket: "down", hook: "outdated", sendWindowUntil: null })}
+				arm={arm({ socket: "down", hook: "outdated" })}
 				permissionMode="auto"
 				onArm={() => {}}
 				onDisarm={() => {}}
@@ -317,7 +315,6 @@ describe("ArmSwitch", () => {
 			screen.getByText(/plugin on this machine is out of date/),
 		).toBeTruthy();
 		expect(screen.getByText(/auto mode, so few dialogs/)).toBeTruthy();
-		expect(screen.getByText(/Sending is locked/)).toBeTruthy();
 	});
 
 	it("switches off", async () => {

@@ -4,6 +4,7 @@ import { createHost, type RunScriptOptions } from "@neo/host";
 import { CONFIRM_MESSAGE, TRANSPORT_REFUSED_MESSAGE } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { signIn } from "../../test/signin.js";
+import { PRESET, writePolicy } from "../access/policy.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { ARM_SCRIPT } from "../claude-view/approval/arm-script.js";
@@ -100,13 +101,6 @@ async function setup(withClaude = true) {
 		driverTarget: () => undefined,
 		link: { acquire: () => () => {}, transport: () => "socket" },
 		socketDir,
-		sendWindow: {
-			isOpen: (o, t) => bridge.arms.armedUntil(o, t) !== null,
-			open: (o, t) => {
-				bridge.arms.arm(o, t);
-			},
-			until: (o, t) => bridge.arms.armedUntil(o, t),
-		},
 		sessionName: () => "build",
 		terminalEnded: () => false,
 		audit: (row) => rows.push(row),
@@ -240,40 +234,25 @@ async function firstMessage(t: T, id: string): Promise<ApprovalsMessage> {
 }
 
 describe("terminal.claude.approvals", () => {
-	test("arm spends a confirmation after its checks and opens the send window", async () => {
+	test("arm needs no confirmation: the terminal's access is all it asks, after its checks", async () => {
 		const t = await setup();
 		const id = await hostSession(t);
-		// no confirmation: refused, nothing armed
-		await expect(
-			t.caller.terminal.claude.approvals.arm({ id }),
-		).rejects.toMatchObject({ code: "FORBIDDEN", message: CONFIRM_MESSAGE });
-		expect(t.approvals.message(id, t.ctx.session?.id ?? "").arm).toBeNull();
-		expect(t.bridge.arms.armedUntil(t.ctx.session?.id ?? "", id)).toBeNull();
-
-		// a probe without Claude fails first and keeps the confirmation
+		// a probe without Claude fails first
 		const none = await setup(false);
 		const noneId = await hostSession(none);
-		await none.confirm();
 		await expect(
 			none.caller.terminal.claude.approvals.arm({ id: noneId }),
 		).rejects.toMatchObject({ code: "CONFLICT" });
-		await expect(
-			none.caller.terminal.claude.approvals.arm({ id: noneId }),
-		).rejects.toMatchObject({ code: "CONFLICT" });
-		expect(none.approvals.message(noneId, "x").arm).toBeNull();
+		expect(none.approvals.message(noneId).arm).toBeNull();
 
-		// with the confirmation: armed, window open, audit row
-		await t.confirm();
+		// no confirmation was given: armed all the same, with an audit row
 		await t.caller.terminal.claude.approvals.arm({ id, scope: "read-only" });
-		const message = t.approvals.message(id, t.ctx.session?.id ?? "");
+		const message = t.approvals.message(id);
 		expect(message.arm).toMatchObject({
 			scope: "read-only",
 			claudeSession: A,
-			sendWindowUntil: T0 + 600_000,
 		});
-		expect(t.bridge.arms.armedUntil(t.ctx.session?.id ?? "", id)).toBe(
-			T0 + 600_000,
-		);
+		expect(message.arm).not.toHaveProperty("sendWindowUntil");
 		expect(
 			t.auditRows().filter((r) => r.action === "claude.approvals.arm"),
 		).toMatchObject([
@@ -282,10 +261,118 @@ describe("terminal.claude.approvals", () => {
 				detail: { machine: "host", claudeSession: A, scope: "read-only" },
 			},
 		]);
-		// the confirmation was spent
+	});
+
+	test("answers need what the terminal needs: an ordinary one nothing more, a critical one its own confirmation", async () => {
+		const t = await setup();
+		const id = await hostSession(t);
+		await t.caller.terminal.claude.approvals.arm({ id });
+		const read = hook(t.path);
+		await until(() => t.approvals.message(id).requests.length === 1);
+		// an ordinary Read, hours after switching on: no confirmation, no unlock
+		t.clock.now += 3 * 3_600_000;
 		await expect(
-			t.caller.terminal.claude.approvals.arm({ id }),
-		).rejects.toMatchObject({ message: CONFIRM_MESSAGE });
+			t.caller.terminal.claude.approvals.answer({
+				id,
+				request: read.id,
+				verdict: "allow",
+			}),
+		).resolves.toEqual({ outcome: "delivered" });
+		// a Bash command is critical by what it does: it asks for the fresh confirmation, and spends it
+		const bash = hook(t.path, {
+			tool: "Bash",
+			input: { command: "npm test" },
+		});
+		await until(() => t.approvals.message(id).requests.length === 2);
+		await expect(
+			t.caller.terminal.claude.approvals.answer({
+				id,
+				request: bash.id,
+				verdict: "allow",
+			}),
+		).rejects.toMatchObject({ code: "FORBIDDEN", message: CONFIRM_MESSAGE });
+		expect(bash.reply).toBeNull();
+		await t.confirm();
+		await expect(
+			t.caller.terminal.claude.approvals.answer({
+				id,
+				request: bash.id,
+				verdict: "allow",
+			}),
+		).resolves.toEqual({ outcome: "delivered" });
+	});
+
+	describe("the chat's dialog answers are judged like the terminal's own input", () => {
+		const policyWith = (level: "hidden" | "view" | "full") => {
+			const policy = structuredClone(PRESET);
+			policy.levels.hostTerminal.lan = level;
+			return policy;
+		};
+
+		test.each([["hidden"], ["view"]] as const)(
+			"terminal app %s on this network: arm, watch, answer and disarm are refused",
+			async (level) => {
+				const t = await setup();
+				const id = await hostSession(t);
+				await t.caller.terminal.claude.approvals.arm({ id });
+				const h = hook(t.path);
+				await until(() => t.approvals.message(id).requests.length === 1);
+				writePolicy(t.db, policyWith(level), "owner", T0);
+				const calls = [
+					() => t.caller.terminal.claude.approvals.arm({ id }),
+					() => t.caller.terminal.claude.approvals.disarm({ id }),
+					() =>
+						t.caller.terminal.claude.approvals.answer({
+							id,
+							request: h.id,
+							verdict: "allow",
+						}),
+					async () => {
+						const it = await t.caller.terminal.claude.approvals.watch({ id });
+						return it[Symbol.asyncIterator]().next();
+					},
+				];
+				for (const call of calls)
+					await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+				// nothing reached the hook, and the card still waits
+				expect(h.reply).toBeNull();
+				expect(t.approvals.message(id).requests[0]?.state).toBe("pending");
+			},
+		);
+
+		test("terminal app full: the same calls go through with no extra step", async () => {
+			const t = await setup();
+			const id = await hostSession(t);
+			writePolicy(t.db, policyWith("full"), "owner", T0);
+			await t.caller.terminal.claude.approvals.arm({ id });
+			const h = hook(t.path);
+			await until(() => t.approvals.message(id).requests.length === 1);
+			await expect(
+				t.caller.terminal.claude.approvals.answer({
+					id,
+					request: h.id,
+					verdict: "deny",
+				}),
+			).resolves.toEqual({ outcome: "delivered" });
+		});
+
+		test("the terminal's transport rule applies to every one of them", async () => {
+			const t = await setup();
+			const id = await hostSession(t);
+			t.ctx.forwardedProto = "http";
+			for (const call of [
+				() => t.caller.terminal.claude.approvals.arm({ id }),
+				() =>
+					t.caller.terminal.claude.approvals.answer({
+						id,
+						request: "1766000000-1-0123456789ab",
+						verdict: "allow",
+					}),
+			])
+				await expect(call()).rejects.toMatchObject({
+					message: TRANSPORT_REFUSED_MESSAGE,
+				});
+		});
 	});
 
 	test("an API token, an Assistant run and a refused transport cannot arm, watch, answer or disarm", async () => {
@@ -330,10 +417,9 @@ describe("terminal.claude.approvals", () => {
 	test("watch yields the pending card", async () => {
 		const t = await setup();
 		const id = await hostSession(t);
-		await t.confirm();
 		await t.caller.terminal.claude.approvals.arm({ id });
 		hook(t.path);
-		await until(() => t.approvals.message(id, "x").requests.length === 1);
+		await until(() => t.approvals.message(id).requests.length === 1);
 		const message = await firstMessage(t, id);
 		expect(message.type).toBe("approvals");
 		expect(message.arm).toMatchObject({ claudeSession: A });
@@ -345,10 +431,9 @@ describe("terminal.claude.approvals", () => {
 	test("a double tap from two devices: the second sees who answered", async () => {
 		const t = await setup();
 		const id = await hostSession(t);
-		await t.confirm();
 		await t.caller.terminal.claude.approvals.arm({ id });
 		const h = hook(t.path);
-		await until(() => t.approvals.message(id, "x").requests.length === 1);
+		await until(() => t.approvals.message(id).requests.length === 1);
 		await expect(
 			t.caller.terminal.claude.approvals.answer({
 				id,
@@ -377,10 +462,9 @@ describe("terminal.claude.approvals", () => {
 	test("the device in the audit row comes from the login session, and the label's hidden characters are made visible", async () => {
 		const t = await setup();
 		const id = await hostSession(t);
-		await t.confirm();
 		await t.caller.terminal.claude.approvals.arm({ id });
 		const h = hook(t.path);
-		await until(() => t.approvals.message(id, "x").requests.length === 1);
+		await until(() => t.approvals.message(id).requests.length === 1);
 		await t.caller.terminal.claude.approvals.answer({
 			id,
 			request: h.id,
@@ -392,7 +476,7 @@ describe("terminal.claude.approvals", () => {
 		expect(row?.detail.device).toMatch(/^[0-9a-f]{16}$/);
 		expect(row?.detail.device).not.toBe(DEVICE_1);
 		expect(JSON.stringify(t.serviceRows)).not.toContain(DEVICE_1);
-		expect(t.approvals.message(id, "x").requests[0]?.answer?.deviceLabel).toBe(
+		expect(t.approvals.message(id).requests[0]?.answer?.deviceLabel).toBe(
 			"Pho⟨U+202E⟩ne",
 		);
 	});
@@ -401,10 +485,9 @@ describe("terminal.claude.approvals", () => {
 		const t = await setup();
 		const x = await hostSession(t);
 		const y = await hostSession(t);
-		await t.confirm();
 		await t.caller.terminal.claude.approvals.arm({ id: x });
 		const h = hook(t.path);
-		await until(() => t.approvals.message(x, "o").requests.length === 1);
+		await until(() => t.approvals.message(x).requests.length === 1);
 		await expect(
 			t.caller.terminal.claude.approvals.answer({
 				id: y,
@@ -413,16 +496,15 @@ describe("terminal.claude.approvals", () => {
 			}),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 		expect(h.reply).toBeNull();
-		expect(t.approvals.message(x, "o").requests[0]?.state).toBe("pending");
+		expect(t.approvals.message(x).requests[0]?.state).toBe("pending");
 	});
 
 	test("disarm needs no confirmation", async () => {
 		const t = await setup();
 		const id = await hostSession(t);
-		await t.confirm();
 		await t.caller.terminal.claude.approvals.arm({ id });
 		await t.caller.terminal.claude.approvals.disarm({ id });
-		expect(t.approvals.message(id, "x").arm).toBeNull();
+		expect(t.approvals.message(id).arm).toBeNull();
 		expect(
 			t.auditRows().filter((r) => r.action === "claude.approvals.disarm"),
 		).toMatchObject([{ target: id, detail: { machine: "host" } }]);

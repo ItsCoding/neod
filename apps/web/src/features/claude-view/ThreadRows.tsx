@@ -13,21 +13,32 @@ export function Chip({ children }: { children: string }) {
 	return <span className="cv-chip">{children}</span>;
 }
 
-/** A background task or agent ended: one slim row; when it was an agent of this session, its work can be opened below. */
-function TaskNotice({
-	item,
-}: {
-	item: Extract<ThreadItem, { kind: "task-notice" }>;
-}) {
+type TaskNoticeItem = Extract<ThreadItem, { kind: "task-notice" }>;
+
+/** A task that ended well (or whose end says nothing else): it may be folded into a run of others. */
+function settled(item: TaskNoticeItem): boolean {
+	const status = item.status.trim().toLowerCase();
+	return status === "" || status === "completed";
+}
+
+/** A background task or agent ended: one muted line; when it was an agent of this session, its work can be opened below. */
+function TaskNotice({ item }: { item: TaskNoticeItem }) {
 	const api = useLaneApi();
 	const [shown, setShown] = useState(false);
 	const lane =
 		api && item.taskId && api.agents[item.taskId] ? item.taskId : undefined;
 	const Lane = api?.Lane;
+	const warn = !settled(item);
 	return (
 		<>
-			<div className="asst-sys">
-				<span>{`Background task ${item.status}: ${item.summary}`}</span>
+			<div className={`cv-notice${warn ? " is-warn" : ""}`}>
+				<span className="cv-notice-mark" aria-hidden="true">
+					{warn ? "!" : "✓"}
+				</span>
+				{warn ? <span className="cv-notice-status">{item.status}</span> : null}
+				<span className="cv-notice-text">
+					{item.summary || `Background task ${item.status || "finished"}`}
+				</span>
 				{lane ? (
 					<button
 						type="button"
@@ -57,6 +68,18 @@ export function ItemRow({
 	const api = useLaneApi();
 	switch (item.kind) {
 		case "user-message": {
+			// a record Claude Code marks as a task notification was not typed by the owner: a notice row, never a bubble
+			if (item.origin === "task-notification")
+				return (
+					<TaskNotice
+						item={{
+							...item,
+							kind: "task-notice",
+							status: "",
+							summary: "",
+						}}
+					/>
+				);
 			// a teammate's message: its name and colour (the wrapper's own, else the team member's of that name)
 			const sender =
 				item.origin === "teammate" || item.origin === "peer"
@@ -69,8 +92,6 @@ export function ItemRow({
 				: undefined;
 			const chips = [
 				item.origin === "queued" ? "queued" : null,
-				// a record Claude Code marks as a task notification whose text carries no tag: it was not typed by the owner
-				item.origin === "task-notification" ? "background task" : null,
 				item.from ? `from ${item.from}` : null,
 			].filter((chip): chip is string => chip !== null);
 			return (
@@ -164,12 +185,69 @@ function Row({ item, live }: { item: ThreadItem; live: boolean }) {
 	);
 }
 
+/** Two or more settled notices in a row (nothing between them) as one line that opens to the list. */
+function NoticeGroup({ items }: { items: TaskNoticeItem[] }) {
+	const [open, setOpen] = useState(false);
+	return (
+		<div className="cv-row">
+			<div className="cv-notice cv-notice-group">
+				<span className="cv-notice-mark" aria-hidden="true">
+					{open ? "▾" : "▸"}
+				</span>
+				<button
+					type="button"
+					className="cv-more cv-notice-text"
+					aria-expanded={open}
+					onClick={() => setOpen((value) => !value)}
+				>
+					{`${items.length} background tasks finished`}
+				</button>
+			</div>
+			{open
+				? items.map((item) => <TaskNotice key={item.id} item={item} />)
+				: null}
+		</div>
+	);
+}
+
+type Segment =
+	| { kind: "item"; item: ThreadItem }
+	| { kind: "group"; items: TaskNoticeItem[] };
+
+/** The items as rows: a run of settled task notices with nothing between them becomes one group; a failed one stands alone. */
+function segments(items: ThreadItem[]): Segment[] {
+	const out: Segment[] = [];
+	let run: TaskNoticeItem[] = [];
+	const flush = () => {
+		if (run.length === 1)
+			out.push({ kind: "item", item: run[0] as ThreadItem });
+		else if (run.length > 1) out.push({ kind: "group", items: run });
+		run = [];
+	};
+	for (const item of items) {
+		if (item.kind === "task-notice" && settled(item)) run.push(item);
+		else {
+			flush();
+			out.push({ kind: "item", item });
+		}
+	}
+	flush();
+	return out;
+}
+
 export function Rows({ items, live }: { items: ThreadItem[]; live: boolean }) {
 	return (
 		<>
-			{items.map((item) => (
-				<Row key={item.id} item={item} live={live} />
-			))}
+			{segments(items).map((segment) =>
+				segment.kind === "group" ? (
+					<NoticeGroup
+						key={`group:${(segment.items[0] as TaskNoticeItem).id}`}
+						items={segment.items}
+					/>
+				) : (
+					<Row key={segment.item.id} item={segment.item} live={live} />
+				),
+			)}
 		</>
 	);
 }

@@ -170,7 +170,7 @@ export const ClaudeReloadResult = z.object({
 });
 export type ClaudeReloadResult = z.infer<typeof ClaudeReloadResult>;
 
-// Sending from the chat view through the mod: the unlock (arm), a prompt, a command or a Stop, and the owner's list of plugin
+// Sending from the chat view through the mod: a prompt, a command or a Stop, and the owner's list of plugin
 // commands the chat may run. The target and the Claude session are never in an input: the server resolves them from the session id.
 
 /** A prompt (text up to 70,000 before sanitizing), a command (`/name args` already split) or a Stop. `clientId` is one per press. */
@@ -233,12 +233,6 @@ export const ClaudeCloseResult = z.object({
 	hint: z.string().optional(),
 });
 export type ClaudeCloseResult = z.infer<typeof ClaudeCloseResult>;
-
-/** Until when sending is unlocked for this sign-in and session (unix milliseconds), or null. */
-export const ClaudeArmState = z.object({
-	armedUntil: z.number().int().nullable(),
-});
-export type ClaudeArmState = z.infer<typeof ClaudeArmState>;
 
 export const ClaudeOwnerCommands = z.object({
 	commands: z.array(z.string().max(64)).max(50),

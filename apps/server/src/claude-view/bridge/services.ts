@@ -1,6 +1,5 @@
 import type { Db } from "../../db/open.js";
 import type { RunScript } from "../probe.js";
-import { ArmRegistry } from "./arm.js";
 import { writeSettledAudit } from "./audit.js";
 import { BridgeInbox } from "./inbox.js";
 import { ClaudeSender } from "./sender.js";
@@ -12,7 +11,6 @@ import { readOwnerCommands, verifyBridgeToken } from "./tokens.js";
 export interface ClaudeBridgeServices {
 	inbox: BridgeInbox;
 	sender: ClaudeSender;
-	arms: ArmRegistry;
 	setup: BridgeSetup;
 	server: BridgeServer;
 }
@@ -30,13 +28,10 @@ export function createClaudeBridge(deps: {
 		onSettled: (key, view, audit) =>
 			writeSettledAudit(deps.db, deps.now(), key, view, audit),
 	});
-	const arms = new ArmRegistry(deps.now);
 	return {
 		inbox,
-		arms,
 		sender: new ClaudeSender({
 			inbox,
-			arms,
 			now: deps.now,
 			ownerCommands: () => readOwnerCommands(deps.db),
 		}),
