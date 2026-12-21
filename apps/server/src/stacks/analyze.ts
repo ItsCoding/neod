@@ -71,6 +71,25 @@ export interface AnalyzeContext {
 	home?: HomeReport | null | undefined;
 	/** A home folder that is not there is an error (the deploy job: `create_host_path` is off) or a warning (the preview). */
 	strictHome?: boolean;
+	/**
+	 * The file helper did not answer, so no home folder is known (the deploy job): every path of the model in /home is refused,
+	 * the home itself and dot folders included (fail closed). Not set where no home report is made (the editor's check).
+	 */
+	homeDown?: boolean;
+}
+
+/** Errors for every host path of the model in /home when the home folder cannot be determined: nothing there is let through. */
+export function homeDownIssues(
+	model: ComposeModel,
+	dirs: { root: string; base: string },
+): ComposeIssue[] {
+	return homeRefsOf(model, dirs, "/home").map((ref) => ({
+		severity: "error",
+		code: "refused-path",
+		service: ref.service,
+		message: `${ref.what} ${ref.raw} is in a home folder, which cannot be looked at now (the file helper does not answer); try again when it is back`,
+		line: null,
+	}));
 }
 
 /**
@@ -97,7 +116,7 @@ export function homeIssues(
 		if (!verdict)
 			refuse(
 				"error",
-				"is in your home folder and was not looked at; deploy again from the panel",
+				"is in your home folder and was not looked at: a git stack's own compose file is read inside the deploy, after the look at your home folder, so add the folder as a panel mount instead (for any other stack, deploy again from the panel)",
 			);
 		else if (verdict.problem !== null)
 			refuse("error", `is not allowed: ${verdict.problem}`);
@@ -376,6 +395,7 @@ export function analyzeCompose(
 	);
 	if (ctx.home)
 		issues.push(...homeIssues(model, dirs, ctx.home, ctx.strictHome === true));
+	else if (ctx.homeDown) issues.push(...homeDownIssues(model, dirs));
 	if (ctx.composeFile)
 		issues.push(
 			...outsideReferences(

@@ -89,7 +89,7 @@ export function panelHomeVerdict(
 	const written = plainPath(source);
 	if (!home)
 		return written === "/home" || written.startsWith("/home/")
-			? `the panel mount ${source} is in a home folder, which cannot be looked at now; remove it`
+			? `the panel mount ${source} is in a home folder, which cannot be looked at now (the file helper does not answer); try again when it is back, or remove the mount`
 			: null;
 	if (homeClass(home.folder, written) === null) return null;
 	const verdict = home.verdicts[written];
