@@ -25,7 +25,7 @@ import { createVmBackupVerifyJob } from "../jobs/kinds/vm-backup-verify.js";
 import { createVmRestoreJob } from "../jobs/kinds/vm-restore.js";
 import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
 import { type JobImpl, JobService } from "../jobs/service.js";
-import { permissiveGuard } from "../machines/guard.js";
+import { type DiskGuard, permissiveGuard } from "../machines/guard.js";
 import { MachineService } from "../machines/service.js";
 import { StorageService } from "../storage/service.js";
 import { FakeRestic, IMAGE } from "./docker/mock-restic.js";
@@ -100,6 +100,8 @@ export async function makeRig(
 		 * mode-000 nodes, `NEO_DB` and `NEO_SECRET_KEY` point at them, and no deps are injected into the restic jobs.
 		 */
 		sandbox?: boolean;
+		/** The machines' disk guard (default: one that lets everything through). */
+		guard?: DiskGuard;
 	} = {},
 ): Promise<Rig> {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-backups-")));
@@ -202,7 +204,7 @@ export async function makeRig(
 		driver: vm,
 		db,
 		clock: () => now.value,
-		guard: permissiveGuard,
+		guard: opts.guard ?? permissiveGuard,
 		pollMs: 3_600_000,
 	});
 	await machines.start();

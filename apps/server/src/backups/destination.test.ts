@@ -1,5 +1,8 @@
 import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createDiskGuard } from "../machines/guard.js";
+import { FALLBACK_NOTE } from "./engine.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
 // Where the VM backups and exports go (review 5, I1; lead decision, spec section 5): never a stop because of the encryption.
@@ -176,22 +179,58 @@ describe("with a ready repository", () => {
 		expect(ids()).not.toContain("vm-backups-moved");
 	});
 
-	test("without room to stage the copy a host without the lock falls back to the folder, and Home says so", async () => {
+	// Owner decision 2026-12-21: a backup that does not fit the repository route is refused, never saved as a plain folder.
+	test("without room to stage the copy a host without the lock refuses the backup too, with the room needed and free, and writes no folder", async () => {
 		rig.world.stagingFree = 1;
-		const { id, view } = await backup();
-		expect(view.state).toBe("succeeded");
-		expect(rig.backups.get(id).format).toBe("folder");
-		await rig.backups.setSchedule(WIN, SCHEDULE, POLICY);
+		await expect(
+			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
+		).rejects.toThrow(
+			/needs about [\d.]+ GiB free in neod's staging folder.*; 0\.0 GiB are free/,
+		);
+		await expect(
+			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
+		).rejects.toThrow(/not saved unencrypted/);
+		expect(rig.backups.list()).toEqual([]);
+		expect(
+			existsSync(rig.stagingDir) ? readdirSync(rig.stagingDir) : [],
+		).toEqual([]);
+		expect(existsSync(join(rig.base, "mnt", "nas", "neo-backups", "vms"))).toBe(
+			false,
+		);
+	});
+
+	test("Home does not say that the next backup goes to the repository after an older plain copy, and the item stays until a backup succeeds", async () => {
+		// a row an earlier version left behind: saved as a plain folder for lack of room
+		rig.backups.store.insert({
+			id: "legacylegacy",
+			machineUuid: WIN_UUID,
+			machineName: WIN,
+			mount: "nas",
+			path: "neo-backups/vms/win11-desktop-6f1d1c52/20261105-033000",
+			format: "folder",
+			kind: "scheduled",
+			state: "succeeded",
+			startedAt: 1,
+			finishedAt: 2,
+			bytes: 1,
+			jobId: "legacyjobid1",
+			verifiedAt: null,
+			message: FALLBACK_NOTE,
+			consistent: null,
+			firmwareEncrypted: false,
+		});
+		await rig.backups.refreshDestination();
 		const item = rig.backups
 			.attention()
 			.find((i) => i.id === `backup-not-encrypted:${WIN_UUID}`);
 		expect(item?.title).toMatch(/was not encrypted/);
-		expect(item?.detail).toMatch(/room/);
+		expect(item?.detail).not.toMatch(/Free up room on this host; the next/);
+		expect(item?.detail).toMatch(/refused/);
 		expect(item?.href).toBe(`/backups/item/vm-${WIN_UUID}`);
-		// a later backup with room goes to the repository again and the item goes
-		rig.world.stagingFree = 2 ** 50;
+		// a later backup with room goes to the repository and the item goes
 		rig.now.value += 60_000;
-		await backup();
+		const { id } = await backup();
+		expect(rig.backups.get(id).format).toBe("restic");
 		expect(rig.backups.attention().map((i) => i.id)).not.toContain(
 			`backup-not-encrypted:${WIN_UUID}`,
 		);
@@ -224,7 +263,7 @@ describe("with the state lock configured", () => {
 	test("without room to stage the copy the backup is refused with the numbers, and nothing is left behind", async () => {
 		rig.world.stagingFree = 1;
 		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
-			/not enough free space on this host to stage the backup/,
+			/needs about [\d.]+ GiB free.*GiB are free/,
 		);
 		expect(rig.backups.list()).toEqual([]);
 		expect(
@@ -267,13 +306,20 @@ describe("a running machine whose staging folder shares the file system of the V
 	});
 	afterEach(() => shared.mockRestore());
 
-	test("room for the staged copies alone is not enough: a host without the lock falls back to the folder", async () => {
-		const { running, need } = await sizes();
+	test("room for the staged copies alone is not enough: the backup is refused with the room needed and free, never saved as a folder", async () => {
+		const { running, need, biggest } = await sizes();
 		expect(running).toBe(true);
 		rig.world.stagingFree = need + 1;
-		const { id, view } = await backup();
-		expect(view.state).toBe("succeeded");
-		expect(rig.backups.get(id).format).toBe("folder");
+		const gib = (n: number) => (n / 2 ** 30).toFixed(1);
+		await expect(
+			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
+		).rejects.toThrow(
+			`This backup needs about ${gib(need + biggest)} GiB free on the system disk for its two working copies`,
+		);
+		await expect(
+			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
+		).rejects.toThrow(`${gib(need + 1)} GiB are free`);
+		expect(rig.backups.list()).toEqual([]);
 	});
 
 	test("room for the staged copies and the pool copy of the largest disk goes to the repository", async () => {
@@ -291,15 +337,14 @@ describe("a running machine whose staging folder shares the file system of the V
 		check.mockRestore();
 	});
 
-	test("under the state lock it is refused, and the numbers include the pool copy", async () => {
+	test("under the state lock it is refused the same way", async () => {
 		rig.world.locked = true;
 		const { need, biggest } = await sizes();
 		rig.world.stagingFree = need + 1;
 		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
-			/not enough free space on this host to stage the backup/,
-		);
-		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
-			new RegExp(`${((need + biggest) / 2 ** 30).toFixed(1)} GB needed`),
+			new RegExp(
+				`needs about ${((need + biggest) / 2 ** 30).toFixed(1)} GiB free on the system disk`,
+			),
 		);
 		expect(rig.backups.list()).toEqual([]);
 	});
@@ -308,6 +353,65 @@ describe("a running machine whose staging folder shares the file system of the V
 		shared.mockResolvedValue(false);
 		const { need } = await sizes();
 		rig.world.stagingFree = need;
+		const { id, view } = await backup();
+		expect(view.state).toBe("succeeded");
+		expect(rig.backups.get(id).format).toBe("restic");
+	});
+});
+
+// The real pool guard (not the permissive one): the staging check counts Disk > VM reserve like the guard does, so a backup that
+// passes the one is not refused by the other once the job is half started.
+describe("with the real disk guard on a running machine whose staging folder shares the pool's file system", () => {
+	let need = 0;
+	let biggest = 0;
+	let reserve = 0;
+	const gib = (n: number) => (n / 2 ** 30).toFixed(1);
+
+	beforeEach(async () => {
+		const detail = await rig.vm.get(WIN);
+		const disks = detail?.disks ?? [];
+		need = disks.reduce((sum, d) => sum + d.allocationBytes, 0);
+		biggest = Math.max(...disks.map((d) => d.allocationBytes));
+		// Disk > VM reserve (10 %) is as large as the two working copies together
+		const capacity = 10 * (need + biggest);
+		reserve = need + biggest;
+		const pool = {
+			name: "neo-vms",
+			path: "/pool",
+			active: true,
+			capacityBytes: capacity,
+			allocationBytes: 0,
+			availableBytes: need + biggest + reserve,
+		};
+		rig.dispose();
+		rig = await makeRig({
+			restic: true,
+			guard: createDiskGuard({
+				driver: { pools: async () => [pool] },
+				reservePercent: () => 10,
+				deviceOf: () => 1,
+			}),
+		});
+	});
+
+	test("room for the copies without the reserve is refused before anything is copied, with the same numbers as the guard keeps", async () => {
+		rig.world.stagingFree = need + biggest + 1;
+		await expect(
+			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
+		).rejects.toThrow(
+			`needs about ${gib(need + biggest + reserve)} GiB free on the system disk`,
+		);
+		await expect(
+			rig.backups.run({ name: WIN, target: SCHEDULE.target }),
+		).rejects.toThrow(/Disk > VM reserve keeps free/);
+		expect(rig.backups.list()).toEqual([]);
+		expect(
+			existsSync(rig.stagingDir) ? readdirSync(rig.stagingDir) : [],
+		).toEqual([]);
+	});
+
+	test("room for the copies and the reserve passes the staging check and the guard, and the backup goes to the repository", async () => {
+		rig.world.stagingFree = need + biggest + reserve;
 		const { id, view } = await backup();
 		expect(view.state).toBe("succeeded");
 		expect(rig.backups.get(id).format).toBe("restic");

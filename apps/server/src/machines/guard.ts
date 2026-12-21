@@ -58,6 +58,11 @@ export interface DiskGuard {
 	 * counts as shared. A guard without it (the permissive one) says no.
 	 */
 	samePool?(dir: string): Promise<boolean>;
+	/**
+	 * The bytes of the VM pool's file system that Disk > VM reserve keeps free right now. A caller that adds up the room a job
+	 * needs on that file system adds this too, so that it agrees with `check`. A guard without it (the permissive one) keeps none.
+	 */
+	reserveBytes?(): Promise<number>;
 }
 
 /** Lets everything through (tests and the mock without a pool). */
@@ -352,6 +357,13 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			const vms = await pool("neo-vms");
 			const there = keyOf(dir);
 			return !vms.known || !there.known || vms.key === there.key;
+		},
+
+		async reserveBytes() {
+			const vms = await pool("neo-vms");
+			return Math.floor(
+				(vms.space.capacityBytes * opts.reservePercent()) / 100,
+			);
 		},
 
 		async headroom() {

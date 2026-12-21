@@ -240,6 +240,14 @@ describe("disk guard", () => {
 		expect(await unknown.guard.samePool?.("/var/lib/neo/staging")).toBe(true);
 	});
 
+	test("reserveBytes is the Disk > VM reserve of the pool, read at every call", async () => {
+		const { guard, state } = rig({ vms: { capacityBytes: 200 * GIB } });
+		expect(await guard.reserveBytes?.()).toBe(20 * GIB);
+		state.percent = 5;
+		expect(await guard.reserveBytes?.()).toBe(10 * GIB);
+		expect(await permissiveGuard.reserveBytes?.()).toBeUndefined();
+	});
+
 	test("the permissive guard says nothing is shared", async () => {
 		expect(await permissiveGuard.samePool?.("/var/lib/neo/staging")).toBe(
 			false,

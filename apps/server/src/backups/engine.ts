@@ -29,7 +29,6 @@ import type { StorageService } from "../storage/service.js";
 import {
 	clearMovedNotice,
 	decideDestination,
-	LOCK_REFUSAL,
 	lastKind,
 	movedNotice,
 	setLastKind,
@@ -113,7 +112,10 @@ const FS_DEADLINE_MS = 10_000;
 const FOLDER_JOB_MS = 60_000;
 const DELETE_JOB_MS = 10 * 60_000;
 
-/** Kept in the row of a backup that was saved as a plain folder although the repository was ready (Home shows it). */
+/**
+ * Kept in the row of a backup that an earlier version saved as a plain folder although the repository was ready (Home shows it
+ * while that is the newest backup). A backup that does not fit the repository route is refused now, never saved this way.
+ */
 export const FALLBACK_NOTE =
 	"Saved as a plain folder on the share, not in the encrypted repository: this host had no room to stage the copy.";
 const DEST_TTL_MS = 30_000;
@@ -396,9 +398,7 @@ export class BackupService {
 		// the plain folder, unless the state lock forbids it (see `destination`).
 		const dest = await this.refreshDestination();
 		if (dest.kind === "refused") throw new NeoError("UNAVAILABLE", dest.reason);
-		let restic = dest.kind === "repository" ? dest : null;
-		// Set when a host without the lock saved a plain folder because it had no room to stage the copy for the repository.
-		let fallbackNote: string | null = null;
+		const restic = dest.kind === "repository" ? dest : null;
 		const encryptFirmware =
 			input.encryptFirmware ?? settings.schedule?.encryptFirmware ?? false;
 		if (encryptFirmware && !this.deps.dataKey)
@@ -434,8 +434,8 @@ export class BackupService {
 		let machineDir: string | undefined;
 		if (restic) {
 			// The copy is staged on neo's own disk first (restic reads the staged folder), so that is where the room must be.
-			// Checked before anything is copied, so a refusal leaves no partial copy behind. A host without the state lock that
-			// has no room falls back to the plain folder (Home says so) instead of losing the backup; with the lock it is refused.
+			// Checked before anything is copied, so a refusal leaves no partial copy behind. Without room the backup is refused
+			// (owner decision 2026-12-21), on every host: it is never saved as an unencrypted plain folder instead.
 			const staging = this.deps.stagingDir ?? "/var/lib/neo/staging";
 			let free: number;
 			try {
@@ -453,17 +453,22 @@ export class BackupService {
 			stagedWithScratch =
 				scratch > 0 &&
 				(await machines.guard.samePool?.(staging).catch(() => true)) === true;
-			const staged = need + (stagedWithScratch ? scratch : 0);
-			if (free < staged) {
-				if (this.deps.stateLocked?.())
-					throw new NeoError(
-						"CONFLICT",
-						`There is not enough free space on this host to stage the backup: ${gb(staged)} GB needed${stagedWithScratch ? ` (${gb(need)} GB of copies and ${gb(scratch)} GB for the working copy of the largest disk)` : ""}, ${gb(free)} GB free. ${LOCK_REFUSAL}`,
-					);
-				restic = null;
-				stagedWithScratch = false;
-				fallbackNote = FALLBACK_NOTE;
-			}
+			// On the pool's disk the pool guard also keeps Disk > VM reserve free: counted here too, so that a backup that passes
+			// this check is not refused by the guard after it, and both say the same.
+			const reserve = stagedWithScratch
+				? await (machines.guard.reserveBytes?.() ?? Promise.resolve(0)).catch(
+						() => 0,
+					)
+				: 0;
+			const staged = need + (stagedWithScratch ? scratch + reserve : 0);
+			// Never an unencrypted copy in its place: a backup that does not fit the repository route is refused, before any copying.
+			if (free < staged)
+				throw new NeoError(
+					"CONFLICT",
+					stagedWithScratch
+						? `This backup needs about ${gb(staged)} GiB free on the system disk for its two working copies (${gb(need)} GiB for the staged copies, ${gb(scratch)} GiB for the working copy of the largest disk${reserve > 0 ? `, ${gb(reserve)} GiB that Disk > VM reserve keeps free` : ""}); ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`
+						: `This backup needs about ${gb(staged)} GiB free in neod's staging folder for its working copies; ${gb(free)} GiB are free. Free up space and try again: it is not saved unencrypted instead.`,
+				);
 		}
 		const target = restic
 			? { mount: restic.mount as MountName, folder: "" }
@@ -472,9 +477,7 @@ export class BackupService {
 			if (!target)
 				throw new NeoError(
 					"INVALID",
-					dest.kind === "repository"
-						? `There is not enough free space on this host to stage the backup for the repository (${gb(need)} GB needed), and no NAS share and folder is chosen for a plain copy (Settings > Backups)`
-						: "Choose a NAS share and folder for backups first (Settings > Backups)",
+					"Choose a NAS share and folder for backups first (Settings > Backups)",
 				);
 			const share = (await storage.list()).find(
 				(m) => m.spec.name === target.mount && !m.foreign,
@@ -532,8 +535,8 @@ export class BackupService {
 						throw new NeoError(
 							"CONFLICT",
 							stagedWithScratch
-								? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GB. ${error.message}`
-								: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GB. ${error.message}`,
+								? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
+								: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
 						);
 					throw error;
 				}
@@ -587,7 +590,7 @@ export class BackupService {
 				bytes: null,
 				jobId: job.id,
 				verifiedAt: null,
-				message: fallbackNote,
+				message: null,
 				consistent: null,
 				firmwareEncrypted: encryptFirmware,
 			});
@@ -1383,7 +1386,7 @@ export class BackupService {
 					id: `backup-not-encrypted:${machine.id}`,
 					level: "warn",
 					title: `The last backup of ${machine.name} was not encrypted`,
-					detail: `${FALLBACK_NOTE} Free up room on this host; the next backup goes to the repository.`,
+					detail: `${FALLBACK_NOTE} A backup is no longer saved this way: the next one goes to the repository when there is room, and is refused with the room it needs when there is not.`,
 					href: `/backups/item/${machineItemId(machine.id)}`,
 				});
 		}
