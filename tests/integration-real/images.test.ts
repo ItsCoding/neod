@@ -417,10 +417,41 @@ describe.skipIf(skipRealHost)(
 				innerDocker(["run", "--name", "neo-t-img-dangle", BUSYBOX, "true"]);
 				innerDocker(["commit", "neo-t-img-dangle"]);
 				innerDocker(["rm", "-f", "neo-t-img-dangle"]);
+				// The iCloud and Takeout worker images that the installs of earlier files of the shard built lose their tag to the next
+				// build and are dangling then, but a prune keeps them on purpose: they carry the worker label (neo.icloud.tag,
+				// neo.takeout.tag) or are named by IMAGE_ID of an installed release. Only the others are the test's business.
+				const pinned = run([
+					"bash",
+					"-c",
+					"cat /opt/neo/releases/*/app/*/IMAGE_ID 2>/dev/null; true",
+				])
+					.out.split("\n")
+					.map((id) => id.trim())
+					.filter(Boolean);
+				const isWorker = (id: string) =>
+					pinned.includes(id) ||
+					/"neo\.(icloud|takeout)\.tag"/.test(
+						run([
+							"docker",
+							"image",
+							"inspect",
+							"--format",
+							"{{json .Config.Labels}}",
+							id,
+						]).out,
+					);
 				const dangling = () =>
-					run(["docker", "images", "-q", "--filter", "dangling=true"])
+					run([
+						"docker",
+						"images",
+						"-q",
+						"--no-trunc",
+						"--filter",
+						"dangling=true",
+					])
 						.out.split("\n")
-						.filter(Boolean);
+						.filter(Boolean)
+						.filter((id) => !isWorker(id));
 				expect(dangling().length).toBeGreaterThan(0);
 				api.do("docker.images.prune", { all: false });
 				// what is left, with its labels and the containers that exist, for the message of a failure
@@ -452,8 +483,15 @@ describe.skipIf(skipRealHost)(
 						? ""
 						: [
 								...left.map((id) => {
-									const r = run(["docker", "image", "rm", id]);
-									return `rm ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+									const r = run([
+										"docker",
+										"image",
+										"inspect",
+										"--format",
+										"{{.Id}} labels={{json .Config.Labels}}",
+										id,
+									]);
+									return `labels ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
 								}),
 								...left.map((id) => {
 									const r = run([
@@ -465,6 +503,11 @@ describe.skipIf(skipRealHost)(
 										id,
 									]);
 									return `inspect ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+								}),
+								// last, because it removes the image
+								...left.map((id) => {
+									const r = run(["docker", "image", "rm", id]);
+									return `rm ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
 								}),
 								run(["docker", "info", "--format", "{{.DriverStatus}}"]).out,
 							].join("\n");
