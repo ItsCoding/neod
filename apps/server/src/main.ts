@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHost, E2E_FLOWS, type HostSshIdentity } from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
@@ -208,6 +209,21 @@ const Env = z.object({
 	// Mock host only, for the e2e specs: "localhost" makes the passkeys' RP ID `localhost` (the panel is opened as
 	// `http://localhost:<port>`). A real host ignores it, and anything but "localhost" reads as not set.
 	NEO_MOCK_PASSKEY_RP_ID: z.literal("localhost").optional().catch(undefined),
+	// Mock host only: "1" gives Settings > Updates a pretend GitHub with one signed build per channel and a pretend install
+	// (updates/mock-update.ts); NEO_MOCK_UPDATE_FAIL makes one step fail, NEO_MOCK_UPDATE_MS sets how long the install takes. A real
+	// host ignores all three.
+	NEO_MOCK_RELEASE_FEED: z.enum(["1"]).optional().catch(undefined),
+	NEO_MOCK_UPDATE_FAIL: z
+		.enum(["install", "health", "signature"])
+		.optional()
+		.catch(undefined),
+	NEO_MOCK_UPDATE_MS: z.coerce
+		.number()
+		.int()
+		.min(0)
+		.max(60000)
+		.optional()
+		.catch(undefined),
 	// Mock host only, for the e2e specs: NEO_MOCK_FLOWS (the scripted flows of the Network tab, only "e2e"), NEO_GEOIP_DIR and
 	// NEO_NETFLOWS_LEARNING_MS. A malformed value is read as not set, so it never stops neo.
 	...NetflowsTestEnv,
@@ -291,6 +307,37 @@ const host = createHost(
 			: {}),
 	},
 );
+// The mock host's pretend update path (a pretend GitHub, a pretend root check and a pretend install). It is loaded only here, only on
+// the mock host and only when asked for: a real host never imports it.
+const mockUpdate =
+	env.NEO_HOST === "mock" && env.NEO_MOCK_RELEASE_FEED === "1"
+		? await (async () => {
+				const { createMockUpdate } = await import("./updates/mock-update.js");
+				const { readRunningRelease, releaseRootOfModule } = await import(
+					"./updates/releases.js"
+				);
+				const base = join(tmpdir(), `neo-mock-update-${process.pid}`);
+				mkdirSync(join(base, "updates"), { recursive: true, mode: 0o700 });
+				const running = readRunningRelease(
+					releaseRootOfModule(),
+					JSON.parse(
+						readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+					).version,
+					fileURLToPath(
+						new URL("../drizzle/meta/_journal.json", import.meta.url),
+					),
+				);
+				const update = createMockUpdate({
+					clock: now,
+					running,
+					dir: join(base, "updates"),
+					rootDir: join(base, "root"),
+					fail: env.NEO_MOCK_UPDATE_FAIL,
+					installMs: env.NEO_MOCK_UPDATE_MS,
+				});
+				return { update, running, base };
+			})()
+		: undefined;
 const { features, unknown: unknownFeatures } = parseFeatureList(
 	env.NEO_FEATURES,
 );
@@ -404,7 +451,9 @@ const app = await createApp({
 		dataKey,
 		passkeyRpId: mockPasskeyRpId(env.NEO_HOST, env.NEO_MOCK_PASSKEY_RP_ID),
 	}),
-	host,
+	host: mockUpdate
+		? { ...host, helper: mockUpdate.update.helper(host.helper) }
+		: host,
 	// The mock host runs jobs in this process; the real one hands them to a runner that outlives a restart.
 	jobs:
 		env.NEO_HOST === "real"
@@ -475,7 +524,24 @@ const app = await createApp({
 	notes: { dir: env.NEO_NOTES_DIR },
 	assistant: { dir: env.NEO_ASSISTANT_DIR },
 	// Updating neo itself needs the root helper and the installer's folders: real host only.
-	neoUpdate: { enabled: env.NEO_HOST === "real" },
+	neoUpdate: mockUpdate
+		? {
+				enabled: true,
+				dir: join(mockUpdate.base, "updates"),
+				backupsDir: join(mockUpdate.base, "backups"),
+				rootDir: join(mockUpdate.base, "root"),
+				folders: {
+					releasesDir: join(mockUpdate.base, "releases"),
+					currentLink: join(mockUpdate.base, "current"),
+				},
+				running: mockUpdate.running,
+				freeBytes: async () => 2 ** 40,
+				keys: mockUpdate.update.keys,
+				keyInfo: mockUpdate.update.keyInfo,
+				highest: mockUpdate.update.highest,
+				feed: mockUpdate.update.feed,
+			}
+		: { enabled: env.NEO_HOST === "real" },
 	// The mock host sends no packet: its connectivity probes answer from the mock.
 	connectivity: { mock: env.NEO_HOST === "mock" },
 	// ... and so does its speed test: a fake run of ten seconds.
