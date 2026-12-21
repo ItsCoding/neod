@@ -33,6 +33,7 @@ import { HomeTargets } from "../../storage/home-targets.js";
 import { MOVE_ERROR_TEXT, readOld } from "../../storage/move-folder.js";
 import type { ItemsService } from "../items/service.js";
 import { wireBackupItems } from "../items/wiring.js";
+import { TakeoutStore } from "../takeout/store.js";
 import type { StackLook } from "./immich-stack.js";
 import type { StackOps } from "./move.js";
 import { accountDigest } from "./paths.js";
@@ -681,6 +682,31 @@ describe("cutting the one folder of an older account in two", () => {
 		);
 		put(nas("Archive", ".neo", "library.json"), '{"assets":{},"albums":{}}');
 		sameDisk = false;
+	});
+
+	it("refuses while a Google Photos location exists that still reads the one folder, and says why", async () => {
+		const takeout = new TakeoutStore(db, Date.now);
+		takeout.patch({
+			settings: {
+				source: { share: null, folder: "google" },
+				archive: { share: null, folder: "copy" },
+				archiveId: null,
+				immich: null,
+			},
+		});
+		const input = { part: "split", drive: driveTo, photos: photosTo } as const;
+		await expect(mover().preview(input)).rejects.toThrow(
+			/Google Photos still reads this folder/,
+		);
+		await expect(
+			mover().start({ how: "neod", confirmStack: false, ...input }),
+		).rejects.toThrow(/Google Photos still reads this folder/);
+		// nothing was started, and the account keeps its one folder
+		expect(jobs.activeParams("icloud.move")).toEqual([]);
+		expect(stored().legacy).not.toBeNull();
+		// without a Takeout the same cut is allowed
+		takeout.patch({ settings: null });
+		await expect(mover().preview(input)).resolves.toBeDefined();
 	});
 
 	it("gives each part its files, versions and lists, switches to separate folders, and keeps the old folder", async () => {

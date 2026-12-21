@@ -195,6 +195,7 @@ export function wireICloud(w: ICloudWiring): ICloudService {
 		journalRoot,
 		prepare: (target) => service.prepareTarget(target),
 		today: () => today(w.zone(), w.clock()),
+		takeoutReadsArchive: () => takeoutStore.settings() !== null,
 	});
 	return service;
 }

@@ -115,6 +115,11 @@ export interface MoverDeps {
 	prepare: (target: ICloudTarget) => Promise<void>;
 	/** `YYYYMMDD` of today in the host's zone. */
 	today: () => string;
+	/**
+	 * Google Photos has folders chosen: its report and repair read the iCloud archive of an account that keeps everything in one
+	 * folder, and cannot read the separate Drive and Photos folders yet. Absent: no Takeout.
+	 */
+	takeoutReadsArchive?: () => boolean;
 	/** The worker's build folder; the shipped one by default. */
 	context?: string;
 }
@@ -387,6 +392,12 @@ export class ICloudMover {
 			if (!settings.legacy)
 				throw wrong(
 					"This account has a folder for Drive and one for Photos already.",
+				);
+			// Takeout's report and repair read the one folder only (until the photo sources read the new ones): cutting it now would
+			// leave them with "no iCloud archive"
+			if (this.d.takeoutReadsArchive?.())
+				throw wrong(
+					"Google Photos still reads this folder: its report and repair cannot read separate Drive and Photos folders yet. Remove the Google Photos folders in Backups first, or wait until it can. Nothing was changed.",
 				);
 			const problem = targetsProblem({
 				drive: input.drive ?? null,
