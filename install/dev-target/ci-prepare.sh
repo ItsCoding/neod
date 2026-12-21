@@ -17,7 +17,7 @@ in_target() { docker exec "$container" "$@"; }
 echo "== runner"
 uname -a
 df -h / | tail -n 1
-echo "cgroup: $(stat -fc %T /sys/fs/cgroup)"
+echo "cgroup: $(stat -fc %T /sys/fs/cgroup 2>/dev/null || echo unknown)"
 echo "== target $container: $(in_target uname -m), systemd $(in_target systemctl is-system-running || true)"
 
 if in_target test -c /dev/kvm; then
@@ -36,7 +36,7 @@ else
 fi
 
 # The NFS tests skip themselves with a reason when the kernel has no nfsd; the runner's kernel may load it on request.
-if ! grep -qw nfsd /proc/filesystems 2>/dev/null; then
+if [ "$(uname -s)" = Linux ] && ! grep -qw nfsd /proc/filesystems 2>/dev/null; then
 	sudo modprobe nfsd 2>&1 | sed 's/^/modprobe nfsd: /' || true
 fi
 if in_target grep -qw nfsd /proc/filesystems; then echo "NFS: the kernel has nfsd and the NFS client"; else echo "NFS: no nfsd in this kernel, the NFS tests skip with that reason"; fi
