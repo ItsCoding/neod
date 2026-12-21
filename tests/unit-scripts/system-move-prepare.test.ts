@@ -20,10 +20,15 @@ afterEach(() => m?.cleanup());
 const plain = (extra: string[] = [], typed = [NEW_SERIAL]) =>
 	m.run(["prepare", "--from", OLD, "--to", NEW, "--plain", ...extra], typed);
 const ENC_TYPED = [NEW_SERIAL, "encrypt the new disk", PW, PW];
-const enc = (extra: string[] = [], typed = ENC_TYPED) =>
+const enc = (
+	extra: string[] = [],
+	typed = ENC_TYPED,
+	env: Record<string, string | undefined> = {},
+) =>
 	m.run(
 		["prepare", "--from", OLD, "--to", NEW, "--encrypted", ...extra],
 		typed,
+		env,
 	);
 const DESTROYING =
 	/^(sfdisk|mkfs|wipefs|cryptsetup (luks|open|close)|blkdiscard|dd |shred)/;
@@ -276,7 +281,8 @@ describe("prepare --encrypted", () => {
 	test("without cryptsetup it is refused before anything is written", () => {
 		m = moveHost();
 		rmSync(join(m.h.bin, "cryptsetup"));
-		const r = enc();
+		// no /usr/sbin: a CI runner has the real cryptsetup there
+		const r = enc([], ENC_TYPED, { PATH: `${m.h.bin}:/usr/bin:/bin` });
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("cryptsetup is not installed");
 		expect(noWrites()).toEqual([]);

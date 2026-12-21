@@ -209,7 +209,10 @@ describe("5: the tools", () => {
 		m = moveHost();
 		rmSync(join(m.h.bin, "mkfs.vfat"));
 		rmSync(join(m.h.bin, "smartctl"));
-		const r = check();
+		// no /usr/sbin: a CI runner has the real tools there
+		const r = m.run(["check", "--from", OLD, "--to", NEW, "--plain"], [], {
+			PATH: `${m.h.bin}:/usr/bin:/bin`,
+		});
 		expect(problems(r.stdout)).toContain("apt install dosfstools");
 		expect(problems(r.stdout)).toContain("apt install smartmontools");
 		expect(problems(r.stdout)).not.toContain("cryptsetup");
@@ -218,7 +221,9 @@ describe("5: the tools", () => {
 	test("encrypted without cryptsetup", () => {
 		m = moveHost();
 		rmSync(join(m.h.bin, "cryptsetup"));
-		const r = m.run(["check", "--from", OLD, "--to", NEW, "--encrypted"]);
+		const r = m.run(["check", "--from", OLD, "--to", NEW, "--encrypted"], [], {
+			PATH: `${m.h.bin}:/usr/bin:/bin`,
+		});
 		// move.sh refuses an encrypted command without cryptsetup before the checks run
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("cryptsetup is not installed");
