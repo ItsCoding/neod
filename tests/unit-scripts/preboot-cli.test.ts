@@ -22,6 +22,10 @@ import { TEST_BASH } from "./test-bash.js";
 const REPO = process.cwd();
 const CLI = join(REPO, "install/preboot/neo-preboot");
 const POST_UPDATE = join(REPO, "install/preboot/post-update/neo-preboot-check");
+const KERNEL_HOOK = join(
+	REPO,
+	"install/preboot/post-kernel/zzz-neo-preboot-pin",
+);
 const STUB = join(REPO, "tests/unit-scripts/bin/preboot/stub");
 const UUID = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 const ED = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample user@neo-host";
@@ -698,6 +702,92 @@ describe("the post-update hook", () => {
 	});
 });
 
+// a kernel update as apt runs it: the image is built and checked (post-update hook) before update-grub writes the entry
+const GRUB_WITH = (...versions: string[]) =>
+	`submenu 'x' --id 'gnulinux-advanced-6f365f67-aaaa' {\n${versions
+		.map(
+			(v) =>
+				` menuentry '${v}' --id 'gnulinux-${v}-advanced-6f365f67-aaaa' {\n }\n`,
+		)
+		.join("")}}\n`;
+
+function newKernel(version: string, files: string): void {
+	h.put(`boot/initrd.img-${version}`, "image\n");
+	h.put(`boot/vmlinuz-${version}`, "kernel\n");
+	h.fx(`lsinitramfs-initrd.img-${version}`, files);
+}
+
+describe("the kernel hook (runs after update-grub)", () => {
+	const kernelHook = () =>
+		h.run(
+			["6.12.2", "/boot/vmlinuz-6.12.2"],
+			{ NEO_PREBOOT_BIN: CLI },
+			KERNEL_HOOK,
+		);
+
+	test("is dormant on a host without preboot.conf", () => {
+		h = new Host();
+		const r = kernelHook();
+		expect(r.status).toBe(0);
+		expect(h.calls()).toEqual([]);
+	});
+
+	test("pins the new kernel once update-grub has written its entry (check, pin without an entry, grub.cfg written, pin again)", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["pin"]);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		newKernel("6.12.2", listing());
+		// the initramfs hook: checks the image, pins, but grub.cfg has no entry for 6.12.2 yet
+		expect(
+			h.run(
+				["6.12.2", "/boot/initrd.img-6.12.2"],
+				{ NEO_PREBOOT_BIN: CLI },
+				POST_UPDATE,
+			).status,
+		).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		// update-grub runs, then the kernel hook
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2"));
+		const r = kernelHook();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.2");
+		expect(
+			h
+				.calls()
+				.filter((c) => c.startsWith("grub-set-default"))
+				.pop(),
+		).toBe(
+			"grub-set-default gnulinux-advanced-6f365f67-aaaa>gnulinux-6.12.2-advanced-6f365f67-aaaa",
+		);
+	});
+
+	test("never pins a new kernel whose image failed the check, and still succeeds", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["pin"]);
+		newKernel("6.12.2", listing(["neo-preboot/preboot/main.js"]));
+		h.run(
+			["6.12.2", "/boot/initrd.img-6.12.2"],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2"));
+		const r = kernelHook();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+	});
+
+	test("after a kernel was removed, the default moves to a kernel that is still there", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		h.run(["pin"]);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.2");
+		rmSync(h.path("boot/initrd.img-6.12.2"));
+		rmSync(h.path("boot/vmlinuz-6.12.2"));
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1"));
+		expect(kernelHook().status).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+	});
+});
+
 // ---------------------------------------------------------------- refresh, status
 
 describe("refresh", () => {
@@ -737,6 +827,53 @@ describe("refresh", () => {
 		h.run(["refresh", "--now"]);
 		expect(h.exists("var/lib/neo-preboot/check.json")).toBe(true);
 		expect(h.exists("var/lib/neo-preboot/pinned")).toBe(true);
+	});
+
+	test("pins on every run, also when the inputs did not change or the rebuild is still debounced, but only an image that passed", () => {
+		bootHost({ "6.12.1": listing() });
+		inputs(h);
+		h.run(["refresh", "--now"]);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		// a kernel update whose entry was missing when the post-update hook pinned
+		newKernel("6.12.2", listing());
+		h.run(
+			["6.12.2", "/boot/initrd.img-6.12.2"],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2"));
+		// unchanged inputs: no rebuild, but the pin follows
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(rebuilds()).toHaveLength(1);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.2");
+		// changed inputs inside the debounce window: no rebuild, the pin still runs
+		newKernel("6.12.3", listing());
+		h.run(
+			["6.12.3", "/boot/initrd.img-6.12.3"],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2", "6.12.3"));
+		h.put("etc/neo/preboot/net.env", "IFACE=enp3s0\n", 0o600);
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(rebuilds()).toHaveLength(1);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.3");
+	});
+
+	test("the pin of an unchanged refresh never takes an image that failed its check", () => {
+		bootHost({ "6.12.1": listing() });
+		inputs(h);
+		h.run(["refresh", "--now"]);
+		newKernel("6.12.2", listing(["neo-preboot/preboot/main.js"]));
+		h.run(
+			["6.12.2", "/boot/initrd.img-6.12.2"],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2"));
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
 	});
 
 	test("a failed rebuild keeps the old hash, so the next run tries again, and exits 1", () => {

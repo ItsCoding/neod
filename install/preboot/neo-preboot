@@ -570,14 +570,18 @@ cmd_refresh() {
 	[ -f "$(p "$PB_CONF")" ] || { conv_note "no $PB_CONF: nothing to refresh"; return 0; }
 	hash="$(inputs_hash)"
 	old="$(cat "$(p "$PB_STATE/inputs.sha256")" 2>/dev/null || true)"
+	# Pin on every run, rebuilt or not: a kernel update runs `pin` before `update-grub` has written the new entry (the kernel hook
+	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
 	if [ "$hash" = "$old" ]; then
 		conv_note "the inputs did not change"
+		cmd_pin >/dev/null || true
 		return 0
 	fi
 	at="$(cat "$(p "$PB_STATE/refresh.at")" 2>/dev/null || echo 0)"
 	[[ "$at" =~ ^[0-9]+$ ]] || at=0
 	if [ "$now" != 1 ] && [ "$(($(conv_now) - at))" -lt "$REFRESH_DEBOUNCE_S" ]; then
 		conv_note "the inputs changed, but the images were rebuilt less than an hour ago; the next run picks it up"
+		cmd_pin >/dev/null || true
 		return 0
 	fi
 	conv_say "an input of the unlock environment changed: rebuilding the initramfs images"

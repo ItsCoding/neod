@@ -6,7 +6,8 @@
 # always   /usr/local/lib/neo/preboot (neo-preboot, lib.sh, common.sh, allow-list.txt), the link /usr/local/sbin/neo-preboot, the hook, the three boot
 #          scripts and the post-update check in the initramfs-tools folders, and the units of the refresh
 # with the config (an encrypted host):
-#          dropbear-initramfs (apt) with its options file, the lean image setting (MODULES=dep), and the refresh path and timer enabled
+#          dropbear-initramfs (apt) with its options file, the lean image setting (MODULES=dep), the kernel hook that pins GRUB after
+#          update-grub (/etc/kernel/{postinst,postrm}.d/zzz-neo-preboot-pin), and the refresh path and timer enabled
 # not on a plain host: dropbear-initramfs. Its hook has no off switch (measured on Debian 13: it adds dropbear, host keys and a passwd to every image
 # as soon as the package is there), so installing it would change the images of a host that is not encrypted.
 #
@@ -57,6 +58,10 @@ if [ -f "$pb_root/etc/neo/preboot.conf" ]; then
 		fi
 	fi
 	pb_put 0644 "$pb_src/conf/dropbear.conf" "$pb_root/etc/dropbear/initramfs/dropbear.conf"
+	# the pin after update-grub (zz-update-grub sorts before zzz-): a new kernel's GRUB entry exists only then
+	for pb_kdir in postinst.d postrm.d; do
+		pb_put 0755 "$pb_src/post-kernel/zzz-neo-preboot-pin" "$pb_root/etc/kernel/$pb_kdir/zzz-neo-preboot-pin"
+	done
 	if [ "$pb_changed" = 1 ]; then systemctl daemon-reload; fi
 	systemctl enable neo-preboot-refresh.path neo-preboot-refresh.timer >/dev/null
 	systemctl start neo-preboot-refresh.path neo-preboot-refresh.timer >/dev/null || true

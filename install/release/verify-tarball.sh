@@ -200,6 +200,7 @@ REQUIRED=(
   install/preboot/scripts/local-top/neo-preboot
   install/preboot/scripts/init-bottom/neo-preboot
   install/preboot/post-update/neo-preboot-check
+  install/preboot/post-kernel/zzz-neo-preboot-pin
   install/preboot/conf/dropbear.conf
   install/preboot/conf/initramfs.conf.d/neo-preboot.conf
   install/preboot/units/neo-preboot-refresh.service

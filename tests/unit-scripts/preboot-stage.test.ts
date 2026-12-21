@@ -220,6 +220,28 @@ describe("stage 80 on an encrypted host", () => {
 		expect(r.stdout).toContain("encrypted host");
 	});
 
+	test("installs the kernel hook that pins after update-grub, and it sorts after zz-update-grub", () => {
+		setup(true);
+		const r = stage();
+		expect(r.status, r.stderr).toBe(0);
+		for (const d of ["postinst.d", "postrm.d"]) {
+			const f = `etc/kernel/${d}/zzz-neo-preboot-pin`;
+			expect(mode(r.root, f)).toBe(0o755);
+			expect(same(r.root, f, "preboot/post-kernel/zzz-neo-preboot-pin")).toBe(
+				true,
+			);
+		}
+		// run-parts runs in C-locale order: the pin must come after Debian's update-grub hook
+		const names = ["zz-update-grub", "zzz-neo-preboot-pin"];
+		expect([...names].sort((a, b) => (a < b ? -1 : 1))).toEqual(names);
+	});
+
+	test("a plain host gets no kernel hook", () => {
+		setup(false);
+		const r = stage();
+		expect(existsSync(join(r.root, "etc/kernel"))).toBe(false);
+	});
+
 	test("does not install the package again when it is there", () => {
 		setup(true);
 		const r = stage({ haveDropbear: true });

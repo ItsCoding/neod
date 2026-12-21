@@ -1431,7 +1431,17 @@ preboot_hook_dormant() {
 	[ "$rc" -eq 0 ] && [ -z "$out" ]
 }
 check_output "the preboot tools and the initramfs hook are installed" preboot_tools_installed
+preboot_kernel_hooks_installed() {
+	local d
+	for d in postinst.d postrm.d; do
+		[ -x "/etc/kernel/$d/zzz-neo-preboot-pin" ] || {
+			echo "/etc/kernel/$d/zzz-neo-preboot-pin is missing: a new kernel would not be pinned after update-grub"
+			return 1
+		}
+	done
+}
 if [ -f /etc/neo/preboot.conf ]; then
+	check_output "the kernel hooks that pin GRUB after update-grub are installed" preboot_kernel_hooks_installed
 	check "neo-preboot check passes (the default kernel's initramfs holds the unlock environment and nothing forbidden)" "neo-preboot check" /usr/local/sbin/neo-preboot check
 	check "neo-preboot-refresh.path is enabled" "systemctl is-enabled neo-preboot-refresh.path" systemctl is-enabled --quiet neo-preboot-refresh.path
 	check "neo-preboot-refresh.timer is enabled" "systemctl is-enabled neo-preboot-refresh.timer" systemctl is-enabled --quiet neo-preboot-refresh.timer
