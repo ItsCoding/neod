@@ -104,6 +104,83 @@ done
 # Prune the Node folders (stage 30) the same way: the ones the kept releases link to stay.
 neo_prune_nodes
 
+# ---- the packed copy of each installed release (second box) ----
+# /opt/neo/packages/neo-<version>-linux-<arch>.tar.gz and its .sha256 (root's, 0644 so neo can read them): box 1 sends this file to box 2
+# at adoption and at every update. An install by hand leaves no archive behind, so the tree this run installs from is packed here
+# (same layout as the release tarball: one folder, neo/), or the archive is copied when --release-archive names it. One package per kept
+# release. Never fatal: a host that cannot keep a package (disk) still has its release, and says so.
+NEO_PACKAGE_MIN_FREE_KIB=2097152
+
+package_name() {
+	local arch
+	case "$(uname -m)" in aarch64) arch=arm64 ;; *) arch=amd64 ;; esac
+	printf 'neo-%s-linux-%s.tar.gz' "$VERSION" "$arch"
+}
+
+# True when the package of $VERSION is there and its .sha256 matches the file.
+package_intact() {
+	local file="$NEO_PACKAGES_DIR/$1" want have
+	[ -f "$file" ] && [ ! -L "$file" ] && [ -f "$file.sha256" ] || return 1
+	want="$(awk 'NR == 1 { print $1 }' "$file.sha256")"
+	have="$(sha256sum "$file" | awk '{ print $1 }')"
+	[[ "$want" =~ ^[0-9a-f]{64}$ ]] && [ "$want" = "$have" ]
+}
+
+pack_release() {
+	local name file free_kib need_kib
+	name="$(package_name)"
+	file="$NEO_PACKAGES_DIR/$name"
+	install -d -m 0755 -o root -g root "$NEO_PACKAGES_DIR"
+	if package_intact "$name"; then
+		log "the packed copy of release $VERSION is in place"
+		return 0
+	fi
+	# The package is about as large as the tree it holds; with less than 2 GiB left afterwards it is not made.
+	free_kib="$(df -Pk "$NEO_PACKAGES_DIR" | awk 'NR == 2 { print $4 }')"
+	need_kib="$(du -sk "$RELEASE_SRC" | awk '{ print $1 }')"
+	if [ "$((free_kib - need_kib))" -lt "$NEO_PACKAGE_MIN_FREE_KIB" ]; then
+		warn "not enough free space for the packed copy of release $VERSION (needs room for $((need_kib / 1024)) MiB and 2 GiB left on $NEO_PACKAGES_DIR); a second box cannot be set up from this host until it is made (run the installer again)"
+		return 0
+	fi
+	rm -f "$file.partial" "$file.sha256.partial"
+	if [ -n "${RELEASE_ARCHIVE:-}" ] && [ "${RELEASE_ARCHIVE##*/}" = "$name" ]; then
+		install -m 0644 -o root -g root "$RELEASE_ARCHIVE" "$file.partial" || return 1
+	else
+		[ -z "${RELEASE_ARCHIVE:-}" ] || warn "--release-archive is not named $name: packing the release tree instead"
+		# The layout of install/release/build.sh (a top folder neo/), the same metadata flags, so the same tree gives the same package.
+		tar -C "$RELEASE_SRC" --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 --transform 's,^\.,neo,' -cf - . | gzip -n -9 >"$file.partial" || {
+			rm -f "$file.partial"
+			return 1
+		}
+		chown root:root "$file.partial"
+		chmod 0644 "$file.partial"
+	fi
+	(cd "$NEO_PACKAGES_DIR" && sha256sum "$name.partial" | sed "s/ [ *]$name.partial\$/  $name/") >"$file.sha256.partial" || return 1
+	chown root:root "$file.sha256.partial"
+	chmod 0644 "$file.sha256.partial"
+	mv -f "$file.partial" "$file" || return 1
+	mv -f "$file.sha256.partial" "$file.sha256" || return 1
+	log "packed copy of release $VERSION: $file"
+}
+
+# One package per kept release: the packages of releases that were pruned above go too (and a package that never had a release).
+prune_packages() {
+	local file name version
+	for file in "$NEO_PACKAGES_DIR"/neo-*-linux-*.tar.gz; do
+		[ -e "$file" ] || continue
+		name="${file##*/}"
+		version="${name#neo-}"
+		version="${version%-linux-*}"
+		[ ! -d "$NEO_OPT/releases/$version" ] || continue
+		log "removing the packed copy of release $version (the release is gone)"
+		rm -f "$file" "$file.sha256"
+	done
+	rm -f "$NEO_PACKAGES_DIR"/*.partial
+}
+
+pack_release || warn "the packed copy of release $VERSION could not be made (see above); a second box cannot be set up from this host until it is (run the installer again)"
+prune_packages
+
 install -m 0755 -o root -g root "$HERE/bin/neo" "$NEO_BIN"
 # The uninstaller runs from here after the install directory is gone; it sources lib.sh, so both are kept.
 install -m 0644 -o root -g root "$HERE/lib.sh" "$NEO_OPT/lib.sh"

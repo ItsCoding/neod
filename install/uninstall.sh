@@ -399,6 +399,30 @@ if command -v docker >/dev/null 2>&1; then
 fi
 rmdir "$NEO_TAKEOUT_DIR" 2>/dev/null || true
 
+# The worker role (second box, stage 59): box 1 loses its way in first. The drop-in and both key files go, sshd reloads (only when it
+# accepts what is left), the forced command and the packed copies of the releases go, and neo gets its nologin shell back (the account
+# stays unless --purge-data) with /etc/neo closed again. Nothing on a host that was not a worker or had no package exists to remove.
+if [ -e "$NEO_AGENT_SSHD_DROPIN" ] || [ -d "$NEO_SSH_DIR" ] || [ -e "$NEO_AGENT_BIN" ]; then
+	log "removing box 1's way in (sshd drop-in, keys, forced command)"
+	rm -f "$NEO_AGENT_SSHD_DROPIN" "$NEO_AGENT_SSHD_DROPIN.new" "$NEO_AGENT_SSHD_DROPIN.old"
+	rm -rf "$NEO_SSH_DIR"
+	rm -f "$NEO_AGENT_BIN"
+	rmdir "$NEO_OPT/bin" 2>/dev/null || true
+	if command -v sshd >/dev/null 2>&1 && systemctl is-active --quiet ssh.service; then
+		if sshd -t 2>/dev/null; then
+			systemctl reload ssh.service || warn "sshd could not reload; run: systemctl reload ssh.service"
+		else
+			warn "sshd does not accept its configuration without $NEO_AGENT_SSHD_DROPIN (sshd -t); fix it, then run: systemctl reload ssh.service"
+		fi
+	fi
+	if getent passwd "$NEO_USER" >/dev/null && [ "$(getent passwd "$NEO_USER" | cut -d: -f7)" = /bin/sh ]; then
+		usermod --shell /usr/sbin/nologin "$NEO_USER" || warn "could not give $NEO_USER its nologin shell back; do it by hand: usermod --shell /usr/sbin/nologin $NEO_USER"
+	fi
+	[ ! -d "$NEO_ETC" ] || chmod 0750 "$NEO_ETC"
+fi
+# The packed copies of the installed releases (stage 40) are of no use without neo (and /opt/neo may stay with --keep-state-lock).
+rm -rf "$NEO_PACKAGES_DIR"
+
 rm -f "$NEO_BIN" "$NEO_TMUX_CONF" "$NEO_DOCKER_DROPIN"
 # The drop-in belongs to neo.service, which is gone.
 if rmdir "$NEO_DOCKER_DROPIN_DIR" 2>/dev/null; then systemctl daemon-reload; fi

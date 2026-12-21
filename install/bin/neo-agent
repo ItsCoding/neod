@@ -1,0 +1,6 @@
+#!/bin/sh
+# The forced command of box 1's control key on a worker (sshd's ForceCommand, /etc/ssh/sshd_config.d/40-neo-agent.conf, stage 59): it runs
+# the agent of the active release as neo, with the settings of neo.env. Whatever box 1 asks for in its ssh command line is ignored; the
+# agent reads its first line from stdin and answers a fixed list of operations. Installed to /opt/neo/bin/neo-agent (root's, 0755).
+cd / || exit 1
+exec /opt/neo/node/bin/node --env-file=/etc/neo/neo.env /opt/neo/current/app/dist/agent/main.js

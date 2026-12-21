@@ -43,6 +43,8 @@ update_status() {
 # Probes, one function each so a test can replace them.
 update_have_cmd() { command -v "$1" >/dev/null 2>&1; }
 update_have_file() { [ -e "$1" ]; }
+# Whether this host is a worker (second box): it has no neo.service, no panel and no /healthz.
+update_is_worker() { grep -qx 'NEO_ROLE=worker' "$NEO_UPDATE_ENV" 2>/dev/null; }
 
 # update_flags: the flags to run install.sh with, one per line.
 #
@@ -53,6 +55,9 @@ update_have_file() { [ -e "$1" ]; }
 # look for (a host that never ran stage 79 must get it): stage 79 records an opt-out as NEO_NETFLOWS=off in neo.env.
 update_flags() {
 	printf '%s\n' --yes --skip-bridge --no-virtio-win
+	# The role of a host is written once (NEO_ROLE=worker in neo.env; a panel has no line). An update passes it on, so the installer
+	# never puts the panel on a worker. A worker's own keys stay: the installer keeps the files in /etc/neo/ssh when it gets none.
+	if update_is_worker; then printf '%s\n' --role worker; fi
 	update_have_cmd docker || printf '%s\n' --no-docker
 	update_have_file "$NEO_UPDATE_SYSTEMD/neo-caddy.service" || printf '%s\n' --skip-gateway
 	update_have_file "$NEO_UPDATE_SYSTEMD/neo-cloudflared.service" || printf '%s\n' --no-cloudflared

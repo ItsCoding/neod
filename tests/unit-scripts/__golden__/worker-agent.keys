@@ -1,0 +1,2 @@
+# Written by the neo installer (stage 59): box 1's control key. Root's; the agent runs as neo and cannot change this file.
+restrict,from="192.168.1.10" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0123456789abcdefghijklmnopqrstuvwxyzABCDEFG neo-agent
