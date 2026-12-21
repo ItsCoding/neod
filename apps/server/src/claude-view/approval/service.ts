@@ -22,7 +22,6 @@ import { listenApprovals } from "./listener.js";
 import {
 	type ArmScope,
 	classify,
-	factorFor,
 	offeredSuggestions,
 	pushLine,
 	type SuggestionView,
@@ -39,8 +38,8 @@ import type { ApprovalsMessage, ArmView } from "./wire.js";
 // line to that hook (answer), and what Claude Code does meanwhile (the dialog answered in the terminal, an interrupt, the end of
 // the session) closes the card (hook events). The rules that matter: a request counts only for a Claude session the owner armed on
 // THAT machine (neo's record decides, never the arm file); the reply goes to the connection of the request it answers; the first
-// answer wins in one synchronous step with the confirmation it asks for; every audit row holds ids and enums
-// and an HMAC of the tool input, never the content.
+// answer wins in one synchronous step; every audit row holds ids and enums and an HMAC of the tool input, never the content.
+// What a critical answer or an "Always" lets through is confirmed by the owner in the chat view's own dialog, not by a step-up here.
 
 export interface AnswerInput {
 	request: string;
@@ -769,13 +768,11 @@ export class ApprovalService {
 
 	/**
 	 * The owner's answer to one request of a terminal session. Everything after the lookups is one synchronous step:
-	 * the state check, the confirmation (`spendConfirmation` throws when there is none, and nothing has changed then), the
-	 * state change and the write to the hook's own connection.
+	 * the state check, the state change and the write to the hook's own connection.
 	 */
 	answer(
 		terminalId: string,
 		input: AnswerInput,
-		spendConfirmation: () => void,
 		who: { actor?: string | undefined; ip?: string | undefined } = {},
 	): { outcome: "delivered" } {
 		const entry = this.#inbox.find(terminalId, input.request);
@@ -790,27 +787,15 @@ export class ApprovalService {
 				? entry.suggestions.find((s) => s.index === input.alwaysIndex)
 				: undefined;
 		const reply = this.#reply(entry, input, suggestion);
-		const factor = factorFor(entry.classification, {
+		const outcome = this.#inbox.answer(entry.target, entry.request.id, {
 			verdict: input.verdict,
-			...(suggestion ? { suggestion } : {}),
+			always: alwaysKind(suggestion),
+			reply,
+			...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+			...(input.deviceLabel !== undefined
+				? { deviceLabel: input.deviceLabel }
+				: {}),
 		});
-		const outcome = this.#inbox.answer(
-			entry.target,
-			entry.request.id,
-			{
-				verdict: input.verdict,
-				always: alwaysKind(suggestion),
-				reply,
-				...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
-				...(input.deviceLabel !== undefined
-					? { deviceLabel: input.deviceLabel }
-					: {}),
-			},
-			() => {
-				// only what the answer allows asks for more than the terminal's own access (a critical request, an "Always")
-				if (factor === "fresh") spendConfirmation();
-			},
-		);
 		const reasons = [
 			...entry.classification.reasons,
 			...(suggestion ? ["always"] : []),
