@@ -94,6 +94,26 @@ export async function loginWho(
 }
 
 /**
+ * The group a folder was shared with (`shareTree`: neo's, setgid, group read, write and enter), or undefined when it was not. A run
+ * as neo joins this group, so that it can write what the login user's worker made there (the index is one state for both).
+ */
+export async function sharedGroupOf(
+	folder: string,
+): Promise<number | undefined> {
+	const info = await lstat(folder).catch(() => null);
+	if (
+		!info ||
+		!info.isDirectory() ||
+		info.isSymbolicLink() ||
+		info.uid !== process.getuid?.() ||
+		(info.mode & 0o2070) !== 0o2070 ||
+		info.gid < 1
+	)
+		return undefined;
+	return info.gid;
+}
+
+/**
  * A folder neo owns that a worker running as another user must write: group `neo-stacks`, mode 2770 (setgid, so what it makes has
  * the group too). A file neo owns gets group read and write. What the worker made is its own (and made group-writable by the worker
  * itself, which is told `sharedState`); a link is never followed.

@@ -77,6 +77,8 @@ export const TakeoutApplyParams = z.strictObject({
 	first20: z.boolean(),
 	/** Only ask Immich again about the photos this repair has pending: no file is written, no new repair is made. */
 	recheck: z.boolean().default(false),
+	/** What the disk of a copy in the home folder keeps free (the server looked; a unit cannot). */
+	reserveBytes: z.number().int().nonnegative().optional(),
 	...WhoParams,
 });
 
@@ -371,7 +373,8 @@ async function applyRun(
 		!p.recheck,
 	);
 	const disk = await archiveDisk(deps.paths, settings.archive, archive.path);
-	const reserveBytes = disk?.reserveBytes ?? 0;
+	// a unit cannot look at the disk of a copy in the home folder: the server did, and said what it keeps free
+	const reserveBytes = disk?.reserveBytes ?? p.reserveBytes ?? 0;
 	// the Immich part is looked at before anything is written: a repair that cannot finish says so first
 	const immich = await immichTarget(ctx, deps, archive.path, icloud.path);
 	if (p.recheck && !immich)

@@ -1,6 +1,8 @@
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { DockerDriver } from "@neo/host";
 import {
+	type JobKind,
 	NeoError,
 	TakeoutLocation,
 	TakeoutMoveInput,
@@ -60,7 +62,7 @@ export interface TakeoutMoverDeps {
 	store: Pick<TakeoutStore, "state" | "settings" | "patch">;
 	jobs: Pick<
 		JobService,
-		"start" | "activeParams" | "register" | "watch" | "get"
+		"start" | "activeParams" | "register" | "watch" | "get" | "list"
 	>;
 	paths: TakeoutDeps;
 	who: WhoDeps;
@@ -99,6 +101,8 @@ const Last = z.object({
 	at: z.number(),
 	/** What was stored before: the copy's location (a row with no `place` is a legacy folder, and is put back as it was). */
 	before: z.unknown(),
+	/** What was stored after it (absent in a record made before this was kept): an undo only goes back from this. */
+	after: z.unknown().optional(),
 	from: End,
 	to: End,
 	mode: z.enum(["copy", "rename"]),
@@ -114,6 +118,14 @@ const Row = z.object({
 	half: z.object({ from: z.string(), to: z.string() }).nullable().default(null),
 });
 type Row = z.infer<typeof Row>;
+
+/** The jobs that write into the copy (an import, a repair, taking it back) or record on it (the duplicates). */
+const WROTE_KINDS = [
+	"takeout.import",
+	"takeout.apply",
+	"takeout.undo",
+	"takeout.duplicates",
+] as const satisfies readonly JobKind[];
 
 const MOVING = "busy: the Google Photos copy is being moved";
 
@@ -277,6 +289,10 @@ export class TakeoutMover {
 						? ""
 						: " A folder in your home folder is usually closed to neod; then move it by hand."
 				}`,
+			);
+		if (!plan.sameFs)
+			notes.push(
+				"The Immich folder of the copy is made of links to the files in Library. A move copies each as a file, so the new folder needs more room than the old one holds.",
 			);
 		if (settings.immich)
 			notes.push(
@@ -515,6 +531,7 @@ export class TakeoutMover {
 			const last: Last = {
 				at: this.d.clock(),
 				before,
+				after: target,
 				from,
 				to,
 				mode: plan.sameFs ? "rename" : "copy",
@@ -620,6 +637,22 @@ export class TakeoutMover {
 			throw new NeoError(
 				"CONFLICT",
 				"Photos were imported into the new folder after the move. An undo would leave them there. Move the copy again instead.",
+			);
+		// Any job that wrote into the new folder since (a repair writes its links and sidecars there, a taking back changes them): the
+		// old folder has none of it, and the index and the repairs' records say they are done.
+		const wrote = WROTE_KINDS.find((kind) =>
+			this.d.jobs.list({ kind }).some((j) => j.createdAt > last.at),
+		);
+		if (wrote)
+			throw new NeoError(
+				"CONFLICT",
+				"A Google Photos job (an import, a repair or taking one back, or the duplicates) worked in the new folder after the move. An undo would leave that work there and point back to a folder that has none of it. Move the copy again instead.",
+			);
+		const nowStored = this.d.store.settings()?.archive;
+		if (last.after !== undefined && !isDeepStrictEqual(nowStored, last.after))
+			throw new NeoError(
+				"CONFLICT",
+				"The Google Photos folders were changed since the move, so the stored copy is not the moved one any more. Nothing was undone.",
 			);
 		const before = TakeoutLocation.safeParse(last.before);
 		if (!before.success)

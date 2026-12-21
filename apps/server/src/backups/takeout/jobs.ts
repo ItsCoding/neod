@@ -57,7 +57,7 @@ import {
 	surveyCounts,
 } from "./result-file.js";
 import { TakeoutStore } from "./store.js";
-import { shareTree, WhoParams, whoOf } from "./who.js";
+import { sharedGroupOf, shareTree, WhoParams, whoOf } from "./who.js";
 
 // The jobs of the Google Photos import. The copy itself is a confined container of the worker image: it gets the Takeout
 // read-only, the copy, the index folder and a work folder of its own, and no network. The job follows what it says (JSON lines,
@@ -347,10 +347,16 @@ export async function runWorker(
 	// `neo-stacks`: both stay neo's and nobody else can enter them. Never root (`whoOf` refuses 0).
 	const who = whoOf(ctx.params);
 	const gid = who?.groupAdd[0];
-	if (gid !== undefined) {
-		await shareTree(work, gid);
-		await shareTree(indexDir(deps.stateDir), gid);
-	}
+	if (gid !== undefined) await shareTree(work, gid);
+	// The index outlives a run: once the login user shared it, a later run as neo (the move was undone) must still write what they
+	// made, so it joins the same group. Nothing is shared for a neo index that the login user never touched.
+	const shared = gid ?? (await sharedGroupOf(indexDir(deps.stateDir)));
+	if (shared !== undefined) await shareTree(indexDir(deps.stateDir), shared);
+	const groupAdd = who
+		? who.groupAdd
+		: shared !== undefined
+			? [shared]
+			: undefined;
 	const reserve = deps.stateReserveBytes ?? STATE_RESERVE_BYTES;
 	const disk = await statfs(deps.stateDir);
 	// closing a repair changes one row of the index: it is how an owner gets out of a repair that cannot be taken back, so it does
@@ -362,7 +368,7 @@ export async function runWorker(
 		);
 	run.input.stateReserveBytes = reserve;
 	// the worker makes what it writes in the index group-writable, so that neo (and a later run as neo) can go on with it
-	if (gid !== undefined) run.input.sharedState = true;
+	if (shared !== undefined) run.input.sharedState = true;
 	const inputFile = join(work, "input.json");
 	await writeFile(inputFile, JSON.stringify(run.input), {
 		mode: gid !== undefined ? 0o660 : 0o600,
@@ -494,7 +500,7 @@ export async function runWorker(
 				args: [],
 				mounts,
 				user: who ? who.user : deps.user,
-				...(who ? { groupAdd: who.groupAdd.map(String) } : {}),
+				...(groupAdd ? { groupAdd: groupAdd.map(String) } : {}),
 				network: run.network ? "bridge" : "none",
 				...(run.network?.join ? { joinNetwork: run.network.join } : {}),
 				confined: { memoryMiB: 1536, pids: 256, cpus: 2 },

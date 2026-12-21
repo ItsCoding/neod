@@ -29,6 +29,7 @@ import { JobService } from "../../jobs/service.js";
 import { isFinal } from "../../jobs/store.js";
 import { SecretStore } from "../../secrets/store.js";
 import { HomeTargets } from "../../storage/home-targets.js";
+import type { IcloudArchive } from "./jobs.js";
 import type { TakeoutMover } from "./move.js";
 import type { TakeoutService } from "./service.js";
 import type { TakeoutStore } from "./store.js";
@@ -55,6 +56,7 @@ let icloudHome: string[];
 let sameDisk: boolean;
 let stopAfter: number | null;
 let seen: { mode: number; group: number }[];
+let icloudArchive: IcloudArchive | null;
 
 const files = () => join(base, "files");
 const home = (...parts: string[]) => join(files(), HOME, ...parts);
@@ -126,6 +128,7 @@ beforeEach(() => {
 	sameDisk = true;
 	stopAfter = null;
 	seen = [];
+	icloudArchive = null;
 	const service = new FilesService({
 		user: "tester",
 		maxUploadBytes: 1024,
@@ -183,7 +186,7 @@ beforeEach(() => {
 			},
 		}),
 		icloud: {
-			archive: () => null,
+			archive: () => icloudArchive,
 			copy: () => ({ running: false, lastRunAt: null }),
 			folders: () => [],
 			homeFolders: () => icloudHome,
@@ -532,19 +535,19 @@ describe("a row stored before the storage order", () => {
 	});
 });
 
-describe("Move... for the copy", () => {
-	const imported = async (source = legacySource, archive = legacyCopy) => {
-		await setUp(source, archive);
-		await finished(takeout.import());
-		const root =
-			archive.place === "home" ? home(archive.folder) : local(archive.folder);
-		put(join(root, "Library", "2026", "IMG_1.jpg"), "photo one");
-		put(join(root, "Library", "2026", "IMG_2.jpg"), "photo two");
-		return root;
-	};
-	const start = (archive: TakeoutLocation) =>
-		finished(mover().start({ archive }));
+const imported = async (source = legacySource, archive = legacyCopy) => {
+	await setUp(source, archive);
+	await finished(takeout.import());
+	const root =
+		archive.place === "home" ? home(archive.folder) : local(archive.folder);
+	put(join(root, "Library", "2026", "IMG_1.jpg"), "photo one");
+	put(join(root, "Library", "2026", "IMG_2.jpg"), "photo two");
+	return root;
+};
+const start = (archive: TakeoutLocation) =>
+	finished(mover().start({ archive }));
 
+describe("Move... for the copy", () => {
 	it("copies the copy to the home folder as the login user, switches the folder and keeps the old one", async () => {
 		sameDisk = false;
 		const old = await imported();
@@ -599,6 +602,7 @@ describe("Move... for the copy", () => {
 		const preview = await mover().preview({ archive: homeCopy });
 		expect(preview.resume).toBe(true);
 		expect(preview.notes.join(" ")).toMatch(/stopped before/);
+		expect(preview.notes.join(" ")).toMatch(/links to the files in Library/);
 		const again = await start(homeCopy);
 		expect(again.state).toBe("succeeded");
 		expect(tree(home("Pictures/Google Photos"))["Library/f7.jpg"]).toBe(
@@ -731,5 +735,152 @@ describe("Move... for the copy", () => {
 				archive: { place: "share", share: "private", folder: "p" },
 			}),
 		).rejects.toThrow(/Home share/);
+	});
+});
+
+describe("who writes what when the copy and the iCloud archive differ", () => {
+	const legacyIcloud = () => {
+		mkdirSync(local("icloud"), { recursive: true });
+		icloudArchive = { path: local("icloud"), digest: "d".repeat(20) };
+	};
+	const NEO = () => `${process.getuid?.()}:${process.getgid?.()}`;
+	const indexFolder = () => join(base, "state", "index");
+
+	it("refuses a repair of a login copy before any change while the iCloud archive is neod's", async () => {
+		legacyIcloud();
+		await setUp(homeSource, homeCopy);
+		expect((await finished(takeout.import())).state).toBe("succeeded");
+		const started = workers().length;
+		const refusal = /iCloud archive is still in one folder/;
+		await expect(
+			takeout.apply({
+				planId: "f".repeat(20),
+				digest: "e".repeat(64),
+				first20: true,
+			}),
+		).rejects.toThrow(refusal);
+		await expect(
+			takeout.undo({ applyId: "f".repeat(20) } as never),
+		).rejects.toThrow(refusal);
+		expect(workers()).toHaveLength(started);
+		expect(jobs.activeParams("takeout.apply")).toEqual([]);
+	});
+
+	it("still reads the iCloud archive for a login copy: the report and the preview only look", async () => {
+		legacyIcloud();
+		await setUp(homeSource, homeCopy);
+		await finished(takeout.import());
+		expect((await finished(takeout.audit())).state).toBe("succeeded");
+		expect((await finished(takeout.plan({} as never))).state).toBe("succeeded");
+		const run = workers().at(-1) as RunOnceSpec;
+		expect(run.user).toBe("1000:1001");
+		expect(run.mounts.find((m) => m.target === "/icloud")?.readOnly).toBe(true);
+	});
+
+	it("repairs a neo copy as neo, with the iCloud archive writable", async () => {
+		legacyIcloud();
+		await setUp(legacySource, legacyCopy);
+		await finished(takeout.import());
+		expect((await finished(takeout.plan({} as never))).state).toBe("succeeded");
+		const plan = (await takeout.view()).plan;
+		if (!plan) throw new Error("no preview");
+		const done = await finished(
+			takeout.apply({ planId: plan.id, digest: plan.digest, first20: true }),
+		);
+		expect(done.state).toBe("succeeded");
+		const run = workers().at(-1) as RunOnceSpec;
+		expect(run.user).toBe(NEO());
+		expect(run.mounts.find((m) => m.target === "/icloud")?.readOnly).toBe(
+			false,
+		);
+	});
+
+	it("keeps the index writable for neo after Move... to the login user and Undo", async () => {
+		sameDisk = false;
+		await imported();
+		// neo's own index folder: nothing is shared yet
+		expect(statSync(indexFolder()).mode & 0o7777).toBe(0o700);
+		expect(workers().at(-1)?.groupAdd ?? []).toEqual([]);
+		expect((await start(homeCopy)).state).toBe("succeeded");
+		expect((await finished(takeout.audit())).state).toBe("succeeded");
+		// the login user's run shares the folder with the group
+		expect(workers().at(-1)?.user).toBe("1000:1001");
+		expect(statSync(indexFolder()).mode & 0o7777).toBe(0o2770);
+		await mover().undo();
+		specs = [];
+		expect((await finished(takeout.audit())).state).toBe("succeeded");
+		// neo again: same folder, so neo joins the group that the login user's files have
+		const run = workers().at(-1) as RunOnceSpec;
+		expect(run.user).toBe(NEO());
+		expect(run.groupAdd).toEqual([String(statSync(indexFolder()).gid)]);
+		expect(run.groupAdd?.[0]).not.toBe("0");
+		expect(statSync(indexFolder()).mode & 0o7777).toBe(0o2770);
+		expect(run.mounts.find((m) => m.target === "/archive")?.source).toBe(
+			local("copy"),
+		);
+	});
+
+	it("leaves a neo index private as long as the login user never ran", async () => {
+		await setUp(legacySource, legacyCopy);
+		await finished(takeout.import());
+		await finished(takeout.audit());
+		for (const run of workers()) {
+			expect(run.user).toBe(NEO());
+			expect(run.groupAdd ?? []).toEqual([]);
+		}
+		expect(statSync(indexFolder()).mode & 0o7777).toBe(0o700);
+	});
+});
+
+describe("Undo of the move and what was written since", () => {
+	const toShare: TakeoutLocation = {
+		place: "share",
+		share: "private",
+		folder: "g",
+	};
+
+	it("refuses after a repair was applied in the new folder, and keeps everything as it is", async () => {
+		mkdirSync(local("icloud"), { recursive: true });
+		icloudArchive = { path: local("icloud"), digest: "d".repeat(20) };
+		await imported();
+		await takeout.createFolder(toShare);
+		expect((await finished(mover().start({ archive: toShare }))).state).toBe(
+			"succeeded",
+		);
+		await new Promise((r) => setTimeout(r, 5));
+		expect((await finished(takeout.plan({} as never))).state).toBe("succeeded");
+		const plan = (await takeout.view()).plan;
+		if (!plan) throw new Error("no preview");
+		expect(
+			(
+				await finished(
+					takeout.apply({
+						planId: plan.id,
+						digest: plan.digest,
+						first20: true,
+					}),
+				)
+			).state,
+		).toBe("succeeded");
+		await expect(mover().undo()).rejects.toThrow(/worked in the new folder/);
+		expect(store.state().settings?.archive).toEqual(toShare);
+		expect(mover().state().undo).not.toBeNull();
+	});
+
+	it("refuses when the stored copy is not the moved one any more", async () => {
+		await imported();
+		await takeout.createFolder(toShare);
+		expect((await finished(mover().start({ archive: toShare }))).state).toBe(
+			"succeeded",
+		);
+		const other: TakeoutLocation = {
+			place: "share",
+			share: "private",
+			folder: "h",
+		};
+		await takeout.createFolder(other);
+		await takeout.setFolders({ source: legacySource, archive: other });
+		await expect(mover().undo()).rejects.toThrow(/changed since/);
+		expect(store.state().settings?.archive).toEqual(other);
 	});
 });

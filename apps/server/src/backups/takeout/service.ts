@@ -154,6 +154,8 @@ const ACTIVE_KINDS = [
 /** An apply that went on to a stop, a failure or the Immich part is gone on with by the next apply of the same plan. */
 const RESUMABLE = new Set(["running", "files", "stopped", "failed"]);
 
+const REPAIR_WRITES_TWO_OWNERS =
+	"A repair writes in the Google Photos copy and in the iCloud archive. The copy is yours (in the home folder or on the Home share), and the iCloud archive is still in one folder that only neod can write, so no single user can write both. Nothing was changed. Keep the copy in a folder neod owns (undo the move, or choose a folder on another share) until iCloud and Google Photos use the new folders.";
 const REPORT_FIRST = "Make the photos report first (the Report tab).";
 
 /** What the page may read from a job's `state.json`; anything else in the file is left out. */
@@ -612,6 +614,19 @@ export class TakeoutService {
 		}
 	}
 
+	/**
+	 * A repair (and taking one back) writes in the copy and in the iCloud archive, and one container is one user. An iCloud archive of
+	 * the old kind (one folder) is neod's own (`neo:neo-stacks`, group read only), so a copy that is the login user's cannot be
+	 * repaired with it: it is said before anything is changed, never half done. Reading it (the report, the preview, duplicates) is
+	 * fine. Until Takeout reads the new iCloud folders (the photo sources), the way out is a copy that neo writes.
+	 */
+	private async assertRepairCanWrite(): Promise<void> {
+		if (!(this.d.icloudArchive?.() ?? null)) return;
+		const who = await this.who();
+		if (who.user !== undefined)
+			throw new NeoError("CONFLICT", REPAIR_WRITES_TWO_OWNERS);
+	}
+
 	private whoIn(where: { user?: string; groupAdd?: number[] }): {
 		user?: string;
 		groupAdd?: number[];
@@ -730,6 +745,7 @@ export class TakeoutService {
 		applyId: string;
 	}> {
 		const { planId, digest, first20 } = TakeoutApplyInput.parse(input);
+		await this.assertRepairCanWrite();
 		const blocked = this.repairBlocked();
 		if (blocked) throw new NeoError("CONFLICT", blocked);
 		const where = await this.repairInputs();
@@ -786,8 +802,15 @@ export class TakeoutService {
 			assertTakeoutFree(this.d.jobs, [where.archive, where.icloud], {
 				icloud: true,
 			});
+			// a copy in the home folder: this is where its disk can be looked at (the unit cannot), and the sidecars need room
+			const disk = await archiveDisk(
+				this.d.paths,
+				this.need().archive,
+				where.archive,
+			);
 			const job = await this.d.jobs.start("takeout.apply", {
 				...where,
+				...(disk ? { reserveBytes: disk.reserveBytes } : {}),
 				planId,
 				digest,
 				applyId,
@@ -871,6 +894,7 @@ export class TakeoutService {
 				"Close a damaged repair, or finish one without Immich: not both.",
 			);
 		// closing changes one row of neo's own index: it needs neither archive, and does not wait for iCloud
+		if (!close) await this.assertRepairCanWrite();
 		const where = close ? null : await this.repairInputs();
 		// iCloud is settled for the restore too: the iCloud worker must not write the sidecars while they are put back
 		if (!close) assertICloudSettled(this.d.icloudCopy?.(), false);
