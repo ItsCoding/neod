@@ -10,7 +10,6 @@ import {
 	readNewSecret,
 	UnsupportedKeyError,
 } from "./cli.js";
-import type { StateLockConfig } from "./config.js";
 import {
 	decryptHeader,
 	HEADER_FILE,
@@ -33,9 +32,15 @@ import {
 // Every password and key goes to cryptsetup on its standard input, or into a file of a private tmpfs folder that is overwritten and
 // removed afterwards; none is ever in an argument list, the environment, a log line or a message.
 
+/** The one fact of the encrypted device these commands read: the bind lock's config and the preboot config both have it. */
+export interface EncryptedConfig {
+	partUuid: string;
+}
+
 /** What these commands need besides the unlock CLI's own parts. */
 export interface RecoveryDeps {
-	config: () => Promise<StateLockConfig | null>;
+	/** The config of the encrypted device (state-lock.conf, or preboot.conf on a preboot host), or null when the host has none. */
+	config: () => Promise<EncryptedConfig | null>;
 	/** Runs cryptsetup with this argv. `stdin` (a secret) goes to its standard input and nowhere else. Resolves with the exit code. */
 	cryptsetup: (args: string[], stdin?: string) => Promise<number>;
 	/** The tmpfs folder the private ones are made in (`/run/neo-unlock`). */
@@ -59,7 +64,17 @@ export interface RecoveryDeps {
 	readLine: (prompt: string) => Promise<string>;
 	readFile: (path: string) => Promise<Buffer>;
 	now: () => number;
+	/**
+	 * Preboot hosts, in place: whether the background encryption pass of the disk is still running or paused. A header copy of an
+	 * unfinished pass is unsafe (the header describes a disk that is half converted), so none is made while this is true.
+	 */
+	reencryptRunning?: () => Promise<boolean>;
+	/** Preboot hosts: the owner has been shown the recovery key (the kit was printed); clears the "not written down yet" marker. */
+	recoveryKeyShown?: () => Promise<void>;
 }
+
+const REENCRYPT_NOTE =
+	"The disk is still being encrypted in the background. A header backup of an unfinished encryption would be unsafe to restore, so none is made now. Run `sudo neo-unlock header-backup` when the encryption has finished.";
 
 const PBKDF = [
 	"--pbkdf",
@@ -70,10 +85,10 @@ const PBKDF = [
 	"2000",
 ] as const;
 
-const deviceOf = (config: StateLockConfig): string =>
+const deviceOf = (config: EncryptedConfig): string =>
 	`/dev/disk/by-partuuid/${config.partUuid.toLowerCase()}`;
 
-type Ctx = { deps: CliDeps; r: RecoveryDeps; config: StateLockConfig };
+type Ctx = { deps: CliDeps; r: RecoveryDeps; config: EncryptedConfig };
 
 async function context(deps: CliDeps): Promise<Ctx | number> {
 	const r = deps.recovery;
@@ -81,7 +96,7 @@ async function context(deps: CliDeps): Promise<Ctx | number> {
 		deps.err("this build of neo-unlock has no recovery commands");
 		return EXIT_FAILED;
 	}
-	let config: StateLockConfig | null;
+	let config: EncryptedConfig | null;
 	try {
 		config = await r.config();
 	} catch {
@@ -281,6 +296,14 @@ export async function runRecoveryKit(
 			"",
 		),
 	);
+	// Preboot hosts: the key was shown, so Home stops asking to write it down. A failure here is only told: the key was shown.
+	try {
+		await c.r.recoveryKeyShown?.();
+	} catch (e) {
+		deps.err(
+			`The note "recovery key not written down yet" could not be cleared (${(e as Error).message}).`,
+		);
+	}
 	return EXIT_OK;
 }
 
@@ -574,6 +597,10 @@ async function headerBackupAfterChange(
 ): Promise<number> {
 	const { deps, r } = c;
 	const owed = "Run `sudo neo-unlock header-backup` when the cause is fixed.";
+	if (await r.reencryptRunning?.().catch(() => true)) {
+		deps.err(`No header backup was made. ${REENCRYPT_NOTE}`);
+		return EXIT_FAILED;
+	}
 	let have: Awaited<ReturnType<RecoveryDeps["material"]>>;
 	try {
 		have = await r.material();
@@ -649,6 +676,11 @@ export async function runHeaderBackup(
 		return EXIT_USAGE;
 	const c = await context(deps);
 	if (typeof c === "number") return c;
+	// Before the password is asked for: the answer would only be "no".
+	if (await c.r.reencryptRunning?.().catch(() => true)) {
+		deps.err(REENCRYPT_NOTE);
+		return EXIT_FAILED;
+	}
 	const useStdin = args.includes("--stdin");
 	if (!deps.stdinIsTty && !useStdin) {
 		deps.err(

@@ -22,6 +22,7 @@ import {
 	headerFolderOf,
 	readFromServer,
 	realRecoveryDeps,
+	reencryptRunning,
 	shareMounted,
 } from "./recovery-host.js";
 
@@ -360,4 +361,77 @@ test("the material comes from the recovery folder; a new neod code replaces the 
 			second,
 		).length,
 	).toBe(32);
+});
+
+const PREBOOT_CONF = {
+	version: 1,
+	partUuid: "0f1e2d3c-4b5a-4968-8777-6655443322ff",
+	mapper: "neo-root",
+	layout: "fresh",
+	sshPort: 2222,
+	tailscale: "host",
+	createdAt: 1766300000000,
+};
+
+test("a preboot host: the device comes from preboot.conf, and 'shown' removes the unseen marker only", async () => {
+	const recoveryDir = join(base, "recovery");
+	mkdirSync(recoveryDir, { mode: 0o700 });
+	writeFileSync(join(recoveryDir, "recovery-key"), "KEYKEYK-KEYKEYK\n", {
+		mode: 0o600,
+	});
+	writeFileSync(join(recoveryDir, "recovery-key.unseen"), "");
+	const conf = join(base, "preboot.conf");
+	writeFileSync(conf, JSON.stringify(PREBOOT_CONF));
+	const deps = realRecoveryDeps({
+		preboot: true,
+		prebootConf: conf,
+		recoveryDir,
+		dbPath: join(base, "neo.db"),
+		keyPath: join(base, "secret.key"),
+		readLine: async () => "",
+	});
+	expect((await deps.config())?.partUuid).toBe(PREBOOT_CONF.partUuid);
+	await deps.recoveryKeyShown?.();
+	expect(readdirSync(recoveryDir)).toEqual(["recovery-key"]);
+	// again: nothing to clear is fine
+	await deps.recoveryKeyShown?.();
+});
+
+test("a plain bind-lock host has no preboot hooks", () => {
+	const deps = realRecoveryDeps({
+		recoveryDir: join(base, "recovery"),
+		dbPath: join(base, "neo.db"),
+		keyPath: join(base, "secret.key"),
+		readLine: async () => "",
+	});
+	expect(deps.reencryptRunning).toBeUndefined();
+	expect(deps.recoveryKeyShown).toBeUndefined();
+});
+
+test("reencryptRunning: running and paused are running; done, failed and an absent file are not; a broken file is (safe)", async () => {
+	const at = 1_766_300_000_000;
+	const file = join(base, "reencrypt.json");
+	const put = (v: unknown) => writeFileSync(file, JSON.stringify(v));
+	const progress = (state: string) => ({
+		state,
+		bytesDone: 1,
+		bytesTotal: 2,
+		rateBps: 1,
+		etaSeconds: null,
+		at,
+	});
+	expect(await reencryptRunning(file)).toBe(false);
+	for (const [state, expected] of [
+		["running", true],
+		["paused", true],
+		["done", false],
+		["failed", false],
+	] as const) {
+		put(progress(state));
+		expect(await reencryptRunning(file), state).toBe(expected);
+	}
+	writeFileSync(file, "{");
+	expect(await reencryptRunning(file)).toBe(true);
+	put({ state: "maybe" });
+	expect(await reencryptRunning(file)).toBe(true);
 });

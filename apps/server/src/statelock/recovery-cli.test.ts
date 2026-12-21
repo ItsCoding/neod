@@ -204,6 +204,10 @@ function harness(
 		configured?: boolean;
 		/** The note that a header backup is owed cannot be written. */
 		pendingFails?: boolean;
+		/** A preboot host: the background encryption pass is running (true) or not (false). Absent: not a preboot host. */
+		reencrypt?: boolean;
+		/** A preboot host: counts the calls that clear "recovery key not written down yet"; `fails` makes the clearing fail. */
+		shown?: { n: number; fails?: boolean };
 	} = {},
 ) {
 	const luks = opts.luks ?? new FakeLuks();
@@ -274,6 +278,17 @@ function harness(
 		},
 		readFile: async (p) => readFileSync(p),
 		now: () => Date.UTC(2026, 10, 27, 9, 5, 3),
+		...(opts.reencrypt === undefined
+			? {}
+			: { reencryptRunning: async () => opts.reencrypt as boolean }),
+		...(opts.shown
+			? {
+					recoveryKeyShown: async () => {
+						if (opts.shown?.fails) throw new Error("read-only file system");
+						(opts.shown as { n: number }).n++;
+					},
+				}
+			: {}),
 	};
 	const deps: CliDeps = {
 		isRoot: () => true,
@@ -1007,5 +1022,73 @@ describe("the private folder", () => {
 		expect(await runCli(["passwd"], h.deps)).toBe(EXIT_FAILED);
 		expect(mode).toBe(0o700);
 		expect(leftovers()).toEqual([]);
+	});
+});
+
+describe("on a preboot host", () => {
+	test("recovery-kit shows the kit and then clears the 'not written down yet' marker, once", async () => {
+		const shown = { n: 0 };
+		const h = harness({ secrets: [OLD], shown });
+		expect(await runCli(["recovery-kit"], h.deps)).toBe(EXIT_OK);
+		expect(h.out.join("\n")).toContain(RECOVERY_TEXT);
+		expect(shown.n).toBe(1);
+	});
+
+	test("the marker stays when the kit was not shown (a wrong password, a volume without a key)", async () => {
+		const shown = { n: 0 };
+		const wrong = harness({ secrets: ["not it"], shown });
+		expect(await runCli(["recovery-kit"], wrong.deps)).toBe(EXIT_WRONG);
+		const none = harness({
+			secrets: [OLD],
+			shown,
+			material: { recoveryKey: null },
+		});
+		expect(await runCli(["recovery-kit"], none.deps)).toBe(EXIT_FAILED);
+		expect(shown.n).toBe(0);
+	});
+
+	test("a marker that cannot be cleared is told, and the kit was still shown (exit 0)", async () => {
+		const h = harness({ secrets: [OLD], shown: { n: 0, fails: true } });
+		expect(await runCli(["recovery-kit"], h.deps)).toBe(EXIT_OK);
+		expect(h.out.join("\n")).toContain(RECOVERY_TEXT);
+		expect(h.err.join("\n")).toContain("could not be cleared");
+	});
+
+	test("header-backup is refused while the encryption pass runs: no password asked, nothing written", async () => {
+		const h = harness({ secrets: [OLD], reencrypt: true });
+		expect(await runCli(["header-backup"], h.deps)).toBe(EXIT_FAILED);
+		expect(h.err.join("\n")).toContain("still being encrypted");
+		expect(h.prompts).toEqual([]);
+		expect(h.luks.argvs).toEqual([]);
+		expect(shareFiles()).toEqual([]);
+	});
+
+	test("header-backup works when no pass runs", async () => {
+		const h = harness({ secrets: [OLD], reencrypt: false });
+		expect(await runCli(["header-backup"], h.deps)).toBe(EXIT_OK);
+		expect(shareFiles()).toHaveLength(1);
+	});
+
+	test("passwd during the pass changes the password, makes no header copy and keeps the marker", async () => {
+		const h = harness({
+			secrets: [OLD, NEW, NEW],
+			reencrypt: true,
+		});
+		await runCli(["passwd"], h.deps);
+		expect(h.err.join("\n")).toContain("still being encrypted");
+		expect(shareFiles()).toEqual([]);
+		expect(h.pending.on).toBe(true);
+	});
+
+	test("a pass whose state cannot be read counts as running (the safe answer)", async () => {
+		const h = harness({ secrets: [OLD] });
+		h.deps.recovery = {
+			...(h.deps.recovery as RecoveryDeps),
+			reencryptRunning: async () => {
+				throw new Error("unreadable");
+			},
+		};
+		expect(await runCli(["header-backup"], h.deps)).toBe(EXIT_FAILED);
+		expect(shareFiles()).toEqual([]);
 	});
 });

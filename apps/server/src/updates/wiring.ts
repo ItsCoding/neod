@@ -36,6 +36,9 @@ export interface UpdatesOptions {
 	onError: (what: string, error: unknown) => void;
 	/** A host apt upgrade succeeded (Maintenance scans the host again). */
 	onHostUpgraded?: () => void;
+	/** Preboot encryption: the reboot guard and the note of the reboot dialog (preboot-host/guard.ts). */
+	rebootGuard?: () => Promise<string | null>;
+	rebootNotes?: () => Promise<string[]>;
 }
 
 export function createUpdates(o: UpdatesOptions): UpdatesServices {
@@ -54,6 +57,8 @@ export function createUpdates(o: UpdatesOptions): UpdatesServices {
 		clock: o.clock,
 		impact,
 		onError: o.onError,
+		...(o.rebootGuard ? { rebootGuard: o.rebootGuard } : {}),
+		...(o.rebootNotes ? { rebootNotes: o.rebootNotes } : {}),
 		...(o.onHostUpgraded ? { onUpgraded: o.onHostUpgraded } : {}),
 		...(hasMockApt(o.helper) ? { files: mockFiles(o.helper.apt) } : {}),
 	});

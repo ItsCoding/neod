@@ -14,7 +14,9 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { MOUNT_ROOT } from "@neo/shared";
+import { MOUNT_ROOT, ReencryptProgress } from "@neo/shared";
+import { PB_DIR, PB_REENCRYPT_FILE, PB_RUN } from "../preboot/paths.js";
+import { readPrebootConfig } from "../preboot-host/config.js";
 import { loadKeyFile } from "../secrets/keyfile.js";
 import { wrapKeyForRecovery } from "../secrets/recovery.js";
 import {
@@ -31,6 +33,10 @@ import type { RecoveryDeps } from "./recovery-cli.js";
 // test can point them at temp folders; nothing here runs cryptsetup in a test.
 
 export const RECOVERY_DIR = `${STATE_MOUNT_POINT}/recovery`;
+/** Preboot hosts: the recovery files are in the encrypted root, in the folder the unlock environment is built from (never copied into the image). */
+export const PREBOOT_RECOVERY_DIR = `${PB_DIR}/recovery`;
+/** The marker `neo-preboot` leaves while the owner has not been shown the recovery key. */
+export const RECOVERY_UNSEEN = "recovery-key.unseen";
 const CRYPTSETUP = "/usr/sbin/cryptsetup";
 const RUN_TIMEOUT_MS = 10 * 60_000;
 
@@ -233,8 +239,16 @@ export function headerFolderOf(
 }
 
 export interface RecoveryHostOptions {
-	/** The unlocked volume (`/srv/neo-state`): the recovery files are in its `recovery` folder. */
+	/** The unlocked volume (`/srv/neo-state`): the recovery files are in its `recovery` folder. On a preboot host: `/etc/neo/preboot/recovery`. */
 	recoveryDir?: string;
+	/**
+	 * Preboot host: the device comes from /etc/neo/preboot.conf, the recovery files are in `PREBOOT_RECOVERY_DIR`, and the commands know
+	 * about the background encryption pass and the "recovery key not written down yet" marker.
+	 */
+	preboot?: boolean;
+	/** Preboot: the config file and the pass's progress file; tests give their own. */
+	prebootConf?: string;
+	reencryptFile?: string;
 	dbPath: string;
 	keyPath: string;
 	mountRoot?: string;
@@ -381,13 +395,47 @@ export async function writeFresh(
 	}
 }
 
+/**
+ * Whether the background encryption pass is running or paused: `/run/neo-preboot/reencrypt.json`. A file that is there but cannot be
+ * read as progress counts as running (the safe answer: no header copy is made); an absent file is not.
+ */
+export async function reencryptRunning(
+	path: string = PB_REENCRYPT_FILE,
+): Promise<boolean> {
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code !== "ENOENT";
+	}
+	try {
+		const p = ReencryptProgress.safeParse(JSON.parse(text));
+		return (
+			!p.success || p.data.state === "running" || p.data.state === "paused"
+		);
+	} catch {
+		return true;
+	}
+}
+
 export function realRecoveryDeps(o: RecoveryHostOptions): RecoveryDeps {
-	const dir = o.recoveryDir ?? RECOVERY_DIR;
+	const dir =
+		o.recoveryDir ?? (o.preboot ? PREBOOT_RECOVERY_DIR : RECOVERY_DIR);
 	const pendingPath = headerPendingPath(o.dbPath);
 	return {
-		config: () => readStateLockConfig(),
+		config: o.preboot
+			? () => readPrebootConfig(o.prebootConf)
+			: () => readStateLockConfig(),
 		cryptsetup: o.cryptsetup ?? runCryptsetup,
-		privateRoot: o.privateRoot ?? UNLOCK_RUN_DIR,
+		privateRoot: o.privateRoot ?? (o.preboot ? PB_RUN : UNLOCK_RUN_DIR),
+		...(o.preboot
+			? {
+					reencryptRunning: () => reencryptRunning(o.reencryptFile),
+					recoveryKeyShown: async () => {
+						await rm(join(dir, RECOVERY_UNSEEN), { force: true });
+					},
+				}
+			: {}),
 		headerStore: async () => {
 			const mount = await headerShareOf(o.dbPath);
 			if (!mount) return null;

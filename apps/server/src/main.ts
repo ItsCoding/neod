@@ -31,12 +31,10 @@ import { SystemdRunner } from "./jobs/systemd-runner.js";
 import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
+import { isEncryptedHost } from "./preboot-host/config.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
 import { folderFailureText } from "./startup-error.js";
-import {
-	isStateLockedOrBroken,
-	UNLOCK_CERT_PREPARE_MARKER,
-} from "./statelock/config.js";
+import { UNLOCK_CERT_PREPARE_MARKER } from "./statelock/config.js";
 import { UnlockLog } from "./statelock/log.js";
 import { startPasteSweep } from "./terminal/paste.js";
 import { createSshIdentity } from "./vault/identity.js";
@@ -406,12 +404,16 @@ if (env.NEO_HOST === "real" && env.NEO_LOGIN_USER) {
 	});
 }
 let stateLockConfigError: string | null = null;
+// `configured` means "this host is encrypted": the bind lock, preboot encryption, or a config file of either that is there but broken.
+// Every consumer of the unlock log that treats a locked host differently (no reboot by itself, no plain NAS export, ...) reads it.
 const unlockLog = new UnlockLog({
 	db,
 	configured:
 		env.NEO_HOST === "real" &&
-		(await isStateLockedOrBroken(undefined, (e) => {
-			stateLockConfigError = e.message;
+		(await isEncryptedHost({
+			onError: (e) => {
+				stateLockConfigError = e.message;
+			},
 		})),
 	certificatePrepared:
 		env.NEO_HOST === "real" && existsSync(UNLOCK_CERT_PREPARE_MARKER),
@@ -651,7 +653,7 @@ if (
 
 if (stateLockConfigError !== null) {
 	app.log.error(
-		`${stateLockConfigError}. neod starts anyway and treats this host as locked-configured (write /etc/neo/state-lock.conf readable by the neo user: 0640 root:neo)`,
+		`${stateLockConfigError}. neod starts anyway and treats this host as encrypted (state-lock.conf and preboot.conf must be readable by the neo user)`,
 	);
 }
 

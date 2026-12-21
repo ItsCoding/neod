@@ -8,6 +8,7 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -80,6 +81,7 @@ const resolver = () =>
 		stagingRoot: join(dir, "staging"),
 		stateRoot: dir,
 		stateLockConf: join(dir, "no-lock"),
+		prebootConf: join(dir, "no-preboot"),
 	});
 
 const fakeClock = () => {
@@ -290,5 +292,73 @@ describe("InProcessPlacement", () => {
 		const again = await p.ensure();
 		expect(await again.client.exists("root", "")).toBe(true);
 		await p.close();
+	});
+});
+
+describe("the encrypted flag of a local Drop root", () => {
+	const PREBOOT = {
+		version: 1,
+		partUuid: "0f1e2d3c-4b5a-4968-8777-6655443322ff",
+		mapper: "neo-root",
+		layout: "fresh",
+		sshPort: 2222,
+		tailscale: "host",
+		createdAt: 1766300000000,
+	};
+	const make = (over: { conf?: string; dev?: (p: string) => number }) =>
+		new TargetResolver({
+			settings: () => settings,
+			storage: {
+				ensureMounted: async () => {},
+				pathOf: (share: string, sub = "") => join(dir, "nas", share, sub),
+			},
+			localRoot: join(dir, "local"),
+			stagingRoot: join(dir, "staging"),
+			// not under the state lock's /var/lib/neo
+			stateRoot: join(dir, "elsewhere"),
+			stateLockConf: join(dir, "no-lock"),
+			prebootConf: over.conf ?? join(dir, "no-preboot"),
+			...(over.dev
+				? {
+						deviceOf: async (p: string) =>
+							(over.dev as (p: string) => number)(p),
+					}
+				: {}),
+		});
+	const conf = () => {
+		const p = join(dir, "preboot.conf");
+		writeFileSync(p, JSON.stringify(PREBOOT));
+		return p;
+	};
+
+	test("on a preboot host a folder on the root file system's device is encrypted", async () => {
+		const t = await make({ conf: conf(), dev: () => 7 }).resolve();
+		expect(t.root.encrypted).toBe(true);
+	});
+	test("a folder on another disk is not", async () => {
+		const t = await make({
+			conf: conf(),
+			dev: (p) => (p === "/" ? 7 : 8),
+		}).resolve();
+		expect(t.root.encrypted).toBe(false);
+	});
+	test("without preboot.conf the same device means nothing", async () => {
+		const t = await make({ dev: () => 7 }).resolve();
+		expect(t.root.encrypted).toBe(false);
+	});
+	test("a broken preboot.conf never claims encryption", async () => {
+		const p = join(dir, "broken.conf");
+		writeFileSync(p, "{");
+		const t = await make({ conf: p, dev: () => 7 }).resolve();
+		expect(t.root.encrypted).toBe(false);
+	});
+	test("a NAS root is never encrypted, preboot or not", async () => {
+		mkdirSync(join(dir, "nas", "media"), { recursive: true });
+		settings = {
+			...settings,
+			target: { kind: "nas", share: "media", subdir: "drop" },
+		};
+		const t = await make({ conf: conf(), dev: () => 7 }).resolve();
+		expect(t.root.encrypted).toBe(false);
 	});
 });

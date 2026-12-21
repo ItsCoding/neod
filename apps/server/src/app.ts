@@ -237,6 +237,7 @@ import {
 } from "./notes/wiring.js";
 import { createNotify } from "./notify/wiring.js";
 import { createPanelPolicy, registerOriginSource } from "./panel-policy.js";
+import { rebootBlocker, rebootNotes } from "./preboot-host/guard.js";
 import { exposuresOf } from "./publishing/routes.js";
 import { Publishing } from "./publishing/service.js";
 import { healthStatus } from "./routers/health.js";
@@ -2275,6 +2276,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					machines,
 					docker: dockerServices,
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
+					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself)
+					...(deps.services?.statelock?.configured
+						? {
+								rebootGuard: () => rebootBlocker(),
+								rebootNotes: () => rebootNotes(),
+							}
+						: {}),
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);

@@ -30,8 +30,17 @@ const Line = z.object({
 
 export interface UnlockLogOptions {
 	db: Db;
-	/** Whether the state lock is configured on this host; everything is a no-op (and Home shows nothing) when it is not. */
+	/**
+	 * Whether this host is encrypted: the state lock is configured, or preboot encryption is (`isEncryptedHost`, also true for a broken
+	 * config file). Everything is a no-op (and Home shows nothing) when it is not. The consumers that treat a locked host differently
+	 * (reboot waits for the password, no plain NAS export, ...) read this one flag.
+	 */
 	configured: boolean;
+	/**
+	 * Preboot hosts: the attempts file of the unlock environment (`/run/neo-preboot/attempts`) belongs to root and its folder is 0700, so
+	 * neo reads it through the helper (`preboot.attempts`). Same line format as the bind lock's file. Absent: not read.
+	 */
+	readPrebootAttempts?: () => Promise<string | null>;
 	/**
 	 * The conversion's phase 1 asked for the lock page's certificate before the lock is configured (UNLOCK_CERT_PREPARE_MARKER).
 	 * Only the certificate copy follows from it: `configured` stays false.
@@ -72,13 +81,20 @@ export class UnlockLog {
 	 */
 	async importAttempts(): Promise<number> {
 		if (!this.o.configured) return 0;
-		const text = await (this.o.readAttempts ?? defaultRead)(
+		const texts: string[] = [];
+		const lock = await (this.o.readAttempts ?? defaultRead)(
 			this.o.attemptsPath ?? UNLOCK_ATTEMPTS_FILE,
 		);
-		if (text === null) return 0;
+		if (lock !== null) texts.push(lock);
+		if (this.o.readPrebootAttempts) {
+			// A helper that does not answer must not stop the bind lock's file from being read: that failure is only this source's.
+			const pre = await this.o.readPrebootAttempts().catch(() => null);
+			if (pre !== null) texts.push(pre);
+		}
+		if (texts.length === 0) return 0;
 		let added = 0;
 		this.o.db.transaction((tx) => {
-			for (const raw of text.split("\n")) {
+			for (const raw of texts.flatMap((t) => t.split("\n"))) {
 				if (raw.trim() === "") continue;
 				let json: unknown;
 				try {
