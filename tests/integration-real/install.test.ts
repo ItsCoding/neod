@@ -67,6 +67,10 @@ const without = (list: string, names: string[]) =>
 		.split(",")
 		.filter((name) => !names.includes(name))
 		.join(",");
+// An owner's own list stays as it is, with one name added: every host has `desktop` (stage 20, the shell keeps its settings in it),
+// so a list without it gets `,desktop` at its end and nothing else changes (not desktop.services: that stays the owner's choice).
+const withDesktop = (list: string) =>
+	`,${list},`.includes(",desktop,") ? list : `${list ? `${list},` : ""}desktop`;
 const SETUP_URL = /http:\/\/\S+\/setup\?token=([A-Za-z0-9_-]+)/;
 
 const mainPid = () =>
@@ -414,7 +418,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${mine}`);
+			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
 		}
 		// Leave the default behind for the tests after this one.
 		setFeatures(DEFAULT_FEATURES);
@@ -456,7 +460,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${mine}`);
+			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
 		}
 		setFeatures(DEFAULT_FEATURES);
 	}, 900_000);
@@ -481,7 +485,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${mine}`);
+			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
 		}
 		// The server accepts the new default (a feature it does not know would stop it).
 		setFeatures(PHASE3_FEATURES);
@@ -510,7 +514,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${mine}`);
+			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
 		}
 		setFeatures(DEFAULT_FEATURES);
 	}, 900_000);
@@ -605,7 +609,7 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			setFeatures(mine);
 			const r = install(`${remote}/a`);
 			expect(r.status, r.err).toBe(0);
-			expect(features()).toBe(`NEO_FEATURES=${mine}`);
+			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
 		}
 		setFeatures("home");
 		const pid = mainPid();
