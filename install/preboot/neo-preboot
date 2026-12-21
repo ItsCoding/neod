@@ -504,7 +504,7 @@ merge_check_json() { # new-entries versions
 			keep="$keep${keep:+,}$entry"
 		done < <(printf '%s' "$old" | sed 's/},{"kernel"/}\n{"kernel"/g')
 	fi
-	printf '[%s%s]\n' "$keep" "${keep:+,}$new" >"$(p "$PB_STATE/check.json")"
+	printf '[%s%s%s]\n' "$keep" "${new:+${keep:+,}}" "$new" >"$(p "$PB_STATE/check.json")"
 }
 
 # ============================================================ pin

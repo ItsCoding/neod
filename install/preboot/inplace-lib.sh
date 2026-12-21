@@ -226,23 +226,8 @@ note: a power cut during the split or the first encryption step is survived (the
 NOTES
 }
 
-cmd_inplace_check() {
-	local part="" want=split
-	while [ $# -gt 0 ]; do
-		case "$1" in
-		--root-part) part="${2:-}"; shift 2 ;;
-		--for) want="${2:-}"; shift 2 ;;
-		*) usage ;;
-		esac
-	done
-	[ -n "$part" ] || conv_die "name the partition that holds /: neo-preboot inplace check --root-part /dev/sda2"
-	case "$want" in split | encrypt) ;; *) usage ;; esac
-	conv_say "checking $part (nothing is written)"
-	if ip_check "$part" "$want"; then
-		ip_notes
-		conv_say "no problem found"
-		return 0
-	fi
+ip_show_problems() {
+	local line
 	printf '%s' "$IP_PROBLEMS" | while IFS= read -r line; do
 		case "$line" in
 		'') ;;
@@ -250,16 +235,198 @@ cmd_inplace_check() {
 		*) printf 'problem: %s\n' "$line" >&2 ;;
 		esac
 	done
+}
+
+# <--root-part DEV> [--for split|encrypt] -> sets IP_ARG_PART and IP_ARG_FOR
+ip_parse_args() {
+	IP_ARG_PART=""
+	IP_ARG_FOR="${1:-split}"
+	shift
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--root-part) IP_ARG_PART="${2:-}"; shift 2 ;;
+		--for) IP_ARG_FOR="${2:-}"; shift 2 ;;
+		*) usage ;;
+		esac
+	done
+	[ -n "$IP_ARG_PART" ] || conv_die "name the partition that holds /: neo-preboot inplace $IP_SUB --root-part /dev/sda2"
+	case "$IP_ARG_FOR" in split | encrypt) ;; *) usage ;; esac
+}
+
+cmd_inplace_check() {
+	ip_parse_args split "$@"
+	conv_say "checking $IP_ARG_PART (nothing is written)"
+	if ip_check "$IP_ARG_PART" "$IP_ARG_FOR"; then
+		ip_notes
+		conv_say "no problem found"
+		return 0
+	fi
+	ip_show_problems
 	ip_notes
 	return 1
+}
+
+# ============================================================ the images of a step
+
+ip_now_ms() { printf '%s' $(($(conv_now) * 1000)); }
+
+# update-initramfs for every kernel, and proof that the image GRUB boots carries the in-place script (a build that the hook refused keeps the old
+# image, which would reboot into a normal boot and leave the step waiting forever)
+ip_build_images() {
+	local v img
+	update-initramfs -u -k all || return 1
+	v="$(default_kernel)"
+	img="$(p "/boot/initrd.img-$v")"
+	[ -f "$img" ] || return 1
+	lsinitramfs "$img" | grep -qx 'neo-preboot/inplace-boot.sh'
+}
+
+# a request that could not be armed: the record goes, and the images are built without the step (nothing was changed on the disk)
+ip_withdraw() {
+	rm -f "$(ip_journal)" "$(ip_journal).new"
+	sync
+	update-initramfs -u -k all || conv_warn "the images could not be rebuilt without the step; the next kernel update or 'neo-preboot refresh' does it"
+}
+
+# ============================================================ step 1: split
+
+cmd_inplace_split() {
+	local phrase journal
+	IP_SUB="split"
+	ip_parse_args split "$@"
+	[ "$IP_ARG_FOR" = split ] || usage
+	conv_say "checking $IP_ARG_PART first (nothing is written yet)"
+	if ! ip_check "$IP_ARG_PART" split; then
+		ip_show_problems
+		conv_die "the check found problems (above). Nothing was changed."
+	fi
+	[ "$IP_SPLIT_NEEDED" = 1 ] || conv_die "/boot is a partition of its own already: there is nothing to split. Next:  neo-preboot inplace encrypt --root-part $IP_ARG_PART"
+	phrase="$(printf '%s' "$IP_PARTUUID" | cut -c1-8) shrink"
+	conv_confirm "$phrase" "Step 1 of 2: SPLIT /boot OFF the root partition $IP_ARG_PART ($IP_PARTUUID).
+At the NEXT BOOT (nothing happens before it) the unlock environment shrinks the root file system by $((IP_BOOT_MIB + IP_SLACK_MIB)) MiB, shrinks the partition by $IP_BOOT_MIB MiB,
+puts a new partition 'neo-boot' behind it and copies /boot there. The system starts normally afterwards; the old /boot files stay until the finish
+service has made GRUB use the new partition. It takes several minutes: do not cut the power. Your backups are the safety net."
+	journal="$(ip_journal)"
+	mkdir -p "$(dirname "$journal")"
+	ij_write "$journal" version 1 step split-requested partUuid "$IP_PARTUUID" fsUuid "$IP_FSUUID" bootMiB "$IP_BOOT_MIB" espPartUuid "$IP_ESP_PARTUUID" at "$(ip_now_ms)" ||
+		conv_die "the step record could not be written on the ESP. Nothing was changed."
+	if ! ip_build_images; then
+		ip_withdraw
+		conv_die "the initramfs images could not be built with the split step. The request is withdrawn; nothing on the disk was changed."
+	fi
+	conv_say "the split is armed. It runs at the next boot."
+	conv_note "reboot when ready: the next boot shrinks the root file system (about 5 to 20 minutes, do not cut the power). It never reboots by itself."
+	conv_note "afterwards:  neo-preboot inplace status  shows the step; then  neo-preboot inplace encrypt --root-part $IP_ARG_PART"
+}
+
+# ============================================================ finish (after the split boot)
+
+# the status the panel shows while the split is not finished: an entry of check.json with the kernel name `boot-split`
+ip_status_set() { # text
+	mkdir -p "$(p "$PB_STATE")"
+	merge_check_json "{\"kernel\":\"boot-split\",\"ok\":false,\"missing\":[$(json_str "boot split not finished: $1")],\"builtAt\":$(ip_now_ms)}" boot-split
+	chmod 0644 "$(p "$PB_STATE/check.json")"
+}
+ip_status_clear() {
+	[ -f "$(p "$PB_STATE/check.json")" ] || return 0
+	merge_check_json "" boot-split
+}
+
+# the old /boot files of the root file system go, but only when /boot is the new partition and a view of the root under it really shows the old
+# folder (no mount point, and its efi folder empty: the ESP is not visible there)
+ip_cleanup_old_boot() {
+	local journal bootuuid src bind
+	journal="$(ip_journal)"
+	[ "$(ij_get "$journal" cleaned 2>/dev/null || true)" != true ] || return 0
+	bootuuid="$(ij_get "$journal" bootUuid 2>/dev/null || true)"
+	src="$(findmnt -no SOURCE /boot 2>/dev/null | head -n 1 || true)"
+	if [ -z "$bootuuid" ] || [ -z "$src" ] || [ "$(blkid -s UUID -o value "$src" 2>/dev/null || true)" != "$bootuuid" ]; then
+		conv_warn "/boot is not the new boot partition: the old /boot files are not removed"
+		return 1
+	fi
+	bind="$(p "$PB_RUN")/rootbind"
+	mkdir -p "$bind"
+	if ! mount --bind / "$bind"; then
+		conv_warn "the root could not be bind-mounted: the old /boot files are not removed"
+		return 1
+	fi
+	if mountpoint -q "$bind/boot" 2>/dev/null || [ -n "$(ls -A "$bind/boot/efi" 2>/dev/null || true)" ] || [ ! -d "$bind/boot" ]; then
+		umount "$bind" || true
+		conv_warn "the bind view of / does not show the old /boot folder as expected: nothing was removed"
+		return 1
+	fi
+	find "$bind/boot" -mindepth 1 -maxdepth 1 ! -name efi -exec rm -rf -- {} + || conv_warn "some old /boot files could not be removed"
+	umount "$bind" || {
+		conv_warn "$bind could not be unmounted"
+		return 1
+	}
+	rmdir "$bind" 2>/dev/null || true
+	ij_set "$journal" cleaned true
+	conv_say "the old /boot files of the root file system are removed"
+}
+
+# the part of the finish that needs the new /boot: GRUB on the ESP, the grub.cfg, the images; then the proof
+ip_finish_split() {
+	local journal bootuuid src problem="" esp_cfg cfg
+	journal="$(ip_journal)"
+	bootuuid="$(ij_get "$journal" bootUuid 2>/dev/null || true)"
+	src="$(findmnt -no SOURCE /boot 2>/dev/null | head -n 1 || true)"
+	if [ -z "$bootuuid" ] || [ -z "$src" ] || [ "$(blkid -s UUID -o value "$src" 2>/dev/null || true)" != "$bootuuid" ]; then
+		problem="/boot is not the new boot partition (UUID ${bootuuid:-unknown})"
+	elif ! findmnt -no TARGET "$IP_ESP" >/dev/null 2>&1; then
+		problem="the ESP is not mounted at $IP_ESP"
+	elif ! grub-install --target=x86_64-efi --efi-directory="$IP_ESP" --bootloader-id=debian; then
+		problem="grub-install failed"
+	elif ! update-grub; then
+		problem="update-grub failed"
+	elif ! update-initramfs -u -k all; then
+		problem="update-initramfs failed"
+	else
+		esp_cfg="$(p "$IP_ESP/EFI/debian/grub.cfg")"
+		cfg="$(p /boot/grub/grub.cfg)"
+		if ! grep -qi "search.fs_uuid[[:space:]]*$bootuuid" "$esp_cfg" 2>/dev/null; then
+			problem="the stub $IP_ESP/EFI/debian/grub.cfg does not search the boot partition $bootuuid"
+		elif grep -Eq '^[[:space:]]*(linux|initrd)[[:space:]]+/boot/' "$cfg" 2>/dev/null; then
+			problem="grub.cfg still has /boot/ in its kernel or initrd paths"
+		elif ! grep -Eq '^[[:space:]]*linux[[:space:]]+/vmlinuz' "$cfg" 2>/dev/null; then
+			problem="grub.cfg has no kernel entry on the boot partition"
+		elif ! ls "$(p /boot)"/vmlinuz-* >/dev/null 2>&1 || ! ls "$(p /boot)"/initrd.img-* >/dev/null 2>&1; then
+			problem="the new /boot has no kernel or no initramfs image"
+		fi
+	fi
+	if [ -n "$problem" ]; then
+		ip_status_set "$problem"
+		conv_warn "boot split not finished: $problem. The old files stay and the step stays at split-done; this runs again at the next boot."
+		return 1
+	fi
+	ij_set "$journal" step split-finished cleaned false
+	ip_status_clear
+	conv_say "the boot split is finished: GRUB boots from the new /boot partition"
+	ip_cleanup_old_boot || true
+}
+
+cmd_inplace_finish() {
+	local journal step
+	[ $# -eq 0 ] || usage
+	journal="$(ip_journal)"
+	[ -f "$journal" ] || return 0
+	step="$(ip_step)"
+	case "$step" in
+	split-done) ip_finish_split ;;
+	split-finished) ip_cleanup_old_boot ;;
+	*) return 0 ;;
+	esac
 }
 
 cmd_inplace() {
 	local sub="${1:-}"
 	[ -n "$sub" ] || usage
 	shift
+	IP_SUB="$sub"
 	case "$sub" in
 	check) cmd_inplace_check "$@" ;;
+	split) cmd_inplace_split "$@" ;;
+	finish) cmd_inplace_finish "$@" ;;
 	*) usage ;;
 	esac
 }

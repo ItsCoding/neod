@@ -14,6 +14,15 @@ esac
 R=""
 [ "${NEO_CONV_TESTING:-}" = 1 ] && R="${NEO_PREBOOT_ROOT:-}"
 [ -d "$R/neo-preboot" ] || exit 0
+
+# The in-place encryption (docs/encrypt-in-place.md): the step record on the ESP says whether this boot splits /boot off the root partition or
+# starts the encryption. It runs before anything else, offline, and never stops the boot: a refusal is written to the record and the system starts
+# as it was. A step that needs a password (set-password mode) is finished by the unlock program below.
+if [ -f "$R/neo-preboot/inplace-boot.sh" ]; then
+	sh "$R/neo-preboot/inplace-boot.sh" run || echo "neo-preboot: the in-place step ended with an error; the boot goes on" >&2
+fi
+# an image of the split alone has no unlock program
+[ -f "$R/neo-preboot/conf.json" ] || exit 0
 # the volume is open already (an earlier run of this script, or a manual open)
 [ -e "$R/dev/mapper/neo-root" ] && exit 0
 

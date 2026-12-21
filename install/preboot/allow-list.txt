@@ -31,6 +31,12 @@ allow   usr/sbin/sfdisk
 allow   usr/sbin/mkfs.ext4
 allow   usr/sbin/blkid
 allow   usr/sbin/wipefs
+allow   usr/sbin/tune2fs
+allow   usr/sbin/partx
+allow   usr/sbin/cmp
+allow   neo-preboot/inplace-boot.sh
+allow   neo-preboot/inplace-journal.sh
+allow   neo-preboot/inplace.env
 allow   etc/ssl/certs/ca-certificates.crt
 allow   root-*/.ssh/authorized_keys
 

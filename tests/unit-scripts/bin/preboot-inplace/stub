@@ -31,19 +31,22 @@ sleep)
 	;;
 esac
 mkdir -p "$S/stdin" "$S/count"
+# `sfdisk -d` (the table dump) is a read: it is not one of the numbered calls of the writing ones
+cname="$name"
+if [ "$name" = sfdisk ] && [ "${1:-}" = -d ]; then cname=sfdisk-d; fi
 n=1
-[ -f "$S/count/$name" ] && n=$(($(cat "$S/count/$name") + 1))
-echo "$n" >"$S/count/$name"
+[ -f "$S/count/$cname" ] && n=$(($(cat "$S/count/$cname") + 1))
+echo "$n" >"$S/count/$cname"
 echo "$name $*" >>"$S/calls"
-case "$name" in
+case "$cname" in
 sfdisk | cryptsetup | mount)
 	if [ ! -t 0 ]; then
-		cat >"$S/stdin/$name.$n"
-		[ -s "$S/stdin/$name.$n" ] || rm -f "$S/stdin/$name.$n"
+		cat >"$S/stdin/$cname.$n"
+		[ -s "$S/stdin/$cname.$n" ] || rm -f "$S/stdin/$cname.$n"
 	fi
 	;;
 esac
-if [ -f "$S/fx/kill-before-$name" ] || [ -f "$S/fx/kill-before-$name-$n" ]; then
+if [ -f "$S/fx/kill-before-$name" ] || [ -f "$S/fx/kill-before-$cname-$n" ]; then
 	kill -9 "$PPID"
 	exit 137
 fi
@@ -62,7 +65,7 @@ if [ "$rc" = 0 ] && [ -f "$S/fx/effect/$name" ]; then
 	# shellcheck disable=SC1090
 	. "$S/fx/effect/$name"
 fi
-if [ -f "$S/fx/kill-after-$name" ] || [ -f "$S/fx/kill-after-$name-$n" ]; then
+if [ -f "$S/fx/kill-after-$name" ] || [ -f "$S/fx/kill-after-$cname-$n" ]; then
 	kill -9 "$PPID"
 	exit 137
 fi

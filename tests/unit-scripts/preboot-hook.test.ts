@@ -227,34 +227,120 @@ describe("the hook, options", () => {
 		).toBe(false);
 	});
 
-	test("an in-place request on the ESP adds the tools of the split and encrypt steps", () => {
+	const INPLACE_TOOLS = [
+		"e2fsck",
+		"resize2fs",
+		"tune2fs",
+		"sfdisk",
+		"partx",
+		"mkfs.ext4",
+		"blkid",
+		"wipefs",
+		"cmp",
+	];
+	const INPLACE_FILES = [
+		"neo-preboot/inplace-boot.sh",
+		"neo-preboot/inplace-journal.sh",
+		"neo-preboot/inplace.env",
+	];
+
+	test("an in-place request on the ESP adds the tools of the split and encrypt steps, the two scripts and the ESP's PARTUUID", () => {
 		host({ inplace: true });
 		const r = run();
 		expect(r.status, r.stderr).toBe(0);
 		const files = h.imageFiles();
-		for (const t of [
-			"e2fsck",
-			"resize2fs",
-			"sfdisk",
-			"mkfs.ext4",
-			"blkid",
-			"wipefs",
-		])
-			expect(files, t).toContain(`usr/sbin/${t}`);
+		for (const t of INPLACE_TOOLS) expect(files, t).toContain(`usr/sbin/${t}`);
+		for (const f of INPLACE_FILES) expect(files, f).toContain(f);
+		expect(h.image("neo-preboot/inplace.env")).toBe(
+			"ESP_PARTUUID=11111111-2222-4333-8444-555555555555\n",
+		);
+		expect(h.imageMode("neo-preboot/inplace-boot.sh")).toBe(0o755);
 	});
 
 	test("without an in-place request those tools are not in the image", () => {
 		host();
 		run();
-		for (const t of [
-			"e2fsck",
-			"resize2fs",
-			"sfdisk",
-			"mkfs.ext4",
-			"blkid",
-			"wipefs",
-		])
+		for (const t of INPLACE_TOOLS)
 			expect(h.imageFiles()).not.toContain(`usr/sbin/${t}`);
+		for (const f of INPLACE_FILES) expect(h.imageFiles()).not.toContain(f);
+	});
+
+	test.each([
+		"encrypt-requested",
+		"encrypt-initializing",
+		"encrypt-running",
+		"split-resizing",
+		"split-partitioning",
+	])("the step %s keeps the in-place tools in the image", (step) => {
+		host({ inplace: true, step });
+		const r = run();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.imageFiles()).toContain("usr/sbin/resize2fs");
+		expect(h.imageFiles()).toContain("neo-preboot/inplace-boot.sh");
+		expect(h.imageFiles()).toContain("neo-preboot/bin/node");
+	});
+
+	test.each([
+		"split-done",
+		"split-finished",
+		"split-refused",
+		"encrypt-finished",
+		"encrypt-refused",
+	])("the step %s adds nothing to the image of an encrypted host", (step) => {
+		host({ inplace: true, step });
+		const r = run();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.imageFiles()).toEqual(ALL_FILES);
+	});
+
+	describe("a host that is not encrypted yet, at a split step", () => {
+		test("gets the split alone: the tools, the scripts and nothing of the unlock environment", () => {
+			host({ inplace: true, noConf: true });
+			const r = run();
+			expect(r.status, r.stderr).toBe(0);
+			expect(h.imageFiles()).toEqual(
+				[
+					...INPLACE_FILES,
+					...INPLACE_TOOLS.map((t) => `usr/sbin/${t}`),
+					// dropbear-initramfs' own file, as it was
+					"root-AbC123/.ssh/authorized_keys",
+				].sort(),
+			);
+			expect(h.image("root-AbC123/.ssh/authorized_keys")).toBe(
+				"# from dropbear-initramfs\n",
+			);
+		});
+		test("needs none of the unlock inputs (no keys, no certificate, no dropbear folder)", () => {
+			host({ inplace: true, noConf: true });
+			h.remove("etc/neo/preboot");
+			h.remove("etc/neo/unlock-tls");
+			h.remove("opt/neo/current");
+			const r = run();
+			expect(r.status, r.stderr).toBe(0);
+		});
+		test("fails the build when a tool or the ESP's PARTUUID is missing", () => {
+			host({ inplace: true, noConf: true });
+			h.remove("usr/sbin/partx");
+			expect(run().stderr).toContain(INCOMPLETE("the in-place tool partx"));
+			host({ inplace: true, noConf: true });
+			h.put("boot/efi/EFI/neod/inplace.json", '{"step":"split-requested"}\n');
+			expect(run().stderr).toContain(
+				INCOMPLETE("the PARTUUID of the ESP in the step record"),
+			);
+		});
+		test("at any other step the host stays plain: the hook is dormant", () => {
+			for (const step of [
+				"split-done",
+				"split-finished",
+				"encrypt-requested",
+			]) {
+				host({ inplace: true, noConf: true, step });
+				const r = run();
+				expect(r.status, r.stderr).toBe(0);
+				expect(h.imageFiles()).toEqual(["root-AbC123/.ssh/authorized_keys"]);
+				h.cleanup();
+			}
+		});
 	});
 
 	test("a missing in-place tool fails the build", () => {

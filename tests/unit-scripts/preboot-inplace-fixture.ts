@@ -55,6 +55,7 @@ const COMMANDS = [
 	"wipefs",
 	"cryptsetup",
 	"mount",
+	"mountpoint",
 	"umount",
 	"update-initramfs",
 	"update-grub",
@@ -345,6 +346,178 @@ export class InplaceHost {
 			"-B1 --output=avail,used /",
 			`      Avail        Used\n ${partBytes - used - 3 * 1024 ** 3} ${used}\n`,
 		);
+		// nothing is a mount point unless a test says so
+		this.rc("mountpoint", "default", 1);
 		this.out("df", "-B1 --output=used /", `        Used\n ${used}\n`);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The unlock environment: an initramfs root with the fake disk of bin/preboot-inplace/fake-disk.sh. The ESP, the new boot partition and the root file
+// system are plain folders below run/neo-preboot (the `mount` stand-in does not mount, so they are "mounted" from the start).
+
+export const BOOT_FS_UUID = "5a7e1f3c-0000-4000-8000-b00700000001";
+export const BOOT_GUID = "0FC63DAF-8483-4772-8E79-3D69D8477DE4";
+const FAKE_DISK = join(
+	REPO,
+	"tests/unit-scripts/bin/preboot-inplace/fake-disk.sh",
+);
+
+export class Initramfs {
+	readonly runDir: string;
+	readonly journalFile: string;
+	readonly table: string;
+	readonly rootDevPath: string;
+
+	constructor(
+		readonly h: InplaceHost,
+		opts: {
+			step?: string;
+			extra?: Record<string, string | number | boolean>;
+		} = {},
+	) {
+		const r = h.root;
+		this.runDir = join(r, "run/neo-preboot");
+		this.journalFile = join(this.runDir, "esp/EFI/neod/inplace.json");
+		this.table = join(h.state, "table");
+		this.rootDevPath = join(r, "dev/disk/by-partuuid", ROOT_PARTUUID);
+		h.put("neo-preboot/inplace.env", `ESP_PARTUUID=${ESP_PARTUUID}\n`);
+		mkdirSync(join(r, "dev/disk/by-partuuid"), { recursive: true });
+		for (const n of ["sda", "sda1", "sda2"])
+			writeFileSync(join(r, "dev", n), "");
+		symlinkSync("../../sda2", this.rootDevPath);
+		symlinkSync("../../sda1", join(r, "dev/disk/by-partuuid", ESP_PARTUUID));
+		for (const [n, start, size, num] of [
+			["sda1", 2048, 2097152, 1],
+			["sda2", ROOT_START, ROOT_SECTORS, 2],
+		] as const) {
+			h.put(`sys/class/block/${n}/start`, `${start}\n`);
+			h.put(`sys/class/block/${n}/size`, `${size}\n`);
+			h.put(`sys/class/block/${n}/partition`, `${num}\n`);
+		}
+		writeFileSync(
+			this.table,
+			[
+				"label: gpt",
+				`device: ${r}/dev/sda`,
+				"unit: sectors",
+				"",
+				`${r}/dev/sda1 : start=        2048, size=     2097152, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=${ESP_PARTUUID.toUpperCase()}, name="EFI"`,
+				`${r}/dev/sda2 : start=     ${ROOT_START}, size=   ${ROOT_SECTORS}, type=${BOOT_GUID}, uuid=${ROOT_PARTUUID.toUpperCase()}, name="root"`,
+				"",
+			].join("\n"),
+		);
+		const dumpOut = join(h.state, "fx/out/sfdisk", stubKey(`-d ${r}/dev/sda`));
+		mkdirSync(dirname(dumpOut), { recursive: true });
+		symlinkSync(this.table, dumpOut);
+		const D = this.rootDevPath;
+		h.out("blkid", `-s UUID -o value ${D}`, `${FS_UUID}\n`);
+		h.out("blkid", `-s TYPE -o value ${D}`, "ext4\n");
+		this.setBlocks(ROOT_SECTORS / 8);
+		h.put("proc/mounts", "");
+		h.put("proc/sys/kernel/random/uuid", `${BOOT_PARTUUID.toUpperCase()}\n`);
+		// the trees the mounts would show
+		mkdirSync(join(this.runDir, "bootmnt"), { recursive: true });
+		for (const [p, text] of [
+			["boot/vmlinuz-6.12.0-test", "kernel\n"],
+			["boot/initrd.img-6.12.0-test", "initrd\n"],
+			["boot/config-6.12.0-test", "config\n"],
+			["boot/grub/grub.cfg", "linux /boot/vmlinuz-6.12.0-test root=UUID=x\n"],
+			["boot/grub/fonts/unicode.pf2", "font\n"],
+			["boot/.hidden", "dot\n"],
+			["boot/efi/EFI/stale", "must not be copied\n"],
+			[
+				"etc/fstab",
+				`UUID=${FS_UUID} / ext4 defaults 0 1\nUUID=ABCD-1234 /boot/efi vfat umask=0077 0 1\n`,
+			],
+		] as const)
+			h.put(`run/neo-preboot/rootmnt/${p}`, text);
+		// the effects of the stand-ins on the fake disk
+		const fx = (body: string) => `. ${FAKE_DISK}\n${body}`;
+		h.effect("sfdisk", fx('fd_sfdisk "$@"'));
+		h.effect("partx", fx('fd_partx "$@"'));
+		h.effect(
+			"resize2fs",
+			`printf 'Block size: ${BLOCK_SIZE}\\nBlock count: %s\\n' "$2" >"${join(h.state, "fx/out/tune2fs", stubKey(`-l ${D}`))}"`,
+		);
+		h.effect(
+			"mkfs.ext4",
+			[
+				'for _a in "$@"; do _dev="$_a"; done',
+				'_k() { printf "%s" "$1" | LC_ALL=C tr -c "A-Za-z0-9.=,-" "_"; }',
+				`_o="${join(h.state, "fx/out/blkid")}"`,
+				'mkdir -p "$_o"',
+				'echo ext4 >"$_o/$(_k "-s TYPE -o value $_dev")"',
+				'echo neo-boot >"$_o/$(_k "-s LABEL -o value $_dev")"',
+				`echo ${BOOT_FS_UUID} >"$_o/$(_k "-s UUID -o value $_dev")"`,
+			].join("\n"),
+		);
+		this.setJournal(opts.step ?? "split-requested", opts.extra ?? {});
+	}
+
+	setBlocks(count: number): void {
+		this.h.out(
+			"tune2fs",
+			`-l ${this.rootDevPath}`,
+			`Block size: ${BLOCK_SIZE}\nBlock count: ${count}\n`,
+		);
+	}
+
+	setJournal(
+		step: string,
+		extra: Record<string, string | number | boolean> = {},
+	): void {
+		mkdirSync(dirname(this.journalFile), { recursive: true });
+		const o: Record<string, string | number | boolean> = {
+			version: 1,
+			step,
+			partUuid: ROOT_PARTUUID,
+			fsUuid: FS_UUID,
+			bootMiB: 1024,
+			espPartUuid: ESP_PARTUUID,
+			at: 1766300000000,
+			...extra,
+		};
+		writeFileSync(
+			this.journalFile,
+			`{${Object.entries(o)
+				.map(([k, v]) => `"${k}":${typeof v === "string" ? `"${v}"` : v}`)
+				.join(",")}}\n`,
+		);
+	}
+
+	journal(): Record<string, string> {
+		const o: Record<string, string> = {};
+		const text = readFileSync(this.journalFile, "utf8").trim();
+		for (const m of text.replace(/^\{|\}$/g, "").matchAll(/"(\w+)":([^,}]*)/g))
+			o[m[1] as string] = (m[2] as string).replace(/^"|"$/g, "");
+		return o;
+	}
+
+	tableLines(): string[] {
+		return readFileSync(this.table, "utf8")
+			.split("\n")
+			.filter((l) => l.startsWith(this.h.root));
+	}
+	sys(name: string, file: string): string {
+		const f = join(this.h.root, "sys/class/block", name, file);
+		return existsSync(f) ? readFileSync(f, "utf8").trim() : "";
+	}
+	rootmnt(p: string): string {
+		return readFileSync(join(this.runDir, "rootmnt", p), "utf8");
+	}
+	bootmnt(p: string): string {
+		return readFileSync(join(this.runDir, "bootmnt", p), "utf8");
+	}
+	bootmntExists(p: string): boolean {
+		return existsSync(join(this.runDir, "bootmnt", p));
+	}
+
+	/** `sh inplace-boot.sh <cmd>` as the local-top script runs it */
+	boot(
+		cmd = "run",
+		opts: { input?: string; env?: Record<string, string> } = {},
+	) {
+		return this.h.sh(BOOT_SH, [cmd], opts);
 	}
 }
