@@ -33,8 +33,12 @@ let root = "";
 let h: StackHarness;
 const inRoot = (path: string) => join(root, path);
 
-/** `down`: the file helper does not answer when asked for the home folder (not up yet, restarting). */
-function binds(home = HOME, down = false) {
+/**
+ * `down`: the file helper does not answer when asked for the home folder (not up yet, restarting); a number: it answers that
+ * many times and then fails (it drops during the deploy's own check).
+ */
+function binds(home = HOME, down: boolean | number = false) {
+	let asked = 0;
 	const service = new FilesService({
 		user: "tester",
 		maxUploadBytes: 1024,
@@ -44,7 +48,9 @@ function binds(home = HOME, down = false) {
 		targets: new HomeTargets({
 			files: {
 				home: async () => {
-					if (down) throw new Error("the file helper is not up");
+					asked += 1;
+					if (down === true || (typeof down === "number" && asked > down))
+						throw new Error("the file helper is not up");
 					return {
 						home,
 						user: "tester",
@@ -244,6 +250,24 @@ describe("without a home folder to judge by", () => {
 		expect(view?.state).toBe("failed");
 		expect(view?.message).toMatch(/cannot be looked at/);
 	});
+
+	test.each([
+		["a dot folder", "/home/user/.ssh"],
+		["the home itself", "/home/user"],
+	])(
+		"the file helper answers the first look and then fails: %s in a compose bind is refused, not read as 'no home folder'",
+		async (_why, source) => {
+			await h.close();
+			h = stackHarness({ homeBinds: binds(HOME, 1) });
+			await make("drops", compose(source));
+			const { view } = await deploy("drops", ["bind_outside_roots"]);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(/refused: /);
+			expect(view?.message).not.toMatch(/^bind_outside_roots/);
+			expect(await h.host.docker.containers({ project: "drops" })).toEqual([]);
+			expect(h.service.store.byName("drops")?.deployedRev ?? null).toBeNull();
+		},
+	);
 
 	test("the file helper is down: a stored panel mount in /home is refused too", async () => {
 		await h.close();

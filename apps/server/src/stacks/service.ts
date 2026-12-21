@@ -976,14 +976,19 @@ export class StackService {
 		model: ComposeModel,
 		dirs: { root: string; base: string },
 		panel: { source: string }[],
+		/** The home folder the deploy already asked the file helper for: not asked again (an answer that fails now is no "no home"). */
+		known?: string,
 	): Promise<HomeReport | null> {
 		const binds = this.opts.homeBinds;
-		const folder = binds ? await binds.folder() : null;
+		const folder = known ?? (binds ? await binds.folder() : null);
 		if (!binds || folder === null) return null;
-		return binds.report([
-			...homeRefsOf(model, dirs, folder).map((ref) => ref.path),
-			...panel.map((m) => m.source),
-		]);
+		return binds.report(
+			[
+				...homeRefsOf(model, dirs, folder).map((ref) => ref.path),
+				...panel.map((m) => m.source),
+			],
+			folder,
+		);
 	}
 
 	/**
@@ -998,20 +1003,28 @@ export class StackService {
 		const probed = await binds.probe();
 		if (probed === "down") return "down";
 		if (probed === null) return null;
+		// From here the host has a home folder: the folder that was probed is used throughout, so a file helper that fails
+		// after the first answer is never read as "no home folder" (the verdicts it cannot give are refusals).
 		const panel = panelMountsOf(this.opts.db, row.id);
 		try {
 			if (row.source.kind !== "git") {
 				const text = await this.composeText(row);
 				if (text !== null) {
 					const out: { report: HomeReport | null } = { report: null };
-					await this.validate({ name: row.name, text }, { homeOut: out });
+					await this.validate(
+						{ name: row.name, text },
+						{ homeOut: out, homeFolder: probed },
+					);
 					if (out.report) return out.report;
 				}
 			}
 		} catch {
 			// the job refuses what was not looked at
 		}
-		return binds.report(panel.map((m) => m.source));
+		return binds.report(
+			panel.map((m) => m.source),
+			probed,
+		);
 	}
 
 	// ---- validate ----
@@ -1027,6 +1040,8 @@ export class StackService {
 			env?: EnvVarInput[];
 			/** Gets the look at the home folder paths that this check made (the deploy hands it to its job). */
 			homeOut?: { report: HomeReport | null };
+			/** The home folder the caller already has (the deploy's probe): the look at the home paths does not ask for it again. */
+			homeFolder?: string;
 		} = {},
 	): Promise<ComposeCheck> {
 		const row = input.name ? this.store.byName(input.name) : null;
@@ -1112,6 +1127,7 @@ export class StackService {
 				interpolated.model,
 				{ root: projectRoot ?? directory, base: directory },
 				panel,
+				o.homeFolder,
 			);
 			if (o.homeOut) o.homeOut.report = home;
 			const result = analyzeCompose(interpolated.model, {

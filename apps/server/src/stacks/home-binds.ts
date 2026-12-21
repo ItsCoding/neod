@@ -102,9 +102,12 @@ export class HomeBinds {
 		}
 	}
 
-	/** The verdicts of the home paths among `paths` (the others are left out); null without a home folder. */
-	async report(paths: string[]): Promise<HomeReport | null> {
-		const folder = await this.folder();
+	/**
+	 * The verdicts of the home paths among `paths` (the others are left out); null without a home folder. With `known` (a
+	 * folder the caller got from `probe`) the file helper is not asked for it again, so the report is never null then.
+	 */
+	async report(paths: string[], known?: string): Promise<HomeReport | null> {
+		const folder = known ?? (await this.folder());
 		if (folder === null) return null;
 		const verdicts: Record<string, HomeVerdict> = {};
 		for (const raw of new Set(paths)) {
