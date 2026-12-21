@@ -1,0 +1,422 @@
+import { type BoxId, type Machine, NeoError } from "@neo/shared";
+import { parseDomainXml } from "../libvirt/parse.js";
+import type { DomainStats, VmDriver, VmEvent } from "../ports.js";
+import type { BoxConnection } from "./connection.js";
+
+// One VM driver for every box. A list merges the machines of box 1 and of the boxes that are adopted, each with its box; a call with a
+// machine name goes to the box that owns the machine; a call about a pool or a volume with no box named means box 1 (`on(box)` names
+// one). With no box adopted every call goes straight to box 1's driver, so nothing changes for a server that has only itself.
+//
+// A machine can be known by one box only: `define` and `defineXml` refuse a name that another box has (or had, while that box is away:
+// the last list of every box is kept, in memory and through `OfflineMachines`).
+
+export interface BoxedVmDriver extends VmDriver {
+	/** The driver of one box. Pool and volume calls must say which box (here); calls with a machine name may use either. */
+	on(box: BoxId): VmDriver;
+	/** The box a machine lives on; NOT_FOUND when no box has it. */
+	boxOf(machine: string): Promise<BoxId>;
+}
+
+/** The last list of the machines of each box, kept across restarts (the database), for a box that is away. */
+export interface OfflineMachines {
+	load(box: BoxId): Machine[];
+	save(box: BoxId, machines: Machine[]): void;
+	forget(box: BoxId): void;
+}
+
+/** What the composite needs to know of the link to a box. */
+export interface BoxLinkInfo {
+	/** The words for the owner when the box is away: "<name> is offline". */
+	name: string;
+	/** Calls `callback` when the box comes or goes (the machine lists are asked again then). Returns the way to stop. */
+	onChange(callback: () => void): () => void;
+}
+
+export interface CompositeVm extends BoxedVmDriver {
+	/** Adds a box: its machines show up in the lists, and its driver answers the calls of its machines. */
+	attach(box: BoxId, driver: VmDriver, link: BoxLinkInfo): () => void;
+	/** Takes a box away (it was removed): its machines leave the lists and its last list is forgotten. */
+	detach(box: BoxId): void;
+	/** The boxes that are attached (not box 1). */
+	boxes(): BoxId[];
+}
+
+interface Attached {
+	driver: VmDriver;
+	link: BoxLinkInfo;
+	offLink: () => void;
+	/** The last list that box gave (or the stored one), and whether it is the answer of a box that is there now. */
+	last: Machine[];
+	fresh: boolean;
+}
+
+/** The name inside a domain XML (a definition that cannot be read has none and is the driver's to refuse). */
+function nameOfXml(xml: string): string | null {
+	try {
+		return parseDomainXml(xml).name;
+	} catch {
+		return null;
+	}
+}
+
+export function createCompositeVm(o: {
+	local: VmDriver;
+	offline?: OfflineMachines;
+}): CompositeVm {
+	const local = o.local;
+	const attached = new Map<BoxId, Attached>();
+	/** Which box each machine was last seen on. A hint only: a call that finds the machine gone asks again. */
+	const owners = new Map<string, BoxId>();
+	const listeners = new Set<(e: VmEvent) => void>();
+	const subscriptions = new Map<
+		(e: VmEvent) => void,
+		Map<string, () => void>
+	>();
+
+	const emit = (event: VmEvent): void => {
+		for (const listener of [...listeners]) {
+			try {
+				listener(event);
+			} catch {
+				// a broken listener must not stop the others
+			}
+		}
+	};
+
+	const subscribe = (
+		listener: (e: VmEvent) => void,
+		key: string,
+		driver: VmDriver,
+	): void => {
+		const mine = subscriptions.get(listener);
+		if (!mine || mine.has(key)) return;
+		mine.set(key, driver.watch(listener));
+	};
+
+	const driverOf = (box: BoxId): VmDriver => {
+		if (box === "local") return local;
+		const found = attached.get(box);
+		if (!found) throw new NeoError("NOT_FOUND", "There is no such box");
+		return found.driver;
+	};
+
+	/** The box to ask for a machine: the one it was seen on, else the one that has it; null when no box says so. */
+	async function resolve(name: string): Promise<BoxId | null> {
+		const hint = owners.get(name);
+		if (hint && (hint === "local" || attached.has(hint))) return hint;
+		if (await local.get(name).catch(() => null)) {
+			owners.set(name, "local");
+			return "local";
+		}
+		for (const [box, entry] of attached) {
+			const found = await entry.driver.get(name).catch(() => null);
+			if (found) {
+				owners.set(name, box);
+				return box;
+			}
+			// a box that is away may still be where the machine was last seen
+			if (entry.last.some((m) => m.name === name)) {
+				owners.set(name, box);
+				return box;
+			}
+		}
+		return null;
+	}
+
+	/** Runs a call on the driver of the box that owns `name`; a name no box has goes to box 1, whose answer is the one that always was. */
+	async function byName<T>(
+		name: string,
+		fn: (d: VmDriver) => Promise<T>,
+	): Promise<T> {
+		if (attached.size === 0) return await fn(local);
+		const box = (await resolve(name)) ?? "local";
+		try {
+			return await fn(driverOf(box));
+		} catch (error) {
+			// the hint was old (the machine is gone from that box): forget it and ask the boxes again, once
+			if (
+				error instanceof NeoError &&
+				error.code === "NOT_FOUND" &&
+				owners.get(name) === box
+			) {
+				owners.delete(name);
+				const again = (await resolve(name)) ?? "local";
+				if (again !== box) return await fn(driverOf(again));
+			}
+			throw error;
+		}
+	}
+
+	/** A name that another box has (or had when it was last there) is not free for a machine of `target`. */
+	async function assertNameFree(name: string, target: BoxId): Promise<void> {
+		if (attached.size === 0) return;
+		const boxes: BoxId[] = ["local", ...attached.keys()];
+		for (const box of boxes) {
+			if (box === target) continue;
+			const known =
+				box === "local"
+					? await local.get(name).catch(() => null)
+					: await (attached.get(box) as Attached).driver
+							.get(name)
+							.catch(() => null);
+			const remembered =
+				box !== "local" &&
+				(attached.get(box) as Attached).last.some((m) => m.name === name);
+			if (known || remembered)
+				throw new NeoError(
+					"CONFLICT",
+					`A machine named ${name} already exists on another box`,
+				);
+		}
+	}
+
+	const tagLocal = (m: Machine): Machine => ({ ...m, box: "local" });
+
+	async function list(): Promise<Machine[]> {
+		const mine = (await local.list()).map(tagLocal);
+		if (attached.size === 0) return mine;
+		const merged = [...mine];
+		for (const m of mine) owners.set(m.name, "local");
+		await Promise.all(
+			[...attached].map(async ([box, entry]) => {
+				try {
+					const fresh = await entry.driver.list();
+					entry.last = fresh;
+					entry.fresh = true;
+					o.offline?.save(box, fresh);
+					for (const m of fresh) owners.set(m.name, box);
+					merged.push(...fresh);
+				} catch (error) {
+					// away, or updating: what was known last, marked so
+					if (!(error instanceof NeoError) || error.code !== "UNAVAILABLE")
+						throw error;
+					entry.fresh = false;
+					for (const m of entry.last) {
+						owners.set(m.name, box);
+						merged.push({ ...m, box, offline: true });
+					}
+				}
+			}),
+		);
+		return merged;
+	}
+
+	/** What a call to `target` is: the box's own driver, but a new machine is checked against the names of the other boxes. */
+	function scoped(box: BoxId): VmDriver {
+		const target = driverOf(box);
+		return {
+			...target,
+			async define(spec) {
+				await assertNameFree(spec.name, box);
+				await target.define(spec);
+				owners.set(spec.name, box);
+			},
+			async defineXml(xml, mode) {
+				const name = nameOfXml(xml);
+				if (name !== null && mode === "create") await assertNameFree(name, box);
+				const made = await target.defineXml(xml, mode);
+				owners.set(made.name, box);
+				return made;
+			},
+			async deleteMachine(name, opts) {
+				await target.deleteMachine(name, opts);
+				if (owners.get(name) === box) owners.delete(name);
+			},
+			async retire(name) {
+				const result = await target.retire(name);
+				if (owners.get(name) === box) owners.delete(name);
+				return result;
+			},
+		};
+	}
+
+	const driver: CompositeVm = {
+		capabilities: () => local.capabilities(),
+		list,
+		get: (name) => byName(name, (d) => d.get(name)),
+		power: (name, action) => byName(name, (d) => d.power(name, action)),
+		watch(listener) {
+			listeners.add(listener);
+			subscriptions.set(listener, new Map());
+			subscribe(listener, "local", local);
+			for (const [box, entry] of attached)
+				subscribe(listener, box, entry.driver);
+			return () => {
+				listeners.delete(listener);
+				for (const off of subscriptions.get(listener)?.values() ?? []) off();
+				subscriptions.delete(listener);
+			};
+		},
+		async define(spec) {
+			const box = spec.box ?? "local";
+			if (attached.size === 0 && box === "local")
+				return await local.define(spec);
+			await scoped(box).define(spec);
+		},
+		async deleteMachine(name, opts) {
+			await byName(name, (d) => d.deleteMachine(name, opts));
+			owners.delete(name);
+		},
+		dumpXml: (name) => byName(name, (d) => d.dumpXml(name)),
+		async defineXml(xml, mode) {
+			if (attached.size === 0) return await local.defineXml(xml, mode);
+			const name = nameOfXml(xml);
+			// "replace" is a machine that exists: its own box; "create" has no box to say, so it is box 1's
+			const box =
+				mode === "replace" && name !== null
+					? ((await resolve(name)) ?? "local")
+					: "local";
+			return await scoped(box).defineXml(xml, mode);
+		},
+		materializeNvram: (name) => byName(name, (d) => d.materializeNvram(name)),
+		setTitle: (name, title) => byName(name, (d) => d.setTitle(name, title)),
+		async retire(name) {
+			const result = await byName(name, (d) => d.retire(name));
+			owners.delete(name);
+			return result;
+		},
+		pools: (opts) => local.pools(opts),
+		setNasPools: (dirs) => local.setNasPools(dirs),
+		volumes: (pool, opts) => local.volumes(pool, opts),
+		createVolume: (pool, name, capacity, format) =>
+			local.createVolume(pool, name, capacity, format),
+		deleteVolume: (pool, name) => local.deleteVolume(pool, name),
+		resizeVolume: (pool, name, capacity) =>
+			local.resizeVolume(pool, name, capacity),
+		cloneVolume: (pool, from, to) => local.cloneVolume(pool, from, to),
+		convertVolume: (from, to) => local.convertVolume(from, to),
+		uploadVolume: (pool, name, file) => local.uploadVolume(pool, name, file),
+		downloadVolume: (pool, name, file) =>
+			local.downloadVolume(pool, name, file),
+		readVolume: (pool, name, opts) => local.readVolume(pool, name, opts),
+		writeVolume: (pool, name, bytes, source, opts) =>
+			local.writeVolume(pool, name, bytes, source, opts),
+		...(local.describeImage
+			? {
+					describeImage: (file: string, format: "qcow2" | "raw") =>
+						local.describeImage?.(file, format) as Promise<string>,
+				}
+			: {}),
+		backupDisk: (name, target, opts) =>
+			byName(name, (d) => d.backupDisk(name, target, opts)),
+		updateHardware: (name, patch) =>
+			byName(name, (d) => d.updateHardware(name, patch)),
+		expandDisk: (name, target, bytes) =>
+			byName(name, (d) => d.expandDisk(name, target, bytes)),
+		addDisk: (name, size, bus) =>
+			byName(name, (d) => d.addDisk(name, size, bus)),
+		setCdrom: (name, target, image) =>
+			byName(name, (d) => d.setCdrom(name, target, image)),
+		safetySupport: (name) => byName(name, (d) => d.safetySupport(name)),
+		safetySnapshot: (name, id) =>
+			byName(name, (d) => d.safetySnapshot(name, id)),
+		revertSafetySnapshot: (name, id, xml) =>
+			byName(name, (d) => d.revertSafetySnapshot(name, id, xml)),
+		releaseSafetySnapshot: (name, id) =>
+			byName(name, (d) => d.releaseSafetySnapshot(name, id)),
+		snapshots: (name) => byName(name, (d) => d.snapshots(name)),
+		createSnapshot: (name, input) =>
+			byName(name, (d) => d.createSnapshot(name, input)),
+		revertSnapshot: (name, snapshot) =>
+			byName(name, (d) => d.revertSnapshot(name, snapshot)),
+		deleteSnapshot: (name, snapshot) =>
+			byName(name, (d) => d.deleteSnapshot(name, snapshot)),
+		async stats() {
+			const mine = await local.stats();
+			if (attached.size === 0) return mine;
+			const all: DomainStats[] = [...mine];
+			await Promise.all(
+				[...attached.values()].map(async (entry) => {
+					try {
+						all.push(...(await entry.driver.stats()));
+					} catch {
+						// a box that is away has no numbers
+					}
+				}),
+			);
+			return all;
+		},
+		addresses: (name) => byName(name, (d) => d.addresses(name)),
+		agentInfo: (name) => byName(name, (d) => d.agentInfo(name)),
+		consoleSocket: (name) => byName(name, (d) => d.consoleSocket(name)),
+		screenshot: (name, file, opts) =>
+			byName(name, (d) => d.screenshot(name, file, opts)),
+		input: (name, events, opts) =>
+			byName(name, (d) => d.input(name, events, opts)),
+		screenSize: (name) => byName(name, (d) => d.screenSize(name)),
+		guestExec: (name, req, opts) =>
+			byName(name, (d) => d.guestExec(name, req, opts)),
+		guestFileRead: (name, path, max, opts) =>
+			byName(name, (d) => d.guestFileRead(name, path, max, opts)),
+		guestFileWrite: (name, path, data, mode, opts) =>
+			byName(name, (d) => d.guestFileWrite(name, path, data, mode, opts)),
+		convertImage: (src, dst, format, onProgress, opts) =>
+			local.convertImage(src, dst, format, onProgress, opts),
+
+		on(box) {
+			return scoped(box);
+		},
+		async boxOf(machine) {
+			const box = attached.size === 0 ? null : await resolve(machine);
+			if (box) return box;
+			if (await local.get(machine)) return "local";
+			throw new NeoError("NOT_FOUND", `No machine named ${machine}`);
+		},
+
+		attach(box, driver, link) {
+			if (box === "local") throw new NeoError("INVALID", "That is box 1");
+			attached.get(box)?.offLink();
+			const entry: Attached = {
+				driver,
+				link,
+				offLink: link.onChange(() => emit({ type: "resync" })),
+				last: o.offline?.load(box) ?? [],
+				fresh: false,
+			};
+			attached.set(box, entry);
+			for (const m of entry.last) owners.set(m.name, box);
+			for (const listener of listeners) subscribe(listener, box, driver);
+			emit({ type: "resync" });
+			return () => driverGone(box);
+		},
+		detach(box) {
+			driverGone(box);
+			o.offline?.forget(box);
+		},
+		boxes: () => [...attached.keys()],
+	};
+
+	function driverGone(box: BoxId): void {
+		const entry = attached.get(box);
+		if (!entry) return;
+		entry.offLink();
+		attached.delete(box);
+		for (const [name, owner] of [...owners])
+			if (owner === box) owners.delete(name);
+		for (const subs of subscriptions.values()) {
+			subs.get(box)?.();
+			subs.delete(box);
+		}
+		emit({ type: "resync" });
+	}
+
+	return driver;
+}
+
+/** The link of a box connection as the composite wants it: the lists are asked again when the box comes or goes. */
+export function connectionLink(
+	connection: Pick<BoxConnection, "onState" | "state">,
+	name: string,
+): BoxLinkInfo {
+	return {
+		name,
+		onChange(callback) {
+			let was = connection.state.link === "online" ? "online" : "away";
+			return connection.onState((state) => {
+				const now = state.link === "online" ? "online" : "away";
+				if (was !== now) callback();
+				was = now;
+			});
+		},
+	};
+}
