@@ -100,27 +100,31 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		config: MachineConfig as unknown as z.ZodType<ItemConfig>,
 
 		list() {
-			return backups.deps.machines.list().map((m): DriverItem => {
-				const settings = backups.store.settings(m.id);
-				return {
-					id: machineItemId(m.id),
-					name: m.name,
-					group: "machines",
-					enabled: settings.schedule?.enabled ?? false,
-					own:
-						settings.custom && settings.schedule
-							? {
-									at: settings.schedule.at,
-									days: settings.schedule.days,
-									retention: settings.retention,
-								}
-							: null,
-					savedAt: settings.updatedAt,
-					links: { app: `/machines/${encodeURIComponent(m.name)}` },
-					// what the engine backs up to: the row's target, else the defaults' (the same function says both)
-					target: settings.schedule?.target ?? null,
-				};
-			});
+			// Machines on another box are not backed up yet (phase 2, milestone 2).
+			return backups.deps.machines
+				.list()
+				.filter((m) => (m.box ?? "local") === "local")
+				.map((m): DriverItem => {
+					const settings = backups.store.settings(m.id);
+					return {
+						id: machineItemId(m.id),
+						name: m.name,
+						group: "machines",
+						enabled: settings.schedule?.enabled ?? false,
+						own:
+							settings.custom && settings.schedule
+								? {
+										at: settings.schedule.at,
+										days: settings.schedule.days,
+										retention: settings.retention,
+									}
+								: null,
+						savedAt: settings.updatedAt,
+						links: { app: `/machines/${encodeURIComponent(m.name)}` },
+						// what the engine backs up to: the row's target, else the defaults' (the same function says both)
+						target: settings.schedule?.target ?? null,
+					};
+				});
 		},
 
 		runs(q) {

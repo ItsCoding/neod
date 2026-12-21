@@ -1,7 +1,7 @@
 import { existsSync, statfsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import type { VmDriver } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { type VmDriver, vmOn } from "@neo/host";
+import { type BoxId, NeoError } from "@neo/shared";
 
 /**
  * Gives the reserved space back; safe to call more than once. `progress(writtenBytes)` tells the guard how much of the
@@ -17,6 +17,8 @@ export type SpaceNeed =
 	| {
 			bytes: number;
 			purpose: "create" | "disk" | "snapshot" | "upload";
+			/** The box whose pool the bytes go to; box 1 when absent. */
+			box?: BoxId;
 	  }
 	| {
 			/**
@@ -199,9 +201,12 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 
 	async function pool(
 		name: "neo-vms" | "neo-iso",
+		box: BoxId = "local",
 	): Promise<{ space: Space; key: string; known: boolean }> {
 		// The cached numbers of a pool lag behind work that has finished: read the directory again.
-		const found = (await opts.driver.pools({ refresh: true })).find(
+		const driver =
+			box === "local" ? opts.driver : vmOn(opts.driver as VmDriver, box);
+		const found = (await driver.pools({ refresh: true })).find(
 			(p) => p.name === name,
 		);
 		if (!found?.active)
@@ -214,7 +219,10 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 				capacityBytes: found.capacityBytes,
 				availableBytes: found.availableBytes,
 			},
-			...keyOf(found.path),
+			// A pool of another box is its own file system: this host's statfs cannot tell about it.
+			...(box === "local"
+				? keyOf(found.path)
+				: { key: `box:${box}:${name}`, known: true }),
 		};
 	}
 
@@ -258,7 +266,11 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 
 	/** The places a request of this purpose is asked of, as a function of the bytes (the spaces are read once). */
 	async function placesFor(
-		need: Pick<SpaceNeed, "purpose"> & { staging?: string; output?: string },
+		need: Pick<SpaceNeed, "purpose"> & {
+			staging?: string;
+			output?: string;
+			box?: BoxId;
+		},
 	): Promise<(bytes: number) => Place[]> {
 		if (need.purpose === "export") {
 			if (!need.staging || !need.output)
@@ -268,10 +280,10 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			return twoCopies(staging, output, output.space);
 		}
 		if (need.purpose !== "upload") {
-			const vms = await pool("neo-vms");
+			const vms = await pool("neo-vms", need.box);
 			return (bytes) => [{ key: vms.key, space: vms.space, bytes, start: 0 }];
 		}
-		const iso = await pool("neo-iso");
+		const iso = await pool("neo-iso", need.box);
 		if (!opts.stagingDir)
 			return (bytes) => [
 				{
@@ -380,3 +392,7 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 		},
 	};
 }
+
+/** The `box` of a `SpaceNeed`: left out for box 1, so that a request on one box looks exactly as it always did. */
+export const boxNeed = (box: BoxId): { box?: BoxId } =>
+	box === "local" ? {} : { box };

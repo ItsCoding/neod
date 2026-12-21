@@ -1,6 +1,12 @@
 import { EventEmitter } from "node:events";
-import type { HelperClient, VmDriver, VmEvent } from "@neo/host";
 import {
+	type HelperClient,
+	type VmDriver,
+	type VmEvent,
+	vmOn,
+} from "@neo/host";
+import {
+	type BoxId,
 	type HostCapacity,
 	Machine,
 	type MachineDetail,
@@ -246,7 +252,12 @@ export class MachineService {
 
 	/** The snapshots of a machine with their sizes (null where unknown or not ready within 2 s). */
 	async snapshots(name: string): Promise<Snapshot[]> {
-		return this.snapshotSizes.fill(name, await this.driver.snapshots(name));
+		const box = this.boxOf(name);
+		return this.snapshotSizes.fill(
+			name,
+			await this.driver.snapshots(name),
+			box,
+		);
 	}
 
 	/** Re-reads one machine, or all of them. */
@@ -345,14 +356,21 @@ export class MachineService {
 		});
 	}
 
-	async capacity(): Promise<HostCapacity> {
+	/** The box a machine lives on, as the list has it (box 1 for a name it does not know). */
+	boxOf(name: string): BoxId {
+		return this.cache.get(name)?.box ?? "local";
+	}
+
+	/** What a box has and what its machines are promised (box 1 when none is named). */
+	async capacity(box: BoxId = "local"): Promise<HostCapacity> {
+		const driver = vmOn(this.driver, box);
 		const [caps, pools] = await Promise.all([
-			this.driver.capabilities(),
-			this.driver.pools(),
+			driver.capabilities(),
+			driver.pools(),
 		]);
 		return computeCapacity(
 			caps,
-			this.list(),
+			this.list().filter((m) => m.box === box),
 			pools,
 			this.reservePercent?.() ?? DEFAULT_RESERVE_PERCENT,
 		);

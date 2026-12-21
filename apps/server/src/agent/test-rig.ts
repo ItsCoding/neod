@@ -3,6 +3,9 @@ import {
 	type BoxConnectionTiming,
 	type BoxSession,
 	type BoxState,
+	type CompositeVm,
+	connectionLink,
+	createCompositeVm,
 	createMockVm,
 	createRemoteVm,
 	type MockVm,
@@ -119,4 +122,53 @@ export async function startTestBox(
 			await connection.stop();
 		},
 	};
+}
+
+const MIB = 2 ** 20;
+
+/** A mock VM with none of the click dummy's machines (box 2 has its own). */
+export async function emptyMockVm(poolBytes?: number): Promise<MockVm> {
+	const vm = createMockVm({ poolBytes });
+	for (const m of await vm.list()) {
+		await vm.power(m.name, "forceOff").catch(() => undefined);
+		await vm.deleteMachine(m.name, { deleteDisks: true });
+	}
+	return vm;
+}
+
+/** A stopped machine with one qcow2 disk in `neo-vms`, defined on `vm`. */
+export async function addMachine(vm: MockVm, name: string): Promise<void> {
+	const { minimalSpec } = await import(
+		"../../../../packages/host/src/contract/vm.contract.js"
+	);
+	const caps = await vm.capabilities();
+	await vm.createVolume("neo-vms", `${name}-disk0.qcow2`, 64 * MIB, "qcow2");
+	const spec = minimalSpec(name, caps);
+	await vm.define({
+		...spec,
+		disks: spec.disks.map((d) => ({ ...d, volume: `${name}-disk0.qcow2` })),
+	});
+}
+
+export interface TestHost {
+	/** Box 1's own mock VM driver. */
+	local: MockVm;
+	/** What the callers hold as `host.vm`: box 1's driver and box 2 behind the agent. */
+	composite: CompositeVm;
+	box: TestBox;
+	stop(): Promise<void>;
+}
+
+/** Box 1's mock VM plus one box behind the real agent, merged in a composite driver; box 2 holds `names` and nothing else. */
+export async function startTestHost(
+	names: string[] = [],
+	boxPoolBytes?: number,
+): Promise<TestHost> {
+	const vm = await emptyMockVm(boxPoolBytes);
+	for (const name of names) await addMachine(vm, name);
+	const box = await startTestBox({ vm });
+	const local = createMockVm();
+	const composite = createCompositeVm({ local });
+	composite.attach(box.id, box.driver, connectionLink(box.connection, "box-2"));
+	return { local, composite, box, stop: () => box.stop() };
 }

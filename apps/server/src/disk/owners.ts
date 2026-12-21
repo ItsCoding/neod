@@ -373,7 +373,10 @@ export async function collectOwnerSources(
 	if (deps.vm) {
 		let names: string[] = [];
 		try {
-			names = (await deps.vm.list()).map((m) => m.name);
+			// The disks of this server: a machine on another box has its files there.
+			names = (await deps.vm.list())
+				.filter((m) => (m.box ?? "local") === "local")
+				.map((m) => m.name);
 		} catch {
 			deps.onError("the machines");
 		}

@@ -39,6 +39,11 @@ export async function startExport(
 	const detail = await machines.driver.get(input.name);
 	if (!detail)
 		throw new NeoError("NOT_FOUND", `The machine ${input.name} does not exist`);
+	if (detail.box !== "local")
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${input.name} is on another box: exporting its disks is not available yet`,
+		);
 	// A machine that is up is exported from a point-in-time copy libvirt makes while it runs (2c.6).
 	const running = detail.state !== "stopped";
 	const disk = detail.disks.find((d) => d.target === input.target);

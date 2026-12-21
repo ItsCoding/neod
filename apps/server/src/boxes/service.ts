@@ -271,10 +271,7 @@ export class BoxService {
 			const box = this.box(id);
 			const key = loadControlKey(this.d.secrets, box.id);
 			if (!key)
-				throw new NeoError(
-					"UNAVAILABLE",
-					`The key for ${box.name} is missing`,
-				);
+				throw new NeoError("UNAVAILABLE", `The key for ${box.name} is missing`);
 			return {
 				id: box.id as BoxId,
 				name: box.name,

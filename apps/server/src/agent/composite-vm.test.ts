@@ -1,3 +1,6 @@
+import { mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	type CompositeVm,
 	connectionLink,
@@ -338,5 +341,25 @@ describe("a box that is away", () => {
 		composite.detach(id);
 		expect(names(await composite.list())).not.toContain("box-vm-1");
 		expect(composite.boxes()).toEqual([]);
+	});
+});
+
+describe("the console of a machine on a box", () => {
+	test("the console socket, the screenshot and the keys all go through the connection", async () => {
+		const { composite, box } = await setup();
+		await composite.power("box-vm-1", "start");
+		// The socket is a file of box 1 (mode 0600) that a viewer connects to; the bytes go over the ssh connection.
+		const path = await composite.consoleSocket("box-vm-1");
+		expect(statSync(path).mode & 0o777).toBe(0o600);
+		const out = join(mkdtempSync(join(tmpdir(), "neo-shot-")), "screen.png");
+		await composite.screenshot("box-vm-1", out);
+		expect(statSync(out).size).toBeGreaterThan(0);
+		await composite.input("box-vm-1", [{ type: "key", key: "Return" }]);
+		expect(box.vm.inputLog("box-vm-1").length).toBeGreaterThan(0);
+		// the same calls for a machine that is not on any box are NOT_FOUND, not a socket on box 1
+		await expect(composite.consoleSocket("nowhere")).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await composite.power("box-vm-1", "forceOff");
 	});
 });

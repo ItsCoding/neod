@@ -264,7 +264,10 @@ export class BackupService {
 		);
 		const used = new Set<string>();
 		try {
-			for (const machine of await this.deps.machines.driver.list()) {
+			// Box 1 only: its scratch volumes are in its own pool, and a box that is away must not stop the sweep.
+			for (const machine of (await this.deps.machines.driver.list()).filter(
+				(m) => (m.box ?? "local") === "local",
+			)) {
 				const detail = await this.deps.machines.driver.get(machine.name);
 				for (const disk of detail?.disks ?? [])
 					if (disk.volume) used.add(disk.volume);
@@ -392,6 +395,11 @@ export class BackupService {
 			throw new NeoError(
 				"NOT_FOUND",
 				`The machine ${input.name} does not exist`,
+			);
+		if (detail.box !== "local")
+			throw new NeoError(
+				"UNAVAILABLE",
+				`${input.name} is on another box: backups of those machines are not available yet`,
 			);
 		const settings = this.store.settings(detail.id);
 		// With a ready repository the backup is a snapshot there (the share of the machine's schedule is not used); without one

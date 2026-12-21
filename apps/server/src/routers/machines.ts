@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { vmOn } from "@neo/host";
 import {
 	AddDiskInput,
+	BoxId,
 	ConsoleTicket,
 	CreateMachineInput,
 	DeleteMachineInput,
@@ -56,6 +58,7 @@ import type { Context } from "../context.js";
 import { guessKind } from "../iso/library.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
 import { deleteExport, listExports } from "../machines/exports.js";
+import { boxNeed } from "../machines/guard.js";
 import type { MachineService } from "../machines/service.js";
 import { startExport } from "../machines/start-export.js";
 import {
@@ -176,6 +179,7 @@ async function takeSnapshot(
 			Math.round(detail.diskAllocationBytes / 4) +
 			(running ? detail.memoryMiB * 2 ** 20 : 0),
 		purpose: "snapshot",
+		...boxNeed(detail.box),
 	});
 	try {
 		return await machines.driver.createSnapshot(input.name, {
@@ -198,7 +202,29 @@ async function startCreate(
 	input: CreateMachineInput,
 ): Promise<{ jobId: string }> {
 	const { name } = input;
-	const driver = machines.driver;
+	// The box the machine is made on: a clone is made where its source is, because the copy never leaves the box.
+	const cloneName =
+		input.source.kind === "clone" ? input.source.from : undefined;
+	const cloneFrom = cloneName
+		? machines.list().find((m) => m.name === cloneName)
+		: undefined;
+	const box = input.box ?? cloneFrom?.box ?? "local";
+	if (cloneFrom && cloneFrom.box !== box)
+		throw new NeoError(
+			"INVALID",
+			`A clone is made on the box of ${cloneFrom.name}; choose that box or copy it by backup`,
+		);
+	// A box that is not known (or is away) fails here, before anything is claimed.
+	const driver = vmOn(machines.driver, box);
+	if (
+		box !== "local" &&
+		(input.source.kind === "iso" || input.source.kind === "import") &&
+		input.source.image.pool !== "neo-iso"
+	)
+		throw new NeoError(
+			"UNAVAILABLE",
+			"Images on a NAS share are not available on a second box yet; use an image of that box's library",
+		);
 	if (machines.list().some((m) => m.name === name) || machines.isReserved(name))
 		throw new NeoError("CONFLICT", `A machine named ${name} already exists`);
 	if (
@@ -283,12 +309,17 @@ async function startCreate(
 			release = await machines.hold(source.name, "export");
 		}
 		// The room stays promised to this job until it ends, so a second request cannot spend it again.
-		const unspace = await machines.guard.check({ bytes, purpose: "create" });
+		const unspace = await machines.guard.check({
+			bytes,
+			purpose: "create",
+			...boxNeed(box),
+		});
 		const unreserve = machines.reserveName(name);
 		const { opId: _opId, ...rest } = input;
 		try {
 			const job = await ctx.services.jobs.start("machine.create", {
 				...rest,
+				...boxNeed(box),
 				uuid: randomUUID(),
 				reserveBytes: Math.ceil(bytes),
 			});
@@ -376,7 +407,8 @@ export const machinesRouter = router({
 
 	capacity: authedProcedure
 		.output(HostCapacity)
-		.query(({ ctx }) => machinesOf(ctx).capacity()),
+		.input(z.object({ box: BoxId.optional() }).optional())
+		.query(({ ctx, input }) => machinesOf(ctx).capacity(input?.box)),
 
 	/** Disk > VM reserve: how much of the VM pool stays free. */
 	storage: router({
@@ -556,6 +588,7 @@ export const machinesRouter = router({
 							? await machines.guard.check({
 									bytes: newBytes - current.capacityBytes,
 									purpose: "disk",
+									...boxNeed(machines.boxOf(input.name)),
 								})
 							: undefined;
 					try {
@@ -597,6 +630,7 @@ export const machinesRouter = router({
 						const unspace = await machines.guard.check({
 							bytes: sizeBytes,
 							purpose: "disk",
+							...boxNeed(machines.boxOf(input.name)),
 						});
 						try {
 							return await machines.driver.addDisk(

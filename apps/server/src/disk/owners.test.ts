@@ -757,3 +757,30 @@ describe("ownersFor", () => {
 		expect(list[0]?.area).toBe("n11");
 	});
 });
+
+describe("machines on another box", () => {
+	test("their disks are on that box: they own nothing on this server's file systems", async () => {
+		const asked: string[] = [];
+		const s = await sources({
+			vm: {
+				list: async () =>
+					[
+						{ name: "haos", box: "local" },
+						{ name: "on-box-two", box: "box-00000b02" },
+					] as never,
+				dumpXml: async (name: string) => {
+					asked.push(name);
+					return XML_HAOS.replace(
+						"neo-vms/haos-disk0",
+						`neo-vms/${name}-disk0`,
+					);
+				},
+				pools: async () => POOLS,
+			},
+		});
+		expect(asked).toEqual(["haos"]);
+		expect(s.entries.some((e) => e.path.includes("on-box-two-disk0"))).toBe(
+			false,
+		);
+	});
+});

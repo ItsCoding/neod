@@ -103,6 +103,11 @@ export async function startRestore(
 				"NOT_FOUND",
 				"The machine of this backup no longer exists; restore it as a new machine",
 			);
+		if (machine.box !== "local")
+			throw new NeoError(
+				"UNAVAILABLE",
+				`${machine.name} is on another box: it cannot be replaced from a backup yet; restore it as a new machine`,
+			);
 		if (input.confirmName !== machine.name)
 			throw new NeoError("INVALID", "Type the machine's name to confirm");
 		const detail = await machines.driver.get(machine.name);
