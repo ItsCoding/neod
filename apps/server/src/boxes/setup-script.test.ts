@@ -1,0 +1,299 @@
+import { spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { hashSecret, readyHmac } from "./keys.js";
+import {
+	renderSetupScript,
+	type SetupScriptParams,
+	setupCommand,
+	sha256Hex,
+} from "./setup-script.js";
+
+const golden = fileURLToPath(
+	new URL("./__golden__/box-setup.sh", import.meta.url),
+);
+
+const KEY_A =
+	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOZ3jrOxVDTkqVNn2Zy5pcTrmWDtq1mDkXxlpX8kQ1Dp";
+const KEY_B =
+	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0YkRmVXq9mJz6Nn0wQ3xJ8m1yTq7h2cV4bZpK5aLs";
+const params: SetupScriptParams = {
+	panel: "https://192.168.1.10",
+	adoption: "box-0a1b2c3d",
+	releaseFile: "neo-0.0.0-abc1234-linux-amd64.tar.gz",
+	releaseSha256: "e".repeat(64),
+	arch: "amd64",
+	panelAddresses: ["192.168.1.10", "fd00::10"],
+	controlKey: KEY_A,
+	terminalKey: KEY_B,
+};
+
+const dirs: string[] = [];
+afterEach(() => {
+	for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+let dir: string;
+beforeEach(() => {
+	dir = mkdtempSync(join(tmpdir(), "neo-setup-script-"));
+	dirs.push(dir);
+	mkdirSync(join(dir, "bin"));
+});
+
+function stub(name: string, body: string): void {
+	const file = join(dir, "bin", name);
+	writeFileSync(file, `#!/bin/sh\n${body}\n`);
+	chmodSync(file, 0o755);
+}
+
+/** Runs one function of the script (sourced, `main` not run) with stand-in programs and file names. */
+function call(script: string, fn: string, setup: string, args: string[] = []) {
+	const file = join(dir, "neo-setup.sh");
+	writeFileSync(file, script);
+	return spawnSync(
+		"bash",
+		[
+			"-c",
+			[`. "${file}"`, setup.trim().replace(/;+$/, ""), `${fn} "$@"`]
+				.filter((part) => part !== "")
+				.join("; "),
+			"bash",
+			...args,
+		],
+		{
+			encoding: "utf8",
+			env: { PATH: `${dir}/bin:/usr/bin:/bin`, NEO_SETUP_NO_MAIN: "1" },
+		},
+	);
+}
+
+describe("the script text", () => {
+	test("is the golden file, byte for byte", () => {
+		const text = renderSetupScript(params);
+		if (process.env.UPDATE_GOLDEN) writeFileSync(golden, text);
+		expect(text).toBe(readFileSync(golden, "utf8"));
+	});
+
+	test("is the same text every time, so its checksum in the command stays true", () => {
+		expect(renderSetupScript(params)).toBe(renderSetupScript({ ...params }));
+		expect(sha256Hex(renderSetupScript(params))).toMatch(/^[0-9a-f]{64}$/);
+	});
+
+	test("holds no placeholder, no dollar-brace and no private key", () => {
+		const text = renderSetupScript(params);
+		expect(text).not.toMatch(/@[A-Z0-9_]+@/);
+		expect(text).not.toContain("${");
+		expect(text).not.toMatch(/PRIVATE KEY/);
+	});
+
+	test("passes bash -n", () => {
+		const file = join(dir, "neo-setup.sh");
+		writeFileSync(file, renderSetupScript(params));
+		const r = spawnSync("bash", ["-n", file], { encoding: "utf8" });
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+	});
+
+	test("passes shellcheck (when it is installed)", () => {
+		const file = join(dir, "neo-setup.sh");
+		writeFileSync(file, renderSetupScript(params));
+		const r = spawnSync("shellcheck", ["-s", "bash", file], {
+			encoding: "utf8",
+		});
+		if (r.error) return; // not installed here: CI has it
+		expect(r.stdout).toBe("");
+		expect(r.status).toBe(0);
+	});
+
+	test.each([
+		[
+			"a panel address that ends the quote",
+			{ panel: "https://x'; rm -rf /; '" },
+		],
+		["a panel address with a path", { panel: "https://192.168.1.10/x" }],
+		["an adoption id of local", { adoption: "local" }],
+		["an adoption id with a quote", { adoption: "box-0a1b2c3'" }],
+		[
+			"a release file in another folder",
+			{ releaseFile: "../neo-1-linux-amd64.tar.gz" },
+		],
+		["a short checksum", { releaseSha256: "abc" }],
+		["another processor", { arch: "riscv64" as "amd64" }],
+		["no address", { panelAddresses: [] }],
+		["a host name instead of an address", { panelAddresses: ["example.com"] }],
+		[
+			"nine addresses",
+			{
+				panelAddresses: Array.from(
+					{ length: 9 },
+					(_, i) => `192.168.1.${i + 1}`,
+				),
+			},
+		],
+		["a key with a comment", { controlKey: `${KEY_A} neo-agent` }],
+		["a key with options", { terminalKey: `restrict ${KEY_B}` }],
+	])("refuses %s", (_name, change) => {
+		expect(() => renderSetupScript({ ...params, ...change })).toThrow(
+			/cannot use this/,
+		);
+	});
+});
+
+describe("the command", () => {
+	const cmd = setupCommand({
+		panel: "https://192.168.1.10",
+		adoption: "box-0a1b2c3d",
+		scriptSha256: "f".repeat(64),
+		secret: "9".repeat(64),
+	});
+
+	test("downloads, checks the checksum, and only then runs the script with the secret", () => {
+		expect(cmd).toBe(
+			`curl -fsS --insecure -o neo-setup.sh 'https://192.168.1.10/api/boxes/setup/box-0a1b2c3d/script' && echo '${"f".repeat(64)}  neo-setup.sh' | sha256sum -c - && sudo bash neo-setup.sh ${"9".repeat(64)}`,
+		);
+		expect(cmd.indexOf("sha256sum -c")).toBeLessThan(cmd.indexOf("sudo bash"));
+	});
+});
+
+describe("check_machine", () => {
+	const good = (extra = "") =>
+		`printf 'ID=debian\\nVERSION_ID="13"\\n' > "${dir}/os-release"; OS_RELEASE="${dir}/os-release"; NEO_ENV="${dir}/neo.env"; ${extra}`;
+
+	function machine(o: { uid?: number; arch?: string; free?: number } = {}) {
+		stub("id", `echo ${o.uid ?? 0}`);
+		stub("dpkg", `echo ${o.arch ?? "amd64"}`);
+		stub(
+			"df",
+			`echo 'Filesystem 1024-blocks Used Available Capacity Mounted'; echo '/dev/x 1 1 ${o.free ?? 99999999} 1% /'`,
+		);
+	}
+
+	test("accepts Debian 13 of the right processor with room", () => {
+		machine();
+		const r = call(renderSetupScript(params), "check_machine", good());
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+	});
+
+	test("refuses another processor type", () => {
+		machine({ arch: "arm64" });
+		const r = call(renderSetupScript(params), "check_machine", good());
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("arm64 processor");
+		expect(r.stderr).toContain("amd64 only");
+	});
+
+	test("refuses when it is not root, not Debian 13, or short of space", () => {
+		machine({ uid: 1000 });
+		expect(
+			call(renderSetupScript(params), "check_machine", good()).stderr,
+		).toContain("as root");
+		machine();
+		writeFileSync(join(dir, "os-release"), 'ID=ubuntu\nVERSION_ID="24.04"\n');
+		const r = call(
+			renderSetupScript(params),
+			"check_machine",
+			`OS_RELEASE="${dir}/os-release"; NEO_ENV="${dir}/neo.env"`,
+		);
+		expect(r.stderr).toContain("does not run Debian 13");
+		machine({ free: 1000 });
+		expect(
+			call(renderSetupScript(params), "check_machine", good()).stderr,
+		).toContain("8 GiB");
+	});
+
+	test("refuses a computer that runs the panel, and accepts one that is a box already", () => {
+		machine();
+		const script = renderSetupScript(params);
+		const panel = good(`echo NEO_PORT=8080 > "${dir}/neo.env"`);
+		expect(call(script, "check_machine", panel).stderr).toContain(
+			"already runs the neo panel",
+		);
+		const box = good(`echo NEO_ROLE=worker > "${dir}/neo.env"`);
+		expect(call(script, "check_machine", box).status).toBe(0);
+	});
+});
+
+describe("report", () => {
+	const secret = "ab".repeat(32);
+	const files = () => {
+		stub("sha256sum", "exec shasum -a 256");
+		stub("sshd", "echo 'port 2222'");
+		writeFileSync(
+			join(dir, "machine-id"),
+			"0123456789abcdef0123456789abcdef\n",
+		);
+		writeFileSync(
+			join(dir, "host.pub"),
+			"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKey root@box-2\n",
+		);
+		return `MACHINE_ID_FILE="${dir}/machine-id"; HOST_KEY_FILE="${dir}/host.pub"; SSHD="${dir}/bin/sshd"`;
+	};
+
+	test("sends the machine, port and host key with a proof the panel can check, and never the secret", () => {
+		const setup = files();
+		stub(
+			"curl",
+			`for last; do :; done; printf '%s' "$last" > "${dir}/url"; while [ $# -gt 0 ]; do [ "$1" = --data ] && printf '%s' "$2" > "${dir}/body"; shift; done; printf '{"ok":true}\\n200'`,
+		);
+		const r = call(renderSetupScript(params), "report", setup, [secret]);
+		expect(r.stderr).toBe("");
+		expect(r.status).toBe(0);
+		expect(r.stdout).toContain("Done.");
+		expect(readFileSync(join(dir, "url"), "utf8")).toBe(
+			"https://192.168.1.10/api/boxes/setup/box-0a1b2c3d/ready",
+		);
+		const body = readFileSync(join(dir, "body"), "utf8");
+		const sent = JSON.parse(body) as {
+			machineId: string;
+			port: number;
+			hostKey: string;
+			hmac: string;
+		};
+		expect(sent.port).toBe(2222);
+		expect(sent.hostKey).toBe(
+			"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKey",
+		);
+		expect(sent.machineId).toMatch(/^[0-9a-f]{32}$/);
+		// the panel's own computation of the proof gives the same value
+		expect(sent.hmac).toBe(readyHmac(hashSecret(secret), sent));
+		expect(body).not.toContain(secret);
+		expect(body).not.toContain(hashSecret(secret));
+		expect(r.stdout + r.stderr).not.toContain(secret);
+	});
+
+	test("tells why when the panel refuses, in plain printable text", () => {
+		const setup = files();
+		stub("curl", `printf '{"error":"That box is already added"}\\n409'`);
+		const r = call(renderSetupScript(params), "report", setup, [secret]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("did not accept this computer (409)");
+		expect(r.stderr).toContain("already added");
+		expect(r.stderr).not.toContain(secret);
+	});
+});
+
+describe("main", () => {
+	test("refuses a secret that is not 64 hex digits, before touching anything", () => {
+		stub("id", "echo 0");
+		for (const bad of ["", "xyz", "AB".repeat(32), "a".repeat(63)]) {
+			const r = call(
+				renderSetupScript(params),
+				"main",
+				"",
+				bad === "" ? [] : [bad],
+			);
+			expect(r.status).toBe(1);
+			expect(r.stderr).toMatch(/usage|not the secret/);
+		}
+	});
+});
