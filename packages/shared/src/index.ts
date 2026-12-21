@@ -50,6 +50,7 @@ export * from "./notes.js";
 export * from "./notes-files.js";
 export * from "./notifications.js";
 export * from "./passkeys.js";
+export * from "./preboot.js";
 export * from "./processes.js";
 export * from "./project.js";
 export * from "./publishing.js";
