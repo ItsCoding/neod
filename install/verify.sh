@@ -1232,6 +1232,36 @@ else
 	info "state lock: not configured (the encrypted state volume is not in use)"
 fi
 
+# ---- the preboot unlock environment (stage 59): the tools and the initramfs hook are always installed; they do nothing without /etc/neo/preboot.conf ----
+preboot_tools_installed() {
+	local f
+	for f in /usr/local/lib/neo/preboot/lib.sh /usr/local/lib/neo/preboot/common.sh /usr/local/lib/neo/preboot/allow-list.txt \
+		/usr/local/lib/neo/preboot/neo-preboot /etc/initramfs-tools/hooks/neo-preboot \
+		/etc/initramfs-tools/scripts/init-premount/neo-preboot /etc/initramfs-tools/scripts/local-top/neo-preboot \
+		/etc/initramfs-tools/scripts/init-bottom/neo-preboot /etc/initramfs/post-update.d/neo-preboot-check; do
+		[ -f "$f" ] || {
+			echo "$f is missing"
+			return 1
+		}
+	done
+	[ -x /usr/local/sbin/neo-preboot ]
+}
+# Without the config the hook ends at once and copies nothing: a plain host's images stay what they were.
+preboot_hook_dormant() {
+	local out rc=0
+	out="$(DESTDIR=/nonexistent sh /etc/initramfs-tools/hooks/neo-preboot 2>&1)" || rc=$?
+	[ "$rc" -eq 0 ] && [ -z "$out" ]
+}
+check_output "the preboot tools and the initramfs hook are installed" preboot_tools_installed
+if [ -f /etc/neo/preboot.conf ]; then
+	check "neo-preboot check passes (the default kernel's initramfs holds the unlock environment and nothing forbidden)" "neo-preboot check" /usr/local/sbin/neo-preboot check
+	check "neo-preboot-refresh.path is enabled" "systemctl is-enabled neo-preboot-refresh.path" systemctl is-enabled --quiet neo-preboot-refresh.path
+	check "neo-preboot-refresh.timer is enabled" "systemctl is-enabled neo-preboot-refresh.timer" systemctl is-enabled --quiet neo-preboot-refresh.timer
+else
+	check "the initramfs hook is dormant (no /etc/neo/preboot.conf: images are unchanged)" "the hook does something without the config" preboot_hook_dormant
+	info "preboot encryption: not configured (the disk is not encrypted at boot)"
+fi
+
 echo
 printf 'verify: %d passed, %d failed\n' "$PASSED" "$FAILED"
 [ "$FAILED" -eq 0 ]

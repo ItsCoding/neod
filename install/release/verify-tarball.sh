@@ -189,6 +189,29 @@ REQUIRED=(
   install/update/keys/release-1.pub
   install/update/keys/nightly/nightly-1.pub
   install/units/neo-update-recover.service
+  install/stages/59-preboot.sh
+  install/tools/state-lock/common.sh
+  install/preboot/lib.sh
+  install/preboot/neo-preboot
+  install/preboot/allow-list.txt
+  install/preboot/hooks/neo-preboot
+  install/preboot/scripts/init-premount/neo-preboot
+  install/preboot/scripts/local-top/neo-preboot
+  install/preboot/scripts/init-bottom/neo-preboot
+  install/preboot/post-update/neo-preboot-check
+  install/preboot/conf/dropbear.conf
+  install/preboot/conf/initramfs.conf.d/neo-preboot.conf
+  install/preboot/units/neo-preboot-refresh.service
+  install/preboot/units/neo-preboot-refresh.path
+  install/preboot/units/neo-preboot-refresh.timer
+  app/dist/preboot/main.js
+  app/dist/preboot/page-main.js
+  app/dist/preboot/ssh-menu-main.js
+  app/dist/statelock/recovery.js
+  app/dist/statelock/header-backup.js
+  app/dist/statelock/rate.js
+  app/dist/statelock/addresses.js
+  app/dist/statelock/page.js
   install/units/neo-cloudflared.service
   app/dist/drop/public/main.js
   app/dist/drop/public/listen.js
