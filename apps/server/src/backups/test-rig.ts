@@ -89,6 +89,8 @@ export async function makeRig(
 		vm?: ReturnType<typeof createMockVm>;
 		extraJobs?: JobImpl<unknown>[];
 		poolDirOf?: (pool: string) => string;
+		/** How much room the backup job finds in its staging folder after a failed move (default: the real file system). */
+		jobFreeBytes?: (dir: string) => Promise<number>;
 		/** `qemu-img` for the restore job's image check, used when the host cannot describe an image itself. */
 		restoreTool?: RunTool;
 		/** Backups go to a restic repository (a fake one, in memory): the port the engine is given, and the fake itself. */
@@ -214,6 +216,7 @@ export async function makeRig(
 	const gate: Rig["gate"] = { wait: null };
 	const backup = createVmBackupJob({
 		...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf as never } : {}),
+		...(opts.jobFreeBytes ? { freeBytes: opts.jobFreeBytes } : {}),
 		...(resticDeps ? { resticDeps } : {}),
 	});
 	jobs.register({
