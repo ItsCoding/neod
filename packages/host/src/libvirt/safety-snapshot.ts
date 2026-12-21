@@ -3,6 +3,7 @@ import { IsoName, NeoError } from "@neo/shared";
 import type { VmDriver } from "../ports.js";
 import type { Domains } from "./domains.js";
 import { domainRef } from "./domains.js";
+import { isNeoOverlay, overlayName as overlayNameOf } from "./overlay-name.js";
 import {
 	type ParsedDisk,
 	type ParsedDomain,
@@ -40,7 +41,7 @@ const NVRAM_DIR = "/var/lib/libvirt/qemu/nvram";
 
 /** The overlay of the run `id` for a disk volume: next to the disk, in the machine pool. */
 export function overlayName(volume: string, id: string): string {
-	return `${volume.replace(/\.[^.]*$/, "")}${MARKER}${id}.qcow2`;
+	return overlayNameOf(volume, id, MARKER);
 }
 
 const conflict = (message: string): never => {
@@ -53,8 +54,10 @@ function runId(id: string): string {
 	return id;
 }
 
-const isOverlay = (volume: string | null): boolean =>
+const isAuOverlay = (volume: string | null): boolean =>
 	volume !== null && volume.includes(MARKER);
+const isBkOverlay = (volume: string | null): boolean =>
+	volume !== null && volume.includes(".neo-bk-");
 
 interface Looked {
 	ref: string;
@@ -87,10 +90,14 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 			virsh.run(["snapshot-list", "--domain", ref, "--name"]),
 		]);
 		const parsed = parseDomainXml(liveXml);
+		// a backup is reading the disks right now (or left its layer): not a safety snapshot's leftover, the backup's
+		// own recovery merges it
+		if (parsed.disks.some((d) => !d.readonly && isBkOverlay(d.volume)))
+			return no(`a backup is reading ${name}'s disks`);
 		// first of all: a machine that runs on a safety overlay (an earlier run left it, snapshots of the owner or not) is a
 		// state to clean up, and which run it belongs to is what the caller needs
 		const onOverlay = parsed.disks.find(
-			(d) => !d.readonly && isOverlay(d.volume),
+			(d) => !d.readonly && isAuOverlay(d.volume),
 		);
 		if (onOverlay) {
 			const id = OVERLAY_ID.exec(onOverlay.volume as string)?.[1];
@@ -261,14 +268,21 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 			if (
 				live.disks.some(
 					(d) =>
-						!d.readonly && isOverlay(d.volume) && !d.volume?.endsWith(suffix),
+						!d.readonly &&
+						isNeoOverlay(d.volume) &&
+						!d.volume?.endsWith(suffix),
 				)
 			)
 				return conflict(
 					`${name} runs on a safety snapshot that is not the one of this run; nothing was reverted`,
 				);
 			if (
-				saved.disks.some((d) => isOverlay(d.volume) || d.path.includes(MARKER))
+				saved.disks.some(
+					(d) =>
+						isNeoOverlay(d.volume) ||
+						d.path.includes(MARKER) ||
+						d.path.includes(".neo-bk-"),
+				)
 			)
 				throw new NeoError(
 					"INVALID",
@@ -293,7 +307,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 			const disks = async () =>
 				parseDomainXml(await virsh.run(["dumpxml", "--domain", ref])).disks;
 			const onOverlay = (await disks()).find(
-				(d) => !d.readonly && isOverlay(d.volume),
+				(d) => !d.readonly && isNeoOverlay(d.volume),
 			);
 			if (onOverlay) {
 				// first: a machine that is off cannot be merged live, and its persistent definition may carry no backing chain, which
@@ -306,7 +320,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 				// owner has no snapshot (an internal one lives in the overlay file, an external one sits on top of it)
 				const base = onOverlay.backing[0];
 				const expected =
-					base && !isOverlay(basename(base))
+					base && !isNeoOverlay(basename(base))
 						? `${POOL_DIRS["neo-vms"]}/${overlayName(basename(base), id)}`
 						: null;
 				if (expected === null || onOverlay.path !== expected)
@@ -334,7 +348,7 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 					{ timeoutMs: LONG_MS },
 				);
 				domains.invalidate(name);
-				if ((await disks()).some((d) => !d.readonly && isOverlay(d.volume)))
+				if ((await disks()).some((d) => !d.readonly && isNeoOverlay(d.volume)))
 					throw new NeoError(
 						"UNAVAILABLE",
 						`${name} did not return to its base disk after the merge`,

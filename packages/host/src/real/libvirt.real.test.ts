@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { openDb } from "../../../../apps/server/src/db/open.js";
 import { permissiveGuard } from "../../../../apps/server/src/machines/guard.js";
@@ -602,6 +603,67 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 			stopEventProcesses();
 		}
 	}, 120_000);
+
+	// What the stream route relies on, measured by root inside the target (the neo user cannot open the pool files).
+	const POOL = "/var/lib/libvirt/images/neo-vms";
+	const rootSha = (file: string) =>
+		run(["sha256sum", file]).out.split(/\s+/)[0] ?? "";
+	const streamSha = async (
+		driver: ReturnType<typeof createRealVm>,
+		volume: string,
+	) => {
+		const reader = driver.readVolume("neo-vms", volume);
+		const hash = createHash("sha256");
+		let bytes = 0;
+		await Promise.all([
+			(async () => {
+				for await (const chunk of reader.stdout as NodeJS.ReadableStream) {
+					hash.update(chunk as Buffer);
+					bytes += (chunk as Buffer).length;
+				}
+			})(),
+			reader.done,
+		]);
+		return { sha: hash.digest("hex"), bytes };
+	};
+
+	test("volume streams: readVolume delivers exactly the bytes of the pool file (hash and length)", async () => {
+		const fixture = await realFixture();
+		const name = "ct-vs-file";
+		try {
+			await fixture.scratch(name);
+			const volume = `${name}-disk0.qcow2`;
+			const { sha, bytes } = await streamSha(fixture.driver, volume);
+			expect(sha).toBe(rootSha(`${POOL}/${volume}`));
+			expect(bytes).toBe(await fixture.driver.volumeLength("neo-vms", volume));
+			expect(bytes).toBe(
+				Number(run(["stat", "-c", "%s", `${POOL}/${volume}`]).out.trim()),
+			);
+		} finally {
+			removeContractLeftovers();
+		}
+	}, 120_000);
+
+	test("backup snapshot: the frozen base reads the same bytes root sees, and the base is a clean qcow2 after the merge", async () => {
+		const fixture = await realFixture();
+		const driver = fixture.driver;
+		const name = "ct-bk-root";
+		const id = "bkroot000001";
+		try {
+			await fixture.scratch(name, { running: true });
+			const base = `${name}-disk0.qcow2`;
+			const made = await driver.beginBackupSnapshot(name, id, ["vda"]);
+			expect(made.disks[0]?.base).toBe(base);
+			const { sha } = await streamSha(driver, base);
+			expect(sha).toBe(rootSha(`${POOL}/${base}`));
+			expect(await driver.endBackupSnapshot(name, id)).toBe("merged");
+			const check = run(["qemu-img", "check", "-U", `${POOL}/${base}`]);
+			expect(check.status).toBe(0);
+			expect(run(["ls", POOL]).out).not.toContain(".neo-bk-");
+		} finally {
+			removeContractLeftovers();
+		}
+	}, 240_000);
 });
 
 /** A bare domain without disks: enough for lifecycle events. */

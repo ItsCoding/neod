@@ -40,14 +40,14 @@ function invalid(message: string): never {
 	throw new NeoError("INVALID", message);
 }
 
-function poolOf(pool: string): PoolName {
+export function poolOf(pool: string): PoolName {
 	const parsed = PoolName.safeParse(pool);
 	if (!parsed.success) invalid(`Unknown storage pool: ${pool}`);
 	return parsed.data;
 }
 
 /** Volume names in neo's pools follow the image name rules: no `/`, no leading `.` or `-`, no spaces. */
-function volumeOf(name: string): string {
+export function volumeOf(name: string): string {
 	if (!IsoName.safeParse(name).success)
 		invalid(`Invalid volume name: ${name.slice(0, 60)}`);
 	return name;

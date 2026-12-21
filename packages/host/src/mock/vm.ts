@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
 import {
 	DiskBus,
 	DiskTarget,
@@ -115,7 +116,15 @@ interface Rec {
 	moving: boolean;
 	/** The safety snapshot of auto-update that is in place: the disk volume it protects and its overlay. */
 	safety?: { id: string; base: string; overlay: string } | null;
+	/** The backup snapshot that is in place: per disk the frozen base volume and the overlay the machine writes into. */
+	backup?: {
+		id: string;
+		disks: { target: string; base: string; overlay: string }[];
+	} | null;
 }
+
+const BACKUP_ID = /^[a-z0-9]{12}$/;
+const DRIVE_TARGET = /^[a-z]{2,4}[a-z0-9]*$/;
 
 /** The run id of a safety snapshot: it names a file, so nothing else gets through. */
 function safetyId(id: string): string {
@@ -134,10 +143,24 @@ interface Vol {
 	allocationBytes: number;
 	format: "qcow2" | "raw";
 	mtime: number;
+	/** The bytes of the volume's file, when a test or a stream gave it some; none means an empty file. */
+	content?: Buffer;
 }
 
 /** What an external snapshot's overlay file takes before the guest writes (a qcow2 header and tables). */
 const OVERLAY_BYTES = 196_608;
+
+/** A promise that nobody has to await: a stream's `done` that nobody reads is not an unhandled rejection. */
+function deferred() {
+	let resolve!: () => void;
+	let reject!: (error: Error) => void;
+	const promise = new Promise<void>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	promise.catch(() => {});
+	return { promise, resolve, reject };
+}
 
 const conflict = (message: string) => new NeoError("CONFLICT", message);
 const invalid = (message: string) => new NeoError("INVALID", message);
@@ -245,6 +268,8 @@ export interface MockVm extends VmDriver {
 	guestFiles(name: string): Map<string, Buffer>;
 	/** Whether the machine's guest agent answers (default yes while the machine runs). */
 	setAgent(name: string, present: boolean): void;
+	/** The guest writes `bytes` while a backup snapshot is in place: the overlays grow (and the pool fills). */
+	writeToBackupOverlay(name: string, bytes: number): void;
 }
 
 /** An in-memory VmDriver seeded from the click dummy. */
@@ -451,6 +476,58 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			return no(
 				`The disk of ${r.detail.name} is not in neod's machine storage (a NAS share or another place)`,
 			);
+		return { ok: true };
+	};
+
+	/** The run id of a backup snapshot: a job id, because it names a file. */
+	const backupId = (id: string): string => {
+		if (!BACKUP_ID.test(id)) throw invalid("The backup id is not valid");
+		return id;
+	};
+
+	/** Whether the machine can have a backup snapshot of `targets`: the same rules as the libvirt driver. */
+	const backupFacts = (
+		r: Rec,
+		targets: string[],
+	): { ok: true } | { ok: false; reason: string; leftoverId?: string } => {
+		const name = r.detail.name;
+		if (targets.length === 0)
+			throw invalid("A backup snapshot needs at least one disk");
+		for (const target of targets) {
+			if (!DRIVE_TARGET.test(target))
+				throw invalid(`Invalid disk name: ${target.slice(0, 40)}`);
+			diskFor(r, target);
+		}
+		if (new Set(targets).size !== targets.length)
+			throw invalid("A disk is listed twice");
+		const no = (reason: string, leftoverId?: string) => ({
+			ok: false as const,
+			reason,
+			...(leftoverId ? { leftoverId } : {}),
+		});
+		if (r.backup)
+			return no(
+				"a backup's working layer of an earlier run is still in place; neod merges it",
+				r.backup.id,
+			);
+		if (r.safety) return no("an auto-update safety snapshot is in place");
+		if (r.detail.state === "paused") return no(`${name} is paused`);
+		if (r.detail.state !== "running") return no(`${name} is not running`);
+		if (r.snapshots.length > 0)
+			return no(
+				`${name} has snapshots of its own; this backup copies the whole disk the old way`,
+			);
+		for (const target of targets) {
+			const disk = diskFor(r, target);
+			if (disk.readonly)
+				return no(`The disk ${target} of ${name} is read-only`);
+			if (disk.format !== "qcow2")
+				return no(`The disk ${target} of ${name} is not a qcow2 image`);
+			if (disk.pool !== "neo-vms" || !disk.volume)
+				return no(
+					`The disk ${target} of ${name} is not in neod's machine storage (a NAS share or another place)`,
+				);
+		}
 		return { ok: true };
 	};
 
@@ -671,6 +748,14 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		setAgent(name, present) {
 			if (present) agentDown.delete(name);
 			else agentDown.add(name);
+		},
+		writeToBackupOverlay(name, bytes) {
+			const r = recOf(name);
+			const layers = r.backup?.disks ?? [];
+			for (const layer of layers) {
+				const v = volumes.get(volKey("neo-vms", layer.overlay));
+				if (v) v.allocationBytes += Math.floor(bytes / layers.length);
+			}
 		},
 		onExec(pattern, result) {
 			execScripts.push({
@@ -983,6 +1068,11 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				throw conflict(`${name} must be shut down before it is deleted`);
 			machines.delete(name);
 			if (opts.deleteDisks) {
+				// like the real driver, which follows the backing chain: the bases behind a backup layer go too
+				for (const layer of r.backup?.disks ?? []) {
+					volumes.delete(volKey("neo-vms", layer.base));
+					volumes.delete(volKey("neo-vms", layer.overlay));
+				}
 				for (const s of r.snapshots)
 					if (s.kind === "external")
 						for (const file of externalFiles(r, s.name, s.includesMemory))
@@ -1171,8 +1261,101 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		async downloadVolume(pool, name, file) {
 			hostFile(file);
 			volumeOf(pool, name);
-			// The mock holds no data: the file is empty.
-			await writeFile(file, "");
+			// The mock holds data only when a stream wrote some (`writeVolume`): otherwise the file is empty.
+			await writeFile(file, volumeOf(pool, name).content ?? "");
+		},
+
+		readVolume(pool, name) {
+			volumeName(name);
+			const out = new PassThrough();
+			let killed = false;
+			const { promise: done, ...settle } = deferred();
+			try {
+				const content = volumeOf(pool, name).content ?? Buffer.alloc(0);
+				// Pushed in pieces and with back-pressure, like a pipe.
+				let offset = 0;
+				const feed = () => {
+					while (offset < content.length) {
+						const piece = content.subarray(offset, offset + 65_536);
+						offset += piece.length;
+						if (!out.write(piece)) {
+							out.once("drain", feed);
+							return;
+						}
+					}
+					out.end();
+				};
+				out.once("end", () => {
+					if (killed) return;
+					settle.resolve();
+				});
+				queueMicrotask(feed);
+			} catch (error) {
+				if (!(error instanceof NeoError) || error.code !== "NOT_FOUND")
+					throw error;
+				out.end();
+				settle.reject(error);
+			}
+			return {
+				stdout: out,
+				done,
+				kill() {
+					killed = true;
+					out.destroy();
+					settle.reject(
+						new NeoError("UNAVAILABLE", "The disk transfer was stopped"),
+					);
+				},
+			};
+		},
+
+		writeVolume(pool, name) {
+			volumeName(name);
+			const chunks: Buffer[] = [];
+			let killed = false;
+			const { promise: done, ...settle } = deferred();
+			let missing: NeoError | null = null;
+			let target: Vol | null = null;
+			try {
+				target = volumeOf(pool, name);
+			} catch (error) {
+				if (!(error instanceof NeoError) || error.code !== "NOT_FOUND")
+					throw error;
+				missing = error;
+			}
+			const sink = new Writable({
+				write(chunk: Buffer, _encoding, callback) {
+					if (!missing) chunks.push(chunk);
+					callback();
+				},
+				final(callback) {
+					callback();
+					if (killed) return;
+					if (missing || !target) return settle.reject(missing as NeoError);
+					const content = Buffer.concat(chunks);
+					if (content.length > target.capacityBytes)
+						return settle.reject(invalid("the data is larger than the volume"));
+					target.content = content;
+					target.mtime = clock();
+					settle.resolve();
+				},
+			});
+			sink.on("error", () => {});
+			return {
+				stdin: sink,
+				done,
+				kill() {
+					killed = true;
+					sink.destroy();
+					settle.reject(
+						new NeoError("UNAVAILABLE", "The disk transfer was stopped"),
+					);
+				},
+			};
+		},
+
+		async volumeLength(pool, name) {
+			return volumeOf(pool, name).content?.length ?? 0;
 		},
 
 		async describeImage(file, format) {
@@ -1210,6 +1393,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				allocationBytes: src.allocationBytes,
 				format: "qcow2",
 				mtime: clock(),
+				...(src.content ? { content: src.content } : {}),
 			});
 			const running = r.detail.state === "running";
 			if (running) await opts.onBegun?.();
@@ -1457,6 +1641,102 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-au-${id}.qcow2`))
 					volumes.delete(volKey(v.pool, v.name));
 			r.safety = null;
+		},
+
+		// ---- the backup snapshot: overlays the mock only keeps names for; the frozen base keeps its bytes ----
+
+		async backupSnapshotSupport(name, targets) {
+			return backupFacts(recOf(name), targets);
+		},
+
+		async beginBackupSnapshot(name, idIn, targets) {
+			const id = backupId(idIn);
+			const r = recOf(name);
+			const facts = backupFacts(r, targets);
+			if (!facts.ok) throw conflict(facts.reason);
+			const disks = targets.map((target) => {
+				const disk = diskFor(r, target);
+				const base = disk.volume as string;
+				return {
+					target,
+					base,
+					overlay: `${base.replace(/\.[^.]*$/, "")}.neo-bk-${id}.qcow2`,
+				};
+			});
+			for (const layer of disks) {
+				const disk = diskFor(r, layer.target);
+				volumes.set(volKey("neo-vms", layer.overlay), {
+					pool: "neo-vms",
+					name: layer.overlay,
+					capacityBytes: disk.capacityBytes,
+					allocationBytes: OVERLAY_BYTES,
+					format: "qcow2",
+					mtime: clock(),
+				});
+				disk.volume = layer.overlay;
+				disk.path = `${POOL_DIRS["neo-vms"]}/${layer.overlay}`;
+			}
+			r.backup = { id, disks };
+			return {
+				id,
+				disks: disks.map((layer) => ({
+					...layer,
+					basePath: `${POOL_DIRS["neo-vms"]}/${layer.base}`,
+				})),
+			};
+		},
+
+		async endBackupSnapshot(name, idIn, opts) {
+			const id = backupId(idIn);
+			const r = recOf(name);
+			opts?.signal?.throwIfAborted();
+			// a layer of another run is not ours to merge (the real driver refuses it the same way)
+			if (r.backup && r.backup.id !== id)
+				throw conflict(
+					"The disk is not exactly this backup's layer; nothing was merged",
+				);
+			const layers = r.backup?.id === id ? r.backup.disks : [];
+			for (const layer of layers) {
+				const disk = r.detail.disks.find((d) => d.target === layer.target);
+				if (disk) {
+					disk.volume = layer.base;
+					disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
+				}
+			}
+			for (const v of [...volumes.values()])
+				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-bk-${id}.qcow2`))
+					volumes.delete(volKey(v.pool, v.name));
+			if (layers.length > 0) r.backup = null;
+			return layers.length > 0 ? "merged" : "nothing";
+		},
+
+		async backupOverlayBytes(name, idIn) {
+			const id = backupId(idIn);
+			const r = recOf(name);
+			if (r.backup?.id !== id) return 0;
+			let total = 0;
+			for (const layer of r.backup.disks)
+				total +=
+					volumes.get(volKey("neo-vms", layer.overlay))?.allocationBytes ?? 0;
+			return total;
+		},
+
+		async backupOverlays() {
+			const found: { id: string; volume: string; machine: string | null }[] =
+				[];
+			for (const v of volumes.values()) {
+				const m = /\.neo-bk-([a-z0-9]{12})\.qcow2$/.exec(v.name);
+				if (v.pool !== "neo-vms" || !m?.[1]) continue;
+				const user = [...machines.values()].find((r) =>
+					r.detail.disks.some((d) => d.volume === v.name),
+				);
+				found.push({
+					id: m[1],
+					volume: v.name,
+					machine: user?.detail.name ?? null,
+				});
+			}
+			return found;
 		},
 
 		async snapshots(name) {

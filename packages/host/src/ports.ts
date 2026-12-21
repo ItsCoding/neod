@@ -555,6 +555,29 @@ export interface DomainStats {
 }
 
 /** The only way neo talks to libvirt (L1 to L15). Names are validated by the caller's schemas and again by the adapter. */
+/**
+ * A virsh child that moves a volume's bytes through a pipe. `done` resolves when virsh exited 0 and rejects with the
+ * mapped virsh error (stderr cut to 4 KiB), or with UNAVAILABLE after `kill()`.
+ */
+export interface VolumeStream {
+	stdout?: NodeJS.ReadableStream;
+	stdin?: NodeJS.WritableStream;
+	done: Promise<void>;
+	kill(): void;
+}
+
+export interface BackupSnapshot {
+	id: string;
+	disks: {
+		target: string;
+		/** The frozen base volume in `neo-vms`. */
+		base: string;
+		basePath: string;
+		/** The overlay volume the machine writes into meanwhile. */
+		overlay: string;
+	}[];
+}
+
 export interface VmDriver {
 	capabilities(): Promise<VmCapabilities>;
 	list(): Promise<Machine[]>;
@@ -620,6 +643,15 @@ export interface VmDriver {
 	uploadVolume(pool: PoolName, name: string, file: string): Promise<void>;
 	downloadVolume(pool: PoolName, name: string, file: string): Promise<void>;
 	/**
+	 * The bytes of a volume file through a pipe (`virsh vol-download --file /dev/stdout`, not sparse). The stream has
+	 * `stdout`; `done` settles when virsh has exited. Nothing is written to a local file.
+	 */
+	readVolume(pool: PoolName, name: string): VolumeStream;
+	/** Writes the bytes given to `stdin` into an existing volume (`virsh vol-upload --file /dev/stdin`, not sparse). */
+	writeVolume(pool: PoolName, name: string): VolumeStream;
+	/** The length in bytes of the volume's file, which is what `readVolume` delivers. NOT_FOUND when it is missing. */
+	volumeLength(pool: PoolName, name: string): Promise<number>;
+	/**
 	 * The JSON text `qemu-img info --output=json -f <format>` prints for a file of this process. Only the mock host
 	 * answers it (it holds no disk data, so there is no qemu-img to run); the real driver leaves it out and the jobs run
 	 * `qemu-img` themselves, under their own limits.
@@ -655,6 +687,39 @@ export interface VmDriver {
 		bytes: number;
 		quiesced: boolean;
 	}>;
+	/**
+	 * The backup snapshot (no guest freeze: the copy is crash-consistent). A disk-only external snapshot of exactly
+	 * `targets` of a running machine, so the base files stay frozen while the machine writes into overlays
+	 * (`<disk>.neo-bk-<id>.qcow2`, named after the job `id`: the name is the whole record). The caller reads the bases
+	 * with `readVolume` and ends the snapshot with `endBackupSnapshot`, which merges the overlays back. `backupSnapshotSupport`
+	 * says whether the machine can have one (a reason when not, and `leftoverId` when an earlier run's layer is still in
+	 * place); `beginBackupSnapshot` checks it again and answers CONFLICT with the reason.
+	 */
+	backupSnapshotSupport(
+		name: string,
+		targets: string[],
+	): Promise<{ ok: true } | { ok: false; reason: string; leftoverId?: string }>;
+	beginBackupSnapshot(
+		name: string,
+		id: string,
+		targets: string[],
+	): Promise<BackupSnapshot>;
+	/**
+	 * Merges the overlays of run `id` into their bases and deletes them. Idempotent: `"nothing"` when no disk was on a
+	 * layer of this run (stray volumes of the run are still deleted). A machine that is off is started paused for the
+	 * merge (no guest code runs) and destroyed again. CONFLICT when a disk is not exactly this run's layer.
+	 */
+	endBackupSnapshot(
+		name: string,
+		id: string,
+		opts?: { signal?: AbortSignal },
+	): Promise<"merged" | "nothing">;
+	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
+	backupOverlayBytes(name: string, id: string): Promise<number>;
+	/** Every backup layer in the machine pool, with the machine that runs on it (null when none does). */
+	backupOverlays(): Promise<
+		{ id: string; volume: string; machine: string | null }[]
+	>;
 	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
 	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
 	addDisk(name: string, sizeBytes: number, bus: DiskBus): Promise<string>;

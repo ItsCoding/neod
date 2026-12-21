@@ -165,6 +165,23 @@ describe("safetySupport", () => {
 		expect(commandNames(r.calls)).not.toContain("snapshot-create-as");
 	});
 
+	test("a machine that a backup is reading (on a backup layer) is refused, and it is not a safety leftover", async () => {
+		const xml = onChain("fx-linux-disk0.neo-bk-abc123def456.qcow2", [
+			"fx-linux-disk0.qcow2",
+		]);
+		const r = rig({ xml });
+		const support = await r.safety.safetySupport("fx-linux");
+		expect(support).toMatchObject({ ok: false });
+		expect(support.ok === false && support.reason).toBe(
+			"a backup is reading fx-linux's disks",
+		);
+		expect(support).not.toHaveProperty("leftover");
+		await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toMatchObject(
+			{ code: "CONFLICT" },
+		);
+		expect(commandNames(r.calls)).not.toContain("snapshot-create-as");
+	});
+
 	test("a disk or drive name that could add an option to the snapshot command (a comma, an equals sign) is refused", async () => {
 		const volume = FILE_DISK.replaceAll(
 			"fx-linux-disk0.qcow2",

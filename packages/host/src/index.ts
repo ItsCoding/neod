@@ -174,6 +174,7 @@ export {
 export type {
 	ActivityDriver,
 	AttachOptions,
+	BackupSnapshot,
 	CaddyAdmin,
 	ComposeModel,
 	ComposeProject,
@@ -253,6 +254,7 @@ export type {
 	VolumeInfo,
 	VolumeRecord,
 	VolumeSpec,
+	VolumeStream,
 } from "./ports.js";
 export {
 	type SpawnTextPty,

@@ -62,8 +62,22 @@ export const dockerExec: HostExec = (file, args, opts) =>
 	);
 
 /** Streams a program running inside the dev target as `neo`. */
-export const dockerSpawn: SpawnStream = (file, args) =>
-	spawnStream("docker", ["exec", "-u", "neo", container, file, ...args]);
+export const dockerSpawn: SpawnStream = (file, args, opts) =>
+	spawnStream(
+		"docker",
+		[
+			"exec",
+			// the program reads its standard input: docker keeps it open only with -i
+			...(opts?.stdin ? ["-i"] : []),
+			"-u",
+			"neo",
+			container,
+			file,
+			...args,
+		],
+		// `env` is the environment of the docker client here, not of the program in the container: it is left out
+		{ stderr: opts?.stderr, stdin: opts?.stdin },
+	);
 
 /** Root virsh inside the container, for setup and cleanup. */
 export function rootVirsh(args: string[], input?: string) {

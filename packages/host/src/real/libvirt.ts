@@ -4,6 +4,7 @@ import { DisplayName, NeoError, type Preset } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 import { execFileResult, spawnStream } from "../exec.js";
 import { createBackup } from "../libvirt/backup.js";
+import { createBackupSnapshot } from "../libvirt/backup-snapshot.js";
 import { createConsole } from "../libvirt/console.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
@@ -16,6 +17,7 @@ import { createSnapshots } from "../libvirt/snapshots.js";
 import { createStats } from "../libvirt/stats.js";
 import { createStorage } from "../libvirt/storage.js";
 import { assertDomainName, createVirsh } from "../libvirt/virsh.js";
+import { createVolumeStream } from "../libvirt/volume-stream.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
 	RealVmOptions,
@@ -271,6 +273,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		},
 
 		...storage,
+		...createVolumeStream({ virshSpawn: spawn, virsh }),
 		...createBackup({ virsh, domains, storage }),
 
 		async setTitle(name, title) {
@@ -304,6 +307,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		materializeNvram: hardware.materializeNvram,
 		...snapshotMethods,
 		...createSafetySnapshot(virsh, domains),
+		...createBackupSnapshot(virsh, domains),
 		...statsMethods,
 		...consoleMethods,
 		...guestMethods,
