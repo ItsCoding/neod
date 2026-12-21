@@ -32,10 +32,11 @@ GitHub Actions do the rest. Do not run `pnpm check`, `pnpm test`, `pnpm test:rea
   `pnpm e2e '<spec>\.spec' --project=desktop` (and `--project=phone`; never `pnpm e2e -- ...`).
   Web tests read the built project references: run `pnpm exec tsc -b` before `pnpm --filter @neo/web test <path>`.
 - CI (`.github/workflows/ci.yml`, every pull request and push to main): Biome, `tsc -b`, the server test types, unit and
-  contract tests, web tests, the state-lock script tests under bash 5. `pnpm check` is the same list for a machine that has to
-  run it all (when CI is down, say).
+  contract tests, web tests, the state-lock script tests under bash 5. `pnpm check` is the older all-in-one script: the same
+  list without the bash 5 pass, plus the real-host project (`integration-real`, which needs Docker); use it only on a machine
+  that has to run it all (when CI is down, say).
 - Real host and e2e (`.github/workflows/real-host.yml`): the release build, the real-host tests in the dev target
-  (`vitest run --project integration-real`, 12 shards) and all Playwright specs (desktop and phone). It runs on every pull request
+  (`vitest run --project integration-real`, in shards) and all Playwright specs (desktop and phone). It runs on every pull request
   that is not a draft and on every push to main. A **draft** pull request gets it when it carries the label `real-host` (then every
   push to the branch runs it too); marking the pull request ready for review starts it as well. By hand: Actions > Real host and
   e2e > Run workflow. Failed shards upload their logs as artifacts (`real-host-logs-N`, `e2e-results-*`).
