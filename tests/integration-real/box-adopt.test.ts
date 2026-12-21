@@ -20,11 +20,15 @@ import {
 } from "./second-target.js";
 import { Api, waitFor } from "./vm-api.js";
 
+const NODE = "/opt/neo/node/bin/node";
+
 // Adding a box on real hosts. The main dev-target container is box 1: the release installed as a panel, the owner signed in. The
 // second container is a fresh Debian 13 that is NOT installed: the owner's command, exactly as the panel shows it, turns it into a
 // box (plus the three installer flags a container needs: no KVM, no NIC to bridge, no Tailscale). Covers the command, the checksum
 // of the script, the installer's worker role through the real download, the proof, the first hello over real ssh, a command that
 // cannot be used twice, and removing the box (the box deletes the keys box 1 used).
+// A red run can also mean a full disk: the setup script refuses below 8 GiB free on / (MIN_FREE_KB), and each run builds a release,
+// so the Docker VM needs about 20 GB free. Read "less than 8 GiB are free on /" in the output as that, not as a bug.
 // Not covered here: a reboot or switch-off (they would stop the container's systemd), Wake-on-LAN, a second real machine.
 
 const remote = "/var/tmp/neo-adopt-test";
@@ -57,6 +61,23 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 	const api = new Api();
 
 	const boxes = () => api.query<BoxView[]>("boxes.list");
+	/** How many private keys of this box the panel's secret store holds (a failed query fails the test, it is never read as zero). */
+	const sealedKeys = (box: string): number => {
+		const r = run([
+			NODE,
+			"--no-warnings",
+			"-e",
+			`const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/var/lib/neo/neo.db',{readOnly:true});console.log(JSON.stringify(db.prepare("select count(*) as n from sealed_secret where name like ?").get('box/${box}/%')))`,
+		]);
+		expect(r.status, r.err).toBe(0);
+		return (JSON.parse(r.out) as { n: number }).n;
+	};
+	const keyHashes = () =>
+		runSecond([
+			"sha256sum",
+			"/etc/neo/ssh/agent.keys",
+			"/etc/neo/ssh/terminal.keys",
+		]);
 	const confirmed = <T>(path: string, body: unknown): T => {
 		api.do("auth.confirm", { password: PASSWORD });
 		return api.do<T>(path, body);
@@ -120,22 +141,33 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 	);
 
 	it("the setup routes answer nothing while no adoption is open", () => {
+		const body = JSON.stringify({
+			machineId: "0".repeat(32),
+			hmac: "0".repeat(64),
+		});
+		// the answer of the route itself ("This setup is not open"), not the 404 of a route that is not mounted
 		for (const [method, suffix] of [
 			["GET", "script"],
 			["GET", "release"],
-		]) {
+			["POST", "check"],
+		] as const) {
 			const r = run([
 				"curl",
 				"-sS",
-				"-o",
-				"/dev/null",
 				"-w",
-				"%{http_code}",
+				"\n%{http_code}",
 				"-X",
 				method,
+				...(method === "POST"
+					? ["-H", "content-type: application/json", "--data", body]
+					: []),
 				`http://127.0.0.1:8080/api/boxes/setup/box-0a1b2c3d/${suffix}`,
 			]);
-			expect(r.out.trim()).toBe("404");
+			const lines = r.out.trim().split("\n");
+			expect(lines.at(-1), `${method} ${suffix}`).toBe("404");
+			expect(lines.slice(0, -1).join("\n"), `${method} ${suffix}`).toContain(
+				"This setup is not open",
+			);
 		}
 	});
 
@@ -216,6 +248,36 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 		45 * 60_000,
 	);
 
+	it("a new command run on a host that is a box already is refused before any key is touched", () => {
+		const before = keyHashes();
+		expect(before.status, before.err).toBe(0);
+		expect(sealedKeys(id)).toBe(2);
+		const second = confirmed<{ id: string; command: string }>(
+			"boxes.addStart",
+			{ name: "box-3", color: "red" },
+		);
+		const r = runSecond(
+			[
+				"bash",
+				"-c",
+				`cd /var/tmp && rm -f neo-setup.sh && ${second.command} ${FLAGS}`,
+			],
+			{ timeoutMs: 300_000 },
+		);
+		expect(r.status).not.toBe(0);
+		expect(r.err).toContain("already added as a box");
+		expect(r.out + r.err).not.toContain("Downloading the neo release");
+		// the key files are byte for byte what box 1 made for the first adoption, and the first box is still online
+		expect(keyHashes().out).toBe(before.out);
+		expect(boxes().find((b) => b.id === id)?.link).toBe("online");
+		// the offer stays open for another computer until the owner cancels it; cancelling it leaves the first box's keys alone
+		expect(api.query("boxes.addState", { id: second.id })).not.toBe("done");
+		api.do("boxes.addCancel", { id: second.id });
+		expect(sealedKeys(id)).toBe(2);
+		expect(sealedKeys(second.id)).toBe(0);
+		expect(boxes().filter((b) => b.id !== "local")).toHaveLength(1);
+	}, 360_000);
+
 	it("the new host is a worker that only box 1 can use, with the keys box 1 made", () => {
 		const keys = runSecond(["cat", "/etc/neo/ssh/agent.keys"]).out;
 		expect(keys).toContain(`from="${box1Address}"`);
@@ -256,6 +318,13 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 	});
 
 	it("removing the box has it delete the keys, so box 1 cannot come in again", async () => {
+		// both key files are there before the removal, so the empty folder afterwards proves the removal did it
+		expect(
+			runSecond(["bash", "-c", "ls /etc/neo/ssh"])
+				.out.trim()
+				.split("\n")
+				.sort(),
+		).toEqual(["agent.keys", "terminal.keys"]);
 		const done = confirmed<{ released: boolean }>("boxes.remove", {
 			id,
 			forget: false,
@@ -268,18 +337,33 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 			runSecond(["systemctl", "is-active", "ssh.service"]).out.trim(),
 		).toBe("active");
 		// and the panel keeps no key for it
-		const left = run([
-			"bash",
-			"-c",
-			`sqlite3 /var/lib/neo/neo.db "select count(*) from sealed_secret where name like 'box/${id}/%'" 2>/dev/null || echo skip`,
-		]).out.trim();
-		expect(["0", "skip"]).toContain(left);
+		expect(sealedKeys(id)).toBe(0);
 	}, 120_000);
 
-	it("neo box leave lets go of a panel by hand", () => {
-		// the keys are gone already: the command still works and says it is done
+	it("neo box leave deletes the key files that are there, and says so", () => {
+		// the removal above took the keys: put two key files back, then let go of the panel by hand
+		for (const name of ["agent.keys", "terminal.keys"])
+			expect(
+				runSecond(
+					[
+						"bash",
+						"-c",
+						`cat > /etc/neo/ssh/${name} && chmod 0600 /etc/neo/ssh/${name}`,
+					],
+					{ input: 'restrict,from="192.0.2.1" ssh-ed25519 AAAAexample\n' },
+				).status,
+			).toBe(0);
+		expect(
+			runSecond(["bash", "-c", "ls /etc/neo/ssh"])
+				.out.trim()
+				.split("\n")
+				.sort(),
+		).toEqual(["agent.keys", "terminal.keys"]);
 		const r = runSecond(["neo", "box", "leave"]);
 		expect(r.status, r.err).toBe(0);
 		expect(r.out).toContain("can no longer reach this host");
+		expect(runSecond(["bash", "-c", "ls /etc/neo/ssh"]).out.trim()).toBe("");
+		// with nothing left it is still done
+		expect(runSecond(["neo", "box", "leave"]).status).toBe(0);
 	});
 });
