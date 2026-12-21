@@ -77,9 +77,18 @@ describe("test-only overrides (install/update/lib.sh and keys.sh)", () => {
 		const extra = {
 			NEO_UPDATE_TEST_MARKER: marker === "OTHER" ? p("other-marker") : marker,
 		};
-		// lib.sh falls back to the production path; keys.sh has no path of its own, so the variables are simply gone
+		// lib.sh falls back to the production path; keys.sh reads only the root uid and the host key folder, and drops those
 		expect(show("lib.sh", extra)).toBe("/var/lib/neo-update||");
-		expect(show("keys.sh", extra)).toBe("||");
+		expect(show("keys.sh", extra)).toBe(`${p("root")}||`);
+	});
+
+	test("keys.sh does not unset what stage 78 set before it sourced it (the installer runs with set -u)", () => {
+		const r = bash(
+			`set -u; NEO_UPDATE_ROOT_DIR=/var/lib/neo-update; NEO_UPDATE_LIB_DIR=/usr/local/lib/neo/update; . '${join(dirOfScripts, "keys.sh")}'; printf '%s %s' "$NEO_UPDATE_ROOT_DIR" "$NEO_UPDATE_LIB_DIR"`,
+			{ NEO_UPDATE_TEST_MARKER: "/nonexistent" },
+		);
+		expect(r.stderr).toBe("");
+		expect(r.stdout).toBe("/var/lib/neo-update /usr/local/lib/neo/update");
 	});
 });
 

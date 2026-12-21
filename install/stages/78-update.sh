@@ -20,10 +20,10 @@
 # status.json, install.log, staged/, staged.json, staged-files/, highest.json and kept/ are never touched here: an update runs this
 # stage from inside its own run. There is no policy file and no way to allow an unsigned build.
 
-# Test-only overrides: dropped unless NEO_UPDATE_TEST_MARKER names a file with the line below (see lib.sh; keep the four lines equal).
+# Test-only overrides (the two paths, the root uid and the host key folder): dropped unless NEO_UPDATE_TEST_MARKER names a file
+# with the one line below (the same test as lib.sh). The installer runs with `set -u`: nothing is unset after these two are set.
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
-	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
-		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
+	unset NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR NEO_UPDATE_ROOT_UID NEO_UPDATE_HOST_KEYS
 fi
 NEO_UPDATE_ROOT_DIR="${NEO_UPDATE_ROOT_DIR:-/var/lib/neo-update}"
 NEO_UPDATE_LIB_DIR="${NEO_UPDATE_LIB_DIR:-/usr/local/lib/neo/update}"

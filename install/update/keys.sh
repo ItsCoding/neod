@@ -4,10 +4,11 @@
 # tests); self-contained (no lib.sh). Nothing here reads a key's secret half or creates a key: a key reaches the host only through a
 # release that an earlier key signed.
 
-# Test-only overrides: dropped unless NEO_UPDATE_TEST_MARKER names a file with the line below (see lib.sh; keep the four lines equal).
+# Test-only overrides: the two this file reads (the root uid and the host key folder) are dropped unless NEO_UPDATE_TEST_MARKER names a
+# file with the line below (the same test as lib.sh and stage 78). Only these two: stage 78 sets its own NEO_UPDATE_*_DIR before
+# it sources this file, and `set -u` there must still find them.
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
-	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
-		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
+	unset NEO_UPDATE_ROOT_UID NEO_UPDATE_HOST_KEYS
 fi
 
 # update_key_id <file>: the key id of a public key file as minisign shows it (the 8 id bytes reversed, 16 upper-case hex

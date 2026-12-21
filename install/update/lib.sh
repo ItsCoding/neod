@@ -3,8 +3,8 @@
 # Sourced, never run. Every path can be moved by an environment variable so the tests can run the scripts against a temporary
 # tree, but ONLY while NEO_UPDATE_TEST_MARKER names a file whose content is the line below (the unit tests make one in their
 # temporary folder; no host has one). Anywhere else (a root shell with a leftover variable, `sudo -E neo update ...`) the
-# variables are dropped before they are read, so they cannot move a path or weaken an ownership check. The same four lines open
-# keys.sh and stage 78: keep them equal.
+# variables are dropped before they are read, so they cannot move a path or weaken an ownership check. Stage 78 has the same test
+# for its two paths and keys.sh for the two variables it reads.
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
 	unset NEO_UPDATE_ROOT NEO_UPDATE_OPT NEO_UPDATE_STATE NEO_UPDATE_ENV NEO_UPDATE_SYSTEMD NEO_UPDATE_USER NEO_UPDATE_ROOT_UID \
 		NEO_UPDATE_HEALTH_SECONDS NEO_UPDATE_HEALTH_AGAIN NEO_UPDATE_KEYS NEO_UPDATE_HOST_KEYS NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR
