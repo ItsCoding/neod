@@ -177,7 +177,11 @@ describe("install.sh with the role", () => {
 		for (const s of readdirSync(join(INSTALL, "stages")))
 			writeFileSync(
 				join(inst, "stages", s),
-				`echo "ran ${s.replace(".sh", "")} worker=$(neo_is_worker && echo yes || echo no)"\n`,
+				`echo "ran ${s.replace(".sh", "")} worker=$(neo_is_worker && echo yes || echo no)"\n` +
+					// Only stage 73 defines the tidy function, as in the real tree; install.sh calls it after the stages.
+					(s.startsWith("73-")
+						? 'files_home_tidy() { echo "tidy called"; }\n'
+						: ""),
 			);
 		writeFileSync(join(inst, "verify.sh"), 'echo "verify ran"\n');
 		const keys = join(dir, "keys");
@@ -203,6 +207,7 @@ describe("install.sh with the role", () => {
 			"==> checking the installation",
 		]);
 		expect(r.stdout).not.toContain("skipped");
+		expect(r.stdout).toContain("tidy called");
 	});
 
 	test("--role worker runs the worker's stages and names the ones it skips", () => {
@@ -232,6 +237,9 @@ describe("install.sh with the role", () => {
 		expect(r.stdout).toContain("==> stage 90-first-run skipped (worker role)");
 		expect(r.stdout).toContain("ran 59-agent worker=yes");
 		expect(r.stdout).toContain("verify ran");
+		// Stage 73 is skipped, so files_home_tidy is not defined: the installer must not call it (exit 127).
+		expect(r.stdout).toContain("==> stage 73-files skipped (worker role)");
+		expect(r.stdout).not.toContain("tidy called");
 	});
 
 	test("the installer remembers a worker: no --role needed, the panel is refused", () => {

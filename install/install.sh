@@ -173,7 +173,10 @@ for stage in "$HERE"/stages/*.sh; do
 done
 
 # ~/.neo/deploy keeps the last three deploys by hand, ~/.neo/logs drops logs older than 30 days (stage 73; as the login user).
-files_home_tidy "$RELEASE_SRC"
+# A worker does not run stage 73, so the function is not defined there: call it only when the stage ran.
+if neo_stage_runs 73; then
+	files_home_tidy "$RELEASE_SRC"
+fi
 
 log "checking the installation"
 bash "$HERE/verify.sh"
