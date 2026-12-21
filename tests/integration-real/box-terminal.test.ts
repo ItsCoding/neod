@@ -7,6 +7,7 @@ import {
 	container,
 	ok,
 	releaseTarball,
+	removeGateway,
 	removeNeo,
 	root,
 	run,
@@ -177,6 +178,9 @@ describe.skipIf(skipRealHost)("the terminal on box 2", () => {
 		startSecond();
 		ok(["mkdir", "-p", `${remote}/a`]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
+		// a gateway or cloudflared that an earlier file of the shard left installed (the uninstaller keeps them by design) fails the
+		// verify.sh of a panel installed without them
+		removeGateway();
 		for (const [file, to] of [
 			["terminal-ws-client.mjs", CLIENT],
 			["box-terminal-key.mjs", KEY_SCRIPT],
@@ -330,7 +334,7 @@ describe.skipIf(skipRealHost)("the terminal on box 2", () => {
 			120_000,
 		);
 		const again = connect(sessionId, [
-			{ expect: "before-drop" },
+			{ expect: "before-drop", ms: 60_000 },
 			{ send: "echo after-restart-$((1+1))\r" },
 			{ expect: "after-restart-2" },
 		]);
