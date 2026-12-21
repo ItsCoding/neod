@@ -1,4 +1,386 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034
-# move.sh check (T11). Sourced.
-move_check() { conv_die "check is not built yet."; }
+# The read-only pre-flight of the system move: `move.sh check` runs it, and `prepare`, `copy` and `cutover` run it again as their first step. It prints
+# `ok:`, `note:` and `problem:` lines and a summary; it returns 1 when there is a problem. It writes nothing to any disk or to the host. Sourced.
+
+MOVE_PROBLEMS=0
+MOVE_TO_PREPARED=0
+chk_ok() { printf 'ok: %s\n' "$*"; }
+chk_note() { printf 'note: %s\n' "$*"; }
+chk_problem() {
+	printf 'problem: %s\n' "$*"
+	MOVE_PROBLEMS=$((MOVE_PROBLEMS + 1))
+}
+
+# 1. the disks
+chk_disks() { # from to mode
+	local from="$1" to="$2" what dev type serial root_src root_disk efi_src efi_disk pttype rtype fstype types
+	for what in from to; do
+		if [ "$what" = from ]; then dev="$from"; else dev="$to"; fi
+		if ! conv_device_name_ok "$dev"; then
+			chk_problem "--$what $dev is not the name of a Linux disk such as /dev/sda or /dev/nvme0n1"
+			continue
+		fi
+		type="$(conv_lsfield TYPE "$dev")"
+		if [ "$type" != disk ]; then
+			chk_problem "--$what $dev is not a whole disk (lsblk says: ${type:-nothing})"
+			continue
+		fi
+		serial="$(conv_lsfield SERIAL "$dev")"
+		if [ -z "$serial" ]; then
+			chk_problem "--$what $dev reports no serial: the move cannot tell it apart from another disk"
+		else
+			chk_ok "--$what $dev is a disk with the serial $serial"
+		fi
+	done
+	[ "$from" != "$to" ] || chk_problem "--from and --to are the same disk"
+	root_src="$(findmnt -no SOURCE / 2>/dev/null | head -n 1 || true)"
+	if [ -z "$root_src" ]; then
+		chk_problem "cannot tell which device / is on"
+	else
+		root_disk="$(conv_parent_disk "$root_src")"
+		rtype="$(conv_lsfield TYPE "$root_src")"
+		fstype="$(findmnt -no FSTYPE / 2>/dev/null | head -n 1 || true)"
+		if [ "$root_disk" != "$from" ]; then
+			chk_problem "/ is on $root_src of $root_disk, not on a partition of --from $from"
+		elif [ "$rtype" != part ]; then
+			chk_problem "/ is on $root_src (${rtype:-unknown}), not on a plain partition (no LVM, RAID or encryption)"
+		elif [ "$fstype" != ext4 ]; then
+			chk_problem "/ is ${fstype:-unknown}, not ext4"
+		else
+			chk_ok "/ is ext4 on the partition $root_src of $from"
+		fi
+		pttype="$(conv_lsfield PTTYPE "$from")"
+		[ "$pttype" = gpt ] || chk_problem "$from has a ${pttype:-unknown} partition table; only GPT is supported"
+	fi
+	efi_src="$(findmnt -no SOURCE /boot/efi 2>/dev/null | head -n 1 || true)"
+	if [ -z "$efi_src" ]; then
+		chk_problem "/boot/efi is not mounted: the move needs the host's EFI system partition there"
+	else
+		efi_disk="$(conv_parent_disk "$efi_src")"
+		[ "$efi_disk" = "$from" ] || chk_problem "/boot/efi is on $efi_src of $efi_disk, not on a partition of --from $from"
+	fi
+	# the new disk is used by nothing
+	if conv_device_mounted "$to"; then chk_problem "$to or one of its partitions is mounted"; fi
+	if [ -f "$(mp /proc/swaps)" ] && grep -q "^$to" "$(mp /proc/swaps)"; then chk_problem "$to is used as swap"; fi
+	types="$(lsblk -nro TYPE "$to" 2>/dev/null | tr -d ' ' | awk 'NF && $1 != "disk" && $1 != "part"' || true)"
+	[ -z "$types" ] || chk_problem "something holds $to (a device-mapper or RAID device on it: $(printf '%s' "$types" | tr '\n' ' '))"
+}
+
+# 2. the new disk is empty, or it is the one an earlier run prepared
+chk_target_state() { # from to mode for
+	local from="$1" to="$2" for="$4" rec rc=0 out type pttype nparts name label labels_ok=1
+	rec="$(mp "$MOVE_RECORD")"
+	MOVE_TO_PREPARED=0
+	conv_device_name_ok "$to" || return 0
+	out="$(blkid -p -o export -- "$to" 2>/dev/null)" || rc=$?
+	type="$(printf '%s\n' "$out" | awk -F= '$1 == "TYPE" { print $2; exit }')"
+	pttype="$(printf '%s\n' "$out" | awk -F= '$1 == "PTTYPE" { print $2; exit }')"
+	nparts="$(lsblk -nro NAME "$to" 2>/dev/null | wc -l | tr -d '[:space:]')"
+	case "$for" in
+	copy | cutover)
+		if [ -f "$rec" ] && [ "$(move_record_get "$rec" role || true)" = source ] && move_disk_matches "$to" "$rec" target && move_disk_matches "$from" "$rec" source; then
+			chk_ok "the disks are the ones of the record (serial and table id)"
+			MOVE_TO_PREPARED=1
+		else
+			chk_problem "the disks are not the ones of the record $MOVE_RECORD (or there is no record): run prepare first"
+		fi
+		return 0
+		;;
+	esac
+	if [ -z "$type" ] && [ -z "$pttype" ] && [ "${nparts:-0}" -le 1 ]; then
+		if [ -f "$rec" ] && move_disk_matches "$to" "$rec" target pre; then
+			chk_note "an earlier run was cut before the partition table: the new disk is empty and the record names it; prepare goes on"
+			MOVE_TO_PREPARED=2
+		else
+			chk_ok "the new disk $to is empty (no partition table, no file system)"
+		fi
+		return 0
+	fi
+	# something is on it: only our own earlier run, named by the record, may be redone
+	if [ -f "$rec" ] && move_disk_matches "$to" "$rec" target pre; then
+		while read -r name; do
+			[ -n "$name" ] || continue
+			[ "$name" != "$(basename "$to")" ] || continue
+			label="$(conv_lsfield PARTLABEL "/dev/$name")"
+			case "$label" in neo-efi | neo-boot | neo-root) ;; *) labels_ok=0 ;; esac
+		done < <(lsblk -nro NAME "$to" 2>/dev/null || true)
+		if [ "$labels_ok" = 1 ]; then
+			chk_note "an earlier run prepared this disk (the record names it): prepare --redo makes it again"
+			MOVE_TO_PREPARED=1
+			return 0
+		fi
+	fi
+	chk_problem "the new disk $to holds data (${pttype:+a $pttype partition table}${type:+ ${type} signature}${nparts:+, $((nparts - 1)) partition(s)}); nothing will be written to it"
+}
+
+# 3. UEFI and the firmware boot entries
+chk_uefi() {
+	local out cur line guid esp_src esp_guid
+	if [ ! -d "$(mp /sys/firmware/efi)" ]; then
+		chk_problem "this system did not boot with UEFI (no /sys/firmware/efi): the move builds a UEFI boot chain"
+		return 0
+	fi
+	if ! out="$(efibootmgr -v 2>&1)"; then
+		chk_problem "efibootmgr -v does not work here ($(printf '%s' "$out" | head -n 1))"
+		return 0
+	fi
+	cur="$(printf '%s\n' "$out" | sed -n 's/^BootCurrent: *//p' | head -n 1)"
+	if [ -z "$cur" ]; then
+		chk_problem "efibootmgr names no BootCurrent: cannot tell which entry boots this disk"
+		return 0
+	fi
+	line="$(printf '%s\n' "$out" | grep -E "^Boot${cur}[* ]" | head -n 1 || true)"
+	guid="$(printf '%s\n' "$line" | sed -n 's/.*HD([0-9]*,GPT,\([0-9a-fA-F-]*\),.*/\1/p' | tr 'A-F' 'a-f')"
+	esp_src="$(findmnt -no SOURCE /boot/efi 2>/dev/null | head -n 1 || true)"
+	esp_guid="$(conv_lsfield PARTUUID "$esp_src" | tr 'A-F' 'a-f')"
+	if [ -z "$guid" ] || [ -z "$esp_guid" ] || [ "$guid" != "$esp_guid" ]; then
+		chk_problem "the entry that booted this system (Boot$cur) does not point to the ESP of --from: cannot tell which entry boots this disk"
+	else
+		chk_ok "this system booted from the entry Boot$cur on the ESP of the old disk"
+	fi
+	printf '%s\n' "$out" | grep -E '^Boot[0-9A-Fa-f]{4}' | while IFS= read -r line; do chk_note "boot entry: $line"; done
+	if printf '%s\n' "$out" | grep -q 'Windows Boot Manager'; then
+		chk_note "the entry Windows Boot Manager is left alone"
+	fi
+}
+
+# 4. Secure Boot
+chk_secure_boot() {
+	local out pkg
+	out="$(mokutil --sb-state 2>&1 || true)"
+	[ -z "$out" ] || chk_note "Secure Boot: $(printf '%s' "$out" | head -n 1)"
+	case "$out" in
+	*[Ee]nabled*)
+		for pkg in shim-signed grub-efi-amd64-signed; do
+			dpkg-query -W "$pkg" >/dev/null 2>&1 || chk_problem "Secure Boot is on and $pkg is not installed: the new disk could not boot"
+		done
+		;;
+	esac
+}
+
+# 5. the tools
+chk_tools() { # mode
+	local t
+	for t in sfdisk blkid wipefs mkfs.ext4 rsync efibootmgr grub-install update-grub update-initramfs lsinitramfs chroot lsblk findmnt mountpoint; do
+		command -v "$t" >/dev/null 2>&1 || chk_problem "$t is missing"
+	done
+	command -v mkfs.vfat >/dev/null 2>&1 || chk_problem "mkfs.vfat is missing: apt install dosfstools"
+	command -v smartctl >/dev/null 2>&1 || chk_problem "smartctl is missing: apt install smartmontools"
+	if [ "$1" = encrypted ]; then
+		command -v cryptsetup >/dev/null 2>&1 || chk_problem "cryptsetup is missing: apt install cryptsetup-bin"
+		command -v neo-preboot >/dev/null 2>&1 || chk_problem "neo-preboot is missing: the release of this host does not carry the unlock environment"
+	fi
+	[ "$MOVE_PROBLEMS" -gt 0 ] || chk_ok "the tools are there"
+}
+
+# 6. the boot and swap settings of the old system
+chk_boot_settings() {
+	local mods f v fstab bad swaps resume
+	mods=""
+	# the last assignment wins: initramfs.conf, then conf.d in name order
+	for f in "$(mp /etc/initramfs-tools/initramfs.conf)" "$(mp /etc/initramfs-tools/conf.d)"/*; do
+		[ -f "$f" ] || continue
+		v="$(sed -n 's/^MODULES=//p' "$f" | tail -n 1 | tr -d "\"' ")"
+		[ -z "$v" ] || mods="$v"
+	done
+	if [ -n "$mods" ] && [ "$mods" != most ]; then
+		chk_problem "the initramfs is built with MODULES=$mods: an image of the new disk would lack the driver of its controller (set MODULES=most)"
+	else
+		chk_ok "the initramfs takes every module (MODULES=most)"
+	fi
+	fstab="$(mp /etc/fstab)"
+	if [ -f "$fstab" ]; then
+		bad="$(awk '$1 !~ /^#/ && $1 ~ /^\/dev\/(sd|nvme|vd|xvd|mmcblk)/ { print $1 }' "$fstab" | tr '\n' ' ')"
+		[ -z "$bad" ] || chk_problem "/etc/fstab names a disk by its device name ($bad): the new disk has other names; use UUID="
+		swaps="$(conv_swap_problems "$fstab")"
+		[ -z "$swaps" ] || chk_problem "$swaps"
+	fi
+	if [ -f "$(mp /etc/default/grub)" ]; then
+		resume="$(grep -E '^[^#]*resume=' "$(mp /etc/default/grub)" || true)"
+		case "$resume" in *"resume=/dev/"* | *"resume=UUID="* | *"resume=PARTUUID="*)
+			chk_problem "/etc/default/grub has a resume= setting ($(printf '%s' "$resume" | head -n 1)): hibernation does not move; remove it"
+			;;
+		esac
+	fi
+	if [ -f "$(mp /etc/initramfs-tools/conf.d/resume)" ] && grep -Eq '^RESUME=' "$(mp /etc/initramfs-tools/conf.d/resume)"; then
+		chk_note "/etc/initramfs-tools/conf.d/resume names a RESUME device: the cut-over sets it to none on the new disk"
+	fi
+}
+
+# 7. SMART
+chk_smart() { # from to self-test
+	local d out label hours wear
+	command -v smartctl >/dev/null 2>&1 || return 0
+	for d in "$1" "$2"; do
+		if [ "$d" = "$1" ]; then label="old disk"; else label="new disk"; fi
+		conv_device_name_ok "$d" || continue
+		out="$(smartctl -H -A -j "$d" 2>/dev/null || true)"
+		if ! printf '%s' "$out" | grep -Eq '"passed"[[:space:]]*:[[:space:]]*true'; then
+			chk_problem "smartctl does not report health PASSED for the $label $d"
+			continue
+		fi
+		hours="$(printf '%s' "$out" | sed -n 's/.*"power_on_time"[[:space:]]*:[[:space:]]*{[[:space:]]*"hours"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+		wear="$(printf '%s' "$out" | sed -n 's/.*"percentage_used"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)"
+		chk_ok "the $label $d: health PASSED${hours:+, $hours power-on hours}${wear:+, $wear % of its rated wear used}"
+	done
+	if [ "${3:-0}" = 1 ]; then
+		chk_note "starting a short self-test of $2 (up to 5 minutes)"
+		smartctl -t short "$2" >/dev/null 2>&1 || chk_problem "the short self-test of $2 could not be started"
+		local waited=0 poll="${NEO_CONV_POLL_SECONDS:-10}"
+		while smartctl -c "$2" 2>/dev/null | grep -qi 'in progress'; do
+			if [ "$waited" -ge 300 ]; then
+				chk_problem "the short self-test of $2 did not finish in 5 minutes"
+				break
+			fi
+			sleep "$poll"
+			waited=$((waited + poll))
+		done
+		smartctl -H -j "$2" 2>/dev/null | grep -Eq '"passed"[[:space:]]*:[[:space:]]*true' || chk_problem "the new disk $2 does not pass its health check after the self-test"
+	fi
+}
+
+# 8. hosts that are already encrypted or in a conversion are out of scope
+chk_not_encrypted() {
+	[ ! -e "$(mp /etc/neo/state-lock.conf)" ] || chk_problem "/etc/neo/state-lock.conf exists: this host has the state lock; a move of a locked host is out of scope"
+	[ ! -e "$(mp /etc/neo/preboot.conf)" ] || chk_problem "/etc/neo/preboot.conf exists: this host is already encrypted; the move starts from a plain host"
+	if [ -e "$(mp "$CONV_WINDOW_ROOT_FILE")" ] || [ -L "$(mp "$CONV_WINDOW_ROOT_FILE")" ]; then
+		chk_problem "this root carries the conversion marker $CONV_WINDOW_ROOT_FILE: a conversion stopped inside its window; finish or roll it back first"
+	fi
+}
+
+# 9. backups
+chk_backups() { # for
+	local list rc=0
+	list="$(mktemp)"
+	conv_exempt_list "$list" 2>/dev/null || true
+	conv_backup_check "$(mp "")" 1 "$list" || rc=$?
+	rm -f "$list"
+	case "$rc" in
+	0) chk_ok "every stack and VM has a successful backup less than $CONV_BACKUP_MAX_AGE_HOURS hours old" ;;
+	1)
+		if [ "$1" = cutover ]; then
+			chk_problem "these have no successful backup less than $CONV_BACKUP_MAX_AGE_HOURS hours old:$CONV_BACKUP_MISSING"
+		else
+			chk_note "these have no successful backup less than $CONV_BACKUP_MAX_AGE_HOURS hours old (the cut-over refuses until each has one):$CONV_BACKUP_MISSING"
+		fi
+		;;
+	*)
+		if [ "$1" = cutover ]; then
+			chk_problem "the backup records cannot be checked: $CONV_BACKUP_ERROR"
+		else
+			chk_note "the backup records cannot be checked yet: $CONV_BACKUP_ERROR"
+		fi
+		;;
+	esac
+}
+
+# 10. the fit
+chk_fit() { # from to mode
+	local to="$2" mode="$3" used avail root_mib root_kib need boot_kib bytes lay
+	used="$(df -kP "$(mp /)" 2>/dev/null | awk 'NR == 2 { print $3 }')"
+	avail="$(df -kP "$(mp /)" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+	if ! [[ "$used" =~ ^[0-9]+$ ]]; then
+		chk_problem "cannot read how much of / is used"
+		return 0
+	fi
+	bytes="$(lsblk -bdno SIZE "$to" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+	if [[ "$bytes" =~ ^[0-9]+$ ]] && lay="$(move_layout "$bytes" "$mode" 2>&1)"; then
+		root_mib="$(printf '%s\n' "$lay" | sed -n '3p' | awk '{ print $2 }')"
+		root_kib=$((root_mib * 1024))
+		need=$((used * 11 / 10 + 4 * 1024 * 1024))
+		if [ "$need" -le "$root_kib" ]; then
+			chk_ok "the system (${used} KiB x 1.1 + 4 GiB) fits the root of the new disk (${root_kib} KiB)"
+		else
+			chk_problem "the system uses $used KiB; with 10 % and 4 GiB of room that is $need KiB, and the root of the new disk has $root_kib KiB"
+		fi
+	else
+		chk_problem "the layout of the new disk cannot be made: ${lay:-cannot read its size}"
+	fi
+	boot_kib="$(du -skx "$(mp /boot)" 2>/dev/null | awk '{ print $1 }')"
+	if [ -n "$boot_kib" ] && [ "$boot_kib" -gt 1572864 ]; then
+		chk_problem "/boot uses $boot_kib KiB; the new /boot partition takes 1.5 GiB of kernels and images at most"
+	fi
+	if [ -n "$avail" ] && [ "$avail" -lt 1048576 ]; then
+		chk_problem "the old root is full: free 1 GiB first; nothing was written"
+	fi
+}
+
+# 11. encrypted: the unlock environment's inputs
+chk_unlock_inputs() {
+	local out
+	if command -v neo-preboot >/dev/null 2>&1; then
+		if out="$(neo-preboot prepare --check 2>&1)"; then
+			chk_ok "the inputs of the unlock environment are in place (neo-preboot prepare --check)"
+		else
+			chk_problem "the unlock environment would be incomplete (run neo-preboot prepare): $(printf '%s' "$out" | tr '\n' ' ')"
+		fi
+	fi
+	if out="$("$(mp /opt/neo/node/bin/node)" "$(mp /opt/neo/current/app/dist/statelock/cli-main.js)" conversion-check 2>&1)"; then
+		chk_ok "the backup repository is reachable for the header backup (neo-unlock conversion-check)"
+	else
+		chk_problem "neo-unlock conversion-check fails: $(printf '%s' "$out" | tr '\n' ' ')"
+	fi
+	if dpkg-query -W dropbear-initramfs >/dev/null 2>&1; then
+		chk_ok "dropbear-initramfs is installed"
+	elif apt-cache policy dropbear-initramfs 2>/dev/null | grep -q 'Candidate: [^(]'; then
+		chk_note "dropbear-initramfs is not installed here; it is installed in the new root (neo-preboot ensure) before the first image is built"
+	else
+		chk_problem "dropbear-initramfs is neither installed nor available from apt: the unlock environment has no ssh"
+	fi
+}
+
+# 12. neod jobs
+chk_jobs() { # for
+	local jobs
+	jobs="$(conv_running_jobs)"
+	[ -z "$jobs" ] && return 0
+	if [ "$1" = cutover ]; then
+		chk_problem "these neod jobs are running: $(printf '%s' "$jobs" | tr '\n' ' '). Wait for them or cancel them in neod"
+	else
+		chk_note "these neod jobs are running: $(printf '%s' "$jobs" | tr '\n' ' ') (the cut-over refuses while they run)"
+	fi
+}
+
+# 14. /boot
+chk_boot_location() { # from
+	local target src
+	target="$(findmnt -no TARGET -T /boot 2>/dev/null | head -n 1 || true)"
+	if [ "$target" = /boot ]; then
+		src="$(findmnt -no SOURCE /boot 2>/dev/null | head -n 1 || true)"
+		if [ -n "$src" ] && [ "$(conv_parent_disk "$src")" = "$1" ]; then
+			chk_ok "/boot is the partition $src of the old disk"
+		else
+			chk_problem "/boot is ${src:-a mount} that is not on a partition of --from $1"
+		fi
+	else
+		chk_ok "/boot is a folder on /"
+	fi
+}
+
+# move_check <from> <to> <encrypted|plain> <check|prepare|copy|cutover>
+move_check() {
+	local from="$1" to="$2" mode="$3" for="$4"
+	MOVE_PROBLEMS=0
+	case "$mode" in encrypted | plain) ;; *) conv_die "the mode must be encrypted or plain." ;; esac
+	conv_say "checking $from (old) and $to (new), $mode, for $for. This reads only; it writes nothing."
+	chk_disks "$from" "$to" "$mode"
+	chk_target_state "$from" "$to" "$mode" "$for"
+	chk_uefi
+	chk_secure_boot
+	chk_tools "$mode"
+	chk_boot_settings
+	chk_smart "$from" "$to" "$MOVE_SELF_TEST"
+	chk_not_encrypted
+	chk_backups "$for"
+	chk_fit "$from" "$to" "$mode"
+	chk_boot_location "$from"
+	if [ "$mode" = encrypted ]; then chk_unlock_inputs; fi
+	chk_jobs "$for"
+	if [ -f "$(move_run_dir)/timings.env" ] && declare -F move_estimate >/dev/null; then move_estimate || true; fi
+	if [ "$MOVE_PROBLEMS" -gt 0 ]; then
+		conv_say "$MOVE_PROBLEMS problem(s): nothing was written, and nothing will be until they are gone."
+		return 1
+	fi
+	conv_say "no problems."
+}

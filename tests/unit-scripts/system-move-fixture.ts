@@ -10,6 +10,7 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Harness, type RunResult } from "./conversion-fixture.js";
+import { neoDb } from "./conversion-visit.js";
 import { TEST_BASH } from "./test-bash.js";
 
 // A harness for the system move (install/tools/system-move/*.sh): the scripts run for real against a fake root (NEO_CONV_ROOT) and the stand-in
@@ -86,6 +87,12 @@ export interface Move {
 	h: Harness;
 	run(
 		args: string[],
+		stdin?: string[],
+		env?: Record<string, string | undefined>,
+	): RunResult;
+	/** sources move.sh and runs a bash snippet (the functions of the tool, called directly) */
+	call(
+		body: string,
 		stdin?: string[],
 		env?: Record<string, string | undefined>,
 	): RunResult;
@@ -182,7 +189,7 @@ export function moveHost(): Move {
 		`linux /vmlinuz-6.12.0 root=UUID=${OLD_ROOT_UUID}\n`,
 	);
 	put("boot/efi/EFI/debian/shimx64.efi", "shim\n");
-	put("var/lib/neo/neo.db", "database\n");
+	neoDb(join(h.root, "var/lib/neo/neo.db"));
 	mkdirSync(join(h.root, "sys/firmware/efi"), { recursive: true });
 	mkdirSync(join(h.root, "sys/class/block/sda/queue"), { recursive: true });
 	h.set(
@@ -207,24 +214,41 @@ export function moveHost(): Move {
 	);
 
 	const move = join(h.install, "tools/system-move/move.sh");
+	const spawn = (
+		argv: string[],
+		stdin: string[],
+		env: Record<string, string | undefined>,
+	): RunResult => {
+		const r = spawnSync(TEST_BASH, argv, {
+			encoding: "utf8",
+			input: stdin.length > 0 ? `${stdin.join("\n")}\n` : "",
+			env: {
+				PATH: `${h.bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+				HOME: h.base,
+				NEO_CONV_TESTING: "1",
+				NEO_CONV_ROOT: h.root,
+				NEO_CONV_POLL_SECONDS: "1",
+				NEO_CONV_VM_WAIT_SECONDS: "1",
+				STUB_STATE: h.state,
+				...env,
+			},
+		});
+		return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+	};
 	return {
 		h,
 		run(args, stdin = [], env = {}) {
-			const r = spawnSync(TEST_BASH, [move, ...args], {
-				encoding: "utf8",
-				input: stdin.length > 0 ? `${stdin.join("\n")}\n` : "",
-				env: {
-					PATH: `${h.bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
-					HOME: h.base,
-					NEO_CONV_TESTING: "1",
-					NEO_CONV_ROOT: h.root,
-					NEO_CONV_POLL_SECONDS: "1",
-					NEO_CONV_VM_WAIT_SECONDS: "1",
-					STUB_STATE: h.state,
-					...env,
-				},
-			});
-			return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+			return spawn([move, ...args], stdin, env);
+		},
+		call(body, stdin = [], env = {}) {
+			return spawn(
+				[
+					"-c",
+					`set -euo pipefail\n. "${move}"\nmove_refuse_overrides\n${body}\n`,
+				],
+				stdin,
+				env,
+			);
 		},
 		writes() {
 			return h

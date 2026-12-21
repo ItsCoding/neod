@@ -198,4 +198,5 @@ main() {
 	conv_done
 }
 
-main "$@"
+# sourced by the tests, which call the functions directly
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi
