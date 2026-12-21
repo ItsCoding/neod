@@ -537,6 +537,11 @@ const app = await createApp({
 			metrics: env.NEO_CLOUDFLARED_METRICS,
 		},
 	},
+	// A second box that is a child process of this dev server, on the mock host only (`NEO_MOCK_BOX=1`); a real host never sets it.
+	boxes:
+		env.NEO_HOST === "mock" && process.env.NEO_MOCK_BOX === "1"
+			? { mock: { entry: new URL("./agent/main.js", import.meta.url).pathname } }
+			: undefined,
 	dns: {
 		dir: env.NEO_DNS_DIR,
 		...(env.NEO_HOST === "mock"

@@ -97,6 +97,8 @@ import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
+import { isBoxReadyPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { createBoxes } from "./boxes/wire.js";
 import {
 	activeSources,
 	checkoutIcons,
@@ -2565,6 +2567,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => lan.start());
 		app.addHook("onClose", async () => lan.stop());
 	}
+	// Boxes: the second servers this panel runs (one ssh connection each, kept while the box is stored) and the adding of one.
+	// With none adopted it holds a timer and no connection. Built with the feature `settings`; `deps.services.boxes` replaces it (tests).
+	const boxesParts = deps.services?.boxes
+		? undefined
+		: config.features.includes("settings")
+			? createBoxes(
+					{
+						db: deps.db,
+						secrets,
+						host: deps.host,
+						clock: deps.clock,
+						policy,
+						port: config.port ?? 8080,
+						version: config.version,
+						lan,
+						log: app.log,
+					},
+					deps.boxes,
+				)
+			: undefined;
+	const boxes = deps.services?.boxes ?? boxesParts?.service;
+	if (boxes) attentionSources.push(() => boxes.attention());
+	if (boxesParts) {
+		app.addHook("onReady", async () => boxesParts.start());
+		app.addHook("onClose", async () => boxesParts.stop());
+	}
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
@@ -2773,6 +2801,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		connectivity,
 		speedtest,
 		lan,
+		boxes,
 		vscode,
 		claudeView,
 		claudeEvents,
@@ -2972,6 +3001,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (!upgrade && request.url.split("?")[0] === MCP_PATH) return;
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
+		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
+		if (!upgrade && isBoxReadyPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
 			// Node does not track the socket of an upgrade request, so close it ourselves once the 403 is out,
 			// or app.close() waits for it forever.
@@ -3239,6 +3270,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		items: drop.items,
 		originAllowed: (origin) => isAllowedOrigin(policy.allowedOrigins(), origin),
 	});
+
+	// The setup script of a new box, its release and its ready message (served only while an adoption is open).
+	if (boxes)
+		registerBoxSetupRoutes(app, {
+			service: boxes,
+			clock: deps.clock,
+			policy,
+			peerAddress: deps.terminal?.peerAddress,
+		});
 
 	registerBackupDownloadRoute(app, {
 		db: deps.db,

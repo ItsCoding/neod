@@ -1,0 +1,139 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { HostDrivers } from "@neo/host";
+import { hashMachineId } from "../agent/ops.js";
+import type { BoxesOptions } from "../context.js";
+import type { Db } from "../db/open.js";
+import type { LanParts } from "../lan/wire.js";
+import type { PanelPolicy } from "../panel-policy.js";
+import type { SecretStore } from "../secrets/store.js";
+import { mockTransportFor, seedMockBox } from "./mock.js";
+import {
+	DEFAULT_PACKAGES_DIR,
+	packedRelease,
+	runningRelease,
+} from "./release.js";
+import { BoxService } from "./service.js";
+import { BoxStore } from "./store.js";
+
+/** What the app keeps of the boxes module: the service and its start and stop. */
+export interface BoxesParts {
+	service: BoxService;
+	start(): Promise<void>;
+	stop(): Promise<void>;
+}
+
+const HOST = /^(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)$/;
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * The address a new box reaches this panel at: the origin of the page the owner is on, when it is one of the panel's own origins
+ * and not a loopback name (a box cannot reach those), else the LAN address with the panel's port.
+ */
+export function panelBaseOf(
+	origin: string | undefined,
+	allowed: readonly string[],
+	lan: string | null,
+	port: number,
+): string | null {
+	if (origin && allowed.includes(origin)) {
+		try {
+			const url = new URL(origin);
+			if (
+				(url.protocol === "https:" || url.protocol === "http:") &&
+				HOST.test(url.hostname) &&
+				!LOOPBACK.has(url.hostname) &&
+				url.pathname === "/"
+			)
+				return `${url.protocol}//${url.host}`;
+		} catch {
+			// not a URL: falls through to the LAN address
+		}
+	}
+	return lan ? `http://${lan}:${port}` : null;
+}
+
+function ownMachineHash(): string | null {
+	try {
+		return hashMachineId(readFileSync("/etc/machine-id", "utf8"));
+	} catch {
+		return null;
+	}
+}
+
+export function createBoxes(
+	d: {
+		db: Db;
+		secrets: SecretStore;
+		host: HostDrivers;
+		clock: () => number;
+		policy: PanelPolicy;
+		port: number;
+		version: string;
+		lan?: Pick<LanParts, "service">;
+		log: { warn(o: object, msg: string): void };
+	},
+	o: BoxesOptions = {},
+): BoxesParts {
+	const release = o.release ?? runningRelease() ?? d.version;
+	const tmpDir = o.tmpDir ?? join(tmpdir(), `neo-boxes-${process.pid}`);
+	const packagesDir =
+		o.packagesDir ?? process.env.NEO_PACKAGES_DIR ?? DEFAULT_PACKAGES_DIR;
+	const addresses = async (): Promise<string[]> =>
+		(
+			await Promise.all([
+				d.host.addresses.lan().catch(() => null),
+				d.host.addresses.tailscale().catch(() => null),
+			])
+		).filter((a): a is string => a !== null);
+	let lan: string | null = null;
+	const refresh = async (): Promise<void> => {
+		lan = await d.host.addresses.lan().catch(() => null);
+	};
+	const machineId = ownMachineHash();
+	const store = new BoxStore(d.db);
+	const service = new BoxService({
+		store,
+		secrets: d.secrets,
+		clock: d.clock,
+		release,
+		tmpDir,
+		local: () => ({ name: hostname(), address: lan ?? "" }),
+		transportFor:
+			o.transportFor ??
+			(o.mock ? mockTransportFor({ entry: o.mock.entry, release }) : undefined),
+		timing: o.timing,
+		wake: d.lan
+			? async (mac, name) => {
+					try {
+						d.lan?.service.add({ name, mac });
+					} catch {
+						// already in the list (or the list is full): waking it is what matters, and it says if it cannot
+					}
+					await d.lan?.service.wake(mac);
+				}
+			: undefined,
+		adoption: {
+			panelBase: (origin) =>
+				panelBaseOf(origin, d.policy.allowedOrigins(), lan, d.port),
+			panelAddresses: async () => {
+				await refresh();
+				return addresses();
+			},
+			release: () => packedRelease({ dir: packagesDir, version: release }),
+			self: () => ({ machineId, addresses: lan ? [lan] : [] }),
+		},
+		log: d.log,
+	});
+	return {
+		service,
+		async start() {
+			mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+			await refresh();
+			if (o.mock) seedMockBox(store, d.secrets, d.clock());
+			await service.start();
+		},
+		stop: () => service.stop(),
+	};
+}

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { createRealHelper } from "@neo/host";
+import { createMockHelper, createRealHelper } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
 import {
 	readRunningRelease,
@@ -21,7 +21,8 @@ import { runAgentSession } from "./session.js";
  * here listens on a port, and nothing but the table of operations in @neo/shared can be asked of it. stderr is for diagnostics:
  * never an argument, a result or the message of an error.
  *
- * NEO_AGENT_RELEASE and NEO_AGENT_MACHINE_ID exist for tests and dev mode, where the agent runs as a local child process.
+ * NEO_AGENT_RELEASE and NEO_AGENT_MACHINE_ID exist for tests and dev mode, where the agent runs as a local child process (with
+ * NEO_AGENT_MOCK=1 it asks the mock helper instead of neo-helper).
  */
 
 const log = (line: string): void => {
@@ -38,10 +39,14 @@ async function machineId(): Promise<string> {
 	}
 }
 
-/** The helper client is only loaded when a helper operation is asked for (none is allowed yet). */
+/** The helper client is made when a helper operation is asked for (the allow-list is `AGENT_HELPER_OPS`). */
 const helper: AgentHelper = {
 	async call(op, args, opts) {
-		const client = createRealHelper();
+		// NEO_AGENT_MOCK is for dev mode (NEO_MOCK_BOX=1), where this agent runs as a child of the mock host: no neo-helper there
+		const client =
+			process.env.NEO_AGENT_MOCK === "1"
+				? createMockHelper()
+				: createRealHelper();
 		return await client.call(op as HelperOp, args as never, {
 			signal: opts.signal,
 			onProgress: opts.onProgress as never,
