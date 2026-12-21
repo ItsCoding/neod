@@ -49,6 +49,7 @@ export const JobKind = z.enum([
 	"icloud.sync",
 	"icloud.test",
 	"icloud.folder",
+	"icloud.move",
 	"takeout.folder",
 	"takeout.survey",
 	"takeout.import",

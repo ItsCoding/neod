@@ -8,6 +8,7 @@ import {
 import { join } from "node:path";
 import type { DockerDriver, RunOnceSpec } from "@neo/host";
 import { runOnceHostFlags } from "@neo/host";
+import { MOVE_MODES, playMove } from "../../storage/move-mock.js";
 import { ICLOUD_LABEL } from "./jobs.js";
 import { accountDigest } from "./paths.js";
 
@@ -29,6 +30,8 @@ async function play(spec: RunOnceSpec): Promise<number> {
 	const photosRoot = source("/photos");
 	const input = JSON.parse(readFileSync(join(job, "input.json"), "utf8"));
 	rmSync(join(job, "input.json"));
+	// moving a folder (iCloud's Move..., the move tool): no Apple, no network, only the mounted folders
+	if (MOVE_MODES.includes(input.mode)) return playMove(spec, input);
 	const say = (event: string, fields: Record<string, unknown> = {}) =>
 		spec.onLine(JSON.stringify({ event, ...fields }));
 	const fail = (code: string) => {

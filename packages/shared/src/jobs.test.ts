@@ -69,6 +69,7 @@ describe("job enums", () => {
 			"icloud.sync",
 			"icloud.test",
 			"icloud.folder",
+			"icloud.move",
 			"takeout.folder",
 			"takeout.survey",
 			"takeout.import",
