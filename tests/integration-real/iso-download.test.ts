@@ -114,7 +114,8 @@ describe.skipIf(skipRealHost)(
 					);
 				}
 			}
-			expect(host.api.query<unknown[]>("jobs.list", {})).toHaveLength(0);
+			const jobs = host.api.query<unknown[]>("jobs.list", {});
+			expect(jobs, JSON.stringify(jobs)).toHaveLength(0);
 			expect(volumes()).not.toContain("own.iso");
 		});
 
