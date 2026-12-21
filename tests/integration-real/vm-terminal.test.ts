@@ -178,6 +178,10 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 						sshMode: vmAsAccount("stat -c %a ~/.ssh ~/.ssh/authorized_keys")
 							.out.trim()
 							.split("\n"),
+						// for the message of a failed forward: is the listener up in the machine, and does it answer there?
+						listener: vmAsAccount(
+							"command -v socat; pgrep -a socat; ls -l ~/.local/share/neo/code-server-run; curl -sS --max-time 5 --unix-socket ~/.local/share/neo/code-server-run/s http://x/healthz; echo curl-rc=$?",
+						),
 					};
 				} else if (name === "session") {
 					seen[name] = {
@@ -320,7 +324,10 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 			/^from="[0-9.]+",restrict,pty,port-forwarding ssh-ed25519 \S+ .*neo-terminal$/,
 		);
 		expect(seen["key-line-upgraded"].sshMode).toEqual(["700", "600"]);
-		expect(r.forwardNewLine).toEqual({
+		expect(
+			r.forwardNewLine,
+			JSON.stringify(seen["key-line-upgraded"].listener),
+		).toEqual({
 			status: 200,
 			body: '{"status":"alive"}',
 		});

@@ -423,7 +423,30 @@ describe.skipIf(skipRealHost)(
 						.filter(Boolean);
 				expect(dangling().length).toBeGreaterThan(0);
 				api.do("docker.images.prune", { all: false });
-				expect(dangling()).toEqual([]);
+				// what is left, with its labels and the containers that exist, for the message of a failure
+				const left = dangling();
+				const why =
+					left.length === 0
+						? ""
+						: [
+								run([
+									"docker",
+									"image",
+									"inspect",
+									"--format",
+									"{{.Id}} created={{.Created}} tags={{.RepoTags}} labels={{json .Config.Labels}}",
+									...left,
+								]).out,
+								run([
+									"docker",
+									"ps",
+									"-a",
+									"--no-trunc",
+									"--format",
+									"{{.ID}} image={{.Image}} {{.Names}} {{.Status}}",
+								]).out,
+							].join("\n");
+				expect(left, why).toEqual([]);
 				expect(run(["docker", "image", "inspect", BUSYBOX]).status).toBe(0);
 				expect(stackContainer()).not.toBe("");
 			},

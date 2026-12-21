@@ -252,7 +252,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			const made = link(point?.pointId ?? "", [`${SNAP}/a.txt`]);
 			expect(made.url).toMatch(/^\/api\/backups\/download\/[0-9a-f]{64}$/);
 			const got = fetchLink(made.url);
-			expect(got.status).toBe(200);
+			// the answer's text in the message: a refusal says why (the file is the body of the answer)
+			expect(got.status, sh(`head -c 600 ${got.file}`)).toBe(200);
 			expect(got.disposition).toMatch(/a\.txt/);
 			expect(sh(`cat ${got.file}`)).toBe("v1\n");
 			// the link is spent

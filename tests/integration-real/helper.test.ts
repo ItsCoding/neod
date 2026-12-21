@@ -470,7 +470,16 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 			if (state !== "active") break;
 			await new Promise((done) => setTimeout(done, 5000));
 		}
-		expect(state).toBe("inactive");
+		// who kept it busy: the last requests it logged, and the processes that hold its socket
+		const why =
+			state === "inactive"
+				? ""
+				: run([
+						"bash",
+						"-c",
+						"journalctl -u neo-helper.service --no-pager --since '-150 s' | tail -n 40; ss -xp | grep -i helper | head -n 10",
+					]).out;
+		expect(state, why).toBe("inactive");
 		expect(
 			run(["systemctl", "is-active", "neo-helper.socket"]).out.trim(),
 		).toBe("active");
