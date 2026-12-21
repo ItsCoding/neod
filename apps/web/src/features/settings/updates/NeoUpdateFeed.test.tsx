@@ -1,0 +1,787 @@
+import type {
+	NeoUpdateCheck,
+	NeoUpdateRun,
+	NeoUpdateState,
+	NeoUpdateSummary,
+} from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import {
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { mockViewport } from "@/test/media";
+import { NeoUpdateCard } from "./NeoUpdateCard";
+
+// The signed feed on the card: the channel, Check now, the build on offer and every way the look can end, the steps of a run.
+
+const api = vi.hoisted(() => ({
+	neoUpdate: {
+		get: { query: vi.fn() },
+		check: { mutate: vi.fn() },
+		setChannel: { mutate: vi.fn() },
+		setAutoCheck: { mutate: vi.fn() },
+		update: { mutate: vi.fn() },
+		history: { query: vi.fn() },
+		log: { query: vi.fn() },
+		discard: { mutate: vi.fn() },
+		install: { mutate: vi.fn() },
+		rollback: { mutate: vi.fn() },
+		upload: {
+			begin: { mutate: vi.fn() },
+			status: { query: vi.fn() },
+			finish: { mutate: vi.fn() },
+		},
+	},
+}));
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+
+const RUNNING = "1.0.0";
+const RELEASE_KEY = "1EA499032C73CC22";
+const NIGHTLY_KEY = "E683D8227164ED83";
+
+const run = (over: Partial<NeoUpdateRun> = {}): NeoUpdateRun => ({
+	id: "0123456789abcdef",
+	kind: "update",
+	fromVersion: RUNNING,
+	toVersion: "1.2.0",
+	state: "preparing",
+	dbCopy: null,
+	fromMigrations: 28,
+	toMigrations: 29,
+	message: null,
+	startedAt: 1_800_000_000_000,
+	finishedAt: null,
+	source: "feed",
+	channel: "release",
+	signedBy: RELEASE_KEY,
+	reason: null,
+	...over,
+});
+
+const candidate = (
+	over: Partial<NonNullable<NeoUpdateCheck["candidate"]>> = {},
+): NonNullable<NeoUpdateCheck["candidate"]> => ({
+	version: "1.2.0",
+	channel: "release",
+	published: "2027-01-12T10:04:11Z",
+	security: false,
+	notes: "## Fixes\n- one thing\n- another thing",
+	size: 250_000_000,
+	keyId: RELEASE_KEY,
+	manifest: "{}",
+	signature: "sig",
+	...over,
+});
+
+const checkOf = (over: Partial<NeoUpdateCheck> = {}): NeoUpdateCheck => ({
+	checkedAt: Date.now() - 14 * 60_000,
+	ok: true,
+	channel: "release",
+	...over,
+});
+
+const pendingFeed = (
+	over: Partial<NeoUpdateSummary> = {},
+): NeoUpdateSummary => ({
+	version: "1.2.0",
+	arch: "amd64",
+	migrations: 29,
+	entries: 11000,
+	unpackedBytes: 600_000_000,
+	fileName: "neo-1.2.0-linux-amd64.tar.gz",
+	sizeBytes: 250_000_000,
+	sha256: "b".repeat(64),
+	runningVersion: RUNNING,
+	runningMigrations: 28,
+	channel: "release",
+	keyId: RELEASE_KEY,
+	security: false,
+	published: "2027-01-12T10:04:11Z",
+	notes: "",
+	source: "feed",
+	...over,
+});
+
+const state = (
+	check: NeoUpdateCheck | null,
+	feed: Partial<NeoUpdateState["feed"]> = {},
+	rest: Partial<NeoUpdateState> = {},
+): NeoUpdateState => ({
+	runningVersion: RUNNING,
+	runningMigrations: 28,
+	releases: [
+		{ version: RUNNING, active: true, migrations: 28, activatedAt: 1 },
+	],
+	rollback: null,
+	pending: null,
+	upload: null,
+	active: null,
+	last: null,
+	available: true,
+	feed: { channel: "release", autoCheck: true, check, keys: [], ...feed },
+	...rest,
+});
+
+function mount() {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	const router = createRouter({
+		routeTree: createRootRoute({
+			component: () => (
+				<ToastProvider>
+					<ConfirmProvider>
+						<NeoUpdateCard />
+					</ConfirmProvider>
+				</ToastProvider>
+			),
+		}),
+		history: createMemoryHistory({ initialEntries: ["/"] }),
+	});
+	return render(
+		<QueryClientProvider client={queryClient}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
+}
+
+const serve = (value: NeoUpdateState) =>
+	api.neoUpdate.get.query.mockResolvedValue(value);
+
+beforeEach(() => {
+	mockViewport(true);
+	serve(state(checkOf()));
+	api.neoUpdate.history.query.mockResolvedValue([]);
+	api.neoUpdate.log.query.mockResolvedValue({ lines: [], truncated: false });
+	api.neoUpdate.check.mutate.mockResolvedValue(checkOf());
+	api.neoUpdate.setChannel.mutate.mockResolvedValue({ ok: true });
+	api.neoUpdate.setAutoCheck.mutate.mockResolvedValue({ ok: true });
+});
+afterEach(() => {
+	cleanup();
+	vi.restoreAllMocks();
+	for (const group of [api.neoUpdate, api.neoUpdate.upload])
+		for (const entry of Object.values(group)) {
+			if (typeof entry !== "object" || entry === null) continue;
+			for (const fn of Object.values(entry))
+				if (vi.isMockFunction(fn)) fn.mockReset();
+		}
+});
+
+describe("the header", () => {
+	it("shows the running version with its channel, the last look, where builds come from and the privacy line", async () => {
+		const { container } = mount();
+		expect(await screen.findByText("Up to date")).toBeTruthy();
+		expect(container.textContent).toContain(RUNNING);
+		expect(container.textContent).toContain("Release");
+		expect(container.textContent).toContain(
+			"Checked 14 minutes ago · Signed builds from GitHub (ItsCoding/neod)",
+		);
+		expect(
+			screen.getByText(
+				"neod asks GitHub for new builds twice a day. Nothing about this host is sent.",
+			),
+		).toBeTruthy();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("Check now looks at the feed and reads the state again", async () => {
+		mount();
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Check now" }));
+		await waitFor(() => expect(api.neoUpdate.check.mutate).toHaveBeenCalled());
+		await waitFor(() =>
+			expect(api.neoUpdate.get.query.mock.calls.length).toBeGreaterThan(1),
+		);
+	});
+
+	it("says so when the last look has not happened yet", async () => {
+		serve(state(null));
+		const { container } = mount();
+		expect(await screen.findByText("Not checked")).toBeTruthy();
+		expect(container.textContent).toContain("Not checked yet · Signed builds");
+	});
+
+	it("a look that failed says why and offers nothing to install", async () => {
+		serve(state(checkOf({ ok: false, error: "GitHub did not answer" })));
+		mount();
+		expect(
+			await screen.findByText("Could not look for new builds"),
+		).toBeTruthy();
+		expect(screen.getByText("GitHub did not answer")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+	});
+
+	it("the automatic check switch is set from the state and changes the setting", async () => {
+		mount();
+		const user = userEvent.setup();
+		const box = (await screen.findByRole("switch", {
+			name: "Check for new builds automatically",
+		})) as HTMLInputElement;
+		expect(box.checked).toBe(true);
+		await user.click(box);
+		await waitFor(() =>
+			expect(api.neoUpdate.setAutoCheck.mutate).toHaveBeenCalledWith({
+				autoCheck: false,
+			}),
+		);
+	});
+});
+
+describe("the channel", () => {
+	const radio = (name: RegExp) => screen.findByRole("radio", { name });
+
+	it("offers Release, Beta and Nightly with one line each", async () => {
+		mount();
+		expect(await radio(/^Release\s*Tested releases$/)).toBeTruthy();
+		expect(
+			await radio(/^Beta\s*Release candidates and betas, and releases$/),
+		).toBeTruthy();
+		expect(
+			await radio(
+				/^Nightly\s*A build of every day's changes, and everything above$/,
+			),
+		).toBeTruthy();
+		expect(((await radio(/^Release/)) as HTMLInputElement).checked).toBe(true);
+	});
+
+	it("a move to a less stable channel asks first, and cancelling changes nothing", async () => {
+		mount();
+		const user = userEvent.setup();
+		await user.click(await radio(/^Beta/));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Switch to the Beta channel?");
+		expect(dialog.textContent).toContain("less tested");
+		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		expect(api.neoUpdate.setChannel.mutate).not.toHaveBeenCalled();
+	});
+
+	it("confirming a move to Nightly calls setChannel", async () => {
+		mount();
+		const user = userEvent.setup();
+		await user.click(await radio(/^Nightly/));
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Switch to Nightly" }),
+		);
+		await waitFor(() =>
+			expect(api.neoUpdate.setChannel.mutate).toHaveBeenCalledWith({
+				channel: "nightly",
+			}),
+		);
+	});
+
+	it("a move to a more stable channel needs no question", async () => {
+		serve(state(checkOf({ channel: "nightly" }), { channel: "nightly" }));
+		mount();
+		const user = userEvent.setup();
+		await user.click(await radio(/^Release/));
+		await waitFor(() =>
+			expect(api.neoUpdate.setChannel.mutate).toHaveBeenCalledWith({
+				channel: "release",
+			}),
+		);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+});
+
+describe("an update is available", () => {
+	it.each([
+		[
+			"release",
+			"1.2.0",
+			RELEASE_KEY,
+			"Signed with neod's release key",
+			"Release",
+		],
+		[
+			"beta",
+			"1.3.0-beta.1",
+			RELEASE_KEY,
+			"Signed with neod's release key",
+			"Beta",
+		],
+		[
+			"nightly",
+			"1.3.0-nightly.202701011000.g1234567",
+			NIGHTLY_KEY,
+			"Signed with the nightly key",
+			"Nightly",
+		],
+	] as const)(
+		"the %s build: version, channel, date, size and who signed it",
+		async (channel, version, keyId, signed, name) => {
+			serve(
+				state(
+					checkOf({
+						channel: channel === "nightly" ? "nightly" : channel,
+						candidate: candidate({ channel, version, keyId }),
+					}),
+					{ channel: channel === "nightly" ? "nightly" : channel },
+				),
+			);
+			const { container } = mount();
+			expect(
+				await screen.findByText(`neod ${version} is available`),
+			).toBeTruthy();
+			expect(screen.getByText("Update available")).toBeTruthy();
+			expect(container.textContent).toContain(`${signed} (${keyId})`);
+			expect(container.textContent).toContain("250 MB");
+			expect(container.textContent).toMatch(/Published.*2027/);
+			const kv = screen
+				.getByText(`neod ${version} is available`)
+				.closest(".card");
+			expect(kv?.textContent).toContain(name);
+			expect((await axe(container)).violations).toEqual([]);
+		},
+	);
+
+	it("shows the notes of the verified manifest without raw HTML and without a clickable link", async () => {
+		serve(
+			state(
+				checkOf({
+					candidate: candidate({
+						notes:
+							"## What changed\n- **Faster** start\n<script>window.hacked = 1</script>\nSee [the log](https://example.com/log)",
+					}),
+				}),
+			),
+		);
+		const { container } = mount();
+		expect(await screen.findByText("What changed")).toBeTruthy();
+		expect(screen.getByText("Faster").tagName).toBe("B");
+		expect(container.querySelector("script")).toBeNull();
+		expect(container.textContent).not.toContain("hacked");
+		expect(container.textContent).toContain(
+			"the log (https://example.com/log)",
+		);
+		expect(screen.queryByRole("link", { name: /the log/ })).toBeNull();
+	});
+
+	it("Update now opens a confirm without a typed version, and calls update with the version on offer", async () => {
+		serve(state(checkOf({ candidate: candidate() })));
+		api.neoUpdate.update.mutate.mockResolvedValue(run());
+		mount();
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Update now" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).queryByRole("textbox")).toBeNull();
+		expect(dialog.textContent).toContain("comes back by itself");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Update now" }),
+		);
+		await waitFor(() =>
+			expect(api.neoUpdate.update.mutate).toHaveBeenCalledWith({
+				version: "1.2.0",
+			}),
+		);
+	});
+
+	it("a refusal of the server stays in the dialog", async () => {
+		serve(state(checkOf({ candidate: candidate() })));
+		api.neoUpdate.update.mutate.mockRejectedValue(
+			new Error("An update is already running"),
+		);
+		mount();
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Update now" }));
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Update now" }),
+		);
+		expect(
+			await screen.findByText("An update is already running"),
+		).toBeTruthy();
+	});
+
+	it("Later puts the offer away for this version and Show brings it back", async () => {
+		serve(state(checkOf({ candidate: candidate() })));
+		mount();
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Later" }));
+		expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Show" }));
+		expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
+	});
+
+	it("a security build says so", async () => {
+		serve(state(checkOf({ candidate: candidate({ security: true }) })));
+		mount();
+		expect(await screen.findByText("It contains security fixes.")).toBeTruthy();
+	});
+
+	it("two steps: the build on offer is shown with why the newest one has to wait", async () => {
+		serve(
+			state(
+				checkOf({
+					candidate: candidate(),
+					blocked: "two-steps",
+					latestSeen: {
+						version: "2.0.0",
+						channel: "release",
+						published: "2027-02-01T10:00:00Z",
+					},
+				}),
+			),
+		);
+		mount();
+		expect(await screen.findByText("2.0.0 needs two steps")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Update now" })).toBeTruthy();
+	});
+});
+
+describe("behind, and the builds that are refused", () => {
+	it("a more stable channel whose newest is older: neod stays on this version", async () => {
+		serve(
+			state(
+				checkOf({
+					behind: { channel: "release", newest: "1.0.0" },
+				}),
+				{},
+				{ runningVersion: "1.1.0-beta.1" },
+			),
+		);
+		const { container } = mount();
+		expect(await screen.findByText("neod stays on this version")).toBeTruthy();
+		expect(container.textContent).toContain(
+			"You run 1.1.0-beta.1. The Release channel's newest is 1.0.0; neod stays on this version until Release has a newer one, because database migrations only go forward.",
+		);
+		expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+	});
+
+	it("an unknown key: nothing was downloaded, nothing to install, a link to the docs, no notes", async () => {
+		serve(
+			state(
+				checkOf({
+					blocked: "unknown-key",
+					latestSeen: {
+						version: "1.2.0",
+						channel: "release",
+						published: "2027-01-12T10:04:11Z",
+					},
+				}),
+			),
+		);
+		const { container } = mount();
+		expect(
+			await screen.findByText(
+				"1.2.0 is signed with a key this host does not know",
+			),
+		).toBeTruthy();
+		expect(container.textContent).toContain("Nothing was downloaded");
+		const link = screen.getByRole("link", { name: "How keys work" });
+		expect(link.getAttribute("href")).toMatch(/^https:\/\//);
+		expect(
+			screen.queryByRole("button", { name: /update|install/i }),
+		).toBeNull();
+		expect(screen.queryByRole("group", { name: "Release notes" })).toBeNull();
+	});
+
+	it("a signature that does not match is an error, shows no notes and never offers to go on", async () => {
+		serve(
+			state(
+				checkOf({
+					blocked: "signature-invalid",
+					latestSeen: {
+						version: "1.2.0",
+						channel: "release",
+						published: "2027-01-12T10:04:11Z",
+					},
+				}),
+			),
+		);
+		const { container } = mount();
+		expect(
+			await screen.findByText(
+				"1.2.0 was refused: its signature does not match",
+			),
+		).toBeTruthy();
+		expect(screen.getByRole("alert")).toBeTruthy();
+		expect(container.textContent).toContain("cannot be installed");
+		expect(screen.queryByRole("group", { name: "Release notes" })).toBeNull();
+		expect(
+			screen.queryByRole("button", {
+				name: /update now|anyway|install|ignore/i,
+			}),
+		).toBeNull();
+		expect(screen.getByText("Refused")).toBeTruthy();
+	});
+
+	it("a host without a release key says so", async () => {
+		serve(state(checkOf({ blocked: "no-key" })));
+		mount();
+		expect(
+			await screen.findByText("This host has no release key"),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+	});
+});
+
+describe("a run in progress", () => {
+	const steps = () => screen.getByRole("list", { name: "Steps of the update" });
+	const stateOf = (label: string) =>
+		within(steps())
+			.getByText(label, { exact: false })
+			.closest("li")
+			?.getAttribute("data-status");
+
+	it("a download shows the bytes that arrived and the steps before it are not done", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					active: run(),
+					upload: {
+						uploadId: "a".repeat(32),
+						fileName: "neo.tar.gz",
+						receivedBytes: 100_000_000,
+						sizeBytes: 250_000_000,
+					},
+				},
+			),
+		);
+		const { container } = mount();
+		expect(await screen.findByText("Installing 1.2.0")).toBeTruthy();
+		expect(stateOf("Download")).toBe("active");
+		expect(stateOf("Safety copy")).toBe("todo");
+		expect(container.textContent).toContain("100 MB of 250 MB");
+		expect((await axe(container)).violations).toEqual([]);
+	});
+
+	it("the safety copy, the root check and the install follow what the server shows", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					active: run({ dbCopy: null }),
+					pending: pendingFeed(),
+				},
+			),
+		);
+		const view = mount();
+		await screen.findByText("Installing 1.2.0");
+		expect(stateOf("Safety copy")).toBe("active");
+		expect(stateOf("Download")).toBe("done");
+		expect(stateOf("Check the signature")).toBe("done");
+		view.unmount();
+
+		serve(
+			state(checkOf(), {}, { active: run({ dbCopy: "pre-update-1.0.0.db" }) }),
+		);
+		mount();
+		await screen.findByText("Installing 1.2.0");
+		await waitFor(() => expect(stateOf("Check as root")).toBe("active"));
+		cleanup();
+
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					active: run({ state: "running", dbCopy: "pre-update-1.0.0.db" }),
+				},
+			),
+		);
+		mount();
+		await screen.findByText("Installing 1.2.0");
+		await waitFor(() => expect(stateOf("Install")).toBe("active"));
+		expect(stateOf("Check as root")).toBe("done");
+		expect(stateOf("Restart neod")).toBe("todo");
+	});
+
+	it("while neod does not answer the restart is the step, and after it the health check", async () => {
+		const active = state(
+			checkOf(),
+			{},
+			{
+				active: run({ state: "running", dbCopy: "pre-update-1.0.0.db" }),
+			},
+		);
+		api.neoUpdate.get.query.mockResolvedValueOnce(active);
+		api.neoUpdate.get.query.mockRejectedValueOnce(new Error("fetch failed"));
+		api.neoUpdate.get.query.mockResolvedValue(active);
+		const { container } = mount();
+		await screen.findByText("Installing 1.2.0");
+		// the state is read again every 2 s while a run is going: the second answer fails, the third is good
+		await waitFor(
+			() => expect(container.textContent).toContain("neod is restarting"),
+			{ timeout: 5000 },
+		);
+		expect(stateOf("Restart neod")).toBe("active");
+		await waitFor(
+			() => expect(stateOf("Wait until neod is healthy")).toBe("active"),
+			{
+				timeout: 5000,
+			},
+		);
+		expect(stateOf("Restart neod")).toBe("done");
+	}, 12_000);
+});
+
+describe("how a run ended", () => {
+	it("an undone update says why and what happened to the data", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					last: run({
+						state: "rolled-back",
+						finishedAt: 1_800_000_100_000,
+						reason: "neod did not answer its health check",
+					}),
+				},
+			),
+		);
+		const { container } = mount();
+		expect(await screen.findByText("Update to 1.2.0 was undone")).toBeTruthy();
+		expect(container.textContent).toContain("neod is back on 1.0.0");
+		expect(container.textContent).toContain("did not answer its health check");
+		expect(container.textContent).toContain(
+			"database from before the update was put back",
+		);
+	});
+
+	it("a failed update that was not undone shows the command for going back by hand", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					last: run({
+						state: "failed",
+						finishedAt: 1_800_000_100_000,
+						dbCopy: "pre-update-1.0.0.db",
+						message: "The installer failed (exit code 7)",
+					}),
+				},
+			),
+		);
+		const { container } = mount();
+		expect(
+			await screen.findByText("Update to 1.2.0 did not finish"),
+		).toBeTruthy();
+		expect(container.textContent).toContain("sudo neo update rollback 1.0.0");
+	});
+
+	it("the history shows the undone badge, the reason, the channel and who signed", async () => {
+		api.neoUpdate.history.query.mockResolvedValue([
+			run({
+				state: "rolled-back",
+				finishedAt: 1_800_000_100_000,
+				reason: "neod did not answer its health check",
+				channel: "nightly",
+				signedBy: NIGHTLY_KEY,
+			}),
+		]);
+		const { container } = mount();
+		await waitFor(() => expect(container.textContent).toContain("Undone"));
+		expect(container.textContent).toContain("did not answer its health check");
+		expect(container.textContent).toContain(
+			`Nightly · Signed with the nightly key (${NIGHTLY_KEY})`,
+		);
+	});
+});
+
+describe("a build that came from the feed and was not installed", () => {
+	it("Try again needs a click, not a typed version", async () => {
+		serve(state(checkOf(), {}, { pending: pendingFeed() }));
+		api.neoUpdate.install.mutate.mockResolvedValue(run());
+		mount();
+		const user = userEvent.setup();
+		await user.click(await screen.findByRole("button", { name: "Try again…" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).queryByRole("textbox")).toBeNull();
+		await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+		await waitFor(() =>
+			expect(api.neoUpdate.install.mutate).toHaveBeenCalledWith({
+				confirm: "1.2.0",
+			}),
+		);
+	});
+
+	it("an uploaded local build shows its channel and key before the go, and needs the version typed", async () => {
+		serve(
+			state(
+				checkOf(),
+				{},
+				{
+					pending: pendingFeed({
+						source: "upload",
+						channel: "local",
+						version: "1.2.0-local.1.gabc1234",
+					}),
+				},
+			),
+		);
+		const { container } = mount();
+		expect(
+			await screen.findByText("Ready to install 1.2.0-local.1.gabc1234"),
+		).toBeTruthy();
+		expect(container.textContent).toContain(
+			`Signed on the owner's machine (${RELEASE_KEY})`,
+		);
+		const user = userEvent.setup();
+		await user.click(
+			screen.getByRole("button", { name: "Install 1.2.0-local.1.gabc1234…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).getByRole("textbox")).toBeTruthy();
+	});
+});
+
+describe("on a phone", () => {
+	const longNotes = Array.from(
+		{ length: 14 },
+		(_, i) => `- note ${i + 1}`,
+	).join("\n");
+	const offer = () =>
+		serve(state(checkOf({ candidate: candidate({ notes: longNotes }) })));
+
+	it("folds the notes after 8 lines and unfolds them on request", async () => {
+		mockViewport(false);
+		offer();
+		mount();
+		const user = userEvent.setup();
+		expect(await screen.findByText("note 8")).toBeTruthy();
+		expect(screen.queryByText("note 9")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Show all 14 lines" }));
+		expect(screen.getByText("note 14")).toBeTruthy();
+	});
+
+	it("folds the notes after 12 lines on a desktop", async () => {
+		offer();
+		mount();
+		expect(await screen.findByText("note 12")).toBeTruthy();
+		expect(screen.queryByText("note 13")).toBeNull();
+	});
+
+	it("renders the offer without the desktop table and is axe clean", async () => {
+		mockViewport(false);
+		offer();
+		api.neoUpdate.history.query.mockResolvedValue([
+			run({ state: "succeeded" }),
+		]);
+		const { container } = mount();
+		await screen.findByText("neod 1.2.0 is available");
+		await waitFor(() => expect(container.textContent).toContain("History"));
+		expect(container.querySelector("table")).toBeNull();
+		expect((await axe(container)).violations).toEqual([]);
+	});
+});

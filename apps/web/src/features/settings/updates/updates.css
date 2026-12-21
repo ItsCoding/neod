@@ -47,3 +47,130 @@
 		grid-template-columns: minmax(0, 1fr);
 	}
 }
+
+/* release notes: a fixed subset of Markdown, text only */
+.upd-notes {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+
+.upd-notes p {
+	margin: 0;
+}
+
+.upd-notes-h {
+	color: var(--fg);
+	font-weight: 600;
+	margin-top: 4px;
+}
+
+.upd-notes-li {
+	display: flex;
+	gap: 8px;
+}
+
+.upd-notes .btn {
+	align-self: flex-start;
+}
+
+/* the steps of an update that runs */
+.upd-steps {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.upd-steps li {
+	display: grid;
+	grid-template-columns: 22px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 4px 10px;
+	min-height: 36px;
+	color: var(--fg-3);
+}
+
+.upd-steps li[data-status="active"] {
+	color: var(--fg);
+	font-weight: 600;
+}
+
+.upd-steps li[data-status="done"] {
+	color: var(--fg-2);
+}
+
+.upd-steps li[data-status="done"] .upd-step-mark {
+	color: var(--ok);
+}
+
+.upd-step-more {
+	grid-column: 2 / -1;
+	padding-bottom: 6px;
+}
+
+.upd-step-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--line-2);
+}
+
+/* the three files of a build */
+.upd-parts {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+}
+
+.upd-parts li {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: 2px 12px;
+	color: var(--fg-3);
+}
+
+.upd-parts li[data-have="true"] {
+	color: var(--fg);
+}
+
+.upd-channel {
+	border: 0;
+	margin: 0;
+	padding: 0;
+	min-width: 0;
+}
+
+.upd-channel legend {
+	padding: 0;
+	margin-bottom: 8px;
+}
+
+.upd-cmd {
+	display: block;
+	margin-top: 6px;
+	padding: 8px 10px;
+	background: var(--surface-2);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	overflow-wrap: anywhere;
+}
+
+@container app (max-width: 639.98px) {
+	.upd-steps li {
+		min-height: 44px;
+	}
+}
