@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { SectionHead } from "@/components/ui/page-header";
 import { ClaudePluginCard } from "./ClaudePluginCard";
 import { DevicesCard } from "./DevicesCard";
+import { EncryptionCard } from "./EncryptionCard";
 import { GenerateKeyDialog } from "./GenerateKeyDialog";
 import { ImportKeyDialog } from "./ImportKeyDialog";
 import { KeyTable, SSH_VAULT_UNAVAILABLE_REASON, useSshKeys } from "./KeyTable";
@@ -64,6 +65,7 @@ export function SecurityKeysPage() {
 				</section>
 				<VsCodeCard />
 				<ClaudePluginCard />
+				<EncryptionCard />
 				<UnlockLogCard />
 			</div>
 			{dialog === "generate" ? (

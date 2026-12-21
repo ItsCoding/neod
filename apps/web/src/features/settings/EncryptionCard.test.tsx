@@ -1,0 +1,296 @@
+import type { EncryptionStatus } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { confirmRequiredError } from "@/test/errors";
+import { createJobWatch } from "@/test/job-watch";
+import { EncryptionCard } from "./EncryptionCard";
+
+const api = vi.hoisted(() => ({
+	encryption: { status: { query: vi.fn() }, refresh: { mutate: vi.fn() } },
+	network: { gateway: { status: { query: vi.fn() } } },
+	jobs: { watch: { subscribe: vi.fn() } },
+	auth: { confirm: { mutate: vi.fn() } },
+	totp: { status: { query: vi.fn() } },
+}));
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+
+const UUID = "0f1e2d3c-4b5a-4968-8777-6655443322ff";
+const T0 = Date.UTC(2026, 11, 21, 12);
+const CANARY = "SECRET-CANARY-DO-NOT-RENDER";
+
+const status = (over: Partial<EncryptionStatus> = {}): EncryptionStatus => ({
+	configured: true,
+	broken: null,
+	layout: "fresh",
+	device: {
+		partUuid: UUID,
+		cipher: "aes-xts-plain64",
+		keySize: 512,
+		pbkdf: "argon2id",
+		sectorSize: 4096,
+		keyslots: [0, 1],
+	},
+	reencrypt: null,
+	initramfs: [
+		{ kernel: "6.12.43", ok: true, missing: [], builtAt: T0 - 86_400_000 },
+		{ kernel: "6.12.57", ok: true, missing: [], builtAt: T0 - 3_600_000 },
+	],
+	pinnedKernel: "6.12.57",
+	recoveryKeyPresent: true,
+	recoveryKeyUnseen: false,
+	grubSavedEntry: "gnulinux-advanced-0f1e>gnulinux-6.12.57-advanced-0f1e",
+	sshLogins: 2,
+	sshPort: 2222,
+	tailscale: "host",
+	...over,
+});
+
+const watch = createJobWatch();
+function mount() {
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={client}>
+			<ToastProvider>
+				<ConfirmProvider>
+					<EncryptionCard />
+				</ConfirmProvider>
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+}
+
+beforeEach(() => {
+	vi.resetAllMocks();
+	watch.reset();
+	api.jobs.watch.subscribe.mockImplementation(watch.subscribe);
+	api.auth.confirm.mutate.mockResolvedValue({ csrfToken: "t" });
+	api.totp.status.query.mockResolvedValue({
+		enabled: false,
+		recoveryCodesRemaining: 0,
+	});
+	api.network.gateway.status.query.mockResolvedValue({
+		panelUrl: "https://neo.example.com",
+		certificate: { state: "valid" },
+	});
+});
+
+describe("EncryptionCard", () => {
+	it("a host that does not encrypt at boot says Off and has no rebuild button", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				configured: false,
+				device: null,
+				initramfs: [],
+				pinnedKernel: null,
+			}),
+		);
+		mount();
+		expect(await screen.findByText("Off")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Rebuild now/ })).toBeNull();
+		expect(api.network.gateway.status.query).not.toHaveBeenCalled();
+	});
+
+	it("fresh: on, the device, how it is unlocked, Tailscale, the recovery key and every kernel with its tick", async () => {
+		api.encryption.status.query.mockResolvedValue(status());
+		mount();
+		expect(await screen.findByText("On")).toBeTruthy();
+		expect(
+			screen.getByText(/0f1e2d3c · aes-xts-plain64 · 512-bit key · argon2id/),
+		).toBeTruthy();
+		expect(
+			await screen.findByText(
+				/The lock page at https:\/\/neo\.example\.com, ssh port 2222, or the console/,
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText("A separate node, only for unlocking"),
+		).toBeTruthy();
+		expect(
+			screen.getByText("Kept on this host; you have seen it"),
+		).toBeTruthy();
+		const list = screen.getByRole("list", {
+			name: "Unlock environment per kernel",
+		});
+		expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+		expect(within(list).getByText("boots next")).toBeTruthy();
+		expect(screen.getByText(/gnulinux-6\.12\.57/)).toBeTruthy();
+		expect(screen.queryByText(/do not reboot/)).toBeNull();
+		expect(screen.queryByRole("progressbar")).toBeNull();
+		expect(
+			screen
+				.getByRole("link", { name: "See the header backups" })
+				.getAttribute("href"),
+		).toBe("/backups/storage");
+	});
+
+	it("in place, running: a bar with percent, rate and time left", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				layout: "inplace",
+				reencrypt: {
+					state: "running",
+					bytesDone: 420_000_000_000,
+					bytesTotal: 1_000_000_000_000,
+					rateBps: 387_000_000,
+					etaSeconds: 1500,
+					at: T0,
+				},
+			}),
+		);
+		mount();
+		const bar = await screen.findByRole("progressbar", {
+			name: "Encrypting the disk",
+		});
+		expect(bar.getAttribute("aria-valuenow")).toBe("42");
+		expect(screen.getByText("42 %")).toBeTruthy();
+		expect(screen.getByText(/\/s · about 25 min left/)).toBeTruthy();
+	});
+
+	it("a failed check says do not reboot, marks the kernel and names what is missing", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				initramfs: [
+					{ kernel: "6.12.43", ok: true, missing: [], builtAt: T0 },
+					{
+						kernel: "6.12.57",
+						ok: false,
+						missing: ["the network driver", "dropbear host key"],
+						builtAt: T0,
+					},
+				],
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText(
+				"The unlock environment is incomplete: do not reboot",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(/missing: the network driver; dropbear host key/),
+		).toBeTruthy();
+	});
+
+	it("an unseen recovery key says how to see it, and a missing one says it is missing", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({ recoveryKeyUnseen: true }),
+		);
+		const { unmount } = mount();
+		expect(
+			await screen.findByText(
+				/Not written down yet: run sudo neo-unlock recovery-kit/,
+			),
+		).toBeTruthy();
+		unmount();
+		api.encryption.status.query.mockResolvedValue(
+			status({ recoveryKeyPresent: false }),
+		);
+		mount();
+		expect(await screen.findByText(/Not on this host/)).toBeTruthy();
+	});
+
+	it("a broken config shows the reason and the card still offers the rebuild", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				broken: "preboot.conf is not valid",
+				device: null,
+				initramfs: [],
+				pinnedKernel: null,
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText("The encryption settings cannot be read"),
+		).toBeTruthy();
+		expect(screen.getByText("Needs attention")).toBeTruthy();
+		expect(screen.getByText("Could not be read")).toBeTruthy();
+	});
+
+	it("nothing that looks like a key or a secret is rendered beyond the flags", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({ recoveryKeyUnseen: true }),
+		);
+		const { container } = mount();
+		await screen.findByText("On");
+		expect(container.textContent).not.toContain(CANARY);
+		expect(container.querySelectorAll("input")).toHaveLength(0);
+	});
+
+	it("Rebuild now needs the critical confirmation, then follows the job to its end and refreshes the status", async () => {
+		api.encryption.status.query.mockResolvedValue(status());
+		api.encryption.refresh.mutate
+			.mockRejectedValueOnce(confirmRequiredError())
+			.mockResolvedValueOnce({ jobId: "job1" });
+		mount();
+		const user = userEvent.setup();
+		await user.click(
+			await screen.findByRole("button", { name: /Rebuild now/ }),
+		);
+		await user.type(await screen.findByLabelText("Password"), "pw");
+		await user.click(screen.getByRole("button", { name: "Confirm" }));
+		await waitFor(() =>
+			expect(api.encryption.refresh.mutate).toHaveBeenCalledTimes(2),
+		);
+		await waitFor(() => expect(watch.ids()).toEqual(["job1"]));
+		watch.emit("job1", {
+			state: "running",
+			message: "Rebuilding the unlock environment (about a minute)",
+		});
+		expect(await screen.findByText(/about a minute/)).toBeTruthy();
+		expect(
+			(screen.getByRole("button", { name: /Rebuild now/ }) as HTMLButtonElement)
+				.disabled,
+		).toBe(true);
+		const before = api.encryption.status.query.mock.calls.length;
+		watch.emit("job1", {
+			state: "succeeded",
+			message: "The unlock environment was rebuilt",
+		});
+		expect(
+			(await screen.findAllByText("The unlock environment was rebuilt")).length,
+		).toBeGreaterThan(0);
+		await waitFor(() =>
+			expect(api.encryption.status.query.mock.calls.length).toBeGreaterThan(
+				before,
+			),
+		);
+	});
+
+	it("a refused rebuild shows why and the button is usable again; a failed job is an error", async () => {
+		api.encryption.status.query.mockResolvedValue(status());
+		api.encryption.refresh.mutate.mockRejectedValueOnce(
+			new Error("The unlock environment is being rebuilt already"),
+		);
+		mount();
+		const user = userEvent.setup();
+		await user.click(
+			await screen.findByRole("button", { name: /Rebuild now/ }),
+		);
+		expect(await screen.findByText("Could not start the rebuild")).toBeTruthy();
+		api.encryption.refresh.mutate.mockResolvedValueOnce({ jobId: "job2" });
+		await user.click(screen.getByRole("button", { name: /Rebuild now/ }));
+		await waitFor(() => expect(watch.ids()).toEqual(["job2"]));
+		watch.emit("job2", {
+			state: "failed",
+			message:
+				"The unlock environment was not rebuilt: update-initramfs failed",
+		});
+		expect(
+			await screen.findByText("The unlock environment was not rebuilt"),
+		).toBeTruthy();
+	});
+
+	it("an unreadable status is an error card, not a blank", async () => {
+		api.encryption.status.query.mockRejectedValue(new Error("helper is down"));
+		mount();
+		expect(
+			await screen.findByText("Could not read the encryption status"),
+		).toBeTruthy();
+	});
+});
