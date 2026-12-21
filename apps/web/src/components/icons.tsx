@@ -9,6 +9,7 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	ArrowUpRight,
+	Box,
 	Camera,
 	ChartPie,
 	Check,
@@ -128,6 +129,7 @@ import { cn } from "@/lib/utils";
  *   Image                           package
  *   Volume                          database
  *   Host, System, backup target     server
+ *   A second box (Settings > Boxes)  box                  server
  *   Overview                        dashboard
  *   Processes                       list
  *   Hardware                        cpu
@@ -145,6 +147,7 @@ import { cn } from "@/lib/utils";
 // the design system has one). Add more names here as pages need them.
 const ICONS = {
 	archive: Archive,
+	box: Box,
 	"arrow-right": ArrowRight,
 	cloud: Cloud,
 	container: Container,
