@@ -57,3 +57,28 @@ done
 if [ "$files_changed" -eq 0 ]; then
 	log "files: no change"
 fi
+
+# ---- the login user's folders in the home folder (own section: tests/unit-scripts/install-home-stage.test.ts runs it) ----
+# Documents, Downloads and Pictures when they are missing, and ~/.neo/{deploy,logs,uploads} (0700). Done AS the login user by
+# tools/home-folders.sh (fed on stdin, so the user needs no read access to the release): root never writes in a user's home,
+# what is made belongs to that user, and nothing that exists is touched. install.sh calls files_home_tidy once at the end.
+files_home_run() { # files_home_run <script in tools/> <argument>...
+	local script="$1"
+	shift
+	setsid --wait runuser -u "$files_login_user" -- bash -s -- "$@" <"$HERE/tools/$script"
+}
+files_home="$(getent passwd "$files_login_user" | cut -d: -f6)"
+if [ -n "$files_home" ] && [ -d "$files_home" ] && [ ! -L "$files_home" ]; then
+	files_home_made="$(files_home_run home-folders.sh "$files_home")" \
+		|| warn "could not make the folders in $files_home as $files_login_user (see above); neod works without them"
+	[ -z "$files_home_made" ] || log "home folder of $files_login_user: $(printf '%s' "$files_home_made" | tr '\n' ',' | sed 's/,$//')"
+else
+	warn "the home folder of $files_login_user ($files_home) is not a plain folder; Documents, Downloads, Pictures and ~/.neo were not made"
+fi
+
+# Tidies ~/.neo/deploy and ~/.neo/logs as the login user (tools/home-tidy.sh). Called by install.sh after the stages. A failure
+# here never fails the install.
+files_home_tidy() { # files_home_tidy <folder this install runs from>
+	[ -n "${files_home:-}" ] && [ -d "$files_home" ] && [ ! -L "$files_home" ] || return 0
+	files_home_run home-tidy.sh "$files_home" "$1" || warn "could not tidy $files_home/.neo as $files_login_user (see above)"
+}
