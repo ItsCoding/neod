@@ -72,10 +72,23 @@ ij_set() {
 	sync
 }
 
-# ij_recover FILE: a cut between the write of `.new` and the rename leaves a complete `.new`: take it when the record itself has no step
+# ij_complete FILE: the file is one line that starts with { and ends with } (a record that was written to its end). A cut during the write of `.new`
+# leaves a prefix of the line: it never ends with } before its last byte, so it is not complete. The trailing newline is optional (a cut right before it).
+ij_complete() {
+	_ij_c="$(cat "$1" 2>/dev/null)"
+	case "$_ij_c" in
+	*'
+'*) return 1 ;;
+	'{'*'}') return 0 ;;
+	esac
+	return 1
+}
+
+# ij_recover FILE: a cut between the write of `.new` and the rename leaves a complete `.new` (on FAT also a missing or damaged record: the rename over
+# an existing file is not atomic there). Take `.new` when the record itself is missing or incomplete and `.new` is complete. A torn `.new` is never taken.
 ij_recover() {
-	if ij_get "$1" step >/dev/null 2>&1; then return 0; fi
-	if ij_get "$1.new" step >/dev/null 2>&1 && [ "$(wc -l <"$1.new" | tr -d ' ')" = 1 ]; then
+	if ij_get "$1" step >/dev/null 2>&1 && ij_complete "$1"; then return 0; fi
+	if ij_get "$1.new" step >/dev/null 2>&1 && ij_complete "$1.new"; then
 		mv -f "$1.new" "$1" && sync
 	fi
 	return 0
