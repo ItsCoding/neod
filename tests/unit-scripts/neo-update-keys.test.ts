@@ -274,6 +274,16 @@ describe("stage 78", () => {
 			join(REPO, "install", "units", "neo-update-recover.service"),
 			join(root, "units", "neo-update-recover.service"),
 		);
+		// the hardware check is installed by this stage too (its script and its unit)
+		mkdirSync(join(root, "hwcheck"), { recursive: true });
+		cpSync(
+			join(REPO, "install", "hwcheck", "run.sh"),
+			join(root, "hwcheck", "run.sh"),
+		);
+		cpSync(
+			join(REPO, "install", "units", "neo-hwcheck.service"),
+			join(root, "units", "neo-hwcheck.service"),
+		);
 		return root;
 	}
 	function fakeStat() {
@@ -298,9 +308,48 @@ describe("stage 78", () => {
 			{
 				NEO_UPDATE_ROOT_DIR: lines.root(),
 				NEO_UPDATE_LIB_DIR: lines.lib(),
+				NEO_HWCHECK_DIR: p("var/hwcheck"),
+				NEO_HWCHECK_SHARE: p("usr/hwcheck"),
 			},
 		);
 	}
+
+	test("installs the hardware check: its script (0755), its unit and its folder, once", () => {
+		release();
+		const r = stage();
+		expect(r.status, r.stderr + r.stdout).toBe(0);
+		expect(statSync(join(p("usr/hwcheck"), "run.sh")).mode & 0o777).toBe(0o755);
+		expect(readFileSync(join(p("usr/hwcheck"), "run.sh"), "utf8")).toBe(
+			readFileSync(join(REPO, "install", "hwcheck", "run.sh"), "utf8"),
+		);
+		expect(statSync(p("var/hwcheck")).isDirectory()).toBe(true);
+		expect(existsSync(join(lines.units(), "neo-hwcheck.service"))).toBe(true);
+		expect(r.stdout).toContain("installed the hardware check");
+		// the unit is never enabled or started here: the helper starts it
+		expect(calls().filter((c) => /neo-hwcheck/.test(c))).toEqual([]);
+		// a second run changes nothing
+		writeFileSync(p("calls"), "");
+		const again = stage();
+		expect(again.stdout).toContain("hardware check: no change");
+		expect(calls().filter((c) => c.includes("stop"))).toEqual([]);
+		// a changed script is installed again
+		writeFileSync(
+			join(p("release"), "hwcheck", "run.sh"),
+			"#!/bin/bash\n# newer\n",
+		);
+		expect(stage().stdout).toContain("installed the hardware check");
+		expect(readFileSync(join(p("usr/hwcheck"), "run.sh"), "utf8")).toContain(
+			"newer",
+		);
+	});
+
+	test("the folders of the hardware check are the real ones without the test marker", () => {
+		const text = readFileSync(STAGE, "utf8");
+		expect(text).toMatch(/unset [^\n]*NEO_HWCHECK_DIR NEO_HWCHECK_SHARE/);
+		expect(text).toContain(
+			'NEO_HWCHECK_DIR="${NEO_HWCHECK_DIR:-/var/lib/neo-hwcheck}"',
+		);
+	});
 
 	test("installs the six scripts, the keys, kept/ and the recovery unit, enables the unit and restarts the helper", () => {
 		release();

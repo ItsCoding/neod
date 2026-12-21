@@ -180,6 +180,8 @@ REQUIRED=(
   install/apt/neo-apt-upgrade-list.sh
   install/apt/needrestart-neo.conf
   install/stages/78-update.sh
+  install/hwcheck/run.sh
+  install/units/neo-hwcheck.service
   install/update/run.sh
   install/update/rollback.sh
   install/update/lib.sh

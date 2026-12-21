@@ -20,10 +20,10 @@
 # status.json, install.log, staged/, staged.json, staged-files/, highest.json and kept/ are never touched here: an update runs this
 # stage from inside its own run. There is no policy file and no way to allow an unsigned build.
 
-# Test-only overrides (the two paths, the root uid and the host key folder): dropped unless NEO_UPDATE_TEST_MARKER names a file
+# Test-only overrides (the two paths, the root uid, the host key folder and the two folders of the hardware check below): dropped unless NEO_UPDATE_TEST_MARKER names a file
 # with the one line below (the same test as lib.sh). The installer runs with `set -u`: nothing is unset after these two are set.
 if [ "$(head -c 64 "${NEO_UPDATE_TEST_MARKER:-/nonexistent}" 2>/dev/null)" != "neo-update-test-only" ]; then
-	unset NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR NEO_UPDATE_ROOT_UID NEO_UPDATE_HOST_KEYS
+	unset NEO_UPDATE_ROOT_DIR NEO_UPDATE_LIB_DIR NEO_UPDATE_ROOT_UID NEO_UPDATE_HOST_KEYS NEO_HWCHECK_DIR NEO_HWCHECK_SHARE
 fi
 NEO_UPDATE_ROOT_DIR="${NEO_UPDATE_ROOT_DIR:-/var/lib/neo-update}"
 NEO_UPDATE_LIB_DIR="${NEO_UPDATE_LIB_DIR:-/usr/local/lib/neo/update}"
@@ -77,4 +77,31 @@ if [ "$update_changed" -eq 1 ]; then
 	log "self-update: $NEO_UPDATE_ROOT_DIR and $NEO_UPDATE_LIB_DIR are in place"
 else
 	log "self-update: no change"
+fi
+
+# The hardware check (second box, phase 2): not part of the self-update, but installed here because this stage runs on every box
+# (a panel and a worker) right before the helper's other fixed units are in place. neo-helper starts the ONE unit neo-hwcheck
+# (ops hwcheck.start and smart.read); the unit runs the fixed script as root. The script and the unit are root-owned and neo cannot
+# write them. /var/lib/neo-hwcheck (root 0755) holds the request that only the helper writes, the status and the report that the
+# script writes, and, while a check runs, the folder of its test files (removed when it ends). The helper lists the folder in its
+# ReadWritePaths with a leading "-", so this stage makes it before the helper runs and stops a running helper when anything changed.
+NEO_HWCHECK_DIR="${NEO_HWCHECK_DIR:-/var/lib/neo-hwcheck}"
+NEO_HWCHECK_SHARE="${NEO_HWCHECK_SHARE:-/usr/share/neo/hwcheck}"
+hwcheck_changed=0
+install -d -m 0755 -o root -g root "$NEO_HWCHECK_DIR" "$NEO_HWCHECK_SHARE"
+if ! cmp -s "$HERE/hwcheck/run.sh" "$NEO_HWCHECK_SHARE/run.sh" ||
+	[ "$(stat -c '%a %U:%G' "$NEO_HWCHECK_SHARE/run.sh")" != "755 root:root" ]; then
+	install -m 0755 -o root -g root "$HERE/hwcheck/run.sh" "$NEO_HWCHECK_SHARE/run.sh"
+	hwcheck_changed=1
+fi
+if ! cmp -s "$HERE/units/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck.service"; then
+	install -m 0644 -o root -g root "$HERE/units/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck.service"
+	hwcheck_changed=1
+fi
+if [ "$hwcheck_changed" -eq 1 ]; then
+	systemctl daemon-reload
+	systemctl stop neo-helper.service 2>/dev/null || true
+	log "installed the hardware check (unit neo-hwcheck, script in $NEO_HWCHECK_SHARE)"
+else
+	log "hardware check: no change"
 fi

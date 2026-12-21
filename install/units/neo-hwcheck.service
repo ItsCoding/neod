@@ -1,0 +1,32 @@
+[Unit]
+Description=neod: hardware check of this box (memory, disk, processor)
+After=network-online.target
+
+# Started by neo-helper (ops hwcheck.start and smart.read) with `systemctl restart --no-block`; nothing else starts it and it has no
+# [Install] section. It runs ONE fixed script as root, outside the helper's sandbox (the helper cannot read a drive or fill memory).
+# What the script does comes from one file only neo-helper writes (/var/lib/neo-hwcheck/request: a run id, a mode, up to three
+# part names, quick or full, install 0 or 1); the script checks every line again and builds no command from it. The owner
+# agreed to the packages (smartmontools, memtester, fio, sysbench) before install is 1.
+#
+# Low priority: the lowest CPU priority and a low I/O priority, and the first unit the kernel stops when memory runs out (the
+# memory test takes most of the free memory by design, it must never be what the rest of the box pays for). Stopping the unit
+# (cancel) sends TERM to the whole group: the script removes the test files; ExecStopPost removes them again after any end,
+# also a crash or a kill.
+
+[Service]
+Type=oneshot
+Environment=LC_ALL=C LANG=C
+ExecStart=/usr/share/neo/hwcheck/run.sh run
+ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup
+KillMode=control-group
+TimeoutStartSec=12h
+TimeoutStopSec=300
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+OOMScoreAdjust=1000
+LimitMEMLOCK=infinity
+LimitCORE=0
+UMask=0022
+PrivateTmp=yes
+ProtectHome=yes
