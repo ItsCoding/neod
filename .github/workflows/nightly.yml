@@ -1,4 +1,4 @@
-# The nightly build of neod (spec 3.6): once a day, from main, when main has changed since the last nightly and its CI run passed.
+# The nightly build of neod (spec 3.6): once a day, from main, when main has changed since the last nightly and its full run (real-host.yml) passed.
 # The version is one patch above the newest release (X.Y.(Z+1)-nightly.<UTC time>.g<sha>). It is signed with the NIGHTLY key, which
 # hosts accept only for channel=nightly, and published as a GitHub pre-release; the newest 7 nightlies are kept.
 #
@@ -63,9 +63,9 @@ jobs:
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          passed="$(gh run list --workflow ci.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
+          passed="$(gh run list --workflow real-host.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
           if [ "$passed" -lt 1 ]; then
-            echo "::notice::CI has not finished with success for $short; no nightly today."
+            echo "::notice::The full run (real-host.yml) has not finished with success for $short; no nightly today."
             echo "proceed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

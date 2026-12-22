@@ -61,7 +61,7 @@ jobs:
           [ "$REF_TYPE" = tag ] || { echo "Not a tag." >&2; exit 1; }
           gh release list --limit 200 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
           node scripts/release-tools.mts tag-check --tag "$REF_NAME" --package-json package.json --releases "$RUNNER_TEMP/releases.json" >> "$GITHUB_OUTPUT"
-      - name: The commit is on main and its CI run passed
+      - name: The commit is on main and its full run passed
         if: github.event_name == 'push'
         env:
           SHA: ${{ github.sha }}
@@ -70,8 +70,8 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$SHA" origin/main || { echo "The tagged commit is not on main." >&2; exit 1; }
-          passed="$(gh run list --workflow ci.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
-          [ "$passed" -ge 1 ] || { echo "CI has not finished with success for the tagged commit." >&2; exit 1; }
+          passed="$(gh run list --workflow real-host.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
+          [ "$passed" -ge 1 ] || { echo "The full run (real-host.yml) has not finished with success for the tagged commit." >&2; exit 1; }
       - name: A release has release notes
         if: github.event_name == 'push' && steps.tag.outputs.channel == 'release'
         env:

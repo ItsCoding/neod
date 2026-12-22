@@ -1,9 +1,15 @@
-# CI for pull requests and pushes to main. It runs everything of `pnpm check` (scripts/check.sh) that needs no privileges and
-# no real host: Biome, `tsc -b`, the server's test types, the unit and contract tests, the web tests (all against the mock
-# host and fakes), and the state-lock script tests under bash 5 (`pnpm test:state-lock-bash5`).
+# CI for pull requests: the fast checks only, on every push to a pull request (draft or ready): Biome, `tsc -b` and the type-check
+# of the server's tests. Nothing else runs on a push to a pull request.
 #
-# The rest of the suite (the real-host tests in the dev target and the Playwright specs) is in real-host.yml, which needs a
-# privileged container and a browser. Between the two workflows nothing is left that has to be run locally.
+# All the tests (unit and contract, web, state-lock, the release build, real host, e2e) are the FULL RUN of real-host.yml. It is
+# started by hand on a branch (`gh workflow run real-host.yml --ref <branch>`) and runs on every push to main, unless that exact
+# commit already passed it. The required checks of main (`Unit and contract tests (n/4)`, `Web tests (n/3)`) come from that run:
+# they are deliberately NOT jobs of this workflow. GitHub counts a skipped check as passing, so a test job here that a condition
+# skips would show green on a pull request that was never tested; because the test jobs live in a workflow with no
+# pull_request trigger, those names do not exist on a pull request until someone runs the full run.
+#
+# There is no push-to-main trigger here: a merge is a fast-forward, so the commit of main already carries the check of its pull
+# request, and the full run of main does not repeat Biome.
 #
 # Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets. The pnpm
 # store is cached (the setup action turns that on); GitHub keeps the caches of a pull request apart from the ones of main, and
@@ -13,22 +19,13 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  # The tests that run a real git need an identity; nothing is written to a git config.
-  GIT_AUTHOR_NAME: ci
-  GIT_AUTHOR_EMAIL: ci@example.com
-  GIT_COMMITTER_NAME: ci
-  GIT_COMMITTER_EMAIL: ci@example.com
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -48,52 +45,3 @@ jobs:
       - run: pnpm exec tsc -p apps/server/tsconfig.test.json
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-
-  unit:
-    name: Unit and contract tests (${{ matrix.shard }}/4)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      # The tests import the other packages through their built output, so the project references are built first.
-      - run: pnpm exec tsc -b
-      # Tests that need a tool a runner may lack (Caddy, ffmpeg, an sshd, shellcheck, unzip) skip themselves or use a fake.
-      - run: pnpm exec vitest run --passWithNoTests --project unit --project contract --shard=${{ matrix.shard }}/4
-
-  web:
-    name: Web tests (${{ matrix.shard }}/3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      # The web tests read the built project references.
-      - run: pnpm exec tsc -b
-      - run: pnpm --filter @neo/web test --shard=${{ matrix.shard }}/3
-
-  state-lock:
-    name: State-lock script tests (bash 5)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - run: pnpm exec tsc -b
-      # The suites also run in the unit shards. Here they run once more with NEO_TEST_BASH_MIN=5, which makes a test fail when
-      # the scripts did not really run under a bash 5 (on a Mac /bin/bash is 3.2); the runner's /usr/bin/bash is 5.x.
-      - run: sh scripts/test-state-lock-bash5.sh

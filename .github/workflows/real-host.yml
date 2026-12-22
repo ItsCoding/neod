@@ -1,27 +1,35 @@
-# The heavy half of the test suite (ci.yml has the rest): the real-host tests (vitest project `integration-real`, what
-# `pnpm test:real` runs locally) and the Playwright specs of e2e/. Together with ci.yml this is all of `pnpm check` and more, so
-# a full run never has to happen on a developer's machine; locally one runs single files for a quick loop.
+# The FULL RUN: every test of the repository except the fast checks of ci.yml (Biome and types, which run on every push to a pull
+# request). It has no pull_request trigger, so on a pull request none of its checks exist until someone starts it; a skipped check
+# counts as passing on GitHub, so a conditional job here would show green for tests that never ran.
 #
-# When it runs: on a pull request that is not a draft, or a draft that carries the label `real-host`; on every push to main;
-# and by hand (Actions > Real host and e2e > Run workflow). Every later push to a draft with the label runs it, and marking the
-# pull request ready for review starts it as well. The event "a label was added" is NOT a trigger of this workflow: a label
-# event of any other label would start a second run on the same commit whose jobs are all skipped, and a skipped check of the
-# same name hides a red result of the real run (GitHub shows the newest check run per name; skipped counts as passing). Adding
-# the label `real-host` to a draft is handled by real-host-label.yml, which calls this file as a reusable workflow: its checks
-# are named "<that workflow> / ..." and can never replace the ones of this run.
+# When it runs: by hand on a branch (`gh workflow run real-host.yml --repo ItsCoding/neod --ref <branch>`, or Actions > Real host
+# and e2e > Run workflow) and on every push to main. The checks of that run on the head commit are the required checks of main
+# (`Unit and contract tests (n/4)`, `Web tests (n/3)`; with `Biome and types` of ci.yml). A pull request from a fork cannot be
+# dispatched (the branch is not in this repository): the label `real-host` starts the same run once (real-host-label.yml).
 #
-# Result: the job "Real host and e2e: all green" is the ONE check to look at (and, if the owner wants, to require in the
-# repository ruleset instead of the matrix names). It is green only when the release build, every real-host shard and every e2e
-# job succeeded (skipped and cancelled are not success). For a draft without the label, where nothing was started, it is red
-# with that reason: it never claims success for tests that did not run. A draft cannot be merged anyway.
+# Push to main: a merge is a fast-forward, so the commit of main is the head of the pull request. When this exact commit already
+# has a successful full run started by hand (the gate job asks GitHub's list of runs of this workflow, with the workflow's own
+# read-only token; scripts/ci-full-run-evidence.sh), the tests are NOT repeated: the verdict is green, says so plainly and links
+# the earlier run. On any doubt or API error the tests run. A run by hand never skips.
+#
+# What is in it: unit and contract tests, web tests, the state-lock script tests under bash 5, the release build, the real-host
+# tests in the dev target (vitest project `integration-real`, what `pnpm test:real` runs locally) and the Playwright specs of
+# e2e/. Together with ci.yml this is all of `pnpm check` and more, so a full run never has to happen on a developer's machine;
+# locally one runs single files for a quick loop.
+#
+# Result: the job "Real host and e2e: all green" is the ONE check to look at. It is green only when the unit, web, state-lock,
+# release, real-host and e2e jobs all succeeded (skipped and cancelled are not success), or when the gate found the earlier run.
 #
 # Jobs:
-#   gate        decides whether the heavy jobs run (the rule above).
+#   gate        decides whether the tests run (the rule above) and sets the shard counts, the ONLY place that has them: the
+#               matrices, the job names and `--shard=` all read them from the step `shards`.
 #   all-green   the verdict (scripts/ci-heavy-summary.sh), runs always.
+#   unit, web, state-lock   the tests that need no privileges (the mock host and fakes); the names of unit and web are required by
+#               main's ruleset, so they must stay exactly "Unit and contract tests (n/4)" and "Web tests (n/3)".
 #   release     builds the arm64 release tarball once (install/release/build.sh); the real-host shards download it.
 #   real-host   the dev target (install/dev-target/up.sh: a privileged Debian 13 container with systemd, libvirt, Docker) and
-#               `vitest run --project integration-real`, split into shards by file (the count is set in one place, the
-#               step `shards` of the gate job; every shard starts its own dev target on its own runner).
+#               `vitest run --project integration-real`, split into shards by file (every shard starts its own dev target on its
+#               own runner).
 #   e2e         `pnpm e2e` for the desktop and the phone project, in shards, against the mock host.
 #
 # The real-host tests are written for an arm64 dev target (they install the arm64 release and name its files), so these jobs run
@@ -31,32 +39,31 @@
 # cannot give skip themselves with a reason that is printed in the log; the NFS tests are NOT among them here: NEO_REQUIRE_NFS=1
 # makes a runner without nfsd fail the job (and ci-prepare.sh fails first). The opt-in ones (real Claude, determinism, foreign-arch builds) stay opt-in and skip.
 #
-# Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets (so a fork's pull
-# request runs with the same rights; the job runs its code on a throw-away runner). Every action is pinned to a full commit SHA
-# (the tag is in the comment). The only artifacts are logs of a failed run (7 days) and the release tarball handed from one job to
-# the shards (1 day). Caches: the pnpm store (setup action) and the Playwright browsers, keyed by the lockfile hash; GitHub keeps
-# the caches of a pull request apart from the ones of main.
+# Safety: no pull_request trigger here (real-host-label.yml calls this file for the label, with the event of its pull request,
+# never pull_request_target), read-only repository access (the gate also reads the list of workflow runs) and no secrets, so the
+# run of a fork's pull request has the same rights; the jobs run its code on a throw-away runner. Every action is pinned to a
+# full commit SHA (the tag is in the comment). The only artifacts are logs of a failed run (7 days) and the release tarball handed
+# from one job to the shards (1 day). Caches: the pnpm store (setup action) and the Playwright browsers, keyed by the lockfile
+# hash; GitHub keeps the caches of a pull request apart from the ones of main.
 
 name: Real host and e2e
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
-  # Called by real-host-label.yml (the label `real-host` on a draft). The event data is the one of the caller's pull request.
+  # Called by real-host-label.yml (the label `real-host` on a pull request). The event data is the one of the caller's pull request.
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  # A new push to a pull request replaces its running heavy run, also a run that real-host-label.yml started (a literal name, not
-  # github.workflow, which is the caller's name in a called workflow). The caller sets no concurrency of its own (that would
-  # deadlock against this one).
-  group: real-host-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A new run by hand on the same branch replaces the older one; a label run is one per pull request (a literal name, not
+  # github.workflow, which is the caller's name in a called workflow; the caller sets no concurrency of its own, that would
+  # deadlock against this one). A run on main has a group of its own and is never cancelled.
+  group: real-host-${{ github.ref == 'refs/heads/main' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # The tests that run a real git need an identity; nothing is written to a git config.
@@ -64,37 +71,126 @@ env:
   GIT_AUTHOR_EMAIL: ci@example.com
   GIT_COMMITTER_NAME: ci
   GIT_COMMITTER_EMAIL: ci@example.com
-  # The release is built in one job and found by its version (<package version>-<short sha>) in the others: the short sha must be
-  # the same length everywhere, whatever the size of the clone.
-  GIT_CONFIG_COUNT: "1"
-  GIT_CONFIG_KEY_0: core.abbrev
-  GIT_CONFIG_VALUE_0: "10"
 
 jobs:
   gate:
-    name: Heavy run wanted
+    name: Full run wanted
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      run: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'real-host') }}
+      run: ${{ steps.evidence.outputs.run }}
+      earlier_run: ${{ steps.evidence.outputs.earlier_run }}
+      unit_shards: ${{ steps.shards.outputs.unit_shards }}
+      unit_list: ${{ steps.shards.outputs.unit_list }}
+      web_shards: ${{ steps.shards.outputs.web_shards }}
+      web_list: ${{ steps.shards.outputs.web_list }}
       real_host_shards: ${{ steps.shards.outputs.real_host_shards }}
       real_host_list: ${{ steps.shards.outputs.real_host_list }}
       e2e_shards: ${{ steps.shards.outputs.e2e_shards }}
       e2e_list: ${{ steps.shards.outputs.e2e_list }}
     steps:
-      - run: echo "the heavy jobs are wanted for this event"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-full-run-evidence.sh
+          sparse-checkout-cone-mode: false
+      # Only a push (to main) can skip: a run by hand or for the label always runs everything. The decision is in the script
+      # (tested); any error here, in the API call or in the script means the tests run.
+      - id: evidence
+        env:
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          SERVER: ${{ github.server_url }}
+          SELF: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf 'run=true\n' > "$RUNNER_TEMP/decision.txt"
+          if [ "$EVENT" = push ]; then
+            if gh api "repos/$REPO/actions/workflows/real-host.yml/runs?head_sha=$SHA&status=success&per_page=100" > "$RUNNER_TEMP/runs.json"; then
+              sh scripts/ci-full-run-evidence.sh "$RUNNER_TEMP/runs.json" > "$RUNNER_TEMP/decision.new" && mv "$RUNNER_TEMP/decision.new" "$RUNNER_TEMP/decision.txt"
+            fi
+          fi
+          cat "$RUNNER_TEMP/decision.txt"
+          cat "$RUNNER_TEMP/decision.txt" >> "$GITHUB_OUTPUT"
       # The ONLY place that says how many shards there are: the matrices, the job names and `--shard=` all read it from here.
       - id: shards
         env:
+          UNIT_SHARDS: "4"
+          WEB_SHARDS: "3"
           REAL_HOST_SHARDS: "12"
           E2E_SHARDS: "3"
         run: |
           {
+            echo "unit_shards=$UNIT_SHARDS"
+            echo "unit_list=[$(seq -s, 1 "$UNIT_SHARDS")]"
+            echo "web_shards=$WEB_SHARDS"
+            echo "web_list=[$(seq -s, 1 "$WEB_SHARDS")]"
             echo "real_host_shards=$REAL_HOST_SHARDS"
             echo "real_host_list=[$(seq -s, 1 "$REAL_HOST_SHARDS")]"
             echo "e2e_shards=$E2E_SHARDS"
             echo "e2e_list=[$(seq -s, 1 "$E2E_SHARDS")]"
           } >> "$GITHUB_OUTPUT"
+
+  # The name of this job is a required check of main: keep "Unit and contract tests (n/4)" exactly, with the count from the gate.
+  unit:
+    name: Unit and contract tests (${{ matrix.shard }}/${{ needs.gate.outputs.unit_shards }})
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.gate.outputs.unit_list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The tests import the other packages through their built output, so the project references are built first.
+      - run: pnpm exec tsc -b
+      # Tests that need a tool a runner may lack (Caddy, ffmpeg, an sshd, shellcheck, unzip) skip themselves or use a fake.
+      - run: pnpm exec vitest run --passWithNoTests --project unit --project contract --shard=${{ matrix.shard }}/${{ needs.gate.outputs.unit_shards }}
+
+  # The name of this job is a required check of main: keep "Web tests (n/3)" exactly, with the count from the gate.
+  web:
+    name: Web tests (${{ matrix.shard }}/${{ needs.gate.outputs.web_shards }})
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.gate.outputs.web_list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The web tests read the built project references.
+      - run: pnpm exec tsc -b
+      - run: pnpm --filter @neo/web test --shard=${{ matrix.shard }}/${{ needs.gate.outputs.web_shards }}
+
+  state-lock:
+    name: State-lock script tests (bash 5)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm exec tsc -b
+      # The suites also run in the unit shards. Here they run once more with NEO_TEST_BASH_MIN=5, which makes a test fail when
+      # the scripts did not really run under a bash 5 (on a Mac /bin/bash is 3.2); the runner's /usr/bin/bash is 5.x.
+      - run: sh scripts/test-state-lock-bash5.sh
 
   release:
     name: Release tarball (arm64)
@@ -102,6 +198,12 @@ jobs:
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
+    env:
+      # The release is built in one job and found by its version (<package version>-<short sha>) in the others: the short sha must
+      # be the same length everywhere, whatever the size of the clone.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.abbrev
+      GIT_CONFIG_VALUE_0: "10"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,6 +236,10 @@ jobs:
       # The tests start a second dev target (up.sh) while the first one is busy: `docker run` for the disk check then needs more
       # than the 10 s of a developer's machine (shard 4 of the second run failed with "docker did not answer within 10 s").
       NEO_PREFLIGHT_WAIT_S: "120"
+      # The short sha of the release of the release job (same length, see there).
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.abbrev
+      GIT_CONFIG_VALUE_0: "10"
     strategy:
       fail-fast: false
       matrix:
@@ -201,6 +307,11 @@ jobs:
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # The short sha of 10 characters, as e2e always had it (the unit and web jobs never did).
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.abbrev
+      GIT_CONFIG_VALUE_0: "10"
     strategy:
       fail-fast: false
       matrix:
@@ -233,11 +344,11 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The one check that says whether the heavy run is green (see the header). `always()`: it must judge a failed, skipped or
+  # The one check that says whether the full run is green (see the header). `always()`: it must judge a failed, skipped or
   # cancelled run too, not be skipped with it. The needs results are constants of GitHub, passed through env, never in the shell.
   all-green:
     name: "Real host and e2e: all green"
-    needs: [gate, release, real-host, e2e]
+    needs: [gate, unit, web, state-lock, release, real-host, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -251,6 +362,10 @@ jobs:
         env:
           GATE: ${{ needs.gate.result }}
           WANTED: ${{ needs.gate.outputs.run }}
+          EARLIER_RUN: ${{ needs.gate.outputs.earlier_run }}
+          UNIT: ${{ needs.unit.result }}
+          WEB: ${{ needs.web.result }}
+          STATE_LOCK: ${{ needs.state-lock.result }}
           RELEASE: ${{ needs.release.result }}
           REAL_HOST: ${{ needs.real-host.result }}
           E2E: ${{ needs.e2e.result }}
