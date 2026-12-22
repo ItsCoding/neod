@@ -471,7 +471,7 @@ export function createVmHandlers(
 			};
 			return start;
 		},
-		"vm.volume.write": async ({ pool, name, bytes }) => {
+		"vm.volume.write": async ({ pool, name, bytes, offset }) => {
 			notNas(pool);
 			const vol = driver();
 			const start: StreamStart = {
@@ -485,6 +485,7 @@ export function createVmHandlers(
 							pool,
 							name,
 							bytes,
+							...(offset !== undefined ? { offset } : {}),
 							input: take(io.input, bytes, streamIdleMs),
 							signal: io.signal,
 						}),

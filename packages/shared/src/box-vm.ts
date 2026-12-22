@@ -385,7 +385,13 @@ export const VM_OPS = {
 	},
 	// `bytes` bytes follow the answer and are written into the volume, which exists and is large enough.
 	"vm.volume.write": {
-		args: z.strictObject({ pool: Pool, name: Volume, bytes: Bytes }),
+		args: z.strictObject({
+			pool: Pool,
+			name: Volume,
+			bytes: Bytes,
+			// where in the file they land (a copy that leaves the empty parts of a disk out); the start of the file when absent
+			offset: Bytes.optional(),
+		}),
 		result: Nothing,
 		mode: "stream",
 	},

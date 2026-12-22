@@ -1303,7 +1303,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const v = volumeOf(pool, name);
 			if (!Number.isSafeInteger(bytes) || bytes < 0)
 				throw invalid("the byte count must be a whole number");
-			if (v.format === "raw" && bytes > v.capacityBytes)
+			const base = opts?.offset ?? 0;
+			if (!Number.isSafeInteger(base) || base < 0)
+				throw invalid("the offset must be a whole number");
+			if (v.format === "raw" && bytes + base > v.capacityBytes)
 				throw invalid("the data is larger than the volume");
 			let got = 0;
 			const stop = () => source.destroy(opts?.signal?.reason);
@@ -1318,7 +1321,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					// like a file: every chunk lands where it belongs as it arrives, and every other byte stays as it was (nothing
 					// is cut off at the end)
 					const old = v.data ?? Buffer.alloc(0);
-					const at = got;
+					const at = base + got;
 					const merged = Buffer.alloc(Math.max(old.length, at + buf.length));
 					old.copy(merged);
 					buf.copy(merged, at);

@@ -129,13 +129,18 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void> {
 		refuseNas(pool);
 		opts?.signal?.throwIfAborted();
 		const stream = await conn.stream(
 			"vm.volume.write",
-			{ pool, name, bytes },
+			{
+				pool,
+				name,
+				bytes,
+				...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
+			},
 			{ signal: opts?.signal },
 		);
 		try {
