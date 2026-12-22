@@ -133,12 +133,18 @@ The script does not reboot by itself."
 	root="$(move_root_mnt)"
 	move_sync_system 1
 	conv_say "step 4: verifying the copy (the manifest of the stopped system, then the new disk read back after closing and opening it)"
-	# the system is stopped: nothing may vanish or change under the walk. When it does (a QEMU proof run: a symlink of timers.target.wants was gone between the
-	# walk and the stat), the cut-over stops with a clear word and the units that still run, instead of a bare stat error
-	if ! move_manifest_build "$(mp /)" "$(move_run_dir)/manifest.final.tsv"; then
+	# The system is stopped: nothing should vanish or change under the walk. In two of five QEMU proof runs a symlink of /etc/systemd/system/timers.target.wants
+	# (apt-listchanges.timer) was gone between the walk and the stat, so the manifest is walked again, up to three times, and says what it saw each time. A file
+	# that really changed after the final copy shows in the comparison of the two manifests below, and the cut-over refuses.
+	local tries=0
+	until move_manifest_build "$(mp /)" "$(move_run_dir)/manifest.final.tsv"; do
+		tries=$((tries + 1))
+		conv_warn "the manifest of the stopped system could not be built (above): a file changed or vanished while it was read (try $tries of 3)"
 		conv_warn "units that still run: $(systemctl list-units --type=service,timer --state=running,waiting --no-legend 2>/dev/null | awk '{ print $1 }' | tr '\n' ' ')"
-		conv_die "the manifest of the stopped system could not be built (above): a file changed or vanished while it was read. Nothing on the old disk was changed; the services are started again. Run cutover again."
-	fi
+		conv_warn "journal: $(journalctl -b --no-pager -n 40 2>/dev/null | grep -i 'listchanges\|deb-systemd\|systemctl' | tail -n 6 | cut -c1-160 | tr '\n' '|')"
+		[ "$tries" -lt 3 ] ||
+			conv_die "the manifest of the stopped system could not be built three times (above). Nothing on the old disk was changed; the services are started again. Run cutover again."
+	done
 	move_umount_target
 	move_mount_target
 	conv_drop_caches

@@ -225,8 +225,10 @@ describe("cutover, a copy that does not verify", () => {
 			const r = cut();
 			chmodSync(join(m.h.root, "var/lib/neo/unreadable-now"), 0o600);
 			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("(try 1 of 3)");
+			expect(r.stderr).toContain("(try 3 of 3)");
 			expect(r.stderr).toContain(
-				"the manifest of the stopped system could not be built",
+				"the manifest of the stopped system could not be built three times",
 			);
 			expect(r.stderr).toContain("the services are started again");
 			expect(m.record("state")).toBe("copied");
