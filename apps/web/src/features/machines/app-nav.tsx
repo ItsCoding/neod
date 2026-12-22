@@ -28,7 +28,9 @@ function useMachinesSidebar(): SidebarSection[] {
 				sub: [
 					// with a second box each machine says which one it is on, in that box's own name
 					boxes.multi ? boxes.byId.get(m.box)?.name : undefined,
-					m.ip && m.state !== "stopped" ? `${m.os.label} · ${m.ip}` : m.os.label,
+					m.ip && m.state !== "stopped"
+						? `${m.os.label} · ${m.ip}`
+						: m.os.label,
 				]
 					.filter(Boolean)
 					.join(" · "),

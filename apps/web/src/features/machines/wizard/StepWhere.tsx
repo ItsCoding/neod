@@ -68,7 +68,7 @@ export function StepWhere({
 			<p className="t2">
 				Each box shows what it has free. Pick the box this machine will run on.
 			</p>
-			<div className="bx-plan" role="group" aria-label="What this machine needs">
+			<div className="bx-plan">
 				<span>This machine needs</span>
 				<span>
 					<b>{formatMemoryMiB(need.memoryMiB)}</b> memory

@@ -1,8 +1,11 @@
 import type { BoxView, HostCapacity } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { CAPACITY } from "@/features/machines/test-fixtures";
-import { stepsFor, toCreateInput } from "@/features/machines/wizard/state";
-import { initialState } from "@/features/machines/wizard/state";
+import {
+	initialState,
+	stepsFor,
+	toCreateInput,
+} from "@/features/machines/wizard/state";
 import { stepError } from "@/features/machines/wizard/validate";
 import { figuresOf, whereVerdict } from "@/features/machines/wizard/where";
 import { ISO_IMAGES } from "../test-fixtures";
@@ -60,9 +63,12 @@ describe("whether a machine fits a box", () => {
 		});
 		expect(v.state).toBe("small");
 		expect(v.title).toBe("Too small.");
-		expect(v.text).toMatch(/It needs 8\.6 GB of memory and box-2 has 805 MB free/);
+		expect(v.text).toMatch(
+			/It needs 8\.6 GB of memory and box-2 has 805 MB free/,
+		);
 		expect(v.text).toContain("lower the memory in the Hardware step");
-		if (v.state === "small") expect(v.reason).toBe("box-2 is too small for this machine.");
+		if (v.state === "small")
+			expect(v.reason).toBe("box-2 is too small for this machine.");
 	});
 
 	it("is too small for the disk, and says so when both are short", () => {
@@ -81,7 +87,9 @@ describe("whether a machine fits a box", () => {
 			capacity: small,
 			need: { memoryMiB: 8192, diskGiB: 600, vcpus: 2 },
 		});
-		expect(both.text).toMatch(/of memory and box-2 has .* free, and .* of disk/);
+		expect(both.text).toMatch(
+			/of memory and box-2 has .* free, and .* of disk/,
+		);
 	});
 
 	it("is not available while the box is offline, with the time and a way out", () => {
@@ -103,14 +111,24 @@ describe("whether a machine fits a box", () => {
 			["connecting", "box-2 is connecting."],
 			["refused", "box-2 was refused."],
 		] as const) {
-			const v = whereVerdict({ box: box({ link }), local, capacity: undefined, need });
+			const v = whereVerdict({
+				box: box({ link }),
+				local,
+				capacity: undefined,
+				need,
+			});
 			expect(v.state).toBe("away");
 			if (v.state === "away") expect(v.reason).toBe(reason);
 		}
 	});
 
 	it("waits for the figures, and says so when they could not be read", () => {
-		const waiting = whereVerdict({ box: box(), local, capacity: undefined, need });
+		const waiting = whereVerdict({
+			box: box(),
+			local,
+			capacity: undefined,
+			need,
+		});
 		expect(waiting.state).toBe("away");
 		expect(waiting.text).toContain("Looking at what it has free");
 		const failed = whereVerdict({
@@ -178,7 +196,9 @@ describe("the Where step in the wizard", () => {
 	it("holds Hardware and Disk to the room of a box only while the box is not chosen yet", () => {
 		const ctx = { capacity: small, taken: [] as string[] };
 		const big = { ...base, memoryMiB: 16384 };
-		expect(stepError("hardware", big, ctx)).toMatch(/Not enough unassigned memory/);
+		expect(stepError("hardware", big, ctx)).toMatch(
+			/Not enough unassigned memory/,
+		);
 		expect(stepError("hardware", big, { ...ctx, checkFit: false })).toBeNull();
 		const huge = { ...base, diskGiB: 900 };
 		expect(stepError("disk", huge, ctx)).toMatch(/larger than the free space/);

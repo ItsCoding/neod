@@ -28,6 +28,10 @@ import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowCloseGuard } from "@/lib/window";
 import "@/features/machines/machines.css";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import { CreateProgress } from "@/features/machines/wizard/CreateProgress";
 import { StepDisk } from "@/features/machines/wizard/StepDisk";
 import { StepHardware } from "@/features/machines/wizard/StepHardware";
@@ -36,11 +40,6 @@ import { StepOs } from "@/features/machines/wizard/StepOs";
 import { StepReview } from "@/features/machines/wizard/StepReview";
 import { StepSource } from "@/features/machines/wizard/StepSource";
 import { StepWhere, verdictsFor } from "@/features/machines/wizard/StepWhere";
-import { useRooms } from "@/features/machines/wizard/useRooms";
-import {
-	type MachineBoxes,
-	useMachineBoxes,
-} from "@/features/machines/useMachineBoxes";
 import {
 	defaultImage,
 	initialState,
@@ -51,6 +50,7 @@ import {
 	toCreateInput,
 	type WizardState,
 } from "@/features/machines/wizard/state";
+import { useRooms } from "@/features/machines/wizard/useRooms";
 import { type Step, stepError } from "@/features/machines/wizard/validate";
 
 /** Link parameters of `/machines/new`: `?source=`, `?image=` (library image) and `?clone=` (machine to clone). */
@@ -342,7 +342,9 @@ function WizardForm({
 
 	// Where holds Next back while the box that is picked cannot take the machine (with the reason, as the approved mock does)
 	const nextWhy =
-		current === "where" && whereVerdictOfPick && whereVerdictOfPick.state !== "fits"
+		current === "where" &&
+		whereVerdictOfPick &&
+		whereVerdictOfPick.state !== "fits"
 			? `${whereVerdictOfPick.reason} Pick another box first.`
 			: undefined;
 

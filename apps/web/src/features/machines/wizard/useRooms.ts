@@ -1,10 +1,10 @@
 import type { BoxView, HostCapacity, IsoImage } from "@neo/shared";
 import { useQueries } from "@tanstack/react-query";
-import { useInFrontInterval } from "@/lib/visible-interval";
 import { capacityKey, isoListKey } from "@/features/machines/queries";
 import type { BoxRoom } from "@/features/machines/wizard/StepWhere";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useInFrontInterval } from "@/lib/visible-interval";
 
 const REFRESH_MS = 30_000;
 
@@ -39,9 +39,7 @@ export function useRooms(o: {
 			enabled: o.enabled && box.link === "online" && o.image !== null,
 		})),
 	});
-	const rooms = new Map<string, BoxRoom>([
-		["local", { capacity: o.capacity }],
-	]);
+	const rooms = new Map<string, BoxRoom>([["local", { capacity: o.capacity }]]);
 	others.forEach((box, i) => {
 		const capacity = capacities[i];
 		const library = libraries[i];

@@ -135,4 +135,3 @@ export function useMachineHostnames(name: string, enabled: boolean) {
 		retry: (count, error) => neoCode(error) !== "UNAVAILABLE" && count < 2,
 	});
 }
-

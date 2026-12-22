@@ -8,13 +8,7 @@ const GIB = 1024 ** 3;
 export const HEADROOM_MIB = 2048;
 
 export type Step =
-	| "source"
-	| "os"
-	| "hardware"
-	| "disk"
-	| "where"
-	| "network"
-	| "review";
+	"source" | "os" | "hardware" | "disk" | "where" | "network" | "review";
 
 /** The name rules are `MachineName` (what neo creates), plus "not taken yet". */
 export function nameError(
