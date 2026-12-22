@@ -882,7 +882,7 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 	);
 
 	it(
-		"NetworkManager stopped during the window: the timer's rollback restores through the files, and the host ends on its old configuration when NetworkManager is back",
+		"NetworkManager stopped during the window: the timer's rollback restores through the files and starts NetworkManager again, so the host is back on its old configuration without a reboot",
 		async () => {
 			cleanState();
 			const job = installNetBackground(
@@ -894,20 +894,23 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 			try {
 				await bridgeIsUp(job);
 				expect(nmActive()).toContain("br0:br0:activated");
-				// A crash, or an upgrade that restarts it for long: NetworkManager is away when the window ends.
+				// An upgrade or an admin: NetworkManager is away when the window ends.
 				sh("systemctl stop NetworkManager.service");
 				const r = await job.done;
 				expect(r.status, r.out + r.err).not.toBe(0);
-				// The rollback said it could not ask NetworkManager, did it through the files, and said rolled back.
+				// The rollback said it could not ask NetworkManager, did it through the files, started NetworkManager and said
+				// rolled back.
 				expect(r.err).toMatch(/rolled back/);
-				expect(sh("journalctl -u neo-net-rollback --no-pager")).toContain(
-					"restoring through its files",
-				);
+				const journal = sh("journalctl -u neo-net-rollback --no-pager");
+				expect(journal).toContain("restoring through its files");
+				expect(journal).toContain("starting it");
 				expect(exists("/var/lib/neo-net/pending")).toBe(false);
 				expect(sh(`ls ${NM_KEYFILES}`)).not.toContain("br0");
 				expect(exists("/sys/class/net/br0")).toBe(false);
-				// NetworkManager comes back: no bridge, the old profile autoconnects and holds the NIC and its address.
-				sh("systemctl start NetworkManager.service");
+				// Nobody started NetworkManager but the rollback: the old profile autoconnects and holds the NIC and its address.
+				expect(sh("systemctl is-active NetworkManager.service").trim()).toBe(
+					"active",
+				);
 				await until(
 					"NetworkManager",
 					() => nmcli("general", "status").status === 0,
@@ -922,6 +925,65 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 				).not.toContain("br0");
 				expect(exists("/sys/class/net/br0")).toBe(false);
 			} finally {
+				run(["systemctl", "start", "NetworkManager.service"]);
+				await settle(job);
+			}
+		},
+		60 * 60_000,
+	);
+
+	it(
+		"NetworkManager that cannot be started (masked) when the window ends: the rollback fails and says so, the change stays pending, neo-net-confirm refuses it, and a later run finishes it",
+		async () => {
+			cleanState();
+			const job = installNetBackground(
+				"--nic",
+				NM_NIC,
+				"--confirm-seconds",
+				"30",
+			);
+			try {
+				await bridgeIsUp(job);
+				sh("systemctl mask --now NetworkManager.service");
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				// No "has been rolled back": the files are back, the network is not.
+				expect(r.err).not.toMatch(/has been rolled back/);
+				expect(r.err).toContain("could not be restored yet");
+				const journal = sh("journalctl -u neo-net-rollback --no-pager");
+				expect(journal).toContain("could not be started");
+				expect(journal).toContain("network is NOT up");
+				expect(exists("/var/lib/neo-net/pending")).toBe(true);
+				const backup = sh("ls -d /var/lib/neo-net/backup-*")
+					.trim()
+					.split("\n")
+					.pop();
+				expect(exists(`${backup}/rolled-back`)).toBe(false);
+				expect(exists(`${backup}/rollback-failed`)).toBe(true);
+				// The files are restored: the boot unit, and a start of NetworkManager, find the old configuration.
+				expect(sh(`ls ${NM_KEYFILES}`)).not.toContain("br0");
+				// The owner is told the state, and confirming does not remove `pending` (the boot-time restore).
+				const confirm = run(["/usr/local/sbin/neo-net-confirm"]);
+				expect(confirm.status).toBe(1);
+				expect(confirm.out).not.toContain("confirmed");
+				expect(confirm.err).toContain("half restored");
+				expect(exists("/var/lib/neo-net/pending")).toBe(true);
+				// NetworkManager can start again: the retry the message names finishes the rollback.
+				sh("systemctl unmask NetworkManager.service");
+				const retry = run(["/usr/local/lib/neo/net/rollback.sh", "--pending"]);
+				expect(retry.status, retry.err).toBe(0);
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				expect(exists(`${backup}/rollback-failed`)).toBe(false);
+				expect(exists(`${backup}/rolled-back`)).toBe(true);
+				await until(
+					"NetworkManager",
+					() => nmcli("general", "status").status === 0,
+					60_000,
+				);
+				await waitForProfile();
+				expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
+			} finally {
+				run(["systemctl", "unmask", "NetworkManager.service"]);
 				run(["systemctl", "start", "NetworkManager.service"]);
 				await settle(job);
 			}

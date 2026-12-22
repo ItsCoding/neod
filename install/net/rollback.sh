@@ -124,23 +124,47 @@ networkmanager)
 	}
 	# nmcli translates the word it prints: LC_ALL=C (top of the script) makes it "running".
 	nm_running() { [ "$(nmcli -t -g RUNNING general 2>/dev/null)" = running ]; }
+	# Starts NetworkManager and waits until it answers. Why it may be down: stopped by hand, crashed (its unit restarts it, until
+	# the start limit stops that: reset-failed clears the limit), being upgraded (the package's own start follows and reads the
+	# same files), masked (the start fails; a mask is somebody's decision and is not undone here). The unit may take minutes to
+	# give up (a long TimeoutStartSec), so the wait is bounded: past it the start counts as failed (the job goes on in systemd,
+	# and NetworkManager that comes up later reads the restored files).
+	start_networkmanager() {
+		echo "neo-net: NetworkManager is not running; starting it so that the old profile comes back" >&2
+		systemctl reset-failed NetworkManager.service 2>/dev/null || true
+		timeout 60 systemctl start NetworkManager.service 9>&- || return 1
+		for _ in $(seq 1 15); do
+			nm_running && return 0
+			sleep 1
+		done
+		return 1
+	}
 	if [ "$mode" = boot ]; then
-		# NetworkManager is not running yet.
+		# NetworkManager is not running yet, and starts by itself later.
 		restore_through_files || nm_failed=1
 	elif nm_running && restore_through_nmcli; then
 		:
 	else
-		# NetworkManager is down (crashed, restarting for longer than the apply unit waited) or did not do it: it cannot
-		# be asked, so the files are changed, and it finds the old configuration when it starts. A reload makes a running
-		# one read them now.
+		# NetworkManager is down (stopped, crashed, upgrading, restarting for longer than the apply unit waited) or did not do
+		# it: it cannot be asked, so the files are changed, and it finds the old configuration when it starts.
 		echo "neo-net: NetworkManager did not restore the old configuration; restoring through its files" >&2
 		restore_through_files || nm_failed=1
-		nmcli connection reload 2>/dev/null || true
+		# Outside boot nothing else starts it: br0 (which may have been reachable on its kernel address) is gone now, and the
+		# NIC has no network until NetworkManager runs.
+		if [ "$nm_failed" = 0 ] && ! nm_running; then
+			start_networkmanager || nm_failed=2
+		fi
+		# A running one keeps the profiles it has in memory until it reloads (it may have read the old files a moment before).
+		if [ "$nm_failed" = 0 ] && nm_running; then nmcli connection reload || true; fi
 	fi
 	if [ "$nm_failed" = 1 ]; then
 		# `pending` stays and `rolled-back` is not written: the boot unit restores the files at the next boot, and an
 		# installer run finds the change still pending and tries again. Nothing may say that the old network is back.
 		echo "neo-net: could not restore the NetworkManager files; the change stays pending and is rolled back at the next boot (or by the next install.sh run)" >&2
+		exit 1
+	elif [ "$nm_failed" = 2 ]; then
+		# The files are right but the old network is not up: not "rolled back". `pending` stays for the same reasons.
+		echo "neo-net: the old NetworkManager files are back, but NetworkManager could not be started, so the network is NOT up. Start it (systemctl start NetworkManager) or reboot; the change stays pending until a rollback finishes (the next boot, or the next install.sh run)" >&2
 		exit 1
 	fi
 	;;
