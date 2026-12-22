@@ -155,7 +155,10 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 		defs: AGENT_OPS,
 		events: vmEvents(deps.vm),
 		handlers: {
-			...createVmHandlers(deps.vm, deps.volumeLocks),
+			...createVmHandlers(deps.vm, deps.volumeLocks, {
+				helper: deps.helper,
+				helperAllow: allow,
+			}),
 			"release.put": async (args, ctx) =>
 				releases ? await releases.put(args, ctx) : noReleases(),
 			"release.apply": async (args, ctx) =>
