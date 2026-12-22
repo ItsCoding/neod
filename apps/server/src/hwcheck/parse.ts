@@ -272,7 +272,9 @@ export function memoryResult(p: ParsedReport): HwMemoryResult | undefined {
 	} else if (exit === null) {
 		verdict = "unknown";
 		summary = "The memory test did not finish.";
-	} else if (failures > 0 || (exit & 6) !== 0) {
+	} else if (failures > 0 || (exit <= 7 && (exit & 6) !== 0)) {
+		// memtester's own codes are 0 to 7 (bit 1: could not start, 2: stuck address, 4: another test failed). A code above 7 is a
+		// signal or a shell's answer (killed, out of memory, crashed): it shows nothing wrong with the memory.
 		faults = Math.max(failures, 1);
 		verdict = "bad";
 		summary = `The memory test found ${faults === 1 ? "a fault" : `${faults} faults`}. ${how} Do not trust this memory.`;
@@ -491,9 +493,11 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		: null;
 	const stopped = kv.disk_stopped ?? "none";
 	const skipped = kv.disk_test !== undefined || plannedBytes === 0;
-	// "good" needs evidence: a read back that is missing (cancelled, cut off, nothing written) is no evidence, and neither is one
-	// that may have been served from the cache. Only a wrong block is a finding without it.
+	// "good" needs complete evidence, "bad" needs the hardware itself shown wrong (a block that came back wrong or missing, a drive
+	// that answered with an input/output error). Everything else (a read back that is missing, cut off or not from the disk, a write
+	// that stopped for any other reason, a tool that failed) is "unknown", with its reason.
 	const cacheVerified = kv.disk_cache === "verified";
+	const badKind = kv.disk_bad_kind ?? "";
 	let skipReason: HwDiskResult["skipReason"] = null;
 	let readBack: HwDiskResult["readBack"];
 	if (skipped) {
@@ -506,9 +510,25 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		readBack = cacheVerified ? "ok" : "unverified";
 	} else {
 		readBack = "skipped";
-		if (kv.disk_readback === "none" || kv.disk_readback === "ok")
+		if (kv.disk_readback === "error") skipReason = "read_error";
+		else if (kv.disk_readback === "none" || kv.disk_readback === "ok")
 			skipReason = "nothing_written";
 	}
+	// what the tools said when a write or a read failed
+	let problem: HwDiskResult["problem"] = null;
+	const clip = (text: string | undefined): string =>
+		(text ?? "").trim().slice(0, 200);
+	if (!skipped) {
+		if (stopped === "io_error")
+			problem = { kind: "io_error", text: clip(kv.disk_write_error) };
+		else if (readBack === "bad" && badKind === "io_error")
+			problem = { kind: "io_error", text: clip(kv.disk_first_bad_dd) };
+		else if (stopped === "write_error")
+			problem = { kind: "write_error", text: clip(kv.disk_write_error) };
+		else if (kv.disk_readback === "error")
+			problem = { kind: "read_error", text: clip(kv.disk_read_error) };
+	}
+	const ioError = problem?.kind === "io_error";
 	const stoppedEarly =
 		!skipped && stopped !== "none" && writtenBytes < plannedBytes;
 	const readMBps = parseFio(p.raw.fio_read ?? [], "read") ?? null;
@@ -523,7 +543,13 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		fsBytes !== null && freeBefore !== null
 			? Math.max(0, fsBytes - freeBefore)
 			: 0;
-	const holds = readBack === "bad" ? used + verifiedBytes : null;
+	const holds = readBack === "bad" && !ioError ? used + verifiedBytes : null;
+	// a test that did not write everything it meant to, for any reason, is not a whole test
+	const incomplete =
+		stoppedEarly ||
+		stopped === "enospc" ||
+		stopped === "write_error" ||
+		stopped === "io_error";
 	const coversAll =
 		mode === "full" &&
 		!stoppedEarly &&
@@ -536,10 +562,9 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	const driveVerdict = worst(drives.map((d) => d.verdict));
 	if (driveVerdict !== "unknown") verdicts.push(driveVerdict);
 	if (unreadable) verdicts.push("unknown");
-	if (readBack === "bad") verdicts.push("bad");
-	else if (readBack === "ok")
-		verdicts.push(stoppedEarly || stopped === "enospc" ? "warning" : "good");
-	else verdicts.push("unknown"); // skipped, unverified
+	if (ioError || readBack === "bad") verdicts.push("bad");
+	else if (readBack === "ok" && !incomplete) verdicts.push("good");
+	else verdicts.push("unknown"); // skipped, unverified, stopped early, not written whole
 	const verdict = strictWorst(verdicts);
 
 	const worn = drives.find((d) => d.wearPercent !== null)?.wearPercent ?? null;
@@ -547,7 +572,9 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		(d) => d.verdict === "bad" || d.verdict === "warning",
 	);
 	let summary: string;
-	if (readBack === "bad") {
+	if (ioError) {
+		summary = `The drive answered with an input/output error${problem?.text ? ` (${problem.text})` : ""} while the test files were ${stopped === "io_error" ? "written" : "read back"}. Do not trust this disk.`;
+	} else if (readBack === "bad") {
 		const claim = fsBytes !== null ? gib(fsBytes) : "what it claims";
 		summary =
 			holds !== null
@@ -555,6 +582,8 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 				: "Holds less than it claims. Test data came back wrong or missing. Do not trust this disk.";
 	} else if (sick && sick.verdict === "bad") {
 		summary = `${sick.model ?? sick.device}: ${sick.note || "SMART reports a problem."}`;
+	} else if (problem?.kind === "write_error") {
+		summary = `The write test stopped with an error that is not the disk filling up${problem.text ? ` (${problem.text})` : ""}, so it is not complete and nothing is known about whether the disk holds what it claims.${verifiedBytes > 0 ? ` What was written before it (${gib(verifiedBytes)}) read back right.` : ""}`;
 	} else if (readBack === "skipped") {
 		const why =
 			skipReason === "no_openssl"
@@ -563,7 +592,9 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 					? "the free space went before the first test file could be written"
 					: skipReason === "no_room"
 						? "not enough free space"
-						: "it was cancelled or did not finish";
+						: skipReason === "read_error"
+							? `the test files could not be read back${problem?.text ? `: ${problem.text}` : ""}`
+							: "it was cancelled or did not finish";
 		summary =
 			(drives.length > 0
 				? `Health read for ${drives.length === 1 ? "one drive" : `${drives.length} drives`}. `
@@ -572,7 +603,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	} else if (readBack === "unverified") {
 		summary = `${HW_COPY.cacheUnverified}${worn !== null ? ` Wear ${worn} %.` : ""}`;
 	} else if (stopped === "enospc") {
-		summary = `The disk filled up after ${gib(writtenBytes)} of ${gib(plannedBytes)}, so the test is not complete. Something else may have used the space; run it again.`;
+		summary = `The disk filled up after ${gib(writtenBytes)} of ${gib(plannedBytes)}, so the test is not complete and does not show that the disk holds what it claims. Something else may have used the space; run it again. The part that was tested (${gib(verifiedBytes)}) read back right.`;
 	} else if (stoppedEarly) {
 		summary = `The test stopped early (${gib(writtenBytes)} of ${gib(plannedBytes)}) because the free space shrank, so it is not complete and does not show that the disk holds what it claims. The part that was tested (${gib(verifiedBytes)}) read back right.`;
 	} else if (mode === "quick") {
@@ -580,7 +611,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	} else {
 		summary = `Holds what it claims over the free space: ${gib(verifiedBytes)} written and read back right.${worn !== null ? ` Wear ${worn} %.` : ""}`;
 	}
-	if (unreadable && readBack !== "bad")
+	if (unreadable && readBack !== "bad" && !ioError)
 		summary += " The health of a drive could not be read.";
 
 	let note = "";
@@ -602,6 +633,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		verifiedBytes,
 		readBack,
 		skipReason,
+		problem,
 		badAtBytes: badAt,
 		holdsAboutBytes: holds,
 		stoppedEarly,
@@ -627,6 +659,13 @@ export function cpuResult(p: ParsedReport): HwCpuResult | undefined {
 	if (!kv) return undefined;
 	const single = parseSysbench(p.raw.sysbench_single ?? []);
 	const multi = parseSysbench(p.raw.sysbench_multi ?? []);
+	// Both runs must have ended on their own (exit 0) and given a score. A score from a run that was cut off (the owner cancelled,
+	// the kernel killed sysbench) or a report that never says how the run ended is not a whole measurement.
+	const complete =
+		single !== null &&
+		multi !== null &&
+		num(kv.sysbench_single_exit) === 0 &&
+		num(kv.sysbench_multi_exit) === 0;
 	const samples = p.samples;
 	const clocks = samples
 		.filter((s) => s.mhz !== null)
@@ -655,8 +694,13 @@ export function cpuResult(p: ParsedReport): HwCpuResult | undefined {
 		verdict = "unknown";
 		bits.push("The processor test did not give a result.");
 	} else {
-		verdict = throttled || hot ? "warning" : "good";
-		if (single !== null && multi !== null)
+		// slowing down or running hot is a finding that stands even when the run did not end; "good" needs both runs to be whole
+		verdict = throttled || hot ? "warning" : complete ? "good" : "unknown";
+		if (!complete)
+			bits.push(
+				`The processor test did not run to its end (${single === null ? "no result with one thread" : "one thread done"}, ${multi === null ? "no result with all threads" : "all threads done"}${num(kv.sysbench_multi_exit) !== 0 || num(kv.sysbench_single_exit) !== 0 ? ", sysbench did not end normally" : ""}).`,
+			);
+		else if (single !== null && multi !== null)
 			bits.push(
 				`${Math.round(single)} events/s with one thread, ${Math.round(multi)} with all.`,
 			);
@@ -713,14 +757,19 @@ export function networkResult(o: {
 	const down = mbps(o.downBytes, o.downMs);
 	let verdict: HwVerdict;
 	let summary: string;
+	// each direction has to have run for most of its time: a stream that broke after a second says nothing about the link
+	const whole = o.upMs >= o.seconds * 800 && o.downMs >= o.seconds * 800;
 	if (up === null || down === null) {
 		verdict = "unknown";
 		summary = "The network test gave no result.";
+	} else if (!whole) {
+		verdict = "unknown";
+		summary = `The network test was cut short (${Math.round(o.upMs / 1000)} s up, ${Math.round(o.downMs / 1000)} s down of ${o.seconds} s each), so its speed shows nothing.`;
 	} else {
 		const low = Math.min(up, down);
 		const high = Math.max(up, down);
-		verdict =
-			low < 50 ? "bad" : low < 500 || high > low * 2 ? "warning" : "good";
+		// a slow measurement through ssh is not proof that the network card or the cable is wrong: at worst a warning
+		verdict = low < 500 || high > low * 2 ? "warning" : "good";
 		summary = `${Math.round(up)} Mbit/s to ${o.peer}, ${Math.round(down)} Mbit/s back, through ssh.`;
 		if (low < 500 && low >= 50) summary += " Below what a gigabit link gives.";
 		else if (low < 50) summary += " Very slow.";

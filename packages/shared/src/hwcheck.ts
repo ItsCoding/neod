@@ -211,7 +211,19 @@ export const HwDiskResult = z.strictObject({
 	readBack: z.enum(["ok", "bad", "unverified", "skipped"]),
 	/** Why the write test did not run (`readBack` is `skipped`); null when it ran or when the reason is not known. */
 	skipReason: z
-		.enum(["no_room", "no_openssl", "nothing_written"])
+		.enum(["no_room", "no_openssl", "nothing_written", "read_error"])
+		.nullable()
+		.default(null),
+	/**
+	 * What went wrong with a write or a read, in the tool's words. `io_error`: the drive itself answered with an input/output error
+	 * (a finding: the verdict is bad). `write_error` and `read_error`: an error the test cannot explain (not the disk filling up, which
+	 * is `stoppedEarly`); the verdict is unknown, because nothing shows that the hardware is wrong.
+	 */
+	problem: z
+		.strictObject({
+			kind: z.enum(["io_error", "write_error", "read_error"]),
+			text: z.string().max(200),
+		})
 		.nullable()
 		.default(null),
 	/** Where in the test files the first wrong or missing block was (bytes from the start of the first file). */

@@ -143,7 +143,9 @@ export function createMockHwcheck(
 				"@@ kv cpu_threads=8",
 				"@@ kv cpu_cores=4",
 				block("raw", "sysbench_single", "    events per second:  1180.40"),
+				"@@ kv sysbench_single_exit=0",
 				block("raw", "sysbench_multi", "    events per second:  4410.75"),
+				"@@ kv sysbench_multi_exit=0",
 				...Array.from({ length: 30 }, (_, i) => {
 					const mhz = slow && i >= 10 ? 2400 : 4200;
 					const temp = slow && i >= 10 ? 93000 : 68000;

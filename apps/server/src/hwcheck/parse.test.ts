@@ -76,7 +76,13 @@ function diskReport(o: {
 	planned?: number;
 	written?: number;
 	verified?: number;
-	readback?: "ok" | "bad" | "none" | "missing";
+	readback?: "ok" | "bad" | "none" | "missing" | "error";
+	/** What kind of wrong the first bad file was (the script's `disk_bad_kind`). */
+	badKind?: "mismatch" | "short" | "io_error";
+	/** dd's words when the write failed, and when a read failed. */
+	writeError?: string;
+	readError?: string;
+	firstBadDd?: string;
 	/** What the script says of where the read back came from (default: from the disk). */
 	cache?: "verified" | "unverified" | "missing";
 	badAt?: number;
@@ -103,6 +109,7 @@ function diskReport(o: {
 					"@@ kv disk_direct=1",
 					`@@ kv disk_written_mib=${written}`,
 					`@@ kv disk_stopped=${o.stopped ?? "none"}`,
+					...(o.writeError ? [`@@ kv disk_write_error=${o.writeError}`] : []),
 					...(o.files ?? []),
 					`@@ kv disk_verified_mib=${o.verified ?? written}`,
 					...(o.cache === "missing"
@@ -112,7 +119,16 @@ function diskReport(o: {
 						? []
 						: [`@@ kv disk_readback=${o.readback ?? "ok"}`]),
 					...(o.readback === "bad"
-						? [`@@ kv disk_bad_at=${o.badAt ?? 0}`]
+						? [
+								`@@ kv disk_bad_at=${o.badAt ?? 0}`,
+								...(o.badKind ? [`@@ kv disk_bad_kind=${o.badKind}`] : []),
+								...(o.firstBadDd
+									? [`@@ kv disk_first_bad_dd=${o.firstBadDd}`]
+									: []),
+							]
+						: []),
+					...(o.readback === "error"
+						? [`@@ kv disk_read_error=${o.readError ?? "dd failed"}`]
 						: []),
 					...(o.fio === false
 						? ["@@ kv fio=missing"]
@@ -139,6 +155,9 @@ function cpuReport(o: {
 	samples?: Array<[number | "-", number | "-"]>;
 	throttleBefore?: string;
 	throttleAfter?: string;
+	/** How sysbench ended: 0 by default; `missing` leaves the line out (an older script or a cut report). */
+	singleExit?: number | "missing";
+	multiExit?: number | "missing";
 }): string {
 	const events = (n: number) =>
 		`CPU speed:\n    events per second:  ${n.toFixed(2)}\n\nGeneral statistics:\n    total time:  10.0s`;
@@ -148,7 +167,13 @@ function cpuReport(o: {
 		"@@ kv cpu_threads=8",
 		"@@ kv cpu_cores=4",
 		block("raw", "sysbench_single", events(o.single ?? 1100)),
+		...(o.singleExit === "missing"
+			? []
+			: [`@@ kv sysbench_single_exit=${o.singleExit ?? 0}`]),
 		block("raw", "sysbench_multi", events(o.multi ?? 4300)),
+		...(o.multiExit === "missing"
+			? []
+			: [`@@ kv sysbench_multi_exit=${o.multiExit ?? 0}`]),
 		...(o.samples ?? []).map(
 			([mhz, temp], i) => `@@ sample t=${i + 1} mhz=${mhz} temp_mc=${temp}`,
 		),
@@ -520,7 +545,7 @@ describe("disk", () => {
 		expect(none?.drives).toEqual([]);
 	});
 
-	test("a disk that filled up while writing is a warning with an honest sentence", () => {
+	test("a disk that filled up while writing is unknown, not a finding, with an honest sentence", () => {
 		const r = diskResult(
 			parseReport(
 				wrap(
@@ -533,9 +558,12 @@ describe("disk", () => {
 				),
 			),
 		);
-		expect(r?.verdict).toBe("warning");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.readBack).toBe("ok");
 		expect(r?.stoppedEarly).toBe(true);
+		expect(r?.problem).toBeNull();
 		expect(r?.summary).toContain("filled up");
+		expect(r?.summary).not.toMatch(/do not trust/i);
 		expect(r?.coversAllFreeSpace).toBe(false);
 	});
 
@@ -554,7 +582,7 @@ describe("disk", () => {
 			),
 		);
 		// stopped early is never good, and a full test that stopped early never says the disk holds what it claims
-		expect(r?.verdict).toBe("warning");
+		expect(r?.verdict).toBe("unknown");
 		expect(r?.stoppedEarly).toBe(true);
 		expect(r?.coversAllFreeSpace).toBe(false);
 		expect(r?.summary).toContain("stopped early");
@@ -851,7 +879,7 @@ describe("network", () => {
 		expect(r.summary).toContain("through ssh");
 		expect(r.note).toContain("ssh");
 	});
-	test("a slow link warns, a very slow one is bad, a lopsided one warns", () => {
+	test("a slow link warns, a very slow one warns too, a lopsided one warns", () => {
 		expect(
 			networkResult({
 				...base,
@@ -869,7 +897,7 @@ describe("network", () => {
 				downBytes: 10_000_000,
 				downMs: 10_000,
 			}).verdict,
-		).toBe("bad");
+		).toBe("warning");
 		expect(
 			networkResult({
 				...base,
@@ -922,5 +950,177 @@ describe("buildResult", () => {
 		);
 		expect(r?.summary).toContain("24 GB");
 		expect(24 * GiB).toBe(r?.testedBytes);
+	});
+});
+
+// ---- the two rules of the verdicts: "good" only with complete evidence, "bad" only when the hardware itself was shown wrong ----
+
+describe("processor: good needs both runs to have ended properly", () => {
+	const verdictOf = (o: Parameters<typeof cpuReport>[0]) =>
+		cpuResult(
+			parseReport(wrap(cpuReport({ samples: flat(30, 3400, 62000), ...o }))),
+		);
+
+	test("a run that was cut off (one score, the other missing) is unknown", () => {
+		const text = cpuReport({
+			samples: flat(30, 3400, 62000),
+			multiExit: 143,
+		}).replace(
+			/(@@ begin raw sysbench_multi\n)[\s\S]*?(@@ end raw sysbench_multi)/,
+			"$1| partial\n$2",
+		);
+		const r = cpuResult(parseReport(wrap(text)));
+		expect(r?.singleScore).toBe(1100);
+		expect(r?.multiScore).toBeNull();
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).toContain("did not run to its end");
+	});
+
+	test("two scores but a sysbench that was killed (exit 137) is unknown", () => {
+		expect(verdictOf({ multiExit: 137 })?.verdict).toBe("unknown");
+		expect(verdictOf({ singleExit: 1 })?.verdict).toBe("unknown");
+	});
+
+	test("a report that does not say how sysbench ended is not a whole measurement", () => {
+		expect(verdictOf({ singleExit: "missing" })?.verdict).toBe("unknown");
+		expect(verdictOf({ multiExit: "missing" })?.verdict).toBe("unknown");
+	});
+
+	test("both runs ended with exit 0 and scores: good, as before", () => {
+		expect(verdictOf({})?.verdict).toBe("good");
+	});
+
+	test("throttling is still a finding when the run did not end: a warning, not unknown", () => {
+		const r = verdictOf({
+			multiExit: 143,
+			throttleBefore: "4 10",
+			throttleAfter: "4 25",
+		});
+		expect(r?.verdict).toBe("warning");
+	});
+});
+
+describe("memory: only memtester's own fault codes are a finding", () => {
+	test("a signal or a shell code (crash, abort, SIGTERM) is unknown, not bad", () => {
+		for (const exit of [8, 128, 130, 134, 139, 143]) {
+			const r = memoryResult(parseReport(wrap(memoryReport({ exit }))));
+			expect(r?.verdict, String(exit)).toBe("unknown");
+		}
+	});
+
+	test("the fault codes 2, 3, 4, 6 and 7 are bad", () => {
+		for (const exit of [2, 3, 4, 6, 7]) {
+			const r = memoryResult(parseReport(wrap(memoryReport({ exit }))));
+			expect(r?.verdict, String(exit)).toBe("bad");
+		}
+	});
+});
+
+describe("disk: what a failed write or read says", () => {
+	const smart = [fixture("smart-sata-healthy.json")];
+	const disk = (o: Parameters<typeof diskReport>[0]) =>
+		diskResult(parseReport(wrap(diskReport({ smart, ...o }))));
+
+	test("a write that failed for another reason than a full disk is unknown, and keeps the tool's words", () => {
+		const r = disk({
+			planned: 10240,
+			written: 3072,
+			stopped: "write_error",
+			writeError:
+				"dd error writing /var/lib/neo-hwcheck/files/f3 Read-only file system",
+		});
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.problem).toEqual({
+			kind: "write_error",
+			text: "dd error writing /var/lib/neo-hwcheck/files/f3 Read-only file system",
+		});
+		expect(r?.summary).toContain("Read-only file system");
+		expect(r?.summary).toContain("not the disk filling up");
+		expect(r?.summary).not.toMatch(/do not trust/i);
+	});
+
+	test("an input/output error while writing is the drive speaking: bad, shown as such", () => {
+		const r = disk({
+			planned: 10240,
+			written: 3072,
+			stopped: "io_error",
+			writeError: "dd error writing f3 Input/output error",
+		});
+		expect(r?.verdict).toBe("bad");
+		expect(r?.problem?.kind).toBe("io_error");
+		expect(r?.summary).toContain("input/output error");
+		expect(r?.summary).toContain("Do not trust this disk");
+		// it says nothing false about how much the disk holds
+		expect(r?.holdsAboutBytes).toBeNull();
+	});
+
+	test("an input/output error while reading back is bad as well, and not 'holds less than it claims'", () => {
+		const r = disk({
+			readback: "bad",
+			badKind: "io_error",
+			firstBadDd: "dd error reading f2 Input/output error",
+			verified: 2048,
+			written: 6144,
+			planned: 6144,
+		});
+		expect(r?.verdict).toBe("bad");
+		expect(r?.problem).toEqual({
+			kind: "io_error",
+			text: "dd error reading f2 Input/output error",
+		});
+		expect(r?.summary).toContain("input/output error");
+		expect(r?.summary).not.toContain("Holds less than it claims");
+	});
+
+	test("a wrong block is still 'holds less than it claims' (bad)", () => {
+		const r = disk({ readback: "bad", badKind: "mismatch", verified: 2048 });
+		expect(r?.verdict).toBe("bad");
+		expect(r?.problem).toBeNull();
+		expect(r?.summary).toContain("Holds less than it claims");
+	});
+
+	test("a read that failed for another reason says nothing about the disk: unknown with the reason", () => {
+		const r = disk({
+			readback: "error",
+			readError: "dd failed to open f0 Invalid argument",
+			verified: 0,
+		});
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.readBack).toBe("skipped");
+		expect(r?.skipReason).toBe("read_error");
+		expect(r?.problem?.kind).toBe("read_error");
+		expect(r?.summary).toContain("Invalid argument");
+	});
+
+	test("the verdicts stay inside the schema", () => {
+		const r = disk({ stopped: "io_error", writeError: "x", written: 1024 });
+		expect(HwResult.safeParse({ disk: r }).success).toBe(true);
+	});
+});
+
+describe("network: slow is not wrong hardware, and a cut stream shows nothing", () => {
+	const base = { peer: "box-2", seconds: 10 };
+	test("a very slow link is a warning, never bad", () => {
+		const r = networkResult({
+			...base,
+			upBytes: 10_000_000,
+			upMs: 10_000,
+			downBytes: 10_000_000,
+			downMs: 10_000,
+		});
+		expect(r.verdict).toBe("warning");
+		expect(r.summary).toContain("Very slow");
+	});
+
+	test("a stream that broke after a second is unknown, even when it looked fast", () => {
+		const r = networkResult({
+			...base,
+			upBytes: 120_000_000,
+			upMs: 1_000,
+			downBytes: 1_000_000_000,
+			downMs: 10_000,
+		});
+		expect(r.verdict).toBe("unknown");
+		expect(r.summary).toContain("cut short");
 	});
 });
