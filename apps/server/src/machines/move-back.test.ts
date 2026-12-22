@@ -1,0 +1,250 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { NeoError } from "@neo/shared";
+import { afterEach, describe, expect, test } from "vitest";
+import { finished } from "../backups/test-rig.js";
+import { MoveRecovery } from "./move-recovery.js";
+import { type MoveRig, MV, moveRig, NVRAM, TPM } from "./move-rig.js";
+import { envFor, startOriginalDelete } from "./move-start.js";
+
+// Going back, deleting the original, and what protects the original while it is kept (second box, phase 2, milestone 3).
+
+let m: MoveRig;
+afterEach(() => m.dispose());
+
+const DISK = `${MV}-disk0.qcow2`;
+const names = async (vm: MoveRig["src"]) =>
+	(await vm.volumes("neo-vms")).map((v) => v.name);
+const moved = async (running = false) => {
+	m = await moveRig({ running });
+	const view = await finished(m.rig.jobs, (await m.move()).jobId);
+	expect(view.state, view.message).toBe("succeeded");
+};
+const recovery = () =>
+	new MoveRecovery({
+		originals: m.rig.machines.originals,
+		activeJobs: () => [],
+		env: (row) => envFor(m.startDeps, row),
+		watch: () => () => {},
+		log: () => {},
+	});
+const never = () => new Promise<void>(() => {});
+function at(vm: object, method: string, hook: () => void | Promise<void>) {
+	const target = vm as Record<string, (...a: unknown[]) => Promise<unknown>>;
+	const real = target[method]?.bind(vm) as (
+		...a: unknown[]
+	) => Promise<unknown>;
+	let hit = false;
+	target[method] = async (...args: unknown[]) => {
+		if (!hit) {
+			hit = true;
+			await hook();
+		}
+		return real(...args);
+	};
+}
+
+describe("going back", () => {
+	test("the original is defined again with its UUID and MAC, the copy and its disks are gone, the firmware of the original was never touched", async () => {
+		await moved();
+		const mac = (await m.dst.get(MV))?.nics.map((n) => n.mac);
+		const view = await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid, state: "stopped" });
+		expect((await m.src.get(MV))?.nics.map((n) => n.mac)).toEqual(mac);
+		expect(await m.dst.get(MV)).toBeNull();
+		expect(await names(m.dst)).toEqual([]);
+		expect(await names(m.src)).toContain(DISK);
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(m.srcHelper.state.get(m.uuid)).toMatchObject({
+			nvram: NVRAM,
+			tpm: TPM,
+		});
+	});
+
+	test("a machine that ran is shut down on the target the normal way and started again on its first box", async () => {
+		await moved(true);
+		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+		const view = await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+		expect(await m.dst.get(MV)).toBeNull();
+	});
+
+	test("an original whose disk is gone cannot be gone back to: nothing is deleted on the target", async () => {
+		await moved();
+		await m.src.deleteVolume("neo-vms", DISK);
+		const view = await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/not on .* any more/);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(await names(m.dst)).toContain(DISK);
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
+	});
+
+	test("a machine on the target that does not shut down keeps running and the move stays as it was", async () => {
+		await moved(true);
+		const real = m.dst.power.bind(m.dst);
+		m.dst.power = async (name, action) =>
+			action === "shutdown" ? undefined : real(name, action);
+		const view = await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(view.state).toBe("failed");
+		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+		expect(await m.src.get(MV)).toBeNull();
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
+	});
+
+	test("a panel that dies after the copy was deleted: the recovery defines the original again", async () => {
+		await moved();
+		at(m.src, "defineXml", never);
+		await m.moveBack();
+		await new Promise((r) => setTimeout(r, 150));
+		// the copy is gone and the original is not defined yet: the row says where it stood
+		expect(await m.dst.get(MV)).toBeNull();
+		expect(await m.src.get(MV)).toBeNull();
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "going-back",
+		});
+		await recovery().sweep();
+		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+	});
+
+	test("a move to the other box can be asked again after going back", async () => {
+		await moved();
+		await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+});
+
+describe("the original while it is kept", () => {
+	test("its name and its UUID are taken: nothing on box 1 can be created under them", async () => {
+		await moved();
+		expect(m.rig.machines.isReserved(MV)).toBe(true);
+		expect(m.rig.machines.originals.uuidReserved(m.uuid)).toBe(true);
+	});
+
+	test("deleting the machine on the other box does not delete the original", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		expect(await names(m.src)).toContain(DISK);
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
+	});
+
+	test("the firmware state of the original stays where it was", async () => {
+		await moved();
+		expect(m.srcHelper.state.get(m.uuid)).toMatchObject({
+			nvram: NVRAM,
+			tpm: TPM,
+		});
+	});
+});
+
+describe("deleting the original", () => {
+	test("its disks go, the machine on the other box stays, the name is free again", async () => {
+		await moved();
+		await startOriginalDelete(m.startDeps, { uuid: m.uuid });
+		expect(await names(m.src)).toEqual([]);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(m.rig.machines.isReserved(MV)).toBe(false);
+	});
+
+	test("a disk that a machine uses is never deleted", async () => {
+		await moved();
+		m.src.volumeHolders = async () => ["another-machine"];
+		await expect(
+			startOriginalDelete(m.startDeps, { uuid: m.uuid }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(await names(m.src)).toContain(DISK);
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
+	});
+
+	test("a machine of that name defined on box 1 again makes it no original: nothing is deleted", async () => {
+		await moved();
+		const row = m.rig.machines.originals.get(m.uuid);
+		await m.src.defineXml(row?.xml as string, "create");
+		await expect(
+			startOriginalDelete(m.startDeps, { uuid: m.uuid }),
+		).rejects.toBeInstanceOf(NeoError);
+		expect(await names(m.src)).toContain(DISK);
+	});
+
+	test("an original of a move that is not finished is not deleted", async () => {
+		m = await moveRig();
+		m.rig.machines.originals.begin({
+			uuid: m.uuid,
+			name: MV,
+			fromBox: m.srcBox,
+			toBox: m.dstBox,
+			xml: "",
+			volumes: [],
+			bytes: 0,
+			jobId: null,
+			startAfter: false,
+			autostart: false,
+		});
+		await expect(
+			startOriginalDelete(m.startDeps, { uuid: m.uuid }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(await names(m.src)).toContain(DISK);
+	});
+
+	test("a panel that dies half way: the recovery deletes the rest, and only the disks of the original", async () => {
+		await moved();
+		at(m.src, "deleteVolume", never);
+		void startOriginalDelete(m.startDeps, { uuid: m.uuid });
+		await new Promise((r) => setTimeout(r, 100));
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "deleting",
+		});
+		await recovery().sweep();
+		expect(await names(m.src)).toEqual([]);
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(await names(m.dst)).toContain(DISK);
+	});
+});
+
+describe("secrets stay out of the folders of the job", () => {
+	test("the firmware state of a machine is never written to the job folder, whatever way the move ends", async () => {
+		for (const fail of [false, true]) {
+			m = await moveRig();
+			if (fail) {
+				m.dst.defineXml = async () => {
+					throw new NeoError("INTERNAL", "boom");
+				};
+			}
+			const job = await m.move();
+			await finished(m.rig.jobs, job.jobId);
+			const dir = m.rig.jobs.dirOf(job.jobId);
+			const walk = (d: string): string[] =>
+				readdirSync(d).flatMap((f) =>
+					statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)],
+				);
+			let files: string[] = [];
+			try {
+				files = walk(dir);
+			} catch {
+				// no folder: nothing was written
+			}
+			for (const f of files) {
+				const text = readFileSync(f, "utf8");
+				expect(text).not.toContain(NVRAM);
+				expect(text).not.toContain(TPM[0]?.data ?? "never");
+			}
+			await m.dispose();
+		}
+		m = await moveRig();
+	});
+});
