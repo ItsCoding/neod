@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { confirmWithPassword, firstRunSetup } from "../fixtures/session.ts";
@@ -36,6 +37,21 @@ writeFileSync(
 	"stand-in for the packed release",
 );
 test.afterAll(() => rmSync(PACKAGES, { recursive: true, force: true }));
+
+/** How many machines the panel lists on a box other than this server (what the Machines app shows, from `machines.list`). */
+async function machinesOnOtherBoxes(page: Page): Promise<number> {
+	return await page.evaluate(async () => {
+		const response = await fetch(
+			`/trpc/machines.list?batch=1&input=${encodeURIComponent(JSON.stringify({ 0: {} }))}`,
+		);
+		const body = (await response.json()) as {
+			result: { data: { box?: string }[] };
+		}[];
+		return (body[0]?.result.data ?? []).filter(
+			(m) => m.box !== undefined && m.box !== "local",
+		).length;
+	});
+}
 
 test.describe("with a box added", () => {
 	test.use({
@@ -132,14 +148,22 @@ test.describe("with a box added", () => {
 		await box.getByRole("button", { name: "Remove" }).click();
 		const remove = page.getByRole("dialog", { name: "Remove box-2?" });
 		await expect(remove).toBeVisible();
+		// the panel lists the machines of box-2 (however many the mock box has), so it asks to forget them first; they keep running there
+		await expect.poll(() => machinesOnOtherBoxes(page)).toBeGreaterThan(0);
+		const listed = await machinesOnOtherBoxes(page);
 		await remove.getByRole("button", { name: "Remove box-2" }).click();
 		await confirmWithPassword(page);
-		// the panel lists the machines of box-2, so it asks to forget them first; they keep running there
-		await expect(remove.getByText(/still lists 3 machines/)).toBeVisible();
+		await expect(
+			remove.getByText(
+				`still lists ${listed} ${listed === 1 ? "machine" : "machines"} on box-2`,
+			),
+		).toBeVisible();
 		await remove.getByRole("checkbox", { name: /Forget them/ }).check();
 		await remove.getByRole("button", { name: "Remove box-2" }).click();
 		await confirmWithPassword(page);
 		await expect(page.getByText(/box-2 was removed/)).toBeVisible();
+		// forgotten: the panel no longer lists a machine of another box
+		await expect.poll(() => machinesOnOtherBoxes(page)).toBe(0);
 
 		await expect(settings.getByRole("article", { name: "box-2" })).toHaveCount(
 			0,
