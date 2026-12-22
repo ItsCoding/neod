@@ -7,6 +7,7 @@ import {
 	container,
 	ok,
 	releaseTarball,
+	removeGateway,
 	removeNeo,
 	root,
 	run,
@@ -177,6 +178,9 @@ describe.skipIf(skipRealHost)("the terminal on box 2", () => {
 		startSecond();
 		ok(["mkdir", "-p", `${remote}/a`]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
+		// a gateway or cloudflared that an earlier file of the shard left installed (the uninstaller keeps them by design) fails the
+		// verify.sh of a panel installed without them
+		removeGateway();
 		for (const [file, to] of [
 			["terminal-ws-client.mjs", CLIENT],
 			["box-terminal-key.mjs", KEY_SCRIPT],
@@ -315,7 +319,8 @@ describe.skipIf(skipRealHost)("the terminal on box 2", () => {
 	it("the session survives a dropped socket and a restart of sshd, and a new socket repaints it", async () => {
 		const dropped = connect(
 			sessionId,
-			[{ send: "echo before-drop\r" }, { expect: "before-drop" }],
+			// the sum is what proves the line ran in the shell on box 2: the typed text alone also comes back as the local echo of the pty
+			[{ send: "echo before-drop-$((20+22))\r" }, { expect: "before-drop-42" }],
 			"terminate",
 		);
 		expect(dropped.expected).toEqual([true]);
@@ -330,11 +335,19 @@ describe.skipIf(skipRealHost)("the terminal on box 2", () => {
 			120_000,
 		);
 		const again = connect(sessionId, [
-			{ expect: "before-drop" },
+			{ expect: "before-drop-42" },
 			{ send: "echo after-restart-$((1+1))\r" },
 			{ expect: "after-restart-2" },
 		]);
-		expect(again.expected).toEqual([true, true]);
+		expect(
+			again.expected,
+			JSON.stringify({
+				opened: again.opened,
+				closeCode: again.closeCode,
+				hello: again.hello,
+				text: again.text.slice(-1500),
+			}),
+		).toEqual([true, true]);
 		expect(sessions().find((s) => s.id === sessionId)?.state).toBe("running");
 	}, 300_000);
 

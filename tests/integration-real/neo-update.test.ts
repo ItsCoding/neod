@@ -137,6 +137,21 @@ describe.skipIf(skipRealHost)(
 		const mainPid = () => unitPid("neo.service");
 		const survivorPid = () => unitPid(SURVIVOR);
 		const exists = (path: string) => run(["test", "-e", path]).status === 0;
+		/**
+		 * The run writes its status file before it clears the unpacked release (`update_clear_staged`, a whole tree) and ends its
+		 * unit: on a slow disk a poll that sees the end in the status can still find `staged/` and a unit that is running, and
+		 * the helper then refuses the next run with "An update is already running". Waits for the unit to be gone.
+		 */
+		const unitGone = () =>
+			waitFor(
+				"neo-update.service to end",
+				() =>
+					!["active", "activating", "deactivating"].includes(
+						run(["systemctl", "is-active", "neo-update.service"]).out.trim(),
+					),
+				5 * 60_000,
+				1000,
+			);
 		const highest = () =>
 			(
 				JSON.parse(sh(`cat ${ROOT}/highest.json`)) as {
@@ -284,7 +299,7 @@ describe.skipIf(skipRealHost)(
 		async function finishRun(start: () => Run, minutes = 12): Promise<Run> {
 			const started = start();
 			expect(["preparing", "running"]).toContain(started.state);
-			return waitFor(
+			const last = await waitFor(
 				`run ${started.id} to end`,
 				() => {
 					const s = tryState();
@@ -293,6 +308,8 @@ describe.skipIf(skipRealHost)(
 				minutes * 60_000,
 				2000,
 			);
+			await unitGone();
+			return last;
 		}
 		const update = (v: string, minutes?: number) =>
 			finishRun(
@@ -643,6 +660,7 @@ describe.skipIf(skipRealHost)(
 					120_000,
 					2000,
 				);
+				await unitGone();
 				expect(statusFile()).toMatchObject({ kind: "rollback" });
 				expect(current()).toBe(`releases/${v1}`);
 				expect(survivorPid()).toBe(survivor);

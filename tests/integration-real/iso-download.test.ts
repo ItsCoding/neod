@@ -114,7 +114,11 @@ describe.skipIf(skipRealHost)(
 					);
 				}
 			}
-			expect(host.api.query<unknown[]>("jobs.list", {})).toHaveLength(0);
+			// Only download jobs: the app store starts its own catalog.refresh job after an install.
+			const jobs = host.api.query<unknown[]>("jobs.list", {
+				kind: "iso.download",
+			});
+			expect(jobs, JSON.stringify(jobs)).toHaveLength(0);
 			expect(volumes()).not.toContain("own.iso");
 		});
 

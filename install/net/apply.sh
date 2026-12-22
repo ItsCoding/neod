@@ -66,10 +66,26 @@ networkmanager)
 		read -ra args <<<"$line"
 		nmcli --wait 45 "${args[@]}"
 	done <"$new"
+	# `connection up` returns while br0 still goes through its IP configuration ("activating"): the bridge is not up until
+	# NetworkManager says so for br0 and for its port. Bounded like the ifupdown wait: a bridge that does not get there
+	# ends in the rollback (the timer's rollback may come first, then there is nothing left to wait for).
+	nm_connected() { [[ "$(nmcli -t -g GENERAL.STATE device show "$1" 2>/dev/null)" == 100* ]]; }
+	net_wait=0
+	while ! { nm_connected br0 && nm_connected "$NIC"; }; do
+		[ ! -e "$backup/rolled-back" ] || exit 1
+		if [ "$net_wait" -ge 40 ]; then
+			echo "neo-net: br0 and its port are not connected in NetworkManager 40 s after the last step" >&2
+			on_error
+		fi
+		net_wait=$((net_wait + 1))
+		sleep 1
+	done
 	;;
 *)
 	echo "unknown stack: $stack" >&2
 	exit 2
 	;;
 esac
+# What the installer and neo-net-confirm wait for: only now is br0 up, and only now may the owner be asked to confirm it.
+touch "$backup/applied"
 echo "neo-net: bridge br0 is up; waiting for neo-net-confirm"

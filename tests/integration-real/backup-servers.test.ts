@@ -123,7 +123,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		const finish = (jobId: string, minutes = 10) =>
 			host.api.job(jobId, minutes * MINUTES);
 		const points = (id: string) =>
-			host.api.query<PointView[]>("backups.items.points", { id });
+			host.api.queryOnShare<PointView[]>("backups.items.points", { id });
 		const backup = async (id: string) => {
 			const started = host.api.do<{ jobId: string }>("backups.items.runNow", {
 				id,
@@ -411,7 +411,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(made.state, made.message).toBe("succeeded");
 			const pointId = points(files.item)[0]?.pointId ?? "";
 			const browse = (path: string) =>
-				host.api.query<Listing>("backups.items.browse", {
+				host.api.queryOnShare<Listing>("backups.items.browse", {
 					id: files.item,
 					pointId,
 					path,

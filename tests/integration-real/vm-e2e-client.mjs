@@ -118,6 +118,8 @@ function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
 		process.exit(code);
 	};
 	ws.addEventListener("error", () => fail("websocket error"));
+	// A server that ends the subscription ends this client too, so a test can see that the watch is gone.
+	ws.addEventListener("close", () => fail("websocket closed by the server"));
 	ws.addEventListener("open", () =>
 		ws.send(
 			JSON.stringify({
@@ -128,7 +130,14 @@ function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
 		),
 	);
 	ws.addEventListener("message", (message) => {
-		const reply = JSON.parse(String(message.data));
+		const text = String(message.data);
+		// The server's keep-alive (app.ts: pings every 30 s, closes a socket that does not answer within 5 s) as tRPC's own client
+		// answers it. Without this the client threw on "PING" and the watch was dead after 30 s, whatever happened to the server.
+		if (text === "PING") {
+			ws.send("PONG");
+			return;
+		}
+		const reply = JSON.parse(text);
 		if (reply.error) fail(JSON.stringify(reply.error));
 		const event = reply.result?.data;
 		if (event !== undefined) onEvent(event, close);

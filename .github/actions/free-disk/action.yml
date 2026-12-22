@@ -1,0 +1,16 @@
+# Frees disk on a hosted runner (the release build and the dev target each take several GB) by removing toolchains that
+# these jobs never use. Best effort: a folder that is not there (the arm64 images have fewer) is skipped. Prints the free
+# space before and after.
+
+name: Free disk space
+description: Removes unused preinstalled toolchains from a hosted runner
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        df -h / | tail -n 1
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost || true
+        sudo docker image prune --all --force >/dev/null 2>&1 || true
+        df -h / | tail -n 1

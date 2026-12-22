@@ -90,6 +90,14 @@ async function until(what: string, probe: () => boolean, timeoutMs: number) {
 	}
 }
 
+/**
+ * Waits for the installer's own word that br0 is up (the apply unit has finished and, on NetworkManager, br0 and its port are
+ * connected). The framed message with `sudo neo-net-confirm` comes earlier, while the change is still being made, and the
+ * bridge device exists long before it is up: neither says that the state can be read.
+ */
+const bridgeIsUp = (job: { output(): string }) =>
+	until("br0 to be up", () => job.output().includes("br0 is up;"), 20 * 60_000);
+
 const exists = (path: string) => run(["test", "-e", path]).status === 0;
 const addrOf = (nic: string) =>
 	run(["ip", "-4", "-o", "addr", "show", "dev", nic]).out;
@@ -316,16 +324,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		async () => {
 			const before = sh(`cat ${INTERFACES}`);
 			const job = installNetBackground("--nic", NIC, "--confirm-seconds", "60");
-			await until(
-				"br0",
-				() => exists("/sys/class/net/br0/bridge"),
-				20 * 60_000,
-			);
-			await until(
-				"the prompt",
-				() => job.output().includes("neo-net-confirm"),
-				30_000,
-			);
+			await bridgeIsUp(job);
 			expect(sh(`cat ${INTERFACES}`)).not.toBe(before);
 			expect(exists("/var/lib/neo-net/pending")).toBe(true);
 			expect(
@@ -363,19 +362,17 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		"a re-run while a change waits for confirmation does not finish; a confirmed change keeps br0",
 		async () => {
 			const mac = sh(`cat /sys/class/net/${NIC}/address`).trim();
-			const job = installNetBackground("--nic", NIC, "--confirm-seconds", "90");
-			await until(
-				"br0",
-				() => exists("/sys/class/net/br0/bridge"),
-				20 * 60_000,
+			// The window must outlast the full verify.sh below (about a minute and a half on a 4-core runner, 90 s here
+			// was over before the confirmation and the change was rolled back); the test confirms, so it never runs out.
+			const job = installNetBackground(
+				"--nic",
+				NIC,
+				"--confirm-seconds",
+				"300",
 			);
-			await until(
-				"the prompt",
-				() => job.output().includes("neo-net-confirm"),
-				30_000,
-			);
+			await bridgeIsUp(job);
 			// The owner re-runs the installer instead of confirming: it reports the pending state, changes nothing.
-			const again = installNet("--nic", NIC, "--confirm-seconds", "90");
+			const again = installNet("--nic", NIC, "--confirm-seconds", "300");
 			expect(again.status, again.out).not.toBe(0);
 			expect(again.err).toMatch(
 				/a bridge change is waiting for confirmation \(\d+ s left/,
@@ -423,6 +420,30 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		expect(r.status).toBe(1);
 		expect(r.err).toContain("no bridge change is waiting for confirmation");
 	});
+
+	it("neo-net-confirm waits for a change that is still being applied, and confirms once it is", () => {
+		const fake = "/var/lib/neo-net/backup-fake";
+		sh(
+			`rm -rf /run/neo-net ${fake}; install -d -m 0700 ${fake}; printf '%s\\n%s\\n' ${fake} $(($(date +%s) + 120)) > /var/lib/neo-net/pending`,
+		);
+		try {
+			// What apply.sh is while br0 is not up yet: the unit runs, the `applied` marker is not there.
+			sh(
+				`systemd-run --quiet --unit=neo-net-apply --collect bash -c 'sleep 5; touch ${fake}/applied'`,
+			);
+			const started = Date.now();
+			const r = run(["/usr/local/sbin/neo-net-confirm"]);
+			expect(r.status, r.err).toBe(0);
+			expect(r.out.trim()).toBe("confirmed");
+			// Not at once: it waited for the unit.
+			expect(Date.now() - started).toBeGreaterThan(3000);
+			expect(exists(`${fake}/applied`)).toBe(true);
+		} finally {
+			sh(
+				`systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
+			);
+		}
+	}, 60_000);
 
 	it(
 		"a second run leaves an existing br0 alone",
@@ -500,6 +521,17 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 			"-c",
 			"systemctl stop neo-net-rollback.timer neo-net-apply.service; rm -rf /var/lib/neo-net /run/neo-net",
 		]);
+
+	/**
+	 * Ends a case that started the installer, passed or failed: waits for the installer to finish (it ends by itself at the
+	 * end of its window), then puts the state and the profile back. A case that failed halfway must not leave br0 or a running
+	 * installer to the next one: that one would then report "br0 exists; left alone" and never print its prompt.
+	 */
+	const settle = async (job: { done: Promise<unknown> }) => {
+		await job.done;
+		cleanState();
+		await resetProfile();
+	};
 
 	beforeAll(async () => {
 		work = mkdtempSync(join(tmpdir(), "neo-nm-test-"));
@@ -579,22 +611,26 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 					],
 				},
 			];
-			for (const c of cases) {
-				sh(c.setup);
-				sh(`nmcli connection up ${NM_PROFILE}`);
-				await waitForProfile();
-				const r = installNet("--nic", NM_NIC, "--confirm-seconds", "20");
-				expect(r.status, c.setup).not.toBe(0);
-				expect(r.err, c.setup).toMatch(/unsupported network setup for /);
-				for (const text of c.expect) expect(r.err, c.setup).toContain(text);
-				expect(r.err).toContain("--skip-bridge");
-				// Nothing was touched: no bridge, the profile still on, still autoconnecting, no pending marker.
-				expect(exists("/sys/class/net/br0")).toBe(false);
-				expect(nmValue("connection.autoconnect")).toBe("yes");
-				expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
-				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+			try {
+				for (const c of cases) {
+					sh(c.setup);
+					sh(`nmcli connection up ${NM_PROFILE}`);
+					await waitForProfile();
+					const r = installNet("--nic", NM_NIC, "--confirm-seconds", "20");
+					expect(r.status, c.setup).not.toBe(0);
+					expect(r.err, c.setup).toMatch(/unsupported network setup for /);
+					for (const text of c.expect) expect(r.err, c.setup).toContain(text);
+					expect(r.err).toContain("--skip-bridge");
+					// Nothing was touched: no bridge, the profile still on, still autoconnecting, no pending marker.
+					expect(exists("/sys/class/net/br0")).toBe(false);
+					expect(nmValue("connection.autoconnect")).toBe("yes");
+					expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
+					expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				}
+			} finally {
+				// A case that fails halfway must not leave its extra address or route to the next one.
+				await resetProfile();
 			}
-			await resetProfile();
 		},
 		60 * 60_000,
 	);
@@ -603,28 +639,34 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 		"an unconfirmed change rolls back: the old profile is active again, autoconnects again, and br0 is gone",
 		async () => {
 			cleanState();
-			const r = await installNetBackground(
+			const job = installNetBackground(
 				"--nic",
 				NM_NIC,
 				"--confirm-seconds",
 				"20",
-			).done;
-			expect(r.status, r.out + r.err).not.toBe(0);
-			expect(r.out + r.err).toContain("Network change applied");
-			expect(r.err).toMatch(/rolled back/);
-			expect(exists("/sys/class/net/br0")).toBe(false);
-			expect(nmValue("connection.autoconnect")).toBe("yes");
-			expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
-			expect(addrOf(NM_NIC)).toContain("192.0.2.50/24");
-			expect(exists("/var/lib/neo-net/pending")).toBe(false);
-			// The saved facts the rollback used: the profile's UUID and its autoconnect value.
-			const backup = sh("ls -d /var/lib/neo-net/backup-*")
-				.trim()
-				.split("\n")
-				.pop();
-			const meta = sh(`cat ${backup}/meta`);
-			expect(meta).toContain(`PROFILE_UUID=${nmValue("connection.uuid")}`);
-			expect(meta).toContain("PROFILE_AUTOCONNECT=yes");
+			);
+			try {
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.out + r.err).toContain("Network change applied");
+				expect(r.err).toMatch(/rolled back/);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				expect(nmValue("connection.autoconnect")).toBe("yes");
+				await waitForProfile();
+				expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
+				expect(addrOf(NM_NIC)).toContain("192.0.2.50/24");
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				// The saved facts the rollback used: the profile's UUID and its autoconnect value.
+				const backup = sh("ls -d /var/lib/neo-net/backup-*")
+					.trim()
+					.split("\n")
+					.pop();
+				const meta = sh(`cat ${backup}/meta`);
+				expect(meta).toContain(`PROFILE_UUID=${nmValue("connection.uuid")}`);
+				expect(meta).toContain("PROFILE_AUTOCONNECT=yes");
+			} finally {
+				await settle(job);
+			}
 		},
 		60 * 60_000,
 	);
@@ -639,57 +681,55 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 				"--confirm-seconds",
 				"60",
 			);
-			await until(
-				"br0",
-				() => exists("/sys/class/net/br0/bridge"),
-				20 * 60_000,
-			);
-			await until(
-				"the prompt",
-				() => job.output().includes("neo-net-confirm"),
-				60_000,
-			);
-			// While the change waits: the bridge and its port are up and the old profile will not win a reboot.
-			expect(nmActive()).toContain(`br0:br0:activated`);
-			expect(nmActive()).toContain(`br0-port:${NM_NIC}:activated`);
-			expect(nmValue("connection.autoconnect")).toBe("no");
-			expect(sh(`grep -l 'id=br0' ${NM_KEYFILES}/*.nmconnection`)).toContain(
-				"br0",
-			);
-			const oldFile = sh(
-				`grep -l '^uuid=${nmValue("connection.uuid")}$' ${NM_KEYFILES}/*.nmconnection`,
-			).trim();
-			expect(sh(`cat ${oldFile}`)).toContain("autoconnect=false");
-			// What a power cycle does: NetworkManager and the transient timer are gone, the marker on disk stays.
-			sh(
-				"systemctl stop neo-net-rollback.timer; systemctl stop NetworkManager.service; rm -rf /run/neo-net",
-			);
-			const boot = run(["systemctl", "start", "neo-net-boot-rollback.service"]);
-			expect(boot.status, boot.err).toBe(0);
-			expect(exists("/var/lib/neo-net/pending")).toBe(false);
-			expect(sh(`ls ${NM_KEYFILES}`)).not.toContain("br0");
-			expect(sh(`cat ${oldFile}`)).not.toContain("autoconnect=false");
-			// A real boot has no bridge device yet; the test removes the one that is still there.
-			run([
-				"bash",
-				"-c",
-				"ip link set br0 down; ip link delete br0 type bridge",
-			]);
-			sh("systemctl start NetworkManager.service");
-			await until(
-				"NetworkManager",
-				() => nmcli("general", "status").status === 0,
-				60_000,
-			);
-			await waitForProfile();
-			expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
-			expect(nmcli("-t", "-f", "NAME", "connection", "show").out).not.toContain(
-				"br0",
-			);
-			const r = await job.done;
-			expect(r.status, r.out + r.err).not.toBe(0);
-			expect(r.err).toMatch(/rolled back/);
-			await resetProfile();
+			try {
+				await bridgeIsUp(job);
+				// While the change waits: the bridge and its port are up and the old profile will not win a reboot.
+				expect(nmActive()).toContain(`br0:br0:activated`);
+				expect(nmActive()).toContain(`br0-port:${NM_NIC}:activated`);
+				expect(nmValue("connection.autoconnect")).toBe("no");
+				expect(sh(`grep -l 'id=br0' ${NM_KEYFILES}/*.nmconnection`)).toContain(
+					"br0",
+				);
+				const oldFile = sh(
+					`grep -l '^uuid=${nmValue("connection.uuid")}$' ${NM_KEYFILES}/*.nmconnection`,
+				).trim();
+				expect(sh(`cat ${oldFile}`)).toContain("autoconnect=false");
+				// What a power cycle does: NetworkManager and the transient timer are gone, the marker on disk stays.
+				sh(
+					"systemctl stop neo-net-rollback.timer; systemctl stop NetworkManager.service; rm -rf /run/neo-net",
+				);
+				const boot = run([
+					"systemctl",
+					"start",
+					"neo-net-boot-rollback.service",
+				]);
+				expect(boot.status, boot.err).toBe(0);
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				expect(sh(`ls ${NM_KEYFILES}`)).not.toContain("br0");
+				expect(sh(`cat ${oldFile}`)).not.toContain("autoconnect=false");
+				// A real boot has no bridge device yet; the test removes the one that is still there.
+				run([
+					"bash",
+					"-c",
+					"ip link set br0 down; ip link delete br0 type bridge",
+				]);
+				sh("systemctl start NetworkManager.service");
+				await until(
+					"NetworkManager",
+					() => nmcli("general", "status").status === 0,
+					60_000,
+				);
+				await waitForProfile();
+				expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
+				expect(
+					nmcli("-t", "-f", "NAME", "connection", "show").out,
+				).not.toContain("br0");
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.err).toMatch(/rolled back/);
+			} finally {
+				await settle(job);
+			}
 		},
 		60 * 60_000,
 	);
@@ -704,48 +744,46 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 				"--confirm-seconds",
 				"90",
 			);
-			await until(
-				"br0",
-				() => exists("/sys/class/net/br0/bridge"),
-				20 * 60_000,
-			);
-			await until(
-				"the prompt",
-				() => job.output().includes("neo-net-confirm"),
-				60_000,
-			);
-			const confirm = run(["/usr/local/sbin/neo-net-confirm"]);
-			expect(confirm.status, confirm.err).toBe(0);
-			const r = await job.done;
-			expect(r.status, r.out + r.err).toBe(0);
-			expect(r.out).toContain("br0 confirmed");
-			expect(addrOf("br0")).toContain("192.0.2.50/24");
-			expect(sh("cat /sys/class/net/br0/address").trim()).toBe(nicMac);
-			expect(sh(`readlink /sys/class/net/${NM_NIC}/master`).trim()).toMatch(
-				/br0$/,
-			);
-			// The old profile is off and stays off; the port is what holds the NIC.
-			expect(nmValue("connection.autoconnect")).toBe("no");
-			expect(nmActive()).not.toContain(`${NM_PROFILE}:${NM_NIC}`);
-			expect(nmActive()).toContain(`br0-port:${NM_NIC}:activated`);
-			expect(sh("grep '^NEO_BRIDGE=' /etc/neo/neo.env").trim()).toBe(
-				"NEO_BRIDGE=br0",
-			);
-			// A restart of NetworkManager (the closest thing to a boot here) keeps the bridge and its port.
-			sh("systemctl restart NetworkManager.service");
-			await until(
-				"br0 after the restart",
-				() =>
-					nmActive().includes("br0-port:") &&
-					addrOf("br0").includes("192.0.2.50/24"),
-				90_000,
-			);
-			expect(nmActive()).toContain(`br0:br0:activated`);
-			expect(nmActive()).toContain(`br0-port:${NM_NIC}:activated`);
-			expect(nmActive()).not.toContain(`${NM_PROFILE}:${NM_NIC}`);
-			expect(sh("cat /sys/class/net/br0/address").trim()).toBe(nicMac);
-			// The container's own way out was never touched.
-			expect(addrOf("eth0")).toContain("inet ");
+			try {
+				await bridgeIsUp(job);
+				const confirm = run(["/usr/local/sbin/neo-net-confirm"]);
+				expect(confirm.status, confirm.err).toBe(0);
+				const r = await job.done;
+				expect(r.status, r.out + r.err).toBe(0);
+				expect(r.out).toContain("br0 confirmed");
+				expect(addrOf("br0")).toContain("192.0.2.50/24");
+				expect(sh("cat /sys/class/net/br0/address").trim()).toBe(nicMac);
+				expect(sh(`readlink /sys/class/net/${NM_NIC}/master`).trim()).toMatch(
+					/br0$/,
+				);
+				// The old profile is off and stays off; the port is what holds the NIC.
+				expect(nmValue("connection.autoconnect")).toBe("no");
+				expect(nmActive()).not.toContain(`${NM_PROFILE}:${NM_NIC}`);
+				expect(nmActive()).toContain(`br0-port:${NM_NIC}:activated`);
+				expect(sh("grep '^NEO_BRIDGE=' /etc/neo/neo.env").trim()).toBe(
+					"NEO_BRIDGE=br0",
+				);
+				// A restart of NetworkManager (the closest thing to a boot here) keeps the bridge and its port.
+				sh("systemctl restart NetworkManager.service");
+				await until(
+					"br0 after the restart",
+					() => {
+						const active = nmActive();
+						return (
+							active.includes("br0:br0:activated") &&
+							active.includes(`br0-port:${NM_NIC}:activated`) &&
+							addrOf("br0").includes("192.0.2.50/24")
+						);
+					},
+					90_000,
+				);
+				expect(nmActive()).not.toContain(`${NM_PROFILE}:${NM_NIC}`);
+				expect(sh("cat /sys/class/net/br0/address").trim()).toBe(nicMac);
+				// The container's own way out was never touched.
+				expect(addrOf("eth0")).toContain("inet ");
+			} finally {
+				await settle(job);
+			}
 		},
 		60 * 60_000,
 	);
