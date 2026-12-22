@@ -486,10 +486,14 @@ export class BackupService {
 		return this.store.running().map((row) => `.partial-${row.jobId}`);
 	}
 
-	/** Starts a backup of a machine now. The row exists as soon as this returns; the job fills in the rest. */
+	/**
+	 * Starts a backup of a machine now. `held`: the caller holds the machine already (a move that backs it up before it copies it), so this
+	 * run does not take the hold of its own.
+	 */
 	async run(
 		input: BackupRunInput,
 		kind: "manual" | "scheduled" = "manual",
+		opts: { held?: boolean } = {},
 	): Promise<{ backupId: string; jobId: string }> {
 		const { machines, storage, jobs } = this.deps;
 		const detail = await machines.driver.get(input.name);
@@ -633,7 +637,9 @@ export class BackupService {
 				);
 		}
 
-		const release = await machines.hold(input.name, "backup");
+		const release = opts.held
+			? () => {}
+			: await machines.hold(input.name, "backup");
 		let unscratch: () => void = () => {};
 		try {
 			if (detail.state !== "stopped") {

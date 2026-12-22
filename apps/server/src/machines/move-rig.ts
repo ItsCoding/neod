@@ -1,0 +1,242 @@
+import { Readable } from "node:stream";
+import {
+	type CompositeVm,
+	connectionLink,
+	createCompositeVm,
+	createMockVm,
+	type HelperClient,
+	type MockVm,
+	qcow2Header,
+} from "@neo/host";
+import type { BoxId, MachineDetail } from "@neo/shared";
+import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
+import { startTestBox, type TestBox } from "../agent/test-rig.js";
+import { boxHelper } from "../backups/box-test-helper.js";
+import { makeRig, type Rig } from "../backups/test-rig.js";
+import {
+	createMachineMoveBackJob,
+	createMachineMoveJob,
+	type MoveJobDeps,
+} from "../jobs/kinds/machine-move.js";
+import type { JobImpl } from "../jobs/service.js";
+import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
+import { type MoveStartDeps, startMove, startMoveBack } from "./move-start.js";
+
+// Two boxes for the tests of a move: box 1 (a mock host, with its own firmware helper) and box 2 (the real agent in this process behind a
+// pipe, with its own firmware helper), a composite driver over both, the backup rig with its machine service and jobs, and the move jobs.
+// The machine `mv-1` is on box 1 unless `onBox2` says otherwise.
+
+export const MV = "mv-1";
+export const NEW_MAC = "02:00:00:00:00:";
+const MIB = 2 ** 20;
+export const NVRAM = Buffer.from("NVRAM-OF-THE-MACHINE").toString("base64");
+export const TPM = [
+	{
+		name: "tpm2-00.permall",
+		data: Buffer.from("SEALED-KEYS-OF-THE-MACHINE").toString("base64"),
+	},
+];
+
+export interface MoveRigOptions {
+	/** The machine is on box 2 and goes to box 1. */
+	onBox2?: boolean;
+	running?: boolean;
+	/** What the two boxes are like (processor, UEFI, TPM, gateway, bridges). */
+	hostOne?: Parameters<typeof createMockVm>[0] extends infer O
+		? O extends { host?: infer H }
+			? H
+			: never
+		: never;
+	hostTwo?: MoveRigOptions["hostOne"];
+	poolBytesTwo?: number;
+	/** No firmware state for the machine (a BIOS machine). */
+	noFirmware?: boolean;
+}
+
+export interface MoveRig {
+	local: MockVm;
+	box: TestBox;
+	composite: CompositeVm;
+	rig: Rig;
+	/** The firmware of box 1 and of box 2 (by machine UUID) and their call logs. */
+	h1: ReturnType<typeof boxHelper>;
+	h2: ReturnType<typeof boxHelper>;
+	uuid: string;
+	deps: MoveJobDeps;
+	startDeps: MoveStartDeps;
+	/** The box the machine is on, and the one it goes to. */
+	src: MockVm;
+	dst: MockVm;
+	srcBox: BoxId;
+	dstBox: BoxId;
+	srcHelper: ReturnType<typeof boxHelper>;
+	dstHelper: ReturnType<typeof boxHelper>;
+	move(opts?: { backup?: boolean }): Promise<{ jobId: string }>;
+	moveBack(): Promise<{ jobId: string }>;
+	detail(box: "src" | "dst"): Promise<MachineDetail | null>;
+	dispose(): Promise<void>;
+}
+
+async function empty(
+	opts: Parameters<typeof createMockVm>[0],
+): Promise<MockVm> {
+	const vm = createMockVm(opts);
+	for (const m of await vm.list()) {
+		await vm.power(m.name, "forceOff").catch(() => undefined);
+		await vm.deleteMachine(m.name, { deleteDisks: true });
+	}
+	return vm;
+}
+
+/** A stopped machine with one qcow2 disk in `neo-vms` on the LAN bridge (the machines of `addMachine` are on the NAT network). */
+async function addBridged(vm: MockVm, name: string): Promise<void> {
+	const caps = await vm.capabilities();
+	await vm.createVolume("neo-vms", `${name}-disk0.qcow2`, 64 * MIB, "qcow2");
+	const spec = minimalSpec(name, caps);
+	await vm.define({
+		...spec,
+		disks: spec.disks.map((d) => ({ ...d, volume: `${name}-disk0.qcow2` })),
+		nics: spec.nics.map((n) => ({
+			...n,
+			source: { kind: "bridge", bridge: "br0" },
+		})),
+	});
+}
+
+const clientOf = (h: ReturnType<typeof boxHelper>): HelperClient =>
+	({
+		available: async () => true,
+		call: (op: string, args: unknown) =>
+			h.helper.call(op, args, { signal: new AbortController().signal }),
+	}) as unknown as HelperClient;
+
+export const FAST = {
+	maxMs: 150,
+	pollMs: 10,
+	sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+};
+
+export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
+	const h1 = boxHelper();
+	const h2 = boxHelper();
+	const local = await empty({ host: o.hostOne });
+	const remote = await empty({ host: o.hostTwo, poolBytes: o.poolBytesTwo });
+	const box = await startTestBox({ vm: remote, helper: h2.helper });
+	const composite = createCompositeVm({ local });
+	composite.attach(
+		box.id,
+		box.driver,
+		connectionLink(box.connection, "box-2"),
+		box.helper,
+	);
+	const src = o.onBox2 ? remote : local;
+	const dst = o.onBox2 ? local : remote;
+	await addBridged(src, MV);
+	const uuid = (await src.get(MV))?.id as string;
+	if (!o.noFirmware) {
+		const hs = o.onBox2 ? h2 : h1;
+		hs.state.set(uuid, { nvram: NVRAM, tpm: TPM });
+	}
+	// the disk holds something that is not a bare header
+	const disk = `${MV}-disk0.qcow2`;
+	const content = Buffer.concat([
+		qcow2Header({ sizeBytes: 64 * MIB }),
+		Buffer.alloc(3 * MIB + 17, 7),
+	]);
+	await src.writeVolume(
+		"neo-vms",
+		disk,
+		content.length,
+		Readable.from(content),
+	);
+	if (o.running) await src.power(MV, "start");
+
+	const rig = await makeRig({
+		vm: composite as never,
+		boxName: () => "box 2",
+		awayWait: FAST,
+		hostHelper: clientOf(h1),
+	});
+	await rig.machines.refresh();
+	const srcBox: BoxId = o.onBox2 ? box.id : "local";
+	const dstBox: BoxId = o.onBox2 ? "local" : box.id;
+	const deps: MoveJobDeps = {
+		originals: rig.machines.originals,
+		backup: async (name) => {
+			const started = await rig.backups.run(
+				{ name, target: { mount: "nas", folder: "neo-backups/vms" } },
+				"manual",
+				{ held: true },
+			);
+			return { jobId: started.jobId };
+		},
+		waitJob: async (id) => {
+			await rig.jobs.ended(id);
+			const view = rig.jobs.get(id);
+			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
+		},
+		boxLabel: (id) => (id === "local" ? "box 1" : "box 2"),
+		rememberSpeed: (from, to, bps) =>
+			writeMoveSpeed(rig.db, from, to, bps, rig.now.value),
+		awayWait: FAST,
+		shutdownWaitMs: 200,
+		shutdownPollMs: 10,
+		addressWaitMs: 50,
+		sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
+	};
+	rig.jobs.register(createMachineMoveJob(() => deps) as JobImpl<unknown>);
+	rig.jobs.register(createMachineMoveBackJob(() => deps) as JobImpl<unknown>);
+	const startDeps: MoveStartDeps = {
+		machines: rig.machines,
+		jobs: rig.jobs,
+		vm: composite,
+		helper: clientOf(h1),
+		boxLabel: deps.boxLabel,
+		awayWait: FAST,
+		log: () => {},
+		box: (id) =>
+			id === "local"
+				? { name: "box 1", online: true, release: "1.0.0-test" }
+				: id === box.id
+					? {
+							name: "box 2",
+							online: box.connection.state.link === "online",
+							release: "1.0.0-test",
+						}
+					: null,
+		jobOn: (name) =>
+			rig.jobs.list({ active: true }).find((j) => j.target === name)?.kind ??
+			null,
+		speed: (a, b) => readMoveSpeed(rig.db, a, b),
+		backupBlocked: async () => null,
+	};
+	return {
+		local,
+		box,
+		composite,
+		rig,
+		h1,
+		h2,
+		uuid,
+		deps,
+		startDeps,
+		src,
+		dst,
+		srcBox,
+		dstBox,
+		srcHelper: o.onBox2 ? h2 : h1,
+		dstHelper: o.onBox2 ? h1 : h2,
+		move: (opts = {}) =>
+			startMove(startDeps, {
+				name: MV,
+				to: dstBox,
+				backup: opts.backup ?? false,
+			}),
+		moveBack: () => startMoveBack(startDeps, { name: MV }),
+		detail: async (which) => (which === "src" ? src : dst).get(MV),
+		async dispose() {
+			rig.dispose();
+			await box.stop();
+		},
+	};
+}

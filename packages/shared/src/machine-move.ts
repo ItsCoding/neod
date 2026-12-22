@@ -95,8 +95,6 @@ export const MachineMoveParams = z.object({
 	from: BoxId,
 	to: BoxId,
 	backup: z.boolean(),
-	/** Where the backup goes (the engine's choice at the start); the job asks the backup service for it. */
-	opId: OpId.optional(),
 });
 export type MachineMoveParams = z.infer<typeof MachineMoveParams>;
 

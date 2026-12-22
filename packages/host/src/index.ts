@@ -225,6 +225,7 @@ export type {
 	HostAddresses,
 	HostDrivers,
 	HostExec,
+	HostFacts,
 	HostShell,
 	HostShellResult,
 	HostShellRun,

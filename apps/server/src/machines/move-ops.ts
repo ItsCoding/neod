@@ -1,0 +1,436 @@
+import type { HelperClient, VmDriver } from "@neo/host";
+import {
+	type BoxId,
+	type FirmwareFile,
+	type MachineDetail,
+	NeoError,
+} from "@neo/shared";
+import { type AwayWait, whileAway } from "../jobs/kinds/on-box.js";
+import type { OriginalRow, OriginalStore } from "./originals.js";
+
+// The pieces of moving a machine that more than one caller needs: the job that moves it, the one that goes back, the recovery after a
+// killed panel, and the deletion of the original. Every decision here is taken by what the boxes say (is the machine defined there, does
+// the volume exist, does a machine hold it), never by a flag that was set after a call returned: an answer can be lost with the call done.
+
+/** One box of a move: its VM driver, its helper (UEFI variables and TPM state) and its name for the owner. */
+export interface MoveSide {
+	box: BoxId;
+	vm: VmDriver;
+	helper: HelperClient;
+	label: string;
+}
+
+export interface MoveEnv {
+	originals: OriginalStore;
+	from: MoveSide;
+	to: MoveSide;
+	/** How long a call to a box that is away waits for it to come back (box 1 never goes away). */
+	awayWait?: AwayWait;
+	log(line: string): void;
+	/** Waiting between two looks at a machine that shuts down (a seam for tests). */
+	sleep?: (ms: number) => Promise<void>;
+}
+
+/** Runs `fn` against a side, waiting for a box that is away to come back for a while; box 1 is called directly. */
+export function onSide<T>(
+	env: MoveEnv,
+	side: MoveSide,
+	fn: () => Promise<T>,
+): Promise<T> {
+	return side.box === "local" ? fn() : whileAway(fn, env.awayWait);
+}
+
+export const SHUTDOWN_WAIT_MS = 3 * 60_000;
+
+const sleepOf = (env: MoveEnv) =>
+	env.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+/**
+ * Shuts a machine down the normal way and waits until it is off. It never forces it off: when it is still running after `waitMs` the call
+ * fails and the machine keeps running.
+ */
+export async function shutDownClean(
+	env: MoveEnv,
+	side: MoveSide,
+	name: string,
+	opts: { waitMs?: number; pollMs?: number; signal?: AbortSignal } = {},
+): Promise<void> {
+	const waitMs = opts.waitMs ?? SHUTDOWN_WAIT_MS;
+	const pollMs = opts.pollMs ?? 2_000;
+	const first = await onSide(env, side, () => side.vm.get(name));
+	if (!first)
+		throw new NeoError("NOT_FOUND", `${name} is not on ${side.label}`);
+	if (first.state === "stopped") return;
+	await onSide(env, side, () => side.vm.power(name, "shutdown"));
+	let waited = 0;
+	for (;;) {
+		opts.signal?.throwIfAborted();
+		const now = await onSide(env, side, () => side.vm.get(name));
+		if (!now)
+			throw new NeoError("NOT_FOUND", `${name} is not on ${side.label}`);
+		if (now.state === "stopped") return;
+		if (waited >= waitMs)
+			throw new NeoError(
+				"CONFLICT",
+				`${name} did not shut down within ${Math.round(waitMs / 60_000)} minutes. It keeps running; shut it down yourself and try again`,
+			);
+		await sleepOf(env)(pollMs);
+		waited += pollMs;
+	}
+}
+
+// ---- firmware ----
+
+export interface FirmwareState {
+	nvram: string | null;
+	tpm: FirmwareFile[] | null;
+}
+
+export async function readFirmware(
+	side: MoveSide,
+	name: string,
+	uuid: string,
+): Promise<FirmwareState> {
+	const read = await side.helper.call("vm.firmware.read", { name, uuid });
+	return { nvram: read.nvram, tpm: read.tpm };
+}
+
+const hasFirmware = (f: FirmwareState): boolean =>
+	f.nvram !== null || (f.tpm?.length ?? 0) > 0;
+
+/** Whether two states are the same files with the same bytes (the order of the TPM files does not matter). */
+export function sameFirmware(a: FirmwareState, b: FirmwareState): boolean {
+	if ((a.nvram ?? null) !== (b.nvram ?? null)) return false;
+	const key = (f: FirmwareState) =>
+		JSON.stringify(
+			[...(f.tpm ?? [])]
+				.map((t) => [t.name, t.data])
+				.sort((x, y) => (x[0] ?? "").localeCompare(y[0] ?? "")),
+		);
+	return key(a) === key(b);
+}
+
+/** A commit whose answer was lost is asked again: "nothing is staged" says it was done. */
+const nothingStaged = (error: unknown): boolean =>
+	error instanceof NeoError &&
+	error.code === "NOT_FOUND" &&
+	/Nothing is staged/.test(error.message);
+
+export async function stageFirmware(
+	env: MoveEnv,
+	side: MoveSide,
+	name: string,
+	uuid: string,
+	state: FirmwareState,
+): Promise<void> {
+	if (!hasFirmware(state)) return;
+	await onSide(env, side, () =>
+		side.helper.call("vm.firmware.write", {
+			name,
+			uuid,
+			step: "stage",
+			...(state.nvram !== null ? { nvram: state.nvram } : {}),
+			...(state.tpm && state.tpm.length > 0 ? { tpm: state.tpm } : {}),
+		}),
+	);
+}
+
+/** Commits what was staged; the old state is kept beside it until `settle`, so that a revert can put it back. */
+export async function commitFirmware(
+	env: MoveEnv,
+	side: MoveSide,
+	name: string,
+	uuid: string,
+): Promise<void> {
+	await onSide(env, side, () =>
+		side.helper
+			.call("vm.firmware.write", { name, uuid, step: "commit", keep: true })
+			.then(
+				() => undefined,
+				(error: unknown) => {
+					if (nothingStaged(error)) return undefined;
+					throw error;
+				},
+			),
+	);
+}
+
+export async function settleFirmware(
+	env: MoveEnv,
+	side: MoveSide,
+	name: string,
+	uuid: string,
+): Promise<void> {
+	await onSide(env, side, () =>
+		side.helper.call("vm.firmware.write", { name, uuid, step: "settle" }),
+	);
+}
+
+export async function revertFirmware(
+	env: MoveEnv,
+	side: MoveSide,
+	name: string,
+	uuid: string,
+): Promise<void> {
+	await onSide(env, side, () =>
+		side.helper.call("vm.firmware.write", { name, uuid, step: "revert" }),
+	);
+}
+
+// ---- facts ----
+
+/** The machine of this name on a side when it is the one with this UUID; null when the box has none (or another one of that name). */
+export async function machineThere(
+	env: MoveEnv,
+	side: MoveSide,
+	row: Pick<OriginalRow, "name" | "uuid">,
+): Promise<MachineDetail | null> {
+	const found = await onSide(env, side, () => side.vm.get(row.name));
+	return found && found.id === row.uuid ? found : null;
+}
+
+const exists = async (
+	env: MoveEnv,
+	side: MoveSide,
+	pool: string,
+	volume: string,
+): Promise<boolean> =>
+	(
+		await onSide(env, side, () =>
+			side.vm.volumes(pool as never, { refresh: true }),
+		)
+	).some((v) => v.name === volume);
+
+/**
+ * Removes the volumes a move made on the target that no machine holds. A volume the machine of the target holds goes with that machine
+ * (`deleteMachine` with disks), never alone.
+ */
+export async function removeTargetVolumes(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<void> {
+	for (const v of [...row.targetCreated].reverse()) {
+		if (!(await exists(env, env.to, v.pool, v.volume))) continue;
+		const holders = await onSide(env, env.to, () =>
+			env.to.vm.volumeHolders(v.pool as never, v.volume),
+		);
+		if (holders.length > 0) {
+			env.log(
+				`the disk ${v.volume} of the move is held by ${holders.join(", ")} on ${env.to.label} and stays`,
+			);
+			continue;
+		}
+		await onSide(env, env.to, () =>
+			env.to.vm.deleteVolume(v.pool as never, v.volume),
+		).catch((error: unknown) => {
+			if (!(error instanceof NeoError && error.code === "NOT_FOUND"))
+				throw error;
+		});
+	}
+}
+
+async function restoreAutostart(
+	env: MoveEnv,
+	side: MoveSide,
+	name: string,
+	want: boolean,
+): Promise<void> {
+	if (!want) return;
+	await onSide(env, side, () =>
+		side.vm.updateHardware(name, { autostart: true }),
+	).catch((error: unknown) =>
+		env.log(
+			`autostart of ${name} could not be set again: ${error instanceof Error ? error.message : "?"}`,
+		),
+	);
+}
+
+/** Defines the original on its first box again from the definition the row holds (the disks, UEFI variables and TPM state never left). */
+export async function defineOriginal(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<void> {
+	if (await machineThere(env, env.from, row)) return;
+	const other = await onSide(env, env.from, () => env.from.vm.get(row.name));
+	if (other)
+		throw new NeoError(
+			"CONFLICT",
+			`${env.from.label} has another machine named ${row.name}`,
+		);
+	if (!row.xml)
+		throw new NeoError(
+			"INTERNAL",
+			`The definition of ${row.name} was not kept, so it cannot be put back`,
+		);
+	try {
+		await onSide(env, env.from, () => env.from.vm.defineXml(row.xml, "create"));
+	} catch (error) {
+		// an answer that never came: the machine is there when the box has it with this UUID
+		if (!(await machineThere(env, env.from, row))) throw error;
+	}
+	await restoreAutostart(env, env.from, row.name, row.autostart);
+}
+
+export type UndoResult =
+	/** The original is defined on its first box again and the move is gone. */
+	| "restored"
+	/** The machine on the target is running (or cannot be told): the move stands, the original stays. */
+	| "target-runs";
+
+/**
+ * Takes a move back by what the boxes say: the machine on the target goes (with the disks the move made), the firmware state that was
+ * staged or committed there is put back, and the original is defined on its first box again. Used when the job fails and after a panel
+ * that was killed. It never starts the machine while the target cannot be asked (a call that finds the box away waits, then fails, and the
+ * row stays for the recovery).
+ */
+export async function undoMove(
+	env: MoveEnv,
+	row: OriginalRow,
+	opts: { start?: boolean } = {},
+): Promise<UndoResult> {
+	env.originals.update(row.uuid, { state: "undoing" });
+	const target = await machineThere(env, env.to, row);
+	if (target && target.state !== "stopped") {
+		// someone started it: it is the machine that runs now, and the original must not be defined next to it
+		env.originals.update(row.uuid, { state: "kept" });
+		return "target-runs";
+	}
+	if (target)
+		await onSide(env, env.to, () =>
+			env.to.vm.deleteMachine(row.name, { deleteDisks: true }),
+		);
+	await revertFirmware(env, env.to, row.name, row.uuid).catch(
+		(error: unknown) =>
+			env.log(
+				`the firmware state on ${env.to.label} could not be put back: ${error instanceof Error ? error.message : "?"}`,
+			),
+	);
+	await removeTargetVolumes(env, row);
+	// the target is proven to have no machine of this UUID: only now is the original defined (and started) again
+	await defineOriginal(env, row);
+	env.originals.remove(row.uuid);
+	if (row.startAfter && opts.start !== false) {
+		await onSide(env, env.from, () =>
+			env.from.vm.power(row.name, "start"),
+		).catch((error: unknown) =>
+			env.log(
+				`${row.name} could not be started again: ${error instanceof Error ? error.message : "?"}`,
+			),
+		);
+	}
+	return "restored";
+}
+
+/**
+ * Finishes a move whose machine is defined on the target and whose original is retired: the firmware state is the original's (the
+ * original's own is kept untouched, so it is the truth), the kept copy of the old state goes, autostart is as it was, the row is `kept`.
+ */
+export async function finishMove(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<void> {
+	const target = await machineThere(env, env.to, row);
+	if (!target)
+		throw new NeoError("NOT_FOUND", `${row.name} is not on ${env.to.label}`);
+	if (target.state === "stopped") {
+		const want = await readFirmware(env.from, row.name, row.uuid);
+		const have = await readFirmware(env.to, row.name, row.uuid);
+		if (hasFirmware(want) && !sameFirmware(want, have)) {
+			await stageFirmware(env, env.to, row.name, row.uuid, want);
+			await commitFirmware(env, env.to, row.name, row.uuid);
+		}
+		await settleFirmware(env, env.to, row.name, row.uuid).catch(
+			(error: unknown) =>
+				env.log(
+					`the old state of the target could not be cleared away: ${error instanceof Error ? error.message : "?"}`,
+				),
+		);
+		if (row.autostart && !target.autostart)
+			await restoreAutostart(env, env.to, row.name, true);
+	}
+	env.originals.update(row.uuid, { state: "kept" });
+}
+
+/**
+ * Goes back: the machine on the target is shut down if it runs, deleted with its disks, and the original is defined again. What was
+ * written on the target since the move is lost; the caller has asked for that. The original's disks must be there, or nothing is deleted.
+ */
+export async function goBack(
+	env: MoveEnv,
+	row: OriginalRow,
+	opts: { signal?: AbortSignal; waitMs?: number } = {},
+): Promise<{ started: boolean }> {
+	for (const v of row.volumes)
+		if (!(await exists(env, env.from, v.pool, v.volume)))
+			throw new NeoError(
+				"CONFLICT",
+				`The disk ${v.volume} of the original is not on ${env.from.label} any more, so the machine cannot go back and the copy on ${env.to.label} is left alone`,
+			);
+	env.originals.update(row.uuid, { state: "going-back" });
+	let target = await machineThere(env, env.to, row);
+	let wasRunning = false;
+	try {
+		if (target && target.state !== "stopped") {
+			wasRunning = target.state === "running";
+			await shutDownClean(env, env.to, row.name, {
+				...opts,
+			});
+			target = await machineThere(env, env.to, row);
+		}
+	} catch (error) {
+		// it keeps running where it is, and the move stays as it was
+		env.originals.update(row.uuid, { state: "kept" });
+		throw error;
+	}
+	if (target)
+		await onSide(env, env.to, () =>
+			env.to.vm.deleteMachine(row.name, { deleteDisks: true }),
+		);
+	await removeTargetVolumes(env, row);
+	await defineOriginal(env, row);
+	env.originals.remove(row.uuid);
+	if (!wasRunning) return { started: false };
+	await onSide(env, env.from, () => env.from.vm.power(row.name, "start")).catch(
+		(error: unknown) =>
+			env.log(
+				`${row.name} could not be started: ${error instanceof Error ? error.message : "?"}`,
+			),
+	);
+	return { started: true };
+}
+
+/**
+ * Deletes the original: its disks, once nothing holds them. Never while the machine is defined on its first box again (then it is no
+ * original), never a disk a machine holds. The UEFI variables and the TPM state beside the retired definition stay in libvirt's folders
+ * (see the report: no operation of the helper removes them).
+ */
+export async function deleteOriginal(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<void> {
+	if (await onSide(env, env.from, () => env.from.vm.get(row.name)))
+		throw new NeoError(
+			"CONFLICT",
+			`${row.name} is defined on ${env.from.label} again: it is not an original`,
+		);
+	for (const v of row.volumes) {
+		if (!(await exists(env, env.from, v.pool, v.volume))) continue;
+		const holders = await onSide(env, env.from, () =>
+			env.from.vm.volumeHolders(v.pool as never, v.volume),
+		);
+		if (holders.length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`${holders.join(", ")} uses the disk ${v.volume}, so the original cannot be deleted`,
+			);
+	}
+	env.originals.update(row.uuid, { state: "deleting" });
+	for (const v of row.volumes)
+		await onSide(env, env.from, () =>
+			env.from.vm.deleteVolume(v.pool as never, v.volume),
+		).catch((error: unknown) => {
+			if (!(error instanceof NeoError && error.code === "NOT_FOUND"))
+				throw error;
+		});
+	env.originals.remove(row.uuid);
+}
