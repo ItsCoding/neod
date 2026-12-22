@@ -4,8 +4,15 @@
 # E1 is in scenarios.sh (cmd_e1) and leaves the checkpoints enc-copied, enc-cut and enc-finished behind.
 
 # the checkpoint of a finished encrypted move, made by cmd_e1 (or by the stage command)
+# A missing checkpoint is made (the CI job drops them when the disk runs low): enc-copied and enc-cut by the stage command, enc-finished by E1 itself.
 need_enc() { # tag
-	[ -f "$DISKS/$1-nuc.qcow2" ] || { m5_say "checkpoint $1 is missing: run scenarios.sh e1 first"; return 1; }
+	[ -f "$DISKS/$1-nuc.qcow2" ] && return 0
+	m5_say "checkpoint $1 is missing: making it"
+	case "$1" in
+	enc-copied | enc-cut) cmd_stage "$1" ;;
+	enc-finished) cmd_e1 ;;
+	esac
+	[ -f "$DISKS/$1-nuc.qcow2" ] || { m5_say "checkpoint $1 could not be made"; return 1; }
 }
 # the opened record of this boot: {"at":..., "source":..., "recovered":...}
 opened_record() { g 'sudo cat /run/neo-preboot/opened 2>/dev/null || true'; }
