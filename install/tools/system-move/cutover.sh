@@ -106,6 +106,8 @@ cmd_cutover() {
 	move_load_layout
 	[ "$L_MODE" = "$mode" ] || conv_die "layout.env says $L_MODE and the record says $mode. Run prepare --redo."
 	move_estimate || true
+	# the packages come before the downtime too
+	move_predownload_packages
 	# the password and the volume are proven BEFORE anything is stopped
 	conv_say "the new disk is opened once, before anything is stopped"
 	move_mount_target

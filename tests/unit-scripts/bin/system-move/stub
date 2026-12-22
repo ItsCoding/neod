@@ -663,6 +663,24 @@ dpkg-query)
 	fi
 	exit 1
 	;;
+apt-get)
+	# fx/apt-update-rc, fx/apt-rc: the exit codes of `update` and of everything else. --download-only fills the folder of -o Dir::Cache::archives=
+	# with a package file, like apt does (and nothing else is touched)
+	case " $* " in
+	*" update "*) exit "$(rc_of apt-update-rc)" ;;
+	esac
+	[ "$(rc_of apt-rc)" = 0 ] || exit "$(rc_of apt-rc)"
+	case " $* " in
+	*" --download-only "*)
+		for a in "$@"; do case "$a" in Dir::Cache::archives=*) dl="${a#Dir::Cache::archives=}" ;; esac; done
+		if [ -n "${dl:-}" ]; then
+			mkdir -p "$dl/partial"
+			printf 'deb\n' >"$dl/dropbear-initramfs_2024.86-1_amd64.deb"
+			printf 'deb\n' >"$dl/dropbear-bin_2024.86-1_amd64.deb"
+		fi
+		;;
+	esac
+	;;
 apt-cache)
 	echo "$last:"
 	if [ -f "$FX/apt-candidate" ]; then echo "  Candidate: 1.0"; else echo "  Candidate: (none)"; fi

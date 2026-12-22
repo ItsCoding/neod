@@ -60,6 +60,7 @@ const COMMANDS = [
 	"lsinitramfs",
 	"neo-preboot",
 	"dpkg-query",
+	"apt-get",
 	"apt-cache",
 	"mokutil",
 	"smartctl",

@@ -14,7 +14,7 @@
 #   neo-preboot status [--json]
 #   neo-preboot inplace check|split|encrypt|cancel|finish|status|pause|resume
 #       the in-place encryption of a single-SSD host (inplace-lib.sh, docs/encrypt-in-place.md). `check` is read-only.
-#   neo-preboot ensure-packages
+#   neo-preboot ensure-packages [--offline-first]
 #       the packages and files an encrypted host needs before its first image build: dropbear-initramfs, its options, the lean image setting and
 #       the kernel hooks that pin GRUB after update-grub (install/preboot/ensure.sh: the ONE helper that stage 80, the system move's chroot of the
 #       new root and the in-place encryption all use). Needs /etc/neo/preboot.conf. Never rebuilds an image.
@@ -58,7 +58,7 @@ usage: neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-f
        neo-preboot pin
        neo-preboot refresh [--now]
        neo-preboot status [--json]
-       neo-preboot ensure-packages
+       neo-preboot ensure-packages [--offline-first]
        neo-preboot inplace check --root-part /dev/sdXN [--for split|encrypt]
        neo-preboot inplace split|encrypt --root-part /dev/sdXN
        neo-preboot inplace finish | cancel | status [--json] | pause | resume
@@ -668,13 +668,17 @@ cmd_status() {
 # ============================================================ ensure-packages
 
 cmd_ensure_packages() {
+	local mode=""
+	case "${1:-}" in
+	--offline-first) mode=offline-first; shift ;;
+	esac
 	[ $# -eq 0 ] || usage
 	[ -f "$(p "$PB_CONF")" ] || conv_die "there is no $PB_CONF: this host is not encrypted, so there is nothing to make ready (the system move and the in-place encryption write it first)."
 	[ -f "$PB_LIB_DIR/ensure.sh" ] || conv_die "$PB_LIB_DIR/ensure.sh is missing: this installation of neo-preboot is older than the helper. Run the installer (stage 80)."
 	# shellcheck source=ensure.sh
 	# shellcheck source-path=SCRIPTDIR
 	. "$PB_LIB_DIR/ensure.sh"
-	pb_ensure_encrypted_host "$ROOT" "$PB_LIB_DIR" || conv_die "the unlock environment could not be made ready (above): dropbear-initramfs or its files are missing."
+	pb_ensure_encrypted_host "$ROOT" "$PB_LIB_DIR" "$mode" || conv_die "the unlock environment could not be made ready (above): dropbear-initramfs or its files are missing."
 	conv_say "dropbear-initramfs, its options, the lean image setting and the kernel hooks are in place (nothing was rebuilt)"
 }
 

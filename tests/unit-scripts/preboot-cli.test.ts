@@ -1036,6 +1036,49 @@ describe("ensure-packages: the one helper that makes a host ready for its first 
 		expect(h.exists("etc/dropbear/initramfs/dropbear.conf")).toBe(true);
 	});
 
+	test("--offline-first installs from the files that are there, without the network: no apt-get update, no download", () => {
+		encrypted();
+		const r = h.run(["ensure-packages", "--offline-first"]);
+		expect(r.status, r.stderr).toBe(0);
+		const apt = h.calls().filter((c) => c.startsWith("apt-get"));
+		expect(apt).toHaveLength(1);
+		expect(apt[0]).toContain("--no-download");
+		expect(apt[0]).toContain("dropbear-initramfs");
+		expect(h.exists("etc/dropbear/initramfs/dropbear.conf")).toBe(true);
+	});
+
+	test("--offline-first falls back to the network when the files do not do", () => {
+		encrypted();
+		h.fx("apt-offline-rc", "100\n");
+		const r = h.run(["ensure-packages", "--offline-first"]);
+		expect(r.status, r.stderr).toBe(0);
+		const apt = h.calls().filter((c) => c.startsWith("apt-get"));
+		expect(apt).toHaveLength(3);
+		expect(apt[0]).toContain("--no-download");
+		expect(apt[1]).toContain("update");
+		expect(apt[2]).toContain(
+			"install -y -qq --no-install-recommends dropbear-initramfs",
+		);
+		expect(apt[2]).not.toContain("--no-download");
+		expect(r.stderr).toContain("trying the network");
+	});
+
+	test("--offline-first with the network down as well still fails like the plain run", () => {
+		encrypted();
+		h.fx("apt-offline-rc", "100\n");
+		h.fx("apt-rc", "100\n");
+		const r = h.run(["ensure-packages", "--offline-first"]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("dropbear-initramfs could not be installed");
+	});
+
+	test("without the flag nothing changes: the network install, never --no-download; an unknown flag is a usage error", () => {
+		encrypted();
+		expect(h.run(["ensure-packages"]).status).toBe(0);
+		expect(h.calls().some((c) => c.includes("--no-download"))).toBe(false);
+		expect(h.run(["ensure-packages", "--offline"]).status).toBe(2);
+	});
+
 	test("refuses on a host that is not encrypted: nothing is installed", () => {
 		h = new Host();
 		const r = h.run(["ensure-packages"]);

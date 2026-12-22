@@ -51,7 +51,7 @@ These run when you run the installer (`install/install.sh`), as root, and need t
 - **Debian packages** from the configured mirrors with `apt-get` (libvirt, QEMU, NFS tools, `tmux`, `openssh-server`, `polkitd`, `dnsmasq-base` and others, per stage).
 - **Docker's apt repository** (`download.docker.com`): the signing key is checked against a pinned SHA-256 and fingerprint (stage 72). `--no-docker` skips it.
 - **Tailscale's apt repository** (`pkgs.tailscale.com`, stage 62). `--no-tailscale` skips it.
-- **`dropbear-initramfs`** from the Debian mirrors, only on a host that has `/etc/neo/preboot.conf` (disk encryption, stage 80).
+- **`dropbear-initramfs`** from the Debian mirrors, only on a host that has `/etc/neo/preboot.conf` (disk encryption, stage 80), or when the system move tool (`move.sh cutover --encrypted`) makes a new encrypted disk: it downloads the package before it stops anything (into its own folder, not into the host's apt cache) and installs it into the new disk without the network; the network is the fallback.
 - **Trivy** from `github.com/aquasecurity/trivy/releases`, checked against `install/trivy.sha256` (stage 71).
 - **The VirtIO Windows driver ISO** from `fedorapeople.org`, checked against `install/virtio-win.sha256` (stage 65). `--no-virtio-win` skips it, and `--virtio-win-iso PATH` uses a copy you already have.
 - **The restic image** pinned by digest in `install/restic.image`, pulled with `docker pull` (stage 72).

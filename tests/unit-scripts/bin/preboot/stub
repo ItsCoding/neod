@@ -124,6 +124,8 @@ dpkg-query)
 	;;
 apt-get)
 	echo "apt-get $*" >>"$S/calls"
+	# fx/apt-offline-rc: the install that must not download (--no-download) fails with this code
+	case "$*" in *--no-download*) if [ -f "$S/fx/apt-offline-rc" ]; then exit "$(cat "$S/fx/apt-offline-rc")"; fi ;; esac
 	exit "$(cat "$S/fx/apt-rc" 2>/dev/null || echo 0)"
 	;;
 mknod)

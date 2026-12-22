@@ -191,6 +191,17 @@ move_chroot_unbind() {
 	MOVE_CHROOT_BOUND=()
 }
 
+# The package files that move_predownload_packages fetched before the downtime go into the new root's apt cache, so that `ensure-packages --offline-first` needs no
+# network. The run folder is not copied to the new root (it stays on the old one), so they are put there by hand.
+move_stage_packages() { # newroot
+	local dir debs
+	dir="$(move_run_dir)/debs"
+	debs="$(find "$dir" -maxdepth 1 -name '*.deb' 2>/dev/null | head -n 1 || true)"
+	[ -n "$debs" ] || return 0
+	mkdir -p "$1/var/cache/apt/archives"
+	cp -p -- "$dir"/*.deb "$1/var/cache/apt/archives/" || conv_warn "the package files downloaded before could not be copied into the new root: the network is used"
+}
+
 # In the order of the plan: the shared helper and the images with the unlock environment (encrypted) or a plain initramfs, GRUB without NVRAM, the
 # menu, the pin (encrypted).
 #
@@ -198,7 +209,9 @@ move_chroot_unbind() {
 #   1 the chroot is bound; the resolver of the host is copied over a /etc/resolv.conf that is a link into /run (apt must resolve names)
 #   2 neo-preboot ensure-packages: dropbear-initramfs, its options, the lean-image setting, the kernel pin hooks. The new root is the first place the
 #     package can go: a copy of the running system holds it only after the final pass (the pass deletes what the source does not have), and the old
-#     host must not get a package or a rebuilt image for the move. So this runs inside the downtime, with the network of the host. During it
+#     host must not get a package or a rebuilt image for the move. So this runs inside the downtime. The package files were downloaded before the
+#     downtime (move_predownload_packages, into the run folder; copied into the new root's apt cache here), so it installs them without any network
+#     (--offline-first); the host's network is only the fallback. During it
 #     update-initramfs.conf says update_initramfs=no: the package's own postinst build, which would run the neo hook before the options and the pin
 #     hook are in place, does nothing
 #   3 the resolver and the setting are put back
@@ -211,7 +224,8 @@ move_chroot_bootloader() { # newroot
 	if [ "$L_MODE" = encrypted ]; then
 		move_resolv_bind "$root"
 		move_initramfs_hold "$root"
-		chroot "$root" neo-preboot ensure-packages || conv_die "neo-preboot ensure-packages failed in the new root (above). The old disk is unchanged."
+		move_stage_packages "$root"
+		chroot "$root" neo-preboot ensure-packages --offline-first || conv_die "neo-preboot ensure-packages failed in the new root (above). The old disk is unchanged."
 		move_initramfs_release
 		move_resolv_restore
 		chroot "$root" neo-preboot refresh --now || conv_die "the images with the unlock environment could not be built in the new root (above). The old disk is unchanged."
@@ -365,6 +379,22 @@ move_efi_bootnext_old() {
 }
 
 # ---- the encrypted cut-over (T16) ----
+# Before anything is stopped (cutover step 1): the packages of the unlock environment are downloaded into the run folder (not into the host's own apt
+# cache and not into dpkg: `-o Dir::Cache::archives`), when the host does not have them. That proves apt, the mirror, the clock and the resolver
+# work now, while nothing is stopped, instead of in the middle of the downtime; the downtime then installs from these files.
+move_predownload_packages() {
+	local dir
+	[ "$L_MODE" = encrypted ] || return 0
+	if dpkg-query -W -f='${Status}' dropbear-initramfs 2>/dev/null | grep -q 'install ok installed'; then return 0; fi
+	dir="$(move_run_dir)/debs"
+	mkdir -p "$dir"
+	conv_say "downloading dropbear-initramfs now, so that the downtime needs no network"
+	if ! { DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install --download-only -y -qq --no-install-recommends -o "Dir::Cache::archives=$dir" dropbear-initramfs; }; then
+		conv_die "dropbear-initramfs could not be downloaded (above): the unlock environment of the new disk needs it. Fix apt, the network or the clock and run cutover again. Nothing was stopped or changed."
+	fi
+	conv_note "dropbear-initramfs and what it needs are downloaded into $dir"
+}
+
 # Whether keyslot <n> of a LUKS2 device is in use: 0 yes, 1 no, 2 cannot tell (the dump does not run or has no key slot list).
 move_keyslot_active() { # device slot
 	local dump

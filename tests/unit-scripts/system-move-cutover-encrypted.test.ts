@@ -90,7 +90,7 @@ describe("cutover, encrypted", () => {
 		const p = preboot().map((l) =>
 			l.replace(/^neo-preboot\[chroot=[^\]]*\] /, ""),
 		);
-		expect(p.indexOf("ensure-packages")).toBeLessThan(
+		expect(p.findIndex((l) => l.startsWith("ensure-packages"))).toBeLessThan(
 			p.indexOf("refresh --now"),
 		);
 		expect(p.indexOf("refresh --now")).toBeLessThan(p.indexOf("pin"));
@@ -101,6 +101,88 @@ describe("cutover, encrypted", () => {
 		);
 		// no crypttab line for the root: the unlock environment opens it
 		expect(existsSync(newRoot("etc/crypttab"))).toBe(false);
+	});
+
+	describe("the packages are downloaded before the downtime (n3)", () => {
+		const notInstalled = () => {
+			m.h.set("dpkg-installed", "shim-signed\ngrub-efi-amd64-signed\n");
+			m.h.set("apt-candidate", "1");
+		};
+		const aptCalls = () => m.h.calls().filter((c) => c.startsWith("apt-get"));
+
+		test("cutover downloads dropbear-initramfs into its own folder before it stops anything, and the downtime installs them offline-first", () => {
+			ready();
+			notInstalled();
+			const r = cut();
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			const dir = join(m.h.root, "var/lib/neo-move/debs");
+			const apt = aptCalls();
+			expect(apt[0]).toContain("update");
+			expect(apt[1]).toContain("--download-only");
+			expect(apt[1]).toContain(`-o Dir::Cache::archives=${dir}`);
+			expect(apt[1]).toContain("dropbear-initramfs");
+			// before the first stop of a unit
+			const calls = m.h.calls();
+			const dl = calls.findIndex((c) =>
+				c.startsWith("apt-get install --download-only"),
+			);
+			const stop = calls.findIndex((c) => c.startsWith("systemctl stop"));
+			expect(dl).toBeGreaterThan(-1);
+			expect(dl).toBeLessThan(stop);
+			// the files are in the new root's apt cache, and the helper is told to use them first
+			expect(
+				existsSync(
+					newRoot(
+						"var/cache/apt/archives/dropbear-initramfs_2024.86-1_amd64.deb",
+					),
+				),
+			).toBe(true);
+			expect(
+				preboot().some((l) => l.endsWith("ensure-packages --offline-first")),
+			).toBe(true);
+			// the host's own apt cache and dpkg were not touched (no install without --download-only)
+			expect(
+				apt.some(
+					(c) =>
+						c.startsWith("apt-get install") && !c.includes("--download-only"),
+				),
+			).toBe(false);
+		});
+
+		test("a host that has the package downloads nothing", () => {
+			ready();
+			const r = cut();
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			expect(aptCalls()).toEqual([]);
+			expect(existsSync(join(m.h.root, "var/lib/neo-move/debs"))).toBe(false);
+		});
+
+		test("a download that fails stops it before anything is stopped, and says so", () => {
+			ready();
+			notInstalled();
+			m.h.set("apt-rc", "100");
+			const before = m.h.calls().length;
+			const r = cut();
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("could not be downloaded");
+			expect(r.stderr).toContain("Nothing was stopped");
+			expect(m.record("state")).toBe("copied");
+			expect(
+				m.h
+					.calls()
+					.slice(before)
+					.some((c) => c.startsWith("systemctl stop")),
+			).toBe(false);
+		});
+
+		test("an apt-get update that fails is the same: nothing is stopped", () => {
+			ready();
+			notInstalled();
+			m.h.set("apt-update-rc", "100");
+			const r = cut();
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("could not be downloaded");
+		});
 	});
 
 	test("the key is printed exactly once, shredded, and never an argument", () => {
