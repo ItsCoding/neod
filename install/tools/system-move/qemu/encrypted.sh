@@ -195,9 +195,8 @@ cmd_e13() {
 	wait_ssh 1800
 	g 'echo "changed after the move" | sudo tee /var/lib/neo/m5-after-move.txt >/dev/null' | out
 	mvx "go back to the old disk" -- way-back || c_fail E13 "way-back on the new disk failed"
-	g 'sudo systemctl reboot' >/dev/null 2>&1 || true
-	sleep 20
-	wait_ssh 1800 || c_fail E13 "the old disk did not come up after the way back"
+	# a new boot id, not "ssh answers": the old system still answers for a while after `reboot`
+	reboot_wait 1800 || c_fail E13 "the machine did not boot again after the way back"
 	gcheck "$GUEST/checks-old.sh" E13 held || true
 	mvx "use the old disk again" -- way-back --confirm || c_fail E13 "way-back --confirm failed"
 	gcheck "$GUEST/checks-old.sh" E13 normal || true
