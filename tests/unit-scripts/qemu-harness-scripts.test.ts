@@ -522,3 +522,184 @@ describe("headscale.sh runs the control server and a test client from pinned ima
 		expect(run("client-up").status).not.toBe(0);
 	});
 });
+
+// The two-disk scenarios of the system move (plan M5, T25): install/tools/system-move/qemu. They run in QEMU guests; here only what they build and how they
+// treat a secret.
+const MOVEQ = join(
+	import.meta.dirname,
+	"..",
+	"..",
+	"install",
+	"tools",
+	"system-move",
+	"qemu",
+);
+const readMove = (rel: string) => readFileSync(join(MOVEQ, rel), "utf8");
+const codeOf = (text: string) =>
+	text
+		.split("\n")
+		.filter((l) => !l.trim().startsWith("#"))
+		.join("\n");
+
+describe("the two-disk scenario library builds the two machines of a move (plan M5, T25)", () => {
+	function setup() {
+		const dir = mkdtempSync(join(tmpdir(), "neo-move-qemu-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const bin = join(dir, "bin");
+		mkdirSync(join(qc, "disks"), { recursive: true });
+		mkdirSync(join(qc, "run"), { recursive: true });
+		mkdirSync(bin);
+		writeFileSync(join(qc, "OVMF_VARS.template.fd"), "template");
+		for (const f of ["nuc.qcow2", "nvme.qcow2"])
+			writeFileSync(join(qc, "disks", f), "x");
+		const argsFile = join(dir, "args.txt");
+		writeFileSync(
+			join(bin, "qemu-system-x86_64"),
+			`#!/bin/bash\nprintf '%s\\n' "$@" > "${argsFile}"\n`,
+		);
+		chmodSync(join(bin, "qemu-system-x86_64"), 0o755);
+		const run = (fn: string) => {
+			const r = spawnSync(
+				TEST_BASH,
+				["-c", `. "${join(MOVEQ, "lib.sh")}"; ${fn}`],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						PATH: `${bin}:${process.env.PATH}`,
+						NEO_QEMU_CACHE: qc,
+						NEO_QEMU_SHARE: join(dir, "share"),
+						NEO_M5_RESULTS: join(dir, "results"),
+					},
+				},
+			);
+			let args: string[] = [];
+			try {
+				args = readFileSync(argsFile, "utf8").split("\n").filter(Boolean);
+			} catch {}
+			return { status: r.status, out: `${r.stdout}${r.stderr}`, args };
+		};
+		return { qc, run };
+	}
+
+	test("boot_old attaches the SATA old disk, the NVMe disk and the unlock ssh forward", () => {
+		const { qc, run } = setup();
+		const r = run("boot_old");
+		expect(r.status).toBe(0);
+		expect(r.args.some((a) => a.includes(`file=${qc}/disks/nuc.qcow2`))).toBe(
+			true,
+		);
+		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002,bootindex=2");
+		expect(r.args.some((a) => a.includes("ide-hd,drive=d0"))).toBe(true);
+		expect(r.args.join(" ")).toContain(
+			"hostfwd=tcp:127.0.0.1:2224-10.0.2.15:2222",
+		);
+	});
+
+	test("boot_new starts without the old disk: only the NVMe disk is attached", () => {
+		const { run } = setup();
+		const r = run("boot_new");
+		expect(r.status).toBe(0);
+		expect(r.args.some((a) => a.startsWith("if=none,id=d0,"))).toBe(false);
+		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002,bootindex=2");
+	});
+});
+
+describe("a password of the scenarios never reaches an argument list (plan M5: only files, answer files and the serial console)", () => {
+	test("the test password is written only by the secrets command, with shell builtins", () => {
+		for (const f of ["scenarios.sh", "provision.sh"]) {
+			const lines = codeOf(readMove(f))
+				.split("\n")
+				.filter((l) => /\$M5_PW\b|\$\{M5_PW\}|\$M5_WRONG\b/.test(l));
+			// the four printf builtin lines of cmd_secrets, and nothing else
+			for (const l of lines) expect(l).toMatch(/^\s*printf /);
+		}
+		const guest = ["unlock-page.sh", "unlock-ssh.sh"].map((f) =>
+			codeOf(readMove(`guest/${f}`)),
+		);
+		for (const code of guest)
+			expect(code).not.toMatch(/\$M5_PW\b|\$M5_WRONG\b/);
+	});
+
+	test("the page unlock hands the body to curl as a file, never as an argument", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-unlock-page-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const bin = join(dir, "bin");
+		mkdirSync(join(qc, "ssh"), { recursive: true });
+		mkdirSync(bin);
+		writeFileSync(
+			join(qc, "ssh", "m5-unlock-body.json"),
+			'{"password":"pw-from-a-file-0123"}',
+		);
+		const argsFile = join(dir, "curl-args.txt");
+		writeFileSync(
+			join(bin, "curl"),
+			`#!/bin/bash\nprintf '%s\\n' "$@" > "${argsFile}"\n`,
+		);
+		chmodSync(join(bin, "curl"), 0o755);
+		const r = spawnSync(
+			TEST_BASH,
+			[join(MOVEQ, "guest", "unlock-page.sh"), "unlock"],
+			{
+				encoding: "utf8",
+				env: {
+					...process.env,
+					PATH: `${bin}:${process.env.PATH}`,
+					NEO_QEMU_CACHE: qc,
+					NEO_M5_RESULTS: join(dir, "results"),
+				},
+			},
+		);
+		expect(r.status).toBe(0);
+		const argv = readFileSync(argsFile, "utf8");
+		expect(argv).not.toContain("pw-from-a-file-0123");
+		expect(argv).toContain(`@${qc}/ssh/m5-unlock-body.json`);
+		expect(argv).toContain("https://127.0.0.1:8443/unlock");
+	});
+
+	test("the expect helpers read the password from a file", () => {
+		expect(readMove("guest/unlock-ssh.exp")).toContain("open $pwfile r");
+		expect(readMove("guest/unlock-console.exp")).toContain("open $pwfile r");
+		for (const f of ["guest/unlock-ssh.exp", "guest/unlock-console.exp"])
+			expect(readMove(f)).not.toMatch(/env\(.*PASS/i);
+	});
+});
+
+describe("the raw scan of the new disk counts a failed scan as a failure and has a positive control (plan M5, E7)", () => {
+	const scan = codeOf(readMove("guest/name-scan.sh"));
+	test("it reads with grep -z (a disk of zeros is one endless line otherwise) and fixed strings", () => {
+		expect(scan).toContain("grep -a -z -c -F");
+		expect(scan).not.toMatch(/grep -a -c/);
+	});
+	test("a grep exit of 2 or more is a FAIL, never a pass", () => {
+		expect(scan).toMatch(/\[ "\$rc" -ge 2 \]/);
+		expect(scan).toContain("the scan proves nothing");
+	});
+	test("a token planted in zeros must be found by both pipelines (control)", () => {
+		expect(scan).toContain("control:");
+		expect(scan).toContain('[ "$c1" = 1 ] && [ "$c2" = 1 ]');
+	});
+	test("it scans the ESP, /boot, the reserve, the ciphertext and every unpacked initramfs image", () => {
+		for (const part of ["p1", "p2", "p3", "reserve", "unmkinitramfs"])
+			expect(scan).toContain(part);
+	});
+});
+
+describe("scenarios.sh names its commands and refuses anything else (plan M5)", () => {
+	test("an unknown command prints the usage and exits 2", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-scenarios-"));
+		dirs.push(dir);
+		const r = spawnSync(TEST_BASH, [join(MOVEQ, "scenarios.sh"), "nothing"], {
+			encoding: "utf8",
+			env: {
+				...process.env,
+				NEO_QEMU_CACHE: join(dir, "qc"),
+				NEO_M5_RESULTS: join(dir, "results"),
+			},
+		});
+		expect(r.status).toBe(2);
+		expect(r.stdout + r.stderr).toContain("scenarios.sh p1");
+	});
+});

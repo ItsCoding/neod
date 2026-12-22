@@ -81,6 +81,164 @@ cmd_restore() {
 	m5_say "checkpoint $tag restored, the old host is up"
 }
 
+
+# ---- running the move tool in the guest, as the runbook says ----
+# mvx ANSWER... -- MOVE-ARGS...: runs `sudo bash $MOVE ARGS` with the typed answers as its standard input. An answer "@pw" is the disk password line (from the
+# 0600 file under $QC/ssh); the file with the answers is made on the Mac with shell builtins only (no argv), copied into the guest (0600) and shredded there.
+mvx() {
+	local ans=() a f="$QC/run/m5-answers.$$" mv rc=0
+	while [ "$#" -gt 0 ] && [ "$1" != -- ]; do ans+=("$1"); shift; done
+	[ "${1:-}" = -- ] && shift
+	( umask 077; : >"$f" )
+	for a in "${ans[@]+"${ans[@]}"}"; do
+		if [ "$a" = @pw ]; then cat "$M5_PW_FILE" >>"$f"; else printf '%s\n' "$a" >>"$f"; fi
+	done
+	gput "$f" /home/user/m5-answers.txt >/dev/null
+	rm -f "$f"
+	mv="$(move_path)"
+	g "chmod 600 /home/user/m5-answers.txt; sudo bash $mv $* </home/user/m5-answers.txt; rc=\$?; shred -u /home/user/m5-answers.txt; exit \$rc" 2>&1 | out || rc=${PIPESTATUS[0]}
+	return "$rc"
+}
+# the same without answers (stdin is closed): status, devices, check, copy of a plain move
+mvq() {
+	local mv
+	mv="$(move_path)"
+	g "sudo bash $mv $* </dev/null" 2>&1 | out
+	return "${PIPESTATUS[0]}"
+}
+boot_id() { g cat /proc/sys/kernel/random/boot_id 2>/dev/null || true; }
+# reboot_wait: reboots the running guest and waits until ssh answers from a NEW boot (the boot id changed)
+reboot_wait() {
+	local before now t=0
+	before="$(boot_id)"
+	g 'sudo systemctl reboot --no-block' || true
+	until now="$(boot_id)" && [ -n "$now" ] && [ "$now" != "$before" ]; do
+		[ "$t" -lt "${1:-1800}" ] || { m5_say "no new boot after $t s"; return 1; }
+		sleep 10
+		t=$((t + 10))
+	done
+	m5_say "booted again after $t s"
+}
+# wait until a command in the guest prints something (ssh answers): wait_page [S] for the lock page
+wait_page() {
+	local t=0 s
+	until s="$(bash "$GUEST/unlock-page.sh" status 2>/dev/null)" && printf '%s' "$s" | grep -q locked; do
+		[ "$t" -lt "${1:-900}" ] || { m5_say "the lock page did not answer after $t s"; return 1; }
+		sleep 5
+		t=$((t + 5))
+	done
+	m5_say "the lock page answers after $t s"
+	printf '%s\n' "$t" >"$QC/run/m5-page-seconds"
+}
+# the checks of the guest (CHECK lines) into the log; returns 1 when any line says FAIL
+gcheck() { # script args...
+	local rc=0 tmp
+	tmp="$(mktemp)"
+	gs "$@" >"$tmp" 2>&1 || true
+	out <"$tmp" >/dev/null
+	grep -E '^CHECK ' "$tmp" | redact
+	grep -q '^CHECK FAIL' "$tmp" && rc=1
+	rm -f "$tmp"
+	return "$rc"
+}
+# a typed word that names a disk of the harness
+serial_new=NEOMOVE000002
+
+# ---- the happy paths ----
+# flow_prepare_copy MODE: G1 to G2 of the runbook
+flow_prepare_copy() {
+	local mode="$1" flag
+	flag="--$mode"
+	m5_say "G1: devices and the plain check"
+	mvq devices || true
+	mvq check --from /dev/sda --to /dev/nvme0n1 --plain --self-test || return 1
+	if [ "$mode" = encrypted ]; then
+		m5_say "2.1: the unlock inputs (the harness has no gateway: the lock page certificate is the harness's self-signed pair, fake-cert.sh)"
+		gs "$SQ/guest/fake-cert.sh" neo.example.com 2>&1 | out
+		g 'sudo neo-preboot prepare --tailscale off' 2>&1 | out || return 1
+		m5_say "2.2: the encrypted check"
+		mvq check --from /dev/sda --to /dev/nvme0n1 --encrypted --self-test || return 1
+		m5_say "2.3: prepare (encrypted)"
+		mvx "$serial_new" "encrypt the new disk" @pw @pw -- prepare --from /dev/sda --to /dev/nvme0n1 --encrypted || return 1
+		m5_say "2.4: copy"
+		mvx @pw -- copy || return 1
+	else
+		m5_say "2.3: prepare (plain)"
+		mvx "$serial_new" -- prepare --from /dev/sda --to /dev/nvme0n1 --plain || return 1
+		m5_say "2.4: copy"
+		mvq copy || return 1
+	fi
+	mvq status
+}
+# flow_cutover MODE: G3 3.1
+flow_cutover() {
+	local mode="$1"
+	if [ "$mode" = encrypted ]; then
+		mvx @pw "stop neod and move" -- cutover
+	else
+		mvx "stop neod and move" -- cutover
+	fi
+}
+# the old disk's content is frozen at this moment: the VM stops, the file is cloned (an APFS copy), the VM starts again (boot_old)
+old_baseline() { # tag
+	stop_vms
+	cp -c "$DISKS/nuc.qcow2" "$DISKS/$1-old-baseline.qcow2" 2>/dev/null || cp "$DISKS/nuc.qcow2" "$DISKS/$1-old-baseline.qcow2"
+	m5_say "old disk frozen as $1-old-baseline.qcow2"
+}
+# the old disk is unchanged since the baseline: qemu-img compare of the two images (the old VM has been stopped before)
+old_unchanged() { # tag
+	if qemu-img compare -f qcow2 -F qcow2 "$DISKS/$1-old-baseline.qcow2" "$DISKS/nuc.qcow2" >/dev/null 2>&1; then
+		echo "CHECK PASS $2 the old disk (sda) is bit-for-bit what it was after the cut-over (qemu-img compare of the images)" | out
+	else
+		echo "CHECK FAIL $2 the old disk (sda) differs from what it was after the cut-over" | out
+		return 1
+	fi
+}
+
+cmd_p1() {
+	start_log p1 >/dev/null
+	m5_say "P1: the plain move, the runbook's commands, log $LOG" | out
+	flow_prepare_copy plain || { echo "CHECK FAIL P1 prepare or copy did not complete" | out; return 1; }
+	flow_cutover plain || { echo "CHECK FAIL P1 cutover did not complete" | out; return 1; }
+	old_baseline p1
+	boot_both
+	wait_ssh 1800
+	m5_say "booted from: $(g 'findmnt -no SOURCE /')" | out
+	gcheck "$GUEST/checks-after.sh" P1 plain trial "$(rel_dir)/install" || true
+	mvq status || true
+	mvx "finish the move" -- finish || { echo "CHECK FAIL P1 finish did not complete" | out; return 1; }
+	gcheck "$GUEST/checks-after.sh" P1 plain finished "$(rel_dir)/install" || true
+	stop_vms
+	old_unchanged p1 P1 || true
+	m5_say "P1 done: see $LOG" | out
+}
+
+cmd_e1() {
+	start_log e1 >/dev/null
+	m5_say "E1: the encrypted move, the runbook's commands, log $LOG" | out
+	flow_prepare_copy encrypted || { echo "CHECK FAIL E1 prepare or copy did not complete" | out; return 1; }
+	flow_cutover encrypted || { echo "CHECK FAIL E1 cutover did not complete" | out; return 1; }
+	old_baseline e1
+	local t0
+	boot_both
+	t0="$(date +%s)"
+	wait_page 1800 || { echo "CHECK FAIL E1 the new disk's first boot never showed the lock page" | out; return 1; }
+	echo "CHECK INFO E1 the first boot of the new disk shows the lock page after $(($(date +%s) - t0)) s (emulated: TCG)" | out
+	bash "$GUEST/unlock-page.sh" get / 2>&1 | head -n 25 | out
+	echo "--- one wrong password" | out
+	bash "$GUEST/unlock-page.sh" wrong 2>&1 | out
+	echo "--- the right password" | out
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | out
+	wait_ssh 1800
+	gcheck "$GUEST/checks-after.sh" E1 encrypted trial "$(rel_dir)/install" || true
+	mvq status || true
+	mvx "finish the move" -- finish || { echo "CHECK FAIL E1 finish did not complete" | out; return 1; }
+	gcheck "$GUEST/checks-after.sh" E1 encrypted finished "$(rel_dir)/install" || true
+	stop_vms
+	old_unchanged e1 E1 || true
+	m5_say "E1 done: see $LOG" | out
+}
+
 cmd="${1:-}"
 shift || true
 case "$cmd" in
@@ -89,5 +247,7 @@ fresh) cmd_fresh ;;
 checkpoint) cmd_checkpoint "$@" ;;
 restore) cmd_restore "$@" ;;
 status) cmd_status ;;
+p1) cmd_p1 ;;
+e1) cmd_e1 ;;
 *) sed -n 2,20p "$0"; exit 2 ;;
 esac

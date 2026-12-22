@@ -106,3 +106,15 @@ if [ "$mode" = encrypted ]; then
 		fail "$item" "/run/neo-preboot/opened is missing (the system was not opened by the unlock environment)"
 	fi
 fi
+
+# the layout of the boot chain: /boot is its own partition (p2 of the new disk), the ESP stub searches its file system by UUID, the grub.cfg paths are
+# relative to it, and the root is named by UUID
+boot_src="$(findmnt -no SOURCE /boot | head -n 1)"
+expect_eq "$item" "/boot is the second partition of the new disk" /dev/nvme0n1p2 "$boot_src"
+boot_uuid="$(blkid -s UUID -o value /dev/nvme0n1p2 2>/dev/null || true)"
+stub=/boot/efi/EFI/debian/grub.cfg
+if grep -q "search.fs_uuid $boot_uuid" "$stub" 2>/dev/null; then pass "$item" "the ESP stub searches the file system of /boot by UUID ($boot_uuid)"; else fail "$item" "the ESP stub $stub does not search the /boot file system $boot_uuid: $(head -c 300 "$stub" 2>/dev/null | tr '\n' '|')"; fi
+if grep -Eq '^\s*linux\s+/boot/' /boot/grub/grub.cfg 2>/dev/null; then fail "$item" "grub.cfg still has /boot/ in front of the kernel path"; else pass "$item" "grub.cfg paths are relative to the /boot partition"; fi
+if [ "$phase" = finished ]; then
+	expect_match "$item" "the removable fallback is on the new ESP" . "$(ls /boot/efi/EFI/BOOT/BOOTX64.EFI 2>/dev/null || true)"
+fi
