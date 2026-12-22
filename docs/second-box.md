@@ -146,7 +146,12 @@ the connection, so nothing is written to the second box's own disks except a tem
   A machine that is being replaced is never left with the firmware state (UEFI variables, TPM) of the backup and the disks of
   the old one: the old firmware state stays on the box, in libvirt's own folders, until the restore is settled, and a restore that
   fails or is stopped puts the old machine back as it was. If the box does not come back in time, the restore stops and says so;
-  the old machine is still there.
+  the old machine is still there. The panel writes down the firmware state it is moving before it touches the box. If the panel is
+  restarted in the middle, or the box is away when the restore wants to put things right, the panel's next check (at the start,
+  every hour, and when the box is back) looks at what the box says: a machine that stands on the restored disks gets the state of
+  the backup, a machine on its old disks gets its old state back. Until that check has run, a new restore of the same machine is
+  refused with a message that says so (it never puts an earlier restore's old state over a machine that has run since); try again
+  after the check. A machine restored as a new machine has no old state, so nothing is kept for it.
 - **An old disk that stays.** Restoring over a machine deletes its old disks afterwards. If another machine still stands on one
   (a copy made from it), it stays: Home says so and the machine's page in Backups lists it with **Remove it** (which asks once
   more). It is removed by itself as soon as nothing uses it, and never while something does. The panel writes down the old disks

@@ -53,6 +53,26 @@ export function readOldDisksNote(dir: string): OldDisksNote | null {
 	}
 }
 
+const RECORDED = "old-disks.recorded";
+
+/**
+ * The server records the disks a finished restore left once and marks the job's folder: a job store keeps every restore for ever, and a
+ * volume of the same name that turns up months later (a new machine of the same name) is not the disk this job left behind.
+ */
+export function oldDisksRecorded(dir: string): boolean {
+	try {
+		readFileSync(join(dir, RECORDED));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Marks the job as recorded. Throws when the folder cannot be written: the caller must not go on as if it was marked. */
+export function markOldDisksRecorded(dir: string): void {
+	writeFileSync(join(dir, RECORDED), "", { mode: 0o600 });
+}
+
 /** Removes the note (it has been looked at). */
 export function dropOldDisksNote(dir: string): void {
 	rmSync(join(dir, FILE), { force: true });

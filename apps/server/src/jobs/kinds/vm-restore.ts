@@ -33,6 +33,10 @@ import {
 	SNAPSHOT_ID,
 	type VmResticJobDeps,
 } from "../../backups/vm-restic.js";
+import {
+	dropFirmwarePending,
+	writeFirmwarePending,
+} from "../firmware-pending.js";
 import { writeOldDisksNote } from "../old-disks.js";
 import { defineJob, type JobContext } from "../service.js";
 import {
@@ -380,6 +384,7 @@ export function createVmRestoreJob(
 			// Every flag is set BEFORE the call it stands for: an answer that never came (the connection broke) leaves the box in a state
 			// the job does not know, so the undo asks the box what is there (see the catch block) instead of trusting a flag.
 			let firmwareTouched = false;
+			let commitTried = false;
 			let committed = false;
 			let defineTried = false;
 			let defined = false;
@@ -484,6 +489,16 @@ export function createVmRestoreJob(
 				// ---- 3. firmware, definition, firmware ----
 				ctx.step(2, "running");
 				if (firmware) {
+					// Written where a restart finds it, before the box is touched: whoever ends this job without having settled the state
+					// leaves the note, and the server decides by what the box says (`BackupService.recoverFirmware`).
+					if (ctx.dir)
+						writeFirmwarePending(ctx.dir, {
+							box: p.box ?? "local",
+							machine: p.name,
+							uuid: p.uuid,
+							overwrite,
+							volumes: manifest.disks.map((d) => volumeOf(d.target)),
+						});
 					firmwareTouched = true;
 					await helper.call("vm.firmware.write", {
 						name: p.name,
@@ -550,15 +565,17 @@ export function createVmRestoreJob(
 					await left.mark({ kind: "machine", name: p.name }, vm);
 				}
 				if (firmwareTouched) {
-					// The old state is kept beside the new one until the restore is settled (a commit cannot be undone otherwise). A
-					// commit whose answer was lost is asked again: "nothing is staged" says it was done.
+					// Over a machine the old state is kept beside the new one until the restore is settled (a commit cannot be undone
+					// otherwise). A new machine has no old state: nothing is kept, and nothing after the commit can fail. A commit whose
+					// answer was lost is asked again: "nothing is staged" says it was done.
+					commitTried = true;
 					await away(() =>
 						helper
 							.call("vm.firmware.write", {
 								name: p.name,
 								uuid: p.uuid,
 								step: "commit",
-								keep: true,
+								...(overwrite ? { keep: true } : {}),
 							})
 							.then(
 								() => undefined,
@@ -574,6 +591,8 @@ export function createVmRestoreJob(
 							),
 					);
 					committed = true;
+					// nothing is kept for a new machine: the state is final
+					if (!overwrite && ctx.dir) dropFirmwarePending(ctx.dir);
 				}
 				ctx.step(3, "done");
 			} catch (error) {
@@ -582,12 +601,18 @@ export function createVmRestoreJob(
 				await rm(stage, { recursive: true, force: true }).catch(() => {});
 				const failed = (what: string) => (e: unknown) =>
 					ctx.log(`${what}: ${e instanceof Error ? e.message : "?"}`);
+				// True while the machine may still stand on the restored disks (the undo could not move it off them).
+				let onRestored = false;
 				if (overwrite && switchTried) {
 					// Is the machine on the restored disks now? The box is asked; it is put back when it is (and when the box cannot say).
 					const now = await away(() => vm.dumpXml(p.name)).catch(() => null);
 					if (now === null || created.some((v) => now.includes(v.volume)))
-						await away(() => vm.defineXml(oldXml, "replace")).catch(
-							failed("the old definition could not be put back"),
+						onRestored = await away(() => vm.defineXml(oldXml, "replace")).then(
+							() => false,
+							(e: unknown) => {
+								failed("the old definition could not be put back")(e);
+								return true;
+							},
 						);
 				}
 				// A machine this job defined: its answer may have been lost, so the box is asked whether it is there with this UUID.
@@ -598,21 +623,36 @@ export function createVmRestoreJob(
 						() => false,
 					);
 				if (machineThere)
-					await away(() =>
+					onRestored = await away(() =>
 						vm.deleteMachine(p.name, { deleteDisks: true }),
 					).then(
-						() => left.clear({ kind: "machine", name: p.name }),
-						failed("the new machine could not be removed"),
+						() => {
+							left.clear({ kind: "machine", name: p.name });
+							return false;
+						},
+						(e: unknown) => {
+							failed("the new machine could not be removed")(e);
+							return true;
+						},
 					);
-				// The firmware state goes back to what it was (staged files are deleted, a committed state is replaced by the kept one).
-				if (firmwareTouched)
+				// The firmware state goes back to what it was, but only when the machine is off the restored disks: a machine that is
+				// still on them keeps the state that belongs to them, and the server finishes that by the facts (`recoverFirmware`).
+				if (firmwareTouched && onRestored)
+					ctx.log(
+						"The UEFI and TPM state is left as it is: the machine is still on the restored disks",
+					);
+				else if (firmwareTouched)
+					// A commit that may have happened is put back (the kept copy replaces the committed state); before it, only the staged
+					// files go: a kept copy of an earlier restore is never this job's to replay.
 					await away(() =>
 						helper.call("vm.firmware.write", {
 							name: p.name,
 							uuid: p.uuid,
-							step: "revert",
+							step: commitTried ? "revert" : "discard",
 						}),
-					).catch(failed("the firmware state could not be put back"));
+					).then(() => {
+						if (ctx.dir) dropFirmwarePending(ctx.dir);
+					}, failed("the firmware state could not be put back"));
 				for (const v of created.reverse())
 					await away(() => vm.deleteVolume(v.pool as never, v.volume)).then(
 						() => left.clear({ kind: "volume", pool: v.pool, name: v.volume }),
@@ -653,17 +693,22 @@ export function createVmRestoreJob(
 				}
 			}
 			// The restore is final: the kept copy of the old firmware state goes (it cannot be settled once the machine runs).
-			if (committed)
+			if (committed && overwrite)
 				await away(() =>
 					helper.call("vm.firmware.write", {
 						name: p.name,
 						uuid: p.uuid,
 						step: "settle",
 					}),
-				).catch((e) =>
-					warnings.push(
-						`The old UEFI and TPM state could not be cleared away: ${e instanceof Error ? e.message : "?"}`,
-					),
+				).then(
+					() => {
+						if (ctx.dir) dropFirmwarePending(ctx.dir);
+					},
+					// the note stays: neo clears it away later, and the next restore of this machine waits for that
+					(e: unknown) =>
+						warnings.push(
+							`The old UEFI and TPM state could not be cleared away yet; neo does it at its next check: ${e instanceof Error ? e.message : "?"}`,
+						),
 				);
 			if (p.startAfter) {
 				try {

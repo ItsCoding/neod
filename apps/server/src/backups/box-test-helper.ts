@@ -23,6 +23,10 @@ export function boxHelper() {
 	const reject: { step: string; error: Error }[] = [];
 	/** While true every call fails at once, without effect (the box is away). */
 	const down = { value: false };
+	/** Steps that never answer (the panel is killed while it waits): `{ step: "commit" }` hangs the next commit for ever. */
+	const hang: { step: string }[] = [];
+	/** The `keep` flag of every commit, in order. */
+	const commits: { uuid: string; keep: boolean }[] = [];
 	const helper: AgentHelper = {
 		async call(op, args) {
 			const a = args as { uuid: string; step?: string } & Record<
@@ -39,12 +43,25 @@ export function boxHelper() {
 			steps.push(`${a.step}:${a.uuid}`);
 			const refused = reject.find((r) => r.step === a.step);
 			if (refused) throw refused.error;
-			if (a.step === "stage")
+			const hanging = hang.findIndex((h) => h.step === a.step);
+			if (hanging >= 0) {
+				hang.splice(hanging, 1);
+				await new Promise(() => {});
+			}
+			if (a.step === "stage") {
+				// the real helper refuses while the kept state of an earlier restore is there (`helper/firmware.ts`)
+				if (keptBy.has(a.uuid))
+					throw new NeoError(
+						"CONFLICT",
+						"An earlier restore has not finished with its UEFI and TPM state yet",
+					);
 				stagedBy.set(a.uuid, {
 					nvram: (a.nvram as string | undefined) ?? null,
 					tpm: (a.tpm as FirmwareState["tpm"] | undefined) ?? null,
 				});
+			} else if (a.step === "discard") stagedBy.delete(a.uuid);
 			else if (a.step === "commit") {
+				commits.push({ uuid: a.uuid, keep: a.keep === true });
 				const staged = stagedBy.get(a.uuid);
 				if (!staged) throw new NeoError("NOT_FOUND", "Nothing is staged");
 				if (a.keep)
@@ -77,6 +94,8 @@ export function boxHelper() {
 		kept: keptBy,
 		staged: stagedBy,
 		lose,
+		hang,
+		commits,
 	};
 }
 

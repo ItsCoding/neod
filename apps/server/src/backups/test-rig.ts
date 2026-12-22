@@ -283,6 +283,7 @@ export async function makeRig(
 			path.startsWith(stagingDir) ? world.stagingFree : 2 ** 50,
 		stateLocked: () => world.locked,
 		...(opts.boxName ? { boxName: opts.boxName } : {}),
+		helper,
 		...(port ? { restic: port, stagingDir } : {}),
 		onInfo: (message, detail) => info.push({ message, detail }),
 		onError: (what, error) => errors.push({ what, error }),
