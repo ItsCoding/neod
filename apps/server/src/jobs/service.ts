@@ -393,17 +393,14 @@ export class JobService {
 			}
 		}
 		// whatever a process that was killed left of a key, in a folder of a job that is over
-		// (a tick later: the work of a start hook is the rows and the runner, not a walk over the folders)
-		setImmediate(() => {
-			try {
-				const active = new Set(this.store.activeRows().map((r) => r.id));
-				for (const name of readdirSync(this.opts.root))
-					if (JobId.safeParse(name).success && !active.has(name))
-						sweepJobSecrets(this.opts.root, name);
-			} catch (error) {
-				this.opts.onError?.(error);
-			}
-		});
+		try {
+			const active = new Set(this.store.activeRows().map((r) => r.id));
+			for (const name of readdirSync(this.opts.root))
+				if (JobId.safeParse(name).success && !active.has(name))
+					sweepJobSecrets(this.opts.root, name);
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
 		if (this.opts.mode === "runner" && !this.pollTimer) {
 			this.pollTimer = setInterval(
 				() => void this.poll(),
@@ -470,13 +467,11 @@ export class JobService {
 		// a job that is over leaves no key of a box behind (a killed process cannot remove it itself)
 		const now = this.store.get(id);
 		if (now && isFinal(now.state)) {
-			setImmediate(() => {
-				try {
-					sweepJobSecrets(this.opts.root, id);
-				} catch (error) {
-					this.opts.onError?.(error);
-				}
-			});
+			try {
+				sweepJobSecrets(this.opts.root, id);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
 		}
 		if (this.settledListeners.size === 0) return;
 		const view = this.store.get(id);

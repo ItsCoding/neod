@@ -52,8 +52,7 @@ export class BoxLeftovers {
 
 	/** Takes what jobs that are over left, at the start and then whenever a job settles; works the table off when boxes answer. */
 	start(): void {
-		// a tick later: the folders of the jobs are walked after the start hook has returned
-		setImmediate(() => this.collectAll());
+		this.collectAll();
 		this.off = this.d.vm.watch((event) => {
 			if (event.type === "resync") void this.sweep();
 		});

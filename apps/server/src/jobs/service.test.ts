@@ -1060,7 +1060,6 @@ describe("the key of a box does not outlive a job", () => {
 			result: null,
 		});
 		await service.poll();
-		await ticks();
 		expect(service.get(started.id)?.state).toBe("failed");
 		expect(existsSync(join(dir, "neo-box-AbC123"))).toBe(false);
 		expect(existsSync(join(dir, "boxes.json"))).toBe(false);
@@ -1084,7 +1083,6 @@ describe("the key of a box does not outlive a job", () => {
 		});
 		const second = makeService({ mode: "runner", runner, db: first.db });
 		await second.service.startup();
-		await ticks();
 		expect(second.service.get(gone.id)?.state).toBe("interrupted");
 		expect(second.service.get(live.id)?.state).toBe("running");
 		expect(existsSync(join(goneDir, "neo-box-AbC123"))).toBe(false);
