@@ -66,16 +66,32 @@ function movable6(key, val, nw) {
 	if (key != "privext" && key != "accept_ra") fail("the inet6 stanza of " nic " has the option \"" key "\", which neod does not move to the bridge (it moves privext and accept_ra)")
 	if (nw != 2 || val !~ /^[0-2]$/) fail("the inet6 option \"" key "\" of " nic " must be 0, 1 or 2")
 }
+# Blank and comment lines inside a stanza do not end it for ifupdown (its parser skips them), so they are held back until the next
+# line says which it was: an option line of the stanza (the comments go with the stanza, the blank lines are dropped) or the next
+# thing in the file (the stanza ends first, the held lines stay where they were).
+function take_pending(   i, s) {
+	for (i = 1; i <= npend; i++) {
+		if (pend[i] ~ /^[ \t]*$/) continue
+		s = substr(pend[i], match(pend[i], /[^ \t]/))
+		if (in_stanza == "inet") opt[++nopt] = s
+		else opt6[++nopt6] = s
+	}
+	npend = 0
+}
+function flush_pending(   i) {
+	for (i = 1; i <= npend; i++) print pend[i]
+	npend = 0
+}
 function process(line,   s, key, val, n, w, i, j, hit, rest, nw, ws) {
 	if (in_stanza != "") {
-		if (line ~ /^[ \t]+#/) {
-			s = substr(line, match(line, /[^ \t]/))
-			if (in_stanza == "inet") opt[++nopt] = s
-			else opt6[++nopt6] = s
+		if (line ~ /^[ \t]*$/ || line ~ /^[ \t]*#/) {
+			pend[++npend] = line
 			return
 		}
 		if (line ~ /^[ \t]+[^ \t]/) {
+			take_pending()
 			s = substr(line, match(line, /[^ \t]/))
+			if (in_stanza == "inet6") sub(/[ \t]+$/, "", s)
 			key = s; sub(/[ \t].*$/, "", key)
 			if (in_stanza == "inet") {
 				if (key !~ movable) fail("the stanza of " nic " has the option \"" key "\", which neod does not move to the bridge")
@@ -88,6 +104,11 @@ function process(line,   s, key, val, n, w, i, j, hit, rest, nw, ws) {
 			return
 		}
 		end_stanza()
+		flush_pending()
+	}
+	if (line ~ /^[ \t]*mapping[ \t]/) {
+		n = split(line, w, /[ \t]+/)
+		for (i = 2; i <= n; i++) if (w[i] == nic) fail("a mapping stanza names " nic ", which neod does not move to the bridge")
 	}
 	if (line ~ /^[ \t]*(auto|allow-hotplug|allow-auto)[ \t]/) {
 		n = split(line, w, /[ \t]+/)
@@ -130,6 +151,7 @@ BEGIN { movable = "^(address|netmask|broadcast|network|gateway|metric|hostname|m
 END {
 	if (failed) exit 3
 	if (in_stanza != "") end_stanza()
+	flush_pending()
 	if (!found) { print "no \"iface " nic " inet dhcp|static\" stanza in the file" > "/dev/stderr"; exit 3 }
 }
 '
