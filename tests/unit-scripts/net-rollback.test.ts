@@ -58,7 +58,19 @@ beforeEach(() => {
 	fake("ifdown", `echo "ifdown $*" >>"${log}"`);
 	fake("ifup", `echo "ifup $*" >>"${log}"\nexit "\${FAKE_IFUP_EXIT:-0}"`);
 	fake("install", `echo "install $*" >>"${log}"`);
-	fake("ip", `echo "ip $*" >>"${log}"`);
+	// Reads (`ip -d -o link show dev NIC`, `ip -o link show dev NIC`) answer from FAKE_MODE and FAKE_LINK_FLAGS and are not logged;
+	// the defaults are a card that is up with the mode eui64. FAKE_SET_FAILS makes the addrgenmode call fail.
+	fake(
+		"ip",
+		`flags="\${FAKE_LINK_FLAGS:-BROADCAST,MULTICAST,UP,LOWER_UP}"\n` +
+			`case "$*" in\n` +
+			`"-d -o link show dev "*) echo "2: eth0: <$flags> mtu 1500 state UP addrgenmode \${FAKE_MODE:-eui64} numtxqueues 1"; exit 0;;\n` +
+			`"-o link show dev "*) echo "2: eth0: <$flags> mtu 1500 state UP"; exit 0;;\n` +
+			`esac\n` +
+			`echo "ip $*" >>"${log}"\n` +
+			`case "$*" in *addrgenmode*) [ "\${FAKE_SET_FAILS:-}" = 1 ] && exit 1;; esac\n` +
+			`exit 0`,
+	);
 	// `start NetworkManager.service` brings the fake NetworkManager up (nmcli answers from then on), unless the test says the
 	// start fails (FAKE_NM_START_FAILS) or that nothing answers afterwards (FAKE_NM_START_NO_ANSWER).
 	fake(
@@ -178,18 +190,33 @@ describe("rollback.sh ifupdown, timer mode", () => {
 		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
 	});
 
-	it("puts back the addrgenmode that the stage saved, with the card down, after the file and before the card comes up", () => {
+	it("puts back the addrgenmode when the card has another one than the saved one: ifupdown's state cleared, card down, mode, then ifup", () => {
 		// bridge-utils sets `addrgenmode none` on a bridge port and the mode stays on the card after the bridge: without the old
 		// mode back, the card's `inet6 auto` stanza finds no link-local address until the next reboot.
 		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE=eui64\n");
-		const r = rollback([backup]);
+		const r = rollback([backup], { FAKE_MODE: "none" });
 		expect(r.status, r.err).toBe(0);
 		expect(calls()).toEqual([
 			"systemctl stop neo-net-ifup.service",
 			"ifdown br0",
 			installLine(),
+			"ifdown --force eth0",
 			"ip link set dev eth0 down",
 			"ip link set dev eth0 addrgenmode eui64",
+			"systemctl stop neo-net-ifup.service",
+			"systemctl reset-failed neo-net-ifup.service",
+			expect.stringMatching(unitCall),
+		]);
+	});
+
+	it("leaves the card alone when its mode is the saved one (apply.sh failed at or before `ifdown NIC`: ifupdown still lists the card, and a card taken down would stay down)", () => {
+		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE=eui64\n");
+		const r = rollback([backup], { FAKE_MODE: "eui64" });
+		expect(r.status, r.err).toBe(0);
+		expect(calls()).toEqual([
+			"systemctl stop neo-net-ifup.service",
+			"ifdown br0",
+			installLine(),
 			"systemctl stop neo-net-ifup.service",
 			"systemctl reset-failed neo-net-ifup.service",
 			expect.stringMatching(unitCall),
@@ -202,23 +229,49 @@ describe("rollback.sh ifupdown, timer mode", () => {
 			writeFileSync(join(state, "pending"), `${backup}\n9999999999\n`);
 			rmSync(join(backup, "rolled-back"), { force: true });
 			appendFileSync(join(backup, "meta"), `NIC_ADDRGENMODE=${mode}\n`);
-			expect(rollback([backup]).status).toBe(0);
+			expect(rollback([backup], { FAKE_MODE: "eui64" }).status).toBe(0);
 			expect(calls()).toContain(`ip link set dev eth0 addrgenmode ${mode}`);
 		}
 		rmSync(log, { force: true });
 		writeFileSync(join(state, "pending"), `${backup}\n9999999999\n`);
 		rmSync(join(backup, "rolled-back"), { force: true });
 		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE='eui64; reboot'\n");
-		expect(rollback([backup]).status).toBe(0);
+		expect(rollback([backup], { FAKE_MODE: "none" }).status).toBe(0);
 		expect(calls().filter((c) => c.includes("addrgenmode"))).toEqual([]);
 	});
 
-	it("a failing addrgenmode does not stop the rollback", () => {
+	it("a mode that cannot be set is said (stderr and syslog), and the rollback still finishes with the card up", () => {
 		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE=eui64\n");
-		fake("ip", `echo "ip $*" >>"${log}"\nexit 1`);
-		const r = rollback([backup]);
+		const r = rollback([backup], { FAKE_MODE: "none", FAKE_SET_FAILS: "1" });
 		expect(r.status, r.err).toBe(0);
+		expect(r.err).toContain("could not set addrgenmode eui64 on eth0");
+		expect(
+			calls().some(
+				(c) => c.startsWith("logger ") && c.includes("-p daemon.warning"),
+			),
+		).toBe(true);
 		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+		expect(calls().some((c) => unitCall.test(c))).toBe(true);
+	});
+
+	it("never leaves the card down: a card that is down after the ifup is switched up and the rollback says so", () => {
+		const r = rollback([backup], { FAKE_LINK_FLAGS: "BROADCAST,MULTICAST" });
+		expect(r.status, r.err).toBe(0);
+		expect(r.err).toContain("eth0 is down after the rollback");
+		expect(calls().at(-1)).toBe("ip link set dev eth0 up");
+		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+	});
+
+	it("a card that is up after the ifup is not touched again (LOWER_UP is not UP)", () => {
+		rollback([backup]);
+		expect(calls().some((c) => c.startsWith("ip link set dev eth0 up"))).toBe(
+			false,
+		);
+		rmSync(log, { force: true });
+		writeFileSync(join(state, "pending"), `${backup}\n9999999999\n`);
+		rmSync(join(backup, "rolled-back"), { force: true });
+		rollback([backup], { FAKE_LINK_FLAGS: "BROADCAST,MULTICAST,LOWER_UP" });
+		expect(calls().at(-1)).toBe("ip link set dev eth0 up");
 	});
 
 	it("a bare ifup that fails too does not stop the rollback from finishing", () => {
