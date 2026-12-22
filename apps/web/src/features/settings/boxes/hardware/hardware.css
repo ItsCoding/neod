@@ -1,0 +1,232 @@
+/* Settings > Boxes > Check hardware: the choice of parts, the running check, the result, the comparison and the list of earlier
+   checks. Taken from the approved mock (boxes.css, "hardware check"). Classes start with bx-. */
+
+.bx-rc2 .rcards {
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.bx-rc2 .rcard {
+	padding-right: 40px;
+}
+.bx-rc2 .rcard .tile {
+	flex: none;
+}
+.bx-rc2 .rcard .when {
+	display: block;
+	margin-top: 6px;
+	font-size: 12px;
+	color: var(--fg-2);
+	font-family: var(--font-mono);
+}
+.bx-rc2 .rcard:has(input:disabled) .when {
+	display: none;
+}
+
+.bx-sum {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	flex-wrap: wrap;
+	margin-top: 16px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+}
+.bx-sum .grow {
+	flex: 1;
+	min-width: 220px;
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.bx-sum b {
+	color: var(--fg);
+	font-weight: 600;
+}
+.bx-hw-banners {
+	display: grid;
+	gap: 12px;
+	margin-bottom: 14px;
+}
+.bx-hw-note {
+	margin-top: 12px;
+}
+
+.bx-prog {
+	display: grid;
+	gap: 0;
+}
+.bx-prow {
+	display: grid;
+	grid-template-columns: 30px minmax(0, 1fr) auto;
+	gap: 12px;
+	align-items: center;
+	padding: 12px 14px;
+	border-bottom: 1px solid var(--line);
+}
+.bx-prow:last-child {
+	border-bottom: 0;
+}
+.bx-prow .progress {
+	margin-top: 7px;
+}
+.bx-prow .s {
+	font-size: 12px;
+	color: var(--fg-2);
+	margin-top: 1px;
+	overflow-wrap: anywhere;
+}
+.bx-prow.is-wait {
+	color: var(--fg-3);
+}
+
+.bx-verdicts {
+	display: grid;
+	gap: 12px;
+}
+.bx-v {
+	padding: 14px 16px;
+	display: grid;
+	grid-template-columns: 30px minmax(0, 1fr);
+	gap: 4px 12px;
+}
+.bx-v-h {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	min-height: 30px;
+}
+.bx-v-h h2 {
+	font-size: 14px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+.bx-v-t {
+	grid-column: 2;
+	font-size: 13px;
+	color: var(--fg-2);
+	line-height: 1.5;
+	max-width: 680px;
+}
+.bx-v-t b {
+	color: var(--fg);
+	font-weight: 600;
+}
+.bx-v-n {
+	grid-column: 2;
+	font-size: 12px;
+	color: var(--fg-2);
+	line-height: 1.45;
+	max-width: 680px;
+}
+.bx-v-x {
+	grid-column: 2;
+	margin-top: 6px;
+}
+.bx-v-x summary {
+	cursor: pointer;
+	font-size: 12.5px;
+	color: var(--accent);
+	width: fit-content;
+	border-radius: 4px;
+}
+.bx-v-x summary:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.bx-v-x .kv {
+	margin-top: 6px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.bx-v.is-bad {
+	border-color: var(--bad-line);
+	background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--surface);
+}
+
+.bx-cmp th,
+.bx-cmp td {
+	white-space: nowrap;
+}
+.bx-cmp .grp td {
+	height: 30px;
+	background: var(--surface-2);
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--fg-2);
+	letter-spacing: 0.02em;
+}
+.bx-cmp td small {
+	color: var(--fg-2);
+	font-size: 11.5px;
+	margin-left: 6px;
+}
+.bx-cmp th small {
+	color: var(--fg-2);
+}
+.bx-cmp-with {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-bottom: 12px;
+	font-size: 13px;
+}
+.bx-cmp-with .select {
+	min-width: 220px;
+}
+
+/* the list of earlier checks (and the line of a box's last check on its card) */
+.bx-hist .lrow {
+	padding-right: 14px;
+}
+.bx-hist .lrow-trail {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.bx-box .lrow {
+	border-top: 1px solid var(--line);
+	border-bottom: 0;
+	padding-right: 14px;
+}
+.bx-box .lrow .lrow-trail {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+
+@container app (max-width: 760px) {
+	.bx-rc2 .rcards {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+@media (max-width: 719.98px) {
+	.bx-prow {
+		grid-template-columns: 30px minmax(0, 1fr);
+	}
+	.bx-prow > .badge {
+		grid-column: 2;
+		justify-self: start;
+	}
+	.bx-sum .btn {
+		width: 100%;
+	}
+	.bx-v {
+		padding: 12px 14px;
+	}
+}
+
+.bx-ul {
+	display: grid;
+	gap: 6px;
+	padding-left: 18px;
+	list-style: disc;
+	font-size: 13px;
+	color: var(--fg-2);
+	margin: 8px 0 0;
+}
+.bx-ul b {
+	color: var(--fg);
+	font-weight: 600;
+}

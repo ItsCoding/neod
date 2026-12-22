@@ -7,6 +7,9 @@ import { AboutPage } from "./about/AboutPage";
 import { AccessPage } from "./access/AccessPage";
 import { ApiTokensPage } from "./api-tokens/ApiTokensPage";
 import { BoxesPage } from "./boxes/BoxesPage";
+import { HardwareCheckPage } from "./boxes/hardware/HardwareCheckPage";
+import { HardwareComparePage } from "./boxes/hardware/HardwareComparePage";
+import { HardwareResultPage } from "./boxes/hardware/HardwareResultPage";
 import { CloudflarePage } from "./cloudflare/CloudflarePage";
 import { DesktopSettingsPage } from "./desktop/DesktopSettingsPage";
 import { DevicePage } from "./device/DevicePage";
@@ -65,6 +68,32 @@ export const settingsPages: AnyPageDef[] = [
 	settingsPage("/settings/appearance", () => <DesktopSettingsPage />),
 	desktopRedirect,
 	settingsPage("/settings/boxes", () => <BoxesPage />),
+	// the hardware check of a box: choose and run, the result of one check, two results side by side
+	// (the one Settings window; "up" is the list of boxes)
+	definePage({
+		path: "/settings/boxes/check/$box",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: () => "/settings/boxes",
+		render: ({ params }) => <HardwareCheckPage boxId={params.box} />,
+	}),
+	definePage({
+		path: "/settings/boxes/result/$id",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: () => "/settings/boxes",
+		render: ({ params }) => <HardwareResultPage id={params.id} />,
+	}),
+	definePage({
+		path: "/settings/boxes/compare/$a/$b",
+		app: "settings",
+		windowKey: () => "settings",
+		title: () => "Settings",
+		parent: ({ a }) => `/settings/boxes/result/${a}`,
+		render: ({ params }) => <HardwareComparePage a={params.a} b={params.b} />,
+	}),
 	settingsPage("/settings/system", () => <SystemPage />),
 	settingsPage("/settings/about", () => <AboutPage />),
 	settingsPage("/settings/docker", () => <DockerSettingsPage />),
