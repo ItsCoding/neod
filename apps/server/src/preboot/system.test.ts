@@ -156,15 +156,30 @@ describe("in-place encryption helpers", () => {
 		expect(
 			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
 		).toBe("unlock");
-		// 3 (the script refused and wrote the record), any other code, a script that cannot run: the disk is plain, the host starts as it was
-		for (const rc of ["3", "2", "127"]) {
+		// 3: the script refused and wrote the record, the disk is plain, the host starts as it was
+		writeFileSync(join(dir, "rc"), "3");
+		expect(await runInplaceEncrypt("pw", "/x/inplace-boot.sh", sh)).toBe(
+			"refused",
+		);
+		// any other code says nothing about the disk (the script may have died after the LUKS header was written or in the middle of the shrink):
+		// the program starts again and decides from the disk, never a plain boot
+		for (const rc of ["2", "4", "126", "127", "137"]) {
 			writeFileSync(join(dir, "rc"), rc);
 			expect(await runInplaceEncrypt("pw", "/x/inplace-boot.sh", sh)).toBe(
-				"refused",
+				"unlock",
 			);
 		}
+		// a script that cannot be started at all touched nothing
 		expect(await runInplaceEncrypt("p", "/x", join(dir, "absent"))).toBe(
 			"refused",
+		);
+	});
+	test("runInplaceEncrypt: a script killed by a signal is not a refusal", async () => {
+		const sh = join(dir, "fake-sh-killed");
+		writeFileSync(sh, "#!/bin/sh\ncat >/dev/null\nkill -9 $$\n");
+		chmodSync(sh, 0o755);
+		expect(await runInplaceEncrypt("pw", "/x/inplace-boot.sh", sh)).toBe(
+			"unlock",
 		);
 	});
 	test("readCodeHash: only a well-formed sha256:<64 hex> counts", async () => {

@@ -150,9 +150,13 @@ export async function readCodeHash(
 /**
  * What the first step of the in-place encryption came to:
  * - `ok`: the volume is encrypted and active (exit 0);
- * - `unlock`: the partition is LUKS already, or cryptsetup cannot tell (exit 1): the program starts again and takes the normal unlock path;
- * - `refused`: anything else, the script's own refusal (exit 3, written to the step record) or a script that could not run. The disk is plain and the
- *   host starts as it was: asking for the password again would only fail the same way (docs/encrypt-in-place.md).
+ * - `unlock`: the program starts again and decides from what is on the disk: the partition is LUKS already or cryptsetup cannot tell (exit 1), or the
+ *   script ended in a way that says nothing (killed by a signal, an exit code it does not use): it may have died after the LUKS header was written or in
+ *   the middle of the shrink, and a plain boot of such a disk would not mount. The restarted program unlocks a LUKS partition, asks for the password
+ *   again while the boot script's mode file says so (the script's re-entry repairs the file system with -fy), and starts the system as it is when
+ *   neither holds. It waits at the prompt: no tight loop;
+ * - `refused`: only the script's own refusal (exit 3, written to the step record: the disk is plain, nothing was started), or a script that could not
+ *   be started at all. The host starts as it was: asking for the password again would only fail the same way (docs/encrypt-in-place.md).
  */
 export type InplaceEncryptOutcome = "ok" | "unlock" | "refused";
 
@@ -172,7 +176,7 @@ export function runInplaceEncrypt(
 		});
 		child.on("error", () => resolve("refused"));
 		child.on("close", (code) =>
-			resolve(code === 0 ? "ok" : code === 1 ? "unlock" : "refused"),
+			resolve(code === 0 ? "ok" : code === 3 ? "refused" : "unlock"),
 		);
 		child.stdin.on("error", () => {});
 		child.stdin.end(`${password}\n`);

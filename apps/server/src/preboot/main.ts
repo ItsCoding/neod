@@ -102,8 +102,9 @@ async function main(): Promise<number> {
 			const outcome = await runInplaceEncrypt(password);
 			if (outcome === "ok") return true;
 			// The program ends (after the answer is out). `refused`: the script wrote the reason to the step record and the disk is plain, so the program
-			// ends 0 and the boot goes on as it was: it never asks for a password again and again. `unlock`: the partition is LUKS (or cannot be read), so
-			// the boot script starts the program again and it takes the normal unlock path.
+			// ends 0 and the boot goes on as it was: it never asks for a password again and again. `unlock`: the partition is LUKS, cannot be read, or the
+			// script ended without an answer of its own (a signal, an unknown exit code), so the boot script starts the program again and it decides from
+			// the disk: unlock a LUKS partition, ask again while the mode file stands, never boot plain on a disk that has a header.
 			setTimeout(() => {
 				pages.close();
 				stop.abort();
