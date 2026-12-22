@@ -125,7 +125,7 @@ export async function realFixture(): Promise<VmContractFixture> {
 		driver,
 		async scratch(name, opts = {}) {
 			const caps = await driver.capabilities();
-			const format = opts.raw ? "raw" : "qcow2";
+			const format: "raw" | "qcow2" = opts.raw ? "raw" : "qcow2";
 			const base = minimalSpec(name, caps, { tpm: opts.tpm });
 			const spec = {
 				...base,

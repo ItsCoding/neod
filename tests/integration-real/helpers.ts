@@ -41,7 +41,7 @@ export function run(
 		encoding: "utf8",
 		timeout: timeoutMs,
 	});
-	if (r.error?.code === "ETIMEDOUT")
+	if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
 		throw new Error(
 			`killed after ${timeoutMs} ms: docker ${dockerArgs.join(" ")}`,
 		);
