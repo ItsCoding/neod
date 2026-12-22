@@ -74,7 +74,7 @@ cmd_p4() {
 	start_log p4 >/dev/null
 	stage_if_missing plain-copied
 	local spec re delay mark rc
-	local specs=("step 2: stopping|3" "step 3: the final copy|20" "step 4: verifying|20" "step 5: the boot chain|45")
+	local specs=("step 2: stopping|3" "step 3: the final copy|20" "step 4: verifying|20" "step 5: the boot chain|6")
 	for spec in "${specs[@]}"; do
 		re="${spec%|*}"
 		delay="${spec#*|}"
@@ -96,7 +96,9 @@ cmd_p5() {
 	stage_if_missing plain-copied
 	local mark rc
 	cmd_restore plain-copied
-	run_cut "step 7: the firmware boot entries" 0 flow_cutover plain || c_fail P5 "cutover ended before step 7 showed"
+	# the call that sets BootNext waits (guest/efi-hold.sh): the cut lands after the hold-back and the entries, before BootNext
+	gcheck "$GUEST/efi-hold.sh" P5 n || true
+	run_cut "step 7: the firmware boot entries" 8 flow_cutover plain || c_fail P5 "cutover ended before step 7 showed"
 	boot_after_cut held P5
 	mark="$(log_mark)"
 	mvq status || true
@@ -131,7 +133,9 @@ cmd_p7() {
 	local mark rc
 	cmd_restore plain-cut
 	c_info P7 "the trial boot root: $(g 'findmnt -no SOURCE /')"
-	run_cut "step 4: the boot entries" 3 flow_finish || c_fail P7 "finish ended before step 4 showed"
+	# a call of efibootmgr waits (guest/efi-hold.sh): the cut lands between two writes of the firmware entries
+	gcheck "$GUEST/efi-hold.sh" P7 B || true
+	run_cut "step 4: the boot entries" 6 flow_finish || c_fail P7 "finish ended before step 4 showed"
 	boot_nas
 	boot_old
 	wait_ssh 1800
