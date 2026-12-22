@@ -36,8 +36,10 @@ echo "::endgroup::"
 for s in "$@"; do
 	echo "::group::scenario $s"
 	t0="$(date +%s)"
-	bash "$M5/scenarios.sh" "$s" >"$NEO_M5_RESULTS/logs/$s.out" 2>&1
+	# a scenario that hangs (a dead guest accepts the connection of the forward and never answers) must not use up the job and its artifacts
+	timeout --kill-after=60 "${M5_SCENARIO_TIMEOUT:-6600}" bash "$M5/scenarios.sh" "$s" >"$NEO_M5_RESULTS/logs/$s.out" 2>&1
 	code=$?
+	[ "$code" != 124 ] || echo "CHECK FAIL $s did not end in ${M5_SCENARIO_TIMEOUT:-6600} s: stopped (the guests are killed below)" >>"$NEO_M5_RESULTS/logs/$s.out"
 	t1="$(date +%s)"
 	tail -n 40 "$NEO_M5_RESULTS/logs/$s.out"
 	echo "::endgroup::"

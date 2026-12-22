@@ -24,7 +24,8 @@ cmd_e4() {
 	gput "$ca" /home/user/neo-test-ca.pem >/dev/null
 	rm -f "$hk" "$uk"
 	gcheck "$GUEST/ts-host-join.sh" E4 || { c_fail E4 "the host could not join the test tailnet"; return 1; }
-	before="$(g 'cat /var/tmp/m5-host-ts-ip')"
+	before="$(g 'cat /var/tmp/m5-host-ts-ip' 2>/dev/null || true)"
+	[ -n "$before" ] || { c_fail E4 "the host has no Tailscale address after the join"; return 1; }
 	gs "$GUEST/ts-hosts-hook.sh" 2>&1 | out
 	M5_TS=1 flow_prepare_copy encrypted || { c_fail E4 "prepare or copy did not complete"; return 1; }
 	flow_cutover encrypted || { c_fail E4 "cutover did not complete"; return 1; }
