@@ -15,6 +15,22 @@ dir="/home/user/.neo/deploy/neo-$ver"
 su - user -c "mkdir -p $dir && tar -xzf /home/user/neo-$ver-linux-amd64.tar.gz -C $dir" 2>&1 | tail -n 2
 [ -f "$dir/neo/install/tools/system-move/move.sh" ] && pass prep "the move tool is in $dir/neo/install/tools/system-move/move.sh" || fail prep "no move.sh in $dir"
 # the machine runs and starts with the host: a VM that runs but does not autostart would not run after the unlock (the runbook says so; D11)
+# The VM of the provisioning is an empty disk, which ignores the ACPI shutdown request the cut-over sends (it rightly refuses: "these VMs did not shut down in time").
+# A real machine answers it, so the disk gets CirrOS (21 MB, pinned by its sha256, taken once from the project's site over https; the guest runs it under QEMU's own
+# emulation inside this guest: it boots in a minute and its acpid shuts it down).
+if ! virsh domstate secretvm 2>/dev/null | grep -q running; then
+	img=/var/lib/libvirt/images/neo-vms/secretvm-disk0.qcow2
+	if curl -fsSL -o /var/tmp/cirros.img https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img &&
+		echo '07e44a73e54c94d988028515403c1ed762055e01b83a767edf3c2b387f78ce00  /var/tmp/cirros.img' | sha256sum -c - >/dev/null 2>&1; then
+		cat /var/tmp/cirros.img >"$img"
+		virsh setmaxmem secretvm 262144 --config >/dev/null 2>&1 || true
+		virsh setmem secretvm 262144 --config >/dev/null 2>&1 || true
+		pass prep "the disk of secretvm is CirrOS 0.6.2 (it answers ACPI shutdown)"
+	else
+		fail prep "CirrOS could not be fetched or its sha256 differs: the VM keeps an empty disk and will not shut down"
+	fi
+	rm -f /var/tmp/cirros.img
+fi
 virsh start secretvm >/dev/null 2>&1 || true
 virsh autostart secretvm >/dev/null 2>&1 || true
 virsh domstate secretvm 2>/dev/null | grep -q running && pass prep "the VM secretvm runs" || fail prep "the VM secretvm does not run: $(virsh domstate secretvm 2>&1 | head -n 1)"

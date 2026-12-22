@@ -190,6 +190,7 @@ flow_prepare_copy() {
 	if [ "$mode" = encrypted ]; then
 		m5_say "2.1: the unlock inputs (the harness has no gateway: the lock page certificate is the harness's self-signed pair, fake-cert.sh)"
 		gs "$SQ/guest/fake-cert.sh" neo.example.com 2>&1 | out
+		[ "${PIPESTATUS[0]}" = 0 ] || { echo "CHECK FAIL prep the stand-in certificate could not be written" | out; return 1; }
 		if [ "${M5_TS:-0}" = 1 ]; then
 			g 'sudo neo-preboot prepare --tailscale host --ts-authkey-file /home/user/m5-ts-unlock.key' 2>&1 | out || return 1
 		else

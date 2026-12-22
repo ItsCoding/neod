@@ -54,3 +54,30 @@ cmd_d11() {
 	if [ "$rc" -eq 0 ]; then c_pass D11 "finish --accept-missing secretvm completes"; else c_fail D11 "finish --accept-missing secretvm failed (exit $rc): $(log_since "$mark" | tail -n 3 | tr '\n' '|')"; fi
 	stop_vms
 }
+
+# ---- D10: neo-unlock recovery-kit, passwd and header-backup on a preboot host ----
+# (header-backup is E12.) Each one asks on a terminal: the expect helper types the passwords from files, in this process only.
+cmd_d10() {
+	start_log d10 >/dev/null
+	need_enc enc-finished || cmd_e1
+	local port oldf="$QC/run/m5-oldpw" newf="$QC/run/m5-newpw" out_
+	cmd_restore enc-finished page
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	port="$(cat "$QC/run/neo-host/ssh-port")"
+	( umask 077; cp "$M5_PW_FILE" "$oldf"; printf '%s\n' 'a new disk password for the qemu proofs' >"$newf" )
+	gput "$oldf" /home/user/m5-oldpw >/dev/null
+	gput "$newf" /home/user/m5-newpw >/dev/null
+	g 'chmod 0600 /home/user/m5-oldpw /home/user/m5-newpw'
+	echo "--- sudo neo-unlock recovery-kit" | out
+	out_="$(expect -f "$GUEST/user-tty.exp" "$port" "$SSH_KEY" "$M5_PW_FILE" 300 'sudo neo-unlock recovery-kit' 2>&1 | redact)"
+	printf '%s\n' "$out_" | head -n 40 | out
+	if printf '%s' "$out_" | grep -q '<recovery-key>'; then c_pass D10 "neo-unlock recovery-kit prints the recovery key on a preboot host"; else c_fail D10 "neo-unlock recovery-kit did not print a recovery key"; fi
+	gcheck "$GUEST/d10-check.sh" D10 before || true
+	echo "--- sudo neo-unlock passwd" | out
+	M5_NEWPW_FILE="$newf" expect -f "$GUEST/user-tty.exp" "$port" "$SSH_KEY" "$M5_PW_FILE" 600 'sudo neo-unlock passwd' 2>&1 | redact | out
+	gcheck "$GUEST/d10-check.sh" D10 after || true
+	g 'sudo shred -u /home/user/m5-oldpw /home/user/m5-newpw' >/dev/null 2>&1 || true
+	rm -f "$oldf" "$newf"
+	stop_vms
+}
