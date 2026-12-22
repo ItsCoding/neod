@@ -23,6 +23,8 @@ export function boxHelper() {
 	const reject: { step: string; error: Error }[] = [];
 	/** While true every call fails at once, without effect (the box is away). */
 	const down = { value: false };
+	/** Run before a call of this step (`read`, `stage`, `commit`, `revert`, `settle`) is done: it may throw, wait for ever or take the box away. */
+	const before: Record<string, (() => void | Promise<void>) | undefined> = {};
 	const helper: AgentHelper = {
 		async call(op, args) {
 			const a = args as { uuid: string; step?: string } & Record<
@@ -30,6 +32,7 @@ export function boxHelper() {
 				unknown
 			>;
 			if (down.value) throw new NeoError("UNAVAILABLE", "the box is away");
+			await before[op === "vm.firmware.read" ? "read" : (a.step ?? "")]?.();
 			if (op === "vm.firmware.read")
 				return {
 					...(state.get(a.uuid) ?? { nvram: null, tpm: null }),
@@ -72,6 +75,7 @@ export function boxHelper() {
 		helper,
 		down,
 		reject,
+		before,
 		state,
 		steps,
 		kept: keptBy,
