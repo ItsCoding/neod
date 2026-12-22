@@ -102,7 +102,7 @@ describe("capabilities", () => {
 			tpmLiveSnapshots: true,
 			host: {
 				// hostTable's capabilities XML names no processor
-				cpu: { vendor: null, model: null, features: [] },
+				cpu: { vendor: null, model: null, features: [], models: [] },
 				uefi: true,
 				tpm: true,
 				gateway: { address: "192.168.1.1", mac: "02:00:00:00:00:01" },

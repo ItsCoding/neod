@@ -13,7 +13,9 @@ const asArray = <T>(value: T | T[] | undefined): T[] =>
 	value === undefined ? [] : Array.isArray(value) ? value : [value];
 
 /** The processor of the host in `virsh capabilities`: `<host><cpu><model>…</model><vendor>…</vendor><feature name='…'/>`. */
-export function parseHostCpu(capabilitiesXml: string): HostFacts["cpu"] {
+export function parseHostCpu(
+	capabilitiesXml: string,
+): Omit<HostFacts["cpu"], "models"> {
 	try {
 		const parsed = xml.parse(capabilitiesXml) as {
 			capabilities?: {
@@ -48,18 +50,25 @@ export function parseHostCpu(capabilitiesXml: string): HostFacts["cpu"] {
 	}
 }
 
-/** `<os supported='yes'><loader supported='yes'>` and `<tpm supported='yes'>` in `virsh domcapabilities`. */
+/** `<os supported='yes'><loader supported='yes'>`, `<tpm supported='yes'>` and the usable named models in `virsh domcapabilities`. */
 export function parseDomCapabilities(domcapabilitiesXml: string): {
 	uefi: boolean;
 	tpm: boolean;
+	models: string[];
 } {
+	const text = domcapabilitiesXml.replaceAll('"', "'");
 	return {
 		uefi: /<os\b[^>]*supported='yes'[\s\S]*?<loader\b[^>]*supported='yes'/.test(
-			domcapabilitiesXml.replaceAll('"', "'"),
+			text,
 		),
-		tpm: /<tpm\b[^>]*supported='yes'/.test(
-			domcapabilitiesXml.replaceAll('"', "'"),
-		),
+		tpm: /<tpm\b[^>]*supported='yes'/.test(text),
+		models: [
+			...text.matchAll(
+				/<model\b[^>]*usable='yes'[^>]*>([A-Za-z0-9._-]{1,60})<\/model>/g,
+			),
+		]
+			.map((m) => m[1] as string)
+			.slice(0, 512),
 	};
 }
 

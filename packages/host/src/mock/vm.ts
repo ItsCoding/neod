@@ -299,6 +299,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			vendor: "AMD",
 			model: "EPYC-Milan",
 			features: ["avx2", "aes", "sse4_2", "svm"],
+			models: ["EPYC-Milan", "EPYC", "qemu64"],
 		},
 		uefi: options.host?.uefi ?? true,
 		tpm: options.host?.tpm ?? true,

@@ -493,7 +493,13 @@ export interface VmCapabilities {
 /** The facts of a box that decide whether a machine fits it (see `machines/move.ts`). */
 export interface HostFacts {
 	/** The processor as libvirt reports it: vendor (`AMD`, `Intel`), model name and feature names. Null where libvirt says nothing. */
-	cpu: { vendor: string | null; model: string | null; features: string[] };
+	cpu: {
+		vendor: string | null;
+		model: string | null;
+		features: string[];
+		/** The named processor models a machine may be given on this box (`usable` in the domain capabilities); empty when unknown. */
+		models: string[];
+	};
 	/** The box can run a UEFI machine (a firmware image is installed) / a machine with a TPM (swtpm is installed). */
 	uefi: boolean;
 	tpm: boolean;

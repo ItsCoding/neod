@@ -40,10 +40,14 @@ describe("the processor of a box", () => {
 });
 
 describe("UEFI and TPM in the domain capabilities", () => {
-	const OK = `<domainCapabilities><os supported='yes'><enum name='firmware'><value>efi</value></enum><loader supported='yes'><value>/usr/share/OVMF/OVMF_CODE_4M.fd</value></loader></os><devices><tpm supported='yes'><enum name='model'/></tpm></devices></domainCapabilities>`;
+	const OK = `<domainCapabilities><os supported='yes'><enum name='firmware'><value>efi</value></enum><loader supported='yes'><value>/usr/share/OVMF/OVMF_CODE_4M.fd</value></loader></os><cpu><mode name='custom' supported='yes'><model usable='yes' vendor='AMD'>EPYC-Milan</model><model usable='no' vendor='AMD'>EPYC-Genoa</model><model usable='yes' vendor='unknown'>qemu64</model></mode></cpu><devices><tpm supported='yes'><enum name='model'/></tpm></devices></domainCapabilities>`;
 
 	test("both supported", () => {
-		expect(parseDomCapabilities(OK)).toEqual({ uefi: true, tpm: true });
+		expect(parseDomCapabilities(OK)).toEqual({
+			uefi: true,
+			tpm: true,
+			models: ["EPYC-Milan", "qemu64"],
+		});
 	});
 
 	test("neither supported", () => {
@@ -51,7 +55,7 @@ describe("UEFI and TPM in the domain capabilities", () => {
 			parseDomCapabilities(
 				"<domainCapabilities><os supported='yes'><loader supported='no'/></os><devices><tpm supported='no'/></devices></domainCapabilities>",
 			),
-		).toEqual({ uefi: false, tpm: false });
+		).toEqual({ uefi: false, tpm: false, models: [] });
 	});
 });
 

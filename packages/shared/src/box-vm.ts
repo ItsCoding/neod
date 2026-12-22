@@ -89,6 +89,7 @@ export const VmCapabilitiesWire = z.object({
 				vendor: z.string().max(60).nullable(),
 				model: z.string().max(100).nullable(),
 				features: z.array(z.string().max(40)).max(512),
+				models: z.array(z.string().max(60)).max(512),
 			}),
 			uefi: z.boolean(),
 			tpm: z.boolean(),

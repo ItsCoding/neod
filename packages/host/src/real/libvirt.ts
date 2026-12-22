@@ -146,6 +146,10 @@ export function createRealVm(
 			virsh.raw(["domcapabilities"]),
 			defaultGateway(sysRoot),
 		]);
+		const domCaps =
+			domcaps.code === 0
+				? parseDomCapabilities(domcaps.stdout)
+				: { uefi: false, tpm: false, models: [] as string[] };
 		const xml = new XMLParser({ ignoreAttributes: false }).parse(
 			capabilitiesXml,
 		) as {
@@ -179,10 +183,12 @@ export function createRealVm(
 			secureBoot: arch === "x86_64",
 			tpmLiveSnapshots: options.tpmLiveSnapshots ?? false,
 			host: {
-				cpu: parseHostCpu(capabilitiesXml),
-				...(domcaps.code === 0
-					? parseDomCapabilities(domcaps.stdout)
-					: { uefi: false, tpm: false }),
+				cpu: {
+					...parseHostCpu(capabilitiesXml),
+					models: domCaps.models,
+				},
+				uefi: domCaps.uefi,
+				tpm: domCaps.tpm,
 				gateway,
 			},
 		};
