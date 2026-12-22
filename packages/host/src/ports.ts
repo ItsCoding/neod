@@ -649,14 +649,16 @@ export interface VmDriver {
 	/**
 	 * Writes `bytes` bytes from `source` into a volume that exists (what `uploadVolume` does with a file). The volume must be at
 	 * least that large (INVALID, nothing written); a source that ends early or runs on fails the write (INVALID) and leaves the
-	 * volume half written: the caller deletes it. `signal` ends the write.
+	 * volume half written: the caller deletes it. `signal` ends the write. `offset` (the agent's staged write, never sent by box 1)
+	 * puts the bytes at that place of the file instead of its start, and leaves every other byte as it is; a raw volume must hold
+	 * `offset + bytes`.
 	 */
 	writeVolume(
 		pool: PoolName,
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void>;
 	/**
 	 * Takes a stopped machine out of libvirt without losing anything: the definition is returned (as `dumpXml` writes it), and the

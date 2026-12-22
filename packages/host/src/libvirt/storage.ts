@@ -552,12 +552,15 @@ export function createStorage(
 			if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_BYTES)
 				invalid("Invalid size");
 			opts?.signal?.throwIfAborted();
+			const offset = opts?.offset ?? 0;
+			if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_BYTES)
+				invalid("Invalid offset");
 			const info = await volumeInfo(p, volume);
 			const format = parseVolumeXml(
 				await virsh.run(["vol-dumpxml", "--pool", p, "--vol", volume]),
 			).format;
 			// a raw file is its capacity long; a qcow2 file grows as it is written
-			if (format === "raw" && bytes > info.capacity)
+			if (format === "raw" && offset + bytes > info.capacity)
 				invalid("The data is larger than the volume");
 			// `/dev/stdin` of a child is a socket for Node (see exec.ts): `cat` makes it a pipe
 			const child = spawn(
@@ -576,6 +579,10 @@ export function createStorage(
 					volume,
 					"--file",
 					"/dev/stdin",
+					// a part of the file only (the agent writes the first bytes last, see agent/safe-write.ts)
+					...(opts?.offset !== undefined
+						? ["--offset", String(offset), "--length", String(bytes)]
+						: []),
 				],
 				{ stderr: true, stdin: true },
 			);

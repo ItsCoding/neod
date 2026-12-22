@@ -875,6 +875,59 @@ describe("readVolume and writeVolume", () => {
 		);
 	});
 
+	test("a write at an offset names the place and the length to virsh, and a raw volume must hold offset + bytes", async () => {
+		const table = {
+			"vol-info --pool neo-vms --vol a.img --bytes": {
+				stdout: "Capacity:       1048576 bytes\nAllocation:     0 bytes\n",
+			},
+			"vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("0", "raw") },
+		};
+		const { spawn, calls, received } = fakeSpawn({});
+		await make(table, spawn).writeVolume(
+			"neo-vms",
+			"a.img",
+			4,
+			Readable.from(["abcd"]),
+			{ offset: 12 },
+		);
+		expect(Buffer.concat(received).toString()).toBe("abcd");
+		expect(calls[0]?.args.join(" ")).toContain(
+			"vol-upload --pool neo-vms --vol a.img --file /dev/stdin --offset 12 --length 4",
+		);
+		// offset 0 is still a part of the file: the length is passed too (and nothing is cut off behind it)
+		const zero = fakeSpawn({});
+		await make(table, zero.spawn).writeVolume(
+			"neo-vms",
+			"a.img",
+			4,
+			Readable.from(["abcd"]),
+			{ offset: 0 },
+		);
+		expect(zero.calls[0]?.args.join(" ")).toContain("--offset 0 --length 4");
+		// reaches past the end of the volume
+		const past = fakeSpawn({});
+		await expect(
+			make(table, past.spawn).writeVolume(
+				"neo-vms",
+				"a.img",
+				16,
+				Readable.from([Buffer.alloc(16)]),
+				{ offset: MIB - 8 },
+			),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(past.calls).toEqual([]);
+		for (const offset of [-1, 1.5, Number.NaN])
+			await expect(
+				make(table, fakeSpawn({}).spawn).writeVolume(
+					"neo-vms",
+					"a.img",
+					1,
+					Readable.from(["a"]),
+					{ offset },
+				),
+			).rejects.toMatchObject({ code: "INVALID" });
+	});
+
 	test("a source that ends early, runs on, or is larger than a raw volume is INVALID", async () => {
 		const table = {
 			"vol-info --pool neo-vms --vol a.img --bytes": {

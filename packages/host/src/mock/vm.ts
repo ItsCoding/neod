@@ -63,6 +63,8 @@ export interface MockVmOptions {
 	poolBytes?: number;
 	/** Like `NEO_TPM_LIVE_SNAPSHOTS=1`: a running TPM machine may be snapshotted. */
 	tpmLiveSnapshots?: boolean;
+	/** Told after every chunk that lands in a volume (what the file holds then): lets a test look at every state a write passes through. */
+	onVolumeWrite?: (pool: string, name: string, data: Buffer) => void;
 }
 
 const POOL_DIRS = {
@@ -1221,9 +1223,11 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const v = volumeOf(pool, name);
 			if (!Number.isSafeInteger(bytes) || bytes < 0)
 				throw invalid("the byte count must be a whole number");
-			if (v.format === "raw" && bytes > v.capacityBytes)
+			const offset = opts?.offset ?? 0;
+			if (!Number.isSafeInteger(offset) || offset < 0)
+				throw invalid("the offset must be a whole number");
+			if (v.format === "raw" && offset + bytes > v.capacityBytes)
 				throw invalid("the data is larger than the volume");
-			const parts: Buffer[] = [];
 			let got = 0;
 			const stop = () => source.destroy(opts?.signal?.reason);
 			opts?.signal?.addEventListener("abort", stop, { once: true });
@@ -1232,18 +1236,26 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					const buf = Buffer.isBuffer(part)
 						? part
 						: Buffer.from(part as string);
-					got += buf.length;
-					if (got > bytes)
+					if (got + buf.length > bytes)
 						throw invalid("the source gave more bytes than said");
-					parts.push(buf);
+					// like a file: every chunk lands where it belongs as it arrives, and every other byte stays as it was (nothing
+					// is cut off at the end)
+					const old = v.data ?? Buffer.alloc(0);
+					const at = offset + got;
+					const merged = Buffer.alloc(Math.max(old.length, at + buf.length));
+					old.copy(merged);
+					buf.copy(merged, at);
+					v.data = merged;
+					got += buf.length;
+					if (v.format === "qcow2") v.allocationBytes = merged.length;
+					v.mtime = clock();
+					options.onVolumeWrite?.(pool, name, merged);
 				}
 				opts?.signal?.throwIfAborted();
 			} finally {
 				opts?.signal?.removeEventListener("abort", stop);
 			}
 			if (got !== bytes) throw invalid("the source gave fewer bytes than said");
-			v.data = Buffer.concat(parts);
-			if (v.format === "qcow2") v.allocationBytes = v.data.length;
 			v.mtime = clock();
 		},
 

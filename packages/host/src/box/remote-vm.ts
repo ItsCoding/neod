@@ -225,10 +225,16 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void> {
 		refuseNas(pool);
 		opts?.signal?.throwIfAborted();
+		// a write at a place of the file is the agent's own business: box 1 sends whole volumes
+		if (opts?.offset)
+			throw new NeoError(
+				"INVALID",
+				"A write at an offset is not available over a box connection",
+			);
 		const stream = await conn.stream(
 			"vm.volume.write",
 			{ pool, name, bytes },
