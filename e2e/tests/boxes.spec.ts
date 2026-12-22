@@ -134,6 +134,11 @@ test.describe("with a box added", () => {
 		await expect(remove).toBeVisible();
 		await remove.getByRole("button", { name: "Remove box-2" }).click();
 		await confirmWithPassword(page);
+		// the panel lists the machines of box-2, so it asks to forget them first; they keep running there
+		await expect(remove.getByText(/still lists 3 machines/)).toBeVisible();
+		await remove.getByRole("checkbox", { name: /Forget them/ }).check();
+		await remove.getByRole("button", { name: "Remove box-2" }).click();
+		await confirmWithPassword(page);
 		await expect(page.getByText(/box-2 was removed/)).toBeVisible();
 
 		await expect(settings.getByRole("article", { name: "box-2" })).toHaveCount(
