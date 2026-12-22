@@ -88,3 +88,5 @@ neo-apt-security-on.service ondemand
 neo-apt-simulate.service ondemand
 neo-apt-upgrade-list.service ondemand
 neo-apt-upgrade.service ondemand
+# The hardware check (second box phase 2, M4): started by neo-helper, never at boot, so never while the host is locked.
+neo-hwcheck.service ondemand

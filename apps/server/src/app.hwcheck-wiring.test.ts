@@ -30,10 +30,10 @@ async function setup(
 	const app = await createApp({
 		db,
 		auth,
-		host: createHost({
-			NEO_HOST: "mock",
-			NEO_MOCK_HWCHECK_MS: "400",
-		}),
+		host: createHost(
+			{ NEO_HOST: "mock" },
+			{ mockHelper: { hwcheck: { durationMs: 400 } } },
+		),
 		clock: () => Date.now(),
 		dataKey: Buffer.alloc(32, 1),
 		config: {

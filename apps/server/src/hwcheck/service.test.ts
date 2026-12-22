@@ -386,7 +386,7 @@ describe("start and follow", () => {
 
 describe("cancel", () => {
 	test("asks the unit to stop and ends as cancelled", async () => {
-		let release: (() => void) | null = null;
+		let release: () => void = () => {};
 		let hold: Promise<void> | null = null;
 		const r = rig({
 			local: { toolsMissing: false },
@@ -398,7 +398,7 @@ describe("cancel", () => {
 		const run = await r.service.start(all());
 		await r.service.cancel("local");
 		expect(r.service.status("local")?.message).toBe("Cancelling");
-		release?.();
+		release();
 		hold = null;
 		await r.service.ended("local");
 		expect(r.calls).toContain("local hwcheck.cancel");

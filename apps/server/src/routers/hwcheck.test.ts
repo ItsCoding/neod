@@ -1,5 +1,5 @@
 import { createHost, createMockHwcheck } from "@neo/host";
-import { CONFIRM_MESSAGE } from "@neo/shared";
+import { CONFIRM_MESSAGE, type HwStartInput } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { signIn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
@@ -104,12 +104,12 @@ async function setup(withService = true) {
 	};
 }
 
-const INPUT = {
+const INPUT: HwStartInput = {
 	box: "local",
 	parts: ["memory", "disk", "cpu"],
 	disk: "quick",
 	installPackages: false,
-} as const;
+};
 
 describe("hwcheck router", () => {
 	test("without the service it says so", async () => {
