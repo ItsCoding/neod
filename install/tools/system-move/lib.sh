@@ -331,4 +331,9 @@ move_env_get() { # file key
 	conv_env_get "$1" "$2"
 }
 
+# The first device of the given TYPE (disk, part) in the inverse tree of a device: for an opened volume the partition under it, then the disk. `lsblk -no PKNAME`
+# gives nothing for an opened volume (measured on the new host in the QEMU proof E1), the inverse tree does. Empty when there is none.
+move_inverse_first() { # type device
+	lsblk -nsrpo NAME,TYPE "$2" 2>/dev/null | awk -v t="$1" '$2 == t { print $1; exit }' || true
+}
 move_epoch_ms() { printf '%s' $(($(conv_now) * 1000)); }

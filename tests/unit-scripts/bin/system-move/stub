@@ -144,6 +144,11 @@ lsblk)
 		esac
 		exit 0
 		;;
+	-nsrpo)
+		# the inverse tree of a device, NAME,TYPE, from fx/lsblk-inverse/<name> (none when the file is absent)
+		[ -f "$FX/lsblk-inverse/$d" ] && cat "$FX/lsblk-inverse/$d"
+		exit 0
+		;;
 	-bnro)
 		# NAME,TYPE,START,SIZE of a disk and its partitions
 		[ -f "$FX/lsblk-parts/$d" ] && cat "$FX/lsblk-parts/$d"

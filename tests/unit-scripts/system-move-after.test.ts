@@ -231,6 +231,20 @@ describe("finish", () => {
 		expect(m.record("state")).toBe("kept");
 	});
 
+	test("encrypted: the opened volume is traced to its disk through the inverse tree, where PKNAME gives nothing (found by the QEMU proof E1)", () => {
+		cutOver("encrypted");
+		m.asNewDisk("encrypted");
+		// what the real lsblk gave on the new host: no PKNAME for the opened volume, but the inverse tree is complete
+		m.h.set("lsblk/neo-root.PKNAME", "");
+		m.h.set(
+			"lsblk-inverse/neo-root",
+			"/dev/mapper/neo-root crypt\n/dev/nvme0n1p3 part\n/dev/nvme0n1 disk\n",
+		);
+		const r = m.run(["finish"], [FINISH]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("kept");
+	});
+
 	test("a power cut at BootOrder leaves the trial; finish again goes through with one debian entry first", () => {
 		cutOver();
 		m.asNewDisk("plain");
