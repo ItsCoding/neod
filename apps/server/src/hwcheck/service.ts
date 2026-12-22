@@ -56,6 +56,10 @@ import {
 // backup, a move, an update or a disk job runs. The screens are not here (milestone 5).
 
 const KEEP_PER_BOX = 50;
+/** How long a box that did not confirm the start of a check may still show it (a helper that was busy starts it later). */
+const LATE_START_MS = 150_000;
+/** A cancel the unit is still running after is sent again this often. */
+const CANCEL_RETRY_MS = 10_000;
 /** What a box that is not this one can say about its memory: only how much it has; a guess of what is free. */
 const MEMORY_RESERVE_GUESS = 1.5 * 1024 ** 3;
 
@@ -91,6 +95,8 @@ export interface HwcheckServiceDeps {
 	lostMs?: number;
 	/** How long the unit may take to show up after it was started (default 30 s). */
 	startGraceMs?: number;
+	/** The same after a start call that failed without saying no: the box may still start it (default 150 s). */
+	lateStartMs?: number;
 	netSeconds?: number;
 	newId?: () => string;
 	measure?: (
@@ -254,8 +260,11 @@ export class HwcheckService {
 			try {
 				const status = await this.targetOf(input.box).status();
 				missing = hwMissingFor(parts, status.missing);
-				if (status.state === "running")
+				if (status.state === "running") {
 					refusal = `A hardware check is already running on ${box.name}`;
+					// one that nothing here follows (a start call that failed) is followed again, so it can be cancelled
+					await this.adopt(input.box, status).catch(() => null);
+				}
 			} catch (error) {
 				refusal = `${box.name} did not answer: ${messageOf(error)}`;
 			}
@@ -314,11 +323,13 @@ export class HwcheckService {
 		let install = false;
 		if (unitParts.length > 0) {
 			const status = await target.status();
-			if (status.state === "running")
+			if (status.state === "running") {
+				await this.adopt(input.box, status).catch(() => null);
 				throw new NeoError(
 					"CONFLICT",
 					`A hardware check is already running on ${box.name}`,
 				);
+			}
 			const lacking = hwMissingFor(input.parts, status.missing);
 			if (lacking.length > 0 && !input.installPackages)
 				throw new NeoError(
@@ -358,6 +369,7 @@ export class HwcheckService {
 			startedAt,
 			peer,
 		});
+		let lateStart = false;
 		try {
 			if (unitParts.length > 0)
 				await target.start({
@@ -367,12 +379,108 @@ export class HwcheckService {
 					install,
 				});
 		} catch (error) {
-			this.active.delete(input.box);
-			this.finish(id, "failed", null, messageOf(error), this.d.clock());
-			throw error;
+			// The call failed, but the box may have started the unit all the same (a timeout, a connection that dropped after the
+			// request got there, a helper that was busy with a SMART reading and starts the check later). A check that runs with no
+			// row that follows it could not be cancelled and would block the next one: look at the box before giving up.
+			const outcome = await this.afterFailedStart(target, id, error);
+			if (outcome === "refused") {
+				this.active.delete(input.box);
+				this.finish(id, "failed", null, messageOf(error), this.d.clock());
+				throw error;
+			}
+			this.d.onError?.("hwcheck.start", error);
+			lateStart = outcome === "unsure";
+			active.message = lateStart
+				? "Waiting for the box to start the check"
+				: "Starting";
 		}
-		active.done = this.drive(active, target, unitParts, install);
+		active.done = this.drive(
+			active,
+			target,
+			unitParts,
+			install,
+			false,
+			lateStart ? (this.d.lateStartMs ?? LATE_START_MS) : this.graceMs,
+		);
 		return this.view(this.row(id));
+	}
+
+	/**
+	 * After a start call that threw: `started` (the box runs this very check, follow it), `refused` (the box said no, or nothing can
+	 * have started: give up) or `unsure` (an error that says nothing, and the unit is not there yet: it may still come, follow for
+	 * longer).
+	 */
+	private async afterFailedStart(
+		target: HwTarget,
+		id: string,
+		error: unknown,
+	): Promise<"started" | "refused" | "unsure"> {
+		const status = await target.status().catch(() => null);
+		if (status && status.run === id && status.state !== "idle")
+			return "started";
+		if (
+			error instanceof NeoError &&
+			["CONFLICT", "INVALID", "NOT_FOUND", "FORBIDDEN"].includes(error.code)
+		)
+			return "refused";
+		return "unsure";
+	}
+
+	/**
+	 * A check that the box runs and nothing here follows (the start call had failed after the box started it, or a check that was
+	 * given up as lost while its box was away): it is found by its run id and followed again, its row running again. Returns the
+	 * followed check, `unknown` for a unit that no row of this box knows (it can only be cancelled), or null when nothing runs.
+	 */
+	private async adopt(
+		box: BoxId,
+		known?: Awaited<ReturnType<HwTarget["status"]>>,
+	): Promise<Active | "unknown" | null> {
+		const have = this.active.get(box);
+		if (have) return have;
+		let target: HwTarget;
+		let status: Awaited<ReturnType<HwTarget["status"]>>;
+		try {
+			target = this.targetOf(box);
+			status = known ?? (await target.status());
+		} catch {
+			return null;
+		}
+		if (status.state !== "running") return null;
+		const row = status.run
+			? this.d.db.select().from(hwCheck).where(eq(hwCheck.id, status.run)).get()
+			: undefined;
+		if (!row || row.box !== box) return "unknown";
+		const raced = this.active.get(box);
+		if (raced) return raced;
+		const view = this.view(row);
+		const unitParts = view.parts.filter(
+			(p): p is HwUnitPart => p !== "network",
+		);
+		if (unitParts.length === 0) return "unknown";
+		if (row.state !== "running")
+			this.d.db
+				.update(hwCheck)
+				.set({
+					state: "running",
+					verdict: null,
+					result: null,
+					message: null,
+					endedAt: null,
+				})
+				.where(eq(hwCheck.id, row.id))
+				.run();
+		const active = this.track({
+			id: row.id,
+			box,
+			boxName: row.boxName,
+			parts: view.parts,
+			disk: view.disk,
+			startedAt: row.startedAt,
+			peer: view.parts.includes("network") ? this.peerOf(box) : null,
+		});
+		active.message = "Found the running check again";
+		active.done = this.drive(active, target, unitParts, false, true);
+		return active;
 	}
 
 	private track(o: {
@@ -411,6 +519,7 @@ export class HwcheckService {
 		unitParts: HwUnitPart[],
 		install: boolean,
 		resumed = false,
+		graceMs = this.graceMs,
 	): Promise<void> {
 		let result: HwResult = {};
 		let state: HwRunState = "succeeded";
@@ -423,6 +532,7 @@ export class HwcheckService {
 					unitParts,
 					install,
 					resumed,
+					graceMs,
 				);
 				state = outcome.state;
 				message = outcome.message;
@@ -476,16 +586,17 @@ export class HwcheckService {
 		unitParts: HwUnitPart[],
 		install: boolean,
 		resumed: boolean,
+		graceMs: number,
 	): Promise<{ state: HwRunState; message: string | null; result: HwResult }> {
 		const share = this.unitShare(active);
 		let lastContact = this.d.clock();
 		let seenRunning = resumed;
 		const startedWait = this.d.clock();
-		let cancelSent = false;
+		let cancelAt: number | null = null;
 		for (;;) {
 			if (this.stopped) throw new Stopped();
-			if (active.abort.signal.aborted && !cancelSent) {
-				cancelSent = true;
+			if (active.abort.signal.aborted && cancelAt === null) {
+				cancelAt = this.d.clock();
 				await target
 					.cancel()
 					.catch((error) => this.d.onError?.("hwcheck.cancel", error));
@@ -511,6 +622,17 @@ export class HwcheckService {
 				active.installing = status.part === "install";
 				active.percent = Math.round(share * status.percent);
 				active.message = status.message || active.message;
+				// a cancel that came before the unit was up (or that the box did not take) is sent again until the unit ends
+				if (
+					active.abort.signal.aborted &&
+					cancelAt !== null &&
+					this.d.clock() - cancelAt >= CANCEL_RETRY_MS
+				) {
+					cancelAt = this.d.clock();
+					await target
+						.cancel()
+						.catch((error) => this.d.onError?.("hwcheck.cancel", error));
+				}
 			} else if (
 				mine &&
 				(status.state === "done" ||
@@ -528,7 +650,7 @@ export class HwcheckService {
 							: `The check on ${active.boxName} was replaced by another run`,
 					result: {},
 				};
-			} else if (this.d.clock() - startedWait > this.graceMs) {
+			} else if (this.d.clock() - startedWait > graceMs) {
 				return {
 					state: "failed",
 					message: `The check did not start on ${active.boxName} (is the neod installer up to date there?)`,
@@ -562,6 +684,18 @@ export class HwcheckService {
 				state: "failed",
 				message: "The report of the check was not there",
 				result: {},
+			};
+		// "done" only when the report says so and has every part that was asked for: a report that was cut short (too large, a
+		// lost line) must not pass for a whole one, and what it still holds is kept
+		const absent = unitParts.filter((part) => !result[part]);
+		if (parsed.end !== "done" || absent.length > 0)
+			return {
+				state: "failed",
+				message:
+					absent.length > 0
+						? `The report of the check was incomplete: no result for ${absent.join(", ")}`
+						: "The report of the check was incomplete: its end is missing",
+				result,
 			};
 		return { state: "succeeded", message: null, result };
 	}
@@ -608,14 +742,17 @@ export class HwcheckService {
 		message: string | null,
 		endedAt: number,
 	): void {
-		const verdict: HwVerdict | null =
-			result && nonEmpty(result) ? hwOverallVerdict(result) : null;
 		const row = this.d.db
 			.select()
 			.from(hwCheck)
 			.where(eq(hwCheck.id, id))
 			.get();
 		if (row?.state !== "running") return;
+		// "good" only with evidence: a part that was asked for and has no result (cancelled, cut short) makes it unknown at best
+		const verdict: HwVerdict | null =
+			result && nonEmpty(result)
+				? hwOverallVerdict(result, this.view(row).parts)
+				: null;
 		this.d.db
 			.update(hwCheck)
 			.set({
@@ -660,13 +797,29 @@ export class HwcheckService {
 		};
 	}
 
-	/** Asks the check on a box to stop: its test files are removed. It ends as `cancelled`. */
+	/** Whether a check is running on the box (one that is followed here); other work on that box waits for it. */
+	isRunning(box: BoxId): boolean {
+		return this.active.has(box);
+	}
+
+	/**
+	 * Asks the check on a box to stop: its test files are removed. It ends as `cancelled`. A check that the box runs and nothing
+	 * here follows (its start call failed after the box started it) is found and stopped too. While packages are installed the
+	 * script lets apt and dpkg finish first (a cancel in the middle would break the package system), then stops.
+	 */
 	async cancel(box: BoxId): Promise<void> {
-		const a = this.active.get(box);
+		let a: Active | "unknown" | null | undefined = this.active.get(box);
+		if (!a) a = await this.adopt(box);
+		if (a === "unknown") {
+			await this.targetOf(box).cancel();
+			return;
+		}
 		if (!a)
 			throw new NeoError("NOT_FOUND", "No hardware check is running there");
 		a.abort.abort();
-		a.message = "Cancelling";
+		a.message = a.installing
+			? "Cancelling as soon as the installation is over"
+			: "Cancelling";
 		// a check that is not followed yet (the unit was just started) is stopped by the follower; waiting is not needed
 	}
 

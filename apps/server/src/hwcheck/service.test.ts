@@ -1,12 +1,17 @@
 import { createMockHwcheck, type MockHwcheckOptions } from "@neo/host";
-import type { BoxId, HwDiskMode, HwPart } from "@neo/shared";
+import {
+	type BoxId,
+	type HwDiskMode,
+	type HwPart,
+	NeoError,
+} from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { hwCheck } from "../db/schema.js";
 import type { NetMeasure } from "./net.js";
 import { type HwBoxes, HwcheckService } from "./service.js";
-import type { LocalHelper } from "./target.js";
+import type { HwTarget, LocalHelper } from "./target.js";
 
 // The service on the mock host's scripted check (the same helper operations and the same report format as the real script) and a
 // fake second box. The clock is fake: the pause between two looks advances it, so a check of "five seconds" takes no time.
@@ -30,6 +35,7 @@ interface RigOptions {
 	) => Promise<NetMeasure>;
 	lostMs?: number;
 	graceMs?: number;
+	lateMs?: number;
 	noBoxes?: boolean;
 	/** While this returns a promise, the pause between two looks waits for it. */
 	hold?: () => Promise<void> | null;
@@ -95,6 +101,7 @@ function rig(o: RigOptions = {}) {
 		pollMs: 1000,
 		lostMs: o.lostMs,
 		startGraceMs: o.graceMs,
+		lateStartMs: o.lateMs,
 		netSeconds: 10,
 		newId: () => {
 			n += 1;
@@ -111,11 +118,28 @@ function rig(o: RigOptions = {}) {
 	cleanup.push(() => {
 		// nothing keeps running: every check of these tests is waited for
 	});
+	/** Replaces what the service's target of a box does (a start that throws, a status that says something else). */
+	const patch = (
+		over: (real: HwTarget) => Partial<HwTarget>,
+		only?: BoxId,
+	): void => {
+		const inner = service as unknown as {
+			targetOf: (id: BoxId) => HwTarget;
+		};
+		const real = inner.targetOf.bind(service);
+		inner.targetOf = (id) => {
+			const target = real(id);
+			return only && id !== only ? target : { ...target, ...over(target) };
+		};
+	};
 	return {
 		service,
 		db,
 		calls,
 		errors,
+		/** The scripted unit of this box (to start a check behind the service's back). */
+		unit: local,
+		patch,
 		advance: (ms: number) => {
 			t += ms;
 		},
@@ -331,7 +355,7 @@ describe("start and follow", () => {
 		original.targetOf = (id) => ({
 			...(real(id) as object),
 			start: async () => {
-				throw new Error("the unit could not be started");
+				throw new NeoError("CONFLICT", "the unit could not be started");
 			},
 		});
 		await expect(service.start(all())).rejects.toThrow(/could not be started/);
@@ -715,5 +739,260 @@ describe("recover and stop", () => {
 			state: "interrupted",
 			message: "The box was removed",
 		});
+	});
+});
+
+describe("a start call that failed", () => {
+	const timeout = () =>
+		new NeoError("UNAVAILABLE", "the box did not answer in time");
+
+	test("after the box started the unit all the same: the check is followed to its end", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch((real) => ({
+			start: async (args) => {
+				await real.start(args);
+				throw timeout();
+			},
+		}));
+		const run = await r.service.start(all());
+		expect(run.state).toBe("running");
+		expect(r.service.status("local")).toMatchObject({ id: run.id });
+		await r.service.ended("local");
+		expect(r.service.get(run.id)).toMatchObject({
+			state: "succeeded",
+			verdict: "good",
+		});
+		// the failure is logged, not hidden
+		expect(r.errors.join()).toContain("hwcheck.start");
+	});
+
+	test("when the box starts it only a little later (its helper was busy), it is still followed", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		let later: (() => Promise<void>) | null = null;
+		let looks = 0;
+		r.patch((real) => ({
+			start: async (args) => {
+				later = () => real.start(args);
+				throw timeout();
+			},
+			status: async () => {
+				looks += 1;
+				if (later && looks >= 3) {
+					const go = later;
+					later = null;
+					await go();
+				}
+				return real.status();
+			},
+		}));
+		const run = await r.service.start(all());
+		expect(r.service.status("local")?.message).toMatch(/Waiting for the box/);
+		await r.service.ended("local");
+		expect(r.service.get(run.id).state).toBe("succeeded");
+	});
+
+	test("when nothing ever starts, the row fails after the longer wait, not after the usual one", async () => {
+		const r = rig({
+			local: { toolsMissing: false },
+			graceMs: 5000,
+			lateMs: 40_000,
+		});
+		r.patch(() => ({
+			start: async () => {
+				throw timeout();
+			},
+		}));
+		const run = await r.service.start(all());
+		const began = r.now();
+		await r.service.ended("local");
+		expect(r.service.get(run.id).state).toBe("failed");
+		expect(r.service.get(run.id).message).toMatch(/did not start/);
+		expect(r.now() - began).toBeGreaterThanOrEqual(40_000);
+		expect(r.service.status("local")).toBeNull();
+	});
+
+	test("a start that the box refused fails at once", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch(() => ({
+			start: async () => {
+				throw new NeoError("CONFLICT", "neod is being updated");
+			},
+		}));
+		await expect(r.service.start(all())).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(r.service.history()[0]?.state).toBe("failed");
+		expect(r.service.status("local")).toBeNull();
+	});
+
+	/** A check that was given up as "did not start" and then starts anyway: nothing follows it. */
+	async function orphan() {
+		const r = rig({ local: { toolsMissing: false }, lateMs: 3000 });
+		let later: (() => Promise<void>) | null = null;
+		r.patch((real) => ({
+			start: async (args) => {
+				later = () => real.start(args);
+				throw timeout();
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		expect(r.service.get(run.id).state).toBe("failed");
+		await (later as unknown as () => Promise<void>)();
+		return { r, run };
+	}
+
+	test("one that runs with no row following it is found by the plan, and can be cancelled", async () => {
+		const { r, run } = await orphan();
+		const plan = await r.service.prepare({
+			box: "local",
+			parts: ["cpu"],
+			disk: "quick",
+		});
+		expect(plan.refusal).toMatch(/already running/);
+		expect(r.service.status("local")).toMatchObject({ id: run.id });
+		expect(r.service.get(run.id).state).toBe("running");
+		await r.service.cancel("local");
+		await r.service.ended("local");
+		expect(r.service.get(run.id).state).toBe("cancelled");
+	});
+
+	test("cancel finds it too, with no look at the plan first", async () => {
+		const { r, run } = await orphan();
+		expect(r.service.status("local")).toBeNull();
+		await r.service.cancel("local");
+		await r.service.ended("local");
+		expect(r.service.get(run.id)).toMatchObject({ state: "cancelled" });
+	});
+
+	test("a unit that no row knows can still be cancelled", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.unit.call("hwcheck.start", {
+			run: "ffffffffffffffff",
+			parts: ["cpu"],
+			disk: "quick",
+			install: false,
+		});
+		await r.service.cancel("local");
+		expect(r.calls).toContain("local hwcheck.cancel");
+		expect((r.unit.call("hwcheck.status", {}) as { state: string }).state).toBe(
+			"cancelled",
+		);
+	});
+});
+
+describe("a cancel", () => {
+	test("while packages are installed says that it waits for the installation", async () => {
+		let release: () => void = () => {};
+		let hold: Promise<void> | null = null;
+		const r = rig({ local: { toolsMissing: false }, hold: () => hold });
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				return s.state === "running" ? { ...s, part: "install" } : s;
+			},
+		}));
+		hold = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const run = await r.service.start(all());
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(r.service.status("local")?.installing).toBe(true);
+		await r.service.cancel("local");
+		expect(r.service.status("local")?.message).toMatch(/installation is over/);
+		release();
+		hold = null;
+		await r.service.ended("local");
+		expect(r.service.get(run.id).state).toBe("cancelled");
+	});
+
+	test("is sent again while the unit still runs, so one that came too early (or was not taken) is not lost", async () => {
+		const r = rig({ local: { toolsMissing: false, durationMs: 60_000 } });
+		let sent = 0;
+		r.patch(() => ({
+			cancel: async () => {
+				sent += 1;
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.cancel("local");
+		await r.service.ended("local");
+		expect(sent).toBeGreaterThan(2);
+		expect(r.service.get(run.id).state).toBe("cancelled");
+	});
+
+	test("isRunning says whether a check holds the box", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		expect(r.service.isRunning("local")).toBe(false);
+		await r.service.start(all());
+		expect(r.service.isRunning("local")).toBe(true);
+		expect(r.service.isRunning(BOX2)).toBe(false);
+		await r.service.ended("local");
+		expect(r.service.isRunning("local")).toBe(false);
+	});
+});
+
+describe("good only with evidence", () => {
+	const cutBefore =
+		(marker: string, state?: "cancelled") => (real: HwTarget) => ({
+			status: async () => {
+				const s = await real.status();
+				if (s.state !== "done" || !s.report) return s;
+				return {
+					...s,
+					...(state ? { state } : {}),
+					report: s.report.split(marker)[0] ?? "",
+				};
+			},
+		});
+
+	test("a report with no processor part and no end is not a success, and its verdict is unknown", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch(cutBefore("@@ section cpu"));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("failed");
+		expect(done.message).toMatch(/incomplete.*cpu/);
+		// what is there is kept, and the part that is missing keeps the whole from being "good"
+		expect(done.result?.memory?.verdict).toBe("good");
+		expect(done.result?.disk?.verdict).toBe("good");
+		expect(done.result?.cpu).toBeUndefined();
+		expect(done.verdict).toBe("unknown");
+	});
+
+	test("a report whose end is missing is incomplete even when every part is there", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				return s.report
+					? { ...s, report: s.report.replace(/@@ end done\n?$/, "") }
+					: s;
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		expect(r.service.get(run.id)).toMatchObject({ state: "failed" });
+		expect(r.service.get(run.id).message).toMatch(/end is missing/);
+	});
+
+	test("a check cancelled after the memory part keeps what it measured, and is unknown, not good", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch(cutBefore("@@ section disk", "cancelled"));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("cancelled");
+		expect(done.result?.memory?.verdict).toBe("good");
+		expect(done.verdict).toBe("unknown");
+	});
+
+	test("a bad part still shows as bad when other parts are missing", async () => {
+		const r = rig({ local: { toolsMissing: false, scenario: "fault" } });
+		r.patch(cutBefore("@@ section disk", "cancelled"));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		expect(r.service.get(run.id).verdict).toBe("bad");
 	});
 });
