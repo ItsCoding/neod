@@ -578,5 +578,191 @@ describe.skipIf(skipRealHost)(
 				removeContractLeftovers();
 			}
 		}, 300_000);
+
+		// HOLDINGS, C-1 (fix round 5): a snapshot keeps the definition a revert brings back; its disks stay the machine's
+		test("a disk that only a snapshot's definition names: box 1 cannot write it or declare it raw, and a revert looks at it", async () => {
+			const fixture = await realFixture();
+			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
+			const handlers = createVmHandlers(
+				driver,
+				memoryLocks({ waitMs: 30_000 }),
+			);
+			const n = "ct-n5-snap";
+			await fixture.scratch(n);
+			const disk = `${n}-disk0.qcow2`;
+			const fresh = `${n}-fresh.qcow2`;
+			try {
+				// 1. a snapshot of the machine: its definition names the disk
+				await handlers["vm.snapshot.create"](
+					{ name: n, snapshot: "s1", description: "", memory: false },
+					ctx,
+				);
+				// 2. the machine is redefined onto a fresh, clean volume (the audit and the look pass)
+				await driver.createVolume("neo-vms", fresh, 8 * MIB, "qcow2");
+				const xml = await driver.dumpXml(n);
+				expect(xml).toContain(`${POOL}/${disk}`);
+				await handlers["vm.definexml"](
+					{
+						xml: xml.replace(`${POOL}/${disk}`, `${POOL}/${fresh}`),
+						mode: "replace",
+					},
+					ctx,
+				);
+				expect(await driver.dumpXml(n)).not.toContain(`${POOL}/${disk}`);
+				// 3. the old disk is still the machine's: box 1's hostile head is turned away, and so is a definition that calls it raw
+				const evil = hostileImage();
+				const before = head(disk);
+				const write = await openWrite(handlers, disk, evil.length);
+				write.input.write(evil);
+				expect(await write.answer()).toMatchObject({
+					failed: { code: "CONFLICT" },
+				});
+				write.input.end();
+				expect(head(disk).equals(before)).toBe(true);
+				const asRaw = xml.replace(
+					/<driver name='qemu' type='qcow2'/,
+					"<driver name='qemu' type='raw'",
+				);
+				expect(asRaw).not.toBe(xml);
+				await expect(
+					handlers["vm.definexml"]({ xml: asRaw, mode: "replace" }, ctx),
+				).rejects.toMatchObject({ code: "INVALID" });
+				// 4. had the head got there some other way (here: written past the agent), the revert looks at the snapshot's disk first
+				await driver.writeVolume(
+					"neo-vms",
+					disk,
+					evil.length,
+					Readable.from([evil]),
+				);
+				await expect(
+					handlers["vm.snapshot.revert"]({ name: n, snapshot: "s1" }, ctx),
+				).rejects.toMatchObject({ code: "INVALID" });
+				expect(rootVirsh(["dumpxml", n]).out).not.toContain(SECRET2);
+				expect(rootVirsh(["dumpxml", n]).out).toContain(`${POOL}/${fresh}`);
+			} finally {
+				removeContractLeftovers();
+			}
+		}, 300_000);
+
+		// HOLDINGS: the live definition of a running machine, and the one a managed save keeps, hold their disks as well
+		test("the live definition and a managed save hold the disks they name; once nothing names a volume, it is free", async () => {
+			const fixture = await realFixture();
+			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
+			const handlers = createVmHandlers(
+				driver,
+				memoryLocks({ waitMs: 30_000 }),
+			);
+			const n = "ct-n5-saved";
+			await fixture.scratch(n, { running: true });
+			const disk = `${n}-disk0.qcow2`;
+			const fresh = `${n}-fresh.qcow2`;
+			try {
+				const kinds = async () =>
+					(await driver.definitions(n)).map((d) => d.kind);
+				await driver.createVolume("neo-vms", fresh, 8 * MIB, "qcow2");
+				const xml = await driver.dumpXml(n);
+				await handlers["vm.definexml"](
+					{
+						xml: xml.replace(`${POOL}/${disk}`, `${POOL}/${fresh}`),
+						mode: "replace",
+					},
+					ctx,
+				);
+				expect(await kinds()).toEqual(["persistent", "live"]);
+				const evil = hostileImage();
+				const tryWrite = async () => {
+					const write = await openWrite(handlers, disk, evil.length);
+					write.input.write(evil);
+					const answer = await write.answer();
+					write.input.end();
+					return answer;
+				};
+				// QEMU has the old disk open: the live definition names it
+				expect(await tryWrite()).toMatchObject({
+					failed: { code: "CONFLICT" },
+				});
+				// libvirt-guests suspends a machine like this when the box shuts down: the saved state names the old disk
+				expect(rootVirsh(["managedsave", n]).status).toBe(0);
+				await waitState(driver, n, "stopped");
+				expect(await kinds()).toEqual(["persistent", "managed-save"]);
+				expect(await driver.volumeHolders("neo-vms", disk)).toEqual([n]);
+				expect(await tryWrite()).toMatchObject({
+					failed: { code: "CONFLICT" },
+				});
+				// the saved state is dropped: nothing names the old disk now, and it takes bytes again
+				expect(rootVirsh(["managedsave-remove", n]).status).toBe(0);
+				expect(await kinds()).toEqual(["persistent"]);
+				expect(await driver.volumeHolders("neo-vms", disk)).toEqual([]);
+				expect(await tryWrite()).toEqual({ done: true });
+			} finally {
+				removeContractLeftovers();
+			}
+		}, 300_000);
+
+		// HOLDINGS rule 3, I-2: the volume of a new disk is locked from before it exists until the running machine has it
+		test("a disk added to a running machine is locked from its creation to the hot-plug: another agent's write is turned away, then refused", async () => {
+			const fixture = await realFixture();
+			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
+			const lockDir = "/var/tmp/ct-n2-locks";
+			const n = "ct-n5-add";
+			await fixture.scratch(n, { running: true });
+			let open = (): void => {};
+			const gate = new Promise<void>((done) => {
+				open = done;
+			});
+			let claimed: readonly string[] = [];
+			const gated = {
+				...driver,
+				addDisk: async (
+					...[name, size, bus, opts]: Parameters<typeof driver.addDisk>
+				) =>
+					await driver.addDisk(name, size, bus, {
+						claim: async (volumes) => {
+							await opts?.claim?.(volumes);
+							claimed = volumes;
+							await gate;
+						},
+					}),
+			};
+			const handlers = createVmHandlers(
+				gated,
+				flockLocks({ spawn: dockerSpawn, dir: lockDir, waitMs: 30_000 }),
+			);
+			// box 1's write comes in on another session: another agent process with its own lock
+			const other = createVmHandlers(
+				driver,
+				flockLocks({ spawn: dockerSpawn, dir: lockDir, waitMs: 2_000 }),
+			);
+			try {
+				const adding = handlers["vm.disk.add"](
+					{ name: n, sizeBytes: 8 * MIB, bus: "virtio" },
+					ctx,
+				);
+				for (let i = 0; i < 600 && claimed.length === 0; i++) await sleep(100);
+				const volume = claimed[0] ?? "";
+				expect(volume).toBe(`${n}-disk1.qcow2`);
+				const evil = hostileImage();
+				const early = await openWrite(other, volume, evil.length);
+				early.input.write(evil);
+				expect(await early.answer()).toMatchObject({
+					failed: { code: "UNAVAILABLE" },
+				});
+				early.input.end();
+				open();
+				expect(await adding).toEqual({ target: "vdb" });
+				const late = await openWrite(other, volume, evil.length);
+				late.input.write(evil);
+				expect(await late.answer()).toMatchObject({
+					failed: { code: "CONFLICT" },
+				});
+				late.input.end();
+				const live = rootVirsh(["dumpxml", n]).out;
+				expect(live).toContain(`${POOL}/${volume}`);
+				expect(live).not.toContain(SECRET2);
+			} finally {
+				open();
+				removeContractLeftovers();
+			}
+		}, 300_000);
 	},
 );
