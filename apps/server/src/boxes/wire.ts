@@ -109,6 +109,7 @@ export function createBoxes(
 	// stored, so that a box that is away is still shown. A host that was not made by `createHost` has no composite and no machines on boxes.
 	const vm = isCompositeVm(d.host.vm) ? d.host.vm : null;
 	vm?.setOfflineStore(new BoxMachineStore(d.db, d.clock));
+	vm?.setLog((message) => d.log.warn({}, message));
 	// the machines of the mock box (dev mode) are a mock host of their own, shared by all sessions of its in-process agent
 	const mockBoxVm = o.mock ? createMockVm() : undefined;
 	const service = new BoxService({

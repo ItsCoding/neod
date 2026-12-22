@@ -33,6 +33,21 @@ export class BoxMachineStore implements OfflineMachines {
 		}
 	}
 
+	/** Whether a list of the box is stored (one that cannot be read does not count). */
+	has(box: BoxId): boolean {
+		const row = this.db
+			.select()
+			.from(boxMachine)
+			.where(eq(boxMachine.boxId, box))
+			.get();
+		if (!row) return false;
+		try {
+			return Array.isArray(JSON.parse(row.machines));
+		} catch {
+			return false;
+		}
+	}
+
 	save(box: BoxId, machines: Machine[]): void {
 		const row = {
 			boxId: box,

@@ -15,11 +15,21 @@ export interface BoxedVmDriver extends VmDriver {
 	on(box: BoxId): VmDriver;
 	/** The box a machine lives on; NOT_FOUND when no box has it. */
 	boxOf(machine: string): Promise<BoxId>;
+	/**
+	 * CONFLICT when another box than `target` has (or had when it was last there) a machine of this name; UNAVAILABLE when a box
+	 * cannot be asked and nothing is known of its machines. An error of a box is never read as "the name is free".
+	 */
+	assertNameFree(name: string, target: BoxId): Promise<void>;
 }
 
 /** The last list of the machines of each box, kept across restarts (the database), for a box that is away. */
 export interface OfflineMachines {
 	load(box: BoxId): Machine[];
+	/**
+	 * Whether a list of this box is stored at all (an empty stored list counts). Without it nothing is known of a box until it answers,
+	 * unless its stored list has machines.
+	 */
+	has?(box: BoxId): boolean;
 	save(box: BoxId, machines: Machine[]): void;
 	forget(box: BoxId): void;
 }
@@ -50,6 +60,8 @@ export interface CompositeVm extends BoxedVmDriver {
 	known(box: BoxId): Machine[];
 	/** Where the last lists are kept; set once the database is there (a list that was stored is read when its box is attached). */
 	setOfflineStore(store: OfflineMachines): void;
+	/** Where a box's failures are told (once for each time it starts to fail, not on every list). */
+	setLog(log: (message: string) => void): void;
 }
 
 interface Attached {
@@ -60,7 +72,18 @@ interface Attached {
 	/** The last list that box gave (or the stored one), and whether it is the answer of a box that is there now. */
 	last: Machine[];
 	fresh: boolean;
+	/** Whether a list of this box is known at all: it answered once, or one was stored. A name check on an unknown box is refused. */
+	known: boolean;
+	/** Names made through this driver since the last list: they count as taken although the list does not have them yet. */
+	added: Set<string>;
+	/** Why the box's last attempt to list failed (null when it answers). Set once per failure, so the log gets one line. */
+	failing: string | null;
+	/** The list that is being asked of the box now: a slow box is asked once, not once per poll. */
+	listing: Promise<void> | null;
 }
+
+/** How long a list waits for a box before that box counts as away for it (its machines stay as they were). */
+const LIST_TIMEOUT_MS = 5000;
 
 /** The name inside a domain XML (a definition that cannot be read has none and is the driver's to refuse). */
 function nameOfXml(xml: string): string | null {
@@ -74,9 +97,13 @@ function nameOfXml(xml: string): string | null {
 export function createCompositeVm(o: {
 	local: VmDriver;
 	offline?: OfflineMachines;
+	log?: (message: string) => void;
+	listTimeoutMs?: number;
 }): CompositeVm {
 	const local = o.local;
 	let offline = o.offline;
+	let log = o.log ?? (() => {});
+	const listTimeoutMs = o.listTimeoutMs ?? LIST_TIMEOUT_MS;
 	const attached = new Map<BoxId, Attached>();
 	/** Which box each machine was last seen on. A hint only: a call that finds the machine gone asks again. */
 	const owners = new Map<string, BoxId>();
@@ -160,58 +187,151 @@ export function createCompositeVm(o: {
 		}
 	}
 
-	/** A name that another box has (or had when it was last there) is not free for a machine of `target`. */
+	/**
+	 * A name that another box has (or had when it was last there) is not free for a machine of `target`. An error is never read as
+	 * "free": a box that cannot be asked is judged by its last known list and the names made since, and refused when nothing is known.
+	 */
 	async function assertNameFree(name: string, target: BoxId): Promise<void> {
 		if (attached.size === 0) return;
+		const taken = () =>
+			new NeoError(
+				"CONFLICT",
+				`A machine named ${name} already exists on another box`,
+			);
 		const boxes: BoxId[] = ["local", ...attached.keys()];
 		for (const box of boxes) {
 			if (box === target) continue;
-			const known =
-				box === "local"
-					? await local.get(name).catch(() => null)
-					: await (attached.get(box) as Attached).driver
-							.get(name)
-							.catch(() => null);
-			const remembered =
-				box !== "local" &&
-				(attached.get(box) as Attached).last.some((m) => m.name === name);
-			if (known || remembered)
-				throw new NeoError(
-					"CONFLICT",
-					`A machine named ${name} already exists on another box`,
-				);
+			if (box === "local") {
+				const found = await local.get(name).catch((error: unknown) => {
+					if (error instanceof NeoError && error.code === "NOT_FOUND")
+						return null;
+					throw new NeoError(
+						"UNAVAILABLE",
+						"Could not check whether the name is free on box 1",
+					);
+				});
+				if (found) throw taken();
+				continue;
+			}
+			const entry = attached.get(box) as Attached;
+			let found = false;
+			try {
+				found = (await entry.driver.get(name)) !== null;
+			} catch (error) {
+				if (!(error instanceof NeoError && error.code === "NOT_FOUND")) {
+					// the box cannot say: its last list decides, and without one the name cannot be checked
+					if (!entry.known)
+						throw new NeoError(
+							"UNAVAILABLE",
+							`${entry.link.name} cannot be asked and its machines are not known, so the name ${name} cannot be checked; try again when it is back`,
+						);
+				}
+			}
+			if (
+				found ||
+				entry.added.has(name) ||
+				entry.last.some((m) => m.name === name)
+			)
+				throw taken();
+		}
+	}
+
+	/** The box has a machine of this name now (made through this driver), or has not any more. */
+	function noted(box: BoxId, name: string, present: boolean): void {
+		if (box === "local") return;
+		const entry = attached.get(box);
+		if (!entry) return;
+		if (present) entry.added.add(name);
+		else {
+			entry.added.delete(name);
+			entry.last = entry.last.filter((m) => m.name !== name);
 		}
 	}
 
 	const tagLocal = (m: Machine): Machine => ({ ...m, box: "local" });
 
+	/** What a box said of its machines. */
+	function answered(box: BoxId, entry: Attached, fresh: Machine[]): void {
+		const wasFailing = entry.failing !== null;
+		const same =
+			entry.known && JSON.stringify(fresh) === JSON.stringify(entry.last);
+		entry.last = fresh;
+		entry.fresh = true;
+		entry.known = true;
+		entry.failing = null;
+		entry.added.clear();
+		for (const m of fresh) owners.set(m.name, box);
+		if (!same) {
+			try {
+				offline?.save(box, fresh);
+			} catch {
+				// the stored copy is a convenience: the list itself does not fail with it
+			}
+		}
+		// an answer that came after the list had gone on without it: the lists are asked again
+		if (wasFailing) emit({ type: "resync" });
+	}
+
+	/** A box that did not give its list, whatever the reason: the reason is logged once until it answers again. */
+	function failed(entry: Attached, why: string): void {
+		entry.fresh = false;
+		if (entry.failing !== null) return;
+		entry.failing = why;
+		log(
+			`${entry.link.name} did not give its machines, so the last list stays: ${why}`,
+		);
+	}
+
+	function ask(box: BoxId, entry: Attached): Promise<void> {
+		if (!entry.listing) {
+			const run = entry.driver.list().then(
+				(fresh) => answered(box, entry, fresh),
+				(error: unknown) =>
+					failed(
+						entry,
+						error instanceof NeoError
+							? `${error.code}: ${error.message.slice(0, 200)}`
+							: "the box answered in a way that could not be read",
+					),
+			);
+			const tracked: Promise<void> = run.finally(() => {
+				if (entry.listing === tracked) entry.listing = null;
+			});
+			entry.listing = tracked;
+		}
+		return entry.listing;
+	}
+
+	/** One box's part of a list: never throws and never waits longer than the limit; a box that does not answer keeps its last list. */
+	async function listBox(box: BoxId, entry: Attached): Promise<Machine[]> {
+		// a box that already failed and has not answered yet is not waited for again: the last list stands in at once
+		if (entry.failing === null || entry.listing === null) {
+			let timer: NodeJS.Timeout | undefined;
+			const timeout = new Promise<"timeout">((resolve) => {
+				timer = setTimeout(() => resolve("timeout"), listTimeoutMs);
+				timer.unref?.();
+			});
+			const result = await Promise.race([ask(box, entry), timeout]);
+			clearTimeout(timer);
+			if (result === "timeout")
+				failed(
+					entry,
+					`no answer within ${Math.round(listTimeoutMs / 1000)} seconds`,
+				);
+		}
+		if (entry.failing === null) return entry.last.map((m) => ({ ...m, box }));
+		for (const m of entry.last) owners.set(m.name, box);
+		return entry.last.map((m) => ({ ...m, box, offline: true }));
+	}
+
 	async function list(): Promise<Machine[]> {
 		const mine = (await local.list()).map(tagLocal);
 		if (attached.size === 0) return mine;
-		const merged = [...mine];
 		for (const m of mine) owners.set(m.name, "local");
-		await Promise.all(
-			[...attached].map(async ([box, entry]) => {
-				try {
-					const fresh = await entry.driver.list();
-					entry.last = fresh;
-					entry.fresh = true;
-					offline?.save(box, fresh);
-					for (const m of fresh) owners.set(m.name, box);
-					merged.push(...fresh);
-				} catch (error) {
-					// away, or updating: what was known last, marked so
-					if (!(error instanceof NeoError) || error.code !== "UNAVAILABLE")
-						throw error;
-					entry.fresh = false;
-					for (const m of entry.last) {
-						owners.set(m.name, box);
-						merged.push({ ...m, box, offline: true });
-					}
-				}
-			}),
+		const others = await Promise.all(
+			[...attached].map(([box, entry]) => listBox(box, entry)),
 		);
-		return merged;
+		return [...mine, ...others.flat()];
 	}
 
 	/** What a call to `target` is: the box's own driver, but a new machine is checked against the names of the other boxes. */
@@ -223,21 +343,25 @@ export function createCompositeVm(o: {
 				await assertNameFree(spec.name, box);
 				await target.define(spec);
 				owners.set(spec.name, box);
+				noted(box, spec.name, true);
 			},
 			async defineXml(xml, mode) {
 				const name = nameOfXml(xml);
 				if (name !== null && mode === "create") await assertNameFree(name, box);
 				const made = await target.defineXml(xml, mode);
 				owners.set(made.name, box);
+				noted(box, made.name, true);
 				return made;
 			},
 			async deleteMachine(name, opts) {
 				await target.deleteMachine(name, opts);
 				if (owners.get(name) === box) owners.delete(name);
+				noted(box, name, false);
 			},
 			async retire(name) {
 				const result = await target.retire(name);
 				if (owners.get(name) === box) owners.delete(name);
+				noted(box, name, false);
 				return result;
 			},
 		};
@@ -369,6 +493,7 @@ export function createCompositeVm(o: {
 		on(box) {
 			return scoped(box);
 		},
+		assertNameFree,
 		async boxOf(machine) {
 			const box = attached.size === 0 ? null : await resolve(machine);
 			if (box) return box;
@@ -379,13 +504,18 @@ export function createCompositeVm(o: {
 		attach(box, driver, link, helper) {
 			if (box === "local") throw new NeoError("INVALID", "That is box 1");
 			attached.get(box)?.offLink();
+			const stored = offline?.load(box);
 			const entry: Attached = {
 				driver,
 				link,
 				helper: helper ?? null,
 				offLink: link.onChange(() => emit({ type: "resync" })),
-				last: offline?.load(box) ?? [],
+				last: stored ?? [],
 				fresh: false,
+				known: offline?.has ? offline.has(box) : (stored?.length ?? 0) > 0,
+				added: new Set(),
+				failing: null,
+				listing: null,
 			};
 			attached.set(box, entry);
 			for (const m of entry.last) owners.set(m.name, box);
@@ -406,6 +536,9 @@ export function createCompositeVm(o: {
 		},
 		setOfflineStore(store) {
 			offline = store;
+		},
+		setLog(next) {
+			log = next;
 		},
 	};
 
@@ -461,6 +594,16 @@ export function vmOn(vm: VmDriver, box: BoxId = "local"): VmDriver {
 		return (vm as BoxedVmDriver).on(box);
 	if (box === "local") return vm;
 	throw new NeoError("NOT_FOUND", "There is no such box");
+}
+
+/** Checks a new machine's name against the other boxes (nothing to check for a driver that has only box 1). */
+export async function assertNameFreeOn(
+	vm: VmDriver,
+	name: string,
+	box: BoxId = "local",
+): Promise<void> {
+	if (typeof (vm as Partial<BoxedVmDriver>).assertNameFree === "function")
+		await (vm as BoxedVmDriver).assertNameFree(name, box);
 }
 
 /** The box a machine lives on: "local" for a driver that has only box 1; NOT_FOUND when no box has it. */
