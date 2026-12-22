@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -46,9 +47,9 @@ function commit(files: Record<string, string>, message = "c") {
 }
 
 /** Runs the hook the way git does: remote name and URL as arguments, one line per ref on stdin. */
-function push(local: string, remote = ZERO, remoteName = "origin") {
+function push(local: string, remote = ZERO, remoteName = "origin", cwd = repo) {
 	const r = spawnSync("sh", [hook, remoteName, "/nowhere"], {
-		cwd: repo,
+		cwd,
 		encoding: "utf8",
 		env: env(),
 		input: `refs/heads/main ${local} refs/heads/main ${remote}\n`,
@@ -211,6 +212,81 @@ describe("scripts/hooks/pre-push", () => {
 		expect(old).not.toBe(sha);
 	});
 
+	describe("in a linked worktree (the git-ignored files exist only in the main checkout)", () => {
+		let wt: string;
+		beforeEach(() => {
+			commit({ "base.txt": "base\n" });
+			wt = join(work, "wt");
+			git(["worktree", "add", "-q", "-b", "feature", wt]);
+		});
+
+		/** Commits in the worktree (its own HEAD), as an agent does. */
+		const commitInWt = (files: Record<string, string>) => {
+			for (const [name, text] of Object.entries(files)) {
+				mkdirSync(join(wt, name, ".."), { recursive: true });
+				writeFileSync(join(wt, name), text);
+			}
+			git(["add", "-A"], wt);
+			git(["commit", "-q", "-m", "c"], wt);
+			return git(["rev-parse", "HEAD"], wt);
+		};
+
+		it("starts without a copy of the patterns file", () => {
+			patterns("my-login-name");
+			expect(existsSync(join(wt, "publish/personal-patterns.local.txt"))).toBe(
+				false,
+			);
+		});
+
+		it("refuses a match, found through the patterns file of the main checkout", () => {
+			patterns("my-login-name");
+			const sha = commitInWt({ "docs/notes.md": "owner is my-login-name\n" });
+			const r = push(sha, ZERO, "origin", wt);
+			expect(r.status).toBe(1);
+			expect(r.err).toContain("docs/notes.md");
+			expect(r.err.toLowerCase()).not.toContain("my-login-name");
+			expect(r.out.toLowerCase()).not.toContain("my-login-name");
+		});
+
+		it("allows a clean push without a warning", () => {
+			patterns("my-login-name");
+			const sha = commitInWt({ "a.txt": "clean\n" });
+			expect(push(sha, ZERO, "origin", wt)).toMatchObject({
+				status: 0,
+				err: "",
+			});
+		});
+
+		it("uses the allow-list of the main checkout too", () => {
+			patterns("ugreen");
+			writeFileSync(
+				join(repo, "publish/personal-patterns.allow.local.txt"),
+				"ugreen\n",
+			);
+			const sha = commitInWt({ "nas.ts": 'const kind = "ugreen";\n' });
+			expect(push(sha, ZERO, "origin", wt).status).toBe(0);
+		});
+
+		it("prefers a file of the worktree itself", () => {
+			patterns("my-login-name");
+			mkdirSync(join(wt, "publish"), { recursive: true });
+			writeFileSync(
+				join(wt, "publish/personal-patterns.local.txt"),
+				"other-value\n",
+			);
+			const sha = commitInWt({ "a.txt": "my-login-name\n" });
+			expect(push(sha, ZERO, "origin", wt).status).toBe(0);
+		});
+
+		it("without a patterns file anywhere it warns and allows the push", () => {
+			const sha = commitInWt({ "a.txt": "my-login-name\n" });
+			const r = push(sha, ZERO, "origin", wt);
+			expect(r.status).toBe(0);
+			expect(r.err).toContain("is missing");
+			expect(r.err).toContain("main checkout");
+		});
+	});
+
 	describe("allow-list", () => {
 		const allow = (...lines: string[]) =>
 			writeFileSync(
@@ -253,5 +329,22 @@ describe("scripts/install-hooks.sh", () => {
 		});
 		expect(r.status, r.stderr).toBe(0);
 		expect(git(["config", "core.hooksPath"])).toBe("scripts/hooks");
+	});
+
+	it("says which patterns file it found, also from a linked worktree", () => {
+		commit({ "scripts/hooks/pre-push": "#!/bin/sh\n" });
+		patterns("my-login-name");
+		const wt = join(work, "wt");
+		git(["worktree", "add", "-q", "-b", "feature", wt]);
+		const r = spawnSync("sh", [installer], {
+			cwd: wt,
+			encoding: "utf8",
+			env: env(),
+		});
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout).toContain(
+			`personal patterns found: ${join(repo, "publish/personal-patterns.local.txt")}`,
+		);
+		expect(r.stdout).not.toContain("is missing");
 	});
 });

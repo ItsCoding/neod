@@ -11,6 +11,8 @@
 # occurrence of such a string is taken out of a line before the patterns are applied (a NAS panel's enum value that happens to
 # be a brand name, say). A line that also holds something else that matches is still refused.
 #
+# Both files are looked up in the work tree the push starts from, then in the main checkout (a linked worktree has no copy of a
+# git-ignored file).
 # Without a patterns file (or without a pattern in it) the hook prints a warning and lets the push through: it cannot know
 # what is personal. Install with `sh scripts/install-hooks.sh`. `git push --no-verify` skips it; do not.
 set -u
@@ -21,11 +23,30 @@ top="$(git rev-parse --show-toplevel 2>/dev/null)" || {
 	echo "pre-push: not inside a git work tree, personal-pattern check skipped." >&2
 	exit 0
 }
-patterns_file="$top/publish/personal-patterns.local.txt"
-allow_file="$top/publish/personal-patterns.allow.local.txt"
+
+# The two files are git-ignored, so git does not copy them into a linked worktree (`git worktree add`), which is where most pushes
+# of this project start. Look in this work tree first, then in the main checkout (the folder that holds the common git dir).
+find_private() {
+	if [ -f "$top/publish/$1" ]; then
+		printf '%s\n' "$top/publish/$1"
+		return 0
+	fi
+	common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+	case "$common" in
+	*/.git) main_top="${common%/.git}" ;;
+	*) return 1 ;;
+	esac
+	if [ -f "$main_top/publish/$1" ]; then
+		printf '%s\n' "$main_top/publish/$1"
+		return 0
+	fi
+	return 1
+}
+patterns_file="$(find_private personal-patterns.local.txt)" || patterns_file="$top/publish/personal-patterns.local.txt"
+allow_file="$(find_private personal-patterns.allow.local.txt)" || allow_file="$top/publish/personal-patterns.allow.local.txt"
 
 if [ ! -f "$patterns_file" ]; then
-	echo "pre-push: WARNING: publish/personal-patterns.local.txt is missing, the push is NOT checked for personal values." >&2
+	echo "pre-push: WARNING: publish/personal-patterns.local.txt is missing (neither in this work tree nor in the main checkout), the push is NOT checked for personal values." >&2
 	echo "          Copy publish/personal-patterns.example.txt there and replace the examples." >&2
 	exit 0
 fi

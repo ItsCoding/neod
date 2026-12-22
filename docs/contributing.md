@@ -25,7 +25,9 @@ sh scripts/install-hooks.sh        # once per clone: git config core.hooksPath s
 ```
 
 - Patterns: `publish/personal-patterns.local.txt` (git-ignored, format in `publish/personal-patterns.example.txt`, the same
-  file the publish export uses). Without the file the hook prints a warning and lets the push through.
+  file the publish export uses). Git does not copy git-ignored files into a linked worktree (`git worktree add`), so the hook
+  (and the publish export) look in the work tree first and then in the main checkout. Without the file anywhere the hook
+  prints a warning and lets the push through. `sh scripts/install-hooks.sh` says which file it found.
 - Allow-list: `publish/personal-patterns.allow.local.txt` (git-ignored), one fixed string per line. Every occurrence of such a
   string is ignored before the patterns are applied, for example `ugreen`, a NAS panel's enum value that is also a brand name.
 - Only the commits the push adds to the remote are checked: the added lines and the file paths. A value that a later commit

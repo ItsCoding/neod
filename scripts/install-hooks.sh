@@ -10,7 +10,20 @@ cd "$top"
 chmod +x scripts/hooks/*
 git config core.hooksPath scripts/hooks
 echo "git hooks enabled: core.hooksPath = scripts/hooks"
-if [ ! -f publish/personal-patterns.local.txt ]; then
-	echo "note: publish/personal-patterns.local.txt is missing, so pre-push will warn and not check anything."
+# The patterns file is git-ignored, so a linked worktree has none of its own: the hook (and this note) then use the one of the
+# main checkout.
+patterns=""
+if [ -f publish/personal-patterns.local.txt ]; then
+	patterns="$top/publish/personal-patterns.local.txt"
+else
+	common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	case "$common" in
+	*/.git) [ -f "${common%/.git}/publish/personal-patterns.local.txt" ] && patterns="${common%/.git}/publish/personal-patterns.local.txt" ;;
+	esac
+fi
+if [ -z "$patterns" ]; then
+	echo "note: publish/personal-patterns.local.txt is missing (here and in the main checkout), so pre-push will warn and not check anything."
 	echo "      Copy publish/personal-patterns.example.txt there and replace the examples."
+else
+	echo "personal patterns found: $patterns"
 fi
