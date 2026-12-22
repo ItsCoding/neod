@@ -692,20 +692,30 @@ export function createStorage(
 					out.once("drain", () => child.stdout.resume());
 				}
 			});
+			// The count is checked when both the exit status and the end of the data are there: a reader that is slower than virsh
+			// (backpressure pauses stdout) still has data in the pipe when the process has already ended.
+			let status: number | null | undefined;
+			let ended = false;
+			const settle = (): void => {
+				if (out.destroyed || status === undefined) return;
+				if (status !== 0) out.destroy(virshError(errText));
+				else if (!ended) return;
+				else if (seen !== bytes)
+					out.destroy(
+						new NeoError(
+							"INTERNAL",
+							"libvirt gave another number of bytes than the volume has",
+						),
+					);
+				else out.end();
+			};
+			child.stdout.once("end", () => {
+				ended = true;
+				setImmediate(settle);
+			});
 			child.onExit((code) => {
-				// the data is all read before the exit status is looked at: stdout's end comes first
-				setImmediate(() => {
-					if (out.destroyed) return;
-					if (code !== 0) out.destroy(virshError(errText));
-					else if (seen !== bytes)
-						out.destroy(
-							new NeoError(
-								"INTERNAL",
-								"libvirt gave another number of bytes than the volume has",
-							),
-						);
-					else out.end();
-				});
+				status = code;
+				setImmediate(settle);
 			});
 			out.once("close", () => child.kill());
 			const stop = (): void => {

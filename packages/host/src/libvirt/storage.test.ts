@@ -851,6 +851,33 @@ describe("readVolume and writeVolume", () => {
 		});
 	});
 
+	// a reader slower than virsh: the process has ended while the rest of the data still waits in the pipe
+	test("data that comes after the exit of virsh is read and counted", async () => {
+		const stdout = new PassThrough();
+		const spawn: SpawnStream = () => {
+			let onExit: (code: number | null) => void = () => {};
+			setImmediate(() => {
+				stdout.write("hel");
+				onExit(0);
+				setTimeout(() => stdout.end("lo"), 20);
+			});
+			return {
+				stdout,
+				stderr: new PassThrough().end(),
+				kill() {},
+				onExit(cb) {
+					onExit = cb;
+				},
+			};
+		};
+		const storage = make(
+			{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: dump("5") } },
+			spawn,
+		);
+		const read = await storage.readVolume("neo-vms", "a.img");
+		expect((await collect(read.stream)).toString()).toBe("hello");
+	});
+
 	test("a failed virsh fails the stream with its words", async () => {
 		const { spawn } = fakeSpawn({
 			out: "",
