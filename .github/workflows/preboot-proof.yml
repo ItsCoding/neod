@@ -31,9 +31,10 @@ on:
 
 permissions: {}
 
+# One run per commit and never cancelled by a later push: a run takes hours, and the artifacts of a cancelled run are not uploaded.
 concurrency:
-  group: preboot-proof-${{ github.ref }}
-  cancel-in-progress: true
+  group: preboot-proof-${{ github.sha }}
+  cancel-in-progress: false
 
 env:
   NEO_QEMU_CACHE: /home/runner/qc
