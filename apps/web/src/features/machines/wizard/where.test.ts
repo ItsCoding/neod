@@ -100,7 +100,8 @@ describe("whether a machine fits a box", () => {
 			need,
 		});
 		expect(v.state).toBe("away");
-		expect(v.title).toMatch(/^Offline since \d\d:\d\d\.$/);
+		// the time is in the locale of the machine that runs the test ("10:21 PM" or "22:21")
+		expect(v.title).toMatch(/^Offline since .*\d.*\.$/);
 		expect(v.text).toBe("Wake it first, or pick neo-host.");
 		if (v.state === "away") expect(v.reason).toBe("box-2 is offline.");
 	});
