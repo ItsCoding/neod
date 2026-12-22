@@ -1,0 +1,177 @@
+# The proof of the system move in QEMU (plan T25 to T27, install/tools/system-move/MUST-PROVE.md): a running Debian 13 host is moved to a new disk, plain and
+# encrypted, and unlocked before the system starts. The scenarios boot real guests, so they need KVM: a hosted x64 Linux runner has it (the job turns it on
+# with a udev rule); without it the driver falls back to emulation (TCG), which is some twenty times slower, and every number says which of the two it is.
+#
+#   base       builds the release, provisions the Debian host and the NAS the way the NUC is (install, owner, share, stacks, VM, backups), lays the disk out like
+#              the NUC's and checkpoints it. The result is cached under a key of the commit; scenario jobs restore it. Skipped when `reuse_base` names an earlier commit.
+#   scenarios  one job per group of scenarios (install/tools/system-move/qemu/ci/groups.txt), each on its own fresh copy of the base.
+#
+# Triggers: by hand (Actions > Preboot proof > Run workflow) and by a push to a branch named preboot-proof/**, so it can run before this file is on main.
+# No secrets, read-only permissions. Everything the guests use is a test value (a throw-away ssh key for localhost, a made-up disk password); the cache holds
+# them with the images and is no artifact. The artifacts hold logs (the recovery key is redacted), console logs and screenshots only: a step checks that.
+
+name: Preboot proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: "Groups of scenarios or single scenarios, space separated (empty: every group). See install/tools/system-move/qemu/ci/groups.txt"
+        type: string
+        default: ""
+      reuse_base:
+        description: "Full commit sha of an earlier run whose base image is reused (empty: build the base for this commit)"
+        type: string
+        default: ""
+  push:
+    branches:
+      - "preboot-proof/**"
+
+permissions: {}
+
+concurrency:
+  group: preboot-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEO_QEMU_CACHE: /home/runner/qc
+  NEO_M5_RESULTS: /home/runner/m5-results
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GROUPS_INPUT: ${{ inputs.groups }}
+          REUSE_INPUT: ${{ inputs.reuse_base }}
+        run: |
+          set -euo pipefail
+          # inputs are words of [a-z0-9-] only: nothing else reaches a shell
+          if printf '%s' "$GROUPS_INPUT" | grep -Eq '[^a-z0-9 -]'; then echo "groups: only a-z, 0-9, space and - are allowed" >&2; exit 1; fi
+          if [ -n "$REUSE_INPUT" ] && ! printf '%s' "$REUSE_INPUT" | grep -Eq '^[0-9a-f]{40}$'; then echo "reuse_base: a full commit sha" >&2; exit 1; fi
+          # shellcheck disable=SC2086
+          matrix="$(bash install/tools/system-move/qemu/ci/plan.sh $GROUPS_INPUT)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "base_sha=${REUSE_INPUT:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "$matrix"
+
+  base:
+    name: Base image
+    needs: plan
+    if: inputs.reuse_base == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner (tools, KVM, disk space)
+        run: bash install/tools/system-move/qemu/ci/prepare-runner.sh
+      - uses: ./.github/actions/setup
+      - name: Build the release tarball
+        env:
+          NEO_DEV_TARGET_MIN_FREE_GB: "15"
+        run: bash install/release/build.sh
+      - name: Build the base image
+        run: |
+          set -euo pipefail
+          tarball="$(ls "$PWD"/dist-release/neo-*-linux-amd64.tar.gz | head -n 1)"
+          bash install/tools/system-move/qemu/ci/build-base.sh "$tarball"
+      - name: Keep what the scenarios need
+        run: |
+          set -euo pipefail
+          cd "$NEO_QEMU_CACHE/disks"
+          for f in *; do
+            case "$f" in provisioned-nuc-layout.qcow2 | nas-provisioned.qcow2 | usb-empty.qcow2 | base-*) ;; *) rm -f "$f" ;; esac
+          done
+          rm -rf "$NEO_QEMU_CACHE/downloads" "$NEO_QEMU_CACHE/run" "$NEO_QEMU_CACHE/iso"
+          du -sh "$NEO_QEMU_CACHE"/* "$NEO_QEMU_CACHE"/disks/*
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: preboot-proof-base-${{ github.sha }}
+          path: |
+            /home/runner/qc/ssh
+            /home/runner/qc/seed.iso
+            /home/runner/qc/OVMF_VARS.template.fd
+            /home/runner/qc/firmware
+            /home/runner/qc/disks
+      - name: Check the logs for secrets
+        if: always()
+        run: bash install/tools/system-move/qemu/ci/scan-results.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: preboot-proof-base-logs
+          path: /home/runner/m5-results
+          if-no-files-found: warn
+          retention-days: 14
+
+  scenarios:
+    name: ${{ matrix.group }}
+    needs: [plan, base]
+    # the base job is skipped when an earlier base is reused
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.base.result == 'success' || needs.base.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner (tools, KVM, disk space)
+        run: bash install/tools/system-move/qemu/ci/prepare-runner.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: preboot-proof-base-${{ needs.plan.outputs.base_sha }}
+          path: |
+            /home/runner/qc/ssh
+            /home/runner/qc/seed.iso
+            /home/runner/qc/OVMF_VARS.template.fd
+            /home/runner/qc/firmware
+            /home/runner/qc/disks
+          fail-on-cache-miss: true
+      - name: Run the scenarios
+        env:
+          SCENARIOS: ${{ matrix.scenarios }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          bash install/tools/system-move/qemu/ci/ci-run.sh $SCENARIOS
+      - name: Take a screenshot of what is left on the screen
+        if: always()
+        run: |
+          mkdir -p "$NEO_M5_RESULTS/screenshots"
+          for n in neo-host nas; do
+            bash install/tools/state-lock/qemu/run.sh screenshot "$n" "$NEO_M5_RESULTS/screenshots/$n-end.png" || true
+          done
+      - name: Stop the guests
+        if: always()
+        run: |
+          for n in neo-host nas; do bash install/tools/state-lock/qemu/run.sh kill "$n" || true; done
+      - name: Check the logs for secrets
+        if: always()
+        run: bash install/tools/system-move/qemu/ci/scan-results.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: preboot-proof-${{ matrix.group }}
+          path: /home/runner/m5-results
+          if-no-files-found: warn
+          retention-days: 14

@@ -703,3 +703,112 @@ describe("scenarios.sh names its commands and refuses anything else (plan M5)", 
 		expect(r.stdout + r.stderr).toContain("scenarios.sh p1");
 	});
 });
+
+describe("the accelerator of the guests: KVM where /dev/kvm is usable, else emulation, and the run says which (CI proof)", () => {
+	function start(accel: string | undefined) {
+		const dir = mkdtempSync(join(tmpdir(), "neo-qemu-accel-"));
+		dirs.push(dir);
+		const qc = join(dir, "qc");
+		const bin = join(dir, "bin");
+		mkdirSync(join(qc, "disks"), { recursive: true });
+		mkdirSync(join(qc, "run"), { recursive: true });
+		mkdirSync(bin);
+		writeFileSync(join(qc, "OVMF_VARS.template.fd"), "template");
+		writeFileSync(join(qc, "disks", "nuc.qcow2"), "x");
+		const argsFile = join(dir, "args.txt");
+		writeFileSync(
+			join(bin, "qemu-system-x86_64"),
+			`#!/bin/bash\nprintf '%s\\n' "$@" > "${argsFile}"\n`,
+		);
+		chmodSync(join(bin, "qemu-system-x86_64"), 0o755);
+		const env: Record<string, string | undefined> = {
+			...process.env,
+			PATH: `${bin}:${process.env.PATH}`,
+			NEO_QEMU_CACHE: qc,
+			NEO_QEMU_SHARE: join(dir, "share"),
+			NEO_QEMU_ACCEL: accel,
+		};
+		const r = spawnSync(
+			TEST_BASH,
+			[
+				join(QEMU, "run.sh"),
+				"start",
+				"t1",
+				"--disk",
+				join(qc, "disks", "nuc.qcow2"),
+			],
+			{ encoding: "utf8", env },
+		);
+		const args = readFileSync(argsFile, "utf8").split("\n").filter(Boolean);
+		return { out: r.stdout + r.stderr, args };
+	}
+
+	test("NEO_QEMU_ACCEL=kvm starts qemu with -accel kvm and says KVM", () => {
+		const r = start("kvm");
+		expect(r.args[r.args.indexOf("-accel") + 1]).toBe("kvm");
+		expect(r.out).toContain("(KVM,");
+	});
+
+	test("NEO_QEMU_ACCEL=tcg starts qemu with the multi-threaded emulation and says TCG", () => {
+		const r = start("tcg");
+		expect(r.args[r.args.indexOf("-accel") + 1]).toBe("tcg,thread=multi");
+		expect(r.out).toContain("(TCG,");
+	});
+});
+
+describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
+	const CI = join(MOVEQ, "ci");
+
+	test("plan.sh lists every group, picks the named ones, and runs any other word as an ad-hoc scenario", () => {
+		const all = JSON.parse(
+			spawnSync(TEST_BASH, [join(CI, "plan.sh")], { encoding: "utf8" }).stdout,
+		);
+		expect(all.include.map((i: { group: string }) => i.group)).toEqual(
+			expect.arrayContaining(["plain-happy", "enc-happy"]),
+		);
+		const some = JSON.parse(
+			spawnSync(TEST_BASH, [join(CI, "plan.sh"), "gates", "p1"], {
+				encoding: "utf8",
+			}).stdout,
+		);
+		expect(some.include).toEqual([
+			{ group: "gates", scenarios: expect.stringContaining("g9") },
+			{ group: "adhoc", scenarios: "p1" },
+		]);
+	});
+
+	test("every scenario of groups.txt is a command of scenarios.sh", () => {
+		const groups = readFileSync(join(CI, "groups.txt"), "utf8")
+			.split("\n")
+			.filter((l) => l && !l.startsWith("#"))
+			.flatMap((l) => l.split(": ")[1].split(" "));
+		const sources = ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh"]
+			.map((f) => readFileSync(join(MOVEQ, f), "utf8"))
+			.join("\n");
+		for (const s of groups) expect(sources).toContain(`cmd_${s}()`);
+	});
+
+	test("scan-results.sh fails on a recovery key, the test password or a private key, and names the file but not the text", () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-scan-"));
+		dirs.push(dir);
+		const scan = () =>
+			spawnSync(TEST_BASH, [join(CI, "scan-results.sh")], {
+				encoding: "utf8",
+				env: { ...process.env, NEO_M5_RESULTS: dir },
+			});
+		writeFileSync(join(dir, "ok.log"), "all fine\n");
+		expect(scan().status).toBe(0);
+		const key =
+			"AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH";
+		writeFileSync(join(dir, "bad.log"), `the key ${key}\n`);
+		const r = scan();
+		expect(r.status).toBe(1);
+		expect(r.stdout + r.stderr).toContain("bad.log");
+		expect(r.stdout + r.stderr).not.toContain(key);
+		writeFileSync(
+			join(dir, "bad.log"),
+			"a disk password for the qemu proofs\n",
+		);
+		expect(scan().status).toBe(1);
+	});
+});

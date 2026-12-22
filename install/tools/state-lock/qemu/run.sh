@@ -123,7 +123,7 @@ start() {
 	printf '%s' "$ssh_port" >"$D/ssh-port"
 	local args=(
 		-name "neo-$NAME"
-		-machine q35 -accel tcg,thread=multi -cpu max -smp "$smp" -m "$mem"
+		-machine q35 -accel "$(qc_accel)" -cpu max -smp "$smp" -m "$mem"
 		-drive "if=pflash,format=raw,unit=0,readonly=on,file=$QEMU_SHARE/edk2-x86_64-code.fd"
 		-drive "if=pflash,format=raw,unit=1,file=$vars"
 		-device virtio-scsi-pci,id=scsi0
@@ -188,7 +188,7 @@ start() {
 		i=$((i + 1))
 		args+=(-drive "if=none,id=x$i,file=$e,format=qcow2,discard=unmap" -device "scsi-hd,drive=x$i,bus=scsi0.0,scsi-id=$((i + 2)),serial=NEOEXTRA00000$i")
 	done
-	say "starting $NAME (TCG, $smp CPUs, $mem MB, ssh 127.0.0.1:$ssh_port, lock page 127.0.0.1:$https_port)"
+	say "starting $NAME ($(qc_accel_name), $smp CPUs, $mem MB, ssh 127.0.0.1:$ssh_port, lock page 127.0.0.1:$https_port)"
 	: >"$D/serial.log"
 	qemu-system-x86_64 "${args[@]}"
 	date +%s >"$D/started"
@@ -229,7 +229,13 @@ qmp)
 screenshot)
 	f="${1:?}"
 	qmp "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$D/shot.ppm\"}}" >/dev/null
-	sips -s format png "$D/shot.ppm" --out "$f" >/dev/null
+	if command -v sips >/dev/null 2>&1; then
+		sips -s format png "$D/shot.ppm" --out "$f" >/dev/null
+	elif command -v convert >/dev/null 2>&1; then
+		convert "$D/shot.ppm" "$f"
+	else
+		cp "$D/shot.ppm" "${f%.png}.ppm"
+	fi
 	;;
 wait-ssh)
 	limit="${1:-1500}"

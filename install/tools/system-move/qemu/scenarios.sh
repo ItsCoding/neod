@@ -25,7 +25,10 @@ GUEST="$HERE/guest"
 REL_VERSION_FILE=/home/user/neo/VERSION
 
 # ---- logging: the recovery key is replaced in every transcript (it is a throw-away value of a throw-away disk, but a key is never printed twice) ----
-redact() { sed -l -E 's/[A-Z2-7]{7}(-[A-Z2-7]{7}){7}/<recovery-key>/g'; }
+redact() { # line-buffered sed: -u is GNU's, -l is BSD's
+	local rx='s/[A-Z2-7]{7}(-[A-Z2-7]{7}){7}/<recovery-key>/g'
+	if sed --version >/dev/null 2>&1; then sed -u -E "$rx"; else sed -l -E "$rx"; fi
+}
 stamp() { date +%Y%m%d-%H%M%S; }
 LOG=""
 start_log() { LOG="$LOGS/$1-$(stamp).log"; : >"$LOG"; printf '%s\n' "$LOG"; }
