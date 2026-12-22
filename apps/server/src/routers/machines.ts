@@ -28,7 +28,13 @@ import {
 	MachineLogsInput,
 	MachineRefInput,
 	type MachinesEvent,
+	MoveBackInput,
+	MoveCheckInput,
+	MoveCheckResult,
+	MoveInput,
 	NeoError,
+	OriginalDeleteInput,
+	OriginalView,
 	PowerInput,
 	PublicHostname,
 	RenameInput,
@@ -59,6 +65,13 @@ import { guessKind } from "../iso/library.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
 import { deleteExport, listExports } from "../machines/exports.js";
 import { boxNeed } from "../machines/guard.js";
+import { moveChecks } from "../machines/move.js";
+import {
+	startMove,
+	startMoveBack,
+	startOriginalDelete,
+} from "../machines/move-start.js";
+import type { Moves } from "../machines/move-wiring.js";
 import type { MachineService } from "../machines/service.js";
 import { startExport } from "../machines/start-export.js";
 import {
@@ -68,6 +81,7 @@ import {
 import {
 	authedProcedure,
 	consoleShellProcedure,
+	criticalProcedure,
 	router,
 	sessionActive,
 } from "../trpc.js";
@@ -78,6 +92,15 @@ export function machinesOf(ctx: Context): MachineService {
 	const machines = ctx.services.machines;
 	if (!machines) throw new NeoError("UNAVAILABLE", "Machines are not enabled");
 	return machines;
+}
+
+/** What moving a machine to the other box needs, or UNAVAILABLE when there is no other box to move to. */
+function movesOf(ctx: Context): Moves {
+	machinesOf(ctx);
+	const moves = ctx.services.moves;
+	if (!moves)
+		throw new NeoError("UNAVAILABLE", "Moving machines is not enabled");
+	return moves;
 }
 
 /** A feature the owner switched on in `NEO_FEATURES`; the UI hides what is off and the server refuses it too. */
@@ -451,6 +474,74 @@ export const machinesRouter = router({
 				return next;
 			}),
 	}),
+
+	/** What is looked at before a machine moves to the other box, and what each check found. Nothing is changed. */
+	moveCheck: authedProcedure
+		.input(MoveCheckInput)
+		.output(MoveCheckResult)
+		.query(({ ctx, input }) =>
+			moveChecks(movesOf(ctx).deps, {
+				name: input.name,
+				to: input.to,
+				backup: input.backup,
+			}),
+		),
+
+	/** Moves a machine to the other box: a job. The same move asked twice (a retry, a double click) answers with the job that runs. */
+	move: authedProcedure
+		.input(MoveInput)
+		.output(z.object({ jobId: JobId }))
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const running = ctx.services.jobs
+				.list({ active: true })
+				.find((j) => j.kind === "machine.move" && j.target === input.name);
+			if (running) return { jobId: running.id };
+			const started = await startMove(moves.deps, {
+				name: input.name,
+				to: input.to,
+				backup: input.backup,
+			});
+			auditMachine(
+				ctx,
+				`machine.move to=${input.to} backup=${input.backup}`,
+				input.name,
+			);
+			return { jobId: started.jobId as never };
+		}),
+
+	/** Goes back: the machine on this box is deleted with its disks (what was written since the move is lost) and the kept original runs again. */
+	moveBack: criticalProcedure
+		.input(MoveBackInput)
+		.output(z.object({ jobId: JobId }))
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const running = ctx.services.jobs
+				.list({ active: true })
+				.find((j) => j.kind === "machine.moveback" && j.target === input.name);
+			if (running) return { jobId: running.id };
+			const started = await startMoveBack(moves.deps, { name: input.name });
+			auditMachine(ctx, "machine.moveback", input.name);
+			return { jobId: started.jobId as never };
+		}),
+
+	/** Deletes the original a move kept: its disks and its firmware state go. It cannot be undone. */
+	originalDelete: criticalProcedure
+		.input(OriginalDeleteInput)
+		.output(Ok)
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const name =
+				moves.deps.machines.originals.get(input.uuid)?.name ?? input.uuid;
+			await startOriginalDelete(moves.deps, { uuid: input.uuid });
+			auditMachine(ctx, "machine.original.delete", name);
+			return { ok: true as const };
+		}),
+
+	/** The originals that moves keep on the box a machine came from, with where each machine lives now. */
+	originals: authedProcedure
+		.output(z.array(OriginalView))
+		.query(({ ctx }) => movesOf(ctx).deps.machines.originals.views()),
 
 	power: authedProcedure
 		.input(PowerInput)

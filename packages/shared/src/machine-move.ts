@@ -22,6 +22,8 @@ export type MoveCheck = z.infer<typeof MoveCheck>;
 export const MoveCheckInput = z.strictObject({
 	name: DomainName,
 	to: BoxId,
+	/** Look at the backup before the move too (off: the move is checked without one). */
+	backup: z.boolean().optional(),
 });
 export type MoveCheckInput = z.infer<typeof MoveCheckInput>;
 

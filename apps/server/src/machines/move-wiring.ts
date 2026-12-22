@@ -1,0 +1,95 @@
+import type { HostDrivers } from "@neo/host";
+import type { AttentionItem, BoxId } from "@neo/shared";
+import type { BackupService } from "../backups/engine.js";
+import type { BoxService } from "../boxes/service.js";
+import type { Db } from "../db/open.js";
+import {
+	createMachineMoveBackJob,
+	createMachineMoveJob,
+	type MoveJobDeps,
+} from "../jobs/kinds/machine-move.js";
+import type { JobImpl, JobService } from "../jobs/service.js";
+import { MoveRecovery, watchOf } from "./move-recovery.js";
+import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
+import { envFor, type MoveStartDeps } from "./move-start.js";
+import type { MachineService } from "./service.js";
+
+// The parts of moving a machine that need the whole server: the two job kinds, the start deps the router uses, and the recovery of a move
+// whose job is gone.
+
+export interface MovesOptions {
+	db: Db;
+	clock: () => number;
+	host: Pick<HostDrivers, "vm" | "helper">;
+	machines: MachineService;
+	jobs: JobService;
+	boxes?: Pick<BoxService, "list">;
+	backups?: Pick<BackupService, "whyNotBackedUp" | "runForMove">;
+	log(line: string): void;
+}
+
+export interface Moves {
+	deps: MoveStartDeps;
+	recovery: MoveRecovery;
+	attention(): AttentionItem[];
+}
+
+export function createMoves(o: MovesOptions): Moves {
+	const info = (id: BoxId) => {
+		const view = o.boxes?.list().find((b) => b.id === id);
+		if (!view)
+			return id === "local"
+				? { name: "this server", online: true, release: null }
+				: null;
+		return {
+			name: view.name,
+			online: view.link === "online",
+			release: view.release ?? null,
+		};
+	};
+	const boxLabel = (id: BoxId) => info(id)?.name ?? "a box";
+	const jobDeps: MoveJobDeps = {
+		originals: o.machines.originals,
+		backup: async (name) => {
+			if (!o.backups)
+				throw new Error("Backups of machines are not switched on");
+			return o.backups.runForMove(name);
+		},
+		waitJob: async (id) => {
+			await o.jobs.ended(id);
+			const view = o.jobs.get(id);
+			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
+		},
+		boxLabel,
+		rememberSpeed: (from, to, bytesPerSecond) =>
+			writeMoveSpeed(o.db, from, to, bytesPerSecond, o.clock()),
+	};
+	o.jobs.register(createMachineMoveJob(() => jobDeps) as JobImpl<unknown>);
+	o.jobs.register(createMachineMoveBackJob(() => jobDeps) as JobImpl<unknown>);
+
+	const deps: MoveStartDeps = {
+		machines: o.machines,
+		jobs: o.jobs,
+		vm: o.host.vm,
+		helper: o.host.helper,
+		boxLabel,
+		log: o.log,
+		box: info,
+		jobOn: (name) =>
+			o.jobs.list({ active: true }).find((j) => j.target === name)?.kind ??
+			null,
+		speed: (from, to) => readMoveSpeed(o.db, from, to),
+		backupBlocked: async (uuid) =>
+			o.backups
+				? o.backups.whyNotBackedUp(uuid)
+				: "Backups of machines are not switched on",
+	};
+	const recovery = new MoveRecovery({
+		originals: o.machines.originals,
+		activeJobs: () => o.jobs.list({ active: true }).map((j) => j.id),
+		env: (row) => envFor(deps, row),
+		watch: watchOf(o.host.vm),
+		log: o.log,
+	});
+	return { deps, recovery, attention: () => recovery.attention() };
+}

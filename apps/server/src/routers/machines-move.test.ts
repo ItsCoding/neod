@@ -1,0 +1,206 @@
+import { createHost } from "@neo/host";
+import { CONFIRM_MESSAGE } from "@neo/shared";
+import { afterEach, describe, expect, test } from "vitest";
+import { signIn } from "../../test/signin.js";
+import { createAuth } from "../auth/sessions.js";
+import { issueSetupToken } from "../auth/setup-token.js";
+import { finished } from "../backups/test-rig.js";
+import type { Context } from "../context.js";
+import { createCsrf } from "../csrf.js";
+import { audit } from "../db/schema.js";
+import { type MoveRig, MV, moveRig } from "../machines/move-rig.js";
+import { createRefusalAudit } from "../terminal/ws.js";
+import { appRouter } from "./index.js";
+
+// The router of a move: what is asked of it, what needs the confirmation of the password, what is audited, what a retry does.
+
+const T0 = Date.now();
+const PASSWORD = "correct horse battery";
+let m: MoveRig;
+afterEach(() => m.dispose());
+
+async function setup(opts: Parameters<typeof moveRig>[0] = {}) {
+	m = await moveRig(opts);
+	const db = m.rig.db;
+	const auth = createAuth(db, { now: () => T0 });
+	await auth.setupWithToken(issueSetupToken(db, T0), PASSWORD);
+	const login = await signIn(auth, PASSWORD, "127.0.0.1", "test", false);
+	if (!("session" in login)) throw new Error("expected a session");
+	const { session } = login;
+	const csrf = createCsrf(db, T0);
+	const ctx = {
+		deps: {
+			db,
+			auth,
+			host: createHost({ NEO_HOST: "mock" }),
+			clock: () => T0,
+			config: {
+				origins: [],
+				features: ["machines"],
+				version: "1",
+				cookieSecure: "false",
+			},
+		},
+		csrf,
+		metrics: {},
+		services: {
+			machines: m.rig.machines,
+			jobs: m.rig.jobs,
+			moves: {
+				deps: m.startDeps,
+				recovery: {},
+				attention: () => [],
+			},
+		},
+		session,
+		ip: "127.0.0.1",
+		origin: "https://192.168.1.10",
+		network: "lan",
+		peer: "127.0.0.1",
+		forwardedProto: undefined,
+		policy: { transportMode: () => "interim" },
+		refusal: createRefusalAudit(db, () => T0),
+		userAgent: undefined,
+		csrfHeader: csrf.token(session.id),
+		secureCookie: false,
+		requireHttp: () => {},
+		setCookie: () => {},
+	} as unknown as Context;
+	return {
+		caller: appRouter.createCaller(ctx),
+		confirm: () => auth.confirm(session, PASSWORD, undefined, "10.0.0.5"),
+		actions: () =>
+			db
+				.select()
+				.from(audit)
+				.all()
+				.map((r) => r.action),
+	};
+}
+const OP = () => crypto.randomUUID();
+
+describe("machines.moveCheck and machines.move", () => {
+	test("the check says what it found, nothing is changed, and a move follows", async () => {
+		const t = await setup();
+		const out = await t.caller.machines.moveCheck({ name: MV, to: m.dstBox });
+		expect(out.checks.every((c) => c.ok)).toBe(true);
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(await m.dst.get(MV)).toBeNull();
+
+		const { jobId } = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		const view = await finished(m.rig.jobs, jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await m.src.get(MV)).toBeNull();
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(t.actions().some((a) => a.startsWith("machine.move"))).toBe(true);
+	});
+
+	test("the same move asked again while it runs answers with the job that runs", async () => {
+		const t = await setup();
+		const first = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		const again = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		expect(again.jobId).toBe(first.jobId);
+		await finished(m.rig.jobs, first.jobId);
+	});
+
+	test("a refused check is a CONFLICT that says what to change, and nothing stops", async () => {
+		const t = await setup({ hostTwo: { bridges: ["br9"] } });
+		await expect(
+			t.caller.machines.move({
+				name: MV,
+				to: m.dstBox,
+				backup: false,
+				opId: OP(),
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+		expect(m.rig.jobs.list({ active: true })).toEqual([]);
+	});
+});
+
+describe("going back and deleting the original", () => {
+	test("both need the confirmation of the password, one confirmation for one call", async () => {
+		const t = await setup();
+		const { jobId } = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		await finished(m.rig.jobs, jobId);
+
+		const originals = await t.caller.machines.originals();
+		expect(originals).toHaveLength(1);
+		expect(originals[0]).toMatchObject({
+			name: MV,
+			state: "kept",
+			canGoBack: true,
+			canDelete: true,
+		});
+
+		await expect(
+			t.caller.machines.originalDelete({
+				uuid: m.uuid as never,
+				opId: OP(),
+			}),
+		).rejects.toThrow(CONFIRM_MESSAGE);
+		await expect(
+			t.caller.machines.moveBack({ name: MV, opId: OP() }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
+		// nothing was done by the refusals
+		expect(await m.src.volumes("neo-vms")).not.toEqual([]);
+		expect(await m.dst.get(MV)).not.toBeNull();
+
+		await t.confirm();
+		const back = await t.caller.machines.moveBack({ name: MV, opId: OP() });
+		const view = await finished(m.rig.jobs, back.jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(await m.dst.get(MV)).toBeNull();
+		expect(await t.caller.machines.originals()).toEqual([]);
+		expect(t.actions()).toContain("machine.moveback");
+	});
+
+	test("deleting the original removes its disks, and the machine on the other box stays", async () => {
+		const t = await setup();
+		const { jobId } = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		await finished(m.rig.jobs, jobId);
+		await t.confirm();
+		await t.caller.machines.originalDelete({
+			uuid: m.uuid as never,
+			opId: OP(),
+		});
+		expect((await m.src.volumes("neo-vms")).map((v) => v.name)).toEqual([]);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(await t.caller.machines.originals()).toEqual([]);
+		expect(t.actions()).toContain("machine.original.delete");
+	});
+
+	test("going back without an original is NOT_FOUND", async () => {
+		const t = await setup();
+		await t.confirm();
+		await expect(
+			t.caller.machines.moveBack({ name: MV, opId: OP() }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+});

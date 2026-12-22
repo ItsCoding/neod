@@ -29,6 +29,7 @@ describe("every job kind that can work on a box declares it", () => {
 				"vm-backup.ts",
 				"vm-restore.ts",
 				"disk-export.ts",
+				"machine-move.ts",
 			]),
 		);
 		const missing = users.filter(

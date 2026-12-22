@@ -1078,6 +1078,25 @@ export class BackupService {
 		return this.store.settings(uuid).schedule;
 	}
 
+	/** Why a backup of this machine cannot be made now (before a move asks for one); null when it can. */
+	async whyNotBackedUp(uuid: string): Promise<string | null> {
+		const dest = await this.refreshDestination();
+		if (dest.kind === "refused") return dest.reason;
+		if (dest.kind === "folder" && !this.store.settings(uuid).schedule)
+			return "No place for the backups of this machine is chosen yet (the Backups tab of the machine)";
+		return null;
+	}
+
+	/** The backup a move makes of the stopped machine, to the place of the machine's schedule; the caller holds the machine. */
+	async runForMove(name: string): Promise<{ jobId: string }> {
+		const started = await this.run(
+			{ name, target: this.settingsOf(name).schedule.target },
+			"manual",
+			{ held: true },
+		);
+		return { jobId: started.jobId };
+	}
+
 	/** The settings of one machine as the UI shows them, with the next planned time and the last success. */
 	settingsOf(name: string): MachineBackupSettings {
 		const machine = this.deps.machines.list().find((m) => m.name === name);
