@@ -10,8 +10,14 @@ Full and larger runs happen in CI (GitHub Actions), not on your machine. Locally
 | `ci.yml` (CI) | every pull request and push to `main` | Biome, `tsc -b`, the server test types, unit and contract tests (4 shards), web tests (3 shards), the state-lock script tests under bash 5 |
 | `real-host.yml` (Real host and e2e) | pull request that is not a draft, or a draft with the label `real-host`; push to `main`; run by hand | the release build, the real-host tests in the dev target (`integration-real`, sharded) and the Playwright specs (desktop and phone) |
 
-To get the heavy run on a draft pull request, add the label `real-host` (a push to the branch then runs it too); marking the
-pull request ready for review starts it as well. A run by hand: Actions > Real host and e2e > Run workflow.
+To get the heavy run on a draft pull request, add the label `real-host` (`real-host-label.yml` starts it; a push to the branch
+then runs it too); marking the pull request ready for review starts it as well. Any other label does nothing. A run by hand:
+Actions > Real host and e2e > Run workflow.
+
+The check **`Real host and e2e: all green`** is the one that says whether the heavy run is green: it succeeds only when the
+release build, every real-host shard and every e2e job succeeded (skipped and cancelled do not count). On a draft without the
+label, where nothing ran, it is red with that reason instead of claiming success. The matrix checks (`Real host (n/12)`,
+`e2e ...`) are still there for the details; do not rely on them alone.
 
 Failed real-host and e2e runs upload their logs as artifacts (`real-host-logs-*`, `e2e-results-*`); they are kept for 7 days.
 

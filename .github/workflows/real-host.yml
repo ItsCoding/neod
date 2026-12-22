@@ -3,11 +3,21 @@
 # a full run never has to happen on a developer's machine; locally one runs single files for a quick loop.
 #
 # When it runs: on a pull request that is not a draft, or a draft that carries the label `real-host`; on every push to main;
-# and by hand (Actions > Real host and e2e > Run workflow). Adding the label to a draft starts it, and so does every later push
-# to that branch; marking the pull request ready for review starts it as well. Adding any other label does nothing.
+# and by hand (Actions > Real host and e2e > Run workflow). Every later push to a draft with the label runs it, and marking the
+# pull request ready for review starts it as well. The event "a label was added" is NOT a trigger of this workflow: a label
+# event of any other label would start a second run on the same commit whose jobs are all skipped, and a skipped check of the
+# same name hides a red result of the real run (GitHub shows the newest check run per name; skipped counts as passing). Adding
+# the label `real-host` to a draft is handled by real-host-label.yml, which calls this file as a reusable workflow: its checks
+# are named "<that workflow> / ..." and can never replace the ones of this run.
+#
+# Result: the job "Real host and e2e: all green" is the ONE check to look at (and, if the owner wants, to require in the
+# repository ruleset instead of the matrix names). It is green only when the release build, every real-host shard and every e2e
+# job succeeded (skipped and cancelled are not success). For a draft without the label, where nothing was started, it is red
+# with that reason: it never claims success for tests that did not run. A draft cannot be merged anyway.
 #
 # Jobs:
 #   gate        decides whether the heavy jobs run (the rule above).
+#   all-green   the verdict (scripts/ci-heavy-summary.sh), runs always.
 #   release     builds the arm64 release tarball once (install/release/build.sh); the real-host shards download it.
 #   real-host   the dev target (install/dev-target/up.sh: a privileged Debian 13 container with systemd, libvirt, Docker) and
 #               `vitest run --project integration-real`, split into shards by file (the count is set in one place, the
@@ -18,8 +28,8 @@
 # on the arm64 runners (`ubuntu-24.04-arm`, free for public repositories). Those have no /dev/kvm: guests run under TCG, as on
 # the development machines the tests were written on. install/dev-target/ci-prepare.sh prints what the runner has and levels
 # the two differences that would fail tests for reasons that are not bugs (see there). Tests that need something the runner
-# cannot give skip themselves with a reason that is printed in the log (the NFS tests, when the kernel has no nfsd);
-# the opt-in ones (real Claude, determinism, foreign-arch builds) stay opt-in and skip.
+# cannot give skip themselves with a reason that is printed in the log; the NFS tests are NOT among them here: NEO_REQUIRE_NFS=1
+# makes a runner without nfsd fail the job (and ci-prepare.sh fails first). The opt-in ones (real Claude, determinism, foreign-arch builds) stay opt-in and skip.
 #
 # Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets (so a fork's pull
 # request runs with the same rights; the job runs its code on a throw-away runner). Every action is pinned to a full commit SHA
@@ -31,18 +41,21 @@ name: Real host and e2e
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
+  # Called by real-host-label.yml (the label `real-host` on a draft). The event data is the one of the caller's pull request.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  # A new push to a pull request replaces its running heavy run. A label other than `real-host` gets a group of its own, so that
-  # it neither cancels a running run nor is cancelled (its jobs are skipped by the gate anyway).
-  group: real-host-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ (github.event.action == 'labeled' && github.event.label.name != 'real-host') && github.run_id || 'main' }}
+  # A new push to a pull request replaces its running heavy run, also a run that real-host-label.yml started (a literal name, not
+  # github.workflow, which is the caller's name in a called workflow). The caller sets no concurrency of its own (that would
+  # deadlock against this one).
+  group: real-host-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -63,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      run: ${{ github.event_name != 'pull_request' || ((github.event.action != 'labeled' || github.event.label.name == 'real-host') && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'real-host'))) }}
+      run: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'real-host') }}
       real_host_shards: ${{ steps.shards.outputs.real_host_shards }}
       real_host_list: ${{ steps.shards.outputs.real_host_list }}
       e2e_shards: ${{ steps.shards.outputs.e2e_shards }}
@@ -166,6 +179,8 @@ jobs:
           --reporter=default --reporter=junit --outputFile.junit=real-host-logs/junit-${{ matrix.shard }}.xml
         env:
           NEO_DEV_TARGET: "1"
+          # A runner kernel without nfsd must fail the job, not turn about a dozen suites into silent skips (nfs-server.ts).
+          NEO_REQUIRE_NFS: "1"
           # The release of the release job (same version): global-setup.ts does not build it again.
           NEO_REUSE_RELEASE: "1"
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
@@ -217,3 +232,25 @@ jobs:
           path: e2e/test-results
           retention-days: 7
           if-no-files-found: ignore
+
+  # The one check that says whether the heavy run is green (see the header). `always()`: it must judge a failed, skipped or
+  # cancelled run too, not be skipped with it. The needs results are constants of GitHub, passed through env, never in the shell.
+  all-green:
+    name: "Real host and e2e: all green"
+    needs: [gate, release, real-host, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-heavy-summary.sh
+          sparse-checkout-cone-mode: false
+      - run: sh scripts/ci-heavy-summary.sh
+        env:
+          GATE: ${{ needs.gate.result }}
+          WANTED: ${{ needs.gate.outputs.run }}
+          RELEASE: ${{ needs.release.result }}
+          REAL_HOST: ${{ needs.real-host.result }}
+          E2E: ${{ needs.e2e.result }}
