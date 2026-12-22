@@ -40,6 +40,10 @@ function scripted(table: Record<string, Reply | ((input?: string) => Reply)>) {
 const MIB = 2 ** 20;
 const names = (calls: { args: string[] }[]) =>
 	calls.map((c) => c.args.join(" "));
+/** What `vol-dumpxml` says of a volume: the format libvirt takes it for (by its content) and the size of the file. */
+const volXml = (name: string, format: string, physical = 16 * MIB): Reply => ({
+	stdout: `<volume type='file'><name>${name}</name><capacity unit='bytes'>${physical}</capacity><allocation unit='bytes'>4096</allocation><physical unit='bytes'>${physical}</physical><target><path>/var/lib/libvirt/images/neo-vms/${name}</path><format type='${format}'/></target></volume>`,
+});
 
 describe("parsers", () => {
 	test("vol-list rows become volume names, odd names are skipped", () => {
@@ -372,6 +376,7 @@ describe("volume commands", () => {
 	test("deleteVolume, cloneVolume, uploadVolume and downloadVolume: exact argv", async () => {
 		const { storage, calls } = scripted({
 			"vol-delete --pool neo-vms --vol a.qcow2": {},
+			"vol-dumpxml --pool neo-vms --vol a.qcow2": volXml("a.qcow2", "qcow2"),
 			"vol-clone --pool neo-vms --vol a.qcow2 --newname b.qcow2": {},
 			"vol-upload --pool neo-iso --vol a.iso --file /var/lib/neo/uploads/x.part --sparse":
 				{},
@@ -379,7 +384,7 @@ describe("volume commands", () => {
 				{},
 		});
 		await storage.deleteVolume("neo-vms", "a.qcow2");
-		await storage.cloneVolume("neo-vms", "a.qcow2", "b.qcow2");
+		await storage.cloneVolume("neo-vms", "a.qcow2", "b.qcow2", "qcow2");
 		await storage.uploadVolume(
 			"neo-iso",
 			"a.iso",
@@ -390,32 +395,42 @@ describe("volume commands", () => {
 			"a.iso",
 			"/var/lib/neo/exports/a.iso",
 		);
-		expect(calls).toHaveLength(4);
+		expect(names(calls)).toEqual([
+			"vol-delete --pool neo-vms --vol a.qcow2",
+			// libvirt is asked what it takes the volume for right before its own copy, which goes by that look
+			"vol-dumpxml --pool neo-vms --vol a.qcow2",
+			"vol-clone --pool neo-vms --vol a.qcow2 --newname b.qcow2",
+			"vol-upload --pool neo-iso --vol a.iso --file /var/lib/neo/uploads/x.part --sparse",
+			"vol-download --pool neo-iso --vol a.iso --file /var/lib/neo/exports/a.iso --sparse",
+		]);
 	});
 
 	test("convertVolume sends the XML on stdin", async () => {
 		const { storage, calls } = scripted({
+			"vol-dumpxml --pool neo-iso --vol a.img": volXml("a.img", "raw"),
 			"vol-create-from --pool neo-vms --file /dev/stdin --inputpool neo-iso --vol a.img":
 				{},
 		});
 		await storage.convertVolume(
-			{ pool: "neo-iso", volume: "a.img" },
+			{ pool: "neo-iso", volume: "a.img", format: "raw" },
 			{ pool: "neo-vms", volume: "m-disk0.qcow2", format: "qcow2" },
 		);
-		expect(calls[0]?.input).toBe(
+		expect(calls[1]?.input).toBe(
 			"<volume><name>m-disk0.qcow2</name><target><format type='qcow2'/></target></volume>",
 		);
 	});
 
 	test("resizeVolume grows with an absolute size", async () => {
 		const { storage, calls } = scripted({
+			"vol-dumpxml --pool neo-vms --vol a.qcow2": volXml("a.qcow2", "qcow2"),
 			"vol-info --pool neo-vms --vol a.qcow2 --bytes": {
 				stdout: `Capacity:       ${16 * MIB} bytes\nAllocation:     4096 bytes\n`,
 			},
 			"vol-resize --pool neo-vms --vol a.qcow2 --capacity 33554432b": {},
 		});
-		await storage.resizeVolume("neo-vms", "a.qcow2", 32 * MIB);
+		await storage.resizeVolume("neo-vms", "a.qcow2", 32 * MIB, "qcow2");
 		expect(names(calls)).toEqual([
+			"vol-dumpxml --pool neo-vms --vol a.qcow2",
 			"vol-info --pool neo-vms --vol a.qcow2 --bytes",
 			"vol-resize --pool neo-vms --vol a.qcow2 --capacity 33554432b",
 		]);
@@ -426,12 +441,13 @@ describe("volume commands", () => {
 		"resizeVolume to %d bytes is INVALID and never resizes",
 		async (size) => {
 			const { storage, calls } = scripted({
+				"vol-dumpxml --pool neo-vms --vol a.qcow2": volXml("a.qcow2", "qcow2"),
 				"vol-info --pool neo-vms --vol a.qcow2 --bytes": {
 					stdout: `Capacity:       ${16 * MIB} bytes\nAllocation:     4096 bytes\n`,
 				},
 			});
 			await expect(
-				storage.resizeVolume("neo-vms", "a.qcow2", size),
+				storage.resizeVolume("neo-vms", "a.qcow2", size, "qcow2"),
 			).rejects.toMatchObject({
 				code: "INVALID",
 			});
@@ -454,15 +470,15 @@ describe("volume commands", () => {
 			const attempts = [
 				storage.createVolume("neo-vms", hostile, MIB, "qcow2"),
 				storage.deleteVolume("neo-vms", hostile),
-				storage.resizeVolume("neo-vms", hostile, MIB),
-				storage.cloneVolume("neo-vms", hostile, "ok.qcow2"),
-				storage.cloneVolume("neo-vms", "ok.qcow2", hostile),
+				storage.resizeVolume("neo-vms", hostile, MIB, "qcow2"),
+				storage.cloneVolume("neo-vms", hostile, "ok.qcow2", "qcow2"),
+				storage.cloneVolume("neo-vms", "ok.qcow2", hostile, "qcow2"),
 				storage.convertVolume(
-					{ pool: "neo-vms", volume: hostile },
+					{ pool: "neo-vms", volume: hostile, format: "raw" },
 					{ pool: "neo-vms", volume: "ok.qcow2", format: "raw" },
 				),
 				storage.convertVolume(
-					{ pool: "neo-vms", volume: "ok.qcow2" },
+					{ pool: "neo-vms", volume: "ok.qcow2", format: "raw" },
 					{ pool: "neo-vms", volume: hostile, format: "raw" },
 				),
 				storage.uploadVolume("neo-vms", hostile, "/tmp/x"),
@@ -954,5 +970,192 @@ describe("readVolume and writeVolume", () => {
 			),
 		).rejects.toMatchObject({ code: "INVALID" });
 		expect(spawned.calls).toEqual([]);
+	});
+});
+
+// C-1 / I-1 of the second-box review: libvirt decides the format of a file in a directory pool by its first bytes, and its volume
+// operations run qemu-img with that (`-f qed`, `-f vmdk`, ...: the named file is copied into the result, or grown by a resize). A guest
+// writes the first bytes of its raw disk. The driver takes the format from its caller and only lets libvirt act when libvirt agrees.
+describe("the declared format decides, never the content", () => {
+	/** Every format libvirt 11 takes a file for that names another file (seen on the dev target), and a clean qcow2. */
+	const LOOKS = ["qcow2", "qcow", "qed", "vmdk", "cow"];
+	const LIBVIRT_OPS = /^vol-(clone|create-from|resize) /;
+
+	function rig(table: Record<string, Reply>, out = "hello") {
+		const spawned: { args: string[]; input: Buffer }[] = [];
+		const spawn: SpawnStream = (_file, args, opts) => {
+			const call = { args, input: Buffer.alloc(0) };
+			spawned.push(call);
+			const stdout = new PassThrough();
+			const stderr = new PassThrough();
+			const stdin = new PassThrough();
+			stdin.on("data", (chunk: Buffer) => {
+				call.input = Buffer.concat([call.input, chunk]);
+			});
+			let onExit: (code: number | null) => void = () => {};
+			const done = (): void => {
+				stdout.end(opts?.stdin ? "" : out);
+				stderr.end("");
+				setImmediate(() => onExit(0));
+			};
+			if (opts?.stdin) stdin.once("finish", done);
+			else setImmediate(done);
+			return {
+				stdout,
+				stderr,
+				...(opts?.stdin ? { stdin } : {}),
+				kill() {},
+				onExit(cb) {
+					onExit = cb;
+				},
+			};
+		};
+		const { exec, calls } = scripted(table);
+		const virsh = createVirsh(exec);
+		return {
+			storage: createStorage(virsh, createDomains(virsh), spawn),
+			calls,
+			spawned,
+		};
+	}
+	const spawnedArgs = (spawned: { args: string[] }[]) =>
+		spawned.map((s) => s.args.slice(6).join(" "));
+
+	test.each(LOOKS)(
+		"a raw volume that libvirt takes for %s is copied byte for byte into a new raw volume, never by libvirt's copy",
+		async (looks) => {
+			const { storage, calls, spawned } = rig({
+				"vol-dumpxml --pool neo-vms --vol a.img": volXml("a.img", looks, 5),
+				"vol-create-as --pool neo-vms --name b.img --capacity 5b --format raw":
+					{},
+				"vol-info --pool neo-vms --vol b.img --bytes": {
+					stdout: "Capacity:       5 bytes\nAllocation:     0 bytes\n",
+				},
+				"vol-dumpxml --pool neo-vms --vol b.img": volXml("b.img", "raw", 5),
+			});
+			await storage.cloneVolume("neo-vms", "a.img", "b.img", "raw");
+			expect(names(calls).filter((c) => LIBVIRT_OPS.test(c))).toEqual([]);
+			expect(spawnedArgs(spawned)).toEqual([
+				"vol-download --pool neo-vms --vol a.img --file /dev/fd/3",
+				"vol-upload --pool neo-vms --vol b.img --file /dev/stdin",
+			]);
+			expect(spawned[1]?.input.toString()).toBe("hello");
+			// a conversion to raw is the same copy; to qcow2 it would need qemu-img to read the content as raw, which libvirt cannot be told
+			const raw = rig({
+				"vol-dumpxml --pool neo-vms --vol a.img": volXml("a.img", looks, 5),
+				"vol-create-as --pool neo-iso --name b.img --capacity 5b --format raw":
+					{},
+				"vol-info --pool neo-iso --vol b.img --bytes": {
+					stdout: "Capacity:       5 bytes\nAllocation:     0 bytes\n",
+				},
+				"vol-dumpxml --pool neo-iso --vol b.img": volXml("b.img", "raw", 5),
+			});
+			await raw.storage.convertVolume(
+				{ pool: "neo-vms", volume: "a.img", format: "raw" },
+				{ pool: "neo-iso", volume: "b.img", format: "raw" },
+			);
+			expect(names(raw.calls).filter((c) => LIBVIRT_OPS.test(c))).toEqual([]);
+			expect(raw.spawned[1]?.input.toString()).toBe("hello");
+			const qcow2 = rig({
+				"vol-dumpxml --pool neo-vms --vol a.img": volXml("a.img", looks, 5),
+			});
+			await expect(
+				qcow2.storage.convertVolume(
+					{ pool: "neo-vms", volume: "a.img", format: "raw" },
+					{ pool: "neo-vms", volume: "b.qcow2", format: "qcow2" },
+				),
+			).rejects.toMatchObject({ code: "INVALID" });
+			expect(names(qcow2.calls)).toEqual([
+				"vol-dumpxml --pool neo-vms --vol a.img",
+			]);
+		},
+	);
+
+	test.each(LOOKS)(
+		"a raw volume that libvirt takes for %s is grown by one zero byte at its new end, never by libvirt's resize",
+		async (looks) => {
+			const { storage, calls, spawned } = rig({
+				"vol-dumpxml --pool neo-vms --vol a.img": volXml(
+					"a.img",
+					looks,
+					16 * MIB,
+				),
+			});
+			await storage.resizeVolume("neo-vms", "a.img", 32 * MIB, "raw");
+			expect(names(calls)).toEqual(["vol-dumpxml --pool neo-vms --vol a.img"]);
+			expect(spawnedArgs(spawned)).toEqual([
+				`vol-upload --pool neo-vms --vol a.img --file /dev/stdin --offset ${32 * MIB - 1} --length 1`,
+			]);
+			expect(spawned[0]?.input).toEqual(Buffer.alloc(1));
+			// never smaller than the file (whatever capacity its first bytes claim)
+			const smaller = rig({
+				"vol-dumpxml --pool neo-vms --vol a.img": volXml(
+					"a.img",
+					looks,
+					16 * MIB,
+				),
+			});
+			await expect(
+				smaller.storage.resizeVolume("neo-vms", "a.img", 8 * MIB, "raw"),
+			).rejects.toMatchObject({ code: "INVALID" });
+			expect(smaller.spawned).toEqual([]);
+		},
+	);
+
+	test.each(["raw", "qcow", "qed", "vmdk", "cow"])(
+		"a volume declared qcow2 that libvirt takes for %s is refused, and libvirt does nothing with it",
+		async (looks) => {
+			const { storage, calls, spawned } = rig({
+				"vol-dumpxml --pool neo-vms --vol a.qcow2": volXml("a.qcow2", looks),
+			});
+			for (const attempt of [
+				storage.cloneVolume("neo-vms", "a.qcow2", "b.qcow2", "qcow2"),
+				storage.resizeVolume("neo-vms", "a.qcow2", 32 * MIB, "qcow2"),
+				storage.convertVolume(
+					{ pool: "neo-vms", volume: "a.qcow2", format: "qcow2" },
+					{ pool: "neo-vms", volume: "b.img", format: "raw" },
+				),
+			])
+				await expect(attempt).rejects.toMatchObject({ code: "INVALID" });
+			expect(names(calls).filter((c) => !c.startsWith("vol-dumpxml"))).toEqual(
+				[],
+			);
+			expect(spawned).toEqual([]);
+		},
+	);
+
+	test("a raw volume libvirt takes for raw is copied, converted and resized by libvirt as before", async () => {
+		const { storage, calls } = scripted({
+			"vol-dumpxml --pool neo-vms --vol a.img": volXml("a.img", "raw"),
+			"vol-clone --pool neo-vms --vol a.img --newname b.img": {},
+			"vol-create-from --pool neo-vms --file /dev/stdin --inputpool neo-vms --vol a.img":
+				{},
+			"vol-info --pool neo-vms --vol a.img --bytes": {
+				stdout: `Capacity:       ${16 * MIB} bytes\nAllocation:     4096 bytes\n`,
+			},
+			"vol-resize --pool neo-vms --vol a.img --capacity 33554432b": {},
+		});
+		await storage.cloneVolume("neo-vms", "a.img", "b.img", "raw");
+		await storage.convertVolume(
+			{ pool: "neo-vms", volume: "a.img", format: "raw" },
+			{ pool: "neo-vms", volume: "c.qcow2", format: "qcow2" },
+		);
+		await storage.resizeVolume("neo-vms", "a.img", 32 * MIB, "raw");
+		expect(names(calls).filter((c) => LIBVIRT_OPS.test(c))).toEqual([
+			"vol-clone --pool neo-vms --vol a.img --newname b.img",
+			"vol-create-from --pool neo-vms --file /dev/stdin --inputpool neo-vms --vol a.img",
+			"vol-resize --pool neo-vms --vol a.img --capacity 33554432b",
+		]);
+	});
+
+	test("an unknown declared format is INVALID before libvirt is asked anything", async () => {
+		const { storage, calls } = scripted({});
+		await expect(
+			storage.cloneVolume("neo-vms", "a.img", "b.img", "qed" as never),
+		).rejects.toMatchObject({ code: "INVALID" });
+		await expect(
+			storage.resizeVolume("neo-vms", "a.img", MIB, undefined as never),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(calls).toEqual([]);
 	});
 });

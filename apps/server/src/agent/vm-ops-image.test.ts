@@ -165,9 +165,9 @@ async function box(
 			calls.push("revert");
 			await base.revertSafetySnapshot(n, id, xml);
 		},
-		cloneVolume: async (pool: "neo-vms", from: string, to: string) => {
+		cloneVolume: async (...args: Parameters<VmDriver["cloneVolume"]>) => {
 			calls.push("clone");
-			await base.cloneVolume(pool, from, to);
+			await base.cloneVolume(...args);
 		},
 		convertVolume: async (...args: Parameters<VmDriver["convertVolume"]>) => {
 			calls.push("convert");
@@ -211,10 +211,15 @@ describe("a crafted image header never reaches libvirt", () => {
 				pool: "neo-vms",
 				from: "dev-box-disk0.qcow2",
 				to: "copy.qcow2",
+				format: "qcow2",
 			});
 			expect(clone.ok).toBe(false);
 			const convert = await call(vm, "vm.volume.convert", {
-				from: { pool: "neo-vms", volume: "dev-box-disk0.qcow2" },
+				from: {
+					pool: "neo-vms",
+					volume: "dev-box-disk0.qcow2",
+					format: "qcow2",
+				},
 				to: { pool: "neo-vms", volume: "copy.qcow2", format: "qcow2" },
 			});
 			expect(convert.ok).toBe(false);
@@ -274,6 +279,7 @@ describe("what keeps working", () => {
 					pool: "neo-vms",
 					from: "dev-box-disk0.qcow2",
 					to: "copy.qcow2",
+					format: "qcow2",
 				})
 			).ok,
 		).toBe(true);
@@ -688,6 +694,7 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 					pool: "neo-vms",
 					name: "dev-box-disk0.qcow2",
 					capacityBytes: 9 * MIB,
+					format: "qcow2",
 				},
 				"ask",
 			],
@@ -781,6 +788,7 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 			pool: "neo-vms",
 			from: "dev-box-disk0.qcow2",
 			to: "copy.img",
+			format: "qcow2",
 		});
 		expect(clone.ok).toBe(false);
 		expect((clone.error as { message: string }).message).toMatch(/raw disk/);

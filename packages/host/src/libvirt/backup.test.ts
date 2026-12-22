@@ -19,6 +19,17 @@ const fixture = (name: string) =>
 
 type Reply = { code?: number; stdout?: string; stderr?: string };
 
+/** The fixture's definition, its first disk with another `driver type` when one is given. */
+const xmlOf = (diskType?: string): string => {
+	const xml = fixture("dumpxml-linux-uefi.xml");
+	return diskType
+		? xml.replace(
+				"<driver name='qemu' type='qcow2' discard='unmap'/>",
+				`<driver name='qemu' type='${diskType}' discard='unmap'/>`,
+			)
+		: xml;
+};
+
 const ID = "abcdef012345";
 const DIR = "/var/lib/libvirt/images/neo-vms";
 const VOLUME = `neo-backup-${ID}-vda.qcow2`;
@@ -41,6 +52,8 @@ function rig(
 		volumeExists?: boolean;
 		abortFails?: boolean;
 		onSleep?: (calls: number) => void;
+		/** The `driver type` of the first disk (qcow2 in the fixture). */
+		diskType?: string;
 	} = {},
 ) {
 	const calls: string[][] = [];
@@ -49,9 +62,9 @@ function rig(
 	let looks = 0;
 	const table: Record<string, Reply> = {
 		"dumpxml --domain fx-linux --inactive": {
-			stdout: fixture("dumpxml-linux-uefi.xml"),
+			stdout: xmlOf(opts.diskType),
 		},
-		"dumpxml --domain fx-linux": { stdout: fixture("dumpxml-linux-uefi.xml") },
+		"dumpxml --domain fx-linux": { stdout: xmlOf(opts.diskType) },
 		"domstate --domain fx-linux --reason": {
 			stdout: `${opts.state ?? "running (booted)"}\n`,
 		},
@@ -359,12 +372,38 @@ describe("backupDisk of a stopped machine", () => {
 		const result = await r.backup.backupDisk("fx-linux", "vda", OPTS);
 		expect(r.converted).toEqual([
 			[
-				{ pool: "neo-vms", volume: "fx-linux-disk0.qcow2" },
+				{ pool: "neo-vms", volume: "fx-linux-disk0.qcow2", format: "qcow2" },
 				{ pool: "neo-vms", volume: VOLUME, format: "qcow2" },
 			],
 		]);
 		expect(names(r.calls)).not.toContain("backup-begin");
 		expect(result.bytes).toBe(4096);
+	});
+
+	// C-1 on box 1: the conversion goes by the format the definition says (the storage refuses a raw disk whose content looks like
+	// another format), never by what libvirt sees in the file
+	test("the source's format is what the definition says, and a disk that is neither raw nor qcow2 is not converted", async () => {
+		const raw = rig({
+			state: "shut off (unknown)",
+			volumeExists: false,
+			diskType: "raw",
+		});
+		await raw.backup.backupDisk("fx-linux", "vda", OPTS);
+		expect(raw.converted).toEqual([
+			[
+				{ pool: "neo-vms", volume: "fx-linux-disk0.qcow2", format: "raw" },
+				{ pool: "neo-vms", volume: VOLUME, format: "qcow2" },
+			],
+		]);
+		const vmdk = rig({
+			state: "shut off (unknown)",
+			volumeExists: false,
+			diskType: "vmdk",
+		});
+		await expect(
+			vmdk.backup.backupDisk("fx-linux", "vda", OPTS),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(vmdk.converted).toEqual([]);
 	});
 });
 

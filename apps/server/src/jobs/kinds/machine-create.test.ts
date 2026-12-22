@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { createMockVm, type HostDrivers, type VmDriver } from "@neo/host";
 import { type JobStep, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -253,6 +254,62 @@ describe("machine.create job", () => {
 		if (source?.firmware !== "bios")
 			expect(h.log.join("\n")).toContain("boot entries were not copied");
 		expect((await vm.get("haos"))?.disks).toHaveLength(2);
+	});
+
+	// C-1 on box 1: libvirt's copy goes by what the file looks like, and a guest writes the content of its raw disk
+	test("a clone keeps each source disk's format: a raw disk is copied as raw (as bytes when its content looks like another format) and the copy is declared raw", async () => {
+		const vm = createMockVm();
+		const { minimalSpec } = await import(
+			"../../../../../packages/host/src/contract/vm.contract.js"
+		);
+		const spec = minimalSpec("raw-src", await vm.capabilities());
+		await vm.createVolume("neo-vms", "raw-src-disk0.raw", GIB, "raw");
+		await vm.define({
+			...spec,
+			disks: spec.disks.map((d) => ({
+				...d,
+				volume: "raw-src-disk0.raw",
+				format: "raw" as const,
+			})),
+		});
+		// what the guest wrote at the start of its disk: a QED header
+		const head = Buffer.concat([
+			Buffer.from("QED\0", "latin1"),
+			Buffer.alloc(60),
+		]);
+		await vm.writeVolume(
+			"neo-vms",
+			"raw-src-disk0.raw",
+			head.length,
+			Readable.from([head]),
+		);
+		const clones: unknown[][] = [];
+		const spy: VmDriver = {
+			...vm,
+			cloneVolume: async (pool, from, to, format) => {
+				clones.push([pool, from, to, format]);
+				await vm.cloneVolume(pool, from, to, format);
+			},
+		};
+		const h = harness(spy);
+		await h.run(
+			params({
+				name: "raw-copy",
+				source: { kind: "clone", from: "raw-src" },
+				startAfter: false,
+			}),
+		);
+		expect(clones).toEqual([
+			["neo-vms", "raw-src-disk0.raw", "raw-copy-disk0.raw", "raw"],
+		]);
+		const copy = await vm.get("raw-copy");
+		expect(copy?.disks.map((d) => [d.volume, d.format])).toEqual([
+			["raw-copy-disk0.raw", "raw"],
+		]);
+		expect(
+			(await vm.volumes("neo-vms")).find((v) => v.name === "raw-copy-disk0.raw")
+				?.format,
+		).toBe("raw");
 	});
 
 	test("a running clone source is refused", async () => {
@@ -751,8 +808,8 @@ describe("machine.create job", () => {
 			const vm: VmDriver = {
 				...mock,
 				// virsh is killed with the job, libvirtd finishes the clone anyway
-				cloneVolume: async (pool, from, to) => {
-					await mock.cloneVolume(pool, from, to);
+				cloneVolume: async (pool, from, to, format) => {
+					await mock.cloneVolume(pool, from, to, format);
 					throw new Error("virsh was stopped (SIGTERM)");
 				},
 			};
@@ -784,8 +841,8 @@ describe("machine.create job", () => {
 			const sleeps: number[] = [];
 			const vm: VmDriver = {
 				...mock,
-				cloneVolume: async (pool, from, to) => {
-					await mock.cloneVolume(pool, from, to);
+				cloneVolume: async (pool, from, to, format) => {
+					await mock.cloneVolume(pool, from, to, format);
 					throw new Error("virsh was stopped (SIGTERM)");
 				},
 				deleteVolume: async (pool, name) => {
@@ -952,8 +1009,8 @@ describe("machine.create job", () => {
 			await mock.power("haos", "forceOff").catch(() => {});
 			const vm: VmDriver = {
 				...mock,
-				cloneVolume: async (pool, from, to) => {
-					await mock.cloneVolume(pool, from, to);
+				cloneVolume: async (pool, from, to, format) => {
+					await mock.cloneVolume(pool, from, to, format);
 					// started with virsh, or by a neo that was restarted and forgot to hold it
 					await mock.power("haos", "start");
 				},

@@ -141,6 +141,31 @@ interface Vol {
 	data?: Buffer;
 }
 
+/** What libvirt would take a volume for by looking at it: the magic of what was written into it, else what it was made as. */
+function seenFormat(v: Vol): string {
+	const d = v.data;
+	if (!d || d.length < 4) return v.format;
+	if (d.readUInt32BE(0) === 0x514649fb)
+		return d.length >= 8 && d.readUInt32BE(4) === 1 ? "qcow" : "qcow2";
+	const magic = d.toString("latin1", 0, 4);
+	if (magic === "QED\0") return "qed";
+	if (magic === "KDMV") return "vmdk";
+	if (magic === "OOOM") return "cow";
+	return "raw";
+}
+
+/**
+ * Like the real driver: the declared format counts, not the look of the content. "libvirt" when the volume looks like what it is
+ * said to be, "bytes" for a raw volume that looks like something else, INVALID for a qcow2 one that does not look like qcow2.
+ */
+function routeOf(v: Vol, declared: "qcow2" | "raw"): "libvirt" | "bytes" {
+	if (declared !== "qcow2" && declared !== "raw")
+		throw invalid("Unknown disk format");
+	if (seenFormat(v) === declared) return "libvirt";
+	if (declared === "raw") return "bytes";
+	throw invalid(`The disk ${v.name} is not a qcow2 image`);
+}
+
 function checkPool(pool: string): void {
 	if (!PoolName.safeParse(pool).success)
 		throw invalid(`Unknown storage pool: ${pool.slice(0, 40)}`);
@@ -1121,8 +1146,19 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			volumes.delete(volKey(v.pool, v.name));
 		},
 
-		async resizeVolume(pool, name, capacityBytes) {
+		async resizeVolume(pool, name, capacityBytes, format) {
 			const v = volumeOf(pool, name);
+			if (routeOf(v, format) === "bytes") {
+				// grown as bytes: the file gets longer, what is in it stays
+				const fileBytes = v.capacityBytes;
+				if (!Number.isInteger(capacityBytes) || capacityBytes <= fileBytes)
+					throw invalid(
+						`the new capacity must be larger than the current ${fileBytes} bytes`,
+					);
+				v.capacityBytes = capacityBytes;
+				v.mtime = clock();
+				return;
+			}
 			if (!Number.isInteger(capacityBytes) || capacityBytes <= v.capacityBytes)
 				throw invalid(
 					`the new capacity must be larger than the current ${v.capacityBytes} bytes`,
@@ -1139,15 +1175,18 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			}
 		},
 
-		async cloneVolume(pool, from, to) {
+		async cloneVolume(pool, from, to, format) {
 			const src = volumeOf(pool, from);
 			volumeName(to);
+			const route = routeOf(src, format);
 			if (volumes.has(volKey(src.pool, to)))
 				throw conflict(`a volume named ${to} already exists in ${pool}`);
 			if (src.allocationBytes > available())
 				throw conflict("There is not enough free space in the pool");
 			volumes.set(volKey(src.pool, to), {
 				...src,
+				// a copy as bytes is a raw volume
+				...(route === "bytes" ? { format: "raw" as const } : {}),
 				name: to,
 				mtime: clock(),
 			});
@@ -1157,6 +1196,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const src = volumeOf(from.pool, from.volume);
 			const pool = realPool(to.pool);
 			volumeName(to.volume);
+			if (routeOf(src, from.format) === "bytes" && to.format !== "raw")
+				throw invalid(
+					`The disk ${from.volume} cannot be converted to qcow2 here: its first bytes look like another image format`,
+				);
 			if (volumes.has(volKey(pool, to.volume)))
 				throw conflict(`a volume named ${to.volume} already exists in ${pool}`);
 			volumes.set(volKey(pool, to.volume), {
@@ -1295,6 +1338,14 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (!disk.pool || !disk.volume)
 				throw conflict("Only disks in the neod storage can be copied");
 			const src = volumeOf(disk.pool, disk.volume);
+			// a stopped machine's disk is converted to qcow2 from the format of the definition (like the real driver)
+			if (
+				r.detail.state === "stopped" &&
+				routeOf(src, disk.format === "raw" ? "raw" : "qcow2") === "bytes"
+			)
+				throw invalid(
+					`The disk ${disk.volume} cannot be converted to qcow2 here: its first bytes look like another image format`,
+				);
 			const volume = `neo-backup-${opts.id}-${target}.qcow2`;
 			if (volumes.has(volKey("neo-vms", volume)))
 				throw conflict(`a volume named ${volume} already exists`);
@@ -1397,6 +1448,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (disk.pool && disk.volume) {
 				const v = volumes.get(volKey(disk.pool, disk.volume));
 				if (v) {
+					// a stopped machine's disk is resized by the volume, with the format of the definition (like the real driver)
+					if (r.detail.state === "stopped")
+						routeOf(v, disk.format === "raw" ? "raw" : "qcow2");
 					if (v.format === "raw" && newBytes - v.capacityBytes > available())
 						throw conflict("There is not enough free space in the pool");
 					v.capacityBytes = newBytes;

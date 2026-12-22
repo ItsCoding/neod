@@ -1,4 +1,4 @@
-import { PassThrough, Transform, type Writable } from "node:stream";
+import { PassThrough, Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
 	IsoName,
@@ -166,6 +166,164 @@ export function createStorage(
 		return parseVolumeNames(await virsh.run(["vol-list", "--pool", pool]));
 	}
 
+	/**
+	 * What libvirt takes a volume for right now. A directory pool keeps no format of its own: libvirt looks at the first bytes of the
+	 * file (`vol-dumpxml` makes it look again), and its volume operations (`vol-clone`, `vol-create-from`, `vol-resize`) then run with
+	 * what it saw. `fileBytes` is the size of the file.
+	 */
+	async function seenAs(
+		pool: PoolName,
+		volume: string,
+	): Promise<{ format: string; fileBytes: number }> {
+		const v = (
+			xml.parse(
+				await virsh.run(["vol-dumpxml", "--pool", pool, "--vol", volume]),
+			) as VolDump
+		).volume;
+		return {
+			format: v?.target?.format?.["@_type"] ?? "unknown",
+			fileBytes: number(textOf(v?.physical)),
+		};
+	}
+
+	/**
+	 * How an operation may treat a volume whose format neod knows (`declared`: the `driver type` of the disk that uses it, or what the
+	 * caller made it as). The content never decides: a guest writes the content of its raw disk, and the first bytes of a QED, VMDK,
+	 * qcow or qcow2 image name other files, which libvirt's operations (root) would read or change. libvirt's own operation runs only
+	 * when libvirt takes the volume for what it is declared to be ("libvirt"); a raw volume that looks like something else is handled
+	 * as bytes ("bytes"); a volume declared qcow2 that libvirt does not take for qcow2 is refused.
+	 */
+	async function routeOf(
+		pool: PoolName,
+		volume: string,
+		declared: "qcow2" | "raw",
+	): Promise<{ route: "libvirt" | "bytes"; fileBytes: number }> {
+		if (declared !== "qcow2" && declared !== "raw")
+			invalid("Unknown disk format");
+		const seen = await seenAs(pool, volume);
+		if (seen.format === declared)
+			return { route: "libvirt", fileBytes: seen.fileBytes };
+		if (declared === "raw")
+			return { route: "bytes", fileBytes: seen.fileBytes };
+		return invalid(`The disk ${volume} is not a qcow2 image`);
+	}
+
+	/** A copy of a volume, byte for byte, into a new raw volume: nothing reads the content as an image. */
+	async function copyBytes(
+		src: PoolName,
+		srcVolume: string,
+		dst: PoolName,
+		dstVolume: string,
+	): Promise<void> {
+		const read = await self.readVolume(src, srcVolume);
+		try {
+			await self.createVolume(dst, dstVolume, read.bytes, "raw");
+		} catch (error) {
+			read.stream.destroy();
+			throw error;
+		}
+		try {
+			await self.writeVolume(dst, dstVolume, read.bytes, read.stream);
+		} catch (error) {
+			read.stream.destroy();
+			await self.deleteVolume(dst, dstVolume).catch(() => {});
+			throw error;
+		}
+	}
+
+	/**
+	 * A raw volume grown to `bytes` without anything reading its content as an image: one zero byte is written at the new end, and the
+	 * file system keeps the gap before it as a hole (what `vol-resize` does for a raw file, a larger file of zeros).
+	 */
+	async function growRaw(
+		pool: PoolName,
+		volume: string,
+		bytes: number,
+		fileBytes: number,
+	): Promise<void> {
+		if (fileBytes <= 0)
+			throw new NeoError(
+				"UNAVAILABLE",
+				"libvirt does not say how large the volume file is",
+			);
+		if (bytes <= fileBytes)
+			invalid(`The new size must be larger than ${fileBytes} bytes`);
+		await upload(pool, volume, 1, Readable.from([Buffer.alloc(1)]), {
+			offset: bytes - 1,
+		});
+	}
+
+	/** `vol-upload` of `bytes` bytes from `source` into the file of a volume, at `offset` (and nothing cut off after them) when given. */
+	async function upload(
+		p: PoolName,
+		volume: string,
+		bytes: number,
+		source: Readable,
+		opts?: { signal?: AbortSignal; offset?: number },
+	): Promise<void> {
+		const offset = opts?.offset ?? 0;
+		// `/dev/stdin` of a child is a socket for Node (see exec.ts): `cat` makes it a pipe
+		const child = spawn(
+			"sh",
+			[
+				"-c",
+				'cat | "$@"',
+				"sh",
+				"virsh",
+				"-c",
+				VIRSH_URI,
+				"vol-upload",
+				"--pool",
+				p,
+				"--vol",
+				volume,
+				"--file",
+				"/dev/stdin",
+				// a part of the file only
+				...(opts?.offset !== undefined
+					? ["--offset", String(offset), "--length", String(bytes)]
+					: []),
+			],
+			{ stderr: true, stdin: true },
+		);
+		let errText = "";
+		child.stderr?.on("data", (chunk: Buffer | string) => {
+			if (errText.length < 4096) errText += chunk.toString();
+		});
+		const exited = new Promise<number | null>((resolve) =>
+			child.onExit(resolve),
+		);
+		const stop = (): void => {
+			child.kill();
+			source.destroy(opts?.signal?.reason);
+		};
+		opts?.signal?.addEventListener("abort", stop, { once: true });
+		let seen = 0;
+		const counter = new Transform({
+			transform(chunk: Buffer, _encoding, done) {
+				seen += chunk.length;
+				if (seen > bytes)
+					done(new NeoError("INVALID", "The source gave more bytes than said"));
+				else done(null, chunk);
+			},
+		});
+		try {
+			const stdin = child.stdin;
+			if (!stdin) throw new NeoError("INTERNAL", "virsh has no input");
+			await pipeline(source, counter, stdin as Writable);
+			const code = await exited;
+			opts?.signal?.throwIfAborted();
+			if (seen !== bytes) invalid("The source gave fewer bytes than said");
+			if (code !== 0) throw virshError(errText);
+		} catch (error) {
+			child.kill();
+			if (opts?.signal?.aborted) throw opts.signal.reason ?? error;
+			throw error;
+		} finally {
+			opts?.signal?.removeEventListener("abort", stop);
+		}
+	}
+
 	async function volumeInfo(pool: PoolName, volume: string) {
 		const out = await virsh.run([
 			"vol-info",
@@ -239,7 +397,7 @@ export function createStorage(
 		return { vms, iso };
 	}
 
-	return {
+	const self: StorageMethods = {
 		async pools(opts) {
 			const rows = (await virsh.run(["pool-list", "--all"]))
 				.split("\n")
@@ -393,10 +551,13 @@ export function createStorage(
 			]);
 		},
 
-		async resizeVolume(pool, name, capacityBytes) {
+		async resizeVolume(pool, name, capacityBytes, format) {
 			const p = poolOf(pool);
 			const volume = volumeOf(name);
 			const bytes = bytesOf(capacityBytes);
+			const seen = await routeOf(p, volume, format);
+			if (seen.route === "bytes")
+				return await growRaw(p, volume, bytes, seen.fileBytes);
 			// L6: only ever larger, absolute, never --shrink or --delta.
 			const { capacity } = await volumeInfo(p, volume);
 			if (bytes <= capacity)
@@ -407,10 +568,12 @@ export function createStorage(
 			);
 		},
 
-		async cloneVolume(pool, from, to) {
+		async cloneVolume(pool, from, to, format) {
 			const p = poolOf(pool);
 			const source = volumeOf(from);
 			const target = volumeOf(to);
+			if ((await routeOf(p, source, format)).route === "bytes")
+				return await copyBytes(p, source, p, target);
 			await virsh.run(
 				["vol-clone", "--pool", p, "--vol", source, "--newname", target],
 				{ timeoutMs: LONG_MS },
@@ -424,6 +587,13 @@ export function createStorage(
 			const dstVolume = volumeOf(to.volume);
 			if (to.format !== "qcow2" && to.format !== "raw")
 				invalid("Unknown disk format");
+			if ((await routeOf(src, srcVolume, from.format)).route === "bytes") {
+				if (to.format !== "raw")
+					invalid(
+						`The disk ${srcVolume} cannot be converted to qcow2 here: its first bytes look like another image format (a guest can write that into a raw disk). It can be copied as raw.`,
+					);
+				return await copyBytes(src, srcVolume, dst, dstVolume);
+			}
 			const body = `<volume><name>${escapeXml(dstVolume)}</name><target><format type='${escapeXml(to.format)}'/></target></volume>`;
 			await virsh.run(
 				[
@@ -562,68 +732,7 @@ export function createStorage(
 			// a raw file is its capacity long; a qcow2 file grows as it is written
 			if (format === "raw" && offset + bytes > info.capacity)
 				invalid("The data is larger than the volume");
-			// `/dev/stdin` of a child is a socket for Node (see exec.ts): `cat` makes it a pipe
-			const child = spawn(
-				"sh",
-				[
-					"-c",
-					'cat | "$@"',
-					"sh",
-					"virsh",
-					"-c",
-					VIRSH_URI,
-					"vol-upload",
-					"--pool",
-					p,
-					"--vol",
-					volume,
-					"--file",
-					"/dev/stdin",
-					// a part of the file only (the agent writes the first bytes last, see agent/safe-write.ts)
-					...(opts?.offset !== undefined
-						? ["--offset", String(offset), "--length", String(bytes)]
-						: []),
-				],
-				{ stderr: true, stdin: true },
-			);
-			let errText = "";
-			child.stderr?.on("data", (chunk: Buffer | string) => {
-				if (errText.length < 4096) errText += chunk.toString();
-			});
-			const exited = new Promise<number | null>((resolve) =>
-				child.onExit(resolve),
-			);
-			const stop = (): void => {
-				child.kill();
-				source.destroy(opts?.signal?.reason);
-			};
-			opts?.signal?.addEventListener("abort", stop, { once: true });
-			let seen = 0;
-			const counter = new Transform({
-				transform(chunk: Buffer, _encoding, done) {
-					seen += chunk.length;
-					if (seen > bytes)
-						done(
-							new NeoError("INVALID", "The source gave more bytes than said"),
-						);
-					else done(null, chunk);
-				},
-			});
-			try {
-				const stdin = child.stdin;
-				if (!stdin) throw new NeoError("INTERNAL", "virsh has no input");
-				await pipeline(source, counter, stdin as Writable);
-				const code = await exited;
-				opts?.signal?.throwIfAborted();
-				if (seen !== bytes) invalid("The source gave fewer bytes than said");
-				if (code !== 0) throw virshError(errText);
-			} catch (error) {
-				child.kill();
-				if (opts?.signal?.aborted) throw opts.signal.reason ?? error;
-				throw error;
-			} finally {
-				opts?.signal?.removeEventListener("abort", stop);
-			}
+			await upload(p, volume, bytes, source, opts);
 		},
 
 		async deleteMachine(name, opts) {
@@ -715,4 +824,5 @@ export function createStorage(
 			}
 		},
 	};
+	return self;
 }

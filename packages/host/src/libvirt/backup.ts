@@ -155,9 +155,16 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 						"CONFLICT",
 						"Only disks in the neod storage can be copied",
 					);
+				// the format the definition says, never what the file looks like (a guest writes the content of a raw disk)
+				const format = disk.format;
+				if (format !== "qcow2" && format !== "raw")
+					throw new NeoError(
+						"CONFLICT",
+						"Only raw and qcow2 disks can be copied",
+					);
 				try {
 					await storage.convertVolume(
-						{ pool: disk.pool, volume: disk.volume },
+						{ pool: disk.pool, volume: disk.volume, format },
 						{ pool: "neo-vms", volume: volumeName, format: "qcow2" },
 					);
 					opts.onProgress?.(100);

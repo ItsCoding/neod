@@ -620,18 +620,32 @@ export interface VmDriver {
 		format: "qcow2" | "raw",
 	): Promise<void>;
 	deleteVolume(pool: PoolName, name: string): Promise<void>;
+	/**
+	 * Resize, copy and convert take the volume's format from the caller (`format`: the `driver type` of the disk that uses it, or
+	 * what the volume was made as), never from its content: libvirt keeps no format for a file of a directory pool and decides by
+	 * the first bytes, which a guest writes into its raw disk (a QED, VMDK, qcow or qcow2 header naming any file of the host).
+	 * libvirt's own operation runs only when it takes the volume for the declared format; a raw volume that looks like something
+	 * else is copied or grown as bytes; a volume declared qcow2 that is not one is refused (INVALID).
+	 */
 	resizeVolume(
 		pool: PoolName,
 		name: string,
 		capacityBytes: number,
+		format: "qcow2" | "raw",
 	): Promise<void>;
-	cloneVolume(pool: PoolName, from: string, to: string): Promise<void>;
+	cloneVolume(
+		pool: PoolName,
+		from: string,
+		to: string,
+		format: "qcow2" | "raw",
+	): Promise<void>;
 	/**
 	 * libvirtd (root) runs `qemu-img` on the source. Only for images neo made itself: an image of unknown origin goes
-	 * through a staging copy and `qemu-img` as the neo user (it can name any file of the host as a backing file).
+	 * through a staging copy and `qemu-img` as the neo user (it can name any file of the host as a backing file). A raw source
+	 * whose first bytes look like another format can only be copied as raw (INVALID for qcow2).
 	 */
 	convertVolume(
-		from: { pool: PoolName; volume: string },
+		from: { pool: PoolName; volume: string; format: "qcow2" | "raw" },
 		to: { pool: PoolName; volume: string; format: "qcow2" | "raw" },
 	): Promise<void>;
 	uploadVolume(pool: PoolName, name: string, file: string): Promise<void>;

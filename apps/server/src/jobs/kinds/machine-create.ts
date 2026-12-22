@@ -305,9 +305,19 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 								"INVALID",
 								`The disk ${disk.target} of ${src} is not in the neod storage and cannot be copied`,
 							);
-						const target = `${p.name}-disk${i}.qcow2`;
+						// The copy keeps the format the source's definition says (never what the file looks like: a guest writes the
+						// content of a raw disk), and so does the clone's definition.
+						const format = disk.format;
+						if (format !== "qcow2" && format !== "raw")
+							throw new NeoError(
+								"INVALID",
+								`The disk ${disk.target} of ${src} is neither raw nor qcow2 and cannot be copied`,
+							);
+						const target = `${p.name}-disk${i}.${format}`;
 						const from = disk.volume;
-						await make(target, () => vm.cloneVolume("neo-vms", from, target));
+						await make(target, () =>
+							vm.cloneVolume("neo-vms", from, target, format),
+						);
 						volumes.push(target);
 						check();
 					}
@@ -346,6 +356,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 							disks: writable.map((d) => ({
 								target: d.target,
 								bus: d.bus as "virtio" | "sata" | "nvme",
+								format:
+									d.format === "raw" ? ("raw" as const) : ("qcow2" as const),
 							})),
 							volumes,
 						},

@@ -459,9 +459,10 @@ export function createCompositeVm(o: {
 		createVolume: (pool, name, capacity, format) =>
 			local.createVolume(pool, name, capacity, format),
 		deleteVolume: (pool, name) => local.deleteVolume(pool, name),
-		resizeVolume: (pool, name, capacity) =>
-			local.resizeVolume(pool, name, capacity),
-		cloneVolume: (pool, from, to) => local.cloneVolume(pool, from, to),
+		resizeVolume: (pool, name, capacity, format) =>
+			local.resizeVolume(pool, name, capacity, format),
+		cloneVolume: (pool, from, to, format) =>
+			local.cloneVolume(pool, from, to, format),
 		convertVolume: (from, to) => local.convertVolume(from, to),
 		uploadVolume: (pool, name, file) => local.uploadVolume(pool, name, file),
 		downloadVolume: (pool, name, file) =>

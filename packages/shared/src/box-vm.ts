@@ -46,6 +46,7 @@ const Volume = IsoName;
 
 /** The files of a pool: the NAS pools stay on box 1 until phase 5, so the agent answers them with an error and never reads them. */
 const Pool = PoolName;
+const DiskFormatWire = z.enum(["qcow2", "raw"]);
 
 const Name = z.strictObject({ name: DomainName });
 const Nothing = z.null();
@@ -290,13 +291,25 @@ export const VM_OPS = {
 		result: Nothing,
 		timeoutMs: SHORT_ACTION_MS,
 	},
+	// The format of the volume is the caller's word (what it was made as, or what the disk that uses it says): the box never decides
+	// it by the content.
 	"vm.volume.resize": {
-		args: z.strictObject({ pool: Pool, name: Volume, capacityBytes: Bytes }),
+		args: z.strictObject({
+			pool: Pool,
+			name: Volume,
+			capacityBytes: Bytes,
+			format: DiskFormatWire,
+		}),
 		result: Nothing,
 		timeoutMs: SHORT_ACTION_MS,
 	},
 	"vm.volume.clone": {
-		args: z.strictObject({ pool: Pool, from: Volume, to: Volume }),
+		args: z.strictObject({
+			pool: Pool,
+			from: Volume,
+			to: Volume,
+			format: DiskFormatWire,
+		}),
 		result: Nothing,
 		mode: "call",
 		progress: VmProgressWire,
@@ -304,11 +317,15 @@ export const VM_OPS = {
 	},
 	"vm.volume.convert": {
 		args: z.strictObject({
-			from: z.strictObject({ pool: Pool, volume: Volume }),
+			from: z.strictObject({
+				pool: Pool,
+				volume: Volume,
+				format: DiskFormatWire,
+			}),
 			to: z.strictObject({
 				pool: Pool,
 				volume: Volume,
-				format: z.enum(["qcow2", "raw"]),
+				format: DiskFormatWire,
 			}),
 		}),
 		result: Nothing,

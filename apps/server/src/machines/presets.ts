@@ -22,7 +22,8 @@ export interface SpecExtras {
 		tpm: boolean;
 		/** The source's NVRAM file, used as the template of the new one so boot entries carry over. */
 		nvramTemplate?: string;
-		disks: { target: string; bus: DiskBus }[];
+		/** `format` is what the source's definition says (the copy keeps it); qcow2 when not given. */
+		disks: { target: string; bus: DiskBus; format?: "qcow2" | "raw" }[];
 		volumes: string[];
 	};
 }
@@ -114,7 +115,7 @@ export function specFor(
 					bus: d.bus,
 					pool: "neo-vms" as const,
 					volume: clone.volumes[i] as string,
-					format: "qcow2" as const,
+					format: d.format ?? "qcow2",
 				};
 			})
 		: [

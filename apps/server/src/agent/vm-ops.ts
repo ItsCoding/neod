@@ -266,21 +266,21 @@ export function createVmHandlers(
 			);
 			return null;
 		},
-		"vm.volume.resize": async ({ pool, name, capacityBytes }) => {
+		"vm.volume.resize": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
 			// a resize runs qemu-img on the file, which follows its header: look first
 			await volumeOpening(pool, name, () =>
-				driver().resizeVolume(pool, name, capacityBytes),
+				driver().resizeVolume(pool, name, capacityBytes, format),
 			);
 			return null;
 		},
-		"vm.volume.clone": async ({ pool, from, to }) => {
+		"vm.volume.clone": async ({ pool, from, to, format }) => {
 			notNas(pool);
 			// a copy of an image follows what its header names: look first
 			await volumeOpening(
 				pool,
 				from,
-				() => driver().cloneVolume(pool, from, to),
+				() => driver().cloneVolume(pool, from, to, format),
 				[volumeKey(pool, to)],
 			);
 			return null;

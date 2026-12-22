@@ -819,11 +819,11 @@ export function runVmContract(
 					const v = vol();
 					await driver.createVolume("neo-vms", v, 16 * MIB, "qcow2");
 					await rejectsWith(
-						driver.resizeVolume("neo-vms", v, 16 * MIB),
+						driver.resizeVolume("neo-vms", v, 16 * MIB, "qcow2"),
 						"INVALID",
 					);
 					await rejectsWith(
-						driver.resizeVolume("neo-vms", v, 8 * MIB),
+						driver.resizeVolume("neo-vms", v, 8 * MIB, "qcow2"),
 						"INVALID",
 					);
 				});
@@ -831,7 +831,7 @@ export function runVmContract(
 				test("resizeVolume grows", async () => {
 					const v = vol();
 					await driver.createVolume("neo-vms", v, 16 * MIB, "qcow2");
-					await driver.resizeVolume("neo-vms", v, 32 * MIB);
+					await driver.resizeVolume("neo-vms", v, 32 * MIB, "qcow2");
 					const found = (await driver.volumes("neo-vms")).find(
 						(x) => x.name === v,
 					);
@@ -842,7 +842,7 @@ export function runVmContract(
 					const v = vol();
 					const copy = vol();
 					await driver.createVolume("neo-vms", v, 16 * MIB, "qcow2");
-					await driver.cloneVolume("neo-vms", v, copy);
+					await driver.cloneVolume("neo-vms", v, copy, "qcow2");
 					const found = (await driver.volumes("neo-vms")).find(
 						(x) => x.name === copy,
 					);
@@ -864,27 +864,27 @@ export function runVmContract(
 							"INVALID",
 						);
 						await rejectsWith(
-							driver.resizeVolume("neo-vms", hostile, 32 * MIB),
+							driver.resizeVolume("neo-vms", hostile, 32 * MIB, "qcow2"),
 							"INVALID",
 						);
 						await rejectsWith(
-							driver.cloneVolume("neo-vms", hostile, vol()),
+							driver.cloneVolume("neo-vms", hostile, vol(), "qcow2"),
 							"INVALID",
 						);
 						await rejectsWith(
-							driver.cloneVolume("neo-vms", v, hostile),
+							driver.cloneVolume("neo-vms", v, hostile, "qcow2"),
 							"INVALID",
 						);
 						await rejectsWith(
 							driver.convertVolume(
-								{ pool: "neo-vms", volume: hostile },
+								{ pool: "neo-vms", volume: hostile, format: "qcow2" },
 								{ pool: "neo-vms", volume: vol(), format: "raw" },
 							),
 							"INVALID",
 						);
 						await rejectsWith(
 							driver.convertVolume(
-								{ pool: "neo-vms", volume: v },
+								{ pool: "neo-vms", volume: v, format: "qcow2" },
 								{ pool: "neo-vms", volume: hostile, format: "raw" },
 							),
 							"INVALID",
@@ -1099,6 +1099,58 @@ export function runVmContract(
 								{ offset: MIB - 8 },
 							),
 						).rejects.toBeInstanceOf(Error);
+					});
+
+					// A guest writes the first bytes of its raw disk. Whatever they look like, the disk stays raw: the caller's word decides.
+					// (A QED header that names no file: libvirt takes the volume for qed. The real files are in the real-host tests.)
+					test("a raw volume whose first bytes look like another image format is copied and grown as raw, and is no qcow2", async () => {
+						const v = await rawVolume(4 * MIB);
+						const head = Buffer.alloc(64 * 1024);
+						head.write("QED\0", 0, "latin1");
+						head.writeUInt32LE(65536, 4); // cluster size
+						head.writeUInt32LE(4, 8); // table size
+						head.writeUInt32LE(1, 12); // header size, in clusters
+						head.writeBigUInt64LE(BigInt(MIB), 40); // image size
+						await driver.writeVolume(
+							"neo-vms",
+							v,
+							head.length,
+							Readable.from([head]),
+						);
+						const copy = `${contractName("rawc")}.img`;
+						await driver.cloneVolume("neo-vms", v, copy, "raw");
+						const read = await driver.readVolume("neo-vms", copy);
+						const whole = await collect(read.stream);
+						expect(read.bytes).toBe(4 * MIB);
+						expect(whole.subarray(0, head.length).equals(head)).toBe(true);
+						expect(whole.subarray(head.length).every((b) => b === 0)).toBe(
+							true,
+						);
+						await driver.resizeVolume("neo-vms", v, 8 * MIB, "raw");
+						const grown = await driver.readVolume("neo-vms", v);
+						const after = await collect(grown.stream);
+						expect(grown.bytes).toBe(8 * MIB);
+						expect(after.subarray(0, head.length).equals(head)).toBe(true);
+						await rejectsWith(
+							driver.cloneVolume(
+								"neo-vms",
+								v,
+								`${contractName("rawq")}.qcow2`,
+								"qcow2",
+							),
+							"INVALID",
+						);
+						await rejectsWith(
+							driver.convertVolume(
+								{ pool: "neo-vms", volume: v, format: "raw" },
+								{
+									pool: "neo-vms",
+									volume: `${contractName("rawq")}.qcow2`,
+									format: "qcow2",
+								},
+							),
+							"INVALID",
+						);
 					});
 
 					test("a sparse qcow2 volume is read as the bytes of its file, far less than its capacity", async () => {

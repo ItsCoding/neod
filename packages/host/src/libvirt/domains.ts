@@ -255,6 +255,24 @@ export function createDomains(
 			d.pool !== null &&
 			d.volume !== null &&
 			SAFE_VOLUME.test(d.volume);
+		if (useVolume && d.format === "raw") {
+			// A raw disk is as large as its file. libvirt's capacity is what the first bytes look like to it, and a guest writes them.
+			const dump = await virsh.run([
+				"vol-dumpxml",
+				"--pool",
+				d.pool as string,
+				"--vol",
+				d.volume as string,
+			]);
+			const field = (name: string): number =>
+				Number(
+					new RegExp(`<${name}[^>]*>(\\d+)</${name}>`).exec(dump)?.[1] ?? 0,
+				);
+			return {
+				capacity: field("physical") || field("capacity"),
+				allocation: field("allocation"),
+			};
+		}
 		const out = useVolume
 			? await virsh.run([
 					"vol-info",

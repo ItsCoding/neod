@@ -327,13 +327,18 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			refuseNas(pool);
 			await conn.request("vm.volume.delete", { pool, name });
 		},
-		async resizeVolume(pool, name, capacityBytes) {
+		async resizeVolume(pool, name, capacityBytes, format) {
 			refuseNas(pool);
-			await conn.request("vm.volume.resize", { pool, name, capacityBytes });
+			await conn.request("vm.volume.resize", {
+				pool,
+				name,
+				capacityBytes,
+				format,
+			});
 		},
-		async cloneVolume(pool, from, to) {
+		async cloneVolume(pool, from, to, format) {
 			refuseNas(pool);
-			await conn.call("vm.volume.clone", { pool, from, to });
+			await conn.call("vm.volume.clone", { pool, from, to, format });
 		},
 		async convertVolume(from, to) {
 			refuseNas(from.pool);

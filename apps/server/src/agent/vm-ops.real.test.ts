@@ -136,7 +136,12 @@ describe.skipIf(skipRealHost)("the agent's disk guard on real libvirt", () => {
 			// 4. copies of the volume follow what it names
 			await expect(
 				handlers["vm.volume.clone"](
-					{ pool: "neo-vms", from: "ct-n1-evil.qcow2", to: "ct-n1-copy.qcow2" },
+					{
+						pool: "neo-vms",
+						from: "ct-n1-evil.qcow2",
+						to: "ct-n1-copy.qcow2",
+						format: "qcow2",
+					},
 					ctx,
 				),
 			).rejects.toMatchObject({ code: "INVALID" });
@@ -509,7 +514,12 @@ describe.skipIf(skipRealHost)(
 				// libvirt would decide by the look of the file for a copy: that stays refused
 				await expect(
 					handlers["vm.volume.clone"](
-						{ pool: "neo-vms", from: disk, to: "ct-n2-copy.img" },
+						{
+							pool: "neo-vms",
+							from: disk,
+							to: "ct-n2-copy.img",
+							format: "raw",
+						},
 						ctx,
 					),
 				).rejects.toMatchObject({ code: "INVALID" });
