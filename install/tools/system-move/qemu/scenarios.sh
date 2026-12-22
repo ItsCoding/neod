@@ -25,7 +25,7 @@ GUEST="$HERE/guest"
 REL_VERSION_FILE=/home/user/neo/VERSION
 
 # ---- logging: the recovery key is replaced in every transcript (it is a throw-away value of a throw-away disk, but a key is never printed twice) ----
-redact() { sed -E 's/[A-Z2-7]{7}(-[A-Z2-7]{7}){7}/<recovery-key>/g'; }
+redact() { sed -l -E 's/[A-Z2-7]{7}(-[A-Z2-7]{7}){7}/<recovery-key>/g'; }
 stamp() { date +%Y%m%d-%H%M%S; }
 LOG=""
 start_log() { LOG="$LOGS/$1-$(stamp).log"; : >"$LOG"; printf '%s\n' "$LOG"; }
@@ -69,6 +69,7 @@ cmd_checkpoint() {
 	m5_say "checkpoint $tag saved"
 }
 
+# cmd_restore TAG [page]: the state of a checkpoint, both VMs up. Waits for ssh, or (page) for the lock page of an encrypted host that boots locked.
 cmd_restore() {
 	local tag="${1:?tag}"
 	stop_vms
@@ -77,8 +78,8 @@ cmd_restore() {
 	cp -c "$DISKS/$tag-vars.fd" "$QC/run/neo-host/vars.fd" 2>/dev/null || cp "$DISKS/$tag-vars.fd" "$QC/run/neo-host/vars.fd"
 	boot_nas
 	boot_old
-	wait_ssh 1500
-	m5_say "checkpoint $tag restored, the old host is up"
+	if [ "${2:-ssh}" = page ]; then wait_page 1800; else wait_ssh 1800; fi
+	m5_say "checkpoint $tag restored: $(if [ "${2:-ssh}" = page ]; then echo 'the lock page answers'; else echo "booted from $(g 'findmnt -no SOURCE /')"; fi)"
 }
 
 
@@ -129,6 +130,11 @@ wait_page() {
 	done
 	m5_say "the lock page answers after $t s"
 	printf '%s\n' "$t" >"$QC/run/m5-page-seconds"
+}
+# locked_probe: runs guest/locked-probe.sh INSIDE the unlock environment through the forced menu's `shell` word (ssh -p 2222, no pty: the commands come on stdin)
+locked_probe() {
+	ssh -T -p 2224 -i "$SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=30 \
+		"${M5_UNLOCK_LOGIN:-root}@127.0.0.1" shell <"$GUEST/locked-probe.sh" 2>&1
 }
 # the checks of the guest (CHECK lines) into the log; returns 1 when any line says FAIL
 gcheck() { # script args...
@@ -199,8 +205,16 @@ cmd_p1() {
 	start_log p1 >/dev/null
 	m5_say "P1: the plain move, the runbook's commands, log $LOG" | out
 	flow_prepare_copy plain || { echo "CHECK FAIL P1 prepare or copy did not complete" | out; return 1; }
+	cmd_checkpoint plain-copied >/dev/null
+	cmd_restore plain-copied >/dev/null
+	local cut_t0 cut_t1
+	cut_t0="$(date +%s)"
 	flow_cutover plain || { echo "CHECK FAIL P1 cutover did not complete" | out; return 1; }
+	cut_t1="$(date +%s)"
+	echo "CHECK INFO P14 the cut-over took $((cut_t1 - cut_t0)) s of wall time (emulated); the estimate printed by copy: $(grep -h 'estimated downtime' "$LOG" | tail -n 1 | sed 's/^ *//')" | out
 	old_baseline p1
+	cmd_checkpoint plain-cut >/dev/null
+	boot_nas
 	boot_both
 	wait_ssh 1800
 	m5_say "booted from: $(g 'findmnt -no SOURCE /')" | out
@@ -210,6 +224,7 @@ cmd_p1() {
 	gcheck "$GUEST/checks-after.sh" P1 plain finished "$(rel_dir)/install" || true
 	stop_vms
 	old_unchanged p1 P1 || true
+	cmd_checkpoint plain-finished >/dev/null
 	m5_say "P1 done: see $LOG" | out
 }
 
@@ -217,37 +232,132 @@ cmd_e1() {
 	start_log e1 >/dev/null
 	m5_say "E1: the encrypted move, the runbook's commands, log $LOG" | out
 	flow_prepare_copy encrypted || { echo "CHECK FAIL E1 prepare or copy did not complete" | out; return 1; }
+	# no checkpoint and no reboot here: the recovery key waits in /run/neo-move until the cut-over (G10 is the run with a reboot in between: stage enc-copied)
 	flow_cutover encrypted || { echo "CHECK FAIL E1 cutover did not complete" | out; return 1; }
 	old_baseline e1
+	cmd_checkpoint enc-cut >/dev/null
 	local t0
+	boot_nas
 	boot_both
 	t0="$(date +%s)"
 	wait_page 1800 || { echo "CHECK FAIL E1 the new disk's first boot never showed the lock page" | out; return 1; }
 	echo "CHECK INFO E1 the first boot of the new disk shows the lock page after $(($(date +%s) - t0)) s (emulated: TCG)" | out
 	bash "$GUEST/unlock-page.sh" get / 2>&1 | head -n 25 | out
+	echo "--- inside the unlock environment (ssh -p 2222 root@HOST shell < locked-probe.sh)" | out
+	locked_probe | out
 	echo "--- one wrong password" | out
 	bash "$GUEST/unlock-page.sh" wrong 2>&1 | out
 	echo "--- the right password" | out
-	bash "$GUEST/unlock-page.sh" unlock 2>&1 | out
+	local u0 ans
+	u0="$(date +%s)"
+	ans="$(bash "$GUEST/unlock-page.sh" unlock 2>&1)"
+	printf '%s\n' "$ans" | out
+	printf '%s' "$ans" | grep -q '"result":"opened"' && printf '%s' "$ans" | grep -q 'HTTP 200' && c_pass G7 "curl sees the answer {\"result\":\"opened\"} with HTTP 200 after the unlock (the page child lives until the answer is written)" || c_fail G7 "the unlock answer was not opened/200: $ans"
 	wait_ssh 1800
+	c_info E15 "from the unlock call to ssh of the real system: $(($(date +%s) - u0)) s (emulated); from the first boot of the new disk to the lock page: $(cat "$QC/run/m5-page-seconds") s"
 	gcheck "$GUEST/checks-after.sh" E1 encrypted trial "$(rel_dir)/install" || true
 	mvq status || true
 	mvx "finish the move" -- finish || { echo "CHECK FAIL E1 finish did not complete" | out; return 1; }
 	gcheck "$GUEST/checks-after.sh" E1 encrypted finished "$(rel_dir)/install" || true
 	stop_vms
 	old_unchanged e1 E1 || true
+	cmd_checkpoint enc-finished >/dev/null
 	m5_say "E1 done: see $LOG" | out
 }
 
+
+# ---- power cuts: SIGKILL of the QEMU process while the move tool runs ----
+# run_cut REGEX DELAY CMD...: starts CMD (a function of this file, its output goes to $LOG) in the background, waits until REGEX shows in the log
+# after its start, waits DELAY more seconds, cuts the power (SIGKILL of QEMU) and waits for CMD to end. Returns 1 when CMD ended before REGEX showed.
+# A SIGKILL of the QEMU process loses nothing that the guest already handed to the host: it is not a cache-dropping power loss (MUST-PROVE says so).
+run_cut() {
+	local re="$1" delay="$2" mark pid t=0 seen=0
+	shift 2
+	mark="$(wc -l <"$LOG")"
+	"$@" &
+	pid=$!
+	while :; do
+		if tail -n +"$((mark + 1))" "$LOG" | grep -Eq -- "$re"; then seen=1; break; fi
+		kill -0 "$pid" 2>/dev/null || break
+		[ "$t" -lt "${M5_CUT_WAIT:-5400}" ] || break
+		sleep 2
+		t=$((t + 2))
+	done
+	if [ "$seen" = 1 ]; then
+		sleep "$delay"
+		power_cut
+		m5_say "POWER CUT $delay s after '$re' showed" | out
+	fi
+	wait "$pid" 2>/dev/null || true
+	[ "$seen" = 1 ]
+}
+# after a cut: the old host boots again, and what it should look like (checks-old.sh: normal or held)
+boot_after_cut() { # normal|held ITEM
+	boot_nas
+	boot_old
+	wait_ssh 1800
+	gcheck "$GUEST/checks-old.sh" "$2" "$1" || true
+}
+
+
+# ---- checkpoints: the states the scenarios branch from (each is made once; restore brings it back in seconds) ----
+#   base          the provisioned old host, an empty NVMe disk, nothing started
+#   plain-copied  after prepare and copy of a plain move
+#   plain-cut     after the plain cut-over (old root held back, BootNext = new disk), powered off
+#   enc-copied    after the encrypted prepare and copy
+#   enc-cut       after the encrypted cut-over, powered off
+cmd_stage() {
+	local name="${1:?stage}"
+	start_log "stage-$name" >/dev/null
+	case "$name" in
+	base)
+		cmd_secrets
+		cmd_fresh
+		cmd_checkpoint base
+		;;
+	plain-prepared)
+		cmd_restore base
+		m5_say "G1 and prepare (plain)"
+		mvq check --from /dev/sda --to /dev/nvme0n1 --plain --self-test
+		mvx "$serial_new" -- prepare --from /dev/sda --to /dev/nvme0n1 --plain
+		cmd_checkpoint plain-prepared
+		;;
+	plain-copied)
+		cmd_restore base
+		flow_prepare_copy plain
+		cmd_checkpoint plain-copied
+		;;
+	plain-cut)
+		cmd_restore plain-copied
+		flow_cutover plain
+		cmd_checkpoint plain-cut
+		;;
+	enc-copied)
+		cmd_restore base
+		flow_prepare_copy encrypted
+		cmd_checkpoint enc-copied
+		;;
+	enc-cut)
+		cmd_restore enc-copied
+		flow_cutover encrypted
+		cmd_checkpoint enc-cut
+		;;
+	*) die "no such stage: $name" ;;
+	esac
+}
+
+# the items live in their own files (each defines cmd_<name> functions)
+for f in plain.sh encrypted.sh gates.sh; do
+	# shellcheck source=/dev/null
+	[ ! -f "$HERE/$f" ] || . "$HERE/$f"
+done
+
 cmd="${1:-}"
 shift || true
-case "$cmd" in
-secrets) cmd_secrets ;;
-fresh) cmd_fresh ;;
-checkpoint) cmd_checkpoint "$@" ;;
-restore) cmd_restore "$@" ;;
-status) cmd_status ;;
-p1) cmd_p1 ;;
-e1) cmd_e1 ;;
-*) sed -n 2,20p "$0"; exit 2 ;;
-esac
+fn="cmd_${cmd//-/_}"
+if [ -n "$cmd" ] && declare -F "$fn" >/dev/null; then
+	"$fn" "$@"
+else
+	sed -n 2,24p "$0"
+	exit 2
+fi

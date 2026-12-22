@@ -1,0 +1,12 @@
+#!/bin/bash
+# G5: writes TOKEN into the RESERVE of the new disk (behind the last partition) so that the leak check of the cut-over has something to find. The reserve was
+# discarded by prepare: this puts one line of data into it. Run in the guest as root.   plant-reserve.sh TOKEN [DISK]
+token="${1:?token}"
+disk="${2:-/dev/nvme0n1}"
+end_s="$(sfdisk -d "$disk" | awk -F'[=,: ]+' '/^\/dev/ { for (i = 1; i <= NF; i++) if ($i == "start") s = $(i + 1); for (i = 1; i <= NF; i++) if ($i == "size") z = $(i + 1); e = s + z } END { print e }')"
+total_s="$(blockdev --getsz "$disk")"
+[ "$total_s" -gt "$end_s" ] || { fail reserve "no reserve behind the last partition"; exit 0; }
+off=$(( (end_s + (total_s - end_s) / 2) * 512 ))
+printf 'x %s-reserve y' "$token" | dd of="$disk" bs=1 seek="$off" conv=notrunc oflag=direct status=none
+sync
+pass reserve "token planted at byte $off of $disk ($(((total_s - end_s) / 2048)) MiB reserve behind the last partition)"

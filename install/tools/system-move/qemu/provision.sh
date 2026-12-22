@@ -5,6 +5,7 @@
 #   provision.sh base                the stock kernel and the tools (guest/provision-base.sh of the state-lock harness), the host reboots
 #   provision.sh nas                 the NFS server on the NAS VM
 #   provision.sh install TARBALL     the release tarball (built by install/release/build.sh) into the guest, install.sh, owner, share, stacks, VM, backups
+#   provision.sh prep                the runbook's own preparation: its packages, the release extracted in ~/.neo/deploy, the VM running and autostarting
 #   provision.sh flatten             stops both VMs and flattens the two overlays to $BASE_NUC/$BASE_NAS candidates (provisioned-m5-*.qcow2)
 #   provision.sh layout              copies the provisioned host onto a blank disk with the NUC's layout (ESP p1 + ext4 p2, SATA): $BASE_NUC
 #
@@ -47,6 +48,9 @@ install)
 	gs "$SQ/guest/owner-setup.sh"
 	gs "$SQ/guest/provision-neo.sh"
 	;;
+prep)
+	gs "$M5_DIR/guest/prep-runbook.sh"
+	;;
 flatten)
 	stop_vms
 	qemu-img convert -O qcow2 "$DISKS/nuc.qcow2" "$DISKS/provisioned-nuc.qcow2"
@@ -56,5 +60,5 @@ layout)
 	# relayout.sh boots the provisioned host with the blank disk as an extra disk, copies it, and checks that the copy boots as the SATA disk
 	NEO_QEMU_SATA=0 bash "$SQ/relayout.sh" provisioned-nuc.qcow2 "${BASE_NUC%.qcow2}"
 	;;
-*) die "usage: provision.sh vms|base|nas|install TARBALL|flatten|layout" ;;
+*) die "usage: provision.sh vms|base|nas|install TARBALL|prep|flatten|layout" ;;
 esac

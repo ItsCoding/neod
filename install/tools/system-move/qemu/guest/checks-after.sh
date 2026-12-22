@@ -118,3 +118,18 @@ if grep -Eq '^\s*linux\s+/boot/' /boot/grub/grub.cfg 2>/dev/null; then fail "$it
 if [ "$phase" = finished ]; then
 	expect_match "$item" "the removable fallback is on the new ESP" . "$(ls /boot/efi/EFI/BOOT/BOOTX64.EFI 2>/dev/null || true)"
 fi
+
+# the kernel hooks of the pin exist after the move (M3 gate: without them a kernel update is never pinned); the lean image setting is in the new root
+if [ "$mode" = encrypted ]; then
+	for h in /etc/kernel/postinst.d/zzz-neo-preboot-pin /etc/kernel/postrm.d/zzz-neo-preboot-pin; do
+		if [ -x "$h" ]; then pass "$item" "$h exists and is executable"; else fail "$item" "$h is missing in the new root"; fi
+	done
+	[ -x /etc/initramfs/post-update.d/neo-preboot-check ] && pass "$item" "the post-update check hook exists" || fail "$item" "/etc/initramfs/post-update.d/neo-preboot-check is missing"
+	info "$item" "initramfs MODULES setting: $(grep -rh '^MODULES=' /etc/initramfs-tools/initramfs.conf /etc/initramfs-tools/conf.d 2>/dev/null | tr '\n' ' ')"
+	info "$item" "images: $(ls -l /boot/initrd.img-* 2>/dev/null | awk '{ printf "%s %.1f MiB; ", $9, $5 / 1048576 }')"
+	if [ -r /var/lib/neo-preboot/check.json ]; then
+		expect_match "$item" "check.json says the pinned kernel's image is ok" '"ok": *true' "$(cat /var/lib/neo-preboot/check.json)"
+	else
+		info "$item" "no /var/lib/neo-preboot/check.json yet"
+	fi
+fi

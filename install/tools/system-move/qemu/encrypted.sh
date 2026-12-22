@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+# The encrypted-mode items E2 to E15 (plan T27) and the unlock-environment gates. Sourced by scenarios.sh (after plain.sh: it uses its c_pass/c_fail helpers).
+# E1 is in scenarios.sh (cmd_e1) and leaves the checkpoints enc-copied, enc-cut and enc-finished behind.
+
+# the checkpoint of a finished encrypted move, made by cmd_e1 (or by the stage command)
+need_enc() { # tag
+	[ -f "$DISKS/$1-nuc.qcow2" ] || { m5_say "checkpoint $1 is missing: run scenarios.sh e1 first"; return 1; }
+}
+# the opened record of this boot: {"at":..., "source":..., "recovered":...}
+opened_record() { g 'sudo cat /run/neo-preboot/opened 2>/dev/null || true'; }
+# the first locked boot of enc-cut: restore and wait for the lock page
+locked_from() { # tag
+	need_enc "$1" || return 1
+	cmd_restore "$1" page
+}
+secret_file() { # name -> path under $QC/ssh
+	printf '%s/ssh/%s' "$QC" "$1"
+}
+
+# ---- E2: unlock by ssh -p 2222 (and which login names the forced menu accepts: D3) ----
+cmd_e2() {
+	start_log e2 >/dev/null
+	locked_from enc-cut || return 1
+	local login out_
+	for login in user neo root; do
+		if M5_TIMEOUT=60 bash "$GUEST/unlock-ssh.sh" "$login" status - >"$QC/run/m5-ssh-$login.txt" 2>&1; then
+			c_info D3 "ssh -p 2222 $login@HOST status: accepted ($(head -c 120 "$QC/run/m5-ssh-$login.txt" | tr '\r\n' '  '))"
+		else
+			c_info D3 "ssh -p 2222 $login@HOST: refused ($(head -c 120 "$QC/run/m5-ssh-$login.txt" | tr '\r\n' '  '))"
+		fi
+	done
+	out_="$(bash "$GUEST/unlock-ssh.sh" root unlock 2>&1 | redact)" || true
+	printf '%s\n' "$out_" | out
+	wait_ssh 1800
+	local rec
+	rec="$(opened_record)"
+	printf 'opened: %s\n' "$rec" | out
+	printf '%s' "$rec" | grep -q '"source":"ssh:' && c_pass E2 "opened by ssh, source $(printf '%s' "$rec" | sed -n 's/.*"source":"\([^"]*\)".*/\1/p')" || c_fail E2 "the opened record does not say ssh: $rec"
+	gcheck "$GUEST/checks-after.sh" E2 encrypted trial "$(rel_dir)/install" || true
+}
+
+# ---- E3: unlock at the serial console ----
+cmd_e3() {
+	start_log e3 >/dev/null
+	locked_from enc-cut || return 1
+	expect -f "$GUEST/unlock-console.exp" 3222 "$M5_PW_FILE" 600 2>&1 | redact | out
+	wait_ssh 1800
+	local rec
+	rec="$(opened_record)"
+	printf 'opened: %s\n' "$rec" | out
+	printf '%s' "$rec" | grep -q '"source":"console"' && c_pass E3 "opened at the serial console, source console" || c_fail E3 "the opened record does not say console: $rec"
+}
+
+# ---- E5: the recovery key, with its dashes, at the page ----
+cmd_e5() {
+	start_log e5 >/dev/null
+	need_enc enc-finished || return 1
+	cmd_restore enc-finished page
+	# the key was written into the new root by the cut-over; it is read from there after an unlock (a throw-away value of a throw-away disk)
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | out
+	wait_ssh 1800
+	( umask 077; g 'sudo cat /etc/neo/preboot/recovery/recovery-key' | tr -d '\r\n' >"$QC/ssh/m5-recovery-key" )
+	printf '%s' "$(wc -c <"$QC/ssh/m5-recovery-key" | tr -d ' ') bytes in the recovery key file (56 letters and digits plus 7 dashes = 63)" | out
+	( umask 077; printf '{"password":"%s"}' "$(cat "$QC/ssh/m5-recovery-key")" >"$QC/ssh/m5-recovery-body.json" )
+	cmd_checkpoint enc-finished-keyed >/dev/null
+	cmd_restore enc-finished-keyed page
+	bash "$GUEST/unlock-page.sh" unlock "$QC/ssh/m5-recovery-body.json" 2>&1 | redact | out
+	wait_ssh 1800
+	local rec
+	rec="$(opened_record)"
+	printf 'opened: %s\n' "$rec" | out
+	printf '%s' "$rec" | grep -q '"recovered":true' && c_pass E5 "the recovery key with dashes opened the disk (recovered: true)" || c_fail E5 "the recovery key did not open the disk: $rec"
+}
+
+# ---- E6: tries ----
+cmd_e6() {
+	start_log e6 >/dev/null
+	locked_from enc-cut || return 1
+	local i code
+	for i in 1 2 3 4 5 6; do
+		code="$(bash "$GUEST/unlock-page.sh" wrong 2>&1 | tail -n 3 | tr '\n' ' ')"
+		printf 'wrong %s at the page: %s\n' "$i" "$code" | out
+	done
+	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "the 6th wrong try from one address is answered 429 ($code)" || c_fail E6 "the 6th wrong try was not 429: $code"
+	printf '%s' "$code" | grep -q 'retryAfterS' && c_pass E6 "the 429 carries retryAfterS" || c_fail E6 "the 429 has no retryAfterS"
+	# 15 more wrong tries through ssh bring the total to 21: the opener refuses the network
+	expect -f "$GUEST/ssh-tries.exp" 2224 root 16 "$QC/ssh/m5-wrong-password" "$SSH_KEY" 2>&1 | redact | out
+	code="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | tail -n 3 | tr '\n' ' ')"
+	printf 'the right password at the page after 21 wrong tries: %s\n' "$code" | out
+	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "after 21 wrong tries across page and ssh the network is refused even with the right password" || c_fail E6 "the network was not refused after 21 wrong tries: $code"
+	expect -f "$GUEST/unlock-console.exp" 3222 "$M5_PW_FILE" 600 2>&1 | redact | out
+	wait_ssh 1800
+	local rec
+	rec="$(opened_record)"
+	printf '%s' "$rec" | grep -q '"source":"console"' && c_pass E6 "the console still works after the network was refused" || c_fail E6 "the console did not open the disk: $rec"
+	# the tries in neod's unlock log, and Home
+	sleep 30
+	g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs login "an owner password for the dry runs" >/dev/null 2>&1; sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query statelock.status' 2>&1 | out
+	g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query attention.list' 2>&1 | head -c 1500 | out
+}

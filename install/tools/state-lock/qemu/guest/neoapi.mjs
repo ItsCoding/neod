@@ -48,10 +48,28 @@ async function get(path, input) {
 
 async function login(password) {
 	const r = await post("auth.login", { password }, false);
-	const setCookie = r.headers.get("set-cookie") ?? "";
+	const cookies = (r.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]);
 	const body = await r.json();
-	session.cookie = /(neo_session=[^;]+)/.exec(setCookie)?.[1] ?? "";
-	session.csrf = body?.result?.data?.csrfToken ?? "";
+	let data = body?.result?.data;
+	if (data?.kind === "approval") {
+		// A device the panel does not know waits for the owner's approval (the owner at the machine: `neo device approve --button`). The harness is that owner.
+		const { spawnSync } = await import("node:child_process");
+		let state = "waiting";
+		for (let i = 0; i < 60 && state !== "approved"; i++) {
+			if (i % 5 === 0) spawnSync("neo", ["device", "approve", data.via === "button" ? "--button" : "--cli"], { encoding: "utf8" });
+			const a = await post("auth.approval", { challenge: data.challenge }, false);
+			cookies.push(...(a.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]));
+			state = (await a.json())?.result?.data ?? "waiting";
+			if (state === "expired") throw new Error("the sign-in approval expired");
+			if (state !== "approved") await sleep(2000);
+		}
+		session.cookie = cookies.join("; ");
+		const me = await fetch(`${BASE}/trpc/auth.me`, { headers: { cookie: session.cookie } });
+		data = (await me.json())?.result?.data;
+	} else {
+		session.cookie = cookies.find((c) => c.startsWith("neo_session=")) ?? "";
+	}
+	session.csrf = data?.csrfToken ?? "";
 	if (!session.cookie || !session.csrf)
 		throw new Error(`login failed: ${JSON.stringify(body)}`);
 	writeFileSync(SESSION, JSON.stringify(session), { mode: 0o600 });
