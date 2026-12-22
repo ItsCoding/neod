@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -190,8 +191,23 @@ describe("vm.firmware.write", () => {
 			/running/,
 		);
 		rmSync(join(root, "run", `${NAME}.xml`));
+		await write("stage", { nvram: b64("N") });
 		writeFileSync(join(root, "run", "swtpm", `3-${NAME}-swtpm.pid`), "123");
 		await expect(write("commit")).rejects.toThrow(/TPM is running/);
+		await expect(write("revert")).rejects.toThrow(/TPM is running/);
+	});
+
+	test("settle and discard do not wait for a running machine, and a commit that has nothing to do says so first (m-3)", async () => {
+		seedTpm();
+		await write("stage", {
+			tpm: [{ name: "tpm2-00.permall", data: b64("NEW") }],
+		});
+		await write("commit", { keep: true });
+		writeFileSync(join(root, "run", `${NAME}.xml`), "<domain/>");
+		await expect(write("commit")).rejects.toThrow(/Nothing is staged/);
+		await write("settle");
+		await write("discard");
+		expect(readdirSync(tpmDir())).toEqual(["tpm2-00.permall"]);
 	});
 
 	test("stage writes .neo-new files 0600 owned by the swtpm user and changes nothing else", async () => {
@@ -205,7 +221,8 @@ describe("vm.firmware.write", () => {
 		expect(readFileSync(staged, "utf8")).toBe("TPMSTATE-NEW");
 		expect(statSync(staged).mode & 0o777).toBe(0o600);
 		expect(
-			statSync(join(root, "nvram", `${NAME}_VARS.qcow2.neo-new`)).mode & 0o777,
+			statSync(join(root, "nvram", `${NAME}_VARS.qcow2.neo-new-${UUID}`)).mode &
+				0o777,
 		).toBe(0o600);
 		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
 			"TPMSTATE-OLD",
@@ -388,9 +405,9 @@ describe("vm.firmware.write", () => {
 			readFileSync(join(tpmDir(), "tpm2-00.permall.neo-prev"), "utf8"),
 		).toBe("TPMSTATE-OLD");
 		expect(existsSync(join(tpmDir(), "tpm2-00.permall.neo-new"))).toBe(false);
-		expect(existsSync(join(root, "nvram", `${NAME}_VARS.qcow2.neo-new`))).toBe(
-			false,
-		);
+		expect(
+			existsSync(join(root, "nvram", `${NAME}_VARS.qcow2.neo-new-${UUID}`)),
+		).toBe(false);
 		// once the first restore is settled, the next one may stage
 		await write("settle");
 		await write("stage", { nvram: b64("NVRAM-2") });
@@ -457,13 +474,13 @@ describe("vm.firmware.write", () => {
 		writeFileSync(join(root, "victim"), "VICTIM");
 		symlinkSync(
 			join(root, "victim"),
-			join(root, "nvram", `${NAME}_VARS.qcow2.neo-new`),
+			join(root, "nvram", `${NAME}_VARS.qcow2.neo-new-${UUID}`),
 		);
 		await write("stage", { nvram: b64("NVRAM-NEW") });
 		expect(readFileSync(join(root, "victim"), "utf8")).toBe("VICTIM");
 		expect(
 			lstatSync(
-				join(root, "nvram", `${NAME}_VARS.qcow2.neo-new`),
+				join(root, "nvram", `${NAME}_VARS.qcow2.neo-new-${UUID}`),
 			).isSymbolicLink(),
 		).toBe(false);
 	});
@@ -540,6 +557,142 @@ describe("vm.firmware.write", () => {
 		await expect(
 			write("stage", { tpm: [{ name: "a", data: b64("1") }] }),
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+});
+
+describe("state a guest wrote is never replaced, and two steps never interleave (fix round 3)", () => {
+	const UUID2 = "7d1e0b6a-2f4c-4b8e-9a3d-5c6b7a8f9e01";
+	const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+	const write = (step: string, extra: object = {}, uuid = UUID) =>
+		call("vm.firmware.write", { name: NAME, uuid, step, ...extra });
+	const nvramOf = () =>
+		readFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "utf8");
+	const permall = () => readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8");
+
+	test("a commit whose live files are not the expected ones changes nothing (I-1 forward)", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		await write("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") }],
+		});
+		const before = {
+			nvram: sha("NVRAM-OLD"),
+			"tpm/tpm2-00.permall": sha("TPMSTATE-OLD"),
+		};
+		// the machine ran: its TPM state moved on
+		writeFileSync(join(tpmDir(), "tpm2-00.permall"), "TPM-WRITTEN-BY-GUEST");
+		await expect(
+			write("commit", { keep: true, expect: before }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("has changed since"),
+		});
+		expect(permall()).toBe("TPM-WRITTEN-BY-GUEST");
+		expect(nvramOf()).toBe("NVRAM-OLD");
+		expect(readdirSync(tpmDir()).sort()).toEqual([
+			"tpm2-00.permall",
+			"tpm2-00.permall.neo-new",
+		]);
+		// a file the guest made is a change too
+		writeFileSync(join(tpmDir(), "tpm2-00.permall"), "TPMSTATE-OLD");
+		writeFileSync(join(tpmDir(), "tpm2-00.volatilestate"), "V");
+		await expect(write("commit", { expect: before })).rejects.toThrow(
+			/has changed since/,
+		);
+		rmSync(join(tpmDir(), "tpm2-00.volatilestate"));
+		// unchanged: the commit goes through
+		await write("commit", { keep: true, expect: before });
+		expect(permall()).toBe("TPMSTATE-NEW");
+	});
+
+	test("a revert of a kept commit over live files the guest has written since changes nothing (I-1 backward)", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		await write("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") }],
+		});
+		await write("commit", { keep: true });
+		const after = {
+			nvram: sha("NVRAM-NEW"),
+			"tpm/tpm2-00.permall": sha("TPMSTATE-NEW"),
+		};
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-USED");
+		await expect(write("revert", { expect: after })).rejects.toThrow(
+			/has changed since/,
+		);
+		expect(nvramOf()).toBe("NVRAM-USED");
+		expect(permall()).toBe("TPMSTATE-NEW");
+		expect(
+			readFileSync(
+				join(root, "nvram", `${NAME}_VARS.qcow2.neo-prev-${UUID}`),
+				"utf8",
+			),
+		).toBe("NVRAM-OLD");
+		expect(
+			readFileSync(join(tpmDir(), "tpm2-00.permall.neo-prev"), "utf8"),
+		).toBe("TPMSTATE-OLD");
+		// unchanged: the old state comes back
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-NEW");
+		await write("revert", { expect: after });
+		expect(nvramOf()).toBe("NVRAM-OLD");
+		expect(permall()).toBe("TPMSTATE-OLD");
+	});
+
+	test("two commits at once for one machine run one after the other: the state is never lost (I-2)", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		// one helper (one process), and a pause at every point where two calls could interleave
+		const module = handlers(
+			deps({
+				hook: () => new Promise((r) => setTimeout(r, 5)),
+			}),
+		);
+		const step = (s: string, extra: object = {}) =>
+			runOp(module as never, "vm.firmware.write", {
+				name: NAME,
+				uuid: UUID,
+				step: s,
+				...extra,
+			});
+		await step("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") }],
+		});
+		const results = await Promise.allSettled([step("commit"), step("commit")]);
+		expect(results.map((r) => r.status).sort()).toEqual([
+			"fulfilled",
+			"rejected",
+		]);
+		expect(nvramOf()).toBe("NVRAM-NEW");
+		expect(permall()).toBe("TPMSTATE-NEW");
+		// two reverts after a kept commit: the old state comes back once and stays
+		await step("stage", { nvram: b64("NVRAM-2") });
+		await step("commit", { keep: true });
+		await Promise.all([step("revert"), step("revert")]);
+		expect(nvramOf()).toBe("NVRAM-NEW");
+	});
+
+	test("a machine made again under the same name neither sees nor deletes the kept files of the earlier one (m-1)", async () => {
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		await write("stage", { nvram: b64("NVRAM-1") });
+		await write("commit", { keep: true });
+		// the owner deletes the machine (libvirt removes its NVRAM file) and makes a new one of that name
+		rmSync(join(root, "nvram", `${NAME}_VARS.qcow2`));
+		await write("stage", { nvram: b64("NVRAM-OF-THE-NEW-ONE") }, UUID2);
+		await write("commit", {}, UUID2);
+		await write("settle", {}, UUID2);
+		expect(
+			readFileSync(
+				join(root, "nvram", `${NAME}_VARS.qcow2.neo-prev-${UUID}`),
+				"utf8",
+			),
+		).toBe("NVRAM-OLD");
+		// the earlier machine's own settle removes only its own kept file
+		await write("settle");
+		expect(readdirSync(join(root, "nvram"))).toEqual([`${NAME}_VARS.qcow2`]);
+		expect(nvramOf()).toBe("NVRAM-OF-THE-NEW-ONE");
 	});
 });
 
