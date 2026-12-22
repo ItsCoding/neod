@@ -192,8 +192,13 @@ emit_target() { # base kind target volatile
 		printf 'D\t%s\t0\t0\n' "$target"
 	fi
 	if [ "$kind" = dir ]; then
+		# like the F and T lines: a link below a volatile folder is not recorded (Debian has /var/log/README, a link; the copy leaves the folder out)
 		find "$dir" -xdev -type l -print0 | while IFS= read -r -d '' l; do
-			printf 'L\t%s\t%s\n' "$(readlink "$l")" "${l#"$base"}"
+			drop3=0
+			for s3 in ${skip:-}; do
+				case "$l" in "$s3" | "$s3"/*) drop3=1 ;; esac
+			done
+			[ "$drop3" = 1 ] || printf 'L\t%s\t%s\n' "$(readlink "$l")" "${l#"$base"}"
 		done || {
 			rm -rf "$tmp"
 			return 3

@@ -61,6 +61,19 @@ function run(args: string[], extra: Record<string, string> = {}) {
 const volatile = ["--volatile", "/var/log"];
 
 describe("manifest.sh build", () => {
+	test("a link below a volatile folder is not recorded either (Debian's /var/log/README is one), a link elsewhere is", () => {
+		const t = tree();
+		symlinkSync(
+			"../../usr/share/doc/README.logs",
+			join(t.base, "var/log/README"),
+		);
+		const r = run(["build", "--base", t.base, "--list", t.list, ...volatile]);
+		expect(r.status, r.stderr).toBe(0);
+		const lines = r.stdout.trim().split("\n");
+		expect(lines.some((l) => l.includes("/var/log/README"))).toBe(false);
+		expect(lines).toContain("L\tneo.db\t/var/lib/neo/link");
+	});
+
 	test("records files, sizes, sha256, links and counts per target; volatile paths only by name", () => {
 		const t = tree();
 		const r = run(["build", "--base", t.base, "--list", t.list, ...volatile]);
