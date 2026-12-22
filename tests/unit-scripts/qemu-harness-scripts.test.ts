@@ -590,7 +590,9 @@ describe("the two-disk scenario library builds the two machines of a move (plan 
 		expect(r.args.some((a) => a.includes(`file=${qc}/disks/nuc.qcow2`))).toBe(
 			true,
 		);
-		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002,bootindex=2");
+		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002");
+		// no bootindex: the firmware's own entries decide every cold start (found by the proof: OVMF re-sorts BootOrder by bootindex at every start)
+		expect(r.args.some((a) => a.includes("bootindex"))).toBe(false);
 		expect(r.args.some((a) => a.includes("ide-hd,drive=d0"))).toBe(true);
 		expect(r.args.join(" ")).toContain(
 			"hostfwd=tcp:127.0.0.1:2224-10.0.2.15:2222",
@@ -602,7 +604,7 @@ describe("the two-disk scenario library builds the two machines of a move (plan 
 		const r = run("boot_new");
 		expect(r.status).toBe(0);
 		expect(r.args.some((a) => a.startsWith("if=none,id=d0,"))).toBe(false);
-		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002,bootindex=2");
+		expect(r.args).toContain("nvme,drive=n0,serial=NEOMOVE000002");
 	});
 });
 
@@ -782,7 +784,14 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 			.split("\n")
 			.filter((l) => l && !l.startsWith("#"))
 			.flatMap((l) => l.split(": ")[1].split(" "));
-		const sources = ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh", "ts.sh", "doubts.sh"]
+		const sources = [
+			"scenarios.sh",
+			"plain.sh",
+			"encrypted.sh",
+			"gates.sh",
+			"ts.sh",
+			"doubts.sh",
+		]
 			.map((f) => readFileSync(join(MOVEQ, f), "utf8"))
 			.join("\n");
 		for (const s of groups) expect(sources).toContain(`cmd_${s}()`);
@@ -829,7 +838,14 @@ describe("base-key.sh keys the cached base by what it is built from, not by the 
 	test("the files that sync-tool and the scenarios replace are not part of the key", () => {
 		const text = readFileSync(join(MOVEQ, "ci", "base-key.sh"), "utf8");
 		expect(text).toContain("':(exclude)install/tools'");
-		for (const f of ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh", "ts.sh", "doubts.sh"])
+		for (const f of [
+			"scenarios.sh",
+			"plain.sh",
+			"encrypted.sh",
+			"gates.sh",
+			"ts.sh",
+			"doubts.sh",
+		])
 			expect(text).not.toContain(`$Q/${f}`);
 		// the provisioning files are
 		for (const f of [
