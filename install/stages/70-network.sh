@@ -123,9 +123,16 @@ install -m 0755 -o root -g root "$HERE/net/apply.sh" "$HERE/net/rollback.sh" "$H
 install -m 0644 -o root -g root "$HERE/net/ifup-unit.sh" "$net_lib/"
 install -m 0755 -o root -g root "$HERE/bin/neo-net-confirm" /usr/local/sbin/neo-net-confirm
 
+# What the NIC had before anything changes: apply.sh asks br0 for an IPv4 address only when the NIC had one (an IPv6-only
+# network has none to move).
+net_had_ipv4=no
+if [ -n "$(ip -4 -o addr show dev "$net_nic" scope global 2>/dev/null)" ]; then net_had_ipv4=yes; fi
+
 net_backup="$net_state/backup-$(date +%s)"
 install -d -m 0700 -o root -g root "$net_backup"
 {
+	printf 'HAD_IPV4=%q\n' "$net_had_ipv4"
+	printf 'CONFIRM_SECONDS=%q\n' "$CONFIRM_SECONDS"
 	printf 'STACK=%q\n' "$net_stack"
 	printf 'NIC=%q\n' "$net_nic"
 	printf 'PROFILE=%q\n' "$net_profile"
@@ -154,11 +161,16 @@ install -d -m 0700 -o root -g root /run/neo-net
 
 # The marker is what makes the change unconfirmed: line 1 the backup, line 2 the end of the window. It is written
 # before the change and removed only by neo-net-confirm or a finished rollback (timer, apply failure, boot unit).
-printf '%s\n%s\n' "$net_backup" "$(($(date +%s) + CONFIRM_SECONDS))" >"$net_state/pending.new"
+#
+# The window of --confirm-seconds starts when br0 is up, not when the change starts: a slow DHCP lease must not use it up.
+# Until then the timer covers the longest the apply unit may take (every step in it is bounded; net_apply_budget is more than
+# its sum), and apply.sh arms it again with the whole window the moment it writes `applied`.
+net_apply_budget=300
+printf '%s\n%s\n' "$net_backup" "$(($(date +%s) + CONFIRM_SECONDS + net_apply_budget))" >"$net_state/pending.new"
 chmod 0600 "$net_state/pending.new"
 mv -f "$net_state/pending.new" "$net_state/pending"
 
-systemd-run --quiet --unit=neo-net-rollback --on-active="${CONFIRM_SECONDS}s" --timer-property=AccuracySec=1s \
+systemd-run --quiet --unit=neo-net-rollback --on-active="$((CONFIRM_SECONDS + net_apply_budget))s" --timer-property=AccuracySec=1s \
 	--collect "$net_lib/rollback.sh" "$net_backup"
 systemd-run --quiet --unit=neo-net-apply --collect "$net_lib/apply.sh" "$net_stack" "$net_backup" "$net_new"
 
@@ -170,6 +182,7 @@ cat <<EOF
 #
 #    sudo neo-net-confirm
 #
+#  The $CONFIRM_SECONDS s start when this installer says "br0 is up".
 #  Without it the old configuration comes back (also after a reboot).
 #  If this session ends first, confirm from the new one and then run install.sh
 #  again to finish the installation.
@@ -177,8 +190,10 @@ cat <<EOF
 
 EOF
 
-net_deadline=$((SECONDS + CONFIRM_SECONDS + 15))
+# Until br0 is up the rollback timer covers the apply budget as well; once it is up, the window starts over (apply.sh).
+net_deadline=$((SECONDS + CONFIRM_SECONDS + net_apply_budget + 15))
 net_up_said=0
+net_gone_said=0
 while [ "$SECONDS" -lt "$net_deadline" ]; do
 	[ -e /run/neo-net/confirmed ] && break
 	[ -e "$net_backup/rolled-back" ] && break
@@ -186,7 +201,14 @@ while [ "$SECONDS" -lt "$net_deadline" ]; do
 	# really up; neo-net-confirm waits for that moment too.
 	if [ "$net_up_said" -eq 0 ] && [ -e "$net_backup/applied" ]; then
 		net_up_said=1
+		net_deadline=$((SECONDS + CONFIRM_SECONDS + 15))
 		log "br0 is up; run sudo neo-net-confirm from a new ssh session to keep it"
+	elif [ "$net_up_said" -eq 0 ] && [ "$net_gone_said" -eq 0 ] && ! systemctl is-active --quiet neo-net-apply.service &&
+		[ ! -e "$net_backup/applied" ] && [ ! -e "$net_backup/rolled-back" ]; then
+		# The unit ended without a word: nothing proves br0 is up, and neo-net-confirm refuses. The timer puts the old
+		# configuration back.
+		net_gone_said=1
+		warn "the network change ended without finishing; it cannot be confirmed. The old network configuration comes back when the rollback timer fires"
 	fi
 	sleep 1
 done
@@ -206,7 +228,8 @@ else
 	done
 	[ -e "$net_backup/rolled-back" ] || warn "the rollback has not reported yet; check: journalctl -u neo-net-rollback -u neo-net-apply"
 	if [ -e "$net_backup/apply-failed" ]; then
-		die "applying br0 failed and the old network configuration is back; see: journalctl -u neo-net-apply"
+		net_why="$(tr '\n' ' ' <"$net_backup/apply-failed" 2>/dev/null || true)"
+		die "applying br0 failed${net_why:+ ($net_why)} and the old network configuration is back; see: journalctl -u neo-net-apply"
 	fi
 	die "the network change was not confirmed and has been rolled back"
 fi

@@ -9,6 +9,18 @@ stack="${1:?stack}"
 backup="${2:?backup dir}"
 new="${3:?new file}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+state="$(dirname "$backup")"
+
+on_error() {
+	echo "neo-net: applying the bridge failed, restoring the old configuration" >&2
+	# A step that fails because the timer's rollback came first is "not confirmed", not "applying failed".
+	[ -e "$backup/rolled-back" ] || touch "$backup/apply-failed"
+	"$here/rollback.sh" "$backup" || true
+	exit 1
+}
+# Set before anything is read or changed: a unit that ends with neither `applied` nor a rollback is a change that is not
+# proven (neo-net-confirm refuses it), so every failure from here on goes through the rollback.
+trap on_error ERR
 
 # shellcheck source=/dev/null
 . "$backup/meta"
@@ -22,14 +34,6 @@ br0_ready() {
 		bash "$here/br0-dhcp.sh" client-running
 	fi
 }
-
-on_error() {
-	echo "neo-net: applying the bridge failed, restoring the old configuration" >&2
-	touch "$backup/apply-failed"
-	"$here/rollback.sh" "$backup" || true
-	exit 1
-}
-trap on_error ERR
 
 case "$stack" in
 ifupdown)
@@ -57,8 +61,18 @@ networkmanager)
 	# over, but it must not win at the next boot: autoconnect goes off now, and rollback.sh puts the saved value back.
 	[[ "${PROFILE_UUID:-}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || {
 		echo "neo-net: the saved backup has no valid profile uuid" >&2
-		exit 2
+		on_error
 	}
+	# What br0 must have to count as up: a static profile's own address; for DHCP any IPv4 address, unless the NIC had none
+	# before the change (an IPv6-only network must not be rolled back for an address it never had: the stage saved HAD_IPV4
+	# before it touched anything).
+	want_ip=
+	while IFS= read -r line; do
+		if [[ "$line" == *" ipv4.method manual ipv4.addresses "* ]]; then
+			want_ip="${line#* ipv4.addresses }"
+			want_ip="${want_ip%%[ /]*}"
+		fi
+	done <"$new"
 	nmcli connection modify uuid "$PROFILE_UUID" connection.autoconnect no
 	# Every step is bounded (--wait): a stuck activation ends in the rollback below, not in a hang past the timer.
 	while IFS= read -r line; do
@@ -67,14 +81,41 @@ networkmanager)
 		nmcli --wait 45 "${args[@]}"
 	done <"$new"
 	# `connection up` returns while br0 still goes through its IP configuration ("activating"): the bridge is not up until
-	# NetworkManager says so for br0 and for its port. Bounded like the ifupdown wait: a bridge that does not get there
-	# ends in the rollback (the timer's rollback may come first, then there is nothing left to wait for).
+	# NetworkManager says so for br0 and its port, the NIC really is a port of br0, and br0 has its address. Bounded like the
+	# ifupdown wait: a bridge that does not get there ends in the rollback (the timer's rollback may come first, then there
+	# is nothing left to wait for).
+	nm_running() { [ "$(nmcli -t -g RUNNING general 2>/dev/null)" = running ]; }
 	nm_connected() { [[ "$(nmcli -t -g GENERAL.STATE device show "$1" 2>/dev/null)" == 100* ]]; }
+	# Says in nm_why what is missing. "NetworkManager is not reachable" (restarting, crashed) is another thing than "not
+	# connected": the owner has to look at NetworkManager, not at the switch.
+	nm_check() {
+		local out re
+		nm_why=
+		if ! nm_running; then
+			nm_why="NetworkManager is not reachable"
+			return 1
+		fi
+		nm_connected br0 || { nm_why="br0 is not connected in NetworkManager"; return 1; }
+		nm_connected "$NIC" || { nm_why="$NIC is not connected in NetworkManager"; return 1; }
+		out="$(ip -o link show dev "$NIC" 2>/dev/null || true)"
+		re=' master br0( |$)'
+		[[ "$out" =~ $re ]] || { nm_why="$NIC is not a port of br0"; return 1; }
+		out="$(ip -4 -o addr show dev br0 scope global 2>/dev/null || true)"
+		if [ -n "$want_ip" ]; then
+			[[ "$out" == *" inet $want_ip/"* ]] || { nm_why="br0 does not have its address $want_ip"; return 1; }
+		elif [ "${HAD_IPV4:-yes}" = yes ] && [ -z "$out" ]; then
+			nm_why="br0 has no IPv4 address"
+			return 1
+		fi
+		return 0
+	}
 	net_wait=0
-	while ! { nm_connected br0 && nm_connected "$NIC"; }; do
+	nm_why=
+	while ! nm_check; do
 		[ ! -e "$backup/rolled-back" ] || exit 1
 		if [ "$net_wait" -ge 40 ]; then
-			echo "neo-net: br0 and its port are not connected in NetworkManager 40 s after the last step" >&2
+			echo "neo-net: br0 is not up 40 s after the last step: $nm_why" >&2
+			printf '%s\n' "$nm_why" >"$backup/apply-failed"
 			on_error
 		fi
 		net_wait=$((net_wait + 1))
@@ -86,6 +127,36 @@ networkmanager)
 	exit 2
 	;;
 esac
+
 # What the installer and neo-net-confirm wait for: only now is br0 up, and only now may the owner be asked to confirm it.
-touch "$backup/applied"
+# It is written under the lock a rollback holds for its whole run, so never once a rollback has begun (the rollback either
+# finished, then there is nothing to confirm, or this waits for it). The confirm window starts here, not when the change was
+# armed (a slow DHCP lease must not use it up): the rollback timer is armed again with the whole window, and the marker's
+# end time follows it.
+mark_applied() {
+	(
+		flock 9
+		{ [ -e "$state/pending" ] && [ ! -e "$backup/rolled-back" ]; } || exit 4
+		touch "$backup/applied"
+		window="${CONFIRM_SECONDS:-}"
+		[[ "$window" =~ ^[0-9]+$ ]] || exit 0
+		systemctl stop neo-net-rollback.timer 2>/dev/null || true
+		systemctl reset-failed neo-net-rollback.service neo-net-rollback.timer 2>/dev/null || true
+		systemd-run --quiet --unit=neo-net-rollback --on-active="${window}s" --timer-property=AccuracySec=1s \
+			--collect "$here/rollback.sh" "$backup" || exit 3
+		printf '%s\n%s\n' "$backup" "$(($(date +%s) + window))" >"$state/pending.new"
+		chmod 0600 "$state/pending.new"
+		mv -f "$state/pending.new" "$state/pending"
+	) 9>"$state/lock"
+}
+marked=0
+mark_applied || marked=$?
+case "$marked" in
+0) ;;
+4) exit 1 ;; # rolled back (or confirmed away) first: nothing is up to be confirmed
+*)
+	echo "neo-net: could not arm the rollback timer again after the change" >&2
+	on_error
+	;;
+esac
 echo "neo-net: bridge br0 is up; waiting for neo-net-confirm"
