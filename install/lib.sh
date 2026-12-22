@@ -652,7 +652,8 @@ die() {
 net_pending_guard() {
 	local pending="$NEO_NET_STATE/pending" deadline left
 	[ -e "$pending" ] || return 0
-	if systemctl is-active --quiet neo-net-rollback.timer; then
+	# neo-net-rollback-budget covers the apply unit, neo-net-rollback the confirm window (apply.sh arms it before the other goes).
+	if systemctl is-active --quiet neo-net-rollback.timer || systemctl is-active --quiet neo-net-rollback-budget.timer; then
 		deadline="$(sed -n 2p "$pending")"
 		[[ "$deadline" =~ ^[0-9]+$ ]] || deadline=0
 		left=$((deadline - $(date +%s)))

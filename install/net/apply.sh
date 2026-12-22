@@ -5,6 +5,10 @@
 # If a step fails the old configuration is restored at once (rollback.sh); the rollback timer is the backstop.
 set -euo pipefail
 
+# Every word of a tool's output that this script compares ("running", the device states) is translated by nmcli into the
+# language of the system. The apply unit gets the locale of /etc/locale.conf from systemd, so it reads the tools in C.
+export LC_ALL=C
+
 stack="${1:?stack}"
 backup="${2:?backup dir}"
 new="${3:?new file}"
@@ -84,6 +88,7 @@ networkmanager)
 	# NetworkManager says so for br0 and its port, the NIC really is a port of br0, and br0 has its address. Bounded like the
 	# ifupdown wait: a bridge that does not get there ends in the rollback (the timer's rollback may come first, then there
 	# is nothing left to wait for).
+	# nmcli translates the word it prints ("running"): LC_ALL=C (top of the script) is what makes it this one.
 	nm_running() { [ "$(nmcli -t -g RUNNING general 2>/dev/null)" = running ]; }
 	nm_connected() { [[ "$(nmcli -t -g GENERAL.STATE device show "$1" 2>/dev/null)" == 100* ]]; }
 	# Says in nm_why what is missing. "NetworkManager is not reachable" (restarting, crashed) is another thing than "not
@@ -109,12 +114,19 @@ networkmanager)
 		fi
 		return 0
 	}
+	# How long br0 may take after the last step. NetworkManager's own DHCP timeout is 45 s and `connection up br0` has
+	# waited for it already, so a lease that is slower than that is still welcome here: a working change must not be undone
+	# for a slow DHCP server or a switch port that takes its time (spanning tree). The apply unit is covered by the stage's
+	# timer, net_apply_budget (300 s) in 70-network.sh: the four `--wait 45` steps use 180 s of it at most, this wait 90 s,
+	# which leaves 30 s for the modify step and the rollback itself. tests/unit-scripts/net-apply.test.ts checks that the
+	# numbers still add up.
+	nm_up_wait=90
 	net_wait=0
 	nm_why=
 	while ! nm_check; do
 		[ ! -e "$backup/rolled-back" ] || exit 1
-		if [ "$net_wait" -ge 40 ]; then
-			echo "neo-net: br0 is not up 40 s after the last step: $nm_why" >&2
+		if [ "$net_wait" -ge "$nm_up_wait" ]; then
+			echo "neo-net: br0 is not up $nm_up_wait s after the last step: $nm_why" >&2
 			printf '%s\n' "$nm_why" >"$backup/apply-failed"
 			on_error
 		fi
@@ -131,22 +143,27 @@ esac
 # What the installer and neo-net-confirm wait for: only now is br0 up, and only now may the owner be asked to confirm it.
 # It is written under the lock a rollback holds for its whole run, so never once a rollback has begun (the rollback either
 # finished, then there is nothing to confirm, or this waits for it). The confirm window starts here, not when the change was
-# armed (a slow DHCP lease must not use it up): the rollback timer is armed again with the whole window, and the marker's
-# end time follows it.
+# armed (a slow DHCP lease must not use it up): the whole window is armed as neo-net-rollback, and only then is the apply
+# phase's timer (neo-net-rollback-budget, armed by the stage) stopped: there is no moment without a timer. `applied` comes
+# last, it says that all of this worked. Errexit is off inside a function that is called in `||` context, so every step
+# says itself that it failed (exit 3 for the timer, exit 5 for the rest); the caller rolls back for each of them.
 mark_applied() {
 	(
-		flock 9
+		flock 9 || exit 5
 		{ [ -e "$state/pending" ] && [ ! -e "$backup/rolled-back" ]; } || exit 4
-		touch "$backup/applied"
 		window="${CONFIRM_SECONDS:-}"
-		[[ "$window" =~ ^[0-9]+$ ]] || exit 0
-		systemctl stop neo-net-rollback.timer 2>/dev/null || true
-		systemctl reset-failed neo-net-rollback.service neo-net-rollback.timer 2>/dev/null || true
-		systemd-run --quiet --unit=neo-net-rollback --on-active="${window}s" --timer-property=AccuracySec=1s \
-			--collect "$here/rollback.sh" "$backup" || exit 3
-		printf '%s\n%s\n' "$backup" "$(($(date +%s) + window))" >"$state/pending.new"
-		chmod 0600 "$state/pending.new"
-		mv -f "$state/pending.new" "$state/pending"
+		if [[ "$window" =~ ^[0-9]+$ ]]; then
+			systemctl reset-failed neo-net-rollback.service neo-net-rollback.timer 2>/dev/null || true
+			systemd-run --quiet --unit=neo-net-rollback --on-active="${window}s" --timer-property=AccuracySec=1s \
+				--collect "$here/rollback.sh" "$backup" || exit 3
+			# The old timer's service may wait for this lock already (it fired a moment ago): stopped too, or it would roll
+			# back a change that is up as soon as the lock is free.
+			systemctl stop neo-net-rollback-budget.timer neo-net-rollback-budget.service 2>/dev/null || true
+			printf '%s\n%s\n' "$backup" "$(($(date +%s) + window))" >"$state/pending.new" || exit 5
+			chmod 0600 "$state/pending.new" || exit 5
+			mv -f "$state/pending.new" "$state/pending" || exit 5
+		fi
+		touch "$backup/applied" || exit 5
 	) 9>"$state/lock"
 }
 marked=0

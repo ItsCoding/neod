@@ -61,7 +61,7 @@ if [ -e "$state/pending" ]; then
 	: >"$run_dir/confirmed"
 	chmod 0600 "$run_dir/confirmed"
 	# Stop the rollback now; the installer also does, but it may be gone with the ssh session.
-	systemctl stop neo-net-rollback.timer 2>/dev/null || true
+	systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer 2>/dev/null || true
 	echo confirmed
 elif [ -e "$run_dir/confirmed" ]; then
 	echo confirmed

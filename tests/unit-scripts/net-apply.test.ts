@@ -79,7 +79,7 @@ beforeEach(() => {
 			`case "$*" in *"link show"*) printf '%s' "\${FAKE_LINK:-}" ;; *) printf '%s' "\${FAKE_BR0_ADDR:-}" ;; esac`,
 	);
 	// flock is a Linux tool (not on a Mac); the lock itself is covered by the real-host cases.
-	fake("flock", "exit 0");
+	fake("flock", `echo "flock $*" >>"${log}"`);
 	// A change that waits for its confirmation: the marker the rollback and the confirmation work on.
 	writeFileSync(join(work, "pending"), `${backup}\n1\n`);
 });
@@ -129,6 +129,7 @@ describe("apply.sh ifupdown with a DHCP stanza", () => {
 			expect.stringMatching(unitCall),
 			"ip -4 -o addr show dev br0",
 			"br0-dhcp.sh client-running",
+			"flock 9",
 		]);
 		expect(calls().some((c) => c.startsWith("ifup "))).toBe(false);
 		expect(calls().some((c) => c.includes("networking"))).toBe(false);
@@ -223,14 +224,21 @@ describe("apply.sh: `applied` and the confirm window", () => {
 		expect(r.status, r.err).toBe(0);
 		expect(existsSync(join(backup, "applied"))).toBe(true);
 		const c = calls();
-		const stop = c.indexOf("systemctl stop neo-net-rollback.timer");
+		const lock = c.indexOf("flock 9");
 		const arm = c.findIndex((x) =>
 			x.startsWith(
 				"systemd-run --quiet --unit=neo-net-rollback --on-active=45s",
 			),
 		);
-		expect(stop).toBeGreaterThan(-1);
-		expect(arm).toBeGreaterThan(stop);
+		const stopBudget = c.indexOf(
+			"systemctl stop neo-net-rollback-budget.timer neo-net-rollback-budget.service",
+		);
+		// All under the lock a rollback holds. The new timer is armed before the apply phase's one is stopped, and the
+		// name of the new one is never stopped: there is no moment without a timer.
+		expect(lock).toBeGreaterThan(-1);
+		expect(arm).toBeGreaterThan(lock);
+		expect(stopBudget).toBeGreaterThan(arm);
+		expect(c).not.toContain("systemctl stop neo-net-rollback.timer");
 		expect(c[arm]).toContain(`${join(net, "rollback.sh")} ${backup}`);
 		const [first, end] = readFileSync(join(work, "pending"), "utf8")
 			.trim()
@@ -252,6 +260,72 @@ describe("apply.sh: `applied` and the confirm window", () => {
 		const r = applyRun("new-static", { FAKE_BR0_ADDR: goodAddr });
 		expect(r.status).toBe(1);
 		expect(calls().some(isRollback)).toBe(true);
+		// Nothing says that br0 is up, no marker says so, and the timer that still covers the change was not stopped.
+		expect(r.out).not.toContain("bridge br0 is up");
+		expect(existsSync(join(backup, "applied"))).toBe(false);
+		expect(r.err).toContain("could not arm the rollback timer");
+		expect(
+			calls().some((c) =>
+				c.startsWith("systemctl stop neo-net-rollback-budget"),
+			),
+		).toBe(false);
+	});
+
+	const metaWithWindow =
+		"STACK=ifupdown\nNIC=eth0\nPROFILE=\nPROFILE_UUID=\nPROFILE_AUTOCONNECT=yes\nCONFIRM_SECONDS=45\n";
+
+	it("a marker that cannot be written is not a change that is up: no `applied`, no 'br0 is up', a rollback", () => {
+		writeFileSync(join(backup, "meta"), metaWithWindow);
+		// touch fails for the `applied` marker only (a full disk, say)
+		fake(
+			"touch",
+			'case "$*" in *"/applied") exit 1 ;; esac\nexec /usr/bin/touch "$@"',
+		);
+		const r = applyRun("new-static", { FAKE_BR0_ADDR: goodAddr });
+		expect(r.status).toBe(1);
+		expect(r.out).not.toContain("bridge br0 is up");
+		expect(existsSync(join(backup, "applied"))).toBe(false);
+		expect(calls().some(isRollback)).toBe(true);
+	});
+
+	it("a marker line that cannot be written is not a change that is up either", () => {
+		writeFileSync(join(backup, "meta"), metaWithWindow);
+		fake("mv", "exit 1");
+		const r = applyRun("new-static", { FAKE_BR0_ADDR: goodAddr });
+		expect(r.status).toBe(1);
+		expect(r.out).not.toContain("bridge br0 is up");
+		expect(existsSync(join(backup, "applied"))).toBe(false);
+		expect(calls().some(isRollback)).toBe(true);
+	});
+
+	it("writes `applied` last: not before the marker line and the timer are in place", () => {
+		writeFileSync(join(backup, "meta"), metaWithWindow);
+		fake(
+			"mv",
+			`echo "mv $*" >>"${log}"\n[ ! -e "${backup}/applied" ] || echo "applied-too-early" >>"${log}"\nexec /bin/mv "$@"`,
+		);
+		const r = applyRun("new-static", { FAKE_BR0_ADDR: goodAddr });
+		expect(r.status, r.err).toBe(0);
+		expect(calls().some((c) => c.startsWith("mv -f "))).toBe(true);
+		expect(calls()).not.toContain("applied-too-early");
+		expect(existsSync(join(backup, "applied"))).toBe(true);
+	});
+});
+
+describe("apply.sh networkmanager: the limits fit into the stage's apply timer", () => {
+	it("four --wait 45 steps, the wait for br0 and a margin of 30 s stay below net_apply_budget", () => {
+		const applySrc = readFileSync(join(netDir, "apply.sh"), "utf8");
+		const stage = readFileSync(
+			join(root, "install/stages/70-network.sh"),
+			"utf8",
+		);
+		const wait = Number(/^\s*nm_up_wait=(\d+)$/m.exec(applySrc)?.[1]);
+		const stepWait = Number(/nmcli --wait (\d+) /.exec(applySrc)?.[1]);
+		const budget = Number(/^net_apply_budget=(\d+)$/m.exec(stage)?.[1]);
+		expect(wait).toBeGreaterThanOrEqual(60);
+		expect(stepWait).toBe(45);
+		// the renderer prints four steps: add br0, add its port, up br0, up the port
+		expect(4 * stepWait + wait + 30).toBeLessThanOrEqual(budget);
 	});
 });
 
@@ -286,15 +360,51 @@ describe("apply.sh networkmanager: br0 is up only when it really is", () => {
 				"connection add type bridge-slave ifname eth0 master br0 con-name br0-port\n" +
 				"connection up br0\nconnection up br0-port\n",
 		);
+		// nmcli answers in the language of the system, as the real one does: German unless the caller asked for C. A script
+		// that compares a word of its output without LC_ALL=C sees "läuft" here, as it would on a host installed in German.
+		// An argument list the fake does not know fails the case instead of being answered with nothing.
 		fake(
 			"nmcli",
 			`echo "nmcli $*" >>"${log}"\n` +
+				`if [ "\${LC_ALL:-}" = C ]; then run=running; conn='100 (connected)'; else run='läuft'; conn='100 (verbunden)'; fi\n` +
 				`case "$*" in\n` +
-				`"-t -g RUNNING general") if [ "\${FAKE_NM_DOWN:-}" = 1 ]; then exit 8; fi; echo running ;;\n` +
-				`"-t -g GENERAL.STATE device show br0") echo "\${FAKE_BR0_STATE:-100 (connected)}" ;;\n` +
-				`"-t -g GENERAL.STATE device show eth0") echo "\${FAKE_NIC_STATE:-100 (connected)}" ;;\n` +
+				`"-t -g RUNNING general") if [ "\${FAKE_NM_DOWN:-}" = 1 ]; then exit 8; fi; echo "$run" ;;\n` +
+				`"-t -g GENERAL.STATE device show br0") echo "\${FAKE_BR0_STATE:-$conn}" ;;\n` +
+				`"-t -g GENERAL.STATE device show eth0") echo "\${FAKE_NIC_STATE:-$conn}" ;;\n` +
+				`"connection modify uuid ${uuid} connection.autoconnect no") ;;\n` +
+				`"--wait 45 connection add "*|"--wait 45 connection up "*) ;;\n` +
+				`*) echo "nmcli-unexpected $*" >>"${log}"; exit 64 ;;\n` +
 				`esac`,
 		);
+	});
+
+	it("reads nmcli in the C locale, whatever language the unit's environment has", () => {
+		// systemd gives the apply unit the locale of /etc/locale.conf: on a German host nmcli says "läuft", not "running".
+		const r = applyRun(
+			"nm-auto",
+			{ ...good, LANG: "de_DE.UTF-8", LC_ALL: "de_DE.UTF-8" },
+			"networkmanager",
+		);
+		expect(r.status, r.err).toBe(0);
+		expect(existsSync(join(backup, "applied"))).toBe(true);
+		expect(calls().some(isRollback)).toBe(false);
+		expect(sleeps()).toBe(0);
+		expect(calls().some((c) => c.startsWith("nmcli-unexpected"))).toBe(false);
+	});
+
+	it("a DHCP lease that comes 60 s after the last step does not undo a working change", () => {
+		// The address shows up once 60 one-second waits are over: the old 40 s limit rolled this back.
+		fake(
+			"ip",
+			`echo "ip $*" >>"${log}"\n` +
+				`case "$*" in *"link show"*) printf '%s' "\${FAKE_LINK:-}" ;;\n` +
+				`*) if [ "$(grep -c '^sleep 1$' "${log}")" -ge 60 ]; then printf '%s' "\${FAKE_BR0_ADDR:-}"; fi ;; esac`,
+		);
+		const r = applyRun("nm-auto", good, "networkmanager");
+		expect(r.status, r.err).toBe(0);
+		expect(sleeps()).toBe(60);
+		expect(existsSync(join(backup, "applied"))).toBe(true);
+		expect(calls().some(isRollback)).toBe(false);
 	});
 
 	it("a DHCP bridge with its address, its port in it and both connected is up", () => {
@@ -304,14 +414,14 @@ describe("apply.sh networkmanager: br0 is up only when it really is", () => {
 		expect(sleeps()).toBe(0);
 	});
 
-	it("br0 connected without an IPv4 address is not up: rolls back after 40 s and says why", () => {
+	it("br0 connected without an IPv4 address is not up: rolls back after 90 s and says why", () => {
 		const r = applyRun(
 			"nm-auto",
 			{ ...good, FAKE_BR0_ADDR: "" },
 			"networkmanager",
 		);
 		expect(r.status).not.toBe(0);
-		expect(sleeps()).toBe(40);
+		expect(sleeps()).toBe(90);
 		expect(r.err).toContain("br0 has no IPv4 address");
 		expect(calls().some(isRollback)).toBe(true);
 		expect(existsSync(join(backup, "applied"))).toBe(false);
@@ -367,14 +477,14 @@ describe("apply.sh networkmanager: br0 is up only when it really is", () => {
 		expect(existsSync(join(backup, "applied"))).toBe(false);
 	});
 
-	it("a bridge that is still activating is waited for, within 40 s", () => {
+	it("a bridge that is still activating is waited for, within 90 s", () => {
 		const r = applyRun(
 			"nm-auto",
 			{ ...good, FAKE_BR0_STATE: "40 (connecting (getting IP configuration))" },
 			"networkmanager",
 		);
 		expect(r.status).not.toBe(0);
-		expect(sleeps()).toBe(40);
+		expect(sleeps()).toBe(90);
 		expect(r.err).toContain("br0 is not connected in NetworkManager");
 	});
 

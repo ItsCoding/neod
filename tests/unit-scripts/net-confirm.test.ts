@@ -42,7 +42,7 @@ beforeEach(() => {
 	mkdirSync(bin);
 	mkdirSync(backup, { recursive: true });
 	fake("id", "echo 0");
-	fake("flock", "exit 0");
+	fake("flock", `echo "flock $*" >>"${log}"`);
 	// install -d -m 0700 -o root -g root DIR: the last argument is the directory.
 	fake("install", 'for last; do :; done; mkdir -p "$last"');
 	// is-active: the unit counts down the polls it stays active for; the number is kept in a file.
@@ -94,7 +94,9 @@ describe("neo-net-confirm", () => {
 		expect(r.out.trim()).toBe("confirmed");
 		expect(existsSync(join(state, "pending"))).toBe(false);
 		expect(existsSync(join(run, "confirmed"))).toBe(true);
-		expect(calls()).toContain("systemctl stop neo-net-rollback.timer");
+		expect(calls()).toContain(
+			"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer",
+		);
 		expect(sleeps()).toBe(0);
 		expect(r.err).not.toContain("waiting");
 	});
@@ -109,6 +111,23 @@ describe("neo-net-confirm", () => {
 		expect(r.out.trim()).toBe("confirmed");
 		expect(sleeps()).toBe(3);
 		expect(r.err).toContain("waiting for the bridge to come up");
+		// The wait holds no lock (a failing apply takes it to roll back); the decision is taken under it, and only then are
+		// the timers stopped (both: the apply phase's and the window's).
+		const seq = calls();
+		const lastSleep = seq.lastIndexOf("sleep 1");
+		const lock = seq.indexOf("flock 9");
+		const stop = seq.indexOf(
+			"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer",
+		);
+		expect(lock).toBeGreaterThan(lastSleep);
+		expect(stop).toBeGreaterThan(lock);
+	});
+
+	it("refuses under the lock, and stops no timer", () => {
+		const r = confirm({ FAKE_ACTIVE_POLLS: "0" });
+		expect(r.status).toBe(1);
+		expect(calls()).toContain("flock 9");
+		expect(calls().some((c) => c.startsWith("systemctl stop"))).toBe(false);
 	});
 
 	it("gives up after 90 s of a unit that still runs: exit 1, nothing confirmed, the timer untouched", () => {
@@ -118,7 +137,9 @@ describe("neo-net-confirm", () => {
 		expect(r.err).toContain("still being set up");
 		expect(existsSync(join(state, "pending"))).toBe(true);
 		expect(existsSync(join(run, "confirmed"))).toBe(false);
-		expect(calls()).not.toContain("systemctl stop neo-net-rollback.timer");
+		expect(calls()).not.toContain(
+			"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer",
+		);
 	});
 
 	it("refuses when the apply unit has ended without `applied` and without a rollback; the timer stays armed", () => {
@@ -129,7 +150,9 @@ describe("neo-net-confirm", () => {
 		expect(r.err).toContain("run install.sh again");
 		expect(existsSync(join(state, "pending"))).toBe(true);
 		expect(existsSync(join(run, "confirmed"))).toBe(false);
-		expect(calls()).not.toContain("systemctl stop neo-net-rollback.timer");
+		expect(calls()).not.toContain(
+			"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer",
+		);
 	});
 
 	it("refuses when the unit ends during the wait without a marker", () => {
@@ -157,7 +180,9 @@ describe("neo-net-confirm", () => {
 		const r = confirm();
 		expect(r.status).toBe(1);
 		expect(existsSync(join(run, "confirmed"))).toBe(false);
-		expect(calls()).not.toContain("systemctl stop neo-net-rollback.timer");
+		expect(calls()).not.toContain(
+			"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer",
+		);
 	});
 
 	it("a marker without a backup line is not confirmed", () => {
