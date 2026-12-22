@@ -305,13 +305,21 @@ move_encrypted_prepare_root() { # newroot
 	conv_note "preboot.conf, the recovery key (0600) and the header-backup marker are in the new root; the unlock inputs are complete"
 }
 
-# the number of lines of a device (from MiB `skip`, 0 = from the start) that hold the token. A dd that fails is a failed check, never "0 hits".
+# The number of records of a device (from MiB `skip`, 0 = from the start) that hold the token. A dd that fails and a grep that fails are failed checks,
+# never "0 hits".
+# grep -z: a record ends at a NUL, not at a newline. A discarded reserve or an empty /boot is zeros with no newline in tens of GiB; a plain grep -a would
+# read that as one line into memory (measured: a 33 GiB partition kills it). The token has no NUL, so a record that holds it is found all the same.
+# grep's own status is read apart: 0 = found, 1 = not found, anything else (2 = error, 137 = killed for memory) is not an answer.
 move_raw_hits() { # device token [skip_mib]
-	local dev="$1" token="$2" skip="${3:-0}" flag n
+	local dev="$1" token="$2" skip="${3:-0}" flag n rc=0
 	flag="$(move_tmp_dir)/dd-failed"
 	rm -f -- "$flag"
-	n="$({ dd "if=$dev" bs=1M "skip=$skip" status=none 2>/dev/null || : >"$flag"; } | grep -a -c -F -- "$token" || true)"
+	n="$({ dd "if=$dev" bs=1M "skip=$skip" status=none 2>/dev/null || : >"$flag"; } | grep -a -z -c -F -- "$token")" || rc=$?
 	[ ! -e "$flag" ] || conv_die "the leak check cannot read $dev. The old disk is unchanged; the new disk must not be used."
+	case "$rc" in
+	0 | 1) ;;
+	*) conv_die "the leak check cannot scan $dev (grep exit $rc). The old disk is unchanged; the new disk must not be used." ;;
+	esac
 	printf '%s' "${n:-0}"
 }
 

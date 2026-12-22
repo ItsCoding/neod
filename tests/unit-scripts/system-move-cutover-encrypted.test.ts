@@ -1,4 +1,12 @@
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { type Move, moveHost, PW } from "./system-move-fixture.js";
@@ -182,6 +190,78 @@ describe("cutover, encrypted", () => {
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("cannot read");
 		expect(m.record("state")).toBe("copied");
+	});
+
+	describe("the leak check reads raw disks (I2)", () => {
+		// a grep that is told to run on a large input: it logs its flags, and fails (like an out-of-memory kill) when fx/grep-fail exists
+		const withGrepShim = () => {
+			const dir = join(m.h.base, "shim");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(
+				join(dir, "grep"),
+				[
+					"#!/bin/bash",
+					'echo "grep $*" >>"$STUB_STATE/calls.grep"',
+					'if [ -f "$STUB_STATE/fx/grep-fail" ]; then case " $* " in *" -a "*) cat >/dev/null; exit "$(cat "$STUB_STATE/fx/grep-fail")" ;; esac; fi',
+					'exec /usr/bin/grep "$@"',
+					"",
+				].join("\n"),
+			);
+			chmodSync(join(dir, "grep"), 0o755);
+			return {
+				PATH: `${dir}:${m.h.bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+			};
+		};
+		const grepCalls = () =>
+			readFileSync(join(m.h.state, "calls.grep"), "utf8")
+				.split("\n")
+				.filter((l) => l.includes(" -a "));
+
+		test("tens of MiB of zeros per device are scanned with grep -a -z, and nothing is found", () => {
+			ready();
+			const env = withGrepShim();
+			// what a discarded reserve and an empty /boot are: zeros, with no newline in them
+			for (const d of ["nvme0n1p1", "nvme0n1p2", "nvme0n1"]) {
+				m.h.set(`raw-zeros/${d}`, "16");
+			}
+			const r = m.run(["cutover"], [PW, PHRASE], env);
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			const g = grepCalls();
+			expect(g).toHaveLength(3);
+			for (const l of g) expect(l, l).toContain("-a -z -c -F");
+		});
+
+		test("a canary after tens of MiB of zeros is still found", () => {
+			ready();
+			const env = withGrepShim();
+			m.h.set("raw-zeros/nvme0n1p2", "16");
+			m.h.set("raw-tail/nvme0n1p2", "x __CANARY__ x\n");
+			const r = m.run(["cutover"], [PW, PHRASE], env);
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("LEAK");
+			expect(m.record("state")).toBe("copied");
+		});
+
+		test("a grep that fails (killed, out of memory) is a failed check, not zero hits", () => {
+			ready();
+			const env = withGrepShim();
+			m.h.set("grep-fail", "2");
+			const r = m.run(["cutover"], [PW, PHRASE], env);
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("cannot scan");
+			expect(r.stderr).toContain("exit 2");
+			expect(m.record("state")).toBe("copied");
+			expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		});
+
+		test("a grep killed with exit 137 fails the same way", () => {
+			ready();
+			const env = withGrepShim();
+			m.h.set("grep-fail", "137");
+			const r = m.run(["cutover"], [PW, PHRASE], env);
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("exit 137");
+		});
 	});
 
 	test("a reboot between prepare and cutover loses the key in RAM: keyslot 1 is made new and the new key is shown", () => {
