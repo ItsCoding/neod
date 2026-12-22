@@ -196,10 +196,13 @@ the two boxes say (which machine is defined, which disk is stored), never by wha
 cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move that cannot be settled
 (a machine defined on both boxes, which neod leaves alone).
 
-**Not covered:** the way to the second box writes a disk in full (libvirt's upload does not keep holes, so the room check counts the
-whole disk); the way back from it keeps holes. The UEFI and TPM files of an original that is deleted stay in libvirt's own folders
-of the first box (no helper operation removes them). The terminal of a moved machine opens from the first box at the machine's
-address on the LAN, as before.
+**Empty parts and speed.** A disk that is mostly empty is not sent in full: runs of zeros of 8 MiB or more are left out, the new volume
+takes only what the disk holds, and the check afterwards still compares the whole file. The job says how far it is, and at what
+speed; the speed is remembered for the estimate of the next move between the two boxes. The room check counts the whole disk, so
+it is on the safe side.
+
+**Not covered:** the UEFI and TPM files of an original that is deleted stay in libvirt's own folders of the first box (no helper
+operation removes them). The terminal of a moved machine opens from the first box at the machine's address on the LAN, as before.
 
 ## Checking the hardware
 
