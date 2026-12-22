@@ -117,6 +117,19 @@ describe.skipIf(skipRealHost)("virtualization stage", () => {
 			expect(verify.out).toContain(
 				"neo is in libvirt (root-equivalent, see spec 4.1)",
 			);
+			// I-A: the watchdog rule is written; in a container AppArmor is the kernel's of the machine it runs on, so it is not
+			// enforced here, and both the installer and verify.sh say so without failing
+			expect(
+				sh(
+					"grep -cxF '  deny /dev/watchdog* rw,' /etc/apparmor.d/local/usr.sbin.libvirtd",
+				).trim(),
+			).toBe("1");
+			expect(r.out + r.err).toMatch(
+				/in a container libvirtd's AppArmor is the host kernel's: the watchdog rule is not enforced here \((apparmor-off|not-enforced|not-confined)\)/,
+			);
+			expect(verify.out).toMatch(
+				/^WARN {2}libvirtd may open a host watchdog that a disk image's header names: /m,
+			);
 		},
 		30 * 60_000,
 	);

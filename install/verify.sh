@@ -34,6 +34,20 @@ check() {
 	if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name" "$fact"; fi
 }
 
+# libvirtd may not open a host watchdog (libvirtd_watchdog_state in lib.sh). A missing rule is a failure of the installer; a host
+# where AppArmor does not confine libvirtd (not installed, off, a container) still works, so that is a warning that says why. verify.sh
+# calls it without arguments (the host's own folders); a test passes two folders of its own.
+# shellcheck disable=SC2120
+libvirtd_watchdog_verify() {
+	local state
+	state="$(libvirtd_watchdog_state "$@")"
+	case "$state" in
+	enforced) pass "libvirtd may not open a host watchdog (AppArmor, enforce mode)" ;;
+	rule-missing) fail "libvirtd may not open a host watchdog" "$(libvirtd_watchdog_why "$state")" ;;
+	*) warn_check "libvirtd may open a host watchdog that a disk image's header names: $(libvirtd_watchdog_why "$state")" ;;
+	esac
+}
+
 # mode_is <path> <octal mode> <owner:group>
 mode_is() {
 	[ "$(stat -c '%a %U:%G' "$1")" = "$2 $3" ]
@@ -379,6 +393,7 @@ verify_worker() {
 	check "neo is in the groups libvirt and libvirt-qemu" "id -nG neo: $(id -nG "$NEO_USER")" worker_neo_groups_have_libvirt
 	check "pool $NEO_POOL_VMS is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_VMS as neo" worker_libvirt_pool_ok "$NEO_POOL_VMS"
 	check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" worker_libvirt_pool_ok "$NEO_POOL_ISO"
+	libvirtd_watchdog_verify
 	if [ -c /dev/kvm ]; then
 		pass "KVM available"
 	elif [ "$(env_get "$NEO_ENV_FILE" NEO_VM_ACCEL)" = tcg ]; then
@@ -582,6 +597,7 @@ pool_ok() {
 }
 check "pool $NEO_POOL_VMS is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_VMS as neo" pool_ok "$NEO_POOL_VMS"
 check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" pool_ok "$NEO_POOL_ISO"
+libvirtd_watchdog_verify
 is_qcow2() {
 	grep -Eq '"format": *"qcow2"' <(qemu-img info --output=json "$1")
 }

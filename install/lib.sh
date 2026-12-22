@@ -992,3 +992,55 @@ libvirtd_deny_watchdog() {
 	printf '%s\n%s\n' "  # neod: no host watchdog (an image header that libvirt probes could name one)" "  $LIBVIRTD_WATCHDOG_RULE" >>"$file"
 	return 0
 }
+
+# Whether the rule above protects this host, as one word (stage 65 warns and verify.sh reports on anything but "enforced"):
+#   no-profile    Debian's AppArmor profile of libvirtd is not installed ($1/usr.sbin.libvirtd)
+#   rule-missing  the profile is there, its local include lacks the rule
+#   disabled      the owner switched the profile off ($1/disable/usr.sbin.libvirtd)
+#   apparmor-off  the kernel runs no AppArmor ($2/profiles is missing: not enabled, or a container on a kernel without it)
+#   not-enforced  AppArmor runs, but no profile of libvirtd is loaded in enforce mode
+#   not-confined  the profile is loaded, but the running libvirtd started before it was (a profile attaches when a program starts)
+#   enforced      the rule is in the profile, the profile is loaded in enforce mode, and a running libvirtd runs under it
+# $1 is /etc/apparmor.d, $2 /sys/kernel/security/apparmor and $3 the AppArmor label file of the running libvirtd ("none": not running)
+# unless given (tests). The loaded policy itself cannot be read back, so "enforced" also needs stage 65's reload after the rule was
+# written (it reloads on every run).
+libvirtd_watchdog_state() {
+	local etc="${1:-/etc/apparmor.d}" sec="${2:-/sys/kernel/security/apparmor}" label="${3:-}" name pid
+	if [ -z "$label" ]; then
+		pid="$(pidof libvirtd 2>/dev/null | cut -d' ' -f1)" || true
+		label=none
+		[ -n "$pid" ] && label="/proc/$pid/attr/current"
+	fi
+	if [ ! -f "$etc/usr.sbin.libvirtd" ]; then
+		echo no-profile
+	elif ! grep -qxF "  $LIBVIRTD_WATCHDOG_RULE" "$etc/local/usr.sbin.libvirtd" 2>/dev/null; then
+		echo rule-missing
+	elif [ -e "$etc/disable/usr.sbin.libvirtd" ]; then
+		echo disabled
+	elif [ ! -r "$sec/profiles" ]; then
+		echo apparmor-off
+	else
+		name="$(sed -n 's/^[[:space:]]*profile[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/p' "$etc/usr.sbin.libvirtd" | head -n1)"
+		name="${name:-libvirtd}"
+		if ! grep -qxF "$name (enforce)" "$sec/profiles"; then
+			echo not-enforced
+		elif [ "$label" != none ] && [ "$(tr -d '\0' <"$label" 2>/dev/null)" != "$name (enforce)" ]; then
+			echo not-confined
+		else
+			echo enforced
+		fi
+	fi
+}
+
+# What a state of libvirtd_watchdog_state means for the owner, in one sentence (the installer's warning and verify.sh's line).
+libvirtd_watchdog_why() {
+	case "$1" in
+	no-profile) echo "libvirtd has no AppArmor profile here (install the package apparmor and run the installer again)" ;;
+	rule-missing) echo "the deny rule is missing from /etc/apparmor.d/local/usr.sbin.libvirtd (run the installer again)" ;;
+	disabled) echo "libvirtd's AppArmor profile is switched off (/etc/apparmor.d/disable/usr.sbin.libvirtd)" ;;
+	apparmor-off) echo "AppArmor is not running on this kernel (apparmor=1 security=apparmor on the kernel command line)" ;;
+	not-enforced) echo "libvirtd's AppArmor profile is not loaded in enforce mode (aa-status; apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd)" ;;
+	not-confined) echo "the running libvirtd started before its AppArmor profile was loaded (systemctl restart libvirtd)" ;;
+	*) echo "$1" ;;
+	esac
+}

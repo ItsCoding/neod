@@ -131,17 +131,36 @@ ensure_pool "$NEO_POOL_VMS" "$NEO_POOL_VMS_DIR"
 ensure_pool "$NEO_POOL_ISO" "$NEO_POOL_ISO_DIR"
 
 # ---- libvirtd opens no host watchdog (see libvirtd_deny_watchdog in lib.sh) ----
-# Only where Debian's AppArmor profile of libvirtd is installed; reloaded when AppArmor runs (a failed reload is said, not fatal:
-# the rule is active from the next boot on). Not in a container (the dev target): its AppArmor is the kernel of the host it runs on.
-if [ -f /etc/apparmor.d/usr.sbin.libvirtd ] && [ -d /etc/apparmor.d/local ]; then
+# The rule goes into the local include of Debian's AppArmor profile of libvirtd, and the profile is reloaded on every run while AppArmor
+# runs (`apparmor_parser -r` is idempotent; a run whose reload failed is not the last chance), unless the owner switched it off. Not in
+# a container (the dev target): its AppArmor is the kernel of the host it runs on. A host where the rule does not hold still installs,
+# with a warning that says why (verify.sh says it again).
+virt_in_container=0
+systemd-detect-virt --container --quiet 2>/dev/null && virt_in_container=1
+if [ -f /etc/apparmor.d/usr.sbin.libvirtd ]; then
+	install -d -m 0755 -o root -g root /etc/apparmor.d/local
 	if libvirtd_deny_watchdog /etc/apparmor.d/local/usr.sbin.libvirtd; then
 		virt_changed=1
 		log "libvirtd may no longer open a host watchdog (AppArmor)"
-		if [ -e /sys/kernel/security/apparmor/profiles ] && command -v apparmor_parser >/dev/null 2>&1 &&
-			! systemd-detect-virt --container --quiet 2>/dev/null; then
-			apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd ||
-				warn "could not reload the AppArmor profile of libvirtd; the watchdog rule is active after the next reboot"
-		fi
+	fi
+	if [ -r /sys/kernel/security/apparmor/profiles ] && [ ! -e /etc/apparmor.d/disable/usr.sbin.libvirtd ] &&
+		[ "$virt_in_container" -eq 0 ] && command -v apparmor_parser >/dev/null 2>&1; then
+		apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd ||
+			warn "could not reload the AppArmor profile of libvirtd; the next run of the installer tries again"
+	fi
+fi
+virt_watchdog="$(libvirtd_watchdog_state)"
+# a libvirtd that started before its profile was loaded runs without it until it starts again (running machines keep running)
+if [ "$virt_watchdog" = not-confined ] && [ "$virt_in_container" -eq 0 ]; then
+	log "restarting libvirtd so that its AppArmor profile applies"
+	systemctl try-restart libvirtd.service
+	virt_watchdog="$(libvirtd_watchdog_state)"
+fi
+if [ "$virt_watchdog" != enforced ]; then
+	if [ "$virt_in_container" -eq 1 ]; then
+		log "in a container libvirtd's AppArmor is the host kernel's: the watchdog rule is not enforced here ($virt_watchdog)"
+	else
+		warn "libvirtd may open a host watchdog that a disk image's header names (a box reset): $(libvirtd_watchdog_why "$virt_watchdog")"
 	fi
 fi
 
