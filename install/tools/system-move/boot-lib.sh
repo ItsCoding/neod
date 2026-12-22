@@ -134,7 +134,7 @@ move_chroot_bootloader() { # newroot
 # What the new disk must have before it may be called bootable (D5): the ESP stub searches /boot's file system, grub.cfg names the new root and not
 # the old one, the shim is there, and the image carries what the mode needs.
 move_boot_checks() { # newroot old_root_uuid
-	local root="$1" old_root="$2" stub cfg img bad=""
+	local root="$1" old_root="$2" stub cfg img list bad=""
 	stub="$root/boot/efi/EFI/debian/grub.cfg"
 	cfg="$root/boot/grub/grub.cfg"
 	if [ ! -f "$stub" ] || ! grep -Fq "$L_BOOT_UUID" "$stub"; then bad="$bad
@@ -151,7 +151,11 @@ move_boot_checks() { # newroot old_root_uuid
 	else
 		# shellcheck disable=SC2012
 		img="$(ls -1 "$root"/boot/initrd.img-* 2>/dev/null | sort -V | tail -n 1 || true)"
-		if [ -z "$img" ] || ! lsinitramfs "$img" 2>/dev/null | grep -q nvme; then bad="$bad
+		# The listing is read in full first, then searched: `lsinitramfs | grep -q` under pipefail would end with SIGPIPE (141) as soon as grep -q
+		# found the first nvme line, and the `!` would report "no nvme driver" for an image that has one.
+		list=""
+		[ -z "$img" ] || list="$(lsinitramfs "$img" 2>/dev/null)" || list=""
+		if [ -z "$list" ] || ! grep -q nvme <<<"$list"; then bad="$bad
   the initramfs of the new root has no nvme driver"; fi
 	fi
 	if [ -n "$bad" ]; then

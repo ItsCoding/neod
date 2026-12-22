@@ -190,6 +190,22 @@ describe("the chroot work (plain)", () => {
 		expect(m.record("state")).toBe("copied");
 	});
 
+	test("an initramfs of thousands of lines with nvme early is not 'no nvme driver' (I5: grep -q + pipefail + SIGPIPE)", () => {
+		ready();
+		m.h.set("lsinitramfs-big", "1");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("superseded");
+	});
+
+	test("an initramfs of thousands of lines without nvme still stops it", () => {
+		ready();
+		m.h.set("lsinitramfs-big", "nonvme");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("no nvme driver");
+	});
+
 	test("a failing grub-install stops it and says the old disk is unchanged", () => {
 		ready();
 		m.h.set("grub-install-rc", "1");
