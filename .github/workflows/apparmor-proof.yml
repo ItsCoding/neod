@@ -1,6 +1,7 @@
 # The AppArmor watchdog proof (review I-A of PR #18): on a Debian 13 VM with AppArmor (KVM on the runner), stage 65's rule keeps
 # libvirtd from opening a host watchdog that a disk image's header names, and without the rule the same pool refresh fires it. See
-# tests/apparmor-proof/run.sh. It runs when stage 65 or the proof changes, and by hand.
+# tests/apparmor-proof/run.sh. It runs when stage 65 or the proof changes, and by hand. Path-filtered, so never make it a required check
+# (a skipped required check blocks a merge). The Debian image is a dated build checked against its pinned SHA-512 (run.sh).
 
 name: AppArmor watchdog proof
 
@@ -28,6 +29,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: KVM and QEMU
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
