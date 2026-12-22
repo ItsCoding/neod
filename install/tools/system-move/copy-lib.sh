@@ -221,9 +221,13 @@ cmd_copy() {
 	move_sync_system 0
 	t2=$SECONDS
 	conv_say "step 5: the manifest of this system, and of the copy (timed)"
-	move_manifest_build "$(mp /)" "$(move_run_dir)/manifest.live.tsv"
+	# Both manifests only time the cut-over's own (nothing reads the live one): a file that changes or vanishes under a running system must not end the
+	# copy. The cut-over builds them again with neod stopped and fails on any difference.
+	move_manifest_build "$(mp /)" "$(move_run_dir)/manifest.live.tsv" ||
+		conv_warn "the manifest of the running system could not be finished (a file changed while it was read): the estimate is less exact; the cut-over reads it again with everything stopped"
 	t3=$SECONDS
-	move_manifest_build "$(move_root_mnt)" /dev/null
+	move_manifest_build "$(move_root_mnt)" /dev/null ||
+		conv_warn "the manifest of the copy could not be finished: the estimate is less exact"
 	t4=$SECONDS
 	pass1=$((t1 - t0))
 	pass1b=$((t2 - t1))

@@ -23,7 +23,7 @@ MOVE_GPT_LINUX=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 MOVE_GPT_ESP=C12A7328-F81F-11D2-BA4B-00A0C93EC93B
 MOVE_MIN_ROOT_MIB=16384
 # what the first rsync leaves out, and what the manifest does not hash (the same list: both sides must agree)
-MOVE_VOLATILE="/var/log /var/tmp /var/lib/neo-move /etc/neo/system-move.json /etc/neo/system-move-superseded /mnt/neo-move /run/neo-move /boot"
+MOVE_VOLATILE="/var/log /var/tmp /var/lib/neo/tmp /var/lib/neo-move /etc/neo/system-move.json /etc/neo/system-move-superseded /mnt/neo-move /run/neo-move /boot"
 MOVE_TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # NEO_MOVE_* variables change sizes and paths: only the tests may set them (NEO_CONV_TESTING=1). Without it a stray one stops the run.

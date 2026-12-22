@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { type Move, moveHost, NEW, OLD, PW } from "./system-move-fixture.js";
@@ -113,6 +113,32 @@ describe("copy, plain", () => {
 			"V\t/swapfile",
 		);
 	});
+
+	test("neod's own temp folder is not hashed: a scanner downloads there while neod runs and its files vanish (QEMU P1)", () => {
+		m = moveHost();
+		m.put("var/lib/neo/tmp/getter1/archive", "half a download\n");
+		m.prepare("plain");
+		const r = copy();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const manifest = m.file("var/lib/neo-move/manifest.live.tsv");
+		expect(manifest).not.toContain("/var/lib/neo/tmp/getter1/archive");
+		expect(manifest).toContain("V\t/var/lib/neo/tmp");
+	});
+
+	test.skipIf(process.getuid?.() === 0)(
+		"a live manifest that cannot be finished warns and does not end the copy (the cut-over reads it again with everything stopped)",
+		() => {
+			m = moveHost();
+			m.put("var/lib/neo/unreadable", "x\n");
+			chmodSync(join(m.h.root, "var/lib/neo/unreadable"), 0o000);
+			m.prepare("plain");
+			const r = copy();
+			chmodSync(join(m.h.root, "var/lib/neo/unreadable"), 0o600);
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			expect(r.stderr).toContain("could not be finished");
+			expect(m.record("state")).toBe("copied");
+		},
+	);
 
 	test("nothing is written to the old disk, and the old root only gets the run folder files", () => {
 		m = moveHost();
