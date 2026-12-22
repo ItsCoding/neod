@@ -45,20 +45,14 @@ async function remoteFixture(): Promise<VmContractFixture> {
 	};
 }
 
-runVmContract(
-	"remote over the agent (mock host)",
-	() => remoteFixture(),
-	[
-		"core",
-		"storage",
-		"hardware",
-		"snapshots",
-		"safety",
-		"stats",
-		"console",
-		"guest",
-		"guest-scripted",
-	],
-	// a write at an offset is the agent's own staged write: box 1 sends whole volumes, and the remote driver refuses an offset
-	{ skip: ["a write at an offset"] },
-);
+runVmContract("remote over the agent (mock host)", () => remoteFixture(), [
+	"core",
+	"storage",
+	"hardware",
+	"snapshots",
+	"safety",
+	"stats",
+	"console",
+	"guest",
+	"guest-scripted",
+]);

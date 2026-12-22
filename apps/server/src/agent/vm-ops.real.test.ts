@@ -1,11 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { PassThrough, Readable } from "node:stream";
-import {
-	auditAgentDomain,
-	createRealVm,
-	qcow2Header,
-	type VmDriver,
-} from "@neo/host";
+import { auditAgentDomain, createRealVm, type VmDriver } from "@neo/host";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import {
 	container,
@@ -178,7 +173,7 @@ describe.skipIf(skipRealHost)("the agent's disk guard on real libvirt", () => {
 			);
 			expect(JSON.parse(info.out)["backing-filename"]).toContain(POOL);
 			const { assertVolumeSelfContained } = await import("@neo/host");
-			await assertVolumeSelfContained(driver, "neo-vms", overlay);
+			await assertVolumeSelfContained(driver, "neo-vms", overlay, "qcow2");
 			// a copy of the overlay is allowed too, and the saved XML of the base machine passes the revert
 			await driver.power(n, "forceOff");
 			await waitState(driver, n, "stopped");
@@ -231,14 +226,15 @@ async function specOf(
 	return minimalSpec(name, await fixture.driver.capabilities(), {});
 }
 
-// N-2 on real libvirt 11: the bytes of box 1 are looked at before they reach a volume. The attack is the one of the review: a hostile
-// header sent first, the stream kept open, and then everything libvirt does with the volume (start, define, a look at the pool).
+// What box 1 writes into a volume, on real libvirt 11 (N-2, C-1, I-1): a machine's disk is not written; a free volume takes the bytes
+// as data, and what is then done with it goes by the format box 1 says it has, never by what the bytes look like (FORMATS in vm-ops.ts).
 describe.skipIf(skipRealHost)(
-	"nothing of box 1 is in a volume before it has been looked at (real libvirt)",
+	"what box 1 writes is data until it is opened with a format (real libvirt)",
 	() => {
 		const SECRET2 = "/var/tmp/ct-n2-secret";
 		const EVIL2 = "/var/tmp/ct-n2-evil.qcow2";
 		const GOOD2 = "/var/tmp/ct-n2-good.qcow2";
+		const EVIL_QED = "/var/tmp/ct-n2-evil.qed";
 		const MIB = 2 ** 20;
 
 		beforeAll(() => {
@@ -247,7 +243,15 @@ describe.skipIf(skipRealHost)(
 		}, 900_000);
 		afterAll(() => {
 			removeContractLeftovers();
-			run(["rm", "-f", SECRET2, EVIL2, GOOD2, "/var/tmp/ct-n2-lock-a"]);
+			run([
+				"rm",
+				"-f",
+				SECRET2,
+				EVIL2,
+				EVIL_QED,
+				GOOD2,
+				"/var/tmp/ct-n2-lock-a",
+			]);
 		});
 
 		/** What `vm.volume.write` does on the box: the handler's stream, with box 1's end of it in the test's hands. */
@@ -304,7 +308,9 @@ describe.skipIf(skipRealHost)(
 			const locks = flockLocks({
 				spawn: dockerSpawn,
 				dir: "/var/tmp/ct-n2-locks",
-				waitMs: 1500,
+				// the write looks at every definition (and the chains of their qcow2 disks) before it answers, each look a `docker exec`
+				// here: the start waits for that
+				waitMs: 30_000,
 			});
 			const handlers = createVmHandlers(driver, locks);
 			const n = "ct-n2-used";
@@ -333,55 +339,109 @@ describe.skipIf(skipRealHost)(
 			}
 		}, 300_000);
 
-		test("a volume nobody has yet: the head is looked at before any byte is written, whatever the stream does", async () => {
-			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
-			const locks = flockLocks({
-				spawn: dockerSpawn,
-				dir: "/var/tmp/ct-n2-locks",
-				waitMs: 500,
-			});
-			const handlers = createVmHandlers(driver, locks);
-			const free = "ct-n2-free.qcow2";
-			try {
-				await driver.createVolume("neo-vms", free, 8 * MIB, "qcow2");
-				const before = head(free);
-				const evil = hostileImage();
-				const write = await openWrite(handlers, free, 3 * MIB);
-				write.input.write(evil);
-				await sleep(1500);
-				// the stream is open and has sent a hostile head: the volume is as it was, and libvirt, asked about it, sees nothing
-				expect(head(free).equals(before)).toBe(true);
-				expect(
-					rootVirsh(["vol-dumpxml", "--pool", "neo-vms", free]).out,
-				).not.toContain("backingStore");
-				// a definition that needs this volume is turned away while it is being written
-				await expect(
-					locks.hold([`neo-vms/${free}`], async () => undefined),
-				).rejects.toMatchObject({ code: "UNAVAILABLE" });
-				// the head is complete (2 MiB are there): looked at, refused, and the volume was never touched
-				write.input.write(Buffer.alloc(2 * MIB));
-				expect(await write.answer()).toMatchObject({
-					failed: { code: "INVALID" },
-				});
-				write.input.end();
-				expect(head(free).equals(before)).toBe(true);
-				expect(
-					rootVirsh(["vol-dumpxml", "--pool", "neo-vms", free]).out,
-				).not.toContain("backingStore");
-			} finally {
-				await driver.deleteVolume("neo-vms", free).catch(() => undefined);
-			}
-		}, 300_000);
+		const qedImage = (): Buffer => {
+			hostileImage();
+			const made = run(
+				[
+					"qemu-img",
+					"create",
+					"-f",
+					"qed",
+					"-b",
+					SECRET2,
+					"-F",
+					"raw",
+					EVIL_QED,
+					"8M",
+				],
+				"neo",
+			);
+			expect(made.status, made.err).toBe(0);
+			return bytesOf(EVIL_QED);
+		};
 
-		test("a clean overlay is written in stages: it lands byte for byte, libvirt follows it to a base of the pool, and a write that is cut off leaves no qcow2 magic", async () => {
+		test.each([
+			["qcow2", () => hostileImage()],
+			["QED", () => qedImage()],
+		])(
+			"a free volume takes a %s head that names another file as data: opened as qcow2 it is refused; copied, converted and grown as raw it follows nothing",
+			async (_what, image) => {
+				const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
+				const handlers = createVmHandlers(driver, memoryLocks());
+				const free = "ct-n2-free.img";
+				const copy = "ct-n2-copy.img";
+				const conv = "ct-n2-conv.img";
+				try {
+					const evil = image();
+					await driver.createVolume("neo-vms", free, 8 * MIB, "raw");
+					const write = await openWrite(handlers, free, evil.length);
+					write.input.write(evil);
+					expect(await write.answer()).toEqual({ done: true });
+					write.input.end();
+					expect(head(free).subarray(0, evil.length).equals(evil)).toBe(true);
+					// said to be qcow2: looked at and refused, nothing is made
+					await expect(
+						handlers["vm.volume.clone"](
+							{ pool: "neo-vms", from: free, to: copy, format: "qcow2" },
+							ctx,
+						),
+					).rejects.toMatchObject({ code: "INVALID" });
+					await expect(
+						handlers["vm.volume.convert"](
+							{
+								from: { pool: "neo-vms", volume: free, format: "qcow2" },
+								to: { pool: "neo-vms", volume: conv, format: "raw" },
+							},
+							ctx,
+						),
+					).rejects.toMatchObject({ code: "INVALID" });
+					// said to be raw: the bytes, and nothing of the file they name
+					await handlers["vm.volume.clone"](
+						{ pool: "neo-vms", from: free, to: copy, format: "raw" },
+						ctx,
+					);
+					await handlers["vm.volume.convert"](
+						{
+							from: { pool: "neo-vms", volume: free, format: "raw" },
+							to: { pool: "neo-vms", volume: conv, format: "raw" },
+						},
+						ctx,
+					);
+					for (const made of [copy, conv]) {
+						const bytes = head(made);
+						expect(bytes.subarray(0, evil.length).equals(evil), made).toBe(
+							true,
+						);
+						expect(bytes.includes("secret-of-box-2"), made).toBe(false);
+					}
+					await handlers["vm.volume.resize"](
+						{
+							pool: "neo-vms",
+							name: free,
+							capacityBytes: 16 * MIB,
+							format: "raw",
+						},
+						ctx,
+					);
+					expect(head(free).length).toBe(16 * MIB);
+					expect(head(free).subarray(0, evil.length).equals(evil)).toBe(true);
+					expect(bytesOf(SECRET2).toString()).toBe("secret-of-box-2\n");
+				} finally {
+					for (const v of [free, copy, conv])
+						await driver.deleteVolume("neo-vms", v).catch(() => undefined);
+				}
+			},
+			300_000,
+		);
+
+		test("a clean overlay box 1 writes lands byte for byte, and opened as qcow2 it leads to a base of the pool", async () => {
 			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
 			const handlers = createVmHandlers(driver, memoryLocks());
 			const base = "ct-n2-base.qcow2";
-			const next = "ct-n2-next.img";
+			const next = "ct-n2-next.qcow2";
 			try {
 				await driver.createVolume("neo-vms", base, 8 * MIB, "qcow2");
-				// a raw volume that held box 1's earlier upload: the name of another file where the overlay's backing name will be
-				await driver.createVolume("neo-vms", next, 8 * MIB, "raw");
+				await driver.createVolume("neo-vms", next, 8 * MIB, "qcow2");
 				const made = run(
 					[
 						"qemu-img",
@@ -399,37 +459,17 @@ describe.skipIf(skipRealHost)(
 				);
 				expect(made.status, made.err).toBe(0);
 				const good = bytesOf(GOOD2);
-				const at = Number(good.readBigUInt64BE(8));
-				const dirty = Buffer.alloc(good.length);
-				Buffer.from("/etc/hostname").copy(dirty, at);
-				await driver.writeVolume(
-					"neo-vms",
-					next,
-					dirty.length,
-					Readable.from([dirty]),
-				);
-
 				const write = await openWrite(handlers, next, good.length);
 				write.input.write(good);
 				expect(await write.answer()).toEqual({ done: true });
 				write.input.end();
 				expect(head(next).subarray(0, good.length).equals(good)).toBe(true);
+				const { assertVolumeSelfContained } = await import("@neo/host");
+				expect(
+					await assertVolumeSelfContained(driver, "neo-vms", next, "qcow2"),
+				).toEqual([next, base]);
 				const dump = rootVirsh(["vol-dumpxml", "--pool", "neo-vms", next]).out;
 				expect(dump).toContain(`<path>${POOL}/${base}</path>`);
-
-				// cut off after the head: the file does not say qcow2 and the volume can be written again
-				const big = qcow2Header({ length: 3 * MIB });
-				const cut = await openWrite(handlers, next, big.length);
-				cut.input.write(big.subarray(0, 2 * MIB + 5000));
-				cut.input.end();
-				expect(await cut.answer()).toMatchObject({
-					failed: { code: "UNAVAILABLE" },
-				});
-				expect(head(next).readUInt32BE(0)).toBe(0);
-				const again = await openWrite(handlers, next, good.length);
-				again.input.write(good);
-				expect(await again.answer()).toEqual({ done: true });
-				expect(head(next).readUInt32BE(0)).toBe(0x514649fb);
 			} finally {
 				await driver.deleteVolume("neo-vms", next).catch(() => undefined);
 				await driver.deleteVolume("neo-vms", base).catch(() => undefined);
@@ -476,7 +516,7 @@ describe.skipIf(skipRealHost)(
 		}, 120_000);
 
 		// m-d: a guest that wrote something that looks like a qcow2 header into its own raw disk
-		test("a raw disk that holds a qcow2-looking header with a backing file: the machine is redefined, reverted and started, and libvirt follows nothing", async () => {
+		test("a raw disk that holds a qcow2-looking header with a backing file: the machine is redefined, reverted, grown and started, and libvirt follows nothing", async () => {
 			const fixture = await realFixture();
 			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
 			const handlers = createVmHandlers(driver, memoryLocks());
@@ -506,12 +546,22 @@ describe.skipIf(skipRealHost)(
 				expect((reverted as { code?: string } | null)?.code).not.toBe(
 					"INVALID",
 				);
+				// the stopped disk grows as raw (I-1: qemu-img would have taken it for the image it looks like)
+				const size = (await driver.get(n))?.disks[0]?.capacityBytes ?? 0;
+				await handlers["vm.disk.expand"](
+					{ name: n, target: "vda", newBytes: size + 16 * MIB },
+					ctx,
+				);
+				expect((await driver.get(n))?.disks[0]?.capacityBytes).toBe(
+					size + 16 * MIB,
+				);
+				expect(bytesOf(SECRET2).toString()).toBe("secret-of-box-2\n");
 				await handlers["vm.power"]({ name: n, action: "start" }, ctx);
 				await waitState(driver, n, "running");
 				const running = rootVirsh(["dumpxml", n]).out;
 				// opened as raw: no chain, the secret is not in it
 				expect(running).not.toContain(SECRET2);
-				// libvirt would decide by the look of the file for a copy: that stays refused
+				// a disk a machine has is not copied as a free volume (its guest may be writing it)
 				await expect(
 					handlers["vm.volume.clone"](
 						{
@@ -522,7 +572,7 @@ describe.skipIf(skipRealHost)(
 						},
 						ctx,
 					),
-				).rejects.toMatchObject({ code: "INVALID" });
+				).rejects.toMatchObject({ code: "CONFLICT" });
 			} finally {
 				rootVirsh(["destroy", n]);
 				removeContractLeftovers();

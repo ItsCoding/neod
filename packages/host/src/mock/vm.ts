@@ -31,6 +31,7 @@ import {
 	type SnapshotSupport,
 } from "@neo/shared";
 import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
+import { qcow2Header } from "../libvirt/qcow2-fixture.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
 	DomainSpec,
@@ -1240,7 +1241,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				v.format === "raw"
 					? v.capacityBytes
 					: (v.data?.length ?? Math.min(v.capacityBytes, QCOW2_HEADER_BYTES));
-			const data = v.data;
+			// a qcow2 volume that nobody wrote into starts with the header libvirt made for it
+			const data =
+				v.data ??
+				(v.format === "qcow2"
+					? qcow2Header({ sizeBytes: v.capacityBytes })
+					: undefined);
 			const chunk = 1024 * 1024;
 			async function* chunks(): AsyncGenerator<Buffer> {
 				for (let at = 0; at < bytes; at += chunk) {
@@ -1266,10 +1272,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const v = volumeOf(pool, name);
 			if (!Number.isSafeInteger(bytes) || bytes < 0)
 				throw invalid("the byte count must be a whole number");
-			const offset = opts?.offset ?? 0;
-			if (!Number.isSafeInteger(offset) || offset < 0)
-				throw invalid("the offset must be a whole number");
-			if (v.format === "raw" && offset + bytes > v.capacityBytes)
+			if (v.format === "raw" && bytes > v.capacityBytes)
 				throw invalid("the data is larger than the volume");
 			let got = 0;
 			const stop = () => source.destroy(opts?.signal?.reason);
@@ -1284,7 +1287,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					// like a file: every chunk lands where it belongs as it arrives, and every other byte stays as it was (nothing
 					// is cut off at the end)
 					const old = v.data ?? Buffer.alloc(0);
-					const at = offset + got;
+					const at = got;
 					const merged = Buffer.alloc(Math.max(old.length, at + buf.length));
 					old.copy(merged);
 					buf.copy(merged, at);

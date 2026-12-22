@@ -1042,9 +1042,7 @@ export function runVmContract(
 						expect((await collect(back.stream)).equals(whole)).toBe(true);
 					});
 
-					// The agent writes the start of an image last (see agent/safe-write.ts): a write puts bytes where it is told to and leaves every
-					// other byte as it was, whether it starts at the beginning of the file or later, and never cuts the file short.
-					test("a write at an offset changes those bytes only, and a short write at the start does not cut the rest off", async () => {
+					test("a short write at the start does not cut the rest of the file off", async () => {
 						const v = await rawVolume(MIB);
 						const base = randomBytes(64);
 						await driver.writeVolume(
@@ -1056,49 +1054,16 @@ export function runVmContract(
 						await driver.writeVolume(
 							"neo-vms",
 							v,
-							8,
-							Readable.from([Buffer.alloc(8, 7)]),
-							{
-								offset: 20,
-							},
-						);
-						await driver.writeVolume(
-							"neo-vms",
-							v,
-							4,
-							Readable.from([Buffer.alloc(4, 9)]),
-							{
-								offset: 0,
-							},
-						);
-						await driver.writeVolume(
-							"neo-vms",
-							v,
 							2,
 							Readable.from([Buffer.alloc(2, 5)]),
 						);
 						const expected = Buffer.from(base);
-						Buffer.alloc(8, 7).copy(expected, 20);
-						Buffer.alloc(4, 9).copy(expected, 0);
 						Buffer.alloc(2, 5).copy(expected, 0);
 						const read = await driver.readVolume("neo-vms", v);
 						const whole = await collect(read.stream);
 						expect(read.bytes).toBe(MIB);
 						expect(whole.subarray(0, 64).equals(expected)).toBe(true);
 						expect(whole.subarray(64).every((b) => b === 0)).toBe(true);
-					});
-
-					test("a write that would reach past the end of a raw volume from its offset is refused", async () => {
-						const v = await rawVolume(MIB);
-						await expect(
-							driver.writeVolume(
-								"neo-vms",
-								v,
-								16,
-								Readable.from([Buffer.alloc(16, 1)]),
-								{ offset: MIB - 8 },
-							),
-						).rejects.toBeInstanceOf(Error);
 					});
 
 					// A guest writes the first bytes of its raw disk. Whatever they look like, the disk stays raw: the caller's word decides.

@@ -4,17 +4,27 @@ import { type SpawnStream, spawnStream } from "@neo/host";
 import { NeoError } from "@neo/shared";
 
 // One writer at a time for a volume of this box, across every agent process on it (box 1 may hold several sessions, and a job has its
-// own). The write of a volume (`safe-write.ts`), everything that opens a volume as a disk (define, start, copy, resize, snapshot) and
-// the check of what a machine uses hold the volume's lock, so a check and the use that follows it are not split by another session's
-// write.
+// own). The write of a volume (`safe-write.ts`), everything that opens a volume as a disk (define, start, copy, resize, snapshot; the
+// bases of a qcow2 chain too, as the look finds them) and the check of what a machine uses hold the volume's lock, so a check and the
+// use that follows it are not split by another session's write.
 //
 // The real lock is `flock(1)` on a file in the temporary directory, held by a child process that sits on the agent's pipe: the kernel
 // drops it when the child ends, and the child ends when the pipe closes, whatever happens to the agent (a SIGKILL included). No
 // lock file is ever stale; the files themselves are empty and left in place.
 
+/** Takes more locks while a `hold` runs (the bases of a chain, found as it is followed); they are let go with the others. */
+export type MoreLocks = (keys: readonly string[]) => Promise<void>;
+
 export interface VolumeLocks {
-	/** Runs `work` while this process holds every volume (`<pool>/<name>`) of `keys`; UNAVAILABLE when one stays busy for `waitMs`. */
-	hold<T>(keys: readonly string[], work: () => Promise<T>): Promise<T>;
+	/**
+	 * Runs `work` while this process holds every volume (`<pool>/<name>`) of `keys`; UNAVAILABLE when one stays busy for `waitMs`.
+	 * `work` may take more with `more`. Those come out of the one order of `keys`, so two operations can wait for each other's: then
+	 * one of them gives up after `waitMs` (UNAVAILABLE) and lets its locks go; nothing waits for ever.
+	 */
+	hold<T>(
+		keys: readonly string[],
+		work: (more: MoreLocks) => Promise<T>,
+	): Promise<T>;
 }
 
 export const BUSY_TEXT =
@@ -32,16 +42,18 @@ function locksOf(
 ): VolumeLocks {
 	return {
 		async hold(keys, work) {
-			// one order for everybody: two operations that need the same two volumes cannot wait for each other
-			const ordered = [...new Set(keys)].sort();
 			const releases: Array<() => Promise<void>> = [];
-			try {
-				for (const key of ordered) {
+			const held = new Set<string>();
+			const take = async (list: readonly string[]): Promise<void> => {
+				// one order for everybody: two operations that need the same two volumes cannot wait for each other
+				for (const key of [...new Set(list)].sort()) {
+					if (held.has(key)) continue;
 					const until = Date.now() + waitMs;
 					for (;;) {
 						const release = await tryLock(key);
 						if (release) {
 							releases.push(release);
+							held.add(key);
 							break;
 						}
 						if (Date.now() >= until)
@@ -49,7 +61,10 @@ function locksOf(
 						await wait(pollMs);
 					}
 				}
-				return await work();
+			};
+			try {
+				await take(keys);
+				return await work(take);
 			} finally {
 				for (const release of releases.reverse())
 					await release().catch(() => {});

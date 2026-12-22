@@ -1,7 +1,5 @@
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough } from "node:stream";
 import {
-	assertHeadSelfContained,
-	assertVolumeSelfContained,
 	buildDomainXml,
 	createMockVm,
 	type DomainSpec,
@@ -16,9 +14,11 @@ import { createAgentOps } from "./ops.js";
 import { runAgentSession } from "./session.js";
 import { memoryLocks, type VolumeLocks } from "./volume-locks.js";
 
-// N-1: the volumes of a box are written by box 1, which may have been taken over. A qcow2 header names other files (a backing file, a
-// data file); libvirt runs as root and opens them for a disk whose definition does not say otherwise. Every way a disk gets
-// defined, and every copy of one, looks at the header first. A snapshot overlay whose base is in the pool keeps working.
+// N-1, C-1: the volumes of a box are written by box 1, which may have been taken over, and a raw disk by its guest. An image header names
+// other files (a backing file, a data file, extents); libvirt runs as root and opens them for a disk whose definition does not say
+// otherwise, and its volume operations decide the format by the content. So the format is always the one declared (FORMATS in
+// vm-ops.ts): what is said to be qcow2 is looked at right before it is opened, what is said to be raw never. A snapshot overlay whose
+// base is in the pool keeps working, and so does a raw disk whatever its guest wrote into it.
 
 const hello: AgentHello = {
 	v: 1,
@@ -166,12 +166,16 @@ async function box(
 			await base.revertSafetySnapshot(n, id, xml);
 		},
 		cloneVolume: async (...args: Parameters<VmDriver["cloneVolume"]>) => {
-			calls.push("clone");
+			calls.push(`clone ${args[3]}`);
 			await base.cloneVolume(...args);
 		},
 		convertVolume: async (...args: Parameters<VmDriver["convertVolume"]>) => {
-			calls.push("convert");
+			calls.push(`convert ${args[0].format}`);
 			await base.convertVolume(...args);
+		},
+		resizeVolume: async (...args: Parameters<VmDriver["resizeVolume"]>) => {
+			calls.push(`resize ${args[3]}`);
+			await base.resizeVolume(...args);
 		},
 	} as unknown as VmDriver;
 	return { vm, calls, base };
@@ -227,31 +231,37 @@ describe("a crafted image header never reaches libvirt", () => {
 		});
 	}
 
-	test("a volume sent with such a header is refused before a byte of it is written, and keeps what it held", async () => {
-		const states: Buffer[] = [];
-		const vm = createMockVm({
-			onVolumeWrite: (_pool, name, data) => {
-				if (name === "w.qcow2") states.push(Buffer.from(data));
-			},
-		});
-		await vm.createVolume("neo-vms", "w.qcow2", 1 << 20, "qcow2");
+	// The write is not where the header is judged any more: what lands is data until something opens it with a format (a restore of a
+	// raw disk whose guest wrote such a header must come through). Opened as qcow2 it is refused; as raw it is data.
+	test("a volume sent with such a header is written as data; opened as qcow2 it is refused, as raw it is not looked at", async () => {
+		const { vm, calls } = await box(qcow2Header({}));
+		await vm.createVolume("neo-vms", "w.img", 1 << 20, "raw");
 		const s = start(vm);
 		await s.next();
 		s.send({
 			kind: "stream",
 			op: "vm.volume.write",
-			args: { pool: "neo-vms", name: "w.qcow2", bytes: outside.length },
+			args: { pool: "neo-vms", name: "w.img", bytes: outside.length },
 		});
 		expect(await s.next()).toEqual({ ok: true, result: null });
 		s.input.write(outside);
-		const line = await s.next();
+		expect(await s.next()).toEqual({ done: true });
 		s.input.end();
-		expect(line).toMatchObject({ failed: { code: "INVALID" } });
-		// nothing of it was ever in the volume (the old way wrote it, looked, and removed the volume again)
-		expect(states).toEqual([]);
-		expect((await vm.volumes("neo-vms")).map((v) => v.name)).toContain(
-			"w.qcow2",
-		);
+		const onIt = (format: "qcow2" | "raw") =>
+			buildDomainXml({
+				...spec,
+				disks: [{ ...spec.disks[0], volume: "w.img", format }] as never,
+			});
+		const asQcow2 = await ask(vm, "vm.definexml", {
+			xml: onIt("qcow2"),
+			mode: "create",
+		});
+		expect((asQcow2.error as { code: string }).code).toBe("INVALID");
+		expect(calls).toEqual([]);
+		expect(
+			(await ask(vm, "vm.definexml", { xml: onIt("raw"), mode: "create" })).ok,
+		).toBe(true);
+		expect(calls).toEqual(["defineXml create"]);
 	});
 
 	test("a disk that is not qcow2 or raw (a vmdk descriptor names extents) is refused by the audit", async () => {
@@ -265,10 +275,16 @@ describe("a crafted image header never reaches libvirt", () => {
 });
 
 describe("what keeps working", () => {
-	test("a plain image and a snapshot overlay on a base of the pool are defined and copied", async () => {
+	test("a plain image and a snapshot overlay on a base of the pool are defined, and a free overlay is copied", async () => {
 		const { vm, calls } = await box(
 			qcow2Header({ backing: `${POOL}/base.qcow2`, backingFormat: "qcow2" }),
-			{ "base.qcow2": qcow2Header({}) },
+			{
+				"base.qcow2": qcow2Header({}),
+				"spare.qcow2": qcow2Header({
+					backing: `${POOL}/base.qcow2`,
+					backingFormat: "qcow2",
+				}),
+			},
 		);
 		expect(
 			(await ask(vm, "vm.definexml", { xml: good, mode: "create" })).ok,
@@ -277,13 +293,13 @@ describe("what keeps working", () => {
 			(
 				await call(vm, "vm.volume.clone", {
 					pool: "neo-vms",
-					from: "dev-box-disk0.qcow2",
+					from: "spare.qcow2",
 					to: "copy.qcow2",
 					format: "qcow2",
 				})
 			).ok,
 		).toBe(true);
-		expect(calls).toEqual(["defineXml create", "clone"]);
+		expect(calls).toEqual(["defineXml create", "clone qcow2"]);
 	});
 
 	test("a good volume is written", async () => {
@@ -341,72 +357,35 @@ describe("the bridge of an adapter is one the box has", () => {
 	});
 });
 
-// N-2: the first look at a header used to come after the bytes were in the volume, and box 1 decides how long they stay there. Now no
-// byte of a volume write is in the volume before the head has been looked at, a volume that a machine has is not written, and what
-// opens a disk looks again. Every state a volume passes through is recorded here and has to be one the guard accepts.
-describe("nothing of box 1 is in a volume before it has been looked at (N-2)", () => {
+// C-1, I-1: content never decides a format. Whatever box 1 or a guest wrote into a volume, an operation on it goes by the format it is
+// said to have; what is said to be qcow2 must be a clean qcow2 image, what is said to be raw is copied, converted and resized as raw.
+describe("the declared format decides, never the content (C-1, I-1)", () => {
 	const MIB = 1 << 20;
 	const hostile = qcow2Header({
 		backing: "/etc/hostname",
 		backingFormat: "raw",
 	});
-
-	/** A mock box that records every state of every volume (what the file holds after each chunk). */
-	async function recorded(header: Buffer, extra: Record<string, Buffer> = {}) {
-		const states: Array<{ name: string; data: Buffer }> = [];
-		let on = false;
-		const made = await box(header, extra, {
-			onVolumeWrite: (_pool, name, data) => {
-				if (on) states.push({ name, data: Buffer.from(data) });
-			},
-		});
-		on = true;
-		return { ...made, states };
-	}
-
-	/** The guard's verdict on every recorded state: the names of the volumes that held something it would refuse. */
-	async function refused(
-		vm: VmDriver,
-		states: Array<{ name: string; data: Buffer }>,
-	): Promise<string[]> {
-		const bad: string[] = [];
-		for (const { name, data } of states)
-			await assertHeadSelfContained(
-				vm,
-				"neo-vms",
-				name,
-				data.subarray(0, 2 * MIB),
-			).catch(() => bad.push(name));
-		return bad;
-	}
-
-	/** Splits what a write carries into small chunks, as virsh's reads do: the states in between are real ones. */
-	const chunked = (vm: VmDriver, size = 100): VmDriver =>
-		({
-			...vm,
-			writeVolume: (
-				pool: "neo-vms" | "neo-iso",
-				name: string,
-				bytes: number,
-				source: Readable,
-				opts?: { signal?: AbortSignal; offset?: number },
-			) =>
-				vm.writeVolume(
-					pool,
-					name,
-					bytes,
-					Readable.from(
-						(async function* () {
-							for await (const part of source) {
-								const buf = part as Buffer;
-								for (let at = 0; at < buf.length; at += size)
-									yield buf.subarray(at, at + size);
-							}
-						})(),
-					),
-					opts,
-				),
-		}) as unknown as VmDriver;
+	const HEADS: Record<string, Buffer> = {
+		"a qcow2 header naming another file": hostile,
+		"a qcow2 header with a data file": dataFile,
+		"a QED header": Buffer.concat([
+			Buffer.from("QED\0", "latin1"),
+			Buffer.alloc(124),
+		]),
+		"a VMDK header": Buffer.concat([
+			Buffer.from("KDMV", "latin1"),
+			Buffer.alloc(124),
+		]),
+		"a COW header": Buffer.concat([
+			Buffer.from("OOOM\0\0\0\x02/etc/hostname", "latin1"),
+			Buffer.alloc(1100),
+		]),
+		"a qcow version 1 header": (() => {
+			const head = qcow2Header({});
+			head.writeUInt32BE(1, 4);
+			return head;
+		})(),
+	};
 
 	async function openWrite(
 		vm: VmDriver,
@@ -424,191 +403,299 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 		return { s, first: await s.next() };
 	}
 
-	test("a volume that a machine has is not written: a hostile head sent and the stream kept open changes nothing, and the start sees a clean disk", async () => {
-		const { vm, base, states } = await recorded(qcow2Header({}));
+	async function write(vm: VmDriver, name: string, data: Buffer) {
+		const w = await openWrite(vm, name, data.length);
+		w.s.input.write(data);
+		const answer = await w.s.next();
+		w.s.input.end();
+		return answer;
+	}
+
+	const until = async (done: () => boolean) => {
+		for (let i = 0; i < 200 && !done(); i++)
+			await new Promise((ok) => setTimeout(ok, 5));
+		expect(done()).toBe(true);
+	};
+
+	test.each(Object.keys(HEADS))(
+		"a free volume that holds %s: written as data, copied, converted and grown as raw; refused as qcow2, the driver not asked",
+		async (what) => {
+			const { vm, calls } = await box(qcow2Header({}));
+			await vm.createVolume("neo-vms", "free.img", MIB, "raw");
+			expect(await write(vm, "free.img", HEADS[what] as Buffer)).toEqual({
+				done: true,
+			});
+			for (const [op, args] of [
+				[
+					"vm.volume.clone",
+					{ pool: "neo-vms", from: "free.img", to: "a.qcow2", format: "qcow2" },
+				],
+				[
+					"vm.volume.convert",
+					{
+						from: { pool: "neo-vms", volume: "free.img", format: "qcow2" },
+						to: { pool: "neo-vms", volume: "b.img", format: "raw" },
+					},
+				],
+			] as const) {
+				const reply = await call(vm, op, args);
+				expect((reply.error as { code: string }).code, op).toBe("INVALID");
+			}
+			const resize = await ask(vm, "vm.volume.resize", {
+				pool: "neo-vms",
+				name: "free.img",
+				capacityBytes: 2 * MIB,
+				format: "qcow2",
+			});
+			expect((resize.error as { code: string }).code).toBe("INVALID");
+			expect(calls).toEqual([]);
+			// as raw: the driver is asked, with raw (and the mock, like the real driver, handles such a volume as bytes)
+			expect(
+				(
+					await call(vm, "vm.volume.clone", {
+						pool: "neo-vms",
+						from: "free.img",
+						to: "copy.img",
+						format: "raw",
+					})
+				).ok,
+			).toBe(true);
+			expect(
+				(
+					await call(vm, "vm.volume.convert", {
+						from: { pool: "neo-vms", volume: "free.img", format: "raw" },
+						to: { pool: "neo-vms", volume: "conv.img", format: "raw" },
+					})
+				).ok,
+			).toBe(true);
+			expect(
+				(
+					await ask(vm, "vm.volume.resize", {
+						pool: "neo-vms",
+						name: "free.img",
+						capacityBytes: 2 * MIB,
+						format: "raw",
+					})
+				).ok,
+			).toBe(true);
+			expect(calls).toEqual(["clone raw", "convert raw", "resize raw"]);
+		},
+	);
+
+	test("a disk of a machine that is not stopped is not copied or resized here (CONFLICT); a stopped machine's disk is, as box 1 says", async () => {
+		const { vm, base, calls } = await box(qcow2Header({}));
 		await base.define(spec);
-		const seen: string[] = [];
-		const guarded = {
-			...vm,
-			// what libvirt would find when it opens the disk
-			power: async (name: string, action: "start") => {
-				await assertVolumeSelfContained(base, "neo-vms", "dev-box-disk0.qcow2");
-				seen.push(`${name} ${action}`);
-				await base.power(name, action);
-			},
-		} as unknown as VmDriver;
-		const { s, first } = await openWrite(
-			guarded,
-			"dev-box-disk0.qcow2",
-			3 * MIB,
-		);
-		expect(first).toEqual({ ok: true, result: null });
-		s.input.write(hostile);
-		// the stream stays open; the machine is started meanwhile
-		const started = await ask(guarded, "vm.power", {
-			name: "dev-box",
-			action: "start",
+		await base.power("dev-box", "start");
+		const clone = {
+			pool: "neo-vms",
+			from: "dev-box-disk0.qcow2",
+			to: "copy.qcow2",
+			format: "qcow2",
+		};
+		expect(
+			((await call(vm, "vm.volume.clone", clone)).error as { code: string })
+				.code,
+		).toBe("CONFLICT");
+		const resize = await ask(vm, "vm.volume.resize", {
+			pool: "neo-vms",
+			name: "dev-box-disk0.qcow2",
+			capacityBytes: 4 * MIB,
+			format: "qcow2",
 		});
-		expect(started.ok).toBe(true);
-		expect(seen).toEqual(["dev-box start"]);
-		expect(await s.next()).toMatchObject({ failed: { code: "CONFLICT" } });
-		s.input.end();
-		expect(states).toEqual([]);
-		expect(await refused(base, states)).toEqual([]);
+		expect((resize.error as { code: string }).code).toBe("CONFLICT");
+		expect(calls).toEqual([]);
+		await base.power("dev-box", "forceOff");
+		expect((await call(vm, "vm.volume.clone", clone)).ok).toBe(true);
+		expect(calls).toEqual(["clone qcow2"]);
 	});
 
-	test("a volume nobody has yet: the head is held back, a stalled stream writes nothing, and a definition that needs the volume waits for the write", async () => {
-		const { vm, base, states } = await recorded(qcow2Header({}), {
-			"free.qcow2": qcow2Header({}),
+	// a stopped machine's raw disk, written by its guest: copied as raw, never taken for the image it looks like
+	test("a stopped machine's raw disk that holds a qcow2 header is copied as raw; said to be qcow2 it is refused", async () => {
+		const { vm, base, calls } = await box(hostile);
+		await base.define({
+			...spec,
+			disks: spec.disks.map((d) => ({ ...d, format: "raw" as const })),
 		});
-		const locks = memoryLocks({ waitMs: 150, pollMs: 10 });
-		const { s, first } = await openWrite(vm, "free.qcow2", 3 * MIB, locks);
-		expect(first).toEqual({ ok: true, result: null });
-		s.input.write(hostile);
-		// the agent is waiting for the rest of the head: nothing has gone into the volume
-		await new Promise((done) => setTimeout(done, 100));
-		expect(states).toEqual([]);
-		// somebody defines a machine on that volume now: it does not get to look at (or open) a volume that is being written
-		const xml = buildDomainXml({
+		const clone = (format: string) =>
+			call(vm, "vm.volume.clone", {
+				pool: "neo-vms",
+				from: "dev-box-disk0.qcow2",
+				to: "copy.img",
+				format,
+			});
+		expect(((await clone("qcow2")).error as { code: string }).code).toBe(
+			"INVALID",
+		);
+		expect((await clone("raw")).ok).toBe(true);
+		expect(calls).toEqual(["clone raw"]);
+	});
+
+	const second = (disk: string, format: "qcow2" | "raw") =>
+		buildDomainXml({
 			...spec,
 			name: "second",
 			uuid: "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a71",
 			nics: [{ ...spec.nics[0], mac: "52:54:00:12:34:57" }] as never,
-			disks: [{ ...spec.disks[0], volume: "free.qcow2" }] as never,
+			disks: [{ ...spec.disks[0], volume: disk, format }] as never,
 		});
-		const busy = await ask(vm, "vm.definexml", { xml, mode: "create" }, locks);
-		expect(busy.ok).toBe(false);
-		expect((busy.error as { code: string }).code).toBe("UNAVAILABLE");
-		expect(states).toEqual([]);
-		// the stream ends (or 2 MiB arrive): the head is looked at and refused, and still nothing was written
-		s.input.write(Buffer.alloc(2 * MIB));
-		expect(await s.next()).toMatchObject({ failed: { code: "INVALID" } });
-		s.input.end();
-		expect(states).toEqual([]);
-		expect(await refused(base, states)).toEqual([]);
-	});
 
-	test("a clean image is written without the volume ever showing a header that was not looked at, whatever the volume held before", async () => {
-		const clean = qcow2Header({
-			backing: `${POOL}/base.qcow2`,
+	// a guest writes its raw disk: if that disk were also read as a qcow2 header by another machine, the guest would decide what it names
+	test("a raw disk of one machine is never opened as qcow2 by another, in either order; as a raw base it may be", async () => {
+		const overQcow2 = qcow2Header({
+			backing: `${POOL}/dev-box-disk0.qcow2`,
 			backingFormat: "qcow2",
 		});
-		const { vm, base, states } = await recorded(qcow2Header({}), {
-			"base.qcow2": qcow2Header({}),
+		const overRaw = qcow2Header({
+			backing: `${POOL}/dev-box-disk0.qcow2`,
+			backingFormat: "raw",
 		});
-		// what was in the volume before: a raw image that holds a name of another file where the new header keeps its backing name
-		await base.createVolume("neo-vms", "next.qcow2", 1 << 20, "raw");
-		const before = Buffer.alloc(clean.length);
-		Buffer.from("/etc/hostname").copy(before, Number(clean.readBigUInt64BE(8)));
-		await base.writeVolume(
-			"neo-vms",
-			"next.qcow2",
-			before.length,
-			Readable.from([before]),
-		);
-		states.length = 0;
-		// the control: written in place in small pieces, the same bytes DO pass through a state that the guard refuses
-		await base.createVolume("neo-vms", "naive.qcow2", 1 << 20, "raw");
-		await base.writeVolume(
-			"neo-vms",
-			"naive.qcow2",
-			before.length,
-			Readable.from([before]),
-		);
-		states.length = 0;
-		await chunked(base).writeVolume(
-			"neo-vms",
-			"naive.qcow2",
-			clean.length,
-			Readable.from([clean]),
-		);
-		expect(await refused(base, states)).toContain("naive.qcow2");
-		states.length = 0;
-		// the agent's way
-		const { s, first } = await openWrite(
-			chunked(vm),
-			"next.qcow2",
-			clean.length,
-		);
-		expect(first).toEqual({ ok: true, result: null });
-		s.input.write(clean);
-		expect(await s.next()).toEqual({ done: true });
-		s.input.end();
-		expect(states.length).toBeGreaterThan(2);
-		expect(await refused(base, states)).toEqual([]);
-		// the magic number was zero until the last piece
-		expect(states.slice(0, -1).every((x) => x.data.readUInt32BE(0) === 0)).toBe(
-			true,
-		);
-		const now = await base.readVolume("neo-vms", "next.qcow2");
-		const chunks: Buffer[] = [];
-		for await (const c of now.stream) chunks.push(c as Buffer);
-		expect(Buffer.concat(chunks).subarray(0, clean.length).equals(clean)).toBe(
-			true,
-		);
+		// first the raw disk, then a chain that would read it as qcow2
+		const one = await box(qcow2Header({}), {
+			"over.qcow2": overQcow2,
+			"onraw.qcow2": overRaw,
+		});
+		await one.base.define({
+			...spec,
+			disks: spec.disks.map((d) => ({ ...d, format: "raw" as const })),
+		});
+		const refused = await ask(one.vm, "vm.definexml", {
+			xml: second("over.qcow2", "qcow2"),
+			mode: "create",
+		});
+		expect((refused.error as { code: string }).code).toBe("INVALID");
+		expect(
+			(
+				await ask(one.vm, "vm.definexml", {
+					xml: second("onraw.qcow2", "qcow2"),
+					mode: "create",
+				})
+			).ok,
+		).toBe(true);
+		// first the chain, then the raw disk
+		const two = await box(qcow2Header({}), { "over.qcow2": overQcow2 });
+		await two.base.defineXml(second("over.qcow2", "qcow2"), "create");
+		const raw = await ask(two.vm, "vm.definexml", {
+			xml: buildDomainXml({
+				...spec,
+				disks: spec.disks.map((d) => ({ ...d, format: "raw" as const })),
+			}),
+			mode: "create",
+		});
+		expect((raw.error as { code: string }).code).toBe("INVALID");
+		expect(two.calls).toEqual([]);
 	});
 
-	test("a write that is cut off after the head leaves a volume that does not look like qcow2, and can be written again", async () => {
-		const clean = qcow2Header({ length: 3 * MIB });
-		const { vm, base, states } = await recorded(qcow2Header({}), {
-			"cut.qcow2": qcow2Header({}),
-		});
-		const { s, first } = await openWrite(vm, "cut.qcow2", clean.length);
-		expect(first).toEqual({ ok: true, result: null });
-		s.input.write(clean.subarray(0, 2 * MIB + 5000));
-		s.input.end();
-		expect(await s.next()).toMatchObject({ failed: { code: "UNAVAILABLE" } });
-		expect(await refused(base, states)).toEqual([]);
-		const last = states.at(-1)?.data as Buffer;
-		expect(last.readUInt32BE(0)).toBe(0);
-		// the same write again
-		const again = await openWrite(vm, "cut.qcow2", clean.length);
-		again.s.input.write(clean);
-		expect(await again.s.next()).toEqual({ done: true });
-		again.s.input.end();
-		expect((await base.volumes("neo-vms")).map((v) => v.name)).toContain(
-			"cut.qcow2",
+	// the look at a chain and the open that follows are not split by a write to a base the look found
+	test("the bases of a chain are locked from the look to the define: a write to one is turned away meanwhile, and refused afterwards", async () => {
+		const { vm } = await box(
+			qcow2Header({ backing: `${POOL}/base.qcow2`, backingFormat: "qcow2" }),
+			{ "base.qcow2": qcow2Header({}) },
 		);
-		const final = states.at(-1)?.data ?? Buffer.alloc(4);
-		expect(final.readUInt32BE(0)).toBe(0x514649fb);
+		const locks = memoryLocks({ waitMs: 100, pollMs: 10 });
+		let entered = false;
+		let release = (): void => {};
+		const gate = new Promise<void>((done) => {
+			release = done;
+		});
+		const slow = {
+			...vm,
+			defineXml: async (xml: string, mode: "create" | "replace") => {
+				entered = true;
+				await gate;
+				return await vm.defineXml(xml, mode);
+			},
+		} as unknown as VmDriver;
+		const defining = ask(
+			slow,
+			"vm.definexml",
+			{ xml: good, mode: "create" },
+			locks,
+		);
+		await until(() => entered);
+		const meanwhile = await openWrite(slow, "base.qcow2", 100, locks);
+		meanwhile.s.input.write(Buffer.alloc(100));
+		expect(await meanwhile.s.next()).toMatchObject({
+			failed: { code: "UNAVAILABLE" },
+		});
+		meanwhile.s.input.end();
+		release();
+		expect((await defining).ok).toBe(true);
+		const after = await openWrite(slow, "base.qcow2", 100, locks);
+		after.s.input.write(Buffer.alloc(100));
+		expect(await after.s.next()).toMatchObject({
+			failed: { code: "CONFLICT" },
+		});
+		after.s.input.end();
 	});
 
-	test("a write too short to keep the magic number whole is refused when the file holds, or would hold, one", async () => {
-		const { vm, base, states } = await recorded(qcow2Header({}));
-		await base.createVolume("neo-vms", "tiny.img", 1 << 20, "raw");
-		// the first bytes of the volume are "XFI\xfb": one byte "Q" in front of them makes a magic number
-		await base.writeVolume(
-			"neo-vms",
-			"tiny.img",
-			4,
-			Readable.from([Buffer.from([0x58, 0x46, 0x49, 0xfb])]),
+	// a stopped machine's disk is resized by what its definition says; its guest must not run (and write the disk) in between
+	test("a machine is not started while an operation on its disks runs: the start waits, then gives up", async () => {
+		const { vm, base } = await box(qcow2Header({}));
+		await base.define(spec);
+		const locks = memoryLocks({ waitMs: 100, pollMs: 10 });
+		let entered = false;
+		let release = (): void => {};
+		const gate = new Promise<void>((done) => {
+			release = done;
+		});
+		const slow = {
+			...vm,
+			expandDisk: async () => {
+				entered = true;
+				await gate;
+			},
+		} as unknown as VmDriver;
+		const expanding = call(
+			slow,
+			"vm.disk.expand",
+			{ name: "dev-box", target: "vda", newBytes: 4 * MIB },
+			locks,
 		);
+		await until(() => entered);
+		const started = await ask(
+			slow,
+			"vm.power",
+			{ name: "dev-box", action: "start" },
+			locks,
+		);
+		expect((started.error as { code: string }).code).toBe("UNAVAILABLE");
+		release();
+		expect((await expanding).ok).toBe(true);
+		expect((await base.get("dev-box"))?.state).toBe("stopped");
+	});
+
+	test("a volume that a machine has is not written: the stream is answered CONFLICT and the volume keeps what it held", async () => {
+		const states: Buffer[] = [];
+		const { vm, base } = await box(
+			qcow2Header({}),
+			{},
+			{
+				onVolumeWrite: (_pool, _name, data) => states.push(Buffer.from(data)),
+			},
+		);
+		await base.define(spec);
 		states.length = 0;
-		const { s, first } = await openWrite(vm, "tiny.img", 1);
-		expect(first).toEqual({ ok: true, result: null });
-		s.input.write(Buffer.from("Q"));
-		expect(await s.next()).toMatchObject({ failed: { code: "INVALID" } });
-		s.input.end();
+		const w = await openWrite(vm, "dev-box-disk0.qcow2", 3 * MIB);
+		expect(w.first).toEqual({ ok: true, result: null });
+		w.s.input.write(hostile);
+		expect(await w.s.next()).toMatchObject({ failed: { code: "CONFLICT" } });
+		w.s.input.end();
 		expect(states).toEqual([]);
 	});
 
 	test("a base that a machine's disk stands on is not written either", async () => {
-		const { vm, base, states } = await recorded(
+		const { vm, base } = await box(
 			qcow2Header({ backing: `${POOL}/base.qcow2`, backingFormat: "qcow2" }),
 			{ "base.qcow2": qcow2Header({}) },
 		);
 		await base.define(spec);
-		const { s, first } = await openWrite(vm, "base.qcow2", 100);
-		expect(first).toEqual({ ok: true, result: null });
-		expect(await s.next()).toMatchObject({ failed: { code: "CONFLICT" } });
-		s.input.end();
-		expect(states).toEqual([]);
+		const w = await openWrite(vm, "base.qcow2", 100);
+		expect(await w.s.next()).toMatchObject({ failed: { code: "CONFLICT" } });
+		w.s.input.end();
 	});
 
 	test("two writes to one volume do not mix: the second one is turned away while the first runs", async () => {
-		const { vm, states } = await recorded(qcow2Header({}), {
-			"one.qcow2": qcow2Header({}),
-		});
+		const { vm } = await box(qcow2Header({}), { "one.qcow2": qcow2Header({}) });
 		const locks = memoryLocks({ waitMs: 100, pollMs: 10 });
 		const a = await openWrite(vm, "one.qcow2", 3 * MIB, locks);
 		a.s.input.write(Buffer.alloc(100));
@@ -619,10 +706,28 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 		b.s.input.end();
 		a.s.input.end();
 		await a.s.next();
-		expect(states).toEqual([]);
 	});
 
-	// the second line: what opens a disk looks again, for a volume that came in some other way (by hand, from an older agent)
+	// m-i: with no staged write there is no "too short" any more, and no step in which the volume looks like another format
+	test("a write of no bytes onto a volume that holds a qcow2 header changes nothing; a write longer than a qcow2 volume's file lands whole", async () => {
+		const { vm, base } = await box(qcow2Header({}));
+		const before = await base.readVolume("neo-vms", "dev-box-disk0.qcow2");
+		const was: Buffer[] = [];
+		for await (const c of before.stream) was.push(c as Buffer);
+		expect(await write(vm, "dev-box-disk0.qcow2", Buffer.alloc(0))).toEqual({
+			done: true,
+		});
+		const after = await base.readVolume("neo-vms", "dev-box-disk0.qcow2");
+		const now: Buffer[] = [];
+		for await (const c of after.stream) now.push(c as Buffer);
+		expect(Buffer.concat(now).equals(Buffer.concat(was))).toBe(true);
+		const long = qcow2Header({ length: 3 * MIB });
+		expect(await write(vm, "dev-box-disk0.qcow2", long)).toEqual({
+			done: true,
+		});
+	});
+
+	// what opens a disk as qcow2 looks at it right before, whatever got it there (box 1 wrote it while it was free, an older agent)
 	describe("whatever opens a disk looks at its header again, right before", () => {
 		const names = [
 			"createSnapshot",
@@ -633,9 +738,6 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 			"deleteSnapshot",
 			"backupDisk",
 			"power",
-			"resizeVolume",
-			"cloneVolume",
-			"convertVolume",
 		] as const;
 		const cases: Array<[string, string, unknown, "call" | "ask"]> = [
 			["vm.power", "power", { name: "dev-box", action: "start" }, "ask"],
@@ -687,54 +789,40 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 				},
 				"call",
 			],
-			[
-				"vm.volume.resize",
-				"resizeVolume",
-				{
-					pool: "neo-vms",
-					name: "dev-box-disk0.qcow2",
-					capacityBytes: 9 * MIB,
-					format: "qcow2",
-				},
-				"ask",
-			],
 		];
+		const spied = (vm: VmDriver, asked: string[]) =>
+			({
+				...vm,
+				...Object.fromEntries(
+					names.map((n) => [
+						n,
+						async () => {
+							asked.push(n);
+						},
+					]),
+				),
+			}) as unknown as VmDriver;
 
-		test.each(cases)("%s", async (op, method, args, how) => {
-			const { vm, base } = await box(hostile);
-			await base.define(spec);
-			const asked: string[] = [];
-			const spy = Object.fromEntries(
-				names.map((n) => [
-					n,
-					async () => {
-						asked.push(n);
-					},
-				]),
-			);
-			const guarded = { ...vm, ...spy } as unknown as VmDriver;
-			const reply =
-				how === "ask"
-					? await ask(guarded, op, args)
-					: await call(guarded, op, args);
-			expect(reply.ok, op).toBe(false);
-			expect((reply.error as { code: string }).code).toBe("INVALID");
-			expect(asked, `${method} was not asked`).toEqual([]);
-		});
+		for (const [what, header] of Object.entries(HEADS))
+			test.each(cases)(`${what}: %s`, async (op, method, args, how) => {
+				const { vm, base } = await box(header);
+				await base.define(spec);
+				const asked: string[] = [];
+				const guarded = spied(vm, asked);
+				const reply =
+					how === "ask"
+						? await ask(guarded, op, args)
+						: await call(guarded, op, args);
+				expect(reply.ok, op).toBe(false);
+				expect((reply.error as { code: string }).code).toBe("INVALID");
+				expect(asked, `${method} was not asked`).toEqual([]);
+			});
 
 		test("with a clean disk the same calls go through", async () => {
 			const { vm, base } = await box(qcow2Header({}));
 			await base.define(spec);
 			const asked: string[] = [];
-			const spy = Object.fromEntries(
-				names.map((n) => [
-					n,
-					async () => {
-						asked.push(n);
-					},
-				]),
-			);
-			const guarded = { ...vm, ...spy } as unknown as VmDriver;
+			const guarded = spied(vm, asked);
 			for (const [op, method, args, how] of cases) {
 				const reply =
 					how === "ask"
@@ -783,14 +871,5 @@ describe("nothing of box 1 is in a volume before it has been looked at (N-2)", (
 		expect(
 			(await ask(vm, "vm.definexml", { xml: good, mode: "replace" })).ok,
 		).toBe(false);
-		// and a copy, which libvirt decides by what the file looks like, says why it is refused
-		const clone = await call(vm, "vm.volume.clone", {
-			pool: "neo-vms",
-			from: "dev-box-disk0.qcow2",
-			to: "copy.img",
-			format: "qcow2",
-		});
-		expect(clone.ok).toBe(false);
-		expect((clone.error as { message: string }).message).toMatch(/raw disk/);
 	});
 });

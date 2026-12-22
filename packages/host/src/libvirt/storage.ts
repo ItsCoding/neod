@@ -722,17 +722,14 @@ export function createStorage(
 			if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_BYTES)
 				invalid("Invalid size");
 			opts?.signal?.throwIfAborted();
-			const offset = opts?.offset ?? 0;
-			if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_BYTES)
-				invalid("Invalid offset");
 			const info = await volumeInfo(p, volume);
 			const format = parseVolumeXml(
 				await virsh.run(["vol-dumpxml", "--pool", p, "--vol", volume]),
 			).format;
 			// a raw file is its capacity long; a qcow2 file grows as it is written
-			if (format === "raw" && offset + bytes > info.capacity)
+			if (format === "raw" && bytes > info.capacity)
 				invalid("The data is larger than the volume");
-			await upload(p, volume, bytes, source, opts);
+			await upload(p, volume, bytes, source, { signal: opts?.signal });
 		},
 
 		async deleteMachine(name, opts) {

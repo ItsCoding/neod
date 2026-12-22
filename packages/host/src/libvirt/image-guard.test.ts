@@ -5,6 +5,7 @@ import type { VmDriver } from "../ports.js";
 import {
 	assertDefinitionDisksSelfContained,
 	assertVolumeSelfContained,
+	chainOf,
 	hardDiskVolumes,
 	readQcow2Head,
 } from "./image-guard.js";
@@ -108,13 +109,123 @@ describe("readQcow2Head", () => {
 });
 
 describe("assertVolumeSelfContained", () => {
-	test("a plain image, a raw one and an empty one pass", async () => {
+	test("a plain image, a fresh one and a raw one pass", async () => {
 		const vm = createMockVm();
 		await put(vm, "plain.qcow2", qcow2Header({}));
 		await vm.createVolume("neo-vms", "raw.img", 1 << 20, "raw");
 		await vm.createVolume("neo-vms", "fresh.qcow2", 1 << 20, "qcow2");
-		for (const name of ["plain.qcow2", "raw.img", "fresh.qcow2"])
-			await assertVolumeSelfContained(vm, "neo-vms", name);
+		for (const name of ["plain.qcow2", "fresh.qcow2"])
+			expect(
+				await assertVolumeSelfContained(vm, "neo-vms", name, "qcow2"),
+			).toEqual([name]);
+		expect(
+			await assertVolumeSelfContained(vm, "neo-vms", "raw.img", "raw"),
+		).toEqual([]);
+	});
+
+	// C-1: libvirt and QEMU are told "qcow2" for such a volume; what they find there must be one. Any other image format a guest or
+	// box 1 wrote (QED, VMDK, the old qcow and COW: all name other files) is refused, and so are zeros.
+	const OTHER_HEADS: Record<string, Buffer> = {
+		qed: Buffer.concat([Buffer.from("QED\0", "latin1"), Buffer.alloc(124)]),
+		vmdk: Buffer.concat([Buffer.from("KDMV", "latin1"), Buffer.alloc(124)]),
+		"vmdk descriptor": Buffer.from(
+			'# Disk DescriptorFile\nversion=1\ncreateType="monolithicFlat"\nRW 2048 FLAT "/etc/hostname" 0\n',
+		),
+		cow: Buffer.concat([
+			Buffer.from("OOOM\0\0\0\x02/etc/hostname", "latin1"),
+			Buffer.alloc(1100),
+		]),
+		"qcow version 1": (() => {
+			const head = qcow2Header({});
+			head.writeUInt32BE(1, 4);
+			return head;
+		})(),
+		zeros: Buffer.alloc(4096),
+	};
+	test.each(Object.keys(OTHER_HEADS))(
+		"a volume said to be qcow2 that holds a %s head is refused; said to be raw it is not looked at",
+		async (what) => {
+			const vm = createMockVm();
+			await put(vm, "other.img", OTHER_HEADS[what] as Buffer);
+			await expect(
+				assertVolumeSelfContained(vm, "neo-vms", "other.img", "qcow2"),
+			).rejects.toMatchObject({ code: "INVALID" });
+			expect(
+				await assertVolumeSelfContained(vm, "neo-vms", "other.img", "raw"),
+			).toEqual([]);
+		},
+	);
+
+	test("a base that its overlay says is qcow2 must be one", async () => {
+		const vm = createMockVm();
+		await put(vm, "base.img", OTHER_HEADS.qed as Buffer);
+		await put(
+			vm,
+			"overlay.qcow2",
+			qcow2Header({ backing: `${POOL}/base.img`, backingFormat: "qcow2" }),
+		);
+		await expect(
+			assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2", "qcow2"),
+		).rejects.toMatchObject({ code: "INVALID" });
+	});
+
+	// a guest writes its raw disk: a volume that a machine has as a raw disk can never be read as a qcow2 header
+	test("a qcow2 link that is a raw disk of a machine is refused, as the volume itself and as a base; a raw base may be one", async () => {
+		const vm = createMockVm();
+		await put(vm, "base.qcow2", qcow2Header({}));
+		await put(
+			vm,
+			"overlay.qcow2",
+			qcow2Header({ backing: `${POOL}/base.qcow2`, backingFormat: "qcow2" }),
+		);
+		await put(
+			vm,
+			"onraw.qcow2",
+			qcow2Header({ backing: `${POOL}/base.qcow2`, backingFormat: "raw" }),
+		);
+		for (const [name, raw] of [
+			["base.qcow2", "base.qcow2"],
+			["overlay.qcow2", "base.qcow2"],
+			["overlay.qcow2", "overlay.qcow2"],
+		] as const)
+			await expect(
+				assertVolumeSelfContained(vm, "neo-vms", name, "qcow2", {
+					rawDisks: new Set([raw]),
+				}),
+			).rejects.toMatchObject({ code: "INVALID" });
+		expect(
+			await assertVolumeSelfContained(vm, "neo-vms", "onraw.qcow2", "qcow2", {
+				rawDisks: new Set(["base.qcow2"]),
+			}),
+		).toEqual(["onraw.qcow2"]);
+	});
+
+	test("every link is entered before its bytes are read, in the order of the chain", async () => {
+		const read: string[] = [];
+		const entered: string[] = [];
+		const base = createMockVm();
+		await put(base, "base.qcow2", qcow2Header({}));
+		await put(
+			base,
+			"overlay.qcow2",
+			qcow2Header({ backing: "base.qcow2", backingFormat: "qcow2" }),
+		);
+		const vm: Pick<VmDriver, "readVolume"> = {
+			readVolume: async (pool, name, opts) => {
+				read.push(name);
+				expect(entered).toContain(name);
+				return await base.readVolume(pool, name, opts);
+			},
+		};
+		expect(
+			await assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2", "qcow2", {
+				enter: async (link) => {
+					entered.push(link.name);
+				},
+			}),
+		).toEqual(["overlay.qcow2", "base.qcow2"]);
+		expect(entered).toEqual(["overlay.qcow2", "base.qcow2"]);
+		expect(read).toEqual(["overlay.qcow2", "base.qcow2"]);
 	});
 
 	test.each([
@@ -131,7 +242,7 @@ describe("assertVolumeSelfContained", () => {
 		const vm = createMockVm();
 		await put(vm, "evil.qcow2", qcow2Header({ backing, backingFormat: "raw" }));
 		await expect(
-			assertVolumeSelfContained(vm, "neo-vms", "evil.qcow2"),
+			assertVolumeSelfContained(vm, "neo-vms", "evil.qcow2", "qcow2"),
 		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
@@ -146,7 +257,7 @@ describe("assertVolumeSelfContained", () => {
 		);
 		for (const name of ["none.qcow2", "vmdk.qcow2"])
 			await expect(
-				assertVolumeSelfContained(vm, "neo-vms", name),
+				assertVolumeSelfContained(vm, "neo-vms", name, "qcow2"),
 			).rejects.toMatchObject({ code: "INVALID" });
 	});
 
@@ -163,8 +274,8 @@ describe("assertVolumeSelfContained", () => {
 			"overlay2.qcow2",
 			qcow2Header({ backing: "overlay.qcow2", backingFormat: "qcow2" }),
 		);
-		await assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2");
-		await assertVolumeSelfContained(vm, "neo-vms", "overlay2.qcow2");
+		await assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2", "qcow2");
+		await assertVolumeSelfContained(vm, "neo-vms", "overlay2.qcow2", "qcow2");
 	});
 
 	test("the chain is followed: a base in the pool whose own header names another file is refused", async () => {
@@ -180,12 +291,17 @@ describe("assertVolumeSelfContained", () => {
 			qcow2Header({ backing: `${POOL}/base.qcow2`, backingFormat: "qcow2" }),
 		);
 		await expect(
-			assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2"),
+			assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2", "qcow2"),
 		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
 	test("a volume that is not there has nothing to follow", async () => {
-		await assertVolumeSelfContained(createMockVm(), "neo-vms", "nothing.qcow2");
+		await assertVolumeSelfContained(
+			createMockVm(),
+			"neo-vms",
+			"nothing.qcow2",
+			"qcow2",
+		);
 	});
 
 	test("a backing file that is not a volume, and a loop, are refused", async () => {
@@ -202,7 +318,7 @@ describe("assertVolumeSelfContained", () => {
 		);
 		for (const name of ["gone.qcow2", "loop.qcow2"])
 			await expect(
-				assertVolumeSelfContained(vm, "neo-vms", name),
+				assertVolumeSelfContained(vm, "neo-vms", name, "qcow2"),
 			).rejects.toMatchObject({ code: "INVALID" });
 	});
 });
@@ -236,15 +352,14 @@ describe("the disks of a definition", () => {
 		await put(vm, "guest.img", looksLikeQcow2);
 		await assertDefinitionDisksSelfContained(
 			vm,
-			xml(`${POOL}/guest.img`, "raw"),
+			hardDiskVolumes(xml(`${POOL}/guest.img`, "raw")),
 		);
 		await assertVolumeSelfContained(vm, "neo-vms", "guest.img", "raw");
 		await expect(
-			assertDefinitionDisksSelfContained(vm, xml(`${POOL}/guest.img`)),
-		).rejects.toMatchObject({ code: "INVALID" });
-		// with no format named (a copy, a resize: libvirt decides by what the file looks like) the content decides
-		await expect(
-			assertVolumeSelfContained(vm, "neo-vms", "guest.img"),
+			assertDefinitionDisksSelfContained(
+				vm,
+				hardDiskVolumes(xml(`${POOL}/guest.img`)),
+			),
 		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
@@ -260,7 +375,7 @@ describe("the disks of a definition", () => {
 			"overlay.qcow2",
 			qcow2Header({ backing: `${POOL}/base.img`, backingFormat: "raw" }),
 		);
-		await assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2");
+		await assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2", "qcow2");
 		// but it has to be a volume of the pool
 		await put(
 			vm,
@@ -268,7 +383,7 @@ describe("the disks of a definition", () => {
 			qcow2Header({ backing: `${POOL}/gone.img`, backingFormat: "raw" }),
 		);
 		await expect(
-			assertVolumeSelfContained(vm, "neo-vms", "lost.qcow2"),
+			assertVolumeSelfContained(vm, "neo-vms", "lost.qcow2", "qcow2"),
 		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
@@ -280,7 +395,55 @@ describe("the disks of a definition", () => {
 			qcow2Header({ backing: "/etc/hostname", backingFormat: "raw" }),
 		);
 		await expect(
-			assertDefinitionDisksSelfContained(vm, xml(`${POOL}/a.qcow2`)),
+			assertDefinitionDisksSelfContained(
+				vm,
+				hardDiskVolumes(xml(`${POOL}/a.qcow2`)),
+			),
 		).rejects.toMatchObject({ code: "INVALID" });
+	});
+
+	test("a disk of another format is refused (the audit allows none), and the qcow2 links of the definition are returned", async () => {
+		const vm = createMockVm();
+		await put(vm, "base.qcow2", qcow2Header({}));
+		await put(
+			vm,
+			"a.qcow2",
+			qcow2Header({ backing: "base.qcow2", backingFormat: "qcow2" }),
+		);
+		await expect(
+			assertDefinitionDisksSelfContained(vm, [
+				{ volume: "a.qcow2", format: null },
+			]),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect([
+			...(await assertDefinitionDisksSelfContained(vm, [
+				{ volume: "a.qcow2", format: "qcow2" },
+				{ volume: "data.img", format: "raw" },
+			])),
+		]).toEqual(["a.qcow2", "base.qcow2"]);
+	});
+});
+
+describe("chainOf", () => {
+	test("a raw disk is itself only, whatever it holds; a qcow2 disk is its chain, each link marked as it is opened", async () => {
+		const vm = createMockVm();
+		await put(vm, "base.img", Buffer.alloc(64));
+		await put(
+			vm,
+			"overlay.qcow2",
+			qcow2Header({ backing: "base.img", backingFormat: "raw" }),
+		);
+		await put(
+			vm,
+			"guest.img",
+			qcow2Header({ backing: "overlay.qcow2", backingFormat: "qcow2" }),
+		);
+		expect(await chainOf(vm, "guest.img", "raw")).toEqual([
+			{ pool: "neo-vms", name: "guest.img", qcow2: false },
+		]);
+		expect(await chainOf(vm, "overlay.qcow2", "qcow2")).toEqual([
+			{ pool: "neo-vms", name: "overlay.qcow2", qcow2: true },
+			{ pool: "neo-vms", name: "base.img", qcow2: false },
+		]);
 	});
 });

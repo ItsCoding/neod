@@ -6,9 +6,14 @@ import { type El, parseXml } from "./xml/edit.js";
 // A qcow2 image names other files in its own header: a backing file (what a snapshot overlay is made of) and, rarely, an external
 // data file. Libvirt runs as root and, for a disk whose definition says nothing about its backing chain, reads the header and
 // opens and relabels whatever it names; QEMU then lets the guest read it. The volumes of a second box are written by box 1, and
-// box 1 may have been taken over, so every image that is about to become a disk of a machine (or is written into a pool) is looked
-// at first: the header must name nothing, or a volume of the `neo-vms` pool (that is where snapshot overlays and their bases live),
-// whose own header is looked at in turn. Only the first bytes of a volume are read.
+// box 1 may have been taken over, so a volume that is about to be opened as qcow2 (a disk whose definition says qcow2, a copy of a
+// volume said to be qcow2) is looked at first: it must be a qcow2 image, and its header must name nothing, or a volume of the
+// `neo-vms` pool (that is where snapshot overlays and their bases live), whose own header is looked at in turn. Only the first bytes
+// of a volume are read.
+//
+// A volume said to be raw is never looked at: no tool decides its format by its content (`storage.ts`, `routeOf`), so whatever a
+// guest or box 1 wrote into it is data. That is also why a raw disk of a machine can never be a link of a qcow2 chain: its guest
+// would write the header that the chain is opened by (`rawDisks`).
 
 const MAGIC = 0x514649fb;
 /** The header, its extensions and the backing file's name are all in the first cluster, at most 2 MiB (`cluster_bits` 21). */
@@ -130,9 +135,6 @@ export async function headOf(
 	return Buffer.concat(parts).subarray(0, max);
 }
 
-/** How many bytes of a volume's start decide what its header says. */
-export const HEAD_SIZE = HEAD_BYTES;
-
 export type DiskFormat = "qcow2" | "raw";
 
 interface Link {
@@ -140,31 +142,51 @@ interface Link {
 	name: string;
 }
 
+export interface ChainLink {
+	pool: PoolName;
+	name: string;
+	/** Opened as qcow2 (its header is read and followed); false for a base that its overlay says is raw. */
+	qcow2: boolean;
+}
+
+export interface GuardOptions {
+	/** Called for every link before its first bytes are read (the agent takes the link's lock there, so nobody writes it meanwhile). */
+	enter?: (link: ChainLink) => Promise<void>;
+	/** Volumes of `neo-vms` that a machine has as a raw disk: its guest writes them, so none may be opened as qcow2. */
+	rawDisks?: ReadonlySet<string>;
+}
+
 /**
- * Follows the backing chain of a volume and refuses what the header of any link names outside the pool. `head` stands for the first
- * bytes of the first link when they are not (yet) in the volume: the write of a volume checks the bytes before they are written.
- * `visit` is told every link that was followed, the first one included.
+ * Follows the qcow2 chain that starts at `first` and refuses what any link names outside the pool, a link said to be qcow2 that is
+ * not a qcow2 image, and a qcow2 link that is a raw disk of a machine. `visit` is told every link that is followed.
  */
 async function walkChain(
 	vm: Pick<VmDriver, "readVolume">,
 	first: Link,
-	opts: { head?: Buffer; visit?: (link: Link) => void } = {},
+	opts: GuardOptions & { visit?: (link: ChainLink) => void } = {},
 ): Promise<void> {
 	const seen = new Set<string>();
-	let next: (Link & { raw: boolean }) | null = { ...first, raw: false };
+	let next: ChainLink | null = { ...first, qcow2: true };
 	for (let depth = 0; next; depth++) {
 		const key = `${next.pool}/${next.name}`;
 		if (depth >= MAX_CHAIN || seen.has(key))
 			throw refuse("its chain of backing files is too long");
 		seen.add(key);
+		await opts.enter?.(next);
 		opts.visit?.(next);
+		if (next.qcow2 && next.pool === "neo-vms" && opts.rawDisks?.has(next.name))
+			throw refuse(
+				"a machine uses one of its files as a raw disk, which its guest can write",
+			);
 		let head: Buffer;
 		try {
 			// a base that is said to be raw has no header to read: it only has to be there
-			head =
-				depth === 0 && opts.head
-					? opts.head
-					: await headOf(vm, next.pool, next.name, next.raw ? 1 : HEAD_BYTES);
+			head = await headOf(
+				vm,
+				next.pool,
+				next.name,
+				next.qcow2 ? HEAD_BYTES : 1,
+			);
 		} catch (error) {
 			if (error instanceof NeoError && error.code === "NOT_FOUND") {
 				// the volume itself is not there: nothing to follow, and the driver says so itself when it is asked to use it
@@ -173,66 +195,69 @@ async function walkChain(
 			}
 			throw error;
 		}
-		if (next.raw) return;
+		if (!next.qcow2) return;
 		const info = readQcow2Head(head);
+		// libvirt and QEMU are told it is qcow2: then it is one (a guest or box 1 wrote something else into it)
+		if (!info.qcow2)
+			throw refuse("it is said to be qcow2 but is not a qcow2 image");
 		if (!info.backing) return;
 		if (info.backingFormat !== "qcow2" && info.backingFormat !== "raw")
 			throw refuse("it does not say what format its backing file has");
 		next = {
 			pool: "neo-vms",
 			name: backingVolume(info.backing, next.pool),
-			raw: info.backingFormat === "raw",
+			qcow2: info.backingFormat === "qcow2",
 		};
 	}
 }
 
 /**
- * Refuses a volume whose qcow2 header (or that of a volume in its backing chain) names a file outside the `neo-vms` pool or a
- * data file. A raw image or one with no backing file passes. A volume that is not there has nothing to follow (the driver refuses it itself); a base that is not there is refused.
- *
- * `format` is how the volume is going to be opened. A disk that a definition says is `raw` is opened as raw (QEMU never looks at
- * its content, whatever a guest wrote into it), so there is nothing to check; one that says `qcow2` is checked. Without a format
- * (a copy, a resize or an info call: libvirt decides by what the file looks like) the content decides.
+ * Refuses a volume that is going to be opened as `format` when that is not safe. `raw`: nothing to look at (it is opened as raw,
+ * whatever a guest or box 1 wrote into it). `qcow2`: the volume must be a qcow2 image whose header (and that of every base in its
+ * chain) names nothing outside the `neo-vms` pool and no data file, and no link that is opened as qcow2 may be a raw disk of a
+ * machine (`opts.rawDisks`). A volume that is not there has nothing to follow (the driver refuses it itself); a base that is not
+ * there is refused. Returns the volumes of `neo-vms` that are opened as qcow2 (the volume and its qcow2 bases).
  */
 export async function assertVolumeSelfContained(
 	vm: Pick<VmDriver, "readVolume">,
 	pool: PoolName,
 	name: string,
-	format?: DiskFormat | null,
-): Promise<void> {
-	if (format === "raw") return;
-	await walkChain(vm, { pool, name });
+	format: DiskFormat,
+	opts: GuardOptions = {},
+): Promise<string[]> {
+	if (format === "raw") return [];
+	if (format !== "qcow2") throw refuse("its format is neither raw nor qcow2");
+	const links: string[] = [];
+	await walkChain(
+		vm,
+		{ pool, name },
+		{
+			...opts,
+			visit: (link) => {
+				if (link.qcow2 && link.pool === "neo-vms") links.push(link.name);
+			},
+		},
+	);
+	return links;
 }
 
 /**
- * The same for bytes that are about to be written into the volume `name`: `head` is what its first bytes will be. The bases are
- * read from their volumes (a base that is `name` itself is the new bytes).
+ * The volumes of `neo-vms` a disk needs, as its definition opens it: itself, and for a qcow2 disk the bases of its chain (what a machine
+ * that uses it holds on to). Never throws for a chain it cannot follow.
  */
-export async function assertHeadSelfContained(
-	vm: Pick<VmDriver, "readVolume">,
-	pool: PoolName,
-	name: string,
-	head: Buffer,
-): Promise<void> {
-	await walkChain(vm, { pool, name }, { head });
-}
-
-/** The volumes a disk of `neo-vms` needs: itself and the bases of its chain (what a machine that uses it holds on to). Never throws for a chain it cannot follow. */
 export async function chainOf(
 	vm: Pick<VmDriver, "readVolume">,
 	name: string,
-): Promise<string[]> {
-	const names: string[] = [];
+	format: DiskFormat | null,
+): Promise<ChainLink[]> {
+	if (format !== "qcow2") return [{ pool: "neo-vms", name, qcow2: false }];
+	const links: ChainLink[] = [];
 	await walkChain(
 		vm,
 		{ pool: "neo-vms", name },
-		{
-			visit: (link) => {
-				if (link.pool === "neo-vms") names.push(link.name);
-			},
-		},
+		{ visit: (link) => links.push(link) },
 	).catch(() => undefined);
-	return names;
+	return links;
 }
 
 const kids = (el: El, name: string): El[] =>
@@ -266,16 +291,32 @@ export function hardDiskVolumes(xml: string): DiskUse[] {
 	return found;
 }
 
-/** Looks at every hard disk of a definition about to be defined (see `assertVolumeSelfContained`). Call it after the audit. */
+/**
+ * Looks at the hard disks of a definition about to be defined or opened (see `assertVolumeSelfContained`; a disk whose format the
+ * definition does not give as raw or qcow2 is refused, the audit allows no other). Call it after the audit. Returns the volumes of
+ * `neo-vms` that its qcow2 disks open as qcow2.
+ */
 export async function assertDefinitionDisksSelfContained(
 	vm: Pick<VmDriver, "readVolume">,
-	xml: string,
-): Promise<void> {
+	disks: readonly DiskUse[],
+	opts: GuardOptions = {},
+): Promise<Set<string>> {
+	const links = new Set<string>();
 	const done = new Set<string>();
-	for (const { volume, format } of hardDiskVolumes(xml)) {
+	for (const { volume, format } of disks) {
 		const key = `${volume}/${format}`;
 		if (done.has(key)) continue;
 		done.add(key);
-		await assertVolumeSelfContained(vm, "neo-vms", volume, format);
+		if (format !== "raw" && format !== "qcow2")
+			throw refuse("its format is neither raw nor qcow2");
+		for (const link of await assertVolumeSelfContained(
+			vm,
+			"neo-vms",
+			volume,
+			format,
+			opts,
+		))
+			links.add(link);
 	}
+	return links;
 }

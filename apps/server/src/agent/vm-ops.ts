@@ -9,6 +9,7 @@ import {
 	assertDefinitionDisksSelfContained,
 	assertVolumeSelfContained,
 	auditAgentDomain,
+	type DiskUse,
 	type DomainSpec,
 	hardDiskVolumes,
 	type VmDriver,
@@ -23,7 +24,7 @@ import {
 	type VM_OPS,
 	type VmWriteDone,
 } from "@neo/shared";
-import { safeWriteVolume } from "./safe-write.js";
+import { diskUses, safeWriteVolume } from "./safe-write.js";
 import type { AgentContext, AgentHandlers, StreamStart } from "./session.js";
 import { defaultLocks, type VolumeLocks, volumeKey } from "./volume-locks.js";
 
@@ -56,13 +57,55 @@ function auditXml(xml: string, bridges: readonly string[]): void {
 		);
 }
 
+// FORMATS. A volume's format is never decided by its content. A guest writes the content of its raw disk and box 1 writes every
+// volume, and the first bytes of a QED, VMDK, qcow or qcow2 image name other files of the box, which libvirt and qemu-img (root)
+// would read or change. The format is the `driver type` of the disk that uses the volume (the audit allows qcow2 and raw only) or,
+// for an operation on a free volume, what box 1 says it is, and every tool is given it: QEMU through the definition, libvirt's copy,
+// conversion and resize through the driver (`storage.ts`: libvirt acts only when it takes the volume for the same format; a raw
+// volume that looks like something else is copied or grown as bytes). What is said to be raw is never looked at. What is said to be
+// qcow2 is looked at right before it is opened, with the volume and the bases of its chain locked (`withDisks`, `image-guard.ts`): a
+// qcow2 image that names only volumes of the pool, none of them a raw disk of a machine (whose guest would write that header).
+
+const LIVE_TEXT =
+	"A machine that is not stopped uses this disk; stop it first";
+
+const NOT_RAW_TOO =
+	"That disk is opened as qcow2 by a machine (or a chain of one); it cannot also be a raw disk, whose guest would write its header";
+
 /**
- * The audit, and then a look at the header of every hard disk it names that the definition says is qcow2 (a disk that says `raw`
- * is opened as raw whatever its content is, and needs no look): a qcow2 image may name a backing file or a data file elsewhere on
- * this box, which libvirt (root) would open and QEMU hand to the guest. Snapshot overlays, whose base is in the pool, pass.
- * The volumes are locked from the look until the definition is made: a write of one of them (`safe-write.ts`) cannot come in
- * between, and cannot start afterwards because a machine has the disk then.
+ * Runs `work` with the volumes of `disks` locked, after the look of `assertDefinitionDisksSelfContained` at every disk opened as qcow2
+ * (the bases of its chain are locked as the look finds them), and a check that no volume is both a raw disk of a machine and opened
+ * as qcow2 by one (this definition or another). A write of one of them (`safe-write.ts`) cannot come in between, and cannot start
+ * afterwards because a machine has the disk then.
  */
+async function withDisks<T>(
+	vm: VmDriver,
+	locks: VolumeLocks,
+	disks: readonly DiskUse[],
+	work: () => Promise<T>,
+): Promise<T> {
+	return await locks.hold(
+		disks.map((d) => volumeKey("neo-vms", d.volume)),
+		async (more) => {
+			const uses = await diskUses(vm);
+			const raw = new Set(uses.raw);
+			for (const d of disks) if (d.format !== "qcow2") raw.add(d.volume);
+			const opened = await assertDefinitionDisksSelfContained(vm, disks, {
+				rawDisks: raw,
+				enter: (link) => more([volumeKey(link.pool, link.name)]),
+			});
+			for (const d of disks)
+				if (
+					d.format !== "qcow2" &&
+					(uses.qcow2.has(d.volume) || opened.has(d.volume))
+				)
+					throw new NeoError("INVALID", NOT_RAW_TOO);
+			return await work();
+		},
+	);
+}
+
+/** The audit, then `withDisks` for the hard disks it names. */
 async function defineChecked<T>(
 	vm: VmDriver,
 	locks: VolumeLocks,
@@ -71,13 +114,7 @@ async function defineChecked<T>(
 ): Promise<T> {
 	// the bridges are the box's own (what it reports as capabilities), not a name box 1 gives
 	auditXml(xml, (await vm.capabilities()).bridges);
-	return await locks.hold(
-		hardDiskVolumes(xml).map((d) => volumeKey("neo-vms", d.volume)),
-		async () => {
-			await assertDefinitionDisksSelfContained(vm, xml);
-			return await define();
-		},
-	);
+	return await withDisks(vm, locks, hardDiskVolumes(xml), define);
 }
 
 /** A screenshot folder is gone within seconds; one this old was left by a session that ended between the answer and the copy. */
@@ -154,41 +191,43 @@ export function createVmHandlers(
 		return vm;
 	};
 	/**
-	 * Runs `work` for a machine after a look at the header of each of its disks that its definition says is qcow2 (what libvirt would
-	 * open for it). The volumes are written only through `safe-write.ts`, which keeps a bad header out of a pool altogether; this is the
-	 * second line, for anything that got there some other way.
+	 * Runs `work` for a machine with its disks locked and looked at as its definition opens them (`withDisks`): a start, where libvirt
+	 * opens the disks, and every operation that opens them again or decides by them (snapshots, a copy, a stopped machine's resize).
+	 * While it runs, nothing starts the machine through the agent, so no guest writes a disk between the look and the use.
 	 */
 	const opening = async <T>(
 		name: string,
 		work: () => Promise<T>,
 	): Promise<T> => {
 		const vm = driver();
-		await assertDefinitionDisksSelfContained(vm, await vm.dumpXml(name));
-		return await work();
+		return await withDisks(
+			vm,
+			locks,
+			hardDiskVolumes(await vm.dumpXml(name)),
+			work,
+		);
 	};
-	/** The same for a volume that is copied or resized (libvirt decides its format by what it looks like). */
+	/**
+	 * The same for a volume that is copied, converted or resized with the format box 1 says it has (FORMATS). One that a machine
+	 * which is not stopped holds is not: its guest may be writing it between the look and the use. A stopped machine is not started
+	 * through the agent meanwhile (its start waits for the lock), and a raw disk of one is never taken as qcow2 (`rawDisks`).
+	 */
 	const volumeOpening = async <T>(
 		pool: PoolName,
 		name: string,
+		format: "qcow2" | "raw",
 		work: () => Promise<T>,
 		/** Volumes the work makes or fills (nobody else writes them meanwhile). */
 		alsoKeys: string[] = [],
 	): Promise<T> =>
-		await locks.hold([volumeKey(pool, name), ...alsoKeys], async () => {
-			try {
-				await assertVolumeSelfContained(driver(), pool, name);
-			} catch (error) {
-				// A raw disk of a guest that wrote the start of a qcow2 image into it looks like one here: say so.
-				if (error instanceof NeoError && error.code === "INVALID")
-					throw new NeoError(
-						"INVALID",
-						`${error.message} (a raw disk in which the guest has written something that looks like a qcow2 header cannot be copied or resized by libvirt either; the machine itself is not affected)`.slice(
-							0,
-							500,
-						),
-					);
-				throw error;
-			}
+		await locks.hold([volumeKey(pool, name), ...alsoKeys], async (more) => {
+			const vm = driver();
+			const uses = pool === "neo-vms" ? await diskUses(vm) : null;
+			if (uses?.live.has(name)) throw new NeoError("CONFLICT", LIVE_TEXT);
+			await assertVolumeSelfContained(vm, pool, name, format, {
+				rawDisks: uses?.raw,
+				enter: (link) => more([volumeKey(link.pool, link.name)]),
+			});
 			return await work();
 		});
 	const progressOf = (ctx: AgentContext) => (percent: number) =>
@@ -208,18 +247,11 @@ export function createVmHandlers(
 		"vm.define": async ({ spec }) => {
 			for (const cd of spec.cdroms) if (cd.image) notNas(cd.image.pool);
 			const vm = driver();
-			await locks.hold(
-				spec.disks.map((d) => volumeKey(d.pool, d.volume)),
-				async () => {
-					for (const disk of spec.disks)
-						await assertVolumeSelfContained(
-							vm,
-							disk.pool,
-							disk.volume,
-							disk.format,
-						);
-					await vm.define(spec as DomainSpec);
-				},
+			await withDisks(
+				vm,
+				locks,
+				spec.disks.map((d) => ({ volume: d.volume, format: d.format })),
+				() => vm.define(spec as DomainSpec),
 			);
 			return null;
 		},
@@ -268,18 +300,17 @@ export function createVmHandlers(
 		},
 		"vm.volume.resize": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
-			// a resize runs qemu-img on the file, which follows its header: look first
-			await volumeOpening(pool, name, () =>
+			await volumeOpening(pool, name, format, () =>
 				driver().resizeVolume(pool, name, capacityBytes, format),
 			);
 			return null;
 		},
 		"vm.volume.clone": async ({ pool, from, to, format }) => {
 			notNas(pool);
-			// a copy of an image follows what its header names: look first
 			await volumeOpening(
 				pool,
 				from,
+				format,
 				() => driver().cloneVolume(pool, from, to, format),
 				[volumeKey(pool, to)],
 			);
@@ -291,6 +322,7 @@ export function createVmHandlers(
 			await volumeOpening(
 				from.pool,
 				from.volume,
+				from.format,
 				() => driver().convertVolume(from, to),
 				[volumeKey(to.pool, to.volume)],
 			);
@@ -317,7 +349,7 @@ export function createVmHandlers(
 			const vol = driver();
 			const start: StreamStart = {
 				result: null,
-				// What box 1 sends is looked at before any byte of it reaches the volume (see `safe-write.ts`).
+				// What box 1 sends is data: it is written under the volume's lock, never into a volume a machine has (`safe-write.ts`).
 				run: async (io) =>
 					await answerWrite(io.output, () =>
 						safeWriteVolume({
@@ -348,7 +380,7 @@ export function createVmHandlers(
 		"vm.hardware.update": async ({ name, patch }) =>
 			await driver().updateHardware(name, patch),
 		"vm.disk.expand": async ({ name, target, newBytes }) => {
-			// a resize of a stopped machine's disk runs qemu-img on the file
+			// a stopped machine's disk is resized as its definition says (raw as bytes, qcow2 after the look), and is not started meanwhile
 			await opening(name, () => driver().expandDisk(name, target, newBytes));
 			return null;
 		},

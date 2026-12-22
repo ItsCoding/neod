@@ -98,14 +98,13 @@ export {
 export type { LanDriver, LanInterface } from "./lan.js";
 export {
 	assertDefinitionDisksSelfContained,
-	assertHeadSelfContained,
 	assertVolumeSelfContained,
+	type ChainLink,
 	chainOf,
 	type DiskFormat,
 	type DiskUse,
-	HEAD_SIZE,
+	type GuardOptions,
 	hardDiskVolumes,
-	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
 export {
