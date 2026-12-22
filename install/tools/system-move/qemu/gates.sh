@@ -185,3 +185,15 @@ cmd_g3() {
 	g 'sudo ip route del prohibit default 2>/dev/null; true' >/dev/null 2>&1 || true
 	stop_vms
 }
+
+# ---- G14: erase the old disk with the real helper on a virtual disk (after the keep period: the guest clock goes 8 days on) ----
+cmd_g14() {
+	start_log g14 >/dev/null
+	[ -f "$DISKS/plain-finished-nuc.qcow2" ] || cmd_stage_plain_finished
+	cmd_restore plain-finished
+	gput "$GUEST/drive-digest.mjs" /home/user/drive-digest.mjs
+	g 'sudo cp /home/user/drive-digest.mjs /var/tmp/drive-digest.mjs'
+	c_info G14 "before: $(g 'lsblk -no NAME,SIZE,SERIAL /dev/sda | tr "\n" ";"')"
+	gcheck "$GUEST/g14.sh" G14 || true
+	stop_vms
+}
