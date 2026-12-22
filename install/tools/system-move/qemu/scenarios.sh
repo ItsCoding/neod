@@ -223,6 +223,11 @@ flow_cutover() {
 		mvx "stop neod and move" -- cutover
 	fi
 }
+# finish: neod comes up first (finish runs verify.sh and refuses while /healthz does not answer)
+flow_finish() {
+	gs "$GUEST/wait-neod.sh" 2>&1 | out
+	mvx "finish the move" -- finish "$@"
+}
 # the old disk's content is frozen at this moment: the VM stops, the file is cloned (an APFS copy), the VM starts again (boot_old)
 old_baseline() { # tag
 	stop_vms
@@ -259,7 +264,7 @@ cmd_p1() {
 	m5_say "booted from: $(g 'findmnt -no SOURCE /')" | out
 	gcheck "$GUEST/checks-after.sh" P1 plain trial "$(rel_dir)/install" || true
 	mvq status || true
-	mvx "finish the move" -- finish || { echo "CHECK FAIL P1 finish did not complete" | out; return 1; }
+	flow_finish || { echo "CHECK FAIL P1 finish did not complete" | out; return 1; }
 	gcheck "$GUEST/checks-after.sh" P1 plain finished "$(rel_dir)/install" || true
 	stop_vms
 	old_unchanged p1 P1 || true
@@ -299,7 +304,7 @@ cmd_e1() {
 	c_info E15 "from the unlock call to ssh of the real system: $(($(date +%s) - u0)) s ($(qc_accel_name)); from the first boot of the new disk to the lock page: $(cat "$QC/run/m5-page-seconds") s"
 	gcheck "$GUEST/checks-after.sh" E1 encrypted trial "$(rel_dir)/install" || true
 	mvq status || true
-	mvx "finish the move" -- finish || { echo "CHECK FAIL E1 finish did not complete" | out; return 1; }
+	flow_finish || { echo "CHECK FAIL E1 finish did not complete" | out; return 1; }
 	gcheck "$GUEST/checks-after.sh" E1 encrypted finished "$(rel_dir)/install" || true
 	stop_vms
 	old_unchanged e1 E1 || true

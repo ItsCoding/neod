@@ -35,7 +35,7 @@ cmd_e7() {
 	wait_page 1800
 	bash "$GUEST/unlock-page.sh" unlock 2>&1 | out
 	wait_ssh 1800
-	mvx "finish the move" -- finish || c_fail E7 "finish did not complete"
+	flow_finish || c_fail E7 "finish did not complete"
 	gcheck "$GUEST/name-scan.sh" E7 "$CANARY" || true
 	# through the mapping the data are there
 	local n

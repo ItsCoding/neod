@@ -131,7 +131,7 @@ cmd_p7() {
 	local mark rc
 	cmd_restore plain-cut
 	c_info P7 "the trial boot root: $(g 'findmnt -no SOURCE /')"
-	run_cut "step 4: the boot entries" 3 mvx "finish the move" -- finish || c_fail P7 "finish ended before step 4 showed"
+	run_cut "step 4: the boot entries" 3 flow_finish || c_fail P7 "finish ended before step 4 showed"
 	boot_nas
 	boot_old
 	wait_ssh 1800
@@ -146,7 +146,7 @@ cmd_p7() {
 	fi
 	mark="$(log_mark)"
 	rc=0
-	mvx "finish the move" -- finish || rc=$?
+	flow_finish || rc=$?
 	[ "$rc" -eq 0 ] && c_pass P7 "finish again completes" || c_fail P7 "finish again failed: $(log_since "$mark" | tail -n 4 | tr '\n' '|')"
 	gcheck "$GUEST/checks-after.sh" P7 plain finished "$(rel_dir)/install" || true
 }
@@ -156,7 +156,7 @@ cmd_stage_plain_finished() {
 	start_log stage-plain-finished >/dev/null
 	stage_if_missing plain-cut
 	cmd_restore plain-cut
-	mvx "finish the move" -- finish
+	flow_finish
 	cmd_checkpoint plain-finished
 }
 

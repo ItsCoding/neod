@@ -42,7 +42,7 @@ cmd_d11() {
 	c_info D11 "booted from $(g 'findmnt -no SOURCE /'); secretvm: $(g 'sudo virsh domstate secretvm 2>&1')"
 	local mark rc=0
 	mark="$(log_mark)"
-	mvx "finish the move" -- finish || rc=$?
+	flow_finish || rc=$?
 	if [ "$rc" -ne 0 ] && log_since "$mark" | grep -q 'secretvm'; then
 		c_pass D11 "finish refuses and names the VM that does not run: $(log_since "$mark" | grep 'secretvm' | head -n 1 | cut -c1-200)"
 	else
@@ -50,7 +50,7 @@ cmd_d11() {
 	fi
 	mark="$(log_mark)"
 	rc=0
-	mvx "finish the move" -- finish --accept-missing secretvm || rc=$?
+	flow_finish --accept-missing secretvm || rc=$?
 	if [ "$rc" -eq 0 ]; then c_pass D11 "finish --accept-missing secretvm completes"; else c_fail D11 "finish --accept-missing secretvm failed (exit $rc): $(log_since "$mark" | tail -n 3 | tr '\n' '|')"; fi
 	stop_vms
 }
