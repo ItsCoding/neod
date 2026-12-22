@@ -63,7 +63,81 @@ export const EncryptionStatus = z.strictObject({
 	recoveryKeyPresent: z.boolean(),
 	/** The owner has not yet confirmed that the recovery key was saved. */
 	recoveryKeyUnseen: z.boolean(),
+	/** The header of the volume still says `online-reencrypt`: the background pass has not ended (the header is the truth, the progress file is a hint). */
+	reencryptOnline: z.boolean(),
+	/** The step record of an in-place encryption on the ESP (`encrypt-running` ...), or null when there is none or it cannot be read. */
+	inplaceStep: z.string().max(40).nullable(),
+	/** Why the in-place run refused (`encrypt-refused`, `split-refused`): the reason the step record carries, one line, or null. */
+	inplaceReason: z.string().max(200).nullable(),
+	/** The GRUB entry that boots next (`saved_entry` of grubenv), or null when it is not known. */
+	grubSavedEntry: z.string().max(200).nullable(),
+	/** How many ssh logins (public keys, with the forced unlock command) the unlock environment is built with. Only the number leaves. */
+	sshLogins: z.number().int().nonnegative(),
 	sshPort: z.number().int().min(1).max(65535),
 	tailscale: z.enum(["host", "off"]),
 });
 export type EncryptionStatus = z.infer<typeof EncryptionStatus>;
+
+/**
+ * Whether the kernel that boots next (`pinned`) has an unlock environment that passed `neo-preboot check`. Nothing is assumed good: no
+ * pinned kernel, no verdict for it, or `ok: false` is "no". Shared by the reboot guard, the status card and Home.
+ */
+export function pinnedImageOk(
+	pinned: string | null,
+	checks: readonly Pick<InitramfsCheck, "kernel" | "ok">[],
+): boolean {
+	if (pinned === null || pinned === "") return false;
+	return checks.find((c) => c.kernel === pinned)?.ok === true;
+}
+
+/**
+ * What an in-place encryption has started before the host counts as encrypted (these states exist while there is no preboot.conf yet,
+ * so they are read even when `configured` is false): a request that waits for the next reboot, and a split of /boot that was left
+ * half done (the `boot-split` verdict of check.json). Both mean "a reboot now is not a normal reboot".
+ *
+ * `armed` is either request. They differ in what the reboot does, so the wording differs: `encryptArmed` stops at the unlock page and
+ * waits for a new password; `splitArmed` (`split-requested`) shrinks the root and splits /boot and needs no password.
+ */
+export function inplacePending(
+	status: Pick<EncryptionStatus, "inplaceStep" | "initramfs">,
+): {
+	armed: boolean;
+	encryptArmed: boolean;
+	splitArmed: boolean;
+	splitUnfinished: boolean;
+} {
+	const encryptArmed = status.inplaceStep === "encrypt-requested";
+	const splitArmed = status.inplaceStep === "split-requested";
+	return {
+		armed: encryptArmed || splitArmed,
+		encryptArmed,
+		splitArmed,
+		splitUnfinished: status.initramfs.some(
+			(c) => c.kernel === "boot-split" && !c.ok,
+		),
+	};
+}
+
+// ---- helper operations (apps/server/src/helper/preboot.ts) ----
+
+/** `preboot.status`: root reads of the preboot config, the LUKS header (a few numbers), the check results, the encryption pass. No argument. */
+export const PrebootStatusArgs = z.strictObject({});
+export const PrebootStatusResult = EncryptionStatus;
+
+/** `preboot.attempts`: the unlock environment's attempts file (root-only tmpfs) for the unlock log. No argument. */
+export const PrebootAttemptsArgs = z.strictObject({});
+export const PrebootAttemptsResult = z.strictObject({
+	/** The end of `/run/neo-preboot/attempts` (JSON lines, no secret), or null when the file is not there. */
+	text: z
+		.string()
+		.max(1024 * 1024)
+		.nullable(),
+});
+
+/** `preboot.refresh`: runs `neo-preboot refresh --now` (rebuilds the images, checks them, pins the kernel). */
+export const PrebootRefreshArgs = z.strictObject({});
+export const PrebootRefreshResult = z.strictObject({
+	ok: z.boolean(),
+	/** The last lines of what it printed: one line each, plain text, cut. */
+	lines: z.array(z.string().max(300)).max(50),
+});

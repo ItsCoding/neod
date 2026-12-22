@@ -19,6 +19,8 @@ import {
 	DrivesArgs,
 	DriveUnmountArgs,
 	DriveUnmountResult,
+	SystemMoveEraseArgs,
+	SystemMoveErasePlan,
 } from "./drives.js";
 import { NeoErrorCode } from "./errors.js";
 import { PowerReadArgs, PowerReadResult } from "./hardware.js";
@@ -33,6 +35,14 @@ import {
 	NeoUpdateStageArgs,
 	NeoUpdateStageResult,
 } from "./neo-update.js";
+import {
+	PrebootAttemptsArgs,
+	PrebootAttemptsResult,
+	PrebootRefreshArgs,
+	PrebootRefreshResult,
+	PrebootStatusArgs,
+	PrebootStatusResult,
+} from "./preboot.js";
 import { ProcTopArgs, ProcTopResult } from "./processes.js";
 import {
 	LockoutCheckArgs,
@@ -41,6 +51,11 @@ import {
 	UnlockTlsSyncResult,
 } from "./statelock.js";
 import { MountName, NfsMountSpec, NfsMountStatus } from "./storage.js";
+import {
+	SYSTEM_MOVE_ERASE_TIMEOUT_MS,
+	SystemMoveEraseProgress,
+	SystemMoveEraseResult,
+} from "./system-move.js";
 import {
 	APT_MAX_PACKAGES,
 	APT_PACKAGE_NAME,
@@ -456,6 +471,26 @@ export const HELPER_OPS = {
 		result: LockoutCheckResult,
 		timeoutMs: 20_000,
 	},
+	// Preboot disk encryption (docs/encrypted-state.md). Read only, no argument: the preboot config, a few numbers of the LUKS header
+	// (cipher, key size, kdf, sector size, keyslot numbers; nothing else of the dump), the check results, the encryption pass, the saved
+	// GRUB entry and whether the recovery key files exist. Never a key, a salt or a path of a key.
+	"preboot.status": {
+		args: PrebootStatusArgs,
+		result: PrebootStatusResult,
+		timeoutMs: 30_000,
+	},
+	// The unlock environment's attempts file (/run/neo-preboot/attempts, root-only tmpfs): the end of it, for the unlock log.
+	"preboot.attempts": {
+		args: PrebootAttemptsArgs,
+		result: PrebootAttemptsResult,
+		timeoutMs: 10_000,
+	},
+	// Rebuilds the unlock environment now: runs `neo-preboot refresh --now` in a transient unit with fixed argv. One at a time.
+	"preboot.refresh": {
+		args: PrebootRefreshArgs,
+		result: PrebootRefreshResult,
+		timeoutMs: 15 * 60_000,
+	},
 	// The RAPL energy counters (root only): no arguments, fixed files of /sys/class/powercap, at most one call a second.
 	"power.read": {
 		args: PowerReadArgs,
@@ -513,6 +548,20 @@ export const HELPER_OPS = {
 		args: DrivePartitionArgs,
 		result: DrivePartitionResult,
 		timeoutMs: 20 * 60_000,
+	},
+	// The old system disk after a move (install/tools/system-move/): `erase-plan` says which methods would be tried (read only),
+	// `erase-old` erases it. The helper reads the move record and the drives again; the arguments only name the disk. Hours long on
+	// a big SATA disk: it reports bytes and the step as it goes, and can be run again after a cut.
+	"system-move.erase-plan": {
+		args: SystemMoveEraseArgs,
+		result: SystemMoveErasePlan,
+		timeoutMs: 60_000,
+	},
+	"system-move.erase-old": {
+		args: SystemMoveEraseArgs,
+		result: SystemMoveEraseResult,
+		timeoutMs: SYSTEM_MOVE_ERASE_TIMEOUT_MS,
+		progress: SystemMoveEraseProgress,
 	},
 } as const;
 

@@ -87,6 +87,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// not by the Activity row, which until Disk > Drives only meant starting or stopping a disk scan. The longest prefix wins, so
 	// `disk.drives` (the read-only list) stays with the Disk app.
 	["disk.drive", "settings"],
+	// Erasing the old system disk after a move is a change of a drive too.
+	["disk.systemMove", "settings"],
 	["jobs", "activity"],
 	["metrics", "activity"],
 	["lan", "network"],
@@ -110,6 +112,7 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Settings > Boxes: the second servers of this panel (adding, removing, rebooting and switching off are critical calls)
 	["boxes", "settings"],
 	["statelock", "settings"],
+	["encryption", "settings"],
 	// the owner's list of plugin commands the chat view may run in Claude Code (Settings, with the critical confirmation)
 	["claudeBridge", "settings"],
 ];

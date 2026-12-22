@@ -158,6 +158,9 @@ export function RebootDialog({ onClose }: { onClose: () => void }) {
 						themselves; the others stay off until you start them.
 					</li>
 					<li>Terminal sessions are closed.</li>
+					{(impact?.notes ?? []).map((note) => (
+						<li key={note}>{note}.</li>
+					))}
 				</ul>
 				<Field label="Type reboot to confirm" htmlFor="upd-reboot-confirm">
 					<Input

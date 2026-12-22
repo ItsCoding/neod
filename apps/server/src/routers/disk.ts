@@ -24,6 +24,9 @@ import {
 	Filesystem,
 	JobId,
 	NeoError,
+	SystemMoveEraseArgs,
+	SystemMoveEraseInput,
+	SystemMoveErasePlan,
 } from "@neo/shared";
 import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
@@ -32,6 +35,7 @@ import { compare } from "../disk/compare.js";
 import { checkTypedName, driveActions } from "../disk/drive-actions.js";
 import { listDrives } from "../disk/drives.js";
 import type { DiskScanRow } from "../disk/store.js";
+import { checkEraseInput, erasePlan } from "../disk/system-move.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
 
 const diskOf = (ctx: Context) => {
@@ -273,6 +277,56 @@ export const diskRouter = router({
 						})),
 					},
 					() => driveActions(ctx.deps.host.helper).partition(input),
+				),
+			),
+	}),
+
+	/**
+	 * The old system disk after a move (install/tools/system-move/). `plan` says which erase methods would be tried (the helper reads
+	 * the record and the drives again and refuses what is not the old disk after its keep period). `erase` is a critical call: the
+	 * sign-in confirmation (an API token or an Assistant run never passes) and the device name typed by hand. It starts the job
+	 * `system-move.erase` (hours on a big disk; the page follows it) and is audited, the refused ones too.
+	 */
+	systemMove: router({
+		plan: authedProcedure
+			.input(SystemMoveEraseArgs)
+			.output(SystemMoveErasePlan)
+			.query(({ ctx, input }) => erasePlan(ctx.deps.host.helper, input)),
+
+		erase: driveProcedure
+			.input(SystemMoveEraseInput)
+			.use(async ({ ctx, input, next }) => {
+				await checkEraseInput(ctx.deps.host.helper, input);
+				return next();
+			})
+			.use(criticalStep)
+			.output(z.object({ jobId: JobId }))
+			.mutation(({ ctx, input }) =>
+				audited(
+					ctx,
+					"disk.systemMove.erase",
+					input.driveId,
+					{ serial: input.serial },
+					async () => {
+						// The helper judges the record, the date and the identity now, so a refusal is an answer here and not a failed job.
+						await erasePlan(ctx.deps.host.helper, input);
+						if (
+							ctx.services.jobs.list({
+								active: true,
+								kind: "system-move.erase",
+							}).length > 0
+						)
+							throw new NeoError(
+								"CONFLICT",
+								"The old system disk is being erased already",
+							);
+						const job = await ctx.services.jobs.start("system-move.erase", {
+							driveId: input.driveId,
+							serial: input.serial,
+							tableId: input.tableId,
+						});
+						return { jobId: job.id as JobId };
+					},
 				),
 			),
 	}),

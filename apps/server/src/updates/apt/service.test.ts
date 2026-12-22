@@ -10,7 +10,12 @@ const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
 
 function rig(
-	over: { files?: Partial<AptFiles>; onUpgraded?: () => void } = {},
+	over: {
+		files?: Partial<AptFiles>;
+		onUpgraded?: () => void;
+		guard?: () => Promise<string | null>;
+		notes?: () => Promise<string[]>;
+	} = {},
 ) {
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -35,6 +40,8 @@ function rig(
 			helper: h,
 			clock: () => clock.t,
 			files,
+			...(over.guard ? { rebootGuard: over.guard } : {}),
+			...(over.notes ? { rebootNotes: over.notes } : {}),
 			onError: (what) => errors.push(what),
 			...(over.onUpgraded ? { onUpgraded: over.onUpgraded } : {}),
 			newId: () => `run${++n}`,
@@ -340,6 +347,37 @@ describe("security updates, reboot, history, attention", () => {
 		r.helper.apt.finish("security-off", true);
 		await r.apt.sync();
 		expect(r.apt.runs()[0]?.summary).toBe("Automatic security updates are off");
+	});
+
+	test("a preboot host with an incomplete unlock environment is not rebooted: the helper is not even asked", async () => {
+		const why =
+			"The unlock environment is incomplete: rebooting now would need a keyboard at the box. Run sudo neo-preboot refresh --now";
+		let held: string | null = why;
+		const r = mk({ guard: async () => held });
+		await expect(r.apt.reboot()).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: why,
+		});
+		expect(r.helper.apt.rebootCalls()).toBe(0);
+		held = null;
+		await r.apt.reboot();
+		expect(r.helper.apt.rebootCalls()).toBe(1);
+	});
+
+	test("the reboot dialog gets the notes of a preboot host, and nothing extra otherwise", async () => {
+		const plain = mk();
+		expect(await plain.apt.rebootImpact()).toEqual({
+			machines: [],
+			containers: 0,
+		});
+		const pre = mk({
+			notes: async () => ["After the reboot the system waits for the password"],
+		});
+		expect(await pre.apt.rebootImpact()).toEqual({
+			machines: [],
+			containers: 0,
+			notes: ["After the reboot the system waits for the password"],
+		});
 	});
 
 	test("reboot is one helper call, refused while apt runs", async () => {

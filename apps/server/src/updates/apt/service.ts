@@ -49,6 +49,13 @@ export interface AptServiceDeps {
 	files?: AptFiles;
 	/** What the reboot dialog lists: the running machines and the number of running containers. */
 	impact?: () => Promise<RebootImpact>;
+	/**
+	 * Why a reboot must not happen now (a preboot host whose unlock environment is incomplete), or null. Asked before the helper is, so a
+	 * refusal costs nothing. Absent: a reboot is never held back here.
+	 */
+	rebootGuard?: () => Promise<string | null>;
+	/** What the reboot dialog adds to the impact (a preboot host: the system then waits for the password). */
+	rebootNotes?: () => Promise<string[]>;
 	onError?: (what: string, error: unknown) => void;
 	/** Called after a host upgrade succeeded (Maintenance scans the host again). */
 	onUpgraded?: () => void;
@@ -590,6 +597,8 @@ export class AptService {
 
 	/** Asks the helper to reboot the host. Refused while an apt run is going. The caller audits before this is called. */
 	async reboot(): Promise<void> {
+		const held = await this.o.rebootGuard?.();
+		if (held) throw new NeoError("CONFLICT", held);
 		await this.sync();
 		if (this.running())
 			throw new NeoError(
@@ -600,7 +609,11 @@ export class AptService {
 	}
 
 	async rebootImpact(): Promise<RebootImpact> {
-		return this.o.impact ? this.o.impact() : { machines: [], containers: 0 };
+		const impact = this.o.impact
+			? await this.o.impact()
+			: { machines: [], containers: 0 };
+		const notes = (await this.o.rebootNotes?.()) ?? [];
+		return notes.length > 0 ? { ...impact, notes } : impact;
 	}
 
 	runs(limit = 50): AptRun[] {

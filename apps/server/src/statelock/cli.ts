@@ -54,6 +54,11 @@ export interface CliDeps {
 	startFailure?: () => Promise<string | null>;
 	/** The parts of `recovery-kit`, `passwd` and `restore-header` (cryptsetup, the volume's recovery files, the header backups). */
 	recovery?: RecoveryDeps;
+	/**
+	 * Preboot hosts (`/etc/neo/preboot.conf` is there): the unlock happens before the system boots, so `neo-unlock` has nothing to open. `present` says
+	 * whether this is such a host; `status` runs `neo-preboot status` and returns its exit code.
+	 */
+	preboot?: { present: () => Promise<boolean>; status: () => Promise<number> };
 	/** What `conversion-check` looks at (phase 1 of the conversion). */
 	conversionCheck?: ConversionCheckDeps;
 	/** What `conversion-exempt` reads (phase 1 of the conversion). */
@@ -115,6 +120,11 @@ const USAGE = `usage: sudo neo-unlock [--stdin]    open the encrypted state (ask
                                      is the backup repository ready for the conversion? (exit 0 only when it is)
        sudo neo-unlock conversion-exempt
                                      the stacks with nothing to back up, and every Docker volume (phase 1 of the conversion)`;
+
+const PREBOOT_UNLOCKED =
+	"This system is already unlocked: on this host the unlock happens before it boots (the lock page, `ssh -p 2222 <user>@<host>`, or the console). There is nothing to open here. `sudo neo-unlock status` shows the encryption.";
+const PREBOOT_RESTORE_HEADER =
+	"A LUKS header can only be restored from the unlock environment, with the system not running. Reboot, do not unlock on the lock page, connect with `ssh -p 2222 <user>@<host> restore-header < <header copy>` and then `ssh -t -p 2222 <user>@<host> restore-header`.";
 
 const NEO_START_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -259,6 +269,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 		return EXIT_USAGE;
 	}
 	const [cmd, ...rest] = argv;
+	// Preboot hosts: the volume was opened before this system booted. The commands that would open or restore it say where that happens.
+	if (
+		deps.preboot &&
+		(await deps.preboot.present().catch(() => false)) &&
+		(cmd === undefined ||
+			cmd === "status" ||
+			cmd === "restore-header" ||
+			(cmd.startsWith("-") && !["-h", "--help"].includes(cmd)))
+	) {
+		if (cmd === "status") return deps.preboot.status();
+		if (cmd === "restore-header") {
+			deps.err(PREBOOT_RESTORE_HEADER);
+			return EXIT_FAILED;
+		}
+		deps.out(PREBOOT_UNLOCKED);
+		return EXIT_OK;
+	}
 	switch (cmd) {
 		case "status":
 			return status(deps);
