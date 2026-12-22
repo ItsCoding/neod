@@ -5,9 +5,12 @@
 #   rollback.sh --boot       neo-net-boot-rollback.service, early at boot, before the network comes up: files only
 # Safe to run more than once. It does nothing unless /var/lib/neo-net/pending exists: neo-net-confirm removes that
 # marker, and so does a finished rollback. The lock is shared with neo-net-confirm, so one of the two wins cleanly.
-# `rolled-back` and the removal of `pending` mean that the old configuration is back, or (NetworkManager down) will be when
-# NetworkManager starts, because its files are restored. When even that fails the script exits 1 and leaves `pending`:
-# the boot unit and the next installer run try again.
+# `rolled-back` and the removal of `pending` mean that the old configuration is back (NetworkManager down: its files are
+# restored and it has been started again). When that fails the script exits 1 and leaves `pending`: the boot unit and the next
+# installer run try again.
+# `rollback-failed` in the backup folder is written before the first change and removed by the last step. It is there while a
+# rollback runs and after one died or exited 1 halfway: neo-net-confirm refuses to confirm such a change (the box is half
+# restored), and the installer's guard no longer takes a still-armed timer for a change that waits for confirmation.
 set -euo pipefail
 
 # nmcli prints some words translated ("running"), and this script compares one: it reads the tools in C, whatever the
@@ -45,12 +48,13 @@ fi
 . "$here/ifup-unit.sh"
 
 if [ -e "$backup/rolled-back" ]; then
-	rm -f "$state/pending"
+	rm -f "$state/pending" "$backup/rollback-failed"
 	exit 0
 fi
 
 # Every command that may start a daemon (ifup runs dhclient) gets fd 9 closed: a daemon must not keep the lock.
 echo "neo-net: rolling back to the configuration saved in $backup"
+touch "$backup/rollback-failed"
 case "$STACK" in
 ifupdown)
 	# A bridge ifup that is still starting (the apply unit's, when the timer fires first) must not re-create br0 meanwhile.
@@ -146,5 +150,5 @@ networkmanager)
 	;;
 esac
 touch "$backup/rolled-back"
-rm -f "$state/pending"
+rm -f "$backup/rollback-failed" "$state/pending"
 echo "neo-net: rolled back"

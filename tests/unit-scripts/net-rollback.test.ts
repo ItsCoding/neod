@@ -147,6 +147,21 @@ describe("rollback.sh ifupdown, timer mode", () => {
 		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
 	});
 
+	it("a step that fails halfway (the file install) leaves `rollback-failed` and `pending`", () => {
+		fake("install", `echo "install $*" >>"${log}"\nexit 1`);
+		const r = rollback([backup]);
+		expect(r.status).not.toBe(0);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(true);
+	});
+
+	it("a finished rollback leaves no `rollback-failed`", () => {
+		const r = rollback([backup]);
+		expect(r.status, r.err).toBe(0);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
+	});
+
 	it("a bare ifup that fails too does not stop the rollback from finishing", () => {
 		const r = rollback([backup], {
 			FAKE_SDRUN_FAILS: "2",
@@ -313,6 +328,31 @@ describe("rollback.sh networkmanager", () => {
 		expect(r.out).not.toContain("rolled back");
 		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
 		expect(existsSync(join(state, "pending"))).toBe(true);
+		// what neo-net-confirm looks at: a rollback began and did not finish
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+	});
+
+	it("a failed rollback that is run again and finishes removes `rollback-failed`", () => {
+		fake(
+			"rm",
+			`if [ -e "${work}/rm-broken" ]; then case "$*" in *.nmconnection*) exit 1 ;; esac; fi\nexec /bin/rm "$@"`,
+		);
+		writeFileSync(join(work, "rm-broken"), "");
+		const first = nmRollback([backup], { FAKE_NM_DOWN: "1" });
+		expect(first.status).toBe(1);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+		rmSync(join(work, "rm-broken"));
+		const again = nmRollback(["--pending"], { FAKE_NM_DOWN: "1" });
+		expect(again.status, again.err).toBe(0);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(false);
+	});
+
+	it("a rollback that finishes leaves no `rollback-failed`", () => {
+		const r = nmRollback([backup]);
+		expect(r.status, r.err).toBe(0);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
 	});
 
 	it("NetworkManager that answers but leaves a profile behind falls back to the files", () => {

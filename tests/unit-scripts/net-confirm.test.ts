@@ -185,6 +185,31 @@ describe("neo-net-confirm", () => {
 		);
 	});
 
+	it("does not confirm after a rollback that began and failed: `pending` stays, no timer is stopped, and the owner is told the state", () => {
+		writeFileSync(join(backup, "applied"), "");
+		writeFileSync(join(backup, "rollback-failed"), "");
+		const r = confirm();
+		expect(r.status).toBe(1);
+		expect(r.out).not.toContain("confirmed");
+		expect(r.err).toContain("began and did not finish");
+		expect(r.err).toContain("half restored");
+		expect(r.err).toContain("next boot");
+		expect(r.err).toContain("rollback.sh --pending");
+		expect(existsSync(join(state, "pending"))).toBe(true);
+		expect(existsSync(join(run, "confirmed"))).toBe(false);
+		expect(calls().some((c) => c.startsWith("systemctl stop"))).toBe(false);
+	});
+
+	it("a failed rollback that was repeated and finished is not in the way: only `rolled-back` counts, and there is nothing to confirm", () => {
+		writeFileSync(join(backup, "applied"), "");
+		writeFileSync(join(backup, "rollback-failed"), "");
+		writeFileSync(join(backup, "rolled-back"), "");
+		const r = confirm();
+		expect(r.status).toBe(1);
+		expect(r.err).not.toContain("half restored");
+		expect(existsSync(join(run, "confirmed"))).toBe(false);
+	});
+
 	it("a marker without a backup line is not confirmed", () => {
 		writeFileSync(join(state, "pending"), "");
 		const r = confirm();

@@ -650,17 +650,21 @@ die() {
 # gone (the process that armed it was killed, or the host rebooted before the boot unit ran), the old network
 # configuration is restored first, so the run starts from a known state.
 net_pending_guard() {
-	local pending="$NEO_NET_STATE/pending" deadline left
+	local pending="$NEO_NET_STATE/pending" deadline left backup
 	[ -e "$pending" ] || return 0
+	# A rollback that began and failed (rollback.sh leaves `rollback-failed`) is not a change that waits for confirmation,
+	# even when a timer is still armed: it is restored again now, and neo-net-confirm would refuse it anyway.
+	backup="$(sed -n 1p "$pending" 2>/dev/null || true)"
 	# neo-net-rollback-budget covers the apply unit, neo-net-rollback the confirm window (apply.sh arms it before the other goes).
-	if systemctl is-active --quiet neo-net-rollback.timer || systemctl is-active --quiet neo-net-rollback-budget.timer; then
+	if { [ -z "$backup" ] || [ ! -e "$backup/rollback-failed" ]; } &&
+		{ systemctl is-active --quiet neo-net-rollback.timer || systemctl is-active --quiet neo-net-rollback-budget.timer; }; then
 		deadline="$(sed -n 2p "$pending")"
 		[[ "$deadline" =~ ^[0-9]+$ ]] || deadline=0
 		left=$((deadline - $(date +%s)))
 		[ "$left" -ge 0 ] || left=0
 		die "a bridge change is waiting for confirmation ($left s left before the old network configuration comes back). Run sudo neo-net-confirm from a new ssh session to keep it, or let it roll back, then run install.sh again."
 	fi
-	warn "an earlier bridge change was never confirmed and its rollback timer is gone: restoring the old network configuration first"
+	warn "an earlier bridge change was never confirmed and its rollback timer is gone, or its rollback did not finish: restoring the old network configuration first"
 	"$NEO_NET_LIB/rollback.sh" --pending || die "could not restore the old network configuration; see $NEO_NET_STATE and journalctl -u neo-net-rollback"
 }
 
