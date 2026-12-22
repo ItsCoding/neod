@@ -65,7 +65,7 @@ describe("cutover, the happy path", () => {
 		expect(dry).toHaveLength(1);
 		expect(dry[0]).toContain("-aHAX -x --numeric-ids --sparse -n --checksum");
 		expect(dry[0]).toContain("--delete --itemize-changes");
-		expect(dry[0]).toContain("--exclude=/efi/*");
+		expect(dry[0]).toContain("--exclude=/efi ");
 		expect(dry[0]).toContain(
 			`-- ${m.h.root}/boot/ ${m.h.root}/mnt/neo-move/root/boot/`,
 		);
@@ -206,6 +206,14 @@ describe("cutover, a copy that does not verify", () => {
 		expect(r.status, r.stdout + r.stderr).toBe(0);
 		expect(m.record("state")).toBe("superseded");
 		expect(existsSync(newRoot("boot/extra/data"))).toBe(false);
+	});
+
+	test("the mount point of the ESP is not compared: its permissions come from the vfat mount and cannot be set (found by the QEMU proof P1)", () => {
+		ready();
+		m.h.set("rsync-efi-perm", "");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("superseded");
 	});
 
 	test("every rsync of the move, copy and verify, runs with -x (C1)", () => {

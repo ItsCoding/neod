@@ -63,7 +63,9 @@ move_verify_copy() { # manifest
 		fi
 	fi
 	rm -f "$diff"
-	if ! out="$(move_dry_run "$(mp /boot)/" "$root/boot/" --exclude=/efi/\*)" || [ -n "$out" ]; then
+	# /efi itself is left out, not only what is in it: it is the mount point of the ESP, and its permissions come from the mount options (the old
+	# ESP is mounted with a mask, the new one on the copy is not) and cannot be set on vfat
+	if ! out="$(move_dry_run "$(mp /boot)/" "$root/boot/" --exclude=/efi)" || [ -n "$out" ]; then
 		printf 'the copy still differs from the system (rsync --checksum --dry-run of /boot):\n%s\n' "$(printf '%s\n' "$out" | head -n 20)" >&2
 		return 1
 	fi

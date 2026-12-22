@@ -461,6 +461,9 @@ rsync)
 		elif [ -d "$f" ]; then mkdir -p "$dst$rel"
 		else mkdir -p "$(dirname "$dst$rel")"; cp -p "$f" "$dst$rel"; fi
 	done < <(/usr/bin/find "$src" -mindepth 1 -print0 | sort -z)
+	# fx/rsync-efi-perm: the old /boot/efi (an ESP mounted with a restrictive mask) and the new one (mounted on the copy) differ in permissions that a
+	# vfat mount point cannot take; rsync lists the folder itself unless the filters exclude it, not only what is inside it
+	if [ "$dry" = 1 ] && [ -f "$FX/rsync-efi-perm" ] && [ "$(decide /efi)" = include ]; then echo ".d...p..... efi/"; fi
 	# fx/rsync-corrupt: every pass leaves a damaged /etc/hostname behind (a disk that does not keep what it is told); -first: only the first pass
 	if [ "$dry" = 0 ] && [ -f "$dst/etc/hostname" ]; then
 		if [ -f "$FX/rsync-corrupt" ]; then echo corrupt >"$dst/etc/hostname"; fi
