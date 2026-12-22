@@ -2692,6 +2692,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const hwcheck = deps.services?.hwcheck ?? hwcheckParts?.service;
 	// no heavy job starts on this box while a check runs here (whoever starts it: the owner, a schedule, another service)
 	jobs.addStartGuard(hwcheckJobGuard(hwcheck));
+	// a check that hangs in a program that cannot be stopped is on Home's list (it no longer holds anything back)
+	if (hwcheck) attentionSources.push(() => hwcheck.attention());
 	if (hwcheckParts) {
 		app.addHook("onReady", async () => hwcheckParts.start());
 		app.addHook("onClose", async () => hwcheckParts.stop());

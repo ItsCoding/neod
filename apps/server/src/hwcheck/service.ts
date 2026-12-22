@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
 import {
+	type AttentionItem,
 	type BoxId,
 	HW_NET_SECONDS,
 	type HwCheckInput,
@@ -60,6 +61,16 @@ const KEEP_PER_BOX = 50;
 const LATE_START_MS = 150_000;
 /** A cancel the unit is still running after is sent again this often. */
 const CANCEL_RETRY_MS = 10_000;
+/**
+ * A check whose progress (part, percent, message) has not changed for this long is stopped. The script writes the message with a
+ * count in it at every test file and every memory test, so a long full test of a big slow disk keeps changing it; a check that does
+ * not change anything for this long is hanging (usually a program waiting for a drive that does not answer).
+ */
+const STUCK_MS = 30 * 60_000;
+/** After the stop was asked for, how long the unit may still take before it is given up as hanging in the kernel. */
+const STOP_WAIT_MS = 10 * 60_000;
+/** How often a check that was given up as hanging is looked at again, to clear the notice when it is over. */
+const HUNG_RECHECK_MS = 60_000;
 /** What a box that is not this one can say about its memory: only how much it has; a guess of what is free. */
 const MEMORY_RESERVE_GUESS = 1.5 * 1024 ** 3;
 
@@ -104,6 +115,10 @@ export interface HwcheckServiceDeps {
 		seconds: number,
 		signal: AbortSignal,
 	) => Promise<NetMeasure>;
+	/** How long a check may show no progress before it is stopped (default 30 minutes). */
+	stuckMs?: number;
+	/** How long a check that was asked to stop may still run before it is given up as hanging (default 10 minutes). */
+	stopWaitMs?: number;
 	onError?: (what: string, error: unknown) => void;
 	sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
@@ -156,6 +171,13 @@ export class HwcheckService {
 	private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 	private stopped = false;
 	private readonly stopCtl = new AbortController();
+	private readonly stuckMs: number;
+	private readonly stopWaitMs: number;
+	/** Checks that hang in a program that cannot be stopped: not followed any more (nothing is held back), told to the owner. */
+	private readonly hung = new Map<
+		BoxId,
+		{ run: string; boxName: string; minutes: number; timer: NodeJS.Timeout }
+	>();
 
 	constructor(private readonly d: HwcheckServiceDeps) {
 		this.pollMs = d.pollMs ?? 2000;
@@ -163,6 +185,8 @@ export class HwcheckService {
 		this.graceMs = d.startGraceMs ?? 30_000;
 		this.netSeconds = d.netSeconds ?? HW_NET_SECONDS;
 		this.sleep = d.sleep ?? sleepDefault;
+		this.stuckMs = d.stuckMs ?? STUCK_MS;
+		this.stopWaitMs = d.stopWaitMs ?? STOP_WAIT_MS;
 	}
 
 	// ---- boxes and targets ----
@@ -446,6 +470,8 @@ export class HwcheckService {
 			return null;
 		}
 		if (status.state !== "running") return null;
+		// the one that was given up as hanging is not followed again (that would hold everything back for good): it can only be cancelled
+		if (status.run && this.hung.get(box)?.run === status.run) return "unknown";
 		const row = status.run
 			? this.d.db.select().from(hwCheck).where(eq(hwCheck.id, status.run)).get()
 			: undefined;
@@ -524,6 +550,7 @@ export class HwcheckService {
 		let result: HwResult = {};
 		let state: HwRunState = "succeeded";
 		let message: string | null = null;
+		let hung = false;
 		try {
 			if (unitParts.length > 0) {
 				const outcome = await this.follow(
@@ -537,6 +564,7 @@ export class HwcheckService {
 				state = outcome.state;
 				message = outcome.message;
 				result = outcome.result;
+				hung = outcome.hung === true;
 			}
 			if (
 				state === "succeeded" &&
@@ -568,6 +596,9 @@ export class HwcheckService {
 			state = "cancelled";
 			message = "Cancelled";
 		}
+		// A check that hangs in a program that cannot be stopped is not followed any more: nothing waits for it (backups, updates and
+		// the disk scan are released), the owner is told on the attention list until the unit is gone.
+		if (hung) this.markHung(active);
 		// a cancelled or failed check keeps what it measured of the parts that did finish only when the report said so
 		this.finish(
 			active.id,
@@ -587,12 +618,24 @@ export class HwcheckService {
 		install: boolean,
 		resumed: boolean,
 		graceMs: number,
-	): Promise<{ state: HwRunState; message: string | null; result: HwResult }> {
+	): Promise<{
+		state: HwRunState;
+		message: string | null;
+		result: HwResult;
+		hung?: boolean;
+	}> {
 		const share = this.unitShare(active);
 		let lastContact = this.d.clock();
 		let seenRunning = resumed;
 		const startedWait = this.d.clock();
 		let cancelAt: number | null = null;
+		// The watchdog: what the unit shows (part, percent, message) and since when it shows just that. A check that shows the same
+		// for `stuckMs` is asked to stop (`stuckAt`); one that is still there `stopWaitMs` after that hangs in a program that cannot
+		// be stopped, and is given up.
+		let progressKey = "";
+		let progressAt = this.d.clock();
+		let stuckAt: number | null = null;
+		let stuckRetryAt = 0;
 		for (;;) {
 			if (this.stopped) throw new Stopped();
 			if (active.abort.signal.aborted && cancelAt === null) {
@@ -621,7 +664,7 @@ export class HwcheckService {
 				active.part = isPart(status.part) ? status.part : active.part;
 				active.installing = status.part === "install";
 				active.percent = Math.round(share * status.percent);
-				active.message = status.message || active.message;
+				if (stuckAt === null) active.message = status.message || active.message;
 				// a cancel that came before the unit was up (or that the box did not take) is sent again until the unit ends
 				if (
 					active.abort.signal.aborted &&
@@ -633,21 +676,71 @@ export class HwcheckService {
 						.cancel()
 						.catch((error) => this.d.onError?.("hwcheck.cancel", error));
 				}
+				const key = `${status.part}|${status.percent}|${status.message}`;
+				const at = this.d.clock();
+				if (key !== progressKey) {
+					progressKey = key;
+					progressAt = at;
+				} else if (stuckAt === null && at - progressAt >= this.stuckMs) {
+					stuckAt = at;
+					stuckRetryAt = at;
+					active.message = `No progress for ${Math.round(this.stuckMs / 60_000)} minutes; stopping the check`;
+					this.d.onError?.(
+						"hwcheck.stuck",
+						new Error(
+							`no progress on ${active.boxName} (${status.part ?? "?"}: ${status.message})`,
+						),
+					);
+					await target
+						.cancel()
+						.catch((error) => this.d.onError?.("hwcheck.cancel", error));
+				} else if (stuckAt !== null) {
+					// installing packages cannot be cut (the script finishes apt first, apt has time limits of its own): it is waited for
+					if (at - stuckAt >= this.stopWaitMs && status.part !== "install")
+						return {
+							state: "failed",
+							message: `The check on ${active.boxName} showed no progress for ${Math.round(this.stuckMs / 60_000)} minutes and does not stop: a program of it hangs, most likely on a drive that does not answer. Restarting the box ends it.`,
+							result: {},
+							hung: true,
+						};
+					if (at - stuckRetryAt >= CANCEL_RETRY_MS) {
+						stuckRetryAt = at;
+						await target
+							.cancel()
+							.catch((error) => this.d.onError?.("hwcheck.cancel", error));
+					}
+				}
 			} else if (
 				mine &&
 				(status.state === "done" ||
 					status.state === "failed" ||
 					status.state === "cancelled")
 			) {
-				return this.settleUnit(active, status, unitParts, install);
-			} else if (seenRunning || (status.run !== null && !mine)) {
-				// it ran, and now the box says idle or shows another run: the unit is gone (the box was restarted) or was replaced
+				const settled = this.settleUnit(active, status, unitParts, install);
+				// a check that was stopped because nothing moved is a failure with its reason, not a cancel nobody asked for
+				if (
+					stuckAt !== null &&
+					settled.state !== "succeeded" &&
+					!active.abort.signal.aborted
+				)
+					return {
+						...settled,
+						state: "failed",
+						message: `The check on ${active.boxName} showed no progress for ${Math.round(this.stuckMs / 60_000)} minutes and was stopped`,
+					};
+				return settled;
+			} else if (status.state === "running" && status.run !== null && !mine) {
+				// another run is up on the box: this one was replaced
 				return {
 					state: "interrupted",
-					message:
-						status.state === "idle"
-							? `The check on ${active.boxName} stopped without a report (was the box restarted?)`
-							: `The check on ${active.boxName} was replaced by another run`,
+					message: `The check on ${active.boxName} was replaced by another run`,
+					result: {},
+				};
+			} else if (seenRunning) {
+				// it ran, and now the box says idle or shows the end of another run: the unit is gone (the box was restarted)
+				return {
+					state: "interrupted",
+					message: `The check on ${active.boxName} stopped without a report (was the box restarted?)`,
 					result: {},
 				};
 			} else if (this.d.clock() - startedWait > graceMs) {
@@ -749,10 +842,12 @@ export class HwcheckService {
 			.get();
 		if (row?.state !== "running") return;
 		// "good" only with evidence: a part that was asked for and has no result (cancelled, cut short) makes it unknown at best
-		const verdict: HwVerdict | null =
+		let verdict: HwVerdict | null =
 			result && nonEmpty(result)
 				? hwOverallVerdict(result, this.view(row).parts)
 				: null;
+		// a check that did not run to its end (cancelled, cut off, lost, hanging) is never "good"; a finding in what it did measure stays
+		if (state !== "succeeded" && verdict === "good") verdict = "unknown";
 		this.d.db
 			.update(hwCheck)
 			.set({
@@ -955,10 +1050,58 @@ export class HwcheckService {
 		}
 	}
 
+	/**
+	 * What needs the owner: a check that hangs in a program that cannot be stopped (a drive that does not answer). It is not followed
+	 * any more, so nothing is held back for it, and it stays on the list until its unit is gone.
+	 */
+	attention(): AttentionItem[] {
+		return [...this.hung.entries()].map(([box, h]) => ({
+			id: `hwcheck-stuck:${box}`,
+			level: "error" as const,
+			title: `A hardware check on ${h.boxName} hangs`,
+			detail:
+				`It showed no progress for ${h.minutes} minutes and does not stop: a program of the check is stuck, most likely on a drive that does not answer. Restarting ${h.boxName} ends it. Backups and updates are not held back by it any more.`.slice(
+					0,
+					500,
+				),
+			href: null,
+		}));
+	}
+
+	private markHung(active: Active): void {
+		const old = this.hung.get(active.box);
+		if (old) clearInterval(old.timer);
+		const timer = setInterval(() => {
+			void this.recheckHung(active.box);
+		}, HUNG_RECHECK_MS);
+		timer.unref();
+		this.hung.set(active.box, {
+			run: active.id,
+			boxName: active.boxName,
+			minutes: Math.round(this.stuckMs / 60_000),
+			timer,
+		});
+	}
+
+	/** Looks at a check that was given up as hanging: when its unit is gone, the notice goes. */
+	async recheckHung(box: BoxId): Promise<void> {
+		const h = this.hung.get(box);
+		if (!h) return;
+		try {
+			const status = await this.targetOf(box).status();
+			if (status.state === "running" && status.run === h.run) return;
+		} catch {
+			return; // the box does not answer: the notice stays
+		}
+		clearInterval(h.timer);
+		this.hung.delete(box);
+	}
+
 	/** Stops following (the checks themselves go on in their units). */
 	async stop(): Promise<void> {
 		this.stopped = true;
 		this.stopCtl.abort();
+		for (const h of this.hung.values()) clearInterval(h.timer);
 		await Promise.allSettled([...this.active.values()].map((a) => a.done));
 	}
 

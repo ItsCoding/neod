@@ -1,5 +1,6 @@
 import { createMockHwcheck, type MockHwcheckOptions } from "@neo/host";
 import {
+	AttentionItem,
 	type BoxId,
 	type HwDiskMode,
 	type HwPart,
@@ -36,6 +37,8 @@ interface RigOptions {
 	lostMs?: number;
 	graceMs?: number;
 	lateMs?: number;
+	stuckMs?: number;
+	stopWaitMs?: number;
 	noBoxes?: boolean;
 	/** While this returns a promise, the pause between two looks waits for it. */
 	hold?: () => Promise<void> | null;
@@ -102,6 +105,8 @@ function rig(o: RigOptions = {}) {
 		lostMs: o.lostMs,
 		startGraceMs: o.graceMs,
 		lateStartMs: o.lateMs,
+		stuckMs: o.stuckMs,
+		stopWaitMs: o.stopWaitMs,
 		netSeconds: 10,
 		newId: () => {
 			n += 1;
@@ -116,7 +121,8 @@ function rig(o: RigOptions = {}) {
 		},
 	});
 	cleanup.push(() => {
-		// nothing keeps running: every check of these tests is waited for
+		// nothing keeps running: every check of these tests is waited for; the timers of a hanging check are cleared
+		void service.stop();
 	});
 	/** Replaces what the service's target of a box does (a start that throws, a status that says something else). */
 	const patch = (
@@ -994,5 +1000,303 @@ describe("good only with evidence", () => {
 		const run = await r.service.start(all());
 		await r.service.ended("local");
 		expect(r.service.get(run.id).verdict).toBe("bad");
+	});
+});
+
+describe("good only when the check ran to its end", () => {
+	test("a check cancelled during the processor test: its processor part is unknown and the check is not good", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				if (s.state !== "done" || !s.report) return s;
+				// the report as the script leaves it when it is stopped in the all-threads run: the single run is whole
+				return {
+					...s,
+					state: "cancelled" as const,
+					report: s.report.split("@@ begin raw sysbench_multi")[0] ?? "",
+				};
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("cancelled");
+		expect(done.result?.cpu).toMatchObject({
+			singleScore: 1180.4,
+			multiScore: null,
+			verdict: "unknown",
+		});
+		expect(done.result?.memory?.verdict).toBe("good");
+		expect(done.verdict).toBe("unknown");
+	});
+
+	test("a sysbench that the kernel killed in the all-threads run: the check ends, but the processor is unknown and so is the whole", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				return s.report
+					? {
+							...s,
+							report: s.report.replace(
+								"@@ kv sysbench_multi_exit=0",
+								"@@ kv sysbench_multi_exit=137",
+							),
+						}
+					: s;
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("succeeded");
+		expect(done.result?.cpu?.verdict).toBe("unknown");
+		expect(done.verdict).toBe("unknown");
+	});
+
+	test("a check that was cancelled is never good, even when every part it has is", async () => {
+		const r = rig({ local: { toolsMissing: false } });
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				return s.state === "done" ? { ...s, state: "cancelled" as const } : s;
+			},
+		}));
+		const run = await r.service.start({
+			box: "local",
+			parts: ["memory"],
+			disk: "quick",
+			installPackages: true,
+		});
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("cancelled");
+		expect(done.result?.memory?.verdict).toBe("good");
+		expect(done.verdict).toBe("unknown");
+	});
+
+	test("a finding stays a finding on a check that was cancelled", async () => {
+		const r = rig({ local: { toolsMissing: false, scenario: "fault" } });
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				return s.state === "done" ? { ...s, state: "cancelled" as const } : s;
+			},
+		}));
+		const run = await r.service.start({
+			box: "local",
+			parts: ["memory"],
+			disk: "quick",
+			installPackages: true,
+		});
+		await r.service.ended("local");
+		expect(r.service.get(run.id).verdict).toBe("bad");
+	});
+});
+
+describe("a start whose outcome is unknown, on a box that shows the previous check", () => {
+	const timeout = () =>
+		new NeoError("UNAVAILABLE", "the box did not answer in time");
+
+	/** A check that ran before: the box's status file still says "done" for it. */
+	async function afterAnEarlierCheck(o: RigOptions = {}) {
+		const r = rig({ local: { toolsMissing: false }, ...o });
+		const first = await r.service.start(all());
+		await r.service.ended("local");
+		expect(r.service.get(first.id).state).toBe("succeeded");
+		return { r, first };
+	}
+
+	test("is followed until the box starts it, not given up as 'replaced' on the first look", async () => {
+		const { r } = await afterAnEarlierCheck();
+		let later: (() => Promise<void>) | null = null;
+		let looks = 0;
+		const heldWhile: boolean[] = [];
+		r.patch((real) => ({
+			start: async (args) => {
+				later = () => real.start(args);
+				throw timeout();
+			},
+			status: async () => {
+				looks += 1;
+				// the first look is the check before the start; the rest are looks of the followed check
+				if (looks > 1) heldWhile.push(r.service.isRunning("local"));
+				if (later && looks >= 4) {
+					const go = later;
+					later = null;
+					await go();
+				}
+				return real.status();
+			},
+		}));
+		const run = await r.service.start(all());
+		expect(run.state).toBe("running");
+		await r.service.ended("local");
+		expect(r.service.get(run.id)).toMatchObject({
+			state: "succeeded",
+			verdict: "good",
+		});
+		// the box held the previous run's status for the first looks, and the gate stayed shut for all of them
+		expect(heldWhile.length).toBeGreaterThan(3);
+		expect(heldWhile.every(Boolean)).toBe(true);
+	});
+
+	test("when nothing starts it fails after the longer wait, as 'did not start', never as interrupted", async () => {
+		const { r } = await afterAnEarlierCheck({ lateMs: 30_000, graceMs: 5000 });
+		r.patch(() => ({
+			start: async () => {
+				throw timeout();
+			},
+		}));
+		const run = await r.service.start(all());
+		const began = r.now();
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("failed");
+		expect(done.message).toMatch(/did not start/);
+		expect(r.now() - began).toBeGreaterThanOrEqual(30_000);
+	});
+
+	test("another run that is up on the box is still 'replaced'", async () => {
+		const r = rig({ local: { toolsMissing: false, durationMs: 60_000 } });
+		let looks = 0;
+		r.patch((real) => ({
+			status: async () => {
+				looks += 1;
+				const s = await real.status();
+				return looks >= 3 && s.state === "running"
+					? { ...s, run: "ffffffffffffffff" }
+					: s;
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		expect(r.service.get(run.id)).toMatchObject({ state: "interrupted" });
+		expect(r.service.get(run.id).message).toMatch(/replaced/);
+	});
+});
+
+describe("a check that shows no progress", () => {
+	const MIN = 60_000;
+
+	test("is stopped after the time without progress, and ends as failed with the reason", async () => {
+		const r = rig({
+			local: { toolsMissing: false, durationMs: 24 * 60 * MIN },
+			stuckMs: 20 * MIN,
+			stopWaitMs: 5 * MIN,
+		});
+		let stopped = false;
+		let cancels = 0;
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				if (stopped)
+					return {
+						...s,
+						state: "cancelled" as const,
+						part: null,
+						message: "Cancelled",
+					};
+				return s.state === "running"
+					? { ...s, part: "memory", percent: 10, message: "Testing memory" }
+					: s;
+			},
+			cancel: async () => {
+				cancels += 1;
+				stopped = true;
+			},
+		}));
+		const run = await r.service.start(all());
+		const began = r.now();
+		expect(r.service.isRunning("local")).toBe(true);
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("failed");
+		expect(done.message).toMatch(/no progress for 20 minutes and was stopped/);
+		expect(cancels).toBeGreaterThanOrEqual(1);
+		expect(r.now() - began).toBeGreaterThanOrEqual(20 * MIN);
+		expect(r.service.isRunning("local")).toBe(false);
+		expect(r.service.attention()).toEqual([]);
+	});
+
+	test("one that cannot be stopped (a program hangs in the kernel) is given up: the gate opens and the owner is told", async () => {
+		const r = rig({
+			local: { toolsMissing: false, durationMs: 24 * 60 * MIN },
+			stuckMs: 20 * MIN,
+			stopWaitMs: 5 * MIN,
+		});
+		let cancels = 0;
+		r.patch((real) => ({
+			status: async () => {
+				const s = await real.status();
+				return s.state === "running"
+					? { ...s, part: "disk", percent: 40, message: "Writing test files" }
+					: s;
+			},
+			cancel: async () => {
+				cancels += 1; // the unit does not take it
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		const done = r.service.get(run.id);
+		expect(done.state).toBe("failed");
+		expect(done.message).toMatch(/does not stop/);
+		expect(cancels).toBeGreaterThan(1);
+		// nothing is held back any more
+		expect(r.service.isRunning("local")).toBe(false);
+		expect(r.service.status("local")).toBeNull();
+		// the owner is told, once, until the unit is gone
+		expect(r.service.attention()).toEqual([
+			expect.objectContaining({
+				id: "hwcheck-stuck:local",
+				level: "error",
+				title: expect.stringContaining("neo-host"),
+			}),
+		]);
+		// the item is one Home's list accepts
+		for (const item of r.service.attention())
+			expect(AttentionItem.safeParse(item).success).toBe(true);
+		// a look at the plan does not take hold of the hanging unit again
+		const plan = await r.service.prepare({
+			box: "local",
+			parts: ["cpu"],
+			disk: "quick",
+		});
+		expect(plan.refusal).toMatch(/already running/);
+		expect(r.service.isRunning("local")).toBe(false);
+		// when the unit is gone the notice goes
+		r.patch(() => ({
+			status: async () => ({
+				state: "idle" as const,
+				run: null,
+				part: null,
+				percent: 0,
+				message: "",
+				startedAt: null,
+				endedAt: null,
+				missing: [],
+				report: null,
+			}),
+		}));
+		await r.service.recheckHung("local");
+		expect(r.service.attention()).toEqual([]);
+	});
+
+	test("a long check that keeps moving is not stopped, however long it takes", async () => {
+		const r = rig({
+			local: { toolsMissing: false, durationMs: 6 * 60 * MIN },
+		});
+		let cancels = 0;
+		r.patch(() => ({
+			cancel: async () => {
+				cancels += 1;
+			},
+		}));
+		const run = await r.service.start(all());
+		await r.service.ended("local");
+		expect(r.service.get(run.id).state).toBe("succeeded");
+		expect(cancels).toBe(0);
 	});
 });
