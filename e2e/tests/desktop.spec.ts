@@ -598,6 +598,8 @@ test("a window is titled 'App — Page' in its title bar and the Window menu, an
 		page.getByRole("menuitem", { name: /^Settings — .+/ }),
 	).toBeVisible();
 	await page.keyboard.press("Escape");
+	// "/" is typing, not a shortcut, while a menu is open: the menu is gone before the key is pressed
+	await expect(page.getByRole("menu")).toHaveCount(0);
 
 	await page.keyboard.press("/");
 	await page.getByRole("combobox").fill("access by network");

@@ -13,7 +13,9 @@ import { createRealHostShell, type HostShellConnection } from "./host-exec.js";
 // key lives in the vault and `from=` pins it to loopback inside the container). What this checks is the part that differs between hosts:
 // the wrapper, the process group and the signals. The ssh arguments themselves are the terminal's (`sshArgs`, tested in terminal.test.ts).
 
-const LOGIN_USER = "neo";
+// The dev target's login user, which every container has. It used to be `neo`, the service account, which exists only after some
+// earlier test file has installed neod (a leftover on a developer's long-lived container, not there on a fresh one).
+const LOGIN_USER = "user";
 /** An odd sleep time that names this test's processes (pgrep -f). */
 const SLEEP = "sleep 94711";
 

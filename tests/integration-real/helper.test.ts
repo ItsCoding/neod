@@ -459,6 +459,10 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 	}, 60_000);
 
 	it("ends after 60 s without a request and the next request starts it again", async () => {
+		// A neo.service that an earlier file of the shard left installed asks the helper (mount.list) every 60 s, as often as the
+		// helper's idle time: the helper would never end. No request but this test's own: the service is stopped for the wait.
+		// (Files that need it install it again.)
+		run(["systemctl", "stop", "neo.service"]);
 		await helperAs("neo").call("helper.ping", {});
 		expect(
 			run(["systemctl", "is-active", "neo-helper.service"]).out.trim(),
@@ -470,7 +474,16 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 			if (state !== "active") break;
 			await new Promise((done) => setTimeout(done, 5000));
 		}
-		expect(state).toBe("inactive");
+		// who kept it busy: the last requests it logged, and the processes that hold its socket
+		const why =
+			state === "inactive"
+				? ""
+				: run([
+						"bash",
+						"-c",
+						"journalctl -u neo-helper.service --no-pager --since '-150 s' | tail -n 40; ss -xp | grep -i helper | head -n 10",
+					]).out;
+		expect(state, why).toBe("inactive");
 		expect(
 			run(["systemctl", "is-active", "neo-helper.socket"]).out.trim(),
 		).toBe("active");

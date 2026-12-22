@@ -89,11 +89,15 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		const NAME = "Browse folders";
 
 		const points = () =>
-			host.api.query<PointView[]>("backups.items.points", { id });
+			host.api.queryOnShare<PointView[]>("backups.items.points", { id });
 		const browse = (pointId: string, path: string) =>
-			host.api.query<Listing>("backups.items.browse", { id, pointId, path });
+			host.api.queryOnShare<Listing>("backups.items.browse", {
+				id,
+				pointId,
+				path,
+			});
 		const changes = (pointId: string, paths?: string[]) =>
-			host.api.query<Changes>("backups.items.changes", {
+			host.api.queryOnShare<Changes>("backups.items.changes", {
 				id,
 				pointId,
 				...(paths ? { paths } : {}),
@@ -252,7 +256,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			const made = link(point?.pointId ?? "", [`${SNAP}/a.txt`]);
 			expect(made.url).toMatch(/^\/api\/backups\/download\/[0-9a-f]{64}$/);
 			const got = fetchLink(made.url);
-			expect(got.status).toBe(200);
+			// the answer's text in the message: a refusal says why (the file is the body of the answer)
+			expect(got.status, sh(`head -c 600 ${got.file}`)).toBe(200);
 			expect(got.disposition).toMatch(/a\.txt/);
 			expect(sh(`cat ${got.file}`)).toBe("v1\n");
 			// the link is spent
@@ -440,15 +445,18 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			});
 			const ran = await host.api.job(started.jobId, 10 * MINUTES);
 			expect(ran.state, ran.message).toBe("succeeded");
-			const [point] = host.api.query<PointView[]>("backups.items.points", {
-				id: stackId,
-			});
+			const [point] = host.api.queryOnShare<PointView[]>(
+				"backups.items.points",
+				{
+					id: stackId,
+				},
+			);
 			const pointId = point?.pointId ?? "";
 			const key = point?.binds?.[0] ?? "";
 			expect(key).toMatch(/^[a-z0-9][a-z0-9-]*$/);
 
 			const list = (path: string) =>
-				host.api.query<Listing>("backups.items.browse", {
+				host.api.queryOnShare<Listing>("backups.items.browse", {
 					id: stackId,
 					pointId,
 					path,

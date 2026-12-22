@@ -10,6 +10,22 @@ state=/var/lib/neo-net
 	echo "neo-net-confirm must run as root: sudo neo-net-confirm" >&2
 	exit 2
 }
+# The installer prints its message before the change is finished: a confirmation must mean a bridge that is up, so wait
+# for the apply unit first (not under the lock: its failure path takes the lock to roll back). A change that fails
+# meanwhile is rolled back, and then nothing is left to confirm.
+if [ -e "$state/pending" ]; then
+	backup="$(sed -n 1p "$state/pending" 2>/dev/null || true)"
+	waited=0
+	while [ -n "$backup" ] && [ ! -e "$backup/applied" ] && [ ! -e "$backup/rolled-back" ] &&
+		systemctl is-active --quiet neo-net-apply.service; do
+		if [ "$waited" -ge 90 ]; then
+			echo "neo-net-confirm: the bridge is still being set up; run it again in a moment" >&2
+			exit 1
+		fi
+		waited=$((waited + 1))
+		sleep 1
+	done
+fi
 if [ -d "$state" ]; then
 	exec 9>"$state/lock"
 	flock 9

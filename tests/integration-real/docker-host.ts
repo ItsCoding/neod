@@ -9,7 +9,7 @@ import {
 	seedImages,
 	stageRelease,
 } from "./docker-install.js";
-import { container, root, run, sh } from "./helpers.js";
+import { container, copyDirInto, root, run, sh } from "./helpers.js";
 
 // Shared setup of the Docker tests on the dev target: Docker installed by the release (stage 72), the pinned test
 // images loaded without the internet, the driver's `docker` calls run inside the container as `neo` (the user the
@@ -88,7 +88,7 @@ function putConfig(env: Record<string, string> | undefined): string | null {
 	const config = env?.DOCKER_CONFIG;
 	if (config === undefined || config === DEFAULT_CONFIG) return null;
 	execFileSync("docker", ["exec", container, "mkdir", "-p", config]);
-	execFileSync("docker", ["cp", `${config}/.`, `${container}:${config}`]);
+	copyDirInto(config, config);
 	execFileSync("docker", ["exec", container, "chown", "-R", "neo:neo", config]);
 	return config;
 }

@@ -1,8 +1,13 @@
 # Format of publish/personal-patterns.local.txt (git-ignored; copy this file there and replace the examples).
 # One pattern per line. Blank lines and lines starting with # are ignored. A line is a case-insensitive regular
 # expression; a line that is not a valid regular expression is matched literally. A pattern that matches the empty
-# string is refused. The export fails when any pattern matches a file path or a line of an exported file; the
-# output only says file:line and the pattern number, never the matched text.
+# string is refused by the export and ignored (with a warning) by the pre-push hook. The export fails when any pattern matches
+# a file path or a line of an exported file; the output only says file:line and the pattern number, never the matched text.
+#
+# Two programs read this file: the export (JavaScript regular expressions) and the pre-push hook (`grep -E`, extended
+# regular expressions). Write patterns that both understand: [0-9] and not \d, [[:space:]] or a plain space and not \s, plain
+# groups (a|b) and not (?:a|b) or (?i). The hook warns, by line number, about \d and (?...) because grep -E does not know them
+# (\d would match a plain "d"; (?:...) is an error and makes the line a literal).
 #
 # Put here what must never be public: your login name, your own domain, host names, MAC addresses, your LAN range.
 # The examples below use neutral values only.

@@ -3,9 +3,10 @@
 # The Docker VM disk filled up during phase 2 and made builds and real-host tests fail late and confusingly.
 #
 # Usage: preflight.sh [--release]
-# Exit:  0 ok, 3 Docker VM disk low, 4 Mac disk low (--release only), 5 docker does not answer within 10 s.
+# Exit:  0 ok, 3 Docker VM disk low, 4 Mac disk low (--release only), 5 docker does not answer in time (10 s, NEO_PREFLIGHT_WAIT_S).
 # Env:   NEO_DEV_TARGET_MIN_FREE_GB  needed free space in the Docker VM [20]
 #        NEO_MAC_MIN_FREE_GB         needed free space on the Mac disk, --release only [5]
+#        NEO_PREFLIGHT_WAIT_S        seconds docker may take to run the df container [10]; a CI runner under load needs more
 # Test seam (skips docker and df when set): NEO_PREFLIGHT_FAKE_AVAIL_KB, NEO_PREFLIGHT_FAKE_MAC_AVAIL_KB.
 #
 # The Docker VM disk is measured by running `df` in a throwaway container (no network, no mounts) from an image
@@ -25,6 +26,7 @@ esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 min_gb="${NEO_DEV_TARGET_MIN_FREE_GB:-20}"
 mac_min_gb="${NEO_MAC_MIN_FREE_GB:-5}"
+wait_s="${NEO_PREFLIGHT_WAIT_S:-10}"
 # Same digest as install/release/Dockerfile (DEBIAN_IMAGE).
 fallback_image="debian:trixie@sha256:4c25275446ca371766b8b093c696782eabce06263fccacb8d5d813b3dc44b308"
 
@@ -38,6 +40,7 @@ require_number() {
 }
 require_number NEO_DEV_TARGET_MIN_FREE_GB "$min_gb"
 require_number NEO_MAC_MIN_FREE_GB "$mac_min_gb"
+require_number NEO_PREFLIGHT_WAIT_S "$wait_s"
 
 gb() { echo $(($1 / 1024 / 1024)); }
 
@@ -70,9 +73,9 @@ else
 	pid=$!
 	waited=0
 	while kill -0 "$pid" 2>/dev/null; do
-		if [ "$waited" -ge 100 ]; then
+		if [ "$waited" -ge $((wait_s * 10)) ]; then
 			kill "$pid" 2>/dev/null || true
-			echo "docker did not answer within 10 s. Is Docker Desktop running and not stuck?" >&2
+			echo "docker did not answer within $wait_s s. Is Docker Desktop running and not stuck? (NEO_PREFLIGHT_WAIT_S allows more.)" >&2
 			exit 5
 		fi
 		sleep 0.1

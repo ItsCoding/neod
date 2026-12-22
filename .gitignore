@@ -10,6 +10,7 @@ docs/design/click-dummy/tools/out/
 install/dev-target/.state/
 *.tsbuildinfo
 dist-release/
+real-host-logs/
 .live-build/
 neo-convert.iso
 .claude/
@@ -20,6 +21,7 @@ CLAUDE.local.md
 AGENTS.local.md
 install/dev-target/local.env
 publish/personal-patterns.local.txt
+publish/personal-patterns.allow.local.txt
 publish/scan-exceptions.local.txt
 .DS_Store
 e2e/screenshots/out/

@@ -14,6 +14,7 @@ import {
 	install,
 	ok,
 	releaseTarball,
+	removeGateway,
 	removeNeo,
 	root,
 	run,
@@ -114,6 +115,8 @@ describe.skipIf(skipRealHost)(
 			work = mkdtempSync(join(tmpdir(), "neo-files-test-"));
 			execFileSync("tar", ["-xzf", releaseTarball(), "-C", work]);
 			removeNeo();
+			// a gateway that an earlier file installed (the uninstaller leaves Caddy) would be verified by this run, which skips it
+			removeGateway();
 			ok(["mkdir", "-p", `${remote}/a`]);
 			execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
 			execFileSync("docker", [
@@ -488,7 +491,14 @@ describe.skipIf(skipRealHost)(
 				]);
 			};
 
+			// "A share mounted after neo.service started is not written by neo.service itself" holds while / is private, as it is in
+			// the dev target container: with a shared / (a real host's systemd, or an earlier test file's `mount --make-rshared /`,
+			// or the CI preparation) the mount propagates into neo.service's mount namespace as a writable tmpfs. The state is put
+			// back afterwards for the files that come next.
+			let rootWasShared = false;
 			beforeAll(() => {
+				rootWasShared = sh("findmnt -no PROPAGATION /").includes("shared");
+				ok(["mount", "--make-rprivate", "/"]);
 				ok(["bash", "-c", "mkdir -p /mnt/neo"]);
 				mountShare(SHARE);
 			});
@@ -498,6 +508,7 @@ describe.skipIf(skipRealHost)(
 					"-c",
 					`umount ${SHARE} ${LATE_SHARE} 2>/dev/null; rmdir ${SHARE} ${LATE_SHARE} 2>/dev/null; true`,
 				]);
+				if (rootWasShared) run(["mount", "--make-rshared", "/"]);
 			});
 
 			it("the places list says which exist, and a share is written as neo", async () => {

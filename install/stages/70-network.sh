@@ -178,9 +178,16 @@ cat <<EOF
 EOF
 
 net_deadline=$((SECONDS + CONFIRM_SECONDS + 15))
+net_up_said=0
 while [ "$SECONDS" -lt "$net_deadline" ]; do
 	[ -e /run/neo-net/confirmed ] && break
 	[ -e "$net_backup/rolled-back" ] && break
+	# The message above comes before the change is finished (the ssh session may end during it). This line says when br0 is
+	# really up; neo-net-confirm waits for that moment too.
+	if [ "$net_up_said" -eq 0 ] && [ -e "$net_backup/applied" ]; then
+		net_up_said=1
+		log "br0 is up; run sudo neo-net-confirm from a new ssh session to keep it"
+	fi
 	sleep 1
 done
 

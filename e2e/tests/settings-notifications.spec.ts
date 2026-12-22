@@ -107,7 +107,8 @@ test("e-mail and push: set up, send tests, and a failed backup tells you once on
 	await settings.getByLabel(/^User name/).fill("neo");
 	await settings.getByLabel(/^Password/).fill("e2e-secret-pw");
 	await settings.getByLabel("From").fill("neo@example.org");
-	await settings.getByLabel("To").fill("owner@example.org");
+	// exact: a plain "To" is a substring match and also finds the switch "Claude Code stopped with an ..."
+	await settings.getByLabel("To", { exact: true }).fill("owner@example.org");
 	await settings.getByRole("button", { name: "Save", exact: true }).click();
 	await expect(page.getByText("E-mail settings saved")).toBeVisible();
 	// the password is write-only: the form does not have it back

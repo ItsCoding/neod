@@ -1,9 +1,9 @@
-# CI for pull requests and pushes to main. It runs the checks that need no privileges and no real host: lint and types, the
-# unit and contract tests, and the web tests (all against the mock host and fakes).
+# CI for pull requests and pushes to main. It runs everything of `pnpm check` (scripts/check.sh) that needs no privileges and
+# no real host: Biome, `tsc -b`, the server's test types, the unit and contract tests, the web tests (all against the mock
+# host and fakes), and the state-lock script tests under bash 5 (`pnpm test:state-lock-bash5`).
 #
-# Left out on purpose: the vitest project `integration-real` (`pnpm test:real`). It starts the dev target, a privileged
-# Debian 13 container with systemd (install/dev-target/), and a hosted runner does not give it that. The Playwright specs
-# in e2e/ are not run here either (not yet; they need a browser and a built web app).
+# The rest of the suite (the real-host tests in the dev target and the Playwright specs) is in real-host.yml, which needs a
+# privileged container and a browser. Between the two workflows nothing is left that has to be run locally.
 #
 # Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets. The pnpm
 # store is cached (the setup action turns that on); GitHub keeps the caches of a pull request apart from the ones of main, and
@@ -83,3 +83,17 @@ jobs:
       # The web tests read the built project references.
       - run: pnpm exec tsc -b
       - run: pnpm --filter @neo/web test --shard=${{ matrix.shard }}/3
+
+  state-lock:
+    name: State-lock script tests (bash 5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm exec tsc -b
+      # The suites also run in the unit shards. Here they run once more with NEO_TEST_BASH_MIN=5, which makes a test fail when
+      # the scripts did not really run under a bash 5 (on a Mac /bin/bash is 3.2); the runner's /usr/bin/bash is 5.x.
+      - run: sh scripts/test-state-lock-bash5.sh

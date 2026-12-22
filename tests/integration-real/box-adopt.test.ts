@@ -7,6 +7,7 @@ import {
 	container,
 	ok,
 	releaseTarball,
+	removeGateway,
 	removeNeo,
 	run,
 	skipRealHost,
@@ -91,6 +92,9 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 		startSecond();
 		ok(["mkdir", "-p", `${remote}/a`]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
+		// a gateway or cloudflared that an earlier file of the shard left installed (the uninstaller keeps them by design) fails the
+		// verify.sh of a panel installed without them
+		removeGateway();
 		box1Address = addressOf(container);
 		box2Address = addressOf(SECOND_NAME);
 	}, 60 * 60_000);
