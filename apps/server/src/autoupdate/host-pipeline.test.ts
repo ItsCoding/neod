@@ -713,6 +713,29 @@ describe("the host pipeline", () => {
 			expect(t.held[0]?.detail).toMatch(/armed|locked/);
 		});
 
+		test("M-e: a fresh read that throws after the machines stopped holds the reboot back and starts them again (M4 fix 2, Minor 2)", async () => {
+			const t = rig({
+				rebootRequired: true,
+				overrides: { allowReboot: true },
+				running: ["haos"],
+			});
+			let asked = 0;
+			t.deps.stateLockedFresh = async () => {
+				asked += 1;
+				if (asked >= 2) throw new Error("the helper did not answer");
+				return false;
+			};
+			const out = await t.go();
+			expect(asked).toBe(2);
+			expect(out).toMatchObject({ outcome: "updated", rebootWaiting: true });
+			expect(t.calls).not.toContain("reboot");
+			expect(
+				t.calls.some((c) => c.startsWith("audit autoupdate.host.reboot")),
+			).toBe(false);
+			expect(t.calls).toContain("power start haos");
+			expect(t.held[0]?.detail).toMatch(/could not be read|locked/);
+		});
+
 		test("M-e: the fresh answer is used instead of the last one at the first decision too", async () => {
 			const t = rig({
 				rebootRequired: true,

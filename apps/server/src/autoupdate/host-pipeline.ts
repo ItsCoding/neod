@@ -577,9 +577,16 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		if (blockerNow !== null) return rebootWaits(blockerNow, await startAgain());
 		// The machines took minutes to stop: an encryption of the system disk may have been armed meanwhile (the state is read fresh,
 		// not from the last poll). The reboot is the last thing that can still be held back.
-		if (await locked())
+		// A read that throws is no answer: the machines are off by now, so it counts as locked (fail closed, no reboot) and they start again.
+		let lockedNow = true;
+		try {
+			lockedNow = await locked();
+		} catch {
+			lockedNow = true;
+		}
+		if (lockedNow)
 			return rebootWaits(
-				"the host would wait for a password or an unfinished step after the reboot (an encryption of the system disk was armed, or the state is locked)",
+				"the host would wait for a password or an unfinished step after the reboot (an encryption of the system disk was armed, the state is locked, or it could not be read)",
 				await startAgain(),
 			);
 
