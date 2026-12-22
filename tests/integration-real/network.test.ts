@@ -241,6 +241,53 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		}
 	});
 
+	it("moves a plain inet6 auto stanza to br0 with the IPv4 one, in either order", () => {
+		// Debian 13's own installer writes this file on a LAN with IPv6 (the card is called enp1s0 there).
+		for (const name of ["debian13-inet6", "inet6-first"]) {
+			const r = render(
+				"render-ifupdown.sh",
+				fixture(`${name}.interfaces`),
+				"enp1s0",
+				MAC,
+			);
+			expect(r.status, r.err).toBe(0);
+			expect(r.out, name).toBe(fixture(`${name}.expected`));
+		}
+		// The two stanzas swapped: the same pieces, and br0's IPv6 stanza still comes after the IPv4 one (that one makes br0).
+		const v4 = "auto enp1s0\niface enp1s0 inet dhcp\n";
+		const v6 = "iface enp1s0 inet6 auto\n";
+		const swapped = render("render-ifupdown.sh", v6 + v4, "enp1s0", MAC);
+		expect(swapped.status, swapped.err).toBe(0);
+		expect(swapped.out).not.toMatch(/enp1s0 inet6/);
+		expect(swapped.out.indexOf("iface br0 inet6 auto")).toBeGreaterThan(
+			swapped.out.indexOf("iface br0 inet dhcp"),
+		);
+		const normal = render("render-ifupdown.sh", v4 + v6, "enp1s0", MAC);
+		expect(normal.status, normal.err).toBe(0);
+		expect(normal.out).toContain("iface br0 inet6 auto\n");
+		for (const out of [swapped.out, normal.out]) {
+			expect(out).toContain("\tbridge_ports enp1s0\n");
+			expect(out).not.toMatch(/^(auto|allow-hotplug) enp1s0/m);
+		}
+		// A card with an IPv4 stanza only keeps the old output: no IPv6 lines at all.
+		const plain = render(
+			"render-ifupdown.sh",
+			fixture("dhcp.interfaces"),
+			NIC,
+			MAC,
+		);
+		expect(plain.out).not.toContain("inet6");
+		// inet6 manual (no options) moves as it is.
+		const manual = render(
+			"render-ifupdown.sh",
+			`${v4}iface enp1s0 inet6 manual\n`,
+			"enp1s0",
+			MAC,
+		);
+		expect(manual.status, manual.err).toBe(0);
+		expect(manual.out).toContain("iface br0 inet6 manual\n");
+	});
+
 	it("renders the NetworkManager commands", () => {
 		const r = render("render-nm.sh", "", NIC, MAC, "auto");
 		expect(r.status, r.err).toBe(0);
@@ -270,7 +317,34 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			/post-up/,
 		);
 		refuse("iface neo-test0 inet manual\n", /manual/);
-		refuse("iface neo-test0 inet dhcp\niface neo-test0 inet6 auto\n", /inet6/);
+		const v4 = "iface neo-test0 inet dhcp\n";
+		// What it does not move: a DHCPv6 client, a fixed IPv6 address, options it does not know, a stanza twice.
+		refuse(`${v4}iface neo-test0 inet6 dhcp\n`, /inet6 dhcp/);
+		refuse(
+			`${v4}iface neo-test0 inet6 static\n\taddress 2001:db8::10/64\n`,
+			/inet6 static/,
+		);
+		refuse(`${v4}iface neo-test0 inet6 6to4\n`, /6to4/);
+		refuse(`${v4}iface neo-test0 inet6 auto\n\tdhcp 1\n`, /option "dhcp"/);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\n\trequest_prefix 1\n`,
+			/request_prefix/,
+		);
+		refuse(`${v4}iface neo-test0 inet6 auto\n\tpost-up touch /x\n`, /post-up/);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\n\tprivext 5\n`,
+			/privext.*0, 1 or 2/,
+		);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\n\taccept_ra\n`,
+			/accept_ra.*0, 1 or 2/,
+		);
+		refuse(`${v4}iface neo-test0 inet6 manual\n\taccept_ra 0\n`, /manual/);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\niface neo-test0 inet6 auto\n`,
+			/more than one inet6/,
+		);
+		refuse("iface neo-test0 inet6 auto\n", /no "iface neo-test0/);
 		refuse("auto lo\niface lo inet loopback\n", /no "iface neo-test0/);
 		for (const bad of ["a b", "-x; rm", "x".repeat(16), "../x", ""]) {
 			expect(render("render-ifupdown.sh", "", bad, MAC).status, bad).toBe(2);

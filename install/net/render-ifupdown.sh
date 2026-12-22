@@ -3,8 +3,18 @@
 #   render-ifupdown.sh NIC MAC < interfaces > interfaces.new
 # The NIC's `auto`/`allow-hotplug` line goes, its `iface NIC inet dhcp|static` stanza becomes `iface NIC inet manual`,
 # and a bridge stanza `br0` (port NIC, hardware address MAC, the NIC's options) follows it. Every other line stays
-# byte for byte. A stanza it cannot move safely (other method, options it does not know, an inet6 stanza) exits 3 with
-# the reason on stderr.
+# byte for byte.
+#
+# IPv6: a `iface NIC inet6 auto` stanza (what Debian's own installer writes on a LAN with IPv6) moves to
+# `iface br0 inet6 auto`, always after the IPv4 stanza of br0 (the bridge is created by that one), whatever the order in the
+# old file was. A plain `inet6 manual` stanza moves the same way. Options moved: `privext` and `accept_ra` (0, 1 or 2), which
+# ifupdown applies to the interface that carries the address. The card takes no address then: it is a port of br0, whose
+# frames go to the bridge and not to the card's own IPv6 stack (no router advertisement reaches it), and the ifupdown hook
+# of bridge-utils sets `addrgenmode none` on a port (no link-local address either). That mode stays on the card after it
+# left the bridge: rollback.sh puts it back.
+# What it does not move (exit 3 with the reason on stderr): other IPv4 methods, IPv4 options it does not know, `inet6 dhcp`
+# and `inet6 static` (a DHCPv6 client and a fixed IPv6 address are another change than "the same address, on the bridge"),
+# the inet6 options `dhcp`, `request_prefix`, `ll-attempts`, `ll-interval` and every other option, a stanza twice.
 set -euo pipefail
 
 nic="${1:-}"
@@ -33,21 +43,51 @@ function flush_bridge(   i) {
 	print "\tbridge_fd 0"
 	print "\thwaddress ether " mac
 	for (i = 1; i <= nopt; i++) print "\t" opt[i]
-	in_stanza = 0
+	inet_done = 1
 }
-BEGIN { movable = "^(address|netmask|broadcast|network|gateway|metric|hostname|mtu|dns-nameservers|dns-search|dns-domain)$" }
-{
-	line = $0
-	if (in_stanza) {
-		if (line ~ /^[ \t]+#/) { opt[++nopt] = substr(line, match(line, /[^ \t]/)); next }
+function emit6(   i) {
+	print "iface br0 inet6 " method6
+	for (i = 1; i <= nopt6; i++) print "\t" opt6[i]
+	emitted6 = 1
+}
+# The end of the stanza of the NIC that was being read. The IPv6 stanza of br0 comes after the IPv4 one in any case.
+function end_stanza() {
+	if (in_stanza == "inet") {
+		flush_bridge()
+		if (got6 && !emitted6) emit6()
+	} else if (in_stanza == "inet6") {
+		got6 = 1
+		if (inet_done) emit6()
+	}
+	in_stanza = ""
+}
+function movable6(key, val, nw) {
+	if (method6 == "manual") fail("the inet6 stanza of " nic " is manual and has the option \"" key "\", which neod does not move to the bridge")
+	if (key != "privext" && key != "accept_ra") fail("the inet6 stanza of " nic " has the option \"" key "\", which neod does not move to the bridge (it moves privext and accept_ra)")
+	if (nw != 2 || val !~ /^[0-2]$/) fail("the inet6 option \"" key "\" of " nic " must be 0, 1 or 2")
+}
+function process(line,   s, key, val, n, w, i, j, hit, rest, nw, ws) {
+	if (in_stanza != "") {
+		if (line ~ /^[ \t]+#/) {
+			s = substr(line, match(line, /[^ \t]/))
+			if (in_stanza == "inet") opt[++nopt] = s
+			else opt6[++nopt6] = s
+			return
+		}
 		if (line ~ /^[ \t]+[^ \t]/) {
 			s = substr(line, match(line, /[^ \t]/))
 			key = s; sub(/[ \t].*$/, "", key)
-			if (key !~ movable) fail("the stanza of " nic " has the option \"" key "\", which neod does not move to the bridge")
-			opt[++nopt] = s
-			next
+			if (in_stanza == "inet") {
+				if (key !~ movable) fail("the stanza of " nic " has the option \"" key "\", which neod does not move to the bridge")
+				opt[++nopt] = s
+			} else {
+				nw = split(s, ws, /[ \t]+/)
+				movable6(key, ws[2], nw)
+				opt6[++nopt6] = ws[1] " " ws[2]
+			}
+			return
 		}
-		flush_bridge()
+		end_stanza()
 	}
 	if (line ~ /^[ \t]*(auto|allow-hotplug|allow-auto)[ \t]/) {
 		n = split(line, w, /[ \t]+/)
@@ -58,29 +98,38 @@ BEGIN { movable = "^(address|netmask|broadcast|network|gateway|metric|hostname|m
 			rest = rest (rest == "" ? "" : " ") w[i]
 		}
 		if (hit) {
-			if (rest ~ /^(auto|allow-hotplug|allow-auto)$/) next
+			if (rest ~ /^(auto|allow-hotplug|allow-auto)$/) return
 			print rest
-			next
+			return
 		}
 	}
 	if (line ~ /^[ \t]*iface[ \t]/) {
 		n = split(line, w, /[ \t]+/)
 		j = (w[1] == "") ? 2 : 1
 		if (w[j + 1] == nic) {
-			if (w[j + 2] == "inet6") fail(nic " has an inet6 stanza, which neod does not move to the bridge")
+			if (w[j + 2] == "inet6") {
+				if (w[j + 3] == "dhcp") fail(nic " has an \"inet6 dhcp\" stanza (a DHCPv6 client), which neod does not move to the bridge")
+				if (w[j + 3] == "static") fail(nic " has an \"inet6 static\" stanza (a fixed IPv6 address), which neod does not move to the bridge")
+				if (w[j + 3] != "auto" && w[j + 3] != "manual") fail(nic " has an inet6 stanza \"" w[j + 3] "\", neod moves only inet6 auto and inet6 manual")
+				if (found6) fail(nic " has more than one inet6 stanza")
+				found6 = 1; in_stanza = "inet6"; method6 = w[j + 3]; nopt6 = 0
+				return
+			}
 			if (w[j + 2] != "inet") fail("unexpected iface line for " nic)
 			if (w[j + 3] != "dhcp" && w[j + 3] != "static") fail(nic " is configured \"" w[j + 3] "\", neod moves only dhcp and static setups")
 			if (found) fail(nic " has more than one iface stanza")
-			found = 1; in_stanza = 1; method = w[j + 3]; nopt = 0
+			found = 1; in_stanza = "inet"; method = w[j + 3]; nopt = 0
 			print "iface " nic " inet manual"
-			next
+			return
 		}
 	}
 	print line
 }
+BEGIN { movable = "^(address|netmask|broadcast|network|gateway|metric|hostname|mtu|dns-nameservers|dns-search|dns-domain)$" }
+{ process($0) }
 END {
 	if (failed) exit 3
-	if (in_stanza) flush_bridge()
+	if (in_stanza != "") end_stanza()
 	if (!found) { print "no \"iface " nic " inet dhcp|static\" stanza in the file" > "/dev/stderr"; exit 3 }
 }
 '
