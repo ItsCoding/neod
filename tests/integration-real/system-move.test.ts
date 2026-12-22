@@ -130,7 +130,8 @@ describe.skipIf(skipRealHost)(
 			const missing = run([
 				"bash",
 				"-c",
-				"command -v sfdisk cryptsetup rsync mkfs.ext4 mkfs.vfat >/dev/null",
+				// bash's `command -v a b c` succeeds when ANY of them is found, so ask for each one
+				"for c in sfdisk cryptsetup rsync mkfs.ext4 mkfs.vfat; do command -v $c >/dev/null || exit 1; done",
 			]);
 			if (missing.status !== 0) {
 				const r = run(

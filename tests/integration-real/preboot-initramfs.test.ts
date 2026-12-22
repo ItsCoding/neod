@@ -83,7 +83,14 @@ describe.skipIf(skipRealHost)(
 			sh(
 				`rm -rf ${WORK} /var/tmp/neo-preboot-lib && mkdir -p ${WORK} /var/tmp/neo-preboot-lib`,
 			);
-			for (const f of ["lib.sh", "neo-preboot", "allow-list.txt"])
+			for (const f of [
+				"lib.sh",
+				"inplace-lib.sh",
+				"inplace-journal.sh",
+				"ensure.sh",
+				"neo-preboot",
+				"allow-list.txt",
+			])
 				cp(join(PRE, f), `/var/tmp/neo-preboot-lib/${f}`);
 			cp(
 				join(root, "install/tools/state-lock/common.sh"),
