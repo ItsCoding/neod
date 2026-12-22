@@ -66,8 +66,7 @@ function auditXml(xml: string, bridges: readonly string[]): void {
 // qcow2 is looked at right before it is opened, with the volume and the bases of its chain locked (`withDisks`, `image-guard.ts`): a
 // qcow2 image that names only volumes of the pool, none of them a raw disk of a machine (whose guest would write that header).
 
-const LIVE_TEXT =
-	"A machine that is not stopped uses this disk; stop it first";
+const LIVE_TEXT = "A machine that is not stopped uses this disk; stop it first";
 
 const NOT_RAW_TOO =
 	"That disk is opened as qcow2 by a machine (or a chain of one); it cannot also be a raw disk, whose guest would write its header";
@@ -138,12 +137,34 @@ function notNas(pool: string): void {
 	if (isNasPool(pool)) throw new NeoError("UNAVAILABLE", NAS_TEXT);
 }
 
-/** Exactly `bytes` bytes of `input`, then the end; a stream that ends sooner is an error. Never ends or destroys `input` itself. */
-async function* take(input: Readable, bytes: number): AsyncGenerator<Buffer> {
+/** How long a stream from box 1 may stay without a byte before the agent gives it up (and lets go of the volume's lock). */
+export const STREAM_IDLE_MS = 60_000;
+
+const IDLE_TEXT =
+	"No data came from the other box for a while; the write was given up";
+
+/**
+ * Exactly `bytes` bytes of `input`, then the end; a stream that ends sooner, or stays without a byte for `idleMs` (a box 1 that went
+ * away without closing the connection), is an error. Never ends or destroys `input` itself.
+ */
+async function* take(
+	input: Readable,
+	bytes: number,
+	idleMs: number,
+): AsyncGenerator<Buffer> {
 	let left = bytes;
 	const it = input[Symbol.asyncIterator]();
 	while (left > 0) {
-		const next = await it.next();
+		let timer: NodeJS.Timeout | undefined;
+		const idle = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new NeoError("UNAVAILABLE", IDLE_TEXT)),
+				idleMs,
+			);
+		});
+		const next = await Promise.race([it.next(), idle]).finally(() =>
+			clearTimeout(timer),
+		);
 		if (next.done)
 			throw new NeoError(
 				"UNAVAILABLE",
@@ -185,6 +206,7 @@ export function vmEvents(vm: VmDriver | undefined): {
 export function createVmHandlers(
 	vm: VmDriver | undefined,
 	locks: VolumeLocks = defaultLocks(),
+	{ streamIdleMs = STREAM_IDLE_MS }: { streamIdleMs?: number } = {},
 ): AgentHandlers<typeof VM_OPS> {
 	const driver = (): VmDriver => {
 		if (!vm) throw new NeoError("UNAVAILABLE", NO_VM);
@@ -358,7 +380,7 @@ export function createVmHandlers(
 							pool,
 							name,
 							bytes,
-							input: take(io.input, bytes),
+							input: take(io.input, bytes, streamIdleMs),
 							signal: io.signal,
 						}),
 					),
@@ -512,7 +534,8 @@ export function createVmHandlers(
 				run: async (io) =>
 					await answerWrite(io.output, async () => {
 						const parts: Buffer[] = [];
-						for await (const chunk of take(io.input, bytes)) parts.push(chunk);
+						for await (const chunk of take(io.input, bytes, streamIdleMs))
+							parts.push(chunk);
 						await vol.guestFileWrite(name, path, Buffer.concat(parts), mode, {
 							signal: ctx.signal,
 						});

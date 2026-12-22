@@ -801,7 +801,7 @@ neo_agent_keys_installed_from() {
 neo_agent_dropin_text() {
 	cat <<EOF
 # Written by the neo installer (stage 59, worker role); it is written again at every install. Box 1's control key logs in as $NEO_USER
-# and runs the agent, nothing else.
+# and runs the agent, nothing else; a box 1 that is gone without closing the connection is noticed within a minute.
 Match User $NEO_USER
 	AuthorizedKeysFile $NEO_AGENT_KEYS
 	AuthorizedKeysCommand none
@@ -817,6 +817,8 @@ Match User $NEO_USER
 	GatewayPorts no
 	X11Forwarding no
 	PermitTunnel no
+	ClientAliveInterval 15
+	ClientAliveCountMax 4
 # Box 1's terminal key opens a shell as the login user, next to the keys of that user.
 Match User $1
 	AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 $NEO_TERMINAL_KEYS

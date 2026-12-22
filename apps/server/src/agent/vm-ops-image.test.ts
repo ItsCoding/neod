@@ -12,6 +12,7 @@ import { AGENT_MAX_LINE_BYTES, type AgentHello } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { createAgentOps } from "./ops.js";
 import { runAgentSession } from "./session.js";
+import { createVmHandlers } from "./vm-ops.js";
 import { memoryLocks, type VolumeLocks } from "./volume-locks.js";
 
 // N-1, C-1: the volumes of a box are written by box 1, which may have been taken over, and a raw disk by its guest. An image header names
@@ -872,4 +873,31 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 			(await ask(vm, "vm.definexml", { xml: good, mode: "replace" })).ok,
 		).toBe(false);
 	});
+});
+
+// m-f: a box 1 that goes quiet in the middle of an upload (a power cut, a connection that dies without a FIN) does not keep the
+// volume locked until the connection is noticed to be gone
+test("a write that gets no byte for the idle limit is given up, and the volume's lock goes with it", async () => {
+	const vm = createMockVm();
+	await vm.createVolume("neo-vms", "idle.img", 1 << 20, "raw");
+	const locks = memoryLocks({ waitMs: 50, pollMs: 10 });
+	const handlers = createVmHandlers(vm, locks, { streamIdleMs: 100 });
+	const stop = new AbortController();
+	const begun = await handlers["vm.volume.write"](
+		{ pool: "neo-vms", name: "idle.img", bytes: 1000 },
+		{ signal: stop.signal } as never,
+	);
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const lines: string[] = [];
+	output.on("data", (chunk: Buffer) => lines.push(chunk.toString()));
+	input.write(Buffer.alloc(10));
+	await begun.run({ input, output, signal: stop.signal });
+	expect(JSON.parse(lines.join("").trim())).toMatchObject({
+		failed: { code: "UNAVAILABLE" },
+	});
+	expect(await locks.hold(["neo-vms/idle.img"], async () => "free")).toBe(
+		"free",
+	);
+	input.end();
 });
