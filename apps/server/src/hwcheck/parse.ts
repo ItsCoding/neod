@@ -9,6 +9,7 @@ import {
 	type HwPart,
 	type HwResult,
 	type HwVerdict,
+	hwStrictWorst,
 } from "@neo/shared";
 
 // Reads the report of `install/hwcheck/run.sh` and the raw readings of the tools in it, and turns them into results with a verdict
@@ -167,14 +168,6 @@ const worst = (verdicts: HwVerdict[]): HwVerdict => {
 	return "unknown";
 };
 
-/** Bad, then warning, then unknown, and good only when nothing else is there: "good" is the one verdict that needs evidence. */
-const strictWorst = (verdicts: HwVerdict[]): HwVerdict => {
-	if (verdicts.includes("bad")) return "bad";
-	if (verdicts.includes("warning")) return "warning";
-	if (verdicts.includes("unknown") || verdicts.length === 0) return "unknown";
-	return "good";
-};
-
 const gib = (bytes: number): string => {
 	const value = bytes / (1024 * MiB);
 	return value >= 100
@@ -252,7 +245,20 @@ export function memoryResult(p: ParsedReport): HwMemoryResult | undefined {
 	const testedMib = num(kv.mem_tested_mib) ?? 0;
 	const exit = num(kv.memtester_exit);
 	const totalBytes = totalKb === null ? null : totalKb * 1024;
-	const testedBytes = testedMib * MiB;
+	// memtester takes less than it was asked for when the system will not lock that much, and says so ("got 1000MB (...), trying
+	// mlock ...locked."): the last such line is what it really tested. Without one the planned size stands.
+	let lockedBytes: number | null = null;
+	for (const line of p.raw.memtester ?? []) {
+		const m = /^got\s+\d+MB \((\d+) bytes\), trying mlock \.\.\.locked/.exec(
+			line,
+		);
+		if (m?.[1]) lockedBytes = Number(m[1]);
+	}
+	const plannedBytes = testedMib * MiB;
+	const testedBytes =
+		lockedBytes !== null && plannedBytes > 0
+			? Math.min(lockedBytes, plannedBytes)
+			: plannedBytes;
 	const dmi = parseDmidecode(p.raw.dmidecode ?? []);
 	const failures = (p.raw.memtester ?? []).filter((l) =>
 		l.includes("FAILURE"),
@@ -565,7 +571,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	if (ioError || readBack === "bad") verdicts.push("bad");
 	else if (readBack === "ok" && !incomplete) verdicts.push("good");
 	else verdicts.push("unknown"); // skipped, unverified, stopped early, not written whole
-	const verdict = strictWorst(verdicts);
+	const verdict = hwStrictWorst(verdicts);
 
 	const worn = drives.find((d) => d.wearPercent !== null)?.wearPercent ?? null;
 	const sick = drives.find(

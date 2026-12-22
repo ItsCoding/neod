@@ -284,8 +284,20 @@ export const HwResult = z.strictObject({
 export type HwResult = z.infer<typeof HwResult>;
 
 /**
- * The verdict of a whole check, and "good" only with evidence: the worst part counts (bad, then warning, then unknown, and good
- * last). A part that is `unknown`, and a part that was asked for (`asked`) and has no result, make the check `unknown` at best.
+ * THE rule that folds verdicts into one, for a part (the drives, the checks of one disk) and for a whole check: bad, then warning,
+ * then unknown, and "good" only when nothing else is there. "Good" is the one verdict that needs evidence, so no verdicts at all
+ * is `unknown`.
+ */
+export function hwStrictWorst(verdicts: readonly HwVerdict[]): HwVerdict {
+	if (verdicts.includes("bad")) return "bad";
+	if (verdicts.includes("warning")) return "warning";
+	if (verdicts.length === 0 || verdicts.includes("unknown")) return "unknown";
+	return "good";
+}
+
+/**
+ * The verdict of a whole check, and "good" only with evidence: the worst part counts (see `hwStrictWorst`). A part that is
+ * `unknown`, and a part that was asked for (`asked`) and has no result, make the check `unknown` at best.
  */
 export function hwOverallVerdict(
 	result: HwResult,
@@ -298,11 +310,7 @@ export function hwOverallVerdict(
 		result.network?.verdict,
 	].filter((v): v is HwVerdict => v !== undefined);
 	for (const part of asked ?? []) if (!result[part]) verdicts.push("unknown");
-	if (verdicts.length === 0) return "unknown";
-	if (verdicts.includes("bad")) return "bad";
-	if (verdicts.includes("warning")) return "warning";
-	if (verdicts.includes("unknown")) return "unknown";
-	return "good";
+	return hwStrictWorst(verdicts);
 }
 
 // ---- runs, plans, progress ----

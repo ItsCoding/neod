@@ -40,6 +40,8 @@ function memoryReport(o: {
 	dmidecode?: string;
 	failures?: string[];
 	skipped?: boolean;
+	/** memtester's own lines about the size it got ("want ...", "got ..."). */
+	got?: string[];
 }): string {
 	const tested = o.tested ?? 9375;
 	return [
@@ -58,6 +60,7 @@ function memoryReport(o: {
 						"memtester",
 						[
 							"memtester version 4.6.0 (64-bit)",
+							...(o.got ?? []),
 							"Stuck Address       : setting   3",
 							"ok",
 							"Random Value        : setting   1",
@@ -997,6 +1000,52 @@ describe("processor: good needs both runs to have ended properly", () => {
 			throttleAfter: "4 25",
 		});
 		expect(r?.verdict).toBe("warning");
+	});
+});
+
+describe("memory: the size that memtester really got", () => {
+	const GOT = 4 * GiB;
+	const lines = (...got: string[]) =>
+		memoryReport({ tested: 9375, got, dmidecode: undefined });
+
+	test("a smaller size that memtester locked is the size tested, and the share follows it", () => {
+		const r = memoryResult(
+			parseReport(
+				wrap(
+					lines(
+						"want 9375MB (9830400000 bytes)",
+						"got  9375MB (9830400000 bytes), trying mlock ...failed",
+						"got  4096MB (4294967296 bytes), trying mlock ...locked.",
+					),
+				),
+			),
+		);
+		expect(r?.testedBytes).toBe(GOT);
+		expect(r?.summary).toMatch(/Tested 4 GB of 15\.3 GB \(26 %\)/);
+		expect(r?.testedShare).toBeCloseTo(4294967296 / (16000000 * 1024), 3);
+		expect(r?.verdict).toBe("good");
+	});
+
+	test("a line that never locked is not believed, and without one the planned size stands", () => {
+		const r = memoryResult(
+			parseReport(
+				wrap(lines("got  4096MB (4294967296 bytes), trying mlock ...failed")),
+			),
+		);
+		expect(r?.testedBytes).toBe(9375 * 1024 * 1024);
+		const none = memoryResult(parseReport(wrap(memoryReport({}))));
+		expect(none?.testedBytes).toBe(9375 * 1024 * 1024);
+	});
+
+	test("never more than was planned", () => {
+		const r = memoryResult(
+			parseReport(
+				wrap(
+					lines("got  99999MB (104856551424 bytes), trying mlock ...locked."),
+				),
+			),
+		);
+		expect(r?.testedBytes).toBe(9375 * 1024 * 1024);
 	});
 });
 

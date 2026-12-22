@@ -11,6 +11,7 @@ import {
 	hwMemoryTestBytes,
 	hwMissingFor,
 	hwOverallVerdict,
+	hwStrictWorst,
 } from "./hwcheck.js";
 
 const GiB = 1024 ** 3;
@@ -177,5 +178,15 @@ describe("the operations", () => {
 			expect(AGENT_OPS[op].mode).toBe("stream");
 			expect("core" in AGENT_OPS[op]).toBe(false);
 		}
+	});
+});
+
+describe("hwStrictWorst", () => {
+	test("bad, then warning, then unknown; good only with nothing else, and nothing at all is unknown", () => {
+		expect(hwStrictWorst([])).toBe("unknown");
+		expect(hwStrictWorst(["good", "good"])).toBe("good");
+		expect(hwStrictWorst(["good", "unknown"])).toBe("unknown");
+		expect(hwStrictWorst(["unknown", "warning", "good"])).toBe("warning");
+		expect(hwStrictWorst(["warning", "bad", "unknown"])).toBe("bad");
 	});
 });
