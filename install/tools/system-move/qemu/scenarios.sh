@@ -79,6 +79,8 @@ cmd_sync_tool() {
 	want="$(cd "$REPO_DIR" && LC_ALL=C cat install/tools/system-move/*.sh install/tools/state-lock/*.sh | cksum)"
 	got="$(g "cd $dest && LC_ALL=C cat install/tools/system-move/*.sh install/tools/state-lock/*.sh | cksum")"
 	if [ "$want" = "$got" ]; then c_pass TOOL "the guest has the move tool of this commit ($(printf '%s' "$want" | cut -d' ' -f1))"; else c_fail TOOL "the guest's move tool differs from the checkout (want $want, got $got)"; return 1; fi
+	# the host of the proof boots like a Debian installer's (a base built before this script existed gets it here; for a new base it is a second time)
+	gcheck "$GUEST/grub-uuid.sh" || { c_fail TOOL "the host could not be made to boot by UUID"; return 1; }
 	cmd_checkpoint base >/dev/null
 }
 
