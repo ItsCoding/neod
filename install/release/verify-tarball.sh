@@ -182,6 +182,7 @@ REQUIRED=(
   install/stages/78-update.sh
   install/hwcheck/run.sh
   install/units/neo-hwcheck.service
+  install/units/neo-hwcheck-boot.service
   install/update/run.sh
   install/update/rollback.sh
   install/update/lib.sh

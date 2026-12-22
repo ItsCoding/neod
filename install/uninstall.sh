@@ -248,10 +248,11 @@ fi
 
 # The hardware check (stage 78): stop a check that is still running (its script removes the test files), take the unit, the script
 # and the folder of its reports away. The Debian packages it installed (smartmontools, memtester, fio, sysbench) are the owner's.
-if [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck.service" ]; then
+if [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck.service" ] || [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service" ]; then
 	log "removing the hardware check"
 	systemctl stop neo-hwcheck.service 2>/dev/null || true
-	rm -f "$NEO_SYSTEMD_DIR/neo-hwcheck.service"
+	systemctl disable neo-hwcheck-boot.service 2>/dev/null || true
+	rm -f "$NEO_SYSTEMD_DIR/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service"
 	systemctl daemon-reload
 	rm -rf /usr/share/neo/hwcheck /var/lib/neo-hwcheck
 fi

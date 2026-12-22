@@ -3,6 +3,8 @@
 # /usr/share/neo/hwcheck/run.sh (root, 0755) and run as root by the fixed unit neo-hwcheck.service:
 #   ExecStart=/usr/share/neo/hwcheck/run.sh run        the check (or a SMART reading)
 #   ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup  removes the test files after any end: done, cancelled, crashed, killed
+# and by neo-hwcheck-boot.service at every boot:
+#   ExecStart=/usr/share/neo/hwcheck/run.sh boot-cleanup  the same after a power cut or a panic, when ExecStopPost never ran
 #
 # What it runs is decided by ONE file that only neo-helper (root) writes: $STATE/request, four fixed lines
 #   run=<16 hex>   mode=check|smart   parts=<memory,disk,cpu in any order>   disk=quick|full   install=0|1
@@ -43,8 +45,13 @@ CPU_SINGLE_S=10
 CPU_MULTI_S=60
 FIO_S=15
 DROP_CACHES=1
-RAW_CAP=100000
-SMART_CAP=60000
+DROP_FILE=/proc/sys/vm/drop_caches
+RAW_CAP=60000
+SMART_CAP=40000
+# The whole report stays below this. Box 1 reads it through the helper and, for another box, through one line of the agent session
+# (1 MiB, and quotes and newlines double in JSON): HWCHECK_REPORT_MAX_BYTES in packages/shared/src/hwcheck.ts is the bigger number.
+REPORT_CAP=360000
+REPORT_RESERVE=16384    # kept free for the lines that close the report; the raw blocks give way first
 
 TEST_CONF="${NEO_HWCHECK_TEST_CONF:-/etc/neo/hwcheck-test.env}"
 load_test_conf() {
@@ -75,6 +82,8 @@ load_test_conf() {
 		CPU_MULTI_S) CPU_MULTI_S="$value" ;;
 		FIO_S) FIO_S="$value" ;;
 		DROP_CACHES) DROP_CACHES="$value" ;;
+		DROP_FILE) DROP_FILE="$value" ;;
+		REPORT_CAP) REPORT_CAP="$value" ;;
 		esac
 	done <"$TEST_CONF"
 }
@@ -82,7 +91,7 @@ load_test_conf
 
 isnum() { case "$1" in '' | *[!0-9]*) return 1 ;; esac; }
 for v in FILE_MIB QUICK_MIB FULL_RESERVE_MIB QUICK_RESERVE_MIB DISK_MIN_MIB MEM_RESERVE_MIB MEM_MIN_MIB MEM_MAX_MIB \
-	FLOOR_MIN_MIB CPU_SINGLE_S CPU_MULTI_S FIO_S DROP_CACHES RAW_CAP SMART_CAP; do
+	FLOOR_MIN_MIB CPU_SINGLE_S CPU_MULTI_S FIO_S DROP_CACHES RAW_CAP SMART_CAP REPORT_CAP REPORT_RESERVE; do
 	val=""
 	eval "val=\${$v}"
 	isnum "$val" || {
@@ -141,7 +150,22 @@ say() { printf '%s\n' "$*" >>"$OUT"; }
 kv() { say "@@ kv $1=$2"; }
 
 # The tool's own output goes through this: control characters out, a size cap, and "| " in front of every line.
-rawfilter() { tr -d '\000-\010\013-\037\177' | head -c "${1:-$RAW_CAP}" | sed 's/^/| /'; }
+# The cap is the smaller of the one asked for and what is left of the report's budget (REPORT_CAP less a reserve for its end), so a
+# box with many drives or a long dmidecode never makes a report that is too large to hand on. A SMART block that is cut does not
+# parse, and the server then calls that drive unreadable (never good).
+budget() { # <cap>
+	local used left
+	used=$(wc -c <"$OUT" 2>/dev/null | tr -d ' ')
+	isnum "${used:-x}" || used=0
+	left=$((REPORT_CAP - REPORT_RESERVE - used))
+	[ "$left" -ge 0 ] || left=0
+	min "$1" "$left"
+}
+rawfilter() {
+	local cap
+	cap=$(budget "${1:-$RAW_CAP}")
+	tr -d '\000-\010\013-\037\177' | head -c "$cap" | sed 's/^/| /'
+}
 
 # emit_raw <name> <cap> <command...>: the command's output (stdout and stderr) as a block of the report; its exit code as a kv.
 emit_raw() {
@@ -277,17 +301,50 @@ install_packages() {
 	part_begin install 1 "Installing $need"
 	say "@@ section install"
 	say "@@ kv packages=$need"
+	# A cancel (TERM) while the packages go in must not cut apt or dpkg in half: that leaves the package system broken ("dpkg was
+	# interrupted") and the box's own security updates fail. The unit's KillMode=mixed sends the TERM to this script only; here it
+	# is noted, and the script stops after the installation is over. apt runs with TERM, INT and HUP ignored (an ignored signal
+	# stays ignored in the programs it starts), so a signal to the whole group does not reach it either.
+	TERM_PENDING=0
+	trap 'TERM_PENDING=1' TERM INT HUP
+	local smartd_before=0
+	case " $need " in *" smartmontools "*) smartd_unit_known && smartd_before=1 ;; esac
 	# the names come from the fixed list above, never from the request
 	say "@@ begin raw apt"
-	{
+	(
+		trap '' TERM INT HUP
 		DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 -o APT::Color=0 update
 		# shellcheck disable=SC2086
 		DEBIAN_FRONTEND=noninteractive apt-get -q -y --no-install-recommends -o DPkg::Lock::Timeout=300 -o APT::Color=0 install $need
-	} 2>&1 | rawfilter 40000 >>"$OUT"
-	local rc=${PIPESTATUS[0]}
+		echo $? >"$STATE/apt.rc"
+	) 2>&1 | rawfilter 40000 >>"$OUT"
+	local rc
+	rc=$(cat "$STATE/apt.rc" 2>/dev/null)
+	isnum "${rc:-x}" || rc=1
+	rm -f "$STATE/apt.rc"
 	say "@@ end raw apt"
 	kv apt_exit "$rc"
+	# Installing smartmontools starts smartd on Debian, which then watches every drive and mails root. When this check brought the
+	# package, it switches the service off again; a smartmontools that was there before is not touched.
+	if [ "$smartd_before" = 0 ]; then
+		case " $need " in
+		*" smartmontools "*)
+			if systemctl disable --now smartmontools.service >/dev/null 2>&1; then kv smartd_disabled 1; else kv smartd_disabled 0; fi
+			;;
+		esac
+	fi
+	trap on_term TERM INT HUP
+	if [ "$TERM_PENDING" = 1 ]; then
+		kv cancelled_after_install 1
+		on_term
+	fi
 	return "$rc"
+}
+# whether Debian's smartmontools service is already known to systemd (the package was there before this check)
+smartd_unit_known() {
+	local state
+	state=$(systemctl show -p LoadState --value smartmontools.service 2>/dev/null)
+	[ "$state" = loaded ]
 }
 
 # ---- sizes (the same numbers as hwDiskTestBytes and hwMemoryTestBytes in packages/shared/src/hwcheck.ts) ---------------------------
@@ -450,7 +507,7 @@ run_disk() {
 		part_end
 		return 0
 	fi
-	if ! command -v openssl >/dev/null 2>&1; then
+	if tool_missing openssl; then
 		kv disk_test skipped_no_openssl
 		say "@@ end section disk"
 		part_end
@@ -459,6 +516,13 @@ run_disk() {
 	if dd if=/dev/zero of="$FILES/probe" bs=4096 count=1 oflag=direct 2>/dev/null; then DIRECT=1; fi
 	rm -f "$FILES/probe"
 	kv disk_direct "$DIRECT"
+	# What kind of file system the files are on: ZFS and the memory file systems keep their own cache that neither O_DIRECT nor
+	# drop_caches reaches, so a read back from them proves nothing about the disk. (`stat -f -c` is GNU; an answer that is not one
+	# word of letters and digits counts as not known.)
+	local fstype
+	fstype=$(stat -f -c %T "$FILES" 2>/dev/null | head -n 1 | tr -cd 'a-z0-9_.-')
+	kv disk_fstype "${fstype:-unknown}"
+	local dropped=0
 
 	# the writing stops when this little would stay free: half the reserve, never less than FLOOR_MIN_MIB
 	floor=$(max $(($(disk_reserve_mib "$REQ_disk" "$DISK_FREE_MIB") / 2)) "$FLOOR_MIN_MIB")
@@ -495,24 +559,34 @@ run_disk() {
 	kv disk_write_seconds $((t1 - t0))
 	kv disk_written_mib "$written"
 	kv disk_stopped "$stopped"
-	[ "$DROP_CACHES" != 1 ] || echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || kv disk_cache_not_dropped 1
+	if [ "$DROP_CACHES" = 1 ]; then
+		if echo 3 >"$DROP_FILE" 2>/dev/null; then dropped=1; else kv disk_cache_not_dropped 1; fi
+	fi
+	# "verified": the read back came from the disk. Direct reads bypass the page cache; a cache that was dropped is gone. Neither
+	# works on ZFS (the ARC) or in memory. Anything else is "unverified": the result then proves nothing about the disk.
+	local cache=unverified
+	if [ "$DIRECT" = 1 ] || [ "$dropped" = 1 ]; then cache=verified; fi
+	case "$fstype" in zfs | tmpfs | ramfs) cache=unverified ;; esac
 
 	# read back what was written and compare it with the pattern; every file, so that a hole in the middle is seen
 	ST_message="Reading the test files back"
-	local verified=0 first_bad="" bad_off=0 read_idx read_size at out t2 done_mib=0
+	local verified=0 first_bad="" bad_off=0 read_idx read_size at out t2 done_mib=0 logged_ok=0 logged_bad=0
 	t2=$(now)
 	while read -r read_idx read_size; do
 		[ -n "$read_idx" ] || continue
 		if out=$(cmp -- <(gen_stream "$read_idx" $((read_size * 1048576))) <(read_file "$FILES/f$read_idx") 2>&1); then
 			verified=$((verified + read_size))
-			say "@@ kv file=$read_idx mib=$read_size result=ok"
+			# a full test of a big disk has thousands of files: the first ones are named, the rest are only counted
+			logged_ok=$((logged_ok + 1))
+			[ "$logged_ok" -gt 64 ] || say "@@ kv file=$read_idx mib=$read_size result=ok"
 		else
 			case "$out" in
 			*EOF*) at=$(printf '%s' "$out" | sed -n 's/.*after byte \([0-9][0-9]*\).*/\1/p') ;;
 			*) at=$(printf '%s' "$out" | sed -n 's/.*byte \([0-9][0-9]*\).*/\1/p') ; at=$(( ${at:-1} - 1 )) ;;
 			esac
 			isnum "${at:-x}" || at=0
-			say "@@ kv file=$read_idx mib=$read_size result=bad at=$at"
+			logged_bad=$((logged_bad + 1))
+			[ "$logged_bad" -gt 256 ] || say "@@ kv file=$read_idx mib=$read_size result=bad at=$at"
 			if [ -z "$first_bad" ]; then
 				first_bad="$read_idx"
 				bad_off=$((read_idx * FILE_MIB * 1048576 + at))
@@ -523,9 +597,13 @@ run_disk() {
 	done <"$sizes"
 	kv disk_verified_mib "$verified"
 	kv disk_read_seconds $(($(now) - t2))
+	kv disk_cache "$cache"
 	if [ -n "$first_bad" ]; then
 		kv disk_readback bad
 		kv disk_bad_at "$bad_off"
+	elif [ "$written" -le 0 ]; then
+		# nothing was written (the free space went before the first file): there was nothing to read back
+		kv disk_readback none
 	else
 		kv disk_readback ok
 	fi
@@ -644,7 +722,7 @@ run_cpu() {
 
 # ---- the run ---------------------------------------------------------------------------------------------------------------
 do_run() {
-	umask 022
+	umask 077
 	mkdir -p "$STATE" || exit 2
 	trap on_term TERM INT HUP
 	if ! read_request; then
@@ -704,7 +782,7 @@ do_run() {
 }
 
 do_cleanup() {
-	umask 022
+	umask 077
 	clean_files
 	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp"
 	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
@@ -720,11 +798,24 @@ do_cleanup() {
 	exit 0
 }
 
+# After a power cut, a panic or a reboot the unit's own ExecStopPost never ran: the test files of a full disk test (a tenth of the
+# disk is all that is left free) would stay until somebody starts the next check. neo-hwcheck-boot.service runs this at every boot,
+# before any check can be started. It does nothing while the check unit itself is up (someone started this unit by hand later).
+do_boot_cleanup() {
+	local active
+	active=$(systemctl show -p ActiveState --value neo-hwcheck.service 2>/dev/null)
+	case "$active" in
+	active | activating | deactivating | reloading) exit 0 ;;
+	esac
+	do_cleanup
+}
+
 case "$MODE_ARG" in
 run) do_run ;;
 cleanup) do_cleanup ;;
+boot-cleanup) do_boot_cleanup ;;
 *)
-	echo "usage: run.sh run|cleanup" >&2
+	echo "usage: run.sh run|cleanup|boot-cleanup" >&2
 	exit 2
 	;;
 esac

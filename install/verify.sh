@@ -719,11 +719,13 @@ check "needrestart is told not to restart neod's own services" "/etc/needrestart
 # The hardware check (stage 78): the fixed unit and script are root's, and neo cannot write the folder of its request and reports.
 hwcheck_is_roots() {
 	[ "$(stat -c '%a %U:%G' "$NEO_SYSTEMD_DIR/neo-hwcheck.service")" = '644 root:root' ] &&
+		[ "$(stat -c '%a %U:%G' "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service")" = '644 root:root' ] &&
+		systemctl is-enabled --quiet neo-hwcheck-boot.service &&
 		[ "$(stat -c '%a %U:%G' /var/lib/neo-hwcheck)" = '755 root:root' ] &&
 		[ "$(stat -c '%a %U:%G' /usr/share/neo/hwcheck/run.sh)" = '755 root:root' ] &&
 		[ ! -e /etc/neo/hwcheck-test.env ]
 }
-check "the hardware check unit, its script and /var/lib/neo-hwcheck are root-owned, and no test configuration is left" "neo-hwcheck.service, /usr/share/neo/hwcheck/run.sh or /var/lib/neo-hwcheck is missing or has the wrong mode or owner (stage 78), or /etc/neo/hwcheck-test.env exists" hwcheck_is_roots
+check "the hardware check unit, its script and /var/lib/neo-hwcheck are root-owned, and no test configuration is left" "neo-hwcheck.service, neo-hwcheck-boot.service (enabled), /usr/share/neo/hwcheck/run.sh or /var/lib/neo-hwcheck is missing or has the wrong mode or owner (stage 78), or /etc/neo/hwcheck-test.env exists" hwcheck_is_roots
 # neo's self-update (stage 78): root's folder and the three fixed scripts of the unit the helper starts.
 check "/var/lib/neo-update is 0755 root:root" "wrong mode or owner (stage 78 makes it)" mode_is /var/lib/neo-update 755 root:root
 for update_script in run.sh rollback.sh lib.sh; do

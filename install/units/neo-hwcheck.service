@@ -9,24 +9,31 @@ After=network-online.target
 # agreed to the packages (smartmontools, memtester, fio, sysbench) before install is 1.
 #
 # Low priority: the lowest CPU priority and a low I/O priority, and the first unit the kernel stops when memory runs out (the
-# memory test takes most of the free memory by design, it must never be what the rest of the box pays for). Stopping the unit
-# (cancel) sends TERM to the whole group: the script removes the test files; ExecStopPost removes them again after any end,
-# also a crash or a kill.
+# memory test takes most of the free memory by design, it must never be what the rest of the box pays for).
+#
+# Stopping it (cancel): KillMode=mixed sends TERM to the script only. The script then stops its tools, removes the test files and
+# ends. While apt and dpkg install packages it waits for them first: a TERM that cut dpkg in half would leave the box's package
+# system broken ("dpkg was interrupted"), so TimeoutStopSec leaves time for an installation to end; whatever still runs after
+# that gets SIGKILL. ExecStopPost removes the test files again after any end, also a crash or a kill; after a power cut,
+# neo-hwcheck-boot.service does it at the next boot.
+#
+# No start timeout: a full disk test of a big disk takes many hours (about 8 s for each GB, and a 4 TB disk is 9 hours at best).
+# The owner's Cancel ends it.
 
 [Service]
 Type=oneshot
 Environment=LC_ALL=C LANG=C
 ExecStart=/usr/share/neo/hwcheck/run.sh run
 ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup
-KillMode=control-group
-TimeoutStartSec=12h
-TimeoutStopSec=300
+KillMode=mixed
+TimeoutStartSec=infinity
+TimeoutStopSec=1800
 Nice=19
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 OOMScoreAdjust=1000
 LimitMEMLOCK=infinity
 LimitCORE=0
-UMask=0022
+UMask=0077
 PrivateTmp=yes
 ProtectHome=yes

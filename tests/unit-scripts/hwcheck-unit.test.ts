@@ -45,12 +45,52 @@ describe("neo-hwcheck.service", () => {
 		expect(unit).toMatch(/^LimitMEMLOCK=infinity$/m);
 	});
 
-	test("stopping it signals the whole group and leaves time to remove the test files", () => {
-		expect(unit).toMatch(/^KillMode=control-group$/m);
+	test("stopping it signals the script alone, so a cancel cannot cut dpkg in half, and leaves time for an installation to end", () => {
+		// control-group would send TERM to apt and dpkg as well
+		expect(unit).toMatch(/^KillMode=mixed$/m);
+		expect(unit).not.toMatch(/^KillMode=control-group$/m);
 		expect(unit).toMatch(/^TimeoutStopSec=(\d+)$/m);
 		expect(
 			Number(/^TimeoutStopSec=(\d+)$/m.exec(unit)?.[1]),
-		).toBeGreaterThanOrEqual(120);
+		).toBeGreaterThanOrEqual(1200);
+	});
+
+	test("has no start timeout: a full test of a big disk takes more than twelve hours", () => {
+		expect(unit).toMatch(/^TimeoutStartSec=infinity$/m);
+		expect(unit).not.toMatch(/^TimeoutStartSec=\d+h?$/m);
+	});
+
+	test("its files are private to root", () => {
+		expect(unit).toMatch(/^UMask=0077$/m);
+	});
+});
+
+describe("neo-hwcheck-boot.service", () => {
+	const boot = read("units/neo-hwcheck-boot.service");
+
+	test("runs at every boot, before a check can start, and only the boot cleanup of the script", () => {
+		expect(boot).toMatch(/^Type=oneshot$/m);
+		expect(boot).toMatch(/^Before=neo-hwcheck\.service$/m);
+		expect(boot).toMatch(/^WantedBy=multi-user\.target$/m);
+		expect(boot.split("\n").filter((l) => l.startsWith("Exec"))).toEqual([
+			"ExecStart=/usr/share/neo/hwcheck/run.sh boot-cleanup",
+		]);
+	});
+
+	test("is on the readable root for the state lock, installed and enabled by stage 78, shipped, verified and removed again", () => {
+		expect(read("state-lock/readable-root.list")).toMatch(
+			/^neo-hwcheck-boot\.service$/m,
+		);
+		const stage = read("stages/78-update.sh");
+		expect(stage).toContain("$HERE/units/neo-hwcheck-boot.service");
+		expect(stage).toContain(
+			"systemctl enable --quiet neo-hwcheck-boot.service",
+		);
+		expect(read("release/verify-tarball.sh")).toContain(
+			"install/units/neo-hwcheck-boot.service",
+		);
+		expect(read("verify.sh")).toContain("neo-hwcheck-boot.service");
+		expect(read("uninstall.sh")).toContain("neo-hwcheck-boot.service");
 	});
 });
 

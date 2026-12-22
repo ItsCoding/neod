@@ -98,6 +98,13 @@ if ! cmp -s "$HERE/units/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck.serv
 	install -m 0644 -o root -g root "$HERE/units/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck.service"
 	hwcheck_changed=1
 fi
+# The unit that removes the test files of a check that a power cut or a crash cut off (the check's own ExecStopPost never ran): it
+# runs at every boot, on the readable root, and touches only /var/lib/neo-hwcheck. Enabled, never started here (no restart of
+# anything: this stage runs on a worker during its update).
+if ! cmp -s "$HERE/units/neo-hwcheck-boot.service" "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service"; then
+	install -m 0644 -o root -g root "$HERE/units/neo-hwcheck-boot.service" "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service"
+	hwcheck_changed=1
+fi
 if [ "$hwcheck_changed" -eq 1 ]; then
 	systemctl daemon-reload
 	systemctl stop neo-helper.service 2>/dev/null || true
@@ -105,3 +112,7 @@ if [ "$hwcheck_changed" -eq 1 ]; then
 else
 	log "hardware check: no change"
 fi
+case "$(systemctl is-enabled -- neo-hwcheck-boot.service 2>/dev/null || true)" in
+enabled | enabled-runtime) ;;
+*) systemctl enable --quiet neo-hwcheck-boot.service ;;
+esac
