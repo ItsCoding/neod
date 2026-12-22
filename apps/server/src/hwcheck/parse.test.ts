@@ -1164,6 +1164,25 @@ describe("disk: what a failed write or read says", () => {
 		expect(r?.verdict).not.toBe("bad");
 	});
 
+	test("it does not say the others read back right when they may have come from the cache or the test was not complete", () => {
+		const cached = disk({
+			readback: "unstable",
+			rereadOk: 2,
+			cache: "unverified",
+		});
+		expect(cached?.verdict).toBe("warning");
+		expect(cached?.summary).toContain("may have been read from the cache");
+		expect(cached?.summary).not.toContain("The others read back right");
+		const cut = disk({
+			readback: "unstable",
+			rereadOk: 2,
+			stopped: "enospc",
+			written: 4096,
+		});
+		expect(cut?.summary).toContain("The test was not complete.");
+		expect(cut?.summary).not.toContain("The others read back right");
+	});
+
 	test("a wrong read that is bad again stays bad, whatever else was read twice", () => {
 		const r = disk({ readback: "bad", badKind: "mismatch", rereadOk: 2 });
 		expect(r?.verdict).toBe("bad");

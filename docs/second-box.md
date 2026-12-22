@@ -199,9 +199,11 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   does every repeat of the panel's cancel), and the shell that receives it does nothing else than wait for the check.
 - **If the panel restarts** the check goes on in its job and is picked up again. A check whose start the panel could not
   confirm (the call timed out, but the box may still start it, also on a box that shows the previous check) is followed until
-  the box starts it or two and a half minutes have passed, and can be cancelled. If the box restarts, the check ends as
-  "failed" ("The check stopped unexpectedly") with what it had measured so far; the test files a power cut left are removed at
-  the next boot. "Interrupted" is for a check whose box was lost for good or whose run another one replaced.
+  the box starts it or two and a half minutes have passed, and can be cancelled. If the box is shut down in an orderly way
+  (a reboot, or `systemctl stop`), the check is stopped like a cancel and ends as "cancelled", although nobody pressed Cancel.
+  If the box loses its power or crashes, the check ends as "failed" ("The check stopped unexpectedly") with what it had
+  measured so far; the test files a power cut left are removed at the next boot. "Interrupted" is for a check whose box was
+  lost for good or whose run another one replaced.
 - **Results** are kept (the newest 50 per box) so a box can be compared with itself later and with the other box.
 
 The screens for all this come in a later milestone; the calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).

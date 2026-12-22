@@ -958,6 +958,12 @@ do_run() {
 		# a trapped signal ends `wait` early (rc above 128) while the worker is still there: wait again
 		kill -0 "$WORKER" 2>/dev/null || break
 	done
+	# a TERM that landed just as the worker ended on its own leaves the code of the interrupted wait (143) in rc: ask once more
+	# for the worker's own (127 means the shell has already given it up, then rc stays)
+	local own
+	wait "$WORKER" 2>/dev/null
+	own=$?
+	[ "$own" = 127 ] || rc=$own
 	# the worker was ended by a TERM (its own exit codes are 0, 2, 3 and 4)
 	[ "$rc" != 143 ] || finish_cancel
 	exit "$rc"
@@ -997,7 +1003,7 @@ do_work() {
 	ST_started=$(now)
 	clean_files
 	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" \
-		"$STATE/apt.log" "$STATE/apt.rc" "$STATE/report" "$STATE/smart.txt"
+		"$STATE/apt.log" "$STATE/apt.rc" "$STATE/report" "$STATE/smart.txt" "$STATE"/status.tmp.*
 	if [ "$REQ_mode" = smart ]; then OUT="$SMARTTXT"; else OUT="$REPORT"; fi
 	: >"$OUT"
 	say "@@ neo-hwcheck 1"
@@ -1048,7 +1054,7 @@ do_cleanup() {
 	umask 077
 	clean_files
 	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" \
-		"$STATE/apt.log" "$STATE/apt.rc" "$STATE/cancel"
+		"$STATE/apt.log" "$STATE/apt.rc" "$STATE/cancel" "$STATE"/status.tmp.*
 	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
 	if [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && grep -q '^state=running$' "$STATUS" 2>/dev/null; then
 		RUN=$(sed -n 's/^run=//p' "$STATUS" | head -n 1)
