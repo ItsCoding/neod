@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Builds the base images of the two-disk scenarios from the Debian cloud image, step by step (each step can be run again after a failure):
+#
+#   provision.sh vms                 overlays of the golden disk for the old host and the NAS, both started with the cloud-init seed
+#   provision.sh base                the stock kernel and the tools (guest/provision-base.sh of the state-lock harness), the host reboots
+#   provision.sh nas                 the NFS server on the NAS VM
+#   provision.sh install TARBALL     the release tarball (built by install/release/build.sh) into the guest, install.sh, owner, share, stacks, VM, backups
+#   provision.sh flatten             stops both VMs and flattens the two overlays to $BASE_NUC/$BASE_NAS candidates (provisioned-m5-*.qcow2)
+#   provision.sh layout              copies the provisioned host onto a blank disk with the NUC's layout (ESP p1 + ext4 p2, SATA): $BASE_NUC
+#
+# After `layout` every scenario starts from overlays of $BASE_NUC and $BASE_NAS (scenarios.sh fresh). Waits are scripts, never chained sleeps.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib.sh
+# shellcheck source-path=SCRIPTDIR
+. "$HERE/lib.sh"
+qc_mkdirs
+
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+vms)
+	stop_vms
+	NEO_QEMU_NUC_BASE=golden-debian13.qcow2 bash "$SQ/disks.sh" fresh neo-host
+	rm -f "$DISKS/nas.qcow2"
+	qemu-img create -q -f qcow2 -b golden-debian13.qcow2 -F qcow2 "$DISKS/nas.qcow2"
+	NEO_QEMU_SATA=0 bash "$SQ/boot.sh" nas --seed
+	NEO_QEMU_SATA=0 bash "$SQ/boot.sh" nuc-nousb --seed --fresh-vars
+	;;
+base)
+	gs "$SQ/guest/provision-base.sh"
+	;;
+nas)
+	ns --script "$SQ/guest/provision-nas.sh"
+	;;
+install)
+	tar="${1:?release tarball}"
+	[ -f "$tar" ] || die "no tarball $tar"
+	gput "$tar" /home/user/
+	gput "$SQ/guest/neoapi.mjs" /home/user/harness/neoapi.mjs 2>/dev/null || {
+		g mkdir -p /home/user/harness
+		gput "$SQ/guest/neoapi.mjs" /home/user/harness/neoapi.mjs
+	}
+	gs "$SQ/guest/swap-release.sh" "$(basename "$tar")"
+	gs "$M5_DIR/guest/install-neo.sh"
+	gs "$M5_DIR/guest/wait-install.sh" 3600
+	gs "$SQ/guest/owner-setup.sh"
+	gs "$SQ/guest/provision-neo.sh"
+	;;
+flatten)
+	stop_vms
+	qemu-img convert -O qcow2 "$DISKS/nuc.qcow2" "$DISKS/provisioned-nuc.qcow2"
+	qemu-img convert -O qcow2 "$DISKS/nas.qcow2" "$DISKS/nas-provisioned.qcow2"
+	;;
+layout)
+	# relayout.sh boots the provisioned host with the blank disk as an extra disk, copies it, and checks that the copy boots as the SATA disk
+	NEO_QEMU_SATA=0 bash "$SQ/relayout.sh" provisioned-nuc.qcow2 "${BASE_NUC%.qcow2}"
+	;;
+*) die "usage: provision.sh vms|base|nas|install TARBALL|flatten|layout" ;;
+esac
