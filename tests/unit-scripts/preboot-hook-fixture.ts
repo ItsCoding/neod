@@ -179,7 +179,10 @@ export class FakeHost {
 		// the Node 26 layout: the Node is a folder of /opt/neo, the release links to it, `current` links to the release (all relative)
 		this.put("opt/neo/node-v26.15.0/bin/node", "#!/bin/sh\nexit 0\n", 0o755);
 		mkdirSync(join(this.root, "opt/neo/releases/r1"), { recursive: true });
-		symlinkSync("../../node-v26.15.0", join(this.root, "opt/neo/releases/r1/node"));
+		symlinkSync(
+			"../../node-v26.15.0",
+			join(this.root, "opt/neo/releases/r1/node"),
+		);
 		symlinkSync("releases/r1", join(this.root, "opt/neo/current"));
 		for (const f of [
 			"main",
