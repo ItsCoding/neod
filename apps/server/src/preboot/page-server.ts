@@ -1,7 +1,7 @@
 import type { IncomingMessage, RequestListener, Server } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { isLoopback, isWildcard } from "../statelock/addresses.js";
-import { lockPageHtml } from "../statelock/page.js";
+import { CODE_INPUT_MAX, lockPageHtml } from "../statelock/page.js";
 import { createRateLimiter } from "../statelock/rate.js";
 import { checkNewPassword, newPasswordProblemText } from "./new-password.js";
 import type { OpenResult, OpenState } from "./opener.js";
@@ -17,7 +17,7 @@ const PASSWORD_MAX = 512;
 const SET_PARSE_MAX = 4096;
 const SOURCE = /^[A-Za-z0-9:._%-]{1,64}$/;
 /** The one-time code is 16 characters; a few more for dashes or spaces. */
-const CODE_MAX = 32;
+const CODE_MAX = CODE_INPUT_MAX;
 const normalized = (code: string): string => code.replace(/[^A-Za-z0-9]/g, "");
 const WRONG_CODE =
 	"That code is not right. Use the one-time code that  neo-preboot inplace encrypt  showed when it armed this request.";

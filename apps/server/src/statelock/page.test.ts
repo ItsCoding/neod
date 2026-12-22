@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { LOCK_PAGE_HTML, lockPageHtml } from "./page.js";
+import {
+	maxLengthOf,
+	submitPage,
+} from "../../../../tests/support/preboot-page-harness.js";
+import { NEW_PASSWORD_MAX } from "../preboot/new-password.js";
+import { CODE_INPUT_MAX, LOCK_PAGE_HTML, lockPageHtml } from "./page.js";
+import { formatRecoveryKey } from "./recovery.js";
 
 describe("lockPageHtml", () => {
 	test("the state variant is byte-identical to the page before the variants existed", async () => {
@@ -53,5 +59,37 @@ describe("lockPageHtml", () => {
 			expect(html).not.toMatch(/localStorage|sessionStorage|document\.cookie/);
 			expect(html).not.toMatch(/location\.(search|hash)/);
 		}
+	});
+});
+
+describe("the limits of the fields", () => {
+	// A browser enforces `maxlength` on typing and on pasting: a limit below what a person is given cuts it silently.
+	test("the password field of the unlock page takes the recovery key as the kit prints it and as long a password as the server accepts", () => {
+		const kit = formatRecoveryKey(Buffer.alloc(32, 7));
+		expect(kit.length).toBe(63);
+		const html = lockPageHtml("preboot-unlock");
+		expect(maxLengthOf(html, "pw")).toBeGreaterThanOrEqual(kit.length);
+		expect(maxLengthOf(html, "pw")).toBe(NEW_PASSWORD_MAX);
+		const page = submitPage(html, { pw: kit });
+		expect(page.sent?.password).toBe(kit);
+	});
+	test("the set-password page takes a password up to the rule, and the one-time code as it is shown with dashes", () => {
+		const html = lockPageHtml("preboot-set-password");
+		expect(maxLengthOf(html, "pw")).toBe(NEW_PASSWORD_MAX);
+		expect(maxLengthOf(html, "pw2")).toBe(NEW_PASSWORD_MAX);
+		// XXXX-XXXX-XXXX-XXXX is 19 characters; the server takes the same number the field does
+		expect(maxLengthOf(html, "code")).toBe(CODE_INPUT_MAX);
+		expect(CODE_INPUT_MAX).toBeGreaterThanOrEqual("XXXX-XXXX-XXXX-XXXX".length);
+		const pw = "p".repeat(NEW_PASSWORD_MAX);
+		const page = submitPage(html, {
+			code: "K7QM-2XRD-9PBT-4VHN",
+			pw,
+			pw2: pw,
+		});
+		expect(page.sent).toEqual({
+			password: pw,
+			again: pw,
+			code: "K7QM-2XRD-9PBT-4VHN",
+		});
 	});
 });

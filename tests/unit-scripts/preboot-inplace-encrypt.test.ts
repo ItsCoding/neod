@@ -3,6 +3,12 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { hashCode } from "../../apps/server/src/preboot/opener.js";
+import {
+	CODE_INPUT_MAX,
+	lockPageHtml,
+} from "../../apps/server/src/statelock/page.js";
+import { submitPage } from "../support/preboot-page-harness.js";
 import {
 	BLOCK_SIZE,
 	ESP_PARTUUID,
@@ -140,6 +146,43 @@ describe("inplace encrypt: the request on the running system", () => {
 			expect(h.journal()?.codeHash).toBe(
 				`sha256:${createHash("sha256").update(code).digest("hex")}`,
 			);
+		});
+
+		test("the unlock page takes the code exactly as the command printed it, and with no dashes, with spaces or in lower case", () => {
+			ready();
+			const r = encrypt();
+			expect(r.status, r.stderr).toBe(0);
+			// the text after "ONE-TIME CODE: " up to the end of the line, as the person copies it
+			const printed = /ONE-TIME CODE: (.+)$/m.exec(r.stdout)?.[1] ?? "";
+			expect(printed.length).toBeGreaterThan(16);
+			const record = h.journal()?.codeHash;
+			const html = lockPageHtml("preboot-set-password");
+			const typedForms = [
+				printed,
+				printed.replace(/-/g, ""),
+				printed.replace(/-/g, " "),
+				printed.toLowerCase(),
+				` ${printed} `,
+			];
+			for (const code of typedForms) {
+				const page = submitPage(html, {
+					code,
+					pw: PASSWORD,
+					pw2: PASSWORD,
+				});
+				expect(page.message, JSON.stringify(code)).not.toBe(
+					"Enter the one-time code.",
+				);
+				expect(page.path, JSON.stringify(code)).toBe("/set-password");
+				// what the page sends is the whole code: it hashes to what the shell kept
+				expect(hashCode(String(page.sent?.code)), JSON.stringify(code)).toBe(
+					record,
+				);
+				// and it fits what the server takes
+				expect(String(page.sent?.code).length).toBeLessThanOrEqual(
+					CODE_INPUT_MAX,
+				);
+			}
 		});
 
 		test("is nowhere else: not in the record, the config, a command line, the stand-ins' stdin, a file of the host or the error output", () => {
