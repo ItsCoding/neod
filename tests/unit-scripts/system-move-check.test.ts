@@ -569,7 +569,12 @@ describe("11: encrypted, the unlock inputs", () => {
 		);
 		expect(problems(note.stdout)).toBe("");
 		rmSync(join(m.h.fx, "apt-candidate"));
-		expect(problems(enc().stdout)).toContain("neither installed nor available");
+		const bad = problems(enc().stdout);
+		expect(bad).toContain("neither installed nor available");
+		// the problem says what apt said and what to do about empty package lists (QEMU E1: the cause had to be guessed)
+		expect(bad).toContain("apt-cache policy says:");
+		expect(bad).toContain("Candidate: (none)");
+		expect(bad).toContain("sudo apt-get update");
 	});
 
 	test("a plain check does not ask about the unlock environment", () => {
