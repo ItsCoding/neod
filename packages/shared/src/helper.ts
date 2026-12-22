@@ -22,6 +22,13 @@ import {
 } from "./drives.js";
 import { NeoErrorCode } from "./errors.js";
 import { PowerReadArgs, PowerReadResult } from "./hardware.js";
+import {
+	HWCHECK_OP_TIMEOUT_MS,
+	HwcheckEmptyArgs,
+	HwcheckStartArgs,
+	HwcheckStatusResult,
+	SmartReadResult,
+} from "./hwcheck.js";
 import { DomainName, IsoName, MachineUuid } from "./machines.js";
 import { NeoSelfRestoreArgs, NeoSelfRestoreResult } from "./neo-self.js";
 import {
@@ -407,6 +414,30 @@ export const HELPER_OPS = {
 		args: BoxTerminalSetArgs,
 		result: HelperOk,
 		timeoutMs: 15_000,
+	},
+	// The hardware check (second box, phase 2): starts, reads and stops the ONE fixed unit `neo-hwcheck` with its fixed script
+	// (installed by stage 78). The arguments are enums, a run id and two flags; they are written to a file that the script reads
+	// and checks again, and no argument reaches a shell. `smart.read` runs the same unit in its SMART mode (the helper itself has
+	// no access to the drives) and stands alone, so the Disk app can use it later.
+	"hwcheck.start": {
+		args: HwcheckStartArgs,
+		result: HelperOk,
+		timeoutMs: HWCHECK_OP_TIMEOUT_MS.start,
+	},
+	"hwcheck.status": {
+		args: HwcheckEmptyArgs,
+		result: HwcheckStatusResult,
+		timeoutMs: HWCHECK_OP_TIMEOUT_MS.status,
+	},
+	"hwcheck.cancel": {
+		args: HwcheckEmptyArgs,
+		result: HelperOk,
+		timeoutMs: HWCHECK_OP_TIMEOUT_MS.cancel,
+	},
+	"smart.read": {
+		args: HwcheckEmptyArgs,
+		result: SmartReadResult,
+		timeoutMs: HWCHECK_OP_TIMEOUT_MS.smart,
 	},
 	// neo's self-update (wave 2, lane UN): stage the uploaded release as root, start the installer, start a rollback.
 	"neo.update.stage": {

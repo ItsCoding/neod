@@ -154,6 +154,7 @@ export class JobService {
 	private readonly cancelling = new Set<string>();
 	/** Jobs whose unit is being started: until `systemd-run` is through there is no unit, which is not "interrupted". */
 	private readonly starting = new Set<string>();
+	private readonly startGuards = new Set<(kind: JobKind) => string | null>();
 
 	constructor(private readonly opts: JobServiceOptions) {
 		if (opts.mode === "runner" && !opts.runner)
@@ -165,9 +166,24 @@ export class JobService {
 		this.impls.set(impl.kind, impl);
 	}
 
+	/**
+	 * A reason not to start a job of a kind right now, or null. Asked at every start, whoever starts the job (the owner, a schedule,
+	 * another service): the job is refused with CONFLICT and the reason, whose "busy:" start is what the backup scheduler takes for
+	 * "try again later" (a scheduled job is postponed, not lost). The hardware check uses it to keep heavy work off a box while it
+	 * measures the box. Returns the function that takes the guard away again.
+	 */
+	addStartGuard(guard: (kind: JobKind) => string | null): () => void {
+		this.startGuards.add(guard);
+		return () => void this.startGuards.delete(guard);
+	}
+
 	async start<P>(kind: JobKind, params: P): Promise<JobView> {
 		const impl = this.impls.get(kind);
 		if (!impl) throw new NeoError("INVALID", `unknown job kind: ${kind}`);
+		for (const guard of this.startGuards) {
+			const reason = guard(kind);
+			if (reason) throw new NeoError("CONFLICT", reason);
+		}
 		const parsed = impl.params.safeParse(params);
 		if (!parsed.success) {
 			const detail = parsed.error.issues

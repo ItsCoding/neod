@@ -36,7 +36,15 @@ import {
 	createRepo,
 	startGitServer,
 } from "./git-server.js";
-import { container, root, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	copyTrpcWs,
+	resticContainersLeft,
+	root,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import { PASSWORD } from "./neo-host.js";
 import {
 	freezeNfsServer,
@@ -407,6 +415,7 @@ describe.skipIf(skipRealHost)(
 				`${root}/tests/integration-real/docker-e2e-client.mjs`,
 				CLIENT,
 			);
+			copyTrpcWs(remote);
 			// stage 72 pinned the restic image by digest; the image of this target was loaded by tag
 			const pinned = sh(
 				"grep '^NEO_RESTIC_IMAGE=' /etc/neo/neo.env | cut -d= -f2",
@@ -1311,15 +1320,7 @@ describe.skipIf(skipRealHost)(
 				// (the machines' backups answer on the same page only with machines.backups; this host has no machines, and
 				// the one HistoryTable that merges the two lists is covered by the web tests)
 				// no restic container is left
-				expect(
-					run([
-						"docker",
-						"ps",
-						"-aq",
-						"--filter",
-						"label=dev.neo.backup=1",
-					]).out.trim(),
-				).toBe("");
+				expect(await resticContainersLeft()).toEqual([]);
 			},
 			40 * MINUTES,
 		);

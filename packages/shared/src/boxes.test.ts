@@ -130,6 +130,8 @@ describe("AGENT_OPS", () => {
 			"box.info",
 			"box.ping",
 			"helper.call",
+			"net.sink",
+			"net.source",
 			"release.apply",
 			"release.put",
 			"release.rollback",
@@ -144,7 +146,7 @@ describe("AGENT_OPS", () => {
 		expect(isCoreOp("no.such")).toBe(false);
 	});
 
-	test("the helper allow-list names reboot, switch off and release", () => {
+	test("the helper allow-list names reboot, switch off, release, the terminal switch and the hardware check", () => {
 		expect(AGENT_HELPER_OPS).toEqual([
 			"system.reboot",
 			"system.poweroff",
@@ -154,6 +156,10 @@ describe("AGENT_OPS", () => {
 			"vm.firmware.write",
 			"qemu.log.tail",
 			"qemu-img.info",
+			"hwcheck.start",
+			"hwcheck.status",
+			"hwcheck.cancel",
+			"smart.read",
 		]);
 	});
 

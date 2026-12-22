@@ -129,6 +129,13 @@ After=media-neo.mount
 #     box.terminal.set { enabled } is the terminal switch: it moves the one line of terminal.keys (the installer's terminal key of
 #     box 1, checked against its fixed shape) to terminal.keys.off, which sshd does not read, and back. It takes no key and no path,
 #     so it cannot add access that the installer did not give; box.release deletes the kept-aside file too.
+#   - the hardware check (hwcheck.start, hwcheck.status, hwcheck.cancel, smart.read; install stage 78): the helper cannot read a
+#     drive or fill memory, so it starts the ONE fixed unit neo-hwcheck.service (a fixed script as root, outside this sandbox, with
+#     low priority). The only thing that reaches it is the file /var/lib/neo-hwcheck/request that the helper writes (a temporary file
+#     next to it, O_EXCL and O_NOFOLLOW, then a rename): a run id, a mode, up to three part names, quick or full and install 0 or 1,
+#     all made from enums and flags; the script checks every line again and builds no command from them. The folder is root's
+#     (0755) and outside neo's tree and is the one new ReadWritePaths entry above (with the "-", so that the helper starts before
+#     the stage ran). Packages are installed by the unit only when the request says the owner agreed. No capability.
 #   - no network (PrivateNetwork, AF_UNIX only): systemctl talks to systemd over its unix socket.
 #   - the system call filter keeps @system-service and drops @privileged. @resources stays allowed on purpose: the
 #     helper starts qemu-img through /usr/bin/prlimit, and prlimit64 is in @resources (a filter is inherited by children).
@@ -145,7 +152,7 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER 
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt -/etc/neo/ssh
+ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt -/var/lib/neo-hwcheck -/etc/neo/ssh
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes

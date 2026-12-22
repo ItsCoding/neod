@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	container,
+	copyTrpcWs,
 	install,
 	ok,
 	releaseTarball,
@@ -216,6 +217,7 @@ describe.skipIf(skipRealHost)("phase 2a end to end on the dev target", () => {
 				join(root, "tests", "integration-real", from),
 				`${container}:${to}`,
 			]);
+		copyTrpcWs(remote);
 		execFileSync("docker", ["cp", CACHED_ISO, `${container}:${ISO_FILE}`]);
 	}, 60 * 60_000);
 

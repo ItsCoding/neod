@@ -205,6 +205,11 @@ export const AGENT_HELPER_OPS: readonly string[] = [
 	"vm.firmware.write",
 	"qemu.log.tail",
 	"qemu-img.info",
+	// the hardware check of the box (box 1 starts, reads and stops it; the unit and its script are fixed)
+	"hwcheck.start",
+	"hwcheck.status",
+	"hwcheck.cancel",
+	"smart.read",
 ];
 
 // ---- the release on a box (milestone 4: both boxes on one release) ----
@@ -287,6 +292,26 @@ export const ReleaseStatus = z.strictObject({
 });
 export type ReleaseStatus = z.infer<typeof ReleaseStatus>;
 
+// ---- the network part of the hardware check ----
+//
+// Box 1 measures the speed to a box through the agent session (ssh), once in each direction. `net.sink`: box 1 sends bytes for
+// `seconds` seconds and the box says what it counted. `net.source`: the box sends bytes for `seconds` seconds and box 1 counts.
+// The bytes are random but never stored or read; nothing of them is kept. Not core: both boxes run one release for this.
+
+export const NetTestArgs = z.strictObject({
+	/** How long the stream runs. */
+	seconds: z.number().int().min(1).max(30),
+});
+export type NetTestArgs = z.infer<typeof NetTestArgs>;
+/** The answer line before the bytes: the box is ready. */
+export const NetTestReady = z.strictObject({ ready: z.literal(true) });
+/** What `net.sink` counted, as its last line after the bytes. */
+export const NetTestCount = z.strictObject({
+	bytes: z.number().int().min(0),
+	ms: z.number().int().min(0),
+});
+export type NetTestCount = z.infer<typeof NetTestCount>;
+
 /** A login user name as the installer accepts it (stage 59): what ssh may be given as `user@`. Never starts with a dash. */
 export const BoxLoginUser = z.string().regex(/^[a-z_][a-z0-9_.-]{0,31}$/);
 
@@ -305,6 +330,18 @@ export const AGENT_OPS = {
 	"terminal.info": {
 		args: z.strictObject({}),
 		result: z.strictObject({ loginUser: BoxLoginUser }),
+	},
+	"net.sink": {
+		args: NetTestArgs,
+		result: NetTestReady,
+		mode: "stream",
+		timeoutMs: 15_000,
+	},
+	"net.source": {
+		args: NetTestArgs,
+		result: NetTestReady,
+		mode: "stream",
+		timeoutMs: 15_000,
 	},
 	"helper.call": {
 		args: z.strictObject({ op: z.string().min(1).max(64), args: z.unknown() }),

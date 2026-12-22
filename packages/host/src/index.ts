@@ -159,6 +159,7 @@ export {
 	type MockHelperOptions,
 	type MockMount,
 } from "./mock/helper.js";
+export { createMockHwcheck, type MockHwcheckOptions } from "./mock/hwcheck.js";
 export {
 	createMockLan,
 	MOCK_LAN,

@@ -36,6 +36,8 @@ export interface UpdatesOptions {
 	onError: (what: string, error: unknown) => void;
 	/** A host apt upgrade succeeded (Maintenance scans the host again). */
 	onHostUpgraded?: () => void;
+	/** A reason no package may be upgraded now (a hardware check runs on this box), or null. */
+	startBlocked?: () => string | null;
 }
 
 export function createUpdates(o: UpdatesOptions): UpdatesServices {
@@ -57,6 +59,7 @@ export function createUpdates(o: UpdatesOptions): UpdatesServices {
 		impact,
 		onError: o.onError,
 		...(o.onHostUpgraded ? { onUpgraded: o.onHostUpgraded } : {}),
+		...(o.startBlocked ? { startBlocked: o.startBlocked } : {}),
 		...(hasMockApt(o.helper) ? { files: mockFiles(o.helper.apt) } : {}),
 	});
 	return { apt };

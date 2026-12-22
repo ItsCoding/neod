@@ -502,12 +502,19 @@
 		{
 			"idx": 71,
 			"version": "6",
+			"when": 1793500076000,
+			"tag": "0082_hw_check",
+			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "6",
 			"when": 1793500080000,
 			"tag": "0083_box_machines",
 			"breakpoints": true
 		},
 		{
-			"idx": 72,
+			"idx": 73,
 			"version": "6",
 			"when": 1793500081000,
 			"tag": "0084_box_leftovers",

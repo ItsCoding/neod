@@ -40,7 +40,7 @@ if [ "$recreate" -eq 1 ]; then
 		ssh-keygen -q -t ed25519 -N "" -C "$container" -f "$state_dir/id_ed25519"
 	fi
 	docker build --tag neo-dev-target --build-arg "LOGIN_USER=$login_user" "$here"
-	docker rm -f -v "$container" >/dev/null 2>&1 || true
+	neo_dt_remove_container "$container"
 	docker run --detach --name "$container" --hostname "$container" \
 		--label neo.dev-target=1 \
 		--privileged --cgroupns=host \

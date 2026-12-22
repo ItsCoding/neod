@@ -2,7 +2,13 @@ import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
-import { container, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	resticContainersLeft,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import {
 	installNeo,
 	type NeoHost,
@@ -91,6 +97,23 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			});
 		const atNow = () =>
 			host.api.query<Defaults>("backups.items.defaults.get").neo.at;
+		/**
+		 * A restore in place restarts neod, so it is refused while any job is queued or running (hooks.ts). neod starts jobs of its own
+		 * after an install (the app store's catalog.refresh, for one), so the test waits for a quiet moment as an owner would; the
+		 * failure names the jobs that did not end.
+		 */
+		const quiet = () =>
+			waitFor(
+				"no job to be queued or running",
+				() =>
+					host.api.query<unknown[]>("jobs.list", { active: true }).length === 0,
+				5 * MINUTES,
+				1000,
+			).catch((error: unknown) => {
+				throw new Error(
+					`${String(error)}: ${JSON.stringify(host.api.query("jobs.list", { active: true }))}`,
+				);
+			});
 		/** Reads through neo's API while it restarts: a refused connection or an empty answer is "not yet". */
 		const tryRead = <T>(read: () => T): T | null => {
 			try {
@@ -180,26 +203,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(
 				sh(`ls -A ${STATE}/staging/neo-self 2>/dev/null | wc -l`).trim(),
 			).toBe("0");
-			// (the job is done when restic has answered; Docker may still be removing its container for a moment on a slow host)
-			const resticLeft = () =>
-				run([
-					"docker",
-					"ps",
-					"-a",
-					"--filter",
-					"label=dev.neo.backup=1",
-					"--format",
-					"{{.ID}} {{.Names}} {{.Status}}",
-				])
-					.out.split("\n")
-					.filter(Boolean);
-			await waitFor(
-				"the restic containers to be gone",
-				() => resticLeft().length === 0,
-				60_000,
-				1000,
-			).catch(() => undefined);
-			expect(resticLeft()).toEqual([]);
+			expect(await resticContainersLeft()).toEqual([]);
 			// the snapshot holds the database, the vault key and the stacks' folder (read through the repository, as restic would)
 			const listed = run(["bash", "-c", `ls ${REPO}/snapshots | wc -l`]);
 			expect(Number(listed.out.trim())).toBeGreaterThanOrEqual(1);
@@ -234,6 +238,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(refused.error).toBeDefined();
 			expect(atNow()).toBe("04:15");
 
+			await quiet();
 			host.api.do("auth.confirm", { password: PASSWORD });
 			const started = host.api.do<{ jobId: string }>("backups.items.restore", {
 				itemId: "neo",
@@ -292,6 +297,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				const [point] = points();
 				setAt("05:10");
 				expect(atNow()).toBe("05:10");
+				await quiet();
 				host.api.do("auth.confirm", { password: PASSWORD });
 				const started = host.api.do<{ jobId: string }>(
 					"backups.items.restore",

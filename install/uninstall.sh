@@ -246,6 +246,17 @@ if [ -e "$NEO_SYSTEMD_DIR/neo-apt-check.service" ]; then
 	rm -rf /usr/share/neo/apt /var/lib/neo-apt
 fi
 
+# The hardware check (stage 78): stop a check that is still running (its script removes the test files), take the unit, the script
+# and the folder of its reports away. The Debian packages it installed (smartmontools, memtester, fio, sysbench) are the owner's.
+if [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck.service" ] || [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service" ]; then
+	log "removing the hardware check"
+	systemctl stop neo-hwcheck.service 2>/dev/null || true
+	systemctl disable neo-hwcheck-boot.service 2>/dev/null || true
+	rm -f "$NEO_SYSTEMD_DIR/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service"
+	systemctl daemon-reload
+	rm -rf /usr/share/neo/hwcheck /var/lib/neo-hwcheck
+fi
+
 # The file browser's two services hold no state either (stage 73): stop the sockets and the connections that are open.
 if [ -e "$NEO_SYSTEMD_DIR/neo-files-host.socket" ] || [ -e "$NEO_SYSTEMD_DIR/neo-files-roots.socket" ]; then
 	log "stopping and removing the file services"

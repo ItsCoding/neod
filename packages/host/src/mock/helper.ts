@@ -21,6 +21,7 @@ import {
 	mockDriveFormats,
 	mockDrivesFlag,
 } from "./drives.js";
+import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
 import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
@@ -44,6 +45,8 @@ export interface MockHelperOptions {
 	seed?: boolean;
 	/** The scripted apt units (Settings > Updates). */
 	apt?: MockAptOptions;
+	/** The scripted hardware check (`hwcheck.*`, `smart.read`). */
+	hwcheck?: MockHwcheckOptions;
 	/**
 	 * How long a `disk.scan` takes, in ms, with progress reports on the way (a few steps) and a `stop` ending it early. Default: the
 	 * `NEO_MOCK_DISK_SCAN_MS` of the environment, else 0 (answers at once, reports nothing). The e2e specs of the Disk app set it.
@@ -415,6 +418,7 @@ export function createMockHelperHandle(
 		};
 	};
 	const apt = createMockApt(opts.apt ?? {}, now);
+	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
 	const firmwareLog: {
@@ -505,6 +509,15 @@ export function createMockHelperHandle(
 					now(),
 				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
+			if (
+				op === "hwcheck.start" ||
+				op === "hwcheck.status" ||
+				op === "hwcheck.cancel" ||
+				op === "smart.read"
+			)
+				return HELPER_OPS[op].result.parse(
+					hwcheck.call(op, checked.data),
+				) as never;
 			// A mock host stands in for a box in dev mode: it is switched off and let go of in words only.
 			if (
 				op === "system.poweroff" ||

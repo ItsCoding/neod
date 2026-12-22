@@ -159,7 +159,7 @@ describe("helper protocol", () => {
 		expect(r.calls).toEqual([]);
 	});
 
-	test("the allow-list is exactly these operations (reads, the mount units of 4.2a, the Notes bind, the firmware state of 4.3 and neod's self-update)", () => {
+	test("the allow-list is exactly these operations (reads, the mount units of 4.2a, the Notes bind, the firmware state of 4.3, neod's self-update and the hardware check)", () => {
 		expect(Object.keys(HELPER_OPS).sort()).toEqual([
 			"apt.check",
 			"apt.log",
@@ -181,6 +181,9 @@ describe("helper protocol", () => {
 			"drive.partition",
 			"drive.unmount",
 			"helper.ping",
+			"hwcheck.cancel",
+			"hwcheck.start",
+			"hwcheck.status",
 			"mount.list",
 			"mount.remove",
 			"mount.start",
@@ -198,6 +201,7 @@ describe("helper protocol", () => {
 			"proc.top",
 			"qemu-img.info",
 			"qemu.log.tail",
+			"smart.read",
 			"statelock.lockout.check",
 			"statelock.tls.sync",
 			"system.poweroff",

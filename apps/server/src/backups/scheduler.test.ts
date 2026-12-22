@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { BackupSchedule, BackupSubject } from "@neo/shared";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { scheduleGate } from "../hwcheck/wire.js";
 import { isFinal } from "../jobs/store.js";
 import type { NotifyEvent } from "../notify/service.js";
 import { attachItemsNotify } from "./items/notify.js";
@@ -76,6 +77,37 @@ describe("due times", () => {
 			kind: "scheduled",
 			state: "succeeded",
 		});
+	});
+
+	test("a backup that comes due during a hardware check waits for it, however long it takes, and runs when it is over (not skipped)", async () => {
+		let checkRuns = true;
+		const held = new BackupScheduler({
+			clock: () => rig.now.value,
+			jobs: rig.jobs,
+			gate: scheduleGate(
+				() => true,
+				() => checkRuns,
+			),
+		});
+		held.registerSubjectKind("machine", rig.backups.machineKind());
+		await schedule(WIN, {}, T0 - 5 * DAY, T0 + 2 * DAY);
+		// a full disk test of a big disk: ten hours, far more than the two hours a busy subject waits before it is skipped
+		for (let hour = 0; hour < 10; hour += 1) {
+			await held.tick();
+			rig.now.value += 3_600_000;
+		}
+		expect(runningJobs()).toHaveLength(0);
+		expect(rows(WIN_UUID)).toHaveLength(0);
+		checkRuns = false;
+		await held.tick();
+		await finished(rig.jobs, runningJobs()[0]?.id as string);
+		await held.tick();
+		expect(rows(WIN_UUID)).toHaveLength(1);
+		expect(rows(WIN_UUID)[0]).toMatchObject({
+			kind: "scheduled",
+			state: "succeeded",
+		});
+		held.stop();
 	});
 
 	test("the catch-up gate holds the scheduler: nothing starts before it opens, then the missed run happens once", async () => {
