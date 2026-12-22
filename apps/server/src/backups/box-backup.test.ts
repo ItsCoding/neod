@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { MockVm } from "@neo/host";
@@ -362,5 +362,24 @@ describe("a second machine on box 2 that cannot be read (review I-2)", () => {
 		expect(names).not.toContain(mine);
 		expect(names).toContain(`${mine}.old`);
 		expect(names).toContain(`${NAME}-disk0.qcow2`);
+	});
+});
+
+describe("a raw disk of box 2 that is mostly empty (review I-3)", () => {
+	beforeEach(() => setup());
+
+	test("arrives on box 1 as a sparse file of the same length, so that the room it takes is the room it takes on box 2", async () => {
+		await th.box.vm.createVolume(
+			"neo-vms",
+			"raw-disk.img",
+			32 * 2 ** 20,
+			"raw",
+		);
+		const file = join(rig.base, "raw-disk.copy");
+		await th.box.driver.downloadVolume("neo-vms", "raw-disk.img", file);
+		const info = statSync(file);
+		expect(info.size).toBe(32 * 2 ** 20);
+		// 32 MiB of zeros take (next to) nothing; a copy that wrote every byte would take them all
+		expect(info.blocks * 512).toBeLessThan(2 ** 20);
 	});
 });

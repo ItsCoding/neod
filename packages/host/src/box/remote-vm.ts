@@ -15,7 +15,7 @@ import {
 import type { VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
 import { ConsoleBridge } from "./console-bridge.js";
-import { exactly, sendBytes, unavailable } from "./stream-io.js";
+import { exactly, sendBytes, unavailable, writeSparse } from "./stream-io.js";
 
 // Box 1's VM driver for a machine host on a second box: every method of `VmDriver` asks the agent over the connection of phase 1
 // (`vm.*` in @neo/shared/box-vm) and gives back what a local driver gives, so the callers do not know which box they talk to.
@@ -265,7 +265,8 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			refuseNas(pool);
 			const read = await readVolume(pool, name);
 			try {
-				await pipeline(read.stream, createWriteStream(path));
+				// Sparse like box 1's own `vol-download --sparse`: a raw disk that is mostly empty on the box is not written in full here.
+				await writeSparse(read.stream, path);
 			} catch (error) {
 				await unlink(path).catch(() => undefined);
 				throw error;

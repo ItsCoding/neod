@@ -1,3 +1,4 @@
+import { open } from "node:fs/promises";
 import { type Duplex, type Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -105,4 +106,70 @@ export async function sendBytes(
 			parsed.value.failed.code,
 			parsed.value.failed.message.replace(/[^\x20-\x7e]/g, "?").slice(0, 200),
 		);
+}
+
+const BLOCK = 4096;
+const ZEROS = Buffer.alloc(BLOCK);
+
+/**
+ * Writes a stream into a new file and leaves a hole wherever a whole block (4 KiB) of the stream is zeros, so that a disk that is
+ * mostly empty on the box takes about the room it takes there (a stream carries every byte, a file need not hold them). The file is as
+ * long as the stream. A run of zeros is a hole only when it is at least a block long; everything else is written where it belongs.
+ */
+export async function writeSparse(
+	source: AsyncIterable<Buffer | Uint8Array>,
+	path: string,
+): Promise<void> {
+	const handle = await open(path, "w");
+	try {
+		let at = 0;
+		// how long the file is now: a hole is made by extending the file (some file systems fill the gap when a write lands past the end)
+		let end = 0;
+		const put = async (data: Buffer, position: number): Promise<void> => {
+			if (position > end) await handle.truncate(position);
+			await writeAll(handle, data, position);
+			end = Math.max(end, position + data.length);
+		};
+		for await (const part of source) {
+			const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part);
+			let from = 0;
+			let dataFrom = -1;
+			// walk the chunk by blocks: a run of blocks with data is written once, a run of zero blocks is skipped
+			for (let pos = 0; pos < chunk.length; pos += BLOCK) {
+				const end = Math.min(pos + BLOCK, chunk.length);
+				const block = chunk.subarray(pos, end);
+				const zero = block.equals(ZEROS.subarray(0, block.length));
+				if (!zero && dataFrom < 0) dataFrom = pos;
+				if (zero && dataFrom >= 0) {
+					await put(chunk.subarray(dataFrom, pos), at + dataFrom);
+					dataFrom = -1;
+				}
+				from = end;
+			}
+			if (dataFrom >= 0)
+				await put(chunk.subarray(dataFrom, from), at + dataFrom);
+			at += chunk.length;
+		}
+		// a stream that ends in zeros leaves the file short of its length: the length is set, the end is a hole
+		await handle.truncate(at);
+	} finally {
+		await handle.close();
+	}
+}
+
+async function writeAll(
+	handle: Awaited<ReturnType<typeof open>>,
+	data: Buffer,
+	position: number,
+): Promise<void> {
+	let done = 0;
+	while (done < data.length) {
+		const { bytesWritten } = await handle.write(
+			data,
+			done,
+			data.length - done,
+			position + done,
+		);
+		done += bytesWritten;
+	}
 }
