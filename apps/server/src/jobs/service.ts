@@ -23,6 +23,7 @@ import {
 	readStatus,
 	removeJobDir,
 	sweepJobSecrets,
+	touchedRecently,
 	writeBoxCredentials,
 	writeParams,
 	writeProgress,
@@ -392,21 +393,33 @@ export class JobService {
 				this.opts.onError?.(error);
 			}
 		}
-		// whatever a process that was killed left of a key, in a folder of a job that is over
-		try {
-			const active = new Set(this.store.activeRows().map((r) => r.id));
-			for (const name of readdirSync(this.opts.root))
-				if (JobId.safeParse(name).success && !active.has(name))
-					sweepJobSecrets(this.opts.root, name);
-		} catch (error) {
-			this.opts.onError?.(error);
-		}
 		if (this.opts.mode === "runner" && !this.pollTimer) {
 			this.pollTimer = setInterval(
 				() => void this.poll(),
 				this.opts.pollMs ?? 1000,
 			);
 			this.pollTimer.unref();
+		}
+	}
+
+	/**
+	 * Removes what a process that was killed left of a box's key, in the folder of every job that is over. Not part of `startup()`:
+	 * `startup()` is the rows and the runner; the server's start-up (`startup.ts`) calls this once the rows are settled. A folder whose
+	 * row is missing (a restored database) and that was written to a moment ago is a job that may still be working: it is left alone.
+	 */
+	sweepFinishedJobSecrets(): void {
+		try {
+			const active = new Set(this.store.activeRows().map((r) => r.id));
+			// file times are the host's wall clock, whatever the clock of the service says
+			const now = Date.now();
+			for (const name of readdirSync(this.opts.root)) {
+				if (!JobId.safeParse(name).success || active.has(name)) continue;
+				if (!this.store.get(name) && touchedRecently(this.opts.root, name, now))
+					continue;
+				sweepJobSecrets(this.opts.root, name);
+			}
+		} catch (error) {
+			this.opts.onError?.(error);
 		}
 	}
 

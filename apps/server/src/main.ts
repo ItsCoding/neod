@@ -721,3 +721,5 @@ if (locked) {
 }
 await app.listen({ port: env.NEO_PORT, host: bind });
 listening = true;
+// the walks over the job folders (what killed jobs left, what failed jobs left on other boxes): once, after the hooks have run
+app.runStartup();

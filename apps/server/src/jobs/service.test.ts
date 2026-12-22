@@ -2,9 +2,11 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1090,5 +1092,42 @@ describe("the key of a box does not outlive a job", () => {
 		expect(existsSync(join(liveDir, "neo-box-AbC123"))).toBe(true);
 		expect(existsSync(join(liveDir, "boxes.json"))).toBe(true);
 		await second.service.stop();
+	});
+
+	// Not part of startup(): the server's start-up (startup.ts) calls this once, after the rows are settled.
+	test("the start-up walk sweeps a folder of a job that is over, leaves a running job alone, and leaves a folder with no row that was written to a moment ago", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const over = await service.start("iso.download", { name: "a.iso" });
+		writeStatus(root, over.id, { state: "failed", message: "x", result: null });
+		await service.poll();
+		const live = await service.start("iso.download", { name: "b.iso" });
+		// a process that was killed left its key behind in the folder of the finished job
+		const overDir = keyFiles(over.id);
+		const liveDir = keyFiles(live.id);
+		// a folder the database does not know (it was restored while that job ran): one written a moment ago, one an hour old
+		const busy = "b".repeat(12);
+		const forgotten = "d".repeat(12);
+		const busyDir = keyFiles(busy);
+		const forgottenDir = keyFiles(forgotten);
+		const old = new Date(Date.now() - 3_600_000);
+		for (const name of readdirSync(forgottenDir))
+			utimesSync(join(forgottenDir, name), old, old);
+		utimesSync(forgottenDir, old, old);
+		service.sweepFinishedJobSecrets();
+		expect(existsSync(join(overDir, "neo-box-AbC123"))).toBe(false);
+		expect(existsSync(join(liveDir, "neo-box-AbC123"))).toBe(true);
+		expect(existsSync(join(busyDir, "neo-box-AbC123"))).toBe(true);
+		expect(existsSync(join(forgottenDir, "neo-box-AbC123"))).toBe(false);
+	});
+
+	test("an error of the walk goes to onError and does not throw", () => {
+		const errors: unknown[] = [];
+		const { service } = makeService({ onError: (e) => errors.push(e) });
+		rmSync(root, { recursive: true, force: true });
+		expect(() => service.sweepFinishedJobSecrets()).not.toThrow();
+		expect(errors).toHaveLength(1);
+		mkdirSync(root, { recursive: true });
 	});
 });

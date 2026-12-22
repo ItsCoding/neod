@@ -263,6 +263,7 @@ import { policyFrom } from "./stacks/risk.js";
 import { finishedOneShot, StackService } from "./stacks/service.js";
 import { StorageGates } from "./stacks/storage-gate.js";
 import type { StackRow } from "./stacks/store.js";
+import { runStartup } from "./startup.js";
 import { UNLOCK_DNS_DIR } from "./statelock/config.js";
 import {
 	headerPendingPath,
@@ -324,6 +325,8 @@ declare module "fastify" {
 	interface FastifyInstance {
 		/** The server-side editor of open Notes pages; undefined while the Notes feature is off. */
 		notesLive: NotesLive | undefined;
+		/** The walks over the job folders that the server makes once at its start (`startup.ts`); `main.ts` calls it after `listen`. */
+		runStartup: () => void;
 	}
 }
 
@@ -2683,9 +2686,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		jobsRoot: jobsConfig.root,
 		jobs,
 		boxExists: (id) => boxStore.get(id) !== undefined,
+		boxName: (id) => boxStore.get(id)?.name,
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
+	attentionSources.push(() => leftovers.attention());
+	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
+	app.decorate("runStartup", () =>
+		runStartup({
+			jobs,
+			leftovers,
+			onError: failed("a start-up walk over the job folders failed"),
+		}),
+	);
 	app.addHook("onReady", async () => leftovers.start());
 	app.addHook("onClose", async () => leftovers.stop());
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of

@@ -9,6 +9,7 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -266,6 +267,30 @@ export function sweepJobSecrets(root: string, id: string): void {
 	for (const name of names)
 		if (name.startsWith(KEY_FOLDER))
 			rmSync(join(dir, name), { recursive: true, force: true });
+}
+
+/** A job folder that something wrote to within this long may belong to a job that is still working. */
+export const RECENT_JOB_FOLDER_MS = 10 * 60_000;
+
+/**
+ * Whether anything in a job's folder was written within `ms`. A folder whose row is missing (a database restored while the job ran)
+ * and that was written to a moment ago is a job that is still working: its key and its list are not touched.
+ */
+export function touchedRecently(
+	root: string,
+	id: string,
+	now: number,
+	ms: number = RECENT_JOB_FOLDER_MS,
+): boolean {
+	const dir = jobDir(root, id);
+	try {
+		const times = [statSync(dir).mtimeMs];
+		for (const name of readdirSync(dir))
+			times.push(statSync(join(dir, name)).mtimeMs);
+		return times.some((t) => now - t < ms);
+	} catch {
+		return false;
+	}
 }
 
 /** The folder a job's connections keep their key in: the unit's own runtime directory (memory, removed with the unit whatever ends it), else the job's folder. */
