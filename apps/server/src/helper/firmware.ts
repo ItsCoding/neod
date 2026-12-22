@@ -37,6 +37,8 @@ import { openConfined, procResolveFd, type ResolveFd } from "./paths.js";
 
 export const NEW_SUFFIX = ".neo-new";
 export const PREV_SUFFIX = ".neo-prev";
+/** An empty marker beside a file that a kept commit created (there was nothing before it): a revert removes the file. */
+export const NONE_SUFFIX = ".neo-none";
 const NVRAM_SUFFIX = "_VARS.qcow2";
 
 export interface FirmwareDeps {
@@ -300,7 +302,8 @@ export function createFirmwareModule(
 						tpm.length >= 32 ||
 						!FirmwareFileName.safeParse(name).success ||
 						name.endsWith(NEW_SUFFIX) ||
-						name.endsWith(PREV_SUFFIX)
+						name.endsWith(PREV_SUFFIX) ||
+						name.endsWith(NONE_SUFFIX)
 					) {
 						skipped.push(name.slice(0, 120));
 						continue;
@@ -437,7 +440,14 @@ export function createFirmwareModule(
 		if (new Set(names).size !== names.length)
 			throw new NeoError("INVALID", "Two TPM files with one name");
 		// The staging suffixes belong to the helper: a file that carries one would be taken for a leftover.
-		if (names.some((n) => n.endsWith(NEW_SUFFIX) || n.endsWith(PREV_SUFFIX)))
+		if (
+			names.some(
+				(n) =>
+					n.endsWith(NEW_SUFFIX) ||
+					n.endsWith(PREV_SUFFIX) ||
+					n.endsWith(NONE_SUFFIX),
+			)
+		)
 			throw new NeoError("INVALID", "A TPM file name ends like a staging file");
 		const total =
 			(nvramBytes?.length ?? 0) +
@@ -487,7 +497,11 @@ export function createFirmwareModule(
 		}
 	}
 
-	async function commit(args: { name: string; uuid: string }): Promise<void> {
+	async function commit(args: {
+		name: string;
+		uuid: string;
+		keep?: boolean;
+	}): Promise<void> {
 		await assertStopped(args.name, args.uuid);
 		await withDirs(
 			args.uuid,
@@ -510,6 +524,7 @@ export function createFirmwareModule(
 						if (
 							entry.endsWith(NEW_SUFFIX) ||
 							entry.endsWith(PREV_SUFFIX) ||
+							entry.endsWith(NONE_SUFFIX) ||
 							stagedTpm.includes(entry) ||
 							!FirmwareFileName.safeParse(entry).success
 						)
@@ -545,6 +560,25 @@ export function createFirmwareModule(
 					}
 					throw error;
 				}
+				if (args.keep) {
+					// The replaced files stay (`.neo-prev`) and a file that is new gets a marker, so that `revert` can put the old state back
+					// until `settle` says it is final.
+					try {
+						for (const { dir, name, had } of swaps)
+							if (!had)
+								await writeNew(
+									dir,
+									`${name}${NONE_SUFFIX}`,
+									Buffer.alloc(0),
+									null,
+								);
+					} catch (error) {
+						for (const { dir, name } of swaps)
+							await unlink(dir.at(`${name}${NONE_SUFFIX}`)).catch(() => {});
+						throw error;
+					}
+					return;
+				}
 				for (const { dir, name } of swaps)
 					await unlink(dir.at(`${name}${PREV_SUFFIX}`)).catch(() => {});
 			},
@@ -570,7 +604,9 @@ export function createFirmwareModule(
 							? entry.slice(0, -NEW_SUFFIX.length)
 							: entry.endsWith(PREV_SUFFIX)
 								? entry.slice(0, -PREV_SUFFIX.length)
-								: null;
+								: entry.endsWith(NONE_SUFFIX)
+									? entry.slice(0, -NONE_SUFFIX.length)
+									: null;
 						if (base !== null && FirmwareFileName.safeParse(base).success)
 							targets.push({ dir: tpm, name: base });
 					}
@@ -586,7 +622,49 @@ export function createFirmwareModule(
 						await unlink(dir.at(name)).catch(() => {});
 						await rename(dir.at(`${name}${PREV_SUFFIX}`), dir.at(name));
 					}
+					// a file a kept commit made new: there was nothing before it, so nothing is put back
+					if (await exists(dir.at(`${name}${NONE_SUFFIX}`))) {
+						await unlink(dir.at(name)).catch((error) => {
+							if (code(error) !== "ENOENT") throw error;
+						});
+						await unlink(dir.at(`${name}${NONE_SUFFIX}`));
+					}
 				}
+			},
+		);
+	}
+
+	/** The restore is final: the files a kept commit left (`.neo-prev`, `.neo-none`) are deleted. Nothing to settle is fine. */
+	async function settle(args: { name: string; uuid: string }): Promise<void> {
+		await assertStopped(args.name, args.uuid);
+		await withDirs(
+			args.uuid,
+			{ nvram: false, tpm: false },
+			undefined,
+			async ({ nvram, tpm }) => {
+				const dirs: { dir: Dir; own: (base: string) => boolean }[] = [];
+				// the NVRAM folder holds every machine's file: only this machine's own is touched there
+				if (nvram)
+					dirs.push({
+						dir: nvram,
+						own: (base) => base === nvramName(args.name),
+					});
+				if (tpm)
+					dirs.push({
+						dir: tpm,
+						own: (base) => FirmwareFileName.safeParse(base).success,
+					});
+				for (const { dir, own } of dirs)
+					for (const entry of await readdir(dir.path)) {
+						const base = entry.endsWith(PREV_SUFFIX)
+							? entry.slice(0, -PREV_SUFFIX.length)
+							: entry.endsWith(NONE_SUFFIX)
+								? entry.slice(0, -NONE_SUFFIX.length)
+								: null;
+						if (base === null || !own(base)) continue;
+						const info = await lstat(dir.at(entry));
+						if (info.isFile()) await unlink(dir.at(entry));
+					}
 			},
 		);
 	}
@@ -600,6 +678,7 @@ export function createFirmwareModule(
 			async "vm.firmware.write"(args) {
 				if (args.step === "stage") await stage(args);
 				else if (args.step === "commit") await commit(args);
+				else if (args.step === "settle") await settle(args);
 				else await revert(args);
 				return { ok: true as const };
 			},

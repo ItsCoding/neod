@@ -206,7 +206,11 @@ export const FirmwareReadResult = z.object({
 });
 export type FirmwareReadResult = z.infer<typeof FirmwareReadResult>;
 
-export const FirmwareStep = z.enum(["stage", "commit", "revert"]);
+/**
+ * `commit` with `keep` leaves the files it replaces beside the new ones (`.neo-prev`, and an empty `.neo-none` for a file that was
+ * not there) until `settle`; a `revert` after such a commit puts the old state back. `settle` ends it: the kept copies are deleted.
+ */
+export const FirmwareStep = z.enum(["stage", "commit", "revert", "settle"]);
 export type FirmwareStep = z.infer<typeof FirmwareStep>;
 export const FirmwareWriteArgs = z.strictObject({
 	name: DomainName,
@@ -214,6 +218,8 @@ export const FirmwareWriteArgs = z.strictObject({
 	step: FirmwareStep,
 	nvram: FirmwareFile.shape.data.optional(),
 	tpm: z.array(FirmwareFile).max(32).optional(),
+	/** `commit` only: keep the replaced files until `settle` (see `FirmwareStep`). */
+	keep: z.boolean().optional(),
 });
 
 // ---- apt updates and the reboot (Settings > Updates): the helper only starts five fixed units and reads their state ----

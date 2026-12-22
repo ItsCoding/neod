@@ -292,6 +292,87 @@ describe("vm.firmware.write", () => {
 		expect(existsSync(join(tpmDir(), "tpm2-00.permall.neo-prev"))).toBe(false);
 	});
 
+	test("commit with keep leaves the old state beside the new one; revert after it puts the old state back, also for files that were new", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		writeFileSync(join(tpmDir(), "tpm2-00.volatilestate"), "STALE");
+		await write("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [
+				{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") },
+				{ name: "tpm2-01.brandnew", data: b64("ONLY-IN-THE-BACKUP") },
+			],
+		});
+		await write("commit", { keep: true });
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
+			"TPMSTATE-NEW",
+		);
+		expect(existsSync(join(tpmDir(), "tpm2-00.permall.neo-prev"))).toBe(true);
+		expect(existsSync(join(tpmDir(), "tpm2-01.brandnew.neo-none"))).toBe(true);
+		// a repeated commit (its answer was lost) has nothing staged and changes nothing
+		await expect(write("commit", { keep: true })).rejects.toThrow(
+			/Nothing is staged/,
+		);
+		await write("revert");
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
+			"TPMSTATE-OLD",
+		);
+		expect(readFileSync(join(tpmDir(), "tpm2-00.volatilestate"), "utf8")).toBe(
+			"STALE",
+		);
+		expect(readdirSync(tpmDir()).sort()).toEqual([
+			"tpm2-00.permall",
+			"tpm2-00.volatilestate",
+		]);
+		expect(
+			readFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "utf8"),
+		).toBe("NVRAM-OLD");
+		expect(readdirSync(join(root, "nvram"))).toEqual([`${NAME}_VARS.qcow2`]);
+	});
+
+	test("a machine that had no firmware state has none again after a revert of a kept commit", async () => {
+		await write("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") }],
+		});
+		await write("commit", { keep: true });
+		await write("revert");
+		expect(readdirSync(tpmDir())).toEqual([]);
+		expect(readdirSync(join(root, "nvram"))).toEqual([]);
+	});
+
+	test("settle deletes what a kept commit left, of this machine only, and a revert after it changes nothing", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		// another machine's kept copy in the shared NVRAM folder is not this machine's to settle
+		writeFileSync(join(root, "nvram", "other_VARS.qcow2.neo-prev"), "OTHER");
+		await write("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") }],
+		});
+		await write("commit", { keep: true });
+		await write("settle");
+		expect(readdirSync(tpmDir())).toEqual(["tpm2-00.permall"]);
+		expect(readdirSync(join(root, "nvram")).sort()).toEqual([
+			"other_VARS.qcow2.neo-prev",
+			`${NAME}_VARS.qcow2`,
+		]);
+		await write("revert");
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
+			"TPMSTATE-NEW",
+		);
+		// settling twice, or when nothing was kept, is fine
+		await write("settle");
+	});
+
+	test("a TPM file name that ends like a kept-copy marker is refused", async () => {
+		await expect(
+			write("stage", {
+				tpm: [{ name: "tpm2-00.neo-none", data: b64("S") }],
+			}),
+		).rejects.toThrow(/ends like a staging file/);
+	});
+
 	test("a symlink planted at the staging path is replaced, not followed", async () => {
 		writeFileSync(join(root, "victim"), "VICTIM");
 		symlinkSync(
