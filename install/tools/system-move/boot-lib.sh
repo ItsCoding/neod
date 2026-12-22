@@ -228,6 +228,10 @@ move_chroot_bootloader() { # newroot
 		chroot "$root" neo-preboot ensure-packages --offline-first || conv_die "neo-preboot ensure-packages failed in the new root (above). The old disk is unchanged."
 		move_initramfs_release
 		move_resolv_restore
+		# stage 80 of the installer enables these only on a host that is encrypted when it runs; the old host was not, so the units of the copy are installed but
+		# not enabled, and the new host would never refresh its image after a certificate renewal (found by the QEMU proof E1: verify.sh failed on both)
+		chroot "$root" systemctl enable neo-preboot-refresh.path neo-preboot-refresh.timer ||
+			conv_die "the refresh units of the unlock environment could not be enabled in the new root (above). The old disk is unchanged."
 		chroot "$root" neo-preboot refresh --now || conv_die "the images with the unlock environment could not be built in the new root (above). The old disk is unchanged."
 	else
 		chroot "$root" update-initramfs -u -k all || conv_die "update-initramfs failed in the new root (above). The old disk is unchanged."

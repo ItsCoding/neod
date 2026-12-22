@@ -95,6 +95,11 @@ describe("cutover, encrypted", () => {
 		);
 		expect(p.indexOf("refresh --now")).toBeLessThan(p.indexOf("pin"));
 		expect(p).toContain("check");
+		// the refresh units are enabled in the new root, before the image is built (found by the QEMU proof E1: verify.sh found them not enabled)
+		const calls = m.h.calls();
+		expect(calls).toContain(
+			"systemctl enable neo-preboot-refresh.path neo-preboot-refresh.timer",
+		);
 		// the plain way is not taken
 		expect(m.h.calls().some((c) => c.startsWith("update-initramfs"))).toBe(
 			false,
