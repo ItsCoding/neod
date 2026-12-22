@@ -36,7 +36,8 @@ cmd_e4() {
 	# the unlock node: the node of headscale that carries the tag
 	uip=""
 	while [ "$i" -lt 36 ] && [ -z "$uip" ]; do
-		uip="$(docker exec neo-headscale headscale nodes list -o json 2>/dev/null | jq -r '[.[] | select((.forced_tags // .forcedTags // []) | index("tag:neod-unlock"))][0] | (.ip_addresses // .ipAddresses // [])[0] // empty' 2>/dev/null || true)"
+		# any node whose record names the tag (the field is forced_tags, forcedTags or tags, by version of headscale), its first IPv4 address
+		uip="$(docker exec neo-headscale headscale nodes list -o json 2>/dev/null | jq -r '[.[] | select(tostring | contains("tag:neod-unlock"))][0] | ((.ip_addresses // .ipAddresses // []) | map(select(test("^[0-9.]+$")))[0]) // empty' 2>/dev/null || true)"
 		[ -n "$uip" ] || sleep 5
 		i=$((i + 1))
 	done
