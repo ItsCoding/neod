@@ -88,8 +88,8 @@ describe("the installer and the helper's sandbox", () => {
 	test("the four tools are where the Debian packages put them", () => {
 		expect(Object.values(HWCHECK_TOOLS).sort()).toEqual([
 			"/usr/bin/fio",
-			"/usr/bin/memtester",
 			"/usr/bin/sysbench",
+			"/usr/sbin/memtester",
 			"/usr/sbin/smartctl",
 		]);
 	});

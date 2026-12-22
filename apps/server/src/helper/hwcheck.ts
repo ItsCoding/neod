@@ -43,7 +43,8 @@ const STATUS_MAX_BYTES = 4096;
 /** The program each package puts on the box; the tool is installed when its path is there. */
 export const HWCHECK_TOOLS: Readonly<Record<HwPackage, string>> = {
 	fio: "/usr/bin/fio",
-	memtester: "/usr/bin/memtester",
+	// Debian 13 puts memtester in /usr/sbin (found by the real test on the dev target)
+	memtester: "/usr/sbin/memtester",
 	smartmontools: "/usr/sbin/smartctl",
 	sysbench: "/usr/bin/sysbench",
 };

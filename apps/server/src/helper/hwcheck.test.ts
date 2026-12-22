@@ -544,7 +544,7 @@ describe("the default tool paths", () => {
 	test("are the fixed places of the Debian packages", () => {
 		expect(HWCHECK_TOOLS).toEqual({
 			fio: "/usr/bin/fio",
-			memtester: "/usr/bin/memtester",
+			memtester: "/usr/sbin/memtester",
 			smartmontools: "/usr/sbin/smartctl",
 			sysbench: "/usr/bin/sysbench",
 		});
