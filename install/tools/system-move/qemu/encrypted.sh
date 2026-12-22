@@ -92,7 +92,10 @@ cmd_e6() {
 	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "the 6th wrong try from one address is answered 429 ($code)" || c_fail E6 "the 6th wrong try was not 429: $code"
 	printf '%s' "$code" | grep -q 'retryAfterS' && c_pass E6 "the 429 carries retryAfterS" || c_fail E6 "the 429 has no retryAfterS"
 	# 15 more wrong tries through ssh bring the total to 21: the opener refuses the network
-	expect -f "$GUEST/ssh-tries.exp" 2224 root 16 "$QC/ssh/m5-wrong-password" "$SSH_KEY" 2>&1 | redact | out
+	local sshout
+	sshout="$(expect -f "$GUEST/ssh-tries.exp" 2224 root 40 "$QC/ssh/m5-wrong-password" "$SSH_KEY" 2>&1 | redact | tail -n 60)"
+	printf '%s\n' "$sshout" | out
+	printf '%s' "$sshout" | grep -q 'SSH: network refused after' && c_pass E6 "the unlock environment refused the network at the ssh menu: $(printf '%s' "$sshout" | grep -o 'SSH: network refused after [0-9]* tries')" || c_fail E6 "the ssh menu never refused the network after 40 wrong tries"
 	code="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | tail -n 3 | tr '\n' ' ')"
 	printf 'the right password at the page after 21 wrong tries: %s\n' "$code" | out
 	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "after 21 wrong tries across page and ssh the network is refused even with the right password" || c_fail E6 "the network was not refused after 21 wrong tries: $code"

@@ -21,6 +21,7 @@ expect {
 		send -- "$pw\r"
 		exp_continue
 	}
+	-re {Too many wrong tries from the network} { puts "\nSSH: network refused after $sent tries"; exit 0 }
 	-re {Permission denied} { puts "\nSSH: permission denied"; exit 4 }
 	timeout { puts "\nSSH: timeout after $sent tries"; exit 3 }
 	eof { }
