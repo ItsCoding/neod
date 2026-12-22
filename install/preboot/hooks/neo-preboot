@@ -58,7 +58,9 @@ if [ ! -f "$CONF" ] && [ "$SPLIT_ONLY" = 0 ]; then exit 0; fi
 
 DIR="$R/etc/neo/preboot"
 DIST="$R/opt/neo/current/app/dist"
-NODE="$R/opt/neo/current/node/bin/node"
+# the Node of a release is a link (/opt/neo/current/node -> the Node folder, since the Node 26 layout). copy_exec of a path with a link in it copies the file
+# to its resolved path as well: a second 146 MiB Node under opt/neo in the image, which the image check forbids. So it gets the resolved path.
+NODE="$(readlink -f "$R/opt/neo/current/node/bin/node" 2>/dev/null || true)"
 TLS="$R/etc/neo/unlock-tls"
 DNS="$R/etc/neo/unlock-dns"
 N="$DESTDIR/neo-preboot"

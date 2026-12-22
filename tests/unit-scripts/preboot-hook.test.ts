@@ -110,12 +110,20 @@ describe("the hook, a complete host", () => {
 		expect(h.imageMode("neo-preboot/ssh-menu") & 0o111).toBe(0o111);
 	});
 
+	test("the Node behind the links of the release is in the image once, not a second time at its resolved path (found by the QEMU proof E1)", () => {
+		host();
+		run();
+		const files = h.imageFiles();
+		expect(files).toContain("neo-preboot/bin/node");
+		expect(files.filter((f) => f.startsWith("opt/"))).toEqual([]);
+	});
+
 	test("the node binary, cryptsetup and tailscaled come in through copy_exec; the NIC driver and dm_crypt are added as modules", () => {
 		host();
 		run();
 		const calls = h.calls().join("\n");
 		expect(calls).toMatch(
-			/copy_exec .*opt\/neo\/current\/node\/bin\/node \/neo-preboot\/bin\/node/,
+			/copy_exec .*opt\/neo\/node-v26\.15\.0\/bin\/node \/neo-preboot\/bin\/node/,
 		);
 		expect(calls).toMatch(
 			/copy_exec .*usr\/sbin\/cryptsetup \/usr\/sbin\/cryptsetup/,

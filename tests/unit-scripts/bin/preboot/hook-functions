@@ -10,6 +10,15 @@ copy_exec() {
 	_dst="${2:-$1}"
 	mkdir -p "$DESTDIR$(dirname "$_dst")"
 	cp -p "$1" "$DESTDIR$_dst"
+	# like the real copy_exec: a source with a link in its path is copied to its resolved path too (measured in the QEMU proof: a second Node in the image)
+	_rr="$(readlink -f "${NEO_PREBOOT_ROOT:-/}")"
+	_real="$(readlink -f "$1")"
+	_rel="${_real#"$_rr"}"
+	case "$1" in "$_rr"/*) _given="${1#"$_rr"}" ;; *) _given="${1#"${NEO_PREBOOT_ROOT:-}"}" ;; esac
+	if [ "$_rel" != "$_given" ]; then
+		mkdir -p "$DESTDIR$(dirname "$_rel")"
+		cp -p "$_real" "$DESTDIR$_rel"
+	fi
 }
 copy_file() {
 	echo "copy_file $*" >>"$STUB_STATE/calls"
