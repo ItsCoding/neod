@@ -12,7 +12,9 @@ const requireWs = createRequire(
 	join(import.meta.dirname, "..", "..", "apps", "server", "package.json"),
 );
 const { WebSocketServer } = requireWs("ws") as {
-	WebSocketServer: new (o: { port: number }) => {
+	WebSocketServer: new (o: {
+		port: number;
+	}) => {
 		address(): AddressInfo;
 		on(event: "connection", cb: (socket: FakeSocket) => void): void;
 		close(): void;
