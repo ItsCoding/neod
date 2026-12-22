@@ -62,9 +62,10 @@ const LATE_START_MS = 150_000;
 /** A cancel the unit is still running after is sent again this often. */
 const CANCEL_RETRY_MS = 10_000;
 /**
- * A check whose progress (part, percent, message) has not changed for this long is stopped. The script writes the message with a
- * count in it at every test file and every memory test, so a long full test of a big slow disk keeps changing it; a check that does
- * not change anything for this long is hanging (usually a program waiting for a drive that does not answer).
+ * A check whose progress (part, percent, message) has not changed for this long is stopped. The script writes a message that
+ * changes while a step works (memtester's position inside a test, apt's last line, every test file of the disk; see the head of
+ * install/hwcheck/run.sh), so a long full test of a big slow disk or a memory test of an hour per test keeps changing it; a check
+ * that does not change anything for this long is hanging (usually a program waiting for a drive that does not answer).
  */
 const STUCK_MS = 30 * 60_000;
 /** After the stop was asked for, how long the unit may still take before it is given up as hanging in the kernel. */
@@ -131,7 +132,6 @@ interface Active {
 	disk: HwDiskMode;
 	startedAt: number;
 	peer: { id: BoxId; name: string } | null;
-	state: HwRunState;
 	part: HwPart | null;
 	percent: number;
 	message: string;
@@ -422,7 +422,6 @@ export class HwcheckService {
 			active,
 			target,
 			unitParts,
-			install,
 			false,
 			lateStart ? (this.d.lateStartMs ?? LATE_START_MS) : this.graceMs,
 		);
@@ -505,7 +504,7 @@ export class HwcheckService {
 			peer: view.parts.includes("network") ? this.peerOf(box) : null,
 		});
 		active.message = "Found the running check again";
-		active.done = this.drive(active, target, unitParts, false, true);
+		active.done = this.drive(active, target, unitParts, true);
 		return active;
 	}
 
@@ -520,7 +519,6 @@ export class HwcheckService {
 	}): Active {
 		const active: Active = {
 			...o,
-			state: "running",
 			part: null,
 			percent: 0,
 			message: "Starting",
@@ -543,7 +541,6 @@ export class HwcheckService {
 		active: Active,
 		target: HwTarget,
 		unitParts: HwUnitPart[],
-		install: boolean,
 		resumed = false,
 		graceMs = this.graceMs,
 	): Promise<void> {
@@ -557,7 +554,6 @@ export class HwcheckService {
 					active,
 					target,
 					unitParts,
-					install,
 					resumed,
 					graceMs,
 				);
@@ -615,7 +611,6 @@ export class HwcheckService {
 		active: Active,
 		target: HwTarget,
 		unitParts: HwUnitPart[],
-		install: boolean,
 		resumed: boolean,
 		graceMs: number,
 	): Promise<{
@@ -716,7 +711,7 @@ export class HwcheckService {
 					status.state === "failed" ||
 					status.state === "cancelled")
 			) {
-				const settled = this.settleUnit(active, status, unitParts, install);
+				const settled = this.settleUnit(active, status, unitParts);
 				// a check that was stopped because nothing moved is a failure with its reason, not a cancel nobody asked for
 				if (
 					stuckAt !== null &&
@@ -758,7 +753,6 @@ export class HwcheckService {
 		active: Active,
 		status: Awaited<ReturnType<HwTarget["status"]>>,
 		unitParts: HwUnitPart[],
-		_install: boolean,
 	): { state: HwRunState; message: string | null; result: HwResult } {
 		const report = status.report ?? "";
 		const parsed = report ? parseReport(report) : null;
@@ -883,7 +877,7 @@ export class HwcheckService {
 		return {
 			id: a.id as HwProgress["id"],
 			box: a.box,
-			state: a.state,
+			state: "running",
 			part: a.part,
 			percent: Math.min(99, Math.max(0, a.percent)),
 			message: a.message.slice(0, 200),
@@ -964,7 +958,7 @@ export class HwcheckService {
 	private view(row: Row): HwRun {
 		let parts: HwPart[] = [];
 		try {
-			parts = (JSON.parse(row.parts) as unknown[]).filter(isPartAny);
+			parts = (JSON.parse(row.parts) as unknown[]).filter(isPart);
 		} catch {
 			parts = [];
 		}
@@ -1044,7 +1038,6 @@ export class HwcheckService {
 				active,
 				this.targetOf(row.box as BoxId),
 				unitParts,
-				false,
 				true,
 			);
 		}
@@ -1131,7 +1124,6 @@ const messageOf = (error: unknown): string =>
 
 const isPart = (v: unknown): v is HwPart =>
 	v === "memory" || v === "disk" || v === "cpu" || v === "network";
-const isPartAny = isPart;
 
 const nonEmpty = (r: HwResult): HwResult | null =>
 	r.memory || r.disk || r.cpu || r.network ? r : null;

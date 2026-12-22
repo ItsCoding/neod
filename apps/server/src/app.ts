@@ -184,6 +184,7 @@ import { spawnGit } from "./git/git.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import type { HwcheckService } from "./hwcheck/service.js";
 import {
 	createHwcheck,
 	HWCHECK_BUSY_TEXT,
@@ -465,8 +466,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// While a hardware check runs on this box (it leaves a tenth of the disk free and takes most of the free memory), heavy work does
 	// not start next to it: a job is refused with a reason (below, once the check service exists), a machine, an update of neod and
 	// a package upgrade are refused with the same reason, and what runs on a schedule (backups, auto-update, the disk scan) waits
-	// at its gate and starts when the check is over, so nothing is skipped. `hwcheck` is looked up when asked, it is built later.
-	const hwcheckHolds = (): boolean => holdsThisBox(hwcheck);
+	// at its gate and starts when the check is over, so nothing is skipped. The service is built later (`hwcheckService` is set
+	// then), so a gate that is asked before that sees no check instead of an uninitialised constant.
+	let hwcheckService: HwcheckService | undefined;
+	const hwcheckHolds = (): boolean => holdsThisBox(hwcheckService);
 	const hwcheckBlocks = (): string | null =>
 		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
 	// Machines: the cache and the op queue exist only when the owner switched them on; they talk to libvirt once ready.
@@ -2690,6 +2693,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined;
 	const hwcheck = deps.services?.hwcheck ?? hwcheckParts?.service;
+	hwcheckService = hwcheck;
 	// no heavy job starts on this box while a check runs here (whoever starts it: the owner, a schedule, another service)
 	jobs.addStartGuard(hwcheckJobGuard(hwcheck));
 	// a check that hangs in a program that cannot be stopped is on Home's list (it no longer holds anything back)
