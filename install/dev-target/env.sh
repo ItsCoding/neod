@@ -44,3 +44,19 @@ if [ "${#NEO_DEV_TARGET_USER}" -gt 32 ]; then
 	echo "NEO_DEV_TARGET_USER is longer than 32 characters." >&2
 	exit 2
 fi
+
+# Removes container $1 with its anonymous volumes and returns only when it is gone from `docker ps -a`. One `docker rm -f -v` is
+# not always enough: a container whose init has already died can stay "Up" for a while (the daemon waits for an exit event), and
+# the removal then fails, or is still running, while the caller goes on. The error of every try is kept and printed when the
+# container is still there after $NEO_DEV_TARGET_REMOVE_SECONDS (default 90): returns 1 then, never a silent success.
+neo_dt_remove_container() {
+	local name="$1" limit="${NEO_DEV_TARGET_REMOVE_SECONDS:-90}" started="$SECONDS" message=""
+	while [ -n "$(docker ps -aq --filter "name=^${name}\$" 2>/dev/null)" ]; do
+		if [ $((SECONDS - started)) -ge "$limit" ]; then
+			echo "$name is still there after ${limit}s of removing it: ${message:-docker gave no error}" >&2
+			return 1
+		fi
+		message="$(docker rm -f -v "$name" 2>&1 || true)"
+		[ -z "$(docker ps -aq --filter "name=^${name}\$" 2>/dev/null)" ] || sleep 1
+	done
+}

@@ -2,9 +2,16 @@
 // activity.hardware.live subscription over the WebSocket, as the Hardware tab does, waits for two readings (the second one has
 // the rates) and prints the second as one line of JSON, then exits 0; or it prints the error and exits 1. The session cookie
 // comes from the environment, never from argv.
-const ws = new WebSocket("ws://127.0.0.1:8080/trpc", {
-	headers: { origin: "http://localhost:8080", cookie: process.env.NEO_COOKIE },
-});
+import { openTrpcSocket } from "./trpc-ws.mjs";
+
+const ws = openTrpcSocket(
+	{
+		base: "http://127.0.0.1:8080",
+		origin: "http://localhost:8080",
+		cookie: process.env.NEO_COOKIE,
+	},
+	onReply,
+);
 const fail = (why) => {
 	console.error(why);
 	process.exit(1);
@@ -21,8 +28,7 @@ ws.addEventListener("open", () =>
 	),
 );
 let seen = 0;
-ws.addEventListener("message", (message) => {
-	const reply = JSON.parse(String(message.data));
+function onReply(reply) {
 	if (reply.error) fail(JSON.stringify(reply.error));
 	const live = reply.result?.data;
 	if (!live || reply.result?.type === "started") return;
@@ -30,4 +36,4 @@ ws.addEventListener("message", (message) => {
 	if (seen < 2) return;
 	console.log(JSON.stringify(live));
 	process.exit(0);
-});
+}

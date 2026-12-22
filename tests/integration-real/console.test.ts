@@ -244,7 +244,12 @@ describe.skipIf(skipRealHost)("console through neo.service", () => {
 				() => machine(NAME)?.state === "running",
 				60_000,
 			);
-			expect(machine(STOPPED)?.state).toBe("stopped");
+			// the list follows libvirt through events and a poll, so a machine the job just defined shows up a moment after the job
+			await waitFor(
+				"the stopped machine to be listed",
+				() => machine(STOPPED)?.state === "stopped",
+				60_000,
+			);
 		},
 		30 * 60_000,
 	);

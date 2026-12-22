@@ -252,26 +252,6 @@ export class Api {
 		return answer.result?.data as T;
 	}
 
-	/**
-	 * `query` for a call that goes through a NAS share: a share that did not answer its status probe just now is UNAVAILABLE for that
-	 * one call ("The NAS share nas is not answering"; the probe is killed after 5 s and the calls of a test on a runner took 8 to
-	 * 28 s). Asked again until it answers, for `waitMs` at most; the failure then says what the shares looked like.
-	 */
-	queryOnShare<T>(path: string, input?: unknown, waitMs = 60_000): T {
-		const deadline = Date.now() + waitMs;
-		for (;;) {
-			try {
-				return this.query<T>(path, input);
-			} catch (error) {
-				if (!/is not answering/.test(String(error)) || Date.now() > deadline)
-					throw new Error(
-						`${String(error)}; shares: ${JSON.stringify(this.query("storage.mounts.list"))}`,
-					);
-				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
-			}
-		}
-	}
-
 	/** Sets the owner up from the installer's setup link and signs in. */
 	signIn(
 		installerOutput: string,
