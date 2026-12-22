@@ -28,7 +28,7 @@ import {
 	type VM_OPS,
 	type VmWriteDone,
 } from "@neo/shared";
-import { type AgentVm, safeWriteVolume } from "./safe-write.js";
+import { type AgentVm, assertNotHeld, safeWriteVolume } from "./safe-write.js";
 import type { AgentContext, AgentHandlers, StreamStart } from "./session.js";
 import {
 	defaultLocks,
@@ -81,7 +81,7 @@ function auditXml(xml: string, bridges: readonly string[]): void {
 // HOLDINGS (the promise in one place; the list of definitions is in @neo/host `libvirt/holdings.ts`). A machine holds every volume
 // that any definition libvirt keeps for it names (persistent, live, managed save, each snapshot's definitions, overlays and memory
 // file), with the bases of its qcow2 chains. Three rules, and every operation goes through one of the functions below:
-//   1. nothing a machine holds is written (`safe-write.ts`);
+//   1. nothing a machine holds is written, created over or removed by box 1 (`assertNotHeld` in `safe-write.ts`);
 //   2. an operation that opens a machine's disks (a start, a revert, a snapshot, a backup, an expand) looks at the disks of ALL its
 //      kept definitions first, under their locks (`opening`); a definition that is defined is audited and looked at (`defineChecked`);
 //   3. an operation that makes a volume for a machine (a new disk, a snapshot's overlays and memory file, a safety overlay, a backup's
@@ -349,16 +349,19 @@ export function createVmHandlers(
 		"vm.volume.create": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
 			qcow2Here(pool, format);
-			await locks.hold([volumeKey(pool, name)], () =>
-				driver().createVolume(pool, name, capacityBytes, format),
-			);
+			await locks.hold([volumeKey(pool, name)], async () => {
+				// a name a definition holds but that is missing (a base, a snapshot's file) is not box 1's to fill
+				await assertNotHeld(driver(), pool, name);
+				await driver().createVolume(pool, name, capacityBytes, format);
+			});
 			return null;
 		},
 		"vm.volume.delete": async ({ pool, name }) => {
 			notNas(pool);
-			await locks.hold([volumeKey(pool, name)], () =>
-				driver().deleteVolume(pool, name),
-			);
+			await locks.hold([volumeKey(pool, name)], async () => {
+				await assertNotHeld(driver(), pool, name);
+				await driver().deleteVolume(pool, name);
+			});
 			return null;
 		},
 		"vm.volume.holders": async ({ pool, name }) => {

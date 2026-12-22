@@ -31,12 +31,29 @@ export interface SafeWrite {
 	signal: AbortSignal;
 }
 
+export const HELD_TEXT =
+	"A machine holds this volume (a definition, a snapshot or a saved state of it names it); remove the machine or its snapshot first";
+
+/**
+ * HOLDINGS rule 1 in one place: a volume of the machines' pool that a machine holds is not written, created over or removed by box 1.
+ * The caller holds the volume's lock. (The machine itself goes with `vm.delete`, its snapshots with theirs: those remove what they
+ * hold inside the driver, not through here.)
+ */
+export async function assertNotHeld(
+	vm: AgentVm,
+	pool: PoolName,
+	name: string,
+	text = HELD_TEXT,
+): Promise<void> {
+	if (pool === "neo-vms" && (await holdingsOf(vm)).vms.has(name))
+		throw new NeoError("CONFLICT", text);
+}
+
 /** Writes a volume as the rules above want it. */
 export async function safeWriteVolume(w: SafeWrite): Promise<void> {
 	const { vm, pool, name, bytes, signal } = w;
 	await w.locks.hold([volumeKey(pool, name)], async () => {
-		if (pool === "neo-vms" && (await holdingsOf(vm)).vms.has(name))
-			throw new NeoError("CONFLICT", USED_TEXT);
+		await assertNotHeld(vm, pool, name, USED_TEXT);
 		signal.throwIfAborted();
 		await vm.writeVolume(pool, name, bytes, Readable.from(w.input), {
 			signal,

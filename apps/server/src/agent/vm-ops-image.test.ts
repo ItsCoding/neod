@@ -956,6 +956,32 @@ describe("every definition libvirt keeps counts (HOLDINGS)", () => {
 		).toEqual(["dev-box"]);
 	});
 
+	test("m-D: box 1 cannot remove a volume a machine holds, nor create one over a held name that is missing; a free one goes", async () => {
+		const { handlers, base } = await snapshotThenMove();
+		const del = (name: string) =>
+			handlers["vm.volume.delete"]({ pool: "neo-vms", name }, ctx());
+		const create = (name: string) =>
+			handlers["vm.volume.create"](
+				{ pool: "neo-vms", name, capacityBytes: MIB, format: "raw" },
+				ctx(),
+			);
+		// the current disk, and the old one that only the snapshot's definition names
+		await fails(del("n.qcow2"), "CONFLICT");
+		await fails(del("dev-box-disk0.qcow2"), "CONFLICT");
+		expect((await base.volumes("neo-vms")).map((v) => v.name)).toContain(
+			"dev-box-disk0.qcow2",
+		);
+		// gone by a way that is not the agent's: the name is still the snapshot's, box 1 may not fill it
+		await base.deleteVolume("neo-vms", "dev-box-disk0.qcow2");
+		await fails(create("dev-box-disk0.qcow2"), "CONFLICT");
+		// a volume nobody holds
+		await create("free.raw");
+		await del("free.raw");
+		expect((await base.volumes("neo-vms")).map((v) => v.name)).not.toContain(
+			"free.raw",
+		);
+	});
+
 	test("C-1: a revert looks at the disks of the snapshot's definition, not only the current one", async () => {
 		const { handlers, base, asked } = await snapshotThenMove();
 		// the old disk changes by a way that is not the agent's (a file put into the pool)
