@@ -160,7 +160,11 @@ export function EraseOldDiskDialog({
 								</p>
 								<ol
 									aria-label="Methods that will be tried"
-									style={{ margin: "4px 0 0", paddingLeft: 20 }}
+									style={{
+										margin: "4px 0 0",
+										paddingLeft: 20,
+										listStyleType: "decimal",
+									}}
 								>
 									{plan.data.methods.map((m) => (
 										<li key={m}>{sentence(ERASE_METHOD_TEXT[m])}</li>

@@ -216,12 +216,22 @@ export function EncryptionCard() {
 						<ul
 							className="enc-kernels"
 							aria-label="Unlock environment per kernel"
+							style={{ listStyle: "none", margin: "4px 0 0", padding: 0 }}
 						>
 							{s.initramfs.length === 0 ? (
 								<li>No check has run yet. Press Rebuild now.</li>
 							) : (
 								s.initramfs.map((c) => (
-									<li key={c.kernel}>
+									<li
+										key={c.kernel}
+										style={{
+											display: "flex",
+											flexWrap: "wrap",
+											alignItems: "center",
+											gap: "0 8px",
+											padding: "2px 0",
+										}}
+									>
 										<Icon name={c.ok ? "check-circle" : "x-circle"} size="sm" />{" "}
 										<span className="mono">{c.kernel}</span>
 										{c.kernel === s.pinnedKernel ? (
