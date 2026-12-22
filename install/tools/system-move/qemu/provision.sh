@@ -28,9 +28,23 @@ vms)
 	qemu-img create -q -f qcow2 -b golden-debian13.qcow2 -F qcow2 "$DISKS/nas.qcow2"
 	NEO_QEMU_SATA=0 bash "$SQ/boot.sh" nas --seed
 	NEO_QEMU_SATA=0 bash "$SQ/boot.sh" nuc-nousb --seed --fresh-vars
+	# the first boot takes cloud-init: the next step needs ssh
+	run wait-ssh nas 1800
+	wait_ssh 1800
 	;;
 base)
+	old_boot="$(g cat /proc/sys/kernel/random/boot_id)"
 	gs "$SQ/guest/provision-base.sh"
+	# the host reboots into the stock kernel: wait for a boot with another id (a plain wait could meet the system that is still shutting down)
+	waited=0
+	new_boot=""
+	until [ -n "$new_boot" ] && [ "$new_boot" != "$old_boot" ]; do
+		new_boot="$(g cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+		[ "$new_boot" = "$old_boot" ] || [ -z "$new_boot" ] || break
+		waited=$((waited + 5))
+		[ "$waited" -lt 1800 ] || die "the host did not come back from its reboot"
+		sleep 5
+	done
 	;;
 lan)
 	# the NAS segment: 192.168.77.2 on the second NIC (systemd-networkd, by MAC), so that the NFS share of the NAS answers
