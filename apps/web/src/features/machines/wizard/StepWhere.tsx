@@ -18,6 +18,8 @@ export type BoxRoom = {
 	error?: string;
 	/** The image the machine installs from is not in this box's library. */
 	missingImage?: string;
+	/** The library of the box is being read, or could not be read: whether the image is there is not known. */
+	imageRead?: "reading" | "failed";
 };
 
 /** The verdict of every box for this machine; the wizard uses it to hold Next back. */
@@ -39,6 +41,7 @@ export function verdictsFor(
 					capacityError: room?.error,
 					need,
 					missingImage: room?.missingImage,
+					imageRead: room?.imageRead,
 				}),
 			];
 		}),

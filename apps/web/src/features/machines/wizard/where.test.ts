@@ -7,7 +7,11 @@ import {
 	toCreateInput,
 } from "@/features/machines/wizard/state";
 import { stepError } from "@/features/machines/wizard/validate";
-import { figuresOf, whereVerdict } from "@/features/machines/wizard/where";
+import {
+	figuresOf,
+	whereGate,
+	whereVerdict,
+} from "@/features/machines/wizard/where";
 import { ISO_IMAGES } from "../test-fixtures";
 
 const box = (over: Partial<BoxView> = {}): BoxView => ({
@@ -204,5 +208,100 @@ describe("the Where step in the wizard", () => {
 		const huge = { ...base, diskGiB: 900 };
 		expect(stepError("disk", huge, ctx)).toMatch(/larger than the free space/);
 		expect(stepError("disk", huge, { ...ctx, checkFit: false })).toBeNull();
+	});
+});
+
+describe("a box whose library is not known yet does not fit (fix round 1)", () => {
+	const base = { box: box(), local, capacity: CAPACITY, need };
+
+	it("while the library is read: Reading, held back, never 'Fits.'", () => {
+		const v = whereVerdict({ ...base, imageRead: "reading" });
+		expect(v.state).toBe("away");
+		expect(v.title).toBe("Reading.");
+		expect(v).toMatchObject({ reason: expect.stringContaining("box-2") });
+	});
+
+	it("when the library could not be read: Not read", () => {
+		const v = whereVerdict({ ...base, imageRead: "failed" });
+		expect(v.state).toBe("away");
+		expect(v.title).toBe("Not read.");
+	});
+
+	it("a machine with no image is not held by a library", () => {
+		expect(whereVerdict(base).state).toBe("fits");
+	});
+
+	it("says 'Fits, tight.' where the single-box wizard says tight (under 2 GB of memory left)", () => {
+		// 8192 MiB are free; 7000 leaves 1192, under the headroom
+		const v = whereVerdict({
+			...base,
+			need: { memoryMiB: 7000, diskGiB: 80, vcpus: 4 },
+		});
+		expect(v.state).toBe("fits");
+		expect(v.title).toBe("Fits, tight.");
+	});
+});
+
+describe("what holds Next or Create back because of the box (fix round 1)", () => {
+	const fits = { state: "fits", title: "Fits.", text: "" } as const;
+	const offline = {
+		state: "away",
+		title: "Offline.",
+		text: "",
+		reason: "box-2 is offline.",
+	} as const;
+	const tooSmall = {
+		state: "small",
+		title: "Too small.",
+		text: "",
+		reason: "box-2 is too small for this machine.",
+	} as const;
+	const o = { clone: false, twoBoxes: true } as const;
+
+	it("holds nothing with one box", () => {
+		expect(
+			whereGate({ ...o, twoBoxes: false, step: "review", verdict: undefined }),
+		).toBeUndefined();
+	});
+
+	it("holds Where and Review while the picked box does not fit, with its reason", () => {
+		expect(whereGate({ ...o, step: "where", verdict: offline })).toBe(
+			"box-2 is offline. Pick another box first.",
+		);
+		expect(whereGate({ ...o, step: "review", verdict: tooSmall })).toMatch(
+			/box-2 is too small.*Go back to Where/,
+		);
+		expect(whereGate({ ...o, step: "review", verdict: fits })).toBeUndefined();
+	});
+
+	it("holds both when the picked box is not in the list any more", () => {
+		expect(whereGate({ ...o, step: "where", verdict: undefined })).toMatch(
+			/not there any more/,
+		);
+		expect(whereGate({ ...o, step: "review", verdict: undefined })).toMatch(
+			/not there any more/,
+		);
+	});
+
+	it("does not hold the steps before Where", () => {
+		expect(
+			whereGate({ ...o, step: "hardware", verdict: offline }),
+		).toBeUndefined();
+	});
+
+	it("holds a clone on a box that is away on every step after the source, and says why", () => {
+		for (const step of ["hardware", "disk", "network", "review"] as const)
+			expect(whereGate({ ...o, clone: true, step, verdict: offline })).toBe(
+				"box-2 is offline.",
+			);
+		expect(
+			whereGate({ ...o, clone: true, step: "source", verdict: offline }),
+		).toBeUndefined();
+	});
+
+	it("leaves 'too small' of a clone to the steps that judge the room", () => {
+		expect(
+			whereGate({ ...o, clone: true, step: "hardware", verdict: tooSmall }),
+		).toBeUndefined();
 	});
 });

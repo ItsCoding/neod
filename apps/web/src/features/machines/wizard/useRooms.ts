@@ -9,6 +9,22 @@ import { useInFrontInterval } from "@/lib/visible-interval";
 const REFRESH_MS = 30_000;
 
 /**
+ * Whether the install image is in a box's library: there, missing, or not known yet (the library is being read, or the read
+ * failed). "Not known" is its own answer; it never reads as "there".
+ */
+function imageOf(
+	image: string | null,
+	library: { data?: IsoImage[]; isError: boolean } | undefined,
+): Pick<BoxRoom, "missingImage" | "imageRead"> {
+	if (image === null) return {};
+	if (library?.data)
+		return library.data.some((i) => i.name === image)
+			? {}
+			: { missingImage: image };
+	return { imageRead: library?.isError ? "failed" : "reading" };
+}
+
+/**
  * What every box has free, for the Where step and for the steps after it (the networks and the guest systems of the box that was
  * picked). This box's own is the one the wizard already holds; each other box that answers is asked for its own capacity, and,
  * for a machine that installs from an image, for its library, to see that the image is there.
@@ -46,12 +62,7 @@ export function useRooms(o: {
 		rooms.set(box.id, {
 			capacity: capacity?.data,
 			error: capacity?.isError ? errorText(capacity.error) : undefined,
-			missingImage:
-				o.image !== null && library?.data
-					? library.data.some((image) => image.name === o.image)
-						? undefined
-						: o.image
-					: undefined,
+			...imageOf(o.image, library),
 		});
 	});
 	return rooms;

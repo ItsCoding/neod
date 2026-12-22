@@ -1,6 +1,10 @@
 import type { BoxView, HostCapacity } from "@neo/shared";
 import { formatBytes, formatMemoryMiB } from "@/features/machines/format";
-import { diskFits, ramFit } from "@/features/machines/wizard/validate";
+import {
+	diskFits,
+	ramFit,
+	type Step,
+} from "@/features/machines/wizard/validate";
 import { formatTime } from "@/lib/format";
 
 const GIB = 1024 ** 3;
@@ -53,6 +57,8 @@ export function whereVerdict(o: {
 	need: WhereNeed;
 	/** The image the machine installs from, when the box's library lacks it. */
 	missingImage?: string;
+	/** The library of the box is being read, or the read failed: the image may be there or not, so nothing "fits" yet. */
+	imageRead?: "reading" | "failed";
 }): WhereVerdict {
 	const { box, local, capacity, need } = o;
 	const pick = `pick ${local.name}`;
@@ -121,9 +127,52 @@ export function whereVerdict(o: {
 			text: `The image ${o.missingImage} is not in the library of ${box.name}. Pick another box, or add the image to that library first.`,
 			reason: `${o.missingImage} is not in the library of ${box.name}.`,
 		};
+	if (o.imageRead)
+		return {
+			state: "away",
+			title: o.imageRead === "failed" ? "Not read." : "Reading.",
+			text:
+				o.imageRead === "failed"
+					? `Whether the install image is in the library of ${box.name} could not be read. Try again in a moment, or ${pick}.`
+					: `Looking at the library of ${box.name} for the install image…`,
+			reason:
+				o.imageRead === "failed"
+					? `The library of ${box.name} could not be read.`
+					: `Still looking for the install image in the library of ${box.name}.`,
+		};
 	return {
 		state: "fits",
-		title: "Fits.",
+		title: memory.state === "tight" ? "Fits, tight." : "Fits.",
 		text: `${formatMemoryMiB(memory.leftMiB)} of memory and ${formatBytes(Math.max(0, figures.diskFreeBytes - need.diskGiB * GIB))} of disk stay free.`,
 	};
+}
+
+/**
+ * Why Next (or Create) waits because of the box, or undefined. With two boxes the verdict of the box that was picked holds the
+ * Where step and the Review step back; a box that is not in the list any more (removed while the wizard was open) holds them too.
+ * A clone has no Where step and no choice of box: it waits only while its box is away (not there, offline, not read yet); how
+ * much room it takes is judged by the steps it has.
+ */
+export function whereGate(o: {
+	step: Step;
+	clone: boolean;
+	twoBoxes: boolean;
+	/** The verdict of the box the machine goes to; undefined when that box is not in the list. */
+	verdict: WhereVerdict | undefined;
+}): string | undefined {
+	if (!o.twoBoxes) return undefined;
+	const applies = o.clone
+		? o.step !== "source"
+		: o.step === "where" || o.step === "review";
+	if (!applies) return undefined;
+	const again = o.clone
+		? ""
+		: o.step === "where"
+			? " Pick another box first."
+			: " Go back to Where and pick another box.";
+	if (!o.verdict)
+		return `The box this machine was meant for is not there any more.${again}`;
+	if (o.verdict.state === "fits") return undefined;
+	if (o.clone && o.verdict.state !== "away") return undefined;
+	return `${o.verdict.reason}${again}`;
 }

@@ -52,6 +52,7 @@ import {
 } from "@/features/machines/wizard/state";
 import { useRooms } from "@/features/machines/wizard/useRooms";
 import { type Step, stepError } from "@/features/machines/wizard/validate";
+import { whereGate } from "@/features/machines/wizard/where";
 
 /** Link parameters of `/machines/new`: `?source=`, `?image=` (library image) and `?clone=` (machine to clone). */
 export type NewMachineSearch = {
@@ -84,6 +85,13 @@ const STEP_LABEL: Record<Step, string> = {
 	network: "Network",
 	review: "Review",
 };
+
+/**
+ * The box a wizard that leaves "Clone" keeps: a clone's box was its source's, not a choice made at Where, so it does not carry over
+ * (the Where step starts from this box). Any other source keeps what was picked.
+ */
+const leftClone = (s: WizardState): string =>
+	s.source === "clone" ? "local" : s.box;
 
 /** A CONFLICT about the name sends the person back to Hardware; any other conflict stays on Review. */
 const isNameConflict = (message: string) =>
@@ -172,7 +180,8 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 			</>
 		);
 	}
-	if (status === "loading" || !capacity.data || !isos.data) {
+	// the boxes too: with a second box the steps differ (Where), and they must not change under the owner's feet
+	if (status === "loading" || !capacity.data || !isos.data || boxes.pending) {
 		return (
 			<>
 				{native ? null : <PageHeader title="New machine" />}
@@ -234,7 +243,10 @@ function WizardForm({
 	const boxId =
 		state.source === "clone"
 			? (machines.find((m) => m.name === state.cloneOf)?.box ?? "local")
-			: state.box;
+			: // with one box (or after the second was removed while the wizard was open) there is no other place to make it
+				twoBoxes
+				? state.box
+				: "local";
 	const rooms = useRooms({
 		boxes: boxes.boxes,
 		capacity: localCapacity,
@@ -316,12 +328,24 @@ function WizardForm({
 				};
 			}
 			if (source === "iso")
-				return { ...s, source, image: defaultImage(s.os, isos), cloneOf: null };
+				return {
+					...s,
+					source,
+					image: defaultImage(s.os, isos),
+					cloneOf: null,
+					box: leftClone(s),
+				};
 			if (source === "import") {
 				const first = isos.find((i) => i.kind === "disk-image");
-				return { ...s, source, image: first?.name ?? null, cloneOf: null };
+				return {
+					...s,
+					source,
+					image: first?.name ?? null,
+					cloneOf: null,
+					box: leftClone(s),
+				};
 			}
-			return { ...s, source, image: null, cloneOf: null };
+			return { ...s, source, image: null, cloneOf: null, box: leftClone(s) };
 		});
 		setStep(0);
 	}
@@ -340,13 +364,14 @@ function WizardForm({
 		}));
 	}
 
-	// Where holds Next back while the box that is picked cannot take the machine (with the reason, as the approved mock does)
-	const nextWhy =
-		current === "where" &&
-		whereVerdictOfPick &&
-		whereVerdictOfPick.state !== "fits"
-			? `${whereVerdictOfPick.reason} Pick another box first.`
-			: undefined;
+	// Where and Review hold Next and Create back while the box that is picked cannot take the machine, or is not there any more
+	// (with the reason, as the approved mock does); a clone waits only while its box is away
+	const nextWhy = whereGate({
+		step: current as Step,
+		clone: state.source === "clone",
+		twoBoxes,
+		verdict: whereVerdictOfPick,
+	});
 
 	function pickBox(id: string) {
 		const room = rooms.get(id)?.capacity;
@@ -385,7 +410,7 @@ function WizardForm({
 	}
 
 	async function create() {
-		if (creating) return;
+		if (creating || nextWhy) return;
 		setCreateError(null);
 		setCreating(true);
 		opId.current ??= crypto.randomUUID();
@@ -527,6 +552,11 @@ function WizardForm({
 							state={state}
 							capacity={capacity}
 							boxName={twoBoxes ? chosenBox?.name : undefined}
+							fit={
+								twoBoxes && whereVerdictOfPick
+									? `${whereVerdictOfPick.title} ${whereVerdictOfPick.text}`
+									: undefined
+							}
 							onChange={patch}
 						/>
 					) : null}
