@@ -1,5 +1,13 @@
 import { randomInt } from "node:crypto";
-import { mkdir, statfs, unlink, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	readdir,
+	rm,
+	stat,
+	statfs,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isCompositeVm, vmOn } from "@neo/host";
 import {
@@ -301,10 +309,38 @@ export class BackupService {
 		if (isCompositeVm(driver))
 			for (const box of driver.boxes())
 				removed.push(...(await this.sweepScratchOn(box)));
+		await this.sweepStaging().catch(
+			this.err("neod's staging folder could not be cleaned"),
+		);
 		await this.recoverOldDisks().catch(
 			this.err("old disks could not be recovered"),
 		);
 		await this.sweepOldDisks().catch(this.err("old disks could not be swept"));
+		return removed;
+	}
+
+	/**
+	 * The working folders of jobs that are over (`<staging>/<job id>` and `<job id>-snapshot`: whole disks of a backup or a restore, and
+	 * plain UEFI and TPM state): a job that was killed (a crash, a power cut) never removed its own. Only a folder named exactly like
+	 * that, of a job that is not active, and not touched for an hour (a job that is just starting may not have its row yet) goes.
+	 */
+	async sweepStaging(): Promise<string[]> {
+		const root = this.deps.stagingDir ?? "/var/lib/neo/staging";
+		const names = await readdir(root).catch(() => [] as string[]);
+		const active = new Set(
+			this.deps.jobs.list({ active: true }).map((job) => job.id),
+		);
+		const removed: string[] = [];
+		for (const name of names) {
+			const id = /^([a-z0-9]{12})(?:-snapshot)?$/.exec(name)?.[1];
+			if (!id || active.has(id)) continue;
+			const path = join(root, name);
+			const info = await stat(path).catch(() => null);
+			if (!info?.isDirectory() || Date.now() - info.mtimeMs < 3_600_000)
+				continue;
+			await rm(path, { recursive: true, force: true });
+			removed.push(name);
+		}
 		return removed;
 	}
 

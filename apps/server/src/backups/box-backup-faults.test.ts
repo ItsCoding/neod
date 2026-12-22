@@ -1,4 +1,10 @@
-import { existsSync, readdirSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
@@ -113,5 +119,38 @@ describe("a backup of a running machine, the connection lost", () => {
 		const removed = await b.rig.backups.sweepScratch();
 		expect(removed).toHaveLength(1);
 		expect(await scratchLeft()).toEqual([]);
+	});
+});
+
+describe("the working folders of killed jobs (review m-2)", () => {
+	test("a staging folder of a job that is over, an hour old, goes; a young one, one of another name and one of a running job stay", async () => {
+		// a rig with the repository: its engine has a staging folder of its own
+		await b.dispose();
+		b = await boxRig({ restic: true });
+		const staging = b.rig.stagingDir;
+		const old = Date.now() / 1000 - 2 * 3600;
+		const make = (name: string, age?: number) => {
+			mkdirSync(join(staging, name), { recursive: true });
+			writeFileSync(join(staging, name, "vda.img"), "a whole disk");
+			if (age !== undefined) utimesSync(join(staging, name), age, age);
+		};
+		make("abcdefghijkl", old);
+		make("abcdefghijkl-snapshot", old);
+		make("mnopqrstuvwx");
+		make("notes-of-mine", old);
+		// a job that runs now keeps its folder, however old it looks
+		let open: () => void = () => {};
+		b.rig.gate.wait = new Promise<void>((r) => {
+			open = r;
+		});
+		const running = await b.rig.backups.run({ name: NAME, target: TARGET });
+		make(running.jobId, old);
+		const removed = await b.rig.backups.sweepStaging();
+		expect(removed.sort()).toEqual(["abcdefghijkl", "abcdefghijkl-snapshot"]);
+		expect(readdirSync(staging).sort()).toEqual(
+			["mnopqrstuvwx", "notes-of-mine", running.jobId].sort(),
+		);
+		open();
+		await finished(b.rig.jobs, running.jobId);
 	});
 });
