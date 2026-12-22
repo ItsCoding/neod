@@ -242,3 +242,19 @@
 	padding-inline: 8px;
 	overflow-wrap: anywhere;
 }
+/* a long box name wraps in the column head: the whole name is read, nothing is cut (the chip is one line elsewhere) */
+.bx-cmp th .bx-chip {
+	height: auto;
+	min-height: 20px;
+	max-width: 100%;
+	padding-block: 3px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	line-height: 1.25;
+	text-align: left;
+	border-radius: 10px;
+}
+.bx-cmp th small {
+	display: block;
+	margin-top: 2px;
+}

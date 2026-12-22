@@ -298,6 +298,14 @@ describe("machines of a box that is away (fix round 1)", () => {
 		expect(names[0]).toBe(`/machines/${DEBIAN.name}`);
 	});
 
+	it("show no live processor reading, only a dash", async () => {
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const row = screen.getByText(WIN11.name).closest("tr") as HTMLElement;
+		expect(within(row).queryByLabelText(/CPU of/)).toBeNull();
+		expect(row.querySelector('td[data-col="cpu"]')?.textContent).toBe("—");
+	});
+
 	it("are not links, and the row says why its buttons are off", async () => {
 		renderPage();
 		await screen.findByText(WIN11.name);

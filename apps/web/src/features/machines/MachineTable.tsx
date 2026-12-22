@@ -87,8 +87,10 @@ export function CpuSpark({
 	/** The phone card writes "8% CPU" like the click dummy; the table column is headed CPU already. */
 	withLabel?: boolean;
 }) {
-	const samples = useCpuSamples(machine.name, isLive(machine));
-	if (!isLive(machine)) return <span className="dim mono">—</span>;
+	// a machine of a box that is away has no live reading: no stream, no old number
+	const live = isLive(machine) && !machine.offline;
+	const samples = useCpuSamples(machine.name, live);
+	if (!live) return <span className="dim mono">—</span>;
 	return (
 		<div className="mch-sp">
 			<Spark

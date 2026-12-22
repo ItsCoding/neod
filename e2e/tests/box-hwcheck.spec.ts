@@ -98,11 +98,26 @@ test.describe("Check hardware with a second box", () => {
 		await expect(
 			filter.getByRole("button", { name: /All boxes/ }),
 		).toHaveAttribute("aria-pressed", "true");
+		// the table names the box of each machine at the default window width (it is a column of its own, not hidden by its place)
+		if (test.info().project.name === "desktop") {
+			const head = machines.getByRole("columnheader", { name: "Box" });
+			await expect(head).toBeVisible();
+			await expect(head).toHaveAttribute("data-col", "box");
+		}
 		await filter.getByRole("button", { name: /box-2/ }).click();
 		await expect(filter.getByRole("button", { name: /box-2/ })).toHaveAttribute(
 			"aria-pressed",
 			"true",
 		);
+		// the list is filtered, not only the chip pressed: on the mock host every machine is on box-2, so this box has none
+		await expect(
+			machines.getByRole("link", { name: "haos" }).first(),
+		).toBeVisible();
+		await filter
+			.getByRole("button", { name: /^(?!All boxes)(?!.*box-2)/ })
+			.first()
+			.click();
+		await expect(machines.getByText("No machines match")).toBeVisible();
 
 		await gotoApp(page, "/machines/new");
 		for (let step = 0; step < 4; step += 1) {
