@@ -217,13 +217,14 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 				...(opts?.refresh ? { refresh: true } : {}),
 			});
 		},
-		async createVolume(pool, name, capacityBytes, format) {
+		async createVolume(pool, name, capacityBytes, format, opts) {
 			refuseNas(pool);
 			await conn.request("vm.volume.create", {
 				pool,
 				name,
 				capacityBytes,
 				format,
+				...(opts?.sparse ? { sparse: true } : {}),
 			});
 		},
 		async deleteVolume(pool, name) {

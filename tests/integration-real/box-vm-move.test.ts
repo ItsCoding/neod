@@ -29,6 +29,7 @@ import {
 import { createRemoteVm } from "../../packages/host/src/box/remote-vm.js";
 import { sshTransport } from "../../packages/host/src/box/transport.js";
 import { minimalSpec } from "../../packages/host/src/contract/vm.contract.js";
+import { qcow2Header } from "../../packages/host/src/libvirt/qcow2-fixture.js";
 import { createMockVm } from "../../packages/host/src/mock/vm.js";
 import type { BoxId, JobView } from "../../packages/shared/src/index.js";
 import { releaseTarball, skipRealHost } from "./helpers.js";
@@ -238,8 +239,12 @@ describe.skipIf(skipRealHost)(
 				connectionLink(connection, "box-2"),
 				box2Helper,
 			);
-			rig = await makeRig({ vm: composite as never, boxName: () => "box 2" });
 			h1 = boxHelper();
+			rig = await makeRig({
+				vm: composite as never,
+				boxName: () => "box 2",
+				hostHelper: clientOf(h1),
+			});
 			deps = moveDeps({
 				rig,
 				composite,
@@ -262,11 +267,45 @@ describe.skipIf(skipRealHost)(
 
 		test("what box 2 says about itself is what the move checks need: processor, UEFI, TPM", async () => {
 			const caps = await driver.capabilities();
-			expect(caps.host?.cpu.vendor).toMatch(/Authentic|Genuine|ARM|Apple|\w+/);
+			// a processor of the ARM kind names no vendor: null is an answer, and the check then compares nothing
+			expect(caps.host).toBeDefined();
+			expect([null, "string"]).toContain(
+				caps.host?.cpu.vendor === null ? null : typeof caps.host?.cpu.vendor,
+			);
 			expect(caps.host?.uefi).toBe(true);
 			expect(caps.host?.tpm).toBe(true);
-			expect(caps.host?.cpu.models.length).toBeGreaterThan(0);
+			// (a named model list is empty on an ARM box: the check then says it could not look at a fixed model)
+			expect(Array.isArray(caps.host?.cpu.models)).toBe(true);
 		});
+
+		test("a new raw volume takes no room, and a piece written at an offset leaves the rest of the file a hole", async () => {
+			const volume = "mv-sparse.img";
+			await driver.createVolume("neo-vms", volume, 64 * MIB, "raw", {
+				sparse: true,
+			});
+			const path = virsh("vol-path", "--pool", "neo-vms", volume).trim();
+			const used = () => {
+				const [blocks, unit] = second(["stat", "-c", "%b %B", path])
+					.trim()
+					.split(" ");
+				return Number(blocks) * Number(unit);
+			};
+			const empty = used();
+			await driver.writeVolume(
+				"neo-vms",
+				volume,
+				MIB,
+				Readable.from([randomBytes(MIB)]),
+				{ offset: 60 * MIB },
+			);
+			const written = used();
+			process.stderr.write(
+				`[box-vm-move] raw 64 MiB: ${empty} bytes used when new, ${written} after 1 MiB at 60 MiB\n`,
+			);
+			expect(empty).toBeLessThan(4 * MIB);
+			expect(written).toBeLessThan(8 * MIB);
+			await driver.deleteVolume("neo-vms", volume);
+		}, 300_000);
 
 		test("a stopped machine with UEFI and a TPM goes from box 2 to box 1 and back: the original keeps its firmware state untouched", async () => {
 			const name = "mv-real";
@@ -296,9 +335,11 @@ describe.skipIf(skipRealHost)(
 				name,
 				to: "local",
 			});
-			expect(checks.checks.find((c) => c.id === "firmware")?.ok).toBe(true);
-			expect(checks.checks.find((c) => c.id === "snapshots")?.ok).toBe(true);
+			// (box 1 here is a mock with an x86_64 processor and box 2 an arm64 container: that is refused too)
+			for (const id of ["snapshots", "disks", "space", "names"])
+				expect(checks.checks.find((c) => c.id === id)?.ok, id).toBe(true);
 			expect(checks.checks.find((c) => c.id === "network")?.ok).toBe(false);
+			expect(checks.checks.find((c) => c.id === "firmware")?.ok).toBe(false);
 
 			// box 2 -> box 1
 			const there = await startJob("machine.move", {
@@ -348,6 +389,7 @@ describe.skipIf(skipRealHost)(
 			const name = "mv-in";
 			const volume = `${name}-disk0.qcow2`;
 			const data = Buffer.concat([
+				qcow2Header({ sizeBytes: 64 * MIB }),
 				randomBytes(3 * MIB),
 				Buffer.alloc(40 * MIB),
 				randomBytes(2 * MIB),
@@ -359,7 +401,10 @@ describe.skipIf(skipRealHost)(
 				data.length,
 				Readable.from(data),
 			);
-			const base = minimalSpec(name, await local.capabilities(), { tpm: true });
+			// a machine of the architecture of box 2 (the mock of box 1 defines any)
+			const base = minimalSpec(name, await driver.capabilities(), {
+				tpm: true,
+			});
 			await local.define({
 				...base,
 				disks: base.disks.map((d) => ({ ...d, volume })),
@@ -423,7 +468,10 @@ describe.skipIf(skipRealHost)(
 		test("the connection is cut while the disk is copied: the job fails, nothing of the move is left on box 2, the machine is defined on box 1 only", async () => {
 			const name = "mv-cut";
 			const volume = `${name}-disk0.qcow2`;
-			const data = randomBytes(48 * MIB);
+			const data = Buffer.concat([
+				qcow2Header({ sizeBytes: 64 * MIB }),
+				randomBytes(48 * MIB),
+			]);
 			await local.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
 			await local.writeVolume(
 				"neo-vms",
@@ -431,22 +479,35 @@ describe.skipIf(skipRealHost)(
 				data.length,
 				Readable.from(data),
 			);
-			const base = minimalSpec(name, await local.capabilities(), {});
+			const base = minimalSpec(name, await driver.capabilities(), {});
 			await local.define({
 				...base,
 				disks: base.disks.map((d) => ({ ...d, volume })),
 			});
 			const uuid = (await local.get(name))?.id as string;
 			await rig.machines.refresh();
-			// the agent dies when the first piece of the disk arrives
-			const original = driver.writeVolume.bind(driver);
+			// the agent dies when the first bytes of the disk are sent (inside the stream: a call that only has to wait for the
+			// connection to come back would not be a cut)
+			const streamOf = connection.streamWithResult.bind(connection);
 			let killed = false;
-			driver.writeVolume = async (...args: Parameters<typeof original>) => {
-				if (!killed) {
-					killed = true;
-					runSecond(["pkill", "-f", "dist/agent/main.js"]);
+			(connection as { streamWithResult: unknown }).streamWithResult = async (
+				...args: Parameters<typeof streamOf>
+			) => {
+				const out = await streamOf(...args);
+				if (args[0] === "vm.volume.write" && !killed) {
+					const stream = out.stream as unknown as {
+						write: (...a: unknown[]) => boolean;
+					};
+					const write = stream.write.bind(stream);
+					stream.write = (...a: unknown[]) => {
+						if (!killed) {
+							killed = true;
+							runSecond(["pkill", "-f", "dist/agent/main.js"]);
+						}
+						return write(...a);
+					};
 				}
-				return original(...args);
+				return out;
 			};
 			const view = await startJob("machine.move", {
 				name,
@@ -455,7 +516,7 @@ describe.skipIf(skipRealHost)(
 				to: BOX_ID,
 				backup: false,
 			});
-			driver.writeVolume = original;
+			(connection as { streamWithResult: unknown }).streamWithResult = streamOf;
 			expect(view.state).toBe("failed");
 			await until((s) => s.link === "online", 120_000);
 			// the panel looks at both boxes and settles it: the machine is on box 1, nothing is on box 2

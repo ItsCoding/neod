@@ -456,8 +456,8 @@ export function createCompositeVm(o: {
 		pools: (opts) => local.pools(opts),
 		setNasPools: (dirs) => local.setNasPools(dirs),
 		volumes: (pool, opts) => local.volumes(pool, opts),
-		createVolume: (pool, name, capacity, format) =>
-			local.createVolume(pool, name, capacity, format),
+		createVolume: (pool, name, capacity, format, opts) =>
+			local.createVolume(pool, name, capacity, format, opts),
 		deleteVolume: (pool, name) => local.deleteVolume(pool, name),
 		volumeHolders: (pool, volume) => local.volumeHolders(pool, volume),
 		resizeVolume: (pool, name, capacity, format) =>

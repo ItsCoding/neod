@@ -400,13 +400,25 @@ export function createVmHandlers(
 				refresh === undefined ? undefined : { refresh },
 			);
 		},
-		"vm.volume.create": async ({ pool, name, capacityBytes, format }) => {
+		"vm.volume.create": async ({
+			pool,
+			name,
+			capacityBytes,
+			format,
+			sparse,
+		}) => {
 			notNas(pool);
 			qcow2Here(pool, format);
 			await locks.hold([volumeKey(pool, name)], async () => {
 				// a name a definition holds but that is missing (a base, a snapshot's file) is not box 1's to fill
 				await assertNotHeld(driver(), pool, name);
-				await driver().createVolume(pool, name, capacityBytes, format);
+				await driver().createVolume(
+					pool,
+					name,
+					capacityBytes,
+					format,
+					sparse ? { sparse: true } : undefined,
+				);
 			});
 			return null;
 		},

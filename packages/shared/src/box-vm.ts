@@ -320,6 +320,8 @@ export const VM_OPS = {
 			name: Volume,
 			capacityBytes: Bytes,
 			format: z.enum(["qcow2", "raw"]),
+			// a raw volume that takes nothing until it is written
+			sparse: z.boolean().optional(),
 		}),
 		result: Nothing,
 		timeoutMs: SHORT_ACTION_MS,

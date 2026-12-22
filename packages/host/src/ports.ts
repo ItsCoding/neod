@@ -655,11 +655,16 @@ export interface VmDriver {
 	 * the list is what the pool saw when it was started or last refreshed. Other pools are always re-read.
 	 */
 	volumes(pool: PoolName, opts?: { refresh?: boolean }): Promise<VolumeInfo[]>;
+	/**
+	 * A new volume. A raw volume takes its whole capacity at once (libvirt's default), unless `sparse` is set: then it takes nothing
+	 * until something is written, as a file with holes (what a copy that leaves the empty parts of a disk out needs).
+	 */
 	createVolume(
 		pool: PoolName,
 		name: string,
 		capacityBytes: number,
 		format: "qcow2" | "raw",
+		opts?: { sparse?: boolean },
 	): Promise<void>;
 	deleteVolume(pool: PoolName, name: string): Promise<void>;
 	/**

@@ -275,6 +275,7 @@ export function createMachineMoveJob(getDeps: () => MoveJobDeps) {
 							v.volume,
 							Math.max(read.bytes, 1),
 							"raw",
+							{ sparse: true },
 						),
 					);
 					const sending = hashing((n) => {

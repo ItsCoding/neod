@@ -530,7 +530,7 @@ export function createStorage(
 			return found.filter((v): v is VolumeInfo => v !== null);
 		},
 
-		async createVolume(pool, name, capacityBytes, format) {
+		async createVolume(pool, name, capacityBytes, format, opts) {
 			const p = poolOf(pool);
 			const volume = volumeOf(name);
 			const bytes = bytesOf(capacityBytes);
@@ -547,6 +547,8 @@ export function createStorage(
 					`${bytes}b`,
 					"--format",
 					format,
+					// A raw volume that is filled in pieces takes only what is written.
+					...(opts?.sparse && format === "raw" ? ["--allocation", "0b"] : []),
 					// No --prealloc-metadata: on libvirt 11 it allocates the whole capacity (a 20 GiB disk takes 20 GiB at once).
 				],
 				{ timeoutMs: LONG_MS },
