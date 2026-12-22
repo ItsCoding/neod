@@ -365,6 +365,86 @@ describe("vm.firmware.write", () => {
 		await write("settle");
 	});
 
+	test("stage never replays the kept state of an earlier restore: it is refused and nothing changes (review I-A)", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		await write("stage", {
+			nvram: b64("NVRAM-1"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPM-1") }],
+		});
+		await write("commit", { keep: true });
+		// the machine ran for a month: its TPM state moved on; nobody settled the first restore
+		writeFileSync(join(tpmDir(), "tpm2-00.permall"), "TPM-LIVE-NOW");
+		await expect(
+			write("stage", {
+				nvram: b64("NVRAM-2"),
+				tpm: [{ name: "tpm2-00.permall", data: b64("TPM-2") }],
+			}),
+		).rejects.toThrow(/earlier restore/);
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
+			"TPM-LIVE-NOW",
+		);
+		expect(
+			readFileSync(join(tpmDir(), "tpm2-00.permall.neo-prev"), "utf8"),
+		).toBe("TPMSTATE-OLD");
+		expect(existsSync(join(tpmDir(), "tpm2-00.permall.neo-new"))).toBe(false);
+		expect(existsSync(join(root, "nvram", `${NAME}_VARS.qcow2.neo-new`))).toBe(
+			false,
+		);
+		// once the first restore is settled, the next one may stage
+		await write("settle");
+		await write("stage", { nvram: b64("NVRAM-2") });
+	});
+
+	test("a kept .neo-none marker of an earlier restore also refuses a stage, and the live files stay", async () => {
+		await write("stage", {
+			tpm: [{ name: "tpm2-00.permall", data: b64("T1") }],
+		});
+		await write("commit", { keep: true });
+		await expect(
+			write("stage", { tpm: [{ name: "tpm2-00.permall", data: b64("T2") }] }),
+		).rejects.toThrow(/earlier restore/);
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe("T1");
+	});
+
+	test("stage replaces the .neo-new leftovers of an abandoned stage and touches nothing else", async () => {
+		seedTpm();
+		writeFileSync(join(tpmDir(), "tpm2-00.permall.neo-new"), "ABANDONED");
+		await write("stage", {
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPM-NEW") }],
+		});
+		expect(
+			readFileSync(join(tpmDir(), "tpm2-00.permall.neo-new"), "utf8"),
+		).toBe("TPM-NEW");
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
+			"TPMSTATE-OLD",
+		);
+	});
+
+	test("discard removes the staged files only: live files and kept copies stay", async () => {
+		seedTpm();
+		writeFileSync(join(root, "nvram", `${NAME}_VARS.qcow2`), "NVRAM-OLD");
+		await write("stage", {
+			nvram: b64("NVRAM-NEW"),
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPMSTATE-NEW") }],
+		});
+		await write("discard");
+		expect(readdirSync(tpmDir())).toEqual(["tpm2-00.permall"]);
+		expect(readdirSync(join(root, "nvram"))).toEqual([`${NAME}_VARS.qcow2`]);
+		// a kept copy of an earlier restore is not the business of a discard
+		writeFileSync(join(tpmDir(), "tpm2-00.permall.neo-prev"), "KEPT");
+		writeFileSync(join(tpmDir(), "tpm2-01.x.neo-none"), "");
+		await write("discard");
+		expect(readdirSync(tpmDir()).sort()).toEqual([
+			"tpm2-00.permall",
+			"tpm2-00.permall.neo-prev",
+			"tpm2-01.x.neo-none",
+		]);
+		expect(readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8")).toBe(
+			"TPMSTATE-OLD",
+		);
+	});
+
 	test("a TPM file name that ends like a kept-copy marker is refused", async () => {
 		await expect(
 			write("stage", {
