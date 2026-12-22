@@ -121,6 +121,29 @@ async function bridgeIsUp(job: {
 }
 
 const exists = (path: string) => run(["test", "-e", path]).status === 0;
+/** Writes a file in the container exactly as it is (no shell, no escapes). */
+const writeRemote = (path: string, content: string) => {
+	const r = spawnSync("docker", ["exec", "-i", container, "tee", path], {
+		input: content,
+		encoding: "utf8",
+	});
+	if (r.status !== 0) throw new Error(`could not write ${path}: ${r.stderr}`);
+};
+/**
+ * Seconds until a transient timer fires (its monotonic elapse time against the uptime); negative for a timer that has none.
+ * systemctl prints the time as a span ("1min 28.5s"), systemd-analyze turns it into microseconds.
+ */
+const timerLeft = (timer: string) => {
+	const us = Number(
+		sh(
+			`systemd-analyze timespan "$(systemctl show ${timer} -p NextElapseUSecMonotonic --value)" | awk '$2 ~ /^[0-9]+$/ {print $2}'`,
+		).trim(),
+	);
+	const up = Number(sh("cut -d' ' -f1 /proc/uptime").trim());
+	return us / 1e6 - up;
+};
+const timerActive = (timer: string) =>
+	run(["systemctl", "is-active", timer]).out.trim() === "active";
 const addrOf = (nic: string) =>
 	run(["ip", "-4", "-o", "addr", "show", "dev", nic]).out;
 
@@ -149,6 +172,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			"systemctl",
 			"stop",
 			"neo-net-rollback.timer",
+			"neo-net-rollback-budget.timer",
 			"neo-net-apply.service",
 		]);
 		run(["bash", "-c", "ifdown br0; ip link del br0 type bridge"]);
@@ -165,11 +189,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			`DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ifupdown bridge-utils; systemctl disable neo-net-boot-rollback.service; rm -f /etc/systemd/system/neo-net-boot-rollback.service; systemctl daemon-reload; rm -rf /var/lib/neo-net /run/neo-net /usr/local/lib/neo /usr/local/sbin/neo-net-confirm`,
 		]);
 		if (originalInterfaces) {
-			run([
-				"bash",
-				"-c",
-				`printf %s ${JSON.stringify(originalInterfaces)} > ${INTERFACES}`,
-			]);
+			writeRemote(INTERFACES, originalInterfaces);
 		}
 		run(["rm", "-rf", remote]);
 		rmSync(work, { recursive: true, force: true });
@@ -189,6 +209,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			"systemctl",
 			"stop",
 			"neo-net-rollback.timer",
+			"neo-net-rollback-budget.timer",
 			"neo-net-apply.service",
 		]);
 		// Ends the installer's wait too: it sees the rollback.
@@ -199,7 +220,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			"-c",
 			"rm -rf /run/neo-net /var/lib/neo-net/pending; ifdown br0; ip link set br0 down; ip link delete br0 type bridge",
 		]);
-		run(["bash", "-c", `printf %s ${JSON.stringify(before)} > ${INTERFACES}`]);
+		writeRemote(INTERFACES, before);
 		run([
 			"bash",
 			"-c",
@@ -391,6 +412,12 @@ describe.skipIf(skipRealHost)("network stage", () => {
 				expect(
 					run(["systemctl", "is-active", "neo-net-rollback.timer"]).out.trim(),
 				).toBe("active");
+				// The window is armed again (the apply phase's timer, window + 300 s, would have far more left) and the
+				// apply phase's timer is gone.
+				const left = timerLeft("neo-net-rollback.timer");
+				expect(left).toBeGreaterThan(0);
+				expect(left).toBeLessThanOrEqual(61);
+				expect(timerActive("neo-net-rollback-budget.timer")).toBe(false);
 				expect(
 					run([
 						"systemctl",
@@ -400,7 +427,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 				).toBe("enabled");
 				// What a power cycle does: the transient timer and /run are gone, the marker on disk stays.
 				sh(
-					"systemctl stop neo-net-rollback.timer; rm -rf /run/neo-net /run/network/ifstate*",
+					"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer; rm -rf /run/neo-net /run/network/ifstate*",
 				);
 				expect(exists("/var/lib/neo-net/pending")).toBe(true);
 				const boot = run([
@@ -525,7 +552,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			expect(r.err).toContain("waiting for the bridge to come up");
 		} finally {
 			sh(
-				`systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
+				`systemctl stop neo-net-apply.service neo-net-rollback.timer neo-net-rollback-budget.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
 			);
 		}
 	}, 60_000);
@@ -538,7 +565,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		try {
 			// A rollback timer as the installer arms it, and no apply unit at all: it died without `applied`.
 			sh(
-				"systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; systemctl reset-failed neo-net-apply.service neo-net-rollback.service 2>/dev/null; systemd-run --quiet --unit=neo-net-rollback --on-active=600s --collect /bin/true",
+				"systemctl stop neo-net-apply.service neo-net-rollback.timer neo-net-rollback-budget.timer 2>/dev/null; systemctl reset-failed neo-net-apply.service neo-net-rollback.service neo-net-rollback-budget.service 2>/dev/null; systemd-run --quiet --unit=neo-net-rollback-budget --on-active=600s --collect /bin/true",
 			);
 			const r = run(["/usr/local/sbin/neo-net-confirm"]);
 			expect(r.status, r.out).toBe(1);
@@ -548,11 +575,15 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			expect(exists("/var/lib/neo-net/pending")).toBe(true);
 			expect(exists("/run/neo-net/confirmed")).toBe(false);
 			expect(
-				run(["systemctl", "is-active", "neo-net-rollback.timer"]).out.trim(),
+				run([
+					"systemctl",
+					"is-active",
+					"neo-net-rollback-budget.timer",
+				]).out.trim(),
 			).toBe("active");
 		} finally {
 			sh(
-				`systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
+				`systemctl stop neo-net-apply.service neo-net-rollback.timer neo-net-rollback-budget.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
 			);
 		}
 	}, 60_000);
@@ -631,7 +662,7 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 		run([
 			"bash",
 			"-c",
-			"systemctl stop neo-net-rollback.timer neo-net-apply.service; rm -rf /var/lib/neo-net /run/neo-net",
+			"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer neo-net-apply.service; rm -rf /var/lib/neo-net /run/neo-net",
 		]);
 
 	/**
@@ -799,6 +830,10 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 				expect(nmActive()).toContain(`br0:br0:activated`);
 				expect(nmActive()).toContain(`br0-port:${NM_NIC}:activated`);
 				expect(nmValue("connection.autoconnect")).toBe("no");
+				// The window was armed again at "br0 is up" and the apply phase's timer is gone.
+				expect(timerLeft("neo-net-rollback.timer")).toBeGreaterThan(0);
+				expect(timerLeft("neo-net-rollback.timer")).toBeLessThanOrEqual(61);
+				expect(timerActive("neo-net-rollback-budget.timer")).toBe(false);
 				expect(sh(`grep -l 'id=br0' ${NM_KEYFILES}/*.nmconnection`)).toContain(
 					"br0",
 				);
@@ -808,7 +843,7 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 				expect(sh(`cat ${oldFile}`)).toContain("autoconnect=false");
 				// What a power cycle does: NetworkManager and the transient timer are gone, the marker on disk stays.
 				sh(
-					"systemctl stop neo-net-rollback.timer; systemctl stop NetworkManager.service; rm -rf /run/neo-net",
+					"systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer; systemctl stop NetworkManager.service; rm -rf /run/neo-net",
 				);
 				const boot = run([
 					"systemctl",
@@ -840,6 +875,54 @@ describe.skipIf(skipRealHost)("network stage on NetworkManager", () => {
 				expect(r.status, r.out + r.err).not.toBe(0);
 				expect(r.err).toMatch(/rolled back/);
 			} finally {
+				await settle(job);
+			}
+		},
+		60 * 60_000,
+	);
+
+	it(
+		"NetworkManager stopped during the window: the timer's rollback restores through the files, and the host ends on its old configuration when NetworkManager is back",
+		async () => {
+			cleanState();
+			const job = installNetBackground(
+				"--nic",
+				NM_NIC,
+				"--confirm-seconds",
+				"30",
+			);
+			try {
+				await bridgeIsUp(job);
+				expect(nmActive()).toContain("br0:br0:activated");
+				// A crash, or an upgrade that restarts it for long: NetworkManager is away when the window ends.
+				sh("systemctl stop NetworkManager.service");
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				// The rollback said it could not ask NetworkManager, did it through the files, and said rolled back.
+				expect(r.err).toMatch(/rolled back/);
+				expect(sh("journalctl -u neo-net-rollback --no-pager")).toContain(
+					"restoring through its files",
+				);
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				expect(sh(`ls ${NM_KEYFILES}`)).not.toContain("br0");
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				// NetworkManager comes back: no bridge, the old profile autoconnects and holds the NIC and its address.
+				sh("systemctl start NetworkManager.service");
+				await until(
+					"NetworkManager",
+					() => nmcli("general", "status").status === 0,
+					60_000,
+				);
+				await waitForProfile();
+				expect(nmActive()).toContain(`${NM_PROFILE}:${NM_NIC}:activated`);
+				expect(nmValue("connection.autoconnect")).toBe("yes");
+				expect(addrOf(NM_NIC)).toContain("192.0.2.50/24");
+				expect(
+					nmcli("-t", "-f", "NAME", "connection", "show").out,
+				).not.toContain("br0");
+				expect(exists("/sys/class/net/br0")).toBe(false);
+			} finally {
+				run(["systemctl", "start", "NetworkManager.service"]);
 				await settle(job);
 			}
 		},
