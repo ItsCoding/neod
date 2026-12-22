@@ -214,6 +214,7 @@ flow_prepare_copy() {
 # flow_cutover MODE: G3 3.1
 flow_cutover() {
 	local mode="$1"
+	gs "$GUEST/wait-vm-idle.sh" 2>&1 | out
 	if [ "$mode" = encrypted ]; then
 		mvx @pw "stop neod and move" -- cutover
 	else
