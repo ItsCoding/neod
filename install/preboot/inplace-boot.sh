@@ -495,9 +495,12 @@ ib_encrypt_run() {
 		ib_luks_state "$D"
 		_ls=$?
 		if [ "$_ls" = 0 ]; then
-			# the header is there although cryptsetup said no: the volume is LUKS, the next start unlocks it (and the record moves on then)
+			# the header is there although cryptsetup said no: the volume is LUKS and the unlock program starts again at once. The record moves on to
+			# encrypt-running now, as on the success path: left at encrypt-initializing, the background unit would find no pass to run and fail every
+			# 30 seconds until the next boot
 			_pw=""
 			ib_log "cryptsetup reported an error, but the partition carries a LUKS header: the normal unlock follows"
+			ib_set step encrypt-running || ib_log "the record could not be advanced to encrypt-running (the next boot does it)"
 			ib_cleanup
 			return "$IB_EXIT_LUKS"
 		fi

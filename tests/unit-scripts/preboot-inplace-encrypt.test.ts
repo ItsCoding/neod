@@ -609,7 +609,9 @@ describe("the encryption in the unlock environment", () => {
 			h.rc("cryptsetup", `isLuks -- ${D()}`, 1, 1, 0);
 			const r = run();
 			expect(r.status).toBe(1);
-			expect(u.journal().step).toBe("encrypt-initializing");
+			// the volume is LUKS and the unlock program runs at once: the record moves on, or the background unit would find no pass to run and fail
+			// every 30 seconds until the next boot
+			expect(u.journal().step).toBe("encrypt-running");
 		});
 
 		test("a refusal ends it: the next boot asks nothing (no mode file), however often it boots", () => {
