@@ -2666,33 +2666,33 @@
 	white-space: nowrap;
 }
 /* The IP address never wraps or is cut: the column keeps room for 255.255.255.255 and the web address link (P-94). */
-.mch-tbl .tbl th:nth-child(6),
-.mch-tbl .tbl td:nth-child(6) {
+.mch-tbl .tbl th[data-col="ip"],
+.mch-tbl .tbl td[data-col="ip"] {
 	min-width: 132px;
 	white-space: nowrap;
 }
 /* The machine table sheds columns as the window narrows: the CPU sparkline first, then the vCPU count (the detail has both); the row actions stay in view while the rest scrolls. */
 @container app (min-width: 640px) and (max-width: 1331.98px) {
-	.mch-tbl .tbl th:nth-child(7),
-	.mch-tbl .tbl td:nth-child(7) {
+	.mch-tbl .tbl th[data-col="cpu"],
+	.mch-tbl .tbl td[data-col="cpu"] {
 		display: none;
 	}
 }
 @container app (min-width: 640px) and (max-width: 1171.98px) {
-	.mch-tbl .tbl th:nth-child(3),
-	.mch-tbl .tbl td:nth-child(3),
-	.mch-tbl .tbl th:nth-child(8),
-	.mch-tbl .tbl td:nth-child(8) {
+	.mch-tbl .tbl th[data-col="vcpu"],
+	.mch-tbl .tbl td[data-col="vcpu"],
+	.mch-tbl .tbl th[data-col="up"],
+	.mch-tbl .tbl td[data-col="up"] {
 		display: none;
 	}
 	.mch-tbl .tbl th,
 	.mch-tbl .tbl td {
 		padding-inline: 8px;
 	}
-	.mch-tbl .tbl th:nth-child(1) {
+	.mch-tbl .tbl th[data-col="state"] {
 		width: 104px !important;
 	}
-	.mch-tbl .tbl th:nth-child(5) {
+	.mch-tbl .tbl th[data-col="disk"] {
 		width: 150px !important;
 	}
 	.mch-tbl .tbl .mini-bar i {
@@ -3009,6 +3009,22 @@
 .mch-room {
 	margin: 4px 0 0;
 	font-size: 12px;
+}
+/* "Free on each box" (two boxes): a box's chip, then what it has free. */
+.mch-navfree {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	color: var(--fg-2);
+}
+.mch-navfree-row {
+	display: grid;
+	gap: 2px;
+	font-size: 11.5px;
+}
+.mch-navfree-row .row {
+	gap: 6px;
+	align-items: center;
 }
 .mch-room.is-medium {
 	color: var(--ok);

@@ -4,6 +4,7 @@ import { BoxChip } from "@/components/BoxChip";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
+import { whyNot } from "@/features/settings/boxes/labels";
 import { errorText } from "@/lib/errors";
 import { formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
@@ -32,8 +33,12 @@ export function offlineReason(
 	boxes: MachineBoxes,
 ): string | undefined {
 	if (!machine.offline) return undefined;
-	const name = boxes.byId.get(machine.box)?.name ?? "The box";
-	return `${name} is offline.`;
+	const box = boxes.byId.get(machine.box);
+	const local = boxes.byId.get("local")?.name ?? "this box";
+	// the sentence of the box's own state: offline, connecting, another version, refused
+	return box
+		? (whyNot(box, local) ?? `${box.name} is away.`)
+		: "The box is away.";
 }
 
 /**
@@ -59,13 +64,15 @@ export function OfflineBoxesBanner({
 				sub: errorText(error),
 			}),
 	});
+	// every box that is not online and holds machines, not only the one that is offline: its machines are greyed too
 	const away = boxes.boxes.filter(
 		(box) =>
 			box.id !== "local" &&
-			box.link === "offline" &&
+			box.link !== "online" &&
 			machines.some((m) => m.box === box.id),
 	);
 	if (away.length === 0) return null;
+	const localName = boxes.byId.get("local")?.name ?? "this box";
 	return (
 		<div className="mch-offline">
 			{away.map((box) => {
@@ -74,9 +81,13 @@ export function OfflineBoxesBanner({
 					<Banner
 						key={box.id}
 						kind="warn"
-						title={`${box.name} has been offline since ${formatTime(box.since)}`}
+						title={
+							box.link === "offline"
+								? `${box.name} has been offline since ${formatTime(box.since)}`
+								: (whyNot(box, localName) ?? `${box.name} is away.`)
+						}
 						action={
-							box.canWake ? (
+							box.link === "offline" && box.canWake ? (
 								<Button
 									variant="primary"
 									size="sm"

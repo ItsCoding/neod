@@ -311,8 +311,8 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 		} else if (event.key === "ArrowUp" && trs[at - 1]) {
 			event.preventDefault();
 			trs[at - 1]?.focus();
-		} else if (event.key === "Enter" && target.dataset.id) {
-			go(detailHref(target.dataset.id));
+		} else if (event.key === "Enter" && target.dataset.href) {
+			go(target.dataset.href);
 		}
 	}
 
@@ -323,7 +323,7 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 				columns={columns}
 				rows={rows}
 				rowKey={(m) => m.name}
-				rowHref={(m) => detailHref(m.name)}
+				rowHref={(m) => (m.offline ? undefined : detailHref(m.name))}
 				rowAttrs={(m) => ({ "data-off": m.offline ? "" : undefined })}
 				onNavigate={go}
 			/>

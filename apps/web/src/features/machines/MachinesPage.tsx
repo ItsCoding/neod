@@ -17,6 +17,7 @@ import { useMachinesChrome } from "@/features/machines/chrome";
 import { formatMemoryMiB } from "@/features/machines/format";
 import {
 	byRunningThenName,
+	isOffline,
 	isRunningLike,
 } from "@/features/machines/list-model";
 import { OfflineBoxesBanner } from "@/features/machines/MachineBox";
@@ -30,11 +31,16 @@ import { useMachines, useNow } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 
-type Filter = "all" | "running" | "stopped";
+type Filter = "all" | "running" | "stopped" | "offline";
 
+// a machine of a box that is away is neither running nor stopped: nothing is known of it now, so it has its own filter
 const matchesFilter = (m: Machine, filter: Filter) =>
 	filter === "all" ||
-	(filter === "running" ? isRunningLike(m) : !isRunningLike(m));
+	(filter === "running"
+		? isRunningLike(m)
+		: filter === "offline"
+			? isOffline(m)
+			: !isRunningLike(m) && !isOffline(m));
 
 const matchesQuery = (m: Machine, query: string) => {
 	const needle = query.trim().toLowerCase();
@@ -53,12 +59,17 @@ export function MachinesPage() {
 	const now = useNow();
 	const { request, dialog } = usePowerControl();
 	const boxes = useMachineBoxes();
-	const [filter, setFilter] = useState<Filter>("all");
+	const [chosenFilter, setFilter] = useState<Filter>("all");
 	const [boxFilter, setBoxFilter] = useState<string>("all");
 	const [query, setQuery] = useState("");
 	// a box that is gone (removed while it was the filter) is the same as no filter
 	const activeBox =
 		boxes.multi && boxes.byId.has(boxFilter) ? boxFilter : "all";
+	// the same for "Offline" once the box is back: the chip is gone, so the filter is too
+	const filter: Filter =
+		chosenFilter === "offline" && !machines.some(isOffline)
+			? "all"
+			: chosenFilter;
 
 	const visible = useMemo(
 		() =>
@@ -76,12 +87,17 @@ export function MachinesPage() {
 	const counts: Record<Filter, number> = {
 		all: machines.length,
 		running: machines.filter(isRunningLike).length,
-		stopped: machines.length - machines.filter(isRunningLike).length,
+		stopped: machines.filter((m) => matchesFilter(m, "stopped")).length,
+		offline: machines.filter(isOffline).length,
 	};
 	const filterOptions: { value: Filter; label: string }[] = [
 		{ value: "all", label: "All" },
 		{ value: "running", label: "Running" },
 		{ value: "stopped", label: "Stopped" },
+		// only while a box is away
+		...(counts.offline > 0
+			? [{ value: "offline" as const, label: "Offline" }]
+			: []),
 	];
 
 	const subtitle = [
@@ -291,10 +307,11 @@ export function MachinesPage() {
 					{capacity.data ? (
 						<CapacityCard
 							capacity={capacity.data}
-							machinesBytes={machines.reduce(
-								(sum, m) => sum + m.diskAllocationBytes,
-								0,
-							)}
+							boxName={boxes.multi ? boxes.byId.get("local")?.name : undefined}
+							machinesBytes={machines
+								// the card is about this box: with a second box its machines do not count here
+								.filter((m) => m.box === "local")
+								.reduce((sum, m) => sum + m.diskAllocationBytes, 0)}
 						/>
 					) : null}
 				</>

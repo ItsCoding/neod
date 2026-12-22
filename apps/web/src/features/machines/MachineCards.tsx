@@ -69,7 +69,11 @@ export function MachineCards({ rows, now, request, boxes = SINGLE }: Props) {
 							<Tile icon={osIcon(m)} lg />
 							<div className="name-2 grow">
 								<b>
-									<NavLink href={detailHref(m.name)}>{m.name}</NavLink>
+									{m.offline ? (
+										m.name
+									) : (
+										<NavLink href={detailHref(m.name)}>{m.name}</NavLink>
+									)}
 								</b>
 								<span>
 									{m.os.label}

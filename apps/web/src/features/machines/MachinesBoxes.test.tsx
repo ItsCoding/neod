@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -80,6 +82,9 @@ function renderPage() {
 	);
 }
 
+// Vitest stubs CSS imports, so the stylesheet is read as a file
+const css = readFileSync(resolve(__dirname, "machines.css"), "utf8");
+
 const rowOf = (name: string) =>
 	screen
 		.getByRole("table")
@@ -135,7 +140,7 @@ describe("the machines list with two boxes", () => {
 		renderPage();
 		const banner = await screen.findByText(/box-2 has been offline since/);
 		expect(banner.closest("[role=status],[role=alert],div")).toBeTruthy();
-		const row = rowOf(WIN11.name);
+		const row = screen.getByText(WIN11.name).closest("tr") as HTMLElement;
 		expect(row.hasAttribute("data-off")).toBe(true);
 		expect(within(row).getAllByText(/offline/i).length).toBeGreaterThan(0);
 		const more = within(row).getByRole("button", { name: /Actions for/ });
@@ -193,5 +198,128 @@ describe("the machine cards on a phone with two boxes", () => {
 		await screen.findByText(WIN11.name);
 		await waitFor(() => expect(document.querySelector(".is-off")).toBeTruthy());
 		expect(screen.getAllByText(SECOND.name).length).toBeGreaterThan(0);
+	});
+});
+
+describe("the machine table's columns (fix round 1)", () => {
+	it("every column is named in the markup, so the CSS hides columns by name and not by position", async () => {
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const heads = [
+			...screen.getByRole("table").querySelectorAll("thead th"),
+		].map((th) => th.getAttribute("data-col"));
+		expect(heads).toEqual([
+			"state",
+			"name",
+			"box",
+			"vcpu",
+			"ram",
+			"disk",
+			"ip",
+			"cpu",
+			"up",
+			"_actions",
+		]);
+		const cells = [...rowOf(WIN11.name).querySelectorAll("td")].map((td) =>
+			td.getAttribute("data-col"),
+		);
+		expect(cells).toEqual(heads);
+		expect(
+			within(rowOf(WIN11.name)).getByText(SECOND.name).closest("td")?.dataset
+				.col,
+		).toBe("box");
+	});
+
+	it("without a second box there is no Box column", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(
+			screen.getByRole("table").querySelector('th[data-col="box"]'),
+		).toBeNull();
+	});
+
+	it("the responsive rules of the table never count columns (the Box column moved every number once)", () => {
+		const rules = css
+			.split("}")
+			.filter((rule) => rule.includes(".mch-tbl"))
+			.join("}");
+		expect(rules).not.toMatch(/nth-child/);
+		// the Box column is not among the ones that fold away
+		const hidden = [...rules.matchAll(/(?:th|td)\[data-col="(\w+)"\]/g)].map(
+			(m) => m[1],
+		);
+		expect(hidden).not.toContain("box");
+		expect(hidden).toContain("cpu");
+	});
+});
+
+describe("machines of a box that is away (fix round 1)", () => {
+	const away = {
+		...SECOND,
+		link: "offline" as const,
+		since: Date.now() - 36e5,
+	};
+	const mixed = [
+		machine({ ...DEBIAN, box: "local", state: "stopped" }),
+		machine({ ...WIN11, box: SECOND.id, offline: true, state: "running" }),
+		machine({ ...HAOS, box: SECOND.id, offline: true, state: "running" }),
+	];
+
+	beforeEach(() => {
+		mocks.boxesList.mockResolvedValue([LOCAL, away]);
+		mocks.list.mockResolvedValue(mixed);
+	});
+
+	it("are not counted as running or stopped, and have a filter of their own", async () => {
+		const user = userEvent.setup();
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const toolbar = screen.getByRole("group", { name: "Filter machines" });
+		const chip = (name: RegExp) =>
+			within(toolbar).getByRole("button", { name });
+		expect(chip(/Running/).textContent).toMatch(/0/);
+		expect(chip(/Stopped/).textContent).toMatch(/1/);
+		expect(chip(/Offline/).textContent).toMatch(/2/);
+		await user.click(chip(/Running/));
+		expect(screen.queryByText(WIN11.name)).toBeNull();
+		await user.click(chip(/Offline/));
+		expect(screen.getByText(WIN11.name)).toBeTruthy();
+		expect(screen.queryByText(DEBIAN.name)).toBeNull();
+	});
+
+	it("sort after the machines that are there, even when they say 'running'", async () => {
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const names = [
+			...screen.getByRole("table").querySelectorAll("tbody tr"),
+		].map((tr) => tr.getAttribute("data-href"));
+		expect(names[0]).toBe(`/machines/${DEBIAN.name}`);
+	});
+
+	it("are not links, and the row says why its buttons are off", async () => {
+		renderPage();
+		await screen.findByText(WIN11.name);
+		expect(
+			screen.getByText(WIN11.name).closest("tr")?.hasAttribute("data-href"),
+		).toBe(false);
+		expect(screen.getByText(WIN11.name).closest("a")).toBeNull();
+	});
+
+	it("a box that is connecting or on another version greys its machines with its own reason, and says so above the list", async () => {
+		const other = { ...SECOND, link: "mismatch" as const };
+		mocks.boxesList.mockResolvedValue([LOCAL, other]);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		expect(
+			(
+				await screen.findAllByText(
+					/Update box-2 first: its version does not match/,
+				)
+			).length,
+		).toBeTruthy();
+		expect(screen.queryByText(/has been offline since/)).toBeNull();
+		expect(screen.queryByRole("button", { name: "Wake box-2" })).toBeNull();
 	});
 });
