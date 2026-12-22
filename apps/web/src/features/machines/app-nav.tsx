@@ -1,3 +1,4 @@
+import { FreeOnBoxes, useBoxCapacities } from "@/features/machines/BoxesFree";
 import { CapacitySummary } from "@/features/machines/CapacitySummary";
 import { stateKind } from "@/features/machines/format";
 import { byRunningThenName } from "@/features/machines/list-model";
@@ -12,6 +13,7 @@ function useMachinesSidebar(): SidebarSection[] {
 	const { machines, status } = useMachines();
 	const capacity = useCapacity();
 	const boxes = useMachineBoxes();
+	const capacities = useBoxCapacities(boxes);
 	return [
 		{
 			id: "machines",
@@ -24,11 +26,13 @@ function useMachinesSidebar(): SidebarSection[] {
 				label: m.title ?? m.name,
 				href: `/machines/${encodeURIComponent(m.name)}`,
 				icon: "monitor" as const,
-				dot: stateKind(m.state),
+				// a machine of a box that is away is not known to be running: a grey dot and the word, not the state it had
+				dot: m.offline ? ("neutral" as const) : stateKind(m.state),
 				sub: [
 					// with a second box each machine says which one it is on, in that box's own name
 					boxes.multi ? boxes.byId.get(m.box)?.name : undefined,
-					m.ip && m.state !== "stopped"
+					m.offline ? "offline" : undefined,
+					m.ip && m.state !== "stopped" && !m.offline
 						? `${m.os.label} · ${m.ip}`
 						: m.os.label,
 				]
@@ -36,16 +40,26 @@ function useMachinesSidebar(): SidebarSection[] {
 					.join(" · "),
 			})),
 		},
-		...(capacity.data
+		// with a second box the room of each box, not of this one alone
+		...(boxes.multi
 			? [
 					{
 						id: "capacity",
-						title: "Host capacity",
+						title: "Free on each box",
 						items: [],
-						footer: <CapacitySummary capacity={capacity.data} />,
+						footer: <FreeOnBoxes boxes={boxes.boxes} capacities={capacities} />,
 					},
 				]
-			: []),
+			: capacity.data
+				? [
+						{
+							id: "capacity",
+							title: "Host capacity",
+							items: [],
+							footer: <CapacitySummary capacity={capacity.data} />,
+						},
+					]
+				: []),
 	];
 }
 
