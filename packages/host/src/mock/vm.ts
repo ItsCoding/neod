@@ -1294,6 +1294,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				}
 			}
 			const stream = Readable.from(chunks(), { objectMode: false });
+			// a signal that fires after the reader has gone is not an error nobody can handle
+			stream.on("error", () => {});
 			const stop = () => stream.destroy(opts?.signal?.reason);
 			opts?.signal?.addEventListener("abort", stop, { once: true });
 			stream.once("close", () =>

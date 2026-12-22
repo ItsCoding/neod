@@ -49,6 +49,8 @@ async function backingOf(
 	const { stream } = await vm.readVolume(pool as never, volume, {
 		signal: stop.signal,
 	});
+	// stopped by the abort below: that ends the stream with an error nobody is waiting for
+	stream.on("error", () => {});
 	const parts: Buffer[] = [];
 	let have = 0;
 	try {

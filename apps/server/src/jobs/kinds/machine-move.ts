@@ -260,6 +260,8 @@ export function createMachineMoveJob(getDeps: () => MoveJobDeps) {
 							signal: ctx.signal,
 						}),
 					);
+					// a stream that is stopped (the job is cancelled) ends with the reason: nobody is left to listen, and that is no failure
+					read.stream.on("error", () => {});
 					left.note({ kind: "volume", pool: v.pool, name: v.volume });
 					row = {
 						...row,
@@ -307,9 +309,11 @@ export function createMachineMoveJob(getDeps: () => MoveJobDeps) {
 						to.vm,
 					);
 					// read back on the target and compared with what was sent
+					ctx.signal.throwIfAborted();
 					const back = await onSide(env, to, () =>
 						to.vm.readVolume(v.pool as never, v.volume, { signal: ctx.signal }),
 					);
+					back.stream.on("error", () => {});
 					const checking = hashing((n) => {
 						if (remote) done += n;
 						told(`Checking ${v.volume}`);
