@@ -33,10 +33,10 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | E4 | PASS | 2026-12-22 | 1b72b9f1 | CI run 51146072463 (commit 3e0799be, KVM), job enc-ts, logs/e4.out | unlock environment over Tailscale (headscale), host node after boot :: unlock environment over Tailscale with headscale: the locked host is a tagged node (tag:neod-unlock, 100.64.0.3), the lock page answers over the tailnet (state locked), dropbear answers on 2222 over the tailnet, the unlock by the page opens (curl {"result":"opened"}), the host's own tailscaled comes back with the same tailnet IP (100.64.0.2); headscale is not the real control plane |
 | E5 | NOT RUN | | | | recovery key with dashes at the page |
 | E6 | NOT RUN | | | | rate limits: 6 wrong from one address, 21 across page and ssh, the unlock log and Home |
-| E7 | NOT RUN | | | | canary: raw scan of p1, p2, the reserve and every unpacked initramfs |
+| E7 | FAIL | 2026-12-22 | 97e3c8d8 | CI run 51146072463 (3e0799be, KVM), job gates, logs/e7.out | canary: raw scan of p1, p2, the reserve and every unpacked initramfs :: raw scans are clean: 0 hits of the canary on the ESP, /boot, the 48 GiB reserve, the ciphertext partition and the unpacked initramfs, and the control finds a token planted in zeros; BUT the canary of the stack volume (secretstack_data) was not found on the new system (cause open: diagnostics added, rerun pending) |
 | E8 | NOT RUN | | | | kernel update: new image checked, pinned, next boot unlocks |
 | E9 | NOT RUN | | | | broken input: the hook fails, old image kept, pin stays, next boot unlocks |
-| E10 | NOT RUN | | | | power cut while locked during the trial boot |
+| E10 | PASS | 2026-12-22 | 97e3c8d8 | CI run 51146072463 (3e0799be, KVM), job enc-power, logs/e10.out | power cut while locked during the trial boot :: after a power cut during the trial boot the next boot is the old disk and status says boot-new; boot-new sets the new disk again; the new disk shows the lock page and unlocks (23 PASS) |
 | E11 | NOT RUN | | | | power cut during the encrypted cutover before the records |
 | E12 | NOT RUN | | | | header backup, damaged header, restore from the unlock environment |
 | E13 | NOT RUN | | | | way back from the encrypted new disk |
@@ -52,11 +52,11 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | G3 | NOT RUN | | | | package install in the chroot offline from the packages fetched before, and with a dangling resolv.conf |
 | G4 | PASS | 2026-12-22 | b389b225 | CI run 51128723637 (P1), logs/p1.out | the cut-over verify on a real mount tree (/proc, /sys, NFS) :: the cut-over verify (manifest of the stopped system against the new disk, 101930 files) ran on a real mount tree with /proc, /sys, /dev and the NFS share mounted below /; it matched |
 | G5 | NOT RUN | | | | the leak check against a really discarded reserve |
-| G6 | PASS | 2026-12-22 | 1c7f152a | CI run 51033068610 (commit 17be02fd, KVM), job gates, logs/g6.out | a separate /var/lib/docker partition is refused :: check and prepare refuse a separate /var/lib/docker partition, name it, and write nothing to the new disk |
+| G6 | PASS | 2026-12-22 | 97e3c8d8 | CI run 51146072463 (3e0799be, KVM), job gates, logs/g6.out | a separate /var/lib/docker partition is refused :: check and prepare refuse a separate /var/lib/docker partition, name it, and write nothing to the new disk :: check and prepare refuse a separate /var/lib/docker partition and name it; nothing written to the new disk (second confirmation) |
 | G7 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1), logs/e1.out | the page shows "opened" after the unlock (curl and a browser) :: curl sees {"result":"opened"} with HTTP 200 after the unlock; headless Chrome screenshot of the lock page is in the artifact; a browser typing the password is not automated |
 | G8 | PASS | 2026-12-22 | 1b78be95 | CI run 51146072463 (commit 3e0799be, KVM), job enc-header, logs/g8.out | an open ssh menu session does not delay the boot :: an open ssh session held at the unlock menu did not delay the boot: unlock to ssh of the real system 13 s with the session, 14 s without (KVM) |
-| G9 | NOT RUN | | | | SIGKILL of a real cut-over followed by a rerun |
-| G10 | NOT RUN | | | | the recovery key after a reboot between prepare and cut-over |
+| G9 | PASS | 2026-12-22 | 97e3c8d8 | CI run 51146072463 (3e0799be, KVM), job gates, logs/g9.out | SIGKILL of a real cut-over followed by a rerun :: SIGKILL of the whole process group of a real cut-over (during the final copy of the encrypted move), then cutover again: the stale binds and the opened volume were cleared and the second cut-over finished |
+| G10 | PASS | 2026-12-22 | 97e3c8d8 | CI run 51146072463 (3e0799be, KVM), job gates, logs/g10.out | the recovery key after a reboot between prepare and cut-over :: the recovery key shown at the cut-over, after a reboot in between (the host was a cold start from the checkpoint enc-copied), is 56 characters and opens the disk (cryptsetup open --test-passphrase exit 0) |
 | G11 | NOT RUN | | | | the server's parser for `cryptsetup luksDump` against a real LUKS2 volume |
 | G12 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1), logs/e1.out line 693 and the cut-over log | `neo-preboot check` in the chroot :: neo-preboot check ran in the chroot of the new root (the cut-over boot checks accepted it) and passes on the new host |
 | G13 | NOT RUN | | | | one failing program through `systemd-run --pipe` returns its error text and exit code |
