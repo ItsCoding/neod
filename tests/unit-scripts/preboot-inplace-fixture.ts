@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -75,6 +75,26 @@ const COMMANDS = [
 ];
 
 /** the file name the stub looks for: the arguments with every character outside A-Za-z0-9.=,- turned into `_` */
+/**
+ * What a run of a script came to. A spawn that FAILED (no such command, EAGAIN or ETIMEDOUT on a loaded machine) has `status: null` and an `error`:
+ * it throws with that error, so that a test never shows only "expected null to be 0" (a script killed by a signal also has a null status, but no error).
+ */
+export function spawned(r: SpawnSyncReturns<string>) {
+	if (r.error)
+		throw new Error(
+			`the process could not be run or finished: ${r.error.message}`,
+			{
+				cause: r.error,
+			},
+		);
+	return {
+		status: r.status,
+		signal: r.signal,
+		stdout: r.stdout,
+		stderr: r.stderr,
+	};
+}
+
 export const stubKey = (args: string): string =>
 	args.replace(/[^A-Za-z0-9.=,-]/g, "_").slice(0, 160);
 
@@ -246,12 +266,7 @@ export class InplaceHost {
 			encoding: "utf8",
 			input: opts.input ?? "",
 		});
-		return {
-			status: r.status,
-			signal: r.signal,
-			stdout: r.stdout,
-			stderr: r.stderr,
-		};
+		return spawned(r);
 	}
 
 	/** The environment of a run on the running system (the CLI, reencrypt-run.sh). */
@@ -279,12 +294,7 @@ export class InplaceHost {
 			encoding: "utf8",
 			input: opts.input ?? "",
 		});
-		return {
-			status: r.status,
-			signal: r.signal,
-			stdout: r.stdout,
-			stderr: r.stderr,
-		};
+		return spawned(r);
 	}
 
 	/** Runs a script of install/preboot under dash when there is one (the initramfs has busybox ash), else sh. */
@@ -306,12 +316,7 @@ export class InplaceHost {
 			encoding: "utf8",
 			input: opts.input ?? "",
 		});
-		return {
-			status: r.status,
-			signal: r.signal,
-			stdout: r.stdout,
-			stderr: r.stderr,
-		};
+		return spawned(r);
 	}
 
 	cleanup(): void {
