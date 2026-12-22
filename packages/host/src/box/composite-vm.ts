@@ -459,6 +459,7 @@ export function createCompositeVm(o: {
 		createVolume: (pool, name, capacity, format) =>
 			local.createVolume(pool, name, capacity, format),
 		deleteVolume: (pool, name) => local.deleteVolume(pool, name),
+		volumeHolders: (pool, volume) => local.volumeHolders(pool, volume),
 		resizeVolume: (pool, name, capacity, format) =>
 			local.resizeVolume(pool, name, capacity, format),
 		cloneVolume: (pool, from, to, format) =>
@@ -482,20 +483,20 @@ export function createCompositeVm(o: {
 			byName(name, (d) => d.updateHardware(name, patch)),
 		expandDisk: (name, target, bytes) =>
 			byName(name, (d) => d.expandDisk(name, target, bytes)),
-		addDisk: (name, size, bus) =>
-			byName(name, (d) => d.addDisk(name, size, bus)),
+		addDisk: (name, size, bus, opts) =>
+			byName(name, (d) => d.addDisk(name, size, bus, opts)),
 		setCdrom: (name, target, image) =>
 			byName(name, (d) => d.setCdrom(name, target, image)),
 		safetySupport: (name) => byName(name, (d) => d.safetySupport(name)),
-		safetySnapshot: (name, id) =>
-			byName(name, (d) => d.safetySnapshot(name, id)),
+		safetySnapshot: (name, id, opts) =>
+			byName(name, (d) => d.safetySnapshot(name, id, opts)),
 		revertSafetySnapshot: (name, id, xml) =>
 			byName(name, (d) => d.revertSafetySnapshot(name, id, xml)),
 		releaseSafetySnapshot: (name, id) =>
 			byName(name, (d) => d.releaseSafetySnapshot(name, id)),
 		snapshots: (name) => byName(name, (d) => d.snapshots(name)),
-		createSnapshot: (name, input) =>
-			byName(name, (d) => d.createSnapshot(name, input)),
+		createSnapshot: (name, input, opts) =>
+			byName(name, (d) => d.createSnapshot(name, input, opts)),
 		revertSnapshot: (name, snapshot) =>
 			byName(name, (d) => d.revertSnapshot(name, snapshot)),
 		deleteSnapshot: (name, snapshot) =>

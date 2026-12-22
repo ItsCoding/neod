@@ -1,4 +1,9 @@
-import { createMockHelper, localTransport, type VmDriver } from "@neo/host";
+import {
+	createMockHelper,
+	localTransport,
+	type VmDriver,
+	type VmKeptDefinitions,
+} from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
 import { inProcessTransport } from "../agent/in-process.js";
 import {
@@ -38,7 +43,7 @@ const mockHelper: AgentHelper = {
 export function mockTransportFor(o: {
 	entry: string;
 	release: string;
-	vm?: VmDriver;
+	vm?: VmDriver & VmKeptDefinitions;
 }): NonNullable<BoxServiceDeps["transportFor"]> {
 	if (o.vm) {
 		const vm = o.vm;

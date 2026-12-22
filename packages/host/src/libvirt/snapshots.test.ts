@@ -874,10 +874,26 @@ describe("external snapshots (L9)", () => {
 			),
 			{ xml: RAW_FILE, domstate: "running (booted)" },
 		);
-		await r.snapshots.createSnapshot("fx-linux", { ...input, memory: true });
+		const claimed: string[][] = [];
+		await r.snapshots.createSnapshot(
+			"fx-linux",
+			{ ...input, memory: true },
+			{
+				// HOLDINGS rule 3: the overlays and the memory file are claimed before libvirt makes them
+				claim: async (volumes) => {
+					claimed.push([...volumes]);
+					expect(r.calls.map((c) => c[0])).not.toContain("snapshot-create-as");
+				},
+			},
+		);
 		const create = r.calls.find((c) => c[0] === "snapshot-create-as") ?? [];
 		expect(create).toContain("--memspec");
 		expect(create).not.toContain("--disk-only");
+		expect(claimed).toHaveLength(1);
+		expect(claimed[0]).toContain("fx-linux.ext.mem");
+		expect(
+			claimed[0]?.filter((v) => v.endsWith(".ext.qcow2")).length,
+		).toBeGreaterThan(0);
 	});
 
 	test("a running machine without memory: --disk-only, quiesced when the guest agent answers, not when it does not", async () => {

@@ -291,6 +291,12 @@ export const VM_OPS = {
 		result: Nothing,
 		timeoutMs: SHORT_ACTION_MS,
 	},
+	// The machines of the box that hold a volume, by every definition the box keeps for them (the clean-up asks before it removes).
+	"vm.volume.holders": {
+		args: VolumeRef,
+		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
 	// The format of the volume is the caller's word (what it was made as, or what the disk that uses it says): the box never decides
 	// it by the content.
 	"vm.volume.resize": {

@@ -123,6 +123,26 @@ describe("assertVolumeSelfContained", () => {
 		).toEqual([]);
 	});
 
+	// I-1: the image library holds raw images; a qcow2 there could chain to a machine's disk in the machines' pool
+	test("nothing outside the machines' pool is opened as qcow2, however clean; raw there is not looked at", async () => {
+		const vm = createMockVm();
+		await put(vm, "x.iso", qcow2Header({}), "neo-iso");
+		await put(
+			vm,
+			"chain.iso",
+			qcow2Header({ backing: `${POOL}/g.raw`, backingFormat: "qcow2" }),
+			"neo-iso",
+		);
+		for (const name of ["x.iso", "chain.iso"]) {
+			await expect(
+				assertVolumeSelfContained(vm, "neo-iso", name, "qcow2"),
+			).rejects.toMatchObject({ code: "INVALID" });
+			expect(
+				await assertVolumeSelfContained(vm, "neo-iso", name, "raw"),
+			).toEqual([]);
+		}
+	});
+
 	// C-1: libvirt and QEMU are told "qcow2" for such a volume; what they find there must be one. Any other image format a guest or
 	// box 1 wrote (QED, VMDK, the old qcow and COW: all name other files) is refused, and so are zeros.
 	const OTHER_HEADS: Record<string, Buffer> = {

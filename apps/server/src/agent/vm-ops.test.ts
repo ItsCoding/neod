@@ -14,7 +14,6 @@ import {
 	createMockVm,
 	type DomainSpec,
 	LineReader,
-	type VmDriver,
 } from "@neo/host";
 import {
 	AGENT_MAX_LINE_BYTES,
@@ -24,6 +23,7 @@ import {
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { createAgentOps } from "./ops.js";
+import type { AgentVm } from "./safe-write.js";
 import { runAgentSession } from "./session.js";
 import { sweepStaleShots } from "./vm-ops.js";
 
@@ -48,7 +48,7 @@ const info = async () => ({
 	address: null,
 });
 
-function start(vm: VmDriver | undefined) {
+function start(vm: AgentVm | undefined) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const reader = new LineReader(output, AGENT_MAX_LINE_BYTES * 8);
@@ -72,7 +72,7 @@ function start(vm: VmDriver | undefined) {
 
 /** One request on a control session: the answer's `ok`, and its `error` or `result`. */
 async function ask(
-	vm: VmDriver | undefined,
+	vm: AgentVm | undefined,
 	op: string,
 	args: unknown,
 ): Promise<Record<string, unknown>> {
@@ -228,7 +228,7 @@ describe("what the agent refuses", () => {
 					calls.push("revert");
 					await base.revertSafetySnapshot(n, id, xml);
 				},
-			} as unknown as VmDriver;
+			} as unknown as AgentVm;
 			return { vm, calls };
 		}
 
@@ -285,7 +285,7 @@ describe("what the agent refuses", () => {
 					allocationBytes: 1,
 					mtime: null,
 				})),
-		} as unknown as VmDriver;
+		} as unknown as AgentVm;
 		const reply = await ask(big, "vm.volumes", { pool: "neo-vms" });
 		expect(errorOf(reply)).toEqual({
 			code: "INTERNAL",
@@ -297,7 +297,7 @@ describe("what the agent refuses", () => {
 		const odd = {
 			...createMockVm(),
 			capabilities: async () => ({ arch: "riscv" }),
-		} as unknown as VmDriver;
+		} as unknown as AgentVm;
 		const reply = await ask(odd, "vm.capabilities", {});
 		expect(errorOf(reply)).toEqual({
 			code: "INTERNAL",
@@ -314,7 +314,7 @@ describe("what the agent refuses", () => {
 			stats: async () => {
 				throw new NeoError("CONFLICT", "libvirt is busy");
 			},
-		} as unknown as VmDriver;
+		} as unknown as AgentVm;
 		const hidden = await ask(leaky, "vm.list", {});
 		expect(JSON.stringify(hidden)).not.toContain("secret-token");
 		expect(errorOf(hidden).code).toBe("INTERNAL");

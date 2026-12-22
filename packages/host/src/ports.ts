@@ -571,6 +571,29 @@ export interface DomainStats {
 	netTxBytes: number;
 }
 
+/**
+ * One definition libvirt keeps for a machine and opens its disks by (HOLDINGS in `libvirt/holdings.ts`): the persistent one, the
+ * live one of a machine that is not shut off, the one stored with a managed save, and each snapshot (`xml` is then the whole
+ * `<domainsnapshot>`: its `<domain>`, its `<inactiveDomain>`, its memory file and its overlay files).
+ */
+export interface KeptDefinition {
+	kind: "persistent" | "live" | "managed-save" | "snapshot";
+	xml: string;
+}
+
+/** The definitions of a machine of this box (only a box's own driver has them: they are not asked across boxes). */
+export interface VmKeptDefinitions {
+	/** Every definition libvirt keeps for the machine; NOT_FOUND when it is not there. */
+	definitions(name: string): Promise<KeptDefinition[]>;
+}
+
+/**
+ * Called by a driver method with the volumes of the machine pool it is about to create for a machine (a new disk, a snapshot's
+ * overlays and memory file, a backup's scratch file), before it creates them. The agent of a second box locks them there, until the
+ * method has returned and a definition names them (HOLDINGS); everyone else passes nothing.
+ */
+export type VolumeClaim = (volumes: readonly string[]) => Promise<void>;
+
 /** The only way neo talks to libvirt (L1 to L15). Names are validated by the caller's schemas and again by the adapter. */
 export interface VmDriver {
 	capabilities(): Promise<VmCapabilities>;
@@ -620,6 +643,12 @@ export interface VmDriver {
 		format: "qcow2" | "raw",
 	): Promise<void>;
 	deleteVolume(pool: PoolName, name: string): Promise<void>;
+	/**
+	 * The machines of this box that hold a volume: a disk of any definition libvirt keeps for them (snapshots and a managed save
+	 * included), a base below one of their qcow2 disks, a snapshot's memory file, or an image in a drive (HOLDINGS). Empty for a
+	 * volume nothing holds, or one that is not there.
+	 */
+	volumeHolders(pool: PoolName, volume: string): Promise<string[]>;
 	/**
 	 * Resize, copy and convert take the volume's format from the caller (`format`: the `driver type` of the disk that uses it, or
 	 * what the volume was made as), never from its content: libvirt keeps no format for a file of a directory pool and decides by
@@ -697,7 +726,8 @@ export interface VmDriver {
 	 * rejects, the scratch file is already gone. `quiesced` says whether the guest was frozen for the copy (it is false
 	 * until then), never what was only asked. `onBegun` is called once the copy point is fixed (libvirt's
 	 * backup-begin returned; nothing for a stopped machine), before the copy finishes: what must be read at that moment
-	 * (the UEFI and TPM state) is read there. When it throws, the copy is abandoned.
+	 * (the UEFI and TPM state) is read there. When it throws, the copy is abandoned. A scratch volume that is already there is
+	 * refused (CONFLICT): the copy goes into a file libvirt makes, never into one somebody wrote. `claim` is told its name first.
 	 */
 	backupDisk(
 		name: string,
@@ -709,6 +739,7 @@ export interface VmDriver {
 			onProgress?(percent: number): void;
 			onBegun?(): Promise<void>;
 			signal?: AbortSignal;
+			claim?: VolumeClaim;
 		},
 	): Promise<{
 		file: string;
@@ -718,7 +749,13 @@ export interface VmDriver {
 	}>;
 	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
 	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
-	addDisk(name: string, sizeBytes: number, bus: DiskBus): Promise<string>;
+	/** Makes a new qcow2 volume and attaches it (live too, for a running machine); `claim` is told its name before it is made. */
+	addDisk(
+		name: string,
+		sizeBytes: number,
+		bus: DiskBus,
+		opts?: { claim?: VolumeClaim },
+	): Promise<string>;
 	setCdrom(
 		name: string,
 		target: string | null,
@@ -745,6 +782,7 @@ export interface VmDriver {
 	safetySnapshot(
 		name: string,
 		id: string,
+		opts?: { claim?: VolumeClaim },
 	): Promise<{ id: string; overlays: string[]; savedXml: string }>;
 	/** Defines `savedXml` again and deletes the overlay. The machine must be stopped (CONFLICT); the caller starts it. */
 	revertSafetySnapshot(
@@ -755,9 +793,11 @@ export interface VmDriver {
 	/** The upgrade is kept: merges the overlay into the disk (the machine must run: CONFLICT) and deletes the overlay. */
 	releaseSafetySnapshot(name: string, id: string): Promise<void>;
 	snapshots(name: string): Promise<Snapshot[]>;
+	/** `claim` is told the overlay and memory files an external snapshot makes, before libvirt makes them. */
 	createSnapshot(
 		name: string,
 		input: { snapshot: string; description: string; memory: boolean },
+		opts?: { claim?: VolumeClaim },
 	): Promise<Snapshot>;
 	revertSnapshot(name: string, snapshot: string): Promise<void>;
 	deleteSnapshot(name: string, snapshot: string): Promise<void>;

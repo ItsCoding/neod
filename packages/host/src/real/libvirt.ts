@@ -9,6 +9,11 @@ import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
 import { createGuest } from "../libvirt/guest.js";
 import { createHardware } from "../libvirt/hardware.js";
+import {
+	holdersIn,
+	holdingsOf,
+	readKeptDefinitions,
+} from "../libvirt/holdings.js";
 import { parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
@@ -22,6 +27,7 @@ import type {
 	VmCapabilities,
 	VmDriver,
 	VmEvent,
+	VmKeptDefinitions,
 } from "../ports.js";
 import { createConvertImage } from "./qemu-img.js";
 
@@ -68,7 +74,9 @@ async function lanBridges(sysRoot: string): Promise<string[]> {
  * The libvirt adapter (`virsh -c qemu:///system`, rules L1 to L15). The groups after the core fill in with the
  * tasks that own them; until then those methods check the machine name and answer UNAVAILABLE.
  */
-export function createRealVm(options: RealVmOptions): VmDriver {
+export function createRealVm(
+	options: RealVmOptions,
+): VmDriver & VmKeptDefinitions {
 	const exec = options.exec ?? execFileResult;
 	const spawn = options.spawn ?? spawnStream;
 	const sysRoot = options.sysRoot ?? "/";
@@ -179,7 +187,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		},
 	);
 
-	return {
+	const api: VmDriver & VmKeptDefinitions = {
 		capabilities,
 
 		list: () => domains.listDomains(),
@@ -337,5 +345,12 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		...consoleMethods,
 		...guestMethods,
 		convertImage: createConvertImage(),
+
+		definitions: (name) => readKeptDefinitions(virsh, name),
+
+		async volumeHolders(pool, volume) {
+			return holdersIn(await holdingsOf(api), pool, volume);
+		},
 	};
+	return api;
 }

@@ -8,7 +8,6 @@ import {
 	totalmem,
 	uptime,
 } from "node:os";
-import type { VmDriver } from "@neo/host";
 import {
 	AGENT_HELPER_OPS,
 	AGENT_OPS,
@@ -17,6 +16,7 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
+import type { AgentVm } from "./safe-write.js";
 import type { AgentContext, AgentOps } from "./session.js";
 import { createVmHandlers, vmEvents } from "./vm-ops.js";
 import type { VolumeLocks } from "./volume-locks.js";
@@ -135,7 +135,7 @@ export interface AgentDeps {
 	/** `NEO_LOGIN_USER` of this box (the account box 1's terminal key opens); null when it is not known. */
 	loginUser?: () => Promise<string | null>;
 	/** The box's own VM driver: what the `vm.*` operations ask. Without it they answer UNAVAILABLE. */
-	vm?: VmDriver;
+	vm?: AgentVm;
 	/** Who holds a volume of this box right now (default: `flock` files; tests bring their own). */
 	volumeLocks?: VolumeLocks;
 }

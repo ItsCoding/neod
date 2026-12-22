@@ -462,7 +462,7 @@ export function createSnapshots(
 			return out.filter((s): s is Snapshot => s !== null);
 		},
 
-		async createSnapshot(name, input) {
+		async createSnapshot(name, input, opts) {
 			const snapshot = snapshotName(input.snapshot);
 			const text = description(input.description);
 			const ref = await domainRef(virsh, name);
@@ -489,6 +489,8 @@ export function createSnapshots(
 				);
 			const running = data.state !== "stopped";
 			let how: string[] = [];
+			/** The files of the pool the snapshot makes (claimed before libvirt makes them). */
+			const made: string[] = [];
 			if (support.strategy === "external") {
 				await useFileDisks(name, ref, running);
 				// L9: every writable disk gets an overlay next to it, CDs and read-only disks none.
@@ -503,14 +505,18 @@ export function createSnapshots(
 				for (const disk of data.parsed.disks) {
 					if (disk.readonly)
 						specs.push("--diskspec", `${disk.target},snapshot=no`);
-					else
+					else {
+						const overlay = `${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`;
+						made.push(overlay);
 						specs.push(
 							"--diskspec",
-							`${disk.target},snapshot=external,file=${dir}/${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`,
+							`${disk.target},snapshot=external,file=${dir}/${overlay}`,
 						);
+					}
 				}
 				for (const cd of data.parsed.cdroms)
 					specs.push("--diskspec", `${cd.target},snapshot=no`);
+				if (withMemory) made.push(`${name}.${snapshot}.mem`);
 				how = withMemory
 					? [
 							"--memspec",
@@ -523,6 +529,7 @@ export function createSnapshots(
 							...specs,
 						];
 			}
+			if (made.length > 0) await opts?.claim?.(made);
 			const ejected =
 				support.strategy === "external"
 					? await ejectMedia(ref, data.parsed.cdroms, running, "volume")

@@ -358,7 +358,7 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				);
 		},
 
-		async addDisk(name, sizeBytes, bus) {
+		async addDisk(name, sizeBytes, bus, opts) {
 			if (!DiskBus.safeParse(bus).success) invalid("Unknown disk bus");
 			if (bus === "nvme")
 				invalid(
@@ -390,6 +390,8 @@ export function createHardware(deps: HardwareDeps): Hardware {
 			const volume = `${name}-disk${index}.qcow2`;
 			if (volume.length > 200) invalid("The machine name is too long");
 
+			// from before it exists until the machine has it, nobody else writes it (a hot-plug opens it as qcow2 right away)
+			await opts?.claim?.([volume]);
 			await storage.createVolume("neo-vms", volume, sizeBytes, "qcow2");
 			try {
 				await virsh.run(

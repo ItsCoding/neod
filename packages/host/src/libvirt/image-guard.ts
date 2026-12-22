@@ -227,6 +227,10 @@ export async function assertVolumeSelfContained(
 ): Promise<string[]> {
 	if (format === "raw") return [];
 	if (format !== "qcow2") throw refuse("its format is neither raw nor qcow2");
+	// the image library holds raw images only: nothing outside the machines' pool is ever opened as qcow2 (a chain that started in
+	// the library could end at a disk of a machine)
+	if (pool !== "neo-vms")
+		throw refuse("only the machines' storage pool holds qcow2 images");
 	const links: string[] = [];
 	await walkChain(
 		vm,
@@ -269,10 +273,30 @@ export interface DiskUse {
 	format: DiskFormat | null;
 }
 
-/** The volumes of the machines' pool that the hard disks of a definition use (other files are for the audit to report). */
-export function hardDiskVolumes(xml: string): DiskUse[] {
-	const root = parseXml(xml);
-	const dir = `${POOL_DIRS["neo-vms"]}/`;
+/**
+ * The volume of `pool` a `<source>` names: a file in the pool's folder (`file='<dir>/<name>'`) or the pool's volume (`pool=` and
+ * `volume=`, how older definitions name it). Null for anything else.
+ */
+export function sourceVolume(
+	source: El,
+	pool: "neo-vms" | "neo-iso",
+): string | null {
+	const dir = `${POOL_DIRS[pool]}/`;
+	const file = source.attrs.file ?? "";
+	const name = file.startsWith(dir)
+		? file.slice(dir.length)
+		: source.attrs.pool === pool
+			? (source.attrs.volume ?? "")
+			: "";
+	return name !== "" && IsoName.safeParse(name).success ? name : null;
+}
+
+/**
+ * The volumes of the machines' pool that the hard disks of a definition use (other files are for the audit to report). `xml` is a
+ * definition, or a parsed `<domain>` / `<inactiveDomain>` element (of a snapshot).
+ */
+export function hardDiskVolumes(xml: string | El): DiskUse[] {
+	const root = typeof xml === "string" ? parseXml(xml) : xml;
 	const found: DiskUse[] = [];
 	for (const devices of kids(root, "devices"))
 		for (const disk of kids(devices, "disk")) {
@@ -280,12 +304,8 @@ export function hardDiskVolumes(xml: string): DiskUse[] {
 			const type = kids(disk, "driver")[0]?.attrs.type;
 			const format = type === "qcow2" || type === "raw" ? type : null;
 			for (const source of kids(disk, "source")) {
-				const file = source.attrs.file ?? "";
-				if (
-					file.startsWith(dir) &&
-					IsoName.safeParse(file.slice(dir.length)).success
-				)
-					found.push({ volume: file.slice(dir.length), format });
+				const volume = sourceVolume(source, "neo-vms");
+				if (volume !== null) found.push({ volume, format });
 			}
 		}
 	return found;

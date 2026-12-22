@@ -6,7 +6,6 @@ import {
 	createMockVm,
 	createRealHelper,
 	createRealVm,
-	type VmDriver,
 } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
 import {
@@ -21,6 +20,7 @@ import {
 	realInfoSources,
 } from "./ops.js";
 import { defaultReleaseOpsDeps } from "./release-ops.js";
+import type { AgentVm } from "./safe-write.js";
 import { runAgentSession } from "./session.js";
 
 /**
@@ -79,7 +79,7 @@ const helper: AgentHelper = {
  * The machines of this box: libvirt's own driver, when libvirt is installed here (its socket is there); a mock only for a dev-mode box that
  * runs the agent as a child process (NEO_AGENT_MOCK=1; the in-process agent of the dev loop shares one mock host instead).
  */
-function vmDriver(): VmDriver | undefined {
+function vmDriver(): AgentVm | undefined {
 	if (process.env.NEO_AGENT_MOCK === "1") return createMockVm();
 	return existsSync("/run/libvirt/libvirt-sock") ? createRealVm({}) : undefined;
 }

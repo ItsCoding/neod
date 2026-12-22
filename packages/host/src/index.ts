@@ -97,6 +97,13 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export {
+	type Holdings,
+	holdersIn,
+	holdingsOf,
+	type MachineFiles,
+	machineFiles,
+} from "./libvirt/holdings.js";
+export {
 	assertDefinitionDisksSelfContained,
 	assertVolumeSelfContained,
 	type ChainLink,
@@ -221,6 +228,7 @@ export type {
 	JobRunner,
 	JobSnapshot,
 	JobSpec,
+	KeptDefinition,
 	MetricsDriver,
 	NetflowsDriver,
 	NetworkRecord,
@@ -265,6 +273,8 @@ export type {
 	VmCapabilities,
 	VmDriver,
 	VmEvent,
+	VmKeptDefinitions,
+	VolumeClaim,
 	VolumeInfo,
 	VolumeRecord,
 	VolumeSpec,

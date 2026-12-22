@@ -148,6 +148,14 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 				invalid("Invalid backup name");
 			const file = `${POOL_DIRS["neo-vms"]}/${volumeName}`;
 			opts.signal?.throwIfAborted();
+			// the copy goes into a file libvirt makes now, never into one that is there already (whoever wrote it); nobody else
+			// writes it until the copy is done
+			await opts.claim?.([volumeName]);
+			if ((await storage.volumes("neo-vms")).some((v) => v.name === volumeName))
+				throw new NeoError(
+					"CONFLICT",
+					"The copy of this disk is already there; remove it before a new one is made",
+				);
 
 			if (data.state === "stopped") {
 				if (!disk.pool || !disk.volume)

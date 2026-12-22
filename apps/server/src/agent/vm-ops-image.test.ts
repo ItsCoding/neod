@@ -1,4 +1,4 @@
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import {
 	buildDomainXml,
 	createMockVm,
@@ -7,10 +7,12 @@ import {
 	type MockVmOptions,
 	qcow2Header,
 	type VmDriver,
+	type VolumeClaim,
 } from "@neo/host";
 import { AGENT_MAX_LINE_BYTES, type AgentHello } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { createAgentOps } from "./ops.js";
+import type { AgentVm } from "./safe-write.js";
 import { runAgentSession } from "./session.js";
 import { createVmHandlers } from "./vm-ops.js";
 import { memoryLocks, type VolumeLocks } from "./volume-locks.js";
@@ -39,7 +41,7 @@ const info = async () => ({
 	address: null,
 });
 
-function start(vm: VmDriver, volumeLocks?: VolumeLocks) {
+function start(vm: AgentVm, volumeLocks?: VolumeLocks) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const reader = new LineReader(output, AGENT_MAX_LINE_BYTES * 8);
@@ -66,7 +68,7 @@ function start(vm: VmDriver, volumeLocks?: VolumeLocks) {
 
 /** An operation of mode `call` (its own session). */
 async function call(
-	vm: VmDriver,
+	vm: AgentVm,
 	op: string,
 	args: unknown,
 	locks?: VolumeLocks,
@@ -81,7 +83,7 @@ async function call(
 
 /** An operation of the default mode: a request on a control session. */
 async function ask(
-	vm: VmDriver,
+	vm: AgentVm,
 	op: string,
 	args: unknown,
 	locks?: VolumeLocks,
@@ -178,7 +180,7 @@ async function box(
 			calls.push(`resize ${args[3]}`);
 			await base.resizeVolume(...args);
 		},
-	} as unknown as VmDriver;
+	} as unknown as AgentVm;
 	return { vm, calls, base };
 }
 
@@ -340,7 +342,7 @@ describe("the bridge of an adapter is one the box has", () => {
 		const lan = {
 			...vm,
 			capabilities: async () => ({ ...caps, bridges: ["lan1"] }),
-		} as unknown as VmDriver;
+		} as unknown as AgentVm;
 		const ok = await ask(lan, "vm.definexml", {
 			xml: onBridge("lan1"),
 			mode: "create",
@@ -389,7 +391,7 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 	};
 
 	async function openWrite(
-		vm: VmDriver,
+		vm: AgentVm,
 		name: string,
 		bytes: number,
 		locks?: VolumeLocks,
@@ -404,7 +406,7 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 		return { s, first: await s.next() };
 	}
 
-	async function write(vm: VmDriver, name: string, data: Buffer) {
+	async function write(vm: AgentVm, name: string, data: Buffer) {
 		const w = await openWrite(vm, name, data.length);
 		w.s.input.write(data);
 		const answer = await w.s.next();
@@ -605,7 +607,7 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 				await gate;
 				return await vm.defineXml(xml, mode);
 			},
-		} as unknown as VmDriver;
+		} as unknown as AgentVm;
 		const defining = ask(
 			slow,
 			"vm.definexml",
@@ -645,7 +647,7 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 				entered = true;
 				await gate;
 			},
-		} as unknown as VmDriver;
+		} as unknown as AgentVm;
 		const expanding = call(
 			slow,
 			"vm.disk.expand",
@@ -791,7 +793,7 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 				"call",
 			],
 		];
-		const spied = (vm: VmDriver, asked: string[]) =>
+		const spied = (vm: AgentVm, asked: string[]) =>
 			({
 				...vm,
 				...Object.fromEntries(
@@ -802,7 +804,7 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 						},
 					]),
 				),
-			}) as unknown as VmDriver;
+			}) as unknown as AgentVm;
 
 		for (const [what, header] of Object.entries(HEADS))
 			test.each(cases)(`${what}: %s`, async (op, method, args, how) => {
@@ -872,6 +874,326 @@ describe("the declared format decides, never the content (C-1, I-1)", () => {
 		expect(
 			(await ask(vm, "vm.definexml", { xml: good, mode: "replace" })).ok,
 		).toBe(false);
+	});
+});
+
+// HOLDINGS (C-1, I-1, I-2): a machine holds what every definition libvirt keeps for it names (snapshots, a managed save, the live one),
+// the image library holds no qcow2, and a volume made for a machine is locked from before it exists until the machine has it.
+describe("every definition libvirt keeps counts (HOLDINGS)", () => {
+	const MIB = 1 << 20;
+	const ctx = () =>
+		({
+			signal: new AbortController().signal,
+			progress: () => {},
+		}) as never;
+	const fails = async (work: Promise<unknown>, code: string) =>
+		await expect(work).rejects.toMatchObject({ code });
+
+	/** `vm.volume.write` as box 1 sends it; the answer line after the bytes. */
+	async function writeVia(
+		handlers: ReturnType<typeof createVmHandlers>,
+		name: string,
+		data: Buffer,
+	): Promise<unknown> {
+		const signal = new AbortController().signal;
+		const begun = await handlers["vm.volume.write"](
+			{ pool: "neo-vms", name, bytes: data.length },
+			{ signal } as never,
+		);
+		const input = new PassThrough();
+		const output = new PassThrough();
+		const lines: string[] = [];
+		output.on("data", (chunk: Buffer) => lines.push(chunk.toString()));
+		input.write(data);
+		input.end();
+		await begun.run({ input, output, signal });
+		return JSON.parse(lines.join("").trim());
+	}
+
+	const moved = buildDomainXml({
+		...spec,
+		disks: spec.disks.map((d) => ({ ...d, volume: "n.qcow2" })),
+	});
+	const oldAsRaw = buildDomainXml({
+		...spec,
+		disks: spec.disks.map((d) => ({ ...d, format: "raw" as const })),
+	});
+
+	/** dev-box with a snapshot of its disk, then redefined onto a fresh volume: the old disk is named only by the snapshot. */
+	async function snapshotThenMove() {
+		const { vm, base } = await box(qcow2Header({}), {
+			"n.qcow2": qcow2Header({}),
+		});
+		await base.define(spec);
+		const asked: string[] = [];
+		const spied = {
+			...vm,
+			revertSnapshot: async (n: string, s: string) => {
+				asked.push("revert");
+				await base.revertSnapshot(n, s);
+			},
+		} as AgentVm;
+		const handlers = createVmHandlers(spied, memoryLocks());
+		await handlers["vm.snapshot.create"](
+			{ name: "dev-box", snapshot: "s1", description: "", memory: false },
+			ctx(),
+		);
+		await handlers["vm.definexml"]({ xml: moved, mode: "replace" }, ctx());
+		return { base, handlers, asked };
+	}
+
+	test("C-1: a disk only a snapshot's definition names is held: box 1 cannot write it, nor redefine it as raw", async () => {
+		const { handlers, base } = await snapshotThenMove();
+		expect(
+			await writeVia(handlers, "dev-box-disk0.qcow2", outside),
+		).toMatchObject({ failed: { code: "CONFLICT" } });
+		await fails(
+			handlers["vm.definexml"]({ xml: oldAsRaw, mode: "replace" }, ctx()),
+			"INVALID",
+		);
+		expect(
+			(await base.volumeHolders("neo-vms", "dev-box-disk0.qcow2")).sort(),
+		).toEqual(["dev-box"]);
+	});
+
+	test("C-1: a revert looks at the disks of the snapshot's definition, not only the current one", async () => {
+		const { handlers, base, asked } = await snapshotThenMove();
+		// the old disk changes by a way that is not the agent's (a file put into the pool)
+		await base.writeVolume(
+			"neo-vms",
+			"dev-box-disk0.qcow2",
+			outside.length,
+			Readable.from([outside]),
+		);
+		await fails(
+			handlers["vm.snapshot.revert"](
+				{ name: "dev-box", snapshot: "s1" },
+				ctx(),
+			),
+			"INVALID",
+		);
+		expect(asked).toEqual([]);
+	});
+
+	test("a managed save's definition and the live one count as well: their disks are held and looked at on a start", async () => {
+		const { vm, base } = await box(qcow2Header({}), {
+			"saved.qcow2": qcow2Header({}),
+			"live.qcow2": qcow2Header({}),
+		});
+		await base.define(spec);
+		const other = (kind: "managed-save" | "live", volume: string) => ({
+			kind,
+			xml: buildDomainXml({
+				...spec,
+				disks: spec.disks.map((d) => ({ ...d, volume })),
+			}),
+		});
+		const kept = {
+			...vm,
+			definitions: async (n: string) => [
+				...(await base.definitions(n)),
+				other("managed-save", "saved.qcow2"),
+				other("live", "live.qcow2"),
+			],
+		} as AgentVm;
+		const handlers = createVmHandlers(kept, memoryLocks());
+		for (const volume of ["saved.qcow2", "live.qcow2"])
+			expect(await writeVia(handlers, volume, outside), volume).toMatchObject({
+				failed: { code: "CONFLICT" },
+			});
+		await base.writeVolume(
+			"neo-vms",
+			"saved.qcow2",
+			outside.length,
+			Readable.from([outside]),
+		);
+		await fails(
+			handlers["vm.power"]({ name: "dev-box", action: "start" }, ctx()),
+			"INVALID",
+		);
+		expect((await base.get("dev-box"))?.state).toBe("stopped");
+	});
+
+	test("I-1: no qcow2 outside the machines' pool: a library image said to be qcow2 that chains to a running machine's raw disk is refused, the driver not asked", async () => {
+		const { vm, base, calls } = await box(qcow2Header({}));
+		await base.createVolume("neo-vms", "g.raw", MIB, "raw");
+		// the moment of the look: the guest's raw disk holds a clean qcow2 header (it can flip it right after)
+		await base.writeVolume(
+			"neo-vms",
+			"g.raw",
+			qcow2Header({}).length,
+			Readable.from([qcow2Header({})]),
+		);
+		await base.define({
+			...spec,
+			name: "guest-g",
+			uuid: "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a71",
+			disks: [
+				{
+					...(spec.disks[0] as DomainSpec["disks"][number]),
+					volume: "g.raw",
+					format: "raw",
+				},
+			],
+		});
+		await base.power("guest-g", "start");
+		const chained = qcow2Header({
+			backing: `${POOL}/g.raw`,
+			backingFormat: "qcow2",
+		});
+		await base.createVolume("neo-iso", "x.iso", MIB, "raw");
+		await base.writeVolume(
+			"neo-iso",
+			"x.iso",
+			chained.length,
+			Readable.from([chained]),
+		);
+		const handlers = createVmHandlers(vm, memoryLocks());
+		await fails(
+			handlers["vm.volume.clone"](
+				{ pool: "neo-iso", from: "x.iso", to: "y.iso", format: "qcow2" },
+				ctx(),
+			),
+			"INVALID",
+		);
+		await fails(
+			handlers["vm.volume.convert"](
+				{
+					from: { pool: "neo-iso", volume: "x.iso", format: "qcow2" },
+					to: { pool: "neo-vms", volume: "y.raw", format: "raw" },
+				},
+				ctx(),
+			),
+			"INVALID",
+		);
+		await fails(
+			handlers["vm.volume.resize"](
+				{
+					pool: "neo-iso",
+					name: "x.iso",
+					capacityBytes: 2 * MIB,
+					format: "qcow2",
+				},
+				ctx(),
+			),
+			"INVALID",
+		);
+		await fails(
+			handlers["vm.volume.convert"](
+				{
+					from: { pool: "neo-vms", volume: "n.img", format: "raw" },
+					to: { pool: "neo-iso", volume: "z.iso", format: "qcow2" },
+				},
+				ctx(),
+			),
+			"INVALID",
+		);
+		await fails(
+			handlers["vm.volume.create"](
+				{ pool: "neo-iso", name: "q.iso", capacityBytes: MIB, format: "qcow2" },
+				ctx(),
+			),
+			"INVALID",
+		);
+		expect(calls).toEqual([]);
+		// raw in the library is data: copied as raw
+		await handlers["vm.volume.clone"](
+			{ pool: "neo-iso", from: "x.iso", to: "y.iso", format: "raw" },
+			ctx(),
+		);
+		expect(calls).toEqual(["clone raw"]);
+	});
+
+	test("I-2: a new disk is locked from before it exists until the machine has it: a write is turned away meanwhile, refused afterwards", async () => {
+		const { vm, base } = await box(qcow2Header({}));
+		await base.define(spec);
+		await base.power("dev-box", "start");
+		const locks = memoryLocks({ waitMs: 50, pollMs: 5 });
+		let open = () => {};
+		const gate = new Promise<void>((done) => {
+			open = done;
+		});
+		let claimed: readonly string[] = [];
+		const gated = {
+			...vm,
+			addDisk: async (
+				...[n, size, bus, opts]: Parameters<AgentVm["addDisk"]>
+			) =>
+				await base.addDisk(n, size, bus, {
+					claim: async (volumes) => {
+						await opts?.claim?.(volumes);
+						claimed = volumes;
+						await gate;
+					},
+				}),
+		} as AgentVm;
+		const handlers = createVmHandlers(gated, locks);
+		const adding = handlers["vm.disk.add"](
+			{ name: "dev-box", sizeBytes: MIB, bus: "virtio" },
+			ctx(),
+		);
+		for (let i = 0; i < 200 && claimed.length === 0; i++)
+			await new Promise((ok) => setTimeout(ok, 5));
+		const volume = claimed[0] as string;
+		expect(volume).toBe("dev-box-disk1.qcow2");
+		expect(await writeVia(handlers, volume, outside)).toMatchObject({
+			failed: { code: "UNAVAILABLE" },
+		});
+		open();
+		expect(await adding).toEqual({ target: "vdb" });
+		expect(await writeVia(handlers, volume, outside)).toMatchObject({
+			failed: { code: "CONFLICT" },
+		});
+	});
+
+	test("rule 3 for snapshots and backups: what the driver makes is locked when it says so", async () => {
+		const { vm, base } = await box(Buffer.alloc(4096));
+		await base.define({
+			...spec,
+			disks: spec.disks.map((d) => ({ ...d, format: "raw" as const })),
+		});
+		const locks = memoryLocks({ waitMs: 20, pollMs: 5 });
+		const lockedWhenClaimed: Record<string, boolean> = {};
+		const check = (what: string, opts?: { claim?: VolumeClaim }) => ({
+			claim: async (volumes: readonly string[]) => {
+				await opts?.claim?.(volumes);
+				lockedWhenClaimed[what] = await locks
+					.hold(
+						volumes.map((v) => `neo-vms/${v}`),
+						async () => false,
+					)
+					.catch(() => true);
+			},
+		});
+		const watched = {
+			...vm,
+			createSnapshot: async (
+				...[n, input, opts]: Parameters<AgentVm["createSnapshot"]>
+			) => await base.createSnapshot(n, input, check("snapshot", opts)),
+			backupDisk: async (
+				...[n, target, opts]: Parameters<AgentVm["backupDisk"]>
+			) =>
+				await base.backupDisk(n, target, {
+					...opts,
+					...check("backup", opts),
+				}),
+		} as AgentVm;
+		const handlers = createVmHandlers(watched, locks);
+		await handlers["vm.snapshot.create"](
+			{ name: "dev-box", snapshot: "s1", description: "", memory: false },
+			ctx(),
+		);
+		await handlers["vm.backup.disk"](
+			{
+				name: "dev-box",
+				target: "vda",
+				id: "0123456789ab",
+				quiesce: false,
+				scratchDir: POOL,
+			},
+			ctx(),
+		);
+		expect(lockedWhenClaimed).toEqual({ snapshot: true, backup: true });
 	});
 });
 

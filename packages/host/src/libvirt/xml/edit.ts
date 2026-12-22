@@ -48,7 +48,8 @@ function toTree(nodes: unknown[]): (El | string)[] {
 	return out;
 }
 
-export function parseXml(xml: string): El {
+/** The `rootName` element of a libvirt document (a definition: `domain`; a snapshot: `domainsnapshot`). */
+export function parseXml(xml: string, rootName = "domain"): El {
 	let tree: (El | string)[];
 	try {
 		tree = toTree(parser.parse(xml) as unknown[]);
@@ -56,10 +57,13 @@ export function parseXml(xml: string): El {
 		throw new NeoError("INTERNAL", "libvirt returned XML that cannot be read");
 	}
 	const root = tree.find(
-		(n): n is El => typeof n !== "string" && n.name === "domain",
+		(n): n is El => typeof n !== "string" && n.name === rootName,
 	);
 	if (!root)
-		throw new NeoError("INTERNAL", "libvirt returned XML without a domain");
+		throw new NeoError(
+			"INTERNAL",
+			`libvirt returned XML without a ${rootName}`,
+		);
 	return root;
 }
 

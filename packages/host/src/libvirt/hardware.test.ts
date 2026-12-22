@@ -674,6 +674,22 @@ describe("addDisk", () => {
 		);
 	});
 
+	// HOLDINGS rule 3 (I-2): the caller locks the new volume before it exists; the hot-plug opens it right after
+	test("the new volume is claimed before it is made", async () => {
+		const r = rig({ domstate: RUNNING });
+		const claimed: string[][] = [];
+		await r.hw.addDisk("fx-linux", 32 * MIB, "virtio", {
+			claim: async (volumes) => {
+				claimed.push([...volumes]);
+				expect(r.storageCalls).toEqual([]);
+			},
+		});
+		expect(claimed).toEqual([["fx-linux-disk1.qcow2"]]);
+		expect(r.storageCalls).toEqual([
+			`create neo-vms fx-linux-disk1.qcow2 ${32 * MIB} qcow2`,
+		]);
+	});
+
 	test("sata on a running machine is CONFLICT before a volume is made", async () => {
 		const r = rig({ domstate: RUNNING });
 		await expect(

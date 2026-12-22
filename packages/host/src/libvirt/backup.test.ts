@@ -50,6 +50,7 @@ function rig(
 		beginFails?: boolean;
 		/** Volumes the pool shows after the copy was written (the scratch volume). */
 		volumeExists?: boolean;
+		scratchThere?: boolean;
 		abortFails?: boolean;
 		onSleep?: (calls: number) => void;
 		/** The `driver type` of the first disk (qcow2 in the fixture). */
@@ -98,10 +99,13 @@ function rig(
 				stderr:
 					"error: command 'backup-begin' doesn't support option --quiesce",
 			};
-		if (argv[0] === "backup-begin")
-			return opts.beginFails
-				? { code: 1, stdout: "", stderr: "error: backup refused" }
-				: { code: 0, stdout: "Backup started\n", stderr: "" };
+		if (argv[0] === "backup-begin") {
+			// libvirt has made the scratch file (a failed begin may leave it behind)
+			present = opts.volumeExists ?? true;
+			if (opts.beginFails)
+				return { code: 1, stdout: "", stderr: "error: backup refused" };
+			return { code: 0, stdout: "Backup started\n", stderr: "" };
+		}
 		if (line === "domjobinfo --domain fx-linux --completed")
 			return {
 				code: 0,
@@ -127,7 +131,8 @@ function rig(
 	const domains = createDomains(virsh);
 	const removed: string[] = [];
 	const converted: unknown[] = [];
-	let present = opts.volumeExists ?? true;
+	// the scratch file is there once libvirt has made it (or, for `scratchThere`, before the copy begins)
+	let present = opts.scratchThere ?? false;
 	const volume = (name: string): VolumeInfo => ({
 		name,
 		path: `${DIR}/${name}`,
@@ -355,6 +360,29 @@ describe("backupDisk of a running machine", () => {
 			r.backup.backupDisk("fx-linux", "vda", OPTS),
 		).rejects.toMatchObject({ code: "INTERNAL" });
 		expect(r.removed).toEqual([VOLUME]);
+	});
+
+	// HOLDINGS rule 3: the copy goes into a file libvirt makes, locked by the caller from before it exists
+	test("the scratch file is claimed first; one that is already there is refused and left alone, nothing begins", async () => {
+		const claimed: string[][] = [];
+		const ok = rig();
+		await ok.backup.backupDisk("fx-linux", "vda", {
+			...OPTS,
+			claim: async (volumes) => {
+				claimed.push([...volumes]);
+				expect(names(ok.calls)).not.toContain("backup-begin");
+			},
+		});
+		expect(claimed).toEqual([[VOLUME]]);
+		for (const state of ["running (booted)", "shut off (unknown)"]) {
+			const there = rig({ state, scratchThere: true });
+			await expect(
+				there.backup.backupDisk("fx-linux", "vda", OPTS),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			expect(names(there.calls)).not.toContain("backup-begin");
+			expect(there.converted).toEqual([]);
+			expect(there.removed).toEqual([]);
+		}
 	});
 
 	test("nothing to remove when libvirt never saw the scratch file", async () => {
