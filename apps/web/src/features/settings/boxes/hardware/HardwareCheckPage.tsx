@@ -1,5 +1,5 @@
 import { type BoxView, HW_COPY, type HwPart } from "@neo/shared";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -43,15 +43,17 @@ export function HardwareCheckPage({ boxId }: { boxId: string }) {
 	const status = useHwStatus(box?.id ?? "local", box !== undefined);
 
 	// a check that was running and is not any more: its result is the next thing to see
-	const seen = useRef<string | null>(null);
+	// (kept in the session, not in the page: the page can be built again while the check runs, a change of theme does it on a phone)
+	const seenKey = `neo.hwcheck.running.${box?.id ?? "local"}`;
 	useEffect(() => {
-		if (status.data) seen.current = status.data.id;
-		else if (status.isSuccess && seen.current) {
-			const id = seen.current;
-			seen.current = null;
+		if (status.data) sessionStorage.setItem(seenKey, status.data.id);
+		else if (status.isSuccess) {
+			const id = sessionStorage.getItem(seenKey);
+			if (!id) return;
+			sessionStorage.removeItem(seenKey);
 			go(resultHref(id));
 		}
-	}, [status.data, status.isSuccess, go]);
+	}, [status.data, status.isSuccess, go, seenKey]);
 
 	if (boxes.isPending)
 		return (

@@ -121,6 +121,7 @@ beforeEach(() => {
 	api.hwcheck.prepare.query.mockResolvedValue(plan());
 	api.hwcheck.status.query.mockResolvedValue(null);
 	api.hwcheck.history.query.mockResolvedValue([]);
+	sessionStorage.clear();
 });
 
 describe("Check hardware: choosing the parts", () => {
@@ -595,6 +596,29 @@ describe("Check hardware: a check that runs", () => {
 				),
 			{ timeout: 6000 },
 		);
+	});
+});
+
+describe("A check that ends while the page was built again", () => {
+	it("still moves on to the result (the page forgets nothing when a theme change builds it again)", async () => {
+		api.hwcheck.status.query.mockResolvedValue(progress());
+		api.hwcheck.get.query.mockResolvedValue(run());
+		const first = renderAt("/settings/boxes/check/local");
+		await screen.findByRole("heading", { name: "Checking neo-host" });
+		first.unmount();
+		api.hwcheck.status.query.mockResolvedValue(null);
+		const { router } = renderAt("/settings/boxes/check/local");
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(
+				"/settings/boxes/result/a1b2c3d4e5f60718",
+			),
+		);
+	});
+
+	it("does not move on when nothing was seen running", async () => {
+		const { router } = renderAt("/settings/boxes/check/local");
+		await screen.findByRole("heading", { name: "What to check" });
+		expect(router.state.location.pathname).toBe("/settings/boxes/check/local");
 	});
 });
 
