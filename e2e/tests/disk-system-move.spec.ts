@@ -82,6 +82,44 @@ test.describe("the keep period is over", () => {
 	});
 });
 
+test.describe("an erase was stopped and the disk has no partition table any more", () => {
+	test.use({
+		serverEnv: {
+			NEO_FEATURES: FEATURES,
+			NEO_MOCK_SYSTEM_MOVE: "target-erase-stopped",
+		},
+	});
+
+	test("the disk is still the old system disk, the button is there and the erase can be repeated", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/disk/drives");
+		const old = card(page, "Mock M.2 SSD 512GB");
+		await expect(
+			old.getByText("Old system disk", { exact: true }),
+		).toBeVisible();
+		// it cannot be formatted as if it were an ordinary blank disk: it is still the way back
+		await expect(old.getByRole("button", { name: /^Format / })).toHaveCount(0);
+		await old
+			.getByRole("button", { name: "Erase the old system disk sdd" })
+			.click();
+		const dialog = page.getByRole("dialog", {
+			name: /Erase the old system disk/,
+		});
+		await expect(
+			dialog.getByRole("list", { name: "Methods that will be tried" }),
+		).toBeVisible();
+		await dialog.getByLabel("Type sdd to confirm").fill("sdd");
+		await dialog.getByRole("button", { name: "Erase the disk" }).click();
+		await confirmIfAsked(page);
+		await expect(dialog.getByText("The old system disk is erased")).toBeVisible(
+			{ timeout: 30_000 },
+		);
+	});
+});
+
 test.describe("the new disk is being prepared", () => {
 	test.use({
 		serverEnv: {

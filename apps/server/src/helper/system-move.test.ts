@@ -306,6 +306,97 @@ describe("moveFacts", () => {
 		expect(f.systemMove?.oldDriveId).toBe("old-id");
 	});
 
+	describe("a blank disk after a started erase (N1)", () => {
+		const started = (over: Partial<SystemMoveRecord> = {}) =>
+			record({
+				role: "target",
+				state: "kept",
+				keepUntil: T0 - 1,
+				eraseStartedAt: T0 - DAY,
+				eraseDriveId: "old-id",
+				...over,
+			});
+		const blank = (over: Record<string, unknown> = {}) => ({
+			id: "old-id",
+			path: "/dev/sdb",
+			serial: "NEOSSD000001",
+			tableId: null,
+			model: "Test SSD",
+			sizeBytes: 512_110_190_592,
+			table: null,
+			partitions: [],
+			use: [],
+			...over,
+		});
+		const others = drives().filter((d) => d.id !== "old-id");
+
+		it("is the old disk again: kept, locked, canErase, found by serial although the table id is gone", () => {
+			const f = moveFacts(started(), false, [blank(), ...others], T0);
+			expect(f.keptDisks).toEqual(["/dev/sdb"]);
+			expect(f.systemMove).toMatchObject({
+				canErase: true,
+				oldDriveId: "old-id",
+			});
+		});
+
+		it.each([
+			[
+				"the record does not say an erase was started",
+				{},
+				{ eraseStartedAt: undefined },
+			],
+			["the record has no drive id", {}, { eraseDriveId: undefined }],
+			["another serial", { serial: "OTHER" }, {}],
+			["no serial", { serial: null }, {}],
+			["another size", { sizeBytes: 1 }, {}],
+			["another model", { model: "Other SSD" }, {}],
+			["another drive id (another WWN)", { id: "wwn-0x1" }, {}],
+			["a partition table", { table: "gpt", tableId: "zzzz-9" }, {}],
+			["a table id only", { tableId: "zzzz-9" }, {}],
+			["a partition", { partitions: [{} as never] }, {}],
+			["a use (mounted, system, held)", { use: ["mounted"] }, {}],
+			["a missing size (not asked for)", { sizeBytes: undefined }, {}],
+		])("is not the old disk when %s", (_name, drive, rec) => {
+			const f = moveFacts(
+				started(rec as Partial<SystemMoveRecord>),
+				false,
+				[blank(drive), ...others],
+				T0,
+			);
+			expect(f.keptDisks).toEqual([]);
+			expect(f.systemMove).toMatchObject({
+				canErase: false,
+				oldDriveId: null,
+			});
+		});
+
+		it("only for the target's kept record", () => {
+			for (const rec of [
+				{ role: "target", state: "trial", keepUntil: null },
+				{ role: "target", state: "erased" },
+				{ role: "source", state: "way-back" },
+			] as Partial<SystemMoveRecord>[]) {
+				const f = moveFacts(started(rec), false, [blank(), ...others], T0);
+				expect(f.systemMove?.canErase).toBe(false);
+				expect(f.keptDisks).toEqual([]);
+			}
+		});
+
+		it("the model is compared as the record can hold it (its writer drops other characters)", () => {
+			const f = moveFacts(
+				started({
+					source: ident("/dev/sda", "NEOSSD000001", "aaaa-1", {
+						model: "Test SSD",
+					}),
+				}),
+				false,
+				[blank({ model: "Test (SSD)" }), ...others],
+				T0,
+			);
+			expect(f.systemMove?.oldDriveId).toBe("old-id");
+		});
+	});
+
 	it("a disk with the old serial but another table id is not the old disk", () => {
 		const other = [
 			{ id: "x", path: "/dev/sda", serial: "NEOSSD000001", tableId: "zzzz-9" },

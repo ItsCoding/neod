@@ -178,16 +178,20 @@ const USB_STICK: Drive = {
 //   `source-preparing`  the system still runs from the NVMe; a new disk is being prepared (the record says role source, copied)
 //   `target-kept-due`   the system runs from the NVMe (the new disk); the old system disk is plugged in, its keep period is over:
 //                       it can be erased (`system-move.erase-old` of the mock wipes it in a few steps)
+//   `target-erase-stopped`  as `target-kept-due`, but an erase was started and stopped: the old disk has no partition table and no
+//                       partitions any more, the record says the erase was started, and it can be erased again
 // Disk identities are serial and table id, as in the record of the real host.
 
 export type MockSystemMoveMode =
-	"none" | "source-preparing" | "target-kept-due";
+	"none" | "source-preparing" | "target-kept-due" | "target-erase-stopped";
 
 export function mockSystemMoveMode(
 	env: string | undefined,
 ): MockSystemMoveMode {
 	const flag = (env ?? "").trim();
-	return flag === "source-preparing" || flag === "target-kept-due"
+	return flag === "source-preparing" ||
+		flag === "target-kept-due" ||
+		flag === "target-erase-stopped"
 		? flag
 		: "none";
 }
@@ -275,6 +279,14 @@ const OLD_SYSTEM_DISK: Drive = {
 	use: ["old-system"],
 	changeable: false,
 	lockedReason: null,
+};
+
+/** The old system disk of `target-erase-stopped`: the same disk, the stopped erase removed its partition table. */
+const ERASE_STOPPED_DISK: Drive = {
+	...OLD_SYSTEM_DISK,
+	table: null,
+	tableId: null,
+	partitions: [],
 };
 
 const dateOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -405,18 +417,25 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 	const moveMode = opts.systemMove ?? "none";
 	const clock = opts.now ?? Date.now;
 	const keepUntil = clock() - DAY_MS;
+	// the old system disk of the two `target-` modes; after a stopped erase it has lost its table and its partitions
+	const oldKept =
+		moveMode === "target-kept-due"
+			? OLD_SYSTEM_DISK
+			: moveMode === "target-erase-stopped"
+				? ERASE_STOPPED_DISK
+				: null;
 	const drives: Drive[] = structuredClone([
 		NVME,
 		SATA_DATA,
 		SATA_SPARE,
 		...(opts.usb ? [USB_STICK] : []),
 		...(moveMode === "source-preparing" ? [NEW_SYSTEM_DISK] : []),
-		...(moveMode === "target-kept-due" ? [OLD_SYSTEM_DISK] : []),
+		...(oldKept ? [oldKept] : []),
 	]);
 	const baseLock: Record<string, string> = { ...BASE_LOCK };
 	if (moveMode === "source-preparing")
 		baseLock[NEW_SYSTEM_DISK.id] = "Being prepared as the new system disk";
-	if (moveMode === "target-kept-due")
+	if (oldKept)
 		baseLock[OLD_SYSTEM_DISK.id] =
 			`The old system disk: the way back until ${dateOf(keepUntil)}`;
 	let move: SystemMoveInfo | null =
@@ -432,7 +451,7 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 					broken: false,
 					method: null,
 				}
-			: moveMode === "target-kept-due"
+			: oldKept
 				? {
 						role: "target",
 						state: "kept",
@@ -661,11 +680,18 @@ export function createMockDriveHost(opts: MockDriveHostOptions): MockDriveHost {
 				await new Promise((resolve) =>
 					setTimeout(resolve, opts.eraseStepMs ?? 400),
 				);
-				if (ctx?.signal?.aborted)
+				if (ctx?.signal?.aborted) {
+					// Like the real one: the first step has removed the partition table; the disk stays the old system disk and can be
+					// erased again (the record says an erase was started).
+					d.table = null;
+					d.tableId = null;
+					d.partitions = [];
+					refresh(d);
 					throw new NeoError(
 						"CONFLICT",
 						"The erase was stopped. Run it again.",
 					);
+				}
 				report("Erasing", Math.floor((d.sizeBytes * i) / 4));
 			}
 			d.table = null;

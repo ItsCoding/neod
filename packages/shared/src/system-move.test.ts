@@ -113,6 +113,23 @@ describe("SystemMoveRecord", () => {
 			SystemMoveRecord.safeParse({ ...record, method: "magic" }).success,
 		).toBe(false);
 	});
+
+	it("takes the note that an erase was started (what makes a wiped disk known again), and nothing odd in it", () => {
+		const record = {
+			...JSON.parse(BASH_RECORD),
+			role: "target",
+			state: "kept",
+			eraseStartedAt: 1767000000000,
+			eraseDriveId: "wwn-0x5000000000000001",
+		};
+		expect(SystemMoveRecord.safeParse(record).success).toBe(true);
+		expect(
+			SystemMoveRecord.safeParse({ ...record, eraseDriveId: 'a"b' }).success,
+		).toBe(false);
+		expect(
+			SystemMoveRecord.safeParse({ ...record, eraseStartedAt: -1 }).success,
+		).toBe(false);
+	});
 });
 
 describe("EraseMethod", () => {

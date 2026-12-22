@@ -21,6 +21,7 @@ import {
 	createSystemMoveEraseModule,
 	type EraseDeps,
 	type ExecCall,
+	failureOf,
 	oldDiskEntries,
 	parseHdparm,
 	parseNvmeIdCtrl,
@@ -32,6 +33,7 @@ import {
 const T0 = Date.UTC(2026, 12 - 1, 21, 12);
 const DAY = 24 * 60 * 60 * 1000;
 const MIB = 2 ** 20;
+const HOURS = 60 * 60 * 1000;
 
 const drive = (over: Partial<Drive> = {}): Drive => ({
 	id: "old-id",
@@ -173,7 +175,7 @@ function rig(
 		exec?: (
 			call: ExecCall,
 			calls: ExecCall[],
-		) => { code: number | null; stdout?: string } | undefined;
+		) => { code: number | null; stdout?: string; stderr?: string } | undefined;
 		missing?: string[];
 		now?: number;
 	} = {},
@@ -207,7 +209,11 @@ function rig(
 			calls.push(call);
 			events.push(`${call.file.split("/").pop()} ${call.args.join(" ")}`);
 			const scripted = opts.exec?.(call, calls);
-			return { code: scripted?.code ?? 0, stdout: scripted?.stdout ?? "" };
+			return {
+				code: scripted?.code ?? 0,
+				stdout: scripted?.stdout ?? "",
+				...(scripted?.stderr === undefined ? {} : { stderr: scripted.stderr }),
+			};
 		},
 		exists: async (path) => !(opts.missing ?? []).includes(path),
 		readDrives: async () => ({
@@ -216,8 +222,11 @@ function rig(
 		}),
 		readRecord: async () => ({ record: state.record, broken: state.broken }),
 		writeRecord: async (record) => {
+			const first =
+				record.eraseStartedAt !== undefined &&
+				state.record?.eraseStartedAt === undefined;
 			events.push(
-				`record ${record.state}${record.ataPasswordSet ? " +password" : ""}${record.method ? ` ${record.method}` : ""}`,
+				`record ${record.state}${first ? " started" : ""}${record.ataPasswordSet ? " +password" : ""}${record.method ? ` ${record.method}` : ""}`,
 			);
 			records.push(record);
 			state.record = record;
@@ -239,6 +248,16 @@ const erase = (r: Rig, args = ARGS) =>
 		signal: new AbortController().signal,
 		progress: (p) => r.progress.push(p as SystemMoveEraseProgress),
 	});
+
+/** The run stopped before the end: the only thing it wrote to the record is the note that the erase was started (never `erased`). */
+const onlyStarted = (r: Rig): void => {
+	expect(r.records.some((rec) => rec.state === "erased")).toBe(false);
+	expect(r.state.record).toMatchObject({
+		state: "kept",
+		eraseStartedAt: T0,
+		eraseDriveId: "old-id",
+	});
+};
 
 const destructive = (r: Rig): string[] =>
 	r.events.filter((e) =>
@@ -396,6 +415,7 @@ describe("NVMe", () => {
 		const out = await erase(r);
 		expect(out).toMatchObject({ ok: true, method: "nvme-format-user" });
 		expect(destructive(r)).toEqual([
+			"record kept started",
 			"nvme format /dev/sda --ses=1 --force",
 			"wipefs -a --force /dev/sda",
 			"record erased nvme-format-user",
@@ -494,6 +514,7 @@ describe("SATA", () => {
 		const out = await erase(r);
 		expect(out).toMatchObject({ method: "ata-secure-erase-enhanced" });
 		expect(destructive(r)).toEqual([
+			"record kept started",
 			"record kept +password",
 			"hdparm --user-master u --security-set-pass neod /dev/sda",
 			"hdparm --user-master u --security-erase-enhanced neod /dev/sda",
@@ -547,7 +568,8 @@ describe("SATA", () => {
 		const r = sata(hdparm({}), (c) => c.args.includes("--security-set-pass"));
 		const out = await erase(r);
 		expect(out.method).toBe("blkdiscard-secure");
-		expect(destructive(r).slice(0, 4)).toEqual([
+		expect(destructive(r).slice(0, 5)).toEqual([
+			"record kept started",
 			"record kept +password",
 			"hdparm --user-master u --security-set-pass neod /dev/sda",
 			"hdparm --user-master u --security-disable neod /dev/sda",
@@ -643,7 +665,7 @@ describe("the discard and the zero fill", () => {
 		expect(bytes).toEqual([4 * MIB, 8 * MIB, 10 * MIB]);
 		expect(out.note).toMatch(/zeros only: remapped blocks may keep old data/);
 		expect(out.note).toMatch(
-			/tried before without success: secure discard of every block, zeroing by the drive/i,
+			/tried before without success: secure discard of every block \(exit 1\); zeroing by the drive/i,
 		);
 	});
 
@@ -661,7 +683,7 @@ describe("the discard and the zero fill", () => {
 		});
 		await expect(erase(r)).rejects.toThrow(/could not be erased by any method/);
 		expect(r.events.some((e) => e.startsWith("wipefs"))).toBe(false);
-		expect(r.records).toEqual([]);
+		onlyStarted(r);
 		expect(r.state.record?.state).toBe("kept");
 	});
 
@@ -677,7 +699,7 @@ describe("the discard and the zero fill", () => {
 		await expect(
 			r.module.ops["system-move.erase-old"](ARGS, { signal: abort.signal }),
 		).rejects.toThrow(/stopped/);
-		expect(r.records).toEqual([]);
+		onlyStarted(r);
 	});
 
 	it("wipefs failing after a good erase asks for a rerun and records nothing", async () => {
@@ -685,7 +707,7 @@ describe("the discard and the zero fill", () => {
 			exec: (c) => (c.file.endsWith("wipefs") ? { code: 1 } : undefined),
 		});
 		await expect(erase(r)).rejects.toThrow(/signatures could not be cleared/);
-		expect(r.records).toEqual([]);
+		onlyStarted(r);
 	});
 });
 
@@ -729,7 +751,7 @@ describe("the name goes to another disk during the run (I1)", () => {
 		// exactly the first chunk ran, before the swap; the second never started
 		expect(r.calls.filter((c) => c.file === "/usr/bin/dd")).toHaveLength(1);
 		expect(r.events.some((e) => e.startsWith("wipefs"))).toBe(false);
-		expect(r.records).toEqual([]);
+		onlyStarted(r);
 	});
 
 	it("between two methods: the next method is not tried on the new name", async () => {
@@ -748,8 +770,8 @@ describe("the name goes to another disk during the run (I1)", () => {
 		expect(r.events.filter((e) => e.startsWith("blkdiscard"))).toEqual([
 			"blkdiscard --secure --force /dev/sda",
 		]);
-		expect(afterSwap(r, 1)).toEqual([]);
-		expect(r.records).toEqual([]);
+		expect(afterSwap(r, 2)).toEqual([]);
+		onlyStarted(r);
 	});
 
 	it("in the middle of an ATA erase: the erase and the password removal do not run, the record keeps the password", async () => {
@@ -765,6 +787,7 @@ describe("the name goes to another disk during the run (I1)", () => {
 		swapWhen(r, swapped);
 		await expect(erase(r)).rejects.toThrow(/not the old system disk any more/);
 		expect(destructive(r)).toEqual([
+			"record kept started",
 			"record kept +password",
 			"hdparm --user-master u --security-set-pass neod /dev/sda",
 		]);
@@ -823,7 +846,7 @@ describe("the name goes to another disk during the run (I1)", () => {
 		swapWhen(r, swapped, other as Partial<Drive>);
 		await expect(erase(r)).rejects.toThrow(why);
 		expect(r.calls.filter((c) => c.file === "/usr/bin/dd")).toHaveLength(1);
-		expect(r.records).toEqual([]);
+		onlyStarted(r);
 	});
 
 	it("a drive list that cannot be read stops the run too", async () => {
@@ -910,17 +933,106 @@ describe("running it again", () => {
 			partitions: [],
 			use: ["old-system"],
 		});
-		const r = rig({ drives: [wiped, newDisk()] });
+		const r = rig({
+			drives: [wiped, newDisk()],
+			record: keptRecord({
+				eraseStartedAt: T0 - HOURS,
+				eraseDriveId: "old-id",
+			}),
+		});
 		const out = await erase(r, { ...ARGS, tableId: "" });
 		expect(out.ok).toBe(true);
 		expect(r.records.at(-1)?.state).toBe("erased");
+		// the note of the first start stays as it was: no second "started" record
+		expect(r.events.filter((e) => e.includes("started"))).toEqual([]);
+		expect(r.records.at(-1)?.eraseStartedAt).toBe(T0 - HOURS);
+	});
+
+	const STARTED = { eraseStartedAt: T0 - HOURS, eraseDriveId: "old-id" };
+	const BLANK = { table: null, tableId: null, partitions: [], use: [] };
+
+	it("after a stopped erase the blank disk is the old disk again (N1): the same erase can run once more", async () => {
+		// the first run started, the zero fill destroyed the table, the owner pressed Stop
+		const first = rig();
+		const abort = new AbortController();
+		let chunks = 0;
+		first.deps.exec = async (call) => {
+			first.calls.push(call);
+			if (call.file === "/usr/bin/dd") {
+				chunks += 1;
+				if (chunks === 1) abort.abort();
+			}
+			return { code: call.file.endsWith("blkdiscard") ? 1 : 0, stdout: "" };
+		};
+		await expect(
+			first.module.ops["system-move.erase-old"](ARGS, { signal: abort.signal }),
+		).rejects.toThrow(/stopped/);
+		const left = first.state.record;
+		expect(left).toMatchObject({ state: "kept", eraseStartedAt: T0 });
+		// the disk now: no table (the page names an empty table id), the record is the one the run left
+		const again = rig({
+			drives: [drive({ ...BLANK }), newDisk()],
+			record: left,
+		});
+		const out = await erase(again, { ...ARGS, tableId: "" });
+		expect(out.ok).toBe(true);
+		expect(again.records.at(-1)?.state).toBe("erased");
+	});
+
+	it.each([
+		["another serial", { serial: "OTHER" }],
+		["another size", { sizeBytes: 11 * MIB }],
+		["another model", { model: "Other SSD" }],
+		["another drive id (WWN)", { id: "wwn-0x5000000000000009" }],
+		["a partition table of its own", { table: "gpt", tableId: "cccc-3" }],
+		["a partition", { partitions: [drive().partitions[0] as never] }],
+		["a use (mounted somewhere)", { use: ["mounted"] }],
+	] as const)(
+		"a blank disk with %s does not qualify as the old disk",
+		async (_name, other) => {
+			const lookalike = drive({ ...BLANK, ...(other as Partial<Drive>) });
+			const r = rig({
+				drives: [lookalike, newDisk()],
+				record: keptRecord(STARTED),
+			});
+			await expect(
+				erase(r, { ...ARGS, driveId: lookalike.id, tableId: "" }),
+			).rejects.toThrow(
+				/not the old system disk|cannot be changed|mounted|in use/i,
+			);
+			expect(r.calls).toEqual([]);
+			expect(r.records).toEqual([]);
+		},
+	);
+
+	it("a blank disk of the same serial is not the old disk when the record does not say an erase was started", async () => {
+		const r = rig({ drives: [drive({ ...BLANK }), newDisk()] });
+		await expect(erase(r, { ...ARGS, tableId: "" })).rejects.toThrow(
+			/not the old system disk/,
+		);
+		expect(r.calls).toEqual([]);
+	});
+
+	it("a blank disk is not accepted for a record that is not the target's kept record", async () => {
+		for (const record of [
+			keptRecord({ ...STARTED, state: "trial", keepUntil: null }),
+			keptRecord({ ...STARTED, state: "erased" }),
+		]) {
+			const r = rig({ drives: [drive({ ...BLANK }), newDisk()], record });
+			await expect(erase(r, { ...ARGS, tableId: "" })).rejects.toThrow();
+			expect(r.calls).toEqual([]);
+		}
 	});
 
 	it("a disk without a table is not accepted when the caller names a table id", async () => {
 		const wiped = drive({ table: null, tableId: null, partitions: [] });
-		await expect(erase(rig({ drives: [wiped, newDisk()] }))).rejects.toThrow(
-			/not the old system disk/,
-		);
+		const record = keptRecord({
+			eraseStartedAt: T0 - HOURS,
+			eraseDriveId: "old-id",
+		});
+		await expect(
+			erase(rig({ drives: [wiped, newDisk()], record })),
+		).rejects.toThrow(/not the old system disk/);
 	});
 
 	it("a disk without a table whose serial is another one is refused", async () => {
@@ -1178,5 +1290,318 @@ describe("the record file", () => {
 			many,
 		);
 		expect(ran).toBe(4);
+	});
+});
+
+describe("fix round 2: sanitize, the pinned identity, the program's own words", () => {
+	const nvmeDrive = () => drive({ bus: "nvme", path: "/dev/sda" });
+	const sanitizeRig = (
+		log: (poll: number) => {
+			code: number | null;
+			stdout?: string;
+			stderr?: string;
+		},
+		signal?: () => void,
+	) => {
+		let polls = 0;
+		return {
+			polls: () => polls,
+			rig: rig({
+				drives: [nvmeDrive(), newDisk()],
+				exec: (call) => {
+					if (call.args[0] === "id-ctrl")
+						return { code: 0, stdout: NVME_IDCTRL(0, 0, 0x2) };
+					if (call.args[0] === "sanitize-log") {
+						polls += 1;
+						signal?.();
+						return log(polls);
+					}
+					return undefined;
+				},
+			}),
+		};
+	};
+
+	it("a sanitize that ended with SSTAT 4 (completed with deallocation) is a success: no other method runs (M2)", async () => {
+		const s = sanitizeRig((n) => ({
+			code: 0,
+			stdout: JSON.stringify({ sstat: n < 2 ? 2 : 4 }),
+		}));
+		const out = await erase(s.rig);
+		expect(out.method).toBe("nvme-sanitize");
+		expect(s.polls()).toBe(2);
+		expect(s.rig.events.some((e) => /^(blkdiscard|dd )/.test(e))).toBe(false);
+		expect(s.rig.records.at(-1)).toMatchObject({
+			state: "erased",
+			method: "nvme-sanitize",
+		});
+	});
+
+	it("sanitizeState reads status 4 (also as a field with a status) as done", () => {
+		expect(sanitizeState('{"sstat":4}')).toBe("done");
+		expect(sanitizeState('{"sstat":260}')).toBe("done");
+		expect(sanitizeState('{"sstat":{"status":4}}')).toBe("done");
+		expect(sanitizeState('{"sstat":5}')).toBeNull();
+	});
+
+	it("the stop signal ends the sanitize poll: no more log reads, no next method (M-b)", async () => {
+		const abort = new AbortController();
+		const s = sanitizeRig(
+			() => ({ code: 0, stdout: JSON.stringify({ sstat: 2 }) }),
+			() => {
+				if (s.polls() === 2) abort.abort();
+			},
+		);
+		await expect(
+			s.rig.module.ops["system-move.erase-old"](ARGS, {
+				signal: abort.signal,
+			}),
+		).rejects.toThrow(/stopped.*still be sanitizing/);
+		expect(s.polls()).toBe(2);
+		expect(s.rig.events.some((e) => /^(blkdiscard|dd |wipefs)/.test(e))).toBe(
+			false,
+		);
+		expect(s.rig.records.some((rec) => rec.state === "erased")).toBe(false);
+	});
+
+	// reads: check, the check again before the first destructive call, then one per program
+	const swapAfterReads = (r: Rig, reads: number, other: Partial<Drive>) => {
+		let n = 0;
+		r.deps.readDrives = async () => {
+			n += 1;
+			return {
+				list: {
+					drives: [drive(n > reads ? other : {}), newDisk()],
+					at: T0,
+				},
+				facts: FACTS,
+			};
+		};
+	};
+	const noDiskProgram = (r: Rig) =>
+		r.events.some((e) =>
+			/^(nvme format|nvme sanitize|blkdiscard|dd |wipefs)/.test(e),
+		);
+
+	it("the same serial on a disk with another drive id (WWN) is not the disk (M-a)", async () => {
+		const r = rig({
+			exec: (c) => (c.file.endsWith("hdparm") ? { code: 1 } : undefined),
+		});
+		swapAfterReads(r, 2, { id: "wwn-0x5000000000000009" });
+		await expect(erase(r)).rejects.toThrow(/its identity is another one/);
+		expect(noDiskProgram(r)).toBe(false);
+	});
+
+	it("before the first destructive program another partition table stops the run (M-a)", async () => {
+		const r = rig();
+		swapAfterReads(r, 2, { tableId: "cccc-3" });
+		await expect(erase(r)).rejects.toThrow(
+			/its partition table is another one/,
+		);
+		expect(noDiskProgram(r)).toBe(false);
+	});
+
+	it("after the first destructive program the missing table is expected: the zero fill runs to the end (M-a)", async () => {
+		const r = rig({
+			exec: (c) => (c.file.endsWith("blkdiscard") ? { code: 1 } : undefined),
+		});
+		let after = false;
+		const base = r.deps.exec;
+		r.deps.exec = async (c) => {
+			if (c.file === "/usr/bin/dd") after = true;
+			return base(c);
+		};
+		r.deps.readDrives = async () => ({
+			list: {
+				drives: [
+					after
+						? drive({ table: null, tableId: null, partitions: [] })
+						: drive(),
+					newDisk(),
+				],
+				at: T0,
+			},
+			facts: FACTS,
+		});
+		const out = await erase(r);
+		expect(out.method).toBe("zero-fill");
+		expect(r.calls.filter((c) => c.file === "/usr/bin/dd")).toHaveLength(3);
+	});
+
+	it("a disk swapped part-way through the zero fill says how far the zeros had come (M-g)", async () => {
+		const r = rig({
+			exec: (c) => (c.file.endsWith("blkdiscard") ? { code: 1 } : undefined),
+		});
+		let dd = 0;
+		const base = r.deps.exec;
+		r.deps.exec = async (c) => {
+			if (c.file === "/usr/bin/dd") dd += 1;
+			return base(c);
+		};
+		r.deps.readDrives = async () => ({
+			list: {
+				drives: [drive(dd >= 1 ? { serial: "BACKUPDISK0001" } : {}), newDisk()],
+				at: T0,
+			},
+			facts: FACTS,
+		});
+		await expect(erase(r)).rejects.toThrow(
+			/of zeros had been written to the old disk before/,
+		);
+	});
+
+	it("a stop during the zero fill says how far it was (M-g)", async () => {
+		const abort = new AbortController();
+		const r = rig({
+			exec: (c) => {
+				if (c.file.endsWith("blkdiscard")) return { code: 1 };
+				if (c.file === "/usr/bin/dd") abort.abort();
+				return undefined;
+			},
+		});
+		await expect(
+			r.module.ops["system-move.erase-old"](ARGS, { signal: abort.signal }),
+		).rejects.toThrow(/stopped after .* GiB of zeros/);
+	});
+
+	it("every program that works on the disk is preceded by a read of the drive list (M-g)", async () => {
+		// a SATA disk with hdparm (set-pass, erase, disable, -I after a failure), then the discards and the zero fill; and an NVMe one
+		for (const bus of ["sata", "nvme"] as const) {
+			const events: string[] = [];
+			const r = rig({
+				drives: [drive({ bus }), newDisk()],
+				exec: (c) => {
+					if (c.args[0] === "id-ctrl")
+						return { code: 0, stdout: NVME_IDCTRL(0x6, 0x4, 0x2) };
+					if (c.file.endsWith("hdparm") && c.args[0] === "-I")
+						return { code: 0, stdout: hdparm({}) };
+					// everything fails except the zero fill, so that every method is tried
+					return c.file === "/usr/bin/dd" ||
+						c.file.endsWith("wipefs") ||
+						c.file.endsWith("efibootmgr")
+						? undefined
+						: { code: 1 };
+				},
+			});
+			const reads = r.deps.readDrives;
+			r.deps.readDrives = async () => {
+				events.push("read");
+				return reads();
+			};
+			const exec = r.deps.exec;
+			r.deps.exec = async (c) => {
+				events.push(`${c.file.split("/").pop()} ${c.args[0] ?? ""}`);
+				return exec(c);
+			};
+			await erase(r);
+			const planReads = new Set(["nvme id-ctrl", "hdparm -I"]);
+			let planDone = false;
+			events.forEach((e, i) => {
+				if (e === "read" || /^(tee|sync|mv|efibootmgr)/.test(e)) return;
+				// the plan's two reads come before the first destructive call and are not guarded
+				if (!planDone && planReads.has(e)) {
+					planDone = true;
+					return;
+				}
+				expect(events[i - 1], `${bus}: ${e}`).toBe("read");
+			});
+		}
+	});
+
+	describe("what a failed program said reaches the job (M12)", () => {
+		const failing = (stderr: string, stdout = "") =>
+			rig({
+				exec: (c) =>
+					c.file.endsWith("blkdiscard")
+						? { code: 1, stdout, stderr }
+						: undefined,
+			});
+
+		it("success after failures: the note names each failed method with exit code and last line", async () => {
+			const r = failing(
+				"blkdiscard: /dev/sda: BLKSECDISCARD ioctl failed: Operation not supported\n",
+			);
+			const out = await erase(r);
+			expect(out.method).toBe("zero-fill");
+			expect(out.note).toContain(
+				"exit 1: blkdiscard: /dev/sda: BLKSECDISCARD ioctl failed: Operation not supported",
+			);
+		});
+
+		it("every method failed: the error carries the lines and says the erase can be run again", async () => {
+			const r = rig({
+				exec: (c) =>
+					c.file.endsWith("blkdiscard") || c.file === "/usr/bin/dd"
+						? { code: 1, stderr: `${c.file.split("/").pop()}: no luck\n` }
+						: undefined,
+			});
+			await expect(erase(r)).rejects.toThrow(
+				/blkdiscard: no luck.*dd: no luck.*run again from the page/s,
+			);
+		});
+
+		it("wipefs failing says why", async () => {
+			const r = rig({
+				exec: (c) =>
+					c.file.endsWith("wipefs")
+						? {
+								code: 1,
+								stderr:
+									"wipefs: error: /dev/sda: probing initialization failed\n",
+							}
+						: undefined,
+			});
+			await expect(erase(r)).rejects.toThrow(
+				/signatures could not be cleared \(exit 1: wipefs: error: .*probing initialization failed\)/,
+			);
+		});
+
+		it("a secret in the output, and the temporary ATA word, are not shown", async () => {
+			const r = failing(
+				"failed to use token=abcd1234efgh5678 for neod\npassword=hunter2hunter2 neod /dev/sda\n",
+			);
+			const out = await erase(r);
+			expect(out.note).not.toContain("hunter2");
+			expect(out.note).not.toContain("abcd1234");
+			expect(out.note).not.toMatch(/\bneod\b(?! old disk)/);
+			expect(out.note).toContain("[redacted]");
+		});
+
+		it("only the last line, cut to one short line; control characters go", async () => {
+			const r = failing(`first line\n\n${"x".repeat(300)}\u0007bell\n`);
+			const out = await erase(r);
+			expect(out.note).not.toContain("first line");
+			expect(out.note).not.toContain("\u0007");
+			expect(out.note.length).toBeLessThanOrEqual(400);
+		});
+
+		it("the output of stdout is used when the program printed nothing on stderr", async () => {
+			const r = failing("", "hdparm: device busy\n");
+			const out = await erase(r);
+			expect(out.note).toContain("exit 1: hdparm: device busy");
+		});
+
+		it("failureOf: exit code alone, no exit code, redaction", () => {
+			expect(failureOf({ code: 2, stdout: "" })).toBe("exit 2");
+			expect(failureOf({ code: null, stdout: "" })).toBe("no exit code");
+			expect(failureOf({ code: 1, stdout: "", stderr: "bad\n" })).toBe(
+				"exit 1: bad",
+			);
+		});
+	});
+
+	it("the record keeps the new fields in its text, and reads them back", () => {
+		const text = recordText(
+			keptRecord({
+				eraseStartedAt: T0,
+				eraseDriveId: "old-id",
+				ataPasswordSet: "neod",
+			}),
+		);
+		expect(text).toContain(`"eraseStartedAt": ${T0},`);
+		expect(text).toContain('"eraseDriveId": "old-id",');
+		const parsed = SystemMoveRecord.safeParse(JSON.parse(text));
+		expect(parsed.success).toBe(true);
+		expect(parsed.success && parsed.data.eraseDriveId).toBe("old-id");
 	});
 });

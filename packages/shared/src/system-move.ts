@@ -64,6 +64,14 @@ export const SystemMoveRecord = z
 		keepUntil: Ms.nullable(),
 		source: SystemMoveIdentity,
 		target: SystemMoveIdentity,
+		/**
+		 * Written by neod right before the first destructive call of an erase of the old disk (and kept): the erase was started. After a
+		 * stopped or failed erase the disk has no partition table any more, and this is what lets neod know it again (together with its
+		 * serial, size, model and `eraseDriveId`) so that the erase can be repeated. A disk that was never erased has neither.
+		 */
+		eraseStartedAt: Ms.optional(),
+		/** The `id` of the old disk as `disk.drives` named it when the erase started (carries the WWN when the disk has one). */
+		eraseDriveId: Value(128).optional(),
 		/** Written by neod when the old disk was erased (`erased` is written last). */
 		erasedAt: Ms.optional(),
 		method: EraseMethod.optional(),

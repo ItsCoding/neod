@@ -185,6 +185,31 @@ describe("the cards", () => {
 		).toEqual([]);
 	});
 
+	it("after a stopped erase the disk has no table: it is still the old system disk, the button is there and names an empty table id (N1)", async () => {
+		const blank: Drive = { ...OLD, table: null, tableId: null, partitions: [] };
+		const root = await open([NEW, blank], move());
+		const card = cardOf(root, /Mock M.2 SSD/);
+		expect(within(card).getByText("Old system disk")).toBeTruthy();
+		expect(within(card).queryByRole("button", { name: /^Format/ })).toBeNull();
+		const user = userEvent.setup();
+		await user.click(
+			within(card).getByRole("button", {
+				name: "Erase the old system disk sdd",
+			}),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: /Erase the old system disk/,
+		});
+		await within(dialog).findByRole("list", {
+			name: "Methods that will be tried",
+		});
+		expect(api.disk.systemMove.plan.query).toHaveBeenCalledWith({
+			driveId: "old-ssd",
+			serial: "NEOSSD000001",
+			tableId: "",
+		});
+	});
+
 	it("no erase button while the way back lasts, or when the record names another disk", async () => {
 		const root = await open([NEW, OLD], move({ canErase: false }));
 		expect(

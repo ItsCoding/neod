@@ -16,6 +16,7 @@ import {
 	type SystemMoveIdentity,
 	type SystemMoveRecord,
 } from "@neo/shared";
+import { redact } from "../jobs/redact.js";
 import { type DriveFacts, eligibility } from "./drive-eligibility.js";
 import {
 	analyse,
@@ -28,6 +29,7 @@ import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpContext, OpsModule } from "./ops.js";
 import { SYSTEM_MOVE_RECORD } from "./paths.js";
 import {
+	isEraseInterrupted,
 	type MoveRecordRead,
 	matchesIdentity,
 	moveDate,
@@ -95,10 +97,17 @@ export interface ExecCall {
 	stdin?: string;
 }
 
+/** What a program answered: the exit code, its standard output (always) and the end of its standard error (when it printed any). */
+export interface ExecResult {
+	code: number | null;
+	stdout: string;
+	stderr?: string;
+}
+
 export interface EraseDeps {
 	bins: EraseBins;
 	/** Runs a program outside the helper's sandbox (it has no device nodes) and waits. */
-	exec: (call: ExecCall) => Promise<{ code: number | null; stdout: string }>;
+	exec: (call: ExecCall) => Promise<ExecResult>;
 	/** The drives and the facts of the rule, read fresh as root. */
 	readDrives: () => Promise<{ list: DriveList; facts: DriveFacts }>;
 	/** Whether a program is installed (nvme-cli and hdparm are optional parts). */
@@ -184,7 +193,11 @@ export function parseNvmeIdCtrl(text: string): NvmeCaps | null {
 	};
 }
 
-/** `sstat` of `nvme sanitize-log -o json`: its low three bits say how the sanitize ended (1 done, 2 running, 3 failed). */
+/**
+ * `sstat` of `nvme sanitize-log -o json`: its low three bits say how the sanitize ended (1 completed, 2 running, 3 failed, 4 completed
+ * with deallocation of the media: also a success, many SSDs end this way). A sanitize that succeeded must never read as a failure, or
+ * the next methods would write over an erased SSD for hours.
+ */
 export function sanitizeState(
 	text: string,
 ): "done" | "running" | "failed" | null {
@@ -204,7 +217,7 @@ export function sanitizeState(
 				: Number.NaN;
 	if (!Number.isInteger(sstat)) return null;
 	const status = sstat & 7;
-	return status === 1
+	return status === 1 || status === 4
 		? "done"
 		: status === 2
 			? "running"
@@ -250,6 +263,28 @@ const sentence = (text: string): string =>
 export const planText = (plan: Pick<Plan, "notes">): string =>
 	plan.notes.map(sentence).join(" ").slice(0, 400);
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+const CONTROL = /[\u0000-\u001f\u007f]/g;
+
+/**
+ * What a failed program said, for the job: `exit 1: <last line of its error output>`, one line, at most 110 characters. The line goes
+ * through the secret redaction and the temporary ATA password is taken out of it (the word is fixed and not secret, but it is
+ * never shown). Only the LAST line: the beginning of such output is usage text and device names.
+ */
+export function failureOf(out: ExecResult): string {
+	const lastLine = (text: string | undefined): string =>
+		(text ?? "")
+			.split(/\r?\n/)
+			.map((l) => l.replace(CONTROL, " ").trim())
+			.filter((l) => l !== "")
+			.pop() ?? "";
+	const line = redact(lastLine(out.stderr) || lastLine(out.stdout))
+		.replace(/\bneod\b/gi, "[redacted]")
+		.slice(0, 90);
+	const code = out.code === null ? "no exit code" : `exit ${out.code}`;
+	return line === "" ? code : `${code}: ${line}`;
+}
+
 // ---- the module -----------------------------------------------------------------------------------------------------------------
 
 interface Found {
@@ -257,6 +292,11 @@ interface Found {
 	drive: Drive;
 	list: DriveList;
 	facts: DriveFacts;
+	/**
+	 * The partition table of the disk may be gone already: a repeated run on a disk that was erased before, or a run that has started
+	 * its first destructive program. `pin` then no longer asks for the table id (it would never match again).
+	 */
+	wiping: boolean;
 }
 
 export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
@@ -306,13 +346,15 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			drive.serial === id.serial &&
 			args.serial === id.serial;
 		const tableOk = matchesIdentity(drive, id) && args.tableId === id.tableId;
-		// A run that was cut after `wipefs`: no table any more. The record still says `kept`, the serial is the same and nothing is on
-		// the disk; the caller names an empty table id.
+		// A run that was stopped or cut after it destroyed the table: no table any more. It counts as the old disk only by the strict rule
+		// of `isEraseInterrupted` (the record says an erase was started, same serial, size, model and drive id, no table, no partitions,
+		// no use of any kind); a blank disk that merely looks similar does not. The caller names an empty table id.
 		const tableGone =
-			(drive.tableId ?? "") === "" &&
-			drive.table === null &&
-			drive.partitions.length === 0 &&
-			args.tableId === "";
+			args.tableId === "" &&
+			isEraseInterrupted(record, {
+				...drive,
+				use: drive.use.filter((u) => u !== "old-system"),
+			});
 		if (!serialOk || !(tableOk || tableGone))
 			throw new NeoError(
 				"CONFLICT",
@@ -352,14 +394,26 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 				"CONFLICT",
 				verdict.lockedReason ?? "This drive cannot be changed",
 			);
-		return { record, drive, list, facts };
+		return { record, drive, list, facts, wiping: !tableOk && tableGone };
 	}
 
+	/** Why the first program of the method that is being tried failed (exit code and the last line it printed); empty while none did. */
+	let firstFailure = "";
+
+	/**
+	 * PRIVATE to this module's reads and the record: a program that does NOT touch the old disk (the plan's reads, `efibootmgr`).
+	 * Everything that works on the disk goes through `runOn`, which asks for the disk first. A test lists the calls.
+	 */
 	async function run(
 		call: Omit<ExecCall, "capture">,
 		capture = false,
-	): Promise<{ code: number | null; stdout: string }> {
-		return deps.exec({ ...call, ...(capture ? { capture: true } : {}) });
+	): Promise<ExecResult> {
+		const out = await deps.exec({
+			...call,
+			...(capture ? { capture: true } : {}),
+		});
+		if (out.code !== 0 && firstFailure === "") firstFailure = failureOf(out);
+		return out;
 	}
 
 	/**
@@ -394,6 +448,16 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			throw gone("its size is another one");
 		if (d.model !== found.drive.model || d.bus !== found.drive.bus)
 			throw gone("its model is another one");
+		// The id carries the WWN: a USB bridge that reports one invented serial for every disk of a model is told apart by it.
+		if (d.id !== found.drive.id) throw gone("its identity is another one");
+		// While the disk still has the table it had when it was checked, that table must still be there: the first destructive
+		// program removes it, after that (`wiping`) its absence is expected and the other facts decide.
+		if (
+			!found.wiping &&
+			(found.drive.tableId ?? "") !== "" &&
+			(d.tableId ?? "") !== found.drive.tableId
+		)
+			throw gone("its partition table is another one");
 		if (
 			now.facts.systemDisks.includes(d.path) ||
 			d.use.includes("system") ||
@@ -402,13 +466,18 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			throw gone("it is in use now");
 	}
 
-	/** A program that works on the disk: the disk is checked right before it runs. */
+	/**
+	 * A program that works on the disk: the disk is checked right before it runs. `destroys`: the program may remove the partition
+	 * table (every erase method and `wipefs`; not the ATA set-password or a read), so later checks no longer ask for it.
+	 */
 	async function runOn(
 		found: Found,
 		call: Omit<ExecCall, "capture">,
 		capture = false,
-	): Promise<{ code: number | null; stdout: string }> {
+		destroys = false,
+	): Promise<ExecResult> {
 		await pin(found);
+		if (destroys) found.wiping = true;
 		return run(call, capture);
 	}
 
@@ -501,27 +570,47 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 	async function nvmeFormat(found: Found, ses: 1 | 2): Promise<boolean> {
 		const path = found.drive.path;
-		const out = await runOn(found, {
-			file: deps.bins.nvme,
-			args: ["format", path, `--ses=${ses}`, "--force"],
-			timeoutMs: 2 * HOUR,
-			label: "nvme format",
-		});
+		const out = await runOn(
+			found,
+			{
+				file: deps.bins.nvme,
+				args: ["format", path, `--ses=${ses}`, "--force"],
+				timeoutMs: 2 * HOUR,
+				label: "nvme format",
+			},
+			false,
+			true,
+		);
 		return out.code === 0;
 	}
 
-	async function nvmeSanitize(found: Found, sanact: number): Promise<boolean> {
+	async function nvmeSanitize(
+		found: Found,
+		sanact: number,
+		signal: AbortSignal | undefined,
+	): Promise<boolean> {
 		const path = found.drive.path;
-		const start = await runOn(found, {
-			file: deps.bins.nvme,
-			args: ["sanitize", path, `--sanact=${sanact}`, "--force"],
-			timeoutMs: 10 * 60_000,
-			label: "nvme sanitize",
-		});
+		const start = await runOn(
+			found,
+			{
+				file: deps.bins.nvme,
+				args: ["sanitize", path, `--sanact=${sanact}`, "--force"],
+				timeoutMs: 10 * 60_000,
+				label: "nvme sanitize",
+			},
+			false,
+			true,
+		);
 		if (start.code !== 0) return false;
 		const began = deps.now();
 		let unreadable = 0;
 		while (deps.now() - began < deps.sanitizeMaxMs) {
+			// The owner's Stop is honoured between two polls; the drive goes on sanitizing by itself, which is said.
+			if (signal?.aborted)
+				throw new NeoError(
+					"CONFLICT",
+					"The erase was stopped. The drive may still be sanitizing on its own; run it again when that is over.",
+				);
 			// The name may have gone to another drive during the hours of a sanitize: its log would say nothing about ours.
 			const log = await runOn(
 				found,
@@ -552,8 +641,18 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		passwordSet: boolean,
 	): Promise<boolean> {
 		const path = found.drive.path;
-		const hd = (args: string[], label: string, timeoutMs: number) =>
-			runOn(found, { file: deps.bins.hdparm, args, timeoutMs, label });
+		const hd = (
+			args: string[],
+			label: string,
+			timeoutMs: number,
+			destroys = false,
+		) =>
+			runOn(
+				found,
+				{ file: deps.bins.hdparm, args, timeoutMs, label },
+				false,
+				destroys,
+			);
 		if (!passwordSet) {
 			// Before the set: a cut right after it leaves the word in the record, and the next run can use it or take it off.
 			await deps.writeRecord({ ...found.record, ataPasswordSet: ATA_PASSWORD });
@@ -577,6 +676,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			],
 			"hdparm security-erase",
 			12 * HOUR,
+			true,
 		);
 		if (erase.code === 0) return true;
 		await forgetPassword(found);
@@ -625,14 +725,22 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		found: Found,
 		mode: "--secure" | "-z",
 	): Promise<boolean> {
-		const out = await runOn(found, {
-			file: deps.bins.blkdiscard,
-			args: [mode, "--force", found.drive.path],
-			timeoutMs: 8 * HOUR,
-			label: "blkdiscard",
-		});
+		const out = await runOn(
+			found,
+			{
+				file: deps.bins.blkdiscard,
+				args: [mode, "--force", found.drive.path],
+				timeoutMs: 8 * HOUR,
+				label: "blkdiscard",
+			},
+			false,
+			true,
+		);
 		return out.code === 0;
 	}
+
+	const gibText = (bytes: number): string =>
+		`${Math.round((bytes / GIB) * 10) / 10} GiB`;
 
 	/** Zeros over the whole disk, one chunk per unit, so that the byte count is exact and the owner sees how far it is. */
 	async function zeroFill(
@@ -645,25 +753,44 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		let done = 0;
 		while (done < size) {
 			if (signal?.aborted)
-				throw new NeoError("CONFLICT", "The erase was stopped. Run it again.");
+				throw new NeoError(
+					"CONFLICT",
+					`The erase was stopped after ${gibText(done)} of zeros. Run it again.`,
+				);
 			const count = Math.min(deps.chunkBytes, size - done);
 			// Every chunk is its own program, so the disk is asked for again before each one (see `pin`).
-			const out = await runOn(found, {
-				file: deps.bins.dd,
-				args: [
-					"if=/dev/zero",
-					`of=${path}`,
-					"bs=1M",
-					"oflag=direct,seek_bytes",
-					"iflag=count_bytes",
-					"conv=fsync",
-					"status=none",
-					`seek=${done}`,
-					`count=${count}`,
-				],
-				timeoutMs: 2 * HOUR,
-				label: "dd",
-			});
+			let out: ExecResult;
+			try {
+				out = await runOn(
+					found,
+					{
+						file: deps.bins.dd,
+						args: [
+							"if=/dev/zero",
+							`of=${path}`,
+							"bs=1M",
+							"oflag=direct,seek_bytes",
+							"iflag=count_bytes",
+							"conv=fsync",
+							"status=none",
+							`seek=${done}`,
+							`count=${count}`,
+						],
+						timeoutMs: 2 * HOUR,
+						label: "dd",
+					},
+					false,
+					true,
+				);
+			} catch (e) {
+				// The disk was swapped (or went away) part-way: say how far the zeros had come on the disk that was checked.
+				if (e instanceof NeoError && done > 0)
+					throw new NeoError(
+						e.code,
+						`${e.message} ${gibText(done)} of zeros had been written to the old disk before.`,
+					);
+				throw e;
+			}
 			// dd writes exactly `count` bytes or fails: a short write or a full device is a non-zero exit.
 			if (out.code !== 0) return false;
 			done += count;
@@ -743,6 +870,22 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 							"The drive changed while neod was getting ready. Look at it again.",
 						);
 
+					// Right before the first destructive call, and kept: the move record says an erase was started on this disk. The erase
+					// removes the partition table, and from then on this note (with serial, size, model and drive id) is what lets neod
+					// know the disk again, so that a stopped or failed erase can be repeated from the page.
+					if (
+						found.record.eraseStartedAt === undefined ||
+						found.record.eraseDriveId !== found.drive.id
+					) {
+						const started: SystemMoveRecord = {
+							...found.record,
+							eraseStartedAt: found.record.eraseStartedAt ?? deps.now(),
+							eraseDriveId: found.drive.id,
+						};
+						await deps.writeRecord(started);
+						found.record = started;
+					}
+
 					let used: EraseMethod | null = null;
 					for (const c of p.candidates) {
 						if (ctx?.signal.aborted)
@@ -751,6 +894,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 								"The erase was stopped. Run it again.",
 							);
 						report(`Trying: ${ERASE_METHOD_TEXT[c.method]}`);
+						firstFailure = "";
 						let ok = false;
 						switch (c.method) {
 							case "nvme-format-user":
@@ -758,7 +902,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 								ok = await nvmeFormat(found, c.ses);
 								break;
 							case "nvme-sanitize":
-								ok = await nvmeSanitize(found, c.sanact);
+								ok = await nvmeSanitize(found, c.sanact, ctx?.signal);
 								break;
 							case "ata-secure-erase":
 							case "ata-secure-erase-enhanced":
@@ -787,25 +931,36 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 							used = c.method;
 							break;
 						}
-						failed.push(ERASE_METHOD_TEXT[c.method]);
+						// What the program said (exit code and its last line, redacted) goes to the job: the first real run must be readable.
+						const why = firstFailure === "" ? "" : ` (${firstFailure})`;
+						failed.push(`${ERASE_METHOD_TEXT[c.method]}${why}`);
 					}
 					if (used === null)
 						throw new NeoError(
 							"UNAVAILABLE",
-							"The old system disk could not be erased by any method. Nothing was recorded; run it again.",
+							`The old system disk could not be erased by any method: ${failed.join("; ")}. The erase can be run again from the page.`.slice(
+								0,
+								900,
+							),
 						);
 
 					report("Clearing the signatures", size);
-					const wipe = await runOn(found, {
-						file: deps.bins.wipefs,
-						args: ["-a", "--force", found.drive.path],
-						timeoutMs: 120_000,
-						label: "wipefs",
-					});
+					firstFailure = "";
+					const wipe = await runOn(
+						found,
+						{
+							file: deps.bins.wipefs,
+							args: ["-a", "--force", found.drive.path],
+							timeoutMs: 120_000,
+							label: "wipefs",
+						},
+						false,
+						true,
+					);
 					if (wipe.code !== 0)
 						throw new NeoError(
 							"UNAVAILABLE",
-							"The disk was erased but its signatures could not be cleared. Run it again.",
+							`The disk was erased but its signatures could not be cleared${firstFailure === "" ? "" : ` (${firstFailure})`}. Run it again.`,
 						);
 					const entryProblem = await deleteOldEntries();
 
@@ -821,7 +976,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 					const notes = [...p.notes];
 					if (failed.length > 0)
-						notes.push(`tried before without success: ${failed.join(", ")}`);
+						notes.push(`tried before without success: ${failed.join("; ")}`);
 					if (entryProblem) notes.push(entryProblem);
 					return {
 						ok: true,
@@ -843,6 +998,17 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 export function recordText(record: SystemMoveRecord): string {
 	const ident = (i: SystemMoveIdentity): string =>
 		`{ "path": ${JSON.stringify(i.path)}, "serial": ${JSON.stringify(i.serial)}, "model": ${JSON.stringify(i.model)}, "tableId": ${JSON.stringify(i.tableId)}, "sizeBytes": ${i.sizeBytes}, "partUuids": [${i.partUuids.map((u) => JSON.stringify(u)).join(", ")}] }`;
+	const extra: string[] = [];
+	if (record.eraseStartedAt !== undefined)
+		extra.push(`  "eraseStartedAt": ${record.eraseStartedAt}`);
+	if (record.eraseDriveId !== undefined)
+		extra.push(`  "eraseDriveId": ${JSON.stringify(record.eraseDriveId)}`);
+	if (record.erasedAt !== undefined)
+		extra.push(`  "erasedAt": ${record.erasedAt}`);
+	if (record.method !== undefined)
+		extra.push(`  "method": ${JSON.stringify(record.method)}`);
+	if (record.ataPasswordSet !== undefined)
+		extra.push(`  "ataPasswordSet": ${JSON.stringify(record.ataPasswordSet)}`);
 	const lines = [
 		"{",
 		`  "version": 1,`,
@@ -854,21 +1020,8 @@ export function recordText(record: SystemMoveRecord): string {
 		`  "finishedAt": ${record.finishedAt ?? "null"},`,
 		`  "keepUntil": ${record.keepUntil ?? "null"},`,
 		`  "source": ${ident(record.source)},`,
-		`  "target": ${ident(record.target)}${
-			record.erasedAt !== undefined ||
-			record.method !== undefined ||
-			record.ataPasswordSet !== undefined
-				? ","
-				: ""
-		}`,
+		`  "target": ${ident(record.target)}${extra.length > 0 ? "," : ""}`,
 	];
-	const extra: string[] = [];
-	if (record.erasedAt !== undefined)
-		extra.push(`  "erasedAt": ${record.erasedAt}`);
-	if (record.method !== undefined)
-		extra.push(`  "method": ${JSON.stringify(record.method)}`);
-	if (record.ataPasswordSet !== undefined)
-		extra.push(`  "ataPasswordSet": ${JSON.stringify(record.ataPasswordSet)}`);
 	return `${[...lines, extra.join(",\n"), "}"].filter((l) => l !== "").join("\n")}\n`;
 }
 
@@ -944,7 +1097,8 @@ export function defaultEraseDeps(
 			args: [
 				"--no-ask-password",
 				"--quiet",
-				call.capture ? "--pipe" : "--wait",
+				// --pipe brings the program's output back (a failed erase must say why); --wait only where input comes from the data property
+				call.capture || call.stdin === undefined ? "--pipe" : "--wait",
 				"--collect",
 				`--unit=${name}`,
 				"--description=neod erase of the old system disk",
@@ -955,6 +1109,8 @@ export function defaultEraseDeps(
 			],
 			timeoutMs: call.timeoutMs + 10_000,
 			maxOutputBytes: 256 * 1024,
+			// The start of the error output: kept for the line that goes into the job (see `failureOf`), never returned as it is.
+			stderrBytes: 8 * 1024,
 			label: call.label,
 		});
 		return out;

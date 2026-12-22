@@ -93,6 +93,15 @@ missing, and `hdparm`, `nvme-cli` and (on a UEFI host only) `efibootmgr`, which 
 move uses (optional: a failure is logged and skipped; without them the erase says it fell back to zeros only); `verify.sh` reports
 which are there.
 
+**A stopped erase of the old system disk can be run again.** Before its first destructive call the erase writes `eraseStartedAt` and
+`eraseDriveId` (the drive's id, which carries its WWN) into `/etc/neo/system-move.json`. The erase removes the partition table, and
+without it the disk no longer matches the record by serial and table id. So a disk with **no partition table, no partitions and no use
+at all**, whose serial, size, model and drive id are those of the record, of a record that is the new system's, `kept`, and has the
+note, counts as the old system disk again (it stays locked, the Erase button stays, the dialog names an empty table id). A blank disk
+that merely looks alike (another serial, size, model or WWN, a partition, a mount, or a record without the note) does not qualify.
+The helper runs the same rule again. When a program of the erase fails, the job names it with its exit code and the last line it
+printed (secrets and the temporary ATA word are taken out).
+
 A **test aid** lets the real-host tests use a loop device as a drive: while the root-owned file `/etc/neo/drives-allow-loop`
 exists (a regular file, owned by root, not writable by group or others), loop devices are listed as removable drives that the
 system rule does not lock. The installer never creates it; it is absent on a real install, and `verify.sh` fails when it is there.

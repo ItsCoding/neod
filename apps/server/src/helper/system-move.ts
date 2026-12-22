@@ -103,6 +103,49 @@ export function matchesIdentity(
 const identifiable = (id: SystemMoveIdentity): boolean =>
 	id.serial !== "" || id.tableId !== "";
 
+/** What `moveFacts` and the erase may look at of a drive; the fields after `tableId` are needed for the blank-disk rule only. */
+export type MoveDrive = Pick<Drive, "id" | "path" | "serial" | "tableId"> &
+	Partial<Pick<Drive, "model" | "sizeBytes" | "table" | "partitions" | "use">>;
+
+/** The record keeps only letters, digits, space and `. _ : / , -` (what its writer allows): compare what the record can hold. */
+const recordable = (text: string | null | undefined): string =>
+	(text ?? "").replace(/[^A-Za-z0-9 ._:/,-]/g, "").trim();
+
+/**
+ * The old system disk AFTER an erase that was started and did not finish (the owner pressed Stop, the enclosure reset, `wipefs` failed):
+ * the erase has removed its partition table, so `matchesIdentity` (serial AND table id) no longer finds it, and without this the
+ * owner could not repeat the erase although the message says so. It is recognised again only when ALL of this holds, so that a blank
+ * disk which merely looks similar does not qualify:
+ *  - the record is the new system's, `kept`, and says an erase was started (`eraseStartedAt`) on a disk named `eraseDriveId`;
+ *  - the same serial (non-empty), size, model and drive id (the id carries the WWN when the disk has one) as the record;
+ *  - no partition table, no table id, no partitions, and no use at all (nothing mounted, not the system, no lock of any other kind).
+ */
+export function isEraseInterrupted(
+	record: SystemMoveRecord,
+	drive: MoveDrive,
+): boolean {
+	const id = record.source;
+	return (
+		record.role === "target" &&
+		record.state === "kept" &&
+		record.eraseStartedAt !== undefined &&
+		record.eraseDriveId !== undefined &&
+		record.eraseDriveId !== "" &&
+		id.serial !== "" &&
+		drive.serial === id.serial &&
+		drive.id === record.eraseDriveId &&
+		drive.sizeBytes === id.sizeBytes &&
+		drive.model !== undefined &&
+		recordable(drive.model) === recordable(id.model) &&
+		(drive.tableId ?? "") === "" &&
+		drive.table === null &&
+		drive.partitions !== undefined &&
+		drive.partitions.length === 0 &&
+		drive.use !== undefined &&
+		drive.use.length === 0
+	);
+}
+
 /** `2026-12-21` (UTC): the date as the sentences name it. */
 export const moveDate = (ms: number): string =>
 	new Date(ms).toISOString().slice(0, 10);
@@ -135,7 +178,7 @@ const NONE: MoveFacts = {
 export function moveFacts(
 	record: SystemMoveRecord | null,
 	broken: boolean,
-	drives: readonly Pick<Drive, "id" | "path" | "serial" | "tableId">[],
+	drives: readonly MoveDrive[],
 	now: number,
 ): MoveFacts {
 	const unreadable = (): MoveFacts => ({
@@ -159,7 +202,10 @@ export function moveFacts(
 	if (!identifiable(record.source) || !identifiable(record.target))
 		return unreadable();
 
-	const oldDrive = drives.find((d) => matchesIdentity(d, record.source));
+	// After a started erase the disk has no table any more: it is the old disk again by the stricter blank-disk rule (N1).
+	const oldDrive =
+		drives.find((d) => matchesIdentity(d, record.source)) ??
+		drives.find((d) => isEraseInterrupted(record, d));
 	const newDrive = drives.find((d) => matchesIdentity(d, record.target));
 	const keptDisks: string[] = [];
 	const moveTargetDisks: string[] = [];

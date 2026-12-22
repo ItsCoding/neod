@@ -181,3 +181,61 @@ describe("target-kept-due", () => {
 		).rejects.toThrow();
 	});
 });
+
+describe("target-erase-stopped (N1)", () => {
+	const old = (h: ReturnType<typeof host>) => {
+		const d = h.list(1).drives.find((x) => x.path === "/dev/sdd");
+		if (!d) throw new Error("no old disk");
+		return d;
+	};
+	const args = (h: ReturnType<typeof host>) => {
+		const d = old(h);
+		return { driveId: d.id, serial: d.serial ?? "", tableId: d.tableId ?? "" };
+	};
+
+	test("the flag knows it", () => {
+		expect(mockSystemMoveMode("target-erase-stopped")).toBe(
+			"target-erase-stopped",
+		);
+	});
+
+	test("the old disk has no table and no partitions, is still the old system disk and can be erased again", async () => {
+		const h = host("target-erase-stopped");
+		const list = h.list(1);
+		expect(DriveList.safeParse(list).success).toBe(true);
+		expect(old(h)).toMatchObject({
+			table: null,
+			tableId: null,
+			partitions: [],
+			use: ["old-system"],
+			changeable: false,
+		});
+		expect(list.systemMove).toMatchObject({
+			state: "kept",
+			canErase: true,
+			oldDriveId: old(h).id,
+		});
+		expect(args(h).tableId).toBe("");
+		const out = await h.eraseOld(args(h));
+		expect(out.ok).toBe(true);
+		expect(h.list(2).systemMove).toMatchObject({ state: "erased" });
+	});
+
+	test("a stop in the real mock leaves the same state: blank, still the old disk, erasable", async () => {
+		const h = host("target-kept-due");
+		const abort = new AbortController();
+		abort.abort();
+		const first = args(h);
+		await expect(h.eraseOld(first, { signal: abort.signal })).rejects.toThrow(
+			/stopped/,
+		);
+		expect(old(h)).toMatchObject({
+			table: null,
+			partitions: [],
+			use: ["old-system"],
+		});
+		expect(h.list(3).systemMove?.canErase).toBe(true);
+		const out = await h.eraseOld({ ...first, tableId: "" });
+		expect(out.ok).toBe(true);
+	});
+});

@@ -1216,6 +1216,76 @@ describe("a system move and an encryption in progress", () => {
 		expect(list.systemMove).toMatchObject({ broken: true, canErase: false });
 	});
 
+	describe("the old disk after an erase that was stopped (N1)", () => {
+		const wipedDisk = (over: N = {}): N =>
+			second({ ptuuid: null, pttype: null, children: [], ...over });
+		const startedRecord = (): MoveRecordRead => {
+			const read = moved();
+			if (!read.record) throw new Error("fixture");
+			const id = find(run({ move: moved() }).list.drives, "/dev/sda").id;
+			return {
+				record: {
+					...read.record,
+					eraseStartedAt: 1_799_700_000_000,
+					eraseDriveId: id,
+				},
+				broken: false,
+			};
+		};
+
+		it("with the erase started in the record, the blank disk is the old disk again: lock, use, canErase", () => {
+			const { list, facts } = run({ move: startedRecord() }, [
+				nvmeWithTable(),
+				wipedDisk(),
+			]);
+			const old = find(list.drives, "/dev/sda");
+			expect(old.table).toBeNull();
+			expect(old.use).toEqual(["old-system"]);
+			expect(old.changeable).toBe(false);
+			expect(list.systemMove).toMatchObject({
+				canErase: true,
+				oldDriveId: old.id,
+			});
+			expect(facts.keptDisks).toEqual(["/dev/sda"]);
+		});
+
+		it("without that note the same blank disk is not recognised (a blank disk that merely looks alike)", () => {
+			const { list } = run({ move: moved() }, [nvmeWithTable(), wipedDisk()]);
+			const blank = find(list.drives, "/dev/sda");
+			expect(blank.use).toEqual([]);
+			expect(blank.changeable).toBe(true);
+			expect(list.systemMove).toMatchObject({
+				canErase: false,
+				oldDriveId: null,
+			});
+		});
+
+		it("another serial, size or model of a blank disk is not the old disk, with the note", () => {
+			for (const other of [
+				{ serial: "OTHER0001" },
+				{ size: 999 * GIB2 },
+				{ model: "Another SSD" },
+			]) {
+				const { list } = run({ move: startedRecord() }, [
+					nvmeWithTable(),
+					wipedDisk(other),
+				]);
+				expect(list.systemMove?.oldDriveId, JSON.stringify(other)).toBeNull();
+				expect(list.systemMove?.canErase).toBe(false);
+			}
+		});
+
+		it("a blank disk with a partition or a mount is not the old disk", () => {
+			const { list } = run({ move: startedRecord() }, [
+				nvmeWithTable(),
+				wipedDisk({
+					children: [part("sda1", "8:1", { size: 900 * GIB2, fstype: "ext4" })],
+				}),
+			]);
+			expect(list.systemMove?.oldDriveId).toBeNull();
+		});
+	});
+
 	it("without a record there is no systemMove and nothing is locked by the move", () => {
 		const { list } = run({ move: { record: null, broken: false } });
 		expect(list.systemMove).toBeUndefined();
