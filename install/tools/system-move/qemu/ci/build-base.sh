@@ -14,7 +14,8 @@ step() { # name command...
 	shift
 	t0="$(date +%s)"
 	echo "::group::base: $name"
-	if ! "$@" >"$NEO_M5_RESULTS/logs/base-$name.log" 2>&1; then
+	# a step that hangs (a guest that never powers off) ends after 50 minutes with its log, not after the four hours of the job
+	if ! timeout --kill-after=60 "${M5_STEP_TIMEOUT:-3000}" "$@" >"$NEO_M5_RESULTS/logs/base-$name.log" 2>&1; then
 		tail -n 60 "$NEO_M5_RESULTS/logs/base-$name.log"
 		echo "::endgroup::"
 		echo "::error::the base step $name failed"

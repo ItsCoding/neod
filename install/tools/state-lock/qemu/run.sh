@@ -49,7 +49,7 @@ qmp() { # json lines...
 		printf '{"execute":"qmp_capabilities"}\n'
 		for l in "$@"; do printf '%s\n' "$l"; done
 		sleep 2
-	} | nc -U "$D/qmp.sock"
+	} | nc -w 20 -U "$D/qmp.sock"
 }
 
 start() {
@@ -207,6 +207,8 @@ stop() {
 	while running && [ "$t" -lt "$wait_s" ]; do
 		sleep 3
 		t=$((t + 3))
+		# a guest that was still booting when the first request came ignores it: ask again every half minute
+		if [ $((t % 30)) -eq 0 ] && running; then qmp '{"execute":"system_powerdown"}' >/dev/null 2>&1 || true; fi
 	done
 	if running; then
 		say "$NAME did not power off within $wait_s s: killed"

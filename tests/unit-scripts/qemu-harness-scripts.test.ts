@@ -797,6 +797,12 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 		for (const s of groups) expect(sources).toContain(`cmd_${s}()`);
 	});
 
+	test("run.sh stop does not hang on a guest that ignores the power-down request: the QMP call has a bound and the request is repeated", () => {
+		const run = read("run.sh");
+		expect(run).toContain('nc -w 20 -U "$D/qmp.sock"');
+		expect(run).toContain("ask again every half minute");
+	});
+
 	test("the workflow runs at most six jobs at a time, a push runs nothing without [proof], and no scenario is in two groups", () => {
 		const wf = readFileSync(
 			join(MOVEQ, "../../../../.github/workflows/preboot-proof.yml"),
