@@ -110,7 +110,7 @@ cmd_restore() {
 	boot_nas
 	boot_old
 	if [ "${2:-ssh}" = page ]; then wait_page 1800; else wait_ssh 1800; fi
-	m5_say "checkpoint $tag restored: $(if [ "${2:-ssh}" = page ]; then echo 'the lock page answers'; else echo "booted from $(g 'findmnt -no SOURCE /')"; fi)"
+	m5_say "checkpoint $tag restored: $(if [ "${2:-ssh}" = page ]; then echo 'the lock page answers'; else echo "booted from $(g 'findmnt -no SOURCE /'); firmware: $(g 'sudo efibootmgr 2>&1 | head -n 8 | tr "\n" "|"')"; fi)"
 }
 
 
