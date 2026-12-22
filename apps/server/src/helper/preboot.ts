@@ -234,6 +234,31 @@ function checksOf(text: string | null): EncryptionStatus["initramfs"] {
 	}
 }
 
+/** `checksOf` that tells a file that does not parse (null) from one that holds no verdict (`[]`). */
+function parseChecks(text: string): EncryptionStatus["initramfs"] | null {
+	try {
+		const parsed = z.array(InitramfsCheck).max(20).safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : null;
+	} catch {
+		return null;
+	}
+}
+
+const STEP_RECORD_UNREADABLE =
+	"the step record of the in-place encryption cannot be read";
+const CHECK_UNREADABLE = "the check of the boot split cannot be read";
+
+/** The verdict a host without a preboot.conf gets for a file of the in-place steps that is there but cannot be read: not ok. */
+const unreadableCheck = (
+	builtAt: number,
+	why: string,
+): EncryptionStatus["initramfs"][number] => ({
+	kernel: "boot-split",
+	ok: false,
+	missing: [why],
+	builtAt,
+});
+
 export function savedEntryOf(text: string): string | null {
 	for (const line of text.split("\n")) {
 		if (line.startsWith("saved_entry=")) {
@@ -330,19 +355,56 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 		}
 		const soft = async (path: string, max: number): Promise<string | null> =>
 			readRootFile(deps, path, max).catch(() => null);
+		/** Absent, readable, or present but not readable (told apart: only an absent file is "nothing"). */
+		const strict = async (
+			path: string,
+			max: number,
+		): Promise<
+			{ kind: "absent" } | { kind: "bad" } | { kind: "ok"; text: string }
+		> => {
+			try {
+				const text = await readRootFile(deps, path, max);
+				return text === null ? { kind: "absent" } : { kind: "ok", text };
+			} catch {
+				return { kind: "bad" };
+			}
+		};
 		if (confText === null) {
 			// No preboot.conf: the host is not encrypted (`configured` stays false), but an in-place encryption starts with steps that
 			// come BEFORE the conf exists (the split of /boot, an armed request, a refusal): they are told here, and only these. A plain
 			// host has neither file, so this is two `lstat` calls that find nothing.
-			const [journalText, checkText] = await Promise.all([
-				soft(deps.paths.journal, 4096),
-				soft(`${deps.paths.state}/check.json`, TEXT_MAX),
+			//
+			// Fail closed (M-d): a file that IS there but cannot be read or understood (not root's, writable by others, too large, no
+			// step, no JSON) is not "nothing to report": it is told as an unfinished split, which blocks the reboot and shows on Home.
+			// Only an absent file is nothing.
+			const [journal, check] = await Promise.all([
+				strict(deps.paths.journal, 4096),
+				strict(`${deps.paths.state}/check.json`, TEXT_MAX),
 			]);
+			const unreadable: EncryptionStatus["initramfs"] = [];
+			const journalText = journal.kind === "ok" ? journal.text : null;
+			if (
+				journal.kind === "bad" ||
+				(journalText !== null && stepOf(journalText) === null)
+			)
+				unreadable.push(unreadableCheck(deps.now(), STEP_RECORD_UNREADABLE));
+			let checks: EncryptionStatus["initramfs"] = [];
+			if (check.kind === "ok") {
+				const parsed = parseChecks(check.text);
+				if (parsed === null)
+					unreadable.push(unreadableCheck(deps.now(), CHECK_UNREADABLE));
+				else checks = parsed;
+			} else if (check.kind === "bad") {
+				unreadable.push(unreadableCheck(deps.now(), CHECK_UNREADABLE));
+			}
 			return EncryptionStatus.parse({
 				...empty,
 				inplaceStep: stepOf(journalText),
 				inplaceReason: reasonOf(journalText),
-				initramfs: checksOf(checkText).filter((c) => c.kernel === "boot-split"),
+				initramfs: [
+					...checks.filter((c) => c.kernel === "boot-split"),
+					...unreadable,
+				].slice(0, 20),
 			});
 		}
 		let conf: PrebootConfig;

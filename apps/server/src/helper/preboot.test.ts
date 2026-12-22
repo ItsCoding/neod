@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EncryptionStatus, HELPER_OPS } from "@neo/shared";
+import { EncryptionStatus, HELPER_OPS, inplacePending } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	countLogins,
@@ -346,11 +346,57 @@ describe("preboot.status", () => {
 		expect(calls).toEqual([]);
 	});
 
-	test("no preboot.conf and a step record someone else could write: not read (nothing is told)", async () => {
+	test("no preboot.conf and a step record someone else could write: its content is not read, but it is told as an unfinished split (M-d: fail closed)", async () => {
 		const journal = join(dir, "esp", "EFI", "neod", "inplace.json");
 		put(journal, JSON.stringify({ step: "encrypt-requested" }), 0o666);
 		const status = EncryptionStatus.parse(await op("preboot.status"));
 		expect(status.inplaceStep).toBeNull();
+		expect(inplacePending(status).splitUnfinished).toBe(true);
+		expect(status.initramfs).toEqual([
+			{
+				kernel: "boot-split",
+				ok: false,
+				missing: ["the step record of the in-place encryption cannot be read"],
+				builtAt: expect.any(Number),
+			},
+		]);
+	});
+
+	test("no preboot.conf and a step record without a step: told as unfinished (M-d)", async () => {
+		put(join(dir, "esp", "EFI", "neod", "inplace.json"), "not a record");
+		const status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(inplacePending(status).splitUnfinished).toBe(true);
+	});
+
+	test("no preboot.conf and a check.json that is not valid, or not root's to trust: told as unfinished (M-d)", async () => {
+		const check = join(dir, "state", "check.json");
+		put(check, "{ this is not json");
+		let status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(inplacePending(status).splitUnfinished).toBe(true);
+		expect(status.initramfs[0]?.missing).toEqual([
+			"the check of the boot split cannot be read",
+		]);
+		put(check, JSON.stringify([]), 0o666);
+		status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(inplacePending(status).splitUnfinished).toBe(true);
+	});
+
+	test("no preboot.conf and no such files, or good ones: nothing is told (a plain host is not held back)", async () => {
+		let status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(inplacePending(status).splitUnfinished).toBe(false);
+		put(
+			join(dir, "state", "check.json"),
+			JSON.stringify([
+				{ kernel: "6.12.1", ok: false, missing: ["dropbear"], builtAt: 1 },
+			]),
+		);
+		put(
+			join(dir, "esp", "EFI", "neod", "inplace.json"),
+			JSON.stringify({ step: "encrypt-finished" }),
+		);
+		status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(status.initramfs).toEqual([]);
+		expect(inplacePending(status).splitUnfinished).toBe(false);
 	});
 
 	test("a configured host: the facts of config, header, checks, pass, GRUB and recovery files", async () => {
