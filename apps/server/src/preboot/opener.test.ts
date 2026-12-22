@@ -10,7 +10,9 @@ import {
 	recoveryPassphrase,
 } from "../statelock/recovery.js";
 import {
+	codeMatches,
 	createOpener,
+	hashCode,
 	type OpenAnswer,
 	type OpenedInfo,
 	type OpenerDeps,
@@ -326,6 +328,7 @@ describe("the opener", () => {
 			await o.handle(JSON.stringify({ op: "status", id: 7 }), true),
 		).toEqual({
 			state: "locked",
+			mode: "unlock",
 			id: 7,
 		});
 		const a = (await o.handle(
@@ -335,6 +338,7 @@ describe("the opener", () => {
 		expect(a).toEqual({ result: "opened", id: 9 });
 		expect(await o.handle(JSON.stringify({ op: "status" }), true)).toEqual({
 			state: "opened",
+			mode: "unlock",
 		});
 		o.close();
 	});
@@ -442,5 +446,289 @@ describe("the sockets", () => {
 		serverSide?.destroy();
 		helper.close();
 		await s.close();
+	});
+});
+
+describe("set-password mode (in-place encryption)", () => {
+	const PW = "a-new-disk-password";
+	const CODE = "K7QM-2XRD";
+	const setPw = (
+		secret: string,
+		source = "console",
+		id?: number,
+		code?: string,
+	) =>
+		JSON.stringify({
+			op: "set-password",
+			secret,
+			source,
+			...(id ? { id } : {}),
+			...(code !== undefined ? { code } : {}),
+		});
+	function pwFake(ok = true) {
+		const got: string[] = [];
+		const f = fake({
+			mode: "set-password",
+			codeHash: hashCode(CODE),
+			setPassword: async (pw) => {
+				got.push(pw);
+				return ok;
+			},
+		});
+		return { f, got };
+	}
+	test("status names the mode", async () => {
+		const { f } = pwFake();
+		const o = createOpener(f.deps);
+		expect(await o.handle(JSON.stringify({ op: "status" }), true)).toEqual({
+			state: "locked",
+			mode: "set-password",
+		});
+		o.close();
+	});
+	test("takes one valid password: opening, then opened with the marker, and never opens by cryptsetup", async () => {
+		const { f, got } = pwFake();
+		const o = createOpener(f.deps);
+		const a = (await o.handle(
+			setPw(PW, "192.168.1.20", 4, CODE),
+			true,
+		)) as OpenAnswer;
+		expect(a).toEqual({ result: "opened", id: 4 });
+		expect(got).toEqual([PW]);
+		expect(f.opened).toHaveLength(1);
+		expect(f.calls).toEqual([]);
+		expect(o.state()).toBe("opened");
+		expect((await o.done).source).toBe("192.168.1.20");
+		o.close();
+	});
+	test("a second request is busy, whatever the first one did", async () => {
+		const { f, got } = pwFake(false);
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(PW), false)).toMatchObject({ result: "error" });
+		expect(o.state()).toBe("locked");
+		expect(await o.handle(setPw(PW), false)).toMatchObject({ result: "busy" });
+		expect(got).toEqual([PW]);
+		o.close();
+	});
+	test("a password that breaks a rule is refused with the rule, and never reaches setPassword", async () => {
+		const { f, got } = pwFake();
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw("short"), false)).toEqual({
+			result: "error",
+			reason: "too-short",
+		});
+		expect(got).toEqual([]);
+		// the try is not used up: a valid one still goes through
+		expect(await o.handle(setPw(PW), false)).toMatchObject({
+			result: "opened",
+		});
+		o.close();
+	});
+	test("a throwing setPassword is an error, not a crash", async () => {
+		const f = fake({
+			mode: "set-password",
+			setPassword: async () => {
+				throw new Error("boom");
+			},
+		});
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(PW), false)).toMatchObject({ result: "error" });
+		expect(o.state()).toBe("locked");
+		o.close();
+	});
+	test("a plain open is an error in this mode, and set-password is an error in the unlock mode", async () => {
+		const { f } = pwFake();
+		const o = createOpener(f.deps);
+		expect(await o.handle(open(SECRET), false)).toMatchObject({
+			result: "error",
+		});
+		expect(f.calls).toEqual([]);
+		o.close();
+		const u = createOpener(fake().deps);
+		expect(await u.handle(setPw(PW), false)).toMatchObject({ result: "error" });
+		u.close();
+	});
+	test("the password is not written to the attempts file", async () => {
+		const { f } = pwFake();
+		const o = createOpener(f.deps);
+		await o.handle(setPw(PW), false);
+		expect(f.attempts.join("\n")).not.toContain(PW);
+		o.close();
+	});
+});
+
+describe("the one-time code of an in-place encryption request", () => {
+	const CODE = "K7QM-2XRD";
+	const PW = "a-new-disk-password";
+	const NET = "192.168.1.20";
+	const setPw = (source: string, code?: string, secret = PW) =>
+		JSON.stringify({
+			op: "set-password",
+			secret,
+			source,
+			...(code !== undefined ? { code } : {}),
+		});
+	function rig(over: Partial<OpenerDeps> = {}) {
+		const got: string[] = [];
+		const f = fake({
+			mode: "set-password",
+			codeHash: hashCode(CODE),
+			setPassword: async (pw) => {
+				got.push(pw);
+				return true;
+			},
+			...over,
+		});
+		return { f, got };
+	}
+
+	test("hashCode is sha256 of the 8 characters, in any case and with or without the dash", () => {
+		expect(hashCode("K7QM2XRD")).toBe(hashCode("k7qm-2xrd"));
+		expect(hashCode(" K7QM 2XRD ")).toBe(hashCode("K7QM2XRD"));
+		expect(hashCode("K7QM2XRD")).toMatch(/^sha256:[0-9a-f]{64}$/);
+		expect(hashCode("K7QM2XRD")).not.toBe(hashCode("K7QM2XRE"));
+		expect(codeMatches(hashCode(CODE), "k7qm2xrd")).toBe(true);
+		expect(codeMatches(hashCode(CODE), "K7QM2XRE")).toBe(false);
+		expect(codeMatches(hashCode(CODE), "")).toBe(false);
+		// a malformed expected value never matches
+		expect(codeMatches("sha256:nope", CODE)).toBe(false);
+	});
+
+	test("the page and ssh need the code: without it, or with a wrong one, nothing is set", async () => {
+		const { f, got } = rig();
+		const o = createOpener(f.deps);
+		for (const source of [NET, "ssh:192.168.1.30"]) {
+			expect(await o.handle(setPw(source), true)).toMatchObject({
+				result: "wrong",
+			});
+			expect(await o.handle(setPw(source, "AAAA-BBBB"), true)).toMatchObject({
+				result: "wrong",
+			});
+		}
+		expect(got).toEqual([]);
+		expect(o.state()).toBe("locked");
+		o.close();
+	});
+
+	test("a wrong code does not use up the one request of the boot: the right code still sets the password", async () => {
+		const { f, got } = rig();
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(NET, "AAAA-BBBB"), true)).toMatchObject({
+			result: "wrong",
+		});
+		expect(await o.handle(setPw(NET, "k7qm-2xrd"), true)).toMatchObject({
+			result: "opened",
+		});
+		expect(got).toEqual([PW]);
+		o.close();
+	});
+
+	test("the right code with a password that breaks a rule gives the rule, and the code stays valid", async () => {
+		const { f, got } = rig();
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(NET, CODE, "short"), true)).toEqual({
+			result: "error",
+			reason: "too-short",
+		});
+		expect(await o.handle(setPw(NET, CODE), true)).toMatchObject({
+			result: "opened",
+		});
+		expect(got).toEqual([PW]);
+		o.close();
+	});
+
+	test("the console is the keyboard at the machine: no code needed, with a hash or without", async () => {
+		const withHash = rig();
+		const a = createOpener(withHash.f.deps);
+		expect(await a.handle(setPw("console"), false)).toMatchObject({
+			result: "opened",
+		});
+		a.close();
+		const without = rig({ codeHash: null });
+		const b = createOpener(without.f.deps);
+		expect(await b.handle(setPw("console"), false)).toMatchObject({
+			result: "opened",
+		});
+		b.close();
+	});
+
+	test("no hash (none was left, or it was malformed): the page and ssh are refused outright, the console still works", async () => {
+		const { f, got } = rig({ codeHash: null });
+		const o = createOpener(f.deps);
+		expect(await o.handle(setPw(NET, CODE), true)).toMatchObject({
+			result: "error",
+		});
+		expect(await o.handle(setPw("ssh:192.168.1.30", CODE), true)).toMatchObject(
+			{ result: "error" },
+		);
+		expect(got).toEqual([]);
+		expect(await o.handle(setPw("console"), false)).toMatchObject({
+			result: "opened",
+		});
+		o.close();
+	});
+
+	test("wrong codes count against the global limit of the network, like wrong unlock passwords; the console is exempt", async () => {
+		const { f, got } = rig({ global: { max: 3, windowMs: 900_000 } });
+		const o = createOpener(f.deps);
+		for (let i = 0; i < 3; i++) {
+			expect(await o.handle(setPw(NET, `WRONG-${i}`), true)).toMatchObject({
+				result: "wrong",
+			});
+		}
+		// the limit is reached: even the right code is refused from the network now
+		const limited = (await o.handle(setPw(NET, CODE), true)) as OpenAnswer;
+		expect(limited.result).toBe("rate-limited");
+		expect(limited.retryAfterS).toBeGreaterThan(0);
+		expect(got).toEqual([]);
+		// after the window it works again
+		f.clock.t += 900_001;
+		expect(await o.handle(setPw(NET, CODE), true)).toMatchObject({
+			result: "opened",
+		});
+		o.close();
+		// and the console is never locked out by them
+		const again = rig({ global: { max: 1, windowMs: 900_000 } });
+		const c = createOpener(again.f.deps);
+		await c.handle(setPw(NET, "WRONG"), true);
+		expect(await c.handle(setPw("console"), false)).toMatchObject({
+			result: "opened",
+		});
+		c.close();
+	});
+
+	test("neither the code nor the password is written to the attempts file, and a try is logged as `wrong`", async () => {
+		const { f } = rig();
+		const o = createOpener(f.deps);
+		await o.handle(setPw(NET, "AAAA-BBBB"), true);
+		await o.handle(setPw(NET, CODE), true);
+		const text = f.attempts.join("\n");
+		expect(text).not.toContain("AAAA");
+		expect(text).not.toContain(CODE);
+		expect(text).not.toContain(PW);
+		expect(f.attempts.map((l) => JSON.parse(l).result)).toEqual([
+			"wrong",
+			"opened",
+		]);
+		o.close();
+	});
+
+	test("a code that is not a string, or too long, makes the request an error", async () => {
+		const { f } = rig();
+		const o = createOpener(f.deps);
+		for (const code of [5, null, "x".repeat(65)]) {
+			expect(
+				await o.handle(
+					JSON.stringify({
+						op: "set-password",
+						secret: PW,
+						source: NET,
+						code,
+					}),
+					true,
+				),
+			).toEqual({ result: "error" });
+		}
+		o.close();
 	});
 });

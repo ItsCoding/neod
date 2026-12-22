@@ -3,6 +3,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { isLoopback, isWildcard } from "../statelock/addresses.js";
 import { lockPageHtml } from "../statelock/page.js";
 import { createRateLimiter } from "../statelock/rate.js";
+import { checkNewPassword, newPasswordProblemText } from "./new-password.js";
 import type { OpenResult, OpenState } from "./opener.js";
 
 // The lock page of the unlock environment, `node:https` only (no fastify, no zod: the image has no node_modules). One process serves one
@@ -12,8 +13,16 @@ import type { OpenResult, OpenState } from "./opener.js";
 
 export const BODY_LIMIT = 2048;
 const PASSWORD_MAX = 512;
-const NEW_PASSWORD_MIN = 12;
+// A new password is checked against its rules after parsing, so the person is told which rule a short or long one breaks.
+const SET_PARSE_MAX = 4096;
 const SOURCE = /^[A-Za-z0-9:._%-]{1,64}$/;
+/** The one-time code is 8 characters; a few more for a dash or spaces. */
+const CODE_MAX = 32;
+const normalized = (code: string): string => code.replace(/[^A-Za-z0-9]/g, "");
+const WRONG_CODE =
+	"That code is not right. Use the one-time code that  neo-preboot inplace encrypt  showed when it armed this request.";
+const NOT_STARTED =
+	"The encryption was not started and nothing on the disk changed. The host goes on starting as it was; the reason is in neo-preboot inplace status once it runs.";
 
 export interface PageDeps {
 	mode: "unlock" | "set-password";
@@ -24,8 +33,23 @@ export interface PageDeps {
 		source: string;
 	}): Promise<{ result: OpenResult; retryAfterS?: number }>;
 	status(): Promise<OpenState>;
-	/** T31: starts the in-place encryption with the chosen password (only in the set-password mode). */
-	setPassword?(password: string): Promise<{ ok: boolean }>;
+	/**
+	 * The in-place encryption with the chosen password (only in the set-password mode). `busy`: a password was chosen already in this start;
+	 * `reason`: the opener's own rules refused it.
+	 */
+	setPassword?(
+		password: string,
+		source: string,
+		code: string,
+	): Promise<{
+		ok: boolean;
+		busy?: boolean;
+		reason?: string;
+		/** the one-time code was wrong */
+		wrong?: boolean;
+		/** the opener's own limit is reached: seconds to wait */
+		retryAfterS?: number;
+	}>;
 	now(): number;
 	/** One line of diagnostics: never a body, never a password. */
 	log(line: string): void;
@@ -127,7 +151,10 @@ function readBody(req: IncomingMessage, res: Res): Promise<string | null> {
 	});
 }
 
-function passwordOf(body: string, min: number): string | null {
+function passwordOf(
+	body: string,
+	max: number,
+): { password: string; again: string | null; code: string | null } | null {
 	let v: unknown;
 	try {
 		v = JSON.parse(body);
@@ -136,9 +163,14 @@ function passwordOf(body: string, min: number): string | null {
 	}
 	if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
 	const pw = (v as { password?: unknown }).password;
-	if (typeof pw !== "string" || pw.length < min || pw.length > PASSWORD_MAX)
-		return null;
-	return pw;
+	if (typeof pw !== "string" || pw.length < 1 || pw.length > max) return null;
+	const again = (v as { again?: unknown }).again;
+	const code = (v as { code?: unknown }).code;
+	return {
+		password: pw,
+		again: typeof again === "string" ? again : null,
+		code: typeof code === "string" && code.length <= CODE_MAX ? code : null,
+	};
 }
 
 const HTTP_OF: Record<OpenResult, number> = {
@@ -190,16 +222,66 @@ export function createPageHandler(deps: PageDeps): RequestListener {
 			if (!isSameOrigin(req.headers)) return plain(res, 403, "refused");
 			const body = await readBody(req, res);
 			if (body === null) return;
-			const password = passwordOf(body, isSet ? NEW_PASSWORD_MIN : 1);
-			if (password === null) return plain(res, 400, "bad request");
+			const parsed = passwordOf(body, isSet ? SET_PARSE_MAX : PASSWORD_MAX);
+			if (parsed === null) return plain(res, 400, "bad request");
+			const password = parsed.password;
 
 			if (isSet) {
+				// the same rules as the console and the opener, so that the person is told which one a password breaks; and the second entry must match
+				const problem = checkNewPassword(password);
+				if (problem)
+					return send(res, 400, {
+						result: "invalid",
+						message: newPasswordProblemText(problem),
+					});
+				if (parsed.again !== password)
+					return send(res, 400, {
+						result: "invalid",
+						message: "The two passwords differ.",
+					});
+				// the one-time code of the request is part of it (the page is reachable by anyone on the network): without it, nothing is asked of the opener
+				if (parsed.code === null || normalized(parsed.code) === "")
+					return send(res, 400, {
+						result: "invalid",
+						message:
+							"Enter the one-time code that neo-preboot inplace encrypt showed.",
+					});
+				const source = sourceOf(remote(req));
+				// wrong codes count like wrong passwords: 5 per address in 15 minutes here, and the opener's global limit
+				const gate = limiter.check(source);
+				if (!gate.allowed) {
+					deps.log(`set-password from ${source}: too many tries`);
+					return send(res, 429, {
+						result: "rate-limited",
+						retryAfterS: gate.retryAfterS,
+					});
+				}
 				try {
-					const r = await (deps.setPassword?.(password) ??
-						Promise.resolve({ ok: false }));
-					return send(res, r.ok ? 200 : 503, { result: r.ok ? "ok" : "error" });
+					const r: Awaited<ReturnType<NonNullable<PageDeps["setPassword"]>>> =
+						await (deps.setPassword?.(password, source, parsed.code) ??
+							Promise.resolve({ ok: false }));
+					deps.log(
+						`set-password from ${source}: ${r.ok ? "accepted" : r.wrong ? "wrong code" : "not accepted"}`,
+					);
+					if (r.ok) return send(res, 200, { result: "ok" });
+					if (r.wrong) {
+						limiter.fail(source);
+						return send(res, 401, { result: "wrong", message: WRONG_CODE });
+					}
+					if (r.retryAfterS !== undefined)
+						return send(res, 429, {
+							result: "rate-limited",
+							retryAfterS: r.retryAfterS,
+						});
+					if (r.busy)
+						return send(res, 409, {
+							result: "busy",
+							message:
+								"A password was chosen already in this start. Restart the host to choose again.",
+						});
+					return send(res, 503, { result: "error", message: NOT_STARTED });
 				} catch {
-					return send(res, 503, { result: "error" });
+					return send(res, 503, { result: "error", message: NOT_STARTED });
 				}
 			}
 

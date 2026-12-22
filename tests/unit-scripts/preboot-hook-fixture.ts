@@ -46,6 +46,10 @@ export interface HostOptions {
 	dns?: boolean;
 	iface?: string;
 	inplace?: boolean;
+	/** the step of the in-place record (with `inplace`); default split-requested */
+	step?: string;
+	/** no /etc/neo/preboot.conf: a host that is not encrypted yet */
+	noConf?: boolean;
 }
 
 export class FakeHost {
@@ -62,6 +66,8 @@ export class FakeHost {
 			dns: opts.dns ?? true,
 			iface: opts.iface ?? "enp0s2",
 			inplace: opts.inplace ?? false,
+			step: opts.step ?? "split-requested",
+			noConf: opts.noConf ?? false,
 		};
 		for (const d of [this.root, this.dest, join(this.state, "fx"), this.bin])
 			mkdirSync(d, { recursive: true });
@@ -200,6 +206,9 @@ export class FakeHost {
 			"mkfs.ext4",
 			"blkid",
 			"wipefs",
+			"tune2fs",
+			"partx",
+			"cmp",
 		])
 			this.put(`usr/sbin/${t}`, `#!/bin/sh\n# ${t}\n`, 0o755);
 		this.put("etc/ssl/certs/ca-certificates.crt", "# ca bundle\n");
@@ -225,8 +234,9 @@ export class FakeHost {
 		if (this.opts.inplace)
 			this.put(
 				"boot/efi/EFI/neod/inplace.json",
-				'{"step":"split-requested"}\n',
+				`{"step":"${this.opts.step}","espPartUuid":"11111111-2222-4333-8444-555555555555"}\n`,
 			);
+		if (this.opts.noConf) this.remove("etc/neo/preboot.conf");
 	}
 
 	env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
@@ -236,6 +246,7 @@ export class FakeHost {
 			NEO_PREBOOT_ROOT: this.root,
 			NEO_PREBOOT_HOOK_FUNCTIONS: join(BIN, "hook-functions"),
 			NEO_PREBOOT_FUNCTIONS: join(BIN, "initramfs-functions"),
+			NEO_PREBOOT_LIB_DIR: join(REPO, "install/preboot"),
 			STUB_STATE: this.state,
 			DESTDIR: this.dest,
 			version: KERNEL,

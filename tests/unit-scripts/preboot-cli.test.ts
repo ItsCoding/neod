@@ -824,6 +824,25 @@ describe("refresh", () => {
 		expect(rebuilds()).toHaveLength(3);
 	});
 
+	test("the step of an in-place encryption is an input: the image is rebuilt when it ends", () => {
+		bootHost({ "6.12.1": listing() });
+		inputs(h);
+		h.put(
+			"boot/efi/EFI/neod/inplace.json",
+			'{"version":1,"step":"encrypt-running"}\n',
+		);
+		h.run(["refresh", "--now"]);
+		expect(rebuilds()).toHaveLength(1);
+		h.run(["refresh", "--now"]);
+		expect(rebuilds()).toHaveLength(1);
+		h.put(
+			"boot/efi/EFI/neod/inplace.json",
+			'{"version":1,"step":"encrypt-finished"}\n',
+		);
+		h.run(["refresh", "--now"]);
+		expect(rebuilds()).toHaveLength(2);
+	});
+
 	test("runs check and pin after a rebuild", () => {
 		bootHost({ "6.12.1": listing() });
 		inputs(h);

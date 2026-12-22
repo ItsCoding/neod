@@ -34,4 +34,7 @@ for pf in "$RUN"/dnsmasq-*.pid; do
 done
 # the tmpfs copy of the Tailscale state goes; the lock page's own files stay for the real system to read
 rm -rf "$RUN/ts" "$RUN/pids" "$RUN/tailscaled.log" "$RUN/dnsmasq.log"
+rm -f "$RUN/mode"
+# the in-place mount points: rmdir only, never rm -r (a file system that is still mounted there must not be emptied)
+rmdir "$RUN/esp" "$RUN/bootmnt" "$RUN/rootmnt" 2>/dev/null
 exit 0

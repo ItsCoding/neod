@@ -33,9 +33,17 @@ pb_put() {
 
 pb_put 0755 "$pb_src/neo-preboot" "$pb_lib/neo-preboot"
 pb_put 0644 "$pb_src/lib.sh" "$pb_lib/lib.sh"
+# the in-place encryption of a single-SSD host: the running system's half, the step record's reader/writer and the unlock environment's half
+for pb_inplace in inplace-lib.sh inplace-journal.sh; do
+	pb_put 0644 "$pb_src/$pb_inplace" "$pb_lib/$pb_inplace"
+done
+# the unlock environment's script: the hook copies it from here into an image that carries a step
+pb_put 0755 "$pb_src/inplace-boot.sh" "$pb_lib/inplace-boot.sh"
+# the background pass of the running system and its finish (neo-preboot-reencrypt.service)
+pb_put 0755 "$pb_src/reencrypt-run.sh" "$pb_lib/reencrypt-run.sh"
 pb_put 0644 "$pb_src/allow-list.txt" "$pb_lib/allow-list.txt"
 pb_put 0644 "$HERE/tools/state-lock/common.sh" "$pb_lib/common.sh"
-# what `neo-preboot ensure` installs from (the system move runs it in the chroot of a new root): the helper, the dropbear options, the image settings
+# what `neo-preboot ensure-packages` installs from (the system move runs it in the chroot of a new root): the helper, the dropbear options, the image settings
 # and the kernel hook, kept next to the tool
 pb_put 0644 "$pb_src/ensure.sh" "$pb_lib/ensure.sh"
 pb_put 0644 "$pb_src/conf/dropbear.conf" "$pb_lib/conf/dropbear.conf"
@@ -50,7 +58,13 @@ for pb_phase in init-premount local-top init-bottom; do
 done
 pb_put 0755 "$pb_src/post-update/neo-preboot-check" "$pb_root/etc/initramfs/post-update.d/neo-preboot-check"
 
-for pb_unit in neo-preboot-refresh.service neo-preboot-refresh.path neo-preboot-refresh.timer; do
+pb_finish_unit=neo-preboot-inplace-finish.service
+pb_finish_new=1
+if cmp -s "$pb_src/units/$pb_finish_unit" "$pb_root$NEO_SYSTEMD_DIR/$pb_finish_unit" 2>/dev/null; then pb_finish_new=0; fi
+pb_reenc_unit=neo-preboot-reencrypt.service
+pb_reenc_new=1
+if cmp -s "$pb_src/units/$pb_reenc_unit" "$pb_root$NEO_SYSTEMD_DIR/$pb_reenc_unit" 2>/dev/null; then pb_reenc_new=0; fi
+for pb_unit in neo-preboot-refresh.service neo-preboot-refresh.path neo-preboot-refresh.timer "$pb_finish_unit" "$pb_reenc_unit"; do
 	pb_put 0644 "$pb_src/units/$pb_unit" "$pb_root$NEO_SYSTEMD_DIR/$pb_unit"
 done
 
@@ -69,3 +83,7 @@ else
 	if [ "$pb_changed" = 1 ]; then systemctl daemon-reload; fi
 	log "preboot: tools and the dormant initramfs hook installed (this host is not encrypted)"
 fi
+# the finish of the in-place /boot split: it does nothing without the step record on the ESP (ConditionPathExists in the unit)
+if [ "$pb_finish_new" = 1 ]; then systemctl enable "$pb_finish_unit" >/dev/null; fi
+# the background pass: skipped (ConditionPathExists) unless the unlock environment left /run/neo-preboot/resume.key
+if [ "$pb_reenc_new" = 1 ]; then systemctl enable "$pb_reenc_unit" >/dev/null; fi

@@ -9,6 +9,8 @@ const PART_UUID =
 export interface UnlockConf {
 	device: string;
 	mapper: "neo-root";
+	/** `inplace`: the partition may be a plain ext4 that is not encrypted yet (the in-place encryption); `fresh`: it is always LUKS. */
+	layout: "fresh" | "inplace";
 }
 
 export function readUnlockConf(text: string): UnlockConf {
@@ -28,5 +30,6 @@ export function readUnlockConf(text: string): UnlockConf {
 	return {
 		device: `/dev/disk/by-partuuid/${o.partUuid}`,
 		mapper: PB_MAPPER,
+		layout: o.layout === "inplace" ? "inplace" : "fresh",
 	};
 }

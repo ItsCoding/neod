@@ -1,0 +1,16 @@
+[Unit]
+Description=Finish the /boot split of the in-place encryption (GRUB on the new boot partition, then the old /boot files go)
+Documentation=file:///usr/local/lib/neo/preboot/inplace-lib.sh
+# Only while the step record is on the ESP; it does nothing for any step but split-done (and the cleanup after split-finished).
+ConditionPathExists=/boot/efi/EFI/neod/inplace.json
+RequiresMountsFor=/boot /boot/efi
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/neo-preboot inplace finish
+# grub-install and update-initramfs write /boot and the ESP; the cleanup mounts the root a second time
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=multi-user.target

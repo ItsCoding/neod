@@ -7,6 +7,11 @@
 # DNS configs, the ssh keys, cryptsetup, tailscaled, dnsmasq. It never copies the recovery key, neo.env, /var/lib/neo, /srv, /home or /root.
 # When a piece is missing it FAILS the build (exit 1): update-initramfs then keeps the previous, working image.
 #
+# In-place encryption (docs/encrypt-in-place.md): the step record on the ESP (EFI/neod/inplace.json) says what this image must carry. While a split or
+# an encryption is under way (split-requested|split-resizing|split-partitioning|encrypt-requested|encrypt-initializing|encrypt-running) the image also
+# holds the tools and /neo-preboot/inplace-boot.sh. On a host without /etc/neo/preboot.conf at a split step the image is the split alone: those tools
+# and nothing of the unlock environment. Any other step (split-done, split-finished, encrypt-finished, a refusal) adds nothing.
+#
 # POSIX sh: no bashisms. NEO_PREBOOT_* variables (a fake root and stand-in functions for the tests) are refused unless NEO_CONV_TESTING=1.
 
 PREREQ="dropbear"
@@ -30,10 +35,23 @@ fail() {
 }
 
 CONF="$R/etc/neo/preboot.conf"
+JOURNAL="$R/boot/efi/EFI/neod/inplace.json"
+STEP=""
+[ -f "$JOURNAL" ] && STEP="$(sed -n 's/.*"step": *"\([^"]*\)".*/\1/p' "$JOURNAL" | head -n 1)"
 INPLACE=0
-[ -f "$R/boot/efi/EFI/neod/inplace.json" ] && INPLACE=1
-# Dormant: not an encrypted host, and no in-place request waiting on the ESP.
-if [ ! -f "$CONF" ] && [ "$INPLACE" = 0 ]; then exit 0; fi
+SPLIT_ONLY=0
+case "$STEP" in
+split-requested | split-resizing | split-partitioning | encrypt-requested | encrypt-initializing | encrypt-running) INPLACE=1 ;;
+esac
+if [ ! -f "$CONF" ] && [ "$INPLACE" = 1 ]; then
+	# no encryption yet: only a split can be under way
+	case "$STEP" in
+	split-*) SPLIT_ONLY=1 ;;
+	*) INPLACE=0 ;;
+	esac
+fi
+# Dormant: not an encrypted host, and no in-place step waiting on the ESP.
+if [ ! -f "$CONF" ] && [ "$SPLIT_ONLY" = 0 ]; then exit 0; fi
 
 # shellcheck disable=SC1090
 . "${NEO_PREBOOT_HOOK_FUNCTIONS:-/usr/share/initramfs-tools/hook-functions}"
@@ -45,7 +63,20 @@ TLS="$R/etc/neo/unlock-tls"
 DNS="$R/etc/neo/unlock-dns"
 N="$DESTDIR/neo-preboot"
 
+# tools: the first of these folders that has it; installed at /usr/sbin/<name>
+find_tool() {
+	for d in /usr/sbin /sbin /usr/bin /bin; do
+		if [ -x "$R$d/$1" ]; then
+			echo "$R$d/$1"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # ---- 1. check everything first; nothing is copied before all of it is there ----
+# The unlock environment (everything but the split alone):
+if [ "$SPLIT_ONLY" = 0 ]; then
 
 # the config: exactly the one line that install/preboot/lib.sh writes
 SHAPE='^\{ "version": 1, "partUuid": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "mapper": "neo-root", "layout": "(fresh|inplace)", "sshPort": [0-9]{1,5}, "tailscale": "(host|off)", "createdAt": [0-9]{1,16} \}$'
@@ -74,16 +105,6 @@ NETENV="$DIR/net.env"
 IFACE="$(sed -n 's/^IFACE=//p' "$NETENV" | head -n 1)"
 printf '%s' "$IFACE" | grep -Eq '^[A-Za-z0-9._-]{1,15}$' || fail "net.env"
 
-# tools: the first of these folders that has it; installed at /usr/sbin/<name>
-find_tool() {
-	for d in /usr/sbin /sbin /usr/bin /bin; do
-		if [ -x "$R$d/$1" ]; then
-			echo "$R$d/$1"
-			return 0
-		fi
-	done
-	return 1
-}
 CRYPTSETUP="$(find_tool cryptsetup)" || fail "cryptsetup"
 
 MODDIR="${MODULESDIR:-$R/lib/modules/$version}"
@@ -108,14 +129,6 @@ if [ -f "$DNS/lan.conf" ] || [ -f "$DNS/ts.conf" ]; then
 	DNSMASQ="$(find_tool dnsmasq)" || fail "dnsmasq"
 fi
 
-INPLACE_TOOLS=""
-if [ "$INPLACE" = 1 ]; then
-	for t in e2fsck resize2fs sfdisk mkfs.ext4 blkid wipefs; do
-		p="$(find_tool "$t")" || fail "the in-place tool $t"
-		INPLACE_TOOLS="$INPLACE_TOOLS $p"
-	done
-fi
-
 # dropbear-initramfs' own hook ran first (PREREQ) and made the folder of root's home in the image
 DB=""
 for d in "$DESTDIR"/root-*; do
@@ -126,7 +139,26 @@ for d in "$DESTDIR"/root-*; do
 done
 [ -n "$DB" ] || fail "the files of dropbear-initramfs"
 
+fi
+
+# The in-place steps: the tools, the two scripts and the ESP's PARTUUID that the unlock environment mounts.
+INPLACE_TOOLS=""
+if [ "$INPLACE" = 1 ] || [ "$SPLIT_ONLY" = 1 ]; then
+	for t in e2fsck resize2fs tune2fs sfdisk partx mkfs.ext4 blkid wipefs cmp; do
+		p="$(find_tool "$t")" || fail "the in-place tool $t"
+		INPLACE_TOOLS="$INPLACE_TOOLS $p"
+	done
+	LIBDIR="${NEO_PREBOOT_LIB_DIR:-$R/usr/local/lib/neo/preboot}"
+	for t in inplace-boot.sh inplace-journal.sh; do
+		[ -f "$LIBDIR/$t" ] || fail "the in-place script $t"
+	done
+	ESP_PARTUUID="$(sed -n 's/.*"espPartUuid": *"\([^"]*\)".*/\1/p' "$JOURNAL" | head -n 1)"
+	printf '%s' "$ESP_PARTUUID" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || fail "the PARTUUID of the ESP in the step record"
+fi
+
 # ---- 2. copy the allow-list ----
+
+if [ "$SPLIT_ONLY" = 0 ]; then
 
 mkdir -p "$N/bin" "$N/preboot" "$N/statelock" "$N/tls"
 copy_exec "$NODE" /neo-preboot/bin/node || fail "the neod node binary"
@@ -174,8 +206,19 @@ if [ "$HAVE_DNS" = 1 ]; then
 	done
 fi
 
-for p in $INPLACE_TOOLS; do
-	copy_exec "$p" "/usr/sbin/$(basename "$p")" || fail "the in-place tool $(basename "$p")"
-done
+fi
+
+if [ -n "$INPLACE_TOOLS" ]; then
+	for p in $INPLACE_TOOLS; do
+		copy_exec "$p" "/usr/sbin/$(basename "$p")" || fail "the in-place tool $(basename "$p")"
+	done
+	mkdir -p "$N"
+	cp "$LIBDIR/inplace-boot.sh" "$N/inplace-boot.sh"
+	cp "$LIBDIR/inplace-journal.sh" "$N/inplace-journal.sh"
+	chmod 0755 "$N/inplace-boot.sh"
+	chmod 0644 "$N/inplace-journal.sh"
+	printf 'ESP_PARTUUID=%s\n' "$ESP_PARTUUID" >"$N/inplace.env"
+	chmod 0644 "$N/inplace.env"
+fi
 
 exit 0

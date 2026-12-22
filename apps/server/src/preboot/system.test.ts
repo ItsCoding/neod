@@ -12,9 +12,13 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	appendAttempt,
 	cryptsetupOutput,
+	isLuks,
 	isReencrypting,
 	mapperExists,
+	readCodeHash,
+	readMode,
 	runCryptsetup,
+	runInplaceEncrypt,
 	writeOpened,
 	writeResumeKey,
 } from "./system.js";
@@ -113,5 +117,71 @@ describe("files of /run/neo-preboot", () => {
 		expect(await mapperExists(join(dir, "nope"))).toBe(false);
 		writeFileSync(join(dir, "there"), "");
 		expect(await mapperExists(join(dir, "there"))).toBe(true);
+	});
+});
+
+describe("in-place encryption helpers", () => {
+	test("isLuks: 0 is true, 1 is false, anything else (or no program) is null", async () => {
+		expect(await isLuks("/dev/x", fakeCryptsetup(0))).toBe(true);
+		expect(await isLuks("/dev/x", fakeCryptsetup(1))).toBe(false);
+		expect(await isLuks("/dev/x", fakeCryptsetup(4))).toBeNull();
+		expect(await isLuks("/dev/x", join(dir, "absent"))).toBeNull();
+		expect(readFileSync(join(dir, "argv"), "utf8")).toContain("isLuks");
+	});
+	test("readMode: only set-password is a mode", async () => {
+		const f = join(dir, "mode");
+		expect(await readMode(f)).toBe("unlock");
+		writeFileSync(f, "set-password\n");
+		expect(await readMode(f)).toBe("set-password");
+		writeFileSync(f, "something else\n");
+		expect(await readMode(f)).toBe("unlock");
+	});
+	test("runInplaceEncrypt: the password is the only line on stdin, never in argv, and the exit code decides", async () => {
+		const sh = join(dir, "fake-sh");
+		writeFileSync(
+			sh,
+			`#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/argv"\ncat > "${dir}/stdin"\nexit $(cat "${dir}/rc")\n`,
+		);
+		chmodSync(sh, 0o755);
+		writeFileSync(join(dir, "rc"), "0");
+		expect(
+			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
+		).toBe("ok");
+		expect(readFileSync(join(dir, "stdin"), "utf8")).toBe("pw-secret-text\n");
+		const argv = readFileSync(join(dir, "argv"), "utf8");
+		expect(argv).toContain("encrypt-run");
+		expect(argv).not.toContain("pw-secret-text");
+		// 1: the partition is LUKS (or cannot be read): the unlock program starts again
+		writeFileSync(join(dir, "rc"), "1");
+		expect(
+			await runInplaceEncrypt("pw-secret-text", "/x/inplace-boot.sh", sh),
+		).toBe("unlock");
+		// 3 (the script refused and wrote the record), any other code, a script that cannot run: the disk is plain, the host starts as it was
+		for (const rc of ["3", "2", "127"]) {
+			writeFileSync(join(dir, "rc"), rc);
+			expect(await runInplaceEncrypt("pw", "/x/inplace-boot.sh", sh)).toBe(
+				"refused",
+			);
+		}
+		expect(await runInplaceEncrypt("p", "/x", join(dir, "absent"))).toBe(
+			"refused",
+		);
+	});
+	test("readCodeHash: only a well-formed sha256:<64 hex> counts", async () => {
+		const f = join(dir, "code.hash");
+		const hash = `sha256:${"ab12".repeat(16)}`;
+		writeFileSync(f, `${hash}\n`);
+		expect(await readCodeHash(f)).toBe(hash);
+		for (const bad of [
+			"",
+			"sha256:abc",
+			`sha256:${"AB12".repeat(16)}`,
+			`md5:${"ab12".repeat(16)}`,
+			`${hash} extra`,
+		]) {
+			writeFileSync(f, `${bad}\n`);
+			expect(await readCodeHash(f), JSON.stringify(bad)).toBeNull();
+		}
+		expect(await readCodeHash(join(dir, "absent"))).toBeNull();
 	});
 });

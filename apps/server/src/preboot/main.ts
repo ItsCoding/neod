@@ -4,15 +4,19 @@ import { networkInterfaces } from "node:os";
 import { isatty, ReadStream } from "node:tty";
 import { connectOpener } from "./client.js";
 import { readUnlockConf } from "./conf.js";
-import { runConsolePrompt } from "./console.js";
+import { runConsolePrompt, runSetPasswordPrompt } from "./console.js";
 import { finishAfterOpen } from "./finish.js";
 import { startOpener } from "./opener.js";
 import { createPageSupervisor, spawnPageChild } from "./page-supervisor.js";
 import {
 	appendAttempt,
+	isLuks,
 	isReencrypting,
 	mapperExists,
+	readCodeHash,
+	readMode,
 	runCryptsetup,
+	runInplaceEncrypt,
 	writeOpened,
 	writeResumeKey,
 } from "./system.js";
@@ -75,9 +79,38 @@ async function main(): Promise<number> {
 		);
 		return 1;
 	}
+	// An in-place host whose partition is not encrypted (yet): either the boot script found it waiting for its password (set-password mode), or
+	// there is nothing to unlock and the system starts as it is (a request that was refused, or never reached). A LUKS partition is always unlocked.
+	let mode: "unlock" | "set-password" = "unlock";
+	if (conf.layout === "inplace" && (await isLuks(conf.device)) === false) {
+		if ((await readMode()) !== "set-password") {
+			process.stderr.write(
+				"neo-preboot: this disk is not encrypted: nothing to unlock, the system starts as it is\n",
+			);
+			return 0;
+		}
+		mode = "set-password";
+	}
+	const stop = new AbortController();
 	const started = startOpener({
 		device: conf.device,
 		mapper: conf.mapper,
+		mode,
+		// set-password: the page and ssh need the one-time code of the request (the boot script left its hash); the console does not
+		codeHash: mode === "set-password" ? await readCodeHash() : null,
+		setPassword: async (password) => {
+			const outcome = await runInplaceEncrypt(password);
+			if (outcome === "ok") return true;
+			// The program ends (after the answer is out). `refused`: the script wrote the reason to the step record and the disk is plain, so the program
+			// ends 0 and the boot goes on as it was: it never asks for a password again and again. `unlock`: the partition is LUKS (or cannot be read), so
+			// the boot script starts the program again and it takes the normal unlock path.
+			setTimeout(() => {
+				pages.close();
+				stop.abort();
+				process.exit(outcome === "unlock" ? 1 : 0);
+			}, 3000);
+			return false;
+		},
 		cryptsetup: (args, stdin) => runCryptsetup(args, stdin),
 		appendAttempt: (line) => appendAttempt(line),
 		now: () => Date.now(),
@@ -91,16 +124,20 @@ async function main(): Promise<number> {
 	const pages = createPageSupervisor({
 		interfaces: () => networkInterfaces(),
 		routeText: () => readFileSync("/proc/net/route", "utf8"),
-		mode: "unlock",
+		mode,
 		spawnChild: spawnPageChild,
 		attach: (stream) => started.attach(stream),
 		now: () => Date.now(),
 		log: (line) => process.stderr.write(`neo-preboot: ${line}\n`),
 	});
 	pages.start();
-	const stop = new AbortController();
 	const tty = openConsole();
-	if (tty) void runConsolePrompt(tty, connectOpener(), { signal: stop.signal });
+	if (tty) {
+		const client = connectOpener();
+		void (mode === "set-password"
+			? runSetPasswordPrompt(tty, client, { signal: stop.signal })
+			: runConsolePrompt(tty, client, { signal: stop.signal }));
+	}
 	await finishAfterOpen({
 		started,
 		pages,

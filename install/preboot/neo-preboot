@@ -12,6 +12,8 @@
 #   neo-preboot refresh [--now]
 #       rebuilds the images when an input changed (at most once an hour unless --now), then check + pin.
 #   neo-preboot status [--json]
+#   neo-preboot inplace check|split|encrypt|cancel|finish|status|pause|resume
+#       the in-place encryption of a single-SSD host (inplace-lib.sh, docs/encrypt-in-place.md). `check` is read-only.
 #   neo-preboot ensure-packages
 #       the packages and files an encrypted host needs before its first image build: dropbear-initramfs, its options, the lean image setting and
 #       the kernel hooks that pin GRUB after update-grub (install/preboot/ensure.sh: the ONE helper that stage 80, the system move's chroot of the
@@ -30,6 +32,9 @@ done
 # shellcheck source=lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$(cd "$(dirname "$self")" && pwd)/lib.sh"
+# shellcheck source=inplace-lib.sh
+# shellcheck source-path=SCRIPTDIR
+. "$PB_LIB_DIR/inplace-lib.sh"
 
 ROOT="${NEO_CONV_ROOT:-}"
 ALLOW_LIST="$PB_LIB_DIR/allow-list.txt"
@@ -54,6 +59,9 @@ usage: neo-preboot prepare [--login NAME] [--tailscale host|off] [--ts-authkey-f
        neo-preboot refresh [--now]
        neo-preboot status [--json]
        neo-preboot ensure-packages
+       neo-preboot inplace check --root-part /dev/sdXN [--for split|encrypt]
+       neo-preboot inplace split|encrypt --root-part /dev/sdXN
+       neo-preboot inplace finish | cancel | status [--json] | pause | resume
 USAGE
 	exit 2
 }
@@ -496,7 +504,7 @@ merge_check_json() { # new-entries versions
 			keep="$keep${keep:+,}$entry"
 		done < <(printf '%s' "$old" | sed 's/},{"kernel"/}\n{"kernel"/g')
 	fi
-	printf '[%s%s]\n' "$keep" "${keep:+,}$new" >"$(p "$PB_STATE/check.json")"
+	printf '[%s%s%s]\n' "$keep" "${new:+${keep:+,}}" "$new" >"$(p "$PB_STATE/check.json")"
 }
 
 # ============================================================ pin
@@ -550,6 +558,8 @@ check_json_ok() { # version -> true|false
 inputs_hash() {
 	local f
 	{
+		# the step of an in-place encryption: the image of an encrypted host drops the set-password mode and the in-place tools when it ends
+		printf 'inplace-step %s\n' "$(ip_step)"
 		for f in "$PB_DIR/authorized_keys" "$PB_DIR/net.env" "$UNLOCK_TLS/cert.pem" "$UNLOCK_TLS/key.pem" "$PB_DIR/ts-unlock/tailscaled.state" \
 			"$UNLOCK_DNS/lan.conf" "$UNLOCK_DNS/ts.conf" "$PB_CONF" "$IP_CONF" "$NODE" \
 			/etc/initramfs-tools/hooks/neo-preboot /etc/initramfs-tools/scripts/init-premount/neo-preboot \
@@ -683,6 +693,7 @@ main() {
 	refresh) cmd_refresh "$@" ;;
 	status) cmd_status "$@" ;;
 	ensure-packages) cmd_ensure_packages "$@" ;;
+	inplace) cmd_inplace "$@" ;;
 	*) usage ;;
 	esac
 }
