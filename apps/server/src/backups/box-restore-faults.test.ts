@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { Readable } from "node:stream";
+import { qcow2Header } from "@neo/host";
 import { NeoError, type RestoreInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { readLeftovers } from "../jobs/leftovers.js";
@@ -12,6 +13,7 @@ import {
 	OLD_TPM,
 	TPM,
 } from "./box-test-helper.js";
+import { writeOldDisks } from "./engine-state.js";
 import { startRestore } from "./restore.js";
 import { finished } from "./test-rig.js";
 
@@ -188,4 +190,141 @@ describe("a restore as a new machine on box 2", () => {
 		expect(existsSync(b.rig.jobs.dirOf(started.jobId))).toBe(true);
 	});
 });
-void Readable;
+
+/** Another machine on box 2 stands on the old disk of NAME (its overlay names it as the base): the restore cannot delete it. */
+async function holdTheOldDisk(): Promise<string> {
+	const old = `${NAME}-disk0.qcow2`;
+	const head = qcow2Header({ backing: old, backingFormat: "qcow2" });
+	await b.th.box.vm.createVolume("neo-vms", "child.qcow2", 1 << 20, "qcow2");
+	await b.th.box.vm.writeVolume(
+		"neo-vms",
+		"child.qcow2",
+		head.length,
+		Readable.from([head]),
+	);
+	const { minimalSpec } = await import(
+		"../../../../packages/host/src/contract/vm.contract.js"
+	);
+	const spec = minimalSpec("child", await b.th.box.vm.capabilities());
+	await b.th.box.vm.define({
+		...spec,
+		disks: spec.disks.map((d) => ({
+			...d,
+			volume: "child.qcow2",
+			format: "qcow2",
+		})),
+	});
+	return old;
+}
+
+describe("the old disks of a restore are found again by the facts in the job store (review I-4)", () => {
+	beforeEach(async () => {
+		b = await boxRig();
+	});
+	afterEach(() => b.dispose());
+
+	test("a restore whose end nobody watched (a restart in between) is picked up from its result", async () => {
+		const { id } = await b.backup();
+		const old = await holdTheOldDisk();
+		const { view } = await overwrite(id);
+		expect(view.state, view.message).toBe("succeeded");
+		await new Promise((r) => setTimeout(r, 100));
+		expect(b.rig.backups.oldDisks()).toHaveLength(1);
+		// the process restarted: what was remembered in memory is gone, the job's result is not
+		writeOldDisks(b.rig.db, [], 0);
+		expect(b.rig.backups.oldDisks()).toEqual([]);
+		await b.rig.backups.recoverOldDisks();
+		expect(b.rig.backups.oldDisks()).toMatchObject([
+			{ box: b.th.box.id, volume: old, machine: NAME },
+		]);
+		// and again: nothing is listed twice
+		await b.rig.backups.recoverOldDisks();
+		expect(b.rig.backups.oldDisks()).toHaveLength(1);
+	});
+
+	test("a restore that was killed after the machine was switched leaves its old disk on a list the owner sees; it is never removed by itself", async () => {
+		const { id } = await b.backup();
+		const old = `${NAME}-disk0.qcow2`;
+		// the job hangs where it deletes the old disk (the process dies here)
+		const real = b.th.box.driver.deleteVolume.bind(b.th.box.driver);
+		let released = false;
+		let hanging: () => void = () => {};
+		const reached = new Promise<void>((r) => {
+			hanging = r;
+		});
+		b.th.box.driver.deleteVolume = async (pool, name) => {
+			if (name === old && !released) {
+				released = true;
+				hanging();
+				await new Promise(() => {});
+			}
+			return real(pool, name);
+		};
+		const started = await startRestore(b.rig.backups, {
+			backupId: id,
+			mode: "overwrite",
+			confirmName: NAME,
+			safetySnapshot: false,
+			opId: op(),
+		} as RestoreInput);
+		await reached;
+		await b.rig.jobs.stop();
+		expect(b.rig.jobs.get(started.jobId)?.state).toBe("interrupted");
+		expect(b.rig.backups.oldDisks()).toEqual([]);
+		await b.rig.backups.recoverOldDisks();
+		expect(b.rig.backups.oldDisks()).toMatchObject([
+			{ volume: old, machine: NAME, manual: true },
+		]);
+		expect(
+			b.rig.backups.attention().some((a) => a.id.startsWith("old-disk:")),
+		).toBe(true);
+		// the machine is on the restored disks and the old disk is nobody's: still, only the owner removes it
+		await b.rig.backups.sweepOldDisks();
+		expect(await volumes()).toContain(old);
+		await b.rig.backups.removeOldDisk(b.th.box.id, "neo-vms", old);
+		expect(await volumes()).not.toContain(old);
+	});
+
+	test("a failed restore whose undo worked has nothing to recover: the machine is on its old disks", async () => {
+		const { id } = await b.backup();
+		b.bh.reject.push({
+			step: "commit",
+			error: new NeoError("INTERNAL", "the helper failed"),
+		});
+		const { view } = await overwrite(id);
+		expect(view.state).toBe("failed");
+		await b.rig.backups.recoverOldDisks();
+		expect(b.rig.backups.oldDisks()).toEqual([]);
+		expect(await diskOf(NAME)).toEqual([`${NAME}-disk0.qcow2`]);
+	});
+});
+
+describe("an old disk of a box that was forgotten (review m-6)", () => {
+	beforeEach(async () => {
+		b = await boxRig();
+	});
+	afterEach(() => b.dispose());
+
+	test("goes off the list instead of staying for ever", async () => {
+		writeOldDisks(
+			b.rig.db,
+			[
+				{
+					box: "box-0badc0de",
+					pool: "neo-vms",
+					volume: "gone-disk0.qcow2",
+					machine: "gone",
+					machineUuid: "0c6f3a52-9d41-4a4e-8d57-3f6e7b1c2a10",
+					why: "another machine still uses it",
+					since: 1,
+					capacityBytes: null,
+				},
+			],
+			1,
+		);
+		expect(b.rig.backups.oldDisks()).toHaveLength(1);
+		await b.rig.backups.sweepOldDisks();
+		expect(b.rig.backups.oldDisks()).toEqual([]);
+		expect(b.rig.errors).toEqual([]);
+	});
+});

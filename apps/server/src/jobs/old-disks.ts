@@ -1,4 +1,10 @@
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { BoxId } from "@neo/shared";
 import { z } from "zod";
@@ -45,4 +51,10 @@ export function readOldDisksNote(dir: string): OldDisksNote | null {
 	} catch {
 		return null;
 	}
+}
+
+/** Removes the note (it has been looked at). */
+export function dropOldDisksNote(dir: string): void {
+	rmSync(join(dir, FILE), { force: true });
+	rmSync(join(dir, `${FILE}.tmp`), { force: true });
 }

@@ -68,6 +68,8 @@ export const OldDisk = z.object({
 	since: z.number(),
 	/** The volume's size when it was left: a volume of that name that is another size is not the one that was left. */
 	capacityBytes: z.number().nullable(),
+	/** Found after a restore that did not end well: never removed by itself, only by the owner (the machine may still be on it). */
+	manual: z.boolean().optional(),
 });
 export type OldDisk = z.infer<typeof OldDisk>;
 

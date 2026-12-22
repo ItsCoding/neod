@@ -22,6 +22,7 @@ import {
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import { dropOldDisksNote, readOldDisksNote } from "../jobs/old-disks.js";
 import { type JobService, newJobId } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
@@ -300,6 +301,9 @@ export class BackupService {
 		if (isCompositeVm(driver))
 			for (const box of driver.boxes())
 				removed.push(...(await this.sweepScratchOn(box)));
+		await this.recoverOldDisks().catch(
+			this.err("old disks could not be recovered"),
+		);
 		await this.sweepOldDisks().catch(this.err("old disks could not be swept"));
 		return removed;
 	}
@@ -1454,6 +1458,7 @@ export class BackupService {
 		box: BoxId,
 		machine: { name: string; uuid: string },
 		disks: { pool: string; volume: string; why: string }[],
+		opts: { manual?: boolean } = {},
 	): Promise<void> {
 		if (disks.length === 0) return;
 		const have = readOldDisks(this.deps.db);
@@ -1482,6 +1487,7 @@ export class BackupService {
 				why: disk.why,
 				since: this.deps.clock(),
 				capacityBytes,
+				...(opts.manual ? { manual: true } : {}),
 			});
 		}
 		writeOldDisks(this.deps.db, have, this.deps.clock());
@@ -1533,11 +1539,18 @@ export class BackupService {
 				const same =
 					disk.capacityBytes === null ||
 					found.capacityBytes === disk.capacityBytes;
-				if (holders.length === 0 && same) {
+				if (holders.length === 0 && same && !disk.manual) {
 					await vm.deleteVolume(disk.pool as never, disk.volume);
 					continue;
 				}
 			} catch (error) {
+				// a box that was forgotten has nothing to show or to clean: the entry goes with it
+				if (
+					error instanceof NeoError &&
+					error.code === "NOT_FOUND" &&
+					/no such box/i.test(error.message)
+				)
+					continue;
 				if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
 					this.err("an old disk could not be looked at")(error);
 			}
@@ -1545,6 +1558,73 @@ export class BackupService {
 		}
 		if (keep.length !== have.length)
 			writeOldDisks(this.deps.db, keep, this.deps.clock());
+	}
+
+	/**
+	 * Finds the old disks of restores that nobody remembered: a restore that ended while this process was not watching (a restart in
+	 * between), and one that was killed after it had switched the machine. Both leave the facts in the job store and the job's folder, not
+	 * in a listener. A finished restore says in its result which disks it could not delete; one that did not succeed has written down the
+	 * disks it was about to give up (`old-disks.json`): those that no machine holds any more are recorded, for the owner to look at (a
+	 * killed restore may have left the machine on the restored disks, so they are never removed by themselves). Recording is idempotent.
+	 */
+	async recoverOldDisks(): Promise<void> {
+		const { jobs } = this.deps;
+		for (const view of jobs.list({ kind: "vm.restore" })) {
+			if (!isFinal(view.state)) continue;
+			if (view.state === "succeeded") {
+				const result = view.result as {
+					box?: string;
+					name?: string;
+					uuid?: string;
+					leftDisks?: { pool: string; volume: string; why: string }[];
+				} | null;
+				if (!result?.name || !result.uuid || !Array.isArray(result.leftDisks))
+					continue;
+				await this.recordOldDisks(
+					(result.box ?? "local") as BoxId,
+					{ name: result.name, uuid: result.uuid },
+					result.leftDisks,
+				);
+				continue;
+			}
+			const note = readOldDisksNote(jobs.dirOf(view.id));
+			if (!note) continue;
+			try {
+				const vm = vmOn(this.deps.machines.driver, note.box);
+				const orphans: { pool: string; volume: string; why: string }[] = [];
+				for (const disk of note.disks) {
+					const there = (await vm.volumes(disk.pool as never)).some(
+						(v) => v.name === disk.volume,
+					);
+					if (!there) continue;
+					if (
+						(await vm.volumeHolders(disk.pool as never, disk.volume)).length > 0
+					)
+						continue;
+					orphans.push({
+						...disk,
+						why: "a restore of the machine was interrupted after it had switched the machine to the restored disks, so the machine may be on those; look at it first",
+					});
+				}
+				await this.recordOldDisks(
+					note.box,
+					{ name: note.machine, uuid: note.uuid },
+					orphans,
+					{ manual: true },
+				);
+				// looked at once: what was held by a machine then is the machine's (a later change of it is not this job's doing)
+				dropOldDisksNote(jobs.dirOf(view.id));
+			} catch (error) {
+				// a box that is away is looked at again at the next pass; one that was forgotten has nothing to look at
+				const forgotten =
+					error instanceof NeoError &&
+					error.code === "NOT_FOUND" &&
+					/no such box/i.test(error.message);
+				if (forgotten) dropOldDisksNote(jobs.dirOf(view.id));
+				else if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
+					this.err("the old disks of a restore could not be looked at")(error);
+			}
+		}
 	}
 
 	private oldDiskAttention(): AttentionItem[] {
