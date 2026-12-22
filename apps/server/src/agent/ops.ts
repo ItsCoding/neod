@@ -19,6 +19,7 @@ import {
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentContext, AgentOps } from "./session.js";
 import { createVmHandlers, vmEvents } from "./vm-ops.js";
+import type { VolumeLocks } from "./volume-locks.js";
 
 // The operations the agent answers (the table is `AGENT_OPS` in @neo/shared). In this milestone: who the box is, a ping, and a
 // gate to neo-helper with an allow-list that is empty until an operation needs it.
@@ -135,6 +136,8 @@ export interface AgentDeps {
 	loginUser?: () => Promise<string | null>;
 	/** The box's own VM driver: what the `vm.*` operations ask. Without it they answer UNAVAILABLE. */
 	vm?: VmDriver;
+	/** Who holds a volume of this box right now (default: `flock` files; tests bring their own). */
+	volumeLocks?: VolumeLocks;
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -152,7 +155,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 		defs: AGENT_OPS,
 		events: vmEvents(deps.vm),
 		handlers: {
-			...createVmHandlers(deps.vm),
+			...createVmHandlers(deps.vm, deps.volumeLocks),
 			"release.put": async (args, ctx) =>
 				releases ? await releases.put(args, ctx) : noReleases(),
 			"release.apply": async (args, ctx) =>

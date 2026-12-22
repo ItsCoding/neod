@@ -3,13 +3,14 @@ import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
 	assertDefinitionDisksSelfContained,
 	assertVolumeSelfContained,
 	auditAgentDomain,
 	type DomainSpec,
+	hardDiskVolumes,
 	type VmDriver,
 	type VmEvent,
 } from "@neo/host";
@@ -17,11 +18,14 @@ import {
 	type AgentError,
 	isNasPool,
 	NeoError,
+	type PoolName,
 	VM_EVENT_TOPIC,
 	type VM_OPS,
 	type VmWriteDone,
 } from "@neo/shared";
+import { safeWriteVolume } from "./safe-write.js";
 import type { AgentContext, AgentHandlers, StreamStart } from "./session.js";
+import { defaultLocks, type VolumeLocks, volumeKey } from "./volume-locks.js";
 
 // What the agent does for `vm.*` (the table is `VM_OPS` in @neo/shared/box-vm): each operation is one method of the box's own VM
 // driver, asked with arguments the schema has already checked. This is the second place names, pools and volumes are checked (the
@@ -53,14 +57,27 @@ function auditXml(xml: string, bridges: readonly string[]): void {
 }
 
 /**
- * The audit, and then a look at the header of every hard disk it names: a qcow2 image from box 1 may name a backing file or a data
- * file elsewhere on this box, which libvirt (root) would open and QEMU hand to the guest. Snapshot overlays, whose base is in
- * the pool, pass.
+ * The audit, and then a look at the header of every hard disk it names that the definition says is qcow2 (a disk that says `raw`
+ * is opened as raw whatever its content is, and needs no look): a qcow2 image may name a backing file or a data file elsewhere on
+ * this box, which libvirt (root) would open and QEMU hand to the guest. Snapshot overlays, whose base is in the pool, pass.
+ * The volumes are locked from the look until the definition is made: a write of one of them (`safe-write.ts`) cannot come in
+ * between, and cannot start afterwards because a machine has the disk then.
  */
-async function auditDefinition(vm: VmDriver, xml: string): Promise<void> {
+async function defineChecked<T>(
+	vm: VmDriver,
+	locks: VolumeLocks,
+	xml: string,
+	define: () => Promise<T>,
+): Promise<T> {
 	// the bridges are the box's own (what it reports as capabilities), not a name box 1 gives
 	auditXml(xml, (await vm.capabilities()).bridges);
-	await assertDefinitionDisksSelfContained(vm, xml);
+	return await locks.hold(
+		hardDiskVolumes(xml).map((d) => volumeKey("neo-vms", d.volume)),
+		async () => {
+			await assertDefinitionDisksSelfContained(vm, xml);
+			return await define();
+		},
+	);
 }
 
 /** A screenshot folder is gone within seconds; one this old was left by a session that ended between the answer and the copy. */
@@ -130,11 +147,50 @@ export function vmEvents(vm: VmDriver | undefined): {
 
 export function createVmHandlers(
 	vm: VmDriver | undefined,
+	locks: VolumeLocks = defaultLocks(),
 ): AgentHandlers<typeof VM_OPS> {
 	const driver = (): VmDriver => {
 		if (!vm) throw new NeoError("UNAVAILABLE", NO_VM);
 		return vm;
 	};
+	/**
+	 * Runs `work` for a machine after a look at the header of each of its disks that its definition says is qcow2 (what libvirt would
+	 * open for it). The volumes are written only through `safe-write.ts`, which keeps a bad header out of a pool altogether; this is the
+	 * second line, for anything that got there some other way.
+	 */
+	const opening = async <T>(
+		name: string,
+		work: () => Promise<T>,
+	): Promise<T> => {
+		const vm = driver();
+		await assertDefinitionDisksSelfContained(vm, await vm.dumpXml(name));
+		return await work();
+	};
+	/** The same for a volume that is copied or resized (libvirt decides its format by what it looks like). */
+	const volumeOpening = async <T>(
+		pool: PoolName,
+		name: string,
+		work: () => Promise<T>,
+		/** Volumes the work makes or fills (nobody else writes them meanwhile). */
+		alsoKeys: string[] = [],
+	): Promise<T> =>
+		await locks.hold([volumeKey(pool, name), ...alsoKeys], async () => {
+			try {
+				await assertVolumeSelfContained(driver(), pool, name);
+			} catch (error) {
+				// A raw disk of a guest that wrote the start of a qcow2 image into it looks like one here: say so.
+				if (error instanceof NeoError && error.code === "INVALID")
+					throw new NeoError(
+						"INVALID",
+						`${error.message} (a raw disk in which the guest has written something that looks like a qcow2 header cannot be copied or resized by libvirt either; the machine itself is not affected)`.slice(
+							0,
+							500,
+						),
+					);
+				throw error;
+			}
+			return await work();
+		});
 	const progressOf = (ctx: AgentContext) => (percent: number) =>
 		ctx.progress({ percent });
 
@@ -143,15 +199,28 @@ export function createVmHandlers(
 		"vm.list": async () => await driver().list(),
 		"vm.get": async ({ name }) => await driver().get(name),
 		"vm.power": async ({ name, action }) => {
-			await driver().power(name, action);
+			// a start is where libvirt opens the disks (and, for an overlay, its chain): look again right before
+			if (action === "start")
+				await opening(name, () => driver().power(name, action));
+			else await driver().power(name, action);
 			return null;
 		},
 		"vm.define": async ({ spec }) => {
 			for (const cd of spec.cdroms) if (cd.image) notNas(cd.image.pool);
 			const vm = driver();
-			for (const disk of spec.disks)
-				await assertVolumeSelfContained(vm, disk.pool, disk.volume);
-			await vm.define(spec as DomainSpec);
+			await locks.hold(
+				spec.disks.map((d) => volumeKey(d.pool, d.volume)),
+				async () => {
+					for (const disk of spec.disks)
+						await assertVolumeSelfContained(
+							vm,
+							disk.pool,
+							disk.volume,
+							disk.format,
+						);
+					await vm.define(spec as DomainSpec);
+				},
+			);
 			return null;
 		},
 		"vm.delete": async ({ name, deleteDisks }) => {
@@ -161,8 +230,7 @@ export function createVmHandlers(
 		"vm.dumpxml": async ({ name }) => ({ xml: await driver().dumpXml(name) }),
 		"vm.definexml": async ({ xml, mode }) => {
 			const vm = driver();
-			await auditDefinition(vm, xml);
-			return await vm.defineXml(xml, mode);
+			return await defineChecked(vm, locks, xml, () => vm.defineXml(xml, mode));
 		},
 		"vm.nvram.materialize": async ({ name }) => {
 			await driver().materializeNvram(name);
@@ -186,33 +254,46 @@ export function createVmHandlers(
 		},
 		"vm.volume.create": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
-			await driver().createVolume(pool, name, capacityBytes, format);
+			await locks.hold([volumeKey(pool, name)], () =>
+				driver().createVolume(pool, name, capacityBytes, format),
+			);
 			return null;
 		},
 		"vm.volume.delete": async ({ pool, name }) => {
 			notNas(pool);
-			await driver().deleteVolume(pool, name);
+			await locks.hold([volumeKey(pool, name)], () =>
+				driver().deleteVolume(pool, name),
+			);
 			return null;
 		},
 		"vm.volume.resize": async ({ pool, name, capacityBytes }) => {
 			notNas(pool);
-			await driver().resizeVolume(pool, name, capacityBytes);
+			// a resize runs qemu-img on the file, which follows its header: look first
+			await volumeOpening(pool, name, () =>
+				driver().resizeVolume(pool, name, capacityBytes),
+			);
 			return null;
 		},
 		"vm.volume.clone": async ({ pool, from, to }) => {
 			notNas(pool);
-			const vm = driver();
 			// a copy of an image follows what its header names: look first
-			await assertVolumeSelfContained(vm, pool, from);
-			await vm.cloneVolume(pool, from, to);
+			await volumeOpening(
+				pool,
+				from,
+				() => driver().cloneVolume(pool, from, to),
+				[volumeKey(pool, to)],
+			);
 			return null;
 		},
 		"vm.volume.convert": async ({ from, to }) => {
 			notNas(from.pool);
 			notNas(to.pool);
-			const vm = driver();
-			await assertVolumeSelfContained(vm, from.pool, from.volume);
-			await vm.convertVolume(from, to);
+			await volumeOpening(
+				from.pool,
+				from.volume,
+				() => driver().convertVolume(from, to),
+				[volumeKey(to.pool, to.volume)],
+			);
 			return null;
 		},
 		"vm.volume.read": async ({ pool, name }, ctx) => {
@@ -236,40 +317,39 @@ export function createVmHandlers(
 			const vol = driver();
 			const start: StreamStart = {
 				result: null,
+				// What box 1 sends is looked at before any byte of it reaches the volume (see `safe-write.ts`).
 				run: async (io) =>
-					await answerWrite(io.output, async () => {
-						await vol.writeVolume(
+					await answerWrite(io.output, () =>
+						safeWriteVolume({
+							vm: vol,
+							locks,
 							pool,
 							name,
 							bytes,
-							Readable.from(take(io.input, bytes)),
-							{ signal: io.signal },
-						);
-						// What box 1 wrote must not name other files of this box; a volume that does is removed again.
-						try {
-							await assertVolumeSelfContained(vol, pool, name);
-						} catch (error) {
-							await vol.deleteVolume(pool, name).catch(() => {});
-							throw error;
-						}
-					}),
+							input: take(io.input, bytes),
+							signal: io.signal,
+						}),
+					),
 			};
 			return start;
 		},
 		"vm.backup.disk": async ({ name, target, id, quiesce, scratchDir }, ctx) =>
-			await driver().backupDisk(name, target, {
-				id,
-				quiesce,
-				scratchDir,
-				onProgress: progressOf(ctx),
-				// the copy point is fixed: box 1 reads the UEFI and TPM state now (it asks this box's helper)
-				onBegun: async () => ctx.progress({ begun: true }),
-				signal: ctx.signal,
-			}),
+			await opening(name, () =>
+				driver().backupDisk(name, target, {
+					id,
+					quiesce,
+					scratchDir,
+					onProgress: progressOf(ctx),
+					// the copy point is fixed: box 1 reads the UEFI and TPM state now (it asks this box's helper)
+					onBegun: async () => ctx.progress({ begun: true }),
+					signal: ctx.signal,
+				}),
+			),
 		"vm.hardware.update": async ({ name, patch }) =>
 			await driver().updateHardware(name, patch),
 		"vm.disk.expand": async ({ name, target, newBytes }) => {
-			await driver().expandDisk(name, target, newBytes);
+			// a resize of a stopped machine's disk runs qemu-img on the file
+			await opening(name, () => driver().expandDisk(name, target, newBytes));
 			return null;
 		},
 		"vm.disk.add": async ({ name, sizeBytes, bus }) => ({
@@ -282,26 +362,29 @@ export function createVmHandlers(
 		},
 		"vm.safety.support": async ({ name }) => await driver().safetySupport(name),
 		"vm.safety.snapshot": async ({ name, id }) =>
-			await driver().safetySnapshot(name, id),
+			await opening(name, () => driver().safetySnapshot(name, id)),
 		"vm.safety.revert": async ({ name, id, savedXml }) => {
 			const vm = driver();
-			await auditDefinition(vm, savedXml);
-			await vm.revertSafetySnapshot(name, id, savedXml);
+			await defineChecked(vm, locks, savedXml, () =>
+				vm.revertSafetySnapshot(name, id, savedXml),
+			);
 			return null;
 		},
 		"vm.safety.release": async ({ name, id }) => {
-			await driver().releaseSafetySnapshot(name, id);
+			await opening(name, () => driver().releaseSafetySnapshot(name, id));
 			return null;
 		},
 		"vm.snapshots": async ({ name }) => await driver().snapshots(name),
 		"vm.snapshot.create": async ({ name, snapshot, description, memory }) =>
-			await driver().createSnapshot(name, { snapshot, description, memory }),
+			await opening(name, () =>
+				driver().createSnapshot(name, { snapshot, description, memory }),
+			),
 		"vm.snapshot.revert": async ({ name, snapshot }) => {
-			await driver().revertSnapshot(name, snapshot);
+			await opening(name, () => driver().revertSnapshot(name, snapshot));
 			return null;
 		},
 		"vm.snapshot.delete": async ({ name, snapshot }) => {
-			await driver().deleteSnapshot(name, snapshot);
+			await opening(name, () => driver().deleteSnapshot(name, snapshot));
 			return null;
 		},
 		"vm.stats": async () => await driver().stats(),
