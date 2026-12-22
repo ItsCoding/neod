@@ -30,7 +30,7 @@ import {
 	writeStatus,
 } from "./files.js";
 import { redact } from "./redact.js";
-import { isFinal, JobStore } from "./store.js";
+import { isFinal, JobStore, toView } from "./store.js";
 
 export type JobContext<P> = {
 	id: string;
@@ -89,6 +89,12 @@ export const RESTART_MESSAGE =
 	"neod restarted while this job ran; it did not finish";
 const CANCELLED = "cancelled";
 const MAX_MESSAGE = 500;
+
+/** A reason not to start a job of `kind` that works on this server and on `boxes` (the other boxes, often none), or null. */
+export type StartGuard = (
+	kind: JobKind,
+	boxes: readonly BoxId[],
+) => string | null;
 
 export interface JobServiceOptions {
 	db: Db;
@@ -154,7 +160,7 @@ export class JobService {
 	private readonly cancelling = new Set<string>();
 	/** Jobs whose unit is being started: until `systemd-run` is through there is no unit, which is not "interrupted". */
 	private readonly starting = new Set<string>();
-	private readonly startGuards = new Set<(kind: JobKind) => string | null>();
+	private readonly startGuards = new Set<StartGuard>();
 
 	constructor(private readonly opts: JobServiceOptions) {
 		if (opts.mode === "runner" && !opts.runner)
@@ -172,19 +178,43 @@ export class JobService {
 	 * "try again later" (a scheduled job is postponed, not lost). The hardware check uses it to keep heavy work off a box while it
 	 * measures the box. Returns the function that takes the guard away again.
 	 */
-	addStartGuard(guard: (kind: JobKind) => string | null): () => void {
+	addStartGuard(guard: StartGuard): () => void {
 		this.startGuards.add(guard);
 		return () => void this.startGuards.delete(guard);
+	}
+
+	/** The boxes other than this server a job works on (`JobImpl.boxes`); none for a job of this box only. */
+	private otherBoxes(kind: JobKind, params: unknown): BoxId[] {
+		const boxes = this.impls.get(kind)?.boxes?.(params) ?? [];
+		return [...new Set(boxes)].filter((box) => box !== "local");
+	}
+
+	/** The queued or running jobs that work on `box` (another box than this server). */
+	activeOn(box: BoxId): JobView[] {
+		return this.store
+			.activeRows()
+			.filter((row) => {
+				try {
+					return this.otherBoxes(row.kind as JobKind, row.params).includes(box);
+				} catch {
+					return false;
+				}
+			})
+			.map(toView);
 	}
 
 	async start<P>(kind: JobKind, params: P): Promise<JobView> {
 		const impl = this.impls.get(kind);
 		if (!impl) throw new NeoError("INVALID", `unknown job kind: ${kind}`);
-		for (const guard of this.startGuards) {
-			const reason = guard(kind);
-			if (reason) throw new NeoError("CONFLICT", reason);
-		}
 		const parsed = impl.params.safeParse(params);
+		// the guards see the boxes the job works on, so a check on box 2 keeps heavy work for box 2 back as well
+		if (parsed.success) {
+			const boxes = this.otherBoxes(kind, parsed.data);
+			for (const guard of this.startGuards) {
+				const reason = guard(kind, boxes);
+				if (reason) throw new NeoError("CONFLICT", reason);
+			}
+		}
 		if (!parsed.success) {
 			const detail = parsed.error.issues
 				.map((issue) => `${issue.path.join(".") || "params"}: ${issue.message}`)

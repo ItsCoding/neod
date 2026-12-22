@@ -17,7 +17,7 @@ import {
 	type JobSnapshot,
 	type JobSpec,
 } from "@neo/host";
-import type { JobView } from "@neo/shared";
+import type { BoxId, JobView } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { runMigrations } from "../db/migrate.js";
@@ -149,6 +149,43 @@ describe("JobService start guards", () => {
 		reason = "busy: again";
 		remove();
 		await service.start("iso.download", { name: "b.iso" });
+	});
+
+	test("a guard sees the other boxes a job works on, and activeOn lists the active jobs of a box", async () => {
+		const { service } = makeService();
+		const release = gate();
+		const OnBox = Params.extend({ box: z.string().optional() });
+		service.register(
+			defineJob<z.infer<typeof OnBox>>({
+				kind: "machine.create",
+				params: OnBox,
+				steps: () => ["Make"],
+				target: (p) => p.name,
+				boxes: (p) => (p.box ? [p.box as BoxId, "local"] : []),
+				run: async () => {
+					await release.promise;
+					return {};
+				},
+			}) as JobImpl<unknown>,
+		);
+		const seen: (readonly BoxId[])[] = [];
+		service.addStartGuard((_kind, boxes) => {
+			seen.push(boxes);
+			return null;
+		});
+		const two = "box-0a1b2c3d" as BoxId;
+		const view = await service.start("machine.create", {
+			name: "vm",
+			box: two,
+		});
+		await service.start("machine.create", { name: "here" });
+		expect(seen).toEqual([[two], []]);
+		expect(service.activeOn(two).map((job) => job.id)).toEqual([view.id]);
+		expect(service.activeOn("box-99999999" as BoxId)).toEqual([]);
+		release.open();
+		await ticks();
+		await ticks();
+		expect(service.activeOn(two)).toEqual([]);
 	});
 });
 

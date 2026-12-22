@@ -77,14 +77,27 @@ export const scheduleGate =
 	() =>
 		own() && !holds();
 
-/** The start guard of the job service: no heavy job starts on this box while a check runs here. */
+/** What a heavy job for another box is told while a check runs on that box. */
+export const HWCHECK_BOX_BUSY_TEXT =
+	"busy: a hardware check is running on the box this job works on. Try again when it is over, or cancel the check first";
+
+/**
+ * The start guard of the job service: no heavy job starts while a check runs on this box, nor while one runs on a box the job works
+ * on (a machine made on box 2 while box 2 is measured).
+ */
 export const hwcheckJobGuard =
 	(service: Pick<HwcheckService, "isRunning"> | undefined) =>
-	(kind: JobKind): string | null =>
-		HEAVY_KINDS.has(kind) && holdsThisBox(service) ? HWCHECK_BUSY_TEXT : null;
+	(kind: JobKind, boxes: readonly BoxId[] = []): string | null => {
+		if (!HEAVY_KINDS.has(kind)) return null;
+		if (holdsThisBox(service)) return HWCHECK_BUSY_TEXT;
+		return boxes.some((box) => service?.isRunning(box))
+			? HWCHECK_BOX_BUSY_TEXT
+			: null;
+	};
 
 export interface BusyDeps {
-	jobs?: Pick<JobService, "list">;
+	/** `activeOn` (the jobs that work on another box) makes a check on that box wait for them. */
+	jobs?: Pick<JobService, "list"> & Partial<Pick<JobService, "activeOn">>;
 	boxes?: Pick<BoxService, "list">;
 	/** Whether this server's own update is going on (default: root's status file). */
 	ownUpdateRunning?: () => Promise<boolean>;
@@ -92,8 +105,8 @@ export interface BusyDeps {
 
 /**
  * Why a check cannot start on a box right now, or null. On this box: an active backup, restore, move, disk or update job, or the
- * server's own update. On another box: the box is being updated. (Jobs that work on a box other than this one come with the
- * machines of that box; until then they run here.)
+ * server's own update. On another box: the box is being updated, or one of these jobs works on it (a machine made there). A job for
+ * another box also counts for this one: its process runs here.
  */
 export function busyReason(
 	d: BusyDeps,
@@ -103,6 +116,11 @@ export function busyReason(
 			const view = d.boxes?.list().find((b) => b.id === box);
 			if (view?.update && view.update.step !== "current")
 				return `${view.name} is being updated`;
+			const onBox = d.jobs?.activeOn?.(box) ?? [];
+			for (const [kind, text] of BUSY_KINDS) {
+				if (onBox.some((job) => job.kind === kind))
+					return `${text} is running on ${view?.name ?? "this box"}. Try again when it is over`;
+			}
 			return null;
 		}
 		const active = d.jobs?.list({ active: true }) ?? [];
@@ -130,7 +148,7 @@ export function createHwcheck(
 		db: Db;
 		host: HostDrivers;
 		clock: () => number;
-		jobs?: Pick<JobService, "list">;
+		jobs?: Pick<JobService, "list" | "activeOn">;
 		boxes?: BoxService;
 		onError: (what: string, error: unknown) => void;
 	},

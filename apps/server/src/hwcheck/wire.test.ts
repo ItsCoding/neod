@@ -2,6 +2,7 @@ import type { BoxId } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import {
 	busyReason,
+	HWCHECK_BOX_BUSY_TEXT,
 	HWCHECK_BUSY_TEXT,
 	holdsThisBox,
 	hwcheckJobGuard,
@@ -81,6 +82,21 @@ describe("busyReason", () => {
 			await busyReason({ jobs: jobs("vm.backup"), boxes: boxes() })(id),
 		).toBeNull();
 	});
+
+	test("a heavy job that works on another box makes a check there wait; a light one does not", async () => {
+		const id = "box-0a1b2c3d" as BoxId;
+		const on = (...kinds: string[]) => ({
+			list: () => [] as never,
+			activeOn: (box: BoxId) =>
+				(box === id ? kinds.map((kind) => ({ kind })) : []) as never,
+		});
+		expect(
+			await busyReason({ jobs: on("machine.create"), boxes: boxes() })(id),
+		).toMatch(/A machine creation is running on box-2/);
+		expect(
+			await busyReason({ jobs: on("catalog.refresh"), boxes: boxes() })(id),
+		).toBeNull();
+	});
 });
 
 describe("heavy work while a check runs", () => {
@@ -131,6 +147,24 @@ describe("heavy work while a check runs", () => {
 					ownUpdateRunning: async () => false,
 				})("local"),
 			).toMatch(/is running on this server/);
+	});
+
+	test("a heavy job for another box does not start while that box is checked; other boxes and light jobs are not held", () => {
+		const id = "box-0a1b2c3d" as BoxId;
+		const onBox = { isRunning: (box: string) => box === id };
+		expect(hwcheckJobGuard(onBox)("machine.create", [id])).toBe(
+			HWCHECK_BOX_BUSY_TEXT,
+		);
+		expect(HWCHECK_BOX_BUSY_TEXT).toMatch(/^busy: /);
+		expect(hwcheckJobGuard(onBox)("machine.create", [])).toBeNull();
+		expect(
+			hwcheckJobGuard(onBox)("machine.create", ["box-99999999" as BoxId]),
+		).toBeNull();
+		expect(hwcheckJobGuard(onBox)("catalog.refresh", [id])).toBeNull();
+		// a check on this box still holds back work for another box: its process runs here
+		expect(hwcheckJobGuard(running(true))("machine.create", [id])).toBe(
+			HWCHECK_BUSY_TEXT,
+		);
 	});
 
 	test("holdsThisBox looks at box 1 only", () => {
