@@ -7,7 +7,8 @@
 #     try. The target's libvirt gets security_driver = "none", as on a Docker Desktop kernel (which has no AppArmor).
 #   - mount propagation: / of the target is made shared (a real host's systemd does; several NAS tests rely on it).
 #   - kernel modules: br_netfilter, nf_conntrack and nfsd are loaded on the runner (the target cannot load modules itself), as
-#     they are built in on a Docker Desktop kernel.
+#     they are built in on a Docker Desktop kernel. In CI the script FAILS when the target still lacks nfsd, the NFS client or
+#     /proc/sys/net/bridge afterwards (tests/integration-real/nfs-server.ts fails too with NEO_REQUIRE_NFS=1, which the workflow sets).
 # Usage: ci-prepare.sh   (container name: NEO_DEV_TARGET_NAME, default neo-dev-target)
 set -euo pipefail
 
@@ -46,12 +47,29 @@ in_target mount --make-rshared /
 # Kernel modules. The target shares the runner's kernel but has no /lib/modules, so nothing inside it can load a module. A Docker
 # Desktop kernel has br_netfilter built in; an Ubuntu runner kernel has it as a module that nobody has loaded, and verify.sh then
 # fails "netflows: br_netfilter is there now" and the two bridge-nf-call sysctls at every install. Load it (and nf_conntrack,
-# which the flows view reads) on the runner, and nfsd for the NFS tests, which skip themselves with a reason when it is missing.
+# which the flows view reads) on the runner, and nfsd for the NFS tests (which skip themselves with a reason on a developer's machine; in CI a missing module fails the job, see below).
 # Only on a CI runner: the script must not load modules on a developer's Linux host.
 if [ "${CI:-}" = true ] && [ "$(uname -s)" = Linux ]; then
 	for module in br_netfilter nf_conntrack nfsd nfs nfsv4; do
 		sudo modprobe "$module" 2>&1 | sed "s/^/modprobe $module: /" || true
 	done
 fi
-if in_target test -d /proc/sys/net/bridge; then echo "br_netfilter: /proc/sys/net/bridge is there in the target"; else echo "br_netfilter: /proc/sys/net/bridge is missing in the target (verify.sh will fail the bridge checks)"; fi
-if in_target grep -qw nfsd /proc/filesystems && in_target grep -qw nfs /proc/filesystems; then echo "NFS: the kernel has nfsd and the NFS client"; else echo "NFS: the kernel lacks nfsd or the NFS client, the NFS tests skip with that reason"; fi
+missing=0
+if in_target test -d /proc/sys/net/bridge; then
+	echo "br_netfilter: /proc/sys/net/bridge is there in the target"
+else
+	echo "br_netfilter: /proc/sys/net/bridge is missing in the target (verify.sh will fail the bridge checks)"
+	missing=1
+fi
+if in_target grep -qw nfsd /proc/filesystems && in_target grep -qw nfs /proc/filesystems; then
+	echo "NFS: the kernel has nfsd and the NFS client"
+else
+	echo "NFS: the kernel lacks nfsd or the NFS client"
+	missing=1
+fi
+# On a CI runner a missing module must turn the job red: about a dozen suites need NFS and the network ones need the bridge, and
+# they would otherwise skip themselves and report green. On a developer's machine the tests skip with their reason.
+if [ "$missing" -eq 1 ] && [ "${CI:-}" = true ]; then
+	echo "ci-prepare: this runner cannot give the target a kernel module the tests need (see above); failing the job." >&2
+	exit 1
+fi
