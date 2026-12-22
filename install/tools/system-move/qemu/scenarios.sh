@@ -91,6 +91,14 @@ cmd_checkpoint() {
 }
 
 # cmd_restore TAG [page]: the state of a checkpoint, both VMs up. Waits for ssh, or (page) for the lock page of an encrypted host that boots locked.
+# load_checkpoint TAG: the disks and the UEFI variables of a checkpoint become the current ones; nothing is booted
+load_checkpoint() {
+	local tag="${1:?tag}"
+	stop_vms
+	bash "$SQ/disks.sh" load "$tag"
+	mkdir -p "$QC/run/neo-host"
+	cp -c "$DISKS/$tag-vars.fd" "$QC/run/neo-host/vars.fd" 2>/dev/null || cp "$DISKS/$tag-vars.fd" "$QC/run/neo-host/vars.fd"
+}
 cmd_restore() {
 	local tag="${1:?tag}"
 	stop_vms

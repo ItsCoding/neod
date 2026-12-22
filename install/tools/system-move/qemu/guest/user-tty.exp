@@ -1,0 +1,24 @@
+#!/usr/bin/expect -f
+# Runs a command as the login user on the running host through ssh with a pseudo-terminal and answers a "Password: " prompt from a FILE (neo-unlock asks on
+# the terminal, without echo). The password is held only in this process and never printed.
+#   user-tty.exp PORT KEYFILE PW_FILE TIMEOUT COMMAND...
+set port [lindex $argv 0]
+set key [lindex $argv 1]
+set pwfile [lindex $argv 2]
+set timeout [lindex $argv 3]
+set command [join [lrange $argv 4 end] " "]
+set fh [open $pwfile r]
+set pw [string trim [read $fh]]
+close $fh
+log_user 1
+spawn ssh -tt -p $port -i $key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=30 user@127.0.0.1 $command
+expect {
+	-re {Password: $} {
+		send -- "$pw\r"
+		exp_continue
+	}
+	timeout { puts "\nSSH: timeout"; exit 3 }
+	eof { }
+}
+catch wait result
+exit [lindex $result 3]

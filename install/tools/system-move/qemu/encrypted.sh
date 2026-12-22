@@ -128,3 +128,107 @@ kernel_scenario() { # e8|e9
 }
 cmd_e8() { kernel_scenario e8; }
 cmd_e9() { kernel_scenario e9; }
+
+# ---- E10: a power cut while locked, during the trial boot ----
+cmd_e10() {
+	start_log e10 >/dev/null
+	need_enc enc-cut || cmd_e1
+	local mark
+	load_checkpoint enc-cut
+	stop_vms
+	boot_nas
+	boot_both
+	wait_page 1800 || { c_fail E10 "the trial boot never showed the lock page"; return 1; }
+	m5_say "E10: the new disk is locked and waits; power cut now" | out
+	power_cut
+	boot_after_cut held E10
+	mark="$(log_mark)"
+	mvq status || true
+	c_expect E10 "after the cut the next boot was the old disk and status says boot-new" 'move.sh boot-new' "$mark"
+	mvq boot-new && c_pass E10 "boot-new sets the next boot to the new disk again" || c_fail E10 "boot-new failed"
+	g 'sudo systemctl reboot' >/dev/null 2>&1 || true
+	if wait_page 1800; then
+		c_pass E10 "locked again: the lock page answers"
+	else
+		c_fail E10 "after boot-new the new disk did not show the lock page"
+		return 1
+	fi
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	gcheck "$GUEST/checks-after.sh" E10 encrypted trial "$(rel_dir)/install" || true
+	stop_vms
+}
+
+# ---- E11: a power cut during the encrypted cut-over, before the records ----
+cmd_e11() {
+	start_log e11 >/dev/null
+	need_enc enc-copied || cmd_stage enc-copied
+	local spec re delay mark rc
+	local specs=("step 2: stopping|3" "step 3: the final copy|20" "step 4: verifying|20" "step 5: the boot chain|60")
+	for spec in "${specs[@]}"; do
+		re="${spec%|*}"
+		delay="${spec#*|}"
+		m5_say "E11: cut at '$re' (+$delay s)" | out
+		cmd_restore enc-copied
+		run_cut "$re" "$delay" flow_cutover encrypted || c_fail E11 "cutover ended before '$re' showed"
+		boot_after_cut normal E11
+		mark="$(log_mark)"
+		rc=0
+		flow_cutover encrypted || rc=$?
+		if [ "$rc" -eq 0 ]; then c_pass E11 "the encrypted cutover again works after the cut at '$re'"; else c_fail E11 "the encrypted cutover again failed after the cut at '$re': $(log_since "$mark" | tail -n 4 | tr '\n' '|')"; fi
+	done
+}
+
+# ---- E13: the way back from the encrypted new disk to the old one ----
+cmd_e13() {
+	start_log e13 >/dev/null
+	need_enc enc-cut || cmd_e1
+	cmd_restore enc-cut page
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	g 'echo "changed after the move" | sudo tee /var/lib/neo/m5-after-move.txt >/dev/null' | out
+	mvx "go back to the old disk" -- way-back || c_fail E13 "way-back on the new disk failed"
+	g 'sudo systemctl reboot' >/dev/null 2>&1 || true
+	sleep 20
+	wait_ssh 1800 || c_fail E13 "the old disk did not come up after the way back"
+	gcheck "$GUEST/checks-old.sh" E13 held || true
+	mvx "use the old disk again" -- way-back --confirm || c_fail E13 "way-back --confirm failed"
+	gcheck "$GUEST/checks-old.sh" E13 normal || true
+	g 'test ! -e /var/lib/neo/m5-after-move.txt' && c_pass E13 "the old disk has the state of the cut-over" || c_fail E13 "the new disk's change is on the old disk"
+	c_info E13 "the new disk after the way back: $(g 'lsblk -no NAME,FSTYPE /dev/nvme0n1 | tr "\n" ";"; ls /dev/mapper | tr "\n" " "')"
+	g 'test ! -e /dev/mapper/neo-root' && c_pass E13 "the encrypted volume of the new disk is closed (locked)" || c_fail E13 "the new disk's volume is open on the old disk"
+	mvq status | out
+}
+
+# ---- E12: header backup to the NAS, a destroyed header, restore from the unlock environment with the recovery key ----
+cmd_e12() {
+	start_log e12 >/dev/null
+	need_enc enc-finished || cmd_e1
+	local copy="$QC/run/m5-header-copy.bin.enc" rkfile="$QC/ssh/m5-recovery-key" ans path
+	cmd_restore enc-finished page
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	echo "--- sudo neo-unlock header-backup (the password asked on a terminal)" | out
+	expect -f "$GUEST/user-tty.exp" "$(cat "$QC/run/neo-host/ssh-port")" "$SSH_KEY" "$M5_PW_FILE" 600 'sudo neo-unlock header-backup' 2>&1 | redact | out
+	gcheck "$GUEST/e12-find.sh" E12 || true
+	path="$(g 'cat /var/tmp/e12-backup-path 2>/dev/null || sudo cat /var/tmp/e12-backup-path')"
+	( umask 077; g "sudo cat '$path'" >"$copy"; g 'sudo cat /etc/neo/preboot/recovery/recovery-key' >"$rkfile" )
+	c_info E12 "the backup copy on the harness host: $(wc -c <"$copy") bytes"
+	gcheck "$GUEST/e12-damage.sh" E12 || true
+	g 'sudo systemctl reboot' >/dev/null 2>&1 || true
+	if ! wait_page 1800; then c_fail E12 "after the damage the unlock environment did not come up (it needs only the file systems of the ESP and /boot)"; return 1; fi
+	ans="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact)"
+	printf '%s\n' "$ans" | out
+	if printf '%s' "$ans" | grep -q '"result":"opened"'; then c_fail E12 "the page opened a disk whose header is zeroed"; else c_pass E12 "with the header gone the unlock fails: $(printf '%s' "$ans" | tr '\n' ' ' | head -c 200)"; fi
+	echo "--- ssh -p 2222 root@HOST restore-header < copy (first call: the copy waits in the stash)" | out
+	ssh -T -p 2224 -i "$SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes root@127.0.0.1 restore-header <"$copy" 2>&1 | redact | out
+	echo "--- ssh -t -p 2222 root@HOST restore-header (second call: recovery key, phrase)" | out
+	M5_RECOVERY_FILE="$rkfile" M5_TIMEOUT=120 bash "$GUEST/unlock-ssh.sh" root restore-header - 2>&1 | redact | out
+	ans="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact)"
+	printf '%s\n' "$ans" | out
+	printf '%s' "$ans" | grep -q '"result":"opened"' && c_pass E12 "after the restore the unlock works again" || c_fail E12 "after the restore the unlock still fails"
+	wait_ssh 1800
+	gcheck "$GUEST/checks-after.sh" E12 encrypted trial "$(rel_dir)/install" || true
+	rm -f "$copy" "$rkfile"
+	stop_vms
+}

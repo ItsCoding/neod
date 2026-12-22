@@ -16,6 +16,13 @@ if {$pwfile ne "-"} {
 	set pw [string trim [read $fh]]
 	close $fh
 }
+# restore-header (E12): the recovery key from the FILE named by M5_RECOVERY_FILE, then the typed phrase
+set rk ""
+if {[info exists env(M5_RECOVERY_FILE)]} {
+	set fh [open $env(M5_RECOVERY_FILE) r]
+	set rk [string trim [read $fh]]
+	close $fh
+}
 log_user 1
 set cmd [list ssh -tt -p $port -i $key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=publickey -o BatchMode=yes -o ConnectTimeout=30 $login@127.0.0.1]
 if {$word ne "-"} { lappend cmd $word }
@@ -23,6 +30,14 @@ spawn {*}$cmd
 expect {
 	-re {Password or recovery key: $} {
 		send -- "$pw\r"
+		exp_continue
+	}
+	-re {Recovery key: $} {
+		send -- "$rk\r"
+		exp_continue
+	}
+	-re {to go on: $} {
+		send -- "restore the header\r"
 		exp_continue
 	}
 	-re {Permission denied} { puts "\nSSH: permission denied"; exit 4 }
