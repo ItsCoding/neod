@@ -5,9 +5,19 @@
 #   rollback.sh --boot       neo-net-boot-rollback.service, early at boot, before the network comes up: files only
 # Safe to run more than once. It does nothing unless /var/lib/neo-net/pending exists: neo-net-confirm removes that
 # marker, and so does a finished rollback. The lock is shared with neo-net-confirm, so one of the two wins cleanly.
+# `rolled-back` and the removal of `pending` mean that the old configuration is back, or (NetworkManager down) will be when
+# NetworkManager starts, because its files are restored. When even that fails the script exits 1 and leaves `pending`:
+# the boot unit and the next installer run try again.
 set -euo pipefail
 
+# nmcli prints some words translated ("running"), and this script compares one: it reads the tools in C, whatever the
+# system language is (the timer unit and the boot unit get the locale of /etc/locale.conf from systemd).
+export LC_ALL=C
+
 state="${NEO_NET_STATE:-/var/lib/neo-net}"
+# Where NetworkManager keeps its profiles, and the kernel's list of network devices (the tests point both at a temp tree).
+nm_keyfiles="${NEO_NM_KEYFILES:-/etc/NetworkManager/system-connections}"
+sysnet="${NEO_NET_SYSFS:-/sys/class/net}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mode=dir
 case "${1:-}" in
@@ -47,7 +57,7 @@ ifupdown)
 	[ "$mode" = boot ] || systemctl stop neo-net-ifup.service 2>/dev/null || true
 	[ "$mode" = boot ] || ifdown br0 9>&- || true
 	install -m 0644 -o root -g root "$backup/interfaces" /etc/network/interfaces
-	if [ -e /sys/class/net/br0 ]; then
+	if [ -e "$sysnet/br0" ]; then
 		ip link set br0 down || true
 		ip link delete br0 type bridge || true
 	fi
@@ -67,27 +77,67 @@ ifupdown)
 	fi
 	;;
 networkmanager)
+	nm_failed=0
 	# Backups from before the uuid was saved have none: they fall back to the profile name, as they always did.
 	[[ "${PROFILE_UUID:-}" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || PROFILE_UUID=""
-	if [ "$mode" = boot ]; then
-		# NetworkManager is not running yet: remove the two profiles it would load, and let the old profile autoconnect again.
-		for f in /etc/NetworkManager/system-connections/*.nmconnection; do
+	# Through the files NetworkManager loads when it starts (what the boot path does, and what is left when NetworkManager
+	# cannot be reached): the two profiles go, the old profile may autoconnect again, and the bridge device that is still in the
+	# kernel goes too, so that the NIC is free when NetworkManager comes back and activates the old profile. Returns 1 when a
+	# step failed; the caller then keeps `pending`.
+	restore_through_files() {
+		local f rc=0
+		for f in "$nm_keyfiles"/*.nmconnection; do
 			[ -f "$f" ] || continue
 			if grep -qx -e 'id=br0' -e 'id=br0-port' "$f"; then
-				rm -f "$f"
+				rm -f "$f" || rc=1
 			elif [ -n "$PROFILE_UUID" ] && [ "${PROFILE_AUTOCONNECT:-yes}" = yes ] && grep -qx "uuid=$PROFILE_UUID" "$f"; then
-				sed -i '/^autoconnect=false$/d' "$f"
+				sed -i '/^autoconnect=false$/d' "$f" || rc=1
 			fi
 		done
-	else
+		if [ -e "$sysnet/br0" ]; then
+			ip link set br0 down || true
+			ip link delete br0 type bridge || rc=1
+		fi
+		return "$rc"
+	}
+	# Through NetworkManager: the profiles go with their devices, the old one is switched on. Returns 1 unless br0 and its
+	# port are shown to be gone and the old profile's autoconnect is back (a failure to bring the old profile up is not one:
+	# it autoconnects).
+	restore_through_nmcli() {
+		local names rc=0
 		nmcli connection delete br0-port || true
 		nmcli connection delete br0 || true
+		# A delete that fails because the profile is gone is fine; one that fails for another reason shows in the list.
+		names="$(nmcli -t -g NAME connection show 2>/dev/null)" || return 1
+		if grep -qx -e br0 -e br0-port <<<"$names"; then rc=1; fi
 		if [ -n "$PROFILE_UUID" ]; then
-			nmcli connection modify uuid "$PROFILE_UUID" connection.autoconnect "${PROFILE_AUTOCONNECT:-yes}" || true
+			nmcli connection modify uuid "$PROFILE_UUID" connection.autoconnect "${PROFILE_AUTOCONNECT:-yes}" || rc=1
 			nmcli connection up uuid "$PROFILE_UUID" || true
 		else
 			nmcli connection up -- "$PROFILE" || true
 		fi
+		return "$rc"
+	}
+	# nmcli translates the word it prints: LC_ALL=C (top of the script) makes it "running".
+	nm_running() { [ "$(nmcli -t -g RUNNING general 2>/dev/null)" = running ]; }
+	if [ "$mode" = boot ]; then
+		# NetworkManager is not running yet.
+		restore_through_files || nm_failed=1
+	elif nm_running && restore_through_nmcli; then
+		:
+	else
+		# NetworkManager is down (crashed, restarting for longer than the apply unit waited) or did not do it: it cannot
+		# be asked, so the files are changed, and it finds the old configuration when it starts. A reload makes a running
+		# one read them now.
+		echo "neo-net: NetworkManager did not restore the old configuration; restoring through its files" >&2
+		restore_through_files || nm_failed=1
+		nmcli connection reload 2>/dev/null || true
+	fi
+	if [ "$nm_failed" = 1 ]; then
+		# `pending` stays and `rolled-back` is not written: the boot unit restores the files at the next boot, and an
+		# installer run finds the change still pending and tries again. Nothing may say that the old network is back.
+		echo "neo-net: could not restore the NetworkManager files; the change stays pending and is rolled back at the next boot (or by the next install.sh run)" >&2
+		exit 1
 	fi
 	;;
 *)
