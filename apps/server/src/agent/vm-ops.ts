@@ -385,7 +385,10 @@ export function createVmHandlers(
 			await driver().setTitle(name, title);
 			return null;
 		},
-		"vm.retire": async ({ name }) => await driver().retire(name),
+		// Taken out of libvirt under the same claim as a start: nothing starts the machine through this agent between the check that it
+		// is stopped and the undefine (M-4; the driver closes the rest, a start from outside, by looking again after the undefine).
+		"vm.retire": async ({ name }) =>
+			await opening(name, () => driver().retire(name)),
 		"vm.pools": async ({ refresh }) =>
 			(
 				await driver().pools(refresh === undefined ? undefined : { refresh })

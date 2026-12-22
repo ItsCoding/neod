@@ -1319,7 +1319,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async retire(name) {
 			const r = recOf(name);
-			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
+			if (r.detail.state !== "stopped")
 				throw conflict(`${name} must be shut down before it is taken over`);
 			if (r.snapshots.length > 0)
 				throw conflict(`${name} has snapshots; delete them first`);

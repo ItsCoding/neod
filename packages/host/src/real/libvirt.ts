@@ -187,6 +187,24 @@ export function createRealVm(
 		},
 	);
 
+	// One call at a time for a machine's power and its retirement: a start must not land between the check that a machine is
+	// stopped and the undefine that takes it out of libvirt.
+	const busy = new Map<string, Promise<unknown>>();
+	async function exclusive<T>(
+		name: string,
+		work: () => Promise<T>,
+	): Promise<T> {
+		const run = (busy.get(name) ?? Promise.resolve())
+			.catch(() => undefined)
+			.then(work);
+		busy.set(name, run);
+		try {
+			return await run;
+		} finally {
+			if (busy.get(name) === run) busy.delete(name);
+		}
+	}
+
 	const api: VmDriver & VmKeptDefinitions = {
 		capabilities,
 
@@ -226,7 +244,7 @@ export function createRealVm(
 			}
 		},
 
-		power: (name, action) => domains.power(name, action),
+		power: (name, action) => exclusive(name, () => domains.power(name, action)),
 
 		watch(listener) {
 			listeners.add(listener);
@@ -281,34 +299,48 @@ export function createRealVm(
 		...storage,
 		...createBackup({ virsh, domains, storage }),
 
-		async retire(name) {
-			assertDomainName(name);
-			const ref = await domainRef(virsh, name);
-			const data = await domains.getDomain(name);
-			if (!data) throw new NeoError("NOT_FOUND", `No machine named ${name}`);
-			if (data.state !== "stopped")
-				throw new NeoError(
-					"CONFLICT",
-					`${name} must be shut down before it is taken over`,
-				);
-			if ((await snapshotCount(data.parsed.uuid)) > 0)
-				throw new NeoError(
-					"CONFLICT",
-					`${name} has snapshots; delete them first`,
-				);
-			const xml = await virsh.run(["dumpxml", "--domain", ref, "--inactive"]);
-			// What libvirt keeps with the definition stays: the UEFI variables and the TPM state (and the disks, which undefine never
-			// touches). Defining the XML again finds them where the definition says.
-			await virsh.run([
-				"undefine",
-				"--domain",
-				ref,
-				"--keep-nvram",
-				"--keep-tpm",
-			]);
-			domains.invalidate(name);
-			return { xml };
-		},
+		retire: (name) =>
+			exclusive(name, async () => {
+				assertDomainName(name);
+				const ref = await domainRef(virsh, name);
+				const data = await domains.getDomain(name);
+				if (!data) throw new NeoError("NOT_FOUND", `No machine named ${name}`);
+				if (data.state !== "stopped")
+					throw new NeoError(
+						"CONFLICT",
+						`${name} must be shut down before it is taken over`,
+					);
+				if ((await snapshotCount(data.parsed.uuid)) > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`${name} has snapshots; delete them first`,
+					);
+				const xml = await virsh.run(["dumpxml", "--domain", ref, "--inactive"]);
+				// What libvirt keeps with the definition stays: the UEFI variables and the TPM state (and the disks, which undefine never
+				// touches). Defining the XML again finds them where the definition says.
+				await virsh.run([
+					"undefine",
+					"--domain",
+					ref,
+					"--keep-nvram",
+					"--keep-tpm",
+				]);
+				domains.invalidate(name);
+				// The check above and the undefine are two calls, and libvirt has no lock against a start by someone else (virsh, autostart
+				// after a restart of libvirtd). A machine that was started in between is now transient: it runs with no definition, and
+				// the caller would believe it is stopped. Ask libvirt again; one that is still there is defined again as it was, and the
+				// caller is told it was not taken over. (Starts through this driver wait: `power` and `retire` share one lock per name.)
+				const left = await virsh.raw(["domstate", "--domain", ref]);
+				if (left.code === 0 && !/^shut off/m.test(left.stdout)) {
+					await virsh.run(["define", "--file", "/dev/stdin"], { input: xml });
+					domains.invalidate(name);
+					throw new NeoError(
+						"CONFLICT",
+						`${name} was started while it was being taken over; it was defined again and runs as before`,
+					);
+				}
+				return { xml };
+			}),
 
 		async setTitle(name, title) {
 			assertDomainName(name);
