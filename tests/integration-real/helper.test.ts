@@ -231,6 +231,40 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 		expect(overlay.backing).toBe(true);
 	}, 60_000);
 
+	// Review m-2: the helper picks `-f` from the first four bytes, which a guest writes into its raw disk. `qemu-img info` opens neither a
+	// backing file nor (QEMU 9.1 and later, CVE-2024-4467) an external data file. Both are FIFOs here, which an open for reading waits on:
+	// an answer that comes back at once shows that nothing they name was opened.
+	it("describes a header that names a backing file or a data file without opening what it names", async () => {
+		const fifo = `/var/tmp/${SCRATCH}fifo`;
+		const data = `/var/tmp/${SCRATCH}data`;
+		sh(
+			`rm -f ${fifo} ${data}; mkfifo ${fifo} && qemu-img create -q -f qcow2 -u -b ${fifo} -F raw ${IMAGES}/${SCRATCH}names-backing.qcow2 16M && qemu-img create -q -f qcow2 -o data_file=${data} ${IMAGES}/${SCRATCH}names-data.qcow2 16M && rm -f ${data} && mkfifo ${data} && chown libvirt-qemu ${IMAGES}/${SCRATCH}names-* && chmod 0600 ${IMAGES}/${SCRATCH}names-*`,
+		);
+		try {
+			const helper = helperAs("neo", 30_000);
+			const started = Date.now();
+			const backing = await helper.call("qemu-img.info", {
+				pool: "neo-vms",
+				volume: `${SCRATCH}names-backing.qcow2`,
+			});
+			expect(backing).toMatchObject({ format: "qcow2", backing: true });
+			// described or refused, but at once: an open of the FIFO would wait until the helper's time limit
+			const answer = await helper
+				.call("qemu-img.info", {
+					pool: "neo-vms",
+					volume: `${SCRATCH}names-data.qcow2`,
+				})
+				.then(
+					() => "described",
+					(error: { code?: string }) => error.code ?? "error",
+				);
+			expect(answer).not.toBe("UNAVAILABLE");
+			expect(Date.now() - started).toBeLessThan(15_000);
+		} finally {
+			sh(`rm -f ${fifo} ${data}`);
+		}
+	}, 60_000);
+
 	it("refuses an image that is a symlink out of the pool", async () => {
 		sh(`ln -sf /etc/hostname ${IMAGES}/${SCRATCH}escape.qcow2`);
 		await expect(

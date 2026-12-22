@@ -309,7 +309,10 @@ export function createOps(deps: OpsDeps): Handlers {
 				deps.resolveFd,
 			);
 			try {
-				// The format comes from the first four bytes read here, never from qemu-img probing a file the guest wrote.
+				// qemu-img is told the format (-f), picked here from the first four bytes, so it probes nothing itself. Those bytes are
+				// the guest's on a raw disk: a raw disk that holds a qcow2 header is described as qcow2. That is safe because
+				// `qemu-img info` opens no backing file and, since QEMU 9.1 (the fix of CVE-2024-4467), no external data file either
+				// (it opens the image without I/O); Debian 13 has QEMU 10.0. The answer describes that header and reads nothing it names.
 				const magic = Buffer.alloc(4);
 				await handle.read(magic, 0, 4, 0);
 				const format = magic.equals(QCOW2_MAGIC) ? "qcow2" : "raw";
