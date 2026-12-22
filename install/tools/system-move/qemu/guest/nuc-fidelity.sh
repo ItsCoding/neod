@@ -23,15 +23,13 @@ fi
 efibootmgr -v | grep -i debian
 # the new entry is first (efibootmgr --create puts it there); show the order
 efibootmgr | grep BootOrder
-# grub.cfg of a Debian cloud image can force the kernel command line to root=PARTUUID=<the partition of this disk> (GRUB_FORCE_PARTUUID); a Debian installer
-# writes root=UUID=. A copy of such a grub.cfg on another disk would name the old disk's root: the move's own check refuses it ("grub.cfg does not name the
-# new root"), which is right. The host gets the setting of the installer.
-for f in /etc/default/grub /etc/default/grub.d/*.cfg; do
-	[ -f "$f" ] || continue
-	if grep -Eq '^[[:space:]]*GRUB_FORCE_PARTUUID' "$f"; then
-		echo "CHECK INFO fidelity $f forces PARTUUID: $(grep -E '^[[:space:]]*GRUB_FORCE_PARTUUID' "$f" | head -n 1 | cut -c1-80)"
-		sed -i 's/^\([[:space:]]*GRUB_FORCE_PARTUUID\)/#\1/' "$f"
-	fi
-done
+# grub.cfg of a Debian cloud image names the kernel command line root=PARTUUID=<the partition of this disk> (the cloud image's grub settings); a Debian installer
+# gets root=UUID=. A copy of such a grub.cfg on another disk would name the old disk's root: the move's own check refuses it ("grub.cfg does not name the
+# new root"), which is right. The host gets what the installer gives: root=UUID.
+echo "CHECK INFO fidelity grub settings about PARTUUID: $(grep -rn PARTUUID /etc/default/grub /etc/default/grub.d 2>/dev/null | cut -c1-160 | tr '\n' '|')"
+cat >/etc/default/grub.d/99-m5-uuid.cfg <<'EOT'
+unset GRUB_FORCE_PARTUUID
+GRUB_DISABLE_LINUX_PARTUUID=true
+EOT
 update-grub >/dev/null 2>&1
 echo "CHECK INFO fidelity grub.cfg root= : $(grep -o 'root=[^ ]*' /boot/grub/grub.cfg | sort -u | tr '\n' ' ')"
