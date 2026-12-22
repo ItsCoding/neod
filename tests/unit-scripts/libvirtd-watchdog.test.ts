@@ -58,11 +58,25 @@ describe("libvirtd_deny_watchdog", () => {
 		expect(deny(file)).toBe(0);
 		expect(readFileSync(file, "utf8")).toContain("deny /dev/watchdog* rw,");
 	});
+
+	test("a last line without a newline is not glued to the rule (m-N)", () => {
+		const file = join(tmp(), "usr.sbin.libvirtd");
+		writeFileSync(file, "  /srv/x r,");
+		expect(deny(file)).toBe(0);
+		expect(readFileSync(file, "utf8").split("\n")).toEqual([
+			"  /srv/x r,",
+			"  # neod: no host watchdog (an image header that libvirt probes could name one)",
+			RULE,
+			"",
+		]);
+	});
 });
 
 /** An /etc/apparmor.d and a /sys/kernel/security/apparmor as a host can have them. */
 function host(o: {
 	profile?: boolean;
+	/** The profile includes its local part (as Debian ships it). */
+	include?: boolean;
 	rule?: boolean;
 	disabled?: boolean;
 	apparmor?: boolean;
@@ -84,7 +98,7 @@ function host(o: {
 	if (o.profile !== false)
 		writeFileSync(
 			join(etc, "usr.sbin.libvirtd"),
-			"#include <tunables/global>\n\nprofile libvirtd /usr/sbin/libvirtd flags=(attach_disconnected) {\n  profile qemu_bridge_helper {\n  }\n  include if exists <local/usr.sbin.libvirtd>\n}\n",
+			`#include <tunables/global>\n\nprofile libvirtd /usr/sbin/libvirtd flags=(attach_disconnected) {\n  profile qemu_bridge_helper {\n  }\n${o.include === false ? "" : "  include if exists <local/usr.sbin.libvirtd>\n"}}\n`,
 		);
 	if (o.rule !== false)
 		writeFileSync(join(etc, "local", "usr.sbin.libvirtd"), `${RULE}\n`);
@@ -120,6 +134,8 @@ describe("libvirtd_watchdog_state", () => {
 	test("says which part is missing", () => {
 		expect(state(host({ profile: false }))).toBe("no-profile");
 		expect(state(host({ rule: false }))).toBe("rule-missing");
+		// a profile edited by hand that no longer includes its local part does not have the rule (m-N)
+		expect(state(host({ include: false }))).toBe("no-include");
 		expect(state(host({ disabled: true }))).toBe("disabled");
 		expect(state(host({ apparmor: false }))).toBe("apparmor-off");
 		expect(state(host({ loaded: "libvirtd (complain)\n" }))).toBe(
@@ -140,6 +156,7 @@ describe("libvirtd_watchdog_state", () => {
 		for (const s of [
 			"no-profile",
 			"rule-missing",
+			"no-include",
 			"disabled",
 			"apparmor-off",
 			"not-enforced",
@@ -149,6 +166,20 @@ describe("libvirtd_watchdog_state", () => {
 			expect(why).not.toBe(s);
 			expect(why.length).toBeGreaterThan(20);
 		}
+	});
+
+	test("without the package apparmor the sentence says to install it, not to run its tools (m-N)", () => {
+		// a PATH with bash's own tools but no apparmor_parser
+		const why = spawnSync(
+			TEST_BASH,
+			[
+				"-c",
+				`. '${lib}'; PATH=/nonexistent; libvirtd_watchdog_why not-enforced`,
+			],
+			{ encoding: "utf8" },
+		).stdout.trim();
+		expect(why).toMatch(/^the package apparmor is not installed/);
+		expect(why).not.toContain("apparmor_parser");
 	});
 });
 
