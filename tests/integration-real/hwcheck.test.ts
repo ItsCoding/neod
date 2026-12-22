@@ -116,9 +116,12 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 			throw new Error(
 				`install.sh failed (${result.status}): ${result.err}\n${result.out}`,
 			);
-		// no tool of the check on the host yet: the first start shows what is missing
+		// a host that has not run a check: no tool of it, no status of an earlier run (a second run of this file starts clean too)
 		sh(
-			"apt-get remove -y -qq memtester fio sysbench smartmontools >/dev/null 2>&1; true",
+			"systemctl stop neo-hwcheck.service; DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq memtester fio sysbench smartmontools >/dev/null 2>&1; true",
+		);
+		sh(
+			`rm -rf ${STATE}/status ${STATE}/report ${STATE}/request ${STATE}/files`,
 		);
 		sh("mkdir -p /etc/neo");
 		sh(
