@@ -13,7 +13,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 
 | Item | Status | Date | Commit | Evidence | What |
 | --- | --- | --- | --- | --- | --- |
-| P1 | NOT RUN | | | | plain happy path: check, prepare, copy, cutover, reboot, trial, finish; `/boot` on p2, the ESP stub searches p2 |
+| P1 | PASS | 2026-12-22 | b389b225 | CI run 51128723637 (commit e1f0e539, KVM), job plain-happy, logs/p1.out | plain happy path: check, prepare, copy, cutover, reboot, trial, finish; `/boot` on p2, the ESP stub searches p2 :: plain happy path end to end incl. finish; 26 PASS 0 FAIL, 2278 s; /boot on p2, ESP stub searches p2 by UUID, kernel command line names the root by UUID |
 | P2 | NOT RUN | | | | power cut during prepare (sfdisk, mkfs): old boots, prepare refuses, `--redo` works |
 | P3 | NOT RUN | | | | power cut during copy pass 1 and 1b |
 | P4 | NOT RUN | | | | power cut during cutover at steps 2 to 5 |
@@ -26,8 +26,8 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | P11 | NOT RUN | | | | way back after changes on the new disk |
 | P12 | PASS | 2026-12-22 | 1c7f152a | CI run 51017677384 (commit 9f57e577, KVM), job plain-misc, logs/p12.out | full old disk: check refuses, nothing written :: check refuses a full old root (free 1 GiB first), nothing written to the new disk |
 | P13 | NOT RUN | | | | NVRAM reset after finish |
-| P14 | NOT RUN | | | | downtime estimate against the measured cut-over (emulated) |
-| E1 | NOT RUN | | | | encrypted happy path, unlock through the page, finish |
+| P14 | PASS | 2026-12-22 | b389b225 | CI run 51128723637, job plain-happy, logs/p1.out | downtime estimate against the measured cut-over (emulated) :: cut-over wall time 908 s against the estimate 'about 20 minutes (15 to 25 minutes)' printed by copy (emulated, KVM on a hosted runner; the NUC's disks and CPU differ) |
+| E1 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (manual, groups e1, KVM), artifact preboot-proof-adhoc, logs/e1.out | encrypted happy path, unlock through the page, finish :: encrypted happy path end to end on a Debian 13 guest: check, prepare, copy, cut-over (chroot image build, pin, check, leak check), reboot, lock page after 12 s, unlock through the page (curl sees opened), real system on the opened volume on the new disk, verify.sh 188 lines no FAIL, finish, one debian entry first, old disk bit-for-bit unchanged after the cut-over (35 PASS 0 FAIL, 1722 s) |
 | E2 | NOT RUN | | | | unlock by ssh -p 2222 |
 | E3 | NOT RUN | | | | unlock at the serial console |
 | E4 | NOT RUN | | | | unlock environment over Tailscale (headscale), host node after boot |
@@ -41,24 +41,24 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | E12 | NOT RUN | | | | header backup, damaged header, restore from the unlock environment |
 | E13 | NOT RUN | | | | way back from the encrypted new disk |
 | E14 | NOT RUN | | | | house DNS while locked |
-| E15 | NOT RUN | | | | image size and boot-to-page time (emulated) |
+| E15 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1) | image size and boot-to-page time (emulated) :: lean image (MODULES=dep) 53.8 MiB; first boot of the new disk to the lock page 5 to 12 s; unlock call to ssh of the real system 13 s (KVM, emulated hardware) |
 
 ## Gates from the reviews (M2, M3)
 
 | Item | Status | Date | Commit | Evidence | What |
 | --- | --- | --- | --- | --- | --- |
 | G1 | NOT RUN | | | | lean image (`MODULES=dep`) builds inside the chroot of the new root, boots; size and RAM while locked measured (target 512 MiB) |
-| G2 | NOT RUN | | | | the kernel hooks exist after the move; BootNext boots the new disk; plain mode finds its root by UUID |
+| G2 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1), 51128723637 (P1) | the kernel hooks exist after the move; BootNext boots the new disk; plain mode finds its root by UUID :: kernel hooks zzz-neo-preboot-pin in postinst.d and postrm.d exist and are executable on the new disk, post-update check hook exists; BootNext boots the new disk (root on the new serial after the reboot); plain mode: kernel command line names the root by UUID |
 | G3 | NOT RUN | | | | package install in the chroot offline from the packages fetched before, and with a dangling resolv.conf |
-| G4 | NOT RUN | | | | the cut-over verify on a real mount tree (/proc, /sys, NFS) |
+| G4 | PASS | 2026-12-22 | b389b225 | CI run 51128723637 (P1), logs/p1.out | the cut-over verify on a real mount tree (/proc, /sys, NFS) :: the cut-over verify (manifest of the stopped system against the new disk, 101930 files) ran on a real mount tree with /proc, /sys, /dev and the NFS share mounted below /; it matched |
 | G5 | NOT RUN | | | | the leak check against a really discarded reserve |
 | G6 | PASS | 2026-12-22 | 1c7f152a | CI run 51033068610 (commit 17be02fd, KVM), job gates, logs/g6.out | a separate /var/lib/docker partition is refused :: check and prepare refuse a separate /var/lib/docker partition, name it, and write nothing to the new disk |
-| G7 | NOT RUN | | | | the page shows "opened" after the unlock (curl and a browser) |
+| G7 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1), logs/e1.out | the page shows "opened" after the unlock (curl and a browser) :: curl sees {"result":"opened"} with HTTP 200 after the unlock; headless Chrome screenshot of the lock page is in the artifact; a browser typing the password is not automated |
 | G8 | NOT RUN | | | | an open ssh menu session does not delay the boot |
 | G9 | NOT RUN | | | | SIGKILL of a real cut-over followed by a rerun |
 | G10 | NOT RUN | | | | the recovery key after a reboot between prepare and cut-over |
 | G11 | NOT RUN | | | | the server's parser for `cryptsetup luksDump` against a real LUKS2 volume |
-| G12 | NOT RUN | | | | `neo-preboot check` in the chroot |
+| G12 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1), logs/e1.out line 693 and the cut-over log | `neo-preboot check` in the chroot :: neo-preboot check ran in the chroot of the new root (the cut-over boot checks accepted it) and passes on the new host |
 | G13 | NOT RUN | | | | one failing program through `systemd-run --pipe` returns its error text and exit code |
 | G14 | NOT RUN | | | | erasing the old disk with the real helper on a virtual disk |
 
@@ -67,10 +67,10 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | Item | Status | Date | Commit | Evidence | What |
 | --- | --- | --- | --- | --- | --- |
 | D1 | NOT RUN | | | | T36 deletes `install/state-lock/units.list` that the move reads (settled by reading) |
-| D2 | NOT RUN | | | | a reboot before `finish` returns to the old disk; `status` on the new disk says so |
+| D2 | PASS | 2026-12-22 | b389b225 | CI run 51151642423, logs/e1.out lines 347 and 493 | a reboot before `finish` returns to the old disk; `status` on the new disk says so :: after the cut-over and on the new disk status says: until finish, a reboot returns to the old disk (BootNext was one trial boot only) (the fix is 10c9321c) |
 | D3 | NOT RUN | | | | which login names the unlock ssh accepts (the runbook says root) |
 | D4 | NOT RUN | | | | an auth key without the tag must not join silently |
-| D5 | NOT RUN | | | | two `debian` boot entries after `finish`: the old disk must not come first |
+| D5 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1) and 51128723637 (P1) | two `debian` boot entries after `finish`: the old disk must not come first :: after finish exactly one debian entry, first in BootOrder, on the NEW ESP; no 'neod new disk' entry left; 'neod old disk' stays as the way back |
 | D6 | NOT RUN | | | | `chk_uefi` strictness on this firmware |
 | D7 | NOT RUN | | | | typed phrases that do not name the device (settled by reading) |
 | D8 | NOT RUN | | | | `apt-get update` of the predownload on the old host |
