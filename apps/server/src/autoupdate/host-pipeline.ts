@@ -66,6 +66,12 @@ export interface HostPipelineDeps {
 	 * itself. Absent (a host without the lock): every decision is as it always was.
 	 */
 	stateLocked?(): boolean;
+	/**
+	 * The same question, asked from the source right now instead of from the last answer (the status of the host is polled once a
+	 * minute, and an encryption can be armed by `neo-preboot` with no call to neod). Used for the decision to reboot and again right
+	 * before the reboot itself. Absent: `stateLocked` decides.
+	 */
+	stateLockedFresh?(): Promise<boolean>;
 	/** `/proc/sys/kernel/random/boot_id` (a new one at every boot), or null when it cannot be read. */
 	bootId(): string | null;
 	audit(action: string, target: string): void;
@@ -398,7 +404,11 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 
 		// With the encrypted state the host is locked after a reboot until the owner unlocks it: the run never reboots by itself,
 		// whatever the setting says. It ends the way a run that may not reboot ends, and Home offers the Reboot button.
-		if (d.stateLocked?.()) {
+		const locked = async (): Promise<boolean> =>
+			d.stateLockedFresh
+				? await d.stateLockedFresh()
+				: (d.stateLocked?.() ?? false);
+		if (await locked()) {
 			rec.held({
 				what: "Reboot",
 				reason: "reboot",
@@ -565,6 +575,13 @@ export function createHostPipeline(d: HostPipelineDeps): Pipeline {
 		const blockerNow = await d.rebootBlocker();
 		if (signal.aborted) return await cancelled();
 		if (blockerNow !== null) return rebootWaits(blockerNow, await startAgain());
+		// The machines took minutes to stop: an encryption of the system disk may have been armed meanwhile (the state is read fresh,
+		// not from the last poll). The reboot is the last thing that can still be held back.
+		if (await locked())
+			return rebootWaits(
+				"the host would wait for a password or an unfinished step after the reboot (an encryption of the system disk was armed, or the state is locked)",
+				await startAgain(),
+			);
 
 		d.audit("autoupdate.host.reboot", "host");
 		// The boot is named in the step: the next start compares it with its own (a clock that was corrected after the boot

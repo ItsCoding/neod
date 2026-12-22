@@ -2514,6 +2514,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 								stateLocked: () =>
 									deps.services?.statelock?.configured === true ||
 									deps.services?.preboot?.rebootWaits() === true,
+								// Right before an automatic reboot the state is read again: neo-preboot arms a request with no call to
+								// neod, so the answer of the last poll (up to a minute old) may be stale.
+								stateLockedFresh: async () => {
+									if (deps.services?.statelock?.configured === true)
+										return true;
+									const preboot = deps.services?.preboot;
+									if (!preboot) return false;
+									try {
+										await preboot.status({ fresh: true });
+									} catch {
+										// not readable: the last answer decides, as the reboot guard does for a host without preboot.conf
+									}
+									return preboot.rebootWaits();
+								},
 							}
 						: {}),
 					...(neoUpdate
