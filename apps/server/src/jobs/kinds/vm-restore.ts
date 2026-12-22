@@ -13,6 +13,7 @@ import {
 	DiskTarget,
 	DomainName,
 	type FirmwareFile,
+	type FirmwareFingerprint,
 	isVmDiskPool,
 	MachineUuid,
 	NeoError,
@@ -35,6 +36,8 @@ import {
 } from "../../backups/vm-restic.js";
 import {
 	dropFirmwarePending,
+	fingerprintAfter,
+	fingerprintOf,
 	writeFirmwarePending,
 } from "../firmware-pending.js";
 import { writeOldDisksNote } from "../old-disks.js";
@@ -384,6 +387,19 @@ export function createVmRestoreJob(
 			// Every flag is set BEFORE the call it stands for: an answer that never came (the connection broke) leaves the box in a state
 			// the job does not know, so the undo asks the box what is there (see the catch block) instead of trusting a flag.
 			let firmwareTouched = false;
+			let before: FirmwareFingerprint = {};
+			let after: FirmwareFingerprint = {};
+			/** The disks of the machine this restore replaces (none for a new machine). */
+			const replacedDisks = () =>
+				overwrite
+					? (current?.disks ?? [])
+							.filter((d) => manifest.disks.some((m) => m.target === d.target))
+							.flatMap((d) =>
+								d.pool && d.volume
+									? [{ pool: d.pool as string, volume: d.volume }]
+									: [],
+							)
+					: [];
 			let commitTried = false;
 			let committed = false;
 			let defineTried = false;
@@ -489,6 +505,19 @@ export function createVmRestoreJob(
 				// ---- 3. firmware, definition, firmware ----
 				ctx.step(2, "running");
 				if (firmware) {
+					// What the live files hold now (a new machine has none yet), and what they hold after the commit: a commit or a revert
+					// replaces live files only while they still hold that, so state the guest wrote meanwhile is never replaced.
+					before = overwrite
+						? fingerprintOf(
+								await away(() =>
+									helper.call("vm.firmware.read", {
+										name: p.name,
+										uuid: p.uuid,
+									}),
+								),
+							)
+						: {};
+					after = fingerprintAfter(before, firmware);
 					// Written where a restart finds it, before the box is touched: whoever ends this job without having settled the state
 					// leaves the note, and the server decides by what the box says (`BackupService.recoverFirmware`).
 					if (ctx.dir)
@@ -498,6 +527,10 @@ export function createVmRestoreJob(
 							uuid: p.uuid,
 							overwrite,
 							volumes: manifest.disks.map((d) => volumeOf(d.target)),
+							oldVolumes: replacedDisks(),
+							oldDisksKept: p.keepOldDisks,
+							before,
+							after,
 						});
 					firmwareTouched = true;
 					await helper.call("vm.firmware.write", {
@@ -526,15 +559,7 @@ export function createVmRestoreJob(
 							box: p.box ?? "local",
 							machine: p.name,
 							uuid: p.uuid,
-							disks: (current?.disks ?? [])
-								.filter((d) =>
-									manifest.disks.some((m) => m.target === d.target),
-								)
-								.flatMap((d) =>
-									d.pool && d.volume
-										? [{ pool: d.pool as string, volume: d.volume }]
-										: [],
-								),
+							disks: replacedDisks(),
 						});
 					switchTried = true;
 					try {
@@ -575,7 +600,8 @@ export function createVmRestoreJob(
 								name: p.name,
 								uuid: p.uuid,
 								step: "commit",
-								...(overwrite ? { keep: true } : {}),
+								// over a machine: only over the state read before the stage (a machine started meanwhile keeps its own)
+								...(overwrite ? { keep: true, expect: before } : {}),
 							})
 							.then(
 								() => undefined,
@@ -637,22 +663,33 @@ export function createVmRestoreJob(
 					);
 				// The firmware state goes back to what it was, but only when the machine is off the restored disks: a machine that is
 				// still on them keeps the state that belongs to them, and the server finishes that by the facts (`recoverFirmware`).
-				if (firmwareTouched && onRestored)
+				// The owner is told when the machine is left with a state that is not the one of the disks it stands on (m-4).
+				let firmwareBehind = false;
+				if (firmwareTouched && onRestored) {
 					ctx.log(
 						"The UEFI and TPM state is left as it is: the machine is still on the restored disks",
 					);
-				else if (firmwareTouched)
-					// A commit that may have happened is put back (the kept copy replaces the committed state); before it, only the staged
-					// files go: a kept copy of an earlier restore is never this job's to replay.
+					firmwareBehind = !committed;
+				} else if (firmwareTouched)
+					// A commit that may have happened is put back (the kept copy replaces the committed state, but only while the live files
+					// are what the commit wrote); before it, only the staged files go: a kept copy of an earlier restore is never this job's.
 					await away(() =>
 						helper.call("vm.firmware.write", {
 							name: p.name,
 							uuid: p.uuid,
-							step: commitTried ? "revert" : "discard",
+							...(commitTried
+								? { step: "revert" as const, expect: after }
+								: { step: "discard" as const }),
 						}),
-					).then(() => {
-						if (ctx.dir) dropFirmwarePending(ctx.dir);
-					}, failed("the firmware state could not be put back"));
+					).then(
+						() => {
+							if (ctx.dir) dropFirmwarePending(ctx.dir);
+						},
+						(e: unknown) => {
+							failed("the firmware state could not be put back")(e);
+							if (commitTried) firmwareBehind = true;
+						},
+					);
 				for (const v of created.reverse())
 					await away(() => vm.deleteVolume(v.pool as never, v.volume)).then(
 						() => left.clear({ kind: "volume", pool: v.pool, name: v.volume }),
@@ -661,6 +698,11 @@ export function createVmRestoreJob(
 							e instanceof NeoError && e.code === "NOT_FOUND"
 								? left.clear({ kind: "volume", pool: v.pool, name: v.volume })
 								: failed(`the new disk ${v.volume} could not be removed`)(e),
+					);
+				if (firmwareBehind)
+					throw new NeoError(
+						error instanceof NeoError ? error.code : "INTERNAL",
+						`${error instanceof Error ? error.message : "The restore failed"}. Do not start ${p.name} yet: its UEFI and TPM state is not the one of the disks it is on; neo puts it right at its next check, and says on Home when it cannot`,
 					);
 				throw error;
 			}

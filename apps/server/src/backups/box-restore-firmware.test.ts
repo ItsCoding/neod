@@ -19,8 +19,9 @@ import { startRestore } from "./restore.js";
 import { finished } from "./test-rig.js";
 
 // What a restore leaves of the UEFI and TPM state when it does not end it itself, and what the old disks of a finished restore do over
-// time (second box, phase 2, milestone 2, review of fix round 1: I-A and I-B). The helper of box 2 is the fake of `box-test-helper.ts`
-// (the real one is covered in `helper/firmware.test.ts`); the sweep decides by what the box says.
+// time (second box, phase 2, milestone 2: I-A and I-B of review-m2-fix1, I-1 and I-2 of review-m2-final). The helper of box 2 is the
+// real firmware module on a folder of the test (`box-test-helper.ts`); the sweep decides by what the box says, and the helper replaces
+// live files only while they hold what the restore wrote down.
 
 let b: BoxRig;
 const op = () => crypto.randomUUID();
@@ -29,15 +30,18 @@ const diskOf = async (name: string) =>
 	(await b.th.box.vm.get(name))?.disks.map((d) => d.volume);
 const volumes = async () =>
 	(await b.th.box.vm.volumes("neo-vms")).map((v) => v.name);
+const restored = async () => (await volumes()).filter((n) => n.includes("-r"));
 
-async function overwrite(backupId: string) {
-	const started = await startRestore(b.rig.backups, {
+const overwriteInput = (backupId: string) =>
+	({
 		backupId,
 		mode: "overwrite",
 		confirmName: NAME,
 		safetySnapshot: false,
 		opId: op(),
-	} as RestoreInput);
+	}) as RestoreInput;
+async function overwrite(backupId: string) {
+	const started = await startRestore(b.rig.backups, overwriteInput(backupId));
 	return { started, view: await finished(b.rig.jobs, started.jobId) };
 }
 async function asNew(backupId: string, name: string) {
@@ -52,21 +56,31 @@ async function asNew(backupId: string, name: string) {
 }
 const pendingOf = (jobId: string) =>
 	readFirmwarePending(b.rig.jobs.dirOf(jobId));
-const LIVE = { nvram: b64("NVRAM-A-MONTH-LATER"), tpm: OLD_TPM };
+/** The state a guest writes when it runs (new UEFI variables, a TPM key made since). */
+const USED = {
+	nvram: b64("NVRAM-WRITTEN-BY-THE-GUEST"),
+	tpm: [{ name: "tpm2-00.permall", data: b64("TPM-KEY-MADE-SINCE") }],
+};
+const notices = () =>
+	b.rig.backups.attention().filter((a) => a.id.startsWith("restore-firmware:"));
+/** The owner runs the machine for a while: its firmware files change, and it is stopped again. */
+const ownerRuns = () => {
+	b.bh.running(NAME, true);
+	b.bh.state.set(b.uuid, USED);
+	b.bh.running(NAME, false);
+};
+/** The process that held the machine for the killed job is gone (a restart): its holds are gone with it. */
+const restarted = () =>
+	(b.rig.machines as unknown as { holds: Map<string, unknown> }).holds.clear();
 
 /** Starts a restore over the machine and waits until it has reached the helper's `step`, which never answers (the process dies there). */
 async function killedAt(backupId: string, step: "commit" | "settle") {
 	b.bh.hang.push({ step });
-	const started = await startRestore(b.rig.backups, {
-		backupId,
-		mode: "overwrite",
-		confirmName: NAME,
-		safetySnapshot: false,
-		opId: op(),
-	} as RestoreInput);
+	const started = await startRestore(b.rig.backups, overwriteInput(backupId));
 	await vi.waitFor(() => expect(b.bh.steps).toContain(`${step}:${b.uuid}`));
 	await b.rig.jobs.stop();
 	expect(b.rig.jobs.get(started.jobId)?.state).toBe("interrupted");
+	restarted();
 	return started;
 }
 
@@ -76,7 +90,7 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 	});
 	afterEach(() => b.dispose());
 
-	test("the next restore waits for it: it is refused, the live state stays, and the sweep settles the first one", async () => {
+	test("the next restore finishes the earlier one first, before it copies anything (m-3), and the live state is never replayed", async () => {
 		const { id } = await b.backup();
 		b.bh.reject.push({
 			step: "settle",
@@ -93,26 +107,28 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 			machine: NAME,
 			overwrite: true,
 		});
+		// a month later: the machine's state has moved on (on the restored disks, with the restored state)
+		b.bh.state.set(b.uuid, USED);
+		// the box cannot settle it now: the next restore is refused at once, nothing is copied and nothing staged
 		b.bh.reject.length = 0;
-		// a month later: the machine's state has moved on
-		b.bh.state.set(b.uuid, LIVE);
+		b.bh.reject.push({
+			step: "settle",
+			error: new NeoError("UNAVAILABLE", "the box went away"),
+		});
+		b.bh.steps.length = 0;
+		await expect(
+			startRestore(b.rig.backups, overwriteInput(id)),
+		).rejects.toThrow(/has not finished/);
+		expect(b.bh.steps.some((s) => s.startsWith("stage"))).toBe(false);
+		expect(await restored()).toHaveLength(1);
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		// the box answers again: the next restore settles the first one (the kept copy goes, the live state is not replayed), then runs
+		b.bh.reject.length = 0;
 		const second = await overwrite(id);
-		expect(second.view.state).toBe("failed");
-		expect(second.view.message).toMatch(/earlier restore/);
-		// the first restore's kept state was NOT put back over the live one, and the first one's note is untouched
-		expect(b.bh.state.get(b.uuid)).toEqual(LIVE);
-		expect(pendingOf(first.started.jobId)).not.toBeNull();
-		// the failed restore has left nothing of its own (note, disks)
-		expect(pendingOf(second.started.jobId)).toBeNull();
-		expect((await volumes()).filter((n) => n.includes("-r"))).toHaveLength(1);
-		// neo's check settles the first restore by the facts: the machine is on its disks, the state is the restored one
-		await b.rig.backups.recoverFirmware();
-		expect(b.bh.kept.size).toBe(0);
+		expect(second.view.state, second.view.message).toBe("succeeded");
 		expect(pendingOf(first.started.jobId)).toBeNull();
-		expect(b.bh.state.get(b.uuid)).toEqual(LIVE);
-		// and the machine can be restored again
-		const third = await overwrite(id);
-		expect(third.view.state, third.view.message).toBe("succeeded");
+		expect(b.bh.kept.size).toBe(0);
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
 	});
 
@@ -135,6 +151,7 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(b.bh.commits).toEqual([{ uuid: b.uuid, keep: true }]);
 		expect(b.bh.steps.filter((s) => s.startsWith("settle"))).toHaveLength(1);
 		expect(pendingOf(started.jobId)).toBeNull();
+		expect(b.bh.kept.size).toBe(0);
 	});
 
 	test("a restore that fails before its commit only discards what it staged", async () => {
@@ -148,6 +165,7 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		// the commit was asked for, so the undo is a revert; nothing is left to find
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: OLD_NVRAM, tpm: OLD_TPM });
 		expect(pendingOf(started.jobId)).toBeNull();
+		expect(b.bh.staged.size).toBe(0);
 		// a restore that fails before the commit was even asked for sends `discard`
 		b.bh.reject.length = 0;
 		b.bh.steps.length = 0;
@@ -161,18 +179,18 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(again.view.state).toBe("failed");
 		expect(b.bh.steps).toEqual([`stage:${b.uuid}`, `discard:${b.uuid}`]);
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: OLD_NVRAM, tpm: OLD_TPM });
+		expect(b.bh.staged.size).toBe(0);
 	});
 });
 
-describe("a box that cannot be reached during the undo (review I-A c)", () => {
+describe("a box that cannot be reached during the undo (review I-A c, I-1 backward)", () => {
 	beforeEach(async () => {
 		b = await boxRig();
 	});
 	afterEach(() => b.dispose());
 
-	test("the old definition is back, the helper was away for the revert: the note stays and the sweep puts the old state back", async () => {
-		const { id } = await b.backup();
-		// the commit is done and its answer lost; the helper then stays away longer than the job waits
+	/** The commit is done and its answer lost; the helper then stays away longer than the job waits. The undo puts the old disks back. */
+	async function revertLost(id: string) {
 		b.bh.lose.push({
 			step: "commit",
 			times: 1,
@@ -182,10 +200,18 @@ describe("a box that cannot be reached during the undo (review I-A c)", () => {
 		});
 		const { started, view } = await overwrite(id);
 		expect(view.state).toBe("failed");
+		// the owner is told not to start it (m-4)
+		expect(view.message).toMatch(/Do not start/);
 		expect(await diskOf(NAME)).toEqual([OLD_DISK]);
-		// the old machine has the backup's state right now, and the job says it could not put it back
+		// the old machine has the backup's state right now
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
 		expect(pendingOf(started.jobId)).not.toBeNull();
+		return started;
+	}
+
+	test("the old definition is back, the helper was away for the revert: the note stays and the sweep puts the old state back", async () => {
+		const { id } = await b.backup();
+		const started = await revertLost(id);
 		// the sweep cannot reach the helper either: nothing is decided, the note stays
 		await b.rig.backups.recoverFirmware();
 		expect(pendingOf(started.jobId)).not.toBeNull();
@@ -194,9 +220,41 @@ describe("a box that cannot be reached during the undo (review I-A c)", () => {
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: OLD_NVRAM, tpm: OLD_TPM });
 		expect(b.bh.kept.size).toBe(0);
 		expect(pendingOf(started.jobId)).toBeNull();
+		expect(notices()).toEqual([]);
 	});
 
-	test("the whole box is away for the undo: the machine stays on the restored disks with their state, and the sweep finishes it", async () => {
+	test("the owner ran the machine on its old disks with the backup's state before the sweep: nothing is put over it, every copy stays, Home says so (I-1)", async () => {
+		const { id } = await b.backup();
+		const started = await revertLost(id);
+		b.bh.down.value = false;
+		ownerRuns();
+		await b.rig.backups.recoverFirmware();
+		// what the guest wrote is still there, the state from before the restore is still kept, the note owns it
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+		expect(notices()).toMatchObject([
+			{
+				level: "warn",
+				title: `${NAME} runs with the UEFI and TPM state of a backup`,
+			},
+		]);
+		expect(notices()[0]?.detail).toMatch(/neo changed nothing/);
+		// a later pass decides the same, and changes nothing either
+		await b.rig.backups.recoverFirmware();
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		// restoring again is the way out the item names: the kept copy is let go, and the restore runs
+		const again = await overwrite(id);
+		expect(again.view.state, again.view.message).toBe("succeeded");
+		expect(pendingOf(started.jobId)).toBeNull();
+		expect(b.bh.kept.size).toBe(0);
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		await b.rig.backups.recoverFirmware();
+		expect(notices()).toEqual([]);
+	});
+
+	test("the whole box is away for the undo: the machine stays on the restored disks, and the earlier state is kept while its old disk is there", async () => {
 		const { id } = await b.backup();
 		b.bh.lose.push({
 			step: "commit",
@@ -217,19 +275,32 @@ describe("a box that cannot be reached during the undo (review I-A c)", () => {
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
 		expect(pendingOf(started.jobId)).not.toBeNull();
 		await b.rig.backups.recoverFirmware();
+		// the restored state stays live; the earlier one belongs to the old disk, which is still there: it stays too (review I-1)
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+		expect(notices()).toMatchObject([
+			{ title: `The earlier UEFI and TPM state of ${NAME} is kept` },
+		]);
+		expect(notices()[0]?.detail).toContain(OLD_DISK);
+		// the owner removes the old disk (Home lists it): the next check lets the earlier state go
+		await b.rig.backups.recoverOldDisks();
+		await b.rig.backups.removeOldDisk(b.th.box.id, "neo-vms", OLD_DISK);
+		await b.rig.backups.recoverFirmware();
 		expect(b.bh.kept.size).toBe(0);
 		expect(pendingOf(started.jobId)).toBeNull();
+		expect(notices()).toEqual([]);
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
 	});
 });
 
-describe("the panel is killed in the middle of a restore (review I-A d)", () => {
+describe("the panel is killed in the middle of a restore (review I-A d, I-1 forward)", () => {
 	beforeEach(async () => {
 		b = await boxRig();
 	});
 	afterEach(() => b.dispose());
 
-	test("between the define and the commit: the machine is on the restored disks, so the sweep commits and settles", async () => {
+	test("between the define and the commit: the sweep commits, and keeps the earlier state while the old disk is there", async () => {
 		const { id } = await b.backup();
 		const started = await killedAt(id, "commit");
 		expect((await diskOf(NAME))?.[0]).toMatch(/-vda-r/);
@@ -237,13 +308,42 @@ describe("the panel is killed in the middle of a restore (review I-A d)", () => 
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: OLD_NVRAM, tpm: OLD_TPM });
 		expect(pendingOf(started.jobId)).not.toBeNull();
 		await b.rig.backups.recoverFirmware();
-		// disks and firmware belong together again
+		// disks and firmware belong together again; nothing of the earlier state is deleted while its disk is there
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
 		expect(b.bh.staged.size).toBe(0);
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+		// the sweep that runs again changes nothing
+		await b.rig.backups.recoverFirmware();
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		// the old disk goes: so does the earlier state
+		await b.rig.backups.recoverOldDisks();
+		await b.rig.backups.removeOldDisk(b.th.box.id, "neo-vms", OLD_DISK);
+		await b.rig.backups.recoverFirmware();
 		expect(b.bh.kept.size).toBe(0);
 		expect(pendingOf(started.jobId)).toBeNull();
-		// the sweep that ran again changes nothing
+	});
+
+	test("between the define and the commit, and the owner ran the machine before the sweep: nothing is replaced, Home says so (I-1)", async () => {
+		const { id } = await b.backup();
+		const started = await killedAt(id, "commit");
+		ownerRuns();
 		await b.rig.backups.recoverFirmware();
+		// the state the guest wrote is live and untouched; the backup's state is still staged; nothing was kept or deleted
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
+		expect(b.bh.staged.has(b.uuid)).toBe(true);
+		expect(b.bh.kept.size).toBe(0);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+		expect(notices()).toMatchObject([
+			{
+				title: `${NAME} runs with the UEFI and TPM state it had before a restore`,
+			},
+		]);
+		// restoring again finishes it
+		const again = await overwrite(id);
+		expect(again.view.state, again.view.message).toBe("succeeded");
+		expect(pendingOf(started.jobId)).toBeNull();
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
 	});
 
@@ -252,9 +352,13 @@ describe("the panel is killed in the middle of a restore (review I-A d)", () => 
 		const started = await killedAt(id, "settle");
 		expect(b.bh.kept.has(b.uuid)).toBe(true);
 		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		// the old disk was given up before the settle
+		expect(await volumes()).not.toContain(OLD_DISK);
+		// the guest has run since, on the restored disks with the restored state: settling never touches the live files
+		b.bh.state.set(b.uuid, USED);
 		await b.rig.backups.recoverFirmware();
 		expect(b.bh.kept.size).toBe(0);
-		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
 		expect(pendingOf(started.jobId)).toBeNull();
 	});
 
@@ -271,20 +375,17 @@ describe("the panel is killed in the middle of a restore (review I-A d)", () => 
 			await new Promise(() => {});
 			return real(xml, mode);
 		};
-		const started = await startRestore(b.rig.backups, {
-			backupId: id,
-			mode: "overwrite",
-			confirmName: NAME,
-			safetySnapshot: false,
-			opId: op(),
-		} as RestoreInput);
+		const started = await startRestore(b.rig.backups, overwriteInput(id));
 		await there;
 		await b.rig.jobs.stop();
+		restarted();
 		expect(b.bh.staged.has(b.uuid)).toBe(true);
 		expect(await diskOf(NAME)).toEqual([OLD_DISK]);
+		// also when the owner has run the machine meanwhile: only the staged copy goes
+		ownerRuns();
 		await b.rig.backups.recoverFirmware();
 		expect(b.bh.staged.size).toBe(0);
-		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: OLD_NVRAM, tpm: OLD_TPM });
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
 		expect(pendingOf(started.jobId)).toBeNull();
 	});
 
@@ -309,22 +410,113 @@ describe("the panel is killed in the middle of a restore (review I-A d)", () => 
 		expect(pendingOf(started.jobId)).not.toBeNull();
 	});
 
-	test("a machine of the same name with another UUID is not settled", async () => {
+	test("a note whose machine is gone touches only the files of that machine's UUID, also when another machine has its name (m-1)", async () => {
 		const { id } = await b.backup();
 		const started = await killedAt(id, "commit");
 		b.bh.steps.length = 0;
-		// the note names a machine that is not the one standing there now (a machine of that name made later)
+		// the note names a machine that is not the one standing there now (it was deleted, and a machine of that name made later)
 		const note = pendingOf(started.jobId);
 		expect(note).not.toBeNull();
+		const gone = "0c6f3a52-9d41-4a4e-8d57-3f6e7b1c2a10";
 		const { writeFirmwarePending } = await import(
 			"../jobs/firmware-pending.js"
 		);
 		writeFirmwarePending(b.rig.jobs.dirOf(started.jobId), {
 			...(note as NonNullable<typeof note>),
-			uuid: "0c6f3a52-9d41-4a4e-8d57-3f6e7b1c2a10",
+			uuid: gone,
 		});
 		await b.rig.backups.recoverFirmware();
+		expect(b.bh.steps).toEqual([`discard:${gone}`, `settle:${gone}`]);
+		expect(pendingOf(started.jobId)).toBeNull();
+		// the machine standing there keeps its live and its staged files
+		expect(b.bh.staged.has(b.uuid)).toBe(true);
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: OLD_NVRAM, tpm: OLD_TPM });
+	});
+
+	test("a renamed machine is not touched, and Home says so", async () => {
+		const { id } = await b.backup();
+		const started = await killedAt(id, "commit");
+		const note = pendingOf(started.jobId);
+		const { writeFirmwarePending } = await import(
+			"../jobs/firmware-pending.js"
+		);
+		// the note was written under the machine's earlier name
+		writeFirmwarePending(b.rig.jobs.dirOf(started.jobId), {
+			...(note as NonNullable<typeof note>),
+			machine: "old-name",
+		});
+		b.bh.steps.length = 0;
+		await b.rig.backups.recoverFirmware();
 		expect(b.bh.steps).toEqual([]);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+		expect(notices()[0]?.detail).toMatch(/renamed to box-vm-1/);
+	});
+});
+
+describe("nothing runs twice at once (review I-2)", () => {
+	beforeEach(async () => {
+		b = await boxRig();
+	});
+	afterEach(() => b.dispose());
+
+	test("two sweeps at once: one pass works on the note, the other joins it; the state is there once, with the backup's bytes", async () => {
+		const { id } = await b.backup();
+		const started = await killedAt(id, "commit");
+		b.bh.steps.length = 0;
+		b.bh.calls.most = 0;
+		await Promise.all([
+			b.rig.backups.sweepScratch(),
+			b.rig.backups.sweepScratch(),
+			b.rig.backups.sweepScratch(),
+		]);
+		// one pass, and one more for the requests that came during it (its commit finds nothing staged): never two at the same time
+		expect(b.bh.calls.most).toBe(1);
+		expect(b.bh.steps.filter((s) => s.startsWith("commit"))).toHaveLength(2);
+		// the old state is kept (its disk is still there), the restored one is live
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		expect(b.bh.kept.has(b.uuid)).toBe(true);
+		expect(b.bh.staged.size).toBe(0);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+	});
+
+	test("two firmware passes at once over one note: the second waits for the machine, the files are whole", async () => {
+		const { id } = await b.backup();
+		await killedAt(id, "commit");
+		b.bh.steps.length = 0;
+		b.bh.calls.most = 0;
+		await Promise.all([
+			b.rig.backups.recoverFirmware(),
+			b.rig.backups.recoverFirmware(),
+		]);
+		expect(b.bh.calls.most).toBe(1);
+		expect(b.bh.steps.filter((s) => s.startsWith("commit"))).toHaveLength(1);
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		expect(b.bh.kept.files(b.uuid).length).toBeGreaterThan(0);
+	});
+
+	test("a restore that starts while the sweep works on the machine is refused; a sweep while a restore starts leaves it alone", async () => {
+		const { id } = await b.backup();
+		const started = await killedAt(id, "commit");
+		// the sweep is between its look at the box and its commit
+		const gate = b.bh.hold("commit");
+		const pass = b.rig.backups.recoverFirmware();
+		await gate.reached;
+		await expect(
+			startRestore(b.rig.backups, overwriteInput(id)),
+		).rejects.toThrow(/busy/);
+		gate.release();
+		await pass;
+		expect(b.bh.state.get(b.uuid)).toEqual({ nvram: NVRAM, tpm: TPM });
+		// the other way round: a restore holds the machine (it is checking the backup), the sweep does not touch its notes
+		await b.rig.backups.recoverOldDisks();
+		await b.rig.backups.removeOldDisk(b.th.box.id, "neo-vms", OLD_DISK);
+		const release = await b.rig.machines.hold(NAME, "restore");
+		b.bh.steps.length = 0;
+		await b.rig.backups.recoverFirmware();
+		expect(b.bh.steps).toEqual([]);
+		expect(pendingOf(started.jobId)).not.toBeNull();
+		release();
+		await b.rig.backups.recoverFirmware();
 		expect(pendingOf(started.jobId)).toBeNull();
 	});
 });

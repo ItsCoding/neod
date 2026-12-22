@@ -151,6 +151,15 @@ export async function startRestore(
 		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
 		keepOldDisks = input.safetySnapshot;
 		release = await machines.hold(name, "restore");
+		// An earlier restore of this machine that did not finish its UEFI and TPM state is worked off now, under this hold and before a
+		// disk is copied: finished by the facts, let go when its Home item waits for the owner (restoring again is that answer), or
+		// this restore is refused at once (m-3).
+		try {
+			await engine.finishFirmwareBefore(box, { name, uuid });
+		} catch (error) {
+			release();
+			throw error;
+		}
 	}
 	let unspace: () => void = () => {};
 	// The disks in the pool, plus the job's own copy of the largest one while it is checked and uploaded (it is deleted

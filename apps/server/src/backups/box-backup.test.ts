@@ -32,7 +32,7 @@ async function setup(
 	bh = boxHelper();
 	th = await startTestHost([NAME], poolBytes, bh.helper);
 	uuid = (await th.box.vm.get(NAME))?.id as string;
-	bh.state.set(uuid, { nvram: NVRAM, tpm: TPM });
+	bh.state.set(uuid, { nvram: NVRAM, tpm: TPM }, NAME);
 	rig = await makeRig({
 		vm: th.composite as never,
 		boxName: () => "box 2",
@@ -44,6 +44,7 @@ async function setup(
 afterEach(async () => {
 	rig?.dispose();
 	await th?.stop();
+	bh?.dispose();
 });
 
 const folderOf = (path: string) => join(rig.base, "mnt", "nas", path);
@@ -326,7 +327,7 @@ describe("a second machine on box 2 that cannot be read (review I-2)", () => {
 		bh = boxHelper();
 		th = await startTestHost([NAME, "broken"], undefined, bh.helper);
 		uuid = (await th.box.vm.get(NAME))?.id as string;
-		bh.state.set(uuid, { nvram: NVRAM, tpm: TPM });
+		bh.state.set(uuid, { nvram: NVRAM, tpm: TPM }, NAME);
 		rig = await makeRig({
 			vm: th.composite as never,
 			boxName: () => "box 2",
