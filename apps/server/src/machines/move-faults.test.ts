@@ -23,6 +23,11 @@ afterEach(async () => {
 /** True in the tests of a panel that dies: a call into the box then hangs after the box has done it (the box finishes its call and frees its locks; only the answer never arrives). */
 let dies = false;
 
+/** The target's driver on the panel's side of the connection (what the panel calls). A hook that hangs inside the box's own driver would hold a volume lock of the agent for ever, as a flock does on Linux; the panel that dies hangs on its own side. */
+const panelSide = (m: MoveRig) => (m.dst === m.local ? m.dst : m.box.driver);
+/** Where a hook on the target goes: the box itself, or (a panel that dies) the panel's side of the connection. */
+const dstVm = (m: MoveRig) => (dies ? panelSide(m) : m.dst);
+
 type Hook = () => void | Promise<void>;
 /** A call that never answers: the job is stuck in it as if its panel had died. `reached()` says when the job is there. */
 let reachedNow: () => void = () => {};
@@ -123,19 +128,19 @@ const POINTS: Point[] = [
 	{
 		id: "create",
 		failsTo: "source",
-		install: (m, h) => at(m.dst, "createVolume", h),
+		install: (m, h) => at(dstVm(m), "createVolume", h),
 	},
 	{
 		id: "write",
 		failsTo: "source",
-		install: (m, h) => at(m.dst, "writeVolume", h),
+		install: (m, h) => at(dstVm(m), "writeVolume", h),
 	},
 	{
 		id: "verify",
 		failsTo: "source",
 		install: (m, h) =>
 			// a panel that dies hangs on its own side of the connection (the box has answered; nobody reads it)
-			at(dies && m.dst !== m.local ? m.box.driver : m.dst, "readVolume", h),
+			at(dstVm(m), "readVolume", h),
 	},
 	{
 		id: "firmware-read",
@@ -165,7 +170,7 @@ const POINTS: Point[] = [
 	{
 		id: "define",
 		failsTo: "source",
-		install: (m, h) => at(m.dst, "defineXml", h, { after: dies }),
+		install: (m, h) => at(dstVm(m), "defineXml", h, { after: dies }),
 	},
 	{
 		id: "define-answer-lost",
@@ -184,7 +189,8 @@ const POINTS: Point[] = [
 		id: "start",
 		running: true,
 		failsTo: "target",
-		install: (m, h) => at(m.dst, "power", h, { when: (a) => a[1] === "start" }),
+		install: (m, h) =>
+			at(dstVm(m), "power", h, { when: (a) => a[1] === "start" }),
 	},
 ];
 
@@ -504,7 +510,7 @@ describe("the disks of the target leave the leftover list at the point of no ret
 	test("a job killed while it copies leaves a note: the sweeper holds the half copy (no picture to tell it apart), the recovery of the move removes it", async () => {
 		m = await moveRig();
 		arm();
-		at(m.dst, "writeVolume", never);
+		at(panelSide(m), "writeVolume", never);
 		const job = await start();
 		await reached();
 		const dir = m.rig.jobs.dirOf(job.jobId);
@@ -528,7 +534,7 @@ describe("the disks of the target leave the leftover list at the point of no ret
 	test("a job killed after the original was retired has no note: the sweeper leaves the target's disk and machine alone", async () => {
 		m = await moveRig();
 		arm();
-		at(m.dst, "defineXml", never);
+		at(panelSide(m), "defineXml", never);
 		const job = await start();
 		await reached();
 		expect(readLeftovers(m.rig.jobs.dirOf(job.jobId))).toEqual([]);
