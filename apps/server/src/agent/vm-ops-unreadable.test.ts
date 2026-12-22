@@ -209,4 +209,37 @@ describe("a machine that cannot be read refuses only what it can matter for (m-L
 		expect(names).not.toContain(scratch);
 		expect(names).toContain(lookalike);
 	});
+
+	test("a volume named like a scratch copy that a readable machine holds is refused, with a broken machine beside it (review m-1)", async () => {
+		const { vm, base } = await twoMachines(true);
+		const scratch = "neo-backup-abcdefghijkl-vda.qcow2";
+		const head = qcow2Header({});
+		await base.createVolume("neo-vms", scratch, 1 << 20, "qcow2");
+		await base.writeVolume(
+			"neo-vms",
+			scratch,
+			head.length,
+			Readable.from([head]),
+		);
+		// an old machine whose disk was named so before the rule that forbids such names
+		const held = spec(
+			"held",
+			"6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a73",
+			"52:54:00:12:34:03",
+		);
+		await base.define({
+			...held,
+			disks: held.disks.map((d) => ({ ...d, volume: scratch })),
+		});
+		const removed = await ask(vm, "vm.volume.delete", {
+			pool: "neo-vms",
+			name: scratch,
+		});
+		expect(removed.ok).toBe(false);
+		expect(code(removed)).toBe("CONFLICT");
+		expect(JSON.stringify(removed)).toContain("held");
+		expect((await base.volumes("neo-vms")).map((v) => v.name)).toContain(
+			scratch,
+		);
+	});
 });
