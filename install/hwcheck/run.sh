@@ -6,11 +6,16 @@
 # and by neo-hwcheck-boot.service at every boot:
 #   ExecStart=/usr/share/neo/hwcheck/run.sh boot-cleanup  the same after a power cut or a panic, when ExecStopPost never ran
 #
-# What it runs is decided by ONE file that only neo-helper (root) writes: $STATE/request, four fixed lines
+# What it runs is decided by ONE file that only neo-helper (root) writes: $STATE/request, five fixed lines
 #   run=<16 hex>   mode=check|smart   parts=<memory,disk,cpu in any order>   disk=quick|full   install=0|1
 # Every value is checked here again against a fixed list; a request that is not exactly this stops the run. No argument, path or
 # word of the request reaches a shell, and no command is built from it. The test files are in ONE folder, $STATE/files: it is
 # emptied at the next start, when the run ends, when it is cancelled (TERM) and after a crash (ExecStopPost).
+#
+# Progress: neod stops a check whose status (part, percent, message) does not change for 30 minutes (STUCK_MS in
+# apps/server/src/hwcheck/service.ts). So every step that can take long writes a message that changes while it works: the memory
+# test with memtester's own position inside a test, the packages with apt's last line and the size of what was downloaded, the
+# disk with every test file (one file is FILE_MIB = 1 GiB), and everything else is bounded by a time of its own (sysbench, fio).
 #
 # Output: $STATE/status (key=value lines: state, run, part, percent, message, started, ended) and $STATE/report (the transcript
 # neod parses, apps/server/src/hwcheck/parse.ts). A line of the report that starts with "@@" is the script's own; every line of
@@ -296,6 +301,31 @@ needed_packages() {
 	printf '%s' "${out# }"
 }
 
+APT_LINE=""
+# A line of apt's output (or a tool's error) made safe for the status and the report: letters, digits and a few signs, cut short.
+safe_text() { # <chars>
+	tr -cd 'A-Za-z0-9 :._/+=-' | head -c "$1"
+}
+# What apt does now, for the status message: its last line, how many lines it wrote, how much of a package is downloaded. It changes
+# whenever apt prints something or a download grows; a frozen apt shows the same text, and the watchdog of neod sees that.
+apt_activity() {
+	local last lines kb
+	last=$(tr '\r' '\n' <"$STATE/apt.log" 2>/dev/null | grep -v '^ *$' | tail -n 1 | safe_text 50)
+	lines=$(wc -l <"$STATE/apt.log" 2>/dev/null | tr -d ' ')
+	isnum "${lines:-x}" || lines=0
+	kb=$(du -sk /var/cache/apt/archives/partial 2>/dev/null | cut -f1)
+	isnum "${kb:-x}" || kb=0
+	printf '%s (%s lines, %s KB loading)' "${last:-starting}" "$lines" "$kb"
+}
+# The line of apt that says what went wrong: the first "E:" line, else the first "Err:" line, else its last line.
+apt_error_line() {
+	local line
+	line=$(tr '\r' '\n' <"$STATE/apt.log" 2>/dev/null | grep -m 1 '^E: ')
+	[ -n "$line" ] || line=$(tr '\r' '\n' <"$STATE/apt.log" 2>/dev/null | grep -m 1 '^Err:')
+	[ -n "$line" ] || line=$(tr '\r' '\n' <"$STATE/apt.log" 2>/dev/null | grep -v '^ *$' | tail -n 1)
+	printf '%s' "$line" | safe_text 110
+}
+
 install_packages() {
 	local need="$1"
 	part_begin install 1 "Installing $need"
@@ -310,20 +340,37 @@ install_packages() {
 	local smartd_before=0
 	case " $need " in *" smartmontools "*) smartd_unit_known && smartd_before=1 ;; esac
 	# the names come from the fixed list above, never from the request
-	say "@@ begin raw apt"
+	# apt writes into a FILE, never into a pipe: a pipe that is closed early (a size cap, a reader that ended) makes every later write
+	# of apt-get, dpkg and the maintainer scripts fail, and dpkg treats that as fatal in the middle of an installation (packages
+	# half unpacked, "dpkg --configure -a" needed). The report gets the filtered, capped text after apt is over. While it runs the
+	# status shows its last line and how much was downloaded, so a long installation on a slow line does not look hung.
+	rm -f "$STATE/apt.rc" "$STATE/apt.log"
 	(
 		trap '' TERM INT HUP
 		DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 -o APT::Color=0 update
 		# shellcheck disable=SC2086
 		DEBIAN_FRONTEND=noninteractive apt-get -q -y --no-install-recommends -o DPkg::Lock::Timeout=300 -o APT::Color=0 install $need
 		echo $? >"$STATE/apt.rc"
-	) 2>&1 | rawfilter 40000 >>"$OUT"
+	) >"$STATE/apt.log" 2>&1 &
+	local apt_pid=$!
+	while kill -0 "$apt_pid" 2>/dev/null; do
+		part_progress 0 "Installing $need: $(apt_activity)"
+		sleep 1
+	done
+	wait "$apt_pid" 2>/dev/null
 	local rc
 	rc=$(cat "$STATE/apt.rc" 2>/dev/null)
 	isnum "${rc:-x}" || rc=1
-	rm -f "$STATE/apt.rc"
+	say "@@ begin raw apt"
+	rawfilter 40000 <"$STATE/apt.log" >>"$OUT"
 	say "@@ end raw apt"
 	kv apt_exit "$rc"
+	APT_LINE=""
+	if [ "$rc" -ne 0 ]; then
+		APT_LINE=$(apt_error_line)
+		[ -z "$APT_LINE" ] || kv apt_error "$APT_LINE"
+	fi
+	rm -f "$STATE/apt.rc" "$STATE/apt.log"
 	# Installing smartmontools starts smartd on Debian, which then watches every drive and mails root. When this check brought the
 	# package, it switches the service off again; a smartmontools that was there before is not touched.
 	if [ "$smartd_before" = 0 ]; then
@@ -408,6 +455,20 @@ plan() {
 	[ "$TOTAL_W" -gt 0 ] || TOTAL_W=1
 }
 
+# mem_position <memtester output>: " (Bit Flip, testing 212)": the test that runs and the last position memtester printed in it
+# (it writes "setting N" and "testing N" over each other with backspaces); empty while there is none
+mem_position() {
+	local text name pos
+	text=$(tr '\010\015' '\n' <"$1" 2>/dev/null)
+	pos=$(printf '%s\n' "$text" | sed -n -E 's/.*(setting|testing) +([0-9]+).*/\1 \2/p' | tail -n 1)
+	name=$(printf '%s\n' "$text" | sed -n -E 's/^ *([A-Za-z0-9][A-Za-z0-9 -]*[A-Za-z0-9]) *: .*/\1/p' | tail -n 1 | safe_text 30)
+	if [ -n "$name" ] && [ -n "$pos" ]; then
+		printf ' (%s, %s)' "$name" "$pos"
+	elif [ -n "$name$pos" ]; then
+		printf ' (%s%s)' "$name" "$pos"
+	fi
+}
+
 run_memory() {
 	local w=$((30 + MEM_MIB * 180 / 1024))
 	part_begin memory "$w" "Testing memory"
@@ -432,7 +493,10 @@ run_memory() {
 	pid=$!
 	while kill -0 "$pid" 2>/dev/null; do
 		oks=$(tr '\010\015' '\n' <"$out" 2>/dev/null | grep -c '^ok$')
-		part_progress $((oks * 100 / 18)) "Testing memory: $oks of 18 tests done"
+		# One memtester test on a big memory takes longer than the watchdog's limit (Bit Flip makes 512 passes over it), and the
+		# count of finished tests stays the same all that time. memtester's position inside the test changes every few seconds, so
+		# it goes into the message: a hung memtester still shows the same text, a working one never does.
+		part_progress $((oks * 100 / 18)) "Testing memory: $oks of 18 tests done$(mem_position "$out")"
 		sleep 1
 	done
 	wait "$pid"
@@ -453,6 +517,21 @@ gen_stream() { # <index> <bytes>: the pattern of a file: AES-CTR keystream with 
 	head -c "$2" /dev/zero | openssl enc -aes-128-ctr -K "$KEY" -iv "$iv" 2>/dev/null
 }
 DIRECT=0
+REREAD_MAX=16 # how many wrong files are read a second time before the rest are no longer looked at twice
+# read_kind <cmp output> <dd's error line>: what a file that did not compare equal was: mismatch (other data), io_error (the drive
+# said so), short (fewer bytes, no error from dd) or read_error (dd failed for another reason: nothing about the disk)
+read_kind() {
+	case "$1" in
+	*differ*) echo mismatch ;;
+	*)
+		case "$2" in
+		*"Input/output error"*) echo io_error ;;
+		"") echo short ;;
+		*) echo read_error ;;
+		esac
+		;;
+	esac
+}
 # read_file <path> <mib>: exactly <mib> MiB of the file; dd's own error line goes to read.err (one file at a time)
 read_file() {
 	if [ "$DIRECT" = 1 ]; then
@@ -627,7 +706,7 @@ run_disk() {
 	# nothing about the disk and is reported as an error of its own.
 	ST_message="Reading the test files back"
 	local verified=0 first_bad="" bad_off=0 bad_kind="" read_idx read_size at out t2 done_mib=0 logged_ok=0 logged_bad=0
-	local kind rerr read_errors=0 first_read_error="" logged_err=0
+	local kind rerr read_errors=0 first_read_error="" logged_err=0 rereads=0 reread_ok=0 was_direct
 	t2=$(now)
 	while read -r read_idx read_size; do
 		[ -n "$read_idx" ] || continue
@@ -638,16 +717,32 @@ run_disk() {
 			[ "$logged_ok" -gt 64 ] || say "@@ kv file=$read_idx mib=$read_size result=ok"
 		else
 			rerr=$(first_line "$STATE/read.err" 120)
-			case "$out" in
-			*differ*) kind=mismatch ;;
-			*)
-				case "$rerr" in
-				*"Input/output error"*) kind=io_error ;;
-				"") kind=short ;;
-				*) kind=read_error ;;
-				esac
-				;;
-			esac
+			kind=$(read_kind "$out" "$rerr")
+			# A second look before a disk is called wrong (until the first wrong file is confirmed): a read that went wrong and is
+			# right when it is done again says nothing certain about the disk (a direct read that misbehaves, a transient error of a
+			# cable or a bus), so it counts as an error of the test and the result is unknown. A file that is wrong again, whatever
+			# the way, is wrong: that is the disk. After a direct read that went wrong the second read is the usual one, and only when
+			# the cache could be dropped for it (else the cache would answer with what was written).
+			if [ "$kind" != read_error ] && [ -z "$first_bad" ]; then
+				if [ "$rereads" -ge "$REREAD_MAX" ]; then
+					kind=read_error
+					rerr="Wrong, and not read again (too many files to look at twice)"
+				else
+					rereads=$((rereads + 1))
+					was_direct="$DIRECT"
+					if [ "$DIRECT" = 1 ]; then
+						if drop_caches; then DIRECT=0; fi
+					else
+						drop_caches || true
+					fi
+					if cmp -s -- <(gen_stream "$read_idx" $((read_size * 1048576))) <(read_file "$FILES/f$read_idx" "$read_size"); then
+						kind=read_error
+						rerr="A read was wrong once and right when it was read again"
+						reread_ok=$((reread_ok + 1))
+					fi
+					DIRECT="$was_direct"
+				fi
+			fi
 			if [ "$kind" = read_error ]; then
 				read_errors=$((read_errors + 1))
 				logged_err=$((logged_err + 1))
@@ -678,6 +773,8 @@ run_disk() {
 		part_progress $((45 + 40 * done_mib / (written > 0 ? written : 1)))
 	done <"$sizes"
 	kv disk_verified_mib "$verified"
+	[ "$rereads" -eq 0 ] || kv disk_rereads "$rereads"
+	[ "$reread_ok" -eq 0 ] || kv disk_reread_ok "$reread_ok"
 	kv disk_read_seconds $(($(now) - t2))
 	kv disk_cache "$cache"
 	if [ -n "$first_bad" ]; then
@@ -820,7 +917,8 @@ do_run() {
 	fi
 	ST_started=$(now)
 	clean_files
-	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" "$STATE/report" "$STATE/smart.txt"
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" \
+		"$STATE/apt.log" "$STATE/apt.rc" "$STATE/report" "$STATE/smart.txt"
 	if [ "$REQ_mode" = smart ]; then OUT="$SMARTTXT"; else OUT="$REPORT"; fi
 	: >"$OUT"
 	say "@@ neo-hwcheck 1"
@@ -839,7 +937,7 @@ do_run() {
 		TOTAL_W=60
 		if ! install_packages "$need"; then
 			clean_files
-			end_run failed "The packages could not be installed"
+			end_run failed "The packages could not be installed${APT_LINE:+: $APT_LINE}"
 			say "@@ end failed"
 			exit 4
 		fi
@@ -870,7 +968,8 @@ do_run() {
 do_cleanup() {
 	umask 077
 	clean_files
-	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err"
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" \
+		"$STATE/apt.log" "$STATE/apt.rc"
 	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
 	if [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && grep -q '^state=running$' "$STATUS" 2>/dev/null; then
 		RUN=$(sed -n 's/^run=//p' "$STATUS" | head -n 1)

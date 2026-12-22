@@ -123,6 +123,14 @@ echo "fake $((base + 1000)) $used $((base - used)) 1% /fake"`,
 m=${mode("memtester", "ok")}
 echo "memtester version 4.6.0 (64-bit)"
 if [ "$m" = hang ]; then sleep 60; fi
+# one long test with no test finished: only memtester's position counters move (what a test on a big memory looks like for an hour)
+if [ "$m" = positions ]; then
+	printf '  Bit Flip            : setting   1\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b'
+	for n in 2 3 4 5 6 7 8; do
+		sleep 0.6
+		printf 'testing %3s\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b' "$n"
+	done
+fi
 i=0
 while [ $i -lt 18 ]; do
 	printf '  Test %s       : setting   3\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\b\\bok\\n' "$i"
@@ -1019,6 +1027,236 @@ exec /bin/dd "$@"`,
 				/^Writing test files: [0-9]+ MiB of 6 MiB$/.test(m),
 			),
 		).toBe(true);
+	});
+});
+
+/** Runs the script and collects every different status message that starts with `prefix` until it ends. */
+async function messagesDuring(prefix: string): Promise<string[]> {
+	const { exited } = runDetached();
+	const seen = new Set<string>();
+	let done = false;
+	void exited.then(() => {
+		done = true;
+	});
+	while (!done) {
+		try {
+			const m = status().message;
+			if (m?.startsWith(prefix)) seen.add(m);
+		} catch {
+			// the status is replaced at this moment
+		}
+		await new Promise((r) => setTimeout(r, 40));
+	}
+	return [...seen];
+}
+
+describe("a long step with nothing finished still shows that it moves", () => {
+	test("memtester inside one long test: the message follows its position, so the watchdog of neod does not stop a healthy memory test", async () => {
+		writeFileSync(join(dir, "mode.memtester"), "positions");
+		request({ parts: "memory" });
+		const seen = (await messagesDuring("Testing memory: 0 of 18")).filter((m) =>
+			m.includes("("),
+		);
+		// no test ended during the first seconds (the count stays 0), yet the message changed several times
+		expect(seen.length).toBeGreaterThanOrEqual(3);
+		for (const m of seen)
+			expect(m).toMatch(
+				/^Testing memory: 0 of 18 tests done \(Bit Flip, (setting|testing) [0-9]+\)$/,
+			);
+		expect(status().state).toBe("done");
+	});
+
+	test("a memtester that shows nothing new shows the same message (a hung one is still told from a working one)", async () => {
+		writeFileSync(join(dir, "mode.memtester"), "hang");
+		request({ parts: "memory" });
+		const { child, exited } = runDetached();
+		await until(
+			() =>
+				existsSync(join(dir, "memtester.args")) &&
+				(status().message ?? "").startsWith("Testing memory: 0 of 18"),
+			30_000,
+		);
+		const seen = new Set<string>();
+		for (let i = 0; i < 40; i++) {
+			seen.add(status().message ?? "");
+			await new Promise((r) => setTimeout(r, 50));
+		}
+		expect(seen.size).toBe(1);
+		process.kill(-(child.pid as number), "SIGTERM");
+		await exited;
+	});
+
+	test("the packages: the message follows what apt prints while it works", async () => {
+		conf({ MISSING: "memtester" });
+		tool(
+			"apt-get",
+			`echo "$@" >>"${dir}/apt.args"
+case "$*" in *install*)
+	echo "Get:1 http://deb.example.org/debian trixie/main memtester"
+	sleep 1.5
+	echo "Unpacking memtester"
+	sleep 1.5
+	: >"${state}/installed" ;;
+esac
+exit 0`,
+		);
+		request({ parts: "memory", install: "1" });
+		const seen = await messagesDuring("Installing memtester:");
+		expect(seen.some((m) => m.includes("Get:1 http://deb.example.org"))).toBe(
+			true,
+		);
+		expect(seen.some((m) => m.includes("Unpacking memtester"))).toBe(true);
+	});
+});
+
+describe("apt never writes into a pipe that can close", () => {
+	// more output than the report keeps: a pipe that is cut would kill (or fail the writes of) apt-get half way through
+	const chatty = (extra: string) => `echo "$@" >>"${dir}/apt.args"
+case "$*" in *install*)
+	i=0
+	while [ $i -lt 4000 ]; do
+		echo "Setting up some-library-$i (1.2.3-4) ..."
+		i=$((i + 1))
+	done
+	: >"${state}/installed"
+	${extra} ;;
+esac
+exit 0`;
+
+	test("an installation that prints much more than the report keeps still ends well, and the report stays capped", () => {
+		conf({ MISSING: "memtester" });
+		tool("apt-get", chatty(`: >"${dir}/apt.finished"`));
+		request({ parts: "memory", install: "1" });
+		const r = run();
+		expect(r.status).toBe(0);
+		expect(existsSync(join(dir, "apt.finished"))).toBe(true);
+		const text = report();
+		expect(kvOf(text, "apt_exit")).toBe("0");
+		const apt = /@@ begin raw apt\n([\s\S]*?)@@ end raw apt/.exec(text)?.[1];
+		expect(apt?.length).toBeGreaterThan(30_000);
+		expect(apt?.length).toBeLessThan(50_000);
+		expect(status().state).toBe("done");
+		// the temporary files of the installation are gone
+		expect(existsSync(join(state, "apt.log"))).toBe(false);
+		expect(existsSync(join(state, "apt.rc"))).toBe(false);
+	});
+
+	test("a failed installation names apt's own line in the failure message and in the report", () => {
+		conf({ MISSING: "memtester" });
+		tool(
+			"apt-get",
+			`case "$*" in *install*)
+	echo "Reading package lists..."
+	echo "E: Unable to locate package memtester"
+	echo "E: Another line"
+	exit 100 ;;
+esac
+exit 0`,
+		);
+		request({ parts: "memory", install: "1" });
+		const r = run();
+		expect(r.status).toBe(4);
+		expect(status().state).toBe("failed");
+		expect(status().message).toBe(
+			"The packages could not be installed: E: Unable to locate package memtester",
+		);
+		expect(kvOf(report(), "apt_exit")).toBe("100");
+		expect(kvOf(report(), "apt_error")).toBe(
+			"E: Unable to locate package memtester",
+		);
+	});
+});
+
+describe("a wrong read is read again before a disk is called wrong", () => {
+	test("a direct read that is wrong once and right the second time is an error of the test, not a bad disk", () => {
+		tool(
+			"dd",
+			`case "$*" in
+*if=*/files/f1\\ *iflag=direct*)
+	n=$(cat "${dir}/f1.reads" 2>/dev/null || echo 0)
+	echo $((n + 1)) >"${dir}/f1.reads"
+	if [ "$n" -eq 0 ]; then exec /bin/dd if=/dev/zero bs=1048576 count=1 status=none; fi ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_direct")).toBe("1");
+		expect(text).not.toContain("result=bad");
+		expect(kvOf(text, "disk_readback")).toBe("error");
+		expect(kvOf(text, "disk_read_error")).toContain("wrong once");
+		expect(kvOf(text, "disk_rereads")).toBe("1");
+		expect(kvOf(text, "disk_reread_ok")).toBe("1");
+		expect(text).toMatch(/^@@ kv file=1 mib=1 result=error$/m);
+		expect(kvOf(text, "disk_bad_kind")).toBeUndefined();
+	});
+
+	test("a file that is wrong again is wrong: after a direct read that went wrong the second read is the usual one, with the cache dropped", () => {
+		writeFileSync(join(dir, "drop"), "");
+		conf({ DROP_CACHES: "1", DROP_FILE: join(dir, "drop") });
+		// the third file is written empty (data that never arrived), and every read of it is written down
+		tool(
+			"dd",
+			`count="${dir}/dd.count"
+case "$*" in
+*if=*/files/f2\\ *) echo "$*" >>"${dir}/f2.reads" ;;
+*of=*/files/f[0-9]*)
+	n=$(cat "$count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo $n >"$count"
+	if [ $n -eq 3 ]; then cat >/dev/null; : >"${state}/files/f2"; exit 0; fi ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		expect(kvOf(text, "disk_bad_kind")).toBe("short");
+		expect(kvOf(text, "disk_rereads")).toBe("1");
+		expect(kvOf(text, "disk_reread_ok")).toBeUndefined();
+		const reads = readFileSync(join(dir, "f2.reads"), "utf8")
+			.trim()
+			.split("\n");
+		expect(reads).toHaveLength(2);
+		expect(reads[0]).toContain("iflag=direct");
+		expect(reads[1]).not.toContain("iflag=direct");
+	});
+
+	test("an error that comes again stays bad (an input/output error on both reads)", () => {
+		tool(
+			"dd",
+			`case "$*" in *if=*/files/f1\\ *) echo "dd: error reading '${state}/files/f1': Input/output error" >&2; exit 1 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		expect(kvOf(text, "disk_bad_kind")).toBe("io_error");
+		expect(kvOf(text, "disk_rereads")).toBe("1");
+	});
+
+	test("only the first wrong file is read again: a disk that is wrong everywhere is not read twice", () => {
+		// from the 2nd file on every write lands on the first file: all later files are wrong
+		tool(
+			"dd",
+			`count="${dir}/dd.count"
+case "$*" in
+*of=*/files/f[0-9]*)
+	n=$(cat "$count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo $n >"$count"
+	if [ $n -gt 1 ]; then cat >/dev/null; : >"${state}/files/f$((n - 1))"; exit 0; fi ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		expect(kvOf(text, "disk_rereads")).toBe("1");
 	});
 });
 

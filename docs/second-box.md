@@ -135,8 +135,11 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   the memory test takes most of the free memory. What runs on a schedule (the backups, auto-update, the nightly disk scan) is
   not refused: it waits and starts when the check is over. One check runs per box at a time, at the lowest priority; if the box
   runs out of memory, the check is what the system stops first.
-- **It never waits for ever.** The script reports how far it is with every test file and every memory test. A check that shows
-  nothing new for 30 minutes is asked to stop and ends as "failed" with that reason. If a program of it hangs in the kernel
+- **It never waits for ever.** The script writes a message that changes while a step works: the memory test shows the position
+  that `memtester` is at inside its test (one test on a big memory takes an hour or more), the installation shows the last line
+  of `apt` and how much it has downloaded, the disk test shows every test file (a file is 1 GB), and the other steps end by
+  themselves (`sysbench`, `fio`). A check that shows nothing new for 30 minutes (a disk that gives less than 0.6 MB/s counts)
+  is asked to stop and ends as "failed" with that reason. If a program of it hangs in the kernel
   (usually on a drive that does not answer) and the stop does not work within 10 more minutes, the check is given up: Home
   shows "A hardware check hangs" until the box is restarted, and nothing is held back for it any more. A long full test of a big
   slow disk keeps moving and is not stopped.
@@ -153,7 +156,8 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   The whole check is the worst part; an unknown part, a part that was asked for and has no result, and a check that did not run
   to its end (cancelled, lost, hanging) are never "good".
 - **Memory.** The size, speed and slots as the box reports them, then `memtester` on the free memory minus 2 GB or 20 %,
-  whichever is more. It cannot test memory that is in use, so the result says what share of the memory was tested. For a new
+  whichever is more. It cannot test memory that is in use, so the result says what share of the memory was tested: the size
+  `memtester` really got (it takes less when the system will not lock all it asked for), not the size that was planned. For a new
   computer, also run Memtest86+ from a USB stick.
 - **Disk.** SMART health, wear, hours and temperature of every drive, then files with a pattern that depends on the position
   are written, the cache is dropped and they are read back. A block that is wrong or missing means "bad: the disk holds less
@@ -170,6 +174,9 @@ as one fixed job with a fixed script: no word of what you click is ever put into
     fails is not part of the comparison (it is removed); what was written whole before it is read back. "No space left" is
     "the disk filled up" (not a finding: something else used the space, run it again), an input/output error is the drive
     itself answering and is bad, any other error (a read-only file system) is shown in the tool's words and the test is unknown.
+  - **A wrong block is looked at twice.** The first file that does not read back right is read once more (the usual way, with
+    the cache dropped, when the first read was a direct one). Only a file that is wrong again makes the disk "bad". One that is
+    right the second time is an error of the test: the result is "unknown" and says that a read was wrong once.
   - **The read back is checked before it is trusted.** The first test file is read the way the read back reads, with the real
     block size, and compared with the pattern. A file system that gives a wrong answer to a direct read without any error is
     not believed: the files are read the usual way, and that counts as proof only when the page cache really was dropped.
@@ -188,8 +195,9 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   `dpkg` are done (stopping them in the middle would break the box's package system), then stops.
 - **If the panel restarts** the check goes on in its job and is picked up again. A check whose start the panel could not
   confirm (the call timed out, but the box may still start it, also on a box that shows the previous check) is followed until
-  the box starts it or two and a half minutes have passed, and can be cancelled. If the box restarts,
-  the check ends as "interrupted"; the test files a power cut left are removed at the next boot.
+  the box starts it or two and a half minutes have passed, and can be cancelled. If the box restarts, the check ends as
+  "failed" ("The check stopped unexpectedly") with what it had measured so far; the test files a power cut left are removed at
+  the next boot. "Interrupted" is for a check whose box was lost for good or whose run another one replaced.
 - **Results** are kept (the newest 50 per box) so a box can be compared with itself later and with the other box.
 
 The screens for all this come in a later milestone; the calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
