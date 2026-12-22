@@ -134,6 +134,22 @@ mknod)
 	: >"$1"
 	exit 0
 	;;
+tailscale)
+	echo "tailscale $*" >>"$S/calls"
+	# the control server of the host's own node (tests: fx/ts-prefs holds the JSON of `tailscale debug prefs`), and the node that just joined
+	# (fx/ts-status holds the JSON of `tailscale status --json`; the default is a node tagged for the unlock environment, as the real tool prints it)
+	case "$*" in
+	*"debug prefs"*) [ -f "$S/fx/ts-prefs" ] && cat "$S/fx/ts-prefs" ;;
+	*"status --json"*)
+		if [ -f "$S/fx/ts-status" ]; then
+			cat "$S/fx/ts-status"
+		else
+			printf '%s\n' '{' '  "Version": "1.106.6",' '  "Self": {' '    "ID": "n1",' '    "Tags": [' '      "tag:neod-unlock"' '    ]' '  },' '  "Peer": {' '    "p1": {' '      "Tags": [' '        "tag:other"' '      ]' '    }' '  }' '}'
+		fi
+		;;
+	esac
+	exit 0
+	;;
 *)
 	echo "$name $*" >>"$S/calls"
 	exit 0

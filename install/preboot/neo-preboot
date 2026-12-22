@@ -306,9 +306,24 @@ prepare_ts_node() { # authkey-file
 	TS_NO_LOGS_NO_SUPPORT=true tailscaled --state="$state" --socket="$sock" --tun=userspace-networking --port=0 >"$dir/tailscaled.log" 2>&1 &
 	echo $! >"$pid_file"
 	sleep 4
+	# The node joins the control server the host's own node uses (a self-hosted one included), never a default that the owner did not choose. A host
+	# without a configured one (or without a running tailscaled) gets the default, which is Tailscale's own.
+	local ctl="" login_args=()
+	ctl="$(tailscale debug prefs 2>/dev/null | sed -n 's/^[[:space:]]*"ControlURL": *"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+	if [ -n "$ctl" ]; then login_args=(--login-server="$ctl"); fi
 	# the key is read from the file by tailscale itself: it is never on a command line
-	tailscale --socket="$sock" up --auth-key="file:$keyfile" --hostname="$hostname_" --accept-dns=false --accept-routes=false
+	tailscale --socket="$sock" up --auth-key="file:$keyfile" --hostname="$hostname_" --accept-dns=false --accept-routes=false ${login_args[@]+"${login_args[@]}"}
 	tailscale --socket="$sock" set --netfilter-mode=off
+	# An auth key without the tag makes an ordinary device of the owner out of this node: the rule of the tag (443 and 2222 only, nothing from it) would
+	# not hold, and its key would lie unencrypted on /boot. The node's own tags are read from `Self` (other nodes of the tailnet may carry the tag).
+	local self_tags
+	self_tags="$(tailscale --socket="$sock" status --json 2>/dev/null | awk '/^  "Self": \{/ { on = 1; next } on && /^  \}/ { exit } on { print }' || true)"
+	if ! grep -q '"tag:neod-unlock"' <<<"$self_tags"; then
+		kill -TERM "$(cat "$pid_file")" 2>/dev/null || true
+		sleep 2
+		rm -f "$pid_file" "$dir/tailscaled.log" "$state"
+		conv_die "the auth key does not carry the tag tag:neod-unlock: the node $hostname_ joined as an untagged device of yours. Nothing of it was kept. Remove the node $hostname_ in the Tailscale admin console, make an auth key tagged tag:neod-unlock (docs/system-disk-move.md, Your part) and run this again."
+	fi
 	kill -TERM "$(cat "$pid_file")" 2>/dev/null || true
 	sleep 2
 	rm -f "$pid_file" "$dir/tailscaled.log"

@@ -398,6 +398,98 @@ describe("prepare: the unlock node of Tailscale", () => {
 		expect(r.stdout + r.stderr).not.toContain(AUTHKEY);
 	});
 
+	// A key without the tag makes the node an ordinary device of the owner: the rule of the tag (443 and 2222 only) would not hold for it, and its key
+	// would lie unencrypted on /boot. It must not join silently (M5, doubt 4).
+	test("a key that does not carry the tag is refused: the node is stopped, its state is removed, the message names the tag", () => {
+		h = new Host();
+		// the node joined as a plain device: no tags on Self (another node of the tailnet carries the tag, which must not count)
+		h.fx(
+			"ts-status",
+			[
+				"{",
+				'  "Self": {',
+				'    "ID": "n1",',
+				'    "UserID": 7',
+				"  },",
+				'  "Peer": {',
+				'    "p1": {',
+				'      "Tags": [',
+				'        "tag:neod-unlock"',
+				"      ]",
+				"    }",
+				"  }",
+				"}",
+				"",
+			].join("\n"),
+		);
+		const keyfile = join(h.dir, "authkey");
+		writeFileSync(keyfile, `${AUTHKEY}\n`, { mode: 0o600 });
+		const r = h.run([
+			"prepare",
+			"--tailscale",
+			"host",
+			"--ts-authkey-file",
+			keyfile,
+			"--wait-minutes",
+			"0",
+		]);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("tag:neod-unlock");
+		expect(r.stderr).toContain("untagged");
+		expect(h.exists("etc/neo/preboot/ts-unlock/tailscaled.state")).toBe(false);
+		expect(r.stdout + r.stderr).not.toContain(AUTHKEY);
+		expect(r.stdout).not.toContain("joined the tailnet");
+	});
+
+	test("the node joins the control server of the host's own node, not the default one", () => {
+		h = new Host();
+		h.fx(
+			"ts-prefs",
+			[
+				"{",
+				'  "ControlURL": "https://control.example.com",',
+				'  "RouteAll": false',
+				"}",
+				"",
+			].join("\n"),
+		);
+		const keyfile = join(h.dir, "authkey");
+		writeFileSync(keyfile, `${AUTHKEY}\n`, { mode: 0o600 });
+		const r = h.run([
+			"prepare",
+			"--tailscale",
+			"host",
+			"--ts-authkey-file",
+			keyfile,
+			"--wait-minutes",
+			"0",
+		]);
+		expect(r.status, r.stderr).toBe(0);
+		const up = h
+			.calls()
+			.find((c) => c.startsWith("tailscale ") && c.includes(" up "));
+		expect(up).toContain("--login-server=https://control.example.com");
+	});
+
+	test("without a configured control server `up` gets no --login-server (the default one is used)", () => {
+		h = new Host();
+		const keyfile = join(h.dir, "authkey");
+		writeFileSync(keyfile, `${AUTHKEY}\n`, { mode: 0o600 });
+		h.run([
+			"prepare",
+			"--tailscale",
+			"host",
+			"--ts-authkey-file",
+			keyfile,
+			"--wait-minutes",
+			"0",
+		]);
+		const up = h
+			.calls()
+			.find((c) => c.startsWith("tailscale ") && c.includes(" up "));
+		expect(up).not.toContain("--login-server");
+	});
+
 	test("an existing node state stays when no key file is given", () => {
 		h = new Host();
 		h.put("etc/neo/preboot/ts-unlock/tailscaled.state", "old state\n", 0o600);
