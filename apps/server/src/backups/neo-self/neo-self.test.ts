@@ -428,10 +428,16 @@ describe("restoring neod", () => {
 		const id = await point();
 		rig.h.jobs.list = (() => [
 			{ id: "x", kind: "vm.backup", state: "running" },
+			{ id: "y", kind: "vm.backup", state: "queued" },
+			{ id: "z", kind: "disk.scan", state: "running" },
 		]) as never;
+		// the refusal names the kinds, so that an owner (and a failed run) can see what is in the way
 		await expect(
 			items.restore(restoreReq(id, "in-place", "neo")),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("(vm.backup, disk.scan)"),
+		});
 		expect(existsSync(paths.restoredRoot)).toBe(false);
 	});
 

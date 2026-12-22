@@ -91,6 +91,23 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			});
 		const atNow = () =>
 			host.api.query<Defaults>("backups.items.defaults.get").neo.at;
+		/**
+		 * A restore in place restarts neod, so it is refused while any job is queued or running (hooks.ts). neod starts jobs of its own
+		 * after an install (the app store's catalog.refresh, for one), so the test waits for a quiet moment as an owner would; the
+		 * failure names the jobs that did not end.
+		 */
+		const quiet = () =>
+			waitFor(
+				"no job to be queued or running",
+				() =>
+					host.api.query<unknown[]>("jobs.list", { active: true }).length === 0,
+				5 * MINUTES,
+				1000,
+			).catch((error: unknown) => {
+				throw new Error(
+					`${String(error)}: ${JSON.stringify(host.api.query("jobs.list", { active: true }))}`,
+				);
+			});
 		/** Reads through neo's API while it restarts: a refused connection or an empty answer is "not yet". */
 		const tryRead = <T>(read: () => T): T | null => {
 			try {
@@ -234,6 +251,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(refused.error).toBeDefined();
 			expect(atNow()).toBe("04:15");
 
+			await quiet();
 			host.api.do("auth.confirm", { password: PASSWORD });
 			const started = host.api.do<{ jobId: string }>("backups.items.restore", {
 				itemId: "neo",
@@ -292,6 +310,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				const [point] = points();
 				setAt("05:10");
 				expect(atNow()).toBe("05:10");
+				await quiet();
 				host.api.do("auth.confirm", { password: PASSWORD });
 				const started = host.api.do<{ jobId: string }>(
 					"backups.items.restore",
