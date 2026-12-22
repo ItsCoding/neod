@@ -190,7 +190,11 @@ flow_prepare_copy() {
 	if [ "$mode" = encrypted ]; then
 		m5_say "2.1: the unlock inputs (the harness has no gateway: the lock page certificate is the harness's self-signed pair, fake-cert.sh)"
 		gs "$SQ/guest/fake-cert.sh" neo.example.com 2>&1 | out
-		g 'sudo neo-preboot prepare --tailscale off' 2>&1 | out || return 1
+		if [ "${M5_TS:-0}" = 1 ]; then
+			g 'sudo neo-preboot prepare --tailscale host --ts-authkey-file /home/user/m5-ts-unlock.key' 2>&1 | out || return 1
+		else
+			g 'sudo neo-preboot prepare --tailscale off' 2>&1 | out || return 1
+		fi
 		m5_say "2.2: the encrypted check"
 		mvq check --from /dev/sda --to /dev/nvme0n1 --encrypted --self-test || return 1
 		m5_say "2.3: prepare (encrypted)"
@@ -383,7 +387,7 @@ cmd_stage() {
 }
 
 # the items live in their own files (each defines cmd_<name> functions)
-for f in plain.sh encrypted.sh gates.sh; do
+for f in plain.sh encrypted.sh gates.sh ts.sh; do
 	# shellcheck source=/dev/null
 	[ ! -f "$HERE/$f" ] || . "$HERE/$f"
 done

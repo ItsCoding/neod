@@ -782,7 +782,7 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 			.split("\n")
 			.filter((l) => l && !l.startsWith("#"))
 			.flatMap((l) => l.split(": ")[1].split(" "));
-		const sources = ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh"]
+		const sources = ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh", "ts.sh"]
 			.map((f) => readFileSync(join(MOVEQ, f), "utf8"))
 			.join("\n");
 		for (const s of groups) expect(sources).toContain(`cmd_${s}()`);
@@ -829,7 +829,7 @@ describe("base-key.sh keys the cached base by what it is built from, not by the 
 	test("the files that sync-tool and the scenarios replace are not part of the key", () => {
 		const text = readFileSync(join(MOVEQ, "ci", "base-key.sh"), "utf8");
 		expect(text).toContain("':(exclude)install/tools'");
-		for (const f of ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh"])
+		for (const f of ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh", "ts.sh"])
 			expect(text).not.toContain(`$Q/${f}`);
 		// the provisioning files are
 		for (const f of [
