@@ -334,6 +334,7 @@ cmd_stage() {
 		cmd_checkpoint plain-copied
 		;;
 	plain-cut)
+		stage_if_missing plain-copied
 		cmd_restore plain-copied
 		flow_cutover plain
 		cmd_checkpoint plain-cut
@@ -344,6 +345,7 @@ cmd_stage() {
 		cmd_checkpoint enc-copied
 		;;
 	enc-cut)
+		stage_if_missing enc-copied
 		cmd_restore enc-copied
 		flow_cutover encrypted
 		cmd_checkpoint enc-cut
