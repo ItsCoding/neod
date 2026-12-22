@@ -2270,3 +2270,24 @@ export const boxMachine = sqliteTable("box_machine", {
 	machines: text("machines").notNull(),
 	seenAt: integer("seen_at").notNull(),
 });
+
+/** Things a job left on a box other than this server, to be removed when the box is online (`boxes/leftovers.ts`). */
+export const boxLeftover = sqliteTable(
+	"box_leftover",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		boxId: text("box_id").notNull(),
+		/** `volume` or `machine`. */
+		kind: text("kind").notNull(),
+		pool: text("pool").notNull().default(""),
+		name: text("name").notNull(),
+		uuid: text("uuid"),
+		jobId: text("job_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+		attempts: integer("attempts").notNull().default(0),
+		lastError: text("last_error"),
+	},
+	(t) => [
+		uniqueIndex("box_leftover_thing").on(t.boxId, t.kind, t.pool, t.name),
+	],
+);

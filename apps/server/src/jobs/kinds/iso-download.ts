@@ -3,12 +3,13 @@ import { join } from "node:path";
 import {
 	ISO_UPLOAD,
 	IsoDownloadInput,
+	NeoError,
 	NormalisedAbsolutePath,
 } from "@neo/shared";
 import { z } from "zod";
 import { fetchToFile } from "../../iso/download.js";
 import { defineJob } from "../service.js";
-import { boxesOf, vmOfJob } from "./on-box.js";
+import { boxesOf, leftoverNotes, vmOfJob, whileAway } from "./on-box.js";
 
 const Params = IsoDownloadInput.extend({
 	/** The staging directory (`NEO_UPLOADS_DIR`); the file is `dl-<jobId>.part` in it. */
@@ -45,6 +46,10 @@ export function createIsoDownloadJob(
 			const file = join(dir, `dl-${ctx.id}.part`);
 			if ((await vm.volumes("neo-iso")).some((v) => v.name === name))
 				throw new Error(`An image named ${name} already exists`);
+			// On another box what is made there is written down first: a box that is away when the undo runs gets it removed later.
+			const left = leftoverNotes(ctx, ctx.params.box);
+			const onBox = boxesOf(ctx.params).length > 0;
+			const volume = { kind: "volume" as const, pool: "neo-iso", name };
 			let created = false;
 			try {
 				await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -66,13 +71,28 @@ export function createIsoDownloadJob(
 				ctx.step(0, "done");
 				ctx.step(1, "running");
 				ctx.progress(null, "Adding the image to the library");
-				await vm.createVolume("neo-iso", name, got.bytes, "raw");
+				left.note(volume);
+				try {
+					await vm.createVolume("neo-iso", name, got.bytes, "raw");
+				} catch (error) {
+					// the name was taken: that image is someone else's
+					if (error instanceof NeoError && error.code === "CONFLICT")
+						left.clear(volume);
+					throw error;
+				}
 				created = true;
 				await vm.uploadVolume("neo-iso", name, file);
 				ctx.step(1, "done");
 				return { name, sizeBytes: got.bytes, sha256: got.sha256 };
 			} catch (error) {
-				if (created) await vm.deleteVolume("neo-iso", name).catch(() => {});
+				if (created) {
+					const remove = () => vm.deleteVolume("neo-iso", name);
+					const removed = await (onBox ? whileAway(remove) : remove()).then(
+						() => true,
+						() => false,
+					);
+					if (removed) left.clear(volume);
+				}
 				throw error;
 			} finally {
 				await rm(file, { force: true });

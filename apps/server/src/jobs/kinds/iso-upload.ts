@@ -1,9 +1,15 @@
 import { rm, stat } from "node:fs/promises";
 import { basename } from "node:path";
-import { IsoName, NormalisedAbsolutePath } from "@neo/shared";
+import { IsoName, NeoError, NormalisedAbsolutePath } from "@neo/shared";
 import { z } from "zod";
 import { defineJob } from "../service.js";
-import { boxesOf, JobBox, vmOfJob } from "./on-box.js";
+import {
+	boxesOf,
+	JobBox,
+	leftoverNotes,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 
 const Params = z.object({
 	uploadId: z.string().regex(/^[a-f0-9]{32}$/),
@@ -33,12 +39,24 @@ export const isoUploadJob = defineJob({
 		if (basename(file) !== `${uploadId}.part`)
 			throw new Error("the staging file does not belong to this upload");
 		const vm = vmOfJob(ctx.host, ctx.params.box);
+		// On another box what is made there is written down first: a box that is away when the undo runs gets it removed later.
+		const left = leftoverNotes(ctx, ctx.params.box);
+		const onBox = boxesOf(ctx.params).length > 0;
+		const volume = { kind: "volume" as const, pool: "neo-iso", name };
 		let created = false;
 		try {
 			const size = (await stat(file)).size;
 			ctx.step(0, "running");
 			ctx.progress(null, "Creating the image");
-			await vm.createVolume("neo-iso", name, size, "raw");
+			left.note(volume);
+			try {
+				await vm.createVolume("neo-iso", name, size, "raw");
+			} catch (error) {
+				// the name was taken: that image is someone else's
+				if (error instanceof NeoError && error.code === "CONFLICT")
+					left.clear(volume);
+				throw error;
+			}
 			created = true;
 			ctx.step(0, "done");
 			ctx.step(1, "running");
@@ -47,7 +65,14 @@ export const isoUploadJob = defineJob({
 			ctx.step(1, "done");
 			return { name, sizeBytes: size };
 		} catch (error) {
-			if (created) await vm.deleteVolume("neo-iso", name).catch(() => {});
+			if (created) {
+				const remove = () => vm.deleteVolume("neo-iso", name);
+				const removed = await (onBox ? whileAway(remove) : remove()).then(
+					() => true,
+					() => false,
+				);
+				if (removed) left.clear(volume);
+			}
 			throw error;
 		} finally {
 			await rm(file, { force: true });

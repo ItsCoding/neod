@@ -505,6 +505,13 @@
 			"when": 1793500076000,
 			"tag": "0082_box_machines",
 			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "6",
+			"when": 1793500077000,
+			"tag": "0083_box_leftovers",
+			"breakpoints": true
 		}
 	]
 }

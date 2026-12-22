@@ -1,3 +1,13 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import {
 	buildDomainXml,
@@ -15,6 +25,7 @@ import {
 import { describe, expect, test } from "vitest";
 import { createAgentOps } from "./ops.js";
 import { runAgentSession } from "./session.js";
+import { sweepStaleShots } from "./vm-ops.js";
 
 // The `vm.*` operations as box 1 could send them if it did not check its own arguments: every refusal is the agent's own.
 
@@ -357,5 +368,29 @@ describe("what the agent answers", () => {
 		s.input.end();
 		const line = await s.next();
 		expect(line).toMatchObject({ failed: { code: "UNAVAILABLE" } });
+	});
+});
+
+describe("screenshot scratch a session left behind", () => {
+	test("only an old neo-shot folder is removed, whatever else is in the folder", async () => {
+		const base = mkdtempSync(join(tmpdir(), "neo-shotsweep-"));
+		try {
+			const old = join(base, "neo-shot-old");
+			const fresh = join(base, "neo-shot-fresh");
+			const other = join(base, "other-old");
+			for (const dir of [old, fresh, other]) {
+				mkdirSync(dir);
+				writeFileSync(join(dir, "screen.png"), "x");
+			}
+			const hourAgo = new Date(Date.now() - 3_600_000);
+			utimesSync(old, hourAgo, hourAgo);
+			utimesSync(other, hourAgo, hourAgo);
+			await sweepStaleShots(base);
+			expect(existsSync(old)).toBe(false);
+			expect(existsSync(fresh)).toBe(true);
+			expect(existsSync(other)).toBe(true);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
 	});
 });

@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,6 +48,23 @@ function auditXml(xml: string): void {
 			"INVALID",
 			`The machine definition is not safe to define: ${problems.slice(0, 3).join("; ")}`,
 		);
+}
+
+/** A screenshot folder is gone within seconds; one this old was left by a session that ended between the answer and the copy. */
+const STALE_SHOT_MS = 10 * 60_000;
+
+/** Removes the `neo-shot-*` folders that sessions which ended in between left in the temporary folder (scratch of a job that broke). */
+export async function sweepStaleShots(
+	dir: string = tmpdir(),
+	now: number = Date.now(),
+): Promise<void> {
+	for (const name of await readdir(dir).catch(() => [] as string[])) {
+		if (!name.startsWith("neo-shot-")) continue;
+		const path = join(dir, name);
+		const info = await stat(path).catch(() => null);
+		if (info?.isDirectory() && now - info.mtimeMs > STALE_SHOT_MS)
+			await rm(path, { recursive: true, force: true }).catch(() => {});
+	}
 }
 
 function notNas(pool: string): void {
@@ -295,6 +312,7 @@ export function createVmHandlers(
 			return start;
 		},
 		"vm.screenshot": async ({ name }, ctx) => {
+			await sweepStaleShots();
 			const dir = await mkdtemp(join(tmpdir(), "neo-shot-"));
 			const file = join(dir, "screen.png");
 			try {

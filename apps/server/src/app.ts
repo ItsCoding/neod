@@ -100,7 +100,9 @@ import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
+import { BoxLeftovers } from "./boxes/leftovers.js";
 import { isBoxSetupPostPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { BoxStore } from "./boxes/store.js";
 import { BoxTerminalTargets, TerminalResolvers } from "./boxes/terminal.js";
 import { createBoxes } from "./boxes/wire.js";
 import {
@@ -2671,6 +2673,21 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => boxesParts.start());
 		app.addHook("onClose", async () => boxesParts.stop());
 	}
+	// What a job left on a box after a broken connection (a half-copied volume, a machine whose undo could not run) is removed when the box
+	// answers again. Started after the jobs have settled their rows, so that a job that is still running keeps what it has.
+	const boxStore = new BoxStore(deps.db);
+	const leftovers = new BoxLeftovers({
+		db: deps.db,
+		clock: deps.clock,
+		vm: deps.host.vm,
+		jobsRoot: jobsConfig.root,
+		jobs,
+		boxExists: (id) => boxStore.get(id) !== undefined,
+		log: (message) => app.log.warn({}, message),
+	});
+	jobs.onSettled((view) => leftovers.collect(view.id));
+	app.addHook("onReady", async () => leftovers.start());
+	app.addHook("onClose", async () => leftovers.stop());
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.

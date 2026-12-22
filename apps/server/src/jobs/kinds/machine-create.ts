@@ -20,7 +20,13 @@ import {
 import { z } from "zod";
 import { specFor, VIRTIO_WIN_ISO } from "../../machines/presets.js";
 import { defineJob } from "../service.js";
-import { boxesOf, vmOfJob } from "./on-box.js";
+import {
+	boxesOf,
+	type LeftoverNotes,
+	leftoverNotes,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 
 export const GIB = 2 ** 30;
 /** The largest disk a machine may have (`CreateMachineInput.diskGiB`); an imported image is held to it too. */
@@ -241,19 +247,26 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			};
 			// Every volume is written down BEFORE the call that makes it: a call that dies with the job (a cancel, the
 			// 6 h limit) may still leave the volume behind, because libvirtd finishes what it began.
+			// On another box the same list is kept in the job's folder too (`leftovers.json`): what the undo cannot remove because the box
+			// is away, or because this process was killed, is removed by the server when the box is back.
+			const left = leftoverNotes(ctx, p.box);
 			const created: string[] = [];
 			const make = async (volume: string, create: () => Promise<void>) => {
 				created.push(volume);
+				left.note({ kind: "volume", pool: "neo-vms", name: volume });
 				try {
 					await create();
 				} catch (error) {
 					// The name was taken: that volume is someone else's, and the undo must never delete it.
-					if (error instanceof NeoError && error.code === "CONFLICT")
+					if (error instanceof NeoError && error.code === "CONFLICT") {
 						created.splice(created.lastIndexOf(volume), 1);
+						left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+					}
 					throw error;
 				}
 			};
 			let defined = false;
+			let defineTried = false;
 			let step = 0;
 			let staging: string | null = null;
 
@@ -361,18 +374,27 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				const virtioWin =
 					p.preset === "windows11" &&
 					(await vm.volumes("neo-iso")).some((v) => v.name === VIRTIO_WIN_ISO);
-				await vm.define(
-					specFor(
-						p as unknown as CreateMachineInput,
-						caps,
-						Date.now(),
-						p.uuid,
-						{
-							...extras,
-							virtioWin,
-						},
-					),
-				);
+				left.note({ kind: "machine", name: p.name, uuid: p.uuid });
+				defineTried = true;
+				try {
+					await vm.define(
+						specFor(
+							p as unknown as CreateMachineInput,
+							caps,
+							Date.now(),
+							p.uuid,
+							{
+								...extras,
+								virtioWin,
+							},
+						),
+					);
+				} catch (error) {
+					// The name was taken: that machine is someone else's.
+					if (error instanceof NeoError && error.code === "CONFLICT")
+						left.clear({ kind: "machine", name: p.name });
+					throw error;
+				}
 				defined = true;
 				// A clone starts from the source's variables, and from now on owns a copy: libvirt makes the NVRAM file at the
 				// first start, and by then the source may be running (or gone). Done here, while the source is still held.
@@ -398,11 +420,27 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			} catch (error) {
 				if (!(error instanceof Cancelled)) ctx.step(step, "failed");
 				ctx.progress(null, "Undoing what was done");
-				await undo(vm, p.name, created, defined, undoWait).catch(
-					(undoError: unknown) =>
-						ctx.log(
-							`could not undo everything: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
-						),
+				const onBox = boxesOf(p).length > 0;
+				// A define whose answer never came (the connection broke) may have made the machine: on another box it is looked for, and
+				// it is only the job's when it has the UUID the job gave it.
+				let machineThere = defined;
+				if (!defined && defineTried && onBox)
+					machineThere = await whileAway(() => vm.get(p.name), undoWait).then(
+						(found) => found?.id === p.uuid,
+						() => false,
+					);
+				await undo(
+					vm,
+					p.name,
+					created,
+					machineThere,
+					undoWait,
+					left,
+					onBox,
+				).catch((undoError: unknown) =>
+					ctx.log(
+						`could not undo everything: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
+					),
 				);
 				throw error;
 			} finally {
@@ -412,22 +450,32 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 	});
 }
 
-/** Deletes in reverse what the job made: the whole machine when it is defined, else the volumes. */
+/**
+ * Deletes in reverse what the job made: the whole machine when it is defined, else the volumes. On another box a box that is away is
+ * waited for (its connection comes back by itself); what is still there when the wait is over stays in the job's list of leftovers.
+ */
 async function undo(
 	vm: VmDriver,
 	name: string,
 	created: string[],
 	defined: boolean,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
+	left: LeftoverNotes,
+	onBox: boolean,
 ): Promise<void> {
 	if (defined) {
-		await vm.deleteMachine(name, { deleteDisks: true });
+		const remove = () => vm.deleteMachine(name, { deleteDisks: true });
+		await (onBox ? whileAway(remove, wait) : remove());
+		left.clear({ kind: "machine", name });
+		for (const volume of created)
+			left.clear({ kind: "volume", pool: "neo-vms", name: volume });
 		return;
 	}
 	let failure: unknown = null;
 	for (const volume of [...created].reverse()) {
 		try {
-			await deleteVolumeWhenFree(vm, volume, wait);
+			await deleteVolumeWhenFree(vm, volume, wait, onBox);
+			left.clear({ kind: "volume", pool: "neo-vms", name: volume });
 		} catch (error) {
 			failure ??= error;
 		}
@@ -438,12 +486,13 @@ async function undo(
 /**
  * Deletes a volume of the job. libvirt refuses to delete one it is still building (`still being allocated`): a clone
  * whose `virsh` was killed with the job goes on in libvirtd, and the volume is there once it is done. So the delete is
- * tried again until libvirt lets go; a volume that is not there is done.
+ * tried again until libvirt lets go; a volume that is not there is done. On another box a box that is away is waited for too.
  */
 async function deleteVolumeWhenFree(
 	vm: VmDriver,
 	volume: string,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
+	onBox = false,
 ): Promise<void> {
 	// Elapsed time, not a count of rounds: with libvirtd hung every delete runs into its own time limit.
 	const now = wait.now ?? Date.now;
@@ -457,7 +506,9 @@ async function deleteVolumeWhenFree(
 			const building =
 				error instanceof Error &&
 				/still being|in use|busy/i.test(error.message);
-			if (!building || now() >= until) throw error;
+			const away =
+				onBox && error instanceof NeoError && error.code === "UNAVAILABLE";
+			if (!(building || away) || now() >= until) throw error;
 			await wait.sleep(wait.pollMs);
 		}
 	}
