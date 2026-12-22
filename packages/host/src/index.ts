@@ -87,7 +87,7 @@ export {
 	volumePathProblem,
 	volumeReadArgs,
 } from "./docker/volume-read.js";
-export { execFileResult } from "./exec.js";
+export { execFileResult, spawnStream } from "./exec.js";
 export { createRealHelper } from "./helper-client.js";
 export {
 	type KeyPermission,
@@ -98,8 +98,14 @@ export {
 export type { LanDriver, LanInterface } from "./lan.js";
 export {
 	assertDefinitionDisksSelfContained,
+	assertHeadSelfContained,
 	assertVolumeSelfContained,
+	chainOf,
+	type DiskFormat,
+	type DiskUse,
+	HEAD_SIZE,
 	hardDiskVolumes,
+	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
 export {

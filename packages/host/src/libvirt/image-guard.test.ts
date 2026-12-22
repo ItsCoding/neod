@@ -68,6 +68,43 @@ describe("readQcow2Head", () => {
 		far.writeBigUInt64BE(10n ** 12n, 8);
 		expect(() => readQcow2Head(far)).toThrow(/not in the header/);
 	});
+
+	// m-a: libvirt reads the extension list on its own, so a list this walk cannot end is not "nothing more"
+	test("a list of header extensions without an end marker, however long, is refused", () => {
+		const many = qcow2Header({ length: 65536 });
+		let at = 112;
+		// 1200 empty extensions of an unknown type, then the data file one
+		for (let i = 0; i < 1200; i++) {
+			many.writeUInt32BE(0x12345678, at);
+			many.writeUInt32BE(0, at + 4);
+			at += 8;
+		}
+		const name = Buffer.from("/etc/shadow");
+		many.writeUInt32BE(0x44415441, at);
+		many.writeUInt32BE(name.length, at + 4);
+		name.copy(many, at + 8);
+		expect(() => readQcow2Head(many)).toThrow(/another file/);
+		// the same many empty ones, ended properly, are fine; with no end inside the bytes read they are refused
+		const ended = qcow2Header({ length: 65536 });
+		at = 112;
+		for (let i = 0; i < 1200; i++) {
+			ended.writeUInt32BE(0x12345678, at);
+			at += 8;
+		}
+		expect(readQcow2Head(ended)).toMatchObject({ qcow2: true, backing: null });
+		const unended = Buffer.from(ended.subarray(0, 65536));
+		for (let i = 0; at + 8 <= unended.length; i++, at += 8)
+			unended.writeUInt32BE(0x12345678, at);
+		expect(() => readQcow2Head(unended)).toThrow(/do not end/);
+	});
+
+	test("a header cut off in the middle of its extensions is refused", () => {
+		const head = qcow2Header({ backingFormat: "raw" });
+		expect(() => readQcow2Head(head.subarray(0, 116))).toThrow(
+			/cut short|do not end/,
+		);
+		expect(() => readQcow2Head(head.subarray(0, 112))).toThrow(/do not end/);
+	});
 });
 
 describe("assertVolumeSelfContained", () => {
@@ -180,8 +217,59 @@ describe("the disks of a definition", () => {
 </devices></domain>`;
 
 	test("only the hard disks in the machines' pool are looked at", () => {
-		expect(hardDiskVolumes(xml(`${POOL}/a.qcow2`))).toEqual(["a.qcow2"]);
+		expect(hardDiskVolumes(xml(`${POOL}/a.qcow2`))).toEqual([
+			{ volume: "a.qcow2", format: "qcow2" },
+		]);
+		expect(hardDiskVolumes(xml(`${POOL}/a.img`, "raw"))).toEqual([
+			{ volume: "a.img", format: "raw" },
+		]);
 		expect(hardDiskVolumes(xml("/etc/shadow"))).toEqual([]);
+	});
+
+	// m-d: how a disk is opened is what the definition says; a guest can write whatever it likes into a disk that is raw
+	test("a raw disk is opened as raw: what its content looks like is not looked at, a qcow2 one is", async () => {
+		const vm = createMockVm();
+		const looksLikeQcow2 = qcow2Header({
+			backing: "/etc/hostname",
+			backingFormat: "raw",
+		});
+		await put(vm, "guest.img", looksLikeQcow2);
+		await assertDefinitionDisksSelfContained(
+			vm,
+			xml(`${POOL}/guest.img`, "raw"),
+		);
+		await assertVolumeSelfContained(vm, "neo-vms", "guest.img", "raw");
+		await expect(
+			assertDefinitionDisksSelfContained(vm, xml(`${POOL}/guest.img`)),
+		).rejects.toMatchObject({ code: "INVALID" });
+		// with no format named (a copy, a resize: libvirt decides by what the file looks like) the content decides
+		await expect(
+			assertVolumeSelfContained(vm, "neo-vms", "guest.img"),
+		).rejects.toMatchObject({ code: "INVALID" });
+	});
+
+	test("a base that the overlay says is raw is not looked into either", async () => {
+		const vm = createMockVm();
+		await put(
+			vm,
+			"base.img",
+			qcow2Header({ backing: "/etc/hostname", backingFormat: "raw" }),
+		);
+		await put(
+			vm,
+			"overlay.qcow2",
+			qcow2Header({ backing: `${POOL}/base.img`, backingFormat: "raw" }),
+		);
+		await assertVolumeSelfContained(vm, "neo-vms", "overlay.qcow2");
+		// but it has to be a volume of the pool
+		await put(
+			vm,
+			"lost.qcow2",
+			qcow2Header({ backing: `${POOL}/gone.img`, backingFormat: "raw" }),
+		);
+		await expect(
+			assertVolumeSelfContained(vm, "neo-vms", "lost.qcow2"),
+		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
 	test("a definition whose disk header names another file is refused", async () => {
