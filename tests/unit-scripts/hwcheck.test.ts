@@ -696,7 +696,10 @@ describe("cancel, crash and the next start", () => {
 
 	test("a TERM during the disk part removes the half-written test files", async () => {
 		// a slow fio holds the run inside the disk part while the files exist
-		tool("fio", `ls "${state}/files" >"${dir}/fio.files.tmp"; mv "${dir}/fio.files.tmp" "${dir}/fio.files"; sleep 60`);
+		tool(
+			"fio",
+			`ls "${state}/files" >"${dir}/fio.files.tmp"; mv "${dir}/fio.files.tmp" "${dir}/fio.files"; sleep 60`,
+		);
 		request({ parts: "disk" });
 		const { child, exited } = runDetached();
 		await until(() => existsSync(join(dir, "fio.files")));
@@ -708,7 +711,10 @@ describe("cancel, crash and the next start", () => {
 	});
 
 	test("a crash leaves files and a status of running; the cleanup after it removes the files and says it failed", async () => {
-		tool("fio", `ls "${state}/files" >"${dir}/fio.files.tmp"; mv "${dir}/fio.files.tmp" "${dir}/fio.files"; sleep 60`);
+		tool(
+			"fio",
+			`ls "${state}/files" >"${dir}/fio.files.tmp"; mv "${dir}/fio.files.tmp" "${dir}/fio.files"; sleep 60`,
+		);
 		request({ parts: "disk" });
 		const { child, exited } = runDetached();
 		await until(() => existsSync(join(dir, "fio.files")));
