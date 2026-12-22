@@ -79,6 +79,31 @@ const idOf = (value: unknown): string => {
 	return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) ? id : "-";
 };
 
+/**
+ * The UEFI and TPM state a `vm.firmware.write` stage carries is a secret (TPM keys): the journal gets its size, never its first bytes
+ * (the cut to `auditValueChars` alone would keep them).
+ */
+function withoutFirmwareBytes(op: HelperOp, args: unknown): unknown {
+	if (op !== "vm.firmware.write" || typeof args !== "object" || args === null)
+		return args;
+	const { nvram, tpm, ...rest } = args as {
+		nvram?: unknown;
+		tpm?: unknown;
+	} & Record<string, unknown>;
+	return {
+		...rest,
+		...(typeof nvram === "string" ? { nvram: `${nvram.length} chars` } : {}),
+		...(Array.isArray(tpm)
+			? {
+					tpm: tpm.map((file) => ({
+						name: (file as { name?: unknown } | null)?.name,
+						data: `${String((file as { data?: unknown } | null)?.data ?? "").length} chars`,
+					})),
+				}
+			: {}),
+	};
+}
+
 /** The journal text of an operation's arguments: through the hook, secrets masked in every string, cut short. */
 function auditArgs(
 	deps: ProtocolDeps,
@@ -87,7 +112,8 @@ function auditArgs(
 	args: unknown,
 ): string {
 	try {
-		const shown = deps.redactArgs ? deps.redactArgs(op, args) : args;
+		const bare = withoutFirmwareBytes(op, args);
+		const shown = deps.redactArgs ? deps.redactArgs(op, bare) : bare;
 		const text = JSON.stringify(shown, (_key, v: unknown) =>
 			typeof v === "string" ? redact(v) : v,
 		);
