@@ -114,15 +114,15 @@ export function dropLeftovers(dir: string): void {
 // the server compares what the box says now with what the box said then and never one box's clock with another's. A thing that was
 // written (or changed) since is somebody's.
 
-/** How a volume looks to its box: its own time stamp and sizes, or null when the box does not say. */
+/**
+ * How a volume looks to its box: its own time stamp and size, or null when the box does not say. Not the allocation: a file system
+ * that settles its blocks later (XFS, btrfs) changes it without a write, which would keep a thing the job left.
+ */
 export function volumeSeen(v: {
 	mtime: number | null;
 	capacityBytes: number;
-	allocationBytes: number;
 }): string | null {
-	return v.mtime === null
-		? null
-		: `${v.mtime}:${v.capacityBytes}:${v.allocationBytes}`;
+	return v.mtime === null ? null : `${v.mtime}:${v.capacityBytes}`;
 }
 
 /** The picture of a volume on its box now (null when it is not there or the box gives no time for it). */

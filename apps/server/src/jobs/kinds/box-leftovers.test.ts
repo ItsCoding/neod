@@ -249,7 +249,7 @@ describe("what a job writes down for the server", () => {
 			kind: "volume",
 			pool: "neo-iso",
 			name: "pic.iso",
-			stamp: expect.stringMatching(/^\d+:\d+:\d+$/),
+			stamp: expect.stringMatching(/^\d+:\d+$/),
 		});
 		expect(readLeftovers(dir)).toEqual([]);
 	});

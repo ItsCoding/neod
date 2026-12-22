@@ -24,7 +24,7 @@ import {
 // - only a job that is over hands its leftovers in; what a running job has written down is skipped;
 // - a volume that a machine of the box uses is left alone (unless that machine is itself on the list, which goes first);
 // - a volume goes only if it still looks as the job left it: the job noted what the box said about the volume (its modification time and
-//   sizes) when it had made or filled it, and the box says the same now (no clock of this server is compared with one of the box);
+//   size) when it had made or filled it, and the box says the same now (no clock of this server is compared with one of the box);
 // - a machine goes only when its UUID is the one the job gave it (a row without a UUID is dropped, the machine is not touched), it is
 //   stopped, and the box says the same about its definition and each of its disks as it did when the job left it (the job's stamp);
 // - what a folder without a job row left (a restored database) is never removed: it is held;

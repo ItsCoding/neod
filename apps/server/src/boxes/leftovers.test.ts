@@ -380,6 +380,24 @@ describe("what may be the owner's is kept and said", () => {
 		expect(await volumeNames()).not.toContain("theirs.qcow2");
 	});
 
+	// m-j: a file system that settles its blocks later (XFS, btrfs) changes the allocation, not the time or the size
+	test("a volume whose allocation alone changed after the job left it goes", async () => {
+		await host.box.vm.createVolume("neo-vms", "settled.qcow2", MIB, "qcow2");
+		await noteVolume(JOB, "neo-vms", "settled.qcow2");
+		const volumes = host.box.vm.volumes.bind(host.box.vm);
+		host.box.vm.volumes = async (...args) =>
+			(await volumes(...args)).map((v) =>
+				v.name === "settled.qcow2"
+					? { ...v, allocationBytes: v.allocationBytes + 4096 }
+					: v,
+			);
+		states[JOB] = "failed";
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await volumeNames()).not.toContain("settled.qcow2");
+		expect(leftovers.attention()).toEqual([]);
+	});
+
 	test("a volume without the job's picture of it is kept and shown", async () => {
 		await host.box.vm.createVolume("neo-vms", "blind.qcow2", MIB, "qcow2");
 		note(JOB, { kind: "volume", pool: "neo-vms", name: "blind.qcow2" });
