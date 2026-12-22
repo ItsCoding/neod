@@ -3,6 +3,7 @@
 #
 #   provision.sh vms                 overlays of the golden disk for the old host and the NAS, both started with the cloud-init seed
 #   provision.sh base                the stock kernel and the tools (guest/provision-base.sh of the state-lock harness), the host reboots
+#   provision.sh lan                 the NAS segment address of the old host (192.168.77.2)
 #   provision.sh nas                 the NFS server on the NAS VM
 #   provision.sh install TARBALL     the release tarball (built by install/release/build.sh) into the guest, install.sh, owner, share, stacks, VM, backups
 #   provision.sh prep                the runbook's own preparation: its packages, the release extracted in ~/.neo/deploy, the VM running and autostarting
@@ -30,6 +31,10 @@ vms)
 	;;
 base)
 	gs "$SQ/guest/provision-base.sh"
+	;;
+lan)
+	# the NAS segment: 192.168.77.2 on the second NIC (systemd-networkd, by MAC), so that the NFS share of the NAS answers
+	gs "$SQ/guest/nuc-lan.sh"
 	;;
 nas)
 	ns --script "$SQ/guest/provision-nas.sh"
@@ -60,5 +65,5 @@ layout)
 	# relayout.sh boots the provisioned host with the blank disk as an extra disk, copies it, and checks that the copy boots as the SATA disk
 	NEO_QEMU_SATA=0 bash "$SQ/relayout.sh" provisioned-nuc.qcow2 "${BASE_NUC%.qcow2}"
 	;;
-*) die "usage: provision.sh vms|base|nas|install TARBALL|prep|flatten|layout" ;;
+*) die "usage: provision.sh vms|base|nas|lan|install TARBALL|prep|flatten|layout" ;;
 esac
