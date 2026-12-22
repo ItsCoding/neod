@@ -63,6 +63,7 @@ const ctxOf = (over: Partial<RestoreContext> = {}): RestoreContext => ({
 	blocker: null,
 	overBlock: null,
 	pools: ["tank"],
+	boxes: [],
 	zone: "Europe/Berlin",
 	paths: [],
 	...over,
@@ -307,6 +308,64 @@ describe("restoring a machine", () => {
 		expect(box.checked).toBe(true);
 	});
 
+	it("asks which box only when there is another one, preselects the box of the machine, and sends the choice", async () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const patches: unknown[] = [];
+		const update = (patch: unknown) => patches.push(patch);
+		const facts = {
+			box: "box-00000b02",
+			state: "stopped",
+			snapshotCount: 0,
+			tpm: false,
+			firmware: "bios",
+			name: "win11-desktop",
+		};
+		const { rerender } = render(
+			<WhereStep item={machine} draft={draft} update={update} ctx={ctxOf()} />,
+		);
+		expect(screen.queryByLabelText("Which box")).toBeNull();
+		rerender(
+			<WhereStep
+				item={machine}
+				draft={draft}
+				update={update}
+				ctx={ctxOf({
+					machine: facts,
+					boxes: [{ id: "box-00000b02", name: "Box 2" }],
+				})}
+			/>,
+		);
+		const select = screen.getByLabelText("Which box") as HTMLSelectElement;
+		expect(select.value).toBe("box-00000b02");
+		expect([...select.options].map((o) => o.text)).toEqual([
+			"This server",
+			"Box 2",
+		]);
+		await userEvent.selectOptions(select, "local");
+		expect(patches).toContainEqual({ box: "local" });
+		// untouched: the server decides (the box of the machine); chosen: it is sent
+		expect(
+			buildRequest(machine, draft, { poolChoice: false })?.where,
+		).not.toHaveProperty("box");
+		expect(
+			buildRequest(machine, { ...draft, box: "local" }, { poolChoice: false })
+				?.where,
+		).toMatchObject({ vm: "new", box: "local" });
+		// a restore over the machine has no choice: it is replaced where it is
+		rerender(
+			<WhereStep
+				item={machine}
+				draft={{ ...draft, vm: "over" }}
+				update={update}
+				ctx={ctxOf({
+					machine: facts,
+					boxes: [{ id: "box-00000b02", name: "Box 2" }],
+				})}
+			/>,
+		);
+		expect(screen.queryByLabelText("Which box")).toBeNull();
+	});
+
 	it("hides the pool choice with one pool and shows it with more", () => {
 		const draft = initialDraft(machine, { pointId: "p" });
 		const { rerender } = render(
@@ -331,6 +390,7 @@ describe("restoring a machine", () => {
 
 	it("refuses over the machine while it runs or has snapshots", () => {
 		const facts = {
+			box: "local",
 			state: "running",
 			snapshotCount: 0,
 			tpm: false,
