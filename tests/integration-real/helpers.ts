@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inject } from "vitest";
@@ -17,6 +17,18 @@ export const container = process.env.NEO_DEV_TARGET_NAME || "neo-dev-target";
 export const sshPort = process.env.NEO_DEV_TARGET_SSH_PORT || "2222";
 /** Every real-host test file skips on this predicate. */
 export const skipRealHost = process.env.NEO_DEV_TARGET !== "1";
+
+/**
+ * Copies `trpc-ws.mjs` (the tRPC WebSocket of the test clients, which answers the server's keep-alive PING) into folder `dir` of the
+ * target: every client script that imports it is copied there, so that it finds it next to itself.
+ */
+export function copyTrpcWs(dir: string): void {
+	execFileSync("docker", [
+		"cp",
+		join(root, "tests", "integration-real", "trpc-ws.mjs"),
+		`${container}:${dir}/trpc-ws.mjs`,
+	]);
+}
 
 export interface Result {
 	status: number;

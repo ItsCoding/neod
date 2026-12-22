@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	container,
+	copyTrpcWs,
 	install,
 	ok,
 	releaseTarball,
@@ -410,13 +411,14 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			join(root, "tests", "integration-real", "metrics-live.mjs"),
 			`${container}:/var/tmp/metrics-live.mjs`,
 		]);
+		copyTrpcWs("/var/tmp");
 		const r = run([
 			"env",
 			`NEO_COOKIE=${cookie}`,
 			"/opt/neo/node/bin/node",
 			"/var/tmp/metrics-live.mjs",
 		]);
-		run(["rm", "-f", "/var/tmp/metrics-live.mjs"]);
+		run(["rm", "-f", "/var/tmp/metrics-live.mjs", "/var/tmp/trpc-ws.mjs"]);
 		expect(r.err).toBe("");
 		expect(r.out.trim()).toBe("delta");
 	}, 60_000);

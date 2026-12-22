@@ -7,6 +7,8 @@
 //       { lines, nextLine, final } for every piece, until the piece with final: true.
 // Exit code 0 on success; a message on stderr and exit 1 otherwise.
 
+import { openTrpcSocket } from "./trpc-ws.mjs";
+
 const options = JSON.parse(process.argv[2] ?? "{}");
 const BASE = options.base ?? "http://127.0.0.1:8080";
 const fail = (why) => {
@@ -16,9 +18,10 @@ const fail = (why) => {
 
 if (options.cmd !== "logtail") fail(`unknown command ${options.cmd}`);
 
-const ws = new WebSocket(`${BASE.replace("http", "ws")}/trpc`, {
-	headers: { origin: options.origin, cookie: options.cookie },
-});
+const ws = openTrpcSocket(
+	{ base: BASE, origin: options.origin, cookie: options.cookie },
+	onReply,
+);
 const timer = setTimeout(
 	() => fail("the log did not end in time"),
 	options.timeoutMs ?? 600_000,
@@ -36,8 +39,7 @@ ws.addEventListener("open", () =>
 		}),
 	),
 );
-ws.addEventListener("message", (message) => {
-	const reply = JSON.parse(String(message.data));
+function onReply(reply) {
 	if (reply.error) fail(JSON.stringify(reply.error));
 	const piece = reply.result?.data;
 	if (piece === undefined) return;
@@ -47,4 +49,4 @@ ws.addEventListener("message", (message) => {
 		ws.close();
 		process.exit(0);
 	}
-});
+}

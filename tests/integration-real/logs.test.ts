@@ -7,6 +7,7 @@ import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
 import {
 	container,
+	copyTrpcWs,
 	install,
 	ok,
 	releaseTarball,
@@ -94,6 +95,7 @@ describe.skipIf(skipRealHost)(
 				join(root, "tests", "integration-real", "logs-client.mjs"),
 				`${container}:${CLIENT}`,
 			]);
+			copyTrpcWs(remote);
 			const r = install(`${remote}/a`, "--no-virtio-win");
 			if (r.status !== 0)
 				throw new Error(`install.sh failed (${r.status}): ${r.err}\n${r.out}`);
