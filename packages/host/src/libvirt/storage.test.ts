@@ -900,6 +900,19 @@ describe("readVolume and writeVolume", () => {
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 
+	test("an empty qcow2 file reads as nothing, not as an error (m-K)", async () => {
+		const { spawn } = fakeSpawn({ out: "" });
+		// what libvirt 11 prints for an empty file: no physical, capacity and allocation 0 (seen on the dev target)
+		const empty =
+			"<volume type='file'><name>a.img</name><capacity unit='bytes'>0</capacity><allocation unit='bytes'>0</allocation><target><path>/p/a.img</path><format type='qcow2'/></target></volume>";
+		const read = await make(
+			{ "vol-dumpxml --pool neo-vms --vol a.img": { stdout: empty } },
+			spawn,
+		).readVolume("neo-vms", "a.img");
+		expect(read.bytes).toBe(0);
+		expect((await collect(read.stream)).length).toBe(0);
+	});
+
 	test("a volume is written from the source through a pipe", async () => {
 		const { spawn, calls, received } = fakeSpawn({});
 		const storage = make(

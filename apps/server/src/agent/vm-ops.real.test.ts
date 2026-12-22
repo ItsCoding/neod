@@ -766,3 +766,143 @@ describe.skipIf(skipRealHost)(
 		}, 300_000);
 	},
 );
+
+// I-B: what libvirt 11 does with a memory snapshot's file (`<machine>.<snapshot>.mem`) when the snapshot is deleted and when its
+// creation fails half-way, and that the same snapshot can be taken again afterwards (the driver refuses a memory file that is there).
+describe.skipIf(skipRealHost)(
+	"a memory snapshot taken again under the same name (real libvirt)",
+	() => {
+		beforeAll(() => {
+			ensureVmHost();
+			removeContractLeftovers();
+		}, 900_000);
+		afterAll(() => removeContractLeftovers());
+
+		const memFile = (n: string, s: string) => `${POOL}/${n}.${s}.mem`;
+		const there = (path: string) => run(["test", "-e", path]).status === 0;
+
+		test("deleted, and failed half-way: the same memory snapshot can be taken again", async () => {
+			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
+			const { minimalSpec } = await import(
+				"../../../../packages/host/src/contract/vm.contract.js"
+			);
+			const n = "ct-n7-mem";
+			// the "other" preset has no clipboard channel, so QEMU can save the running state; a raw disk makes the snapshots
+			// external (a qcow2 disk would keep the memory inside itself)
+			const base = minimalSpec(n, await driver.capabilities(), {});
+			expect(
+				rootVirsh([
+					"vol-create-as",
+					"--pool",
+					"neo-vms",
+					"--name",
+					`${n}-disk0.raw`,
+					"--capacity",
+					`${64 * 2 ** 20}b`,
+					"--format",
+					"raw",
+				]).status,
+			).toBe(0);
+			await driver.define({
+				...base,
+				preset: "other",
+				memoryMiB: 256,
+				maxMemoryMiB: 256,
+				disks: base.disks.map((d) => ({
+					...d,
+					volume: `${n}-disk0.raw`,
+					format: "raw" as const,
+				})),
+			});
+			const take = (snapshot: string) =>
+				driver.createSnapshot(n, { snapshot, description: "", memory: true });
+			try {
+				await driver.power(n, "start");
+				await waitState(driver, n, "running");
+				// 1. taken and deleted: libvirt removes the memory file with the snapshot, so the name can be used again
+				await take("s1");
+				expect(there(memFile(n, "s1"))).toBe(true);
+				await driver.deleteSnapshot(n, "s1");
+				expect(there(memFile(n, "s1"))).toBe(false);
+				await take("s1");
+				expect(there(memFile(n, "s1"))).toBe(true);
+				await driver.deleteSnapshot(n, "s1");
+				// 2. the machine goes away while its memory is being saved: the creation fails and libvirt removes the half
+				// written file, and no snapshot is left
+				const taking = take("s2").then(
+					() => "done",
+					(error: unknown) => `failed: ${String(error)}`,
+				);
+				for (let i = 0; i < 600 && !there(memFile(n, "s2")); i++)
+					await sleep(50);
+				expect(there(memFile(n, "s2"))).toBe(true);
+				rootVirsh(["destroy", "--domain", n]);
+				expect(await taking).toMatch(/^failed: /);
+				expect(there(memFile(n, "s2"))).toBe(false);
+				expect(
+					rootVirsh(["snapshot-list", "--domain", n, "--name"]).out,
+				).not.toContain("s2");
+				await driver.power(n, "start");
+				await waitState(driver, n, "running");
+				await take("s2");
+				expect(there(memFile(n, "s2"))).toBe(true);
+			} finally {
+				removeContractLeftovers();
+			}
+		}, 900_000);
+	},
+);
+
+// m-K: a machine whose qcow2 disk is an empty file (a crash that cut it, or a file put there) does not stop every volume operation of the
+// box: the empty disk is a broken chain that ends the walk, the other volumes go on, and the empty one names its machine when asked.
+describe.skipIf(skipRealHost)(
+	"one empty disk does not block the volumes of the box (real libvirt)",
+	() => {
+		beforeAll(() => {
+			ensureVmHost();
+			removeContractLeftovers();
+		}, 900_000);
+		afterAll(() => removeContractLeftovers());
+
+		test("an empty qcow2 disk is held by its machine; other volumes are made and removed as before", async () => {
+			const fixture = await realFixture();
+			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
+			const handlers = createVmHandlers(
+				driver,
+				memoryLocks({ waitMs: 30_000 }),
+			);
+			const n = "ct-n7-empty";
+			const free = "ct-n7-free.raw";
+			await fixture.scratch(n);
+			try {
+				expect(
+					run(["truncate", "-s", "0", `${POOL}/${n}-disk0.qcow2`]).status,
+				).toBe(0);
+				await handlers["vm.volume.create"](
+					{
+						pool: "neo-vms",
+						name: free,
+						capacityBytes: 2 ** 20,
+						format: "raw",
+					},
+					ctx,
+				);
+				await handlers["vm.volume.delete"](
+					{ pool: "neo-vms", name: free },
+					ctx,
+				);
+				await expect(
+					handlers["vm.volume.delete"](
+						{ pool: "neo-vms", name: `${n}-disk0.qcow2` },
+						ctx,
+					),
+				).rejects.toMatchObject({
+					code: "CONFLICT",
+					message: expect.stringContaining(n),
+				});
+			} finally {
+				removeContractLeftovers();
+			}
+		}, 300_000);
+	},
+);

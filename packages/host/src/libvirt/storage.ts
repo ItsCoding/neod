@@ -339,7 +339,12 @@ export function createStorage(
 		};
 	}
 
-	/** How many bytes `vol-download` delivers: the size of the file (`physical`), for a raw volume its capacity. */
+	/**
+	 * How many bytes `vol-download` delivers: the size of the file (`physical`), for a raw volume its capacity. An empty file is 0 bytes:
+	 * libvirt 11 then prints no `physical` and says capacity 0 and allocation 0 (seen on the dev target; `vol-dumpxml` looks at the file
+	 * again, and any file with content has a `physical`). Nothing to read, rather than an error that would stop every look at the chains
+	 * of the box (review m-K).
+	 */
 	async function volumeFileBytes(
 		pool: PoolName,
 		volume: string,
@@ -350,9 +355,16 @@ export function createStorage(
 		const v = dump.volume;
 		const physical = number(textOf(v?.physical));
 		if (physical > 0) return physical;
-		const capacity = number(textOf(v?.capacity));
+		const capacityText = textOf(v?.capacity)?.trim();
+		const capacity = number(capacityText);
 		if (v?.target?.format?.["@_type"] === "raw" && capacity > 0)
 			return capacity;
+		if (
+			v?.physical === undefined &&
+			capacityText === "0" &&
+			textOf(v?.allocation)?.trim() === "0"
+		)
+			return 0;
 		throw new NeoError(
 			"UNAVAILABLE",
 			"libvirt does not say how large the volume file is",

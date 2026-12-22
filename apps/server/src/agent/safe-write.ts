@@ -45,8 +45,17 @@ export async function assertNotHeld(
 	name: string,
 	text = HELD_TEXT,
 ): Promise<void> {
-	if (pool === "neo-vms" && (await holdingsOf(vm)).vms.has(name))
-		throw new NeoError("CONFLICT", text);
+	if (pool !== "neo-vms") return;
+	const holders = (await holdingsOf(vm)).vms.get(name);
+	if (holders) throw heldError(holders, text);
+}
+
+/** CONFLICT with the machines that hold the volume (the owner can tell which one to remove). */
+export function heldError(holders: Iterable<string>, text = HELD_TEXT) {
+	return new NeoError(
+		"CONFLICT",
+		`${text} (${[...holders].sort().join(", ")})`,
+	);
 }
 
 /** Writes a volume as the rules above want it. */
