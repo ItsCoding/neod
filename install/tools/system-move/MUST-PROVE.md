@@ -30,7 +30,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | E1 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (manual, groups e1, KVM), artifact preboot-proof-adhoc, logs/e1.out | encrypted happy path, unlock through the page, finish :: encrypted happy path end to end on a Debian 13 guest: check, prepare, copy, cut-over (chroot image build, pin, check, leak check), reboot, lock page after 12 s, unlock through the page (curl sees opened), real system on the opened volume on the new disk, verify.sh 188 lines no FAIL, finish, one debian entry first, old disk bit-for-bit unchanged after the cut-over (35 PASS 0 FAIL, 1722 s) |
 | E2 | NOT RUN | | | | unlock by ssh -p 2222 |
 | E3 | NOT RUN | | | | unlock at the serial console |
-| E4 | NOT RUN | | | | unlock environment over Tailscale (headscale), host node after boot |
+| E4 | PASS | 2026-12-22 | 1b72b9f1 | CI run 51146072463 (commit 3e0799be, KVM), job enc-ts, logs/e4.out | unlock environment over Tailscale (headscale), host node after boot :: unlock environment over Tailscale with headscale: the locked host is a tagged node (tag:neod-unlock, 100.64.0.3), the lock page answers over the tailnet (state locked), dropbear answers on 2222 over the tailnet, the unlock by the page opens (curl {"result":"opened"}), the host's own tailscaled comes back with the same tailnet IP (100.64.0.2); headscale is not the real control plane |
 | E5 | NOT RUN | | | | recovery key with dashes at the page |
 | E6 | NOT RUN | | | | rate limits: 6 wrong from one address, 21 across page and ssh, the unlock log and Home |
 | E7 | NOT RUN | | | | canary: raw scan of p1, p2, the reserve and every unpacked initramfs |
@@ -69,7 +69,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | D1 | NOT RUN | | | | T36 deletes `install/state-lock/units.list` that the move reads (settled by reading) |
 | D2 | PASS | 2026-12-22 | b389b225 | CI run 51151642423, logs/e1.out lines 347 and 493 | a reboot before `finish` returns to the old disk; `status` on the new disk says so :: after the cut-over and on the new disk status says: until finish, a reboot returns to the old disk (BootNext was one trial boot only) (the fix is 10c9321c) |
 | D3 | NOT RUN | | | | which login names the unlock ssh accepts (the runbook says root) |
-| D4 | NOT RUN | | | | an auth key without the tag must not join silently |
+| D4 | NOT RUN | 2026-12-22 | 1b72b9f1 | unit tests preboot-cli.test.ts (c93fae32) | an auth key without the tag must not join silently :: an untagged key is refused and the node state removed: tested with a stand-in tailscale in unit tests; E4 proved the tagged key path on headscale; the untagged refusal against headscale was not run |
 | D5 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1) and 51128723637 (P1) | two `debian` boot entries after `finish`: the old disk must not come first :: after finish exactly one debian entry, first in BootOrder, on the NEW ESP; no 'neod new disk' entry left; 'neod old disk' stays as the way back |
 | D6 | NOT RUN | | | | `chk_uefi` strictness on this firmware |
 | D7 | NOT RUN | | | | typed phrases that do not name the device (settled by reading) |
