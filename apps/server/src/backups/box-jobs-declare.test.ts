@@ -13,13 +13,15 @@ const TARGET = { mount: "nas", folder: "neo-backups/vms" } as const;
 const NAME = "box-vm-1";
 
 describe("every job kind that can work on a box declares it", () => {
-	test("each kind that picks the driver of a box (vmOfJob, helperOfJob) has boxes()", () => {
+	test("each kind that picks the driver of a box (vmOfJob, helperOfJob, vmOn, helperOn) has boxes()", () => {
 		const dir = join(import.meta.dirname, "../jobs/kinds");
 		const users = readdirSync(dir)
 			.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
 			.filter((f) => f !== "on-box.ts")
 			.filter((f) =>
-				/\b(vmOfJob|helperOfJob)\(/.test(readFileSync(join(dir, f), "utf8")),
+				/\b(vmOfJob|helperOfJob|vmOn|helperOn)\(/.test(
+					readFileSync(join(dir, f), "utf8"),
+				),
 			);
 		// the kinds of this milestone are among them (a rename that drops them from the list must fail here)
 		expect(users).toEqual(
