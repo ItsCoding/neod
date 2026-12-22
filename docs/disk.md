@@ -89,7 +89,9 @@ stays enabled but not mounted, nothing starts it before the next boot (at boot i
 gone after the reboot). The rule for the helper: **while that marker exists, a `/media/neo` that is not a tmpfs is accepted and only
 the root-owned-directory check applies; otherwise it must be a tmpfs.** Ejecting the drive and running `install.sh` again also
 starts the tmpfs (and removes the marker). Stage 63 also installs `e2fsprogs`, `fdisk`, `exfatprogs` and `dosfstools` when they are
-missing (optional: a failure is logged and skipped); `verify.sh` reports which are there.
+missing, and `hdparm`, `nvme-cli` and (on a UEFI host only) `efibootmgr`, which the firmware erase of an old system disk after a system
+move uses (optional: a failure is logged and skipped; without them the erase says it fell back to zeros only); `verify.sh` reports
+which are there.
 
 A **test aid** lets the real-host tests use a loop device as a drive: while the root-owned file `/etc/neo/drives-allow-loop`
 exists (a regular file, owned by root, not writable by group or others), loop devices are listed as removable drives that the
