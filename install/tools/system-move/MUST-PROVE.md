@@ -21,11 +21,11 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | P6 | NOT RUN | | | | power cut during the trial boot |
 | P7 | NOT RUN | | | | power cut during finish |
 | P8 | NOT RUN | | | | both disks after finish boot the new one, the old one is not mounted |
-| P9 | NOT RUN | | | | only the new disk attached |
-| P10 | NOT RUN | | | | only the old disk attached after finish |
+| P9 | PASS | 2026-12-22 | 1b78be95 | CI run 51146072463 (3e0799be, KVM), job plain-misc, logs/p9.out | only the new disk attached :: only the new disk attached: the new disk boots alone (root /dev/nvme0n1p3) |
+| P10 | PASS | 2026-12-22 | 1b78be95 | CI run 51146072463 (3e0799be, KVM), job plain-misc, logs/p10.out | only the old disk attached after finish :: only the old disk attached after finish: it boots, the hold-back marker is there, neo and docker do not start, ssh works |
 | P11 | NOT RUN | | | | way back after changes on the new disk |
 | P12 | PASS | 2026-12-22 | 1c7f152a | CI run 51017677384 (commit 9f57e577, KVM), job plain-misc, logs/p12.out | full old disk: check refuses, nothing written :: check refuses a full old root (free 1 GiB first), nothing written to the new disk |
-| P13 | NOT RUN | | | | NVRAM reset after finish |
+| P13 | PASS | 2026-12-22 | 1b78be95 | CI run 51146072463 (3e0799be, KVM), job plain-misc, logs/p13.out | NVRAM reset after finish :: fresh NVRAM and only the new disk: the removable fallback EFI/BOOT/BOOTX64.EFI boots the new system; with fresh NVRAM and both disks the firmware's device order decides (old disk first in the harness): the product cannot decide it |
 | P14 | PASS | 2026-12-22 | b389b225 | CI run 51128723637, job plain-happy, logs/p1.out | downtime estimate against the measured cut-over (emulated) :: cut-over wall time 908 s against the estimate 'about 20 minutes (15 to 25 minutes)' printed by copy (emulated, KVM on a hosted runner; the NUC's disks and CPU differ) |
 | E1 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (manual, groups e1, KVM), artifact preboot-proof-adhoc, logs/e1.out | encrypted happy path, unlock through the page, finish :: encrypted happy path end to end on a Debian 13 guest: check, prepare, copy, cut-over (chroot image build, pin, check, leak check), reboot, lock page after 12 s, unlock through the page (curl sees opened), real system on the opened volume on the new disk, verify.sh 188 lines no FAIL, finish, one debian entry first, old disk bit-for-bit unchanged after the cut-over (35 PASS 0 FAIL, 1722 s) |
 | E2 | NOT RUN | | | | unlock by ssh -p 2222 |
@@ -54,7 +54,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | G5 | NOT RUN | | | | the leak check against a really discarded reserve |
 | G6 | PASS | 2026-12-22 | 1c7f152a | CI run 51033068610 (commit 17be02fd, KVM), job gates, logs/g6.out | a separate /var/lib/docker partition is refused :: check and prepare refuse a separate /var/lib/docker partition, name it, and write nothing to the new disk |
 | G7 | PASS | 2026-12-22 | b389b225 | CI run 51151642423 (E1), logs/e1.out | the page shows "opened" after the unlock (curl and a browser) :: curl sees {"result":"opened"} with HTTP 200 after the unlock; headless Chrome screenshot of the lock page is in the artifact; a browser typing the password is not automated |
-| G8 | NOT RUN | | | | an open ssh menu session does not delay the boot |
+| G8 | PASS | 2026-12-22 | 1b78be95 | CI run 51146072463 (commit 3e0799be, KVM), job enc-header, logs/g8.out | an open ssh menu session does not delay the boot :: an open ssh session held at the unlock menu did not delay the boot: unlock to ssh of the real system 13 s with the session, 14 s without (KVM) |
 | G9 | NOT RUN | | | | SIGKILL of a real cut-over followed by a rerun |
 | G10 | NOT RUN | | | | the recovery key after a reboot between prepare and cut-over |
 | G11 | NOT RUN | | | | the server's parser for `cryptsetup luksDump` against a real LUKS2 volume |
