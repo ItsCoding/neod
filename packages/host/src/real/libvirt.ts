@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DisplayName, NeoError, type Preset } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
@@ -14,6 +14,12 @@ import {
 	holdingsOf,
 	readKeptDefinitions,
 } from "../libvirt/holdings.js";
+import {
+	parseDomCapabilities,
+	parseHostCpu,
+	parseProcArp,
+	parseProcRoute,
+} from "../libvirt/host-facts.js";
 import { parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
@@ -45,6 +51,28 @@ export function guestHasKvm(capabilitiesXml: string, arch: string): boolean {
 
 const parseOne = (output: string, pattern: RegExp): string | undefined =>
 	pattern.exec(output)?.[1]?.trim();
+
+/**
+ * The default gateway and its hardware address, read from /proc (nothing is spawned: neo's sandbox blocks `ip`). The hardware address is
+ * known only while the gateway is in the neighbour table. Whatever cannot be read gives null; this never throws.
+ */
+async function defaultGateway(
+	sysRoot: string,
+): Promise<{ address: string; mac: string | null } | null> {
+	try {
+		const address = parseProcRoute(
+			await readFile(join(sysRoot, "proc/net/route"), "utf8"),
+		);
+		if (!address) return null;
+		const mac = await readFile(join(sysRoot, "proc/net/arp"), "utf8").then(
+			(text) => parseProcArp(text, address),
+			() => null,
+		);
+		return { address, mac };
+	} catch {
+		return null;
+	}
+}
 
 /**
  * The LAN bridges, read from sysfs: a network device with a `bridge` directory is a bridge. Nothing is spawned,
@@ -101,14 +129,23 @@ export function createRealVm(
 	// ---- capabilities ----
 	let cached: { at: number; caps: VmCapabilities } | null = null;
 	async function probeCapabilities(): Promise<VmCapabilities> {
-		const [version, nodeinfo, capabilitiesXml, network, bridges] =
-			await Promise.all([
-				virsh.run(["version"]),
-				virsh.run(["nodeinfo"]),
-				virsh.run(["capabilities"]),
-				virsh.raw(["net-info", "--network", "default"]),
-				lanBridges(sysRoot),
-			]);
+		const [
+			version,
+			nodeinfo,
+			capabilitiesXml,
+			network,
+			bridges,
+			domcaps,
+			gateway,
+		] = await Promise.all([
+			virsh.run(["version"]),
+			virsh.run(["nodeinfo"]),
+			virsh.run(["capabilities"]),
+			virsh.raw(["net-info", "--network", "default"]),
+			lanBridges(sysRoot),
+			virsh.raw(["domcapabilities"]),
+			defaultGateway(sysRoot),
+		]);
 		const xml = new XMLParser({ ignoreAttributes: false }).parse(
 			capabilitiesXml,
 		) as {
@@ -141,6 +178,13 @@ export function createRealVm(
 			presets,
 			secureBoot: arch === "x86_64",
 			tpmLiveSnapshots: options.tpmLiveSnapshots ?? false,
+			host: {
+				cpu: parseHostCpu(capabilitiesXml),
+				...(domcaps.code === 0
+					? parseDomCapabilities(domcaps.stdout)
+					: { uefi: false, tpm: false }),
+				gateway,
+			},
 		};
 	}
 

@@ -83,6 +83,23 @@ export const VmCapabilitiesWire = z.object({
 	presets: z.array(Preset).max(8),
 	secureBoot: z.boolean(),
 	tpmLiveSnapshots: z.boolean(),
+	host: z
+		.strictObject({
+			cpu: z.strictObject({
+				vendor: z.string().max(60).nullable(),
+				model: z.string().max(100).nullable(),
+				features: z.array(z.string().max(40)).max(512),
+			}),
+			uefi: z.boolean(),
+			tpm: z.boolean(),
+			gateway: z
+				.strictObject({
+					address: z.string().max(45),
+					mac: z.string().max(17).nullable(),
+				})
+				.nullable(),
+		})
+		.optional(),
 });
 
 export const PoolInfoWire = z.object({

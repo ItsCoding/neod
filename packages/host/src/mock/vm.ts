@@ -37,6 +37,7 @@ import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
 	DomainSpec,
 	DomainStats,
+	HostFacts,
 	PoolInfo,
 	VmCapabilities,
 	VmDriver,
@@ -66,6 +67,8 @@ export interface MockVmOptions {
 	poolBytes?: number;
 	/** Like `NEO_TPM_LIVE_SNAPSHOTS=1`: a running TPM machine may be snapshotted. */
 	tpmLiveSnapshots?: boolean;
+	/** What the box is like for a move (processor, UEFI, TPM, gateway); the default is a box like the owner's, with an AMD processor. */
+	host?: Partial<HostFacts> & { bridges?: string[] };
 	/** Told after every chunk that lands in a volume (what the file holds then): lets a test look at every state a write passes through. */
 	onVolumeWrite?: (pool: string, name: string, data: Buffer) => void;
 }
@@ -291,6 +294,20 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	const transitionMs = options.transitionMs ?? 0;
 	const poolBytes = options.poolBytes ?? SEED_HOST.poolBytes;
 	const tpmLive = options.tpmLiveSnapshots ?? false;
+	const hostFacts: HostFacts = {
+		cpu: options.host?.cpu ?? {
+			vendor: "AMD",
+			model: "EPYC-Milan",
+			features: ["avx2", "aes", "sse4_2", "svm"],
+		},
+		uefi: options.host?.uefi ?? true,
+		tpm: options.host?.tpm ?? true,
+		gateway:
+			options.host && "gateway" in options.host
+				? (options.host.gateway ?? null)
+				: { address: "192.168.1.1", mac: "02:00:00:00:00:01" },
+	};
+	const bridges = options.host?.bridges ?? ["br0"];
 
 	const machines = new Map<string, Rec>();
 	const volumes = new Map<string, Vol>();
@@ -808,11 +825,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				qemuVersion: "10.0.0",
 				hostThreads: SEED_HOST.threads,
 				hostMemoryMiB: SEED_HOST.memoryMiB,
-				bridges: ["br0"],
+				bridges,
 				natAvailable: true,
 				presets: ["linux", "windows11", "other"],
 				secureBoot: true,
 				tpmLiveSnapshots: tpmLive,
+				host: hostFacts,
 			};
 		},
 

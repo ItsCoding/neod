@@ -62,14 +62,31 @@ function hostTable(arch: string, kvm: boolean): Record<string, Reply> {
 
 describe("capabilities", () => {
 	test("an amd64 host with KVM offers Windows 11 and secure boot", async () => {
-		const { exec } = scripted(hostTable("x86_64", true));
+		const { exec } = scripted({
+			...hostTable("x86_64", true),
+			domcapabilities: {
+				stdout:
+					"<domainCapabilities><os supported='yes'><loader supported='yes'/></os><devices><tpm supported='yes'/></devices></domainCapabilities>",
+			},
+		});
+		const sysRoot = await sysfs(
+			["br0", "virbr0", "docker0", "eth0"],
+			["br0", "virbr0", "docker0"],
+		);
+		await mkdir(join(sysRoot, "proc/net"), { recursive: true });
+		await writeFile(
+			join(sysRoot, "proc/net/route"),
+			"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n" +
+				"br0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\n",
+		);
+		await writeFile(
+			join(sysRoot, "proc/net/arp"),
+			"IP address HW type Flags HW address Mask Device\n192.168.1.1 0x1 0x2 02:00:00:00:00:01 * br0\n",
+		);
 		const caps = await createRealVm({
 			exec,
 			tpmLiveSnapshots: true,
-			sysRoot: await sysfs(
-				["br0", "virbr0", "docker0", "eth0"],
-				["br0", "virbr0", "docker0"],
-			),
+			sysRoot,
 		}).capabilities();
 		expect(caps).toEqual({
 			arch: "x86_64",
@@ -83,6 +100,13 @@ describe("capabilities", () => {
 			presets: ["linux", "windows11", "other"],
 			secureBoot: true,
 			tpmLiveSnapshots: true,
+			host: {
+				// hostTable's capabilities XML names no processor
+				cpu: { vendor: null, model: null, features: [] },
+				uefi: true,
+				tpm: true,
+				gateway: { address: "192.168.1.1", mac: "02:00:00:00:00:01" },
+			},
 		});
 	});
 

@@ -486,6 +486,19 @@ export interface VmCapabilities {
 	presets: Preset[];
 	secureBoot: boolean;
 	tpmLiveSnapshots: boolean;
+	/** What moving a machine to or from this box looks at (absent from a box of an older release). */
+	host?: HostFacts;
+}
+
+/** The facts of a box that decide whether a machine fits it (see `machines/move.ts`). */
+export interface HostFacts {
+	/** The processor as libvirt reports it: vendor (`AMD`, `Intel`), model name and feature names. Null where libvirt says nothing. */
+	cpu: { vendor: string | null; model: string | null; features: string[] };
+	/** The box can run a UEFI machine (a firmware image is installed) / a machine with a TPM (swtpm is installed). */
+	uefi: boolean;
+	tpm: boolean;
+	/** The default gateway of the box and its hardware address, as the box sees them; null when it has none or cannot tell. */
+	gateway: { address: string; mac: string | null } | null;
 }
 
 export type VmEvent =
