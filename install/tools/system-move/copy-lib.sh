@@ -60,6 +60,8 @@ move_mount_target() {
 
 move_umount_target() {
 	local root
+	# nothing may stay mounted below the new root when it is unmounted (safe to call when nothing is bound)
+	if declare -F move_chroot_unbind >/dev/null; then move_chroot_unbind; fi
 	[ "$MOVE_TARGET_MOUNTED" = 1 ] || [ "$MOVE_MAPPER_OPENED" = 1 ] || return 0
 	root="$(move_root_mnt)"
 	if [ "$MOVE_TARGET_MOUNTED" = 1 ]; then

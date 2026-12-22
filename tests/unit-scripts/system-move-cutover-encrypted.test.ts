@@ -3,8 +3,10 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	readlinkSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -261,6 +263,70 @@ describe("cutover, encrypted", () => {
 			const r = m.run(["cutover"], [PW, PHRASE], env);
 			expect(r.status).toBe(1);
 			expect(r.stderr).toContain("exit 137");
+		});
+	});
+
+	describe("apt in the chroot (I4)", () => {
+		const readyWithLink = () => {
+			m = moveHost();
+			inputs();
+			m.put(
+				"etc/initramfs-tools/update-initramfs.conf",
+				"update_initramfs=yes\n",
+			);
+			m.put("run/systemd/resolve/stub-resolv.conf", "nameserver 192.168.1.1\n");
+			// a resolv.conf that is a link into /run, as on a Debian with systemd-resolved or NetworkManager: dangling in a chroot with a fresh /run
+			symlinkSync(
+				"../run/systemd/resolve/stub-resolv.conf",
+				join(m.h.root, "etc/resolv.conf"),
+			);
+			m.h.set("allow-dd", "1");
+			m.prepare("encrypted");
+			const r = m.run(["copy"], [PW]);
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+		};
+		const snap = (f: string) => readFileSync(join(m.h.state, f), "utf8");
+		const afterwards = () => {
+			expect(readlinkSync(newRoot("etc/resolv.conf"))).toBe(
+				"../run/systemd/resolve/stub-resolv.conf",
+			);
+			expect(
+				readFileSync(
+					newRoot("etc/initramfs-tools/update-initramfs.conf"),
+					"utf8",
+				),
+			).toBe("update_initramfs=yes\n");
+			expect(existsSync(newRoot("etc/resolv.conf.neo-move-orig"))).toBe(false);
+			expect(
+				existsSync(
+					newRoot("etc/initramfs-tools/update-initramfs.conf.neo-move-orig"),
+				),
+			).toBe(false);
+		};
+
+		test("ensure-packages sees a resolv.conf that works and no initramfs update; the image build sees the real settings again; all is as it was afterwards", () => {
+			readyWithLink();
+			const r = cut();
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			// during apt: a regular file with the host's resolver, and the update of the initramfs held back (dropbear's postinst would build one)
+			expect(snap("resolv-ensure-packages.kind").trim()).toBe("file");
+			expect(snap("resolv-ensure-packages.txt")).toBe(
+				"nameserver 192.168.1.1\n",
+			);
+			expect(snap("uic-ensure-packages.txt")).toBe("update_initramfs=no\n");
+			// the one build comes after apt, with the settings of the host
+			expect(snap("uic-refresh.txt")).toBe("update_initramfs=yes\n");
+			afterwards();
+		});
+
+		test("a failure of apt restores the resolv.conf link and the initramfs settings on the way out", () => {
+			readyWithLink();
+			m.h.set("neo-preboot-ensure-packages-rc", "1");
+			const r = cut();
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain("ensure-packages failed");
+			expect(m.record("state")).toBe("copied");
+			afterwards();
 		});
 	});
 

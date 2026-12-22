@@ -85,8 +85,29 @@ move_bind() { # mount args... <source> <destination>
 	mount "$@" || conv_die "cannot mount $dst in the chroot of the new root."
 	MOVE_CHROOT_BOUND+=("$dst")
 }
+# the mount points of the chroot, in the order they are bound
+move_chroot_dests() { # newroot
+	printf '%s\n' "$1/dev" "$1/dev/pts" "$1/proc" "$1/sys" "$1/sys/firmware/efi/efivars" "$1/run" "$1/run/neo-move"
+}
+# A run that was killed with its binds mounted (a dropped ssh session, no reboot) leaves them behind. Nothing is bound on top of them: they are unmounted
+# first, the last one bound first.
+move_chroot_clear_stale() { # newroot
+	local dst i n
+	local dests=()
+	while IFS= read -r dst; do dests+=("$dst"); done < <(move_chroot_dests "$1")
+	for ((i = ${#dests[@]} - 1; i >= 0; i--)); do
+		dst="${dests[$i]}"
+		n=0
+		while mountpoint -q "$dst" 2>/dev/null; do
+			umount "$dst" || conv_die "$dst is still mounted from an earlier run and cannot be unmounted (busy?). The old disk is unchanged; unmount it or reboot, then run cutover again."
+			n=$((n + 1))
+			[ "$n" -lt 8 ] || conv_die "$dst is mounted more than seven times over: unmount it by hand or reboot."
+		done
+	done
+}
 move_chroot_bind() { # newroot
 	local root="$1" tmp
+	move_chroot_clear_stale "$root"
 	move_bind --bind /dev "$root/dev"
 	move_bind --bind /dev/pts "$root/dev/pts"
 	move_bind -t proc proc "$root/proc"
@@ -101,9 +122,62 @@ move_chroot_bind() { # newroot
 		mount -o remount,ro,bind "$root/run/neo-move" || conv_warn "/run/neo-move could not be made read-only in the chroot"
 	fi
 }
-# safe to call twice, and from the EXIT trap
+# The chroot's own changes to the new root, undone on every exit (the EXIT trap included): its /etc/resolv.conf and its initramfs update setting.
+#
+# apt needs names to resolve. On a Debian 13 /etc/resolv.conf is usually a link into /run (systemd-resolved, NetworkManager); the chroot has a fresh tmpfs
+# as /run, so the link dangles. For the time of apt the link is moved aside and a COPY of the host's resolver takes its place.
+MOVE_RESOLV_ROOT=""
+move_resolv_bind() { # newroot
+	local root="$1" f content
+	f="$root/etc/resolv.conf"
+	content="$(cat "$(mp /etc/resolv.conf)" 2>/dev/null || true)"
+	if [ -z "$content" ]; then
+		conv_warn "this host's /etc/resolv.conf cannot be read: apt in the new root may not resolve names"
+		return 0
+	fi
+	if [ -L "$f" ]; then mv -f -- "$f" "$f.neo-move-orig"; elif [ -s "$f" ]; then return 0; fi
+	mkdir -p "$root/etc"
+	printf '%s\n' "$content" >"$f"
+	MOVE_RESOLV_ROOT="$root"
+}
+move_resolv_restore() {
+	local f
+	[ -n "$MOVE_RESOLV_ROOT" ] || return 0
+	f="$MOVE_RESOLV_ROOT/etc/resolv.conf"
+	rm -f -- "$f"
+	if [ -L "$f.neo-move-orig" ] || [ -e "$f.neo-move-orig" ]; then mv -f -- "$f.neo-move-orig" "$f"; fi
+	MOVE_RESOLV_ROOT=""
+}
+# dropbear-initramfs' postinst runs `update-initramfs -u`. In the chroot that build would run the neo hook before the unlock environment is whole, and a
+# failure of it fails dpkg and with it the move. update_initramfs=no (update-initramfs.conf) turns that build into a no-op for the time of apt; the one
+# build comes afterwards, from `neo-preboot refresh --now`.
+MOVE_UIC_ROOT=""
+move_initramfs_hold() { # newroot
+	local root="$1" f
+	f="$root/etc/initramfs-tools/update-initramfs.conf"
+	mkdir -p "$(dirname "$f")"
+	if [ -f "$f" ]; then
+		cp -p -- "$f" "$f.neo-move-orig"
+		{ grep -v '^update_initramfs=' "$f" || true; printf 'update_initramfs=no\n'; } >"$f.neo-new"
+		mv -f -- "$f.neo-new" "$f"
+	else
+		printf 'update_initramfs=no\n' >"$f"
+	fi
+	MOVE_UIC_ROOT="$root"
+}
+move_initramfs_release() {
+	local f
+	[ -n "$MOVE_UIC_ROOT" ] || return 0
+	f="$MOVE_UIC_ROOT/etc/initramfs-tools/update-initramfs.conf"
+	rm -f -- "$f"
+	if [ -f "$f.neo-move-orig" ]; then mv -f -- "$f.neo-move-orig" "$f"; fi
+	MOVE_UIC_ROOT=""
+}
+# safe to call twice, and from the EXIT trap (every exit path of the chroot work, conv_die included, ends here)
 move_chroot_unbind() {
 	local i dst
+	move_initramfs_release
+	move_resolv_restore
 	for ((i = ${#MOVE_CHROOT_BOUND[@]} - 1; i >= 0; i--)); do
 		dst="${MOVE_CHROOT_BOUND[$i]}"
 		umount "$dst" 2>/dev/null || conv_warn "$dst could not be unmounted; check mount | grep neo-move"
@@ -113,11 +187,26 @@ move_chroot_unbind() {
 
 # In the order of the plan: the shared helper and the images with the unlock environment (encrypted) or a plain initramfs, GRUB without NVRAM, the
 # menu, the pin (encrypted).
+#
+# The order of the encrypted chroot work, and why:
+#   1 the chroot is bound; the resolver of the host is copied over a /etc/resolv.conf that is a link into /run (apt must resolve names)
+#   2 neo-preboot ensure-packages: dropbear-initramfs, its options, the lean-image setting, the kernel pin hooks. The new root is the first place the
+#     package can go: a copy of the running system holds it only after the final pass (the pass deletes what the source does not have), and the old
+#     host must not get a package or a rebuilt image for the move. So this runs inside the downtime, with the network of the host. During it
+#     update-initramfs.conf says update_initramfs=no: the package's own postinst build, which would run the neo hook before the options and the pin
+#     hook are in place, does nothing
+#   3 the resolver and the setting are put back
+#   4 neo-preboot refresh --now: the ONE image build, with the settings of the host, the options and the hook all in place
+#   5 grub-install --no-nvram, update-grub, neo-preboot pin
 move_chroot_bootloader() { # newroot
 	local root="$1"
 	move_chroot_bind "$root"
 	if [ "$L_MODE" = encrypted ]; then
+		move_resolv_bind "$root"
+		move_initramfs_hold "$root"
 		chroot "$root" neo-preboot ensure-packages || conv_die "neo-preboot ensure-packages failed in the new root (above). The old disk is unchanged."
+		move_initramfs_release
+		move_resolv_restore
 		chroot "$root" neo-preboot refresh --now || conv_die "the images with the unlock environment could not be built in the new root (above). The old disk is unchanged."
 	else
 		chroot "$root" update-initramfs -u -k all || conv_die "update-initramfs failed in the new root (above). The old disk is unchanged."

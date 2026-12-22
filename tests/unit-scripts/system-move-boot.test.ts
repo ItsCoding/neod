@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
@@ -214,6 +214,79 @@ describe("the chroot work (plain)", () => {
 		expect(r.stderr).toContain("grub-install failed");
 		expect(r.stderr).toContain("old disk is unchanged");
 		expect(m.record("state")).toBe("copied");
+	});
+});
+
+describe("the mounts of the chroot (I3)", () => {
+	const inChroot = (d: string) =>
+		["dev", "proc", "sys", "run"].some(
+			(x) => d === newRoot(x) || d.startsWith(`${newRoot(x)}/`),
+		);
+	const last = (c: string) => c.split(" ").pop() ?? "";
+	const chrootMounts = () =>
+		readFileSync(join(m.h.state, "mounts"), "utf8")
+			.split("\n")
+			.filter(inChroot);
+
+	test("a failure inside the chroot unbinds every mount on the way out, in reverse order", () => {
+		ready();
+		m.h.set("grub-install-rc", "1");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("grub-install failed");
+		expect(chrootMounts()).toEqual([]);
+		const binds = calls()
+			.filter((c) => c.startsWith("mount ") && !c.includes("remount"))
+			.map(last)
+			.filter(inChroot);
+		const unbinds = calls()
+			.filter((c) => c.startsWith("umount "))
+			.map(last)
+			.filter(inChroot);
+		expect(binds.length).toBeGreaterThanOrEqual(5);
+		expect(unbinds).toEqual([...binds].reverse());
+	});
+
+	test("a failure of the first chroot command unbinds too (update-initramfs)", () => {
+		ready();
+		m.h.set("update-initramfs-rc", "1");
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(chrootMounts()).toEqual([]);
+		expect(m.record("state")).toBe("copied");
+	});
+
+	test("binding twice does not stack: what is mounted already is unmounted first", () => {
+		ready();
+		const root = join(m.h.root, "mnt/neo-move/x");
+		mkdirSync(root, { recursive: true });
+		const r = m.call(
+			`move_chroot_bind "${root}"\nMOVE_CHROOT_BOUND=()\nmove_chroot_bind "${root}"`,
+		);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const lines = readFileSync(join(m.h.state, "mounts"), "utf8").split("\n");
+		for (const d of ["dev", "dev/pts", "proc", "sys", "run"]) {
+			expect(lines.filter((l) => l === `${root}/${d}`)).toHaveLength(1);
+		}
+	});
+
+	test("a cut-over that was killed with its binds mounted is run again: they are unmounted before they are bound", () => {
+		ready();
+		m.h.set("kill-on-grub-install", "--target");
+		expect(cut().status).not.toBe(0);
+		// no reboot: the power did not go, only the session; the binds are still there
+		expect(chrootMounts().length).toBeGreaterThanOrEqual(5);
+		rmSync(join(m.h.fx, "kill-on-grub-install"), { force: true });
+		const before = calls().length;
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const second = calls().slice(before);
+		const dev = newRoot("dev");
+		const unmount = second.indexOf(`umount ${dev}`);
+		const bind = second.indexOf(`mount --bind /dev ${dev}`);
+		expect(unmount).toBeGreaterThan(-1);
+		expect(bind).toBeGreaterThan(unmount);
+		expect(chrootMounts()).toEqual([]);
 	});
 });
 

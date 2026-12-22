@@ -72,6 +72,8 @@ move_on_exit() {
 		conv_warn "the move did not finish: the services are started again"
 		conv_restart_services || true
 	fi
+	# the binds of the chroot first (a failure inside the chroot work ends here, conv_die included), then the new disk below them
+	move_chroot_unbind || true
 	move_umount_target || true
 	exit "$CONV_RC"
 }
