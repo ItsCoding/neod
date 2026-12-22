@@ -535,10 +535,119 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		40 * 60_000,
 	);
 
+	/**
+	 * What Debian's installer writes on a LAN with IPv6: the card also has `iface NIC inet6 auto`. The card is taken down and up
+	 * again with both stanzas, so that it has its IPv4 address and an IPv6 link-local address, as such a host has.
+	 */
+	const withInet6 = () => {
+		const plain = sh(`cat ${INTERFACES}`);
+		sh(`ifdown ${NIC}`);
+		// A host that has just booted: the cases before this one simulate a reboot without one, and leave the card with the mode
+		// that bridge-utils set (the boot-time rollback does not touch the card: a real boot has reset it).
+		sh(`ip link set dev ${NIC} down; ip link set dev ${NIC} addrgenmode eui64`);
+		writeRemote(
+			INTERFACES,
+			`${plain}\n# This is an autoconfigured IPv6 interface\niface ${NIC} inet6 auto\n`,
+		);
+		sh(`ifup ${NIC}`);
+		return plain;
+	};
+	const v6addrs = (nic: string, scope = "") =>
+		run([
+			"ip",
+			"-6",
+			"-o",
+			"addr",
+			"show",
+			"dev",
+			nic,
+			...(scope ? ["scope", scope] : []),
+		]).out.trim();
+	const sysctlOf = (path: string) =>
+		sh(`cat /proc/sys/net/ipv6/conf/${path}`).trim();
+	const addrgenmodeOf = (nic: string) =>
+		sh(`ip -d -o link show ${nic} | grep -o 'addrgenmode [a-z_0-9]*'`)
+			.trim()
+			.replace("addrgenmode ", "");
+
+	it(
+		"a card with an IPv4 and an IPv6 stanza moves both to br0, takes no address itself, and an unconfirmed change brings the file back byte for byte",
+		async () => {
+			const plain = withInet6();
+			const before = sh(`cat ${INTERFACES}`);
+			let job: ReturnType<typeof installNetBackground> | undefined;
+			let passed = false;
+			try {
+				expect(v6addrs(NIC, "link")).not.toBe("");
+				expect(addrgenmodeOf(NIC)).toBe("eui64");
+				job = installNetBackground("--nic", NIC, "--confirm-seconds", "60");
+				await bridgeIsUp(job);
+				const now = sh(`cat ${INTERFACES}`);
+				expect(now).toContain("iface br0 inet6 auto\n");
+				expect(now).toContain(`iface ${NIC} inet manual\n`);
+				expect(now).not.toMatch(new RegExp(`^iface ${NIC} inet6`, "m"));
+				// The card is a port of br0 and has no address at all, neither IPv4 nor IPv6; br0 has both kinds.
+				expect(sh(`readlink /sys/class/net/${NIC}/master`).trim()).toMatch(
+					/br0$/,
+				);
+				expect(run(["ip", "-o", "addr", "show", "dev", NIC]).out.trim()).toBe(
+					"",
+				);
+				expect(addrgenmodeOf(NIC)).toBe("none");
+				expect(addrOf("br0")).toContain("192.0.2.10/24");
+				expect(v6addrs("br0", "link")).toContain("fe80::");
+				// ifupdown's inet6 auto on br0: it accepts router advertisements (also with forwarding on) and autoconfigures.
+				expect(sysctlOf("br0/accept_ra")).toBe("2");
+				expect(sysctlOf("br0/autoconf")).toBe("1");
+				// This LAN has no IPv6 router: `ifup br0` (its own unit) must still have ended quickly, not after a wait for an
+				// address that never comes.
+				const ifupUs = (property: string) =>
+					Number(
+						sh(
+							`systemctl show neo-net-ifup.service -p ${property} --value`,
+						).trim(),
+					);
+				const ifupSeconds =
+					(ifupUs("ExecMainExitTimestampMonotonic") -
+						ifupUs("ExecMainStartTimestampMonotonic")) /
+					1e6;
+				expect(ifupSeconds).toBeGreaterThanOrEqual(0);
+				expect(ifupSeconds).toBeLessThan(20);
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.err).toMatch(/rolled back/);
+				// Back byte for byte, and in the backup too.
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				const backup = sh("ls /var/lib/neo-net")
+					.trim()
+					.split("\n")
+					.filter((n) => n.startsWith("backup-"))
+					.pop();
+				expect(sh(`cat /var/lib/neo-net/${backup}/interfaces`)).toBe(before);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				// The card has its IPv6 again (a link-local address at least), and no leftover of the bridge.
+				expect(addrgenmodeOf(NIC)).toBe("eui64");
+				expect(v6addrs(NIC, "link")).not.toBe("");
+				passed = true;
+			} finally {
+				if (!passed && job) await settleIfupdown(job, before);
+				sh(`ifdown ${NIC} || true`);
+				writeRemote(INTERFACES, plain);
+				sh(`ifup ${NIC}`);
+			}
+		},
+		40 * 60_000,
+	);
+
 	it(
 		"a re-run while a change waits for confirmation does not finish; a confirmed change keeps br0",
 		async () => {
 			const mac = sh(`cat /sys/class/net/${NIC}/address`).trim();
+			// The card has its IPv6 stanza here too: what verify.sh and the installer's own checks see is the bridge that
+			// Debian's default file leads to.
+			withInet6();
 			const before = sh(`cat ${INTERFACES}`);
 			// The window must outlast the full verify.sh below (about a minute and a half on a 4-core runner, 90 s here
 			// was over before the confirmation and the change was rolled back); the test confirms, so it never runs out.
@@ -584,6 +693,13 @@ describe.skipIf(skipRealHost)("network stage", () => {
 					"NEO_BRIDGE=br0",
 				);
 				expect(r.out).toMatch(/PASS {2}br0 has the MAC of its single port/);
+				// The card had an inet6 stanza: br0 has the IPv6 side, the card (a port) has no address of its own.
+				expect(sh(`cat ${INTERFACES}`)).toContain("iface br0 inet6 auto\n");
+				expect(run(["ip", "-o", "addr", "show", "dev", NIC]).out.trim()).toBe(
+					"",
+				);
+				expect(v6addrs("br0", "link")).toContain("fe80::");
+				expect(addrgenmodeOf(NIC)).toBe("none");
 				passed = true;
 			} finally {
 				if (!passed) await settleIfupdown(job, before);
