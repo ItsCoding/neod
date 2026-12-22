@@ -502,22 +502,15 @@
 		{
 			"idx": 71,
 			"version": "6",
-			"when": 1793500076000,
-			"tag": "0082_box_machines",
+			"when": 1793500080000,
+			"tag": "0083_box_machines",
 			"breakpoints": true
 		},
 		{
 			"idx": 72,
 			"version": "6",
-			"when": 1793500077000,
-			"tag": "0083_box_leftovers",
-			"breakpoints": true
-		},
-		{
-			"idx": 73,
-			"version": "6",
-			"when": 1793500078000,
-			"tag": "0084_box_leftover_care",
+			"when": 1793500081000,
+			"tag": "0084_box_leftovers",
 			"breakpoints": true
 		}
 	]

@@ -5,7 +5,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migrations 0083 and 0084: what a job left on another box, and what is known of it.
+// Migration 0084: what a job left on another box, and what is known of it. One `CREATE TABLE IF NOT EXISTS`, so running it twice is
+// harmless (nothing of it was released before it was folded into one file).
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = () =>
 	JSON.parse(
@@ -24,22 +25,15 @@ const fresh = () => {
 	return db;
 };
 
-describe("migration 0083_box_leftovers", () => {
-	test("is in the journal after the box machines migration with a later `when`", () => {
+describe("migration 0084_box_leftovers", () => {
+	test("follows the box machines migration in the journal with a `when` greater than every earlier one", () => {
 		const { entries } = journal();
-		const at = entries.findIndex((e) => e.tag === "0083_box_leftovers");
+		const at = entries.findIndex((e) => e.tag === "0084_box_leftovers");
 		expect(at).toBeGreaterThan(0);
-		expect(entries[at - 1]?.tag).toBe("0082_box_machines");
-		expect(entries[at]?.when).toBeGreaterThan(entries[at - 1]?.when ?? 0);
-		expect(entries[at]?.idx).toBe(at);
-	});
-
-	test("0084 follows 0083 in the journal with a later `when`", () => {
-		const { entries } = journal();
-		const at = entries.findIndex((e) => e.tag === "0084_box_leftover_care");
-		expect(at).toBeGreaterThan(0);
-		expect(entries[at - 1]?.tag).toBe("0083_box_leftovers");
-		expect(entries[at]?.when).toBeGreaterThan(entries[at - 1]?.when ?? 0);
+		expect(entries[at - 1]?.tag).toBe("0083_box_machines");
+		const when = entries[at]?.when ?? 0;
+		for (const earlier of entries.slice(0, at))
+			expect(when).toBeGreaterThan(earlier.when);
 		expect(entries[at]?.idx).toBe(at);
 	});
 
@@ -63,11 +57,14 @@ describe("migration 0083_box_leftovers", () => {
 			"created_at",
 			"attempts",
 			"last_error",
-			// 0084
 			"stamp",
-			"ended_at",
 			"held",
 		]);
+		const indexes = db.$client
+			.prepare("select name from pragma_index_list('box_leftover')")
+			.pluck()
+			.all();
+		expect(indexes).toContain("box_leftover_thing");
 		expect(
 			db.$client.prepare("select count(*) from box_leftover").pluck().get(),
 		).toBe(0);
