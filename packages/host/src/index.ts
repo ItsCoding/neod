@@ -96,6 +96,7 @@ export {
 	TERMINAL_KEY_OPTIONS,
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
+export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
 export {
 	assertReadable,
 	HOLDINGS_CONCURRENCY,

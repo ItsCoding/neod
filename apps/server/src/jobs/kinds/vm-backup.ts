@@ -10,7 +10,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { POOL_DIRS } from "@neo/host";
+import { backupVolumeName, POOL_DIRS } from "@neo/host";
 import {
 	type BackupConsistency,
 	BackupId,
@@ -334,6 +334,9 @@ export function createVmBackupJob(
 					const share = 100 / included.length;
 					ctx.progress(from, label);
 					if (running) {
+						// The scratch copy is known by its name before the call that makes it (the job's id and the disk): an answer that is
+						// lost after the box made it still ends with the copy removed, as far as the box can be reached.
+						scratch = { pool, volume: backupVolumeName(ctx.id, disk.target) };
 						const made = await vm.backupDisk(p.machine, disk.target, {
 							id: ctx.id,
 							quiesce: true,
