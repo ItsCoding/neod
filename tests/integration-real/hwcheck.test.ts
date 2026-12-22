@@ -114,27 +114,6 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 		}
 	}
 
-	// A cancel is sent again while the check is still there, as neod does every 10 seconds (CANCEL_RETRY_MS). A single TERM can be
-	// lost: bash 5.2 sometimes fails to run its trap when the signal lands at one unlucky moment (it prints "trap: line 2: unexpected
-	// EOF while looking for matching" and goes on; seen on the script of the earlier commits too, about once in thirty tries).
-	async function cancelUntilEnded(runId: string, ms: number): Promise<Status> {
-		const end = Date.now() + ms;
-		for (;;) {
-			await helper().call("hwcheck.cancel", {});
-			const wait = Date.now() + 10_000;
-			while (Date.now() < wait) {
-				const s = await status();
-				if (s.run === runId && s.state !== "running" && s.state !== "idle")
-					return s;
-				await new Promise((r) => setTimeout(r, 500));
-			}
-			if (Date.now() > end)
-				throw new Error(
-					`the check did not stop: ${JSON.stringify(await status())}`,
-				);
-		}
-	}
-
 	beforeAll(() => {
 		work = mkdtempSync(join(tmpdir(), "neo-hwcheck-test-"));
 		execFileSync("tar", ["-xzf", releaseTarball(), "-C", work]);
@@ -280,7 +259,11 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 				install: false,
 			});
 			await new Promise((r) => setTimeout(r, 3000));
-			const ended = await cancelUntilEnded(RUN_C, 2 * 60_000);
+			// ONE cancel has to be enough, and it has to take effect within seconds (no second try, no half hour of TimeoutStopSec). The
+			// second call is what neod's repeat does while the unit is already stopping: it is harmless (and sends the TERM again).
+			await helper().call("hwcheck.cancel", {});
+			await helper().call("hwcheck.cancel", {});
+			const ended = await waitEnded(RUN_C, 30_000);
 			expect(ended.state).toBe("cancelled");
 			expect(sh(`ls -A ${STATE}/files 2>/dev/null | wc -l`).trim()).toBe("0");
 			expect(
@@ -337,6 +320,13 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 		expect(
 			sh("systemctl show -p KillMode --value neo-hwcheck.service").trim(),
 		).toBe("mixed");
+		// simple, not oneshot: systemd runs ExecStop (which sends the TERM again) for a simple unit only
+		expect(
+			sh("systemctl show -p Type --value neo-hwcheck.service").trim(),
+		).toBe("simple");
+		expect(
+			sh("systemctl show -p ExecStop --value neo-hwcheck.service"),
+		).toContain("run.sh stop");
 		expect(
 			sh(
 				"systemctl show -p TimeoutStartUSec --value neo-hwcheck.service",

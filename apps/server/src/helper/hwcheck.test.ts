@@ -57,6 +57,7 @@ function fakeSystemd() {
 	const active = new Set<string>();
 	let failRestart = false;
 	let failShow = false;
+	let failKill = false;
 	let onStart: (() => void) | undefined;
 	const run: RunChild = async (call: ChildCall) => {
 		expect(call.file).toBe("/usr/bin/systemctl");
@@ -91,6 +92,7 @@ function fakeSystemd() {
 			active.delete(args[args.length - 1] as string);
 			return { code: 0, stdout: "" };
 		}
+		if (args[0] === "kill") return { code: failKill ? 5 : 0, stdout: "" };
 		return { code: 1, stdout: "" };
 	};
 	return {
@@ -100,6 +102,9 @@ function fakeSystemd() {
 		set failRestart(v: boolean) {
 			failRestart = v;
 		},
+		set failKill(v: boolean) {
+			failKill = v;
+		},
 		set failShow(v: boolean) {
 			failShow = v;
 		},
@@ -108,6 +113,7 @@ function fakeSystemd() {
 		},
 		starts: () => calls.filter((c) => c[0] === "restart"),
 		stops: () => calls.filter((c) => c[0] === "stop"),
+		kills: () => calls.filter((c) => c[0] === "kill"),
 	};
 }
 
@@ -445,6 +451,29 @@ describe("hwcheck.cancel", () => {
 		const { sd, ops } = make();
 		expect(await ops["hwcheck.cancel"]({})).toEqual({ ok: true });
 		expect(sd.stops()).toEqual([]);
+		expect(sd.kills()).toEqual([]);
+	});
+
+	test("every cancel sends the TERM itself too, to the script alone: a stop that is under way is not made again by `stop`", async () => {
+		installAll();
+		const { sd, ops } = make();
+		for (let i = 0; i < 3; i++) {
+			sd.active.add(HWCHECK_UNIT);
+			expect(await ops["hwcheck.cancel"]({})).toEqual({ ok: true });
+		}
+		expect(sd.kills()).toEqual([
+			["kill", "--kill-whom=main", "--signal=TERM", "--", HWCHECK_UNIT],
+			["kill", "--kill-whom=main", "--signal=TERM", "--", HWCHECK_UNIT],
+			["kill", "--kill-whom=main", "--signal=TERM", "--", HWCHECK_UNIT],
+		]);
+	});
+
+	test("a TERM that finds no unit any more (it ended in between) is not a failed cancel", async () => {
+		installAll();
+		const { sd, ops } = make();
+		sd.active.add(HWCHECK_UNIT);
+		sd.failKill = true;
+		expect(await ops["hwcheck.cancel"]({})).toEqual({ ok: true });
 	});
 });
 

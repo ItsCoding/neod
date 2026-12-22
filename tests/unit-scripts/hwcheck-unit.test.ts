@@ -23,12 +23,12 @@ describe("neo-hwcheck.service", () => {
 		expect(HWCHECK_UNIT).toBe("neo-hwcheck.service");
 	});
 
-	test("oneshot, no [Install] (nothing starts it at boot), no variable or shell in a command", () => {
-		expect(unit).toMatch(/^Type=oneshot$/m);
+	test("no [Install] (nothing starts it at boot), no variable or shell in a command", () => {
 		expect(unit).not.toMatch(/^\[Install\]/m);
 		const execs = lines.filter((l) => l.startsWith("Exec"));
 		expect(execs).toEqual([
 			"ExecStart=/usr/share/neo/hwcheck/run.sh run",
+			"ExecStop=/usr/share/neo/hwcheck/run.sh stop",
 			"ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup",
 		]);
 		for (const line of lines.filter((l) => !l.startsWith("Description")))
@@ -53,6 +53,14 @@ describe("neo-hwcheck.service", () => {
 		expect(
 			Number(/^TimeoutStopSec=(\d+)$/m.exec(unit)?.[1]),
 		).toBeGreaterThanOrEqual(1200);
+	});
+
+	test("a stop sends the TERM again (ExecStop): simple, not oneshot, because systemd does not run ExecStop of a oneshot unit that is still starting", () => {
+		expect(unit).toMatch(/^Type=simple$/m);
+		expect(unit).not.toMatch(/^Type=oneshot$/m);
+		expect(unit).toMatch(
+			/^ExecStop=\/usr\/share\/neo\/hwcheck\/run\.sh stop$/m,
+		);
 	});
 
 	test("has no start timeout: a full test of a big disk takes more than twelve hours", () => {

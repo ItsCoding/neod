@@ -702,6 +702,88 @@ describe("cancel, crash and the next start", () => {
 		expect(existsSync(join(state, "files"))).toBe(false);
 	});
 
+	test("the shell that gets the TERM only waits: its one child is the worker, and no tool or command runs in it", async () => {
+		writeFileSync(join(dir, "mode.memtester"), "hang");
+		request({ parts: "disk,memory" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "memtester.args")), 60_000);
+		const pid = child.pid as number;
+		// bash lost a TERM now and then while the shell that held the trap was busy: that shell must stay free of work
+		for (let i = 0; i < 5; i++) {
+			const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid=,command="], {
+				encoding: "utf8",
+			}).stdout;
+			const kids = ps
+				.split("\n")
+				.map((l) => l.trim().split(/\s+/))
+				.filter((f) => Number(f[1]) === pid);
+			expect(kids).toHaveLength(1);
+			expect(kids[0]?.slice(2).join(" ")).toMatch(/run\.sh work$/);
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		process.kill(pid, "SIGTERM");
+		expect(await exited).toBe(143);
+		expect(status().state).toBe("cancelled");
+		expect(existsSync(join(state, "files"))).toBe(false);
+	});
+
+	test("the worker has no trap for TERM: it ends at once when it is signalled alone", async () => {
+		writeFileSync(join(dir, "mode.memtester"), "hang");
+		request({ parts: "memory" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "memtester.args")), 60_000);
+		const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid=,command="], {
+			encoding: "utf8",
+		}).stdout;
+		const worker = ps
+			.split("\n")
+			.map((l) => l.trim().split(/\s+/))
+			.find((f) => Number(f[1]) === child.pid);
+		process.kill(Number(worker?.[0]), "SIGTERM");
+		// the signal shell sees how the worker ended and finishes the cancel
+		expect(await exited).toBe(143);
+		expect(status().state).toBe("cancelled");
+		expect(report()).toContain("@@ end cancelled");
+	});
+
+	test("`stop` (ExecStop) sends the TERM again until the script is gone: a TERM that is lost does not leave it running", async () => {
+		// a stand-in for the script that loses its first two TERMs
+		const lost = join(dir, "lost.sh");
+		writeFileSync(
+			lost,
+			`#!/bin/bash\nn=0\ntrap 'n=$((n+1)); [ $n -ge 3 ] && exit 0' TERM\n: >"${dir}/lost.up"\nwhile :; do sleep 0.2; done\n`,
+		);
+		const victim = spawn("bash", [lost], { detached: true, stdio: "ignore" });
+		children.push(victim);
+		const gone = new Promise<number | null>((resolve) =>
+			victim.on("exit", (code) => resolve(code)),
+		);
+		await until(() => existsSync(join(dir, "lost.up")));
+		// asynchronous: this process has to reap the victim, or `kill -0` in the script sees a zombie for ever
+		const stop = spawn("bash", [script, "stop"], {
+			env: { ...env(), MAINPID: String(victim.pid) },
+			detached: true,
+			stdio: "ignore",
+		});
+		children.push(stop);
+		const stopped = new Promise<number | null>((resolve) =>
+			stop.on("exit", (code) => resolve(code)),
+		);
+		expect(await gone).toBe(0);
+		expect(await stopped).toBe(0);
+	}, 60_000);
+
+	test("`stop` without a main pid does nothing (and never signals a pid that is not a number)", () => {
+		for (const mainpid of [undefined, "", "0", "1", "-1", "1 2", "abc"]) {
+			const r = spawnSync("bash", [script, "stop"], {
+				encoding: "utf8",
+				env: mainpid === undefined ? env() : { ...env(), MAINPID: mainpid },
+				timeout: 10_000,
+			});
+			expect(r.status).toBe(0);
+		}
+	});
+
 	test("a TERM during the disk part removes the half-written test files", async () => {
 		// a slow fio holds the run inside the disk part while the files exist
 		tool(
@@ -1356,6 +1438,48 @@ exit 0`,
 		expect(await exited).toBe(143);
 		expect(existsSync(join(dir, "apt.finished"))).toBe(true);
 		expect(existsSync(join(dir, "memtester.args"))).toBe(false);
+	}, 60_000);
+
+	test("the TERM that ExecStop sends again and again during the installation changes nothing: apt ends, then the check stops", async () => {
+		conf({ MISSING: "memtester" });
+		tool(
+			"apt-get",
+			`echo "$@" >>"${dir}/apt.args"
+case "$*" in *install*) sleep 3; : >"${state}/installed"; : >"${dir}/apt.finished" ;; esac
+exit 0`,
+		);
+		request({ parts: "memory", install: "1" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "apt.args")));
+		for (let i = 0; i < 4; i++) {
+			process.kill(child.pid as number, "SIGTERM");
+			await new Promise((r) => setTimeout(r, 400));
+		}
+		expect(await exited).toBe(143);
+		expect(existsSync(join(dir, "apt.finished"))).toBe(true);
+		expect(kvOf(report(), "apt_exit")).toBe("0");
+		expect(kvOf(report(), "cancelled_after_install")).toBe("1");
+		expect(existsSync(join(dir, "memtester.args"))).toBe(false);
+		expect(existsSync(join(state, "cancel"))).toBe(false);
+		expect(status().state).toBe("cancelled");
+	}, 60_000);
+
+	test("a TERM that comes after the installation ended is not lost either: the check does not go on to test", async () => {
+		conf({ MISSING: "memtester" });
+		// apt ends at once; the check then runs a memtester that hangs, and the TERM comes there
+		writeFileSync(join(dir, "mode.memtester"), "hang");
+		tool(
+			"apt-get",
+			`case "$*" in *install*) : >"${state}/installed" ;; esac
+exit 0`,
+		);
+		request({ parts: "memory", install: "1" });
+		const { child, exited } = runDetached();
+		await until(() => existsSync(join(dir, "memtester.args")), 60_000);
+		process.kill(child.pid as number, "SIGTERM");
+		expect(await exited).toBe(143);
+		expect(status().state).toBe("cancelled");
+		expect(kvOf(report(), "cancelled_after_install")).toBeUndefined();
 	}, 60_000);
 });
 

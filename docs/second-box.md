@@ -194,7 +194,9 @@ as one fixed job with a fixed script: no word of what you click is ever put into
 - **Network.** 10 seconds in each direction between the first box and the box, only when there are two. It is measured through
   the ssh connection of the panel and is labelled so; it can be lower than the network itself could carry.
 - **Cancel** stops the check and removes the test files. While the packages are being installed it waits until `apt` and
-  `dpkg` are done (stopping them in the middle would break the box's package system), then stops.
+  `dpkg` are done (stopping them in the middle would break the box's package system), then stops. A Cancel takes effect
+  within seconds: the signal is not left to one try (the unit sends it again every 2 seconds until the check is gone, and so
+  does every repeat of the panel's cancel), and the shell that receives it does nothing else than wait for the check.
 - **If the panel restarts** the check goes on in its job and is picked up again. A check whose start the panel could not
   confirm (the call timed out, but the box may still start it, also on a box that shows the previous check) is followed until
   the box starts it or two and a half minutes have passed, and can be cancelled. If the box restarts, the check ends as

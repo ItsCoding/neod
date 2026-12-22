@@ -1,7 +1,8 @@
 #!/bin/bash
 # neo-hwcheck: the fixed script of the hardware check (second box, phase 2, milestone 4). Installed by stage 78 as
 # /usr/share/neo/hwcheck/run.sh (root, 0755) and run as root by the fixed unit neo-hwcheck.service:
-#   ExecStart=/usr/share/neo/hwcheck/run.sh run        the check (or a SMART reading)
+#   ExecStart=/usr/share/neo/hwcheck/run.sh run        the check (or a SMART reading); it starts "run.sh work" and only waits for it
+#   ExecStop=/usr/share/neo/hwcheck/run.sh stop        sends the TERM of a cancel again every 2 s until the check is gone
 #   ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup  removes the test files after any end: done, cancelled, crashed, killed
 # and by neo-hwcheck-boot.service at every boot:
 #   ExecStart=/usr/share/neo/hwcheck/run.sh boot-cleanup  the same after a power cut or a panic, when ExecStopPost never ran
@@ -227,13 +228,36 @@ end_run() { # <state> <message>
 	write_status
 }
 
+# The shell that gets the TERM of a cancel (the one systemd signals) does NOTHING but wait for the worker: no command substitution,
+# no redirection to a file but one, no trap that is set again. bash lost a TERM now and then when a trap ran or was changed in a
+# shell that was busy (it printed "trap: line 2: unexpected EOF" and went on), and then a cancel took half an hour (until
+# TimeoutStopSec). The work runs in a child shell (`run.sh work`) that has NO trap for TERM at all: the default action ends it at
+# once. The only exception is an installation of packages (see install_packages): there the child ignores TERM, the signal shell
+# has written $STATE/cancel before it sends it, and the child looks for that file when apt is over.
+WORKER=""
+CANCELLED=0
 # shellcheck disable=SC2329  # runs from the trap
-on_term() {
+cancel_request() {
+	CANCELLED=1
+	: >"$STATE/cancel"
+	[ -z "$WORKER" ] || kill -TERM "$WORKER" 2>/dev/null
+}
+
+# After the worker ended because of a TERM: the tools it started, the test files, the status and the report.
+finish_cancel() {
 	trap '' TERM INT HUP
 	# the whole process group of the unit: the tool that runs, the pipes, the sampler
 	kill -TERM 0 2>/dev/null
 	sleep 1
 	clean_files
+	rm -f "$STATE/cancel"
+	if read_request; then
+		if [ "$REQ_mode" = smart ]; then OUT="$SMARTTXT"; else OUT="$REPORT"; fi
+	fi
+	ST_started=$(sed -n 's/^started=//p' "$STATUS" 2>/dev/null | head -n 1)
+	isnum "${ST_started:-x}" || ST_started=0
+	ST_percent=$(sed -n 's/^percent=//p' "$STATUS" 2>/dev/null | head -n 1)
+	isnum "${ST_percent:-x}" || ST_percent=0
 	ST_part=""
 	end_run cancelled "Cancelled"
 	say "@@ end cancelled"
@@ -332,11 +356,11 @@ install_packages() {
 	say "@@ section install"
 	say "@@ kv packages=$need"
 	# A cancel (TERM) while the packages go in must not cut apt or dpkg in half: that leaves the package system broken ("dpkg was
-	# interrupted") and the box's own security updates fail. The unit's KillMode=mixed sends the TERM to this script only; here it
-	# is noted, and the script stops after the installation is over. apt runs with TERM, INT and HUP ignored (an ignored signal
-	# stays ignored in the programs it starts), so a signal to the whole group does not reach it either.
-	TERM_PENDING=0
-	trap 'TERM_PENDING=1' TERM INT HUP
+	# interrupted") and the box's own security updates fail. The unit's KillMode=mixed sends the TERM to the signal shell only, which
+	# writes $STATE/cancel and passes the TERM on to this worker. Here TERM, INT and HUP are IGNORED (not trapped: an ignored signal
+	# needs no handler and stays ignored in the programs this starts, apt and dpkg), and the worker looks at $STATE/cancel when the
+	# installation is over: it ends itself then, with the default action of TERM, and the signal shell finishes the cancel.
+	trap '' TERM INT HUP
 	local smartd_before=0
 	case " $need " in *" smartmontools "*) smartd_unit_known && smartd_before=1 ;; esac
 	# the names come from the fixed list above, never from the request
@@ -380,10 +404,13 @@ install_packages() {
 			;;
 		esac
 	fi
-	trap on_term TERM INT HUP
-	if [ "$TERM_PENDING" = 1 ]; then
+	# the default action again (the order matters: first the signals work again, then the file is read; a TERM that came before
+	# wrote the file first, a TERM that comes after ends the worker)
+	trap - TERM INT HUP
+	if [ -e "$STATE/cancel" ]; then
 		kv cancelled_after_install 1
-		on_term
+		kill -TERM "$$"
+		sleep 5
 	fi
 	return "$rc"
 }
@@ -914,10 +941,52 @@ run_cpu() {
 }
 
 # ---- the run ---------------------------------------------------------------------------------------------------------------
+# `run`: what the unit starts. It only starts the worker and waits for it (see cancel_request); it is the shell that gets the TERM.
 do_run() {
 	umask 077
 	mkdir -p "$STATE" || exit 2
-	trap on_term TERM INT HUP
+	rm -f "$STATE/cancel"
+	trap cancel_request TERM INT HUP
+	"$BASH" "$0" work &
+	WORKER=$!
+	# a TERM that came before the worker existed
+	[ "$CANCELLED" = 0 ] || kill -TERM "$WORKER" 2>/dev/null
+	local rc
+	while :; do
+		wait "$WORKER"
+		rc=$?
+		# a trapped signal ends `wait` early (rc above 128) while the worker is still there: wait again
+		kill -0 "$WORKER" 2>/dev/null || break
+	done
+	# the worker was ended by a TERM (its own exit codes are 0, 2, 3 and 4)
+	[ "$rc" != 143 ] || finish_cancel
+	exit "$rc"
+}
+
+# `stop`: ExecStop of the unit (systemd runs it first on any stop: neod's cancel, `systemctl stop`, a shutdown). systemd sends ONE TERM
+# and never another; a TERM that is lost (or that comes while the shell is not able to take it) must not make the stop take until
+# TimeoutStopSec. So the TERM is sent again every 2 s until the script is gone. A repeated TERM does no harm: the signal shell ignores
+# it once the cancel is under way, and during an installation of packages it is ignored by design. systemd's own TERM follows
+# when this ends, and by then there is nobody to receive it.
+do_stop() {
+	local pid="${MAINPID:-}" n
+	isnum "${pid:-x}" && [ "$pid" -gt 1 ] || exit 0
+	while kill -0 "$pid" 2>/dev/null; do
+		kill -TERM "$pid" 2>/dev/null
+		# up to 2 s for it to end, looking every 0.2 s, so that a stop that works is not slowed down
+		n=0
+		while [ "$n" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+			sleep 0.2
+			n=$((n + 1))
+		done
+	done
+	exit 0
+}
+
+# `work`: the check itself, in a child of the shell above. No trap for TERM here (the default action ends it at once).
+do_work() {
+	umask 077
+	mkdir -p "$STATE" || exit 2
 	if ! read_request; then
 		RUN=""
 		ST_started=$(now)
@@ -979,7 +1048,7 @@ do_cleanup() {
 	umask 077
 	clean_files
 	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" \
-		"$STATE/apt.log" "$STATE/apt.rc"
+		"$STATE/apt.log" "$STATE/apt.rc" "$STATE/cancel"
 	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
 	if [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && grep -q '^state=running$' "$STATUS" 2>/dev/null; then
 		RUN=$(sed -n 's/^run=//p' "$STATUS" | head -n 1)
@@ -1007,10 +1076,12 @@ do_boot_cleanup() {
 
 case "$MODE_ARG" in
 run) do_run ;;
+work) do_work ;;
+stop) do_stop ;;
 cleanup) do_cleanup ;;
 boot-cleanup) do_boot_cleanup ;;
 *)
-	echo "usage: run.sh run|cleanup|boot-cleanup" >&2
+	echo "usage: run.sh run|stop|cleanup|boot-cleanup" >&2
 	exit 2
 	;;
 esac

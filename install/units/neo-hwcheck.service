@@ -17,13 +17,20 @@ After=network-online.target
 # that gets SIGKILL. ExecStopPost removes the test files again after any end, also a crash or a kill; after a power cut,
 # neo-hwcheck-boot.service does it at the next boot.
 #
+# systemd sends ONE TERM and, for a stop that is already under way, nothing more (a second `systemctl stop` is a no-op). So the
+# stop does not rest on that one signal: ExecStop (`run.sh stop`) sends the TERM again every 2 s until the script is gone. That
+# is why this is Type=simple and not oneshot: systemd does not run ExecStop for a oneshot unit that is still starting (checked on
+# the dev target); a simple unit is "running" from the start, and ExecStop runs on every stop, also at shutdown. The same ExecStop
+# time counts against TimeoutStopSec.
+#
 # No start timeout: a full disk test of a big disk takes many hours (about 8 s for each GB, and a 4 TB disk is 9 hours at best).
 # The owner's Cancel ends it.
 
 [Service]
-Type=oneshot
+Type=simple
 Environment=LC_ALL=C LANG=C
 ExecStart=/usr/share/neo/hwcheck/run.sh run
+ExecStop=/usr/share/neo/hwcheck/run.sh stop
 ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup
 KillMode=mixed
 TimeoutStartSec=infinity

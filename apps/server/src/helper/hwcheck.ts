@@ -389,6 +389,16 @@ export function createHwcheckModule(deps: HwcheckDeps): OpsModule & {
 						"UNAVAILABLE",
 						"The hardware check could not be stopped",
 					);
+				// A stop that is already under way is not made again by a second `stop` (systemd says nothing and sends nothing), so a
+				// cancel that is repeated sends the TERM itself. To the script alone, as the stop does (KillMode=mixed); a failure
+				// (the unit ended in between) is no failure of the cancel.
+				await systemctl([
+					"kill",
+					"--kill-whom=main",
+					"--signal=TERM",
+					"--",
+					HWCHECK_UNIT,
+				]);
 				return { ok: true as const };
 			},
 
