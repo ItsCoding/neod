@@ -1,12 +1,12 @@
 # The scenario jobs of the workflow: "group: scenarios". Every scenario starts from the checkpoint base; scenarios of one group run one after the other in one job.
-# Keep a group below about two hours on KVM (the job limit is 150 minutes).
-plain-happy: p1
-enc-happy: e1 e2 e3 e5 e6
+# Keep a group below about two hours on KVM (the job limit is 150 minutes). The workflow runs at most six jobs at a time, in this order: longest first.
 enc-kernel: g13 e8 e9
-enc-power: e10 e11 e13
 enc-header: e12 g8
+enc-power: e10 e11 e13
+enc-happy: e1 e2 e3 e5 e6
 plain-power: p2 p3 p4 p5 p6 p7
-plain-misc: p8 p9 p10 p11 p12 p13 g14
-gates: e7 g6 g9 g10 g3
-enc-ts: e4
 doubts: d9 d11 d10
+gates: e7 g6 g9 g10 g3
+plain-misc: p8 p9 p10 p11 p12 p13 g14
+enc-ts: e4
+plain-happy: p1

@@ -797,6 +797,20 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 		for (const s of groups) expect(sources).toContain(`cmd_${s}()`);
 	});
 
+	test("the workflow runs at most six jobs at a time, a push runs nothing without [proof], and no scenario is in two groups", () => {
+		const wf = readFileSync(
+			join(MOVEQ, "../../../../.github/workflows/preboot-proof.yml"),
+			"utf8",
+		);
+		expect(wf).toContain("max-parallel: 6");
+		expect(wf).toContain("contains(github.event.head_commit.message, '[proof]')");
+		const all = readFileSync(join(CI, "groups.txt"), "utf8")
+			.split("\n")
+			.filter((l) => l && !l.startsWith("#"))
+			.flatMap((l) => l.split(": ")[1].split(" "));
+		expect(new Set(all).size).toBe(all.length);
+	});
+
 	test("scan-results.sh fails on a recovery key, the test password or a private key, and names the file but not the text", () => {
 		const dir = mkdtempSync(join(tmpdir(), "neo-scan-"));
 		dirs.push(dir);

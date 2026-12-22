@@ -8,7 +8,9 @@
 #   scenarios  one job per group of scenarios, each on its own fresh copy of the base. First it copies the move tool of this commit into the base's guest
 #              (`scenarios.sh sync-tool`: the move tool and the scenarios are not part of the key, so a fix of them costs no new base).
 #
-# Triggers: by hand (Actions > Preboot proof > Run workflow) and by a push to a branch named preboot-proof/**, so it can run before this file is on main.
+# Triggers: by hand (Actions > Preboot proof > Run workflow, or gh workflow run: groups = scenarios or groups, reuse_base = a cached base) and by a push to
+# preboot-proof/** whose commit message says [proof]. ci/failed.sh RUN_ID prints the command that runs again only what failed or never ran.
+# At most six scenario jobs run at a time (the runners are shared).
 # No secrets, read-only permissions. Everything the guests use is a test value (a throw-away ssh key for localhost, a made-up disk password); the cache holds
 # them with the images and is no artifact. The artifacts hold logs (the recovery key is redacted), console logs and screenshots only: a step checks that.
 
@@ -44,6 +46,8 @@ env:
 jobs:
   plan:
     name: Plan
+    # a push runs the proof only when its commit message says [proof]: fixes of single cases are collected, then one run (or one run of the failed cases) is started by hand
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[proof]')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -149,6 +153,8 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # the runners are shared with other lanes: at most six guests at a time (the longest groups come first in groups.txt)
+      max-parallel: 6
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
