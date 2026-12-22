@@ -164,6 +164,10 @@ describe("a VM shutdown that times out", () => {
 		const calls = h.calls();
 		expect(calls).toContain("virsh start vm-one");
 		expect(calls).not.toContain("virsh start vm-two");
+		// the one that was still shutting down is named, with what to do when it stops later (review minor 4)
+		expect(r.stderr).toContain("vm-two was still shutting down");
+		expect(r.stderr).toContain("virsh start vm-two");
+		expect(r.stderr).toContain("stops later stays off");
 		expect(calls.some((c) => c.startsWith("systemctl stop"))).toBe(false);
 	});
 });
