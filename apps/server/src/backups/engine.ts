@@ -1,12 +1,14 @@
 import { randomInt } from "node:crypto";
 import { mkdir, statfs, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isCompositeVm, vmOn } from "@neo/host";
 import {
 	type AttentionItem,
 	BackupDefaults,
 	type BackupRunInput,
 	BackupSchedule,
 	type BackupSubject,
+	type BoxId,
 	DEFAULT_BACKUP_FOLDER,
 	isVmDiskPool,
 	type JobView,
@@ -23,6 +25,7 @@ import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
 import { type JobService, newJobId } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
+import { boxNeed } from "../machines/guard.js";
 import type { MachineService } from "../machines/service.js";
 import { onShare } from "../storage/browse.js";
 import type { StorageService } from "../storage/service.js";
@@ -37,8 +40,11 @@ import {
 } from "./destination.js";
 import {
 	addLost,
+	type OldDisk,
 	readLost,
+	readOldDisks,
 	readUnowned,
+	writeOldDisks,
 	writeUnowned,
 } from "./engine-state.js";
 import { backupFirmwareKey, keyFingerprint } from "./key.js";
@@ -101,6 +107,8 @@ export interface BackupDeps {
 	restic?: VmResticPort;
 	/** The state lock is configured on this host: a plain folder is then never written (see `destination`). */
 	stateLocked?: () => boolean;
+	/** The name of a box for the owner's words ("box 2 is away"); the id when it is not known. */
+	boxName?: (box: BoxId) => string | undefined;
 }
 
 /** Exactly what `backupName` of the host package writes: the job id and the guest device of the copied disk. */
@@ -124,6 +132,9 @@ const REPORT_EVERY_MS = 24 * 3_600_000;
 /** A snapshot no backup row owns is left alone this long (a backup that just made it may not have said so yet). */
 const ORPHAN_GRACE_MS = 30 * 60_000;
 
+/** A planned backup of a machine on another box that is older than this when the box is back is a missed one: the next planned time is its turn. */
+const MISSED_AFTER_MS = 24 * 3_600_000;
+
 const GB = 2 ** 30;
 const gb = (bytes: number): string => (bytes / GB).toFixed(1);
 
@@ -134,6 +145,9 @@ const gb = (bytes: number): string => (bytes / GB).toFixed(1);
 export class BackupService {
 	readonly store: BackupStore;
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private unwatch: (() => void) | undefined;
+	/** A sweep that a box coming back started is running (a second `resync` meanwhile does not start another). */
+	private sweeping = false;
 	private readonly unregister: () => void;
 	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
 	private readonly pruning = new Map<string, Promise<unknown>>();
@@ -152,6 +166,11 @@ export class BackupService {
 				? ["a backup is running on it"]
 				: [],
 		);
+	}
+
+	/** The words for a box: its name, or "another box". */
+	boxLabel(box: BoxId): string {
+		return this.deps.boxName?.(box) ?? "another box";
 	}
 
 	private err(what: string) {
@@ -208,10 +227,24 @@ export class BackupService {
 			void this.sweepScratch().catch(this.err("backup scratch sweep failed"));
 		}, SWEEP_MS);
 		this.timer.unref();
+		// A box that was away and is back (the composite says so with a `resync`) is swept for the scratch copies its jobs left.
+		if (isCompositeVm(this.deps.machines.driver))
+			this.unwatch = this.deps.machines.driver.watch((event) => {
+				if (event.type === "resync" && !this.sweeping) {
+					this.sweeping = true;
+					void this.sweepScratch()
+						.catch(this.err("backup scratch sweep failed"))
+						.finally(() => {
+							this.sweeping = false;
+						});
+				}
+			});
 	}
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
+		this.unwatch?.();
+		this.unwatch = undefined;
 		this.unregister();
 	}
 
@@ -257,35 +290,55 @@ export class BackupService {
 	 * are random, a machine name never is one) and is not active: a machine named like `neo-backup-veeamserver1` has a
 	 * base disk and snapshot overlays that match the scratch name, and the machine's current disks are only the overlays.
 	 * Volumes a machine uses are skipped as well. A volume of a job the store has forgotten stays (a leak, not a loss).
+	 * The same is done on every other box that is there (its pool has the scratch copies of the machines on it): a job that lost its
+	 * connection could not remove its copy there, and the box is swept when it is back (`start` watches for that), by the job's id in
+	 * the name. A box that is away is left for later; what is used there is asked of that box's own driver (`volumeHolders`).
 	 */
 	async sweepScratch(): Promise<string[]> {
+		const { driver } = this.deps.machines;
+		const removed = await this.sweepScratchOn("local");
+		if (isCompositeVm(driver))
+			for (const box of driver.boxes())
+				removed.push(...(await this.sweepScratchOn(box)));
+		await this.sweepOldDisks().catch(this.err("old disks could not be swept"));
+		return removed;
+	}
+
+	private async sweepScratchOn(box: BoxId): Promise<string[]> {
 		const owners = new Set(
 			this.deps.jobs.list({ active: true }).map((job) => job.id),
 		);
+		const vm = vmOn(this.deps.machines.driver, box);
 		const used = new Set<string>();
-		try {
-			// Box 1 only: its scratch volumes are in its own pool, and a box that is away must not stop the sweep.
-			for (const machine of (await this.deps.machines.driver.list()).filter(
-				(m) => (m.box ?? "local") === "local",
-			)) {
-				const detail = await this.deps.machines.driver.get(machine.name);
-				for (const disk of detail?.disks ?? [])
-					if (disk.volume) used.add(disk.volume);
+		if (box === "local")
+			try {
+				// A box that is away must not stop the sweep: this server's volumes are looked up by its own machines.
+				for (const machine of (await this.deps.machines.driver.list()).filter(
+					(m) => (m.box ?? "local") === "local",
+				)) {
+					const detail = await this.deps.machines.driver.get(machine.name);
+					for (const disk of detail?.disks ?? [])
+						if (disk.volume) used.add(disk.volume);
+				}
+			} catch (error) {
+				// Without knowing which volumes machines use, nothing is removed.
+				this.err(
+					"the machines' disks could not be listed for the scratch sweep",
+				)(error);
+				return [];
 			}
-		} catch (error) {
-			// Without knowing which volumes machines use, nothing is removed.
-			this.err("the machines' disks could not be listed for the scratch sweep")(
-				error,
-			);
-			return [];
-		}
 		const removed: string[] = [];
 		for (const pool of ["neo-vms"] as const) {
 			let volumes: { name: string }[];
 			try {
-				volumes = await this.deps.machines.driver.volumes(pool);
+				volumes = await vm.volumes(pool);
 			} catch (error) {
-				this.err("scratch volumes could not be listed")(error);
+				// a box that is away is swept when it is back
+				if (
+					box === "local" ||
+					!(error instanceof NeoError && error.code === "UNAVAILABLE")
+				)
+					this.err("scratch volumes could not be listed")(error);
 				continue;
 			}
 			for (const volume of volumes) {
@@ -300,7 +353,13 @@ export class BackupService {
 				)
 					continue;
 				try {
-					await this.deps.machines.driver.deleteVolume(pool, volume.name);
+					// on another box the machines there are asked: a volume one of them holds is not a scratch copy any more
+					if (
+						box !== "local" &&
+						(await vm.volumeHolders(pool, volume.name)).length > 0
+					)
+						continue;
+					await vm.deleteVolume(pool, volume.name);
 					removed.push(volume.name);
 				} catch (error) {
 					this.err("a scratch volume could not be removed")(error);
@@ -396,10 +455,13 @@ export class BackupService {
 				"NOT_FOUND",
 				`The machine ${input.name} does not exist`,
 			);
-		if (detail.box !== "local")
+		const box: BoxId = detail.box ?? "local";
+		const where = box === "local" ? "this server" : this.boxLabel(box);
+		// A machine of a box that is away has only its last known state: nothing can be copied now.
+		if (detail.offline)
 			throw new NeoError(
 				"UNAVAILABLE",
-				`${input.name} is on another box: backups of those machines are not available yet`,
+				`${input.name} is on ${where}, which is away right now; the backup can be made when it is back`,
 			);
 		const settings = this.store.settings(detail.id);
 		// With a ready repository the backup is a snapshot there (the share of the machine's schedule is not used); without one
@@ -440,6 +502,7 @@ export class BackupService {
 				: 0;
 		let stagedWithScratch = false;
 		let machineDir: string | undefined;
+		// A machine of another box is copied in that box's pool (the scratch copy) and staged here: the two never share a file system.
 		if (restic) {
 			// The copy is staged on neo's own disk first (restic reads the staged folder), so that is where the room must be.
 			// Checked before anything is copied, so a refusal leaves no partial copy behind. Without room the backup is refused
@@ -459,6 +522,7 @@ export class BackupService {
 			}
 			// Whether the pool says it shares the disk; when it cannot say (the pool is down), assume it does.
 			stagedWithScratch =
+				box === "local" &&
 				scratch > 0 &&
 				(await machines.guard.samePool?.(staging).catch(() => true)) === true;
 			// On the pool's disk the pool guard also keeps Disk > VM reserve free: counted here too, so that a backup that passes
@@ -537,14 +601,17 @@ export class BackupService {
 					unscratch = await machines.guard.check({
 						bytes: asked,
 						purpose: "disk",
+						...boxNeed(box),
 					});
 				} catch (error) {
 					if (error instanceof NeoError && error.code === "CONFLICT")
 						throw new NeoError(
 							"CONFLICT",
-							stagedWithScratch
-								? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
-								: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
+							box !== "local"
+								? `Not enough room on ${where} for a consistent copy of the largest disk (${gb(scratch)} GiB needed there); free some space on it and try again. ${error.message}`
+								: stagedWithScratch
+									? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
+									: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
 						);
 					throw error;
 				}
@@ -557,6 +624,7 @@ export class BackupService {
 			const job = await jobs.start("vm.backup", {
 				machine: detail.name,
 				uuid: detail.id,
+				...(box === "local" ? {} : { box }),
 				backupId,
 				kind,
 				...(restic
@@ -1290,7 +1358,11 @@ export class BackupService {
 					schedule,
 					updatedAt,
 				} of this.store.enabledSchedules()) {
-					if (!machines.list().some((m) => m.id === uuid)) continue;
+					const machine = machines.list().find((m) => m.id === uuid);
+					if (!machine) continue;
+					// The box of a machine is away: nothing can be copied. That is a missed run, not a failed one (no row, no retry
+					// every 30 s): it is looked at again each time, and runs when the box is back, if that is within the day.
+					if (machine.offline) continue;
 					const planned = lastPlanned(
 						now,
 						schedule.at,
@@ -1298,6 +1370,8 @@ export class BackupService {
 						this.zone(),
 					);
 					if (planned === null) continue;
+					if (machine.box !== "local" && now - planned > MISSED_AFTER_MS)
+						continue;
 					const last = this.store.lastAttempt(uuid);
 					if (last?.state === "running") continue;
 					// A schedule saved after its time of the day waits for the next one; a failed run counts as the run for that time.
@@ -1319,6 +1393,14 @@ export class BackupService {
 				const machine = machines.list().find((m) => m.id === subject.uuid);
 				const settings = this.store.settings(subject.uuid);
 				if (!machine || !settings.schedule) return;
+				// The box went away between "due" and the start: missed, not failed.
+				if (
+					machine.box !== "local" &&
+					error instanceof NeoError &&
+					error.code === "UNAVAILABLE" &&
+					(machine.offline || /is away right now/.test(error.message))
+				)
+					return;
 				// The failure is a row, so the machine's history and Home show it, and the missed time is not retried every 30 s.
 				this.store.insert({
 					id: newJobId(),
@@ -1350,7 +1432,129 @@ export class BackupService {
 	 */
 	attention(): AttentionItem[] {
 		const now = this.deps.clock();
-		return [...this.destinationAttention(now), ...this.unownedAttention()];
+		return [
+			...this.destinationAttention(now),
+			...this.unownedAttention(),
+			...this.oldDiskAttention(),
+		];
+	}
+
+	// ---- old disks a restore had to leave behind (m-M) ----
+
+	/** The disks a restore could not delete, as they are remembered. */
+	oldDisks(): OldDisk[] {
+		return readOldDisks(this.deps.db);
+	}
+
+	/**
+	 * Remembers disks a finished restore left in a pool (its result lists them: another machine or a snapshot still used them), so that
+	 * they are shown until they are gone. `sweepOldDisks` removes them by itself once nothing uses them.
+	 */
+	async recordOldDisks(
+		box: BoxId,
+		machine: { name: string; uuid: string },
+		disks: { pool: string; volume: string; why: string }[],
+	): Promise<void> {
+		if (disks.length === 0) return;
+		const have = readOldDisks(this.deps.db);
+		const vm = vmOn(this.deps.machines.driver, box);
+		for (const disk of disks) {
+			if (
+				have.some(
+					(d) =>
+						d.box === box && d.pool === disk.pool && d.volume === disk.volume,
+				)
+			)
+				continue;
+			const capacityBytes = await vm
+				.volumes(disk.pool as never)
+				.then(
+					(list) =>
+						list.find((v) => v.name === disk.volume)?.capacityBytes ?? null,
+				)
+				.catch(() => null);
+			have.push({
+				box,
+				pool: disk.pool,
+				volume: disk.volume,
+				machine: machine.name,
+				machineUuid: machine.uuid,
+				why: disk.why,
+				since: this.deps.clock(),
+				capacityBytes,
+			});
+		}
+		writeOldDisks(this.deps.db, have, this.deps.clock());
+	}
+
+	/**
+	 * Removes an old disk the owner asked to be removed. Refused while a machine holds it (the machines are named): the owner removes
+	 * that machine or its snapshot first. A disk that is gone already only leaves the list.
+	 */
+	async removeOldDisk(box: BoxId, pool: string, volume: string): Promise<void> {
+		const have = readOldDisks(this.deps.db);
+		const rest = have.filter(
+			(d) => !(d.box === box && d.pool === pool && d.volume === volume),
+		);
+		if (rest.length === have.length)
+			throw new NeoError("NOT_FOUND", "That disk is not on the list");
+		const vm = vmOn(this.deps.machines.driver, box);
+		const exists = (await vm.volumes(pool as never)).some(
+			(v) => v.name === volume,
+		);
+		if (exists) {
+			const holders = await vm.volumeHolders(pool as never, volume);
+			if (holders.length > 0)
+				throw new NeoError(
+					"CONFLICT",
+					`${holders.join(", ")} still uses this disk: remove the machine, or its snapshots, first`,
+				);
+			await vm.deleteVolume(pool as never, volume);
+		}
+		writeOldDisks(this.deps.db, rest, this.deps.clock());
+	}
+
+	/**
+	 * Works the list off: a disk that is gone leaves it, one that nothing holds any more (and still is the size it was) is removed. A box
+	 * that is away is left for later.
+	 */
+	async sweepOldDisks(): Promise<void> {
+		const have = readOldDisks(this.deps.db);
+		if (have.length === 0) return;
+		const keep: OldDisk[] = [];
+		for (const disk of have) {
+			try {
+				const vm = vmOn(this.deps.machines.driver, disk.box as BoxId);
+				const found = (await vm.volumes(disk.pool as never)).find(
+					(v) => v.name === disk.volume,
+				);
+				if (!found) continue;
+				const holders = await vm.volumeHolders(disk.pool as never, disk.volume);
+				const same =
+					disk.capacityBytes === null ||
+					found.capacityBytes === disk.capacityBytes;
+				if (holders.length === 0 && same) {
+					await vm.deleteVolume(disk.pool as never, disk.volume);
+					continue;
+				}
+			} catch (error) {
+				if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
+					this.err("an old disk could not be looked at")(error);
+			}
+			keep.push(disk);
+		}
+		if (keep.length !== have.length)
+			writeOldDisks(this.deps.db, keep, this.deps.clock());
+	}
+
+	private oldDiskAttention(): AttentionItem[] {
+		return this.oldDisks().map((d) => ({
+			id: `old-disk:${d.box}:${d.pool}:${d.volume}`,
+			level: "warn" as const,
+			title: `An old disk of ${d.machine} is still in ${d.box === "local" ? "the pool" : `the pool of ${this.boxLabel(d.box as BoxId)}`}`,
+			detail: `${d.volume} was replaced by a restore but ${d.why}, so it stays and uses space. It is removed by itself as soon as nothing uses it, or you can remove it by hand.`,
+			href: `/backups/item/${machineItemId(d.machineUuid)}`,
+		}));
 	}
 
 	/**

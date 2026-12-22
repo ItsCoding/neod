@@ -46,6 +46,14 @@ import {
 	vmTag,
 } from "../../backups/vm-restic.js";
 import { defineJob, type JobContext } from "../service.js";
+import {
+	type AwayWait,
+	boxesOf,
+	helperOfJob,
+	JobBox,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 
 /** The file a backup's firmware key is handed over in: written by the server into the job's directory, read once, deleted. */
 export const FIRMWARE_KEY_FILE = "firmware.key";
@@ -53,6 +61,11 @@ export const FIRMWARE_KEY_FILE = "firmware.key";
 export const VmBackupParams = z.object({
 	machine: DomainName,
 	uuid: MachineUuid,
+	/**
+	 * The box the machine is on (absent: this server). Its disks are copied there (a running machine through a scratch volume of that
+	 * box, named by this job's id) and streamed here; the firmware state is read from that box's helper.
+	 */
+	box: JobBox,
 	backupId: BackupId,
 	kind: z.enum(["manual", "scheduled"]),
 	/** The machine's folder on the share, made and confined by the server: `/mnt/neo/<mount>/<folder>/<machine dir>`. Absent for a backup into the restic repository. */
@@ -187,6 +200,8 @@ export function createVmBackupJob(
 		freeBytes?: (dir: string) => Promise<number>;
 		/** The restic side (cache folder): only read when a backup goes into the repository. The password is a file of the job. */
 		resticDeps?: () => VmResticJobDeps;
+		/** How long the removal of a scratch copy on another box waits for the box to come back (a seam: tests make it short). */
+		awayWait?: AwayWait;
 	} = {},
 ) {
 	const dirOf = deps.poolDirOf ?? poolDir;
@@ -198,9 +213,11 @@ export function createVmBackupJob(
 		offline: true,
 		stopTimeoutSec: 180,
 		readWritePaths: (p) => (p.machineDir ? [p.machineDir] : []),
+		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmBackupParams>) {
 			const p = ctx.params;
-			const vm = ctx.host.vm;
+			const vm = vmOfJob(ctx.host, p.box);
+			const helper = helperOfJob(ctx.host, p.box);
 			if (!p.restic && !p.machineDir)
 				throw new NeoError("INVALID", "The backup has no folder to go to");
 			// A folder backup is written next to its final name on the share; a restic backup into a staging folder of this job.
@@ -219,6 +236,13 @@ export function createVmBackupJob(
 			let scratch: { pool: PoolName; volume: string } | null = null;
 			// The repository password (a file the server left in the job's folder, read now: a missing one fails before the copy).
 			let sender: ResticSetup | null = null;
+			// The scratch copy of a machine on another box is removed there, also after a connection that broke: the job's connection
+			// reconnects by itself, so the removal waits for the box for a while. What it cannot remove then is found by the job's id
+			// in its name when the box is next there (`BackupService.sweepScratch`).
+			const dropScratch = (pool: PoolName, volume: string): Promise<void> =>
+				p.box
+					? whileAway(() => vm.deleteVolume(pool, volume), deps.awayWait)
+					: vm.deleteVolume(pool, volume);
 			const stopped = async (): Promise<boolean> =>
 				(await vm.get(p.machine))?.state === "stopped";
 			const move = (pool: PoolName, volume: string, file: string) =>
@@ -286,7 +310,7 @@ export function createVmBackupJob(
 				ctx.step(1, "running");
 				let firmware: FirmwareReadResult | null = null;
 				const readFirmware = async () =>
-					ctx.host.helper.call("vm.firmware.read", {
+					helper.call("vm.firmware.read", {
 						name: p.machine,
 						uuid: p.uuid,
 					});
@@ -333,7 +357,7 @@ export function createVmBackupJob(
 						await move(pool, scratch.volume, file);
 						const gone = scratch;
 						scratch = null;
-						await vm.deleteVolume(gone.pool, gone.volume);
+						await dropScratch(gone.pool, gone.volume);
 					} else {
 						if (index === 0 && needFirmware) firmware = await readFirmware();
 						await move(pool, volume, file);
@@ -512,7 +536,7 @@ export function createVmBackupJob(
 			} finally {
 				// Whatever happened: the pool copy goes, and a partial folder does not stay on the share.
 				if (scratch)
-					await vm.deleteVolume(scratch.pool, scratch.volume).catch(() => {});
+					await dropScratch(scratch.pool, scratch.volume).catch(() => {});
 				await rm(partial, { recursive: true, force: true }).catch(() => {});
 				await unlink(join(ctx.dir ?? "", FIRMWARE_KEY_FILE)).catch(() => {});
 			}

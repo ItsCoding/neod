@@ -48,3 +48,31 @@ export function addLost(db: Db, id: string, now: number): void {
 	if (have.includes(id)) return;
 	write(db, LOST_KEY, [...have, id].slice(-LOST_MAX), now);
 }
+
+// ---- the old disks a restore had to leave in a pool (m-M) ----
+//
+// A restore over a machine deletes the disks it replaced. When that is refused (another machine or a snapshot still uses the disk) the
+// disk stays; the job says so in its result and the server writes it here, so that it is shown until it is gone and can be removed.
+
+const OLD_DISKS_KEY = "vm_backup.old_disks";
+
+export const OldDisk = z.object({
+	/** The box whose pool has the disk (`local` for this server). */
+	box: z.string(),
+	pool: z.string(),
+	volume: z.string(),
+	/** The machine that was restored (its name then). */
+	machine: z.string(),
+	machineUuid: z.string(),
+	why: z.string(),
+	since: z.number(),
+	/** The volume's size when it was left: a volume of that name that is another size is not the one that was left. */
+	capacityBytes: z.number().nullable(),
+});
+export type OldDisk = z.infer<typeof OldDisk>;
+
+export const readOldDisks = (db: Db): OldDisk[] =>
+	read(db, OLD_DISKS_KEY, z.array(OldDisk)) ?? [];
+
+export const writeOldDisks = (db: Db, value: OldDisk[], now: number): void =>
+	write(db, OLD_DISKS_KEY, value, now);
