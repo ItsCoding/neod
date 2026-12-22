@@ -114,6 +114,24 @@ describe("copy, plain", () => {
 		);
 	});
 
+	test("the log buffers of tailscaled are not hashed: it runs during the cut-over and writes them (QEMU G3)", () => {
+		m = moveHost();
+		m.put("var/lib/tailscale/tailscaled.log1.txt", "buffer\n");
+		m.put("var/lib/tailscale/tailscaled.log2.txt", "buffer\n");
+		m.put("var/lib/tailscale/tailscaled.state", "state\n");
+		m.prepare("plain");
+		const r = copy();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const manifest = m.file("var/lib/neo-move/manifest.live.tsv");
+		expect(manifest).toContain("V\t/var/lib/tailscale/tailscaled.log2.txt");
+		expect(manifest).not.toContain(
+			"/var/lib/tailscale/tailscaled.log2.txt\t5\t",
+		);
+		// the state of the node is still hashed
+		expect(manifest).toContain("/var/lib/tailscale/tailscaled.state");
+		expect(manifest).not.toContain("V\t/var/lib/tailscale/tailscaled.state");
+	});
+
 	test("neod's own temp folder is not hashed: a scanner downloads there while neod runs and its files vanish (QEMU P1)", () => {
 		m = moveHost();
 		m.put("var/lib/neo/tmp/getter1/archive", "half a download\n");

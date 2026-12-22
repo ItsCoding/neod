@@ -41,7 +41,9 @@ cmd_e7() {
 	local n
 	n="$(g "sudo grep -rl $CANARY /var/lib/neo /home/user /var/lib/libvirt/images 2>/dev/null | wc -l" | tr -d ' ')"
 	[ "${n:-0}" -ge 3 ] && c_pass E7 "through the opened mapping the canary is present ($n files)" || c_fail E7 "the canary is missing in the new system ($n files)"
-	g "sudo docker run --rm --network none -v secretstack_data:/d busybox:1.37 cat /d/canary.txt" | grep -q "$CANARY" && c_pass E7 "the canary of the stack volume is in the new system" || c_fail E7 "the stack volume lost its canary"
+	local vol
+	vol="$(g "sudo docker run --rm --network none -v secretstack_data:/d busybox:1.37 sh -c 'ls -la /d; cat /d/canary.txt' 2>&1; sudo docker volume ls 2>&1 | head -n 8; sudo systemctl is-active docker 2>&1")"
+	if printf '%s' "$vol" | grep -q "$CANARY"; then c_pass E7 "the canary of the stack volume is in the new system"; else c_fail E7 "the stack volume lost its canary: $(printf '%s' "$vol" | head -n 14 | tr '\n' '|' | cut -c1-600)"; fi
 }
 
 # ---- G6: a separate partition at /var/lib/docker is refused ----
