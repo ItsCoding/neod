@@ -58,7 +58,22 @@ beforeEach(() => {
 	fake("ifup", `echo "ifup $*" >>"${log}"\nexit "\${FAKE_IFUP_EXIT:-0}"`);
 	fake("install", `echo "install $*" >>"${log}"`);
 	fake("ip", `echo "ip $*" >>"${log}"`);
-	fake("systemctl", `echo "systemctl $*" >>"${log}"\nexit 0`);
+	// `start NetworkManager.service` brings the fake NetworkManager up (nmcli answers from then on), unless the test says the
+	// start fails (FAKE_NM_START_FAILS) or that nothing answers afterwards (FAKE_NM_START_NO_ANSWER).
+	fake(
+		"systemctl",
+		`echo "systemctl $*" >>"${log}"\n` +
+			`if [ "$*" = "start NetworkManager.service" ]; then\n` +
+			`  [ "\${FAKE_NM_START_FAILS:-}" = 1 ] && exit 1\n` +
+			`  [ "\${FAKE_NM_START_NO_ANSWER:-}" = 1 ] || touch "${work}/nm-started"\n` +
+			`fi\nexit 0`,
+	);
+	// coreutils timeout (a Mac has none): runs the command; FAKE_NM_START_HANGS is a start that runs into the limit.
+	fake(
+		"timeout",
+		`echo "timeout $*" >>"${log}"\n` +
+			`[ "\${FAKE_NM_START_HANGS:-}" = 1 ] && exit 124\nshift\nexec "$@"`,
+	);
 	// The first FAKE_SDRUN_FAILS calls fail; later ones succeed.
 	fake(
 		"systemd-run",
@@ -147,6 +162,21 @@ describe("rollback.sh ifupdown, timer mode", () => {
 		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
 	});
 
+	it("a step that fails halfway (the file install) leaves `rollback-failed` and `pending`", () => {
+		fake("install", `echo "install $*" >>"${log}"\nexit 1`);
+		const r = rollback([backup]);
+		expect(r.status).not.toBe(0);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(true);
+	});
+
+	it("a finished rollback leaves no `rollback-failed`", () => {
+		const r = rollback([backup]);
+		expect(r.status, r.err).toBe(0);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
+	});
+
 	it("a bare ifup that fails too does not stop the rollback from finishing", () => {
 		const r = rollback([backup], {
 			FAKE_SDRUN_FAILS: "2",
@@ -231,6 +261,7 @@ describe("rollback.sh networkmanager", () => {
 		fake(
 			"nmcli",
 			`echo "nmcli $*" >>"${log}"\n` +
+				`if [ -e "${work}/nm-started" ]; then FAKE_NM_DOWN=0; fi\n` +
 				`if [ "\${LC_ALL:-}" = C ]; then run=running; down='not running'; else run='läuft'; down='läuft nicht'; fi\n` +
 				`case "$*" in\n` +
 				`"-t -g RUNNING general") if [ "\${FAKE_NM_DOWN:-}" = 1 ]; then echo "$down"; else echo "$run"; fi ;;\n` +
@@ -291,6 +322,86 @@ describe("rollback.sh networkmanager", () => {
 		expect(existsSync(join(state, "pending"))).toBe(false);
 	});
 
+	it("with NetworkManager not reachable it starts it after the files are restored, so the network is back without a reboot", () => {
+		const r = nmRollback([backup], { FAKE_NM_DOWN: "1" });
+		expect(r.status, r.err).toBe(0);
+		const seq = calls();
+		const deleted = seq.indexOf("ip link delete br0 type bridge");
+		const start = seq.indexOf("systemctl start NetworkManager.service");
+		expect(deleted).toBeGreaterThanOrEqual(0);
+		// br0 is gone from the kernel before NetworkManager starts, so the NIC is free for the old profile
+		expect(start).toBeGreaterThan(deleted);
+		// a start limit from earlier crashes must not stop the start
+		expect(seq.indexOf("systemctl reset-failed NetworkManager.service")).toBe(
+			start - 2,
+		);
+		expect(seq[start - 1]).toBe(
+			"timeout 60 systemctl start NetworkManager.service",
+		);
+		// it says so, then reloads what it started with
+		expect(r.err).toContain("starting it");
+		expect(seq.indexOf("nmcli connection reload")).toBeGreaterThan(start);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+	});
+
+	it("a NetworkManager that is running is not started again, and reloads the files", () => {
+		const r = nmRollback([backup], { FAKE_DELETE_FAILS: "1" });
+		expect(r.status, r.err).toBe(0);
+		expect(calls()).not.toContain("systemctl start NetworkManager.service");
+		expect(calls()).toContain("nmcli connection reload");
+	});
+
+	it("a start that fails (masked, being upgraded, no binary): exit 1, `pending` stays, nothing says rolled back, the state is told", () => {
+		const r = nmRollback([backup], {
+			FAKE_NM_DOWN: "1",
+			FAKE_NM_START_FAILS: "1",
+		});
+		expect(r.status).toBe(1);
+		expect(r.out).not.toContain("rolled back");
+		expect(r.err).toContain("could not be started");
+		expect(r.err).toContain("network is NOT up");
+		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(true);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+		// the files stay restored: the boot unit and the next start of NetworkManager find the old configuration
+		expect(keyfileNames()).toEqual(["old.nmconnection"]);
+	});
+
+	it("a start that hangs into the time limit fails the rollback too", () => {
+		const r = nmRollback([backup], {
+			FAKE_NM_DOWN: "1",
+			FAKE_NM_START_HANGS: "1",
+		});
+		expect(r.status).toBe(1);
+		expect(r.err).toContain("could not be started");
+		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(true);
+	});
+
+	it("a start that returns but NetworkManager never answers fails the rollback, after waiting", () => {
+		const r = nmRollback([backup], {
+			FAKE_NM_DOWN: "1",
+			FAKE_NM_START_NO_ANSWER: "1",
+		});
+		expect(r.status).toBe(1);
+		expect(r.err).toContain("could not be started");
+		expect(callsStarting("sleep 1").length).toBeGreaterThanOrEqual(10);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(true);
+	});
+
+	it("a failed rollback because of the NetworkManager start can be run again and finishes once NetworkManager can start", () => {
+		const first = nmRollback([backup], {
+			FAKE_NM_DOWN: "1",
+			FAKE_NM_START_FAILS: "1",
+		});
+		expect(first.status).toBe(1);
+		const again = nmRollback(["--pending"], { FAKE_NM_DOWN: "1" });
+		expect(again.status, again.err).toBe(0);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
+	});
+
 	it("an old profile that was not autoconnecting before keeps autoconnect=false", () => {
 		writeFileSync(
 			join(backup, "meta"),
@@ -313,6 +424,31 @@ describe("rollback.sh networkmanager", () => {
 		expect(r.out).not.toContain("rolled back");
 		expect(existsSync(join(backup, "rolled-back"))).toBe(false);
 		expect(existsSync(join(state, "pending"))).toBe(true);
+		// what neo-net-confirm looks at: a rollback began and did not finish
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+	});
+
+	it("a failed rollback that is run again and finishes removes `rollback-failed`", () => {
+		fake(
+			"rm",
+			`if [ -e "${work}/rm-broken" ]; then case "$*" in *.nmconnection*) exit 1 ;; esac; fi\nexec /bin/rm "$@"`,
+		);
+		writeFileSync(join(work, "rm-broken"), "");
+		const first = nmRollback([backup], { FAKE_NM_DOWN: "1" });
+		expect(first.status).toBe(1);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(true);
+		rmSync(join(work, "rm-broken"));
+		const again = nmRollback(["--pending"], { FAKE_NM_DOWN: "1" });
+		expect(again.status, again.err).toBe(0);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
+		expect(existsSync(join(state, "pending"))).toBe(false);
+	});
+
+	it("a rollback that finishes leaves no `rollback-failed`", () => {
+		const r = nmRollback([backup]);
+		expect(r.status, r.err).toBe(0);
+		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
 	});
 
 	it("NetworkManager that answers but leaves a profile behind falls back to the files", () => {
@@ -330,6 +466,8 @@ describe("rollback.sh networkmanager", () => {
 		expect(keyfileNames()).toEqual(["old.nmconnection"]);
 		expect(readFileSync(oldFile(), "utf8")).not.toContain("autoconnect=false");
 		expect(calls().some((c) => c.startsWith("nmcli"))).toBe(false);
+		// NetworkManager starts later by itself; starting it here would race the boot order
+		expect(calls().some((c) => c.includes("NetworkManager"))).toBe(false);
 		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
 	});
 });

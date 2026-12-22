@@ -1,13 +1,24 @@
 import { type IncomingHttpHeaders, request } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Demand, SleepRecord, WakePolicy } from "./engine.js";
 import { createWaker, type WakerDeps, type WakeTarget } from "./waker.js";
 
 const closers: (() => void)[] = [];
 afterEach(() => {
 	for (const close of closers.splice(0)) close();
+	vi.useRealTimers();
 });
+
+/**
+ * The rate cap counts per calendar second (Math.floor(Date.now() / 1000)), so a burst that straddles a second boundary is
+ * counted twice. A test that asserts the cap holds the date in the middle of a second (only Date: the timers, the sockets and
+ * the hold delays stay real) and moves it by hand where it wants a new second.
+ */
+const freezeDate = (isoMiddleOfASecond = "2026-01-01T12:00:00.500Z") => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(new Date(isoMiddleOfASecond));
+};
 
 async function setup(
 	policy: WakePolicy = "auto",
@@ -249,22 +260,37 @@ describe("the waker", () => {
 	});
 
 	test("a flood on a sleeping URL is answered by the waker alone: past the rate cap, neod's state machine is not asked", async () => {
+		freezeDate();
 		const { state, ask } = await setup("auto", { maxPerSecond: 5 });
 		state.answer = () => "awake";
 		const answers = await Promise.all(
 			Array.from({ length: 40 }, () => ask("/api")),
 		);
-		expect(state.demands.length).toBeLessThanOrEqual(5);
-		expect(answers.filter(proceed).length).toBe(state.demands.length);
+		// One second, so exactly the cap: 5 asked neod, 35 were answered by the waker alone.
+		expect(state.demands.length).toBe(5);
+		expect(answers.filter(proceed).length).toBe(5);
 		const refused = answers.filter((a) => !proceed(a));
-		expect(refused.length).toBeGreaterThanOrEqual(35);
+		expect(refused.length).toBe(35);
 		for (const answer of refused) {
 			expect(answer.status).toBe(503);
 			expect(answer.headers["retry-after"]).toBeDefined();
 		}
 	});
 
+	test("the cap is per calendar second: the next second starts a new count", async () => {
+		freezeDate();
+		const { state, ask } = await setup("auto", { maxPerSecond: 5 });
+		state.answer = () => "awake";
+		const burst = () =>
+			Promise.all(Array.from({ length: 12 }, () => ask("/api")));
+		expect((await burst()).filter(proceed).length).toBe(5);
+		vi.setSystemTime(new Date("2026-01-01T12:00:01.500Z"));
+		expect((await burst()).filter(proceed).length).toBe(5);
+		expect(state.demands.length).toBe(10);
+	});
+
 	test("a flood from the public does not refuse the owner's LAN requests to the same stack", async () => {
+		freezeDate();
 		const { state, ask } = await setup("auto", { maxPerSecond: 5 });
 		state.answer = () => "awake";
 		const flood = await Promise.all(
@@ -272,7 +298,8 @@ describe("the waker", () => {
 				ask("/api", { "x-neo-wake-tier": "public" }),
 			),
 		);
-		expect(flood.filter((a) => !proceed(a)).length).toBeGreaterThan(20);
+		// The cap is 5 for the public tier in this second: 25 refused, and the LAN tier has its own count.
+		expect(flood.filter((a) => !proceed(a)).length).toBe(25);
 		for (let i = 0; i < 3; i++) expect(proceed(await ask("/api"))).toBe(true);
 	});
 

@@ -237,7 +237,9 @@ else
 		# boot unit and the next install.sh run try again.
 		net_why=
 		if [ -e "$net_backup/apply-failed" ]; then net_why="$(tr '\n' ' ' <"$net_backup/apply-failed" 2>/dev/null || true)"; fi
-		die "the network change was not confirmed${net_why:+ (applying br0 failed: $net_why)} and the old network configuration could not be restored yet. It is restored at the next boot, or when install.sh runs again; see: journalctl -u neo-net-rollback -u neo-net-rollback-budget -u neo-net-apply"
+		net_half=
+		if [ -e "$net_backup/rollback-failed" ]; then net_half=" (a rollback began and has not finished: the network configuration may be half restored, and neo-net-confirm refuses the change)"; fi
+		die "the network change was not confirmed${net_why:+ (applying br0 failed: $net_why)} and the old network configuration could not be restored yet${net_half}. It is restored at the next boot, or when install.sh runs again; see: journalctl -u neo-net-rollback -u neo-net-rollback-budget -u neo-net-apply"
 	fi
 	if [ -e "$net_backup/apply-failed" ]; then
 		net_why="$(tr '\n' ' ' <"$net_backup/apply-failed" 2>/dev/null || true)"
