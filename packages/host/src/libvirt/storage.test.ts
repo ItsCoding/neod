@@ -819,7 +819,7 @@ describe("readVolume and writeVolume", () => {
 		expect(read.bytes).toBe(5);
 		expect((await collect(read.stream)).toString()).toBe("hello");
 		expect(calls[0]?.args.join(" ")).toContain(
-			"vol-download --pool neo-vms --vol a.img --file /dev/stdout",
+			"vol-download --pool neo-vms --vol a.img --file /dev/fd/3",
 		);
 	});
 

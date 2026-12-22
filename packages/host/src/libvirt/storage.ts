@@ -485,13 +485,15 @@ export function createStorage(
 			opts?.signal?.throwIfAborted();
 			const bytes = await volumeFileBytes(p, volume);
 			opts?.signal?.throwIfAborted();
-			// `/dev/stdout` of a child is a socket for Node, and virsh cannot open that: a real pipe (`cat`) stands between them.
+			// `/dev/stdout` of a child is a socket for Node, and virsh cannot open that: a real pipe (`cat`) stands between them. virsh also
+			// prints a newline of its own on its standard output when it was told `/dev/stdout`, so the data goes to file descriptor 3, which is
+			// that pipe, and virsh's own output goes nowhere.
 			// pipefail makes a failed virsh the exit status of the whole pipeline.
 			const child = spawn(
 				"bash",
 				[
 					"-c",
-					'set -o pipefail; "$@" | cat',
+					'set -o pipefail; "$@" 3>&1 >/dev/null | cat',
 					"bash",
 					"virsh",
 					"-c",
@@ -502,7 +504,7 @@ export function createStorage(
 					"--vol",
 					volume,
 					"--file",
-					"/dev/stdout",
+					"/dev/fd/3",
 				],
 				{ stderr: true },
 			);
