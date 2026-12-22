@@ -1168,7 +1168,31 @@ exit 0`,
 });
 
 describe("a wrong read is read again before a disk is called wrong", () => {
-	test("a direct read that is wrong once and right the second time is an error of the test, not a bad disk", () => {
+	test("the second read of a wrong file shows progress: a slow second read is not a frozen status", async () => {
+		tool(
+			"dd",
+			`case "$*" in
+*if=*/files/f1\\ *)
+	n=$(cat "${dir}/f1.reads" 2>/dev/null || echo 0)
+	echo $((n + 1)) >"${dir}/f1.reads"
+	if [ "$n" -eq 0 ]; then exec /bin/dd if=/dev/zero bs=1048576 count=1 status=none; fi
+	: >"${dir}/second.read"
+	while [ ! -e "${dir}/release" ]; do sleep 0.1; done ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		const { exited } = runDetached();
+		await until(() => existsSync(join(dir, "second.read")), 60_000);
+		// the first read and the second read are both over before the file counts: the message has to say that it is read again
+		expect(status().message).toMatch(
+			/^Reading the test files back: file 1 again/,
+		);
+		writeFileSync(join(dir, "release"), "");
+		await exited;
+	}, 90_000);
+
+	test("a direct read that is wrong once and right the second time is told as such (counted, not an error of the test, not a bad disk)", () => {
 		tool(
 			"dd",
 			`case "$*" in
@@ -1184,11 +1208,11 @@ exec /bin/dd "$@"`,
 		const text = report();
 		expect(kvOf(text, "disk_direct")).toBe("1");
 		expect(text).not.toContain("result=bad");
-		expect(kvOf(text, "disk_readback")).toBe("error");
-		expect(kvOf(text, "disk_read_error")).toContain("wrong once");
+		expect(kvOf(text, "disk_readback")).toBe("unstable");
+		expect(kvOf(text, "disk_read_error")).toBeUndefined();
 		expect(kvOf(text, "disk_rereads")).toBe("1");
 		expect(kvOf(text, "disk_reread_ok")).toBe("1");
-		expect(text).toMatch(/^@@ kv file=1 mib=1 result=error$/m);
+		expect(text).toMatch(/^@@ kv file=1 mib=1 result=reread$/m);
 		expect(kvOf(text, "disk_bad_kind")).toBeUndefined();
 	});
 

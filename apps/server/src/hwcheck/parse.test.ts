@@ -79,7 +79,9 @@ function diskReport(o: {
 	planned?: number;
 	written?: number;
 	verified?: number;
-	readback?: "ok" | "bad" | "none" | "missing" | "error";
+	readback?: "ok" | "bad" | "none" | "missing" | "error" | "unstable";
+	/** How many files were wrong once and right on the second read (`disk_reread_ok`). */
+	rereadOk?: number;
 	/** What kind of wrong the first bad file was (the script's `disk_bad_kind`). */
 	badKind?: "mismatch" | "short" | "io_error";
 	/** dd's words when the write failed, and when a read failed. */
@@ -121,6 +123,7 @@ function diskReport(o: {
 					...(o.readback === "missing"
 						? []
 						: [`@@ kv disk_readback=${o.readback ?? "ok"}`]),
+					...(o.rereadOk ? [`@@ kv disk_reread_ok=${o.rereadOk}`] : []),
 					...(o.readback === "bad"
 						? [
 								`@@ kv disk_bad_at=${o.badAt ?? 0}`,
@@ -1139,6 +1142,31 @@ describe("disk: what a failed write or read says", () => {
 		expect(r?.skipReason).toBe("read_error");
 		expect(r?.problem?.kind).toBe("read_error");
 		expect(r?.summary).toContain("Invalid argument");
+	});
+
+	test("reads that were wrong once and right the second time: a warning with their number, not 'did not run'", () => {
+		const r = disk({ readback: "unstable", rereadOk: 3, verified: 7168 });
+		expect(r?.verdict).toBe("warning");
+		expect(r?.readBack).toBe("unstable");
+		expect(r?.rereadOk).toBe(3);
+		expect(r?.skipReason).toBeNull();
+		expect(r?.problem).toBeNull();
+		expect(r?.summary).toContain("Not proven bad, but worth watching");
+		expect(r?.summary).toContain("3 test files");
+		expect(r?.summary).not.toContain("did not run");
+		expect(HwResult.safeParse({ disk: r }).success).toBe(true);
+	});
+
+	test("one such read is told in the singular, and it is never 'good' or 'bad'", () => {
+		const r = disk({ readback: "unstable", rereadOk: 1 });
+		expect(r?.summary).toContain("1 test file came back wrong");
+		expect(r?.verdict).not.toBe("good");
+		expect(r?.verdict).not.toBe("bad");
+	});
+
+	test("a wrong read that is bad again stays bad, whatever else was read twice", () => {
+		const r = disk({ readback: "bad", badKind: "mismatch", rereadOk: 2 });
+		expect(r?.verdict).toBe("bad");
 	});
 
 	test("the verdicts stay inside the schema", () => {

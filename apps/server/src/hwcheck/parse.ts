@@ -497,6 +497,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	const freeBefore = kv.disk_free_mib
 		? (num(kv.disk_free_mib) ?? 0) * MiB
 		: null;
+	const rereadOk = num(kv.disk_reread_ok) ?? 0;
 	const stopped = kv.disk_stopped ?? "none";
 	const skipped = kv.disk_test !== undefined || plannedBytes === 0;
 	// "good" needs complete evidence, "bad" needs the hardware itself shown wrong (a block that came back wrong or missing, a drive
@@ -514,6 +515,8 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		readBack = "bad";
 	} else if (kv.disk_readback === "ok" && verifiedBytes > 0) {
 		readBack = cacheVerified ? "ok" : "unverified";
+	} else if (kv.disk_readback === "unstable" && rereadOk > 0) {
+		readBack = "unstable";
 	} else {
 		readBack = "skipped";
 		if (kv.disk_readback === "error") skipReason = "read_error";
@@ -569,6 +572,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	if (driveVerdict !== "unknown") verdicts.push(driveVerdict);
 	if (unreadable) verdicts.push("unknown");
 	if (ioError || readBack === "bad") verdicts.push("bad");
+	else if (readBack === "unstable") verdicts.push("warning");
 	else if (readBack === "ok" && !incomplete) verdicts.push("good");
 	else verdicts.push("unknown"); // skipped, unverified, stopped early, not written whole
 	const verdict = hwStrictWorst(verdicts);
@@ -590,6 +594,8 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		summary = `${sick.model ?? sick.device}: ${sick.note || "SMART reports a problem."}`;
 	} else if (problem?.kind === "write_error") {
 		summary = `The write test stopped with an error that is not the disk filling up${problem.text ? ` (${problem.text})` : ""}, so it is not complete and nothing is known about whether the disk holds what it claims.${verifiedBytes > 0 ? ` What was written before it (${gib(verifiedBytes)}) read back right.` : ""}`;
+	} else if (readBack === "unstable") {
+		summary = `Not proven bad, but worth watching: ${rereadOk === 1 ? "1 test file" : `${rereadOk} test files`} came back wrong at first and right when read again. The others read back right. Run the check again, and look at the cable and the SMART values of the drive.`;
 	} else if (readBack === "skipped") {
 		const why =
 			skipReason === "no_openssl"
@@ -638,6 +644,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		writtenBytes,
 		verifiedBytes,
 		readBack,
+		rereadOk,
 		skipReason,
 		problem,
 		badAtBytes: badAt,

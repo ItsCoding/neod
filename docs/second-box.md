@@ -149,7 +149,7 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   | Part | Good | Bad | Warning | Unknown |
   | --- | --- | --- | --- | --- |
   | Memory | `memtester` ran to its end with exit 0 | memtester printed a failure or ended with its own fault code (2 to 7) | none | not enough free memory, cancelled, killed or crashed (a signal is not a fault of the memory), could not start |
-  | Disk | SMART is fine (or the drive has none), every test file was written whole, synced and read back right from the disk, and the test was not cut short | a block that came back wrong or missing, an input/output error of the drive while writing or reading | SMART shows a problem that is not a failure | no room, no `openssl`, nothing written, cancelled, the disk filled up or the free space shrank so the test is not complete, the files may have come from the cache, a write or read that failed for another reason (the tool's words are shown), SMART could not be read |
+  | Disk | SMART is fine (or the drive has none), every test file was written whole, synced and read back right from the disk, and the test was not cut short | a block that came back wrong or missing, an input/output error of the drive while writing or reading | SMART shows a problem that is not a failure, or a test file that was read wrong once and right the second time (not proven bad, worth watching) | no room, no `openssl`, nothing written, cancelled, the disk filled up or the free space shrank so the test is not complete, the files may have come from the cache, a write or read that failed for another reason (the tool's words are shown), SMART could not be read |
   | Processor | both `sysbench` runs ended with exit 0 and gave a score, no throttling, not hot | none | the clock fell under load, the kernel counted throttling, or it reached 90 °C | a run was cut off or killed, a score is missing, the report does not say how `sysbench` ended |
   | Network | both directions ran for most of their time, at least 500 Mbit/s, not lopsided | none (a slow ssh stream does not show a broken card or cable) | slower than 500 Mbit/s or the two directions differ a lot | no answer, a stream that broke early |
 
@@ -176,7 +176,9 @@ as one fixed job with a fixed script: no word of what you click is ever put into
     itself answering and is bad, any other error (a read-only file system) is shown in the tool's words and the test is unknown.
   - **A wrong block is looked at twice.** The first file that does not read back right is read once more (the usual way, with
     the cache dropped, when the first read was a direct one). Only a file that is wrong again makes the disk "bad". One that is
-    right the second time is an error of the test: the result is "unknown" and says that a read was wrong once.
+    right the second time is not proof against the disk, and not proof for it either: that file does not count as verified, the
+    result is "warning" ("not proven bad, but worth watching") and says how many files were read wrong once. The second read
+    shows in the progress ("file N again"), because on a sick drive it is as slow as the first.
   - **The read back is checked before it is trusted.** The first test file is read the way the read back reads, with the real
     block size, and compared with the pattern. A file system that gives a wrong answer to a direct read without any error is
     not believed: the files are read the usual way, and that counts as proof only when the page cache really was dropped.

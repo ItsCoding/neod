@@ -206,9 +206,12 @@ export const HwDiskResult = z.strictObject({
 	verifiedBytes: z.number().int().min(0),
 	/**
 	 * `ok`: all read back right, from the disk. `bad`: a wrong or missing block. `unverified`: it came back right but may have
-	 * been read from the cache. `skipped`: the test did not run, did not finish or wrote nothing.
+	 * been read from the cache. `unstable`: no file stayed wrong, but some were wrong once and right when read again (not proven bad,
+	 * worth watching; `rereadOk` counts them). `skipped`: the test did not run, did not finish or wrote nothing.
 	 */
-	readBack: z.enum(["ok", "bad", "unverified", "skipped"]),
+	readBack: z.enum(["ok", "bad", "unverified", "unstable", "skipped"]),
+	/** How many test files were read wrong once and right on the second read. */
+	rereadOk: z.number().int().min(0).default(0),
 	/** Why the write test did not run (`readBack` is `skipped`); null when it ran or when the reason is not known. */
 	skipReason: z
 		.enum(["no_room", "no_openssl", "nothing_written", "read_error"])

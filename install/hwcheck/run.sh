@@ -720,7 +720,7 @@ run_disk() {
 			kind=$(read_kind "$out" "$rerr")
 			# A second look before a disk is called wrong (until the first wrong file is confirmed): a read that went wrong and is
 			# right when it is done again says nothing certain about the disk (a direct read that misbehaves, a transient error of a
-			# cable or a bus), so it counts as an error of the test and the result is unknown. A file that is wrong again, whatever
+			# cable or a bus): it is counted (disk_reread_ok), the file is not counted as verified, and the result says "worth watching". A file that is wrong again, whatever
 			# the way, is wrong: that is the disk. After a direct read that went wrong the second read is the usual one, and only when
 			# the cache could be dropped for it (else the cache would answer with what was written).
 			if [ "$kind" != read_error ] && [ -z "$first_bad" ]; then
@@ -729,6 +729,10 @@ run_disk() {
 					rerr="Wrong, and not read again (too many files to look at twice)"
 				else
 					rereads=$((rereads + 1))
+					# the second read of a slow, sick drive is as long as the first: the status shows it, so the watchdog of neod sees a
+					# message that changed (and the owner sees why it takes long)
+					ST_message="Reading the test files back: file $read_idx again ($(size_text "$done_mib") of $(size_text "$written") done)"
+					write_status
 					was_direct="$DIRECT"
 					if [ "$DIRECT" = 1 ]; then
 						if drop_caches; then DIRECT=0; fi
@@ -736,14 +740,17 @@ run_disk() {
 						drop_caches || true
 					fi
 					if cmp -s -- <(gen_stream "$read_idx" $((read_size * 1048576))) <(read_file "$FILES/f$read_idx" "$read_size"); then
-						kind=read_error
-						rerr="A read was wrong once and right when it was read again"
+						kind=reread_ok
 						reread_ok=$((reread_ok + 1))
 					fi
 					DIRECT="$was_direct"
 				fi
 			fi
-			if [ "$kind" = read_error ]; then
+			if [ "$kind" = reread_ok ]; then
+				# wrong once, right when read again: not proof against the disk, and not counted as verified
+				logged_err=$((logged_err + 1))
+				[ "$logged_err" -gt 64 ] || say "@@ kv file=$read_idx mib=$read_size result=reread"
+			elif [ "$kind" = read_error ]; then
 				read_errors=$((read_errors + 1))
 				logged_err=$((logged_err + 1))
 				[ "$logged_err" -gt 64 ] || say "@@ kv file=$read_idx mib=$read_size result=error"
@@ -787,6 +794,9 @@ run_disk() {
 	elif [ "$written" -le 0 ]; then
 		# nothing was written (the free space went before the first file): there was nothing to read back
 		kv disk_readback none
+	elif [ "$reread_ok" -gt 0 ]; then
+		# every file came back right in the end, but some only on the second read: not proven bad, worth watching
+		kv disk_readback unstable
 	else
 		kv disk_readback ok
 	fi
