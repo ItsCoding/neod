@@ -35,6 +35,11 @@ export function HardwareResultPage({ id }: { id: string }) {
 		return (
 			<div className="set">
 				<HwHead title="Result" back={back} />
+				<p className="help" role="status">
+					{going
+						? "Waiting for the result to be saved…"
+						: "Loading the result…"}
+				</p>
 				<Skeleton kind="rows" lines={3} />
 			</div>
 		);

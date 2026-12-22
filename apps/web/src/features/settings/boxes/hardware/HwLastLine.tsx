@@ -3,7 +3,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tile } from "@/components/ui/table";
-import { resultHref } from "./hrefs";
+import { checkHref, resultHref } from "./hrefs";
 import { cap, partsInWords, runBadge } from "./model";
 import { useHwHistory } from "./queries";
 import { whenOf } from "./RunRow";
@@ -11,14 +11,16 @@ import "./hardware.css";
 
 /** What the last check found, in the words of the line under "Hardware check". */
 export function lastCheckText(run: HwRun): string {
+	if (run.state === "running") return "A check is running now.";
 	const when = `Last run ${whenOf(run.startedAt)}.`;
 	const parts = cap(partsInWords(run.parts));
+	const look = run.parts.length === 1 ? "looks" : "look";
 	if (run.state === "cancelled") return `${when} It was cancelled.`;
 	if (run.state === "failed") return `${when} It did not finish.`;
 	if (run.state === "interrupted") return `${when} It was interrupted.`;
 	switch (run.verdict) {
 		case "good":
-			return `${when} ${parts} look fine.`;
+			return `${when} ${parts} ${look} fine.`;
 		case "bad":
 			return `${when} It found a problem. See the result.`;
 		case "warning":
@@ -53,7 +55,11 @@ export function HwLastLine({ box }: { box: BoxView }) {
 						{badge.label}
 					</Badge>
 					<Button size="sm" asChild>
-						<NavLink href={resultHref(last.id)}>See result</NavLink>
+						{last.state === "running" ? (
+							<NavLink href={checkHref(last.box)}>See progress</NavLink>
+						) : (
+							<NavLink href={resultHref(last.id)}>See result</NavLink>
+						)}
 					</Button>
 				</div>
 			) : null}

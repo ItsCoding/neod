@@ -66,8 +66,9 @@ export const RUN_STATE_BADGE: Record<
 
 /** The badge of a whole run: its verdict when it ran to its end, its end when it did not. */
 export function runBadge(run: Pick<HwRun, "state" | "verdict">) {
-	if (run.state === "succeeded" || run.state === "running")
-		return VERDICT_BADGE[run.verdict ?? "unknown"];
+	if (run.state === "running")
+		return { kind: "info", icon: "loader", label: "Running" } as const;
+	if (run.state === "succeeded") return VERDICT_BADGE[run.verdict ?? "unknown"];
 	return RUN_STATE_BADGE[run.state];
 }
 
@@ -152,6 +153,12 @@ export function partFacts(
 		return {
 			text: "Measures speed on one core and on all cores, and watches heat and slowing down.",
 			minutes: minutes(0, 0),
+		};
+	if (box.link !== "online")
+		return {
+			text: "Measures the speed between the two boxes.",
+			off: `${box.name} is not online.`,
+			minutes: 0,
 		};
 	if (!peer)
 		return {
@@ -357,12 +364,11 @@ export function compareWith(
 		.filter((r) => r.id !== run.id && r.result !== null)
 		.sort((a, b) => b.startedAt - a.startedAt);
 	const usable = (r: HwRun) => r.state === "succeeded";
+	// only a check that ran to its end: a failed, cancelled or running one gives "Nothing to compare"
 	return (
 		others.find((r) => r.box !== run.box && usable(r)) ??
 		others.find(
 			(r) => r.box === run.box && r.startedAt < run.startedAt && usable(r),
-		) ??
-		others.find((r) => r.box !== run.box) ??
-		others.find((r) => r.box === run.box && r.startedAt < run.startedAt)
+		)
 	);
 }

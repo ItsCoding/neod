@@ -1,5 +1,6 @@
 import type { BoxView, HwProgress } from "@neo/shared";
 import { Badge } from "@/components/ui/badge";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Tile } from "@/components/ui/table";
@@ -35,8 +36,14 @@ export function HwRunning({
 		run.data?.parts ?? (progress.part ? [progress.part] : []),
 	);
 	const states = partStates(parts, progress.part, progress.installing);
-	const left = minutesLeft(progress.percent, progress.startedAt, now);
-	const cancelling = cancel.isPending || /cancel/i.test(progress.message);
+	// the server says it as data: the box's own line replaces the words of the message at its next look
+	const cancelling =
+		cancel.isPending || cancel.isSuccess || progress.cancelling;
+	const away = box.link !== "online";
+	const left =
+		away || progress.cancelling
+			? null
+			: minutesLeft(progress.percent, progress.startedAt, now);
 	return (
 		<>
 			<HwHead
@@ -50,6 +57,12 @@ export function HwRunning({
 			/>
 			<div className="set-sections">
 				<section aria-label="Progress">
+					{away ? (
+						<Banner kind="warn" title={`${box.name} cannot be reached`}>
+							The check waits for it for up to 3 minutes, then ends as
+							interrupted. The test files stay on the box until it is back.
+						</Banner>
+					) : null}
 					<Progress
 						label="Overall"
 						right={`${Math.round(progress.percent)}%`}
@@ -103,7 +116,9 @@ export function HwRunning({
 					</div>
 					<div className="bx-sum">
 						<p className="grow">
-							Cancel stops the check now and removes the test files it wrote.
+							{away
+								? `Cancel takes effect when ${box.name} is back, and then removes the test files it wrote.`
+								: "Cancel stops the check now and removes the test files it wrote."}
 							{progress.installing
 								? " While the tools are being installed it stops as soon as that is over."
 								: ""}

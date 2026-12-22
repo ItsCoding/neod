@@ -339,7 +339,7 @@ describe("Check hardware: choosing the parts", () => {
 
 	it("lists the earlier checks of the box and when the last one ran", async () => {
 		api.hwcheck.history.query.mockResolvedValue([
-			run({ id: "a000000000000001", startedAt: Date.now() - 3600_000 }),
+			run({ id: "a000000000000001", startedAt: Date.now() - 60_000 }),
 			run({
 				id: "a000000000000002",
 				state: "cancelled",
@@ -560,7 +560,10 @@ describe("Check hardware: a check that runs", () => {
 
 	it("shows a message that says cancelling when the box is already stopping the check", async () => {
 		api.hwcheck.status.query.mockResolvedValue(
-			progress({ message: "Cancelling as soon as the installation is over" }),
+			progress({
+				cancelling: true,
+				message: "Cancelling as soon as the installation is over",
+			}),
 		);
 		renderAt("/settings/boxes/check/local");
 		const button = await screen.findByRole("button", { name: "Cancelling…" });
@@ -982,6 +985,28 @@ describe("Compare", () => {
 		void router;
 	});
 
+	it("does not offer a check that still runs to compare with", async () => {
+		api.hwcheck.history.query.mockResolvedValue([
+			a,
+			b,
+			run({
+				id: "c000000000000003",
+				state: "running",
+				verdict: null,
+				result: null,
+				endedAt: null,
+			}),
+			run({ id: "d000000000000004", state: "failed", verdict: null }),
+		]);
+		renderAt("/settings/boxes/compare/a000000000000001/b000000000000002");
+		const select = (await screen.findByLabelText(
+			"Compare with",
+		)) as HTMLSelectElement;
+		await waitFor(() =>
+			expect(within(select).getAllByRole("option")).toHaveLength(2),
+		);
+	});
+
 	it("says when it cannot compare", async () => {
 		api.hwcheck.compare.query.mockRejectedValue(
 			trpcError("No such check", "NOT_FOUND"),
@@ -1018,5 +1043,234 @@ describe("Check hardware is axe clean", () => {
 		const { container } = renderAt("/settings/boxes/check/local");
 		await screen.findByRole("heading", { name: "Checking neo-host" });
 		expect((await axe(container)).violations).toEqual([]);
+	});
+});
+
+describe("Check hardware: the box in the address (fix round 1)", () => {
+	it("a box that is not in the list is never replaced by this server: the page says it is gone and offers no start", async () => {
+		boxes(LOCAL, SECOND);
+		renderAt("/settings/boxes/check/box-0000dead");
+		expect(
+			await screen.findByText("There is no box with this address any more"),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Start check…" })).toBeNull();
+		expect(screen.queryByRole("group", { name: "Parts to check" })).toBeNull();
+		expect(screen.getByRole("link", { name: "Go to Boxes" })).toBeTruthy();
+		expect(api.hwcheck.prepare.query).not.toHaveBeenCalled();
+		expect(api.hwcheck.status.query).not.toHaveBeenCalled();
+	});
+
+	it("the same for the 'Check again' of a box that was removed after the check", async () => {
+		boxes(LOCAL);
+		renderAt(`/settings/boxes/check/${SECOND.id}`);
+		expect(
+			await screen.findByText("There is no box with this address any more"),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Start check…" })).toBeNull();
+	});
+
+	it("after the switch the page does not show the other box's plan while the new box has not answered", async () => {
+		const user = userEvent.setup();
+		boxes(LOCAL, SECOND);
+		api.hwcheck.prepare.query.mockImplementation(({ box }: { box: string }) =>
+			box === "local"
+				? Promise.resolve(plan({ runningMachines: 2, diskWriteBytes: 11 * GB }))
+				: new Promise(() => {}),
+		);
+		renderAt("/settings/boxes/check/local");
+		expect(await screen.findByText(/Writes about/)).toBeTruthy();
+		expect(screen.getAllByText(/2 machines running on neo-host/).length).toBe(
+			2,
+		);
+		await user.click(
+			within(screen.getByRole("group", { name: "Box to check" })).getByRole(
+				"button",
+				{ name: "box-2" },
+			),
+		);
+		await screen.findByRole("heading", { name: "What to check" });
+		await waitFor(() =>
+			expect(api.hwcheck.prepare.query).toHaveBeenCalledWith(
+				expect.objectContaining({ box: SECOND.id }),
+			),
+		);
+		expect(screen.queryByText(/Writes about/)).toBeNull();
+		expect(screen.queryByText(/11 GB/)).toBeNull();
+		expect(screen.queryByText(/machines running on/)).toBeNull();
+		expect(
+			screen.getAllByText("Reading what the box has…").length,
+		).toBeGreaterThan(0);
+		expect(
+			within(main())
+				.getByRole("button", { name: "Start check…" })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
+	it("the parts ticked for one box are not carried to the other", async () => {
+		const user = userEvent.setup();
+		boxes(LOCAL, SECOND);
+		renderAt("/settings/boxes/check/local");
+		const disk = async () =>
+			(await within(
+				await screen.findByRole("group", { name: "Parts to check" }),
+			).findByRole("checkbox", { name: /Disk/ })) as HTMLInputElement;
+		await user.click(await disk());
+		expect((await disk()).checked).toBe(false);
+		await user.click(
+			within(screen.getByRole("group", { name: "Box to check" })).getByRole(
+				"button",
+				{ name: "box-2" },
+			),
+		);
+		await waitFor(async () => expect((await disk()).checked).toBe(true));
+	});
+});
+
+describe("Check hardware: what the sentence under the cards says when the plan is not known (fix round 1)", () => {
+	it("an offline box: no 'Writes nothing', the network is off, no minutes", async () => {
+		boxes(LOCAL, { ...SECOND, link: "offline", reason: "No answer" });
+		renderAt(`/settings/boxes/check/${SECOND.id}`);
+		await screen.findByText("box-2 cannot be checked now");
+		expect(screen.queryByText(/Writes nothing to the disk/)).toBeNull();
+		expect(screen.queryByText(/Takes about/)).toBeNull();
+		const network = within(
+			screen.getByRole("group", { name: "Parts to check" }),
+		).getByRole("checkbox", { name: /Network/ }) as HTMLInputElement;
+		expect(network.disabled).toBe(true);
+		expect(network.checked).toBe(false);
+		expect(screen.queryByText(/Measures the speed between box-2/)).toBeNull();
+	});
+
+	it("while the plan is read it says so, and when the plan fails it says it is not known", async () => {
+		api.hwcheck.prepare.query.mockImplementation(() => new Promise(() => {}));
+		const first = renderAt("/settings/boxes/check/local");
+		expect(
+			(await screen.findAllByText("Reading what the box has…")).length,
+		).toBeGreaterThan(0);
+		expect(screen.queryByText(/Writes nothing to the disk/)).toBeNull();
+		first.unmount();
+		api.hwcheck.prepare.query.mockReset();
+		api.hwcheck.prepare.query.mockRejectedValue(
+			trpcError("box-2 did not answer", "UNAVAILABLE"),
+		);
+		renderAt("/settings/boxes/check/local");
+		await screen.findByText("Could not read what the check needs");
+		expect(screen.queryByText(/Writes nothing to the disk/)).toBeNull();
+		expect(screen.queryByText(/Takes about/)).toBeNull();
+	});
+
+	it("a plan that refuses shows no totals", async () => {
+		api.hwcheck.prepare.query.mockResolvedValue(
+			plan({ refusal: "Something else is busy on neo-host" }),
+		);
+		renderAt("/settings/boxes/check/local");
+		await screen.findByText("neo-host cannot be checked now");
+		expect(screen.queryByText(/Writes nothing to the disk/)).toBeNull();
+		expect(screen.queryByText(/Takes about/)).toBeNull();
+	});
+
+	it("a plan that really writes nothing (disk not ticked) still says so", async () => {
+		const user = userEvent.setup();
+		renderAt("/settings/boxes/check/local");
+		await screen.findByText(/Writes about/);
+		await user.click(
+			within(screen.getByRole("group", { name: "Parts to check" })).getByRole(
+				"checkbox",
+				{ name: /Disk/ },
+			),
+		);
+		expect(await screen.findByText(/Writes nothing to the disk/)).toBeTruthy();
+	});
+});
+
+describe("Check hardware: a check that runs, cancel and a lost box (fix round 1)", () => {
+	beforeEach(() => {
+		api.hwcheck.get.query.mockResolvedValue(
+			run({ state: "running", verdict: null, result: null, endedAt: null }),
+		);
+	});
+
+	it("keeps saying 'Cancelling…' after the next poll wrote the box's own line over the message", async () => {
+		const user = userEvent.setup();
+		api.hwcheck.status.query.mockResolvedValue(progress());
+		api.hwcheck.cancel.mutate.mockResolvedValue(undefined);
+		renderAt("/settings/boxes/check/local");
+		await user.click(
+			await screen.findByRole("button", { name: "Cancel check" }),
+		);
+		// the server now reports the cancel as a fact; the message is the box's normal line again
+		api.hwcheck.status.query.mockResolvedValue(
+			progress({
+				cancelling: true,
+				message: "Testing memory: 6 of 18 tests done",
+			}),
+		);
+		const button = await screen.findByRole("button", { name: "Cancelling…" });
+		await waitFor(() =>
+			expect(screen.getAllByText(/6 of 18 tests done/).length).toBeGreaterThan(
+				0,
+			),
+		);
+		expect(button.getAttribute("disabled")).not.toBeNull();
+		expect(screen.queryByRole("button", { name: "Cancel check" })).toBeNull();
+	});
+
+	it("a page built again while the server is cancelling still says so (the fact is in the data, not in the page)", async () => {
+		api.hwcheck.status.query.mockResolvedValue(
+			progress({ cancelling: true, message: "Testing memory: 6 of 18 tests" }),
+		);
+		renderAt("/settings/boxes/check/local");
+		expect(
+			await screen.findByRole("button", { name: "Cancelling…" }),
+		).toBeTruthy();
+	});
+
+	it("says when the box cannot be reached during the check, and stops promising minutes", async () => {
+		boxes(LOCAL, { ...SECOND, link: "offline", reason: "No answer" });
+		api.hwcheck.status.query.mockResolvedValue(
+			progress({ box: SECOND.id, percent: 50 }),
+		);
+		renderAt(`/settings/boxes/check/${SECOND.id}`);
+		expect(await screen.findByText("box-2 cannot be reached")).toBeTruthy();
+		expect(screen.getByText(/waits for it for up to 3 minutes/)).toBeTruthy();
+		expect(screen.queryByText(/minutes? left/)).toBeNull();
+		// Cancel stays, and says it takes effect when the box is back
+		expect(screen.getByRole("button", { name: "Cancel check" })).toBeTruthy();
+		expect(screen.getByText(/when box-2 is back/)).toBeTruthy();
+	});
+
+	it("an online box shows no such warning", async () => {
+		api.hwcheck.status.query.mockResolvedValue(progress());
+		renderAt("/settings/boxes/check/local");
+		await screen.findByRole("heading", { name: "Checking neo-host" });
+		expect(screen.queryByText(/cannot be reached/)).toBeNull();
+	});
+});
+
+describe("A check that ended long ago (fix round 1)", () => {
+	it("does not send the owner to an old result when the mark is older than an hour", async () => {
+		sessionStorage.setItem(
+			"neo.hwcheck.running.local",
+			`a1b2c3d4e5f60718:${Date.now() - 2 * 3_600_000}`,
+		);
+		const { router } = renderAt("/settings/boxes/check/local");
+		await screen.findByRole("heading", { name: "What to check" });
+		expect(router.state.location.pathname).toBe("/settings/boxes/check/local");
+		await waitFor(() =>
+			expect(sessionStorage.getItem("neo.hwcheck.running.local")).toBeNull(),
+		);
+	});
+});
+
+describe("Result: waiting (fix round 1)", () => {
+	it("says that it waits for the result to be saved, to a screen reader as well", async () => {
+		api.hwcheck.get.query.mockResolvedValue(
+			run({ state: "running", verdict: null, result: null, endedAt: null }),
+		);
+		api.hwcheck.status.query.mockResolvedValue(null);
+		renderAt("/settings/boxes/result/a1b2c3d4e5f60718");
+		const note = await screen.findByText("Waiting for the result to be saved…");
+		expect(note.closest('[role="status"]')).not.toBeNull();
 	});
 });

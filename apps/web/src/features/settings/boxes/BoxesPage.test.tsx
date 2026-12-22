@@ -882,6 +882,32 @@ describe("Settings > Boxes: Check hardware", () => {
 		expect(within(own).getByText("Hardware check")).toBeTruthy();
 	});
 
+	it("a check that runs now is told as running, with a way to its progress, not as 'not everything could be judged'", async () => {
+		api.hwcheck.history.query.mockResolvedValue([
+			run({
+				box: "local",
+				state: "running",
+				verdict: null,
+				result: null,
+				endedAt: null,
+			}),
+		]);
+		renderPage();
+		const own = await screen.findByRole("article", { name: "neo-host" });
+		expect(
+			await within(own).findByText("A check is running now."),
+		).toBeTruthy();
+		expect(within(own).queryByText(/judged/)).toBeNull();
+		expect(within(own).queryByText("Not shown")).toBeNull();
+		expect(within(own).getByText("Running")).toBeTruthy();
+		expect(
+			within(own)
+				.getByRole("link", { name: "See progress" })
+				.getAttribute("href"),
+		).toBe("/settings/boxes/check/local");
+		expect(within(own).queryByRole("link", { name: "See result" })).toBeNull();
+	});
+
 	it("says a box was never checked when nothing is saved", async () => {
 		renderPage();
 		const own = await screen.findByRole("article", { name: "neo-host" });

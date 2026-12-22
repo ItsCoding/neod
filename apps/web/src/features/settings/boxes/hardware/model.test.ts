@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lastCheckText } from "./HwLastLine";
 import {
 	availableParts,
 	compareWith,
@@ -350,6 +351,56 @@ describe("what a result is compared with", () => {
 			startedAt: NOW - HOUR_MS,
 		});
 		expect(compareWith(mine, [mine, failed, earlier])?.id).toBe(earlier.id);
+	});
+
+	it("never offers a check that failed, was cancelled or still runs, even when it is the only one", () => {
+		for (const state of ["failed", "cancelled", "interrupted"] as const) {
+			const bad = run({
+				id: "aaaaaaaaaaaaaaa6",
+				box: SECOND.id,
+				boxName: "box-2",
+				state,
+				verdict: null,
+				startedAt: NOW - HOUR_MS,
+			});
+			expect(compareWith(mine, [mine, bad])).toBeUndefined();
+		}
+		const running = run({
+			id: "aaaaaaaaaaaaaaa7",
+			state: "running",
+			verdict: null,
+			result: null,
+			endedAt: null,
+			startedAt: NOW - HOUR_MS,
+		});
+		expect(compareWith(mine, [mine, running])).toBeUndefined();
+	});
+});
+
+describe("a check that runs now", () => {
+	const running = run({
+		state: "running",
+		verdict: null,
+		result: null,
+		endedAt: null,
+	});
+
+	it("has a badge that says it runs, not 'Not shown'", () => {
+		expect(runBadge(running).label).toBe("Running");
+	});
+
+	it("is told as running on the box's card, not as 'not everything could be judged'", () => {
+		expect(lastCheckText(running)).toBe("A check is running now.");
+		expect(lastCheckText(running)).not.toMatch(/judged/);
+	});
+
+	it("says 'looks' for one part and 'look' for several", () => {
+		expect(lastCheckText(run({ parts: ["memory"] }))).toMatch(
+			/Memory looks fine\./,
+		);
+		expect(lastCheckText(run())).toMatch(
+			/Memory, disk and processor look fine\./,
+		);
 	});
 });
 

@@ -45,7 +45,7 @@ export function PartCards({
 							<span>
 								<b>{PART_LABEL[part]}</b>
 								<span className="d">{facts.off ?? facts.text}</span>
-								{off ? null : (
+								{off || (part === "disk" && !plan) ? null : (
 									<span className="when">about {facts.minutes} min</span>
 								)}
 							</span>

@@ -6,12 +6,7 @@ import type {
 	HwProgress,
 	HwRun,
 } from "@neo/shared";
-import {
-	keepPreviousData,
-	useMutation,
-	useQuery,
-	useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 
 // The calls of the hardware check (`hwcheck.*`, apps/server/src/routers/hwcheck.ts) as queries. The check itself runs on the box and
@@ -46,7 +41,9 @@ export function useHwPlan(
 				disk: "quick",
 			}),
 		enabled: enabled && parts.length > 0,
-		placeholderData: keepPreviousData,
+		// the plan of the same box stays while another set of parts is read; the plan of ANOTHER box never does
+		placeholderData: (previous, previousQuery) =>
+			previousQuery?.queryKey[2] === box ? previous : undefined,
 		// the answer says what is installed and who is busy: look again now and then, and whenever the page is shown again
 		refetchInterval: IDLE_MS,
 		staleTime: 0,

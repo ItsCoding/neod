@@ -1,6 +1,6 @@
 import { type BoxView, HW_COPY, type HwPart } from "@neo/shared";
 import { useEffect, useMemo, useState } from "react";
-import { useGo } from "@/components/shell/nav";
+import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/empty";
@@ -39,19 +39,23 @@ export function HardwareCheckPage({ boxId }: { boxId: string }) {
 	const boxes = useBoxes({ watch: true });
 	const list = boxes.data;
 	const local = list?.find((b) => b.id === "local");
-	const box = list?.find((b) => b.id === boxId) ?? local;
-	const status = useHwStatus(box?.id ?? "local", box !== undefined);
+	// only the address "local" means this server: a box that is not in the list (removed, or a link that is out of date) is not it
+	const box = list?.find((b) => b.id === boxId);
+	const status = useHwStatus(boxId, box !== undefined);
 
 	// a check that was running and is not any more: its result is the next thing to see
-	// (kept in the session, not in the page: the page can be built again while the check runs, a change of theme does it on a phone)
-	const seenKey = `neo.hwcheck.running.${box?.id ?? "local"}`;
+	// (kept in the session, not in the page: the page can be built again while the check runs, a change of theme does it on a phone;
+	// the mark carries the time, so an old one, from a check that ended while the owner was elsewhere, does not send them back)
+	const seenKey = `neo.hwcheck.running.${boxId}`;
 	useEffect(() => {
-		if (status.data) sessionStorage.setItem(seenKey, status.data.id);
+		if (status.data)
+			sessionStorage.setItem(seenKey, `${status.data.id}:${Date.now()}`);
 		else if (status.isSuccess) {
-			const id = sessionStorage.getItem(seenKey);
-			if (!id) return;
+			const mark = sessionStorage.getItem(seenKey);
+			if (!mark) return;
 			sessionStorage.removeItem(seenKey);
-			go(resultHref(id));
+			const [id, at] = mark.split(":");
+			if (id && Date.now() - Number(at) < SEEN_MS) go(resultHref(id));
 		}
 	}, [status.data, status.isSuccess, go, seenKey]);
 
@@ -65,7 +69,7 @@ export function HardwareCheckPage({ boxId }: { boxId: string }) {
 				<Skeleton kind="rows" lines={3} />
 			</div>
 		);
-	if (boxes.isError || !list || !local || !box)
+	if (boxes.isError || !list || !local)
 		return (
 			<div className="set">
 				<HwHead
@@ -77,6 +81,20 @@ export function HardwareCheckPage({ boxId }: { boxId: string }) {
 				</Banner>
 			</div>
 		);
+	if (!box)
+		return (
+			<div className="set">
+				<HwHead
+					title="Check hardware"
+					back={{ label: "Boxes", href: "/settings/boxes" }}
+				/>
+				<Banner kind="error" title="There is no box with this address any more">
+					The box may have been removed. Nothing was started.{" "}
+					<NavLink href="/settings/boxes">Go to Boxes</NavLink> to pick a box
+					that is there.
+				</Banner>
+			</div>
+		);
 	if (status.data)
 		return (
 			<div className="set">
@@ -85,10 +103,13 @@ export function HardwareCheckPage({ boxId }: { boxId: string }) {
 		);
 	return (
 		<div className="set">
-			<ChooseParts box={box} local={local} list={list} />
+			<ChooseParts key={box.id} box={box} local={local} list={list} />
 		</div>
 	);
 }
+
+/** A mark of "it was running" older than this is not a reason to open its result (the check ended while the owner was elsewhere). */
+const SEEN_MS = 3_600_000;
 
 function ChooseParts({
 	box,
@@ -128,6 +149,8 @@ function ChooseParts({
 	const refusal = unreachable ?? plan.data?.refusal ?? null;
 	const planError = plan.isError && !unreachable ? errorText(plan.error) : null;
 	const minutes = minutesFor(chosen, plan.data, box);
+	// what the check writes is known only from a plan: with none (loading, failed, refused, the box away) nothing is said about it
+	const planKnown = plan.data !== undefined && !plan.isPlaceholderData;
 	const writes = chosen.includes("disk") ? (plan.data?.diskWriteBytes ?? 0) : 0;
 	const packages = packagesFor(chosen, plan.data);
 	const running = plan.data?.runningMachines ?? 0;
@@ -215,6 +238,10 @@ function ChooseParts({
 						<p className="grow" aria-live="polite">
 							{chosen.length === 0 ? (
 								"Choose at least one part."
+							) : refusal ? null : planError ? (
+								"What the check needs is not known."
+							) : !planKnown ? (
+								"Reading what the box has…"
 							) : (
 								<>
 									Takes about <b>{minutesText(minutes)}</b>.{" "}

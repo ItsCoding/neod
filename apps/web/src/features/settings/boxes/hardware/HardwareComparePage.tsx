@@ -88,7 +88,10 @@ export function HardwareComparePage({ a, b }: { a: string; b: string }) {
 		);
 	const { a: left, b: right, rows } = compare.data;
 	const parts = PART_ORDER.filter((part) => rows.some((r) => r.part === part));
-	const options = (history.data ?? []).filter((run) => run.id !== a);
+	// a check that still runs has no result to put beside another
+	const options = (history.data ?? []).filter(
+		(run) => run.id !== a && run.state !== "running",
+	);
 	return (
 		<div className="set">
 			{head}

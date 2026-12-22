@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tile } from "@/components/ui/table";
 import { formatShortDate, formatTime } from "@/lib/format";
-import { resultHref } from "./hrefs";
+import { checkHref, resultHref } from "./hrefs";
 import { cap, partsInWords, runBadge, runMinutes, whenText } from "./model";
 
 /** "today at 09:12" for a moment, in the panel's clock. */
@@ -31,12 +31,21 @@ export function RunRow({ run, showBox }: { run: HwRun; showBox?: boolean }) {
 					{badge.label}
 				</Badge>
 				<Button size="sm" asChild>
-					<NavLink
-						href={resultHref(run.id)}
-						aria-label={`See the result of ${whenOf(run.startedAt)} on ${run.boxName}`}
-					>
-						See result
-					</NavLink>
+					{run.state === "running" ? (
+						<NavLink
+							href={checkHref(run.box)}
+							aria-label={`See the progress of the check on ${run.boxName}`}
+						>
+							See progress
+						</NavLink>
+					) : (
+						<NavLink
+							href={resultHref(run.id)}
+							aria-label={`See the result of ${whenOf(run.startedAt)} on ${run.boxName}`}
+						>
+							See result
+						</NavLink>
+					)}
 				</Button>
 			</div>
 		</div>

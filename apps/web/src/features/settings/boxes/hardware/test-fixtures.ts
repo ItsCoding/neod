@@ -171,6 +171,7 @@ export const progress = (over: Partial<HwProgress> = {}): HwProgress => ({
 	percent: 20,
 	message: "Testing memory: 5 of 18 tests done",
 	installing: false,
+	cancelling: false,
 	startedAt: NOW - 10 * 60_000,
 	...over,
 });
