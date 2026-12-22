@@ -2,6 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import {
+	STEP_RECORD_PATTERN,
+	stepOf,
+} from "../../apps/server/src/helper/preboot.js";
+import {
 	PB_CONF,
 	PB_DIR,
 	PB_ESP_JOURNAL,
@@ -103,8 +107,12 @@ describe("the steps of the step record", () => {
 				named.add(m[1] as string);
 		expect(named.size).toBeGreaterThan(3);
 		for (const step of named) expect(steps.has(step), step).toBe(true);
-		const shape = /"step":"([a-z-]{1,40})"/;
-		for (const step of steps)
-			expect(shape.exec(`{"step":"${step}"}`)?.[1]).toBe(step);
+		// the helper's own reader, not a copy of its pattern
+		for (const step of steps) {
+			expect(stepOf(`{"step":"${step}"}`), step).toBe(step);
+			expect(
+				STEP_RECORD_PATTERN.exec(`{"version":1,"step":"${step}","at":1}`)?.[1],
+			).toBe(step);
+		}
 	});
 });
