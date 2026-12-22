@@ -261,6 +261,10 @@ yet.
 **If the power goes or it stops midway:** the old disk is fine. Run `prepare` again. It says `an earlier run prepared ... Run prepare
 --redo`. With `--redo` it asks `Type exactly  erase the earlier move copy  to go on` and starts over. A stop before the new partition table exists is picked up by a plain `prepare`.
 
+A system that is itself the result of an earlier move (the record says `trial` or `kept`) refuses `prepare` until `--redo` is given, and then asks a second phrase,
+`Type exactly  forget the last move  to go on`: the new record replaces the one that recognises the old disk of that move (its way back, its erase). Finish or erase
+that move first unless you mean this.
+
 **Way back:** nothing is lost. The old disk runs as before. The record on it says `preparing`. While the record names the new disk, the
 Disk app does not offer to format it.
 
