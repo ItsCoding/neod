@@ -292,21 +292,17 @@ describe("the panel is killed in the middle of a restore (review I-A d)", () => 
 		const { id } = await b.backup();
 		const started = await killedAt(id, "commit");
 		// a newer restore of the same machine is under way (it has staged state of its own)
-		const running = vi
-			.spyOn(b.rig.jobs, "list")
-			.mockImplementation((filter) =>
-				filter?.active
-					? ([
-							{ id: "newerrestore", kind: "vm.restore", target: NAME },
-						] as never)
-					: [
-							{
-								id: started.jobId,
-								kind: "vm.restore",
-								state: "interrupted",
-							} as never,
-						],
-			);
+		const running = vi.spyOn(b.rig.jobs, "list").mockImplementation((filter) =>
+			filter?.active
+				? ([{ id: "newerrestore", kind: "vm.restore", target: NAME }] as never)
+				: [
+						{
+							id: started.jobId,
+							kind: "vm.restore",
+							state: "interrupted",
+						} as never,
+					],
+		);
 		await b.rig.backups.recoverFirmware();
 		running.mockRestore();
 		expect(b.bh.staged.has(b.uuid)).toBe(true);
