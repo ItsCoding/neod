@@ -689,6 +689,174 @@ describe("the discard and the zero fill", () => {
 	});
 });
 
+describe("the name goes to another disk during the run (I1)", () => {
+	const noDiscard = (c: ExecCall) =>
+		c.file.endsWith("blkdiscard") ? { code: 1 } : undefined;
+
+	/** `/dev/sda` answers as another drive once `swapped.now` is true; the real one is not listed under that name any more. */
+	const swapWhen = (
+		r: Rig,
+		swapped: { now: boolean },
+		other: Partial<Drive> = { serial: "BACKUPDISK0001" },
+		base: Partial<Drive> = {},
+	): void => {
+		r.deps.readDrives = async () => ({
+			list: {
+				drives: [
+					swapped.now ? drive({ ...base, ...other }) : drive(base),
+					newDisk(),
+				],
+				at: T0,
+			},
+			facts: FACTS,
+		});
+	};
+	/** Bytes that were written by a program after the swap. */
+	const afterSwap = (r: Rig, at: number): string[] => destructive(r).slice(at);
+
+	it("between two chunks of the zero fill: no byte reaches the other disk", async () => {
+		const swapped = { now: false };
+		const r = rig({
+			exec: (c) => {
+				if (c.file.endsWith("/dd")) swapped.now = true;
+				return noDiscard(c);
+			},
+		});
+		swapWhen(r, swapped);
+		await expect(erase(r)).rejects.toThrow(
+			/not the old system disk any more \(its serial number is another one\)/,
+		);
+		// exactly the first chunk ran, before the swap; the second never started
+		expect(r.calls.filter((c) => c.file === "/usr/bin/dd")).toHaveLength(1);
+		expect(r.events.some((e) => e.startsWith("wipefs"))).toBe(false);
+		expect(r.records).toEqual([]);
+	});
+
+	it("between two methods: the next method is not tried on the new name", async () => {
+		const swapped = { now: false };
+		const r = rig({
+			exec: (c) => {
+				if (c.args.includes("--secure")) {
+					swapped.now = true;
+					return { code: 1 };
+				}
+				return undefined;
+			},
+		});
+		swapWhen(r, swapped);
+		await expect(erase(r)).rejects.toThrow(/not the old system disk any more/);
+		expect(r.events.filter((e) => e.startsWith("blkdiscard"))).toEqual([
+			"blkdiscard --secure --force /dev/sda",
+		]);
+		expect(afterSwap(r, 1)).toEqual([]);
+		expect(r.records).toEqual([]);
+	});
+
+	it("in the middle of an ATA erase: the erase and the password removal do not run, the record keeps the password", async () => {
+		const swapped = { now: false };
+		const r = rig({
+			exec: (c) => {
+				if (c.file.endsWith("hdparm") && c.args[0] === "-I")
+					return { code: 0, stdout: hdparm({}) };
+				if (c.args.includes("--security-set-pass")) swapped.now = true;
+				return undefined;
+			},
+		});
+		swapWhen(r, swapped);
+		await expect(erase(r)).rejects.toThrow(/not the old system disk any more/);
+		expect(destructive(r)).toEqual([
+			"record kept +password",
+			"hdparm --user-master u --security-set-pass neod /dev/sda",
+		]);
+		expect(r.state.record?.ataPasswordSet).toBe("neod");
+	});
+
+	it("while an NVMe sanitize runs: its log is not read from the other drive", async () => {
+		const swapped = { now: false };
+		const r = rig({
+			drives: [drive({ bus: "nvme" }), newDisk()],
+			exec: (c) => {
+				if (c.args[0] === "id-ctrl")
+					return { code: 0, stdout: NVME_IDCTRL(0x0, 0x0, 0x2) };
+				if (c.args[0] === "sanitize") swapped.now = true;
+				return undefined;
+			},
+		});
+		swapWhen(r, swapped, { serial: "BACKUPDISK0001" }, { bus: "nvme" });
+		await expect(erase(r)).rejects.toThrow(/not the old system disk any more/);
+		expect(r.events.some((e) => e.startsWith("nvme sanitize-log"))).toBe(false);
+	});
+
+	it.each([
+		["gone", { path: "/dev/sdz" }, /it is gone/],
+		["another size", { sizeBytes: 11 * MIB }, /its size is another one/],
+		["another model", { model: "Other SSD" }, /its model is another one/],
+		["no serial", { serial: null }, /its serial number is another one/],
+		[
+			"mounted now",
+			{
+				partitions: [
+					{
+						path: "/dev/sda1",
+						number: 1,
+						start: MIB,
+						sizeBytes: 8 * MIB,
+						fsType: "ext4",
+						label: null,
+						uuid: null,
+						mountpoints: ["/mnt/x"],
+						usedBytes: null,
+						use: [],
+					},
+				],
+			},
+			/it is in use now/,
+		],
+	])("the same name, but %s: stopped", async (_name, other, why) => {
+		const swapped = { now: false };
+		const r = rig({
+			exec: (c) => {
+				if (c.file.endsWith("/dd")) swapped.now = true;
+				return noDiscard(c);
+			},
+		});
+		swapWhen(r, swapped, other as Partial<Drive>);
+		await expect(erase(r)).rejects.toThrow(why);
+		expect(r.calls.filter((c) => c.file === "/usr/bin/dd")).toHaveLength(1);
+		expect(r.records).toEqual([]);
+	});
+
+	it("a drive list that cannot be read stops the run too", async () => {
+		const swapped = { now: false };
+		const r = rig({
+			exec: (c) => {
+				if (c.file.endsWith("/dd")) swapped.now = true;
+				return noDiscard(c);
+			},
+		});
+		const read = r.deps.readDrives;
+		r.deps.readDrives = async () => {
+			if (swapped.now) throw new Error("lsblk failed");
+			return read();
+		};
+		await expect(erase(r)).rejects.toThrow(/could not be read/);
+		expect(r.calls.filter((c) => c.file === "/usr/bin/dd")).toHaveLength(1);
+	});
+
+	it("the check also runs right before wipefs", async () => {
+		const swapped = { now: false };
+		const r = rig({
+			exec: (c) => {
+				if (c.file.endsWith("blkdiscard")) swapped.now = true;
+				return undefined;
+			},
+		});
+		swapWhen(r, swapped);
+		await expect(erase(r)).rejects.toThrow(/not the old system disk any more/);
+		expect(r.events.some((e) => e.startsWith("wipefs"))).toBe(false);
+	});
+});
+
 describe("the firmware entries", () => {
 	it("deletes exactly the entries named 'neod old disk'", async () => {
 		const r = rig({

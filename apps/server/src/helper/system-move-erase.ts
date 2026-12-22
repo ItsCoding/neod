@@ -362,6 +362,56 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		return deps.exec({ ...call, ...(capture ? { capture: true } : {}) });
 	}
 
+	/**
+	 * The disk behind `found.drive.path` is still the one that was checked: same serial, model, bus and size, not the system, nothing
+	 * mounted. Asked from lsblk again, as root, right before EVERY program that touches the disk and before every chunk of the zero
+	 * fill, because the run lasts hours and the kernel may hand the name `/dev/sdb` to another drive meanwhile (a USB enclosure that
+	 * resets, a backup disk plugged in). Anything else stops the whole run: the next method is not tried on a name that might be
+	 * another disk. A drive that cannot be read fails closed.
+	 *
+	 * Why this and not one open file descriptor: the programs run in transient units outside the helper's sandbox (it has no device
+	 * nodes), so the helper cannot hold a descriptor; one `dd` for the whole disk would hold one but loses the exact byte count and the
+	 * progress, and the firmware tools take a path anyway. Inside one program the open descriptor follows the device, not the name,
+	 * so the only gap left is between this check and the program's `open`, a few milliseconds instead of hours.
+	 */
+	async function pin(found: Found): Promise<void> {
+		const gone = (why: string): NeoError =>
+			new NeoError(
+				"CONFLICT",
+				`The drive at ${found.drive.path} is not the old system disk any more (${why}). The erase was stopped and nothing more was written. Look at the drive list and run it again.`,
+			);
+		let now: { list: DriveList; facts: DriveFacts };
+		try {
+			now = await deps.readDrives();
+		} catch {
+			throw gone("the drives could not be read");
+		}
+		const d = now.list.drives.find((x) => x.path === found.drive.path);
+		if (!d) throw gone("it is gone");
+		if (d.serial !== found.drive.serial || (d.serial ?? "") === "")
+			throw gone("its serial number is another one");
+		if (d.sizeBytes !== found.drive.sizeBytes)
+			throw gone("its size is another one");
+		if (d.model !== found.drive.model || d.bus !== found.drive.bus)
+			throw gone("its model is another one");
+		if (
+			now.facts.systemDisks.includes(d.path) ||
+			d.use.includes("system") ||
+			d.partitions.some((p) => p.mountpoints.length > 0)
+		)
+			throw gone("it is in use now");
+	}
+
+	/** A program that works on the disk: the disk is checked right before it runs. */
+	async function runOn(
+		found: Found,
+		call: Omit<ExecCall, "capture">,
+		capture = false,
+	): Promise<{ code: number | null; stdout: string }> {
+		await pin(found);
+		return run(call, capture);
+	}
+
 	/** What the drive says it can do, as a list of methods to try. Reads only. */
 	async function plan(found: Found): Promise<Plan> {
 		const { drive, record } = found;
@@ -449,8 +499,9 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 	// ---- the steps ----------------------------------------------------------------------------------------------------------
 
-	async function nvmeFormat(path: string, ses: 1 | 2): Promise<boolean> {
-		const out = await run({
+	async function nvmeFormat(found: Found, ses: 1 | 2): Promise<boolean> {
+		const path = found.drive.path;
+		const out = await runOn(found, {
 			file: deps.bins.nvme,
 			args: ["format", path, `--ses=${ses}`, "--force"],
 			timeoutMs: 2 * HOUR,
@@ -459,8 +510,9 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		return out.code === 0;
 	}
 
-	async function nvmeSanitize(path: string, sanact: number): Promise<boolean> {
-		const start = await run({
+	async function nvmeSanitize(found: Found, sanact: number): Promise<boolean> {
+		const path = found.drive.path;
+		const start = await runOn(found, {
 			file: deps.bins.nvme,
 			args: ["sanitize", path, `--sanact=${sanact}`, "--force"],
 			timeoutMs: 10 * 60_000,
@@ -470,7 +522,9 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		const began = deps.now();
 		let unreadable = 0;
 		while (deps.now() - began < deps.sanitizeMaxMs) {
-			const log = await run(
+			// The name may have gone to another drive during the hours of a sanitize: its log would say nothing about ours.
+			const log = await runOn(
+				found,
 				{
 					file: deps.bins.nvme,
 					args: ["sanitize-log", path, "--output-format=json"],
@@ -499,7 +553,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 	): Promise<boolean> {
 		const path = found.drive.path;
 		const hd = (args: string[], label: string, timeoutMs: number) =>
-			run({ file: deps.bins.hdparm, args, timeoutMs, label });
+			runOn(found, { file: deps.bins.hdparm, args, timeoutMs, label });
 		if (!passwordSet) {
 			// Before the set: a cut right after it leaves the word in the record, and the next run can use it or take it off.
 			await deps.writeRecord({ ...found.record, ataPasswordSet: ATA_PASSWORD });
@@ -509,7 +563,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 				60_000,
 			);
 			if (set.code !== 0) {
-				await forgetPassword(found, path);
+				await forgetPassword(found);
 				return false;
 			}
 		}
@@ -525,28 +579,35 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			12 * HOUR,
 		);
 		if (erase.code === 0) return true;
-		await forgetPassword(found, path);
+		await forgetPassword(found);
 		return false;
 	}
 
 	/** Takes the temporary password off the drive and out of the record. The record keeps it when the drive could not be unlocked. */
-	async function forgetPassword(found: Found, path: string): Promise<void> {
-		const off = await run({
+	async function forgetPassword(found: Found): Promise<void> {
+		const off = await runOn(found, {
 			file: deps.bins.hdparm,
-			args: ["--user-master", "u", "--security-disable", ATA_PASSWORD, path],
+			args: [
+				"--user-master",
+				"u",
+				"--security-disable",
+				ATA_PASSWORD,
+				found.drive.path,
+			],
 			timeoutMs: 60_000,
 			label: "hdparm security-disable",
 		});
 		// Exit 0: disabled. Otherwise nothing was set (or the drive refuses): only a drive that is surely free of it loses the word.
-		if (off.code === 0 || (await ataPasswordGone(path)))
+		if (off.code === 0 || (await ataPasswordGone(found)))
 			await deps.writeRecord(withoutPassword(found.record));
 	}
 
-	async function ataPasswordGone(path: string): Promise<boolean> {
-		const out = await run(
+	async function ataPasswordGone(found: Found): Promise<boolean> {
+		const out = await runOn(
+			found,
 			{
 				file: deps.bins.hdparm,
-				args: ["-I", path],
+				args: ["-I", found.drive.path],
 				timeoutMs: 30_000,
 				label: "hdparm -I",
 			},
@@ -561,12 +622,12 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 	};
 
 	async function discard(
-		path: string,
+		found: Found,
 		mode: "--secure" | "-z",
 	): Promise<boolean> {
-		const out = await run({
+		const out = await runOn(found, {
 			file: deps.bins.blkdiscard,
-			args: [mode, "--force", path],
+			args: [mode, "--force", found.drive.path],
 			timeoutMs: 8 * HOUR,
 			label: "blkdiscard",
 		});
@@ -575,17 +636,19 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 
 	/** Zeros over the whole disk, one chunk per unit, so that the byte count is exact and the owner sees how far it is. */
 	async function zeroFill(
-		path: string,
+		found: Found,
 		size: number,
 		report: (bytes: number) => void,
 		signal: AbortSignal | undefined,
 	): Promise<boolean> {
+		const path = found.drive.path;
 		let done = 0;
 		while (done < size) {
 			if (signal?.aborted)
 				throw new NeoError("CONFLICT", "The erase was stopped. Run it again.");
 			const count = Math.min(deps.chunkBytes, size - done);
-			const out = await run({
+			// Every chunk is its own program, so the disk is asked for again before each one (see `pin`).
+			const out = await runOn(found, {
 				file: deps.bins.dd,
 				args: [
 					"if=/dev/zero",
@@ -692,10 +755,10 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 						switch (c.method) {
 							case "nvme-format-user":
 							case "nvme-format-crypto":
-								ok = await nvmeFormat(found.drive.path, c.ses);
+								ok = await nvmeFormat(found, c.ses);
 								break;
 							case "nvme-sanitize":
-								ok = await nvmeSanitize(found.drive.path, c.sanact);
+								ok = await nvmeSanitize(found, c.sanact);
 								break;
 							case "ata-secure-erase":
 							case "ata-secure-erase-enhanced":
@@ -706,14 +769,14 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 								);
 								break;
 							case "blkdiscard-secure":
-								ok = await discard(found.drive.path, "--secure");
+								ok = await discard(found, "--secure");
 								break;
 							case "blkdiscard-zero":
-								ok = await discard(found.drive.path, "-z");
+								ok = await discard(found, "-z");
 								break;
 							case "zero-fill":
 								ok = await zeroFill(
-									found.drive.path,
+									found,
 									size,
 									(bytes) => report("Writing zeros", bytes),
 									ctx?.signal,
@@ -733,7 +796,7 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 						);
 
 					report("Clearing the signatures", size);
-					const wipe = await run({
+					const wipe = await runOn(found, {
 						file: deps.bins.wipefs,
 						args: ["-a", "--force", found.drive.path],
 						timeoutMs: 120_000,
