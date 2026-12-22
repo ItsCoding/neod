@@ -272,3 +272,40 @@ describe("what keeps working", () => {
 		s.input.end();
 	});
 });
+
+describe("the bridge of an adapter is one the box has", () => {
+	const onBridge = (bridge: string) =>
+		buildDomainXml({
+			...spec,
+			nics: [
+				{
+					mac: "52:54:00:12:34:56",
+					model: "virtio",
+					source: { kind: "bridge", bridge },
+				},
+			],
+		});
+
+	test("a machine on the box's own bridge is defined, a bridge the box does not have is refused", async () => {
+		const { vm, calls, base } = await box(qcow2Header({}));
+		const caps = await base.capabilities();
+		const lan = {
+			...vm,
+			capabilities: async () => ({ ...caps, bridges: ["lan1"] }),
+		} as unknown as VmDriver;
+		const ok = await ask(lan, "vm.definexml", {
+			xml: onBridge("lan1"),
+			mode: "create",
+		});
+		expect(ok.ok).toBe(true);
+		for (const other of ["br0", "lan2"]) {
+			const refused = await ask(lan, "vm.definexml", {
+				xml: onBridge(other),
+				mode: "replace",
+			});
+			expect(refused.ok, other).toBe(false);
+			expect((refused.error as { code: string }).code).toBe("INVALID");
+		}
+		expect(calls).toEqual(["defineXml create"]);
+	});
+});

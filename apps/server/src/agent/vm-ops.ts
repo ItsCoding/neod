@@ -43,8 +43,8 @@ export function errorOf(error: unknown): AgentError {
  * (it may be box 1 that has been taken over). Refuses `qemu:commandline`, `hostdev`, `filesystem`, disks outside the `neo-vms`
  * pool and everything else the audit does not list.
  */
-function auditXml(xml: string): void {
-	const problems = auditAgentDomain(xml);
+function auditXml(xml: string, bridges: readonly string[]): void {
+	const problems = auditAgentDomain(xml, bridges);
 	if (problems.length > 0)
 		throw new NeoError(
 			"INVALID",
@@ -58,7 +58,8 @@ function auditXml(xml: string): void {
  * the pool, pass.
  */
 async function auditDefinition(vm: VmDriver, xml: string): Promise<void> {
-	auditXml(xml);
+	// the bridges are the box's own (what it reports as capabilities), not a name box 1 gives
+	auditXml(xml, (await vm.capabilities()).bridges);
 	await assertDefinitionDisksSelfContained(vm, xml);
 }
 

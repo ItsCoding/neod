@@ -39,6 +39,8 @@ export interface RestoreExpectation {
 	disks: Record<string, string>;
 	/** The NVRAM file of the machine, or null for a BIOS machine (which has no loader and no NVRAM). */
 	nvram: string | null;
+	/** The bridges a network adapter may be on; `br0` when left out (restores). The agent passes the bridges its own box has. */
+	bridges?: readonly string[];
 }
 
 const PLAIN: Rule = { plain: true };
@@ -84,6 +86,8 @@ const LOADERS: string[] = [
 const EMULATOR = /^\/usr\/(?:bin|libexec)\/qemu(?:-system-[a-z0-9_]+|-kvm)?$/;
 const DRIVE = /^(?:vd|sd|hd|nvme)[a-z0-9]{1,4}$/;
 const OWN_BRIDGE = "br0";
+/** What a bridge may be called (the pattern of the hardware spec); which ones are allowed is the expectation's list. */
+const BRIDGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$/;
 
 const mib: Record<string, number> = {
 	b: 1 / 1048576,
@@ -208,29 +212,35 @@ function diskRule(expect: RestoreExpectation, seen: Set<string>): Rule {
 	};
 }
 
-const interfaceRule: Rule = {
-	attrs: { type: /^(?:bridge|network)$/ },
-	kids: {
-		mac: { attrs: { address: /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i } },
-		source: { attrs: { bridge: /^br0$/, network: /^default$/ } },
-		model: { attrs: { type: /^[a-z0-9]+$/ } },
-		boot: { attrs: { order: NUMBER } },
-		address: ADDRESS,
-		alias: ALIAS,
-		driver: LEAF,
-		link: LEAF,
-	},
-	extra(nic, report) {
-		const source = kidsOf(nic, "source")[0];
-		if (nic.attrs.type === "bridge" && source?.attrs.bridge !== OWN_BRIDGE)
-			report(`a network adapter is not on the ${OWN_BRIDGE} bridge`);
-		if (nic.attrs.type === "network" && source?.attrs.network !== "default")
-			report("a network adapter is not on the default network");
-		const mac = kidsOf(nic, "mac")[0]?.attrs.address ?? "";
-		if (!MacAddress.safeParse(mac).success)
-			report("a network adapter has no valid MAC address");
-	},
-};
+function interfaceRule(expect: RestoreExpectation): Rule {
+	return {
+		attrs: { type: /^(?:bridge|network)$/ },
+		kids: {
+			mac: { attrs: { address: /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i } },
+			source: { attrs: { bridge: BRIDGE_NAME, network: /^default$/ } },
+			model: { attrs: { type: /^[a-z0-9]+$/ } },
+			boot: { attrs: { order: NUMBER } },
+			address: ADDRESS,
+			alias: ALIAS,
+			driver: LEAF,
+			link: LEAF,
+		},
+		extra(nic, report) {
+			const source = kidsOf(nic, "source")[0];
+			const bridges = expect.bridges ?? [OWN_BRIDGE];
+			if (
+				nic.attrs.type === "bridge" &&
+				!bridges.includes(source?.attrs.bridge ?? "")
+			)
+				report("a network adapter is not on a bridge of this box");
+			if (nic.attrs.type === "network" && source?.attrs.network !== "default")
+				report("a network adapter is not on the default network");
+			const mac = kidsOf(nic, "mac")[0]?.attrs.address ?? "";
+			if (!MacAddress.safeParse(mac).success)
+				report("a network adapter has no valid MAC address");
+		},
+	};
+}
 
 const channelRule: Rule = {
 	attrs: { type: /^(?:unix|qemu-vdagent)$/ },
@@ -282,7 +292,7 @@ function devicesRule(expect: RestoreExpectation, seen: Set<string>): Rule {
 					master: LEAF,
 				},
 			},
-			interface: interfaceRule,
+			interface: interfaceRule(expect),
 			channel: channelRule,
 			graphics: {
 				attrs: {
@@ -614,7 +624,11 @@ export function rawXmlProblem(xml: string): string | null {
  * NVRAM folder that carries the machine's name. Anything else (a disk path outside the pool, a `hostdev`, a `filesystem`,
  * `qemu:commandline`, another loader) is not on the list and is reported. Empty when the definition is made of allowed parts.
  */
-export function auditAgentDomain(xml: string): string[] {
+export function auditAgentDomain(
+	xml: string,
+	/** The LAN bridges of this box (its capabilities): an adapter may be on one of these and on no other. */
+	bridges: readonly string[] = [OWN_BRIDGE],
+): string[] {
 	const raw = rawXmlProblem(xml);
 	if (raw) return [raw];
 	let root: El;
@@ -650,7 +664,13 @@ export function auditAgentDomain(xml: string): string[] {
 			)
 				nvram = text;
 		}
-	const problems = auditRestoredDomain(xml, { name, uuid, disks, nvram });
+	const problems = auditRestoredDomain(xml, {
+		name,
+		uuid,
+		disks,
+		nvram,
+		bridges,
+	});
 	if (!DomainName.safeParse(name).success)
 		problems.push("the machine name is not allowed");
 	return problems;

@@ -62,6 +62,37 @@ describe("the audit of a definition sent to the agent of a box", () => {
 		expect(auditAgentDomain(xml).join(" ")).toContain("vda");
 	});
 
+	test("the bridge is one the box really has, not br0 by name and not any name", () => {
+		const onBridge = (name: string) =>
+			buildDomainXml({
+				...BASE_SPEC,
+				nics: [
+					{
+						mac: "52:54:00:12:34:56",
+						model: "virtio",
+						source: { kind: "bridge", bridge: name },
+					},
+				],
+			});
+		// default: br0 only (what a restore expects)
+		expect(auditAgentDomain(onBridge("br0"))).toEqual([]);
+		expect(auditAgentDomain(onBridge("lan1")).join(" ")).toContain("bridge");
+		// the box has lan1 and br0
+		expect(auditAgentDomain(onBridge("lan1"), ["lan1", "br0"])).toEqual([]);
+		// the box does not have virbr9, whatever it is called; a name with a quote or a space is not a bridge name at all
+		expect(auditAgentDomain(onBridge("virbr9"), ["lan1"]).join(" ")).toContain(
+			"bridge",
+		);
+		expect(auditAgentDomain(onBridge("lan1"), ["br0"]).join(" ")).toContain(
+			"bridge",
+		);
+		expect(
+			auditAgentDomain(onBridge("lan1").replace("'lan1'", "'lan1 x'"), [
+				"lan1 x",
+			]).length,
+		).toBeGreaterThan(0);
+	});
+
 	test("a hard disk read as vmdk (its descriptor names the extents) or with no format is refused; qcow2 and raw pass", () => {
 		const base = buildDomainXml(BASE_SPEC);
 		expect(base).toContain("type='qcow2'");
