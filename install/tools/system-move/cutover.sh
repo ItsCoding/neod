@@ -169,5 +169,5 @@ move_cutover_done() {
 	conv_say "the cut-over is done. The old system is held back and stays the way back for $MOVE_KEEP_DAYS days after move.sh finish."
 	conv_note "BIOS: set \"power on after AC loss\" (the box stops at the unlock page after every power cut)."
 	conv_note "next: reboot (sudo reboot). The firmware tries the new disk once (BootNext); if it does not come up, the next boot is the old disk, held back."
-	conv_note "on the new disk: check the apps, then move.sh finish. Way back: move.sh way-back."
+	conv_note "on the new disk: check the apps, then move.sh finish. Way back: move.sh way-back. Until finish, a reboot returns to the old disk (BootNext was one trial boot only)."
 }

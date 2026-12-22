@@ -339,7 +339,7 @@ When it ends you see the recovery key in a box:
 ==> the cut-over is done. The old system is held back and stays the way back for 7 days after move.sh finish.
     BIOS: set "power on after AC loss" (the box stops at the unlock page after every power cut).
     next: reboot (sudo reboot). The firmware tries the new disk once (BootNext); if it does not come up, the next boot is the old disk, held back.
-    on the new disk: check the apps, then move.sh finish. Way back: move.sh way-back.
+    on the new disk: check the apps, then move.sh finish. Way back: move.sh way-back. Until finish, a reboot returns to the old disk (BootNext was one trial boot only).
 ```
 
 If the power was cut after the records and before the key was printed, the key was **not** shown (it lived in RAM). The script then says
@@ -424,7 +424,7 @@ sudo bash "$MOVE" status
 ```
 
 It says `==> this system runs on the new disk (record: role target, state trial, mode encrypted)` and `==> next: check the apps, then move.sh
-finish (or move.sh way-back)`. It warns if the disk that `/` is on is not the one the record names.
+finish (or move.sh way-back). Until finish, a reboot returns to the old disk: BootNext was one trial boot only`. It warns if the disk that `/` is on is not the one the record names.
 
 Look at:
 

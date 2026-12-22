@@ -105,7 +105,7 @@ move_status_next() { # role state mode
 	source/copied) printf 'move.sh copy (again, as often as you like), or move.sh cutover' ;;
 	source/superseded) printf 'move.sh boot-new (the trial boot failed or the power went), or move.sh way-back --confirm (to use this disk again)' ;;
 	source/way-back) printf 'nothing; move.sh prepare --redo to try again' ;;
-	target/trial) printf 'check the apps, then move.sh finish (or move.sh way-back)' ;;
+	target/trial) printf 'check the apps, then move.sh finish (or move.sh way-back). Until finish, a reboot returns to the old disk: BootNext was one trial boot only' ;;
 	target/kept) printf 'nothing until the keep date; then Disk > Drives > Erase the old system disk' ;;
 	target/erased) printf 'done' ;;
 	*) printf 'unknown' ;;

@@ -274,7 +274,7 @@ describe("devices and status", () => {
 		["source", "copied", "old", "move.sh cutover"],
 		["source", "superseded", "old", "move.sh boot-new"],
 		["source", "way-back", "old", "move.sh prepare --redo"],
-		["target", "trial", "new", "move.sh finish"],
+		["target", "trial", "new", "a reboot returns to the old disk"],
 		["target", "kept", "new", "Erase the old system disk"],
 		["target", "erased", "new", "done"],
 	];
