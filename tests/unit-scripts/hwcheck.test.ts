@@ -1261,7 +1261,7 @@ describe("a wrong read is read again before a disk is called wrong", () => {
 	: >"${dir}/second.read"
 	while [ ! -e "${dir}/release" ]; do sleep 0.1; done ;;
 esac
-exec /bin/dd "$@"`,
+${ddWithoutDirect(false)}`,
 		);
 		request({ parts: "disk" });
 		const { exited } = runDetached();
@@ -1283,7 +1283,7 @@ exec /bin/dd "$@"`,
 	echo $((n + 1)) >"${dir}/f1.reads"
 	if [ "$n" -eq 0 ]; then exec /bin/dd if=/dev/zero bs=1048576 count=1 status=none; fi ;;
 esac
-exec /bin/dd "$@"`,
+${ddWithoutDirect(false)}`,
 		);
 		request({ parts: "disk" });
 		run();
@@ -1313,7 +1313,7 @@ case "$*" in
 	echo $n >"$count"
 	if [ $n -eq 3 ]; then cat >/dev/null; : >"${state}/files/f2"; exit 0; fi ;;
 esac
-exec /bin/dd "$@"`,
+${ddWithoutDirect(false)}`,
 		);
 		request({ parts: "disk" });
 		run();
@@ -1334,7 +1334,7 @@ exec /bin/dd "$@"`,
 		tool(
 			"dd",
 			`case "$*" in *if=*/files/f1\\ *) echo "dd: error reading '${state}/files/f1': Input/output error" >&2; exit 1 ;; esac
-exec /bin/dd "$@"`,
+${ddWithoutDirect(false)}`,
 		);
 		request({ parts: "disk" });
 		run();
@@ -1356,7 +1356,7 @@ case "$*" in
 	echo $n >"$count"
 	if [ $n -gt 1 ]; then cat >/dev/null; : >"${state}/files/f$((n - 1))"; exit 0; fi ;;
 esac
-exec /bin/dd "$@"`,
+${ddWithoutDirect(false)}`,
 		);
 		request({ parts: "disk" });
 		run();
