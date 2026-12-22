@@ -370,6 +370,13 @@ export function createVmBackupJob(
 					}
 					await chmod(join(partial, file), 0o600);
 					const bytes = (await stat(join(partial, file))).size;
+					// A qcow2 disk file of no bytes is a disk a crash truncated (a qcow2 file always has a header): saving it as an
+					// empty disk would hide the damage, and a restore would make a machine that cannot start.
+					if (bytes === 0 && format === "qcow2")
+						throw new NeoError(
+							"CONFLICT",
+							`The disk file of ${disk.target} of ${p.machine} is empty (0 bytes). It looks damaged, so it is not backed up as an empty disk`,
+						);
 					ctx.progress(from + share * 0.9, `${label}: checking the copy`);
 					const sha256 = await sha256File(join(partial, file), ctx.signal);
 					disks.push({

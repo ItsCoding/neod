@@ -1231,9 +1231,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async downloadVolume(pool, name, file) {
 			hostFile(file);
-			volumeOf(pool, name);
-			// The mock holds no data: the file is empty.
-			await writeFile(file, "");
+			// What a qcow2 volume holds: the bytes written to it or a header's worth, as `readVolume` gives it (a disk file is never
+			// empty on a real host). The mock holds no data of a raw volume: its file is empty.
+			const v = volumeOf(pool, name);
+			await writeFile(
+				file,
+				v.data ??
+					(v.format === "qcow2"
+						? qcow2Header({ sizeBytes: v.capacityBytes })
+						: ""),
+			);
 		},
 
 		async readVolume(pool, name, opts) {

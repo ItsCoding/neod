@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { MockVm } from "@neo/host";
 import { BackupManifest } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -157,6 +158,25 @@ describe("a backup of a machine on box 2", () => {
 			? readdirSync(parent).flatMap((d) => readdirSync(join(parent, d)))
 			: [];
 		expect(left.filter((n) => n.startsWith(".partial"))).toEqual([]);
+	});
+
+	test("a disk file of no bytes is not backed up as an empty disk: the backup fails and says so (review m-T)", async () => {
+		th.box.vm.readVolume = async () => ({
+			bytes: 0,
+			stream: Readable.from([]),
+		});
+		const { view } = await backup();
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/is empty \(0 bytes\)/);
+		// only the failed row of this run: no backup that could be restored
+		expect(rig.backups.store.byMachine(uuid, 5).map((r) => r.state)).toEqual([
+			"failed",
+		]);
+		const parent = folderOf("neo-backups/vms");
+		const left = existsSync(parent)
+			? readdirSync(parent).flatMap((d) => readdirSync(join(parent, d)))
+			: [];
+		expect(left).toEqual([]);
 	});
 
 	test("an offline box refuses at once: nothing starts, no job, no row", async () => {
