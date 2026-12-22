@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { helperOn, vmOn } from "@neo/host";
+import { assertNameFreeOn, helperOn, type VmDriver, vmOn } from "@neo/host";
 import {
 	AddDiskInput,
 	BoxId,
@@ -225,8 +225,34 @@ async function startCreate(
 			"UNAVAILABLE",
 			"Images on a NAS share are not available on a second box yet; use an image of that box's library",
 		);
+	// Check and claim in one step, before anything is awaited: two creates of one name (a double click, two tool calls, one for each
+	// box) cannot both pass. The claim is held until the job has ended; the checks that wait (the boxes themselves) come after it.
 	if (machines.list().some((m) => m.name === name) || machines.isReserved(name))
 		throw new NeoError("CONFLICT", `A machine named ${name} already exists`);
+	const unreserve = machines.reserveName(name);
+	try {
+		// Box 2 is asked too, and a box that cannot be asked is judged by its last list; an unknown one refuses.
+		await assertNameFreeOn(machines.driver, name, box);
+		return await startCreateClaimed(ctx, machines, input, {
+			box,
+			driver,
+			unreserve,
+		});
+	} catch (error) {
+		unreserve();
+		throw error;
+	}
+}
+
+/** The rest of `startCreate`, once the name is claimed; the claim is the job's from the moment it has started. */
+async function startCreateClaimed(
+	ctx: Context,
+	machines: MachineService,
+	input: CreateMachineInput,
+	claimed: { box: BoxId; driver: VmDriver; unreserve: () => void },
+): Promise<{ jobId: string }> {
+	const { name } = input;
+	const { box, driver, unreserve } = claimed;
 	if (
 		(await driver.volumes("neo-vms")).some(
 			(v) => v.name === `${name}-disk0.qcow2`,
@@ -314,7 +340,6 @@ async function startCreate(
 			purpose: "create",
 			...boxNeed(box),
 		});
-		const unreserve = machines.reserveName(name);
 		const { opId: _opId, ...rest } = input;
 		try {
 			const job = await ctx.services.jobs.start("machine.create", {

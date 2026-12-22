@@ -140,6 +140,41 @@ describe("machines on box 2: the router", () => {
 		expect(started[0]?.params).not.toHaveProperty("box");
 	});
 
+	test("two creates of one name started together, one for each box: exactly one goes through", async () => {
+		const results = await Promise.allSettled([
+			caller().machines.create(create({ name: "twin" })),
+			caller().machines.create(
+				create({ name: "twin", opId: randomUUID(), box: host.box.id }),
+			),
+		]);
+		expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+		const refused = results.find((r) => r.status === "rejected");
+		expect(refused).toMatchObject({ reason: { code: "CONFLICT" } });
+		expect(started).toHaveLength(1);
+	});
+
+	test("the same name twice for one box is the same", async () => {
+		const results = await Promise.allSettled([
+			caller().machines.create(create({ name: "twin", box: host.box.id })),
+			caller().machines.create(
+				create({ name: "twin", opId: randomUUID(), box: host.box.id }),
+			),
+		]);
+		expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+		expect(started).toHaveLength(1);
+	});
+
+	test("a refused create gives its claim on the name back", async () => {
+		// the guard refuses: nothing was started, and the name is free again
+		machines.guard.check = async () => {
+			throw new NeoError("CONFLICT", "No room");
+		};
+		await expect(
+			caller().machines.create(create({ name: "no-room" })),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(machines.isReserved("no-room")).toBe(false);
+	});
+
 	test("a disk name is looked for on the box the machine goes to", async () => {
 		await host.box.vm.createVolume(
 			"neo-vms",
