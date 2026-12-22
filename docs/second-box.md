@@ -133,8 +133,25 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   pull or build, a machine creation, a disk scan, an auto-update, an update of neod, a package upgrade or the start of a machine
   is refused with "busy: a hardware check is running on this server"; a full disk test leaves a tenth of the disk free, and
   the memory test takes most of the free memory. What runs on a schedule (the backups, auto-update, the nightly disk scan) is
-  not refused: it waits and starts when the check is over, however long that takes. One check runs per box at a time, at the
-  lowest priority; if the box runs out of memory, the check is what the system stops first.
+  not refused: it waits and starts when the check is over. One check runs per box at a time, at the lowest priority; if the box
+  runs out of memory, the check is what the system stops first.
+- **It never waits for ever.** The script reports how far it is with every test file and every memory test. A check that shows
+  nothing new for 30 minutes is asked to stop and ends as "failed" with that reason. If a program of it hangs in the kernel
+  (usually on a drive that does not answer) and the stop does not work within 10 more minutes, the check is given up: Home
+  shows "A hardware check hangs" until the box is restarted, and nothing is held back for it any more. A long full test of a big
+  slow disk keeps moving and is not stopped.
+- **How a result is judged** (the same two rules for every part): "good" only with complete proof, "bad" only when the hardware
+  itself was shown to be wrong. Everything else is "unknown", with the reason, or a warning where something is slow or hot.
+
+  | Part | Good | Bad | Warning | Unknown |
+  | --- | --- | --- | --- | --- |
+  | Memory | `memtester` ran to its end with exit 0 | memtester printed a failure or ended with its own fault code (2 to 7) | none | not enough free memory, cancelled, killed or crashed (a signal is not a fault of the memory), could not start |
+  | Disk | SMART is fine (or the drive has none), every test file was written whole, synced and read back right from the disk, and the test was not cut short | a block that came back wrong or missing, an input/output error of the drive while writing or reading | SMART shows a problem that is not a failure | no room, no `openssl`, nothing written, cancelled, the disk filled up or the free space shrank so the test is not complete, the files may have come from the cache, a write or read that failed for another reason (the tool's words are shown), SMART could not be read |
+  | Processor | both `sysbench` runs ended with exit 0 and gave a score, no throttling, not hot | none | the clock fell under load, the kernel counted throttling, or it reached 90 °C | a run was cut off or killed, a score is missing, the report does not say how `sysbench` ended |
+  | Network | both directions ran for most of their time, at least 500 Mbit/s, not lopsided | none (a slow ssh stream does not show a broken card or cable) | slower than 500 Mbit/s or the two directions differ a lot | no answer, a stream that broke early |
+
+  The whole check is the worst part; an unknown part, a part that was asked for and has no result, and a check that did not run
+  to its end (cancelled, lost, hanging) are never "good".
 - **Memory.** The size, speed and slots as the box reports them, then `memtester` on the free memory minus 2 GB or 20 %,
   whichever is more. It cannot test memory that is in use, so the result says what share of the memory was tested. For a new
   computer, also run Memtest86+ from a USB stick.
@@ -147,13 +164,20 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   - **Good needs proof.** A disk is "good" only when the test files were written and read back right, from the disk and not
     from memory (direct reads, or a cache that was dropped; never on ZFS or a memory file system). A test that did not run (no
     room, no `openssl`), was cancelled, wrote nothing, stopped early, or whose read back may have come from the cache is not
-    good: the result is "unknown" (or a warning when it stopped early) and says why. The same holds for the whole check: a part
-    that is unknown, or that was asked for and has no result, makes the check unknown, never good.
+    good: the result is "unknown" and says why. The same holds for the whole check: a part that is unknown, or that was asked
+    for and has no result, makes the check unknown, never good.
+  - **A write that fails does not make a healthy disk bad.** Every test file is synced when it is written. A file whose write
+    fails is not part of the comparison (it is removed); what was written whole before it is read back. "No space left" is
+    "the disk filled up" (not a finding: something else used the space, run it again), an input/output error is the drive
+    itself answering and is bad, any other error (a read-only file system) is shown in the tool's words and the test is unknown.
+  - **The read back is checked before it is trusted.** The first test file is read the way the read back reads, with the real
+    block size, and compared with the pattern. A file system that gives a wrong answer to a direct read without any error is
+    not believed: the files are read the usual way, and that counts as proof only when the page cache really was dropped.
   - **Quick** writes up to 10 GB. It says only that *the part that was tested* is fine. A file system decides where its files
     lie, so a quick test cannot reach every part of a disk in use, and it cannot say that the whole disk holds what it claims.
   - **Full** writes all the free space except 10 % (at least 20 GB). Only this one can say whether the disk holds what it
     claims, and only for the free space: space that files already take is not touched, and only when it ran to its end. It
-    stops in time, before the disk is full; one that stopped early is a warning and does not say that the disk holds what it
+    stops in time, before the disk is full; one that stopped early is unknown and does not say that the disk holds what it
     claims. There is no time limit: a 4 TB disk takes about nine hours, and Cancel ends it.
 - **Processor.** One thread and all threads with `sysbench`, then 60 seconds of load while the clock and the temperature are
   read every second. A clock that drops under load is a warning ("throttling"). A virtual machine has no sensors; the result
@@ -163,7 +187,8 @@ as one fixed job with a fixed script: no word of what you click is ever put into
 - **Cancel** stops the check and removes the test files. While the packages are being installed it waits until `apt` and
   `dpkg` are done (stopping them in the middle would break the box's package system), then stops.
 - **If the panel restarts** the check goes on in its job and is picked up again. A check whose start the panel could not
-  confirm (the call timed out, but the box did start it) is found again and followed, and can be cancelled. If the box restarts,
+  confirm (the call timed out, but the box may still start it, also on a box that shows the previous check) is followed until
+  the box starts it or two and a half minutes have passed, and can be cancelled. If the box restarts,
   the check ends as "interrupted"; the test files a power cut left are removed at the next boot.
 - **Results** are kept (the newest 50 per box) so a box can be compared with itself later and with the other box.
 

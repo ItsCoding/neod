@@ -224,6 +224,8 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 			expect(result.disk?.coversAllFreeSpace).toBe(false);
 			expect(result.cpu?.singleScore).toBeGreaterThan(0);
 			expect(result.cpu?.multiScore).toBeGreaterThan(0);
+			// both sysbench runs ended with exit 0: the processor part has the proof it needs for "good"
+			expect(result.cpu?.verdict).toBe("good");
 			// the test files are gone, the tools are there now
 			expect(sh(`ls -A ${STATE}/files 2>/dev/null | wc -l`).trim()).toBe("0");
 			expect((await status()).missing).toEqual([]);
