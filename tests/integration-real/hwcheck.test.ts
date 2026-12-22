@@ -90,8 +90,17 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 	let work = "";
 	const helper = () => helperAs("neo");
 
-	const status = async (): Promise<Status> =>
-		(await helper().call("hwcheck.status", {})) as Status;
+	// A poll that lasts minutes goes through `docker exec` each time; one that fails to open its relay is tried again (twice).
+	const status = async (): Promise<Status> => {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return (await helper().call("hwcheck.status", {})) as Status;
+			} catch (error) {
+				if (attempt >= 2) throw error;
+				await new Promise((r) => setTimeout(r, 1000));
+			}
+		}
+	};
 
 	async function waitEnded(runId: string, ms = 5 * 60_000): Promise<Status> {
 		const end = Date.now() + ms;
@@ -102,6 +111,27 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 			if (Date.now() > end)
 				throw new Error(`the check did not end: ${JSON.stringify(s)}`);
 			await new Promise((r) => setTimeout(r, 1000));
+		}
+	}
+
+	// A cancel is sent again while the check is still there, as neod does every 10 seconds (CANCEL_RETRY_MS). A single TERM can be
+	// lost: bash 5.2 sometimes fails to run its trap when the signal lands at one unlucky moment (it prints "trap: line 2: unexpected
+	// EOF while looking for matching" and goes on; seen on the script of the earlier commits too, about once in thirty tries).
+	async function cancelUntilEnded(runId: string, ms: number): Promise<Status> {
+		const end = Date.now() + ms;
+		for (;;) {
+			await helper().call("hwcheck.cancel", {});
+			const wait = Date.now() + 10_000;
+			while (Date.now() < wait) {
+				const s = await status();
+				if (s.run === runId && s.state !== "running" && s.state !== "idle")
+					return s;
+				await new Promise((r) => setTimeout(r, 500));
+			}
+			if (Date.now() > end)
+				throw new Error(
+					`the check did not stop: ${JSON.stringify(await status())}`,
+				);
 		}
 	}
 
@@ -250,8 +280,7 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 				install: false,
 			});
 			await new Promise((r) => setTimeout(r, 3000));
-			await helper().call("hwcheck.cancel", {});
-			const ended = await waitEnded(RUN_C, 2 * 60_000);
+			const ended = await cancelUntilEnded(RUN_C, 2 * 60_000);
 			expect(ended.state).toBe("cancelled");
 			expect(sh(`ls -A ${STATE}/files 2>/dev/null | wc -l`).trim()).toBe("0");
 			expect(
