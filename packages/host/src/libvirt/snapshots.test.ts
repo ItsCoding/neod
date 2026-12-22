@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { NeoError } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import type { HostExec } from "../ports.js";
+import type { HostExec, VmDriver } from "../ports.js";
 import { createDomains } from "./domains.js";
 import { createSnapshots, parseSnapshotXml } from "./snapshots.js";
 import { createVirsh } from "./virsh.js";
@@ -894,6 +894,36 @@ describe("external snapshots (L9)", () => {
 		expect(
 			claimed[0]?.filter((v) => v.endsWith(".ext.qcow2")).length,
 		).toBeGreaterThan(0);
+	});
+
+	test("a memory file that is there already is refused before libvirt runs (m-C)", async () => {
+		const r = rig(
+			extTable(
+				[
+					...CREATE,
+					"--memspec",
+					`file=${DIR}/fx-linux.ext.mem,snapshot=external`,
+					...SPECS,
+				].join(" "),
+				{ "domcontrol --domain fx-linux": { stdout: "ok\n" } },
+			),
+			{
+				xml: RAW_FILE,
+				domstate: "running (booted)",
+				media: {
+					setCdrom: async () => undefined,
+					// box 1 made a raw volume of that name (or it is a disk of another machine)
+					volumes: async () =>
+						[{ name: "fx-linux.ext.mem" }] as Awaited<
+							ReturnType<VmDriver["volumes"]>
+						>,
+				},
+			},
+		);
+		await expect(
+			r.snapshots.createSnapshot("fx-linux", { ...input, memory: true }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(r.calls.map((c) => c[0])).not.toContain("snapshot-create-as");
 	});
 
 	test("a running machine without memory: --disk-only, quiesced when the guest agent answers, not when it does not", async () => {

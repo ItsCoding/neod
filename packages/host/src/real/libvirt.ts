@@ -174,7 +174,7 @@ export function createRealVm(
 		domains,
 		{ tpmLiveSnapshots },
 		undefined,
-		{ setCdrom: hardware.setCdrom },
+		{ setCdrom: hardware.setCdrom, volumes: storage.volumes },
 		// A notice is not a change of any machine: it reaches the listeners without dropping the cached domains.
 		(notice) => {
 			for (const listener of [...listeners]) {

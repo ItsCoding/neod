@@ -1655,6 +1655,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				? externalFiles(r, input.snapshot, withMemory)
 				: [];
 			if (files.length > 0) await opts?.claim?.(files);
+			// as the real driver (and libvirt for an overlay): the files a snapshot makes are new
+			const there = files.find((f) => volumes.has(volKey("neo-vms", f)));
+			if (there)
+				throw conflict(
+					`The file ${there} is already there; remove it before this snapshot is taken`,
+				);
 			// what libvirt keeps with the snapshot: the definition as it is now, and the files the snapshot makes
 			const pathOf = (file: string) => `${POOL_DIRS["neo-vms"]}/${file}`;
 			snapshotXml.set(

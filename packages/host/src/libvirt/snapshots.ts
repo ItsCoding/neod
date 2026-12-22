@@ -160,7 +160,11 @@ export function createSnapshots(
 	domains: Domains,
 	caps: { tpmLiveSnapshots: boolean },
 	timing: SnapshotTiming = DEFAULT_TIMING,
-	media?: { setCdrom: VmDriver["setCdrom"] },
+	/** `setCdrom` puts a library CD back after a revert; `volumes` tells whether a snapshot's memory file is there already. */
+	media?: {
+		setCdrom: VmDriver["setCdrom"];
+		volumes?: VmDriver["volumes"];
+	},
 	/** Where a notice for the machine's Logs tab goes (a CD that could not be put back). */
 	notify?: (event: Extract<VmEvent, { type: "notice" }>) => void,
 ): SnapshotMethods {
@@ -530,6 +534,15 @@ export function createSnapshots(
 						];
 			}
 			if (made.length > 0) await opts?.claim?.(made);
+			// libvirt refuses an overlay file that is there already, but not a memory file: that one has to be new too (whoever wrote it)
+			const memory = made.find((file) => file.endsWith(".mem"));
+			if (memory && media?.volumes) {
+				if ((await media.volumes("neo-vms")).some((v) => v.name === memory))
+					throw new NeoError(
+						"CONFLICT",
+						`The file ${memory} is already there; remove it before this snapshot is taken`,
+					);
+			}
 			const ejected =
 				support.strategy === "external"
 					? await ejectMedia(ref, data.parsed.cdroms, running, "volume")
