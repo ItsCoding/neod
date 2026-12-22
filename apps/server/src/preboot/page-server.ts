@@ -3,6 +3,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { isLoopback, isWildcard } from "../statelock/addresses.js";
 import { CODE_INPUT_MAX, lockPageHtml } from "../statelock/page.js";
 import { createRateLimiter } from "../statelock/rate.js";
+import { ENCRYPTION_INTERRUPTED } from "./console.js";
 import { checkNewPassword, newPasswordProblemText } from "./new-password.js";
 import type { OpenResult, OpenState } from "./opener.js";
 
@@ -47,6 +48,8 @@ export interface PageDeps {
 		reason?: string;
 		/** the one-time code was wrong */
 		wrong?: boolean;
+		/** the encryption was interrupted: the program starts again */
+		restart?: boolean;
 		/** the opener's own limit is reached: seconds to wait */
 		retryAfterS?: number;
 	}>;
@@ -268,6 +271,11 @@ export function createPageHandler(deps: PageDeps): RequestListener {
 						limiter.fail(source);
 						return send(res, 401, { result: "wrong", message: WRONG_CODE });
 					}
+					if (r.restart)
+						return send(res, 503, {
+							result: "error",
+							message: ENCRYPTION_INTERRUPTED,
+						});
 					if (r.retryAfterS !== undefined)
 						return send(res, 429, {
 							result: "rate-limited",

@@ -352,6 +352,18 @@ describe("POST /set-password", () => {
 		};
 		expect((await c.post("/set-password", both(PW))).status).toBe(503);
 	});
+	test("a script that was interrupted is not 'nothing changed': the page says the program starts again (review minor 1)", async () => {
+		const r = rig("set-password");
+		const c = await serve(r.deps);
+		r.deps.setPassword = async () => ({ ok: false, restart: true });
+		const res = await c.post("/set-password", both(PW));
+		expect(res.status).toBe(503);
+		const message = ((await res.json()) as { message: string }).message;
+		expect(message).toContain("interrupted");
+		expect(message).toContain("starts again");
+		expect(message).not.toContain("nothing on the disk changed");
+		expect(message).not.toContain("goes on starting as it was");
+	});
 	test("the log line never holds the password or the code", async () => {
 		const r = rig("set-password");
 		const c = await serve(r.deps);

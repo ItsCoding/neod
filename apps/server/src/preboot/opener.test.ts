@@ -536,6 +536,23 @@ describe("set-password mode (in-place encryption)", () => {
 		expect(o.state()).toBe("locked");
 		o.close();
 	});
+	test("a script that ended without an answer of its own is an error that says the program starts again (review minor 1)", async () => {
+		const f = fake({
+			mode: "set-password",
+			setPassword: async () => "restart",
+		});
+		const o = createOpener(f.deps);
+		const a = await o.handle(setPw(PW), false);
+		expect(a).toEqual({ result: "error", restart: true });
+		expect(o.state()).toBe("locked");
+		// a plain refusal says nothing of the kind
+		const g = createOpener(
+			fake({ mode: "set-password", setPassword: async () => false }).deps,
+		);
+		expect(await g.handle(setPw(PW), false)).toEqual({ result: "error" });
+		o.close();
+		g.close();
+	});
 	test("a plain open is an error in this mode, and set-password is an error in the unlock mode", async () => {
 		const { f } = pwFake();
 		const o = createOpener(f.deps);
