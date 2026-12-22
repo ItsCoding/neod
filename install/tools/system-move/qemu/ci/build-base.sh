@@ -27,8 +27,8 @@ step() { # name command...
 step setup bash "$SQ/setup.sh"
 step vms bash "$M5/provision.sh" vms
 step base bash "$M5/provision.sh" base
-step lan bash "$M5/provision.sh" lan
 step nas bash "$M5/provision.sh" nas
+step lan bash "$M5/provision.sh" lan
 step install bash "$M5/provision.sh" install "$TARBALL"
 step prep bash "$M5/provision.sh" prep
 step flatten bash "$M5/provision.sh" flatten
