@@ -17,7 +17,8 @@ Actions > Real host and e2e > Run workflow.
 The check **`Real host and e2e: all green`** is the one that says whether the heavy run is green: it succeeds only when the
 release build, every real-host shard and every e2e job succeeded (skipped and cancelled do not count). On a draft without the
 label, where nothing ran, it is red with that reason instead of claiming success. The matrix checks (`Real host (n/12)`,
-`e2e ...`) are still there for the details; do not rely on them alone.
+`e2e ...`) are still there for the details; do not rely on them alone. It is a required check for `main` (repository ruleset
+"Main protected"): a pull request is merged only when it is green, and a red run is fixed, not merged around.
 
 Failed real-host and e2e runs upload their logs as artifacts (`real-host-logs-*`, `e2e-results-*`); they are kept for 7 days.
 

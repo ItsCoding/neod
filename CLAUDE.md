@@ -40,7 +40,8 @@ GitHub Actions do the rest. Do not run `pnpm check`, `pnpm test`, `pnpm test:rea
   that is not a draft and on every push to main. A **draft** pull request gets it when it carries the label `real-host` (then every
   push to the branch runs it too); marking the pull request ready for review starts it as well. By hand: Actions > Real host and
   e2e > Run workflow. Failed shards upload their logs as artifacts (`real-host-logs-N`, `e2e-results-*`). The check
-  `Real host and e2e: all green` is the verdict of the whole run (red on a draft without the label, because nothing ran).
+  `Real host and e2e: all green` is the verdict of the whole run (red on a draft without the label, because nothing ran) and a
+  required check for main.
 - `pnpm test:real` (local, to reproduce one real-host file): starts the **dev target** (a privileged Debian 13 + systemd container,
   `install/dev-target/`, needs Docker) and runs the real-host tests in it. Pass one file:
   `bash install/dev-target/up.sh`, then `NEO_DEV_TARGET=1 pnpm exec vitest run --project integration-real <file>`. The login user is
