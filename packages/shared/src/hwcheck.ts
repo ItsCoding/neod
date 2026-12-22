@@ -142,6 +142,12 @@ export const HW_COPY = {
 		"This test cannot reach memory that is in use. For a new machine, also run Memtest86+ from a USB stick or the boot menu.",
 	network:
 		"Measured through the ssh connection between the boxes, so it can be lower than what the network itself can do.",
+	/** Said before the owner agrees to install the packages. */
+	install:
+		"Installing smartmontools also adds a background service (smartd) that would watch every drive and mail root. If the check installed it, the check switches that service off again; nothing else is changed.",
+	/** Said when the data came back right but may not have come from the disk. */
+	cacheUnverified:
+		"The test files came back right, but they may have been read from memory and not from the disk, so this shows nothing about the disk itself.",
 } as const;
 
 // ---- results ----
@@ -198,8 +204,16 @@ export const HwDiskResult = z.strictObject({
 	plannedBytes: z.number().int().min(0),
 	writtenBytes: z.number().int().min(0),
 	verifiedBytes: z.number().int().min(0),
-	/** `ok`: all read back right. `bad`: a wrong or missing block. `skipped`: the test did not run. */
-	readBack: z.enum(["ok", "bad", "skipped"]),
+	/**
+	 * `ok`: all read back right, from the disk. `bad`: a wrong or missing block. `unverified`: it came back right but may have
+	 * been read from the cache. `skipped`: the test did not run, did not finish or wrote nothing.
+	 */
+	readBack: z.enum(["ok", "bad", "unverified", "skipped"]),
+	/** Why the write test did not run (`readBack` is `skipped`); null when it ran or when the reason is not known. */
+	skipReason: z
+		.enum(["no_room", "no_openssl", "nothing_written"])
+		.nullable()
+		.default(null),
 	/** Where in the test files the first wrong or missing block was (bytes from the start of the first file). */
 	badAtBytes: z.number().int().min(0).nullable(),
 	/** `holds less than it claims`: what the file system seems to hold, as far as the test could say; null when it is not known. */
@@ -257,18 +271,25 @@ export const HwResult = z.strictObject({
 });
 export type HwResult = z.infer<typeof HwResult>;
 
-/** The worst verdict of the parts; `unknown` only when nothing is known. */
-export function hwOverallVerdict(result: HwResult): HwVerdict {
-	const verdicts = [
+/**
+ * The verdict of a whole check, and "good" only with evidence: the worst part counts (bad, then warning, then unknown, and good
+ * last). A part that is `unknown`, and a part that was asked for (`asked`) and has no result, make the check `unknown` at best.
+ */
+export function hwOverallVerdict(
+	result: HwResult,
+	asked?: readonly HwPart[],
+): HwVerdict {
+	const verdicts: HwVerdict[] = [
 		result.memory?.verdict,
 		result.disk?.verdict,
 		result.cpu?.verdict,
 		result.network?.verdict,
 	].filter((v): v is HwVerdict => v !== undefined);
+	for (const part of asked ?? []) if (!result[part]) verdicts.push("unknown");
 	if (verdicts.length === 0) return "unknown";
 	if (verdicts.includes("bad")) return "bad";
 	if (verdicts.includes("warning")) return "warning";
-	if (verdicts.every((v) => v === "unknown")) return "unknown";
+	if (verdicts.includes("unknown")) return "unknown";
 	return "good";
 }
 
@@ -375,8 +396,16 @@ export type HwCompare = z.infer<typeof HwCompare>;
 
 // ---- the helper's operations (`hwcheck.*`, `smart.read`) ----
 
-export const HWCHECK_REPORT_MAX_BYTES = 1024 * 1024;
-export const SMART_TEXT_MAX_BYTES = 512 * 1024;
+/**
+ * What the helper hands out of a report or a SMART reading. For a box that is not this one the text travels as one JSON line of the
+ * agent session (`AGENT_MAX_LINE_BYTES`) and quotes and newlines double in it, so twice this plus the envelope must stay below that.
+ * The script keeps its report below this as well (`REPORT_CAP` in install/hwcheck/run.sh).
+ */
+export const HWCHECK_REPORT_MAX_BYTES = 400 * 1024;
+export const SMART_TEXT_MAX_BYTES = 400 * 1024;
+/** The answer of `hwcheck.status` or `smart.read` in the worst case (every character escaped): it must fit one agent line. */
+export const HWCHECK_LINE_WORST_BYTES =
+	2 * Math.max(HWCHECK_REPORT_MAX_BYTES, SMART_TEXT_MAX_BYTES) + 4096;
 
 export const HwcheckStartArgs = z.strictObject({
 	/** The id of the run (the server's row); the report carries it back, so a stale report is never taken for this run's. */

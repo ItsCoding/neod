@@ -76,13 +76,16 @@ function diskReport(o: {
 	planned?: number;
 	written?: number;
 	verified?: number;
-	readback?: "ok" | "bad";
+	readback?: "ok" | "bad" | "none" | "missing";
+	/** What the script says of where the read back came from (default: from the disk). */
+	cache?: "verified" | "unverified" | "missing";
 	badAt?: number;
 	stopped?: string;
 	smart?: string[];
 	files?: string[];
 	fio?: boolean;
 	skipped?: boolean;
+	skipReason?: "skipped" | "skipped_no_openssl";
 }): string {
 	const planned = o.planned ?? 10240;
 	const written = o.written ?? planned;
@@ -95,14 +98,19 @@ function diskReport(o: {
 		"@@ kv disk_file_mib=1024",
 		...(o.smart ?? []).map((json, i) => block("smart", `/dev/disk${i}`, json)),
 		...(o.skipped
-			? ["@@ kv disk_test=skipped"]
+			? [`@@ kv disk_test=${o.skipReason ?? "skipped"}`]
 			: [
 					"@@ kv disk_direct=1",
 					`@@ kv disk_written_mib=${written}`,
 					`@@ kv disk_stopped=${o.stopped ?? "none"}`,
 					...(o.files ?? []),
 					`@@ kv disk_verified_mib=${o.verified ?? written}`,
-					`@@ kv disk_readback=${o.readback ?? "ok"}`,
+					...(o.cache === "missing"
+						? []
+						: [`@@ kv disk_cache=${o.cache ?? "verified"}`]),
+					...(o.readback === "missing"
+						? []
+						: [`@@ kv disk_readback=${o.readback ?? "ok"}`]),
 					...(o.readback === "bad"
 						? [`@@ kv disk_bad_at=${o.badAt ?? 0}`]
 						: []),
@@ -545,13 +553,16 @@ describe("disk", () => {
 				),
 			),
 		);
-		expect(r?.verdict).toBe("good");
+		// stopped early is never good, and a full test that stopped early never says the disk holds what it claims
+		expect(r?.verdict).toBe("warning");
 		expect(r?.stoppedEarly).toBe(true);
 		expect(r?.coversAllFreeSpace).toBe(false);
 		expect(r?.summary).toContain("stopped early");
+		expect(r?.summary).not.toMatch(/holds what it claims over/i);
+		expect(r?.summary).toContain("does not show that the disk holds");
 	});
 
-	test("no room for the test: the write test is skipped, SMART still shows", () => {
+	test("no room for the test: the write test is skipped, SMART still shows, and the disk is not 'good'", () => {
 		const r = diskResult(
 			parseReport(
 				wrap(
@@ -563,9 +574,168 @@ describe("disk", () => {
 			),
 		);
 		expect(r?.readBack).toBe("skipped");
-		expect(r?.verdict).toBe("good");
-		expect(r?.summary).toContain("did not run");
+		expect(r?.skipReason).toBe("no_room");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).toContain("did not run (not enough free space)");
 		expect(r?.plannedBytes).toBe(0);
+		// the drive itself was fine; only the disk part is not proven
+		expect(r?.drives[0]?.verdict).toBe("good");
+	});
+
+	test("a missing openssl is named as the reason, not 'not enough free space'", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						skipped: true,
+						skipReason: "skipped_no_openssl",
+						smart: [fixture("smart-sata-healthy.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.skipReason).toBe("no_openssl");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).toContain("openssl");
+		expect(r?.summary).not.toContain("not enough free space");
+	});
+
+	test("a skipped write test still shows a failing drive", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						skipped: true,
+						smart: [fixture("smart-sata-failing.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.verdict).toBe("bad");
+	});
+
+	test("the space went before the first file: nothing was written, so nothing was read back, and the verdict is unknown", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						planned: 10240,
+						written: 0,
+						verified: 0,
+						stopped: "space",
+						readback: "none",
+						smart: [fixture("smart-nvme-healthy.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.readBack).toBe("skipped");
+		expect(r?.skipReason).toBe("nothing_written");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).not.toMatch(/is fine|came back right/);
+		expect(r?.coversAllFreeSpace).toBe(false);
+	});
+
+	test("an old report that says 'ok' with nothing verified is not good either", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						planned: 10240,
+						written: 0,
+						verified: 0,
+						stopped: "space",
+						readback: "ok",
+						smart: [fixture("smart-nvme-healthy.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.readBack).toBe("skipped");
+	});
+
+	test("a check that was cancelled during the disk part (no read back in the report) is unknown, not good", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						written: 3000,
+						verified: 0,
+						readback: "missing",
+						cache: "missing",
+						smart: [fixture("smart-nvme-healthy.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.readBack).toBe("skipped");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).toContain("cancelled or did not finish");
+	});
+
+	test("files that may come from the cache are 'unverified': unknown, with the honest sentence", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						mode: "full",
+						planned: 800000,
+						cache: "unverified",
+						smart: [fixture("smart-sata-healthy.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.readBack).toBe("unverified");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).toContain("may have been read from memory");
+		expect(r?.summary).not.toMatch(/holds what it claims/i);
+		expect(r?.coversAllFreeSpace).toBe(false);
+	});
+
+	test("a report without any word about the cache is not proof either", () => {
+		const r = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						cache: "missing",
+						smart: [fixture("smart-nvme-healthy.json")],
+					}),
+				),
+			),
+		);
+		expect(r?.readBack).toBe("unverified");
+		expect(r?.verdict).toBe("unknown");
+	});
+
+	test("a wrong block is bad whatever the cache did, and a warning drive still shows through an unverified read back", () => {
+		const bad = diskResult(
+			parseReport(
+				wrap(diskReport({ readback: "bad", cache: "unverified", verified: 0 })),
+			),
+		);
+		expect(bad?.verdict).toBe("bad");
+		const warn = diskResult(
+			parseReport(
+				wrap(
+					diskReport({
+						cache: "unverified",
+						smart: [fixture("smart-sata-pending.json")],
+					}),
+				),
+			),
+		);
+		expect(warn?.verdict).toBe("warning");
+	});
+
+	test("a SMART reading that is cut off is not good: its drive is unreadable, so the disk is unknown", () => {
+		const cut = fixture("smart-nvme-healthy.json").slice(0, 400);
+		const r = diskResult(parseReport(wrap(diskReport({ smart: [cut] }))));
+		expect(r?.drives[0]?.health).toBe("unknown");
+		expect(r?.readBack).toBe("ok");
+		expect(r?.verdict).toBe("unknown");
+		expect(r?.summary).toContain("health of a drive could not be read");
 	});
 
 	test("without fio the write speed comes from the timing of the write", () => {

@@ -119,6 +119,7 @@ export function createMockHwcheck(
 				`@@ kv disk_written_mib=${planned}`,
 				"@@ kv disk_stopped=none",
 				`@@ kv disk_verified_mib=${bad ? Math.floor(planned / 2) : planned}`,
+				"@@ kv disk_cache=verified",
 				`@@ kv disk_readback=${bad ? "bad" : "ok"}`,
 				...(bad ? [`@@ kv disk_bad_at=${Math.floor(planned / 2) * MIB}`] : []),
 				block(

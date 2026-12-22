@@ -167,6 +167,14 @@ const worst = (verdicts: HwVerdict[]): HwVerdict => {
 	return "unknown";
 };
 
+/** Bad, then warning, then unknown, and good only when nothing else is there: "good" is the one verdict that needs evidence. */
+const strictWorst = (verdicts: HwVerdict[]): HwVerdict => {
+	if (verdicts.includes("bad")) return "bad";
+	if (verdicts.includes("warning")) return "warning";
+	if (verdicts.includes("unknown") || verdicts.length === 0) return "unknown";
+	return "good";
+};
+
 const gib = (bytes: number): string => {
 	const value = bytes / (1024 * MiB);
 	return value >= 100
@@ -302,6 +310,9 @@ const asNum = (v: unknown): number | null =>
 const asStr = (v: unknown): string | null =>
 	typeof v === "string" && v.trim() !== "" ? v.trim().slice(0, 100) : null;
 
+/** The note of a drive whose reading did not parse (cut off, garbled): its health is not known, and a disk test is not good then. */
+const SMART_UNREADABLE = "SMART gave no readable answer.";
+
 /** One drive from the JSON of `smartctl --json -a`. Never throws: a reading it cannot use is an `unknown` drive. */
 export function parseSmartJson(text: string, device: string): HwDrive {
 	const base: HwDrive = {
@@ -321,9 +332,9 @@ export function parseSmartJson(text: string, device: string): HwDrive {
 	try {
 		json = JSON.parse(text);
 	} catch {
-		return { ...base, note: "SMART gave no readable answer." };
+		return { ...base, note: SMART_UNREADABLE };
 	}
-	if (!isObj(json)) return { ...base, note: "SMART gave no readable answer." };
+	if (!isObj(json)) return { ...base, note: SMART_UNREADABLE };
 	const dev = obj(json.device);
 	const type = asStr(dev.type) ?? "";
 	const protocol = asStr(dev.protocol) ?? "";
@@ -480,13 +491,24 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		: null;
 	const stopped = kv.disk_stopped ?? "none";
 	const skipped = kv.disk_test !== undefined || plannedBytes === 0;
-	const readBack: HwDiskResult["readBack"] = skipped
-		? "skipped"
-		: kv.disk_readback === "bad"
-			? "bad"
-			: kv.disk_readback === "ok"
-				? "ok"
-				: "skipped";
+	// "good" needs evidence: a read back that is missing (cancelled, cut off, nothing written) is no evidence, and neither is one
+	// that may have been served from the cache. Only a wrong block is a finding without it.
+	const cacheVerified = kv.disk_cache === "verified";
+	let skipReason: HwDiskResult["skipReason"] = null;
+	let readBack: HwDiskResult["readBack"];
+	if (skipped) {
+		readBack = "skipped";
+		skipReason =
+			kv.disk_test === "skipped_no_openssl" ? "no_openssl" : "no_room";
+	} else if (kv.disk_readback === "bad") {
+		readBack = "bad";
+	} else if (kv.disk_readback === "ok" && verifiedBytes > 0) {
+		readBack = cacheVerified ? "ok" : "unverified";
+	} else {
+		readBack = "skipped";
+		if (kv.disk_readback === "none" || kv.disk_readback === "ok")
+			skipReason = "nothing_written";
+	}
 	const stoppedEarly =
 		!skipped && stopped !== "none" && writtenBytes < plannedBytes;
 	const readMBps = parseFio(p.raw.fio_read ?? [], "read") ?? null;
@@ -503,16 +525,22 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 			: 0;
 	const holds = readBack === "bad" ? used + verifiedBytes : null;
 	const coversAll =
-		mode === "full" && !skipped && !stoppedEarly && readBack !== "skipped";
+		mode === "full" &&
+		!stoppedEarly &&
+		(readBack === "ok" || readBack === "bad");
 
-	const driveVerdict = worst(drives.map((d) => d.verdict));
+	// A drive whose reading did not parse is not "good" and not "fine": nobody knows its health. A drive that does not offer SMART
+	// at all (a virtual disk) is a different case: there is simply no health to read.
+	const unreadable = drives.some((d) => d.note === SMART_UNREADABLE);
 	const verdicts: HwVerdict[] = [];
-	if (drives.length > 0) verdicts.push(driveVerdict);
+	const driveVerdict = worst(drives.map((d) => d.verdict));
+	if (driveVerdict !== "unknown") verdicts.push(driveVerdict);
+	if (unreadable) verdicts.push("unknown");
 	if (readBack === "bad") verdicts.push("bad");
 	else if (readBack === "ok")
-		verdicts.push(stopped === "enospc" ? "warning" : "good");
-	let verdict = worst(verdicts);
-	if (readBack === "skipped" && verdict === "good") verdict = "good";
+		verdicts.push(stoppedEarly || stopped === "enospc" ? "warning" : "good");
+	else verdicts.push("unknown"); // skipped, unverified
+	const verdict = strictWorst(verdicts);
 
 	const worn = drives.find((d) => d.wearPercent !== null)?.wearPercent ?? null;
 	const sick = drives.find(
@@ -528,19 +556,32 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	} else if (sick && sick.verdict === "bad") {
 		summary = `${sick.model ?? sick.device}: ${sick.note || "SMART reports a problem."}`;
 	} else if (readBack === "skipped") {
+		const why =
+			skipReason === "no_openssl"
+				? "openssl is not installed on that box, so no test file could be made"
+				: skipReason === "nothing_written"
+					? "the free space went before the first test file could be written"
+					: skipReason === "no_room"
+						? "not enough free space"
+						: "it was cancelled or did not finish";
 		summary =
-			drives.length > 0
-				? `Health read for ${drives.length === 1 ? "one drive" : `${drives.length} drives`}. The write test did not run (not enough free space).`
-				: "The disk test did not run (not enough free space) and SMART gave nothing.";
+			(drives.length > 0
+				? `Health read for ${drives.length === 1 ? "one drive" : `${drives.length} drives`}. `
+				: "SMART gave nothing. ") +
+			`The write test did not run (${why}), so nothing is known about whether the disk holds what it claims.`;
+	} else if (readBack === "unverified") {
+		summary = `${HW_COPY.cacheUnverified}${worn !== null ? ` Wear ${worn} %.` : ""}`;
 	} else if (stopped === "enospc") {
 		summary = `The disk filled up after ${gib(writtenBytes)} of ${gib(plannedBytes)}, so the test is not complete. Something else may have used the space; run it again.`;
+	} else if (stoppedEarly) {
+		summary = `The test stopped early (${gib(writtenBytes)} of ${gib(plannedBytes)}) because the free space shrank, so it is not complete and does not show that the disk holds what it claims. The part that was tested (${gib(verifiedBytes)}) read back right.`;
 	} else if (mode === "quick") {
 		summary = `The part that was tested (${gib(verifiedBytes)}) is fine: every test file came back right.${worn !== null ? ` Wear ${worn} %.` : ""}`;
 	} else {
 		summary = `Holds what it claims over the free space: ${gib(verifiedBytes)} written and read back right.${worn !== null ? ` Wear ${worn} %.` : ""}`;
 	}
-	if (stopped === "space" && stoppedEarly && readBack === "ok")
-		summary += ` It stopped early (${gib(writtenBytes)} of ${gib(plannedBytes)}) because the free space shrank.`;
+	if (unreadable && readBack !== "bad")
+		summary += " The health of a drive could not be read.";
 
 	let note = "";
 	if (mode === "quick") note = HW_COPY.quickDisk;
@@ -560,6 +601,7 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 		writtenBytes,
 		verifiedBytes,
 		readBack,
+		skipReason,
 		badAtBytes: badAt,
 		holdsAboutBytes: holds,
 		stoppedEarly,

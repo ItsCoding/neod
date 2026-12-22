@@ -12,7 +12,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HELPER_OPS, NeoError } from "@neo/shared";
+import {
+	AGENT_MAX_LINE_BYTES,
+	HELPER_OPS,
+	HWCHECK_REPORT_MAX_BYTES,
+	NeoError,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { APT_UNIT_FILES } from "./apt.js";
 import { createHwcheckModule, HWCHECK_TOOLS, HWCHECK_UNIT } from "./hwcheck.js";
@@ -382,8 +387,19 @@ describe("hwcheck.status", () => {
 			`${line.repeat(20_000)}\u0007bell\u001b[31m`,
 		);
 		const s = await ops["hwcheck.status"]({});
-		expect(s.report?.length).toBeLessThanOrEqual(1024 * 1024);
+		expect(s.report?.length).toBeLessThanOrEqual(HWCHECK_REPORT_MAX_BYTES);
 		expect(s.report?.endsWith("\n")).toBe(true);
+		// a report of quotes and line ends, which the JSON of the agent line doubles, still fits that line (one MiB)
+		writeFileSync(join(dir, "report"), `"\n`.repeat(HWCHECK_REPORT_MAX_BYTES));
+		const wire = JSON.stringify({
+			ok: true,
+			result: await ops["hwcheck.status"]({}),
+		});
+		expect(Buffer.byteLength(wire)).toBeLessThan(AGENT_MAX_LINE_BYTES);
+		writeFileSync(
+			join(dir, "report"),
+			`${line.repeat(20_000)}\u0007bell\u001b[31m`,
+		);
 		writeFileSync(join(dir, "report"), "a\u0007b\u001b[31mc\n");
 		expect((await ops["hwcheck.status"]({})).report).toBe("a b [31mc\n");
 	});

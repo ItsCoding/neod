@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { AGENT_HELPER_OPS, AGENT_OPS } from "./boxes.js";
+import { AGENT_HELPER_OPS, AGENT_MAX_LINE_BYTES, AGENT_OPS } from "./boxes.js";
 import { HELPER_OPS } from "./helper.js";
 import {
 	HW_SIZES,
+	HWCHECK_LINE_WORST_BYTES,
 	HwCheckInput,
 	HwcheckStartArgs,
 	hwDiskTestBytes,
@@ -81,7 +82,7 @@ describe("hwMissingFor", () => {
 describe("hwOverallVerdict", () => {
 	const part = (verdict: "good" | "warning" | "bad" | "unknown") =>
 		({ verdict }) as never;
-	test("the worst one counts, unknown only when nothing is known", () => {
+	test("the worst one counts: bad, then warning, then unknown, and good only when every part is good", () => {
 		expect(hwOverallVerdict({})).toBe("unknown");
 		expect(hwOverallVerdict({ memory: part("good"), cpu: part("good") })).toBe(
 			"good",
@@ -93,9 +94,32 @@ describe("hwOverallVerdict", () => {
 			hwOverallVerdict({ memory: part("warning"), disk: part("bad") }),
 		).toBe("bad");
 		expect(hwOverallVerdict({ cpu: part("unknown") })).toBe("unknown");
+	});
+	test("a part that is unknown is never hidden by good parts", () => {
 		expect(
 			hwOverallVerdict({ cpu: part("unknown"), memory: part("good") }),
-		).toBe("good");
+		).toBe("unknown");
+		// a real problem still shows as the problem
+		expect(
+			hwOverallVerdict({ cpu: part("unknown"), memory: part("warning") }),
+		).toBe("warning");
+		expect(
+			hwOverallVerdict({ cpu: part("unknown"), memory: part("bad") }),
+		).toBe("bad");
+	});
+	test("a part that was asked for and has no result is unknown", () => {
+		const result = { memory: part("good"), cpu: part("good") };
+		expect(hwOverallVerdict(result, ["memory", "cpu"])).toBe("good");
+		expect(hwOverallVerdict(result, ["memory", "cpu", "disk"])).toBe("unknown");
+		expect(hwOverallVerdict({ memory: part("bad") }, ["memory", "disk"])).toBe(
+			"bad",
+		);
+	});
+});
+
+describe("the size of a report", () => {
+	test("the worst case of a report or a SMART reading fits one line of the agent session", () => {
+		expect(HWCHECK_LINE_WORST_BYTES).toBeLessThan(AGENT_MAX_LINE_BYTES);
 	});
 });
 
