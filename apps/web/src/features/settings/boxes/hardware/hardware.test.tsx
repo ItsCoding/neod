@@ -846,6 +846,30 @@ describe("Result", () => {
 		);
 	});
 
+	it("waits for the result when the box says nothing runs but the result is not saved yet, and shows it when it is", async () => {
+		const running = run({
+			state: "running",
+			verdict: null,
+			result: null,
+			endedAt: null,
+		});
+		api.hwcheck.get.query
+			.mockResolvedValueOnce(running)
+			.mockResolvedValue(run());
+		api.hwcheck.status.query.mockResolvedValue(null);
+		const { router } = renderAt("/settings/boxes/result/a1b2c3d4e5f60718");
+		expect(
+			await screen.findByRole(
+				"heading",
+				{ name: "Result for neo-host" },
+				{ timeout: 6000 },
+			),
+		).toBeTruthy();
+		expect(router.state.location.pathname).toBe(
+			"/settings/boxes/result/a1b2c3d4e5f60718",
+		);
+	});
+
 	it("says when the result is not saved any more", async () => {
 		api.hwcheck.get.query.mockRejectedValue(
 			trpcError("No such check", "NOT_FOUND"),

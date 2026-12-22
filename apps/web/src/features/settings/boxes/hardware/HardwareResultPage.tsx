@@ -10,7 +10,7 @@ import { HwHead } from "./HwHead";
 import { checkHref, compareHref } from "./hrefs";
 import { compareWith, outcomeOf, PART_ORDER, runMinutes } from "./model";
 import { PartVerdict } from "./PartVerdict";
-import { useHwHistory, useHwRun } from "./queries";
+import { useHwHistory, useHwRun, useHwStatus } from "./queries";
 import { whenOf } from "./RunRow";
 import "./hardware.css";
 
@@ -23,12 +23,15 @@ export function HardwareResultPage({ id }: { id: string }) {
 	const run = useHwRun(id);
 	const history = useHwHistory(undefined, 30);
 	const data = run.data;
-	// a check that has not ended yet has no result: the page of the box shows it
+	// a check that has not ended yet has no result: the page of the box shows it while the box says it runs. Just after the end the
+	// box says nothing runs while the result is still being saved: the page waits for it (the read repeats), it does not go back.
+	const going = data?.state === "running";
+	const status = useHwStatus(data?.box ?? "local", going);
 	useEffect(() => {
-		if (data?.state === "running") go(checkHref(data.box));
-	}, [data, go]);
+		if (going && data && status.data) go(checkHref(data.box));
+	}, [going, data, status.data, go]);
 	const back = { label: "Boxes", href: "/settings/boxes" };
-	if (run.isPending)
+	if (run.isPending || going)
 		return (
 			<div className="set">
 				<HwHead title="Result" back={back} />
