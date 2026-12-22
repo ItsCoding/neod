@@ -12,8 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hwDiskTestBytes, hwMemoryTestBytes } from "../../packages/shared/src/hwcheck.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	hwDiskTestBytes,
+	hwMemoryTestBytes,
+} from "../../packages/shared/src/hwcheck.js";
 
 // The script of the hardware check (install/hwcheck/run.sh) with FAKE tools: no real memtester, smartctl, fio, sysbench,
 // dmidecode or apt, and every folder it touches is a temporary one (the test configuration file is the only way to move them,
