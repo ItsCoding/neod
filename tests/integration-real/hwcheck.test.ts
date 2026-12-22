@@ -260,6 +260,72 @@ describe.skipIf(skipRealHost)("hardware check on the dev target", () => {
 	);
 
 	it(
+		"a cancel while a package is installed lets apt and dpkg finish, then stops: the package system is not left half done",
+		async () => {
+			sh(
+				"DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq memtester >/dev/null 2>&1; true",
+			);
+			expect(run(["bash", "-c", "command -v memtester"]).status).not.toBe(0);
+			const id = "00000000000000e5";
+			await helper().call("hwcheck.start", {
+				run: id,
+				parts: ["memory"],
+				disk: "quick",
+				install: true,
+			});
+			// wait for the installation (the cancel must come while it runs), then cancel
+			const end = Date.now() + 90_000;
+			for (;;) {
+				const s = await status();
+				if (s.part === "install" || s.state !== "running") break;
+				if (Date.now() > end) throw new Error("the install never started");
+				await new Promise((r) => setTimeout(r, 200));
+			}
+			await helper().call("hwcheck.cancel", {});
+			const ended = await waitEnded(id, 5 * 60_000);
+			expect(ended.state).toBe("cancelled");
+			// the installation ran to its end, dpkg is whole, and the memory test did not start after it
+			expect(sh("dpkg --audit | wc -l").trim()).toBe("0");
+			expect(run(["bash", "-c", "command -v memtester"]).status).toBe(0);
+			expect(ended.report ?? "").not.toContain("@@ section memory");
+			expect(sh(`ls -A ${STATE}/files 2>/dev/null | wc -l`).trim()).toBe("0");
+		},
+		8 * 60_000,
+	);
+
+	it("what a power cut left is removed at the next boot, and the report is private", () => {
+		// the unit that cleans up at boot is installed and enabled, and the check unit stops with KillMode=mixed and no start timeout
+		expect(
+			sh(
+				"stat -c '%a %U:%G' /etc/systemd/system/neo-hwcheck-boot.service",
+			).trim(),
+		).toBe("644 root:root");
+		expect(
+			run(["systemctl", "is-enabled", "neo-hwcheck-boot.service"]).out.trim(),
+		).toBe("enabled");
+		expect(
+			sh("systemctl show -p KillMode --value neo-hwcheck.service").trim(),
+		).toBe("mixed");
+		expect(
+			sh(
+				"systemctl show -p TimeoutStartUSec --value neo-hwcheck.service",
+			).trim(),
+		).toBe("infinity");
+		// a check that a power cut cut off: its files stay and its status says "running"
+		sh(
+			`mkdir -p ${STATE}/files && head -c 1048576 /dev/zero > ${STATE}/files/f0 && printf 'state=running\\nrun=00000000000000f6\\npart=disk\\npercent=40\\nmessage=Writing\\nstarted=100\\nended=0\\n' > ${STATE}/status`,
+		);
+		// what the boot does
+		expect(
+			run(["systemctl", "restart", "neo-hwcheck-boot.service"]).status,
+		).toBe(0);
+		expect(sh(`ls -A ${STATE}/files 2>/dev/null | wc -l`).trim()).toBe("0");
+		expect(sh(`cat ${STATE}/status`)).toContain("state=failed");
+		// the report of the last check is not readable by other users
+		expect(sh(`stat -c '%a' ${STATE}/report`).trim()).toBe("600");
+	});
+
+	it(
 		"smart.read stands alone, gives readings the parser understands and does not leave a check behind",
 		async () => {
 			const read = (await helper().call("smart.read", {})) as {
