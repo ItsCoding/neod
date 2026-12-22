@@ -1,0 +1,477 @@
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { boxHelper } from "../../apps/server/src/backups/box-test-helper.js";
+import { makeRig } from "../../apps/server/src/backups/test-rig.js";
+import { moveChecks } from "../../apps/server/src/machines/move.js";
+import { MoveRecovery } from "../../apps/server/src/machines/move-recovery.js";
+import { clientOf, moveDeps } from "../../apps/server/src/machines/move-rig.js";
+import { envFor } from "../../apps/server/src/machines/move-start.js";
+import { createBoxHelper } from "../../packages/host/src/box/box-helper.js";
+import {
+	connectionLink,
+	createCompositeVm,
+} from "../../packages/host/src/box/composite-vm.js";
+import {
+	BoxConnection,
+	type BoxState,
+} from "../../packages/host/src/box/connection.js";
+import { createRemoteVm } from "../../packages/host/src/box/remote-vm.js";
+import { sshTransport } from "../../packages/host/src/box/transport.js";
+import { minimalSpec } from "../../packages/host/src/contract/vm.contract.js";
+import { createMockVm } from "../../packages/host/src/mock/vm.js";
+import type { BoxId, JobView } from "../../packages/shared/src/index.js";
+import { releaseTarball, skipRealHost } from "./helpers.js";
+import {
+	runSecond,
+	SECOND_NAME,
+	SECOND_SSH_PORT,
+	startSecond,
+	stopSecond,
+} from "./second-target.js";
+
+// Moving a machine between the two boxes over REAL ssh, between a mock box 1 (this process: the panel, the jobs, the composite driver and
+// the originals) and a real box 2 (the second dev-target container installed with the worker role: a real sshd, the forced agent of the
+// release, the real neo-helper with its firmware operations, a real libvirt, swtpm and UEFI firmware). What the mocks cannot say is real
+// here: libvirt's retire (undefine with the NVRAM and the TPM state kept), its define from a definition of the other box, the helper's
+// stage / commit / settle of UEFI and TPM files, and a write at an offset through vol-upload. Not verified here: a machine that really
+// runs a guest (no guest runs in a container without KVM: a machine here is started and stopped, never shut down by ACPI), the move
+// checks that need a bridge and a gateway (the container has the NAT network only; they are unit-tested), the speed of a real link.
+
+const HOST = "127.0.0.1";
+const PORT = Number(SECOND_SSH_PORT);
+const BOX_ID = "box-00000b02" as BoxId;
+const WORK_IN_BOX = "/var/tmp/neo-box-mv-test";
+const NVRAM_DIR = "/var/lib/libvirt/qemu/nvram";
+const TPM_DIR = "/var/lib/libvirt/swtpm";
+const MIB = 2 ** 20;
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const sha = (data: Buffer | Uint8Array) =>
+	createHash("sha256").update(data).digest("hex");
+
+function second(args: string[], input?: string): string {
+	const r = runSecond(args, { input, timeoutMs: 600_000 });
+	if (r.status !== 0)
+		throw new Error(`${args.join(" ")} failed (${r.status}): ${r.out}${r.err}`);
+	return r.out;
+}
+const virsh = (...args: string[]) =>
+	second(["virsh", "-c", "qemu:///system", ...args]);
+
+describe.skipIf(skipRealHost)(
+	"moving a machine between a mock box 1 and a real box 2 over ssh",
+	() => {
+		let work = "";
+		let connection: BoxConnection;
+		let transport: ReturnType<typeof sshTransport>;
+		let driver: ReturnType<typeof createRemoteVm>;
+		let rig: Awaited<ReturnType<typeof makeRig>>;
+		let local: ReturnType<typeof createMockVm>;
+		let h1: ReturnType<typeof boxHelper>;
+		let deps: ReturnType<typeof moveDeps>;
+		let box2Helper: ReturnType<typeof createBoxHelper>;
+
+		const until = (test: (s: BoxState) => boolean, ms = 60_000) =>
+			new Promise<BoxState>((resolve, reject) => {
+				if (test(connection.state)) return resolve(connection.state);
+				const timer = setTimeout(() => {
+					off();
+					reject(new Error(`still ${connection.state.link}`));
+				}, ms);
+				const off = connection.onState((s) => {
+					if (!test(s)) return;
+					clearTimeout(timer);
+					off();
+					resolve(s);
+				});
+			});
+
+		const waitState = async (name: string, state: "running" | "stopped") => {
+			const deadline = Date.now() + 120_000;
+			while ((await driver.get(name))?.state !== state) {
+				if (Date.now() > deadline) throw new Error(`${name} is not ${state}`);
+				await sleep(300);
+			}
+		};
+
+		const finished = async (id: string, ms = 600_000): Promise<JobView> => {
+			const deadline = Date.now() + ms;
+			for (;;) {
+				const view = rig.jobs.get(id) as JobView | undefined;
+				if (
+					view &&
+					["succeeded", "failed", "cancelled", "interrupted"].includes(
+						view.state,
+					)
+				) {
+					await rig.jobs.ended(id);
+					return rig.jobs.get(id) as JobView;
+				}
+				if (Date.now() > deadline) throw new Error(`job ${id} did not end`);
+				await sleep(200);
+			}
+		};
+
+		/** Starts a job of the move the way `startMove` does after its checks (the checks of a container are not the ones of a LAN). */
+		const startJob = async (
+			kind: "machine.move" | "machine.moveback",
+			params: Record<string, unknown>,
+		): Promise<JobView> => {
+			const started = await rig.jobs.start(kind, params as never);
+			return finished(started.id);
+		};
+
+		beforeAll(async () => {
+			work = mkdtempSync(join(tmpdir(), "neo-box-mv-"));
+			stopSecond();
+			startSecond();
+			mkdirSync(join(work, "rel"));
+			execFileSync("tar", ["-xzf", releaseTarball(), "-C", join(work, "rel")]);
+			second(["mkdir", "-p", `${WORK_IN_BOX}/rel`]);
+			execFileSync("docker", [
+				"cp",
+				`${work}/rel/.`,
+				`${SECOND_NAME}:${WORK_IN_BOX}/rel/`,
+			]);
+			for (const k of ["agent", "terminal"])
+				execFileSync("ssh-keygen", [
+					"-q",
+					"-t",
+					"ed25519",
+					"-N",
+					"",
+					"-f",
+					join(work, k),
+				]);
+			const pub = (k: string) =>
+				readFileSync(join(work, `${k}.pub`), "utf8")
+					.trim()
+					.split(" ")
+					.slice(0, 2)
+					.join(" ");
+			second(
+				["sh", "-c", `cat > ${WORK_IN_BOX}/keys`],
+				`from ${HOST}\nagent ${pub("agent")}\nterminal ${pub("terminal")}\n`,
+			);
+			const install = runSecond(
+				[
+					"bash",
+					`${WORK_IN_BOX}/rel/neo/install/install.sh`,
+					"--yes",
+					"--allow-tcg",
+					"--skip-bridge",
+					"--no-tailscale",
+					"--role",
+					"worker",
+					"--agent-keys",
+					`${WORK_IN_BOX}/keys`,
+					"--login-user",
+					"user",
+				],
+				{ timeoutMs: 1_800_000 },
+			);
+			if (
+				install.status !== 0 ||
+				!/verify: \d+ passed, 0 failed/.test(install.out)
+			)
+				throw new Error(
+					`the worker install failed: ${install.out}${install.err}`,
+				);
+			second([
+				"sed",
+				"-i",
+				's/from="[^"]*"/from="*"/',
+				"/etc/neo/ssh/agent.keys",
+			]);
+			const hostKey = second(["cat", "/etc/ssh/ssh_host_ed25519_key.pub"])
+				.trim()
+				.split(" ")
+				.slice(0, 2)
+				.join(" ");
+			const release = second(["cat", "/opt/neo/current/VERSION"]).trim();
+			transport = sshTransport({
+				address: HOST,
+				port: PORT,
+				hostKey,
+				privateKey: readFileSync(join(work, "agent"), "utf8"),
+				tmpDir: work,
+			});
+			connection = new BoxConnection({
+				name: "box-2",
+				release,
+				transport,
+				timing: {
+					reconnectMs: [500, 1000],
+					pingIntervalMs: 2000,
+					helloTimeoutMs: 30_000,
+				},
+			});
+			connection.start();
+			await until((s) => s.link === "online", 120_000);
+			// box 1's `qemu-img info` is the mock's (this process may run where there is none): a raw file is its own size
+			local = createMockVm();
+			for (const m of await local.list()) {
+				await local.power(m.name, "forceOff").catch(() => undefined);
+				await local.deleteMachine(m.name, { deleteDisks: true });
+			}
+			const described = local.describeImage.bind(local);
+			local.describeImage = async (file, format) =>
+				format === "raw"
+					? JSON.stringify({ format, "virtual-size": statSync(file).size })
+					: described(file, format);
+			driver = createRemoteVm({ connection, box: BOX_ID, local });
+			box2Helper = createBoxHelper(connection);
+			const composite = createCompositeVm({ local });
+			composite.attach(
+				BOX_ID,
+				driver,
+				connectionLink(connection, "box-2"),
+				box2Helper,
+			);
+			rig = await makeRig({ vm: composite as never, boxName: () => "box 2" });
+			h1 = boxHelper();
+			deps = moveDeps({
+				rig,
+				composite,
+				helper: clientOf(h1),
+				box: BOX_ID,
+				online: () => connection.state.link === "online",
+				fast: false,
+			});
+			await rig.machines.refresh();
+		}, 2_400_000);
+
+		afterAll(async () => {
+			rig?.dispose();
+			await driver?.dispose();
+			await connection?.stop();
+			await transport?.dispose();
+			stopSecond();
+			if (work) rmSync(work, { recursive: true, force: true });
+		}, 300_000);
+
+		test("what box 2 says about itself is what the move checks need: processor, UEFI, TPM", async () => {
+			const caps = await driver.capabilities();
+			expect(caps.host?.cpu.vendor).toMatch(/Authentic|Genuine|ARM|Apple|\w+/);
+			expect(caps.host?.uefi).toBe(true);
+			expect(caps.host?.tpm).toBe(true);
+			expect(caps.host?.cpu.models.length).toBeGreaterThan(0);
+		});
+
+		test("a stopped machine with UEFI and a TPM goes from box 2 to box 1 and back: the original keeps its firmware state untouched", async () => {
+			const name = "mv-real";
+			const volume = `${name}-disk0.qcow2`;
+			await driver.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
+			const caps = await driver.capabilities();
+			const base = minimalSpec(name, caps, { tpm: true });
+			await driver.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume })),
+			});
+			const uuid = (await driver.get(name))?.id as string;
+			// the machine has run once: UEFI variables and a TPM state exist, and it is stopped
+			await driver.power(name, "start");
+			await waitState(name, "running");
+			await driver.power(name, "forceOff");
+			await waitState(name, "stopped");
+			const before = await box2Helper.call("vm.firmware.read", { name, uuid });
+			expect(before.nvram).not.toBeNull();
+			expect((before.tpm ?? []).length).toBeGreaterThan(0);
+			const nvramFile = `${NVRAM_DIR}/${name}_VARS.qcow2`;
+			const nvramBefore = second(["sha256sum", nvramFile]).split(" ")[0];
+			await rig.machines.refresh();
+
+			// the checks of this container: the NAT network is refused with a reason, nothing else is wrong with the machine
+			const checks = await moveChecks(deps.startDeps, {
+				name,
+				to: "local",
+			});
+			expect(checks.checks.find((c) => c.id === "firmware")?.ok).toBe(true);
+			expect(checks.checks.find((c) => c.id === "snapshots")?.ok).toBe(true);
+			expect(checks.checks.find((c) => c.id === "network")?.ok).toBe(false);
+
+			// box 2 -> box 1
+			const there = await startJob("machine.move", {
+				name,
+				uuid,
+				from: BOX_ID,
+				to: "local",
+				backup: false,
+			});
+			expect(there.state, there.message).toBe("succeeded");
+			// box 1 has the machine with the same UUID and the firmware state of box 2, box 2 has no definition any more
+			expect((await local.get(name))?.id).toBe(uuid);
+			expect(await driver.get(name)).toBeNull();
+			const moved = h1.state.get(uuid);
+			expect(moved?.nvram).toBe(before.nvram);
+			expect(moved?.tpm?.map((f) => f.name)).toEqual(
+				before.tpm?.map((f) => f.name),
+			);
+			// the original is kept: its disk, its UEFI variables and its TPM state are where they were
+			expect(virsh("vol-list", "--pool", "neo-vms").includes(volume)).toBe(
+				true,
+			);
+			expect(second(["sha256sum", nvramFile]).split(" ")[0]).toBe(nvramBefore);
+			second(["ls", `${TPM_DIR}/${uuid}`]);
+			expect(
+				virsh("list", "--all", "--name")
+					.split("\n")
+					.map((l) => l.trim()),
+			).not.toContain(name);
+
+			// and back: the original is defined again from what the row kept, with its own firmware state
+			const row = rig.machines.originals.get(uuid);
+			expect(row?.state).toBe("kept");
+			const back = await startJob("machine.moveback", { name, uuid });
+			expect(back.state, back.message).toBe("succeeded");
+			expect((await driver.get(name))?.id).toBe(uuid);
+			expect(await local.get(name)).toBeNull();
+			expect(second(["sha256sum", nvramFile]).split(" ")[0]).toBe(nvramBefore);
+			expect(rig.machines.originals.get(uuid)).toBeNull();
+			await driver.power(name, "start");
+			await waitState(name, "running");
+			await driver.power(name, "forceOff");
+			await waitState(name, "stopped");
+		}, 900_000);
+
+		test("a disk that is mostly empty goes from box 1 to box 2 in pieces at their offsets, and the machine is defined there with its firmware state", async () => {
+			const name = "mv-in";
+			const volume = `${name}-disk0.qcow2`;
+			const data = Buffer.concat([
+				randomBytes(3 * MIB),
+				Buffer.alloc(40 * MIB),
+				randomBytes(2 * MIB),
+			]);
+			await local.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
+			await local.writeVolume(
+				"neo-vms",
+				volume,
+				data.length,
+				Readable.from(data),
+			);
+			const base = minimalSpec(name, await local.capabilities(), { tpm: true });
+			await local.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume })),
+			});
+			const uuid = (await local.get(name))?.id as string;
+			const nvram = randomBytes(64 * 1024).toString("base64");
+			const tpm = [
+				{
+					name: "tpm2-00.permall",
+					data: randomBytes(2048).toString("base64"),
+				},
+			];
+			h1.state.set(uuid, { nvram, tpm });
+			await rig.machines.refresh();
+
+			const done = await startJob("machine.move", {
+				name,
+				uuid,
+				from: "local",
+				to: BOX_ID,
+				backup: false,
+			});
+			expect(done.state, done.message).toBe("succeeded");
+			const info = await driver.get(name);
+			expect(info?.id).toBe(uuid);
+			expect(info?.state).toBe("stopped");
+			// the file on box 2 is the file of box 1, byte for byte
+			const read = await driver.readVolume("neo-vms", volume);
+			const parts: Buffer[] = [];
+			for await (const c of read.stream) parts.push(c as Buffer);
+			expect(sha(Buffer.concat(parts))).toBe(sha(data));
+			// the firmware state arrived through the real helper
+			const got = await box2Helper.call("vm.firmware.read", { name, uuid });
+			expect(got.nvram).toBe(nvram);
+			expect(got.tpm?.map((f) => f.data)).toEqual(tpm.map((f) => f.data));
+			// nothing of the helper's work is left beside the files
+			expect(
+				second([
+					"sh",
+					"-c",
+					`ls ${NVRAM_DIR} ${TPM_DIR}/${uuid}/tpm2 | grep -E 'neo-(new|prev|none)' || true`,
+				]).trim(),
+			).toBe("");
+			// the empty part was not written: the file on box 2 takes less than the data
+			const path = virsh("vol-path", "--pool", "neo-vms", volume).trim();
+			const [blocks, unit] = second(["stat", "-c", "%b %B", path])
+				.trim()
+				.split(" ");
+			const used = Number(blocks) * Number(unit);
+			process.stderr.write(
+				`[box-vm-move] ${data.length / MIB} MiB with 40 MiB empty: ${used} bytes used on box 2\n`,
+			);
+			expect(used).toBeLessThan(data.length - 20 * MIB);
+			// the original on box 1 is kept: the machine is not defined there, the disk is
+			expect(await local.get(name)).toBeNull();
+			expect((await local.volumes("neo-vms")).map((v) => v.name)).toContain(
+				volume,
+			);
+		}, 900_000);
+
+		test("the connection is cut while the disk is copied: the job fails, nothing of the move is left on box 2, the machine is defined on box 1 only", async () => {
+			const name = "mv-cut";
+			const volume = `${name}-disk0.qcow2`;
+			const data = randomBytes(48 * MIB);
+			await local.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
+			await local.writeVolume(
+				"neo-vms",
+				volume,
+				data.length,
+				Readable.from(data),
+			);
+			const base = minimalSpec(name, await local.capabilities(), {});
+			await local.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume })),
+			});
+			const uuid = (await local.get(name))?.id as string;
+			await rig.machines.refresh();
+			// the agent dies when the first piece of the disk arrives
+			const original = driver.writeVolume.bind(driver);
+			let killed = false;
+			driver.writeVolume = async (...args: Parameters<typeof original>) => {
+				if (!killed) {
+					killed = true;
+					runSecond(["pkill", "-f", "dist/agent/main.js"]);
+				}
+				return original(...args);
+			};
+			const view = await startJob("machine.move", {
+				name,
+				uuid,
+				from: "local",
+				to: BOX_ID,
+				backup: false,
+			});
+			driver.writeVolume = original;
+			expect(view.state).toBe("failed");
+			await until((s) => s.link === "online", 120_000);
+			// the panel looks at both boxes and settles it: the machine is on box 1, nothing is on box 2
+			await new MoveRecovery({
+				originals: rig.machines.originals,
+				activeJobs: () => [],
+				env: (row) => envFor(deps.startDeps, row),
+				watch: () => () => {},
+				log: () => {},
+			}).sweep();
+			expect((await local.get(name))?.id).toBe(uuid);
+			expect(await driver.get(name)).toBeNull();
+			expect(virsh("vol-list", "--pool", "neo-vms").includes(volume)).toBe(
+				false,
+			);
+			expect(rig.machines.originals.get(uuid)).toBeNull();
+		}, 900_000);
+	},
+);

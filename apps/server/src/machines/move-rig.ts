@@ -103,7 +103,7 @@ async function addBridged(vm: MockVm, name: string): Promise<void> {
 	});
 }
 
-const clientOf = (h: ReturnType<typeof boxHelper>): HelperClient =>
+export const clientOf = (h: ReturnType<typeof boxHelper>): HelperClient =>
 	({
 		available: async () => true,
 		call: (op: string, args: unknown) =>
@@ -115,6 +115,79 @@ export const FAST = {
 	pollMs: 10,
 	sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
 };
+
+/**
+ * The deps of the move job and of its start for a rig whose second box is `box`: the same wiring the app does (`move-wiring.ts`) with the
+ * rig's own services and quick waits. The real-host test uses it with a box that is reached over ssh.
+ */
+export function moveDeps(o: {
+	rig: Rig;
+	composite: CompositeVm;
+	/** Box 1's helper. */
+	helper: HelperClient;
+	box: BoxId;
+	online: () => boolean;
+	/** Quick waits (the default, for the mocks); `false` for a real box, where a shutdown and a start take the time they take. */
+	fast?: boolean;
+}): { deps: MoveJobDeps; startDeps: MoveStartDeps } {
+	const { rig, composite, box } = o;
+	const deps: MoveJobDeps = {
+		originals: rig.machines.originals,
+		backup: async (name) => {
+			const started = await rig.backups.run(
+				{ name, target: { mount: "nas", folder: "neo-backups/vms" } },
+				"manual",
+				{ held: true },
+			);
+			return { jobId: started.jobId };
+		},
+		waitJob: async (id) => {
+			await rig.jobs.ended(id);
+			const view = rig.jobs.get(id);
+			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
+		},
+		boxLabel: (id) => (id === "local" ? "box 1" : "box 2"),
+		rememberSpeed: (from, to, bps) =>
+			writeMoveSpeed(rig.db, from, to, bps, rig.now.value),
+		...(o.fast === false
+			? {}
+			: {
+					awayWait: FAST,
+					shutdownWaitMs: 200,
+					shutdownPollMs: 10,
+					addressWaitMs: 50,
+					sleep: (ms: number) =>
+						new Promise<void>((r) => setTimeout(r, Math.min(ms, 5))),
+				}),
+	};
+	rig.jobs.register(createMachineMoveJob(() => deps) as JobImpl<unknown>);
+	rig.jobs.register(createMachineMoveBackJob(() => deps) as JobImpl<unknown>);
+	const startDeps: MoveStartDeps = {
+		machines: rig.machines,
+		jobs: rig.jobs,
+		vm: composite,
+		helper: o.helper,
+		boxLabel: deps.boxLabel,
+		...(o.fast === false ? {} : { awayWait: FAST }),
+		log: () => {},
+		box: (id) =>
+			id === "local"
+				? { name: "box 1", online: true, release: "1.0.0-test" }
+				: id === box
+					? {
+							name: "box 2",
+							online: o.online(),
+							release: "1.0.0-test",
+						}
+					: null,
+		jobOn: (name) =>
+			rig.jobs.list({ active: true }).find((j) => j.target === name)?.kind ??
+			null,
+		speed: (a, b) => readMoveSpeed(rig.db, a, b),
+		backupBlocked: async () => null,
+	};
+	return { deps, startDeps };
+}
 
 export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	const h1 = boxHelper();
@@ -160,56 +233,13 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	await rig.machines.refresh();
 	const srcBox: BoxId = o.onBox2 ? box.id : "local";
 	const dstBox: BoxId = o.onBox2 ? "local" : box.id;
-	const deps: MoveJobDeps = {
-		originals: rig.machines.originals,
-		backup: async (name) => {
-			const started = await rig.backups.run(
-				{ name, target: { mount: "nas", folder: "neo-backups/vms" } },
-				"manual",
-				{ held: true },
-			);
-			return { jobId: started.jobId };
-		},
-		waitJob: async (id) => {
-			await rig.jobs.ended(id);
-			const view = rig.jobs.get(id);
-			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
-		},
-		boxLabel: (id) => (id === "local" ? "box 1" : "box 2"),
-		rememberSpeed: (from, to, bps) =>
-			writeMoveSpeed(rig.db, from, to, bps, rig.now.value),
-		awayWait: FAST,
-		shutdownWaitMs: 200,
-		shutdownPollMs: 10,
-		addressWaitMs: 50,
-		sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 5))),
-	};
-	rig.jobs.register(createMachineMoveJob(() => deps) as JobImpl<unknown>);
-	rig.jobs.register(createMachineMoveBackJob(() => deps) as JobImpl<unknown>);
-	const startDeps: MoveStartDeps = {
-		machines: rig.machines,
-		jobs: rig.jobs,
-		vm: composite,
+	const { deps, startDeps } = moveDeps({
+		rig,
+		composite,
 		helper: clientOf(h1),
-		boxLabel: deps.boxLabel,
-		awayWait: FAST,
-		log: () => {},
-		box: (id) =>
-			id === "local"
-				? { name: "box 1", online: true, release: "1.0.0-test" }
-				: id === box.id
-					? {
-							name: "box 2",
-							online: box.connection.state.link === "online",
-							release: "1.0.0-test",
-						}
-					: null,
-		jobOn: (name) =>
-			rig.jobs.list({ active: true }).find((j) => j.target === name)?.kind ??
-			null,
-		speed: (a, b) => readMoveSpeed(rig.db, a, b),
-		backupBlocked: async () => null,
-	};
+		box: box.id,
+		online: () => box.connection.state.link === "online",
+	});
 	return {
 		local,
 		box,
