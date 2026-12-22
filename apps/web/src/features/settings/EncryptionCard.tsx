@@ -1,4 +1,12 @@
-import { type EncryptionStatus, pinnedImageOk } from "@neo/shared";
+import {
+	ENCRYPT_IN_PLACE_INTRO,
+	ENCRYPT_IN_PLACE_SSD_NOTE,
+	ENCRYPT_IN_PLACE_TITLE,
+	type EncryptionStatus,
+	encryptInPlaceSteps,
+	pinnedImageOk,
+	reencryptLine,
+} from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
@@ -19,13 +27,31 @@ import { useGatewayStatus } from "./network/queries";
 
 export const ENCRYPTION_QUERY_KEY = ["encryption", "status"] as const;
 
-const eta = (seconds: number | null): string => {
-	if (seconds === null) return "";
-	const m = Math.ceil(seconds / 60);
-	if (m < 1) return "less than a minute left";
-	if (m < 90) return `about ${m} min left`;
-	return `about ${Math.round(m / 60)} h left`;
-};
+/**
+ * What a host that is not encrypted can do (docs/encrypt-in-place.md): the steps of the in-place encryption with the commands to run at the host.
+ * There is no button: every step needs a person at the box (two reboots, a password at the console, the unlock page or ssh).
+ */
+function EncryptHelp() {
+	return (
+		<section className="stack-8" aria-label={ENCRYPT_IN_PLACE_TITLE}>
+			<div className="t12 muted">{ENCRYPT_IN_PLACE_TITLE}</div>
+			<p>{ENCRYPT_IN_PLACE_INTRO}</p>
+			<ol className="stack-8" style={{ margin: 0, paddingLeft: 20 }}>
+				{encryptInPlaceSteps().map((step) => (
+					<li key={step.title}>
+						<strong>{step.title}.</strong> {step.text}
+						{step.command !== null ? (
+							<div>
+								<code className="mono">{step.command}</code>
+							</div>
+						) : null}
+					</li>
+				))}
+			</ol>
+			<div className="t12 muted">{ENCRYPT_IN_PLACE_SSD_NOTE}</div>
+		</section>
+	);
+}
 
 /**
  * What an in-place encryption has started: the armed request, the refusal with its reason, and (before the host counts as encrypted, so the
@@ -141,19 +167,22 @@ export function EncryptionCard() {
 					title="Encryption"
 					subtitle="Whether the system disk is encrypted at boot, so that nobody can read it without the password."
 				>
-					<InplaceBanners s={s} splitUnfinished />
-					<Kv
-						items={[
-							{
-								k: "Encrypted at boot",
-								value: (
-									<Badge kind="outline" sq>
-										Off
-									</Badge>
-								),
-							},
-						]}
-					/>
+					<div className="stack-16">
+						<InplaceBanners s={s} splitUnfinished />
+						<Kv
+							items={[
+								{
+									k: "Encrypted at boot",
+									value: (
+										<Badge kind="outline" sq>
+											Off
+										</Badge>
+									),
+								},
+							]}
+						/>
+						<EncryptHelp />
+					</div>
 				</Card>
 			</section>
 		);
@@ -242,12 +271,13 @@ export function EncryptionCard() {
 							kind="error"
 							title="Encrypting the disk stopped with an error"
 						>
-							Part of the disk may not be encrypted yet. Run sudo neo-preboot
-							status on the host to see where it stands.
+							Part of the disk may not be encrypted yet.{" "}
+							{reencryptLine(s.reencrypt)}
 						</Banner>
 					) : s.reencrypt?.state === "done" ? (
 						<Banner kind="success" title="The whole disk is encrypted">
-							Make a header backup now if you have not yet.
+							{reencryptLine(s.reencrypt)} Make a header backup now if you have
+							not yet.
 						</Banner>
 					) : null}
 					<div>
@@ -352,13 +382,8 @@ function ReencryptBar({
 			/>
 			<div className="t12 muted">
 				{formatBytes(re.bytesDone)} of {formatBytes(re.bytesTotal)}
-				{re.state === "running" && re.rateBps > 0
-					? ` · ${formatBytes(re.rateBps)}/s`
-					: ""}
-				{re.state === "running" && eta(re.etaSeconds)
-					? ` · ${eta(re.etaSeconds)}`
-					: ""}
 			</div>
+			<div className="t12 muted">{reencryptLine(re)}</div>
 		</div>
 	);
 }

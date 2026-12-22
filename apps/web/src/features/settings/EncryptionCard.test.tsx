@@ -1,4 +1,10 @@
-import type { EncryptionStatus } from "@neo/shared";
+import {
+	ENCRYPT_IN_PLACE_INTRO,
+	ENCRYPT_IN_PLACE_SSD_NOTE,
+	ENCRYPT_IN_PLACE_TITLE,
+	type EncryptionStatus,
+	encryptInPlaceSteps,
+} from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -97,6 +103,64 @@ describe("EncryptionCard", () => {
 		expect(await screen.findByText("Off")).toBeTruthy();
 		expect(screen.queryByRole("button", { name: /Rebuild now/ })).toBeNull();
 		expect(api.network.gateway.status.query).not.toHaveBeenCalled();
+	});
+
+	it("a host that is not encrypted shows the help of the in-place encryption: the steps and their commands, and no button that starts anything (M1)", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				configured: false,
+				device: null,
+				initramfs: [],
+				pinnedKernel: null,
+			}),
+		);
+		mount();
+		await screen.findByText("Off");
+		const help = screen.getByLabelText(ENCRYPT_IN_PLACE_TITLE);
+		expect(within(help).getByText(ENCRYPT_IN_PLACE_INTRO)).toBeTruthy();
+		for (const step of encryptInPlaceSteps()) {
+			expect(within(help).getByText(`${step.title}.`)).toBeTruthy();
+			if (step.command)
+				expect(within(help).getByText(step.command)).toBeTruthy();
+		}
+		expect(within(help).getByText(ENCRYPT_IN_PLACE_SSD_NOTE)).toBeTruthy();
+		expect(within(help).getByText(/neo-preboot inplace encrypt/)).toBeTruthy();
+		expect(screen.queryAllByRole("button")).toHaveLength(0);
+	});
+
+	it("an encrypted host does not show that help", async () => {
+		api.encryption.status.query.mockResolvedValue(status());
+		mount();
+		await screen.findByText("On");
+		expect(screen.queryByLabelText(ENCRYPT_IN_PLACE_TITLE)).toBeNull();
+	});
+
+	it("the line of a failed or finished pass is the shared text (reencryptLine)", async () => {
+		const pass = (state: "failed" | "done") => ({
+			state,
+			bytesDone: 500,
+			bytesTotal: 1000,
+			rateBps: 0,
+			etaSeconds: null,
+			at: T0,
+		});
+		api.encryption.status.query.mockResolvedValue(
+			status({ layout: "inplace", reencrypt: pass("failed") }),
+		);
+		const first = mount();
+		expect(
+			await screen.findByText(/The service tries again every 30 seconds/),
+		).toBeTruthy();
+		first.unmount();
+		api.encryption.status.query.mockResolvedValue(
+			status({ layout: "inplace", reencrypt: pass("done") }),
+		);
+		mount();
+		expect(
+			await screen.findByText(
+				/Encrypted\. The recovery key and the header backup are next\./,
+			),
+		).toBeTruthy();
 	});
 
 	it("before a preboot.conf exists the card is Off and still says an armed request, a refusal and an unfinished split", async () => {
@@ -236,8 +300,13 @@ describe("EncryptionCard", () => {
 			name: "Encrypting the disk",
 		});
 		expect(bar.getAttribute("aria-valuenow")).toBe("42");
-		expect(screen.getByText("42 %")).toBeTruthy();
-		expect(screen.getByText(/\/s · about 25 min left/)).toBeTruthy();
+		expect(screen.getByText("42 %", { exact: true })).toBeTruthy();
+		// the one line of the pass is the shared text (reencryptLine)
+		expect(
+			screen.getByText(
+				"Encrypting in the background: 42 %, 387 MB/s, about 25 min left",
+			),
+		).toBeTruthy();
 	});
 
 	it("a failed check says do not reboot, marks the kernel and names what is missing", async () => {

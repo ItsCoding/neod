@@ -26,6 +26,7 @@ export * from "./docker.js";
 export * from "./docker-backups.js";
 export * from "./drives.js";
 export * from "./drop.js";
+export * from "./encrypt-in-place-help.js";
 export * from "./errors.js";
 export * from "./features.js";
 export * from "./files.js";

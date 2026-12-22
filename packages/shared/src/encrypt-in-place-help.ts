@@ -2,7 +2,7 @@ import type { ReencryptProgress } from "./preboot.js";
 
 // The texts of the in-place encryption of a single-SSD host (docs/encrypt-in-place.md): the help the Encryption card shows on a host that is not
 // encrypted (commands, no button: the steps need a person at the box and two reboots) and the line for the background pass. Pure strings, no secret.
-// Not exported from the package index: the card imports this file when it is wired (plan changes of M6).
+// The Encryption card of the web app imports it (the package index exports it).
 
 export interface HelpStep {
 	title: string;

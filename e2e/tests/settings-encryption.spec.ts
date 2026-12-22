@@ -62,7 +62,7 @@ test.describe("encrypted in place, the pass is running", () => {
 		await gotoApp(page, "/settings/security");
 		const enc = card(page);
 		await expect(enc.getByText("Encrypting the disk")).toBeVisible();
-		await expect(enc.getByText("42 %")).toBeVisible();
+		await expect(enc.getByText("42 %", { exact: true })).toBeVisible();
 		await expect(enc.getByText(/about 25 min left/)).toBeVisible();
 		await expect(enc.getByText("The whole disk is encrypted")).toHaveCount(0);
 	});
