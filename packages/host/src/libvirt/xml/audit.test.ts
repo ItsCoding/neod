@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { POOL_DIRS } from "../parse.js";
 import {
+	auditAgentDomain,
 	auditRestoredDomain,
 	type RestoreExpectation,
 	rawXmlProblem,
@@ -44,6 +45,21 @@ describe("a definition made of neod's own parts", () => {
 		expect(
 			auditRestoredDomain(standard(buildDomainXml(spec)), expectationOf(spec)),
 		).toEqual([]);
+	});
+});
+
+describe("the audit of a definition sent to the agent of a box", () => {
+	for (const [file, spec] of Object.entries(GOLDEN_SPECS))
+		test(`${file} passes`, () => {
+			expect(auditAgentDomain(standard(buildDomainXml(spec)))).toEqual([]);
+		});
+
+	test("a disk that is not a volume of the neo-vms pool is reported by its drive", () => {
+		const xml = buildDomainXml(BASE_SPEC).replace(
+			"/var/lib/libvirt/images/neo-vms/dev-box-disk0.qcow2",
+			"/srv/elsewhere/dev-box-disk0.qcow2",
+		);
+		expect(auditAgentDomain(xml).join(" ")).toContain("vda");
 	});
 });
 
@@ -231,6 +247,19 @@ describe("hostile definitions are refused", () => {
 		test(what, () => {
 			expect(problemsOf(xml).length, what).toBeGreaterThan(0);
 		});
+
+	// The agent of a second box audits a definition it is sent with an expectation made of its own places; only the checks of
+	// name, UUID and "the backup's disks are all there" have nothing to compare with.
+	const needsExpectation = new Set([
+		"another name",
+		"another uuid",
+		"a missing disk",
+	]);
+	for (const [what, xml] of Object.entries(hostile))
+		if (!needsExpectation.has(what))
+			test(`the agent's audit: ${what}`, () => {
+				expect(auditAgentDomain(xml).length, what).toBeGreaterThan(0);
+			});
 
 	test("one empty backing store per disk is fine (what a restore writes)", () => {
 		expect(

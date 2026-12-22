@@ -1,5 +1,11 @@
 import { PassThrough } from "node:stream";
-import { createMockVm, LineReader, type VmDriver } from "@neo/host";
+import {
+	buildDomainXml,
+	createMockVm,
+	type DomainSpec,
+	LineReader,
+	type VmDriver,
+} from "@neo/host";
 import {
 	AGENT_MAX_LINE_BYTES,
 	type AgentHello,
@@ -137,6 +143,121 @@ describe("what the agent refuses", () => {
 			mode: "create",
 		});
 		expect(errorOf(reply).code).toBe("INVALID");
+	});
+
+	// I-1: the agent audits the XML itself, with the allow-list of a restore, before the driver defines anything.
+	describe("a definition from box 1 is audited on the box", () => {
+		const spec: DomainSpec = {
+			name: "dev-box",
+			uuid: "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a70",
+			title: null,
+			arch: "x86_64",
+			accel: "kvm",
+			preset: "linux",
+			vcpus: 2,
+			memoryMiB: 2048,
+			maxMemoryMiB: 2048,
+			firmware: { kind: "uefi", secureBoot: false },
+			tpm: false,
+			disks: [
+				{
+					target: "vda",
+					bus: "virtio",
+					pool: "neo-vms",
+					volume: "dev-box-disk0.qcow2",
+					format: "qcow2",
+				},
+			],
+			cdroms: [],
+			nics: [
+				{
+					mac: "52:54:00:12:34:56",
+					model: "virtio",
+					source: { kind: "bridge", bridge: "br0" },
+				},
+			],
+			keymap: "en-us",
+			video: "virtio",
+			bootOrder: ["disk"],
+			clipboard: true,
+			createdAt: 1793000000000,
+		};
+		const good = buildDomainXml(spec);
+		const hostile: Record<string, string> = {
+			"qemu:commandline": good
+				.replace("<domain type='kvm'>", "<domain type='kvm' xmlns:qemu='x'>")
+				.replace(
+					"</domain>",
+					"<qemu:commandline><qemu:arg value='-fsdev'/></qemu:commandline>\n</domain>",
+				),
+			"a hostdev": good.replace(
+				"  </devices>",
+				"<hostdev mode='subsystem' type='pci'><source><address domain='0' bus='1' slot='0' function='0'/></source></hostdev>\n  </devices>",
+			),
+			"a filesystem passthrough": good.replace(
+				"  </devices>",
+				"<filesystem type='mount'><source dir='/'/><target dir='host'/></filesystem>\n  </devices>",
+			),
+			"a disk outside the pools": good.replace(
+				"/var/lib/libvirt/images/neo-vms/dev-box-disk0.qcow2",
+				"/etc/shadow",
+			),
+		};
+
+		function watched() {
+			const calls: string[] = [];
+			const base = createMockVm();
+			const vm = {
+				...base,
+				defineXml: async (xml: string, mode: "create" | "replace") => {
+					calls.push(`defineXml ${mode}`);
+					return await base.defineXml(xml, mode);
+				},
+				revertSafetySnapshot: async (n: string, id: string, xml: string) => {
+					calls.push("revert");
+					await base.revertSafetySnapshot(n, id, xml);
+				},
+			} as unknown as VmDriver;
+			return { vm, calls };
+		}
+
+		for (const [what, xml] of Object.entries(hostile)) {
+			test(`${what} is refused for vm.definexml and the driver is not asked`, async () => {
+				const { vm, calls } = watched();
+				for (const mode of ["create", "replace"] as const) {
+					const reply = await ask(vm, "vm.definexml", { xml, mode });
+					expect(reply.ok, what).toBe(false);
+					expect(errorOf(reply).code).toBe("INVALID");
+				}
+				expect(calls).toEqual([]);
+			});
+
+			test(`${what} is refused for vm.safety.revert and the driver is not asked`, async () => {
+				const { vm, calls } = watched();
+				const s = start(vm);
+				await s.next();
+				s.send({
+					kind: "call",
+					op: "vm.safety.revert",
+					args: { name: "dev-box", id: "0123456789ab", savedXml: xml },
+				});
+				const reply = await s.next();
+				s.input.end();
+				expect(reply.ok, what).toBe(false);
+				expect(errorOf(reply).code).toBe("INVALID");
+				expect(calls).toEqual([]);
+			});
+		}
+
+		test("a definition made of neod's own parts reaches the driver", async () => {
+			const { vm, calls } = watched();
+			const reply = await ask(vm, "vm.definexml", {
+				xml: good,
+				mode: "create",
+			});
+			expect(reply.ok).toBe(true);
+			expect(calls).toEqual(["defineXml create"]);
+		});
 	});
 
 	test("an answer over the line limit is an error, not a cut line", async () => {

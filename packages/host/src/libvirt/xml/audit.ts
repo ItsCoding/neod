@@ -1,5 +1,6 @@
 import {
 	DiskTarget,
+	DomainName,
 	IsoName,
 	isNasPool,
 	MacAddress,
@@ -7,7 +8,7 @@ import {
 } from "@neo/shared";
 import { NEO_XMLNS, POOL_DIRS } from "../parse.js";
 import { type El, parseXml } from "./edit.js";
-import { FIRMWARE } from "./firmware.js";
+import { FIRMWARE, NVRAM_DIR } from "./firmware.js";
 
 // The domain XML of a backup comes from a share that other machines and accounts may be able to write, and libvirt
 // defines whatever it is given with neo's (root) connection. A restore as a new machine therefore accepts only a
@@ -596,6 +597,55 @@ export function rawXmlProblem(xml: string): string | null {
 	return /<!(?:DOCTYPE|ENTITY)/i.test(xml) || /<\?(?!xml[\s?])/i.test(xml)
 		? "the definition has a DOCTYPE or a processing instruction"
 		: null;
+}
+
+/**
+ * The reasons a definition that arrives on a box's agent (`vm.definexml`, `vm.safety.revert`) may not be defined: the same
+ * allow-list as a restore (`auditRestoredDomain`), with an expectation built from the definition itself where it can only
+ * hold neo's own places: each hard disk is a volume of the `neo-vms` pool, the NVRAM file (UEFI) is the one under libvirt's
+ * NVRAM folder that carries the machine's name. Anything else (a disk path outside the pool, a `hostdev`, a `filesystem`,
+ * `qemu:commandline`, another loader) is not on the list and is reported. Empty when the definition is made of allowed parts.
+ */
+export function auditAgentDomain(xml: string): string[] {
+	const raw = rawXmlProblem(xml);
+	if (raw) return [raw];
+	let root: El;
+	try {
+		root = parseXml(xml);
+	} catch (error) {
+		if (error instanceof NeoError) return [error.message];
+		throw error;
+	}
+	const name = kidsOf(root, "name").map(textOf)[0] ?? "";
+	const uuid = kidsOf(root, "uuid").map(textOf)[0] ?? "";
+	const dir = `${POOL_DIRS["neo-vms"]}/`;
+	const disks: Record<string, string> = {};
+	for (const devices of kidsOf(root, "devices"))
+		for (const disk of kidsOf(devices, "disk")) {
+			if ((disk.attrs.device ?? "disk") !== "disk") continue;
+			const target = kidsOf(disk, "target")[0]?.attrs.dev ?? "";
+			const file = kidsOf(disk, "source")[0]?.attrs.file ?? "";
+			// What is not a volume of the pool is left out of the expectation, so the audit reports the disk.
+			if (
+				file.startsWith(dir) &&
+				IsoName.safeParse(file.slice(dir.length)).success
+			)
+				disks[target] = file;
+		}
+	let nvram: string | null = null;
+	for (const el of kidsOf(root, "os"))
+		for (const n of kidsOf(el, "nvram")) {
+			const text = textOf(n).trim();
+			if (
+				text === `${NVRAM_DIR}/${name}_VARS.qcow2` ||
+				text === `${NVRAM_DIR}/${name}_VARS.fd`
+			)
+				nvram = text;
+		}
+	const problems = auditRestoredDomain(xml, { name, uuid, disks, nvram });
+	if (!DomainName.safeParse(name).success)
+		problems.push("the machine name is not allowed");
+	return problems;
 }
 
 /**

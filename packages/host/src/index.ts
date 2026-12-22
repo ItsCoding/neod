@@ -102,6 +102,7 @@ export {
 	parseDomainXml,
 } from "./libvirt/parse.js";
 export {
+	auditAgentDomain,
 	auditRestoredDomain,
 	type RestoreExpectation,
 	rawXmlProblem,

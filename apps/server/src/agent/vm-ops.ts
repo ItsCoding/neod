@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+	auditAgentDomain,
 	type DomainSpec,
-	rawXmlProblem,
 	type VmDriver,
 	type VmEvent,
 } from "@neo/host";
@@ -34,6 +34,20 @@ export function errorOf(error: unknown): AgentError {
 	if (error instanceof NeoError)
 		return { code: error.code, message: error.message.slice(0, 500) };
 	return { code: "INTERNAL", message: "The operation failed" };
+}
+
+/**
+ * The allow-list audit of a restore, run on the box that is going to define the text: a definition from box 1 is not trusted
+ * (it may be box 1 that has been taken over). Refuses `qemu:commandline`, `hostdev`, `filesystem`, disks outside the `neo-vms`
+ * pool and everything else the audit does not list.
+ */
+function auditXml(xml: string): void {
+	const problems = auditAgentDomain(xml);
+	if (problems.length > 0)
+		throw new NeoError(
+			"INVALID",
+			`The machine definition is not safe to define: ${problems.slice(0, 3).join("; ")}`,
+		);
 }
 
 function notNas(pool: string): void {
@@ -113,8 +127,7 @@ export function createVmHandlers(
 		},
 		"vm.dumpxml": async ({ name }) => ({ xml: await driver().dumpXml(name) }),
 		"vm.definexml": async ({ xml, mode }) => {
-			const problem = rawXmlProblem(xml);
-			if (problem) throw new NeoError("INVALID", problem);
+			auditXml(xml);
 			return await driver().defineXml(xml, mode);
 		},
 		"vm.nvram.materialize": async ({ name }) => {
@@ -225,8 +238,7 @@ export function createVmHandlers(
 		"vm.safety.snapshot": async ({ name, id }) =>
 			await driver().safetySnapshot(name, id),
 		"vm.safety.revert": async ({ name, id, savedXml }) => {
-			const problem = rawXmlProblem(savedXml);
-			if (problem) throw new NeoError("INVALID", problem);
+			auditXml(savedXml);
 			await driver().revertSafetySnapshot(name, id, savedXml);
 			return null;
 		},
