@@ -28,7 +28,12 @@ import {
 	type VM_OPS,
 	type VmWriteDone,
 } from "@neo/shared";
-import { type AgentVm, assertNotHeld, safeWriteVolume } from "./safe-write.js";
+import {
+	type AgentVm,
+	assertNotHeld,
+	heldError,
+	safeWriteVolume,
+} from "./safe-write.js";
 import type { AgentContext, AgentHandlers, StreamStart } from "./session.js";
 import {
 	defaultLocks,
@@ -277,21 +282,33 @@ export function createVmHandlers(
 		name: string,
 		format: "qcow2" | "raw",
 		work: () => Promise<T>,
-		/** Volumes the work makes or fills (nobody else writes them meanwhile). */
-		alsoKeys: string[] = [],
+		/** The volume the work makes (a copy, a conversion): locked meanwhile, and never one a machine holds (HOLDINGS rule 1). */
+		into?: { pool: PoolName; name: string },
 	): Promise<T> =>
-		await locks.hold([volumeKey(pool, name), ...alsoKeys], async (more) => {
-			const vm = driver();
-			// outside the machines' pool nothing is qcow2 (`qcow2Here`), so nothing there is opened by its header
-			qcow2Here(pool, format);
-			const uses = pool === "neo-vms" ? await holdingsOf(vm) : null;
-			if (uses?.live.has(name)) throw new NeoError("CONFLICT", LIVE_TEXT);
-			await assertVolumeSelfContained(vm, pool, name, format, {
-				rawDisks: uses?.raw,
-				enter: (link) => more([volumeKey(link.pool, link.name)]),
-			});
-			return await work();
-		});
+		await locks.hold(
+			[
+				volumeKey(pool, name),
+				...(into ? [volumeKey(into.pool, into.name)] : []),
+			],
+			async (more) => {
+				const vm = driver();
+				// outside the machines' pool nothing is qcow2 (`qcow2Here`), so nothing there is opened by its header
+				qcow2Here(pool, format);
+				const uses =
+					pool === "neo-vms" || into?.pool === "neo-vms"
+						? await holdingsOf(vm)
+						: null;
+				if (into?.pool === "neo-vms" && uses?.vms.has(into.name))
+					throw heldError(uses.vms.get(into.name) ?? []);
+				if (pool === "neo-vms" && uses?.live.has(name))
+					throw new NeoError("CONFLICT", LIVE_TEXT);
+				await assertVolumeSelfContained(vm, pool, name, format, {
+					rawDisks: uses?.raw,
+					enter: (link) => more([volumeKey(link.pool, link.name)]),
+				});
+				return await work();
+			},
+		);
 	const progressOf = (ctx: AgentContext) => (percent: number) =>
 		ctx.progress({ percent });
 
@@ -384,7 +401,7 @@ export function createVmHandlers(
 				from,
 				format,
 				() => driver().cloneVolume(pool, from, to, format),
-				[volumeKey(pool, to)],
+				{ pool, name: to },
 			);
 			return null;
 		},
@@ -397,7 +414,7 @@ export function createVmHandlers(
 				from.volume,
 				from.format,
 				() => driver().convertVolume(from, to),
-				[volumeKey(to.pool, to.volume)],
+				{ pool: to.pool, name: to.volume },
 			);
 			return null;
 		},
