@@ -1,8 +1,9 @@
 # MUST-PROVE: the system move in QEMU (plan M5, tasks T25 to T27)
 
 One line per item: `ITEM STATUS date commit evidence: what was shown`. STATUS is PASS, FAIL or NOT RUN. A FAIL names the finding; a NOT RUN names the reason.
-Every run is a QEMU guest on an Apple-silicon Mac without hardware acceleration (TCG, amd64): times and speeds are **emulated**, never a prediction for the NUC.
-Evidence is a log file name in the report folder `.superpowers/sdd/preboot/m5/logs/` (not committed; the key lines are quoted in `M5-report.md`).
+Every run is a QEMU guest (amd64) on a GitHub x64 runner with KVM (workflow `.github/workflows/preboot-proof.yml`, the accelerator is printed in every log line "starting ... (KVM, ...)")
+or, for the first drivers' runs, on an Apple-silicon Mac under TCG (emulation, much slower). Times and speeds are **virtual-machine numbers**, never a prediction for the NUC.
+Evidence is a CI run (`run <id>, job <group>, log <scenario>.out`) or a log file name in the report folder `.superpowers/sdd/preboot/m5/logs/` (not committed; the key lines are quoted in `M5-report.md`).
 
 What QEMU cannot prove: the NUC's firmware (its boot menu key, NVRAM quirks, whether it keeps two `debian` entries, how it treats BootNext), the real NIC driver
 in the lean image, the real Tailscale control plane and its ACL syntax (headscale is used), real storage speeds, a real power loss (a SIGKILL of the QEMU

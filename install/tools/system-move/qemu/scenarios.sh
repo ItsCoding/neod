@@ -215,7 +215,7 @@ cmd_p1() {
 	cut_t0="$(date +%s)"
 	flow_cutover plain || { echo "CHECK FAIL P1 cutover did not complete" | out; return 1; }
 	cut_t1="$(date +%s)"
-	echo "CHECK INFO P14 the cut-over took $((cut_t1 - cut_t0)) s of wall time (emulated); the estimate printed by copy: $(grep -h 'estimated downtime' "$LOG" | tail -n 1 | sed 's/^ *//')" | out
+	echo "CHECK INFO P14 the cut-over took $((cut_t1 - cut_t0)) s of wall time ($(qc_accel_name)); the estimate printed by copy: $(grep -h 'estimated downtime' "$LOG" | tail -n 1 | sed 's/^ *//')" | out
 	old_baseline p1
 	cmd_checkpoint plain-cut >/dev/null
 	boot_nas
@@ -246,7 +246,9 @@ cmd_e1() {
 	boot_both
 	t0="$(date +%s)"
 	wait_page 1800 || { echo "CHECK FAIL E1 the new disk's first boot never showed the lock page" | out; return 1; }
-	echo "CHECK INFO E1 the first boot of the new disk shows the lock page after $(($(date +%s) - t0)) s (emulated: TCG)" | out
+	echo "CHECK INFO E1 the first boot of the new disk shows the lock page after $(($(date +%s) - t0)) s ($(qc_accel_name))" | out
+	m5_shot_page e1-lock-page
+	m5_shot_vga e1-console-locked
 	bash "$GUEST/unlock-page.sh" get / 2>&1 | head -n 25 | out
 	echo "--- inside the unlock environment (ssh -p 2222 root@HOST shell < locked-probe.sh)" | out
 	locked_probe | out
@@ -259,7 +261,7 @@ cmd_e1() {
 	printf '%s\n' "$ans" | out
 	printf '%s' "$ans" | grep -q '"result":"opened"' && printf '%s' "$ans" | grep -q 'HTTP 200' && c_pass G7 "curl sees the answer {\"result\":\"opened\"} with HTTP 200 after the unlock (the page child lives until the answer is written)" || c_fail G7 "the unlock answer was not opened/200: $ans"
 	wait_ssh 1800
-	c_info E15 "from the unlock call to ssh of the real system: $(($(date +%s) - u0)) s (emulated); from the first boot of the new disk to the lock page: $(cat "$QC/run/m5-page-seconds") s"
+	c_info E15 "from the unlock call to ssh of the real system: $(($(date +%s) - u0)) s ($(qc_accel_name)); from the first boot of the new disk to the lock page: $(cat "$QC/run/m5-page-seconds") s"
 	gcheck "$GUEST/checks-after.sh" E1 encrypted trial "$(rel_dir)/install" || true
 	mvq status || true
 	mvx "finish the move" -- finish || { echo "CHECK FAIL E1 finish did not complete" | out; return 1; }

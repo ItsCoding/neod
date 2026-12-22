@@ -27,7 +27,7 @@ cmd_e7() {
 	local t0
 	t0="$(date +%s)"
 	flow_cutover encrypted || { c_fail G5 "the cut-over did not pass after the reserve was discarded"; return 1; }
-	c_info G5 "the leak check read the discarded reserve and the cut-over passed ($(($(date +%s) - t0)) s for the whole cut-over, emulated)"
+	c_info G5 "the leak check read the discarded reserve and the cut-over passed ($(($(date +%s) - t0)) s for the whole cut-over, $(qc_accel_name))"
 	log_since "$mark" | grep -i 'leak' | head -n 3 | out
 	old_baseline e7
 	boot_nas
@@ -75,7 +75,6 @@ cmd_g9() {
 	start_log g9 >/dev/null
 	need_enc enc-copied || cmd_stage enc-copied
 	cmd_restore enc-copied
-	run_cut_proc() { flow_cutover encrypted; }
 	local mark pid
 	mark="$(log_mark)"
 	flow_cutover encrypted &
@@ -98,3 +97,19 @@ cmd_g9() {
 	if [ "$rc" -eq 0 ]; then c_pass G9 "cutover again works after a SIGKILL of the whole run (stale binds and the opened volume were cleared)"; else c_fail G9 "cutover again failed after the SIGKILL: $(log_since "$mark" | tail -n 5 | tr '\n' '|')"; fi
 	mvq status | out
 }
+
+# ---- G11 (the parser of luksDump against the real volume) and G13 (one run: both need neod on the finished encrypted host) ----
+# ---- G13: a failing program through systemd-run --pipe returns its text and its exit code (the helper's unit(), and neod's "Rebuild now") ----
+cmd_g13() {
+	start_log g13 >/dev/null
+	need_enc enc-finished || cmd_e1
+	cmd_restore enc-finished page
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	gcheck "$GUEST/g11.sh" G11 || true
+	gcheck "$GUEST/g13.sh" G13 || true
+	stop_vms
+}
+
+# the same run proves G11 and G13
+cmd_g11() { cmd_g13; }

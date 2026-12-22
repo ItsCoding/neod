@@ -1,7 +1,7 @@
 # The scenario jobs of the workflow: "group: scenarios". Every scenario starts from the checkpoint base; scenarios of one group run one after the other in one job.
 # Keep a group below about two hours on KVM (the job limit is 150 minutes).
 plain-happy: p1
-enc-happy: e1 e2 e3 e5 e6
+enc-happy: e1 e2 e3 e5 e6 g13
 plain-power: p2 p3 p4 p5 p6 p7
 plain-misc: p8 p9 p10 p11 p12 p13
 gates: e7 g6 g9

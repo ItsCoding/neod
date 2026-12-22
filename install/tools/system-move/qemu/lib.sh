@@ -62,3 +62,19 @@ stop_vms() {
 # wait_serial REGEX [S]: the console log of the old host (the serial port is logged by run.sh)
 wait_serial() { run wait-log neo-host "$1" "${2:-900}"; }
 serial_log() { printf '%s/run/neo-host/serial.log' "$QC"; }
+
+# ---- screenshots (CI uploads $RESULTS_DIR/screenshots) ----
+# m5_shot_page NAME: the lock page as a browser shows it (headless Chrome of the runner, the forward of the page to 127.0.0.1:8443; the certificate is the
+# harness's own). Nothing when there is no Chrome (the Mac). m5_shot_vga NAME: what the guest's VGA console shows.
+m5_timeout() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
+m5_shot_page() {
+	local chrome f="$RESULTS_DIR/screenshots/$1.png"
+	chrome="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+	[ -n "$chrome" ] || return 0
+	mkdir -p "$RESULTS_DIR/screenshots"
+	m5_timeout 90 "$chrome" --headless=new --no-sandbox --disable-gpu --ignore-certificate-errors --window-size=900,700 --screenshot="$f" "https://127.0.0.1:8443/" >/dev/null 2>&1 || true
+}
+m5_shot_vga() {
+	mkdir -p "$RESULTS_DIR/screenshots"
+	m5_timeout 60 bash "$SQ/run.sh" screenshot neo-host "$RESULTS_DIR/screenshots/$1.png" >/dev/null 2>&1 || true
+}

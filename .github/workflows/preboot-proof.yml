@@ -155,16 +155,20 @@ jobs:
           # shellcheck disable=SC2086
           bash install/tools/system-move/qemu/ci/ci-run.sh $SCENARIOS
       - name: Take a screenshot of what is left on the screen
+        timeout-minutes: 3
         if: always()
         run: |
           mkdir -p "$NEO_M5_RESULTS/screenshots"
           for n in neo-host nas; do
-            bash install/tools/state-lock/qemu/run.sh screenshot "$n" "$NEO_M5_RESULTS/screenshots/$n-end.png" || true
+            if [ "$(bash install/tools/state-lock/qemu/run.sh status "$n")" = running ]; then
+              timeout 60 bash install/tools/state-lock/qemu/run.sh screenshot "$n" "$NEO_M5_RESULTS/screenshots/$n-end.png" || true
+            fi
           done
       - name: Stop the guests
+        timeout-minutes: 3
         if: always()
         run: |
-          for n in neo-host nas; do bash install/tools/state-lock/qemu/run.sh kill "$n" || true; done
+          for n in neo-host nas; do timeout 60 bash install/tools/state-lock/qemu/run.sh kill "$n" || true; done
       - name: Check the logs for secrets
         if: always()
         run: bash install/tools/system-move/qemu/ci/scan-results.sh
