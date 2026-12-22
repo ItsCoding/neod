@@ -76,6 +76,15 @@ net_autoconnect=yes
 
 case "$net_stack" in
 ifupdown)
+	# The renderer reads /etc/network/interfaces only. A file of /etc/network/interfaces.d (Debian's file sources them all) that
+	# names the NIC would stay behind and configure the card, a bridge port by then: refused, with the file. A `source` of
+	# another path is not followed.
+	for net_src in /etc/network/interfaces.d/*; do
+		[ -f "$net_src" ] || continue
+		if awk -v nic="$net_nic" '$1 ~ /^(iface|auto|mapping|allow-[a-z-]+)$/ { for (i = 2; i <= NF; i++) if ($i == nic) found = 1 } END { exit !found }' "$net_src"; then
+			net_unsupported "$net_nic" "$net_src configures $net_nic too; neod moves only what /etc/network/interfaces itself says (put the stanza there, or use --skip-bridge)"
+		fi
+	done
 	if ! bash "$HERE/net/render-ifupdown.sh" "$net_nic" "$net_mac" </etc/network/interfaces >"$net_new" 2>"$net_work/error"; then
 		net_unsupported "$net_nic" "$(tr '\n' ' ' <"$net_work/error")"
 	fi
@@ -84,7 +93,7 @@ ifupdown)
 	fi
 	if grep -Eq '^iface[[:space:]]+br0[[:space:]]+inet6[[:space:]]' "$net_new"; then
 		log "$net_nic has an IPv6 stanza: it moves to br0 as well, and the card itself takes no IPv4 or IPv6 address"
-		warn "br0 forms its own IPv6 addresses (an address derived from the interface name, as stable-privacy does, is another one than the card had): a DNS entry or a router reservation for the IPv6 address of $net_nic needs the new address"
+		warn "the IPv6 addresses of $net_nic move to br0: an address built from the MAC stays the same, one built from the interface name or at random (stable-privacy, dhcpcd slaac private, privacy addresses) changes. Check DNS entries and router reservations for it"
 	fi
 	if [ "$(dpkg-query -W -f='${db:Status-Status}' bridge-utils 2>/dev/null || true)" != installed ]; then
 		log "installing bridge-utils"
