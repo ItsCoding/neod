@@ -67,6 +67,23 @@ chk_disks() { # from to mode
 	[ -z "$types" ] || chk_problem "something holds $to (a device-mapper or RAID device on it: $(printf '%s' "$types" | tr '\n' ' '))"
 }
 
+# The PARTUUIDs of the new partitions that prepare wrote down: the preboot config (encrypted) and the identity of the disk name them, and an empty one (lsblk
+# without udev) would only be seen in the downtime.
+chk_layout_ids() {
+	local f key v bad=""
+	f="$(move_run_dir)/layout.env"
+	[ -f "$f" ] || return 0
+	for key in ESP_PARTUUID BOOT_PARTUUID ROOT_PARTUUID; do
+		v="$(conv_env_get "$f" "$key")"
+		[[ "$v" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || bad="$bad $key"
+	done
+	if [ -n "$bad" ]; then
+		chk_problem "$f holds no valid partition UUID for:$bad (lsblk did not report it when prepare ran). Run prepare --redo"
+	else
+		chk_ok "the partition UUIDs of the new disk are in the layout"
+	fi
+}
+
 # 2. the new disk is empty, or it is the one an earlier run prepared
 chk_target_state() { # from to mode for
 	local from="$1" to="$2" for="$4" rec rc=0 out type pttype nparts name label labels_ok=1
@@ -74,6 +91,15 @@ chk_target_state() { # from to mode for
 	MOVE_TO_PREPARED=0
 	conv_device_name_ok "$to" || return 0
 	out="$(blkid -p -o export -- "$to" 2>/dev/null)" || rc=$?
+	# 0: a signature was found; 2: the probe ran and found nothing (an empty disk). Anything else (a probe that failed, a device that cannot be read) is no
+	# proof that the disk is empty, and the next step is a wipe.
+	case "$rc" in
+	0 | 2) ;;
+	*)
+		chk_problem "blkid could not probe $to (exit $rc): the move cannot tell whether it is empty, and prepare writes to it; nothing will be written until the probe works"
+		return 0
+		;;
+	esac
 	type="$(printf '%s\n' "$out" | awk -F= '$1 == "TYPE" { print $2; exit }')"
 	pttype="$(printf '%s\n' "$out" | awk -F= '$1 == "PTTYPE" { print $2; exit }')"
 	nparts="$(lsblk -nro NAME "$to" 2>/dev/null | wc -l | tr -d '[:space:]')"
@@ -82,6 +108,7 @@ chk_target_state() { # from to mode for
 		if [ -f "$rec" ] && [ "$(move_record_get "$rec" role || true)" = source ] && move_disk_matches "$to" "$rec" target && move_disk_matches "$from" "$rec" source; then
 			chk_ok "the disks are the ones of the record (serial and table id)"
 			MOVE_TO_PREPARED=1
+			chk_layout_ids
 		else
 			chk_problem "the disks are not the ones of the record $MOVE_RECORD (or there is no record): run prepare first"
 		fi
@@ -162,9 +189,15 @@ chk_secure_boot() {
 # 5. the tools
 chk_tools() { # mode
 	local t
-	for t in sfdisk blkid wipefs mkfs.ext4 rsync efibootmgr grub-install update-grub update-initramfs lsinitramfs chroot lsblk findmnt mountpoint; do
+	# every tool the move runs after its first write: a missing one is found here and not in the middle of a write or of the downtime
+	for t in sfdisk blkid wipefs mkfs.ext4 rsync efibootmgr grub-install update-grub update-initramfs lsinitramfs chroot lsblk findmnt mountpoint \
+		mount umount dd sync partprobe udevadm blkdiscard openssl od shred mkswap fallocate; do
 		command -v "$t" >/dev/null 2>&1 || chk_problem "$t is missing"
 	done
+	# the manifest of the verify needs the extended attributes (package attr); manifest.sh skips them only under the tests' switch
+	if [ "${NEO_CONV_TESTING:-}" != 1 ]; then
+		command -v getfattr >/dev/null 2>&1 || chk_problem "getfattr is missing: apt install attr (the verify of the copy records the extended attributes)"
+	fi
 	command -v mkfs.vfat >/dev/null 2>&1 || chk_problem "mkfs.vfat is missing: apt install dosfstools"
 	command -v smartctl >/dev/null 2>&1 || chk_problem "smartctl is missing: apt install smartmontools"
 	if [ "$1" = encrypted ]; then
@@ -205,6 +238,56 @@ chk_boot_settings() {
 	fi
 	if [ -f "$(mp /etc/initramfs-tools/conf.d/resume)" ] && grep -Eq '^RESUME=' "$(mp /etc/initramfs-tools/conf.d/resume)"; then
 		chk_note "/etc/initramfs-tools/conf.d/resume names a RESUME device: the cut-over sets it to none on the new disk"
+	fi
+}
+
+# 6b. what /etc/fstab names. The cut-over rewrites the lines of / and /boot/efi (UUID= of the old root and ESP, each exactly once) and /boot; every other
+# line goes over unchanged. So a line that names a partition of --from in another way, or by a UUID, label or id of a partition that is not mounted now
+# (chk_other_mounts sees only mounted ones), would make the new system wait for the old disk, and a / or /boot/efi line in another form stops the
+# cut-over in the middle of the downtime. Both are found here.
+chk_fstab_references() { # from
+	local from="$1" fstab old_root old_esp err uuids partuuids labels partlabels serial ref mpnt type bad="" low real
+	fstab="$(mp /etc/fstab)"
+	[ -f "$fstab" ] || return 0
+	old_root="$(findmnt -no UUID / 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+	old_esp="$(findmnt -no UUID /boot/efi 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+	if [ -z "$old_root" ] || [ -z "$old_esp" ]; then
+		chk_problem "cannot read the UUIDs of / and /boot/efi: the cut-over rewrites /etc/fstab by them"
+		return 0
+	fi
+	if err="$(move_fstab_rewritten "$fstab" "$old_root" 00000000-0000-4000-8000-000000000000 "$old_esp" AAAA-0000 00000000-0000-4000-8000-000000000001 2>&1 >/dev/null)"; then
+		chk_ok "/etc/fstab names / and /boot/efi by the UUID of the old root and ESP, once each: the cut-over can rewrite it"
+	else
+		chk_problem "/etc/fstab cannot be rewritten for the new disk: $(printf '%s' "$err" | tr '\n' ' ')(use UUID= for / and /boot/efi, once each)"
+	fi
+	uuids=" $(lsblk -nro UUID "$from" 2>/dev/null | tr -d ' ' | tr 'A-F' 'a-f' | tr '\n' ' ') "
+	partuuids=" $(lsblk -nro PARTUUID "$from" 2>/dev/null | tr -d ' ' | tr 'A-F' 'a-f' | tr '\n' ' ') "
+	labels=" $(lsblk -nro LABEL "$from" 2>/dev/null | tr -d ' ' | tr '\n' ' ') "
+	partlabels=" $(lsblk -nro PARTLABEL "$from" 2>/dev/null | tr -d ' ' | tr '\n' ' ') "
+	serial="$(conv_lsfield SERIAL "$from")"
+	while read -r ref mpnt type _; do
+		case "$ref" in '' | '#'*) continue ;; esac
+		case "$mpnt" in / | /boot | /boot/efi) continue ;; esac
+		# a swap partition is the business of conv_swap_problems
+		[ "$type" != swap ] || continue
+		low="$(printf '%s' "${ref#*=}" | tr 'A-F' 'a-f')"
+		case "$ref" in
+		UUID=*) case "$uuids" in *" $low "*) bad="$bad $mpnt ($ref)" ;; esac ;;
+		PARTUUID=*) case "$partuuids" in *" $low "*) bad="$bad $mpnt ($ref)" ;; esac ;;
+		LABEL=*) case "$labels" in *" ${ref#LABEL=} "*) bad="$bad $mpnt ($ref)" ;; esac ;;
+		PARTLABEL=*) case "$partlabels" in *" ${ref#PARTLABEL=} "*) bad="$bad $mpnt ($ref)" ;; esac ;;
+		/dev/disk/by-*)
+			real="$(readlink -f -- "$(mp "$ref")" 2>/dev/null || true)"
+			if [ -n "$real" ] && [ "$(conv_parent_disk "$real")" = "$from" ]; then
+				bad="$bad $mpnt ($ref)"
+			elif [ -n "$serial" ] && [[ "$ref" == *"$serial"* ]]; then
+				bad="$bad $mpnt ($ref)"
+			fi
+			;;
+		esac
+	done <"$fstab"
+	if [ -n "$bad" ]; then
+		chk_problem "/etc/fstab has lines for partitions of the old disk $from that the new system must not wait for:$bad. Move that data onto the root file system and remove the lines first"
 	fi
 }
 
@@ -389,6 +472,7 @@ move_check() {
 	chk_secure_boot
 	chk_tools "$mode"
 	chk_boot_settings
+	chk_fstab_references "$from"
 	chk_smart "$from" "$to" "$MOVE_SELF_TEST"
 	chk_not_encrypted
 	chk_backups "$for"

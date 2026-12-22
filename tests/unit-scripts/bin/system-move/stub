@@ -54,6 +54,8 @@ set_part_fx() { # name disk idx start-sectors size-sectors label partuuid
 	setfx "lsblk/$1.PKNAME" "$(base_of "$2")"
 	setfx "lsblk/$1.PARTLABEL" "$6"
 	setfx "lsblk/$1.PARTUUID" "$7"
+	# fx/no-partuuid: lsblk without udev reports no PARTUUID of the partitions that were just made
+	if [ -f "$FX/no-partuuid" ]; then rm -f "$FX/lsblk/$1.PARTUUID"; fi
 	setfx "lsblk/$1.SIZE" "$(($5 * 512))"
 	mkdir -p "$R/sys/class/block/$1"
 	echo "$4" >"$R/sys/class/block/$1/start"

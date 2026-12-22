@@ -1,8 +1,16 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { hashTree, neoDb } from "./conversion-visit.js";
-import { type Move, moveHost, NEW, OLD } from "./system-move-fixture.js";
+import {
+	type Move,
+	moveHost,
+	NEW,
+	OLD,
+	OLD_ESP_UUID,
+	OLD_ROOT_UUID,
+	OLD_SERIAL,
+} from "./system-move-fixture.js";
 
 // install/tools/system-move/checks.sh: `move.sh check` is read only and says ok:/note:/problem: for every check of the plan.
 
@@ -126,6 +134,20 @@ describe("2: the new disk is empty", () => {
 		expect(problems(r.stdout)).toContain("nothing will be written to it");
 	});
 
+	test("a probe that fails is not an empty disk (m7): the next step is a wipe", () => {
+		m = moveHost();
+		// blkid -p exits 2 when it finds nothing (the disk is empty); any other code is a probe that did not work
+		m.h.set("blkid-rc", "4");
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain("blkid could not probe");
+		expect(problems(r.stdout)).toContain("exit 4");
+		expect(r.stdout).not.toContain("is empty (no partition table");
+		// the same disk with a probe that works and finds nothing (exit 2) is empty
+		m.h.set("blkid-rc", "0");
+		expect(problems(check().stdout)).toBe("");
+	});
+
 	test("our own earlier run, named by the record: a note that points to prepare --redo, not a problem", () => {
 		m = moveHost();
 		// a record that names the new disk (serial + table id) and a table with our labels
@@ -218,6 +240,39 @@ describe("5: the tools", () => {
 		expect(problems(r.stdout)).not.toContain("cryptsetup");
 	});
 
+	test("every tool the move runs after its first write is checked (m8)", () => {
+		m = moveHost();
+		// chk_tools only asks `command -v`: with an empty folder as PATH every tool is missing, and the stand-ins' names are not special
+		const empty = join(m.h.base, "no-tools");
+		mkdirSync(empty, { recursive: true });
+		// the script is sourced with the real PATH; only the call of chk_tools sees the empty one
+		const r = m.call(`PATH="${empty}"; chk_tools plain`);
+		for (const t of [
+			"openssl",
+			"od",
+			"partprobe",
+			"udevadm",
+			"blkdiscard",
+			"mount",
+			"umount",
+			"dd",
+			"sync",
+			"shred",
+			"mkswap",
+			"fallocate",
+		])
+			expect(r.stdout, `${t}: ${r.stderr}`).toContain(
+				`problem: ${t} is missing`,
+			);
+		// getfattr is needed for the manifest of the verify; only the tests' switch lets manifest.sh do without it
+		expect(r.stdout).not.toContain("getfattr");
+		const real = m.call(
+			`unset NEO_CONV_TESTING; PATH="${empty}"; chk_tools plain`,
+		);
+		expect(real.stdout).toContain("problem: getfattr is missing");
+		expect(real.stdout).toContain("apt install attr");
+	});
+
 	test("encrypted without cryptsetup", () => {
 		m = moveHost();
 		rmSync(join(m.h.bin, "cryptsetup"));
@@ -278,6 +333,107 @@ describe("6: the boot and swap settings", () => {
 		expect(r.stdout).toContain(
 			"note: /etc/initramfs-tools/conf.d/resume names a RESUME device",
 		);
+	});
+});
+
+describe("6b: what /etc/fstab names (m6)", () => {
+	const fstab = (extra: string[]) =>
+		[
+			`UUID=${OLD_ROOT_UUID} / ext4 errors=remount-ro 0 1`,
+			`UUID=${OLD_ESP_UUID} /boot/efi vfat umask=0077 0 1`,
+			"192.168.1.5:/export /mnt/neo/share nfs defaults 0 0",
+			...extra,
+			"",
+		].join("\n");
+
+	test("the fixture's fstab is fine, and so are lines of other disks and of the network", () => {
+		m = moveHost();
+		m.put(
+			"etc/fstab",
+			fstab([
+				"UUID=99999999-aaaa-4bbb-8ccc-0000000000ff /mnt/other ext4 defaults 0 2",
+				"PARTUUID=bbbbbbbb-0000-4000-8000-000000000002 /mnt/usb ext4 defaults 0 2",
+				"tmpfs /tmp tmpfs defaults 0 0",
+			]),
+		);
+		const r = check();
+		expect(problems(r.stdout)).toBe("");
+		expect(r.stdout).toContain("the cut-over can rewrite it");
+	});
+
+	test.each([
+		[
+			"a PARTUUID of the old disk",
+			"PARTUUID=aaaaaaaa-0000-4000-8000-000000000002 /data ext4 defaults 0 2",
+			"/data (PARTUUID=",
+		],
+		[
+			"the UUID of a partition of the old disk that is not mounted at its own line",
+			`UUID=${OLD_ESP_UUID} /mnt/efi2 vfat defaults 0 2`,
+			"/mnt/efi2 (UUID=",
+		],
+		[
+			"a LABEL of the old disk",
+			"LABEL=olddata /srv ext4 defaults 0 2",
+			"/srv (LABEL=olddata)",
+		],
+		[
+			"a PARTLABEL of the old disk",
+			"PARTLABEL=old-home /home ext4 defaults 0 2",
+			"/home (PARTLABEL=old-home)",
+		],
+		[
+			"a by-id path of the old disk",
+			`/dev/disk/by-id/ata-M.2_SSD_${OLD_SERIAL}-part3 /data ext4 defaults 0 2`,
+			"/data (/dev/disk/by-id/",
+		],
+	])("%s is a problem and names the line", (_n, line, shown) => {
+		m = moveHost();
+		m.h.set("lsblk/sda2.LABEL", "olddata");
+		m.h.set("lsblk/sda1.PARTLABEL", "old-home");
+		m.put("etc/fstab", fstab([line]));
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain("partitions of the old disk");
+		expect(problems(r.stdout)).toContain(shown);
+	});
+
+	test("a / line that is not UUID= of the old root is found by check, not in the downtime", () => {
+		m = moveHost();
+		m.put(
+			"etc/fstab",
+			[
+				"PARTUUID=aaaaaaaa-0000-4000-8000-000000000002 / ext4 errors=remount-ro 0 1",
+				`UUID=${OLD_ESP_UUID} /boot/efi vfat umask=0077 0 1`,
+				"",
+			].join("\n"),
+		);
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain(
+			"cannot be rewritten for the new disk",
+		);
+		expect(problems(r.stdout)).toContain("not in /etc/fstab exactly once as /");
+	});
+
+	test("an empty partition UUID in the layout is a problem for copy and cutover", () => {
+		m = moveHost();
+		m.prepare("plain");
+		const layout = join(m.h.root, "var/lib/neo-move/layout.env");
+		expect(m.call(`move_check ${OLD} ${NEW} plain copy`).stdout).toContain(
+			"the partition UUIDs of the new disk are in the layout",
+		);
+		writeFileSync(
+			layout,
+			readFileSync(layout, "utf8").replace(
+				/^ROOT_PARTUUID=.*$/m,
+				"ROOT_PARTUUID=",
+			),
+		);
+		const r = m.call(`move_check ${OLD} ${NEW} plain cutover`);
+		expect(r.status).toBe(1);
+		expect(r.stdout).toContain("problem: ");
+		expect(r.stdout).toContain("no valid partition UUID for: ROOT_PARTUUID");
 	});
 });
 

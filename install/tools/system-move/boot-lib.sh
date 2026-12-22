@@ -10,12 +10,11 @@
 # move_rewrite_fstab <newroot> <old root uuid> <new root uuid> <old esp uuid> <new esp uuid> <boot uuid>
 # The old UUIDs must each be in the fstab exactly once (as / and as /boot/efi); everything else stays as it is. /boot is added or rewritten to p2's
 # UUID. Written to .neo-new, then moved over. No crypttab line is made for the root: the unlock environment opens it, never Debian's cryptroot (S4).
-move_rewrite_fstab() {
-	local root="$1" old_root="$2" new_root="$3" old_esp="$4" new_esp="$5" boot="$6" f out rc=0
-	f="$root/etc/fstab"
-	out="$f.neo-new"
-	[ -f "$f" ] || conv_die "the new root has no /etc/fstab. The old disk is unchanged."
-	awk -v oroot="UUID=$old_root" -v nroot="UUID=$new_root" -v oesp="UUID=$old_esp" -v nesp="UUID=$new_esp" -v boot="UUID=$boot" '
+# move_fstab_rewritten <fstab> <old root uuid> <new root uuid> <old esp uuid> <new esp uuid> <boot uuid>: the rewritten fstab on stdout; the reasons it cannot
+# be rewritten on stderr and exit 3. The cut-over uses it (move_rewrite_fstab) and `check` runs it on the old fstab with made-up new UUIDs, so that a fstab
+# the cut-over would refuse is found before the downtime and not in it.
+move_fstab_rewritten() {
+	awk -v oroot="UUID=$2" -v nroot="UUID=$3" -v oesp="UUID=$4" -v nesp="UUID=$5" -v boot="UUID=$6" '
 		function note(n) { printf "%s\n", n > "/dev/stderr" }
 		/^[[:space:]]*#/ || NF < 2 { print; next }
 		{
@@ -33,7 +32,14 @@ move_rewrite_fstab() {
 			if (cesp != 1 || resp != 1) { note("the UUID of the old ESP (" oesp ") is not in /etc/fstab exactly once as /boot/efi"); exit 3 }
 			if (rboot > 1) { note("/etc/fstab has more than one /boot line"); exit 3 }
 			if (rboot == 0) print boot " /boot ext4 defaults 0 2"
-		}' "$f" >"$out" || rc=$?
+		}' "$1"
+}
+move_rewrite_fstab() {
+	local root="$1" old_root="$2" new_root="$3" old_esp="$4" new_esp="$5" boot="$6" f out rc=0
+	f="$root/etc/fstab"
+	out="$f.neo-new"
+	[ -f "$f" ] || conv_die "the new root has no /etc/fstab. The old disk is unchanged."
+	move_fstab_rewritten "$f" "$old_root" "$new_root" "$old_esp" "$new_esp" "$boot" >"$out" || rc=$?
 	if [ "$rc" -ne 0 ]; then
 		rm -f "$out"
 		conv_die "/etc/fstab of the new root cannot be rewritten (above). The old disk is unchanged; fix the fstab and run cutover again."

@@ -38,6 +38,21 @@ const noWrites = () => m.writes().filter((c) => DESTROYING.test(c));
 const layoutEnv = () => m.file("var/lib/neo-move/layout.env");
 const stateFile = (name: string) => readFileSync(join(m.h.state, name), "utf8");
 
+describe("the partition UUIDs (m6)", () => {
+	test("a new partition without a PARTUUID stops prepare before the layout and the record are finished, not the cut-over in the downtime", () => {
+		m = moveHost();
+		m.h.set("no-partuuid", "1");
+		const r = plain();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("lsblk reports no partition UUID");
+		expect(r.stderr).toContain("prepare --redo");
+		// the layout that copy and cutover read is never written, so they cannot go on
+		expect(m.exists("var/lib/neo-move/layout.env")).toBe(false);
+		expect(m.record("state")).toBe("preparing");
+		expect(touchingOld()).toEqual([]);
+	});
+});
+
 describe("prepare --plain", () => {
 	test("makes the three partitions, the file systems, the layout and the record; nothing is written to the old disk", () => {
 		m = moveHost();

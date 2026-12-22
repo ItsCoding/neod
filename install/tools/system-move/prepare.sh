@@ -127,6 +127,13 @@ Type the serial of the new disk to go on."
 	root_partuuid="$(conv_lsfield PARTUUID "$root" | tr 'A-F' 'a-f')"
 	esp_partuuid="$(conv_lsfield PARTUUID "$esp" | tr 'A-F' 'a-f')"
 	boot_partuuid="$(conv_lsfield PARTUUID "$boot" | tr 'A-F' 'a-f')"
+	# the cut-over writes them into the preboot config and the disk identity: an empty one (lsblk without udev) must stop here, not in the downtime
+	local what pu
+	for what in "ESP $esp_partuuid" "/boot $boot_partuuid" "root $root_partuuid"; do
+		pu="${what#* }"
+		[[ "$pu" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+			conv_die "lsblk reports no partition UUID for the new ${what%% *} partition (is udev running?). The record names the disk; fix that and run prepare --redo."
+	done
 	ts_mode=off
 	if [ "$mode" = encrypted ] && [ -s "$(mp "$PB_DIR/ts-unlock/tailscaled.state")" ]; then ts_mode=host; fi
 
