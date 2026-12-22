@@ -8,6 +8,7 @@
 #   scenarios.sh fresh                   new overlays (old disk, NAS, an empty NVMe disk), both VMs up, the runbook's G0 (release folder) and tools
 #   scenarios.sh checkpoint TAG          stops both VMs and clones the disks (disks.sh save); scenarios.sh restore TAG brings them back and boots
 #   scenarios.sh status                  what is running
+#   scenarios.sh sync-tool               the move tool of this checkout into the guest of the base (CI), then the checkpoint base again
 # The two happy paths and what follows
 #   scenarios.sh p1                      plain move, runbook literally: devices, check, prepare, copy, cutover, reboot, trial, finish
 #   scenarios.sh e1                      encrypted move: the same, then the unlock environment, unlock by the page, finish
@@ -62,6 +63,23 @@ cmd_fresh() {
 	boot_old --fresh-vars
 	wait_ssh 1500
 	m5_say "the old host is up: $(g 'lsblk -dno NAME,SIZE,SERIAL,TRAN | tr "\n" ";"')"
+}
+
+# cmd_sync_tool: the move tool and the state-lock tools of THIS checkout (install/tools/system-move/*.sh, install/tools/state-lock/*.sh) over the copy of the
+# release that the base's guest carries (~/.neo/deploy/neo-*/neo/install/tools), then the checkpoint base again. A base is built from a release tarball and is
+# cached by what it is built from; the move tool is not part of that key, so a fix of it reaches the guest this way. The files are those of the commit that runs.
+cmd_sync_tool() {
+	start_log sync-tool >/dev/null
+	cmd_restore base >/dev/null
+	local dest tgz="$QC/run/m5-tool.tgz" want got
+	dest="$(rel_dir)"
+	(cd "$REPO_DIR" && COPYFILE_DISABLE=1 tar -czf "$tgz" install/tools/system-move/*.sh install/tools/state-lock/*.sh)
+	gput "$tgz" /home/user/m5-tool.tgz
+	g "tar -xzf /home/user/m5-tool.tgz -C $dest && rm -f /home/user/m5-tool.tgz"
+	want="$(cd "$REPO_DIR" && LC_ALL=C cat install/tools/system-move/*.sh install/tools/state-lock/*.sh | cksum)"
+	got="$(g "cd $dest && LC_ALL=C cat install/tools/system-move/*.sh install/tools/state-lock/*.sh | cksum")"
+	if [ "$want" = "$got" ]; then c_pass TOOL "the guest has the move tool of this commit ($(printf '%s' "$want" | cut -d' ' -f1))"; else c_fail TOOL "the guest's move tool differs from the checkout (want $want, got $got)"; return 1; fi
+	cmd_checkpoint base >/dev/null
 }
 
 cmd_checkpoint() {

@@ -22,6 +22,17 @@ SUM="$NEO_M5_RESULTS/summary.md"
 	echo
 } >"$SUM"
 rc=0
+# the move tool and the checks of THIS commit into the guest of the cached base (the base is cached by what it is built from, not by them)
+echo "::group::sync-tool"
+if ! bash "$M5/scenarios.sh" sync-tool >"$NEO_M5_RESULTS/logs/sync-tool.out" 2>&1; then
+	tail -n 30 "$NEO_M5_RESULTS/logs/sync-tool.out"
+	echo "::endgroup::"
+	echo "the move tool could not be put into the guest" >>"$SUM"
+	[ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$SUM" >>"$GITHUB_STEP_SUMMARY"
+	exit 1
+fi
+tail -n 5 "$NEO_M5_RESULTS/logs/sync-tool.out"
+echo "::endgroup::"
 for s in "$@"; do
 	echo "::group::scenario $s"
 	t0="$(date +%s)"

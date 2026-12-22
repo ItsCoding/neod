@@ -812,3 +812,31 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 		expect(scan().status).toBe(1);
 	});
 });
+
+describe("base-key.sh keys the cached base by what it is built from, not by the scenarios or the move tool (CI proof)", () => {
+	const REPO = join(import.meta.dirname, "..", "..");
+	const key = () =>
+		spawnSync(TEST_BASH, [join(MOVEQ, "ci", "base-key.sh")], {
+			encoding: "utf8",
+			cwd: REPO,
+		}).stdout.trim();
+
+	test("sixteen hex digits, the same twice", () => {
+		expect(key()).toMatch(/^[0-9a-f]{16}$/);
+		expect(key()).toBe(key());
+	});
+
+	test("the files that sync-tool and the scenarios replace are not part of the key", () => {
+		const text = readFileSync(join(MOVEQ, "ci", "base-key.sh"), "utf8");
+		expect(text).toContain("':(exclude)install/tools'");
+		for (const f of ["scenarios.sh", "plain.sh", "encrypted.sh", "gates.sh"])
+			expect(text).not.toContain(`$Q/${f}`);
+		// the provisioning files are
+		for (const f of [
+			"provision.sh",
+			"ci/build-base.sh",
+			"guest/install-neo.sh",
+		])
+			expect(text).toContain(`$Q/${f}`);
+	});
+});
