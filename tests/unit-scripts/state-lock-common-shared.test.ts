@@ -151,6 +151,23 @@ describe("stopping and starting the services", () => {
 	});
 });
 
+describe("a VM shutdown that times out", () => {
+	test("the VMs that did stop are started again (and the stubborn one, still running, is left alone)", () => {
+		h = new Harness();
+		h.set("vms", "vm-one\nvm-two\n");
+		h.set("vm-stubborn-names", "vm-two\n");
+		// what a script's exit trap does: conv_restart_services runs when the run ended with the services stopped
+		const r = sh("trap conv_restart_services EXIT; conv_shut_down_vms");
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("did not shut down in time");
+		expect(r.stderr).toContain("started again");
+		const calls = h.calls();
+		expect(calls).toContain("virsh start vm-one");
+		expect(calls).not.toContain("virsh start vm-two");
+		expect(calls.some((c) => c.startsWith("systemctl stop"))).toBe(false);
+	});
+});
+
 describe("the hold-back drop-ins", () => {
 	const setup = () => {
 		h = new Harness();

@@ -835,6 +835,8 @@ conv_shut_down_vms() {
 	local vm waited vms
 	vms="$(conv_running_vms)"
 	[ -n "$vms" ] || return 0
+	# set before the first shutdown, like conv_stop_units: a VM that does not stop in time ends the run, and the VMs that did stop must be started again
+	CONV_SERVICES_STOPPED=1
 	while read -r vm; do
 		[ -n "$vm" ] || continue
 		conv_note "shutting down the VM $vm (ACPI)"
@@ -844,7 +846,7 @@ conv_shut_down_vms() {
 	waited=0
 	while [ -n "$(conv_running_vms)" ]; do
 		if [ "$waited" -ge "${NEO_CONV_VM_WAIT_SECONDS:-180}" ]; then
-			conv_die "these VMs did not shut down in time: $(conv_running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. Nothing else was stopped."
+			conv_die "these VMs did not shut down in time: $(conv_running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. No unit was stopped; the VMs that did shut down are started again."
 		fi
 		sleep "${NEO_CONV_POLL_SECONDS:-5}"
 		waited=$((waited + ${NEO_CONV_POLL_SECONDS:-5}))
@@ -869,14 +871,17 @@ conv_stop_units() { # units...
 }
 
 conv_restart_services() {
-	local unit i vm
+	local unit i vm running
 	[ "$CONV_SERVICES_STOPPED" = 1 ] || return 0
 	conv_say "starting the services again"
 	for ((i = ${#CONV_STOPPED_UNITS[@]} - 1; i >= 0; i--)); do
 		unit="${CONV_STOPPED_UNITS[$i]}"
 		systemctl start -- "$unit" || conv_warn "$unit could not be started; start it by hand"
 	done
+	running="$(conv_running_vms)"
 	for vm in ${CONV_STOPPED_VMS[@]+"${CONV_STOPPED_VMS[@]}"}; do
+		# a VM that never stopped (the one that ended the shutdown) is running: nothing to start
+		if printf '%s\n' "$running" | grep -qxF -- "$vm"; then continue; fi
 		virsh start "$vm" >/dev/null 2>&1 || conv_warn "the VM $vm could not be started; start it in neo"
 	done
 	CONV_SERVICES_STOPPED=0

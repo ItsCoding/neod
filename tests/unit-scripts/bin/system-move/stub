@@ -505,7 +505,8 @@ virsh)
 	case "$1" in
 	list) fx vms ;;
 	shutdown)
-		if [ ! -f "$FX/vm-stubborn" ]; then
+		# fx/vm-stubborn: no VM shuts down; fx/vm-stubborn-names: only the VMs it lists (one per line) stay up
+		if [ ! -f "$FX/vm-stubborn" ] && ! grep -qx "$2" "$FX/vm-stubborn-names" 2>/dev/null; then
 			grep -vx "$2" "$FX/vms" >"$FX/vms.new" 2>/dev/null
 			mv -f "$FX/vms.new" "$FX/vms"
 		fi
