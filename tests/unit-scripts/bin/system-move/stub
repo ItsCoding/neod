@@ -91,8 +91,11 @@ dd)
 	for a in "$@"; do
 		case "$a" in if=*) src="$(base_of "${a#if=}")" ;; esac
 	done
+	tok="$(cat "$R/var/lib/neo-move/canary" 2>/dev/null)"
+	# fx/raw-zeros/<device name>: that many MiB of zeros first (a discarded reserve, an empty /boot: no newline in tens of MiB), then fx/raw-tail/<device name>
+	if [ -n "${src:-}" ] && [ -f "$FX/raw-zeros/$src" ]; then head -c "$(($(cat "$FX/raw-zeros/$src") * 1048576))" /dev/zero; fi
+	if [ -n "${src:-}" ] && [ -f "$FX/raw-tail/$src" ]; then sed "s/__CANARY__/$tok/" "$FX/raw-tail/$src"; fi
 	if [ -n "${src:-}" ] && [ -f "$FX/raw/$src" ]; then
-		tok="$(cat "$R/var/lib/neo-move/canary" 2>/dev/null)"
 		sed "s/__CANARY__/$tok/" "$FX/raw/$src"
 	fi
 	exit "$(rc_of dd-rc 0)"
@@ -150,6 +153,8 @@ lsblk)
 	esac
 	;;
 findmnt)
+	# findmnt -rno TARGET,SOURCE,FSTYPE: every mount, one line each (fx/findmnt-all; none when the file is absent)
+	if [ "$1" = -rno ]; then fx findmnt-all || true; exit 0; fi
 	# findmnt -no FIELD [-T] path
 	field="$2"
 	path="$last"
@@ -603,6 +608,13 @@ update-initramfs)
 	echo "initramfs of 6.12.0" >"$root/boot/initrd.img-6.12.0"
 	;;
 lsinitramfs)
+	# fx/lsinitramfs-big: thousands of lines, far more than a pipe holds; nvme is the first one, or none at all when the file says nonvme
+	if [ -f "$FX/lsinitramfs-big" ]; then
+		[ "$(cat "$FX/lsinitramfs-big")" = nonvme ] || echo usr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme.ko
+		# the status is the writer's own: a reader that quits early (grep -q) makes it die of SIGPIPE (141), like the real lsinitramfs
+		seq 1 200000 | sed 's|^|usr/lib/modules/6.12.0/kernel/drivers/net/x|'
+		exit "$?"
+	fi
 	if [ -f "$FX/lsinitramfs/$(base_of "$last")" ]; then cat "$FX/lsinitramfs/$(base_of "$last")"; else fx lsinitramfs-default || printf 'usr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme.ko\nusr/lib/modules/6.12.0/kernel/drivers/nvme/host/nvme-core.ko\n'; fi
 	;;
 neo-preboot)
@@ -612,6 +624,14 @@ neo-preboot)
 	sub="$1"
 	rc="$(rc_of "neo-preboot-$sub-rc")"
 	[ "$rc" = 0 ] || exit "$rc"
+	# what the chroot looks like at the moment apt (ensure-packages) and the image build (refresh) run: the resolver and the initramfs settings
+	case "$sub" in
+	ensure-packages | refresh)
+		if [ -L "$root/etc/resolv.conf" ]; then echo link >"$S/resolv-$sub.kind"; else echo file >"$S/resolv-$sub.kind"; fi
+		cat "$root/etc/resolv.conf" >"$S/resolv-$sub.txt" 2>/dev/null
+		cat "$root/etc/initramfs-tools/update-initramfs.conf" >"$S/uic-$sub.txt" 2>/dev/null
+		;;
+	esac
 	case "$sub" in
 	refresh) mkdir -p "$root/boot"; echo "initramfs with the unlock environment" >"$root/boot/initrd.img-6.12.0" ;;
 	esac
