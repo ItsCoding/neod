@@ -387,7 +387,7 @@ cmd_stage() {
 }
 
 # the items live in their own files (each defines cmd_<name> functions)
-for f in plain.sh encrypted.sh gates.sh ts.sh; do
+for f in plain.sh encrypted.sh gates.sh ts.sh doubts.sh; do
 	# shellcheck source=/dev/null
 	[ ! -f "$HERE/$f" ] || . "$HERE/$f"
 done

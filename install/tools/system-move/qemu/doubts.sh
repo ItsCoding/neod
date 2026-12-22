@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+# The doubts of the runbook author (T28-report.md) that need a run of their own: D9 (no abort command after prepare or copy), D11 (finish and a VM that is not
+# set to autostart). The others are settled inside the other scenarios (D3 in E2, D5 in checks-after.sh, D6 in the first check of a fresh NVRAM, D2 in P6). Sourced by scenarios.sh.
+
+# ---- D9: what the operator can do to give up after prepare or copy ----
+cmd_d9() {
+	start_log d9 >/dev/null
+	stage_if_missing plain-copied
+	cmd_restore plain-copied
+	local mark rc
+	mark="$(log_mark)"
+	mvq status || true
+	c_info D9 "move.sh status after copy: $(log_since "$mark" | tr '\n' '|' | head -c 400)"
+	mark="$(log_mark)"
+	rc=0
+	mvq way-back --confirm || rc=$?
+	c_info D9 "move.sh way-back --confirm on a copied (not cut over) host: exit $rc: $(log_since "$mark" | tr '\n' '|' | head -c 300)"
+	mark="$(log_mark)"
+	rc=0
+	mvq abort || rc=$?
+	c_info D9 "move.sh abort: exit $rc: $(log_since "$mark" | tr '\n' '|' | head -c 300)"
+	c_info D9 "the old disk after the copy holds: $(g 'ls /var/lib/neo-move /etc/neo/system-move.json 2>&1 | tr "\n" " "')"
+	# the way the runbook offers: prepare --redo erases the copy and starts again; nothing else is needed to give up (the record and the run folder stay on the old disk)
+	mark="$(log_mark)"
+	rc=0
+	mvx "$serial_new" "erase the earlier move copy" -- prepare --from /dev/sda --to /dev/nvme0n1 --plain --redo || rc=$?
+	if [ "$rc" -eq 0 ]; then c_pass D9 "prepare --redo erases the copy of an earlier run and starts again (the only way back to a clean slate): exit 0"; else c_fail D9 "prepare --redo failed: exit $rc $(log_since "$mark" | tail -n 3 | tr '\n' '|')"; fi
+	stop_vms
+}
+
+# ---- D11: finish and a VM that is not set to autostart ----
+cmd_d11() {
+	start_log d11 >/dev/null
+	stage_if_missing plain-copied
+	cmd_restore plain-copied
+	g 'sudo virsh autostart --disable secretvm' | out
+	flow_cutover plain || { c_fail D11 "cutover did not complete"; return 1; }
+	boot_nas
+	boot_both
+	wait_ssh 1800
+	c_info D11 "booted from $(g 'findmnt -no SOURCE /'); secretvm: $(g 'sudo virsh domstate secretvm 2>&1')"
+	local mark rc=0
+	mark="$(log_mark)"
+	mvx "finish the move" -- finish || rc=$?
+	if [ "$rc" -ne 0 ] && log_since "$mark" | grep -q 'secretvm'; then
+		c_pass D11 "finish refuses and names the VM that does not run: $(log_since "$mark" | grep 'secretvm' | head -n 1 | cut -c1-200)"
+	else
+		c_fail D11 "finish did not refuse a VM that ran before and does not run now (exit $rc)"
+	fi
+	mark="$(log_mark)"
+	rc=0
+	mvx "finish the move" -- finish --accept-missing secretvm || rc=$?
+	if [ "$rc" -eq 0 ]; then c_pass D11 "finish --accept-missing secretvm completes"; else c_fail D11 "finish --accept-missing secretvm failed (exit $rc): $(log_since "$mark" | tail -n 3 | tr '\n' '|')"; fi
+	stop_vms
+}
