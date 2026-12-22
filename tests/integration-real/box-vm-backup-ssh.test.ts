@@ -10,6 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Duplex } from "node:stream";
+import { Transform } from "node:stream";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startRestore } from "../../apps/server/src/backups/restore.js";
 import { makeRig } from "../../apps/server/src/backups/test-rig.js";
@@ -415,14 +417,29 @@ describe.skipIf(skipRealHost)(
 			await driver.power(name, "start");
 			await waitState(name, "running");
 			await rig.machines.refresh();
+			// the agent dies when the first bytes of the scratch copy arrive on box 1 (the stream is held back until the kill is done,
+			// so the kill is always inside the stream, however fast the link is)
+			const streamOf = connection.streamWithResult.bind(connection);
+			let killed = 0;
+			(connection as { streamWithResult: unknown }).streamWithResult = async (
+				op: "vm.volume.read",
+				args: { pool: string; name: string },
+				opts?: { signal?: AbortSignal },
+			) => {
+				const read = await streamOf(op, args as never, opts);
+				if (!args.name.startsWith("neo-backup-")) return read;
+				const held = new Transform({
+					transform(chunk, _encoding, done) {
+						if (killed++ === 0)
+							runSecond(["pkill", "-f", "dist/agent/main.js"]);
+						done(null, chunk);
+					},
+				});
+				read.stream.on("error", (error) => held.destroy(error));
+				read.stream.pipe(held);
+				return { ...read, stream: held as unknown as Duplex };
+			};
 			const started = await rig.backups.run({ name, target: TARGET });
-			// the copy point is made: the scratch copy is there; the stream runs
-			const deadline = Date.now() + 120_000;
-			while (scratchOnBox().length === 0) {
-				if (Date.now() > deadline) throw new Error("no scratch copy appeared");
-				await sleep(100);
-			}
-			runSecond(["pkill", "-f", "dist/agent/main.js"]);
 			const view = await finished(rig.jobs, started.jobId);
 			// 400 MiB through ssh: the kill is far inside the stream
 			expect(view.state, view.message).toBe("failed");
@@ -442,6 +459,11 @@ describe.skipIf(skipRealHost)(
 				),
 			).toEqual([]);
 			expect((await driver.get(name))?.state).toBe("running");
+			// the box is usable again: the same machine is backed up whole
+			const again = await rig.backups.run({ name, target: TARGET });
+			const againView = await finished(rig.jobs, again.jobId);
+			expect(againView.state, againView.message).toBe("succeeded");
+			expect(scratchOnBox()).toEqual([]);
 			await driver.power(name, "forceOff");
 			await waitState(name, "stopped");
 		}, 1_200_000);
