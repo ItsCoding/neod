@@ -569,6 +569,17 @@ describe("an in-place host", () => {
 		},
 	);
 
+	test("a step record that is not there refuses (M9: fail closed; an unmounted ESP or a lost record proves nothing)", async () => {
+		// everything else says finished: only the step record is missing
+		const h = inplace({
+			progress: progress("done"),
+			last: progress("done"),
+		});
+		expect(await h.deps.reencryptRunning?.()).toBe(true);
+		// and with no progress files at all, only a clean header
+		expect(await inplace({}).deps.reencryptRunning?.()).toBe(true);
+	});
+
 	test("a header that cannot be read refuses (fail closed)", async () => {
 		expect(
 			await inplace({

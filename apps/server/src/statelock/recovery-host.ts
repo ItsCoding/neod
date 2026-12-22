@@ -495,7 +495,7 @@ export async function inplacePassEnded(c: InplaceChecks): Promise<boolean> {
 /**
  * Whether anything says the in-place encryption is not finished (fail closed): a progress file (of this boot or the copy that
  * survived the restart) that is not `done` or cannot be read, `online-reencrypt` in the header, a step record that is not past
- * `encrypt-running` or cannot be read, a header that cannot be read.
+ * `encrypt-running`, is missing, or cannot be read, a header that cannot be read.
  */
 export async function inplaceReencryptRunning(
 	c: InplaceChecks,
@@ -509,8 +509,13 @@ export async function inplaceReencryptRunning(
 	let journal: string;
 	try {
 		journal = await readFile(c.journal, "utf8");
-	} catch (e) {
-		return (e as NodeJS.ErrnoException).code !== "ENOENT";
+	} catch {
+		// DECISION (M9): a step record that is not there counts as "not finished", like one that cannot be read. This function only runs
+		// for an in-place host (`layout: inplace`), whose step record on the ESP stays for the life of the host (`encrypt-finished` is
+		// its last word, the initramfs hook takes its presence as "in place"), so a missing file means the ESP is not mounted or the
+		// record was lost, and then nothing proves the pass is over. The header dump above is only one witness; a header copy taken
+		// during an online re-encryption cannot be used to unlock the disk, so a wrong "finished" costs far more than a refused copy.
+		return true;
 	}
 	const step = /"step":"([a-z-]+)"/.exec(journal)?.[1];
 	return step === undefined || UNFINISHED_STEPS.has(step);
