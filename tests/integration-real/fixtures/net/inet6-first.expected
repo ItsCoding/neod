@@ -1,0 +1,23 @@
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+# IPv6 first, then the address of the IPv4 side
+
+iface enp1s0 inet manual
+
+auto br0
+iface br0 inet static
+	bridge_ports enp1s0
+	bridge_stp off
+	bridge_fd 0
+	hwaddress ether 52:54:00:aa:bb:cc
+	address 192.168.1.20/24
+	gateway 192.168.1.1
+iface br0 inet6 auto
+	privext 2
+	accept_ra 2
+
+auto other0
+iface other0 inet dhcp

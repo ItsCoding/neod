@@ -65,6 +65,26 @@ ifupdown)
 		ip link set br0 down || true
 		ip link delete br0 type bridge || true
 	fi
+	# The ifupdown hook of bridge-utils sets `addrgenmode none` on a bridge port (no link-local address), and the mode stays
+	# on the card after it left the bridge: its old `inet6 auto` stanza would find no link-local address, no router
+	# solicitation source, until the next reboot. Only when the card's mode really is another one than the saved one (so never
+	# for a card the bridge did not reach: apply.sh failed at or before `ifdown NIC`, and ifupdown still lists the card as
+	# configured), the mode goes back. ifupdown's own state is cleared first (`ifdown --force`, the old file is in place): with
+	# the card listed as configured `ifup` does nothing, and a card taken down for the mode would stay down. The mode takes
+	# effect when the link comes up, and the ifup below does that. At boot the card has not been touched yet, and the boot unit
+	# changes files only.
+	if [ "$mode" != boot ] && [[ "${NIC_ADDRGENMODE:-}" =~ ^(eui64|none|stable_secret|random)$ ]]; then
+		now_mode="$(ip -d -o link show dev "$NIC" 2>/dev/null | sed -n 's/.* addrgenmode \([a-z_0-9]*\).*/\1/p' | head -n 1 || true)"
+		if [ -n "$now_mode" ] && [ "$now_mode" != "$NIC_ADDRGENMODE" ]; then
+			ifdown --force "$NIC" 9>&- >/dev/null 2>&1 || true
+			ip link set dev "$NIC" down || true
+			if ! ip link set dev "$NIC" addrgenmode "$NIC_ADDRGENMODE"; then
+				msg="neo-net: could not set addrgenmode $NIC_ADDRGENMODE on $NIC (it has $now_mode): without a link-local address its IPv6 stays incomplete until the next reboot"
+				echo "$msg" >&2
+				if command -v logger >/dev/null 2>&1; then logger -t neo-net -p daemon.warning "$msg"; fi
+			fi
+		fi
+	fi
 	# At boot nothing is configured yet: networking.service brings the NIC up from the restored file. Otherwise the NIC
 	# comes back in its own unit, so its DHCP client outlives this one (ifup-unit.sh). The unit is tried twice: the switch
 	# port may still be learning after the NIC left the bridge. Only then a bare ifup, which runs in this unit: its client
@@ -77,6 +97,15 @@ ifupdown)
 			echo "$msg" >&2
 			if command -v logger >/dev/null 2>&1; then logger -t neo-net -p daemon.crit "$msg"; fi
 			ifup "$NIC" 9>&- || true
+		fi
+	fi
+	# A rollback never leaves the card down: `ifup` does nothing for a card that ifupdown still lists as configured, and a card
+	# that is down but listed stays down. Whatever the cause, the card is switched up here (its addresses are still in place).
+	if [ "$mode" != boot ]; then
+		link_flags="$(ip -o link show dev "$NIC" 2>/dev/null | sed -n 's/^[^<]*<\([^>]*\)>.*/\1/p' | head -n 1 || true)"
+		if [ -n "$link_flags" ] && [[ ",$link_flags," != *,UP,* ]]; then
+			echo "neo-net: $NIC is down after the rollback; switching it up" >&2
+			ip link set dev "$NIC" up || true
 		fi
 	fi
 	;;
