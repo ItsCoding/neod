@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { type MockVm, qcow2Header } from "@neo/host";
 import type { RestoreInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { AgentHelper } from "../agent/ops.js";
 import { startTestHost, type TestHost } from "../agent/test-rig.js";
+import { boxHelper } from "./box-test-helper.js";
 import { startRestore } from "./restore.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
@@ -18,40 +18,6 @@ const _GIB = 2 ** 30;
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 const NVRAM = b64("NVRAM-VARS-OF-BOX-2");
 const TPM = [{ name: "tpm2-00.permall", data: b64("SEALED-KEYS-OF-BOX-2") }];
-
-/** The neo-helper of box 2: the firmware state of every machine by uuid, and what was staged and committed into it. */
-function boxHelper() {
-	const state = new Map<
-		string,
-		{ nvram: string | null; tpm: { name: string; data: string }[] | null }
-	>();
-	const staged: Record<string, unknown>[] = [];
-	const steps: string[] = [];
-	const helper: AgentHelper = {
-		async call(op, args) {
-			const a = args as { uuid: string; step?: string } & Record<
-				string,
-				unknown
-			>;
-			if (op === "vm.firmware.read")
-				return {
-					...(state.get(a.uuid) ?? { nvram: null, tpm: null }),
-					skipped: [],
-				};
-			if (op === "vm.firmware.write") {
-				steps.push(`${a.step}:${a.uuid}`);
-				if (a.step === "stage") staged.push(a);
-				if (a.step === "commit") {
-					const s = staged.at(-1) as { nvram?: string; tpm?: never[] };
-					state.set(a.uuid, { nvram: s.nvram ?? null, tpm: s.tpm ?? null });
-				}
-				return { ok: true };
-			}
-			throw new Error(`unexpected ${op}`);
-		},
-	};
-	return { helper, state, staged, steps };
-}
 
 let th: TestHost;
 let rig: Rig;

@@ -248,6 +248,7 @@ export async function makeRig(
 			...(resticDeps ? { resticDeps } : {}),
 			stagingRoot: stagingDir,
 			...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf } : {}),
+			...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 		}) as JobImpl<unknown>,
 	);
 	for (const job of opts.extraJobs ?? []) jobs.register(job);
