@@ -115,6 +115,29 @@ back), it compares the two releases.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
 
+## Backing up and restoring machines of the second box
+
+A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
+and a backup goes to the same repository or share. Its disks are copied on the box that has them and sent to the first box over
+the connection, so nothing is written to the second box's own disks except a temporary copy of the disk of a running machine.
+
+- **Room.** A backup of a running machine needs room for that temporary copy in the storage of the box the machine is on, and the
+  first box needs room for the staged copy. If either does not fit, the backup is refused and says how much room it needs and how
+  much is free; it is never saved unencrypted instead.
+- **The box is off.** A scheduled backup of a machine on a box that does not answer counts as missed, not failed: it leaves no
+  failed entry and is not tried again every half minute. When the box is back the backup runs, if that is within the day it was
+  due; a backup that is a day late is left for the next planned time. A backup you start by hand is refused with the reason.
+- **A connection that breaks during a backup.** The backup fails and the temporary copy is removed as soon as the box answers
+  again; if it does not, the panel removes it when the box is back.
+- **Restore asks which box.** A new machine is made on the box you choose; it starts as the box of the machine in the backup. The
+  choice only shows where Settings may be used and a second box has been added. A machine is only ever replaced on the box it is
+  on. A backup of a machine that the other box cannot run (another processor architecture, a network bridge that box does not
+  have) is refused before anything is copied.
+- **An old disk that stays.** Restoring over a machine deletes its old disks afterwards. If another machine still stands on one
+  (a copy made from it), it stays: Home says so and the machine's page in Backups lists it with **Remove it**. It is removed
+  by itself as soon as nothing uses it, and never while something does.
+- **Export.** Exporting a disk of a machine on the second box works the same way: the disk is copied there and sent to the first box.
+
 ## When a box is off
 
 The card and the line on Home say what is wrong, and the actions that need the box online are off with a reason.
