@@ -3219,3 +3219,14 @@
 		grid-template-columns: minmax(0, 1fr);
 	}
 }
+
+/* the box of a machine on a phone card: under the name, so the name keeps its room */
+.mch-mc-box {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--fg-3);
+}

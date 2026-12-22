@@ -16,7 +16,6 @@ import {
 import {
 	detailHref,
 	isLive,
-	OfflineStatus,
 	useCpuSamples,
 } from "@/features/machines/MachineTable";
 import { powerMenuItems, QuickPower } from "@/features/machines/PowerButtons";
@@ -81,12 +80,17 @@ export function MachineCards({ rows, now, request, boxes = SINGLE }: Props) {
 										</>
 									) : null}
 								</span>
+								{boxes.multi ? (
+									<span className="mch-mc-box">
+										<MachineBoxChip machine={m} boxes={boxes} />
+										{m.offline
+											? ` was ${isLive(m) ? "running" : "stopped"}`
+											: null}
+									</span>
+								) : null}
 							</div>
-							{boxes.multi ? (
-								<MachineBoxChip machine={m} boxes={boxes} />
-							) : null}
 							{m.offline ? (
-								<OfflineStatus machine={m} />
+								<Status kind="stopped">Offline</Status>
 							) : m.busy ? null : (
 								<Status kind={stateKind(m.state)}>{stateLabel(m.state)}</Status>
 							)}
