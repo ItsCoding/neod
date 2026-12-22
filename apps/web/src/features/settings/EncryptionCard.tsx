@@ -27,6 +27,54 @@ const eta = (seconds: number | null): string => {
 	return `about ${Math.round(m / 60)} h left`;
 };
 
+/**
+ * What an in-place encryption has started: the armed request, the refusal with its reason, and (before the host counts as encrypted, so the
+ * kernel list is not there to say it) a split of /boot that is not finished. These exist while there is no preboot.conf yet.
+ */
+function InplaceBanners({
+	s,
+	splitUnfinished = false,
+}: {
+	s: EncryptionStatus;
+	splitUnfinished?: boolean;
+}) {
+	const split = splitUnfinished
+		? s.initramfs.find((c) => c.kernel === "boot-split" && !c.ok)
+		: undefined;
+	return (
+		<>
+			{s.inplaceStep === "encrypt-requested" ||
+			s.inplaceStep === "split-requested" ? (
+				<Banner
+					kind="warn"
+					title="The system disk will be encrypted at the next reboot"
+				>
+					At the next reboot the host stops at the unlock page and waits for a
+					new password. Nothing starts without it.
+				</Banner>
+			) : null}
+			{s.inplaceStep === "encrypt-refused" ||
+			s.inplaceStep === "split-refused" ? (
+				<Banner
+					kind="warn"
+					title="Encrypting the system disk was refused; the host boots as before"
+				>
+					{s.inplaceReason ?? "The step record gives no reason."} Nothing was
+					encrypted.
+				</Banner>
+			) : null}
+			{split ? (
+				<Banner kind="error" title="The boot partition split is not finished">
+					{split.missing.slice(0, 2).join("; ") ||
+						"The split of /boot did not complete."}{" "}
+					Do not reboot until it is finished: run sudo neo-preboot inplace
+					finish.
+				</Banner>
+			) : null}
+		</>
+	);
+}
+
 /** Settings > Security & keys: whether the system disk is encrypted at boot, how the host is unlocked, and whether the unlock environment is whole. */
 export function EncryptionCard() {
 	const status = useQuery({
@@ -84,6 +132,7 @@ export function EncryptionCard() {
 					title="Encryption"
 					subtitle="Whether the system disk is encrypted at boot, so that nobody can read it without the password."
 				>
+					<InplaceBanners s={s} splitUnfinished />
 					<Kv
 						items={[
 							{
@@ -173,26 +222,7 @@ export function EncryptionCard() {
 							or run sudo neo-preboot refresh --now on the host.
 						</Banner>
 					) : null}
-					{s.inplaceStep === "encrypt-requested" ||
-					s.inplaceStep === "split-requested" ? (
-						<Banner
-							kind="warn"
-							title="The system disk will be encrypted at the next reboot"
-						>
-							At the next reboot the host stops at the unlock page and waits for
-							a new password. Nothing starts without it.
-						</Banner>
-					) : null}
-					{s.inplaceStep === "encrypt-refused" ||
-					s.inplaceStep === "split-refused" ? (
-						<Banner
-							kind="warn"
-							title="Encrypting the system disk was refused; the host boots as before"
-						>
-							{s.inplaceReason ?? "The step record gives no reason."} Nothing
-							was encrypted.
-						</Banner>
-					) : null}
+					<InplaceBanners s={s} />
 					<Kv items={items} />
 					{s.reencrypt &&
 					(s.reencrypt.state === "running" ||

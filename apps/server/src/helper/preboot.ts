@@ -223,6 +223,17 @@ export function reasonOf(text: string | null): string | null {
 	}
 }
 
+/** The verdicts of `check.json`. A file that does not parse is "no verdict": the pinned kernel then counts as not ok. */
+function checksOf(text: string | null): EncryptionStatus["initramfs"] {
+	if (text === null) return [];
+	try {
+		const parsed = z.array(InitramfsCheck).max(20).safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : [];
+	} catch {
+		return [];
+	}
+}
+
 export function savedEntryOf(text: string): string | null {
 	for (const line of text.split("\n")) {
 		if (line.startsWith("saved_entry=")) {
@@ -317,7 +328,23 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 				broken: oneLine((e as Error).message, 200),
 			});
 		}
-		if (confText === null) return EncryptionStatus.parse(empty);
+		const soft = async (path: string, max: number): Promise<string | null> =>
+			readRootFile(deps, path, max).catch(() => null);
+		if (confText === null) {
+			// No preboot.conf: the host is not encrypted (`configured` stays false), but an in-place encryption starts with steps that
+			// come BEFORE the conf exists (the split of /boot, an armed request, a refusal): they are told here, and only these. A plain
+			// host has neither file, so this is two `lstat` calls that find nothing.
+			const [journalText, checkText] = await Promise.all([
+				soft(deps.paths.journal, 4096),
+				soft(`${deps.paths.state}/check.json`, TEXT_MAX),
+			]);
+			return EncryptionStatus.parse({
+				...empty,
+				inplaceStep: stepOf(journalText),
+				inplaceReason: reasonOf(journalText),
+				initramfs: checksOf(checkText).filter((c) => c.kernel === "boot-split"),
+			});
+		}
 		let conf: PrebootConfig;
 		try {
 			conf = PrebootConfig.parse(JSON.parse(confText));
@@ -332,8 +359,6 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 
 		const state = (name: string) => `${deps.paths.state}/${name}`;
 		const recovery = (name: string) => `${deps.paths.dir}/recovery/${name}`;
-		const soft = async (path: string, max: number): Promise<string | null> =>
-			readRootFile(deps, path, max).catch(() => null);
 
 		const [
 			checkText,
@@ -367,18 +392,7 @@ export function createPrebootModule(deps: PrebootDeps): OpsModule & {
 			}).catch(() => null),
 		]);
 
-		let initramfs: EncryptionStatus["initramfs"] = [];
-		if (checkText !== null) {
-			try {
-				const parsed = z
-					.array(InitramfsCheck)
-					.max(20)
-					.safeParse(JSON.parse(checkText));
-				if (parsed.success) initramfs = parsed.data;
-			} catch {
-				// an unreadable verdict file is "no verdict": the pinned kernel then counts as not ok
-			}
-		}
+		const initramfs = checksOf(checkText);
 		// The progress of this boot, else the copy that survived the restart (the unit has not started yet after a reboot).
 		let reencrypt: EncryptionStatus["reencrypt"] = null;
 		for (const text of [reText, lastText]) {

@@ -12,6 +12,8 @@ import {
 
 export const LOCKOUT_FIRST_RUN_MS = 60_000;
 export const LOCKOUT_INTERVAL_MS = 6 * 3600_000;
+/** How often a watch with `enabled` looks whether the host has become encrypted. */
+export const LOCKOUT_FOLLOW_MS = 60_000;
 const HREF = "/settings/security";
 const TITLE =
 	"After a reboot this host may not be reachable while it is locked";
@@ -28,7 +30,12 @@ export interface LockoutWatchDeps {
 	 * False on a preboot host: its check (the pinned unlock environment passes `neo-preboot check` and holds an ssh key) needs neither the
 	 * login user nor the addresses, so neither is asked for nor required. Default: true (the bind lock's check).
 	 */
-	needsLogin?: boolean;
+	needsLogin?: boolean | (() => boolean);
+	/**
+	 * Whether the host is encrypted right now. Asked before every check and every minute: a host that gets its preboot.conf while neod
+	 * runs is checked at once, not at the next 6 h round. Absent: always.
+	 */
+	enabled?: () => boolean;
 	/** The LAN and Tailscale addresses of this host (as far as there are any). */
 	addresses: () => Promise<string[]>;
 	log: { warn: (o: object, m: string) => void };
@@ -47,6 +54,7 @@ export class LockoutWatch {
 	/** Failed checks in a row (review 3, p10). */
 	private failures = 0;
 	private timers: unknown[] = [];
+	private wasEnabled = false;
 	private running: Promise<void> = Promise.resolve();
 	constructor(private readonly d: LockoutWatchDeps) {}
 
@@ -57,8 +65,15 @@ export class LockoutWatch {
 	 */
 	run(): Promise<void> {
 		const next = this.running.then(async () => {
+			if (this.d.enabled && !this.d.enabled()) {
+				this.problems = null;
+				return;
+			}
 			const login = this.d.login();
-			const needsLogin = this.d.needsLogin !== false;
+			const needsLogin =
+				(typeof this.d.needsLogin === "function"
+					? this.d.needsLogin()
+					: this.d.needsLogin) !== false;
 			if (needsLogin && (login === undefined || login === "")) {
 				this.problems = [
 					"no login user is known (NEO_LOGIN_USER in neo.env), so ssh while the host is locked cannot be checked",
@@ -128,6 +143,18 @@ export class LockoutWatch {
 		const every = this.d.setRepeat ?? ((f, m) => setInterval(f, m).unref());
 		this.timers.push(once(() => void this.run(), LOCKOUT_FIRST_RUN_MS));
 		this.timers.push(every(() => void this.run(), LOCKOUT_INTERVAL_MS));
+		if (this.d.enabled) {
+			const enabled = this.d.enabled;
+			this.wasEnabled = enabled();
+			this.timers.push(
+				every(() => {
+					const now = enabled();
+					if (now && !this.wasEnabled) void this.run();
+					if (!now) this.problems = null;
+					this.wasEnabled = now;
+				}, LOCKOUT_FOLLOW_MS),
+			);
+		}
 	}
 
 	stop(): void {

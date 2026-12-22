@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { NeoError, PrebootConfig } from "@neo/shared";
 import { PB_CONF } from "../preboot/paths.js";
@@ -36,6 +37,20 @@ export async function readPrebootConfig(
 				.join("; ")}`,
 		);
 	return parsed.data;
+}
+
+/**
+ * Whether a preboot.conf is there right now (valid or not): one `lstat`, so it is cheap enough to ask on every call. Anything but "no
+ * such file" counts as there (a file that cannot be looked at is still an encrypted host, fail closed). A host that gets its
+ * preboot.conf while neod runs (an in-place encryption is armed) changes its answer without a restart.
+ */
+export function prebootConfPresent(path: string = PB_CONF): boolean {
+	try {
+		lstatSync(path);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code !== "ENOENT";
+	}
 }
 
 export interface EncryptedHostOptions {

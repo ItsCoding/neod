@@ -36,8 +36,7 @@ import { SystemdRunner } from "./jobs/systemd-runner.js";
 import { mockGatewayNet, mockIconGet, mockQueryA } from "./mock-net.js";
 import { NetflowsTestEnv } from "./netflows/test-env.js";
 import { hasPowerButton } from "./power/button.js";
-import { PB_CONF } from "./preboot/paths.js";
-import { isEncryptedHost } from "./preboot-host/config.js";
+import { isEncryptedHost, prebootConfPresent } from "./preboot-host/config.js";
 import { PrebootHost } from "./preboot-host/service.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
 import { folderFailureText } from "./startup-error.js";
@@ -413,26 +412,36 @@ if (env.NEO_HOST === "real" && env.NEO_LOGIN_USER) {
 let stateLockConfigError: string | null = null;
 // Preboot encryption: a preboot.conf (valid or not) on the real host; the mock host takes its mode from NEO_MOCK_ENCRYPTION (dev loop, e2e).
 const mockEncryption = mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION);
-const prebootEnabled =
-	env.NEO_HOST === "real" ? existsSync(PB_CONF) : mockEncryption !== "none";
+const realHost = env.NEO_HOST === "real";
+const prebootEnabled = realHost
+	? prebootConfPresent()
+	: mockEncryption !== "none";
+// The real host asks about a preboot.conf every time (one lstat): a host that gets it while neod runs (an in-place encryption is armed)
+// is encrypted from then on without a restart. It also watches for the steps that come before the conf exists (an armed request, a
+// refusal, a split of /boot that is not finished): `watch`. The mock host decides by its mode, once.
 const preboot = new PrebootHost({
 	helper: host.helper,
-	enabled: prebootEnabled,
+	enabled: realHost ? () => prebootConfPresent() : prebootEnabled,
+	watch: realHost,
 	now,
 });
+const encryptedAtStart =
+	realHost &&
+	(await isEncryptedHost({
+		onError: (e) => {
+			stateLockConfigError = e.message;
+		},
+	}));
 // `configured` means "this host is encrypted": the bind lock, preboot encryption, or a config file of either that is there but broken.
 // Every consumer of the unlock log that treats a locked host differently (no reboot by itself, no plain NAS export, ...) reads it.
 const unlockLog = new UnlockLog({
 	db,
-	configured:
-		(env.NEO_HOST === "real" &&
-			(await isEncryptedHost({
-				onError: (e) => {
-					stateLockConfigError = e.message;
-				},
-			}))) ||
-		(env.NEO_HOST !== "real" && prebootEnabled),
-	...(prebootEnabled ? { readPrebootAttempts: () => preboot.attempts() } : {}),
+	configured: realHost
+		? () => encryptedAtStart || prebootConfPresent()
+		: prebootEnabled,
+	...(realHost || prebootEnabled
+		? { readPrebootAttempts: () => preboot.attempts() }
+		: {}),
 	certificatePrepared:
 		env.NEO_HOST === "real" && existsSync(UNLOCK_CERT_PREPARE_MARKER),
 	now,

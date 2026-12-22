@@ -35,7 +35,7 @@ export interface UnlockLogOptions {
 	 * config file). Everything is a no-op (and Home shows nothing) when it is not. The consumers that treat a locked host differently
 	 * (reboot waits for the password, no plain NAS export, ...) read this one flag.
 	 */
-	configured: boolean;
+	configured: boolean | (() => boolean);
 	/**
 	 * Preboot hosts: the attempts file of the unlock environment (`/run/neo-preboot/attempts`) belongs to root and its folder is 0700, so
 	 * neo reads it through the helper (`preboot.attempts`). Same line format as the bind lock's file. Absent: not read.
@@ -66,13 +66,16 @@ const defaultRead = async (path: string): Promise<string | null> => {
 export class UnlockLog {
 	constructor(private readonly o: UnlockLogOptions) {}
 
+	/** Asked every time: a host that gets its preboot.conf while neod runs is encrypted from then on, without a restart. */
 	get configured(): boolean {
-		return this.o.configured;
+		return typeof this.o.configured === "function"
+			? this.o.configured()
+			: this.o.configured;
 	}
 
 	/** True when neo should get the lock page's certificate: the lock is configured, or phase 1 of the conversion asked for it. */
 	get wantsUnlockCertificate(): boolean {
-		return this.o.configured || this.o.certificatePrepared === true;
+		return this.configured || this.o.certificatePrepared === true;
 	}
 
 	/**
@@ -80,7 +83,7 @@ export class UnlockLog {
 	 * result) is skipped, a line that does not parse is skipped. Returns how many rows were added.
 	 */
 	async importAttempts(): Promise<number> {
-		if (!this.o.configured) return 0;
+		if (!this.configured) return 0;
 		const texts: string[] = [];
 		const lock = await (this.o.readAttempts ?? defaultRead)(
 			this.o.attemptsPath ?? UNLOCK_ATTEMPTS_FILE,
@@ -136,7 +139,7 @@ export class UnlockLog {
 	}
 
 	status(): StateLockStatus {
-		if (!this.o.configured)
+		if (!this.configured)
 			return { configured: false, lastUnlock: null, failedSinceLast: 0 };
 		const last = this.o.db
 			.select()
@@ -173,7 +176,7 @@ export class UnlockLog {
 
 	/** Newest first; `before` is the id of the last row of the page before. */
 	attempts(input: { limit: number; before?: number }): UnlockAttemptView[] {
-		if (!this.o.configured) return [];
+		if (!this.configured) return [];
 		const rows = this.o.db
 			.select()
 			.from(unlockAttempt)
@@ -197,7 +200,7 @@ export class UnlockLog {
 	/** Home's item: wrong passwords that came before the last unlock, back to the unlock before it (or since the owner dismissed the notice). None when there are none. */
 	attention(): AttentionItem[] {
 		const { failedSinceLast: n } = this.status();
-		if (!this.o.configured || n === 0) return [];
+		if (!this.configured || n === 0) return [];
 		return [
 			{
 				id: "unlock-failed-tries",

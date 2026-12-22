@@ -99,6 +99,57 @@ describe("EncryptionCard", () => {
 		expect(api.network.gateway.status.query).not.toHaveBeenCalled();
 	});
 
+	it("before a preboot.conf exists the card is Off and still says an armed request, a refusal and an unfinished split", async () => {
+		const plain = (over: Partial<EncryptionStatus>) =>
+			status({
+				configured: false,
+				layout: null,
+				device: null,
+				initramfs: [],
+				pinnedKernel: null,
+				...over,
+			});
+		api.encryption.status.query.mockResolvedValue(
+			plain({ inplaceStep: "split-requested" }),
+		);
+		const a = mount();
+		expect(await screen.findByText("Off")).toBeTruthy();
+		expect(
+			screen.getByText("The system disk will be encrypted at the next reboot"),
+		).toBeTruthy();
+		a.unmount();
+		api.encryption.status.query.mockResolvedValue(
+			plain({
+				inplaceStep: "split-refused",
+				inplaceReason: "the boot partition is too small",
+			}),
+		);
+		const b = mount();
+		expect(
+			await screen.findByText(/Encrypting the system disk was refused/),
+		).toBeTruthy();
+		expect(screen.getByText(/the boot partition is too small/)).toBeTruthy();
+		b.unmount();
+		api.encryption.status.query.mockResolvedValue(
+			plain({
+				initramfs: [
+					{
+						kernel: "boot-split",
+						ok: false,
+						missing: ["the new /boot is not mounted"],
+						builtAt: T0,
+					},
+				],
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText("The boot partition split is not finished"),
+		).toBeTruthy();
+		expect(screen.getByText(/neo-preboot inplace finish/)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Rebuild now/ })).toBeNull();
+	});
+
 	it("in place: an armed request and a refusal with its reason are said in words", async () => {
 		api.encryption.status.query.mockResolvedValue(
 			status({ layout: "inplace", inplaceStep: "encrypt-requested" }),

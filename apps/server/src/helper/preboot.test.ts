@@ -307,6 +307,52 @@ describe("preboot.status", () => {
 		expect(calls).toEqual([]);
 	});
 
+	test("no preboot.conf, but the steps that come before it: the step record and the boot-split verdict are told, nothing else", async () => {
+		put(
+			join(dir, "esp", "EFI", "neod", "inplace.json"),
+			JSON.stringify({
+				step: "split-refused",
+				reason: `The boot partition is too small\n${"x".repeat(300)}`,
+			}),
+		);
+		put(
+			join(dir, "state", "check.json"),
+			JSON.stringify([
+				{ kernel: "6.12.1", ok: false, missing: ["dropbear"], builtAt: 1 },
+				{
+					kernel: "boot-split",
+					ok: false,
+					missing: ["no new /boot"],
+					builtAt: 2,
+				},
+			]),
+		);
+		put(join(dir, "state", "pinned"), "6.12.1\n");
+		const status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(status).toMatchObject({
+			configured: false,
+			broken: null,
+			layout: null,
+			device: null,
+			pinnedKernel: null,
+			inplaceStep: "split-refused",
+		});
+		expect(
+			status.inplaceReason?.startsWith("The boot partition is too small"),
+		).toBe(true);
+		expect(status.inplaceReason?.length).toBeLessThanOrEqual(200);
+		// only the boot-split verdict: a plain host has no unlock environment to be incomplete
+		expect(status.initramfs.map((c) => c.kernel)).toEqual(["boot-split"]);
+		expect(calls).toEqual([]);
+	});
+
+	test("no preboot.conf and a step record someone else could write: not read (nothing is told)", async () => {
+		const journal = join(dir, "esp", "EFI", "neod", "inplace.json");
+		put(journal, JSON.stringify({ step: "encrypt-requested" }), 0o666);
+		const status = EncryptionStatus.parse(await op("preboot.status"));
+		expect(status.inplaceStep).toBeNull();
+	});
+
 	test("a configured host: the facts of config, header, checks, pass, GRUB and recovery files", async () => {
 		fullHost();
 		const status = EncryptionStatus.parse(await op("preboot.status"));

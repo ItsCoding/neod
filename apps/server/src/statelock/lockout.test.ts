@@ -3,6 +3,7 @@ import { AttentionItem } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import {
 	LOCKOUT_FIRST_RUN_MS,
+	LOCKOUT_FOLLOW_MS,
 	LOCKOUT_INTERVAL_MS,
 	LOCKOUT_RETRY_MS,
 	LockoutWatch,
@@ -167,5 +168,58 @@ describe("LockoutWatch", () => {
 		expect(LOCKOUT_FIRST_RUN_MS).toBe(60_000);
 		expect(LOCKOUT_INTERVAL_MS).toBeLessThanOrEqual(6 * 3600_000);
 		s.watch.stop();
+	});
+});
+
+describe("LockoutWatch on a host that is encrypted later", () => {
+	function gated(state: { on: boolean }) {
+		const timers: Array<{ fn: () => void; ms: number; repeat: boolean }> = [];
+		const asked: unknown[] = [];
+		const watch = new LockoutWatch({
+			enabled: () => state.on,
+			check: async (args) => {
+				asked.push(args);
+				return { problems: ["no ssh key feeds the unlock environment"] };
+			},
+			login: () => "user",
+			addresses: async () => [],
+			log: { warn: () => {} },
+			setTimer: (fn, ms) => {
+				timers.push({ fn, ms, repeat: false });
+				return timers.length;
+			},
+			setRepeat: (fn, ms) => {
+				timers.push({ fn, ms, repeat: true });
+				return timers.length;
+			},
+			clearTimer: () => {},
+		});
+		return { watch, timers, asked };
+	}
+
+	test("a plain host is never checked and shows nothing", async () => {
+		const g = gated({ on: false });
+		await g.watch.run();
+		expect(g.asked).toEqual([]);
+		expect(g.watch.attention()).toEqual([]);
+	});
+
+	test("the check runs at once when the host becomes encrypted, not at the next round; and the item goes when it is not any more", async () => {
+		const state = { on: false };
+		const g = gated(state);
+		g.watch.start();
+		const follow = g.timers.find((t) => t.repeat && t.ms === LOCKOUT_FOLLOW_MS);
+		expect(follow?.repeat).toBe(true);
+		follow?.fn();
+		await g.watch.run().catch(() => {});
+		expect(g.asked).toEqual([]);
+		state.on = true;
+		follow?.fn();
+		await new Promise((r) => setTimeout(r, 5));
+		expect(g.asked).toHaveLength(1);
+		expect(g.watch.attention()).toHaveLength(1);
+		state.on = false;
+		follow?.fn();
+		expect(g.watch.attention()).toEqual([]);
 	});
 });

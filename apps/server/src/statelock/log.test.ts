@@ -352,3 +352,25 @@ describe("a preboot host (the unlock environment's attempts file, read through t
 		expect(asked).toBe(0);
 	});
 });
+
+describe("configured asked every time", () => {
+	test("a host that becomes encrypted while neod runs imports, shows its log and says configured from then on", async () => {
+		const state = { on: false };
+		file = line(-1000, "console", "wrong");
+		const l = new UnlockLog({
+			db,
+			configured: () => state.on,
+			now: () => now,
+			attemptsPath: "/run/neo-unlock/attempts",
+			readAttempts: async () => file,
+		});
+		expect(l.configured).toBe(false);
+		expect(await l.importAttempts()).toBe(0);
+		expect(l.status().configured).toBe(false);
+		expect(l.attention()).toEqual([]);
+		state.on = true;
+		expect(l.configured).toBe(true);
+		expect(await l.importAttempts()).toBe(1);
+		expect(l.status().configured).toBe(true);
+	});
+});

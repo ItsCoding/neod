@@ -27,10 +27,63 @@ function missingOf(status: EncryptionStatus): string {
 	return ` Missing: ${shown}${more > 0 ? ` (+${more} more)` : ""}.`;
 }
 
+/** The armed request, the refusal with its reason and the unfinished split of /boot: with or without a preboot.conf. */
+function inplaceItems(status: EncryptionStatus): AttentionItem[] {
+	const items: AttentionItem[] = [];
+	if (
+		status.inplaceStep === "encrypt-requested" ||
+		status.inplaceStep === "split-requested"
+	) {
+		items.push({
+			id: "preboot-request-armed",
+			level: "warn",
+			title: "The system disk will be encrypted at the next reboot",
+			detail:
+				"The request is armed. At the next reboot the host stops at the unlock page and waits for a new password; nothing starts without it. Do not reboot unless you want that now.",
+			href: HREF,
+		});
+	}
+	if (
+		status.inplaceStep === "encrypt-refused" ||
+		status.inplaceStep === "split-refused"
+	) {
+		items.push({
+			id: "preboot-inplace-refused",
+			level: "warn",
+			title: "Encrypting the system disk was refused; the host boots as before",
+			detail: `${
+				status.inplaceReason ?? "The step record gives no reason."
+			} Nothing was encrypted. Open the Encryption card for what to do next.`.slice(
+				0,
+				500,
+			),
+			href: HREF,
+		});
+	}
+	const bootSplit = status.initramfs.find((c) => c.kernel === "boot-split");
+	if (bootSplit && !bootSplit.ok) {
+		items.push({
+			id: "preboot-boot-split",
+			level: "error",
+			title: "The boot partition split is not finished",
+			detail:
+				`${bootSplit.missing.slice(0, 2).join("; ") || "The split of /boot did not complete."} Do not reboot until it is finished: run sudo neo-preboot inplace finish.`.slice(
+					0,
+					500,
+				),
+			href: HREF,
+		});
+	}
+	return items;
+}
+
 export function prebootAttention(
 	status: EncryptionStatus | null,
 ): AttentionItem[] {
-	if (!status || !status.configured) return [];
+	if (!status) return [];
+	// Before there is a preboot.conf (an in-place encryption that is only armed, or whose /boot split is not finished) the host is not
+	// encrypted, but these states are still news: they are the ones that decide what the next reboot does.
+	if (!status.configured) return inplaceItems(status);
 	const items: AttentionItem[] = [];
 	if (status.broken !== null) {
 		items.push({
@@ -105,52 +158,7 @@ export function prebootAttention(
 			href: HREF,
 		});
 	}
-	// In place, before and between the passes: a request that waits for the next reboot, a refusal with its reason, a split that left
-	// the boot partition half done (the `boot-split` entry of check.json).
-	if (
-		status.inplaceStep === "encrypt-requested" ||
-		status.inplaceStep === "split-requested"
-	) {
-		items.push({
-			id: "preboot-request-armed",
-			level: "warn",
-			title: "The system disk will be encrypted at the next reboot",
-			detail:
-				"The request is armed. At the next reboot the host stops at the unlock page and waits for a new password; nothing starts without it. Do not reboot unless you want that now.",
-			href: HREF,
-		});
-	}
-	if (
-		status.inplaceStep === "encrypt-refused" ||
-		status.inplaceStep === "split-refused"
-	) {
-		items.push({
-			id: "preboot-inplace-refused",
-			level: "warn",
-			title: "Encrypting the system disk was refused; the host boots as before",
-			detail: `${
-				status.inplaceReason ?? "The step record gives no reason."
-			} Nothing was encrypted. Open the Encryption card for what to do next.`.slice(
-				0,
-				500,
-			),
-			href: HREF,
-		});
-	}
-	const bootSplit = status.initramfs.find((c) => c.kernel === "boot-split");
-	if (bootSplit && !bootSplit.ok) {
-		items.push({
-			id: "preboot-boot-split",
-			level: "error",
-			title: "The boot partition split is not finished",
-			detail:
-				`${bootSplit.missing.slice(0, 2).join("; ") || "The split of /boot did not complete."} Do not reboot until it is finished: run sudo neo-preboot inplace finish.`.slice(
-					0,
-					500,
-				),
-			href: HREF,
-		});
-	}
+	items.push(...inplaceItems(status));
 	if (status.recoveryKeyUnseen) {
 		items.push({
 			id: "preboot-recovery-key-unseen",

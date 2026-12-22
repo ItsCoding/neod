@@ -90,6 +90,24 @@ export function pinnedImageOk(
 	return checks.find((c) => c.kernel === pinned)?.ok === true;
 }
 
+/**
+ * What an in-place encryption has started before the host counts as encrypted (these states exist while there is no preboot.conf yet,
+ * so they are read even when `configured` is false): a request that waits for the next reboot, and a split of /boot that was left
+ * half done (the `boot-split` verdict of check.json). Both mean "a reboot now is not a normal reboot".
+ */
+export function inplacePending(
+	status: Pick<EncryptionStatus, "inplaceStep" | "initramfs">,
+): { armed: boolean; splitUnfinished: boolean } {
+	return {
+		armed:
+			status.inplaceStep === "encrypt-requested" ||
+			status.inplaceStep === "split-requested",
+		splitUnfinished: status.initramfs.some(
+			(c) => c.kernel === "boot-split" && !c.ok,
+		),
+	};
+}
+
 // ---- helper operations (apps/server/src/helper/preboot.ts) ----
 
 /** `preboot.status`: root reads of the preboot config, the LUKS header (a few numbers), the check results, the encryption pass. No argument. */

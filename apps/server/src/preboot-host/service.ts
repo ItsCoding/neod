@@ -2,6 +2,7 @@ import type { HelperClient } from "@neo/host";
 import {
 	type AttentionItem,
 	EncryptionStatus,
+	inplacePending,
 	NeoError,
 	PrebootAttemptsResult,
 } from "@neo/shared";
@@ -9,7 +10,9 @@ import { prebootAttention } from "./attention.js";
 
 // The server's side of preboot disk encryption: asks the root helper for the facts (`preboot.status`, a few numbers and the presence of
 // files, never a key), keeps the last answer for Home and the lockout watch, and reads the unlock environment's attempts for the log.
-// A host that is not preboot-encrypted is never asked.
+// A host that is not preboot-encrypted is asked only when it `watch`es (the real host): the steps of an in-place encryption that come
+// before a preboot.conf exists (an armed request, a refusal, a split of /boot that is not finished) are only in the helper's reach, and
+// the answer of a plain host is two `lstat` calls that find nothing.
 
 export const NOT_CONFIGURED: EncryptionStatus = {
 	configured: false,
@@ -32,8 +35,13 @@ export const NOT_CONFIGURED: EncryptionStatus = {
 
 export interface PrebootHostOptions {
 	helper: Pick<HelperClient, "call">;
-	/** Whether this host is preboot-encrypted (a preboot.conf, valid or not). A mock host decides by its mode. */
-	enabled: boolean;
+	/**
+	 * Whether this host is preboot-encrypted (a preboot.conf, valid or not). A mock host decides by its mode. A function is asked
+	 * every time, so a host that gets its preboot.conf while neod runs counts as encrypted from then on, without a restart.
+	 */
+	enabled: boolean | (() => boolean);
+	/** Ask the helper and poll even when there is no preboot.conf (the real host): the states before the conf exists. */
+	watch?: boolean;
 	now: () => number;
 	log?: { warn: (o: object, m: string) => void };
 	/** An answer younger than this is reused (the card polls; each call runs cryptsetup in the helper). */
@@ -50,13 +58,21 @@ export class PrebootHost {
 	private timer: unknown = null;
 	constructor(private readonly o: PrebootHostOptions) {}
 
+	/** A preboot.conf is there (valid or not). */
 	get enabled(): boolean {
-		return this.o.enabled;
+		return typeof this.o.enabled === "function"
+			? this.o.enabled()
+			: this.o.enabled;
+	}
+
+	/** The helper is asked: the host is encrypted, or it is a real host that may have an in-place encryption under way. */
+	private get asks(): boolean {
+		return this.enabled || this.o.watch === true;
 	}
 
 	/** The status now (or the one read less than `ttlMs` ago). A failure of the helper is an UNAVAILABLE error, never an empty status. */
 	async status(opts: { fresh?: boolean } = {}): Promise<EncryptionStatus> {
-		if (!this.o.enabled) return NOT_CONFIGURED;
+		if (!this.asks) return NOT_CONFIGURED;
 		const ttl = this.o.ttlMs ?? 10_000;
 		if (
 			!opts.fresh &&
@@ -94,7 +110,18 @@ export class PrebootHost {
 	}
 
 	attention(): AttentionItem[] {
-		return this.o.enabled ? prebootAttention(this.last?.status ?? null) : [];
+		return this.asks ? prebootAttention(this.last?.status ?? null) : [];
+	}
+
+	/**
+	 * A reboot now is not an ordinary one, by the last answer: an encryption of the system disk is armed (the host would stop at the
+	 * unlock page), or a split of /boot is not finished. Auto-update never reboots by itself then. Not asked: the poll keeps it fresh.
+	 */
+	rebootWaits(): boolean {
+		const s = this.last?.status;
+		if (!s) return false;
+		const p = inplacePending(s);
+		return p.armed || p.splitUnfinished;
 	}
 
 	/** The end of the unlock environment's attempts file (JSON lines), or null. Only for the unlock log. */
@@ -108,7 +135,7 @@ export class PrebootHost {
 
 	/** Reads the status now and then, so Home hears of an incomplete image or a finished pass without anyone opening the card. */
 	start(): void {
-		if (!this.o.enabled || this.timer !== null) return;
+		if (!this.asks || this.timer !== null) return;
 		const repeat =
 			this.o.setRepeat ?? ((fn, ms) => setInterval(fn, ms).unref());
 		const tick = () =>

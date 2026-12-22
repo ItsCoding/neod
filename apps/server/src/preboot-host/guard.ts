@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import {
 	type EncryptionStatus,
 	InitramfsCheck,
+	inplacePending,
 	pinnedImageOk,
 } from "@neo/shared";
 import { z } from "zod";
@@ -14,6 +15,10 @@ import { PB_CONF, PB_STATE } from "../preboot/paths.js";
 
 export const REBOOT_INCOMPLETE =
 	"The unlock environment is incomplete: rebooting now would need a keyboard at the box. Run sudo neo-preboot refresh --now";
+export const REBOOT_SPLIT =
+	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";
+export const REBOOT_ARMED_NOTE =
+	"An encryption of the system disk is armed: after the reboot the host stops at the unlock page and waits for a new password";
 export const REBOOT_NOTE =
 	"After the reboot the system waits for the password (lock page, ssh port 2222, console)";
 
@@ -81,18 +86,44 @@ export async function rebootNotes(
 
 /**
  * The same guard from the helper's status instead of the files: used where the status service is the source of truth (the mock host has
- * no files). A status that cannot be read blocks: nothing is assumed good.
+ * no files, and the real host asks for the states that exist before a preboot.conf does).
+ *
+ * - An unfinished split of /boot blocks every reboot, encrypted host or not (it exists before the host is encrypted).
+ * - A host without a preboot.conf is otherwise never blocked. A status that cannot be read does not block it either (a plain host is
+ *   not held back by a helper that is busy); the last answer, when there is one, still decides.
+ * - An encrypted host: a status that cannot be read blocks, nothing is assumed good.
  */
 export async function rebootBlockerFromStatus(host: {
 	status: (o?: { fresh?: boolean }) => Promise<EncryptionStatus>;
+	cached?: () => EncryptionStatus | null;
+	/** Whether a preboot.conf is there now (the status of a host that has none can be unreadable without that being a block). */
+	enabled?: boolean;
 }): Promise<string | null> {
 	let s: EncryptionStatus;
 	try {
 		s = await host.status({ fresh: true });
 	} catch {
+		const last = host.cached?.() ?? null;
+		if (last !== null && inplacePending(last).splitUnfinished)
+			return REBOOT_SPLIT;
+		if (host.enabled === false) return null;
 		return "The unlock environment could not be checked, so a reboot is not safe now. Try again in a minute, or run sudo neo-preboot check";
 	}
+	if (inplacePending(s).splitUnfinished) return REBOOT_SPLIT;
 	if (!s.configured) return null;
 	if (s.broken !== null) return REBOOT_INCOMPLETE;
 	return pinnedImageOk(s.pinnedKernel, s.initramfs) ? null : REBOOT_INCOMPLETE;
+}
+
+/** What the reboot dialog adds, from the status: encrypted hosts wait for the password, an armed request says so. */
+export function rebootNotesFromStatus(host: {
+	cached: () => EncryptionStatus | null;
+	enabled: boolean;
+}): string[] {
+	const s = host.cached();
+	const notes: string[] = [];
+	if (host.enabled || s?.configured) notes.push(REBOOT_NOTE);
+	if (s && !s.configured && inplacePending(s).armed)
+		notes.push(REBOOT_ARMED_NOTE);
+	return notes;
 }

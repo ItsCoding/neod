@@ -2,7 +2,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { isEncryptedHost, readPrebootConfig } from "./config.js";
+import {
+	isEncryptedHost,
+	prebootConfPresent,
+	readPrebootConfig,
+} from "./config.js";
 
 let dir: string;
 beforeAll(async () => {
@@ -110,6 +114,25 @@ describe("isEncryptedHost", () => {
 				statePath: await put("broken-state.conf", "[]"),
 				prebootPath: absent("p5"),
 			}),
+		).toBe(true);
+	});
+});
+
+describe("prebootConfPresent", () => {
+	test("absent is false; a valid, a broken and an empty file are there (fail closed); it follows the file while the process runs", async () => {
+		const path = absent("live");
+		expect(prebootConfPresent(path)).toBe(false);
+		await writeFile(path, JSON.stringify(GOOD));
+		expect(prebootConfPresent(path)).toBe(true);
+		await rm(path);
+		expect(prebootConfPresent(path)).toBe(false);
+		expect(prebootConfPresent(await put("broken-live.conf", "{nope"))).toBe(
+			true,
+		);
+		expect(prebootConfPresent(await put("empty-live.conf", ""))).toBe(true);
+		// a path that cannot be looked at (a file where a folder should be) is not "no such file": still counts as there
+		expect(
+			prebootConfPresent(join(await put("a-file", "x"), "preboot.conf")),
 		).toBe(true);
 	});
 });

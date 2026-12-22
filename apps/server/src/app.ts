@@ -243,6 +243,7 @@ import {
 	rebootBlocker,
 	rebootBlockerFromStatus,
 	rebootNotes,
+	rebootNotesFromStatus,
 } from "./preboot-host/guard.js";
 import { prebootLockoutCheck } from "./preboot-host/lockout.js";
 import { exposuresOf } from "./publishing/routes.js";
@@ -665,9 +666,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					neoVersion: config.version,
 					stagingDir: exportsDirs?.stagingDir,
 					...(vmRestic ? { restic: vmRestic } : {}),
-					// With the state lock configured a plain folder is never written (the repository is then required).
-					...(deps.services?.statelock?.configured
-						? { stateLocked: () => true }
+					// On an encrypted host a plain folder is never written (the repository is then required). Asked every time: a host that
+					// gets its preboot.conf while neod runs is encrypted from then on.
+					...(deps.services?.statelock
+						? {
+								stateLocked: () =>
+									deps.services?.statelock?.configured === true,
+							}
 						: {}),
 					...(deps.backupFreeBytes ? { freeBytes: deps.backupFreeBytes } : {}),
 					onError: (what, error) => failed(what)(error),
@@ -2283,17 +2288,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					machines,
 					docker: dockerServices,
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
-					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself)
-					...(deps.services?.statelock?.configured
+					// a preboot host does not reboot into an unlock environment that is incomplete (the guard reads check.json itself), and no
+					// host reboots while the split of /boot is half done. Wired on every host that has the status service: the answer of a plain
+					// host is "no block" (and a status that cannot be read does not block it).
+					...(deps.services?.preboot || deps.services?.statelock?.configured
 						? {
 								// with the status service (mock host, and the real one too) the helper's facts decide; else the files
 								rebootGuard: () =>
-									deps.services?.preboot?.enabled
+									deps.services?.preboot
 										? rebootBlockerFromStatus(deps.services.preboot)
 										: rebootBlocker(),
 								rebootNotes: async () =>
-									deps.services?.preboot?.enabled
-										? [REBOOT_NOTE]
+									deps.services?.preboot
+										? rebootNotesFromStatus(deps.services.preboot)
 										: rebootNotes(),
 							}
 						: {}),
@@ -2500,8 +2507,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							}
 						: {}),
 					helper: deps.host.helper,
-					...(deps.services?.statelock?.configured
-						? { stateLocked: () => true }
+					// Auto-update never reboots by itself on an encrypted host (it waits for the password), nor while an encryption of the
+					// system disk is armed or the split of /boot is half done. Asked every time, so neither needs a restart of neod.
+					...(deps.services?.statelock || deps.services?.preboot
+						? {
+								stateLocked: () =>
+									deps.services?.statelock?.configured === true ||
+									deps.services?.preboot?.rebootWaits() === true,
+							}
 						: {}),
 					...(neoUpdate
 						? {
@@ -2809,9 +2822,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const apiTokens =
 		deps.services?.apiTokens ?? createTokenService(deps.db, deps.clock);
 	attentionSources.push(() => tokenAttention(apiTokens, deps.clock()));
-	// The unlock log of the encrypted state (main.ts makes the service when the state lock is configured): Home hears of failed tries.
+	// The unlock log of the encrypted state (main.ts makes the service on every real host): Home hears of failed tries. Every piece below
+	// asks `unlockLog.configured` when it works, so a host that gets its preboot.conf while neod runs is covered without a restart, and a
+	// plain host does nothing (an import that returns at once, a check that is not run, an item that is not made).
 	const unlockLog = deps.services?.statelock;
-	if (unlockLog?.configured) {
+	const preboot = deps.services?.preboot;
+	if (unlockLog) {
 		attentionSources.push(() => unlockLog.attention());
 		let unlockTimer: NodeJS.Timeout | undefined;
 		const importUnlock = () =>
@@ -2827,12 +2843,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		// What would lock the owner out after a reboot (ssh keys, sshd settings, the lock page's certificate): the helper checks it
 		// read-only, a minute after neo starts and every few hours; Home shows a warning for as long as it names a problem (review m8).
 		// A preboot host asks another question (the pinned image passes the check and an ssh key feeds it), from the helper's status.
-		const preboot = deps.services?.preboot;
 		const lockout = new LockoutWatch({
-			check: preboot?.enabled
-				? prebootLockoutCheck(preboot)
-				: (args) => deps.host.helper.call("statelock.lockout.check", args),
-			...(preboot?.enabled ? { needsLogin: false } : {}),
+			enabled: () => unlockLog.configured,
+			check: (args) =>
+				preboot?.enabled
+					? prebootLockoutCheck(preboot)()
+					: deps.host.helper.call("statelock.lockout.check", args),
+			needsLogin: () => !preboot?.enabled,
 			login: () => process.env.NEO_LOGIN_USER || undefined,
 			addresses: async () =>
 				(
@@ -2846,24 +2863,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() => lockout.attention());
 		app.addHook("onReady", async () => lockout.start());
 		app.addHook("onClose", async () => lockout.stop());
-		if (preboot?.enabled) {
-			// Home: the incomplete unlock environment, the progress of an encryption pass, the recovery key that was not written down
-			attentionSources.push(() => preboot.attention());
-			// After "Rebuild now" the answer of before (the kept one, up to ten seconds old) is wrong: the card, the reboot guard and Home read again.
-			const stopWatching = jobs.onSettled((view) => {
-				if (view.kind !== "preboot.refresh") return;
-				preboot.invalidate();
-				void preboot.status({ fresh: true }).catch(() => {});
-			});
-			app.addHook("onClose", async () => stopWatching());
-			app.addHook("onReady", async () => preboot.start());
-			app.addHook("onClose", async () => preboot.stop());
-		}
 		// The backup of the disk's LUKS header on the NAS: Home asks for one while a keyslot change left none, or the share holds none.
 		const headerWatch = new HeaderBackupWatch({
 			mount: async () =>
 				(await dockerBackups?.settings())?.target?.mount ?? null,
 			copies: async (mount) => (await listHeaderBackups(mount)).copies.length,
+			enabled: () => unlockLog.configured,
 			pending: () =>
 				access(
 					headerPendingPath(process.env.NEO_DB ?? "/var/lib/neo/neo.db"),
@@ -2878,6 +2883,21 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() => headerWatch.attention());
 		app.addHook("onReady", async () => headerWatch.start());
 		app.addHook("onClose", async () => headerWatch.stop());
+	}
+	if (preboot) {
+		// Home: the incomplete unlock environment, the progress of an encryption pass, the recovery key that was not written down, and the
+		// steps that come before a preboot.conf exists (an armed request, a refusal, a split of /boot that is not finished). The service
+		// asks the helper only when the host is encrypted or is a real host that may have such a step (`watch`).
+		attentionSources.push(() => preboot.attention());
+		// After "Rebuild now" the answer of before (the kept one, up to ten seconds old) is wrong: the card, the reboot guard and Home read again.
+		const stopWatching = jobs.onSettled((view) => {
+			if (view.kind !== "preboot.refresh") return;
+			preboot.invalidate();
+			void preboot.status({ fresh: true }).catch(() => {});
+		});
+		app.addHook("onClose", async () => stopWatching());
+		app.addHook("onReady", async () => preboot.start());
+		app.addHook("onClose", async () => preboot.stop());
 	}
 	// Stack icons (Docker app): the owner's picture, else the App Store's, else the web page's.
 	let stackIcons = deps.services?.stackIcons;

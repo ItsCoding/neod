@@ -4,11 +4,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	isPrebootHost,
+	REBOOT_ARMED_NOTE,
 	REBOOT_INCOMPLETE,
 	REBOOT_NOTE,
+	REBOOT_SPLIT,
 	rebootBlocker,
 	rebootBlockerFromStatus,
 	rebootNotes,
+	rebootNotesFromStatus,
 } from "./guard.js";
 import { NOT_CONFIGURED } from "./service.js";
 
@@ -160,5 +163,87 @@ describe("rebootBlockerFromStatus", () => {
 		});
 		expect(why).toContain("could not be checked");
 		expect(why).not.toContain("helper down");
+	});
+
+	test("before a preboot.conf exists: an unfinished split of /boot blocks, a clean or armed host is not blocked", async () => {
+		const plain = (over: Record<string, unknown>) =>
+			({ status: async () => ({ ...NOT_CONFIGURED, ...over }) }) as never;
+		const split = {
+			initramfs: [
+				{ kernel: "boot-split", ok: false, missing: ["x"], builtAt: 1 },
+			],
+		};
+		expect(await rebootBlockerFromStatus(plain(split))).toBe(REBOOT_SPLIT);
+		expect(
+			await rebootBlockerFromStatus(
+				plain({
+					initramfs: [
+						{ kernel: "boot-split", ok: true, missing: [], builtAt: 1 },
+					],
+				}),
+			),
+		).toBeNull();
+		// an armed request is for the owner to decide (the panel's own reboot), not a block: auto-update holds back by itself
+		expect(
+			await rebootBlockerFromStatus(
+				plain({ inplaceStep: "encrypt-requested" }),
+			),
+		).toBeNull();
+		expect(REBOOT_SPLIT).toContain("neo-preboot inplace finish");
+	});
+
+	test("an unfinished split blocks an encrypted host too", async () => {
+		expect(
+			await rebootBlockerFromStatus(
+				st({
+					initramfs: [
+						ok,
+						{ kernel: "boot-split", ok: false, missing: ["x"], builtAt: 1 },
+					],
+				}),
+			),
+		).toBe(REBOOT_SPLIT);
+	});
+
+	test("a host without a preboot.conf is not blocked by a status that cannot be read; the last answer still counts", async () => {
+		const down = async () => {
+			throw new Error("helper down");
+		};
+		expect(
+			await rebootBlockerFromStatus({ status: down, enabled: false }),
+		).toBeNull();
+		expect(
+			await rebootBlockerFromStatus({
+				status: down,
+				enabled: false,
+				cached: () => ({
+					...NOT_CONFIGURED,
+					initramfs: [
+						{ kernel: "boot-split", ok: false, missing: ["x"], builtAt: 1 },
+					],
+				}),
+			}),
+		).toBe(REBOOT_SPLIT);
+		expect(
+			await rebootBlockerFromStatus({ status: down, enabled: true }),
+		).toContain("could not be checked");
+	});
+});
+
+describe("rebootNotesFromStatus", () => {
+	test("an encrypted host waits for the password; an armed request says so; a plain host has no note", () => {
+		expect(
+			rebootNotesFromStatus({ cached: () => null, enabled: false }),
+		).toEqual([]);
+		expect(
+			rebootNotesFromStatus({ cached: () => null, enabled: true }),
+		).toEqual([REBOOT_NOTE]);
+		expect(
+			rebootNotesFromStatus({
+				cached: () => ({ ...NOT_CONFIGURED, inplaceStep: "split-requested" }),
+				enabled: false,
+			}),
+		).toEqual([REBOOT_ARMED_NOTE]);
+		expect(REBOOT_ARMED_NOTE).toContain("waits for a new password");
 	});
 });

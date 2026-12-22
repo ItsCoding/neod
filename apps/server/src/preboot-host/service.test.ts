@@ -223,6 +223,41 @@ describe("prebootAttention", () => {
 		).toEqual([]);
 	});
 
+	test("before a preboot.conf exists (configured false) the armed request, the refusal and the unfinished split still show; nothing else does", () => {
+		const plain = (over: Partial<EncryptionStatus>) => ({
+			...NOT_CONFIGURED,
+			...over,
+		});
+		expect(ids(plain({ inplaceStep: "split-requested" }))).toEqual([
+			"preboot-request-armed",
+		]);
+		expect(ids(plain({ inplaceStep: "encrypt-requested" }))).toEqual([
+			"preboot-request-armed",
+		]);
+		const refused = prebootAttention(
+			plain({
+				inplaceStep: "split-refused",
+				inplaceReason: "The boot partition is too small",
+			}),
+		);
+		expect(refused.map((i) => i.id)).toEqual(["preboot-inplace-refused"]);
+		expect(refused[0]?.detail).toContain("The boot partition is too small");
+		const split = prebootAttention(
+			plain({
+				initramfs: [bad("boot-split", ["the new /boot is not mounted"])],
+			}),
+		);
+		expect(split).toHaveLength(1);
+		expect(split[0]).toMatchObject({
+			id: "preboot-boot-split",
+			level: "error",
+		});
+		expect(split[0]?.detail).toContain("sudo neo-preboot inplace finish");
+		// no kernel verdict, no recovery key, no "incomplete" for a host that is not encrypted
+		expect(ids(plain({ initramfs: [bad("6.12.1", ["x"])] }))).toEqual([]);
+		expect(ids(plain({ inplaceStep: "encrypt-running" }))).toEqual([]);
+	});
+
 	test("a broken config is one error and nothing else is said", () => {
 		const items = prebootAttention({
 			...NOT_CONFIGURED,
@@ -281,6 +316,70 @@ describe("PrebootHost", () => {
 		expect(host.attention()).toEqual([]);
 		host.start();
 		expect(calls).toEqual([]);
+	});
+
+	test("a real host without a preboot.conf watches: it is asked and its pre-conf steps reach Home", async () => {
+		const answer = {
+			...NOT_CONFIGURED,
+			inplaceStep: "split-refused",
+			inplaceReason: "The boot partition is too small",
+		};
+		const calls: string[] = [];
+		const host = new PrebootHost({
+			helper: {
+				call: (async (op: string) => {
+					calls.push(op);
+					return answer;
+				}) as never,
+			},
+			enabled: () => false,
+			watch: true,
+			now: () => 1,
+		});
+		expect(host.enabled).toBe(false);
+		await host.status();
+		expect(calls).toEqual(["preboot.status"]);
+		expect(host.attention().map((i) => i.id)).toEqual([
+			"preboot-inplace-refused",
+		]);
+		expect(host.rebootWaits()).toBe(false);
+	});
+
+	test("a preboot.conf that appears while it runs makes the host encrypted without a restart", async () => {
+		const state = { conf: false };
+		const calls: string[] = [];
+		const host = new PrebootHost({
+			helper: {
+				call: (async (op: string) => {
+					calls.push(op);
+					return state.conf ? status() : NOT_CONFIGURED;
+				}) as never,
+			},
+			enabled: () => state.conf,
+			now: () => 1,
+		});
+		expect(host.enabled).toBe(false);
+		expect(await host.status()).toEqual(NOT_CONFIGURED);
+		expect(calls).toEqual([]);
+		state.conf = true;
+		expect(host.enabled).toBe(true);
+		expect((await host.status({ fresh: true })).configured).toBe(true);
+		expect(calls).toEqual(["preboot.status"]);
+	});
+
+	test("rebootWaits: an armed request and an unfinished split hold the reboot, nothing else does", async () => {
+		const waits = async (over: Partial<EncryptionStatus>) => {
+			const { host } = make({ answer: { ...NOT_CONFIGURED, ...over } });
+			await host.status();
+			return host.rebootWaits();
+		};
+		expect(await waits({})).toBe(false);
+		expect(await waits({ inplaceStep: "encrypt-requested" })).toBe(true);
+		expect(await waits({ inplaceStep: "split-requested" })).toBe(true);
+		expect(await waits({ inplaceStep: "split-refused" })).toBe(false);
+		expect(await waits({ initramfs: [bad("boot-split", ["x"])] })).toBe(true);
+		expect(await waits({ initramfs: [ok("boot-split")] })).toBe(false);
+		expect(make().host.rebootWaits()).toBe(false);
 	});
 
 	test("an answer is reused for ten seconds, a fresh read can be asked for, readers in flight share one call", async () => {
