@@ -130,6 +130,21 @@ ensure_pool() {
 ensure_pool "$NEO_POOL_VMS" "$NEO_POOL_VMS_DIR"
 ensure_pool "$NEO_POOL_ISO" "$NEO_POOL_ISO_DIR"
 
+# ---- libvirtd opens no host watchdog (see libvirtd_deny_watchdog in lib.sh) ----
+# Only where Debian's AppArmor profile of libvirtd is installed; reloaded when AppArmor runs (a failed reload is said, not fatal:
+# the rule is active from the next boot on). Not in a container (the dev target): its AppArmor is the kernel of the host it runs on.
+if [ -f /etc/apparmor.d/usr.sbin.libvirtd ] && [ -d /etc/apparmor.d/local ]; then
+	if libvirtd_deny_watchdog /etc/apparmor.d/local/usr.sbin.libvirtd; then
+		virt_changed=1
+		log "libvirtd may no longer open a host watchdog (AppArmor)"
+		if [ -e /sys/kernel/security/apparmor/profiles ] && command -v apparmor_parser >/dev/null 2>&1 &&
+			! systemd-detect-virt --container --quiet 2>/dev/null; then
+			apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd ||
+				warn "could not reload the AppArmor profile of libvirtd; the watchdog rule is active after the next reboot"
+		fi
+	fi
+fi
+
 # ---- the default NAT network (the NAT option is hidden when it does not exist) ----
 if virsh -c qemu:///system net-info --network default >/dev/null 2>&1; then
 	net_info="$(virsh -c qemu:///system net-info --network default)"

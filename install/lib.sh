@@ -975,3 +975,20 @@ host_networks() {
 version_ge() {
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
 }
+
+# libvirtd may not open a hardware watchdog (review m-5). libvirt's own look at a volume (a pool refresh, vol-dumpxml) opens,
+# read-only, the file that a qcow2-looking first block names as its backing file, and refuses a character device only after it has
+# opened it (seen on the dev target: libvirt 11.3 opened a device node named there three times). A guest writes any first block into
+# its raw disk, and box 1 writes the volumes of a second box, so they can name /dev/watchdog: the open arms the watchdog, the close
+# without its magic character leaves it running, and the box resets a little later. libvirtd never needs a host watchdog (QEMU
+# emulates the guest's own), so the local part of its AppArmor profile denies them. Adds the rule to $1 (the local include of the
+# profile) unless it is there; returns 0 when it added it, 1 when nothing changed.
+LIBVIRTD_WATCHDOG_RULE='deny /dev/watchdog* rw,'
+libvirtd_deny_watchdog() {
+	local file="$1"
+	if [ -f "$file" ] && grep -qxF "  $LIBVIRTD_WATCHDOG_RULE" "$file"; then
+		return 1
+	fi
+	printf '%s\n%s\n' "  # neod: no host watchdog (an image header that libvirt probes could name one)" "  $LIBVIRTD_WATCHDOG_RULE" >>"$file"
+	return 0
+}
