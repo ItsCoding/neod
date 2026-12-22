@@ -223,6 +223,11 @@ export const READABLE_ROOT_WRITES: readonly { path: string; reason: string }[] =
 			reason: "no names: apt check logs of the host (package names only)",
 		},
 		{
+			path: "/var/lib/neo-hwcheck",
+			reason:
+				"no names: the request (a run id and fixed words), the status and the report of the hardware check (drive models and figures) and its test files (a pattern of bytes, removed at the end)",
+		},
+		{
 			path: "/var/lib/neo-net",
 			reason: "no names: bridge configuration backups (NIC names)",
 		},

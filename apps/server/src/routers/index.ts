@@ -23,6 +23,7 @@ import { filesRouter } from "./files.js";
 import { healthRouter } from "./health.js";
 import { homeRouter } from "./home.js";
 import { hostRouter } from "./host.js";
+import { hwcheckRouter } from "./hwcheck.js";
 import { imageProjectsRouter } from "./image-projects.js";
 import { isoRouter } from "./iso.js";
 import { jobsRouter } from "./jobs.js";
@@ -74,6 +75,7 @@ export const appRouter = router({
 	files: filesRouter,
 	health: healthRouter,
 	home: homeRouter,
+	hwcheck: hwcheckRouter,
 	host: hostRouter,
 	imageProjects: imageProjectsRouter,
 	iso: isoRouter,

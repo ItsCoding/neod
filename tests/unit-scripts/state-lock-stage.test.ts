@@ -405,8 +405,9 @@ describe("with the config", () => {
 				(l) =>
 					l !== "" &&
 					!l.startsWith("#") &&
-					// installed by their own stages (net, drives), not by stage 58
+					// installed by their own stages (net, drives, the self-update), not by stage 58
 					l !== "neo-net-boot-rollback.service" &&
+					l !== "neo-hwcheck-boot.service" &&
 					l !== "media-neo.mount",
 			)
 			.sort();

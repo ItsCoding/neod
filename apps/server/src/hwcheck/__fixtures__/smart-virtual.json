@@ -1,0 +1,13 @@
+{
+	"json_format_version": [1, 0],
+	"smartctl": {
+		"version": [7, 4],
+		"messages": [
+			{
+				"string": "/dev/vda: Unable to detect device type",
+				"severity": "error"
+			}
+		],
+		"exit_status": 1
+	}
+}

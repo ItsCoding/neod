@@ -4,6 +4,9 @@
 #   detect.sh NIC
 set -euo pipefail
 
+# nmcli prints the device state ("connected") in the language of the system: this script compares that word.
+export LC_ALL=C
+
 nic="${1:-}"
 [[ "$nic" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$ ]] || { printf 'unsupported\ninvalid interface name\n'; exit 0; }
 

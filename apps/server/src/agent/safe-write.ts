@@ -57,7 +57,16 @@ export async function assertNotHeld(
 	const h = read ?? (await holdingsOf(vm));
 	// a volume is a thing any machine may hold: one that cannot be read refuses the change (see `assertReadable`)
 	assertReadable(h);
-	if (h.vms.has(name)) throw new NeoError("CONFLICT", text);
+	const holders = h.vms.get(name);
+	if (holders) throw heldError(holders, text);
+}
+
+/** CONFLICT with the machines that hold the volume (the owner can tell which one to remove). */
+export function heldError(holders: Iterable<string>, text = HELD_TEXT) {
+	return new NeoError(
+		"CONFLICT",
+		`${text} (${[...holders].sort().join(", ")})`,
+	);
 }
 
 /** Writes a volume as the rules above want it. */

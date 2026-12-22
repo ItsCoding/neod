@@ -4,20 +4,47 @@
 # Root only.
 set -euo pipefail
 
-state=/var/lib/neo-net
+state="${NEO_NET_STATE:-/var/lib/neo-net}"
+run_dir="${NEO_NET_RUN:-/run/neo-net}"
 
 [ "$(id -u)" -eq 0 ] || {
 	echo "neo-net-confirm must run as root: sudo neo-net-confirm" >&2
 	exit 2
 }
+
+# A change is confirmed only when it is proven up: apply.sh wrote `applied` (and no rollback began). Anything else is refused,
+# and refusing leaves the rollback timer armed: it puts the old configuration back at the end of the window.
+refuse_unproven() {
+	local deadline left
+	deadline="$(sed -n 2p "$state/pending" 2>/dev/null || true)"
+	[[ "$deadline" =~ ^[0-9]+$ ]] || deadline=0
+	left=$((deadline - $(date +%s)))
+	[ "$left" -ge 0 ] || left=0
+	echo "neo-net-confirm: the bridge change did not finish, so it is not confirmed. The rollback timer is still armed: the old network configuration comes back in about $left s (or at the next boot). Then run install.sh again." >&2
+	exit 1
+}
+
+# A rollback began and did not finish (rollback.sh leaves `rollback-failed` until its last step): the box is half restored,
+# so confirming would remove `pending` and with it the boot-time restore. Refused, and `pending` stays.
+refuse_half_restored() {
+	echo "neo-net-confirm: not confirmed. The rollback of the bridge change began and did not finish, so the network configuration is half restored (br0, its profile files or the NIC's own profile may be missing). The change stays pending: the old configuration is restored again at the next boot, or now with: sudo /usr/local/lib/neo/net/rollback.sh --pending (reasons: journalctl -u neo-net-rollback -u neo-net-rollback-budget -u neo-net-apply). Then run install.sh again." >&2
+	exit 1
+}
+
 # The installer prints its message before the change is finished: a confirmation must mean a bridge that is up, so wait
 # for the apply unit first (not under the lock: its failure path takes the lock to roll back). A change that fails
 # meanwhile is rolled back, and then nothing is left to confirm.
+backup=
 if [ -e "$state/pending" ]; then
 	backup="$(sed -n 1p "$state/pending" 2>/dev/null || true)"
 	waited=0
+	told=0
 	while [ -n "$backup" ] && [ ! -e "$backup/applied" ] && [ ! -e "$backup/rolled-back" ] &&
 		systemctl is-active --quiet neo-net-apply.service; do
+		if [ "$told" -eq 0 ]; then
+			told=1
+			echo "neo-net-confirm: waiting for the bridge to come up (up to 90 s); the rollback timer keeps running" >&2
+		fi
 		if [ "$waited" -ge 90 ]; then
 			echo "neo-net-confirm: the bridge is still being set up; run it again in a moment" >&2
 			exit 1
@@ -31,14 +58,22 @@ if [ -d "$state" ]; then
 	flock 9
 fi
 if [ -e "$state/pending" ]; then
+	backup="$(sed -n 1p "$state/pending" 2>/dev/null || true)"
+	# Under the lock: no rollback is running now. A finished one removed `pending`, so what is left must have been applied.
+	if [ -n "$backup" ] && [ -e "$backup/rollback-failed" ] && [ ! -e "$backup/rolled-back" ]; then
+		refuse_half_restored
+	fi
+	if [ -z "$backup" ] || [ ! -e "$backup/applied" ] || [ -e "$backup/rolled-back" ]; then
+		refuse_unproven
+	fi
 	rm -f "$state/pending"
-	install -d -m 0700 -o root -g root /run/neo-net
-	: >/run/neo-net/confirmed
-	chmod 0600 /run/neo-net/confirmed
+	install -d -m 0700 -o root -g root "$run_dir"
+	: >"$run_dir/confirmed"
+	chmod 0600 "$run_dir/confirmed"
 	# Stop the rollback now; the installer also does, but it may be gone with the ssh session.
-	systemctl stop neo-net-rollback.timer 2>/dev/null || true
+	systemctl stop neo-net-rollback.timer neo-net-rollback-budget.timer 2>/dev/null || true
 	echo confirmed
-elif [ -e /run/neo-net/confirmed ]; then
+elif [ -e "$run_dir/confirmed" ]; then
 	echo confirmed
 else
 	echo "neo-net-confirm: no bridge change is waiting for confirmation. The window may be over and the old network configuration restored; run install.sh again to retry." >&2

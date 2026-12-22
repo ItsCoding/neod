@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
-import { run, sh, skipRealHost } from "./helpers.js";
+import { resticContainersLeft, run, sh, skipRealHost } from "./helpers.js";
 import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
 import {
 	NFS_EXPORT,
@@ -295,11 +295,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			const log = sh("journalctl -u neo.service --no-pager | cat");
 			expect(log).not.toContain(SECRET);
 			// no restic container is left behind, and the staging folder of the dumps is gone
-			expect(
-				run(["docker", "ps", "-aq", "--filter", "label=dev.neo.backup=1"])
-					.out.split("\n")
-					.filter(Boolean),
-			).toEqual([]);
+			expect(await resticContainersLeft()).toEqual([]);
 		});
 
 		it("a load needs the service's name: without it nothing is touched", () => {

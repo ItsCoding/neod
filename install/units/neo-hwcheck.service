@@ -1,0 +1,46 @@
+[Unit]
+Description=neod: hardware check of this box (memory, disk, processor)
+After=network-online.target
+
+# Started by neo-helper (ops hwcheck.start and smart.read) with `systemctl restart --no-block`; nothing else starts it and it has no
+# [Install] section. It runs ONE fixed script as root, outside the helper's sandbox (the helper cannot read a drive or fill memory).
+# What the script does comes from one file only neo-helper writes (/var/lib/neo-hwcheck/request: a run id, a mode, up to three
+# part names, quick or full, install 0 or 1); the script checks every line again and builds no command from it. The owner
+# agreed to the packages (smartmontools, memtester, fio, sysbench) before install is 1.
+#
+# Low priority: the lowest CPU priority and a low I/O priority, and the first unit the kernel stops when memory runs out (the
+# memory test takes most of the free memory by design, it must never be what the rest of the box pays for).
+#
+# Stopping it (cancel): KillMode=mixed sends TERM to the script only. The script then stops its tools, removes the test files and
+# ends. While apt and dpkg install packages it waits for them first: a TERM that cut dpkg in half would leave the box's package
+# system broken ("dpkg was interrupted"), so TimeoutStopSec leaves time for an installation to end; whatever still runs after
+# that gets SIGKILL. ExecStopPost removes the test files again after any end, also a crash or a kill; after a power cut,
+# neo-hwcheck-boot.service does it at the next boot.
+#
+# systemd sends ONE TERM and, for a stop that is already under way, nothing more (a second `systemctl stop` is a no-op). So the
+# stop does not rest on that one signal: ExecStop (`run.sh stop`) sends the TERM again every 2 s until the script is gone. That
+# is why this is Type=simple and not oneshot: systemd does not run ExecStop for a oneshot unit that is still starting (checked on
+# the dev target); a simple unit is "running" from the start, and ExecStop runs on every stop, also at shutdown. The same ExecStop
+# time counts against TimeoutStopSec.
+#
+# No start timeout: a full disk test of a big disk takes many hours (about 8 s for each GB, and a 4 TB disk is 9 hours at best).
+# The owner's Cancel ends it.
+
+[Service]
+Type=simple
+Environment=LC_ALL=C LANG=C
+ExecStart=/usr/share/neo/hwcheck/run.sh run
+ExecStop=/usr/share/neo/hwcheck/run.sh stop
+ExecStopPost=/usr/share/neo/hwcheck/run.sh cleanup
+KillMode=mixed
+TimeoutStartSec=infinity
+TimeoutStopSec=1800
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+OOMScoreAdjust=1000
+LimitMEMLOCK=infinity
+LimitCORE=0
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes

@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { NeoError } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { createMockVm } from "../mock/vm.js";
 import type { VmDriver } from "../ports.js";
@@ -7,6 +8,7 @@ import {
 	assertVolumeSelfContained,
 	chainOf,
 	hardDiskVolumes,
+	headOf,
 	readQcow2Head,
 } from "./image-guard.js";
 import { qcow2Header } from "./qcow2-fixture.js";
@@ -465,5 +467,51 @@ describe("chainOf", () => {
 			{ pool: "neo-vms", name: "overlay.qcow2", qcow2: true },
 			{ pool: "neo-vms", name: "base.img", qcow2: false },
 		]);
+	});
+});
+
+describe("headOf", () => {
+	const reading = (bytes: number, chunks: Buffer[], end: Error | null) =>
+		({
+			readVolume: async () => ({
+				bytes,
+				stream: Readable.from(
+					(async function* () {
+						for (const c of chunks) yield c;
+						if (end) throw end;
+					})(),
+				),
+			}),
+		}) as unknown as Pick<VmDriver, "readVolume">;
+	const count = () =>
+		new NeoError(
+			"INTERNAL",
+			"libvirt gave another number of bytes than the volume has",
+		);
+
+	test("a small file a running guest made longer while it was read still gives its head (m-K)", async () => {
+		const head = qcow2Header({});
+		const grown = Buffer.concat([head, Buffer.alloc(100)]);
+		expect(
+			await headOf(reading(head.length, [grown], count()), "neo-vms", "a"),
+		).toEqual(grown);
+	});
+
+	test("a file that came short, or another error, is still an error", async () => {
+		const head = qcow2Header({});
+		await expect(
+			headOf(
+				reading(head.length, [head.subarray(0, 10)], count()),
+				"neo-vms",
+				"a",
+			),
+		).rejects.toMatchObject({ code: "INTERNAL" });
+		await expect(
+			headOf(
+				reading(head.length, [head], new NeoError("UNAVAILABLE", "busy")),
+				"neo-vms",
+				"a",
+			),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 });

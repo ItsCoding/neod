@@ -15,6 +15,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 
+import { openTrpcSocket } from "./trpc-ws.mjs";
+
 const options = JSON.parse(process.argv[2] ?? "{}");
 const BASE = options.base ?? "http://127.0.0.1:8080";
 const fail = (why) => {
@@ -108,9 +110,14 @@ async function upload() {
 
 /** Opens the tRPC WebSocket, subscribes, and hands each event to `onEvent(event, close)`. */
 function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
-	const ws = new WebSocket(`${BASE.replace("http", "ws")}/trpc`, {
-		headers: { origin: options.origin, cookie: options.cookie },
-	});
+	const ws = openTrpcSocket(
+		{ base: BASE, origin: options.origin, cookie: options.cookie },
+		(reply) => {
+			if (reply.error) fail(JSON.stringify(reply.error));
+			const event = reply.result?.data;
+			if (event !== undefined) onEvent(event, close);
+		},
+	);
 	const timer = setTimeout(() => onTimeout(), timeoutMs);
 	const close = (code) => {
 		clearTimeout(timer);
@@ -129,19 +136,6 @@ function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
 			}),
 		),
 	);
-	ws.addEventListener("message", (message) => {
-		const text = String(message.data);
-		// The server's keep-alive (app.ts: pings every 30 s, closes a socket that does not answer within 5 s) as tRPC's own client
-		// answers it. Without this the client threw on "PING" and the watch was dead after 30 s, whatever happened to the server.
-		if (text === "PING") {
-			ws.send("PONG");
-			return;
-		}
-		const reply = JSON.parse(text);
-		if (reply.error) fail(JSON.stringify(reply.error));
-		const event = reply.result?.data;
-		if (event !== undefined) onEvent(event, close);
-	});
 }
 
 try {

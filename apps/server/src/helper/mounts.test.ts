@@ -588,6 +588,43 @@ describe("mount.status", () => {
 		expect(probeCalls).toHaveLength(1);
 	});
 
+	test("calls that overlap on a healthy share share one probe and all see it mounted", async () => {
+		const ops = await written();
+		show = { LoadState: "loaded", ActiveState: "active" };
+		probeImpl = async () => {
+			await new Promise((r) => setTimeout(r, 40));
+			return { type: "nfs4", sizeBytes: 100, freeBytes: 50 };
+		};
+		const answers = await Promise.all([
+			ops["mount.status"]({ name: "nas" }),
+			ops["mount.status"]({ name: "nas" }),
+			ops["mount.status"]({ name: "nas" }),
+		]);
+		expect(answers.map((a) => a.state)).toEqual([
+			"mounted",
+			"mounted",
+			"mounted",
+		]);
+		expect(probeCalls).toHaveLength(1);
+		// the probe is done: the next call asks again, not the old answer
+		await ops["mount.status"]({ name: "nas" });
+		expect(probeCalls).toHaveLength(2);
+	});
+
+	test("a call that overlaps a probe that never returns is stalled when the probe's deadline passes, no later", async () => {
+		const ops = await written();
+		show = { LoadState: "loaded", ActiveState: "active" };
+		probeImpl = () => new Promise(() => {});
+		const started = Date.now();
+		const answers = await Promise.all([
+			ops["mount.status"]({ name: "nas" }),
+			ops["mount.status"]({ name: "nas" }),
+		]);
+		expect(answers.map((a) => a.state)).toEqual(["stalled", "stalled"]);
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(probeCalls).toHaveLength(1);
+	});
+
 	test("a deactivating (hung unmount) unit is stalled without a probe", async () => {
 		const ops = await written();
 		show = { LoadState: "loaded", ActiveState: "deactivating" };

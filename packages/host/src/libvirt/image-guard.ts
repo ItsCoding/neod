@@ -129,6 +129,14 @@ export async function headOf(
 			got += buf.length;
 			if (got >= max) break;
 		}
+	} catch (error) {
+		// a small file that a running guest made longer while it was read: its first bytes (all the head needs) came, only the count
+		// at the end differs (review m-K). A file that came short is still an error.
+		const grew =
+			error instanceof NeoError &&
+			error.code === "INTERNAL" &&
+			got >= Math.min(read.bytes, max);
+		if (!grew) throw error;
 	} finally {
 		read.stream.destroy();
 	}

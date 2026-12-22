@@ -64,6 +64,7 @@ import type { GatewayDeps, GatewayService } from "./gateway/service.js";
 import type { GitExec } from "./git/git.js";
 import type { GitStacks } from "./git/service.js";
 import type { GitSourceDeps } from "./git/source.js";
+import type { HwcheckService } from "./hwcheck/service.js";
 import { ingressOf, tunnelGateOf } from "./ingress/mark.js";
 import type { NasRules, NasService } from "./iso/nas.js";
 import type { UploadStore } from "./iso/upload.js";
@@ -271,6 +272,8 @@ export interface AppServices {
 	lan?: LanParts;
 	/** The boxes (second servers) this panel runs and the adding of one; present with the feature `settings`. */
 	boxes?: BoxService;
+	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
+	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
 	processes?: ProcessesService;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */

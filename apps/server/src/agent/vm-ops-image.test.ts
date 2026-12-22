@@ -982,6 +982,36 @@ describe("every definition libvirt keeps counts (HOLDINGS)", () => {
 		);
 	});
 
+	test("m-J: a copy or a conversion never makes a volume over a held name that is missing; into a free name it works", async () => {
+		const { handlers, base } = await snapshotThenMove();
+		await base.createVolume("neo-vms", "free.raw", MIB, "raw");
+		// the old disk only the snapshot's definition names, gone by a way that is not the agent's
+		await base.deleteVolume("neo-vms", "dev-box-disk0.qcow2");
+		const clone = (to: string) =>
+			handlers["vm.volume.clone"](
+				{ pool: "neo-vms", from: "free.raw", to, format: "raw" },
+				ctx(),
+			);
+		const convert = (to: string) =>
+			handlers["vm.volume.convert"](
+				{
+					from: { pool: "neo-vms", volume: "free.raw", format: "raw" },
+					to: { pool: "neo-vms", volume: to, format: "raw" },
+				},
+				ctx(),
+			);
+		await fails(clone("dev-box-disk0.qcow2"), "CONFLICT");
+		await fails(convert("dev-box-disk0.qcow2"), "CONFLICT");
+		expect((await base.volumes("neo-vms")).map((v) => v.name)).not.toContain(
+			"dev-box-disk0.qcow2",
+		);
+		await clone("copy.raw");
+		await convert("converted.raw");
+		expect((await base.volumes("neo-vms")).map((v) => v.name)).toEqual(
+			expect.arrayContaining(["copy.raw", "converted.raw"]),
+		);
+	});
+
 	test("C-1: a revert looks at the disks of the snapshot's definition, not only the current one", async () => {
 		const { handlers, base, asked } = await snapshotThenMove();
 		// the old disk changes by a way that is not the agent's (a file put into the pool)

@@ -6,7 +6,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRealHelper } from "../../packages/host/src/helper-client.js";
 import type { HelperClient } from "../../packages/host/src/ports.js";
 import { PowerReadResult } from "../../packages/shared/src/hardware.js";
-import { container, root, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	copyTrpcWs,
+	root,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
 import { sleep, waitFor } from "./vm-api.js";
 
@@ -85,13 +92,14 @@ describe.skipIf(skipRealHost)("hardware metrics on the dev target", () => {
 			join(root, "tests", "integration-real", "hardware-live.mjs"),
 			`${container}:/var/tmp/hardware-live.mjs`,
 		]);
+		copyTrpcWs("/var/tmp");
 		const r = run([
 			"env",
 			`NEO_COOKIE=${host.api.cookie}`,
 			NODE,
 			"/var/tmp/hardware-live.mjs",
 		]);
-		run(["rm", "-f", "/var/tmp/hardware-live.mjs"]);
+		run(["rm", "-f", "/var/tmp/hardware-live.mjs", "/var/tmp/trpc-ws.mjs"]);
 		expect(r.err).toBe("");
 		return JSON.parse(r.out.trim()) as HardwareLive;
 	};

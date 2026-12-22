@@ -264,8 +264,16 @@ export function createMountModule(
 	const probe =
 		deps.probe ?? ((path: string) => probeMount(path, { run: deps.run }));
 	const deadlineMs = deps.probeDeadlineMs ?? LIMITS.mountProbeDeadlineMs;
-	/** Mount points whose last probe has not come back. A hung server makes `stat` unkillable for as long as it is gone. */
-	const stuck = new Set<string>();
+	/**
+	 * The probe of each mount point that has not come back yet, and when it began. One probe at a time per mount point: a hung
+	 * server makes `stat` unkillable for as long as it is gone. Every `mount.status` that arrives meanwhile shares that probe
+	 * (the answer is the same) and waits for it only for what is left of its deadline; a probe that is already past its deadline
+	 * is a share that does not answer, and the caller is told at once.
+	 */
+	const inflight = new Map<
+		string,
+		{ pending: Promise<MountProbe>; startedAt: number }
+	>();
 
 	const requireUnits = async (name: MountName) => {
 		const mount = await store.readOwnedUnit(mountUnitOf(name));
@@ -413,21 +421,29 @@ export function createMountModule(
 			return { ...base, state: "unmounted", since: enteredInactive };
 		// Active: ask the file system, in a child with a kill timer, and never twice at once for the same mount point.
 		const point = join(deps.mountRoot, name);
-		if (stuck.has(point))
+		let flight = inflight.get(point);
+		const waitMs = flight
+			? deadlineMs - (Date.now() - flight.startedAt)
+			: deadlineMs;
+		if (waitMs <= 0)
 			return {
 				...base,
 				state: "stalled",
 				since: enteredActive,
 				message: "The server is not answering",
 			};
-		stuck.add(point);
-		const pending = probe(point);
-		pending.then(
-			() => stuck.delete(point),
-			() => stuck.delete(point),
-		);
+		if (!flight) {
+			const pending = probe(point);
+			const started = { pending, startedAt: Date.now() };
+			flight = started;
+			inflight.set(point, started);
+			const done = () => {
+				if (inflight.get(point) === started) inflight.delete(point);
+			};
+			pending.then(done, done);
+		}
 		try {
-			const result = await withDeadline(pending, deadlineMs);
+			const result = await withDeadline(flight.pending, waitMs);
 			if (!result.type.startsWith("nfs"))
 				// The automount is waiting, or the mount is not there: nothing mounted yet.
 				return { ...base, state: "unmounted", since: enteredInactive };

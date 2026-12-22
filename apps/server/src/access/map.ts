@@ -109,6 +109,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["storage", "settings"],
 	// Settings > Boxes: the second servers of this panel (adding, removing, rebooting and switching off are critical calls)
 	["boxes", "settings"],
+	// the hardware check of a box (starting one is a critical call)
+	["hwcheck", "settings"],
 	["statelock", "settings"],
 	// the owner's list of plugin commands the chat view may run in Claude Code (Settings, with the critical confirmation)
 	["claudeBridge", "settings"],

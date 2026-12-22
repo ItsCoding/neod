@@ -15,6 +15,7 @@ import {
 	BoxLoginUser,
 	NeoError,
 } from "@neo/shared";
+import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
 import type { AgentContext, AgentOps } from "./session.js";
@@ -138,6 +139,8 @@ export interface AgentDeps {
 	vm?: AgentVm;
 	/** Who holds a volume of this box right now (default: `flock` files; tests bring their own). */
 	volumeLocks?: VolumeLocks;
+	/** The clock of the network test streams (tests). */
+	net?: NetOpsDeps;
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -151,6 +154,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 	const noReleases = (): never => {
 		throw new NeoError("UNAVAILABLE", "Releases are not available here");
 	};
+	const net = createNetOps(deps.net);
 	return {
 		defs: AGENT_OPS,
 		events: vmEvents(deps.vm),
@@ -159,6 +163,8 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 				helper: deps.helper,
 				helperAllow: allow,
 			}),
+			"net.sink": (args, ctx) => net.sink(args, ctx),
+			"net.source": (args, ctx) => net.source(args, ctx),
 			"release.put": async (args, ctx) =>
 				releases ? await releases.put(args, ctx) : noReleases(),
 			"release.apply": async (args, ctx) =>

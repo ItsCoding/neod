@@ -9,11 +9,19 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="${1:-$(mktemp -d)}"
-IMAGE_URL="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
+# A dated build, with its SHA-512 from that build's SHA512SUMS: the image is checked before use, and a new Debian build cannot turn a run
+# red. To move on: pick a newer folder under https://cloud.debian.org/images/cloud/trixie/ and take its line from SHA512SUMS.
+IMAGE_URL="https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-generic-amd64-20261217-2695.qcow2"
+IMAGE_SHA512="9f1a8c1fbca490070086a4c815400a9e6da6815aabe14cc855f295177feb51b4d24eb88beeafcd8979231f7b0571b03cea264aa4a1c4eb8e18fcbcf8fb953c96"
 mkdir -p "$WORK"
 cd "$WORK"
 
 [ -f base.qcow2 ] || curl -fsSL --retry 3 -o base.qcow2 "$IMAGE_URL"
+echo "$IMAGE_SHA512  base.qcow2" | sha512sum -c --quiet - || {
+	rm -f base.qcow2
+	echo "PROOF FAILED: the Debian image does not have the pinned SHA-512" >&2
+	exit 1
+}
 rm -f disk.qcow2 seed.iso console.log
 qemu-img create -q -f qcow2 -b base.qcow2 -F qcow2 disk.qcow2 8G
 

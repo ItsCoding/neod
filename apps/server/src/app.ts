@@ -188,6 +188,14 @@ import { spawnGit } from "./git/git.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import type { HwcheckService } from "./hwcheck/service.js";
+import {
+	createHwcheck,
+	HWCHECK_BUSY_TEXT,
+	holdsThisBox,
+	hwcheckJobGuard,
+	scheduleGate,
+} from "./hwcheck/wire.js";
 import { createIngressApp } from "./ingress/app.js";
 import { ingressOf } from "./ingress/mark.js";
 import { NasService } from "./iso/nas.js";
@@ -472,6 +480,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	for (const impl of enabledJobKinds()) jobs.register(impl);
 	app.addHook("onReady", async () => jobs.startup());
 	app.addHook("onClose", async () => jobs.stop());
+	// While a hardware check runs on this box (it leaves a tenth of the disk free and takes most of the free memory), heavy work does
+	// not start next to it: a job is refused with a reason (below, once the check service exists), a machine, an update of neod and
+	// a package upgrade are refused with the same reason, and what runs on a schedule (backups, auto-update, the disk scan) waits
+	// at its gate and starts when the check is over, so nothing is skipped. The service is built later (`hwcheckService` is set
+	// then), so a gate that is asked before that sees no check instead of an uninitialised constant.
+	let hwcheckService: HwcheckService | undefined;
+	const hwcheckHolds = (): boolean => holdsThisBox(hwcheckService);
+	const hwcheckBlocks = (): string | null =>
+		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
 	// Machines: the cache and the op queue exist only when the owner switched them on; they talk to libvirt once ready.
 	const machinesOn = config.features.includes("machines");
 	const reservePercent = () => readStorageSettings(deps.db).reservePercent;
@@ -515,6 +532,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					runtime: new MachineRuntime(deps.db),
 					vmMetrics,
 					reservePercent,
+					startBlocked: hwcheckBlocks,
 					helper: deps.host.helper,
 					onError: failed("machine refresh failed"),
 				})
@@ -581,6 +599,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					options: deps.neoUpdate,
 					autoUpdateBusy: () =>
 						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
+					startBlocked: hwcheckBlocks,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -697,9 +716,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				config.features.includes("docker.backups"))) &&
 		storage
 			? new BackupScheduler({
-					...(deps.catchUp
-						? { gate: () => deps.catchUp?.ready("backups") ?? true }
-						: {}),
+					// nothing starts while a hardware check runs here; what was due starts when it is over
+					gate: scheduleGate(
+						() => deps.catchUp?.ready("backups") ?? true,
+						hwcheckHolds,
+					),
 					clock: deps.clock,
 					jobs,
 					onError: (what, error) => failed(what)(error),
@@ -2294,6 +2315,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					machines,
 					docker: dockerServices,
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
+					startBlocked: hwcheckBlocks,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -2438,9 +2460,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.services?.autoUpdate ??
 		(updates
 			? createAutoUpdate({
-					...(deps.catchUp
-						? { gate: () => deps.catchUp?.ready("autoupdate") ?? true }
-						: {}),
+					gate: scheduleGate(
+						() => deps.catchUp?.ready("autoupdate") ?? true,
+						hwcheckHolds,
+					),
 					db: deps.db,
 					clock: deps.clock,
 					jobs,
@@ -2703,13 +2726,34 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	);
 	app.addHook("onReady", async () => leftovers.start());
 	app.addHook("onClose", async () => leftovers.stop());
+	// The hardware check of a box: one fixed unit per box (through the helper, here or through the agent), the history of its runs.
+	// Built with the feature `settings`; `deps.services.hwcheck` replaces it (tests). A check that was running is looked up again.
+	const hwcheckParts =
+		!deps.services?.hwcheck && config.features.includes("settings")
+			? createHwcheck({
+					db: deps.db,
+					host: deps.host,
+					clock: deps.clock,
+					jobs,
+					boxes,
+					onError: (what, error) => failed(what)(error),
+				})
+			: undefined;
+	const hwcheck = deps.services?.hwcheck ?? hwcheckParts?.service;
+	hwcheckService = hwcheck;
+	// no heavy job starts on this box while a check runs here (whoever starts it: the owner, a schedule, another service)
+	jobs.addStartGuard(hwcheckJobGuard(hwcheck));
+	// a check that hangs in a program that cannot be stopped is on Home's list (it no longer holds anything back)
+	if (hwcheck) attentionSources.push(() => hwcheck.attention());
+	if (hwcheckParts) {
+		app.addHook("onReady", async () => hwcheckParts.start());
+		app.addHook("onClose", async () => hwcheckParts.stop());
+	}
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
 	const disk = createDisk({
-		...(deps.catchUp
-			? { gate: () => deps.catchUp?.ready("disk") ?? true }
-			: {}),
+		gate: scheduleGate(() => deps.catchUp?.ready("disk") ?? true, hwcheckHolds),
 		db: deps.db,
 		host: deps.host,
 		jobs,
@@ -2948,6 +2992,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		speedtest,
 		lan,
 		boxes,
+		hwcheck,
 		vscode,
 		claudeView,
 		claudeEvents,

@@ -52,6 +52,8 @@ export interface AptServiceDeps {
 	onError?: (what: string, error: unknown) => void;
 	/** Called after a host upgrade succeeded (Maintenance scans the host again). */
 	onUpgraded?: () => void;
+	/** A reason no package may be upgraded now (a hardware check runs on this box), or null. Looking for updates is not held. */
+	startBlocked?: () => string | null;
 	pollMs?: number;
 	/** How often `waitRun` looks at a run (default 2 s). */
 	waitPollMs?: number;
@@ -308,6 +310,10 @@ export class AptService {
 		const busy = this.running();
 		if (busy)
 			throw new NeoError("CONFLICT", "An update run is already in progress");
+		if (kind === "upgrade" || kind === "upgrade-list") {
+			const blocked = this.o.startBlocked?.();
+			if (blocked) throw new NeoError("CONFLICT", blocked);
+		}
 		const started = await startUnit();
 		const now = this.o.clock();
 		const row: Row = {
