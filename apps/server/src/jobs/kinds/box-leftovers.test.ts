@@ -1,12 +1,12 @@
-import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import type { HostDrivers } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { startTestHost, type TestHost } from "../../agent/test-rig.js";
-import { readLeftovers } from "../leftovers.js";
+import { machinePicture, readLeftovers, volumePicture } from "../leftovers.js";
 import { isoUploadJob } from "./iso-upload.js";
 import {
 	createMachineCreateJob,
@@ -113,6 +113,12 @@ describe("a connection that breaks while a job makes a machine on box 2", () => 
 				kind: "volume",
 				pool: "neo-vms",
 				name: "cut-off-disk0.qcow2",
+				// what the box said about the disk when it was made (the box's own time and sizes)
+				stamp: await volumePicture(
+					host.box.vm,
+					"neo-vms",
+					"cut-off-disk0.qcow2",
+				),
 			},
 			{
 				box: host.box.id,
@@ -120,6 +126,7 @@ describe("a connection that breaks while a job makes a machine on box 2", () => 
 				pool: "",
 				name: "cut-off",
 				uuid: UUID,
+				// no picture: the answer of the define never came, so the job could not look at the machine
 			},
 		]);
 	});
@@ -204,11 +211,47 @@ describe("what a job writes down for the server", () => {
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
 		const machine = readLeftovers(dir).find((i) => i.kind === "machine");
 		expect(machine?.uuid).toBe(UUID);
-		expect(machine?.stamp).toBe(
-			createHash("sha256")
-				.update(await host.box.vm.dumpXml("cut-off"))
-				.digest("hex"),
+		// the picture is the box's own numbers: the definition and the time stamp and sizes of each disk
+		expect(machine?.stamp).toBe(await machinePicture(host.box.vm, "cut-off"));
+		expect(machine?.stamp).toMatch(/^[0-9a-f]{64}$/);
+		// and it changes when the disk is written
+		await host.box.vm.writeVolume(
+			"neo-vms",
+			"cut-off-disk0.qcow2",
+			8,
+			Readable.from([Buffer.alloc(8, 1)]),
 		);
+		expect(await machinePicture(host.box.vm, "cut-off")).not.toBe(
+			machine?.stamp,
+		);
+	});
+
+	test("an image made on the box is written down with what the box said about it, and the picture is gone from the list when the job is done", async () => {
+		const file = join(dir, `${ID}.part`);
+		writeFileSync(file, Buffer.alloc(4096, 7));
+		let seenAtCopy: unknown = null;
+		const write = host.box.vm.writeVolume.bind(host.box.vm);
+		host.box.vm.writeVolume = async (...args) => {
+			// the job is copying: the list holds the empty volume with the box's picture of it
+			seenAtCopy = readLeftovers(dir).find((i) => i.name === "pic.iso");
+			await write(...args);
+		};
+		await isoUploadJob.run({
+			...ctxOf(),
+			params: isoUploadJob.params.parse({
+				uploadId: ID,
+				name: "pic.iso",
+				file,
+				box: host.box.id,
+			}),
+		} as never);
+		expect(seenAtCopy).toMatchObject({
+			kind: "volume",
+			pool: "neo-iso",
+			name: "pic.iso",
+			stamp: expect.stringMatching(/^\d+:\d+:\d+$/),
+		});
+		expect(readLeftovers(dir)).toEqual([]);
 	});
 
 	test("an ISO upload that is done leaves nothing written down", async () => {

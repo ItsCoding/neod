@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
@@ -257,6 +256,11 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				left.note({ kind: "volume", pool: "neo-vms", name: volume });
 				try {
 					await create();
+					// As it is now (a copy is whole, a new disk is empty); a job that writes it more marks it again when it has.
+					await left.mark(
+						{ kind: "volume", pool: "neo-vms", name: volume },
+						vm,
+					);
 				} catch (error) {
 					// The name was taken: that volume is someone else's, and the undo must never delete it.
 					if (error instanceof NeoError && error.code === "CONFLICT") {
@@ -356,6 +360,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						volume,
 						diskBytes,
 						make,
+						(made) =>
+							left.mark({ kind: "volume", pool: "neo-vms", name: made }, vm),
 						deps.stagingDir,
 					);
 				} else {
@@ -405,18 +411,7 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				}
 				// What the machine looks like as the job leaves it. The server removes it later (if the job breaks and nothing else does) only
 				// while it still looks like this; one that was changed is somebody's.
-				if (boxesOf(p).length > 0) {
-					try {
-						left.stamp(
-							{ kind: "machine", name: p.name },
-							createHash("sha256")
-								.update(await vm.dumpXml(p.name))
-								.digest("hex"),
-						);
-					} catch {
-						// no stamp: the machine is kept, not removed, if the job breaks later
-					}
-				}
+				await left.mark({ kind: "machine", name: p.name }, vm);
 				ctx.step(1, "done");
 				check();
 				await pause();
@@ -622,6 +617,8 @@ async function importImage(
 	volume: string,
 	diskBytes: number,
 	make: (volume: string, create: () => Promise<void>) => Promise<void>,
+	/** Called when the volume holds the whole disk. */
+	written: (volume: string) => Promise<void>,
 	stagingRoot = process.env.NEO_STAGING_DIR ?? "/var/lib/neo/staging",
 ): Promise<string | null> {
 	const info = (await vm.volumes(image.pool)).find(
@@ -700,6 +697,7 @@ async function importImage(
 		const size = statSync(out).size;
 		await make(volume, () => vm.createVolume("neo-vms", volume, size, "raw"));
 		await vm.uploadVolume("neo-vms", volume, out);
+		await written(volume);
 		return dir;
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });

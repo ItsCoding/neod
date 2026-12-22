@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { addMachine, startTestHost, type TestHost } from "../agent/test-rig.js";
@@ -10,8 +10,10 @@ import { type Db, openDb } from "../db/open.js";
 import {
 	dropLeftovers,
 	type Leftover,
+	machinePicture,
 	noteLeftover,
 	readLeftovers,
+	volumePicture,
 } from "../jobs/leftovers.js";
 import { BoxLeftovers } from "./leftovers.js";
 
@@ -86,9 +88,18 @@ const volumeNames = async () =>
 	(await host.box.vm.volumes("neo-vms")).map((v) => v.name);
 /** What the job writes down of a machine it made (see `Leftover.stamp`). */
 const stampOf = async (name: string) =>
-	createHash("sha256")
-		.update(await host.box.vm.dumpXml(name))
-		.digest("hex");
+	(await machinePicture(host.box.vm, name)) ?? undefined;
+/** The same for a volume the job made or filled. */
+const volumeStamp = async (pool: string, name: string) =>
+	(await volumePicture(host.box.vm, pool, name)) ?? undefined;
+/** A volume of the list, with the picture the job took of it. */
+const noteVolume = async (id: string, pool: string, name: string) =>
+	note(id, {
+		kind: "volume",
+		pool,
+		name,
+		stamp: await volumeStamp(pool, name),
+	});
 async function online(): Promise<void> {
 	for (let i = 0; i < 200 && host.box.connection.state.link !== "online"; i++)
 		await sleep(10);
@@ -100,7 +111,7 @@ describe("what a finished job left on box 2 is removed when the box answers", ()
 		await host.box.vm.createVolume("neo-vms", "half.qcow2", 8 * MIB, "qcow2");
 		await addMachine(host.box.vm, "orphan");
 		const orphan = await host.box.vm.get("orphan");
-		note(JOB, { kind: "volume", pool: "neo-vms", name: "half.qcow2" });
+		await noteVolume(JOB, "neo-vms", "half.qcow2");
 		note(JOB, {
 			kind: "machine",
 			pool: "",
@@ -145,12 +156,8 @@ describe("what a finished job left on box 2 is removed when the box answers", ()
 	test("at the start, every job that is over is collected and one that is still running keeps its list", async () => {
 		await host.box.vm.createVolume("neo-vms", "old.qcow2", 8 * MIB, "qcow2");
 		await host.box.vm.createVolume("neo-vms", "live.qcow2", 8 * MIB, "qcow2");
-		note(JOB, { kind: "volume", pool: "neo-vms", name: "old.qcow2" });
-		note("bbbbbbbbbbbb", {
-			kind: "volume",
-			pool: "neo-vms",
-			name: "live.qcow2",
-		});
+		await noteVolume(JOB, "neo-vms", "old.qcow2");
+		await noteVolume("bbbbbbbbbbbb", "neo-vms", "live.qcow2");
 		states[JOB] = "interrupted";
 		states.bbbbbbbbbbbb = "running";
 		active = ["bbbbbbbbbbbb"];
@@ -165,14 +172,10 @@ describe("what a finished job left on box 2 is removed when the box answers", ()
 describe("it never removes what belongs to somebody else", () => {
 	test("a thing that a running job has on its own list", async () => {
 		await host.box.vm.createVolume("neo-vms", "shared.qcow2", 8 * MIB, "qcow2");
-		note(JOB, { kind: "volume", pool: "neo-vms", name: "shared.qcow2" });
+		await noteVolume(JOB, "neo-vms", "shared.qcow2");
 		states[JOB] = "failed";
 		// another job, running, is making the same thing now
-		note("cccccccccccc", {
-			kind: "volume",
-			pool: "neo-vms",
-			name: "shared.qcow2",
-		});
+		await noteVolume("cccccccccccc", "neo-vms", "shared.qcow2");
 		active = ["cccccccccccc"];
 		leftovers.collect(JOB);
 		await leftovers.sweep();
@@ -315,13 +318,29 @@ describe("what may be the owner's is kept and said", () => {
 		expect(logged.filter((m) => m.includes("edited"))).toHaveLength(1);
 	});
 
-	test("a machine whose disk was written after the job ended is kept", async () => {
-		ended[JOB] = Date.now() - 60_000;
+	test("a machine whose disk was written after the job left it is kept, whatever the clocks say", async () => {
+		// the end of the job in this server's clock is of no interest: far in the future or far back, the box's own numbers decide
+		ended[JOB] = Date.now() + 10 * 86_400_000;
 		await machineRow("used");
+		await sleep(5);
+		await host.box.vm.writeVolume(
+			"neo-vms",
+			"used-disk0.qcow2",
+			64,
+			Readable.from([Buffer.alloc(64, 1)]),
+		);
 		leftovers.collect(JOB);
 		await leftovers.sweep();
 		expect(await existsMachine("used")).toBe(true);
 		expect(leftovers.attention()).toHaveLength(1);
+	});
+
+	test("a machine that is as the job left it goes, whatever the clock of this server says about the end of the job", async () => {
+		ended[JOB] = Date.now() - 30 * 86_400_000;
+		await machineRow("untouched");
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("untouched")).toBe(false);
 	});
 
 	test("a machine that has been started is kept (it is running)", async () => {
@@ -333,10 +352,18 @@ describe("what may be the owner's is kept and said", () => {
 		expect(leftovers.attention()).toHaveLength(1);
 	});
 
-	test("a volume that was written after the job ended (a fresh upload under the same name) is kept", async () => {
-		ended[JOB] = Date.now() - 60_000;
+	test("a volume that was written after the job left it (a fresh upload under the same name) is kept, one that is as it was goes", async () => {
+		// the server's idea of when the job ended plays no part, in either direction
+		ended[JOB] = Date.now() + 10 * 86_400_000;
 		await host.box.vm.createVolume("neo-iso", "fresh.iso", MIB, "raw");
-		note(JOB, { kind: "volume", pool: "neo-iso", name: "fresh.iso" });
+		await noteVolume(JOB, "neo-iso", "fresh.iso");
+		await sleep(5);
+		await host.box.vm.writeVolume(
+			"neo-iso",
+			"fresh.iso",
+			4,
+			Readable.from(["abcd"]),
+		);
 		states[JOB] = "failed";
 		leftovers.collect(JOB);
 		await leftovers.sweep();
@@ -344,23 +371,48 @@ describe("what may be the owner's is kept and said", () => {
 			"fresh.iso",
 		);
 		expect(leftovers.attention()).toHaveLength(1);
-		// and a volume that is older than the end of the job goes
-		ended.dddddddddddd = Date.now() + 60_000;
+		ended.dddddddddddd = Date.now() - 30 * 86_400_000;
 		await host.box.vm.createVolume("neo-vms", "theirs.qcow2", MIB, "qcow2");
-		note("dddddddddddd", {
-			kind: "volume",
-			pool: "neo-vms",
-			name: "theirs.qcow2",
-		});
+		await noteVolume("dddddddddddd", "neo-vms", "theirs.qcow2");
 		states.dddddddddddd = "failed";
 		leftovers.collect("dddddddddddd");
 		await leftovers.sweep();
 		expect(await volumeNames()).not.toContain("theirs.qcow2");
 	});
 
+	test("a volume without the job's picture of it is kept and shown", async () => {
+		await host.box.vm.createVolume("neo-vms", "blind.qcow2", MIB, "qcow2");
+		note(JOB, { kind: "volume", pool: "neo-vms", name: "blind.qcow2" });
+		states[JOB] = "failed";
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await volumeNames()).toContain("blind.qcow2");
+		expect(leftovers.attention()).toHaveLength(1);
+	});
+
+	// m-c: nothing is known about a job that has no row, so nothing it wrote down is removed
+	test("a job folder without a job row is held, a machine and a volume that look just as the job left them stay", async () => {
+		await machineRow("rowless");
+		delete states[JOB];
+		await host.box.vm.createVolume(
+			"neo-vms",
+			"rowless-extra.qcow2",
+			MIB,
+			"qcow2",
+		);
+		await noteVolume(JOB, "neo-vms", "rowless-extra.qcow2");
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		await leftovers.sweep();
+		expect(await existsMachine("rowless")).toBe(true);
+		expect(await volumeNames()).toContain("rowless-extra.qcow2");
+		expect(leftovers.attention()).toHaveLength(2);
+		expect(logged.filter((m) => m.includes("no record"))).toHaveLength(2);
+	});
+
 	test("a row that keeps failing is held after a number of passes, told once, and shown", async () => {
 		await host.box.vm.createVolume("neo-vms", "stuck.qcow2", MIB, "qcow2");
-		note(JOB, { kind: "volume", pool: "neo-vms", name: "stuck.qcow2" });
+		await noteVolume(JOB, "neo-vms", "stuck.qcow2");
 		states[JOB] = "failed";
 		host.box.vm.deleteVolume = async () => {
 			throw new NeoError("INTERNAL", "the pool is busy");

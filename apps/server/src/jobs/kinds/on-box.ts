@@ -9,8 +9,10 @@ import { BoxId, NeoError } from "@neo/shared";
 import {
 	clearLeftover,
 	type Leftover,
+	machinePicture,
 	noteLeftover,
 	stampLeftover,
+	volumePicture,
 } from "../leftovers.js";
 
 // The box a job works on. Every job that follows the disks of a machine, or a pool, carries `box` in its parameters (absent means this
@@ -36,11 +38,15 @@ export const helperOfJob = (
 export interface LeftoverNotes {
 	note(item: Omit<Leftover, "box" | "pool"> & { pool?: string }): void;
 	clear(item: { kind: Leftover["kind"]; pool?: string; name: string }): void;
-	/** Records what a machine of the list looks like (see `Leftover.stamp`). */
-	stamp(
+	/**
+	 * Records what the thing looks like on the box now, as the box says it (see `Leftover.stamp`): the server removes it later only
+	 * while it still looks like this. Call it when the job has done its last write to the thing. Never throws: a thing the box could
+	 * not describe has no picture and is kept, not removed.
+	 */
+	mark(
 		item: { kind: Leftover["kind"]; pool?: string; name: string },
-		stamp: string,
-	): void;
+		vm: Pick<VmDriver, "get" | "dumpXml" | "volumes">,
+	): Promise<void>;
 }
 
 /**
@@ -53,12 +59,21 @@ export function leftoverNotes(
 ): LeftoverNotes {
 	const dir = ctx.dir;
 	if (!dir || !box || box === "local")
-		return { note: () => {}, clear: () => {}, stamp: () => {} };
+		return { note: () => {}, clear: () => {}, mark: async () => {} };
 	return {
 		note: (item) => noteLeftover(dir, { pool: "", ...item, box }),
 		clear: (item) => clearLeftover(dir, { pool: "", ...item, box }),
-		stamp: (item, stamp) =>
-			stampLeftover(dir, { pool: "", ...item, box }, stamp),
+		mark: async (item, vm) => {
+			try {
+				const picture =
+					item.kind === "machine"
+						? await machinePicture(vm, item.name)
+						: await volumePicture(vm, item.pool ?? "", item.name);
+				if (picture) stampLeftover(dir, { pool: "", ...item, box }, picture);
+			} catch {
+				// no picture: the thing is kept, not removed, if the job breaks later
+			}
+		},
 	};
 }
 

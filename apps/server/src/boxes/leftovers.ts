@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { type VmDriver, vmOn } from "@neo/host";
 import { type AttentionItem, type BoxId, JobId, NeoError } from "@neo/shared";
@@ -9,8 +8,10 @@ import { touchedRecently } from "../jobs/files.js";
 import {
 	dropLeftovers,
 	type Leftover,
+	machinePicture,
 	readLeftovers,
 	sameLeftover,
+	volumePicture,
 } from "../jobs/leftovers.js";
 
 // What a job left on a box other than this server (I-3): a half-copied volume, a machine whose undo could not run. A job writes each such
@@ -22,9 +23,11 @@ import {
 // It removes only what is provably the job's own and unused, and keeps everything else (the rule is: in doubt, keep the data and say so):
 // - only a job that is over hands its leftovers in; what a running job has written down is skipped;
 // - a volume that a machine of the box uses is left alone (unless that machine is itself on the list, which goes first);
-// - a volume goes only if it has not been written since the job ended (its modification time is not later than the job's end);
+// - a volume goes only if it still looks as the job left it: the job noted what the box said about the volume (its modification time and
+//   sizes) when it had made or filled it, and the box says the same now (no clock of this server is compared with one of the box);
 // - a machine goes only when its UUID is the one the job gave it (a row without a UUID is dropped, the machine is not touched), it is
-//   stopped, its definition is still the one the job made (the job's stamp) and none of its disks was written after the job ended;
+//   stopped, and the box says the same about its definition and each of its disks as it did when the job left it (the job's stamp);
+// - what a folder without a job row left (a restored database) is never removed: it is held;
 // - what is not removed for one of these reasons is "held": it stays, the owner is told (log, attention list), and the row expires
 //   after two weeks. A thing that keeps failing for another reason is held the same way after a number of passes.
 
@@ -137,7 +140,12 @@ export class BoxLeftovers {
 			if (items.length === 0) return;
 			const view = this.d.jobs.get(jobId);
 			if (view?.state !== "succeeded")
-				this.adopt(jobId, items, view?.updatedAt ?? this.d.clock());
+				this.adopt(
+					jobId,
+					items,
+					// nothing is known about a job that has no row: whatever it left is kept
+					view ? null : "belongs to a job this server has no record of",
+				);
 			dropLeftovers(dir);
 			void this.sweep();
 		} catch (error) {
@@ -173,10 +181,10 @@ export class BoxLeftovers {
 		}
 	}
 
-	private adopt(jobId: string, items: Leftover[], endedAt: number): void {
+	private adopt(jobId: string, items: Leftover[], held: string | null): void {
 		for (const item of items) {
 			if (item.box === "local") continue;
-			this.d.db
+			const made = this.d.db
 				.insert(boxLeftover)
 				.values({
 					boxId: item.box,
@@ -185,12 +193,19 @@ export class BoxLeftovers {
 					name: item.name,
 					uuid: item.uuid ?? null,
 					stamp: item.stamp ?? null,
-					endedAt,
+					held,
 					jobId,
 					createdAt: this.d.clock(),
 				})
 				.onConflictDoNothing()
 				.run();
+			if (held !== null && made.changes > 0)
+				this.d.log(
+					`${item.kind} ${item.name} that a job left on a box is kept, not removed: it ${held}`.slice(
+						0,
+						300,
+					),
+				);
 		}
 	}
 
@@ -351,23 +366,10 @@ export class BoxLeftovers {
 				row,
 				"cannot be told apart from a machine you made yourself (the job could not take its picture)",
 			);
-		const picture = createHash("sha256")
-			.update(await driver.dumpXml(row.name))
-			.digest("hex");
-		if (picture !== row.stamp)
+		// the box says the same about the definition and about every disk as when the job left it: nobody has used it since
+		const picture = await machinePicture(driver, row.name);
+		if (picture === null || picture !== row.stamp)
 			return this.hold(row, "was changed after the job made it");
-		const bound = row.endedAt ?? row.createdAt;
-		for (const disk of found.disks) {
-			const volumes = await driver.volumes(disk.pool as "neo-vms" | "neo-iso", {
-				refresh: true,
-			});
-			const volume = volumes.find((v) => v.name === disk.volume);
-			if (!volume || volume.mtime === null || volume.mtime > bound)
-				return this.hold(
-					row,
-					"has a disk that was written after the job ended",
-				);
-		}
 		await driver.deleteMachine(row.name, { deleteDisks: true });
 		return this.remove(row.id);
 	}
@@ -408,14 +410,17 @@ export class BoxLeftovers {
 			}
 		}
 		if (row.held !== null) return;
-		// Identity: the job's own writes are all older than its end. A volume with a later (or unknown) time is not the one the job
-		// made: the owner may have put a fresh one under the same name. (The time is the box's own clock: a box whose clock runs
-		// ahead keeps a volume that is the job's, which is the safe direction.)
-		const bound = row.endedAt ?? row.createdAt;
-		if (volume.mtime === null || volume.mtime > bound)
+		// Identity: the job noted what the box said about the volume when it had made or filled it. A volume that the box describes
+		// differently now has been written since (or is a fresh one under the same name): it may be the owner's.
+		if (!row.stamp)
 			return this.hold(
 				row,
-				"was written after the job ended, so it may be yours",
+				"cannot be told apart from a volume you made yourself (the job could not take its picture)",
+			);
+		if ((await volumePicture(driver, pool, row.name)) !== row.stamp)
+			return this.hold(
+				row,
+				"was written after the job left it, so it may be yours",
 			);
 		await driver.deleteVolume(pool, row.name);
 		this.remove(row.id);

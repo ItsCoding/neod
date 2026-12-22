@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	chmodSync,
 	mkdirSync,
@@ -7,6 +8,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { VmDriver } from "@neo/host";
 import { BoxId } from "@neo/shared";
 import { z } from "zod";
 
@@ -22,7 +24,7 @@ export const Leftover = z.strictObject({
 	pool: z.string().max(100).default(""),
 	name: z.string().min(1).max(250),
 	uuid: z.string().max(64).optional(),
-	/** What the machine looked like when the job made it (a hash of its definition): a machine that differs now has been changed since. */
+	/** What the thing looked like when the job left it (`machinePicture`, `volumePicture`): a thing that looks different now has been used since. */
 	stamp: z.string().max(100).optional(),
 });
 export type Leftover = z.infer<typeof Leftover>;
@@ -105,4 +107,56 @@ export function clearLeftover(
 export function dropLeftovers(dir: string): void {
 	rmSync(join(dir, FILE), { force: true });
 	rmSync(join(dir, `${FILE}.tmp`), { force: true });
+}
+
+// What a thing looked like when the job left it, in numbers that only the box itself made: the volume's modification time, its size and
+// the definition of the machine, as the box reported them. Two readings of the same file are equal as long as nobody writes to it, so
+// the server compares what the box says now with what the box said then and never one box's clock with another's. A thing that was
+// written (or changed) since is somebody's.
+
+/** How a volume looks to its box: its own time stamp and sizes, or null when the box does not say. */
+export function volumeSeen(v: {
+	mtime: number | null;
+	capacityBytes: number;
+	allocationBytes: number;
+}): string | null {
+	return v.mtime === null
+		? null
+		: `${v.mtime}:${v.capacityBytes}:${v.allocationBytes}`;
+}
+
+/** The picture of a volume on its box now (null when it is not there or the box gives no time for it). */
+export async function volumePicture(
+	vm: Pick<VmDriver, "volumes">,
+	pool: string,
+	name: string,
+): Promise<string | null> {
+	if (pool !== "neo-vms" && pool !== "neo-iso") return null;
+	const found = (await vm.volumes(pool, { refresh: true })).find(
+		(v) => v.name === name,
+	);
+	return found ? volumeSeen(found) : null;
+}
+
+/**
+ * The picture of a machine on its box now: a hash of its definition and of the picture of each of its disks (null when a disk is not
+ * there or has no time). It changes when the machine is redefined and when any disk is written, whatever the clocks say.
+ */
+export async function machinePicture(
+	vm: Pick<VmDriver, "get" | "dumpXml" | "volumes">,
+	name: string,
+): Promise<string | null> {
+	const detail = await vm.get(name);
+	if (!detail) return null;
+	const xml = await vm.dumpXml(name);
+	const disks: string[] = [];
+	for (const disk of detail.disks) {
+		if (!disk.volume || !disk.pool) continue;
+		const seen = await volumePicture(vm, disk.pool, disk.volume);
+		if (seen === null) return null;
+		disks.push(`${disk.pool}/${disk.volume}=${seen}`);
+	}
+	return createHash("sha256")
+		.update(JSON.stringify([xml, disks.sort()]))
+		.digest("hex");
 }

@@ -58,10 +58,14 @@ export const isoUploadJob = defineJob({
 				throw error;
 			}
 			created = true;
+			// empty as the box made it: a job that is killed before it wrote anything leaves a volume that is known to be nobody's
+			await left.mark(volume, vm);
 			ctx.step(0, "done");
 			ctx.step(1, "running");
 			ctx.progress(null, "Copying the upload into the library");
 			await vm.uploadVolume("neo-iso", name, file);
+			// the whole image is there: what the volume looks like now is what the server may remove later, and nothing else
+			await left.mark(volume, vm);
 			ctx.step(1, "done");
 			// finished: nothing of it is left over, whatever happens to the process now
 			left.clear(volume);
