@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
@@ -70,19 +76,38 @@ describe("the new root's fstab", () => {
 		expect(f).not.toContain("22222222");
 	});
 
-	test("an fstab that does not name the old root exactly once stops the cut-over before the records", () => {
+	test("an fstab that does not name the old root exactly once is refused by the check of cutover (m6): nothing is stopped", () => {
 		ready();
 		m.put(
 			"etc/fstab",
 			`${m.file("etc/fstab")}UUID=${OLD_ROOT_UUID} /srv ext4 defaults 0 2\n`,
 		);
+		const before = calls().length;
 		const r = cut();
 		expect(r.status).toBe(1);
-		expect(r.stderr).toContain("fstab");
+		expect(r.stdout + r.stderr).toContain("cannot be rewritten");
 		expect(m.record("state")).toBe("copied");
 		expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
-		// the services are started again
-		expect(calls().some((c) => c.startsWith("systemctl start"))).toBe(true);
+		expect(
+			calls()
+				.slice(before)
+				.some((c) => c.startsWith("systemctl stop")),
+		).toBe(false);
+	});
+
+	test("the rewrite itself still refuses such an fstab, and leaves the new root's fstab as it was", () => {
+		ready();
+		const root = join(m.h.root, "mnt/rewrite-test");
+		mkdirSync(join(root, "etc"), { recursive: true });
+		const bad = `UUID=${OLD_ROOT_UUID} / ext4 defaults 0 1\nUUID=${OLD_ESP_UUID} /boot/efi vfat defaults 0 1\nUUID=${OLD_ROOT_UUID} /srv ext4 defaults 0 2\n`;
+		writeFileSync(join(root, "etc/fstab"), bad);
+		const r = m.call(
+			`move_rewrite_fstab "${root}" ${OLD_ROOT_UUID} 22222222-aaaa-4bbb-8ccc-000000000002 ${OLD_ESP_UUID} BBBB-0002 33333333-aaaa-4bbb-8ccc-000000000003`,
+		);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("fstab");
+		expect(readFileSync(join(root, "etc/fstab"), "utf8")).toBe(bad);
+		expect(existsSync(join(root, "etc/fstab.neo-new"))).toBe(false);
 	});
 
 	test("a swap file is made new with the old size, 0600, and no crypttab line appears", () => {
