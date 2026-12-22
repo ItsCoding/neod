@@ -43,6 +43,34 @@ const defaultExec: HostExec = (file, args, opts) =>
 		if (opts?.input !== undefined) child.stdin?.end(opts.input);
 	});
 
+/**
+ * The sandbox every job unit gets (the `--property` arguments of `systemd-run`, up to the ones that depend on the job's log and
+ * environment). `SystemdRunner.start` uses it, and so does the real-host test that starts a unit on the dev target, so the two cannot
+ * drift apart. `readWritePaths` is the list `ReadWritePaths=` gets.
+ */
+export function jobUnitProperties(
+	id: string,
+	readWritePaths: readonly string[],
+	stopTimeoutSec?: number,
+): string[] {
+	return [
+		"--property=UMask=0077",
+		"--property=NoNewPrivileges=yes",
+		"--property=ProtectSystem=strict",
+		"--property=ProtectHome=yes",
+		"--property=PrivateTmp=yes",
+		// the ssh key of the job's boxes lives here (memory); systemd removes it when the unit ends, SIGKILL included
+		`--property=RuntimeDirectory=neo-job-${id}`,
+		"--property=RuntimeDirectoryMode=0700",
+		`--property=ReadWritePaths=${readWritePaths.join(" ")}`,
+		"--property=ProtectKernelTunables=yes",
+		"--property=ProtectControlGroups=yes",
+		"--property=RestrictSUIDSGID=yes",
+		"--property=LockPersonality=yes",
+		...(stopTimeoutSec ? [`--property=TimeoutStopSec=${stopTimeoutSec}`] : []),
+	];
+}
+
 /** What an `offline` job unit gets on top of the sandbox of every job unit. */
 const OFFLINE_PROPERTIES = [
 	"--property=PrivateNetwork=yes",
@@ -142,20 +170,7 @@ export class SystemdRunner implements JobRunner {
 			"--uid=neo",
 			"--gid=neo",
 			`--working-directory=${STATE_DIR}`,
-			"--property=UMask=0077",
-			"--property=NoNewPrivileges=yes",
-			"--property=ProtectSystem=strict",
-			"--property=ProtectHome=yes",
-			"--property=PrivateTmp=yes",
-			// the ssh key of the job's boxes lives here (memory); systemd removes it when the unit ends, SIGKILL included
-			`--property=RuntimeDirectory=neo-job-${spec.id}`,
-			"--property=RuntimeDirectoryMode=0700",
-			`--property=ReadWritePaths=${paths.join(" ")}`,
-			"--property=ProtectKernelTunables=yes",
-			"--property=ProtectControlGroups=yes",
-			"--property=RestrictSUIDSGID=yes",
-			"--property=LockPersonality=yes",
-			...(stop ? [`--property=TimeoutStopSec=${stop}`] : []),
+			...jobUnitProperties(spec.id, paths, stop),
 			// qemu-img and xz read files of unknown origin: such a job gets no network (libvirt is a unix socket), no
 			// capability, a narrow set of system calls and none of neo's own secrets. None of it touches virsh over its
 			// unix socket or qemu-img on a file. (No PrivateDevices: it needs /dev/kvm in the future.)

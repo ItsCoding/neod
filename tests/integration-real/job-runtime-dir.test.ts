@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { jobUnitProperties } from "../../apps/server/src/jobs/systemd-runner.js";
 import { ok, run, skipRealHost } from "./helpers.js";
 import { ensureVmHost } from "./vm-host.js";
 
 // The ssh key of a job's boxes lives in the unit's own runtime directory (memory, mode 0700, owned by the job's user) and systemd removes
 // it when the unit ends, SIGKILL included: `SystemdRunner` starts a job with `--property=RuntimeDirectory=neo-job-<id>` and
 // `RuntimeDirectoryMode=0700` and the job writes the key to `$RUNTIME_DIRECTORY`. This runs a unit with the properties of the runner
-// (the sandbox ones too: ProtectSystem=strict leaves the unit's own runtime directory writable) on the dev target.
+// (`jobUnitProperties`, the same list the runner uses, the sandbox ones too: ProtectSystem=strict leaves the unit's own runtime
+// directory writable) on the dev target.
 
 const ID = "ctjobkey0001";
 const UNIT = `neo-job-${ID}`;
@@ -41,18 +43,8 @@ describe.skipIf(skipRealHost)("the runtime directory of a job unit", () => {
 			"--uid=neo",
 			"--gid=neo",
 			"--working-directory=/var/lib/neo",
-			"--property=UMask=0077",
-			"--property=NoNewPrivileges=yes",
-			"--property=ProtectSystem=strict",
-			"--property=ProtectHome=yes",
-			"--property=PrivateTmp=yes",
-			`--property=RuntimeDirectory=${UNIT}`,
-			"--property=RuntimeDirectoryMode=0700",
-			"--property=ReadWritePaths=/var/lib/neo",
-			"--property=ProtectKernelTunables=yes",
-			"--property=ProtectControlGroups=yes",
-			"--property=RestrictSUIDSGID=yes",
-			"--property=LockPersonality=yes",
+			// the sandbox of every job unit: the one `SystemdRunner` starts a job with (the runner and this test share the list)
+			...jobUnitProperties(ID, ["/var/lib/neo"]),
 			"--property=StandardOutput=null",
 			"--property=StandardError=null",
 			"--",

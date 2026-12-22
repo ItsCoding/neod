@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { HostExec } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { readStatus, writeProgress, writeStatus } from "./files.js";
-import { SystemdRunner } from "./systemd-runner.js";
+import { jobUnitProperties, SystemdRunner } from "./systemd-runner.js";
 
 let root: string;
 beforeEach(() => {
@@ -35,6 +35,28 @@ function fakeExec(
 }
 
 describe("SystemdRunner.start", () => {
+	// m-e: the real-host test that starts a unit on the dev target takes the sandbox from the same function
+	test("the sandbox of the unit is what jobUnitProperties gives, in one piece", async () => {
+		const { exec, calls } = fakeExec();
+		await new SystemdRunner({ root, exec }).start({
+			id: ID,
+			argv: ["true"],
+			readWritePaths: ["/srv/exports"],
+			stopTimeoutSec: 600,
+		});
+		const args = calls[0]?.args ?? [];
+		const wanted = jobUnitProperties(
+			ID,
+			["/var/lib/neo", root, "/srv/exports"],
+			600,
+		);
+		const at = args.indexOf(wanted[0] as string);
+		expect(at).toBeGreaterThan(0);
+		expect(args.slice(at, at + wanted.length)).toEqual(wanted);
+		expect(wanted).toContain(`--property=RuntimeDirectory=neo-job-${ID}`);
+		expect(wanted).toContain("--property=ProtectSystem=strict");
+	});
+
 	test("start passes the exact argv", async () => {
 		const { exec, calls } = fakeExec();
 		const runner = new SystemdRunner({ root, exec });
