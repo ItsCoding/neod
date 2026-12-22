@@ -31,16 +31,17 @@ GitHub Actions do the rest. Do not run `pnpm check`, `pnpm test`, `pnpm test:rea
 - Quick loops: `pnpm exec vitest run <path>`, `pnpm exec biome check <path>`, `pnpm exec tsc -b`,
   `pnpm e2e '<spec>\.spec' --project=desktop` (and `--project=phone`; never `pnpm e2e -- ...`).
   Web tests read the built project references: run `pnpm exec tsc -b` before `pnpm --filter @neo/web test <path>`.
-- CI (`.github/workflows/ci.yml`, every pull request and push to main): Biome, `tsc -b`, the server test types, unit and
-  contract tests, web tests, the state-lock script tests under bash 5. `pnpm check` is the older all-in-one script: the same
-  list without the bash 5 pass, plus the real-host project (`integration-real`, which needs Docker); use it only on a machine
-  that has to run it all (when CI is down, say).
-- Real host and e2e (`.github/workflows/real-host.yml`): the release build, the real-host tests in the dev target
-  (`vitest run --project integration-real`, in shards) and all Playwright specs (desktop and phone). It runs on every pull request
-  that is not a draft and on every push to main. A **draft** pull request gets it when it carries the label `real-host` (then every
-  push to the branch runs it too); marking the pull request ready for review starts it as well. By hand: Actions > Real host and
-  e2e > Run workflow. Failed shards upload their logs as artifacts (`real-host-logs-N`, `e2e-results-*`). The check
-  `Real host and e2e: all green` is the verdict of the whole run (red on a draft without the label, because nothing ran).
+- CI on a pull request (`.github/workflows/ci.yml`): a push runs **only** `Biome and types` (Biome, `tsc -b`, the server test
+  types). Nothing else starts by itself.
+- The **full run** (`.github/workflows/real-host.yml`): unit and contract tests, web tests, the state-lock script tests, the
+  release build, the real-host tests in the dev target (`vitest run --project integration-real`, in shards) and all Playwright
+  specs, then the verdict `Real host and e2e: all green`. It is started **by hand** on the branch when the change is ready:
+  `gh workflow run real-host.yml --repo ItsCoding/neod --ref <branch>` (push first; a new run on the branch replaces the old
+  one). It also runs on every push to main, unless that exact commit already passed it (then the summary says the tests were not
+  repeated and links the earlier run). A fork's pull request gets it once from the label `real-host`; those check names are
+  prefixed and do not satisfy main's required checks (see `docs/contributing.md`). Failed shards upload their logs as artifacts
+  (`real-host-logs-N`, `e2e-results-*`). `pnpm check` is the older all-in-one script; use it only on a machine that has to run it
+  all (when CI is down, say).
 - `pnpm test:real` (local, to reproduce one real-host file): starts the **dev target** (a privileged Debian 13 + systemd container,
   `install/dev-target/`, needs Docker) and runs the real-host tests in it. Pass one file:
   `bash install/dev-target/up.sh`, then `NEO_DEV_TARGET=1 pnpm exec vitest run --project integration-real <file>`. The login user is

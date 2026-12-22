@@ -32,7 +32,7 @@ migrations only go forward.
 1. Set `package.json` (root) to the target `X.Y.Z`. For a release write `docs/releases/X.Y.Z.md` (see [`docs/releases/README.md`](releases/README.md):
    Markdown with an optional front matter `security: true|false` and `minFrom: X.Y.Z`). A beta uses that file when it exists,
    otherwise the note "Pre-release of X.Y.Z from <commit>".
-2. Merge to `main` and wait for CI (`ci.yml`) to finish with success on that commit.
+2. Merge to `main` and wait for the full run (`real-host.yml`) to finish with success on that commit (a merge repeats no test that already passed on the same commit; see `docs/contributing.md`).
 3. Push the tag: `git tag vX.Y.Z` (or `vX.Y.Z-beta.1`, `-rc.1`, `-alpha.1`), `git push origin vX.Y.Z`.
 4. The workflow `release.yml` checks the tag, builds, and then **waits for your approval** of the environment `release` (Actions, the
    run, Review deployments). Approve it. It signs the manifest with the release key, checks the signature with minisign and with
@@ -40,7 +40,7 @@ migrations only go forward.
    `SHA256SUMS`.
 
 The `check` job refuses the tag unless: it is exactly `v<release or beta version>` and agrees with `package.json`; its commit is on
-`main` and CI passed for it; the version is **greater than every published release and beta**; a release has `docs/releases/X.Y.Z.md`.
+`main` and its full run (`real-host.yml`) passed; the version is **greater than every published release and beta**; a release has `docs/releases/X.Y.Z.md`.
 The first tag is `v0.1.0-beta.1`.
 
 ## The dry run
@@ -50,7 +50,7 @@ signs and never publishes, and needs no approval. Run it once after the workflow
 
 ## Nightlies
 
-`nightly.yml` runs at 03:00 UTC (and on demand). It stops quietly when `main` has not changed since the newest nightly or when CI has not
+`nightly.yml` runs at 03:00 UTC (and on demand). It stops quietly when `main` has not changed since the newest nightly or when the full run (`real-host.yml`) has not
 passed for its head. Otherwise it builds `X.Y.(Z+1)-nightly.<time>.g<sha>`, signs it with the **nightly key** in the environment
 `nightly`, and publishes a pre-release with the commit subjects since the previous nightly as plain-text notes. Without the nightly
 secrets the job says so and publishes nothing.
