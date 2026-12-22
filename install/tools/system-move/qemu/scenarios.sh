@@ -196,6 +196,7 @@ flow_prepare_copy() {
 		else
 			g 'sudo neo-preboot prepare --tailscale off' 2>&1 | out || return 1
 		fi
+		m5_say "apt on the old host: $(g 'apt-cache policy dropbear-initramfs 2>&1 | head -n 3 | tr "\n" "|"; ls /var/lib/apt/lists | wc -l; ls /etc/apt/sources.list.d 2>&1 | tr "\n" " "')"
 		m5_say "2.2: the encrypted check"
 		mvq check --from /dev/sda --to /dev/nvme0n1 --encrypted --self-test || return 1
 		m5_say "2.3: prepare (encrypted)"
