@@ -204,6 +204,7 @@ old_unchanged() { # tag
 cmd_p1() {
 	start_log p1 >/dev/null
 	m5_say "P1: the plain move, the runbook's commands, log $LOG" | out
+	cmd_restore base >/dev/null
 	flow_prepare_copy plain || { echo "CHECK FAIL P1 prepare or copy did not complete" | out; return 1; }
 	cmd_checkpoint plain-copied >/dev/null
 	cmd_restore plain-copied >/dev/null
@@ -231,6 +232,7 @@ cmd_p1() {
 cmd_e1() {
 	start_log e1 >/dev/null
 	m5_say "E1: the encrypted move, the runbook's commands, log $LOG" | out
+	cmd_restore base >/dev/null
 	flow_prepare_copy encrypted || { echo "CHECK FAIL E1 prepare or copy did not complete" | out; return 1; }
 	# no checkpoint and no reboot here: the recovery key waits in /run/neo-move until the cut-over (G10 is the run with a reboot in between: stage enc-copied)
 	flow_cutover encrypted || { echo "CHECK FAIL E1 cutover did not complete" | out; return 1; }
@@ -313,6 +315,7 @@ cmd_stage() {
 	base)
 		cmd_secrets
 		cmd_fresh
+		gs "$GUEST/nuc-fidelity.sh" 2>&1 | out
 		cmd_checkpoint base
 		;;
 	plain-prepared)
