@@ -270,6 +270,31 @@ describe("the mounts of the chroot (I3)", () => {
 		}
 	});
 
+	test("a cut-over that was killed with the new root mounted is run again: the root is unmounted first, not mounted a second time on top (n1)", () => {
+		ready();
+		m.h.set("kill-on-grub-install", "--target");
+		expect(cut().status).not.toBe(0);
+		const root = join(m.h.root, "mnt/neo-move/root");
+		expect(readFileSync(join(m.h.state, "mounts"), "utf8")).toContain(
+			`${root}\n`,
+		);
+		rmSync(join(m.h.fx, "kill-on-grub-install"), { force: true });
+		const before = calls().length;
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stderr).toContain("still mounted from an earlier run");
+		const second = calls().slice(before);
+		const unmount = second.indexOf(`umount ${root}`);
+		const mount = second.findIndex(
+			(c) => c.startsWith("mount ") && c.endsWith(` ${root}`),
+		);
+		expect(unmount).toBeGreaterThan(-1);
+		expect(mount).toBeGreaterThan(-1);
+		expect(unmount).toBeLessThan(mount);
+		// the binds of the killed run go before the root does
+		expect(second.indexOf(`umount ${root}/proc`)).toBeLessThan(unmount);
+	});
+
 	test("a cut-over that was killed with its binds mounted is run again: they are unmounted before they are bound", () => {
 		ready();
 		m.h.set("kill-on-grub-install", "--target");

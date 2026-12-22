@@ -204,6 +204,7 @@ move_chroot_unbind() {
 #   3 the resolver and the setting are put back
 #   4 neo-preboot refresh --now: the ONE image build, with the settings of the host, the options and the hook all in place
 #   5 grub-install --no-nvram, update-grub, neo-preboot pin
+MOVE_PREBOOT_CHECK=""
 move_chroot_bootloader() { # newroot
 	local root="$1"
 	move_chroot_bind "$root"
@@ -220,8 +221,12 @@ move_chroot_bootloader() { # newroot
 	chroot "$root" grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --no-nvram ||
 		conv_die "grub-install failed in the new root (above). The old disk is unchanged."
 	chroot "$root" update-grub || conv_die "update-grub failed in the new root (above). The old disk is unchanged."
+	MOVE_PREBOOT_CHECK=""
 	if [ "$L_MODE" = encrypted ]; then
 		chroot "$root" neo-preboot pin || conv_die "neo-preboot pin found no kernel image that passed its check in the new root (above). The old disk is unchanged."
+		# while /dev, /proc and /sys are still bound: unbound, a `2>/dev/null` inside would make a regular file $root/dev/null, and a check that needs /proc would
+		# fail for a reason that has nothing to do with the image (and then fail the cut-over every time). move_boot_checks reads the answer.
+		if chroot "$root" neo-preboot check >/dev/null 2>&1; then MOVE_PREBOOT_CHECK=ok; else MOVE_PREBOOT_CHECK=failed; fi
 	fi
 	move_chroot_unbind
 }
@@ -241,7 +246,7 @@ move_boot_checks() { # newroot old_root_uuid
 	[ -f "$root/boot/efi/EFI/debian/shimx64.efi" ] || bad="$bad
   shimx64.efi is not on the new ESP"
 	if [ "$L_MODE" = encrypted ]; then
-		chroot "$root" neo-preboot check >/dev/null 2>&1 || bad="$bad
+		[ "${MOVE_PREBOOT_CHECK:-}" = ok ] || bad="$bad
   neo-preboot check fails in the new root (the image lacks a piece of the unlock environment, or carries a forbidden file)"
 	else
 		# shellcheck disable=SC2012
@@ -360,13 +365,26 @@ move_efi_bootnext_old() {
 }
 
 # ---- the encrypted cut-over (T16) ----
-# keyslot 1 again, when the recovery key of `prepare` is gone (a reboot between prepare and the cut-over empties /run)
+# Whether keyslot <n> of a LUKS2 device is in use: 0 yes, 1 no, 2 cannot tell (the dump does not run or has no key slot list).
+move_keyslot_active() { # device slot
+	local dump
+	dump="$(cryptsetup luksDump -- "$1" 2>/dev/null)" || return 2
+	case "$dump" in *"Keyslots:"*) ;; *) return 2 ;; esac
+	printf '%s\n' "$dump" | awk -v s="$2:" '/^Keyslots:/ { k = 1; next } /^[^ \t]/ { k = 0 } k && $1 == s { f = 1 } END { exit !f }'
+}
+# keyslot 1 again, when the recovery key of `prepare` is gone (a reboot between prepare and the cut-over empties /run). Slot 1 is cleared first only when it is
+# in use: a power cut between the clearing and the adding leaves it empty, and clearing an empty slot fails, so the rerun would be stuck for good.
 move_recovery_remake() { # key file
-	local hex passphrase dashed
+	local hex passphrase dashed active=0
 	hex="$(conv_recovery_key_hex)"
 	passphrase="$(conv_recovery_passphrase "$hex")"
 	[ "${#passphrase}" -eq 56 ] || conv_die "the recovery key could not be made."
-	printf '%s' "$CONV_PASSWORD" | cryptsetup luksKillSlot --key-file=- -- "$L_ROOT_PART" 1 || conv_die "keyslot 1 of $L_ROOT_PART could not be cleared."
+	move_keyslot_active "$L_ROOT_PART" 1 || active=$?
+	case "$active" in
+	0) printf '%s' "$CONV_PASSWORD" | cryptsetup luksKillSlot --key-file=- -- "$L_ROOT_PART" 1 || conv_die "keyslot 1 of $L_ROOT_PART could not be cleared." ;;
+	1) conv_note "keyslot 1 of $L_ROOT_PART is empty already (an earlier run was cut between clearing and adding it): it is filled with the new key" ;;
+	*) conv_die "the key slots of $L_ROOT_PART cannot be read (cryptsetup luksDump). Nothing was changed on the old disk." ;;
+	esac
 	conv_add_recovery_key "$L_ROOT_PART" "$passphrase" || conv_die "the new recovery key could not be added to keyslot 1 ($CONV_RECOVERY_ERROR)."
 	dashed="$(conv_recovery_dashed "$passphrase")"
 	( umask 077; printf '%s\n' "$dashed" >"$1" )
@@ -413,7 +431,7 @@ move_raw_hits() { # device token [skip_mib]
 	local dev="$1" token="$2" skip="${3:-0}" flag n rc=0
 	flag="$(move_tmp_dir)/dd-failed"
 	rm -f -- "$flag"
-	n="$({ dd "if=$dev" bs=1M "skip=$skip" status=none 2>/dev/null || : >"$flag"; } | grep -a -z -c -F -- "$token")" || rc=$?
+	n="$({ dd "if=$dev" bs=1M "skip=$skip" status=none 2>/dev/null || : >"$flag"; } | LC_ALL=C grep -a -z -c -F -- "$token")" || rc=$?
 	[ ! -e "$flag" ] || conv_die "the leak check cannot read $dev. The old disk is unchanged; the new disk must not be used."
 	case "$rc" in
 	0 | 1) ;;
@@ -428,6 +446,8 @@ move_raw_hits() { # device token [skip_mib]
 move_leak_check() { # newroot
 	local root="$1" token n part end_mib disk
 	disk="$(conv_parent_disk "$L_ROOT_PART")"
+	# the raw read below sees the disk, not the page cache: what the copy and the chroot work wrote must be on it
+	sync
 	token="$(cat "$(move_run_dir)/canary" 2>/dev/null || true)"
 	[ -n "$token" ] || conv_die "the canary of the leak check is missing from $MOVE_RUN_DIR (copy plants it). Run copy again."
 	n="$(grep -c -F -- "$token" "$root/var/lib/neo-move/canary" 2>/dev/null || true)"
@@ -448,7 +468,9 @@ move_show_recovery_key() {
 	local f key
 	f="$(mp "$MOVE_TMP")/recovery-key"
 	if [ ! -s "$f" ]; then
-		conv_note "the recovery key was shown already (it is in the new root, /etc/neo/preboot/recovery/recovery-key, root only)"
+		# the file lives in /run (RAM): it is gone after a print AND after a reboot or a power cut between the records and the print. The second case
+		# means the key was NOT shown. The copy in the new root (written before the records) is the one to read.
+		conv_warn "the recovery key is not on this screen any more. If it was shown above, you have it. If the power was cut before it was shown, it was not: it is in the new root, so after the unlock run  sudo neo-unlock recovery-kit  on the new disk to see it (also at /etc/neo/preboot/recovery/recovery-key, root only). Do not erase the old disk before you have it."
 		return 0
 	fi
 	key="$(cat "$f")"

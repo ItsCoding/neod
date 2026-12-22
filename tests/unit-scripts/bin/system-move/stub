@@ -222,6 +222,11 @@ cryptsetup)
 	luksKillSlot)
 		pw="$(cat)"
 		echo "killslot-stdin $pw" >>"$S/calls.stdin"
+		# like cryptsetup: an empty slot cannot be cleared (slot 1 is in use when a recovery key was added to the device)
+		if [ ! -f "$FX/luks-key1-$(base_of "${*: -2:1}")" ]; then
+			echo "Keyslot 1 is not active." >&2
+			exit 1
+		fi
 		rm -f "$FX/luks-key1-$(base_of "${*: -2:1}")"
 		exit "$(rc_of cryptsetup-killslot-rc)"
 		;;
@@ -255,7 +260,14 @@ cryptsetup)
 		if [ -f "$FX/cryptsetup-isluks-rc-$(base_of "$last")" ]; then exit "$(cat "$FX/cryptsetup-isluks-rc-$(base_of "$last")")"; fi
 		exit "$(rc_of cryptsetup-isluks-rc 1)"
 		;;
-	luksDump) exit "$(rc_of cryptsetup-dump-rc)" ;;
+	luksDump)
+		[ "$(rc_of cryptsetup-dump-rc)" = 0 ] || exit "$(rc_of cryptsetup-dump-rc)"
+		# the key slots as a LUKS2 dump lists them: slot 0 (the password) and, once a recovery key was added, slot 1
+		printf 'LUKS header information\nVersion:       \t2\n\nKeyslots:\n  0: luks2\n\tKey:        512 bits\n'
+		if [ -f "$FX/luks-key1-$(base_of "$last")" ]; then printf '  1: luks2\n\tKey:        512 bits\n'; fi
+		printf 'Tokens:\nDigests:\n  0: pbkdf2\n'
+		exit 0
+		;;
 	esac
 	;;
 sfdisk)
@@ -629,6 +641,10 @@ neo-preboot)
 	[ "$rc" = 0 ] || exit "$rc"
 	# what the chroot looks like at the moment apt (ensure-packages) and the image build (refresh) run: the resolver and the initramfs settings
 	case "$sub" in
+	check)
+		# whether the chroot's /proc is bound at the moment of the check (m5: the check must run before the binds are removed)
+		if grep -qx "$root/proc" "$S/mounts" 2>/dev/null; then echo bound >"$S/preboot-check.binds"; else echo unbound >"$S/preboot-check.binds"; fi
+		;;
 	ensure-packages | refresh)
 		if [ -L "$root/etc/resolv.conf" ]; then echo link >"$S/resolv-$sub.kind"; else echo file >"$S/resolv-$sub.kind"; fi
 		cat "$root/etc/resolv.conf" >"$S/resolv-$sub.txt" 2>/dev/null

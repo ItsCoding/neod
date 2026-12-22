@@ -204,6 +204,7 @@ describe("cutover, encrypted", () => {
 				[
 					"#!/bin/bash",
 					'echo "grep $*" >>"$STUB_STATE/calls.grep"',
+					'case " $* " in *" -a "*) echo "${LC_ALL:-unset}" >>"$STUB_STATE/calls.grep-lc" ;; esac',
 					'if [ -f "$STUB_STATE/fx/grep-fail" ]; then case " $* " in *" -a "*) cat >/dev/null; exit "$(cat "$STUB_STATE/fx/grep-fail")" ;; esac; fi',
 					'exec /usr/bin/grep "$@"',
 					"",
@@ -231,6 +232,29 @@ describe("cutover, encrypted", () => {
 			const g = grepCalls();
 			expect(g).toHaveLength(3);
 			for (const l of g) expect(l, l).toContain("-a -z -c -F");
+		});
+
+		test("the raw reads run in the C locale (n2: -F over binary data in a UTF-8 locale is slow and may reject invalid sequences)", () => {
+			ready();
+			const env = withGrepShim();
+			const r = m.run(["cutover"], [PW, PHRASE], env);
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			const lc = readFileSync(join(m.h.state, "calls.grep-lc"), "utf8")
+				.split("\n")
+				.filter(Boolean);
+			expect(lc).toEqual(["C", "C", "C"]);
+		});
+
+		test("the data is synced before the raw read: the disk, not the page cache, is what the check sees (n2)", () => {
+			ready();
+			const r = cut();
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			const calls = m.h.calls();
+			const pin = calls.findIndex((c) => c.startsWith("neo-preboot pin"));
+			const dd = calls.findIndex((c, i) => i > pin && c.startsWith("dd if="));
+			expect(pin).toBeGreaterThan(-1);
+			expect(dd).toBeGreaterThan(pin);
+			expect(calls.slice(pin, dd).some((c) => c.trim() === "sync")).toBe(true);
 		});
 
 		test("a canary after tens of MiB of zeros is still found", () => {
@@ -328,6 +352,72 @@ describe("cutover, encrypted", () => {
 			expect(m.record("state")).toBe("copied");
 			afterwards();
 		});
+	});
+
+	test("neo-preboot check of the new root runs while /dev, /proc and /sys are still bound (m5)", () => {
+		ready();
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(preboot().some((l) => l.endsWith(" check"))).toBe(true);
+		expect(
+			readFileSync(join(m.h.state, "preboot-check.binds"), "utf8").trim(),
+		).toBe("bound");
+	});
+
+	test("a power cut between clearing and adding keyslot 1: the rerun fills the empty slot instead of failing on it (m2)", () => {
+		ready();
+		const old = m.file(KEY_FILE).trim();
+		m.reboot();
+		m.h.set("active", "docker.service\nneo.service\n");
+		m.h.set("allow-dd", "1");
+		rmSync(join(m.h.root, KEY_FILE));
+		// the cut is at the call of luksAddKey: luksKillSlot has run, the slot is empty
+		m.h.set("kill-on-cryptsetup", "luksAddKey");
+		const first = cut();
+		expect(first.status).not.toBe(0);
+		expect(existsSync(join(m.h.fx, "luks-key1-nvme0n1p3"))).toBe(false);
+		expect(m.record("state")).toBe("copied");
+		rmSync(join(m.h.fx, "kill-on-cryptsetup"));
+		m.reboot();
+		m.h.set("active", "docker.service\nneo.service\n");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout + r.stderr).toContain("empty already");
+		const shown = readFileSync(
+			newRoot("etc/neo/preboot/recovery/recovery-key"),
+			"utf8",
+		).trim();
+		expect(shown).not.toBe(old);
+		expect(count(r.stdout, shown)).toBe(1);
+		// the slot holds the key that is shown
+		expect(
+			readFileSync(join(m.h.fx, "luks-key1-nvme0n1p3"), "utf8").trim(),
+		).toBe(shown.replaceAll("-", ""));
+	});
+
+	test("a power cut after the records and before the key was printed: the message says the key may not have been shown and where to read it (m1)", () => {
+		ready();
+		m.h.set("kill-on-efibootmgr", "-n 0");
+		const r1 = cut();
+		expect(r1.status).not.toBe(0);
+		expect(m.record("state")).toBe("superseded");
+		// the reboot empties /run: the key file is gone, and it was never printed
+		m.reboot();
+		m.h.set("active", "docker.service\nneo.service\n");
+		rmSync(join(m.h.root, KEY_FILE), { force: true });
+		m.h.set("kill-on-efibootmgr", "never-matches-this");
+		const r2 = m.run(["cutover"], []);
+		expect(r2.status, r2.stdout + r2.stderr).toBe(0);
+		expect(r2.stderr).not.toContain("shown already");
+		expect(r2.stderr).toContain("not on this screen any more");
+		expect(r2.stderr).toContain("neo-unlock recovery-kit");
+		// and it is really there
+		expect(
+			readFileSync(
+				newRoot("etc/neo/preboot/recovery/recovery-key"),
+				"utf8",
+			).trim(),
+		).toMatch(/^[0-9A-Z-]{20,}$/);
 	});
 
 	test("a reboot between prepare and cutover loses the key in RAM: keyslot 1 is made new and the new key is shown", () => {

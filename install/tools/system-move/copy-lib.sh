@@ -38,10 +38,31 @@ move_root_dev() { # the device the new root's file system is on
 	if [ "$L_MODE" = encrypted ]; then mp "/dev/mapper/$MOVE_MAPPER"; else printf '%s' "$L_ROOT_PART"; fi
 }
 
+# A run that was killed (SIGKILL, the OOM killer: no trap runs) with the new root still mounted leaves it mounted, with the chroot's binds on top. Mounting the
+# root again would stack a second mount over it: the stale binds would sit invisible below, the unmounts at the end would take the top layer only, and
+# `cryptsetup close` would fail. So what is mounted is unbound and unmounted first (and the volume, still open, is closed with the run's own at the end).
+move_clear_stale_target() {
+	local root sub n
+	root="$(move_root_mnt)"
+	mountpoint -q "$root" 2>/dev/null || return 0
+	conv_warn "the new root is still mounted from an earlier run that was killed: it is unmounted first"
+	if declare -F move_chroot_clear_stale >/dev/null; then move_chroot_clear_stale "$root"; fi
+	for sub in /boot/efi /boot ""; do
+		n=0
+		while mountpoint -q "$root$sub" 2>/dev/null; do
+			umount "$root$sub" || conv_die "$root$sub is still mounted from an earlier run and cannot be unmounted (busy?). The old disk is unchanged; unmount it or reboot, then run this again."
+			n=$((n + 1))
+			[ "$n" -lt 8 ] || conv_die "$root$sub is mounted more than seven times over: unmount it by hand or reboot."
+		done
+	done
+	if [ "$L_MODE" = encrypted ] && [ -e "$(mp "/dev/mapper/$MOVE_MAPPER")" ]; then MOVE_MAPPER_OPENED=1; fi
+}
+
 # move_mount_target: encrypted: asks the password once (CONV_PASSWORD stays in this process) and opens the volume; then root, /boot and the ESP.
 move_mount_target() {
 	local root
 	root="$(move_root_mnt)"
+	move_clear_stale_target
 	if [ "$L_MODE" = encrypted ]; then
 		if [ -z "${CONV_PASSWORD:-}" ]; then conv_ask_password "Password of the new disk's volume (the one you set in prepare): "; fi
 		if [ ! -e "$(mp "/dev/mapper/$MOVE_MAPPER")" ]; then
