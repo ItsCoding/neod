@@ -124,28 +124,47 @@ as one fixed job with a fixed script: no word of what you click is ever put into
 - **Before it starts** the panel says what it will do and write: how much memory it will test, how much it will write to the
   disk, about how many minutes it takes, how many machines are running (they slow the test down and are slowed down by it) and
   which Debian packages it would install first. Nothing is installed until you agree: `smartmontools` (disk health),
-  `memtester`, `fio` (disk speed) and `sysbench` (processor). They come from the box's Debian mirrors, once.
-- **It waits** while a backup, a restore, a move, an update or a disk job runs on that box, and says which. One check runs per
-  box at a time, at the lowest priority; if the box runs out of memory, the check is what the system stops first.
+  `memtester`, `fio` (disk speed) and `sysbench` (processor). They come from the box's Debian mirrors, once. Debian starts
+  `smartd` (a service that watches every drive and mails root) when `smartmontools` is installed; if the check brought the
+  package, it switches that service off again. A `smartmontools` that was there before is left as it was.
+- **It refuses to start** while a backup, a restore, a move, an update, a download, an image or stack job, a machine being
+  created or a disk job runs on that box, and says which; try again when it is over. The other way round too: **while a check
+  runs on the first box, heavy work does not start next to it.** A backup, a restore, a move, a deployment, a download, an image
+  pull or build, a machine creation, a disk scan, an auto-update, an update of neod, a package upgrade or the start of a machine
+  is refused with "busy: a hardware check is running on this server"; a full disk test leaves a tenth of the disk free, and
+  the memory test takes most of the free memory. What runs on a schedule (the backups, auto-update, the nightly disk scan) is
+  not refused: it waits and starts when the check is over, however long that takes. One check runs per box at a time, at the
+  lowest priority; if the box runs out of memory, the check is what the system stops first.
 - **Memory.** The size, speed and slots as the box reports them, then `memtester` on the free memory minus 2 GB or 20 %,
   whichever is more. It cannot test memory that is in use, so the result says what share of the memory was tested. For a new
   computer, also run Memtest86+ from a USB stick.
 - **Disk.** SMART health, wear, hours and temperature of every drive, then files with a pattern that depends on the position
   are written, the cache is dropped and they are read back. A block that is wrong or missing means "bad: the disk holds less
-  than it claims". The speed is measured on the same files. The files are in one folder, which is removed when the check ends,
-  when you cancel it and at the next start.
+  than it claims". The speed is measured on the same files. The files are in one folder (`/var/lib/neo-hwcheck/files`, on the
+  file system of the root folder: that is the one that is tested; other drives get SMART only), which is removed when the check
+  ends, when you cancel it, at the next start and, after a power cut or a crash, at the next boot. **That folder can be very
+  large** during a full test (all the free space but a tenth).
+  - **Good needs proof.** A disk is "good" only when the test files were written and read back right, from the disk and not
+    from memory (direct reads, or a cache that was dropped; never on ZFS or a memory file system). A test that did not run (no
+    room, no `openssl`), was cancelled, wrote nothing, stopped early, or whose read back may have come from the cache is not
+    good: the result is "unknown" (or a warning when it stopped early) and says why. The same holds for the whole check: a part
+    that is unknown, or that was asked for and has no result, makes the check unknown, never good.
   - **Quick** writes up to 10 GB. It says only that *the part that was tested* is fine. A file system decides where its files
     lie, so a quick test cannot reach every part of a disk in use, and it cannot say that the whole disk holds what it claims.
   - **Full** writes all the free space except 10 % (at least 20 GB). Only this one can say whether the disk holds what it
-    claims, and only for the free space: space that files already take is not touched. It stops in time, before the disk is
-    full, and says that it stopped early.
+    claims, and only for the free space: space that files already take is not touched, and only when it ran to its end. It
+    stops in time, before the disk is full; one that stopped early is a warning and does not say that the disk holds what it
+    claims. There is no time limit: a 4 TB disk takes about nine hours, and Cancel ends it.
 - **Processor.** One thread and all threads with `sysbench`, then 60 seconds of load while the clock and the temperature are
   read every second. A clock that drops under load is a warning ("throttling"). A virtual machine has no sensors; the result
   says so.
 - **Network.** 10 seconds in each direction between the first box and the box, only when there are two. It is measured through
   the ssh connection of the panel and is labelled so; it can be lower than the network itself could carry.
-- **If the panel restarts** the check goes on in its job and is picked up again. If the box restarts, the check ends as
-  "interrupted".
+- **Cancel** stops the check and removes the test files. While the packages are being installed it waits until `apt` and
+  `dpkg` are done (stopping them in the middle would break the box's package system), then stops.
+- **If the panel restarts** the check goes on in its job and is picked up again. A check whose start the panel could not
+  confirm (the call timed out, but the box did start it) is found again and followed, and can be cancelled. If the box restarts,
+  the check ends as "interrupted"; the test files a power cut left are removed at the next boot.
 - **Results** are kept (the newest 50 per box) so a box can be compared with itself later and with the other box.
 
 The screens for all this come in a later milestone; the calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
