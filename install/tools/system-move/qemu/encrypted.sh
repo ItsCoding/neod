@@ -99,3 +99,32 @@ cmd_e6() {
 	g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs login "an owner password for the dry runs" >/dev/null 2>&1; sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query statelock.status' 2>&1 | out
 	g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query attention.list' 2>&1 | head -c 1500 | out
 }
+
+# ---- E8 and E9: a kernel package install; the next boot unlocks ----
+# kernel_scenario e8|e9: restore the finished encrypted host, unlock it, install the kernel package again (E8 happy, E9 with the ssh keys gone), reboot with
+# systemctl (not the panel's button: E9's button refuses), expect the lock page and an unlock that works.
+kernel_scenario() { # e8|e9
+	local mode="$1" item rec
+	item="$(printf '%s' "$mode" | tr a-z A-Z)"
+	start_log "$mode" >/dev/null
+	need_enc enc-finished || cmd_e1
+	cmd_restore enc-finished page
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	gcheck "$GUEST/kernel-update.sh" "$item" "$mode" || true
+	g 'sudo systemctl reboot' >/dev/null 2>&1 || true
+	if wait_page 1800; then
+		c_pass "$item" "after the kernel install the next boot reaches the unlock environment (the lock page answers)"
+	else
+		c_fail "$item" "the next boot never showed the lock page"
+		return 1
+	fi
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	rec="$(opened_record)"
+	printf '%s' "$rec" | grep -q '"source"' && c_pass "$item" "and the unlock works: $rec" || c_fail "$item" "no opened record after the unlock: $rec"
+	[ "$mode" != e9 ] || gcheck "$GUEST/e9-restore.sh" E9 || true
+	stop_vms
+}
+cmd_e8() { kernel_scenario e8; }
+cmd_e9() { kernel_scenario e9; }
