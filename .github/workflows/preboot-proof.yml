@@ -31,9 +31,9 @@ on:
 
 permissions: {}
 
-# One run per commit and never cancelled by a later push: a run takes hours, and the artifacts of a cancelled run are not uploaded.
+# Every run has its own group (so a manual run of one scenario does not wait for the push run of the same commit) and none is cancelled by a later push: a run takes hours, and the artifacts of a cancelled run are not uploaded.
 concurrency:
-  group: preboot-proof-${{ github.sha }}
+  group: preboot-proof-${{ github.sha }}-${{ github.run_id }}
   cancel-in-progress: false
 
 env:
