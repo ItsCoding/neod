@@ -135,6 +135,11 @@ cmd_status() {
 	conv_note "old disk: $(move_record_get "$rec" source.path || true) serial $(move_record_get "$rec" source.serial || true)"
 	conv_note "new disk: $(move_record_get "$rec" target.path || true) serial $(move_record_get "$rec" target.serial || true)"
 	next="$(move_status_next "$role" "$state")"
+	# the cut-over writes the marker before the record: a cut between the two leaves this root held back while the record still says copied
+	if [ "$role/$state" = source/copied ] && [ -e "$(mp "$MOVE_SUPERSEDED")" ]; then
+		conv_warn "this root was already held back (the marker $MOVE_SUPERSEDED exists) but the cut-over was cut before its record was written"
+		next="move.sh cutover again (this root was held back, so its services do not start; the cut-over copies the last changes and writes the records)"
+	fi
 	conv_say "next: $next"
 	# the disk that / is on must be the one the record says this system is on
 	local disk want

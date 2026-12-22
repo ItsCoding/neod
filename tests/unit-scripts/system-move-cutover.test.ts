@@ -301,6 +301,16 @@ describe("cutover, a power cut at each step, then cutover again", () => {
 		again();
 	});
 
+	test("a cut between the marker and the record: status sees the marker and says to run cutover again (m9)", () => {
+		ready();
+		// the old root was held back (the marker is written first), the record still says copied
+		m.put("etc/neo/system-move-superseded", "held back\n");
+		const st = m.run(["status"]);
+		expect(st.stdout).toContain("held back");
+		expect(st.stdout).toContain("move.sh cutover again");
+		expect(st.stdout).not.toContain("move.sh boot-new");
+	});
+
 	test("after step 6 a cut leaves 'boot-new' as the next step", () => {
 		ready();
 		expect(cut().status).toBe(0);
