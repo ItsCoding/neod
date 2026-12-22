@@ -8,6 +8,7 @@ import {
 	hardDiskVolumes,
 	sourceVolume,
 } from "./image-guard.js";
+import { settledLimited } from "./limit.js";
 import type { Virsh } from "./virsh.js";
 import { type El, parseXml } from "./xml/edit.js";
 
@@ -109,14 +110,53 @@ export interface Holdings {
 	qcow2: Set<string>;
 	/** Volumes a machine that is not stopped holds: its guest may be writing them right now. */
 	live: Set<string>;
+	/**
+	 * Machines that could not be read just now (a definition or the head of a chain would not come): what they hold is unknown, so
+	 * nothing above says anything about them. The machine's name and a short reason. `assertReadable` is how a caller decides.
+	 */
+	unreadable: Map<string, string>;
+}
+
+/** How many machines `holdingsOf` reads at once: each is several `virsh` children and the head of every qcow2 disk. */
+export const HOLDINGS_CONCURRENCY = 4;
+
+/**
+ * Refuses (UNAVAILABLE) when what a machine holds is not known and the operation could matter for it. With `machine` only that
+ * machine counts: an operation that names a machine opens that machine's own disks, which are known when it can be read, and a
+ * machine that cannot be read is not in its way. Without `machine` the operation names a volume or defines a machine, and the
+ * unknown machine may hold that very volume (a base below a disk it cannot show), so any unreadable machine refuses it.
+ */
+export function assertReadable(
+	h: Pick<Holdings, "unreadable">,
+	scope?: { machine: string },
+): void {
+	const hit = scope
+		? h.unreadable.has(scope.machine)
+			? ([scope.machine, h.unreadable.get(scope.machine)] as const)
+			: undefined
+		: [...h.unreadable.entries()][0];
+	if (!hit) return;
+	throw new NeoError(
+		"UNAVAILABLE",
+		`The machine ${hit[0]} cannot be read just now (${hit[1]}), so it is not known what it holds. Try again in a moment; if it stays so, remove that machine`,
+	);
 }
 
 const notFound = (error: unknown): boolean =>
 	error instanceof NeoError && error.code === "NOT_FOUND";
 
-/** What every machine of the box holds, from every definition libvirt keeps (stopped machines included). */
+/** A short reason for the owner: the words of a `NeoError`, never the text of a driver. */
+const reasonOf = (error: unknown): string =>
+	error instanceof NeoError ? error.message.slice(0, 120) : "it did not answer";
+
+/**
+ * What every machine of the box holds, from every definition libvirt keeps (stopped machines included). Machines are read a few at a
+ * time (`HOLDINGS_CONCURRENCY`), and one that cannot be read is listed in `unreadable` instead of failing the answer for all: the
+ * callers refuse what it can matter for (`assertReadable`). A half-read machine adds nothing to the maps.
+ */
 export async function holdingsOf(
 	vm: Pick<VmDriver, "list" | "readVolume"> & VmKeptDefinitions,
+	opts: { concurrency?: number } = {},
 ): Promise<Holdings> {
 	const h: Holdings = {
 		vms: new Map(),
@@ -124,6 +164,7 @@ export async function holdingsOf(
 		raw: new Set(),
 		qcow2: new Set(),
 		live: new Set(),
+		unreadable: new Map(),
 	};
 	const add = (map: Map<string, Set<string>>, volume: string, by: string) => {
 		const set = map.get(volume) ?? new Set<string>();
@@ -131,27 +172,54 @@ export async function holdingsOf(
 		map.set(volume, set);
 	};
 	const machines: Machine[] = await vm.list();
-	const defs = await Promise.all(
-		machines.map((m) =>
-			vm.definitions(m.name).catch((error: unknown) => {
-				// gone since the list was made
-				if (notFound(error)) return [] as KeptDefinition[];
-				throw error;
-			}),
-		),
+	// one walk per disk, shared by the machines that name it
+	const chains = new Map<string, Promise<ChainLink[]>>();
+	const chainFor = (volume: string, format: DiskUse["format"]) => {
+		const key = `${volume}/${format}`;
+		let links = chains.get(key);
+		if (!links) {
+			links = chainOf(vm, volume, format);
+			chains.set(key, links);
+		}
+		return links;
+	};
+	const read = async (machine: Machine) => {
+		let defs: KeptDefinition[];
+		try {
+			defs = await vm.definitions(machine.name);
+		} catch (error) {
+			// gone since the list was made
+			if (notFound(error)) return null;
+			throw error;
+		}
+		const files = machineFiles(defs);
+		const disks = await Promise.all(
+			files.disks.map(async ({ volume, format }) => ({
+				volume,
+				format,
+				links: await chainFor(volume, format),
+			})),
+		);
+		return { files, disks };
+	};
+	const answers = await settledLimited(
+		machines,
+		opts.concurrency ?? HOLDINGS_CONCURRENCY,
+		read,
 	);
-	const chains = new Map<string, ChainLink[]>();
 	for (const [i, machine] of machines.entries()) {
+		const answer = answers[i] as PromiseSettledResult<
+			Awaited<ReturnType<typeof read>>
+		>;
+		if (answer.status === "rejected") {
+			h.unreadable.set(machine.name, reasonOf(answer.reason));
+			continue;
+		}
+		if (!answer.value) continue;
 		const live = machine.state !== "stopped";
-		const files = machineFiles(defs[i] ?? []);
-		for (const { volume, format } of files.disks) {
+		const { files, disks } = answer.value;
+		for (const { volume, format, links } of disks) {
 			if (format !== "qcow2") h.raw.add(volume);
-			const key = `${volume}/${format}`;
-			let links = chains.get(key);
-			if (!links) {
-				links = await chainOf(vm, volume, format);
-				chains.set(key, links);
-			}
 			for (const link of links) {
 				add(h.vms, link.name, machine.name);
 				if (link.qcow2) h.qcow2.add(link.name);
@@ -169,6 +237,8 @@ export async function holdingsOf(
 
 /** The machines that hold a volume, by the holdings (`VmDriver.volumeHolders`). */
 export function holdersIn(h: Holdings, pool: string, volume: string): string[] {
+	// who holds a volume is a question about every machine: one that cannot be read may hold it
+	assertReadable(h);
 	const set =
 		pool === "neo-vms"
 			? h.vms.get(volume)

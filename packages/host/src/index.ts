@@ -97,6 +97,8 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export {
+	assertReadable,
+	HOLDINGS_CONCURRENCY,
 	type Holdings,
 	holdersIn,
 	holdingsOf,

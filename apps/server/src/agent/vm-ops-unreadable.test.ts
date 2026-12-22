@@ -1,0 +1,185 @@
+import { PassThrough, Readable } from "node:stream";
+import {
+	createMockVm,
+	type DomainSpec,
+	LineReader,
+	qcow2Header,
+} from "@neo/host";
+import { AGENT_MAX_LINE_BYTES, type AgentHello, NeoError } from "@neo/shared";
+import { describe, expect, test } from "vitest";
+import { createAgentOps } from "./ops.js";
+import type { AgentVm } from "./safe-write.js";
+import { runAgentSession } from "./session.js";
+
+// m-L: a machine whose definitions or chain cannot be read must refuse what it can matter for, and nothing else. An operation that
+// names another machine opens that machine's own disks; an operation on a volume, or a define, may meet what the unknown machine holds.
+
+const hello: AgentHello = {
+	v: 1,
+	release: "1.0.0-test",
+	machineId: "0123456789abcdef0123456789abcdef",
+	role: "worker",
+};
+const info = async () => ({
+	hostName: "box-2",
+	os: "Debian",
+	kernel: "6",
+	uptimeSeconds: 1,
+	threads: 1,
+	memoryBytes: 1,
+	diskFreeBytes: 1,
+	mac: null,
+	address: null,
+});
+
+/** One request on a control session. */
+async function ask(vm: AgentVm, op: string, args: unknown) {
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const reader = new LineReader(output, AGENT_MAX_LINE_BYTES * 8);
+	const done = runAgentSession({
+		input,
+		output,
+		hello,
+		ops: createAgentOps({ info, now: () => 1, vm }),
+		openTimeoutMs: 2000,
+		log: () => {},
+	});
+	void done.then(() => output.end());
+	const next = async (): Promise<Record<string, unknown>> => {
+		const line = await reader.readLine();
+		if (line === null) throw new Error("the session ended");
+		return JSON.parse(line) as Record<string, unknown>;
+	};
+	await next();
+	input.write(`${JSON.stringify({ kind: "control" })}\n`);
+	input.write(`${JSON.stringify({ id: 1, op, args })}\n`);
+	let line = await next();
+	while ("event" in line) line = await next();
+	input.end();
+	return line;
+}
+
+const spec = (name: string, uuid: string, mac: string): DomainSpec => ({
+	name,
+	uuid,
+	title: null,
+	arch: "x86_64",
+	accel: "kvm",
+	preset: "linux",
+	vcpus: 2,
+	memoryMiB: 2048,
+	maxMemoryMiB: 2048,
+	firmware: { kind: "bios" },
+	tpm: false,
+	disks: [
+		{
+			target: "vda",
+			bus: "virtio",
+			pool: "neo-vms",
+			volume: `${name}-disk0.qcow2`,
+			format: "qcow2",
+		},
+	],
+	cdroms: [],
+	nics: [{ mac, model: "virtio", source: { kind: "bridge", bridge: "br0" } }],
+	keymap: "en-us",
+	video: "virtio",
+	bootOrder: ["disk"],
+	clipboard: true,
+	createdAt: 1793000000000,
+});
+
+/** Two stopped machines, `fine` and `broken`; `broken` cannot be read when `breakIt` is set. */
+async function twoMachines(breakIt: boolean) {
+	const base = createMockVm({});
+	for (const name of ["fine", "broken"]) {
+		const head = qcow2Header({});
+		await base.createVolume("neo-vms", `${name}-disk0.qcow2`, 1 << 20, "qcow2");
+		await base.writeVolume(
+			"neo-vms",
+			`${name}-disk0.qcow2`,
+			head.length,
+			Readable.from([head]),
+		);
+	}
+	await base.define(
+		spec("fine", "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a71", "52:54:00:12:34:01"),
+	);
+	await base.define(
+		spec("broken", "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a72", "52:54:00:12:34:02"),
+	);
+	const vm = {
+		...base,
+		definitions: async (name: string) => {
+			if (breakIt && name === "broken")
+				throw new NeoError("UNAVAILABLE", "libvirt is busy");
+			return await base.definitions(name);
+		},
+	} as unknown as AgentVm;
+	return { vm, base };
+}
+
+const code = (reply: Record<string, unknown>): string | undefined =>
+	(reply.error as { code?: string } | undefined)?.code;
+
+describe("a machine that cannot be read refuses only what it can matter for (m-L)", () => {
+	test("control: with every machine readable the same calls go through", async () => {
+		const { vm } = await twoMachines(false);
+		expect(
+			(await ask(vm, "vm.power", { name: "fine", action: "start" })).ok,
+		).toBe(true);
+		expect(
+			(
+				await ask(vm, "vm.volume.create", {
+					pool: "neo-vms",
+					name: "fresh.qcow2",
+					capacityBytes: 1 << 20,
+					format: "qcow2",
+				})
+			).ok,
+		).toBe(true);
+	});
+
+	test("an operation on another machine goes through", async () => {
+		const { vm, base } = await twoMachines(true);
+		const started = await ask(vm, "vm.power", {
+			name: "fine",
+			action: "start",
+		});
+		expect(started.ok, JSON.stringify(started)).toBe(true);
+		expect((await base.get("fine"))?.state).toBe("running");
+		// the unreadable machine itself is refused, not guessed at
+		const own = await ask(vm, "vm.power", { name: "broken", action: "start" });
+		expect(own.ok).toBe(false);
+		expect(code(own)).toBe("UNAVAILABLE");
+	});
+
+	test("an operation on a volume, a define and a question who holds a volume are refused, naming the machine", async () => {
+		const { vm, base } = await twoMachines(true);
+		const refused = [
+			await ask(vm, "vm.volume.create", {
+				pool: "neo-vms",
+				name: "fresh.qcow2",
+				capacityBytes: 1 << 20,
+				format: "qcow2",
+			}),
+			await ask(vm, "vm.volume.delete", {
+				pool: "neo-vms",
+				name: "fine-disk0.qcow2",
+			}),
+			await ask(vm, "vm.volume.holders", {
+				pool: "neo-vms",
+				name: "fine-disk0.qcow2",
+			}),
+		];
+		for (const reply of refused) {
+			expect(reply.ok, JSON.stringify(reply)).toBe(false);
+			expect(code(reply)).toBe("UNAVAILABLE");
+			expect(JSON.stringify(reply)).toContain("broken");
+		}
+		const names = (await base.volumes("neo-vms")).map((v) => v.name);
+		expect(names).not.toContain("fresh.qcow2");
+		expect(names).toContain("fine-disk0.qcow2");
+	});
+});

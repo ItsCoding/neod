@@ -4,6 +4,7 @@ import { NeoError } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import type { HostExec, KeptDefinition } from "../ports.js";
 import {
+	assertReadable,
 	holdersIn,
 	holdingsOf,
 	machineFiles,
@@ -233,7 +234,7 @@ describe("holdingsOf: what the machines of a box hold", () => {
 		expect(holdersIn(h, "neo-vms", "free.qcow2")).toEqual([]);
 	});
 
-	test("a chain that cannot be read for now fails closed; a broken one ends where it breaks (m-A)", async () => {
+	test("a chain that cannot be read for now makes that machine unreadable and no other; a broken one ends where it breaks (m-A, m-L)", async () => {
 		// libvirt busy while the head of m-disk0.qcow2 is read: its base would be missing from the holdings
 		const busy = {
 			...vm,
@@ -243,9 +244,19 @@ describe("holdingsOf: what the machines of a box hold", () => {
 				return vm.readVolume(pool, name);
 			},
 		};
-		await expect(holdingsOf(busy as never)).rejects.toMatchObject({
-			code: "UNAVAILABLE",
-		});
+		const unsure = await holdingsOf(busy as never);
+		expect([...unsure.unreadable.keys()]).toEqual(["m"]);
+		// what is known of the machine that can be read is still known
+		expect(
+			holdersIn({ ...unsure, unreadable: new Map() }, "neo-vms", "n.qcow2"),
+		).toEqual(["n"]);
+		// a question about a volume is a question about every machine; one about the readable machine alone is not
+		expect(() => holdersIn(unsure, "neo-vms", "n.qcow2")).toThrow(/machine m /);
+		expect(() => assertReadable(unsure, { machine: "n" })).not.toThrow();
+		expect(() => assertReadable(unsure, { machine: "m" })).toThrow(
+			expect.objectContaining({ code: "UNAVAILABLE" }),
+		);
+		expect(() => assertReadable(unsure)).toThrow(/machine m /);
 		// a base that is not there: the walk ends, what it reached is held
 		const { "m-base.qcow2": _gone, ...rest } = heads;
 		const broken = {
@@ -259,6 +270,46 @@ describe("holdingsOf: what the machines of a box hold", () => {
 		const h = await holdingsOf(broken as never);
 		expect(holdersIn(h, "neo-vms", "m-disk0.qcow2")).toEqual(["m"]);
 		expect(holdersIn(h, "neo-vms", "m-base.qcow2")).toEqual(["m"]);
+	});
+
+	test("machines are read a few at a time, and a base shared by two machines is walked once (m-E)", async () => {
+		let running = 0;
+		let most = 0;
+		let heads = 0;
+		const many = Array.from({ length: 12 }, (_, i) =>
+			machine(`x${i}`, "stopped"),
+		);
+		const slow = {
+			list: async () => many,
+			definitions: async (name: string) => {
+				running += 1;
+				most = Math.max(most, running);
+				await new Promise((r) => setTimeout(r, 5));
+				running -= 1;
+				// every machine sits on the same overlay
+				return [
+					{
+						kind: "persistent" as const,
+						xml: domain(disk(`${VMS}/shared.qcow2`)),
+					},
+					{
+						kind: "live" as const,
+						xml: domain(disk(`${VMS}/${name}.raw`, "raw")),
+					},
+				];
+			},
+			readVolume: async (pool: string, name: string) => {
+				heads += 1;
+				return vm.readVolume(pool, name === "shared.qcow2" ? "n.qcow2" : name);
+			},
+		};
+		const h = await holdingsOf(slow as never);
+		expect(most).toBeLessThanOrEqual(4);
+		expect(most).toBeGreaterThan(1);
+		expect(heads).toBe(1);
+		expect(holdersIn(h, "neo-vms", "shared.qcow2")).toHaveLength(12);
+		await holdingsOf(slow as never, { concurrency: 2 });
+		expect(most).toBeLessThanOrEqual(4);
 	});
 
 	test("a machine that is gone between the list and its definitions holds nothing", async () => {

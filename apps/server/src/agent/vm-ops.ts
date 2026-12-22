@@ -7,6 +7,7 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
 	assertDefinitionDisksSelfContained,
+	assertReadable,
 	assertVolumeSelfContained,
 	auditAgentDomain,
 	type DiskUse,
@@ -118,11 +119,17 @@ async function withDisks<T>(
 	locks: VolumeLocks,
 	disks: readonly DiskUse[],
 	work: (claim: VolumeClaim) => Promise<T>,
+	/**
+	 * The machine the operation is about (it opens that machine's own disks): only a machine that cannot be read refuses it. A define
+	 * names no existing machine and may use a volume that any machine holds, so there any unreadable machine refuses (`assertReadable`).
+	 */
+	scope?: { machine: string },
 ): Promise<T> {
 	return await locks.hold(
 		disks.map((d) => volumeKey("neo-vms", d.volume)),
 		async (more) => {
 			const uses = await holdingsOf(vm);
+			assertReadable(uses, scope);
 			const raw = new Set(uses.raw);
 			for (const d of disks) if (d.format !== "qcow2") raw.add(d.volume);
 			const opened = await assertDefinitionDisksSelfContained(vm, disks, {
@@ -265,6 +272,7 @@ export function createVmHandlers(
 			locks,
 			machineFiles(await vm.definitions(name)).disks,
 			work,
+			{ machine: name },
 		);
 	};
 	/**
@@ -285,6 +293,7 @@ export function createVmHandlers(
 			// outside the machines' pool nothing is qcow2 (`qcow2Here`), so nothing there is opened by its header
 			qcow2Here(pool, format);
 			const uses = pool === "neo-vms" ? await holdingsOf(vm) : null;
+			if (uses) assertReadable(uses);
 			if (uses?.live.has(name)) throw new NeoError("CONFLICT", LIVE_TEXT);
 			await assertVolumeSelfContained(vm, pool, name, format, {
 				rawDisks: uses?.raw,
