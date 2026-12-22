@@ -22,6 +22,8 @@ export const Leftover = z.strictObject({
 	pool: z.string().max(100).default(""),
 	name: z.string().min(1).max(250),
 	uuid: z.string().max(64).optional(),
+	/** What the machine looked like when the job made it (a hash of its definition): a machine that differs now has been changed since. */
+	stamp: z.string().max(100).optional(),
 });
 export type Leftover = z.infer<typeof Leftover>;
 
@@ -73,6 +75,20 @@ export function noteLeftover(dir: string, item: Leftover): void {
 	const items = readLeftovers(dir);
 	if (items.some((i) => sameLeftover(i, item))) return;
 	save(dir, [...items, Leftover.parse(item)]);
+}
+
+/** Records the stamp of a machine the job has written down (nothing when it is not on the list). */
+export function stampLeftover(
+	dir: string,
+	item: Pick<Leftover, "box" | "kind" | "pool" | "name">,
+	stamp: string,
+): void {
+	const items = readLeftovers(dir);
+	const at = items.findIndex((i) => sameLeftover(i, item));
+	const found = items[at];
+	if (!found) return;
+	items[at] = { ...found, stamp };
+	save(dir, items);
 }
 
 /** Strikes a thing out: it was removed, or it was never the job's. */

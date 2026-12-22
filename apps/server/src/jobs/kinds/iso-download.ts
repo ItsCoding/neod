@@ -83,6 +83,8 @@ export function createIsoDownloadJob(
 				created = true;
 				await vm.uploadVolume("neo-iso", name, file);
 				ctx.step(1, "done");
+				// finished: nothing of it is left over, whatever happens to the process now
+				left.clear(volume);
 				return { name, sizeBytes: got.bytes, sha256: got.sha256 };
 			} catch (error) {
 				if (created) {

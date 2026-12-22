@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,4 +167,62 @@ describe("a connection that breaks while a job makes a machine on box 2", () => 
 		).toBe(false);
 		expect(readLeftovers(dir)).toEqual([]);
 	}, 20_000);
+});
+
+describe("what a job writes down for the server", () => {
+	test("a job that did all its work leaves nothing written down, whatever happens to its process afterwards", async () => {
+		const job = createMachineCreateJob({
+			stagingDir: dir,
+			stepDelayMs: () => 0,
+			undoWait: { maxMs: 0, pollMs: 1, sleep: async () => {} },
+		});
+		await job.run({ ...ctxOf(), params: params() } as never);
+		expect(await host.box.vm.get("cut-off")).not.toBeNull();
+		// a kill before the status was written would end the job as interrupted: there is nothing for the server to take over
+		expect(readLeftovers(dir)).toEqual([]);
+	});
+
+	test("a machine that stays on the box is written down with a picture of its definition", async () => {
+		const power = host.box.vm.power.bind(host.box.vm);
+		host.box.vm.power = async (name, action) => {
+			if (action === "start") {
+				host.box.setAway(true);
+				throw new NeoError("UNAVAILABLE", "The connection ended");
+			}
+			await power(name, action);
+		};
+		const job = createMachineCreateJob({
+			stagingDir: dir,
+			stepDelayMs: () => 0,
+			undoWait: { maxMs: 0, pollMs: 1, sleep: async () => {} },
+		});
+		await expect(
+			job.run({
+				...ctxOf(),
+				params: { ...params(), startAfter: true },
+			} as never),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		const machine = readLeftovers(dir).find((i) => i.kind === "machine");
+		expect(machine?.uuid).toBe(UUID);
+		expect(machine?.stamp).toBe(
+			createHash("sha256")
+				.update(await host.box.vm.dumpXml("cut-off"))
+				.digest("hex"),
+		);
+	});
+
+	test("an ISO upload that is done leaves nothing written down", async () => {
+		const file = join(dir, `${"a".repeat(32)}.part`);
+		writeFileSync(file, "iso bytes");
+		await isoUploadJob.run({
+			...ctxOf(),
+			params: {
+				name: "ok.iso",
+				file,
+				uploadId: "a".repeat(32),
+				box: host.box.id,
+			},
+		} as never);
+		expect(readLeftovers(dir)).toEqual([]);
+	});
 });

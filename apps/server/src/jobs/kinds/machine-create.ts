@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
@@ -402,6 +403,20 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					ctx.progress(null, "Copying the boot entries");
 					await vm.materializeNvram(p.name);
 				}
+				// What the machine looks like as the job leaves it. The server removes it later (if the job breaks and nothing else does) only
+				// while it still looks like this; one that was changed is somebody's.
+				if (boxesOf(p).length > 0) {
+					try {
+						left.stamp(
+							{ kind: "machine", name: p.name },
+							createHash("sha256")
+								.update(await vm.dumpXml(p.name))
+								.digest("hex"),
+						);
+					} catch {
+						// no stamp: the machine is kept, not removed, if the job breaks later
+					}
+				}
 				ctx.step(1, "done");
 				check();
 				await pause();
@@ -416,6 +431,11 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					check();
 					await pause();
 				}
+				// All the work is done: nothing of this is left over, whatever happens to the process now (a kill before the status is written
+				// must not make the finished machine look like a failed create).
+				left.clear({ kind: "machine", name: p.name });
+				for (const made of created)
+					left.clear({ kind: "volume", pool: "neo-vms", name: made });
 				return { name: p.name, uuid: p.uuid };
 			} catch (error) {
 				if (!(error instanceof Cancelled)) ctx.step(step, "failed");

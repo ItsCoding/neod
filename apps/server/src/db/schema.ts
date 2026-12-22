@@ -2286,6 +2286,12 @@ export const boxLeftover = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		attempts: integer("attempts").notNull().default(0),
 		lastError: text("last_error"),
+		/** What the job's machine looked like when it was made (a hash of the definition); null when the job never saw it. */
+		stamp: text("stamp"),
+		/** When the job ended (epoch ms): a volume written after this is not the job's. */
+		endedAt: integer("ended_at"),
+		/** Why the server keeps this thing instead of removing it (null while it may still remove it). */
+		held: text("held"),
 	},
 	(t) => [
 		uniqueIndex("box_leftover_thing").on(t.boxId, t.kind, t.pool, t.name),

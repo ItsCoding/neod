@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migration 0083: what a job left on another box.
+// Migrations 0083 and 0084: what a job left on another box, and what is known of it.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = () =>
 	JSON.parse(
@@ -34,6 +34,15 @@ describe("migration 0083_box_leftovers", () => {
 		expect(entries[at]?.idx).toBe(at);
 	});
 
+	test("0084 follows 0083 in the journal with a later `when`", () => {
+		const { entries } = journal();
+		const at = entries.findIndex((e) => e.tag === "0084_box_leftover_care");
+		expect(at).toBeGreaterThan(0);
+		expect(entries[at - 1]?.tag).toBe("0083_box_leftovers");
+		expect(entries[at]?.when).toBeGreaterThan(entries[at - 1]?.when ?? 0);
+		expect(entries[at]?.idx).toBe(at);
+	});
+
 	test("adds the table, empty, and running twice is fine", () => {
 		const db = fresh();
 		runMigrations(db);
@@ -54,6 +63,10 @@ describe("migration 0083_box_leftovers", () => {
 			"created_at",
 			"attempts",
 			"last_error",
+			// 0084
+			"stamp",
+			"ended_at",
+			"held",
 		]);
 		expect(
 			db.$client.prepare("select count(*) from box_leftover").pluck().get(),

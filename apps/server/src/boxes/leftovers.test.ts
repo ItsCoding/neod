@@ -1,6 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { addMachine, startTestHost, type TestHost } from "../agent/test-rig.js";
 import { runMigrations } from "../db/migrate.js";
@@ -24,23 +26,30 @@ let host: TestHost;
 let root: string;
 let active: string[];
 let states: Record<string, string>;
+let ended: Record<string, number>;
 let logged: string[];
 let leftovers: BoxLeftovers;
+/** Added to the clock of the service (a test that lets two weeks pass). */
+let skew = 0;
 
 const jobs = () => ({
 	activeIds: () => active,
 	dirOf: (id: string) => join(root, id),
-	get: (id: string) => (states[id] ? { state: states[id] } : null),
+	get: (id: string) =>
+		states[id]
+			? { state: states[id] ?? "", updatedAt: ended[id] ?? Date.now() }
+			: null,
 });
 
 function make(): BoxLeftovers {
 	return new BoxLeftovers({
 		db,
-		clock: Date.now,
+		clock: () => Date.now() + skew,
 		vm: host.composite,
 		jobsRoot: root,
 		jobs: jobs(),
 		boxExists: () => true,
+		boxName: () => "box 2",
 		log: (m) => logged.push(m),
 		intervalMs: 3_600_000,
 	});
@@ -53,6 +62,8 @@ beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), "neo-leftovers-"));
 	active = [];
 	states = {};
+	ended = {};
+	skew = 0;
 	logged = [];
 	leftovers = make();
 });
@@ -73,6 +84,11 @@ const note = (id: string, item: Omit<Leftover, "box">) =>
 	noteLeftover(jobDir(id), { box: host.box.id, ...item });
 const volumeNames = async () =>
 	(await host.box.vm.volumes("neo-vms")).map((v) => v.name);
+/** What the job writes down of a machine it made (see `Leftover.stamp`). */
+const stampOf = async (name: string) =>
+	createHash("sha256")
+		.update(await host.box.vm.dumpXml(name))
+		.digest("hex");
 async function online(): Promise<void> {
 	for (let i = 0; i < 200 && host.box.connection.state.link !== "online"; i++)
 		await sleep(10);
@@ -90,6 +106,7 @@ describe("what a finished job left on box 2 is removed when the box answers", ()
 			pool: "",
 			name: "orphan",
 			uuid: orphan?.id,
+			stamp: await stampOf("orphan"),
 		});
 		states[JOB] = "failed";
 
@@ -230,5 +247,207 @@ describe("it never removes what belongs to somebody else", () => {
 		leftovers.collect(JOB);
 		await leftovers.sweep();
 		expect(leftovers.pending()).toEqual([]);
+	});
+});
+
+// When in doubt the thing is kept, and the owner is told (log, attention list).
+describe("what may be the owner's is kept and said", () => {
+	const machineRow = async (
+		name: string,
+		extra: Partial<Omit<Leftover, "box">> = {},
+	) => {
+		await addMachine(host.box.vm, name);
+		const found = await host.box.vm.get(name);
+		note(JOB, {
+			kind: "machine",
+			pool: "",
+			name,
+			uuid: found?.id,
+			stamp: await stampOf(name),
+			...extra,
+		});
+		states[JOB] = "failed";
+	};
+	const existsMachine = async (name: string) =>
+		(await host.box.vm.get(name)) !== null;
+
+	test("a machine that is as the job left it, stopped, whose disk was not written since, is removed", async () => {
+		await machineRow("pristine");
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("pristine")).toBe(false);
+		expect(leftovers.attention()).toEqual([]);
+	});
+
+	test("a machine row without a UUID is dropped and the machine is not touched", async () => {
+		await machineRow("no-uuid", { uuid: undefined });
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("no-uuid")).toBe(true);
+		expect(leftovers.pending()).toEqual([]);
+	});
+
+	test("a machine without the job's picture of it is kept and shown", async () => {
+		await machineRow("no-stamp", { stamp: undefined });
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("no-stamp")).toBe(true);
+		expect(leftovers.pending()).toHaveLength(1);
+		const items = leftovers.attention();
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			level: "warn",
+			href: "/settings/boxes",
+		});
+		expect(items[0]?.title).toContain("no-stamp");
+		expect(items[0]?.title).toContain("box 2");
+	});
+
+	test("a machine that was changed after the failed create is kept, whatever the sweeps say afterwards", async () => {
+		await machineRow("edited");
+		await host.box.vm.setTitle("edited", "the owner's own machine");
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		await leftovers.sweep();
+		expect(await existsMachine("edited")).toBe(true);
+		expect(await volumeNames()).toContain("edited-disk0.qcow2");
+		expect(leftovers.attention()).toHaveLength(1);
+		expect(logged.filter((m) => m.includes("edited"))).toHaveLength(1);
+	});
+
+	test("a machine whose disk was written after the job ended is kept", async () => {
+		ended[JOB] = Date.now() - 60_000;
+		await machineRow("used");
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("used")).toBe(true);
+		expect(leftovers.attention()).toHaveLength(1);
+	});
+
+	test("a machine that has been started is kept (it is running)", async () => {
+		await machineRow("started");
+		await host.box.vm.power("started", "start");
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("started")).toBe(true);
+		expect(leftovers.attention()).toHaveLength(1);
+	});
+
+	test("a volume that was written after the job ended (a fresh upload under the same name) is kept", async () => {
+		ended[JOB] = Date.now() - 60_000;
+		await host.box.vm.createVolume("neo-iso", "fresh.iso", MIB, "raw");
+		note(JOB, { kind: "volume", pool: "neo-iso", name: "fresh.iso" });
+		states[JOB] = "failed";
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect((await host.box.vm.volumes("neo-iso")).map((v) => v.name)).toContain(
+			"fresh.iso",
+		);
+		expect(leftovers.attention()).toHaveLength(1);
+		// and a volume that is older than the end of the job goes
+		ended.dddddddddddd = Date.now() + 60_000;
+		await host.box.vm.createVolume("neo-vms", "theirs.qcow2", MIB, "qcow2");
+		note("dddddddddddd", {
+			kind: "volume",
+			pool: "neo-vms",
+			name: "theirs.qcow2",
+		});
+		states.dddddddddddd = "failed";
+		leftovers.collect("dddddddddddd");
+		await leftovers.sweep();
+		expect(await volumeNames()).not.toContain("theirs.qcow2");
+	});
+
+	test("a row that keeps failing is held after a number of passes, told once, and shown", async () => {
+		await host.box.vm.createVolume("neo-vms", "stuck.qcow2", MIB, "qcow2");
+		note(JOB, { kind: "volume", pool: "neo-vms", name: "stuck.qcow2" });
+		states[JOB] = "failed";
+		host.box.vm.deleteVolume = async () => {
+			throw new NeoError("INTERNAL", "the pool is busy");
+		};
+		leftovers.collect(JOB);
+		for (let i = 0; i < 8; i++) await leftovers.sweep();
+		expect(await volumeNames()).toContain("stuck.qcow2");
+		const items = leftovers.attention();
+		expect(items).toHaveLength(1);
+		expect(items[0]?.detail).toContain("could not be removed");
+		expect(logged.filter((m) => m.includes("stuck.qcow2"))).toHaveLength(2);
+	});
+
+	test("two weeks on the row goes and the thing stays", async () => {
+		await machineRow("long-held", { stamp: undefined });
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(leftovers.attention()).toHaveLength(1);
+		skew = 15 * 86_400_000;
+		await leftovers.sweep();
+		expect(leftovers.pending()).toEqual([]);
+		expect(leftovers.attention()).toEqual([]);
+		expect(await existsMachine("long-held")).toBe(true);
+	});
+});
+
+describe("the walk over the job folders", () => {
+	test("an error does not escape (a database that is closed, a folder that is gone)", async () => {
+		leftovers.stop();
+		const broken = new BoxLeftovers({
+			db,
+			clock: Date.now,
+			vm: host.composite,
+			jobsRoot: join(root, "does-not-exist"),
+			jobs: jobs(),
+			boxExists: () => true,
+			log: (m) => logged.push(m),
+		});
+		expect(() => broken.collectAll()).not.toThrow();
+		const failing = new BoxLeftovers({
+			db,
+			clock: Date.now,
+			vm: host.composite,
+			jobsRoot: root,
+			jobs: {
+				...jobs(),
+				activeIds: () => {
+					throw new Error("database is closed");
+				},
+			},
+			boxExists: () => true,
+			log: (m) => logged.push(m),
+		});
+		expect(() => failing.collectAll()).not.toThrow();
+		expect(logged.some((m) => m.includes("could not be looked through"))).toBe(
+			true,
+		);
+		// collect() itself does not throw either
+		note(JOB, { kind: "volume", pool: "neo-vms", name: "x.qcow2" });
+		db.$client.close();
+		expect(() => failing.collect(JOB)).not.toThrow();
+		db = openDb(":memory:");
+	});
+
+	test("a folder with no row that was written to a moment ago is a job that may still be working", async () => {
+		await host.box.vm.createVolume("neo-vms", "busy.qcow2", MIB, "qcow2");
+		await host.box.vm.createVolume("neo-vms", "dead.qcow2", MIB, "qcow2");
+		note("eeeeeeeeeeee", {
+			kind: "volume",
+			pool: "neo-vms",
+			name: "busy.qcow2",
+		});
+		note("ffffffffffff", {
+			kind: "volume",
+			pool: "neo-vms",
+			name: "dead.qcow2",
+		});
+		// the database knows neither (it was restored); the second folder is old
+		const old = new Date(Date.now() - 3_600_000);
+		for (const dir of ["ffffffffffff"]) {
+			utimesSync(join(root, dir, "leftovers.json"), old, old);
+			utimesSync(join(root, dir), old, old);
+		}
+		leftovers.collectAll();
+		await leftovers.sweep();
+		expect(readLeftovers(join(root, "eeeeeeeeeeee"))).toHaveLength(1);
+		expect(readLeftovers(join(root, "ffffffffffff"))).toEqual([]);
+		expect(await volumeNames()).toContain("busy.qcow2");
 	});
 });

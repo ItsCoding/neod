@@ -6,7 +6,12 @@ import {
 	vmOn,
 } from "@neo/host";
 import { BoxId, NeoError } from "@neo/shared";
-import { clearLeftover, type Leftover, noteLeftover } from "../leftovers.js";
+import {
+	clearLeftover,
+	type Leftover,
+	noteLeftover,
+	stampLeftover,
+} from "../leftovers.js";
 
 // The box a job works on. Every job that follows the disks of a machine, or a pool, carries `box` in its parameters (absent means this
 // server) and takes its VM driver and its helper from that box: `vmOn(host.vm, box)` says which box a pool or volume call is about.
@@ -31,6 +36,11 @@ export const helperOfJob = (
 export interface LeftoverNotes {
 	note(item: Omit<Leftover, "box" | "pool"> & { pool?: string }): void;
 	clear(item: { kind: Leftover["kind"]; pool?: string; name: string }): void;
+	/** Records what a machine of the list looks like (see `Leftover.stamp`). */
+	stamp(
+		item: { kind: Leftover["kind"]; pool?: string; name: string },
+		stamp: string,
+	): void;
 }
 
 /**
@@ -43,10 +53,12 @@ export function leftoverNotes(
 ): LeftoverNotes {
 	const dir = ctx.dir;
 	if (!dir || !box || box === "local")
-		return { note: () => {}, clear: () => {} };
+		return { note: () => {}, clear: () => {}, stamp: () => {} };
 	return {
 		note: (item) => noteLeftover(dir, { pool: "", ...item, box }),
 		clear: (item) => clearLeftover(dir, { pool: "", ...item, box }),
+		stamp: (item, stamp) =>
+			stampLeftover(dir, { pool: "", ...item, box }, stamp),
 	};
 }
 
