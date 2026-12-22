@@ -44,7 +44,7 @@ move_fs_uuid() {
 
 cmd_prepare() {
 	local from="$MOVE_FROM" to="$MOVE_TO" mode="$MOVE_MODE" rec state serial model size layout esp boot root
-	local pre_state="" hex="" passphrase="" dashed="" tmpdir="" rootfs ts_mode ident_to ident_from
+	local pre_state="" pre_role="" hex="" passphrase="" dashed="" tmpdir="" rootfs ts_mode ident_to ident_from
 	[ "$mode" != encrypted ] || move_need_cryptsetup
 	rec="$(mp "$MOVE_RECORD")"
 	if [ -f "$rec" ]; then
@@ -52,6 +52,16 @@ cmd_prepare() {
 		case "$pre_state" in
 		superseded) conv_die "the record says the old disk is held back (cut-over done): the new disk holds the system now. Use move.sh boot-new, or move.sh way-back --confirm on this disk. Nothing was changed." ;;
 		esac
+		# This system came from an earlier move (record target/trial or target/kept): the record is what recognises the old disk (its way back, its
+		# half-done erase). A new record would lose that, so it is replaced only when the owner says so (--redo and the typed phrase below).
+		pre_role="$(move_record_get "$rec" role || true)"
+		if [ "$pre_role" = target ]; then
+			case "$pre_state" in
+			trial | kept)
+				[ "$MOVE_REDO" = 1 ] || conv_die "the record says this system is the result of an earlier move (state $pre_state): finish it and erase or keep the old disk first (move.sh status says what is next). prepare --redo forgets that move and starts another. Nothing was changed."
+				;;
+			esac
+		fi
 	fi
 	conv_say "step 1: the checks"
 	move_check "$from" "$to" "$mode" prepare || conv_die "the checks found problems (above). Nothing was written."
@@ -71,6 +81,9 @@ cmd_prepare() {
   $to  $model  serial $serial  $((size / 1000000000)) GB
 Nothing is written to the old disk $from except the record /etc/neo/system-move.json and the folder $MOVE_RUN_DIR.
 Type the serial of the new disk to go on."
+	if [ "$pre_role" = target ] && { [ "$pre_state" = trial ] || [ "$pre_state" = kept ]; }; then
+		conv_confirm "forget the last move" "The record $MOVE_RECORD says this system is the result of an earlier move (state $pre_state). It is replaced: the old disk of that move is no longer recognised, no longer locked as kept, and an erase that was started on it cannot be repeated through the record. Finish or erase that move first unless you mean this."
+	fi
 	if [ "$MOVE_TO_PREPARED" = 1 ]; then
 		conv_confirm "erase the earlier move copy" "$to carries the copy of an earlier run (partitions neo-efi, neo-boot, neo-root). It is erased: file systems, the LUKS volume and the partition table."
 	fi
