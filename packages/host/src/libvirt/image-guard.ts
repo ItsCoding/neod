@@ -128,7 +128,7 @@ async function headOf(
 
 /**
  * Refuses a volume whose qcow2 header (or that of a volume in its backing chain) names a file outside the `neo-vms` pool or a
- * data file. A raw image or one with no backing file passes. `NOT_FOUND` from the driver (a base that is not there) is refused too.
+ * data file. A raw image or one with no backing file passes. A volume that is not there has nothing to follow (the driver refuses it itself); a base that is not there is refused.
  */
 export async function assertVolumeSelfContained(
 	vm: Pick<VmDriver, "readVolume">,
@@ -146,8 +146,11 @@ export async function assertVolumeSelfContained(
 		try {
 			head = await headOf(vm, next.pool, next.name);
 		} catch (error) {
-			if (depth > 0 && error instanceof NeoError && error.code === "NOT_FOUND")
+			if (error instanceof NeoError && error.code === "NOT_FOUND") {
+				// the volume itself is not there: nothing to follow, and the driver says so itself when it is asked to use it
+				if (depth === 0) return;
 				throw refuse("its backing file is not a volume of the storage pool");
+			}
 			throw error;
 		}
 		const info = readQcow2Head(head);

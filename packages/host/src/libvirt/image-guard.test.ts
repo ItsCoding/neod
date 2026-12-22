@@ -147,6 +147,10 @@ describe("assertVolumeSelfContained", () => {
 		).rejects.toMatchObject({ code: "INVALID" });
 	});
 
+	test("a volume that is not there has nothing to follow", async () => {
+		await assertVolumeSelfContained(createMockVm(), "neo-vms", "nothing.qcow2");
+	});
+
 	test("a backing file that is not a volume, and a loop, are refused", async () => {
 		const vm = createMockVm();
 		await put(
