@@ -28,11 +28,12 @@ import {
 // - a machine goes only when its UUID is the one the job gave it (a row without a UUID is dropped, the machine is not touched), it is
 //   stopped, and the box says the same about its definition and each of its disks as it did when the job left it (the job's stamp);
 // - what a folder without a job row left (a restored database) is never removed: it is held;
-// - what is not removed for one of these reasons is "held": it stays, the owner is told (log, attention list), and the row expires
-//   after two weeks. A thing that keeps failing for another reason is held the same way after a number of passes.
+// - what is not removed for one of these reasons is "held": it stays, the owner is told (log, attention list), and the row (with its
+//   notice) stays until the thing is gone from the box. A thing that keeps failing for another reason is held the same way after a
+//   number of passes, and so is one that is still not removed after two weeks: nothing is left on a small box without a notice.
 
 const SWEEP_EVERY_MS = 5 * 60_000;
-/** A row is dropped (and the thing on the box left as it is) this long after it was made. */
+/** A row that is still not done this long after it was made is held (the thing stays, the owner is told). */
 export const LEFTOVER_EXPIRY_MS = 14 * 86_400_000;
 /** Passes that failed with an error of the box (not "away") before the thing is held and shown to the owner. */
 export const LEFTOVER_FAILURES_BEFORE_HOLD = 6;
@@ -120,7 +121,7 @@ export class BoxLeftovers {
 					level: "warn" as const,
 					title: `${what} on ${where} was left by a job that failed`,
 					detail:
-						`neod keeps it because it ${r.held ?? "may be yours"}. Look at it and delete it yourself when you do not need it. This notice goes when it is gone, or after two weeks.`.slice(
+						`neod keeps it because it ${r.held ?? "may be yours"}. Look at it and delete it yourself when you do not need it. This notice goes when it is gone.`.slice(
 							0,
 							500,
 						),
@@ -281,18 +282,16 @@ export class BoxLeftovers {
 	private async pass(): Promise<void> {
 		const byBox = new Map<string, Row[]>();
 		const now = this.d.clock();
-		for (const row of this.rows()) {
+		for (let row of this.rows()) {
 			if (!this.d.boxExists(row.boxId as BoxId)) {
 				this.remove(row.id);
 				continue;
 			}
-			// two weeks on: the row goes, the thing on the box stays as it is
-			if (now - row.createdAt > LEFTOVER_EXPIRY_MS) {
-				this.d.log(
-					`${row.kind} ${row.name} that a job left on a box is not looked at any more (two weeks); it stays where it is`,
-				);
-				this.remove(row.id);
-				continue;
+			// two weeks on and still there: held (the thing stays, the owner is told); the row goes when the thing is gone
+			if (row.held === null && now - row.createdAt > LEFTOVER_EXPIRY_MS) {
+				const reason = "was still not removed two weeks after the job";
+				this.hold(row, reason);
+				row = { ...row, held: reason };
 			}
 			byBox.set(row.boxId, [...(byBox.get(row.boxId) ?? []), row]);
 		}

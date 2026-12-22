@@ -426,16 +426,40 @@ describe("what may be the owner's is kept and said", () => {
 		expect(logged.filter((m) => m.includes("stuck.qcow2"))).toHaveLength(2);
 	});
 
-	test("two weeks on the row goes and the thing stays", async () => {
+	// m-k: a held thing on a small box is not forgotten after two weeks
+	test("two weeks on, a held thing keeps its row and its notice until it is gone from the box", async () => {
 		await machineRow("long-held", { stamp: undefined });
 		leftovers.collect(JOB);
 		await leftovers.sweep();
 		expect(leftovers.attention()).toHaveLength(1);
 		skew = 15 * 86_400_000;
 		await leftovers.sweep();
+		expect(leftovers.pending()).toHaveLength(1);
+		expect(leftovers.attention()).toHaveLength(1);
+		expect(await existsMachine("long-held")).toBe(true);
+		// the owner deletes it: the row and the notice go
+		await host.box.vm.deleteMachine("long-held", { deleteDisks: true });
+		await leftovers.sweep();
 		expect(leftovers.pending()).toEqual([]);
 		expect(leftovers.attention()).toEqual([]);
-		expect(await existsMachine("long-held")).toBe(true);
+	});
+
+	test("two weeks on, a thing that is still not removed is held and shown, and stays", async () => {
+		await host.box.vm.createVolume("neo-vms", "late.qcow2", MIB, "qcow2");
+		await noteVolume(JOB, "neo-vms", "late.qcow2");
+		states[JOB] = "failed";
+		host.box.vm.deleteVolume = async () => {
+			throw new NeoError("INTERNAL", "the pool is busy");
+		};
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(leftovers.attention()).toEqual([]);
+		skew = 15 * 86_400_000;
+		await leftovers.sweep();
+		const items = leftovers.attention();
+		expect(items).toHaveLength(1);
+		expect(items[0]?.detail).toContain("two weeks");
+		expect(await volumeNames()).toContain("late.qcow2");
 	});
 });
 
