@@ -114,9 +114,17 @@ describe("EncryptionCard", () => {
 		);
 		const a = mount();
 		expect(await screen.findByText("Off")).toBeTruthy();
+		// the split needs no password: not the wording of the encryption request (M-c)
 		expect(
-			screen.getByText("The system disk will be encrypted at the next reboot"),
+			screen.getByText("The boot partition will be split at the next reboot"),
 		).toBeTruthy();
+		expect(screen.getByText(/It needs no password/)).toBeTruthy();
+		expect(
+			screen.queryByText(
+				"The system disk will be encrypted at the next reboot",
+			),
+		).toBeNull();
+		expect(screen.queryByText(/waits for a new password/)).toBeNull();
 		a.unmount();
 		api.encryption.status.query.mockResolvedValue(
 			plain({

@@ -30,16 +30,24 @@ function missingOf(status: EncryptionStatus): string {
 /** The armed request, the refusal with its reason and the unfinished split of /boot: with or without a preboot.conf. */
 function inplaceItems(status: EncryptionStatus): AttentionItem[] {
 	const items: AttentionItem[] = [];
-	if (
-		status.inplaceStep === "encrypt-requested" ||
-		status.inplaceStep === "split-requested"
-	) {
+	if (status.inplaceStep === "encrypt-requested") {
 		items.push({
 			id: "preboot-request-armed",
 			level: "warn",
 			title: "The system disk will be encrypted at the next reboot",
 			detail:
 				"The request is armed. At the next reboot the host stops at the unlock page and waits for a new password; nothing starts without it. Do not reboot unless you want that now.",
+			href: HREF,
+		});
+	}
+	// The split asks for no password: its reboot shrinks the root file system by itself, so it must not be described as waiting.
+	if (status.inplaceStep === "split-requested") {
+		items.push({
+			id: "preboot-split-armed",
+			level: "warn",
+			title: "The boot partition will be split at the next reboot",
+			detail:
+				"The request is armed. At the next reboot the host makes the root file system smaller and splits /boot. It needs no password, takes a few minutes and must not be interrupted. Do not reboot unless you want that now.",
 			href: HREF,
 		});
 	}

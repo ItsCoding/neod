@@ -19,6 +19,8 @@ export const REBOOT_SPLIT =
 	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";
 export const REBOOT_ARMED_NOTE =
 	"An encryption of the system disk is armed: after the reboot the host stops at the unlock page and waits for a new password";
+export const REBOOT_SPLIT_ARMED_NOTE =
+	"The split of the boot partition is armed: the next reboot makes the root file system smaller and splits /boot. It needs no password, takes a few minutes and must not be interrupted";
 export const REBOOT_NOTE =
 	"After the reboot the system waits for the password (lock page, ssh port 2222, console)";
 
@@ -123,7 +125,10 @@ export function rebootNotesFromStatus(host: {
 	const s = host.cached();
 	const notes: string[] = [];
 	if (host.enabled || s?.configured) notes.push(REBOOT_NOTE);
-	if (s && !s.configured && inplacePending(s).armed)
-		notes.push(REBOOT_ARMED_NOTE);
+	if (s && !s.configured) {
+		const pending = inplacePending(s);
+		if (pending.encryptArmed) notes.push(REBOOT_ARMED_NOTE);
+		if (pending.splitArmed) notes.push(REBOOT_SPLIT_ARMED_NOTE);
+	}
 	return notes;
 }

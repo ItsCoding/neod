@@ -8,6 +8,7 @@ import {
 	REBOOT_INCOMPLETE,
 	REBOOT_NOTE,
 	REBOOT_SPLIT,
+	REBOOT_SPLIT_ARMED_NOTE,
 	rebootBlocker,
 	rebootBlockerFromStatus,
 	rebootNotes,
@@ -240,10 +241,21 @@ describe("rebootNotesFromStatus", () => {
 		).toEqual([REBOOT_NOTE]);
 		expect(
 			rebootNotesFromStatus({
-				cached: () => ({ ...NOT_CONFIGURED, inplaceStep: "split-requested" }),
+				cached: () => ({ ...NOT_CONFIGURED, inplaceStep: "encrypt-requested" }),
 				enabled: false,
 			}),
 		).toEqual([REBOOT_ARMED_NOTE]);
 		expect(REBOOT_ARMED_NOTE).toContain("waits for a new password");
+	});
+
+	test("an armed split asks for no password and says so in its own words (M-c)", () => {
+		const notes = rebootNotesFromStatus({
+			cached: () => ({ ...NOT_CONFIGURED, inplaceStep: "split-requested" }),
+			enabled: false,
+		});
+		expect(notes).toEqual([REBOOT_SPLIT_ARMED_NOTE]);
+		expect(REBOOT_SPLIT_ARMED_NOTE).toContain("needs no password");
+		expect(REBOOT_SPLIT_ARMED_NOTE).not.toContain("waits for a new password");
+		expect(REBOOT_SPLIT_ARMED_NOTE).not.toContain("unlock page");
 	});
 });

@@ -94,14 +94,24 @@ export function pinnedImageOk(
  * What an in-place encryption has started before the host counts as encrypted (these states exist while there is no preboot.conf yet,
  * so they are read even when `configured` is false): a request that waits for the next reboot, and a split of /boot that was left
  * half done (the `boot-split` verdict of check.json). Both mean "a reboot now is not a normal reboot".
+ *
+ * `armed` is either request. They differ in what the reboot does, so the wording differs: `encryptArmed` stops at the unlock page and
+ * waits for a new password; `splitArmed` (`split-requested`) shrinks the root and splits /boot and needs no password.
  */
 export function inplacePending(
 	status: Pick<EncryptionStatus, "inplaceStep" | "initramfs">,
-): { armed: boolean; splitUnfinished: boolean } {
+): {
+	armed: boolean;
+	encryptArmed: boolean;
+	splitArmed: boolean;
+	splitUnfinished: boolean;
+} {
+	const encryptArmed = status.inplaceStep === "encrypt-requested";
+	const splitArmed = status.inplaceStep === "split-requested";
 	return {
-		armed:
-			status.inplaceStep === "encrypt-requested" ||
-			status.inplaceStep === "split-requested",
+		armed: encryptArmed || splitArmed,
+		encryptArmed,
+		splitArmed,
 		splitUnfinished: status.initramfs.some(
 			(c) => c.kernel === "boot-split" && !c.ok,
 		),

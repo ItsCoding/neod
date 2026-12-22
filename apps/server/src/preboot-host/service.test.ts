@@ -228,9 +228,15 @@ describe("prebootAttention", () => {
 			...NOT_CONFIGURED,
 			...over,
 		});
+		// the split asks for no password: its own item, with its own words (M-c)
 		expect(ids(plain({ inplaceStep: "split-requested" }))).toEqual([
-			"preboot-request-armed",
+			"preboot-split-armed",
 		]);
+		const splitItem = prebootAttention(
+			plain({ inplaceStep: "split-requested" }),
+		);
+		expect(splitItem[0]?.detail).toContain("needs no password");
+		expect(splitItem[0]?.detail).not.toContain("waits for a new password");
 		expect(ids(plain({ inplaceStep: "encrypt-requested" }))).toEqual([
 			"preboot-request-armed",
 		]);

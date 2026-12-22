@@ -43,14 +43,23 @@ function InplaceBanners({
 		: undefined;
 	return (
 		<>
-			{s.inplaceStep === "encrypt-requested" ||
-			s.inplaceStep === "split-requested" ? (
+			{s.inplaceStep === "encrypt-requested" ? (
 				<Banner
 					kind="warn"
 					title="The system disk will be encrypted at the next reboot"
 				>
 					At the next reboot the host stops at the unlock page and waits for a
 					new password. Nothing starts without it.
+				</Banner>
+			) : null}
+			{s.inplaceStep === "split-requested" ? (
+				<Banner
+					kind="warn"
+					title="The boot partition will be split at the next reboot"
+				>
+					At the next reboot the host makes the root file system smaller and
+					splits /boot. It needs no password, takes a few minutes and must not
+					be interrupted.
 				</Banner>
 			) : null}
 			{s.inplaceStep === "encrypt-refused" ||
