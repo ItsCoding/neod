@@ -767,6 +767,21 @@ describe("the read back must come from the disk", () => {
 		expect(kvOf(report(), "disk_cache")).toBe("verified");
 	});
 
+	test("a file system that takes direct writes but refuses a direct read: the files are read the usual way and the report says why", () => {
+		tool(
+			"dd",
+			`case "$*" in *iflag=direct*) echo "dd: failed to open: Invalid argument" >&2; exit 1 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_direct_read_failed")).toContain("Invalid argument");
+		// the read back itself works, but nothing proves it came from the disk
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(kvOf(text, "disk_cache")).toBe("unverified");
+	});
+
 	test("on ZFS even direct reads prove nothing: the ARC answers", () => {
 		tool("dd", ddWithoutDirect(false));
 		tool("stat", "echo zfs");

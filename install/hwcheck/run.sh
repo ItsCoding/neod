@@ -455,9 +455,9 @@ gen_stream() { # <index> <bytes>: the pattern of a file: AES-CTR keystream with 
 DIRECT=0
 read_file() {
 	if [ "$DIRECT" = 1 ]; then
-		dd if="$1" bs=1048576 iflag=direct 2>/dev/null
+		dd if="$1" bs=1048576 iflag=direct status=none 2>>"$STATE/read.err"
 	else
-		dd if="$1" bs=1048576 2>/dev/null
+		dd if="$1" bs=1048576 status=none 2>>"$STATE/read.err"
 	fi
 }
 
@@ -562,6 +562,14 @@ run_disk() {
 	if [ "$DROP_CACHES" = 1 ]; then
 		if echo 3 >"$DROP_FILE" 2>/dev/null; then dropped=1; else kv disk_cache_not_dropped 1; fi
 	fi
+	# a file system may take a direct write and refuse a direct read of what was written: then the files are read the usual way (and
+	# the result is only as good as the cache drop), and the reason is in the report
+	if [ "$DIRECT" = 1 ] && [ -f "$FILES/f0" ]; then
+		if ! dd if="$FILES/f0" of=/dev/null bs=4096 count=1 iflag=direct status=none 2>"$STATE/read.err"; then
+			DIRECT=0
+			kv disk_direct_read_failed "$(head -n 1 "$STATE/read.err" 2>/dev/null | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
+		fi
+	fi
 	# "verified": the read back came from the disk. Direct reads bypass the page cache; a cache that was dropped is gone. Neither
 	# works on ZFS (the ARC) or in memory. Anything else is "unverified": the result then proves nothing about the disk.
 	local cache=unverified
@@ -590,6 +598,9 @@ run_disk() {
 			if [ -z "$first_bad" ]; then
 				first_bad="$read_idx"
 				bad_off=$((read_idx * FILE_MIB * 1048576 + at))
+				# what dd said while reading the first wrong file and what cmp said: a read error is not a wrong block
+				kv disk_first_bad_dd "$(tail -n 1 "$STATE/read.err" 2>/dev/null | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
+				kv disk_first_bad_cmp "$(printf '%s' "$out" | head -n 1 | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
 			fi
 		fi
 		done_mib=$((done_mib + read_size))
@@ -623,7 +634,7 @@ run_disk() {
 	else
 		kv fio missing
 	fi
-	rm -f "$sizes"
+	rm -f "$sizes" "$STATE/read.err"
 	clean_files
 	say "@@ end section disk"
 	part_end
@@ -734,7 +745,7 @@ do_run() {
 	fi
 	ST_started=$(now)
 	clean_files
-	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/report" "$STATE/smart.txt"
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/report" "$STATE/smart.txt"
 	if [ "$REQ_mode" = smart ]; then OUT="$SMARTTXT"; else OUT="$REPORT"; fi
 	: >"$OUT"
 	say "@@ neo-hwcheck 1"
@@ -784,7 +795,7 @@ do_run() {
 do_cleanup() {
 	umask 077
 	clean_files
-	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp"
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err"
 	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
 	if [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && grep -q '^state=running$' "$STATUS" 2>/dev/null; then
 		RUN=$(sed -n 's/^run=//p' "$STATUS" | head -n 1)
