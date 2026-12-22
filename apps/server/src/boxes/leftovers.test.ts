@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { qcow2Header } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { addMachine, startTestHost, type TestHost } from "../agent/test-rig.js";
@@ -204,6 +205,44 @@ describe("it never removes what belongs to somebody else", () => {
 		expect(leftovers.pending()).toEqual([]);
 	});
 
+	// m-6 (HOLDINGS): "uses" is what the box holds by every definition it keeps, with the bases of qcow2 chains
+	test("a volume that only a snapshot of a machine names, or that a machine's disk stands on, is not the job's", async () => {
+		const vm = host.box.vm;
+		// a snapshot keeps the old disk after the machine was moved onto another one
+		await addMachine(vm, "snapper");
+		await vm.createSnapshot("snapper", {
+			snapshot: "s1",
+			description: "",
+			memory: false,
+		});
+		await vm.createVolume("neo-vms", "snapper-new.qcow2", 64 * MIB, "qcow2");
+		await vm.defineXml(
+			(await vm.dumpXml("snapper")).replace(
+				"snapper-disk0.qcow2",
+				"snapper-new.qcow2",
+			),
+			"replace",
+		);
+		// an overlay on a base: no definition names the base, only the overlay's header
+		await vm.createVolume("neo-vms", "base.qcow2", 8 * MIB, "qcow2");
+		await addMachine(vm, "layered");
+		const head = qcow2Header({ backing: "base.qcow2", backingFormat: "qcow2" });
+		await vm.writeVolume(
+			"neo-vms",
+			"layered-disk0.qcow2",
+			head.length,
+			Readable.from([head]),
+		);
+		for (const name of ["snapper-disk0.qcow2", "base.qcow2"])
+			await noteVolume(JOB, "neo-vms", name);
+		states[JOB] = "failed";
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await volumeNames()).toContain("snapper-disk0.qcow2");
+		expect(await volumeNames()).toContain("base.qcow2");
+		expect(leftovers.pending()).toEqual([]);
+	});
+
 	test("a machine of the same name with another UUID, and a machine that is running", async () => {
 		await addMachine(host.box.vm, "same-name");
 		note(JOB, {
@@ -350,6 +389,29 @@ describe("what may be the owner's is kept and said", () => {
 		await leftovers.sweep();
 		expect(await existsMachine("started")).toBe(true);
 		expect(leftovers.attention()).toHaveLength(1);
+	});
+
+	// m-6: its disk would go with it, from under the other machine
+	test("a machine whose disk another machine's overlay stands on is kept and shown", async () => {
+		await machineRow("under");
+		await addMachine(host.box.vm, "on-top");
+		const head = qcow2Header({
+			backing: "under-disk0.qcow2",
+			backingFormat: "qcow2",
+		});
+		await host.box.vm.writeVolume(
+			"neo-vms",
+			"on-top-disk0.qcow2",
+			head.length,
+			Readable.from([head]),
+		);
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await existsMachine("under")).toBe(true);
+		expect(await volumeNames()).toContain("under-disk0.qcow2");
+		const items = leftovers.attention();
+		expect(items).toHaveLength(1);
+		expect(JSON.stringify(items)).toContain("on-top");
 	});
 
 	test("a volume that was written after the job left it (a fresh upload under the same name) is kept, one that is as it was goes", async () => {

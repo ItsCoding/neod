@@ -22,7 +22,9 @@ import {
 //
 // It removes only what is provably the job's own and unused, and keeps everything else (the rule is: in doubt, keep the data and say so):
 // - only a job that is over hands its leftovers in; what a running job has written down is skipped;
-// - a volume that a machine of the box uses is left alone (unless that machine is itself on the list, which goes first);
+// - a volume that a machine of the box holds is left alone (unless that machine is itself on the list, which goes first): the box answers
+//   by every definition it keeps (snapshots and a managed save included) and with the bases of qcow2 chains (`volumeHolders`);
+// - a machine whose disk another machine holds as well (the base of its overlay, a disk of its snapshot) is kept;
 // - a volume goes only if it still looks as the job left it: the job noted what the box said about the volume (its modification time and
 //   size) when it had made or filled it, and the box says the same now (no clock of this server is compared with one of the box);
 // - a machine goes only when its UUID is the one the job gave it (a row without a UUID is dropped, the machine is not touched), it is
@@ -369,6 +371,18 @@ export class BoxLeftovers {
 		const picture = await machinePicture(driver, row.name);
 		if (picture === null || picture !== row.stamp)
 			return this.hold(row, "was changed after the job made it");
+		// a disk that another machine holds as well (the base of its overlay, a disk of one of its snapshots) goes with no machine
+		for (const disk of found.disks) {
+			if (!disk.pool || !disk.volume) continue;
+			const others = (
+				await driver.volumeHolders(disk.pool, disk.volume)
+			).filter((m) => m !== row.name);
+			if (others.length > 0)
+				return this.hold(
+					row,
+					`has a disk that machine ${others[0]} uses as well`,
+				);
+		}
 		await driver.deleteMachine(row.name, { deleteDisks: true });
 		return this.remove(row.id);
 	}
@@ -384,29 +398,25 @@ export class BoxLeftovers {
 			});
 		const volume = volumes?.find((v) => v.name === row.name);
 		if (!volume) return this.remove(row.id);
-		// a machine that uses it: waits for the machine's own row when there is one, else the volume is not the job's
-		for (const machine of await driver.list()) {
-			const detail = await driver.get(machine.name);
-			if (
-				detail?.disks.some((d) => d.pool === pool && d.volume === row.name) ||
-				detail?.cdroms.some(
-					(c) => c.image?.pool === pool && c.image.volume === row.name,
-				)
-			) {
-				const pendingMachine = this.d.db
+		// The machines that hold it, as the box sees them: a disk of any definition it keeps for them (snapshots and a managed save
+		// included), a base below one of their qcow2 disks, a snapshot's memory file, an image in a drive. When each of them is a machine
+		// the job left too, the volume waits for their rows; when one is not, the volume is not the job's.
+		const holders = await driver.volumeHolders(pool, row.name);
+		if (holders.length > 0) {
+			const pending = (machine: string) =>
+				this.d.db
 					.select()
 					.from(boxLeftover)
 					.where(
 						and(
 							eq(boxLeftover.boxId, row.boxId),
 							eq(boxLeftover.kind, "machine"),
-							eq(boxLeftover.name, machine.name),
+							eq(boxLeftover.name, machine),
 						),
 					)
-					.get();
-				if (!pendingMachine) return this.remove(row.id);
-				return;
-			}
+					.get() !== undefined;
+			if (holders.every(pending)) return;
+			return this.remove(row.id);
 		}
 		if (row.held !== null) return;
 		// Identity: the job noted what the box said about the volume when it had made or filled it. A volume that the box describes
