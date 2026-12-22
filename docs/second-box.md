@@ -127,6 +127,8 @@ the connection, so nothing is written to the second box's own disks except a tem
 - **The box is off.** A scheduled backup of a machine on a box that does not answer counts as missed, not failed: it leaves no
   failed entry and is not tried again every half minute. When the box is back the backup runs, if that is within the day it was
   due; a backup that is a day late is left for the next planned time. A backup you start by hand is refused with the reason.
+- **A damaged disk.** A disk file of no bytes (a crash truncated it) is not saved as an empty disk: the backup fails and says which disk
+  looks damaged.
 - **A connection that breaks during a backup.** The backup fails and the temporary copy is removed as soon as the box answers
   again; if it does not, the panel removes it when the box is back.
 - **Restore asks which box.** A new machine is made on the box you choose; it starts as the box of the machine in the backup. The
