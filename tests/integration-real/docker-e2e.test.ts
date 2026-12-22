@@ -39,6 +39,7 @@ import {
 import {
 	container,
 	copyTrpcWs,
+	resticContainersLeft,
 	root,
 	run,
 	sh,
@@ -1319,15 +1320,7 @@ describe.skipIf(skipRealHost)(
 				// (the machines' backups answer on the same page only with machines.backups; this host has no machines, and
 				// the one HistoryTable that merges the two lists is covered by the web tests)
 				// no restic container is left
-				expect(
-					run([
-						"docker",
-						"ps",
-						"-aq",
-						"--filter",
-						"label=dev.neo.backup=1",
-					]).out.trim(),
-				).toBe("");
+				expect(await resticContainersLeft()).toEqual([]);
 			},
 			40 * MINUTES,
 		);

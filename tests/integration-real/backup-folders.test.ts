@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
-import { run, sh, skipRealHost } from "./helpers.js";
+import { resticContainersLeft, run, sh, skipRealHost } from "./helpers.js";
 import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
 import {
 	NFS_EXPORT,
@@ -157,11 +157,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			});
 			expect(runs[0]).toMatchObject({ result: "succeeded", trigger: "manual" });
 			// no restic container is left behind
-			expect(
-				run(["docker", "ps", "-aq", "--filter", "label=dev.neo.backup=1"])
-					.out.split("\n")
-					.filter(Boolean),
-			).toEqual([]);
+			expect(await resticContainersLeft()).toEqual([]);
 		});
 
 		it("a restore as a copy lands in neo's restore area and leaves the folder alone", async () => {

@@ -19,6 +19,26 @@ export const sshPort = process.env.NEO_DEV_TARGET_SSH_PORT || "2222";
 export const skipRealHost = process.env.NEO_DEV_TARGET !== "1";
 
 /**
+ * The restic containers of neo's backups that are still in the target (label dev.neo.backup=1), after waiting up to `waitMs` for the
+ * list to be empty. A backup job is done when restic has answered; the container is `--rm` and Docker removes it a moment later,
+ * more than a moment on a loaded runner, so a test that looks the instant the job ends sees a container that is on its way out.
+ * What comes back is what was left after the wait: a test asserts that it is empty.
+ */
+export async function resticContainersLeft(waitMs = 60_000): Promise<string[]> {
+	const left = () =>
+		run(["docker", "ps", "-aq", "--filter", "label=dev.neo.backup=1"])
+			.out.split("\n")
+			.filter(Boolean);
+	const deadline = Date.now() + waitMs;
+	let found = left();
+	while (found.length > 0 && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		found = left();
+	}
+	return found;
+}
+
+/**
  * Copies `trpc-ws.mjs` (the tRPC WebSocket of the test clients, which answers the server's keep-alive PING) into folder `dir` of the
  * target: every client script that imports it is copied there, so that it finds it next to itself.
  */

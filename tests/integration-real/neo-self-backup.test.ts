@@ -2,7 +2,13 @@ import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
-import { container, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	resticContainersLeft,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import {
 	installNeo,
 	type NeoHost,
@@ -197,26 +203,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(
 				sh(`ls -A ${STATE}/staging/neo-self 2>/dev/null | wc -l`).trim(),
 			).toBe("0");
-			// (the job is done when restic has answered; Docker may still be removing its container for a moment on a slow host)
-			const resticLeft = () =>
-				run([
-					"docker",
-					"ps",
-					"-a",
-					"--filter",
-					"label=dev.neo.backup=1",
-					"--format",
-					"{{.ID}} {{.Names}} {{.Status}}",
-				])
-					.out.split("\n")
-					.filter(Boolean);
-			await waitFor(
-				"the restic containers to be gone",
-				() => resticLeft().length === 0,
-				60_000,
-				1000,
-			).catch(() => undefined);
-			expect(resticLeft()).toEqual([]);
+			expect(await resticContainersLeft()).toEqual([]);
 			// the snapshot holds the database, the vault key and the stacks' folder (read through the repository, as restic would)
 			const listed = run(["bash", "-c", `ls ${REPO}/snapshots | wc -l`]);
 			expect(Number(listed.out.trim())).toBeGreaterThanOrEqual(1);
