@@ -35,6 +35,12 @@ import { StepNetwork } from "@/features/machines/wizard/StepNetwork";
 import { StepOs } from "@/features/machines/wizard/StepOs";
 import { StepReview } from "@/features/machines/wizard/StepReview";
 import { StepSource } from "@/features/machines/wizard/StepSource";
+import { StepWhere, verdictsFor } from "@/features/machines/wizard/StepWhere";
+import { useRooms } from "@/features/machines/wizard/useRooms";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import {
 	defaultImage,
 	initialState,
@@ -74,6 +80,7 @@ const STEP_LABEL: Record<Step, string> = {
 	os: "Guest OS",
 	hardware: "Hardware",
 	disk: "Disk",
+	where: "Where",
 	network: "Network",
 	review: "Review",
 };
@@ -134,6 +141,7 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 	const { machines, status, error: listError, retry } = useMachines();
 	const capacity = useCapacity();
 	const isos = useIsoList();
+	const boxes = useMachineBoxes();
 	const { native } = useMachinesChrome();
 	useScreen({
 		title: "New machine",
@@ -180,6 +188,7 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 			machines={machines}
 			capacity={capacity.data}
 			isos={isos.data}
+			boxes={boxes}
 		/>
 	);
 }
@@ -187,13 +196,16 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 function WizardForm({
 	search,
 	machines,
-	capacity,
+	capacity: localCapacity,
 	isos,
+	boxes,
 }: {
 	search: NewMachineSearch;
 	machines: Machine[];
+	/** What this box has free (the other boxes are asked for theirs, see `useRooms`). */
 	capacity: HostCapacity;
 	isos: IsoImage[];
+	boxes: MachineBoxes;
 }) {
 	const replace = useReplace();
 	const queryClient = useQueryClient();
@@ -212,11 +224,35 @@ function WizardForm({
 			taken,
 			isos,
 			machines,
-			bridged: capacity.bridges.includes("br0"),
-			natAvailable: capacity.natAvailable,
+			bridged: localCapacity.bridges.includes("br0"),
+			natAvailable: localCapacity.natAvailable,
 		}),
 	);
-	const steps = stepsFor(state.source);
+	// With a second box: the box the machine will run on (a clone stays on the box of its source), what each box has free, and
+	// the Where step. The steps after Disk and the machine itself use the room and the networks of that box.
+	const twoBoxes = boxes.multi;
+	const boxId =
+		state.source === "clone"
+			? (machines.find((m) => m.name === state.cloneOf)?.box ?? "local")
+			: state.box;
+	const rooms = useRooms({
+		boxes: boxes.boxes,
+		capacity: localCapacity,
+		image:
+			state.source === "iso" || state.source === "import" ? state.image : null,
+		enabled: twoBoxes,
+	});
+	const capacity = rooms.get(boxId)?.capacity ?? localCapacity;
+	const steps = stepsFor(state.source, twoBoxes);
+	const checkFit = !(twoBoxes && state.source !== "clone");
+	const chosenBox = boxes.byId.get(boxId);
+	const whereVerdictOfPick = twoBoxes
+		? verdictsFor(boxes.boxes, rooms, {
+				memoryMiB: state.memoryMiB,
+				diskGiB: state.diskGiB,
+				vcpus: state.vcpus,
+			}).get(boxId)
+		: undefined;
 	const [step, setStep] = useState(0);
 	const [stepMessage, setStepMessage] = useState<string | null>(null);
 	const [serverNameError, setServerNameError] = useState<string | null>(null);
@@ -304,8 +340,36 @@ function WizardForm({
 		}));
 	}
 
+	// Where holds Next back while the box that is picked cannot take the machine (with the reason, as the approved mock does)
+	const nextWhy =
+		current === "where" && whereVerdictOfPick && whereVerdictOfPick.state !== "fits"
+			? `${whereVerdictOfPick.reason} Pick another box first.`
+			: undefined;
+
+	function pickBox(id: string) {
+		const room = rooms.get(id)?.capacity;
+		setStepMessage(null);
+		setState((s) => ({
+			...s,
+			box: id,
+			// the networks are the box's own: the LAN bridge when it has one, else NAT
+			...(room
+				? {
+						network:
+							room.bridges.includes("br0") || !room.natAvailable
+								? ("bridge" as const)
+								: ("nat" as const),
+					}
+				: {}),
+		}));
+	}
+
 	function next() {
-		const error = stepError(current as Step, state, { capacity, taken });
+		const error = stepError(current as Step, state, {
+			capacity,
+			taken,
+			checkFit,
+		});
 		if (error) {
 			setStepMessage(error);
 			return;
@@ -325,7 +389,7 @@ function WizardForm({
 		opId.current ??= crypto.randomUUID();
 		try {
 			const { jobId } = await trpcClient.machines.create.mutate(
-				toCreateInput(state, opId.current),
+				toCreateInput({ ...state, box: boxId }, opId.current),
 			);
 			setJob({ jobId, name: state.name, startAfter: state.startAfter });
 		} catch (error) {
@@ -440,11 +504,29 @@ function WizardForm({
 					{current === "disk" ? (
 						<StepDisk state={state} capacity={capacity} onChange={patch} />
 					) : null}
+					{current === "where" ? (
+						<StepWhere
+							boxes={boxes.boxes}
+							rooms={rooms}
+							need={{
+								memoryMiB: state.memoryMiB,
+								diskGiB: state.diskGiB,
+								vcpus: state.vcpus,
+							}}
+							picked={boxId}
+							onPick={pickBox}
+						/>
+					) : null}
 					{current === "network" ? (
 						<StepNetwork state={state} capacity={capacity} onChange={patch} />
 					) : null}
 					{current === "review" ? (
-						<StepReview state={state} capacity={capacity} onChange={patch} />
+						<StepReview
+							state={state}
+							capacity={capacity}
+							boxName={twoBoxes ? chosenBox?.name : undefined}
+							onChange={patch}
+						/>
 					) : null}
 					{/* Hardware shows its problem at the name field and in the fit panel: one message, not a second one below. */}
 					{stepMessage && !(current === "hardware" && state.name) ? (
@@ -477,7 +559,12 @@ function WizardForm({
 					{step > 0 ? (
 						<Button onClick={() => setStep(step - 1)}>Back</Button>
 					) : null}
-					<Button variant="primary" loading={creating} onClick={next}>
+					<Button
+						variant="primary"
+						loading={creating}
+						disabledReason={nextWhy}
+						onClick={next}
+					>
 						{last ? "Create machine" : "Next"}
 					</Button>
 				</div>

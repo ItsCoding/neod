@@ -1,0 +1,187 @@
+import type { BoxView, HostCapacity } from "@neo/shared";
+import { describe, expect, it } from "vitest";
+import { CAPACITY } from "@/features/machines/test-fixtures";
+import { stepsFor, toCreateInput } from "@/features/machines/wizard/state";
+import { initialState } from "@/features/machines/wizard/state";
+import { stepError } from "@/features/machines/wizard/validate";
+import { figuresOf, whereVerdict } from "@/features/machines/wizard/where";
+import { ISO_IMAGES } from "../test-fixtures";
+
+const box = (over: Partial<BoxView> = {}): BoxView => ({
+	id: "box-00000b02",
+	name: "box-2",
+	color: "green",
+	address: "192.168.1.11",
+	link: "online",
+	since: Date.UTC(2026, 11, 22, 8, 14),
+	reason: null,
+	release: "0.9.4",
+	memoryBytes: 32e9,
+	memoryFreeBytes: 28e9,
+	diskBytes: 1e12,
+	diskFreeBytes: 9e11,
+	threads: 8,
+	terminalEnabled: true,
+	canWake: true,
+	...over,
+});
+const local = box({ id: "local", name: "neo-host", color: "blue" });
+
+// 8192 MiB of memory and 519 GB of disk are free on the fixture host
+const need = { memoryMiB: 4096, diskGiB: 80, vcpus: 4 };
+const small: HostCapacity = { ...CAPACITY, assignedMemoryMiB: 32_000 };
+
+describe("what a box has free for a machine", () => {
+	it("is the memory no machine holds yet and the room in machine storage", () => {
+		expect(figuresOf(CAPACITY)).toEqual({
+			memoryFreeMiB: 8192,
+			memoryTotalMiB: 32768,
+			diskFreeBytes: 519e9,
+			diskTotalBytes: 931e9,
+		});
+	});
+});
+
+describe("whether a machine fits a box", () => {
+	it("fits when memory and disk have room, and says what stays free", () => {
+		const v = whereVerdict({ box: box(), local, capacity: CAPACITY, need });
+		expect(v.state).toBe("fits");
+		expect(v.title).toBe("Fits.");
+		expect(v.text).toContain("of memory");
+		expect(v.text).toContain("of disk stay free");
+	});
+
+	it("is too small for the memory, names what is missing, and gives the reason Next carries", () => {
+		const v = whereVerdict({
+			box: box(),
+			local,
+			capacity: small,
+			need: { ...need, memoryMiB: 8192 },
+		});
+		expect(v.state).toBe("small");
+		expect(v.title).toBe("Too small.");
+		expect(v.text).toMatch(/It needs 8\.6 GB of memory and box-2 has 805 MB free/);
+		expect(v.text).toContain("lower the memory in the Hardware step");
+		if (v.state === "small") expect(v.reason).toBe("box-2 is too small for this machine.");
+	});
+
+	it("is too small for the disk, and says so when both are short", () => {
+		const disk = whereVerdict({
+			box: box(),
+			local,
+			capacity: CAPACITY,
+			need: { ...need, diskGiB: 600 },
+		});
+		expect(disk.state).toBe("small");
+		expect(disk.text).toMatch(/of disk and box-2 has 519 GB free/);
+		expect(disk.text).toContain("in the Disk step");
+		const both = whereVerdict({
+			box: box(),
+			local,
+			capacity: small,
+			need: { memoryMiB: 8192, diskGiB: 600, vcpus: 2 },
+		});
+		expect(both.text).toMatch(/of memory and box-2 has .* free, and .* of disk/);
+	});
+
+	it("is not available while the box is offline, with the time and a way out", () => {
+		const v = whereVerdict({
+			box: box({ link: "offline" }),
+			local,
+			capacity: undefined,
+			need,
+		});
+		expect(v.state).toBe("away");
+		expect(v.title).toMatch(/^Offline since \d\d:\d\d\.$/);
+		expect(v.text).toBe("Wake it first, or pick neo-host.");
+		if (v.state === "away") expect(v.reason).toBe("box-2 is offline.");
+	});
+
+	it("is not available at another release, while connecting, or when refused", () => {
+		for (const [link, reason] of [
+			["mismatch", "box-2 runs another version than neo-host."],
+			["connecting", "box-2 is connecting."],
+			["refused", "box-2 was refused."],
+		] as const) {
+			const v = whereVerdict({ box: box({ link }), local, capacity: undefined, need });
+			expect(v.state).toBe("away");
+			if (v.state === "away") expect(v.reason).toBe(reason);
+		}
+	});
+
+	it("waits for the figures, and says so when they could not be read", () => {
+		const waiting = whereVerdict({ box: box(), local, capacity: undefined, need });
+		expect(waiting.state).toBe("away");
+		expect(waiting.text).toContain("Looking at what it has free");
+		const failed = whereVerdict({
+			box: box(),
+			local,
+			capacity: undefined,
+			capacityError: "box-2 did not answer",
+			need,
+		});
+		expect(failed.text).toContain("could not be read: box-2 did not answer");
+	});
+
+	it("is refused when the image the machine installs from is not in that box's library", () => {
+		const v = whereVerdict({
+			box: box(),
+			local,
+			capacity: CAPACITY,
+			need,
+			missingImage: "debian-13.iso",
+		});
+		expect(v.state).toBe("image");
+		expect(v.text).toContain("debian-13.iso is not in the library of box-2");
+		// room is judged first: a box that is too small says so before it talks about the image
+		const tooSmall = whereVerdict({
+			box: box(),
+			local,
+			capacity: small,
+			need: { ...need, memoryMiB: 8192 },
+			missingImage: "debian-13.iso",
+		});
+		expect(tooSmall.state).toBe("small");
+	});
+});
+
+describe("the Where step in the wizard", () => {
+	const base = initialState({
+		taken: [],
+		isos: ISO_IMAGES,
+		machines: [],
+		bridged: true,
+		natAvailable: true,
+	});
+
+	it("is a step only with a second box, after Disk, and never for a clone", () => {
+		expect(stepsFor("iso")).not.toContain("where");
+		expect(stepsFor("iso", true)).toEqual([
+			"source",
+			"os",
+			"hardware",
+			"disk",
+			"where",
+			"network",
+			"review",
+		]);
+		expect(stepsFor("clone", true)).not.toContain("where");
+	});
+
+	it("sends no box for a machine on this one, and names the box otherwise", () => {
+		expect(toCreateInput(base, "op-1")).not.toHaveProperty("box");
+		expect(toCreateInput({ ...base, box: "box-00000b02" }, "op-1").box).toBe(
+			"box-00000b02",
+		);
+	});
+
+	it("holds Hardware and Disk to the room of a box only while the box is not chosen yet", () => {
+		const ctx = { capacity: small, taken: [] as string[] };
+		const big = { ...base, memoryMiB: 16384 };
+		expect(stepError("hardware", big, ctx)).toMatch(/Not enough unassigned memory/);
+		expect(stepError("hardware", big, { ...ctx, checkFit: false })).toBeNull();
+		const huge = { ...base, diskGiB: 900 };
+		expect(stepError("disk", huge, ctx)).toMatch(/larger than the free space/);
+		expect(stepError("disk", huge, { ...ctx, checkFit: false })).toBeNull();
+	});
+});

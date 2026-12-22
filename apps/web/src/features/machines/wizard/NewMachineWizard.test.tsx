@@ -31,6 +31,10 @@ import {
 	validateNewMachineSearch,
 } from "@/features/machines/wizard/NewMachineWizard";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 
@@ -42,6 +46,8 @@ const mocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	jobWatch: vi.fn(),
 	statsLive: vi.fn(),
+	features: vi.fn(),
+	boxesList: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -54,6 +60,11 @@ vi.mock("@/lib/trpc", () => ({
 			statsLive: { subscribe: mocks.statsLive },
 		},
 		iso: { list: { query: mocks.isoList } },
+		features: { list: { query: mocks.features } },
+		boxes: {
+			list: { query: mocks.boxesList },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		jobs: { watch: { subscribe: mocks.jobWatch } },
 	},
 }));
@@ -156,6 +167,8 @@ beforeEach(() => {
 	mocks.watch.mockReset().mockImplementation(() => ({ unsubscribe: () => {} }));
 	mocks.capacity.mockReset().mockResolvedValue(CAPACITY);
 	mocks.isoList.mockReset().mockResolvedValue(ISO_IMAGES);
+	mocks.features.mockReset().mockResolvedValue(["machines"]);
+	mocks.boxesList.mockReset().mockResolvedValue([]);
 	mocks.create.mockReset().mockResolvedValue({ jobId: JOB_ID });
 	mocks.statsLive
 		.mockReset()
@@ -403,5 +416,104 @@ describe("NewMachineWizard in the native shell", () => {
 		expect(router.state.location.pathname).toBe("/machines/debian-01/console");
 		expect(replace).toHaveBeenCalledWith("/machines/debian-01/console");
 		expect(push).not.toHaveBeenCalled();
+	});
+});
+
+describe("NewMachineWizard with a second box", () => {
+	const SMALL = { ...CAPACITY, memoryMiB: 32768, assignedMemoryMiB: 31000 };
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+		mocks.boxesList.mockResolvedValue([LOCAL, SECOND]);
+		mocks.capacity.mockImplementation(async (input?: { box?: string }) =>
+			input?.box === SECOND.id ? SMALL : CAPACITY,
+		);
+	});
+
+	it("asks where, after the disk, and shows what each box has free", async () => {
+		renderWizard("/machines/new");
+		await screen.findByText("Where");
+		await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		const here = within(group).getByRole("radio", { name: /neo-host/ });
+		expect((here as HTMLInputElement).checked).toBe(true);
+		expect(within(group).getAllByText("Free memory")).toHaveLength(2);
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(1),
+		);
+	});
+
+	it("says too small with the reason, and holds Next back until a box that fits is picked", async () => {
+		renderWizard("/machines/new");
+		const user = await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(within(group).getByText(/Too small\./)).toBeTruthy(),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		const nextButton = screen.getByRole("button", { name: "Next" });
+		expect(nextButton.getAttribute("aria-disabled")).toBe("true");
+		const reasonId = nextButton.getAttribute("aria-describedby") ?? "";
+		expect(document.getElementById(reasonId)?.textContent).toMatch(/box-2/);
+		await user.click(within(group).getByRole("radio", { name: /neo-host/ }));
+		expect(
+			screen
+				.getByRole("button", { name: "Next" })
+				.getAttribute("aria-disabled"),
+		).not.toBe("true");
+	});
+
+	it("sends the box when it is not this one, and nothing when it is", async () => {
+		mocks.capacity.mockResolvedValue(CAPACITY);
+		renderWizard("/machines/new");
+		const user = await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ box: SECOND.id });
+	});
+
+	it("does not send a box for this box", async () => {
+		renderWizard("/machines/new");
+		await next(4);
+		const user = await next(2);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("box");
+	});
+
+	it("has no Where step for a clone (it is made on the box of its source)", async () => {
+		renderWizard(`/machines/new?source=clone&clone=${DEBIAN.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		expect(screen.queryByText("Where")).toBeNull();
+	});
+
+	it("has no Where step while there is one box", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		renderWizard("/machines/new");
+		await screen.findByRole("button", { name: "Next" });
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(screen.queryByText("Where")).toBeNull();
+	});
+
+	it("has no accessibility violations on the Where step", async () => {
+		renderWizard("/machines/new");
+		await next(4);
+		await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(screen.getAllByText(/Fits\.|Too small\./).length).toBe(2),
+		);
+		const results = await axe(document.body);
+		expect(results.violations.map((v) => v.id)).toEqual([]);
 	});
 });

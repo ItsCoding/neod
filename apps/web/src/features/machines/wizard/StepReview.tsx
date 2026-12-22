@@ -16,6 +16,8 @@ import {
 type Props = {
 	state: WizardState;
 	capacity: HostCapacity;
+	/** The box the machine will run on; only with a second box. */
+	boxName?: string;
 	onChange: (patch: Partial<WizardState>) => void;
 };
 
@@ -29,7 +31,7 @@ const SOURCE_TEXT = (state: WizardState) =>
 				: "Blank disk";
 
 /** Step 6: the summary, the impact on the host, and "Start after creation". Create is the footer button. */
-export function StepReview({ state, capacity, onChange }: Props) {
+export function StepReview({ state, capacity, boxName, onChange }: Props) {
 	const os = OS_DEFAULTS[state.os];
 	const threadsAfter = capacity.assignedVcpus + state.vcpus;
 	const memoryAfter = capacity.assignedMemoryMiB + state.memoryMiB;
@@ -39,6 +41,7 @@ export function StepReview({ state, capacity, onChange }: Props) {
 				<Kv
 					items={[
 						{ k: "Name", value: state.name, mono: true },
+						...(boxName ? [{ k: "Box", value: boxName }] : []),
 						{ k: "Source", value: SOURCE_TEXT(state) },
 						{
 							k: "Guest OS",
