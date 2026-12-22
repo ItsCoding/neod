@@ -133,7 +133,12 @@ The script does not reboot by itself."
 	root="$(move_root_mnt)"
 	move_sync_system 1
 	conv_say "step 4: verifying the copy (the manifest of the stopped system, then the new disk read back after closing and opening it)"
-	move_manifest_build "$(mp /)" "$(move_run_dir)/manifest.final.tsv"
+	# the system is stopped: nothing may vanish or change under the walk. When it does (a QEMU proof run: a symlink of timers.target.wants was gone between the
+	# walk and the stat), the cut-over stops with a clear word and the units that still run, instead of a bare stat error
+	if ! move_manifest_build "$(mp /)" "$(move_run_dir)/manifest.final.tsv"; then
+		conv_warn "units that still run: $(systemctl list-units --type=service,timer --state=running,waiting --no-legend 2>/dev/null | awk '{ print $1 }' | tr '\n' ' ')"
+		conv_die "the manifest of the stopped system could not be built (above): a file changed or vanished while it was read. Nothing on the old disk was changed; the services are started again. Run cutover again."
+	fi
 	move_umount_target
 	move_mount_target
 	conv_drop_caches

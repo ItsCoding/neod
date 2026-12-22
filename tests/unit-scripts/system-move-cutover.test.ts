@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { neoDb } from "./conversion-visit.js";
@@ -215,6 +215,23 @@ describe("cutover, a copy that does not verify", () => {
 		expect(r.status, r.stdout + r.stderr).toBe(0);
 		expect(m.record("state")).toBe("superseded");
 	});
+
+	test.skipIf(process.getuid?.() === 0)(
+		"a manifest of the stopped system that cannot be built ends the cut-over with a clear word and starts the services again (found by the QEMU proof E4)",
+		() => {
+			ready();
+			m.put("var/lib/neo/unreadable-now", "x\n");
+			chmodSync(join(m.h.root, "var/lib/neo/unreadable-now"), 0o000);
+			const r = cut();
+			chmodSync(join(m.h.root, "var/lib/neo/unreadable-now"), 0o600);
+			expect(r.status).toBe(1);
+			expect(r.stderr).toContain(
+				"the manifest of the stopped system could not be built",
+			);
+			expect(r.stderr).toContain("the services are started again");
+			expect(m.record("state")).toBe("copied");
+		},
+	);
 
 	test("every rsync of the move, copy and verify, runs with -x (C1)", () => {
 		ready();
