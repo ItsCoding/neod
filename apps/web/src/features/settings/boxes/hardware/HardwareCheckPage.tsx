@@ -167,17 +167,19 @@ function ChooseParts({
 								{planError}
 							</Banner>
 						) : null}
-						<Banner
-							kind="warn"
-							title={`The check puts ${box.name} under heavy load`}
-						>
-							Memory, disk and processor are pushed hard.{" "}
-							{running > 0
-								? `The ${machinesText(running)} running on ${box.name}`
-								: `The machines and apps on ${box.name}`}{" "}
-							may be slow while it runs. Pick a quiet time. You can cancel at
-							any time.
-						</Banner>
+						{refusal ? null : (
+							<Banner
+								kind="warn"
+								title={`The check puts ${box.name} under heavy load`}
+							>
+								Memory, disk and processor are pushed hard.{" "}
+								{running > 0
+									? `The ${machinesText(running)} running on ${box.name}`
+									: `The machines and apps on ${box.name}`}{" "}
+								may be slow while it runs. Pick a quiet time. You can cancel at
+								any time.
+							</Banner>
+						)}
 						{running > 0 && chosen.includes("memory") ? (
 							<Banner
 								kind="warn"

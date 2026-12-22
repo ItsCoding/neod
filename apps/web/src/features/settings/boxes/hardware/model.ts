@@ -144,7 +144,7 @@ export function partFacts(
 				minutes: 0,
 			};
 		return {
-			text: `Reads its health, then writes about ${formatBytes(write)} of test files, reads them back and removes them. This tests the part that was written, not the whole disk.`,
+			text: `Reads its health, then writes ${plan ? `about ${formatBytes(write)} of ` : ""}test files, reads them back and removes them. This tests the part that was written, not the whole disk.`,
 			minutes: minutes(0, write),
 		};
 	}

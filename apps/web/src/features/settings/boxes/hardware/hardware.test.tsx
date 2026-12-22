@@ -301,6 +301,9 @@ describe("Check hardware: choosing the parts", () => {
 		expect(await screen.findByText("box-2 cannot be checked now")).toBeTruthy();
 		expect(screen.getAllByText("box-2 is offline.").length).toBeGreaterThan(0);
 		expect(api.hwcheck.prepare.query).not.toHaveBeenCalled();
+		// no warning about load and no amount of data for a box that is not asked
+		expect(screen.queryByText(/under heavy load/)).toBeNull();
+		expect(screen.queryByText(/writes about 0 B/)).toBeNull();
 		expect(
 			within(main())
 				.getByRole("button", { name: "Start check…" })
