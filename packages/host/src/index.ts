@@ -97,10 +97,17 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export {
+	assertDefinitionDisksSelfContained,
+	assertVolumeSelfContained,
+	hardDiskVolumes,
+	readQcow2Head,
+} from "./libvirt/image-guard.js";
+export {
 	type ParsedDomain,
 	POOL_DIRS,
 	parseDomainXml,
 } from "./libvirt/parse.js";
+export { qcow2Header } from "./libvirt/qcow2-fixture.js";
 export {
 	auditAgentDomain,
 	auditRestoredDomain,

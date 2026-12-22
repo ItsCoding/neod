@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
+	assertDefinitionDisksSelfContained,
+	assertVolumeSelfContained,
 	auditAgentDomain,
 	type DomainSpec,
 	type VmDriver,
@@ -48,6 +50,16 @@ function auditXml(xml: string): void {
 			"INVALID",
 			`The machine definition is not safe to define: ${problems.slice(0, 3).join("; ")}`,
 		);
+}
+
+/**
+ * The audit, and then a look at the header of every hard disk it names: a qcow2 image from box 1 may name a backing file or a data
+ * file elsewhere on this box, which libvirt (root) would open and QEMU hand to the guest. Snapshot overlays, whose base is in
+ * the pool, pass.
+ */
+async function auditDefinition(vm: VmDriver, xml: string): Promise<void> {
+	auditXml(xml);
+	await assertDefinitionDisksSelfContained(vm, xml);
 }
 
 /** A screenshot folder is gone within seconds; one this old was left by a session that ended between the answer and the copy. */
@@ -135,7 +147,10 @@ export function createVmHandlers(
 		},
 		"vm.define": async ({ spec }) => {
 			for (const cd of spec.cdroms) if (cd.image) notNas(cd.image.pool);
-			await driver().define(spec as DomainSpec);
+			const vm = driver();
+			for (const disk of spec.disks)
+				await assertVolumeSelfContained(vm, disk.pool, disk.volume);
+			await vm.define(spec as DomainSpec);
 			return null;
 		},
 		"vm.delete": async ({ name, deleteDisks }) => {
@@ -144,8 +159,9 @@ export function createVmHandlers(
 		},
 		"vm.dumpxml": async ({ name }) => ({ xml: await driver().dumpXml(name) }),
 		"vm.definexml": async ({ xml, mode }) => {
-			auditXml(xml);
-			return await driver().defineXml(xml, mode);
+			const vm = driver();
+			await auditDefinition(vm, xml);
+			return await vm.defineXml(xml, mode);
 		},
 		"vm.nvram.materialize": async ({ name }) => {
 			await driver().materializeNvram(name);
@@ -184,13 +200,18 @@ export function createVmHandlers(
 		},
 		"vm.volume.clone": async ({ pool, from, to }) => {
 			notNas(pool);
-			await driver().cloneVolume(pool, from, to);
+			const vm = driver();
+			// a copy of an image follows what its header names: look first
+			await assertVolumeSelfContained(vm, pool, from);
+			await vm.cloneVolume(pool, from, to);
 			return null;
 		},
 		"vm.volume.convert": async ({ from, to }) => {
 			notNas(from.pool);
 			notNas(to.pool);
-			await driver().convertVolume(from, to);
+			const vm = driver();
+			await assertVolumeSelfContained(vm, from.pool, from.volume);
+			await vm.convertVolume(from, to);
 			return null;
 		},
 		"vm.volume.read": async ({ pool, name }, ctx) => {
@@ -223,6 +244,13 @@ export function createVmHandlers(
 							Readable.from(take(io.input, bytes)),
 							{ signal: io.signal },
 						);
+						// What box 1 wrote must not name other files of this box; a volume that does is removed again.
+						try {
+							await assertVolumeSelfContained(vol, pool, name);
+						} catch (error) {
+							await vol.deleteVolume(pool, name).catch(() => {});
+							throw error;
+						}
 					}),
 			};
 			return start;
@@ -255,8 +283,9 @@ export function createVmHandlers(
 		"vm.safety.snapshot": async ({ name, id }) =>
 			await driver().safetySnapshot(name, id),
 		"vm.safety.revert": async ({ name, id, savedXml }) => {
-			auditXml(savedXml);
-			await driver().revertSafetySnapshot(name, id, savedXml);
+			const vm = driver();
+			await auditDefinition(vm, savedXml);
+			await vm.revertSafetySnapshot(name, id, savedXml);
 			return null;
 		},
 		"vm.safety.release": async ({ name, id }) => {

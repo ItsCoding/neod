@@ -262,6 +262,8 @@ describe("what the agent refuses", () => {
 
 		test("a definition made of neod's own parts reaches the driver", async () => {
 			const { vm, calls } = watched();
+			// the disk is a volume of the pool: the agent looks at its header before it defines the machine
+			await vm.createVolume("neo-vms", "dev-box-disk0.qcow2", 1 << 20, "qcow2");
 			const reply = await ask(vm, "vm.definexml", {
 				xml: good,
 				mode: "create",

@@ -160,6 +160,14 @@ function diskRule(expect: RestoreExpectation, seen: Set<string>): Rule {
 					report(`the disk ${target} is not one of the backup's disks`);
 					return;
 				}
+				// Only the two formats whose files name no other file by themselves (a qcow2 header is looked at by the agent): a
+				// declared `vmdk` makes libvirt and QEMU open the extents the descriptor file names.
+				const drivers = kidsOf(disk, "driver");
+				if (
+					drivers.length !== 1 ||
+					!/^(?:qcow2|raw)$/.test(drivers[0]?.attrs.type ?? "")
+				)
+					report(`the disk ${target} is not a qcow2 or raw image`);
 				if (
 					disk.attrs.type !== "file" ||
 					!source ||

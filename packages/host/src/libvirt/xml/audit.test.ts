@@ -61,6 +61,20 @@ describe("the audit of a definition sent to the agent of a box", () => {
 		);
 		expect(auditAgentDomain(xml).join(" ")).toContain("vda");
 	});
+
+	test("a hard disk read as vmdk (its descriptor names the extents) or with no format is refused; qcow2 and raw pass", () => {
+		const base = buildDomainXml(BASE_SPEC);
+		expect(base).toContain("type='qcow2'");
+		for (const bad of ["vmdk", "vhdx", "qed"])
+			expect(
+				auditAgentDomain(base.replace("type='qcow2'", `type='${bad}'`)).join(
+					" ",
+				),
+			).toContain("not a qcow2 or raw image");
+		expect(
+			auditAgentDomain(base.replace("type='qcow2'", "type='raw'")),
+		).toEqual([]);
+	});
 });
 
 const good = buildDomainXml(BASE_SPEC);
