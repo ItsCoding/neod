@@ -15,6 +15,10 @@ import { Transform } from "node:stream";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { startRestore } from "../../apps/server/src/backups/restore.js";
 import { makeRig } from "../../apps/server/src/backups/test-rig.js";
+import {
+	fingerprintAfter,
+	fingerprintOf,
+} from "../../apps/server/src/jobs/firmware-pending.js";
 import { createBoxHelper } from "../../packages/host/src/box/box-helper.js";
 import {
 	connectionLink,
@@ -32,6 +36,7 @@ import type { JobView } from "../../packages/shared/src/index.js";
 import {
 	BackupManifest,
 	type BoxId,
+	FIRMWARE_CHANGED,
 	type RestoreInput,
 } from "../../packages/shared/src/index.js";
 import { releaseTarball, skipRealHost } from "./helpers.js";
@@ -378,6 +383,68 @@ describe.skipIf(skipRealHost)(
 			await waitState(name, "running");
 			await driver.power(name, "forceOff");
 			await waitState(name, "stopped");
+
+			// Fix round 3, on real OVMF and swtpm files through box 2's own helper: the revert of a kept commit puts the earlier files back
+			// byte for byte and leaves nothing beside them; and after a real boot the helper replaces the live files only if they still
+			// hold what was committed (a boot that wrote to them is a run whose state is kept).
+			const helper = createBoxHelper(connection);
+			const read = (n: string, u: string) =>
+				helper.call("vm.firmware.read", { name: n, uuid: u });
+			const write = (step: string, extra: Record<string, unknown> = {}) =>
+				helper.call("vm.firmware.write", {
+					name,
+					uuid,
+					step,
+					...extra,
+				} as never);
+			const helperFiles = () =>
+				second([
+					"sh",
+					"-c",
+					`ls ${NVRAM_DIR} ${TPM_DIR}/${uuid}/tpm2 | grep -E 'neo-(new|prev|none)' || true`,
+				]).trim();
+			const live = await read(name, uuid);
+			const before = fingerprintOf(live);
+			const other = await read(restored, newUuid);
+			const stageOther = () =>
+				write("stage", {
+					...(other.nvram !== null ? { nvram: other.nvram } : {}),
+					...(other.tpm ? { tpm: other.tpm } : {}),
+				});
+			const after = fingerprintAfter(before, {
+				nvram: other.nvram,
+				tpm: other.tpm ?? [],
+			});
+			await stageOther();
+			await write("commit", { keep: true, expect: before });
+			expect(fingerprintOf(await read(name, uuid))).toEqual(after);
+			await write("revert", { expect: after });
+			expect(fingerprintOf(await read(name, uuid))).toEqual(before);
+			expect(helperFiles()).toBe("");
+
+			await stageOther();
+			await write("commit", { keep: true, expect: before });
+			await driver.power(name, "start");
+			await waitState(name, "running");
+			await sleep(5000);
+			await driver.power(name, "forceOff");
+			await waitState(name, "stopped");
+			const booted = fingerprintOf(await read(name, uuid));
+			const wrote = JSON.stringify(booted) !== JSON.stringify(after);
+			process.stderr.write(
+				`[box-vm-backup-ssh] a boot of ${name} ${wrote ? "changed" : "did not change"} its UEFI and TPM files\n`,
+			);
+			if (wrote) {
+				await expect(write("revert", { expect: after })).rejects.toThrow(
+					FIRMWARE_CHANGED,
+				);
+				expect(fingerprintOf(await read(name, uuid))).toEqual(booted);
+				await write("settle");
+			} else {
+				await write("revert", { expect: after });
+				expect(fingerprintOf(await read(name, uuid))).toEqual(before);
+			}
+			expect(helperFiles()).toBe("");
 		}, 900_000);
 
 		test("a raw disk with data in its first part: it arrives on box 1 sparse; on the way back libvirt writes it whole, which is what the room check counts", async () => {
