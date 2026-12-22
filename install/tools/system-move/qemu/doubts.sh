@@ -36,6 +36,8 @@ cmd_d11() {
 	cmd_restore plain-copied
 	g 'sudo virsh autostart --disable secretvm' | out
 	flow_cutover plain || { c_fail D11 "cutover did not complete"; return 1; }
+	# the cut-over does not reboot: stop the machine (a clean power off) and start it again, as the owner's reboot does; BootNext points to the new disk
+	stop_vms
 	boot_nas
 	boot_both
 	wait_ssh 1800
