@@ -384,6 +384,9 @@ export class BackupService {
 			for (const volume of volumes) {
 				const id = SCRATCH.exec(volume.name)?.[1];
 				if (!id || owners.has(id) || used.has(volume.name)) continue;
+				// the disk of an original that was kept after a move is held by no definition and may be named like a scratch copy
+				if (this.deps.machines.originals?.isKept(box, pool, volume.name))
+					continue;
 				const job = this.deps.jobs.get(id);
 				// Asked right before the delete: a job that started after the active list was taken is not final yet.
 				if (
@@ -1540,6 +1543,11 @@ export class BackupService {
 		);
 		if (rest.length === have.length)
 			throw new NeoError("NOT_FOUND", "That disk is not on the list");
+		if (this.deps.machines.originals?.isKept(box, pool, volume))
+			throw new NeoError(
+				"CONFLICT",
+				"This disk belongs to the original of a machine that was moved to another box; delete the original from the machine list",
+			);
 		const vm = vmOn(this.deps.machines.driver, box);
 		const exists = (await vm.volumes(pool as never)).some(
 			(v) => v.name === volume,
@@ -1571,6 +1579,17 @@ export class BackupService {
 					(v) => v.name === disk.volume,
 				);
 				if (!found) continue;
+				// the original of a moved machine is held by no definition: it is not an old disk to be cleaned up
+				if (
+					this.deps.machines.originals?.isKept(
+						disk.box as BoxId,
+						disk.pool,
+						disk.volume,
+					)
+				) {
+					keep.push(disk);
+					continue;
+				}
 				const holders = await vm.volumeHolders(disk.pool as never, disk.volume);
 				const same =
 					disk.capacityBytes === null ||

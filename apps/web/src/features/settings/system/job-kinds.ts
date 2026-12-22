@@ -9,6 +9,8 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"vm.backup": "Back up machine",
 	"vm.backup.verify": "Check machine backup",
 	"vm.restore": "Restore machine backup",
+	"machine.move": "Move machine to another box",
+	"machine.moveback": "Move machine back",
 	"vm.backup.prune": "Clean up machine backups",
 	"vm.backup.folder": "Back up machine to a folder",
 	"vm.export.remove": "Remove machine export",

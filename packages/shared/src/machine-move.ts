@@ -1,0 +1,108 @@
+import { z } from "zod";
+import { BoxId } from "./ids.js";
+import { DomainName, MachineUuid } from "./machines.js";
+
+// Moving a machine from one box to the other (second box, phase 2, milestone 3): what is asked, what is checked, what is kept.
+
+const OpId = z.uuid();
+
+/** One thing that is looked at before anything stops. `ok: false` refuses the move and `fix` says what to change; `warning` is ok with a remark. */
+export const MoveCheck = z.object({
+	id: z.string().max(40),
+	ok: z.boolean(),
+	/** What was found, in words for the owner. */
+	text: z.string().max(400),
+	/** What to change when the check is refused; null when it passed. */
+	fix: z.string().max(400).nullable(),
+	/** A check that passed with something the owner should know (a missing processor feature). */
+	warning: z.boolean().default(false),
+});
+export type MoveCheck = z.infer<typeof MoveCheck>;
+
+export const MoveCheckInput = z.strictObject({
+	name: DomainName,
+	to: BoxId,
+});
+export type MoveCheckInput = z.infer<typeof MoveCheckInput>;
+
+export const MoveCheckResult = z.object({
+	checks: z.array(MoveCheck),
+	/** The bytes that cross the connection: the length of every disk file as the source gives it. */
+	copyBytes: z.number().int().min(0),
+	/** From the speed measured between the two boxes at the last move or copy; null when no speed has been measured yet. */
+	estimateSeconds: z.number().int().min(0).nullable(),
+	/** The measured speed the estimate is made from (bytes per second), null when none is known. */
+	bytesPerSecond: z.number().min(0).nullable(),
+});
+export type MoveCheckResult = z.infer<typeof MoveCheckResult>;
+
+export const MoveInput = z.strictObject({
+	name: DomainName,
+	to: BoxId,
+	/** A backup of the stopped machine first (on by default); a failed backup ends the move and starts the machine again. */
+	backup: z.boolean(),
+	opId: OpId,
+});
+export type MoveInput = z.infer<typeof MoveInput>;
+
+export const MoveBackInput = z.strictObject({ name: DomainName, opId: OpId });
+export type MoveBackInput = z.infer<typeof MoveBackInput>;
+
+export const OriginalDeleteInput = z.strictObject({
+	uuid: MachineUuid,
+	opId: OpId,
+});
+export type OriginalDeleteInput = z.infer<typeof OriginalDeleteInput>;
+
+export const OriginalState = z.enum([
+	"copying",
+	"moving",
+	"undoing",
+	"kept",
+	"going-back",
+	"deleting",
+]);
+export type OriginalState = z.infer<typeof OriginalState>;
+
+export const OriginalVolume = z.object({
+	pool: z.string().max(40),
+	volume: z.string().max(300),
+	bytes: z.number().int().min(0),
+});
+export type OriginalVolume = z.infer<typeof OriginalVolume>;
+
+/** The original of a moved machine, as the machines list shows it on its first box: "Moved to <box>". */
+export const OriginalView = z.object({
+	uuid: MachineUuid,
+	name: DomainName,
+	fromBox: BoxId,
+	toBox: BoxId,
+	state: OriginalState,
+	movedAt: z.number().int().min(0),
+	/** What the original still takes on its box (the sum of its disk files). */
+	bytes: z.number().int().min(0),
+	volumes: z.array(OriginalVolume),
+	/** Going back and deleting are offered only for a move that is done (`kept`). */
+	canGoBack: z.boolean(),
+	canDelete: z.boolean(),
+});
+export type OriginalView = z.infer<typeof OriginalView>;
+
+/** What the job `machine.move` is given. The boxes are ids; `local` is this server. */
+export const MachineMoveParams = z.object({
+	name: DomainName,
+	uuid: MachineUuid,
+	from: BoxId,
+	to: BoxId,
+	backup: z.boolean(),
+	/** Where the backup goes (the engine's choice at the start); the job asks the backup service for it. */
+	opId: OpId.optional(),
+});
+export type MachineMoveParams = z.infer<typeof MachineMoveParams>;
+
+/** What the job `machine.moveback` is given: the machine whose original is kept. */
+export const MachineMoveBackParams = z.object({
+	name: DomainName,
+	uuid: MachineUuid,
+});
+export type MachineMoveBackParams = z.infer<typeof MachineMoveBackParams>;

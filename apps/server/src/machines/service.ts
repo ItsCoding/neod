@@ -21,6 +21,7 @@ import type { Db } from "../db/open.js";
 import { computeCapacity, DEFAULT_RESERVE_PERCENT } from "./capacity.js";
 import type { MachineEventLog } from "./event-log.js";
 import type { DiskGuard } from "./guard.js";
+import { OriginalStore } from "./originals.js";
 import { OpQueue } from "./queue.js";
 import { AddressTracker, type MachineRuntime } from "./runtime.js";
 import { SnapshotSizes } from "./snapshot-sizes.js";
@@ -79,6 +80,7 @@ const OP_LABEL: Record<MachineOp, string> = {
 	rename: "Machine renamed",
 	backup: "Backup made",
 	restore: "Restored from a backup",
+	move: "Moved to another box",
 };
 
 /** The line (and its level) a lifecycle event adds to the Logs tab; null when it adds none. */
@@ -107,6 +109,8 @@ export function lifecycleLine(
 export class MachineService {
 	readonly driver: VmDriver;
 	readonly guard: DiskGuard;
+	/** The originals of machines that were moved to another box: their volumes and names are kept (see `originals.ts`). */
+	readonly originals: OriginalStore;
 	private readonly reservePercent?: () => number;
 	private readonly startBlocked?: () => string | null;
 	private readonly snapshotSizes: SnapshotSizes;
@@ -156,6 +160,7 @@ export class MachineService {
 		this.events.setMaxListeners(0);
 		this.driver = opts.driver;
 		this.guard = opts.guard;
+		this.originals = new OriginalStore(opts.db, opts.clock);
 		this.reservePercent = opts.reservePercent;
 		this.startBlocked = opts.startBlocked;
 		this.snapshotSizes = new SnapshotSizes({
@@ -344,8 +349,9 @@ export class MachineService {
 		};
 	}
 
+	/** A name that is being created, or that a kept original of a moved machine holds (it stays reserved until the original is deleted). */
 	isReserved(name: string): boolean {
-		return this.reserved.has(name);
+		return this.reserved.has(name) || this.originals.nameReserved(name);
 	}
 
 	async power(name: string, action: PowerAction, opId: string): Promise<void> {

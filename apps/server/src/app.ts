@@ -2712,6 +2712,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		jobs,
 		boxExists: (id) => boxStore.get(id) !== undefined,
 		boxName: (id) => boxStore.get(id)?.name,
+		isKept: (box, pool, volume) =>
+			machines?.originals.isKept(box, pool, volume) ?? false,
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
