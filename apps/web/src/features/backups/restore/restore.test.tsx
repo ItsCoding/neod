@@ -366,6 +366,32 @@ describe("restoring a machine", () => {
 		expect(screen.queryByLabelText("Which box")).toBeNull();
 	});
 
+	it("names the box in the summary of a new machine when there is a choice", () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const ctx = ctxOf({
+			boxes: [{ id: "box-00000b02", name: "Box 2" }],
+		});
+		const { rerender } = render(
+			<ConfirmStep
+				item={machine}
+				draft={{ ...draft, box: "box-00000b02" }}
+				update={() => {}}
+				ctx={ctx}
+			/>,
+		);
+		expect(screen.getByText("Box")).toBeTruthy();
+		expect(screen.getByText("Box 2")).toBeTruthy();
+		rerender(
+			<ConfirmStep
+				item={machine}
+				draft={{ ...draft, box: "box-00000b02" }}
+				update={() => {}}
+				ctx={ctxOf()}
+			/>,
+		);
+		expect(screen.queryByText("Box")).toBeNull();
+	});
+
 	it("hides the pool choice with one pool and shows it with more", () => {
 		const draft = initialDraft(machine, { pointId: "p" });
 		const { rerender } = render(
