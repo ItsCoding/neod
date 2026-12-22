@@ -99,14 +99,18 @@ start() {
 	# (E3b review 14: /dev/sda, rotation_rate 1 = SSD, TRIM with a 512 byte granularity; no NVMe anywhere)
 	local main_dev bi d0opts="discard=unmap,detect-zeroes=unmap"
 	bi="$([ "$boot_iso" = 1 ] && printf 2 || printf 1)"
+	# bootindex makes OVMF put these devices first in BootOrder at EVERY start of QEMU (it rewrites the variable from the fw_cfg boot order): the firmware's own
+	# entries, which the move changes (BootNext, BootOrder), would then not decide any cold start. NEO_QEMU_NO_BOOTINDEX=1 leaves them out (the two-disk proof).
+	local bi_opt=",bootindex=$bi" nvme_bi=",bootindex=2"
+	if [ "${NEO_QEMU_NO_BOOTINDEX:-}" = 1 ]; then bi_opt=""; nvme_bi=""; fi
 	if [ "$sata" = 1 ]; then
-		main_dev=(-device "ide-hd,drive=d0,bus=ide.0,serial=NEOSSD000001,rotation_rate=1,discard_granularity=512,bootindex=$bi")
+		main_dev=(-device "ide-hd,drive=d0,bus=ide.0,serial=NEOSSD000001,rotation_rate=1,discard_granularity=512${bi_opt}")
 		# The NUC's SSD says DISC-ZERO 0: a TRIM is accepted and may leave the old bytes readable. QEMU must not be kinder than that, or fstrim would zero the deleted
 		# blocks by itself and the raw scan would prove nothing about the scrub (the first SATA run without this showed 0 leaks for a conversion WITHOUT a scrub). So TRIM is
 		# ignored; zero writes are detected and stored as zero clusters, so the disk image does not grow with the zero fills.
 		d0opts="discard=ignore,detect-zeroes=on"
 	else
-		main_dev=(-device "scsi-hd,drive=d0,bus=scsi0.0,scsi-id=0,serial=NEOSSD000001,bootindex=$bi")
+		main_dev=(-device "scsi-hd,drive=d0,bus=scsi0.0,scsi-id=0,serial=NEOSSD000001${bi_opt}")
 	fi
 	[ "$no_main" = 1 ] || case "$disk" in "$QC"/*) ;; *) die "the disk must be under $QC" ;; esac
 	[ -z "$usb" ] || case "$usb" in "$QC"/*) ;; *) die "the usb disk must be under $QC" ;; esac
@@ -143,7 +147,7 @@ start() {
 	if [ -n "$nvme" ]; then
 		# the new system disk of a move (an NVMe SSD, as the NUC's new 1 TB disk is); it boots second, after the main disk
 		args+=(-drive "if=none,id=n0,file=$nvme,format=qcow2,discard=unmap,detect-zeroes=unmap"
-			-device "nvme,drive=n0,serial=NEOMOVE000002,bootindex=2")
+			-device "nvme,drive=n0,serial=NEOMOVE000002${nvme_bi}")
 	fi
 	if [ -n "$lan" ]; then
 		# a second NIC joined to the other VM by a socket (listen:PORT on one side, connect:PORT on the other): the "NAS" segment 192.168.77.0/24

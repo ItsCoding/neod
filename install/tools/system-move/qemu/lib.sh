@@ -15,6 +15,9 @@ DISKS="$QC/disks"
 BASE_NUC="${NEO_M5_BASE_NUC:-provisioned-nuc-layout.qcow2}"
 BASE_NAS="${NEO_M5_BASE_NAS:-nas-provisioned.qcow2}"
 export NEO_QEMU_SATA=1
+# no bootindex on the disks: the firmware's own boot entries and BootNext decide, as on the NUC (with a bootindex OVMF re-sorts BootOrder at every start of QEMU,
+# so every cold start of a checkpoint booted the old disk whatever the move had set: found by the QEMU proof P8, P10, P11, G14, D10)
+export NEO_QEMU_NO_BOOTINDEX=1
 # The harness's own test values (never a real secret). The passwords reach the guests through files in $QC (0600), never through argv.
 M5_PW_FILE="$QC/ssh/m5-disk-password"
 M5_PW='a disk password for the qemu proofs'
@@ -51,7 +54,7 @@ boot_old() {
 boot_new() {
 	run start neo-host --no-main --nvme "$DISKS/nvme.qcow2" --lan connect:5577 --lan-mac 52:54:00:77:00:02 --fwd 2224:2222 "$@"
 }
-# boot_both [options]: the firmware decides (BootNext, BootOrder): both disks attached, the old one first in the firmware's device order.
+# boot_both [options]: the firmware decides (BootNext, BootOrder): both disks attached, no bootindex (the entries of the NVRAM decide).
 boot_both() { boot_old "$@"; }
 wait_ssh() { run wait-ssh neo-host "${1:-1500}"; }
 power_cut() { run kill neo-host; }
