@@ -95,8 +95,30 @@ async function until(what: string, probe: () => boolean, timeoutMs: number) {
  * connected). The framed message with `sudo neo-net-confirm` comes earlier, while the change is still being made, and the
  * bridge device exists long before it is up: neither says that the state can be read.
  */
-const bridgeIsUp = (job: { output(): string }) =>
-	until("br0 to be up", () => job.output().includes("br0 is up;"), 20 * 60_000);
+async function bridgeIsUp(job: {
+	done: Promise<{ status: number; out: string; err: string }>;
+	output(): string;
+}) {
+	// An installer that ends first (the change rolled back or failed) never says "br0 is up": fail at once with what it
+	// said, not after the 20 minutes of the wait.
+	let ended: { status: number; out: string; err: string } | undefined;
+	void job.done.then((r) => {
+		ended = r;
+	});
+	await until(
+		"br0 to be up",
+		() => {
+			if (job.output().includes("br0 is up;")) return true;
+			if (ended) {
+				throw new Error(
+					`the installer ended (status ${ended.status}) before br0 was up:\n${ended.out}${ended.err}`,
+				);
+			}
+			return false;
+		},
+		20 * 60_000,
+	);
+}
 
 const exists = (path: string) => run(["test", "-e", path]).status === 0;
 const addrOf = (nic: string) =>
@@ -152,6 +174,38 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		run(["rm", "-rf", remote]);
 		rmSync(work, { recursive: true, force: true });
 	}, 600_000);
+
+	/**
+	 * Puts the host back after an ifupdown case that failed halfway: no rollback timer, no pending change, no br0, the old
+	 * interfaces file, the NIC up again. Without it the next case starts on a bridge and a running installer ("br0 exists;
+	 * left alone", no prompt) and reports a second failure for the first. A case that passed does not call it: the cases after
+	 * it need the br0 a confirmed change leaves.
+	 */
+	const settleIfupdown = async (
+		job: { done: Promise<unknown> },
+		before: string,
+	) => {
+		run([
+			"systemctl",
+			"stop",
+			"neo-net-rollback.timer",
+			"neo-net-apply.service",
+		]);
+		// Ends the installer's wait too: it sees the rollback.
+		run(["/usr/local/lib/neo/rollback.sh", "--pending"]);
+		await job.done;
+		run([
+			"bash",
+			"-c",
+			"rm -rf /run/neo-net /var/lib/neo-net/pending; ifdown br0; ip link set br0 down; ip link delete br0 type bridge",
+		]);
+		run(["bash", "-c", `printf %s ${JSON.stringify(before)} > ${INTERFACES}`]);
+		run([
+			"bash",
+			"-c",
+			`ip -4 -o addr show dev ${NIC} | grep -q 192.0.2.10 || ifup ${NIC}`,
+		]);
+	};
 
 	it("renders ifupdown static and dhcp exactly, other lines unchanged", () => {
 		for (const name of ["static", "dhcp"]) {
@@ -324,36 +378,58 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		async () => {
 			const before = sh(`cat ${INTERFACES}`);
 			const job = installNetBackground("--nic", NIC, "--confirm-seconds", "60");
-			await bridgeIsUp(job);
-			expect(sh(`cat ${INTERFACES}`)).not.toBe(before);
-			expect(exists("/var/lib/neo-net/pending")).toBe(true);
-			expect(
-				run([
+			let passed = false;
+			try {
+				await bridgeIsUp(job);
+				expect(sh(`cat ${INTERFACES}`)).not.toBe(before);
+				expect(exists("/var/lib/neo-net/pending")).toBe(true);
+				// The window starts when br0 is up: the marker's end time and the timer were set again by apply.sh.
+				const end = Number(sh("sed -n 2p /var/lib/neo-net/pending").trim());
+				const now = Number(sh("date +%s").trim());
+				expect(end - now).toBeGreaterThan(0);
+				expect(end - now).toBeLessThanOrEqual(60);
+				expect(
+					run(["systemctl", "is-active", "neo-net-rollback.timer"]).out.trim(),
+				).toBe("active");
+				expect(
+					run([
+						"systemctl",
+						"is-enabled",
+						"neo-net-boot-rollback.service",
+					]).out.trim(),
+				).toBe("enabled");
+				// What a power cycle does: the transient timer and /run are gone, the marker on disk stays.
+				sh(
+					"systemctl stop neo-net-rollback.timer; rm -rf /run/neo-net /run/network/ifstate*",
+				);
+				expect(exists("/var/lib/neo-net/pending")).toBe(true);
+				const boot = run([
 					"systemctl",
-					"is-enabled",
+					"start",
 					"neo-net-boot-rollback.service",
-				]).out.trim(),
-			).toBe("enabled");
-			// What a power cycle does: the transient timer and /run are gone, the marker on disk stays.
-			sh(
-				"systemctl stop neo-net-rollback.timer; rm -rf /run/neo-net /run/network/ifstate*",
-			);
-			expect(exists("/var/lib/neo-net/pending")).toBe(true);
-			const boot = run(["systemctl", "start", "neo-net-boot-rollback.service"]);
-			expect(boot.status, boot.err).toBe(0);
-			expect(sh(`cat ${INTERFACES}`)).toBe(before);
-			expect(exists("/var/lib/neo-net/pending")).toBe(false);
-			expect(exists("/sys/class/net/br0")).toBe(false);
-			// networking.service would now bring the NIC up from the restored file.
-			sh(`ifup ${NIC}`);
-			expect(addrOf(NIC)).toContain("192.0.2.10/24");
-			// Without the marker the boot unit does nothing.
-			const idle = run(["systemctl", "start", "neo-net-boot-rollback.service"]);
-			expect(idle.status, idle.err).toBe(0);
-			expect(sh(`cat ${INTERFACES}`)).toBe(before);
-			const r = await job.done;
-			expect(r.status, r.out + r.err).not.toBe(0);
-			expect(r.err).toMatch(/rolled back/);
+				]);
+				expect(boot.status, boot.err).toBe(0);
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				// networking.service would now bring the NIC up from the restored file.
+				sh(`ifup ${NIC}`);
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				// Without the marker the boot unit does nothing.
+				const idle = run([
+					"systemctl",
+					"start",
+					"neo-net-boot-rollback.service",
+				]);
+				expect(idle.status, idle.err).toBe(0);
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.err).toMatch(/rolled back/);
+				passed = true;
+			} finally {
+				if (!passed) await settleIfupdown(job, before);
+			}
 		},
 		40 * 60_000,
 	);
@@ -362,6 +438,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		"a re-run while a change waits for confirmation does not finish; a confirmed change keeps br0",
 		async () => {
 			const mac = sh(`cat /sys/class/net/${NIC}/address`).trim();
+			const before = sh(`cat ${INTERFACES}`);
 			// The window must outlast the full verify.sh below (about a minute and a half on a 4-core runner, 90 s here
 			// was over before the confirmation and the change was rolled back); the test confirms, so it never runs out.
 			const job = installNetBackground(
@@ -370,40 +447,46 @@ describe.skipIf(skipRealHost)("network stage", () => {
 				"--confirm-seconds",
 				"300",
 			);
-			await bridgeIsUp(job);
-			// The owner re-runs the installer instead of confirming: it reports the pending state, changes nothing.
-			const again = installNet("--nic", NIC, "--confirm-seconds", "300");
-			expect(again.status, again.out).not.toBe(0);
-			expect(again.err).toMatch(
-				/a bridge change is waiting for confirmation \(\d+ s left/,
-			);
-			expect(again.out).not.toContain("br0 exists; left alone");
-			expect(sh("grep -c '^NEO_BRIDGE=' /etc/neo/neo.env || true").trim()).toBe(
-				"0",
-			);
-			const stillPending = run(["bash", `${SCRIPTS}/verify.sh`]);
-			expect(stillPending.status).not.toBe(0);
-			expect(stillPending.out).toContain(
-				"no bridge change is waiting for confirmation",
-			);
-			const confirm = run(["/usr/local/sbin/neo-net-confirm"]);
-			expect(confirm.status, confirm.err).toBe(0);
-			expect(confirm.out.trim()).toBe("confirmed");
-			const r = await job.done;
-			expect(r.status, r.out + r.err).toBe(0);
-			expect(r.out).toContain("br0 confirmed");
-			expect(addrOf("br0")).toContain("192.0.2.10/24");
-			expect(sh("cat /sys/class/net/br0/address").trim()).toBe(mac);
-			expect(sh(`readlink /sys/class/net/${NIC}/master`).trim()).toMatch(
-				/br0$/,
-			);
-			expect(
-				run(["systemctl", "is-active", "neo-net-rollback.timer"]).out.trim(),
-			).not.toBe("active");
-			expect(sh("grep '^NEO_BRIDGE=' /etc/neo/neo.env").trim()).toBe(
-				"NEO_BRIDGE=br0",
-			);
-			expect(r.out).toMatch(/PASS {2}br0 has the MAC of its single port/);
+			let passed = false;
+			try {
+				await bridgeIsUp(job);
+				// The owner re-runs the installer instead of confirming: it reports the pending state, changes nothing.
+				const again = installNet("--nic", NIC, "--confirm-seconds", "300");
+				expect(again.status, again.out).not.toBe(0);
+				expect(again.err).toMatch(
+					/a bridge change is waiting for confirmation \(\d+ s left/,
+				);
+				expect(again.out).not.toContain("br0 exists; left alone");
+				expect(
+					sh("grep -c '^NEO_BRIDGE=' /etc/neo/neo.env || true").trim(),
+				).toBe("0");
+				const stillPending = run(["bash", `${SCRIPTS}/verify.sh`]);
+				expect(stillPending.status).not.toBe(0);
+				expect(stillPending.out).toContain(
+					"no bridge change is waiting for confirmation",
+				);
+				const confirm = run(["/usr/local/sbin/neo-net-confirm"]);
+				expect(confirm.status, confirm.err).toBe(0);
+				expect(confirm.out.trim()).toBe("confirmed");
+				const r = await job.done;
+				expect(r.status, r.out + r.err).toBe(0);
+				expect(r.out).toContain("br0 confirmed");
+				expect(addrOf("br0")).toContain("192.0.2.10/24");
+				expect(sh("cat /sys/class/net/br0/address").trim()).toBe(mac);
+				expect(sh(`readlink /sys/class/net/${NIC}/master`).trim()).toMatch(
+					/br0$/,
+				);
+				expect(
+					run(["systemctl", "is-active", "neo-net-rollback.timer"]).out.trim(),
+				).not.toBe("active");
+				expect(sh("grep '^NEO_BRIDGE=' /etc/neo/neo.env").trim()).toBe(
+					"NEO_BRIDGE=br0",
+				);
+				expect(r.out).toMatch(/PASS {2}br0 has the MAC of its single port/);
+				passed = true;
+			} finally {
+				if (!passed) await settleIfupdown(job, before);
+			}
 		},
 		40 * 60_000,
 	);
@@ -438,6 +521,35 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			// Not at once: it waited for the unit.
 			expect(Date.now() - started).toBeGreaterThan(3000);
 			expect(exists(`${fake}/applied`)).toBe(true);
+			// It said that it waits (a silent wait looks like a hang in a new ssh session).
+			expect(r.err).toContain("waiting for the bridge to come up");
+		} finally {
+			sh(
+				`systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
+			);
+		}
+	}, 60_000);
+
+	it("neo-net-confirm refuses a change whose apply unit ended without a marker, and leaves the rollback timer armed", () => {
+		const fake = "/var/lib/neo-net/backup-fake";
+		sh(
+			`rm -rf /run/neo-net ${fake}; install -d -m 0700 ${fake}; printf '%s\\n%s\\n' ${fake} $(($(date +%s) + 120)) > /var/lib/neo-net/pending`,
+		);
+		try {
+			// A rollback timer as the installer arms it, and no apply unit at all: it died without `applied`.
+			sh(
+				"systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; systemctl reset-failed neo-net-apply.service neo-net-rollback.service 2>/dev/null; systemd-run --quiet --unit=neo-net-rollback --on-active=600s --collect /bin/true",
+			);
+			const r = run(["/usr/local/sbin/neo-net-confirm"]);
+			expect(r.status, r.out).toBe(1);
+			expect(r.out.trim()).not.toBe("confirmed");
+			expect(r.err).toContain("did not finish");
+			expect(r.err).toMatch(/old network configuration comes back in about/);
+			expect(exists("/var/lib/neo-net/pending")).toBe(true);
+			expect(exists("/run/neo-net/confirmed")).toBe(false);
+			expect(
+				run(["systemctl", "is-active", "neo-net-rollback.timer"]).out.trim(),
+			).toBe("active");
 		} finally {
 			sh(
 				`systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
