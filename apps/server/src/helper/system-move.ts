@@ -146,6 +146,20 @@ export function isEraseInterrupted(
 	);
 }
 
+/**
+ * The drive that `isEraseInterrupted` recognises, or undefined when none does OR MORE THAN ONE does. Two blank disks of the same vendor, model and
+ * size behind a USB bridge that gives them the same serial and no WWN look the same (the id differs only in the suffix of the `/dev` name); the
+ * old disk cannot be told from the second one, so neither is taken for it. The owner unplugs the other one.
+ */
+export function interruptedDrive<T extends MoveDrive>(
+	record: SystemMoveRecord,
+	drives: readonly T[],
+	view: (d: T) => MoveDrive = (d) => d,
+): T | undefined {
+	const found = drives.filter((d) => isEraseInterrupted(record, view(d)));
+	return found.length === 1 ? found[0] : undefined;
+}
+
 /** `2026-12-21` (UTC): the date as the sentences name it. */
 export const moveDate = (ms: number): string =>
 	new Date(ms).toISOString().slice(0, 10);
@@ -205,7 +219,7 @@ export function moveFacts(
 	// After a started erase the disk has no table any more: it is the old disk again by the stricter blank-disk rule (N1).
 	const oldDrive =
 		drives.find((d) => matchesIdentity(d, record.source)) ??
-		drives.find((d) => isEraseInterrupted(record, d));
+		interruptedDrive(record, drives);
 	const newDrive = drives.find((d) => matchesIdentity(d, record.target));
 	const keptDisks: string[] = [];
 	const moveTargetDisks: string[] = [];

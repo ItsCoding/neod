@@ -1005,6 +1005,28 @@ describe("running it again", () => {
 		},
 	);
 
+	it("two identical blank disks behind a USB bridge (the same serial and id): the erase is refused for both, nothing is written (M4 fix 2, Minor 1)", async () => {
+		const first = drive({ ...BLANK });
+		const second = drive({ ...BLANK, path: "/dev/sdc" });
+		for (const target of [first, second]) {
+			const r = rig({
+				drives: [first, second, newDisk()],
+				record: keptRecord(STARTED),
+			});
+			await expect(
+				erase(r, { ...ARGS, driveId: target.id, tableId: "" }),
+			).rejects.toThrow(/not the old system disk/);
+			expect(r.calls).toEqual([]);
+			expect(r.records).toEqual([]);
+		}
+		// with one of them gone it is the old disk again
+		const alone = rig({
+			drives: [first, newDisk()],
+			record: keptRecord(STARTED),
+		});
+		expect((await erase(alone, { ...ARGS, tableId: "" })).ok).toBe(true);
+	});
+
 	it("a blank disk of the same serial is not the old disk when the record does not say an erase was started", async () => {
 		const r = rig({ drives: [drive({ ...BLANK }), newDisk()] });
 		await expect(erase(r, { ...ARGS, tableId: "" })).rejects.toThrow(

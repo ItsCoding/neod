@@ -14,6 +14,7 @@ import {
 } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	interruptedDrive,
 	matchesIdentity,
 	moveDate,
 	moveFacts,
@@ -368,6 +369,21 @@ describe("moveFacts", () => {
 				canErase: false,
 				oldDriveId: null,
 			});
+		});
+
+		it("two identical blank disks (the same serial, no WWN, the same id but for the /dev suffix) are neither the old disk", () => {
+			const twin = blank({ id: "old-id-sdc", path: "/dev/sdc" });
+			// the id of the second one differs in the suffix only: the record's id names the first one, so only the first qualifies by id...
+			expect(
+				moveFacts(started(), false, [blank(), twin, ...others], T0).keptDisks,
+			).toEqual(["/dev/sdb"]);
+			// ...but two with the very same id (the bridge hides even that) cannot be told apart: neither is taken
+			const same = blank({ path: "/dev/sdc" });
+			const f = moveFacts(started(), false, [blank(), same, ...others], T0);
+			expect(f.keptDisks).toEqual([]);
+			expect(f.systemMove).toMatchObject({ canErase: false, oldDriveId: null });
+			expect(interruptedDrive(started(), [blank(), same])).toBeUndefined();
+			expect(interruptedDrive(started(), [blank()])?.path).toBe("/dev/sdb");
 		});
 
 		it("only for the target's kept record", () => {

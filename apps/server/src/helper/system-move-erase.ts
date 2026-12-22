@@ -29,7 +29,7 @@ import { FIXED, type RunChild, runChild } from "./limits.js";
 import type { Handlers, OpContext, OpsModule } from "./ops.js";
 import { SYSTEM_MOVE_RECORD } from "./paths.js";
 import {
-	isEraseInterrupted,
+	interruptedDrive,
 	type MoveRecordRead,
 	matchesIdentity,
 	moveDate,
@@ -349,12 +349,15 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 		// A run that was stopped or cut after it destroyed the table: no table any more. It counts as the old disk only by the strict rule
 		// of `isEraseInterrupted` (the record says an erase was started, same serial, size, model and drive id, no table, no partitions,
 		// no use of any kind); a blank disk that merely looks similar does not. The caller names an empty table id.
+		// Only when exactly one drive qualifies: two identical blank disks behind a USB bridge without a WWN cannot be told apart.
+		const withoutOldSystem = (d: (typeof list.drives)[number]) => ({
+			...d,
+			use: d.use.filter((u) => u !== "old-system"),
+		});
 		const tableGone =
 			args.tableId === "" &&
-			isEraseInterrupted(record, {
-				...drive,
-				use: drive.use.filter((u) => u !== "old-system"),
-			});
+			interruptedDrive(record, list.drives, withoutOldSystem)?.path ===
+				drive.path;
 		if (!serialOk || !(tableOk || tableGone))
 			throw new NeoError(
 				"CONFLICT",
