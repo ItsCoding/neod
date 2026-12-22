@@ -247,7 +247,9 @@ export async function assertVolumeSelfContained(
 
 /**
  * The volumes of `neo-vms` a disk needs, as its definition opens it: itself, and for a qcow2 disk the bases of its chain (what a machine
- * that uses it holds on to). Never throws for a chain it cannot follow.
+ * that uses it holds on to). An unsafe or broken chain (INVALID) and a missing volume (NOT_FOUND) end the walk at the last link it
+ * reached (each link is listed before it is read); any other error (libvirt busy, a timeout) is thrown, so a caller fails closed
+ * instead of missing the bases below the link it could not read.
  */
 export async function chainOf(
 	vm: Pick<VmDriver, "readVolume">,
@@ -260,7 +262,14 @@ export async function chainOf(
 		vm,
 		{ pool: "neo-vms", name },
 		{ visit: (link) => links.push(link) },
-	).catch(() => undefined);
+	).catch((error: unknown) => {
+		if (
+			error instanceof NeoError &&
+			(error.code === "INVALID" || error.code === "NOT_FOUND")
+		)
+			return;
+		throw error;
+	});
 	return links;
 }
 

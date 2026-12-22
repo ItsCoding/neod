@@ -233,6 +233,34 @@ describe("holdingsOf: what the machines of a box hold", () => {
 		expect(holdersIn(h, "neo-vms", "free.qcow2")).toEqual([]);
 	});
 
+	test("a chain that cannot be read for now fails closed; a broken one ends where it breaks (m-A)", async () => {
+		// libvirt busy while the head of m-disk0.qcow2 is read: its base would be missing from the holdings
+		const busy = {
+			...vm,
+			readVolume: async (pool: string, name: string) => {
+				if (name === "m-disk0.qcow2")
+					throw new NeoError("UNAVAILABLE", "libvirt is busy");
+				return vm.readVolume(pool, name);
+			},
+		};
+		await expect(holdingsOf(busy as never)).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		// a base that is not there: the walk ends, what it reached is held
+		const { "m-base.qcow2": _gone, ...rest } = heads;
+		const broken = {
+			...vm,
+			readVolume: async (_pool: string, name: string) => {
+				const head = rest[name];
+				if (!head) throw new NeoError("NOT_FOUND", "no volume");
+				return { bytes: head.length, stream: Readable.from([head]) };
+			},
+		};
+		const h = await holdingsOf(broken as never);
+		expect(holdersIn(h, "neo-vms", "m-disk0.qcow2")).toEqual(["m"]);
+		expect(holdersIn(h, "neo-vms", "m-base.qcow2")).toEqual(["m"]);
+	});
+
 	test("a machine that is gone between the list and its definitions holds nothing", async () => {
 		const h = await holdingsOf({
 			...vm,
