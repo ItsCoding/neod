@@ -217,15 +217,19 @@ page has four moments:
   **Start check…**. A warning says the check puts the box under heavy load. **If machines run on the box** a second warning says
   they hold memory the check cannot test, and how much of the memory the test will cover (on a box with 31 GB where one machine
   takes 28 GB, about 3 GB). Shut the machines down first to test all of it. A box that is offline, busy, or that does not answer
-  gets a banner with the reason and **Start check…** is off. **Earlier checks** lists the saved results of that box.
+  gets a banner with the reason and **Start check…** is off; while the plan is not known (being read, refused, or the box is
+  away) the page says nothing about what is written. An address of a box that is not there any more (a saved link, **Check
+  again** after the box was removed) shows that the box is gone and offers no start; it never falls back to this box.
+  **Earlier checks** lists the saved results of that box.
 - **Confirm.** Start check… asks once more, with what is installed, how much is written, how long it takes and how many machines
   run; then the password (it is a critical action).
 - **Running.** Overall progress, each part done, running or waiting, and **Cancel check**. Cancel stops it and removes the test
-  files. Leaving the page does not stop the check; when it ends the page moves to the result.
+  files. Leaving the page does not stop the check; when it ends the page moves to the result. If the box cannot be reached while
+  it runs, the page says so (the check waits up to 3 minutes, then ends as interrupted; Cancel takes effect when the box is back).
 - **Result.** A verdict for the whole check and for each part, with the figures behind it under "More numbers". A part that was
   not covered says so: the memory test cannot reach memory in use, the quick disk test checks only the part that was written. A
-  check that did not finish (cancelled, failed, interrupted) shows what it had measured and the reason. **Check again** starts
-  the same parts; **Compare…** puts two results side by side (this box against its earlier self, or against the other box) and
+  check that did not finish (cancelled, failed, interrupted) shows what it had measured and the reason. **Check again** opens
+  the choice of parts again (all ticked); it starts nothing. **Compare…** puts two finished results side by side (this box against its earlier self, or against the other box) and
   says for each figure which side is better.
 
 The screens use the quick disk test only. The full test, which takes hours, is not offered in the panel yet.
@@ -235,13 +239,19 @@ The screens use the quick disk test only. The full test, which takes hours, is n
 Nothing changes while there is one box, or where Settings is not allowed (the boxes are not read there).
 
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
-  each box, with counts) sits beside the status filter. The sidebar names the box under each machine. The machines of a box that
-  is offline stay in the list, greyed out and marked with the reason ("box-2 is offline."), their actions off; a note above the
-  list says since when and has **Wake** if the box can be woken.
+  each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
+  capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).
+  The machines of a box that is not online stay in the list, greyed out and marked with the reason ("box-2 is offline."), their
+  actions off and no link to their page; they are not counted as running or stopped (a filter **Offline** appears), sort after
+  the others and have a grey dot in the sidebar. A note above the list says since when and has **Wake** if the box can be woken.
+  The capacity card below the list says it is about this box.
 - **New machine.** A step **Where** comes after Disk: each box with its free memory and free disk, and whether the machine fits
   ("Fits. 30 GB of memory and 476 GB of disk stay free." / "Too small. It needs … and box-2 has … free. Pick another box, or
-  lower the memory in the Hardware step."). A box that is offline, on another version or has not got the install image cannot be
-  picked and says why. **Next** waits until a box that fits is picked. A clone has no Where step: it is made on its source's box.
+  lower the memory in the Hardware step."). A box that is offline or on another version cannot be picked, and neither can one whose
+  library is still being read; a box that has not got the install image ("No image.") or is too small can be picked, and **Next**
+  waits (with the reason) until a box that fits is picked. **Review** shows the room on the box and holds **Create machine** back
+  if the box went away or no longer fits in the meantime. A clone has no Where step: it is made on its source's box, and waits
+  only while that box is away.
 
 The calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
 
