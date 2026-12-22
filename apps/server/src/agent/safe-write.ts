@@ -56,7 +56,7 @@ export async function assertNotHeld(
 	if (pool !== "neo-vms") return;
 	const h = read ?? (await holdingsOf(vm));
 	// a volume is a thing any machine may hold: one that cannot be read refuses the change (see `assertReadable`)
-	assertReadable(h);
+	assertReadable(h, { volume: name });
 	const holders = h.vms.get(name);
 	if (holders) throw heldError(holders, text);
 }

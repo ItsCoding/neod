@@ -234,6 +234,8 @@ export function createVmBackupJob(
 				backupDirName(p.createdAt),
 			);
 			let scratch: { pool: PoolName; volume: string } | null = null;
+			/** Scratch copies of finished disks that could not be removed yet (tried again at the end). */
+			const stuck: { pool: PoolName; volume: string }[] = [];
 			// The repository password (a file the server left in the job's folder, read now: a missing one fails before the copy).
 			let sender: ResticSetup | null = null;
 			// The scratch copy of a machine on another box is removed there, also after a connection that broke: the job's connection
@@ -357,7 +359,14 @@ export function createVmBackupJob(
 						await move(pool, scratch.volume, file);
 						const gone = scratch;
 						scratch = null;
-						await dropScratch(gone.pool, gone.volume);
+						// The copy is complete and checked: a scratch copy that cannot be removed now does not fail the backup. It is tried
+						// again at the end, and what stays is found by the job's id in its name (`BackupService.sweepScratch`).
+						await dropScratch(gone.pool, gone.volume).catch((error) => {
+							stuck.push(gone);
+							ctx.log(
+								`the scratch copy ${gone.volume} could not be removed yet: ${error instanceof Error ? error.message : "?"}`,
+							);
+						});
 					} else {
 						if (index === 0 && needFirmware) firmware = await readFirmware();
 						await move(pool, volume, file);
@@ -544,6 +553,8 @@ export function createVmBackupJob(
 				// Whatever happened: the pool copy goes, and a partial folder does not stay on the share.
 				if (scratch)
 					await dropScratch(scratch.pool, scratch.volume).catch(() => {});
+				for (const left of stuck)
+					await dropScratch(left.pool, left.volume).catch(() => {});
 				await rm(partial, { recursive: true, force: true }).catch(() => {});
 				await unlink(join(ctx.dir ?? "", FIRMWARE_KEY_FILE)).catch(() => {});
 			}

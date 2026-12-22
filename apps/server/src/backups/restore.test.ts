@@ -82,7 +82,7 @@ describe("restore as a new machine", () => {
 			.firmwareCalls()
 			.filter((c) => c.uuid === made?.id)
 			.map((c) => c.op);
-		expect(steps).toEqual(["stage", "commit"]);
+		expect(steps).toEqual(["stage", "commit", "settle"]);
 	});
 
 	test("restoring one backup twice as new gives two machines with the same TPM secrets", async () => {

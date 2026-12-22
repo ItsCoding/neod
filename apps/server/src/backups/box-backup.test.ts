@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { MockVm } from "@neo/host";
-import { BackupManifest } from "@neo/shared";
+import { BackupManifest, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { startTestHost, type TestHost } from "../agent/test-rig.js";
 import { createDiskGuard } from "../machines/guard.js";
@@ -318,5 +318,49 @@ describe("schedules of a machine on box 2", () => {
 		expect(error).toMatchObject({ code: "UNAVAILABLE" });
 		kind.failed?.(subject, error);
 		expect(rig.backups.store.byMachine(uuid, 5)).toEqual([]);
+	});
+});
+
+describe("a second machine on box 2 that cannot be read (review I-2)", () => {
+	beforeEach(async () => {
+		bh = boxHelper();
+		th = await startTestHost([NAME, "broken"], undefined, bh.helper);
+		uuid = (await th.box.vm.get(NAME))?.id as string;
+		bh.state.set(uuid, { nvram: NVRAM, tpm: TPM });
+		rig = await makeRig({
+			vm: th.composite as never,
+			boxName: () => "box 2",
+		});
+		await rig.machines.refresh();
+		const real = th.box.vm.definitions.bind(th.box.vm);
+		th.box.vm.definitions = async (name: string) => {
+			if (name === "broken")
+				throw new NeoError("UNAVAILABLE", "libvirt is busy");
+			return await real(name);
+		};
+	});
+
+	test("the backup of a running machine still succeeds and its scratch copy is removed", async () => {
+		await th.box.vm.power(NAME, "start");
+		const { view } = await backup();
+		expect(view.state, view.message).toBe("succeeded");
+		expect(
+			(await poolNames(th.box.vm)).filter((n) => /^neo-backup/.test(n)),
+		).toEqual([]);
+	});
+
+	test("a scratch copy that a finished job left is removed by the sweep, and nothing else of the pool is touched", async () => {
+		const first = await rig.backups.run({ name: NAME, target: TARGET });
+		await finished(rig.jobs, first.jobId);
+		const mine = `neo-backup-${first.jobId}-vda.qcow2`;
+		await th.box.vm.createVolume("neo-vms", mine, 1 << 20, "qcow2");
+		// a volume that only looks like one is not a scratch copy: it is not removed while a machine cannot be read
+		await th.box.vm.createVolume("neo-vms", `${mine}.old`, 1 << 20, "qcow2");
+		const removed = await rig.backups.sweepScratch();
+		expect(removed).toContain(mine);
+		const names = await poolNames(th.box.vm);
+		expect(names).not.toContain(mine);
+		expect(names).toContain(`${mine}.old`);
+		expect(names).toContain(`${NAME}-disk0.qcow2`);
 	});
 });

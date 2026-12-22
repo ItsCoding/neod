@@ -1,5 +1,6 @@
 import { type Machine, NeoError } from "@neo/shared";
 import type { KeptDefinition, VmDriver, VmKeptDefinitions } from "../ports.js";
+import { isScratchVolume } from "./backup.js";
 import { domainRef } from "./domains.js";
 import {
 	type ChainLink,
@@ -128,19 +129,27 @@ export const HOLDINGS_CONCURRENCY = 4;
  */
 export function assertReadable(
 	h: Pick<Holdings, "unreadable">,
-	scope?: { machine: string },
+	scope?: { machine: string } | { volume: string },
 ): void {
-	const hit = scope
-		? h.unreadable.has(scope.machine)
-			? ([scope.machine, h.unreadable.get(scope.machine)] as const)
-			: undefined
-		: [...h.unreadable.entries()][0];
+	// The scratch copy of a backup is made by the backup call itself (`backupDisk`), under a name of a fixed form with the job's id: no
+	// machine that could not be read just now can have held it, and the readable ones still answer for it. Removing it must work
+	// whatever else is broken on the box (else a broken machine fills the pool with one copy of a disk per backup).
+	if (scope && "volume" in scope && isScratchVolume(scope.volume)) return;
+	const hit =
+		scope && "machine" in scope
+			? h.unreadable.has(scope.machine)
+				? ([scope.machine, h.unreadable.get(scope.machine)] as const)
+				: undefined
+			: [...h.unreadable.entries()][0];
 	if (!hit) return;
 	throw new NeoError(
 		"UNAVAILABLE",
-		`The machine ${hit[0]} cannot be read just now (${hit[1]}), so it is not known what it holds. Try again in a moment; if it stays so, remove that machine`,
+		`The machine ${hit[0]} ${UNREADABLE_TEXT} (${hit[1]}), so it is not known what it holds. Try again in a moment; if it stays so, remove that machine`,
 	);
 }
+
+/** What the refusal of `assertReadable` says (a caller that waits for a box to come back must not wait for this: it is not the connection). */
+export const UNREADABLE_TEXT = "cannot be read just now";
 
 const notFound = (error: unknown): boolean =>
 	error instanceof NeoError && error.code === "NOT_FOUND";
@@ -238,7 +247,7 @@ export async function holdingsOf(
 /** The machines that hold a volume, by the holdings (`VmDriver.volumeHolders`). */
 export function holdersIn(h: Holdings, pool: string, volume: string): string[] {
 	// who holds a volume is a question about every machine: one that cannot be read may hold it
-	assertReadable(h);
+	assertReadable(h, { volume });
 	const set =
 		pool === "neo-vms"
 			? h.vms.get(volume)

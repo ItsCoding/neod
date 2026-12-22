@@ -182,4 +182,31 @@ describe("a machine that cannot be read refuses only what it can matter for (m-L
 		expect(names).not.toContain("fresh.qcow2");
 		expect(names).toContain("fine-disk0.qcow2");
 	});
+
+	test("the scratch copy of a backup can be asked about and removed (a name of exactly its form), another name cannot (review I-2)", async () => {
+		const { vm, base } = await twoMachines(true);
+		const scratch = "neo-backup-abcdefghijkl-vda.qcow2";
+		const lookalike = "neo-backup-abcdefghijkl-vda.qcow2.old";
+		for (const name of [scratch, lookalike])
+			await base.createVolume("neo-vms", name, 1 << 20, "qcow2");
+		const asked = await ask(vm, "vm.volume.holders", {
+			pool: "neo-vms",
+			name: scratch,
+		});
+		expect(asked.ok, JSON.stringify(asked)).toBe(true);
+		const removed = await ask(vm, "vm.volume.delete", {
+			pool: "neo-vms",
+			name: scratch,
+		});
+		expect(removed.ok, JSON.stringify(removed)).toBe(true);
+		const other = await ask(vm, "vm.volume.delete", {
+			pool: "neo-vms",
+			name: lookalike,
+		});
+		expect(other.ok).toBe(false);
+		expect(code(other)).toBe("UNAVAILABLE");
+		const names = (await base.volumes("neo-vms")).map((v) => v.name);
+		expect(names).not.toContain(scratch);
+		expect(names).toContain(lookalike);
+	});
 });

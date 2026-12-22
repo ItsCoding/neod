@@ -104,6 +104,7 @@ export {
 	holdingsOf,
 	type MachineFiles,
 	machineFiles,
+	UNREADABLE_TEXT,
 } from "./libvirt/holdings.js";
 export {
 	assertDefinitionDisksSelfContained,
