@@ -284,6 +284,10 @@ describe("stage 78", () => {
 			join(REPO, "install", "units", "neo-hwcheck.service"),
 			join(root, "units", "neo-hwcheck.service"),
 		);
+		cpSync(
+			join(REPO, "install", "units", "neo-hwcheck-boot.service"),
+			join(root, "units", "neo-hwcheck-boot.service"),
+		);
 		return root;
 	}
 	function fakeStat() {
@@ -325,8 +329,15 @@ describe("stage 78", () => {
 		expect(statSync(p("var/hwcheck")).isDirectory()).toBe(true);
 		expect(existsSync(join(lines.units(), "neo-hwcheck.service"))).toBe(true);
 		expect(r.stdout).toContain("installed the hardware check");
-		// the unit is never enabled or started here: the helper starts it
-		expect(calls().filter((c) => /neo-hwcheck/.test(c))).toEqual([]);
+		expect(existsSync(join(lines.units(), "neo-hwcheck-boot.service"))).toBe(
+			true,
+		);
+		// the check's unit is never enabled or started here: the helper starts it. The boot cleanup is enabled (it runs at the next
+		// boot), never started: nothing is restarted on a worker during its update.
+		expect(calls().filter((c) => /neo-hwcheck/.test(c))).toEqual([
+			"systemctl is-enabled -- neo-hwcheck-boot.service",
+			"systemctl enable --quiet neo-hwcheck-boot.service",
+		]);
 		// a second run changes nothing
 		writeFileSync(p("calls"), "");
 		const again = stage();

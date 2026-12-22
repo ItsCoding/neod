@@ -352,7 +352,14 @@ describe("a whole check", () => {
 		expect(kvOf(text, "memtester_exit")).toBe("0");
 		expect(text).toContain("@@ begin raw dmidecode");
 		expect(text).toContain("@@ begin smart /dev/sda");
-		expect(kvOf(text, "disk_readback")).toBe("ok");
+		// the message shows what the script said about the disk when the read back is not right
+		expect(
+			kvOf(text, "disk_readback"),
+			text
+				.split("\n")
+				.filter((l) => /disk_|file=/.test(l))
+				.join(" | "),
+		).toBe("ok");
 		expect(kvOf(text, "disk_stopped")).toBe("none");
 		expect(text).toContain("@@ begin raw fio_read");
 		expect(text).toContain("@@ begin raw fio_write");
