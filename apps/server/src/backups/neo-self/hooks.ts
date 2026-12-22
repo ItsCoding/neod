@@ -173,11 +173,11 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 			}
 
 			// in place: neo stops while the swap runs, so nothing else may be running
-			const others = d.jobs.list({ active: true }).length;
-			if (others > 0)
+			const others = d.jobs.list({ active: true });
+			if (others.length > 0)
 				throw new NeoError(
 					"CONFLICT",
-					`busy: ${others === 1 ? "another job is" : `${others} other jobs are`} running; restore neod when they are done`,
+					`busy: ${others.length === 1 ? "another job is" : `${others.length} other jobs are`} running (${[...new Set(others.map((j) => j.kind))].join(", ")}); restore neod when they are done`,
 				);
 			const stagingBase = stagingBaseOf(d.paths.stagingRoot);
 			const stagingId = freeStamp(

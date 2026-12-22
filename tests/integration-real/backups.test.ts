@@ -2,7 +2,13 @@ import { spawn } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
-import { container, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	resticContainersLeft,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import {
 	installNeo,
 	type NeoHost,
@@ -139,10 +145,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				opId: host.api.opId(),
 				...over,
 			});
-		const resticContainers = () =>
-			run(["docker", "ps", "-aq", "--filter", "label=dev.neo.backup=1"])
-				.out.split("\n")
-				.filter(Boolean);
+		const resticContainers = () => resticContainersLeft();
 		const setStackConfig = (volumes: Record<string, boolean>) => {
 			const config = host.api.query<Config>("backups.docker.stack.get", {
 				name: STACK,
@@ -329,7 +332,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(lines).toContain("--repo /repo");
 			expect(lines).not.toContain(password);
 			sh(`rm -f ${seen}`);
-			expect(resticContainers()).toEqual([]);
+			expect(await resticContainers()).toEqual([]);
 			const [point] = points();
 			expect(point?.paths.sort()).toEqual(
 				[`/data/${BULK}`, `/data/${VOLUME}`, "/data/_project"].sort(),
@@ -462,7 +465,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				60_000,
 				1000,
 			);
-			expect(resticContainers()).toEqual([]);
+			expect(await resticContainers()).toEqual([]);
 		});
 
 		it("a backup that is asked for while the share does not answer is refused and starts nothing", async () => {
@@ -482,7 +485,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					/not answering|not mounted/,
 				);
 				expect(runs()).toHaveLength(before);
-				expect(resticContainers()).toEqual([]);
+				expect(await resticContainers()).toEqual([]);
 			} finally {
 				thawNfsServer();
 			}
@@ -523,7 +526,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(job.state, job.message).toBe("succeeded");
 			const row = runs().find((r) => r.jobId === started.jobId);
 			expect(row).toMatchObject({ result: "succeeded" });
-			expect(resticContainers()).toEqual([]);
+			expect(await resticContainers()).toEqual([]);
 		});
 
 		it("a repository can be made after neo.service started with the share already mounted (its mount namespace holds the share read-only)", async () => {
