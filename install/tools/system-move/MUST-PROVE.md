@@ -37,7 +37,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | E8 | NOT RUN | | | | kernel update: new image checked, pinned, next boot unlocks |
 | E9 | NOT RUN | | | | broken input: the hook fails, old image kept, pin stays, next boot unlocks |
 | E10 | PASS | 2026-12-22 | 97e3c8d8 | CI run 51146072463 (3e0799be, KVM), job enc-power, logs/e10.out | power cut while locked during the trial boot :: after a power cut during the trial boot the next boot is the old disk and status says boot-new; boot-new sets the new disk again; the new disk shows the lock page and unlocks (23 PASS) |
-| E11 | NOT RUN | | | | power cut during the encrypted cutover before the records |
+| E11 | PASS | 2026-12-22 | b7a32d3c | CI run 51146072463 (3e0799be, KVM), job enc-power, logs/e11.out | power cut during the encrypted cutover before the records :: power cut (QEMU process killed) 3 s after step 2, 20 s after step 3, 20 s after step 4 and 60 s after step 5 of the encrypted cut-over: each time the old disk boots normally (no hold-back marker, neod, Docker, stacks, VM up) and cutover again completes (36 PASS); steps 6 and 7 were not cut in this run |
 | E12 | NOT RUN | | | | header backup, damaged header, restore from the unlock environment |
 | E13 | NOT RUN | | | | way back from the encrypted new disk |
 | E14 | NOT RUN | | | | house DNS while locked |
