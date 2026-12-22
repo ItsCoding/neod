@@ -9,8 +9,21 @@ import { HwcheckService, type HwcheckServiceDeps } from "./service.js";
 // The hardware check put together for the app: the helper of this box, the boxes, and what makes a check wait (a backup, a move, an
 // update or a disk job). `app.ts` calls `createHwcheck` once with the feature `settings`; `start` and `stop` go to onReady/onClose.
 
-/** The jobs that read or write the disk or the box's memory for a long time; a check beside them would measure the wrong thing. */
+/**
+ * The jobs that read or write the disk or the box's memory for a long time. Both ways: a check does not start beside them (it
+ * would measure the wrong thing), and they do not start beside a check (a full disk test leaves a tenth of the disk free, so a
+ * backup, a snapshot or an image pull would run out of room, and a machine that starts beside the memory test finds no memory).
+ */
 const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
+	["machine.create", "A machine creation"],
+	["iso.download", "A download"],
+	["iso.upload", "A download"],
+	["image.pull", "An image job"],
+	["image.update", "An image job"],
+	["image.build", "An image job"],
+	["stack.deploy", "A stack deployment"],
+	["icloud.sync", "A backup"],
+	["takeout.import", "A move"],
 	["vm.backup", "A backup"],
 	["vm.backup.verify", "A backup"],
 	["vm.backup.prune", "A backup"],
@@ -36,6 +49,39 @@ const BUSY_KINDS: ReadonlyArray<readonly [JobKind, string]> = [
 	["autoupdate.run", "An update"],
 	["maintenance.vm.upgrade", "An update"],
 ];
+
+const HEAVY_KINDS: ReadonlySet<JobKind> = new Set(
+	BUSY_KINDS.map(([kind]) => kind),
+);
+
+/**
+ * What the owner (or a schedule) is told when heavy work starts while a check runs on this box. It starts with "busy:", which the
+ * backup scheduler takes for "try again later". Scheduled work does not even get this far: the schedulers' gates hold it back
+ * (`holdsThisBox` below) and it starts when the check is over, so nothing is skipped.
+ */
+export const HWCHECK_BUSY_TEXT =
+	"busy: a hardware check is running on this server. Try again when it is over, or cancel the check first";
+
+/** Whether a check runs on this box (box 1) and so scheduled heavy work waits. Safe to call with no service. */
+export const holdsThisBox = (
+	service: Pick<HwcheckService, "isRunning"> | undefined,
+): boolean => service?.isRunning("local") ?? false;
+
+/**
+ * The gate of a scheduler (backups, auto-update, the disk scan): open when its own gate is (the catch-up after neod started) and no
+ * check runs here. A closed gate means "not yet": the tick starts nothing and the work that was due is still due at the next tick, so
+ * a backup that comes due during a check starts when the check is over and is neither skipped nor counted as busy for two hours.
+ */
+export const scheduleGate =
+	(own: () => boolean, holds: () => boolean): (() => boolean) =>
+	() =>
+		own() && !holds();
+
+/** The start guard of the job service: no heavy job starts on this box while a check runs here. */
+export const hwcheckJobGuard =
+	(service: Pick<HwcheckService, "isRunning"> | undefined) =>
+	(kind: JobKind): string | null =>
+		HEAVY_KINDS.has(kind) && holdsThisBox(service) ? HWCHECK_BUSY_TEXT : null;
 
 export interface BusyDeps {
 	jobs?: Pick<JobService, "list">;

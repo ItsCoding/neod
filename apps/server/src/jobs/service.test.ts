@@ -110,6 +110,38 @@ function makeService(
 	return { db, service };
 }
 
+describe("JobService start guards", () => {
+	test("a guard that gives a reason refuses the start with CONFLICT, writes no row, and can be taken away again", async () => {
+		const { service, db } = makeService();
+		service.register(makeImpl(async () => ({})) as JobImpl<unknown>);
+		let reason: string | null = "busy: a hardware check is running";
+		const remove = service.addStartGuard((kind) =>
+			kind === "iso.download" ? reason : null,
+		);
+		await expect(
+			service.start("iso.download", { name: "a.iso" }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "busy: a hardware check is running",
+		});
+		expect(service.list()).toEqual([]);
+		expect(db.$client.prepare("select count(*) as n from job").get()).toEqual({
+			n: 0,
+		});
+		// the guard sees the kind: another kind is not held
+		service.register(
+			makeImpl(async () => ({}), "image.pull") as JobImpl<unknown>,
+		);
+		await service.start("image.pull", { name: "x" });
+		// no reason, no refusal
+		reason = null;
+		await service.start("iso.download", { name: "a.iso" });
+		reason = "busy: again";
+		remove();
+		await service.start("iso.download", { name: "b.iso" });
+	});
+});
+
 describe("JobService in-process", () => {
 	test("progress events arrive in order and end succeeded with the result", async () => {
 		const { service } = makeService();

@@ -9,7 +9,13 @@ import { MachineService } from "./service.js";
 
 let services: MachineService[] = [];
 
-function setup(options: { silentEvents?: boolean; pollMs?: number } = {}) {
+function setup(
+	options: {
+		silentEvents?: boolean;
+		pollMs?: number;
+		startBlocked?: () => string | null;
+	} = {},
+) {
 	const mock = createMockVm({ clock: Date.now });
 	let emit: (event: VmEvent) => void = () => {};
 	// With `silentEvents` the driver changes state without telling anybody, as libvirt does for some operations.
@@ -38,6 +44,7 @@ function setup(options: { silentEvents?: boolean; pollMs?: number } = {}) {
 		clock: Date.now,
 		guard: permissiveGuard,
 		pollMs: options.pollMs,
+		startBlocked: options.startBlocked,
 		onError: (e) => errors.push(e),
 		onLog: (name, level, message) => logs.push(`${level} ${name}: ${message}`),
 	});
@@ -210,6 +217,27 @@ describe("MachineService", () => {
 			message: "haos is not running",
 		});
 		expect(power).not.toHaveBeenCalled();
+	});
+
+	test("a machine does not start while the box says it may not (a hardware check holds its memory), but can stop", async () => {
+		let blocked: string | null =
+			"busy: a hardware check is running on this server";
+		const { service, driver } = setup({ startBlocked: () => blocked });
+		await service.start();
+		const power = vi.spyOn(driver, "power");
+		await expect(
+			service.power("haos", "start", randomUUID()),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "busy: a hardware check is running on this server",
+		});
+		expect(power).not.toHaveBeenCalled();
+		// a machine that runs may still be stopped
+		await service.power("win11-desktop", "shutdown", randomUUID());
+		expect(power).toHaveBeenCalledTimes(1);
+		blocked = null;
+		await service.power("haos", "start", randomUUID());
+		expect(power).toHaveBeenCalledTimes(2);
 	});
 
 	test("power of an unknown machine is NOT_FOUND", async () => {

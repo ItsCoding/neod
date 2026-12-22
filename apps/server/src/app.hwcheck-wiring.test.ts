@@ -24,6 +24,7 @@ afterEach(async () => {
 async function setup(
 	features: FeatureId[] = ["settings"],
 	db = openDb(":memory:"),
+	durationMs = 400,
 ) {
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => Date.now() });
@@ -32,7 +33,7 @@ async function setup(
 		auth,
 		host: createHost(
 			{ NEO_HOST: "mock" },
-			{ mockHelper: { hwcheck: { durationMs: 400 } } },
+			{ mockHelper: { hwcheck: { durationMs } } },
 		),
 		clock: () => Date.now(),
 		dataKey: Buffer.alloc(32, 1),
@@ -135,6 +136,41 @@ describe("hwcheck in the app", () => {
 		expect(
 			(await t.query("hwcheck.history", { box: "local" })).json().result.data,
 		).toHaveLength(1);
+	}, 30_000);
+
+	test("while a check runs here a machine does not start, with the reason; when it is over it does", async () => {
+		const t = await setup(["settings", "machines"], openDb(":memory:"), 1500);
+		const power = (opId: string) =>
+			t.mutate("machines.power", { name: "haos", action: "start", opId });
+		const started = await t.mutate(
+			"hwcheck.start",
+			{
+				box: "local",
+				parts: ["cpu"],
+				disk: "quick",
+				installPackages: true,
+			},
+			true,
+		);
+		expect(started.statusCode).toBe(200);
+		const { id } = started.json().result.data as { id: string };
+		const held = await power("00000000-0000-4000-8000-000000000001");
+		expect(held.statusCode).toBe(409);
+		expect(held.json().error.message).toMatch(
+			/busy: a hardware check is running on this server/,
+		);
+		// a job of the owner's is refused by the job service with the same reason
+		const scan = await t.mutate("disk.scan.start", {});
+		expect(scan.statusCode).toBe(409);
+		expect(scan.json().error.message).toMatch(/busy: a hardware check/);
+		let state = "running";
+		for (let i = 0; i < 60 && state === "running"; i += 1) {
+			await wait(250);
+			state = (await t.query("hwcheck.get", { id })).json().result.data.state;
+		}
+		expect(state).toBe("succeeded");
+		const free = await power("00000000-0000-4000-8000-000000000002");
+		expect(free.statusCode).toBe(200);
 	}, 30_000);
 
 	test("a check that was running when neod stopped is settled at the next start", async () => {

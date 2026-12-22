@@ -874,6 +874,22 @@ describe("the feed", () => {
 		expect(feed.downloads).toEqual([]);
 	});
 
+	test("a hardware check on the box holds neod's own update back, with the reason, and lets it go when the check is over", async () => {
+		const feed = fakeFeed(signedBuild(key, { version: NEW }));
+		let reason: string | null =
+			"busy: a hardware check is running on this server";
+		const { service } = withFeed(feed, { startBlocked: () => reason });
+		await service.check();
+		await expect(service.update(NEW, WHO)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "busy: a hardware check is running on this server",
+		});
+		expect(feed.downloads).toEqual([]);
+		reason = null;
+		await service.update(NEW, WHO);
+		expect(feed.downloads.length).toBeGreaterThan(0);
+	});
+
 	test("an uploaded build that waits blocks Update now; a second update while one runs is refused", async () => {
 		const feed = fakeFeed(signedBuild(key, { version: NEW }));
 		const { service, uploads } = withFeed(feed);

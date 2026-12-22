@@ -10,7 +10,11 @@ const T0 = 1_800_000_000_000;
 const HOUR = 3_600_000;
 
 function rig(
-	over: { files?: Partial<AptFiles>; onUpgraded?: () => void } = {},
+	over: {
+		files?: Partial<AptFiles>;
+		onUpgraded?: () => void;
+		startBlocked?: () => string | null;
+	} = {},
 ) {
 	const db = openDb(":memory:");
 	runMigrations(db);
@@ -37,6 +41,7 @@ function rig(
 			files,
 			onError: (what) => errors.push(what),
 			...(over.onUpgraded ? { onUpgraded: over.onUpgraded } : {}),
+			...(over.startBlocked ? { startBlocked: over.startBlocked } : {}),
 			newId: () => `run${++n}`,
 			pollMs: 60_000,
 			waitPollMs: 5,
@@ -176,6 +181,21 @@ describe("upgrade", () => {
 			r.apt.upgrade("o", { acknowledgeWorkloads: true }),
 		).rejects.toThrow(/Check for updates first/);
 		expect(r.helper.apt.starts()).toEqual(["check"]);
+	});
+
+	test("is held back while a hardware check runs on the box, and looking for updates is not", async () => {
+		let reason: string | null =
+			"busy: a hardware check is running on this server";
+		const r = mk({ startBlocked: () => reason });
+		await checked(r);
+		await expect(
+			r.apt.upgrade("o", { acknowledgeWorkloads: true }),
+		).rejects.toMatchObject({ code: "CONFLICT", message: reason });
+		expect(r.helper.apt.starts()).toEqual(["check"]);
+		reason = null;
+		await expect(
+			r.apt.upgrade("o", { acknowledgeWorkloads: true }),
+		).resolves.toMatchObject({ state: "running" });
 	});
 
 	test("a check up to an hour old is enough", async () => {

@@ -46,6 +46,8 @@ export interface MachineServiceOptions {
 	vmMetrics?: VmMetricsService;
 	/** Disk > VM reserve in percent, read at every `capacity()` (default 10). */
 	reservePercent?: () => number;
+	/** A reason a machine may not start right now (a hardware check holds most of the memory and disk), or null. */
+	startBlocked?: () => string | null;
 	/** neo-helper, for the RAM size of internal snapshots (2c.2). Without it those sizes are unknown. */
 	helper?: HelperClient;
 	/** How long a snapshot list waits for sizes (default 2 s). */
@@ -100,6 +102,7 @@ export class MachineService {
 	readonly driver: VmDriver;
 	readonly guard: DiskGuard;
 	private readonly reservePercent?: () => number;
+	private readonly startBlocked?: () => string | null;
 	private readonly snapshotSizes: SnapshotSizes;
 	readonly events = new EventEmitter<{ change: [MachinesEvent] }>();
 
@@ -148,6 +151,7 @@ export class MachineService {
 		this.driver = opts.driver;
 		this.guard = opts.guard;
 		this.reservePercent = opts.reservePercent;
+		this.startBlocked = opts.startBlocked;
 		this.snapshotSizes = new SnapshotSizes({
 			driver: opts.driver,
 			helper: opts.helper,
@@ -334,6 +338,10 @@ export class MachineService {
 	}
 
 	async power(name: string, action: PowerAction, opId: string): Promise<void> {
+		if (action === "start") {
+			const blocked = this.startBlocked?.();
+			if (blocked) throw new NeoError("CONFLICT", blocked);
+		}
 		await this.run(name, action, opId, async () => {
 			const current = await this.driver.get(name);
 			if (!current)

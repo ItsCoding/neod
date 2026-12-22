@@ -1,6 +1,11 @@
 import type { BoxId } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import { busyReason } from "./wire.js";
+import {
+	busyReason,
+	HWCHECK_BUSY_TEXT,
+	holdsThisBox,
+	hwcheckJobGuard,
+} from "./wire.js";
 
 const jobs = (...kinds: string[]) => ({
 	list: () => kinds.map((kind) => ({ kind })) as never,
@@ -37,7 +42,7 @@ describe("busyReason", () => {
 
 	test("nothing busy: null", async () => {
 		const busy = busyReason({
-			jobs: jobs("catalog.refresh", "stack.deploy"),
+			jobs: jobs("catalog.refresh", "geoip.update"),
 			ownUpdateRunning: async () => false,
 		});
 		expect(await busy("local")).toBeNull();
@@ -75,5 +80,62 @@ describe("busyReason", () => {
 		expect(
 			await busyReason({ jobs: jobs("vm.backup"), boxes: boxes() })(id),
 		).toBeNull();
+	});
+});
+
+describe("heavy work while a check runs", () => {
+	const running = (on: boolean) => ({
+		isRunning: (box: string) => on && box === "local",
+	});
+
+	test.each([
+		"vm.backup",
+		"vm.restore",
+		"server.backup",
+		"neo.backup",
+		"icloud.sync",
+		"icloud.move",
+		"takeout.import",
+		"machine.create",
+		"iso.download",
+		"image.pull",
+		"image.build",
+		"stack.deploy",
+		"disk.scan",
+		"autoupdate.run",
+		"maintenance.vm.upgrade",
+	] as const)("%s does not start beside a check on this box", (kind) => {
+		expect(hwcheckJobGuard(running(true))(kind)).toBe(HWCHECK_BUSY_TEXT);
+	});
+
+	test("the reason starts with busy:, so a scheduler takes it for 'try again later'", () => {
+		expect(HWCHECK_BUSY_TEXT).toMatch(/^busy: /);
+	});
+
+	test("light jobs and every job without a check are not held", () => {
+		expect(hwcheckJobGuard(running(true))("catalog.refresh")).toBeNull();
+		expect(hwcheckJobGuard(running(true))("geoip.update")).toBeNull();
+		expect(hwcheckJobGuard(running(false))("vm.backup")).toBeNull();
+		expect(hwcheckJobGuard(undefined)("vm.backup")).toBeNull();
+	});
+
+	test("the same kinds make a check wait (both ways use one list)", async () => {
+		for (const kind of [
+			"stack.deploy",
+			"image.pull",
+			"machine.create",
+		] as const)
+			expect(
+				await busyReason({
+					jobs: jobs(kind),
+					ownUpdateRunning: async () => false,
+				})("local"),
+			).toMatch(/is running on this server/);
+	});
+
+	test("holdsThisBox looks at box 1 only", () => {
+		expect(holdsThisBox(running(true))).toBe(true);
+		expect(holdsThisBox(running(false))).toBe(false);
+		expect(holdsThisBox(undefined)).toBe(false);
 	});
 });
