@@ -1,5 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { memoryLocks } from "./volume-locks.js";
+import { fileOf, LOCK_SCRIPT, lockDir, memoryLocks } from "./volume-locks.js";
 
 describe("the volume locks", () => {
 	test("a volume that is held makes the next one wait, then turns it away", async () => {
@@ -57,5 +61,47 @@ describe("the volume locks", () => {
 		expect(await locks.hold(["neo-vms/a", "neo-vms/a"], async () => "ok")).toBe(
 			"ok",
 		);
+	});
+});
+
+describe("the lock files", () => {
+	// m-g: a volume name may be 200 bytes; the file name of its lock must stay a file name
+	test("the file of a key has one short name, whatever the volume is called", () => {
+		const long = `neo-vms/${"a".repeat(200)}`;
+		expect(fileOf(long)).toMatch(/^vol-[0-9a-f]{64}\.lock$/);
+		expect(fileOf(long)).not.toBe(fileOf(`neo-vms/${"a".repeat(199)}`));
+	});
+
+	// m-h: not a directory that another local account can make first in the shared temporary folder
+	test("the files are in the account's runtime directory, else in a directory of the account's own", () => {
+		expect(lockDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, 1000)).toBe(
+			"/run/user/1000/neo-agent-locks",
+		);
+		expect(lockDir({}, 1000)).toBe(join(tmpdir(), "neo-agent-locks-1000"));
+		expect(lockDir({ XDG_RUNTIME_DIR: "relative" }, 7)).toBe(
+			join(tmpdir(), "neo-agent-locks-7"),
+		);
+	});
+
+	test("the lock refuses a directory that is a link, and makes its own 0700", () => {
+		const root = mkdtempSync(join(tmpdir(), "neo-lockdir-"));
+		try {
+			const elsewhere = join(root, "elsewhere");
+			mkdirSync(elsewhere, { mode: 0o755 });
+			const link = join(root, "link");
+			symlinkSync(elsewhere, link);
+			const run = (dir: string) =>
+				spawnSync("sh", ["-c", LOCK_SCRIPT, "sh", dir, join(dir, "x.lock")], {
+					input: "",
+				}).status;
+			expect(run(link)).toBe(2);
+			const own = join(root, "own");
+			mkdirSync(own, { mode: 0o755 });
+			// past the checks (flock itself may not be there off Linux)
+			expect(run(own)).not.toBe(2);
+			expect(statSync(own).mode & 0o777).toBe(0o700);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

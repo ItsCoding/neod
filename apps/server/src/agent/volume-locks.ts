@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type SpawnStream, spawnStream } from "@neo/host";
@@ -8,9 +9,9 @@ import { NeoError } from "@neo/shared";
 // bases of a qcow2 chain too, as the look finds them) and the check of what a machine uses hold the volume's lock, so a check and the
 // use that follows it are not split by another session's write.
 //
-// The real lock is `flock(1)` on a file in the temporary directory, held by a child process that sits on the agent's pipe: the kernel
-// drops it when the child ends, and the child ends when the pipe closes, whatever happens to the agent (a SIGKILL included). No
-// lock file is ever stale; the files themselves are empty and left in place.
+// The real lock is `flock(1)` on a file in a directory of the agent's account (`lockDir`), held by a child process that sits on the
+// agent's pipe: the kernel drops it when the child ends, and the child ends when the pipe closes, whatever happens to the agent (a
+// SIGKILL included). No lock file is ever stale; the files themselves are empty and left in place.
 
 /** Takes more locks while a `hold` runs (the bases of a chain, found as it is followed); they are let go with the others. */
 export type MoreLocks = (keys: readonly string[]) => Promise<void>;
@@ -91,12 +92,33 @@ export function memoryLocks(
 	);
 }
 
-/** The file name of a key: letters and digits only, whatever the volume is called. */
-const fileOf = (key: string): string =>
-	`vol-${Buffer.from(key).toString("hex")}.lock`;
+/** The file name of a key: letters and digits only and of one length, whatever the volume is called (a name can be 200 bytes). */
+export const fileOf = (key: string): string =>
+	`vol-${createHash("sha256").update(key).digest("hex")}.lock`;
+
+/**
+ * Where the lock files are: the agent account's runtime directory, else a directory of its own in the temporary one (made 0700 by the
+ * lock itself, which refuses one that is a link or another account's: another local account could have made it first).
+ */
+export function lockDir(
+	env: NodeJS.ProcessEnv = process.env,
+	uid: number = process.getuid?.() ?? 0,
+): string {
+	const runtime = env.XDG_RUNTIME_DIR;
+	return runtime?.startsWith("/")
+		? join(runtime, "neo-agent-locks")
+		: join(tmpdir(), `neo-agent-locks-${uid}`);
+}
 
 /** Exit status of flock when the lock is somebody else's (`-E`). */
 const CONFLICT = 75;
+
+/**
+ * `sh -c` with the directory ($1) and the lock file ($2): the directory is the agent account's own, 0700, and no link (exit 2
+ * otherwise). `cat` is what flock runs while it holds the lock: it answers the byte that says "I have it" and ends when its input
+ * closes.
+ */
+export const LOCK_SCRIPT = `umask 077; mkdir -p "$1" && [ ! -L "$1" ] && [ -O "$1" ] && chmod 700 "$1" || exit 2; exec flock -x -n -E ${CONFLICT} "$2" cat`;
 
 /** The real thing: `flock` in a child that lives as long as the lock is held. */
 export function flockLocks(
@@ -107,7 +129,7 @@ export function flockLocks(
 		pollMs?: number;
 	} = {},
 ): VolumeLocks {
-	const dir = opts.dir ?? join(tmpdir(), "neo-agent-locks");
+	const dir = opts.dir ?? lockDir();
 	const spawn = opts.spawn ?? spawnStream;
 	const mine = new Set<string>();
 	return locksOf(
@@ -120,15 +142,7 @@ export function flockLocks(
 					(resolve, reject) => {
 						const child = spawn(
 							"sh",
-							[
-								"-c",
-								// `cat` is what flock runs while it holds the lock: it answers the byte that says "I have it" and ends
-								// when its input closes
-								`umask 077; mkdir -p "$1" || exit 2; exec flock -x -n -E ${CONFLICT} "$2" cat`,
-								"sh",
-								dir,
-								`${dir}/${fileOf(key)}`,
-							],
+							["-c", LOCK_SCRIPT, "sh", dir, `${dir}/${fileOf(key)}`],
 							{ stdin: true },
 						);
 						let settled = false;
