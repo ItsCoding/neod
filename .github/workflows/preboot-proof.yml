@@ -39,6 +39,7 @@ concurrency:
 env:
   NEO_QEMU_CACHE: /home/runner/qc
   NEO_M5_RESULTS: /home/runner/m5-results
+  NEO_QEMU_CAP_GIB: "85"
 
 jobs:
   plan:

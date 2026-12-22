@@ -56,6 +56,9 @@ for s in "$@"; do
 	if [ "$code" != 0 ] || [ "$fails" != 0 ]; then rc=1; fi
 	# the machines of a scenario that died are not left running into the next one
 	bash "$M5/scenarios.sh" status >>"$NEO_M5_RESULTS/logs/status-after-$s.txt" 2>&1 || true
+	# the checkpoints of this scenario (about 16 GiB each) are not needed by the next one: every scenario starts from "base"
+	df -h / | tail -n 1 | sed "s/^/disk before the clean-up: /" >>"$NEO_M5_RESULTS/logs/status-after-$s.txt"
+	find "$NEO_QEMU_CACHE/disks" -maxdepth 1 -type f \( -name '*-nuc.qcow2' -o -name '*-nas.qcow2' -o -name '*-usb.qcow2' -o -name '*-nvme.qcow2' -o -name '*-vars.fd' -o -name '*-old-baseline.qcow2' \) ! -name 'base-*' ! -name 'provisioned-*' -delete 2>/dev/null || true
 done
 # the serial logs of the last run of each machine (console output: boot messages, the unlock environment); the disks and the ssh folder stay out
 mkdir -p "$NEO_M5_RESULTS/serial"

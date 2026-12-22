@@ -27,7 +27,7 @@ USB_DISK_GIB="${NEO_QEMU_USB_GIB:-16}"
 GUEST_USER=user
 GUEST_PASSWORD='nuc-console-pw-1'
 SSH_KEY="$QC/ssh/id_ed25519"
-FOOTPRINT_CAP_GIB=45
+FOOTPRINT_CAP_GIB="${NEO_QEMU_CAP_GIB:-45}"
 
 # The accelerator of every guest: KVM when /dev/kvm is usable (a GitHub x64 runner), else TCG (an Apple-silicon Mac). NEO_QEMU_ACCEL=tcg|kvm forces one.
 # Every number a run prints is measured with one of the two; qc_accel_name says which.
