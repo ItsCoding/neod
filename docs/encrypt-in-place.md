@@ -2,9 +2,10 @@
 
 For a host with **one SSD** (UEFI, GPT, Debian with `/` as plain ext4 on a partition of that SSD). The system stays where it is; neod splits
 `/boot` off it, then encrypts the root partition **in place**, in two reboots and a background pass. A host with a second disk, or a new
-one, should use the system move tool instead (it copies the system to a fresh encrypted disk and leaves the old one as it was). Both
+one, should use the system move tool instead (`docs/system-disk-move.md`: it copies the system to a fresh encrypted disk and leaves the old one as it was). Both
 paths end in the same preboot unlock environment: a small program in the initramfs that asks for the password (lock page, `ssh -p 2222`
-or console) before the system starts.
+or console) before the system starts. What that environment is, what `/boot` shows, the tries, the recovery kit and the header backups are
+in `docs/encrypted-state.md`.
 
 It takes a person at the machine: a reboot, a password typed at the unlock page, `ssh` or the console, and a few commands.
 There is no button in the panel for it. The Encryption card shows the commands.
@@ -23,7 +24,8 @@ There is no button in the panel for it. The Encryption card shows the commands.
   the command again.
 
 **What you need first:** the host boots in UEFI mode; backups of every stack and VM and a copy of the neod database less than a day
-old on a network share (the check refuses without them); at least 1 GiB of free memory; a swap *file*, not a swap partition; and the
+old on a network share (the check refuses without them); at least 1 GiB of free memory, and **2 GiB of RAM in all** (the password check
+needs up to 512 MiB on top of the unlock environment); a swap *file*, not a swap partition; and the
 BIOS set to power on after an AC loss (a host that is off cannot unlock itself).
 
 ## The steps, in order
@@ -41,7 +43,8 @@ Read-only. It lists what stops the encryption and what it will do:
 - the partition is ext4 directly on a GPT disk (no LVM, RAID or device mapper), the ESP is on the same disk;
 - there is room: 1 GiB for the new `/boot`, 32 MiB for the LUKS header, and 10 % free space on top of the data;
 - no swap *partition* (it would hold memory in plaintext);
-- the unlock environment is complete (`sudo neo-preboot prepare` first, with your ssh key);
+- the unlock environment is complete (`sudo neo-preboot prepare` first, with your ssh key, and for the Tailscale part the auth key of the
+  separate unlock node: `docs/system-disk-move.md`, "Your part");
 - the backups below;
 - no earlier run that is still open.
 
@@ -110,7 +113,7 @@ refusal, below). Choose it in one of three places:
 
 - the console at the machine: the new password, twice;
 - the unlock page of this host in a browser: the **one-time code**, the new password, the password again;
-- `ssh -t -p 2222 <user>@<host>` (or the word `set-password` after it): the one-time code, then the password twice.
+- `ssh -t -p 2222 root@<host>` (or the word `set-password` after it): the one-time code, then the password twice.
 
 The console does not ask for the code (whoever sits at the keyboard is you); the page and ssh do, because anyone on your LAN or
 tailnet can reach them. A wrong code counts like a wrong unlock password (5 tries per address and 20 in all per 15 minutes); someone
@@ -219,7 +222,7 @@ new partition or an SSD that loses its write cache do. QEMU process kills on an 
 ## What stays unencrypted, and the SSD caveat
 
 - `/boot` (kernel, initramfs with the unlock program, GRUB) and the ESP stay readable, as on every encrypted host. They hold no data
-  of yours: no password, no key, no state.
+  of yours: no password, no recovery key, no state. `docs/encrypted-state.md` ("What the disk shows without the password") lists what they do hold.
 - **Old plaintext can stay in blocks that the SSD remapped.** An SSD moves data around (wear levelling, spare blocks); the in-place
   pass writes every block it can address, but not the ones the controller hides. After the pass, copies of old plaintext may
   still sit in such blocks and can be read by someone with a chip-off lab. **For full assurance use a new disk** (the move tool),
