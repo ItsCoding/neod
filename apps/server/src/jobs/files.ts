@@ -5,6 +5,7 @@ import {
 	linkSync,
 	mkdirSync,
 	openSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -244,4 +245,35 @@ export function takeBoxCredentials(root: string, id: string): BoxCredentials {
 /** Removes the file when the job never started to read it. */
 export function dropBoxCredentials(root: string, id: string): void {
 	rmSync(join(jobDir(root, id), BOXES_FILE), { force: true });
+}
+
+/** The folders of the ssh key of a job's connection (`sshTransport`) begin with this. */
+const KEY_FOLDER = "neo-box-";
+
+/**
+ * Removes whatever a job may have left of a box's key in its folder: a credentials file nobody read (the server died before the
+ * runner started) and the key folders of a process that was killed. Only for a job whose process is over.
+ */
+export function sweepJobSecrets(root: string, id: string): void {
+	const dir = jobDir(root, id);
+	dropBoxCredentials(root, id);
+	let names: string[] = [];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names)
+		if (name.startsWith(KEY_FOLDER))
+			rmSync(join(dir, name), { recursive: true, force: true });
+}
+
+/** The folder a job's connections keep their key in: the unit's own runtime directory (memory, removed with the unit whatever ends it), else the job's folder. */
+export function jobKeyDir(
+	root: string,
+	id: string,
+	env: Record<string, string | undefined> = process.env,
+): string {
+	const runtime = env.RUNTIME_DIRECTORY?.split(":")[0];
+	return runtime?.startsWith("/") ? runtime : jobDir(root, id);
 }

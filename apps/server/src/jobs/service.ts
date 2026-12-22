@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { HostDrivers, JobRunner } from "@neo/host";
 import {
 	type BoxCredentials,
 	type BoxId,
+	JobId,
 	type JobKind,
 	type JobStep,
 	type JobView,
@@ -20,6 +22,7 @@ import {
 	readProgress,
 	readStatus,
 	removeJobDir,
+	sweepJobSecrets,
 	writeBoxCredentials,
 	writeParams,
 	writeProgress,
@@ -221,6 +224,11 @@ export class JobService {
 		return this.requireView(id);
 	}
 
+	/** The jobs that are queued or running (their process may be working on a box now). */
+	activeIds(): string[] {
+		return this.store.activeRows().map((row) => row.id);
+	}
+
 	/** The directory of a job (`<root>/<id>`): where the server hands a job a secret as a file. */
 	dirOf(id: string): string {
 		return jobDir(this.opts.root, id);
@@ -384,6 +392,15 @@ export class JobService {
 				this.opts.onError?.(error);
 			}
 		}
+		// whatever a process that was killed left of a key, in a folder of a job that is over
+		try {
+			const active = new Set(this.store.activeRows().map((r) => r.id));
+			for (const name of readdirSync(this.opts.root))
+				if (JobId.safeParse(name).success && !active.has(name))
+					sweepJobSecrets(this.opts.root, name);
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
 		if (this.opts.mode === "runner" && !this.pollTimer) {
 			this.pollTimer = setInterval(
 				() => void this.poll(),
@@ -447,6 +464,15 @@ export class JobService {
 	private apply(id: string, patch: Parameters<JobStore["update"]>[1]): void {
 		if (!this.store.update(id, patch, this.opts.clock())) return;
 		this.notify(id);
+		// a job that is over leaves no key of a box behind (a killed process cannot remove it itself)
+		const now = this.store.get(id);
+		if (now && isFinal(now.state)) {
+			try {
+				sweepJobSecrets(this.opts.root, id);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
 		if (this.settledListeners.size === 0) return;
 		const view = this.store.get(id);
 		if (!view || !isFinal(view.state)) return;

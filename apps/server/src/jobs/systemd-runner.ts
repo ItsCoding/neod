@@ -147,6 +147,9 @@ export class SystemdRunner implements JobRunner {
 			"--property=ProtectSystem=strict",
 			"--property=ProtectHome=yes",
 			"--property=PrivateTmp=yes",
+			// the ssh key of the job's boxes lives here (memory); systemd removes it when the unit ends, SIGKILL included
+			`--property=RuntimeDirectory=neo-job-${spec.id}`,
+			"--property=RuntimeDirectoryMode=0700",
 			`--property=ReadWritePaths=${paths.join(" ")}`,
 			"--property=ProtectKernelTunables=yes",
 			"--property=ProtectControlGroups=yes",

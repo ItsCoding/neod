@@ -65,6 +65,9 @@ describe("SystemdRunner.start", () => {
 			"--property=ProtectSystem=strict",
 			"--property=ProtectHome=yes",
 			"--property=PrivateTmp=yes",
+			// the key of the job's boxes is kept in memory and goes with the unit, SIGKILL included
+			`--property=RuntimeDirectory=neo-job-${ID}`,
+			"--property=RuntimeDirectoryMode=0700",
 			// The test root is outside /var/lib/neo, so it is writable too (M-12); under /var/lib/neo it is not repeated.
 			`--property=ReadWritePaths=/var/lib/neo ${root} /var/lib/libvirt/images/neo-iso /srv/exports`,
 			"--property=ProtectKernelTunables=yes",

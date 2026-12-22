@@ -4,7 +4,7 @@
 import { realpathSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
-import { createHost, type HostDrivers } from "@neo/host";
+import { cleanBoxKeyLeftovers, createHost, type HostDrivers } from "@neo/host";
 import { JobId, type JobStep, NeoError } from "@neo/shared";
 import {
 	readRunningRelease,
@@ -13,6 +13,7 @@ import {
 import { attachJobBoxes, type JobBoxes } from "./boxes.js";
 import {
 	jobDir,
+	jobKeyDir,
 	readParams,
 	takeBoxCredentials,
 	writeProgress,
@@ -149,13 +150,16 @@ async function main(): Promise<void> {
 	let boxes: JobBoxes | null = null;
 	let code: number;
 	try {
+		// A key of an earlier process of this job is not left lying around (this folder is the job's own).
+		await cleanBoxKeyLeftovers(jobDir(root, id));
 		boxes = await attachJobBoxes(host, credentials, {
 			release: readRunningRelease(
 				releaseRootOfModule(),
 				"0.0.0",
 				"/nonexistent",
 			).version,
-			tmpDir: jobDir(root, id),
+			// the unit's runtime directory (memory) when systemd made one: it is removed with the unit, whatever ends it
+			tmpDir: jobKeyDir(root, id),
 		});
 		code = await execute({
 			kind,

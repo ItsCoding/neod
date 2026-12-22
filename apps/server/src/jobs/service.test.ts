@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1026,5 +1034,61 @@ describe("JobService.onSettled", () => {
 		await service.ended(started.id);
 		expect(states).toEqual(["cancelled"]);
 		expect(errors).toHaveLength(1);
+	});
+});
+
+// I-5: the key of a box (a credentials file nobody read, the folders of an ssh key a killed process could not shred) does not outlive the job.
+describe("the key of a box does not outlive a job", () => {
+	const keyFiles = (id: string) => {
+		const dir = join(root, id);
+		mkdirSync(join(dir, "neo-box-AbC123"), { recursive: true });
+		writeFileSync(join(dir, "neo-box-AbC123", "id"), "PRIVATE KEY");
+		writeFileSync(join(dir, "boxes.json"), "[]");
+		writeFileSync(join(dir, "note.txt"), "stays");
+		return dir;
+	};
+
+	test("a job that ends (the runner reports its status) has them removed, and nothing else", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const started = await service.start("iso.download", { name: "a.iso" });
+		const dir = keyFiles(started.id);
+		writeStatus(root, started.id, {
+			state: "failed",
+			message: "boom",
+			result: null,
+		});
+		await service.poll();
+		expect(service.get(started.id)?.state).toBe("failed");
+		expect(existsSync(join(dir, "neo-box-AbC123"))).toBe(false);
+		expect(existsSync(join(dir, "boxes.json"))).toBe(false);
+		expect(readFileSync(join(dir, "note.txt"), "utf8")).toBe("stays");
+	});
+
+	test("at the start a job that is over (the server died before it ran) is swept, a job that is running is not", async () => {
+		const runner = new FakeRunner();
+		const first = makeService({ mode: "runner", runner });
+		first.service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const gone = await first.service.start("iso.download", { name: "a.iso" });
+		const live = await first.service.start("iso.download", { name: "b.iso" });
+		const goneDir = keyFiles(gone.id);
+		const liveDir = keyFiles(live.id);
+		// the unit of `live` is still there; `gone` has no unit and no status
+		runner.attachResult.set(live.id, {
+			id: live.id,
+			state: "running",
+			progress: null,
+			message: "",
+		});
+		const second = makeService({ mode: "runner", runner, db: first.db });
+		await second.service.startup();
+		expect(second.service.get(gone.id)?.state).toBe("interrupted");
+		expect(second.service.get(live.id)?.state).toBe("running");
+		expect(existsSync(join(goneDir, "neo-box-AbC123"))).toBe(false);
+		expect(existsSync(join(goneDir, "boxes.json"))).toBe(false);
+		expect(existsSync(join(liveDir, "neo-box-AbC123"))).toBe(true);
+		expect(existsSync(join(liveDir, "boxes.json"))).toBe(true);
+		await second.service.stop();
 	});
 });
