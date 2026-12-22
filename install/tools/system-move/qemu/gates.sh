@@ -113,3 +113,75 @@ cmd_g13() {
 
 # the same run proves G11 and G13
 cmd_g11() { cmd_g13; }
+
+# ---- G10: the recovery key after a reboot between prepare/copy and the cut-over ----
+cmd_g10() {
+	start_log g10 >/dev/null
+	need_enc enc-copied || cmd_stage enc-copied
+	cmd_restore enc-copied
+	m5_say "G10: the host was rebooted after copy (the checkpoint enc-copied is a cold start); cutover now" | out
+	flow_cutover encrypted || { c_fail G10 "the cutover after the reboot did not complete"; return 1; }
+	cmd_checkpoint g10-cut >/dev/null
+	boot_nas
+	boot_both
+	wait_page 1800 || { c_fail G10 "the new disk's first boot never showed the lock page"; return 1; }
+	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
+	wait_ssh 1800
+	gcheck "$GUEST/g10.sh" G10 || true
+	stop_vms
+}
+
+# ---- G8: an open ssh menu session does not delay the boot ----
+# Two unlocks of the same locked checkpoint, timed from the unlock call to ssh of the real system: once without any session, once while another ssh session sits
+# at the menu's password prompt. A held session must not keep the unlock environment from switching root.
+g8_unlock_time() { # held 0|1 -> seconds on stdout
+	local held="$1" t0 holder=""
+	cmd_restore enc-cut page >/dev/null 2>&1
+	if [ "$held" = 1 ]; then
+		M5_HOLD=900 M5_TIMEOUT=900 bash "$GUEST/unlock-ssh.sh" root unlock - >/dev/null 2>&1 &
+		holder=$!
+		sleep 15
+	fi
+	t0="$(date +%s)"
+	bash "$GUEST/unlock-page.sh" unlock >/dev/null 2>&1
+	wait_ssh 1800 >/dev/null 2>&1
+	echo "$(($(date +%s) - t0))"
+	[ -z "$holder" ] || kill "$holder" 2>/dev/null || true
+}
+cmd_g8() {
+	start_log g8 >/dev/null
+	need_enc enc-cut || cmd_e1
+	local a b
+	a="$(g8_unlock_time 0)"
+	b="$(g8_unlock_time 1)"
+	c_info G8 "unlock to ssh of the real system: $a s without a session, $b s with a session held at the menu ($(qc_accel_name))"
+	if [ "$b" -le $((a * 2 + 30)) ]; then c_pass G8 "a held ssh session did not delay the boot ($b s against $a s)"; else c_fail G8 "a held ssh session delayed the boot: $b s against $a s"; fi
+	stop_vms
+}
+
+# ---- G3: the package install in the chroot works offline from the packages fetched before the downtime (and with the dangling resolv.conf of Debian 13) ----
+# The packages are fetched at the start of `cutover` (move_predownload_packages). Once step 2 shows, the host's way out is cut (a prohibit route as default: the
+# connected networks, the ssh forward and the NAS segment keep working), so the chroot's apt can only use what was fetched. The host's /etc/resolv.conf is a link into
+# /run (checked first): that is the dangling link the chroot sees.
+cmd_g3() {
+	start_log g3 >/dev/null
+	need_enc enc-copied || cmd_stage enc-copied
+	cmd_restore enc-copied
+	c_info G3 "the host's resolv.conf: $(g 'ls -l /etc/resolv.conf | cut -c1-120')"
+	local mark pid t=0 rc=0
+	mark="$(log_mark)"
+	flow_cutover encrypted &
+	pid=$!
+	until log_since "$mark" | grep -q 'step 2: stopping'; do
+		kill -0 "$pid" 2>/dev/null || break
+		[ "$t" -lt 3600 ] || break
+		sleep 2
+		t=$((t + 2))
+	done
+	g 'sudo ip route replace prohibit default && ip route | head -n 3 | tr "\n" ";"' | out
+	wait "$pid" || rc=$?
+	if [ "$rc" -eq 0 ]; then c_pass G3 "the encrypted cut-over completed with the way out cut after the fetch: the packages came from what was fetched before"; else c_fail G3 "the cut-over failed offline: $(log_since "$mark" | tail -n 6 | tr '\n' '|')"; fi
+	log_since "$mark" | grep -iE 'offline|apt cache|fetched|ensure-packages|Reading package|Get:[0-9]' | head -n 12 | out
+	g 'sudo ip route del prohibit default 2>/dev/null; true' >/dev/null 2>&1 || true
+	stop_vms
+}
