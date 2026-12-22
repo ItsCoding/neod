@@ -323,6 +323,36 @@ describe("prepare: the certificate and the rest", () => {
 	});
 });
 
+describe("prepare: the choice of the Tailscale mode is kept (QEMU E1)", () => {
+	test("--tailscale off is not undone by a later `prepare --check` on a host that runs tailscaled (move.sh check asks without the option)", () => {
+		h = new Host();
+		// a host whose tailscaled has a state file, logged in or not
+		h.put("var/lib/tailscale/tailscaled.state", "state\n", 0o600);
+		const first = h.run([
+			"prepare",
+			"--tailscale",
+			"off",
+			"--wait-minutes",
+			"0",
+		]);
+		expect(first.status, first.stderr).toBe(0);
+		const check = h.run(["prepare", "--check"]);
+		expect(check.status, check.stderr).toBe(0);
+		expect(check.stderr).not.toContain("no Tailscale state");
+		expect(h.read("etc/neo/preboot/tailscale-mode").trim()).toBe("off");
+	});
+
+	test("without a choice, a host with a tailscaled state still means host mode", () => {
+		h = new Host();
+		h.put("var/lib/tailscale/tailscaled.state", "state\n", 0o600);
+		h.run(["prepare", "--tailscale", "off", "--wait-minutes", "0"]);
+		rmSync(h.path("etc/neo/preboot/tailscale-mode"));
+		const check = h.run(["prepare", "--check"]);
+		expect(check.status).toBe(1);
+		expect(check.stderr).toContain("no Tailscale state of the unlock node");
+	});
+});
+
 describe("prepare: the unlock node of Tailscale", () => {
 	const AUTHKEY = "tskey-auth-EXAMPLEsecret-notarealkey";
 

@@ -356,7 +356,13 @@ cmd_prepare() {
 	done
 	[[ "$wait_min" =~ ^[0-9]+$ ]] || conv_die "--wait-minutes must be a number"
 	if [ -z "$ts" ]; then
-		if [ -f "$(p /var/lib/tailscale/tailscaled.state)" ]; then ts=host; else ts=off; fi
+		# the choice of the last prepare stays (move.sh check asks `prepare --check` without the option, after `prepare --tailscale off`); with no choice a host
+		# that has a tailscaled state means host mode
+		ts="$(tr -d '[:space:]' <"$(p "$PB_DIR/tailscale-mode")" 2>/dev/null || true)"
+		case "$ts" in host | off) ;; *)
+			if [ -f "$(p /var/lib/tailscale/tailscaled.state)" ]; then ts=host; else ts=off; fi
+			;;
+		esac
 	fi
 	case "$ts" in host | off) ;; *) conv_die "--tailscale must be host or off" ;; esac
 	if [ "$check" = 1 ]; then
@@ -380,6 +386,7 @@ cmd_prepare() {
 		printf 'the unlock environment would be incomplete:\n%s\n' "$problems" >&2
 		return 1
 	fi
+	printf '%s\n' "$ts" >"$(p "$PB_DIR/tailscale-mode").new" && mv -f "$(p "$PB_DIR/tailscale-mode").new" "$(p "$PB_DIR/tailscale-mode")"
 	conv_say "the inputs of the unlock environment are ready (tailscale: $ts). Nothing was written to /boot."
 }
 
