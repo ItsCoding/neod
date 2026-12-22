@@ -186,7 +186,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		run([
 			"bash",
 			"-c",
-			`DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ifupdown bridge-utils; systemctl disable neo-net-boot-rollback.service; rm -f /etc/systemd/system/neo-net-boot-rollback.service; systemctl daemon-reload; rm -rf /var/lib/neo-net /run/neo-net /usr/local/lib/neo /usr/local/sbin/neo-net-confirm`,
+			`DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ifupdown bridge-utils dhcpcd-base dnsmasq-base; systemctl disable neo-net-boot-rollback.service; rm -f /etc/systemd/system/neo-net-boot-rollback.service; systemctl daemon-reload; rm -rf /var/lib/neo-net /run/neo-net /usr/local/lib/neo /usr/local/sbin/neo-net-confirm`,
 		]);
 		if (originalInterfaces) {
 			writeRemote(INTERFACES, originalInterfaces);
@@ -243,7 +243,12 @@ describe.skipIf(skipRealHost)("network stage", () => {
 
 	it("moves a plain inet6 auto stanza to br0 with the IPv4 one, in either order", () => {
 		// Debian 13's own installer writes this file on a LAN with IPv6 (the card is called enp1s0 there).
-		for (const name of ["debian13-inet6", "inet6-first"]) {
+		for (const name of [
+			"debian13-inet6",
+			"inet6-first",
+			"inet6-first-gaps",
+			"inet4-first-gaps",
+		]) {
 			const r = render(
 				"render-ifupdown.sh",
 				fixture(`${name}.interfaces`),
@@ -636,6 +641,166 @@ describe.skipIf(skipRealHost)("network stage", () => {
 				sh(`ifdown ${NIC} || true`);
 				writeRemote(INTERFACES, plain);
 				sh(`ifup ${NIC}`);
+			}
+		},
+		40 * 60_000,
+	);
+
+	/** What rollback.sh needs when it is run by hand: a backup folder with its meta and interfaces, and the pending marker. */
+	const rollbackNow = (meta: string, interfaces: string) => {
+		const dir = "/var/lib/neo-net/backup-by-hand";
+		sh(`install -d -m 0700 /var/lib/neo-net ${dir}`);
+		writeRemote(`${dir}/meta`, meta);
+		writeRemote(`${dir}/interfaces`, interfaces);
+		writeRemote("/var/lib/neo-net/pending", `${dir}\n9999999999\n`);
+		const r = run(["bash", `${SCRIPTS}/net/rollback.sh`, dir]);
+		sh(`rm -rf ${dir} /var/lib/neo-net/pending`);
+		return r;
+	};
+	const linkFlags = (nic: string) =>
+		(/<([^>]*)>/.exec(sh(`ip -o link show ${nic}`))?.[1] ?? "").split(",");
+
+	it(
+		"a rollback never leaves the card down: not when apply.sh failed before `ifdown NIC` (ifupdown still lists the card), and not when the mode differs while the state is stale",
+		() => {
+			const plain = withInet6();
+			const current = sh(`cat ${INTERFACES}`);
+			const meta = (mode: string) =>
+				`HAD_IPV4=yes\nSTACK=ifupdown\nNIC=${NIC}\nNIC_ADDRGENMODE=${mode}\nPROFILE=\nPROFILE_UUID=\nPROFILE_AUTOCONNECT=yes\n`;
+			try {
+				// apply.sh died at or before `ifdown NIC`: the card is as it was (up, listed as configured, mode eui64), and `ifup`
+				// of a listed card does nothing, so a card that the rollback took down would have stayed down.
+				const first = rollbackNow(meta("eui64"), current);
+				expect(first.status, first.err).toBe(0);
+				expect(linkFlags(NIC)).toContain("UP");
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				expect(v6addrs(NIC, "link")).not.toBe("");
+				// The mode is another one than the saved one while ifupdown's state still lists the card: the state is cleared, the
+				// mode goes back, the card comes up with both families.
+				sh(`ip link set dev ${NIC} addrgenmode none`);
+				const second = rollbackNow(meta("eui64"), current);
+				expect(second.status, second.err).toBe(0);
+				expect(linkFlags(NIC)).toContain("UP");
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				expect(addrgenmodeOf(NIC)).toBe("eui64");
+				expect(v6addrs(NIC, "link")).not.toBe("");
+			} finally {
+				sh(`ifdown --force ${NIC} || true`);
+				writeRemote(INTERFACES, plain);
+				sh(`ifup ${NIC}`);
+			}
+		},
+		10 * 60_000,
+	);
+
+	it(
+		"a file of /etc/network/interfaces.d that names the card is refused before any change",
+		() => {
+			const extra = "/etc/network/interfaces.d/neo-test-extra";
+			const before = sh(`cat ${INTERFACES}`);
+			writeRemote(
+				extra,
+				`iface ${NIC} inet6 static\n\taddress 2001:db8::10/64\n`,
+			);
+			try {
+				const r = installNet("--nic", NIC, "--confirm-seconds", "20");
+				expect(r.status, r.out).not.toBe(0);
+				expect(r.err).toContain(`${extra} configures ${NIC} too`);
+				expect(r.err).toContain("unsupported network setup for");
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+			} finally {
+				sh(`rm -f ${extra}`);
+			}
+		},
+		30 * 60_000,
+	);
+
+	// Debian's own file: `inet dhcp` and `inet6 auto`, on dhcpcd (Debian 13's DHCP client; ifupdown starts it without -4, so it
+	// also handles IPv6 on the card, and the kernel autoconfigures next to it). The "LAN" is a veth pair: the card, and a peer
+	// with dnsmasq that leases IPv4 and sends router advertisements.
+	it(
+		"a card with inet dhcp and inet6 auto on dhcpcd: br0 has the lease and the router's addresses, the card has nothing, and the rollback gives the card both back",
+		async () => {
+			const dh = "neo-dh0";
+			const peer = "neo-dh1";
+			const pidFile = "/var/tmp/neo-dh-dnsmasq.pid";
+			sh(
+				"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dhcpcd-base dnsmasq-base",
+			);
+			// dhcpcd would write the DNS settings of the lease into the container's resolv.conf.
+			const resolv = sh("cat /etc/resolv.conf");
+			const dhcpcdConf = sh("cat /etc/dhcpcd.conf");
+			const plain = sh(`cat ${INTERFACES}`);
+			let job: ReturnType<typeof installNetBackground> | undefined;
+			let before = plain;
+			let passed = false;
+			try {
+				writeRemote("/etc/dhcpcd.conf", `${dhcpcdConf}\nnohook resolv.conf\n`);
+				sh(
+					`ip link add ${dh} type veth peer name ${peer} && ip link set ${peer} up && ip addr add 198.51.100.1/24 dev ${peer} && ip addr add 2001:db8:1::1/64 dev ${peer}`,
+				);
+				sh(
+					`dnsmasq --conf-file=/dev/null --interface=${peer} --bind-interfaces --except-interface=lo --port=0 --dhcp-range=198.51.100.50,198.51.100.60,12h --dhcp-option=3 --dhcp-option=6 --dhcp-range=::,constructor:${peer},ra-only --enable-ra --pid-file=${pidFile} --dhcp-leasefile=/var/tmp/neo-dh-leases`,
+				);
+				writeRemote(
+					INTERFACES,
+					`${plain}\nallow-hotplug ${dh}\niface ${dh} inet dhcp\n# This is an autoconfigured IPv6 interface\niface ${dh} inet6 auto\n`,
+				);
+				before = sh(`cat ${INTERFACES}`);
+				sh(`ifup ${dh}`);
+				await until(
+					"the card's lease and router address",
+					() =>
+						addrOf(dh).includes("198.51.100.") &&
+						v6addrs(dh, "global").includes("2001:db8:1:"),
+					90_000,
+				);
+				const modeBefore = addrgenmodeOf(dh);
+				job = installNetBackground("--nic", dh, "--confirm-seconds", "60");
+				await bridgeIsUp(job);
+				// br0 has the lease (dhcpcd serves br0, in a unit that outlives the apply unit) and, once the router answered br0's
+				// solicitation, its addresses; the card has no address and no route of its own.
+				expect(addrOf("br0")).toMatch(/198\.51\.100\.\d+\/24/);
+				expect(
+					run(["bash", `${SCRIPTS}/net/br0-dhcp.sh`, "client-persistent"])
+						.status,
+				).toBe(0);
+				await until(
+					"a global IPv6 address on br0",
+					() => v6addrs("br0", "global").includes("2001:db8:1:"),
+					90_000,
+				);
+				expect(run(["ip", "-o", "addr", "show", "dev", dh]).out.trim()).toBe(
+					"",
+				);
+				expect(sh("ip -4 route show")).not.toContain(`dev ${dh}`);
+				expect(sh("ip -6 route show")).not.toContain(`dev ${dh}`);
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.err).toMatch(/rolled back/);
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				// dhcpcd sets addrgenmode none itself (it makes its own link-local address): the card has the mode it had before.
+				expect(addrgenmodeOf(dh)).toBe(modeBefore);
+				// dhcpcd on the card again: the lease and the router's address.
+				await until(
+					"the card's addresses after the rollback",
+					() =>
+						addrOf(dh).includes("198.51.100.") &&
+						v6addrs(dh, "global").includes("2001:db8:1:"),
+					90_000,
+				);
+				passed = true;
+			} finally {
+				if (!passed && job) await settleIfupdown(job, before);
+				sh(`ifdown ${dh} || true`);
+				writeRemote(INTERFACES, plain);
+				sh(
+					`kill "$(cat ${pidFile})" || true; pkill dhcpcd || true; ip link del ${dh} || true; rm -f ${pidFile} /var/tmp/neo-dh-leases`,
+				);
+				writeRemote("/etc/dhcpcd.conf", dhcpcdConf);
+				writeRemote("/etc/resolv.conf", resolv);
 			}
 		},
 		40 * 60_000,
