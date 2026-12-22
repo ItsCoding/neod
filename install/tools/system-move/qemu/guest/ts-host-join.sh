@@ -6,7 +6,9 @@ grep -q neo-headscale /etc/hosts || echo '10.0.2.2 neo-headscale' >>/etc/hosts
 install -m 0644 /home/user/neo-test-ca.pem /usr/local/share/ca-certificates/neo-test-ca.crt
 update-ca-certificates >/dev/null 2>&1
 grep -q '^TS_NO_LOGS_NO_SUPPORT=true' /etc/default/tailscaled 2>/dev/null || echo 'TS_NO_LOGS_NO_SUPPORT=true' >>/etc/default/tailscaled
-systemctl enable --now tailscaled >/dev/null 2>&1
+# restart: a tailscaled that already runs has read the system certificates (Go reads them once) before the CA of the test control server was installed
+systemctl enable tailscaled >/dev/null 2>&1
+systemctl restart tailscaled >/dev/null 2>&1
 sleep 3
 chmod 0600 /home/user/m5-ts-host.key
 # what the guest sees of the control server, before anything can hang (QEMU's 10.0.2.2 is the runner's loopback)
