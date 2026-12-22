@@ -206,7 +206,44 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   lost for good or whose run another one replaced.
 - **Results** are kept (the newest 50 per box) so a box can be compared with itself later and with the other box.
 
-The screens for all this come in a later milestone; the calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
+### Where it is in the panel
+
+**Settings > Boxes > Check hardware** (the button is on the card of each box, this one too; with one box it works the same). The
+page has four moments:
+
+- **Choose.** A card for each part (memory, disk, processor, and the network between the boxes once there are two). Each says
+  what it tests and about how many minutes it takes; a part that cannot run is off with the reason ("Needs a second box that is
+  online."). Under the cards: how long all of it takes, how much it writes to the disk, which packages it installs first, and
+  **Start check…**. A warning says the check puts the box under heavy load. **If machines run on the box** a second warning says
+  they hold memory the check cannot test, and how much of the memory the test will cover (on a box with 31 GB where one machine
+  takes 28 GB, about 3 GB). Shut the machines down first to test all of it. A box that is offline, busy, or that does not answer
+  gets a banner with the reason and **Start check…** is off. **Earlier checks** lists the saved results of that box.
+- **Confirm.** Start check… asks once more, with what is installed, how much is written, how long it takes and how many machines
+  run; then the password (it is a critical action).
+- **Running.** Overall progress, each part done, running or waiting, and **Cancel check**. Cancel stops it and removes the test
+  files. Leaving the page does not stop the check; when it ends the page moves to the result.
+- **Result.** A verdict for the whole check and for each part, with the figures behind it under "More numbers". A part that was
+  not covered says so: the memory test cannot reach memory in use, the quick disk test checks only the part that was written. A
+  check that did not finish (cancelled, failed, interrupted) shows what it had measured and the reason. **Check again** starts
+  the same parts; **Compare…** puts two results side by side (this box against its earlier self, or against the other box) and
+  says for each figure which side is better.
+
+The screens use the quick disk test only. The full test, which takes hours, is not offered in the panel yet.
+
+### With two boxes in the other apps
+
+Nothing changes while there is one box, or where Settings is not allowed (the boxes are not read there).
+
+- **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
+  each box, with counts) sits beside the status filter. The sidebar names the box under each machine. The machines of a box that
+  is offline stay in the list, greyed out and marked with the reason ("box-2 is offline."), their actions off; a note above the
+  list says since when and has **Wake** if the box can be woken.
+- **New machine.** A step **Where** comes after Disk: each box with its free memory and free disk, and whether the machine fits
+  ("Fits. 30 GB of memory and 476 GB of disk stay free." / "Too small. It needs … and box-2 has … free. Pick another box, or
+  lower the memory in the Hardware step."). A box that is offline, on another version or has not got the install image cannot be
+  picked and says why. **Next** waits until a box that fits is picked. A clone has no Where step: it is made on its source's box.
+
+The calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
 
 ## When a box is off
 
