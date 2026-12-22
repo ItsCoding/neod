@@ -75,15 +75,39 @@ interface Attached {
 	/** Whether a list of this box is known at all: it answered once, or one was stored. A name check on an unknown box is refused. */
 	known: boolean;
 	/** Names made through this driver since the last list: they count as taken although the list does not have them yet. */
-	added: Set<string>;
+	added: Map<string, number>;
 	/** Why the box's last attempt to list failed (null when it answers). Set once per failure, so the log gets one line. */
 	failing: string | null;
 	/** The list that is being asked of the box now: a slow box is asked once, not once per poll. */
 	listing: Promise<void> | null;
+	/** When the list that is being asked now was asked (ms): a box is called away only when it has been silent twice the limit. */
+	askedAt: number;
 }
 
 /** How long a list waits for a box before that box counts as away for it (its machines stay as they were). */
 const LIST_TIMEOUT_MS = 5000;
+
+/** The answer of `work`, or UNAVAILABLE when it has not come within `ms` (the work itself is left to end on its own). */
+function within<T>(work: Promise<T>, ms: number): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(
+			() =>
+				reject(new NeoError("UNAVAILABLE", "The box did not answer in time")),
+			ms,
+		);
+		timer.unref?.();
+		work.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		);
+	});
+}
 
 /** The name inside a domain XML (a definition that cannot be read has none and is the driver's to refuse). */
 function nameOfXml(xml: string): string | null {
@@ -107,6 +131,8 @@ export function createCompositeVm(o: {
 	const attached = new Map<BoxId, Attached>();
 	/** Which box each machine was last seen on. A hint only: a call that finds the machine gone asks again. */
 	const owners = new Map<string, BoxId>();
+	/** Orders the names made through this driver against the lists that were asked (a list answers for what existed when it was asked). */
+	let seq = 0;
 	const listeners = new Set<(e: VmEvent) => void>();
 	const subscriptions = new Map<
 		(e: VmEvent) => void,
@@ -216,7 +242,7 @@ export function createCompositeVm(o: {
 			const entry = attached.get(box) as Attached;
 			let found = false;
 			try {
-				found = (await entry.driver.get(name)) !== null;
+				found = (await within(entry.driver.get(name), listTimeoutMs)) !== null;
 			} catch (error) {
 				if (!(error instanceof NeoError && error.code === "NOT_FOUND")) {
 					// the box cannot say: its last list decides, and without one the name cannot be checked
@@ -241,7 +267,7 @@ export function createCompositeVm(o: {
 		if (box === "local") return;
 		const entry = attached.get(box);
 		if (!entry) return;
-		if (present) entry.added.add(name);
+		if (present) entry.added.set(name, ++seq);
 		else {
 			entry.added.delete(name);
 			entry.last = entry.last.filter((m) => m.name !== name);
@@ -251,7 +277,12 @@ export function createCompositeVm(o: {
 	const tagLocal = (m: Machine): Machine => ({ ...m, box: "local" });
 
 	/** What a box said of its machines. */
-	function answered(box: BoxId, entry: Attached, fresh: Machine[]): void {
+	function answered(
+		box: BoxId,
+		entry: Attached,
+		fresh: Machine[],
+		asked: number,
+	): void {
 		const wasFailing = entry.failing !== null;
 		const same =
 			entry.known && JSON.stringify(fresh) === JSON.stringify(entry.last);
@@ -259,7 +290,10 @@ export function createCompositeVm(o: {
 		entry.fresh = true;
 		entry.known = true;
 		entry.failing = null;
-		entry.added.clear();
+		// A name made while this list was on its way may not be in it yet: only the names the list had its chance to see are let go.
+		for (const [name, at] of entry.added)
+			if (at <= asked || fresh.some((m) => m.name === name))
+				entry.added.delete(name);
 		for (const m of fresh) owners.set(m.name, box);
 		if (!same) {
 			try {
@@ -284,8 +318,10 @@ export function createCompositeVm(o: {
 
 	function ask(box: BoxId, entry: Attached): Promise<void> {
 		if (!entry.listing) {
+			const asked = seq;
+			entry.askedAt = Date.now();
 			const run = entry.driver.list().then(
-				(fresh) => answered(box, entry, fresh),
+				(fresh) => answered(box, entry, fresh, asked),
 				(error: unknown) =>
 					failed(
 						entry,
@@ -313,10 +349,15 @@ export function createCompositeVm(o: {
 			});
 			const result = await Promise.race([ask(box, entry), timeout]);
 			clearTimeout(timer);
-			if (result === "timeout")
+			// A box that has answered before and is only slow is not called away at the first miss: its request stays out, and the box
+			// is away only when that request has been silent for twice the limit. A late answer then leaves the box as it was (no flap).
+			if (
+				result === "timeout" &&
+				!(entry.known && Date.now() - entry.askedAt < 2 * listTimeoutMs)
+			)
 				failed(
 					entry,
-					`no answer within ${Math.round(listTimeoutMs / 1000)} seconds`,
+					`no answer within ${Math.round((2 * listTimeoutMs) / 1000)} seconds`,
 				);
 		}
 		if (entry.failing === null) return entry.last.map((m) => ({ ...m, box }));
@@ -513,9 +554,10 @@ export function createCompositeVm(o: {
 				last: stored ?? [],
 				fresh: false,
 				known: offline?.has ? offline.has(box) : (stored?.length ?? 0) > 0,
-				added: new Set(),
+				added: new Map(),
 				failing: null,
 				listing: null,
+				askedAt: 0,
 			};
 			attached.set(box, entry);
 			for (const m of entry.last) owners.set(m.name, box);

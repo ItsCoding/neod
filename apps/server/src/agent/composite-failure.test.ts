@@ -50,6 +50,7 @@ async function scripted(names: string[]) {
 			return machines;
 		},
 		get: async (name: string) => {
+			if (state.get === "hang") await new Promise<void>(() => {});
 			if (state.get !== "ok") fail(state.get);
 			return machines.find((m) => m.name === name) ?? null;
 		},
@@ -124,8 +125,13 @@ describe("a box that fails in the wrong way does not take box 1's list down", ()
 		const t0 = Date.now();
 		const first = await composite.list();
 		expect(Date.now() - t0).toBeLessThan(1000);
-		expect(named(first, "two-vm")?.offline).toBe(true);
+		// one miss does not make a box that answered before "away" (it may only be slow) ...
+		expect(named(first, "two-vm")?.offline).toBe(false);
 		expect(named(first, "haos")?.offline).toBe(false);
+		// ... twice the limit of silence does
+		await sleep(100);
+		const away = await composite.list();
+		expect(named(away, "two-vm")?.offline).toBe(true);
 		const t1 = Date.now();
 		const second = await composite.list();
 		expect(Date.now() - t1).toBeLessThan(40);
@@ -265,5 +271,90 @@ describe("a name is never read as free when a box could not say", () => {
 		await expect(failing.assertNameFree("x", BOX)).rejects.toMatchObject({
 			code: "UNAVAILABLE",
 		});
+	});
+});
+
+describe("a slow but healthy box does not flap", () => {
+	test("a box that answers after the limit but within twice the limit is never offline and causes no resync", async () => {
+		const { composite, box } = await setup(["two-vm"], { listTimeoutMs: 60 });
+		await composite.list();
+		const events: VmEvent[] = [];
+		composite.watch((e) => events.push(e));
+		// every list takes 90 ms: later than the limit (60), well within twice the limit (120)
+		const normal = box.driver.list.bind(box.driver);
+		box.driver.list = async () => {
+			await sleep(90);
+			return await normal();
+		};
+		for (let n = 0; n < 4; n++) {
+			expect(
+				named(await composite.list(), "two-vm")?.offline,
+				`list ${n}`,
+			).toBe(false);
+			await sleep(60);
+		}
+		expect(events.filter((e) => e.type === "resync")).toEqual([]);
+	});
+});
+
+describe("a name check does not hang on a box that does not answer", () => {
+	test("get has the same limit as the list: a hanging box is judged by its last list", async () => {
+		const { composite, box } = await setup(["two-vm"], { listTimeoutMs: 60 });
+		await composite.list();
+		box.state.get = "hang";
+		const t0 = Date.now();
+		await expect(
+			composite.assertNameFree("two-vm", "local"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(Date.now() - t0).toBeLessThan(1000);
+		await expect(
+			composite.assertNameFree("something-else", "local"),
+		).resolves.toBeUndefined();
+	});
+
+	test("a hanging box whose machines are not known refuses, quickly", async () => {
+		const { composite, box } = await setup(["two-vm"], { listTimeoutMs: 60 });
+		box.state.get = "hang";
+		const t0 = Date.now();
+		await expect(
+			composite.assertNameFree("two-vm", "local"),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(Date.now() - t0).toBeLessThan(1000);
+	});
+});
+
+describe("a list that was asked before a machine was made does not forget the machine", () => {
+	test("the name stays taken when the list in flight does not have it", async () => {
+		const { composite, box } = await setup([]);
+		await composite.list();
+		// the next list is asked now and answers after the machine was defined
+		const release: Array<() => void> = [];
+		const normal = box.driver.list.bind(box.driver);
+		box.driver.list = async () => {
+			const before = await normal();
+			await new Promise<void>((resolve) => release.push(resolve));
+			return before;
+		};
+		const inFlight = composite.list();
+		await sleep(10);
+		const { minimalSpec } = await import(
+			"../../../../packages/host/src/contract/vm.contract.js"
+		);
+		const s = minimalSpec("made-now", await composite.capabilities());
+		await composite
+			.on(BOX)
+			.createVolume("neo-vms", "made-now-disk0.qcow2", 2 ** 20, "qcow2");
+		await composite.define({
+			...s,
+			disks: s.disks.map((d) => ({ ...d, volume: "made-now-disk0.qcow2" })),
+			box: BOX,
+		});
+		for (const go of release) go();
+		await inFlight;
+		// the box then goes quiet: the name must still count as taken
+		box.state.get = "plain";
+		await expect(
+			composite.assertNameFree("made-now", "local"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 });
