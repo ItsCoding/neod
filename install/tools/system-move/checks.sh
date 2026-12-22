@@ -241,6 +241,11 @@ chk_boot_settings() {
 			;;
 		esac
 	fi
+	# the new disk gets a grub.cfg made the same way: a system whose kernel lines say root=PARTUUID= (a Debian cloud image) would have the copy name the OLD root,
+	# and the cut-over refuses that only after the copy ("grub.cfg does not name the new root"), in the downtime. Found by the QEMU proof P1.
+	if [ -f "$(mp /boot/grub/grub.cfg)" ] && grep -Eq '^[[:space:]]*linux[[:space:]].* root=PARTUUID=' "$(mp /boot/grub/grub.cfg)"; then
+		chk_problem "/boot/grub/grub.cfg names the root by PARTUUID (root=PARTUUID=): the new disk's one would name this disk's partition; set GRUB_DISABLE_LINUX_PARTUUID=true in /etc/default/grub and run update-grub"
+	fi
 	if [ -f "$(mp /etc/initramfs-tools/conf.d/resume)" ] && grep -Eq '^RESUME=' "$(mp /etc/initramfs-tools/conf.d/resume)"; then
 		chk_note "/etc/initramfs-tools/conf.d/resume names a RESUME device: the cut-over sets it to none on the new disk"
 	fi

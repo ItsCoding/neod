@@ -332,6 +332,22 @@ describe("6: the boot and swap settings", () => {
 		expect(problems(check().stdout)).toBe("");
 	});
 
+	test("a grub.cfg that names the root by PARTUUID is a problem now, not a refusal after the copy (found by the QEMU proof P1)", () => {
+		m = moveHost();
+		m.put(
+			"boot/grub/grub.cfg",
+			"menuentry 'Debian' {\n\tlinux\t/vmlinuz-6.12 root=PARTUUID=fa6159d0-1def-4585-9286-ac4187b0fdcd ro quiet\n}\n",
+		);
+		const r = check();
+		expect(problems(r.stdout)).toContain("root=PARTUUID=");
+		expect(problems(r.stdout)).toContain("GRUB_DISABLE_LINUX_PARTUUID=true");
+		m.put(
+			"boot/grub/grub.cfg",
+			"menuentry 'Debian' {\n\tlinux\t/vmlinuz-6.12 root=UUID=11111111-aaaa-4bbb-8ccc-000000000001 ro quiet\n}\n",
+		);
+		expect(problems(check().stdout)).toBe("");
+	});
+
 	test("resume= in /etc/default/grub is a problem, RESUME in conf.d a note", () => {
 		m = moveHost();
 		m.put(
