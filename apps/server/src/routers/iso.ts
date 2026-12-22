@@ -191,7 +191,8 @@ export const isoRouter = router({
 					`An image named ${input.name} already exists`,
 				);
 			// The file may not be larger than the library allows or than the disk has room for (staging plus the copy).
-			const room = (await machines.guard.headroom?.()) ?? ISO_UPLOAD.MAX_BYTES;
+			const room =
+				(await machines.guard.headroom?.(box)) ?? ISO_UPLOAD.MAX_BYTES;
 			const maxBytes = Math.min(ISO_UPLOAD.MAX_BYTES, room);
 			if (maxBytes < 1)
 				throw new NeoError(

@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
+import { qcow2Header } from "@neo/host";
 import { afterEach, describe, expect, test } from "vitest";
 import type { AgentHelper } from "./ops.js";
-import { startTestBox, type TestBox } from "./test-rig.js";
+import {
+	addMachine,
+	emptyMockVm,
+	startTestBox,
+	type TestBox,
+} from "./test-rig.js";
 
 // The UEFI variables and TPM state of a machine on box 2 do not fit a control line (1 MiB, base64 included), so box 1's helper for a box
 // moves them over the agent's stream operations. These tests use real sizes: an aarch64 NVRAM is megabytes.
@@ -158,5 +164,65 @@ describe("firmware state over the agent (M1 review: it did not fit a control lin
 			}),
 		).rejects.toMatchObject({ code: "INVALID" });
 		expect(seen).toEqual([]);
+	});
+});
+
+describe("what the agent stages and for whom", () => {
+	const stage = (b: TestBox, uuid: string, nvram: Buffer) =>
+		b.helper.call("vm.firmware.write", {
+			name: NAME,
+			uuid,
+			step: "stage",
+			nvram: nvram.toString("base64"),
+		});
+
+	test("a UEFI variable store that names a backing file is refused where the file is made (review m-H); a plain one and a raw one pass", async () => {
+		const { helper, seen } = fakeHelper({ nvram: null, tpm: null });
+		box = await startTestBox({ helper });
+		await expect(
+			stage(
+				box,
+				UUID,
+				Buffer.concat([
+					qcow2Header({ backing: "/etc/shadow", backingFormat: "raw" }),
+					Buffer.alloc(64),
+				]),
+			),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(seen).toEqual([]);
+		await stage(box, UUID, Buffer.concat([qcow2Header({}), Buffer.alloc(64)]));
+		await stage(box, UUID, randomBytes(2000));
+		expect(seen.map((s) => s.args.step)).toEqual(["stage", "stage"]);
+	});
+
+	test("the state is staged only for the machine of that name with that UUID (review m-7)", async () => {
+		const vm = await emptyMockVm();
+		await addMachine(vm, NAME);
+		const real = (await vm.get(NAME))?.id as string;
+		const { helper, seen } = fakeHelper({ nvram: null, tpm: null });
+		box = await startTestBox({ vm, helper });
+		// the machine of that name has another UUID: not this restore's
+		await expect(stage(box, UUID, randomBytes(100))).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(seen).toEqual([]);
+		// the UUID of that machine under another name is refused as well
+		await expect(
+			box.helper.call("vm.firmware.write", {
+				name: "other-name",
+				uuid: real,
+				step: "stage",
+				nvram: randomBytes(100).toString("base64"),
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		// the machine itself, and a name nobody has (a new machine about to be defined), are fine
+		await stage(box, real, randomBytes(100));
+		await box.helper.call("vm.firmware.write", {
+			name: "brand-new",
+			uuid: UUID,
+			step: "stage",
+			nvram: randomBytes(100).toString("base64"),
+		});
+		expect(seen).toHaveLength(2);
 	});
 });

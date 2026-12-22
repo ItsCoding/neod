@@ -255,6 +255,9 @@ export function vmEvents(vm: VmDriver | undefined): {
 	};
 }
 
+/** The first four bytes of a qcow2 image. */
+const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
+
 export function createVmHandlers(
 	vm: AgentVm | undefined,
 	locks: VolumeLocks = defaultLocks(),
@@ -543,6 +546,16 @@ export function createVmHandlers(
 				result: null,
 				run: async (io) =>
 					await answerWrite(io.output, async () => {
+						// Box 1 chooses the machine, but the state is staged for the machine of that name with that UUID only: a name that a
+						// machine has with another UUID, or a UUID that another machine has, is not this restore's (review m-7).
+						const machines = await driver().list();
+						const named = machines.find((m) => m.name === name);
+						const owner = machines.find((m) => m.id === uuid);
+						if ((named && named.id !== uuid) || (owner && owner.name !== name))
+							throw new NeoError(
+								"CONFLICT",
+								"A machine of that name or with that identity exists, and it is not the same machine",
+							);
 						const parts: Buffer[] = [];
 						for await (const chunk of take(io.input, total, streamIdleMs))
 							parts.push(chunk);
@@ -553,6 +566,20 @@ export function createVmHandlers(
 							at += n;
 							return slice;
 						};
+						// The UEFI variable store is a qcow2 image QEMU opens (and writes): one that names a backing file would make QEMU follow
+						// it. Box 1 checks the header before it sends (restore); it is checked here as well, where the file is made (m-H).
+						if (
+							nvram !== null &&
+							nvram >= 20 &&
+							all.subarray(0, 4).equals(QCOW2_MAGIC)
+						) {
+							const backingOffset = all.readBigUInt64BE(8);
+							if (backingOffset !== 0n)
+								throw new NeoError(
+									"INVALID",
+									"The UEFI variable store names a backing file",
+								);
+						}
 						const files = {
 							...(nvram === null ? {} : { nvram: next(nvram) }),
 							...(tpm === null
