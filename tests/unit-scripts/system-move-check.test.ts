@@ -412,6 +412,72 @@ describe("11: encrypted, the unlock inputs", () => {
 	});
 });
 
+describe("15: other local file systems below / (I6)", () => {
+	// findmnt -rno TARGET,SOURCE,FSTYPE of a host with the system and a data disk
+	const MOUNTS = [
+		"/ /dev/sda2 ext4",
+		"/boot/efi /dev/sda1 vfat",
+		"/proc proc proc",
+		"/sys sysfs sysfs",
+		"/dev udev devtmpfs",
+		"/run tmpfs tmpfs",
+		"/mnt/neo/share 192.168.1.5:/export nfs4",
+		"/mnt/neo/media //192.168.1.5/media cifs",
+		// Docker's own mounts and a bind of a folder of the root file system are not other file systems
+		"/var/lib/docker/overlay2/abc/merged overlay overlay",
+		"/var/lib/docker/containers/abc/mounts/shm shm tmpfs",
+		"/srv/bind /dev/sda2[/data] ext4",
+	];
+
+	test("the system's own mounts and the network shares are fine", () => {
+		m = moveHost();
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n`);
+		const r = check();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).toContain("no other local file system");
+	});
+
+	test("a separate /var/lib/docker, /srv or /home is refused and named; nothing is copied", () => {
+		m = moveHost();
+		m.h.set(
+			"findmnt-all",
+			`${[...MOUNTS, "/var/lib/docker /dev/sdb1 ext4", "/srv /dev/mapper/vg-srv ext4", "/home /dev/nvme1n1p1 xfs"].join("\n")}\n`,
+		);
+		const r = check();
+		expect(r.status).toBe(1);
+		const p = problems(r.stdout);
+		expect(p).toContain("/var/lib/docker (/dev/sdb1)");
+		expect(p).toContain("/srv (/dev/mapper/vg-srv)");
+		expect(p).toContain("/home (/dev/nvme1n1p1)");
+		expect(p).toContain("single root file system");
+		expect(p).not.toContain("/srv/bind");
+		expect(p).not.toContain("/mnt/neo");
+		expect(p).not.toContain("overlay2");
+		expect(m.writes().filter((c) => WRITING.test(c))).toEqual([]);
+	});
+
+	test("copy and cutover refuse it too, before anything is written or stopped", () => {
+		m = moveHost();
+		m.prepare("plain");
+		// a finished copy first (cutover needs one), then the data disk appears
+		const done = m.run(["copy"]);
+		expect(done.status, done.stdout + done.stderr).toBe(0);
+		m.h.set("findmnt-all", `${MOUNTS.join("\n")}\n/srv /dev/sdb1 ext4\n`);
+		const before = m.h.calls().length;
+		for (const cmd of ["copy", "cutover"]) {
+			const r = m.run([cmd], ["stop neod and move"]);
+			expect(r.status, `${cmd}: ${r.stdout}${r.stderr}`).toBe(1);
+			expect(r.stdout + r.stderr, cmd).toContain("/srv (/dev/sdb1)");
+		}
+		expect(
+			m.h
+				.calls()
+				.slice(before)
+				.filter((c) => /^(rsync|systemctl stop|virsh shutdown|mount )/.test(c)),
+		).toEqual([]);
+	});
+});
+
 describe("12 to 14: jobs, the estimate and /boot", () => {
 	test("a running job is a note for check and a problem for cutover", () => {
 		m = moveHost();

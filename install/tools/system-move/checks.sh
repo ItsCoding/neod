@@ -358,6 +358,25 @@ chk_boot_location() { # from
 	fi
 }
 
+# 15. one root file system. The copy walks the root file system only (rsync -x), and fstab goes over unchanged: a separate partition or disk mounted below /
+# (/var/lib/docker, /srv, /home, a volume folder) would be left behind, and the new system would mount it from where it is today and depend on it. The
+# way back and the later erase of the old disk would then lose that data. So every local block-device mount other than /, /boot and /boot/efi is a
+# problem, and nothing of it is copied. Network shares, tmpfs, overlays (Docker's own) and binds of a folder of the root file system are not local file
+# systems of their own; the mounts of the move itself ($MOVE_MNT, $MOVE_TMP) are not counted.
+chk_other_mounts() {
+	local out list
+	out="$(findmnt -rno TARGET,SOURCE,FSTYPE 2>/dev/null || true)"
+	list="$(printf '%s\n' "$out" | awk -v mnt="$MOVE_MNT" -v tmp="$MOVE_TMP" '
+		$2 ~ /^\/dev\// && $2 !~ /\[/ && $1 != "/" && $1 != "/boot" && $1 != "/boot/efi" && index($1, mnt) != 1 && index($1, tmp) != 1 {
+			printf "%s%s (%s)", (n++ ? ", " : ""), $1, $2
+		}')"
+	if [ -n "$list" ]; then
+		chk_problem "these local file systems are mounted below /: $list. The move handles a single root file system (with /boot and /boot/efi); their data would not be copied and the new system would still depend on them. Bring that data onto the root file system first, or move it by hand and unmount it"
+	else
+		chk_ok "no other local file system is mounted below / (only /, /boot and /boot/efi)"
+	fi
+}
+
 # move_check <from> <to> <encrypted|plain> <check|prepare|copy|cutover>
 move_check() {
 	local from="$1" to="$2" mode="$3" for="$4"
@@ -375,6 +394,7 @@ move_check() {
 	chk_backups "$for"
 	chk_fit "$from" "$to" "$mode"
 	chk_boot_location "$from"
+	chk_other_mounts
 	if [ "$mode" = encrypted ]; then chk_unlock_inputs; fi
 	chk_jobs "$for"
 	if [ -f "$(move_run_dir)/timings.env" ] && declare -F move_estimate >/dev/null; then move_estimate || true; fi
