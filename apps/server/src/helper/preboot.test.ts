@@ -8,7 +8,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EncryptionStatus, HELPER_OPS, inplacePending } from "@neo/shared";
+import {
+	CHECK_UNREADABLE,
+	EncryptionStatus,
+	HELPER_OPS,
+	inplacePending,
+	STEP_RECORD_UNREADABLE,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	countLogins,
@@ -356,7 +362,7 @@ describe("preboot.status", () => {
 			{
 				kernel: "boot-split",
 				ok: false,
-				missing: ["the step record of the in-place encryption cannot be read"],
+				missing: [STEP_RECORD_UNREADABLE],
 				builtAt: expect.any(Number),
 			},
 		]);
@@ -373,9 +379,7 @@ describe("preboot.status", () => {
 		put(check, "{ this is not json");
 		let status = EncryptionStatus.parse(await op("preboot.status"));
 		expect(inplacePending(status).splitUnfinished).toBe(true);
-		expect(status.initramfs[0]?.missing).toEqual([
-			"the check of the boot split cannot be read",
-		]);
+		expect(status.initramfs[0]?.missing).toEqual([CHECK_UNREADABLE]);
 		put(check, JSON.stringify([]), 0o666);
 		status = EncryptionStatus.parse(await op("preboot.status"));
 		expect(inplacePending(status).splitUnfinished).toBe(true);

@@ -1,7 +1,9 @@
 import {
 	type AttentionItem,
 	type EncryptionStatus,
+	isUnreadableSplitCheck,
 	pinnedImageOk,
+	UNREADABLE_FILE_REMEDY,
 } from "@neo/shared";
 
 // Home's items for preboot disk encryption. They come from the last `preboot.status` answer of the helper (the PrebootHost service reads
@@ -69,7 +71,20 @@ function inplaceItems(status: EncryptionStatus): AttentionItem[] {
 		});
 	}
 	const bootSplit = status.initramfs.find((c) => c.kernel === "boot-split");
-	if (bootSplit && !bootSplit.ok) {
+	if (bootSplit && isUnreadableSplitCheck(bootSplit)) {
+		// a file that cannot be read, not a split that is unfinished: the remedy of the split would be a dead end
+		items.push({
+			id: "preboot-boot-split",
+			level: "error",
+			title: "A file of the in-place encryption cannot be read",
+			detail:
+				`${bootSplit.missing[0] ?? "A file of the in-place steps cannot be read"}. ${UNREADABLE_FILE_REMEDY}`.slice(
+					0,
+					500,
+				),
+			href: HREF,
+		});
+	} else if (bootSplit && !bootSplit.ok) {
 		items.push({
 			id: "preboot-boot-split",
 			level: "error",

@@ -4,6 +4,7 @@ import {
 	ENCRYPT_IN_PLACE_TITLE,
 	type EncryptionStatus,
 	encryptInPlaceSteps,
+	STEP_RECORD_UNREADABLE,
 } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
@@ -126,6 +127,35 @@ describe("EncryptionCard", () => {
 		expect(within(help).getByText(ENCRYPT_IN_PLACE_SSD_NOTE)).toBeTruthy();
 		expect(within(help).getByText(/neo-preboot inplace encrypt/)).toBeTruthy();
 		expect(screen.queryAllByRole("button")).toHaveLength(0);
+	});
+
+	it("an unreadable step record is told as a file to look at, not as a split to finish (M4 fix 2, Minor 3)", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				configured: false,
+				device: null,
+				pinnedKernel: null,
+				initramfs: [
+					{
+						kernel: "boot-split",
+						ok: false,
+						missing: [STEP_RECORD_UNREADABLE],
+						builtAt: T0,
+					},
+				],
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText(
+				"A file of the in-place encryption cannot be read",
+			),
+		).toBeTruthy();
+		expect(screen.getByText(/remove it with sudo rm/)).toBeTruthy();
+		expect(screen.queryByText(/inplace finish/)).toBeNull();
+		expect(
+			screen.queryByText("The boot partition split is not finished"),
+		).toBeNull();
 	});
 
 	it("an encrypted host does not show that help", async () => {

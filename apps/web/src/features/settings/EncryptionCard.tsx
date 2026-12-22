@@ -4,8 +4,10 @@ import {
 	ENCRYPT_IN_PLACE_TITLE,
 	type EncryptionStatus,
 	encryptInPlaceSteps,
+	isUnreadableSplitCheck,
 	pinnedImageOk,
 	reencryptLine,
+	UNREADABLE_FILE_REMEDY,
 } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -98,7 +100,14 @@ function InplaceBanners({
 					encrypted.
 				</Banner>
 			) : null}
-			{split ? (
+			{split && isUnreadableSplitCheck(split) ? (
+				<Banner
+					kind="error"
+					title="A file of the in-place encryption cannot be read"
+				>
+					{split.missing[0]}. {UNREADABLE_FILE_REMEDY}
+				</Banner>
+			) : split ? (
 				<Banner kind="error" title="The boot partition split is not finished">
 					{split.missing.slice(0, 2).join("; ") ||
 						"The split of /boot did not complete."}{" "}

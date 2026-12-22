@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CHECK_UNREADABLE, STEP_RECORD_UNREADABLE } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	isPrebootHost,
@@ -191,6 +192,32 @@ describe("rebootBlockerFromStatus", () => {
 			),
 		).toBeNull();
 		expect(REBOOT_SPLIT).toContain("neo-preboot inplace finish");
+	});
+
+	test("an empty or torn step record blocks the panel's reboot, and the text names the file instead of sending to 'inplace finish' (M4 fix 2, Minor 3)", async () => {
+		for (const why of [STEP_RECORD_UNREADABLE, CHECK_UNREADABLE]) {
+			const unreadable = {
+				initramfs: [
+					{ kernel: "boot-split", ok: false, missing: [why], builtAt: 1 },
+				],
+			};
+			const blocked = await rebootBlockerFromStatus({
+				status: async () => ({ ...NOT_CONFIGURED, ...unreadable }),
+			} as never);
+			expect(blocked).toContain(why.charAt(0).toUpperCase() + why.slice(1));
+			expect(blocked).toContain("remove it with sudo rm");
+			expect(blocked).not.toContain("inplace finish");
+			expect(blocked).not.toBe(REBOOT_SPLIT);
+			// the last answer counts when the helper does not answer
+			const last = await rebootBlockerFromStatus({
+				status: async () => {
+					throw new Error("down");
+				},
+				enabled: false,
+				cached: () => ({ ...NOT_CONFIGURED, ...unreadable }),
+			} as never);
+			expect(last).toBe(blocked);
+		}
 	});
 
 	test("an unfinished split blocks an encrypted host too", async () => {

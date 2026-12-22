@@ -3,7 +3,9 @@ import {
 	type EncryptionStatus,
 	InitramfsCheck,
 	inplacePending,
+	isUnreadableSplitCheck,
 	pinnedImageOk,
+	UNREADABLE_FILE_REMEDY,
 } from "@neo/shared";
 import { z } from "zod";
 import { PB_CONF, PB_STATE } from "../preboot/paths.js";
@@ -17,6 +19,22 @@ export const REBOOT_INCOMPLETE =
 	"The unlock environment is incomplete: rebooting now would need a keyboard at the box. Run sudo neo-preboot refresh --now";
 export const REBOOT_SPLIT =
 	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";
+/**
+ * Why a reboot is held back while the boot split is "not ok": an unfinished split (`sudo neo-preboot inplace finish` finishes it), or a file of the
+ * in-place steps that cannot be read (that file is the thing to look at: the running system does not repair a record, so the split remedy would
+ * be a dead end), or null when the split is fine.
+ */
+export function splitBlocker(
+	s: Pick<EncryptionStatus, "initramfs" | "inplaceStep">,
+): string | null {
+	if (!inplacePending(s).splitUnfinished) return null;
+	const bad = s.initramfs.find((c) => c.kernel === "boot-split" && !c.ok);
+	if (bad && isUnreadableSplitCheck(bad)) {
+		const why = bad.missing[0] ?? "a file of the in-place steps cannot be read";
+		return `${why.charAt(0).toUpperCase()}${why.slice(1)}, so a reboot is held back. ${UNREADABLE_FILE_REMEDY}`;
+	}
+	return REBOOT_SPLIT;
+}
 export const REBOOT_ARMED_NOTE =
 	"An encryption of the system disk is armed: after the reboot the host stops at the unlock page and waits for a new password";
 export const REBOOT_SPLIT_ARMED_NOTE =
@@ -106,12 +124,13 @@ export async function rebootBlockerFromStatus(host: {
 		s = await host.status({ fresh: true });
 	} catch {
 		const last = host.cached?.() ?? null;
-		if (last !== null && inplacePending(last).splitUnfinished)
-			return REBOOT_SPLIT;
+		const lastBlock = last === null ? null : splitBlocker(last);
+		if (lastBlock !== null) return lastBlock;
 		if (host.enabled === false) return null;
 		return "The unlock environment could not be checked, so a reboot is not safe now. Try again in a minute, or run sudo neo-preboot check";
 	}
-	if (inplacePending(s).splitUnfinished) return REBOOT_SPLIT;
+	const splitBlock = splitBlocker(s);
+	if (splitBlock !== null) return splitBlock;
 	if (!s.configured) return null;
 	if (s.broken !== null) return REBOOT_INCOMPLETE;
 	return pinnedImageOk(s.pinnedKernel, s.initramfs) ? null : REBOOT_INCOMPLETE;

@@ -1,4 +1,9 @@
-import { AttentionItem, type EncryptionStatus } from "@neo/shared";
+import {
+	AttentionItem,
+	CHECK_UNREADABLE,
+	type EncryptionStatus,
+	STEP_RECORD_UNREADABLE,
+} from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { prebootAttention } from "./attention.js";
 import { NOT_CONFIGURED, PrebootHost } from "./service.js";
@@ -262,6 +267,24 @@ describe("prebootAttention", () => {
 		// no kernel verdict, no recovery key, no "incomplete" for a host that is not encrypted
 		expect(ids(plain({ initramfs: [bad("6.12.1", ["x"])] }))).toEqual([]);
 		expect(ids(plain({ inplaceStep: "encrypt-running" }))).toEqual([]);
+	});
+
+	test("an empty or torn step record on a plain host: Home names the file and a remedy that is true, not 'inplace finish' (M4 fix 2, Minor 3)", () => {
+		for (const why of [STEP_RECORD_UNREADABLE, CHECK_UNREADABLE]) {
+			const items = prebootAttention({
+				...NOT_CONFIGURED,
+				initramfs: [bad("boot-split", [why])],
+			});
+			expect(items).toHaveLength(1);
+			expect(items[0]).toMatchObject({
+				id: "preboot-boot-split",
+				level: "error",
+			});
+			expect(items[0]?.title).toContain("cannot be read");
+			expect(items[0]?.detail).toContain(why);
+			expect(items[0]?.detail).toContain("remove it with sudo rm");
+			expect(items[0]?.detail).not.toContain("inplace finish");
+		}
 	});
 
 	test("a broken config is one error and nothing else is said", () => {

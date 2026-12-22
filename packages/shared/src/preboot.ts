@@ -118,6 +118,32 @@ export function inplacePending(
 	};
 }
 
+/**
+ * The verdicts a host without a preboot.conf gets for a file of the in-place steps that is there but cannot be read (not root's, writable by others, too
+ * large, empty, torn, no JSON). They are told as a `boot-split` verdict that is not ok, so that the reboot stays held back; but the cause is a file, not
+ * an unfinished split: `sudo neo-preboot inplace finish` is not the remedy for it, and the running system does not repair a record (only the unlock
+ * environment recovers one).
+ */
+export const STEP_RECORD_UNREADABLE =
+	"the step record of the in-place encryption (/boot/efi/EFI/neod/inplace.json) cannot be read";
+export const CHECK_UNREADABLE =
+	"the check of the boot split (/var/lib/neo-preboot/check.json) cannot be read";
+export const UNREADABLE_FILE_REMEDY =
+	"If no in-place encryption was started on this host, that file is a leftover: look at it and remove it with sudo rm, and the Reboot button works again. This panel does not reboot the host while the file cannot be read; restarting it by hand is your decision.";
+
+/** Whether this verdict is one of the two "file cannot be read" verdicts above, not a split that is really unfinished. */
+export function isUnreadableSplitCheck(
+	check: Pick<InitramfsCheck, "kernel" | "ok" | "missing">,
+): boolean {
+	return (
+		check.kernel === "boot-split" &&
+		!check.ok &&
+		check.missing.some(
+			(m) => m === STEP_RECORD_UNREADABLE || m === CHECK_UNREADABLE,
+		)
+	);
+}
+
 // ---- helper operations (apps/server/src/helper/preboot.ts) ----
 
 /** `preboot.status`: root reads of the preboot config, the LUKS header (a few numbers), the check results, the encryption pass. No argument. */

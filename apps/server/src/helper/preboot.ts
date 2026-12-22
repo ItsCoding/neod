@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { lstat, open } from "node:fs/promises";
 import {
+	CHECK_UNREADABLE,
 	EncryptionStatus,
 	InitramfsCheck,
 	NeoError,
 	PartUuid,
 	PrebootConfig,
 	ReencryptProgress,
+	STEP_RECORD_UNREADABLE,
 } from "@neo/shared";
 import { z } from "zod";
 import { redact } from "../jobs/redact.js";
@@ -243,10 +245,6 @@ function parseChecks(text: string): EncryptionStatus["initramfs"] | null {
 		return null;
 	}
 }
-
-const STEP_RECORD_UNREADABLE =
-	"the step record of the in-place encryption cannot be read";
-const CHECK_UNREADABLE = "the check of the boot split cannot be read";
 
 /** The verdict a host without a preboot.conf gets for a file of the in-place steps that is there but cannot be read: not ok. */
 const unreadableCheck = (
