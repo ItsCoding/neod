@@ -6,10 +6,12 @@ import {
 	BackupMachineInput,
 	BackupRunInput,
 	BackupScheduleSetInput,
+	BoxId,
 	HeaderBackups,
 	JobId,
 	MachineBackupSettings,
 	NeoError,
+	PoolName,
 	RestoreInput,
 	UnencryptedCopy,
 	UnencryptedDeleteInput,
@@ -179,6 +181,47 @@ export const backupsRouter = router({
 				started.name,
 			);
 			return started;
+		}),
+
+	/** The old disks of restores that stay in a pool (another machine or a snapshot still uses them), with why. */
+	oldDisks: authedProcedure
+		.input(z.object({ machineUuid: z.string().max(64).optional() }))
+		.output(
+			z.array(
+				z.object({
+					box: z.string(),
+					pool: z.string(),
+					volume: z.string(),
+					machine: z.string(),
+					machineUuid: z.string(),
+					why: z.string(),
+					since: z.number(),
+				}),
+			),
+		)
+		.query(({ ctx, input }) =>
+			backupsOf(ctx)
+				.oldDisks()
+				.filter(
+					(d) => !input.machineUuid || d.machineUuid === input.machineUuid,
+				)
+				.map(({ capacityBytes: _size, ...rest }) => rest),
+		),
+
+	/** Removes an old disk a restore left behind; refused while a machine still holds it. */
+	removeOldDisk: authedProcedure
+		.input(
+			z.object({
+				box: BoxId,
+				pool: PoolName,
+				volume: z.string().min(1).max(200),
+			}),
+		)
+		.output(Ok)
+		.mutation(async ({ ctx, input }) => {
+			await backupsOf(ctx).removeOldDisk(input.box, input.pool, input.volume);
+			auditMachine(ctx, "backup.old-disk.remove", input.volume);
+			return { ok: true as const };
 		}),
 
 	verify: authedProcedure

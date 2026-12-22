@@ -43,6 +43,14 @@ import {
 	parseInfo,
 	type RunTool,
 } from "./machine-create.js";
+import {
+	boxesOf,
+	helperOfJob,
+	JobBox,
+	leftoverNotes,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 import { poolDir, takeFirmwareKey } from "./vm-backup.js";
 
 export const VmRestoreParams = z.object({
@@ -57,6 +65,11 @@ export const VmRestoreParams = z.object({
 	name: DomainName,
 	/** New: a fresh uuid. Overwrite: the existing machine's uuid. */
 	uuid: MachineUuid,
+	/**
+	 * The box the machine is made on (new) or lives on (overwrite); absent: this server. The disks are uploaded into that box's pools and
+	 * its helper takes the UEFI and TPM state. A machine is only ever replaced on the box it is on.
+	 */
+	box: JobBox,
 	startAfter: z.boolean().default(false),
 	firmware: z.enum(["restore", "fresh"]).default("restore"),
 	/** Overwrite: keep the replaced disks in the pool (the safety copy) instead of deleting them. */
@@ -155,6 +168,13 @@ async function assertRestorable(
 		throw refuse("it claims a size that is larger than allowed");
 }
 
+/** The network bridges a definition's adapters name (the definition has been audited and re-written by neod already). */
+function bridgesOf(xml: string): string[] {
+	return [...xml.matchAll(/<source\s+bridge=(['"])([^'"]{1,40})\1/g)].map(
+		(m) => m[2] as string,
+	);
+}
+
 const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
 /** A UEFI variable store is a few hundred KiB; anything claiming more than this is not one. */
 const NVRAM_MAX_BYTES = 64 * 1024 * 1024;
@@ -182,10 +202,16 @@ export function createVmRestoreJob(
 	const restoreFrom = async (ctx: JobContext<VmRestoreParams>, dir: string) => {
 		{
 			const p = ctx.params;
-			const vm = ctx.host.vm;
-			const helper = ctx.host.helper;
+			const vm = vmOfJob(ctx.host, p.box);
+			const helper = helperOfJob(ctx.host, p.box);
+			const onBox = boxesOf(p).length > 0;
+			// What this job makes on another box is written down before the call that makes it (see `leftoverNotes`): after a broken
+			// connection the server removes it when the box is back, as long as it is provably this job's.
+			const left = leftoverNotes(ctx, p.box);
 			const overwrite = p.mode === "overwrite";
 			const warnings: string[] = [];
+			/** Old disks that stay, with why: the server remembers them (`BackupService.recordOldDisks`) and says so until they are gone. */
+			const leftDisks: { pool: string; volume: string; why: string }[] = [];
 
 			// ---- 1. verify, open the firmware, check the pools: nothing is changed yet ----
 			ctx.step(0, "running");
@@ -321,6 +347,24 @@ export function createVmRestoreJob(
 						`The machine definition in this backup is not safe to restore: ${problems.slice(0, 3).join("; ")}`,
 					);
 			}
+			// A backup of one box may be restored on the other: what that box cannot run is said now, not after the disks are copied.
+			if (!overwrite) {
+				const caps = await vm.capabilities();
+				if (
+					manifest.machine.arch !== "other" &&
+					manifest.machine.arch !== caps.arch
+				)
+					throw new NeoError(
+						"INVALID",
+						`This backup is of a ${manifest.machine.arch} machine, which cannot run on a ${caps.arch} box`,
+					);
+				for (const bridge of bridgesOf(newXml))
+					if (caps.bridges.length > 0 && !caps.bridges.includes(bridge))
+						throw new NeoError(
+							"INVALID",
+							`The machine is connected to the network bridge ${bridge}, which this box does not have (${caps.bridges.join(", ")}); restore it on the box it came from`,
+						);
+			}
 			ctx.step(0, "done");
 
 			// ---- 2. what has been done, so a failure can undo exactly that ----
@@ -406,6 +450,7 @@ export function createVmRestoreJob(
 						`Copying ${disk.target} into ${pool}`,
 					);
 					// A raw volume of exactly the file's size: the upload lands on zeros (the qcow2 file is the content).
+					left.note({ kind: "volume", pool, name: volume });
 					await vm.createVolume(
 						pool as never,
 						volume,
@@ -414,6 +459,7 @@ export function createVmRestoreJob(
 					);
 					created.push({ pool, volume });
 					await vm.uploadVolume(pool as never, volume, copyPath);
+					await left.mark({ kind: "volume", pool, name: volume }, vm);
 					await rm(copyPath, { force: true });
 					index += 1;
 				}
@@ -447,8 +493,10 @@ export function createVmRestoreJob(
 					await vm.defineXml(next, "replace");
 					switched = true;
 				} else {
+					left.note({ kind: "machine", name: p.name, uuid: p.uuid });
 					await vm.defineXml(newXml, "create");
 					defined = true;
+					await left.mark({ kind: "machine", name: p.name }, vm);
 				}
 				if (staged) {
 					await helper.call("vm.firmware.write", {
@@ -482,16 +530,28 @@ export function createVmRestoreJob(
 								`the old definition could not be put back: ${e instanceof Error ? e.message : "?"}`,
 							),
 						);
+				// On another box a box that is away is waited for (its connection comes back by itself); what stays is in the job's list of
+				// leftovers, which the server works off when the box is back.
+				const undo = <T>(work: () => Promise<T>): Promise<T> =>
+					onBox ? whileAway(work) : work();
 				if (defined)
-					await vm
-						.deleteMachine(p.name, { deleteDisks: true })
-						.catch((e) =>
+					await undo(() =>
+						vm.deleteMachine(p.name, { deleteDisks: true }),
+					).then(
+						() => left.clear({ kind: "machine", name: p.name }),
+						(e) =>
 							ctx.log(
 								`the new machine could not be removed: ${e instanceof Error ? e.message : "?"}`,
 							),
-						);
+					);
 				for (const v of created.reverse())
-					await vm.deleteVolume(v.pool as never, v.volume).catch(() => {});
+					await undo(() => vm.deleteVolume(v.pool as never, v.volume)).then(
+						() => left.clear({ kind: "volume", pool: v.pool, name: v.volume }),
+						(e) =>
+							ctx.log(
+								`the new disk ${v.volume} could not be removed: ${e instanceof Error ? e.message : "?"}`,
+							),
+					);
 				throw error;
 			}
 
@@ -507,8 +567,17 @@ export function createVmRestoreJob(
 					for (const d of replaced)
 						if (d.pool && d.volume)
 							await vm.deleteVolume(d.pool, d.volume).catch((e) => {
+								// stays in the pool: said in the result, so the server remembers it and the owner can remove it later
+								leftDisks.push({
+									pool: d.pool as string,
+									volume: d.volume as string,
+									why:
+										e instanceof NeoError && e.code === "CONFLICT"
+											? "another machine or a snapshot still uses it"
+											: "it could not be deleted",
+								});
 								warnings.push(
-									`The old disk ${d.volume} could not be deleted: ${e instanceof Error ? e.message : "?"}`,
+									`The old disk ${d.volume} could not be deleted and stays in the pool: ${e instanceof Error ? e.message : "?"}`,
 								);
 							});
 				}
@@ -522,11 +591,16 @@ export function createVmRestoreJob(
 					);
 				}
 			}
+			// All the work is done: nothing of this is left over, whatever happens to the process now.
+			if (!overwrite) left.clear({ kind: "machine", name: p.name });
+			for (const made of created)
+				left.clear({ kind: "volume", pool: made.pool, name: made.volume });
 			return {
 				name: p.name,
 				uuid: p.uuid,
 				firmware: firmware ? "restored" : "fresh",
 				...(kept.length > 0 ? { keptDisks: kept } : {}),
+				...(leftDisks.length > 0 ? { leftDisks } : {}),
 				...(warnings.length > 0 ? { warnings } : {}),
 			};
 		}
@@ -543,6 +617,7 @@ export function createVmRestoreJob(
 		target: (p) => p.name,
 		offline: true,
 		stopTimeoutSec: 300,
+		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmRestoreParams>) {
 			const p = ctx.params;
 			if (!p.restic) {
