@@ -499,18 +499,125 @@ describe("the disk fills up", () => {
 		expect(files()).toEqual([]);
 	});
 
-	test("a write that fails with no space left is a stop, not a crash", () => {
+	test("a write that fails with no space left is a stop, not a crash, and keeps dd's words", () => {
 		tool(
 			"dd",
-			`case "$*" in *of=*/files/f[0-9]*) cat >/dev/null; exit 1 ;; esac
+			`case "$*" in *of=*/files/f[0-9]*) cat >/dev/null; echo "dd: error writing '/x/f0': No space left on device" >&2; exit 1 ;; esac
 exec /bin/dd "$@"`,
 		);
 		request({ parts: "disk" });
 		const r = run();
 		expect(r.status).toBe(0);
 		expect(kvOf(report(), "disk_stopped")).toBe("enospc");
+		expect(kvOf(report(), "disk_write_error")).toContain(
+			"No space left on device",
+		);
+		expect(kvOf(report(), "disk_written_mib")).toBe("0");
 		expect(status().state).toBe("done");
 		expect(files()).toEqual([]);
+	});
+});
+
+// A dd that writes part of the second test file and then fails with the words `say`: what a disk that fills up (or breaks) in the
+// middle of a file does. The first file is whole.
+const ddFailsInSecondFile = (say: string, bytes = 1572864) =>
+	`count="${dir}/dd.count"
+case "$*" in
+*of=*/files/f[0-9]*)
+	n=$(cat "$count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo $n >"$count"
+	if [ $n -eq 2 ]; then
+		head -c ${bytes} >"${state}/files/f1"
+		echo "dd: error writing '${state}/files/f1': ${say}" >&2
+		exit 1
+	fi ;;
+esac
+exec /bin/dd "$@"`;
+
+describe("a write that fails in the middle of a file", () => {
+	test("a disk that fills up there is a stop, and the half file is neither compared nor called wrong", () => {
+		conf({ FILE_MIB: "2", QUICK_MIB: "8" });
+		tool("dd", ddFailsInSecondFile("No space left on device"));
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_stopped")).toBe("enospc");
+		expect(kvOf(text, "disk_write_error")).toContain("No space left on device");
+		// only the whole first file counts: written and read back right
+		expect(kvOf(text, "disk_written_mib")).toBe("2");
+		expect(kvOf(text, "disk_verified_mib")).toBe("2");
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(text).not.toContain("result=bad");
+		expect(files()).toEqual([]);
+	});
+
+	test("an input/output error there is the drive's own answer: its own name for the stop", () => {
+		conf({ FILE_MIB: "2", QUICK_MIB: "8" });
+		tool("dd", ddFailsInSecondFile("Input/output error"));
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_stopped")).toBe("io_error");
+		expect(kvOf(text, "disk_write_error")).toContain("Input/output error");
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+	});
+
+	test("any other write error is its own stop with the tool's words, never 'the disk filled up'", () => {
+		conf({ FILE_MIB: "2", QUICK_MIB: "8" });
+		tool("dd", ddFailsInSecondFile("Read-only file system"));
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_stopped")).toBe("write_error");
+		expect(kvOf(text, "disk_write_error")).toContain("Read-only file system");
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+	});
+
+	test("a write error with no words is a write error, not a full disk", () => {
+		conf({ FILE_MIB: "2", QUICK_MIB: "8" });
+		tool(
+			"dd",
+			`case "$*" in *of=*/files/f[0-9]*) cat >/dev/null; exit 1 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		expect(kvOf(report(), "disk_stopped")).toBe("write_error");
+		expect(kvOf(report(), "disk_write_error")).toContain("code 1");
+	});
+});
+
+describe("a read that fails", () => {
+	test("an input/output error of the drive while reading back is a finding, and says so", () => {
+		tool(
+			"dd",
+			`case "$*" in *if=*/files/f1*) echo "dd: error reading '${state}/files/f1': Input/output error" >&2; exit 1 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		expect(kvOf(text, "disk_bad_kind")).toBe("io_error");
+		expect(kvOf(text, "disk_first_bad_dd")).toContain("Input/output error");
+		expect(text).toMatch(/^@@ kv file=0 mib=1 result=ok$/m);
+	});
+
+	test("a read that fails for any other reason shows nothing wrong with the disk: its own result", () => {
+		tool(
+			"dd",
+			`case "$*" in *if=*/files/f1*) echo "dd: failed to open '${state}/files/f1': Invalid argument" >&2; exit 1 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_readback")).toBe("error");
+		expect(kvOf(text, "disk_read_error")).toContain("Invalid argument");
+		expect(kvOf(text, "disk_bad_kind")).toBeUndefined();
+		expect(text).toMatch(/^@@ kv file=1 mib=1 result=error$/m);
+		expect(kvOf(text, "disk_verified_mib")).toBe("5");
 	});
 });
 
@@ -539,6 +646,11 @@ exec /bin/dd "$@"`,
 			Number(kvOf(text, "disk_written_mib")),
 		);
 		expect(text).toMatch(/^@@ kv file=0 mib=1 result=bad at=0$/m);
+		// the other files are fine and dd had nothing to say: the wrong file is the disk's, not a failed read
+		expect(text).toMatch(/^@@ kv file=1 mib=1 result=ok$/m);
+		expect(text).toMatch(/^@@ kv file=2 mib=1 result=ok$/m);
+		expect(kvOf(text, "disk_first_bad_dd")).toBe("");
+		expect(kvOf(text, "disk_bad_kind")).toBe("mismatch");
 		expect(files()).toEqual([]);
 	});
 
@@ -563,6 +675,8 @@ exec /bin/dd "$@"`,
 		expect(kvOf(text, "disk_bad_at")).toBe(String(2 * MiB));
 		expect(text).toMatch(/^@@ kv file=2 mib=1 result=bad at=0$/m);
 		expect(text).toMatch(/^@@ kv file=1 mib=1 result=ok$/m);
+		expect(kvOf(text, "disk_bad_kind")).toBe("short");
+		expect(kvOf(text, "disk_first_bad_dd")).toBe("");
 	});
 });
 
@@ -782,6 +896,82 @@ exec /bin/dd "$@"`,
 		expect(kvOf(text, "disk_cache")).toBe("unverified");
 	});
 
+	// a dd whose direct reads answer with zeros and no error (a file system or kernel that does not give back what a buffered
+	// write put in the page cache), and whose other calls are the real dd
+	const directReadsGiveZeros = `case "$*" in
+*iflag=direct*) exec /bin/dd if=/dev/zero bs=1048576 count=1 status=none ;;
+esac
+exec /bin/dd "$@"`;
+
+	test("direct reads that answer with the wrong data and no error are not believed: the usual read is used, and proves nothing without a cache drop", () => {
+		tool("dd", directReadsGiveZeros);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_direct")).toBe("1");
+		expect(kvOf(text, "disk_direct_read_failed")).toMatch(/differ/);
+		expect(text).not.toContain("result=bad");
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(kvOf(text, "disk_verified_mib")).toBe("6");
+		expect(kvOf(text, "disk_cache")).toBe("unverified");
+	});
+
+	test("... and with a cache drop that worked the usual read is proof", () => {
+		tool("dd", directReadsGiveZeros);
+		writeFileSync(join(dir, "drop"), "");
+		conf({ DROP_CACHES: "1", DROP_FILE: join(dir, "drop") });
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_direct_read_failed")).toMatch(/differ/);
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(kvOf(text, "disk_cache")).toBe("verified");
+	});
+
+	test("direct reads that fail only at the real block size (the probe of 4 KiB would pass) are not used either", () => {
+		tool(
+			"dd",
+			`case "$*" in
+*bs=1048576*iflag=direct*) echo "dd: error reading the file: Invalid argument" >&2; exit 1 ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_direct_read_failed")).toContain("Invalid argument");
+		expect(kvOf(text, "disk_readback")).toBe("ok");
+		expect(text).not.toContain("result=bad");
+		expect(kvOf(text, "disk_cache")).toBe("unverified");
+	});
+
+	test("a disk that really holds less is still found when the direct reads are broken and the cache drop works", () => {
+		writeFileSync(join(dir, "drop"), "");
+		conf({ DROP_CACHES: "1", DROP_FILE: join(dir, "drop") });
+		// the zero-answering direct read and, from the 4th file on, a write that lands on the start of the first file
+		tool(
+			"dd",
+			`count="${dir}/dd.count"
+case "$*" in
+*iflag=direct*) exec /bin/dd if=/dev/zero bs=1048576 count=1 status=none ;;
+*of=*/files/f[0-9]*)
+	n=$(cat "$count" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo $n >"$count"
+	if [ $n -gt 3 ]; then exec /bin/dd of="${state}/files/f0" bs=1048576 conv=notrunc 2>/dev/null; fi ;;
+esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		run();
+		const text = report();
+		expect(kvOf(text, "disk_direct_read_failed")).toMatch(/differ/);
+		expect(kvOf(text, "disk_readback")).toBe("bad");
+		expect(kvOf(text, "disk_bad_kind")).toBe("mismatch");
+		expect(text).toMatch(/^@@ kv file=0 mib=1 result=bad at=0$/m);
+		expect(text).toMatch(/^@@ kv file=1 mib=1 result=ok$/m);
+	});
+
 	test("on ZFS even direct reads prove nothing: the ARC answers", () => {
 		tool("dd", ddWithoutDirect(false));
 		tool("stat", "echo zfs");
@@ -790,6 +980,39 @@ exec /bin/dd "$@"`,
 		expect(kvOf(report(), "disk_fstype")).toBe("zfs");
 		expect(kvOf(report(), "disk_direct")).toBe("1");
 		expect(kvOf(report(), "disk_cache")).toBe("unverified");
+	});
+});
+
+describe("a check that moves shows it", () => {
+	test("the message of the disk part changes with every file, so a long test of a big slow disk can be told from a hung one", async () => {
+		// each write takes a moment, so the status can be looked at between two files
+		tool(
+			"dd",
+			`case "$*" in *of=*/files/f[0-9]*) sleep 0.4 ;; esac
+exec /bin/dd "$@"`,
+		);
+		request({ parts: "disk" });
+		const { exited } = runDetached();
+		const seen = new Set<string>();
+		let done = false;
+		void exited.then(() => {
+			done = true;
+		});
+		while (!done) {
+			try {
+				const m = status().message;
+				if (m?.startsWith("Writing test files:")) seen.add(m);
+			} catch {
+				// the status is replaced at this moment
+			}
+			await new Promise((r) => setTimeout(r, 40));
+		}
+		expect([...seen].length).toBeGreaterThanOrEqual(3);
+		expect(
+			[...seen].every((m) =>
+				/^Writing test files: [0-9]+ MiB of 6 MiB$/.test(m),
+			),
+		).toBe(true);
 	});
 });
 

@@ -432,7 +432,7 @@ run_memory() {
 	pid=$!
 	while kill -0 "$pid" 2>/dev/null; do
 		oks=$(tr '\010\015' '\n' <"$out" 2>/dev/null | grep -c '^ok$')
-		part_progress $((oks * 100 / 18))
+		part_progress $((oks * 100 / 18)) "Testing memory: $oks of 18 tests done"
 		sleep 1
 	done
 	wait "$pid"
@@ -453,12 +453,26 @@ gen_stream() { # <index> <bytes>: the pattern of a file: AES-CTR keystream with 
 	head -c "$2" /dev/zero | openssl enc -aes-128-ctr -K "$KEY" -iv "$iv" 2>/dev/null
 }
 DIRECT=0
+# read_file <path> <mib>: exactly <mib> MiB of the file; dd's own error line goes to read.err (one file at a time)
 read_file() {
 	if [ "$DIRECT" = 1 ]; then
-		dd if="$1" bs=1048576 iflag=direct status=none 2>>"$STATE/read.err"
+		dd if="$1" bs=1048576 count="$2" iflag=direct status=none 2>"$STATE/read.err"
 	else
-		dd if="$1" bs=1048576 status=none 2>>"$STATE/read.err"
+		dd if="$1" bs=1048576 count="$2" status=none 2>"$STATE/read.err"
 	fi
+}
+# size_text <mib>: "512 MiB" or "12 GiB", for the messages that show how far a part is
+size_text() {
+	if [ "$1" -ge 10240 ]; then echo "$(($1 / 1024)) GiB"; else echo "$1 MiB"; fi
+}
+# the first line of a tool's error file, safe to put in the report
+first_line() { # <file> <chars>
+	grep -v '^$' "$1" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9 :._/-' | head -c "$2"
+}
+# drop_caches: the page cache is emptied (0), or it could not be or was not asked for (1)
+drop_caches() {
+	[ "$DROP_CACHES" = 1 ] || return 1
+	echo 3 >"$DROP_FILE" 2>/dev/null
 }
 
 smart_all() { # the readings of every drive smartctl finds, each in its own block
@@ -499,7 +513,7 @@ run_disk() {
 	smart_all
 	part_progress 5
 
-	local sizes="$STATE/sizes.tmp" stopped=none written=0 idx=0 left size need free floor rc
+	local sizes="$STATE/sizes.tmp" stopped=none written=0 idx=0 left size need free floor rc pipe_rc gen_rc write_error=""
 	: >"$sizes"
 	if [ "$DISK_MIB" -eq 0 ]; then
 		kv disk_test skipped
@@ -538,19 +552,34 @@ run_disk() {
 			stopped=space
 			break
 		fi
-		gen_stream "$idx" $((size * 1048576)) | dd of="$FILES/f$idx" bs=1048576 2>/dev/null
-		rc=$?
-		if [ "$rc" -ne 0 ]; then
-			stopped=enospc
-			size=$(($(wc -c 2>/dev/null <"$FILES/f$idx" || echo 0) / 1048576))
-			[ "$size" -le 0 ] || echo "$idx $size" >>"$sizes"
-			written=$((written + size))
+		# conv=fsync: a write that the disk refuses later (full, a drive that fails) is reported here and not lost in the cache; a file
+		# counts as written only when dd finished it and synced it
+		gen_stream "$idx" $((size * 1048576)) | dd of="$FILES/f$idx" bs=1048576 conv=fsync status=none 2>"$STATE/write.err"
+		pipe_rc="${PIPESTATUS[*]}"
+		gen_rc="${pipe_rc%% *}"
+		rc="${pipe_rc##* }"
+		if [ "$rc" -ne 0 ] || [ "$gen_rc" -ne 0 ]; then
+			# What went wrong, in the tool's words. Only a full disk is "the disk filled up" (the free space was taken by someone else:
+			# not a finding about the disk); an input/output error is the drive itself saying no; anything else is an error the test
+			# cannot explain. A file that was not written whole is not part of the comparison: it is removed.
+			write_error=$(first_line "$STATE/write.err" 160)
+			if [ "$rc" -eq 0 ]; then write_error="The test data could not be made"; fi
+			[ -n "$write_error" ] || write_error="dd stopped with code $rc"
+			case "$write_error" in
+			*"No space left"* | *"Disk quota exceeded"*) stopped=enospc ;;
+			*"Input/output error"*) stopped=io_error ;;
+			*) stopped=write_error ;;
+			esac
+			rm -f "$FILES/f$idx"
 			break
 		fi
 		echo "$idx $size" >>"$sizes"
 		written=$((written + size))
 		left=$((left - size))
 		idx=$((idx + 1))
+		# the message changes with every file: neod stops a check that shows the same thing for half an hour, and a long full test of
+		# a big slow disk must show that it moves
+		ST_message="Writing test files: $(size_text "$written") of $(size_text "$DISK_MIB")"
 		part_progress $((5 + 40 * written / DISK_MIB))
 	done
 	sync
@@ -559,51 +588,93 @@ run_disk() {
 	kv disk_write_seconds $((t1 - t0))
 	kv disk_written_mib "$written"
 	kv disk_stopped "$stopped"
+	[ -z "$write_error" ] || kv disk_write_error "$write_error"
 	if [ "$DROP_CACHES" = 1 ]; then
-		if echo 3 >"$DROP_FILE" 2>/dev/null; then dropped=1; else kv disk_cache_not_dropped 1; fi
+		if drop_caches; then dropped=1; else kv disk_cache_not_dropped 1; fi
 	fi
-	# a file system may take a direct write and refuse a direct read of what was written: then the files are read the usual way (and
-	# the result is only as good as the cache drop), and the reason is in the report
-	if [ "$DIRECT" = 1 ] && [ -f "$FILES/f0" ]; then
-		if ! dd if="$FILES/f0" of=/dev/null bs=4096 count=1 iflag=direct status=none 2>"$STATE/read.err"; then
-			DIRECT=0
-			kv disk_direct_read_failed "$(head -n 1 "$STATE/read.err" 2>/dev/null | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
+	# A file system may take a direct write and give a wrong answer to a direct read of what was written (an error, or data that is
+	# not the data) without anything being wrong with the disk. So the first file is read the way the read back will read it, with
+	# the real block size and all of it, and compared with the pattern. If that is not right the files are read the usual way, and
+	# the result counts as proof only when the page cache was really dropped. A drive that answers with an input/output error is
+	# not a reason to read differently: that is a finding, and the read back reports it.
+	if [ "$DIRECT" = 1 ] && [ "$written" -gt 0 ]; then
+		local probe_idx probe_size probe_out probe_text
+		read -r probe_idx probe_size <"$sizes"
+		if ! probe_out=$(cmp -- <(gen_stream "$probe_idx" $((probe_size * 1048576))) <(read_file "$FILES/f$probe_idx" "$probe_size") 2>&1); then
+			probe_text=$(first_line "$STATE/read.err" 120)
+			[ -n "$probe_text" ] || probe_text=$(printf '%s' "$probe_out" | head -n 1 | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)
+			case "$probe_text" in
+			*"Input/output error"*) ;;
+			*)
+				DIRECT=0
+				kv disk_direct_read_failed "$probe_text"
+				# the cache once more: nothing the failed reads touched may answer
+				dropped=0
+				if drop_caches; then dropped=1; fi
+				;;
+			esac
 		fi
 	fi
-	# "verified": the read back came from the disk. Direct reads bypass the page cache; a cache that was dropped is gone. Neither
-	# works on ZFS (the ARC) or in memory. Anything else is "unverified": the result then proves nothing about the disk.
+	# "verified": the read back came from the disk. Direct reads that gave the right data bypass the page cache; a cache that was
+	# dropped is gone. Neither works on ZFS (the ARC) or in memory. Anything else is "unverified": the result then proves nothing
+	# about the disk.
 	local cache=unverified
 	if [ "$DIRECT" = 1 ] || [ "$dropped" = 1 ]; then cache=verified; fi
 	case "$fstype" in zfs | tmpfs | ramfs) cache=unverified ;; esac
 
-	# read back what was written and compare it with the pattern; every file, so that a hole in the middle is seen
+	# read back what was written and compare it with the pattern; every file, so that a hole in the middle is seen. A file that
+	# differs, is short, or that the drive could not read (input/output error) is wrong; a read that failed for another reason says
+	# nothing about the disk and is reported as an error of its own.
 	ST_message="Reading the test files back"
-	local verified=0 first_bad="" bad_off=0 read_idx read_size at out t2 done_mib=0 logged_ok=0 logged_bad=0
+	local verified=0 first_bad="" bad_off=0 bad_kind="" read_idx read_size at out t2 done_mib=0 logged_ok=0 logged_bad=0
+	local kind rerr read_errors=0 first_read_error="" logged_err=0
 	t2=$(now)
 	while read -r read_idx read_size; do
 		[ -n "$read_idx" ] || continue
-		if out=$(cmp -- <(gen_stream "$read_idx" $((read_size * 1048576))) <(read_file "$FILES/f$read_idx") 2>&1); then
+		if out=$(cmp -- <(gen_stream "$read_idx" $((read_size * 1048576))) <(read_file "$FILES/f$read_idx" "$read_size") 2>&1); then
 			verified=$((verified + read_size))
 			# a full test of a big disk has thousands of files: the first ones are named, the rest are only counted
 			logged_ok=$((logged_ok + 1))
 			[ "$logged_ok" -gt 64 ] || say "@@ kv file=$read_idx mib=$read_size result=ok"
 		else
+			rerr=$(first_line "$STATE/read.err" 120)
 			case "$out" in
-			*EOF*) at=$(printf '%s' "$out" | sed -n 's/.*after byte \([0-9][0-9]*\).*/\1/p') ;;
-			*) at=$(printf '%s' "$out" | sed -n 's/.*byte \([0-9][0-9]*\).*/\1/p') ; at=$(( ${at:-1} - 1 )) ;;
+			*differ*) kind=mismatch ;;
+			*)
+				case "$rerr" in
+				*"Input/output error"*) kind=io_error ;;
+				"") kind=short ;;
+				*) kind=read_error ;;
+				esac
+				;;
 			esac
-			isnum "${at:-x}" || at=0
-			logged_bad=$((logged_bad + 1))
-			[ "$logged_bad" -gt 256 ] || say "@@ kv file=$read_idx mib=$read_size result=bad at=$at"
-			if [ -z "$first_bad" ]; then
-				first_bad="$read_idx"
-				bad_off=$((read_idx * FILE_MIB * 1048576 + at))
-				# what dd said while reading the first wrong file and what cmp said: a read error is not a wrong block
-				kv disk_first_bad_dd "$(tail -n 1 "$STATE/read.err" 2>/dev/null | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
-				kv disk_first_bad_cmp "$(printf '%s' "$out" | head -n 1 | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
+			if [ "$kind" = read_error ]; then
+				read_errors=$((read_errors + 1))
+				logged_err=$((logged_err + 1))
+				[ "$logged_err" -gt 64 ] || say "@@ kv file=$read_idx mib=$read_size result=error"
+				[ -n "$first_read_error" ] || first_read_error="$rerr"
+			else
+				case "$out" in
+				*EOF*) at=$(printf '%s' "$out" | sed -n 's/.*after byte \([0-9][0-9]*\).*/\1/p') ;;
+				*) at=$(printf '%s' "$out" | sed -n 's/.*byte \([0-9][0-9]*\).*/\1/p') ; at=$(( ${at:-1} - 1 )) ;;
+				esac
+				isnum "${at:-x}" || at=0
+				logged_bad=$((logged_bad + 1))
+				[ "$logged_bad" -gt 256 ] || say "@@ kv file=$read_idx mib=$read_size result=bad at=$at"
+				if [ -z "$first_bad" ]; then
+					first_bad="$read_idx"
+					bad_kind="$kind"
+					bad_off=$((read_idx * FILE_MIB * 1048576 + at))
+					# what dd said while reading the first wrong file and what cmp said: a read error is not a wrong block
+					kv disk_first_bad_dd "$rerr"
+					kv disk_first_bad_cmp "$(printf '%s' "$out" | head -n 1 | tr -cd 'A-Za-z0-9 :._/-' | head -c 120)"
+				fi
+				# a drive that said "input/output error" anywhere is named as such, whatever the first wrong file was
+				[ "$kind" != io_error ] || bad_kind=io_error
 			fi
 		fi
 		done_mib=$((done_mib + read_size))
+		ST_message="Reading the test files back: $(size_text "$done_mib") of $(size_text "$written")"
 		part_progress $((45 + 40 * done_mib / (written > 0 ? written : 1)))
 	done <"$sizes"
 	kv disk_verified_mib "$verified"
@@ -612,6 +683,10 @@ run_disk() {
 	if [ -n "$first_bad" ]; then
 		kv disk_readback bad
 		kv disk_bad_at "$bad_off"
+		kv disk_bad_kind "$bad_kind"
+	elif [ "$read_errors" -gt 0 ]; then
+		kv disk_readback error
+		kv disk_read_error "$first_read_error"
 	elif [ "$written" -le 0 ]; then
 		# nothing was written (the free space went before the first file): there was nothing to read back
 		kv disk_readback none
@@ -634,7 +709,7 @@ run_disk() {
 	else
 		kv fio missing
 	fi
-	rm -f "$sizes" "$STATE/read.err"
+	rm -f "$sizes" "$STATE/read.err" "$STATE/write.err"
 	clean_files
 	say "@@ end section disk"
 	part_end
@@ -745,7 +820,7 @@ do_run() {
 	fi
 	ST_started=$(now)
 	clean_files
-	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/report" "$STATE/smart.txt"
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err" "$STATE/report" "$STATE/smart.txt"
 	if [ "$REQ_mode" = smart ]; then OUT="$SMARTTXT"; else OUT="$REPORT"; fi
 	: >"$OUT"
 	say "@@ neo-hwcheck 1"
@@ -795,7 +870,7 @@ do_run() {
 do_cleanup() {
 	umask 077
 	clean_files
-	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err"
+	rm -f "$STATE/samples.tmp" "$STATE/sizes.tmp" "$STATE/memtester.tmp" "$STATE/sysbench.tmp" "$STATE/read.err" "$STATE/write.err"
 	# a run that the system ended while it said "running" (killed, out of memory, power) did not finish
 	if [ -f "$STATUS" ] && [ ! -L "$STATUS" ] && grep -q '^state=running$' "$STATUS" 2>/dev/null; then
 		RUN=$(sed -n 's/^run=//p' "$STATUS" | head -n 1)
