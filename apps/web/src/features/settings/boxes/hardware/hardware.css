@@ -230,3 +230,15 @@
 	color: var(--fg);
 	font-weight: 600;
 }
+
+/* the table is never wider than its window or screen, so the second result and the Change column are not hidden behind a scroll */
+.bx-cmp {
+	table-layout: fixed;
+	width: 100%;
+}
+.bx-cmp th,
+.bx-cmp td {
+	white-space: normal;
+	padding-inline: 8px;
+	overflow-wrap: anywhere;
+}
