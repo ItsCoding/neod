@@ -127,6 +127,7 @@ lsblk)
 		;;
 	-nro)
 		field="$2"
+		if [ "$field" = NAME ] && [ "$(rc_of lsblk-rc)" != 0 ]; then exit "$(rc_of lsblk-rc)"; fi
 		if [ -f "$FX/lsblk-parts/$d" ]; then names="$(awk '{ print $1 }' "$FX/lsblk-parts/$d")"; else names="$d"; fi
 		case "$field" in
 		NAME,PARTUUID)
