@@ -117,7 +117,8 @@ const POINTS: Point[] = [
 	{
 		id: "read",
 		failsTo: "source",
-		install: (m, h) => at(m.src, "readVolume", h),
+		// the first read of the source is the look at its header in the checks; the copy is the second
+		install: (m, h) => at(m.src, "readVolume", h, { nth: 1 }),
 	},
 	{
 		id: "create",

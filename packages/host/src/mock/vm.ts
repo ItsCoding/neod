@@ -55,6 +55,7 @@ import {
 import {
 	SEED_HOST,
 	type SeedVolume,
+	seedBoxTwoMachines,
 	seedIsos,
 	seedMachines,
 } from "./vm-seed.js";
@@ -69,6 +70,8 @@ export interface MockVmOptions {
 	tpmLiveSnapshots?: boolean;
 	/** What the box is like for a move (processor, UEFI, TPM, gateway); the default is a box like the owner's, with an AMD processor. */
 	host?: Partial<HostFacts> & { bridges?: string[] };
+	/** `box-2`: the machines of the second box of the dev loop (their own names, UUIDs and MACs) instead of the ones of box 1. */
+	seed?: "box-2";
 	/** Told after every chunk that lands in a volume (what the file holds then): lets a test look at every state a write passes through. */
 	onVolumeWrite?: (pool: string, name: string, data: Buffer) => void;
 }
@@ -399,7 +402,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		nasPools.clear();
 		const now = clock();
 		let seeded = 0;
-		for (const m of seedMachines(now)) {
+		for (const m of options.seed === "box-2"
+			? seedBoxTwoMachines(now)
+			: seedMachines(now)) {
 			machines.set(m.detail.name, {
 				detail: m.detail,
 				snapshots: m.snapshots,

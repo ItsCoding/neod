@@ -25,6 +25,7 @@ import {
 	stageFirmware,
 	undoMove,
 } from "../../machines/move-ops.js";
+import { writeSparse } from "../../machines/move-sparse.js";
 import type { OriginalRow, OriginalStore } from "../../machines/originals.js";
 import { volumePicture } from "../leftovers.js";
 import { defineJob, type JobContext } from "../service.js";
@@ -283,12 +284,16 @@ export function createMachineMoveJob(getDeps: () => MoveJobDeps) {
 					});
 					pipeline(read.stream, sending.stream, () => {});
 					const started = now();
-					await to.vm.writeVolume(
+					// the empty parts of the disk are left out: the new volume is empty and takes no room for them (and the wire carries none)
+					const sparse = await writeSparse(
+						to.vm,
 						v.pool as never,
 						v.volume,
-						read.bytes,
 						sending.stream,
 						{ signal: ctx.signal },
+					);
+					ctx.log(
+						`${v.volume}: ${gb(sparse.written)} of ${gb(sparse.bytes)} written, the empty parts left out`,
 					);
 					sentMs += Math.max(1, now() - started);
 					if (sending.count() !== read.bytes)

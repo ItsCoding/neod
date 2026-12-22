@@ -154,6 +154,53 @@ the connection, so nothing is written to the second box's own disks except a tem
   are found again and listed the same way; those of an interrupted restore are never removed by themselves, you decide.
 - **Export.** Exporting a disk of a machine on the second box works the same way: the disk is copied there and sent to the first box.
 
+## Moving a machine to the other box
+
+A machine moves with its disks, its UEFI variables and TPM state, its UUID and its MAC addresses, so the guest sees the same computer
+and keeps its address from the router. Its schedules, backup history, notes and terminal access stay with it: they follow the
+machine's UUID and name, not the box. The screens come in a later milestone; the calls are `machines.moveCheck`, `machines.move`,
+`machines.moveBack` and `machines.originalDelete` (the last two ask for the password), and `machines.originals` lists what is kept.
+
+**Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
+running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
+device passed through (PCI, USB, shared folder, raw disk); the processor (a machine that uses the processor of its box as it is
+needs the same maker on the other box, a missing feature is told as a warning with its name, a fixed model that the other box
+cannot give is refused); the same LAN bridge and the same default gateway on both boxes (a machine on the NAT network is
+refused); UEFI and TPM available on the other box; room for the disks and 10 GB more in the other box's storage; memory for the
+machine's maximum and 2 GB more; the name, the UUID and the disk names free there; and, when you ask for a backup first, that
+the backup can be made. The estimate uses the speed measured at the last move between the two boxes; before the first move it
+says that it does not know.
+
+**The move** shuts a running machine down the normal way (3 minutes; it is never forced off, and when it does not shut down it keeps
+running and the move ends), makes the backup when you asked for one (it must be of this shutdown state: a machine started during the
+backup ends the move; a failed backup ends the move and starts the machine again), copies every disk and reads it back on the other
+box to compare it byte for byte with what was sent, copies the UEFI and TPM state, then takes the machine out of libvirt on the first
+box, defines it on the other with the same UUID and MAC, and starts it when it ran before. A missing address after two minutes is a
+note, not a failure.
+
+**The original is kept.** Its disks stay where they were, and so do its UEFI variables and TPM state: they cannot be taken back
+once the other box has used them, so the first box keeps them until you delete the original. The kept original holds the name and the
+UUID on the first box: nothing there can be created under them, nothing sweeps its disks, a backup or a restore never removes them,
+and the Disk app lists them as owned by the original. It takes room: delete it when you are sure.
+
+- **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is lost) and
+  defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
+  original is gone.
+- **Delete the original** removes its disks. It never removes a disk that a machine uses.
+
+**When something goes wrong** the machine is defined on exactly one box, always. A failure before the original is taken out of
+libvirt removes the partial copy and starts the machine again. A failure after it undoes the move in reverse: the copy is deleted
+and the original is defined again. A failure when the machine is already on the other box leaves both copies and says so (the move
+is done, the original is kept). When a box is away, nothing is started on either box until both answer. The panel decides by what
+the two boxes say (which machine is defined, which disk is stored), never by what it was told last, and after a restart or a power
+cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move that cannot be settled
+(a machine defined on both boxes, which neod leaves alone).
+
+**Not covered:** the way to the second box writes a disk in full (libvirt's upload does not keep holes, so the room check counts the
+whole disk); the way back from it keeps holes. The UEFI and TPM files of an original that is deleted stay in libvirt's own folders
+of the first box (no helper operation removes them). The terminal of a moved machine opens from the first box at the machine's
+address on the LAN, as before.
+
 ## Checking the hardware
 
 The hardware check looks at the memory, the disk, the processor and, between two boxes, the network of either box. It is the

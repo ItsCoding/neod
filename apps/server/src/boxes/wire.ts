@@ -111,7 +111,7 @@ export function createBoxes(
 	vm?.setOfflineStore(new BoxMachineStore(d.db, d.clock));
 	vm?.setLog((message) => d.log.warn({}, message));
 	// the machines of the mock box (dev mode) are a mock host of their own, shared by all sessions of its in-process agent
-	const mockBoxVm = o.mock ? createMockVm() : undefined;
+	const mockBoxVm = o.mock ? createMockVm({ seed: "box-2" }) : undefined;
 	const service = new BoxService({
 		store,
 		secrets: d.secrets,
