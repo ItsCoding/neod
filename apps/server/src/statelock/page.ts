@@ -96,6 +96,12 @@ button:disabled { opacity: .5; cursor: default; }
 // ---------------------------------------------------------------- variants
 
 /**
+ * The most the one-time code field takes. The code is 16 letters and digits and is shown as XXXX-XXXX-XXXX-XXXX (19 characters); the field has room for
+ * dashes or spaces as well, and the server (page-server.ts) accepts the same number. A smaller number cuts a pasted code (the browser enforces it).
+ */
+export const CODE_INPUT_MAX = 32;
+
+/**
  * The page of the lock screen. `state` is the page of the bind-based state lock (LOCK_PAGE_HTML, unchanged). The two preboot variants are
  * served by the unlock environment (apps/server/src/preboot/page-server.ts): the same look (the head and the style of the state page are
  * reused byte for byte), other words and another script.
@@ -167,7 +173,7 @@ const PREBOOT_SET_PASSWORD_BODY = `<main>
 <p>Choose the password that opens it after every start. 12 to 512 characters. The one-time code is the one that <code>neo-preboot inplace encrypt</code> showed when the request was armed.</p>
 <form id="f" autocomplete="off">
 <label for="code">One-time code</label>
-<input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required maxlength="16">
+<input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus required maxlength="${CODE_INPUT_MAX}">
 <label for="pw" style="margin-top:12px">Password</label>
 <input id="pw" name="pw" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required minlength="12" maxlength="512">
 <label for="pw2" style="margin-top:12px">Password again</label>

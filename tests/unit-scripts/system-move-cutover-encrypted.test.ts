@@ -477,6 +477,21 @@ describe("cutover, encrypted", () => {
 		).toBe(shown.replaceAll("-", ""));
 	});
 
+	test("a killed run left the volume open with nothing mounted: this run takes it over and closes it (review minor 3)", () => {
+		ready();
+		const mapper = join(m.h.root, "dev/mapper/neo-move-root");
+		mkdirSync(join(m.h.root, "dev/mapper"), { recursive: true });
+		writeFileSync(mapper, "");
+		// nothing is mounted at the new root, so the old code never looked at the mapper
+		const r = m.call(
+			'move_load_layout; move_clear_stale_target; echo "opened=$MOVE_MAPPER_OPENED"; move_umount_target',
+		);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).toContain("opened=1");
+		expect(m.h.calls()).toContain("cryptsetup close neo-move-root");
+		expect(existsSync(mapper)).toBe(false);
+	});
+
 	test("a power cut after the records and before the key was printed: the message says the key may not have been shown and where to read it (m1)", () => {
 		ready();
 		m.h.set("kill-on-efibootmgr", "-n 0");

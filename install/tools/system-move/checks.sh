@@ -86,7 +86,7 @@ chk_layout_ids() {
 
 # 2. the new disk is empty, or it is the one an earlier run prepared
 chk_target_state() { # from to mode for
-	local from="$1" to="$2" for="$4" rec rc=0 out type pttype nparts name label labels_ok=1
+	local from="$1" to="$2" for="$4" rec rc=0 out out_ls type pttype nparts name label labels_ok=1
 	rec="$(mp "$MOVE_RECORD")"
 	MOVE_TO_PREPARED=0
 	conv_device_name_ok "$to" || return 0
@@ -102,7 +102,12 @@ chk_target_state() { # from to mode for
 	esac
 	type="$(printf '%s\n' "$out" | awk -F= '$1 == "TYPE" { print $2; exit }')"
 	pttype="$(printf '%s\n' "$out" | awk -F= '$1 == "PTTYPE" { print $2; exit }')"
-	nparts="$(lsblk -nro NAME "$to" 2>/dev/null | wc -l | tr -d '[:space:]')"
+	# a lsblk that fails does not say "no partitions" either
+	if ! out_ls="$(lsblk -nro NAME "$to" 2>/dev/null)"; then
+		chk_problem "lsblk could not list the partitions of $to: the move cannot tell whether it is empty, and prepare writes to it; nothing will be written until it works"
+		return 0
+	fi
+	nparts="$(printf '%s' "$out_ls" | grep -c '' || true)"
 	case "$for" in
 	copy | cutover)
 		if [ -f "$rec" ] && [ "$(move_record_get "$rec" role || true)" = source ] && move_disk_matches "$to" "$rec" target && move_disk_matches "$from" "$rec" source; then

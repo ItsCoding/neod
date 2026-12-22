@@ -148,6 +148,17 @@ describe("2: the new disk is empty", () => {
 		expect(problems(check().stdout)).toBe("");
 	});
 
+	test("a lsblk that fails is not 'no partitions' either (review minor 5)", () => {
+		m = moveHost();
+		m.h.set("lsblk-rc", "32");
+		const r = check();
+		expect(r.status).toBe(1);
+		expect(problems(r.stdout)).toContain("lsblk could not list the partitions");
+		expect(r.stdout).not.toContain("is empty (no partition table");
+		m.h.set("lsblk-rc", "0");
+		expect(problems(check().stdout)).toBe("");
+	});
+
 	test("our own earlier run, named by the record: a note that points to prepare --redo, not a problem", () => {
 		m = moveHost();
 		// a record that names the new disk (serial + table id) and a table with our labels

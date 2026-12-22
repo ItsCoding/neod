@@ -20,7 +20,13 @@ export interface OpenerClient {
 		secret: string,
 		source: string,
 		code?: string,
-	): Promise<{ result: OpenResult; reason?: string; retryAfterS?: number }>;
+	): Promise<{
+		result: OpenResult;
+		reason?: string;
+		retryAfterS?: number;
+		/** the encryption was interrupted: the program starts again */
+		restart?: true;
+	}>;
 	/** What the opener of this boot asks for. */
 	mode?(): Promise<OpenerMode>;
 }
@@ -234,12 +240,21 @@ export const SET_PASSWORD_PROMPT =
 export const SET_PASSWORD_AGAIN = "Again: ";
 export const SET_PASSWORD_CODE_PROMPT = "One-time code of the request: ";
 
+/**
+ * The encryption script ended without an answer of its own (killed, or an exit code it does not use): the disk may be changed already, so this is
+ * not "nothing changed". The program starts again and decides from the disk.
+ */
+export const ENCRYPTION_INTERRUPTED =
+	"The encryption was interrupted and the disk may already be changed. This program starts again in a few seconds and asks again: for the new password, or for the disk password if the disk is encrypted by then. Do not switch the host off in between.";
+
 /** What the person is told for the answer of a set-password request. Never the password and never the code. */
 export function setPasswordAnswerText(a: {
 	result: OpenResult;
 	reason?: string;
 	retryAfterS?: number;
+	restart?: boolean;
 }): string {
+	if (a.restart) return ENCRYPTION_INTERRUPTED;
 	switch (a.result) {
 		case "opened":
 			return "Done. The disk is encrypted from here on; the rest of it is encrypted in the background after the start. Starting the system...";

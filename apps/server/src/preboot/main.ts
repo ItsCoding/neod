@@ -110,7 +110,7 @@ async function main(): Promise<number> {
 				stop.abort();
 				process.exit(outcome === "unlock" ? 1 : 0);
 			}, 3000);
-			return false;
+			return outcome === "unlock" ? "restart" : false;
 		},
 		cryptsetup: (args, stdin) => runCryptsetup(args, stdin),
 		appendAttempt: (line) => appendAttempt(line),

@@ -280,6 +280,15 @@ rr_main() {
 		return 0
 		;;
 	encrypt-running) ;;
+	encrypt-initializing)
+		# The boot script was killed after `cryptsetup reencrypt --init-only` and before it advanced the record. The unlock program then started again
+		# and opened the volume in the same boot (N1): the volume is marked for re-encryption, so the record moves on here and the pass runs.
+		if rr_dump >/dev/null 2>&1 && rr_reencrypting; then
+			ij_set "$(rr_journal)" step encrypt-running || conv_warn "the step record could not be advanced to encrypt-running"
+		else
+			conv_die "the step record says 'encrypt-initializing' and the volume is not marked for re-encryption: there is no background pass to run."
+		fi
+		;;
 	'') [ "$mode" = run ] || conv_die "there is no step record." ;;
 	*) conv_die "the step record says '$step': there is no background pass to run." ;;
 	esac

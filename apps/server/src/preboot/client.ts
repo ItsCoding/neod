@@ -74,6 +74,7 @@ export function connectOpener(path: string = PB_OPEN_SOCKET): OpenerClient {
 			return {
 				result: a.result,
 				...(typeof a.reason === "string" && { reason: a.reason }),
+				...(a.restart === true && { restart: true as const }),
 				...(typeof a.retryAfterS === "number" && {
 					retryAfterS: a.retryAfterS,
 				}),

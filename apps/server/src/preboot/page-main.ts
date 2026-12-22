@@ -42,6 +42,7 @@ function main(): void {
 					retryAfterS: r.retryAfterS ?? 60,
 				}),
 				...(r.reason !== undefined && { reason: r.reason }),
+				...(r.restart === true && { restart: true }),
 			};
 		},
 		now: () => Date.now(),

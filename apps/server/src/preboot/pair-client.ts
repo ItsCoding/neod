@@ -24,6 +24,7 @@ export interface PairClient {
 	setPassword(req: { secret: string; source: string; code?: string }): Promise<{
 		result: OpenResult;
 		reason?: NewPasswordProblem;
+		restart?: true;
 		retryAfterS?: number;
 	}>;
 	status(): Promise<OpenState>;
@@ -115,6 +116,7 @@ export function createPairClient(
 			return {
 				result: a.result,
 				...(typeof a.reason === "string" && { reason: a.reason }),
+				...(a.restart === true && { restart: true as const }),
 				...(typeof a.retryAfterS === "number" && {
 					retryAfterS: a.retryAfterS,
 				}),

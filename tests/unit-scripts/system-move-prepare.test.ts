@@ -198,6 +198,47 @@ describe("prepare --plain", () => {
 		).toEqual([]);
 	});
 
+	describe.each(["kept", "trial"])(
+		"a record that says this system is the result of an earlier move (target/%s)",
+		(state) => {
+			const asTarget = () => {
+				m = moveHost();
+				m.call(
+					`move_record_write "$NEO_CONV_ROOT" target ${state} plain "${OLD}|$(move_disk_identity ${OLD})" "${NEW}|$(move_disk_identity ${NEW})"`,
+				);
+				expect(m.record("role")).toBe("target");
+			};
+
+			test("is not replaced by a new prepare: nothing is written and the record stays", () => {
+				asTarget();
+				const r = plain();
+				expect(r.status).toBe(1);
+				expect(r.stderr).toContain("earlier move");
+				expect(r.stderr).toContain("prepare --redo");
+				expect(noWrites()).toEqual([]);
+				expect(m.record("role")).toBe("target");
+				expect(m.record("state")).toBe(state);
+			});
+
+			test("--redo alone does not replace it either without the typed phrase", () => {
+				asTarget();
+				const r = plain(["--redo"], [NEW_SERIAL, "yes"]);
+				expect(r.status).toBe(1);
+				expect(noWrites()).toEqual([]);
+				expect(m.record("role")).toBe("target");
+				expect(m.record("state")).toBe(state);
+			});
+
+			test("--redo and the typed phrase say so: the new record replaces it", () => {
+				asTarget();
+				const r = plain(["--redo"], [NEW_SERIAL, "forget the last move"]);
+				expect(r.status, r.stdout + r.stderr).toBe(0);
+				expect(m.record("role")).toBe("source");
+				expect(m.record("state")).toBe("preparing");
+			});
+		},
+	);
+
 	test("a finished copy needs --redo", () => {
 		m = moveHost();
 		plain();

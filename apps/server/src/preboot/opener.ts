@@ -22,6 +22,8 @@ export interface OpenAnswer {
 	retryAfterS?: number;
 	/** set-password only: the rule that a refused password broke. */
 	reason?: NewPasswordProblem;
+	/** set-password only: the encryption was interrupted and may have changed the disk; the program starts again and asks again (or unlocks). */
+	restart?: true;
 	/** Echo of the request's `id`, so a connection that carries several requests can match the answers. */
 	id?: string | number;
 }
@@ -74,9 +76,11 @@ export interface OpenerDeps {
 	mode?: OpenerMode;
 	/**
 	 * set-password mode: starts the in-place encryption with the chosen password (fsck, shrink, `cryptsetup reencrypt --init-only`) and resolves
-	 * true when the volume is encrypted and open. The password goes to that program's stdin and nowhere else.
+	 * true when the volume is encrypted and open. `"restart"`: the script ended without an answer of its own, the disk may already be changed, and
+	 * the program starts again and decides from the disk (the answer says so: `restart`). false: refused, nothing changed. The password goes to that
+	 * program's stdin and nowhere else.
 	 */
-	setPassword?(password: string): Promise<boolean>;
+	setPassword?(password: string): Promise<boolean | "restart">;
 	/**
 	 * set-password mode: `sha256:<hex>` of the request's one-time code. Every request that does not come from the console must carry the code;
 	 * without a hash (none was left, or it is malformed) no network request is accepted at all (fail closed). The console is the keyboard at the machine.
@@ -275,15 +279,16 @@ export function createOpener(deps: OpenerDeps): Opener {
 			if (problem) return answer("error", undefined, problem);
 			passwordTaken = true;
 			state = "opening";
-			let ok = false;
+			let ok: boolean | "restart" = false;
 			try {
 				ok = await deps.setPassword(req.secret as string);
 			} catch {
 				ok = false;
 			}
-			if (!ok) {
+			if (ok !== true) {
 				state = "locked";
-				return answer("error");
+				const a = await answer("error");
+				return ok === "restart" ? { ...a, restart: true } : a;
 			}
 			const info: OpenedInfo = {
 				at: new Date(deps.now()).toISOString(),

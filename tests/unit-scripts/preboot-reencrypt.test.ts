@@ -138,6 +138,27 @@ const index = (needle: RegExp) => h.calls().findIndex((c) => needle.test(c));
 // ------------------------------------------------------------------------------------------------------------------ the pass
 
 describe("reencrypt-run.sh: the pass", () => {
+	test("a record left at encrypt-initializing (the boot script was killed after --init-only) on a volume marked for re-encryption: the record moves on and the pass runs (review minor 2)", () => {
+		setup({ step: "encrypt-initializing" });
+		const r = pass();
+		expect(r.status, r.stderr).toBe(0);
+		expect(
+			h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
+		).toHaveLength(1);
+		expect(h.read(JOURNAL)).toContain("encrypt-finished");
+	});
+
+	test("encrypt-initializing on a volume that is not marked for re-encryption is still no pass to run", () => {
+		setup({ step: "encrypt-initializing", reencrypt: false });
+		const r = pass();
+		expect(r.status).not.toBe(0);
+		expect(r.stderr).toContain("no background pass to run");
+		expect(h.read(JOURNAL)).toContain("encrypt-initializing");
+		expect(
+			h.callsOf("cryptsetup").filter((c) => c.startsWith("reencrypt")),
+		).toEqual([]);
+	});
+
 	test("runs `cryptsetup reencrypt --resume-only` with the key file and the progress flag, and the password is never in argv or on stdin of it", () => {
 		setup();
 		const r = pass();

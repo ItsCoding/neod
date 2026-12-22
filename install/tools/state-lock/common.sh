@@ -846,7 +846,7 @@ conv_shut_down_vms() {
 	waited=0
 	while [ -n "$(conv_running_vms)" ]; do
 		if [ "$waited" -ge "${NEO_CONV_VM_WAIT_SECONDS:-180}" ]; then
-			conv_die "these VMs did not shut down in time: $(conv_running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. No unit was stopped; the VMs that did shut down are started again."
+			conv_die "these VMs did not shut down in time: $(conv_running_vms | tr '\n' ' '). Shut them down in neo (or in the guest), then run this again. No unit was stopped; the VMs that did shut down are started again. A VM named here that stops later stays off: start it in neo (or with virsh start <name>)."
 		fi
 		sleep "${NEO_CONV_POLL_SECONDS:-5}"
 		waited=$((waited + ${NEO_CONV_POLL_SECONDS:-5}))
@@ -881,7 +881,10 @@ conv_restart_services() {
 	running="$(conv_running_vms)"
 	for vm in ${CONV_STOPPED_VMS[@]+"${CONV_STOPPED_VMS[@]}"}; do
 		# a VM that never stopped (the one that ended the shutdown) is running: nothing to start
-		if printf '%s\n' "$running" | grep -qxF -- "$vm"; then continue; fi
+		if printf '%s\n' "$running" | grep -qxF -- "$vm"; then
+			conv_warn "the VM $vm was still shutting down and is not started; if it has stopped by now, start it in neo (or: virsh start $vm)"
+			continue
+		fi
 		virsh start "$vm" >/dev/null 2>&1 || conv_warn "the VM $vm could not be started; start it in neo"
 	done
 	CONV_SERVICES_STOPPED=0

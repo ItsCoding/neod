@@ -204,11 +204,12 @@ export function deviceOf(partUuid: string, dump: string): Device | null {
 	};
 }
 
-/** `saved_entry=...` of `grub-editenv list`. */
+/** How the step shows in the step record on the ESP (one flat JSON line, as the shell writes it). */
+export const STEP_RECORD_PATTERN = /"step":"([a-z-]{1,40})"/;
+
 /** The `step` of the step record on the ESP (one flat JSON line), or null. */
 export function stepOf(text: string | null): string | null {
-	const step =
-		text === null ? undefined : /"step":"([a-z-]{1,40})"/.exec(text)?.[1];
+	const step = text === null ? undefined : STEP_RECORD_PATTERN.exec(text)?.[1];
 	return step ?? null;
 }
 
@@ -257,6 +258,7 @@ const unreadableCheck = (
 	builtAt,
 });
 
+/** `saved_entry=...` of `grub-editenv list`. */
 export function savedEntryOf(text: string): string | null {
 	for (const line of text.split("\n")) {
 		if (line.startsWith("saved_entry=")) {

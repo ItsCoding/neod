@@ -44,17 +44,19 @@ move_root_dev() { # the device the new root's file system is on
 move_clear_stale_target() {
 	local root sub n
 	root="$(move_root_mnt)"
-	mountpoint -q "$root" 2>/dev/null || return 0
-	conv_warn "the new root is still mounted from an earlier run that was killed: it is unmounted first"
-	if declare -F move_chroot_clear_stale >/dev/null; then move_chroot_clear_stale "$root"; fi
-	for sub in /boot/efi /boot ""; do
-		n=0
-		while mountpoint -q "$root$sub" 2>/dev/null; do
-			umount "$root$sub" || conv_die "$root$sub is still mounted from an earlier run and cannot be unmounted (busy?). The old disk is unchanged; unmount it or reboot, then run this again."
-			n=$((n + 1))
-			[ "$n" -lt 8 ] || conv_die "$root$sub is mounted more than seven times over: unmount it by hand or reboot."
+	if mountpoint -q "$root" 2>/dev/null; then
+		conv_warn "the new root is still mounted from an earlier run that was killed: it is unmounted first"
+		if declare -F move_chroot_clear_stale >/dev/null; then move_chroot_clear_stale "$root"; fi
+		for sub in /boot/efi /boot ""; do
+			n=0
+			while mountpoint -q "$root$sub" 2>/dev/null; do
+				umount "$root$sub" || conv_die "$root$sub is still mounted from an earlier run and cannot be unmounted (busy?). The old disk is unchanged; unmount it or reboot, then run this again."
+				n=$((n + 1))
+				[ "$n" -lt 8 ] || conv_die "$root$sub is mounted more than seven times over: unmount it by hand or reboot."
+			done
 		done
-	done
+	fi
+	# the volume of a killed run may be open with nothing mounted from it: this run closes it at the end
 	if [ "$L_MODE" = encrypted ] && [ -e "$(mp "/dev/mapper/$MOVE_MAPPER")" ]; then MOVE_MAPPER_OPENED=1; fi
 }
 

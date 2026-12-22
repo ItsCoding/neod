@@ -187,7 +187,9 @@ describe("runConsolePrompt", () => {
 
 describe("runSetPasswordPrompt", () => {
 	const PW = "a-new-disk-password";
-	function pwClient(answers: { result: string; reason?: string }[]) {
+	function pwClient(
+		answers: { result: string; reason?: string; restart?: boolean }[],
+	) {
 		const sent: { secret: string; source: string }[] = [];
 		const c: OpenerClient = {
 			open: async () => ({ result: "error" }) as never,
@@ -252,6 +254,18 @@ describe("runSetPasswordPrompt", () => {
 		t.type(`${PW}\n`);
 		expect(await done).toBe("failed");
 		expect(t.out()).toContain("nothing on the disk changed");
+	});
+	test("an interrupted encryption is not 'nothing changed': the answer says the program starts again (review minor 1)", async () => {
+		const t = fakeTty();
+		const { c } = pwClient([{ result: "error", restart: true }]);
+		const done = runSetPasswordPrompt(t.tty, c);
+		t.type(`${PW}\n`);
+		await tick();
+		t.type(`${PW}\n`);
+		expect(await done).toBe("failed");
+		expect(t.out()).toContain("interrupted");
+		expect(t.out()).toContain("starts again");
+		expect(t.out()).not.toContain("nothing on the disk changed");
 	});
 	test("busy ends with failed and says to restart", async () => {
 		const t = fakeTty();
