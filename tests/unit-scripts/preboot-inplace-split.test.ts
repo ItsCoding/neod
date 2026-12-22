@@ -36,6 +36,16 @@ const ROOT_SECTORS_AFTER = BOOT_START - ROOT_START;
 const NEW_BLOCKS = (ROOT_SECTORS_AFTER * 512 - 32 * 1024 * 1024) / BLOCK_SIZE;
 const BOOT_SIZE = OLD_END - BOOT_START;
 
+// An sfdisk call that sets a partition number. Look at the arguments: the call line holds the path of
+// the test's random temp folder, and a name like neo-pb-inplace-Nxyz contains "-N" by itself.
+const isSfdiskN = (call: string) => call.split(" ").includes("-N");
+
+test("isSfdiskN looks at the arguments, not at the random name of the test's folder", () => {
+	expect(isSfdiskN("-d /tmp/neo-pb-inplace-Nabcde/root/dev/sda")).toBe(false);
+	expect(isSfdiskN("-N 2 --force /dev/sda")).toBe(true);
+	expect(isSfdiskN("--no-reread -N 3 /dev/sda")).toBe(true);
+});
+
 // ------------------------------------------------------------------------------------------------------------------ the request
 
 describe("inplace split: the request on the running system", () => {
@@ -328,7 +338,7 @@ describe("the split in the unlock environment", () => {
 			expect(u.journal().reason).toMatch(
 				/neither the original nor the planned one/,
 			);
-			expect(h.callsOf("sfdisk").filter((c) => c.includes("-N"))).toEqual([]);
+			expect(h.callsOf("sfdisk").filter(isSfdiskN)).toEqual([]);
 		});
 		test("a partition too small for the split", () => {
 			setup();
@@ -374,7 +384,7 @@ describe("the split in the unlock environment", () => {
 		expect(u.journal().step).toBe("split-done");
 		// the second run neither shrinks the file system nor the partition again, and does not add another partition
 		expect(h.callsOf("resize2fs")).toEqual([]);
-		expect(h.callsOf("sfdisk").filter((c) => c.includes("-N"))).toEqual([]);
+		expect(h.callsOf("sfdisk").filter(isSfdiskN)).toEqual([]);
 		expect(h.callsOf("sfdisk").filter((c) => c.includes("--append"))).toEqual(
 			[],
 		);

@@ -937,6 +937,12 @@ describe("status", () => {
 			broken: null,
 			recoveryKeyPresent: false,
 			recoveryKeyUnseen: false,
+			// neod adds these itself from the files it reads (the CLI does not print them)
+			reencryptOnline: false,
+			inplaceStep: null,
+			inplaceReason: null,
+			grubSavedEntry: null,
+			sshLogins: 0,
 			...s,
 		});
 		expect(full.configured).toBe(true);
@@ -964,6 +970,11 @@ describe("status", () => {
 			broken: null,
 			recoveryKeyPresent: false,
 			recoveryKeyUnseen: false,
+			reencryptOnline: false,
+			inplaceStep: null,
+			inplaceReason: null,
+			grubSavedEntry: null,
+			sshLogins: 0,
 			...JSON.parse(r.stdout),
 		});
 		expect(full.configured).toBe(false);
