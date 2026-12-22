@@ -161,6 +161,11 @@ export const READABLE_ROOT_WRITES: readonly { path: string; reason: string }[] =
 		{ path: "/opt/neo", reason: "no names: release code, node, caddy binary" },
 		{ path: "/run", reason: "no names: tmpfs, gone at power-off" },
 		{
+			path: "/etc/apparmor.d/local",
+			reason:
+				"no names: the fixed watchdog deny rule of libvirtd's profile (stage 65); AppArmor reads it at boot, before the unlock",
+		},
+		{
 			path: "/etc/systemd/system",
 			reason:
 				"no names: neod's own fixed unit names and drop-ins; share mount units live in the volume",

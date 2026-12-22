@@ -149,13 +149,9 @@ if [ -f /etc/apparmor.d/usr.sbin.libvirtd ]; then
 			warn "could not reload the AppArmor profile of libvirtd; the next run of the installer tries again"
 	fi
 fi
+# A libvirtd that started before its profile was loaded runs without it until it starts again. The installer does not restart it (an
+# update never restarts libvirt, see worker-update-no-restart.test.ts): the warning says so, and the next boot applies the profile.
 virt_watchdog="$(libvirtd_watchdog_state)"
-# a libvirtd that started before its profile was loaded runs without it until it starts again (running machines keep running)
-if [ "$virt_watchdog" = not-confined ] && [ "$virt_in_container" -eq 0 ]; then
-	log "restarting libvirtd so that its AppArmor profile applies"
-	systemctl try-restart libvirtd.service
-	virt_watchdog="$(libvirtd_watchdog_state)"
-fi
 if [ "$virt_watchdog" != enforced ]; then
 	if [ "$virt_in_container" -eq 1 ]; then
 		log "in a container libvirtd's AppArmor is the host kernel's: the watchdog rule is not enforced here ($virt_watchdog)"

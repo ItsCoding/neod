@@ -224,11 +224,8 @@ describe("stage 65", () => {
 		const addedEnd = stage.indexOf("\tfi\n", added);
 		expect(reload > addedEnd).toBe(true);
 		expect(stage).toContain('[ "$virt_in_container" -eq 0 ]');
-		// a libvirtd that runs without its profile is started again
-		expect(stage).toContain(
-			'if [ "$virt_watchdog" = not-confined ] && [ "$virt_in_container" -eq 0 ]; then',
-		);
-		expect(stage).toContain("systemctl try-restart libvirtd.service");
+		// a libvirtd that runs without its profile is said, not restarted (an update never restarts libvirt)
+		expect(stage).not.toMatch(/systemctl\s+\S*restart\s+libvirtd/);
 		expect(stage).toContain(
 			'warn "libvirtd may open a host watchdog that a disk image\'s header names (a box reset): $(libvirtd_watchdog_why "$virt_watchdog")"',
 		);

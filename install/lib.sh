@@ -1040,7 +1040,7 @@ libvirtd_watchdog_why() {
 	disabled) echo "libvirtd's AppArmor profile is switched off (/etc/apparmor.d/disable/usr.sbin.libvirtd)" ;;
 	apparmor-off) echo "AppArmor is not running on this kernel (apparmor=1 security=apparmor on the kernel command line)" ;;
 	not-enforced) echo "libvirtd's AppArmor profile is not loaded in enforce mode (aa-status; apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd)" ;;
-	not-confined) echo "the running libvirtd started before its AppArmor profile was loaded (systemctl restart libvirtd)" ;;
+	not-confined) echo "the running libvirtd started before its AppArmor profile was loaded (it applies after systemctl restart libvirtd, or the next boot)" ;;
 	*) echo "$1" ;;
 	esac
 }
