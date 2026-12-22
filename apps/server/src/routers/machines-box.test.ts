@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { connectionLink, type HelperClient } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { startTestHost, type TestHost } from "../agent/test-rig.js";
@@ -309,5 +310,48 @@ describe("the ISO library of a box", () => {
 		await expect(
 			caller().iso.download({ ...fetching, box: host.box.id }),
 		).rejects.toMatchObject({ code: "CONFLICT" });
+	});
+});
+
+describe("the QEMU log of a machine is read by the helper of its box", () => {
+	test("box 2's machine asks box 2's helper, box 1's machine asks box 1's", async () => {
+		const asked: string[] = [];
+		const helperOf = (where: string) =>
+			({
+				call: async (op: string) => {
+					asked.push(`${where}:${op}`);
+					return { lines: [`log of ${where}`] };
+				},
+			}) as unknown as HelperClient;
+		host.composite.detach(host.box.id);
+		host.composite.attach(
+			host.box.id,
+			host.box.driver,
+			connectionLink(host.box.connection, "box-2"),
+			helperOf("box2"),
+		);
+		const base = ctx();
+		const withHelper = {
+			...base,
+			deps: {
+				...base.deps,
+				config: { features: [...features, "machines.qemu-log"] },
+				host: { vm: host.composite, helper: helperOf("box1") },
+			},
+		} as unknown as Context;
+		const asCaller = appRouter.createCaller(withHelper);
+		const two = await asCaller.machines.logs({
+			name: "box-vm-1",
+			source: "qemu",
+			lines: 5,
+		});
+		const one = await asCaller.machines.logs({
+			name: "haos",
+			source: "qemu",
+			lines: 5,
+		});
+		expect(two.map((l) => l.message)).toEqual(["log of box2"]);
+		expect(one.map((l) => l.message)).toEqual(["log of box1"]);
+		expect(asked).toEqual(["box2:qemu.log.tail", "box1:qemu.log.tail"]);
 	});
 });

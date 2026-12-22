@@ -41,6 +41,8 @@ export interface UpdatesOptions {
 export function createUpdates(o: UpdatesOptions): UpdatesServices {
 	const impact = async (): Promise<RebootImpact> => ({
 		machines: (o.machines?.list() ?? [])
+			// a reboot of this server does not touch the machines of another box
+			.filter((m) => (m.box ?? "local") === "local")
 			.filter((m) => m.state === "running" || m.state === "paused")
 			.map((m) => m.name)
 			.sort(),

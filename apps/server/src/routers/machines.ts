@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { vmOn } from "@neo/host";
+import { helperOn, vmOn } from "@neo/host";
 import {
 	AddDiskInput,
 	BoxId,
@@ -992,7 +992,12 @@ export const machinesRouter = router({
 				if (!ctx.deps.config.features.includes("machines.qemu-log"))
 					throw new NeoError("UNAVAILABLE", "The QEMU log is not enabled");
 				try {
-					const tail = await ctx.deps.host.helper.call("qemu.log.tail", {
+					// the log is a file of the box the machine runs on; that box's helper reads it
+					const tail = await helperOn(
+						ctx.deps.host.vm,
+						ctx.deps.host.helper,
+						machines.boxOf(input.name),
+					).call("qemu.log.tail", {
 						domain: input.name,
 						lines: input.lines,
 					});

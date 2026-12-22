@@ -202,6 +202,7 @@ import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
 import { readStorageSettings } from "./machines/storage-settings.js";
 import { TerminalAccessService } from "./machines/terminal-access.js";
+import { thisBoxOnly } from "./machines/this-box.js";
 import { VmMetricsService } from "./machines/vm-metrics.js";
 import {
 	machineUpstreamCheck,
@@ -2438,7 +2439,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					jobs,
 					updates,
 					maintenance,
-					machines,
+					// the host run of this box shuts down and starts machines of this box only; the safety snapshot reads UEFI and TPM
+					// state through this box's helper
+					machines: machines && thisBoxOnly(machines),
 					...(maintenance?.exec
 						? {
 								vm: {
@@ -2882,12 +2885,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						? {
 								list: async () =>
 									Promise.all(
-										machines.list().map(async (m) => ({
-											name: m.name,
-											disks: (await machines.get(m.name)).disks.map(
-												(d) => d.path,
-											),
-										})),
+										machines
+											// the disks of a machine on another box are paths of that box, not of this one
+											.list()
+											.filter((m) => m.box === "local")
+											.map(async (m) => ({
+												name: m.name,
+												disks: (await machines.get(m.name)).disks.map(
+													(d) => d.path,
+												),
+											})),
 									),
 							}
 						: undefined,
