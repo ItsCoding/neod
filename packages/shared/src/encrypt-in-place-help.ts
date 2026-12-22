@@ -50,7 +50,7 @@ export function encryptInPlaceSteps(rootPart?: string): HelpStep[] {
 		},
 		{
 			title: "Follow the pass",
-			text: "The rest of the disk is encrypted in the background. You can pause it, and restart the host: it goes on after the unlock. The command prints the step of the record and the progress; a refusal's reason is in /boot/efi/EFI/neod/inplace.json.",
+			text: "The rest of the disk is encrypted in the background. You can pause it, and restart the host: it goes on after the unlock. The command prints the step of the record, the reason of a refusal and the progress. Do not paste the record itself anywhere.",
 			command: "sudo neo-preboot inplace status",
 		},
 		{

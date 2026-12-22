@@ -113,28 +113,29 @@ describe("inplace encrypt: the request on the running system", () => {
 
 	describe("the one-time code", () => {
 		const codeOf = (stdout: string): string => {
-			const m = /ONE-TIME CODE: ([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})/.exec(
-				stdout,
-			);
+			const m =
+				/ONE-TIME CODE: ([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})/.exec(
+					stdout,
+				);
 			expect(m, stdout).not.toBeNull();
-			return `${m?.[1]}${m?.[2]}`;
+			return `${m?.[1]}${m?.[2]}${m?.[3]}${m?.[4]}`;
 		};
+		const dashed = (code: string): string =>
+			code.match(/.{4}/g)?.join("-") ?? "";
 		const containing = (needle: string, ...dirs: string[]) =>
 			spawnSync("grep", ["-rlF", needle, ...dirs], { encoding: "utf8" })
 				.stdout.trim()
 				.split("\n")
 				.filter(Boolean);
 
-		test("is shown once, as 8 letters and digits without look-alikes in two groups, and only its sha256 is in the record", () => {
+		test("is shown once, as 16 letters and digits (80 bits) without look-alikes in four groups, and only its sha256 is in the record", () => {
 			ready();
 			const r = encrypt();
 			expect(r.status, r.stderr).toBe(0);
 			const code = codeOf(r.stdout);
-			expect(code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+			expect(code).toMatch(/^[A-HJ-NP-Z2-9]{16}$/);
 			// shown exactly once, in the shape the person types
-			expect(
-				r.stdout.split(`${code.slice(0, 4)}-${code.slice(4)}`),
-			).toHaveLength(2);
+			expect(r.stdout.split(dashed(code))).toHaveLength(2);
 			expect(r.stdout).toContain("shown only this once");
 			expect(h.journal()?.codeHash).toBe(
 				`sha256:${createHash("sha256").update(code).digest("hex")}`,
@@ -148,9 +149,7 @@ describe("inplace encrypt: the request on the running system", () => {
 			const code = codeOf(r.stdout);
 			expect(r.stderr).not.toContain(code);
 			expect(containing(code, h.root, h.state)).toEqual([]);
-			expect(
-				containing(`${code.slice(0, 4)}-${code.slice(4)}`, h.root, h.state),
-			).toEqual([]);
+			expect(containing(dashed(code), h.root, h.state)).toEqual([]);
 		});
 
 		test("every request makes a new code", () => {

@@ -82,7 +82,7 @@ system.
 If something in the unlock environment does not match the plan (the partition changed, `e2fsck` fails, the copy of `/boot` differs),
 it writes `split-refused` and a reason into the record and the host starts as it was, **except** when the refusal comes after the
 `/boot` line was written into `/etc/fstab`: then `/boot` is already the new partition and a retry plans from the shrunk size. Look
-at `findmnt /boot` and the record before you try again (`cat /boot/efi/EFI/neod/inplace.json`).
+at `findmnt /boot` and `neo-preboot inplace status` (it prints the step and the reason) before you try again.
 
 Check that the host starts normally and that `sudo neo-preboot inplace check --root-part /dev/sda2 --for encrypt` is clean.
 
@@ -97,8 +97,8 @@ It repeats the check, then asks you to type `encrypt this disk in place`. It wri
 and builds and pins the images. **It does not reboot and it does not touch the disk.** Changed your mind before the reboot?
 `sudo neo-preboot inplace cancel` takes the request back.
 
-**It prints a one-time code, once:** `ONE-TIME CODE: XXXX-XXXX` (8 letters and digits). Write it down now. Only its SHA-256 is kept in
-the step record; there is no way to show it again. If you lose it, take the request back (`inplace cancel`) and arm a new one (a new
+**It prints a one-time code, once:** `ONE-TIME CODE: XXXX-XXXX-XXXX-XXXX` (16 letters and digits, 80 bits). Write it down now. Only its SHA-256 is kept in
+the step record, and at 80 bits that hash is of no use to anyone who reads it; there is no way to show the code again. If you lose it, take the request back (`inplace cancel`) and arm a new one (a new
 code), or use the console at the machine, which does not ask for it. The code is why a stranger on your network cannot set the
 disk password first (see step 6).
 
@@ -127,7 +127,7 @@ Then, still before the system starts:
 
 If `e2fsck` (after an automatic repair attempt) or `resize2fs` fails, or `cryptsetup` cannot make the header, or the size cannot
 be read, the unlock environment writes `encrypt-refused` and the reason into the record, drops the password and **the host
-starts plain, as it was**. The reason is on the console and in `cat /boot/efi/EFI/neod/inplace.json`. Take the request back with
+starts plain, as it was**. The reason is on the console and in `neo-preboot inplace status`. Take the request back with
 `sudo neo-preboot inplace cancel` or arm it again. Where the disk is no longer plain (the header exists), nothing is refused: the
 volume is opened as every other.
 
@@ -143,9 +143,8 @@ sudo neo-preboot inplace pause     # stops after the current step; nothing is lo
 sudo neo-preboot inplace resume
 ```
 
-`inplace status` prints two lines: `step: <the step of the record>` (for example `encrypt-running`, or `encrypt-refused`, `none` when
-there is no record) and `pass: <state>, <n> % (<done> of <total> MiB)`, plus `speed:` while it runs. It does **not** print the reason of
-a refusal (that is in `inplace.json`) and not the "boot split not finished" text (that is in `check.json`). After a restart it
+`inplace status` prints `step: <the step of the record>` (for example `encrypt-running`, or `encrypt-refused`, `none` when
+there is no record), `reason: <why>` after a refusal, and `pass: <state>, <n> % (<done> of <total> MiB)`, plus `speed:` while it runs. It does not print the "boot split not finished" text (that is in `check.json`). After a restart it
 shows the last copy of the progress and says so. `inplace status --json` prints the progress record, or `null`.
 
 For the pass to be able to resume after every restart, the password must be in memory. **This is the one place the password is
@@ -207,7 +206,8 @@ next boot can only repair them, not skip them:
 
 A refusal is not a failure: it means the unlock environment found something it did not expect and left the disk as it was. It
 holds for the checks made before the first write; once a step has begun, the host goes on from the open step instead. Read the reason
-with `cat /boot/efi/EFI/neod/inplace.json` (`step` and `reason`); `inplace status` shows the step only.
+with `neo-preboot inplace status`. Do not print or paste the step record (`inplace.json`) into a chat, a ticket or a bug report: it holds the
+hash of the one-time code, and a code you have pasted is a code you must replace (`inplace cancel`, then arm the request again).
 
 What was tested, and what not: every shell step was run against stand-ins for the commands (`e2fsck`, `resize2fs`, `sfdisk`, `partx`,
 `mkfs.ext4`, `cryptsetup`, `mount` and others) on a fake disk table, and a cut was simulated by stopping the script before or after

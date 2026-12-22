@@ -291,7 +291,7 @@ describe("POST /unlock", () => {
 
 describe("POST /set-password", () => {
 	const PW = "twelve chars!";
-	const CODE = "K7QM-2XRD";
+	const CODE = "K7QM-2XRD-9HWT-5BCF";
 	const both = (password: string, again = password, code: string = CODE) =>
 		JSON.stringify({ password, again, code });
 	test("exists only in the set-password mode", async () => {

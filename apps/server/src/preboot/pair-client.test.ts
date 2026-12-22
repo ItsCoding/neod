@@ -133,10 +133,13 @@ describe("createPairClient set-password and mode", () => {
 			await c.setPassword({
 				secret: "x",
 				source: "192.168.1.5",
-				code: "K7QM-2XRD",
+				code: "K7QM-2XRD-9HWT-5BCF",
 			}),
 		).toEqual({ result: "rate-limited", retryAfterS: 90 });
-		expect(seen[0]).toMatchObject({ op: "set-password", code: "K7QM-2XRD" });
+		expect(seen[0]).toMatchObject({
+			op: "set-password",
+			code: "K7QM-2XRD-9HWT-5BCF",
+		});
 		c.close();
 	});
 });

@@ -29,9 +29,10 @@ export interface OpenAnswer {
 export type OpenState = "locked" | "opening" | "opened";
 
 /**
- * The one-time code of an in-place encryption request (docs/encrypt-in-place.md): 8 letters and digits, typed with or without a dash, in any case.
- * `neo-preboot inplace encrypt` shows it once and keeps only `sha256:` + the hex SHA-256 of the 8 characters (inplace.json, then the boot script's
- * /run/neo-preboot/code.hash). The page and the ssh menu send it with the new password; the console does not.
+ * The one-time code of an in-place encryption request (docs/encrypt-in-place.md): 16 letters and digits (80 bits, shown as four groups of four),
+ * typed with or without dashes, in any case. `neo-preboot inplace encrypt` shows it once and keeps only `sha256:` + the hex SHA-256 of the 16
+ * characters (inplace.json, then the boot script's /run/neo-preboot/code.hash). At 80 bits the unsalted hash is useless offline, so reading the record
+ * does not give the code away (it is still not for pasting). The page and the ssh menu send the code with the new password; the console does not.
  */
 export const normalizeCode = (code: string): string =>
 	code.toUpperCase().replace(/[^A-Z0-9]/g, "");

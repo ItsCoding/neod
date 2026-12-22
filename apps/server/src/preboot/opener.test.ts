@@ -451,7 +451,7 @@ describe("the sockets", () => {
 
 describe("set-password mode (in-place encryption)", () => {
 	const PW = "a-new-disk-password";
-	const CODE = "K7QM-2XRD";
+	const CODE = "K7QM-2XRD-9HWT-5BCF";
 	const setPw = (
 		secret: string,
 		source = "console",
@@ -558,7 +558,7 @@ describe("set-password mode (in-place encryption)", () => {
 });
 
 describe("the one-time code of an in-place encryption request", () => {
-	const CODE = "K7QM-2XRD";
+	const CODE = "K7QM-2XRD-9HWT-5BCF";
 	const PW = "a-new-disk-password";
 	const NET = "192.168.1.20";
 	const setPw = (source: string, code?: string, secret = PW) =>
@@ -582,13 +582,15 @@ describe("the one-time code of an in-place encryption request", () => {
 		return { f, got };
 	}
 
-	test("hashCode is sha256 of the 8 characters, in any case and with or without the dash", () => {
-		expect(hashCode("K7QM2XRD")).toBe(hashCode("k7qm-2xrd"));
-		expect(hashCode(" K7QM 2XRD ")).toBe(hashCode("K7QM2XRD"));
-		expect(hashCode("K7QM2XRD")).toMatch(/^sha256:[0-9a-f]{64}$/);
-		expect(hashCode("K7QM2XRD")).not.toBe(hashCode("K7QM2XRE"));
-		expect(codeMatches(hashCode(CODE), "k7qm2xrd")).toBe(true);
-		expect(codeMatches(hashCode(CODE), "K7QM2XRE")).toBe(false);
+	test("hashCode is sha256 of the 16 characters, in any case and with or without the dash", () => {
+		expect(hashCode("K7QM2XRD9HWT5BCF")).toBe(hashCode("k7qm-2xrd-9hwt-5bcf"));
+		expect(hashCode(" K7QM 2XRD 9HWT 5BCF ")).toBe(
+			hashCode("K7QM2XRD9HWT5BCF"),
+		);
+		expect(hashCode("K7QM2XRD9HWT5BCF")).toMatch(/^sha256:[0-9a-f]{64}$/);
+		expect(hashCode("K7QM2XRD9HWT5BCF")).not.toBe(hashCode("K7QM2XRD9HWT5BCG"));
+		expect(codeMatches(hashCode(CODE), "k7qm2xrd9hwt5bcf")).toBe(true);
+		expect(codeMatches(hashCode(CODE), "K7QM2XRD9HWT5BCG")).toBe(false);
 		expect(codeMatches(hashCode(CODE), "")).toBe(false);
 		// a malformed expected value never matches
 		expect(codeMatches("sha256:nope", CODE)).toBe(false);
@@ -616,7 +618,9 @@ describe("the one-time code of an in-place encryption request", () => {
 		expect(await o.handle(setPw(NET, "AAAA-BBBB"), true)).toMatchObject({
 			result: "wrong",
 		});
-		expect(await o.handle(setPw(NET, "k7qm-2xrd"), true)).toMatchObject({
+		expect(
+			await o.handle(setPw(NET, "k7qm-2xrd-9hwt-5bcf"), true),
+		).toMatchObject({
 			result: "opened",
 		});
 		expect(got).toEqual([PW]);

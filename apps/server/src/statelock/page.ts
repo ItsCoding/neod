@@ -182,7 +182,7 @@ const PREBOOT_SET_PASSWORD_BODY = `<main>
   form.pw2 = pw2;
 ${PREBOOT_COMMON_JS}  form.addEventListener("submit", function (e) {
     e.preventDefault();
-    if (code.value.replace(/[^A-Za-z0-9]/g, "").length < 4) { say("Enter the one-time code.", true); return; }
+    if (code.value.replace(/[^A-Za-z0-9]/g, "").length < 16) { say("Enter the one-time code.", true); return; }
     if (pw.value.length < 12 || pw.value.length > 512) { say("The password needs 12 to 512 characters.", true); return; }
     if (pw.value !== pw2.value) { say("The two passwords differ.", true); return; }
     post("/set-password", pw.value, form, pw, pw2.value, code.value);

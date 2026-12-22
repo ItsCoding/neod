@@ -285,14 +285,14 @@ describe("runSetPasswordPrompt", () => {
 			});
 			await tick();
 			expect(t.out()).toContain(SET_PASSWORD_CODE_PROMPT);
-			t.type("  K7QM-2XRD \n");
+			t.type("  K7QM-2XRD-9HWT-5BCF \n");
 			await tick();
 			t.type(`${PW}\n`);
 			await tick();
 			t.type(`${PW}\n`);
 			expect(await done).toBe("done");
 			expect(sent).toEqual([
-				{ secret: PW, source: "ssh:192.168.1.5", code: "K7QM-2XRD" },
+				{ secret: PW, source: "ssh:192.168.1.5", code: "K7QM-2XRD-9HWT-5BCF" },
 			]);
 			expect(t.out()).not.toContain("K7QM");
 			expect(t.out()).not.toContain(PW);
@@ -305,7 +305,7 @@ describe("runSetPasswordPrompt", () => {
 			t.type("\n");
 			await tick();
 			expect(sent).toEqual([]);
-			t.type("K7QM-2XRD\n");
+			t.type("K7QM-2XRD-9HWT-5BCF\n");
 			await tick();
 			t.type(`${PW}\n`);
 			await tick();
@@ -336,9 +336,12 @@ describe("runSetPasswordPrompt", () => {
 			t.type(`${PW}\n`);
 			await tick();
 			expect(t.out()).toContain("That code is not right");
-			t.type("K7QM-2XRD\n");
+			t.type("K7QM-2XRD-9HWT-5BCF\n");
 			expect(await done).toBe("done");
-			expect(sent.map((s) => s.code)).toEqual(["AAAA-BBBB", "K7QM-2XRD"]);
+			expect(sent.map((s) => s.code)).toEqual([
+				"AAAA-BBBB",
+				"K7QM-2XRD-9HWT-5BCF",
+			]);
 			expect(sent.map((s) => s.secret)).toEqual([PW, PW]);
 		});
 		test("the network limit ends the prompt and names the wait", async () => {

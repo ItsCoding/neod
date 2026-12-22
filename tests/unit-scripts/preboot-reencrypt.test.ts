@@ -520,6 +520,25 @@ describe("neo-preboot inplace status | pause | resume | finish", () => {
 		expect(r.stdout).toContain("before the restart");
 	});
 
+	test("status prints the reason of a refusal, so nobody needs to cat or paste the record (it holds the hash of the one-time code)", () => {
+		setup();
+		h.putJournal({
+			version: 1,
+			step: "encrypt-refused",
+			reason: "resize2fs failed: nothing was encrypted",
+			codeHash: `sha256:${"ab".repeat(32)}`,
+		});
+		const r = cli(["status"]);
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout).toContain("step: encrypt-refused");
+		expect(r.stdout).toContain(
+			"reason: resize2fs failed: nothing was encrypted",
+		);
+		expect(r.stdout).not.toContain("sha256");
+		expect(r.stdout).not.toContain("abab");
+		expect(cli(["status", "--json"]).stdout).not.toContain("abab");
+	});
+
 	test("pause stops the unit, resume starts it, and resume without the password in memory says to restart and unlock", () => {
 		setup();
 		expect(cli(["pause"]).status).toBe(0);

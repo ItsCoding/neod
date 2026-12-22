@@ -16,7 +16,7 @@ const PASSWORD_MAX = 512;
 // A new password is checked against its rules after parsing, so the person is told which rule a short or long one breaks.
 const SET_PARSE_MAX = 4096;
 const SOURCE = /^[A-Za-z0-9:._%-]{1,64}$/;
-/** The one-time code is 8 characters; a few more for a dash or spaces. */
+/** The one-time code is 16 characters; a few more for dashes or spaces. */
 const CODE_MAX = 32;
 const normalized = (code: string): string => code.replace(/[^A-Za-z0-9]/g, "");
 const WRONG_CODE =

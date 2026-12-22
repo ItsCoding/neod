@@ -76,6 +76,15 @@ describe("encryptInPlaceSteps", () => {
 		expect(doc).not.toContain("with a power cut at every step");
 		expect(doc).not.toContain('say "boot split not finished"');
 	});
+	test("never sends people to print the step record: it holds the hash of the one-time code", () => {
+		const doc = readFileSync(ENCRYPT_IN_PLACE_DOC, "utf8");
+		expect(doc).not.toMatch(/\b(cat|less|more|head|tail)\b[^\n]*inplace\.json/);
+		expect(doc).toContain("ONE-TIME CODE: XXXX-XXXX-XXXX-XXXX");
+		expect(doc).toMatch(/not\s+print or paste the step record/);
+		for (const s of encryptInPlaceSteps("/dev/sda2"))
+			expect(s.text).not.toMatch(/inplace\.json/);
+		expect(ENCRYPT_IN_PLACE_INTRO).not.toMatch(/inplace\.json/);
+	});
 	test("every command it prints exists in the CLI and in the doc", () => {
 		const cli = readFileSync("install/preboot/neo-preboot", "utf8");
 		const doc = readFileSync(ENCRYPT_IN_PLACE_DOC, "utf8");

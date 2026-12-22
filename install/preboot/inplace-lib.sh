@@ -270,15 +270,16 @@ cmd_inplace_check() {
 
 ip_now_ms() { printf '%s' $(($(conv_now) * 1000)); }
 
-# The one-time code of an encryption request (docs/encrypt-in-place.md): 8 characters of a 32-letter alphabet without look-alikes (40 bits), made when the
-# owner arms the request on the running host and shown once. Only its SHA-256 goes into the step record; the unlock page and the ssh menu need the code
+# The one-time code of an encryption request (docs/encrypt-in-place.md): 16 characters of a 32-letter alphabet without look-alikes (80 bits, shown in
+# four groups of four), made when the owner arms the request on the running host and shown once. 80 bits make the unsalted SHA-256 that goes into the
+# step record useless to anyone who reads the record (40 bits fell in about a minute on one GPU). The unlock page and the ssh menu need the code
 # with the new password (the console does not: whoever sits at the keyboard is the owner). The code is never an argument of a command or in the
 # environment: it moves through builtins and pipes only.
 IP_CODE_ALPHABET='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 ip_new_code() {
 	local code
-	code="$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc "$IP_CODE_ALPHABET" | cut -c1-8)" || return 1
-	[ "${#code}" -eq 8 ] || return 1
+	code="$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc "$IP_CODE_ALPHABET" | cut -c1-16)" || return 1
+	[ "${#code}" -eq 16 ] || return 1
 	printf '%s' "$code"
 }
 # ip_sha256 TEXT: the hex digest (sha256sum on a host, shasum where there is no sha256sum)
@@ -515,7 +516,7 @@ no recovery key and no header backup. Your backups are the safety net: in-place 
 	conv_note "reboot when ready: the next boot stops at the unlock page and waits there for the new disk password: an unattended host stays down at that prompt (docs/encrypt-in-place.md). It never reboots by itself."
 	conv_note "the page is served on the address of this host, https, port 443, with the certificate of the panel's name; ssh -t -p $PB_SSH_PORT <user>@<host> and the console ask for it too."
 	printf '\n'
-	conv_say "ONE-TIME CODE: ${code:0:4}-${code:4:4}"
+	conv_say "ONE-TIME CODE: ${code:0:4}-${code:4:4}-${code:8:4}-${code:12:4}"
 	conv_note "Write it down now: it is shown only this once and only its hash is kept. The unlock page and the ssh menu ask for it together with the new password;"
 	conv_note "the console at the machine does not. A request that is older than 24 hours is not run: run this command again then (a new code is made)."
 }
@@ -557,7 +558,7 @@ ip_progress_file() {
 ip_json_num() { printf '%s' "$2" | sed -n 's/.*"'"$1"'":\([0-9][0-9]*\).*/\1/p' | head -n 1; }
 
 cmd_inplace_status() {
-	local json=0 f text state done_b total rate eta step pct=0
+	local json=0 f text state done_b total rate eta step reason pct=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--json) json=1; shift ;;
@@ -573,6 +574,9 @@ cmd_inplace_status() {
 	fi
 	step="$(ip_step)"
 	printf 'step: %s\n' "${step:-none}"
+	# the reason of a refusal: read it here, the record itself is not for printing or pasting (it holds the hash of the one-time code)
+	reason="$(ij_get "$(ip_journal)" reason 2>/dev/null || true)"
+	[ -z "$reason" ] || printf 'reason: %s\n' "$reason"
 	if [ -z "$text" ]; then
 		printf 'pass: not started\n'
 		return 0
