@@ -27,6 +27,7 @@ if [ "$mode" = encrypted ]; then
 else
 	expect_match "$item" "root is the plain root partition of the new disk" '^/dev/nvme0n1p3$' "$root_src"
 fi
+info "$item" "what lsblk says of the root: PKNAME=$(lsblk -no PKNAME "$root_src" 2>&1 | head -n 2 | tr '\n' ' ') TYPE=$(lsblk -dno TYPE "$root_src" 2>&1 | head -n 1) inverse=$(lsblk -nsrpo NAME,TYPE "$root_src" 2>&1 | tr '\n' '|')"
 expect_eq "$item" "the root file system sits on the new disk (serial)" "$NEW_SERIAL" "$(disk_serial_of "$root_src")"
 
 # every mount that is backed by a block device is on the new disk; no UUID of the old disk is mounted
@@ -87,6 +88,10 @@ fi
 
 # verify.sh of the running release: no FAIL
 if [ -f "$install_dir/verify.sh" ]; then
+	# neod needs a minute after the unlock before it answers (the services start only then): up to 5 minutes, and say how long it took
+	t0="$(date +%s)"
+	until [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:8080/healthz 2>/dev/null)" = 200 ] || [ $(($(date +%s) - t0)) -ge 300 ]; do sleep 5; done
+	info "$item" "neod answered /healthz $(($(date +%s) - t0)) s after the checks began"
 	bash "$install_dir/verify.sh" >/var/tmp/verify-after.log 2>&1
 	rc=$?
 	fails="$(grep -c 'FAIL' /var/tmp/verify-after.log || true)"
