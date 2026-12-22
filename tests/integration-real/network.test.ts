@@ -421,6 +421,30 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		expect(r.err).toContain("no bridge change is waiting for confirmation");
 	});
 
+	it("neo-net-confirm waits for a change that is still being applied, and confirms once it is", () => {
+		const fake = "/var/lib/neo-net/backup-fake";
+		sh(
+			`rm -rf /run/neo-net ${fake}; install -d -m 0700 ${fake}; printf '%s\\n%s\\n' ${fake} $(($(date +%s) + 120)) > /var/lib/neo-net/pending`,
+		);
+		try {
+			// What apply.sh is while br0 is not up yet: the unit runs, the `applied` marker is not there.
+			sh(
+				`systemd-run --quiet --unit=neo-net-apply --collect bash -c 'sleep 5; touch ${fake}/applied'`,
+			);
+			const started = Date.now();
+			const r = run(["/usr/local/sbin/neo-net-confirm"]);
+			expect(r.status, r.err).toBe(0);
+			expect(r.out.trim()).toBe("confirmed");
+			// Not at once: it waited for the unit.
+			expect(Date.now() - started).toBeGreaterThan(3000);
+			expect(exists(`${fake}/applied`)).toBe(true);
+		} finally {
+			sh(
+				`systemctl stop neo-net-apply.service neo-net-rollback.timer 2>/dev/null; rm -rf /run/neo-net /var/lib/neo-net/pending ${fake}`,
+			);
+		}
+	}, 60_000);
+
 	it(
 		"a second run leaves an existing br0 alone",
 		() => {
