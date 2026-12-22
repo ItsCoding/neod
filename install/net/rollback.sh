@@ -65,6 +65,15 @@ ifupdown)
 		ip link set br0 down || true
 		ip link delete br0 type bridge || true
 	fi
+	# The ifupdown hook of bridge-utils sets `addrgenmode none` on a bridge port (no link-local address), and the mode stays
+	# on the card after it left the bridge: its old `inet6 auto` stanza would find no link-local address, no router
+	# solicitation source, until the next reboot. The mode the stage saved goes back; the card is down for it (the mode takes
+	# effect when the link comes up, and the ifup below does that; it is down already after `ifdown br0`, this covers an
+	# ifdown that had no state to work with). At boot the card has not been touched yet, and the boot unit changes files only.
+	if [ "$mode" != boot ] && [[ "${NIC_ADDRGENMODE:-}" =~ ^(eui64|none|stable_secret|random)$ ]]; then
+		ip link set dev "$NIC" down || true
+		ip link set dev "$NIC" addrgenmode "$NIC_ADDRGENMODE" || true
+	fi
 	# At boot nothing is configured yet: networking.service brings the NIC up from the restored file. Otherwise the NIC
 	# comes back in its own unit, so its DHCP client outlives this one (ifup-unit.sh). The unit is tried twice: the switch
 	# port may still be learning after the NIC left the bridge. Only then a bare ifup, which runs in this unit: its client

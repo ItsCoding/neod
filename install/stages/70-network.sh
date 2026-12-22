@@ -82,6 +82,10 @@ ifupdown)
 	if grep -Eq "^[[:space:]]*iface[[:space:]]+${net_nic}[[:space:]]+inet[[:space:]]+dhcp" /etc/network/interfaces; then
 		warn "$net_nic uses DHCP: br0 takes the MAC $net_mac, so a DHCP reservation for that MAC keeps the address"
 	fi
+	if grep -Eq '^iface[[:space:]]+br0[[:space:]]+inet6[[:space:]]' "$net_new"; then
+		log "$net_nic has an IPv6 stanza: it moves to br0 as well, and the card itself takes no IPv4 or IPv6 address"
+		warn "br0 forms its own IPv6 addresses (an address derived from the interface name, as stable-privacy does, is another one than the card had): a DNS entry or a router reservation for the IPv6 address of $net_nic needs the new address"
+	fi
 	if [ "$(dpkg-query -W -f='${db:Status-Status}' bridge-utils 2>/dev/null || true)" != installed ]; then
 		log "installing bridge-utils"
 		export DEBIAN_FRONTEND=noninteractive
@@ -132,6 +136,11 @@ install -m 0755 -o root -g root "$HERE/bin/neo-net-confirm" /usr/local/sbin/neo-
 net_had_ipv4=no
 if [ -n "$(ip -4 -o addr show dev "$net_nic" scope global 2>/dev/null)" ]; then net_had_ipv4=yes; fi
 
+# bridge-utils sets `addrgenmode none` on a port, and the mode stays when the NIC leaves the bridge: the rollback puts the
+# mode back that the NIC has now (empty when `ip` does not say, or IPv6 is off in the kernel).
+net_addrgenmode="$(ip -d -o link show dev "$net_nic" 2>/dev/null | sed -n 's/.* addrgenmode \([a-z_0-9]*\).*/\1/p' | head -n 1 || true)"
+[[ "$net_addrgenmode" =~ ^(eui64|none|stable_secret|random)$ ]] || net_addrgenmode=
+
 net_backup="$net_state/backup-$(date +%s)"
 install -d -m 0700 -o root -g root "$net_backup"
 {
@@ -139,6 +148,7 @@ install -d -m 0700 -o root -g root "$net_backup"
 	printf 'CONFIRM_SECONDS=%q\n' "$CONFIRM_SECONDS"
 	printf 'STACK=%q\n' "$net_stack"
 	printf 'NIC=%q\n' "$net_nic"
+	printf 'NIC_ADDRGENMODE=%q\n' "$net_addrgenmode"
 	printf 'PROFILE=%q\n' "$net_profile"
 	printf 'PROFILE_UUID=%q\n' "$net_uuid"
 	printf 'PROFILE_AUTOCONNECT=%q\n' "$net_autoconnect"

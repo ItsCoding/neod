@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+	appendFileSync,
 	chmodSync,
 	copyFileSync,
 	existsSync,
@@ -177,6 +178,49 @@ describe("rollback.sh ifupdown, timer mode", () => {
 		expect(existsSync(join(backup, "rollback-failed"))).toBe(false);
 	});
 
+	it("puts back the addrgenmode that the stage saved, with the card down, after the file and before the card comes up", () => {
+		// bridge-utils sets `addrgenmode none` on a bridge port and the mode stays on the card after the bridge: without the old
+		// mode back, the card's `inet6 auto` stanza finds no link-local address until the next reboot.
+		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE=eui64\n");
+		const r = rollback([backup]);
+		expect(r.status, r.err).toBe(0);
+		expect(calls()).toEqual([
+			"systemctl stop neo-net-ifup.service",
+			"ifdown br0",
+			installLine(),
+			"ip link set dev eth0 down",
+			"ip link set dev eth0 addrgenmode eui64",
+			"systemctl stop neo-net-ifup.service",
+			"systemctl reset-failed neo-net-ifup.service",
+			expect.stringMatching(unitCall),
+		]);
+	});
+
+	it("puts back every mode the kernel knows, and ignores a value that is none of them (the meta file is sourced)", () => {
+		for (const mode of ["none", "stable_secret", "random"]) {
+			rmSync(log, { force: true });
+			writeFileSync(join(state, "pending"), `${backup}\n9999999999\n`);
+			rmSync(join(backup, "rolled-back"), { force: true });
+			appendFileSync(join(backup, "meta"), `NIC_ADDRGENMODE=${mode}\n`);
+			expect(rollback([backup]).status).toBe(0);
+			expect(calls()).toContain(`ip link set dev eth0 addrgenmode ${mode}`);
+		}
+		rmSync(log, { force: true });
+		writeFileSync(join(state, "pending"), `${backup}\n9999999999\n`);
+		rmSync(join(backup, "rolled-back"), { force: true });
+		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE='eui64; reboot'\n");
+		expect(rollback([backup]).status).toBe(0);
+		expect(calls().filter((c) => c.includes("addrgenmode"))).toEqual([]);
+	});
+
+	it("a failing addrgenmode does not stop the rollback", () => {
+		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE=eui64\n");
+		fake("ip", `echo "ip $*" >>"${log}"\nexit 1`);
+		const r = rollback([backup]);
+		expect(r.status, r.err).toBe(0);
+		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+	});
+
 	it("a bare ifup that fails too does not stop the rollback from finishing", () => {
 		const r = rollback([backup], {
 			FAKE_SDRUN_FAILS: "2",
@@ -194,6 +238,13 @@ describe("rollback.sh ifupdown, boot mode", () => {
 		expect(r.status, r.err).toBe(0);
 		expect(calls()).toEqual([installLine()]);
 		expect(existsSync(join(backup, "rolled-back"))).toBe(true);
+	});
+
+	it("does not touch the card at boot (it has not been changed yet, and the unit changes files only)", () => {
+		appendFileSync(join(backup, "meta"), "NIC_ADDRGENMODE=eui64\n");
+		const r = rollback(["--boot"]);
+		expect(r.status, r.err).toBe(0);
+		expect(calls()).toEqual([installLine()]);
 	});
 });
 
