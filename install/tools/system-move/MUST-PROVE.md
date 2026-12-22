@@ -24,7 +24,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | P9 | NOT RUN | | | | only the new disk attached |
 | P10 | NOT RUN | | | | only the old disk attached after finish |
 | P11 | NOT RUN | | | | way back after changes on the new disk |
-| P12 | NOT RUN | | | | full old disk: check refuses, nothing written |
+| P12 | PASS | 2026-12-22 | 1c7f152a | CI run 51017677384 (commit 9f57e577, KVM), job plain-misc, logs/p12.out | full old disk: check refuses, nothing written :: check refuses a full old root (free 1 GiB first), nothing written to the new disk |
 | P13 | NOT RUN | | | | NVRAM reset after finish |
 | P14 | NOT RUN | | | | downtime estimate against the measured cut-over (emulated) |
 | E1 | NOT RUN | | | | encrypted happy path, unlock through the page, finish |
@@ -52,7 +52,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | G3 | NOT RUN | | | | package install in the chroot offline from the packages fetched before, and with a dangling resolv.conf |
 | G4 | NOT RUN | | | | the cut-over verify on a real mount tree (/proc, /sys, NFS) |
 | G5 | NOT RUN | | | | the leak check against a really discarded reserve |
-| G6 | NOT RUN | | | | a separate /var/lib/docker partition is refused |
+| G6 | PASS | 2026-12-22 | 1c7f152a | CI run 51033068610 (commit 17be02fd, KVM), job gates, logs/g6.out | a separate /var/lib/docker partition is refused :: check and prepare refuse a separate /var/lib/docker partition, name it, and write nothing to the new disk |
 | G7 | NOT RUN | | | | the page shows "opened" after the unlock (curl and a browser) |
 | G8 | NOT RUN | | | | an open ssh menu session does not delay the boot |
 | G9 | NOT RUN | | | | SIGKILL of a real cut-over followed by a rerun |
