@@ -1,4 +1,4 @@
-import { type HostFacts, vmOn } from "@neo/host";
+import { type HostFacts, readQcow2Head, type VmDriver, vmOn } from "@neo/host";
 import {
 	type BoxId,
 	type MachineDetail,
@@ -38,6 +38,39 @@ export interface MoveDeps {
 	/** The speed measured between two boxes at an earlier move, in bytes per second; null when none is known. */
 	speed(from: BoxId, to: BoxId): number | null;
 }
+
+/** The first bytes of a disk file, to see whether it leans on another file (a backing file does not move with a copy of the one file). */
+async function backingOf(
+	vm: VmDriver,
+	pool: string,
+	volume: string,
+): Promise<string | null> {
+	const stop = new AbortController();
+	const { stream } = await vm.readVolume(pool as never, volume, {
+		signal: stop.signal,
+	});
+	const parts: Buffer[] = [];
+	let have = 0;
+	try {
+		for await (const chunk of stream) {
+			parts.push(chunk as Buffer);
+			have += (chunk as Buffer).length;
+			if (have >= HEAD_BYTES) break;
+		}
+	} catch {
+		// an aborted read ends here
+	} finally {
+		stop.abort();
+		stream.destroy();
+	}
+	try {
+		return readQcow2Head(Buffer.concat(parts).subarray(0, HEAD_BYTES)).backing;
+	} catch {
+		return "a header that cannot be trusted";
+	}
+}
+
+const HEAD_BYTES = 1024 * 1024;
 
 const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`;
 
@@ -310,6 +343,11 @@ export async function moveChecks(
 		/<hostdev\b|<redirdev\b|<filesystem\b|qemu:commandline|<disk\b[^>]*type=['"]block['"]/.test(
 			xml,
 		);
+	const backed: string[] = [];
+	if (strange.length === 0 && !passthrough)
+		for (const d of detail.disks)
+			if (d.pool && d.volume && (await backingOf(sourceVm, d.pool, d.volume)))
+				backed.push(d.target);
 	if (strange.length > 0)
 		checks.push(
 			refuse(
@@ -324,6 +362,14 @@ export async function moveChecks(
 				"disks",
 				"The machine has a device of the box passed through (a PCI or USB device, a shared folder or a raw disk)",
 				"Remove that device from the machine, and try again",
+			),
+		);
+	else if (backed.length > 0)
+		checks.push(
+			refuse(
+				"disks",
+				`${backed.length === 1 ? "A disk leans" : "Some disks lean"} on a base image (${backed.join(", ")}): a copy of the one file would not start`,
+				"Make the disk whole with a snapshot merge or a new disk copy, and try again",
 			),
 		);
 	else
