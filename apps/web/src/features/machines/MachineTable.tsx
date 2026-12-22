@@ -21,6 +21,20 @@ import { useWebAddresses } from "@/features/machines/queries";
 import { PendingOp } from "@/features/machines/ShutdownWait";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowVisible } from "@/lib/window";
+import { MachineBoxChip, offlineReason } from "./MachineBox";
+import type { MachineBoxes } from "./useMachineBoxes";
+
+/** The status of a machine whose box is away: the machine is not known to be anything now, only what it was. */
+export function OfflineStatus({ machine }: { machine: Machine }) {
+	return (
+		<>
+			<Status kind="stopped">Offline</Status>
+			<span className="dim t12 mch-ran">
+				was {isLive(machine) ? "running" : "stopped"}
+			</span>
+		</>
+	);
+}
 
 export const detailHref = (name: string) =>
 	`/machines/${encodeURIComponent(name)}`;
@@ -94,10 +108,14 @@ type Props = {
 	rows: Machine[];
 	now: number;
 	request: (machine: Machine, action: PowerAction) => void;
+	/** The boxes: with a second one the table has a Box column and greys the rows of a box that is away. */
+	boxes?: MachineBoxes;
 };
 
+const SINGLE: MachineBoxes = { multi: false, boxes: [], byId: new Map() };
+
 /** Desktop machine table. Rows are links; arrow keys move between rows, Enter opens the machine. */
-export function MachineTable({ rows, now, request }: Props) {
+export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 	const go = useGo();
 	const webAddresses = useWebAddresses();
 	const wrapRef = useRef<HTMLDivElement>(null);
@@ -120,7 +138,9 @@ export function MachineTable({ rows, now, request }: Props) {
 			label: "Status",
 			width: "150px",
 			render: (m) =>
-				m.busy ? (
+				m.offline ? (
+					<OfflineStatus machine={m} />
+				) : m.busy ? (
 					<PendingOp machine={m} request={request} size="sm" plain />
 				) : (
 					<>
@@ -142,6 +162,18 @@ export function MachineTable({ rows, now, request }: Props) {
 				<NameCell icon={osIcon(m)} title={m.name} sub={m.os.label} />
 			),
 		},
+		...(boxes.multi
+			? [
+					{
+						key: "box",
+						label: "Box",
+						width: "140px",
+						render: (m: Machine) => (
+							<MachineBoxChip machine={m} boxes={boxes} />
+						),
+					},
+				]
+			: []),
 		{
 			key: "vcpu",
 			label: "vCPU",
@@ -233,22 +265,36 @@ export function MachineTable({ rows, now, request }: Props) {
 			srLabel: "Actions",
 			align: "r",
 			width: "236px",
-			render: (m) => (
-				<div className="cell-actions">
-					{m.state === "running" ? (
-						<Button size="sm" icon="monitor" asChild>
-							<NavLink href={`${detailHref(m.name)}/console`}>Console</NavLink>
-						</Button>
-					) : null}
-					{m.busy ? null : <QuickPower machine={m} request={request} />}
-					{m.busy ? null : (
-						<Kebab
-							items={powerMenuItems(m, request)}
-							label={`Actions for ${m.name}`}
+			render: (m) =>
+				m.offline ? (
+					<div className="cell-actions">
+						<Button
+							variant="ghost"
+							size="sm"
+							iconOnly
+							icon="more-horizontal"
+							aria-label={`Actions for ${m.name}`}
+							disabledReason={offlineReason(m, boxes)}
 						/>
-					)}
-				</div>
-			),
+					</div>
+				) : (
+					<div className="cell-actions">
+						{m.state === "running" ? (
+							<Button size="sm" icon="monitor" asChild>
+								<NavLink href={`${detailHref(m.name)}/console`}>
+									Console
+								</NavLink>
+							</Button>
+						) : null}
+						{m.busy ? null : <QuickPower machine={m} request={request} />}
+						{m.busy ? null : (
+							<Kebab
+								items={powerMenuItems(m, request)}
+								label={`Actions for ${m.name}`}
+							/>
+						)}
+					</div>
+				),
 		},
 	];
 
@@ -278,6 +324,7 @@ export function MachineTable({ rows, now, request }: Props) {
 				rows={rows}
 				rowKey={(m) => m.name}
 				rowHref={(m) => detailHref(m.name)}
+				rowAttrs={(m) => ({ "data-off": m.offline ? "" : undefined })}
 				onNavigate={go}
 			/>
 		</div>

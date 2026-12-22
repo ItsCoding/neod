@@ -2,6 +2,7 @@ import { CapacitySummary } from "@/features/machines/CapacitySummary";
 import { stateKind } from "@/features/machines/format";
 import { byRunningThenName } from "@/features/machines/list-model";
 import { useCapacity } from "@/features/machines/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useMachines } from "@/features/machines/useMachines";
 import type { AppNav } from "@/features/native/app-navs";
 import type { SidebarSection } from "@/features/native/sidebar-model";
@@ -10,6 +11,7 @@ import type { SidebarSection } from "@/features/native/sidebar-model";
 function useMachinesSidebar(): SidebarSection[] {
 	const { machines, status } = useMachines();
 	const capacity = useCapacity();
+	const boxes = useMachineBoxes();
 	return [
 		{
 			id: "machines",
@@ -23,10 +25,13 @@ function useMachinesSidebar(): SidebarSection[] {
 				href: `/machines/${encodeURIComponent(m.name)}`,
 				icon: "monitor" as const,
 				dot: stateKind(m.state),
-				sub:
-					m.ip && m.state !== "stopped"
-						? `${m.os.label} · ${m.ip}`
-						: m.os.label,
+				sub: [
+					// with a second box each machine says which one it is on, in that box's own name
+					boxes.multi ? boxes.byId.get(m.box)?.name : undefined,
+					m.ip && m.state !== "stopped" ? `${m.os.label} · ${m.ip}` : m.os.label,
+				]
+					.filter(Boolean)
+					.join(" · "),
 			})),
 		},
 		...(capacity.data

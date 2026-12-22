@@ -3053,3 +3053,169 @@
 	display: block;
 	margin-left: 14px;
 }
+
+/* ---- two boxes: the filter by box, the rows of a box that is away, the note above the list ---------------------------- */
+.mch-toolbar .mch-boxes {
+	border: 0;
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+}
+.mch-offline {
+	display: grid;
+	gap: 10px;
+	margin-bottom: 14px;
+}
+.mch-tbl tr[data-off] td {
+	background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+.mch-tbl tr[data-off] .name-2,
+.mch-tbl tr[data-off] .tile,
+.mch-tbl tr[data-off] .bx-chip,
+.mch-tbl tr[data-off] .mono {
+	opacity: 0.55;
+}
+.mch-mcard.is-off .tile,
+.mch-mcard.is-off .name-2,
+.mch-mcard.is-off .mch-mc-stats {
+	opacity: 0.55;
+}
+.mch-mcard .bx-chip {
+	flex: none;
+}
+
+/* ---- new machine: Where (second box). From the approved mock. ---------------------------------------------------------------- */
+.bx-plan {
+	display: flex;
+	gap: 10px 18px;
+	flex-wrap: wrap;
+	padding: 10px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.bx-plan b {
+	color: var(--fg);
+	font-weight: 600;
+}
+.bx-where {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+}
+.bx-wcard {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	cursor: pointer;
+}
+.bx-wcard:hover {
+	border-color: var(--fg-3);
+}
+.bx-wcard input {
+	position: absolute;
+	opacity: 0;
+	inset: 0;
+	margin: 0;
+	cursor: pointer;
+}
+.bx-wcard:has(input:checked) {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.bx-wcard:has(input:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.bx-wcard:has(input:disabled) {
+	cursor: not-allowed;
+	background: var(--surface-2);
+}
+.bx-wcard:has(input:disabled) .bx-wh,
+.bx-wcard:has(input:disabled) .bx-wm {
+	opacity: 0.6;
+}
+.bx-wh {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.bx-wh .name-2 {
+	flex: 1;
+}
+.bx-wh .name-2 b {
+	font-size: 14.5px;
+}
+.bx-wh .name-2 span {
+	color: var(--fg-2);
+}
+.bx-wh .rc-r {
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	border: 1px solid var(--line-2);
+	display: grid;
+	place-items: center;
+	color: transparent;
+	flex: none;
+}
+.bx-wcard:has(input:checked) .rc-r {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--on-accent);
+}
+.bx-wcard .rc-r .i {
+	width: 11px;
+	height: 11px;
+	stroke-width: 2.4;
+}
+.bx-wm {
+	display: grid;
+	gap: 10px;
+}
+.bx-wm .progress-l {
+	margin-bottom: 4px;
+}
+.bx-wm .progress-l span {
+	color: var(--fg-2);
+}
+.bx-verdict {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+	font-size: 12.5px;
+	line-height: 1.4;
+	color: var(--fg-2);
+}
+.bx-verdict .i {
+	margin-top: 1px;
+	width: 15px;
+	height: 15px;
+	flex: none;
+}
+.bx-verdict.is-ok .i {
+	color: var(--ok);
+}
+.bx-verdict.is-no {
+	color: var(--fg);
+}
+.bx-verdict.is-no .i {
+	color: var(--bad);
+}
+.bx-verdict b {
+	font-weight: 600;
+	color: var(--fg);
+}
+@container app (max-width: 760px) {
+	.bx-where {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}

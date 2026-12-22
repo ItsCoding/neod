@@ -19,7 +19,10 @@ import {
 	byRunningThenName,
 	isRunningLike,
 } from "@/features/machines/list-model";
+import { OfflineBoxesBanner } from "@/features/machines/MachineBox";
 import { MachineCards } from "@/features/machines/MachineCards";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import "@/components/box-chip.css";
 import { MachineTable } from "@/features/machines/MachineTable";
 import { usePowerControl } from "@/features/machines/PowerButtons";
 import { useCapacity, useIsoList } from "@/features/machines/queries";
@@ -49,16 +52,26 @@ export function MachinesPage() {
 	const isoList = useIsoList();
 	const now = useNow();
 	const { request, dialog } = usePowerControl();
+	const boxes = useMachineBoxes();
 	const [filter, setFilter] = useState<Filter>("all");
+	const [boxFilter, setBoxFilter] = useState<string>("all");
 	const [query, setQuery] = useState("");
+	// a box that is gone (removed while it was the filter) is the same as no filter
+	const activeBox =
+		boxes.multi && boxes.byId.has(boxFilter) ? boxFilter : "all";
 
 	const visible = useMemo(
 		() =>
 			// Running machines first, each group by name (the click dummy's order).
 			machines
-				.filter((m) => matchesFilter(m, filter) && matchesQuery(m, query))
+				.filter(
+					(m) =>
+						matchesFilter(m, filter) &&
+						matchesQuery(m, query) &&
+						(activeBox === "all" || m.box === activeBox),
+				)
 				.sort(byRunningThenName),
-		[machines, filter, query],
+		[machines, filter, query, activeBox],
 	);
 	const counts: Record<Filter, number> = {
 		all: machines.length,
@@ -199,6 +212,29 @@ export function MachinesPage() {
 								))}
 							</fieldset>
 						)}
+						{boxes.multi ? (
+							<fieldset className="chips mch-boxes">
+								<legend className="sr-only">Filter by box</legend>
+								<Chip
+									pressed={activeBox === "all"}
+									count={machines.length}
+									onClick={() => setBoxFilter("all")}
+								>
+									All boxes
+								</Chip>
+								{boxes.boxes.map((box) => (
+									<Chip
+										key={box.id}
+										color={box.color}
+										pressed={activeBox === box.id}
+										count={machines.filter((m) => m.box === box.id).length}
+										onClick={() => setBoxFilter(box.id)}
+									>
+										{box.name}
+									</Chip>
+								))}
+							</fieldset>
+						) : null}
 						<div className="mch-search">
 							<Input
 								type="search"
@@ -212,6 +248,7 @@ export function MachinesPage() {
 						</div>
 					</div>
 
+					<OfflineBoxesBanner machines={machines} boxes={boxes} />
 					{visible.length === 0 ? (
 						<Card>
 							<Empty
@@ -226,6 +263,7 @@ export function MachinesPage() {
 									<Button
 										onClick={() => {
 											setFilter("all");
+											setBoxFilter("all");
 											setQuery("");
 										}}
 									>
@@ -235,9 +273,19 @@ export function MachinesPage() {
 							/>
 						</Card>
 					) : desktop ? (
-						<MachineTable rows={visible} now={now} request={request} />
+						<MachineTable
+							rows={visible}
+							now={now}
+							request={request}
+							boxes={boxes}
+						/>
 					) : (
-						<MachineCards rows={visible} now={now} request={request} />
+						<MachineCards
+							rows={visible}
+							now={now}
+							request={request}
+							boxes={boxes}
+						/>
 					)}
 
 					{capacity.data ? (
