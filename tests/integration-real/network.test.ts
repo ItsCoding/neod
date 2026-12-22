@@ -186,7 +186,7 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		run([
 			"bash",
 			"-c",
-			`DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ifupdown bridge-utils; systemctl disable neo-net-boot-rollback.service; rm -f /etc/systemd/system/neo-net-boot-rollback.service; systemctl daemon-reload; rm -rf /var/lib/neo-net /run/neo-net /usr/local/lib/neo /usr/local/sbin/neo-net-confirm`,
+			`DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq ifupdown bridge-utils dhcpcd-base dnsmasq-base; systemctl disable neo-net-boot-rollback.service; rm -f /etc/systemd/system/neo-net-boot-rollback.service; systemctl daemon-reload; rm -rf /var/lib/neo-net /run/neo-net /usr/local/lib/neo /usr/local/sbin/neo-net-confirm`,
 		]);
 		if (originalInterfaces) {
 			writeRemote(INTERFACES, originalInterfaces);
@@ -241,6 +241,58 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		}
 	});
 
+	it("moves a plain inet6 auto stanza to br0 with the IPv4 one, in either order", () => {
+		// Debian 13's own installer writes this file on a LAN with IPv6 (the card is called enp1s0 there).
+		for (const name of [
+			"debian13-inet6",
+			"inet6-first",
+			"inet6-first-gaps",
+			"inet4-first-gaps",
+		]) {
+			const r = render(
+				"render-ifupdown.sh",
+				fixture(`${name}.interfaces`),
+				"enp1s0",
+				MAC,
+			);
+			expect(r.status, r.err).toBe(0);
+			expect(r.out, name).toBe(fixture(`${name}.expected`));
+		}
+		// The two stanzas swapped: the same pieces, and br0's IPv6 stanza still comes after the IPv4 one (that one makes br0).
+		const v4 = "auto enp1s0\niface enp1s0 inet dhcp\n";
+		const v6 = "iface enp1s0 inet6 auto\n";
+		const swapped = render("render-ifupdown.sh", v6 + v4, "enp1s0", MAC);
+		expect(swapped.status, swapped.err).toBe(0);
+		expect(swapped.out).not.toMatch(/enp1s0 inet6/);
+		expect(swapped.out.indexOf("iface br0 inet6 auto")).toBeGreaterThan(
+			swapped.out.indexOf("iface br0 inet dhcp"),
+		);
+		const normal = render("render-ifupdown.sh", v4 + v6, "enp1s0", MAC);
+		expect(normal.status, normal.err).toBe(0);
+		expect(normal.out).toContain("iface br0 inet6 auto\n");
+		for (const out of [swapped.out, normal.out]) {
+			expect(out).toContain("\tbridge_ports enp1s0\n");
+			expect(out).not.toMatch(/^(auto|allow-hotplug) enp1s0/m);
+		}
+		// A card with an IPv4 stanza only keeps the old output: no IPv6 lines at all.
+		const plain = render(
+			"render-ifupdown.sh",
+			fixture("dhcp.interfaces"),
+			NIC,
+			MAC,
+		);
+		expect(plain.out).not.toContain("inet6");
+		// inet6 manual (no options) moves as it is.
+		const manual = render(
+			"render-ifupdown.sh",
+			`${v4}iface enp1s0 inet6 manual\n`,
+			"enp1s0",
+			MAC,
+		);
+		expect(manual.status, manual.err).toBe(0);
+		expect(manual.out).toContain("iface br0 inet6 manual\n");
+	});
+
 	it("renders the NetworkManager commands", () => {
 		const r = render("render-nm.sh", "", NIC, MAC, "auto");
 		expect(r.status, r.err).toBe(0);
@@ -270,7 +322,34 @@ describe.skipIf(skipRealHost)("network stage", () => {
 			/post-up/,
 		);
 		refuse("iface neo-test0 inet manual\n", /manual/);
-		refuse("iface neo-test0 inet dhcp\niface neo-test0 inet6 auto\n", /inet6/);
+		const v4 = "iface neo-test0 inet dhcp\n";
+		// What it does not move: a DHCPv6 client, a fixed IPv6 address, options it does not know, a stanza twice.
+		refuse(`${v4}iface neo-test0 inet6 dhcp\n`, /inet6 dhcp/);
+		refuse(
+			`${v4}iface neo-test0 inet6 static\n\taddress 2001:db8::10/64\n`,
+			/inet6 static/,
+		);
+		refuse(`${v4}iface neo-test0 inet6 6to4\n`, /6to4/);
+		refuse(`${v4}iface neo-test0 inet6 auto\n\tdhcp 1\n`, /option "dhcp"/);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\n\trequest_prefix 1\n`,
+			/request_prefix/,
+		);
+		refuse(`${v4}iface neo-test0 inet6 auto\n\tpost-up touch /x\n`, /post-up/);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\n\tprivext 5\n`,
+			/privext.*0, 1 or 2/,
+		);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\n\taccept_ra\n`,
+			/accept_ra.*0, 1 or 2/,
+		);
+		refuse(`${v4}iface neo-test0 inet6 manual\n\taccept_ra 0\n`, /manual/);
+		refuse(
+			`${v4}iface neo-test0 inet6 auto\niface neo-test0 inet6 auto\n`,
+			/more than one inet6/,
+		);
+		refuse("iface neo-test0 inet6 auto\n", /no "iface neo-test0/);
 		refuse("auto lo\niface lo inet loopback\n", /no "iface neo-test0/);
 		for (const bad of ["a b", "-x; rm", "x".repeat(16), "../x", ""]) {
 			expect(render("render-ifupdown.sh", "", bad, MAC).status, bad).toBe(2);
@@ -461,10 +540,279 @@ describe.skipIf(skipRealHost)("network stage", () => {
 		40 * 60_000,
 	);
 
+	/**
+	 * What Debian's installer writes on a LAN with IPv6: the card also has `iface NIC inet6 auto`. The card is taken down and up
+	 * again with both stanzas, so that it has its IPv4 address and an IPv6 link-local address, as such a host has.
+	 */
+	const withInet6 = () => {
+		const plain = sh(`cat ${INTERFACES}`);
+		sh(`ifdown ${NIC}`);
+		// A host that has just booted: the cases before this one simulate a reboot without one, and leave the card with the mode
+		// that bridge-utils set (the boot-time rollback does not touch the card: a real boot has reset it).
+		sh(`ip link set dev ${NIC} down; ip link set dev ${NIC} addrgenmode eui64`);
+		writeRemote(
+			INTERFACES,
+			`${plain}\n# This is an autoconfigured IPv6 interface\niface ${NIC} inet6 auto\n`,
+		);
+		sh(`ifup ${NIC}`);
+		return plain;
+	};
+	const v6addrs = (nic: string, scope = "") =>
+		run([
+			"ip",
+			"-6",
+			"-o",
+			"addr",
+			"show",
+			"dev",
+			nic,
+			...(scope ? ["scope", scope] : []),
+		]).out.trim();
+	const sysctlOf = (path: string) =>
+		sh(`cat /proc/sys/net/ipv6/conf/${path}`).trim();
+	const addrgenmodeOf = (nic: string) =>
+		sh(`ip -d -o link show ${nic} | grep -o 'addrgenmode [a-z_0-9]*'`)
+			.trim()
+			.replace("addrgenmode ", "");
+
+	it(
+		"a card with an IPv4 and an IPv6 stanza moves both to br0, takes no address itself, and an unconfirmed change brings the file back byte for byte",
+		async () => {
+			const plain = withInet6();
+			const before = sh(`cat ${INTERFACES}`);
+			let job: ReturnType<typeof installNetBackground> | undefined;
+			let passed = false;
+			try {
+				expect(v6addrs(NIC, "link")).not.toBe("");
+				expect(addrgenmodeOf(NIC)).toBe("eui64");
+				job = installNetBackground("--nic", NIC, "--confirm-seconds", "60");
+				await bridgeIsUp(job);
+				const now = sh(`cat ${INTERFACES}`);
+				expect(now).toContain("iface br0 inet6 auto\n");
+				expect(now).toContain(`iface ${NIC} inet manual\n`);
+				expect(now).not.toMatch(new RegExp(`^iface ${NIC} inet6`, "m"));
+				// The card is a port of br0 and has no address at all, neither IPv4 nor IPv6; br0 has both kinds.
+				expect(sh(`readlink /sys/class/net/${NIC}/master`).trim()).toMatch(
+					/br0$/,
+				);
+				expect(run(["ip", "-o", "addr", "show", "dev", NIC]).out.trim()).toBe(
+					"",
+				);
+				expect(addrgenmodeOf(NIC)).toBe("none");
+				expect(addrOf("br0")).toContain("192.0.2.10/24");
+				expect(v6addrs("br0", "link")).toContain("fe80::");
+				// ifupdown's inet6 auto on br0: it accepts router advertisements (also with forwarding on) and autoconfigures.
+				expect(sysctlOf("br0/accept_ra")).toBe("2");
+				expect(sysctlOf("br0/autoconf")).toBe("1");
+				// This LAN has no IPv6 router: `ifup br0` (its own unit) must still have ended quickly, not after a wait for an
+				// address that never comes.
+				const ifupUs = (property: string) =>
+					Number(
+						sh(
+							`systemctl show neo-net-ifup.service -p ${property} --value`,
+						).trim(),
+					);
+				const ifupSeconds =
+					(ifupUs("ExecMainExitTimestampMonotonic") -
+						ifupUs("ExecMainStartTimestampMonotonic")) /
+					1e6;
+				expect(ifupSeconds).toBeGreaterThanOrEqual(0);
+				expect(ifupSeconds).toBeLessThan(20);
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.err).toMatch(/rolled back/);
+				// Back byte for byte, and in the backup too.
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				const backup = sh("ls /var/lib/neo-net")
+					.trim()
+					.split("\n")
+					.filter((n) => n.startsWith("backup-"))
+					.pop();
+				expect(sh(`cat /var/lib/neo-net/${backup}/interfaces`)).toBe(before);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				expect(exists("/var/lib/neo-net/pending")).toBe(false);
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				// The card has its IPv6 again (a link-local address at least), and no leftover of the bridge.
+				expect(addrgenmodeOf(NIC)).toBe("eui64");
+				expect(v6addrs(NIC, "link")).not.toBe("");
+				passed = true;
+			} finally {
+				if (!passed && job) await settleIfupdown(job, before);
+				sh(`ifdown ${NIC} || true`);
+				writeRemote(INTERFACES, plain);
+				sh(`ifup ${NIC}`);
+			}
+		},
+		40 * 60_000,
+	);
+
+	/** What rollback.sh needs when it is run by hand: a backup folder with its meta and interfaces, and the pending marker. */
+	const rollbackNow = (meta: string, interfaces: string) => {
+		const dir = "/var/lib/neo-net/backup-by-hand";
+		sh(`install -d -m 0700 /var/lib/neo-net ${dir}`);
+		writeRemote(`${dir}/meta`, meta);
+		writeRemote(`${dir}/interfaces`, interfaces);
+		writeRemote("/var/lib/neo-net/pending", `${dir}\n9999999999\n`);
+		const r = run(["bash", `${SCRIPTS}/net/rollback.sh`, dir]);
+		sh(`rm -rf ${dir} /var/lib/neo-net/pending`);
+		return r;
+	};
+	const linkFlags = (nic: string) =>
+		(/<([^>]*)>/.exec(sh(`ip -o link show ${nic}`))?.[1] ?? "").split(",");
+
+	it(
+		"a rollback never leaves the card down: not when apply.sh failed before `ifdown NIC` (ifupdown still lists the card), and not when the mode differs while the state is stale",
+		() => {
+			const plain = withInet6();
+			const current = sh(`cat ${INTERFACES}`);
+			const meta = (mode: string) =>
+				`HAD_IPV4=yes\nSTACK=ifupdown\nNIC=${NIC}\nNIC_ADDRGENMODE=${mode}\nPROFILE=\nPROFILE_UUID=\nPROFILE_AUTOCONNECT=yes\n`;
+			try {
+				// apply.sh died at or before `ifdown NIC`: the card is as it was (up, listed as configured, mode eui64), and `ifup`
+				// of a listed card does nothing, so a card that the rollback took down would have stayed down.
+				const first = rollbackNow(meta("eui64"), current);
+				expect(first.status, first.err).toBe(0);
+				expect(linkFlags(NIC)).toContain("UP");
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				expect(v6addrs(NIC, "link")).not.toBe("");
+				// The mode is another one than the saved one while ifupdown's state still lists the card: the state is cleared, the
+				// mode goes back, the card comes up with both families.
+				sh(`ip link set dev ${NIC} addrgenmode none`);
+				const second = rollbackNow(meta("eui64"), current);
+				expect(second.status, second.err).toBe(0);
+				expect(linkFlags(NIC)).toContain("UP");
+				expect(addrOf(NIC)).toContain("192.0.2.10/24");
+				expect(addrgenmodeOf(NIC)).toBe("eui64");
+				expect(v6addrs(NIC, "link")).not.toBe("");
+			} finally {
+				sh(`ifdown --force ${NIC} || true`);
+				writeRemote(INTERFACES, plain);
+				sh(`ifup ${NIC}`);
+			}
+		},
+		10 * 60_000,
+	);
+
+	it(
+		"a file of /etc/network/interfaces.d that names the card is refused before any change",
+		() => {
+			const extra = "/etc/network/interfaces.d/neo-test-extra";
+			const before = sh(`cat ${INTERFACES}`);
+			writeRemote(
+				extra,
+				`iface ${NIC} inet6 static\n\taddress 2001:db8::10/64\n`,
+			);
+			try {
+				const r = installNet("--nic", NIC, "--confirm-seconds", "20");
+				expect(r.status, r.out).not.toBe(0);
+				expect(r.err).toContain(`${extra} configures ${NIC} too`);
+				expect(r.err).toContain("unsupported network setup for");
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+			} finally {
+				sh(`rm -f ${extra}`);
+			}
+		},
+		30 * 60_000,
+	);
+
+	// Debian's own file: `inet dhcp` and `inet6 auto`, on dhcpcd (Debian 13's DHCP client; ifupdown starts it without -4, so it
+	// also handles IPv6 on the card, and the kernel autoconfigures next to it). The "LAN" is a veth pair: the card, and a peer
+	// with dnsmasq that leases IPv4 and sends router advertisements.
+	it(
+		"a card with inet dhcp and inet6 auto on dhcpcd: br0 has the lease and the router's addresses, the card has nothing, and the rollback gives the card both back",
+		async () => {
+			const dh = "neo-dh0";
+			const peer = "neo-dh1";
+			const pidFile = "/var/tmp/neo-dh-dnsmasq.pid";
+			sh(
+				"DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends dhcpcd-base dnsmasq-base",
+			);
+			// dhcpcd would write the DNS settings of the lease into the container's resolv.conf.
+			const resolv = sh("cat /etc/resolv.conf");
+			const dhcpcdConf = sh("cat /etc/dhcpcd.conf");
+			const plain = sh(`cat ${INTERFACES}`);
+			let job: ReturnType<typeof installNetBackground> | undefined;
+			let before = plain;
+			let passed = false;
+			try {
+				writeRemote("/etc/dhcpcd.conf", `${dhcpcdConf}\nnohook resolv.conf\n`);
+				sh(
+					`ip link add ${dh} type veth peer name ${peer} && ip link set ${peer} up && ip addr add 198.51.100.1/24 dev ${peer} && ip addr add 2001:db8:1::1/64 dev ${peer}`,
+				);
+				sh(
+					`dnsmasq --conf-file=/dev/null --interface=${peer} --bind-interfaces --except-interface=lo --port=0 --dhcp-range=198.51.100.50,198.51.100.60,12h --dhcp-option=3 --dhcp-option=6 --dhcp-range=::,constructor:${peer},ra-only --enable-ra --pid-file=${pidFile} --dhcp-leasefile=/var/tmp/neo-dh-leases`,
+				);
+				writeRemote(
+					INTERFACES,
+					`${plain}\nallow-hotplug ${dh}\niface ${dh} inet dhcp\n# This is an autoconfigured IPv6 interface\niface ${dh} inet6 auto\n`,
+				);
+				before = sh(`cat ${INTERFACES}`);
+				sh(`ifup ${dh}`);
+				await until(
+					"the card's lease and router address",
+					() =>
+						addrOf(dh).includes("198.51.100.") &&
+						v6addrs(dh, "global").includes("2001:db8:1:"),
+					90_000,
+				);
+				const modeBefore = addrgenmodeOf(dh);
+				job = installNetBackground("--nic", dh, "--confirm-seconds", "60");
+				await bridgeIsUp(job);
+				// br0 has the lease (dhcpcd serves br0, in a unit that outlives the apply unit) and, once the router answered br0's
+				// solicitation, its addresses; the card has no address and no route of its own.
+				expect(addrOf("br0")).toMatch(/198\.51\.100\.\d+\/24/);
+				expect(
+					run(["bash", `${SCRIPTS}/net/br0-dhcp.sh`, "client-persistent"])
+						.status,
+				).toBe(0);
+				await until(
+					"a global IPv6 address on br0",
+					() => v6addrs("br0", "global").includes("2001:db8:1:"),
+					90_000,
+				);
+				expect(run(["ip", "-o", "addr", "show", "dev", dh]).out.trim()).toBe(
+					"",
+				);
+				expect(sh("ip -4 route show")).not.toContain(`dev ${dh}`);
+				expect(sh("ip -6 route show")).not.toContain(`dev ${dh}`);
+				const r = await job.done;
+				expect(r.status, r.out + r.err).not.toBe(0);
+				expect(r.err).toMatch(/rolled back/);
+				expect(sh(`cat ${INTERFACES}`)).toBe(before);
+				expect(exists("/sys/class/net/br0")).toBe(false);
+				// dhcpcd sets addrgenmode none itself (it makes its own link-local address): the card has the mode it had before.
+				expect(addrgenmodeOf(dh)).toBe(modeBefore);
+				// dhcpcd on the card again: the lease and the router's address.
+				await until(
+					"the card's addresses after the rollback",
+					() =>
+						addrOf(dh).includes("198.51.100.") &&
+						v6addrs(dh, "global").includes("2001:db8:1:"),
+					90_000,
+				);
+				passed = true;
+			} finally {
+				if (!passed && job) await settleIfupdown(job, before);
+				sh(`ifdown ${dh} || true`);
+				writeRemote(INTERFACES, plain);
+				sh(
+					`kill "$(cat ${pidFile})" || true; pkill dhcpcd || true; ip link del ${dh} || true; rm -f ${pidFile} /var/tmp/neo-dh-leases`,
+				);
+				writeRemote("/etc/dhcpcd.conf", dhcpcdConf);
+				writeRemote("/etc/resolv.conf", resolv);
+			}
+		},
+		40 * 60_000,
+	);
+
 	it(
 		"a re-run while a change waits for confirmation does not finish; a confirmed change keeps br0",
 		async () => {
 			const mac = sh(`cat /sys/class/net/${NIC}/address`).trim();
+			// The card has its IPv6 stanza here too: what verify.sh and the installer's own checks see is the bridge that
+			// Debian's default file leads to.
+			withInet6();
 			const before = sh(`cat ${INTERFACES}`);
 			// The window must outlast the full verify.sh below (about a minute and a half on a 4-core runner, 90 s here
 			// was over before the confirmation and the change was rolled back); the test confirms, so it never runs out.
@@ -510,6 +858,13 @@ describe.skipIf(skipRealHost)("network stage", () => {
 					"NEO_BRIDGE=br0",
 				);
 				expect(r.out).toMatch(/PASS {2}br0 has the MAC of its single port/);
+				// The card had an inet6 stanza: br0 has the IPv6 side, the card (a port) has no address of its own.
+				expect(sh(`cat ${INTERFACES}`)).toContain("iface br0 inet6 auto\n");
+				expect(run(["ip", "-o", "addr", "show", "dev", NIC]).out.trim()).toBe(
+					"",
+				);
+				expect(v6addrs("br0", "link")).toContain("fe80::");
+				expect(addrgenmodeOf(NIC)).toBe("none");
 				passed = true;
 			} finally {
 				if (!passed) await settleIfupdown(job, before);

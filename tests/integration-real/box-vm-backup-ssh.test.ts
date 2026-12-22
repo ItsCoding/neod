@@ -318,7 +318,7 @@ describe.skipIf(skipRealHost)(
 			expect(scratchOnBox()).toEqual([]);
 			expect((await driver.get(name))?.state).toBe("running");
 
-			// restored as a new machine on box 2 (the box's own helper stages, commits and settles the firmware)
+			// restored as a new machine on box 2 (the box's own helper stages and commits the firmware; a new machine has no old state to keep)
 			const restored = `${name}-r`;
 			const made = await restoreNew(started.backupId, restored);
 			expect(made.state, made.message).toBe("succeeded");

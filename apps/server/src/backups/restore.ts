@@ -223,19 +223,9 @@ export async function startRestore(
 		const unwatch = jobs.watch(job.id, (view) => {
 			if (!isFinal(view.state)) return;
 			queueMicrotask(() => unwatch());
-			const left = (view.result as { leftDisks?: unknown } | null)?.leftDisks;
-			if (view.state !== "succeeded" || !Array.isArray(left)) return;
+			// once per job (the sweep asks the same question later and gets the same answer)
 			void engine
-				.recordOldDisks(
-					box,
-					{ name, uuid },
-					left.filter(
-						(d): d is { pool: string; volume: string; why: string } =>
-							typeof d?.pool === "string" &&
-							typeof d?.volume === "string" &&
-							typeof d?.why === "string",
-					),
-				)
+				.recordLeftDisks(view)
 				.catch((error) =>
 					engine.deps.onError?.("old disks could not be remembered", error),
 				);

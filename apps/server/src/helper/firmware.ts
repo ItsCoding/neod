@@ -456,8 +456,11 @@ export function createFirmwareModule(
 			throw new NeoError("INVALID", "The UEFI and TPM state is too large");
 		if (nvramBytes === null && tpmFiles.length === 0)
 			throw new NeoError("INVALID", "Nothing to stage");
-		// Whatever an earlier, abandoned stage left goes first, so commit never mixes two backups.
-		await revert(args, false);
+		// The kept state of an earlier restore (`.neo-prev`, `.neo-none`) is never replayed here: the machine has run on since, and a
+		// revert would put a month-old TPM state back. It is that restore's to settle or revert; this stage waits for it.
+		await assertNoKept(args);
+		// Only this stage's own leftovers go first (`.neo-new` of an abandoned stage), so commit never mixes two backups.
+		await discardStaged(args);
 
 		try {
 			const owner = tpmFiles.length > 0 ? await swtpmOwner() : undefined;
@@ -491,10 +494,72 @@ export function createFirmwareModule(
 				},
 			);
 		} catch (error) {
-			// A stage that fails half way leaves nothing behind (the caller only reverts a stage that returned).
-			await revert(args, false).catch(() => {});
+			// A stage that fails half way leaves nothing behind (the caller only discards a stage that returned).
+			await discardStaged(args).catch(() => {});
 			throw error;
 		}
+	}
+
+	/** Refuses while kept copies of a restore that is not settled are there (the machine's own files only). */
+	async function assertNoKept(args: {
+		name: string;
+		uuid: string;
+	}): Promise<void> {
+		const kept = (entry: string): string | null =>
+			entry.endsWith(PREV_SUFFIX)
+				? entry.slice(0, -PREV_SUFFIX.length)
+				: entry.endsWith(NONE_SUFFIX)
+					? entry.slice(0, -NONE_SUFFIX.length)
+					: null;
+		const found = await withDirs(
+			args.uuid,
+			{ nvram: false, tpm: false },
+			undefined,
+			async ({ nvram, tpm }) => {
+				if (nvram)
+					for (const entry of await readdir(nvram.path))
+						if (kept(entry) === nvramName(args.name)) return true;
+				if (tpm)
+					for (const entry of await readdir(tpm.path)) {
+						const base = kept(entry);
+						if (base !== null && FirmwareFileName.safeParse(base).success)
+							return true;
+					}
+				return false;
+			},
+		);
+		if (found)
+			throw new NeoError(
+				"CONFLICT",
+				`An earlier restore of ${args.name} has not finished with its UEFI and TPM state yet; it is cleared by neo's next check (within an hour), then try again`,
+			);
+	}
+
+	/** Deletes the staged files (`.neo-new`) of this machine and nothing else. */
+	async function discardStaged(args: {
+		name: string;
+		uuid: string;
+	}): Promise<void> {
+		await withDirs(
+			args.uuid,
+			{ nvram: false, tpm: false },
+			undefined,
+			async ({ nvram, tpm }) => {
+				const gone = (dir: Dir, entry: string) =>
+					unlink(dir.at(entry)).catch((error) => {
+						if (code(error) !== "ENOENT") throw error;
+					});
+				if (nvram) await gone(nvram, `${nvramName(args.name)}${NEW_SUFFIX}`);
+				if (tpm)
+					for (const entry of await readdir(tpm.path))
+						if (
+							entry.endsWith(NEW_SUFFIX) &&
+							FirmwareFileName.safeParse(entry.slice(0, -NEW_SUFFIX.length))
+								.success
+						)
+							await gone(tpm, entry);
+			},
+		);
 	}
 
 	async function commit(args: {
@@ -679,7 +744,10 @@ export function createFirmwareModule(
 				if (args.step === "stage") await stage(args);
 				else if (args.step === "commit") await commit(args);
 				else if (args.step === "settle") await settle(args);
-				else await revert(args);
+				else if (args.step === "discard") {
+					await assertStopped(args.name, args.uuid);
+					await discardStaged(args);
+				} else await revert(args);
 				return { ok: true as const };
 			},
 		},

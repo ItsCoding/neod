@@ -209,8 +209,16 @@ export type FirmwareReadResult = z.infer<typeof FirmwareReadResult>;
 /**
  * `commit` with `keep` leaves the files it replaces beside the new ones (`.neo-prev`, and an empty `.neo-none` for a file that was
  * not there) until `settle`; a `revert` after such a commit puts the old state back. `settle` ends it: the kept copies are deleted.
+ * `stage` refuses while such kept copies of an earlier restore are still there (it never replays them). `discard` removes the staged
+ * files (`.neo-new`) and nothing else: the undo of a restore that has not committed.
  */
-export const FirmwareStep = z.enum(["stage", "commit", "revert", "settle"]);
+export const FirmwareStep = z.enum([
+	"stage",
+	"commit",
+	"revert",
+	"settle",
+	"discard",
+]);
 export type FirmwareStep = z.infer<typeof FirmwareStep>;
 export const FirmwareWriteArgs = z.strictObject({
 	name: DomainName,

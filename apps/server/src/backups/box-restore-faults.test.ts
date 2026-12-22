@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { qcow2Header } from "@neo/host";
 import { NeoError, type RestoreInput } from "@neo/shared";
@@ -226,12 +227,13 @@ describe("the old disks of a restore are found again by the facts in the job sto
 	test("a restore whose end nobody watched (a restart in between) is picked up from its result", async () => {
 		const { id } = await b.backup();
 		const old = await holdTheOldDisk();
-		const { view } = await overwrite(id);
+		const { started, view } = await overwrite(id);
 		expect(view.state, view.message).toBe("succeeded");
 		await new Promise((r) => setTimeout(r, 100));
 		expect(b.rig.backups.oldDisks()).toHaveLength(1);
-		// the process restarted: what was remembered in memory is gone, the job's result is not
+		// the process was down when the job ended: neither the list nor the job's mark was written, the job's result is there
 		writeOldDisks(b.rig.db, [], 0);
+		rmSync(join(b.rig.jobs.dirOf(started.jobId), "old-disks.recorded"));
 		expect(b.rig.backups.oldDisks()).toEqual([]);
 		await b.rig.backups.recoverOldDisks();
 		expect(b.rig.backups.oldDisks()).toMatchObject([

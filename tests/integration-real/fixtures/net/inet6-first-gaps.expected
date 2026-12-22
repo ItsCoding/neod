@@ -1,0 +1,24 @@
+auto lo
+iface lo inet loopback
+
+
+iface enp1s0 inet manual
+
+auto br0
+iface br0 inet static
+	bridge_ports enp1s0
+	bridge_stp off
+	bridge_fd 0
+	hwaddress ether 52:54:00:aa:bb:cc
+	address 192.168.1.5/24
+	# the default route
+	gateway 192.168.1.1
+	# and the resolver
+	dns-nameservers 192.168.1.1
+iface br0 inet6 auto
+	privext 2
+	# a comment inside the IPv6 stanza
+	accept_ra 1
+
+auto other0
+iface other0 inet dhcp
