@@ -34,7 +34,7 @@ import {
 	imageProjectHref,
 } from "@/features/docker/format";
 import { FromDockerfileDialog } from "@/features/docker/images/FromDockerfileDialog";
-import { PruneDialog } from "@/features/docker/lists/PruneDialog";
+import { PruneDialog, prunableRows } from "@/features/docker/lists/PruneDialog";
 import { PullDialog } from "@/features/docker/lists/PullDialog";
 import { RegistriesCard } from "@/features/docker/lists/RegistriesCard";
 import { UsedBy } from "@/features/docker/lists/StackChip";
@@ -141,6 +141,8 @@ export function ImagesPage() {
 		boxOf(i) !== "local" && i.containers > 0 && usedBy(i).length === 0
 			? `${i.containers} container${i.containers === 1 ? "" : "s"}`
 			: undefined;
+	/** The rows of the image of a row, one for each of its names. */
+	const namesOf = (i: ImageInfo) => all.filter((o) => keyOf(o) === keyOf(i));
 	const q = query.trim().toLowerCase();
 	const rows = all.filter(
 		(i) =>
@@ -155,7 +157,7 @@ export function ImagesPage() {
 	);
 	const prunable = all.filter((i) => inFilter(i) && !away(i));
 	// a prune leaves a box that is away alone: nothing of it can be reclaimed now
-	const reclaimable = unused.filter((i) => !away(i));
+	const reclaimable = prunableRows(all).filter((i) => !away(i));
 	const notCounted = [
 		...new Set(unused.filter(away).map((i) => boxName(i, boxes))),
 	].join(", ");
@@ -217,6 +219,14 @@ export function ImagesPage() {
 				sub: `${formatSize(i.sizeBytes)} freed`,
 			}),
 	});
+	/** Why the image cannot be removed: a container was made from one of its names. */
+	const inUseBy = (i: ImageInfo): string | undefined => {
+		const apps = [...new Set(namesOf(i).flatMap(usedBy))].sort();
+		return apps.length ? apps.join(", ") : namesOf(i).map(heldBy).find(Boolean);
+	};
+	// `usedBy` too: another box's containers may say it before its image list does
+	const inUse = (i: ImageInfo) =>
+		namesOf(i).some((o) => o.containers > 0 || usedBy(o).length > 0);
 	const menu = (i: ImageInfo): MenuItem[] => [
 		{
 			label: "Pull again",
@@ -239,14 +249,10 @@ export function ImagesPage() {
 			: []),
 		{ divider: true },
 		{
-			label: usedBy(i).length
-				? `In use by ${usedBy(i).join(", ")}`
-				: heldBy(i)
-					? `In use by ${heldBy(i)}`
-					: "Remove image",
+			label: inUseBy(i) ? `In use by ${inUseBy(i)}` : "Remove image",
 			icon: "trash",
-			danger: usedBy(i).length === 0 && !heldBy(i),
-			disabled: usedBy(i).length > 0 || i.containers > 0,
+			danger: !inUseBy(i),
+			disabled: inUse(i),
 			onSelect: () => setRemoving(i),
 		},
 	];
@@ -409,7 +415,7 @@ export function ImagesPage() {
 						<Button
 							size="sm"
 							icon="trash"
-							disabled={!prunable.some(unusedOf)}
+							disabled={prunableRows(prunable).length === 0}
 							onClick={() => setPruning(prunable)}
 						>
 							Prune unused

@@ -31,6 +31,15 @@ const rowKey = (i: ImageInfo) => `${keyOf(i)} ${i.repo}:${i.tag}`;
 const isUnused = (i: ImageInfo) => i.usedBy.length === 0 && i.containers === 0;
 
 /**
+ * The rows a prune can take. An image that one of its names shows in use stays whole (Docker removes none of its names),
+ * so the dialog never offers it: what it offers is all unused, and any use it sees later is a change.
+ */
+export function prunableRows(images: ImageInfo[]): ImageInfo[] {
+	const used = new Set(images.filter((i) => !isUnused(i)).map(keyOf));
+	return images.filter((i) => !used.has(keyOf(i)));
+}
+
+/**
  * Prune: images nobody references (`dangling`: no name at all) or every image no container uses. It removes of those the
  * dialog was opened with, or fewer, never another one.
  */
@@ -59,7 +68,7 @@ export function PruneDialog({
 	} | null>(null);
 	/** Boxes a run has pruned before it failed on a later one: the dialog is done with them. */
 	const [done, setDone] = useState<string[]>([]);
-	const unused = opened.filter((i) => isUnused(i) && !done.includes(boxOf(i)));
+	const unused = prunableRows(opened).filter((i) => !done.includes(boxOf(i)));
 	const scoped = all ? unused : unused.filter((i) => !i.repo);
 
 	const listed = new Map(images.map((i) => [rowKey(i), i]));

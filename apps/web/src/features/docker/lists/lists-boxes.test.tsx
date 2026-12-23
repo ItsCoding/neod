@@ -1438,3 +1438,125 @@ describe("the volume prune's sentence about what is unused", () => {
 		);
 	});
 });
+
+const PG = `sha256:${hex("1")}`;
+const OLD = `sha256:${hex("2")}`;
+/** One image with two names; the container was made from the first. */
+const twoNames = (o: Partial<ImageInfo> = {}) => [
+	image({ id: PG, repo: "postgres", tag: "16", containers: 1, ...o }),
+	image({ id: PG, repo: "postgres", tag: "latest", ...o }),
+];
+const lonely = image({ id: OLD, repo: "lonely", tag: "1" });
+const HERE = { where: "this server", at: {} };
+const THERE = { where: "box-2", at: FAR };
+const WHERE = [HERE, THERE];
+
+const openImages = async () => {
+	const queryClient = renderPage(<ImagesPage />);
+	await screen.findByRole("group", { name: "Filter by box" });
+	await screen.findByRole("table");
+	const change = async (list: ImageInfo[]) => {
+		mocks.images.mockResolvedValue(list);
+		await act(() => queryClient.refetchQueries());
+	};
+	return { queryClient, change };
+};
+const pruneDialog = async () => {
+	await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+	return screen.findByRole("dialog");
+};
+const prunes = () => mocks.imagePrune.mock.calls.map((c) => c[0]);
+
+describe("an image with several names in the prune", () => {
+	it.each(WHERE)(
+		"is not offered while one of them is in use, and does not hold up the rest: $where",
+		async ({ at }) => {
+			mocks.images.mockResolvedValue([lonely, ...twoNames(at)]);
+			await openImages();
+			const dialog = await pruneDialog();
+			expect(dialog.textContent).not.toContain("postgres");
+			expect(dialog.textContent).not.toContain("Nothing is pruned");
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Prune 1 image" }),
+			);
+			await within(dialog).findByText(/freed/);
+			expect(prunes()).toEqual([{ all: true, only: [OLD] }]);
+		},
+	);
+
+	it.each(WHERE)(
+		"is not offered when the used name was another image's before: $where",
+		async ({ at }) => {
+			// `app:latest` moved to a new image; the container still runs the old one, which lost the name
+			mocks.images.mockResolvedValue([
+				image({ id: PG, repo: "app", tag: "latest", containers: 1, ...at }),
+				image({ id: PG, repo: "app", tag: "v2", ...at }),
+				image({ id: OLD, repo: null, tag: null, ...at }),
+			]);
+			await openImages();
+			const dialog = await pruneDialog();
+			expect(dialog.textContent).not.toContain("app:v2");
+			expect(dialog.textContent).not.toContain("Nothing is pruned");
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Prune 1 image" }),
+			);
+			await within(dialog).findByText(/freed/);
+			expect(prunes()).toEqual([
+				{ all: true, only: [OLD], ...("box" in at ? { box: at.box } : {}) },
+			]);
+		},
+	);
+
+	const unusedPair = (at: Partial<ImageInfo>) =>
+		twoNames(at).map((i) => ({ ...i, containers: 0 }));
+
+	it("is left alone on this server when one name comes into use", async () => {
+		mocks.images.mockResolvedValue([lonely, ...unusedPair({})]);
+		const { change } = await openImages();
+		const dialog = await pruneDialog();
+		await change([lonely, ...twoNames()]);
+		await within(dialog).findByText("postgres:latest (in use)");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 1 image" }),
+		);
+		await within(dialog).findByText(/freed/);
+		expect(prunes()).toEqual([{ all: true, only: [OLD] }]);
+	});
+
+	it("stops the prune of box-2 when one name comes into use there", async () => {
+		mocks.images.mockResolvedValue([lonely, ...unusedPair(FAR)]);
+		const { change } = await openImages();
+		const dialog = await pruneDialog();
+		await change([lonely, ...twoNames(FAR)]);
+		await waitFor(() =>
+			expect(dialog.textContent).toContain(
+				"postgres:16 on box-2 changed since this was opened. Nothing is pruned.",
+			),
+		);
+		expect(prunes()).toEqual([]);
+	});
+
+	it("leaves 'Prune unused' off, and claims no space, when that is all there is", async () => {
+		mocks.images.mockResolvedValue(twoNames(FAR));
+		await openImages();
+		expect(isOff(screen.getByRole("button", { name: "Prune unused" }))).toBe(
+			true,
+		);
+		expect(screen.getByText(`${formatSize(0)} reclaimable`)).toBeTruthy();
+	});
+
+	it.each([
+		{ ...HERE, entry: "Remove image" },
+		{ ...THERE, entry: "In use by 1 container" },
+	])("cannot be removed by its other name: $where", async ({ at, entry }) => {
+		mocks.images.mockResolvedValue(twoNames(at));
+		await openImages();
+		const row = screen.getByText(":latest").closest("tr") as HTMLElement;
+		await openMenu(row);
+		expect(
+			screen
+				.getByRole("menuitem", { name: entry })
+				.hasAttribute("data-disabled"),
+		).toBe(true);
+	});
+});
