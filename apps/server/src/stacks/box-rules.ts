@@ -12,11 +12,7 @@ import { isInside } from "./layout.js";
 // One pure function for both sides: this server runs it in plan, the box again in apply on the model it is about to run.
 
 export type BoxRefusalCode =
-	| "build"
-	| "outside"
-	| "env-file"
-	| "volume"
-	| "profile";
+	"build" | "outside" | "env-file" | "volume" | "profile";
 
 /** `seccomp:<file>`: a profile of its own, not `unconfined`, `builtin` or written out. */
 export const SECCOMP_FILE = /^seccomp[:=](?!unconfined$|builtin$|\{)(.+)$/i;

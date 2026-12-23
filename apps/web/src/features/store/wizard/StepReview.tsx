@@ -90,10 +90,17 @@ export function StepReview({
 					locations: context.locations,
 				}),
 				acknowledge: must,
+				// the version the ticks were given for
+				...(check?.version ? { version: check.version } : {}),
 			}),
 		onSuccess: (result) => onInstalled({ ...result, url }),
 		onError: () => {
 			sent.current = false;
+			// an app that changed in the store is looked at anew, and ticked anew
+			void preview.refetch().then(({ data }) => {
+				if (data?.version !== check?.version)
+					update((s) => ({ ...s, acknowledged: [] }));
+			});
 		},
 	});
 

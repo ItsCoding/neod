@@ -9,7 +9,7 @@ import {
 	boxInput,
 } from "./box-test-support.js";
 import { leaks, PLANTED } from "./secrets-test-support.js";
-import { opId, waitFor } from "./test-support.js";
+import { opId, shownBy, waitFor } from "./test-support.js";
 
 // A stack on another box, from `create` to a settled deploy, and what is refused for it.
 
@@ -29,7 +29,12 @@ const rowOf = (name = "web") => {
 	return row;
 };
 const deploy = async (name = "web", acknowledge: never[] = []) => {
-	const started = await service().deploy({ name, opId: opId(), acknowledge });
+	const started = await service().deploy({
+		name,
+		opId: opId(),
+		acknowledge,
+		shown: await shownBy(service(), name),
+	});
 	await waitFor(
 		() =>
 			service().store.revision(rowOf(name).id, started.rev)?.result !==

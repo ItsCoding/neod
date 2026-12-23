@@ -177,7 +177,11 @@ describe("DeployDialog", () => {
 		await user.click(cta);
 		await waitFor(() =>
 			expect(mocks.deploy).toHaveBeenCalledWith(
-				expect.objectContaining({ acknowledge: ["pid_host"] }),
+				expect.objectContaining({
+					acknowledge: ["pid_host"],
+					// the ticks count for what was shown as new with them
+					shown: ["pid_host|web|"],
+				}),
 			),
 		);
 	});

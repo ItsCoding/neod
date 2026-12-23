@@ -447,7 +447,9 @@ describe("the words of a key", () => {
 describe("a folder that a volume option holds beside a web address", () => {
 	const overlay = (o: string, driver?: string) =>
 		model(
-			{ web: svc({ volumes: [{ type: "volume", source: "v", target: "/v" }] }) },
+			{
+				web: svc({ volumes: [{ type: "volume", source: "v", target: "/v" }] }),
+			},
 			{
 				volumes: {
 					v: {
@@ -457,8 +459,7 @@ describe("a folder that a volume option holds beside a web address", () => {
 				},
 			},
 		);
-	const refused = (m: ComposeModel) =>
-		refusedPaths(m, DIR).map((i) => i.code);
+	const refused = (m: ComposeModel) => refusedPaths(m, DIR).map((i) => i.code);
 
 	test.each([
 		"lowerdir=/srv/stacks/demo/tcp:///etc/neo:/root",
@@ -545,8 +546,10 @@ describe("what a key is made of", () => {
 	});
 
 	test("neod's own words stay when a secret variable holds the same one", () => {
-		const seal = { mac: () => "0".repeat(16), hide: (t: string) =>
-			t.split("true").join("[redacted]") };
+		const seal = {
+			mac: () => "0".repeat(16),
+			hide: (t: string) => t.split("true").join("[redacted]"),
+		};
 		const flags = riskFlags(
 			model({ web: svc({ privileged: true }) }),
 			DIR,

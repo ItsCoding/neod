@@ -669,6 +669,11 @@ export const DeployInput = z.object({
 	name: StackName,
 	opId: OpId,
 	acknowledge: z.array(RiskCode).max(20),
+	/**
+	 * The keys (`ComposeCheck.riskKeys`) the dialog showed as new, with the ticks. A tick counts for those alone:
+	 * whatever else is new waits for the owner.
+	 */
+	shown: z.array(z.string().max(262_144)).max(500).optional(),
 	message: z.string().max(200).optional(),
 });
 export type DeployInput = z.infer<typeof DeployInput>;

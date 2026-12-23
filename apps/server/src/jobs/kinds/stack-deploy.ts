@@ -44,6 +44,8 @@ export const StackDeployParams = z.object({
 	approvalToken: z.string().max(100).optional(),
 	/** Trigger `create` with the wizard's ticks: the flags that were shown with them (`CreateStackInput.review`). */
 	reviewed: z.array(z.string()).max(500).optional(),
+	/** Trigger `manual`: the flags the dialog showed as new (`DeployInput.shown`). */
+	shown: z.array(z.string()).max(500).optional(),
 	/** Judge the flags like a webhook deploy (anything new waits for the owner), whatever the trigger. */
 	gateDetails: z.boolean().optional(),
 	/** `down` first: the LAN access or a subnet changed, and Compose does not change a network in place. */

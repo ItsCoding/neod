@@ -929,9 +929,7 @@ export class StackService {
 		return {
 			...approval,
 			details: approval.details.map(hidden),
-			...(approval.allowed
-				? { allowed: approval.allowed.map(hidden) }
-				: {}),
+			...(approval.allowed ? { allowed: approval.allowed.map(hidden) } : {}),
 		};
 	}
 
@@ -1439,9 +1437,14 @@ export class StackService {
 				? asIssues(boxWrittenRules(directory, input.text))
 				: [];
 			// what a key is made with, and what no sentence of this check may hold
+			// (a new stack's secrets are those it will get: its keys then read as its deploy's)
 			const seal = serverSeal(
 				this.opts.secrets,
-				row ? this.env.secretValues(row) : [],
+				row
+					? this.env.secretValues(row)
+					: (o.env ?? []).flatMap((e) =>
+							e.kind === "secret" ? [e.value] : [],
+						),
 			);
 			const unreadable = (error: unknown): ComposeCheck => {
 				const check = failedCheck(error);
@@ -2027,6 +2030,7 @@ export class StackService {
 				return this.deployer.start(row, {
 					trigger: "manual",
 					acknowledge: input.acknowledge,
+					...(input.shown ? { shown: input.shown } : {}),
 					...(input.message ? { message: input.message } : {}),
 					// G1-2 I-8: a git stack fetches its head in the job, a commit the owner has not seen. Whatever that
 					// commit adds beyond what is deployed waits for the owner's approval of that commit (the token),

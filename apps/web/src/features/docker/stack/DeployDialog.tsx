@@ -124,6 +124,8 @@ export function DeployDialog({
 					name,
 					opId,
 					acknowledge: acknowledged.filter((code) => risks.includes(code)),
+					// what was shown with the ticks: anything new since then waits for approval
+					shown: newKeys,
 					...(message ? { message } : {}),
 				}),
 			);

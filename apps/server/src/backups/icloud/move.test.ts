@@ -125,6 +125,8 @@ class FakeStack implements StackOps {
 	calls: string[] = [];
 	/** What each deploy was told the owner agreed to. */
 	acks: string[][] = [];
+	/** The folder each deploy's tick was about. */
+	folders: (string | undefined)[] = [];
 	failDeploy = false;
 	failRollback = false;
 	/** The rollback stops for the owner's approval: its job ends well and nothing is deployed. */
@@ -151,8 +153,9 @@ class FakeStack implements StackOps {
 		this.revisions.set(this.rev, this.text);
 		this.text = text;
 	}
-	async deploy(_name: string, acknowledge: string[] = []) {
+	async deploy(_name: string, acknowledge: string[] = [], folder?: string) {
 		this.acks.push(acknowledge);
+		this.folders.push(folder);
 		this.calls.push("deploy");
 		events.push("stack deploy");
 		if (this.failDeploy) return { jobId: await failedJob() };
@@ -994,6 +997,7 @@ describe("Immich's stack", () => {
 		});
 		expect(view.state).toBe("succeeded");
 		expect(stack.acks).toEqual([["bind_outside_roots"]]);
+		expect(stack.folders).toEqual([expect.stringMatching(/Pictures\/iCloud$/)]);
 	});
 
 	it("acknowledges nothing for a Photos folder on a share", async () => {

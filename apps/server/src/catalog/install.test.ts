@@ -8,6 +8,7 @@ import {
 } from "@neo/host";
 import {
 	type AddressInput,
+	catalogVersion,
 	type InstallInput,
 	NeoError,
 	stackItemId,
@@ -225,6 +226,15 @@ const direct: AddressInput = {
 	port: 3000,
 };
 
+/** The `version` a preview of that app shows now: what the ticks are given for. */
+const shownVersion = (key: string): string | undefined => {
+	try {
+		return catalogVersion(catalog.installable(key));
+	} catch {
+		return undefined;
+	}
+};
+
 const input = (over: Partial<InstallInput> = {}): InstallInput => ({
 	opId: opId(),
 	key: "coolify.demo-gallery",
@@ -235,6 +245,7 @@ const input = (over: Partial<InstallInput> = {}): InstallInput => ({
 	primary: null,
 	acknowledge: [],
 	backup: true,
+	version: shownVersion(over.key ?? "coolify.demo-gallery"),
 	...over,
 });
 
@@ -262,6 +273,8 @@ const auditRows = () =>
 async function deployed(jobId: string) {
 	await h.jobs.ended(jobId);
 	const view = h.jobs.get(jobId);
+	// a job that waits for the owner ends well and installs nothing
+	expect(view?.result?.result).not.toBe("needs-approval");
 	if (view?.state === "failed")
 		console.log(h.jobs.logLines(jobId, 0, 200, true).lines, view.message);
 	return view;
@@ -1036,4 +1049,40 @@ test("a non-recommended source installs its own revision and keeps generated cre
 	} finally {
 		await store.stop();
 	}
+});
+
+describe("catalog.install: what was looked at is what is ticked", () => {
+	const ticked = (over: Partial<InstallInput> = {}) =>
+		caller().catalog.install(
+			input({
+				folders: [{ id: "gallery:/usr/src/photos", path: join(srv, "photos") }],
+				// the test's folder is not under a real root
+				acknowledge: ["bind_outside_roots"],
+				...over,
+			}),
+		);
+
+	test("an app that changed in the store since the look installs nothing", async () => {
+		await expect(ticked({ version: "older:1" })).rejects.toThrow(
+			/changed in the store since you looked at it/,
+		);
+		expect(rows()).toEqual(NOTHING);
+	});
+
+	test("ticks without the version they were given for count for nothing", async () => {
+		const result = await ticked({ version: undefined });
+		await h.jobs.ended(result.jobId);
+		expect(h.jobs.get(result.jobId)?.result?.result).toBe("needs-approval");
+		expect(h.service.store.byName("gallery")?.deployedRev).toBeNull();
+	});
+
+	test("the preview names the version it shows", async () => {
+		const preview = await caller().catalog.preview({
+			key: "coolify.demo-gallery",
+			name: "gallery",
+			values: { ADMIN_EMAIL: EMAIL, TITLE: PASSWORD },
+			folders: [],
+		});
+		expect(preview.version).toBe(shownVersion("coolify.demo-gallery"));
+	});
 });

@@ -7,6 +7,7 @@ import {
 	inlineInput,
 	opId,
 	type StackHarness,
+	shownBy,
 	stackHarness,
 	waitFor,
 } from "./test-support.js";
@@ -54,7 +55,15 @@ const create = (name: string, compose: string) =>
 	h.service.create(inlineInput(name, { compose }));
 
 const deploy = async (name: string, ...acknowledge: RiskCode[]) =>
-	ended(name, await h.service.deploy({ name, opId: opId(), acknowledge }));
+	ended(
+		name,
+		await h.service.deploy({
+			name,
+			opId: opId(),
+			acknowledge,
+			shown: await shownBy(h.service, name),
+		}),
+	);
 
 async function auto(name: string) {
 	await h.service.requestAutoDeploy(name, "webhook");
@@ -460,5 +469,49 @@ describe("an approval the file no longer needs", () => {
 			"nothing in this revision needs your approval any more; deploy it",
 		);
 		expect(waiting("app")).toBeNull();
+	});
+});
+
+describe("a tick counts for what the dialog showed", () => {
+	const bind = (dir: string) => `    volumes: ["${dir}:/data"]\n`;
+	const SHOWN = file(web(bind("/opt/shown")));
+	const OTHER = file(web(bind("/opt/never-shown")));
+
+	const keysOf = async (text: string) =>
+		(await h.service.validate({ name: "app", text })).riskKeys ?? [];
+	const ticked = async (shown?: string[]) =>
+		ended(
+			"app",
+			await h.service.deploy({
+				name: "app",
+				opId: opId(),
+				acknowledge: ["bind_outside_roots"],
+				...(shown ? { shown } : {}),
+			}),
+		);
+
+	beforeEach(async () => {
+		await create("app", SHOWN);
+	});
+
+	test("a draft that changed after the check waits with the new setting", async () => {
+		const shown = await keysOf(SHOWN);
+		await save("app", OTHER);
+		expect((await ticked(shown)).revision?.result).toBe("needs-approval");
+		expect(rowOf("app").deployedRev).toBeNull();
+		expect(settings(waiting("app")?.details)).toEqual([
+			"bind_outside_roots|web|/opt/never-shown",
+		]);
+	});
+
+	test("a deploy that names nothing as shown waits too", async () => {
+		expect((await ticked()).revision?.result).toBe("needs-approval");
+		expect(rowOf("app").deployedRev).toBeNull();
+	});
+
+	test("what was shown and ticked deploys", async () => {
+		expect((await ticked(await keysOf(SHOWN))).revision?.result).toBe(
+			"succeeded",
+		);
 	});
 });

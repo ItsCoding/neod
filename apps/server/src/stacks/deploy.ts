@@ -61,6 +61,8 @@ export interface StartDeployInput {
 	approvalToken?: string;
 	/** Create with the wizard's ticks: the flags shown with them; a tick counts for those only. */
 	reviewed?: string[];
+	/** A deploy by hand: the flags its dialog showed as new; anything else that is new waits for the owner. */
+	shown?: string[];
 	/** Judge the flags like an automatic deploy: anything new waits for the owner ("Pull now" deploys a head nobody has seen). */
 	gateDetails?: boolean;
 }
@@ -182,6 +184,7 @@ export class Deployer {
 			acknowledge: input.acknowledge,
 			...(input.approvalToken ? { approvalToken: input.approvalToken } : {}),
 			...(input.reviewed ? { reviewed: input.reviewed } : {}),
+			...(input.shown ? { shown: input.shown } : {}),
 			...(input.gateDetails ? { gateDetails: true } : {}),
 			// Compose does not change a network in place: a change of LAN access means down, then up.
 			recreateNetworks:

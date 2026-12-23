@@ -68,6 +68,7 @@ import {
 	approvalToken,
 	codesOf,
 	crossKeys,
+	notShown,
 	policyFrom,
 	riskKey,
 	TOP_LEVEL,
@@ -444,6 +445,10 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		);
 		added = added.filter((key) => beyond.includes(key));
 	}
+	// A deploy by hand: a tick counts for what the dialog showed with it, and for nothing that turned up since (the
+	// draft, a variable or the folder's files changed in between).
+	const unseen =
+		p.trigger === "manual" ? notShown(added, p.shown ?? [], at.projectDir) : [];
 	/** What waits for the owner: the new settings to tick, and the ones that are allowed already. */
 	const waiting = (): NonNullable<StackRow["approval"]> => ({
 		commit: commit ?? null,
@@ -464,7 +469,8 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		(AUTO_TRIGGERS.includes(p.trigger) ||
 			p.trigger === "rollback" ||
 			p.gateDetails ||
-			beyondReview.length > 0)
+			beyondReview.length > 0 ||
+			unseen.length > 0)
 	) {
 		if (added.length > 0) {
 			let note = `needs approval: ${codesOf(added).join(", ")}`;
@@ -499,8 +505,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				{ approval: added.length > 0 ? waiting() : null },
 				deps.clock(),
 			);
-			const next =
-				p.trigger === "rollback" ? "roll back again" : "deploy it";
+			const next = p.trigger === "rollback" ? "roll back again" : "deploy it";
 			throw new NeoError(
 				"INVALID",
 				added.length > 0

@@ -20,8 +20,8 @@ import {
 	hideAddress,
 	hideRiskValue,
 	hideUserinfo,
-	isRiskMarker,
 	isNeoWorkerImageRef,
+	isRiskMarker,
 	RISK_MORE,
 	type RiskCode,
 	type RiskLevel,
@@ -601,7 +601,8 @@ const PLUGIN_URL =
 function pathsInOptions(value: unknown, skip: string[]): string[] {
 	const opts =
 		isObj(value) && isObj(value.driver_opts) ? value.driver_opts : {};
-	const driver = isObj(value) && typeof value.driver === "string" ? value.driver : "";
+	const driver =
+		isObj(value) && typeof value.driver === "string" ? value.driver : "";
 	// the local driver mounts what its options say: nothing in them is set aside as an address
 	const plugin = driver !== "" && driver !== "local";
 	const out: string[] = [];
@@ -1486,6 +1487,20 @@ export function inStackFolder(keys: string[], dir: string): string[] {
 }
 
 /**
+ * The keys that were not among those a dialog showed (`shown`: the keys of the check it made). The stack's own folder
+ * `dir` is written as a word on both sides, so that a check of a new file and its deploy compare.
+ */
+export function notShown(
+	keys: string[],
+	shown: string[],
+	dir: string,
+): string[] {
+	const seen = new Set(inStackFolder(shown, dir));
+	const own = inStackFolder(keys, dir);
+	return keys.filter((_, i) => !seen.has(own[i] as string));
+}
+
+/**
  * The flags that the ticks of the wizard's Review step do not cover. A tick is for a code, and counts only on a flag
  * that was shown with it (`shown`: the keys of the new file's compose check).
  */
@@ -1495,12 +1510,9 @@ export function unreviewed(
 	ticked: RiskCode[],
 	dir: string,
 ): string[] {
-	const seen = new Set(shown);
-	const own = inStackFolder(keys, dir);
+	const unseen = new Set(notShown(keys, shown, dir));
 	return keys.filter(
-		(key, i) =>
-			!ticked.includes(key.split("|")[0] as RiskCode) ||
-			!seen.has(own[i] as string),
+		(key) => !ticked.includes(key.split("|")[0] as RiskCode) || unseen.has(key),
 	);
 }
 

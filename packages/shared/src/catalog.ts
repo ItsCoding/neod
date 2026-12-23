@@ -458,6 +458,11 @@ export const InstallInput = z
 		primary: z.number().int().nonnegative().nullable(),
 		acknowledge: z.array(RiskCode).max(20),
 		backup: z.boolean(),
+		/**
+		 * The `version` of the preview the owner looked at: the ticks are for what that one asks. Without it, whatever the
+		 * app asks for waits for the owner on the stack's page.
+		 */
+		version: z.string().max(300).optional(),
 		/** The owner confirmed that a desktop app (`CatalogApp.desktop`) with no login of its own may be opened to anyone who reaches the address. */
 		desktopAcknowledged: z.boolean().optional(),
 	})
@@ -503,8 +508,18 @@ export const CatalogPreviewInput = z.object({
 });
 export type CatalogPreviewInput = z.infer<typeof CatalogPreviewInput>;
 
+/** What tells two conversions of one app apart: what one asks for need not be what the other does. */
+export const catalogVersion = (app: {
+	sourceHash: string;
+	converterVersion: number;
+}): string => `${app.sourceHash}:${app.converterVersion}`;
+
 /** The check of the stack editor, with the compose file that was checked (variables stay variables). */
-export const CatalogPreview = ComposeCheck.extend({ compose: z.string() });
+export const CatalogPreview = ComposeCheck.extend({
+	compose: z.string(),
+	/** Which conversion of the app this is (`InstallInput.version`). */
+	version: z.string().optional(),
+});
 export type CatalogPreview = z.infer<typeof CatalogPreview>;
 
 /** A folder to make below one of the listed locations; `rel` is checked part by part on the server. */

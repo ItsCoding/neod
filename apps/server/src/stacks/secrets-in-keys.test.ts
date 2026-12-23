@@ -23,6 +23,7 @@ import {
 	inlineInput,
 	opId,
 	type StackHarness,
+	shownBy,
 	stackHarness,
 	waitFor,
 } from "./test-support.js";
@@ -80,6 +81,7 @@ async function deploy(...acknowledge: RiskCode[]) {
 		name: "app",
 		opId: opId(),
 		acknowledge,
+		shown: await shownBy(h.service, "app"),
 	});
 	await over(started.jobId);
 	return h.service.store.revision(rowOf("app").id, started.rev);
@@ -226,7 +228,16 @@ describe("the hashes in a key", () => {
 					"services:\n  web:\n    image: busybox:1.36\n    volumes:\n      - cloud:/cloud\nvolumes:\n  cloud:\n    driver: rclone\n",
 			}),
 		);
-		expect((await deploy("volume_mount"))?.result).toBe("failed");
+		const started = await h.service.deploy({
+			name: "app",
+			opId: opId(),
+			acknowledge: ["volume_mount"],
+		});
+		await over(started.jobId);
+		expect(h.jobs.get(started.jobId)?.message).toContain("secret key");
+		expect(h.service.store.revision(rowOf("app").id, started.rev)?.result).toBe(
+			"failed",
+		);
 		expect(rowOf("app").deployedRev).toBeNull();
 	});
 });

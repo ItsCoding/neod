@@ -8,6 +8,7 @@ import type { DockerDriver } from "@neo/host";
 import {
 	type AddressInput,
 	type CatalogApp,
+	catalogVersion,
 	exposesDesktop,
 	type InstallInput,
 	type InstallResult,
@@ -158,6 +159,12 @@ export async function installApp(
 	const { name } = input;
 	if (d.stacks.store.byName(name))
 		throw new NeoError("CONFLICT", `A stack named ${name} already exists`);
+	// the store was refreshed between the look and the press: what was ticked is not what this version asks for
+	if (input.version !== undefined && input.version !== catalogVersion(app))
+		throw new NeoError(
+			"CONFLICT",
+			`${app.name} changed in the store since you looked at it. Look at it again, then install.`,
+		);
 	assertFolders(input.folders, d.locations);
 	await assertHomeFolders(input.folders, d.locations, d.homeBinds);
 	assertAddresses(app, input.addresses, d, input.desktopAcknowledged === true);
@@ -235,6 +242,8 @@ export async function installApp(
 			name,
 			opId: randomUUID(),
 			acknowledge: input.acknowledge,
+			// what the check above found is what the owner's version of the app asks for
+			shown: input.version === undefined ? [] : (check.riskKeys ?? []),
 		});
 		d.audit(
 			"stack.deploy",

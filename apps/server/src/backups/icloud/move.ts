@@ -25,6 +25,7 @@ import {
 	runsAsLogin,
 	type StackName,
 	shareLabel,
+	splitRiskKey,
 	storedICloudSettings,
 	targetsOverlap,
 	targetsProblem,
@@ -90,8 +91,15 @@ import type { RunFolderDeps } from "./run-folders.js";
 export interface StackOps {
 	look(name: string): Promise<(StackLook & { sha256: string | null }) | null>;
 	save(name: string, text: string, baseSha256: string): Promise<void>;
-	/** `acknowledge`: the findings the owner agreed to (by code); a bind of the home folder is one ("uses your home folder"). */
-	deploy(name: string, acknowledge?: RiskCode[]): Promise<{ jobId: string }>;
+	/**
+	 * `acknowledge`: the findings the owner agreed to (by code); a bind of the home folder is one ("uses your home folder").
+	 * The agreement is about `folder` alone: whatever else the file is new in waits for the owner.
+	 */
+	deploy(
+		name: string,
+		acknowledge?: RiskCode[],
+		folder?: string,
+	): Promise<{ jobId: string }>;
 	rollback(name: string, rev: number): Promise<{ jobId: string }>;
 }
 
@@ -1276,7 +1284,7 @@ export class ICloudMover {
 				const ack: RiskCode[] =
 					photos?.to.kind === "home" ? ["bind_outside_roots"] : [];
 				await this.deployed(
-					(await this.d.stacks.deploy(name, ack)).jobId,
+					(await this.d.stacks.deploy(name, ack, found.newHost)).jobId,
 					" Nothing was switched.",
 				);
 			} else {
@@ -1612,7 +1620,7 @@ function undoOf(last: Last | null): ICloudMoveUndo | null {
 export function stackOpsOf(
 	stacks: Pick<
 		StackService,
-		"get" | "composeGet" | "composeSave" | "deploy" | "rollback"
+		"get" | "composeGet" | "composeSave" | "validate" | "deploy" | "rollback"
 	>,
 ): StackOps {
 	return {
@@ -1632,11 +1640,22 @@ export function stackOpsOf(
 		async save(name, text, baseSha256) {
 			await stacks.composeSave({ name: name as StackName, text, baseSha256 });
 		},
-		async deploy(name, acknowledge = []) {
+		async deploy(name, acknowledge = [], folder) {
+			// what the tick is shown to cover: the findings about that folder in the file as it is saved
+			let shown: string[] = [];
+			if (folder !== undefined && acknowledge.length > 0) {
+				const { text } = await stacks.composeGet(name);
+				const check = await stacks.validate({ name: name as StackName, text });
+				shown = (check.riskKeys ?? []).filter((key) => {
+					const { code, value } = splitRiskKey(key);
+					return code === "bind_outside_roots" && value === folder;
+				});
+			}
 			const done = await stacks.deploy({
 				name: name as StackName,
 				opId: randomUUID(),
 				acknowledge,
+				shown,
 			});
 			return { jobId: done.jobId };
 		},
