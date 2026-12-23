@@ -287,6 +287,38 @@ describe("prep-runbook.sh ends the base build when the VM gets no system (the do
 		const log = readFileSync(calls, "utf8");
 		expect(log).toMatch(/curl .*--retry [1-9]/);
 		expect(log).not.toContain("virsh start");
+		// both sources were tried, the releases on GitHub first (the site did not answer the runners twice in a row)
+		const urls = [...log.matchAll(/^curl .* (https:\S+)$/gm)].map((m) => m[1]);
+		expect(urls).toEqual([
+			"https://github.com/cirros-dev/cirros/releases/download/0.6.2/cirros-0.6.2-x86_64-disk.img",
+			"https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img",
+		]);
+	});
+
+	test("the second source is taken when the first fails, with the same pinned sha256", () => {
+		const bin = folder("prep2");
+		const calls = join(bin, "calls");
+		program(bin, "apt-get", "exit 0");
+		program(bin, "su", "exit 0");
+		program(bin, "virsh", 'echo "shut off"');
+		program(bin, "curl", 'case "$*" in *github.com*) exit 22 ;; esac; exit 0');
+		program(bin, "sha256sum", `cat >>"${calls}"; exit 0`);
+		// the disk of the VM is not there to be written
+		const script = readMove("guest/prep-runbook.sh")
+			.replaceAll("/var/tmp/cirros.img", join(bin, "cirros.img"))
+			.replace(
+				"/var/lib/libvirt/images/neo-vms/secretvm-disk0.qcow2",
+				join(bin, "disk"),
+			);
+		writeFileSync(join(bin, "cirros.img"), "image\n");
+		const r = guest(script, [], bin);
+		expect(r.stdout).toContain(
+			"CHECK INFO prep CirrOS came from https://download.cirros-cloud.net/",
+		);
+		expect(r.stdout).toContain("CHECK PASS prep the disk of secretvm is CirrOS");
+		expect(readFileSync(calls, "utf8")).toContain(
+			"07e44a73e54c94d988028515403c1ed762055e01b83a767edf3c2b387f78ce00",
+		);
 	});
 });
 
