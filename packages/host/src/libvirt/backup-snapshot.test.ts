@@ -428,6 +428,33 @@ describe("beginBackupSnapshot", () => {
 			layer("fx-linux-disk0.qcow2"),
 		]);
 	});
+
+	test("a failed call whose snapshot libvirt made all the same deletes nothing", async () => {
+		const key = create(
+			`--diskspec vda,snapshot=external,file=${DIR}/${layer("fx-linux-disk0.qcow2")} --diskspec sda,snapshot=no`,
+		);
+		const r = rig({
+			volList: volList("fx-linux-disk0.qcow2", layer("fx-linux-disk0.qcow2")),
+			table: {
+				"dumpxml --domain fx-linux": [
+					{ stdout: FILE_DISK },
+					{
+						stdout: layered(FILE_DISK, [
+							{
+								base: "fx-linux-disk0.qcow2",
+								active: layer("fx-linux-disk0.qcow2"),
+							},
+						]),
+					},
+				],
+				[key]: { code: 1, stderr: "error: timed out\n" },
+			},
+		});
+		await expect(
+			r.backup.beginBackupSnapshot("fx-linux", ID, ["vda"]),
+		).rejects.toThrow("timed out");
+		expect(names(r.calls)).not.toContain("vol-delete");
+	});
 });
 
 describe("endBackupSnapshot", () => {

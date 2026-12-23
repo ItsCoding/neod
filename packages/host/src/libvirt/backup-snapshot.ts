@@ -373,8 +373,13 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 					{ timeoutMs: SNAPSHOT_MS },
 				);
 			} catch (error) {
-				// libvirt removes what it made when the snapshot fails; a stray layer would only be in the way
-				await deleteOverlays(id).catch(() => undefined);
+				// libvirt removes what it made when the snapshot fails; a stray layer would only be in the way. But a virsh that
+				// was killed says nothing about what libvirtd did: a layer a disk is on holds what the guest writes and stays
+				const now = await virsh
+					.run(["dumpxml", "--domain", found.ref])
+					.catch(() => null);
+				if (now !== null && !now.includes(`${MARKER}${id}.qcow2`))
+					await deleteOverlays(id).catch(() => undefined);
 				throw error;
 			} finally {
 				domains.invalidate(name);
