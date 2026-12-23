@@ -150,6 +150,20 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   containers off your LAN and tailnet (DNS stays open), even when `daemon.json` did not change.
 - **Removing neod** from the second box keeps Docker, its containers and volumes, and what is in `/srv/stacks`.
 
+### Using it from the first box
+
+The Assistant (and Claude Code over MCP) lists the containers, images, volumes and networks of both boxes and says which box each
+one is on. It can read a container's log, start, stop and restart a container, run a command in one, pull and prune images and
+delete volumes on the second box. Where a name is on both boxes it asks which box you mean. A shell in a container of the second
+box opens from the Terminal app, also while the box's own terminal is switched off. It needs the access level of the host's
+terminal. The Docker pages of the panel still show the first box only, and apps (stacks) cannot be put on the second box yet.
+
+While the second box is away, its last lists are still shown, marked as away with the time they were seen, and nothing on it can
+be changed. The first box's lists are not held up by it.
+
+A command in a container of the second box can run for at most 120 seconds. To pull a private image there, the registry login you
+entered on the first box is sent to the second box for that one pull and is not kept there.
+
 ## Backing up and restoring machines of the second box
 
 A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
