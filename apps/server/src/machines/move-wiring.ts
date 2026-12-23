@@ -53,6 +53,7 @@ export function createMoves(o: MovesOptions): Moves {
 	const boxLabel = (id: BoxId) => info(id)?.name ?? "a box";
 	const jobDeps: MoveJobDeps = {
 		originals: o.machines.originals,
+		relist: () => o.machines.refresh(),
 		backup: async (name) => {
 			if (!o.backups)
 				throw new Error("Backups of machines are not switched on");

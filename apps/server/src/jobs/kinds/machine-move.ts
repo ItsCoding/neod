@@ -63,6 +63,11 @@ export interface MoveJobDeps {
 	backup(name: string): Promise<{ jobId: string }>;
 	/** Waits for a job to end. */
 	waitJob(jobId: string): Promise<{ state: string; message: string }>;
+	/**
+	 * Reads the panel's list of machines again. Asked before a move or going back ends, however it ends: the list follows the boxes
+	 * with a delay, and what is done next (another move, a restore) is decided by it.
+	 */
+	relist(): Promise<void>;
 	/** Cancels a job (the backup of a move that is cancelled). */
 	cancelJob?(jobId: string): Promise<void>;
 	boxLabel(box: BoxId): string;
@@ -226,6 +231,14 @@ function claimed<P extends { uuid: string; name: string }>(
 		try {
 			return await body(ctx, deps);
 		} finally {
+			// a list that cannot be read does not change how the job ended
+			await deps
+				.relist()
+				.catch((error: unknown) =>
+					ctx.log(
+						`the list of machines could not be read again: ${error instanceof Error ? error.message : "?"}`,
+					),
+				);
 			release();
 		}
 	};

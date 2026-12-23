@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { finished } from "../backups/test-rig.js";
 import {
 	type MoveRig,
@@ -122,6 +122,46 @@ describe("going back", () => {
 		const view = await finished(m.rig.jobs, (await m.move()).jobId);
 		expect(view.state, view.message).toBe("succeeded");
 		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	/**
+	 * From here on the panel's list hears of nothing by itself (events reach it with a delay, on a slow machine a long one): what it
+	 * says is what the job made sure of before it ended.
+	 */
+	async function eventsAreLate(): Promise<void> {
+		const machines = m.rig.machines as unknown as {
+			onDriverEvent: () => void;
+			debounce: unknown;
+		};
+		machines.onDriverEvent = () => {};
+		await vi.waitFor(() => expect(machines.debounce).toBeNull());
+		await m.rig.machines.refresh();
+	}
+	const listedBox = () =>
+		m.rig.machines.list().find((x) => x.name === MV)?.box ?? null;
+
+	test("when a move or going back is done, the list has the machine where it is, so the next one can be asked at once", async () => {
+		m = await moveRig();
+		await eventsAreLate();
+		await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(listedBox()).toBe(m.dstBox);
+		await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(listedBox()).toBe(m.srcBox);
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+	});
+
+	test("a move that fails and is undone leaves the list with the machine on its first box too", async () => {
+		m = await moveRig();
+		await eventsAreLate();
+		at(m.box.driver as never, "defineXml", async () => {
+			// the list is read while the machine is on neither box
+			await m.rig.machines.refresh();
+			throw new NeoError("INTERNAL", "the definition was refused");
+		});
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state).toBe("failed");
+		expect(listedBox()).toBe(m.srcBox);
 	});
 
 	test("UEFI or TPM files on the target that belong to a machine defined there are not written over: the move is refused before anything is touched", async () => {

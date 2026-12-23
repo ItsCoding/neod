@@ -151,6 +151,7 @@ export function moveDeps(o: {
 	const { rig, composite, box } = o;
 	const deps: MoveJobDeps = {
 		originals: rig.machines.originals,
+		relist: () => rig.machines.refresh(),
 		backup: async (name) => {
 			const started = await rig.backups.run(
 				{ name, target: { mount: "nas", folder: "neo-backups/vms" } },
