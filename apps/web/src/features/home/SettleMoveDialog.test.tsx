@@ -2,6 +2,7 @@ import type { MoveSettlePlan } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TRPCClientError } from "@trpc/client";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { moveUuidOf, SettleMoveDialog } from "./SettleMoveDialog";
@@ -43,6 +44,15 @@ const plan = (over: Partial<MoveSettlePlan> = {}): MoveSettlePlan => ({
 	away: [],
 	...over,
 });
+
+const serverError = (neoCode: string, message: string) =>
+	new TRPCClientError(message, {
+		result: { error: { message, code: -32000, data: { neoCode } } },
+	} as never);
+const GONE = serverError(
+	"NOT_FOUND",
+	"That move is not there any more, and no two boxes define this machine",
+);
 
 function show(onClose = vi.fn()) {
 	const client = new QueryClient({
@@ -220,6 +230,60 @@ describe("SettleMoveDialog", () => {
 		expect(mocks.settle).toHaveBeenCalledWith(
 			expect.objectContaining({ uuid: UUID, lost: "box-2" }),
 		);
+	});
+
+	it("says that a move which ended while the dialog was open is over, not that it failed", async () => {
+		const user = userEvent.setup();
+		mocks.plan.mockResolvedValueOnce(plan());
+		mocks.plan.mockRejectedValue(GONE);
+		mocks.settle.mockRejectedValue(GONE);
+		const onClose = show();
+		await screen.findByText(/box 1: mv-1 is not defined here/);
+		await user.click(screen.getByRole("button", { name: "Settle this move" }));
+		expect(await screen.findByText("This move is already over")).toBeTruthy();
+		expect(screen.getByText("There is nothing left to settle.")).toBeTruthy();
+		expect(screen.queryByText("The move was not settled")).toBeNull();
+		expect(screen.queryByText("neod could not look at the move")).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: "Settle this move" }),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+		await user.click(
+			screen.getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement,
+		);
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it("clears the tick when the box that was called gone is back, and shows the plan again", async () => {
+		const user = userEvent.setup();
+		mocks.plan.mockImplementation(async (input: { lost?: string }) => {
+			if (input.lost)
+				throw serverError(
+					"CONFLICT",
+					"box 2 is online, so it is not treated as gone",
+				);
+			return plan({
+				choices: [],
+				refused: "box 2 does not answer. neod cannot tell what is there",
+				away: [{ box: "box-2" as never, label: "box 2", canBeLost: true }],
+			});
+		});
+		show();
+		await screen.findByText(/box 2 does not answer\./);
+		await user.click(
+			screen.getByRole("checkbox", { name: /box 2 is gone for good/ }),
+		);
+		expect(
+			await screen.findByText("box 2 is online, so it is not treated as gone"),
+		).toBeTruthy();
+		expect(
+			(
+				(await screen.findByRole("checkbox", {
+					name: /box 2 is gone for good/,
+				})) as HTMLInputElement
+			).checked,
+		).toBe(false);
+		expect(screen.queryByText("neod could not look at the move")).toBeNull();
 	});
 
 	it("an error of the settling stays on the dialog", async () => {
