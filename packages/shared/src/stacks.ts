@@ -581,7 +581,10 @@ export const CreateStackInput = z
 		internal: z.object({ service: ServiceName, port: Port }).nullable(),
 		publicHostname: HostnameSpec.nullable(),
 		deploy: z.boolean(),
-		/** A git stack with a deploy key: the key the wizard made (default: the newest draft key). */
+		/**
+		 * A git stack with a deploy key: the key the wizard made. Given, exactly that draft is used (gone: create is
+		 * refused). Without it (an older client, the Assistant) the newest draft is taken, or a key is made.
+		 */
 		gitDraftId: GitDraftId.optional(),
 	})
 	.refine(
@@ -920,6 +923,10 @@ export const GitDeployKeyInput = z.object({
 	draftId: GitDraftId.optional(),
 });
 export type GitDeployKeyInput = z.infer<typeof GitDeployKeyInput>;
+
+/** The setup a draft key was made for is over (the wizard was closed or left): the key and its private part go. */
+export const GitDropDraftKeyInput = z.object({ draftId: GitDraftId });
+export type GitDropDraftKeyInput = z.infer<typeof GitDropDraftKeyInput>;
 
 export const GitDeployKeyResult = z.object({
 	publicKey: z.string(),

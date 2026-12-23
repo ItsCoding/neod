@@ -569,6 +569,24 @@ describe("stacks.git (3.4)", () => {
 		expect(audits().map((a) => a.action)).toContain("stack.git.deploy-key");
 	});
 
+	test("dropDraftKey deletes the draft and its private key, needs CSRF, and is audited", async () => {
+		const c = caller(withGit());
+		const key = await c.stacks.git.deployKey({ draftId: "dropped-aaaaaaaaaa" });
+		csrfOk = false;
+		await expect(
+			c.stacks.git.dropDraftKey({ draftId: key.draftId }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		csrfOk = true;
+		expect(h.secrets.list("draft/")).toHaveLength(2);
+		await c.stacks.git.dropDraftKey({ draftId: key.draftId });
+		expect(h.secrets.list("draft/")).toEqual([]);
+		// a second time (the wizard closes after the stack took the key) does nothing
+		await c.stacks.git.dropDraftKey({ draftId: key.draftId });
+		expect(audits().map((a) => a.action)).toContain(
+			"stack.git.deploy-key.drop",
+		);
+	});
+
 	test("testAccess passes the draft key to the source, asks for the host key confirmation flag through, and is audited", async () => {
 		const c = caller(withGit());
 		const key = await c.stacks.git.deployKey({});

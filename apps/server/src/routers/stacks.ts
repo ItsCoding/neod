@@ -33,6 +33,7 @@ import {
 	GitAccessResult,
 	GitDeployKeyInput,
 	GitDeployKeyResult,
+	GitDropDraftKeyInput,
 	HostnameAddInput,
 	HostnameRemoveInput,
 	HostnameTestInput,
@@ -579,6 +580,13 @@ export const stacksRouter = router({
 				const result = gitOf(ctx).deployKey(input);
 				auditStack(ctx, "stack.git.deploy-key", input.name ?? "draft");
 				return result;
+			}),
+		// The wizard was closed or left: the key it made goes. Takes only a draft's id, never a stack's key.
+		dropDraftKey: authedProcedure
+			.input(GitDropDraftKeyInput)
+			.mutation(({ ctx, input }) => {
+				gitOf(ctx).dropDraftKey(input);
+				auditStack(ctx, "stack.git.deploy-key.drop", "draft");
 			}),
 		regenerateWebhookSecret: authedProcedure
 			.input(StackRefInput)

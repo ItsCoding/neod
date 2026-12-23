@@ -7,6 +7,7 @@ import {
 	type GitAccessResult,
 	type GitDeployKeyInput,
 	type GitDeployKeyResult,
+	type GitDropDraftKeyInput,
 	NeoError,
 	type PullNowResult,
 	type StackDetail,
@@ -185,8 +186,15 @@ export class GitStacks {
 				if (!this.o.secrets.available)
 					throw new NeoError("UNAVAILABLE", "the secret key is not loaded");
 				const draft = input.gitDraftId ?? this.o.keys.newestDraftId();
-				if (!draft || !this.o.keys.adoptDraft(draft, row.id))
+				if (!draft || !this.o.keys.adoptDraft(draft, row.id)) {
+					// The owner was shown this key and may have added it to the repository: no other one stands in for it.
+					if (input.gitDraftId)
+						throw new NeoError(
+							"INVALID",
+							"The deploy key of this setup does not exist any more. Go back to Source, add the key shown there to the repository, then create the stack again.",
+						);
 					this.o.keys.forStack(row.id, `neo-${row.name}@neo`);
+				}
 			}
 		} catch (error) {
 			this.onDeleted(row);
@@ -252,6 +260,11 @@ export class GitStacks {
 			}
 		}
 		return this.o.keys.draft(input.draftId);
+	}
+
+	/** The wizard was closed or left: its draft key is not wanted any more (the daily sweep stays as the net). */
+	dropDraftKey(input: GitDropDraftKeyInput): void {
+		this.o.keys.dropDraft(input.draftId);
 	}
 
 	async testAccess(input: GitAccessInput): Promise<GitAccessResult> {

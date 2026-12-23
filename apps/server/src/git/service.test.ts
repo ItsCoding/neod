@@ -27,6 +27,8 @@ let headError: string | null;
 /** What the next checkout puts in the compose file. */
 let composeAt: Record<string, string>;
 const sourceCalls: string[] = [];
+/** What `testAccess` of the source was asked for. */
+const tested: unknown[] = [];
 
 /** A checkout that writes the compose file of the commit it was asked for (or of the head). */
 const prepare: GitPrepare = async (row, _ctx, target) => {
@@ -56,7 +58,10 @@ beforeEach(() => {
 			if (headError) throw new Error(headError);
 			return head;
 		},
-		testAccess: async () => ({ ok: true, head, error: null }),
+		testAccess: async (spec: unknown) => {
+			tested.push(spec);
+			return { ok: true, head, error: null };
+		},
 	} as unknown as GitSource;
 	git = new GitStacks({
 		db: h.db,
@@ -179,6 +184,63 @@ describe("creating a git stack", () => {
 		expect((await h.service.get("second"))?.deployKey?.fingerprint).toBe(
 			other.fingerprint,
 		);
+	});
+
+	const withDraft = (name: string, gitDraftId: string) =>
+		h.service.create({
+			...inlineInput(name, {
+				source: {
+					kind: "git",
+					url: "ssh://git@git.example.test/me/app.git",
+					branch: "main",
+					composePath: "compose.yaml",
+					auth: "deployKey",
+					allowLan: true,
+				},
+				compose: undefined,
+			}),
+			gitDraftId,
+		});
+
+	test("one setup has one key: the id the wizard chose gives the same key every time", () => {
+		const first = git.deployKey({ draftId: "setup-one-aaaaaaaa" });
+		git.deployKey({ draftId: "setup-two-bbbbbbbb" });
+		expect(git.deployKey({ draftId: "setup-one-aaaaaaaa" })).toEqual(first);
+	});
+
+	test("a given draft id that is gone is refused; no other draft is taken in its place", async () => {
+		const keys = new DeployKeys(h.db, h.secrets, () => h.now.value);
+		const mine = git.deployKey({ draftId: "cancelled-aaaaaaaa" });
+		const other = git.deployKey({ draftId: "still-open-bbbbbbbb" });
+		git.dropDraftKey({ draftId: mine.draftId });
+		expect(keys.hasPrivate({ kind: "draft", draftId: mine.draftId })).toBe(
+			false,
+		);
+		expect(h.secrets.list(`draft/${mine.draftId}/`)).toEqual([]);
+
+		await expect(withDraft("late", mine.draftId)).rejects.toMatchObject({
+			code: "INVALID",
+			message: expect.stringMatching(/deploy key/),
+		});
+		expect(h.service.store.byName("late")).toBeNull();
+		expect(keys.hasPrivate({ kind: "draft", draftId: other.draftId })).toBe(
+			true,
+		);
+	});
+
+	test("testing access uses the key of the given draft, not the newest one", async () => {
+		const mine = git.deployKey({ draftId: "tested-aaaaaaaaaaa" });
+		git.deployKey({ draftId: "newest-bbbbbbbbbbb" });
+		await git.testAccess({
+			url: "ssh://git@git.example.test/me/app.git",
+			branch: "main",
+			auth: "deployKey",
+			allowLan: true,
+			draftId: mine.draftId,
+		});
+		expect(tested.at(-1)).toMatchObject({
+			owner: { kind: "draft", draftId: mine.draftId },
+		});
 	});
 
 	test("a public repository has no deploy key", async () => {
