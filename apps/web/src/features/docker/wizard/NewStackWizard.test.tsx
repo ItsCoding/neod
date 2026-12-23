@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
 	dropDraftKey: vi.fn(),
 	keepDraftKey: vi.fn(),
 	testAccess: vi.fn(),
+	browse: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -57,6 +58,7 @@ vi.mock("@/lib/trpc", () => ({
 			compose: { validate: { mutate: mocks.validate } },
 			get: { query: mocks.get },
 			approve: { mutate: mocks.approve },
+			paths: { browse: { query: mocks.browse } },
 			git: {
 				deployKey: { mutate: mocks.deployKey },
 				dropDraftKey: { mutate: mocks.dropDraftKey },
@@ -364,6 +366,33 @@ describe("NewStackWizard", () => {
 				acknowledge: ["network_mode_host"],
 				riskKeys: ["network_mode_host|web|"],
 			});
+		});
+
+		// the server takes no ticks for a folder: the approval on the stack's page is the one that counts
+		it("are not asked for a folder, which is allowed on the stack's page", async () => {
+			mocks.browse.mockResolvedValue([
+				{ name: "compose.yaml", dir: false, composeFile: "compose.yaml" },
+			]);
+			const user = userEvent.setup();
+			renderWizard();
+			await user.click(
+				await screen.findByRole("radio", { name: /Directory on host/ }),
+			);
+			await user.click(screen.getByPlaceholderText("/srv/stacks/my-project"));
+			await user.paste("/srv/stacks/old-app");
+			await screen.findByText("compose.yaml detected");
+			await waitFor(() => expect(mocks.validate).toHaveBeenCalled());
+			await toReview(user);
+			expect(screen.queryByRole("checkbox", { name: /host network/ })).toBe(
+				null,
+			);
+			expect(screen.getByText(/allow these on its page/)).toBeTruthy();
+			expect(
+				screen.getByText("Extra powers are asked for on the stack's page"),
+			).toBeTruthy();
+			await user.click(screen.getByRole("button", { name: "Deploy stack" }));
+			await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+			expect(mocks.create.mock.calls[0]?.[0].review).toBeUndefined();
 		});
 
 		it("are gone when the compose text changed after they were given", async () => {

@@ -24,7 +24,11 @@ export function AllowedList({ keys }: { keys: string[] }) {
 			<p className="help" id={label}>
 				Already allowed for this stack
 			</p>
-			<ul className="help" style={{ margin: 0 }} aria-labelledby={label}>
+			<ul
+				className="help"
+				style={{ margin: 0, overflowWrap: "anywhere" }}
+				aria-labelledby={label}
+			>
 				{keys.map((key) => (
 					<li key={key}>{riskLine(key)}</li>
 				))}
@@ -41,6 +45,7 @@ export function RiskAck({
 	acknowledged,
 	onChange,
 	title = "This stack asks for powers beyond a normal container",
+	later = false,
 }: {
 	risks: RiskCode[];
 	/** The flags as `code|service|detail`: which path, stack or capability each tick is about. */
@@ -50,6 +55,8 @@ export function RiskAck({
 	acknowledged: RiskCode[];
 	onChange: (next: RiskCode[]) => void;
 	title?: string;
+	/** The ticks are asked for somewhere else (the stack's page): what will be asked is listed, with nothing to tick. */
+	later?: boolean;
 }) {
 	const must = risks.filter(needsAcknowledgement);
 	const info = risks.filter((r) => !needsAcknowledgement(r));
@@ -58,11 +65,13 @@ export function RiskAck({
 		<div className="stack-8">
 			{must.length ? (
 				<Banner kind="warn" title={title}>
-					Tick each one to confirm you want it. neod asks again if a later
-					revision adds a new one.
+					{later
+						? "neod creates the stack and asks you to allow these on its page before it starts anything:"
+						: "Tick each one to confirm you want it. neod asks again if a later revision adds a new one."}
+					{later ? ` ${must.map((r) => RISK_TEXT[r].title).join(", ")}.` : null}
 				</Banner>
 			) : null}
-			{must.map((risk) => (
+			{(later ? [] : must).map((risk) => (
 				<Checkbox
 					key={risk}
 					name={`ack-${risk}`}
@@ -79,7 +88,7 @@ export function RiskAck({
 				/>
 			))}
 			{details.length > 0 ? (
-				<ul className="help" style={{ margin: 0 }}>
+				<ul className="help" style={{ margin: 0, overflowWrap: "anywhere" }}>
 					{details
 						.filter((d) => needsAcknowledgement(d.split("|")[0] as RiskCode))
 						.map((d) => (
