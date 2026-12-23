@@ -74,6 +74,11 @@ const Facts = z.object({
 	 * back. While it is there, the recovery only carries out that choice or asks again; it takes the move no other way.
 	 */
 	chosen: BoxId.nullable().default(null),
+	/**
+	 * Files staged by the move still waited on the target when `original` was replaced by what the first box holds now (see
+	 * `noteKeptOriginal`): they are not what `original` says any more, so nothing tells that they are needless.
+	 */
+	waiting: z.boolean().default(false),
 });
 export type MoveFacts = z.infer<typeof Facts>;
 
