@@ -498,7 +498,11 @@ export function createHost(
 		activity: createMockActivity({ docker, vm }),
 		hardware: createMockHardware(),
 		terminal: withContainerShells({
-			inner: createMockTerminal(Date.now, { sshServers }),
+			inner: createMockTerminal(Date.now, {
+				sshServers,
+				// dev only: two pretend machines that answer slowly or stop answering
+				laggingMachines: process.env.NEO_MOCK_SLOW_TERMINAL === "1",
+			}),
 			docker,
 			spawnShell: localShellSpawner(),
 			boxes: dockers,
