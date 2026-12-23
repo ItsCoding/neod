@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	createHost,
+	createMockDocker,
 	createMockVm,
 	type JobRunner,
 	type JobSpec,
@@ -215,6 +216,7 @@ describe("the job process", () => {
 					}),
 					now: Date.now,
 					vm,
+					docker: createMockDocker({ seed: "box-2" }),
 				}),
 			hello: () => ({
 				v: 1 as const,
@@ -245,9 +247,16 @@ describe("the job process", () => {
 			expect(listed.filter((m) => m.box === BOX).length).toBe(
 				(await vm.list()).length,
 			);
+			// and the box's Docker, for the jobs that pull an image there
+			expect(host.dockers.boxes()).toEqual([BOX]);
+			const images = await host.dockers.on(BOX).images();
+			expect(images.flatMap((i) => i.repoTags)).toContain(
+				"traefik/whoami:latest",
+			);
 		} finally {
 			await boxes.stop();
 		}
+		expect(host.dockers.boxes()).toEqual([]);
 	});
 
 	test("a box that does not answer fails the job at its start, with no key in the words", async () => {
