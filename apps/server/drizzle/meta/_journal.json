@@ -519,6 +519,13 @@
 			"when": 1793500081000,
 			"tag": "0084_box_leftovers",
 			"breakpoints": true
+		},
+		{
+			"idx": 74,
+			"version": "6",
+			"when": 1793500082000,
+			"tag": "0088_ssh_server",
+			"breakpoints": true
 		}
 	]
 }
