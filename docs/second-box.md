@@ -412,15 +412,21 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
 - **Going back is done at once or not at all.** When a box does not answer in the middle (neod waits up to a minute), neod does not
   do the rest later by itself: it shuts nothing down, starts nothing and deletes nothing when the box is back. Home says "X did not
   go back" and what neod sees now: where the machine is, whether it runs, whether it was used since you asked and whether it is
-  newer than the original. Choose **Go back** again in Machines, or keep the machine where it is with **Settle this move**, "Keep it
-  on (box)". That also works while the box is away, and does not call it gone for good. After a restart of neod in the middle, neod
+  newer than the original (or that neod cannot tell, for example when a snapshot makes the machine write into a further disk file).
+  Choose **Go back** again in Machines, or, while the copy is still there, keep it with **Settle this move**, "Keep it on (box)".
+  That also works while the box is away, and does not call it gone for good. Once neod has begun to delete the copy, or did not find
+  it any more, "Keep it" is not offered: the machine may be on neither box. Home says so until a box has it again, also while a box is
+  away and after a restart. **Go back** brings the original back when both boxes answer. It also deletes what is left of the copy's
+  disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
+  notice comes when you deleted the moved machine yourself and its original is still kept. After a restart of neod in the middle, neod
   goes on only when both boxes answer, the copy is off, and its disks are as they were when neod had shut it down; otherwise it
   asks in the same way. When it goes on, the original stays switched off: Home says so when it ran before the move, and where the UEFI and
   TPM files of the copy are; otherwise the panel's log says it (`journalctl -u neo` on the first box). When going back is refused
   after a restart, Home says why.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
-  It is done at once or not at all too: when the box does not answer in the middle, or neod was restarted and finds no copy on the
-  other box any more, neod deletes nothing more and Home asks.
+  neod does not finish it later by itself: when the box does not answer in the middle, or neod was restarted and finds no copy on the
+  other box any more, neod deletes nothing more and Home asks. Some of the disks may be deleted by then; the original cannot come back
+  after that, and Home says so when the machine is on neither box.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
 Machines app, the assistant or an API token: its UEFI and TPM state may be half written. If it was started some other way, its own state
@@ -433,7 +439,7 @@ is done, the original is kept). When a box is away, nothing is started on either
 the two boxes say (which machine is defined, which disk is stored), never by what it was told last, and after a restart or a power
 cut it carries every unfinished move to its end, or takes it back, by the same facts. (Going back and deleting the original are your
 orders, and are not done later: see above.) A copy is deleted only while it is off and not used since neod looked, also when the box
-was away for a moment in between. Home lists a move it cannot end by itself,
+was away for a moment in between; one that is started at the last moment is not forced off, the deletion is refused. Home lists a move it cannot end by itself,
 such as a machine defined on both boxes, which neod leaves alone until you settle it.
 
 **The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
