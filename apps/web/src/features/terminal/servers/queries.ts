@@ -1,4 +1,4 @@
-import { isServerTarget, type TerminalSession } from "@neo/shared";
+import { type Color, isServerTarget, type TerminalSession } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useAccess } from "@/features/access/useAccess";
@@ -57,7 +57,7 @@ export function useNow(intervalMs = 15_000) {
 /** The colour of a saved server's tabs; the targets are read only when a session is on one. */
 export function useServerColours(
 	sessions: readonly TerminalSession[] | undefined,
-): (target: string) => string | undefined {
+): (target: string) => Color | undefined {
 	const targets = useQuery({
 		queryKey: targetsKey,
 		queryFn: () => trpcClient.terminal.targets.list.query(),

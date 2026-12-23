@@ -1,50 +1,12 @@
-/* The colour of a box: the owner picks one per box. Dots and tiles only, never text, so they only need to be seen. */
-html,
-html[data-theme="dark"] {
-	--bx-blue: #5aa0ff;
-	--bx-green: #4ade80;
-	--bx-amber: #fbbf24;
-	--bx-red: #f87171;
-	--bx-violet: #a78bfa;
-	--bx-teal: #2dd4bf;
-	--bx-pink: #f472b6;
-	--bx-gray: #9ca3af;
+/*
+ * The colour the owner gave a box, a machine or a saved server. Dots, tiles and borders only, never text, so it only needs to be
+ * seen. An element is marked with `colourMark` (colour.ts), which carries the colour as shown in each theme.
+ */
+[data-colour] {
+	--bx: var(--c-dark);
 }
-
-html[data-theme="light"] {
-	--bx-blue: #0b63e5;
-	--bx-green: #16a34a;
-	--bx-amber: #d97706;
-	--bx-red: #dc2626;
-	--bx-violet: #7c3aed;
-	--bx-teal: #0d9488;
-	--bx-pink: #db2777;
-	--bx-gray: #6b7280;
-}
-
-[data-c="blue"] {
-	--bx: var(--bx-blue);
-}
-[data-c="green"] {
-	--bx: var(--bx-green);
-}
-[data-c="amber"] {
-	--bx: var(--bx-amber);
-}
-[data-c="red"] {
-	--bx: var(--bx-red);
-}
-[data-c="violet"] {
-	--bx: var(--bx-violet);
-}
-[data-c="teal"] {
-	--bx: var(--bx-teal);
-}
-[data-c="pink"] {
-	--bx: var(--bx-pink);
-}
-[data-c="gray"] {
-	--bx: var(--bx-gray);
+html[data-theme="light"] [data-colour] {
+	--bx: var(--c-light);
 }
 
 .bx-chip {
@@ -147,6 +109,7 @@ html[data-theme="light"] {
 .mch-tbl tr[data-off] .name-2,
 .mch-tbl tr[data-off] .tile,
 .mch-tbl tr[data-off] .bx-chip,
+.mch-tbl tr[data-off] .bx-tile,
 .mch-tbl tr[data-off] .mono,
 .bx-tbl tr[data-off] .name-2,
 .bx-tbl tr[data-off] .tile,

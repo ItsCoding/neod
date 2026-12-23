@@ -286,11 +286,13 @@ describe("New terminal session: saved servers", () => {
 		]);
 		renderDialog();
 		const server = await screen.findByRole("radio", { name: /web-02/ });
-		expect(server.closest("label")?.getAttribute("data-c")).toBe("blue");
+		expect(server.closest("label")?.style.getPropertyValue("--c-light")).toBe(
+			"#0b63e5",
+		);
 		const host = screen
 			.getByRole("radio", { name: /This host/ })
 			.closest("label");
-		expect(host?.hasAttribute("data-c")).toBe(false);
+		expect(host?.hasAttribute("data-colour")).toBe(false);
 		expect(host?.querySelector(".bx-dot")).toBeNull();
 	});
 

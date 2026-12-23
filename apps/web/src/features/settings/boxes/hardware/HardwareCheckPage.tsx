@@ -1,5 +1,6 @@
 import { type BoxView, HW_COPY, type HwPart } from "@neo/shared";
 import { useEffect, useMemo, useState } from "react";
+import { colourMark } from "@/components/colour";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -328,7 +329,7 @@ function BoxSwitch({
 					aria-pressed={b.id === current}
 					onClick={() => onPick(b.id)}
 				>
-					<span className="bx-dot" data-c={b.color} />
+					<span className="bx-dot" {...colourMark(b.color)} />
 					{b.name}
 				</button>
 			))}

@@ -1,11 +1,11 @@
 import {
+	type Color,
 	type DeviceInfo,
 	isServerTarget,
 	type TerminalSession,
 } from "@neo/shared";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import clsx from "clsx";
-import "@/components/box-chip.css";
 import {
 	type ComponentProps,
 	type CSSProperties,
@@ -17,6 +17,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { isPlainClick, NavLink } from "@/components/shell/nav";
 import { useLayer } from "@/components/ui/layer";
@@ -554,7 +555,7 @@ export function TabStrip({
 	 */
 	onNavigate?: (href: string) => void;
 	/** The colour the owner gave a saved server, by target id. */
-	colourOf?: (target: string) => string | undefined;
+	colourOf?: (target: string) => Color | undefined;
 	newHref?: string;
 	sessionsHref?: string;
 }) {
@@ -691,7 +692,7 @@ export function TabStrip({
 					const entries = entriesOf(session);
 					const colour = session ? colourOf?.(session.target) : undefined;
 					const icon = (
-						<span className="trm-tg-i" data-c={colour}>
+						<span className="trm-tg-i" {...colourMark(colour)}>
 							<Icon name={tabIcon(session)} />
 							{session?.kept ? (
 								<span

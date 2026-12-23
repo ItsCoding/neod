@@ -528,9 +528,10 @@ describe("adding a box", () => {
 		await user.type(input, "nas-two");
 		await user.click(dialog().getByRole("radio", { name: "Violet" }));
 		expect(dialog().getByText("nas-two")).toBeTruthy();
-		expect(
-			document.querySelector('.bx-chip[data-c="violet"]')?.textContent,
-		).toBe("nas-two");
+		const chip = [
+			...document.querySelectorAll<HTMLElement>(".bx-chip[data-colour]"),
+		].find((c) => c.textContent === "nas-two");
+		expect(chip?.style.getPropertyValue("--c-dark")).toBe("#a78bfa");
 	});
 
 	it("refuses an empty name, a bad one and one that is already used, with the reason", async () => {

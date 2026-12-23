@@ -1,5 +1,6 @@
 import type { SshServerView } from "@neo/shared";
 import { useState } from "react";
+import { colourMark } from "@/components/colour";
 import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,6 @@ import { RemoveServerDialog } from "./RemoveServerDialog";
 import { ServerDetails } from "./ServerDetails";
 import { type ServerButton, serverState } from "./server-state";
 import { addressOf, sessionsText } from "./words";
-import "@/components/box-chip.css";
 import "./servers.css";
 
 /** The saved ssh servers (`/terminal/servers`): the list, one server's details (`?server=`) and Add (`?add=true`). */
@@ -217,7 +217,7 @@ export function ServersPage({
 									key={server.id}
 									className="srv-item"
 									data-state={state.condition}
-									data-c={server.colour}
+									{...colourMark(server.colour)}
 								>
 									<i className="bx-dot" />
 									<div className="srv-what">

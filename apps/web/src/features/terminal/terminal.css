@@ -540,7 +540,7 @@
 
 /* status bar */
 /* A tab of a saved server: its icon in the server's colour, a dashed dot when neod keeps the shell itself. */
-.trm-tg-i[data-c] > .i {
+.trm-tg-i[data-colour] > .i {
 	color: var(--bx);
 }
 .trm-kept {
