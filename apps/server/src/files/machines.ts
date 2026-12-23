@@ -1,5 +1,5 @@
 import type { TerminalDriver } from "@neo/host";
-import { FILES, type FilesWhere, NeoError } from "@neo/shared";
+import { FILES, type FilesWhere, isServerTarget, NeoError } from "@neo/shared";
 import type { TerminalRegistry } from "../terminal/registry.js";
 import { FilesService } from "./service.js";
 import { createSshExecutor } from "./vm-executor.js";
@@ -82,6 +82,9 @@ export class MachineFiles {
 			if (!host) throw new NeoError("UNAVAILABLE", "Files are not available");
 			return host;
 		}
+		// a session on a saved server names that server: its files are not served yet either
+		if (isServerTarget(session.target))
+			refuseServerFiles({ server: session.target });
 		if (!this.#o.vmsEnabled()) {
 			throw new MachineFilesRefusal(
 				501,

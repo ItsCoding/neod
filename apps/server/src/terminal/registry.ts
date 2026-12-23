@@ -6,6 +6,7 @@ import {
 	ContainerId,
 	DEFAULT_TERMINAL_SETTINGS,
 	type DeviceInfo,
+	isServerTarget,
 	type SessionId,
 	type TerminalEvent,
 	type TerminalRole,
@@ -18,6 +19,8 @@ import { ClipboardStore } from "./clipboard.js";
 
 export const CONTROLLER_TIMEOUT_MS = 60_000;
 export const RECONCILE_MS = 30_000;
+/** The longest wait before a saved server that did not answer is asked again. */
+export const SERVER_RECONCILE_MAX_MS = 10 * 60_000;
 const SWEEP_MS = 5_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
@@ -77,6 +80,10 @@ export interface RegistryOptions {
 	scrollbackLines?: () => number;
 	newId?: () => SessionId;
 	controllerTimeoutMs?: number;
+	/** A saved server that nothing may be asked of (its saved password is refused): its sessions stay as they are. */
+	serverBlocked?: (target: string) => boolean;
+	/** How a session create on a saved server went (no `error`: it worked). */
+	noteSession?: (target: string, error?: unknown) => void;
 }
 
 export interface RegistryEvents {
@@ -150,6 +157,10 @@ export class TerminalRegistry {
 	readonly #scrollbackLines: () => number;
 	readonly #newId: () => SessionId;
 	readonly #controllerTimeoutMs: number;
+	readonly #serverBlocked: (target: string) => boolean;
+	readonly #noteSession: (target: string, error?: unknown) => void;
+	/** Saved servers whose last listing failed: when to ask again, and how long was waited. */
+	readonly #serverWait = new Map<string, { until: number; delay: number }>();
 	/** Ids being created: the host has (or will have) the session before the row exists. */
 	readonly #creating = new Set<string>();
 	readonly #lastDetached = new Map<string, number>();
@@ -180,6 +191,8 @@ export class TerminalRegistry {
 		this.#newId = options.newId ?? newSessionId;
 		this.#controllerTimeoutMs =
 			options.controllerTimeoutMs ?? CONTROLLER_TIMEOUT_MS;
+		this.#serverBlocked = options.serverBlocked ?? (() => false);
+		this.#noteSession = options.noteSession ?? (() => {});
 	}
 
 	/**
@@ -236,13 +249,20 @@ export class TerminalRegistry {
 	}): Promise<TerminalSession> {
 		const id = this.#newId();
 		this.#creating.add(id);
+		const server = isServerTarget(input.target);
 		try {
-			await this.#driver.ensure({
-				id,
-				target: input.target,
-				cwd: input.cwd,
-				command: input.command,
-			});
+			try {
+				await this.#driver.ensure({
+					id,
+					target: input.target,
+					cwd: input.cwd,
+					command: input.command,
+				});
+			} catch (error) {
+				if (server) this.#noteSession(input.target, error);
+				throw error;
+			}
+			if (server) this.#noteSession(input.target);
 			const remote = (await this.#driver.list(forDriver(input.target))).find(
 				(s) => s.id === id,
 			);
@@ -274,6 +294,8 @@ export class TerminalRegistry {
 	 * A box whose terminal is switched off is closed this way.
 	 */
 	closeTarget(target: string): void {
+		// what changed about a server may be why it did not answer: it is asked again at the next round
+		this.#serverWait.delete(target);
 		const rows = this.#db
 			.select({
 				sessionId: terminalAttachment.sessionId,
@@ -303,6 +325,7 @@ export class TerminalRegistry {
 			.all())
 			this.#end(row.id, false);
 		this.#unreachable.delete(target);
+		this.#serverWait.delete(target);
 		this.#changed();
 	}
 
@@ -620,7 +643,51 @@ export class TerminalRegistry {
 				// Listing a container's shells does not fail while Docker is up; keep the sessions until it answers.
 			}
 		}
+		changed = (await this.#reconcileServers(startedAt, known)) || changed;
 		if (changed) this.#changed();
+	}
+
+	/**
+	 * Saved servers are asked only while they have running sessions in the list: each question is a login on somebody else's
+	 * computer. One that does not answer keeps its sessions and is asked again later and later.
+	 */
+	async #reconcileServers(
+		startedAt: number,
+		known: Map<string, SessionRow>,
+	): Promise<boolean> {
+		const servers = new Set(
+			[...known.values()]
+				.filter((row) => row.state === "running" && isServerTarget(row.target))
+				.map((row) => row.target),
+		);
+		for (const target of this.#serverWait.keys())
+			if (!servers.has(target)) this.#serverWait.delete(target);
+		for (const target of this.#unreachable)
+			if (isServerTarget(target) && !servers.has(target))
+				this.#unreachable.delete(target);
+		let changed = false;
+		for (const target of servers) {
+			if (this.#serverBlocked(target)) {
+				this.#unreachable.add(target);
+				continue;
+			}
+			const wait = this.#serverWait.get(target);
+			if (wait && startedAt < wait.until) continue;
+			try {
+				changed =
+					(await this.#reconcileTarget(target, startedAt, known)) || changed;
+				this.#serverWait.delete(target);
+				this.#unreachable.delete(target);
+			} catch {
+				const delay = Math.min(
+					wait ? wait.delay * 2 : RECONCILE_MS,
+					SERVER_RECONCILE_MAX_MS,
+				);
+				this.#serverWait.set(target, { delay, until: startedAt + delay });
+				this.#unreachable.add(target);
+			}
+		}
+		return changed;
 	}
 
 	/** Brings the sessions of one target in line with what it lists. Returns whether the list changed. */

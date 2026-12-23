@@ -11,6 +11,8 @@ export const FeatureId = z.enum([
 	"machines.qemu-log",
 	"terminal",
 	"terminal.vms",
+	// Saved ssh servers in the terminal's list of targets (needs "terminal"). Off by default until the screens exist.
+	"terminal.servers",
 	"docker",
 	"docker.git",
 	"docker.tunnel",
