@@ -119,6 +119,18 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	decoyIntact("commit");
 	if (readFileSync(join(moved, "tpm2-00.permall"), "utf8") !== "NEW")
 		problems.push("commit did not swap the file in the folder it opened");
+
+	// 3. what the steps replaced is kept aside (the helper says so), and it comes from the folder it opened, never from the decoy
+	const sets = join(kept, UUID);
+	const aside = (existsSync(sets) ? readdirSync(sets) : []).flatMap((set) =>
+		readdirSync(join(sets, set)).map((file) =>
+			readFileSync(join(sets, set, file), "utf8"),
+		),
+	);
+	if (!aside.includes("OLD"))
+		problems.push("the file the commit replaced was not kept aside");
+	if (aside.some((text) => text !== "OLD" && text !== "NEW"))
+		problems.push("something from outside the folder was kept aside");
 	return problems;
 }
 

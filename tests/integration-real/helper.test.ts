@@ -363,8 +363,18 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 				scratch,
 			]);
 			sh(`rm -rf ${scratch}`);
-			expect(out.out.trim() + out.err).toBe("[]");
-			expect(out.status).toBe(0);
+			// the answer: nothing outside changed, and nothing from outside was kept aside
+			expect(out.out.trim(), out.err).toBe("[]");
+			expect(out.status, out.err).toBe(0);
+			// the helper's journal: every step that replaced a file says where the older one is, and there is no other complaint
+			const said = out.err.trim().split("\n");
+			expect([...new Set(said)]).toEqual([
+				expect.stringMatching(
+					new RegExp(
+						`^neo-helper: older UEFI or TPM files of machine ([0-9a-f-]{36}) were not deleted, they are kept in ${scratch}/kept/\\1$`,
+					),
+				),
+			]);
 		}, 60_000);
 
 		it("reads the NVRAM file and the TPM files the neo user cannot read, and reports what it did not copy", async () => {
