@@ -536,14 +536,24 @@ export function createRealTerminal(
 		files: SshFiles,
 		code: number | null,
 		stderr: string,
+		/** ssh was stopped before anything came back from the far side. */
+		stopped: boolean,
 	): Error | undefined {
 		if (!ep.server || !isServerFiles(files))
 			return code === SSH_FAILED ? sshFailure(ep, stderr) : undefined;
 		const hops = hopsOf(ep.server);
-		noteSshEnded(hops, signInOf(ep.server), files, { code, stderr });
-		const failure = sshFailureOf(hops, files, { code, stderr });
+		const noted = noteSshEnded(hops, signInOf(ep.server), files, {
+			code,
+			stderr,
+			stopped,
+		});
+		const failure = noted ?? sshFailureOf(hops, files, { code, stderr });
 		return failure && (inWords(ep.server, failure) as Error);
 	}
+
+	/** An ssh that neod's time limit stopped before the far side had said anything. */
+	const silent = (result: ExecResult): boolean =>
+		result.code === -1 && result.stdout === "";
 
 	/** `text` as neod may show or keep it: without a saved password that a server sent back. */
 	const scrubbed = (files: SshFiles, text: string): string =>
@@ -575,7 +585,13 @@ export function createRealTerminal(
 		files: SshFiles,
 		result: ExecResult,
 	): ExecResult & { said: string } {
-		const failure = failureOf(ep, files, result.code, result.stderr);
+		const failure = failureOf(
+			ep,
+			files,
+			result.code,
+			result.stderr,
+			silent(result),
+		);
 		if (failure) throw failure;
 		// only a call with a saved password comes back when it was ended
 		if (ep.server && result.code === -1)
@@ -630,6 +646,7 @@ export function createRealTerminal(
 					noteSshEnded(hopsOf(ep.server), signInOf(ep.server), files, {
 						code: signal ? null : exitCode,
 						stderr: failureLines(head),
+						stopped: Boolean(signal) && head === "",
 					});
 			});
 			// after the exit the process id may be another's
@@ -786,7 +803,8 @@ export function createRealTerminal(
 							),
 						);
 						// a refused password is marked wherever it shows up
-						if (ep.server) failureOf(ep, files, result.code, result.stderr);
+						if (ep.server)
+							failureOf(ep, files, result.code, result.stderr, silent(result));
 					} finally {
 						await files.dispose();
 					}
@@ -945,7 +963,15 @@ export function createRealTerminal(
 				resolve({
 					code,
 					stderr: hidden(files) ? "" : stderr,
-					failure: failureOf(ep, files, code, stderr),
+					failure: failureOf(
+						ep,
+						files,
+						code,
+						stderr,
+						// a socket counts what it has read, whoever takes it
+						code === null &&
+							!(child.stdout as { bytesRead?: number }).bytesRead,
+					),
 				}),
 			);
 		}).then(async (result) => {
@@ -1043,7 +1069,8 @@ export function createRealTerminal(
 					),
 				);
 				// a refused password is marked here too, so that the create that follows does not send it again
-				if (ep.server) failureOf(ep, files, result.code, result.stderr);
+				if (ep.server)
+					failureOf(ep, files, result.code, result.stderr, silent(result));
 				// ssh or the script failing is a result, not a throw
 				if (result.code !== 0) confWritten.delete(key);
 			} finally {
@@ -1120,7 +1147,8 @@ export function createRealTerminal(
 		const code = await outcome;
 		// only the start is watched: the store reads the session's output from here on
 		watch?.dispose();
-		const failure = failureOf(ep, files, code, failureLines(seen));
+		// (a shell that runs has not been stopped; its end is noted where it ends)
+		const failure = failureOf(ep, files, code, failureLines(seen), false);
 		if (failure) throw failure;
 	}
 
@@ -1298,8 +1326,14 @@ export function createRealTerminal(
 				return await driveScript(child, {
 					stream,
 					signal,
-					onExit: (code, stderr) => {
-						const failure = failureOf(ep, files, code, stderr);
+					onExit: (code, stderr, stdout) => {
+						const failure = failureOf(
+							ep,
+							files,
+							code,
+							stderr,
+							code === null && stdout === "",
+						);
 						if (failure) throw failure;
 					},
 					shown: (text) => scrubbed(files, text),

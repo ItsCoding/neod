@@ -22,7 +22,9 @@ import { NeoError, type NeoErrorCode } from "@neo/shared";
  *
  * POSIX sh with `find`, `head -c`, `ls`, `id`, `wc`, `tr`, `ln`: all there in Debian, Alpine (busybox) and macOS.
  */
+// The script says first that it runs (`neod-in`): an upload that is stopped after that was signed in.
 export const PASTE_SCRIPT = `
+echo neod-in
 mode=\${1:-}; name=\${2:-}; size=\${3:-}
 fail() { printf 'ERR %s %s\\n' "$1" "$2"; exit 1; }
 umask 077
@@ -147,7 +149,7 @@ export function driveScript(
 	input: {
 		stream?: Readable;
 		signal?: AbortSignal;
-		onExit?: (code: number | null, stderr: string) => void;
+		onExit?: (code: number | null, stderr: string, stdout: string) => void;
 		/** The script's answer as neod may show it. */
 		shown?: (stdout: string) => string;
 		/** What of the machine's own words a message may hold. */
@@ -180,13 +182,14 @@ export function driveScript(
 		child.once("error", (error) => kill(error));
 		child.once("close", (code) => {
 			input.signal?.removeEventListener("abort", stop);
-			if (failure !== undefined) return reject(failure);
 			try {
-				input.onExit?.(code, stderr);
+				// also for a script that was stopped: how its ssh ended counts
+				input.onExit?.(code, stderr, stdout);
+				if (failure !== undefined) return reject(failure);
 				const answer = input.shown?.(stdout) ?? stdout;
 				resolve(parsePasteAnswer(answer, stderr, input.told));
 			} catch (error) {
-				reject(error);
+				reject(failure ?? error);
 			}
 		});
 		const { stdin } = child;

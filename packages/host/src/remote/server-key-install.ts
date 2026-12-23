@@ -35,6 +35,7 @@ import {
 	serverFailureText,
 	serverSshArgs,
 	serverSshEnv,
+	silentAfterTyped,
 	sshFailureOf,
 	TypedPasswordError,
 } from "./server-ssh.js";
@@ -297,6 +298,14 @@ export async function installServerKey(
 			(failure.refusal !== "changed" && failure.refusal.reason === "closed"))
 	)
 		throw closedAfterTyped(name);
+	// neod's limit stopped ssh with the typed password handed over and nothing back
+	if (
+		typed !== null &&
+		files.askpass?.outcome().dest === "answered" &&
+		result.code === -1 &&
+		result.stdout === ""
+	)
+		throw silentAfterTyped(name);
 	const told = () => serverFailureText(failure, words);
 	if (failure instanceof ServerSignInError) {
 		const { refusal, hop } = failure;
@@ -373,16 +382,20 @@ async function signedInCommand(
 		}
 	};
 	let run: Awaited<ReturnType<typeof call>>;
+	let noted: ServerSignInError | undefined;
 	if (checks === undefined) {
 		await passServerLogin(ep, deps);
 		run = await call();
-		noteSshEnded(hopsOf(ep), deps, run.files, run.result);
+		noted = noteSshEnded(hopsOf(ep), deps, run.files, {
+			...run.result,
+			stopped: run.result.code === -1 && run.result.stdout === "",
+		});
 	} else
 		run = await callAsLoginCheck(hopsOf(ep), deps, call, (stdout) =>
 			stdout.includes(checks),
 		);
 	const { files, result } = run;
-	const failure = sshFailureOf(hopsOf(ep), files, result);
+	const failure = noted ?? sshFailureOf(hopsOf(ep), files, result);
 	if (failure) throw failure;
 	// only a call with a saved password comes back when it was ended
 	if (result.code === -1)
@@ -476,6 +489,7 @@ async function sftpAnswers(
 		files.askpass?.started(started.pid, () => started.kill("SIGKILL"));
 		let stderr = "";
 		let code: number | null = null;
+		let heard = false;
 		const answered = await new Promise<boolean>((resolve) => {
 			let received = Buffer.alloc(0);
 			const done = (answer: boolean) => {
@@ -488,6 +502,7 @@ async function sftpAnswers(
 				if (stderr.length < 8192) stderr += chunk.toString("utf8");
 			});
 			started.stdout?.on("data", (chunk: Buffer) => {
+				heard = true;
 				received = Buffer.concat([received, chunk]);
 				if (received.length < 9) return;
 				// length (4), type 2 = VERSION (1), version (4): a small packet of the type asked for
@@ -501,9 +516,15 @@ async function sftpAnswers(
 			});
 			started.stdin?.write(SFTP_INIT);
 		});
-		noteSshEnded(hopsOf(ep), deps, files, { code, stderr });
+		const noted = noteSshEnded(hopsOf(ep), deps, files, {
+			code,
+			stderr,
+			// still running and silent: neod stops it now
+			stopped: code === null && !heard,
+		});
 		// a sign-in that was refused is that, not a server without SFTP
-		const refused = sshFailureOf(hopsOf(ep), files, { code: null, stderr });
+		const refused =
+			noted ?? sshFailureOf(hopsOf(ep), files, { code: null, stderr });
 		if (!answered && refused) throw refused;
 		return answered;
 	} finally {

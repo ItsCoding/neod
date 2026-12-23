@@ -88,6 +88,13 @@ process.on("SIGUSR2", () =>
 	die(255, "Connection to the server closed by remote host."),
 );
 const forever = () => setInterval(() => {}, 1000);
+// silent for good, but not beyond the process that started it: a stopped test leaves nothing running
+const silent = () => {
+	const parent = process.ppid;
+	setInterval(() => {
+		if (process.ppid !== parent) process.exit(255);
+	}, 200);
+};
 
 const host = conf.HostName;
 const port = Number(conf.Port);
@@ -191,6 +198,7 @@ async function passwordMethod() {
 		if (attempt > 0) err("Permission denied, please try again.\r\n");
 		const answer = await ask(`${user}@${hostLower}'s password: `);
 		send("password", [answer]);
+		if (server.stall) await new Promise(silent);
 		if (answer !== server.password) {
 			// a server that ends the connection instead of asking again
 			if (server.hangup) die(255, server.hangup);
@@ -215,6 +223,7 @@ async function keyboardInteractive() {
 			for (const text of texts)
 				answers.push(await ask(`(${user}@${hostLower}) ${text}`));
 			send("keyboard-interactive", answers);
+			if (server.stall) await new Promise(silent);
 			// the first request takes the password; a further one wants something neod does not have
 			accepted = round === 0 && answers[0] === server.password;
 			if (!accepted) {
@@ -308,6 +317,11 @@ if (argv.includes("-s")) {
 
 const remote = command ?? "";
 record({ event: "command", hop: hopName, command: remote });
+// logged in, and at work: what neod's script says first, then nothing
+if (server.busy && !isCheck) {
+	if (remote.includes("neod-in")) out("neod-in\n");
+	await new Promise(silent);
+}
 if (server.noShell) die(255, "exec request failed on channel 0");
 if (server.stdout !== undefined) {
 	out(server.stdout);

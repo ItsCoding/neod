@@ -50,6 +50,11 @@ not on Test, and not for another server behind the same jump host. Your sessions
 when you enter the password again or ask neod to try the saved one once more. neod answers no other question, and it sends each
 server only its own password.
 
+The same when a server gets the password and then nothing comes back before neod stops waiting, or before the connection is
+closed from neod's side: neod cannot know whether the password was taken. That includes closing a tab, or neod restarting,
+while a slow server is still signing you in. Behind a jump host that signs in with a password, when the server behind it uses a
+key, the mark goes to the jump host.
+
 Five wrong passwords from one address within ten minutes are refused for a while.
 
 ## Sessions: tmux on the server, or kept by neod

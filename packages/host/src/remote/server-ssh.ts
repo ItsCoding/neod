@@ -630,6 +630,21 @@ export const hungUp = (
 /** The answer to a password that is being typed, when it did not get its owner in. It counts against the limit of tries. */
 export class TypedPasswordError extends NeoError {}
 
+/** The same for a server that said nothing more: neod's own limit stopped the call. */
+export const silentAfterTyped = (name: string): TypedPasswordError =>
+	new TypedPasswordError(
+		"UNAVAILABLE",
+		`${name} did not answer after the password. neod cannot tell whether it was right.`,
+	);
+
+/** The hop a password was last handed to, as far as can be told: the jump host until the destination has asked. */
+const waitingHop = (seen?: ChannelOutcome): "dest" | "jump" | undefined => {
+	if (seen?.dest === "answered") return "dest";
+	return seen?.jump === "answered" && seen.dest === "not-asked"
+		? "jump"
+		: undefined;
+};
+
 export const closedAfterTyped = (name: string): TypedPasswordError =>
 	new TypedPasswordError(
 		"UNAVAILABLE",
@@ -793,6 +808,7 @@ function signInText(
 		other: `${who} asked a question at login that neod does not answer. neod did not answer it.`,
 		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
 		closed: `${who} closed the connection after the password for ${account}, before the login. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
+		silent: `${who} did not answer after the password for ${account}. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): neod cannot tell whether it was taken. Your sessions in tmux keep running on the server.`,
 	};
 	return new NeoError("UNAVAILABLE", sentence[refusal.reason]);
 }
@@ -966,7 +982,7 @@ const DENIED = /^\S+@\S+: Permission denied \(/;
 function loginOutcome(
 	hops: { dest: FailedHop; jump?: FailedHop },
 	files: ServerSshFiles,
-	ended: { code: number; stderr: string; ran: boolean },
+	ended: { code: number; stdout: string; stderr: string; ran: boolean },
 ): LoginOutcome {
 	const asked = passwordHops(hops);
 	const seen = files.askpass?.outcome();
@@ -1012,6 +1028,15 @@ function loginOutcome(
 		hungUp(ended, last === "jump" ? files.jumpSaid() : ended.stderr)
 	)
 		failure = new ServerSignInError(last, { reason: "closed" });
+	const waiting = waitingHop(seen);
+	if (
+		!(failure instanceof ServerSignInError) &&
+		ended.code === -1 &&
+		ended.stdout === "" &&
+		waiting &&
+		asked.some(({ hop }) => hop === waiting)
+	)
+		failure = new ServerSignInError(waiting, { reason: "silent" });
 
 	/** The jump's gate, when its password got it through and what failed is further on. */
 	const through = (failed: RemoteError["hop"]) =>
@@ -1111,17 +1136,28 @@ export function noteSshEnded(
 	hops: { dest: FailedHop; jump?: FailedHop },
 	options: ServerSshOptions,
 	files: ServerSshFiles,
-	ended: { code: number | null; stderr: string },
-): void {
+	/** `stopped`: ssh was stopped (by neod or the owner) before anything came back from the far side. */
+	ended: { code: number | null; stderr: string; stopped: boolean },
+): ServerSignInError | undefined {
 	const names = gateNames(hops);
 	if (names.length === 0) return;
 	const gates = options.gates ?? loginGates;
-	const failure = sshFailureOf(hops, files, ended);
+	let failure = sshFailureOf(hops, files, ended);
+	// stopped with the password handed over and nothing back: neod cannot know what the server made of it
+	const waiting = waitingHop(files.askpass?.outcome());
+	if (
+		!(failure instanceof ServerSignInError) &&
+		ended.stopped &&
+		waiting &&
+		passwordHops(hops).some(({ hop }) => hop === waiting)
+	)
+		failure = new ServerSignInError(waiting, { reason: "silent" });
 	if (failure instanceof ServerSignInError && failure.refusal !== "changed") {
 		const hop = failure.hop === "jump" ? "jump" : "dest";
 		const gate = passwordHops(hops).find((a) => a.hop === hop)?.gate;
 		if (gate && gates.refuse(gate, failure.refusal))
 			tell(options.report, refusalReport(hop, failure.refusal));
+		return failure;
 	} else if (ended.code === 255 || EXPIRED_PASSWORD.test(ended.stderr))
 		gates.close(names);
 }
@@ -1197,7 +1233,13 @@ export async function callAsLoginCheck<T extends SshRun>(
 	}
 	if (made) return made.run;
 	const run = await call();
-	noteSshEnded(hops, options, run.files, run.result);
+	const noted = noteSshEnded(hops, options, run.files, {
+		...run.result,
+		stopped: run.result.code === -1 && run.result.stdout === "",
+	});
+	// ssh's own output says nothing of a stop, so the caller could not tell it from a slow command
+	if (noted && noted.refusal !== "changed" && noted.refusal.reason === "silent")
+		throw noted;
 	return run;
 }
 

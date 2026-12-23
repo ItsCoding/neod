@@ -362,6 +362,7 @@ export {
 	serverSshArgs,
 	serverSshConfig,
 	serverSshEnv,
+	silentAfterTyped,
 	TypedPasswordError,
 	withoutServerWords,
 } from "./remote/server-ssh.js";

@@ -42,6 +42,10 @@ export interface FakeServer {
 	hangup?: string;
 	/** Printed (exit 255) before any password question. */
 	drop?: string;
+	/** Says nothing more once it has the password. */
+	stall?: boolean;
+	/** After the login the call (not the login check) is at work and never ends. */
+	busy?: boolean;
 	hang?: boolean;
 	noShell?: boolean;
 	exit?: number;
@@ -156,10 +160,12 @@ export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
 			child.stderr?.on("data", (chunk) => {
 				stderr += chunk;
 			});
-			const timer = setTimeout(
-				() => child.kill("SIGKILL"),
-				options.timeoutMs ?? 20_000,
-			);
+			// as `execFile` does at its time limit: the pipes go too, which a ssh under it may still hold
+			const timer = setTimeout(() => {
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+				child.kill("SIGKILL");
+			}, options.timeoutMs ?? 20_000);
 			child.stdin?.end();
 			child.once("close", (code) => {
 				clearTimeout(timer);

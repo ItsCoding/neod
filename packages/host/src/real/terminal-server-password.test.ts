@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { Readable } from "node:stream";
 import type { spawn } from "@lydell/node-pty";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type {
 	PtyAttachment,
 	ResolvedServer,
@@ -91,6 +91,8 @@ interface Setup {
 	keep?: ResolvedServer["keep"];
 	dest?: FakeServer;
 	jump?: FakeServer;
+	/** A time limit for every ssh that runs to its end, in place of neod's own. */
+	timeoutMs?: number;
 	/** More saved servers, by target id. */
 	others?: Record<string, ServerEndpoint>;
 }
@@ -127,7 +129,10 @@ function fixture(setup: Setup = {}) {
 		},
 		pinnedKeyDir: runs,
 		tmuxConf: async () => "set -g mouse on\n",
-		exec: fake.exec,
+		exec: setup.timeoutMs
+			? (file, args, more) =>
+					fake.exec(file, args, { ...more, timeoutMs: setup.timeoutMs })
+			: fake.exec,
 		spawnProcess: fake.spawnProcess,
 		spawnPty: fake.spawnPty as unknown as typeof spawn,
 		parentOf: fake.parentOf,
@@ -609,6 +614,131 @@ describe("what a saved server lists", () => {
 		});
 		expect((await driver.list(TARGET)).map((s) => s.id)).toEqual([ID]);
 	});
+});
+
+describe("an ssh that is stopped after the password, with nothing heard from the server", () => {
+	const LIMIT = 6_000;
+	const SILENT = /^web-02 did not answer after the password for user\./;
+	const silent = { hop: "dest", result: "refused", reason: "silent" };
+	const asked = (fake: FakeSsh, before: number) =>
+		vi.waitFor(() => expect(fake.sends().length).toBeGreaterThan(before), {
+			timeout: 10_000,
+			interval: 50,
+		});
+	/** A call after the stop: refused from memory, nothing sent. */
+	const nothingMore = async (driver: TerminalDriver, fake: FakeSsh) => {
+		const sent = fake.sends().length;
+		expect(await message(driver.list(TARGET))).toMatch(SILENT);
+		expect(fake.sends()).toHaveLength(sent);
+	};
+
+	test("neod's time limit on the login check marks the password", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			dest: { stall: true },
+			timeoutMs: LIMIT,
+		});
+		expect(await message(driver.list(TARGET))).toMatch(SILENT);
+		expect(reports).toEqual([silent]);
+		await nothingMore(driver, fake);
+	}, 30_000);
+
+	test("neod's time limit on a later call marks it too", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			timeoutMs: LIMIT,
+		});
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		expect(await message(driver.list(TARGET))).toMatch(SILENT);
+		expect(reports).toContainEqual(silent);
+		await nothingMore(driver, fake);
+	}, 30_000);
+
+	test("a tab closed before the server answered marks it", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		// one attach to the end first: it also does what neod does once for a server
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		first.close();
+		expect(reports).not.toContainEqual(silent);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		const before = fake.sends().length;
+		const attached = await attach(driver);
+		await asked(fake, before);
+		attached.close();
+		await vi.waitFor(() => expect(reports).toContainEqual(silent), {
+			timeout: 10_000,
+		});
+		await nothingMore(driver, fake);
+	}, 30_000);
+
+	const upload = (driver: TerminalDriver, signal: AbortSignal) =>
+		message(
+			driver.storePaste?.({
+				target: TARGET,
+				name: "paste-1-a.png",
+				size: 3,
+				stream: new Readable({ read() {} }),
+				signal,
+			}),
+		);
+
+	test("an upload stopped while the server is at work, signed in, marks nothing", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, busy: true });
+		const abort = new AbortController();
+		const stopped = upload(driver, abort.signal);
+		await vi.waitFor(
+			() => expect(fake.of("command").length).toBeGreaterThan(2),
+			{ timeout: 10_000 },
+		);
+		// what the script printed first has arrived by then
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		abort.abort();
+		expect(await stopped).toBe("The upload was stopped");
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		await driver.list(TARGET);
+		expect(reports).not.toContainEqual(silent);
+	}, 30_000);
+
+	test("an upload stopped before the server answered marks it", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		const abort = new AbortController();
+		const before = fake.sends().length;
+		const stopped = upload(driver, abort.signal);
+		await asked(fake, before);
+		abort.abort();
+		expect(await stopped).toBe("The upload was stopped");
+		expect(reports).toContainEqual(silent);
+		await nothingMore(driver, fake);
+	}, 30_000);
+
+	test("a jump host that does not answer after its password is the one marked", async () => {
+		const { driver, reports } = fixture({
+			jump: { stall: true },
+			timeoutMs: LIMIT,
+		});
+		expect(await message(driver.list(TARGET))).toMatch(
+			/^bastion did not answer after the password/,
+		);
+		expect(reports).toEqual([
+			{ hop: "jump", result: "refused", reason: "silent" },
+		]);
+	}, 30_000);
+
+	test("a server that is silent before it asks for the password marks nothing", async () => {
+		const { driver, reports } = fixture({
+			endpoint: direct(),
+			dest: { hang: true },
+			timeoutMs: LIMIT,
+		});
+		await message(driver.list(TARGET));
+		expect(reports).not.toContainEqual(silent);
+	}, 30_000);
 });
 
 describe("the login gate", () => {

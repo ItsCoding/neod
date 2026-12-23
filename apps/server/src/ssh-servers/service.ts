@@ -10,6 +10,7 @@ import {
 	type ServerWords,
 	type SshServerDriver,
 	serverFailureText,
+	silentAfterTyped,
 	TypedPasswordError,
 	withoutServerWords,
 } from "@neo/host";
@@ -361,6 +362,8 @@ export class SshServerService {
 					throw new TypedPasswordError("INVALID", WRONG_PASSWORD);
 				if (error.refusal.reason === "closed")
 					throw closedAfterTyped(words.name);
+				if (error.refusal.reason === "silent")
+					throw silentAfterTyped(words.name);
 			}
 			taken.back();
 			throw textOf(error, words);

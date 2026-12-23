@@ -76,6 +76,59 @@ const SHAPES: [string, string[]][] = [
 	["in halves", [DEST_PASSWORD.slice(0, half), DEST_PASSWORD.slice(half)]],
 ];
 
+describe("a typed password a server does not answer", () => {
+	test("counts as one of the tries, and is told as what it is", async () => {
+		const t = setup(
+			(exec) => (file, args, more) =>
+				exec(file, args, { ...more, timeoutMs: 6_000 }),
+		);
+		t.serve({ stall: true });
+		await expect(t.add()).rejects.toThrow(
+			"web-02 did not answer after the password. neod cannot tell whether it was right.",
+		);
+		expect(t.service.list()).toEqual([]);
+		t.serve();
+		const view = await t.add();
+		t.serve({ stall: true });
+		const typed = { id: view.id, password: DEST_PASSWORD };
+		await expect(t.service.setPassword(typed, WHO)).rejects.toThrow(
+			"did not answer after the password",
+		);
+		for (let i = 0; i < 3; i += 1)
+			await t.service.setPassword(typed, WHO).catch(() => {});
+		await expect(t.service.setPassword(typed, WHO)).rejects.toThrow(
+			"Too many wrong passwords.",
+		);
+	}, 90_000);
+
+	test("when neod was to put its key on the server", async () => {
+		const t = setup(
+			(exec) => (file, args, more) =>
+				exec(file, args, { ...more, timeoutMs: 6_000 }),
+		);
+		const probe = await t.service.probe({
+			address: "192.168.1.50",
+			port: 22,
+			user: "user",
+		});
+		const view = await t.service.add(
+			{
+				name: "web-02",
+				address: "192.168.1.50",
+				port: 22,
+				user: "user",
+				trustedFingerprint: probe.hostKey?.fingerprint ?? "",
+				signIn: { kind: "key", key: { source: "own" } },
+			},
+			WHO,
+		);
+		t.serve({ stall: true });
+		await expect(
+			t.service.installKey({ id: view.id, password: DEST_PASSWORD }, WHO),
+		).rejects.toThrow("web-02 did not answer after the password.");
+	}, 60_000);
+});
+
 describe("what a server writes about a password sign-in", () => {
 	test.each(SHAPES)(
 		"reaches no result, error, row, log line or audit entry (%s)",
