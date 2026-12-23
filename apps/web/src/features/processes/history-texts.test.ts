@@ -1,5 +1,9 @@
 import "@/test/locale-en-gb";
-import type { HistoryShare, ProcessHistoryTop } from "@neo/shared";
+import {
+	type HistoryShare,
+	PROCESS_HISTORY_KEEP_MS,
+	type ProcessHistoryTop,
+} from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { historyShare, historyTop, historyUser } from "./history-fixtures";
 import {
@@ -53,6 +57,23 @@ describe("the window of a range", () => {
 		expect(week.from).toBe(utc(16, 15));
 		expect(week.to - week.from).toBeLessThanOrEqual(7 * 24 * 3_600_000);
 	});
+
+	it.each([false, true])(
+		"never starts before what the server still keeps, narrow %s",
+		(narrow) => {
+			const cut: number[] = [];
+			// every minute of three hours, so that every bar boundary is met; the latest moment of each
+			for (let minute = 0; minute < 180; minute++) {
+				const at = utc(23, 14, minute) + 74_999;
+				if (
+					historyWindow("7d", narrow, at, "UTC").from <
+					at - PROCESS_HISTORY_KEEP_MS
+				)
+					cut.push(minute);
+			}
+			expect(cut).toEqual([]);
+		},
+	);
 
 	it("is round in the host's time zone, not in UTC", () => {
 		// +05:45: a round half hour there is a quarter past in UTC

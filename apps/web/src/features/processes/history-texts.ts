@@ -33,7 +33,8 @@ const RANGES: Record<
 > = {
 	"1h": { minutes: 60, step: 1, narrow: 2 },
 	"24h": { minutes: 1440, step: 5, narrow: 30 },
-	"7d": { minutes: 10_080, step: 20, narrow: 180 },
+	// two minutes short of the 7 days: the server counts them back from its "now", which is past `to`
+	"7d": { minutes: 10_078, step: 20, narrow: 180 },
 };
 
 /** neod writes a minute when the next one has begun, at its first look then. */
@@ -50,7 +51,7 @@ export interface HistoryWindow extends Span {
 
 /**
  * The range that ends with the last minute neod has written. Its bars start at round times of the host, so the span is
- * short of the range by less than a bar: the server takes no more than the 7 days it keeps.
+ * short of the range by less than a bar: the server takes no more than the 7 days it keeps, and shows nothing older.
  */
 export function historyWindow(
 	range: HistoryRange,
