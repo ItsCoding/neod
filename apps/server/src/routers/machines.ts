@@ -729,11 +729,10 @@ export const machinesRouter = router({
 			.output(HardwareResult)
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
-				const result = await machines.run(
+				const result = await machines.updateHardware(
 					input.name,
-					"hardware",
+					input.patch,
 					input.opId,
-					() => machines.driver.updateHardware(input.name, input.patch),
 				);
 				const keys = Object.entries(input.patch)
 					.filter(([, value]) => value !== undefined)

@@ -7,6 +7,8 @@ import {
 } from "@neo/host";
 import {
 	type BoxId,
+	type HardwarePatch,
+	type HardwareResult,
 	type HostCapacity,
 	Machine,
 	type MachineDetail,
@@ -365,9 +367,46 @@ export class MachineService {
 				throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
 			const refusal = powerRefusal(name, current.state, action);
 			if (refusal) throw new NeoError("CONFLICT", refusal);
+			if (action === "start") await this.assertMoveOver(current, "start");
 			await this.driver.power(name, action);
 			if (action === "shutdown") this.waitForShutdown(name);
 		});
+	}
+
+	/** Changes the hardware of a machine; autostart is not switched on for a copy whose move is not over (libvirt would start it). */
+	async updateHardware(
+		name: string,
+		patch: HardwarePatch,
+		opId: string,
+	): Promise<HardwareResult> {
+		return await this.run(name, "hardware", opId, async () => {
+			if (patch.autostart === true) {
+				const current = await this.driver.get(name);
+				if (current) await this.assertMoveOver(current, "autostart");
+			}
+			return await this.driver.updateHardware(name, patch);
+		});
+	}
+
+	/**
+	 * CONFLICT for the copy of a machine whose move is not over: its UEFI and TPM state may be half written, and a guest that boots on it
+	 * writes state of its own that no step of the move can finish or take back. The machine on the box it comes from is no copy and may
+	 * start; when that box cannot say so, nothing is started on a guess. `deleting` is a move that is over (the copy is the machine, its
+	 * original is being removed). The move's own job and recovery use the driver and do not come through here.
+	 */
+	private async assertMoveOver(
+		machine: MachineDetail,
+		what: "start" | "autostart",
+	): Promise<void> {
+		const row = this.originals.get(machine.id);
+		if (!row || row.state === "kept" || row.state === "deleting") return;
+		const original = await (async () =>
+			vmOn(this.driver, row.fromBox).get(machine.name))().catch(() => null);
+		if (original?.id === row.uuid) return;
+		throw new NeoError(
+			"CONFLICT",
+			`The move of ${machine.name} to another box is not finished, so neod does not ${what === "start" ? "start it" : "switch its autostart on"} yet. neod finishes the move by itself when both boxes answer; Home says when it needs you`,
+		);
 	}
 
 	/** The box a machine lives on, as the list has it (box 1 for a name it does not know). */

@@ -134,6 +134,79 @@ describe("machines.moveCheck and machines.move", () => {
 	});
 });
 
+describe("the copy of a move that is not over", () => {
+	const start = (t: Awaited<ReturnType<typeof setup>>) =>
+		t.caller.machines.power({ name: MV, action: "start", opId: OP() });
+	const autostart = (t: Awaited<ReturnType<typeof setup>>) =>
+		t.caller.machines.hardware.update({
+			name: MV,
+			patch: { autostart: true },
+			opId: OP(),
+		});
+	async function movedWith() {
+		const t = await setup();
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		await m.rig.machines.refresh();
+		return t;
+	}
+
+	test.each(["copying", "moving", "undoing", "going-back"] as const)(
+		"%s: it is not started and gets no autostart (Machines, the Assistant and API tokens all come through here)",
+		async (state) => {
+			const t = await movedWith();
+			m.rig.machines.originals.update(m.uuid, { state });
+			for (const call of [start, autostart])
+				await expect(call(t)).rejects.toMatchObject({
+					code: "CONFLICT",
+					message: expect.stringMatching(/move of mv-1 .* is not finished/),
+				});
+			expect(await m.dst.get(MV)).toMatchObject({
+				state: "stopped",
+				autostart: false,
+			});
+			// everything else of the hardware can be changed, and autostart switched off
+			await t.caller.machines.hardware.update({
+				name: MV,
+				patch: { autostart: false },
+				opId: OP(),
+			});
+		},
+	);
+
+	test.each(["kept", "deleting"] as const)(
+		"%s: the move is over, the machine starts and gets its autostart",
+		async (state) => {
+			const t = await movedWith();
+			m.rig.machines.originals.update(m.uuid, { state });
+			await autostart(t);
+			await start(t);
+			expect(await m.dst.get(MV)).toMatchObject({
+				state: "running",
+				autostart: true,
+			});
+		},
+	);
+
+	test("the machine on the box it comes from is no copy: it starts while the other box is still to be cleaned up", async () => {
+		const t = await setup();
+		m.rig.machines.originals.begin({
+			uuid: m.uuid,
+			name: MV,
+			fromBox: m.srcBox,
+			toBox: m.dstBox,
+			volumes: [],
+			bytes: 0,
+			jobId: null,
+			startAfter: false,
+			autostart: false,
+		});
+		m.rig.machines.originals.update(m.uuid, { state: "undoing" });
+		await start(t);
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+	});
+});
+
 describe("going back and deleting the original", () => {
 	test("both need the confirmation of the password, one confirmation for one call", async () => {
 		const t = await setup();
