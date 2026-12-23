@@ -226,13 +226,15 @@ You can do with it what you do with an app of the first box:
   forgets the app and its secrets only after the second box said it is done, so a delete that was cut off is started again.
   It cannot be started while the second box is away. (An app left over from a computer that was removed can be deleted:
   only what the panel kept of it goes.)
-  - With **Remove volumes** ticked, only the volumes this app made itself and still uses are removed. neod counts a
-    volume as the app's only when it saw a deploy or **up** of this app make it. So these stay: one kept from an earlier
-    app of the same name or made by hand (before the app, after a failed deploy or while one ran), one made again since,
+  - With **Remove volumes** ticked, only the volumes this app made itself are removed. neod counts a named volume as
+    the app's only when it saw a deploy or **up** of this app make it. So these stay: one kept from an earlier app of the
+    same name or made without Compose (before the app, after a failed deploy or while one ran), one made again since,
     one of a deploy that was cut off before a container had it, one another container or app there uses, an external
     one and one the compose file no longer names. The job says which and why. If neod cannot read its own copy of the
-    compose file, the named volumes that file should list stay too. An unnamed volume whose containers were removed
-    earlier (by **down**) stays and is not listed.
+    compose file, the named volumes that file should list stay too.
+  - An unnamed volume is the app's only when it was not there before a deploy or **up** and a container of the app had
+    it right after. One the app takes by its name or from another container (`volumes_from`) was there before, so it
+    stays. So does one of a deploy that was cut off before neod could write it down. neod does not list these.
   - With **Remove folder** ticked the app's folder goes. A container that runs as root can leave folders in it that neod
     may not remove. The job says so: delete again without the folder, or remove the folder on that computer with `sudo`
     first. The containers, and the volumes you asked for, are removed by then.

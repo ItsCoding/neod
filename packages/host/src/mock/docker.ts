@@ -823,6 +823,20 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					}
 				}
 
+				// `volumes_from: container:x` mounts what that container mounts
+				for (const ref of Array.isArray(svc.volumes_from)
+					? svc.volumes_from
+					: []) {
+					const from = /^container:([^:]+)/.exec(String(ref))?.[1];
+					for (const other of containers.values())
+						if (other.name === from)
+							for (const m of other.mounts)
+								if (m.type === "volume" && m.volume) {
+									volumeNames.add(m.volume);
+									mounts.push({ ...m });
+								}
+				}
+
 				const nets = objectOf(svc.networks);
 				const keys = Object.keys(nets);
 				const attached = new Map<string, string | null>();

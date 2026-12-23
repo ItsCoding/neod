@@ -140,6 +140,18 @@ export function recordingVolumes(
 						made.set(name, { createdAt: volume.createdAt });
 					else made.delete(name);
 				}
+				// A volume without a name has neither: it is the app's only when it was not there before this `up` and a container
+				// of the app has it now. One the app took by its name or with `volumes_from` was there before.
+				const mine = mounted(
+					(await docker.containers({ all: true })).filter(
+						(c) => c.labels[LABEL] === stack.id,
+					),
+				);
+				for (const name of mine.keys()) {
+					const volume = now.get(name);
+					if (volume && UNNAMED.test(name) && !there.has(name))
+						made.set(name, { createdAt: volume.createdAt });
+				}
 				writeMade(layout, made);
 			} catch (error) {
 				// the `up` has its own word; a volume that is not written down stays at a delete
@@ -153,27 +165,21 @@ export function recordingVolumes(
 }
 
 /**
- * For a delete, before anything is taken down: what only the containers tell. An unnamed volume says nothing by itself, so
- * it is the app's when its containers hold it and no other does; written down, a delete that is cut off still knows it.
+ * For a delete, before anything is taken down: what only the containers tell. A volume a cut `up` left open is the app's
+ * when one of them has it; written down, a delete that is cut off still knows it.
  */
 export async function noteMounted(
 	docker: DockerDriver,
 	layout: StackLayout,
 	stack: Stack,
 ): Promise<void> {
-	const containers = await docker.containers({ all: true });
-	const volumes = byName(await docker.volumes());
 	const made = readMade(layout);
-	claimPending(made, volumes, containers, stack);
-	const mine = mounted(containers.filter((c) => c.labels[LABEL] === stack.id));
-	const others = mounted(
-		containers.filter((c) => c.labels[LABEL] !== stack.id),
+	claimPending(
+		made,
+		byName(await docker.volumes()),
+		await docker.containers({ all: true }),
+		stack,
 	);
-	for (const name of mine.keys()) {
-		const volume = volumes.get(name);
-		if (volume && UNNAMED.test(name) && !others.has(name) && !made.has(name))
-			made.set(name, { createdAt: volume.createdAt });
-	}
 	writeMade(layout, made);
 }
 
