@@ -225,8 +225,9 @@ export interface OwnVolumes {
 }
 
 /**
- * Removes exactly the volumes this app made and still uses. Every other one that could be taken for the app's stays, with
- * the reason; the answer is what the owner is told, or null when nothing stayed.
+ * Removes exactly the volumes this app made: a named one while its compose file still names it, an unnamed one also when the
+ * app uses it no more. Every other one that could be taken for the app's stays, with the reason; the answer is what the
+ * owner is told, or null when nothing stayed.
  */
 export async function removeOwnVolumes(o: OwnVolumes): Promise<string | null> {
 	const { docker, layout, stack, log } = o;
