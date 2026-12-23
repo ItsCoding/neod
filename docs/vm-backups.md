@@ -21,11 +21,14 @@ be checked at the next boot. The guest is not frozen.
 ## Room needed
 
 Only the working layers take room, for what the machine writes during the backup. neod plans for 5 % of the size of the
-machine's disks, at least 2 GiB, and asks the VM pool for twice that (the layers, and merging them back). While the disks are
-read, neod looks at the pool every few seconds. When the free room gets close to what merging needs (1 GiB plus what the
-layers hold), it stops the backup and merges at once.
+machine's disks, at least 2 GiB, and asks the VM pool for twice that (the layers, and merging them back). This counts the
+size of the disks, not what is used on them, so a large and mostly empty disk can be refused for room: a 2 TiB disk asks for
+about 205 GiB free. While the disks are read, neod looks at the pool every few seconds. When the free room gets close to
+what merging needs (1 GiB plus what the layers hold), it stops the backup and merges at once.
 
 The staging folder of neod holds only the small last snapshot (about 0.3 GiB must be free).
+
+When the share stops answering and no data moves for 15 minutes, neod gives up: it merges the layers and the backup fails.
 
 ## When neod copies the disks first instead
 
@@ -34,22 +37,37 @@ as the disks take. The run's history says "Copied the old way" and why. This hap
 
 - a machine on a second box (its disks are copied there and sent over),
 - a running machine with snapshots of its own,
-- a disk that is not a qcow2 image in neod's machine storage (a raw disk, a disk on a NAS share or another path, a disk that
-  sits on a base image),
+- a disk that is not a qcow2 image in neod's machine storage (a raw disk, a disk on a NAS share or another path),
+- a running machine with a disk that sits on a base image or keeps its data in a second file (a stopped one is not backed
+  up: a copy of that file alone could not be restored),
 - a paused machine,
 - a machine an auto-update holds a safety snapshot of,
 - a few rarer cases (a shareable disk, a definition that differs for the next start), named in the history.
 
-Without a repository, a backup is a plain folder on a NAS share, and the disks are always copied first.
+Without a repository, a backup is a plain folder on a NAS share, and the disks are always copied first. Such a backup carries
+no "Copied the old way" note: it never reads in place.
 
 ## If something goes wrong
 
 A backup that fails, is cancelled or is cut off by a restart or power loss is not listed as a backup. If the machine is
-still on its working layer, neod merges it when it starts again and then every hour. Nothing the machine wrote is thrown away.
-While a merge is not possible, Home says "neod could not merge the backup layer of <machine>", and new backups, moves, exports
-and restores of that machine wait.
+still on its working layer, neod merges it when it starts again and then every hour. A machine that was off is started paused
+for that (nothing in it runs) and turned off again.
 
-Do not delete a `.neo-bk-` file yourself while the machine's definition names it: it holds what the machine wrote.
+neod removes a layer only when libvirt says that no machine uses it and no snapshot call can still be running for it. A
+layer that no machine uses is removed only if nothing was ever written into it, and only after it stayed unused for an hour.
+One that holds data is kept, and Home says "A backup layer no machine uses holds data".
+
+While a merge is not possible, Home says "neod could not merge the backup layer of <machine>", and new backups, moves,
+exports and restores of that machine wait. So does deleting the machine while keeping its disks, because what it wrote since
+the backup is only in the layer. Deleting it together with its disks works.
+
+Do not delete a `.neo-bk-` file yourself while a machine's definition names it: it holds what the machine wrote.
+
+## Going back to an older neod
+
+Finish or cancel running VM backups first. An older neod cannot restore or verify a backup made this way, deletes only its
+last small snapshot when you delete the backup (the disk snapshots stay, and Home says they have no entry), and does not
+merge a working layer that was left behind.
 
 ## Restoring with neod
 
