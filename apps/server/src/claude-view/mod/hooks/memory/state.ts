@@ -1,0 +1,333 @@
+// What the memory part keeps on the computer and knows about it: the settings, which project a folder is, the answers, and how
+// far each transcript has been sent. Everything is in the plugin's store, shared by all sessions of this computer.
+
+import type { MemoryAnswer } from "./memory.js";
+import {
+	cleanRemote,
+	homeVariants,
+	plainName,
+	shownFolder,
+} from "./memory-rows.js";
+
+type Timer = { cancel: () => void };
+
+/** The slice of the mods API the memory part uses (as register.ts does, so the files stand alone). */
+export interface Api {
+	env: { get: (name: string) => Promise<string | undefined> };
+	fs: {
+		read(path: string): Promise<string>;
+		read(
+			path: string,
+			options: { as: "bytes"; offset: number; length: number },
+		): Promise<{ base64: string }>;
+		list: (path: string) => Promise<
+			{
+				name: string;
+				kind: "file" | "dir" | "other";
+				size: number;
+				mtimeMs: number;
+			}[]
+		>;
+		stat: (
+			path: string,
+			options: { resolve: true },
+		) => Promise<{ realPath?: string }>;
+		exists: (path: string) => Promise<boolean>;
+	};
+	store: {
+		get(key: string): Promise<unknown>;
+		get(
+			key: string,
+			options: { isVersioned: true },
+		): Promise<{ value: unknown; version: number }>;
+		set(key: string, value: unknown): Promise<unknown>;
+		set(
+			key: string,
+			value: unknown,
+			options: { ifVersion: number },
+		): Promise<{ isSet: boolean }>;
+		delete: (key: string) => Promise<unknown>;
+		keys: () => Promise<string[]>;
+	};
+	http: {
+		fetch: (
+			url: string,
+			init: Record<string, unknown>,
+		) => Promise<{ status: number; text: string }>;
+	};
+	clock: {
+		now: () => Promise<number>;
+		after: (ms: number, fn: () => void) => Timer;
+	};
+	session: {
+		info: () => Promise<{
+			transcriptPath: string;
+			dataRules?: readonly string[];
+		}>;
+		id: () => Promise<string>;
+		root: () => Promise<string>;
+		repo: () => Promise<{ root: string; remote: string | null } | null>;
+		version: () => Promise<{ version: string }>;
+		redact: (text: string) => Promise<string>;
+	};
+	ui: {
+		ask: (
+			question: string,
+			options: { header: string; options: string[] },
+		) => Promise<string>;
+		log: (text: string) => void;
+		toast: (text: string) => void;
+	};
+	prompt: {
+		read: () => Promise<{ text: string }>;
+		fill: (args: { text: string; mode: "insert" }) => Promise<unknown>;
+	};
+	command: { register: (spec: Record<string, unknown>) => Promise<unknown> };
+}
+
+// -------------------------------------------------------------------------------------------------------------- settings
+
+export interface Config {
+	/** `https://host[:port][/path]`, without a slash at the end. */
+	base: string;
+	token: string;
+}
+
+/** The address and token of the plugin's settings; null: the memory part does nothing at all. HTTPS only. */
+export function memoryConfig(options: unknown): Config | null {
+	const fields = (options ?? {}) as {
+		memory_url?: unknown;
+		memory_token?: unknown;
+	};
+	const { memory_url: url, memory_token: token } = fields;
+	if (typeof url !== "string" || typeof token !== "string") return null;
+	if (!/^https:\/\/[^\s/?#@\\]+(?:\/[^\s?#\\]*)?$/.test(url)) return null;
+	if (!/^[\x21-\x7e]{1,200}$/.test(token)) return null;
+	return { base: url.replace(/\/+$/, ""), token };
+}
+
+/** The first Claude Code whose mods can do all this part needs. */
+const NEEDED = [2, 1, 326];
+
+export async function newEnough($: Api): Promise<boolean> {
+	const parts = /^(\d+)\.(\d+)\.(\d+)/.exec(
+		(await $.session.version()).version,
+	);
+	if (!parts) return false;
+	for (let i = 0; i < 3; i++) {
+		const have = Number(parts[i + 1]);
+		if (have !== NEEDED[i]) return have > (NEEDED[i] as number);
+	}
+	return true;
+}
+
+/**
+ * Whether something may leave the computer at all, read before each request: no data rule of an organisation is in force (an
+ * unknown or missing answer counts as one), and certificates are checked.
+ */
+export async function mayLeave($: Api): Promise<boolean> {
+	if ((await $.env.get("NODE_TLS_REJECT_UNAUTHORIZED")) === "0") return false;
+	return (await $.session.info()).dataRules?.length === 0;
+}
+
+// ----------------------------------------------------------------------------------------------------------------- paths
+
+const DRIVE = /^[A-Za-z]:/;
+
+/** An absolute path with `/`, without `.`, `..` and a slash at the end; a Windows drive path in lower case. */
+export function normalPath(path: string): string {
+	const windows = DRIVE.test(path);
+	const out: string[] = [];
+	for (const part of (windows ? path.replaceAll("\\", "/") : path).split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") out.pop();
+		else out.push(part);
+	}
+	return windows ? out.join("/").toLowerCase() : `/${out.join("/")}`;
+}
+
+export function inside(path: string, folder: string): boolean {
+	const child = normalPath(path);
+	const parent = normalPath(folder);
+	return (
+		child === parent ||
+		child.startsWith(parent.endsWith("/") ? parent : `${parent}/`)
+	);
+}
+
+export const parentOf = (path: string): string =>
+	path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))) || "/";
+
+const nameOf = (path: string): string =>
+	path
+		.replace(/[\\/]+$/, "")
+		.split(/[\\/]/)
+		.at(-1) ?? "";
+
+/** Where a path leads with every link followed; for a file that is gone, where its folder leads. */
+export async function realPathOf($: Api, path: string): Promise<string> {
+	try {
+		return (await $.fs.stat(path, { resolve: true })).realPath ?? path;
+	} catch {
+		const parent = parentOf(path);
+		if (parent === path || parent === "/") return path;
+		return `${await realPathOf($, parent)}/${nameOf(path)}`;
+	}
+}
+
+/** The ways the home folder of this user is written. */
+export async function homesOf($: Api): Promise<string[]> {
+	const home =
+		(await $.env.get("HOME")) ?? (await $.env.get("USERPROFILE")) ?? "";
+	return home === "" ? [] : homeVariants(home, await realPathOf($, home));
+}
+
+// ------------------------------------------------------------------------------------------------------------- projects
+
+export interface Identity {
+	/** The repository's address, else the folder: what one answer is for. */
+	key: string;
+	name: string;
+	/** As the question shows it. */
+	label: string;
+	roots: string[];
+	/** Sent only with a Yes or "Only facts". */
+	repository?: string;
+	folder?: string;
+}
+
+/** Which project the session works in: the repository by its remote, else its root, else the folder it was started in. */
+export async function identify($: Api): Promise<Identity> {
+	const start = await $.session.root();
+	let repo: { root: string; remote: string | null } | null = null;
+	try {
+		repo = await $.session.repo();
+	} catch {
+		// no version control to ask
+	}
+	const homes = await homesOf($);
+	// a repository around the whole home folder (kept settings files) is not what anybody means by "this project"
+	const around = (folder: string) => homes.some((h) => inside(h, folder));
+	const top = repo?.root && !around(repo.root) ? repo.root : start;
+	const inRepo = repo !== null && top === repo.root;
+	const repository =
+		inRepo && repo?.remote
+			? (cleanRemote(repo.remote) ?? undefined)
+			: undefined;
+	const folder = shownFolder(top, homes);
+	const atHome = homes.some((h) => normalPath(h) === normalPath(top));
+	const name = plainName(
+		repository ? nameOf(repository) : atHome ? "home folder" : nameOf(top),
+	);
+	const roots = new Set([top, start]);
+	for (const root of [...roots]) roots.add(await realPathOf($, root));
+	const kind = repository
+		? repository.slice("https://".length)
+		: inRepo
+			? "a repository"
+			: "not a repository";
+	return {
+		key: repository ?? `folder:${normalPath(top)}`,
+		name,
+		label: `${folder ?? name} · ${kind}`,
+		roots: [...roots],
+		...(repository ? { repository } : {}),
+		...(folder ? { folder } : {}),
+	};
+}
+
+export interface Project extends Identity {
+	/** The random id neod knows the folder by. */
+	localId: string;
+	/** Folders of Claude Code's transcripts that belong to it. */
+	dirs: string[];
+	answer: MemoryAnswer | null;
+	older: boolean | null;
+	/** neod's counter of changes of the answer, as last heard. */
+	revision: number;
+	/** Answered here, not yet taken by neod. */
+	pending: boolean;
+	/** neod has the folder and repository. */
+	described: boolean;
+	/** Rows written before this are not sent; 0: all. */
+	since: number;
+	used: number;
+}
+
+export type Projects = Record<string, Project>;
+
+const object = (value: unknown): Record<string, unknown> =>
+	value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
+
+export async function loadProjects($: Api): Promise<Projects> {
+	return object(await $.store.get("projects")) as Projects;
+}
+
+/** Reads, changes and writes the projects in one step, also against other sessions. */
+export async function updateProjects(
+	$: Api,
+	change: (projects: Projects) => void,
+): Promise<Projects> {
+	for (let attempt = 0; attempt < 10; attempt++) {
+		const held = await $.store.get("projects", { isVersioned: true });
+		const projects = object(held.value) as Projects;
+		change(projects);
+		const { isSet } = await $.store.set("projects", projects, {
+			ifVersion: held.version,
+		});
+		if (isSet) return projects;
+	}
+	throw new Error("the store is busy");
+}
+
+export function randomId(): string {
+	return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+		const r = Math.floor(Math.random() * 16);
+		return (c === "x" ? r : (r & 3) | 8).toString(16);
+	});
+}
+
+// --------------------------------------------------------------------------------------------------------------- cursors
+
+export interface Cursor {
+	/** Bytes of the file that are dealt with: confirmed by neod, or nothing to send. */
+	at: number;
+	/** The bytes just before `at`, to notice a file that was written anew. */
+	tail: string;
+	title?: string;
+}
+
+export const cursorKey = (localId: string, path: string) =>
+	`c:${localId}:${path}`;
+
+/** Forgets how far a project was sent, so that everything is looked at again; neod drops what it has. */
+export async function forgetCursors($: Api, localId: string): Promise<void> {
+	for (const key of await $.store.keys())
+		if (key.startsWith(`c:${localId}:`)) await $.store.delete(key);
+}
+
+// ------------------------------------------------------------------------------------------------------------ one sender
+
+const CLAIM_MS = 120_000;
+
+/** Takes or keeps the right to send; false while another session holds it. */
+export async function claim($: Api, owner: string): Promise<boolean> {
+	const held = await $.store.get("sender", { isVersioned: true });
+	const now = await $.clock.now();
+	const by = object(held.value);
+	if (by.owner !== owner && Number(by.until) > now) return false;
+	return (
+		await $.store.set(
+			"sender",
+			{ owner, until: now + CLAIM_MS },
+			{ ifVersion: held.version },
+		)
+	).isSet;
+}
+
+export async function release($: Api, owner: string): Promise<void> {
+	if (object(await $.store.get("sender")).owner === owner)
+		await $.store.delete("sender");
+}
