@@ -752,6 +752,22 @@ export const dockerBackupRun = sqliteTable(
 	(table) => [index("docker_backup_run_at_idx").on(table.at)],
 );
 
+/**
+ * The owner's note on one backup and how long it stays. `runId` is the id of the run that made it (`vm_backup`,
+ * `docker_backup_run` or `backup_run`). No row: no note, and the default of its trigger.
+ */
+export const backupNote = sqliteTable(
+	"backup_note",
+	{
+		runId: text("run_id").primaryKey(),
+		itemId: text("item_id").notNull(),
+		note: text("note"),
+		keep: text("keep").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [index("backup_note_item_idx").on(table.itemId)],
+);
+
 // ---- backup items (refine round, B1) ----
 
 /**

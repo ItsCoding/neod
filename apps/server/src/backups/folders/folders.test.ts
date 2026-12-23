@@ -187,7 +187,11 @@ describe("backing up", () => {
 		});
 		expect(call?.spec.network).toBe("none");
 		const [snap] = t.rig.restic.repo?.snapshots ?? [];
-		expect(snap?.tags).toEqual(["neo", `item:${view.id}`]);
+		expect(snap?.tags).toEqual([
+			"neo",
+			`item:${view.id}`,
+			expect.stringMatching(/^run:/),
+		]);
 		const [run] = t.items.runs({ itemId: view.id });
 		expect(run).toMatchObject({
 			kind: "backup",
@@ -342,20 +346,29 @@ describe("retention", () => {
 			tags: ["neo", "item:fld-someoneelse1"],
 			paths: ["/host/elsewhere"],
 		});
-		await backup(view.id);
+		const scheduled = async () => {
+			const driver = t.items.registry.require("host-folders");
+			const { jobId } = (await driver.start(view.id, "scheduled")) as {
+				jobId: string;
+			};
+			await t.rig.done(jobId);
+			t.rig.h.now.value += 60_000;
+			t.items.ledger.settle();
+			return t.rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		const first = await scheduled();
 		// the paths change between runs: the series is still one
 		const more = t.folder("more", { "b.txt": "y" });
 		await t.items.setConfig(view.id, config([dir, more]));
-		await backup(view.id);
-		await backup(view.id);
-		const forgets = t.rig.restic.forgets;
-		expect(forgets).toHaveLength(3);
-		expect(forgets[2]).toEqual({
-			tagSets: [[`item:${view.id}`]],
-			groupBy: "",
-			keep: { last: 1, daily: 1 },
-			ids: [],
-		});
+		const second = await scheduled();
+		await scheduled();
+		// exactly the ids the rule picked, and no policy of restic's own
+		expect(t.rig.restic.forgets.map((x) => x.ids)).toEqual([[first], [second]]);
+		expect(
+			t.rig.restic
+				.calledWith("forget")
+				.some((c) => c.args.some((a) => a.startsWith("--keep"))),
+		).toBe(false);
 		const mine = (t.rig.restic.repo?.snapshots ?? []).filter((s) =>
 			s.tags.includes(`item:${view.id}`),
 		);
@@ -802,5 +815,26 @@ describe("restoring", () => {
 		);
 		await t.items.deletePoint(view.id, pointId);
 		expect(await t.items.points(view.id)).toEqual([]);
+	});
+});
+
+describe("a backup of your own and the schedule", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await make([dir]);
+		const run = async (at: number, trigger: "scheduled" | "manual") => {
+			t.rig.h.now.value = at;
+			const driver = t.items.registry.require("host-folders");
+			const { jobId } = (await driver.start(view.id, trigger)) as {
+				jobId: string;
+			};
+			await t.rig.done(jobId);
+			t.items.ledger.settle();
+			return t.rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		expect(t.rig.restic.repo?.snapshots.map((s) => s.id)).toContain(night);
 	});
 });

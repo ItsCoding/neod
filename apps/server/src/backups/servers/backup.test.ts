@@ -156,7 +156,11 @@ describe("backing up folders", () => {
 		);
 		expect(call?.spec.network).toBe("none");
 		const [snap] = t.rig.restic.repo?.snapshots ?? [];
-		expect(snap?.tags).toEqual(["neo", `item:${item}`]);
+		expect(snap?.tags).toEqual([
+			"neo",
+			`item:${item}`,
+			expect.stringMatching(/^run:/),
+		]);
 		expect(snap?.files?.has("/mirror/data/coolify/config.json")).toBe(true);
 		const manifest = JSON.parse(
 			String(snap?.files?.get("/dumps/.neo-server.json")),
@@ -403,7 +407,13 @@ describe("backing up a compose project", () => {
 			"/var/lib/docker/volumes/authentik_db/_data",
 		]);
 		const [snap] = t.rig.restic.repo?.snapshots ?? [];
-		expect(snap?.tags).toEqual(["neo", `item:${item}`, "dump:db", "stopped"]);
+		expect(snap?.tags).toEqual([
+			"neo",
+			`item:${item}`,
+			expect.stringMatching(/^run:/),
+			"dump:db",
+			"stopped",
+		]);
 		const dump = snap?.files?.get("/dumps/db.sql.gz");
 		expect(gunzipSync(dump as Buffer).toString()).toContain(
 			"PostgreSQL database cluster dump",
@@ -443,6 +453,8 @@ describe("backing up a compose project", () => {
 		]);
 		const points = await t.items.points(item);
 		expect(points[0]).toMatchObject({ dumps: ["db"], filesStopped: true });
+		// which run made it: how a failed run's snapshot is found again
+		expect(points[0]?.runId).toBe(lastRun(item)?.id);
 		expect(existsSync(join(t.mirrorRoot, `${item}.stage`))).toBe(false);
 	});
 
@@ -998,6 +1010,7 @@ describe("a container Compose did not start", () => {
 		expect(snap?.tags).toEqual([
 			"neo",
 			`item:${item}`,
+			expect.stringMatching(/^run:/),
 			"dump:notes-db",
 			"stopped",
 		]);
@@ -1532,5 +1545,25 @@ describe("a server that was removed", () => {
 			message: expect.stringMatching(/busy/),
 		});
 		await t.rig.done(started.jobId);
+	});
+});
+
+describe("a backup of your own and the schedule", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const { item } = await folders(["/etc/caddy"]);
+		const run = async (at: number, trigger: "scheduled" | "manual") => {
+			t.rig.h.now.value = at;
+			const driver = t.items.registry.require("server-folders");
+			const { jobId } = (await driver.start(item, trigger)) as {
+				jobId: string;
+			};
+			await t.rig.done(jobId);
+			t.items.ledger.settle();
+			return t.rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		expect(t.rig.restic.repo?.snapshots.map((s) => s.id)).toContain(night);
 	});
 });

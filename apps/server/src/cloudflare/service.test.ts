@@ -123,7 +123,14 @@ describe("setToken", () => {
 		expect(error).toBeInstanceOf(NeoError);
 		expect(error.code).toBe("INVALID");
 		expect(secrets.has(TOKEN_SECRET)).toBe(false);
-		expect(db.select().from(setting).all()).toEqual([]);
+		// nothing but the row the upgrade writes by itself
+		expect(
+			db
+				.select()
+				.from(setting)
+				.all()
+				.map((row) => row.key),
+		).toEqual(["backup.keep-since"]);
 		expect(audit).toEqual([]);
 	});
 

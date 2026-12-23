@@ -16,6 +16,7 @@ import {
 	VolumeName,
 } from "@neo/shared";
 import { z } from "zod";
+import { cleanUpSnapshots, runTag } from "../../backups/cleanup.js";
 import { checkBind, storedBinds } from "../../backups/docker/binds.js";
 import {
 	type BackupJobDeps,
@@ -27,7 +28,6 @@ import {
 	type ResticSetup,
 	resticFailure,
 	resticRun,
-	resticSnapshots,
 	stackTag,
 } from "../../backups/docker/restic.js";
 import {
@@ -44,7 +44,6 @@ import {
 } from "../../backups/dumps/scripts.js";
 import { localDumpTransport } from "../../backups/dumps/transport.js";
 import { ASIDE_EXCLUDE } from "../../backups/folders/aside.js";
-import { selectToKeep } from "../../backups/retention.js";
 import { freeBudget, spaceDepsOf } from "../../backups/space.js";
 import { SleepStore } from "../../sleep/store.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
@@ -438,6 +437,8 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 						"neo",
 						"--tag",
 						stackTag(p.stack),
+						"--tag",
+						runTag(p.runId),
 						...p.volumes.flatMap((v) => ["--tag", `volume:${v}`]),
 						...(p.projectDir ? ["--tag", "project"] : []),
 						...binds.flatMap((b) => ["--tag", bindTag(b.key)]),
@@ -570,33 +571,27 @@ export function createVolumeBackupJob(getDeps: () => BackupJobDeps) {
 				};
 			}
 			try {
-				// a list that cannot be read throws: nothing is forgotten on it, and the note below says so
-				const listed = await resticSnapshots(
+				// the safety copies of auto-update are not this clean-up's to forget
+				const done = await cleanUpSnapshots({
 					setup,
-					["--tag", stackTag(p.stack)],
-					{
-						signal: ctx.signal,
+					db: deps.stack.db,
+					tag: stackTag(p.stack),
+					runs: "stacks",
+					current: {
+						runId: p.runId,
+						snapshotId: result.snapshotId,
+						trigger: p.trigger,
+						good: dumpError === null,
 					},
-				);
-				// the safety copies of auto-update are not this policy's to forget
-				const snapshots = listed.filter(
-					(s) => !s.tags.includes(PRE_UPDATE_TAG),
-				);
-				const keep = selectToKeep(
-					snapshots.map((s) => ({ id: s.id, createdAt: s.time })),
-					p.retention,
-					p.zone,
-				);
-				const drop = snapshots.filter((s) => !keep.has(s.id)).map((s) => s.id);
-				if (drop.length > 0) {
-					const gone = await resticRun(setup, ["forget", ...drop], {
-						signal: ctx.signal,
-					});
-					if (gone.code !== 0)
-						throw new Error(resticFailure(gone.lines, gone.code));
-					forgotten = drop.length;
-				}
-				ctx.log(`kept ${snapshots.length - forgotten}, forgot ${forgotten}`);
+					policy: p.retention,
+					zone: p.zone,
+					now: deps.stack.clock(),
+					before: { zone: p.zone, keepOldest: false },
+					preUpdateTag: PRE_UPDATE_TAG,
+					signal: ctx.signal,
+				});
+				forgotten = done.removed;
+				ctx.log(`kept ${done.kept}, forgot ${forgotten}`);
 			} catch (error) {
 				// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 				note = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;

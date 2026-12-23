@@ -12,13 +12,13 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import { defineJob } from "../../jobs/service.js";
+import { cleanUpItemSnapshots, runTag } from "../cleanup.js";
 import {
 	type BackupJobDeps,
 	envBackupJobDeps,
 	passwordOf,
 } from "../docker/job-deps.js";
 import {
-	itemForgetArgs,
 	parseSummary,
 	type ResticSetup,
 	resticFailure,
@@ -49,11 +49,15 @@ const CommonParams = {
 	denied: z.array(NormalisedAbsolutePath).max(40),
 };
 
+/** The server's zone, for the clean-up. */
+const Zone = z.string().max(80).optional();
+
 export const FolderBackupParams = z.object({
 	...CommonParams,
 	paths: z.array(HostFolderPath).min(1).max(50),
 	excludes: z.array(HostFolderExclude).max(100),
 	retention: RetentionPolicy,
+	zone: Zone,
 	trigger: Trigger,
 });
 export type FolderBackupParams = z.infer<typeof FolderBackupParams>;
@@ -145,6 +149,8 @@ export function createFolderBackupJob(getDeps: () => BackupJobDeps) {
 					"neo",
 					"--tag",
 					itemTag(p.itemId),
+					"--tag",
+					runTag(p.runId),
 					// a share or drive mounted inside a folder is not part of it
 					"--one-file-system",
 					...left.map((d) => `--exclude=${HOST_MOUNT}${d}`),
@@ -179,15 +185,19 @@ export function createFolderBackupJob(getDeps: () => BackupJobDeps) {
 			ctx.progress(null, "Retention");
 			let note: string | null = null;
 			try {
-				const gone = await resticRun(
+				await cleanUpItemSnapshots({
 					setup,
-					itemForgetArgs(p.itemId, p.retention),
-					{
-						signal: ctx.signal,
-					},
-				);
-				if (gone.code !== 0)
-					throw new Error(resticFailure(gone.lines, gone.code));
+					db: deps.stack.db,
+					itemId: p.itemId,
+					runId: p.runId,
+					snapshotId: summary.snapshotId,
+					trigger: p.trigger,
+					good: true,
+					retention: p.retention,
+					zone: p.zone,
+					now: deps.stack.clock(),
+					signal: ctx.signal,
+				});
 			} catch (error) {
 				// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 				note = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;

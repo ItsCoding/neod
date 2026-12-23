@@ -25,6 +25,7 @@ const api = vi.hoisted(() => ({
 			config: { query: vi.fn() },
 			storage: { query: vi.fn() },
 			runNow: { mutate: vi.fn() },
+			setNote: { mutate: vi.fn() },
 			setConfig: { mutate: vi.fn() },
 			setSchedule: { mutate: vi.fn() },
 		},
@@ -904,5 +905,271 @@ describe("the pruned mark on the item's Backups tab", () => {
 		expect(within(tab).queryByText(PRUNED)).toBeNull();
 		release();
 		expect(await within(tab).findByText(PRUNED)).toBeTruthy();
+	});
+});
+
+describe("a note on a single backup", () => {
+	const PAGE = "/backups/item/stack-s1";
+	const open = async () => {
+		renderNative(PAGE, { device: "desktop", features: FEATURES });
+		const win = await screen.findByRole("region", { name: "Backups" });
+		return within(win).findByTestId("bk-backups");
+	};
+	const NOTE_KEEP = { name: "Keep this backup" };
+
+	it("stands on the backup's row with how long it stays; a delete shows it", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				trigger: "manual",
+				note: "before <b>v5</b>",
+				keep: "forever",
+				keptUntil: "forever",
+			}),
+		]);
+		const tab = await open();
+		const row = await within(tab).findByTestId("bk-point");
+		// shown as text, never as markup
+		expect(within(row).getByTestId("bk-user-note").textContent).toBe(
+			"before <b>v5</b>",
+		);
+		expect(within(row).getByText("Kept until you delete it")).toBeTruthy();
+		await userEvent.click(
+			await within(row).findByRole("button", { name: /^Delete the backup/ }),
+		);
+		expect(
+			await screen.findByText("Note: before <b>v5</b>", { exact: false }),
+		).toBeTruthy();
+	});
+
+	it("Add note… selects Until I delete it and saves both", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({ id: "r-1", itemId: "stack-s1" }),
+		]);
+		api.backups.items.setNote.mutate.mockResolvedValue({ ok: true });
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Add the note/ }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Add note" });
+		const keep = within(dialog).getByRole("combobox", NOTE_KEEP);
+		expect((keep as HTMLSelectElement).value).toBe("auto");
+		expect(within(dialog).getByText("By the schedule's rule")).toBeTruthy();
+		await userEvent.type(
+			within(dialog).getByRole("textbox", { name: /Note/ }),
+			"before v5",
+		);
+		expect((keep as HTMLSelectElement).value).toBe("forever");
+		await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(api.backups.items.setNote.mutate).toHaveBeenCalledWith({
+				id: "stack-s1",
+				runId: "r-1",
+				note: "before v5",
+				keep: "forever",
+			}),
+		);
+	});
+
+	it("editing a note keeps the choice that was made, and says when days are over already", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				startedAt: NOW - 40 * 86_400_000,
+				note: "v4",
+				keep: "90d",
+				keptUntil: Date.now() + 86_400_000,
+			}),
+		]);
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Edit the note/ }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Edit note" });
+		const keep = within(dialog).getByRole("combobox", NOTE_KEEP);
+		await userEvent.type(
+			within(dialog).getByRole("textbox", { name: /Note/ }),
+			"!",
+		);
+		expect((keep as HTMLSelectElement).value).toBe("90d");
+		await userEvent.selectOptions(keep, "7d");
+		expect(within(dialog).getByText(/goes with the next backup/)).toBeTruthy();
+	});
+
+	it("Back up now sends the note and keeps the backup, and says a manual one pushes nothing out", async () => {
+		api.backups.items.runNow.mutate.mockResolvedValue({ jobId: "j1" });
+		const tab = await open();
+		await userEvent.click(
+			(
+				await screen.findAllByRole("button", { name: "Back up now" })
+			)[0] as Element,
+		);
+		expect(tab).toBeTruthy();
+		const dialog = await screen.findByRole("dialog", { name: "Back up now" });
+		expect(
+			within(dialog).getByText(
+				/As long as the oldest scheduled backups \(about 6 months\)/,
+			),
+		).toBeTruthy();
+		await userEvent.type(
+			within(dialog).getByRole("textbox", { name: /Note/ }),
+			"before v5 upgrade",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Back up" }),
+		);
+		await waitFor(() =>
+			expect(api.backups.items.runNow.mutate).toHaveBeenCalledWith({
+				id: "stack-s1",
+				note: "before v5 upgrade",
+				keep: "forever",
+			}),
+		);
+	});
+
+	it("a failed backup whose files are in the repository can be deleted", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				result: "failed",
+				snapshotId: null,
+			}),
+		]);
+		api.backups.items.points.query.mockResolvedValue([
+			point({ pointId: "snap-1", snapshotId: "snap-1", runId: "r-1" }),
+		]);
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Delete the backup/ }),
+		);
+		expect(
+			await screen.findByRole("button", { name: "Delete backup" }),
+		).toBeTruthy();
+		expect(
+			within(tab).queryByRole("button", { name: /^Restore the backup/ }),
+		).toBeNull();
+	});
+
+	it("Back up now says when the note was not saved", async () => {
+		api.backups.items.runNow.mutate.mockResolvedValue({
+			jobId: "j1",
+			noteSaved: false,
+		});
+		await open();
+		await userEvent.click(
+			(
+				await screen.findAllByRole("button", { name: "Back up now" })
+			)[0] as Element,
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Back up now" });
+		await userEvent.type(
+			within(dialog).getByRole("textbox", { name: /Note/ }),
+			"v5",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Back up" }),
+		);
+		expect(
+			await within(dialog).findByText("The note was not saved"),
+		).toBeTruthy();
+	});
+
+	it.each([
+		["manual", "90d"],
+		["scheduled", "forever"],
+	] as const)(
+		"says that a %s backup may go when it is given back to the rule",
+		async (trigger, keep) => {
+			api.backups.items.runs.query.mockResolvedValue([
+				run({
+					id: "r-1",
+					itemId: "stack-s1",
+					trigger,
+					startedAt: Date.now() - 300 * 86_400_000,
+					keep,
+				}),
+			]);
+			const tab = await open();
+			await userEvent.click(
+				await within(tab).findByRole("button", { name: /^Add the note/ }),
+			);
+			const dialog = await screen.findByRole("dialog", { name: "Add note" });
+			await userEvent.selectOptions(
+				within(dialog).getByRole("combobox", NOTE_KEEP),
+				"auto",
+			);
+			expect(
+				within(dialog).getByText(/may go with the next backup/),
+			).toBeTruthy();
+		},
+	);
+
+	it("does not say that a stack's copy before an update goes when it is given back to the next update", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				trigger: "pre-update",
+				keep: "forever",
+			}),
+		]);
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Add the note/ }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Add note" });
+		await userEvent.selectOptions(
+			within(dialog).getByRole("combobox", NOTE_KEEP),
+			"auto",
+		);
+		expect(within(dialog).queryByText(/with the next backup/)).toBeNull();
+	});
+
+	it("does not say that a backup goes when no clean-up gets to it", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				startedAt: Date.now() - 300 * 86_400_000,
+				stays: true,
+			}),
+		]);
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Add the note/ }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Add note" });
+		await userEvent.selectOptions(
+			within(dialog).getByRole("combobox", NOTE_KEEP),
+			"7d",
+		);
+		expect(within(dialog).queryByText(/with the next backup/)).toBeNull();
+	});
+
+	it("the schedule says that a backup of your own follows these numbers by default", async () => {
+		await open();
+		await userEvent.click(await screen.findByRole("tab", { name: "Schedule" }));
+		await userEvent.click(await screen.findByText("Own schedule"));
+		expect(
+			await screen.findByText(/lowering them can remove older ones/),
+		).toBeTruthy();
+	});
+
+	it("is in the actions menu on a phone", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({ id: "r-1", itemId: "stack-s1" }),
+		]);
+		renderNative(PAGE, { device: "phone", features: FEATURES });
+		const app = await screen.findByTestId("phone-shell");
+		const tab = await within(app).findByTestId("bk-backups");
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Actions for/ }),
+		);
+		expect(
+			await screen.findByRole("button", { name: "Add note…" }),
+		).toBeTruthy();
 	});
 });
