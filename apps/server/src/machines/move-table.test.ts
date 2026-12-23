@@ -246,6 +246,27 @@ describe("defined on both boxes by hand", () => {
 		},
 	);
 
+	test("moving, first box whole: neither is touched, and nothing is said to be lost", async () => {
+		await cut("moving");
+		await defineOnBox1();
+		const detail = await home();
+		expect(detail).toMatch(/neod starts neither while both are defined/);
+		expect(detail).not.toMatch(/found missing/);
+		kept();
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(facts()).toMatchObject({ lost: [], gone: [] });
+	});
+
+	test("undoing, first box whole: the copy that never ran goes, the original stays with its files", async () => {
+		await cut("undoing");
+		await defineOnBox1();
+		expect(await home()).toBe("");
+		expect(rowOf()).toBeNull();
+		expect(await m.dst.get(MV)).toBeNull();
+		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(WHOLE);
+	});
+
 	test("a finished move: a refused go back writes a lost file down as well", async () => {
 		m = await moveRig();
 		const { jobId } = await m.move();
