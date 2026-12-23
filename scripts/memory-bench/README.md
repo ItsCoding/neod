@@ -126,3 +126,31 @@ the Qdrant v1.21.0 server (by SHA-256, the static musl build).
 The image copies every file of this folder. A model file a stage needs goes into `files` in `sources.json` as
 `{ "url": "...", "sha256": "...", "dest": "models/<name>/<file>" }`; `prepare` fetches it into the data folder, because the
 other stages have no network.
+
+## The databases
+
+`test-engines`, `lancedb`, `qdrant` and `sqlite-vec` (both forms) follow the stage that makes the vectors. `test-engines`
+tries every engine with 500 made-up pieces; the three others each measure one engine with all pieces. Run them one at a time
+on a machine that does nothing else:
+
+```sh
+sh scripts/memory-bench/run.sh test-engines
+sh scripts/memory-bench/run.sh qdrant      # results/engine-qdrant.json
+```
+
+The index is built anew in `engines/<name>/` of the data folder. `results/exact.json` holds the exact neighbours all engines
+are compared with, `results/engine-<name>.partial.json` what was measured before a run died. A stored result is only used again
+for the same input, settings and code; otherwise it is renamed to `.previous.json`. All index and search settings, with their
+reasons, are in `engines/settings.mjs`.
+
+To run beside another measurement, give the run its own names and the processors the other does not use:
+`MEMORY_BENCH_IMAGE`, `MEMORY_BENCH_DIR`, `MEMORY_BENCH_CPUSET` (default `0-3`), `MEMORY_BENCH_MEMORY` (default `8g`).
+
+In the results, `search.<words|meaning|both>.<filter>` has the times in milliseconds (`cold`: the first search after a restart
+with the files dropped from the page cache), `found10` the share of the exact 10 that a meaning search returned, `answered`
+how many of the asked questions have an expected document among the first 10. Memory is the PSS of the engine's processes;
+`anon` of it cannot be dropped, `file` is mapped files. `delete` searches every file for the bytes of a marker (`markerGone`),
+of texts only the deleted project holds (`textsLeft`) and of the marker's vector (`vectorGone`). Such a search proves nothing
+where `delete.seenBefore` shows it saw nothing before either: LanceDB and Qdrant store text compressed. For those,
+`proof.deletedRowsLeft` (no deleted row remains) and, for LanceDB, `filesKept` 0 (every file was written anew) are the
+evidence.

@@ -56,8 +56,10 @@ quiet() {
 	fi
 }
 
-LIMITS="--cpus 4 --cpuset-cpus 0-3 --memory 8g --memory-swap 8g --network none"
-IMAGE=neod-memory-bench
+# Another image name, other processors and less memory: to run beside a measurement that must not be disturbed.
+MEMORY=${MEMORY_BENCH_MEMORY:-8g}
+LIMITS="--cpus 4 --cpuset-cpus ${MEMORY_BENCH_CPUSET:-0-3} --memory $MEMORY --memory-swap $MEMORY --network none"
+IMAGE=${MEMORY_BENCH_IMAGE:-neod-memory-bench}
 
 # A container with network and without limits.
 fetching() {
@@ -87,6 +89,23 @@ measure() {
 		return 0
 	fi
 	return "$status"
+}
+
+# The databases, after the stage that makes the vectors. `test-engines` tries each with 500 made-up pieces; each other stage
+# measures one, with the million pieces, in its own container: run one at a time, on a machine that does nothing else.
+STAGES="$STAGES test-engines lancedb qdrant sqlite-vec"
+# Under the limits and without network, but it stores nothing: a failing test stops the run.
+stage_test_engines() {
+	# $LIMITS is a list of words.
+	# shellcheck disable=SC2086
+	docker run --rm --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp "$IMAGE" node --test --test-concurrency=1 test/
+}
+stage_lancedb() { measure engine-lancedb node bench-engine.mjs lancedb; }
+stage_qdrant() { measure engine-qdrant node bench-engine.mjs qdrant; }
+# Exact search, and the small form: 1 bit, then ranked again.
+stage_sqlite_vec() {
+	measure engine-sqlite-vec node bench-engine.mjs sqlite-vec
+	measure engine-sqlite-vec-bit node bench-engine.mjs sqlite-vec-bit
 }
 
 usage() {
@@ -132,5 +151,6 @@ outside_repository "$data"
 docker build --tag "$IMAGE" "$here"
 for stage in "$@"; do
 	echo "== $stage" >&2
-	"stage_$stage"
+	# A function name has no "-".
+	"stage_$(echo "$stage" | tr - _)"
 done
