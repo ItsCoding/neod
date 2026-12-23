@@ -60,7 +60,9 @@ const container = (id: string): ProcessScope => ({
 });
 const unit = (name: string): ProcessScope => ({ kind: "unit", name });
 
-function harness(options: { diskBps?: number; rowMax?: number } = {}) {
+function harness(
+	options: { diskBps?: number; rowMax?: number; shares?: string[] } = {},
+) {
 	const db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
 	runMigrations(db);
@@ -79,7 +81,7 @@ function harness(options: { diskBps?: number; rowMax?: number } = {}) {
 	const procs = new Map<number, Proc>();
 	const containers = new Map<string, ContainerName>();
 	const network = new Map<string, { rxBps: number; txBps: number }>();
-	const names = ["media", "photos"];
+	const names = options.shares ?? ["media", "photos"];
 	const device = (share: string) => `0:${41 + names.indexOf(share)}`;
 
 	const details = (pid: number): ProcDetails | undefined => {
@@ -675,9 +677,7 @@ describe("the NAS", () => {
 		});
 		for (let i = 0; i < 4; i += 1) h.look();
 		h.look();
-		expect(h.shareRows()).toMatchObject([
-			{ share: "photos", named: "likely" },
-		]);
+		expect(h.shareRows()).toMatchObject([{ share: "photos", named: "likely" }]);
 	});
 
 	it("after a look that failed nobody is likely", () => {
@@ -689,6 +689,105 @@ describe("the NAS", () => {
 		for (let i = 0; i < 4; i += 1) h.look(l);
 		h.look();
 		expect(h.shareRows()[0]?.named).not.toBe("likely");
+	});
+});
+
+describe("the edges of what is counted", () => {
+	it("counts a look for its own minute only", () => {
+		const h = harness();
+		for (let i = 0; i < 6; i += 1)
+			h.look({ shares: { photos: { readBytes: 100 } } });
+		for (let i = 0; i < 6; i += 1)
+			h.look({ shares: { photos: { readBytes: 1 } } });
+		h.look();
+		expect(h.shareRows(T)).toMatchObject([{ read_bytes: 600 }]);
+		expect(h.shareRows(T + MINUTE)).toMatchObject([{ read_bytes: 6 }]);
+	});
+
+	it("takes no time and no network from a look that covers more than 25 s, and no network from one after a gap", () => {
+		const h = harness();
+		postgres(h, 1);
+		h.network.set("container:immich_postgres", { rxBps: 100, txBps: 0 });
+		h.look();
+		h.look();
+		h.look({ ms: 26_000 });
+		h.look({ gap: true, ms: 4000 });
+		h.look({ ms: 5000 });
+		h.look();
+		expect(h.recorded()).toMatchObject([{ seconds: 25 }]);
+		expect(h.users()).toMatchObject([{ net_rx_bytes: 2500 }]);
+	});
+
+	it("gives a container on the host's network none of the host's traffic", () => {
+		const h = harness();
+		h.containers.set("cccccccccccc", {
+			name: "on_host",
+			stack: null,
+			service: null,
+			ownNetwork: false,
+		});
+		h.add({ pid: 1, name: "nginx", scope: container("cccccccccccc") });
+		h.network.set("container:on_host", { rxBps: 5000, txBps: 5000 });
+		h.minute({ bytes: { 1: { read: 1 } } });
+		expect(h.users()).toMatchObject([{ net_rx_bytes: 0, net_tx_bytes: 0 }]);
+	});
+
+	it("has a row for a writer that ended before the minute in which its write reaches the NAS", () => {
+		const h = harness();
+		h.add({ pid: 70, name: "cp", scope: unit("copy.service") });
+		for (let i = 0; i < 4; i += 1) h.look();
+		for (let i = 0; i < 2; i += 1)
+			h.look({
+				bytes: { 70: { write: 5 * MIB } },
+				holders: [
+					{
+						pid: 70,
+						files: [{ path: "/copy", access: "write", moved: 5 * MIB }],
+					},
+				],
+			});
+		h.procs.clear();
+		h.look({
+			shares: { photos: { writeBytes: 10 * MIB, dataOps: 20 } },
+			holders: [],
+		});
+		for (let i = 0; i < 6; i += 1) h.look();
+		expect(h.users(T + MINUTE)).toMatchObject([
+			{
+				program: "cp",
+				app: "copy",
+				processes: 1,
+				command: "cp --serve",
+				write_bytes: 0,
+				nas: [{ share: "photos", certainty: "likely" }],
+			},
+		]);
+	});
+
+	it("does not give up what it knows of a process for a later look that knows less", () => {
+		const h = harness();
+		const restic = {
+			pid: 30,
+			name: "restic",
+			scope: unit("backup.service"),
+		};
+		h.add(restic);
+		h.look({ bytes: { 30: { read: 5 } } });
+		h.add({ ...restic, undescribed: true });
+		for (let i = 0; i < 6; i += 1) h.look({ bytes: { 30: { read: 5 } } });
+		expect(h.users()).toMatchObject([
+			{ app_kind: "service", app: "backup", read_bytes: 30 },
+		]);
+	});
+
+	it("never counts more checks of neod's own than the share was asked", () => {
+		const h = harness();
+		h.look({
+			shares: { photos: { checkOps: 1 } },
+			probes: ["photos", "photos"],
+		});
+		for (let i = 0; i < 6; i += 1) h.look();
+		expect(h.shareRows()).toMatchObject([{ check_ops: 1, neod_checks: 1 }]);
 	});
 });
 
@@ -729,6 +828,18 @@ describe("what a row may take", () => {
 	/** `n` paths of `length` characters. */
 	const paths = (n: number, length: number, fill = "d") =>
 		Array.from({ length: n }, (_, i) => `/${i}${fill.repeat(length - 2)}`);
+
+	it("leaves out a share whose group's name alone would not fit", () => {
+		const long = "s".repeat(1100);
+		const h = harness({ shares: ["photos", long] });
+		reading(h, [
+			{ share: "photos", paths: ["/a"] },
+			{ share: long, paths: ["/b"] },
+		]);
+		const { bytes, nas } = stored(h);
+		expect(bytes).toBeLessThanOrEqual(1024);
+		expect(nas.map((s) => s.share)).toEqual(["photos"]);
+	});
 
 	it("cuts a command at 200 characters", () => {
 		const h = harness();
