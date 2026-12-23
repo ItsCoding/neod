@@ -1101,6 +1101,50 @@ describe("publishing_set", () => {
 	const run = (input: unknown, caller: unknown = publishingCaller().caller) =>
 		callTool(registry, "publishing_set", input, toolCtx(caller));
 
+	test("the direct port and LAN access of an app on another box name the box, and are asked about", async () => {
+		const { caller, calls } = publishingCaller();
+		const far = {
+			...caller,
+			boxes: {
+				list: async () => [
+					{ id: "local", name: "neo-host" },
+					{ id: "box-00000b02", name: "box-2" },
+				],
+			},
+			stacks: {
+				...caller.stacks,
+				get: async () => ({ name: "web", box: "box-00000b02" }),
+			},
+		};
+		const direct = {
+			action: "stack_direct",
+			name: "web",
+			enabled: true,
+			service: "app",
+			containerPort: 80,
+			hostPort: 8080,
+		};
+		const off = { action: "stack_lan_access", name: "web", enabled: false };
+		for (const input of [direct, off])
+			await expect(run(input, far)).rejects.toThrow(
+				/^Say which box: web is on box-2\.$/,
+			);
+		expect(calls.setDirect).not.toHaveBeenCalled();
+		expect(calls.setLanAccess).not.toHaveBeenCalled();
+		for (const input of [direct, off])
+			expect(
+				riskOf(registry, "publishing_set", { ...input, box: "box-2" }),
+			).toBe("control");
+		await run({ ...direct, box: "box-2" }, far);
+		expect(calls.setDirect).toHaveBeenCalledWith({
+			name: "web",
+			enabled: true,
+			service: "app",
+			containerPort: 80,
+			hostPort: 8080,
+		});
+	});
+
 	test("the class comes from the input, through the registry's schema", () => {
 		const risk = (input: unknown) => riskOf(registry, "publishing_set", input);
 		expect(

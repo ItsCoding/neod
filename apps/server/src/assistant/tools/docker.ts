@@ -297,7 +297,7 @@ function onBox(
  * A call that changes or runs an app of another box names that box, so that its approval shows where it happens. Without one,
  * or with the wrong one, it is answered with the box the app is on.
  */
-async function assertStackBox(
+export async function assertStackBox(
 	ctx: ToolCtx,
 	name: string,
 	named: string | undefined,
