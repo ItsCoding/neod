@@ -81,6 +81,11 @@ describe("TabStrip keyboard", () => {
 		expect(props.onKill).not.toHaveBeenCalled();
 	});
 
+	it("names a tab in full under the pointer, however short the chip cuts it", () => {
+		renderStrip();
+		expect(tab("beta").getAttribute("title")).toBe("beta");
+	});
+
 	it("has a first tab stop when no session is open", () => {
 		renderStrip({ currentId: "" });
 		expect(
@@ -175,6 +180,34 @@ describe("TabStrip menu", () => {
 			screen.getByRole("menuitem", { name: "Move to Window 2" }),
 		);
 		expect(moves.toWindow).toHaveBeenCalledWith(C, moves.targets[0]);
+	});
+
+	// Safari and Firefox on macOS give a button no focus on a click, so the menu would hand it back to the terminal of the
+	// window the tab has just left, and that window would come in front of the new one.
+	it("gives the focus back to nothing after a tab was moved away, and as usual after anything else", async () => {
+		const moves = {
+			targets: [],
+			toNewWindow: vi.fn(() => true),
+			toWindow: vi.fn(() => true),
+		};
+		renderStrip({ moves });
+		const elsewhere = document.body.appendChild(
+			document.createElement("input"),
+		);
+		const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+		elsewhere.focus();
+		open("beta");
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: /^Move to new window(?! on)/ }),
+		);
+		await settled();
+		expect(document.activeElement).not.toBe(elsewhere);
+		elsewhere.focus();
+		open("beta");
+		await userEvent.click(screen.getByRole("menuitem", { name: /^Close tab/ }));
+		await settled();
+		expect(document.activeElement).toBe(elsewhere);
+		elsewhere.remove();
 	});
 
 	it("closes and kills through the page's own questions", async () => {

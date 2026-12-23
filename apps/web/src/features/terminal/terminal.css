@@ -180,7 +180,8 @@
 .wm-titlebar .trm-tab {
 	height: 26px;
 	width: 172px;
-	min-width: 96px;
+	/* About eight characters of the name beside the icon, the dot and the close button: below that the strip scrolls. */
+	min-width: 140px;
 	max-width: 172px;
 	flex: 0 1 172px;
 	padding: 0 4px 0 10px;

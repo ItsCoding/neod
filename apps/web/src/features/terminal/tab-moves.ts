@@ -70,7 +70,7 @@ export function useTabMoves(
 					kind: "warn",
 					sub: "Close a tab there first.",
 				});
-				return;
+				return false;
 			}
 			const left = myTabs().length;
 			open(id, target.name, null);
@@ -81,6 +81,7 @@ export function useTabMoves(
 				.map((w) => w.name)
 				.indexOf(target.name);
 			toast(`“${nameOf(id)}” is now in Window ${number + 1}`, kept);
+			return true;
 		},
 		toNewWindow(id, tiled) {
 			if (myTabs().length < 2) {
@@ -88,7 +89,7 @@ export function useTabMoves(
 					kind: "info",
 					sub: "This window has only this tab.",
 				});
-				return;
+				return false;
 			}
 			const before = readTerminalWindows();
 			const name = newInstance();
@@ -101,7 +102,7 @@ export function useTabMoves(
 			if (opened === null) {
 				// Too many windows (the shell has said so): everything as it was.
 				updateTerminalWindows(() => before);
-				return;
+				return false;
 			}
 			if (tiled) {
 				const mine = myId && controller.store.getState().windows[myId];
@@ -117,6 +118,7 @@ export function useTabMoves(
 				.map((w) => w.name)
 				.indexOf(name);
 			toast(`“${nameOf(id)}” opened in Window ${number + 1}`, kept);
+			return true;
 		},
 	};
 }

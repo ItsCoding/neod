@@ -86,9 +86,16 @@ function StripLink({
 export type TabMoves = {
 	/** The other Terminal windows. */
 	targets: readonly OtherWindow[];
-	toNewWindow(id: string, tiled: "right" | undefined): void;
-	toWindow(id: string, target: OtherWindow): void;
+	/** True when the tab left this window. */
+	toNewWindow(id: string, tiled: "right" | undefined): boolean;
+	toWindow(id: string, target: OtherWindow): boolean;
 };
+
+/**
+ * A tab closed with the keyboard: its neighbour takes the focus once the tab is gone, after the page's question if it
+ * asks one. Module state: the page, and with it this strip, may be replaced meanwhile.
+ */
+let afterKeyboardClose: { gone: string; next: string } | undefined;
 
 /** Touch screens start a drag after a press this long, so a swipe still scrolls the strip. */
 const TOUCH_PRESS_MS = 300;
@@ -483,6 +490,18 @@ export function TabStrip({
 		buttons.current.get(refocus.current)?.focus();
 		refocus.current = undefined;
 	}, [renaming]);
+	/** A row of the menu moved the tab out of this window. */
+	const movedAway = useRef(false);
+	useEffect(() => {
+		const pending = afterKeyboardClose;
+		if (!pending || shown.includes(pending.gone)) return;
+		const button = buttons.current.get(pending.next);
+		if (!button) return;
+		afterKeyboardClose = undefined;
+		// The terminal of the session that opens now leaves the keyboard here (`Workspace`).
+		button.dataset.keepsFocus = "";
+		button.focus();
+	});
 
 	const rename = (id: string, next: string) => {
 		trpcClient.terminal.sessions.rename
@@ -511,6 +530,8 @@ export function TabStrip({
 		} else if (event.key === "Delete" || event.key === "Backspace") {
 			// Backspace is the Delete key of a Mac keyboard.
 			event.preventDefault();
+			const next = shown[at - 1] ?? shown[at + 1];
+			afterKeyboardClose = next ? { gone: id, next } : undefined;
 			onClose(id);
 		} else if (event.key === "F2" && byId.has(id)) {
 			event.preventDefault();
@@ -603,7 +624,16 @@ export function TabStrip({
 											aria-selected={active}
 											tabIndex={id === tabStop ? 0 : -1}
 											className="trm-tab-b"
-											onFocus={() => setFocusId(id)}
+											title={name}
+											onFocus={() => {
+												setFocusId(id);
+												// The question about closing it was cancelled: nothing is left to do.
+												if (afterKeyboardClose?.gone === id)
+													afterKeyboardClose = undefined;
+											}}
+											onBlur={(event) => {
+												delete event.currentTarget.dataset.keepsFocus;
+											}}
 											onClick={(event) => {
 												if (!drag.swallows(event.detail)) onOpen(id);
 											}}
@@ -642,6 +672,13 @@ export function TabStrip({
 									className="menu rx trm-tab-menu"
 									collisionPadding={8}
 									onCloseAutoFocus={(event) => {
+										// Where a button takes no focus on a click, the menu would give it back to the terminal
+										// of this window, which would then come in front of the window the tab went to.
+										if (movedAway.current) {
+											movedAway.current = false;
+											event.preventDefault();
+											return;
+										}
 										const next = renameNext.current;
 										if (next === undefined) return;
 										renameNext.current = undefined;
@@ -664,17 +701,23 @@ export function TabStrip({
 											<MenuRow
 												label="Move to new window"
 												sub="It reconnects, the session keeps running"
-												onSelect={() => moves.toNewWindow(id, undefined)}
+												onSelect={() => {
+													movedAway.current = moves.toNewWindow(id, undefined);
+												}}
 											/>
 											<MenuRow
 												label="Move to new window on the right"
-												onSelect={() => moves.toNewWindow(id, "right")}
+												onSelect={() => {
+													movedAway.current = moves.toNewWindow(id, "right");
+												}}
 											/>
 											{moves.targets.map((target) => (
 												<MenuRow
 													key={target.name}
 													label={`Move to Window ${target.number}`}
-													onSelect={() => moves.toWindow(id, target)}
+													onSelect={() => {
+														movedAway.current = moves.toWindow(id, target);
+													}}
 												/>
 											))}
 											<ContextMenu.Separator className="menu-sep" />

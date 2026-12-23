@@ -579,10 +579,12 @@ export function Workspace({
 	useEffect(() => {
 		// Focusing raises the window: one behind another stays there when its session comes up (several Terminal windows).
 		if (!interactive || windowFocusedRef.current === false) return;
-		// A tab being renamed keeps the keyboard: the connection of the session being named may just have come up.
-		const renaming =
-			document.activeElement?.classList.contains("trm-tab-rename");
-		if (!chatShownRef.current && !renaming) termRef.current?.focus();
+		// A tab being renamed keeps the keyboard, and so does the tab that got it after a close by keyboard: the connection
+		// of the session may just have come up.
+		const held = document.activeElement?.matches(
+			".trm-tab-rename, [data-keeps-focus]",
+		);
+		if (!chatShownRef.current && !held) termRef.current?.focus();
 	}, [interactive]);
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);

@@ -528,6 +528,24 @@ describe("in a desktop window", () => {
 		);
 	});
 
+	it("gives the keyboard to the neighbour tab after a tab is closed with the keyboard, also through the question", async () => {
+		const user = userEvent.setup();
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
+		renderWorkspace({}, fakeWindow());
+		await live();
+		const logs = await screen.findByRole("tab", { name: /logs/ });
+		logs.focus();
+		await user.keyboard("{Delete}");
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Leave running in the background",
+			}),
+		);
+		await waitFor(() =>
+			expect(document.activeElement).toBe(barTabs()[0] as HTMLElement),
+		);
+	});
+
 	it("asks before it kills a session from the tab menu, also while it is not connected", async () => {
 		const user = userEvent.setup();
 		renderWorkspace({}, fakeWindow());
