@@ -676,7 +676,6 @@ describe("NewStackWizard with a Git source", { timeout: 20_000 }, () => {
 	});
 
 	it("asks for no key and drops none when the setup never used one", async () => {
-		const user = userEvent.setup();
 		renderWizard();
 		await screen.findByRole("heading", { name: "New stack" });
 		cleanup();
