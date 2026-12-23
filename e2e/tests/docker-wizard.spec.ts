@@ -120,7 +120,7 @@ test.describe("an app from a Git repository", () => {
 		const log = page.getByRole("log", { name: "Deploy log · tape" });
 		await expect(log).toContainText("neod did not start this stack");
 		await expect(log).toContainText("recorder: Uses the host network");
-		await expect(log).toContainText("nothing was deployed yet");
+		await expect(log).toContainText("nothing has been deployed yet");
 		await expect(log).not.toContainText("network_mode_host");
 		await expect(
 			page.getByRole("list", { name: "Steps" }).locator("li.is-ok"),

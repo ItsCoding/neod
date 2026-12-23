@@ -128,11 +128,11 @@ describe("the first deploy of a git stack that asks for the host network", () =>
 
 		const lines = logOf(jobId);
 		expect(lines.slice(-5)).toEqual([
-			"neod did not start this stack: it needs your approval first.",
-			"What it asks for that you have not allowed yet:",
+			"neod did not start this stack.",
+			"It asks for what you have not allowed yet:",
 			"  recorder: Uses the host network",
-			"To allow it, choose “Review and deploy” on the stack's page.",
-			"git: nothing was deployed yet; the project folder is filled by the first deploy that runs",
+			"Allow it on the stack's page: “Review and deploy”.",
+			"git: nothing has been deployed yet",
 		]);
 		expect(lines.join("\n")).not.toContain("network_mode_host");
 

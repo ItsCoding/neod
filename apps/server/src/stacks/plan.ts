@@ -66,10 +66,10 @@ function approvalLines(added: string[]): string[] {
 		return `  ${service || "the compose file"}: ${RISK_TEXT[code as RiskCode].title}`;
 	});
 	return [
-		"neod did not start this stack: it needs your approval first.",
-		"What it asks for that you have not allowed yet:",
+		"neod did not start this stack.",
+		"It asks for what you have not allowed yet:",
 		...new Set(wanted),
-		"To allow it, choose “Review and deploy” on the stack's page.",
+		"Allow it on the stack's page: “Review and deploy”.",
 	];
 }
 

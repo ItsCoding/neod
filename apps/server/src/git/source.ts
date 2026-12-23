@@ -657,8 +657,7 @@ export async function assertLinksInside(
 }
 
 /** The last line of a deploy that stopped before the stack had ever run: there is no commit to go back to. */
-export const NOTHING_DEPLOYED_LINE =
-	"git: nothing was deployed yet; the project folder is filled by the first deploy that runs";
+export const NOTHING_DEPLOYED_LINE = "git: nothing has been deployed yet";
 
 /**
  * G1-6 C-5: puts the project folder back when a deploy stops before its model became the deployed one (approval,

@@ -176,9 +176,11 @@ export function ApprovalBanner({
 							</Button>
 						}
 					>
-						{approval.commit ? `Commit ${approval.commit} ` : "A change "}adds{" "}
-						{approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}. neod did
-						not deploy it.
+						{approval.commit
+							? `Commit ${approval.commit.slice(0, 12)} `
+							: "A change "}
+						adds {approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}.
+						neod did not deploy it.
 					</Banner>
 				</div>
 			) : null}
