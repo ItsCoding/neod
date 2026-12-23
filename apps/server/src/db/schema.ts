@@ -112,6 +112,8 @@ export const session = sqliteTable("session", {
 	criticalAt: integer("critical_at"),
 	/** Why `revokedAt` was set: `idle`, `expired`, `signin-off`, `replaced` or `revoked` (on purpose); null while live (0060). */
 	endedBy: text("ended_by").$type<SessionEnd>(),
+	/** When a passkey last proved this session: the sign-in or a confirm (0121). */
+	passkeyAt: integer("passkey_at"),
 });
 
 export const audit = sqliteTable(
