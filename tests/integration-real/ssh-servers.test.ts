@@ -597,6 +597,55 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			]);
 		});
 
+		// sshd with PAM lets the login through and then takes the account's forwarding away, as far as we know: the log says what
+		// the owner is told. Whatever it is, the password went once.
+		it("an expired password on a jump host: what happens is logged, and there is no second try", async () => {
+			const user = "neodjexpired";
+			const conf = "/etc/ssh/sshd_config.d/00-neod-jump-expired-test.conf";
+			run(["useradd", "--create-home", "--shell", "/bin/bash", user]);
+			try {
+				run([
+					"sh",
+					"-c",
+					`echo '${user}:${JUMP_SAVED}' | chpasswd && chage -d 0 ${user} && printf 'Match User ${user}\\nPasswordAuthentication yes\\n' > ${conf} && systemctl reload ssh`,
+				]);
+				const reports: ServerAuthReport[] = [];
+				// the probe is one ssh: the jump host logs in with the password and opens the way to the server
+				const probe = await probeServerHostKey(
+					{
+						address: addressOf(SECOND_NAME),
+						port: 22,
+						user: LOGIN_USER,
+						jump: {
+							...jump,
+							user,
+							signIn: saved(JUMP_SAVED, "srv-jump-expired/1"),
+						},
+					},
+					{
+						exec,
+						gates: createLoginGates(),
+						report: (report) => reports.push(report),
+					},
+				);
+				console.log(
+					"expired password on a jump host:",
+					JSON.stringify({
+						hostKey: probe.hostKey !== null,
+						kind: probe.error?.kind,
+						hop: probe.error?.hop,
+						message: probe.error?.message,
+						reports,
+					}),
+				);
+				expect(probe.error?.message ?? "").not.toContain(JUMP_SAVED);
+				expect(logins(run, user)).toEqual(["Accepted password"]);
+			} finally {
+				run(["sh", "-c", `rm -f ${conf}; systemctl reload ssh`]);
+				run(["userdel", "--remove", "--force", user]);
+			}
+		});
+
 		it("a changed host key: no password is sent", async () => {
 			const user = account("neodpin");
 			// any other key than the server's: the pin does not match
@@ -625,11 +674,13 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					"const { testServer } = await import(app + '/remote/server-key-install.js');",
 					"const { runSsh } = await import(app + '/remote/run-ssh.js');",
 					'let input = ""; for await (const chunk of process.stdin) input += chunk;',
-					"const { ep, passwords } = JSON.parse(input);",
+					"const { ep, keyed, passwords } = JSON.parse(input);",
 					"const signIn = (name) => ({ kind: 'password', password: () => passwords[name], gate: name });",
 					"ep.signIn = signIn('dest'); ep.jump.signIn = signIn('jump');",
 					"const facts = await testServer(ep, { exec: runSsh });",
-					"console.log(JSON.stringify(facts));",
+					// a key on both hops: ssh gets this process's environment, not one made for the askpass program
+					"const keyFacts = await testServer(keyed, { exec: runSsh });",
+					"console.log(JSON.stringify({ shell: process.env.SHELL, facts, keyFacts }));",
 				].join("\n"),
 			);
 			run(["rm", "-rf", remote]);
@@ -689,8 +740,14 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					],
 					{
 						encoding: "utf8",
+						// keys and passwords go in on stdin only
 						input: JSON.stringify({
 							ep,
+							keyed: endpoint({
+								address: addressOf(SECOND_NAME),
+								port: 22,
+								jump,
+							}),
 							passwords: { dest: SAVED, jump: JUMP_SAVED },
 						}),
 						timeout: 120_000,
@@ -698,8 +755,10 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				);
 				expect(unit.status, unit.stderr + unit.stdout).toBe(0);
 				expect(JSON.parse(unit.stdout)).toMatchObject({
-					tmux: true,
-					sftp: true,
+					// what systemd sets for such an account: ssh would run the jump through it
+					shell: "/usr/sbin/nologin",
+					facts: { tmux: true, sftp: true },
+					keyFacts: { tmux: true, sftp: true },
 				});
 			} finally {
 				run(["userdel", "--force", "neos1c"]);
