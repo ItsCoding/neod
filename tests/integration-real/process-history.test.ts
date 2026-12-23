@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	type MountstatsEntry,
 	opsRaised,
 	parseMountstats,
 } from "../support/process-sources.js";
-import { container, ok, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	copyTrpcWs,
+	ok,
+	root,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
 import {
 	NFS_EXPORT,
@@ -14,11 +23,12 @@ import {
 	startNfsServer,
 	thawNfsServer,
 } from "./nfs-server.js";
-import { setEnv } from "./vm-api.js";
+import { ORIGIN, setEnv } from "./vm-api.js";
 
 // The history of the process overview on a real host: neod's own sampler and recorder against the installed neo-helper and
 // the kernel's /proc, with a NAS share. What it costs when nothing happens, and what it says about three programs: one that
-// writes to the share, a shell that only stands on it while its short children read, and one that lists folders.
+// writes to the share, a shell that only stands on it while its short children read, and one that lists folders. And what
+// it says of two programs that talk over TCP, with `ss` run by neod and `proc.sockets` by the helper.
 // The rows are read from neod's database. Every measured number is logged in a line that starts with `P5 `.
 //
 // Not proven here: Debian 13's own kernel (the runner's is used), and a week of rows.
@@ -30,7 +40,10 @@ const POINT = "/mnt/neo/nas";
 const PROXY = "neo-p5-proxy";
 const PROXY_SOCKET = "/run/neo-p5/helper.sock";
 const PROXY_LOG = "/run/neo-p5/ops.log";
-const UNITS = ["sleepers", "writer", "shell", "find"].map((u) => `neo-p5-${u}`);
+const UNITS = ["sleepers", "writer", "shell", "find", "recv", "send"].map(
+	(u) => `neo-p5-${u}`,
+);
+const CLIENT = `${DIR}/processes-client.mjs`;
 const FEATURES = ["home", "activity", "settings", "settings.storage"];
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
@@ -112,6 +125,8 @@ interface ProcessMinute {
 	processes: number;
 	read_bytes: number;
 	write_bytes: number;
+	net_rx_bytes: number;
+	net_tx_bytes: number;
 	nas: string | null;
 }
 const between = (from: number, to: number) =>
@@ -231,6 +246,12 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			ok(["chmod", "0755", DIR]);
 			onTarget(`${DIR}/proxy.cjs`, PROXY_SCRIPT);
 			ok(["chmod", "0644", `${DIR}/proxy.cjs`]);
+			execFileSync("docker", [
+				"cp",
+				join(root, "tests", "integration-real", "processes-client.mjs"),
+				`${container}:${CLIENT}`,
+			]);
+			copyTrpcWs(DIR);
 			start(
 				PROXY,
 				"--property=User=neo",
@@ -303,6 +324,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(used).toBeLessThanOrEqual(HELPER_CPU_BUDGET_US);
 			expect(calls["proc.sample"]).toBeGreaterThanOrEqual(28);
 			expect(calls["proc.files"] ?? 0).toBe(0);
+			// the kernel's NFS connection is asked about once; nothing else of an idle host moves 64 KiB
+			expect(calls["proc.sockets"] ?? 0).toBeLessThanOrEqual(5);
 			expect(Object.keys(raised).filter((op) => op !== "FSSTAT")).toEqual([]);
 			expect(recorded.map((r) => r.minute)).toEqual(
 				[0, 1, 2, 3, 4].map((i) => from + i * MINUTE),
@@ -335,7 +358,14 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			const rows = processMinutes(from, to).filter(
 				(r) => r.app === "neo-p5-writer",
 			);
-			log("writer", { shares, rows });
+			const kernel = processMinutes(from, to).filter(
+				(r) => r.program === "NFS client (kernel)",
+			);
+			log("writer", { shares, rows, kernel });
+			// what was written went out over the kernel's own connection, which no process holds
+			expect(
+				kernel.reduce((sum, r) => sum + r.net_tx_bytes, 0),
+			).toBeGreaterThan(30 * MIB);
 			expect(
 				shares.some((s) => s.write_bytes > 0 && s.named === "likely"),
 			).toBe(true);
@@ -404,6 +434,94 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(shares[0]?.list_ops).toBeGreaterThan(0);
 			expect(shares[0]?.read_bytes).toBe(0);
 			expect(shares[0]?.named).toBe("nobody");
+		});
+
+		it("two programs that talk over TCP are each named with their traffic, live and in the history", async () => {
+			const port = 45_991;
+			const listed = () =>
+				run(["bash", "-c", `ss -Hltn sport = :${port} | grep -q .`]).status;
+			start(
+				"neo-p5-recv",
+				NODE,
+				"-e",
+				`require("net").createServer((s)=>s.resume()).listen(${port},"127.0.0.1")`,
+			);
+			await expect.poll(listed, { timeout: 30_000 }).toBe(0);
+			const from = await nextMinute();
+			// 1 MiB a second over one connection that stays open
+			start(
+				"neo-p5-send",
+				NODE,
+				"-e",
+				`const s=require("net").connect(${port},"127.0.0.1");const b=Buffer.alloc(${MIB},7);setInterval(()=>s.write(b),1000)`,
+			);
+			const watched = run(
+				[
+					NODE,
+					CLIENT,
+					JSON.stringify({
+						origin: ORIGIN,
+						cookie: host.api.cookie,
+						durationMs: 25_000,
+					}),
+				],
+				undefined,
+				90_000,
+			);
+			expect(watched.status, watched.err).toBe(0);
+			// what one run of `ss` costs on this host, twenty of them
+			const cost = sh(
+				"TIMEFORMAT='%R %U %S'; { time for i in $(seq 20); do ss -tinHOe >/dev/null; done; } 2>&1; ss -tinHOe | wc -l",
+			).trim();
+			const to = from + MINUTE;
+			await until(to);
+			stop("neo-p5-send");
+			stop("neo-p5-recv");
+			await written(to);
+
+			interface Seen {
+				app: string;
+				net: { rxBps: number; txBps: number; basis: string };
+			}
+			const events = watched.out
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line) as Seen[]);
+			const most = (app: string, of: "rxBps" | "txBps") =>
+				Math.max(
+					0,
+					...events
+						.flat()
+						.filter((r) => r.app === app && r.net.basis === "tcp")
+						.map((r) => r.net[of]),
+				);
+			const rows = processMinutes(from, to);
+			const bytes = (app: string, of: "net_rx_bytes" | "net_tx_bytes") =>
+				rows.filter((r) => r.app === app).reduce((sum, r) => sum + r[of], 0);
+			const calls = helperCalls(from, to);
+			log("tcp", {
+				ssSecondsFor20AndSockets: cost,
+				calls,
+				events: events.length,
+				live: {
+					sendTx: most("neo-p5-send", "txBps"),
+					recvRx: most("neo-p5-recv", "rxBps"),
+				},
+				rows: rows.filter((r) => r.app.startsWith("neo-p5-")),
+			});
+			expect(most("neo-p5-send", "txBps")).toBeGreaterThan(256 * 1024);
+			expect(most("neo-p5-recv", "rxBps")).toBeGreaterThan(256 * 1024);
+			expect(most("neo-p5-send", "rxBps")).toBeLessThan(64 * 1024);
+			// about a minute at 1 MiB a second, counted once on each side
+			for (const [app, of] of [
+				["neo-p5-send", "net_tx_bytes"],
+				["neo-p5-recv", "net_rx_bytes"],
+			] as const) {
+				expect(bytes(app, of)).toBeGreaterThan(20 * MIB);
+				expect(bytes(app, of)).toBeLessThan(75 * MIB);
+			}
+			// a socket is asked about once, not at every look
+			expect(calls["proc.sockets"] ?? 0).toBeLessThanOrEqual(8);
 		});
 
 		it("what the rows of this run take", () => {
