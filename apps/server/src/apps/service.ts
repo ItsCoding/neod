@@ -12,6 +12,7 @@ import {
 	type CreateStackInput,
 	NeoError,
 	type RiskCode,
+	splitRiskKey,
 } from "@neo/shared";
 import { reachesHostOf } from "../access/container-risk.js";
 import type { ImageProjectService } from "../docker/image-projects/service.js";
@@ -251,7 +252,8 @@ const labelFlags = (services: string[]): string[] =>
 /**
  * What the app service acknowledges when it deploys one of an app's stacks: the codes of the flags the compose check found, which
  * must all be in `allowed`, spelled out. Any other flag, the same flag for another path or another service, is refused and nothing
- * is acknowledged: the acknowledgement covers exactly the app's folder and neo's own labels.
+ * is acknowledged: the acknowledgement covers exactly the app's folder and neo's own labels. `allowed` names the settings; how
+ * the folder is used and what a label says are the template's.
  */
 export function acknowledgementFor(
 	riskKeys: string[],
@@ -259,12 +261,13 @@ export function acknowledgementFor(
 ): RiskCode[] {
 	const codes = new Set<RiskCode>();
 	for (const key of riskKeys) {
-		if (!allowed.includes(key))
+		const { base, code } = splitRiskKey(key);
+		if (!allowed.includes(base))
 			throw new NeoError(
 				"INVALID",
-				`The compose file of the app asks for more than its folder and neod's labels (${key.slice(0, 200)}); nothing was acknowledged`,
+				`The compose file of the app asks for more than its folder and neod's labels (${base.slice(0, 200)}); nothing was acknowledged`,
 			);
-		codes.add(key.split("|")[0] as RiskCode);
+		codes.add(code as RiskCode);
 	}
 	return [...codes];
 }
