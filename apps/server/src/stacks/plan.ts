@@ -1,0 +1,490 @@
+import { dirname } from "node:path";
+import type { ComposeModel, DockerDriver } from "@neo/host";
+import {
+	NeoError,
+	type RiskCode,
+	type StackApplyInput,
+	type StackPlanSummary,
+} from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { writeAudit } from "../auth/audit.js";
+import { publicHostname } from "../db/schema.js";
+import { Registries, registryLogins } from "../docker/registries.js";
+import type { StackDeployParams } from "../jobs/kinds/stack-deploy.js";
+import type { ValueRedactor } from "../jobs/redact.js";
+import { publishedServices } from "../publishing/routes.js";
+import { analyzeCompose, externalInventory } from "./analyze.js";
+import { PREPARE, type StepSink, stepper, VALIDATE, WRITE } from "./apply.js";
+import {
+	readTextOrNull,
+	sha256Hex,
+	writeComposeFile,
+	writeFileAtomic,
+} from "./compose-file.js";
+import type { StackEnv } from "./env.js";
+import { protectedPaths } from "./files-protect.js";
+import { bindExclusions, bindSourcesOf } from "./files-set.js";
+import type { StackFiles } from "./files-snapshot.js";
+import { deployedFootprints } from "./footprint.js";
+import { LanSubnets, ProxyIpam } from "./ipam.js";
+import type { StackJobDeps } from "./job-deps.js";
+import { composeProjectOf, type StackLayout } from "./layout.js";
+import {
+	nasMountError,
+	panelHomeVerdict,
+	panelMountsOf,
+	panelSourceProblem,
+	readNeoMounts,
+} from "./mounts.js";
+import { buildOverride } from "./override.js";
+import { pinsOf } from "./revisions.js";
+import {
+	acknowledgeable,
+	approvalToken,
+	codesOf,
+	crossKeys,
+	newRisks,
+	policyFrom,
+	riskKey,
+} from "./risk.js";
+import type { RevisionRow, StackRow, StackStore } from "./store.js";
+
+const AUTO_TRIGGERS = ["webhook", "poll", "image-update"];
+const MAX_NOTE = 500;
+
+const messageOf = (error: unknown): string =>
+	error instanceof Error ? error.message : String(error);
+
+/** What plan asks of the git source's guard (the project folder is put back when a deploy stops before its model runs). */
+export interface PlanGuard {
+	/** The commit the running containers' folder is at; `keep` for the checkout. */
+	putBackTo(): string | null;
+	putBack(): Promise<string | null>;
+}
+
+export interface PlanEnv extends StepSink {
+	jobId: string;
+	params: StackDeployParams;
+	deps: StackJobDeps;
+	store: StackStore;
+	row: StackRow;
+	revision: RevisionRow;
+	layout: StackLayout;
+	docker: DockerDriver;
+	signal: AbortSignal;
+	log(line: string): void;
+	redactor: ValueRedactor;
+	env: StackEnv;
+	files: StackFiles;
+	/** A private temporary folder of this job. */
+	work: string;
+	guard: PlanGuard;
+	/** The commit a git stack's checkout is at (set by the guard's owner when the checkout moved the folder). */
+}
+
+export type Planned =
+	| {
+			kind: "approval";
+			note: string;
+			risks: RiskCode[];
+			riskKeys: string[];
+			commit: string | null;
+	  }
+	| { kind: "ready"; input: StackApplyInput; summary: StackPlanSummary };
+
+/**
+ * The part of a deploy that decides: the source, the policy and risk check with the approval gate, the allocations
+ * (addresses, subnets), the override, the secrets and registry logins. It may write to the project folder (the compose
+ * file of an inline stack, the checkout of a git stack, the files of a rollback), as today; the files of the state
+ * folder it writes are the project's `.env` copy and the model that the concurrent-deploy check looks for. Everything apply
+ * needs goes into the input it returns.
+ *
+ * Steps: Prepare source, Validate, and the first part of Write files (apply ends that step).
+ */
+export async function planDeploy(e: PlanEnv): Promise<Planned> {
+	const { params: p, deps, store, row, revision, layout, docker, log } = e;
+	const compose = docker.compose;
+	const steps = stepper(e);
+
+	// ---- 1. prepare the source ----
+	steps.begin(PREPARE, "Preparing the source");
+	let commit = revision.commit;
+	if (row.source.kind === "inline") {
+		// A rollback puts the files back first: a restore that fails fails the deploy before compose or env are touched.
+		if (p.trigger === "rollback" && p.fromRev !== undefined) {
+			const target = store.revision(row.id, p.fromRev)?.filesCommit ?? null;
+			if (target === null) {
+				log(`Files are left as they are: r${p.fromRev} has no file snapshot`);
+			} else {
+				try {
+					// I-1: what any revision that may be running binds is left alone, snapshot or not
+					const live = await protectedPaths({
+						files: e.files,
+						store,
+						db: deps.db,
+						row,
+						layout,
+						targetRev: p.fromRev,
+					});
+					const done = await e.files.restore({
+						id: row.id,
+						dir: layout.projectDir,
+						rev: p.fromRev,
+						targetCommit: target,
+						currentExclude: live,
+					});
+					log(`Restored ${done.restored} files, deleted ${done.deleted}`);
+					// the router wrote the row with the owner; this one has the numbers (paths are not in it)
+					writeAudit(deps.db, deps.clock(), {
+						action: "stack.rollback.files",
+						target: `${row.name} r${p.rev} from r${p.fromRev}`,
+						detail: {
+							filesRestored: done.restored,
+							filesDeleted: done.deleted,
+							preRollback: done.preRollback,
+						},
+					});
+				} catch (error) {
+					writeAudit(deps.db, deps.clock(), {
+						action: "stack.rollback.files.failed",
+						target: `${row.name} r${p.rev} from r${p.fromRev}`,
+						detail: { reason: messageOf(error).slice(0, 300) },
+					});
+					throw error;
+				}
+			}
+		}
+		writeComposeFile(layout.composeFile, revision.composeText);
+	} else if (row.source.kind === "directory") {
+		const text = readTextOrNull(layout.composeFile);
+		if (text === null)
+			throw new Error(`${layout.composeFile} does not exist any more`);
+		if (sha256Hex(text) !== revision.composeSha256)
+			store.updateRevision(row.id, p.rev, {
+				composeText: text,
+				composeSha256: sha256Hex(text),
+			});
+	} else {
+		if (!deps.git) throw new Error("this host cannot fetch git stacks yet");
+		commit = (
+			await deps.git(
+				row,
+				{ log, signal: e.signal },
+				{ commit: revision.commit, keep: e.guard.putBackTo() },
+			)
+		).commit;
+		const text = readTextOrNull(layout.composeFile);
+		if (text === null)
+			throw new Error("the compose file is not in the checkout");
+		store.updateRevision(row.id, p.rev, {
+			commit,
+			composeText: text,
+			composeSha256: sha256Hex(text),
+		});
+	}
+	steps.end(PREPARE);
+
+	// ---- 2. validate: policy, risk, approval ----
+	steps.begin(VALIDATE, "Checking the compose file");
+	const probe = e.env.materialise(row, {
+		dir: e.work,
+		plain: revision.envPlain,
+	});
+	e.redactor.learn(probe.secretValues);
+	// The project's `.env` is read once, into the state folder; the check and the start both use that copy
+	// (a container with a writable project folder cannot change it in between).
+	const frozenEnv = readTextOrNull(layout.dotEnv) ?? "";
+	writeFileAtomic(layout.frozenEnvNext, frozenEnv, { mode: 0o600 });
+	const checkProject = {
+		name: row.name,
+		directory: layout.composeDir,
+		files: [layout.composeFile],
+		envFiles: [layout.frozenEnvNext, probe.stackEnv, probe.secretsEnv],
+	};
+	const raw = (await compose.config(checkProject, { interpolate: false }))
+		.model;
+	const resolved = await compose.config(checkProject, { interpolate: true });
+	const model: ComposeModel = resolved.model;
+	// The panel mounts are read once: the check, the re-check and the override all use this list.
+	const neoMounts = readNeoMounts(deps.db, row.id);
+	const mine = neoMounts
+		.filter((m) => m.kind === "bind" || m.kind === "nas")
+		.map((m) => ({
+			service: m.service,
+			source: m.source,
+			readOnly: m.readOnly,
+		}));
+	for (const m of mine) {
+		// a folder in the home was looked at by the server; the job cannot see it and does not try
+		const home = panelHomeVerdict(m.source, p.home);
+		const problem =
+			home === null
+				? panelSourceProblem(m.source)
+				: home === "ok"
+					? null
+					: home;
+		if (problem) throw new NeoError("INVALID", problem);
+	}
+	const panelOf = (stackId: string) =>
+		stackId === row.id ? mine : panelMountsOf(deps.db, stackId);
+	const footprints = (skipOwnNext: boolean) =>
+		deployedFootprints(store, deps.roots, row, {
+			panelOf,
+			volumes: () => docker.volumes(),
+			skipOwnNext,
+		});
+	// fail closed: an external network or volume that cannot be looked at is not joined
+	const existing = await externalInventory(model, docker);
+	const analysis = analyzeCompose(model, {
+		projectDir: layout.projectDir,
+		baseDir: layout.composeDir,
+		nasMounts: p.nasMounts,
+		warnings: resolved.warnings,
+		rawModel: raw,
+		composeFile: {
+			path: layout.composeFile,
+			base: dirname(layout.composeFile),
+		},
+		existing,
+		strictExternal: true,
+		others: await footprints(false),
+		panel: mine,
+		home: p.home ?? null,
+		homeDown: p.homeDown === true,
+		strictHome: true,
+		policy: policyFrom({
+			projects: deps.roots.projects,
+			proxySubnet: deps.proxySubnet,
+			lanSubnet: deps.lanSubnet,
+			dockerPool: deps.dockerPool,
+		}),
+	});
+	const failure = analysis.issues.find((i) => i.severity === "error");
+	if (failure)
+		throw new NeoError(
+			"INVALID",
+			failure.code === "refused-path"
+				? `refused: ${failure.message}`
+				: failure.message,
+		);
+	const flags = acknowledgeable(analysis.risks);
+	// What a flag is about (the path, the capability list, the service) decides, not only its code.
+	const riskKeys = analysis.flags
+		.filter((f) => f.code !== "published_ports")
+		.map(riskKey);
+	const token = approvalToken(
+		commit ?? null,
+		store.revision(row.id, p.rev)?.composeSha256 ?? revision.composeSha256,
+		riskKeys,
+	);
+	if (AUTO_TRIGGERS.includes(p.trigger) || p.gateDetails) {
+		const deployed =
+			row.deployedRev === null
+				? []
+				: (store.revision(row.id, row.deployedRev)?.riskKeys ?? []);
+		const added = newRisks(riskKeys, deployed);
+		if (added.length > 0) {
+			let note = `needs approval: ${codesOf(added).join(", ")}`;
+			log(`not deployed: ${note}`);
+			for (const key of added) log(`  new: ${key}`);
+			const notBack = await e.guard.putBack();
+			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
+			store.update(
+				row.id,
+				{
+					approval: {
+						commit: commit ?? null,
+						risks: codesOf(added),
+						details: added,
+						token,
+						at: deps.clock(),
+					},
+				},
+				deps.clock(),
+			);
+			return {
+				kind: "approval",
+				note,
+				risks: flags,
+				riskKeys,
+				commit,
+			};
+		}
+	} else {
+		// The owner approved one revision (commit, compose text and flags); anything else is a new look.
+		if (p.trigger === "approval" && p.approvalToken !== token)
+			throw new NeoError(
+				"INVALID",
+				"the revision changed since you looked at it; review it again",
+			);
+		const missing = flags.filter((f) => !p.acknowledge.includes(f));
+		if (missing.length > 0)
+			throw new NeoError("INVALID", `acknowledge ${missing.join(", ")}`);
+	}
+	steps.end(VALIDATE);
+
+	// ---- 3. write files (the first part: what the files will hold) ----
+	steps.begin(WRITE, "Writing the files");
+	// The model goes to the state folder first (under its temporary name): apply writes it again, but this one is what the
+	// check of the stacks in flight below reads.
+	await deps.afterCheck?.(row.name);
+	writeFileAtomic(layout.frozenNext, JSON.stringify(model), { mode: 0o600 });
+	// G1-4 I-11: stacks are queued one by one, not across each other, and this check was made minutes ago. Written
+	// first, read now: of two deploys in flight at least one sees the other's model here. Anything that was not in
+	// the set judged at Validate stops the deploy; the next one compares with the model written above.
+	const fresh = crossKeys(
+		model,
+		{ root: layout.projectDir, base: layout.composeDir },
+		await footprints(true),
+		mine,
+		existing,
+	).filter((key) => !riskKeys.includes(key));
+	if (fresh.length > 0)
+		throw new NeoError(
+			"CONFLICT",
+			`another stack changed while this one was being checked (${fresh.map((k) => k.split("|").slice(2).join("|")).join("; ")}); deploy again`,
+		);
+	// The first line of the log is the exact command, so the owner can run it by hand.
+	log(
+		compose.commandLine(
+			{
+				...composeProjectOf(row.name, layout, () => false),
+				files: [layout.frozenNext, layout.overrideNext],
+				envFiles: [layout.frozenEnvNext, layout.stackEnv, layout.secretsEnv],
+			},
+			"up",
+		),
+	);
+	// The published services are those of the enabled internal names (rows of `stack_exposure`) and public names.
+	const internalServices = publishedServices(deps.db, row.id);
+	const missingService = internalServices.find(
+		(service) => !model.services[service],
+	);
+	if (missingService)
+		throw new Error(
+			`the published service ${missingService} is not in the compose file`,
+		);
+	// 3.12: a service with a public hostname needs its fixed neo-proxy address too (the tunnel server's upstream).
+	// A hostname whose service is no longer in the compose file is skipped here and stays listed, so the owner sees it.
+	const publicServices = deps.db
+		.select()
+		.from(publicHostname)
+		.where(eq(publicHostname.stackId, row.id))
+		.all()
+		.filter((h) => h.enabled && h.service && model.services[h.service])
+		.map((h) => h.service as string);
+	const proxy = new ProxyIpam(deps.db, deps.proxySubnet);
+	const served = [...new Set([...internalServices, ...publicServices])];
+	// The dev server of an app is on a network of its own, not on neo-proxy (its address was given by the app builder):
+	// it gets no neo-proxy address from the override, and its address is kept.
+	const ownNetwork = new Set(
+		served.filter((service) => proxy.isExternal(row.id, service)),
+	);
+	const published = served
+		.filter((service) => !ownNetwork.has(service))
+		.map((service) => ({ service }));
+	const lan = new LanSubnets(deps.db, deps.lanSubnet);
+	// The mounts added in the panel (3.18). The server refused a NAS share that is down before this job started;
+	// the job looks at the shares it was told about once more, so a share that went away in between never
+	// becomes an empty local directory (the override also writes NAS folders with create_host_path false).
+	const nasDown = nasMountError(
+		neoMounts,
+		p.nasMounts.map((s) => ({
+			name: s.name,
+			mounted: s.mounted,
+			readOnly: s.readOnly === true,
+		})),
+	);
+	if (nasDown) throw new NeoError("CONFLICT", nasDown);
+	const built = buildOverride({
+		model,
+		stackId: row.id,
+		stackName: row.name,
+		published,
+		direct: row.direct,
+		otherDirectPorts: store
+			.list()
+			.filter((s) => s.id !== row.id && s.direct)
+			.map((s) => s.direct?.hostPort ?? 0),
+		lanIp: deps.lanIp,
+		lanAccess: row.lanAccess,
+		ipFor: (service) => proxy.ipFor(row.id, service),
+		subnetFor: (network) => lan.subnetFor(row.id, network),
+		restartPolicy: row.restartPolicy,
+		limits: row.limits,
+		mounts: neoMounts,
+		home: p.home?.folder ?? null,
+		pins: p.trigger === "rollback" ? pinsOf(revision.images) : {},
+	});
+	const bad = built.issues.find((i) => i.severity === "error");
+	if (bad) throw new NeoError("INVALID", bad.message);
+	// Addresses and subnets the stack no longer needs go back to the pool.
+	const keep = new Set([...published.map((s) => s.service), ...ownNetwork]);
+	// An address on a network of its own (the dev server of an app) is not given back here, also when its name is switched
+	// off: it would come back on neo-proxy at the next publish. It goes when the stack is deleted.
+	for (const held of proxy.forStack(row.id))
+		if (!keep.has(held.service) && !proxy.isExternal(row.id, held.service))
+			proxy.release(row.id, held.service);
+	if (!row.lanAccess) lan.release(row.id);
+	// The variables apply writes; the values are learned by the redactor before anything more is logged.
+	const values = e.env.values(row, { plain: revision.envPlain });
+	e.redactor.learn(Object.values(values.secret).filter((v) => v !== ""));
+	// Stored registry logins for the images of this stack: handed to the pull as a one-call config folder (never argv,
+	// never the job's log), and learned by the redactor.
+	const logins = registryLogins(
+		new Registries(deps.db, deps.secrets, deps.clock),
+		Object.values(model.services).map((s) =>
+			typeof (s as Record<string, unknown>).image === "string"
+				? ((s as Record<string, unknown>).image as string)
+				: "",
+		),
+	);
+	e.redactor.learn(logins.map((l) => l.password));
+	// What the snapshot of an inline stack's folder needs from the database.
+	const kept = store.revisions(row.id, 1000);
+	const snapshot =
+		row.source.kind !== "inline"
+			? null
+			: {
+					keepRevs: kept.map((r) => r.rev),
+					previousCommit:
+						kept.find((r) => r.rev < p.rev && r.filesCommit !== null)
+							?.filesCommit ?? null,
+					exclude: bindExclusions(layout.projectDir, [
+						...bindSourcesOf(model),
+						...mine.map((m) => m.source),
+					]),
+				};
+	return {
+		kind: "ready",
+		summary: {
+			risks: flags,
+			riskKeys,
+			overrideText: built.yaml,
+			commit,
+		},
+		input: {
+			v: 1,
+			jobId: e.jobId,
+			stackId: row.id,
+			name: row.name,
+			action: "deploy",
+			revision: p.rev,
+			sourceKind: row.source.kind,
+			commit,
+			env: values,
+			frozen: model as unknown as StackApplyInput["frozen"],
+			frozenEnv,
+			override: built.yaml,
+			hooks: { pre: row.hooks.pre, post: row.hooks.post },
+			recreateNetworks: p.recreateNetworks,
+			registryAuth: logins,
+			snapshot,
+			proxyIps: Object.fromEntries(
+				published.map((s) => [s.service, proxy.ipFor(row.id, s.service)]),
+			),
+			remove: null,
+			service: null,
+		},
+	};
+}
