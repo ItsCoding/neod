@@ -14,9 +14,10 @@ import {
 	stateKind,
 	stateLabel,
 } from "@/features/machines/format";
-import { MachineTile } from "@/features/machines/MachineBox";
+import { MachineBoxChip, MachineTile } from "@/features/machines/MachineBox";
 import { usePowerControl } from "@/features/machines/PowerButtons";
 import { PendingOp } from "@/features/machines/ShutdownWait";
+import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useNow } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { HeroCard } from "@/features/native/HeroCard";
@@ -123,6 +124,7 @@ export function DetailHeader({
 	features,
 	moreActions = [],
 	colour,
+	boxes,
 }: {
 	m: MachineDetail;
 	tabs: DetailTab[];
@@ -132,6 +134,8 @@ export function DetailHeader({
 	moreActions?: MenuItem[];
 	/** The colour of the header's tile (`machineColours`). */
 	colour?: Color;
+	/** The boxes, for the chip with the machine's box (only with a second one). */
+	boxes?: MachineBoxes;
 }) {
 	const wide = useWideLayout();
 	const now = useNow();
@@ -249,7 +253,16 @@ export function DetailHeader({
 					{stateLabel(m.state)}
 				</Badge>
 			}
-			sub={`${m.os.label} · ${m.vcpus} vCPU · ${formatMemoryMiB(m.memoryMiB)} · ${formatBytes(m.diskCapacityBytes)}`}
+			sub={
+				<>
+					{`${m.os.label} · ${m.vcpus} vCPU · ${formatMemoryMiB(m.memoryMiB)} · ${formatBytes(m.diskCapacityBytes)}`}
+					{boxes?.multi ? (
+						<span className="mch-on">
+							· on <MachineBoxChip machine={m} boxes={boxes} />
+						</span>
+					) : null}
+				</>
+			}
 			actions={
 				<div className="mch-pw">
 					<PowerButtons

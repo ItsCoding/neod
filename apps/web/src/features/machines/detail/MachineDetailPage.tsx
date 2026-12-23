@@ -189,6 +189,7 @@ function DetailView({
 				features={features.data ?? []}
 				moreActions={moves.menuFor(m)}
 				colour={machineColours(moves.boxes, machines)(m)}
+				boxes={moves.boxes}
 			/>
 			<MoveNotices moves={moves} machine={m} />
 			<Tabs

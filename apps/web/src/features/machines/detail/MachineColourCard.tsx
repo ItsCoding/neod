@@ -3,12 +3,16 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { ColourField, colourName } from "@/components/ColourField";
 import { colourMark } from "@/components/colour";
+import { Icon } from "@/components/icons";
+import { TabPreview } from "@/components/TabPreview";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { mergeIntoDetails } from "@/features/machines/detail/queries";
 import { applyMachinesEvent, machinesKey } from "@/features/machines/queries";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
+import { SidebarHeading } from "@/features/native/AppSidebar";
 import { targetsKey } from "@/features/terminal/queries";
 import { usePhoneDevice } from "@/lib/hooks";
 import { trpcClient } from "@/lib/trpc";
@@ -111,7 +115,7 @@ export function MachineColourCard({ m }: { m: MachineDetail }) {
 	const [picked, setPicked] = useState<Color | null>();
 	const box = m.box === "local" ? boxes.local : boxes.byId.get(m.box);
 	const like = { color: box?.color };
-	return (
+	const card = (
 		<div className="card card-b">
 			{phone ? (
 				<ColourSheet m={m} like={like} />
@@ -127,6 +131,38 @@ export function MachineColourCard({ m }: { m: MachineDetail }) {
 					like={like}
 				/>
 			)}
+		</div>
+	);
+	if (phone) return card;
+	return (
+		<>
+			{card}
+			<WhereItShows name={m.title ?? m.name} machine={m.name} />
+		</>
+	);
+}
+
+/** The places that are drawn in the machine's colour, with a picture of two of them. */
+function WhereItShows({ name, machine }: { name: string; machine: string }) {
+	const colour = useMachineColourByName()(machine);
+	return (
+		<div className="card card-b mch-where">
+			<h3>Where this colour shows</h3>
+			<p>
+				The list of machines, this page's header, and everything in Terminal.
+			</p>
+			<div aria-hidden="true">
+				<TabPreview color={colour} icon="monitor" name={name} />
+				<div className="mch-where-side">
+					<SidebarHeading title={name} colour={colour} />
+					<span className="nv-i" {...colourMark(colour)}>
+						<span className="nv-l">
+							<Icon name="terminal" />
+						</span>
+						<span className="nv-t">{name}</span>
+					</span>
+				</div>
+			</div>
 		</div>
 	);
 }

@@ -491,6 +491,42 @@ describe("a machine's own colour", () => {
 		await waitFor(() => expect(shown()).toBe("#5aa0ff"));
 	});
 
+	it("shows where the colour shows, with a picture in that colour", async () => {
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		const card = screen
+			.getByRole("heading", { name: "Where this colour shows" })
+			.closest(".card") as HTMLElement;
+		expect(card.textContent).toContain(
+			"The list of machines, this page's header, and everything in Terminal.",
+		);
+		expect(card.querySelector("[data-colour]")).toBeNull();
+		fireEvent.click(radio("Violet"));
+		await waitFor(() =>
+			expect(
+				card
+					.querySelector<HTMLElement>(".bx-ptab")
+					?.style.getPropertyValue("--c-dark"),
+			).toBe("#a78bfa"),
+		);
+		expect(card.querySelector(".nv-h .bx-dot")).not.toBeNull();
+		expect(card.querySelector(".nv-i[data-colour]")).not.toBeNull();
+	});
+
+	it("names the box in the header once there is a second one, and not before", async () => {
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		expect(headerOf().querySelector(".mch-on")).toBeNull();
+		cleanup();
+		mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
+		renderDetail(DEBIAN.name);
+		await waitFor(() =>
+			expect(headerOf().querySelector(".mch-on")?.textContent).toBe(
+				`· on ${LOCAL.name}`,
+			),
+		);
+	});
+
 	it("says when it could not be changed", async () => {
 		const user = userEvent.setup();
 		mocks.setColour.mockRejectedValue(
