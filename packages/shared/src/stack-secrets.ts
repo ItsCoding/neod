@@ -1,6 +1,6 @@
 // What of a stack file is never spelled out: passwords in mount options, log addresses, driver options and URLs. The same
 // rules build the keys of a new file and hide what an older neod wrote into its keys, so both come out alike.
-import { RISK_MORE, splitRiskKey } from "./stack-risk-keys.js";
+import { hasRiskMore } from "./stack-risk-keys.js";
 
 /** Stands where a value was. */
 export const SECRET_HIDDEN = "[redacted]";
@@ -66,37 +66,61 @@ export function hideMountOptions(options: string): string {
 		.join(",");
 }
 
-/** `scheme://user:password@host` and `//user:password@host`, wherever they stand in a text. */
+/**
+ * `scheme://user:password@host` and `//user:password@host`, wherever they stand in a text. The first form is a user part
+ * that ends before the path; the second a password that holds a "/", which leaves no host that could be named.
+ */
 const USERINFO =
-	/\/\/(?:[^/\s"',@]*@|[^/\s"',:@]*:(?!\d{1,5}(?:[/\s"',]|$))[^\s"',]*@)/g;
+	/\/\/(?:[^/?#\s"']*@|[^/\s"',:@]*:(?!\d{1,5}(?:[/\s"',]|$))[^\s"',]*@[^\s"',]*)/g;
 
 /** `text` without the user and password of the URLs and shares in it. */
 export const hideUserinfo = (text: string): string =>
-	text.replace(USERINFO, `//${SECRET_HIDDEN}@`);
+	text.replace(USERINFO, (found) =>
+		found.endsWith("@") ? `//${SECRET_HIDDEN}@` : `//${SECRET_HIDDEN}`,
+	);
+
+/** A host name or `[address]`, with a port or without. */
+const PLAIN_HOST =
+	/^(?:\[[0-9a-fA-F:.]+(?:%[\w.-]+)?\]|[\w.-]*)(?::\d{1,5})?$/;
+
+/** What a program connects to: up to the first "/", "?" or "#". */
+const authorityOf = (rest: string): string => /^[^/?#]*/.exec(rest)?.[0] ?? "";
 
 /**
  * An address something connects to: the host stays, so the owner sees where it goes; user, password, path and query,
- * any of which may carry a token, do not.
+ * any of which may carry a token, do not. The host is the one the program that reads the address takes, so nothing
+ * behind it can stand in its place; when what stands there is no plain host, nothing of the address is shown.
  */
 export function hideAddress(value: string): string {
 	const scheme = /^([a-z][a-z0-9+.-]*:\/\/)([\s\S]*)$/i.exec(value);
 	// a socket or a file of this server
-	if (scheme?.[1]?.toLowerCase().startsWith("unix")) return value;
+	if (/^unix(?:gram|packet)?:/i.test(scheme?.[1] ?? "")) return value;
 	if (!scheme && value.startsWith("/") && !value.startsWith("//")) return value;
-	const rest = scheme ? (scheme[2] as string) : value;
-	const at = rest.lastIndexOf("@");
-	const after = rest.slice(at + 1);
-	const host = /^(?:\/\/)?[^/?#]*/.exec(after)?.[0] ?? "";
-	const tail = after.slice(host.length);
-	return `${scheme?.[1] ?? ""}${at < 0 ? "" : `${SECRET_HIDDEN}@`}${host}${
+	const prefix = scheme?.[1] ?? (value.startsWith("//") ? "//" : "");
+	const rest = scheme ? (scheme[2] ?? "") : value.slice(prefix.length);
+	const authority = authorityOf(rest);
+	const at = authority.lastIndexOf("@");
+	const host = authority.slice(at + 1);
+	if (!PLAIN_HOST.test(host)) return `${prefix}${SECRET_HIDDEN}`;
+	const tail = rest.slice(authority.length);
+	return `${prefix}${at < 0 ? "" : `${SECRET_HIDDEN}@`}${host}${
 		tail === "" || tail === "/" ? tail : `/${SECRET_HIDDEN}`
 	}`;
 }
 
-/** The `device:` of a volume: `//user:password@host/share` or a URL. */
-function hideDevice(device: string): string {
-	if (device.includes("://")) return hideAddress(device);
-	return hideUserinfo(device);
+/** The `device:` of a volume: `//user:password@host/share`, a URL or a path. */
+export function hideDevice(device: string): string {
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(device)) return hideAddress(device);
+	if (!device.startsWith("//")) return hideUserinfo(device);
+	const rest = device.slice(2);
+	const authority = authorityOf(rest);
+	const tail = rest.slice(authority.length);
+	// an "@" behind a "user:..." that is not ended yet: a password with a "/" in it, and no server to name
+	if (tail.includes("@") && /[:@]/.test(authority)) return `//${SECRET_HIDDEN}`;
+	const at = authority.lastIndexOf("@");
+	return at < 0
+		? device
+		: `//${SECRET_HIDDEN}@${authority.slice(at + 1)}${tail}`;
 }
 
 type Obj = Record<string, unknown>;
@@ -184,11 +208,14 @@ export function hideRiskValue(code: string, value: string): string {
 	return hideUserinfo(out);
 }
 
-/** A risk key with its value as it may be shown: what an older neod stored spells some passwords out. */
+/**
+ * A risk key with its value as it may be shown: what an older neod stored spells some passwords out. A key with a second
+ * part was made with its value hidden already; hiding it once more would make another key of it.
+ */
 export function hideRiskKey(key: string): string {
-	const { code, service, value, base } = splitRiskKey(key);
+	if (hasRiskMore(key)) return key;
+	const [code = "", service = "", ...rest] = key.split("|");
+	const value = rest.join("|");
 	const safe = hideRiskValue(code, value);
-	if (safe === value) return key;
-	const more = key.slice(base.length);
-	return `${code}|${service}|${safe}${more.startsWith(RISK_MORE) ? more : ""}`;
+	return safe === value ? key : `${code}|${service}|${safe}`;
 }

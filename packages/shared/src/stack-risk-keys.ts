@@ -29,6 +29,22 @@ export interface RiskMore {
 export const riskDetail = (value: string, more: RiskMore): string =>
 	`${value}${RISK_MORE}${more.level ?? ""};${more.hash ?? ""};${more.user ?? ""}`;
 
+/** The second part as a key is made with it. */
+const MORE_PART =
+	/\u001f(?:|build|read|write|closed|open);(?:[0-9a-f]{16})?;[^;\u001f|]*$/;
+
+/** Whether `key` carries the second part: it was made with its value already as it may be shown. */
+export const hasRiskMore = (key: string): boolean => MORE_PART.test(key);
+
+/** The words neod itself writes as a value: they mark where a setting sits and say nothing of the file. */
+const MARKERS: Record<string, readonly string[]> = {
+	privileged: ["true", "build", "hook"],
+	docker_socket: ["use_api_socket"],
+};
+
+export const isRiskMarker = (code: string, value: string): boolean =>
+	value === "" || (MARKERS[code]?.includes(value) ?? false);
+
 export interface RiskKeyParts {
 	code: string;
 	service: string;
@@ -51,6 +67,22 @@ export function splitRiskKey(key: string): RiskKeyParts {
 		base,
 		more: cut < 0 ? null : { level: level as RiskLevel, hash, user },
 	};
+}
+
+/**
+ * `key` with its value changed by `change`: the code, the service and how it is used stay as they were. A marker is no
+ * value of the file and is not changed.
+ */
+export function mapRiskValue(
+	key: string,
+	change: (code: string, value: string) => string,
+): string {
+	const { code, service, value, base } = splitRiskKey(key);
+	if (isRiskMarker(code, value)) return key;
+	const next = change(code, value);
+	return next === value
+		? key
+		: `${code}|${service}|${next}${key.slice(base.length)}`;
 }
 
 /** Whether what was allowed as `allowed` includes `key`: the same setting, and at least as much of it. */
