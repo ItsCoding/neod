@@ -1,13 +1,13 @@
 import { hostPathProblem } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Icon } from "@/components/icons";
-import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
-import { baseName, joinPath, parentOf } from "@/features/files/paths";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
+import { joinPath, parentOf } from "@/features/files/paths";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
 
@@ -48,6 +48,11 @@ export function HostFolderPicker({
 				e.type === "dir" || (e.type === "symlink" && e.link?.kind === "dir"),
 		)
 		.sort((a, b) => a.name.localeCompare(b.name));
+	/** Shows a folder; what was typed gives way to it. */
+	const open = (path: string) => {
+		setDir(path);
+		setTyped(undefined);
+	};
 	const candidate = typed ?? shown;
 	const problem = hostPathProblem(candidate);
 	const duplicate = taken.includes(candidate);
@@ -87,48 +92,41 @@ export function HostFolderPicker({
 						onChange={(event) => setTyped(event.target.value)}
 					/>
 				</Field>
-				<div className="row between wrap-f g8">
-					<code className="mono bk-help">{shown}</code>
-					{shown !== "/" ? (
+				<div className="fb-pick">
+					<div className="fb-pick-bar">
 						<Button
+							variant="ghost"
 							size="sm"
-							onClick={() => {
-								setDir(parentOf(shown));
-								setTyped(undefined);
-							}}
-						>
-							Up
-						</Button>
-					) : null}
-				</div>
-				{listing.isError ? (
-					<Banner kind="warn" title="Cannot list this folder">
-						{errorText(listing.error)} You can still type the path above.
-					</Banner>
-				) : (
-					<div className="bk-pl">
-						{listing.isPending ? (
-							<div className="bk-f-empty">Reading the folder…</div>
-						) : folders.length === 0 ? (
-							<div className="bk-f-empty">There are no folders in here.</div>
-						) : (
-							folders.map((folder) => (
-								<button
-									type="button"
-									key={folder.name}
-									className="bk-pl-row"
-									onClick={() => {
-										setDir(joinPath(shown, folder.name));
-										setTyped(undefined);
-									}}
-								>
-									<Icon name="folder" size="sm" />
-									<span>{baseName(joinPath(shown, folder.name))}</span>
-								</button>
-							))
-						)}
+							iconOnly
+							icon="arrow-up"
+							aria-label="Parent folder"
+							disabled={shown === "/"}
+							onClick={() => open(parentOf(shown))}
+						/>
+						<PathCrumbs path={shown} label="Path" onOpen={open} />
 					</div>
-				)}
+					<FolderRows
+						folders={folders.map((folder) => ({ name: folder.name }))}
+						state={
+							listing.isPending
+								? "loading"
+								: listing.isError
+									? "error"
+									: "ready"
+						}
+						error={
+							listing.isError ? (
+								<span role="status">
+									<b>Cannot list this folder</b>
+									<br />
+									{errorText(listing.error)} You can still type the path above.
+								</span>
+							) : undefined
+						}
+						emptyText="There are no folders in here."
+						onOpen={(name) => open(joinPath(shown, name))}
+					/>
+				</div>
 			</div>
 		</Dialog>
 	);

@@ -2,6 +2,7 @@ import clsx from "clsx";
 import type { DragEvent } from "react";
 import { Icon } from "@/components/icons";
 import { breadcrumbsOf } from "../paths";
+import "../files.css";
 
 /** What a crumb does with rows dragged over it (they move into that folder). */
 export interface CrumbDrag {
