@@ -24,7 +24,7 @@ export const STILL_LOOKING =
  * never moved nothing is asked and nothing waits. `ask` is false where nothing of the state is lost (a restore that keeps it).
  */
 export function useOnlyCopy(machine: CopyFacts | undefined, ask = true) {
-	const boxes = useMachineBoxes();
+	const boxes = useMachineBoxes(machine !== undefined && ask);
 	// what would be lost with the machine; a machine with neither has nothing that could be the only one
 	const state = !machine
 		? null

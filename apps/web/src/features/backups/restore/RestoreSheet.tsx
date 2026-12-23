@@ -359,7 +359,7 @@ export function RestoreSheet({
 	// a restore over the machine that replaces its UEFI and TPM state waits until neod has looked whether it is the only copy
 	const onlyCopy = useOnlyCopy(
 		machine,
-		isMachine(item) && effective.vm === "over" && effective.firmware,
+		last && isMachine(item) && effective.vm === "over" && effective.firmware,
 	);
 	const problem =
 		stepProblem(stepId, item, effective, {
