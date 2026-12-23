@@ -74,10 +74,55 @@ const toRow = (r: Raw): OriginalRow => ({
 });
 
 export class OriginalStore {
+	/**
+	 * The moves some party of THIS process acts on now (the job, the recovery, a deletion of an original). The claim lives in memory on
+	 * purpose: a panel that dies has no actor any more, and the recovery of the next one takes the move over.
+	 */
+	private readonly acting = new Set<string>();
+
 	constructor(
 		private readonly db: Db,
 		private readonly clock: () => number = Date.now,
 	) {}
+
+	/**
+	 * The one right to act on a move (to change what it did on a box, or its row). Exactly one party holds it at a time: the job from its
+	 * first step until its undo is over, also after a cancel (a cancel only flips the job's row; the job goes on undoing); the recovery for
+	 * one pass over the row; the deletion of an original. Returns how to let go, or null when somebody else acts on this move.
+	 */
+	claim(uuid: string): (() => void) | null {
+		if (this.acting.has(uuid)) return null;
+		this.acting.add(uuid);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.acting.delete(uuid);
+		};
+	}
+
+	/** Whether a party of this process acts on the move now. */
+	isActing(uuid: string): boolean {
+		return this.acting.has(uuid);
+	}
+
+	/**
+	 * Runs one write with `synchronous = FULL`: the database is in WAL mode with `NORMAL` (a commit may be lost to a power cut until the
+	 * next checkpoint), and the facts the row holds (the definition of a machine that is about to leave its box, where the copy stands)
+	 * must be on disk before anything depends on them. Only these writes pay for the sync; the setting of the database is not changed.
+	 * One connection and a synchronous driver: nothing else runs on it while this does.
+	 */
+	private durably<T>(write: () => T): T {
+		const client = this.db.$client;
+		const before = client.pragma("synchronous", { simple: true });
+		if (before === 2 || before === 3) return write();
+		client.pragma("synchronous = FULL");
+		try {
+			return write();
+		} finally {
+			client.pragma(`synchronous = ${before}`);
+		}
+	}
 
 	/** Writes the row of a move that starts. The name and the UUID are free (CONFLICT when a kept original has them). */
 	begin(
@@ -96,24 +141,26 @@ export class OriginalStore {
 			...row,
 			movedAt: this.clock(),
 		};
-		this.db
-			.insert(machineOriginal)
-			.values({
-				uuid: full.uuid,
-				name: full.name,
-				fromBox: full.fromBox,
-				toBox: full.toBox,
-				xml: full.xml,
-				volumes: JSON.stringify(full.volumes),
-				bytes: full.bytes,
-				movedAt: full.movedAt,
-				state: full.state,
-				jobId: full.jobId,
-				startAfter: full.startAfter ? 1 : 0,
-				autostart: full.autostart ? 1 : 0,
-				targetCreated: JSON.stringify(full.targetCreated),
-			})
-			.run();
+		this.durably(() =>
+			this.db
+				.insert(machineOriginal)
+				.values({
+					uuid: full.uuid,
+					name: full.name,
+					fromBox: full.fromBox,
+					toBox: full.toBox,
+					xml: full.xml,
+					volumes: JSON.stringify(full.volumes),
+					bytes: full.bytes,
+					movedAt: full.movedAt,
+					state: full.state,
+					jobId: full.jobId,
+					startAfter: full.startAfter ? 1 : 0,
+					autostart: full.autostart ? 1 : 0,
+					targetCreated: JSON.stringify(full.targetCreated),
+				})
+				.run(),
+		);
 		return full;
 	}
 
@@ -132,23 +179,25 @@ export class OriginalStore {
 			>
 		>,
 	): void {
-		this.db
-			.update(machineOriginal)
-			.set({
-				...(patch.xml !== undefined ? { xml: patch.xml } : {}),
-				...(patch.state !== undefined ? { state: patch.state } : {}),
-				...(patch.volumes !== undefined
-					? { volumes: JSON.stringify(patch.volumes) }
-					: {}),
-				...(patch.bytes !== undefined ? { bytes: patch.bytes } : {}),
-				...(patch.targetCreated !== undefined
-					? { targetCreated: JSON.stringify(patch.targetCreated) }
-					: {}),
-				...(patch.jobId !== undefined ? { jobId: patch.jobId } : {}),
-				...(patch.movedAt !== undefined ? { movedAt: patch.movedAt } : {}),
-			})
-			.where(eq(machineOriginal.uuid, uuid))
-			.run();
+		this.durably(() =>
+			this.db
+				.update(machineOriginal)
+				.set({
+					...(patch.xml !== undefined ? { xml: patch.xml } : {}),
+					...(patch.state !== undefined ? { state: patch.state } : {}),
+					...(patch.volumes !== undefined
+						? { volumes: JSON.stringify(patch.volumes) }
+						: {}),
+					...(patch.bytes !== undefined ? { bytes: patch.bytes } : {}),
+					...(patch.targetCreated !== undefined
+						? { targetCreated: JSON.stringify(patch.targetCreated) }
+						: {}),
+					...(patch.jobId !== undefined ? { jobId: patch.jobId } : {}),
+					...(patch.movedAt !== undefined ? { movedAt: patch.movedAt } : {}),
+				})
+				.where(eq(machineOriginal.uuid, uuid))
+				.run(),
+		);
 	}
 
 	get(uuid: string): OriginalRow | null {
@@ -174,7 +223,12 @@ export class OriginalStore {
 	}
 
 	remove(uuid: string): void {
-		this.db.delete(machineOriginal).where(eq(machineOriginal.uuid, uuid)).run();
+		this.durably(() =>
+			this.db
+				.delete(machineOriginal)
+				.where(eq(machineOriginal.uuid, uuid))
+				.run(),
+		);
 	}
 
 	/**

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { OriginalStore } from "./originals.js";
@@ -67,5 +67,68 @@ describe("the originals of moved machines", () => {
 			canGoBack: true,
 			canDelete: true,
 		});
+	});
+});
+
+describe("one party acts on a move at a time", () => {
+	test("a claim is refused while another party holds it, and can be taken again after it was let go", () => {
+		const first = store.claim(UUID);
+		expect(first).not.toBeNull();
+		expect(store.isActing(UUID)).toBe(true);
+		expect(store.claim(UUID)).toBeNull();
+		// another move is not affected
+		expect(store.claim("22222222-2222-4222-8222-222222222222")).not.toBeNull();
+		first?.();
+		first?.();
+		expect(store.isActing(UUID)).toBe(false);
+		expect(store.claim(UUID)).not.toBeNull();
+	});
+
+	test("a second store (a restarted panel) has no claims of the first", () => {
+		store.claim(UUID);
+		expect(new OriginalStore(db).claim(UUID)).not.toBeNull();
+	});
+});
+
+describe("the row is on disk before anything depends on it", () => {
+	/** The calls of `pragma` and the writes between them, in order. */
+	function record() {
+		const events: string[] = [];
+		const real = db.$client.pragma.bind(db.$client);
+		vi.spyOn(db.$client, "pragma").mockImplementation(((
+			text: string,
+			opts?: unknown,
+		) => {
+			events.push(`pragma ${text}`);
+			return real(text, opts as never);
+		}) as never);
+		return events;
+	}
+
+	test("a write runs under synchronous = FULL and the setting goes back to what it was; the setting of the database is not changed", () => {
+		expect(db.$client.pragma("synchronous", { simple: true })).toBe(1);
+		const events = record();
+		store.begin(row);
+		store.update(UUID, { state: "moving", xml: "<domain/>" });
+		store.remove(UUID);
+		const writes = events.filter((e) => e !== "pragma synchronous");
+		expect(writes).toEqual([
+			"pragma synchronous = FULL",
+			"pragma synchronous = 1",
+			"pragma synchronous = FULL",
+			"pragma synchronous = 1",
+			"pragma synchronous = FULL",
+			"pragma synchronous = 1",
+		]);
+		expect(db.$client.pragma("synchronous", { simple: true })).toBe(1);
+	});
+
+	test("the setting goes back when the write fails", () => {
+		store.begin(row);
+		vi.spyOn(db, "update").mockImplementation(() => {
+			throw new Error("disk full");
+		});
+		expect(() => store.update(UUID, { state: "moving" })).toThrow(/disk full/);
+		expect(db.$client.pragma("synchronous", { simple: true })).toBe(1);
 	});
 });
