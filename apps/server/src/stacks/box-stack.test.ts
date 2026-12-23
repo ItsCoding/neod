@@ -337,6 +337,28 @@ describe("a stack on another box", () => {
 		);
 	});
 
+	test("an older approval does not cover a value that a secret has changed since", async () => {
+		const compose =
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: compose syntax
+			"services:\n  web:\n    image: traefik/whoami:latest\n    networks: [lan]\nnetworks:\n  lan:\n    driver: macvlan\n    driver_opts:\n      parent: ${PARENT}\n";
+		const parent = (value: string) =>
+			service().env.setMany("web", [{ key: "PARENT", value, kind: "secret" }]);
+		await service().create(boxInput("web", { compose }));
+		parent("eth0");
+		await deploy("web", ["network_driver"] as never[]);
+		service().store.updateRevision(rowOf().id, 1, {
+			riskKeys: [
+				"network_driver|(project)|lan:driver=macvlan",
+				"network_driver|(project)|lan:opts=parent",
+			],
+		});
+		// secrets are not kept per revision: what eth0 was cannot be known any more, so the owner is asked
+		parent("eth1");
+		expect((await deploy()).revision?.note).toBe(
+			"acknowledge network_driver (on box-2)",
+		);
+	});
+
 	test.each([
 		["as shown: it runs there", undefined, "succeeded", ["web"]],
 		// the code was ticked, the capability was not the one shown

@@ -32,3 +32,6 @@ A rollback may also do what the revision it goes back to was allowed.
 Allowances recorded by an earlier version count for what the deployed revision really has, so an unchanged stack is not asked
 again. Two settings were not recorded well enough and are asked for once more: a seccomp profile read from a file, and a device
 given by a link inside the stack's folder or a projects folder.
+
+Values of secret variables are not kept per revision. Where neod would have to know what a secret was back then (a stack on a
+second server, or a rollback to a revision from before the update) and that secret decides the setting, it asks once.

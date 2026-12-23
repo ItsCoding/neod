@@ -77,8 +77,9 @@ export function frozenModel(layout: StackLayout): ComposeModel | null {
 }
 
 /**
- * The model of a deployed revision of a stack on another box, which keeps its own there: made again from the revision's
- * compose text and variables, in the private folder `work`.
+ * The model of a deployed revision whose own is not here (a stack on another box, the target of a rollback): made again
+ * from the revision's compose text and variables, in the private folder `work`. Secrets are not kept per revision, so
+ * a stand-in takes their place: a setting that one of them decides is not covered. Null when that makes no model.
  */
 export async function revisionModel(o: {
 	row: StackRow;
@@ -88,22 +89,28 @@ export async function revisionModel(o: {
 	work: string;
 	/** The folder of the stack on its box. */
 	folder: string;
-}): Promise<ComposeModel> {
+}): Promise<ComposeModel | null> {
 	mkdirSync(o.work, { recursive: true, mode: 0o700 });
 	const file = join(o.work, "running.yaml");
 	writeFileAtomic(file, o.revision.composeText, { mode: 0o600 });
 	const env = o.env.materialise(o.row, {
 		dir: o.work,
 		plain: o.revision.envPlain,
+		secrets: "unknown",
 	});
-	const { model } = await o.compose.config(
-		{
-			name: o.row.name,
-			directory: o.work,
-			files: [file],
-			envFiles: [env.stackEnv, env.secretsEnv],
-		},
-		{ interpolate: true },
-	);
-	return rebasePaths(model, o.work, o.folder);
+	try {
+		const { model } = await o.compose.config(
+			{
+				name: o.row.name,
+				directory: o.work,
+				files: [file],
+				envFiles: [env.stackEnv, env.secretsEnv],
+			},
+			{ interpolate: true },
+		);
+		return rebasePaths(model, o.work, o.folder);
+	} catch {
+		// the text alone makes no model (another file of the repository, a secret where Compose checks the value)
+		return null;
+	}
 }

@@ -406,43 +406,36 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const deployed =
 		row.deployedRev === null ? null : store.revision(row.id, row.deployedRev);
 	let added = riskKeys;
-	if (deployed && added.length > 0) {
-		let running: Promise<string[]> | undefined;
-		const runs = () => {
-			running ??= (async () =>
-				modelKeys(
-					box
-						? await revisionModel({
-								row,
-								revision: deployed,
-								compose,
-								env: e.env,
-								work: join(e.work, "running"),
-								folder: at.projectDir,
-							})
-						: frozenModel(layout),
-					{
-						docker: box?.docker ?? docker,
-						dirs: { root: at.projectDir, base: at.composeDir },
-						policy: { ...policy, ...(p.home ? { home: p.home.folder } : {}) },
-						others,
-						panel: mine,
-					},
-				))();
-			return running;
-		};
-		added = await notAllowed(analysis.flags, deployed.riskKeys, runs);
-	}
-	// A rollback may also do what the revision it goes back to was allowed; the files and variables are that revision's.
+	// A rollback may also do what the revision it goes back to was allowed; the files are that revision's.
 	const target =
 		p.trigger === "rollback" && p.fromRev !== undefined
 			? store.revision(row.id, p.fromRev)
 			: null;
+	/** What the model of a revision asks for, judged as the new file is. */
+	const asksFor = async (model: ComposeModel | null) =>
+		modelKeys(model, {
+			docker: box?.docker ?? docker,
+			dirs: { root: at.projectDir, base: at.composeDir },
+			policy: { ...policy, ...(p.home ? { home: p.home.folder } : {}) },
+			others,
+			panel: mine,
+		});
+	const remade = (of: RevisionRow) =>
+		revisionModel({
+			row,
+			revision: of,
+			compose,
+			env: e.env,
+			work: join(e.work, `r${of.rev}`),
+			folder: box ? at.projectDir : at.composeDir,
+		});
+	if (deployed && added.length > 0)
+		added = await notAllowed(analysis.flags, deployed.riskKeys, async () =>
+			asksFor(box ? await remade(deployed) : frozenModel(layout)),
+		);
 	if (target && added.length > 0) {
-		const beyond = await notAllowed(
-			analysis.flags,
-			target.riskKeys,
-			async () => riskKeys,
+		const beyond = await notAllowed(analysis.flags, target.riskKeys, async () =>
+			asksFor(await remade(target)),
 		);
 		added = added.filter((key) => beyond.includes(key));
 	}

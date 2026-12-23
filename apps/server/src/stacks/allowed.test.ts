@@ -400,3 +400,42 @@ describe("approvals of an older neod", () => {
 		expect(settings(waiting("old")?.details)).toEqual(expected);
 	});
 });
+
+describe("a rollback to a revision of an older neod", () => {
+	const CLOUD = (remote: string) =>
+		`${web("    volumes:\n      - cloud:/cloud\n")}volumes:\n  cloud:\n    driver: rclone\n    driver_opts:\n      remote: ${remote}\n`;
+	const remote = (value: string) =>
+		h.service.env.setMany("app", [{ key: "REMOTE", value, kind: "secret" }]);
+
+	/** r1 as an older neod recorded it, r2 without the volume (so only r1 can allow it again). */
+	async function twoRevisions(compose: string) {
+		await create("app", file(compose));
+		remote("one");
+		await deploy("app", "volume_mount");
+		h.service.store.updateRevision(rowOf("app").id, 1, {
+			riskKeys: ["volume_mount|(project)|cloud:driver=rclone"],
+		});
+		await save("app", file(web()));
+		await deploy("app");
+	}
+	const back = async () =>
+		ended(
+			"app",
+			await h.service.rollback({ name: "app", rev: 1, opId: opId() }),
+		);
+
+	test("runs without asking when the file alone says what was allowed", async () => {
+		await twoRevisions(CLOUD("one"));
+		expect((await back()).revision?.result).toBe("succeeded");
+	});
+
+	test("waits when a secret decides the setting: its value of back then is not kept", async () => {
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: compose syntax
+		await twoRevisions(CLOUD("${REMOTE}"));
+		remote("two");
+		expect((await back()).revision?.result).toBe("needs-approval");
+		expect(settings(waiting("app")?.details)).toEqual([
+			"volume_mount|(project)|cloud:driver=rclone",
+		]);
+	});
+});
