@@ -623,11 +623,20 @@ describe("judge: doubt about one program never makes anybody more certain", () =
 		expect(found).toEqual([]);
 	});
 
-	it("nor does a look that may miss holders", () => {
+	it("nor does a look that missed a holder, or its files", () => {
 		const found = TABLE.flatMap(([n, , input]) =>
-			gained(input, { ...input, partial: true }, null).map(
-				(g) => `row ${n}: ${g}`,
-			),
+			input.programs.flatMap((missed) => {
+				const others = input.programs.filter((p) => p !== missed);
+				const unlisted = {
+					...missed,
+					holds: missed.holds.map((h) => ({ ...h, files: [] })),
+				};
+				return [others, [...others, unlisted]].flatMap((programs) =>
+					gained(input, { ...input, programs, partial: true }, null).map(
+						(g) => `row ${n}, without ${missed.key}: ${g}`,
+					),
+				);
+			}),
 		);
 		expect(found).toEqual([]);
 	});
@@ -967,11 +976,32 @@ describe("judge: the edges", () => {
 		]);
 	});
 
-	it("with holders missing from the look, only a moved position makes likely", () => {
+	it("with holders missing from the look nobody is likely", () => {
 		const seen = (p: JudgeProgram) =>
 			window([share("photos", { readBytes: S })], [p], true);
 		expect(certain(seen(still(S)))).toEqual(["a possible"]);
-		expect(certain(seen(worker(S, S)))).toEqual(["a likely"]);
+		expect(certain(seen(worker(S, S)))).toEqual(["a possible"]);
+	});
+
+	it("a mover whose own bytes are less than a quarter of the share's is possible", () => {
+		const parent = (children: number) => ({
+			...reader("a", "photos", 10, 20),
+			readOfChildren: children * MB,
+		});
+		expect(certain(window([photos(40)], [parent(10)]))).toEqual(["a likely"]);
+		expect(certain(window([photos(40)], [parent(12)]))).toEqual(["a possible"]);
+	});
+
+	it("a rival too busy only by its children's bytes still speaks against a mover", () => {
+		const vm = (children: number) => ({
+			...reader("vm", "photos", 0, 100),
+			readOfChildren: children * MB,
+		});
+		const both = (children: number) =>
+			window([photos(40)], [reader("a", "photos", 20, 20), vm(children)]);
+		expect(certain(both(40))).toEqual(["vm possible", "a possible"]);
+		// all of it its own: far more than the share read, so it read elsewhere
+		expect(certain(both(0))).toEqual(["a likely", "vm possible"]);
 	});
 
 	it("an idle holder of another busy share does not spoil fits of a quiet one", () => {

@@ -64,7 +64,8 @@ export interface JudgeProgram {
 	 * flag for the program and the whole span, so true when it holds for ANY of its processes in ANY look of the span:
 	 * a change marked `unknownBytes` (`io` not read, or no whole look before to count from), a holder with no change in
 	 * the sample at all (a truncated look), or a look so long after the one before that the bytes cover more time than
-	 * the share's.
+	 * the share's. Not for a process that ended between two whole looks: what it did until the last one is known, and it
+	 * may still be the likely writer while its data goes out.
 	 */
 	unknownBytes: boolean;
 	/** The shares it had something open on in the span, one entry per share. */
@@ -74,7 +75,11 @@ export interface JudgeProgram {
 export interface JudgeWindow {
 	shares: JudgeShare[];
 	programs: JudgeProgram[];
-	/** Holders may be missing (a truncated look): "nobody else could explain it" cannot be said then. */
+	/**
+	 * Holders or their files may be missing from ANY look of the span: it was truncated, or a holder's regular files are
+	 * not all listed (`more` > 0 and the last listed one is a regular file). Nobody is "likely" then, as the one that was
+	 * not seen may be the one.
+	 */
 	partial: boolean;
 }
 
@@ -285,7 +290,7 @@ function judgeWay(
 		// Bytes that may be an ended child's make at most "possible".
 		const owned = first.own >= S * REAL_PART;
 		const outdone = rows.some((r) => r !== first && r.outdoes(first.b));
-		if (clear && owned && !outdone)
+		if (clear && owned && !outdone && !window.partial)
 			likely = { key: first.key, certainty: "likely" };
 	} else if (
 		!somebodyMoved &&
