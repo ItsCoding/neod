@@ -1229,7 +1229,7 @@ export async function undoMove(
 		await defineOriginal(env, row, { autostart: false });
 		const one = written.length === 1;
 		throw new LastCopyError(
-			`${row.name}: nothing was deleted. The disk${one ? "" : "s"} ${written.join(", ")} on ${env.to.label} ${one ? "was" : "were"} written since ${one ? "it was" : "they were"} copied, so ${one ? "it" : "they"} may hold newer data than the one${one ? "" : "s"} on ${env.from.label}. ${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, running` : `back on ${env.from.label}, switched off`}. "Settle this move" on Home ends the move and keeps ${one ? "that disk" : "those disks"} on ${env.to.label} as ${one ? "a file" : "files"}`,
+			`${row.name}: nothing was deleted. The disk${one ? "" : "s"} ${clip(written)} on ${env.to.label} ${one ? "was" : "were"} written since ${one ? "it was" : "they were"} copied, so ${one ? "it" : "they"} may hold newer data than the one${one ? "" : "s"} on ${env.from.label}. ${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, running` : `back on ${env.from.label}, switched off`}. "Settle this move" on Home ends the move and keeps ${one ? "that disk" : "those disks"} on ${env.to.label} as ${one ? "a file" : "files"}`,
 		);
 	}
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
