@@ -333,6 +333,23 @@ describe("TabStrip reorder", () => {
 		expect(props.onOpen).toHaveBeenCalledWith(B);
 	});
 
+	// A second button gives no pointerdown of its own: it shows in `buttons` of the next move.
+	it("is taken back by a second mouse button", () => {
+		const props = renderStrip();
+		press("alpha", 50);
+		move("alpha", 270);
+		fireEvent.pointerMove(tab("alpha"), {
+			pointerId: 1,
+			clientX: 272,
+			clientY: 19,
+			buttons: 3,
+		});
+		expect(chip("alpha")?.style.transform).toBe("");
+		release("alpha");
+		expect(props.onReorder).not.toHaveBeenCalled();
+		expect(props.onOpen).not.toHaveBeenCalled();
+	});
+
 	it("puts everything back on Escape", () => {
 		const props = renderStrip();
 		press("alpha", 50);

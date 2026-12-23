@@ -238,6 +238,8 @@ function useTabDrag(
 	const onPointerMove = (event: PointerEvent<HTMLElement>) => {
 		const held = press.current;
 		if (!held || event.pointerId !== held.pointerId) return;
+		// A second button gives the drag up.
+		if (event.buttons > 1) return end();
 		if (!held.drag) {
 			const moved = Math.hypot(event.clientX - held.x, event.clientY - held.y);
 			if (moved <= DRAG_THRESHOLD) return;
