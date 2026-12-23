@@ -10,7 +10,8 @@ import { Field, Input, Select } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import { type BatchResult, CROSS_SIDE_MESSAGE, sideOf } from "./bulk";
 import type { FilesApi } from "./client";
-import { baseName, breadcrumbsOf, isFolder, joinPath, parentOf } from "./paths";
+import { PathCrumbs } from "./parts/PathCrumbs";
+import { baseName, isFolder, joinPath, parentOf } from "./paths";
 
 const SHOWN = 6;
 
@@ -276,22 +277,13 @@ export function FolderPickerDialog({
 							onClick={() => setDir(home)}
 						/>
 					) : null}
-					<nav className="fb-crumbs" aria-label="Destination path">
-						<ol>
-							{breadcrumbsOf(dir, root, rootLabel).map((crumb, index, all) => (
-								<li key={crumb.path}>
-									{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
-									<button
-										type="button"
-										className={index === all.length - 1 ? "is-last" : undefined}
-										onClick={() => setDir(crumb.path)}
-									>
-										{crumb.name}
-									</button>
-								</li>
-							))}
-						</ol>
-					</nav>
+					<PathCrumbs
+						path={dir}
+						root={root}
+						rootLabel={rootLabel}
+						label="Destination path"
+						onOpen={setDir}
+					/>
 				</div>
 				<div className="fb-pick-list" aria-busy={listing.isPending}>
 					{listing.isPending ? (

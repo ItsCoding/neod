@@ -56,10 +56,10 @@ import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { planFromEntry, planFromPicked, planLimits } from "./folder-plan";
 import { InfoDialog } from "./InfoDialog";
+import { type CrumbDrag, PathCrumbs } from "./parts/PathCrumbs";
 import {
 	ancestorsOf,
 	baseName,
-	breadcrumbsOf,
 	isFolder,
 	isRegular,
 	isWithin,
@@ -189,67 +189,6 @@ function useStoredBool(key: string, initial: boolean) {
 		[key],
 	);
 	return [value, set] as const;
-}
-
-interface CrumbDrag {
-	over: string | null;
-	setOver: (path: string | null) => void;
-	canDrop: (path: string, event: DragEvent<HTMLButtonElement>) => boolean;
-	onDrop: (path: string, event: DragEvent<HTMLButtonElement>) => void;
-}
-
-function Breadcrumbs({
-	path,
-	root,
-	rootLabel,
-	onOpen,
-	drag,
-}: {
-	path: string;
-	root?: string;
-	rootLabel?: string;
-	onOpen: (path: string) => void;
-	drag?: CrumbDrag;
-}) {
-	const crumbs = breadcrumbsOf(path, root, rootLabel);
-	return (
-		<nav className="fb-crumbs" aria-label="Path">
-			<ol>
-				{crumbs.map((crumb, index) => (
-					<li key={crumb.path}>
-						{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
-						<button
-							type="button"
-							className={clsx(
-								index === crumbs.length - 1 && "is-last",
-								drag?.over === crumb.path && "is-drop",
-							)}
-							aria-current={index === crumbs.length - 1 ? "page" : undefined}
-							onClick={() => onOpen(crumb.path)}
-							onDragOver={(event) => {
-								if (!drag?.canDrop(crumb.path, event)) return;
-								event.preventDefault();
-								event.stopPropagation();
-								drag.setOver(crumb.path);
-							}}
-							onDragLeave={() => {
-								if (drag?.over === crumb.path) drag.setOver(null);
-							}}
-							onDrop={(event) => {
-								if (!drag?.canDrop(crumb.path, event)) return;
-								event.preventDefault();
-								event.stopPropagation();
-								drag.setOver(null);
-								drag.onDrop(crumb.path, event);
-							}}
-						>
-							{crumb.name}
-						</button>
-					</li>
-				))}
-			</ol>
-		</nav>
-	);
 }
 
 /**
@@ -1229,10 +1168,12 @@ export function FilesBrowser({
 				) : (
 					<>
 						{current ? (
-							<Breadcrumbs
+							<PathCrumbs
 								path={current}
 								root={root}
 								rootLabel={rootLabel}
+								label="Path"
+								currentPage
 								onOpen={go}
 								drag={crumbDrag}
 							/>
