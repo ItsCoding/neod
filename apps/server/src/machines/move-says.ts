@@ -1,3 +1,4 @@
+import type { MachineState } from "@neo/shared";
 import type { FirmwareKind } from "./originals.js";
 
 // What the owner is told about a move that cannot end by itself. Every sentence is chosen here, from facts only, so that each state has
@@ -46,27 +47,33 @@ export function sayOriginal(
 		name: string;
 		from: string;
 		to: string;
-		running: boolean;
+		/** Of the machine on the first box. */
+		state: MachineState;
 		/** neod ends the move by itself once the machine runs, and removes the copy of its disks then. */
 		ends?: boolean;
 	},
 	first: FirstBox,
 ): string {
-	const { name, from, to, running, ends } = who;
+	const { name, from, to, state, ends } = who;
+	const off = state === "stopped";
 	const lead = `${name}: ${from} ${first.says}`;
 	const copied = `What was copied stays on ${to}`;
+	const waits =
+		ends && state !== "running"
+			? ". When it runs again, neod ends the move and removes the copy of its disks"
+			: "";
 	if (!first.read)
 		return `${lead}. It is defined there. ${OLDER} its files. ${copied}. ${SETTLE_KEEPS} them`;
-	if (first.nothingNewer && !running)
+	if (first.nothingNewer && off)
 		return `${lead}, and what is on ${to} may be the only copy, so nothing is deleted. It is defined on ${from} and neod does not start it: a start makes new, empty files. Put the files back in /var/lib/libvirt on ${from} and neod tries again. ${SETTLE_KEEPS} the files`;
 	const text =
 		first.gone.length > 0
 			? `${name}: ${goneText(first.gone, from, to)}`
 			: !first.whole
 				? `${name} is defined on ${from}, and its files there are not the ones that were moved. neod cannot tell whether a start changed them or whether they were lost. ${OLDER} them. What was moved is on ${to} and may be the only copy: do not delete it there`
-				: running
-					? `${name} on ${from} is the current machine, and nothing needs to be done. Its files there have changed since the move, as a start changes them: do not copy older UEFI or TPM files over them. ${copied}`
-					: `${name} is defined on ${from}, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. ${OLDER} its files. ${copied}${ends ? ". When it runs again, neod ends the move and removes the copy of its disks" : ""}`;
+				: !off
+					? `${name} on ${from} is the current machine, ${state === "running" ? "and nothing needs to be done" : `but it does not run there now (${state})`}. Its files there have changed since the move, as a start changes them: do not copy older UEFI or TPM files over them. ${copied}${waits}`
+					: `${name} is defined on ${from}, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. ${OLDER} its files. ${copied}${waits}`;
 	return `${text}. ${SETTLE_KEEPS} them`;
 }
 

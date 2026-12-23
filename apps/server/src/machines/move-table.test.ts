@@ -1,4 +1,4 @@
-import { NeoError, type OriginalState } from "@neo/shared";
+import { MachineState, NeoError, type OriginalState } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import { goBack, noteBeforeDefine } from "./move-ops.js";
@@ -431,21 +431,27 @@ const LOOKS: (FirstBox & { id: First | "changed, whole before" })[] = [
 	},
 ];
 
+const STATES = MachineState.options;
+
 describe("every sentence", () => {
 	const all = () =>
 		LOOKS.flatMap((look) =>
 			// a start after the loss: the files are there, and what was seen stays
 			[look, { ...look, nothingNewer: false }].flatMap((first) => [
-				...BOOLS.flatMap((running) =>
+				...STATES.flatMap((state) =>
 					BOOLS.map((ends) => ({
 						first,
-						running,
-						text: sayOriginal({ ...NAMES, running, ends }, first),
+						running: state !== "stopped",
+						state,
+						ends,
+						text: sayOriginal({ ...NAMES, state, ends }, first),
 					})),
 				),
 				...BOOLS.map((both) => ({
 					first,
 					running: false,
+					state: "stopped" as const,
+					ends: false,
 					text: sayCopy({ ...NAMES, both }, first),
 				})),
 			]),
@@ -457,6 +463,19 @@ describe("every sentence", () => {
 				expect(first.nothingNewer, text).toBe(true);
 				expect(running, text).toBe(false);
 			}
+	});
+
+	test("says nothing needs to be done, or says what neod waits for, by whether the machine really runs", () => {
+		const whole = all().filter((s) => s.first.id === "changed, whole before");
+		for (const { state, ends, text } of whole) {
+			if (!/is the current machine, /.test(text)) continue;
+			expect(/nothing needs to be done/.test(text), text).toBe(
+				state === "running",
+			);
+			expect(/When it runs again, neod ends/.test(text), text).toBe(
+				ends && state !== "running",
+			);
+		}
 	});
 
 	test("calls a state fine only when the files were whole before the start", () => {

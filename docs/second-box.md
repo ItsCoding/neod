@@ -361,13 +361,15 @@ All of this is there only with a second box.
   move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the ones that were
   moved. The owner of neod decided (23 December 2026) that neod then ends the move without asking and deletes the leftover
   copy of the disks on the other box, but only when it is certain: the files were the moved ones when neod put the original
-  back, the machine runs there now, both boxes answer, and the other box has nothing but copies (no definition of it, no UEFI
-  or TPM file written there, no disk written since it was checked). The original is never touched. neod keeps the copied UEFI
+  back, the machine really runs there now, both boxes answer, and the other box has nothing but copies (no definition of it,
+  no UEFI or TPM file written there, no disk written since it was checked). The original is never touched. neod keeps the copied UEFI
   and TPM files: the ones on the first box differ, and a start that wrote them and a start that made new, empty ones look the
   same. The next move or restore of the machine to that box keeps a copy of them aside before it replaces them; deleting the
   machine there removes them. In every other case the move stays a question for you, and nothing is deleted. "Settle this
   move" leaves the copied disks there as files: remove them before you move the machine to that box again (the check names
-  them).
+  them). A machine that is paused, crashed, suspended or on its way off does not count as running (an error of its disk pauses
+  it, and the other box may then have the only good copy): neod deletes nothing, and Home says that it waits until the machine
+  runs again. When its UEFI and TPM files never changed, switching it off is enough too, as for every move that is taken back.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no

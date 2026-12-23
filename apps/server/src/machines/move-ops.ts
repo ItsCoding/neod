@@ -1198,7 +1198,7 @@ async function closeOnCopy(
 export const NEOD_ENDS_SUCH_A_MOVE: boolean = true;
 
 /**
- * `once-it-runs`: everything holds for ending the move but that the machine is off, so neod ends it when it runs.
+ * `once-it-runs`: everything holds for ending the move but that the machine does not run now, so neod ends it when it runs.
  */
 type OwnEnd = "now" | "once-it-runs" | "no";
 
@@ -1248,7 +1248,11 @@ async function ownEnd(
 		if (seen === null || seen !== facts.disks[`${v.pool}/${v.volume}`])
 			return "no";
 	}
-	return original.state === "stopped" ? "once-it-runs" : "now";
+	// Only `running` counts: a machine that is paused (an error of its disk does that), crashed, suspended or on its way off may need the
+	// copy. Asked again here, because the looks above may have waited minutes for a box.
+	return (await machineThere(env, env.from, row))?.state === "running"
+		? "now"
+		: "once-it-runs";
 }
 
 export type UndoResult =
@@ -1325,9 +1329,9 @@ export async function undoMove(
 		if (target) throw new LastCopyError(sayCopy({ ...who, both }, only));
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
-		const running = before !== null && before.state !== "stopped";
+		const state = (await machineThere(env, env.from, row))?.state ?? "stopped";
 		const ends = end === "once-it-runs";
-		throw new LastCopyError(sayOriginal({ ...who, running, ends }, only));
+		throw new LastCopyError(sayOriginal({ ...who, state, ends }, only));
 	}
 	// No definition of the copy any more, but a disk of it was written since it was checked: it ran there, or was written to. Removing
 	// the disk is not what taking a move back means then. The original goes back, switched off, and the owner is asked.
@@ -1337,9 +1341,23 @@ export async function undoMove(
 		await defineOriginal(env, row, { autostart: false });
 		const one = written.length === 1;
 		throw new LastCopyError(
-			`${row.name}: nothing was deleted. The disk${one ? "" : "s"} ${clip(written)} on ${env.to.label} ${one ? "was" : "were"} written since ${one ? "it was" : "they were"} copied, so ${one ? "it" : "they"} may hold newer data than the one${one ? "" : "s"} on ${env.from.label}. ${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, running` : `back on ${env.from.label}, switched off`}. "Settle this move" on Home ends the move and keeps ${one ? "that disk" : "those disks"} on ${env.to.label} as ${one ? "a file" : "files"}`,
+			`${row.name}: nothing was deleted. The disk${one ? "" : "s"} ${clip(written)} on ${env.to.label} ${one ? "was" : "were"} written since ${one ? "it was" : "they were"} copied, so ${one ? "it" : "they"} may hold newer data than the one${one ? "" : "s"} on ${env.from.label}. ${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, ${before.state}` : `back on ${env.from.label}, switched off`}. "Settle this move" on Home ends the move and keeps ${one ? "that disk" : "those disks"} on ${env.to.label} as ${one ? "a file" : "files"}`,
 		);
 	}
+	// The original is there and is neither running nor off: paused (an error of its disk does that), crashed, suspended, on its way off.
+	// Its disks may be in trouble, and the copy is the only other one: nothing is deleted until that is over.
+	// (Asked again: the looks above may have waited minutes for a box.)
+	const now = before && (await machineThere(env, env.from, row));
+	if (
+		now &&
+		now.state !== "running" &&
+		now.state !== "stopped" &&
+		(target !== null || row.targetCreated.length > 0)
+	)
+		throw new NeoError(
+			"CONFLICT",
+			`${row.name} is on ${env.from.label}, but it does not run there now (${now.state}), so neod keeps the copy of its disks on ${env.to.label} for now. When it runs again or is switched off, neod ends the move and removes that copy. "Settle this move" on Home shows what is where and deletes nothing`,
+		);
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
 	// itself, so this revert is what puts it back (a half commit too). It is checked against what the commit wrote (and `was`, what a
 	// revert that was cut off had put back): a copy that has run since has written its own state, which is the machine's now. A failure
@@ -1377,7 +1395,7 @@ export async function undoMove(
 		await defineOriginal(env, row, { autostart: false });
 		throw new NeoError(
 			"CONFLICT",
-			`${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, running` : `back on ${env.from.label}, switched off`}. ${stuck}, so neod tries that again`,
+			`${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, ${before.state}` : `back on ${env.from.label}, switched off`}. ${stuck}, so neod tries that again`,
 		);
 	}
 	if (target) {

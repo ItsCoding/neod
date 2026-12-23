@@ -413,7 +413,7 @@ export class MoveRecovery {
 								name: row.name,
 								from: env.from.label,
 								to: env.to.label,
-								running: kept.state !== "stopped",
+								state: kept.state,
 							},
 							only,
 						),

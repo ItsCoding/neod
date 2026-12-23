@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { NeoError } from "@neo/shared";
+import { type MachineState, NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import { finished } from "../backups/test-rig.js";
@@ -89,6 +89,25 @@ async function start(
 	await m.src.power(MV, "start");
 	m.srcHelper.state.set(m.uuid, files);
 	await m.rig.machines.refresh();
+}
+
+/** Box 1 says this state of the machine (the mock makes only some of them). Returns the way back to what it really is. */
+function box1Says(state: MachineState): () => void {
+	const get = m.src.get.bind(m.src);
+	m.src.get = async (name) => {
+		const seen = await get(name);
+		return seen && { ...seen, state };
+	};
+	return () => {
+		m.src.get = get;
+	};
+}
+
+/** A recovery that is kept over several passes. */
+async function longRunning() {
+	m.startDeps.endsSuchAMove = ends;
+	await m.rig.machines.refresh();
+	return restartedRecovery(m, { label: (box) => m.startDeps.boxLabel(box) });
 }
 
 /**
@@ -353,6 +372,109 @@ describe("in every other case it stays a question", () => {
 		await m.src.power(MV, "start");
 		expect(await home()).toEqual([]);
 		await takenBack();
+	});
+
+	// an error of its disk pauses a machine: the copy on box 2 may be the only good one then
+	test("the machine is paused: nothing is deleted, Home says what neod waits for, and it ends when it runs again", async () => {
+		await shortFailure();
+		await start();
+		await m.src.power(MV, "pause");
+		for (const _pass of [1, 2]) {
+			const said = await home();
+			await stillAsks(said);
+			expect(said).toEqual([
+				expect.stringMatching(
+					/^mv-1 on box 1 is the current machine, but it does not run there now \(paused\)\. .*When it runs again, neod ends the move and removes the copy of its disks\. "Settle this move" on Home ends the move and keeps them$/,
+				),
+			]);
+			expect(said[0]).not.toMatch(/nothing needs to be done/);
+		}
+		await m.src.power(MV, "resume");
+		expect(await home()).toEqual([]);
+		await takenBack();
+	});
+
+	// (a state neod does not know yet is no "running" either)
+	test.each([
+		"crashed",
+		"suspended",
+		"stopping",
+		"a new state" as MachineState,
+	] as const)("the machine is %s: nothing is deleted", async (state) => {
+		await shortFailure();
+		await start();
+		const really = box1Says(state);
+		const said = await home();
+		await stillAsks(said);
+		expect(said[0]).toContain(`it does not run there now (${state})`);
+		expect(said[0]).toMatch(/When it runs again, neod ends the move/);
+		really();
+		expect(await home()).toEqual([]);
+		await takenBack();
+	});
+
+	test("box 1 does not say its state: nothing is deleted", async () => {
+		await shortFailure();
+		await start();
+		const get = m.src.get.bind(m.src);
+		m.src.get = () => Promise.reject(failed());
+		const said = await home();
+		m.src.get = get;
+		await stillAsks(said);
+	});
+
+	test("it is paused while neod looks at box 2: the state counts that it has at the end", async () => {
+		await shortFailure();
+		await start();
+		const volumes = m.dst.volumes.bind(m.dst);
+		m.dst.volumes = async (...args) => {
+			if ((await m.src.get(MV))?.state === "running")
+				await m.src.power(MV, "pause");
+			return volumes(...args);
+		};
+		const said = await home();
+		m.dst.volumes = volumes;
+		await stillAsks(said);
+		expect(said[0]).toMatch(/does not run there now \(paused\)/);
+	});
+
+	// the same with nothing that differs: a machine whose files a start did not change
+	test.each(["paused", "crashed"] as const)(
+		"its UEFI and TPM files are the moved ones and it is %s: the disks on box 2 stay until that is over",
+		async (state) => {
+			await shortFailure();
+			await start(WHOLE);
+			const really = box1Says(state);
+			const said = await home();
+			await stillAsks(said);
+			expect(said).toEqual([
+				expect.stringMatching(
+					/does not run there now \((paused|crashed)\), so neod keeps the copy of its disks on box 2 for now\. When it runs again or is switched off, neod ends the move/,
+				),
+			]);
+			really();
+			expect(await home()).toEqual([]);
+			expect(rowOf()).toBeNull();
+			expect(await names(m.dst)).toEqual([]);
+			expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+		},
+	);
+
+	test("Home has one item for it, the same one on every pass", async () => {
+		await shortFailure();
+		await start();
+		await m.src.power(MV, "pause");
+		const recovery = await longRunning();
+		await recovery.sweep();
+		const first = recovery.attention();
+		expect(first).toHaveLength(1);
+		expect(first[0]).toMatchObject({
+			id: `machine-move:${m.uuid}`,
+			action: "settle-move",
+		});
+		await recovery.sweep();
+		await recovery.sweep();
+		expect(recovery.attention()).toEqual(first);
 	});
 
 	test("box 2 does not answer", async () => {
