@@ -376,14 +376,50 @@ export function serverSshEnv(
 	return files.askpass ? { ...files.askpass.env } : undefined;
 }
 
-/** The private folder of one connection, with the askpass channel when a hop has a password. */
+/** How often the mark of a login that is under way is looked for. */
+const MARK_POLL_MS = 100;
+
+/** The saved passwords an ssh of these hops signs in with, the jump first. */
+const signingHops = (hops: { dest?: Asked; jump?: Asked }) =>
+	(["jump", "dest"] as const).flatMap((hop) => {
+		const gate = hops[hop]?.gate;
+		return gate === undefined ? [] : [{ hop, gate }];
+	});
+
+/**
+ * Waits for the turn of every saved password of the hops (design D5b: one sign-in per password at a time) and returns the call
+ * that gives a gate back, or all of them. One refused meanwhile is that hop's refusal: nothing is started with it.
+ */
+async function signInTurn(
+	hops: { dest?: Asked; jump?: Asked },
+	gates: LoginGates,
+): Promise<(gate?: string) => void> {
+	const signing = signingHops(hops);
+	if (signing.length === 0) return () => {};
+	try {
+		return await gates.turn(signing.map(({ gate }) => gate));
+	} catch (error) {
+		if (!(error instanceof LoginRefused)) throw error;
+		const hop = signing.find(({ gate }) => gate === error.gate)?.hop ?? "dest";
+		throw new ServerSignInError(hop, error.refusal);
+	}
+}
+
+/**
+ * The private folder of one connection, with the askpass channel when a hop has a password. Such a folder is made only when no
+ * other ssh is signing in with one of its saved passwords; the turn ends with the login's mark, or with the folder.
+ */
 async function makeConnectionFolder(
 	baseDir: string | undefined,
 	build: (dir: string) => { name: string; content: string }[],
 	hops: { dest?: Asked; jump?: Asked },
 	options: ServerSshOptions,
 ): Promise<ServerSshFiles> {
-	const folder = await makePrivateFolder(baseDir, build);
+	const giveBack = await signInTurn(hops, options.gates ?? loginGates);
+	const folder = await makePrivateFolder(baseDir, build).catch((error) => {
+		giveBack();
+		throw error;
+	});
 	const configFile = join(folder.dir, "config");
 	const read = () => ({
 		jumpSaid: readJumpLog(folder.dir),
@@ -414,8 +450,19 @@ async function makeConnectionFolder(
 		});
 	} catch (error) {
 		await folder.dispose();
+		giveBack();
 		throw error;
 	}
+	// a login that was taken lets the next one start, while this ssh goes on for as long as it likes
+	const signing = signingHops(hops);
+	const marks =
+		signing.length === 0
+			? undefined
+			: setInterval(() => {
+					for (const { hop, gate } of signing)
+						if (loggedIn(hop)) giveBack(gate);
+				}, MARK_POLL_MS);
+	marks?.unref();
 	return {
 		configFile,
 		jumpSaid,
@@ -437,8 +484,11 @@ async function makeConnectionFolder(
 			scrub: channel.scrub,
 		},
 		dispose() {
+			clearInterval(marks);
 			channel.close();
-			return remove();
+			// After what waits for this call has judged how its ssh ended, so that a refusal is known to whoever waits for
+			// the turn. That judging is all promises, and `setImmediate` runs after them.
+			return remove().finally(() => setImmediate(giveBack));
 		},
 	};
 }
@@ -449,6 +499,7 @@ const askedOf = (hop: ServerHop): Asked | undefined =>
 		? {
 				place: { user: hop.user, address: hop.address },
 				password: hop.signIn.password,
+				gate: hop.signIn.gate,
 			}
 		: undefined;
 

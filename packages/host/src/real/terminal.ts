@@ -312,6 +312,8 @@ export function createRealTerminal(
 	let resolver = options.resolver;
 	/** Attached ssh programs, each with the promise of its key files being gone. `drain` waits for these. */
 	const attached = new Map<IPty, Promise<void>>();
+	/** `drain` ran: nothing new is started on a saved server. */
+	let stopping = false;
 	/** Sessions of saved servers that are kept in this process (no tmux there), and the key files they hold until they end. */
 	const shells = createInProcessShells();
 	const shellFiles = new Set<Promise<void>>();
@@ -527,11 +529,20 @@ export function createRealTerminal(
 
 	async function openServer(server: ResolvedServer): Promise<ServerSshFiles> {
 		await loggedIn(server);
-		return makeServerSshFiles(
+		// waits while another ssh signs in with the same saved password, and is not made when that one was refused
+		const files = await makeServerSshFiles(
 			guardedEndpoint(server.endpoint, options.gates),
 			options.pinnedKeyDir,
-			{ parentOf: options.parentOf },
-		);
+			{ parentOf: options.parentOf, gates: options.gates },
+		).catch((error) => {
+			throw inWords(server, error);
+		});
+		// an ssh that waited for its turn while neod was stopping is not started
+		if (stopping) {
+			await files.dispose();
+			throw new NeoError("UNAVAILABLE", "neod is stopping");
+		}
+		return files;
 	}
 
 	/**
@@ -1530,6 +1541,7 @@ export function createRealTerminal(
 		},
 
 		async drain() {
+			stopping = true;
 			for (const pty of attached.keys()) pty.kill();
 			// the sessions kept in neod end with it (a tmux session on a server lives on)
 			shells.drain();

@@ -248,6 +248,7 @@ export async function installServerKey(
 									(options.gates ?? loginGates).refused(signIn.gate)
 										? null
 										: signIn.password(),
+					...(typed === null ? { gate: signIn.gate } : {}),
 				},
 				jump: guarded ? askedOf(guarded) : undefined,
 			},

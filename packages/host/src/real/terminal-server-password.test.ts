@@ -705,6 +705,84 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		await nothingMore(driver, fake);
 	}, 30_000);
 
+	/** The wrong passwords the server was sent. */
+	const wrong = (fake: FakeSsh, before: number) => fake.sends().slice(before);
+
+	test("tabs closed and opened again while a changed password is checked send it once", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		// changed on the server, which takes a while to say no
+		fake.set(AT_DEST, { password: "changed-on-the-server", slow: 1_500 });
+		const before = fake.sends().length;
+		const tabs = [attach(driver)];
+		const opened = await tabs[0];
+		await asked(fake, before);
+		opened?.close();
+		for (let i = 0; i < 3; i++) {
+			const next = attach(driver);
+			tabs.push(next);
+			void next.then(
+				(tab) => tab.close(),
+				() => {},
+			);
+		}
+		const results = await Promise.allSettled(tabs);
+		// none of the three that waited was started: the answer to the first was theirs
+		expect(results.map((r) => r.status)).toEqual([
+			"fulfilled",
+			"rejected",
+			"rejected",
+			"rejected",
+		]);
+		expect(wrong(fake, before)).toHaveLength(1);
+		expect(
+			reports.filter((report) => report.result === "refused"),
+		).toHaveLength(1);
+		first.close();
+	}, 30_000);
+
+	test("calls side by side after the password changed send it once", async () => {
+		const { driver, fake } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: "changed-on-the-server", slow: 500 });
+		const before = fake.sends().length;
+		const results = await Promise.allSettled([
+			driver.list(TARGET),
+			driver.list(TARGET),
+			driver.capture?.(ID, 5, TARGET),
+			driver.paneCwd?.(ID, TARGET),
+		]);
+		expect(results.filter((r) => r.status === "rejected").length).toBe(4);
+		expect(wrong(fake, before)).toHaveLength(1);
+	}, 30_000);
+
+	test("calls side by side with a good password sign in one after the other", async () => {
+		const { driver, fake } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, slow: 300 });
+		const before = fake.sends().length;
+		const all = Promise.all([driver.list(TARGET), driver.list(TARGET)]);
+		await asked(fake, before);
+		// the second waits for what the first one's sign-in comes to
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(fake.sends()).toHaveLength(before + 1);
+		await all;
+		expect(fake.sends()).toHaveLength(before + 2);
+	}, 30_000);
+
+	test("a session that is signed in holds no other call back", async () => {
+		const { driver } = fixture({ endpoint: direct() });
+		const tab = await attach(driver);
+		await shown(tab, "shell$ ");
+		// the tab's ssh runs on; the next ones start all the same
+		await driver.list(TARGET);
+		const second = await attach(driver);
+		await shown(second, "shell$ ");
+		tab.close();
+		second.close();
+	}, 30_000);
+
 	const upload = (driver: TerminalDriver, signal: AbortSignal) =>
 		message(
 			driver.storePaste?.({

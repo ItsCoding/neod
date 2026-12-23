@@ -146,6 +146,37 @@ describe("login gates", () => {
 	});
 });
 
+describe("the turn to sign in", () => {
+	/** Whether `turn` has been given out by now. */
+	const taken = (turn: Promise<unknown>) =>
+		Promise.race([turn.then(() => true), settle().then(() => false)]);
+
+	test("one at a time for each password; one gate is given back without the others", async () => {
+		const gates = createLoginGates();
+		const first = await gates.turn(["jump/1", "a/1"]);
+		const behind = gates.turn(["jump/1", "b/1"]);
+		const same = gates.turn(["a/1"]);
+		await gates.turn(["c/1"]);
+		expect(await taken(behind)).toBe(false);
+		// the jump host's login is there, the server's own not yet
+		first("jump/1");
+		expect(await taken(behind)).toBe(true);
+		expect(await taken(same)).toBe(false);
+		first();
+		expect(await taken(same)).toBe(true);
+	});
+
+	test("a password refused while a call waited gets it no turn", async () => {
+		const gates = createLoginGates();
+		const first = await gates.turn(["a/1"]);
+		const waiting = [gates.turn(["a/1"]), gates.turn(["a/1"])];
+		gates.refuse("a/1", WRONG);
+		first();
+		for (const turn of waiting)
+			await expect(turn).rejects.toBeInstanceOf(LoginRefused);
+	});
+});
+
 describe("the password of a hop", () => {
 	test("is not handed out any more once its gate is refused, also to an ssh that already runs", () => {
 		const gates = createLoginGates();
