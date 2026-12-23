@@ -93,6 +93,8 @@ export async function makeRig(
 		poolDirOf?: (pool: string) => string;
 		/** How much room the backup job finds in its staging folder after a failed move (default: the real file system). */
 		jobFreeBytes?: (dir: string) => Promise<number>;
+		/** The stream route's look at the room in the VM pool (default: every 15 s, of the real folder). */
+		watch?: { everyMs?: number; freeBytes?: () => Promise<number> };
 		/** `qemu-img` for the restore job's image check, used when the host cannot describe an image itself. */
 		restoreTool?: RunTool;
 		/** Backups go to a restic repository (a fake one, in memory): the port the engine is given, and the fake itself. */
@@ -232,6 +234,7 @@ export async function makeRig(
 	const backup = createVmBackupJob({
 		...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf as never } : {}),
 		...(opts.jobFreeBytes ? { freeBytes: opts.jobFreeBytes } : {}),
+		...(opts.watch ? { watch: opts.watch } : {}),
 		...(resticDeps ? { resticDeps } : {}),
 		...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 	});
