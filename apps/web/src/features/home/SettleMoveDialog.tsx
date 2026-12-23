@@ -8,6 +8,7 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
 import { attentionKey } from "./AttentionCard";
+import "./settle.css";
 
 /** The id of a stuck move on Home is `machine-move:<uuid>`. */
 export const moveUuidOf = (itemId: string): string =>
@@ -156,9 +157,9 @@ export function SettleMoveDialog({
 					</Banner>
 				) : data ? (
 					<>
-						<section className="stack-8" aria-label="What neod sees">
+						<section className="stack-8 stl-sec" aria-label="What neod sees">
 							<h3>What neod sees</h3>
-							<ul className="upd-list">
+							<ul className="stl-facts">
 								{data.facts.map((line) => (
 									<li key={line}>{line}</li>
 								))}
@@ -170,7 +171,10 @@ export function SettleMoveDialog({
 							</Banner>
 						) : null}
 						{data.choices.length > 0 ? (
-							<section className="stack-8" aria-label="What settling does">
+							<section
+								className="stack-8 stl-sec"
+								aria-label="What settling does"
+							>
 								<h3>{two ? "Choose the one to keep" : "What settling does"}</h3>
 								{data.choices.map((c) => (
 									<div key={c.id} className="stack-8">

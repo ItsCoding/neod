@@ -1,0 +1,22 @@
+/* "Settle this move": its sections, as the approved mock draws them. The dialog is opened from Home and from Machines. */
+.stl-sec h3 {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 600;
+}
+.stl-sec p {
+	margin: 0;
+	font-size: 13px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+.stl-facts {
+	display: grid;
+	gap: 4px;
+	margin: 0;
+	padding-left: 18px;
+	list-style: disc;
+	font-size: 13px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
