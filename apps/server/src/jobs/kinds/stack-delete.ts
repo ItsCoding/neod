@@ -1,10 +1,6 @@
-import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
-import { type ComposeProject, withProjectEnv } from "@neo/host";
 import { NormalisedAbsolutePath, StackId, StackName } from "@neo/shared";
 import { z } from "zod";
-import { isInside } from "../../stacks/layout.js";
+import { applyStack } from "../../stacks/apply.js";
 import { defineJob } from "../service.js";
 
 export const StackDeleteParams = z.object({
@@ -40,64 +36,46 @@ export const stackDeleteJob = defineJob({
 	readWritePaths: (p) => (p.removeProjectDir ? [p.projectsRoot] : []),
 	async run(ctx) {
 		const p = ctx.params;
-		const docker = ctx.host.docker;
-		ctx.step(0, "running");
-		const override = join(p.neoDir, "override.yaml");
-		const project: ComposeProject = {
-			name: p.stack,
-			directory: p.composeDir ?? p.projectDir,
-			files: [p.composeFile, override].filter((f) => existsSync(f)),
-			envFiles: withProjectEnv(
-				p.composeDir ?? p.projectDir,
-				[join(p.neoDir, "stack.env"), join(p.neoDir, "secrets.env")].filter(
-					(f) => existsSync(f),
-				),
-				existsSync,
-			),
-		};
-		let down = false;
-		if (existsSync(p.composeFile)) {
-			try {
-				ctx.progress(null, "docker compose down");
-				await docker.compose.down(project, {
-					volumes: p.removeVolumes,
-					onLine: (line) => ctx.log(line),
-					signal: ctx.signal,
-				});
-				down = true;
-			} catch (error) {
-				if (ctx.signal.aborted) throw error;
-				ctx.log(
-					`compose down failed (${error instanceof Error ? error.message : "error"}); removing the containers one by one`,
-				);
-			}
-		}
-		if (!down) {
-			for (const c of await docker.containers({
-				project: p.stack,
-				all: true,
-			})) {
-				ctx.log(`removing ${c.name}`);
-				await docker.containerAction(c.id, "remove");
-			}
-		}
-		ctx.step(0, "done");
-		if (p.removeProjectDir) {
-			ctx.step(1, "running");
-			ctx.progress(null, "Removing the project folder");
-			// A directory source's folder is the owner's, except the one neo's own folder name points at (a stack detached from git).
-			if (
-				(p.sourceKind === "directory" &&
-					p.projectDir !== join(p.projectsRoot, p.stack)) ||
-				p.projectDir === p.projectsRoot ||
-				!isInside(p.projectsRoot, p.projectDir)
-			)
-				throw new Error(
-					"refusing to remove a folder that is not a stack's own",
-				);
-			await rm(p.projectDir, { recursive: true, force: true });
-			ctx.step(1, "done");
-		}
+		await applyStack(
+			{
+				v: 1,
+				jobId: ctx.id,
+				stackId: p.stackId,
+				name: p.stack,
+				action: "remove",
+				revision: null,
+				sourceKind: p.sourceKind,
+				commit: null,
+				env: { plain: {}, secret: {} },
+				frozen: { services: {} },
+				frozenEnv: "",
+				override: "",
+				hooks: { pre: "", post: "" },
+				recreateNetworks: false,
+				registryAuth: [],
+				snapshot: null,
+				proxyIps: {},
+				remove: {
+					composeDir: p.composeDir ?? p.projectDir,
+					composeFile: p.composeFile,
+					projectDir: p.projectDir,
+					neoDir: p.neoDir,
+					projectsRoot: p.projectsRoot,
+					removeVolumes: p.removeVolumes,
+					removeProjectDir: p.removeProjectDir,
+				},
+				service: null,
+			},
+			{
+				docker: ctx.host.docker,
+				log: ctx.log,
+				signal: ctx.signal,
+				clock: Date.now,
+				started: Date.now(),
+				step: (index, state) => ctx.step(index, state),
+				progress: (percent, message) => ctx.progress(percent, message),
+			},
+		);
 		return { stack: p.stack };
 	},
 });

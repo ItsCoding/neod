@@ -47,10 +47,10 @@ test("snapshot take, roll back with safety, delete", async ({
 
 	// Delete
 	await deleteFirst.click();
-	await page
-		.getByRole("dialog", { name: /Delete snapshot/ })
-		.getByRole("button", { name: "Delete snapshot" })
-		.click();
+	dialog = page.getByRole("dialog", { name: /Delete snapshot/ });
+	await dialog.getByRole("button", { name: "Delete snapshot" }).click();
+	// The dialog closes once the delete is done. While it is open the list behind it has no roles, so it counts as empty.
+	await expect(dialog).toHaveCount(0);
 	await expect(deleteFirst).toHaveCount(0);
 	await expect(
 		frame.getByRole("button", {

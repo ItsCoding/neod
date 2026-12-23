@@ -566,7 +566,9 @@ test.describe("Files on the phone", () => {
 		await sheet.getByRole("button", { name: "Done" }).click();
 		await expect(sheet).toBeHidden();
 
-		await files.getByRole("button", { name: "Folder tree" }).click();
+		// the narrow bar keeps the tree in More
+		await files.getByRole("button", { name: "More actions" }).click();
+		await page.getByRole("button", { name: "Folder tree" }).click();
 		const tree = page.getByRole("dialog", { name: "Folder tree" });
 		await tree.getByRole("treeitem", { name: /notes/ }).click();
 		await expect(tree).toBeHidden();

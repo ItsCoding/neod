@@ -1,16 +1,16 @@
 import type { FileEntry, FilePlace } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
-import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Select } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import { type BatchResult, CROSS_SIDE_MESSAGE, sideOf } from "./bulk";
 import type { FilesApi } from "./client";
-import { baseName, breadcrumbsOf, isFolder, joinPath, parentOf } from "./paths";
+import { FolderRows } from "./parts/FolderRows";
+import { PathCrumbs } from "./parts/PathCrumbs";
+import { baseName, isFolder, joinPath, parentOf } from "./paths";
 
 const SHOWN = 6;
 
@@ -276,53 +276,31 @@ export function FolderPickerDialog({
 							onClick={() => setDir(home)}
 						/>
 					) : null}
-					<nav className="fb-crumbs" aria-label="Destination path">
-						<ol>
-							{breadcrumbsOf(dir, root, rootLabel).map((crumb, index, all) => (
-								<li key={crumb.path}>
-									{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
-									<button
-										type="button"
-										className={index === all.length - 1 ? "is-last" : undefined}
-										onClick={() => setDir(crumb.path)}
-									>
-										{crumb.name}
-									</button>
-								</li>
-							))}
-						</ol>
-					</nav>
+					<PathCrumbs
+						path={dir}
+						root={root}
+						rootLabel={rootLabel}
+						label="Destination path"
+						onOpen={setDir}
+					/>
 				</div>
-				<div className="fb-pick-list" aria-busy={listing.isPending}>
-					{listing.isPending ? (
-						<Skeleton lines={4} />
-					) : listing.isError ? (
-						<p className="fb-note">{errorText(listing.error)}</p>
-					) : folders.length === 0 ? (
-						<p className="fb-note">There are no folders here.</p>
-					) : (
-						<ul>
-							{folders.map((folder) => {
-								const path = joinPath(dir, folder.name);
-								const blocked = moving.has(path);
-								return (
-									<li key={folder.name}>
-										<button
-											type="button"
-											className="fb-pick-item"
-											disabled={blocked}
-											title={blocked ? "This folder is being moved" : path}
-											onClick={() => setDir(path)}
-										>
-											<Icon name="folder" size="sm" />
-											<span>{folder.name}</span>
-										</button>
-									</li>
-								);
-							})}
-						</ul>
-					)}
-				</div>
+				<FolderRows
+					folders={folders.map((folder) => {
+						const path = joinPath(dir, folder.name);
+						const blocked = moving.has(path);
+						return {
+							name: folder.name,
+							disabled: blocked,
+							title: blocked ? "This folder is being moved" : path,
+						};
+					})}
+					state={
+						listing.isPending ? "loading" : listing.isError ? "error" : "ready"
+					}
+					error={listing.isError ? errorText(listing.error) : undefined}
+					emptyText="There are no folders here."
+					onOpen={(name) => setDir(joinPath(dir, name))}
+				/>
 				{crossing ? <Banner kind="warn">{CROSS_SIDE_MESSAGE}</Banner> : null}
 				{same ? (
 					<Banner kind="info">The items are in this folder already.</Banner>

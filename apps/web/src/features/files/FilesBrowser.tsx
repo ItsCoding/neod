@@ -17,11 +17,8 @@ import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/dialog";
-import { Empty, Skeleton } from "@/components/ui/empty";
-import { Input, Select } from "@/components/ui/fields";
-import { Menu, type MenuItem } from "@/components/ui/menu";
+import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
-import { Tip } from "@/components/ui/tooltip";
 import { SidebarHeading } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/features/settings/format";
@@ -50,16 +47,20 @@ import {
 	startDrag,
 } from "./drag";
 import { ExtractDialog, isZip } from "./ExtractDialog";
+import { type EntryCommand, entryActions } from "./entry-actions";
 import { FileEditor } from "./FileEditor";
 import { type EntryAction, FileList, type RowDrag } from "./FileList";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { planFromEntry, planFromPicked, planLimits } from "./folder-plan";
 import { InfoDialog } from "./InfoDialog";
+import { filesLayout } from "./layout";
+import { FilesToolbar } from "./parts/FilesToolbar";
+import { FolderState } from "./parts/FolderState";
+import type { CrumbDrag } from "./parts/PathCrumbs";
 import {
 	ancestorsOf,
 	baseName,
-	breadcrumbsOf,
 	isFolder,
 	isRegular,
 	isWithin,
@@ -70,7 +71,7 @@ import {
 	type SortKey,
 	sortEntries,
 } from "./paths";
-import { PlacesNav, placeOf } from "./places";
+import { MachinePlacesNav, PlacesNav } from "./places";
 import { isIOS, openInTab, previewSiblings } from "./preview";
 import {
 	type Checked,
@@ -83,6 +84,7 @@ import {
 } from "./selection";
 import { useFilesTarget, WATCHING_MESSAGE } from "./target";
 import { UploadTray } from "./UploadTray";
+import { useOwnWidth } from "./use-own-width";
 import { useArchiveDownload, useDownload } from "./useDownload";
 import { useFolderUploads } from "./useFolderUploads";
 import { useUploads } from "./useUploads";
@@ -122,10 +124,20 @@ export interface FilesBrowserProps {
 	/** An upload is queued, checking, running or waiting for "Replace or Skip" (a window's close guard asks first). */
 	onUploadingChange?: (uploading: boolean) => void;
 	/**
-	 * Which pane of a split window this is ("Left pane", "Right pane"): the pane names itself to a screen reader, shows the
-	 * name, and keeps its rare actions in one "More" menu. Without it the browser is the whole window.
+	 * Which pane of a split window this is ("Left pane", "Right pane"): the pane names itself to a screen reader and shows
+	 * the name. Without it the browser is the whole window.
 	 */
 	paneLabel?: string;
+	/**
+	 * False where the host offers no switch between the places (a panel that follows its terminal): neither the Place select
+	 * nor the places in More.
+	 */
+	placeSwitch?: boolean;
+	/**
+	 * For a machine's files in a window with a sidebar column: the column then lists this server's own places, with the
+	 * machine marked as the open one, and calls this when one of them is opened. Without it the column lists the machine's.
+	 */
+	onOwnPlace?: (path: string) => void;
 	/** Where the upload tray is drawn instead of the foot of the pane: the foot of the window, shared by the panes of a split. */
 	traySlot?: HTMLElement | null;
 	/**
@@ -191,67 +203,6 @@ function useStoredBool(key: string, initial: boolean) {
 	return [value, set] as const;
 }
 
-interface CrumbDrag {
-	over: string | null;
-	setOver: (path: string | null) => void;
-	canDrop: (path: string, event: DragEvent<HTMLButtonElement>) => boolean;
-	onDrop: (path: string, event: DragEvent<HTMLButtonElement>) => void;
-}
-
-function Breadcrumbs({
-	path,
-	root,
-	rootLabel,
-	onOpen,
-	drag,
-}: {
-	path: string;
-	root?: string;
-	rootLabel?: string;
-	onOpen: (path: string) => void;
-	drag?: CrumbDrag;
-}) {
-	const crumbs = breadcrumbsOf(path, root, rootLabel);
-	return (
-		<nav className="fb-crumbs" aria-label="Path">
-			<ol>
-				{crumbs.map((crumb, index) => (
-					<li key={crumb.path}>
-						{index > 0 ? <Icon name="chevron-right" size="xs" /> : null}
-						<button
-							type="button"
-							className={clsx(
-								index === crumbs.length - 1 && "is-last",
-								drag?.over === crumb.path && "is-drop",
-							)}
-							aria-current={index === crumbs.length - 1 ? "page" : undefined}
-							onClick={() => onOpen(crumb.path)}
-							onDragOver={(event) => {
-								if (!drag?.canDrop(crumb.path, event)) return;
-								event.preventDefault();
-								event.stopPropagation();
-								drag.setOver(crumb.path);
-							}}
-							onDragLeave={() => {
-								if (drag?.over === crumb.path) drag.setOver(null);
-							}}
-							onDrop={(event) => {
-								if (!drag?.canDrop(crumb.path, event)) return;
-								event.preventDefault();
-								event.stopPropagation();
-								drag.setOver(null);
-								drag.onDrop(crumb.path, event);
-							}}
-						>
-							{crumb.name}
-						</button>
-					</li>
-				))}
-			</ol>
-		</nav>
-	);
-}
-
 /**
  * A file browser for the host: a folder tree and the folder's list, with an editor for text files, upload by drag
  * and drop, download, and new, rename and delete. It takes the files of the login user (the server decides who that
@@ -269,6 +220,8 @@ export function FilesBrowser({
 	onDirtyChange,
 	onUploadingChange,
 	paneLabel,
+	placeSwitch = true,
+	onOwnPlace,
 	traySlot,
 	root,
 	rootLabel,
@@ -282,11 +235,23 @@ export function FilesBrowser({
 }: FilesBrowserProps) {
 	const api = useFilesApi();
 	const machine = useFilesTarget();
-	// A narrow app frame (a narrow window, the phone): the uploads are a bar that opens a sheet, the tree is a sheet too.
 	const host = useAppHost();
 	const wideFrame = useWideLayout();
-	const compact = host !== null && !wideFrame;
+	const box = useRef<HTMLDivElement>(null);
+	const width = useOwnWidth(box);
+	const layout = filesLayout({
+		hosted: host !== null,
+		wideFrame,
+		slot: sidebarSlot !== undefined,
+		width,
+	});
+	// A narrow app frame (a narrow window, the phone): the uploads are a bar that opens a sheet.
+	const compact = layout.tray === "bar";
 	const [treeOpen, setTreeOpen] = useState(false);
+	// A browser that widens has its tree beside the list again: the sheet closes, and does not come back by itself.
+	useEffect(() => {
+		if (layout.tree !== "sheet") setTreeOpen(false);
+	}, [layout.tree]);
 	// A session that only watches (a machine's terminal): changes are offered but refused. `frozen` hides them instead.
 	const readOnly = machine?.readOnly === true || frozen;
 	/** A path inside the root stays; any other goes to the root. */
@@ -333,8 +298,6 @@ export function FilesBrowser({
 	const [typing, setTyping] = useState<string | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
-	const picker = useRef<HTMLInputElement>(null);
-	const folderPicker = useRef<HTMLInputElement>(null);
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
 		() => new Set(ancestorsOf(start ?? "/")),
 	);
@@ -571,105 +534,39 @@ export function FilesBrowser({
 	const menuFor = (entry: FileEntry): MenuItem[] => {
 		if (!current) return [];
 		const path = joinPath(current, entry.name);
-		// Looked at, not edited: a frozen browser, or a file that opens in the preview.
-		const viewed =
-			frozen || (isRegular(entry) && previewKindOf(entry.name) !== null);
-		const items: MenuItem[] = [
-			{
-				label: isFolder(entry) || viewed ? "Open" : "Edit",
-				icon: isFolder(entry) ? "folder" : viewed ? "eye" : "edit",
-				onSelect: () => open(entry),
-				disabled: !isFolder(entry) && !isRegular(entry),
-			},
-		];
-		if (isRegular(entry) && !isFolder(entry))
-			items.push({
-				label: "Download",
-				icon: "download",
-				onSelect: () => void download(path),
-			});
-		if (entry.type === "dir")
-			items.push({
-				label: "Download as zip",
-				icon: "download",
-				onSelect: () => void downloadZip(current, [entry.name]),
-			});
-		items.push({
-			label: "Info",
-			icon: "info",
-			onSelect: () => setDialog({ kind: "info", entry }),
-		});
-		// A read-only browser offers looking and downloading only.
-		if (frozen) return items;
-		if (entry.type === "file" && isZip(entry.name))
-			items.push({
-				label: "Extract…",
-				icon: "archive",
-				onSelect: () =>
-					readOnly ? refuse() : setDialog({ kind: "extract", entry }),
-				disabled: readOnly,
-			});
-		const held = pinned(entry.name);
-		if (entry.type === "file" || entry.type === "dir") {
-			items.push({
-				label: "Move to…",
-				icon: "arrow-right",
-				onSelect: () =>
-					readOnly
-						? refuse()
-						: setDialog({ kind: "pick", verb: "Move", names: [entry.name] }),
-				disabled: readOnly || held,
-			});
-			items.push({
-				label: "Copy to…",
-				icon: "copy",
-				onSelect: () =>
-					readOnly
-						? refuse()
-						: setDialog({ kind: "pick", verb: "Copy", names: [entry.name] }),
-				disabled: readOnly,
-			});
-		}
-		items.push({
-			label: "Rename",
-			icon: "edit",
-			kbd: "F2",
-			onSelect: () => act("rename", entry),
-			disabled: readOnly || held,
-		});
-		items.push({
-			label: "Copy path",
-			icon: "copy",
-			onSelect: () =>
+		const pick = (verb: "Move" | "Copy") =>
+			readOnly
+				? refuse()
+				: setDialog({ kind: "pick", verb, names: [entry.name] });
+		const run: Record<EntryCommand, () => void> = {
+			open: () => open(entry),
+			download: () => void download(path),
+			downloadZip: () => void downloadZip(current, [entry.name]),
+			info: () => setDialog({ kind: "info", entry }),
+			extract: () =>
+				readOnly ? refuse() : setDialog({ kind: "extract", entry }),
+			move: () => pick("Move"),
+			copy: () => pick("Copy"),
+			rename: () => act("rename", entry),
+			copyPath: () =>
 				void copyText(path).then(() =>
 					toast("Path copied", { kind: "success" }),
 				),
+			shareLink: () => onShareLink?.(path, entry),
+			openInTerminal: () => onOpenInTerminal?.(path),
+			delete: () => act("delete", entry),
+		};
+		return entryActions(entry, {
+			frozen,
+			readOnly,
+			pinned: pinned(entry.name),
+			shareLink: onShareLink !== undefined,
+			openInTerminal: onOpenInTerminal !== undefined,
+		}).map((row) => {
+			if ("divider" in row) return row;
+			const { command, ...item } = row;
+			return { ...item, onSelect: run[command] };
 		});
-		// A copy is read, not changed, so it is offered whenever the browser is not frozen (`frozen` returned above).
-		if (onShareLink && (entry.type === "file" || entry.type === "dir")) {
-			items.push({
-				label: "Share link",
-				icon: "link",
-				onSelect: () => onShareLink(path, entry),
-			});
-		}
-		if (onOpenInTerminal && isFolder(entry)) {
-			items.push({
-				label: "Open in terminal",
-				icon: "terminal",
-				onSelect: () => onOpenInTerminal(path),
-			});
-		}
-		items.push({ divider: true });
-		items.push({
-			label: "Delete",
-			icon: "trash",
-			danger: true,
-			kbd: "Del",
-			onSelect: () => act("delete", entry),
-			disabled: readOnly || held,
-		});
-		return items;
 	};
 
 	const onToggle = (path: string) =>
@@ -993,7 +890,7 @@ export function FilesBrowser({
 
 	// On a compact frame an open file is a screen of its own (the navigation bar's back returns to the folder): the folder's
 	// toolbar and notices are not drawn over it. They stay mounted, so a running upload or an open menu is not lost.
-	const editorScreen = compact && editing !== null;
+	const editorScreen = layout.editorScreen && editing !== null;
 	const treeOf = (onOpen: (path: string) => void) => (
 		<FileTree
 			home={root === undefined ? home.data?.home : undefined}
@@ -1010,9 +907,6 @@ export function FilesBrowser({
 
 	// The folder's actions are not offered while a file is open in the editor (P-72): they would act on the folder behind it.
 	const folderActions = editing === null;
-	// A pane of a split window is narrow: its rare actions are one menu.
-	const inSplit = paneLabel !== undefined;
-	const uploadBlocked = !current || listing.isError || readOnly;
 	const toggleSelect = () => {
 		if (selectMode) setChecked(NOTHING);
 		setSelectMode(!selectMode);
@@ -1037,88 +931,78 @@ export function FilesBrowser({
 	} else if (current === undefined && home.isError) {
 		// The machine cannot be reached or cannot run the helper (no Node.js there, a stopped machine): the server says what to do.
 		content = (
-			<div className="fb-state">
-				<Empty
-					icon="alert-circle"
-					title={
-						machine
-							? `Cannot open the files of ${machine.machine}`
-							: "Cannot open the files"
-					}
-					text={errorText(home.error)}
-					actions={
-						<Button icon="refresh" onClick={() => void home.refetch()}>
-							Try again
-						</Button>
-					}
-				/>
-			</div>
+			<FolderState
+				state="error"
+				title={
+					machine
+						? `Cannot open the files of ${machine.machine}`
+						: "Cannot open the files"
+				}
+				text={errorText(home.error)}
+				actions={
+					<Button icon="refresh" onClick={() => void home.refetch()}>
+						Try again
+					</Button>
+				}
+			/>
 		);
 	} else if (current === undefined || listing.isPending) {
-		content = (
-			<div className="fb-state" aria-busy="true">
-				<Skeleton lines={7} />
-			</div>
-		);
+		content = <FolderState state="loading" />;
 	} else if (listError) {
 		const code = neoCode(listError);
 		content = (
-			<div className="fb-state">
-				<Empty
-					icon="alert-circle"
-					title={
-						code === "NOT_FOUND"
-							? "This folder is not there"
-							: code === "FORBIDDEN"
-								? "No access"
-								: "Cannot show this folder"
-					}
-					text={errorText(listError)}
-					actions={
-						<>
-							{current !== "/" && current !== root ? (
-								<Button icon="arrow-up" onClick={() => go(parentOf(current))}>
-									Parent folder
-								</Button>
-							) : null}
-							{root === undefined && home.data && current !== home.data.home ? (
-								<Button
-									icon="folder"
-									onClick={() => go((home.data as { home: string }).home)}
-								>
-									Home
-								</Button>
-							) : null}
-							<Button icon="refresh" onClick={() => void listing.refetch()}>
-								Try again
+			<FolderState
+				state="error"
+				title={
+					code === "NOT_FOUND"
+						? "This folder is not there"
+						: code === "FORBIDDEN"
+							? "No access"
+							: "Cannot show this folder"
+				}
+				text={errorText(listError)}
+				actions={
+					<>
+						{current !== "/" && current !== root ? (
+							<Button icon="arrow-up" onClick={() => go(parentOf(current))}>
+								Parent folder
 							</Button>
-						</>
-					}
-				/>
-			</div>
+						) : null}
+						{root === undefined && home.data && current !== home.data.home ? (
+							<Button
+								icon="folder"
+								onClick={() => go((home.data as { home: string }).home)}
+							>
+								Home
+							</Button>
+						) : null}
+						<Button icon="refresh" onClick={() => void listing.refetch()}>
+							Try again
+						</Button>
+					</>
+				}
+			/>
 		);
 	} else if (visible.length === 0) {
 		content = (
-			<div className="fb-state">
-				<Empty
-					icon="folder"
-					title="This folder is empty"
-					text={
-						hiddenCount > 0
-							? `${hiddenCount} hidden ${hiddenCount === 1 ? "item is" : "items are"} not shown.`
-							: frozen
-								? "There are no files here."
-								: "Drop files here to upload them, or create a file or folder."
-					}
-					actions={
-						hiddenCount > 0 ? (
-							<Button icon="eye" onClick={() => setShowHidden(true)}>
-								Show hidden files
-							</Button>
-						) : undefined
-					}
-				/>
-			</div>
+			<FolderState
+				state="empty"
+				title="This folder is empty"
+				text={
+					hiddenCount > 0
+						? `${hiddenCount} hidden ${hiddenCount === 1 ? "item is" : "items are"} not shown.`
+						: frozen
+							? "There are no files here."
+							: "Drop files here to upload them, or create a file or folder."
+				}
+				actions={
+					hiddenCount > 0 ? (
+						<Button icon="eye" onClick={() => setShowHidden(true)}>
+							Show hidden files
+						</Button>
+					) : undefined
+				}
+			/>
 		);
 	} else {
 		content = (
@@ -1156,300 +1040,41 @@ export function FilesBrowser({
 	}
 
 	return (
-		<div className={clsx("fb", className)}>
-			{machine ? (
-				<div className="fb-machine" role="status">
-					<Icon name="monitor" size="sm" />
-					<span className="fb-machine-text">
-						Files in the machine <b>{home.data?.machine ?? machine.machine}</b>
-						{home.data?.user ? <> as {home.data.user}</> : null}
-					</span>
-					{readOnly ? (
-						<span className="fb-machine-note" title={WATCHING_MESSAGE}>
-							View only: take the session over to change files
-						</span>
-					) : null}
-				</div>
-			) : null}
-			<div className="fb-bar" hidden={editorScreen}>
-				{paneLabel ? <span className="fb-pane-tag">{paneLabel}</span> : null}
-				{places.length > 1 &&
-				root === undefined &&
-				sidebarSlot === undefined &&
-				!compact ? (
-					<Select
-						aria-label="Place"
-						value={placeOf(current, places)?.id ?? ""}
-						options={places.map((p) => ({
-							value: p.id,
-							label: p.label,
-							disabled: !p.available,
-						}))}
-						onChange={(event) => {
-							const place = places.find((p) => p.id === event.target.value);
-							if (place) go(place.path);
-						}}
-					/>
-				) : null}
-				<Tip text="Parent folder">
-					<Button
-						variant="ghost"
-						size="sm"
-						iconOnly
-						icon="arrow-up"
-						aria-label="Parent folder"
-						disabled={!current || current === "/" || current === root}
-						onClick={() => current && go(parentOf(current))}
-					/>
-				</Tip>
-				<Tip text="Refresh">
-					<Button
-						variant="ghost"
-						size="sm"
-						iconOnly
-						icon="refresh"
-						aria-label="Refresh"
-						disabled={!current}
-						onClick={() => current && void refreshDir(current)}
-					/>
-				</Tip>
-				{typing !== null ? (
-					<form className="fb-addr" onSubmit={goTyped}>
-						<Input
-							aria-label="Go to path"
-							mono
-							autoFocus
-							value={typing}
-							onChange={(e) => setTyping(e.target.value)}
-							onKeyDown={(e) => e.key === "Escape" && setTyping(null)}
-							onBlur={() => setTyping(null)}
-							placeholder="/path/to/folder or ~"
-						/>
-					</form>
-				) : (
-					<>
-						{current ? (
-							<Breadcrumbs
-								path={current}
-								root={root}
-								rootLabel={rootLabel}
-								onOpen={go}
-								drag={crumbDrag}
-							/>
-						) : (
-							<span className="grow" />
-						)}
-						<Tip text="Type a path">
-							<Button
-								variant="ghost"
-								size="sm"
-								iconOnly
-								icon="edit"
-								aria-label="Type a path"
-								disabled={!current}
-								onClick={() => setTyping(current ?? "")}
-							/>
-						</Tip>
-					</>
-				)}
-				{compact && sidebarSlot === undefined ? (
-					<Tip text="Folder tree">
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon="layers"
-							aria-label="Folder tree"
-							aria-haspopup="dialog"
-							onClick={() => setTreeOpen(true)}
-						/>
-					</Tip>
-				) : null}
-				{folderActions ? (
-					<Tip text={showHidden ? "Hide hidden files" : "Show hidden files"}>
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon={showHidden ? "eye" : "eye-off"}
-							aria-label="Show hidden files"
-							aria-pressed={showHidden}
-							title={compact ? "Show hidden files" : undefined}
-							onClick={() => setShowHidden(!showHidden)}
-						/>
-					</Tip>
-				) : null}
-				{onOpenInTerminal && current ? (
-					<Tip text="Open this folder in the terminal">
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon="terminal"
-							aria-label="Open this folder in the terminal"
-							title={compact ? "Open this folder in the terminal" : undefined}
-							onClick={() => onOpenInTerminal(current)}
-						/>
-					</Tip>
-				) : null}
-				{barExtra}
-				{frozen || !folderActions ? null : (
-					<Menu
-						align="end"
-						label="New"
-						items={[
-							{
-								label: "New file",
-								icon: "file-text",
-								onSelect: () => setDialog({ kind: "new", type: "file" }),
-							},
-							{
-								label: "New folder",
-								icon: "folder",
-								onSelect: () => setDialog({ kind: "new", type: "dir" }),
-							},
-							// The rare one of the upload buttons lives here where the bar is narrow.
-							...(compact && !inSplit
-								? [
-										{
-											label: "Upload folder",
-											icon: "folder" as const,
-											disabled: uploadBlocked,
-											onSelect: () => folderPicker.current?.click(),
-										},
-									]
-								: []),
-						]}
-						trigger={
-							<Button
-								size="sm"
-								icon="plus"
-								disabled={!current || listing.isError || readOnly}
-								aria-label="New"
-							>
-								New
-							</Button>
-						}
-					/>
-				)}
-				{folderActions && !inSplit ? (
-					<Tip text="Tick items to download, move, copy or delete several at once">
-						<Button
-							size="sm"
-							variant={selectMode ? "primary" : undefined}
-							icon="check-circle"
-							aria-pressed={selectMode}
-							disabled={!current || listing.isError}
-							onClick={toggleSelect}
-						>
-							Select
-						</Button>
-					</Tip>
-				) : null}
-				{frozen || !folderActions || inSplit ? null : (
-					<>
-						<Button
-							size="sm"
-							icon="upload"
-							disabled={uploadBlocked}
-							disabledReason={
-								readOnly ? "Take the session over to upload" : undefined
-							}
-							onClick={() => picker.current?.click()}
-						>
-							Upload
-						</Button>
-						{compact ? null : (
-							<Button
-								size="sm"
-								icon="folder"
-								disabled={uploadBlocked}
-								disabledReason={
-									readOnly ? "Take the session over to upload" : undefined
-								}
-								onClick={() => folderPicker.current?.click()}
-							>
-								Upload folder
-							</Button>
-						)}
-					</>
-				)}
-				{inSplit && folderActions ? (
-					// A split pane is narrow: what is not "New" is one row of one menu (the labels say what each does).
-					<Menu
-						align="end"
-						label="More"
-						items={[
-							{
-								label: selectMode ? "Stop selecting" : "Select items",
-								icon: "check-circle",
-								disabled: !current || listing.isError,
-								onSelect: toggleSelect,
-							},
-							...(frozen
-								? []
-								: [
-										{
-											label: "Upload files",
-											icon: "upload" as const,
-											disabled: uploadBlocked,
-											onSelect: () => picker.current?.click(),
-										},
-										{
-											label: "Upload folder",
-											icon: "folder" as const,
-											disabled: uploadBlocked,
-											onSelect: () => folderPicker.current?.click(),
-										},
-									]),
-						]}
-						trigger={
-							<Button
-								size="sm"
-								variant="ghost"
-								iconOnly
-								icon="more-horizontal"
-								aria-label="More actions"
-							/>
-						}
-					/>
-				) : null}
-				<input
-					ref={folderPicker}
-					type="file"
-					multiple
-					hidden
-					// biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is not among React's input attributes
-					{...({ webkitdirectory: "" } as any)}
-					aria-label="Choose a folder to upload"
-					data-testid="fb-folder-picker"
-					onChange={(event) => {
-						if (current && event.target.files) {
-							const limits = planLimits(
-								home.data?.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,
-							);
-							folders.add(
-								planFromPicked([...event.target.files], limits),
-								current,
-							);
-						}
-						event.target.value = "";
-					}}
-				/>
-				<input
-					ref={picker}
-					type="file"
-					multiple
-					hidden
-					aria-label="Choose files to upload"
-					data-testid="fb-picker"
-					onChange={(event) => {
-						if (current && event.target.files)
-							uploads.add([...event.target.files], current);
-						event.target.value = "";
-					}}
-				/>
-			</div>
+		<div ref={box} className={clsx("fb", className)}>
+			<FilesToolbar
+				layout={layout}
+				hidden={editorScreen}
+				paneLabel={paneLabel}
+				places={placeSwitch ? places : []}
+				current={current}
+				root={root}
+				rootLabel={rootLabel}
+				onOpen={go}
+				onRefresh={(dir) => void refreshDir(dir)}
+				crumbDrag={crumbDrag}
+				typing={typing}
+				onType={setTyping}
+				onSubmitTyped={goTyped}
+				onShowTree={() => setTreeOpen(true)}
+				folderActions={folderActions}
+				showHidden={showHidden}
+				onShowHidden={setShowHidden}
+				onOpenInTerminal={onOpenInTerminal}
+				barExtra={barExtra}
+				frozen={frozen}
+				readOnly={readOnly}
+				failed={listing.isError}
+				selectMode={selectMode}
+				onToggleSelect={toggleSelect}
+				onNew={(type) => setDialog({ kind: "new", type })}
+				onUploadFiles={(files, dir) => uploads.add(files, dir)}
+				onUploadFolder={(files, dir) => {
+					const limits = planLimits(
+						home.data?.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,
+					);
+					folders.add(planFromPicked(files, limits), dir);
+				}}
+			/>
 			{editorScreen ? null : notice ? (
 				<Banner kind="info">{notice}</Banner>
 			) : null}
@@ -1471,7 +1096,7 @@ export function FilesBrowser({
 				/>
 			) : null}
 			<div className="fb-main">
-				{sidebarSlot === undefined ? (
+				{layout.tree === "side" ? (
 					<nav className="fb-tree" aria-label="Folder tree">
 						{treeOf(go)}
 					</nav>
@@ -1542,7 +1167,13 @@ export function FilesBrowser({
 			{sidebarSlot
 				? createPortal(
 						<>
-							{places.length > 1 && root === undefined ? (
+							{machine && onOwnPlace ? (
+								<MachinePlacesNav
+									machine={machine.machine}
+									onMachine={() => home.data && go(home.data.home)}
+									onOpen={onOwnPlace}
+								/>
+							) : places.length > 1 && root === undefined ? (
 								<PlacesNav places={places} current={current} onOpen={go} />
 							) : null}
 							<div className="nx-nav fb-folders">
@@ -1557,7 +1188,7 @@ export function FilesBrowser({
 						sidebarSlot,
 					)
 				: null}
-			{compact ? (
+			{layout.tree === "sheet" ? (
 				<Sheet
 					open={treeOpen}
 					onOpenChange={setTreeOpen}
