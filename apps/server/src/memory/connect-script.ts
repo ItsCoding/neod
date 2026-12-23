@@ -23,7 +23,7 @@ const AGAIN =
 const STEPS = String.raw`	say() { printf '%s\n' "$1"; }
 	stop() { printf 'Stopped: %s\n' "$1" >&2; exit 1; }
 	theirs() { printf '%s\n' "$1" | sed 's/^/    /' >&2; }
-	certificate="this computer does not accept neod's certificate at $url. If neod uses its own certificate authority, this computer has to trust it first (docs/memory-computers.md)."
+	certificate="does not accept neod's certificate at $url. If neod uses its own certificate authority, this computer has to trust it first (docs/memory-computers.md)."
 	fetch_failed() {
 		case $2 in
 		*ertificate* | *CERT*) theirs "$2"; stop "Claude Code $certificate Nothing was connected." ;;
@@ -86,7 +86,7 @@ const STEPS = String.raw`	say() { printf '%s\n' "$1"; }
 		curl -sS --max-time 30 -H 'content-type: application/json' --data-binary @- -w '\n%{http_code}' "$url/api/memory/device/connect")
 	case $? in
 	0) ;;
-	35 | 51 | 60) stop "$certificate" ;;
+	35 | 51 | 60) stop "this computer $certificate" ;;
 	*) stop "this computer could not reach neod at $url. Nothing was connected; run the command again (it works for 10 minutes)." ;;
 	esac
 	http=$(printf '%s\n' "$reply" | tail -n 1)

@@ -366,7 +366,9 @@ describe.each(SHELLS)("connecting a computer, with %s", (shell) => {
 		);
 		const result = await run(pc, sh, script());
 		expect(result.code).toBe(1);
-		expect(result.out).toContain("does not accept neod's certificate");
+		expect(result.out).toContain(
+			"Stopped: Claude Code does not accept neod's certificate at",
+		);
 		expect(result.out).toContain("unable to verify the first certificate");
 		expect(requests).toEqual([]);
 		expect(claudeCalls(pc)).toHaveLength(1);
@@ -517,7 +519,9 @@ describe.runIf(existsSync("/usr/bin/openssl"))(
 				const pc = computer();
 				const result = await run(pc, shellPath(shell), script(origin));
 				expect(result.code).toBe(1);
-				expect(result.out).toContain("does not accept neod's certificate");
+				expect(result.out).toContain(
+					"Stopped: this computer does not accept neod's certificate at",
+				);
 				expect(requests).toEqual([]);
 				expect(claudeCalls(pc).join()).not.toContain("configure");
 			});
