@@ -1270,23 +1270,6 @@ button.bk-fn:hover span {
 .bk-pl .bk-pl-row {
 	cursor: default;
 }
-.bk-pl-open {
-	display: flex;
-	align-items: center;
-	flex: 1;
-	min-width: 0;
-	gap: 10px;
-	min-height: 28px;
-	padding: 0;
-	background: transparent;
-	color: inherit;
-	text-align: left;
-	font-size: 13px;
-	cursor: pointer;
-}
-.bk-pl-open:disabled {
-	cursor: not-allowed;
-}
 
 /* restore sheet */
 .bk-dots {
