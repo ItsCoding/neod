@@ -124,9 +124,9 @@ describe("settleEnded: the eight cases of design 3.1.1", () => {
 			want: [{ 1: [0, 0, true], 5: [0, 0, true] }],
 		},
 		{
-			name: "5 parent ignores SIGCHLD: nothing is added, nothing subtracted",
+			name: "5 parent ignores SIGCHLD: nothing is subtracted, the parent marked",
 			looks: [family(), look([p(10, { read: 103 })])],
-			want: [{ 10: [3, 0, false] }],
+			want: [{ 10: [3, 0, true] }],
 		},
 		{
 			name: "6 pid used again within one look: two identities",
@@ -192,7 +192,7 @@ describe("settleEnded: more cases", () => {
 			look([p(10, { read: 100 })]),
 			look([p(10, { read: 601, childFaults: 50 })]),
 		);
-		expect(out).toEqual([{ 10: [0, 0, false] }, { 10: [1, 0, true] }]);
+		expect(out).toEqual([{ 10: [0, 0, true] }, { 10: [1, 0, true] }]);
 	});
 
 	it("drops a credit after the second look", () => {
@@ -226,10 +226,37 @@ describe("settleEnded: more cases", () => {
 		expect(run(family(), after).out[0]).toEqual({ 10: [0, 0, true] });
 	});
 
+	it("marks the parent of a credit nobody took: it may have reaped between the reads of stat and io", () => {
+		const before = look([
+			p(1),
+			p(10, { ppid: 1, read: 100 }),
+			p(11, { ppid: 10, read: 500, faults: 50 }),
+		]);
+		// `io` already holds the child, `stat` was read before
+		const after = look([p(1), p(10, { ppid: 1, read: 601 })]);
+		expect(run(before, after).out[0]).toEqual({
+			1: [0, 0, false],
+			10: [501, 0, true],
+		});
+	});
+
+	it("marks the nearest living ancestor when the parent ended too", () => {
+		const before = look([
+			p(1),
+			p(5, { ppid: 1 }),
+			p(10, { ppid: 5, faults: 20 }),
+			p(11, { ppid: 10, faults: 30 }),
+		]);
+		expect(run(before, look([p(1), p(5, { ppid: 1 })])).out[0]).toEqual({
+			1: [0, 0, false],
+			5: [0, 0, true],
+		});
+	});
+
 	it("an ancestor with no reaped child takes nothing, even a credit without faults", () => {
 		const before = look([p(10), p(11, { ppid: 10, read: 5 })]);
 		expect(run(before, look([p(10, { read: 8 })])).out[0]).toEqual({
-			10: [8, 0, false],
+			10: [8, 0, true],
 		});
 	});
 
@@ -286,6 +313,7 @@ describe("settleEnded: more cases", () => {
 					ofChildren: false,
 					ticks: 0,
 					isNew: false,
+					unknownBytes: true,
 				},
 			]);
 		}
@@ -302,6 +330,7 @@ describe("settleEnded: more cases", () => {
 				ofChildren: true,
 				ticks: 9,
 				isNew: true,
+				unknownBytes: false,
 			},
 		]);
 	});
@@ -314,6 +343,7 @@ describe("settleEnded: more cases", () => {
 			writeBytes: 0,
 			ticks: 2,
 			isNew: false,
+			unknownBytes: true,
 		});
 	});
 });

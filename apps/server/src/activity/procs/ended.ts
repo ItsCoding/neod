@@ -16,6 +16,8 @@ export interface ProcessChange {
 	ticks: number;
 	/** Started since the look before, so the change is its whole count. */
 	isNew: boolean;
+	/** `io` was not read, or there is nothing to count from: the two byte numbers are 0 for want of knowing. */
+	unknownBytes: boolean;
 }
 
 interface Identity {
@@ -32,8 +34,9 @@ export interface Credit extends Identity {
 	ancestors: Identity[];
 }
 
-// ---- The witness (design 3.1.1 rule 5). Proof D2 has not run on a real host. If it fails (design 12, row D2), only these
-// three change: `room` and `need` become the two byte counters of `io`, and `reaped` needs another sign. ----
+// ---- The witness (design 3.1.1 rule 5). Proof D2 has not run on a real host. If it fails (design 12, row D2), `room` and
+// `need` can become the two byte counters of `io`, but the `ofChildren` protection has to be redesigned: a child that no
+// look saw gives no credit, and without `childFaults` nothing marks the parent that received its bytes. ----
 /** How much an ancestor shows to have received between two looks. */
 const room = (before: ProcCounters, now: ProcCounters): number[] => [
 	now.childFaults - before.childFaults,
@@ -102,6 +105,7 @@ export function settleEnded(
 			ofChildren: (known !== undefined || isNew) && reaped(known, p),
 			ticks: known ? grown(known.ticks, p.ticks) : isNew ? p.ticks : 0,
 			isNew,
+			unknownBytes: !(io && p.io),
 		});
 	}
 
@@ -119,12 +123,17 @@ export function settleEnded(
 
 	// The room each living ancestor still has, filled as credits are placed.
 	const rooms = new Map<number, number[]>();
+	/** The two looks of a process that is alive in both. */
+	const living = (who: Identity): [ProcCounters, ProcCounters] | null => {
+		const last = before.get(who.pid);
+		const p = now.get(who.pid);
+		if (!last || !p || last.ended || p.ended) return null;
+		return same(last, who) && same(p, who) ? [last, p] : null;
+	};
 	const takes = (ancestor: Identity, credit: Credit): boolean => {
-		const last = before.get(ancestor.pid);
-		const p = now.get(ancestor.pid);
-		if (!last || !p || last.ended || p.ended) return false;
-		if (!same(last, ancestor) || !same(p, ancestor)) return false;
-		if (!reaped(last, p)) return false;
+		const both = living(ancestor);
+		if (!both || !reaped(...both)) return false;
+		const [last, p] = both;
 		const left = rooms.get(p.pid) ?? room(last, p);
 		const needed = need(credit);
 		if (needed.some((n, i) => n > (left[i] ?? 0))) return false;
@@ -145,7 +154,14 @@ export function settleEnded(
 		if (change) {
 			change.readBytes = grown(credit.readBytes, change.readBytes);
 			change.writeBytes = grown(credit.writeBytes, change.writeBytes);
-		} else if (credits.includes(credit)) kept.push(credit);
+		} else if (credits.includes(credit)) {
+			kept.push(credit);
+			// The parent may have reaped between the reads of its `stat` and its `io`: then its bytes hold the child's
+			// already, with `childFaults` not yet risen. The nearest living ancestor is marked for this look.
+			const near = credit.ancestors.find(living);
+			const mark = near && changes.get(near.pid);
+			if (mark) mark.ofChildren = true;
+		}
 	}
 	return { changes: [...changes.values()], pending: kept };
 }
