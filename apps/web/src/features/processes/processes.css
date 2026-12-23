@@ -823,9 +823,18 @@ html[data-theme="light"] .prc-chart [data-s="4"] {
 }
 .prc-use {
 	display: inline-flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 6px;
+	gap: 4px 6px;
 	white-space: nowrap;
+}
+/* a badge that also says for how long is wider than the column: it goes under the share, and wraps if it must */
+.prc-use .badge {
+	height: auto;
+	min-height: 20px;
+	padding-block: 2px;
+	line-height: 1.2;
+	white-space: normal;
 }
 .prc-ucard {
 	padding: 10px 14px;
