@@ -419,7 +419,7 @@ export function serverFailureText(
 		if (!methods.includes("publickey") && methods.includes("password"))
 			return new NeoError(
 				"UNAVAILABLE",
-				`${who} does not accept keys for ${user}, only a password. neod signs in with keys: enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.`,
+				`${who} does not accept keys for ${user}, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.`,
 			);
 		if (
 			!methods.includes("publickey") &&
@@ -427,11 +427,11 @@ export function serverFailureText(
 		)
 			return new NeoError(
 				"UNAVAILABLE",
-				`${who} asks for a one-time code at every login. neod cannot answer that in this version.`,
+				`${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
 			);
 		return new NeoError(
 			"UNAVAILABLE",
-			`${who} refused neod's key for ${user}. Add the key on the server (Servers › ${who} › Key) or set it up with the password.`,
+			`${who} refused neod's key for ${user}. Add the key on the server (Servers › ${who} › Sign-in) or set it up with the password.`,
 		);
 	}
 	if (error.kind === "unreachable") {

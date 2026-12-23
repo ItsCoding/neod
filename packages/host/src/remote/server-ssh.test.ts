@@ -381,13 +381,13 @@ describe("failures", () => {
 				words,
 			).message;
 		expect(text("Permission denied (publickey).")).toBe(
-			"web-02 refused neod's key for user. Add the key on the server (Servers › web-02 › Key) or set it up with the password.",
+			"web-02 refused neod's key for user. Add the key on the server (Servers › web-02 › Sign-in) or set it up with the password.",
 		);
 		expect(text("user@192.168.1.50: Permission denied (password).")).toBe(
-			"web-02 does not accept keys for user, only a password. neod signs in with keys: enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.",
+			"web-02 does not accept keys for user, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.",
 		);
 		expect(text("Permission denied (keyboard-interactive).")).toBe(
-			"web-02 asks for a one-time code at every login. neod cannot answer that in this version.",
+			"web-02 asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.",
 		);
 		expect(
 			text("ssh: connect to host 192.168.1.50 port 22: Connection timed out"),
@@ -436,5 +436,12 @@ describe("failures", () => {
 		);
 		expect(error.message).not.toContain("\u001b");
 		expect(error.message.length).toBeLessThanOrEqual(200);
+		// the reason a jump host gives for the hop behind it is its own text too
+		const behind = classifyServerFailure(
+			`channel 0: open failed: connect failed: \u001b]52;c;aGk=\u0007${"y".repeat(500)}\nstdio forwarding failed`,
+			{ dest, jump },
+		);
+		expect(behind.hop).toBe("from-jump");
+		expect(behind.message).toMatch(/^[\x20-\x7e]{1,200}$/);
 	});
 });
