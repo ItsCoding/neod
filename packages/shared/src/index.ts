@@ -42,6 +42,7 @@ export * from "./image-projects.js";
 export * from "./iso.js";
 export * from "./jobs.js";
 export * from "./lan.js";
+export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
 export * from "./metrics.js";

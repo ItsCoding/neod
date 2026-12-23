@@ -1,3 +1,4 @@
+import { navOf } from "@/features/native/app-navs";
 import { appKeyOf } from "@/features/native/nav-model";
 import { matchPage } from "@/pages";
 import { newInstance } from "./dock-model";
@@ -22,9 +23,11 @@ export function openHref(
 	if (!first) return null;
 	const app = findApp(apps, first.page.app);
 	if (!app) return null;
+	// An app with one Dock entry and several windows (Terminal) says itself which window a link goes to.
+	let target =
+		navOf(app.id)?.resolveHref?.(href, controller.store.getState()) ?? href;
 	// A link into a page app with several windows (Files) that names no window opens a new one; with an instance it comes to
 	// that window.
-	let target = href;
 	if (!app.single && !(first.search as { instance?: string }).instance) {
 		const url = new URL(href, "http://neo.invalid");
 		url.searchParams.set("instance", newInstance());

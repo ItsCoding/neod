@@ -638,6 +638,21 @@ describe("remove", () => {
 		"remove is refused in the app while the box has machines, through the wiring",
 	);
 
+	test("is refused while a move or a kept original names the box, whatever else is chosen, and says where the way out is", async () => {
+		const r = rig({ movesOn: () => ["mv-1"] });
+		const row = seed(r);
+		r.box.up = false;
+		await r.service.start();
+		for (const forget of [false, true])
+			await expect(r.service.remove(row.id, { forget })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message: expect.stringMatching(
+					/move of mv-1 names .*Settle this move.* on Home/,
+				),
+			});
+		expect(r.store.get(row.id)).toBeDefined();
+	});
+
 	test("is refused while machines are listed on the box, unless they are forgotten", async () => {
 		const r = rig({ machinesOn: () => 2 });
 		const row = seed(r);

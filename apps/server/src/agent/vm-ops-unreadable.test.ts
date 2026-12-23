@@ -184,6 +184,25 @@ describe("a machine that cannot be read refuses only what it can matter for (m-L
 		expect(names).toContain("fine-disk0.qcow2");
 	});
 
+	test("who owns the UEFI file of a name: answered when every machine can be read, refused when one that may own it cannot", async () => {
+		const who = {
+			name: "fresh",
+			uuid: "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a79",
+		};
+		const { vm } = await twoMachines(false);
+		const free = await ask(vm, "vm.firmware.holders", who);
+		expect(free.result, JSON.stringify(free)).toEqual({ machines: [] });
+		const held = await ask(vm, "vm.firmware.holders", { ...who, name: "fine" });
+		expect(held.result).toEqual({ machines: ["fine"] });
+		const unsure = await ask(
+			(await twoMachines(true)).vm,
+			"vm.firmware.holders",
+			who,
+		);
+		expect(code(unsure)).toBe("UNAVAILABLE");
+		expect(JSON.stringify(unsure)).toContain("broken");
+	});
+
 	test("the scratch copy of a backup can be asked about and removed (a name of exactly its form), another name cannot (review I-2)", async () => {
 		const { vm, base } = await twoMachines(true);
 		const scratch = "neo-backup-abcdefghijkl-vda.qcow2";

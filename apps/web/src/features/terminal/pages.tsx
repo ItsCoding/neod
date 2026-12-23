@@ -1,5 +1,6 @@
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { type AnyPageDef, definePage } from "@/page-def";
+import { instanceOf, terminalHref } from "./href";
 import { SessionsPage } from "./SessionsPage";
 
 /** xterm.js is big: the terminal loads only when opened, so it stays out of the main chunk. */
@@ -8,8 +9,14 @@ const TerminalPage = lazyRouteComponent(
 	"TerminalPage",
 );
 
+/** `?instance=` tells the Terminal windows of the desktop apart (`href.ts`); every Terminal page has it. */
+const validateInstance = (search: Record<string, unknown>) => ({
+	instance: instanceOf(search.instance),
+});
+
 /** `?mode=mirror` attaches read-only; `?takeover=true` takes the session at once; `?history=true` is read by the history viewer; `?view=chat` opens the chat view of a session that runs Claude Code. */
 const validateTerminalSession = (search: Record<string, unknown>) => ({
+	...validateInstance(search),
 	mode: search.mode === "mirror" ? ("mirror" as const) : undefined,
 	takeover: search.takeover === true ? (true as const) : undefined,
 	history: search.history === true ? (true as const) : undefined,
@@ -18,16 +25,26 @@ const validateTerminalSession = (search: Record<string, unknown>) => ({
 
 /** `?target=<name>` preselects a target; `cwd` and `command` are the start directory and command of "Open in Terminal" (Docker). */
 const validateTerminalNew = (search: Record<string, unknown>) => ({
+	...validateInstance(search),
 	target: typeof search.target === "string" ? search.target : undefined,
 	cwd: typeof search.cwd === "string" ? search.cwd : undefined,
 	command: typeof search.command === "string" ? search.command : undefined,
 });
 
+/** One key per Terminal window, whatever it shows: the main window's address has no instance. */
+const windowKey = (_params: unknown, search: { instance?: string }) =>
+	search.instance ? `terminal:${search.instance}` : "terminal";
+
+/** Up from a session or the new-session dialog: the sessions of the same window. */
+const toSessions = (_params: unknown, search: { instance?: string }) =>
+	terminalHref("/terminal/sessions", { instance: search.instance });
+
 export const terminalPages: AnyPageDef[] = [
 	definePage({
 		path: "/terminal",
 		app: "terminal",
-		windowKey: () => "terminal",
+		validateSearch: validateInstance,
+		windowKey,
 		title: () => "Terminal",
 		render: () => <TerminalPage />,
 	}),
@@ -35,9 +52,9 @@ export const terminalPages: AnyPageDef[] = [
 		path: "/terminal/$id",
 		app: "terminal",
 		validateSearch: validateTerminalSession,
-		windowKey: ({ id }) => `terminal:${id}`,
+		windowKey,
 		title: () => "Terminal",
-		parent: () => "/terminal/sessions",
+		parent: toSessions,
 		render: ({ params, search }) => (
 			<TerminalPage
 				sessionId={params.id}
@@ -52,7 +69,8 @@ export const terminalPages: AnyPageDef[] = [
 	definePage({
 		path: "/terminal/sessions",
 		app: "terminal",
-		windowKey: () => "terminal",
+		validateSearch: validateInstance,
+		windowKey,
 		title: () => "Terminal",
 		render: () => <SessionsPage />,
 	}),
@@ -60,9 +78,9 @@ export const terminalPages: AnyPageDef[] = [
 		path: "/terminal/new",
 		app: "terminal",
 		validateSearch: validateTerminalNew,
-		windowKey: () => "terminal",
+		windowKey,
 		title: () => "Terminal",
-		parent: () => "/terminal/sessions",
+		parent: toSessions,
 		render: ({ search }) => (
 			<SessionsPage
 				newSession

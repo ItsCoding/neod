@@ -99,6 +99,7 @@ export type { LanDriver, LanInterface } from "./lan.js";
 export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
 export {
 	assertReadable,
+	firmwareHoldersOf,
 	HOLDINGS_CONCURRENCY,
 	type Holdings,
 	holdersIn,
@@ -225,6 +226,7 @@ export type {
 	HostAddresses,
 	HostDrivers,
 	HostExec,
+	HostFacts,
 	HostShell,
 	HostShellResult,
 	HostShellRun,

@@ -41,6 +41,21 @@ const mockHelper: AgentHelper = {
 	},
 };
 
+/**
+ * The mock helper of the box that runs inside the dev server: one for as long as the server runs, so that the UEFI and TPM state a move
+ * stages on this box is still there when the move commits it (a helper made per call forgets what was staged).
+ */
+function lastingMockHelper(): AgentHelper {
+	const helper = createMockHelper();
+	return {
+		call: (op, args, opts) =>
+			helper.call(op as HelperOp, args as never, {
+				signal: opts.signal,
+				onProgress: opts.onProgress as never,
+			}),
+	};
+}
+
 export function mockTransportFor(o: {
 	entry: string;
 	release: string;
@@ -48,6 +63,7 @@ export function mockTransportFor(o: {
 }): NonNullable<BoxServiceDeps["transportFor"]> {
 	if (o.vm) {
 		const vm = o.vm;
+		const helper = lastingMockHelper();
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
@@ -59,7 +75,7 @@ export function mockTransportFor(o: {
 					now: Date.now,
 					// the account the terminal of the mock box opens as (the mock terminal runs a local shell)
 					loginUser: async () => "user",
-					helper: mockHelper,
+					helper,
 					vm,
 				}),
 			hello: () =>

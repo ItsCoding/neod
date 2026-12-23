@@ -553,6 +553,28 @@ describe("machines (libvirt)", () => {
 		]);
 	});
 
+	test("the disk of the original of a moved machine is owned by that machine, marked as kept", async () => {
+		const owners = ownersFor(
+			["/var/lib/libvirt/images/neo-vms/moved-vm-disk0.qcow2"],
+			await sources({
+				originals: () => [
+					{
+						name: "moved-vm",
+						volumes: [{ pool: "neo-vms", volume: "moved-vm-disk0.qcow2" }],
+					},
+				],
+			}),
+		);
+		expect(
+			owners["/var/lib/libvirt/images/neo-vms/moved-vm-disk0.qcow2"]?.[0],
+		).toEqual({
+			kind: "machine",
+			machine: "moved-vm",
+			keptOriginal: true,
+			link: "/machines/moved-vm",
+		});
+	});
+
 	test("the real dumpxml fixtures parse (a UEFI machine with a TPM)", async () => {
 		const s = await sources({
 			vm: {

@@ -33,6 +33,8 @@ describe("job enums", () => {
 			"vm.backup",
 			"vm.backup.verify",
 			"vm.restore",
+			"machine.move",
+			"machine.moveback",
 			"vm.backup.prune",
 			"vm.backup.folder",
 			"vm.export.remove",

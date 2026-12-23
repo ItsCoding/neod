@@ -31,7 +31,10 @@ export type FirmwareState = {
 const NVRAM_SUFFIX = "_VARS.qcow2";
 const SIDE = /\.neo-(new|prev|none)(-[0-9a-f-]+)?$/;
 
-export function boxHelper() {
+export function boxHelper(
+	/** What the helper takes as UEFI and TPM state of one machine (small for the tests of the limit; a real NVRAM needs the real one). */
+	opts: { maxBytes?: number } = {},
+) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "neo-box-fw-")));
 	const nvramDir = join(root, "nvram");
 	const swtpmDir = join(root, "swtpm");
@@ -93,7 +96,7 @@ export function boxHelper() {
 		},
 		dirPath: (_handle, opened) => opened,
 		rootUid: process.getuid?.() ?? 0,
-		maxBytes: 1024 * 1024,
+		maxBytes: opts.maxBytes ?? 1024 * 1024,
 	});
 	/** The name of each machine (the NVRAM file is named after it), from the calls and from `state.set`. */
 	const names = new Map<string, string>();
@@ -104,6 +107,8 @@ export function boxHelper() {
 	const reject: { step: string; error: Error }[] = [];
 	/** While true every call fails at once, without effect (the box is away). */
 	const down = { value: false };
+	/** Run before a call of this step (`read`, `stage`, `commit`, `revert`, `settle`) is done: it may throw, wait for ever or take the box away. */
+	const before: Record<string, (() => void | Promise<void>) | undefined> = {};
 	/** Steps that never answer (the panel is killed while it waits): `{ step: "commit" }` hangs the next commit for ever. */
 	const hang: { step: string }[] = [];
 	/** Steps that wait for `release()` before they reach the helper (a call that is under way while something else happens). */
@@ -196,6 +201,7 @@ export function boxHelper() {
 				unknown
 			>;
 			if (down.value) throw new NeoError("UNAVAILABLE", "the box is away");
+			await before[op === "vm.firmware.read" ? "read" : (a.step ?? "")]?.();
 			if (a.name && a.uuid && !names.has(a.uuid)) names.set(a.uuid, a.name);
 			if (op !== "vm.firmware.read" && op !== "vm.firmware.write")
 				throw new Error(`unexpected ${op}`);
@@ -254,6 +260,7 @@ export function boxHelper() {
 		cut,
 		down,
 		reject,
+		before,
 		state,
 		steps,
 		kept,
@@ -275,6 +282,14 @@ export function boxHelper() {
 			});
 			gate.push({ step, reached, release: go });
 			return { reached: there, release };
+		},
+		/**
+		 * What `virsh undefine --nvram --tpm` takes with a machine: its NVRAM file and its whole TPM folder (with what is beside the
+		 * files there). The files the helper tags with the UUID in the NVRAM folder stay, as on a real box.
+		 */
+		undefine(name: string, uuid: string) {
+			rmSync(join(nvramDir, `${name}${NVRAM_SUFFIX}`), { force: true });
+			rmSync(join(swtpmDir, uuid), { recursive: true, force: true });
 		},
 		/** The machine runs (libvirt's status file is there) or has stopped again. */
 		running(name: string, on: boolean) {

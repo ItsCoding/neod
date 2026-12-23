@@ -50,7 +50,7 @@ vi.mock("@/features/machines/detail/ConsoleTab", () => ({
 	ConsoleTab: () => <p>console here</p>,
 }));
 
-// `/terminal` redirects (a REPLACE) to the session used last, the way the real landing page does.
+// `/terminal` redirects (a REPLACE) to the session used last, the way the real landing page does (here: of window `w1`).
 vi.mock("@/features/terminal/TerminalPage", async () => {
 	const { Navigate } = await import("@tanstack/react-router");
 	return {
@@ -58,7 +58,11 @@ vi.mock("@/features/terminal/TerminalPage", async () => {
 			sessionId ? (
 				<p>session {sessionId}</p>
 			) : (
-				<Navigate to="/terminal/last" replace />
+				<Navigate
+					to="/terminal/last"
+					search={{ instance: "w1" } as never}
+					replace
+				/>
 			),
 	};
 });
@@ -147,6 +151,8 @@ describe("WindowRouterHost", () => {
 	beforeEach(() => {
 		nav.native = false;
 		terminalNav.native = false;
+		// Which Terminal window a link goes to is tested in features/terminal; here a link opens what it names.
+		delete terminalNav.resolveHref;
 	});
 	afterEach(() => {
 		Object.assign(nav, before);
@@ -195,11 +201,11 @@ describe("WindowRouterHost", () => {
 	it("a redirect onto a window that already exists closes this window and raises the other", async () => {
 		// The window of session "last" is open already; a second window lands on /terminal and is sent to the same session.
 		const { controller, wins } = renderWindow("/terminal", undefined, (c) => {
-			openHref(c, APPS, "/terminal/last");
+			openHref(c, APPS, "/terminal/last?instance=w1");
 		});
 		await waitFor(() => expect(wins()).toHaveLength(1));
 		const only = wins()[0];
-		expect(only?.key).toBe("terminal:last");
+		expect(only?.key).toBe("terminal:w1");
 		expect(controller.store.getState().focused).toBe(only?.id);
 	});
 

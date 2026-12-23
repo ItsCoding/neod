@@ -32,6 +32,8 @@ export interface SafeWrite {
 	pool: PoolName;
 	name: string;
 	bytes: number;
+	/** Where in the volume's file the bytes land; the start when absent. */
+	offset?: number;
 	/** Exactly `bytes` bytes (a stream that ends sooner throws). */
 	input: AsyncGenerator<Buffer>;
 	signal: AbortSignal;
@@ -77,6 +79,7 @@ export async function safeWriteVolume(w: SafeWrite): Promise<void> {
 		signal.throwIfAborted();
 		await vm.writeVolume(pool, name, bytes, Readable.from(w.input), {
 			signal,
+			...(w.offset !== undefined ? { offset: w.offset } : {}),
 		});
 	});
 }
