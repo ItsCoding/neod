@@ -46,6 +46,34 @@ test("the wizard deploys an inline stack and opens it running", async ({
 	).toContainText("Running");
 });
 
+test("a pasted file whose powers were ticked on Review runs without a second question", async ({
+	page,
+	server,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/docker/new");
+	await page
+		.getByRole("textbox", { name: /compose/i })
+		.first()
+		.fill(
+			"services:\n  recorder:\n    image: busybox:1.36\n    command: sleep 3600\n    network_mode: host\n    volumes:\n      - /opt/tapes:/tapes\n",
+		);
+	await page.getByRole("button", { name: /Continue/ }).click();
+	await page.getByLabel("Stack name").fill("ticked");
+	await page.getByRole("button", { name: /Continue/ }).click();
+	await page.getByRole("button", { name: /Continue/ }).click();
+	await page.getByRole("button", { name: /Continue|Skip/ }).click();
+	await page.getByRole("checkbox", { name: /Uses the host network/ }).check();
+	await page.getByRole("checkbox", { name: /Mounts a host folder/ }).check();
+	await page.getByRole("button", { name: "Deploy stack" }).click();
+
+	await expect(
+		page.getByRole("heading", { name: "ticked", level: 1 }),
+	).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("Running").first()).toBeVisible();
+	await expect(page.getByText("Needs your approval")).toHaveCount(0);
+});
+
 test("the wizard refuses a compose file with errors before deploying", async ({
 	page,
 	server,
