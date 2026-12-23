@@ -35,6 +35,8 @@ export interface MoveStartDeps extends MoveDeps {
 	log(line: string): void;
 	/** Whether the recovery lists the move as stuck (it cannot finish it by itself); only such a move is settled, or a machine on two boxes. */
 	stuck?(uuid: string): boolean;
+	/** Whether a restore of this machine has left its UEFI and TPM state unsettled (its Home item still waits): such a machine is not moved. */
+	restoreOpen?(uuid: string): boolean;
 }
 
 /** The two sides of a move for the facts: the driver and the helper of each box. */
@@ -91,6 +93,13 @@ export async function startMove(
 	const release = await deps.machines.hold(input.name, "move");
 	let unspace: () => void = () => {};
 	try {
+		// A restore that has not finished with the machine's UEFI and TPM state owns the files it kept: the move waits until it is settled
+		// or put back (the restore's own hold is gone by now, its note is what is left).
+		if (deps.restoreOpen?.(machine.id))
+			throw new NeoError(
+				"CONFLICT",
+				`An earlier restore of ${input.name} has not finished with its UEFI and TPM state yet. Home says what it waits for; finish that first, and then move the machine`,
+			);
 		unspace = await deps.machines.guard.check({
 			bytes: result.copyBytes,
 			purpose: "create",

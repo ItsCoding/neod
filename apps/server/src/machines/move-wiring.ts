@@ -24,7 +24,10 @@ export interface MovesOptions {
 	machines: MachineService;
 	jobs: JobService;
 	boxes?: Pick<BoxService, "list">;
-	backups?: Pick<BackupService, "whyNotBackedUp" | "runForMove">;
+	backups?: Pick<
+		BackupService,
+		"whyNotBackedUp" | "runForMove" | "hasOpenFirmware"
+	>;
 	log(line: string): void;
 }
 
@@ -81,6 +84,7 @@ export function createMoves(o: MovesOptions): Moves {
 			o.jobs.list({ active: true }).find((j) => j.target === name)?.kind ??
 			null,
 		speed: (from, to) => readMoveSpeed(o.db, from, to),
+		restoreOpen: (uuid) => o.backups?.hasOpenFirmware(uuid) ?? false,
 		backupBlocked: async (uuid) =>
 			o.backups
 				? o.backups.whyNotBackedUp(uuid)
@@ -89,6 +93,7 @@ export function createMoves(o: MovesOptions): Moves {
 	const recovery = new MoveRecovery({
 		originals: o.machines.originals,
 		activeJobs: () => o.jobs.list({ active: true }).map((j) => j.id),
+		hold: (name) => o.machines.hold(name, "move"),
 		env: (row) => envFor(deps, row),
 		watch: watchOf(o.host.vm),
 		log: o.log,

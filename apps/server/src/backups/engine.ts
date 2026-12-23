@@ -1891,6 +1891,14 @@ export class BackupService {
 		return out;
 	}
 
+	/**
+	 * Whether a restore of the machine (by UUID, on any box) still has a note: kept UEFI and TPM files it owns, or a choice that waits for
+	 * the owner. A move of such a machine is refused until the note is gone (a move acts on the same files).
+	 */
+	hasOpenFirmware(uuid: string): boolean {
+		return this.firmwareNotes().some((n) => n.note.uuid === uuid);
+	}
+
 	/** The note is done with: it goes, and its Home item with it. */
 	private dropFirmwareNote(jobId: string): void {
 		dropFirmwarePending(this.deps.jobs.dirOf(jobId));

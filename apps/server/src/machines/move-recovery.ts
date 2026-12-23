@@ -33,6 +33,11 @@ export interface MoveRecoveryDeps {
 	activeJobs(): string[];
 	/** The two sides of a move. */
 	env(row: OriginalRow): MoveEnv;
+	/**
+	 * The hold of the machine (`MachineService.hold`, the same one a restore takes): taken for the pass over a row. It fails while a
+	 * restore, a backup, a job or a panel action has the machine; that pass is then `busy`.
+	 */
+	hold?(name: string): Promise<() => void>;
 	/** A resync of the boxes (a box came back): the recovery looks again. */
 	watch(listener: (event: { type: string }) => void): () => void;
 	log(line: string): void;
@@ -261,7 +266,18 @@ export class MoveRecovery {
 		try {
 			const row = this.d.originals.get(first.uuid);
 			if (!row || row.state === "kept") return "carried-on";
-			return await this.recoverClaimed(row);
+			// The machine's own hold, the one a restore and its sweep take too: the recovery and a restore of the machine never work on it
+			// at the same time (both act on its disks, definition and UEFI and TPM files). A busy machine is looked at again next time.
+			let held: (() => void) | null = null;
+			if (this.d.hold) {
+				held = await this.d.hold(row.name).catch(() => null);
+				if (!held) return "busy";
+			}
+			try {
+				return await this.recoverClaimed(row);
+			} finally {
+				held?.();
+			}
 		} finally {
 			release();
 		}

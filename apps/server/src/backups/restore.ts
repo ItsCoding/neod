@@ -151,6 +151,16 @@ export async function startRestore(
 		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
 		keepOldDisks = input.safetySnapshot;
 		release = await machines.hold(name, "restore");
+		// A move of this machine that is not over (its job is gone, the recovery has not finished it) acts on the same disks, definition
+		// and UEFI and TPM files: nothing is restored over it until the move is finished, undone or settled.
+		const open = machines.originals.get(uuid);
+		if (open && open.state !== "kept") {
+			release();
+			throw new NeoError(
+				"CONFLICT",
+				`The move of ${name} to another box is not finished yet. Wait until it is, or settle it on Home, and restore after that`,
+			);
+		}
 		// An earlier restore of this machine that did not finish its UEFI and TPM state is worked off now, under this hold and before a
 		// disk is copied: finished by the facts, let go when its Home item waits for the owner (restoring again is that answer), or
 		// this restore is refused at once (m-3).
