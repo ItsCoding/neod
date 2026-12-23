@@ -406,6 +406,87 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 		},
 	);
 
+	/** Lines of other people that are not valid text: a Latin-1 byte, a NUL, a carriage return, bytes no encoding has. */
+	const BYTES = [
+		"ssh-ed25519 AAAAOTHERLATINLATINLATIN M\xfcller@old-laptop",
+		"ssh-ed25519 AAAAOTHERNULNULNULNULNULNUL a\x00b@example.com",
+		"ssh-ed25519 AAAAOTHERCRCRCRCRCRCRCRCR windows@example.com\r",
+		"# \xff\xfe\x80 a note",
+	];
+	const bytes = (...lines: string[]): Buffer =>
+		Buffer.from(lines.map((line) => `${line}\n`).join(""), "latin1");
+	/** The script in a UTF-8 locale, as sshd and PAM start a command on a Debian server. */
+	const runUtf8 = (script: string, home: string, ...args: string[]): string =>
+		execFileSync("sh", ["-c", script, "neo-key", ...args], {
+			env: {
+				PATH: process.env.PATH ?? "/usr/bin:/bin",
+				HOME: home,
+				LANG: "en_US.UTF-8",
+				LC_ALL: "en_US.UTF-8",
+			},
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+	const homeWith = (name: string, content: Buffer): string => {
+		const home = join(base, name);
+		mkdirSync(join(home, ".ssh"), { recursive: true });
+		writeFileSync(authorized(home), content);
+		return home;
+	};
+
+	test("lines that are not valid text survive install and removal byte for byte", () => {
+		const home = homeWith("bytes", bytes(...BYTES, OLD));
+		expect(runUtf8(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT).trim()).toBe(
+			"neod-key:ok",
+		);
+		expect(readFileSync(authorized(home)).toString("latin1")).toBe(
+			bytes(...BYTES, `restrict,pty ${PUBLIC_KEY} ${COMMENT}`).toString(
+				"latin1",
+			),
+		);
+		expect(runUtf8(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe(
+			"neod-key:removed",
+		);
+		expect(readFileSync(authorized(home)).toString("latin1")).toBe(
+			bytes(...BYTES).toString("latin1"),
+		);
+		expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
+	});
+
+	test("a last line without a newline stays whole, and is not taken for neod's", () => {
+		const home = homeWith("nonewline", Buffer.from(OTHER));
+		expect(run(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe(
+			"neod-key:absent",
+		);
+		expect(readFileSync(authorized(home), "utf8")).toBe(OTHER);
+		run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT);
+		expect(readFileSync(authorized(home), "utf8")).toBe(
+			`${OTHER}\nrestrict,pty ${PUBLIC_KEY} ${COMMENT}\n`,
+		);
+	});
+
+	test("a filter that loses a line of somebody else is caught: the file is not replaced", () => {
+		// what GNU grep does with a line it cannot decode: it leaves it out and still says all is well
+		const bin = join(base, "bin");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "grep"),
+			"#!/bin/sh\n/usr/bin/grep \"$@\" | /usr/bin/sed '/colleague/d'\n",
+			{ mode: 0o755 },
+		);
+		const before = Buffer.from(`${OTHER}\n# a note\n${OLD}\n`);
+		const home = homeWith("lossy", before);
+		const lossy = (script: string, ...args: string[]) =>
+			execFileSync("sh", ["-c", script, "neo-key", ...args], {
+				env: { PATH: `${bin}:${process.env.PATH}`, HOME: home },
+				stdio: ["ignore", "pipe", "pipe"],
+			});
+		expect(() => lossy(KEY_INSTALL_SCRIPT, PUBLIC_KEY, COMMENT)).toThrow();
+		expect(() => lossy(KEY_REMOVE_SCRIPT, COMMENT)).toThrow();
+		expect(readFileSync(authorized(home))).toEqual(before);
+		expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
+	});
+
 	test("the test script prints its markers", () => {
 		const out = execFileSync("sh", ["-c", SERVER_TEST_SCRIPT], {
 			encoding: "utf8",

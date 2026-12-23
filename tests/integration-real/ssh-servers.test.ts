@@ -10,6 +10,8 @@ import {
 } from "../../packages/host/src/real/terminal.js";
 import {
 	installServerKey,
+	KEY_INSTALL_SCRIPT,
+	KEY_REMOVE_SCRIPT,
 	removeServerKey,
 	testServer,
 } from "../../packages/host/src/remote/server-key-install.js";
@@ -268,6 +270,49 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		await expect(testServer(ep, { exec })).rejects.toMatchObject({
 			kind: "auth",
 		});
+	});
+
+	// Only GNU grep leaves a line it cannot decode out of its output (and exits 0), so only this run proves the scripts against it.
+	it("lines of the key file that are not valid text survive install and removal byte for byte", () => {
+		const file = `/home/${ACCOUNT}/.ssh/authorized_keys`;
+		const others = Buffer.from(
+			"ssh-ed25519 AAAAOTHERLATINLATINLATIN M\xfcller@old-laptop\nssh-ed25519 AAAAOTHERNULNULNULNULNULNUL a\x00b@example.com\n# \xff\xfe\x80 a note\n",
+			"latin1",
+		);
+		const read = () =>
+			Buffer.from(runSecond(["base64", "-w0", file]).out, "base64").toString(
+				"latin1",
+			);
+		/** The script as the account, in the UTF-8 locale a Debian server gives an ssh command. */
+		const asAccount = (script: string, ...args: string[]) =>
+			runSecond(
+				[
+					"env",
+					`HOME=/home/${ACCOUNT}`,
+					"LC_ALL=C.UTF-8",
+					"sh",
+					"-c",
+					script,
+					"neo-key",
+					...args,
+				],
+				{ user: ACCOUNT },
+			);
+		runSecond(
+			["sh", "-c", `mkdir -p /home/${ACCOUNT}/.ssh && base64 -d > ${file}`],
+			{ user: ACCOUNT, input: others.toString("base64") },
+		);
+		expect(read()).toBe(others.toString("latin1"));
+
+		const key = keyOf(ownPublic);
+		expect(asAccount(KEY_INSTALL_SCRIPT, key, COMMENT).status).toBe(0);
+		expect(read()).toBe(
+			`${others.toString("latin1")}restrict,pty ${key} ${COMMENT}\n`,
+		);
+		expect(asAccount(KEY_REMOVE_SCRIPT, COMMENT).out.trim()).toBe(
+			"neod-key:removed",
+		);
+		expect(read()).toBe(others.toString("latin1"));
 	});
 
 	describe("the terminal driver on the server", () => {

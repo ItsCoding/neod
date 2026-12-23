@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
+import { SPLIT_AUTHORIZED_KEYS } from "../authorized-keys.js";
 import { runWithPassword } from "../pty-password.js";
 import type { SpawnTextPty } from "../pty-text.js";
 import { spawnTextPty } from "../pty-text.js";
@@ -49,16 +50,15 @@ export const SERVER_KEY_OPTIONS = "restrict,pty";
 export const KEY_INSTALL_SCRIPT = [
 	"set -e",
 	"umask 077",
-	'key="$1"; comment="$2"',
+	'key="$1"; comment="$2"; file="$HOME/.ssh/authorized_keys"',
 	'mkdir -p "$HOME/.ssh"',
-	'touch "$HOME/.ssh/authorized_keys"',
-	'tmp="$HOME/.ssh/authorized_keys.neod.$$"',
-	"trap 'rm -f \"$tmp\"' EXIT",
-	// status 1 is "no other line"; anything else is a failed read or write, and the file must then stay as it is
-	'grep -v " $comment\\$" "$HOME/.ssh/authorized_keys" > "$tmp" || [ "$?" -eq 1 ]',
+	'touch "$file"',
+	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment\\$"',
+	'trap \'rm -f "$tmp" "$mine"\' EXIT',
+	...SPLIT_AUTHORIZED_KEYS,
 	`printf '%s\\n' "${SERVER_KEY_OPTIONS} $key $comment" >> "$tmp"`,
 	'chmod 600 "$tmp"',
-	'mv "$tmp" "$HOME/.ssh/authorized_keys"',
+	'mv "$tmp" "$file"',
 	"echo neod-key:ok",
 ].join("\n");
 
@@ -68,10 +68,10 @@ export const KEY_REMOVE_SCRIPT = [
 	"umask 077",
 	'comment="$1"; file="$HOME/.ssh/authorized_keys"',
 	'if [ ! -f "$file" ]; then echo neod-key:absent; exit 0; fi',
-	'tmp="$HOME/.ssh/authorized_keys.neod.$$"',
-	"trap 'rm -f \"$tmp\"' EXIT",
-	'grep -v " $comment\\$" "$file" > "$tmp" || [ "$?" -eq 1 ]',
-	'if cmp -s "$tmp" "$file"; then echo neod-key:absent; exit 0; fi',
+	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment\\$"',
+	'trap \'rm -f "$tmp" "$mine"\' EXIT',
+	...SPLIT_AUTHORIZED_KEYS,
+	'if [ ! -s "$mine" ]; then echo neod-key:absent; exit 0; fi',
 	'chmod 600 "$tmp"',
 	'mv "$tmp" "$file"',
 	"echo neod-key:removed",
