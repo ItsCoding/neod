@@ -288,6 +288,20 @@ export function createVmRestoreJob(
 					`A machine named ${p.name} already exists`,
 				);
 			}
+			// libvirt's UEFI file goes by the name, and a machine that was renamed keeps the one of its old name: a new machine must not take it.
+			const assertUefiFileFree = async () => {
+				if (overwrite || manifest.machine.firmware === "bios") return;
+				const owners = await vm.firmwareHolders({
+					name: p.name,
+					uuid: p.uuid,
+				});
+				if (owners.length > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`The UEFI file for a machine named ${p.name} belongs to a machine that is there (${owners.slice(0, 3).join(", ")}); restore under another name`,
+					);
+			};
+			await assertUefiFileFree();
 			const suffix = overwrite ? `-r${ctx.id.slice(0, 6)}` : "";
 			const volumeOf = (target: string) => `${p.name}-${target}${suffix}.qcow2`;
 			const existing = new Set<string>();
@@ -504,6 +518,8 @@ export function createVmRestoreJob(
 
 				// ---- 3. firmware, definition, firmware ----
 				ctx.step(2, "running");
+				// again: the copy of the disks took its time
+				await assertUefiFileFree();
 				if (firmware) {
 					// What the live files hold now (a new machine has none yet), and what they hold after the commit: a commit or a revert
 					// replaces live files only while they still hold that, so state the guest wrote meanwhile is never replaced.

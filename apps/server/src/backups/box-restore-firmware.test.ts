@@ -144,6 +144,30 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(b.bh.state.get(fresh)).toEqual({ nvram: NVRAM, tpm: TPM });
 	});
 
+	test("a restore as a new machine does not take the UEFI file of a machine that was renamed on the box", async () => {
+		const { id } = await b.backup();
+		// the machine was called `again` once: its definition still names the file of that name
+		const real = b.th.box.vm.definitions.bind(b.th.box.vm);
+		b.th.box.vm.definitions = async (name) =>
+			(await real(name)).map((d) => ({
+				...d,
+				xml: d.xml.replace(`nvram/${NAME}_VARS`, "nvram/again_VARS"),
+			}));
+		const before = await volumes();
+		b.bh.steps.length = 0;
+		const { view } = await asNew(id, "again");
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(
+			new RegExp(`belongs to a machine that is there \\(${NAME}\\)`),
+		);
+		expect(b.bh.steps).toEqual([]);
+		expect(await volumes()).toEqual(before);
+		expect(await b.th.box.vm.get("again")).toBeNull();
+		b.th.box.vm.definitions = real;
+		const again = await asNew(id, "again");
+		expect(again.view.state, again.view.message).toBe("succeeded");
+	});
+
 	test("an overwrite asks the helper to keep the old state, and settles it", async () => {
 		const { id } = await b.backup();
 		const { started, view } = await overwrite(id);
