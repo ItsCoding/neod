@@ -7,6 +7,7 @@
 import { constants, type Stats } from "node:fs";
 import {
 	chmod,
+	chown,
 	type FileHandle,
 	lstat,
 	mkdir,
@@ -129,6 +130,16 @@ export interface FakeSftpOptions {
 	latencyMs?: number;
 	/** Answer requests concurrently and in any order. */
 	shuffle?: boolean;
+	/**
+	 * Asked for each request after the hello (not for `limits`): what the server does with it. `"drop"` ends the connection, a
+	 * status refuses it in the server's own words, a promise holds this request back (later ones are answered meanwhile) until
+	 * it resolves. Undefined: answered as usual.
+	 */
+	intercept?: (
+		req: SftpRequest & { id: number },
+	) => "drop" | { code: number; message?: string } | Promise<void> | undefined;
+	/** What STAT and LSTAT say about who owns a path, where that is not who really does. */
+	ownerOf?: (path: string) => { uid?: number; gid?: number } | undefined;
 	hostile?: {
 		mode: HostileMode /** Requests (of the kind the mode targets) to answer normally first. Default 0. */;
 		after?: number;
@@ -260,6 +271,10 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 		permissions: s.mode,
 		atime: Math.floor(s.atimeMs / 1000),
 		mtime: Math.floor(s.mtimeMs / 1000),
+	});
+	const attrsAt = (path: string, s: Stats): SftpAttrs => ({
+		...attrsOf(s),
+		...o.ownerOf?.(clientPath(path)),
 	});
 	const entry = (
 		name: string | Buffer,
@@ -509,6 +524,13 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 			if (hostile?.mode === "duplicate-reply" && index === after)
 				duplicateNext = true;
 		}
+		const does = isLimits ? undefined : o.intercept?.(req);
+		if (does === "drop") return end();
+		if (does instanceof Promise) {
+			void does.then(() => (closed ? undefined : answer(req)));
+			return;
+		}
+		if (does) return status(req.id, does.code, does.message ?? "");
 		await answer(req);
 	};
 
@@ -573,13 +595,13 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 					return reply({
 						type: FXP.ATTRS,
 						id,
-						attrs: attrsOf(await stat(pathOf(req.path))),
+						attrs: attrsAt(req.path, await stat(pathOf(req.path))),
 					});
 				case FXP.LSTAT:
 					return reply({
 						type: FXP.ATTRS,
 						id,
-						attrs: attrsOf(await lstat(pathOf(req.path))),
+						attrs: attrsAt(req.path, await lstat(pathOf(req.path))),
 					});
 				case FXP.FSTAT: {
 					const h = handleOf(req.handle);
@@ -625,6 +647,9 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 				}
 				case FXP.SETSTAT: {
 					const p = pathOf(req.path);
+					// first: a change of owner or group takes the set-id bits away
+					if (req.attrs.uid !== undefined && req.attrs.gid !== undefined)
+						await chown(p, req.attrs.uid, req.attrs.gid);
 					if (req.attrs.permissions !== undefined)
 						await chmod(p, req.attrs.permissions & 0o7777);
 					if (req.attrs.size !== undefined) await truncate(p, req.attrs.size);
@@ -635,6 +660,8 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 				case FXP.FSETSTAT: {
 					const h = handleOf(req.handle);
 					if (h?.kind !== "file") return status(id, FX.FAILURE, "bad handle");
+					if (req.attrs.uid !== undefined && req.attrs.gid !== undefined)
+						await h.fh.chown(req.attrs.uid, req.attrs.gid);
 					if (req.attrs.permissions !== undefined)
 						await h.fh.chmod(req.attrs.permissions & 0o7777);
 					if (req.attrs.size !== undefined) await h.fh.truncate(req.attrs.size);
