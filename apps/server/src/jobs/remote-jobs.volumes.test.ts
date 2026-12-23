@@ -1,4 +1,5 @@
 import {
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	rmSync,
@@ -483,6 +484,21 @@ describe("what counts as made by the app", () => {
 			await stays(NO_RECORD);
 		},
 	);
+
+	test("with no readable compose file kept it stays, and the job says that", async () => {
+		await app(DATA);
+		for (const file of ["frozen.json", "frozen.next.json"])
+			if (existsSync(stateFile(file))) writeFileSync(stateFile(file), "{");
+		await stays("web_data (neod cannot read its copy of the compose file)");
+	});
+
+	test("a Compose that cannot read the project at the delete changes nothing", async () => {
+		await app(DATA);
+		docker().compose.config = async () => {
+			throw new Error("Docker is busy");
+		};
+		await goes();
+	});
 });
 
 // A box refuses an app with an external volume today; the removal does not lean on that.
@@ -515,14 +531,6 @@ describe("removing the volumes of a model that calls one external", () => {
 			layout,
 			state: t.stacks.deps.roots.state,
 			stack,
-			kept: [
-				{
-					name: "web",
-					directory: layout.neoDir,
-					files: [layout.frozen],
-					envFiles: [],
-				},
-			],
 			log: () => {},
 		});
 		expect(said).toBe(

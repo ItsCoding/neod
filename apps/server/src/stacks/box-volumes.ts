@@ -2,7 +2,6 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type {
 	ComposeModel,
-	ComposeProject,
 	ContainerRecord,
 	DockerDriver,
 	VolumeRecord,
@@ -178,20 +177,36 @@ export async function noteMounted(
 	writeMade(layout, made);
 }
 
+/**
+ * The volumes the models neod keeps in an app's state folder name: read as files, so that a busy Docker changes nothing.
+ * `whole` is false when one of them cannot be read, or none is there.
+ */
+function keptNames(dir: string, project: string) {
+	const names = new Map<string, { external: boolean }>();
+	const texts = ["frozen.json", "frozen.next.json"]
+		.map((file) => readTextOrNull(join(dir, file)))
+		.filter((text) => text !== null);
+	let whole = texts.length > 0;
+	for (const text of texts) {
+		const model = jsonOrNull(text);
+		if (!model || typeof model !== "object") {
+			whole = false;
+			continue;
+		}
+		const { name, volumes } = model as ComposeModel;
+		for (const [volume, v] of declared({ volumes }, name ?? project))
+			names.set(volume, v);
+	}
+	return { names, whole };
+}
+
 /** The volumes the models of the other apps on this box name. */
 function namedByOthers(state: string, stackId: string): Set<string> {
-	const out = new Set<string>();
-	for (const id of readdirSync(state)) {
-		if (id === stackId) continue;
-		for (const file of ["frozen.json", "frozen.next.json"]) {
-			const model = jsonOrNull(readTextOrNull(join(state, id, file)) ?? "");
-			if (!model || typeof model !== "object") continue;
-			const { name, volumes } = model as ComposeModel;
-			for (const volume of declared({ volumes }, name ?? id).keys())
-				out.add(volume);
-		}
-	}
-	return out;
+	return new Set(
+		readdirSync(state)
+			.filter((id) => id !== stackId)
+			.flatMap((id) => [...keptNames(join(state, id), id).names.keys()]),
+	);
 }
 
 export interface OwnVolumes {
@@ -200,8 +215,6 @@ export interface OwnVolumes {
 	/** The box's state folder, with a folder per app. */
 	state: string;
 	stack: Stack;
-	/** The project as neod keeps it: what was deployed last, and what a deploy that failed wanted. */
-	kept: ComposeProject[];
 	log(line: string): void;
 }
 
@@ -211,18 +224,7 @@ export interface OwnVolumes {
  */
 export async function removeOwnVolumes(o: OwnVolumes): Promise<string | null> {
 	const { docker, layout, stack, log } = o;
-	const names = new Map<string, { external: boolean }>();
-	for (const project of o.kept)
-		try {
-			const { model } = await docker.compose.config(project, {
-				interpolate: true,
-			});
-			for (const [name, v] of declared(model, stack.name)) names.set(name, v);
-		} catch (error) {
-			log(
-				`The kept compose file cannot be read (${error instanceof Error ? error.message : String(error)})`,
-			);
-		}
+	const { names, whole } = keptNames(layout.neoDir, stack.name);
 	const made = readMade(layout);
 	const others = namedByOthers(o.state, stack.id);
 	// the app's own containers are gone: whoever mounts a volume now is somebody else
@@ -248,9 +250,11 @@ export async function removeOwnVolumes(o: OwnVolumes): Promise<string | null> {
 							? "a deploy that was cut off may have made it"
 							: entry.createdAt !== volume.createdAt
 								? "it was made again since this app made it"
-								: !named && !UNNAMED.test(name)
-									? "the compose file no longer names it"
-									: null;
+								: named || UNNAMED.test(name)
+									? null
+									: whole
+										? "the compose file no longer names it"
+										: "neod cannot read its copy of the compose file";
 		if (why) {
 			log(`the volume ${name} stays: ${why}`);
 			stayed.push(`${name} (${why})`);

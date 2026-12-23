@@ -152,7 +152,6 @@ export async function removeFromBox(
 			layout,
 			state: env.roots.state,
 			stack: { id, name },
-			kept,
 			log: env.log,
 		});
 	}
