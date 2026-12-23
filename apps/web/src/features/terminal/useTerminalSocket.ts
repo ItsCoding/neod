@@ -361,7 +361,7 @@ export function useTerminalSocket(
 				if (socket !== ws || live) return;
 				drop();
 				stopTimers();
-				patch({ state: "unreachable", reason, retryAt: null });
+				patch({ state: "unreachable", reason, retryAt: null, waiting: false });
 			}, ms);
 		};
 
@@ -386,6 +386,7 @@ export function useTerminalSocket(
 				clearTimeout(attachTimer);
 				clearInterval(pingTimer);
 				if (finished) return;
+				patch({ waiting: false });
 				if (event.code === 1001 && event.reason === "server stopping")
 					patch({ restarted: true });
 				const final = FINAL[event.code];

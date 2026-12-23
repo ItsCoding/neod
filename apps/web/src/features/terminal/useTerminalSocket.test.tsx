@@ -158,6 +158,24 @@ describe("waiting for another sign-in", () => {
 		expect(result.current.state).toBe("live");
 		expect(result.current.waiting).toBe(false);
 	});
+
+	it("is over when the tab gives up, and when the socket closes", () => {
+		const { socket, result } = setup();
+		const waitOnce = () =>
+			act(() => {
+				socket().open();
+				socket().serverSend({ t: "waiting", on: true });
+			});
+		waitOnce();
+		act(() => vi.advanceTimersByTime(121_000));
+		expect(result.current.state).toBe("unreachable");
+		expect(result.current.waiting).toBe(false);
+		act(() => result.current.retry());
+		waitOnce();
+		act(() => socket().serverClose(1006));
+		expect(result.current.state).toBe("reconnecting");
+		expect(result.current.waiting).toBe(false);
+	});
 });
 
 describe("input and output", () => {
