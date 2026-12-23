@@ -147,7 +147,7 @@ describe("taking a move back", () => {
 		// somebody starts it: it gets new, empty TPM files, which do not replace the ones that were copied, and that is said
 		m.srcHelper.state.set(m.uuid, FRESH);
 		await expect(recover()).rejects.toThrow(
-			"mv-1: box 1 no longer has the TPM state of mv-1 that was moved (tpm2-00.permall is not the one that was moved). The TPM state was found missing or empty on box 1, and a start makes new, empty files. What was moved is on box 2 and may be the only copy: do not delete it there. Keep the recovery key of encrypted disks ready",
+			"mv-1: The TPM state was found missing or empty on box 1, and a start makes new, empty files. What was moved is on box 2 and may be the only copy: do not delete it there. Keep the recovery key of encrypted disks ready",
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(await names(m.dst)).toContain(DISK);

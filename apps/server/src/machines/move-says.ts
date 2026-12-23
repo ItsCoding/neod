@@ -65,7 +65,7 @@ export function sayOriginal(
 		};
 	const text =
 		first.gone.length > 0
-			? `${lead}. ${goneText(first.gone, from, to)}`
+			? `${name}: ${goneText(first.gone, from, to)}`
 			: !first.whole
 				? `${name} is defined on ${from}, and its files there are not the ones that were moved. neod cannot tell whether a start changed them or whether they were lost. ${OLDER} them. What was moved is on ${to} and may be the only copy: do not delete it there`
 				: running
