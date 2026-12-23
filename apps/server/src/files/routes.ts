@@ -49,6 +49,7 @@ const STATUS: Record<FilesErrorCode, number> = {
 	LOOP: 400,
 	INCOMPLETE: 400,
 	IO: 500,
+	UNSUPPORTED: 501,
 };
 
 /**

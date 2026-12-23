@@ -206,7 +206,7 @@ export type FileFsStats = z.infer<typeof FileFsStats>;
  * change a machine's files, the same rule as pasting a file into the session.
  *
  * With `server`, the files of that saved ssh server. Never together with `session`; the schemas that spread this shape do not
- * carry that rule, so the server's gate has to hold it (and refuses `server` until it can serve it).
+ * carry that rule, so the server's gate has to hold it.
  */
 export const FilesWhere = z
 	.object({
@@ -246,6 +246,21 @@ export const FilePlace = z.object({
 });
 export type FilePlace = z.infer<typeof FilePlace>;
 
+/** What a place can do. The web leaves out (or says why it cannot) what is false. */
+export const FilesCapabilities = z.object({
+	/** A folder or several items can be downloaded as a zip. */
+	zip: z.boolean(),
+	/** A zip can be extracted there. */
+	extract: z.boolean(),
+	/** Items can be copied there. */
+	copy: z.boolean(),
+	/** The text of files can be searched. */
+	search: z.boolean(),
+	/** A folder's size can be counted. */
+	folderSize: z.boolean(),
+});
+export type FilesCapabilities = z.infer<typeof FilesCapabilities>;
+
 export const FilesHome = z.object({
 	home: z.string(),
 	/** The account files are accessed as. */
@@ -256,8 +271,10 @@ export const FilesHome = z.object({
 	/** The largest upload, in bytes. */
 	maxUploadBytes: z.number().int().positive(),
 	places: z.array(FilePlace),
-	/** The machine (a VM) the files are on; absent for the host. */
+	/** The machine (a VM) or saved ssh server the files are on; absent for the host. */
 	machine: z.string().optional(),
+	/** What the place can do beyond browsing, up- and downloading and changing names. */
+	capabilities: FilesCapabilities.optional(),
 });
 export type FilesHome = z.infer<typeof FilesHome>;
 
@@ -593,5 +610,6 @@ export const FilesErrorCode = z.enum([
 	"LOOP",
 	"INCOMPLETE",
 	"IO",
+	"UNSUPPORTED",
 ]);
 export type FilesErrorCode = z.infer<typeof FilesErrorCode>;

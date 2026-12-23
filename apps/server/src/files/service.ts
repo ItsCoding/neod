@@ -16,6 +16,7 @@ import {
 	type FileReadResult,
 	type FileSaveInput,
 	type FileSaveResult,
+	type FilesCapabilities,
 	type FilesErrorCode,
 	type FilesHome,
 	type FileTreeResult,
@@ -56,9 +57,17 @@ const NEO_CODE: Record<FilesErrorCode, NeoErrorCode> = {
 	LOOP: "INVALID",
 	INCOMPLETE: "INVALID",
 	IO: "INVALID",
+	UNSUPPORTED: "INVALID",
 };
 
 export const QUICK_TIMEOUT_MS = 30_000;
+const EVERYTHING: FilesCapabilities = {
+	zip: true,
+	extract: true,
+	copy: true,
+	search: true,
+	folderSize: true,
+};
 /** Only a file read has a body worth more than this in a small call (its limit is the editor's, 2 MiB). */
 const QUICK_BODY_BYTES = 64 * 1024;
 /** After an upload's answer the helper has this long to be gone; it sends nothing more. */
@@ -88,6 +97,12 @@ export interface FilesServiceOptions {
 	 * parallel calls (each one is an ssh connection).
 	 */
 	machine?: string;
+	/** What the audit log puts in front of a path; `machine` when left out. */
+	auditAs?: string;
+	/** What the place can do; everything when left out. */
+	capabilities?: FilesCapabilities;
+	/** How long a delete may take (the quick-call limit; a saved server's walk needs longer). */
+	removeTimeoutMs?: number;
 	/** Calls with a small answer at the same time (8; a machine's default is 4). */
 	maxQuick?: number;
 	/** Uploads and downloads at the same time (4; a machine's default is 2). */
@@ -223,6 +238,9 @@ export class FilesService {
 	readonly user: string;
 	/** The machine these files are on; undefined for the host. */
 	readonly machine: string | undefined;
+	readonly auditAs: string | undefined;
+	readonly #capabilities: FilesCapabilities;
+	readonly #removeTimeoutMs: number;
 	readonly maxUploadBytes: number;
 	readonly #executor: FilesExecutor;
 	readonly #places: ReadonlyArray<Pick<FilePlace, "id" | "label" | "path">>;
@@ -245,6 +263,9 @@ export class FilesService {
 		this.user = options.user;
 		this.machine = options.machine;
 		this.#timeoutMs = options.quickTimeoutMs ?? QUICK_TIMEOUT_MS;
+		this.auditAs = options.auditAs ?? options.machine;
+		this.#capabilities = options.capabilities ?? EVERYTHING;
+		this.#removeTimeoutMs = options.removeTimeoutMs ?? this.#timeoutMs;
 		this.#maxQuick = options.maxQuick ?? MAX_QUICK;
 		this.#maxTransfers = options.maxTransfers ?? MAX_TRANSFERS;
 		this.#afterAnswerMs = options.afterAnswerMs ?? AFTER_ANSWER_MS;
@@ -302,6 +323,7 @@ export class FilesService {
 			maxUploadBytes: this.maxUploadBytes,
 			places,
 			...(this.machine === undefined ? {} : { machine: this.machine }),
+			capabilities: this.#capabilities,
 		};
 	}
 
@@ -519,7 +541,11 @@ export class FilesService {
 
 	remove(path: string, recursive: boolean): Promise<void> {
 		return this.#locks.run(path, async () => {
-			await this.#quickCall({ op: "remove", path, recursive });
+			await this.#quickCall(
+				{ op: "remove", path, recursive },
+				undefined,
+				this.#removeTimeoutMs,
+			);
 		});
 	}
 

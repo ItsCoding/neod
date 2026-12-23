@@ -241,6 +241,32 @@ export function checkName(value: unknown): string {
 	return value;
 }
 
+/**
+ * The bytes a range means in a file of `total` bytes, as the first byte and the count; null when none of it is in the
+ * file. The numbers come from the request and are checked here.
+ */
+export function partOf(
+	range: ByteRange,
+	total: number,
+): { start: number; size: number } | null {
+	const invalid = () => new FsError("INVALID", "That is not a valid range");
+	const whole = (value: unknown): value is number =>
+		typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+	if (typeof range !== "object" || range === null) throw invalid();
+	if ("last" in range) {
+		if (!whole(range.last)) throw invalid();
+		if (range.last === 0 || total === 0) return null;
+		const start = Math.max(0, total - range.last);
+		return { start, size: total - start };
+	}
+	const { start, end } = range;
+	if (!whole(start) || (end !== null && !(whole(end) && end >= start))) {
+		throw invalid();
+	}
+	if (start >= total) return null;
+	return { start, size: Math.min(end ?? total - 1, total - 1) - start + 1 };
+}
+
 /** The text a person reads for a Node error, as a `FsError` with a stable code. */
 export function mapError(error: unknown, user: string): FsError {
 	if (error instanceof FsError) return error;
@@ -1225,32 +1251,6 @@ function buildOps(options: OpsOptions): Ops {
 			await dropTemp(tmp);
 			throw error;
 		}
-	}
-
-	/**
-	 * The bytes a range means in a file of `total` bytes, as the first byte and the count; null when none of it is in the
-	 * file. The numbers come from the request and are checked here.
-	 */
-	function partOf(
-		range: ByteRange,
-		total: number,
-	): { start: number; size: number } | null {
-		const invalid = () => new FsError("INVALID", "That is not a valid range");
-		const whole = (value: unknown): value is number =>
-			typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-		if (typeof range !== "object" || range === null) throw invalid();
-		if ("last" in range) {
-			if (!whole(range.last)) throw invalid();
-			if (range.last === 0 || total === 0) return null;
-			const start = Math.max(0, total - range.last);
-			return { start, size: total - start };
-		}
-		const { start, end } = range;
-		if (!whole(start) || (end !== null && !(whole(end) && end >= start))) {
-			throw invalid();
-		}
-		if (start >= total) return null;
-		return { start, size: Math.min(end ?? total - 1, total - 1) - start + 1 };
 	}
 
 	async function download(path: string, range?: ByteRange): Promise<Reply> {
