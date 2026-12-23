@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 
 // What the agent reads of its box before it knows what a session is for: nothing but node is imported here.
 
@@ -26,4 +27,21 @@ export function hashMachineId(machineId: string): string {
 		.update(`neo-box-agent:${machineId.trim()}`)
 		.digest("hex")
 		.slice(0, 32);
+}
+
+/** Older than any pull runs (`docker.image.pull` gives up after 6 hours). */
+const LOGIN_LEFT_MS = 6 * 3_600_000;
+
+/**
+ * The folder with a registry login is removed by the pull itself (packages/host/src/docker/auth-config.ts), except when its
+ * process is killed: what is left in the runtime folder goes with the next control session.
+ */
+export async function removeLeftLogins(runtimeDir: string): Promise<void> {
+	for (const name of await readdir(runtimeDir).catch(() => [])) {
+		if (!name.startsWith("neo-docker-")) continue;
+		const path = join(runtimeDir, name);
+		const info = await lstat(path).catch(() => null);
+		if (info && Date.now() - info.mtimeMs > LOGIN_LEFT_MS)
+			await rm(path, { recursive: true, force: true }).catch(() => {});
+	}
 }
