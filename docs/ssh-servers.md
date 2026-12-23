@@ -105,7 +105,9 @@ so before you save.
 
 While a server has sessions kept in tmux, neod reads their list. A server that does not answer keeps its sessions and is asked
 again after 30 seconds, then less often, down to once in ten minutes. What a server answers is limited: neod takes only the
-sessions it made itself, at most 200, and leaves out a line it cannot show.
+sessions it made itself, at most 200, and leaves out a line it cannot show. A server is asked only while a session on it runs in
+neod's list: when "Forget…" takes the last one off, that session does not come back by itself, even if it still runs on the
+server. A shell that neod holds has no "Forget…": it is killed.
 
 A session that a list does not name is asked for by name. It is shown as ended only when tmux says that it does not have it, or
 that no tmux server runs; a session that was shown as ended and turns up in a later list runs again. While a computer takes more

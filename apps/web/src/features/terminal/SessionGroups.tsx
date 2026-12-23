@@ -14,7 +14,11 @@ import {
 	isOffline,
 	type SessionGroup,
 } from "./groups";
-import { ownState, type ServerState, serverState } from "./servers/server-state";
+import {
+	ownState,
+	type ServerState,
+	serverState,
+} from "./servers/server-state";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
@@ -211,7 +215,8 @@ function Row({
 					},
 				]
 			: []),
-		...(silent || (!ended && (unreached || noAttach))
+		// never for a shell that neod holds: the server refuses it (the shell runs), and Kill always ends such a shell
+		...(!session.kept && (silent || (!ended && (unreached || noAttach)))
 			? [
 					{
 						label: "Forget…",

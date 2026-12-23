@@ -1206,6 +1206,18 @@ describe("the welcome screen in the native Terminal app", () => {
 });
 
 describe("sessions on saved servers", () => {
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const remote = (over: Parameters<typeof session>[0] = {}) =>
+		session({
+			id: "srvsession",
+			name: "remote",
+			target: "srv-00000001",
+			answering: silent,
+			// nobody is attached, so the row offers Attach
+			controller: null,
+			...over,
+		});
+
 	beforeEach(() => {
 		mocks.features.mockResolvedValue(["terminal", "terminal.servers"]);
 		mocks.servers.mockResolvedValue([
@@ -1245,10 +1257,85 @@ describe("sessions on saved servers", () => {
 		expect(within(group).getByText(/^Not reachable since /)).toBeTruthy();
 		expect(within(group).getByText("in neod")).toBeTruthy();
 		expect(within(group).queryByText("Machine off")).toBeNull();
-		// neod holds the connection, so the session can be opened or killed; it can also be dropped from the list
+		// neod holds the shell, so it can be opened or killed; neod refuses to forget a shell it holds, so that is not offered
+		await userEvent.click(
+			within(rowOf("remote")).getByRole("button", {
+				name: "More actions for remote",
+			}),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+	});
+
+	it("lets a tmux session of a server that is not reached be dropped from the list", async () => {
+		mocks.list.mockResolvedValue([HERE, remote({ answering: undefined })]);
+		renderPage();
+		await screen.findByRole("region", { name: "web-02" });
 		await pickFromRow("remote", "Forget…");
 		expect(screen.getByRole("dialog")).toBeTruthy();
 	});
+
+	// the server lost tmux, and one failed start made it "unreachable": the shell neod keeps there works all the same
+	it("keeps the usual actions of a kept shell beside a tmux session that cannot be asked about", async () => {
+		mocks.list.mockResolvedValue([
+			remote({ id: "oldsess001", name: "old work" }),
+			remote({
+				id: "plainsess1",
+				name: "plain shell",
+				kept: true,
+				answering: undefined,
+			}),
+		]);
+		renderPage();
+		await screen.findByRole("region", { name: "web-02" });
+		const row = within(rowOf("plain shell"));
+		expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+		expect(row.queryByText("Machine off")).toBeNull();
+		expect(row.queryByRole("button", { name: /^Forget/ })).toBeNull();
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for plain shell" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+		await userEvent.keyboard("{Escape}");
+		await pickFromRow("old work", "Forget…");
+		expect(screen.getByRole("dialog")).toBeTruthy();
+	});
+
+	const CANNOT_ASK =
+		"neod cannot ask web-02 about this session now. It may still be running there. Forget only removes it from this list; nothing on the server is stopped.";
+
+	// a saved server is asked only while a session on it runs in the list
+	it.each([
+		[
+			"the last one there that runs",
+			[session({ id: "goneasess1", target: "srv-00000001", state: "ended" })],
+			"It does not come back by itself: neod asks a saved server only while a session on it runs in this list.",
+			"neod asks web-02 only while a session there runs in this list, so it does not come back by itself",
+		],
+		[
+			"not the only one there",
+			[remote({ id: "othersess1", name: "other", answering: undefined })],
+			"If neod finds it still running there, it reappears in this list as “Session srvs”, without the name it has now.",
+			"If neod finds it still running on web-02, it reappears as “Session srvs”",
+		],
+	])(
+		"says what Forget leads to for a saved server's session that is %s",
+		async (_which, others, comesBack, after) => {
+			mocks.list.mockResolvedValue([HERE, remote(), ...others]);
+			renderPage();
+			await screen.findByRole("region", { name: "web-02" });
+			await pickFromRow("remote", "Forget…");
+			const dialog = await screen.findByRole("dialog");
+			expect(
+				within(dialog).getByText(`${CANNOT_ASK} ${comesBack}`),
+			).toBeTruthy();
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Forget session" }),
+			);
+			expect(await screen.findByText(after)).toBeTruthy();
+		},
+	);
 
 	// the calls behind them are refused from this network: a way there would end at a refusal
 	it.each([
@@ -1280,18 +1367,6 @@ describe("sessions on saved servers", () => {
 			);
 		},
 	);
-
-	const silent = { state: "silent", retrySeconds: 30 } as const;
-	const remote = (over: Parameters<typeof session>[0] = {}) =>
-		session({
-			id: "srvsession",
-			name: "remote",
-			target: "srv-00000001",
-			answering: silent,
-			// nobody is attached, so the row offers Attach
-			controller: null,
-			...over,
-		});
 
 	// what neod knows of the server comes first, then how it answers, then online or off
 	it("tags a server that does not answer in place of its state, with Forget… once, in the menu", async () => {
@@ -1339,8 +1414,14 @@ describe("sessions on saved servers", () => {
 				expect(row.queryByRole("link", { name: "Attach" })).toBeNull(),
 			);
 			expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
-			await pickFromRow("remote", "Forget…");
-			expect(screen.getByRole("dialog")).toBeTruthy();
+			await userEvent.click(
+				row.getByRole("button", { name: "More actions for remote" }),
+			);
+			await screen.findByRole("menuitem", { name: "Kill session…" });
+			// a shell that neod holds is killed, never forgotten
+			expect(screen.queryByRole("menuitem", { name: "Forget…" }) !== null).toBe(
+				!("kept" in over),
+			);
 		},
 	);
 

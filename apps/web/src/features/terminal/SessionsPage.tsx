@@ -133,16 +133,14 @@ export function SessionsPage({
 	};
 
 	const forget = async () => {
+		if (!forgetting) return;
 		const session = forgetting;
-		if (!session) return;
+		const after = forgetWords(session, list, labelOf(session.target)).after;
 		await trpcClient.terminal.sessions.remove.mutate({
 			id: session.id,
 			forget: session.state === "running",
 		});
-		toast(`Forgot “${session.name}”`, {
-			kind: "success",
-			sub: `If it still runs when ${labelOf(session.target)} is back, it reappears as “${defaultSessionName(session.id)}”`,
-		});
+		toast(`Forgot “${session.name}”`, { kind: "success", sub: after });
 	};
 
 	const remove = (session: TerminalSession) =>
@@ -379,13 +377,50 @@ export function SessionsPage({
 					if (!open) setForgetting(undefined);
 				}}
 				title={`Forget “${forgetting?.name ?? ""}”?`}
-				message={`neod cannot reach ${labelOf(forgetting?.target ?? "")} now, so the session cannot be ended from here. It may still be running there. Forget only removes it from this list; nothing on the machine is stopped. If the machine comes back and the session still runs, it reappears in this list as “${defaultSessionName(forgetting?.id ?? "")}”, without the name it has now.`}
+				message={
+					forgetting
+						? forgetWords(forgetting, list, labelOf(forgetting.target)).ask
+						: ""
+				}
 				confirmLabel="Forget session"
 				danger
 				onConfirm={forget}
 			/>
 		</section>
 	);
+}
+
+/**
+ * What Forget… says before (`ask`) and after. A machine that comes back is listed again by itself. A saved server is asked only
+ * while a session on it runs in the list, so after the last one there is forgotten nothing brings it back.
+ */
+function forgetWords(
+	session: TerminalSession,
+	sessions: readonly TerminalSession[],
+	name: string,
+): { ask: string; after: string } {
+	const unnamed = defaultSessionName(session.id);
+	if (!isServerTarget(session.target))
+		return {
+			ask: `neod cannot reach ${name} now, so the session cannot be ended from here. It may still be running there. Forget only removes it from this list; nothing on the machine is stopped. If the machine comes back and the session still runs, it reappears in this list as “${unnamed}”, without the name it has now.`,
+			after: `If it still runs when ${name} is back, it reappears as “${unnamed}”`,
+		};
+	const cannot = `neod cannot ask ${name} about this session now. It may still be running there. Forget only removes it from this list; nothing on the server is stopped.`;
+	const askedAgain = sessions.some(
+		(other) =>
+			other.id !== session.id &&
+			other.target === session.target &&
+			other.state === "running",
+	);
+	return askedAgain
+		? {
+				ask: `${cannot} If neod finds it still running there, it reappears in this list as “${unnamed}”, without the name it has now.`,
+				after: `If neod finds it still running on ${name}, it reappears as “${unnamed}”`,
+			}
+		: {
+				ask: `${cannot} It does not come back by itself: neod asks a saved server only while a session on it runs in this list.`,
+				after: `neod asks ${name} only while a session there runs in this list, so it does not come back by itself`,
+			};
 }
 
 function RenameDialog({
