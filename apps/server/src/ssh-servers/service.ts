@@ -58,6 +58,8 @@ export interface ServerSessions {
 	endTarget(target: string): void;
 	/** Lets the tabs of a server go; its sessions stay. */
 	closeTarget(target: string): void;
+	/** Ends the sessions neod keeps itself for the server (no tmux there); those in tmux stay. */
+	endKept(target: string): void;
 }
 
 export interface SshServerServiceDeps {
@@ -409,10 +411,17 @@ export class SshServerService {
 			return {
 				row: store.require(id),
 				cleared,
-				reconnect: moved || renamedUser,
+				// another way there: what is connected now is to the old one
+				reconnect:
+					moved ||
+					renamedUser ||
+					(input.jumpId !== undefined && input.jumpId !== row.jumpId),
 			};
 		});
-		if (done.reconnect) this.#o.sessions()?.closeTarget(id);
+		if (done.reconnect) {
+			this.#o.sessions()?.endKept(id);
+			this.#o.sessions()?.closeTarget(id);
+		}
 		this.#audit(who, "ssh-server.edit", done.row.name, done.row);
 		const what = [
 			...(done.cleared.password ? ["saved password"] : []),

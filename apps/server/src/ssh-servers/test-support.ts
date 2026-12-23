@@ -267,6 +267,7 @@ export function servers() {
 					`end ${target} keys=${secrets.list("ssh-servers/").length} row=${store.get(target) ? "yes" : "no"}`,
 				),
 			closeTarget: (target) => events.push(`close ${target}`),
+			endKept: (target) => events.push(`kept ${target}`),
 		}),
 		db,
 		clock: now,

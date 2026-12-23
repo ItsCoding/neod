@@ -131,6 +131,7 @@ describe("a session on a pretend server", () => {
 	const withServer = async (
 		password: string,
 		told: ServerAuthReport[],
+		keep: "tmux" | "neod" = "tmux",
 	): Promise<TerminalDriver> => {
 		const endpoint: ServerEndpoint = await hop("192.168.1.50", saved(password));
 		const resolver: TerminalTargetResolver = {
@@ -141,7 +142,7 @@ describe("a session on a pretend server", () => {
 				hostKeyAlias: null,
 				server: {
 					endpoint,
-					keep: "tmux",
+					keep,
 					label: "web-02",
 					report: (r) => {
 						told.push(r);
@@ -182,6 +183,19 @@ describe("a session on a pretend server", () => {
 		expect(
 			(await terminal.list("srv-00000001")).map((session) => session.id),
 		).toEqual([spec.id]);
+	});
+
+	test("kept in neod, it ends when the server's kept shells are ended; one in tmux does not", async () => {
+		terminal = await withServer(MOCK_SERVER_PASSWORD, [], "neod");
+		await terminal.ensure(spec);
+		expect(terminal.endKept?.("srv-00000002")).toEqual([]);
+		expect(terminal.endKept?.(spec.target)).toEqual([spec.id]);
+		await expect(terminal.capture(spec.id, 1)).rejects.toThrow(
+			"no such session",
+		);
+		terminal = await withServer(MOCK_SERVER_PASSWORD, []);
+		await terminal.ensure(spec);
+		expect(terminal.endKept?.(spec.target)).toEqual([]);
 	});
 
 	test("starts nothing when the saved password is refused", async () => {

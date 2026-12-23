@@ -64,6 +64,8 @@ interface Entry {
 	exits: Set<(code: number | null) => void>;
 	/** The target the session was made for: `host`, a box or a saved server (their shells are local ones here: there is no second machine). */
 	target: string;
+	/** A saved server's session that the real driver would keep in neod, not in tmux. */
+	kept: boolean;
 }
 
 /** The id of a saved server (see SshServerId in @neo/shared). */
@@ -108,7 +110,7 @@ export function createMockTerminal(
 	const reach = async (
 		target: string | undefined,
 		opening = false,
-	): Promise<string | undefined> => {
+	): Promise<{ line: string; kept: boolean } | undefined> => {
 		if (target === undefined) return;
 		if (BOX_TARGET.test(target)) await resolver?.resolve(target);
 		if (!SERVER_TARGET.test(target)) return;
@@ -129,7 +131,10 @@ export function createMockTerminal(
 					: {}),
 			});
 		}
-		return `mock server ${label} (${endpoint.address}): a local shell stands in for it`;
+		return {
+			line: `mock server ${label} (${endpoint.address}): a local shell stands in for it`,
+			kept: server.keep === "neod",
+		};
 	};
 
 	return {
@@ -170,7 +175,8 @@ export function createMockTerminal(
 				createdAt: now(),
 				cwd,
 				command: spec.command ?? null,
-				ring: first ? Buffer.from(`${first}\r\n`) : Buffer.alloc(0),
+				ring: first ? Buffer.from(`${first.line}\r\n`) : Buffer.alloc(0),
+				kept: first?.kept ?? false,
 				clients: 0,
 				paused: 0,
 				listeners: new Set(),
@@ -205,6 +211,22 @@ export function createMockTerminal(
 
 		async adopt() {
 			throw new Error("the mock host has no sessions that neod did not start");
+		},
+
+		endKept(target, only) {
+			const ids = [...sessions]
+				.filter(
+					([id, entry]) =>
+						entry.kept &&
+						entry.target === target &&
+						(only === undefined || id === only),
+				)
+				.map(([id]) => id);
+			for (const id of ids) {
+				sessions.get(id)?.pty.kill();
+				sessions.delete(id);
+			}
+			return ids;
 		},
 
 		async attach(id: string, options: AttachOptions): Promise<PtyAttachment> {

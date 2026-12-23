@@ -1382,6 +1382,18 @@ export function createRealTerminal(
 			await pasteOneShot(target, "sweep");
 		},
 
+		endKept(target, id) {
+			return shells
+				.list(target)
+				.flatMap((session) =>
+					session.id !== null &&
+					(id === undefined || session.id === id) &&
+					shells.kill(session.id)
+						? [session.id]
+						: [],
+				);
+		},
+
 		async drain() {
 			for (const pty of attached.keys()) pty.kill();
 			// the sessions kept in neod end with it (a tmux session on a server lives on)

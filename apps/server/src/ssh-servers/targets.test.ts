@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createLoginGates, createRealTerminal } from "@neo/host";
 import { PasswordRefusal, type SessionId } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
@@ -23,16 +23,25 @@ const DEVICE = {
 /** A pty that stays open; nothing is read from it. */
 const fakePty = () => {
 	const events = new EventEmitter();
+	let running = true;
 	return {
 		pid: 4242,
-		onData: () => ({ dispose() {} }),
+		// the shell shows its prompt at once
+		onData: (fn: (chunk: Buffer) => void) => {
+			setImmediate(() => fn(Buffer.from("$ ")));
+			return { dispose() {} };
+		},
 		onExit: (fn: (e: { exitCode: number }) => void) => {
 			events.on("exit", fn);
 			return { dispose() {} };
 		},
 		write() {},
 		resize() {},
-		kill: () => events.emit("exit", { exitCode: 0 }),
+		kill: () => {
+			running = false;
+			events.emit("exit", { exitCode: 0 });
+		},
+		running: () => running,
 	};
 };
 
@@ -51,6 +60,8 @@ function rig() {
 		clock: () => t.clock.now,
 	});
 	const started: string[][] = [];
+	/** Every ssh that got a terminal of its own, with whether it still runs. */
+	const shells: ReturnType<typeof fakePty>[] = [];
 	/** What the next programs end with: a test sets it to fail them. */
 	const ssh = { code: 0, stderr: "" };
 	const driver = createRealTerminal({
@@ -80,7 +91,9 @@ function rig() {
 		},
 		spawnPty: ((_file: string, args: string[]) => {
 			started.push(args);
-			return fakePty();
+			const pty = fakePty();
+			shells.push(pty);
+			return pty;
 		}) as never,
 		spawnProcess: () => {
 			throw new Error("no piped process is expected here");
@@ -120,7 +133,18 @@ function rig() {
 			cols: 80,
 			rows: 24,
 		});
-	return { ...t, targets, driver, registry, started, ssh, session, attach };
+	return {
+		...t,
+		targets,
+		driver,
+		registry,
+		started,
+		ssh,
+		session,
+		attach,
+		shells,
+		runtime,
+	};
 }
 
 describe("resolve", () => {
@@ -333,6 +357,52 @@ describe("a marked password starts nothing", () => {
 		await t.attach(web.id, "aaaaaaaaaa" as SessionId);
 		await t.attach(db1.id, "bbbbbbbbbb" as SessionId);
 		expect(t.started.length).toBeGreaterThan(1);
+	});
+});
+
+describe("a session kept in neod when its server goes or changes", () => {
+	const kept = async () => {
+		const t = rig();
+		const web = await t.service.add(t.addInput(), WHO);
+		t.store.update(web.id, { keep: "neod" });
+		return { t, web };
+	};
+
+	test("ending the server's sessions ends the ssh and its key file, and Kill has nothing left to do", async () => {
+		const { t, web } = await kept();
+		const { id } = await t.registry.create({ target: web.id });
+		expect(t.shells.map((pty) => pty.running())).toEqual([true]);
+		t.registry.endTarget(web.id);
+		expect(t.shells.map((pty) => pty.running())).toEqual([false]);
+		await t.driver.drain?.();
+		expect(readdirSync(t.runtime)).toEqual([]);
+		expect(t.registry.get(id)?.state).toBe("ended");
+		await t.registry.kill(id as SessionId);
+		expect(await t.driver.list(web.id)).toEqual([]);
+	});
+
+	test("ending only what neod keeps leaves a tmux session in the list and on the server", async () => {
+		const { t, web } = await kept();
+		const inNeod = await t.registry.create({ target: web.id });
+		const inTmux = t.session(web.id);
+		const before = t.started.length;
+		t.registry.endKept(web.id);
+		expect(t.registry.get(inNeod.id)?.state).toBe("ended");
+		expect(t.registry.get(inTmux)?.state).toBe("running");
+		expect(t.shells.map((pty) => pty.running())).toEqual([false]);
+		// nothing was sent to the server for it
+		expect(t.started).toHaveLength(before);
+	});
+
+	test("one that is being opened meanwhile is ended too, and not listed", async () => {
+		const { t, web } = await kept();
+		const opening = t.registry.create({ target: web.id });
+		t.registry.endKept(web.id);
+		await expect(opening).rejects.toThrow(
+			"The server was changed while the session was opened. Try again.",
+		);
+		expect(t.shells.map((pty) => pty.running())).not.toContain(true);
+		expect(t.registry.list()).toEqual([]);
 	});
 });
 

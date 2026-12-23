@@ -468,6 +468,24 @@ describe("update", () => {
 		expect(t.auditLines()).toContain("ssh-server.edit web-02");
 	});
 
+	test("a new address, port, user or jump host ends the sessions neod keeps; a new name does not", async () => {
+		const t = setup();
+		const jump = await t.bastion();
+		const view = await t.withPassword();
+		const ended = () => t.events.filter((e) => e === `kept ${view.id}`).length;
+		await t.service.update({ id: view.id, name: "web-03" }, WHO);
+		expect(ended()).toBe(0);
+		for (const change of [
+			{ address: "192.168.1.51" },
+			{ port: 2222 },
+			{ user: "other" },
+			{ jumpId: jump.id },
+			{ jumpId: null },
+		])
+			await t.service.update({ id: view.id, ...change }, WHO);
+		expect(ended()).toBe(5);
+	});
+
 	test("a new port does the same", async () => {
 		const t = setup();
 		const view = await t.withPassword();

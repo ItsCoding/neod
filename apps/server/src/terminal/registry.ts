@@ -7,6 +7,7 @@ import {
 	DEFAULT_TERMINAL_SETTINGS,
 	type DeviceInfo,
 	isServerTarget,
+	NeoError,
 	type SessionId,
 	type TerminalEvent,
 	type TerminalRole,
@@ -163,6 +164,8 @@ export class TerminalRegistry {
 	readonly #serverWait = new Map<string, { until: number; delay: number }>();
 	/** Ids being created: the host has (or will have) the session before the row exists. */
 	readonly #creating = new Set<string>();
+	/** How often the shells of a target were ended: one opened across that is not kept. */
+	readonly #changesOf = new Map<string, number>();
 	readonly #lastDetached = new Map<string, number>();
 	#handles: unknown[] = [];
 	#reconciling: Promise<void> | undefined;
@@ -250,6 +253,14 @@ export class TerminalRegistry {
 		const id = this.#newId();
 		this.#creating.add(id);
 		const server = isServerTarget(input.target);
+		const changes = this.#changesOf.get(input.target);
+		const unchanged = () => {
+			if (this.#changesOf.get(input.target) !== changes)
+				throw new NeoError(
+					"CONFLICT",
+					"The server was changed while the session was opened. Try again.",
+				);
+		};
 		try {
 			try {
 				await this.#driver.ensure({
@@ -266,6 +277,7 @@ export class TerminalRegistry {
 			const remote = (await this.#driver.list(forDriver(input.target))).find(
 				(s) => s.id === id,
 			);
+			unchanged();
 			const now = this.#clock();
 			this.#db
 				.insert(terminalSession)
@@ -281,11 +293,28 @@ export class TerminalRegistry {
 					scrollbackLines: this.#scrollbackLines(),
 				})
 				.run();
+		} catch (error) {
+			// a session that is not listed keeps no shell in neod
+			this.#driver.endKept?.(input.target, id);
+			// whatever went wrong across a change of the server: the change is what the owner is told
+			unchanged();
+			throw error;
 		} finally {
 			this.#creating.delete(id);
 		}
 		this.#changed();
 		return this.#require(id);
+	}
+
+	/**
+	 * Ends the sessions neod keeps itself for a target (a saved server without tmux): their ssh, their key files and their rows.
+	 * Sessions in tmux on the target stay. For a server that is removed or reached differently from now on.
+	 */
+	endKept(target: string): void {
+		this.#changesOf.set(target, (this.#changesOf.get(target) ?? 0) + 1);
+		const ended = this.#driver.endKept?.(target) ?? [];
+		for (const id of ended) this.#end(id, false);
+		if (ended.length > 0) this.#changed();
 	}
 
 	/**
@@ -313,6 +342,7 @@ export class TerminalRegistry {
 
 	/** Drops the running sessions of a target from the list without touching the target (its enrolment was removed). */
 	endTarget(target: string): void {
+		this.endKept(target);
 		for (const row of this.#db
 			.select()
 			.from(terminalSession)

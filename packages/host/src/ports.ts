@@ -371,6 +371,11 @@ export interface TerminalDriver {
 	targets?(): Promise<TerminalTarget[]>;
 	/** Gives a driver that has none the resolver of VM targets (the app builds it once the machines are known). */
 	useResolver?(resolver: TerminalTargetResolver): void;
+	/**
+	 * Ends the shells neod keeps itself for a target (a saved server without tmux), or only the one named; returns their ids.
+	 * Nothing is asked of the server for it, so it works for one that is gone or refuses.
+	 */
+	endKept?(target: string, id?: string): string[];
 	/** Shutdown: ends the programs still attached and resolves once their key files are gone. Sessions on the host live on. */
 	drain?(): Promise<void>;
 	/**
