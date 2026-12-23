@@ -96,7 +96,8 @@ Its sessions run in tmux in the machine, and the pasted files go the same way.
   box's key or agent. So a machine of the second box must be on the LAN bridge: a machine on that box's NAT network has an address
   that exists only there, and setting up access for it is refused before the password is sent. So is it for a machine with any card
   that is not on the LAN bridge. Directly before the login the second box is asked for the machine's address again: when it
-  cannot say it, or says another one, nothing is sent. A name that machines on both boxes have is refused too.
+  cannot say it, or says another one, nothing is sent (the guest agent in the machine lets its box say the address for sure). A
+  name that machines on both boxes have is refused too.
 - **When something is cut.** A session stays in the machine's tmux through a lost connection, a restart of neod and a second box
   that was away, and is opened again as the same session.
 - **A box that is away.** The machine's group in the Terminal stays, says which box is away and keeps its sessions and its access.
@@ -132,6 +133,8 @@ back), it compares the two releases.
 - **Machines keep running.** Updating a box does not stop its machines or restart libvirt, QEMU or its network.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
+- **Once, after this update:** terminal access that was set up for a machine of the second box while it was on that box's NAT
+  network: remove it on the machine's page and set it up again.
 
 ## Backing up and restoring machines of the second box
 
