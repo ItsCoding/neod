@@ -258,6 +258,8 @@ import { SecretStore } from "./secrets/store.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
+import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
+import { wireSshServers } from "./ssh-servers/wiring.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -405,6 +407,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let terminalTargets: TerminalTargets | undefined;
 	// The boxes come later too: a box is a terminal target by its id, with its own account.
 	let boxTerminal: BoxTerminalTargets | undefined;
+	// The saved ssh servers too.
+	let serverTargets: ServerTerminalTargets | undefined;
 	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
 	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
@@ -414,7 +418,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
 			userFor: (target) =>
-				terminalTargets?.userOf(target) ?? boxTerminal?.userOf(target),
+				terminalTargets?.userOf(target) ??
+				boxTerminal?.userOf(target) ??
+				serverTargets?.userOf(target),
+			serverBlocked: (target) => serverTargets?.blocked(target) ?? false,
+			noteSession: (target, error) => serverTargets?.noteSession(target, error),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			onError: (error) =>
@@ -2698,6 +2706,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
 		);
 	}
+	// Saved ssh servers (Terminal > Servers) are terminal targets as well, next to everything above.
+	const sshServers =
+		terminalOn && deps.host.sshServers
+			? wireSshServers({
+					db: deps.db,
+					secrets,
+					dataKey: deps.dataKey,
+					clock: deps.clock,
+					driver: deps.host.sshServers,
+					sessions: () => terminal,
+				})
+			: undefined;
+	if (sshServers) {
+		serverTargets = sshServers.targets;
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
+		);
+	}
 	if (boxesParts) {
 		app.addHook("onReady", async () => boxesParts.start());
 		app.addHook("onClose", async () => boxesParts.stop());
@@ -2993,6 +3019,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		speedtest,
 		lan,
 		boxes,
+		sshServers: sshServers?.service,
 		hwcheck,
 		vscode,
 		claudeView,

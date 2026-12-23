@@ -85,6 +85,7 @@ import type { NotifyService } from "./notify/service.js";
 import type { PanelPolicy } from "./panel-policy.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
+import type { SshServerService } from "./ssh-servers/service.js";
 import type { StackMounts } from "./stacks/mounts.js";
 import type { NasStorage } from "./stacks/nas.js";
 import type { StackService } from "./stacks/service.js";
@@ -272,6 +273,8 @@ export interface AppServices {
 	lan?: LanParts;
 	/** The boxes (second servers) this panel runs and the adding of one; present with the feature `settings`. */
 	boxes?: BoxService;
+	/** The saved ssh servers (Terminal > Servers); present with the feature `terminal`. */
+	sshServers?: SshServerService;
 	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
 	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */

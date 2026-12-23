@@ -1,4 +1,5 @@
 import {
+	isServerTarget,
 	NeoError,
 	VsCodeControlInput,
 	VsCodeFolder,
@@ -55,6 +56,11 @@ function sessionOf(
 	if (!session) throw new NeoError("NOT_FOUND", "There is no such session");
 	if (session.state === "ended")
 		throw new NeoError("CONFLICT", "That session has ended");
+	if (isServerTarget(session.target))
+		throw new NeoError(
+			"UNAVAILABLE",
+			"VS Code is not available for saved servers.",
+		);
 	if (
 		session.target !== "host" &&
 		!ctx.deps.config.features.includes("terminal.vms")
