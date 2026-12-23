@@ -1,5 +1,6 @@
 import { Icon } from "@/components/icons";
 import { Skeleton } from "@/components/ui/empty";
+import "../files.css";
 
 export interface FolderRow {
 	name: string;
