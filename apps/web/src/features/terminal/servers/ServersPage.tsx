@@ -17,6 +17,7 @@ import { trpcClient } from "@/lib/trpc";
 import { FILES_LATER } from "../files-access";
 import { useTerminalWindow } from "../useTerminalWindow";
 import { AddServerSheet } from "./AddServerSheet";
+import { serverEntries, useTestServer } from "./actions";
 import { useNow, useRefreshServers, useServers } from "./queries";
 import { RemoveServerDialog } from "./RemoveServerDialog";
 import { ServerDetails } from "./ServerDetails";
@@ -44,6 +45,7 @@ export function ServersPage({
 	const off = features !== undefined && !features.includes("terminal.servers");
 	const query = useServers(!off);
 	const [removing, setRemoving] = useState<SshServerView>();
+	const test = useTestServer();
 	const servers = query.data ?? [];
 	const open = servers.find((s) => s.id === selected);
 
@@ -62,36 +64,6 @@ export function ServersPage({
 					void refresh();
 				},
 			);
-
-	const test = async (server: SshServerView) => {
-		const busy = toast(`Testing ${server.name}…`, { kind: "busy" });
-		try {
-			const result = await trpcClient.sshServers.test.mutate({ id: server.id });
-			busy.update(
-				result.ok
-					? `neod signed in to ${server.name}`
-					: `${server.name}: the test did not pass`,
-				result.ok
-					? {
-							kind: "success",
-							sub: [
-								result.system,
-								`tmux ${result.tmux ? "yes" : "no"}`,
-								`SFTP ${result.sftp ? "yes" : "no"}`,
-							]
-								.filter(Boolean)
-								.join(" · "),
-						}
-					: { kind: "error", sub: result.error ?? undefined },
-			);
-		} catch (error) {
-			busy.update("The test did not run", {
-				kind: "error",
-				sub: errorText(error),
-			});
-		}
-		void refresh();
-	};
 
 	const retryPassword = async (server: SshServerView, subject: string) => {
 		// the password that will be sent is the one of the server the mark is on: the jump host's, when it is its own
@@ -280,34 +252,11 @@ export function ServersPage({
 										)}
 										<Kebab
 											label={`More actions for ${server.name}`}
-											items={[
-												{
-													label: "Test",
-													icon: "activity",
-													onSelect: () => void test(server),
-												},
-												{
-													label: "Edit",
-													icon: "edit",
-													onSelect: () => details(server.id),
-												},
-												{
-													label: "Sign-in",
-													icon: "key",
-													onSelect: () => details(server.id),
-												},
-												{
-													label: "Host key",
-													icon: "shield",
-													onSelect: () => details(server.id),
-												},
-												{
-													label: "Remove",
-													icon: "trash",
-													danger: true,
-													onSelect: () => setRemoving(server),
-												},
-											]}
+											items={serverEntries({
+												test: () => void test(server),
+												details: () => details(server.id),
+												remove: () => setRemoving(server),
+											})}
 										/>
 									</div>
 								</li>
