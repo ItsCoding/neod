@@ -52,11 +52,13 @@ function inputOf(
 	} = {},
 ): StackApplyWire {
 	const stackId = o.stackId ?? STACK;
+	// the keys in the order Compose prints a model; the input's schema on the box keeps them in another
 	const frozen = {
+		name: o.name ?? "web",
 		services: {
 			web: {
-				image: "traefik/whoami:latest",
 				command: "sleep 3600",
+				image: "traefik/whoami:latest",
 				...o.service,
 			},
 		},
@@ -159,6 +161,45 @@ describe("an apply on a second box", () => {
 			box: "box-00000b02",
 			createdBy: "c0ffee",
 		});
+	});
+
+	test("the model may arrive with its keys in another order", async () => {
+		const input = inputOf("job000000001", {
+			top: { volumes: { data: { name: "web_data" } } },
+			service: { volumes: [{ type: "volume", source: "data", target: "/d" }] },
+		});
+		const { web } = input.frozen.services as Record<string, object>;
+		await startOf(input, {
+			frozen: {
+				volumes: input.frozen.volumes,
+				services: {
+					web: Object.fromEntries(Object.entries(web ?? {}).reverse()),
+				},
+				name: "web",
+			},
+		});
+		await stacks.ended(input.jobId);
+		await expect(client().status(input.jobId)).resolves.toMatchObject({
+			state: "succeeded",
+		});
+	});
+
+	test("a model with one other value than the one hashed is refused", async () => {
+		const input = inputOf("job000000001");
+		await startOf(input, {
+			frozen: {
+				name: "web",
+				services: {
+					web: { command: "sleep 3601", image: "traefik/whoami:latest" },
+				},
+			},
+		});
+		await stacks.ended(input.jobId);
+		await expect(client().status(input.jobId)).resolves.toMatchObject({
+			state: "failed",
+			message: "The input of this deploy was changed on the way",
+		});
+		expect(stacks.ups).toEqual([]);
 	});
 
 	test("the same job started twice runs once", async () => {

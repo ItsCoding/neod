@@ -205,6 +205,21 @@ function normaliseFile(raw: Obj, projectDir: string): Obj {
 	return out;
 }
 
+/**
+ * The keys of every map in order, as `config --format json` prints them: Compose writes the project and its maps (services,
+ * environment, labels, networks) from Go maps, which come out sorted. (The fields of one service or volume are in the order
+ * of Compose's structs, which differs between its versions; nothing may depend on it.)
+ */
+function sortedKeys(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(sortedKeys);
+	if (!isObj(value)) return value;
+	return Object.fromEntries(
+		Object.keys(value)
+			.sort()
+			.map((key) => [key, sortedKeys(value[key])]),
+	);
+}
+
 // ---- merge ----
 
 /** Resolves the markers inside a value that is not merged with anything: `!reset` empties, `!override` unwraps. */
@@ -395,11 +410,11 @@ export function buildModel(input: {
 				`service "${name}" has neither an image nor a build context specified: invalid compose project`,
 			);
 	}
-	const model = {
+	const model = sortedKeys({
 		...merged,
 		name: input.name,
-		services: services as ComposeModel["services"],
-	} as ComposeModel;
+		services,
+	}) as ComposeModel;
 	return { model, warnings };
 }
 
