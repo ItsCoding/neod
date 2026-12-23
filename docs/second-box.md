@@ -118,19 +118,28 @@ back), it compares the two releases.
 ## Docker on the second box
 
 The second box gets Docker the same way the first one has it: with the setup command when you add it, and, for a box you added
-before, with the update that brings this release. Nothing installs it by itself outside those two. Until it is there the box's
-card says "Docker is being set up on" and the box's name.
+before, with the update that brings this release. neod installs it in no other way; a run of `install.sh` by hand on the second
+box installs it too, unless you add `--no-docker`. While Docker should be there and does not answer, the box's card says "Docker
+on box-2 is not answering yet." (with your box's name). A box without Docker by choice says nothing.
 
 - **Machines keep running.** The firewall rules go in before the Docker package, so a machine on the bridge `br0` keeps its
   network. The update takes a few minutes longer than usual, and the box needs to reach `download.docker.com`. If Docker cannot
-  be installed, the update fails, the box goes back to its old release and the card shows why.
+  be installed, the update fails, the box goes back to its old release and the card shows why. What was already done stays: the
+  agent's account remains in the group `docker`, and a Docker you had keeps neod's firewall rules.
+- **If a machine on the second box has lost its network**, run `sudo iptables -P FORWARD ACCEPT` on that box. Docker sets this
+  policy to drop, and it stays so when Docker is stopped. Do not run `neo-docker-firewall.sh remove` while the policy is `DROP`:
+  its rules are what lets the machines through, so removing them cuts the machines off. Stopping the unit
+  `neo-docker-firewall` changes no rule. If Docker has to go, then run `sudo systemctl disable --now docker.service docker.socket`,
+  put `NEO_DOCKER=0` into `/etc/neo/neo.env` (otherwise the next update starts it again) and reboot the box.
 - **What this means for safety.** The agent's account on the second box is in the group `docker`, which is the same as root on
   that computer. **Whoever controls the first box can get root on the second.**
 - **Address ranges.** A box you add now gets the Docker address ranges of the first box. A box added earlier gets the defaults.
   If one of them is already in use on your network, or you changed them on the first box, put `NEO_DOCKER_POOL`,
   `NEO_DOCKER_PROXY_SUBNET` and `NEO_DOCKER_LAN_SUBNET` into `/etc/neo/neo.env` on the second box before you update.
 - **A second box without Docker.** Put `NEO_DOCKER=0` into `/etc/neo/neo.env` on the second box before the update (for a new
-  box, add `--no-docker` to the end of the setup command). The card's note then stays.
+  box, add `--no-docker` to the end of the setup command). This works after a failed try too: the next run takes the agent's
+  account out of the group `docker` again. If you remove Docker from the box, the next update records `NEO_DOCKER=0` as well;
+  delete that line if a later update should install it again.
 - **Docker you installed yourself** is used as it is when it is 28.0 or newer with Compose 2.33 or newer; older versions
   (Debian's `docker.io` among them) make the update fail. neod adds log rotation and address ranges to
   `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
