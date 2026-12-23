@@ -8,6 +8,7 @@ import { open as openLancedb } from "../engines/lancedb.mjs";
 import { open as openQdrant } from "../engines/qdrant.mjs";
 import { open as openSqlitePerProject } from "../engines/sqlite-per-project.mjs";
 import { open as openSqliteVec } from "../engines/sqlite-vec.mjs";
+import { open as openVec1PerProject } from "../engines/vec1-per-project.mjs";
 import { findInFiles, memoryOf } from "../lib/measure.mjs";
 import {
 	DIMS,
@@ -24,6 +25,7 @@ const ENGINES = {
 	"sqlite-vec exact": (dir) => openSqliteVec(dir, DIMS),
 	"sqlite-vec 1 bit": (dir) => openSqliteVec(dir, DIMS, { form: "bit" }),
 	"sqlite-per-project": (dir) => openSqlitePerProject(dir, DIMS),
+	"vec1-per-project": (dir) => openVec1PerProject(dir, DIMS),
 };
 
 const AWKWARD = [
@@ -259,6 +261,7 @@ const FTS5 = {
 	"sqlite-vec": (dir, options) => openSqliteVec(dir, DIMS, options),
 	"sqlite-per-project": (dir, options) =>
 		openSqlitePerProject(dir, DIMS, options),
+	"vec1-per-project": (dir, options) => openVec1PerProject(dir, DIMS, options),
 };
 
 describe("leaving out very common words", () => {

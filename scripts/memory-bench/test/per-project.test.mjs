@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { open as openSqlitePerProject } from "../engines/sqlite-per-project.mjs";
 import { open as openSqliteVec } from "../engines/sqlite-vec.mjs";
+import { open as openVec1PerProject } from "../engines/vec1-per-project.mjs";
 import { DIMS, vectorOf } from "./made-up.mjs";
 
 const ENGINES = {
 	"sqlite-per-project": (dir, options) =>
 		openSqlitePerProject(dir, DIMS, options),
+	"vec1-per-project": (dir, options) => openVec1PerProject(dir, DIMS, options),
 };
 
 const piece = (id, project, text, more = {}) => ({
@@ -195,3 +197,42 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 			));
 	});
 }
+
+describe("vec1's trained index", () => {
+	const all = () =>
+		Array.from({ length: 1500 }, (_, id) =>
+			piece(id, id < 1200 ? "large" : "small", `word${id}`, {
+				kind: id % 2 ? "code" : "de",
+			}),
+		);
+
+	test("is trained for the large projects only, and finds pieces", () =>
+		within(
+			[(dir) => openVec1PerProject(dir, DIMS, { trainRows: 1000 })],
+			async ({ engine }) => {
+				await engine.insert(all());
+				await engine.buildIndex();
+				assert.equal((await engine.info()).trained, 1);
+				for (const id of [0, 601, 1199, 1400])
+					assert.equal((await engine.searchVector(vectorOf(id), 10))[0].id, id);
+				const filter = {
+					project: "large",
+					kind: "code",
+					since: all()[600].time,
+				};
+				const hits = await engine.searchVector(vectorOf(601), 10, filter);
+				assert.equal(hits.length, 10);
+				assert.equal(hits[0].id, 601);
+				assert.ok(hits.every((hit) => hit.id % 2 === 1 && hit.id >= 600));
+				// What arrives later is put into the trained index.
+				await engine.insert([piece(2000, "large", "later")]);
+				assert.equal(
+					(await engine.searchVector(vectorOf(2000), 1))[0].id,
+					2000,
+				);
+				await engine.rebuild();
+				assert.equal((await engine.info()).trained, 1);
+				assert.equal((await engine.searchVector(vectorOf(601), 1))[0].id, 601);
+			},
+		));
+});

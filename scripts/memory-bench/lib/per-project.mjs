@@ -8,7 +8,7 @@
 //
 // `vectors` is what differs between the engines:
 // `{ load(db), create(db, dims), connect(db) => { add(id, kind, time, vector), search(vector, k, filter) }, buildIndex(db,
-// rows), rebuild(db, rows), info(db) }`.
+// rows, dims), rebuild(db, rows, dims), info(db) }`. Numbers that `info` gives are added up over the files.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -281,21 +281,16 @@ export const openPerProject = (
 			return { deletedRowsLeft: left, projectFilesLeft: left };
 		},
 		info() {
-			const rows = [...files].reduce((all, f) => all + statsOf(f).rows, 0);
-			const some = files.size
-				? connections.get(connections.openFirst([...files])[0]).db
-				: undefined;
-			return {
-				rows,
-				projects: files.size,
-				open: connections.size,
-				maxOpen,
-				wordWays: ["plain", "byRank"],
-				...(some && {
-					sqlite: some.prepare("select sqlite_version()").pluck().get(),
-					...vectors.info(some),
-				}),
-			};
+			const info = { rows: 0, projects: files.size, maxOpen };
+			for (const file of connections.openFirst([...files])) {
+				info.rows += statsOf(file).rows;
+				const { db } = connections.get(file);
+				info.sqlite ??= db.prepare("select sqlite_version()").pluck().get();
+				for (const [key, value] of Object.entries(vectors.info(db)))
+					info[key] =
+						typeof value === "number" ? (info[key] ?? 0) + value : value;
+			}
+			return { ...info, open: connections.size, wordWays: ["plain", "byRank"] };
 		},
 		close() {
 			connections.closeAll();

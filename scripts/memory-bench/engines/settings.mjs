@@ -104,3 +104,20 @@ export const SQLITE_PER_PROJECT = {
 	maxK: 4096,
 	chunkSize: 256,
 };
+
+/**
+ * SQLite's vec1 with one database per project (sqlite.org/vec1doc.html). A small project is searched exactly (the "flat"
+ * index). From `trainRows` on, an index is trained for the project alone, so that a deleted project leaves nothing in a
+ * shared model: IVF with about the square root of the pieces as buckets, trained on 100 pieces per bucket, and "opq"
+ * ("if using modern embeddings from a neural network, use opq") with codes of 32 bytes (the recommended start). vec1 does
+ * not rank again on its own; `rerank × k` are ranked by the full vectors, the documentation's "usually essential", its
+ * example being 100 for 10. `nprobe` is vec1's default share of buckets looked at.
+ */
+export const VEC1 = {
+	trainRows: 20_000,
+	quantizer: "opq",
+	codesize: 32,
+	rerank: 10,
+	nprobe: 0.05,
+	trainThreads: 4,
+};

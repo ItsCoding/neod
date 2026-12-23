@@ -25,4 +25,23 @@ RUN set -eu; \
 WORKDIR /bench
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
+
+# SQLite's own vector extension, vec1 0.8 (public domain), from the source of the SQLite 3.55.0 release. The SHA-256 is of
+# the archive whose SHA3-256 is the one sqlite.org/download.html names (1f452f4ec87773effe57e6cb21a437383b90837d4ad68873de3c
+# ecca3c193f0f). Compiled against the SQLite headers of better-sqlite3, into which it is loaded. On x86-64 twice, with and
+# without AVX2, chosen at run time (the target vec1multi.so of ext/vec1/Makefile); on arm64 NEON needs no switch.
+RUN set -eu; \
+	curl -fsSL -o /tmp/sqlite-src.zip https://sqlite.org/2026/sqlite-src-3550000.zip; \
+	echo "253298b330bb5c78035db3334610b7aad3f03f92f6079a667ab22d58e3c91a8f  /tmp/sqlite-src.zip" | sha256sum -c -; \
+	unzip -q -j /tmp/sqlite-src.zip sqlite-src-3550000/ext/vec1/vec1.c -d /tmp/vec1; \
+	cd /tmp/vec1; \
+	flags="-O3 -DNDEBUG -fPIC -I/bench/node_modules/better-sqlite3/deps/sqlite3"; \
+	if [ "$(dpkg --print-architecture)" = amd64 ]; then \
+		gcc -DVEC1SIMD=SCALAR $flags -c vec1.c -o scalar.o; \
+		gcc -DVEC1SIMD=AVX2 -mavx2 -mfma $flags -c vec1.c -o avx2.o; \
+		gcc -shared scalar.o avx2.o -o /usr/local/lib/vec1.so -lm -lpthread; \
+	else \
+		gcc $flags -shared vec1.c -o /usr/local/lib/vec1.so -lm -lpthread; \
+	fi; \
+	rm -rf /tmp/vec1 /tmp/sqlite-src.zip
 COPY . .
