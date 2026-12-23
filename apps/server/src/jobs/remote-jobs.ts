@@ -135,7 +135,12 @@ export class RemoteJobs {
 			if (!row?.remote || !row.box || isFinal(row.state as never)) return;
 			const box = this.o.boxes.find(row.box);
 			if (!box) {
-				this.end(row, "interrupted", `${row.box} was removed`, null);
+				this.end(
+					row,
+					"interrupted",
+					"The computer it ran on was removed",
+					null,
+				);
 				return;
 			}
 			// `job.*` are answered by a box on another release too, so a box that is being updated is still followed

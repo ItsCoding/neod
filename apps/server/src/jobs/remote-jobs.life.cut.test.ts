@@ -1,4 +1,10 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { BoxAnswerLost } from "@neo/host";
 import { afterEach, describe, expect, test } from "vitest";
@@ -320,6 +326,32 @@ describe("the delete of a stack of a box", () => {
 		await nothingLeft();
 		expect(await volumes()).not.toContain("web_data");
 		expect(await volumes()).toContain("other_data");
+	});
+
+	test("of an app whose computer was removed forgets it here and says so", async () => {
+		await start();
+		id = row().id;
+		t.boxes.find = () => null;
+		t.boxes.gone = () => true;
+		await expect(act("stop")).rejects.toMatchObject({
+			message: "That computer is not one of your computers any more.",
+		});
+		// a folder of this server with the app's name is not this app's: it stays
+		const here = join(t.h.dirs.projects, "web");
+		mkdirSync(here, { recursive: true });
+		const started = await remove();
+		const end = await ended(started.jobId);
+		expect(end).toMatchObject({
+			state: "succeeded",
+			message:
+				"The computer it ran on was removed: only what neod kept of the app is deleted here",
+		});
+		await waitFor(gone, "the rows gone");
+		expect(t.h.secrets.has(`stack/${id}/env/TOKEN`)).toBe(false);
+		expect(existsSync(here)).toBe(true);
+		// nothing was asked of that computer
+		expect(await states()).toEqual(["running"]);
+		expect(existsSync(stateDir())).toBe(true);
 	});
 
 	test("is refused while the box is away", async () => {

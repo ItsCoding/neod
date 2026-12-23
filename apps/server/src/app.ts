@@ -826,6 +826,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					}
 				: null;
 		},
+		// with the boxes feature off nothing is known of them, and no box counts as removed
+		gone: (id) => boxViews?.().every((v) => v.id !== id) ?? false,
 		docker: deps.host.dockers,
 	};
 	const stacks =

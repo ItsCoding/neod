@@ -78,6 +78,7 @@ import {
 	boxOf,
 	isElsewhere,
 	onlineBox,
+	REMOVED_BOX,
 	type StackBoxes,
 } from "./boxes.js";
 import {
@@ -419,7 +420,7 @@ export class StackService {
 	}
 
 	boxName(row: StackRow): string {
-		return this.opts.boxes?.find(boxOf(row))?.name ?? boxOf(row);
+		return this.opts.boxes?.find(boxOf(row))?.name ?? REMOVED_BOX;
 	}
 
 	/** The LAN address of the box of a stack; null for one of this server. */
@@ -1325,7 +1326,7 @@ export class StackService {
 			input.source ?? { kind: "inline" };
 		const boxId = row ? boxOf(row) : (input.box ?? "local");
 		const far = boxId !== "local";
-		const boxLabel = this.opts.boxes?.find(boxId)?.name ?? boxId;
+		const boxLabel = this.opts.boxes?.find(boxId)?.name ?? REMOVED_BOX;
 		const nasMounts = (await this.opts.storage?.list().catch(() => [])) ?? [];
 		const base = this.opts.tmpDir ?? join(tmpdir(), "neo-stacks-validate");
 		mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -1746,9 +1747,13 @@ export class StackService {
 			async () => {
 				const row = this.require(input.name);
 				// an app on another box is removed there: its box has to be at hand
-				const box = isElsewhere(row)
-					? onlineBox(this.opts.boxes, boxOf(row))
-					: null;
+				// a removed one can be asked nothing: the delete only forgets what is kept here
+				const gone =
+					isElsewhere(row) && this.opts.boxes?.gone(boxOf(row)) === true;
+				const box =
+					isElsewhere(row) && !gone
+						? onlineBox(this.opts.boxes, boxOf(row))
+						: null;
 				if (input.confirm !== row.name)
 					throw new NeoError("INVALID", "Type the stack's name to confirm");
 				const active = this.busyByName().get(row.name);
@@ -1760,6 +1765,7 @@ export class StackService {
 				const l = this.layoutOf(row);
 				const job = await this.opts.jobs.start("stack.delete", {
 					...(box ? { box: { id: box.id, name: box.name } } : {}),
+					...(gone ? { forgetOnly: true } : {}),
 					stack: row.name,
 					stackId: row.id,
 					sourceKind: row.source.kind,

@@ -310,6 +310,8 @@ export async function assertStackBox(
 	if (box === undefined && known?.every((b) => b.id === "local")) return;
 	const on = (await ctx.caller.stacks.get({ name })).box ?? "local";
 	if (on === (box ?? "local")) return;
+	// a box that was removed has no name to give: the server itself says what is left to do with its app
+	if (box === undefined && known && !known.some((b) => b.id === on)) return;
 	const label = await boxLabels(ctx);
 	throw new ToolFailure(
 		box === undefined

@@ -29,6 +29,8 @@ export const StackDeleteParams = z.object({
 	removeProjectDir: z.boolean(),
 	/** The stack is on another box: this job only hands the removal over to a unit there. */
 	box: z.object({ id: BoxId, name: z.string().max(100) }).optional(),
+	/** The stack's box was removed: nothing is done anywhere; the server drops its rows when the job has succeeded. */
+	forgetOnly: z.boolean().optional(),
 });
 export type StackDeleteParams = z.infer<typeof StackDeleteParams>;
 
@@ -45,18 +47,29 @@ export function createStackDeleteJob(getDeps: () => StackJobDeps) {
 		kind: "stack.delete",
 		params: StackDeleteParams,
 		steps: (p) =>
-			p.box
-				? REMOVE_STEPS
-				: p.removeProjectDir
-					? ["Take the stack down", "Remove the project folder"]
-					: ["Take the stack down"],
+			p.forgetOnly
+				? ["Forget the app"]
+				: p.box
+					? REMOVE_STEPS
+					: p.removeProjectDir
+						? ["Take the stack down", "Remove the project folder"]
+						: ["Take the stack down"],
 		target: (p) => p.stack,
 		boxes: (p) => (p.box ? [p.box.id] : []),
 		// Removing the folder needs write access to the folder it is in.
 		readWritePaths: (p) =>
-			p.removeProjectDir && !p.box ? [p.projectsRoot] : [],
+			p.removeProjectDir && !p.box && !p.forgetOnly ? [p.projectsRoot] : [],
 		async run(ctx) {
 			const p = ctx.params;
+			if (p.forgetOnly) {
+				const said =
+					"The computer it ran on was removed: only what neod kept of the app is deleted here";
+				ctx.step(0, "running");
+				ctx.log(`${said}. Its containers, folder and volumes stay there.`);
+				ctx.progress(100, said);
+				ctx.step(0, "done");
+				return { stack: p.stack };
+			}
 			if (p.box) {
 				const deps = getDeps();
 				const row = new StackStore(deps.db).byId(p.stackId);

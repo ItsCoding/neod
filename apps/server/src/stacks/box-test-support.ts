@@ -74,6 +74,7 @@ export async function serveBox(o: LinkOptions): Promise<TwoServers> {
 						since,
 					}
 				: null,
+		gone: (id) => id !== BOX,
 		get docker() {
 			return dockers as StackHarness["host"]["dockers"];
 		},
