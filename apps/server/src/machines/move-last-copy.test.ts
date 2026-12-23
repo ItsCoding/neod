@@ -607,7 +607,7 @@ describe("files of the first box that are not the ones that were moved", () => {
 			m.srcHelper.state.set(m.uuid, left as never);
 			const view = await goBackJob();
 			expect(view?.state).toBe("failed");
-			expect(view?.message).toMatch(/cannot go back.*that was moved/);
+			expect(view?.message).toMatch(/cannot go back.*that (was|were) moved/);
 			expect(view?.message).toMatch(said);
 			expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
 			expect(m.dstHelper.state.get(m.uuid)).toEqual(TWO);

@@ -543,7 +543,7 @@ export async function onlyOnTarget(
 	return {
 		kinds: only,
 		says: read
-			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that was moved (${clip(said)})` : ""}`
+			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that ${only.includes("nvram") ? "were" : "was"} moved (${clip(said)})` : ""}`
 			: `cannot read the ${whatOf(only)} of ${row.name}`,
 		waiting: only.some((kind) => staged[kind]),
 	};
