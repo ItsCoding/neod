@@ -3,6 +3,7 @@ import { AppIcon } from "./AppIcon";
 import { focusWindow } from "./arrow-focus";
 import { useController, useWindowTitles } from "./context";
 import { windowsOn } from "./desk-model";
+import { isTyping } from "./keyboard";
 import { coverage, layoutOf, placeOf, placeRect } from "./layouts";
 import type { AppDef } from "./registry";
 import { findApp } from "./registry";
@@ -20,6 +21,14 @@ const signature = (state: DesktopState) =>
 		state.area,
 		Object.values(state.windows).map((w) => [w.id, w.title, w.state, w.tile]),
 	]);
+
+/** A key that types: a character (AltGr counts, Ctrl and Cmd chords do not), Enter, Backspace, a composed one. */
+const types = (event: KeyboardEvent) =>
+	event.isComposing ||
+	["Enter", "Backspace", "Dead", "Process"].includes(event.key) ||
+	(event.key.length === 1 &&
+		!event.metaKey &&
+		(!event.ctrlKey || event.altKey));
 
 export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 	const controller = useController();
@@ -69,8 +78,15 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 			if (!target?.closest(".wm-assist, .wm-picker"))
 				controller.assist.set(null);
 		};
-		const onEscape = (event: KeyboardEvent) => {
-			if (event.key !== "Escape") return;
+		const onKey = (event: KeyboardEvent) => {
+			// A key of the desktop itself was taken before it came here.
+			if (event.defaultPrevented) return;
+			if (event.key !== "Escape") {
+				// Whoever goes on typing where they were is done with the offer; the key goes there.
+				if (types(event) && isTyping(event.composedPath()[0] ?? null))
+					controller.assist.set(null);
+				return;
+			}
 			event.preventDefault();
 			event.stopPropagation();
 			const inside = document.activeElement?.closest(".wm-assist");
@@ -79,10 +95,10 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 			if (inside && focused) focusWindow(focused);
 		};
 		document.addEventListener("pointerdown", outside, true);
-		document.addEventListener("keydown", onEscape, true);
+		document.addEventListener("keydown", onKey, true);
 		return () => {
 			document.removeEventListener("pointerdown", outside, true);
-			document.removeEventListener("keydown", onEscape, true);
+			document.removeEventListener("keydown", onKey, true);
 		};
 	}, [open, controller, store]);
 
@@ -124,6 +140,10 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 						style={style}
 						role="dialog"
 						aria-label={`Choose a window for: ${name}`}
+						// An offer that left the keyboard where it was: a press on it does not take it from there either.
+						onMouseDown={(event) => {
+							if (!assist.keyboard) event.preventDefault();
+						}}
 					>
 						<h4>{name}: which window?</h4>
 						<div className="wm-assist-list">

@@ -33,6 +33,7 @@ import { deskOffset } from "./desk-model";
 import { toggleFrameFullscreen } from "./fullscreen";
 import { GreenButton } from "./GreenButton";
 import { type Edge, growRect } from "./geometry";
+import { isTyping } from "./keyboard";
 import { KEY_STEP, KEY_STEP_BIG } from "./limits";
 import { startMove, startResize } from "./pointer";
 import { chordLabel } from "./shortcut-labels";
@@ -92,6 +93,8 @@ export function WindowFrame({
 	const focusBodyAfterMenu = useRef(false);
 	/** "Layouts…" of the window menu: the picker opens once the menu is closed, so the menu cannot take the focus back. */
 	const layoutsAfterMenu = useRef(false);
+	/** Alt+Space while typing: where the keyboard goes back to when the menu closes. */
+	const menuFrom = useRef<HTMLElement | null>(null);
 	const layerRef = useRef<HTMLElement | null>(null);
 	const guardMessage = useRef<string | null>(null);
 	const [closeAsk, setCloseAsk] = useState<{
@@ -318,6 +321,8 @@ export function WindowFrame({
 		// Alt+Space opens the window menu where the browser allows it.
 		if (event.altKey && event.code === "Space") {
 			event.preventDefault();
+			const target = event.target as HTMLElement;
+			menuFrom.current = isTyping(target) ? target : null;
 			setMenuOpen(true);
 		}
 	};
@@ -478,6 +483,13 @@ export function WindowFrame({
 									align="end"
 									label="Window menu"
 									onCloseAutoFocus={(event) => {
+										const from = menuFrom.current;
+										menuFrom.current = null;
+										// (Move and Resize take the keyboard into the window instead.)
+										if (from?.isConnected && !focusBodyAfterMenu.current) {
+											event.preventDefault();
+											from.focus({ preventScroll: true });
+										}
 										if (layoutsAfterMenu.current) {
 											layoutsAfterMenu.current = false;
 											event.preventDefault();

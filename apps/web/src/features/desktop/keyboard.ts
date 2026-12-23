@@ -211,6 +211,13 @@ export function keepsArrows(target: EventTarget | null): boolean {
 	);
 }
 
+/** The element that has the keyboard, also inside a shadow tree. */
+export function focusedElement(): Element | null {
+	let el = document.activeElement;
+	while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+	return el;
+}
+
 export function isTyping(target: EventTarget | null): boolean {
 	const el = target as HTMLElement | null;
 	if (!el?.tagName) return false;

@@ -314,3 +314,98 @@ describe("the shared border", () => {
 		expect(win("counter").bounds).toMatchObject({ x: 400, w: 800 });
 	});
 });
+
+describe("the offer while someone is typing", () => {
+	/** Puts a terminal's input or a text field into the window in front and gives it the keyboard. */
+	function type(frame: HTMLElement, kind: "terminal" | "text field") {
+		const field = document.createElement(
+			kind === "terminal" ? "textarea" : "input",
+		);
+		if (kind === "terminal") field.className = "xterm-helper-textarea";
+		frame.querySelector(".wm-body")?.append(field);
+		act(() => field.focus());
+		return field;
+	}
+	const place = (field: Element) =>
+		fireEvent.keyDown(field, {
+			code: "ArrowLeft",
+			key: "ArrowLeft",
+			altKey: true,
+			shiftKey: true,
+		});
+
+	for (const kind of ["terminal", "text field"] as const) {
+		it(`leaves the keyboard in a ${kind}: Enter picks nothing and typing closes it`, () => {
+			const { frame, win } = setup();
+			const field = type(frame("Long list"), kind);
+			place(field);
+			expect(win("list").state).toBe("tiled");
+			expect(offer()).not.toBeNull();
+			expect(document.activeElement).toBe(field);
+			// A modifier and a chord are not typing.
+			fireEvent.keyDown(field, { key: "Shift" });
+			fireEvent.keyDown(field, { key: "c", ctrlKey: true });
+			expect(offer()).not.toBeNull();
+			// The key goes where it was typed (nothing takes it).
+			expect(fireEvent.keyDown(field, { key: "a", code: "KeyA" })).toBe(true);
+			expect(offer()).toBeNull();
+			place(field);
+			place(field);
+			expect(fireEvent.keyDown(field, { key: "Enter" })).toBe(true);
+			expect(win("counter").state).toBe("normal");
+			expect(offer()).toBeNull();
+		});
+
+		it(`is still picked by a click and closed by Escape, from a ${kind}`, () => {
+			const { frame, win } = setup();
+			const field = type(frame("Long list"), kind);
+			place(field);
+			fireEvent.keyDown(field, { key: "Escape" });
+			expect(offer()).toBeNull();
+			place(field);
+			place(field);
+			const card = within(offer() as HTMLElement).getByRole("button", {
+				name: /Counter/,
+			});
+			// The press does not take the keyboard from where it is.
+			expect(fireEvent.mouseDown(card)).toBe(false);
+			fireEvent.click(card);
+			expect(win("counter").state).toBe("tiled");
+			// The picked window comes forward, and the keyboard with it.
+			expect(frame("Counter").contains(document.activeElement)).toBe(true);
+		});
+	}
+
+	it("gives a text field the keyboard back after a layout chosen by keys", () => {
+		const { frame, win } = setup();
+		const field = type(frame("Long list"), "text field");
+		fireEvent.keyDown(field, {
+			code: "KeyS",
+			key: "S",
+			altKey: true,
+			shiftKey: true,
+		});
+		const layouts = picker() as HTMLElement;
+		const [left] = within(layouts).getAllByRole("button", {
+			name: "Left half",
+		});
+		act(() => left?.focus());
+		fireEvent.click(left as HTMLElement);
+		expect(win("list").state).toBe("tiled");
+		expect(offer()).not.toBeNull();
+		expect(document.activeElement).toBe(field);
+	});
+
+	it("gives it back after the window menu opened with Alt and Space", async () => {
+		const { frame, win } = setup();
+		const field = type(frame("Long list"), "text field");
+		fireEvent.keyDown(field, { code: "Space", key: " ", altKey: true });
+		fireEvent.click(
+			await screen.findByRole("menuitem", { name: /^Left half/ }),
+		);
+		await act(async () => {});
+		expect(win("list").state).toBe("tiled");
+		expect(offer()).not.toBeNull();
+		await vi.waitFor(() => expect(document.activeElement).toBe(field));
+	});
+});

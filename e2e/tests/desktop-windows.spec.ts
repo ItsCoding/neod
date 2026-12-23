@@ -375,3 +375,30 @@ test("a hiding Dock that shows itself during a drag leaves the bottom edge to sn
 		.poll(async () => (await box(settings)).x)
 		.toBeCloseTo(1720 / 3, -1);
 });
+
+test("a terminal keeps the keyboard when a chord offers the other windows: typing goes on and closes the offer", async ({
+	page,
+	server,
+}) => {
+	const { settings } = await openTwo(page, server);
+	await dockIcon(page, "Terminal").click();
+	const terminal = appWin(page, "terminal");
+	await terminal
+		.getByRole("link", { name: /New session/ })
+		.first()
+		.click();
+	await page.getByLabel("Session name").fill("work");
+	await page.getByRole("button", { name: "Create session" }).click();
+	await expect(terminal.locator(".trm-status")).toContainText("Controller");
+	await page.keyboard.press("Alt+Shift+ArrowLeft");
+	await expect(terminal).toHaveAttribute("data-state", "tiled");
+	const offer = page.getByRole("dialog", { name: /^Choose a window/ });
+	await expect(offer).toBeVisible();
+	await page.keyboard.type("echo on");
+	await expect(offer).toHaveCount(0);
+	await page.keyboard.press("Enter");
+	await expect(
+		terminal.locator(".xterm-rows > div").filter({ hasText: /^on\s*$/ }),
+	).toHaveCount(1);
+	await expect(settings).toHaveAttribute("data-state", "normal");
+});

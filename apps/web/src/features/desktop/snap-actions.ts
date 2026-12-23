@@ -1,4 +1,5 @@
 import { windowsOn } from "./desk-model";
+import { focusedElement, isTyping } from "./keyboard";
 import { type LayoutId, layoutOf, placeOf } from "./layouts";
 import type { DesktopController } from "./store";
 import type { DesktopState, WinId } from "./types";
@@ -29,7 +30,8 @@ function offer(
 	controller.assist.set({
 		layout,
 		placed: [id],
-		keyboard,
+		// Someone typing in a terminal, an editor or a field goes on there: the offer does not take the keyboard from it.
+		keyboard: keyboard && !isTyping(focusedElement()),
 		windows: windowSet(controller.store.getState()),
 	});
 }
@@ -77,5 +79,5 @@ export function openPicker(
 ) {
 	controller.assist.set(null);
 	// The window is not raised here: pointing at the button of a window behind must not reorder anything.
-	controller.picker.set({ id, focus, hover });
+	controller.picker.set({ id, focus, hover, from: focusedElement() });
 }

@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 import { arrowFocus } from "./arrow-focus";
 import { useController, useWindowTitles } from "./context";
+import { isTyping } from "./keyboard";
 import { type Layout, offeredLayouts } from "./layouts";
 import { placeWindow } from "./snap-actions";
 import { useStoreSelector } from "./store";
@@ -169,13 +170,16 @@ export function LayoutPicker({
 					<LayoutTile
 						key={layout.id}
 						layout={layout}
-						onPick={(index) =>
-							placeWindow(controller, id, layout.id, index, {
-								// Chosen by keys (the click came from Enter): the offer takes the focus.
-								keyboard:
-									document.activeElement?.matches(":focus-visible") === true,
-							})
-						}
+						onPick={(index) => {
+							// Chosen by keys (the click came from Enter): the offer takes the focus.
+							const keyboard =
+								document.activeElement?.matches(":focus-visible") === true;
+							// Opened while typing: the keyboard goes back there first, and the offer leaves it there.
+							const from = controller.picker.get()?.from as HTMLElement | null;
+							if (from?.isConnected && isTyping(from))
+								from.focus({ preventScroll: true });
+							placeWindow(controller, id, layout.id, index, { keyboard });
+						}}
 					/>
 				))}
 			</div>

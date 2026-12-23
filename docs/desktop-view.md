@@ -15,6 +15,9 @@ arranging windows (snapping and several desktops) and the parts that need the ga
   edges work too: left and right give a half, a corner a quarter, the top maximizes, the bottom gives a third on a
   wide screen.
 - **The free places** are then offered to the other windows of this desktop. Escape or a click elsewhere leaves them empty.
+  Placed by keys, the offer has the keyboard (arrows and Enter pick). When you were typing in a terminal, an editor or a
+  text field, the keyboard stays there: Enter never picks a window, a click still does, and the first character you type
+  closes the offer.
 - **The shared border** between snapped windows can be dragged (or focused and moved with the arrow keys); both sides
   follow.
 - Thirds and columns are offered only where the narrowest one has at least 480 px. A snapped window keeps its share of the

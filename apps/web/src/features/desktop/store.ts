@@ -88,7 +88,13 @@ export type DragUi = {
 };
 
 /** The layout picker of one window; `focus` moves the keyboard into it (opened by key or menu, not by pointing). */
-export type PickerUi = { id: WinId; focus: boolean; hover: boolean };
+export type PickerUi = {
+	id: WinId;
+	focus: boolean;
+	hover: boolean;
+	/** What had the keyboard when it opened: someone who was typing there gets it back with the choice. */
+	from: Element | null;
+};
 
 /** "Which window goes here?": the layout just used, and the windows that have their place. */
 export type Assist = {
