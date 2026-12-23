@@ -1606,6 +1606,22 @@ describe("errors", () => {
 	});
 });
 
+describe("the Docker tools with one box", () => {
+	test("volume_delete does not read the list first", async () => {
+		await h.host.docker.createVolume({
+			name: "home_assistant_config",
+			driver: "local",
+			options: {},
+			labels: { "com.docker.compose.project": "home_assistant" },
+		});
+		const list = vi.spyOn(docker.volumes, "list");
+		expect(await run("volume_delete", { name: "home_assistant_config" })).toBe(
+			"Deleted the volume home_assistant_config.",
+		);
+		expect(list).not.toHaveBeenCalled();
+	});
+});
+
 describe("the Docker tools with a second box", () => {
 	const BOX = "box-00000b02";
 	let far: MockDocker;
@@ -1698,6 +1714,20 @@ describe("the Docker tools with a second box", () => {
 				box: "box-9",
 			}),
 		).rejects.toThrow(/no box named box-9/);
+	});
+
+	test("a project name no stack can have on either box breaks no list", async () => {
+		for (const d of [h.host.docker, far])
+			await d.createVolume({
+				name: `ha_${d === far ? "far" : "near"}`,
+				driver: "local",
+				options: {},
+				labels: { "com.docker.compose.project": "home_assistant" },
+			});
+		expect(await call("volumes_list", {})).toContain("home_assistant");
+		await call("networks_list", {});
+		await call("volume_delete", { name: "ha_near", box: "this server" });
+		await call("volume_delete", { name: "ha_far", box: "box-2" });
 	});
 
 	test("pull, prune and delete take the box; without one a thing only the box has is not touched", async () => {

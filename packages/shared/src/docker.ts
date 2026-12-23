@@ -35,7 +35,8 @@ export type ContainerState = z.infer<typeof ContainerState>;
 export const Container = z.object({
 	id: z.string(),
 	name: z.string(),
-	stack: StackName.nullable(),
+	/** A compose project name, which need not be one a stack of this panel could have. */
+	stack: z.string().nullable(),
 	project: z.string().nullable(),
 	service: z.string().nullable(),
 	image: z.string(),
@@ -102,7 +103,7 @@ export const ImageInfo = z.object({
 	digest: z.string().nullable(),
 	sizeBytes: Bytes,
 	createdAt: EpochMs.nullable(),
-	usedBy: z.array(StackName),
+	usedBy: z.array(z.string()),
 	containers: Count,
 	update: z
 		.object({
@@ -123,7 +124,7 @@ export const DockerVolume = z.object({
 	name: z.string(),
 	driver: z.string(),
 	nfs: z.object({ mount: z.string(), subdir: z.string() }).nullable(),
-	stack: StackName.nullable(),
+	stack: z.string().nullable(),
 	mountpoint: z.string(),
 	sizeBytes: Bytes.nullable(),
 	createdAt: EpochMs.nullable(),
@@ -146,7 +147,7 @@ export const DockerNetwork = z.object({
 	subnet: z.string().nullable(),
 	gateway: z.string().nullable(),
 	internal: z.boolean(),
-	stack: StackName.nullable(),
+	stack: z.string().nullable(),
 	containers: Count,
 	system: z.boolean(),
 	neoManaged: z.boolean(),

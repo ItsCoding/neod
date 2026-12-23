@@ -78,16 +78,69 @@ const container = (over: object = {}) => ({
 describe("answers of a box", () => {
 	test.each([
 		["a list of 2001 entries", Array.from({ length: 2001 }, () => container())],
-		["a container that says which box it is on", [container({ box: "local" })]],
-		["a container that names a stack of its own", [container({ stack: "x" })]],
-		["an id that is not one", [container({ id: "jellyfin" })]],
 		["not a list", { containers: [] }],
-		["a name of 300 characters", [container({ name: "a".repeat(300) })]],
 	])("%s is refused", async (_what, answer) => {
 		const b = await liar({ "docker.containers": async () => answer });
 		const error = await failure(b.remoteDocker.containers({ all: true }));
 		expect(error.code).toBe("INTERNAL");
 		expect(error.message).not.toContain("jellyfin");
+	});
+
+	test.each([
+		["an id that is not one", { id: "jellyfin" }],
+		["a name of 300 characters", { name: "a".repeat(300) }],
+		["a state nobody knows", { state: "levitating" }],
+	])("a row with %s is left out, the others stay", async (_what, over) => {
+		const b = await liar({
+			"docker.containers": async () => [
+				container(),
+				container({ id: "c".repeat(64), ...over }),
+			],
+		});
+		const list = await b.remoteDocker.containers({ all: true });
+		expect(list.map((c) => c.id)).toEqual(["a".repeat(64)]);
+	});
+
+	test("a row is shown as far as it is valid, and what only this server says is not taken from it", async () => {
+		const b = await liar({
+			"docker.containers": async () => [
+				container({ box: "local", stack: "x", exitCode: 1.5 }),
+			],
+		});
+		const [row] = await b.remoteDocker.containers({ all: true });
+		expect(row).toMatchObject({ name: "web", exitCode: null, stack: null });
+		expect(row).not.toHaveProperty("box");
+	});
+
+	test("numbers that are not whole never reach the panel", async () => {
+		const stats = {
+			id: "a".repeat(64),
+			cpuPercent: 1.5,
+			memoryBytes: 1.5,
+			memoryLimitBytes: 2,
+			at: 1,
+		};
+		const b = await liar({
+			"docker.stats": async () => [stats, { ...stats, memoryBytes: 2 }],
+			"docker.volume.sizes": async () => ({ a: 2.5, b: 3 }),
+		});
+		expect(await b.remoteDocker.stats()).toEqual([
+			{ ...stats, memoryBytes: 2 },
+		]);
+		expect(await b.remoteDocker.volumeSizes()).toEqual({ b: 3 });
+	});
+
+	test("an odd row of the box's own Docker does not break the box's list either", async () => {
+		const docker = createMockDocker();
+		const [first] = await docker.containers({ all: true });
+		docker.containers = async () => [
+			first as never,
+			{ ...first, id: "d".repeat(64), restartCount: 1.5 } as never,
+		];
+		const b = await box({ docker });
+		expect(
+			(await b.remoteDocker.containers({ all: true })).map((c) => c.id),
+		).toEqual([first?.id]);
 	});
 
 	test("an answer about another container than the one asked for is refused", async () => {

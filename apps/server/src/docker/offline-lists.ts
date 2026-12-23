@@ -4,6 +4,7 @@ import {
 	ContainerWire,
 	ImageWire,
 	NetworkWire,
+	rowsThatFit,
 	VolumeWire,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
@@ -21,10 +22,7 @@ function read<T>(text: string | null, schema: z.ZodType<T>): T[] | null {
 	try {
 		const parsed: unknown = JSON.parse(text);
 		if (!Array.isArray(parsed)) return null;
-		return parsed.flatMap((item) => {
-			const entry = schema.safeParse(item);
-			return entry.success ? [entry.data] : [];
-		});
+		return rowsThatFit(schema, parsed).rows;
 	} catch {
 		return null;
 	}

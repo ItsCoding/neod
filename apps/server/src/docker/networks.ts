@@ -2,10 +2,12 @@ import type { BoxedDocker, DockerDriver, NetworkRecord } from "@neo/host";
 import {
 	cidrOverlaps,
 	DOCKER_PROXY_NETWORK,
-	type DockerNetwork,
+	DockerNetwork,
 	NeoError,
 	type NetworkCreateInput,
+	type ShownRows,
 	type StackName,
+	shownRows,
 } from "@neo/shared";
 
 /** Networks Docker or neo own: they cannot be removed in the panel. */
@@ -29,6 +31,7 @@ export class NetworkService {
 	constructor(
 		private readonly docker: DockerDriver,
 		private readonly boxes?: BoxedDocker,
+		private readonly shown: ShownRows = shownRows(() => {}),
 	) {}
 
 	/** This server's networks; with `boxes`, those of the other boxes after them (which are only shown). */
@@ -39,7 +42,7 @@ export class NetworkService {
 		]);
 		const byName = (a: DockerNetwork, b: DockerNetwork) =>
 			a.name.localeCompare(b.name);
-		return [
+		return this.shown("networks", DockerNetwork, [
 			...here.map(viewOf).sort(byName),
 			...away
 				.map(
@@ -51,7 +54,7 @@ export class NetworkService {
 					}),
 				)
 				.sort(byName),
-		];
+		]);
 	}
 
 	async create(input: NetworkCreateInput): Promise<void> {

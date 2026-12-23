@@ -155,7 +155,13 @@ export function createBoxes(
 			const link = connectionLink(connection, box.name);
 			const leaveDocker = dockers.attach(
 				id,
-				createRemoteDocker({ connection, box: id, name: box.name, redact }),
+				createRemoteDocker({
+					connection,
+					box: id,
+					name: box.name,
+					redact,
+					log: (message) => d.log.warn({}, message),
+				}),
 				link,
 			);
 			if (!vm) return leaveDocker;

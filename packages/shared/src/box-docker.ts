@@ -13,6 +13,8 @@ import {
 //
 // Both sides check: the agent checks every argument again by itself, and box 1 checks every answer against the schemas here, which
 // bound each list, each text and each record. Which box a thing is on, and which app it belongs to, is never taken from the box.
+// The rows of a list are checked one by one, by box 1 (`fitRow`): the operation's own result schema only bounds how many there
+// are, so that one odd name or number of one container does not take the whole list with it.
 
 export const BOX_DOCKER_LIMITS = {
 	/** Entries of a list. */
@@ -145,12 +147,12 @@ const Bytes = z.number().min(0).finite();
 export const ContainerStatsWire = z.strictObject({
 	id: FullContainerId,
 	cpuPercent: z.number().min(0).finite(),
-	memoryBytes: Bytes,
-	memoryLimitBytes: Bytes,
-	netRxBytes: Bytes.optional(),
-	netTxBytes: Bytes.optional(),
-	blockReadBytes: Bytes.optional(),
-	blockWriteBytes: Bytes.optional(),
+	memoryBytes: count,
+	memoryLimitBytes: count,
+	netRxBytes: count.optional(),
+	netTxBytes: count.optional(),
+	blockReadBytes: count.optional(),
+	blockWriteBytes: count.optional(),
 	at: count,
 });
 
@@ -244,7 +246,8 @@ export const DockerAuthWire = z.strictObject({
 });
 
 const Id = z.strictObject({ id: FullContainerId });
-const list = <T extends z.ZodType>(item: T) => z.array(item).max(L.LIST);
+/** A list of rows; each row is checked by itself where it arrives. */
+const Rows = z.array(z.unknown()).max(L.LIST);
 
 const ACTION_MS = 125_000;
 const SLOW_LIST_MS = 30_000;
@@ -257,37 +260,37 @@ export const DOCKER_OPS = {
 			project: ProjectName.optional(),
 			all: z.boolean().optional(),
 		}),
-		result: list(ContainerWire),
+		result: Rows,
 		timeoutMs: SLOW_LIST_MS,
 	},
-	"docker.container": { args: Id, result: ContainerWire.nullable() },
+	"docker.container": { args: Id, result: z.unknown() },
 	"docker.stats": {
 		args: z.strictObject({
 			ids: z.array(FullContainerId).max(L.STATS_IDS).optional(),
 		}),
-		result: list(ContainerStatsWire),
+		result: Rows,
 		timeoutMs: SLOW_LIST_MS,
 	},
 	"docker.images": {
 		args: NoArgs,
-		result: list(ImageWire),
+		result: Rows,
 		timeoutMs: SLOW_LIST_MS,
 	},
 	"docker.volumes": {
 		args: NoArgs,
-		result: list(VolumeWire),
+		result: Rows,
 		timeoutMs: SLOW_LIST_MS,
 	},
 	"docker.volume.sizes": {
 		args: NoArgs,
 		result: z
-			.record(Text(255), count)
+			.record(z.string(), z.unknown())
 			.refine((sizes) => Object.keys(sizes).length <= L.LIST),
 		timeoutMs: SIZE_MS,
 	},
 	"docker.networks": {
 		args: NoArgs,
-		result: list(NetworkWire),
+		result: Rows,
 		timeoutMs: SLOW_LIST_MS,
 	},
 	"docker.disk": { args: NoArgs, result: DockerDiskWire, timeoutMs: SIZE_MS },
@@ -309,7 +312,7 @@ export const DOCKER_OPS = {
 		args: z.strictObject({ all: z.boolean().optional() }),
 		result: z.strictObject({
 			reclaimedBytes: Bytes,
-			removed: list(Text(80)),
+			removed: z.array(Text(80)).max(L.LIST),
 		}),
 		timeoutMs: 305_000,
 	},

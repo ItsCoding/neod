@@ -246,6 +246,11 @@ async function namedBox(
 		: ((await boxIdOf(ctx, name)) ?? "local");
 }
 
+/** Whether this panel has another box at all: without one nothing has to be looked up first. */
+async function otherBoxes(ctx: ToolCtx): Promise<boolean> {
+	return [...(await boxNames(ctx)).keys()].some((id) => id !== "local");
+}
+
 /** `, on <box>` for a row of something that is not on this server. */
 function onBox(
 	entry: { box?: string; offline?: boolean; seenAt?: number | null },
@@ -1430,7 +1435,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				respond(undefined, async () => {
 					const box = await namedBox(ctx, input.box);
 					// without a box, a name that another box has too (or only) is not taken for this server's
-					if (box === undefined) {
+					if (box === undefined && (await otherBoxes(ctx))) {
 						const all = await ctx.caller.docker.volumes.list({ boxes: true });
 						const on = all
 							.filter((v) => v.name === input.name)

@@ -1,5 +1,5 @@
 import type { BoxedDocker, DockerDriver, VolumeSpec } from "@neo/host";
-import type { DockerInfoView } from "@neo/shared";
+import { type DockerInfoView, shownRows } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { Tickets } from "../files/tickets.js";
 import type { JobService } from "../jobs/service.js";
@@ -80,6 +80,14 @@ export class DockerServices {
 			...(o.logs ?? {}),
 			...(o.onError ? { onError: o.onError } : {}),
 		});
+		// one odd row of a Docker list is left out of it, not the list: said in neod's log
+		const shown = shownRows((what, leftOut) =>
+			o.onError?.(
+				new Error(
+					`${what}: ${leftOut} ${leftOut === 1 ? "entry could not be read and is" : "entries could not be read and are"} left out`,
+				),
+			),
+		);
 		this.registries = new Registries(o.db, o.secrets, o.clock, o.net);
 		this.updates = new ImageUpdates({
 			db: o.db,
@@ -92,6 +100,7 @@ export class DockerServices {
 			onError: o.onError,
 		});
 		this.images = new ImageService({
+			shown,
 			docker: o.docker,
 			boxes: o.boxes,
 			jobs: o.jobs,
@@ -102,6 +111,7 @@ export class DockerServices {
 			...(o.keepImages ? { keepImages: o.keepImages } : {}),
 		});
 		this.volumes = new VolumeService({
+			shown,
 			docker: o.docker,
 			boxes: o.boxes,
 			clock: o.clock,
@@ -112,8 +122,9 @@ export class DockerServices {
 			docker: o.docker,
 			image: o.volumeImage ?? (() => undefined),
 		});
-		this.networks = new NetworkService(o.docker, o.boxes);
+		this.networks = new NetworkService(o.docker, o.boxes, shown);
 		this.containers = new ContainerService({
+			shown,
 			docker: o.docker,
 			boxes: o.boxes,
 			clock: o.clock,

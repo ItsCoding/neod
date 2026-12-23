@@ -5,11 +5,14 @@ import { join } from "node:path";
 import {
 	createHost,
 	createMockDocker,
+	type DockerDriver,
 	type HostDrivers,
+	type ImageRecord,
 	type MockDocker,
 } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { DockerNetwork, DockerVolume, ImageInfo, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { z } from "zod";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { imageUpdate, registry } from "../db/schema.js";
@@ -869,5 +872,91 @@ describe("with a second box", () => {
 			"uptime_default",
 		);
 		expect((await services.networks.list()).some((n) => n.box)).toBe(false);
+	});
+});
+
+/** What `docker compose up` in a folder `home_assistant` leaves behind: a project name no stack of the panel can have. */
+async function plainCompose(docker: DockerDriver): Promise<void> {
+	await docker.createVolume({
+		name: "home_assistant_config",
+		driver: "local",
+		options: {},
+		labels: { "com.docker.compose.project": "home_assistant" },
+	});
+	await docker.createNetwork({
+		name: "home_assistant_default",
+		internal: false,
+		labels: { "com.docker.compose.project": "home_assistant" },
+	});
+}
+
+describe("one odd project name never breaks a list", () => {
+	const BOX = "box-00000b02";
+	afterEach(() => host.dockers.detach(BOX));
+
+	test("on this server, and with one box every answer is the same whether other boxes are asked for or not", async () => {
+		await plainCompose(host.docker);
+		const volumes = await services.volumes.list();
+		expect(
+			volumes.find((v) => v.name === "home_assistant_config"),
+		).toMatchObject({ stack: "home_assistant", inUse: false });
+		expect(z.array(DockerVolume).parse(volumes)).toEqual(volumes);
+		const networks = await services.networks.list();
+		expect(z.array(DockerNetwork).parse(networks)).toEqual(networks);
+		expect(
+			networks.find((n) => n.name === "home_assistant_default")?.stack,
+		).toBe("home_assistant");
+
+		expect(await services.volumes.list({ boxes: true })).toEqual(volumes);
+		expect(await services.networks.list({ boxes: true })).toEqual(networks);
+		expect(await services.images.list({ boxes: true })).toEqual(
+			await services.images.list(),
+		);
+		for (const row of [...volumes, ...networks])
+			for (const key of ["box", "offline", "seenAt"])
+				expect(row).not.toHaveProperty(key);
+	});
+
+	test("on the other box", async () => {
+		const far = createMockDocker({ seed: "box-2" });
+		await plainCompose(far);
+		host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		const volumes = await services.volumes.list({ boxes: true });
+		const networks = await services.networks.list({ boxes: true });
+		expect(z.array(DockerVolume).parse(volumes)).toEqual(volumes);
+		expect(z.array(DockerNetwork).parse(networks)).toEqual(networks);
+		expect(volumes.find((v) => v.name === "home_assistant_config")?.box).toBe(
+			BOX,
+		);
+		expect(volumes.some((v) => v.box === undefined)).toBe(true);
+	});
+
+	test("an odd number or row of this server's Docker is shown as far as it is valid, or left out and said", async () => {
+		const said: string[] = [];
+		const real = await host.docker.images();
+		host.docker.images = async () => [
+			{ ...(real[0] as ImageRecord), sizeBytes: 1.5 },
+			{ ...(real[1] as ImageRecord), createdAt: 1.5 },
+			...real.slice(2),
+		];
+		const odd = new DockerServices({
+			db,
+			docker: host.docker,
+			jobs,
+			secrets,
+			clock: () => now,
+			proxySubnet: "172.30.0.0/16",
+			redeploy: async () => {},
+			onError: (error) => said.push((error as Error).message),
+		});
+		const list = await odd.images.list();
+		expect(z.array(ImageInfo).parse(list)).toEqual(list);
+		expect(list.some((i) => i.id === real[0]?.id)).toBe(false);
+		expect(list.find((i) => i.id === real[1]?.id)?.createdAt).toBeNull();
+		await odd.images.list();
+		expect(said).toEqual(["images: 1 entry could not be read and is left out"]);
 	});
 });

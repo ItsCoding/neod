@@ -58,6 +58,7 @@ export * from "./passkeys.js";
 export * from "./processes.js";
 export * from "./project.js";
 export * from "./publishing.js";
+export * from "./rows.js";
 export * from "./settings.js";
 export * from "./signin.js";
 export * from "./sleep.js";

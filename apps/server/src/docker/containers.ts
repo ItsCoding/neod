@@ -1,5 +1,5 @@
 import type { BoxedDocker, ContainerStats, DockerDriver } from "@neo/host";
-import type { BoxId, Container } from "@neo/shared";
+import { type BoxId, Container, type ShownRows, shownRows } from "@neo/shared";
 import { driverOf } from "./box-of.js";
 
 const SAMPLE_MS = 10_000;
@@ -22,6 +22,7 @@ export class ContainerService {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private lastLook = 0;
 	private sampling: Promise<void> | null = null;
+	private readonly shown: ShownRows;
 	/** The last sample of each box, by container id, and when it was asked (a box never writes into `history`). */
 	private readonly away = new Map<
 		BoxId,
@@ -32,11 +33,14 @@ export class ContainerService {
 		private readonly o: {
 			docker: DockerDriver;
 			boxes?: BoxedDocker;
+			shown?: ShownRows;
 			clock: () => number;
 			sampleMs?: number;
 			onError?: (error: unknown) => void;
 		},
-	) {}
+	) {
+		this.shown = o.shown ?? shownRows(() => {});
+	}
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
@@ -154,7 +158,7 @@ export class ContainerService {
 				memoryBytes: last?.memoryBytes ?? null,
 			};
 		});
-		return [...here, ...away];
+		return this.shown("containers", Container, [...here, ...away]);
 	}
 
 	action(

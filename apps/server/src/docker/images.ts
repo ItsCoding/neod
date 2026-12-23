@@ -6,13 +6,15 @@ import type {
 } from "@neo/host";
 import {
 	type BoxId,
-	type ImageInfo,
+	ImageInfo,
 	type ImagePruneResult,
 	type ImagePullInput,
 	type ImageUpdateInput,
 	isLocalImageRef,
 	NeoError,
+	type ShownRows,
 	type StackName,
+	shownRows,
 } from "@neo/shared";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
@@ -24,6 +26,7 @@ import { localUpdateOf, repoKey } from "./update-check.js";
 export interface ImageHost {
 	docker: DockerDriver;
 	boxes?: BoxedDocker;
+	shown?: ShownRows;
 	jobs: JobService;
 	updates: ImageUpdates;
 	clock: () => number;
@@ -48,9 +51,11 @@ function splitTag(ref: string): { repo: string; tag: string } {
 /** Images: the list joined with who uses them and the update check, removal, prune, and the two jobs. */
 export class ImageService {
 	private readonly queue: OpQueue<"pull" | "update">;
+	private readonly shown: ShownRows;
 
 	constructor(private readonly h: ImageHost) {
 		this.queue = new OpQueue({ clock: h.clock });
+		this.shown = h.shown ?? shownRows(() => {});
 	}
 
 	/** Which stacks (by name) run an image, and how many containers use it, by reference. */
@@ -85,7 +90,7 @@ export class ImageService {
 			this.listHere(),
 			o.boxes ? this.ofBoxes() : [],
 		]);
-		return [...here, ...away];
+		return this.shown("images", ImageInfo, [...here, ...away]);
 	}
 
 	/**

@@ -6,9 +6,11 @@ import type {
 } from "@neo/host";
 import {
 	type BoxId,
-	type DockerVolume,
+	DockerVolume,
 	NeoError,
+	type ShownRows,
 	type StackName,
+	shownRows,
 	type VolumeCreateInput,
 } from "@neo/shared";
 import { driverOf, otherBox } from "./box-of.js";
@@ -22,6 +24,7 @@ const SYSTEM_LABELS = {
 export interface VolumeHost {
 	docker: DockerDriver;
 	boxes?: BoxedDocker;
+	shown?: ShownRows;
 	clock: () => number;
 	/**
 	 * The spec of an NFS volume on a NAS share (3.18's `nfsVolumeSpec`): the fixed options, an address resolved once.
@@ -47,7 +50,11 @@ export class VolumeService {
 		{ at: number; asking: boolean; value: Record<string, number> }
 	>();
 
-	constructor(private readonly h: VolumeHost) {}
+	private readonly shown: ShownRows;
+
+	constructor(private readonly h: VolumeHost) {
+		this.shown = h.shown ?? shownRows(() => {});
+	}
 
 	private async sizesNow(): Promise<Record<string, number>> {
 		const now = this.h.clock();
@@ -92,7 +99,7 @@ export class VolumeService {
 			this.listHere(),
 			o.boxes ? this.ofBoxes() : [],
 		]);
-		return [...here, ...away];
+		return this.shown("volumes", DockerVolume, [...here, ...away]);
 	}
 
 	/**

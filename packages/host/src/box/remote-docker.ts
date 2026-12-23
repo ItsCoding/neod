@@ -3,14 +3,20 @@ import {
 	AGENT_MAX_LINE_BYTES,
 	BOX_DOCKER_LIMITS,
 	type BoxId,
-	type ContainerWire,
+	ContainerStatsWire,
+	ContainerWire,
 	DOCKER_EVENT_TOPIC,
 	DockerEventWire,
 	DockerLogWire,
+	fitRow,
+	ImageWire,
 	isDockerImageRef,
 	isLocalImageRef,
 	NeoError,
+	NetworkWire,
 	parseWireLine,
+	shownRows,
+	VolumeWire,
 } from "@neo/shared";
 import {
 	assertDockerId,
@@ -47,6 +53,8 @@ export interface RemoteDockerOptions {
 	name: string;
 	/** Box 1's redactor: every log line of the box goes through it. */
 	redact?: (text: string) => string;
+	/** Box 1's log: rows of the box that could not be read. */
+	log?: (message: string) => void;
 }
 
 export type RemoteDockerDriver = DockerDriver & {
@@ -68,6 +76,13 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		new NeoError("INTERNAL", `${name} sent an answer neod does not understand`);
 	const gone = () => new NeoError("NOT_FOUND", "There is no such container");
 
+	/** The rows of one of the box's lists that can be read; how many cannot is said once. */
+	const shown = shownRows((what, leftOut) =>
+		o.log?.(
+			`${leftOut} of the ${what} of ${name} could not be read and are left out`,
+		),
+	);
+
 	/** The stack of a container is box 1's to say (never the box's). */
 	const record = (c: ContainerWire): ContainerRecord => ({ ...c, stack: null });
 
@@ -77,11 +92,11 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 	}): Promise<ContainerRecord[]> => {
 		if (filter?.project !== undefined && !PROJECT_NAME.test(filter.project))
 			throw new NeoError("INVALID", "not a valid project name");
-		const list = await conn.request("docker.containers", {
+		const rows = await conn.request("docker.containers", {
 			...(filter?.project ? { project: filter.project } : {}),
 			...(filter?.all ? { all: true } : {}),
 		});
-		return list.map(record);
+		return shown("containers", ContainerWire, rows).map(record);
 	};
 
 	/** The whole ids of what was asked (12 to 64 hex digits each); null for one the box does not have. */
@@ -247,9 +262,11 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			assertDockerId(id);
 			const [full] = await fullIds([id]);
 			if (!full) return null;
-			const found = await conn.request("docker.container", { id: full });
-			if (found && found.id !== full) throw strange();
-			return found ? record(found) : null;
+			const answer = await conn.request("docker.container", { id: full });
+			if (answer === null) return null;
+			const found = fitRow(ContainerWire, answer);
+			if (found?.id !== full) throw strange();
+			return record(found);
 		},
 		async containerAction(id, action) {
 			assertDockerId(id);
@@ -258,8 +275,14 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 				action,
 			});
 		},
-		stats: () => conn.request("docker.stats", {}),
-		images: () => conn.request("docker.images", {}),
+		async stats() {
+			const rows = await conn.request("docker.stats", {});
+			return shown("statistics", ContainerStatsWire, rows);
+		},
+		async images() {
+			const rows = await conn.request("docker.images", {});
+			return shown("images", ImageWire, rows);
+		},
 		async pullImage(ref, opts) {
 			if (!isDockerImageRef(ref))
 				throw new NeoError("INVALID", "not a valid image reference");
@@ -292,13 +315,27 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		},
 		// `keep` names images of box 1 (its workers): they mean nothing on the box, which keeps its labelled ones by itself
 		pruneImages: ({ all }) => conn.request("docker.image.prune", { all }),
-		volumes: () => conn.request("docker.volumes", {}),
-		volumeSizes: () => conn.request("docker.volume.sizes", {}),
+		async volumes() {
+			const rows = await conn.request("docker.volumes", {});
+			return shown("volumes", VolumeWire, rows);
+		},
+		async volumeSizes() {
+			const sizes = await conn.request("docker.volume.sizes", {});
+			return Object.fromEntries(
+				Object.entries(sizes).filter(
+					(entry): entry is [string, number] =>
+						Number.isSafeInteger(entry[1]) && (entry[1] as number) >= 0,
+				),
+			);
+		},
 		async removeVolume(volume) {
 			assertDockerName(volume, "volume name");
 			await conn.request("docker.volume.remove", { name: volume });
 		},
-		networks: () => conn.request("docker.networks", {}),
+		async networks() {
+			const rows = await conn.request("docker.networks", {});
+			return shown("networks", NetworkWire, rows);
+		},
 		diskUsage: () => conn.request("docker.disk", {}),
 		watch(listener) {
 			listeners.add(listener);
