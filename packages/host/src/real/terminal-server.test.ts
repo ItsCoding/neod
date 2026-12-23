@@ -323,6 +323,31 @@ describe("a saved server in tmux: ssh", () => {
 		}
 	});
 
+	test("a jump host that refuses neod's key is named with its account", async () => {
+		const { driver, replies } = fixture({
+			endpoint: endpoint({
+				jump: {
+					address: "bastion.example.com",
+					port: 22,
+					user: "jumper",
+					privateKey: JUMP_KEY,
+					hostKey: HOST_KEY,
+				},
+			}),
+			jumpLabel: "bastion",
+		});
+		const refused = {
+			code: 255,
+			stdout: "",
+			stderr: "jumper@bastion.example.com: Permission denied (publickey).\r\n",
+		};
+		// the tmux settings, then the session
+		replies.push(refused, refused);
+		await expect(driver.ensure({ id: ID, target: TARGET })).rejects.toThrow(
+			/^bastion refused neod's key for jumper\./,
+		);
+	});
+
 	test("a changed host key of the jump host names the jump host", async () => {
 		const { driver, replies } = fixture({
 			endpoint: endpoint({

@@ -371,14 +371,16 @@ export function classifyServerFailure(
 			"the connection was refused";
 		return new RemoteError("unreachable", reason.trim(), "from-jump");
 	}
+	// ssh writes host names in lower case, whatever the config says
+	const said = text.toLowerCase();
+	const says = (words: string) => said.includes(words.toLowerCase());
 	const jumpWords = [
 		`connect to host ${jump.address} port ${jump.port}`,
 		`${jump.user}@${jump.address}: `,
 		`resolve hostname ${jump.address}`,
 	];
 	const ofJump =
-		jumpWords.some((w) => text.includes(w)) &&
-		!text.includes(`${hops.dest.user}@${hops.dest.address}: `);
+		jumpWords.some(says) && !says(`${hops.dest.user}@${hops.dest.address}: `);
 	return new RemoteError(base.kind, base.message, ofJump ? "jump" : "dest");
 }
 
@@ -389,6 +391,8 @@ export interface ServerWords {
 	port: number;
 	user: string;
 	jumpName?: string;
+	/** The account on the jump host: a refusal there is about this one, not about `user`. */
+	jumpUser?: string;
 }
 
 const reasonOf = (message: string): string =>
@@ -416,10 +420,12 @@ export function serverFailureText(
 	if (error.kind === "auth") {
 		const methods = loginMethodsOf(error.message);
 		const who = error.hop === "jump" ? (jumpName ?? "the jump host") : name;
+		const account =
+			error.hop === "jump" ? (words.jumpUser ?? "its account") : user;
 		if (!methods.includes("publickey") && methods.includes("password"))
 			return new NeoError(
 				"UNAVAILABLE",
-				`${who} does not accept keys for ${user}, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.`,
+				`${who} does not accept keys for ${account}, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.`,
 			);
 		if (
 			!methods.includes("publickey") &&
@@ -431,7 +437,7 @@ export function serverFailureText(
 			);
 		return new NeoError(
 			"UNAVAILABLE",
-			`${who} refused neod's key for ${user}. Add the key on the server (Servers › ${who} › Sign-in) or set it up with the password.`,
+			`${who} refused neod's key for ${account}. Add the key on the server (Servers › ${who} › Sign-in) or set it up with the password.`,
 		);
 	}
 	if (error.kind === "unreachable") {

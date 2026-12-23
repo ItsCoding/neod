@@ -266,6 +266,32 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		expect(facts.sftp).toBe(true);
 	});
 
+	it("a jump host that refuses neod's key is told as the jump host's refusal, before any password", async () => {
+		// a key the jump host does not know
+		await expect(
+			installServerKey({
+				target: {
+					address: addressOf(SECOND_NAME),
+					port: 22,
+					user: ACCOUNT,
+					hostKey: serverHostKey,
+					jump: { ...jump, privateKey: ownKey },
+				},
+				name: "web-02",
+				jumpName: "bastion",
+				password: PASSWORD,
+				publicKeyLine: ownPublic,
+				comment: COMMENT,
+				spawnPty: spawnTextPty,
+			}),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringMatching(
+				new RegExp(`^bastion refused neod's key for ${LOGIN_USER}\\.`),
+			),
+		});
+	});
+
 	it("the key is taken off again, and then the server refuses it", async () => {
 		const ep = endpoint({ user: ACCOUNT, privateKey: ownKey });
 		await expect(removeServerKey(ep, COMMENT, { exec })).resolves.toBe(

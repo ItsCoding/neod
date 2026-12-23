@@ -445,6 +445,7 @@ export function createRealTerminal(
 					port: endpoint.port,
 					user: endpoint.user,
 					jumpName: jumpLabel ?? endpoint.jump?.address,
+					jumpUser: endpoint.jump?.user,
 				},
 			);
 		}

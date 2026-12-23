@@ -189,7 +189,7 @@ export async function installServerKey(
 		if (rejected) throw new NeoError("INVALID", "Wrong user or password");
 		const failure = classifyServerFailure(text, {
 			dest: place,
-			jump: jump ?? undefined,
+			jump,
 		});
 		const words = {
 			name,
@@ -197,8 +197,13 @@ export async function installServerKey(
 			port: place.port,
 			user: place.user,
 			jumpName: options.jumpName,
+			jumpUser: jump?.user,
 		};
-		if (failure.kind === "host-key-changed")
+		// The jump host logs in with its key only, so a prompt means it let neod through: without one, its failure is its own.
+		if (
+			failure.kind === "host-key-changed" ||
+			(!sawPrompt && failure.hop === "jump")
+		)
 			throw serverFailureText(failure, words);
 		if (code === null)
 			throw new NeoError("UNAVAILABLE", `${name} did not answer in time`);
@@ -209,8 +214,7 @@ export async function installServerKey(
 					? "Wrong user or password"
 					: `${name} does not accept password logins`,
 			);
-		if (failure.kind === "unreachable" || failure.hop === "jump")
-			throw serverFailureText(failure, words);
+		if (failure.kind === "unreachable") throw serverFailureText(failure, words);
 		throw new NeoError("INTERNAL", "The key could not be installed");
 	} finally {
 		await folder.dispose().catch(() => undefined);

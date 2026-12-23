@@ -220,6 +220,28 @@ describe("installServerKey", () => {
 		});
 	});
 
+	// as OpenSSH 10.0 writes it (sshconnect2.c `userauth()`): the jump's ssh refuses before the server is ever reached
+	test("a jump host that refuses neod's key is named, and no password is typed", async () => {
+		const jump: ServerHop = {
+			address: "bastion.example.com",
+			port: 22,
+			user: "jumper",
+			privateKey: PRIVATE_KEY,
+			hostKey: HOST_KEY,
+		};
+		const { run, spawned } = install(
+			["jumper@bastion.example.com: Permission denied (publickey).\r\n"],
+			{ target: { ...TARGET, jump }, jumpName: "bastion" },
+			255,
+		);
+		await expect(run).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message:
+				"bastion refused neod's key for jumper. Add the key on the server (Servers › bastion › Sign-in) or set it up with the password.",
+		});
+		expect(spawned[0]?.typed).toEqual([]);
+	});
+
 	test("a wrong user or password after the prompt", async () => {
 		const { run } = install(
 			["password: ", "Permission denied (publickey,password).\r\n"],

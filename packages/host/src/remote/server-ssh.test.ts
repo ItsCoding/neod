@@ -413,6 +413,21 @@ describe("failures", () => {
 		);
 	});
 
+	// The jump's own ssh is the only one that says anything: OpenSSH 10.0 sshconnect2.c `userauth()`,
+	// fatal("%s@%s: Permission denied (%s)."), with the host in lower case (sshconnect.c `ssh_login`) and `\r\n` (log.c).
+	test("a refusal by the jump host names the jump host and its account", () => {
+		const error = classifyServerFailure(
+			"jumper@bastion.example.com: Permission denied (publickey).\r\n",
+			{ dest, jump: { ...jump, address: "Bastion.Example.com" } },
+		);
+		expect(error.hop).toBe("jump");
+		expect(
+			serverFailureText(error, { ...words, jumpUser: "jumper" }).message,
+		).toBe(
+			"bastion refused neod's key for jumper. Add the key on the server (Servers › bastion › Sign-in) or set it up with the password.",
+		);
+	});
+
 	test("the jump host's key changed names the jump host", () => {
 		const error = classifyServerFailure(
 			"Offending ED25519 key in /run/neo/neo-srv-x/jump.known_hosts:1\nHost key verification failed.",
