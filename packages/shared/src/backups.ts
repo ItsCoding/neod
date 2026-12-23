@@ -78,73 +78,103 @@ const FileName = z
 	.regex(new RegExp(`^${BACKUP_FILE_PATTERN}$`));
 
 /** `manifest.json`: everything a restore needs to know about a backup, and nothing secret. */
-export const BackupManifest = z.strictObject({
-	v: z.literal(1),
-	machine: z.strictObject({
-		uuid: MachineUuid,
-		name: DomainName,
-		title: z.string().max(200).nullable(),
-		preset: Preset.nullable(),
-		arch: z.enum(["x86_64", "aarch64", "other"]),
-		firmware: Firmware,
-		tpm: z.boolean(),
-	}),
-	createdAt: EpochMs,
-	neoVersion: z.string().max(64),
-	consistent: BackupConsistency,
-	disks: z
-		.array(
-			z.strictObject({
-				target: DiskTarget,
-				file: FileName,
-				format: z.enum(["qcow2", "raw"]),
-				/** The pool the disk lived in; a restore puts it back there. */
-				pool: PoolName,
-				virtualSize: z.number().int().nonnegative(),
-				bytes: z.number().int().nonnegative(),
-				sha256: Sha256,
-			}),
-		)
-		.max(32),
-	/** Disks the owner left out of the backup; a restore over the machine keeps them attached and untouched. */
-	excluded: z
-		.array(
-			z.strictObject({
-				target: DiskTarget,
-				/** Null for a disk outside neo's pools (a path the owner attached by hand). */
-				pool: PoolName.nullable(),
-				virtualSize: z.number().int().nonnegative(),
-			}),
-		)
-		.max(32),
-	domainXml: z.strictObject({ file: z.literal("domain.xml"), sha256: Sha256 }),
-	nvram: z
-		.strictObject({
-			file: z.enum(["nvram.qcow2", "nvram.qcow2.enc"]),
+export const BackupManifest = z
+	.strictObject({
+		/** 2: a disk may be a part of its own in the restic repository (`disks[].snapshot`); 1 is what older backups wrote. */
+		v: z.union([z.literal(1), z.literal(2)]),
+		machine: z.strictObject({
+			uuid: MachineUuid,
+			name: DomainName,
+			title: z.string().max(200).nullable(),
+			preset: Preset.nullable(),
+			arch: z.enum(["x86_64", "aarch64", "other"]),
+			firmware: Firmware,
+			tpm: z.boolean(),
+		}),
+		createdAt: EpochMs,
+		neoVersion: z.string().max(64),
+		consistent: BackupConsistency,
+		disks: z
+			.array(
+				z.strictObject({
+					target: DiskTarget,
+					file: FileName,
+					format: z.enum(["qcow2", "raw"]),
+					/** The pool the disk lived in; a restore puts it back there. */
+					pool: PoolName,
+					virtualSize: z.number().int().nonnegative(),
+					bytes: z.number().int().nonnegative(),
+					sha256: Sha256,
+					/**
+					 * The full id of the restic snapshot that holds this disk alone (a streamed backup), as the file `<file>` in it. Without
+					 * it the disk is a file next to the manifest. Only a v2 manifest of a repository has it (see the refinement).
+					 */
+					snapshot: z
+						.string()
+						.regex(/^[0-9a-f]{64}$/)
+						.optional(),
+				}),
+			)
+			.max(32),
+		/** Disks the owner left out of the backup; a restore over the machine keeps them attached and untouched. */
+		excluded: z
+			.array(
+				z.strictObject({
+					target: DiskTarget,
+					/** Null for a disk outside neo's pools (a path the owner attached by hand). */
+					pool: PoolName.nullable(),
+					virtualSize: z.number().int().nonnegative(),
+				}),
+			)
+			.max(32),
+		domainXml: z.strictObject({
+			file: z.literal("domain.xml"),
 			sha256: Sha256,
-		})
-		.nullable(),
-	tpm: z
-		.strictObject({
-			files: z
-				.array(
-					z.strictObject({
-						name: FirmwareFileName,
-						// Exactly where the backup puts it: `tpm/<name>` or `tpm/<name>.enc`.
-						file: FileName.regex(/^tpm\/[A-Za-z0-9][A-Za-z0-9._-]*$/),
-						sha256: Sha256,
-					}),
-				)
-				.max(32),
-		})
-		.nullable(),
-	firmwareEncrypted: z.boolean(),
-	/** First 16 hex characters of the SHA-256 of neo's data key, to tell on restore whether the right key is present. */
-	keyFingerprint: z
-		.string()
-		.regex(/^[0-9a-f]{16}$/)
-		.nullable(),
-});
+		}),
+		nvram: z
+			.strictObject({
+				file: z.enum(["nvram.qcow2", "nvram.qcow2.enc"]),
+				sha256: Sha256,
+			})
+			.nullable(),
+		tpm: z
+			.strictObject({
+				files: z
+					.array(
+						z.strictObject({
+							name: FirmwareFileName,
+							// Exactly where the backup puts it: `tpm/<name>` or `tpm/<name>.enc`.
+							file: FileName.regex(/^tpm\/[A-Za-z0-9][A-Za-z0-9._-]*$/),
+							sha256: Sha256,
+						}),
+					)
+					.max(32),
+			})
+			.nullable(),
+		firmwareEncrypted: z.boolean(),
+		/** First 16 hex characters of the SHA-256 of neo's data key, to tell on restore whether the right key is present. */
+		keyFingerprint: z
+			.string()
+			.regex(/^[0-9a-f]{16}$/)
+			.nullable(),
+	})
+	.superRefine((m, ctx) => {
+		m.disks.forEach((disk, index) => {
+			if (disk.snapshot === undefined) return;
+			if (m.v !== 2)
+				ctx.addIssue({
+					code: "custom",
+					path: ["disks", index, "snapshot"],
+					message: "only a version 2 manifest has streamed disks",
+				});
+			if (disk.format !== "qcow2")
+				ctx.addIssue({
+					code: "custom",
+					path: ["disks", index, "snapshot"],
+					message: "a streamed disk is a qcow2 image",
+				});
+		});
+	});
 export type BackupManifest = z.infer<typeof BackupManifest>;
 
 // ---- schedules and retention (4.3b) ----

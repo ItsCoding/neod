@@ -65,6 +65,7 @@ export function createVmBackupVerifyJob(
 				}
 				if (!dir) throw new NeoError("INVALID", "The backup has no folder");
 				const result = await verifyBackupDir(dir, {
+					allowStreamed: p.restic !== undefined,
 					signal: ctx.signal,
 					onProgress: (done, total) =>
 						ctx.progress(
@@ -76,6 +77,11 @@ export function createVmBackupVerifyJob(
 					throw new NeoError(
 						"INVALID",
 						`The backup is damaged: ${result.problems.slice(0, 3).join("; ")}${result.problems.length > 3 ? ` (and ${result.problems.length - 3} more)` : ""}`,
+					);
+				if (result.streamed.length > 0)
+					throw new NeoError(
+						"UNAVAILABLE",
+						"This neod cannot check streamed disks yet",
 					);
 				ctx.step(0, "done");
 				return { files: result.manifest?.disks.length ?? 0 };

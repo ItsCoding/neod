@@ -189,7 +189,9 @@ export function createVmRestoreJob(
 
 			// ---- 1. verify, open the firmware, check the pools: nothing is changed yet ----
 			ctx.step(0, "running");
+			// a head restored from the repository may name parts of the repository; a folder of a share may not
 			const verified = await verifyBackupDir(dir, {
+				allowStreamed: p.restic !== undefined,
 				signal: ctx.signal,
 				onProgress: (done, total) =>
 					ctx.progress(
@@ -203,6 +205,11 @@ export function createVmRestoreJob(
 					`The backup is damaged: ${verified.problems.slice(0, 3).join("; ")}`,
 				);
 			const manifest = verified.manifest;
+			if (verified.streamed.length > 0)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"This neod cannot restore streamed disks yet",
+				);
 			const wantFirmware =
 				p.firmware === "restore" &&
 				(manifest.nvram !== null || manifest.tpm !== null);

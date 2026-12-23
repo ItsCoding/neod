@@ -164,12 +164,17 @@ export async function copyHashed(
 	}
 }
 
-/** Every file the manifest names (`manifest.json` and `SHA256SUMS` are not among them), with the hash it records. */
+/**
+ * Every file of the backup folder that the manifest names (`manifest.json` and `SHA256SUMS` are not among them), with the hash
+ * it records. A streamed disk (a part of its own in the repository) is no file of the folder and is not listed.
+ */
 export function manifestEntries(
 	m: BackupManifest,
 ): { file: string; sha256: string }[] {
 	return [
-		...m.disks.map((d) => ({ file: d.file, sha256: d.sha256 })),
+		...m.disks
+			.filter((d) => d.snapshot === undefined)
+			.map((d) => ({ file: d.file, sha256: d.sha256 })),
 		{ file: m.domainXml.file, sha256: m.domainXml.sha256 },
 		...(m.nvram ? [{ file: m.nvram.file, sha256: m.nvram.sha256 }] : []),
 		...(m.tpm?.files.map((f) => ({ file: f.file, sha256: f.sha256 })) ?? []),
@@ -210,24 +215,39 @@ export function parseManifestText(text: string): BackupManifest {
 	return parsed.data;
 }
 
+/** A disk of a v2 backup that is a snapshot of its own in the repository: the caller checks it by streaming it. */
+export interface StreamedDisk {
+	target: string;
+	file: string;
+	snapshot: string;
+	sha256: string;
+	bytes: number;
+}
+
 export interface VerifyResult {
 	ok: boolean;
 	/** One line per problem, naming the file; empty when ok. */
 	problems: string[];
 	manifest: BackupManifest | null;
+	/** The disks that are parts in the repository (not files of the folder): for the caller to check by stream. */
+	streamed: StreamedDisk[];
 }
 
 /**
  * Recomputes every checksum of a backup folder: `SHA256SUMS` must list exactly the manifest, the files the manifest
  * names and nothing else, the manifest's own hashes must agree with it, no file may be a symlink or an extra, and
- * every file must hash to its entry.
+ * every file must hash to its entry. A v2 manifest may name disks that are parts of their own in the repository: they are not
+ * files of the folder, and are returned in `streamed` for the caller to check by stream. `allowStreamed` says whether the
+ * folder may refer to such parts: a snapshot of the repository holds the head, so it does; a plain backup folder (a share
+ * anyone can edit) does not, and a manifest there that names a part is a problem.
  */
 export async function verifyBackupDir(
 	dir: string,
 	opts: {
 		signal?: AbortSignal;
 		onProgress?: (done: number, total: number) => void;
-	} = {},
+		allowStreamed: boolean;
+	},
 ): Promise<VerifyResult> {
 	const problems: string[] = [];
 	let manifest: BackupManifest;
@@ -251,7 +271,27 @@ export async function verifyBackupDir(
 			ok: false,
 			problems: [error instanceof Error ? error.message : "unreadable"],
 			manifest: null,
+			streamed: [],
 		};
+	}
+	const streamed: StreamedDisk[] = [];
+	for (const disk of manifest.disks) {
+		if (disk.snapshot === undefined) continue;
+		if (!opts.allowStreamed)
+			problems.push(
+				`${disk.file}: a backup folder cannot refer to repository snapshots`,
+			);
+		// the part's file is named after the disk: the same name restic was given (and nothing else reaches its argument list)
+		else if (disk.file !== `${disk.target}.qcow2`)
+			problems.push(`${disk.file}: not the file name of disk ${disk.target}`);
+		else
+			streamed.push({
+				target: disk.target,
+				file: disk.file,
+				snapshot: disk.snapshot,
+				sha256: disk.sha256,
+				bytes: disk.bytes,
+			});
 	}
 	const expected = new Map<string, string>(
 		manifestEntries(manifest).map((e) => [e.file, e.sha256]),
@@ -296,5 +336,5 @@ export async function verifyBackupDir(
 		}
 		opts.onProgress?.(++done, files.length);
 	}
-	return { ok: problems.length === 0, problems, manifest };
+	return { ok: problems.length === 0, problems, manifest, streamed };
 }
