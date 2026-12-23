@@ -184,6 +184,13 @@ does not stop it. While the second box is away the deploy shows "Waiting for box
 (a power loss, say) says at which step, and is done again only when you ask. The stack's settings and secrets are kept on the
 first box; the second box holds the compose file, the variables as files that only neod reads, and the data.
 
+While an app is being deployed, its containers cannot be started, stopped or removed (by the Assistant, say), its volumes stay,
+and no image is removed or pruned on the second box. This ends with the deploy, however it ends.
+
+**Once you have an app on the second box, do not go back to an older neod on the first one** (one from before apps on the second
+box). It does not know where such an app lives: it shows it as an app of the first box, and a deploy there starts it on the first
+box.
+
 **Apps on the second box are not backed up yet.** Their settings are kept on the first box; the data in their volumes is not.
 
 Not yet possible there: start, stop, restart, delete and rollback from the panel; apps from git or a folder; building images;
