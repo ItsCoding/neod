@@ -1539,12 +1539,7 @@ describe("only the images of installed kernels are judged (review M5, I2)", () =
 		).map((c) => c.kernel);
 	const leftovers = () => {
 		// mkinitramfs creates <image>.new before it builds; update-initramfs keeps .dpkg-bak and .bak; an orphan has no kernel
-		for (const n of [
-			"6.12.1.new",
-			"6.12.1.dpkg-bak",
-			"6.12.1.bak",
-			"5.10.0",
-		]) {
+		for (const n of ["6.12.1.new", "6.12.1.dpkg-bak", "6.12.1.bak", "5.10.0"]) {
 			h.put(`boot/initrd.img-${n}`, "");
 			h.fx(`lsinitramfs-initrd.img-${n}`, "nothing\n");
 		}

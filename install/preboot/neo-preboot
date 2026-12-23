@@ -769,7 +769,7 @@ first_bad_image() {
 	local v why
 	for v in $(kernel_versions); do
 		[ "$(check_json_ok "$v")" = true ] && continue
-		why="$(sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" | grep "\"kernel\":\"$v\"" | sed -n 's/.*"missing":\["\([^"]*\)".*/\1/p' || true)"
+		why="$(sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" 2>/dev/null | grep "\"kernel\":\"$v\"" | sed -n 's/.*"missing":\["\([^"]*\)".*/\1/p' || true)"
 		printf 'the rebuilt image of %s failed the check: %s' "$v" "${why:-sudo neo-preboot check shows why}"
 		return 0
 	done

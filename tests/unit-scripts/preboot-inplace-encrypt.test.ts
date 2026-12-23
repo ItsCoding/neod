@@ -64,6 +64,7 @@ describe("inplace encrypt: the request on the running system", () => {
 			step: opts.step ?? "split-finished",
 			cleaned: true,
 		});
+		h.put(`boot/vmlinuz-${KERNEL}`, "kernel\n");
 		h.put(`boot/initrd.img-${KERNEL}`, "image\n");
 		h.out("lsinitramfs", h.path(`boot/initrd.img-${KERNEL}`), listing());
 		h.put(
