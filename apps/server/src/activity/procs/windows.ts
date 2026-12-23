@@ -47,10 +47,15 @@ export interface FilesLook {
 
 /** What happened between one look and the next. */
 export interface SamplerEntry {
+	/** Monotonic time, like every time in here. */
 	from: number;
 	at: number;
 	/** The time the bytes and ticks of `changes` cover. */
 	procMs: number;
+	/** The time the numbers of `shares` cover; 0 when there are none. */
+	sharesMs: number;
+	/** There was no process look to compare with: no process rate reaches back to here. */
+	gap: boolean;
 	shares: ReadonlyMap<string, ShareDelta>;
 	/** Null: the processes could not be read. */
 	changes: readonly ProcessChange[] | null;
@@ -89,6 +94,8 @@ export interface WindowRead {
 	ms: number;
 	/** The time the process numbers cover. */
 	procMs: number;
+	/** The time the share numbers cover. */
+	sharesMs: number;
 	window: JudgeWindow;
 	/** By `processId`, summed over the window. */
 	processes: Map<
@@ -164,8 +171,10 @@ export class RollingWindows {
 			};
 		});
 
+		// after a look with nothing to compare with, the rates start again: none of them is averaged over it
+		const counted = recent.slice(recent.findLastIndex((e) => e.gap) + 1);
 		const processes: WindowRead["processes"] = new Map();
-		for (const entry of recent)
+		for (const entry of counted)
 			for (const c of entry.changes ?? []) {
 				const id = processId(c.pid, c.startTime);
 				const sum = processes.get(id) ?? {
@@ -197,10 +206,11 @@ export class RollingWindows {
 
 		return {
 			ms: recent.reduce((n, e) => n + (e.at - e.from), 0),
-			procMs: recent.reduce(
+			procMs: counted.reduce(
 				(n, e) => n + (e.changes === null ? 0 : e.procMs),
 				0,
 			),
+			sharesMs: recent.reduce((n, e) => n + e.sharesMs, 0),
 			window: { shares, programs, partial },
 			processes,
 			files,

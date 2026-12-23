@@ -63,7 +63,10 @@ export interface SamplerTimers {
 
 export interface SamplerDeps {
 	helper: Pick<HelperClient, "call">;
+	/** The wall clock: only what is shown and recorded as a time of day. */
 	clock: () => number;
+	/** Never steps: every span, age and gap is measured with this. */
+	monotonic?: () => number;
 	timers?: SamplerTimers;
 	/** The shares neod has set up. */
 	shares: () => readonly MountName[];
@@ -77,6 +80,8 @@ export interface SamplerDeps {
 
 /** One look, for whoever records it. */
 export interface SamplerTick {
+	/** The wall clock at this look; `entry.from` and `entry.at` are monotonic. */
+	at: number;
 	entry: SamplerEntry;
 	/** neod's share probes since the tick before. */
 	probes: Probe[];
@@ -108,6 +113,7 @@ interface Known {
 export class ProcessSampler {
 	readonly #deps: SamplerDeps;
 	readonly #timers: SamplerTimers;
+	readonly #now: () => number;
 	readonly #windows = new RollingWindows();
 	readonly #watchers = new Set<(state: OverviewState) => void>();
 	readonly #recorders = new Set<(tick: SamplerTick) => void>();
@@ -120,8 +126,10 @@ export class ProcessSampler {
 	/** The last process look that was answered. */
 	#good: { sample: ProcSampleResult; at: number } | null = null;
 	#pending: Credit[] = [];
-	/** When the share counters were last read, and what they were, by mount point. */
+	/** When the look before started, whether or not it could read anything. */
 	#readAt: number | null = null;
+	/** When the share counters were last read, and what they were, by mount point. */
+	#statsAt: number | null = null;
 	#stats = new Map<string, NfsStats>();
 	#groups: ShareGroup[] = [];
 	/** The last look at the files: its holders are what the next one is compared with. */
@@ -143,6 +151,7 @@ export class ProcessSampler {
 	constructor(deps: SamplerDeps) {
 		this.#deps = deps;
 		this.#timers = deps.timers ?? realTimers;
+		this.#now = deps.monotonic ?? (() => performance.now());
 	}
 
 	/** What the newest look says; null before the first. */
@@ -170,7 +179,7 @@ export class ProcessSampler {
 		this.#watchers.add(listener);
 		if (!this.#stopped && !this.#running)
 			this.#schedule(
-				Math.max(0, this.#lastStart + SAMPLE_WATCHED_MS - this.#deps.clock()),
+				Math.max(0, this.#lastStart + SAMPLE_WATCHED_MS - this.#now()),
 			);
 		return () => void this.#watchers.delete(listener);
 	}
@@ -181,7 +190,8 @@ export class ProcessSampler {
 	}
 
 	/** neod is probing a share: one request to the NAS that no other program sent. */
-	shareChecked(share: MountName, at: number): void {
+	shareChecked(share: MountName): void {
+		const at = this.#now();
 		this.#windows.probe(share, at);
 		this.#probes.push({ share, at });
 		// without a look to drop them, only the newest matter
@@ -196,7 +206,7 @@ export class ProcessSampler {
 	async #run(): Promise<void> {
 		if (this.#running || this.#stopped) return;
 		this.#running = true;
-		this.#lastStart = this.#deps.clock();
+		this.#lastStart = this.#now();
 		try {
 			await this.#look();
 		} catch (error) {
@@ -206,12 +216,13 @@ export class ProcessSampler {
 		if (this.#stopped) return;
 		const interval =
 			this.#watchers.size > 0 ? SAMPLE_WATCHED_MS : SAMPLE_IDLE_MS;
-		this.#schedule(
-			Math.max(0, this.#lastStart + interval - this.#deps.clock()),
-		);
+		this.#schedule(Math.max(0, this.#lastStart + interval - this.#now()));
 	}
 
 	async #look(): Promise<void> {
+		// One time for the whole look, taken before anything is read: a slow answer moves the next look, not this one.
+		const at = this.#now();
+		const wall = this.#deps.clock();
 		const tables = await this.#deps.nfsTables().catch(() => null);
 		let sample: ProcSampleResult | null = null;
 		let message = "";
@@ -222,7 +233,6 @@ export class ProcessSampler {
 		} catch (error) {
 			message = messageOf(error);
 		}
-		const at = this.#deps.clock();
 		const last = this.#good;
 		// The helper gave the look it gave before: nothing happened that could be counted.
 		if (sample && last && sample.monotonicMs === last.sample.monotonicMs) {
@@ -231,11 +241,24 @@ export class ProcessSampler {
 		}
 
 		const from = this.#readAt;
-		const shares = tables ? this.#shareDeltas(tables) : new Map();
+		let shares = new Map<string, ShareDelta>();
+		// the time the share numbers cover: longer than one look after the tables could not be read
+		let sharesMs = 0;
+		if (tables) {
+			shares = this.#shareDeltas(tables);
+			sharesMs = this.#statsAt === null ? 0 : at - this.#statsAt;
+			this.#statsAt = at;
+			// nothing is averaged over a gap
+			if (sharesMs > MAX_LOOK_GAP_MS) {
+				shares = new Map();
+				sharesMs = 0;
+			}
+		}
 		this.#readAt = at;
 		const covered = from === null ? 0 : at - from;
 
 		let procMs = covered;
+		let noBefore = false;
 		let changes: SamplerEntry["changes"] = null;
 		if (sample) {
 			const cover = last ? sample.monotonicMs - last.sample.monotonicMs : 0;
@@ -246,6 +269,7 @@ export class ProcessSampler {
 					cover > covered + COVER_SLACK_MS ||
 					cover > MAX_LOOK_GAP_MS);
 			if (gap) this.#files = null;
+			noBefore = last === null || gap;
 			const settled = settleEnded(
 				gap ? null : (last?.sample ?? null),
 				sample,
@@ -275,6 +299,8 @@ export class ProcessSampler {
 				from,
 				at,
 				procMs,
+				sharesMs,
+				gap: noBefore,
 				shares,
 				changes,
 				truncated: sample?.truncated ?? false,
@@ -283,6 +309,7 @@ export class ProcessSampler {
 			};
 			this.#windows.add(entry);
 			const tick: SamplerTick = {
+				at: wall,
 				entry,
 				probes: this.#probes.filter((p) => p.at > from && p.at <= at),
 				groups: this.#groups,
@@ -303,7 +330,7 @@ export class ProcessSampler {
 				? this.#files
 				: null;
 		this.#latest = assemble({
-			at,
+			at: wall,
 			groups: this.#groups,
 			windows: this.#windows,
 			identify: (pid, startTime) => this.#identify(pid, startTime),

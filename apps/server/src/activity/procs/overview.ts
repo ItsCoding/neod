@@ -210,7 +210,7 @@ function shareLive(
 	read: WindowRead | null,
 ): ShareLive {
 	const sums = read?.window.shares.find((s) => s.share === group.label);
-	const seconds = (read?.ms ?? 0) / 1000;
+	const seconds = (read?.sharesMs ?? 0) / 1000;
 	const rate = (n: number) => (seconds > 0 ? n / seconds : 0);
 	const ops = {
 		data: sums?.dataOps ?? 0,

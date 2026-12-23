@@ -42,6 +42,7 @@ function mockPanel() {
 		host,
 		docker: true,
 		clock,
+		monotonic: clock,
 		// the latest snapshot of the Activity app: containers by their name, machines by the name they show
 		activity: {
 			snapshot: () => ({

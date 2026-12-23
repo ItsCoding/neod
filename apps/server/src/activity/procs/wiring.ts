@@ -13,6 +13,8 @@ export interface ProcessOverviewOptions {
 	/** Its latest snapshot gives the network of containers and machines. */
 	activity?: Pick<ActivityService, "snapshot">;
 	clock: () => number;
+	/** For a test on its own clock. */
+	monotonic?: () => number;
 	timers?: SamplerTimers;
 	onError: (error: unknown) => void;
 }
@@ -25,6 +27,7 @@ export function createProcessOverview(
 	const sampler = new ProcessSampler({
 		helper: host.helper,
 		clock: options.clock,
+		monotonic: options.monotonic,
 		timers: options.timers,
 		onError: options.onError,
 		shares: () => storage?.shareNames?.() ?? [],
@@ -40,6 +43,6 @@ export function createProcessOverview(
 			return networks;
 		},
 	});
-	storage?.onShareCheck?.((name, at) => sampler.shareChecked(name, at));
+	storage?.onShareCheck?.((name) => sampler.shareChecked(name));
 	return new ProcessOverview({ sampler, timers: options.timers });
 }

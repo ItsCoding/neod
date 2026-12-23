@@ -367,7 +367,7 @@ describe("how often the helper is asked", () => {
 		// the storage service probes once a minute, and the share's counters show it a moment later
 		for (let minute = 0; minute < 3; minute += 1) {
 			await w.advance(19_999);
-			w.sampler.shareChecked("photos" as MountName, w.now());
+			w.sampler.shareChecked("photos" as MountName);
 			await w.advance(2);
 			photos.checks = minute + 1;
 			await w.advance(39_999);
@@ -475,8 +475,7 @@ describe("what is asked about a process", () => {
 			}),
 		];
 		await watched(w);
-		// asked for at the look that learns the scope, shown from the next one
-		await w.advance(6000);
+		await w.advance(6000); // asked at the look that learns the scope, shown from the next
 		expect(w.sampled().processes[0]?.app).toEqual({
 			kind: "stack",
 			name: "immich",
@@ -791,9 +790,9 @@ describe("what the recorder gets", () => {
 		const ticks: SamplerTick[] = [];
 		w.sampler.onTick((tick) => ticks.push(tick));
 		w.sampler.start();
-		await w.advance(10_000);
-		w.sampler.shareChecked("photos" as MountName, w.now() + 1);
-		await w.advance(10_000);
+		await w.advance(10_001);
+		w.sampler.shareChecked("photos" as MountName);
+		await w.advance(9999);
 		expect(ticks).toHaveLength(2);
 		const [, last] = ticks as [SamplerTick, SamplerTick];
 		expect(last.entry.at - last.entry.from).toBe(10_000);
@@ -862,5 +861,96 @@ describe("Docker never holds a look up", () => {
 		await w.advance(600_000);
 		expect(w.state.containerCalls).toBeLessThanOrEqual(20);
 		expect(w.state.containerCalls).toBeGreaterThanOrEqual(10);
+	});
+});
+
+describe("when the helper or the server is slow", () => {
+	it("one slow look is no gap: the reader stays likely, and both numbers cover the same time", async () => {
+		const w = world();
+		reading(w);
+		const ticks: SamplerTick[] = [];
+		w.sampler.onTick((tick) => ticks.push(tick));
+		await watched(w);
+		await w.advance(30_000);
+		w.state.sampleTakes = 2000;
+		await w.advance(3000);
+		w.state.sampleTakes = 0;
+		for (let i = 0; i < 4; i += 1) {
+			await w.advance(1500);
+			expect(w.sampled().answer.who).toMatchObject({ certainty: "likely" });
+			expect(reader(w)?.readBps).toBeCloseTo(12 * MIB, -5);
+			expect(reader(w)?.nas[0]?.files[0]?.movedBytes).not.toBeNull();
+		}
+		for (const { entry } of ticks)
+			expect(entry.procMs).toBe(entry.at - entry.from);
+	});
+
+	it("a look as long as a gap: nothing is averaged over it", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(30_000);
+		w.state.sampleTakes = 30_000;
+		await w.advance(3000);
+		w.state.sampleTakes = 0;
+		// the look that follows at once covers the whole half minute
+		await w.advance(0);
+		expect(reader(w)?.readBps).toBe(0);
+		expect(w.sampled().shares[0]?.readBps).toBe(0);
+		expect(w.sampled().answer.who?.certainty).not.toBe("likely");
+		await w.advance(3000);
+		expect(reader(w)?.readBps).toBe(12 * MIB);
+		expect(w.sampled().shares[0]?.readBps).toBe(12 * MIB);
+	});
+
+	it("after one failed look the rates are 0 for one look, not diluted", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(30_000);
+		w.state.down = true;
+		await w.advance(3000);
+		w.state.down = false;
+		await w.advance(3000);
+		expect(reader(w)?.readBps).toBe(0);
+		expect(w.sampled().shares[0]?.readBps).toBe(12 * MIB);
+		await w.advance(3000);
+		expect(reader(w)?.readBps).toBe(12 * MIB);
+	});
+
+	it("unreadable NFS tables once: the share's rate is never counted over too short a time", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(30_000);
+		w.state.tablesDown = true;
+		await w.advance(3000);
+		w.state.tablesDown = false;
+		const rates: number[] = [];
+		for (let i = 0; i < 4; i += 1) {
+			await w.advance(3000);
+			rates.push(w.sampled().shares[0]?.readBps ?? -1);
+		}
+		expect(rates).toEqual([12 * MIB, 12 * MIB, 12 * MIB, 12 * MIB]);
+	});
+
+	it("a wall clock set back an hour changes nothing but the time shown", async () => {
+		const w = world();
+		const { photos, immich } = reading(w);
+		await watched(w);
+		await w.advance(30_000);
+		// the transfer ends, then the clock is set back
+		Object.assign(immich, { read: 0, file: undefined });
+		photos.rate = 0;
+		w.step(-3_600_000);
+		w.calls.length = 0;
+		await w.advance(60_000);
+		expect(w.count("proc.sample")).toBe(20);
+		expect(w.sampled()).toMatchObject({
+			windowMs: 6000,
+			answer: { state: "idle" },
+		});
+		expect(reader(w)?.readBps).toBe(0);
+		expect(w.sampled().at).toBe(w.wall());
 	});
 });
