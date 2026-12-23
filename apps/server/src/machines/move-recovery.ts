@@ -338,7 +338,10 @@ export class MoveRecovery {
 			// not shortened here: what the owner has to do is in the message, and the item cuts its own end
 			const said = error instanceof Error ? error.message : "It failed";
 			this.stuck.set(row.uuid, {
-				why: `${said}. The original of ${row.name} and its copy are kept. "Settle this move" shows what is where and deletes nothing`,
+				// a message that names the button already says what is kept: a second sentence would only be cut off by the item
+				why: said.includes('"Settle this move"')
+					? said
+					: `${said}. The original of ${row.name} and its copy are kept. "Settle this move" shows what is where and deletes nothing`,
 			});
 			throw error;
 		}

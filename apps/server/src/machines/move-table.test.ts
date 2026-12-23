@@ -446,8 +446,11 @@ describe("every sentence", () => {
 			}
 	});
 
-	test("names the button", () => {
-		for (const { text } of all())
+	test("names the button, and fits on Home with normal names", () => {
+		for (const { text } of all()) {
 			expect(text).toMatch(/"Settle this move" on Home|settle it on Home/);
+			// the item cuts at 500: what to do stands at the end
+			expect(text.length, text).toBeLessThanOrEqual(500);
+		}
 	});
 });
