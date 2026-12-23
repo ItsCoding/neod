@@ -372,6 +372,58 @@ describe("what the owner does later is newer than the choice", () => {
 	});
 });
 
+// I-3: a disk written since it was checked holds what is nowhere else, also when nothing defines the copy any more.
+describe("the copy wrote its disk and its definition was removed by hand", () => {
+	/** The panel dies at the commit on box 2; the copy is started some other way, writes, and its definition is removed. */
+	async function ranAndRemoved(): Promise<void> {
+		m = await moveRig();
+		m.dstHelper.hang.push({ step: "commit" });
+		await m.move();
+		for (let i = 0; i < 600; i++) {
+			if (m.dstHelper.steps.includes(`commit:${m.uuid}`)) break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		await copyRan();
+		await m.dst.retire(MV);
+	}
+	const written = () =>
+		`The disk ${DISK} on box 2 was written since it was copied, so it may hold newer data than the one on box 1`;
+
+	test("the move is not taken back over it: the original is defined, the disk stays, and Home asks", async () => {
+		await ranAndRemoved();
+		for (const _pass of [1, 2]) {
+			const said = await home();
+			expect(said).toEqual({
+				text: `${MV}: nothing was deleted. ${written()}. ${MV} is back on box 1, switched off. "Settle this move" on Home ends the move and keeps that disk on box 2 as a file`,
+				settle: true,
+			});
+			expect(await m.src.get(MV)).toMatchObject({
+				state: "stopped",
+				autostart: false,
+			});
+			expect(await names(m.dst)).toEqual([DISK]);
+			expect(movedKeys()).toBe(true);
+			expect(rowOf()).not.toBeNull();
+		}
+		await settle("forget", restarted());
+		expect(rowOf()).toBeNull();
+		expect(await names(m.dst)).toEqual([DISK]);
+	});
+
+	test("started on box 1 meanwhile: neod does not end that by itself, the disk stays", async () => {
+		await ranAndRemoved();
+		await home();
+		await m.src.power(MV, "start");
+		m.srcHelper.state.set(m.uuid, STARTED);
+		const said = await home();
+		expect(said.text).toMatch(/What was copied stays on box 2/);
+		expect(said.settle).toBe(true);
+		expect(await names(m.dst)).toEqual([DISK]);
+		expect(movedKeys()).toBe(true);
+		expect(rowOf()).not.toBeNull();
+	});
+});
+
 // The three together: the files of box 1 were lost and made anew (I-1), both define the machine and a step of the settle fails (I-2),
 // and the copy has written its disk (I-3).
 describe("together", () => {

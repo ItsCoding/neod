@@ -430,6 +430,9 @@ no such files and is taken back as usual. For a move made before neod kept that 
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
 to check it before you delete the original (and that it is off, when the machine ran before the move).
+The same holds when the definition of such a copy was removed by hand: a disk written since it was checked is not deleted. The
+original is defined again, switched off, and Home asks; "Settle this move" ends the move and keeps that disk on the other box
+as a file.
 
 A first box that answers but cannot read those files (a failing disk; also one on which neod's helper does not answer in time
 while the box does) counts as not having them: taking the move back and going back

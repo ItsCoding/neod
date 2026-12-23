@@ -714,6 +714,29 @@ async function copyWrote(env: MoveEnv, row: OriginalRow): Promise<boolean> {
 	return false;
 }
 
+/**
+ * The disks of the copy that are not as they were checked, or whose box cannot say: what is on them may be nowhere else. A disk that
+ * was never checked (the copy was cut) or is gone is not one of them.
+ */
+async function writtenSinceCopied(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<string[]> {
+	const checked = env.originals.facts(row.uuid)?.disks ?? {};
+	const written: string[] = [];
+	for (const v of row.targetCreated) {
+		const was = checked[`${v.pool}/${v.volume}`];
+		if (was === undefined) continue;
+		const held = (
+			await onSide(env, env.to, () =>
+				env.to.vm.volumes(v.pool as never, { refresh: true }),
+			)
+		).find((volume) => volume.name === v.volume);
+		if (held && volumeSeen(held) !== was) written.push(v.volume);
+	}
+	return written;
+}
+
 // ---- facts ----
 
 /**
@@ -1175,6 +1198,17 @@ export async function undoMove(
 		await defineOriginal(env, row, { autostart: false });
 		const running = before !== null && before.state !== "stopped";
 		throw new LastCopyError(sayOriginal({ ...who, running }, only));
+	}
+	// No definition of the copy any more, but a disk of it was written since it was checked: it ran there, or was written to. Removing
+	// the disk is not what taking a move back means then. The original goes back, switched off, and the owner is asked.
+	const written = target === null ? await writtenSinceCopied(env, row) : [];
+	if (written.length > 0) {
+		await noteBeforeDefine(env, row, before !== null);
+		await defineOriginal(env, row, { autostart: false });
+		const one = written.length === 1;
+		throw new LastCopyError(
+			`${row.name}: nothing was deleted. The disk${one ? "" : "s"} ${written.join(", ")} on ${env.to.label} ${one ? "was" : "were"} written since ${one ? "it was" : "they were"} copied, so ${one ? "it" : "they"} may hold newer data than the one${one ? "" : "s"} on ${env.from.label}. ${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, running` : `back on ${env.from.label}, switched off`}. "Settle this move" on Home ends the move and keeps ${one ? "that disk" : "those disks"} on ${env.to.label} as ${one ? "a file" : "files"}`,
+		);
 	}
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
 	// itself, so this revert is what puts it back (a half commit too). It is checked against what the commit wrote (and `was`, what a
