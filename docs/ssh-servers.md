@@ -1,0 +1,77 @@
+# Saved ssh servers
+
+neod keeps a list of computers you sign in to over SSH, next to this server, its machines and its containers. A saved server has a
+name (`web-02`), an address (`192.168.1.50`), a port, a user, at most one jump host, the host key you trusted and one way to sign
+in. A terminal session on it is opened like any other.
+
+The screens for this are not built yet. Until they are, the servers stay out of the list of terminal targets; adding
+`terminal.servers` to `NEO_FEATURES` shows them there.
+
+## Host keys
+
+Adding a server first asks it for its host key, without sending anything secret. You compare the fingerprint with the server's own
+(`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on it) and only that key is accepted from then on. When a server answers with
+another key, neod does not connect and sends nothing: compare the new fingerprint and trust it, or find out why it changed. A new
+address or port clears the trusted key and the saved password; a new user clears the saved password.
+
+A jump host is a saved server itself, with its own host key and sign-in. It cannot have a jump host of its own.
+
+## Signing in with a key
+
+Each server gets an ed25519 key of its own, or uses one of yours from Security & keys. The line for the server's
+`authorized_keys` is `restrict,pty <key> neod-<id>`: a terminal and files, no port or agent forwarding. You add that line yourself,
+or neod adds it after signing in once with the account's password, which it does not keep. An `authorized_keys` that is a link to
+another file is not changed.
+
+## Signing in with a saved password
+
+neod can keep the account's password instead. A key is the better choice where the server takes one:
+
+- a password works for whoever learns it, from anywhere the server accepts it; neod's key is limited and belongs to neod alone,
+- you can take one key off one server without changing anything else,
+- a key login asks no question a server can change.
+
+A saved password is stored sealed with neod's vault key. It is given to ssh only when ssh asks for it, over a private channel: it
+is never in a command line, an environment variable, a file, a log, the audit or an answer to the browser, and no call returns it.
+
+**One try.** When a server refuses the password, asks for a one-time code, asks you to change the password or asks something else,
+neod marks the sign-in as refused and does not send the password again: not on a reconnect, not when it reads the session list,
+not on Test, and not for another server behind the same jump host. Your sessions in tmux keep running on the server. The mark goes
+when you enter the password again or ask neod to try the saved one once more. neod answers no other question, and it sends each
+server only its own password.
+
+Five wrong passwords from one address within ten minutes are refused for a while.
+
+## Sessions: tmux on the server, or kept by neod
+
+- With tmux on the server, a session runs in neod's own tmux server there (`tmux -L neo`). It survives a closed browser, a lost
+  connection and a restart of neod. Your own tmux sessions are not touched.
+- Without tmux, or when the server is set to "keep sessions in neod", the session is a login shell that neod holds. It survives a
+  closed browser, and ends when the connection drops or neod restarts.
+
+While a server has sessions kept in tmux, neod reads their list. A server that does not answer keeps its sessions and is asked
+again after 30 seconds, then less often, down to once in ten minutes.
+
+## What neod leaves on a server
+
+- the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in),
+- `~/.config/neo/tmux.conf` and a tmux socket,
+- files you pasted into a session, in `~/.neo/uploads`; those older than a day go at the next paste.
+
+Removing a server ends its sessions in neod's list and deletes its keys and password here. It can also take neod's line off the
+server; when that does not work, neod says which line to remove.
+
+## What is refused
+
+- The Assistant and API tokens have no access to saved servers, and no tool of theirs takes one.
+- Files of a saved server are not served yet.
+- "Open in VS Code", the Claude chat view and its plugin are not offered for a session on a saved server.
+
+Saved servers follow the "Terminals and consoles" row of the network access rules, and the terminal's transport rule. Adding or
+removing a server, trusting a changed host key, putting the key on it and everything about its password ask for your password and
+code again.
+
+## Backups
+
+neod's own backup (`docs/backups-disaster-recovery.md`) holds the servers with their keys and saved passwords, sealed. Whoever has
+the backup and its repository password can open them, as with every other secret neod keeps. A restore brings them back.
