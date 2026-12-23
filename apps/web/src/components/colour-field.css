@@ -202,10 +202,6 @@ html:not([data-theme="light"]) .cf-note-light {
 	.cf-pick {
 		max-width: none;
 	}
-	.cf-sw {
-		width: 30px;
-		height: 30px;
-	}
 	.cf-row .control {
 		height: 40px;
 		font-size: 16px;
