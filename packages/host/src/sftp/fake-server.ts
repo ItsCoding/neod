@@ -78,6 +78,8 @@ export type HostileMode =
 	/** READ answers with more bytes than asked / with no bytes and no end-of-file. */
 	| "data-too-long"
 	| "data-empty"
+	/** A file that never ends: every READ is answered in full, whatever STAT said about the size. */
+	| "endless-read"
 	/** STAT answers with a size above 2^53. */
 	| "lying-size"
 	/** OPEN and OPENDIR answer with a 300-byte handle / with the same handle every time. */
@@ -380,6 +382,14 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 					type: FXP.DATA,
 					id: req.id,
 					data: Buffer.alloc(req.length + 1, 0x61),
+				});
+				return true;
+			case "endless-read":
+				if (req.type !== FXP.READ) return false;
+				reply({
+					type: FXP.DATA,
+					id: req.id,
+					data: Buffer.alloc(req.length, 0x61),
 				});
 				return true;
 			case "data-empty":

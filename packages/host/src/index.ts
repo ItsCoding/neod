@@ -337,6 +337,7 @@ export {
 	type SftpLimits,
 	type SftpListing,
 	type SftpOptions,
+	type SftpReadOptions,
 	type SftpStat,
 	SftpStatusError,
 	type SftpStatusReason,

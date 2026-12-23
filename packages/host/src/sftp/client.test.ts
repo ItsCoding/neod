@@ -7,9 +7,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { SftpConnectionError, SftpStatusError } from "./client.js";
+import {
+	type SftpClient,
+	SftpConnectionError,
+	SftpStatusError,
+} from "./client.js";
 import { FXP } from "./packets.js";
-import { collect, pattern, type Served, serve } from "./test-support.js";
+import { ANY, collect, pattern, type Served, serve } from "./test-support.js";
 
 let s: Served | undefined;
 afterEach(() => {
@@ -81,7 +85,7 @@ describe("hello", () => {
 			writeChunk: 2048,
 			maxHandles: 3,
 		});
-		expect((await collect(client.createReadStream("/f.bin"))).length).toBe(
+		expect((await collect(client.createReadStream("/f.bin", ANY))).length).toBe(
 			100_000,
 		);
 		const reads = server.requests.filter((r) => r.type === FXP.READ);
@@ -240,7 +244,7 @@ describe("download", () => {
 	test("a 10 MiB file arrives in order", async () => {
 		const data = pattern(10 * 1024 * 1024 + 123);
 		const { client } = await up({ "big.bin": data });
-		const got = await collect(client.createReadStream("/big.bin"));
+		const got = await collect(client.createReadStream("/big.bin", ANY));
 		expect(got.length).toBe(data.length);
 		expect(got.equals(data)).toBe(true);
 	});
@@ -250,7 +254,7 @@ describe("download", () => {
 			{ "big.bin": pattern(4 * 1024 * 1024) },
 			{ latencyMs: 1 },
 		);
-		await collect(client.createReadStream("/big.bin"));
+		await collect(client.createReadStream("/big.bin", ANY));
 		expect(server.stats.maxUnanswered).toBeGreaterThan(4);
 		expect(server.stats.maxUnanswered).toBeLessThanOrEqual(16);
 	});
@@ -262,7 +266,7 @@ describe("download", () => {
 			{ shuffle: true, latencyMs: 4, readCap: 1000 },
 		);
 		expect(
-			(await collect(client.createReadStream("/f.bin"))).equals(data),
+			(await collect(client.createReadStream("/f.bin", ANY))).equals(data),
 		).toBe(true);
 	});
 
@@ -270,29 +274,44 @@ describe("download", () => {
 		const data = pattern(200_000);
 		const { client } = await up({ "f.bin": data });
 		const mid = await collect(
-			client.createReadStream("/f.bin", { start: 70_000, end: 130_000 }),
+			client.createReadStream("/f.bin", {
+				...ANY,
+				start: 70_000,
+				end: 130_000,
+			}),
 		);
 		expect(mid.equals(data.subarray(70_000, 130_001))).toBe(true);
 		const tail = await collect(
-			client.createReadStream("/f.bin", { start: 199_000, end: 900_000 }),
+			client.createReadStream("/f.bin", {
+				...ANY,
+				start: 199_000,
+				end: 900_000,
+			}),
 		);
 		expect(tail.equals(data.subarray(199_000))).toBe(true);
 		expect(
-			(await collect(client.createReadStream("/f.bin", { start: 500_000 })))
-				.length,
+			(
+				await collect(
+					client.createReadStream("/f.bin", { ...ANY, start: 500_000 }),
+				)
+			).length,
 		).toBe(0);
 		expect(
 			(
-				await collect(client.createReadStream("/f.bin", { start: 5, end: 5 }))
+				await collect(
+					client.createReadStream("/f.bin", { ...ANY, start: 5, end: 5 }),
+				)
 			).equals(data.subarray(5, 6)),
 		).toBe(true);
 	});
 
 	test("an empty file ends at once; a missing file fails with its status", async () => {
 		const { client } = await up({ empty: "" });
-		expect((await collect(client.createReadStream("/empty"))).length).toBe(0);
+		expect((await collect(client.createReadStream("/empty", ANY))).length).toBe(
+			0,
+		);
 		await expect(
-			collect(client.createReadStream("/nope")),
+			collect(client.createReadStream("/nope", ANY)),
 		).rejects.toMatchObject({ reason: "no-such-file" });
 	});
 
@@ -300,7 +319,7 @@ describe("download", () => {
 		const { client, server } = await up({
 			"big.bin": pattern(10 * 1024 * 1024),
 		});
-		const stream = client.createReadStream("/big.bin");
+		const stream = client.createReadStream("/big.bin", ANY);
 		stream.once("readable", () => undefined);
 		await new Promise((r) => setTimeout(r, 300));
 		expect(
@@ -314,7 +333,7 @@ describe("download", () => {
 
 	test("the handles are closed after a download", async () => {
 		const { client, server } = await up({ f: "abc" });
-		await collect(client.createReadStream("/f"));
+		await collect(client.createReadStream("/f", ANY));
 		expect(server.stats.openHandles).toBe(0);
 	});
 
@@ -330,7 +349,7 @@ describe("download", () => {
 				},
 			},
 		);
-		const streams = [1, 2, 3].map(() => client.createReadStream("/f"));
+		const streams = [1, 2, 3].map(() => client.createReadStream("/f", ANY));
 		const results = await Promise.allSettled(streams.map((st) => collect(st)));
 		expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
 		expect(
@@ -479,4 +498,80 @@ test("the helpers write into the served folder", async () => {
 	const { client, root } = await up();
 	writeFileSync(join(root, "late.txt"), "late");
 	expect((await client.stat("/late.txt")).size).toBe(4);
+});
+
+describe("the byte cap of a download", () => {
+	const size = 100_000;
+	const data = pattern(size);
+
+	test("a file of exactly the cap arrives", async () => {
+		const { client } = await up({ f: data });
+		const got = await collect(
+			client.createReadStream("/f", { maxBytes: size }),
+		);
+		expect(got.equals(data)).toBe(true);
+	});
+
+	test("a file one byte over the cap is an error", async () => {
+		const { client } = await up({ f: data });
+		expect(
+			await reasonOf(
+				collect(client.createReadStream("/f", { maxBytes: size - 1 })),
+			),
+		).toBe("too-large");
+		expect(client.alive).toBe(true);
+	});
+
+	test("the cap counts the bytes of the stream: a range that fits it arrives from a larger file", async () => {
+		const { client } = await up({ f: data });
+		const got = await collect(
+			client.createReadStream("/f", { start: 90_000, maxBytes: 10_000 }),
+		);
+		expect(got.equals(data.subarray(90_000))).toBe(true);
+		const part = await collect(
+			client.createReadStream("/f", { start: 10, end: 19, maxBytes: 10 }),
+		);
+		expect(part.equals(data.subarray(10, 20))).toBe(true);
+	});
+
+	test("a cap of 0 takes an empty file and nothing else", async () => {
+		const { client } = await up({ empty: "", one: "x" });
+		expect(
+			(await collect(client.createReadStream("/empty", { maxBytes: 0 })))
+				.length,
+		).toBe(0);
+		expect(
+			await reasonOf(collect(client.createReadStream("/one", { maxBytes: 0 }))),
+		).toBe("too-large");
+	});
+
+	test.each([
+		{ maxBytes: Number.NaN },
+		{ maxBytes: Number.POSITIVE_INFINITY },
+		{ maxBytes: -1 },
+		{ maxBytes: 10, start: Number.NaN },
+		{ maxBytes: 10, start: -1 },
+		{ maxBytes: 10, end: Number.NaN },
+		{ maxBytes: 10, end: 1.5 },
+	])(
+		"%o is refused before anything is sent",
+		{ timeout: 1000 },
+		async (options) => {
+			const { client, server } = await up({ f: data });
+			await expect(
+				collect(client.createReadStream("/f", options)),
+			).rejects.toThrow(RangeError);
+			expect(server.requests.filter((r) => r.type === FXP.OPEN)).toEqual([]);
+		},
+	);
+
+	test("the caller has to set it (checked by tsc)", () => {
+		const without = (client: SftpClient) => [
+			// @ts-expect-error no options: no cap
+			client.createReadStream("/f"),
+			// @ts-expect-error options without a cap
+			client.createReadStream("/f", { start: 1 }),
+		];
+		expect(typeof without).toBe("function");
+	});
 });

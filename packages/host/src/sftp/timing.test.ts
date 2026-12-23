@@ -81,7 +81,9 @@ describe("a slow link is not cut", () => {
 		const total = 16 * CHUNK;
 		const data = pattern(total);
 		const got = watch(
-			collect(s.client.createReadStream("/f", { end: total - 1 })),
+			collect(
+				s.client.createReadStream("/f", { end: total - 1, maxBytes: total }),
+			),
 		);
 		await settle();
 		await s.send({

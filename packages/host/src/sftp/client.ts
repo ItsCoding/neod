@@ -74,6 +74,8 @@ export type SftpStatusReason =
 	| "unsupported"
 	| "busy"
 	| "eof"
+	/** A download went past the `maxBytes` the caller set. */
+	| "too-large"
 	| "other";
 
 /** The server (or the client, before sending) says a request cannot be done. The connection stays up. */
@@ -106,6 +108,7 @@ const DEFAULT_TEXT: Record<SftpStatusReason, string> = {
 	unsupported: "The server does not support that",
 	busy: "Too many requests at once",
 	eof: "End of file",
+	"too-large": "The file is larger than allowed",
 	other: "The server could not do that",
 };
 
@@ -160,6 +163,17 @@ export interface SftpStat extends SftpAttrs {
 export interface SftpEntry {
 	name: string;
 	attrs: SftpStat;
+}
+export interface SftpReadOptions {
+	/** The first byte. Default 0. */
+	start?: number;
+	/** The last byte, inclusive. Default: the end of the file. */
+	end?: number;
+	/**
+	 * The most bytes this stream delivers. A server can send a file that never ends, whatever size it reported, so every
+	 * caller says how much it can take. A larger file ends the stream with a "too-large" error, never as if it were complete.
+	 */
+	maxBytes: number;
 }
 export interface SftpListing {
 	entries: SftpEntry[];
@@ -848,11 +862,11 @@ export class SftpClient extends EventEmitter {
 		}
 	}
 
-	/** A file's bytes, `start` to `end` inclusive (default: all), with up to 16 reads on their way. */
-	createReadStream(
-		path: string,
-		o: { start?: number; end?: number } = {},
-	): Readable {
+	/**
+	 * A file's bytes, `start` to `end` inclusive (default: all) and at most `maxBytes` of them, with up to 16 reads on their
+	 * way.
+	 */
+	createReadStream(path: string, o: SftpReadOptions): Readable {
 		return new SftpReadStream(this.#link, path, o);
 	}
 
@@ -956,6 +970,8 @@ function acceptNames(r: SftpResponse): ListedName[] | null {
 
 // ---- streams ----
 
+const isCount = (v: number): boolean => Number.isSafeInteger(v) && v >= 0;
+
 interface Slot {
 	offset: number;
 	len: number;
@@ -969,22 +985,40 @@ class SftpReadStream extends Readable {
 	readonly #link: Link;
 	readonly #path: string;
 	readonly #endExcl: number;
+	readonly #maxBytes: number;
+	readonly #invalid: RangeError | undefined;
 	readonly #slots: Slot[] = [];
 	#handle: Buffer | undefined;
 	#next: number;
-	#eof = false;
+	/** Where the server first said that the file ends. */
+	#eofAt = Number.POSITIVE_INFINITY;
+	#delivered = 0;
 	#want = false;
 	#finished = false;
 
-	constructor(link: Link, path: string, o: { start?: number; end?: number }) {
+	constructor(link: Link, path: string, o: SftpReadOptions) {
 		super({ highWaterMark: 64 * 1024 });
 		this.#link = link;
 		this.#path = path;
 		this.#next = o.start ?? 0;
-		this.#endExcl = o.end === undefined ? Number.POSITIVE_INFINITY : o.end + 1;
+		this.#maxBytes = o.maxBytes;
+		// One byte more than the cap is asked for: that tells a file that is larger from one that ends there.
+		this.#endExcl = Math.min(
+			o.end === undefined ? Number.POSITIVE_INFINITY : o.end + 1,
+			this.#next + o.maxBytes + 1,
+		);
+		// A `NaN` would ask for nothing and never end, or switch the cap off.
+		if (![this.#next, o.end ?? 0, o.maxBytes].every(isCount))
+			this.#invalid = new RangeError(
+				"start, end and maxBytes of a download are whole numbers from 0",
+			);
 	}
 
 	override _construct(cb: (err?: Error | null) => void): void {
+		if (this.#invalid) {
+			cb(this.#invalid);
+			return;
+		}
 		this.#link
 			.openHandle((id) => ({
 				type: FXP.OPEN,
@@ -1025,7 +1059,7 @@ class SftpReadStream extends Readable {
 		if (!handle || this.destroyed || this.#finished) return;
 		const chunk = this.#link.limits.readChunk;
 		while (
-			!this.#eof &&
+			this.#eofAt === Number.POSITIVE_INFINITY &&
 			this.#slots.length < MAX_IN_FLIGHT &&
 			this.#next < this.#endExcl
 		) {
@@ -1056,6 +1090,8 @@ class SftpReadStream extends Readable {
 			.then(
 				(data) => this.#onData(slot, data, handle),
 				(err: unknown) => {
+					// Past the end of the file nothing is needed: some servers answer such a read with a failure.
+					if (this.#finished || slot.offset > this.#eofAt) return;
 					this.destroy(err as Error);
 				},
 			);
@@ -1066,7 +1102,7 @@ class SftpReadStream extends Readable {
 		if (data === null) {
 			slot.eof = true;
 			slot.done = true;
-			this.#eof = true;
+			this.#eofAt = Math.min(this.#eofAt, slot.offset);
 		} else {
 			slot.parts.push(data);
 			slot.got += data.length;
@@ -1081,10 +1117,15 @@ class SftpReadStream extends Readable {
 	}
 
 	#flush(): void {
-		while (this.#want && !this.#finished) {
+		while (this.#want && !this.#finished && !this.destroyed) {
 			const slot = this.#slots[0];
 			if (!slot?.done) break;
 			this.#slots.shift();
+			this.#delivered += slot.got;
+			if (this.#delivered > this.#maxBytes) {
+				this.destroy(new SftpStatusError(FX.FAILURE, "", "too-large"));
+				return;
+			}
 			if (slot.got > 0)
 				this.#want = this.push(
 					slot.parts.length === 1
@@ -1100,7 +1141,7 @@ class SftpReadStream extends Readable {
 			!this.#finished &&
 			this.#slots.length === 0 &&
 			this.#handle &&
-			(this.#eof || this.#next >= this.#endExcl)
+			(this.#eofAt !== Number.POSITIVE_INFINITY || this.#next >= this.#endExcl)
 		)
 			this.#end();
 	}

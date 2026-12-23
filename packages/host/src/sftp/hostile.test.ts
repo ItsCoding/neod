@@ -2,16 +2,19 @@
  * What the client does with a server that lies, stalls or drops. Each case ends the connection (or the one call) with the one
  * sentence of the plan, leaves no promise pending, and keeps memory bounded.
  */
+import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, test } from "vitest";
 import { SftpClient, SftpConnectionError, SftpStatusError } from "./client.js";
 import { createFakeSftpServer, type HostileMode } from "./fake-server.js";
-import { encodeResponse, FXP } from "./packets.js";
+import { encodeResponse, FX, FXP } from "./packets.js";
 import {
+	ANY,
 	collect,
 	makeRoot,
 	pattern,
 	type Served,
+	scripted,
 	serve,
 } from "./test-support.js";
 
@@ -240,8 +243,8 @@ describe("values that cannot be true", () => {
 
 	test("the same handle for two open files", async () => {
 		const served = await hostile("same-handle");
-		const a = served.client.createReadStream("/f.bin");
-		const b = served.client.createReadStream("/f.bin");
+		const a = served.client.createReadStream("/f.bin", ANY);
+		const b = served.client.createReadStream("/f.bin", ANY);
 		a.on("error", () => undefined);
 		const results = await Promise.allSettled([collect(a), collect(b)]);
 		const errors = results.filter(
@@ -254,13 +257,17 @@ describe("values that cannot be true", () => {
 
 	test("more data than was asked for", async () => {
 		const served = await hostile("data-too-long");
-		violation(await failure(collect(served.client.createReadStream("/f.bin"))));
+		violation(
+			await failure(collect(served.client.createReadStream("/f.bin", ANY))),
+		);
 		gone(served);
 	});
 
 	test("no data and no end of file", async () => {
 		const served = await hostile("data-empty");
-		violation(await failure(collect(served.client.createReadStream("/f.bin"))));
+		violation(
+			await failure(collect(served.client.createReadStream("/f.bin", ANY))),
+		);
 		gone(served);
 	});
 
@@ -275,6 +282,90 @@ describe("values that cannot be true", () => {
 		).toBe(false);
 		expect((err as Error).message.length).toBeLessThan(400);
 		expect(served.client.alive).toBe(true);
+	});
+});
+
+describe("a file that never ends", () => {
+	test("is cut off with a clear error at the cap the caller set, not ended as if complete", async () => {
+		const served = await hostile("endless-read", { files: { f: "x" } });
+		const cap = 100_000;
+		const stream = served.client.createReadStream("/f", { maxBytes: cap });
+		let got = 0;
+		let error: unknown;
+		let ended = false;
+		await new Promise<void>((resolve) => {
+			stream.on("data", (chunk: Buffer) => {
+				got += chunk.length;
+				// The test's own stop, so that a missing cap does not fill the memory.
+				if (got > 10 * cap) stream.destroy();
+			});
+			stream.on("end", () => {
+				ended = true;
+			});
+			stream.on("error", (err) => {
+				error = err;
+			});
+			stream.on("close", resolve);
+		});
+		expect(got).toBeLessThanOrEqual(cap);
+		expect(error).toMatchObject({
+			reason: "too-large",
+			message: "The file is larger than allowed",
+		});
+		expect(ended).toBe(false);
+		// Not the server's fault as far as the protocol goes: the handle is closed and the connection stays.
+		expect(served.client.alive).toBe(true);
+		expect(served.server.stats.openHandles).toBe(0);
+		// Never more than one byte beyond the cap was asked for.
+		const asked = served.server.requests.reduce(
+			(sum, r) => (r.type === FXP.READ ? sum + r.length : sum),
+			0,
+		);
+		expect(asked).toBe(cap + 1);
+	});
+});
+
+describe("a read that fails beyond the end of the file", () => {
+	/** Some servers answer a read past the end with "failure" where OpenSSH says end-of-file. */
+	const chunk = 32 * 1024;
+	const run = async (dataReads: number) => {
+		const s = await scripted();
+		const stream = s.client.createReadStream("/f", ANY);
+		stream.on("error", () => undefined);
+		await new Promise((r) => setImmediate(r));
+		const [open] = s.take();
+		await s.send({
+			type: FXP.HANDLE,
+			id: open?.id ?? 0,
+			handle: Buffer.from("h"),
+		});
+		const reads = s.take();
+		const answer = async (i: number, code?: number) => {
+			const id = reads[i]?.id ?? 0;
+			await s.send(
+				code === undefined
+					? { type: FXP.DATA, id, data: Buffer.alloc(chunk, i) }
+					: { type: FXP.STATUS, id, code, message: "", lang: "" },
+			);
+		};
+		for (let i = 0; i < dataReads; i++) await answer(i);
+		await answer(dataReads, FX.EOF);
+		// Nobody has taken a byte yet when the failure arrives.
+		await answer(dataReads + 1, FX.FAILURE);
+		expect(stream.errored).toBeNull();
+		const parts: Buffer[] = [];
+		stream.on("data", (part: Buffer) => parts.push(part));
+		await once(stream, "end");
+		expect(Buffer.concat(parts).length).toBe(dataReads * chunk);
+		s.client.close();
+	};
+
+	test("after the stream has all it needs: the data is not thrown away", async () => {
+		await run(1);
+	});
+
+	test("while the reader is behind: the data is not thrown away", async () => {
+		await run(4);
 	});
 });
 
@@ -372,7 +463,7 @@ describe("a server that stops answering", () => {
 	test("a download whose reads are not answered ends with the timeout", async () => {
 		const served = await hostile("stall-reads", { timeoutMs: 150 });
 		expect(
-			await failure(collect(served.client.createReadStream("/f.bin"))),
+			await failure(collect(served.client.createReadStream("/f.bin", ANY))),
 		).toMatchObject({ reason: "timeout" });
 		gone(served);
 	});
@@ -406,7 +497,7 @@ describe("a server that stops answering", () => {
 		});
 		const started = Date.now();
 		expect(
-			await failure(collect(client.createReadStream("/f.bin"))),
+			await failure(collect(client.createReadStream("/f.bin", ANY))),
 		).toMatchObject({ reason: "timeout" });
 		expect(Date.now() - started).toBeLessThan(2000);
 	});
@@ -415,7 +506,7 @@ describe("a server that stops answering", () => {
 describe("the connection drops in the middle of a transfer", () => {
 	test("during a download: the stream errors, every request ends, nothing stays open", async () => {
 		const served = await hostile("drop-during-read", { after: 3 });
-		const stream = served.client.createReadStream("/f.bin");
+		const stream = served.client.createReadStream("/f.bin", ANY);
 		const err = await failure(collect(stream));
 		expect(err).toMatchObject({
 			reason: "lost",
@@ -428,7 +519,7 @@ describe("the connection drops in the middle of a transfer", () => {
 			reason: "lost",
 		});
 		await expect(
-			collect(served.client.createReadStream("/small")),
+			collect(served.client.createReadStream("/small", ANY)),
 		).rejects.toMatchObject({ reason: "lost" });
 	});
 
@@ -457,7 +548,7 @@ describe("the connection drops in the middle of a transfer", () => {
 			server: { latencyMs: 20 },
 		});
 		const settled = await Promise.allSettled([
-			collect(served.client.createReadStream("/f.bin")),
+			collect(served.client.createReadStream("/f.bin", ANY)),
 			served.client.stat("/small"),
 			served.client.readdir("/", { maxEntries: 5 }),
 		]);

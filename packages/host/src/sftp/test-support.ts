@@ -69,6 +69,9 @@ export async function serve(
 	}
 }
 
+/** A cap for tests that are not about the cap. */
+export const ANY = { maxBytes: 64 * 1024 * 1024 };
+
 /** Everything a stream delivers, as one buffer. */
 export async function collect(stream: Readable): Promise<Buffer> {
 	const parts: Buffer[] = [];
