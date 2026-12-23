@@ -1,0 +1,240 @@
+import { Readable } from "node:stream";
+import { setImmediate as breathe } from "node:timers/promises";
+import type { MemoryKeepMonths } from "@neo/shared";
+import { asc, gt } from "drizzle-orm";
+import type { FastifyInstance } from "fastify";
+import { writeAudit } from "../auth/audit.js";
+import { type ZipItem, zipStream } from "../backups/browse/tar-zip.js";
+import type { Db } from "../db/open.js";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryGrant,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
+import { type FilesGateDeps, gate } from "../files/gate.js";
+import { Tickets } from "../files/tickets.js";
+import { MemoryLater } from "./errors.js";
+import type { MemoryLocations } from "./location.js";
+import type { RawStore } from "./raw-store.js";
+
+// "Export everything": one zip with `memory/index.json` (computers, projects, sessions) and one file of JSON lines per
+// session, one line per row. It is made while it is downloaded: nothing of it is ever written to neod's disk. It holds every
+// conversation in clear text, so it needs the password (a critical call hands out a one-time ticket for the download).
+
+/** Rows of one read of a session's file. */
+const PAGE = 500;
+
+export interface MemoryExport {
+	/**
+	 * Starts an export. Throws `MemoryLater` when the conversations cannot be reached now. A session that cannot be read
+	 * later on breaks the stream off, so the download fails instead of lacking it.
+	 */
+	open(): Promise<{ name: string; body: AsyncGenerator<Buffer> }>;
+	/** How far the export that runs is, or null. */
+	percent(): number | null;
+	/** A ticket for one download by this session, good for a minute. */
+	ticket(session: string): string;
+	redeem(session: string, ticket: string): boolean;
+}
+
+const time = (ms: number) => new Date(ms).toISOString();
+const json = async function* (value: unknown) {
+	yield Buffer.from(`${JSON.stringify(value, null, "\t")}\n`, "utf8");
+};
+
+export function createExport(deps: {
+	db: Db;
+	raw: Pick<RawStore, "read">;
+	places: Pick<MemoryLocations, "state" | "root">;
+	clock: () => number;
+	keepMonths: () => MemoryKeepMonths;
+}): MemoryExport {
+	const { db, raw, places, clock } = deps;
+	const tickets = new Tickets<true>({ clock });
+	let running: { done: number; total: number } | null = null;
+
+	function contents() {
+		const sessions = db
+			.select()
+			.from(memorySession)
+			.where(gt(memorySession.rows, 0))
+			.orderBy(
+				asc(memorySession.projectId),
+				asc(memorySession.startedAt),
+				asc(memorySession.id),
+			)
+			.all();
+		const answers = db.select().from(memoryAnswer).all();
+		const grants = db.select().from(memoryGrant).all();
+		const file = (s: (typeof sessions)[number]) =>
+			`sessions/${s.projectId}/${s.id}.jsonl`;
+		const index = {
+			version: 1,
+			exportedAt: time(clock()),
+			settings: {
+				keepMonths: deps.keepMonths(),
+				location: places.state().at.location,
+			},
+			computers: db
+				.select()
+				.from(memoryDevice)
+				.all()
+				.map((d) => ({
+					id: d.id,
+					name: d.name,
+					platform: d.platform,
+					addedAt: time(d.createdAt),
+					removedAt: d.revokedAt === null ? null : time(d.revokedAt),
+				})),
+			projects: db
+				.select()
+				.from(memoryProject)
+				.all()
+				.map((p) => ({
+					id: p.id,
+					name: p.name,
+					repository: p.repositoryKey,
+					blocked: p.blocked,
+					computers: answers
+						.filter((a) => a.projectId === p.id)
+						.map((a) => ({
+							id: a.deviceId,
+							answer: a.answer,
+							folder: a.folder,
+						})),
+					alsoVisibleTo: grants
+						.filter((g) => g.projectId === p.id)
+						.map((g) => g.deviceId),
+				})),
+			sessions: sessions.map((s) => ({
+				id: s.id,
+				file: file(s),
+				project: s.projectId,
+				computer: s.deviceId,
+				title: s.title,
+				startedAt: time(s.startedAt),
+				lastAt: time(s.lastAt),
+				rows: s.rows,
+			})),
+		};
+		return { index, sessions, file };
+	}
+
+	async function* lines(
+		session: { id: string; projectId: string; rows: number },
+		progress: { done: number },
+	) {
+		for (let from = 1; from <= session.rows; ) {
+			const rows = await raw.read(
+				session,
+				from,
+				Math.min(PAGE, session.rows - from + 1),
+			);
+			// deleted while the export ran
+			if (rows.length === 0) return;
+			yield Buffer.from(
+				rows
+					.map((row, i) => `${JSON.stringify({ number: from + i, ...row })}\n`)
+					.join(""),
+				"utf8",
+			);
+			from += rows.length;
+			progress.done += rows.length;
+			await breathe();
+		}
+	}
+
+	return {
+		async open() {
+			// asked before the first byte: a NAS that is away is an error the browser can show
+			await places.root(places.state().at);
+			const { index, sessions, file } = contents();
+			const progress = {
+				done: 0,
+				total: sessions.reduce((sum, s) => sum + s.rows, 0),
+			};
+			const now = clock();
+			async function* items(): AsyncGenerator<ZipItem> {
+				yield { name: "memory/index.json", mtime: now, body: json(index) };
+				for (const session of sessions)
+					yield {
+						name: `memory/${file(session)}`,
+						mtime: session.lastAt,
+						body: lines(session, progress),
+					};
+			}
+			async function* body() {
+				running = progress;
+				try {
+					yield* zipStream(items());
+				} finally {
+					if (running === progress) running = null;
+				}
+			}
+			return {
+				name: `neo-memory-${time(now).slice(0, 10)}.zip`,
+				body: body(),
+			};
+		},
+		percent: () =>
+			running &&
+			Math.min(100, Math.floor((running.done * 100) / (running.total || 1))),
+		ticket: (session) => tickets.issue(session, true),
+		redeem: (session, ticket) => tickets.take(session, ticket) === true,
+	};
+}
+
+export const MEMORY_EXPORT_PATH = "/api/memory/export";
+
+/**
+ * `GET /api/memory/export/<ticket>`: the signed-in browser downloads the export. The ticket comes from the critical call
+ * `memory.storage.export`; the gate is the one of a file download (session, transport, origin).
+ */
+export function registerMemoryExport(
+	app: FastifyInstance,
+	deps: FilesGateDeps & {
+		db: Db;
+		clock: () => number;
+		exporter: MemoryExport;
+	},
+): void {
+	const url = `${MEMORY_EXPORT_PATH}/:ticket`;
+	// a HEAD would spend the ticket for a body nobody reads
+	app.head(url, async (_request, reply) =>
+		reply.code(405).header("allow", "GET").send(),
+	);
+	app.get<{ Params: { ticket: string } }>(
+		url,
+		{ exposeHeadRoute: false },
+		async (request, reply) => {
+			const decision = gate(deps, request, { mutating: false });
+			if (!decision.ok)
+				return reply.code(decision.status).send({ error: decision.error });
+			if (!deps.exporter.redeem(decision.session.id, request.params.ticket))
+				return reply.code(404).send({
+					error: "That download is not ready any more; start it again",
+				});
+			try {
+				const { name, body } = await deps.exporter.open();
+				writeAudit(deps.db, deps.clock(), {
+					actor: decision.session.ownerId,
+					action: "memory.export.download",
+					ip: decision.ip,
+				});
+				return reply
+					.header("content-type", "application/zip")
+					.header("content-disposition", `attachment; filename="${name}"`)
+					.header("cache-control", "no-store")
+					.header("x-content-type-options", "nosniff")
+					.send(Readable.from(body, { objectMode: false }));
+			} catch (error) {
+				if (!(error instanceof MemoryLater)) throw error;
+				return reply
+					.code(503)
+					.send({ error: "The conversations cannot be reached right now" });
+			}
+		},
+	);
+}
