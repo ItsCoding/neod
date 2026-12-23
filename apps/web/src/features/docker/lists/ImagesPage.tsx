@@ -95,7 +95,11 @@ export function ImagesPage() {
 	const go = useGo();
 	const projects = useImageProjects().data ?? [];
 	const [updating, setUpdating] = useState<ImageInfo | null>(null);
-	const [removing, setRemoving] = useState<ImageInfo | null>(null);
+	/** The row "Remove image" was asked for, and the rows its image had then: it takes all of its names with it. */
+	const [removing, setRemoving] = useState<{
+		image: ImageInfo;
+		rows: Set<string>;
+	} | null>(null);
 
 	// `?pull=1` (the header's "Pull image") opens the dialog once and leaves the URL clean.
 	useEffect(() => {
@@ -253,7 +257,8 @@ export function ImagesPage() {
 			icon: "trash",
 			danger: !inUseBy(i),
 			disabled: inUse(i),
-			onSelect: () => setRemoving(i),
+			onSelect: () =>
+				setRemoving({ image: i, rows: new Set(namesOf(i).map(rowKey)) }),
 		},
 	];
 
@@ -280,10 +285,12 @@ export function ImagesPage() {
 	const stillListed = (i: ImageInfo) => listed.get(rowKey(i));
 	const toRemove =
 		removing &&
-		held([removing], stillListed, boxes, tagged, (i) => {
-			const now = stillListed(i);
-			if (!now) return "gone";
-			return usedBy(now).length || now.containers > 0 ? "in use" : undefined;
+		held([removing.image], stillListed, boxes, tagged, (i) => {
+			if (!stillListed(i)) return "gone";
+			if (inUse(i)) return "in use";
+			return namesOf(i).every((o) => removing.rows.has(rowKey(o)))
+				? undefined
+				: "tagged again";
 		});
 
 	const noBuild = noBuildOn
@@ -650,11 +657,11 @@ export function ImagesPage() {
 					open
 					onOpenChange={(open) => !open && setRemoving(null)}
 					why={toRemove?.why}
-					title={`Remove ${tagged(removing)}?`}
+					title={`Remove ${tagged(removing.image)}?`}
 					confirmLabel="Remove image"
 					danger
-					message={`The image is not used by any stack. It will be removed from ${boxOf(removing) === "local" ? "the host" : boxName(removing, boxes)} and can be pulled again later (${formatSize(removing.sizeBytes)}).`}
-					onConfirm={() => removeImage.mutateAsync(removing)}
+					message={`The image is not used by any stack. It will be removed from ${boxOf(removing.image) === "local" ? "the host" : boxName(removing.image, boxes)} and can be pulled again later (${formatSize(removing.image.sizeBytes)}).`}
+					onConfirm={() => removeImage.mutateAsync(removing.image)}
 				/>
 			) : null}
 		</>

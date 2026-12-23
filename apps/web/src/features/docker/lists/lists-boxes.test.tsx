@@ -1369,76 +1369,6 @@ describe("the image prune on a phone", () => {
 	});
 });
 
-describe("the pull dialog's name for a box that is removed", () => {
-	it("is the box that was chosen in it, not the one it opened on", async () => {
-		const queryClient = renderPage(<ImagesPage />);
-		await screen.findByRole("group", { name: "Filter by box" });
-		await userEvent.click(screen.getByRole("button", { name: "Pull image" }));
-		const dialog = await screen.findByRole("dialog");
-		await userEvent.selectOptions(
-			within(dialog).getByRole("combobox", { name: "Pull on" }),
-			SECOND.id,
-		);
-		mocks.boxesList.mockResolvedValue([LOCAL]);
-		await act(() => queryClient.refetchQueries());
-		await waitFor(() =>
-			expect(
-				reasonOf(within(dialog).getByRole("button", { name: "Pull" })),
-			).toBe("box-2 is not connected any more."),
-		);
-		expect(
-			within(dialog).getByRole("option", { name: "box-2 (removed)" }),
-		).toBeTruthy();
-	});
-});
-
-describe("a bulk action that fails in part", () => {
-	it("still says what it left out", async () => {
-		const locals = [
-			container({ id: hex("a"), name: "web-local" }),
-			container({ id: hex("e"), name: "db-local" }),
-		];
-		mocks.boxesList.mockResolvedValue([LOCAL]);
-		mocks.containers.mockResolvedValue(locals);
-		mocks.action.mockRejectedValue(new Error("the host refused"));
-		const queryClient = renderPage(<ContainersPage />);
-		await screen.findByRole("table");
-		await select("web-local");
-		await select("db-local");
-		const dialog = await bulkStop();
-		mocks.containers.mockResolvedValue([locals[1]]);
-		await act(() => queryClient.refetchQueries());
-		await userEvent.click(
-			await within(dialog).findByRole("button", { name: "Stop 1 container" }),
-		);
-		await within(dialog).findByText(
-			"1 of 1 could not be stopped. db-local: the host refused. Not stopped: web-local (gone).",
-		);
-	});
-});
-
-describe("the volume prune's sentence about what is unused", () => {
-	it("does not count an entry that is in use by now, and names it after", async () => {
-		const queryClient = renderPage(<VolumesPage />);
-		await screen.findByRole("group", { name: "Filter by box" });
-		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
-		const dialog = await screen.findByRole("dialog");
-		mocks.volumes.mockResolvedValue(
-			VOLUMES.map((v) => (v.box ? { ...v, inUse: true } : v)),
-		);
-		await act(() => queryClient.refetchQueries());
-		await waitFor(() =>
-			expect(dialog.textContent).toContain("Changed: cache on box-2 (in use)."),
-		);
-		expect(dialog.textContent).toContain(
-			"cache is not used by any container and does not belong to a stack.",
-		);
-		expect(dialog.textContent).toContain(
-			"This volume and its data (200 MB) will be deleted for good.",
-		);
-	});
-});
-
 const PG = `sha256:${hex("1")}`;
 const OLD = `sha256:${hex("2")}`;
 /** One image with two names; the container was made from the first. */
@@ -1558,5 +1488,115 @@ describe("an image with several names in the prune", () => {
 				.getByRole("menuitem", { name: entry })
 				.hasAttribute("data-disabled"),
 		).toBe(true);
+	});
+});
+
+describe("'Remove image' and the names of the image", () => {
+	const named = (tag: string, at: Partial<ImageInfo>, containers = 0) =>
+		image({ id: PG, repo: "local/app", tag, containers, ...at });
+	const openRemove = async (at: Partial<ImageInfo>) => {
+		mocks.images.mockResolvedValue([named("b3", at), named("b4", at)]);
+		const { change } = await openImages();
+		await openMenu(screen.getByText(":b4").closest("tr") as HTMLElement);
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Remove image" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Remove image" });
+		// the names it had when the dialog opened are no reason
+		expect(isOff(confirm())).toBe(false);
+		return { dialog, confirm, change };
+	};
+
+	it.each([
+		{ ...HERE, why: "local/app:b4 is tagged again." },
+		{ ...THERE, why: "local/app:b4 on box-2 changed since this was opened." },
+	])("removes nothing when a name was added: $where", async ({ at, why }) => {
+		const { dialog, confirm, change } = await openRemove(at);
+		await change([named("b3", at), named("b4", at), named("latest", at)]);
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(`${why} Nothing is done.`);
+		await userEvent.click(confirm());
+		expect(mocks.imageRemove).not.toHaveBeenCalled();
+	});
+
+	it("removes nothing when another name of the image comes into use", async () => {
+		const { dialog, confirm, change } = await openRemove({});
+		await change([named("b3", {}, 1), named("b4", {})]);
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(
+			"local/app:b4 is in use. Nothing is done.",
+		);
+	});
+});
+
+describe("the pull dialog's name for a box that is removed", () => {
+	it("is the box that was chosen in it, not the one it opened on", async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Pull image" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.selectOptions(
+			within(dialog).getByRole("combobox", { name: "Pull on" }),
+			SECOND.id,
+		);
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		await act(() => queryClient.refetchQueries());
+		await waitFor(() =>
+			expect(
+				reasonOf(within(dialog).getByRole("button", { name: "Pull" })),
+			).toBe("box-2 is not connected any more."),
+		);
+		expect(
+			within(dialog).getByRole("option", { name: "box-2 (removed)" }),
+		).toBeTruthy();
+	});
+});
+
+describe("a bulk action that fails in part", () => {
+	it("still says what it left out", async () => {
+		const locals = [
+			container({ id: hex("a"), name: "web-local" }),
+			container({ id: hex("e"), name: "db-local" }),
+		];
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.containers.mockResolvedValue(locals);
+		mocks.action.mockRejectedValue(new Error("the host refused"));
+		const queryClient = renderPage(<ContainersPage />);
+		await screen.findByRole("table");
+		await select("web-local");
+		await select("db-local");
+		const dialog = await bulkStop();
+		mocks.containers.mockResolvedValue([locals[1]]);
+		await act(() => queryClient.refetchQueries());
+		await userEvent.click(
+			await within(dialog).findByRole("button", { name: "Stop 1 container" }),
+		);
+		await within(dialog).findByText(
+			"1 of 1 could not be stopped. db-local: the host refused. Not stopped: web-local (gone).",
+		);
+	});
+});
+
+describe("the volume prune's sentence about what is unused", () => {
+	it("does not count an entry that is in use by now, and names it after", async () => {
+		const queryClient = renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		mocks.volumes.mockResolvedValue(
+			VOLUMES.map((v) => (v.box ? { ...v, inUse: true } : v)),
+		);
+		await act(() => queryClient.refetchQueries());
+		await waitFor(() =>
+			expect(dialog.textContent).toContain("Changed: cache on box-2 (in use)."),
+		);
+		expect(dialog.textContent).toContain(
+			"cache is not used by any container and does not belong to a stack.",
+		);
+		expect(dialog.textContent).toContain(
+			"This volume and its data (200 MB) will be deleted for good.",
+		);
 	});
 });
