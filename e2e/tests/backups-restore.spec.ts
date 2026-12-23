@@ -140,7 +140,8 @@ test("a folder of the host is restored in place: its old content is moved aside"
 	await add.getByLabel("Name").fill("Photos");
 	await add.getByRole("button", { name: "Add a folder…" }).click();
 	const picker = page.getByRole("dialog", { name: "Add a folder" });
-	await picker.getByLabel("Folder").fill(folder);
+	// exact: the Up button of the path bar is "Parent folder"
+	await picker.getByLabel("Folder", { exact: true }).fill(folder);
 	await picker.getByRole("button", { name: "Use this folder" }).click();
 	await add.getByRole("button", { name: "Add item" }).click();
 	// the new item's page opens on What is included

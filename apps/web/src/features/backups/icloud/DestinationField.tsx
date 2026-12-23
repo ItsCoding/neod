@@ -1,10 +1,11 @@
 import type { ICloudDestination, ICloudDisk } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Field, Input, Select } from "@/components/ui/fields";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { DiskNote } from "./DiskNote";
@@ -102,50 +103,61 @@ export function DestinationField({
 					{...(diskTitle ? { title: diskTitle } : {})}
 				/>
 			) : null}
-			<div className="row between wrap-f g8">
-				<span className="bk-help">
-					{folder ? (
-						<>
-							{roots.chosen}:{" "}
-							<code className="mono">{listing.data?.path ?? folder}</code>
-						</>
-					) : (
-						roots.empty
-					)}
-				</span>
+			<span className="bk-help">
 				{folder ? (
+					<>
+						{roots.chosen}:{" "}
+						<code className="mono">{listing.data?.path ?? folder}</code>
+					</>
+				) : (
+					roots.empty
+				)}
+			</span>
+			{/* the field stands in a form, so the list is only as high as what it holds */}
+			<div className="fb-pick is-fit">
+				<div className="fb-pick-bar">
 					<Button
+						variant="ghost"
 						size="sm"
+						iconOnly
+						icon="arrow-up"
+						aria-label="Parent folder"
+						disabled={!folder}
 						onClick={() =>
 							onChange({
 								share,
 								folder: folder.split("/").slice(0, -1).join("/"),
 							})
 						}
-					>
-						Up
-					</Button>
+					/>
+					{/* "/" is the top of the place chosen above; the folder handed out has no slash first */}
+					<PathCrumbs
+						path={`/${folder}`}
+						label="Path"
+						onOpen={(path) => onChange({ share, folder: path.slice(1) })}
+					/>
+				</div>
+				{/* a folder with nothing in it, or one still being read, has no list */}
+				{listing.isError || listing.data?.folders.length ? (
+					<FolderRows
+						folders={(listing.data?.folders ?? []).map((child) => ({
+							name: child,
+						}))}
+						state={listing.isError ? "error" : "ready"}
+						error={
+							listing.isError ? (
+								<span role="status">
+									<b>Cannot list this folder</b>
+									<br />
+									{errorText(listing.error)}
+								</span>
+							) : undefined
+						}
+						emptyText=""
+						onOpen={(child) => onChange({ share, folder: below(child) })}
+					/>
 				) : null}
 			</div>
-			{listing.isError ? (
-				<Banner kind="warn" title="Cannot list this folder">
-					{errorText(listing.error)}
-				</Banner>
-			) : listing.data?.folders.length ? (
-				<div className="bk-pl">
-					{listing.data.folders.map((child) => (
-						<button
-							type="button"
-							key={child}
-							className="bk-pl-row"
-							onClick={() => onChange({ share, folder: below(child) })}
-						>
-							<Icon name="folder" size="sm" />
-							<span>{child}</span>
-						</button>
-					))}
-				</div>
-			) : null}
 			<Field label="New folder in here" htmlFor={`${roots.id}-new-folder`}>
 				<div className="row g8">
 					<Input
