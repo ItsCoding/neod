@@ -27,6 +27,8 @@ import {
 	askpassEnv,
 	type ChannelOutcome,
 	openAskpassChannel,
+	parentFromStat,
+	procParentOf,
 } from "./askpass-channel.js";
 
 // The one-time channel between neod and the askpass (design D5b): the real askpass program, its main and the real channel, with
@@ -619,6 +621,16 @@ describe("who asks is told by the process tree", () => {
 				kill: () => {},
 			}),
 		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+});
+
+describe("the parent of a process, as /proc tells it", () => {
+	test("the field after the program's name, whatever the name holds", () => {
+		expect(parentFromStat("200 (ssh) S 100 200 200 0 -1")).toBe(100);
+		expect(parentFromStat("200 (a) b ) (c) S 100 200")).toBe(100);
+		expect(parentFromStat("200 (ssh) S 0 200")).toBeNull();
+		expect(parentFromStat("")).toBeNull();
+		expect(procParentOf(2 ** 30)).toBeNull();
 	});
 });
 

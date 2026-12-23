@@ -18,8 +18,16 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { TextPty } from "../pty-text.js";
 import {
+	DEST_PASSWORD,
+	type FakeServer,
+	fakeSsh,
+	JUMP_PASSWORD,
+	leaks,
+	OTHER_HOST_KEY,
+} from "./__fixtures__/askpass-harness.test.support.js";
+import {
+	type InstallServerKeyOptions,
 	installServerKey,
 	KEY_INSTALL_SCRIPT,
 	KEY_REMOVE_SCRIPT,
@@ -28,7 +36,11 @@ import {
 	SERVER_TEST_SCRIPT,
 	testServer,
 } from "./server-key-install.js";
-import type { ServerEndpoint, ServerHop } from "./server-ssh.js";
+import {
+	probeServerHostKey,
+	type ServerEndpoint,
+	type ServerHop,
+} from "./server-ssh.js";
 import { RemoteError } from "./types.js";
 
 const PASSWORD = "hunter2-planted-password";
@@ -41,10 +53,15 @@ const PUBLIC_KEY =
 const COMMENT = "neod-srv-0a1b2c3d";
 
 let base: string;
+let short: string;
 beforeEach(() => {
 	base = mkdtempSync(join(tmpdir(), "neo-key-install-test-"));
+	short = mkdtempSync("/tmp/neo-ki-");
 });
-afterEach(() => rmSync(base, { recursive: true, force: true }));
+afterEach(() => {
+	rmSync(base, { recursive: true, force: true });
+	rmSync(short, { recursive: true, force: true });
+});
 
 const TARGET = {
 	address: "192.168.1.50",
@@ -53,122 +70,92 @@ const TARGET = {
 	hostKey: HOST_KEY,
 };
 
-interface Spawned {
-	file: string;
-	args: string[];
-	env: Record<string, string>;
-	config: string;
-	knownHosts: string;
-	typed: string[];
-	killed: boolean;
-}
+const AT_DEST = "192.168.1.50:22";
+const AT_JUMP = "bastion.example.com:22";
+const JUMP: ServerHop = {
+	address: "bastion.example.com",
+	port: 22,
+	user: "jumper",
+	signIn: { kind: "key", privateKey: PRIVATE_KEY },
+	hostKey: HOST_KEY,
+};
 
-/** A pty that plays a script of what ssh prints: each step is shown after the previous one (the password is typed after a prompt). */
-function fakePty(steps: string[], exitCode: number | "never" = 0) {
-	const spawned: Spawned[] = [];
-	const spawnPty = (
-		file: string,
-		args: string[],
-		env: Record<string, string>,
-	) => {
-		const configFile = args[args.indexOf("-F") + 1] ?? "";
-		const record: Spawned = {
-			file,
-			args,
-			env,
-			config: readFileSync(configFile, "utf8"),
-			knownHosts: readFileSync(join(configFile, "..", "known_hosts"), "utf8"),
-			typed: [],
-			killed: false,
-		};
-		spawned.push(record);
-		let onData: (text: string) => void = () => {};
-		let onExit: (code: number | null) => void = () => {};
-		let next = 0;
-		const show = () => {
-			const step = steps[next++];
-			if (step !== undefined) onData(step);
-			if (next >= steps.length && exitCode !== "never" && !record.killed)
-				queueMicrotask(() => onExit(exitCode));
-		};
-		const pty: TextPty = {
-			onData(cb) {
-				onData = cb;
-				queueMicrotask(show);
-			},
-			onExit(cb) {
-				onExit = cb;
-			},
-			write(text) {
-				record.typed.push(text);
-				queueMicrotask(show);
-			},
-			kill() {
-				record.killed = true;
-				onExit(null);
-			},
-		};
-		return pty;
-	};
-	return { spawnPty, spawned };
-}
-
-const install = (
-	steps: string[],
-	over: Partial<Parameters<typeof installServerKey>[0]> = {},
-	exitCode: number | "never" = 0,
-) => {
-	const { spawnPty, spawned } = fakePty(steps, exitCode);
+/** `installServerKey` against the stand-in ssh: the real askpass program, its main and the real channel. */
+function install(
+	server: FakeServer = {},
+	over: Partial<InstallServerKeyOptions> = {},
+	jump: FakeServer = {},
+) {
+	// a unix socket path is short, so these folders are in /tmp and not in the (long) temp folder of a Mac
+	const fakeDir = mkdtempSync(join(short, "fake-"));
+	const runs = mkdtempSync(join(short, "run-"));
+	const password = over.password ?? PASSWORD;
+	const fake = fakeSsh(fakeDir, {
+		[AT_DEST]: { password, ...server },
+		[AT_JUMP]: jump,
+	});
 	const run = installServerKey({
 		target: TARGET,
 		name: "web-02",
-		password: PASSWORD,
+		password,
 		publicKeyLine: `${PUBLIC_KEY} ${COMMENT}`,
 		comment: COMMENT,
-		spawnPty,
-		baseDir: base,
-		timeoutMs: 2000,
+		exec: fake.exec,
+		parentOf: fake.parentOf,
+		baseDir: runs,
+		timeoutMs: 10_000,
 		...over,
 	});
-	return { run, spawned };
-};
+	return { run, fake, runs };
+}
 
 describe("installServerKey", () => {
-	test("types the password into the prompt once, and the password is nowhere else", async () => {
-		const { run, spawned } = install([
-			"user@192.168.1.50's password: ",
-			`${PASSWORD}\r\nneod-key:ok\r\n`,
-		]);
+	test("hands the password to ssh once, and the password is nowhere else", async () => {
+		const { run, fake, runs } = install();
 		await run;
-		const call = spawned[0];
-		expect(call?.typed).toEqual([`${PASSWORD}\n`]);
+		expect(fake.sends().map((e) => [e.hop, e.answers])).toEqual([
+			["dest", [PASSWORD]],
+		]);
+		const [call] = fake.calls;
+		expect(fake.calls).toHaveLength(1);
 		expect(call?.file).toBe("ssh");
-		// not in argv, not in the environment, not in the config or the known_hosts file
-		const everywhere = [
-			...(call?.args ?? []),
-			...Object.values(call?.env ?? {}),
-			call?.config,
-			call?.knownHosts,
-		].join("\n");
-		expect(everywhere).not.toContain(PASSWORD);
 		expect(Object.keys(call?.env ?? {}).sort()).toEqual([
-			"LANG",
+			"NEO_ASKPASS_MAIN",
+			"NEO_ASKPASS_NODE",
+			"NEO_ASKPASS_SOCKET",
 			"PATH",
+			"SSH_ASKPASS",
+			"SSH_ASKPASS_REQUIRE",
 			"TERM",
 		]);
+		// not in argv, not in the environment, not in any file of the folder while ssh ran
+		expect(
+			leaks(
+				{
+					argv: call?.args,
+					env: call?.env,
+					start: fake.of("start"),
+					ask: fake.asks(),
+				},
+				[PASSWORD],
+			),
+		).toEqual([]);
 		// the folder is gone when the call is over
-		expect(readdirSync(base)).toEqual([]);
+		expect(readdirSync(runs)).toEqual([]);
 	});
 
 	test("the config asks for the one password, strictly against the pinned host key", async () => {
-		const { run, spawned } = install(["password: ", "neod-key:ok\r\n"]);
+		const { run, fake } = install();
 		await run;
-		const call = spawned[0];
-		expect(call?.args.slice(0, 1)).toEqual(["-F"]);
-		expect(call?.args.slice(2, 5)).toEqual(["-tt", "--", "neo-dest"]);
+		const args = fake.calls[0]?.args ?? [];
+		expect(args.slice(0, 1)).toEqual(["-F"]);
+		expect(args.slice(2, 5)).toEqual(["-T", "--", "neo-dest"]);
+		const [start] = fake.of("start");
+		const config = start?.files?.config?.content ?? "";
 		for (const line of [
 			"PreferredAuthentications password,keyboard-interactive",
 			"PubkeyAuthentication no",
+			"IdentityFile none",
 			"PasswordAuthentication yes",
 			"NumberOfPasswordPrompts 1",
 			"BatchMode no",
@@ -176,43 +163,59 @@ describe("installServerKey", () => {
 			"ClearAllForwardings yes",
 			"HostKeyAlgorithms ssh-ed25519",
 		])
-			expect(call?.config).toContain(`  ${line}\n`);
-		expect(call?.config).not.toMatch(/IdentityFile/);
-		expect(call?.knownHosts).toBe(`192.168.1.50 ${HOST_KEY}\n`);
+			expect(config).toContain(`  ${line}\n`);
+		expect(start?.files?.known_hosts?.content).toBe(
+			`192.168.1.50 ${HOST_KEY}\n`,
+		);
 		// the remote command is the script with the key and the comment as parameters
-		const remote = call?.args.at(-1) ?? "";
+		const remote = args.at(-1) ?? "";
 		expect(remote).toContain(`'neo-key' '${PUBLIC_KEY}' '${COMMENT}'`);
 		expect(remote.startsWith("'sh' '-c' '")).toBe(true);
 	});
 
-	test("a second prompt means the password was wrong: it is not typed again", async () => {
-		const { run, spawned } = install([
-			"password: ",
-			"Permission denied, please try again.\r\nuser@192.168.1.50's password: ",
-		]);
+	test("a second question means the password was wrong: it is not sent twice", async () => {
+		const { run, fake } = install({
+			password: "another",
+			methods: ["publickey", "password", "keyboard-interactive"],
+		});
 		await expect(run).rejects.toMatchObject({
 			code: "INVALID",
 			message: "Wrong user or password.",
 		});
-		expect(spawned[0]?.typed).toEqual([`${PASSWORD}\n`]);
-		expect(spawned[0]?.killed).toBe(true);
+		expect(fake.sends().map((e) => e.answers)).toEqual([[PASSWORD]]);
+	});
+
+	test("a wrong password on a server that only has the one method", async () => {
+		const { run, fake } = install({ password: "another" });
+		await expect(run).rejects.toMatchObject({
+			code: "INVALID",
+			message: "Wrong user or password.",
+		});
+		expect(fake.sends()).toHaveLength(1);
 	});
 
 	test("a server that never asks for a password does not take password logins", async () => {
-		const { run, spawned } = install(
-			["user@192.168.1.50: Permission denied (publickey).\r\n"],
-			{},
-			255,
-		);
+		const { run, fake } = install({ methods: ["publickey"] });
 		await expect(run).rejects.toMatchObject({
 			code: "INVALID",
 			message: "web-02 does not accept passwords for user. Sign in with a key.",
 		});
-		expect(spawned[0]?.typed).toEqual([]);
+		expect(fake.asks()).toEqual([]);
+	});
+
+	test("a question that is not the password's is not answered", async () => {
+		const { run, fake } = install({
+			methods: ["keyboard-interactive"],
+			kbdint: [["Verification code: "]],
+		});
+		await expect(run).rejects.toThrow(
+			/^web-02 asks for a one-time code at every login/,
+		);
+		expect(fake.sends()).toEqual([]);
 	});
 
 	test("a linked authorized_keys is said in a sentence", async () => {
-		const { run } = install(["password: ", "neod-key:link\r\n"]);
+		const { run } = install({ stdout: "neod-key:link\n" });
 		await expect(run).rejects.toMatchObject({
 			code: "CONFLICT",
 			message:
@@ -221,115 +224,87 @@ describe("installServerKey", () => {
 	});
 
 	// as OpenSSH 10.0 writes it (sshconnect2.c `userauth()`): the jump's ssh refuses before the server is ever reached
-	test("a jump host that refuses neod's key is named, and no password is typed", async () => {
-		const jump: ServerHop = {
-			address: "bastion.example.com",
-			port: 22,
-			user: "jumper",
-			signIn: { kind: "key", privateKey: PRIVATE_KEY },
-			hostKey: HOST_KEY,
-		};
-		const { run, spawned } = install(
-			["jumper@bastion.example.com: Permission denied (publickey).\r\n"],
-			{ target: { ...TARGET, jump }, jumpName: "bastion" },
-			255,
+	test("a jump host that refuses neod's key is named, and no password is sent", async () => {
+		const { run, fake } = install(
+			{},
+			{ target: { ...TARGET, jump: JUMP }, jumpName: "bastion" },
+			{ methods: ["publickey"], key: "refused" },
 		);
 		await expect(run).rejects.toMatchObject({
 			code: "UNAVAILABLE",
 			message:
 				"bastion refused neod's key for jumper. Add the key on the server (Servers › bastion › Sign-in) or set it up with the password.",
 		});
-		expect(spawned[0]?.typed).toEqual([]);
-	});
-
-	test("a wrong user or password after the prompt", async () => {
-		const { run } = install(
-			["password: ", "Permission denied (publickey,password).\r\n"],
-			{},
-			255,
-		);
-		await expect(run).rejects.toMatchObject({
-			message: "Wrong user or password.",
-		});
+		expect(fake.asks()).toEqual([]);
 	});
 
 	test("a password of up to 1023 bytes without a line break is taken, a longer one is told so", async () => {
 		// ssh reads 1023 bytes of an answer and cuts the rest: a longer password would read as a wrong one
 		const longest = `${"\u00fc".repeat(511)}a`;
-		const taken = install(["password: ", "neod-key:ok\r\n"], {
-			password: longest,
-		});
+		const taken = install({}, { password: longest });
 		await taken.run;
-		expect(taken.spawned[0]?.typed).toEqual([`${longest}\n`]);
+		expect(taken.fake.sends().map((e) => e.answers)).toEqual([[longest]]);
 		for (const password of [
 			"\u00fc".repeat(512),
 			"x".repeat(1024),
 			"a\nb",
 			"a\rb",
 		]) {
-			const { run, spawned } = install(["password: "], { password });
+			const { run, fake } = install({}, { password });
 			await expect(run).rejects.toMatchObject({
 				code: "INVALID",
 				message: "A password can have up to 1023 bytes and no line break.",
 			});
-			expect(spawned).toHaveLength(0);
+			expect(fake.calls).toHaveLength(0);
 		}
 	});
 
 	test("a password that is part of neod's own marker does not hide the answer", async () => {
 		await expect(
-			install(["password: ", "neod-key:ok\r\n"], { password: "neod" }).run,
+			install({}, { password: "neod" }).run,
 		).resolves.toBeUndefined();
 		await expect(
-			install(["password: ", "neod-key:link\r\n"], { password: "key" }).run,
+			install({ stdout: "neod-key:link\n" }, { password: "key" }).run,
 		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 
-	test("a changed host key is refused before any password is typed", async () => {
-		const { run, spawned } = install(
-			[
-				"REMOTE HOST IDENTIFICATION HAS CHANGED!\r\nHost key verification failed.\r\n",
-			],
-			{},
-			255,
-		);
+	test("a changed host key is refused before any password is asked for", async () => {
+		const { run, fake } = install({ hostKey: OTHER_HOST_KEY });
 		await expect(run).rejects.toMatchObject({ code: "CONFLICT" });
 		await expect(run).rejects.toThrow(
 			/^web-02 answered with a different host key/,
 		);
-		expect(spawned[0]?.typed).toEqual([]);
+		expect(fake.asks()).toEqual([]);
+		expect(fake.sends()).toEqual([]);
 	});
 
 	test("a server that cannot be reached, and one that does not answer in time", async () => {
 		await expect(
-			install(
-				["ssh: connect to host 192.168.1.50 port 22: Connection refused\r\n"],
-				{},
-				255,
-			).run,
+			install({ unreachable: "Connection refused" }).run,
 		).rejects.toThrow(
 			"web-02 (192.168.1.50:22) cannot be reached: connection refused.",
 		);
 		await expect(
-			install(["password: "], { timeoutMs: 30 }, "never").run,
+			install({ hang: true }, { timeoutMs: 300 }).run,
 		).rejects.toThrow("web-02 did not answer in time");
 	});
 
-	test("an echoed password is in no thrown message", async () => {
+	test("a password the server sends back is in no thrown message", async () => {
 		const { run } = install(
-			[
-				"password: ",
-				// the terminal echoed the password on a line of its own, which ssh's text is read from first
-				`${PASSWORD}\r\nssh: connect to host 192.168.1.50 port 22: Connection refused\r\n`,
-			],
-			{},
-			255,
+			{
+				after: {
+					// capitals in the password: the sentence writes the reason in lower case
+					stderr: `${DEST_PASSWORD}\r\nssh: connect to host 192.168.1.50 port 22: Connection refused`,
+					code: 255,
+				},
+			},
+			{ password: DEST_PASSWORD },
 		);
 		const error = await run.catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(NeoError);
 		expect((error as Error).message).toContain("cannot be reached");
-		expect(String((error as Error).message)).not.toContain(PASSWORD);
-		expect(JSON.stringify(error)).not.toContain(PASSWORD);
+		const said = `${(error as Error).message} ${JSON.stringify(error)}`;
+		expect(said.toLowerCase()).not.toContain(DEST_PASSWORD.toLowerCase());
 	});
 
 	test("what is refused before ssh runs", async () => {
@@ -350,11 +325,11 @@ describe("installServerKey", () => {
 			{ target: { ...TARGET, hostKey: "nonsense" } },
 			{ target: { ...TARGET, hostKey: `${HOST_KEY}\n${HOST_KEY}` } },
 		]) {
-			const { run, spawned } = install(["password: "], over);
+			const { run, fake, runs } = install({}, over);
 			await expect(run).rejects.toBeInstanceOf(NeoError);
-			expect(spawned).toHaveLength(0);
+			expect(fake.calls).toHaveLength(0);
+			expect(readdirSync(runs)).toEqual([]);
 		}
-		expect(readdirSync(base)).toEqual([]);
 	});
 
 	test("the line options are exactly restrict,pty", () => {
@@ -364,24 +339,40 @@ describe("installServerKey", () => {
 	});
 
 	test("through a jump host: the jump logs in with its key, strictly", async () => {
-		const jump: ServerHop = {
-			address: "bastion.example.com",
-			port: 2222,
-			user: "jumper",
-			signIn: { kind: "key", privateKey: PRIVATE_KEY },
-			hostKey: HOST_KEY,
-		};
-		const { run, spawned } = install(["password: ", "neod-key:ok\r\n"], {
-			target: { ...TARGET, jump },
-		});
+		const { run, fake } = install({}, { target: { ...TARGET, jump: JUMP } });
 		await run;
-		const config = spawned[0]?.config ?? "";
+		const config = fake.of("start")[0]?.files?.config?.content ?? "";
 		expect(config).toContain("  ProxyJump neo-jump\n");
 		const jumpBlock = config.slice(0, config.indexOf("Host neo-dest"));
 		expect(jumpBlock).toContain("  BatchMode yes\n");
 		expect(jumpBlock).toContain("  PreferredAuthentications publickey\n");
 		expect(config).not.toContain("planted-secret");
-		expect(spawned[0]?.args.join("\n")).not.toContain("planted-secret");
+		expect(fake.calls[0]?.args.join("\n")).not.toContain("planted-secret");
+		expect(fake.sends().map((e) => e.hop)).toEqual(["dest"]);
+	});
+
+	test("through a jump host with a saved password: each password goes to its own server", async () => {
+		const jump: ServerHop = {
+			...JUMP,
+			signIn: {
+				kind: "password",
+				password: () => JUMP_PASSWORD,
+				gate: "srv-0b0b0b0b/1",
+			},
+		};
+		const { run, fake } = install(
+			{},
+			{ target: { ...TARGET, jump }, password: DEST_PASSWORD },
+			{ password: JUMP_PASSWORD },
+		);
+		await run;
+		expect(fake.sends().map((e) => [e.server, e.answers])).toEqual([
+			["jumper@bastion.example.com:22", [JUMP_PASSWORD]],
+			["user@192.168.1.50:22", [DEST_PASSWORD]],
+		]);
+		expect(leaks({ calls: fake.calls.map((c) => [c.args, c.env]) })).toEqual(
+			[],
+		);
 	});
 });
 
@@ -739,6 +730,124 @@ describe("testServer", () => {
 		expect(error).toBeInstanceOf(RemoteError);
 		expect((error as RemoteError).kind).toBe("auth");
 		expect(readdirSync(base)).toEqual([]);
+	});
+});
+
+describe("with a saved password: test, removal and first contact", () => {
+	const signIn = (value: string, gate: string): ServerHop["signIn"] => ({
+		kind: "password",
+		password: () => value,
+		gate,
+	});
+	const passwordJump: ServerHop = {
+		...JUMP,
+		signIn: signIn(JUMP_PASSWORD, "srv-0b0b0b0b/1"),
+	};
+	const endpoint: ServerEndpoint = {
+		...ENDPOINT,
+		signIn: signIn(DEST_PASSWORD, "srv-0a1b2c3d/1"),
+		jump: passwordJump,
+	};
+
+	function setup(dest: FakeServer = {}, jump: FakeServer = {}) {
+		const fake = fakeSsh(mkdtempSync(join(short, "fake-")), {
+			[AT_DEST]: { password: DEST_PASSWORD, ...dest },
+			[AT_JUMP]: { password: JUMP_PASSWORD, ...jump },
+		});
+		const runs = mkdtempSync(join(short, "run-"));
+		return {
+			fake,
+			runs,
+			deps: {
+				exec: fake.exec,
+				spawnProcess: fake.spawnProcess,
+				parentOf: fake.parentOf,
+				baseDir: runs,
+			},
+		};
+	}
+
+	const sent = (fake: ReturnType<typeof setup>["fake"]) =>
+		fake.sends().map((e) => `${e.server} ${e.answers?.join()}`);
+
+	test("test signs in twice, once for the facts and once for sftp", async () => {
+		const { fake, runs, deps } = setup();
+		await expect(testServer(endpoint, deps)).resolves.toEqual({
+			system: "Linux 6.12.0",
+			tmux: true,
+			sftp: true,
+		});
+		expect(fake.calls.map((c) => c.kind)).toEqual(["exec", "pipe"]);
+		expect(sent(fake).sort()).toEqual(
+			[
+				`jumper@bastion.example.com:22 ${JUMP_PASSWORD}`,
+				`jumper@bastion.example.com:22 ${JUMP_PASSWORD}`,
+				`user@192.168.1.50:22 ${DEST_PASSWORD}`,
+				`user@192.168.1.50:22 ${DEST_PASSWORD}`,
+			].sort(),
+		);
+		expect(
+			leaks({
+				calls: fake.calls.map((c) => [c.args, c.env]),
+				ask: fake.asks(),
+			}),
+		).toEqual([]);
+		expect(readdirSync(runs)).toEqual([]);
+	});
+
+	test("a refused test is one ssh", async () => {
+		const { fake, deps } = setup({ password: "something else" });
+		await expect(testServer(endpoint, deps)).rejects.toMatchObject({
+			hop: "dest",
+			refusal: { reason: "password" },
+		});
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	test("removing the key signs in with the password", async () => {
+		const { fake, deps } = setup();
+		await expect(removeServerKey(endpoint, COMMENT, deps)).resolves.toBe(
+			"removed",
+		);
+		expect(fake.sends()).toHaveLength(2);
+	});
+
+	const probe = (deps: ReturnType<typeof setup>["deps"]) =>
+		probeServerHostKey(
+			{
+				address: "192.168.1.50",
+				port: 22,
+				user: "user",
+				jump: passwordJump,
+			},
+			deps,
+		);
+
+	test("first contact through the jump sends the jump's password and nothing to the server", async () => {
+		const { fake, runs, deps } = setup();
+		const found = await probe(deps);
+		expect(found.hostKey?.key).toBe(HOST_KEY);
+		expect(found.authMethods).toEqual(["publickey", "password"]);
+		expect(found.error).toBeNull();
+		expect(sent(fake)).toEqual([
+			`jumper@bastion.example.com:22 ${JUMP_PASSWORD}`,
+		]);
+		expect(readdirSync(runs)).toEqual([]);
+	});
+
+	test("first contact with a changed or a refusing jump", async () => {
+		const changed = setup({}, { hostKey: OTHER_HOST_KEY });
+		expect((await probe(changed.deps)).error).toMatchObject({
+			kind: "host-key-changed",
+			hop: "jump",
+		});
+		expect(changed.fake.asks()).toEqual([]);
+		const refused = setup({}, { password: "something else" });
+		expect((await probe(refused.deps)).error).toMatchObject({
+			hop: "jump",
+			refusal: { reason: "password" },
+		});
+		expect(refused.fake.sends()).toHaveLength(1);
 	});
 });
 

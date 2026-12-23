@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { extname, join } from "node:path";
@@ -20,6 +21,25 @@ export const ASKPASS_PROGRAM = fileURLToPath(
 const ASKPASS_MAIN = fileURLToPath(
 	new URL(`./askpass${extname(import.meta.url)}`, import.meta.url),
 );
+
+/** The parent of a process: the second field after the last `)` of `/proc/<pid>/stat` (a program name may hold brackets). */
+export function parentFromStat(stat: string): number | null {
+	const ppid = Number(
+		stat
+			.slice(stat.lastIndexOf(")") + 1)
+			.trim()
+			.split(" ")[1],
+	);
+	return Number.isInteger(ppid) && ppid > 0 ? ppid : null;
+}
+
+export function procParentOf(pid: number): number | null {
+	try {
+		return parentFromStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+	} catch {
+		return null;
+	}
+}
 
 /** What ssh's environment needs for the askpass of the channel at `socketPath`: paths only, no secret. */
 export function askpassEnv(socketPath: string): Record<string, string> {

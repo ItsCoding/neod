@@ -27,7 +27,12 @@ export interface FakeServer {
 	expired?: "change-request" | "no-shell";
 	/** "refused": the server takes keys but not this one. */
 	key?: "refused";
-	unreachable?: boolean;
+	/** true: the connection times out; a string: the reason ssh prints. */
+	unreachable?: boolean | string;
+	/** After the login: what is printed on standard error and the exit code, instead of the command. */
+	after?: { stderr: string; code: number };
+	/** The output of the command, instead of the usual one. */
+	stdout?: string;
 	hang?: boolean;
 	noShell?: boolean;
 	exit?: number;

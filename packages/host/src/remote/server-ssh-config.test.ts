@@ -118,6 +118,41 @@ describe.skipIf(!hasSsh)("the generated config, read by ssh -G", () => {
 		}
 	});
 
+	test("password blocks are what ssh ends up with, on each hop", async () => {
+		const password = {
+			signIn: {
+				kind: "password" as const,
+				password: () => "pw",
+				gate: "srv-1/1",
+			},
+		};
+		const ep: ServerEndpoint = {
+			...hop({ port: 22, ...password }),
+			jump: hop({ address: "bastion.example.com", ...password }),
+		};
+		// a unix socket path is short: not in the (long) temp folder of a Mac
+		const short = mkdtempSync("/tmp/neo-cfg-");
+		const files = await makeServerSshFiles(ep, short);
+		try {
+			for (const alias of ["neo-dest", "neo-jump"]) {
+				const config = effective(files.configFile, alias);
+				expect(config.get("batchmode")).toEqual(["no"]);
+				expect(config.get("pubkeyauthentication")).toEqual(["false"]);
+				expect(config.get("passwordauthentication")).toEqual(["yes"]);
+				expect(config.get("kbdinteractiveauthentication")).toEqual(["yes"]);
+				expect(config.get("preferredauthentications")).toEqual([
+					"password,keyboard-interactive",
+				]);
+				expect(config.get("numberofpasswordprompts")).toEqual(["1"]);
+				expect(config.get("identityfile")).toEqual(["none"]);
+				expect(config.get("stricthostkeychecking")).toEqual(["true"]);
+			}
+		} finally {
+			await files.dispose();
+			rmSync(short, { recursive: true, force: true });
+		}
+	});
+
 	test("the first contact and the password setup read as designed", async () => {
 		let probeConfig = "";
 		await probeServerHostKey(

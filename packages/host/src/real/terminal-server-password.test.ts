@@ -1,0 +1,399 @@
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { Readable } from "node:stream";
+import type { spawn } from "@lydell/node-pty";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type {
+	PtyAttachment,
+	ResolvedServer,
+	TerminalDriver,
+} from "../ports.js";
+import {
+	DEST_PASSWORD,
+	type FakeCall,
+	type FakeServer,
+	type FakeSsh,
+	fakeSsh,
+	HOST_KEY,
+	JUMP_PASSWORD,
+	leaks,
+	OTHER_HOST_KEY,
+} from "../remote/__fixtures__/askpass-harness.test.support.js";
+import type { ServerEndpoint, ServerHop } from "../remote/server-ssh.js";
+import { createRealTerminal } from "./terminal.js";
+
+// Every way the driver starts ssh to a saved server with a saved password (design D5b): the real askpass program, its main and the
+// real channel, with only ssh a stand-in.
+
+const ID = "abcdefghij";
+const TARGET = "srv-0a1b2c3d";
+const AT_DEST = "192.168.1.50:22";
+const AT_JUMP = "bastion.example.com:22";
+const TO_DEST = "user@192.168.1.50:22";
+const TO_JUMP = "jumper@bastion.example.com:22";
+const ASKPASS_ENV = [
+	"NEO_ASKPASS_MAIN",
+	"NEO_ASKPASS_NODE",
+	"NEO_ASKPASS_SOCKET",
+	"PATH",
+	"SSH_ASKPASS",
+	"SSH_ASKPASS_REQUIRE",
+	"TERM",
+];
+
+// a unix socket path is short, so these folders are in /tmp and not in the (long) temp folder of a Mac
+let dir: string;
+let runs: string;
+const drivers: TerminalDriver[] = [];
+beforeEach(() => {
+	dir = mkdtempSync("/tmp/neo-tp-");
+	runs = mkdtempSync("/tmp/neo-tpr-");
+});
+afterEach(async () => {
+	await Promise.all(drivers.splice(0).map((driver) => driver.drain?.()));
+	rmSync(dir, { recursive: true, force: true });
+	rmSync(runs, { recursive: true, force: true });
+});
+
+const password = (value: string | null, gate: string): ServerHop["signIn"] => ({
+	kind: "password",
+	password: () => value,
+	gate,
+});
+
+const JUMP: ServerHop = {
+	address: "bastion.example.com",
+	port: 22,
+	user: "jumper",
+	signIn: password(JUMP_PASSWORD, "srv-0b0b0b0b/1"),
+	hostKey: HOST_KEY,
+};
+
+const direct = (over: Partial<ServerEndpoint> = {}): ServerEndpoint => ({
+	address: "192.168.1.50",
+	port: 22,
+	user: "user",
+	signIn: password(DEST_PASSWORD, `${TARGET}/1`),
+	hostKey: HOST_KEY,
+	...over,
+});
+
+const jumped = (over: Partial<ServerEndpoint> = {}): ServerEndpoint =>
+	direct({ jump: JUMP, ...over });
+
+interface Setup {
+	endpoint?: ServerEndpoint;
+	keep?: ResolvedServer["keep"];
+	dest?: FakeServer;
+	jump?: FakeServer;
+}
+
+function fixture(setup: Setup = {}) {
+	const fake = fakeSsh(dir, {
+		[AT_DEST]: { password: DEST_PASSWORD, ...setup.dest },
+		[AT_JUMP]: { password: JUMP_PASSWORD, ...setup.jump },
+	});
+	const driver = createRealTerminal({
+		loginUser: "user",
+		identity: {
+			async open() {
+				throw new Error("the vault's key is not for saved servers");
+			},
+		},
+		resolver: {
+			resolve: async () => ({
+				host: "192.168.1.50",
+				port: 22,
+				user: "user",
+				hostKeyAlias: null,
+				server: {
+					endpoint: setup.endpoint ?? jumped(),
+					keep: setup.keep ?? "tmux",
+					label: "web-02",
+					jumpLabel: "bastion",
+				},
+			}),
+			targets: async () => [],
+		},
+		pinnedKeyDir: runs,
+		tmuxConf: async () => "set -g mouse on\n",
+		exec: fake.exec,
+		spawnProcess: fake.spawnProcess,
+		spawnPty: fake.spawnPty as unknown as typeof spawn,
+		parentOf: fake.parentOf,
+	});
+	drivers.push(driver);
+	return { driver, fake };
+}
+
+async function shown(attached: PtyAttachment, text: string): Promise<string> {
+	let seen = "";
+	await new Promise<void>((resolve, reject) => {
+		const timer = setTimeout(
+			() => reject(new Error(`no ${text} in ${JSON.stringify(seen)}`)),
+			10_000,
+		);
+		attached.onData((chunk) => {
+			seen += Buffer.from(chunk).toString("utf8");
+			if (!seen.includes(text)) return;
+			clearTimeout(timer);
+			resolve();
+		});
+	});
+	return seen;
+}
+
+const message = async (run: Promise<unknown> | undefined): Promise<string> => {
+	const error = await run?.then(
+		() => undefined,
+		(e: unknown) => e,
+	);
+	expect(error).toBeInstanceOf(Error);
+	return (error as Error).message;
+};
+
+/** Everything that was seen of the calls outside what the server itself receives. */
+const seenOf = (fake: FakeSsh) => ({
+	argv: fake.calls.map((c) => c.args),
+	env: fake.calls.map((c) => c.env),
+	start: fake.of("start"),
+	ask: fake.asks(),
+	command: fake.of("command"),
+});
+
+/** Every ssh of `calls` was given the same clean environment and both passwords went to their own server, once. */
+function expectClean(fake: FakeSsh, calls: FakeCall[]) {
+	for (const call of calls)
+		expect(Object.keys(call.env ?? {}).sort()).toEqual(ASKPASS_ENV);
+	const sends = fake.sends().map((e) => `${e.server} ${e.answers?.join()}`);
+	expect(sends.sort()).toEqual(
+		calls
+			.flatMap(() => [
+				`${TO_DEST} ${DEST_PASSWORD}`,
+				`${TO_JUMP} ${JUMP_PASSWORD}`,
+			])
+			.sort(),
+	);
+	expect(leaks(seenOf(fake))).toEqual([]);
+}
+
+describe("a saved server with a saved password: every kind of ssh", () => {
+	test("tmux: create, list, attach, capture, pane folder, kill, paste and sftp", async () => {
+		const { driver, fake } = fixture();
+		await driver.ensure({ id: ID, target: TARGET });
+		await driver.list(TARGET);
+		const attached = await driver.attach(ID, {
+			mode: "control",
+			cols: 80,
+			rows: 24,
+			target: TARGET,
+		});
+		await shown(attached, "shell$ ");
+		const ended = new Promise((resolve) => attached.onExit(resolve));
+		attached.close();
+		await ended;
+		await driver.capture?.(ID, 5, TARGET);
+		await driver.paneCwd?.(ID, TARGET);
+		await driver.kill(ID, TARGET);
+		await driver.storePaste?.({
+			target: TARGET,
+			name: "paste-1-a.png",
+			size: 3,
+			stream: Readable.from([Buffer.from("png")]),
+		});
+		await driver.sweepPaste?.(TARGET);
+		await driver.removePaste?.(TARGET, "paste-1-a.png");
+		const sftp = await driver.openSftp?.(TARGET);
+		sftp?.stdin.write(Buffer.from([0, 0, 0, 5, 1, 0, 0, 0, 3]));
+		await new Promise((resolve) => sftp?.stdout.once("data", resolve));
+		sftp?.stdin.end();
+		await expect(sftp?.exited).resolves.toMatchObject({ code: 0 });
+
+		const kinds = new Set(fake.calls.map((c) => c.kind));
+		expect([...kinds].sort()).toEqual(["exec", "pipe", "pty"]);
+		expect(fake.calls.length).toBeGreaterThanOrEqual(11);
+		expectClean(fake, fake.calls);
+		await driver.drain?.();
+		expect(readdirSync(runs)).toEqual([]);
+	}, 60_000);
+
+	test("kept in neod: the login shell signs in once, with no other ssh", async () => {
+		const { driver, fake } = fixture({ keep: "neod" });
+		await driver.ensure({ id: ID, target: TARGET });
+		expect((await driver.list(TARGET)).map((s) => s.id)).toEqual([ID]);
+		expect(fake.calls.map((c) => c.kind)).toEqual(["pty"]);
+		expectClean(fake, fake.calls);
+		await driver.kill(ID, TARGET);
+		await driver.drain?.();
+		expect(readdirSync(runs)).toEqual([]);
+	});
+
+	test("a changed host key: no password is asked for, by any kind of ssh", async () => {
+		const changed = { hostKey: OTHER_HOST_KEY };
+		const tmux = fixture({ endpoint: direct(), dest: changed });
+		expect(
+			await message(tmux.driver.ensure({ id: ID, target: TARGET })),
+		).toMatch(/^web-02 answered with a different host key/);
+		await message(tmux.driver.sweepPaste?.(TARGET));
+		const sftp = await tmux.driver.openSftp?.(TARGET);
+		expect((await sftp?.exited)?.failure?.message).toMatch(
+			/different host key/,
+		);
+		const kept = fixture({ endpoint: direct(), keep: "neod", dest: changed });
+		expect(
+			await message(kept.driver.ensure({ id: ID, target: TARGET })),
+		).toMatch(/different host key/);
+		for (const { fake } of [tmux, kept]) {
+			expect(fake.asks()).toEqual([]);
+			expect(fake.sends()).toEqual([]);
+		}
+	}, 30_000);
+});
+
+// ---- Failures ----------------------------------------------------------------------------------------------------------------
+
+/** What a server does, and the sentence of design section 6; `who` and `account` are the hop's. */
+const FAILURES: {
+	name: string;
+	server: FakeServer;
+	/** The sign-in was removed between resolving and the prompt. */
+	gone?: boolean;
+	says: (who: string, account: string) => string;
+}[] = [
+	{
+		name: "a wrong password",
+		server: { password: "something else" },
+		says: (who, account) => `${who} refused the saved password for ${account}.`,
+	},
+	{
+		name: "a one-time code",
+		server: {
+			methods: ["keyboard-interactive"],
+			kbdint: [["Verification code: "]],
+		},
+		says: (who) => `${who} asks for a one-time code at every login.`,
+	},
+	{
+		name: "a password that must be changed",
+		server: { expired: "change-request" },
+		says: (who, account) => `${who} asks to change the password of ${account}.`,
+	},
+	{
+		name: "another question",
+		server: {
+			methods: ["keyboard-interactive"],
+			kbdint: [["Favourite colour: "]],
+		},
+		says: (who) =>
+			`${who} asked a question at login that neod does not answer: "Favourite colour:`,
+	},
+	{
+		name: "no password logins",
+		server: { methods: ["publickey"] },
+		says: (who, account) =>
+			`${who} does not accept passwords for ${account}. Sign in with a key.`,
+	},
+	{
+		name: "a sign-in that was changed",
+		server: {},
+		gone: true,
+		says: (who) => `The sign-in of ${who} was changed. Try again.`,
+	},
+];
+
+describe.each(["dest", "jump"] as const)("a refusal at %s", (hop) => {
+	const who = hop === "dest" ? "web-02" : "bastion";
+	const account = hop === "dest" ? "user" : "jumper";
+
+	test.each(FAILURES)("$name", async ({ server, gone, says }) => {
+		const signIn = password(null, "gone/1");
+		const endpoint = !gone
+			? jumped()
+			: hop === "dest"
+				? jumped({ signIn })
+				: jumped({ jump: { ...JUMP, signIn } });
+		const fixed = { ...(gone ? {} : server) };
+		const { driver, fake } = fixture({ endpoint, [hop]: fixed });
+		const said = await message(driver.ensure({ id: ID, target: TARGET }));
+		expect(said).toContain(says(who, account));
+		// one ssh: what was refused is not tried again by the create that follows the settings file
+		expect(fake.calls).toHaveLength(1);
+		// the refusing server got the saved password at most once, and no server got the other's
+		const at = hop === "dest" ? TO_DEST : TO_JUMP;
+		const own = hop === "dest" ? DEST_PASSWORD : JUMP_PASSWORD;
+		for (const sent of fake.sends()) {
+			expect(sent.answers).toEqual([
+				sent.server === TO_DEST ? DEST_PASSWORD : JUMP_PASSWORD,
+			]);
+		}
+		expect(
+			fake.sends().filter((e) => e.server === at && e.answers?.includes(own))
+				.length,
+		).toBeLessThanOrEqual(1);
+		expect(leaks({ said, ...seenOf(fake) })).toEqual([]);
+		expect(readdirSync(runs)).toEqual([]);
+	});
+
+	test("an attach's login shell kept in neod says it too", async () => {
+		const { driver } = fixture({
+			keep: "neod",
+			[hop]: { password: "something else" },
+		});
+		expect(await message(driver.ensure({ id: ID, target: TARGET }))).toContain(
+			`${who} refused the saved password for ${account}.`,
+		);
+	});
+});
+
+describe("what a server prints", () => {
+	test("the words of a denial in a command's own output do not refuse the password", async () => {
+		const { driver } = fixture({
+			endpoint: direct(),
+			dest: {
+				after: {
+					stderr:
+						"cat: notes: Permission denied\r\nuser@192.168.1.50: Permission denied (password).",
+					code: 255,
+				},
+			},
+		});
+		const said = await message(driver.capture?.(ID, 5, TARGET));
+		expect(said).not.toContain("refused the saved password");
+		expect(said).toMatch(/^ssh to web-02 failed/);
+	});
+
+	test.each([1, 255])(
+		"a password the server sends back is in no message (status %i)",
+		async (code) => {
+			const { driver } = fixture({
+				endpoint: direct(),
+				dest: {
+					after: { stderr: `bad ${DEST_PASSWORD} Connection refused`, code },
+				},
+			});
+			const sftp = await driver.openSftp?.(TARGET);
+			const exit = await sftp?.exited;
+			const said = [
+				await message(driver.capture?.(ID, 5, TARGET)),
+				await message(driver.list(TARGET)),
+				await message(driver.kill(ID, TARGET)),
+				await message(driver.sweepPaste?.(TARGET)),
+				await message(
+					driver.storePaste?.({
+						target: TARGET,
+						name: "paste-1-a.png",
+						size: 3,
+						stream: Readable.from([Buffer.from("png")]),
+					}),
+				),
+				exit?.stderr ?? "",
+				exit?.failure?.message ?? "",
+			];
+			// lower case too: a sentence writes the reason that way
+			expect(said.join("\n").toLowerCase()).not.toContain(
+				DEST_PASSWORD.toLowerCase(),
+			);
+			expect(said[0]).toContain("***");
+		},
+		30_000,
+	);
+});

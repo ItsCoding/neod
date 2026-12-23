@@ -134,7 +134,7 @@ if (conf.ProxyJump && conf.ProxyJump !== "none") await throughJump();
 if (!server || server.unreachable)
 	die(
 		255,
-		`ssh: connect to host ${hostLower} port ${port}: Connection timed out`,
+		`ssh: connect to host ${hostLower} port ${port}: ${server?.unreachable === true || !server ? "Connection timed out" : server.unreachable}`,
 	);
 if (server.hang) await new Promise(forever);
 
@@ -283,6 +283,10 @@ if (server.expired === "no-shell") {
 	);
 	process.exit(1);
 }
+if (server.after) {
+	err(`${server.after.stderr}\r\n`);
+	process.exit(server.after.code);
+}
 
 if (argv.includes("-s")) {
 	process.stdin.once("data", () => {
@@ -295,6 +299,10 @@ if (argv.includes("-s")) {
 const remote = command ?? "";
 record({ event: "command", hop: hopName, command: remote });
 if (server.noShell) die(255, "exec request failed on channel 0");
+if (server.stdout !== undefined) {
+	out(server.stdout);
+	process.exit(server.exit ?? 0);
+}
 if (remote.includes("neod-login:ok")) {
 	out("neod-login:ok\n");
 	process.exit(server.exit ?? 0);

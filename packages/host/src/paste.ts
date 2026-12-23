@@ -143,6 +143,8 @@ export function driveScript(
 		stream?: Readable;
 		signal?: AbortSignal;
 		onExit?: (code: number | null, stderr: string) => void;
+		/** What of the standard error a message may hold. */
+		said?: (stderr: string) => string;
 	},
 ): Promise<PasteStored> {
 	return new Promise((resolve, reject) => {
@@ -174,7 +176,7 @@ export function driveScript(
 			if (failure !== undefined) return reject(failure);
 			try {
 				input.onExit?.(code, stderr);
-				resolve(parsePasteAnswer(stdout, stderr));
+				resolve(parsePasteAnswer(stdout, input.said?.(stderr) ?? stderr));
 			} catch (error) {
 				reject(error);
 			}
