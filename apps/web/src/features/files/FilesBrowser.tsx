@@ -369,6 +369,7 @@ export function FilesBrowser({
 	useEffect(() => {
 		onUploadingChange?.(uploading);
 	}, [uploading, onUploadingChange]);
+	useEffect(() => () => onUploadingChange?.(false), [onUploadingChange]);
 
 	// The start folder is gone or unreadable: say so and show home instead (only before the person went anywhere).
 	useEffect(() => {

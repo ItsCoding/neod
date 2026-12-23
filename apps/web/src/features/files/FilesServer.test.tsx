@@ -699,6 +699,117 @@ describe("switching to another place", () => {
 	});
 });
 
+/** An upload that never ends, and the signal that would say something ended it. */
+const runningUpload = async (
+	frame: HTMLElement,
+	user: ReturnType<typeof userEvent.setup>,
+) => {
+	api.send.mockReturnValue(new Promise(() => {}));
+	await user.upload(
+		within(frame).getByTestId("fb-picker"),
+		new File(["x"], "big.iso"),
+	);
+	await waitFor(() => expect(api.send).toHaveBeenCalled());
+	const signal: AbortSignal = api.send.mock.calls[0]?.[0].signal;
+	return signal;
+};
+
+const BUSY = "An upload is still running. Wait until it is done.";
+const back = () => screen.findByRole("button", { name: "Back to Files" });
+const dock = async (name: string) =>
+	within(await screen.findByRole("navigation", { name: "Dock" })).getByRole(
+		"button",
+		{ name },
+	);
+
+describe("every way out of a place asks first", () => {
+	it("the phone's Back keeps an upload to a server running, each time it is tapped", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const signal = await runningUpload(frame, user);
+		// to the server's places: the same place
+		await user.click(await back());
+		await within(frame).findByRole("list", { name: "Places" });
+		expect(screen.queryByText(BUSY)).toBeNull();
+		for (let tap = 0; tap < 2; tap++) {
+			// to the own files: another place
+			await user.click(await back());
+			await waitFor(() =>
+				expect(screen.queryAllByText(BUSY).length).toBeGreaterThan(tap),
+			);
+			expect(signal.aborted).toBe(false);
+			expect((await banner(frame)).textContent).toContain("web-02");
+		}
+	});
+
+	it("the Files button of the Servers page asks before it drops unsaved text, also the second time", async () => {
+		const user = userEvent.setup();
+		renderNative("/terminal/servers", { device: "phone", features: FEATURES });
+		await screen.findByRole("navigation", { name: "Dock" });
+		await user.click(await dock("Files"));
+		const frame = await frameOf();
+		const places = await within(frame).findByRole("list", { name: "Places" });
+		await user.click(
+			await within(places).findByRole("link", { name: /^Home/ }),
+		);
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const box = await type(frame, user, "notes.txt", "x");
+		const serversFiles = async () => {
+			await user.click(await dock("Terminal"));
+			const terminal = await waitFor(() => {
+				const found = document.querySelector<HTMLElement>(
+					'[data-app-frame="terminal"]',
+				);
+				if (!found) throw new Error("no Terminal yet");
+				return found;
+			});
+			const card = await waitFor(() => {
+				const found = [...terminal.querySelectorAll<HTMLElement>(".srv-item")]
+					.filter((item) => item.textContent?.includes("web-02"))
+					.at(0);
+				if (!found) throw new Error("no card of web-02 yet");
+				return found;
+			});
+			await user.click(within(card).getByRole("button", { name: "Files" }));
+		};
+		for (let time = 0; time < 2; time++) {
+			await serversFiles();
+			await user.click(await screen.findByRole("button", { name: /Keep/ }));
+			expect(box.isConnected).toBe(true);
+			expect((box as HTMLTextAreaElement).value).toContain("x");
+			expect(
+				within(frame).queryByRole("region", { name: "Remote files" }),
+			).toBeNull();
+		}
+		await serversFiles();
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		expect((await banner(frame)).textContent).toContain("web-02");
+	});
+
+	it("the phone's Files item asks before it drops unsaved text of a server's file", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const box = await type(frame, user, "deploy.sh", "x");
+		await user.click(await dock("Files"));
+		await user.click(await screen.findByRole("button", { name: /Keep/ }));
+		expect(box.isConnected).toBe(true);
+		await user.click(await dock("Files"));
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		expect(
+			await within(frame).findByRole("list", { name: "Servers" }),
+		).toBeTruthy();
+		expect(
+			within(frame).queryByRole("region", { name: "Remote files" }),
+		).toBeNull();
+	});
+});
+
 describe("a machine and a server of the same name", () => {
 	it("do not share a listing, a file's text or a cache entry with the host", async () => {
 		const { queryClient, frame } = await openServer();

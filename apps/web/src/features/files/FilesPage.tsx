@@ -5,6 +5,7 @@ import clsx from "clsx";
 import {
 	type ComponentProps,
 	type KeyboardEvent,
+	type MutableRefObject,
 	type ReactNode,
 	type SyntheticEvent,
 	useCallback,
@@ -90,14 +91,26 @@ function MachineBanner(
  * the files of a saved ssh server, under the same banner.
  */
 export function FilesPage(view: FilesView) {
-	// The host's, a machine's and a server's files are different browsers: switching between them starts a fresh one.
+	// The browser on screen holds unsaved text or a running upload, which a fresh browser would drop.
+	const busy = useRef(false);
+	const kept = useRef(view);
+	// Every way to another place changes this page's address, so here is where it is held back: the phone's Back and dock, a
+	// Files button elsewhere, the sidebar, the banner, the browser's own history.
+	const held = busy.current && browserOf(view) !== browserOf(kept.current);
+	if (!held) kept.current = view;
 	return (
 		<FilesScreens
-			key={`${view.target}|${view.server}|${view.session}`}
-			{...view}
+			key={browserOf(kept.current)}
+			{...kept.current}
+			busy={busy}
+			wanted={held ? view : undefined}
 		/>
 	);
 }
+
+/** The host's, a machine's and a server's files are different browsers: switching between them starts a fresh one. */
+const browserOf = (view: FilesView) =>
+	`${view.target}|${view.server}|${view.session}`;
 
 /**
  * The files of a saved server: `children` with the browser's calls pointed at it and its banner's facts, or, where neod does
@@ -203,7 +216,13 @@ function FilesScreens({
 	target,
 	session,
 	server,
-}: FilesView) {
+	busy,
+	wanted,
+}: FilesView & {
+	busy: MutableRefObject<boolean>;
+	/** The address of another place that was asked for while this one is busy. */
+	wanted: FilesView | undefined;
+}) {
 	const router = useRouter();
 	const host = useAppHost();
 	const wide = useWideLayout();
@@ -250,12 +269,9 @@ function FilesScreens({
 	const [firstKey, setFirstKey] = useState(0);
 	// The foot of the window where the upload trays of a split's panes meet (null until it is on screen).
 	const [traySlot, setTraySlot] = useState<HTMLDivElement | null>(null);
-	// Switching to another place (this server's files at `path`, or a saved server's) starts a fresh browser, which would drop
-	// unsaved text: where to, while the question is open.
-	const [leaving, setLeaving] = useState<Pick<
-		FilesView,
-		"path" | "server"
-	> | null>(null);
+	// Switching to another place starts a fresh browser, which would drop unsaved text: the address to go to, while the
+	// question is open.
+	const [leaving, setLeaving] = useState<string | null>(null);
 	// "Share link": the file or folder a link is being made for.
 	const [sharing, setSharing] = useState<{
 		path: string;
@@ -265,6 +281,9 @@ function FilesScreens({
 	useWindowCloseGuard(
 		dirty ? DIRTY_MESSAGE : uploading ? UPLOAD_MESSAGE : null,
 	);
+	useEffect(() => {
+		busy.current = dirty || uploading;
+	}, [busy, dirty, uploading]);
 
 	// What the browser last said it shows. The address is rebuilt from all of it, so a folder change and the editor closing
 	// that goes with it (two calls) never leave the old file in it.
@@ -425,6 +444,32 @@ function FilesScreens({
 				? { title: filesTitle({ path: here, target: serverName }) }
 				: null,
 	);
+	const leave = (href: string) => {
+		busy.current = false;
+		router.history.replace(href);
+	};
+	// Another place starts the browser afresh, which would end an upload, so it waits for that; then it asks about unsaved
+	// text.
+	const switchTo = (href: string) => {
+		if (uploading)
+			toast("An upload is still running. Wait until it is done.", {
+				kind: "info",
+			});
+		else if (dirty) setLeaving(href);
+		else leave(href);
+	};
+	// Held back above: the address goes back to what is on screen, then the same question as for any other way.
+	const wantedHref = wanted && filesAddress(wanted);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each address asked for, with what is on screen then
+	useEffect(() => {
+		if (wantedHref === undefined) return;
+		// The props are the address of what is on screen (`shown` keeps the folder behind the places list). Not `replace()`:
+		// the router's state may still hold the address from before, and would call this no change.
+		router.history.replace(
+			filesAddress({ instance, path, file, split, target, session, server }),
+		);
+		switchTo(wantedHref);
+	}, [wantedHref]);
 	if (!settled) return null;
 
 	// The files of a machine are reached through a terminal session: without one there is nothing to ask.
@@ -488,20 +533,9 @@ function FilesScreens({
 					go(`/terminal/${session}`);
 				}
 			: undefined;
-	const leave = (to: Pick<FilesView, "path" | "server">) =>
-		router.history.replace(filesAddress({ instance, ...to }));
-	// The ways from one place to another (the banner's button, a place or a server in the sidebar) start the browser afresh,
-	// which would end an upload, so they wait for it; then they ask about unsaved text.
-	const switchTo = (to: Pick<FilesView, "path" | "server">) => {
-		if (uploading)
-			toast("An upload is still running. Wait until it is done.", {
-				kind: "info",
-			});
-		else if (dirty) setLeaving(to);
-		else leave(to);
-	};
-	const back = (to?: string) => switchTo({ path: to });
-	const openServer = (id: string) => switchTo({ server: id });
+	const back = (to?: string) => switchTo(filesAddress({ instance, path: to }));
+	const openServer = (id: string) =>
+		switchTo(filesAddress({ instance, server: id }));
 	const openOwnPlace =
 		target === undefined && server === undefined ? undefined : back;
 	// The files with unsaved text, the first pane's first.
