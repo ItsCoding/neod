@@ -5,7 +5,8 @@ set -u
 step="${2:?before|after}"
 dev="$(cryptsetup status neo-root 2>/dev/null | sed -n 's/^ *device: *//p')"
 [ -b "$dev" ] || { fail D10 "no device for the open volume neo-root"; exit 0; }
-tp() { cryptsetup open --test-passphrase --key-file="$1" "$dev" >/dev/null 2>&1; }
+# the password files end in a newline; a typed password does not, and cryptsetup takes a key file byte for byte
+tp() { head -n 1 "$1" | tr -d '\n' | cryptsetup open --test-passphrase --key-file=- "$dev" >/dev/null 2>&1; }
 old=/home/user/m5-oldpw
 new=/home/user/m5-newpw
 if [ "$step" = before ]; then

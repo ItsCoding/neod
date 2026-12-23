@@ -24,6 +24,10 @@ expect {
 		send -- "$pw\r"
 		exp_continue
 	}
+	-re {Current password: $} {
+		send -- "$pw\r"
+		exp_continue
+	}
 	-re {New password: $} {
 		send -- "$npw\r"
 		exp_continue

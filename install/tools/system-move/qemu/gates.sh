@@ -12,7 +12,7 @@ cmd_e7() {
 	need_enc enc-copied || { cmd_stage enc-copied; }
 	cmd_restore enc-copied
 	gcheck "$GUEST/plant-canary.sh" E7 "$CANARY" || true
-	gcheck "$GUEST/plant-reserve.sh" G5 "$CANARY" || true
+	gcheck "$GUEST/plant-reserve.sh" G5 @/var/lib/neo-move/canary || true
 	local mark rc=0
 	mark="$(log_mark)"
 	flow_cutover encrypted || rc=$?

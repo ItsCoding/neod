@@ -1,0 +1,253 @@
+import { spawnSync } from "node:child_process";
+import {
+	chmodSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, test } from "vitest";
+import { TEST_BASH } from "./test-bash";
+
+// The helpers of the two-disk scenarios (install/tools/system-move/qemu/guest) that failed in a QEMU run for a reason of their own. They run in QEMU guests;
+// here each one runs against stand-ins that behave like the real program in the point that mattered.
+
+const QEMU = join(
+	import.meta.dirname,
+	"..",
+	"..",
+	"install",
+	"tools",
+	"system-move",
+	"qemu",
+);
+const readMove = (rel: string) => readFileSync(join(QEMU, rel), "utf8");
+const CHECKLIB = readFileSync(
+	join(QEMU, "..", "..", "state-lock", "qemu", "guest", "checklib.sh"),
+	"utf8",
+);
+const dirs: string[] = [];
+afterAll(() => {
+	for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+function folder(name: string): string {
+	const dir = mkdtempSync(join(tmpdir(), `neo-${name}-`));
+	dirs.push(dir);
+	return dir;
+}
+function program(dir: string, name: string, body: string): void {
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`);
+	chmodSync(join(dir, name), 0o755);
+}
+/** A guest script behind checklib.sh, as vmssh.sh puts it there. */
+function guest(script: string, args: string[], bin: string) {
+	return spawnSync(
+		TEST_BASH,
+		["-c", `${CHECKLIB}\n${script}`, "guest", ...args],
+		{
+			encoding: "utf8",
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+		},
+	);
+}
+
+describe("efi-hold.sh passes every call on to the efibootmgr that is there (P5, P7: the shim named a path that does not exist)", () => {
+	test("Debian 13 has it in /usr/bin: the shim finds it and hands the arguments on", () => {
+		const dir = folder("efihold");
+		const shim = join(dir, "shim");
+		const real = join(dir, "usr-bin");
+		mkdirSync(shim);
+		program(real, "efibootmgr", 'printf "real:%s\\n" "$*"');
+		const flag = join(dir, "flag");
+		const install = spawnSync(
+			TEST_BASH,
+			[join(QEMU, "guest", "efi-hold.sh"), "P5", "n"],
+			{
+				encoding: "utf8",
+				env: {
+					...process.env,
+					M5_SHIM_DIR: shim,
+					M5_EFI_PATH: `${join(dir, "usr-sbin")}:${real}`,
+					M5_HOLD_FILE: flag,
+				},
+			},
+		);
+		expect(install.status, install.stderr).toBe(0);
+		// without the flag nothing is held
+		rmSync(flag);
+		const call = spawnSync(join(shim, "efibootmgr"), ["-n", "0001"], {
+			encoding: "utf8",
+		});
+		expect(call.stderr).toBe("");
+		expect(call.stdout).toBe("real:-n 0001\n");
+	});
+});
+
+describe("d10-check.sh tries the passwords as they are typed (D10: the harness's password files end in a newline)", () => {
+	test("the newline of the file is not part of the password", () => {
+		const dir = folder("d10");
+		const bin = join(dir, "bin");
+		const home = join(dir, "home");
+		mkdirSync(home);
+		writeFileSync(join(home, "m5-oldpw"), "the old password\n");
+		writeFileSync(join(home, "m5-newpw"), "the new password\n");
+		// like cryptsetup: the whole key file is the key, byte for byte
+		program(
+			bin,
+			"cryptsetup",
+			`case "$1" in
+status) printf '  device:  /dev/null\\n' ;;
+open)
+	f=""
+	for a in "$@"; do case "$a" in --key-file=*) f="\${a#--key-file=}" ;; esac; done
+	[ "$f" != - ] || f=/dev/stdin
+	[ "$(cat "$f"; echo .)" = "the old password." ] ;;
+esac`,
+		);
+		// the device test `[ -b ]` cannot be met here
+		const script = readMove("guest/d10-check.sh")
+			.replace('[ -b "$dev" ]', '[ -n "$dev" ]')
+			.replaceAll("/home/user", home);
+		const r = guest(script, ["D10", "before"], bin);
+		expect(r.stdout).toContain(
+			"CHECK PASS D10 before: the old password opens the volume",
+		);
+		expect(r.stdout).not.toContain("CHECK FAIL");
+	});
+});
+
+describe("plant-reserve.sh plants what the leak check looks for (G5: it planted a token of its own)", () => {
+	test("with a token file it writes the file's token, the move's own canary, and prints it nowhere", () => {
+		const dir = folder("reserve");
+		const bin = join(dir, "bin");
+		const canary = join(dir, "canary");
+		writeFileSync(canary, "neo-move-canary-0123456789abcdef\n");
+		const written = join(dir, "written");
+		program(
+			bin,
+			"sfdisk",
+			"echo '/dev/nvme0n1p3 : start= 2048, size= 2048, type=x'",
+		);
+		program(bin, "blockdev", "echo 1000000");
+		program(bin, "dd", `cat >"${written}"`);
+		program(bin, "sync", "exit 0");
+		const r = guest(
+			readMove("guest/plant-reserve.sh"),
+			["G5", `@${canary}`],
+			bin,
+		);
+		expect(r.stdout).toContain("CHECK PASS reserve");
+		expect(readFileSync(written, "utf8")).toContain(
+			"neo-move-canary-0123456789abcdef",
+		);
+		expect(r.stdout + r.stderr).not.toContain("0123456789abcdef");
+		expect(readMove("gates.sh")).toContain(
+			'plant-reserve.sh" G5 @/var/lib/neo-move/canary',
+		);
+	});
+});
+
+describe("a guest script confirms the sign-in before a step that needs it (G13: the rebuild was refused)", () => {
+	test("every script that mutates a critical procedure calls auth.confirm before it", () => {
+		for (const [script, proc] of [
+			["guest/g13.sh", "encryption.refresh"],
+			["guest/g14.sh", "disk.systemMove.erase"],
+		] as const) {
+			const code = readMove(script)
+				.split("\n")
+				.filter((l) => !l.trim().startsWith("#"))
+				.join("\n");
+			const confirm = code.indexOf("mutate auth.confirm");
+			expect(confirm, script).toBeGreaterThan(-1);
+			expect(confirm, script).toBeLessThan(code.indexOf(`mutate ${proc}`));
+		}
+	});
+});
+
+// The expect helpers talk to a stand-in ssh: the prompts as the real programs write them, on a pseudo-terminal.
+const hasExpect = spawnSync("expect", ["-v"]).status === 0;
+
+describe.skipIf(!hasExpect)(
+	"the expect helpers of the encrypted scenarios",
+	() => {
+		function fakeSsh(body: string) {
+			const dir = folder("expect");
+			program(dir, "ssh", body);
+			writeFileSync(join(dir, "pw"), "current password one\n");
+			writeFileSync(join(dir, "newpw"), "new password two\n");
+			writeFileSync(join(dir, "key"), "");
+			const run = (script: string, args: string[]) => {
+				const t0 = Date.now();
+				const r = spawnSync(
+					"expect",
+					["-f", join(QEMU, "guest", script), ...args],
+					{
+						encoding: "utf8",
+						timeout: 90_000,
+						env: {
+							...process.env,
+							PATH: `${dir}:${process.env.PATH}`,
+							M5_NEWPW_FILE: join(dir, "newpw"),
+						},
+					},
+				);
+				return { status: r.status, out: r.stdout, ms: Date.now() - t0 };
+			};
+			return { dir, run };
+		}
+
+		test("user-tty.exp answers neo-unlock passwd, whose first prompt is 'Current password: ' (D10)", () => {
+			const { dir, run } = fakeSsh(
+				[
+					"ask() { printf '%s' \"$1\"; IFS= read -r a; printf '\\r\\n'; }",
+					'ask "Current password: "; [ "$a" = "current password one" ] || exit 1',
+					'ask "New password: "; [ "$a" = "new password two" ] || exit 1',
+					'ask "Type it again: "; [ "$a" = "new password two" ] || exit 1',
+					"echo changed",
+				].join("\n"),
+			);
+			const r = run("user-tty.exp", [
+				"2222",
+				join(dir, "key"),
+				join(dir, "pw"),
+				"15",
+				"sudo neo-unlock passwd",
+			]);
+			expect(r.out).toContain("changed");
+			expect(r.status).toBe(0);
+		}, 100_000);
+
+		test("ssh-tries.exp stops at the refusal, says each answer as it comes and does not wait for a session that outlives it (E6)", () => {
+			// like the client in the proof: the menu goes on asking, and the program does not end when its terminal closes
+			const { dir, run } = fakeSsh(
+				[
+					"trap '' HUP INT TERM",
+					"printf 'neod is locked. Password or recovery key: '",
+					"i=0",
+					"while IFS= read -r line; do",
+					"	i=$((i + 1))",
+					'	if [ "$i" -ge 3 ]; then a="Too many wrong tries from the network. Wait 900 seconds."; else a="Wrong password or recovery key."; fi',
+					"	printf '\\r\\n%s\\r\\nneod is locked. Password or recovery key: ' \"$a\"",
+					"done",
+					"sleep 40",
+				].join("\n"),
+			);
+			const r = run("ssh-tries.exp", [
+				"2224",
+				"root",
+				"40",
+				join(dir, "pw"),
+				join(dir, "key"),
+			]);
+			expect(r.out).toContain("SSH: try 1 (");
+			expect(r.out).toContain("SSH: network refused after 3 tries");
+			expect(r.status).toBe(0);
+			expect(r.ms).toBeLessThan(25_000);
+		}, 100_000);
+	},
+);

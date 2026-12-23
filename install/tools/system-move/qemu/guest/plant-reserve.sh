@@ -1,7 +1,10 @@
 #!/bin/bash
 # G5: writes TOKEN into the RESERVE of the new disk (behind the last partition) so that the leak check of the cut-over has something to find. The reserve was
-# discarded by prepare: this puts one line of data into it. Run in the guest as root.   plant-reserve.sh ITEM TOKEN [DISK]
+# discarded by prepare: this puts one line of data into it. Run in the guest as root.   plant-reserve.sh ITEM TOKEN|@FILE [DISK]
+# With @FILE the token is read from the file and never printed: the leak check looks for the move's OWN canary (/var/lib/neo-move/canary), not for any token.
 token="${2:?token}"
+case "$token" in @*) token="$(cat "${token#@}" 2>/dev/null)" ;; esac
+[ -n "$token" ] || { fail reserve "no token in ${2#@}"; exit 0; }
 disk="${3:-/dev/nvme0n1}"
 end_s="$(sfdisk -d "$disk" | awk -F'[=,: ]+' '/^\/dev/ { for (i = 1; i <= NF; i++) if ($i == "start") s = $(i + 1); for (i = 1; i <= NF; i++) if ($i == "size") z = $(i + 1); e = s + z } END { print e }')"
 total_s="$(blockdev --getsz "$disk")"

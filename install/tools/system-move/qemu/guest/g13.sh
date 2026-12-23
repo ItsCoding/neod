@@ -22,6 +22,8 @@ expect_match G13 "its standard output comes back" 'g13 text on stdout' "$out"
 expect_match G13 "its error text comes back (StandardError=inherit)" 'g13 error text on stderr' "$out"
 # the real chain: neod's own "Rebuild now"
 "${API[@]}" login "an owner password for the dry runs" >/dev/null 2>&1 || fail G13 "neoapi login failed"
+# "Rebuild now" is a critical step: it wants the sign-in confirmed
+"${API[@]}" mutate auth.confirm "$(jq -nc --arg p "an owner password for the dry runs" '{password:$p}')" >/dev/null 2>&1 || fail G13 "auth.confirm failed"
 cp -p "$PB" "$PB.g13-real"
 cp "$FAIL" "$PB"
 chmod 0755 "$PB"

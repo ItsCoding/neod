@@ -5,17 +5,21 @@
 #   efi-hold.sh ITEM o    the call with -o (BootOrder) waits 90 s, once
 #   efi-hold.sh ITEM B    the call with -B (delete an entry) waits 90 s, once
 #   efi-hold.sh ITEM off  the shim is gone
-# The shim is /usr/local/sbin/efibootmgr (first in the PATH of root); it calls the real /usr/sbin/efibootmgr.
+# The shim is /usr/local/sbin/efibootmgr (first in the PATH of root); it calls the real efibootmgr, looked up in a PATH without the shim's own folder.
+# (The M5_ variables are for the unit test.)
 set -eu
+shim="${M5_SHIM_DIR:-/usr/local/sbin}/efibootmgr"
+flag="${M5_HOLD_FILE:-/run/m5-hold-efi}"
+real_path="${M5_EFI_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}"
 case "${2:?n|o|B|off}" in
 off)
-	rm -f /usr/local/sbin/efibootmgr /run/m5-hold-efi
+	rm -f "$shim" "$flag"
 	echo "CHECK INFO efi-hold off"
 	;;
 n | o | B)
-	cat >/usr/local/sbin/efibootmgr <<'EOS'
-#!/bin/sh
-f=/run/m5-hold-efi
+	{
+		printf '#!/bin/sh\nf="%s"\np="%s"\n' "$flag" "$real_path"
+		cat <<'EOS'
 if [ -f "$f" ]; then
 	w="$(cat "$f")"
 	for a in "$@"; do
@@ -25,10 +29,11 @@ if [ -f "$f" ]; then
 		fi
 	done
 fi
-exec /usr/sbin/efibootmgr "$@"
+exec env PATH="$p" efibootmgr "$@"
 EOS
-	chmod 0755 /usr/local/sbin/efibootmgr
-	printf '%s' "$2" >/run/m5-hold-efi
+	} >"$shim"
+	chmod 0755 "$shim"
+	printf '%s' "$2" >"$flag"
 	echo "CHECK INFO efi-hold: the first efibootmgr call with -$2 waits 90 s"
 	;;
 *) exit 2 ;;

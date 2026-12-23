@@ -91,10 +91,12 @@ cmd_e6() {
 	done
 	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "the 6th wrong try from one address is answered 429 ($code)" || c_fail E6 "the 6th wrong try was not 429: $code"
 	printf '%s' "$code" | grep -q 'retryAfterS' && c_pass E6 "the 429 carries retryAfterS" || c_fail E6 "the 429 has no retryAfterS"
-	# 15 more wrong tries through ssh bring the total to 21: the opener refuses the network
-	local sshout
-	sshout="$(expect -f "$GUEST/ssh-tries.exp" 2224 root 40 "$QC/ssh/m5-wrong-password" "$SSH_KEY" 2>&1 | redact | tail -n 60)"
-	printf '%s\n' "$sshout" | out
+	# 15 more wrong tries through ssh bring the total to 21: the opener refuses the network. Each answer goes to the log as it comes, so a run that hits the
+	# time limit still says which try it was in and how long the ones before took.
+	local sshout mark
+	mark="$(log_mark)"
+	expect -f "$GUEST/ssh-tries.exp" 2224 root 40 "$QC/ssh/m5-wrong-password" "$SSH_KEY" 2>&1 | out || true
+	sshout="$(log_since "$mark" | grep '^SSH: ' || true)"
 	printf '%s' "$sshout" | grep -q 'SSH: network refused after' && c_pass E6 "the unlock environment refused the network at the ssh menu: $(printf '%s' "$sshout" | grep -o 'SSH: network refused after [0-9]* tries')" || c_fail E6 "the ssh menu did not refuse the network: $(printf '%s' "$sshout" | tail -n 2 | tr '\n' '|')"
 	code="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | tail -n 3 | tr '\n' ' ')"
 	printf 'the right password at the page after 21 wrong tries: %s\n' "$code" | out
@@ -106,8 +108,15 @@ cmd_e6() {
 	printf '%s' "$rec" | grep -q '"source":"console"' && c_pass E6 "the console still works after the network was refused" || c_fail E6 "the console did not open the disk: $rec"
 	# the tries in neod's unlock log, and Home
 	sleep 30
-	g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs login "an owner password for the dry runs" >/dev/null 2>&1; sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query statelock.status' 2>&1 | out
-	g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query attention.list' 2>&1 | head -c 1500 | out
+	local tries home
+	tries="$(g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs login "an owner password for the dry runs" >/dev/null 2>&1; sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query statelock.attempts "{\"limit\":50}"' 2>&1 || true)"
+	printf '%s\n' "$tries" | head -c 3000 | out
+	# wrong tries from ssh ("ssh:<address>") and from the page (the bare address)
+	printf '%s' "$tries" | grep -Eq '"source":"ssh:[^"]*","result":"wrong"' && c_pass E6 "neod's unlock log has the wrong tries made over ssh" || c_fail E6 "neod's unlock log has no wrong try over ssh"
+	printf '%s' "$tries" | grep -Eq '"source":"[0-9][0-9.]*","result":"wrong"' && c_pass E6 "neod's unlock log has the wrong tries made at the page" || c_fail E6 "neod's unlock log has no wrong try at the page"
+	home="$(g 'sudo /opt/neo/node/bin/node /root/harness/neoapi.mjs query attention.list' 2>&1 || true)"
+	printf '%s\n' "$home" | head -c 1500 | out
+	printf '%s' "$home" | grep -q 'unlock-failed-tries' && c_pass E6 "Home shows the failed unlock tries" || c_fail E6 "Home does not show the failed unlock tries"
 }
 
 # ---- E8 and E9: a kernel package install; the next boot unlocks ----

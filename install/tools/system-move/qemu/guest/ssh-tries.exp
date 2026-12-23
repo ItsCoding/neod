@@ -3,7 +3,8 @@
 # and ssh refuse the network). It stops at the first refusal of the network. The wrong password comes from a FILE (one line); it is held only in this process and
 # never printed.
 #   ssh-tries.exp PORT LOGIN COUNT WRONG_FILE KEYFILE
-# Prints "SSH: try N: <answer>" for every try (the answer texts are the menu's own, never the password) and ends with one of
+# Prints "SSH: try N (X s): <answer>" for every try, as it comes (X is how long that answer took; the texts are the menu's own, never the password), and ends with
+# one of
 #   SSH: network refused after N tries      the menu said "Too many wrong tries from the network"
 #   SSH: sent N wrong tries, none refused   COUNT tries were answered "Wrong password or recovery key." and the menu never refused
 #   SSH: no answer to try N                 the menu said nothing for 120 s (a finding of its own)
@@ -17,29 +18,45 @@ set fh [open $pwfile r]
 set pw [string trim [read $fh]]
 close $fh
 log_user 0
+proc say {text} {
+	puts $text
+	flush stdout
+}
+# The ssh client is ended before this script is: expect waits for its child on the way out, and a client that stays on after its terminal closed would
+# hold the whole scenario.
+proc quit {code} {
+	global spawn_id
+	catch {exec kill -9 [exp_pid]}
+	catch {close}
+	catch {wait}
+	exit $code
+}
+proc answer {sent t0 text} {
+	say [format "SSH: try %d (%.1f s): %s" $sent [expr {([clock milliseconds] - $t0) / 1000.0}] $text]
+}
 spawn ssh -tt -p $port -i $key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o PreferredAuthentications=publickey -o BatchMode=yes -o ConnectTimeout=30 $login@127.0.0.1 unlock
 expect {
 	-re {Password or recovery key: } { }
-	timeout { puts "SSH: no prompt"; exit 3 }
-	eof { puts "SSH: the session ended before the prompt"; exit 3 }
+	timeout { say "SSH: no prompt"; quit 3 }
+	eof { say "SSH: the session ended before the prompt"; quit 3 }
 }
 set sent 0
 while {$sent < $count} {
+	set t0 [clock milliseconds]
 	send -- "$pw\r"
 	incr sent
 	expect {
-		-re {Too many wrong tries from the network[^\r\n]*} { puts "SSH: try $sent: $expect_out(0,string)"; puts "SSH: network refused after $sent tries"; exit 0 }
-		-re {Wrong password or recovery key\.} { puts "SSH: try $sent: Wrong password or recovery key." }
-		-re {Opened\.} { puts "SSH: try $sent: OPENED with a wrong password (this must never happen)"; exit 5 }
-		timeout { puts "SSH: no answer to try $sent"; exit 3 }
-		eof { puts "SSH: the session ended after try $sent"; exit 3 }
+		-re {Too many wrong tries from the network[^\r\n]*} { answer $sent $t0 $expect_out(0,string); say "SSH: network refused after $sent tries"; quit 0 }
+		-re {Wrong password or recovery key\.} { answer $sent $t0 "Wrong password or recovery key." }
+		-re {Opened\.} { answer $sent $t0 "OPENED with a wrong password (this must never happen)"; quit 5 }
+		timeout { say "SSH: no answer to try $sent"; quit 3 }
+		eof { say "SSH: the session ended after try $sent"; quit 3 }
 	}
 	expect {
 		-re {Password or recovery key: } { }
-		timeout { puts "SSH: no prompt after try $sent"; exit 3 }
-		eof { puts "SSH: the session ended after try $sent"; exit 3 }
+		timeout { say "SSH: no prompt after try $sent"; quit 3 }
+		eof { say "SSH: the session ended after try $sent"; quit 3 }
 	}
 }
-send "\003"
-puts "SSH: sent $sent wrong tries, none refused"
-exit 0
+say "SSH: sent $sent wrong tries, none refused"
+quit 0
