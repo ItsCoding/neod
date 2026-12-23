@@ -127,6 +127,27 @@ describe("waiting for another sign-in", () => {
 		expect(result.current.state).toBe("unreachable");
 	});
 
+	it("has a limit of its own, says what it knows and offers another try", () => {
+		const { socket, result } = setup();
+		act(() => {
+			socket().open();
+			socket().serverSend({ t: "waiting", on: true });
+		});
+		// a connection that died meanwhile says nothing: no pings are sent before the hello
+		act(() => vi.advanceTimersByTime(119_000));
+		expect(result.current.state).toBe("connecting");
+		act(() => vi.advanceTimersByTime(1_500));
+		expect(result.current.state).toBe("unreachable");
+		expect(result.current.reason).toBe(
+			"This tab waited 2 minutes for another sign-in to this server and heard nothing more. The session may still be running.",
+		);
+		expect(socket().closedWith).toBe(1000);
+		act(() => result.current.retry());
+		expect(result.current.state).toBe("connecting");
+		expect(result.current.waiting).toBe(false);
+		expect(FakeWebSocket.instances).toHaveLength(2);
+	});
+
 	it("is over with the hello", () => {
 		const { socket, result } = setup();
 		act(() => {

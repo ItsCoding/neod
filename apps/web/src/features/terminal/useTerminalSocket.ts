@@ -109,6 +109,10 @@ const BACKOFF_MS = [1000, 2000, 5000, 10_000];
 export const ATTACH_TIMEOUT_MS = 15_000;
 const ATTACH_TIMEOUT_REASON =
 	"The session did not answer within 15 seconds. It may still be running on the host.";
+/** A wait for another's sign-in ends here: a connection that died meanwhile says nothing, as no ping is sent before `hello`. */
+const WAIT_TIMEOUT_MS = 120_000;
+const WAIT_TIMEOUT_REASON =
+	"This tab waited 2 minutes for another sign-in to this server and heard nothing more. The session may still be running.";
 const PING_MS = 20_000;
 /** How long output is held back for the server's `redrawn`; a server that never answers (an older one) must not freeze the screen. */
 const REDRAW_WAIT_MS = 5000;
@@ -307,10 +311,12 @@ export function useTerminalSocket(
 					patch({ moved: frame.to });
 					return;
 				case "waiting":
-					// A wait in the queue of a saved password is not a session that does not answer: the limit starts again after it.
+					// A wait in the queue of a saved password is not a session that does not answer: it has a longer limit of its own,
+					// and the usual one starts again after it.
 					if (live || !socket) return;
-					clearTimeout(attachTimer);
-					if (!frame.on) limitAttach(socket);
+					if (frame.on)
+						limitAttach(socket, WAIT_TIMEOUT_MS, WAIT_TIMEOUT_REASON);
+					else limitAttach(socket);
 					patch({ waiting: frame.on });
 					return;
 				case "redrawn":
@@ -345,18 +351,18 @@ export function useTerminalSocket(
 			}
 		};
 
-		const limitAttach = (ws: WebSocket) => {
+		const limitAttach = (
+			ws: WebSocket,
+			ms = ATTACH_TIMEOUT_MS,
+			reason = ATTACH_TIMEOUT_REASON,
+		) => {
 			clearTimeout(attachTimer);
 			attachTimer = setTimeout(() => {
 				if (socket !== ws || live) return;
 				drop();
 				stopTimers();
-				patch({
-					state: "unreachable",
-					reason: ATTACH_TIMEOUT_REASON,
-					retryAt: null,
-				});
-			}, ATTACH_TIMEOUT_MS);
+				patch({ state: "unreachable", reason, retryAt: null });
+			}, ms);
 		};
 
 		const open = () => {
