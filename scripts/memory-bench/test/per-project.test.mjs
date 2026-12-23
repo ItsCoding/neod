@@ -1,0 +1,197 @@
+// What only the engines with one database per project do. Needs the image: `run.sh test-engines`.
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import { open as openSqlitePerProject } from "../engines/sqlite-per-project.mjs";
+import { open as openSqliteVec } from "../engines/sqlite-vec.mjs";
+import { DIMS, vectorOf } from "./made-up.mjs";
+
+const ENGINES = {
+	"sqlite-per-project": (dir, options) =>
+		openSqlitePerProject(dir, DIMS, options),
+};
+
+const piece = (id, project, text, more = {}) => ({
+	id,
+	project,
+	kind: "code",
+	time: 1_700_000_000_000 + id,
+	text,
+	vector: vectorOf(id),
+	...more,
+});
+const ids = (hits) => hits.map((hit) => hit.id);
+
+/** Opens engines in folders of their own, closes and removes them after `work`. */
+const within = async (openers, work) => {
+	const opened = [];
+	try {
+		for (const open of openers) {
+			const dir = mkdtempSync(join(tmpdir(), "per-project-"));
+			opened.push({ dir, engine: await open(dir) });
+		}
+		await work(...opened);
+	} finally {
+		for (const { dir, engine } of opened) {
+			await engine.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+};
+
+/** 20 projects of 10 pieces, each piece with a word of its own and one of its project. */
+const many = () =>
+	Array.from({ length: 200 }, (_, id) =>
+		piece(id, `project-${id % 20}`, `unique${id}word only${id % 20}here text`),
+	);
+
+for (const [name, openIn] of Object.entries(ENGINES)) {
+	describe(name, () => {
+		test("has one database per project, whatever the project is called", () =>
+			within([openIn], async ({ dir, engine }) => {
+				const names = ["a/b", "../up", "Ünï code", "x".repeat(300), ""];
+				await engine.insert(
+					names.map((project, id) => piece(id, project, `word${id} shared`)),
+				);
+				await engine.buildIndex();
+				const all = readdirSync(dir);
+				for (const file of all)
+					assert.match(file, /^p-[0-9a-f]{32}\.db(-wal|-shm)?$/);
+				assert.equal(
+					all.filter((file) => file.endsWith(".db")).length,
+					names.length,
+				);
+				for (const [id, project] of names.entries())
+					assert.deepEqual(
+						ids(await engine.searchText("shared", 10, { project })),
+						[id],
+					);
+				assert.equal((await engine.searchText("shared", 10)).length, 5);
+			}));
+
+		test("keeps only so many files open, and finds everything", () =>
+			within(
+				[(dir) => openIn(dir, { maxOpen: 3 })],
+				async ({ engine, dir }) => {
+					await engine.insert(many());
+					await engine.buildIndex();
+					for (const id of [0, 57, 199]) {
+						assert.equal(
+							(await engine.searchVector(vectorOf(id), 5))[0].id,
+							id,
+						);
+						assert.deepEqual(
+							ids(await engine.searchText(`unique${id}word`, 5)),
+							[id],
+						);
+					}
+					assert.equal(
+						(
+							await engine.searchVector(vectorOf(1), 10, {
+								project: "project-7",
+							})
+						).length,
+						10,
+					);
+					assert.deepEqual(
+						await engine.searchVector(vectorOf(1), 10, { project: "no such" }),
+						[],
+					);
+					const info = await engine.info();
+					assert.equal(info.rows, 200);
+					assert.equal(info.projects, 20);
+					assert.ok(info.open <= 3, `${info.open} open`);
+					// Three files open, with their logs: nothing of the other seventeen.
+					assert.ok(readdirSync(dir).length <= 20 + 2 * 3);
+				},
+			));
+
+		test("deletes a project by removing its files, and only those", () =>
+			within([openIn], async ({ dir, engine }) => {
+				await engine.insert(many());
+				const files = () => readdirSync(dir).sort();
+				const before = files();
+				// Written and still open: the database, its log and the log's index.
+				assert.equal(before.length, 60);
+				await engine.deleteProject("project-3");
+				await engine.compact();
+				const left = files();
+				assert.equal(left.length, 57);
+				assert.ok(left.every((file) => before.includes(file)));
+				assert.equal((await engine.proof()).deletedRowsLeft, 0);
+				assert.equal((await engine.proof()).projectFilesLeft, 0);
+				assert.equal((await engine.info()).rows, 190);
+				assert.deepEqual(await engine.searchText("only3here", 10), []);
+				assert.deepEqual(
+					await engine.searchVector(vectorOf(3), 10, { project: "project-3" }),
+					[],
+				);
+				// A project of the same name starts empty.
+				await engine.insert([piece(900, "project-3", "again only3here")]);
+				assert.deepEqual(ids(await engine.searchText("only3here", 10)), [900]);
+				await engine.deleteProject("never was");
+			}));
+
+		test("meaning across projects is that of one common index", () =>
+			within(
+				[openIn, (dir) => openSqliteVec(dir, DIMS)],
+				async ({ engine }, { engine: common }) => {
+					for (const one of [engine, common]) {
+						await one.insert(many());
+						await one.buildIndex();
+					}
+					for (const seed of [1000, 1001, 1002])
+						assert.deepEqual(
+							ids(await engine.searchVector(vectorOf(seed), 10)),
+							ids(await common.searchVector(vectorOf(seed), 10)),
+						);
+				},
+			));
+
+		// One project is all about sockets and says it briefly; in the other the word is rare. Each file's own counts would
+		// rank them the other way round than the counts of all pieces.
+		const skewed = () => [
+			...Array.from({ length: 40 }, (_, id) =>
+				piece(id, "sockets", `socket number${id} ${"filler ".repeat(id)}`),
+			),
+			...Array.from({ length: 40 }, (_, i) => {
+				const extra = i === 0 ? `socket copper ${"filler ".repeat(30)}` : "";
+				return piece(100 + i, "other", `${extra} garden${i} window signal`);
+			}),
+			piece(200, "other", "copper socket"),
+			...Array.from({ length: 40 }, (_, i) =>
+				piece(300 + i, "third", `copper wire${i} ${"filler ".repeat(i)}`),
+			),
+		];
+
+		test("words across projects are ranked with the counts of all pieces", () =>
+			within(
+				[openIn, (dir) => openSqliteVec(dir, DIMS)],
+				async ({ engine }, { engine: common }) => {
+					for (const one of [engine, common]) {
+						await one.insert(skewed());
+						await one.buildIndex();
+					}
+					const plain = { way: "plain" };
+					for (const text of ["socket", "socket copper", "copper window"]) {
+						const wanted = await common.searchText(text, 8, undefined, plain);
+						const got = await engine.searchText(text, 8, undefined, plain);
+						assert.deepEqual(ids(got), ids(wanted), text);
+						for (const [i, hit] of got.entries())
+							assert.ok(Math.abs(hit.score - wanted[i].score) < 1e-6, text);
+					}
+					// Joined by rank, each project's best comes first, whatever it is worth.
+					const byRank = await engine.searchText("socket", 3, undefined, {
+						way: "byRank",
+					});
+					assert.deepEqual(
+						new Set(byRank.map((hit) => (hit.id < 100 ? "sockets" : "other"))),
+						new Set(["sockets", "other"]),
+					);
+					assert.deepEqual((await engine.info()).wordWays, ["plain", "byRank"]);
+				},
+			));
+	});
+}

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { open as openLancedb } from "../engines/lancedb.mjs";
 import { open as openQdrant } from "../engines/qdrant.mjs";
+import { open as openSqlitePerProject } from "../engines/sqlite-per-project.mjs";
 import { open as openSqliteVec } from "../engines/sqlite-vec.mjs";
 import { findInFiles, memoryOf } from "../lib/measure.mjs";
 import {
@@ -22,6 +23,7 @@ const ENGINES = {
 	qdrant: (dir) => openQdrant(dir, DIMS),
 	"sqlite-vec exact": (dir) => openSqliteVec(dir, DIMS),
 	"sqlite-vec 1 bit": (dir) => openSqliteVec(dir, DIMS, { form: "bit" }),
+	"sqlite-per-project": (dir) => openSqlitePerProject(dir, DIMS),
 };
 
 const AWKWARD = [
@@ -255,6 +257,8 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 // The engines whose words are FTS5's: very common words are left out, and the untouched way stays.
 const FTS5 = {
 	"sqlite-vec": (dir, options) => openSqliteVec(dir, DIMS, options),
+	"sqlite-per-project": (dir, options) =>
+		openSqlitePerProject(dir, DIMS, options),
 };
 
 describe("leaving out very common words", () => {

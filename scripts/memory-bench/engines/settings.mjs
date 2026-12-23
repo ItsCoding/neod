@@ -81,3 +81,26 @@ export const SQLITE_VEC = {
  * left out of the OR query, see `withoutCommon` in lib/words.mjs. `way: "plain"` searches all words, to compare.
  */
 export const WORDS = { share: 0.1, minDocs: 1000 };
+
+/** One database per project (sqlite-per-project and vec1-per-project), and one collection for zvec. */
+export const PER_PROJECT = {
+	// Databases held open at once; the longest unused one is closed for the next.
+	maxOpen: 64,
+	// Page cache of one of them (better-sqlite3 would give each 16 MB); the files are in the system's cache anyway.
+	cacheKiB: 512,
+	// Words across projects: each gives its best `wordDepth × k`, which are then ranked with the counts of all.
+	wordDepth: 2,
+};
+
+/**
+ * sqlite-vec with one database per project: one bit per number picks, the full 32-bit vectors rank again
+ * (github.com/asg017/sqlite-vec, site/guides/binary-quant.md). Not int8: `vec_quantize_int8` takes only the range -1 to 1
+ * ('unit'), of which the numbers of a vector of length 1 and 384 numbers use a small part. The full vectors lie in a plain
+ * table, so that a bit chunk is all a small project's vector table takes; `chunkSize` is vec0's `chunk_size` (1024 is the
+ * default, and a chunk is taken whole).
+ */
+export const SQLITE_PER_PROJECT = {
+	coarseFactor: 8,
+	maxK: 4096,
+	chunkSize: 256,
+};

@@ -11,35 +11,14 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { inChild } from "../lib/engine-process.mjs";
-import { wordCounts } from "../lib/fts.mjs";
+import { blobOf, filterOf } from "../lib/filter.mjs";
+import { vocabularyOf, wordCounts } from "../lib/fts.mjs";
 import { anyOf, reciprocalRank } from "../lib/rank.mjs";
 import { withoutCommon, wordsOf } from "../lib/words.mjs";
 import { HYBRID, SQLITE_VEC, WORDS } from "./settings.mjs";
 
 export const open = (dir, dims, options) =>
 	inChild(import.meta.url, dir, dims, options);
-
-const blobOf = (vector) =>
-	Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
-
-/** The filter as SQL on `table`, and the values it takes. */
-const filterOf = (filter = {}, table = "") => {
-	const parts = [
-		["project", "=", filter.project],
-		["kind", "=", filter.kind],
-		[
-			"time",
-			">=",
-			filter.since === undefined ? undefined : BigInt(filter.since),
-		],
-	].filter(([, , value]) => value !== undefined);
-	return {
-		sql: parts
-			.map(([column, operator]) => ` and ${table}${column} ${operator} ?`)
-			.join(""),
-		values: parts.map(([, , value]) => value),
-	};
-};
 
 export const openHere = (dir, dims, { form = "exact", prune = WORDS } = {}) => {
 	const bit = form === "bit";
@@ -88,7 +67,7 @@ export const openHere = (dir, dims, { form = "exact", prune = WORDS } = {}) => {
 		}
 	});
 
-	const counts = wordCounts(db);
+	const counts = wordCounts(vocabularyOf(db));
 	let total = db.prepare("select count(*) from pieces").pluck().get();
 
 	// One prepared statement per shape of filter.
