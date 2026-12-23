@@ -212,8 +212,7 @@ describe("with no box added", () => {
 		});
 		// and back to no colour: the card is blue again and no target is marked
 		expect(
-			(await t.mutate("boxes.rename", { id: "local", color: null }))
-				.statusCode,
+			(await t.mutate("boxes.rename", { id: "local", color: null })).statusCode,
 		).toBe(200);
 		expect(await own()).toMatchObject({ name: "Attic", color: "blue" });
 		expect(await own()).not.toHaveProperty("colorPicked");

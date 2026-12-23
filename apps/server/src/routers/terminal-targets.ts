@@ -1,4 +1,8 @@
-import { type Color, LOCAL_DEFAULT_COLOR, type TerminalTarget } from "@neo/shared";
+import {
+	type Color,
+	LOCAL_DEFAULT_COLOR,
+	type TerminalTarget,
+} from "@neo/shared";
 import type { Context } from "../context.js";
 import { LookStore } from "../look/store.js";
 

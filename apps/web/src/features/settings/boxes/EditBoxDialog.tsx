@@ -71,11 +71,7 @@ export function EditBoxDialog({
 	const self = box.id === "local";
 	/** What the colour field shows and what is saved; null: this server with no colour of its own. */
 	const color =
-		picked !== undefined
-			? picked
-			: self && !box.colorPicked
-				? null
-				: box.color;
+		picked !== undefined ? picked : self && !box.colorPicked ? null : box.color;
 	/** The card always has a colour; a tab only once there is something to tell apart. */
 	const onCard = color ?? LOCAL_DEFAULT_COLOR;
 	const onTab = color ?? (boxes.length > 1 ? LOCAL_DEFAULT_COLOR : undefined);
