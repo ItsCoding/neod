@@ -771,8 +771,15 @@ export class JobService {
 	/** Reads the job's files and the runner, and brings the row up to date. */
 	private async reconcile(id: string, atStartup = false): Promise<void> {
 		const { root, runner } = this.opts;
-		const status = readStatus(root, id);
-		const snapshot = !status && runner ? await runner.attach(id) : null;
+		const written = readStatus(root, id);
+		// A cancel writes its status before it stops the unit, which goes on to undo what it did (a merge of a machine's
+		// disks): only the runner says when that is over. A neo that restarts meanwhile must not call the job over.
+		const cancelling =
+			written?.state === "failed" && written.message === CANCELLED;
+		const snapshot =
+			(!written || cancelling) && runner ? await runner.attach(id) : null;
+		const status =
+			cancelling && snapshot?.state === "running" ? null : written;
 		// Read after the unit was looked at: a job writes that it handed over before it can end.
 		const handedOver = this.store.row(id)?.remote;
 		if (handedOver && (status || snapshot?.state !== "running")) {

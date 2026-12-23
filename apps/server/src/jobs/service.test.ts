@@ -892,6 +892,34 @@ describe("JobService with a runner", () => {
 		await second.service.stop();
 	});
 
+	// a neo that restarts during a cancel finds the status written while the unit still undoes (merges a machine's disks)
+	test("a cancelled job stays running as long as the runner says its unit works", async () => {
+		const runner = new FakeRunner();
+		const first = makeService({ mode: "runner", runner });
+		first.service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const job = await first.service.start("iso.download", { name: "a.iso" });
+		writeStatus(root, job.id, {
+			state: "failed",
+			message: "cancelled",
+			result: null,
+		});
+		const says = (state: JobSnapshot["state"]) =>
+			runner.attachResult.set(job.id, {
+				id: job.id,
+				state,
+				progress: null,
+				message: "",
+			});
+		says("running");
+		const second = makeService({ mode: "runner", runner, db: first.db });
+		await second.service.startup();
+		expect(second.service.get(job.id)?.state).toBe("running");
+		says("failed");
+		await second.service.poll();
+		expect(second.service.get(job.id)?.state).toBe("cancelled");
+		await second.service.stop();
+	});
+
 	test("startup marks an unknown job interrupted", async () => {
 		const runner = new FakeRunner();
 		const first = makeService({ mode: "runner", runner });
