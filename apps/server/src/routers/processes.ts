@@ -1,8 +1,32 @@
-import { NeoError, type ProcessesEvent, ProcessesInput } from "@neo/shared";
+import {
+	NeoError,
+	type ProcessesEvent,
+	ProcessesInput,
+	type ProcessesOverviewEvent,
+	ProcessesOverviewInput,
+} from "@neo/shared";
 import { ProcessesService } from "../activity/processes.js";
+import type { ProcessOverview } from "../activity/procs/overview.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { authedProcedure, router, sessionActive } from "../trpc.js";
+import {
+	authedProcedure,
+	isPanelSession,
+	router,
+	sessionActive,
+} from "../trpc.js";
+
+/** The process overview of this app, for the panel alone; NOT_FOUND without the feature `activity`. */
+function overviewOf(ctx: Context): ProcessOverview {
+	if (
+		!ctx.deps.config.features.includes("activity") ||
+		!ctx.services.processOverview
+	)
+		throw new NeoError("NOT_FOUND", "Not found");
+	if (!isPanelSession(ctx))
+		throw new NeoError("FORBIDDEN", "Only the panel can ask for this");
+	return ctx.services.processOverview;
+}
 
 /** The Processes service of this app; the feature `activity` off makes the whole router not exist as far as the caller can tell. */
 function processesOf(ctx: Context): ProcessesService {
@@ -89,4 +113,63 @@ export const processesRouter = router({
 			stop();
 		}
 	}),
+
+	/**
+	 * The process overview: every process with what it reads, writes and holds open on the NAS shares, and who causes
+	 * each share's traffic. An event at once and then after every look of the sampler, under the same lease, cap and
+	 * session check as `live`. It carries file names, so only the panel may ask: no API token, no Assistant run.
+	 */
+	overview: authedProcedure
+		.input(ProcessesOverviewInput)
+		.subscription(async function* ({ ctx, input, signal }) {
+			const overview = overviewOf(ctx);
+			const queue: ProcessesOverviewEvent[] = [];
+			let wake = () => {};
+			// The cap first (it throws before anything starts), so a refused subscription writes no row.
+			const stop = overview.watch(ctx.session.id, input.view, (event) => {
+				// A slow reader keeps the newest only.
+				queue.length = 0;
+				queue.push(event);
+				wake();
+			});
+			try {
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...auditActor(ctx),
+					action: "processes.overview",
+					target: input.view,
+					ip: ctx.ip,
+				});
+			} catch (error) {
+				stop();
+				throw error;
+			}
+			const lease = overview.lease();
+			let ended = false;
+			void lease.expired.then(() => {
+				ended = true;
+				wake();
+			});
+			signal?.addEventListener("abort", () => wake());
+			try {
+				while (!signal?.aborted) {
+					if (!sessionActive(ctx, ctx.session))
+						throw new NeoError("UNAUTHENTICATED", "Sign in first");
+					const event = queue.shift();
+					if (event) {
+						yield event;
+						continue;
+					}
+					if (ended) {
+						yield { kind: "lease-ended" } satisfies ProcessesOverviewEvent;
+						return;
+					}
+					await new Promise<void>((resolve) => {
+						wake = resolve;
+					});
+				}
+			} finally {
+				lease.cancel();
+				stop();
+			}
+		}),
 });

@@ -1,0 +1,129 @@
+import { createHost } from "@neo/host";
+import {
+	ProcessesOverviewEvent as Event,
+	type ProcessesOverviewEvent,
+} from "@neo/shared";
+import { expect, test } from "vitest";
+import { createProcessOverview } from "./wiring.js";
+
+type Sample = Extract<ProcessesOverviewEvent, { kind: "sample" }>;
+
+/** The overview over the mock host, as the app wires it, on a clock the test moves. */
+function mockPanel() {
+	let now = 1_800_000_000_000;
+	let timers: { at: number; run: () => void }[] = [];
+	const clock = () => now;
+	const host = createHost({ NEO_HOST: "mock" }, { mockHelper: { now: clock } });
+	const overview = createProcessOverview({
+		host,
+		docker: true,
+		clock,
+		timers: {
+			setTimeout: (run, ms) => {
+				const timer = { at: now + ms, run };
+				timers.push(timer);
+				return timer;
+			},
+			clearTimeout: (handle) => {
+				timers = timers.filter((t) => t !== handle);
+			},
+		},
+		onError: (error) => {
+			throw error;
+		},
+	});
+	const settle = async () => {
+		for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+	};
+	const advance = async (ms: number) => {
+		const end = now + ms;
+		await settle();
+		for (;;) {
+			const next = timers
+				.filter((t) => t.at <= end)
+				.sort((a, b) => a.at - b.at)[0];
+			if (!next) break;
+			timers = timers.filter((t) => t !== next);
+			now = next.at;
+			next.run();
+			await settle();
+		}
+		now = end;
+	};
+	return { overview, advance };
+}
+
+test("the mock host answers the scene: immich likely, then nobody, then only requests, then idle", async () => {
+	const { overview, advance } = mockPanel();
+	overview.start();
+	let last: ProcessesOverviewEvent | null = null;
+	const stop = overview.watch("s1", "processes", (event) => {
+		last = event;
+	});
+	const at = async (second: number, done: number) => {
+		await advance((second - done) * 1000);
+		return Event.parse(last) as Sample;
+	};
+
+	// busy: immich reads photos
+	const busy = await at(21, 0);
+	expect(busy.answer).toMatchObject({
+		state: "data",
+		share: "photos",
+		direction: "read",
+		who: { certainty: "likely", names: ["immich-server"], more: 0 },
+		why: "moved",
+		file: "/2024/IMG_0412.HEIC",
+	});
+	const row = (event: Sample, name: string) =>
+		event.processes.find((p) => p.name === name);
+	expect(row(busy, "python3")?.nas[0]).toMatchObject({
+		share: "photos",
+		certainty: "possible",
+	});
+	expect(row(busy, "immich-server")?.app).toEqual({
+		kind: "stack",
+		name: "immich",
+		service: "immich-server",
+	});
+	// the file Docker cannot place is shown as the app sees it
+	expect(row(busy, "filebrowser")?.nas[0]?.files[0]).toMatchObject({
+		place: "app",
+		path: "/srv/Home Videos/beach-2019.mov",
+	});
+	expect(row(busy, "Kernel")?.app.kind).toBe("kernel");
+	expect(row(busy, "postgres")?.netSharedWith).toBe(2);
+	expect(busy.shares.map((s) => s.share)).toEqual([
+		"backups",
+		"media",
+		"photos",
+	]);
+
+	// unnamed: media is read and nobody here holds it
+	const unnamed = await at(45, 21);
+	expect(unnamed.answer).toMatchObject({
+		state: "data",
+		share: "media",
+		who: null,
+		why: "nobody-open",
+	});
+
+	// requests: jellyfin holds a folder, media is only listed and checked
+	const requests = await at(66, 45);
+	expect(requests.answer).toMatchObject({
+		state: "requests",
+		share: "media",
+		openNames: ["filebrowser", "jellyfin"],
+	});
+	expect(row(requests, "jellyfin")?.nas[0]).toMatchObject({
+		share: "media",
+		certainty: "open",
+		folders: true,
+	});
+
+	const idle = await at(84, 66);
+	expect(idle.answer.state).toBe("idle");
+
+	stop();
+	overview.stop();
+});

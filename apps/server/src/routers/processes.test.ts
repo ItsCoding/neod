@@ -1,5 +1,10 @@
 import type { AddressInfo } from "node:net";
-import { NeoError, type ProcessesEvent, type ProcTopResult } from "@neo/shared";
+import {
+	NeoError,
+	type ProcessesEvent,
+	type ProcessUse,
+	type ProcTopResult,
+} from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test } from "vitest";
 import WebSocket from "ws";
@@ -8,6 +13,10 @@ import {
 	ProcessesService,
 	type ProcessesTimers,
 } from "../activity/processes.js";
+import {
+	type OverviewState,
+	ProcessOverview,
+} from "../activity/procs/overview.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -143,7 +152,10 @@ async function open(
 
 describe("processes.live: input and rules", () => {
 	test("there is no one-shot query: every list comes through the lease, the cap and the audit", () => {
-		expect(Object.keys(processesRouter._def.procedures)).toEqual(["live"]);
+		expect(Object.keys(processesRouter._def.procedures)).toEqual([
+			"live",
+			"overview",
+		]);
 	});
 
 	test.each([
@@ -315,6 +327,188 @@ async function subscribeOnce(
 		ws.terminate();
 	}
 }
+
+describe("processes.overview", () => {
+	const row = (pid: number, holds: boolean): ProcessUse => ({
+		pid,
+		startTime: 1,
+		name: `p${pid}`,
+		program: `k${pid}`,
+		command: "cat /secret/file",
+		user: "user",
+		app: { kind: "host", name: "Host", service: null },
+		kernel: false,
+		cpuPct: 0,
+		rssBytes: 1,
+		readBps: 0,
+		writeBps: 0,
+		net: null,
+		netSharedWith: 0,
+		nas: holds
+			? [
+					{
+						share: "photos",
+						certainty: "open",
+						files: [],
+						folders: true,
+						more: 0,
+					},
+				]
+			: [],
+	});
+	const state: OverviewState = {
+		at: 1,
+		windowMs: 6000,
+		list: {
+			processes: [row(1, true), row(2, false)],
+			totalProcesses: 2,
+			truncated: false,
+		},
+		stale: false,
+		message: "",
+		answer: {
+			state: "idle",
+			share: null,
+			direction: null,
+			rateBps: 0,
+			requestsPerSec: 0,
+			who: null,
+			why: null,
+			file: null,
+			openNames: [],
+			moreShares: 0,
+		},
+		shares: [],
+	};
+	let listeners: Set<(s: OverviewState) => void>;
+	let pending: Array<() => void>;
+	let overview: ProcessOverview;
+
+	beforeEach(() => {
+		listeners = new Set();
+		pending = [];
+		overview = new ProcessOverview({
+			sampler: {
+				latest: state,
+				start: () => {},
+				stop: () => {},
+				watch: (listener) => {
+					listeners.add(listener);
+					return () => void listeners.delete(listener);
+				},
+			},
+			timers: {
+				setTimeout: (callback) => {
+					pending.push(callback);
+					return callback;
+				},
+				clearTimeout: () => {},
+			},
+		});
+	});
+
+	const ctx = (over: Partial<Record<string, unknown>> = {}): Context =>
+		({
+			...signedIn(),
+			services: { processOverview: overview },
+			...over,
+		}) as unknown as Context;
+
+	async function subscribe(context: Context, view: "processes" | "nas") {
+		const stream = await appRouter
+			.createCaller(context)
+			.processes.overview({ view });
+		const iterator = stream[Symbol.asyncIterator]();
+		return {
+			next: async () => (await iterator.next()).value,
+			close: () => iterator.return?.(),
+		};
+	}
+	const rows = (event: unknown) =>
+		(event as { processes: ProcessUse[] }).processes.map((p) => p.pid);
+
+	test("needs a session and the feature, and refuses an API token", async () => {
+		await expect(subscribe(signedOut, "processes")).rejects.toMatchObject({
+			code: "UNAUTHORIZED",
+		});
+		features = [];
+		await expect((await subscribe(ctx(), "nas")).next()).rejects.toSatisfy(
+			(e: unknown) => code(e) === "NOT_FOUND",
+		);
+		features = ["activity"];
+		const token = ctx({
+			session: { id: "t", ownerId: "owner-1", tokenId: "tok" },
+		});
+		(token as unknown as { services: Record<string, unknown> }).services = {
+			processOverview: overview,
+			apiTokens: { isActive: () => true },
+		};
+		(token.deps.auth as unknown as { anyLive: () => boolean }).anyLive = () =>
+			true;
+		await expect(
+			(async () => (await subscribe(token, "nas")).next())(),
+		).rejects.toSatisfy((e: unknown) => code(e) === "FORBIDDEN");
+		expect(listeners.size).toBe(0);
+		expect(db.select().from(audit).all()).toEqual([]);
+	});
+
+	test("sends the latest state at once, the nas view with holders only, and audits the view", async () => {
+		const all = await subscribe(ctx(), "processes");
+		expect(rows(await all.next())).toEqual([1, 2]);
+		const nas = await subscribe(ctx(), "nas");
+		expect(rows(await nas.next())).toEqual([1]);
+		const written = db
+			.select()
+			.from(audit)
+			.where(eq(audit.action, "processes.overview"))
+			.all();
+		expect(written.map((r) => [r.actor, r.target, r.ip])).toEqual([
+			["owner-1", "processes", "10.0.0.5"],
+			["owner-1", "nas", "10.0.0.5"],
+		]);
+		expect(JSON.stringify(written)).not.toContain("secret");
+		for (const listener of listeners) listener({ ...state, at: 2 });
+		expect(await all.next()).toMatchObject({ at: 2 });
+		await all.close();
+		await nas.close();
+		await settle();
+		expect(listeners.size).toBe(0);
+	});
+
+	test("three open per session, whatever the view; a refused one writes no row", async () => {
+		const subs = [];
+		for (const view of ["processes", "nas", "processes"] as const) {
+			const sub = await subscribe(ctx(), view);
+			await sub.next();
+			subs.push(sub);
+		}
+		await expect((await subscribe(ctx(), "nas")).next()).rejects.toSatisfy(
+			(e: unknown) => code(e) === "UNAVAILABLE",
+		);
+		expect(db.select().from(audit).all()).toHaveLength(3);
+		for (const sub of subs) await sub.close();
+	});
+
+	test("ends with lease-ended, and stops watching", async () => {
+		const sub = await subscribe(ctx(), "processes");
+		await sub.next();
+		pending.shift()?.();
+		expect(await sub.next()).toEqual({ kind: "lease-ended" });
+		await sub.next();
+		expect(listeners.size).toBe(0);
+	});
+
+	test("a session that was ended gets nothing more", async () => {
+		const sub = await subscribe(ctx(), "processes");
+		await sub.next();
+		active = false;
+		for (const listener of listeners) listener(state);
+		await expect(sub.next()).rejects.toSatisfy(
+			(e: unknown) => code(e) === "UNAUTHENTICATED",
+		);
+		expect(listeners.size).toBe(0);
+	});
+});
 
 describe("through the app with the mock host", () => {
 	test("processes.live over a socket answers the mock helper's list, and is NOT_FOUND without the feature", async () => {
