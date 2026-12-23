@@ -1974,8 +1974,11 @@ describe("a target that is slow or does not answer", () => {
 			mockViewport(desktop);
 			renderWorkspace();
 			await live();
+			// "Connected" is about the way to neod only: it gives way to the tag, which would contradict it
+			expect(screen.queryAllByText(/^Connected/)).not.toHaveLength(0);
 			push({ state: "slow", seconds: 7 });
 			const tag = await screen.findByText("Slow to respond");
+			expect(screen.queryAllByText(/^Connected/)).toHaveLength(0);
 			const status = tag.closest("output");
 			expect(status?.textContent).toContain(
 				"This host is responding very slowly (7 s). It may be under heavy load. Your sessions are kept.",
@@ -1989,6 +1992,7 @@ describe("a target that is slow or does not answer", () => {
 			await waitFor(() => expect(status?.textContent).toBe(""));
 		},
 	);
+			expect(screen.queryAllByText(/^Connected/)).not.toHaveLength(0);
 
 	it("is called by the machine's name", async () => {
 		mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("available")]);

@@ -8,7 +8,7 @@ import { onResume } from "@/features/native/resume";
 import { SessionAnswerTag } from "./AnswerTag";
 import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
-import { connection } from "./StatusBar";
+import { connection, tagTakesPlace } from "./StatusBar";
 import { dotKind, StateDot } from "./TabStrip";
 import type { TerminalSocket } from "./useTerminalSocket";
 import { VsCodeMenu } from "./VsCodeMenu";
@@ -66,7 +66,7 @@ export function PhoneHeader({
 }) {
 	const [switching, setSwitching] = useState(false);
 	const current = sessions?.find((s) => s.id === sessionId);
-	const { text } = connection(socket);
+	const { tone, text } = connection(socket);
 	return (
 		<div className="trm-ph">
 			{onBack ? (
@@ -89,7 +89,7 @@ export function PhoneHeader({
 				<StateDot kind={current ? dotKind(current, device) : "det"} />
 				<span className="trm-ph-n">
 					<b>{name}</b>
-					<small>{text}</small>
+					{tagTakesPlace(tone, current) ? null : <small>{text}</small>}
 				</span>
 				<Icon name="chevrons-up-down" size="sm" />
 			</button>
@@ -168,7 +168,9 @@ export function PhoneStatus({
 	const { tone, text } = connection(socket);
 	return (
 		<div className="trm-pstat">
-			<span className={`trm-conn is-${tone}`}>{text}</span>
+			{tagTakesPlace(tone, session) ? null : (
+				<span className={`trm-conn is-${tone}`}>{text}</span>
+			)}
 			<SessionAnswerTag session={session} />
 			<span className="trm-st-i mono">
 				{size.cols}×{size.rows}

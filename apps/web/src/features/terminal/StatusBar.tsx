@@ -39,6 +39,15 @@ export function connection(socket: TerminalSocket): {
 	}
 }
 
+/**
+ * "Connected" is about the way to neod only: beside the tag of a target that does not answer as usual it would say the opposite,
+ * so the tag takes its place. Every other state of the connection is still told.
+ */
+export const tagTakesPlace = (
+	tone: Tone,
+	session: TerminalSession | null | undefined,
+): boolean => tone === "ok" && Boolean(session?.answering);
+
 /** Connection and latency, the tmux session, `user@target`, terminal size, role and who controls the session. */
 export function StatusBar({
 	socket,
@@ -58,13 +67,15 @@ export function StatusBar({
 	const controller = session?.controller?.device;
 	return (
 		<div className="trm-status">
-			<span className={`trm-conn is-${tone}`}>
-				{tone === "ok" ? <StatusDot kind="running" /> : null}
-				{tone === "wait" || tone === "warn" ? (
-					<Icon name="loader" size="xs" spin />
-				) : null}
-				{text}
-			</span>
+			{tagTakesPlace(tone, session) ? null : (
+				<span className={`trm-conn is-${tone}`}>
+					{tone === "ok" ? <StatusDot kind="running" /> : null}
+					{tone === "wait" || tone === "warn" ? (
+						<Icon name="loader" size="xs" spin />
+					) : null}
+					{text}
+				</span>
+			)}
 			<SessionAnswerTag session={session} />
 			<span className="trm-st-i trm-tmux">
 				tmux session <b>“{name}”</b>
