@@ -16,6 +16,7 @@ import {
 	machineThere,
 	noteOff,
 	onlyOnTarget,
+	onNeither,
 	originalNow,
 	sayAsked,
 	undoMove,
@@ -98,7 +99,14 @@ export class MoveRecovery {
 	/** Moves told on Home; `calm` ones get no button (a box that has not been away long). `away`: a finished move whose box is offline. */
 	private readonly stuck = new Map<
 		string,
-		{ why: string; calm?: boolean; away?: boolean; asked?: "back" | "delete" }
+		{
+			why: string;
+			calm?: boolean;
+			away?: boolean;
+			asked?: "back" | "delete";
+			/** A finished move whose machine no box defines, or may not define. */
+			neither?: boolean;
+		}
 	>();
 	/** Machines that two boxes define (by UUID), as the last pass saw them. */
 	private twins = new Map<string, Machine[]>();
@@ -127,13 +135,15 @@ export class MoveRecovery {
 	/** What Home says of a move; nothing for a request that the owner took up again or called off since the last pass. */
 	private told(uuid: string) {
 		const item = this.stuck.get(uuid);
-		return item?.asked && !this.d.originals.facts(uuid)?.asked
+		return (item?.asked && !this.d.originals.facts(uuid)?.asked) ||
+			(item?.neither && this.d.originals.get(uuid)?.state !== "kept")
 			? undefined
 			: item;
 	}
 
-	/** The note of a going back that was refused after a restart, while its move is there. */
+	/** The note of a going back that was refused after a restart, while its move is there ("on neither box" says more). */
 	private back(uuid: string) {
+		if (this.told(uuid)?.neither) return undefined;
 		return this.d.originals
 			.notes()
 			.find((n) => n.kind === "back" && n.uuid === uuid);
@@ -202,9 +212,11 @@ export class MoveRecovery {
 								? `${row.name} did not go back to ${label(row.fromBox)}`
 								: item.asked === "delete"
 									? `The original of ${row.name} is not deleted`
-									: item.away
-										? `${row.name} was moved, and a box does not answer`
-										: `The choice for ${row.name} is not carried out`,
+									: item.neither
+										? `${row.name} ${/ may be on neither box/.test(item.why) ? "may be" : "is"} on neither box`
+										: item.away
+											? `${row.name} was moved, and a box does not answer`
+											: `The choice for ${row.name} is not carried out`,
 					detail: item.why.slice(0, 500),
 					href: "/machines",
 					...(item.calm ? {} : { action: "settle-move" as const }),
@@ -237,6 +249,7 @@ export class MoveRecovery {
 			.filter(
 				(n) =>
 					n.kind === "back" &&
+					this.back(n.uuid) &&
 					this.d.originals.get(n.uuid) &&
 					!this.twins.has(n.uuid),
 			)
@@ -284,6 +297,17 @@ export class MoveRecovery {
 				if (asked) {
 					await this.ask(row, asked);
 					continue;
+				}
+				// Whatever led there: a machine that no box defines is told until one does, also while a box is away.
+				if (!this.d.originals.facts(row.uuid)?.chosen) {
+					const before = this.stuck.get(row.uuid);
+					const why = await onNeither(this.d.env(row), row).catch(() =>
+						before?.neither ? before.why : null,
+					);
+					if (why) {
+						this.stuck.set(row.uuid, { why, neither: true });
+						continue;
+					}
 				}
 				// A finished move whose box does not answer: going back and deleting the original need both boxes, and a box that is
 				// gone for good would hold the original and the name for ever. Told on Home, with the way out.

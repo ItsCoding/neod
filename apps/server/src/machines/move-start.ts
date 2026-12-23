@@ -17,9 +17,11 @@ import { holdUntilEnded } from "./create-claims.js";
 import { boxNeed } from "./guard.js";
 import { type MoveDeps, moveChecks } from "./move.js";
 import {
+	copyLook,
 	deleteOriginal,
 	type MoveEnv,
 	type MoveSide,
+	machineThere,
 	onlyOnTarget,
 	whyNotBack,
 } from "./move-ops.js";
@@ -43,6 +45,8 @@ export interface MoveStartDeps extends MoveDeps {
 	stuck?(uuid: string): boolean;
 	/** Whether a restore of this machine has left its UEFI and TPM state unsettled (its Home item still waits): such a machine is not moved. */
 	restoreOpen?(uuid: string): boolean;
+	/** A going back or a deletion of the original ended: the recovery looks at once, so that Home says what is open without a wait. */
+	lookAgain?(): void;
 	/** See `MoveEnv.endsSuchAMove` (tests). */
 	endsSuchAMove?: boolean;
 }
@@ -176,7 +180,10 @@ export async function startMoveBack(
 			name: input.name,
 			uuid: row.uuid,
 		});
-		holdUntilEnded(deps.jobs as JobService, started.id, release);
+		holdUntilEnded(deps.jobs as JobService, started.id, () => {
+			release();
+			deps.lookAgain?.();
+		});
 		return { jobId: started.id };
 	} catch (error) {
 		release();
@@ -232,6 +239,7 @@ export async function startOriginalDelete(
 		}
 	} finally {
 		release();
+		deps.lookAgain?.();
 	}
 }
 
@@ -286,15 +294,27 @@ export async function onlyOnCopy(
 	input: { uuid: string; back?: boolean },
 ): Promise<OnlyOnCopy> {
 	const row = deps.machines.originals.get(input.uuid);
-	if (row?.state !== "kept") return { kinds: [], unsure: [], noWayBack: null };
+	if (row?.state !== "kept")
+		return {
+			kinds: [],
+			unsure: [],
+			noWayBack: null,
+			disks: [],
+			written: false,
+		};
 	const full = envFor(deps, row);
 	const awayWait = { ...(full.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
 	const env = { ...full, awayWait };
 	const only = await onlyOnTarget(env, row, { note: false });
+	const look = input.back
+		? await copyLook(env, row, await machineThere(env, env.to, row))
+		: null;
 	return {
 		kinds: only?.kinds ?? [],
 		unsure: only?.unsure ?? [],
 		noWayBack: input.back ? await whyNotBack(env, row) : null,
+		disks: look?.disks ?? [],
+		written: look?.age === "newer",
 	};
 }
 
@@ -304,6 +324,9 @@ export interface OnlyOnCopy {
 	unsure: FirmwareKind[];
 	/** With `back`: why going back would be refused now. */
 	noWayBack: string | null;
+	/** With `back`: the disks on the box of the copy, which going back deletes, and whether one was written since the move. */
+	disks: string[];
+	written: boolean;
 }
 
 /** What neod sees of a stuck move (or a machine on two boxes) and what settling it would do (reads only). */

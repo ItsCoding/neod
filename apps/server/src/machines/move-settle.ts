@@ -250,7 +250,7 @@ export async function planSettle(
 		row?.state === "kept" &&
 		env.originals.notes().some((n) => n.kind === "back" && n.uuid === row.uuid);
 	const request = refusedBack ? "back" : facts0?.asked?.what;
-	const callOff = (more: string): SettlePlan =>
+	const callOff = (more: string, seen: boolean): SettlePlan =>
 		make(
 			[
 				{
@@ -259,14 +259,21 @@ export async function planSettle(
 						request === "delete"
 							? "Keep the original"
 							: `Keep it on ${env.to.label}`,
-					will: `${request === "delete" ? `The original on ${env.from.label} is not deleted: what is there of it stays` : `${name} does not go back: the one on ${env.to.label} stays as it is, and so does its original on ${env.from.label}`}. Nothing is started, stopped or deleted, now or later. ${more}`,
+					will: `${request === "delete" ? `The original on ${env.from.label} is not deleted: what is there of it stays` : `${name} does not go back: ${seen ? `the one on ${env.to.label} stays as it is` : `${env.to.label} does not answer, and the copy was there when neod last looked`}. Its original stays on ${env.from.label}`}. Nothing is started, stopped or deleted, now or later. ${more}`,
 				},
 			],
 			null,
 		);
-	if (request && lost === null && away.length > 0)
+	// (only while the copy can be counted on: with no copy the machine would be on neither box, and nobody would say so)
+	const hasCopy = to.known ? to.machine !== null : facts0?.copyGone !== true;
+	if (request && lost === null && away.length > 0 && hasCopy)
 		return callOff(
 			`Nothing is asked of ${away.map((a) => a.label).join(" and ")} for that. You can ask again when both boxes answer.`,
+			to.known,
+		);
+	if (request && lost === null && away.length > 0)
+		return no(
+			`${away.map((a) => a.label).join(" and ")} does not answer. The copy of ${name} on ${env.to.label} ${to.known ? "is gone" : "was being deleted or is gone"}, so ${name} ${to.known && from.known && !from.machine ? "is" : "may be"} on neither box, and there is no copy to keep. Its original is kept on ${env.from.label}: when both boxes answer, "Go back" in Machines brings it back${away.some((a) => a.canBeLost) ? ". If the box is gone for good, say so and neod decides from the other box alone" : ""}`,
 		);
 
 	if (away.length > 0) {
@@ -351,6 +358,7 @@ export async function planSettle(
 					: refused.length > 0
 						? `The original stays kept: ${noWayBack(env.from.label, refused)}.`
 						: "You can still go back to the original or delete it.",
+				true,
 			);
 		}
 		if (F === false && whole) {

@@ -97,6 +97,11 @@ const Facts = z.object({
 	 */
 	copyOff: z.record(z.string(), z.string()).nullable().default(null),
 	/**
+	 * Nobody can count on the copy any more: neod began to delete it (written down before), or looked and did not find it. False again
+	 * once it is seen. While its box is away, nothing that relies on the copy is offered.
+	 */
+	copyGone: z.boolean().default(false),
+	/**
 	 * The state in which neod saw the original neither running nor off while its move was open (paused, crashed ...). Its disks may be
 	 * in trouble, so only an original that runs ends the move from then on.
 	 */

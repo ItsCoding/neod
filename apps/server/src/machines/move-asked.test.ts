@@ -153,7 +153,7 @@ describe("a going back that a box did not answer for is not done later", () => {
 		await use();
 		await boxTwo("back");
 		await asks(
-			/Now mv-1 runs on box 2 and was used since you asked\. The one on box 2 is newer than the original\. "Go back" in Machines deletes the one on box 2; "Settle this move" keeps it there$/,
+			/Now mv-1 runs on box 2 and was used since you asked\. Its disks there were written since the move, so it is newer than the original\. "Go back" in Machines deletes the one on box 2; "Settle this move" keeps it there$/,
 		);
 		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
 	});
@@ -165,7 +165,7 @@ describe("a going back that a box did not answer for is not done later", () => {
 		await m.dst.power(MV, "forceOff");
 		await boxTwo("back");
 		await asks(
-			/Now mv-1 is on box 2, switched off and was used since you asked\. The one on box 2 is newer/,
+			/Now mv-1 is on box 2, switched off and was used since you asked\. Its disks there were written since the move, so it is newer/,
 		);
 		expect(await names(m.dst)).toContain(DISK);
 	});
@@ -198,7 +198,7 @@ describe("a going back that a box did not answer for is not done later", () => {
 			{
 				id: "call-off",
 				label: "Keep it on box 2",
-				will: "mv-1 does not go back: the one on box 2 stays as it is, and so does its original on box 1. Nothing is started, stopped or deleted, now or later. Nothing is asked of box 2 for that. You can ask again when both boxes answer.",
+				will: "mv-1 does not go back: box 2 does not answer, and the copy was there when neod last looked. Its original stays on box 1. Nothing is started, stopped or deleted, now or later. Nothing is asked of box 2 for that. You can ask again when both boxes answer.",
 			},
 		]);
 		// "gone for good" is still there, as before
@@ -263,6 +263,230 @@ describe("a going back that a box did not answer for is not done later", () => {
 		expect(await names(m.dst)).toContain(DISK);
 		expect(rowOf()?.state).toBe("kept");
 	});
+});
+
+describe.each([
+	{ way: "from box 1 to box 2", onBox2: false, first: "box 1", other: "box 2" },
+	{ way: "from box 2 to box 1", onBox2: true, first: "box 2", other: "box 1" },
+])(
+	"moved $way: the copy is deleted and box 2 goes away before the original is back",
+	({ onBox2, first, other }) => {
+		const TITLE = `${MV} did not go back to ${first}`;
+		const MAY =
+			/The copy on box \d was being deleted or is gone, so mv-1 may be on neither box\. /;
+
+		async function deletedThenAway(): Promise<void> {
+			await moved({ onBox2 });
+			const real = m.dst.deleteMachine.bind(m.dst);
+			m.dst.deleteMachine = async (name, opts) => {
+				await real(name, opts);
+				await boxTwo("away");
+			};
+			expect((await goBack())?.state).toBe("failed");
+			m.dst.deleteMachine = real;
+			expect(await m.dst.get(MV)).toBeNull();
+		}
+		/** No choice says that a copy is kept, and calling it off is not accepted. */
+		async function noCallOff(): Promise<void> {
+			const { choices, refused, seen } = await plan();
+			expect(choices).toEqual([]);
+			expect(refused).toMatch(
+				/on neither box, and there is no copy to keep\. .*when both boxes answer, "Go back" in Machines brings it back/,
+			);
+			await expect(
+				settleStuckMove(m.startDeps, {
+					uuid: m.uuid,
+					choice: "call-off",
+					seen,
+				}),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+		}
+		async function toTheEnd(): Promise<void> {
+			await boxTwo("back");
+			await asks(
+				new RegExp(
+					`mv-1 is on neither box\\. Its original is kept on ${first}, and "Go back" in Machines brings it back$`,
+				),
+				TITLE,
+			);
+			expect((await plan()).choices.map((c) => c.id)).toEqual([
+				"define-original",
+			]);
+			const view = await goBack();
+			expect(view?.state, view?.message).toBe("succeeded");
+			expect(await home()).toEqual([]);
+			expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+		}
+
+		test(`"Keep it on ${other}" is not offered, and Home asks until the machine is back`, async () => {
+			await deletedThenAway();
+			await asks(MAY, TITLE);
+			await noCallOff();
+			await toTheEnd();
+		});
+
+		test("the same after a restart of neod", async () => {
+			await deletedThenAway();
+			restart();
+			await asks(MAY, TITLE);
+			await noCallOff();
+			restart();
+			await toTheEnd();
+		});
+
+		test("neod dies after the deletion, and box 2 is not there yet when it starts again", async () => {
+			await deletedThenAway();
+			// as the row was in that moment
+			m.rig.machines.originals.setFacts(m.uuid, { asked: null });
+			m.rig.machines.originals.update(m.uuid, { state: "going-back" });
+			restart();
+			await asks(MAY, TITLE);
+			await noCallOff();
+			await toTheEnd();
+		});
+	},
+);
+
+describe("a finished move whose machine no box defines", () => {
+	const item = async () => (await home())[0];
+
+	test("Home says so until a box has it, also while box 2 is away and after a restart", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await asks(
+			/^mv-1 is on neither box\. Its original is kept on box 1, and "Go back" in Machines brings it back$/,
+			`${MV} is on neither box`,
+		);
+		await boxTwo("away");
+		await asks(/may be on neither box/, `${MV} may be on neither box`);
+		restart();
+		await asks(/may be on neither box/, `${MV} may be on neither box`);
+		await boxTwo("back");
+		await asks(/^mv-1 is on neither box/, `${MV} is on neither box`);
+		expect((await goBack())?.state).toBe("succeeded");
+		expect(await home()).toEqual([]);
+	});
+
+	test("the original is not complete either: no promise that going back works", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await m.src.deleteVolume("neo-vms", DISK);
+		expect((await item())?.detail).toMatch(
+			/^mv-1 is on neither box, and not every disk of its original is on box 1 any more, so neod cannot bring it back\. "Settle this move" shows what is there$/,
+		);
+	});
+
+	test("a machine that is where it was moved to is not told", async () => {
+		await moved();
+		expect(await home()).toEqual([]);
+	});
+});
+
+test("the copy writes into a further disk (a snapshot): neod does not say that its disks were not written", async () => {
+	await moved();
+	await cutGoingBack(m);
+	await m.dst.createVolume("neo-vms", `${MV}-disk0.safety`, 2 ** 20, "qcow2");
+	const get = m.dst.get.bind(m.dst);
+	m.dst.get = async (name) => {
+		const found = await get(name);
+		return (
+			found && {
+				...found,
+				disks: found.disks.map((d) => ({ ...d, volume: `${MV}-disk0.safety` })),
+			}
+		);
+	};
+	restart();
+	await asks(/neod cannot tell which one is newer/);
+});
+
+test("Home asks as soon as the job has ended, without a further look", async () => {
+	await moved();
+	m.startDeps.lookAgain = () => void recovery.sweep();
+	m.dst.deleteMachine = () => Promise.reject(away());
+	expect((await goBack())?.state).toBe("failed");
+	await expect
+		.poll(() => recovery.attention().map((i) => i.title))
+		.toEqual([`${MV} did not go back to box 1`]);
+});
+
+describe("going back never deletes a copy that was started at the last moment", () => {
+	async function refusedAndRuns(): Promise<void> {
+		const view = await goBack();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/Nothing was deleted, it stays on box 2/);
+		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+		expect(await names(m.dst)).toContain(DISK);
+		expect(rowOf()?.state).toBe("kept");
+	}
+
+	test("started while the look at its disks waited for the box", async () => {
+		await moved();
+		const real = m.dst.volumes.bind(m.dst);
+		let blip = false;
+		m.dst.volumes = async (...args) => {
+			if (!blip && m.rig.machines.originals.facts(m.uuid)?.copyOff) {
+				blip = true;
+				await m.dst.power(MV, "start");
+				throw away();
+			}
+			return real(...args);
+		};
+		const done = watch();
+		await refusedAndRuns();
+		expect(blip).toBe(true);
+		expect(done.filter((d) => d.startsWith("delete"))).toEqual([]);
+	});
+
+	test("started between the look and the deletion", async () => {
+		await moved();
+		const real = m.dst.deleteMachine.bind(m.dst);
+		m.dst.deleteMachine = async (name, opts) => {
+			await m.dst.power(MV, "start");
+			return real(name, opts);
+		};
+		await refusedAndRuns();
+	});
+});
+
+test("a disk without a machine that was written since neod looked is not deleted", async () => {
+	await moved();
+	await m.dst.retire(MV);
+	const real = m.dst.volumes.bind(m.dst);
+	let used = false;
+	m.dst.volumes = async (...args) => {
+		const seen = await real(...args);
+		if (!used && m.rig.machines.originals.facts(m.uuid)?.copyOff) {
+			used = true;
+			await use();
+		}
+		return seen;
+	};
+	const view = await goBack();
+	expect(used).toBe(true);
+	expect(view?.state).toBe("failed");
+	expect(view?.message).toMatch(/was written to on box 2 in the meantime/);
+	expect(await names(m.dst)).toContain(DISK);
+	await asks(/written since the move: "Go back" deletes it/);
+	expect(await names(m.dst)).toContain(DISK);
+});
+
+test("taking a move back: the copy is started between the look and the deletion: it is not deleted", async () => {
+	m = await moveRig();
+	restart();
+	m.dstHelper.reject.push({
+		step: "commit",
+		error: new NeoError("INTERNAL", "input/output error"),
+	});
+	const real = m.dst.deleteMachine.bind(m.dst);
+	m.dst.deleteMachine = async (name, opts) => {
+		await m.dst.power(MV, "start");
+		return real(name, opts);
+	};
+	const view = await finished(m.rig.jobs, (await m.move()).jobId);
+	expect(view.state).toBe("failed");
+	expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+	expect(await names(m.dst)).toContain(DISK);
 });
 
 test("taking a move back: box 2 is away for a moment and the copy is started meanwhile: it is not deleted", async () => {
@@ -341,7 +565,7 @@ describe("neod starts again in the middle of a going back and both boxes answer"
 		await use();
 		restart();
 		await asks(
-			/mv-1 is not on box 2 any more\. "Go back" in Machines brings the original back$/,
+			/mv-1 is on neither box\. Its original is kept on box 1, and "Go back" in Machines brings it back\. On box 2 its disk mv-1-disk0\.qcow2 is left, written since the move: "Go back" deletes it, "Settle this move" keeps it$/,
 		);
 		expect(await names(m.dst)).toContain(DISK);
 	});
@@ -383,7 +607,7 @@ describe("a deletion of the original that was cut off", () => {
 		await m.dst.deleteMachine(MV, { deleteDisks: true });
 		restart();
 		await asks(
-			/^You asked to delete the original on box 1, and the copy on box 2 was gone when neod went on with it\. .*so what is left on box 1 may be the only copy\. "Go back" in Machines brings it back$/,
+			/^You asked to delete the original on box 1, and the copy on box 2 was gone when neod went on with it\. .*mv-1 is on neither box\. Its original is kept on box 1, and "Go back" in Machines brings it back$/,
 			TITLE,
 		);
 		expect(await names(m.src)).toContain(DISK);
@@ -451,7 +675,7 @@ describe("neod saw the original in trouble while its move was open", () => {
 		for (const _pass of [1, 2]) {
 			const [item] = await home();
 			expect(item?.detail).toMatch(
-				/^mv-1 is switched off on box 1, and neod saw it there paused before: its disk may be failing\. So neod keeps the copy of its disks on box 2\. When mv-1 runs on box 1 again, neod ends the move and removes that copy\./,
+				/^mv-1 is switched off on box 1, and neod saw it there before in the state "paused" and cannot rule out an error of its disk\. So neod keeps the copy of its disks on box 2\. When mv-1 runs on box 1 again, neod ends the move and removes that copy\./,
 			);
 			expect(await names(m.dst)).toContain(DISK);
 		}

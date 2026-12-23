@@ -68,6 +68,12 @@ export function onSide<T>(
 	return side.box === "local" ? fn() : whileAway(fn, env.awayWait);
 }
 
+/** The same boxes, asked once: a box that is away is thrown at once. */
+const noWait = (env: MoveEnv): MoveEnv => ({
+	...env,
+	awayWait: { ...(env.awayWait ?? AWAY_WAIT), maxMs: 0 },
+});
+
 export const SHUTDOWN_WAIT_MS = 3 * 60_000;
 
 /** How long a box may take to say that what was written is on its disks: 2 minutes and the bytes at 10 MiB/s (a slow disk too). */
@@ -875,6 +881,38 @@ async function copyDisks(
 	return seen;
 }
 
+/**
+ * What is there of the copy's disks, and whether they were written since the move. "same" only when they are exactly the disks that were
+ * checked then: a snapshot makes the machine write into a new file and leaves the checked one as it was.
+ */
+export async function copyLook(
+	env: MoveEnv,
+	row: OriginalRow,
+	target: MachineDetail | null,
+): Promise<{ disks: string[]; age: "newer" | "same" | "unknown" }> {
+	const now = Object.entries(await copyDisks(env, row, target));
+	const checked = env.originals.facts(row.uuid)?.disks ?? {};
+	return {
+		disks: now.map(([key]) => key.slice(key.indexOf("/") + 1)),
+		age: now.some(
+			([key, seen]) =>
+				checked[key] !== undefined && seen !== "?" && seen !== checked[key],
+		)
+			? "newer"
+			: now.length > 0 &&
+					now.length === Object.keys(checked).length &&
+					now.every(([key, seen]) => seen === checked[key])
+				? "same"
+				: "unknown",
+	};
+}
+
+/** Whether the copy can be counted on (`MoveFacts.copyGone`); written only when it changed. */
+export function noteCopy(env: MoveEnv, uuid: string, there: boolean): void {
+	if ((env.originals.facts(uuid)?.copyGone ?? false) === there)
+		env.originals.setFacts(uuid, { copyGone: !there });
+}
+
 /** Every disk that is there looks as it was noted. One that cannot be told is no "yes". */
 const sameDisks = (
 	now: Record<string, string>,
@@ -886,21 +924,22 @@ const sameDisks = (
 
 /**
  * Runs `remove` for the copy on the target only while it is off and `same` says that nobody used it since neod decided. All of it is one
- * call to the box: when the box goes away in between, the wait may take a minute, and after it the look is taken again before anything is
- * deleted. A copy that is gone is done.
+ * call to the box, and nothing inside waits by itself (`same` gets an env that does not): when the box goes away in between, the wait
+ * may take a minute, and after it every look is taken again before anything is deleted. `remove` refuses a machine that is not off by
+ * itself (`onlyOff`, `retire`), so one that is started at the last moment is never forced off. A copy that is gone is done.
  */
 const removeCopy = (
 	env: MoveEnv,
 	row: Pick<OriginalRow, "name" | "uuid">,
 	name: string,
-	same: () => Promise<boolean>,
+	same: (atOnce: MoveEnv) => Promise<boolean>,
 	remove: () => Promise<unknown>,
 ): Promise<void> =>
 	onSide(env, env.to, async () => {
 		const now = await env.to.vm.get(name);
 		if (now && now.id !== row.uuid) return;
 		// (one that is gone is asked to go all the same: the answer tells the panel's own list of that box)
-		if (now && (now.state !== "stopped" || !(await same())))
+		if (now && (now.state !== "stopped" || !(await same(noWait(env)))))
 			throw new NeoError(
 				"CONFLICT",
 				`${row.name} was started or written to on ${env.to.label} in the meantime, so neod does not delete it`,
@@ -1453,7 +1492,7 @@ export async function undoMove(
 		const is =
 			now && now.state !== "stopped"
 				? `is on ${env.from.label}, but it does not run there now (${now.state})`
-				: `is switched off on ${env.from.label}, and neod saw it there ${troubled} before: its disk may be failing`;
+				: `is switched off on ${env.from.label}, and neod saw it there before in the state "${troubled}" and cannot rule out an error of its disk`;
 		throw new NeoError(
 			"CONFLICT",
 			`${row.name} ${is}. So neod keeps the copy of its disks on ${env.to.label}. When ${row.name} runs on ${env.from.label} again, neod ends the move and removes that copy. "Settle this move" on Home shows what is where and deletes nothing`,
@@ -1511,10 +1550,14 @@ export async function undoMove(
 			env,
 			row,
 			target.name,
-			async () => !(await copyWrote(env, row)),
+			async (atOnce) => !(await copyWrote(atOnce, row)),
 			async () => {
 				if (stay) await env.to.vm.retire(target.name);
-				else await env.to.vm.deleteMachine(target.name, { deleteDisks: true });
+				else
+					await env.to.vm.deleteMachine(target.name, {
+						deleteDisks: true,
+						onlyOff: true,
+					});
 			},
 		);
 		if (apart.length > 0) env.log(stayText(env, row.name, apart));
@@ -1789,16 +1832,60 @@ export function askAgain(
 	env.originals.update(row.uuid, { state: "kept" });
 }
 
-/** What Home says of a request that is not done (`MoveFacts.asked`), by what the boxes show now. Asks each box once and writes nothing. */
+/** What is left of a copy that is not defined any more, and what the ways on do to it. */
+async function sayNeither(env: MoveEnv, row: OriginalRow): Promise<string> {
+	const [from, to] = [env.from.label, env.to.label];
+	const { disks, age } = await copyLook(env, row, null);
+	const left =
+		disks.length === 0
+			? ""
+			: `. On ${to} ${disks.length === 1 ? "its disk" : "its disks"} ${clip(disks)} ${disks.length === 1 ? "is" : "are"} left${age === "newer" ? ", written since the move" : ""}: "Go back" deletes ${disks.length === 1 ? "it" : "them"}, "Settle this move" keeps ${disks.length === 1 ? "it" : "them"}`;
+	for (const v of row.volumes)
+		if (!(await volumeExists(env, env.from, v.pool, v.volume)))
+			return `${row.name} is on neither box, and not every disk of its original is on ${from} any more, so neod cannot bring it back. "Settle this move" shows what is there${left}`;
+	return `${row.name} is on neither box. Its original is kept on ${from}, and "Go back" in Machines brings it back${left}`;
+}
+
+/** The same while a box does not answer and the copy cannot be counted on (`MoveFacts.copyGone`). */
+const maybeNeither = (env: MoveEnv, row: OriginalRow): string =>
+	`A box does not answer now. The copy on ${env.to.label} was being deleted or is gone, so ${row.name} may be on neither box. neod looks again when the box answers; "Go back" in Machines then brings the original back`;
+
+/** What Home says of a finished move whose machine no box defines, or may not define (null: one does, or nothing speaks against it). */
+export async function onNeither(
+	full: MoveEnv,
+	row: OriginalRow,
+): Promise<string | null> {
+	const env = noWait(full);
+	/** null: the box does not answer. */
+	const look = (side: MoveSide): Promise<boolean | null> =>
+		machineThere(env, side, row).then(
+			(machine) => machine !== null,
+			(error: unknown) => {
+				if (away(error)) return null;
+				throw error;
+			},
+		);
+	const copy = await look(env.to);
+	if (copy !== null) noteCopy(env, row.uuid, copy);
+	const original = await look(env.from);
+	if (copy || original) return null;
+	if (copy === null || original === null)
+		return env.originals.facts(row.uuid)?.copyGone
+			? maybeNeither(env, row)
+			: null;
+	return sayNeither(env, row).catch((error: unknown) => {
+		if (!away(error)) throw error;
+		return maybeNeither(env, row);
+	});
+}
+
+/** What Home says of a request that is not done (`MoveFacts.asked`), by what the boxes show now. Asks each box once. */
 export async function sayAsked(
 	full: MoveEnv,
 	row: OriginalRow,
 	asked: { what: "back" | "delete"; why: string },
 ): Promise<string> {
-	const env: MoveEnv = {
-		...full,
-		awayWait: { ...(full.awayWait ?? AWAY_WAIT), maxMs: 0 },
-	};
+	const env = noWait(full);
 	const { name } = row;
 	const [from, to] = [env.from.label, env.to.label];
 	const lead =
@@ -1807,21 +1894,16 @@ export async function sayAsked(
 			: `You asked to delete the original on ${from}, and ${asked.why}. neod does not do it later by itself`;
 	try {
 		const target = await machineThere(env, env.to, row);
+		noteCopy(env, row.uuid, target !== null);
 		const original = await machineThere(env, env.from, row);
-		if (asked.what === "delete")
-			return target
-				? `${lead}. ${name} is on ${to}. To delete the original, choose that again in Machines; "Settle this move" keeps it`
-				: `${lead}. ${name} is not on ${to} any more, so what is left on ${from} may be the only copy. "Go back" in Machines brings it back`;
+		if (!target && !original) return `${lead}. ${await sayNeither(env, row)}`;
 		if (!target)
-			return `${lead}. ${name} is not on ${to} any more. ${original ? `It is on ${from}. "Settle this move" ends the move and keeps what is left on ${to}` : `"Go back" in Machines brings the original back`}`;
+			return `${lead}. ${name} is not on ${to} any more. It is on ${from}. "Settle this move" ends the move and keeps what is left on ${to}`;
+		if (asked.what === "delete")
+			return `${lead}. ${name} is on ${to}. To delete the original, choose that again in Machines; "Settle this move" keeps it`;
 		const facts = env.originals.facts(row.uuid);
 		const now = await copyDisks(env, row, target);
-		const checked = Object.entries(facts?.disks ?? {});
-		const newer = checked.some(
-			([key, was]) => now[key] && now[key] !== "?" && now[key] !== was,
-		);
-		const same =
-			checked.length > 0 && checked.every(([key, was]) => now[key] === was);
+		const { age } = await copyLook(env, row, target);
 		const used =
 			facts?.copyOff && !sameDisks(now, facts.copyOff)
 				? " and was used since you asked"
@@ -1832,15 +1914,17 @@ export async function sayAsked(
 				: target.state === "stopped"
 					? `is on ${to}, switched off`
 					: `is on ${to} (${target.state})`;
-		const age = newer
-			? `The one on ${to} is newer than the original`
-			: same
-				? `Its disks on ${to} were not written since the move`
-				: `neod cannot tell which one is newer`;
-		return `${lead}. Now ${name} ${where}${used}. ${age}. "Go back" in Machines deletes the one on ${to}; "Settle this move" keeps it there`;
+		const which = {
+			newer: `Its disks there were written since the move, so it is newer than the original`,
+			same: `Its disks on ${to} were not written since the move`,
+			unknown: `neod cannot tell which one is newer`,
+		}[age];
+		return `${lead}. Now ${name} ${where}${used}. ${which}. "Go back" in Machines deletes the one on ${to}; "Settle this move" keeps it there`;
 	} catch (error) {
 		if (!away(error)) throw error;
-		return `${lead}. A box does not answer now, so neod cannot tell what is there: it looks again when the box answers, and deletes nothing. "Settle this move" calls it off`;
+		return env.originals.facts(row.uuid)?.copyGone
+			? `${lead}. ${maybeNeither(env, row)}`
+			: `${lead}. A box does not answer now, so neod cannot tell what is there: it looks again when the box answers, and deletes nothing. "Settle this move" calls it off`;
 	}
 }
 
@@ -1891,6 +1975,7 @@ async function goBackNow(
 ): Promise<WentBack> {
 	await assertOriginalCanReturn(env, row);
 	let target = await machineThere(env, env.to, row);
+	noteCopy(env, row.uuid, target !== null);
 	let off = env.originals.facts(row.uuid)?.copyOff ?? null;
 	if (opts.resumed) {
 		const now = await copyDisks(env, row, target);
@@ -1969,21 +2054,24 @@ async function goBackNow(
 	const noted = off ?? {};
 	if (target) {
 		const { name } = target;
+		// before the first call: its answer can be lost
+		noteCopy(env, row.uuid, false);
 		await removeCopy(
 			env,
 			row,
 			name,
-			async () =>
-				Object.entries(await copyDisks(env, row, target)).every(
+			async (atOnce) =>
+				Object.entries(await copyDisks(atOnce, row, target)).every(
 					([key, seen]) => noted[key] === seen,
 				),
 			() =>
 				apart.length > 0
 					? env.to.vm.retire(name)
-					: env.to.vm.deleteMachine(name, { deleteDisks: true }),
+					: env.to.vm.deleteMachine(name, { deleteDisks: true, onlyOff: true }),
 		).catch(async (error: unknown) => {
 			// refused as a whole: the copy is as it was
 			if (!away(error) && (await machineThere(env, env.to, row))) {
+				noteCopy(env, row.uuid, true);
 				env.originals.update(row.uuid, { state: "kept" });
 				return refused(error);
 			}
@@ -2058,7 +2146,9 @@ async function deleteOriginalNow(
 	// The original is the last copy when the machine on the other box is gone (the owner deleted it first): then it is not deleted. This
 	// is asked of the box itself and by UUID (the copy may have been renamed). For a deletion that is carried on after a restart it is asked
 	// again: the copy may have been deleted or lost since, and not every disk of the original need be gone.
-	if (!(await machineThere(env, env.to, row))) {
+	const there = (await machineThere(env, env.to, row)) !== null;
+	noteCopy(env, row.uuid, there);
+	if (!there) {
 		if (row.state === "deleting") {
 			const why = `the copy on ${env.to.label} was gone when neod went on with it`;
 			askAgain(env, row, "delete", why);

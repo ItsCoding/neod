@@ -622,6 +622,9 @@ export const machinesRouter = router({
 				// of `kinds`: neod cannot tell whether the original has them
 				unsure: z.array(FirmwareKind),
 				noWayBack: z.string().nullable(),
+				// with `back`: what going back deletes on the box of the copy, and whether it was written since the move
+				disks: z.array(z.string()),
+				written: z.boolean(),
 			}),
 		)
 		.query(({ ctx, input }) => onlyOnCopy(movesOf(ctx).deps, input)),
@@ -678,11 +681,14 @@ export const machinesRouter = router({
 		.mutation(async ({ ctx, input }) => {
 			const machines = machinesOf(ctx);
 			const gone = machines.list().find((m) => m.name === input.name);
-			await machines.run(input.name, "delete", input.opId, () =>
-				machines.driver.deleteMachine(input.name, {
+			await machines.run(input.name, "delete", input.opId, () => {
+				// a machine that was moved here: its move cannot count on it any more, also when the answer to this is lost
+				if (gone && machines.originals.get(gone.id)?.state === "kept")
+					machines.originals.setFacts(gone.id, { copyGone: true });
+				return machines.driver.deleteMachine(input.name, {
 					deleteDisks: input.deleteDisks,
-				}),
-			);
+				});
+			});
 			auditMachine(
 				ctx,
 				`machine.delete deleteDisks=${input.deleteDisks}`,
