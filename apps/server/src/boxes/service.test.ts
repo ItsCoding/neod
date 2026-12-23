@@ -650,9 +650,13 @@ describe("remove", () => {
 	);
 
 	/** The refusal of a removal for a box that is online or away, with either value of the settle switch. */
-	async function refusal(online: boolean, settle: boolean): Promise<string> {
+	async function refusal(
+		online: boolean,
+		settle: boolean,
+		kept = true,
+	): Promise<string> {
 		approved.value = settle;
-		const r = rig({ movesOn: () => ["mv-1"] });
+		const r = rig({ movesOn: () => [{ name: "mv-1", kept }] });
 		const row = seed(r);
 		r.box.up = online;
 		await r.service.start();
@@ -670,10 +674,22 @@ describe("remove", () => {
 		"The move of mv-1 names box 2: an original is kept there or a move is not finished.";
 
 	test.each([false, true])(
-		"is refused while a move or a kept original names a box that is online, and says where the way out is (approved: %s)",
+		"is refused while a kept original names a box that is online, and says where the way out is (approved: %s)",
 		async (settle) => {
 			expect(await refusal(true, settle)).toBe(
-				`${NAMES} Go back, delete the original or let the move finish first`,
+				`${NAMES} First go back or delete the original of mv-1`,
+			);
+		},
+	);
+
+	test.each([
+		[false, ""],
+		[true, ', and "Settle this move" there ends it when neod cannot'],
+	])(
+		"a move that is not finished can neither go back nor lose its original: only Home is named (approved: %s)",
+		async (settle, button) => {
+			expect(await refusal(true, settle, false)).toBe(
+				`${NAMES} First let the move of mv-1 finish (Home says what it waits for${button})`,
 			);
 		},
 	);
@@ -681,7 +697,7 @@ describe("remove", () => {
 	test.each([
 		[
 			false,
-			"box 2 cannot be removed while this is open. It is not connected: once it is, go back or delete the original, or let the move finish. The step that ends this for a box that is gone for good is not in the panel yet",
+			"box 2 cannot be removed while this is open. It is not connected: once it is, go back or delete the original of mv-1. The step that ends this for a box that is gone for good is not in the panel yet",
 		],
 		[
 			true,

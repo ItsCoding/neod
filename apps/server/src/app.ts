@@ -2705,7 +2705,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 									machines.originals
 										.list()
 										.filter((r) => r.fromBox === id || r.toBox === id)
-										.map((r) => r.name)
+										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
 							: undefined,
 					},
 					deps.boxes,

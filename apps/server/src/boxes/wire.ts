@@ -30,7 +30,7 @@ import {
 	runningRelease,
 	signedBuild,
 } from "./release.js";
-import { BoxService } from "./service.js";
+import { BoxService, type BoxServiceDeps } from "./service.js";
 import { dockerRangesFromEnv } from "./setup-script.js";
 import { BoxStore } from "./store.js";
 
@@ -90,7 +90,7 @@ export function createBoxes(
 		version: string;
 		lan?: Pick<LanParts, "service">;
 		/** The machines whose move names a box: such a box is not removed (see `BoxServiceDeps.movesOn`). */
-		movesOn?: (id: string) => string[];
+		movesOn?: BoxServiceDeps["movesOn"];
 		log: { warn(o: object, msg: string): void };
 	},
 	o: BoxesOptions = {},
