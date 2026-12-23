@@ -16,9 +16,12 @@ export async function neoEnv(key: string): Promise<string | null> {
 	}
 }
 
+/** Whether a Docker runs on this box right now. */
+export const dockerSocket = (): boolean => existsSync("/run/docker.sock");
+
 /** Whether this box has Docker: the owner did not leave it out (NEO_DOCKER=0) and one runs here. */
 export async function dockerThere(): Promise<boolean> {
-	return (await neoEnv("NEO_DOCKER")) !== "0" && existsSync("/run/docker.sock");
+	return (await neoEnv("NEO_DOCKER")) !== "0" && dockerSocket();
 }
 
 /** What box 1 may see of a machine id: a hash that is the same for the same machine, never the id itself. */

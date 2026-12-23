@@ -36,9 +36,9 @@ export interface DockerStreamDeps {
 
 export function createDockerDriverLookup<
 	D extends Pick<DockerDriver, "container">,
->(docker: D | undefined) {
+>(docker: D | undefined, here: () => boolean = () => true) {
 	const driver = (): D => {
-		if (!docker)
+		if (!docker || !here())
 			throw new NeoError("UNAVAILABLE", "Docker is not set up on this box");
 		return docker;
 	};

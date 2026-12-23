@@ -44,6 +44,8 @@ export interface StackLocks {
 export interface DockerOpsDeps {
 	/** The box's Docker. Without it (a box without Docker by choice) every operation says so. */
 	docker?: DockerDriver;
+	/** Asked at every call: Docker may be started or installed while a session is open. Default: it is there. */
+	dockerHere?: () => boolean;
 	/** Default: nothing is being deployed (no apply exists on a box before the stacks of box 2). */
 	stackLocks?: StackLocks;
 	/** `docker exec -it` of a container under a pseudo-terminal. */
@@ -176,7 +178,10 @@ export function createDockerHandlers(
 	deps: DockerOpsDeps,
 ): AgentHandlers<typeof DOCKER_OPS> {
 	const locks = deps.stackLocks ?? NOTHING_RUNS;
-	const { driver, exact } = createDockerDriverLookup(deps.docker);
+	const { driver, exact } = createDockerDriverLookup(
+		deps.docker,
+		deps.dockerHere,
+	);
 
 	return {
 		"docker.info": async () => {

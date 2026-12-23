@@ -11,7 +11,7 @@ import {
 	localShellSpawner,
 } from "@neo/host";
 import type { HelperOp } from "@neo/shared";
-import { dockerThere, neoEnv } from "./box-env.js";
+import { dockerSocket, neoEnv } from "./box-env.js";
 import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
 import {
 	type AgentHelper,
@@ -53,13 +53,14 @@ function vmDriver(): AgentVm | undefined {
 }
 
 /**
- * Docker of this box: its own CLI; a mock for a dev-mode box (NEO_AGENT_MOCK=1). A registry login of a pull is written below the
- * session's runtime folder (in memory) when there is one.
+ * Docker of this box: its own CLI, unless the owner left Docker out (NEO_DOCKER=0); a mock for a dev-mode box (NEO_AGENT_MOCK=1).
+ * Whether one runs is asked at every call. A registry login of a pull is written below the session's runtime folder (in memory)
+ * when there is one.
  */
 async function dockerDriver(): Promise<DockerDriver | undefined> {
 	if (process.env.NEO_AGENT_MOCK === "1")
 		return createMockDocker({ seed: "box-2" });
-	if (!(await dockerThere())) return undefined;
+	if ((await neoEnv("NEO_DOCKER")) === "0") return undefined;
 	const runtime = process.env.XDG_RUNTIME_DIR;
 	return createRealDocker(runtime ? { tmpDir: runtime } : {});
 }
@@ -78,6 +79,7 @@ export async function createFullOps(release: string) {
 		loginUser,
 		vm: vmDriver(),
 		docker: await dockerDriver(),
+		dockerHere: process.env.NEO_AGENT_MOCK === "1" ? undefined : dockerSocket,
 		containerShell:
 			process.env.NEO_AGENT_MOCK === "1"
 				? localShellSpawner()

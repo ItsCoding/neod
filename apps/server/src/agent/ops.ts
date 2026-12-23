@@ -145,6 +145,7 @@ export interface AgentDeps {
 	net?: NetOpsDeps;
 	/** The box's own Docker: what the `docker.*` operations ask. Without it they answer UNAVAILABLE. */
 	docker?: DockerOpsDeps["docker"];
+	dockerHere?: DockerOpsDeps["dockerHere"];
 	/** Whether an apply runs for an app (default: none does). */
 	stackLocks?: DockerOpsDeps["stackLocks"];
 	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
@@ -187,6 +188,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 			}),
 			...createDockerHandlers({
 				docker: deps.docker,
+				dockerHere: deps.dockerHere,
 				stackLocks: deps.stackLocks,
 				shell: deps.containerShell,
 			}),

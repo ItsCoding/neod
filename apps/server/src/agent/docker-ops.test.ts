@@ -256,6 +256,30 @@ describe("what the agent refuses", () => {
 	});
 });
 
+describe("Docker that comes while a session is open", () => {
+	test("is used by the next call, without a new session", async () => {
+		let here = false;
+		const ops = createAgentOps({
+			info,
+			now: () => 1,
+			docker: createMockDocker(),
+			dockerHere: () => here,
+		});
+		const version = () =>
+			ops.handlers["docker.info"](
+				{},
+				{
+					signal: new AbortController().signal,
+					progress: () => {},
+					event: () => {},
+				},
+			);
+		await expect(version()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		here = true;
+		await expect(version()).resolves.toMatchObject({ available: true });
+	});
+});
+
 describe("while an app deploy runs on this box", () => {
 	const busy: StackLocks = {
 		busy: async ({ project }) => project === "jellyfin",
