@@ -525,7 +525,12 @@ export const machinesRouter = router({
 			return { jobId: started.jobId as never };
 		}),
 
-	/** Deletes the original a move kept: its disks and its firmware state go. It cannot be undone. */
+	/**
+	 * Deletes the original a move kept: its disks go. It cannot be undone, and it is refused while the copy on the other box is not seen
+	 * to be there (then the original is the last copy). Its UEFI variables and TPM state do NOT go: no operation of the helper removes them
+	 * (that would be a new root path, the owner's decision), so they stay in libvirt's folders on that box, and a new machine of the same
+	 * name there would find the old NVRAM file. The screen must not promise more.
+	 */
 	originalDelete: criticalProcedure
 		.input(OriginalDeleteInput)
 		.output(Ok)
