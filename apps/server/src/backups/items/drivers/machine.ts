@@ -100,31 +100,28 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		config: MachineConfig as unknown as z.ZodType<ItemConfig>,
 
 		list() {
-			// Machines on another box are not backed up yet (phase 2, milestone 2).
-			return backups.deps.machines
-				.list()
-				.filter((m) => (m.box ?? "local") === "local")
-				.map((m): DriverItem => {
-					const settings = backups.store.settings(m.id);
-					return {
-						id: machineItemId(m.id),
-						name: m.name,
-						group: "machines",
-						enabled: settings.schedule?.enabled ?? false,
-						own:
-							settings.custom && settings.schedule
-								? {
-										at: settings.schedule.at,
-										days: settings.schedule.days,
-										retention: settings.retention,
-									}
-								: null,
-						savedAt: settings.updatedAt,
-						links: { app: `/machines/${encodeURIComponent(m.name)}` },
-						// what the engine backs up to: the row's target, else the defaults' (the same function says both)
-						target: settings.schedule?.target ?? null,
-					};
-				});
+			// Machines of every box: a machine on box 2 is backed up like one on this server (its disks are copied there and streamed here).
+			return backups.deps.machines.list().map((m): DriverItem => {
+				const settings = backups.store.settings(m.id);
+				return {
+					id: machineItemId(m.id),
+					name: m.name,
+					group: "machines",
+					enabled: settings.schedule?.enabled ?? false,
+					own:
+						settings.custom && settings.schedule
+							? {
+									at: settings.schedule.at,
+									days: settings.schedule.days,
+									retention: settings.retention,
+								}
+							: null,
+					savedAt: settings.updatedAt,
+					links: { app: `/machines/${encodeURIComponent(m.name)}` },
+					// what the engine backs up to: the row's target, else the defaults' (the same function says both)
+					target: settings.schedule?.target ?? null,
+				};
+			});
 		},
 
 		runs(q) {
@@ -215,6 +212,7 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 							backupId: req.pointId,
 							mode: "new",
 							name: where.name,
+							...(where.box ? { box: where.box } : {}),
 							startAfter: where.start,
 							firmware: where.firmware ?? "restore",
 							...(diskPool ? { diskPool } : {}),

@@ -1,13 +1,32 @@
 import { randomInt } from "node:crypto";
-import { mkdir, statfs, unlink, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	readdir,
+	rm,
+	stat,
+	statfs,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+	type HelperClient,
+	helperOn,
+	isCompositeVm,
+	type VmDriver,
+	vmOn,
+} from "@neo/host";
 import {
 	type AttentionItem,
 	BackupDefaults,
 	type BackupRunInput,
 	BackupSchedule,
 	type BackupSubject,
+	type BoxId,
 	DEFAULT_BACKUP_FOLDER,
+	FIRMWARE_CHANGED,
+	type FirmwareFingerprint,
+	type FirmwareStep,
 	isVmDiskPool,
 	type JobView,
 	type MachineBackupSettings,
@@ -19,10 +38,22 @@ import {
 	type VmDestinationView,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
+import {
+	dropFirmwarePending,
+	type FirmwarePending,
+	readFirmwarePending,
+} from "../jobs/firmware-pending.js";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import {
+	dropOldDisksNote,
+	markOldDisksRecorded,
+	oldDisksRecorded,
+	readOldDisksNote,
+} from "../jobs/old-disks.js";
 import { type JobService, newJobId } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
+import { boxNeed } from "../machines/guard.js";
 import type { MachineService } from "../machines/service.js";
 import { onShare } from "../storage/browse.js";
 import type { StorageService } from "../storage/service.js";
@@ -37,8 +68,11 @@ import {
 } from "./destination.js";
 import {
 	addLost,
+	type OldDisk,
 	readLost,
+	readOldDisks,
 	readUnowned,
+	writeOldDisks,
 	writeUnowned,
 } from "./engine-state.js";
 import { backupFirmwareKey, keyFingerprint } from "./key.js";
@@ -101,7 +135,32 @@ export interface BackupDeps {
 	restic?: VmResticPort;
 	/** The state lock is configured on this host: a plain folder is then never written (see `destination`). */
 	stateLocked?: () => boolean;
+	/** The name of a box for the owner's words ("box 2 is away"); the id when it is not known. */
+	boxName?: (box: BoxId) => string | undefined;
+	/** This server's neo-helper: a restore that did not end settles the UEFI and TPM state of a machine here through it (`recoverFirmware`). */
+	helper?: HelperClient;
 }
+
+/**
+ * What a restore's firmware note comes to at one look: `done` (the note goes), `wait` (a box away, a machine that runs: looked at
+ * again), `ask` (neo cannot tell what is right and changes nothing: the owner is told on Home).
+ */
+type FirmwareOutcome =
+	| { kind: "done" }
+	| { kind: "wait"; notice?: { title: string; detail: string } }
+	| {
+			kind: "ask";
+			notice: { title: string; detail: string };
+			/** The kept earlier state fits the disks the machine is on: the owner may have it put back. */
+			back?: boolean;
+	  };
+const ask = (title: string, detail: string, back = false): FirmwareOutcome => ({
+	kind: "ask",
+	notice: { title, detail },
+	back,
+});
+/** An error that is no fact (not a box away, not a machine that runs) is looked at again once; the second time the owner is asked. */
+const FIRMWARE_ERRORS_BEFORE_ASK = 2;
 
 /** Exactly what `backupName` of the host package writes: the job id and the guest device of the copied disk. */
 const SCRATCH =
@@ -124,6 +183,9 @@ const REPORT_EVERY_MS = 24 * 3_600_000;
 /** A snapshot no backup row owns is left alone this long (a backup that just made it may not have said so yet). */
 const ORPHAN_GRACE_MS = 30 * 60_000;
 
+/** A planned backup of a machine on another box that is older than this when the box is back is a missed one: the next planned time is its turn. */
+const MISSED_AFTER_MS = 24 * 3_600_000;
+
 const GB = 2 ** 30;
 const gb = (bytes: number): string => (bytes / GB).toFixed(1);
 
@@ -134,6 +196,16 @@ const gb = (bytes: number): string => (bytes / GB).toFixed(1);
 export class BackupService {
 	readonly store: BackupStore;
 	private timer: ReturnType<typeof setInterval> | undefined;
+	private unwatch: (() => void) | undefined;
+	/**
+	 * The sweep that runs now (start, the hourly timer, a box that is back, a test: one at a time, I-2). A request while it runs joins it
+	 * and gets one more pass after it, so what changed meanwhile is looked at.
+	 */
+	private sweep: { run: Promise<string[]>; again: boolean } | null = null;
+	/** Home items about restores whose UEFI and TPM state neo could not finish by itself, by job id (set by each `recoverFirmware`). */
+	private firmwareNotices = new Map<string, AttentionItem>();
+	/** Per job id: how many looks in a row at its note ended in an error that is no fact (N-1). */
+	private readonly firmwareErrors = new Map<string, number>();
 	private readonly unregister: () => void;
 	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
 	private readonly pruning = new Map<string, Promise<unknown>>();
@@ -152,6 +224,11 @@ export class BackupService {
 				? ["a backup is running on it"]
 				: [],
 		);
+	}
+
+	/** The words for a box: its name, or "another box". */
+	boxLabel(box: BoxId): string {
+		return this.deps.boxName?.(box) ?? "another box";
 	}
 
 	private err(what: string) {
@@ -203,15 +280,26 @@ export class BackupService {
 			this.err("backup rows could not be reconciled"),
 		);
 		this.forgetDeletedMachines();
-		await this.sweepScratch().catch(this.err("backup scratch sweep failed"));
+		// The first sweep asks the boxes and looks at every restore that ever ran: the server is ready without it, like with the later ones.
+		void this.sweepScratch().catch(this.err("backup scratch sweep failed"));
 		this.timer = setInterval(() => {
 			void this.sweepScratch().catch(this.err("backup scratch sweep failed"));
 		}, SWEEP_MS);
 		this.timer.unref();
+		// A box that was away and is back (the composite says so with a `resync`) is swept for the scratch copies its jobs left.
+		if (isCompositeVm(this.deps.machines.driver))
+			this.unwatch = this.deps.machines.driver.watch((event) => {
+				if (event.type === "resync")
+					void this.sweepScratch().catch(
+						this.err("backup scratch sweep failed"),
+					);
+			});
 	}
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
+		this.unwatch?.();
+		this.unwatch = undefined;
 		this.unregister();
 	}
 
@@ -257,35 +345,115 @@ export class BackupService {
 	 * are random, a machine name never is one) and is not active: a machine named like `neo-backup-veeamserver1` has a
 	 * base disk and snapshot overlays that match the scratch name, and the machine's current disks are only the overlays.
 	 * Volumes a machine uses are skipped as well. A volume of a job the store has forgotten stays (a leak, not a loss).
+	 * The same is done on every other box that is there (its pool has the scratch copies of the machines on it): a job that lost its
+	 * connection could not remove its copy there, and the box is swept when it is back (`start` watches for that), by the job's id in
+	 * the name. A box that is away is left for later; what is used there is asked of that box's own driver (`volumeHolders`).
 	 */
-	async sweepScratch(): Promise<string[]> {
+	sweepScratch(): Promise<string[]> {
+		if (this.sweep) {
+			this.sweep.again = true;
+			return this.sweep.run;
+		}
+		const state = { again: false, run: Promise.resolve([] as string[]) };
+		state.run = (async () => {
+			try {
+				let removed: string[] = [];
+				do {
+					state.again = false;
+					try {
+						removed = await this.sweepOnce();
+					} catch (error) {
+						if (!state.again) throw error;
+					}
+				} while (state.again);
+				return removed;
+			} finally {
+				this.sweep = null;
+			}
+		})();
+		this.sweep = state;
+		return state.run;
+	}
+
+	private async sweepOnce(): Promise<string[]> {
+		const { driver } = this.deps.machines;
+		const removed = await this.sweepScratchOn("local");
+		if (isCompositeVm(driver))
+			for (const box of driver.boxes())
+				removed.push(...(await this.sweepScratchOn(box)));
+		await this.sweepStaging().catch(
+			this.err("neod's staging folder could not be cleaned"),
+		);
+		await this.recoverFirmware().catch(
+			this.err("the UEFI and TPM state of a restore could not be settled"),
+		);
+		await this.recoverOldDisks().catch(
+			this.err("old disks could not be recovered"),
+		);
+		await this.sweepOldDisks().catch(this.err("old disks could not be swept"));
+		return removed;
+	}
+
+	/**
+	 * The working folders of jobs that are over (`<staging>/<job id>` and `<job id>-snapshot`: whole disks of a backup or a restore, and
+	 * plain UEFI and TPM state): a job that was killed (a crash, a power cut) never removed its own. Only a folder named exactly like
+	 * that, of a job that is not active, and not touched for an hour (a job that is just starting may not have its row yet) goes.
+	 */
+	async sweepStaging(): Promise<string[]> {
+		const root = this.deps.stagingDir ?? "/var/lib/neo/staging";
+		const names = await readdir(root).catch(() => [] as string[]);
+		const active = new Set(
+			this.deps.jobs.list({ active: true }).map((job) => job.id),
+		);
+		const removed: string[] = [];
+		for (const name of names) {
+			const id = /^([a-z0-9]{12})(?:-snapshot)?$/.exec(name)?.[1];
+			if (!id || active.has(id)) continue;
+			const path = join(root, name);
+			const info = await stat(path).catch(() => null);
+			if (!info?.isDirectory() || Date.now() - info.mtimeMs < 3_600_000)
+				continue;
+			await rm(path, { recursive: true, force: true });
+			removed.push(name);
+		}
+		return removed;
+	}
+
+	private async sweepScratchOn(box: BoxId): Promise<string[]> {
 		const owners = new Set(
 			this.deps.jobs.list({ active: true }).map((job) => job.id),
 		);
+		const vm = vmOn(this.deps.machines.driver, box);
 		const used = new Set<string>();
-		try {
-			// Box 1 only: its scratch volumes are in its own pool, and a box that is away must not stop the sweep.
-			for (const machine of (await this.deps.machines.driver.list()).filter(
-				(m) => (m.box ?? "local") === "local",
-			)) {
-				const detail = await this.deps.machines.driver.get(machine.name);
-				for (const disk of detail?.disks ?? [])
-					if (disk.volume) used.add(disk.volume);
+		if (box === "local")
+			try {
+				// A box that is away must not stop the sweep: this server's volumes are looked up by its own machines.
+				for (const machine of (await this.deps.machines.driver.list()).filter(
+					(m) => (m.box ?? "local") === "local",
+				)) {
+					const detail = await this.deps.machines.driver.get(machine.name);
+					for (const disk of detail?.disks ?? [])
+						if (disk.volume) used.add(disk.volume);
+				}
+			} catch (error) {
+				// Without knowing which volumes machines use, nothing is removed.
+				this.err(
+					"the machines' disks could not be listed for the scratch sweep",
+				)(error);
+				return [];
 			}
-		} catch (error) {
-			// Without knowing which volumes machines use, nothing is removed.
-			this.err("the machines' disks could not be listed for the scratch sweep")(
-				error,
-			);
-			return [];
-		}
 		const removed: string[] = [];
 		for (const pool of ["neo-vms"] as const) {
 			let volumes: { name: string }[];
 			try {
-				volumes = await this.deps.machines.driver.volumes(pool);
+				volumes = await vm.volumes(pool);
 			} catch (error) {
-				this.err("scratch volumes could not be listed")(error);
+				// a box that is away is swept when it is back
+				if (
+					box === "local" ||
+					!(error instanceof NeoError && error.code === "UNAVAILABLE")
+				)
+					this.err("scratch volumes could not be listed")(error);
 				continue;
 			}
 			for (const volume of volumes) {
@@ -300,7 +468,13 @@ export class BackupService {
 				)
 					continue;
 				try {
-					await this.deps.machines.driver.deleteVolume(pool, volume.name);
+					// on another box the machines there are asked: a volume one of them holds is not a scratch copy any more
+					if (
+						box !== "local" &&
+						(await vm.volumeHolders(pool, volume.name)).length > 0
+					)
+						continue;
+					await vm.deleteVolume(pool, volume.name);
 					removed.push(volume.name);
 				} catch (error) {
 					this.err("a scratch volume could not be removed")(error);
@@ -396,10 +570,13 @@ export class BackupService {
 				"NOT_FOUND",
 				`The machine ${input.name} does not exist`,
 			);
-		if (detail.box !== "local")
+		const box: BoxId = detail.box ?? "local";
+		const where = box === "local" ? "this server" : this.boxLabel(box);
+		// A machine of a box that is away has only its last known state: nothing can be copied now.
+		if (detail.offline)
 			throw new NeoError(
 				"UNAVAILABLE",
-				`${input.name} is on another box: backups of those machines are not available yet`,
+				`${input.name} is on ${where}, which is away right now; the backup can be made when it is back`,
 			);
 		const settings = this.store.settings(detail.id);
 		// With a ready repository the backup is a snapshot there (the share of the machine's schedule is not used); without one
@@ -440,6 +617,7 @@ export class BackupService {
 				: 0;
 		let stagedWithScratch = false;
 		let machineDir: string | undefined;
+		// A machine of another box is copied in that box's pool (the scratch copy) and staged here: the two never share a file system.
 		if (restic) {
 			// The copy is staged on neo's own disk first (restic reads the staged folder), so that is where the room must be.
 			// Checked before anything is copied, so a refusal leaves no partial copy behind. Without room the backup is refused
@@ -459,6 +637,7 @@ export class BackupService {
 			}
 			// Whether the pool says it shares the disk; when it cannot say (the pool is down), assume it does.
 			stagedWithScratch =
+				box === "local" &&
 				scratch > 0 &&
 				(await machines.guard.samePool?.(staging).catch(() => true)) === true;
 			// On the pool's disk the pool guard also keeps Disk > VM reserve free: counted here too, so that a backup that passes
@@ -537,14 +716,17 @@ export class BackupService {
 					unscratch = await machines.guard.check({
 						bytes: asked,
 						purpose: "disk",
+						...boxNeed(box),
 					});
 				} catch (error) {
 					if (error instanceof NeoError && error.code === "CONFLICT")
 						throw new NeoError(
 							"CONFLICT",
-							stagedWithScratch
-								? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
-								: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
+							box !== "local"
+								? `Not enough room on ${where} for a consistent copy of the largest disk (${gb(scratch)} GiB needed there); free some space on it and try again. ${error.message}`
+								: stagedWithScratch
+									? `Not enough local space for the staged backup and a consistent copy of the largest disk; free ${gb(asked)} GiB. ${error.message}`
+									: `Not enough local space for a consistent copy of the largest disk; free ${gb(scratch)} GiB. ${error.message}`,
 						);
 					throw error;
 				}
@@ -557,6 +739,7 @@ export class BackupService {
 			const job = await jobs.start("vm.backup", {
 				machine: detail.name,
 				uuid: detail.id,
+				...(box === "local" ? {} : { box }),
 				backupId,
 				kind,
 				...(restic
@@ -1290,7 +1473,11 @@ export class BackupService {
 					schedule,
 					updatedAt,
 				} of this.store.enabledSchedules()) {
-					if (!machines.list().some((m) => m.id === uuid)) continue;
+					const machine = machines.list().find((m) => m.id === uuid);
+					if (!machine) continue;
+					// The box of a machine is away: nothing can be copied. That is a missed run, not a failed one (no row, no retry
+					// every 30 s): it is looked at again each time, and runs when the box is back, if that is within the day.
+					if (machine.offline) continue;
 					const planned = lastPlanned(
 						now,
 						schedule.at,
@@ -1298,6 +1485,8 @@ export class BackupService {
 						this.zone(),
 					);
 					if (planned === null) continue;
+					if (machine.box !== "local" && now - planned > MISSED_AFTER_MS)
+						continue;
 					const last = this.store.lastAttempt(uuid);
 					if (last?.state === "running") continue;
 					// A schedule saved after its time of the day waits for the next one; a failed run counts as the run for that time.
@@ -1319,6 +1508,14 @@ export class BackupService {
 				const machine = machines.list().find((m) => m.id === subject.uuid);
 				const settings = this.store.settings(subject.uuid);
 				if (!machine || !settings.schedule) return;
+				// The box went away between "due" and the start: missed, not failed.
+				if (
+					machine.box !== "local" &&
+					error instanceof NeoError &&
+					error.code === "UNAVAILABLE" &&
+					(machine.offline || /is away right now/.test(error.message))
+				)
+					return;
 				// The failure is a row, so the machine's history and Home show it, and the missed time is not retried every 30 s.
 				this.store.insert({
 					id: newJobId(),
@@ -1350,7 +1547,625 @@ export class BackupService {
 	 */
 	attention(): AttentionItem[] {
 		const now = this.deps.clock();
-		return [...this.destinationAttention(now), ...this.unownedAttention()];
+		return [
+			...this.destinationAttention(now),
+			...this.unownedAttention(),
+			...this.oldDiskAttention(),
+			...this.firmwareAttention(),
+		];
+	}
+
+	// ---- old disks a restore had to leave behind (m-M) ----
+
+	/** The disks a restore could not delete, as they are remembered. */
+	oldDisks(): OldDisk[] {
+		return readOldDisks(this.deps.db);
+	}
+
+	/**
+	 * Remembers disks a finished restore left in a pool (its result lists them: another machine or a snapshot still used them), so that
+	 * they are shown until they are gone. `sweepOldDisks` removes them by itself once nothing uses them.
+	 */
+	async recordOldDisks(
+		box: BoxId,
+		machine: { name: string; uuid: string },
+		disks: { pool: string; volume: string; why: string }[],
+		opts: { manual?: boolean } = {},
+	): Promise<void> {
+		if (disks.length === 0) return;
+		const have = readOldDisks(this.deps.db);
+		const vm = vmOn(this.deps.machines.driver, box);
+		// The machine as the box has it now: a volume that is one of ITS disks is not an old disk (a later machine of the same name).
+		const now = await vm.get(machine.name).catch(() => null);
+		for (const disk of disks) {
+			// Only the machine pool: the holder check answers "no holders" for any other pool, which is not a fact about the disk.
+			if (!isVmDiskPool(disk.pool)) continue;
+			if (
+				have.some(
+					(d) =>
+						d.box === box && d.pool === disk.pool && d.volume === disk.volume,
+				)
+			)
+				continue;
+			if (
+				now?.disks.some((d) => d.pool === disk.pool && d.volume === disk.volume)
+			)
+				continue;
+			const capacityBytes = await vm
+				.volumes(disk.pool as never)
+				.then(
+					(list) =>
+						list.find((v) => v.name === disk.volume)?.capacityBytes ?? null,
+				)
+				.catch(() => null);
+			have.push({
+				box,
+				pool: disk.pool,
+				volume: disk.volume,
+				machine: machine.name,
+				machineUuid: machine.uuid,
+				why: disk.why,
+				since: this.deps.clock(),
+				capacityBytes,
+				...(opts.manual ? { manual: true } : {}),
+			});
+		}
+		writeOldDisks(this.deps.db, have, this.deps.clock());
+	}
+
+	/**
+	 * Removes an old disk the owner asked to be removed. Refused while a machine holds it (the machines are named): the owner removes
+	 * that machine or its snapshot first. A disk that is gone already only leaves the list.
+	 */
+	async removeOldDisk(box: BoxId, pool: string, volume: string): Promise<void> {
+		const have = readOldDisks(this.deps.db);
+		const rest = have.filter(
+			(d) => !(d.box === box && d.pool === pool && d.volume === volume),
+		);
+		if (rest.length === have.length)
+			throw new NeoError("NOT_FOUND", "That disk is not on the list");
+		if (!isVmDiskPool(pool))
+			throw new NeoError(
+				"INVALID",
+				"Only a disk of the machine pool can be removed here",
+			);
+		const vm = vmOn(this.deps.machines.driver, box);
+		const exists = (await vm.volumes(pool as never)).some(
+			(v) => v.name === volume,
+		);
+		if (exists) {
+			const holders = await vm.volumeHolders(pool as never, volume);
+			if (holders.length > 0)
+				throw new NeoError(
+					"CONFLICT",
+					`${holders.join(", ")} still uses this disk: remove the machine, or its snapshots, first`,
+				);
+			await vm.deleteVolume(pool as never, volume);
+		}
+		writeOldDisks(this.deps.db, rest, this.deps.clock());
+	}
+
+	/**
+	 * Works the list off: a disk that is gone leaves it, one that nothing holds any more (and still is the size it was) is removed. A box
+	 * that is away is left for later.
+	 */
+	async sweepOldDisks(): Promise<void> {
+		const have = readOldDisks(this.deps.db);
+		if (have.length === 0) return;
+		const keep: OldDisk[] = [];
+		for (const disk of have) {
+			try {
+				// not a pool whose holders can be asked: it stays on the list, untouched
+				if (!isVmDiskPool(disk.pool)) {
+					keep.push(disk);
+					continue;
+				}
+				const vm = vmOn(this.deps.machines.driver, disk.box as BoxId);
+				const found = (await vm.volumes(disk.pool as never)).find(
+					(v) => v.name === disk.volume,
+				);
+				if (!found) continue;
+				const holders = await vm.volumeHolders(disk.pool as never, disk.volume);
+				const same =
+					disk.capacityBytes === null ||
+					found.capacityBytes === disk.capacityBytes;
+				if (holders.length === 0 && same && !disk.manual) {
+					await vm.deleteVolume(disk.pool as never, disk.volume);
+					continue;
+				}
+			} catch (error) {
+				// a box that was forgotten has nothing to show or to clean: the entry goes with it
+				if (
+					error instanceof NeoError &&
+					error.code === "NOT_FOUND" &&
+					/no such box/i.test(error.message)
+				)
+					continue;
+				if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
+					this.err("an old disk could not be looked at")(error);
+			}
+			keep.push(disk);
+		}
+		if (keep.length !== have.length)
+			writeOldDisks(this.deps.db, keep, this.deps.clock());
+	}
+
+	/**
+	 * Records the disks a succeeded restore says it left, ONCE per job, whoever asks first (the end of the job or a later sweep): the
+	 * job's folder is marked before anything is recorded. A restore job stays in the store for ever, and a volume of the same name that
+	 * turns up later (a new machine of that name, a disk its owner kept) is not the disk this job left. A job that cannot be marked is
+	 * not recorded: an old disk that stays unlisted is a leak, one that is listed again could be removed.
+	 */
+	async recordLeftDisks(view: JobView): Promise<void> {
+		if (view.state !== "succeeded") return;
+		const result = view.result as {
+			box?: string;
+			name?: string;
+			uuid?: string;
+			leftDisks?: { pool: string; volume: string; why: string }[];
+		} | null;
+		if (!result?.name || !result.uuid || !Array.isArray(result.leftDisks))
+			return;
+		const left = result.leftDisks.filter(
+			(d) =>
+				typeof d?.pool === "string" &&
+				typeof d?.volume === "string" &&
+				typeof d?.why === "string",
+		);
+		if (left.length === 0) return;
+		const dir = this.deps.jobs.dirOf(view.id);
+		if (oldDisksRecorded(dir)) return;
+		try {
+			markOldDisksRecorded(dir);
+		} catch (error) {
+			this.err("the old disks of a restore could not be marked")(error);
+			return;
+		}
+		await this.recordOldDisks(
+			(result.box ?? "local") as BoxId,
+			{ name: result.name, uuid: result.uuid },
+			left,
+		);
+	}
+
+	/**
+	 * Finds the old disks of restores that nobody remembered: a restore that ended while this process was not watching (a restart in
+	 * between), and one that was killed after it had switched the machine. Both leave the facts in the job store and the job's folder, not
+	 * in a listener. A finished restore says in its result which disks it could not delete; one that did not succeed has written down the
+	 * disks it was about to give up (`old-disks.json`): those that no machine holds any more are recorded, for the owner to look at (a
+	 * killed restore may have left the machine on the restored disks, so they are never removed by themselves). Recording is idempotent.
+	 */
+	async recoverOldDisks(): Promise<void> {
+		const { jobs } = this.deps;
+		for (const view of jobs.list({ kind: "vm.restore" })) {
+			if (!isFinal(view.state)) continue;
+			if (view.state === "succeeded") {
+				await this.recordLeftDisks(view);
+				continue;
+			}
+			const note = readOldDisksNote(jobs.dirOf(view.id));
+			if (!note) continue;
+			try {
+				const vm = vmOn(this.deps.machines.driver, note.box);
+				const orphans: { pool: string; volume: string; why: string }[] = [];
+				for (const disk of note.disks) {
+					const there = (await vm.volumes(disk.pool as never)).some(
+						(v) => v.name === disk.volume,
+					);
+					if (!there) continue;
+					if (
+						(await vm.volumeHolders(disk.pool as never, disk.volume)).length > 0
+					)
+						continue;
+					orphans.push({
+						...disk,
+						why: "a restore of the machine was interrupted after it had switched the machine to the restored disks, so the machine may be on those; look at it first",
+					});
+				}
+				await this.recordOldDisks(
+					note.box,
+					{ name: note.machine, uuid: note.uuid },
+					orphans,
+					{ manual: true },
+				);
+				// looked at once: what was held by a machine then is the machine's (a later change of it is not this job's doing)
+				dropOldDisksNote(jobs.dirOf(view.id));
+			} catch (error) {
+				// a box that is away is looked at again at the next pass; one that was forgotten has nothing to look at
+				const forgotten =
+					error instanceof NeoError &&
+					error.code === "NOT_FOUND" &&
+					/no such box/i.test(error.message);
+				if (forgotten) dropOldDisksNote(jobs.dirOf(view.id));
+				else if (!(error instanceof NeoError && error.code === "UNAVAILABLE"))
+					this.err("the old disks of a restore could not be looked at")(error);
+			}
+		}
+	}
+
+	/**
+	 * Settles the UEFI and TPM state of restores that did not end it themselves: a panel that was killed in the middle, a box that was
+	 * away during the undo, a settle that failed. Each such job left `firmware-pending.json`. What is done is decided by what the box says
+	 * NOW (see `settleFirmware`), never by the note, and only for a restore that is over and when no restore of that machine runs. The note
+	 * goes when the box has been put right; a box that is away or a machine that runs is left for the next pass.
+	 */
+	async recoverFirmware(): Promise<void> {
+		const { jobs, machines } = this.deps;
+		const running = new Set(
+			jobs.list({ active: true, kind: "vm.restore" }).map((job) => job.target),
+		);
+		const notices = new Map<string, AttentionItem>();
+		for (const { jobId, note } of this.firmwareNotes()) {
+			const shown = this.firmwareNotices.get(jobId);
+			// One actor per machine (I-2): a restore of it, a panel operation or another pass has it now; looked at again next time.
+			let release: (() => void) | null = null;
+			if (!running.has(note.machine))
+				release = await machines
+					.hold(note.machine, "restore")
+					.catch(() => null);
+			if (!release) {
+				if (shown) notices.set(jobId, shown);
+				continue;
+			}
+			try {
+				const outcome = await this.firmwareOutcome(jobId, note);
+				if (outcome.kind === "done") this.dropFirmwareNote(jobId);
+				else if (outcome.notice)
+					notices.set(
+						jobId,
+						this.firmwareItem(
+							jobId,
+							note,
+							outcome.notice,
+							outcome.kind === "ask" ? { back: outcome.back === true } : null,
+						),
+					);
+			} finally {
+				release();
+			}
+		}
+		// a note that went while this pass ran (a restore or the owner's choice let go of it) takes its item with it (m-C)
+		for (const jobId of notices.keys())
+			if (!readFirmwarePending(jobs.dirOf(jobId))) notices.delete(jobId);
+		this.firmwareNotices = notices;
+	}
+
+	/** The notes of restores that are over, by job id; only those of one machine on one box when `of` is given. */
+	private firmwareNotes(of?: {
+		box: BoxId;
+		uuid: string;
+	}): { jobId: string; note: FirmwarePending }[] {
+		const { jobs } = this.deps;
+		const out: { jobId: string; note: FirmwarePending }[] = [];
+		for (const view of jobs.list({ kind: "vm.restore" })) {
+			if (!isFinal(view.state)) continue;
+			const note = readFirmwarePending(jobs.dirOf(view.id));
+			if (!note || (of && (note.box !== of.box || note.uuid !== of.uuid)))
+				continue;
+			out.push({ jobId: view.id, note });
+		}
+		return out;
+	}
+
+	/** The note is done with: it goes, and its Home item with it. */
+	private dropFirmwareNote(jobId: string): void {
+		dropFirmwarePending(this.deps.jobs.dirOf(jobId));
+		this.firmwareNotices.delete(jobId);
+		this.firmwareErrors.delete(jobId);
+	}
+
+	/**
+	 * Before a restore over a machine (under the restore's hold, before any disk is copied: m-3): the notes of earlier restores of that
+	 * machine are worked off first. One that neo finishes by the facts goes; one that waits for the owner goes too, because restoring
+	 * again is a way out its Home item names (its kept state is let go); one that waits for the box or a stop refuses the restore.
+	 */
+	async finishFirmwareBefore(
+		box: BoxId,
+		machine: { name: string; uuid: string },
+	): Promise<void> {
+		for (const { jobId, note } of this.firmwareNotes({
+			box,
+			uuid: machine.uuid,
+		})) {
+			const outcome = await this.firmwareOutcome(jobId, note);
+			if (outcome.kind === "ask") await this.letGo(note, machine.name);
+			else if (outcome.kind === "wait")
+				throw new NeoError(
+					"CONFLICT",
+					`An earlier restore of ${machine.name} has not finished with its UEFI and TPM state yet${outcome.notice ? ` (${outcome.notice.title})` : ""}. Try again later`,
+				);
+			this.dropFirmwareNote(jobId);
+		}
+	}
+
+	/** The machine keeps the state it has: what the restore staged and what it kept are deleted. */
+	private async letGo(note: FirmwarePending, name: string): Promise<void> {
+		await this.firmwareStep(note, name, "discard");
+		await this.firmwareStep(note, name, "settle");
+	}
+
+	/**
+	 * The owner's choice on the Home item of a restore whose UEFI and TPM state neo left as it was (N-2): `leave` keeps the machine's
+	 * state as it is and deletes what the restore staged and kept; `back` puts the kept earlier state back (only where it fits the
+	 * disks the machine is on). Under the machine's hold, like the sweep, and only after the facts were looked at again: a note that
+	 * neo can finish by itself now is finished instead, one that waits for the box or a stop refuses. Afterwards the note, the kept
+	 * copies and the Home item are gone.
+	 */
+	async chooseFirmware(input: {
+		jobId: string;
+		choice: "leave" | "back";
+		confirmName: string;
+	}): Promise<{ machine: string }> {
+		const found = this.firmwareNotes().find((n) => n.jobId === input.jobId);
+		if (!found)
+			throw new NeoError(
+				"NOT_FOUND",
+				"This restore has nothing left to decide; neo has finished it",
+			);
+		const { note } = found;
+		const m = note.machine;
+		if (input.confirmName !== m)
+			throw new NeoError("INVALID", `Type ${m} to confirm`);
+		const release = await this.deps.machines.hold(m, "restore");
+		try {
+			const outcome = await this.firmwareOutcome(input.jobId, note);
+			if (outcome.kind === "done") {
+				this.dropFirmwareNote(input.jobId);
+				return { machine: m };
+			}
+			if (outcome.kind === "wait")
+				throw new NeoError(
+					"CONFLICT",
+					outcome.notice
+						? `${outcome.notice.title}. Try again after it has stopped`
+						: `The box of ${m} cannot be reached now. Try again later`,
+				);
+			if (input.choice === "back") {
+				if (!outcome.back)
+					throw new NeoError(
+						"CONFLICT",
+						`The earlier UEFI and TPM state does not fit the disks ${m} is on; only "Leave it as it is" can be chosen`,
+					);
+				// the owner chose it, knowing what the guest wrote since: no fingerprint
+				await this.firmwareStep(note, m, "revert").catch((error: unknown) => {
+					if (
+						error instanceof NeoError &&
+						error.code === "CONFLICT" &&
+						/is running/.test(error.message)
+					)
+						throw new NeoError("CONFLICT", `Shut down ${m} first`);
+					throw error;
+				});
+			}
+			await this.letGo(note, m);
+			this.dropFirmwareNote(input.jobId);
+			return { machine: m };
+		} finally {
+			release();
+		}
+	}
+
+	/** One `vm.firmware.write` step for a note's machine on its box. */
+	private firmwareStep(
+		note: FirmwarePending,
+		name: string,
+		step: FirmwareStep,
+		extra: {
+			keep?: boolean;
+			expect?: FirmwareFingerprint;
+			was?: FirmwareFingerprint;
+		} = {},
+	): Promise<unknown> {
+		const driver = this.deps.machines.driver;
+		const helper =
+			note.box === "local"
+				? this.deps.helper
+				: helperOn(driver, this.deps.helper as HelperClient, note.box);
+		if (!helper)
+			throw new NeoError("UNAVAILABLE", "No helper to settle the state with");
+		return helper.call("vm.firmware.write", {
+			name,
+			uuid: note.uuid,
+			step,
+			...extra,
+		});
+	}
+
+	/**
+	 * What a note comes to now; errors are facts too (a box away, a machine that runs). Any other error is logged and looked at again
+	 * at the next look; when it comes back, the owner is asked instead of neo trying for ever in silence (N-1).
+	 */
+	private async firmwareOutcome(
+		jobId: string,
+		note: FirmwarePending,
+	): Promise<FirmwareOutcome> {
+		try {
+			const outcome = await this.decideFirmware(note);
+			this.firmwareErrors.delete(jobId);
+			return outcome;
+		} catch (error) {
+			if (error instanceof NeoError) {
+				// a box that was forgotten has no machine and no files left to look at
+				if (error.code === "NOT_FOUND" && /no such box/i.test(error.message))
+					return { kind: "done" };
+				if (error.code === "UNAVAILABLE") return { kind: "wait" };
+				if (error.code === "CONFLICT" && /is running/.test(error.message))
+					return {
+						kind: "wait",
+						notice: {
+							title: `${note.machine} was started before neo had finished its restore`,
+							detail: `Its UEFI and TPM state may not be the one of the disks it is on. neo changes nothing while it runs and looks again after it has stopped.`,
+						},
+					};
+			}
+			this.err("the UEFI and TPM state of a restore could not be settled")(
+				error,
+			);
+			const seen = (this.firmwareErrors.get(jobId) ?? 0) + 1;
+			this.firmwareErrors.set(jobId, seen);
+			if (seen < FIRMWARE_ERRORS_BEFORE_ASK) return { kind: "wait" };
+			return ask(
+				`neo could not finish the UEFI and TPM state of ${note.machine}`,
+				`A restore of ${note.machine} did not finish, and the box answered with an error each time neo tried to finish it (the error is in neod's log). neo changed nothing more.`,
+			);
+		}
+	}
+
+	/**
+	 * Decides by what the box says now, never by the note alone, and replaces live firmware files only while they hold what the restore
+	 * wrote down (`before`/`after`, checked by the helper): a machine that has run since keeps its state, and the owner is asked.
+	 * - The machine (by UUID) is gone: nothing stands on its files; its staged and kept files go (only files of its UUID).
+	 * - It is on its old disks: the old state is put back (`revert`), or only the staged files go when nothing was committed.
+	 * - It is on the restored disks: the restore is finished forward (`commit`, kept), and the kept copy goes once the old disks it
+	 *   belongs to are gone (or the owner keeps them on purpose).
+	 * - Anything else (renamed, on other disks, a note without fingerprints): nothing is changed, the owner is asked.
+	 */
+	private async decideFirmware(
+		note: FirmwarePending,
+	): Promise<FirmwareOutcome> {
+		const vm: VmDriver = vmOn(this.deps.machines.driver, note.box);
+		const m = note.machine;
+		const again = (name: string) =>
+			`Restore ${name} again to end this; what neo kept is let go then.`;
+		const found = (await vm.list()).find((x) => x.id === note.uuid);
+		if (!found) {
+			const named = await vm.get(m);
+			if (named?.id === note.uuid) return { kind: "wait" };
+			await this.firmwareStep(note, m, "discard");
+			await this.firmwareStep(note, m, "settle");
+			return { kind: "done" };
+		}
+		if (found.name !== m)
+			return ask(
+				`A restore of ${m} did not finish its UEFI and TPM state`,
+				`${m} was renamed to ${found.name} before neo had finished the UEFI and TPM state of its restore. neo changed nothing. ${again(found.name)}`,
+			);
+		const detail = await vm.get(m);
+		if (!detail || detail.id !== note.uuid) return { kind: "wait" };
+		const onRestored = detail.disks.some(
+			(d) => d.volume !== null && note.volumes.includes(d.volume),
+		);
+		// old disks that are no pool volumes are not written down: then "not on the restored ones" is "on the old ones" (m-D)
+		const onOld =
+			note.oldVolumes.length === 0
+				? !onRestored
+				: detail.disks.some((d) =>
+						note.oldVolumes.some(
+							(o) => o.pool === d.pool && o.volume === d.volume,
+						),
+					);
+		const unclear = ask(
+			`A restore of ${m} did not finish its UEFI and TPM state`,
+			`${m} is not on the disks neo expected after an interrupted restore, so neo changed nothing of its UEFI and TPM state. ${again(m)}`,
+		);
+		if (onRestored === onOld) return unclear;
+		const changed = (error: unknown) =>
+			error instanceof NeoError &&
+			error.code === "CONFLICT" &&
+			error.message.includes(FIRMWARE_CHANGED);
+		if (onOld) {
+			if (!note.after) return unclear;
+			try {
+				await this.firmwareStep(note, m, "revert", {
+					expect: note.after,
+					...(note.before ? { was: note.before } : {}),
+				});
+				return { kind: "done" };
+			} catch (error) {
+				if (!changed(error)) throw error;
+				return ask(
+					`${m} runs with the UEFI and TPM state of a backup`,
+					`A restore of ${m} failed and its old disks are back, but ${m} has run since with the UEFI and TPM state of the backup. neo changed nothing and keeps the state ${m} had before beside it. ${again(m)}`,
+					true,
+				);
+			}
+		}
+		if (!note.before) return unclear;
+		try {
+			await this.firmwareStep(note, m, "commit", {
+				...(note.overwrite ? { keep: true } : {}),
+				expect: note.before,
+			});
+		} catch (error) {
+			if (changed(error))
+				return ask(
+					`${m} runs with the UEFI and TPM state it had before a restore`,
+					`A restore of ${m} stopped after it had switched the disks, and ${m} has run since with its earlier UEFI and TPM state. neo changed nothing, so nothing ${m} wrote is lost. Restore ${m} again to finish the restore.`,
+				);
+			// "Nothing is staged": the commit was done
+			if (
+				!(
+					error instanceof NeoError &&
+					error.code === "NOT_FOUND" &&
+					/Nothing is staged/.test(error.message)
+				)
+			)
+				throw error;
+		}
+		// a new machine keeps nothing; a commit cut off while it deleted the old files may have left some (they are no state of it)
+		if (!note.overwrite) {
+			await this.firmwareStep(note, m, "settle");
+			return { kind: "done" };
+		}
+		// The state from before belongs to the old disks: it is kept as long as one of them is there and the owner did not keep them.
+		if (!note.oldDisksKept) {
+			const left: string[] = [];
+			for (const old of note.oldVolumes)
+				if (
+					(await vm.volumes(old.pool as never)).some(
+						(v) => v.name === old.volume,
+					)
+				)
+					left.push(old.volume);
+			if (left.length > 0)
+				return ask(
+					`The earlier UEFI and TPM state of ${m} is kept`,
+					`A restore of ${m} was interrupted after its disks and its UEFI and TPM state were switched. The state ${m} had before is kept as long as its old disk ${left.join(", ")} is there, because they belong together. It goes by itself once you remove that disk; restoring ${m} again lets it go too.`,
+				);
+		}
+		await this.firmwareStep(note, m, "settle");
+		return { kind: "done" };
+	}
+
+	private firmwareAttention(): AttentionItem[] {
+		return [...this.firmwareNotices.values()];
+	}
+
+	/** The Home item of a note; one that waits for the owner has the owner's choices (`chooseFirmware`). */
+	private firmwareItem(
+		jobId: string,
+		note: FirmwarePending,
+		notice: { title: string; detail: string },
+		/** Set for a note that waits for the owner. */
+		choice: { back: boolean } | null,
+	): AttentionItem {
+		return {
+			id: `restore-firmware:${jobId}`,
+			level: "warn",
+			title: notice.title.slice(0, 300),
+			detail: notice.detail.slice(0, 500),
+			href: `/backups/item/${machineItemId(note.uuid)}`,
+			...(choice
+				? {
+						action: {
+							kind: "restore-firmware" as const,
+							jobId,
+							machine: note.machine,
+							back: choice.back,
+						},
+					}
+				: {}),
+		};
+	}
+
+	private oldDiskAttention(): AttentionItem[] {
+		return this.oldDisks().map((d) => ({
+			id: `old-disk:${d.box}:${d.pool}:${d.volume}`,
+			level: "warn" as const,
+			title: `An old disk of ${d.machine} is still in ${d.box === "local" ? "the pool" : `the pool of ${this.boxLabel(d.box as BoxId)}`}`,
+			detail: `${d.volume} was replaced by a restore but ${d.why}, so it stays and uses space. It is removed by itself as soon as nothing uses it, or you can remove it by hand.`,
+			href: `/backups/item/${machineItemId(d.machineUuid)}`,
+		}));
 	}
 
 	/**

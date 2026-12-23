@@ -131,6 +131,10 @@ describe("backups router", () => {
 			["backups.machine.run", { name: "haos" }],
 			["backups.delete", { id: "abcdefghijkl" }],
 			[
+				"backups.firmwareChoice",
+				{ jobId: "abcdefghijkl", choice: "leave", confirmName: "haos" },
+			],
+			[
 				"backups.restore",
 				{
 					backupId: "abcdefghijkl",
@@ -230,6 +234,34 @@ describe("backups router", () => {
 		);
 		for (const line of actions)
 			expect(line).not.toMatch(/SEALED|nvram|tpm2-00/i);
+	});
+
+	test("the choice on a restore's Home item is audited before it runs and again when it fails; an unknown choice is refused", async () => {
+		const c = await setup();
+		const input = {
+			jobId: "abcdefghijkl",
+			choice: "back",
+			confirmName: "haos",
+		};
+		const gone = await mutate(c, "backups.firmwareChoice", input);
+		expect(gone.statusCode).toBe(404);
+		expect(gone.json().error.message).toMatch(/nothing left to decide/);
+		const actions = c.db
+			.select()
+			.from(audit)
+			.all()
+			.map((r) => `${r.action} ${r.target}`);
+		expect(actions).toEqual(
+			expect.arrayContaining([
+				"backup.restore.firmware back job=abcdefghijkl haos",
+				"backup.restore.firmware back job=abcdefghijkl failed haos",
+			]),
+		);
+		const odd = await mutate(c, "backups.firmwareChoice", {
+			...input,
+			choice: "delete",
+		});
+		expect(odd.statusCode).toBe(400);
 	});
 
 	test("schedule and defaults round-trip; a share not meant for backups is refused", async () => {

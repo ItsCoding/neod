@@ -12,6 +12,10 @@ export interface RevisionOutcome {
 	riskKeys?: string[];
 	overrideText?: string | null;
 	commit?: string | null;
+	/** The files the deploy saved (an inline stack's snapshot): written with the result, as they were when the snapshot ended. */
+	filesCommit?: string | null;
+	filesChanged?: RevisionRow["filesChanged"];
+	filesNote?: string | null;
 }
 
 /**
@@ -27,7 +31,7 @@ export function finishRevision(
 	now: number,
 ): boolean {
 	const current = store.revision(stack.id, rev);
-	if (!current || current.result !== "running") return false;
+	if (current?.result !== "running") return false;
 	store.updateRevision(stack.id, rev, {
 		result: outcome.result,
 		note: outcome.note ?? null,
@@ -44,6 +48,15 @@ export function finishRevision(
 			? { overrideText: outcome.overrideText }
 			: {}),
 		...(outcome.commit !== undefined ? { commit: outcome.commit } : {}),
+		...(outcome.filesCommit !== undefined
+			? { filesCommit: outcome.filesCommit }
+			: {}),
+		...(outcome.filesChanged !== undefined
+			? { filesChanged: outcome.filesChanged }
+			: {}),
+		...(outcome.filesNote !== undefined
+			? { filesNote: outcome.filesNote }
+			: {}),
 	});
 	if (outcome.result === "succeeded")
 		store.update(stack.id, { deployedRev: rev, approval: null }, now);
@@ -81,6 +94,18 @@ function outcomeOfResult(result: JobView["result"]): RevisionOutcome | null {
 		...(typeof result.durationMs === "number"
 			? { durationMs: result.durationMs }
 			: {}),
+		// what a job that ran apart has to say beyond the digests: the commit a git stack deployed and the saved files
+		...(typeof result.commit === "string" ? { commit: result.commit } : {}),
+		...(typeof result.filesCommit === "string"
+			? {
+					filesCommit: result.filesCommit,
+					filesChanged: (result.filesChanged ??
+						null) as RevisionRow["filesChanged"],
+					filesNote: null,
+				}
+			: typeof result.filesNote === "string"
+				? { filesNote: result.filesNote }
+				: {}),
 	};
 }
 

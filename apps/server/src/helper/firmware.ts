@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import {
 	type FileHandle,
@@ -12,9 +13,11 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import {
+	FIRMWARE_CHANGED,
 	FIRMWARE_MAX_BYTES,
 	type FirmwareFile,
 	FirmwareFileName,
+	type FirmwareFingerprint,
 	type FirmwareReadResult,
 	NeoError,
 } from "@neo/shared";
@@ -26,7 +29,7 @@ import { openConfined, procResolveFd, type ResolveFd } from "./paths.js";
 // out so a backup can hold them. Write (restore): libvirt has no API to set either, so the helper writes them, and only
 // these two places: `<nvramDir>/<name>_VARS.qcow2` and the regular files of `<swtpmDir>/<uuid>/tpm2/`. A write is three
 // steps: `stage` puts the new files beside the old ones as `<file>.neo-new`, `commit` swaps them in (the old ones go to
-// `.neo-prev` and are deleted at the end, and put back if the swap fails half way), `revert` undoes a stage. Nothing
+// `.neo-prev`, deleted at the end unless the caller keeps them), `revert` undoes a stage or a commit. Nothing
 // is written while the domain runs. No path comes from the caller: names are checked, directories are fixed.
 //
 // Confinement (I-1): the swtpm directory of a machine belongs to the swtpm user, and the NVRAM folder's parent to the
@@ -34,9 +37,26 @@ import { openConfined, procResolveFd, type ResolveFd } from "./paths.js";
 // every folder once (O_DIRECTORY | O_NOFOLLOW, one component at a time, starting at a root-owned folder) and does all
 // file operations through `/proc/self/fd/<n>/<name>`: the kernel resolves the descriptor, not the path, so a later swap
 // of the folder's name changes nothing. A name is one plain component and the last component is never followed.
+//
+// Who owns which file (fix round 3): `.neo-new` is the staged copy of a backup (anyone may delete it, the backup has it);
+// `.neo-prev`/`.neo-none` is the kept state of a restore that is not settled, and only `revert` (puts it back) and `settle`
+// (deletes it) touch it, and a `commit` that finishes its own cut-off run; `stage` refuses while it is there. The NVRAM folder holds every machine's file, so what the helper
+// leaves there carries the machine's UUID as well (`<name>_VARS.qcow2.neo-prev-<uuid>`): a later machine of the same name
+// never sees, blocks on or deletes the files of an earlier one. Every write step runs alone (one at a time in this process),
+// so two callers can never interleave their renames. `commit` and `revert` replace live files only when they hold what the
+// caller says (`expect`): state a guest has written since is never replaced.
+//
+// A step cut off between two file operations (the helper restarted, the box lost power: fix round 4) is finished by running it
+// again; nothing has to be cleaned up first. Each file of a commit goes from {live, new} to {prev or none, new} to {prev or none,
+// live}: the old file (or a `.neo-none` marker when there was none) is set aside before the new one moves in, so a commit that
+// runs again sees per file what is done. A revert first removes the staged files, then moves each kept file back with one rename
+// (which replaces the live file at once): a live file is never removed before its replacement is in place. Settle and discard only
+// delete.
 
 export const NEW_SUFFIX = ".neo-new";
 export const PREV_SUFFIX = ".neo-prev";
+/** An empty marker beside a file that a kept commit created (there was nothing before it): a revert removes the file. */
+export const NONE_SUFFIX = ".neo-none";
 const NVRAM_SUFFIX = "_VARS.qcow2";
 
 export interface FirmwareDeps {
@@ -58,8 +78,11 @@ export interface FirmwareDeps {
 	dirPath: (handle: FileHandle, opened: string) => string;
 	/** The owner the swtpm root folder must have (root; a test runs as itself). */
 	rootUid: number;
-	/** A test seam: called at the points where a folder could be swapped (after the folders are open, before each rename). */
-	hook?: (point: "opened" | "rename") => Promise<void> | void;
+	/**
+	 * A test seam: called after the folders are open (where a folder could be swapped) and before every file operation that changes
+	 * something (create, rename, unlink: where a helper that dies leaves a step half done).
+	 */
+	hook?: (point: "opened" | "file") => Promise<void> | void;
 	maxBytes: number;
 }
 
@@ -300,7 +323,8 @@ export function createFirmwareModule(
 						tpm.length >= 32 ||
 						!FirmwareFileName.safeParse(name).success ||
 						name.endsWith(NEW_SUFFIX) ||
-						name.endsWith(PREV_SUFFIX)
+						name.endsWith(PREV_SUFFIX) ||
+						name.endsWith(NONE_SUFFIX)
 					) {
 						skipped.push(name.slice(0, 120));
 						continue;
@@ -350,9 +374,26 @@ export function createFirmwareModule(
 			if (text.includes(`<uuid>${uuid}</uuid>`))
 				throw new NeoError("CONFLICT", `${name} is running`);
 		}
+		// libvirt names them `<domain id>-<name>-swtpm.<pid|sock>`: the name is matched whole (`-web-swtpm` is in `3-x-web-swtpm.pid`, m-E)
 		const entries = await readdir(deps.swtpmRunDir).catch(() => []);
-		if (entries.some((entry) => entry.includes(`-${name}-swtpm`)))
+		if (
+			entries.some((entry) => /^\d+-(.+)-swtpm\.\w+$/.exec(entry)?.[1] === name)
+		)
 			throw new NeoError("CONFLICT", `${name}'s TPM is running`);
+	}
+
+	/** Deletes a file; one that is not there is fine. */
+	async function remove(path: string): Promise<void> {
+		await deps.hook?.("file");
+		await unlink(path).catch((error) => {
+			if (code(error) !== "ENOENT") throw error;
+		});
+	}
+
+	/** One rename (it replaces `to` at once when that is there). */
+	async function move(from: string, to: string): Promise<void> {
+		await deps.hook?.("file");
+		await rename(from, to);
 	}
 
 	function decode(file: { data: string }): Buffer {
@@ -367,9 +408,8 @@ export function createFirmwareModule(
 		owner: Owner | null,
 	): Promise<void> {
 		const path = dir.at(name);
-		await unlink(path).catch((error) => {
-			if (code(error) !== "ENOENT") throw error;
-		});
+		await remove(path);
+		await deps.hook?.("file");
 		const handle = await open(
 			path,
 			constants.O_WRONLY |
@@ -387,16 +427,129 @@ export function createFirmwareModule(
 		}
 	}
 
-	/** The regular files (one link) of a folder that end in `suffix`, as names without it. */
-	async function withSuffix(dir: Dir, suffix: string): Promise<string[]> {
+	/** What the helper adds to the name of a file of its own in the NVRAM folder: the machine's UUID (see the header). */
+	const tagOf = (uuid: string) => `-${plain(uuid)}`;
+
+	/** Entries of the NVRAM folder that the helper made for this machine (by UUID, whatever its name was) with one of `suffixes`. */
+	async function nvramSides(
+		dir: Dir,
+		uuid: string,
+		suffixes: string[],
+	): Promise<string[]> {
 		const out: string[] = [];
-		for (const entry of await readdir(dir.path).catch(() => [])) {
-			if (!entry.endsWith(suffix)) continue;
-			const info = await lstat(dir.at(entry));
-			if (info.isFile()) out.push(entry.slice(0, -suffix.length));
+		for (const entry of await readdir(dir.path))
+			for (const suffix of suffixes) {
+				const end = `${suffix}${tagOf(uuid)}`;
+				if (
+					entry.endsWith(end) &&
+					entry.slice(0, -end.length).endsWith(NVRAM_SUFFIX)
+				)
+					out.push(entry);
+			}
+		return out;
+	}
+
+	/** SHA-256 of a regular file of a folder (never through a symlink); a thing that is not one gets a value no hash has. */
+	async function hashOf(dir: Dir, name: string): Promise<string> {
+		let handle: FileHandle;
+		try {
+			handle = await open(
+				dir.at(name),
+				constants.O_RDONLY |
+					constants.O_NOFOLLOW |
+					constants.O_NONBLOCK |
+					constants.O_NOCTTY,
+			);
+		} catch {
+			return "not a regular file";
+		}
+		try {
+			const info = await handle.stat();
+			if (!info.isFile()) return "not a regular file";
+			if (info.size > deps.maxBytes) return "too large";
+			return createHash("sha256")
+				.update(await readAll(handle, info.size))
+				.digest("hex");
+		} finally {
+			await handle.close().catch(() => {});
+		}
+	}
+
+	/**
+	 * One firmware file of a machine and what is beside it: the live file, its staged copy (`.neo-new`), and its kept old state
+	 * (`.neo-prev`) or the marker that there was none (`.neo-none`). `key` is its name in a fingerprint.
+	 */
+	interface Slot {
+		dir: Dir;
+		name: string;
+		/** What the NVRAM folder adds to the helper's own files (the UUID); "" in the TPM folder. */
+		tag: string;
+		key: string;
+		/** Something is there under the live name. */
+		live: boolean;
+		/** ... and `vm.firmware.read` takes it (in the TPM folder: a regular file with one link), so it is in a fingerprint. */
+		seen: boolean;
+		/** A TPM file with more than one link: never moved (another name would still reach it). */
+		odd: boolean;
+		staged: boolean;
+		prev: boolean;
+		none: boolean;
+	}
+
+	const sideName = (slot: Slot, suffix: string) =>
+		`${slot.name}${suffix}${slot.tag}`;
+	const side = (slot: Slot, suffix: string) =>
+		slot.dir.at(sideName(slot, suffix));
+
+	/** The NVRAM file of the machine and every TPM file name that is there live, staged or kept. */
+	async function slotsOf(
+		name: string,
+		uuid: string,
+		dirs: { nvram: Dir | null; tpm: Dir | null },
+	): Promise<Slot[]> {
+		const out: Slot[] = [];
+		const fill = async (dir: Dir, file: string, tag: string, key: string) => {
+			const info = await lstat(dir.at(file)).catch(() => null);
+			const tpm = key !== "nvram";
+			const slot: Slot = {
+				dir,
+				name: file,
+				tag,
+				key,
+				live: info !== null,
+				seen: info !== null && (!tpm || (info.isFile() && info.nlink <= 1)),
+				odd: tpm && info?.isFile() === true && info.nlink > 1,
+				staged: false,
+				prev: false,
+				none: false,
+			};
+			slot.staged = await exists(side(slot, NEW_SUFFIX));
+			slot.prev = await exists(side(slot, PREV_SUFFIX));
+			slot.none = await exists(side(slot, NONE_SUFFIX));
+			out.push(slot);
+		};
+		if (dirs.nvram)
+			await fill(dirs.nvram, nvramName(name), tagOf(uuid), "nvram");
+		if (dirs.tpm) {
+			const names = new Set<string>();
+			for (const entry of await readdir(dirs.tpm.path)) {
+				const suffix = [NEW_SUFFIX, PREV_SUFFIX, NONE_SUFFIX].find((s) =>
+					entry.endsWith(s),
+				);
+				const base = suffix ? entry.slice(0, -suffix.length) : entry;
+				if (FirmwareFileName.safeParse(base).success) names.add(base);
+			}
+			for (const file of [...names].sort())
+				await fill(dirs.tpm, file, "", `tpm/${file}`);
 		}
 		return out;
 	}
+
+	const changed = (name: string) =>
+		new NeoError(
+			"CONFLICT",
+			`The UEFI and TPM state of ${name} ${FIRMWARE_CHANGED}; nothing was changed`,
+		);
 
 	/** The two folders of a machine, opened for one operation and closed after it. */
 	async function withDirs<T>(
@@ -437,7 +590,14 @@ export function createFirmwareModule(
 		if (new Set(names).size !== names.length)
 			throw new NeoError("INVALID", "Two TPM files with one name");
 		// The staging suffixes belong to the helper: a file that carries one would be taken for a leftover.
-		if (names.some((n) => n.endsWith(NEW_SUFFIX) || n.endsWith(PREV_SUFFIX)))
+		if (
+			names.some(
+				(n) =>
+					n.endsWith(NEW_SUFFIX) ||
+					n.endsWith(PREV_SUFFIX) ||
+					n.endsWith(NONE_SUFFIX),
+			)
+		)
 			throw new NeoError("INVALID", "A TPM file name ends like a staging file");
 		const total =
 			(nvramBytes?.length ?? 0) +
@@ -446,8 +606,11 @@ export function createFirmwareModule(
 			throw new NeoError("INVALID", "The UEFI and TPM state is too large");
 		if (nvramBytes === null && tpmFiles.length === 0)
 			throw new NeoError("INVALID", "Nothing to stage");
-		// Whatever an earlier, abandoned stage left goes first, so commit never mixes two backups.
-		await revert(args, false);
+		// The kept state of an earlier restore (`.neo-prev`, `.neo-none`) is never replayed here: the machine has run on since, and a
+		// revert would put a month-old TPM state back. It is that restore's to settle or revert; this stage waits for it.
+		await assertNoKept(args);
+		// Only this stage's own leftovers go first (`.neo-new` of an abandoned stage), so commit never mixes two backups.
+		await discardStaged(args);
 
 		try {
 			const owner = tpmFiles.length > 0 ? await swtpmOwner() : undefined;
@@ -463,7 +626,7 @@ export function createFirmwareModule(
 						// A file that is there keeps its owner (libvirt relabels the file when the machine starts anyway).
 						await writeNew(
 							dir,
-							`${file}${NEW_SUFFIX}`,
+							`${file}${NEW_SUFFIX}${tagOf(args.uuid)}`,
 							nvramBytes,
 							current?.isFile() ? { uid: current.uid, gid: current.gid } : null,
 						);
@@ -481,114 +644,221 @@ export function createFirmwareModule(
 				},
 			);
 		} catch (error) {
-			// A stage that fails half way leaves nothing behind (the caller only reverts a stage that returned).
-			await revert(args, false).catch(() => {});
+			// A stage that fails half way leaves nothing behind (the caller only discards a stage that returned).
+			await discardStaged(args).catch(() => {});
 			throw error;
 		}
 	}
 
-	async function commit(args: { name: string; uuid: string }): Promise<void> {
+	/** The kept files (`.neo-prev`, `.neo-none`) of this machine, as paths: its own in the TPM folder, by UUID in the NVRAM folder. */
+	async function keptFiles(
+		uuid: string,
+		dirs: { nvram: Dir | null; tpm: Dir | null },
+	): Promise<{ dir: Dir; entry: string }[]> {
+		const out: { dir: Dir; entry: string }[] = [];
+		if (dirs.nvram)
+			for (const entry of await nvramSides(dirs.nvram, uuid, [
+				PREV_SUFFIX,
+				NONE_SUFFIX,
+			]))
+				out.push({ dir: dirs.nvram, entry });
+		if (dirs.tpm)
+			for (const entry of await readdir(dirs.tpm.path)) {
+				const base = entry.endsWith(PREV_SUFFIX)
+					? entry.slice(0, -PREV_SUFFIX.length)
+					: entry.endsWith(NONE_SUFFIX)
+						? entry.slice(0, -NONE_SUFFIX.length)
+						: null;
+				if (base !== null && FirmwareFileName.safeParse(base).success)
+					out.push({ dir: dirs.tpm, entry });
+			}
+		return out;
+	}
+
+	/** Refuses while kept copies of a restore that is not settled are there (the machine's own files only). */
+	async function assertNoKept(args: {
+		name: string;
+		uuid: string;
+	}): Promise<void> {
+		const found = await withDirs(
+			args.uuid,
+			{ nvram: false, tpm: false },
+			undefined,
+			async (dirs) => (await keptFiles(args.uuid, dirs)).length > 0,
+		);
+		if (found)
+			throw new NeoError(
+				"CONFLICT",
+				`An earlier restore of ${args.name} has not finished with its UEFI and TPM state yet; neo says on Home what it waits for`,
+			);
+	}
+
+	/** Deletes the staged files (`.neo-new`) of this machine and nothing else. A running machine does not use them. */
+	async function discardStaged(args: {
+		name: string;
+		uuid: string;
+	}): Promise<void> {
+		await withDirs(
+			args.uuid,
+			{ nvram: false, tpm: false },
+			undefined,
+			async ({ nvram, tpm }) => {
+				if (nvram)
+					for (const entry of await nvramSides(nvram, args.uuid, [NEW_SUFFIX]))
+						await remove(nvram.at(entry));
+				if (tpm)
+					for (const entry of await readdir(tpm.path))
+						if (
+							entry.endsWith(NEW_SUFFIX) &&
+							FirmwareFileName.safeParse(entry.slice(0, -NEW_SUFFIX.length))
+								.success
+						)
+							await remove(tpm.at(entry));
+			},
+		);
+	}
+
+	async function commit(args: {
+		name: string;
+		uuid: string;
+		keep?: boolean;
+		expect?: FirmwareFingerprint;
+	}): Promise<void> {
+		await withDirs(
+			args.uuid,
+			{ nvram: false, tpm: false },
+			undefined,
+			async (dirs) => {
+				const slots = await slotsOf(args.name, args.uuid, dirs);
+				// first: a commit that was done already (its answer lost) is told so, also while the machine runs (m-3)
+				if (!slots.some((s) => s.staged))
+					throw new NeoError("NOT_FOUND", "Nothing is staged");
+				await assertStopped(args.name, args.uuid);
+				// Staged and kept files together are one commit that was cut off (`stage` refuses while kept files are there): it is
+				// finished from where it stopped. A file that was set aside and has a live file again was written since (a machine
+				// started in between gets a fresh NVRAM): it is not replaced.
+				if (slots.some((s) => s.staged && s.live && (s.prev || s.none)))
+					throw changed(args.name);
+				if (args.expect) {
+					// the state before this commit: a set-aside file holds it, a marker says there was none, else the live file has it
+					const old: Record<string, string> = {};
+					for (const s of slots)
+						if (s.prev)
+							old[s.key] = await hashOf(s.dir, sideName(s, PREV_SUFFIX));
+						else if (!s.none && s.seen)
+							old[s.key] = await hashOf(s.dir, s.name);
+					const want = args.expect;
+					for (const key of new Set([
+						...Object.keys(old),
+						...Object.keys(want),
+					]))
+						if (old[key] !== want[key]) throw changed(args.name);
+				}
+				const tpmStaged = slots.some((s) => s.key !== "nvram" && s.staged);
+				const odd = tpmStaged && slots.find((s) => s.odd);
+				if (odd)
+					throw new NeoError("INVALID", `${odd.name} has more than one link`);
+				// 1. TPM files the new set does not have are set aside first (a stale volatile state would not fit the new files); a
+				// commit that runs again finds them done
+				if (tpmStaged)
+					for (const s of slots)
+						if (s.key !== "nvram" && !s.staged && s.seen && !s.prev && !s.none)
+							await move(s.dir.at(s.name), side(s, PREV_SUFFIX));
+				// 2. each staged file: the old one aside (or the marker that there was none) BEFORE the new one moves in
+				for (const s of slots) {
+					if (!s.staged) continue;
+					if (!s.prev && !s.none) {
+						if (s.live) await move(s.dir.at(s.name), side(s, PREV_SUFFIX));
+						else
+							await writeNew(
+								s.dir,
+								sideName(s, NONE_SUFFIX),
+								Buffer.alloc(0),
+								null,
+							);
+					}
+					await move(side(s, NEW_SUFFIX), s.dir.at(s.name));
+				}
+				// Without `keep` the old state goes now (one cut off here leaves it kept: `settle` removes it). With `keep` it stays,
+				// so that `revert` can put it back until `settle` says the restore is final.
+				if (!args.keep) await settleIn(args.uuid, dirs);
+			},
+		);
+	}
+
+	/**
+	 * Deletes staged files and puts back the kept state of a commit, also of one that was cut off. With `expect`, only a live file
+	 * that still holds what the commit wrote (or is not there) is replaced, and with `was` no other file may have been made or changed
+	 * since: a machine that has run since keeps its state. A revert that was cut off is finished by running it again: a file it put
+	 * back already has no kept copy any more and holds `was`.
+	 */
+	async function revert(args: {
+		name: string;
+		uuid: string;
+		expect?: FirmwareFingerprint;
+		was?: FirmwareFingerprint;
+	}): Promise<void> {
 		await assertStopped(args.name, args.uuid);
 		await withDirs(
 			args.uuid,
 			{ nvram: false, tpm: false },
 			undefined,
-			async ({ nvram, tpm }) => {
-				const file = nvramName(args.name);
-				const stagedNvram =
-					nvram !== null && (await exists(nvram.at(`${file}${NEW_SUFFIX}`)));
-				const stagedTpm = tpm === null ? [] : await withSuffix(tpm, NEW_SUFFIX);
-				if (!stagedNvram && stagedTpm.length === 0)
-					throw new NeoError("NOT_FOUND", "Nothing is staged");
-
-				const plan: { dir: Dir; name: string }[] = [];
-				if (stagedNvram && nvram) plan.push({ dir: nvram, name: file });
-				if (tpm !== null && stagedTpm.length > 0) {
-					for (const name of stagedTpm) plan.push({ dir: tpm, name });
-					// State the new set does not have must not stay beside it (a stale volatile state would not fit the new files).
-					for (const entry of await readdir(tpm.path)) {
-						if (
-							entry.endsWith(NEW_SUFFIX) ||
-							entry.endsWith(PREV_SUFFIX) ||
-							stagedTpm.includes(entry) ||
-							!FirmwareFileName.safeParse(entry).success
-						)
-							continue;
-						const info = await lstat(tpm.at(entry));
-						if (info.isFile() && info.nlink > 1)
-							throw new NeoError("INVALID", `${entry} has more than one link`);
-						if (info.isFile()) plan.push({ dir: tpm, name: entry });
+			async (dirs) => {
+				const slots = await slotsOf(args.name, args.uuid, dirs);
+				const kept = slots.filter((s) => s.prev || s.none);
+				const { expect: want, was } = args;
+				// A file with a kept copy must hold what the commit wrote, or be gone (nothing to lose). With `was`, every other file
+				// must hold what the commit wrote or what was there before it (put back by a revert that was cut off): a file a boot made
+				// or changed is the guest's.
+				if (want && kept.length > 0)
+					for (const s of slots) {
+						const isKept = s.prev || s.none;
+						if (!isKept && !was) continue;
+						const live = s.seen ? await hashOf(s.dir, s.name) : undefined;
+						const fine = isKept
+							? live === undefined || live === want[s.key]
+							: live === want[s.key] || live === was?.[s.key];
+						if (!fine) throw changed(args.name);
 					}
-				}
-				const swaps: { dir: Dir; name: string; had: boolean }[] = [];
-				try {
-					for (const { dir, name } of plan) {
-						await deps.hook?.("rename");
-						const path = dir.at(name);
-						const had = await exists(path);
-						if (had) await rename(path, dir.at(`${name}${PREV_SUFFIX}`));
-						swaps.push({ dir, name, had });
-						if (await exists(dir.at(`${name}${NEW_SUFFIX}`)))
-							await rename(dir.at(`${name}${NEW_SUFFIX}`), path);
+				// 1. the staged files first: a revert cut off after this point has none left, so no commit ever takes it up
+				for (const s of slots) if (s.staged) await remove(side(s, NEW_SUFFIX));
+				// 2. each kept file back with one rename (it replaces the live file at once); a marker: the file the commit made goes
+				for (const s of kept)
+					if (s.prev) await move(side(s, PREV_SUFFIX), s.dir.at(s.name));
+					else {
+						await remove(s.dir.at(s.name));
+						await remove(side(s, NONE_SUFFIX));
 					}
-				} catch (error) {
-					// Put the old files back, newest swap first; what was moved in is deleted here (the files are gone from `.neo-new`).
-					for (const swap of swaps.reverse()) {
-						const path = swap.dir.at(swap.name);
-						const prev = swap.dir.at(`${swap.name}${PREV_SUFFIX}`);
-						if (await exists(prev)) {
-							await unlink(path).catch(() => {});
-							await rename(prev, path).catch(() => {});
-						} else if (!swap.had) {
-							await unlink(path).catch(() => {});
-						}
-					}
-					throw error;
-				}
-				for (const { dir, name } of swaps)
-					await unlink(dir.at(`${name}${PREV_SUFFIX}`)).catch(() => {});
 			},
 		);
 	}
 
-	/** Deletes staged files and puts back files a failed commit moved aside. `strict` false skips the stopped check. */
-	async function revert(
-		args: { name: string; uuid: string },
-		strict = true,
-	): Promise<void> {
-		if (strict) await assertStopped(args.name, args.uuid);
-		await withDirs(
-			args.uuid,
-			{ nvram: false, tpm: false },
-			undefined,
-			async ({ nvram, tpm }) => {
-				const targets: { dir: Dir; name: string }[] = [];
-				if (nvram) targets.push({ dir: nvram, name: nvramName(args.name) });
-				if (tpm !== null)
-					for (const entry of await readdir(tpm.path)) {
-						const base = entry.endsWith(NEW_SUFFIX)
-							? entry.slice(0, -NEW_SUFFIX.length)
-							: entry.endsWith(PREV_SUFFIX)
-								? entry.slice(0, -PREV_SUFFIX.length)
-								: null;
-						if (base !== null && FirmwareFileName.safeParse(base).success)
-							targets.push({ dir: tpm, name: base });
-					}
-				const seen = new Set<string>();
-				for (const { dir, name } of targets) {
-					const key = `${dir.path}/${name}`;
-					if (seen.has(key)) continue;
-					seen.add(key);
-					await unlink(dir.at(`${name}${NEW_SUFFIX}`)).catch((error) => {
-						if (code(error) !== "ENOENT") throw error;
-					});
-					if (await exists(dir.at(`${name}${PREV_SUFFIX}`))) {
-						await unlink(dir.at(name)).catch(() => {});
-						await rename(dir.at(`${name}${PREV_SUFFIX}`), dir.at(name));
-					}
-				}
-			},
+	/**
+	 * The restore is final: the files a kept commit left (`.neo-prev`, `.neo-none`) are deleted. Nothing to settle is fine. A running
+	 * machine does not use them, so it does not wait for a stop (m-3); in the NVRAM folder only the files tagged with this UUID go.
+	 */
+	async function settle(args: { name: string; uuid: string }): Promise<void> {
+		await withDirs(args.uuid, { nvram: false, tpm: false }, undefined, (dirs) =>
+			settleIn(args.uuid, dirs),
 		);
+	}
+
+	async function settleIn(
+		uuid: string,
+		dirs: { nvram: Dir | null; tpm: Dir | null },
+	): Promise<void> {
+		for (const { dir, entry } of await keptFiles(uuid, dirs)) {
+			const info = await lstat(dir.at(entry));
+			if (info.isFile()) await remove(dir.at(entry));
+		}
+	}
+
+	/** One write step at a time (I-2): two callers (a job's retry, a sweep, a move) can never interleave their renames. */
+	let writing: Promise<unknown> = Promise.resolve();
+	function serial<T>(work: () => Promise<T>): Promise<T> {
+		const run = writing.then(work, work);
+		writing = run.catch(() => {});
+		return run;
 	}
 
 	return {
@@ -598,9 +868,13 @@ export function createFirmwareModule(
 				return read(args);
 			},
 			async "vm.firmware.write"(args) {
-				if (args.step === "stage") await stage(args);
-				else if (args.step === "commit") await commit(args);
-				else await revert(args);
+				await serial(async () => {
+					if (args.step === "stage") await stage(args);
+					else if (args.step === "commit") await commit(args);
+					else if (args.step === "settle") await settle(args);
+					else if (args.step === "discard") await discardStaged(args);
+					else await revert(args);
+				});
 				return { ok: true as const };
 			},
 		},

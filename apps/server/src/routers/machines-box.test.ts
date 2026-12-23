@@ -293,10 +293,10 @@ describe("machines on box 2: the router", () => {
 		).toEqual(["before"]);
 	});
 
-	test("exporting a disk of a machine on box 2 is refused for now", async () => {
+	test("exporting a disk of a machine on box 2 starts a job on that box, the scratch room is asked of box 2's pool", async () => {
 		const detail = await caller().machines.get({ name: "box-vm-1" });
 		const target = detail.disks[0]?.target ?? "vda";
-		const error = await startExport(
+		const done = await startExport(
 			ctx(),
 			machines,
 			{
@@ -307,10 +307,11 @@ describe("machines on box 2: the router", () => {
 				opId: randomUUID(),
 			} as never,
 			() => 2 ** 40,
-		).catch((e: unknown) => e);
-		expect(error).toBeInstanceOf(NeoError);
-		expect((error as NeoError).code).toBe("UNAVAILABLE");
-		expect(started).toEqual([]);
+		);
+		expect(done.jobId).toMatch(/^job/);
+		const job = started.at(-1);
+		expect(job?.kind).toBe("disk.export");
+		expect(job?.params).toMatchObject({ name: "box-vm-1", box: host.box.id });
 	});
 });
 

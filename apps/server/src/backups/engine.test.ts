@@ -461,7 +461,28 @@ describe("scratch volumes a crash left behind", () => {
 		});
 		known("orphanorphan");
 		await rig.backups.start();
-		expect(await scratchOf()).toEqual([]);
+		// the first sweep runs behind the start (the server is ready without it)
+		await vi.waitFor(async () => expect(await scratchOf()).toEqual([]));
+	});
+
+	test("start() does not wait for the first sweep: a box that never answers does not hold the server back (review I-A, alert 96)", async () => {
+		const sweep = vi
+			.spyOn(rig.backups, "sweepScratch")
+			.mockImplementation(() => new Promise(() => {}));
+		await rig.backups.start();
+		expect(sweep).toHaveBeenCalledTimes(1);
+	});
+
+	test("a first sweep that fails is logged, not thrown at the start", async () => {
+		vi.spyOn(rig.backups, "sweepScratch").mockRejectedValue(
+			new Error("the box exploded"),
+		);
+		await expect(rig.backups.start()).resolves.toBeUndefined();
+		await vi.waitFor(() =>
+			expect(
+				rig.errors.some((e) => e.what === "backup scratch sweep failed"),
+			).toBe(true),
+		);
 	});
 
 	test("a volume whose id is no job the store knows is never removed, even when no machine lists it (I-7)", async () => {

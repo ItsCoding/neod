@@ -159,7 +159,10 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 		defs: AGENT_OPS,
 		events: vmEvents(deps.vm),
 		handlers: {
-			...createVmHandlers(deps.vm, deps.volumeLocks),
+			...createVmHandlers(deps.vm, deps.volumeLocks, {
+				helper: deps.helper,
+				helperAllow: allow,
+			}),
 			"net.sink": (args, ctx) => net.sink(args, ctx),
 			"net.source": (args, ctx) => net.source(args, ctx),
 			"release.put": async (args, ctx) =>
