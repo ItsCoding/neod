@@ -610,6 +610,16 @@ export function createBackupSnapshot(
 				domains.invalidate(name);
 				return "nothing";
 			}
+			// an internal snapshot somebody made by hand meanwhile lives in the layer's file, and would go with it
+			if (
+				layers.length > 0 &&
+				(
+					await virsh.run(["snapshot-list", "--domain", ref, "--name"])
+				).trim() !== ""
+			)
+				return conflict(
+					`${name} has a snapshot that was made while it was on a backup layer, and merging would throw it away. Delete it (virsh snapshot-delete ${name} <snapshot>) and neod merges the layer`,
+				);
 			let failure: unknown;
 			if (stopped) {
 				const info = await virsh.run(["dominfo", "--domain", ref]);

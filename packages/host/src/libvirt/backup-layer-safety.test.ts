@@ -31,6 +31,8 @@ interface Domain {
 	mark: string | null;
 	control: string;
 	managedSave: boolean;
+	/** What `snapshot-list --name` answers. */
+	snapshots: string;
 }
 
 type Outcome = "ok" | "killed" | "lost" | "refused";
@@ -74,6 +76,7 @@ function libvirtd() {
 			mark: null,
 			control: "ok",
 			managedSave: false,
+			snapshots: "",
 			...over,
 		};
 		domains.push(domain);
@@ -159,7 +162,7 @@ function libvirtd() {
 			return reply(
 				`Persistent: yes\nManaged save: ${d.managedSave ? "yes" : "no"}\n`,
 			);
-		if (command === "snapshot-list") return reply("\n");
+		if (command === "snapshot-list") return reply(d.snapshots);
 		if (command === "domcontrol")
 			return d.state === "shut off"
 				? fail(
@@ -503,6 +506,22 @@ describe("a machine that was off", () => {
 		expect(l.ran("start")).toEqual([]);
 	});
 });
+
+// an internal snapshot made by hand while the machine is on the layer lives in the layer's file
+test.each(["running", "shut off"] as const)(
+	"a %s machine with a snapshot made meanwhile is not merged: it would go with the layer",
+	async (state) => {
+		const l = libvirtd();
+		l.onLayer("web", { state, snapshots: "mine\n" });
+		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringContaining("virsh snapshot-delete web"),
+		});
+		expect([...l.ran("blockcommit"), ...l.ran("start")]).toEqual([]);
+		expect(l.ran("vol-delete")).toEqual([]);
+		expect(l.volumes.has(LAYER)).toBe(true);
+	},
+);
 
 // the merge is done at that point: the file stays for the recovery, the backup is not thrown away
 test("a merge stands when libvirt cannot say what another machine uses", async () => {
