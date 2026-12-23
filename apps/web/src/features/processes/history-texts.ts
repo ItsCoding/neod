@@ -171,13 +171,19 @@ export function coverageNotes(
 	const notes: string[] = [];
 	const minutes = Math.round((span.to - span.from) / MINUTE_MS);
 	const missing = missingMinutes(top, span);
-	if (missing > 0)
-		notes.push(
-			// what neod has removed was recorded once: no count of "not recorded" minutes then
-			span.from < keptFrom
-				? "The start of this time is older than the 7 days neod keeps; what is said here is about the rest."
-				: `${count(missing)} of these ${count(minutes)} minutes ${missing === 1 ? "was" : "were"} not recorded; what is said here is about the rest.`,
-		);
+	if (missing > 0) {
+		// what neod has removed was recorded once: those minutes are not counted as "not recorded"
+		const older = Math.max(0, Math.ceil((keptFrom - span.from) / MINUTE_MS));
+		if (older > 0)
+			notes.push(
+				"The start of this time is older than the 7 days neod keeps; what is said here is about the rest.",
+			);
+		const lost = missing - older;
+		if (lost > 0)
+			notes.push(
+				`${count(lost)} of these ${count(minutes)} minutes ${lost === 1 ? "was" : "were"} not recorded; what is said here is about the rest.`,
+			);
+	}
 	if (top.shareSeconds > 0 && short(top, top.shareSeconds))
 		notes.push(
 			"The share counters could be read in only part of the recorded time.",

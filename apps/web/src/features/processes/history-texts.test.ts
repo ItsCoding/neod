@@ -208,6 +208,13 @@ describe("a time older than what is kept is not called unrecorded", () => {
 			"The start of this time is older than the 7 days neod keeps; what is said here is about the rest.",
 		]);
 	});
+
+	it("still counts the minutes that were not recorded in the time that is kept", () => {
+		expect(coverageNotes(seen(600), NIGHT, utc(23, 3, 5))).toEqual([
+			"The start of this time is older than the 7 days neod keeps; what is said here is about the rest.",
+			"15 of these 30 minutes were not recorded; what is said here is about the rest.",
+		]);
+	});
 });
 
 describe("a span seen only in part: no sentence sounds as if all of it was seen", () => {
