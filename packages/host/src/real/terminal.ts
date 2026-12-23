@@ -743,13 +743,14 @@ export function createRealTerminal(
 	const tmux = async (targetId: string | undefined, ...args: string[]) =>
 		tmuxAt(await endpointOf(targetId), ...args);
 
-	/** Targets that are listed without the repositories until then, and how long the last wait was. */
+	/** Targets that are listed without the repositories until then; `wait`: the last one a look that did not finish led to. */
 	const noRepo = new Map<string, { until: number; wait: number }>();
 
 	/**
 	 * A listing with the look for repositories. The look is decoration: whatever happens to it, what tmux said stands, and the
-	 * next listing goes without. So the wait is set before the call and only a call that reports back takes it away; this
-	 * also keeps a second look from running beside one that is out. A look that never began counts for nothing.
+	 * next listing goes without. So a wait is set before the call and only a call that reports back takes it away; this also
+	 * keeps a second look from running beside one that is out. The wait grows only when the listing was out and the look did
+	 * not finish: a call that fails before says nothing about the look. A look that never began counts for nothing.
 	 */
 	async function looked(
 		ep: Endpoint,
@@ -758,10 +759,10 @@ export function createRealTerminal(
 	): Promise<ExecResult & { said: string } & RepoListing> {
 		const key = ep.target ?? "host";
 		const before = noRepo.get(key);
-		const wait = before
-			? Math.min(before.wait * 2, REPO_RETRY_MAX_MS)
-			: REPO_RETRY_MS;
-		noRepo.set(key, { wait, until: Date.now() + wait });
+		const asked = Date.now();
+		// 0: no look has failed to finish yet
+		const last = before?.wait ?? 0;
+		noRepo.set(key, { wait: last, until: asked + (last || REPO_RETRY_MS) });
 		const notCounted = () => {
 			if (before) noRepo.set(key, before);
 			else noRepo.delete(key);
@@ -785,7 +786,10 @@ export function createRealTerminal(
 		// Behind the end of the listing all of it is here and tmux succeeded, however the call ended then.
 		const result = ended(ep, files, whole ? { ...raw, code: 0 } : raw);
 		if (raw.code === 0 && done) noRepo.delete(key);
-		else if (result.code === COMMAND_NOT_FOUND || NO_SERVER.test(raw.stderr))
+		else if (whole && !done) {
+			const wait = last ? Math.min(last * 2, REPO_RETRY_MAX_MS) : REPO_RETRY_MS;
+			noRepo.set(key, { wait, until: asked + wait });
+		} else if (result.code === COMMAND_NOT_FOUND || NO_SERVER.test(raw.stderr))
 			notCounted();
 		const split = splitRepoLines(result.stdout);
 		return {

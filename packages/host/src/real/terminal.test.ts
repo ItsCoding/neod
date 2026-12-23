@@ -602,6 +602,48 @@ describe("real terminal driver: list, kill, capture", () => {
 			}
 		});
 
+		// else a machine that is slow to answer for a while loses its repository names for up to a day
+		test.each([
+			["is rejected", new Error("Command failed: ssh")],
+			[
+				"is ended before the listing was out",
+				{ code: 255, stdout: "", stopped: true },
+			],
+			[
+				"finds tmux failing",
+				{ code: 1, stderr: "error connecting to x (Permission denied)\n" },
+			],
+		])("a call that %s does not make the pause longer", async (_, reply) => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			try {
+				const { driver, calls } = fixture([
+					reply,
+					reply,
+					{ stdout: whole },
+					{ stdout: whole },
+					reply,
+					{ stdout: whole },
+				]);
+				for (let i = 0; i < 2; i++) {
+					await expect(driver.list()).rejects.toThrow();
+					vi.advanceTimersByTime(10 * 60_000);
+				}
+				// the first look that did not finish: 10 minutes
+				await driver.list();
+				vi.advanceTimersByTime(10 * 60_000);
+				// the second: 20
+				await driver.list();
+				vi.advanceTimersByTime(20 * 60_000);
+				await expect(driver.list()).rejects.toThrow();
+				// the failed call keeps those 20
+				vi.advanceTimersByTime(20 * 60_000);
+				await driver.list();
+				expect(calls.map(looked)).toEqual([true, true, true, true, true, true]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		test("takes nothing out of a listing that went without a look", async () => {
 			const two = `${line}\n:repo-list\nneo-bcdefghijk:1700000000:0:bash:/b\n`;
 			const { driver } = fixture([{ stdout: whole }, { stdout: two }]);
