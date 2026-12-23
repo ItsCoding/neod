@@ -308,6 +308,10 @@ move_efi_id() { # label
 		}'
 }
 move_efi_order() { efibootmgr -v 2>/dev/null | sed -n 's/^BootOrder: *//p' | head -n 1 | tr -d ' '; }
+# efibootmgr must answer before anything is written: the lookups are assignments, and under set -e a failing one ends the tool without a word.
+move_efi_need() {
+	efibootmgr -v >/dev/null 2>&1 || conv_die "efibootmgr does not work here (run: efibootmgr -v): the boot entries cannot be changed. Nothing was changed."
+}
 move_efi_part() { # partition device -> "disk number"
 	local dev="$1" disk num
 	disk="$(conv_parent_disk "$dev")"
@@ -357,6 +361,7 @@ move_efi_entries() {
 # the rest in their old order.
 move_efi_finish() {
 	local deb old new order rest="" id want
+	move_efi_need
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian || conv_die "grub-install (with the firmware entry) failed."
 	grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=debian --removable --no-nvram || conv_die "grub-install --removable failed."
 	old="$(move_efi_id "$MOVE_EFI_OLD")"
@@ -377,6 +382,7 @@ move_efi_finish() {
 
 move_efi_bootnext_old() {
 	local old
+	move_efi_need
 	old="$(move_efi_id "$MOVE_EFI_OLD")"
 	[ -n "$old" ] || conv_die "there is no boot entry '$MOVE_EFI_OLD': choose the old disk in the firmware boot menu."
 	efibootmgr -n "$old" >/dev/null || conv_die "BootNext could not be set to the old disk."

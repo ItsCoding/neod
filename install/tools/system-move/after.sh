@@ -150,6 +150,11 @@ Way back: move.sh way-back."
 # BootOrder with the old disk first, the rest as it was (the trial's BootNext is cleared)
 move_efi_old_first() {
 	local old order want="" id
+	# the old disk is already in use again here: a firmware that does not answer must not stop its units from starting
+	if ! efibootmgr -v >/dev/null 2>&1; then
+		conv_warn "efibootmgr does not work here: BootOrder is as it was. Choose the old disk in the firmware boot menu at the next boot."
+		return 0
+	fi
 	old="$(move_efi_id "$MOVE_EFI_OLD")"
 	if [ -z "$old" ]; then
 		conv_warn "there is no boot entry '$MOVE_EFI_OLD': choose the old disk in the firmware boot menu"

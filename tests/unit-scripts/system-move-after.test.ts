@@ -262,6 +262,43 @@ describe("finish", () => {
 	});
 });
 
+describe("a firmware that efibootmgr cannot read", () => {
+	// QEMU proof P7: finish ended without a word after grub-install (set -e on an assignment whose pipeline failed)
+	test("finish and way-back say so, and change nothing", () => {
+		cutOver();
+		m.asNewDisk("plain");
+		m.h.set("efibootmgr-rc", "2");
+		const before = calls().length;
+		for (const [args, typed] of [
+			[["finish"], [FINISH]],
+			[["way-back"], [BACK_NEW]],
+		] as const) {
+			const r = m.run([...args], [...typed]);
+			expect(r.status, args[0]).toBe(1);
+			expect(r.stderr, args[0]).toContain("efibootmgr does not work here");
+		}
+		expect(m.record("state")).toBe("trial");
+		expect(
+			calls()
+				.slice(before)
+				.some((c) => c.startsWith("grub-install")),
+		).toBe(false);
+	});
+
+	test("on the old disk the way back still starts it, and says where to choose the disk", () => {
+		cutOver("plain", "vm-one\n");
+		bootOld();
+		m.h.set("vms", "");
+		m.h.set("efibootmgr-rc", "2");
+		const before = calls().length;
+		const r = m.run(["way-back", "--confirm"], [BACK_OLD]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout + r.stderr).toContain("firmware boot menu");
+		expect(m.record("state")).toBe("way-back");
+		expect(calls().slice(before)).toContain("systemctl start -- neo.service");
+	});
+});
+
 describe("way-back", () => {
 	test("on the new disk: the typed phrase names both disks, then the next boot is the old disk", () => {
 		cutOver();
