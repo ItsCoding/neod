@@ -175,6 +175,18 @@ describe("the machines list with two boxes", () => {
 		).toMatch(/12 of 12 threads assigned · .* RAM assigned/);
 	});
 
+	it("leaves the capacity out while the boxes cannot be read but machines of another box are listed", async () => {
+		mocks.features.mockResolvedValue(["machines"]);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		// the capacity has been read (the card shows it), so the subtitle could have had it
+		expect((await screen.findAllByText(/CPU threads/)).length).toBeGreaterThan(
+			0,
+		);
+		const subtitle = await screen.findByText(/3 machines · \d+ running/);
+		expect(subtitle.textContent).not.toMatch(/threads assigned|RAM assigned/);
+	});
+
 	it("shows nothing about boxes while there is only this one", async () => {
 		mocks.boxesList.mockResolvedValue([LOCAL]);
 		mocks.list.mockResolvedValue([DEBIAN, WIN11]);

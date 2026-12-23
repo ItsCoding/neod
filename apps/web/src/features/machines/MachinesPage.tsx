@@ -108,7 +108,9 @@ export function MachinesPage() {
 		`${machines.length} ${machines.length === 1 ? "machine" : "machines"}`,
 		`${counts.running} running`,
 		// the capacity read is this box's: next to the count of every box it would be untrue, so with two boxes the card says it ("On <box>:")
-		...(capacity.data && !boxes.multi
+		...(capacity.data &&
+		!boxes.multi &&
+		machines.every((m) => m.box === "local")
 			? [
 					`${capacity.data.assignedVcpus} of ${capacity.data.threads} threads assigned`,
 					`${formatMemoryMiB(capacity.data.assignedMemoryMiB)} of ${formatMemoryMiB(capacity.data.memoryMiB)} RAM assigned`,
