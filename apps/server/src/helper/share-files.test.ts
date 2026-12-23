@@ -354,7 +354,8 @@ describe("proc.files", () => {
 		const out = await files();
 		expect(out.truncated).toBe(true);
 		expect(filesOf(out, 7)).toHaveLength(3);
-		expect(holderOf(out, 7)?.more).toBe(0);
+		// the two that did not fit are still counted
+		expect(holderOf(out, 7)?.more).toBe(2);
 	});
 
 	test("a deleted file is flagged and no path of it leaves: NFS renames it to .nfsXXXX, a folder gets (deleted)", async () => {

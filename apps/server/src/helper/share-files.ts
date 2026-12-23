@@ -198,6 +198,8 @@ export interface Walk {
 	late: () => boolean;
 	/** The start time of a process, for a caller that must tell it from a later one with the same number. */
 	readStart?: (pid: number) => Promise<number | null>;
+	/** Asked for each entry found; one it says no to is neither kept nor held against the cap. Default: all count. */
+	wanted?: (found: Held) => boolean;
 	limits: {
 		procMaxExamined: number;
 		procConcurrency: number;
@@ -210,13 +212,17 @@ export interface Walk {
 
 /**
  * Every open file and working folder on a mount of one of the devices, over all processes and mount namespaces. Never
- * throws for a process that ended or cannot be read.
+ * throws for a process that ended or cannot be read. `dropped` counts the entries over the cap, by `"<pid> <device>"`.
  */
-export async function walkShareFiles(
-	walk: Walk,
-): Promise<{ held: Held[]; fdsRead: number; truncated: boolean }> {
+export async function walkShareFiles(walk: Walk): Promise<{
+	held: Held[];
+	dropped: Map<string, number>;
+	fdsRead: number;
+	truncated: boolean;
+}> {
 	const { procRoot, devices, limits } = walk;
 	const held: Held[] = [];
+	const dropped = new Map<string, number>();
 	let fdsRead = 0;
 	let links = 0;
 	let truncated = false;
@@ -227,8 +233,14 @@ export async function walkShareFiles(
 	};
 	const link = (path: string) => readlink(path).catch(() => null);
 	const keep = (found: Held): void => {
-		if (held.length < limits.shareFilesMaxHeld) held.push(found);
-		else truncated = true;
+		if (walk.wanted && !walk.wanted(found)) return;
+		if (held.length < limits.shareFilesMaxHeld) {
+			held.push(found);
+			return;
+		}
+		truncated = true;
+		const key = `${found.pid} ${found.mount.dev}`;
+		dropped.set(key, (dropped.get(key) ?? 0) + 1);
 	};
 
 	const listed = await listPids(procRoot).catch(() => [] as number[]);
@@ -327,7 +339,7 @@ export async function walkShareFiles(
 			scan(pid, mounts, shared),
 		);
 	}
-	return { held, fdsRead, truncated };
+	return { held, dropped, fdsRead, truncated };
 }
 
 const ACCESS = ["read", "write", "readwrite"] as const;
@@ -380,7 +392,7 @@ export function createShareFilesModule(
 		// No share is mounted: nothing to look for, and no process is looked at.
 		const walked =
 			devices.size === 0
-				? { held: [], fdsRead: 0, truncated: false }
+				? { held: [], dropped: new Map(), fdsRead: 0, truncated: false }
 				: await walkShareFiles({
 						procRoot: deps.procRoot,
 						devices,
@@ -438,7 +450,10 @@ export function createShareFilesModule(
 				startTime,
 				device: group.device,
 				files,
-				more: all.length - files.length,
+				more:
+					all.length -
+					files.length +
+					(walked.dropped.get(`${group.pid} ${group.device}`) ?? 0),
 			});
 		}
 		return {

@@ -981,6 +981,15 @@ describe("judge: the edges", () => {
 			window([share("photos", { readBytes: S })], [p], true);
 		expect(certain(seen(still(S)))).toEqual(["a possible"]);
 		expect(certain(seen(worker(S, S)))).toEqual(["a possible"]);
+		// the write direction has the same guard
+		const writer = program(
+			"a",
+			[on("photos", file({ access: "write", movedBytes: S }))],
+			{ writeBytes: S },
+		);
+		expect(
+			certain(window([share("photos", { writeBytes: S })], [writer], true)),
+		).toEqual(["a possible"]);
 	});
 
 	it("a mover whose own bytes are less than a quarter of the share's is possible", () => {

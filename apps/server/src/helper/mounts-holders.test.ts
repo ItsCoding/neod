@@ -50,7 +50,7 @@ const names = () =>
 		),
 	].sort();
 
-test("findHolders opens only cwd, root, fd/* and comm of a process", async () => {
+test("findHolders opens only cwd, root, fd/*, comm and, of a holder, ns/mnt of a process", async () => {
 	const point = "/mnt/neo/nas";
 	const dir = join(proc, "7");
 	mkdirSync(join(dir, "fd"), { recursive: true });
@@ -69,11 +69,13 @@ test("findHolders opens only cwd, root, fd/* and comm of a process", async () =>
 		[
 			"",
 			"1/mountinfo",
+			"1/ns/mnt",
 			"7/comm",
 			"7/cwd",
 			"7/fd",
 			"7/fd/3",
 			"7/fd/4",
+			"7/ns/mnt",
 			"7/root",
 		].sort(),
 	);
@@ -141,6 +143,53 @@ test("another share of the same file system on the NAS has the same device: its 
 	// the parent of the share is not the share
 	bind(34, NAS);
 	expect((await findHolders(proc, POINT)).map((h) => h.pid)).toEqual([31, 33]);
+});
+
+test("containers that use the share at its own path do not push the host's holder off the names", async () => {
+	const host = [rootMount(), mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`)];
+	plantProcess(proc, { pid: 1, mounts: host });
+	// their links read like the host's, but their binds are private: they do not keep the share from being unmounted
+	for (const pid of [30, 31])
+		plantProcess(proc, {
+			pid,
+			ns: "mnt:[4026532001]",
+			mounts: containerMounts(863, POINT, `${NAS}/nas`),
+			fds: { 3: { link: `${POINT}/f`, mnt: 863 } },
+		});
+	plantProcess(proc, {
+		pid: 90000,
+		mounts: host,
+		fds: { 3: `${POINT}/a` },
+	});
+	expect((await findHolders(proc, POINT)).map((h) => h.pid)).toEqual([
+		90000, 30, 31,
+	]);
+});
+
+test("another share's open files do not use up the cap before a holder of this one is found", async () => {
+	const host = [
+		rootMount(),
+		mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`),
+		mountLine(32, "0:41", "/mnt/neo/media", "nfs", `${NAS}/media`),
+	];
+	plantProcess(proc, { pid: 1, mounts: host });
+	plantProcess(proc, {
+		pid: 7,
+		mounts: host,
+		fds: {
+			3: { link: "/mnt/neo/media/a.mkv", mnt: 32 },
+			4: { link: "/mnt/neo/media/b.mkv", mnt: 32 },
+		},
+	});
+	plantProcess(proc, {
+		pid: 30,
+		ns: "mnt:[4026532001]",
+		mounts: containerMounts(863, "/data", `${NAS}/nas`),
+		fds: { 3: { link: "/data/f", mnt: 863 } },
+	});
+	expect(
+		(await findHolders(proc, POINT, { maxHeld: 1 })).map((h) => h.pid),
+	).toEqual([30]);
 });
 
 test("a container that holds the share through a bind is a holder, and nothing outside /proc is touched", async () => {

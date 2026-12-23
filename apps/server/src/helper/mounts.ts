@@ -167,9 +167,10 @@ export interface MountHolder {
 	comm: string;
 }
 
-/** The bounds of the holder scan: fds read per process, and the time for the whole scan. */
+/** The bounds of the holder scan: fds read per process, entries the walk keeps, and the time for the whole scan. */
 export interface HolderLimits {
 	maxFds?: number;
+	maxHeld?: number;
 	deadlineMs?: number;
 }
 
@@ -178,9 +179,10 @@ export interface HolderLimits {
  * them is what keeps it from being unmounted, so they must not fall off the end of a refusal that names five. Then those
  * with a file or cwd on another mount of the share (a container has it at a path of its own; see share-files.ts). Such a
  * mount is told by the share's device AND by its source being the share's or a folder below it: the shares of one file
- * system on the NAS have one device. Both lists are in the order of the process numbers.
+ * system on the NAS have one device. Of the first group those in the host's mount namespace lead (a container can have
+ * the share at the same path, privately bound, which blocks nothing). Each group is in the order of the process numbers.
  *
- * Only `readlink` is used on `cwd`, `root` and `fd/*`, plus reads of `comm` and, for the other mounts, of `ns/mnt`,
+ * Only `readlink` is used on `cwd`, `root`, `fd/*` and `ns/mnt`, plus reads of `comm` and, for the other mounts, of
  * `mountinfo` and `fdinfo`: the kernel's own records, which never touch the NFS server, and nothing else of a process is
  * opened (never `mem`, `environ`, `maps`). Never throws: a pid that vanished or cannot be read (EACCES) is skipped.
  * Bounded: at most `maxFds` fds per process (4096) and `deadlineMs` for all (5 s), after which what was found so far is
@@ -228,27 +230,42 @@ export async function findHolders(
 	const share = nfsMountAt(parseMountinfo(host.text), point);
 	const elsewhere = new Set<number>();
 	if (share !== null && !late()) {
-		const walked = await walkShareFiles({
+		const source = trimSlash(share.source);
+		await walkShareFiles({
 			procRoot,
 			devices: new Set([share.dev]),
 			hostMountinfo: host.text,
 			late,
-			limits: { ...LIMITS, shareFilesMaxFds: maxFds },
+			// Only the process numbers are wanted here, so nothing is kept and the cap on entries never cuts a holder off.
+			wanted: (found) => {
+				const from = trimSlash(found.mount.source);
+				if (
+					!holding.has(found.pid) &&
+					source !== "" &&
+					(from === source || from.startsWith(`${source}/`))
+				)
+					elsewhere.add(found.pid);
+				return false;
+			},
+			limits: {
+				...LIMITS,
+				shareFilesMaxFds: maxFds,
+				shareFilesMaxHeld: limits.maxHeld ?? LIMITS.shareFilesMaxHeld,
+			},
 		});
-		const source = trimSlash(share.source);
-		for (const held of walked.held) {
-			const from = trimSlash(held.mount.source);
-			if (
-				!holding.has(held.pid) &&
-				source !== "" &&
-				(from === source || from.startsWith(`${source}/`))
-			)
-				elsewhere.add(held.pid);
-		}
 	}
+	// A container that has the share at the host's own path has links like the host's, but its bind is private and does not
+	// block the unmount: the holders in the host's mount namespace come first.
+	const hostNs = await link(join(procRoot, "1", "ns", "mnt"));
+	const away = new Set<number>();
+	await mapLimit([...holding], LIMITS.procConcurrency, async (pid) => {
+		const ns = await link(join(procRoot, String(pid), "ns", "mnt"));
+		if (hostNs === null || ns !== hostNs) away.add(pid);
+	});
+	for (const pid of away) holding.delete(pid);
 	const inOrder = (pids: Set<number>) => [...pids].sort((a, b) => a - b);
 	return Promise.all(
-		[...inOrder(holding), ...inOrder(elsewhere)].map(
+		[...inOrder(holding), ...inOrder(away), ...inOrder(elsewhere)].map(
 			async (pid): Promise<MountHolder> => {
 				const comm = await readFile(
 					join(procRoot, String(pid), "comm"),
