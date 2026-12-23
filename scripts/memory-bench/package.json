@@ -1,0 +1,15 @@
+{
+	"name": "neod-memory-bench",
+	"private": true,
+	"type": "module",
+	"license": "AGPL-3.0-or-later",
+	"dependencies": {
+		"@huggingface/tokenizers": "0.3.0",
+		"@lancedb/lancedb": "0.42.1",
+		"apache-arrow": "21.2.0",
+		"better-sqlite3": "13.2.0",
+		"hyparquet": "1.35.3",
+		"onnxruntime-node": "1.31.1",
+		"sqlite-vec": "0.1.9"
+	}
+}
