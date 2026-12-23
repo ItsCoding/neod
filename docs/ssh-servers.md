@@ -76,6 +76,11 @@ While a server has sessions kept in tmux, neod reads their list. A server that d
 again after 30 seconds, then less often, down to once in ten minutes. What a server answers is limited: neod takes only the
 sessions it made itself, at most 200, and leaves out a line it cannot show.
 
+A session that a list does not name is asked for by name. It is shown as ended only when tmux says that it does not have it, or
+that no tmux server runs; a session that was shown as ended and turns up in a later list runs again. While a computer takes more
+than 5 seconds to answer, its sessions are tagged "Slow to respond", and while it gives no certain answer "Not responding ·
+retrying". The same holds for this host, machines and a second box.
+
 ## What neod leaves on a server
 
 - the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in),

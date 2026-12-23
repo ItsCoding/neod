@@ -2,6 +2,7 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { StatusDot } from "@/components/ui/status-dot";
+import { SessionAnswerTag } from "./AnswerTag";
 import { STATUS_LABEL } from "./status";
 import type { TerminalSocket } from "./useTerminalSocket";
 
@@ -64,6 +65,7 @@ export function StatusBar({
 				) : null}
 				{text}
 			</span>
+			<SessionAnswerTag session={session} />
 			<span className="trm-st-i trm-tmux">
 				tmux session <b>“{name}”</b>
 			</span>

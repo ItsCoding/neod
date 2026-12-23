@@ -4,6 +4,7 @@ import type {
 	SidebarItem,
 	SidebarSection,
 } from "@/features/native/sidebar-model";
+import { ANSWER_LABEL } from "./answer-words";
 import { groupSessions, type SessionGroup } from "./groups";
 import { dotKind } from "./TabStrip";
 
@@ -27,6 +28,12 @@ function dotOf(session: TerminalSession, device: DeviceInfo): StatusKind {
 		default:
 			return "neutral";
 	}
+}
+
+/** How a target answers, when not as usual, stands in place of the note about a machine that is not reached. */
+function answerFooter(group: SessionGroup): { footer?: string } {
+	const answering = group.sessions.find((s) => s.answering)?.answering;
+	return answering ? { footer: ANSWER_LABEL[answering.state] } : {};
 }
 
 const attached = (session: TerminalSession): number =>
@@ -101,6 +108,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			...(group.state === "online"
 				? {}
 				: { footer: OFFLINE_NOTE[group.state] }),
+			...answerFooter(group),
 		}),
 	);
 	return [{ id: "head", items: head }, ...groups];

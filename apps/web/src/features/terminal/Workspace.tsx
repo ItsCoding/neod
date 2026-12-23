@@ -26,6 +26,7 @@ import { useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
+import { SessionAnswerTag } from "./AnswerTag";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
@@ -1018,9 +1019,12 @@ export function Workspace({
 					size={size}
 				/>
 			) : // The chat view is read only: there is no key bar to type into it and no terminal size to show.
-			chat ? null : (
+			chat ? (
+				<SessionAnswerTag session={session} />
+			) : (
 				<>
 					<PhoneStatus
+						session={session}
 						socket={socket}
 						size={size}
 						fontSize={settings.fontSize}

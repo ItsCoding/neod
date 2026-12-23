@@ -470,6 +470,78 @@ describe("ended sessions", () => {
 	});
 });
 
+describe("a target that is slow or does not answer", () => {
+	const ON_VM = session({
+		id: "slowsess01",
+		name: "remote work",
+		target: "claude-code",
+	});
+	const VM = {
+		id: "claude-code",
+		label: "claude-code",
+		kind: "vm" as const,
+		state: "available" as const,
+	};
+	const group = () =>
+		within(screen.getByRole("region", { name: "claude-code" }));
+
+	beforeEach(() => mocks.targets.mockResolvedValue([HOST, VM]));
+
+	it.each([
+		[
+			{ state: "slow", seconds: 12 } as const,
+			"Slow to respond",
+			"claude-code is responding very slowly (12 s). It may be under heavy load. Your sessions are kept.",
+		],
+		[
+			{ state: "silent", retrySeconds: 30 } as const,
+			"Not responding · retrying",
+			"claude-code is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
+		],
+	])(
+		"%o: tagged on the group and its rows until it answers again",
+		async (answering, label, detail) => {
+			mocks.list.mockResolvedValue([{ ...ON_VM, answering }]);
+			renderPage();
+			await screen.findByText("remote work");
+			// the header and the row
+			expect(group().getAllByText(label)).toHaveLength(2);
+			expect(group().getByText(detail)).toBeTruthy();
+			expect(group().queryByText("Online")).toBeNull();
+			expect(group().queryByText(/ended/i)).toBeNull();
+
+			pushSessions([ON_VM]);
+			await waitFor(() => expect(screen.queryAllByText(label)).toEqual([]));
+			expect(screen.queryByText(detail)).toBeNull();
+			expect(group().getByText("Online")).toBeTruthy();
+		},
+	);
+
+	it("is called by the group's name on this host too", async () => {
+		mocks.list.mockResolvedValue([
+			{ ...HERE, answering: { state: "silent", retrySeconds: 30 } },
+		]);
+		renderPage();
+		expect(
+			await screen.findByText(
+				/^neo-host \(host\) is not responding right now\./,
+			),
+		).toBeTruthy();
+	});
+
+	it("of an unreachable machine is not also called off", async () => {
+		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "unreachable" }]);
+		mocks.list.mockResolvedValue([
+			{ ...ON_VM, answering: { state: "silent", retrySeconds: 120 } },
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		expect(screen.queryByText("Machine off")).toBeNull();
+		expect(screen.queryByText("Unreachable")).toBeNull();
+		expect(group().getByText(/tries again after 2 minutes\.$/)).toBeTruthy();
+	});
+});
+
 describe("sessions on a machine that cannot be reached", () => {
 	const DOWN = session({
 		id: "downsess01",

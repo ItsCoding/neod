@@ -118,6 +118,32 @@ describe("terminalSidebar", () => {
 		const group = sections.find((s) => s.title === "web01");
 		expect(group?.footer).toBeTruthy();
 	});
+
+	it.each([
+		["available", { state: "slow", seconds: 9 }, "Slow to respond"],
+		[
+			"unreachable",
+			{ state: "silent", retrySeconds: 30 },
+			"Not responding · retrying",
+		],
+	] as const)(
+		"tags a target that does not answer as usual (%s)",
+		(state, answering, label) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, VM(state)],
+					sessions: [
+						session({ id: "aaaaaaaaaa", target: "web01", answering }),
+						session({ id: "bbbbbbbbbb" }),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(label);
+			expect(
+				sections.find((s) => s.title === "This host")?.footer,
+			).toBeUndefined();
+		},
+	);
 });
 
 describe("terminalSidebar with several windows", () => {

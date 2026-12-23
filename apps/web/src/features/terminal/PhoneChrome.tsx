@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { onResume } from "@/features/native/resume";
+import { SessionAnswerTag } from "./AnswerTag";
 import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
 import { connection } from "./StatusBar";
@@ -151,11 +152,14 @@ export function PhoneHeader({
 
 /** Connection, terminal size and text size, under the terminal on the phone. */
 export function PhoneStatus({
+	session,
 	socket,
 	size,
 	fontSize,
 	onFontSize,
 }: {
+	/** For the tag of a target that is slow or does not answer. */
+	session?: TerminalSession | null | undefined;
 	socket: TerminalSocket;
 	size: { cols: number; rows: number };
 	fontSize: number;
@@ -165,6 +169,7 @@ export function PhoneStatus({
 	return (
 		<div className="trm-pstat">
 			<span className={`trm-conn is-${tone}`}>{text}</span>
+			<SessionAnswerTag session={session} />
 			<span className="trm-st-i mono">
 				{size.cols}×{size.rows}
 			</span>

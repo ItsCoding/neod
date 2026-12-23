@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
+import { AnswerBadge } from "./AnswerTag";
+import { answerText } from "./answer-words";
 import { type GroupState, isOffline, type SessionGroup } from "./groups";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
@@ -232,10 +234,14 @@ function Row({
 				</span>
 			</div>
 			<div className="trm-row-state">
+				{session.answering ? <AnswerBadge answer={session.answering} /> : null}
 				{ended ? (
 					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
 				) : offline ? (
-					<Badge kind="warn">Machine off</Badge>
+					// a machine that only does not answer is not said to be off
+					session.answering ? null : (
+						<Badge kind="warn">Machine off</Badge>
+					)
 				) : (
 					<RoleBadges session={session} device={device} />
 				)}
@@ -267,15 +273,21 @@ export function SessionGroups({
 		<div className="trm-groups">
 			{groups.map((group) => {
 				const headId = `trm-group-${group.id}`;
-				const note =
-					group.state === "online" ? null : OFFLINE_NOTE[group.state];
+				const answering = group.sessions.find((s) => s.answering)?.answering;
+				const note = answering
+					? answerText(answering, group.label)
+					: group.state === "online"
+						? null
+						: OFFLINE_NOTE[group.state];
 				return (
 					<section key={group.id} className="trm-grp" aria-labelledby={headId}>
 						<header className="trm-grp-h">
 							<Icon name={GROUP_ICON[group.kind]} />
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
-							{group.state === "online" ? (
+							{answering ? (
+								<AnswerBadge answer={answering} />
+							) : group.state === "online" ? (
 								<Badge kind="success">Online</Badge>
 							) : (
 								<Badge kind={STATE_BADGE[group.state].kind}>

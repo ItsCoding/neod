@@ -1957,6 +1957,55 @@ function setVisibility(state: "visible" | "hidden") {
 	});
 }
 
+describe("a target that is slow or does not answer", () => {
+	const push = (answering?: TerminalSession["answering"]) =>
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, [
+				session({ id: ID, name: "build", ...(answering ? { answering } : {}) }),
+			]);
+		});
+
+	it.each([
+		["the status line", true],
+		["the phone's status line", false],
+	])(
+		"is tagged in %s, with the sentence for a screen reader, until it answers",
+		async (_where, desktop) => {
+			mockViewport(desktop);
+			renderWorkspace();
+			await live();
+			push({ state: "slow", seconds: 7 });
+			const tag = await screen.findByText("Slow to respond");
+			const status = tag.closest("output");
+			expect(status?.textContent).toContain(
+				"This host is responding very slowly (7 s). It may be under heavy load. Your sessions are kept.",
+			);
+
+			push({ state: "silent", retrySeconds: 30 });
+			expect(await screen.findByText("Not responding · retrying")).toBeTruthy();
+			expect(screen.queryByText(/session ended|process exited/i)).toBeNull();
+
+			push();
+			await waitFor(() => expect(status?.textContent).toBe(""));
+		},
+	);
+
+	it("is called by the machine's name", async () => {
+		mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("available")]);
+		mocks.list.mockResolvedValue([
+			session({
+				id: ID,
+				target: "vm-web",
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+		]);
+		renderWorkspace();
+		expect(
+			await screen.findByText(/vm-web is not responding right now/),
+		).toBeTruthy();
+	});
+});
+
 describe("phone layout", () => {
 	it("shows the phone header and key bar, not the tab strip, below 720 px", async () => {
 		mockViewport(false);
