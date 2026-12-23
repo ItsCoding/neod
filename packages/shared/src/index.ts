@@ -48,6 +48,11 @@ export * from "./lan.js";
 export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
+export {
+	isSecretFile,
+	namesSecretFile,
+	removeSecrets,
+} from "./memory-secrets.js";
 export * from "./metrics.js";
 export * from "./neo-self.js";
 export * from "./neo-update.js";
