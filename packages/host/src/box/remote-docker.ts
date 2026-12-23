@@ -13,6 +13,7 @@ import {
 	ImageWire,
 	isDockerImageRef,
 	isLocalImageRef,
+	LeftOutRow,
 	NeoError,
 	NetworkWire,
 	parseWireLine,
@@ -31,6 +32,7 @@ import type {
 	DockerEvent,
 	ShellPty,
 } from "../ports.js";
+import type { DockerLists } from "./boxed-docker.js";
 import type { BoxConnection } from "./connection.js";
 import { dataFrames, FrameDecoder, resizeFrame } from "./frames.js";
 import { LineError, LineReader } from "./lines.js";
@@ -64,6 +66,8 @@ export type RemoteDockerDriver = DockerDriver & {
 	readonly box: BoxId;
 	/** A shell in a container of the box, under a pty that the agent opens there. */
 	shell(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
+	/** How many rows of each list, as it was last read, are not in it (unreadable, or cut by the box). */
+	leftOut(): Partial<Record<keyof DockerLists, number>>;
 };
 
 /** How long a box gets to answer a log stream: a new ssh connection, a new agent and two `docker inspect` on a small box. */
@@ -114,6 +118,26 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		}
 	};
 
+	const missing: Partial<Record<keyof DockerLists, number>> = {};
+	/** `shown`, counting what the list lacks: the rows that cannot be read, and those the box says it cut. */
+	const listed = <T>(
+		what: keyof DockerLists,
+		schema: Parameters<typeof shown<T>>[1],
+		rows: readonly unknown[],
+	): T[] => {
+		let cut = 0;
+		const real = rows.filter((row) => {
+			const last = LeftOutRow.safeParse(row);
+			if (last.success) cut = last.data.leftOut;
+			return !last.success;
+		});
+		const fit = shown(what, schema, real);
+		const count = cut + real.length - fit.length;
+		if (count > 0) missing[what] = count;
+		else delete missing[what];
+		return fit;
+	};
+
 	/** The stack of a container is box 1's to say (never the box's). */
 	const record = (c: ContainerWire): ContainerRecord => ({ ...c, stack: null });
 
@@ -127,7 +151,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			...(filter?.project ? { project: filter.project } : {}),
 			...(filter?.all ? { all: true } : {}),
 		});
-		return shown("containers", ContainerWire, rows).map(record);
+		return listed("containers", ContainerWire, rows).map(record);
 	};
 
 	/** The whole ids of what was asked (12 to 64 hex digits each); null for one the box does not have. */
@@ -358,6 +382,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 	return {
 		box: o.box,
 		shell,
+		leftOut: () => ({ ...missing }),
 
 		info: () => conn.request("docker.info", {}),
 		containers: listContainers,
@@ -384,7 +409,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		},
 		async images() {
 			const rows = await conn.request("docker.images", {});
-			return shown("images", ImageWire, rows);
+			return listed("images", ImageWire, rows);
 		},
 		async pullImage(ref, opts) {
 			if (!isDockerImageRef(ref))
@@ -420,7 +445,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		pruneImages: ({ all }) => conn.request("docker.image.prune", { all }),
 		async volumes() {
 			const rows = await conn.request("docker.volumes", {});
-			return shown("volumes", VolumeWire, rows);
+			return listed("volumes", VolumeWire, rows);
 		},
 		async volumeSizes() {
 			const sizes = await conn.request("docker.volume.sizes", {});
@@ -437,7 +462,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		},
 		async networks() {
 			const rows = await conn.request("docker.networks", {});
-			return shown("networks", NetworkWire, rows);
+			return listed("networks", NetworkWire, rows);
 		},
 		diskUsage: () => conn.request("docker.disk", {}),
 		watch(listener) {

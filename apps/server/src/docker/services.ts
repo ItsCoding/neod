@@ -57,6 +57,11 @@ export interface DockerServicesOptions {
 
 /** The Docker lists of the panel (images, volumes, networks, containers, registries), built once per app. */
 export class DockerServices {
+	private readonly boxes: BoxedDocker | undefined;
+	/** What the lists of the other boxes lack (nothing with one box). */
+	leftOut() {
+		return this.boxes?.leftOut() ?? [];
+	}
 	readonly registries: Registries;
 	readonly updates: ImageUpdates;
 	readonly images: ImageService;
@@ -81,6 +86,7 @@ export class DockerServices {
 			...(o.onError ? { onError: o.onError } : {}),
 		});
 		// one odd row of a Docker list is left out of it, not the list: said in neod's log
+		this.boxes = o.boxes;
 		const shown = shownRows((what, leftOut) =>
 			o.onError?.(
 				new Error(

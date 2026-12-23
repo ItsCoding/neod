@@ -240,6 +240,22 @@ const askedElsewhere = (input: { box?: string | undefined }) => {
 
 /** What a box is called in an answer. */
 type BoxLabel = (box: string | undefined) => string;
+/** The line under a list of another box that lacks rows; nothing with one box. */
+async function missingRows(
+	ctx: ToolCtx,
+	list: "containers" | "images" | "volumes" | "networks",
+): Promise<string> {
+	const left = await ctx.caller.docker.leftOut();
+	return left
+		.filter((l) => l.list === list)
+		.map((l) =>
+			l.count === 1
+				? `\n1 ${list.slice(0, -1)} of ${l.name} could not be read and is not shown.`
+				: `\n${l.count} ${list} of ${l.name} could not be read and are not shown.`,
+		)
+		.join("");
+}
+
 async function boxLabels(ctx: ToolCtx): Promise<BoxLabel> {
 	const names = await boxNames(ctx);
 	return (box) =>
@@ -864,14 +880,16 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						boxes: true,
 					});
 					const label = await boxLabels(ctx);
-					return rows(
-						list
-							.filter((c) => !input.stack || c.stack === input.stack)
-							.map(
-								(c) =>
-									`${c.name} [${c.id.slice(0, 12)}] ${c.state}${c.health ? ` (${c.health})` : ""}${c.exitCode !== null && c.state !== "running" ? ` exit ${c.exitCode}` : ""}, ${c.stack ? `stack ${c.stack}` : "no stack"}, image ${c.image}${c.restartCount > 0 ? `, restarts ${c.restartCount}` : ""}${c.ports.length > 0 ? `, ports ${c.ports.join(" ")}` : ""}${c.memoryBytes !== null ? `, memory ${size(c.memoryBytes)}` : ""}${onBox(c, label)}`,
-							),
-						"There are no containers.",
+					return (
+						rows(
+							list
+								.filter((c) => !input.stack || c.stack === input.stack)
+								.map(
+									(c) =>
+										`${c.name} [${c.id.slice(0, 12)}] ${c.state}${c.health ? ` (${c.health})` : ""}${c.exitCode !== null && c.state !== "running" ? ` exit ${c.exitCode}` : ""}, ${c.stack ? `stack ${c.stack}` : "no stack"}, image ${c.image}${c.restartCount > 0 ? `, restarts ${c.restartCount}` : ""}${c.ports.length > 0 ? `, ports ${c.ports.join(" ")}` : ""}${c.memoryBytes !== null ? `, memory ${size(c.memoryBytes)}` : ""}${onBox(c, label)}`,
+								),
+							"There are no containers.",
+						) + (await missingRows(ctx, "containers"))
 					);
 				}),
 		});
@@ -938,12 +956,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				respond(undefined, async () => {
 					const images = await ctx.caller.docker.images.list({ boxes: true });
 					const label = await boxLabels(ctx);
-					return rows(
-						images.map(
-							(i) =>
-								`${i.repo ? `${i.repo}:${i.tag ?? "<none>"}` : "<untagged>"} [${i.id.replace(/^sha256:/, "").slice(0, 12)}] ${size(i.sizeBytes)}, ${i.containers} containers${i.usedBy.length > 0 ? ` (${i.usedBy.join(", ")})` : ""}${i.update?.available ? ", UPDATE AVAILABLE" : ""}${onBox(i, label)}`,
-						),
-						"There are no images.",
+					return (
+						rows(
+							images.map(
+								(i) =>
+									`${i.repo ? `${i.repo}:${i.tag ?? "<none>"}` : "<untagged>"} [${i.id.replace(/^sha256:/, "").slice(0, 12)}] ${size(i.sizeBytes)}, ${i.containers} containers${i.usedBy.length > 0 ? ` (${i.usedBy.join(", ")})` : ""}${i.update?.available ? ", UPDATE AVAILABLE" : ""}${onBox(i, label)}`,
+							),
+							"There are no images.",
+						) + (await missingRows(ctx, "images"))
 					);
 				}),
 		});
@@ -958,9 +978,11 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				respond(undefined, async () => {
 					const volumes = await ctx.caller.docker.volumes.list({ boxes: true });
 					const label = await boxLabels(ctx);
-					return rows(
-						volumes.map((v) => `${describeVolume(v)}${onBox(v, label)}`),
-						"There are no volumes.",
+					return (
+						rows(
+							volumes.map((v) => `${describeVolume(v)}${onBox(v, label)}`),
+							"There are no volumes.",
+						) + (await missingRows(ctx, "volumes"))
 					);
 				}),
 		});
@@ -977,12 +999,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						boxes: true,
 					});
 					const label = await boxLabels(ctx);
-					return rows(
-						networks.map(
-							(n) =>
-								`${n.name} ${n.driver}${n.subnet ? ` ${n.subnet}` : ""}${n.internal ? " internal" : ""}${n.stack ? `, stack ${n.stack}` : ""}, ${n.containers} containers${n.system ? ", system" : ""}${n.neoManaged ? ", managed by neod" : ""}${onBox(n, label)}`,
-						),
-						"There are no networks.",
+					return (
+						rows(
+							networks.map(
+								(n) =>
+									`${n.name} ${n.driver}${n.subnet ? ` ${n.subnet}` : ""}${n.internal ? " internal" : ""}${n.stack ? `, stack ${n.stack}` : ""}, ${n.containers} containers${n.system ? ", system" : ""}${n.neoManaged ? ", managed by neod" : ""}${onBox(n, label)}`,
+							),
+							"There are no networks.",
+						) + (await missingRows(ctx, "networks"))
 					);
 				}),
 		});

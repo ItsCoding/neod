@@ -148,9 +148,7 @@ export const NetworkWire = z.strictObject({
 	driver: Shown(64),
 	internal: z.boolean(),
 	subnets: z
-		.array(
-			z.strictObject({ subnet: Shown(64), gateway: Shown(64).nullable() }),
-		)
+		.array(z.strictObject({ subnet: Shown(64), gateway: Shown(64).nullable() }))
 		.max(10),
 	labels: Labels,
 	containers: z
@@ -260,6 +258,14 @@ export const DockerAuthWire = z.strictObject({
 		),
 	username: NoBreaks(200),
 	password: NoBreaks(4096),
+});
+
+/**
+ * The last row of a list the agent had to cut (too many entries, or too long for one line): how many it left out. Box 1 counts
+ * them with the rows it cannot read itself, and says so where the list is shown.
+ */
+export const LeftOutRow = z.strictObject({
+	leftOut: z.number().int().min(1).max(1_000_000_000),
 });
 
 const Id = z.strictObject({ id: FullContainerId });

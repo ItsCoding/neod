@@ -1764,6 +1764,29 @@ describe("the Docker tools with a second box", () => {
 		);
 	});
 
+	test("a list says how many rows of the box it cannot show", async () => {
+		const list = await far.containers({ all: true });
+		const odd = (id: string) => ({
+			...(list[0] as (typeof list)[number]),
+			id: id.repeat(64),
+			restartCount: 1.5,
+		});
+		far.containers = async () => [...list, odd("e"), odd("f")];
+		const b = await startTestBox({ docker: far });
+		h.host.dockers.attach(BOX, b.remoteDocker, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		try {
+			expect(await call("containers_list", {})).toContain(
+				"2 containers of box-2 could not be read and are not shown.",
+			);
+			expect(await call("images_list", {})).not.toContain("could not be read");
+		} finally {
+			await b.stop();
+		}
+	}, 20_000);
+
 	test("container_logs says above the lines that a log broke off", async () => {
 		far.logs = (ids, _opts, onLine) => {
 			const done = (async () => {

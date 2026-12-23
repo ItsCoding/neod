@@ -50,7 +50,17 @@ export interface DockerBoxLink {
 
 export type BoxDockerDriver = DockerDriver & {
 	shell?(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
+	/** How many rows of each of its lists are not in them (a driver of another box counts them). */
+	leftOut?(): Partial<Record<keyof DockerLists, number>>;
 };
+
+/** Rows of one list of one box that are not shown. */
+export interface LeftOut {
+	box: BoxId;
+	name: string;
+	list: keyof DockerLists;
+	count: number;
+}
 
 export interface DockerListsOf {
 	/** With `all`, stopped containers too. An offline box has only those (nothing of it runs as far as anyone knows). */
@@ -71,6 +81,8 @@ export interface BoxedDocker extends DockerListsOf {
 	on(box: BoxId): DockerDriver;
 	/** The lists of the other boxes only. */
 	readonly remote: DockerListsOf;
+	/** What the lists of the other boxes lack, as they were last read (empty with one box). */
+	leftOut(): LeftOut[];
 	/** Events of every box, each with its box; `resync` when a box comes or goes. */
 	watch(listener: (e: DockerEvent & { box: BoxId }) => void): () => void;
 	/** The container of another box with this id (12 to 64 hex digits), or null. */
@@ -346,6 +358,15 @@ export function createBoxedDocker(o: {
 	const self: BoxedDocker = {
 		on: (box) => (box === "local" ? o.local() : entryOf(box).driver),
 		remote,
+		leftOut: () =>
+			[...attached].flatMap(([box, entry]) =>
+				Object.entries(entry.driver.leftOut?.() ?? {}).map(([list, count]) => ({
+					box,
+					name: entry.link.name,
+					list: list as keyof DockerLists,
+					count,
+				})),
+			),
 		containers: (filter) =>
 			merged(o.local().containers(filter), remote.containers(filter)),
 		images: () => merged(o.local().images(), remote.images()),

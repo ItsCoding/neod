@@ -88,18 +88,27 @@ function labelsOf(
 const bytesOf = (value: unknown): number =>
 	Buffer.byteLength(JSON.stringify(value));
 
-/** At most `LIST` entries that fit a line: first the entries are made slim, then the last ones are left out. */
-function fit<T>(items: T[], slim: (item: T) => T): T[] {
-	const listed = items.slice(0, L.LIST);
-	if (bytesOf(listed) <= BUDGET) return listed;
+/**
+ * At most `LIST` entries that fit a line: first the entries are made slim, then the last ones are left out, and a last row says
+ * how many (`LeftOutRow`; it takes one of the `LIST` places).
+ */
+function fit<T>(items: T[], slim: (item: T) => T): (T | { leftOut: number })[] {
+	const whole = items.length <= L.LIST;
+	if (whole && bytesOf(items) <= BUDGET) return items;
+	const listed = items.slice(0, whole ? L.LIST : L.LIST - 1);
+	if (!whole && bytesOf(listed) <= BUDGET - 64)
+		return [...listed, { leftOut: items.length - listed.length }];
 	const small = listed.map(slim);
 	let total = 2;
 	let fits = 0;
 	for (; fits < small.length; fits++) {
 		total += bytesOf(small[fits]) + 1;
-		if (total > BUDGET) break;
+		if (total > BUDGET - 64) break;
 	}
-	return small.slice(0, fits);
+	const kept = small.slice(0, fits);
+	return items.length === fits
+		? kept
+		: [...kept, { leftOut: items.length - fits }];
 }
 
 function containerWire(c: ContainerRecord): ContainerWire {
