@@ -66,11 +66,18 @@ the session list, not on Test, and not for another server behind the same jump h
 server. The mark goes when you enter the password again or ask neod to try the saved one once more. neod answers no other
 question, and it sends each server only its own password.
 
+neod signs in with a saved password one connection at a time: the next one waits for what the first comes to, and is not
+started when that one was refused. So a password that was changed on the server is sent once, however many tabs and calls
+wanted it. A connection that is signed in holds nobody back.
+
 Once the login was taken, nothing that comes later marks it: a command that hangs, a session that drops, or a server behind a
 jump host that is switched off. So a jump host that stands still during its own login is marked, and one that let neod in is not.
 Closing a tab during the sign-in does not mark it: neod lets that ssh run on until the login is there, for up to 10
-seconds. A server that takes longer is marked, as neod cannot know what it would have said. One case is not caught: when neod itself stops while it is checking a login, the mark may not be written down, and the next start
-sends that password once more.
+seconds. A server that takes longer is marked, as neod cannot know what it would have said.
+
+A stop of neod during a sign-in can go either way. The mark may not be written down, and the next start then sends that password
+once more. Or a good password is marked, as the ssh that was signing in was ended with neod: enter it again or ask neod to
+try the saved one once more.
 
 Five wrong passwords from one address within ten minutes are refused for a while.
 
