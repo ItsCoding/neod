@@ -1,7 +1,7 @@
-import type { RiskCode } from "@neo/shared";
-import { splitRiskKey } from "@neo/shared";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { RiskCode } from "@neo/shared";
+import { splitRiskKey } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	inlineInput,
