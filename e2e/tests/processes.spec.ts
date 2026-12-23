@@ -1,0 +1,159 @@
+import type { Locator, Page } from "@playwright/test";
+import { expect, test } from "../fixtures/mock-server.ts";
+import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { firstRunSetup } from "../fixtures/session.ts";
+
+// The Processes part of Activity on the mock host's scripted scene: it repeats every 90 s and starts with 30 s in which
+// immich reads a photo from the NAS. What is only there then is waited for, for longer than one round.
+
+const FEATURES = "home,terminal,settings,docker,desktop,activity";
+test.use({ serverEnv: { NEO_FEATURES: FEATURES } });
+
+const ROUND = { timeout: 100_000 };
+const RATES = { timeout: 25_000 };
+
+/** A rate as the list writes it, as a number; "–" is nothing. */
+const bytes = (text: string): number => {
+	const [value = "", unit = ""] = text.split(" ");
+	const factor = unit.startsWith("MB") ? 1e6 : unit.startsWith("kB") ? 1e3 : 1;
+	return value === "–" ? 0 : Number(value) * factor;
+};
+
+const open = async (page: Page): Promise<Locator> => {
+	// The mock host starts with the immich stack stopped, while its scene has immich's processes: start it, so that they
+	// are containers Docker can name.
+	const started = await page.evaluate(async () => {
+		const me = await (await fetch("/trpc/auth.me")).json();
+		const answer = await fetch("/trpc/stacks.action", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-neo-csrf": me.result.data.csrfToken,
+			},
+			body: JSON.stringify({
+				name: "immich",
+				action: "start",
+				opId: crypto.randomUUID(),
+			}),
+		});
+		return answer.status;
+	});
+	expect(started).toBe(200);
+	await gotoApp(page, "/activity/processes");
+	return appFrame(page, "activity").getByRole("region", { name: "Processes" });
+};
+
+test("the list is searched, ordered, filtered and grouped, and says what immich has open", async ({
+	page,
+	server,
+}, info) => {
+	test.skip(info.project.name !== "desktop", "the table is the desktop's");
+	test.setTimeout(240_000);
+	await firstRunSetup(page, server);
+	const part = await open(page);
+	const table = part.getByRole("table", { name: "Processes" });
+	const row = (name: string) =>
+		table.getByRole("row").filter({
+			has: page.locator("b", { hasText: new RegExp(`^[▸▾]?${name}$`) }),
+		});
+	await expect(row("tailscaled")).toBeVisible(RATES);
+	await expect(part.getByText("Live, every 3 s")).toBeVisible();
+
+	const search = part.getByRole("searchbox", { name: "Search processes" });
+	await search.fill("tailscale");
+	await expect(table.locator("tbody tr")).toHaveCount(1);
+	await search.fill("plex");
+	await expect(part.getByText("No process matches")).toBeVisible();
+	await part.getByRole("button", { name: "Clear search" }).click();
+	await expect(row("tailscaled")).toBeVisible();
+
+	// ordered by Write once the second look gave rates
+	await expect(row("qemu-system-x86")).toContainText("430 kB/s", RATES);
+	await part.getByRole("combobox", { name: "Order by" }).selectOption("write");
+	await expect(
+		table.getByRole("columnheader", { name: /^Write/ }),
+	).toHaveAttribute("aria-sort", "descending");
+	await expect(async () => {
+		const written = (
+			await table.locator("tbody tr td:nth-child(6)").allTextContents()
+		).map(bytes);
+		expect(written[0]).toBeGreaterThan(0);
+		expect(written).toEqual([...written].sort((a, b) => b - a));
+	}).toPass(RATES);
+
+	await part.getByRole("button", { name: "Using the NAS" }).click();
+	await expect(row("jellyfin")).toContainText("media · 1 folder", ROUND);
+	await expect(row("tailscaled")).toHaveCount(0);
+	await part.getByRole("button", { name: "All", exact: true }).click();
+
+	await part
+		.getByRole("switch", { name: "Group by app" })
+		.check({ force: true });
+	await expect(row("immich")).toContainText("processes");
+	await row("immich").getByRole("button", { expanded: false }).click();
+	await expect(part.getByText("Live, order held")).toBeVisible();
+	await expect(row("immich-server")).toContainText("photos", ROUND);
+
+	await row("immich-server").click();
+	const panel = page.getByRole("dialog", { name: /^immich-server \(process / });
+	await expect(panel).toContainText("App: immich › immich-server");
+	await expect(panel).toContainText("photos › /2024/IMG_0412.HEIC", ROUND);
+	await expect(panel.getByText("In use").first()).toBeVisible(ROUND);
+	await expect(panel).toContainText(
+		"File names are shown only here and in the history of the last 7 days.",
+	);
+	await panel.getByRole("button", { name: "Close" }).click();
+	await expect(panel).toHaveCount(0);
+});
+
+test("on the phone the list is cards, and the details say why a database has no network numbers", async ({
+	page,
+	server,
+}, info) => {
+	test.skip(info.project.name !== "phone", "the cards are the phone's");
+	test.setTimeout(240_000);
+	await firstRunSetup(page, server);
+	const part = await open(page);
+	const card = (name: string) =>
+		part.locator(".prc-card").filter({
+			has: page.locator("b", { hasText: new RegExp(`^[▸▾]?${name}$`) }),
+		});
+	await expect(card("tailscaled")).toBeVisible(RATES);
+	await expect(part.getByRole("table")).toHaveCount(0);
+
+	const search = part.getByRole("searchbox", { name: "Search processes" });
+	await search.fill("tailscale");
+	await expect(part.locator(".prc-card")).toHaveCount(1);
+	await search.fill("");
+
+	await expect(card("qemu-system-x86")).toContainText("Write 430 kB/s", RATES);
+	await part.getByRole("combobox", { name: "Order by" }).selectOption("write");
+	await expect(async () => {
+		const written = (await part.locator(".prc-rw").allTextContents()).map(
+			(text) => bytes(text.split("Write ")[1] ?? ""),
+		);
+		expect(written[0]).toBeGreaterThan(0);
+		expect(written).toEqual([...written].sort((a, b) => b - a));
+	}).toPass(RATES);
+
+	await part.getByRole("button", { name: "Using the NAS" }).click();
+	await expect(card("immich-server")).toContainText("photos", ROUND);
+	await expect(card("tailscaled")).toHaveCount(0);
+	await part.getByRole("button", { name: "All", exact: true }).click();
+
+	await part
+		.getByRole("switch", { name: "Group by app" })
+		.check({ force: true });
+	await card("immich").first().click();
+	await expect(card("immich-server")).toBeVisible();
+	await part
+		.getByRole("switch", { name: "Group by app" })
+		.uncheck({ force: true });
+
+	await card("postgres").first().click();
+	await expect(
+		page.getByRole("dialog", { name: /^postgres \(process / }),
+	).toContainText(
+		"This process shares its network with 2 others in immich › database. Turn on Group by app to see it.",
+	);
+});
