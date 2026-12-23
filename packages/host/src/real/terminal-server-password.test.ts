@@ -1577,6 +1577,21 @@ describe("waiting for another sign-in", () => {
 		30_000,
 	);
 
+	test("an expired password on a slow line is sent once: who waited hears of it and does not start", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			// slower than any pause neod could guess at: only the end of the login check says it
+			dest: { expired: "no-shell", lag: 1_500 },
+		});
+		const said = await Promise.all(
+			Array.from({ length: 4 }, () => message(driver.list(TARGET))),
+		);
+		expect(fake.sends()).toHaveLength(1);
+		expect(refusals(reports)).toHaveLength(1);
+		expect(new Set(said).size).toBe(1);
+		expect(said[0]).toContain("asks to change the password");
+	}, 30_000);
+
 	test("a jump host and the server behind it each have their own: the jump's login lets the others go on", async () => {
 		const other: ServerEndpoint = jumped({
 			address: "192.168.1.51",

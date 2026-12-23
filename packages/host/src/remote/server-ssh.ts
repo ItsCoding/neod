@@ -410,8 +410,10 @@ const signingHops = (hops: { dest?: Asked; jump?: Asked }) =>
 	});
 
 /**
- * Watches the sign-in of one ssh: the mark of a hop proves its password, so that whoever waits for it goes on, and a hop that
- * takes longer than the limit ends that ssh. What came of a password that was handed over is judged where the ssh ends.
+ * Watches the sign-in of one ssh: a hop that takes longer than the limit ends that ssh, and the jump host's mark proves its
+ * password, so that whoever waits for it goes on while the server behind it still signs in. What came of a password that was
+ * handed over is judged where the ssh ends. The server's own mark proves nothing to who waits: an expired password gets one too,
+ * and only the answer to the command says so.
  */
 function watchSignIn(
 	dir: string,
@@ -445,8 +447,10 @@ function watchSignIn(
 				const outcome = asked();
 				signing = signing.filter(({ hop, gate }) => {
 					if (existsSync(markOf(dir, hop))) {
-						gates.proven(gate);
-						if (hop === "jump") since.dest ??= now;
+						if (hop === "jump") {
+							gates.proven(gate);
+							since.dest ??= now;
+						}
 						return false;
 					}
 					// its clock starts again when it is given the password

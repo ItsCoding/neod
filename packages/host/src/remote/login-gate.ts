@@ -1,9 +1,10 @@
 import type { LoginRefusal } from "./server-ssh.js";
 
-// The one queue for a saved password (design D5b), one for each password. A password is proven once ssh left the mark of a
-// login with it. While it is not (neod has just started, the password is new or changed, an ssh of the server ended with 255)
-// one sign-in goes alone and everybody else waits for it; at the mark they all go on side by side, and while it stays proven
-// nothing waits. Refused, nothing is started with that password again. In memory only: the lasting mark is the resolver's.
+// The one queue for a saved password (design D5b), one for each password. A password is proven once a login with it has
+// worked: the end of the login check says so, and for a jump host already its mark. While it is not (neod has just started, the
+// password is new or changed, an ssh of the server ended with 255) one sign-in goes alone and everybody else waits for it; then
+// they all go on side by side, and while it stays proven nothing waits. Refused, nothing is started with that password again. In
+// memory only: the lasting mark is the resolver's.
 
 /** What one login check came to. */
 export interface LoginOutcome {
@@ -57,7 +58,7 @@ export interface LoginGates {
 		check: () => Promise<LoginOutcome>,
 		waiter?: LoginWaiter,
 	): Promise<void>;
-	/** ssh left the mark of a login with this password: the gate opens, and whoever waits for it goes on. */
+	/** A login with this password worked: the gate opens, and whoever waits for it goes on. */
 	proven(gate: string): void;
 	refused(gate: string): LoginRefusal | undefined;
 	/** Marks a password as refused; true when it was not already. */

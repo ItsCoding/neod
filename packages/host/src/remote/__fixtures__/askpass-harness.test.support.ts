@@ -46,6 +46,10 @@ export interface FakeServer {
 	stall?: boolean | "sftp";
 	/** How long it checks the password before it says yes or no, in ms. */
 	slow?: number;
+	/** How long the connection takes before the first question (connect, key exchange), in ms. */
+	handshake?: number;
+	/** After the login: how long the answer to the command takes, in ms (a slow line). */
+	lag?: number;
 	/** After the login the call is at work and never ends ("check": the login check too). */
 	busy?: boolean | "check";
 	/** The login is taken and ssh's `LocalCommand` leaves nothing. */
