@@ -1,4 +1,10 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 import { BoxAnswerLost } from "@neo/host";
 import { BoxJobStatus, NeoError, STACK_OPS } from "@neo/shared";
@@ -389,6 +395,52 @@ describe("a cancel", () => {
 		expect(done.job?.state).toBe("cancelled");
 		expect(t.stacks.ups).toEqual([]);
 		await deploysAgain();
+	});
+
+	test("of a deploy whose start a power cut left half made ends it, and the app is free", async () => {
+		await start();
+		// the box claimed the job and lost power before its params were written
+		onSend(async () => {
+			const [sent] = t.h.jobs.remoteRows();
+			const dir = join(t.stacks.deps.jobsRoot, sent?.id ?? "none");
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "params.json"), "");
+			return { started: true };
+		});
+		const started = await deploy();
+		await waitFor(
+			() => message(started.jobId) === "Starting",
+			"followed on the box",
+		);
+		await t.h.jobs.cancel(started.jobId);
+		const done = await settled(started);
+		expect(done.revision?.result).toBe("cancelled");
+		expect(done.job?.state).toBe("cancelled");
+		await deploysAgain();
+	});
+
+	test("that the box does not know how to take ends from the box's status", async () => {
+		await start();
+		const dockers = t.h.host.dockers;
+		const real = dockers.stacksOf.bind(dockers);
+		dockers.stacksOf = (id) => ({
+			...real(id),
+			cancel: async () => {
+				throw new NeoError("NOT_FOUND", "There is no such job");
+			},
+		});
+		const hold = t.stacks.holdAt("pull");
+		const started = await deploy();
+		await hold.reached;
+		await waitFor(
+			() => t.h.jobs.row(started.jobId)?.remote === "pending",
+			"handed over",
+		);
+		await t.h.jobs.cancel(started.jobId);
+		hold.release();
+		const done = await settled(started);
+		expect(done.revision?.result).toBe("succeeded");
+		dockers.stacksOf = real;
 	});
 
 	test("asked while this server still plans stops it there", async () => {

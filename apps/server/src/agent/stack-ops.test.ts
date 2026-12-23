@@ -491,6 +491,59 @@ describe("following and stopping it", () => {
 		});
 	});
 
+	/** A job folder as a power cut during its start leaves it: claimed, without a status, params missing or torn. */
+	const halfStarted = (id: string, params: string | null): string => {
+		const dir = join(stacks.deps.jobsRoot, id);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "input.json"), JSON.stringify(inputOf(id)));
+		if (params !== null) writeFileSync(join(dir, "params.json"), params);
+		return dir;
+	};
+	const later = (ms: number) => {
+		stacks.deps.clock = () => Date.now() + ms;
+	};
+
+	test.each([
+		["missing", null],
+		["empty", ""],
+		["torn", '{"kind":"stack.apply","sta'],
+	])(
+		"a start that was cut with its params %s is interrupted, takes a cancel and is cleaned",
+		async (_how, params) => {
+			const dir = halfStarted("job000000001", params);
+			later(2 * 60_000);
+			await expect(client().status("job000000001")).resolves.toMatchObject({
+				state: "interrupted",
+			});
+			expect(existsSync(join(dir, "input.json"))).toBe(false);
+			await client().cancel("job000000001");
+			await expect(client().status("job000000001")).resolves.toMatchObject({
+				state: "cancelled",
+			});
+			await expect(run(inputOf("job000000002"))).resolves.toMatchObject({
+				state: "succeeded",
+			});
+			await client().forget("job000000001");
+			expect(existsSync(dir)).toBe(false);
+		},
+	);
+
+	test("a cancel completes while such a start still looks as if it were under way", async () => {
+		const dir = halfStarted("job000000001", null);
+		await client().cancel("job000000001");
+		await expect(client().status("job000000001")).resolves.toMatchObject({
+			state: "cancelled",
+		});
+		expect(existsSync(join(dir, "input.json"))).toBe(false);
+	});
+
+	test("a half started folder nobody asked about goes after 14 days", async () => {
+		const dir = halfStarted("job000000001", "");
+		later(15 * 24 * 3_600_000);
+		await client().list();
+		expect(existsSync(dir)).toBe(false);
+	});
+
 	test("a job nobody forgot goes after 14 days", async () => {
 		await run(inputOf("job000000001"));
 		await expect(client().list()).resolves.toHaveLength(1);

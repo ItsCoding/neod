@@ -30,6 +30,7 @@ import {
 	StackApplyParams,
 } from "../jobs/kinds/stack-apply.js";
 import { redact } from "../jobs/redact.js";
+import { writeFileAtomic } from "../stacks/compose-file.js";
 import type { StackRoots } from "../stacks/layout.js";
 import type { AgentHandlers } from "./session.js";
 import type { StackLocks } from "./stack-locks.js";
@@ -94,16 +95,25 @@ export function createStackHandlers(
 	const now = (): number => the().clock?.() ?? Date.now();
 	const dirOf = (id: string): string => join(the().jobsRoot, JobId.parse(id));
 
-	const paramsOf = (id: string) => {
+	/**
+	 * What a job folder holds: an apply of a stack (its params), a job of another kind, or no params that can be read (a
+	 * start that was cut before they were written).
+	 */
+	const heldBy = (id: string) => {
 		try {
 			const text = readText(join(dirOf(id), PARAMS));
 			const raw = text === null ? null : JSON.parse(text);
-			if (raw?.kind !== KIND) return null;
-			const parsed = StackApplyParams.safeParse(raw);
-			return parsed.success ? parsed.data : null;
+			if (typeof raw?.kind === "string" && raw.kind !== KIND) return "other";
+			const parsed =
+				raw?.kind === KIND ? StackApplyParams.safeParse(raw) : null;
+			return parsed?.success ? parsed.data : "unreadable";
 		} catch {
-			return null;
+			return "unreadable";
 		}
+	};
+	const paramsOf = (id: string) => {
+		const held = heldBy(id);
+		return typeof held === "string" ? null : held;
 	};
 
 	const dropInput = (id: string): void =>
@@ -163,8 +173,7 @@ export function createStackHandlers(
 		};
 	}
 
-	/** The apply jobs this box holds. */
-	const jobIds = (): string[] => {
+	const jobFolders = (): string[] => {
 		const root = the().jobsRoot;
 		let names: string[] = [];
 		try {
@@ -172,10 +181,12 @@ export function createStackHandlers(
 		} catch {
 			return [];
 		}
-		return names.filter(
-			(name) => JobId.safeParse(name).success && paramsOf(name) !== null,
-		);
+		return names.filter((name) => JobId.safeParse(name).success);
 	};
+
+	/** The apply jobs this box holds. */
+	const jobIds = (): string[] =>
+		jobFolders().filter((id) => paramsOf(id) !== null);
 
 	const ageOf = (id: string): number => {
 		try {
@@ -185,9 +196,14 @@ export function createStackHandlers(
 		}
 	};
 
+	/** Old apply jobs, and what a cut start left behind; jobs of other kinds are not this handler's. */
 	async function sweep(): Promise<void> {
-		for (const id of jobIds())
-			if (ageOf(id) > KEEP_MS && !(await the().units.active(id)))
+		for (const id of jobFolders())
+			if (
+				heldBy(id) !== "other" &&
+				ageOf(id) > KEEP_MS &&
+				!(await the().units.active(id))
+			)
 				rmSync(dirOf(id), { recursive: true, force: true });
 	}
 
@@ -207,10 +223,10 @@ export function createStackHandlers(
 		id: string,
 		params: { stackId: string; name: string; action: "deploy" },
 	): void =>
-		writeFileSync(
+		writeFileAtomic(
 			join(dirOf(id), PARAMS),
 			JSON.stringify({ kind: KIND, ...params }),
-			{ mode: 0o600 },
+			{ mode: 0o600, durable: true },
 		);
 
 	async function start(
@@ -259,11 +275,12 @@ export function createStackHandlers(
 				);
 			if (!claim(id)) return again();
 			try {
+				// first and durable: a folder with them is a job that can be followed, stopped and cleaned
+				writeParams(id, { stackId, name, action });
 				writeFileSync(join(dirOf(id), INPUT_FILE), body, {
 					flag: "wx",
 					mode: 0o600,
 				});
-				writeParams(id, { stackId, name, action });
 				await the().units.start({
 					id,
 					argv: [...the().entry, KIND, id],
@@ -394,10 +411,18 @@ export function createStackHandlers(
 			}
 			const active = await the().units.active(id);
 			if (!active && readStatus(the().jobsRoot, id)) return null;
+			const held = heldBy(id);
 			// only a job of this kind is stopped by this: the unit name alone would reach any job of this box
-			if (!paramsOf(id))
+			if (held === "other" || (held === "unreadable" && active))
 				throw new NeoError("NOT_FOUND", "There is no such job");
-			await the().units.cancel(id);
+			if (held === "unreadable")
+				// a start that was cut before its params: nothing of it runs, and this word keeps it that way
+				writeStatus(the().jobsRoot, id, {
+					state: "failed",
+					message: CANCELLED,
+					result: null,
+				});
+			else await the().units.cancel(id);
 			dropInput(id);
 			return null;
 		},
@@ -417,7 +442,7 @@ export function createStackHandlers(
 		},
 
 		"job.forget": async ({ id }) => {
-			if (!paramsOf(id)) return null;
+			if (heldBy(id) === "other") return null;
 			if ((await statusOf(id)).state === "running")
 				throw new NeoError("CONFLICT", "The job still runs");
 			rmSync(dirOf(id), { recursive: true, force: true });

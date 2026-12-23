@@ -150,13 +150,19 @@ export class RemoteJobs {
 	private async look(row: Row, box: StackBox): Promise<boolean> {
 		const stacks = this.o.boxes.docker.stacksOf(box.id);
 		const cancel = row.remote === "cancel";
-		if (cancel) await stacks.cancel(row.id);
+		// a box that has nothing it can stop under this id is still asked how the job stands
+		const stop = () =>
+			stacks.cancel(row.id).catch((error) => {
+				if (!(error instanceof NeoError && error.code === "NOT_FOUND"))
+					throw error;
+			});
+		if (cancel) await stop();
 		let status = await stacks.status(row.id);
 		if (status.state === "unknown") {
 			// this server's job may still be sending it
 			if (await this.o.jobs.working(row.id)) return false;
 			// The box never heard of it. A cancel leaves its word there, so a start that is still under way cannot run later.
-			await stacks.cancel(row.id);
+			await stop();
 			status = await stacks.status(row.id);
 			if (status.state === "unknown") return false;
 			if (status.state === "cancelled" && !cancel)
