@@ -60,6 +60,36 @@ export function KeyLine({ line }: { line: string }) {
 	);
 }
 
+/** What the server holds afterwards (design D9, threat T13): said before anything is put there. */
+function Leaves({ name, password }: { name: string; password: boolean }) {
+	const tmux = <code>~/.config/neo/tmux.conf</code>;
+	const pasted = (
+		<>
+			pasted files in <code>~/.neo/uploads</code>; those older than a day go at
+			the next paste.
+		</>
+	);
+	const title = `What neod leaves on ${name}`;
+	return (
+		<div className="srv-leaves" role="note" aria-label={title}>
+			<b>{title}</b>
+			<span>
+				{password ? (
+					<>
+						nothing about the login: the password stays in neod · {tmux} and its
+						own tmux socket (when tmux is installed) · {pasted}
+					</>
+				) : (
+					<>
+						the key line in <code>~/.ssh/authorized_keys</code> · {tmux} and its
+						own tmux socket · {pasted} Remove can take the key line out again.
+					</>
+				)}
+			</span>
+		</div>
+	);
+}
+
 /** Step 3 of Add a server: a key neod makes, one of the owner's keys, or a saved password. */
 export function ServerSignInStep({
 	name,
@@ -177,7 +207,11 @@ export function ServerSignInStep({
 						account from anywhere.
 					</p>
 					{choice === "vault" ? (
-						<Field label="Key" htmlFor="srv-add-key">
+						<Field
+							label="Key"
+							htmlFor="srv-add-key"
+							help="neod keeps this key sealed. It can log in wherever this key can."
+						>
 							<Select
 								id="srv-add-key"
 								value={vaultKey}
@@ -226,6 +260,7 @@ export function ServerSignInStep({
 					)}
 				</>
 			)}
+			<Leaves name={name} password={choice === "password"} />
 		</div>
 	);
 }

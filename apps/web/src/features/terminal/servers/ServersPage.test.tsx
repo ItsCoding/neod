@@ -551,6 +551,37 @@ describe("Add a server", () => {
 		expect(carriers(PLANTED)).toEqual([]);
 	});
 
+	// design D9: what neod leaves on somebody else's computer is said before anything is put there
+	it("says what neod leaves on the server, for a key and for a saved password", async () => {
+		renderPage("/terminal/servers?add=true");
+		await toSignIn();
+		const box = () =>
+			screen.getByRole("note", { name: "What neod leaves on web-02" })
+				.textContent;
+		expect(box()).toBe(
+			"What neod leaves on web-02the key line in ~/.ssh/authorized_keys · ~/.config/neo/tmux.conf and its own tmux socket · pasted files in ~/.neo/uploads; those older than a day go at the next paste. Remove can take the key line out again.",
+		);
+		await userEvent.click(
+			screen.getByRole("radio", { name: /A saved password/ }),
+		);
+		expect(box()).toBe(
+			"What neod leaves on web-02nothing about the login: the password stays in neod · ~/.config/neo/tmux.conf and its own tmux socket (when tmux is installed) · pasted files in ~/.neo/uploads; those older than a day go at the next paste.",
+		);
+	});
+
+	it("says what a key of the owner's can do once neod holds it", async () => {
+		renderPage("/terminal/servers?add=true");
+		await toSignIn();
+		await userEvent.click(
+			screen.getByRole("radio", { name: /One of your keys/ }),
+		);
+		expect(
+			screen.getByText(
+				"neod keeps this key sealed. It can log in wherever this key can.",
+			),
+		).toBeTruthy();
+	});
+
 	it("shows the line to add by hand once the server is saved", async () => {
 		const saved = server({ signIn: keySignIn({ installedAt: null }) });
 		mocks.add.mockResolvedValue(saved);
