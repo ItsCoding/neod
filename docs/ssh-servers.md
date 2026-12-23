@@ -23,6 +23,10 @@ Each server gets an ed25519 key of its own, or uses one of yours from Security &
 or neod adds it after signing in once with the account's password, which it does not keep. An `authorized_keys` that is a link to
 another file is not changed.
 
+When the key of Security & keys that a server uses is deleted there, choose another one for the server; it then has to be put on
+the server again. A key that neod put on a server stays there, and neod keeps it, when you later switch the server to a saved
+password; removing the server can take it off.
+
 ## Signing in with a saved password
 
 neod can keep the account's password instead. A key is the better choice where the server takes one:
@@ -33,6 +37,8 @@ neod can keep the account's password instead. A key is the better choice where t
 
 A saved password is stored sealed with neod's vault key. It is given to ssh only when ssh asks for it, over a private channel: it
 is never in a command line, an environment variable, a file, a log, the audit or an answer to the browser, and no call returns it.
+If a server prints the password back, neod leaves it out of its own messages and lists. What a server writes into a terminal is
+shown as it is.
 
 **One try.** When a server refuses the password, asks for a one-time code, asks you to change the password, asks something else or
 ends the connection after it got the password and before you are in (a wrong password and a broken network look the same then),
@@ -75,6 +81,12 @@ server; when that does not work, neod says which line to remove.
 Saved servers follow the "Terminals and consoles" row of the network access rules, and the terminal's transport rule. Adding or
 removing a server, trusting a changed host key, putting the key on it and everything about its password ask for your password and
 code again.
+
+This computer, or a box, can be saved as a server too. It is then a saved server like any other: the "Terminals and consoles" row
+governs it, not the "Host terminal" row.
+
+Taking `terminal.servers` out of `NEO_FEATURES` again hides the servers from the list of targets. Sessions that exist can still be
+opened, and their servers are still asked; close them, or remove the server, to stop that.
 
 ## Backups
 
