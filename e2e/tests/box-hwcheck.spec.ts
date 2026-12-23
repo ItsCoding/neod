@@ -4,8 +4,8 @@ import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { confirmWithPassword, firstRunSetup } from "../fixtures/session.ts";
 
 // The hardware check, the box chip and filter in the machines list, and the Where step of a new machine, on the mock host. With
-// `NEO_MOCK_BOX=1` the host holds a second box ("box-2"); `NEO_MOCK_HWCHECK_MS` makes a check on this box short. The mock box
-// cannot hold a check (its mock helper is made per call), so a check on it ends as "did not finish": that is the refusal path.
+// `NEO_MOCK_BOX=1` the host holds a second box ("box-2", with machines of its own); `NEO_MOCK_HWCHECK_MS` makes a check short, on either
+// box. `NEO_MOCK_HWCHECK=no-start` is a check that takes the order and never comes up: it ends as "did not finish".
 // Both projects (desktop and phone) run every test.
 const FEATURES = "home,machines,terminal,settings,desktop";
 const SECOND = "box-00000b02";
@@ -68,24 +68,6 @@ test.describe("Check hardware with a second box", () => {
 		await expect(settings.getByRole("table")).toBeVisible();
 	});
 
-	test("a check on the other box that cannot start ends as 'did not finish'", async ({
-		page,
-		server,
-	}) => {
-		test.setTimeout(180_000);
-		await firstRunSetup(page, server);
-		const settings = appFrame(page, "settings");
-		await gotoApp(page, `/settings/boxes/check/${SECOND}`);
-		await expect(
-			settings.getByRole("heading", { name: "What to check" }),
-		).toBeVisible();
-		await startCheck(page, settings);
-		await expect(settings.getByRole("region", { name: "Result" })).toBeVisible({
-			timeout: 90_000,
-		});
-		await expect(settings.getByText(/did not finish/i).first()).toBeVisible();
-	});
-
 	test("the machines list names the box of each machine and filters by box; a new machine asks where", async ({
 		page,
 		server,
@@ -138,15 +120,19 @@ test.describe("Check hardware with a second box", () => {
 			"aria-pressed",
 			"true",
 		);
-		// the list is filtered, not only the chip pressed: on the mock host every machine is on box-2, so this box has none
-		await expect(
-			machines.getByRole("link", { name: "haos" }).first(),
-		).toBeVisible();
+		// the list is filtered, not only the chip pressed: each box shows its own machines and none of the other's
+		// (the table, or the cards of the phone: the sidebar goes on listing every machine)
+		const list = machines.locator(".mch-tbl, .mch-mcard");
+		const onThisBox = list.filter({ hasText: "haos" });
+		const onBoxTwo = list.filter({ hasText: "media-server" });
+		await expect(onBoxTwo.first()).toBeVisible();
+		await expect(onThisBox).toHaveCount(0);
 		await filter
 			.getByRole("button", { name: /^(?!All boxes)(?!.*box-2)/ })
 			.first()
 			.click();
-		await expect(machines.getByText("No machines match")).toBeVisible();
+		await expect(onThisBox.first()).toBeVisible();
+		await expect(onBoxTwo).toHaveCount(0);
 
 		await gotoApp(page, "/machines/new");
 		for (let step = 0; step < 4; step += 1) {
@@ -156,6 +142,37 @@ test.describe("Check hardware with a second box", () => {
 		await expect(where).toBeVisible();
 		await expect(where.getByRole("radio")).toHaveCount(2);
 		await expect(where.getByText(/Fits\.|Too small\./).first()).toBeVisible();
+	});
+});
+
+test.describe("Check hardware on a box where it cannot start", () => {
+	test.use({
+		serverEnv: {
+			NEO_FEATURES: FEATURES,
+			NEO_MOCK_BOX: "1",
+			NEO_MOCK_HWCHECK: "no-start",
+		},
+	});
+
+	test("a check on the other box that cannot start ends as 'did not finish'", async ({
+		page,
+		server,
+	}) => {
+		test.setTimeout(180_000);
+		await firstRunSetup(page, server);
+		const settings = appFrame(page, "settings");
+		await gotoApp(page, `/settings/boxes/check/${SECOND}`);
+		await expect(
+			settings.getByRole("heading", { name: "What to check" }),
+		).toBeVisible();
+		await startCheck(page, settings);
+		await expect(settings.getByRole("region", { name: "Result" })).toBeVisible({
+			timeout: 90_000,
+		});
+		await expect(settings.getByText(/did not finish/i).first()).toBeVisible();
+		await expect(
+			settings.getByText(/The check did not start on box-2/).first(),
+		).toBeVisible();
 	});
 });
 
