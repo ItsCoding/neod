@@ -1,4 +1,4 @@
-import type { TerminalTarget } from "@neo/shared";
+import type { Machine, TerminalTarget } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { NavLink } from "@/components/shell/nav";
 import { mayOpen } from "@/features/access/model";
@@ -33,7 +33,6 @@ export function SetUpAccessList({
 		queryFn: fetchMachines,
 		enabled: on,
 	});
-	const boxes = useMachineBoxes();
 	if (!on || !targets) return null;
 	const enrolled = new Set(
 		targets.filter((t) => t.kind === "vm").map((t) => t.id),
@@ -41,12 +40,17 @@ export function SetUpAccessList({
 	const rest = (machines.data ?? []).filter(
 		(m) => !enrolled.has(m.name) && m.name.toLowerCase().includes(query),
 	);
-	if (rest.length === 0) return null;
+	return rest.length > 0 ? <Rows machines={rest} /> : null;
+}
+
+/** The boxes are read only when there is a row to name one on. */
+function Rows({ machines }: { machines: readonly Machine[] }) {
+	const boxes = useMachineBoxes();
 	return (
 		<fieldset className="trm-tg-grp">
 			<legend className="trm-tg-h">No terminal access yet</legend>
 			<ul className="trm-tg-setup">
-				{rest.map((m) => (
+				{machines.map((m) => (
 					<li key={m.name}>
 						<span className="grow">{m.name}</span>
 						<MachineBoxChip machine={m} boxes={boxes} />
