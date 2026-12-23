@@ -2,6 +2,7 @@
 -- themselves are sealed files under /var/lib/neo/memory/, and the key of a project is in the secret store as
 -- `memory/project/<id>`. Deleting a project row takes its answers, grants and sessions with it.
 -- `memory_project.repository_key`: `repositoryKey` of the remote (@neo/shared), so two computers' clones become one project.
+-- Not unique: a project with stored sessions is never merged into another, so two can hold one repository.
 CREATE TABLE IF NOT EXISTS `memory_project` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
@@ -10,7 +11,7 @@ CREATE TABLE IF NOT EXISTS `memory_project` (
 	`created_at` integer NOT NULL
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS `memory_project_repository_key_unique` ON `memory_project` (`repository_key`);
+CREATE INDEX IF NOT EXISTS `memory_project_repository_key_idx` ON `memory_project` (`repository_key`);
 --> statement-breakpoint
 -- A computer with access; `token_id` is its `api_token` of kind `memory-device`. Removing access sets `revoked_at`.
 -- `waiting`: how many rows it last said still wait there.
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS `memory_grant` (
 	PRIMARY KEY(`device_id`, `project_id`)
 );
 --> statement-breakpoint
--- One session of Claude Code (`external_id` is its own id). `rows`: rows stored, which is also the highest number given.
+-- One session of Claude Code (`external_id` is its own id) as one computer sent it: a session taken up on a second computer
+-- has a row per computer. `rows`: rows stored, which is also the highest number given.
 -- `bytes`: the length of the session's file that counts. `indexed_rows`: how far the search index has read.
 CREATE TABLE IF NOT EXISTS `memory_session` (
 	`id` text PRIMARY KEY NOT NULL,
@@ -69,6 +71,6 @@ CREATE TABLE IF NOT EXISTS `memory_session` (
 	`indexed_rows` integer DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS `memory_session_project_external_unique` ON `memory_session` (`project_id`, `external_id`);
+CREATE UNIQUE INDEX IF NOT EXISTS `memory_session_project_external_device_unique` ON `memory_session` (`project_id`, `external_id`, `device_id`);
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `memory_session_device_idx` ON `memory_session` (`device_id`);

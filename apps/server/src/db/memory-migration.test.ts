@@ -137,17 +137,16 @@ describe("migration 0100_memory", () => {
 		});
 	});
 
-	test("a repository is one project, projects without one are many", () => {
+	test("two projects may hold one repository: content is never merged", () => {
 		const db = fresh();
 		project(db, "a");
 		project(db, "b");
 		project(db, "c", "git.example.com/user/neod");
-		expect(() => project(db, "d", "git.example.com/user/neod")).toThrow(
-			/UNIQUE/,
-		);
+		project(db, "d", "git.example.com/user/neod");
+		expect(count(db, "memory_project")).toBe(4);
 	});
 
-	test("one answer per computer and folder, one session per project and id, one computer per token", () => {
+	test("one answer per computer and folder, one session per project, id and computer, one computer per token", () => {
 		const db = fresh();
 		project(db, "p");
 		project(db, "q");
@@ -159,7 +158,9 @@ describe("migration 0100_memory", () => {
 		// Two folders of one computer may be the same repository.
 		answer(db, "p", "d", "l2");
 		session(db, "s1", "p", "d", "x");
-		expect(() => session(db, "s2", "p", "e", "x")).toThrow(/UNIQUE/);
+		expect(() => session(db, "s2", "p", "d", "x")).toThrow(/UNIQUE/);
+		// the same session taken up on a second computer is that computer's own part
+		session(db, "s2", "p", "e", "x");
 		session(db, "s3", "q", "d", "x");
 		expect(() => device(db, "f", "t-d")).toThrow(/UNIQUE/);
 	});

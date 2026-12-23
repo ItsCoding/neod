@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { memorySession } from "../db/schema.js";
+import { memoryDevice, memorySession } from "../db/schema.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
 import {
 	createRawStore,
@@ -106,6 +106,38 @@ describe("storing rows", () => {
 			known: 1,
 		});
 		expect(await uuids(s, a)).toEqual(["u1", "u2", "u3"]);
+	});
+
+	test("rows are found again in every part of one session in the project, and only there", async () => {
+		const s = store();
+		const first = h.session("p1", "claude-1");
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id: "dev2",
+				name: "other",
+				platform: "linux",
+				tokenId: "tok2",
+				createdAt: h.now.value,
+			})
+			.run();
+		const second = h.session("p1", "claude-1", "dev2");
+		const unrelated = h.session("p1", "claude-2");
+		await s.append(first, [row("u1"), row("u2")]);
+		expect(await s.append(second, [row("u1"), row("u2"), row("u3")])).toEqual({
+			stored: 1,
+			known: 2,
+		});
+		expect(await store().append(first, [row("u3"), row("u4")])).toEqual({
+			stored: 1,
+			known: 1,
+		});
+		expect(await uuids(s, first)).toEqual(["u1", "u2", "u4"]);
+		expect(await uuids(s, second)).toEqual(["u3"]);
+		expect(await s.append(unrelated, [row("u1")])).toEqual({
+			stored: 1,
+			known: 0,
+		});
 	});
 
 	test("two appends at once store every row once", async () => {

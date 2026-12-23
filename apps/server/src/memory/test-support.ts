@@ -42,7 +42,8 @@ export async function makeStorage() {
 	runMigrations(db);
 	const now = { value: NOW };
 	const clock = () => now.value;
-	const secrets = new SecretStore(db, randomBytes(32), clock);
+	const key = randomBytes(32);
+	const secrets = new SecretStore(db, key, clock);
 	const nasRoot = join(dir, "nas");
 	const nas = fakeNas(nasRoot);
 	const disk = join(dir, "memory");
@@ -61,6 +62,8 @@ export async function makeStorage() {
 		now,
 		clock,
 		secrets,
+		/** The data key, for a second secret store over a restored database. */
+		key,
 		nas,
 		nasRoot,
 		places,
@@ -83,6 +86,7 @@ export async function makeStorage() {
 		session(
 			projectId: string = randomUUID(),
 			externalId: string = randomUUID(),
+			deviceId = "dev1",
 		) {
 			db.insert(memoryProject)
 				.values({ id: projectId, name: "demo", createdAt: now.value })
@@ -103,7 +107,7 @@ export async function makeStorage() {
 				.values({
 					id,
 					projectId,
-					deviceId: "dev1",
+					deviceId,
 					externalId,
 					startedAt: now.value,
 					lastAt: now.value,

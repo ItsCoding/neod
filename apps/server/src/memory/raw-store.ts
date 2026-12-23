@@ -351,6 +351,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 	}
 
 	async function uuidsOf(
+		place: RawPlace,
 		session: RawSession,
 		key: Buffer,
 		file: string,
@@ -366,7 +367,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 							await openAll(
 								key,
 								session,
-								await readUpTo(file, bytes),
+								await places.io(place, () => readUpTo(file, bytes)),
 								1,
 								Number.MAX_SAFE_INTEGER,
 							)
@@ -401,18 +402,38 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		const have = rowOf(session.id);
 		if (!have || have.projectId !== session.projectId) throw new MemoryLater(5);
 		if (!allowed()) throw new MemoryStopped();
-		const root = await places.root(places.state().at);
+		const place = places.state().at;
+		const root = await places.root(place);
+		// The other computers' parts of this session in the project: a row is in one of them only.
+		const parts = db
+			.select()
+			.from(memorySession)
+			.where(
+				and(
+					eq(memorySession.projectId, session.projectId),
+					eq(memorySession.externalId, have.externalId),
+				),
+			)
+			.all();
 		// never a new key over stored rows: they would stay sealed with the lost one
-		const key =
-			have.rows > 0
-				? keys.get(session.projectId)
-				: keys.ensure(session.projectId);
+		const key = parts.some((part) => part.rows > 0)
+			? keys.get(session.projectId)
+			: keys.ensure(session.projectId);
 		if (!key) throw new MemoryLater(3600);
 		const file = fileOf(root, session);
-		const known = await uuidsOf(session, key, file, have.bytes);
+		const known = await uuidsOf(place, session, key, file, have.bytes);
+		const elsewhere: Set<string>[] = [];
+		for (const part of parts) {
+			if (part.id === session.id || part.rows === 0) continue;
+			const other = { id: part.id, projectId: session.projectId };
+			elsewhere.push(
+				await uuidsOf(place, other, key, fileOf(root, other), part.bytes),
+			);
+		}
 		const batch = new Set<string>();
 		const fresh = rows.filter((row) => {
 			if (known.has(row.uuid) || batch.has(row.uuid)) return false;
+			if (elsewhere.some((uuids) => uuids.has(row.uuid))) return false;
 			batch.add(row.uuid);
 			return true;
 		});
@@ -422,10 +443,12 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		let position = have.bytes;
 		let number = have.rows;
 		const writing = [...fresh];
-		if ((await sizeOf(file)) < position) {
+		if ((await places.io(place, () => sizeOf(file))) < position) {
 			// The file lost its end (a restore with older files). The lost rows keep their numbers as placeholders, so no
 			// address ever means another row.
-			const frames = framesOf(await readUpTo(file, position));
+			const frames = framesOf(
+				await places.io(place, () => readUpTo(file, position)),
+			);
 			position = frames.reduce((sum, frame) => sum + frame.length, 0);
 			number = frames.length;
 			for (let lost = have.rows; lost > frames.length; lost--)
@@ -436,25 +459,28 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 					text: "[not recovered]",
 				});
 		}
-		const parts: Buffer[] = [];
+		const sealed: Buffer[] = [];
 		let since = 0;
 		for (const row of writing) {
 			const frame = seal(key, session, ++number, row);
-			parts.push(frame);
+			sealed.push(frame);
 			since += frame.length;
 			if (since > BREATH) {
 				since = 0;
 				await breathe();
 			}
 		}
-		const data = Buffer.concat(parts);
-		await writeAt(file, data, position);
+		const data = Buffer.concat(sealed);
+		if (await places.low(place, root)) throw new MemoryLater(600);
+		await places.io(place, () => writeAt(file, data, position));
 
 		const times = fresh.map((row) => row.at);
 		const first = Math.min(...times);
 		const last = Math.max(...times);
 		const cut = () =>
-			(position === 0 ? rm(file) : truncate(file, position)).catch(() => {});
+			places
+				.io(place, () => (position === 0 ? rm(file) : truncate(file, position)))
+				.catch(() => {});
 		// One step: nothing runs between the question whether it is still allowed and the count that makes the rows count.
 		let outcome: "stored" | "stopped" | "gone";
 		try {
@@ -497,26 +523,41 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 
 	// ----------------------------------------------------------------------------------------------------------------- moving
 
+	/** A place and its folder. */
+	interface At {
+		place: RawPlace;
+		root: string;
+	}
+	const at = async (place: RawPlace, create = false): Promise<At> => ({
+		place,
+		root: await places.root(place, { create }),
+	});
+
 	async function copy(
 		session: RawSession,
 		bytes: number,
-		source: string,
-		target: string,
+		source: At,
+		target: At,
 	) {
 		if (bytes === 0) return;
-		const data = await readUpTo(fileOf(source, session), bytes);
-		const path = fileOf(target, session);
-		if ((await readUpTo(path, data.length + 1)).equals(data)) return;
+		const data = await places.io(source.place, () =>
+			readUpTo(fileOf(source.root, session), bytes),
+		);
+		const path = fileOf(target.root, session);
+		const there = () =>
+			places.io(target.place, () => readUpTo(path, data.length + 1));
+		if ((await there()).equals(data)) return;
 		const part = `${path}.part`;
 		try {
-			await writeAt(part, data, 0);
-			await rename(part, path);
+			await places.io(target.place, () => writeAt(part, data, 0));
+			await places.io(target.place, () => rename(part, path));
 		} catch (error) {
-			await rm(part, { force: true }).catch(() => {});
+			await places
+				.io(target.place, () => rm(part, { force: true }))
+				.catch(() => {});
 			throw error;
 		}
-		if (!(await readUpTo(path, data.length + 1)).equals(data))
-			throw new MemoryLater(300);
+		if (!(await there()).equals(data)) throw new MemoryLater(300);
 	}
 
 	const allSessions = () =>
@@ -534,23 +575,25 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		const { leftover } = places.state();
 		if (!leftover) return;
 		const old = await places.root(leftover);
+		const io = <T>(task: () => Promise<T>) => places.io(leftover, task);
 		if (old !== (await places.root(places.state().at))) {
 			const folders =
-				(await readdir(old, { withFileTypes: true }).catch(ignoreMissing)) ??
-				[];
+				(await io(() =>
+					readdir(old, { withFileTypes: true }).catch(ignoreMissing),
+				)) ?? [];
 			for (const folder of folders) {
 				if (!folder.isDirectory() || !MemoryId.safeParse(folder.name).success)
 					continue;
 				const dir = join(old, folder.name);
-				for (const file of await readdir(dir))
-					if (/\.mem(\.part)?$/.test(file)) await rm(join(dir, file));
-				await rmdir(dir).catch(() => {});
+				for (const file of await io(() => readdir(dir)))
+					if (/\.mem(\.part)?$/.test(file)) await io(() => rm(join(dir, file)));
+				await io(() => rmdir(dir)).catch(() => {});
 			}
 			if (leftover.location === "nas")
-				await rm(join(old, RAW_MARKER), { force: true });
+				await io(() => rm(join(old, RAW_MARKER), { force: true }));
 		}
-		const { at, moving: next } = places.state();
-		places.save({ at, moving: next });
+		const now = places.state();
+		places.save({ at: now.at, moving: now.moving });
 	}
 
 	const cleanQuietly = () =>
@@ -576,9 +619,9 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			before.moving?.location === target
 				? before.moving
 				: places.target(target);
-		const source = await places.root(before.at);
+		const source = await at(before.at);
 		places.save({ at: before.at, moving: to });
-		const dest = await places.root(to, { create: true });
+		const dest = await at(to, true);
 		const sessions = allSessions();
 		const totalBytes = sessions.reduce((sum, s) => sum + s.bytes, 0);
 		progress = { to: target, doneBytes: 0, totalBytes };
@@ -631,21 +674,20 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			missed = true;
 		};
 		/** Each place's folder, once; null: it could not be reached. */
-		const found = new Map<string, string | null>();
+		const found = new Map<string, At | null>();
 		/**
 		 * The folders that may hold files now. Asked for while the project is held: a move that began meanwhile has either
 		 * copied already (and its target is among them) or finds the files gone.
 		 */
 		const roots = async () => {
-			const { at, moving: next, leftover } = places.state();
-			const list: string[] = [];
-			for (const place of [at, next, leftover]) {
+			const state = places.state();
+			const list: At[] = [];
+			for (const place of [state.at, state.moving, state.leftover]) {
 				if (!place) continue;
 				const id = JSON.stringify(place);
-				if (!found.has(id))
-					found.set(id, await places.root(place).catch(() => null));
-				const root = found.get(id);
-				if (root) list.push(root);
+				if (!found.has(id)) found.set(id, await at(place).catch(() => null));
+				const reached = found.get(id);
+				if (reached) list.push(reached);
 				else miss();
 			}
 			return list;
@@ -654,11 +696,15 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			await locked(session.projectId, () =>
 				gate.shared(async () => {
 					cache.delete(session.id);
-					for (const root of await roots()) {
+					for (const { place, root } of await roots()) {
 						const file = fileOf(root, session);
-						await rm(file, { force: true }).catch(miss);
-						await rm(`${file}.part`, { force: true }).catch(miss);
-						await rmdir(join(root, session.projectId)).catch(() => {});
+						for (const path of [file, `${file}.part`])
+							await places
+								.io(place, () => rm(path, { force: true }))
+								.catch(miss);
+						await places
+							.io(place, () => rmdir(join(root, session.projectId)))
+							.catch(() => {});
 					}
 				}),
 			);
@@ -667,11 +713,12 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 				gate.shared(async () => {
 					for (const [id, entry] of cache)
 						if (entry.projectId === projectId) cache.delete(id);
-					for (const root of await roots())
-						await rm(join(root, projectId), {
-							recursive: true,
-							force: true,
-						}).catch(miss);
+					for (const { place, root } of await roots())
+						await places
+							.io(place, () =>
+								rm(join(root, projectId), { recursive: true, force: true }),
+							)
+							.catch(miss);
 					keys.remove(projectId);
 				}),
 			);
@@ -697,8 +744,11 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 					if (!have || from < 1 || from > have.rows) return [];
 					const key = keys.get(session.projectId);
 					if (!key) throw new MemoryLater(3600);
-					const root = await places.root(places.state().at);
-					const content = await readUpTo(fileOf(root, session), have.bytes);
+					const place = places.state().at;
+					const file = fileOf(await places.root(place), session);
+					const content = await places.io(place, () =>
+						readUpTo(file, have.bytes),
+					);
 					return openAll(key, session, content, from, count);
 				}),
 			);

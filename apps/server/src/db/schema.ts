@@ -2510,7 +2510,7 @@ export const memoryProject = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 	},
 	(table) => [
-		uniqueIndex("memory_project_repository_key_unique").on(table.repositoryKey),
+		index("memory_project_repository_key_idx").on(table.repositoryKey),
 	],
 );
 
@@ -2604,9 +2604,10 @@ export const memorySession = sqliteTable(
 		indexedRows: integer("indexed_rows").notNull().default(0),
 	},
 	(table) => [
-		uniqueIndex("memory_session_project_external_unique").on(
+		uniqueIndex("memory_session_project_external_device_unique").on(
 			table.projectId,
 			table.externalId,
+			table.deviceId,
 		),
 		index("memory_session_device_idx").on(table.deviceId),
 	],
