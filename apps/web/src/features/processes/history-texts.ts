@@ -1,0 +1,295 @@
+import type {
+	HISTORY_STEPS,
+	HistoryShare,
+	HistoryUser,
+	ProcessHistoryTop,
+} from "@neo/shared";
+import { formatShortDate, formatTime } from "@/lib/format";
+import { appLabel, count, QUIET_BYTES, sizeText } from "./texts";
+import { zoneParts } from "./zone";
+
+/**
+ * The words and the times of the History part (design 5.4). Three things are never said the same way: a program that was
+ * likely, bytes nobody is named for although everything was looked at ("Not named"), and bytes nobody is named for because
+ * neod could not look ("Not known"). Time that was not recorded is said, so that it does not read as quiet. All times are
+ * in the host's time zone.
+ */
+
+export type HistoryRange = "1h" | "24h" | "7d";
+type Step = (typeof HISTORY_STEPS)[number];
+
+export const RANGE_OPTIONS: { value: HistoryRange; label: string }[] = [
+	{ value: "1h", label: "Last hour" },
+	{ value: "24h", label: "Last 24 hours" },
+	{ value: "7d", label: "Last 7 days" },
+];
+
+const MINUTE_MS = 60_000;
+
+/** Bar widths in minutes; a narrow layout takes wide bars, so that one can be tapped. */
+const RANGES: Record<
+	HistoryRange,
+	{ minutes: number; step: Step; narrow: Step }
+> = {
+	"1h": { minutes: 60, step: 1, narrow: 2 },
+	"24h": { minutes: 1440, step: 5, narrow: 30 },
+	"7d": { minutes: 10_080, step: 20, narrow: 180 },
+};
+
+/** neod writes a minute when the next one has begun, at its first look then. */
+const WRITTEN_AFTER_MS = 15_000;
+
+export interface Span {
+	from: number;
+	to: number;
+}
+
+export interface HistoryWindow extends Span {
+	step: Step;
+}
+
+/**
+ * The range that ends with the last minute neod has written. Its bars start at round times of the host, so the span is
+ * short of the range by less than a bar: the server takes no more than the 7 days it keeps.
+ */
+export function historyWindow(
+	range: HistoryRange,
+	narrow: boolean,
+	now: number,
+	timeZone?: string,
+): HistoryWindow {
+	const { minutes, ...steps } = RANGES[range];
+	const step = narrow ? steps.narrow : steps.step;
+	const to = Math.floor((now - WRITTEN_AFTER_MS) / MINUTE_MS) * MINUTE_MS;
+	const earliest = to - minutes * MINUTE_MS;
+	// ponytail: across a change of the host's clock (summer time) the bars before it are an hour off round; the labels
+	// follow the real times.
+	const offset = zoneParts(earliest, timeZone).offsetMs;
+	const stepMs = step * MINUTE_MS;
+	const from = Math.ceil((earliest + offset) / stepMs) * stepMs - offset;
+	return { from, to, step };
+}
+
+const weekdays = new Map<string | undefined, Intl.DateTimeFormat>();
+function weekday(at: number, timeZone?: string): string {
+	let format = weekdays.get(timeZone);
+	if (!format) {
+		format = new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone });
+		weekdays.set(timeZone, format);
+	}
+	return format.format(at);
+}
+
+/** "Wed 23 Dec". */
+export const dayText = (at: number, timeZone?: string): string =>
+	`${weekday(at, timeZone)} ${formatShortDate(at, timeZone)}`;
+
+/** The two ends of a span: the time, and the day too when the ends are not on the same one. */
+export function spanText(span: Span, timeZone?: string): [string, string] {
+	const days =
+		formatShortDate(span.from, timeZone) !== formatShortDate(span.to, timeZone);
+	const end = (at: number) =>
+		days
+			? `${dayText(at, timeZone)} ${formatTime(at, timeZone)}`
+			: formatTime(at, timeZone);
+	return [end(span.from), end(span.to)];
+}
+
+const plural = (n: number, word: string) =>
+	`${count(n)} ${word}${n === 1 ? "" : "s"}`;
+
+const total = (
+	shares: readonly HistoryShare[],
+	of: (s: HistoryShare) => number,
+) => shares.reduce((n, s) => n + of(s), 0);
+
+/** The sentence for the span, the first that fits. `when` stands under it, where the sentence has no times. */
+export function headline(
+	top: ProcessHistoryTop,
+	span: Span,
+	timeZone?: string,
+): { line: string; when: string | null } {
+	const [x, y] = spanText(span, timeZone);
+	if (top.recordedMinutes === 0)
+		return {
+			line: "Nothing was recorded in this time.",
+			when: `${x} to ${y}`,
+		};
+	const from = `From ${x} to ${y}`;
+	const said = (rest: string) => ({ line: `${from} ${rest}`, when: null });
+	// without share counters an empty sum says nothing
+	if (top.shareSeconds === 0)
+		return said(
+			"neod could not read the share counters, so it is not known whether this server used the NAS.",
+		);
+	const read = total(top.shares, (s) => s.readBytes);
+	const written = total(top.shares, (s) => s.writeBytes);
+	const requests = total(top.shares, (s) => s.requests);
+	if (read + written >= QUIET_BYTES)
+		return said(
+			`this server read ${sizeText(read)} from and wrote ${sizeText(written)} to the NAS.`,
+		);
+	if (requests === 0) return said("this server did not use the NAS.");
+	if (requests <= total(top.shares, (s) => s.neodChecks))
+		return said("only neod's own share check touched the NAS.");
+	return said(
+		"this server moved no data on the NAS, but listed folders or checked files there.",
+	);
+}
+
+/** What was not seen of the span. */
+export function coverageNotes(top: ProcessHistoryTop, span: Span): string[] {
+	if (top.recordedMinutes === 0) return [];
+	const notes: string[] = [];
+	const minutes = Math.round((span.to - span.from) / MINUTE_MS);
+	const missing = minutes - top.recordedMinutes;
+	if (missing > 0)
+		notes.push(
+			`${count(missing)} of these ${count(minutes)} minutes ${missing === 1 ? "was" : "were"} not recorded; what is said here is about the rest.`,
+		);
+	// under a minute is the slack of the looks, not something to say
+	const short = (seconds: number) => top.recordedSeconds - seconds >= 60;
+	if (top.shareSeconds > 0 && short(top.shareSeconds))
+		notes.push(
+			"The share counters could be read in only part of the recorded time.",
+		);
+	if (top.processSeconds > 0 && short(top.processSeconds))
+		notes.push(
+			"neod could see the programs in only part of the recorded time.",
+		);
+	if (top.partialMinutes > 0)
+		notes.push(
+			`In ${plural(top.partialMinutes, "minute")} neod could not look at every process, so names and files can be missing.`,
+		);
+	return notes;
+}
+
+/** What an empty list of users means, when it does not mean that nothing ran. */
+export const noUsers = (top: ProcessHistoryTop): string | null =>
+	top.users.length === 0 && top.processSeconds === 0 && top.recordedSeconds > 0
+		? "neod could not see the programs in this time."
+		: null;
+
+export interface Reason {
+	share: string;
+	/** `unnamed`: looked and nobody fits. `unknown`: could not look. */
+	kind: "likely" | "unnamed" | "unknown" | "open";
+	/** A program named at the start of the line; else empty. */
+	program: string;
+	text: string;
+	/** Programs that had files open, named between `text` and `after`. */
+	programs: string[];
+	after: string;
+}
+
+/** From this many requests beyond neod's checks a share without data gets a line: a folder scan. */
+const SCAN_REQUESTS = 1000;
+
+const reason = (
+	share: string,
+	kind: Reason["kind"],
+	text: string,
+	over: Partial<Reason> = {},
+): Reason => ({
+	share,
+	kind,
+	program: "",
+	text,
+	programs: [],
+	after: "",
+	...over,
+});
+
+function dataReasons(s: HistoryShare): Reason[] {
+	const found: Reason[] = [];
+	if (s.likely) {
+		const { program, app, minutesOpen } = s.likely;
+		const of = app.kind === "unknown" ? "" : ` (${appLabel(app)})`;
+		found.push(
+			reason(
+				s.share,
+				"likely",
+				`${of} on ${s.share}, with its files open in ${plural(minutesOpen, "minute")}.`,
+				{ program },
+			),
+		);
+	}
+	if (s.unnamedBytes >= QUIET_BYTES)
+		found.push(
+			reason(
+				s.share,
+				"unnamed",
+				`${sizeText(s.unnamedBytes)} on ${s.share}: no program had a file open there that fits.`,
+			),
+		);
+	if (s.unknownBytes >= QUIET_BYTES)
+		found.push(
+			reason(
+				s.share,
+				"unknown",
+				`${sizeText(s.unknownBytes)} on ${s.share}: neod could not look at every process then, so the program is not known.`,
+			),
+		);
+	return found;
+}
+
+function scanReasons(s: HistoryShare): Reason[] {
+	const asked = s.requests - s.neodChecks;
+	if (asked < SCAN_REQUESTS) return [];
+	const text = `No data on ${s.share}, but ${count(asked)} requests for folder lists and file details.`;
+	const unlooked = s.unknownRequests > 0;
+	const couldNot = " neod could not look at every process then, so";
+	if (s.openPrograms.length > 0)
+		return [
+			reason(s.share, "open", text, {
+				programs: s.openPrograms,
+				after: ` had files open there.${unlooked ? `${couldNot} there may have been more.` : ""}`,
+			}),
+		];
+	return [
+		unlooked
+			? reason(
+					s.share,
+					"unknown",
+					`${text}${couldNot} it is not known who had files open there.`,
+				)
+			: reason(s.share, "unnamed", text),
+	];
+}
+
+/** The lines under the sentence, in the server's order of the shares: most data first. */
+export const reasons = (top: ProcessHistoryTop): Reason[] =>
+	top.shares.flatMap((s) =>
+		s.readBytes + s.writeBytes >= QUIET_BYTES ? dataReasons(s) : scanReasons(s),
+	);
+
+export const shareRow = (s: HistoryShare): string =>
+	`${s.share}: ${sizeText(s.readBytes)} read, ${sizeText(s.writeBytes)} written, ${plural(s.requests, "request")} (of these ${plural(s.neodChecks, "neod check")})`;
+
+/** An amount in the table of users: under 500 B, or not known, is "–". */
+export const amountText = (bytes: number): string =>
+	bytes < QUIET_BYTES ? "–" : sizeText(bytes);
+
+const FILES_MAX = 5;
+
+/** The files of one program, at most 5 over all its shares, and how many more were seen. */
+export function filesSeen(user: HistoryUser): {
+	files: { key: string; text: string; title?: string }[];
+	more: number;
+} {
+	const all = user.nas.flatMap((use) =>
+		use.files.map(({ path, place }) => ({
+			key: `${use.share} ${place} ${path}`,
+			text: `${use.share}${place === "app" ? ":" : " ›"} ${path}`,
+			...(place === "app"
+				? {
+						title:
+							"the path as the app sees it; its place inside the share is not known",
+					}
+				: {}),
+		})),
+	);
+	const files = all.slice(0, FILES_MAX);
+	const unlisted = user.nas.reduce((n, use) => n + use.more, 0);
+	return { files, more: all.length - files.length + unlisted };
+}
