@@ -1981,8 +1981,10 @@ describe("a target that is slow or does not answer", () => {
 			expect(screen.queryAllByText(/^Connected/)).toHaveLength(0);
 			const status = tag.closest("output");
 			expect(status?.textContent).toContain(
-				"This host is responding very slowly (7 s). It may be under heavy load. Your sessions are kept.",
+				"This host is responding very slowly. It may be under heavy load. Your sessions are kept.",
 			);
+			// the seconds change with every look; read out, they would repeat the whole tag each time
+			expect(status?.querySelector(".sr-only")?.textContent).not.toMatch(/\d/);
 
 			push({ state: "silent", retrySeconds: 30 });
 			expect(await screen.findByText("Not responding · retrying")).toBeTruthy();
@@ -1990,9 +1992,9 @@ describe("a target that is slow or does not answer", () => {
 
 			push();
 			await waitFor(() => expect(status?.textContent).toBe(""));
+			expect(screen.queryAllByText(/^Connected/)).not.toHaveLength(0);
 		},
 	);
-			expect(screen.queryAllByText(/^Connected/)).not.toHaveLength(0);
 
 	it("is called by the machine's name", async () => {
 		mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("available")]);

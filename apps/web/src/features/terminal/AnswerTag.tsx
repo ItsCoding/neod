@@ -32,7 +32,8 @@ function Named({
 	return (
 		<span title={text}>
 			<AnswerBadge answer={answer} />
-			<span className="sr-only">. {text}</span>
+			{/* a live region reads every change out, and the seconds change at every look: they are left out here */}
+			<span className="sr-only">. {answerText(answer, name, false)}</span>
 		</span>
 	);
 }

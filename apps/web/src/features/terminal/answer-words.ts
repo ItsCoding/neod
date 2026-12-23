@@ -13,9 +13,13 @@ function again(seconds: number): string {
 	return `after ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
-/** The sentence behind the tag. It says how the target answers; why, neod does not know. */
-export function answerText(answer: TargetAnswer, name: string): string {
+/** The sentence behind the tag. It says how the target answers; why, neod does not know. `timed`: with how long it takes. */
+export function answerText(
+	answer: TargetAnswer,
+	name: string,
+	timed = true,
+): string {
 	return answer.state === "slow"
-		? `${name} is responding very slowly (${answer.seconds} s). It may be under heavy load. Your sessions are kept.`
+		? `${name} is responding very slowly${timed ? ` (${answer.seconds} s)` : ""}. It may be under heavy load. Your sessions are kept.`
 		: `${name} is not responding right now. Your sessions are kept, and neod tries again ${again(answer.retrySeconds)}.`;
 }
