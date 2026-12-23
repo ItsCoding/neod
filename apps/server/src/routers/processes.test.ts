@@ -1,5 +1,6 @@
 import type { AddressInfo } from "node:net";
 import {
+	type FeatureId,
 	NeoError,
 	type ProcessesEvent,
 	type ProcessUse,
@@ -588,7 +589,7 @@ describe("through the app with the mock host", () => {
 	});
 
 	/** The app with the mock host, signed in and listening. */
-	async function panel(features: string[], services?: object) {
+	async function panel(features: FeatureId[], services?: object) {
 		const { createHost } = await import("@neo/host");
 		const { createApp } = await import("../app.js");
 		const { createAuth } = await import("../auth/sessions.js");
