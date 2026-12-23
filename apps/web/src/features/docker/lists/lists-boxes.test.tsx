@@ -891,3 +891,37 @@ describe("the result of a single action", () => {
 		expect(await screen.findByText(c.said)).toBeTruthy();
 	});
 });
+
+describe("two rows of one name", () => {
+	const control = (role: "button" | "checkbox", name: string) =>
+		screen.getByRole(role, { name });
+
+	it.each([
+		{ view: "a table", wide: true },
+		{ view: "a phone list", wide: false },
+	])("are told apart by the names of their controls in $view", async (c) => {
+		mockViewport(c.wide);
+		renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		expect(control("checkbox", "Select web-far on box-2")).toBeTruthy();
+		expect(control("button", "Actions for web-far on box-2")).toBeTruthy();
+		expect(control("checkbox", "Select web-local")).toBeTruthy();
+		expect(control("button", "Actions for web-local")).toBeTruthy();
+	});
+
+	it.each([
+		{ list: "volumes", page: <VolumesPage />, name: "cache" },
+		{ list: "images", page: <ImagesPage />, name: "busybox" },
+		{ list: "networks", page: <NetworksPage />, name: "scratch" },
+	])("are told apart in the list of $list", async (c) => {
+		renderPage(c.page);
+		await screen.findByRole("group", { name: "Filter by box" });
+		expect(
+			await screen.findByRole("button", {
+				name: `Actions for ${c.name} on box-2`,
+			}),
+		).toBeTruthy();
+		expect(control("button", `Actions for ${c.name}`)).toBeTruthy();
+	});
+});

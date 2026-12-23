@@ -171,7 +171,7 @@ export function NetworksPage() {
 	/** The row's menu; for a box that is away a button that says why there is none. */
 	const actions = (n: DockerNetwork) => {
 		const reason = away(n);
-		const label = `Actions for ${n.name}`;
+		const label = `Actions for ${named(n)}`;
 		return reason ? (
 			<Button
 				variant="ghost"

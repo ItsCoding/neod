@@ -258,7 +258,7 @@ export function VolumesPage() {
 	/** The row's menu; for a box that is away a button that says why there is none. */
 	const actions = (v: DockerVolume) => {
 		const reason = away(v);
-		const label = `Actions for ${v.name}`;
+		const label = `Actions for ${named(v)}`;
 		return reason ? (
 			<Button
 				variant="ghost"

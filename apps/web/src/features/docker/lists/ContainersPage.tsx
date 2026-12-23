@@ -215,7 +215,7 @@ export function ContainersPage() {
 	/** The row's menu; for a box that is away a button that says why there is none. */
 	const actions = (c: Container) => {
 		const reason = away(c);
-		const label = `Actions for ${c.name}`;
+		const label = `Actions for ${onBox(c.name, c, boxes)}`;
 		return reason ? (
 			<Button
 				variant="ghost"
@@ -420,7 +420,7 @@ export function ContainersPage() {
 									<label className="cb dkr-cb">
 										<input
 											type="checkbox"
-											aria-label={`Select ${c.name}`}
+											aria-label={`Select ${onBox(c.name, c, boxes)}`}
 											checked={chosen.includes(keyOf(c))}
 											disabled={Boolean(away(c))}
 											onChange={(e) => toggle(keyOf(c), e.target.checked)}
@@ -528,7 +528,7 @@ export function ContainersPage() {
 												<label className="cb dkr-cb">
 													<input
 														type="checkbox"
-														aria-label={`Select ${c.name}`}
+														aria-label={`Select ${onBox(c.name, c, boxes)}`}
 														checked={chosen.includes(keyOf(c))}
 														disabled={Boolean(away(c))}
 														onChange={(e) => toggle(keyOf(c), e.target.checked)}

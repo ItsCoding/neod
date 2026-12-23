@@ -239,7 +239,7 @@ export function ImagesPage() {
 	/** The row's menu; for a box that is away a button that says why there is none. */
 	const actions = (i: ImageInfo) => {
 		const reason = away(i);
-		const label = `Actions for ${nameOf(i)}`;
+		const label = `Actions for ${onBox(nameOf(i), i, boxes)}`;
 		return reason ? (
 			<Button
 				variant="ghost"
