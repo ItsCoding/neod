@@ -1,5 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -8,11 +8,9 @@ import {
 	ENROL_SCRIPT,
 } from "../../apps/server/src/vault/enrol.js";
 import type { PtyAttachment } from "../../packages/host/src/ports.js";
-import { spawnTextPty } from "../../packages/host/src/pty-text.js";
-import {
-	createRealTerminal,
-	type ExecResult,
-} from "../../packages/host/src/real/terminal.js";
+import { createRealTerminal } from "../../packages/host/src/real/terminal.js";
+import { createLoginGates } from "../../packages/host/src/remote/login-gate.js";
+import { runSsh } from "../../packages/host/src/remote/run-ssh.js";
 import {
 	installServerKey,
 	KEY_INSTALL_SCRIPT,
@@ -23,12 +21,20 @@ import {
 import {
 	makeServerSshFiles,
 	probeServerHostKey,
+	type ServerAuthReport,
 	type ServerEndpoint,
 	type ServerHop,
 	serverSshArgs,
 } from "../../packages/host/src/remote/server-ssh.js";
 import { parseHostKey } from "../../packages/host/src/remote/ssh.js";
-import { root, run, skipRealHost, sshPort } from "./helpers.js";
+import {
+	container,
+	releaseTarball,
+	root,
+	run,
+	skipRealHost,
+	sshPort,
+} from "./helpers.js";
 import {
 	addressOf,
 	runSecond,
@@ -53,18 +59,12 @@ const ID = "abcdefghij";
 const TARGET = "srv-0a1b2c3d";
 const COMMENT = "neod-srv-0a1b2c3d";
 
-const exec = (file: string, args: string[]): Promise<ExecResult> =>
-	new Promise((resolve, reject) => {
-		execFile(
-			file,
-			args,
-			{ timeout: 60_000, maxBuffer: 16 * 1024 * 1024 },
-			(error, stdout, stderr) => {
-				if (error && typeof error.code !== "number") reject(error);
-				else resolve({ code: Number(error?.code ?? 0), stdout, stderr });
-			},
-		);
-	});
+// the product's own runner: a saved password needs the environment it sets and the process it tells
+const exec = runSsh;
+// S1c: two different passwords, so that a log that shows one on the wrong server would be seen
+const SAVED = "pw-PLANTED-7f3a9c";
+const JUMP_SAVED = "pw-JUMP-PLANTED-41b2";
+const JUMP_ACCOUNT = "neodjump";
 
 const keyOf = (pub: string): string => {
 	const [type = "", blob = ""] = pub.trim().split(/\s+/);
@@ -187,7 +187,6 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				password: "not the password",
 				publicKeyLine: ownPublic,
 				comment: COMMENT,
-				spawnPty: spawnTextPty,
 			}),
 		).rejects.toMatchObject({
 			code: "INVALID",
@@ -209,7 +208,6 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			password: PASSWORD,
 			publicKeyLine: ownPublic,
 			comment: COMMENT,
-			spawnPty: spawnTextPty,
 		});
 		const lines = runSecond(["cat", `/home/${ACCOUNT}/.ssh/authorized_keys`])
 			.out.split("\n")
@@ -234,7 +232,6 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			password: PASSWORD,
 			publicKeyLine: ownPublic,
 			comment: COMMENT,
-			spawnPty: spawnTextPty,
 		});
 		expect(
 			runSecond([
@@ -283,7 +280,6 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				password: PASSWORD,
 				publicKeyLine: ownPublic,
 				comment: COMMENT,
-				spawnPty: spawnTextPty,
 			}),
 		).rejects.toMatchObject({
 			code: "UNAVAILABLE",
@@ -308,7 +304,6 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				password: PASSWORD,
 				publicKeyLine: ownPublic,
 				comment: COMMENT,
-				spawnPty: spawnTextPty,
 			});
 		await expect(attempt(22, { port: 1 })).rejects.toMatchObject({
 			message: "The jump host bastion cannot be reached: connection refused.",
@@ -387,6 +382,332 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		expect(read()).toBe(`${others.toString("latin1")}${lineFrom("10.0.0.9")}`);
 	});
 
+	describe("a saved password (design D5b)", () => {
+		const SERVER_CONF = "/etc/ssh/sshd_config.d/00-neod-test.conf";
+		const JUMP_CONF = "/etc/ssh/sshd_config.d/00-neod-jump-test.conf";
+		const drivers: Array<ReturnType<typeof createRealTerminal>> = [];
+		const attachments: PtyAttachment[] = [];
+		const accounts: string[] = [];
+
+		const passwordsOn = (keyboardInteractive: "yes" | "no") => {
+			runSecond(["tee", SERVER_CONF], {
+				input: `PasswordAuthentication yes\nKbdInteractiveAuthentication ${keyboardInteractive}\nPerSourcePenalties no\n`,
+			});
+			runSecond(["systemctl", "reload", "ssh"]);
+		};
+		/** An account of its own for each case, so that the log lines about it are that case's. */
+		const account = (name: string): string => {
+			runSecond(["useradd", "--create-home", "--shell", "/bin/bash", name]);
+			runSecond(["chpasswd"], { input: `${name}:${SAVED}\n` });
+			accounts.push(name);
+			return name;
+		};
+		/** sshd's lines about logins of an account: what was sent, and whether it was taken. */
+		const logins = (
+			on: (args: string[]) => { out: string },
+			name: string,
+		): string[] => {
+			on(["journalctl", "--sync"]);
+			return on([
+				"sh",
+				"-c",
+				`journalctl --no-pager -o cat | grep -E '^(Accepted|Failed) [^ ]+ for ${name} ' || true`,
+			])
+				.out.split("\n")
+				.filter(Boolean)
+				.map((line) => line.split(" ").slice(0, 2).join(" "));
+		};
+		const failures = (name: string) =>
+			logins(runSecond, name).filter((line) => line.startsWith("Failed"));
+
+		const saved = (value: string, gate: string): ServerEndpoint["signIn"] => ({
+			kind: "password",
+			password: () => value,
+			gate,
+		});
+		const passwordServer = (
+			user: string,
+			over: Partial<ServerEndpoint> = {},
+		): ServerEndpoint =>
+			endpoint({ user, signIn: saved(SAVED, `${TARGET}/${user}`), ...over });
+
+		beforeAll(() => {
+			run(["useradd", "--create-home", "--shell", "/bin/bash", JUMP_ACCOUNT]);
+			run([
+				"sh",
+				"-c",
+				`echo '${JUMP_ACCOUNT}:${JUMP_SAVED}' | chpasswd && printf 'Match User ${JUMP_ACCOUNT}\\nPasswordAuthentication yes\\n' > ${JUMP_CONF} && systemctl reload ssh`,
+			]);
+		}, 120_000);
+
+		afterEach(async () => {
+			for (const attached of attachments.splice(0)) attached.close();
+			for (const driver of drivers.splice(0)) await driver.drain?.();
+			passwordsOn("no");
+		});
+
+		afterAll(() => {
+			run(["sh", "-c", `rm -f ${JUMP_CONF}; systemctl reload ssh`]);
+			run(["userdel", "--remove", "--force", JUMP_ACCOUNT]);
+			for (const name of accounts)
+				runSecond(["userdel", "--remove", "--force", name]);
+		}, 120_000);
+
+		const driverFor = (ep: ServerEndpoint) => {
+			const reports: ServerAuthReport[] = [];
+			const driver = createRealTerminal({
+				loginUser: LOGIN_USER,
+				identity: {
+					async open() {
+						throw new Error("the vault is not used for a saved server");
+					},
+				},
+				resolver: {
+					async resolve() {
+						return {
+							host: ep.address,
+							port: ep.port,
+							user: ep.user,
+							hostKeyAlias: null,
+							server: {
+								endpoint: ep,
+								keep: "tmux" as const,
+								label: "web-02",
+								jumpLabel: "bastion",
+								report: (report: ServerAuthReport) => reports.push(report),
+							},
+						};
+					},
+					targets: async () => [],
+				},
+				pinnedKeyDir: work,
+				gates: createLoginGates(),
+			});
+			drivers.push(driver);
+			return { driver, reports };
+		};
+		const attach = (driver: ReturnType<typeof createRealTerminal>) =>
+			driver.attach(ID, {
+				target: TARGET,
+				mode: "control",
+				cols: 100,
+				rows: 30,
+			});
+		const textOf = async (promise: Promise<unknown>): Promise<string> => {
+			const error = await promise.then(
+				() => undefined,
+				(e: unknown) => e,
+			);
+			expect(error).toBeInstanceOf(Error);
+			return (error as Error).message;
+		};
+
+		it("signs in for Test, a tmux session, an attach after a new driver, and sftp", async () => {
+			const user = account("neodpw");
+			const ep = passwordServer(user);
+			const facts = await testServer(ep, { exec, gates: createLoginGates() });
+			expect(facts.tmux).toBe(true);
+			expect(facts.sftp).toBe(true);
+
+			const first = driverFor(ep);
+			await first.driver.ensure({ id: ID, target: TARGET });
+			const attached = await attach(first.driver);
+			attachments.push(attached);
+			const seen = collect(attached);
+			await seen.until("$");
+			attached.write("echo from-$((20 + 22))\n");
+			await seen.until("from-42");
+			attached.close();
+			await first.driver.drain?.();
+			expect(first.reports).toEqual([{ hop: "dest", result: "ok" }]);
+
+			const second = driverFor(ep).driver;
+			expect((await second.list(TARGET)).map((s) => s.id)).toContain(ID);
+			const sftp = await second.openSftp?.(TARGET);
+			if (!sftp) throw new Error("no sftp");
+			try {
+				sftp.stdin.write(Buffer.from([0, 0, 0, 5, 1, 0, 0, 0, 3]));
+				const answer = await Promise.race([
+					new Promise<Buffer>((resolve) => sftp.stdout.once("data", resolve)),
+					sftp.exited.then((gone) => {
+						throw new Error(`ssh ended with ${gone.code}: ${gone.stderr}`);
+					}),
+				]);
+				expect(answer[4]).toBe(2);
+			} finally {
+				sftp.kill();
+				await sftp.exited;
+			}
+			await second.kill(ID, TARGET);
+			expect(failures(user)).toEqual([]);
+			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
+		});
+
+		it("through a jump host with its own password: each server's log shows its own account only", async () => {
+			const user = account("neodjumped");
+			const ep = passwordServer(user, {
+				address: addressOf(SECOND_NAME),
+				port: 22,
+				jump: {
+					...jump,
+					user: JUMP_ACCOUNT,
+					signIn: saved(JUMP_SAVED, "srv-jump/1"),
+				},
+			});
+			const facts = await testServer(ep, { exec, gates: createLoginGates() });
+			expect(facts.sftp).toBe(true);
+			expect(logins(runSecond, user)).toContain("Accepted password");
+			expect(logins(run, JUMP_ACCOUNT)).toContain("Accepted password");
+			expect(logins(runSecond, JUMP_ACCOUNT)).toEqual([]);
+			expect(logins(run, user)).toEqual([]);
+		});
+
+		it.each(["no", "yes"] as const)(
+			"a wrong saved password fails once, whatever follows (KbdInteractiveAuthentication %s)",
+			async (keyboardInteractive) => {
+				passwordsOn(keyboardInteractive);
+				const user = account(`neodwrong${keyboardInteractive}`);
+				const { driver, reports } = driverFor(
+					passwordServer(user, {
+						signIn: saved("not the password", `${TARGET}/${user}`),
+					}),
+				);
+				const refused = `web-02 refused the saved password for ${user}.`;
+				expect(await textOf(driver.list(TARGET))).toContain(refused);
+				for (let reconnect = 0; reconnect < 5; reconnect += 1)
+					expect(await textOf(attach(driver))).toContain(refused);
+				expect(await textOf(driver.list(TARGET))).toContain(refused);
+				expect(logins(runSecond, user)).toEqual(["Failed password"]);
+				expect(reports).toEqual([
+					{ hop: "dest", result: "refused", reason: "password" },
+				]);
+			},
+		);
+
+		it("an expired password is refused with the change text, and is not sent again", async () => {
+			const user = account("neodexpired");
+			runSecond(["chage", "-d", "0", user]);
+			const { driver, reports } = driverFor(passwordServer(user));
+			const change = `web-02 asks to change the password of ${user}.`;
+			expect(await textOf(driver.list(TARGET))).toContain(change);
+			expect(await textOf(driver.list(TARGET))).toContain(change);
+			expect(logins(runSecond, user)).toEqual(["Accepted password"]);
+			expect(reports).toEqual([
+				{ hop: "dest", result: "refused", reason: "change" },
+			]);
+		});
+
+		it("a changed host key: no password is sent", async () => {
+			const user = account("neodpin");
+			// any other key than the server's: the pin does not match
+			const { driver } = driverFor(
+				passwordServer(user, { hostKey: keyOf(ownPublic) }),
+			);
+			expect(await textOf(driver.list(TARGET))).toContain(
+				"web-02 answered with a different host key",
+			);
+			expect(logins(runSecond, user)).toEqual([]);
+		});
+
+		// the installed server's limits: it reads its ssh's process tree and runs the askpass program of the release, with its
+		// private folders on a filesystem nothing can be run from
+		it("works under the unit limits of neod: ProtectProc, NoNewPrivileges, a noexec runtime folder", () => {
+			const user = account("neodunit");
+			const remote = "/tmp/neo-s1c-unit";
+			const unpacked = join(work, "release");
+			execFileSync("mkdir", ["-p", unpacked]);
+			execFileSync("tar", ["-xzf", releaseTarball(), "-C", unpacked]);
+			const scenario = join(work, "unit-scenario.mjs");
+			writeFileSync(
+				scenario,
+				[
+					`const app = "${remote}/neo/app/node_modules/@neo/host/dist";`,
+					"const { testServer } = await import(app + '/remote/server-key-install.js');",
+					"const { runSsh } = await import(app + '/remote/run-ssh.js');",
+					'let input = ""; for await (const chunk of process.stdin) input += chunk;',
+					"const { ep, passwords } = JSON.parse(input);",
+					"const signIn = (name) => ({ kind: 'password', password: () => passwords[name], gate: name });",
+					"ep.signIn = signIn('dest'); ep.jump.signIn = signIn('jump');",
+					"const facts = await testServer(ep, { exec: runSsh });",
+					"console.log(JSON.stringify(facts));",
+				].join("\n"),
+			);
+			run(["rm", "-rf", remote]);
+			run(["mkdir", "-p", remote]);
+			execFileSync("docker", [
+				"cp",
+				`${unpacked}/.`,
+				`${container}:${remote}/`,
+			]);
+			execFileSync("docker", ["cp", scenario, `${container}:${remote}/`]);
+			const node = run([
+				"sh",
+				"-c",
+				`mkdir -p ${remote}/node && tar -xJf ${remote}/neo/node/node-v*.tar.xz -C ${remote}/node --strip-components=1 && chmod -R a+rX ${remote}`,
+			]);
+			expect(node.status, node.err).toBe(0);
+			run([
+				"useradd",
+				"--system",
+				"--shell",
+				"/usr/sbin/nologin",
+				"--no-create-home",
+				"neos1c",
+			]);
+			try {
+				const ep = {
+					address: addressOf(SECOND_NAME),
+					port: 22,
+					user,
+					hostKey: serverHostKey,
+					jump: {
+						address: "127.0.0.1",
+						port: 22,
+						user: JUMP_ACCOUNT,
+						hostKey: jump.hostKey,
+					},
+				};
+				const unit = spawnSync(
+					"docker",
+					[
+						"exec",
+						"-i",
+						container,
+						"systemd-run",
+						"--quiet",
+						"--pipe",
+						"--wait",
+						"--collect",
+						"--property=User=neos1c",
+						"--property=NoNewPrivileges=yes",
+						"--property=ProtectProc=invisible",
+						"--property=ProtectSystem=strict",
+						"--property=TemporaryFileSystem=/run/neo-s1c:noexec,mode=1777",
+						"--setenv=RUNTIME_DIRECTORY=/run/neo-s1c",
+						`${remote}/node/bin/node`,
+						`${remote}/unit-scenario.mjs`,
+					],
+					{
+						encoding: "utf8",
+						input: JSON.stringify({
+							ep,
+							passwords: { dest: SAVED, jump: JUMP_SAVED },
+						}),
+						timeout: 120_000,
+					},
+				);
+				expect(unit.status, unit.stderr + unit.stdout).toBe(0);
+				expect(JSON.parse(unit.stdout)).toMatchObject({
+					tmux: true,
+					sftp: true,
+				});
+			} finally {
+				run(["userdel", "--force", "neos1c"]);
+				run(["rm", "-rf", remote]);
+			}
+		}, 300_000);
+	});
+
 	describe("the terminal driver on the server", () => {
 		// whatever a test left open is ended here: a failed one must not leave its key files for the next one to find
 		const drivers: Array<ReturnType<typeof createRealTerminal>> = [];
@@ -396,25 +717,9 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			for (const driver of drivers.splice(0)) await driver.drain?.();
 		});
 
-		/** An attachment with what its terminal said: a wait that fails says what was there instead. */
 		const watch = (attached: PtyAttachment) => {
 			attachments.push(attached);
-			let seen = "";
-			let ended: { code: number | null } | undefined;
-			attached.onData((chunk) => {
-				seen += Buffer.from(chunk).toString();
-			});
-			attached.onExit((code) => {
-				ended = { code };
-			});
-			return {
-				until: (text: string) =>
-					waitFor(
-						() => seen.includes(text),
-						() =>
-							`${JSON.stringify(text)} on the terminal; ${ended ? `the attachment ended with ${ended.code}` : "the attachment is open"}; seen: ${JSON.stringify(seen.slice(-4000))}`,
-					),
-			};
+			return collect(attached);
 		};
 
 		/** A driver whose resolver answers like the real one: a server told its tmux is missing keeps its sessions in neod from then on. */
@@ -584,6 +889,26 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		});
 	});
 });
+
+/** An attachment with what its terminal said: a wait that fails says what was there instead. */
+function collect(attached: PtyAttachment) {
+	let seen = "";
+	let ended: { code: number | null } | undefined;
+	attached.onData((chunk) => {
+		seen += Buffer.from(chunk).toString();
+	});
+	attached.onExit((code) => {
+		ended = { code };
+	});
+	return {
+		until: (text: string) =>
+			waitFor(
+				() => seen.includes(text),
+				() =>
+					`${JSON.stringify(text)} on the terminal; ${ended ? `the attachment ended with ${ended.code}` : "the attachment is open"}; seen: ${JSON.stringify(seen.slice(-4000))}`,
+			),
+	};
+}
 
 /** `what` is read when the wait fails, so it can say what was there instead. */
 async function waitFor(
