@@ -34,6 +34,7 @@ function within(promise: Promise<unknown>, ms: number): Promise<boolean> {
 
 export class HeldUpReads {
 	readonly #out = new Map<string, Read>();
+	readonly #waiting = new Set<() => void>();
 	readonly #max: number;
 
 	constructor(max = 2) {
@@ -51,14 +52,45 @@ export class HeldUpReads {
 	): Promise<{ value: T } | null> {
 		for (;;) {
 			const same = this.#out.get(key);
-			if (same) return same.givenUp ? null : this.#wait<T>(same, left());
+			if (same) {
+				// a place this caller was woken for and does not take is the next one's
+				if (this.#out.size < this.#max) this.#wakeOne();
+				return same.givenUp ? null : this.#wait<T>(same, left());
+			}
 			if (this.#out.size < this.#max)
 				return this.#wait<T>(this.#start(key, read), left());
-			// every place may be held by a read somebody gave up: then none will come free soon
-			const running = [...this.#out.values()].filter((r) => !r.givenUp);
 			const ms = left();
-			if (running.length === 0 || ms <= 0) return null;
-			await within(Promise.race(running.map((r) => r.done)), ms);
+			if (this.#stuck() || ms <= 0) return null;
+			await this.#turn(ms);
+		}
+	}
+
+	/** Every place is held by a read somebody gave up: none will come free soon. */
+	#stuck(): boolean {
+		return (
+			this.#out.size >= this.#max &&
+			[...this.#out.values()].every((r) => r.givenUp)
+		);
+	}
+
+	/** Until a place comes free for this caller, or all turn out stuck, or `ms` are over. */
+	#turn(ms: number): Promise<void> {
+		return new Promise((resolve) => {
+			const wake = () => {
+				clearTimeout(timer);
+				this.#waiting.delete(wake);
+				resolve();
+			};
+			const timer = setTimeout(wake, ms);
+			this.#waiting.add(wake);
+		});
+	}
+
+	/** One waiter for one free place, in the order they came: waking all of them costs the square of their number. */
+	#wakeOne(): void {
+		for (const wake of this.#waiting) {
+			wake();
+			return;
 		}
 	}
 
@@ -68,6 +100,7 @@ export class HeldUpReads {
 			done: read().finally(() => {
 				out -= 1;
 				this.#out.delete(key);
+				this.#wakeOne();
 			}),
 			givenUp: false,
 		};
@@ -79,6 +112,7 @@ export class HeldUpReads {
 		if (await within(entry.done, Math.max(GRACE_MS, ms)))
 			return { value: (await entry.done) as T };
 		entry.givenUp = true;
+		if (this.#stuck()) for (const wake of this.#waiting) wake();
 		return null;
 	}
 }

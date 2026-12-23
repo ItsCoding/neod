@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { endProcess, readsOut } from "./held-up.js";
+import { endProcess, HeldUpReads, readsOut } from "./held-up.js";
 import { LIMITS } from "./limits.js";
 import { createProcModule, defaultProcDeps, type ProcDeps } from "./proc.js";
 
@@ -171,6 +171,32 @@ describe("a read that does not come back", () => {
 			[10, "p10"],
 			[11, "[p11]"],
 		]);
+	});
+});
+
+describe("many reads that do come back", () => {
+	test("take their turns, never more than two out, and each is made", async () => {
+		const reads = new HeldUpReads();
+		let most = 0;
+		let open = 0;
+		const one = (i: number) =>
+			reads.run(
+				String(i),
+				async () => {
+					open += 1;
+					most = Math.max(most, open);
+					await new Promise((resolve) => setImmediate(resolve));
+					open -= 1;
+					return i;
+				},
+				() => 5000,
+			);
+		const keys = Array.from({ length: 500 }, (_, i) => i);
+		// the same key twice in between, which takes no place of its own
+		const out = await Promise.all([...keys, 7, 8].map(one));
+		expect(out.map((o) => o?.value)).toEqual([...keys, 7, 8]);
+		expect(most).toBe(2);
+		expect(readsOut()).toBe(0);
 	});
 });
 
