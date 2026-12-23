@@ -9,9 +9,14 @@ import {
 	AGENT_MAX_LINE_BYTES,
 	type AgentHello,
 	DOCKER_EVENT_TOPIC,
+	NeoError,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import type { StackLocks } from "./docker-ops.js";
+import {
+	APP_BUSY_TEXT,
+	IMAGES_BUSY_TEXT,
+	type StackLocks,
+} from "./stack-locks.js";
 import { createAgentOps } from "./ops.js";
 import { runAgentSession } from "./session.js";
 
@@ -283,8 +288,13 @@ describe("Docker that comes while a session is open", () => {
 });
 
 describe("while an app deploy runs on this box", () => {
+	/** An apply of jellyfin holds its lock and, as every apply, shares the image lock. */
 	const busy: StackLocks = {
-		busy: async ({ project }) => project === "jellyfin",
+		app: (name, work) => {
+			if (name !== "jellyfin") return work();
+			return Promise.reject(new NeoError("CONFLICT", APP_BUSY_TEXT));
+		},
+		images: () => Promise.reject(new NeoError("CONFLICT", IMAGES_BUSY_TEXT)),
 	};
 	const ofJellyfin = async (docker: MockDocker) => {
 		const found = (await docker.containers({ project: "jellyfin" }))[0];
@@ -292,7 +302,7 @@ describe("while an app deploy runs on this box", () => {
 		return found;
 	};
 
-	test.each(["kill", "remove"])(
+	test.each(["kill", "remove", "stop", "restart", "start"])(
 		"%s of a container of that app is refused",
 		async (action) => {
 			const docker = createMockDocker();
@@ -302,20 +312,16 @@ describe("while an app deploy runs on this box", () => {
 				"docker.container.action",
 				{ id: c.id, action },
 			);
-			expect(errorOf(reply).code).toBe("CONFLICT");
+			expect(errorOf(reply)).toMatchObject({
+				code: "CONFLICT",
+				message: APP_BUSY_TEXT,
+			});
 			expect(await docker.container(c.id)).toMatchObject({ state: "running" });
 		},
 	);
 
-	test("stop of it goes through, and remove of another app's container", async () => {
+	test("another app's container can be removed", async () => {
 		const docker = createMockDocker();
-		const c = await ofJellyfin(docker);
-		const stop = await ask(
-			{ docker, stackLocks: busy },
-			"docker.container.action",
-			{ id: c.id, action: "stop" },
-		);
-		expect(stop.ok).toBe(true);
 		const other = (await docker.containers({ project: "nextcloud" }))[0];
 		const removed = await ask(
 			{ docker, stackLocks: busy },
@@ -323,6 +329,20 @@ describe("while an app deploy runs on this box", () => {
 			{ id: other?.id, action: "remove" },
 		);
 		expect(removed.ok).toBe(true);
+	});
+
+	test.each([
+		["docker.image.prune", { all: true }],
+		["docker.image.remove", { id: `sha256:${"a".repeat(64)}` }],
+	])("%s is refused: it could take what the apply pulled", async (op, args) => {
+		const docker = createMockDocker();
+		const before = (await docker.images()).length;
+		const reply = await ask({ docker, stackLocks: busy }, op, args);
+		expect(errorOf(reply)).toMatchObject({
+			code: "CONFLICT",
+			message: IMAGES_BUSY_TEXT,
+		});
+		expect(await docker.images()).toHaveLength(before);
 	});
 
 	test("the volume of that app stays", async () => {

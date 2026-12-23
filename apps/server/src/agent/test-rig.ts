@@ -19,7 +19,7 @@ import {
 	type RemoteVmDriver,
 } from "@neo/host";
 import { type AGENT_OPS, AgentHello, type BoxId } from "@neo/shared";
-import type { StackLocks } from "./docker-ops.js";
+import type { StackLocks } from "./stack-locks.js";
 import { inProcessTransport } from "./in-process.js";
 import { type AgentHelper, createAgentOps, hashMachineId } from "./ops.js";
 import type { AgentOps } from "./session.js";

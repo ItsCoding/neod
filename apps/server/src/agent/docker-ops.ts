@@ -22,6 +22,7 @@ import {
 } from "@neo/shared";
 import { redact, ValueRedactor } from "../jobs/redact.js";
 import type { AgentEvents, AgentHandlers } from "./session.js";
+import { NO_STACK_LOCKS, type StackLocks } from "./stack-locks.js";
 import {
 	createDockerDriverLookup,
 	createDockerStreamHandlers,
@@ -33,28 +34,18 @@ import {
 
 const L = BOX_DOCKER_LIMITS;
 
-/** Whether an apply of the app a thing belongs to runs on this box right now (the lock of an apply, invariant I2). */
-export interface StackLocks {
-	busy(of: {
-		project: string | null;
-		stackId: string | null;
-	}): Promise<boolean>;
-}
-
 export interface DockerOpsDeps {
 	/** The box's Docker. Without it (a box without Docker by choice) every operation says so. */
 	docker?: DockerDriver;
 	/** Asked at every call: Docker may be started or installed while a session is open. Default: it is there. */
 	dockerHere?: () => boolean;
-	/** Default: nothing is being deployed (no apply exists on a box before the stacks of box 2). */
+	/** What keeps an action here and an apply of the same app apart (./stack-locks.ts). Default: no apply exists. */
 	stackLocks?: StackLocks;
 	/** Removes the folders with a registry login that a killed pull left behind; run before every pull. */
 	sweepLogins?: () => Promise<void>;
 	/** `docker exec -it` of a container under a pseudo-terminal. */
 	shell?: ContainerShellOptions["spawnShell"];
 }
-
-const NOTHING_RUNS: StackLocks = { busy: async () => false };
 
 /** Room for one answer: a line, less what surrounds the result. */
 const BUDGET = AGENT_MAX_LINE_BYTES - 4096;
@@ -176,19 +167,10 @@ function fitText(text: string, budget: number): string {
 	}
 }
 
-const stackIdOf = (labels: Record<string, string>): string | null =>
-	labels["dev.neo.stack"] ?? null;
-
-const busyRefusal = () =>
-	new NeoError(
-		"CONFLICT",
-		"A deploy of this app is running; try again when it is done",
-	);
-
 export function createDockerHandlers(
 	deps: DockerOpsDeps,
 ): AgentHandlers<typeof DOCKER_OPS> {
-	const locks = deps.stackLocks ?? NOTHING_RUNS;
+	const locks = deps.stackLocks ?? NO_STACK_LOCKS;
 	const { driver, exact } = createDockerDriverLookup(
 		deps.docker,
 		deps.dockerHere,
@@ -282,24 +264,20 @@ export function createDockerHandlers(
 
 		"docker.container.action": async ({ id, action }) => {
 			const c = await exact(id);
-			if (
-				(action === "kill" || action === "remove") &&
-				(await locks.busy({
-					project: c.project,
-					stackId: stackIdOf(c.labels),
-				}))
-			)
-				throw busyRefusal();
-			await driver().containerAction(id, action);
+			const act = () => driver().containerAction(id, action);
+			// an apply of the app runs `compose` on these containers: nothing else touches them meanwhile
+			await (c.project === null ? act() : locks.app(c.project, act));
 			return null;
 		},
 		"docker.image.remove": async ({ id }) => {
-			await driver().removeImage(id);
+			await locks.images("exclusive", () => driver().removeImage(id));
 			return null;
 		},
 		"docker.image.prune": async ({ all }) => {
 			// no `keep`: the ids box 1 keeps are its own workers'; the labelled ones of this box stay by the driver's own rule
-			const result = await driver().pruneImages({ all: all === true });
+			const result = await locks.images("exclusive", () =>
+				driver().pruneImages({ all: all === true }),
+			);
 			return {
 				reclaimedBytes: result.reclaimedBytes,
 				removed: cutList(result.removed, L.LIST, 80),
@@ -309,19 +287,21 @@ export function createDockerHandlers(
 			const volume = (await driver().volumes()).find((v) => v.name === name);
 			if (!volume) throw new NeoError("NOT_FOUND", "There is no such volume");
 			const project = volume.labels["com.docker.compose.project"] ?? null;
-			if (await locks.busy({ project, stackId: stackIdOf(volume.labels) }))
-				throw busyRefusal();
-			const used = (await driver().containers({ all: true })).some(
-				(c) =>
-					(project !== null && c.project === project) ||
-					c.mounts?.some((m) => m.volume === name) === true,
-			);
-			if (used)
-				throw new NeoError(
-					"CONFLICT",
-					"The volume is used by a container, or belongs to an app that has one",
+			// the look and the removal are one step, which no apply of its app splits
+			const remove = async (): Promise<void> => {
+				const used = (await driver().containers({ all: true })).some(
+					(c) =>
+						(project !== null && c.project === project) ||
+						c.mounts?.some((m) => m.volume === name) === true,
 				);
-			await driver().removeVolume(name);
+				if (used)
+					throw new NeoError(
+						"CONFLICT",
+						"The volume is used by a container, or belongs to an app that has one",
+					);
+				await driver().removeVolume(name);
+			};
+			await (project === null ? remove() : locks.app(project, remove));
 			return null;
 		},
 		"docker.exec": async ({ id, argv, workdir, timeoutMs, maxBytes }) => {
