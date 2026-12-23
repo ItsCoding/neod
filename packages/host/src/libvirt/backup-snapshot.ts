@@ -655,7 +655,11 @@ export function createBackupSnapshot(
 			domains.invalidate(name);
 			if (failure) throw failure;
 			await assertDefinitionLetGo(name, ref, id);
-			await dropUnused(await overlaysOf(id));
+			// the merge is done, whatever the clean-up meets (another machine libvirt cannot describe): a file that stays is the
+			// recovery's
+			await overlaysOf(id)
+				.then(dropUnused)
+				.catch(() => undefined);
 			domains.invalidate(name);
 			return "merged";
 		},

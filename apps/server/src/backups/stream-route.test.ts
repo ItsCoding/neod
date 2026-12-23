@@ -403,8 +403,11 @@ describe("layers a backup left behind", () => {
 			.mockRejectedValueOnce(new NeoError("UNAVAILABLE", "libvirt is away"));
 		await rig.backups.recoverOverlays();
 		expect(look).toHaveBeenCalledTimes(1);
+		// a machine may sit on a layer that nobody looks for: said on Home, not only in the log
+		expect(items()).toContain("vm-backup-layers-unknown");
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(look).toHaveBeenCalledTimes(2);
+		expect(items()).not.toContain("vm-backup-layers-unknown");
 	});
 
 	test("a backup that still runs after a restart of neod keeps its machine", async () => {

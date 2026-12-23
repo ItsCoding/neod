@@ -247,6 +247,8 @@ export class BackupService {
 	private readonly unusedLayers = new Map<string, number>();
 	/** Layers no machine uses that something was written into (kept, on Home). */
 	private keptLayers: string[] = [];
+	/** Why the last look for layers that were left behind failed, or null (on Home). */
+	private layersUnknown: string | null = null;
 	private retryLayers: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(readonly deps: BackupDeps) {
@@ -430,6 +432,7 @@ export class BackupService {
 				unused: this.unusedLayers,
 			});
 			this.keptLayers = out.kept;
+			this.layersUnknown = null;
 			// a machine that was busy keeps what was said of it; a layer that is gone is no problem any more
 			const still = new Map(
 				out.skipped.flatMap((name) => {
@@ -446,6 +449,7 @@ export class BackupService {
 				"the layers of earlier backups could not be looked for",
 				"overlays",
 			)(error);
+			this.layersUnknown = error instanceof Error ? error.message : "?";
 			// a machine may sit on a layer: not left for an hour because libvirt was not up yet
 			if (!this.retryLayers) {
 				this.retryLayers = setTimeout(() => {
@@ -469,6 +473,19 @@ export class BackupService {
 				),
 			href: "/backups",
 		}));
+	}
+
+	private lookAttention(): AttentionItem[] {
+		if (this.layersUnknown === null) return [];
+		return [
+			{
+				id: "vm-backup-layers-unknown",
+				level: "warn",
+				title: "neod cannot look for backup layers that were left behind",
+				detail: `${this.layersUnknown.replace(/\.$/, "").slice(0, 380)}. A machine may still run on one. neod looks again every minute`,
+				href: "/backups",
+			},
+		];
 	}
 
 	private mergeAttention(): AttentionItem[] {
@@ -1874,6 +1891,7 @@ export class BackupService {
 		return [
 			...this.destinationAttention(now),
 			...this.unownedAttention(),
+			...this.lookAttention(),
 			...this.mergeAttention(),
 			...this.keptAttention(),
 			...this.oldDiskAttention(),

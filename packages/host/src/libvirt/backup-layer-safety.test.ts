@@ -504,6 +504,17 @@ describe("a machine that was off", () => {
 	});
 });
 
+// the merge is done at that point: the file stays for the recovery, the backup is not thrown away
+test("a merge stands when libvirt cannot say what another machine uses", async () => {
+	const l = libvirtd();
+	l.onLayer();
+	l.add("db", { state: "shut off" });
+	l.behaviour.unreadable = "db";
+	expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+	expect(l.ran("vol-delete")).toEqual([]);
+	expect(l.volumes.has(LAYER)).toBe(true);
+});
+
 describe("a running machine on a base image", () => {
 	test("is not read in place, with the reason", async () => {
 		const l = libvirtd();
