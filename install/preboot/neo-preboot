@@ -705,7 +705,7 @@ cmd_refresh() {
 	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
 	# A build that failed is tried again whatever the hash says: an input that was removed and put back gives the old hash.
 	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
-	local failed bad started v built=1 how="-u -k all"
+	local failed bad started v how broken=""
 	failed="$(build_entry)"
 	bad="$(first_bad_image)"
 	if [ -z "$failed$bad" ] && [ "$hash" = "$old" ]; then
@@ -728,18 +728,30 @@ cmd_refresh() {
 		conv_say "an input of the unlock environment changed: rebuilding the initramfs images"
 	fi
 	started="$(conv_now)"
-	# `-u` only updates images that are there: after a failed build, or when asked to, a kernel without one gets it made first
-	if [ -n "$failed" ] || [ "$now" = 1 ]; then
-		for v in $(missing_images); do
-			update-initramfs -c -k "$v" || { built=0 how="-c -k $v"; break; }
-		done
-	fi
-	[ "$built" = 0 ] || update-initramfs -u -k all || built=0
-	if [ "$built" = 0 ]; then
+	# One build per kernel, not `-u -k all`: Debian's loop ends at the first kernel that fails, and the image that boots must not keep what was taken
+	# away (a removed ssh key) because another kernel cannot be built. `-u` is for an image that is there; after a failed build, or when asked to, a
+	# kernel without one gets it made.
+	for v in $(installed_kernels | sort -rV); do
+		if [ -f "$(p "/boot/initrd.img-$v")" ]; then
+			how=-u
+		elif [ -n "$failed" ] || [ "$now" = 1 ]; then
+			how=-c
+		else
+			continue
+		fi
+		update-initramfs "$how" -k "$v" || {
+			conv_warn "update-initramfs failed for $v (above)"
+			broken="$broken${broken:+, }sudo update-initramfs $how -k $v"
+		}
+	done
+	if [ -n "$broken" ]; then
 		# the hook has said what is missing when it was the one that failed; anything else gets a reason of its own
 		at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
-		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "update-initramfs failed: sudo update-initramfs $how shows why"
-		conv_warn "update-initramfs failed: the previous images are kept and the rebuild is tried again at the next run"
+		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "update-initramfs failed: $broken shows why" || true
+		# the images that were built are judged and pinned whatever became of the others
+		[ -z "$(kernel_versions)" ] || cmd_check || true
+		cmd_pin || true
+		conv_warn "update-initramfs failed ($broken shows why): those kernels keep the image they had, a reboot is held back and the rebuild is tried again at the next run"
 		return 1
 	fi
 	mkdir -p "$(p "$PB_STATE")"
@@ -752,7 +764,7 @@ cmd_refresh() {
 	fi
 	if [ -n "$bad" ]; then
 		# held back like a failed build (and built again at the next run), whichever image the pin can still take
-		cmd_build_failed "$bad"
+		cmd_build_failed "$bad" || true
 		cmd_pin || true
 		conv_warn "$bad. A reboot is held back until a build passes"
 		return 1

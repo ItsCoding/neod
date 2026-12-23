@@ -978,14 +978,14 @@ describe("refresh", () => {
 		expect(both).toEqual([0, 0]);
 		expect(rebuilds()).not.toContain("update-initramfs OVERLAP");
 		// the second one waited and found nothing left to do
-		expect(rebuilds()).toEqual(["update-initramfs -u -k all"]);
+		expect(rebuilds()).toEqual(["update-initramfs -u -k 6.12.1"]);
 	});
 
 	test("rebuilds on the first run, then only when an input changed", () => {
 		bootHost({ "6.12.1": listing() });
 		inputs(h);
 		expect(h.run(["refresh"]).status).toBe(0);
-		expect(rebuilds()).toEqual(["update-initramfs -u -k all"]);
+		expect(rebuilds()).toEqual(["update-initramfs -u -k 6.12.1"]);
 		expect(h.exists("var/lib/neo-preboot/inputs.sha256")).toBe(true);
 		h.run(["refresh"]);
 		expect(rebuilds()).toHaveLength(1);
@@ -1113,7 +1113,8 @@ describe("refresh", () => {
 		// the next run builds again, and a good image ends the hold
 		newKernel("6.12.2", listing());
 		expect(h.run(["refresh"]).status).toBe(0);
-		expect(rebuilds()).toHaveLength(2);
+		// two kernels, two refreshes: each built each
+		expect(rebuilds()).toHaveLength(4);
 		expect(checks().map((c) => c.kernel)).not.toContain("unlock-build");
 	});
 
@@ -1433,7 +1434,7 @@ describe("a failed build of the unlock environment is in check.json until a buil
 		h.fx("update-initramfs-rc", "1\n");
 		expect(h.run(["refresh", "--now"]).status).toBe(1);
 		expect(failed()?.missing).toEqual([
-			"update-initramfs failed: sudo update-initramfs -u -k all shows why",
+			"update-initramfs failed: sudo update-initramfs -u -k 6.12.1 shows why",
 		]);
 		h.run(["build-failed", "an authorized ssh key"]);
 		expect(h.run(["refresh", "--now"]).status).toBe(1);
@@ -1472,7 +1473,10 @@ describe("an apt build whose image fails the check holds the reboot (review M5, 
 		);
 		const before = rebuilds().length;
 		expect(h.run(["refresh"]).status).toBe(1);
-		expect(rebuilds().length).toBe(before + 1);
+		expect(rebuilds().slice(before)).toEqual([
+			"update-initramfs -u -k 6.12.2",
+			"update-initramfs -u -k 6.12.1",
+		]);
 	});
 
 	test("one kernel: apt overwrites its image with a bad one; the hold is there and `refresh --now` really builds", () => {
@@ -1513,7 +1517,7 @@ describe("an apt build whose image fails the check holds the reboot (review M5, 
 		expect(h.run(["refresh", "--now"]).status).toBe(0);
 		expect(rebuilds().slice(before)).toEqual([
 			"update-initramfs -c -k 6.12.2",
-			"update-initramfs -u -k all",
+			"update-initramfs -u -k 6.12.1",
 		]);
 		expect(h.exists("boot/initrd.img-6.12.2")).toBe(true);
 		expect(failed()).toBeUndefined();
@@ -1597,5 +1601,70 @@ describe("minors of review M5", () => {
 		expect(h.read("var/lib/neo-preboot/check.json.seen")).toBe(old);
 		h.run(["check"]);
 		expect(h.read("var/lib/neo-preboot/check.json.seen")).toBe(old);
+	});
+});
+
+// ---------------------------------------------------------------- review M5, fix round 1: N1
+
+type Verdict = { kernel: string; ok: boolean; missing: string[] };
+const verdicts = () =>
+	JSON.parse(h.read("var/lib/neo-preboot/check.json")) as Verdict[];
+const hold = () => verdicts().find((c) => c.kernel === "unlock-build");
+const LATER = { NEO_CONV_NOW: "1766303600" };
+
+describe("one kernel that cannot be built does not stop the others (N1)", () => {
+	const rebuilds = () =>
+		h.calls().filter((c) => c.startsWith("update-initramfs"));
+	/** 6.12.1 boots and holds the laptop's key; then that key is removed and `cannot` can no longer be built. */
+	const lostLaptop = (kernels: string[], cannot: string[]) => {
+		bootHost(Object.fromEntries(kernels.map((v) => [v, listing()])));
+		h.put("etc/neo/preboot/authorized_keys", "laptop\nphone\n", 0o600);
+		expect(h.run(["refresh", "--now"]).status).toBe(0);
+		expect(h.read("boot/initrd.img-6.12.1")).toContain("laptop");
+		h.put("etc/neo/preboot/authorized_keys", "phone\n", 0o600);
+		h.fx("update-initramfs-fails", `${cannot.join("\n")}\n`);
+	};
+
+	test("a kernel without an image whose `-c` fails: the image that boots is rebuilt, the reboot stays held back", () => {
+		lostLaptop(["6.12.1"], ["6.12.2"]);
+		h.put("boot/vmlinuz-6.12.2", "kernel\n");
+		h.run(["build-failed", "the network driver"]);
+		const r = h.run(["refresh", "--now"], LATER);
+		expect(r.status).toBe(1);
+		expect(h.read("boot/initrd.img-6.12.1")).not.toContain("laptop");
+		expect(rebuilds().slice(-2)).toEqual([
+			"update-initramfs -c -k 6.12.2",
+			"update-initramfs -u -k 6.12.1",
+		]);
+		expect(hold()?.missing).toEqual([
+			"update-initramfs failed: sudo update-initramfs -c -k 6.12.2 shows why",
+		]);
+		// the rebuilt image was judged and stays the boot default
+		expect(verdicts().find((c) => c.kernel === "6.12.1")?.ok).toBe(true);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		expect(h.exists("var/lib/neo-preboot/check.json")).toBe(true);
+	});
+
+	test("a newer kernel whose rebuild fails does not keep the older image from being rebuilt", () => {
+		lostLaptop(["6.12.1", "6.12.2"], ["6.12.2"]);
+		const r = h.run(["refresh", "--now"], LATER);
+		expect(r.status).toBe(1);
+		expect(h.read("boot/initrd.img-6.12.1")).not.toContain("laptop");
+		expect(r.stderr.trim().split("\n").at(-1)).toMatch(
+			/-u -k 6\.12\.2.*held back/,
+		);
+		expect(hold()?.ok).toBe(false);
+	});
+
+	test("every installed kernel is tried and every failure is named", () => {
+		lostLaptop(["6.12.1", "6.12.2", "6.12.3"], ["6.12.2", "6.12.3"]);
+		const r = h.run(["refresh", "--now"], LATER);
+		expect(r.status).toBe(1);
+		expect(h.read("boot/initrd.img-6.12.1")).not.toContain("laptop");
+		expect(hold()?.missing).toEqual([
+			"update-initramfs failed: sudo update-initramfs -u -k 6.12.3, sudo update-initramfs -u -k 6.12.2 shows why",
+		]);
+		expect(r.stderr).toContain("update-initramfs failed for 6.12.3");
+		expect(r.stderr).toContain("update-initramfs failed for 6.12.2");
 	});
 });
