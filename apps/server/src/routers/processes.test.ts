@@ -606,6 +606,15 @@ describe("processes.timeline and processes.top", () => {
 		expect(second.status).toBe("fulfilled");
 	});
 
+	test("a caller that went away ends the reading of top", async () => {
+		const gone = appRouter.createCaller(signedIn() as unknown as Context, {
+			signal: AbortSignal.abort(),
+		});
+		await expect(gone.processes.top(range)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+	});
+
 	test("need a session and the feature, and refuse an API token", async () => {
 		const nobody = appRouter.createCaller(signedOut);
 		await expect(nobody.processes.top(range)).rejects.toMatchObject({
