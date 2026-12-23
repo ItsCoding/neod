@@ -1,12 +1,12 @@
 #!/bin/bash
 # E8 and E9: a kernel package install on the finished encrypted host (run in the guest as root, neod up). The same kernel package is reinstalled: its
 # postinst runs update-initramfs, the post-update hook (neo-preboot check) and the kernel hook (pin), exactly as a real kernel update does.
-#   kernel-update.sh e8       the happy case: the new image passes `check`, the pin points to the kernel, `check.json` says ok
-#   kernel-update.sh e9       broken input: /etc/neo/preboot/authorized_keys is gone while the package installs: the hook must fail, the old image stay,
+#   kernel-update.sh ITEM e8       the happy case: the new image passes `check`, the pin points to the kernel, `check.json` says ok
+#   kernel-update.sh ITEM e9       broken input: /etc/neo/preboot/authorized_keys is gone while the package installs: the hook must fail, the old image stay,
 #                             check.json show the problem, the pin stay, Home show the critical item and the reboot button refuse
 # Afterwards the scenario reboots the host (systemctl reboot, bypassing the button) and unlocks it again: that is the "next boot still unlocks".
 set -u
-mode="${1:?e8|e9}"
+mode="${2:?e8|e9}"
 ver="$(uname -r)"
 pkg="$(dpkg -S "/boot/vmlinuz-$ver" 2>/dev/null | head -n 1 | cut -d: -f1)"
 img="/boot/initrd.img-$ver"
@@ -53,7 +53,7 @@ else
 	expect_match E9 "Home shows the unlock-environment item" 'preboot-incomplete' "$att"
 	imp="$("${API[@]}" query updates.apt.rebootImpact 2>&1 | head -c 1500)"
 	info E9 "rebootImpact: $(printf '%s' "$imp" | tr '\n' ' ' | head -c 400)"
-	rb="$("${API[@]}" mutate updates.apt.reboot '{}' 2>&1 | head -c 800)"
+	rb="$("${API[@]}" mutate updates.apt.reboot '{"confirm":"reboot"}' 2>&1 | head -c 800)"
 	info E9 "the reboot button says: $(printf '%s' "$rb" | tr '\n' ' ' | head -c 300)"
 	expect_match E9 "the reboot button refuses and says why" 'unlock environment is incomplete|rebooting now would need a keyboard' "$rb"
 	# the keys come back after the scenario's reboot test, in kernel-update.sh e9-restore

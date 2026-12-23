@@ -1,8 +1,8 @@
 #!/bin/bash
 # D10: which of the disk's passwords open the volume now (run as root on the encrypted host, neod up). The password files are in /home/user (0600, put there by the scenario).
-#   d10-check.sh before|after
+#   d10-check.sh ITEM before|after
 set -u
-step="${1:?before|after}"
+step="${2:?before|after}"
 dev="$(cryptsetup status neo-root 2>/dev/null | sed -n 's/^ *device: *//p')"
 [ -b "$dev" ] || { fail D10 "no device for the open volume neo-root"; exit 0; }
 tp() { cryptsetup open --test-passphrase --key-file="$1" "$dev" >/dev/null 2>&1; }

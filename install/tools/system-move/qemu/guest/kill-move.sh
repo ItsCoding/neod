@@ -1,8 +1,8 @@
 #!/bin/bash
 # G9: SIGKILL of a running move.sh with everything it started (the whole process group: bash, rsync, chroot, apt), as a killed session or a crash would do it,
 # but with no chance for its EXIT trap to run. Prints what is left mounted. Run in the guest as root (vmssh.sh --script).
-#   kill-move.sh [PATTERN]     default: move.sh cutover
-pat="${1:-move.sh cutover}"
+#   kill-move.sh ITEM [PATTERN]     default: move.sh cutover
+pat="${2:-move.sh cutover}"
 pid="$(pgrep -f "bash .*${pat}" | head -n 1)"
 if [ -z "$pid" ]; then fail kill "no process matches 'bash .*$pat'"; exit 0; fi
 pgid="$(ps -o pgid= -p "$pid" | tr -d ' ')"

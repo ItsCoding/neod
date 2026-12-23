@@ -108,6 +108,7 @@ cmd_g13() {
 	cmd_restore enc-finished page
 	bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact | out
 	wait_ssh 1800
+	gs "$GUEST/wait-neod.sh" 2>&1 | out
 	gcheck "$GUEST/g11.sh" G11 || true
 	gcheck "$GUEST/g13.sh" G13 || true
 	stop_vms

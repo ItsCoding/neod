@@ -797,6 +797,28 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 		for (const s of groups) expect(sources).toContain(`cmd_${s}()`);
 	});
 
+	test("gcheck passes the item as the FIRST argument: a guest script that reads $1 reads the item, its own arguments start at $2", () => {
+		const callers = [
+			"scenarios.sh",
+			"plain.sh",
+			"encrypted.sh",
+			"gates.sh",
+			"ts.sh",
+			"doubts.sh",
+		]
+			.map((f) => readFileSync(join(MOVEQ, f), "utf8"))
+			.join("\n");
+		const scripts = [
+			...callers.matchAll(/gcheck "\$GUEST\/([a-z0-9-]+\.sh)"/g),
+		].map((m) => m[1]);
+		expect(scripts.length).toBeGreaterThan(15);
+		for (const s of new Set(scripts)) {
+			const body = readFileSync(join(MOVEQ, "guest", s), "utf8");
+			const first = body.match(/^(\w+)="\$\{1[:?-]/m);
+			if (first) expect(first[1], `${s} reads $1 as ${first[1]}`).toBe("item");
+		}
+	});
+
 	test("run.sh stop does not hang on a guest that ignores the power-down request: the QMP call has a bound and the request is repeated", () => {
 		const run = read("run.sh");
 		expect(run).toContain('nc -w 20 -U "$D/qmp.sock"');

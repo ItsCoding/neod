@@ -1,10 +1,10 @@
 #!/bin/bash
 # E7 (and the plain items): plants a known token where the owner's private data lives, BEFORE `copy`: in a Docker volume of a stack, in the login user's home,
 # in /var/lib/neo, in a raw VM disk image (a file in the libvirt images folder), and in a deleted file (its blocks stay behind). Run in the guest as root.
-#   plant-canary.sh [TOKEN]       default NEOCANARYM5SECRET (letters and digits only, so grep -F and a name need no escaping)
+#   plant-canary.sh ITEM [TOKEN]       default NEOCANARYM5SECRET (letters and digits only, so grep -F and a name need no escaping)
 # The token is written to /var/lib/neo-move-canary.txt's list of places (the file itself carries no token) so that name-scan.sh knows what to count.
 set -u
-token="${1:-NEOCANARYM5SECRET}"
+token="${2:-NEOCANARYM5SECRET}"
 n=0
 plant() { # path
 	mkdir -p "$(dirname "$1")"

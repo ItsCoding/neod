@@ -1,8 +1,8 @@
 #!/bin/bash
 # G5: writes TOKEN into the RESERVE of the new disk (behind the last partition) so that the leak check of the cut-over has something to find. The reserve was
-# discarded by prepare: this puts one line of data into it. Run in the guest as root.   plant-reserve.sh TOKEN [DISK]
-token="${1:?token}"
-disk="${2:-/dev/nvme0n1}"
+# discarded by prepare: this puts one line of data into it. Run in the guest as root.   plant-reserve.sh ITEM TOKEN [DISK]
+token="${2:?token}"
+disk="${3:-/dev/nvme0n1}"
 end_s="$(sfdisk -d "$disk" | awk -F'[=,: ]+' '/^\/dev/ { for (i = 1; i <= NF; i++) if ($i == "start") s = $(i + 1); for (i = 1; i <= NF; i++) if ($i == "size") z = $(i + 1); e = s + z } END { print e }')"
 total_s="$(blockdev --getsz "$disk")"
 [ "${total_s:-0}" -gt "${end_s:-0}" ] || { fail reserve "no reserve behind the last partition (disk ${total_s:-?} sectors, last partition ends at ${end_s:-?}): $(sfdisk -d "$disk" 2>&1 | tail -n 6 | tr '\n' '|' | cut -c1-500)"; exit 0; }

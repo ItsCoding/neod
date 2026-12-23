@@ -6,7 +6,8 @@
 set -u
 PB=/usr/local/sbin/neo-preboot
 API=(/opt/neo/node/bin/node /root/harness/neoapi.mjs)
-FAIL=/var/tmp/g13-fail.sh
+# not under /tmp or /var/tmp: the unit has PrivateTmp=yes and would not see the file (exit 203)
+FAIL=/usr/local/sbin/g13-fail.sh
 cat >"$FAIL" <<'EOT'
 #!/bin/sh
 echo "g13 text on stdout"
