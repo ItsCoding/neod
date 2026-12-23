@@ -10,7 +10,12 @@ import {
 	type ProcFilesResult,
 	type ShareJudgement,
 } from "@neo/shared";
-import type { HistoryStore, ShareRow, UserRow } from "./history-store.js";
+import {
+	type HistoryStore,
+	PruneClock,
+	type ShareRow,
+	type UserRow,
+} from "./history-store.js";
 import { judge } from "./judge.js";
 import { countsTcp, type Identity, NFS_CLIENT } from "./overview.js";
 import type { SamplerTick } from "./sampler.js";
@@ -130,7 +135,9 @@ export class ProcessRecorder {
 	#minute: Minute | null = null;
 	/** The shares of the last look at the files: what a path is in its share is worked out from these. */
 	#shares: ProcFilesResult["shares"] = [];
+	/** The monotonic time of the prune before: the interval does not go by a wall clock that may step. */
 	#prunedAt: number | null = null;
+	readonly #clock = new PruneClock();
 
 	constructor(deps: RecorderDeps) {
 		this.#deps = deps;
@@ -173,12 +180,10 @@ export class ProcessRecorder {
 		};
 		this.#add(this.#minute, tick);
 
-		if (
-			this.#prunedAt === null ||
-			Math.abs(tick.at - this.#prunedAt) >= PRUNE_MS
-		) {
-			this.#prunedAt = tick.at;
-			this.#deps.store.prune(tick.at);
+		if (this.#prunedAt === null || entry.at - this.#prunedAt >= PRUNE_MS) {
+			this.#prunedAt = entry.at;
+			const may = this.#clock.check(tick.at, entry.at);
+			if (may) this.#deps.store.prune(tick.at, may);
 		}
 	}
 

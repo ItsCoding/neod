@@ -185,6 +185,22 @@ describe("how long it is kept", () => {
 			expect(rows(`select minute from ${table}`)).toEqual([{ minute: T }]);
 	});
 
+	it("removes what lies more than a day in the future when told the clock can be trusted", () => {
+		const { store, rows } = open();
+		const HOUR = 3_600_000;
+		for (const at of [T, T + 12 * HOUR, T + 48 * HOUR]) store.write(record(at));
+		const left = () =>
+			rows("select minute from process_minute order by minute");
+		store.prune(T + MINUTE);
+		expect(left()).toHaveLength(3);
+		store.prune(T + MINUTE, { ahead: true });
+		for (const table of ["process_recorded", "share_minute", "process_minute"])
+			expect(rows(`select minute from ${table} order by minute`)).toEqual([
+				{ minute: T },
+				{ minute: T + 12 * HOUR },
+			]);
+	});
+
 	it("over the row cap the oldest users go first", () => {
 		const { store, rows, count } = open({ rowMax: 3 });
 		for (let i = 0; i < 5; i += 1) store.write(record(T + i * MINUTE, `p${i}`));

@@ -1122,6 +1122,49 @@ describe("pruning", () => {
 		for (let i = 0; i < 360; i += 1) h.look();
 		expect(h.recorded().map((r) => r.minute)).not.toContain(old);
 	});
+
+	const YEAR = 365 * 24 * 3_600_000;
+	/** `minutes` of looks of 10 s. */
+	const run = (h: ReturnType<typeof harness>, minutes: number) => {
+		for (let i = 0; i < 6 * minutes; i += 1) h.look();
+	};
+	const minutes = (h: ReturnType<typeof harness>) =>
+		h.recorded().map((r) => r.minute);
+
+	it("a clock far ahead for a moment removes nothing, and its own rows go once it holds again", () => {
+		const h = harness();
+		run(h, 3);
+		h.step(YEAR);
+		run(h, 3);
+		expect(minutes(h)).toContain(T);
+		expect(minutes(h).at(-1)).toBeGreaterThan(T + YEAR);
+		h.step(-YEAR);
+		run(h, 120);
+		expect(minutes(h)).toContain(T);
+		expect(minutes(h).at(-1)).toBeLessThan(h.wall());
+	});
+
+	it("leaves out the prune after the clock was set, forward or back", () => {
+		for (const jump of [YEAR, -YEAR]) {
+			const h = harness();
+			run(h, 3);
+			h.step(jump);
+			run(h, 90);
+			expect(minutes(h)).toContain(T);
+		}
+	});
+
+	it("is not held up by a clock corrected by minutes", () => {
+		const h = harness();
+		run(h, 1);
+		const old = T - 8 * 24 * 3_600_000;
+		h.db.$client
+			.prepare("insert into process_recorded (minute, seconds) values (?, 60)")
+			.run(old);
+		h.step(5 * MINUTE);
+		run(h, 61);
+		expect(minutes(h)).not.toContain(old);
+	});
 });
 
 describe("the TCP traffic of the programs of the host", () => {

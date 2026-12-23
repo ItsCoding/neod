@@ -2,7 +2,7 @@ import type { HostDrivers } from "@neo/host";
 import type { Db } from "../../db/open.js";
 import type { StorageService } from "../../storage/service.js";
 import type { ActivityService } from "../service.js";
-import { HistoryStore } from "./history-store.js";
+import { HistoryStore, PruneClock } from "./history-store.js";
 import { ProcessOverview } from "./overview.js";
 import { ProcessRecorder } from "./recorder.js";
 import { ProcessSampler, type SamplerTimers } from "./sampler.js";
@@ -81,7 +81,12 @@ export function createHistoryKeeper(options: {
 	onError: (error: unknown) => void;
 }): { start(): void; stop(): void } {
 	const store = new HistoryStore(options);
-	const prune = () => store.prune(options.clock());
+	const trusted = new PruneClock();
+	const prune = () => {
+		const now = options.clock();
+		const may = trusted.check(now, performance.now());
+		if (may) store.prune(now, may);
+	};
 	let timer: NodeJS.Timeout | undefined;
 	return {
 		start() {

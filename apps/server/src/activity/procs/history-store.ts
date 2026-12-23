@@ -1,5 +1,5 @@
 import { PROCESS_HISTORY_KEEP_MS, PROCESS_HISTORY_ROWS_MAX } from "@neo/shared";
-import { lt, sql } from "drizzle-orm";
+import { gt, lt, or, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import {
 	processMinute,
@@ -39,6 +39,28 @@ export interface HistoryStoreOptions {
 }
 
 type Coded = { code?: unknown; cause?: { code?: unknown } } | null;
+
+/** A wall clock that moved this much more or less than the monotonic one was set, not read. */
+const CLOCK_JUMP_MS = 3_600_000;
+const AHEAD_MS = 24 * 3_600_000;
+
+/**
+ * Whether a prune may go by the wall clock. The one after a jump is left out: a clock that is far ahead for a moment
+ * would take the whole week with it. A clock that held since the prune before is trusted to say what lies in the
+ * future, too. The first prune of a process has nothing to compare with.
+ */
+export class PruneClock {
+	#last: { wall: number; monotonic: number } | null = null;
+
+	/** Null: leave this prune out. */
+	check(wall: number, monotonic: number): { ahead: boolean } | null {
+		const last = this.#last;
+		this.#last = { wall, monotonic };
+		if (!last) return { ahead: false };
+		const moved = wall - last.wall - (monotonic - last.monotonic);
+		return Math.abs(moved) > CLOCK_JUMP_MS ? null : { ahead: true };
+	}
+}
 
 export class HistoryStore {
 	readonly #db: Db;
@@ -90,19 +112,40 @@ export class HistoryStore {
 		);
 	}
 
-	/** Removes what is older than 7 days, and the oldest users over the row cap. */
-	prune(now: number): void {
+	/**
+	 * Removes what is older than 7 days, and the oldest users over the row cap. With `ahead` also what lies more than a
+	 * day in the future: a clock that was ahead for a while left it, and it would never grow old.
+	 */
+	prune(now: number, { ahead = false } = {}): void {
+		const until = ahead ? now + AHEAD_MS : Number.MAX_SAFE_INTEGER;
 		const since = now - PROCESS_HISTORY_KEEP_MS;
 		this.#change(
 			() => {
 				this.#db.transaction(
 					(tx) => {
 						tx.delete(processRecorded)
-							.where(lt(processRecorded.minute, since))
+							.where(
+								or(
+									lt(processRecorded.minute, since),
+									gt(processRecorded.minute, until),
+								),
+							)
 							.run();
-						tx.delete(shareMinute).where(lt(shareMinute.minute, since)).run();
+						tx.delete(shareMinute)
+							.where(
+								or(
+									lt(shareMinute.minute, since),
+									gt(shareMinute.minute, until),
+								),
+							)
+							.run();
 						tx.delete(processMinute)
-							.where(lt(processMinute.minute, since))
+							.where(
+								or(
+									lt(processMinute.minute, since),
+									gt(processMinute.minute, until),
+								),
+							)
 							.run();
 						const rows =
 							tx.select({ n: sql<number>`count(*)` }).from(processMinute).get()
