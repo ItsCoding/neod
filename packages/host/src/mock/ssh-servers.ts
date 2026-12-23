@@ -21,6 +21,9 @@ import { keyOf } from "./remote-server.js";
 
 export const MOCK_SERVER_PASSWORD = "mock-password";
 export const MOCK_JUMP_PASSWORD = "mock-jump-password";
+/** What 192.168.1.57 takes once a session has used the old password there. */
+export const MOCK_CHANGED_PASSWORD = "mock-new-password";
+const CHANGING = "192.168.1.57";
 const BASTION = "bastion.example.com";
 
 interface MockServer {
@@ -63,6 +66,8 @@ const SERVERS: Record<string, MockServer> = {
 	},
 	// the password has expired
 	"192.168.1.56": { ...ORDINARY, keys: false, after: "change" },
+	// its password is changed on the server after the first session login: the saved one is refused from then on
+	[CHANGING]: { ...ORDINARY },
 	[BASTION]: { ...ORDINARY, password: MOCK_JUMP_PASSWORD },
 };
 
@@ -96,6 +101,8 @@ export function createMockSshServers(
 	const timeoutMs = options.timeoutMs ?? 1000;
 	/** 192.168.1.52 once someone signed in with its first key. */
 	let rekeyed = false;
+	/** 192.168.1.57 once a session signed in there. */
+	let passwordChanged = false;
 	/** `address user comment` of every line of neod's that was put on a server. */
 	const installed = new Set<string>();
 
@@ -142,8 +149,11 @@ export function createMockSshServers(
 		}
 		const password = at.signIn.password();
 		if (password === null) throw new ServerSignInError(hop, "changed");
-		const reason =
-			password === server.password ? server.after : ("password" as const);
+		const right =
+			at.address === CHANGING && passwordChanged
+				? MOCK_CHANGED_PASSWORD
+				: server.password;
+		const reason = password === right ? server.after : ("password" as const);
 		if (reason) {
 			report?.({ hop, result: "refused", reason });
 			throw new ServerSignInError(hop, { reason });
@@ -228,6 +238,10 @@ export function createMockSshServers(
 				? "removed"
 				: "absent";
 		},
-		login,
+		async login(endpoint, report) {
+			const server = await login(endpoint, report);
+			if (endpoint.address === CHANGING) passwordChanged = true;
+			return server;
+		},
 	};
 }
