@@ -107,6 +107,13 @@ const renamed = (below: string): HeldFile => ({
 	source: null,
 });
 
+/** A server that starts helpers while it reads: moved 40, read 42, `children` of them in looks where it reaped one. */
+const helped = (children: number) =>
+	program("immich", [on("photos", file({ movedBytes: 40 * MB }))], {
+		readBytes: 42 * MB,
+		readOfChildren: children * MB,
+	});
+
 // The 26 examples of design 3.6, by number; from 27 on the cases found in review.
 const TABLE: [number, string, JudgeWindow, unknown][] = [
 	[
@@ -437,12 +444,209 @@ const TABLE: [number, string, JudgeWindow, unknown][] = [
 		),
 		[["media", "data", "possible", null, ["tail possible"]]],
 	],
+	[
+		30,
+		"the bigger mover, its bytes all in looks where it reaped a child",
+		window([photos(60)], [reader("cp", "photos", 18, 19), helped(42)]),
+		[["photos", "data", "possible", null, ["immich possible", "cp possible"]]],
+	],
+	[
+		31,
+		"the bigger mover, a part of its bytes in such looks",
+		window([photos(60)], [reader("cp", "photos", 18, 19), helped(25)]),
+		[["photos", "data", "possible", null, ["immich possible", "cp possible"]]],
+	],
+	[
+		32,
+		"the only mover is in doubt, a fitting idle holder beside it",
+		window(
+			[photos(60)],
+			[
+				program("bash", [on("photos", file({ movedBytes: 16 * MB }))], {
+					readBytes: 16 * MB,
+					readOfChildren: 16 * MB,
+				}),
+				reader("vm", "photos", 0, 60),
+			],
+		),
+		[["photos", "data", "possible", null, ["vm possible", "bash possible"]]],
+	],
+	[
+		33,
+		"a fitting holder that has something open on another busy share too",
+		window(
+			[photos(56), share("media", { readBytes: 40 * MB })],
+			[
+				reader("cp", "photos", 16, 16),
+				program("web-01", [on("photos", file()), on("media", file())], {
+					readBytes: 40 * MB,
+				}),
+			],
+		),
+		[
+			["photos", "data", "possible", null, ["web-01 possible", "cp possible"]],
+			["media", "data", "possible", null, ["web-01 possible"]],
+		],
+	],
+	[
+		34,
+		"many files each moved within the bound",
+		window(
+			[photos(60)],
+			[
+				reader("cp", "photos", 25, 25),
+				program(
+					"indexer",
+					[
+						on(
+							"photos",
+							...Array.from({ length: 10 }, () =>
+								file({ movedBytes: 30 * MB }),
+							),
+						),
+					],
+					{ readBytes: 16 * MB },
+				),
+			],
+		),
+		[["photos", "data", "possible", null, ["cp possible", "indexer possible"]]],
+	],
+	[
+		35,
+		"a mover beside a database whose bytes are not all read",
+		window(
+			[photos(60)],
+			[
+				reader("cp", "photos", 16, 16),
+				program("postgres", [on("photos", file())], {
+					readBytes: 50 * MB,
+					unknownBytes: true,
+				}),
+			],
+		),
+		[
+			[
+				"photos",
+				"data",
+				"possible",
+				null,
+				["postgres possible", "cp possible"],
+			],
+		],
+	],
 ];
+
+// ---- doubt about one program never helps another (design 13.11) ----
+
+const NONE = { readBytes: 0, writeBytes: 0, writeBytesSpan: 0 };
+const childrens = (p: JudgeProgram, part: number): Partial<JudgeProgram> => ({
+	// only ever more doubt than the row has
+	readOfChildren: Math.max(p.readOfChildren, p.readBytes * part),
+	writeOfChildrenSpan: Math.max(p.writeOfChildrenSpan, p.writeBytesSpan * part),
+});
+
+/** A way to know less about one program; `itself`: it must not gain by it either. */
+const DOUBTS: {
+	name: string;
+	itself: boolean;
+	of: (p: JudgeProgram) => JudgeProgram;
+	shares?: JudgeShare[];
+}[] = [
+	{
+		name: "all its bytes may be a child's",
+		itself: true,
+		of: (p) => ({ ...p, ...childrens(p, 1) }),
+	},
+	{
+		name: "half its bytes may be a child's",
+		itself: true,
+		of: (p) => ({ ...p, ...childrens(p, 0.5) }),
+	},
+	{
+		name: "its bytes are not all known",
+		itself: false,
+		of: (p) => ({ ...p, unknownBytes: true }),
+	},
+	{
+		name: "its bytes are not known at all",
+		itself: false,
+		of: (p) => ({
+			...p,
+			...NONE,
+			readOfChildren: 0,
+			writeOfChildrenSpan: 0,
+			unknownBytes: true,
+		}),
+	},
+	{
+		name: "it has a file open on another busy share too",
+		itself: true,
+		of: (p) => ({ ...p, holds: [...p.holds, on("elsewhere", file())] }),
+		shares: [share("elsewhere", { readBytes: MB, writeBytes: MB })],
+	},
+];
+
+const RANKS = { open: 0, possible: 1, likely: 2 };
+
+/** Every holder that is more certain in `after` than it was in `before`, on the shares of `before`. */
+function gained(before: JudgeWindow, after: JudgeWindow, but: string | null) {
+	const then = judge(before);
+	const now = judge(after);
+	return then.flatMap((judgement) =>
+		(now.find((j) => j.share === judgement.share)?.holders ?? []).flatMap(
+			(h) => {
+				if (h.key === but) return [];
+				const was =
+					judgement.holders.find((o) => o.key === h.key)?.certainty ?? "open";
+				return RANKS[h.certainty] > RANKS[was]
+					? [`${judgement.share} ${h.key}: ${was} -> ${h.certainty}`]
+					: [];
+			},
+		),
+	);
+}
+
+describe("judge: doubt about one program never makes anybody more certain", () => {
+	it.each(DOUBTS)("$name", ({ itself, of, shares = [] }) => {
+		const found = TABLE.flatMap(([n, , input]) =>
+			input.programs.flatMap((doubted) => {
+				const after = {
+					...input,
+					shares: [...input.shares, ...shares],
+					programs: input.programs.map((p) => (p === doubted ? of(p) : p)),
+				};
+				return gained(input, after, itself ? null : doubted.key).map(
+					(g) => `row ${n}, doubting ${doubted.key}: ${g}`,
+				);
+			}),
+		);
+		expect(found).toEqual([]);
+	});
+
+	it("nor does a look that may miss holders", () => {
+		const found = TABLE.flatMap(([n, , input]) =>
+			gained(input, { ...input, partial: true }, null).map(
+				(g) => `row ${n}: ${g}`,
+			),
+		);
+		expect(found).toEqual([]);
+	});
+
+	it("bytes of children do not bring a too busy program into the fitting range", () => {
+		const own = program("sh", [on("photos", file())], {
+			readBytes: 200 * MB,
+			readOfChildren: 160 * MB,
+		});
+		expect(said(window([photos(40)], [own]))).toEqual([
+			["photos", "data", "possible", null, ["sh possible"]],
+		]);
+	});
+});
 
 describe("judge: the examples of design 3.6", () => {
 	it("has all 26 rows, and the cases after them", () => {
 		expect(TABLE.map((row) => row[0])).toEqual(
-			Array.from({ length: 29 }, (_, i) => i + 1),
+			Array.from({ length: 35 }, (_, i) => i + 1),
 		);
 	});
 
@@ -483,6 +687,38 @@ describe("judge: the examples of design 3.6", () => {
 				alsoPossible: null,
 			},
 		]);
+	});
+});
+
+describe("judge: doubt, over a grid of two holders", () => {
+	// moved, read and the part of the read that may be a child's, against a share that read 60 MB
+	const variants = [0, 16, 40, 90].flatMap((pos) =>
+		[0, 16, 42, 130].flatMap((read) =>
+			[0, 0.75].map((part) => (key: string) => ({
+				...reader(key, "photos", pos, read),
+				readOfChildren: read * part * MB,
+			})),
+		),
+	);
+	const pairs = variants.flatMap((a) =>
+		variants.map((b) => window([photos(60)], [a("a"), b("b")])),
+	);
+
+	it.each(DOUBTS)("$name", ({ itself, of, shares = [] }) => {
+		const found = pairs.flatMap((input, n) =>
+			input.programs.flatMap((doubted) =>
+				gained(
+					input,
+					{
+						...input,
+						shares: [...input.shares, ...shares],
+						programs: input.programs.map((p) => (p === doubted ? of(p) : p)),
+					},
+					itself ? null : doubted.key,
+				).map((g) => `pair ${n}, doubting ${doubted.key}: ${g}`),
+			),
+		);
+		expect(found.slice(0, 5)).toEqual([]);
 	});
 });
 
@@ -657,34 +893,40 @@ describe("judge: the edges", () => {
 		]);
 	});
 
-	it("a mover is likely beside a moved position of unknown bytes only twice as far", () => {
-		expect(certain(beside(blind(S / 2), worker(S / 4, S)))).toEqual([
+	it("no mover is likely beside a file of a holder whose bytes are not known", () => {
+		expect(certain(beside(blind(S / 4), worker(S / 2, S)))).toEqual([
 			"a possible",
 			"blind possible",
 		]);
-		expect(certain(beside(blind(S / 4), worker(S / 2, S)))).toEqual([
+		expect(certain(beside(blind(0), worker(S / 2, S)))).toEqual([
+			"a possible",
+			"blind open",
+		]);
+		// a folder cannot have carried the bytes
+		const listing = program("b", [on("photos", folder())], {
+			unknownBytes: true,
+		});
+		expect(certain(beside(listing, worker(S / 2, S)))).toEqual([
 			"a likely",
-			"blind possible",
+			"b open",
 		]);
 	});
 
-	it("does not say that holders with unknown bytes were idle", () => {
-		expect(said(one(blind(0)))).toEqual([
-			["photos", "data", "nobody", null, ["blind open"]],
+	it("a position that only all of a program's bytes explain still speaks against others", () => {
+		// b moved as far as a: its own bytes do not explain that, all of them do
+		const b = (read: number) =>
+			program("b", [on("photos", file({ movedBytes: S / 2 }))], {
+				readBytes: read,
+				readOfChildren: read,
+			});
+		expect(certain(beside(b(S / 4), worker(S / 2, S)))).toEqual([
+			"a possible",
+			"b possible",
 		]);
-		expect(said(beside(blind(0), still(1)))).toEqual([
-			["photos", "data", "nobody", "no-fit", ["a open", "blind open"]],
-		]);
-	});
-
-	it("after a partial look without a holder does not say that nobody has a file open", () => {
-		const empty = (partial: boolean) =>
-			said(window([share("photos", { readBytes: S })], [], partial));
-		expect(empty(false)).toEqual([
-			["photos", "data", "nobody", "nobody-open", []],
-		]);
-		expect(empty(true)).toEqual([
-			["photos", "data", "nobody", "partial-list", []],
+		// not even all of them: it was sought
+		expect(certain(beside(b(S / 4 - 1), worker(S / 2, S)))).toEqual([
+			"a likely",
+			"b possible",
 		]);
 	});
 

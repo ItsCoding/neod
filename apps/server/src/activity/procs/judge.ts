@@ -60,8 +60,11 @@ export interface JudgeProgram {
 	writeBytesSpan: number;
 	writeOfChildrenSpan: number;
 	/**
-	 * Its bytes are not all known (`io` of one of its processes not read, or the last look was long ago, so that they
-	 * cover more time than the share's): the four numbers above are not the whole, and a moved position proves little.
+	 * Its bytes are not all known: the four numbers above are not the whole, and a moved position proves little. One
+	 * flag for the program and the whole span, so true when it holds for ANY of its processes in ANY look of the span:
+	 * a change marked `unknownBytes` (`io` not read, or no whole look before to count from), a holder with no change in
+	 * the sample at all (a truncated look), or a look so long after the one before that the bytes cover more time than
+	 * the share's.
 	 */
 	unknownBytes: boolean;
 	/** The shares it had something open on in the span, one entry per share. */
@@ -225,18 +228,25 @@ function judgeWay(
 				f.kind === "file" && (f.access === way || f.access === "readwrite"),
 		);
 		const unknown = program.unknownBytes;
-		// With unknown bytes no jump can be told from traffic, and nothing is concluded from the movement beyond "possible".
-		const counted = usable.filter(
-			(f) => unknown || couldBeTraffic(moved(f), own),
-		);
-		const m = counted.reduce((sum, f) => sum + moved(f), 0);
-		const worked = !unknown && m >= S * REAL_PART && b >= S * REAL_PART;
+		const movement = (files: JudgeFile[]) =>
+			files.reduce((sum, f) => sum + moved(f), 0);
+		// How far it can have moved by traffic, if it read or wrote `of`: no file further than that allows, nor all together.
+		const within = (of: number) =>
+			Math.min(
+				RIVAL * of,
+				movement(usable.filter((f) => couldBeTraffic(moved(f), of))),
+			);
+		// With unknown bytes no jump can be told from traffic.
+		const m = unknown ? movement(usable) : within(own);
+		// What speaks for the program is judged on the bytes that are surely its own; what speaks against naming another,
+		// on all it can be. So doubt about one program never helps another.
+		const roomToFit = S >= BYTES_FLOOR && usable.length > 0 && b >= S * FIT[0];
+		const couldFit = roomToFit && own <= S * FIT[1];
 		const fits =
 			!unknown &&
-			S >= BYTES_FLOOR &&
+			roomToFit &&
 			own >= S * FIT[0] &&
-			own <= S * FIT[1] &&
-			usable.length > 0 &&
+			b <= S * FIT[1] &&
 			!busy.some((s) => filesOn(program, s.share, way) !== null);
 		return [
 			{
@@ -244,10 +254,16 @@ function judgeWay(
 				b,
 				own,
 				m,
-				worked,
+				worked: !unknown && m >= S * REAL_PART && b >= S * REAL_PART,
+				reach: b >= S * REAL_PART ? within(b) : 0,
 				fits,
+				// Whether it speaks against a mover: with unknown bytes it can have read or written anything.
+				outdoes: (mover: number) =>
+					unknown ? usable.length > 0 : couldFit && b >= RIVAL * mover,
 				weak: b >= S * WEAK_PART,
-				movedNow: counted.some((f) => f.movedBytes > 0),
+				movedNow: usable.some(
+					(f) => f.movedBytes > 0 && (unknown || couldBeTraffic(moved(f), own)),
+				),
 				unknown,
 				// Movement alone, as far as a mover's: it could be the one.
 				blindMover: unknown && m >= S * REAL_PART,
@@ -255,23 +271,27 @@ function judgeWay(
 		];
 	});
 
-	const movers = rows.filter((r) => r.worked).sort((a, b) => b.m - a.m);
-	const [first, next] = movers;
+	const [first] = rows.filter((r) => r.worked).sort((a, b) => b.m - a.m);
+	const somebodyMoved = rows.some((r) => r.reach >= S * REAL_PART);
 	let likely: { key: string; certainty: "likely" | "possible" } | null = null;
 	if (first) {
 		const rival = Math.max(
-			next?.m ?? 0,
-			...rows.filter((r) => r.blindMover).map((r) => r.m),
+			0,
+			...rows
+				.filter((r) => r !== first && r.reach >= S * REAL_PART)
+				.map((r) => r.reach),
 		);
 		const clear = first.m >= RIVAL * rival;
 		// Bytes that may be an ended child's make at most "possible".
 		const owned = first.own >= S * REAL_PART;
-		const outdone = rows.some(
-			(r) => r !== first && r.fits && r.b >= RIVAL * first.b,
-		);
+		const outdone = rows.some((r) => r !== first && r.outdoes(first.b));
 		if (clear && owned && !outdone)
 			likely = { key: first.key, certainty: "likely" };
-	} else if (!window.partial && !rows.some((r) => r.unknown)) {
+	} else if (
+		!somebodyMoved &&
+		!window.partial &&
+		!rows.some((r) => r.unknown)
+	) {
 		const sole = rows.find(
 			(r) => r.fits && !rows.some((o) => o !== r && o.b >= r.own / RIVAL),
 		);
@@ -359,7 +379,6 @@ function judgeShare(share: JudgeShare, window: JudgeWindow): ShareJudgement {
 			({ program: p }) => p.readBytes > 0 || p.writeBytesSpan > 0,
 		);
 		const unknown = holders.some(({ program: p }) => p.unknownBytes);
-		// Only what was seen is said: not "nobody" after a partial look, not "idle" without the bytes.
 		if (holders.length === 0)
 			reason = window.partial ? "partial-list" : "nobody-open";
 		else if (busy) reason = "no-fit";
