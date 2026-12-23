@@ -281,28 +281,30 @@ the connection, so nothing is written to the second box's own disks except a tem
   choice only shows where Settings may be used and a second box has been added. A machine is only ever replaced on the box it is
   on. A backup of a machine that the other box cannot run (another processor architecture, a network bridge that box does not
   have) is refused before anything is copied.
-- **A restore that loses its connection.** The restore does not guess from what it was told last: when the box did not answer, it
-  asks the box what is there (which machine is defined, which firmware state is kept) and waits a while for a box that is away.
-  The old firmware state (UEFI variables, TPM) stays on the box, in libvirt's own folders, until the restore is settled, and a
-  restore that fails or is stopped puts the old machine back as it was. If the box does not come back in time, the restore stops
-  and says so; the old machine is still there, and if its firmware state could not be put back yet the message says not to start
-  it until neo has done that. The panel writes down which firmware state it is moving, and a fingerprint of the files before and
-  after, before it touches the box. If the panel is restarted in the middle, or the box is away when the restore wants to put
-  things right, the panel's next check (at the start, every hour, and when the box is back) looks at what the box says: a machine
-  that stands on the restored disks gets the state of the backup, a machine on its old disks gets its old state back, but only
-  while the machine's firmware files are still exactly what the restore left. A machine that has run since (started by you, or by
-  the box after a reboot) keeps the state it ran with: neo changes nothing, keeps every copy and says so on Home. The Home item
-  stays until you decide: **Leave it as it is** keeps the machine's state and deletes what the restore staged and kept; **Put the
-  old state back** (only for a machine that is back on its old disks, and only while it is shut down) gives it the state it had
-  before the restore, and what it wrote to its UEFI and TPM state since is lost. Each asks you to type the machine's name, and
-  restoring the machine again ends it too. If neo gets an error from the box each time it tries to finish a restore, it asks the
-  same way on its second try, instead of trying for ever. A box that loses power, or a helper that is restarted, in the middle of
-  moving the firmware files leaves nothing half done for good: the same step, run again by the restore or by the check, picks up
-  where it stopped. The state from before a restore is also kept as long as the old disks it belongs to are there (an
-  interrupted restore lists them on Home); it goes when they do. A new restore of the same machine first finishes an earlier one
-  that did not end, or is refused at once (before anything is copied) while that needs the box or a stopped machine. A machine
-  restored as a new machine has no old state, so nothing is kept for it. All of this holds for machines on this server as well:
-  a restore over a machine keeps its old firmware state until the restore is settled, on either box.
+- **A restore that loses its connection.** The restore does not guess from what it was told last: when the box did not
+  answer, it asks the box what is there (which machine is defined, which firmware state is kept) and waits a while for a box
+  that is away. The old firmware state (UEFI variables, TPM) stays on the box, in libvirt's own folders, until the restore is
+  settled, and a restore that fails or is stopped puts the old machine back as it was. If the box does not come back in time,
+  the restore stops and says so; the old machine is still there, and if its firmware state could not be put back yet the
+  message says not to start it until neo has done that. The panel writes down which firmware state it is moving, and a
+  fingerprint of the files before and after, before it touches the box. If the panel is restarted in the middle, or the box
+  is away when the restore wants to put things right, the panel's next check (at the start, every hour, and when the box is
+  back) looks at what the box says: a machine that stands on the restored disks gets the state of the backup, a machine on
+  its old disks gets its old state back, but only while the machine's firmware files are still exactly what the restore left.
+  A machine that has run since (started by you, or by the box after a reboot) keeps the state it ran with: neo changes
+  nothing, keeps every copy and says so on Home. The Home item stays until you decide: **Leave it as it is** keeps the
+  machine's state and clears away what the restore staged and kept (a copy stays, see *Older UEFI and TPM files are kept*);
+  **Put the old state back** (only for a machine that is back on its old disks, and only while it is shut down) gives it the
+  state it had before the restore, and what it wrote to its UEFI and TPM state since is replaced (a copy stays). Each asks you to type the
+  machine's name, and restoring the machine again ends it too. If neo gets an error from the box each time it tries to finish
+  a restore, it asks the same way on its second try, instead of trying for ever. A box that loses power, or a helper that is
+  restarted, in the middle of moving the firmware files leaves nothing half done for good: the same step, run again by the
+  restore or by the check, picks up where it stopped. The state from before a restore is also kept as long as the old disks
+  it belongs to are there (an interrupted restore lists them on Home); it goes when they do. A new restore of the same
+  machine first finishes an earlier one that did not end, or is refused at once (before anything is copied) while that needs
+  the box or a stopped machine. A machine restored as a new machine has no old state, so nothing is kept for it. All of this
+  holds for machines on this server as well: a restore over a machine keeps its old firmware state until the restore is
+  settled, on either box.
 - **An old disk that stays.** Restoring over a machine deletes its old disks afterwards. If another machine still stands on one
   (a copy made from it), it stays: Home says so and the machine's page in Backups lists it with **Remove it** (which asks once
   more). It is removed by itself as soon as nothing uses it, and never while something does. The panel writes down the old disks
@@ -335,10 +337,11 @@ All of this is there only with a second box.
 - **The kept original** is a locked row on its box in the list and the sidebar (under the status filter All), with **Go back…** and
   **Delete the original…**; the moved machine's page has both too. Both say what is lost and ask for the password. They are off,
   with the reason, while a box is away or on another release.
-- **Before a moved machine is deleted or restored over** the dialog says when the copy holds the only TPM state or UEFI variables
-  left (the original on the first box no longer has what was moved). The button waits while neod looks. When neod cannot look, the
-  dialog says so, and typing the machine's name stands for your own look. A restore that leaves the UEFI and TPM state alone says
-  nothing about it.
+- **Before a moved machine is deleted or restored over** the dialog says when the copy holds the only TPM state or UEFI
+  variables left (the original on the first box no longer has what was moved). The button waits while neod looks. When neod
+  cannot look, the dialog says so, and typing the machine's name stands for your own look. A delete takes that state with it.
+  A restore replaces it and keeps a copy (see *Older UEFI and TPM files are kept*). A restore that leaves the UEFI and TPM
+  state alone says nothing about it.
 - **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it and
   **Settle this move…**. neod also tries again every five minutes and when a box comes back.
 - **Settle this move** shows what neod sees on each box and what settling would do, and deletes no disk. It closes the move
@@ -354,14 +357,14 @@ All of this is there only with a second box.
   the machine is on both boxes, neod starts neither, and Home asks which one to keep). For a move that was finished, Home offers
   this once the box has been away for a day. Removing the box is refused while a move or a kept original names it, so settle
   first. A move that is not finished refuses a restore over the machine, never a restore under another name.
-- **A move neod ends by itself after all.** When clearing the other box failed for a moment, neod puts the original back and
-  keeps the move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the ones that
-  were moved. neod still ends the move when it is certain: the files were the moved ones when neod put the original back, the
-  machine runs there now, both boxes answer, and the other box has nothing but copies (no definition of it, no UEFI or TPM file
-  written there, no disk written since it was checked). neod then removes the copy of the disks there. It keeps the copied UEFI
-  and TPM files: the ones on the first box differ, and a start that wrote them and a start that made new, empty ones look the same.
-  They are removed by the next move or restore of the machine to that box, and by deleting it there. In every other case the move
-  stays a question for you.
+- **A move neod ends by itself after all.** When clearing the other box failed for a moment, neod puts the original back
+  and keeps the move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the
+  ones that were moved. neod still ends the move when it is certain: the files were the moved ones when neod put the original
+  back, the machine runs there now, both boxes answer, and the other box has nothing but copies (no definition of it, no UEFI
+  or TPM file written there, no disk written since it was checked). neod then removes the copy of the disks there. It keeps
+  the copied UEFI and TPM files: the ones on the first box differ, and a start that wrote them and a start that made new,
+  empty ones look the same. The next move or restore of the machine to that box keeps a copy of them aside before it replaces
+  them; deleting the machine there removes them. In every other case the move stays a question for you.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
@@ -385,12 +388,15 @@ once the other box has used them, so the first box keeps them until you delete t
 UUID on the first box: nothing there can be created under them, nothing sweeps its disks, a backup or a restore never removes them,
 and the Disk app lists them as owned by the original. It takes room: delete it when you are sure.
 
-- **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is lost) and
-  defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
-  original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not exactly the ones that were
-  moved (the copy keeps running, and the message says which file is missing, empty or different). To have the machine back there with
-  the copy's files, delete the original and then move the machine. The files are compared exactly also when somebody defined the
-  original again by hand beside the copy; when it ran there, going back is refused.
+- **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is
+  lost) and defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a
+  disk of the original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not
+  exactly the ones that were moved (the copy keeps running, and the message says which file is missing, empty or different).
+  To have the machine back there with the copy's files, delete the original and then move the machine. After a choice in
+  "Settle this move" that keeps the machine on the other box, what the first box holds then counts as the original's: going
+  back works, the copy's UEFI and TPM files are kept aside, and the dialog says when the first box may not have them. The
+  files are compared exactly also when somebody defined the original again by hand beside the copy; when it ran there, going
+  back is refused.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
@@ -456,14 +462,46 @@ still waiting there only when the state is complete or the guest has written its
 put right, and a box that is gone for good is not asked. The row of the move owns the files a commit keeps until the helper has settled
 them, so a move whose last step could not be reached stays open and is finished (or taken back) by the check every five minutes.
 
-**Files that stay.** What was copied to the other box and is not in place yet may be the only copy of the machine's TPM keys: a
-copy that was started some other way can have booted with an empty TPM. So when such a copy has written its own state, but the
-first box is gone for good, or cannot show the original's UEFI and TPM files any more, the move is closed and the waiting files
-stay on the other box, beside the live ones, with `.neo-new` in their names (in libvirt's NVRAM folder and in the machine's swtpm
-folder). The panel's log says so, and so does the answer of "Settle this move". neod does not put them in place. The next restore
-or move of that machine to that box removes them, and so do two other things, for the TPM part: deleting the machine on that box, and
-going back (libvirt takes the whole TPM folder with a machine it deletes; going back is refused while the first box lacks what waits
-there). Copy them away first if you may need them.
+**Files that stay.** What was copied to the other box and is not in place yet may be the only copy of the machine's TPM keys:
+a copy that was started some other way can have booted with an empty TPM. So when such a copy has written its own state, but
+the first box is gone for good, or cannot show the original's UEFI and TPM files any more, the move is closed and the waiting
+files stay on the other box, beside the live ones, with `.neo-new` in their names (in libvirt's NVRAM folder and in the
+machine's swtpm folder). The panel's log says so, and so does the answer of "Settle this move". neod does not put them in
+place. The next restore or move of that machine to that box keeps a copy of them aside before it removes them (see below).
+Deleting the machine on that box yourself takes the TPM part with it, without a copy: libvirt removes the whole TPM folder.
+Copy them away first if you may need them.
+
+### Older UEFI and TPM files are kept
+
+Where neod removes or replaces a machine's UEFI variables or TPM state (a move, taking a move back, "Settle this move", going
+back, a restore, an update that is put back, clearing away what a failed job left on a box), neod's helper on that box first
+keeps a copy. This holds on both boxes. When the copy cannot be made (a full or failing disk), the step stops and nothing is
+removed. **Your own "delete this machine" deletes as before**, and so do two other things you ask for yourself: going back to
+a snapshot, and a reset of the UEFI variables with a hardware change. What you do on the box by hand (`virsh undefine`, `rm`)
+is not covered either.
+
+The copies are in `/var/lib/libvirt/neo-firmware/<uuid of the machine>/`, one folder per step, named by its time (UTC) and
+kind: `20261223T140000Z-tpm/`, `20261223T140000Z-nvram/`. The files in it have the names they had. Only root can read them: a
+TPM state holds keys. The newest 5 folders of each kind of a machine are always kept; an older one is removed only once it is
+90 days old, and only when a newer one is added. The same files kept twice are stored once. The job or the panel's log says
+when something was kept and where, and so does neod-helper's journal (`journalctl -u neo-helper`). Removing neod leaves the
+folder.
+
+**Putting one back by hand**, as root on that box, with the machine shut down. First copy what is there now to a folder of
+your own, so that nothing is lost whichever way it goes. Then copy the kept file over the one in libvirt's folder with plain
+`cp`, which keeps the owner and mode of the file that is there:
+
+```sh
+ls /var/lib/libvirt/neo-firmware/<uuid>/
+# UEFI variables
+cp /var/lib/libvirt/neo-firmware/<uuid>/<time>-nvram/<name>_VARS.qcow2 /var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2
+# TPM state, each file of the folder
+cp /var/lib/libvirt/neo-firmware/<uuid>/<time>-tpm/tpm2-00.permall /var/lib/libvirt/swtpm/<uuid>/tpm2/tpm2-00.permall
+```
+
+A TPM file that was not there gets the owner of the others (`chown --reference=<a file beside it> <file>`), and when the
+whole folder is missing, start the machine once and shut it down so that libvirt makes it. A disk encrypted with the TPM
+needs the TPM state of the same time, or its recovery key.
 
 **A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
 the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose
@@ -474,8 +512,9 @@ takes only what the disk holds, and the check afterwards still compares the whol
 speed; the speed is remembered for the estimate of the next move between the two boxes. The room check counts the whole disk, so
 it is on the safe side.
 
-**Not covered:** the UEFI and TPM files of an original that is deleted stay in libvirt's own folders of the first box (no helper
-operation removes them); a later move of the machine to that box replaces them. The terminal of a moved machine opens from the first box at the machine's address on the LAN, as before.
+**Not covered:** the UEFI and TPM files of an original that is deleted stay in libvirt's own folders of the first box (no
+helper operation removes them); a later move of the machine to that box replaces them, and keeps a copy aside. The terminal
+of a moved machine opens from the first box at the machine's address on the LAN, as before.
 
 ## Checking the hardware
 
