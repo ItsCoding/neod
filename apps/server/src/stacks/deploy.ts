@@ -101,9 +101,10 @@ export class Deployer {
 		row: StackRow,
 		input: StartDeployInput,
 	): Promise<{ jobId: string; rev: number }> {
+		// first: while a stack's box is away, that is why nothing starts (not the deploy that waits for it)
+		const box = this.host.box?.(row);
 		this.ensureIdle(row.name);
 		await this.host.gate?.(row);
-		const box = this.host.box?.(row);
 		const { store } = this.host;
 		const snapshot = this.host.env.snapshotOf(row);
 		let composeText: string;

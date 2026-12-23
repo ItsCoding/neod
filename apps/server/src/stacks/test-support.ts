@@ -96,6 +96,11 @@ class ExecutingRunner implements JobRunner {
 	async cancel(id: string): Promise<void> {
 		this.runs.get(id)?.controller.abort();
 	}
+
+	/** The unit dies without a word, as systemd would see a killed one: it is gone and wrote no status. */
+	kill(id: string): void {
+		this.runs.delete(id);
+	}
 }
 
 /**
@@ -118,6 +123,8 @@ export function stackHarness(
 		tmpRoot?: string;
 		/** A second server over the same database, folders and units (a restart). */
 		over?: StackHarness;
+		/** The folder of the stacks (default: one of the harness's own). One given is not made here. */
+		projects?: string;
 	} = {},
 ): StackHarness {
 	const { over } = extra;
@@ -126,12 +133,12 @@ export function stackHarness(
 		realpathSync(mkdtempSync(join(extra.tmpRoot ?? tmpdir(), "neo-stacks-")));
 	const dirs = {
 		base,
-		projects: join(base, "projects"),
+		projects: extra.projects ?? join(base, "projects"),
 		state: join(base, "state"),
 		jobs: join(base, "jobs"),
 		tmp: join(base, "tmp"),
 	};
-	for (const d of [dirs.projects, dirs.state])
+	for (const d of [...(extra.projects ? [] : [dirs.projects]), dirs.state])
 		mkdirSync(d, { recursive: true });
 	const db = over?.db ?? openDb(":memory:");
 	if (!over) runMigrations(db);
@@ -155,6 +162,8 @@ export function stackHarness(
 		clock: () => now.value,
 		mode: runner ? "runner" : "in-process",
 		...(runner ? { runner, pollMs: 20 } : {}),
+		// a test's job process shares this host, with its boxes attached: it needs no keys of its own
+		boxes: { credentials: () => [] },
 		host,
 	});
 	const secrets =
@@ -190,6 +199,7 @@ export function stackHarness(
 		runner: _runner,
 		tmpRoot: _tmpRoot,
 		over: _over,
+		projects: _projects,
 		...rest
 	} = extra;
 	const service = new StackService({

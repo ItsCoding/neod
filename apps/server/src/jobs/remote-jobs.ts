@@ -164,7 +164,13 @@ export class RemoteJobs {
 		}
 		// asked again: a cancel may have been asked while the box was answering
 		if (this.stopped) return false;
-		await this.copyLog(row, stacks);
+		try {
+			await this.copyLog(row, stacks);
+		} catch (error) {
+			// a log this server cannot read does not keep the job from ending
+			if (!(error instanceof NeoError && error.code === "INTERNAL"))
+				throw error;
+		}
 		if (status.state === "running") {
 			this.progress(row, status);
 			return false;

@@ -1,4 +1,14 @@
-import { connectionLink } from "@neo/host";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	BoxConnection,
+	type BoxTransport,
+	connectionLink,
+	createRemoteDocker,
+	type DockerDriver,
+	type RemoteDockerDriver,
+} from "@neo/host";
 import type { BoxId, CreateStackInput } from "@neo/shared";
 import { type TestStacks, testStacks } from "../agent/stacks-rig.js";
 import { startTestBox, type TestBox } from "../agent/test-rig.js";
@@ -10,10 +20,11 @@ import {
 	stackHarness,
 } from "./test-support.js";
 
-// Two computers for the tests of stacks on another box: the stack harness as this server, and a mock box behind the real
-// agent (its session, operations and apply job), reached over the real connection code with no ssh.
+// Two computers for the tests of stacks on another box: the stack harness as this server, and behind the connection a box:
+// a mock one with the real agent (session, operations and apply job) in this process, or a real one over ssh.
 
 export const BOX_ADDRESS = "192.168.1.60";
+const BOX = "box-00000b02" as BoxId;
 
 export const BOX_COMPOSE =
 	"services:\n  web:\n    image: traefik/whoami:latest\n    volumes:\n      - ./data:/data\n";
@@ -22,46 +33,49 @@ export const boxInput = (
 	name: string,
 	over: Partial<CreateStackInput> = {},
 ): CreateStackInput =>
-	inlineInput(name, {
-		box: "box-00000b02" as BoxId,
-		compose: BOX_COMPOSE,
-		...over,
-	});
+	inlineInput(name, { box: BOX, compose: BOX_COMPOSE, ...over });
 
 export interface Server {
 	h: StackHarness;
 	remote: RemoteJobs;
 }
 
-export interface BoxHarness extends Server {
-	box: TestBox;
-	stacks: TestStacks;
+export interface TwoServers extends Server {
 	boxes: StackBoxes;
 	/** The server is stopped and started again: same database, folders and units. */
 	restart(): Promise<void>;
-	close(): Promise<void>;
+	stopServer(): Promise<void>;
 }
 
-export async function boxHarness(
-	o: { runner?: { delayMs: number } } = {},
-): Promise<BoxHarness> {
-	let box: TestBox | undefined;
-	let since = 0;
-	let docker: StackHarness["host"]["dockers"] | undefined;
+export interface LinkOptions {
+	connection: BoxConnection;
+	docker: RemoteDockerDriver;
+	address: string;
+	runner?: { delayMs: number };
+	/** The box's `/srv/stacks` when it is not the harness's own folder (a real box). */
+	projects?: string;
+	/** How this server reads a compose file (default: the mock's). */
+	composeConfig?: DockerDriver["compose"]["config"];
+}
+
+/** This server, with the box behind `connection` as `box-2`. */
+export async function serveBox(o: LinkOptions): Promise<TwoServers> {
+	let dockers: StackHarness["host"]["dockers"] | undefined;
+	const since = Date.now();
 	const boxes: StackBoxes = {
 		thisName: () => "neo-host",
 		find: (id) =>
-			box && id === box.id
+			id === BOX
 				? {
-						id: box.id,
+						id: BOX,
 						name: "box-2",
-						address: BOX_ADDRESS,
-						link: box.connection.state.link,
+						address: o.address,
+						link: o.connection.state.link,
 						since,
 					}
 				: null,
 		get docker() {
-			return docker as StackHarness["host"]["dockers"];
+			return dockers as StackHarness["host"]["dockers"];
 		},
 	};
 	const serve = (over?: StackHarness): Server => {
@@ -69,8 +83,11 @@ export async function boxHarness(
 			boxes,
 			...(o.runner ? { runner: o.runner } : {}),
 			...(over ? { over } : {}),
+			...(o.projects ? { projects: o.projects } : {}),
 		});
-		docker = h.host.dockers;
+		if (!over && o.composeConfig)
+			h.host.docker.compose.config = o.composeConfig;
+		dockers = h.host.dockers;
 		const remote = new RemoteJobs({
 			db: h.db,
 			jobs: h.jobs,
@@ -83,38 +100,87 @@ export async function boxHarness(
 		return { h, remote };
 	};
 	const first = serve();
-	const stacks = testStacks({ projects: first.h.dirs.projects });
-	box = await startTestBox({ docker: stacks.docker, stacks: stacks.deps });
-	since = first.h.now.value;
 	first.h.host.dockers.attach(
-		box.id,
-		box.remoteDocker,
-		connectionLink(box.connection, "box-2"),
+		BOX,
+		o.docker,
+		connectionLink(o.connection, "box-2"),
 	);
 	await first.h.jobs.startup();
-	const harness: BoxHarness = {
+	const two: TwoServers = {
 		...first,
-		box,
-		stacks,
 		boxes,
 		async restart() {
-			harness.remote.stop();
-			harness.h.service.stop();
-			await harness.h.jobs.stop();
-			const next = serve(harness.h);
-			harness.h = next.h;
-			harness.remote = next.remote;
+			two.remote.stop();
+			two.h.service.stop();
+			await two.h.jobs.stop();
+			const next = serve(two.h);
+			two.h = next.h;
+			two.remote = next.remote;
 			// the order of app.ts: jobs, deploys, then the follower
 			await next.h.jobs.startup();
 			await next.h.service.settleDeploys();
 			next.remote.startup();
 		},
-		async close() {
-			harness.remote.stop();
-			await box?.stop();
-			stacks.stop();
-			await harness.h.close();
+		async stopServer() {
+			two.remote.stop();
+			await two.h.close();
 		},
 	};
-	return harness;
+	return two;
+}
+
+/** A server connected to a real box over `transport`. */
+export async function realBox(
+	o: Omit<LinkOptions, "connection" | "docker"> & {
+		transport: BoxTransport;
+		release: string;
+	},
+): Promise<TwoServers & { connection: BoxConnection }> {
+	const connection = new BoxConnection({
+		name: "box-2",
+		release: o.release,
+		transport: o.transport,
+	});
+	const docker = createRemoteDocker({ connection, box: BOX, name: "box-2" });
+	connection.start();
+	const two = await serveBox({ ...o, connection, docker });
+	return Object.assign(two, { connection });
+}
+
+export interface BoxHarness extends TwoServers {
+	box: TestBox;
+	stacks: TestStacks;
+	close(): Promise<void>;
+}
+
+export async function boxHarness(
+	o: { runner?: { delayMs: number } } = {},
+): Promise<BoxHarness> {
+	// the box's folder has the same path as this server's would, as on real computers
+	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-box-projects-")));
+	const projects = join(base, "projects");
+	mkdirSync(projects);
+	const stacks = testStacks({ projects });
+	const box = await startTestBox({
+		docker: stacks.docker,
+		stacks: stacks.deps,
+	});
+	const two = await serveBox({
+		connection: box.connection,
+		docker: box.remoteDocker,
+		address: BOX_ADDRESS,
+		projects,
+		...o,
+	});
+	return Object.assign(two, {
+		box,
+		stacks,
+		async close() {
+			two.remote.stop();
+			await box.stop();
+			stacks.stop();
+			await two.h.close();
+			rmSync(base, { recursive: true, force: true });
+		},
+	});
 }

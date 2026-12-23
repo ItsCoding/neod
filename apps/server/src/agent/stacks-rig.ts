@@ -31,8 +31,8 @@ export interface TestStacks {
 	listening: Set<number>;
 	/** Every Compose `up` that ran (the project names). */
 	ups: string[];
-	/** The next apply waits at this Compose step. */
-	holdAt(step: "pull" | "up"): Hold;
+	/** The next apply waits at this Compose step (`after-up`: the containers are there, the job has not heard it). */
+	holdAt(step: "config" | "pull" | "up" | "after-up"): Hold;
 	/** The unit of the job dies where it is. */
 	kill(id: string): void;
 	/** Every unit dies, as when the box loses power. */
@@ -84,6 +84,10 @@ export function testStacks(
 		...real,
 		compose: {
 			...real.compose,
+			async config(project, opts) {
+				await held("config");
+				return real.compose.config(project, opts);
+			},
 			async pull(project, opts) {
 				await held("pull", opts.signal);
 				return real.compose.pull(project, opts);
@@ -91,7 +95,9 @@ export function testStacks(
 			async up(project, opts) {
 				await held("up", opts.signal);
 				ups.push(project.name);
-				return real.compose.up(project, opts);
+				const done = await real.compose.up(project, opts);
+				await held("after-up", opts.signal);
+				return done;
 			},
 		},
 	};
