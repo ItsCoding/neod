@@ -109,6 +109,12 @@ export function BackUpNowDialog({
 						{blocker}
 					</Banner>
 				) : null}
+				{runNow.data?.noteSaved === false ? (
+					<Banner kind="warn" title="The note was not saved">
+						The backup runs, but neither the note nor how long to keep it was
+						stored. Set them from its row under Backups.
+					</Banner>
+				) : null}
 				{item.kind === "machine" ? (
 					<Banner kind="info" title={`${item.name} keeps running`}>
 						While it runs, the guest is not frozen: the backup is
@@ -176,12 +182,6 @@ export function BackUpNowDialog({
 				{failed ? (
 					<Banner kind="error" title="The backup failed">
 						{job?.message || "The backup did not finish."}
-					</Banner>
-				) : null}
-				{runNow.data?.noteSaved === false ? (
-					<Banner kind="warn" title="The note was not saved">
-						The backup runs, but neither the note nor how long to keep it was
-						stored. Set them from its row under Backups.
 					</Banner>
 				) : null}
 				{runNow.isError ? (
