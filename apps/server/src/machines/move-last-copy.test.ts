@@ -10,6 +10,7 @@ import {
 	TPM,
 } from "./move-rig.js";
 import {
+	onlyOnCopy,
 	planStuckMove,
 	settleStuckMove,
 	startMove,
@@ -770,5 +771,17 @@ describe("what the refusals say", () => {
 		expect(m.rig.jobs.get(jobId)?.message).toMatch(
 			/ends the move and keeps the files$/,
 		);
+	});
+});
+
+describe("what the dialog that deletes the copy is told", () => {
+	test("which state only the copy holds, without writing anything down", async () => {
+		await moved();
+		const ask = () => onlyOnCopy(m.startDeps, { uuid: m.uuid });
+		expect(await ask()).toEqual([]);
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		expect(await ask()).toEqual(["tpm"]);
+		expect(m.rig.machines.originals.facts(m.uuid)?.lost).toEqual([]);
+		expect(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).toEqual([]);
 	});
 });

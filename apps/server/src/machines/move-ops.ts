@@ -509,7 +509,8 @@ export interface OnlyThere {
 export async function onlyOnTarget(
 	env: MoveEnv,
 	row: OriginalRow,
-	opts: { stagedOnly?: boolean; exact?: boolean } = {},
+	/** `note: false` for a look that must write nothing. */
+	opts: { stagedOnly?: boolean; exact?: boolean; note?: boolean } = {},
 ): Promise<OnlyThere | null> {
 	const there = await readTarget(env, row);
 	const live = fingerprintOf(there);
@@ -537,7 +538,7 @@ export async function onlyOnTarget(
 	});
 	if (found.length === 0) return null;
 	const only = found.map((f) => f.kind);
-	noteLost(env, row.uuid, only);
+	if (opts.note !== false) noteLost(env, row.uuid, only);
 	const said = found.flatMap((f) => f.said);
 	return {
 		kinds: only,
