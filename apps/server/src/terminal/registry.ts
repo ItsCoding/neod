@@ -89,6 +89,8 @@ export interface RegistryOptions {
 	serverBlocked?: (target: string) => boolean;
 	/** How a session create on a saved server went (no `error`: it worked). */
 	noteSession?: (target: string, error?: unknown) => void;
+	/** How a listing of a saved server's sessions went (no `error`: it answered). */
+	noteListed?: (target: string, error?: unknown) => void;
 }
 
 export interface RegistryEvents {
@@ -168,6 +170,9 @@ export class TerminalRegistry {
 	readonly #controllerTimeoutMs: number;
 	readonly #serverBlocked: (target: string) => boolean;
 	readonly #noteSession: (target: string, error?: unknown) => void;
+	readonly #noteListed: (target: string, error?: unknown) => void;
+	/** The saved servers being asked now: none of them is asked twice at once. */
+	readonly #asking = new Map<string, Promise<void>>();
 	/** Saved servers whose last listing failed: when to ask again, and how long was waited. */
 	readonly #serverWait = new Map<string, { until: number; delay: number }>();
 	/** Ids being created: the host has (or will have) the session before the row exists. */
@@ -206,6 +211,7 @@ export class TerminalRegistry {
 			options.controllerTimeoutMs ?? CONTROLLER_TIMEOUT_MS;
 		this.#serverBlocked = options.serverBlocked ?? (() => false);
 		this.#noteSession = options.noteSession ?? (() => {});
+		this.#noteListed = options.noteListed ?? (() => {});
 	}
 
 	/**
@@ -236,6 +242,7 @@ export class TerminalRegistry {
 		this.#handles = [];
 		await this.#reconciling?.catch(() => {});
 		await this.#askingServers?.catch(() => {});
+		await Promise.allSettled(this.#asking.values());
 	}
 
 	// Reads
@@ -252,7 +259,14 @@ export class TerminalRegistry {
 			.from(terminalSession)
 			.orderBy(asc(terminalSession.createdAt), asc(terminalSession.id))
 			.all()
-			.map((row) => toSession(row, attachments));
+			.map((row) => {
+				const session = toSession(row, attachments);
+				return row.state === "running" &&
+					isServerTarget(row.target) &&
+					this.#driver.kept?.(row.id)
+					? { ...session, kept: true }
+					: session;
+			});
 	}
 
 	get(id: string): TerminalSession | undefined {
@@ -635,25 +649,27 @@ export class TerminalRegistry {
 	 */
 	async reconcile(options?: {
 		fresh?: boolean;
-		/** false: the saved servers are neither asked nor waited for. */
-		servers?: boolean;
+		/** false: the saved servers are neither asked nor waited for. An id: only that one, without waiting for the others. */
+		servers?: boolean | string;
 		/** Called once this host's own sessions are in line; the other targets may still be asked then. */
 		hostListed?: () => void;
 	}): Promise<void> {
 		const servers = options?.servers ?? true;
+		const all = servers === true;
 		if (options?.fresh) {
 			await this.#reconciling?.catch(() => {});
-			if (servers) await this.#askingServers?.catch(() => {});
+			if (all) await this.#askingServers?.catch(() => {});
 		}
 		this.#reconciling ??= this.#reconcile(options?.hostListed).finally(() => {
 			this.#reconciling = undefined;
 		});
-		if (servers)
+		if (all)
 			this.#askingServers ??= this.#reconcileServers().finally(() => {
 				this.#askingServers = undefined;
 			});
 		await this.#reconciling;
-		if (servers) await this.#askingServers;
+		if (all) await this.#askingServers;
+		else if (servers) await this.#askServer(servers);
 	}
 
 	// Internals
@@ -713,10 +729,8 @@ export class TerminalRegistry {
 	 * computer. One that does not answer keeps its sessions and is asked again later and later.
 	 */
 	async #reconcileServers(): Promise<void> {
-		const startedAt = this.#clock();
-		const known = this.#known();
 		const servers = new Set(
-			[...known.values()]
+			[...this.#known().values()]
 				.filter((row) => row.state === "running" && isServerTarget(row.target))
 				.map((row) => row.target),
 		);
@@ -725,33 +739,51 @@ export class TerminalRegistry {
 		for (const target of this.#unreachable)
 			if (isServerTarget(target) && !servers.has(target))
 				this.#unreachable.delete(target);
-		let changed = false;
-		const ask = async (target: string) => {
-			if (this.#serverBlocked(target)) {
-				this.#unreachable.add(target);
-				return;
-			}
-			const wait = this.#serverWait.get(target);
-			if (wait && startedAt < wait.until) return;
-			try {
-				if (await this.#reconcileTarget(target, startedAt, known))
-					changed = true;
-				this.#serverWait.delete(target);
-				this.#unreachable.delete(target);
-			} catch {
-				const delay = Math.min(
-					wait ? wait.delay * 2 : RECONCILE_MS,
-					SERVER_RECONCILE_MAX_MS,
-				);
-				this.#serverWait.set(target, { delay, until: startedAt + delay });
-				this.#unreachable.add(target);
-			}
-		};
 		const left = [...servers];
 		const askNext = async () => {
-			for (let next = left.shift(); next; next = left.shift()) await ask(next);
+			for (let next = left.shift(); next; next = left.shift())
+				await this.#askServer(next);
 		};
 		await Promise.all(Array.from({ length: SERVERS_AT_ONCE }, askNext));
+	}
+
+	/** Asks one saved server, after whoever is asking it now: the answer is from after this call. */
+	#askServer(target: string): Promise<void> {
+		const next: Promise<void> = (this.#asking.get(target) ?? Promise.resolve())
+			.catch(() => {})
+			.then(() => this.#listServer(target))
+			.finally(() => {
+				if (this.#asking.get(target) === next) this.#asking.delete(target);
+			});
+		this.#asking.set(target, next);
+		return next;
+	}
+
+	async #listServer(target: string): Promise<void> {
+		if (this.#serverBlocked(target)) {
+			this.#unreachable.add(target);
+			return;
+		}
+		const startedAt = this.#clock();
+		const wait = this.#serverWait.get(target);
+		if (wait && startedAt < wait.until) return;
+		let changed: boolean;
+		try {
+			changed = await this.#reconcileTarget(target, startedAt, this.#known());
+		} catch (error) {
+			const delay = Math.min(
+				wait ? wait.delay * 2 : RECONCILE_MS,
+				SERVER_RECONCILE_MAX_MS,
+			);
+			// from the end of the try: one that takes as long as the wait would else be asked again at once
+			this.#serverWait.set(target, { delay, until: this.#clock() + delay });
+			this.#unreachable.add(target);
+			this.#noteListed(target, error);
+			return;
+		}
+		this.#serverWait.delete(target);
+		this.#unreachable.delete(target);
+		this.#noteListed(target);
 		if (changed) this.#changed();
 	}
 

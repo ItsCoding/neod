@@ -353,7 +353,8 @@ export function registerTerminalWs(
 		const ptyExited = async (code: number | null) => {
 			exited = { code };
 			// The saved servers are waited for only when this session is on one: a slow one holds up no other tab.
-			const servers = isServerTarget(registry.get(id)?.target ?? "");
+			const target = registry.get(id)?.target ?? "";
+			const servers = isServerTarget(target) ? target : false;
 			await registry.reconcile({ fresh: true, servers }).catch(() => {});
 			if (closed) return;
 			const current = registry.get(id);

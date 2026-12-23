@@ -376,6 +376,8 @@ export interface TerminalDriver {
 	 * Nothing is asked of the server for it, so it works for one that is gone or refuses.
 	 */
 	endKept?(target: string, id?: string): string[];
+	/** Whether neod keeps the session's shell itself: it is in no tmux, and ends with its ssh or with neod. */
+	kept?(id: string): boolean;
 	/** Shutdown: ends the programs still attached and resolves once their key files are gone. Sessions on the host live on. */
 	drain?(): Promise<void>;
 	/**

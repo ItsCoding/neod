@@ -213,6 +213,8 @@ export function createMockTerminal(
 			throw new Error("the mock host has no sessions that neod did not start");
 		},
 
+		kept: (id) => sessions.get(id)?.kept === true,
+
 		endKept(target, only) {
 			const ids = [...sessions]
 				.filter(

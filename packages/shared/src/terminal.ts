@@ -90,6 +90,8 @@ export const TerminalSession = z.object({
 	state: z.enum(["running", "ended"]),
 	controller: Attachment.nullable(),
 	mirrors: z.array(Attachment),
+	/** neod keeps the shell of this session on a saved server itself (no tmux there): it ends if the connection drops. */
+	kept: z.boolean().optional(),
 });
 export type TerminalSession = z.infer<typeof TerminalSession>;
 

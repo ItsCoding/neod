@@ -197,6 +197,21 @@ describe("resolve", () => {
 		expect(await keep()).toBe("neod");
 	});
 
+	test("an answer to the session list counts as reached only when the server was asked", async () => {
+		const t = rig();
+		const web = await t.service.add(t.addInput(), WHO);
+		const last = () => t.service.get(web.id).last;
+		t.targets.noteListed(web.id, new Error("ssh down"));
+		expect(last()).toMatchObject({ ok: false });
+		// without tmux there, the list is neod's own shells: no ssh was made for it
+		t.targets.tmuxMissing(web.id);
+		t.targets.noteListed(web.id);
+		expect(last()).toMatchObject({ ok: false });
+		t.store.update(web.id, { tmuxPresent: true });
+		t.targets.noteListed(web.id);
+		expect(last()).toMatchObject({ ok: true });
+	});
+
 	test("refuses, and says why on the server's row: no trusted key, no jump host, nothing saved", async () => {
 		const t = rig();
 		const jump = await t.bastion();

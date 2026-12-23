@@ -9,7 +9,7 @@ import type { DeviceInfo, TerminalTarget } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { TerminalRegistry } from "./registry.js";
+import { RECONCILE_MS, TerminalRegistry } from "./registry.js";
 
 // Sessions on machines (2b.6): the registry lists each target on its own, and a machine that is stopped or cannot be
 // reached keeps its sessions `running`.
@@ -84,17 +84,21 @@ function rig() {
 	let n = 0;
 	let now = 1_000_000;
 	const errors: unknown[] = [];
-	const registry = new TerminalRegistry({
-		db,
-		driver,
-		user: "user",
-		userFor: (target) => (target === "dev-box" ? "devuser" : undefined),
-		clock: () => now,
-		newId: () => `session${String(n++).padStart(3, "0")}`,
-		onError: (e) => errors.push(e),
-	});
+	const make = (more: { noteListed?: (t: string, e?: unknown) => void } = {}) =>
+		new TerminalRegistry({
+			db,
+			driver,
+			user: "user",
+			userFor: (target) => (target === "dev-box" ? "devuser" : undefined),
+			clock: () => now,
+			newId: () => `session${String(n++).padStart(3, "0")}`,
+			onError: (e) => errors.push(e),
+			...more,
+		});
 	return {
-		registry,
+		registry: make(),
+		/** The same sessions in a registry with more options. */
+		restart: make,
 		driver,
 		errors,
 		sessions,
@@ -582,5 +586,91 @@ describe("start, with a computer that never answers", () => {
 		expect(await overSoon(t.registry.start())).toBe(true);
 		expect(t.errors).toHaveLength(1);
 		await t.registry.stop();
+	});
+});
+
+describe("saved servers, one asked alone and the wait between tries", () => {
+	const A = "srv-0000000a";
+	const B = "srv-0000000b";
+	const server = (id: string): TerminalTarget => ({
+		id,
+		label: id,
+		kind: "server",
+		state: "available",
+	});
+	const two = async () => {
+		const t = rig();
+		t.sessions.set(A, []);
+		t.sessions.set(B, []);
+		t.setTargets([
+			{ id: "host", label: "This host", kind: "host" },
+			server(A),
+			server(B),
+		]);
+		const onA = await t.registry.create({ target: A });
+		const onB = await t.registry.create({ target: B });
+		t.advance(1_000);
+		return { t, onA, onB };
+	};
+
+	// a tab whose shell ended is told only after its server was asked: the others, dead ones too, must not hold it up
+	test("a fresh look at one server does not wait for the others", async () => {
+		const { t, onA, onB } = await two();
+		const list = t.driver.list.bind(t.driver);
+		t.driver.list = async (id) => {
+			if (id === B) await new Promise(() => {});
+			return list(id);
+		};
+		t.sessions.set(A, []);
+		void t.registry.reconcile();
+
+		expect(
+			await overSoon(t.registry.reconcile({ fresh: true, servers: A })),
+		).toBe(true);
+		expect(t.registry.get(onA.id)?.state).toBe("ended");
+		expect(t.registry.get(onB.id)?.state).toBe("running");
+	});
+
+	test("a server that did not answer waits from the end of the try, not from the start of the round", async () => {
+		const { t } = await two();
+		const list = t.driver.list.bind(t.driver);
+		let asked = 0;
+		t.driver.list = async (id) => {
+			if (id !== A) return list(id);
+			asked += 1;
+			// the try itself took longer than the first wait
+			t.advance(RECONCILE_MS + 5_000);
+			throw new Error("unreachable");
+		};
+		await t.registry.reconcile();
+		await t.registry.reconcile();
+		expect(asked).toBe(1);
+		t.advance(RECONCILE_MS);
+		await t.registry.reconcile();
+		expect(asked).toBe(2);
+	});
+
+	test("how each listing of a server went is told", async () => {
+		const noted: [string, string | undefined][] = [];
+		const { t } = await two();
+		const registry = t.restart({
+			noteListed: (target, error) =>
+				noted.push([target, (error as Error | undefined)?.message]),
+		});
+		t.down.add(B);
+		await registry.reconcile();
+		expect(noted.sort()).toEqual([
+			[A, undefined],
+			[B, "ssh down"],
+		]);
+	});
+
+	test("a session neod keeps itself says so, on a saved server only", async () => {
+		const { t, onA, onB } = await two();
+		const onHost = await t.registry.create({ target: "host" });
+		t.driver.kept = (id) => id === onA.id || id === onHost.id;
+		expect(t.registry.get(onA.id)?.kept).toBe(true);
+		expect(t.registry.get(onB.id)?.kept).toBeUndefined();
+		expect(t.registry.get(onHost.id)?.kept).toBeUndefined();
 	});
 });

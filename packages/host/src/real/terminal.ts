@@ -1515,6 +1515,8 @@ export function createRealTerminal(
 			await pasteOneShot(target, "sweep");
 		},
 
+		kept: (id) => shells.has(id),
+
 		endKept(target, id) {
 			return shells
 				.list(target)
