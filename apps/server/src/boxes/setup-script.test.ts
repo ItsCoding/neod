@@ -17,6 +17,7 @@ import {
 } from "./adoption.js";
 import { checkHmac, hashSecret, readyHmac } from "./keys.js";
 import {
+	dockerRangesFromEnv,
 	renderSetupScript,
 	type SetupScriptParams,
 	setupCommand,
@@ -149,6 +150,81 @@ describe("the script text", () => {
 		expect(() => renderSetupScript({ ...params, ...change })).toThrow(
 			/cannot use this/,
 		);
+	});
+});
+
+describe("Docker's address ranges of box 1", () => {
+	test("are read from the settings of this server, what is set and nothing else", () => {
+		expect(
+			dockerRangesFromEnv({
+				NEO_DOCKER_POOL: "10.210.0.0/16",
+				NEO_DOCKER_PROXY_SUBNET: "",
+				NEO_LAN_IP: "192.168.1.10",
+			}),
+		).toEqual({ pool: "10.210.0.0/16" });
+		expect(dockerRangesFromEnv({})).toEqual({});
+	});
+
+	const ranges = {
+		pool: "10.210.0.0/16",
+		proxy: "10.211.0.0/16",
+		lan: "10.212.0.0/16",
+	};
+	const installerArgs = (script: string, args: string[] = []) => {
+		writeFileSync(
+			join(dir, "bin", "installer"),
+			'#!/bin/sh\nprintf "%s\\n" "$@"\n',
+		);
+		chmodSync(join(dir, "bin", "installer"), 0o755);
+		const r = call(
+			script,
+			"run_installer",
+			'WORK=/w; RELEASE_FILE=r.tar.gz; bash() { shift; installer "$@"; }',
+			args,
+		);
+		expect(r.status, r.stderr).toBe(0);
+		return r.stdout.split("\n").filter((l) => l !== "");
+	};
+
+	test("go to the installer of the new box, before the owner's own flags", () => {
+		const args = installerArgs(
+			renderSetupScript({ ...params, docker: ranges }),
+			["--docker-pool", "10.220.0.0/16"],
+		);
+		const at = args.indexOf("--yes");
+		expect(args.slice(at + 1)).toEqual([
+			"--docker-pool",
+			"10.210.0.0/16",
+			"--docker-proxy-subnet",
+			"10.211.0.0/16",
+			"--docker-lan-subnet",
+			"10.212.0.0/16",
+			"--docker-pool",
+			"10.220.0.0/16",
+		]);
+	});
+
+	test("are left out where box 1 has none", () => {
+		const args = installerArgs(renderSetupScript(params));
+		expect(args.at(-1)).toBe("--yes");
+		expect(
+			installerArgs(
+				renderSetupScript({ ...params, docker: { proxy: ranges.proxy } }),
+			).slice(-3),
+		).toEqual(["--yes", "--docker-proxy-subnet", "10.211.0.0/16"]);
+	});
+
+	test.each([
+		"10.0.0.0",
+		"10.0.0.0/8; reboot",
+		"10.0.0.0/8' x '",
+		"fd00::/8",
+		"300.0.0.0/8",
+		"10.0.0.0/33",
+	])("refuses %s", (bad) => {
+		expect(() =>
+			renderSetupScript({ ...params, docker: { pool: bad } }),
+		).toThrow(/cannot use this Docker address range/);
 	});
 });
 

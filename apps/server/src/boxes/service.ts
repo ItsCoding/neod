@@ -82,7 +82,7 @@ export interface BoxServiceDeps {
 	/** What the adoption needs of its surroundings (the rest it gets from here). */
 	adoption: Pick<
 		AdoptionDeps,
-		"panelBase" | "panelAddresses" | "release" | "self"
+		"panelBase" | "panelAddresses" | "release" | "self" | "dockerRanges"
 	>;
 	/**
 	 * Keeps the boxes on this server's release (see updater.ts). Without it a box that runs another release stays in `mismatch`

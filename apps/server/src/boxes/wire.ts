@@ -27,6 +27,7 @@ import {
 	signedBuild,
 } from "./release.js";
 import { BoxService } from "./service.js";
+import { dockerRangesFromEnv } from "./setup-script.js";
 import { BoxStore } from "./store.js";
 
 /** What the app keeps of the boxes module: the service and its start and stop. */
@@ -183,6 +184,7 @@ export function createBoxes(
 			},
 			release: () => packedRelease({ dir: packagesDir, version: release }),
 			self: () => ({ machineId, addresses: lan ? [lan] : [] }),
+			dockerRanges: () => dockerRangesFromEnv(process.env),
 		},
 		log: d.log,
 	});
