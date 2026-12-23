@@ -136,7 +136,22 @@ export interface AssembleInput {
 	before: OverviewState | null;
 }
 
-export function assemble(input: AssembleInput): OverviewState {
+/** `identify` answered once per process: the window asks again for every look it holds. */
+function once(identify: AssembleInput["identify"]): AssembleInput["identify"] {
+	const known = new Map<string, Identity>();
+	return (pid, startTime) => {
+		const id = processId(pid, startTime);
+		let who = known.get(id);
+		if (!who) {
+			who = identify(pid, startTime);
+			known.set(id, who);
+		}
+		return who;
+	};
+}
+
+export function assemble(given: AssembleInput): OverviewState {
+	const input = { ...given, identify: once(given.identify) };
 	const down = input.sample === null;
 	const names = new Map<string, string>();
 	const read = input.windows.read(
