@@ -60,6 +60,8 @@ export interface MoveRigOptions {
 	noFirmware?: boolean;
 	/** The machine has a TPM (default: its definition says none). */
 	tpm?: boolean;
+	/** The machine boots with Secure Boot (firmware `uefi-secure`). */
+	secureBoot?: boolean;
 	/** The machine's firmware state (default: NVRAM and TPM). */
 	firmware?: {
 		nvram: string | null;
@@ -107,12 +109,14 @@ async function addBridged(
 	vm: MockVm,
 	name: string,
 	tpm = false,
+	secureBoot = false,
 ): Promise<void> {
 	const caps = await vm.capabilities();
 	await vm.createVolume("neo-vms", `${name}-disk0.qcow2`, 64 * MIB, "qcow2");
 	const spec = minimalSpec(name, caps, { tpm });
 	await vm.define({
 		...spec,
+		firmware: { kind: "uefi", secureBoot },
 		disks: spec.disks.map((d) => ({ ...d, volume: `${name}-disk0.qcow2` })),
 		nics: spec.nics.map((n) => ({
 			...n,
@@ -238,7 +242,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	);
 	const src = o.onBox2 ? remote : local;
 	const dst = o.onBox2 ? local : remote;
-	await addBridged(src, MV, o.tpm);
+	await addBridged(src, MV, o.tpm, o.secureBoot);
 	const uuid = (await src.get(MV))?.id as string;
 	if (!o.noFirmware) {
 		const hs = o.onBox2 ? h2 : h1;

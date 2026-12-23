@@ -617,7 +617,7 @@ async function originalFirmwareThere(
 			readFirmware(env.from, row.name, row.uuid),
 		);
 		return (
-			(machine.firmware !== "uefi" || own.nvram !== null) &&
+			(machine.firmware === "bios" || own.nvram !== null) &&
 			(!machine.tpm || (own.tpm?.length ?? 0) > 0)
 		);
 	} catch (error) {

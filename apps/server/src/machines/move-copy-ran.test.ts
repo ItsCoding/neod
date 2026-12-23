@@ -336,6 +336,23 @@ describe("a copy that ran, and the first box cannot show the original's UEFI and
 		},
 	);
 
+	test("a Secure Boot machine without a TPM whose UEFI file is gone: the staged one stays", async () => {
+		await cutInCommit(1, {
+			secureBoot: true,
+			firmware: { nvram: NVRAM, tpm: null },
+		});
+		expect((await m.dst.get(MV))?.firmware).toBe("uefi-secure");
+		m.srcHelper.state.set(m.uuid, { nvram: null, tpm: null }, MV);
+		const own = { nvram: USED.nvram, tpm: null };
+		m.dstHelper.state.set(m.uuid, own, MV);
+		await m.dst.power(MV, "start");
+		m.dstHelper.running(MV, true);
+		await restartedRecovery(m).recover(rowOf());
+		expect(rowOf().state).toBe("kept");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(own);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
 	test("only the TPM state is gone from the first box: the staged files stay", async () => {
 		await cutInCommit(2, { tpm: true });
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null }, MV);
