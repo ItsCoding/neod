@@ -194,3 +194,22 @@ test("windows move between desktops by the Dock switcher and by the menus, a clo
 	await expect(overview).toHaveCount(0);
 	await expect(page).toHaveURL(/\/machines$/);
 });
+
+test("a message over the Dock does not stop a drop on a desktop's number", async ({
+	page,
+	server,
+}) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const { settings } = await openTwo(page, server);
+	await dock(page).getByRole("button", { name: "All desktops" }).click();
+	const overview = page.getByRole("dialog", { name: "All desktops" });
+	for (let i = 0; i < 7; i++)
+		await overview.getByRole("button", { name: "New desktop" }).click();
+	await overview.getByRole("button", { name: "Done" }).click();
+	await dockIcon(page, "Machines").click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Move to Desktop 2" }).click();
+	// At this width the message lies over the last numbers.
+	await expect(page.getByRole("button", { name: "Go there" })).toBeVisible();
+	await dragTo(page, settings.getByRole("toolbar").first(), desk(page, 8));
+	await expect(desk(page, 8)).toHaveAccessibleName(/Settings/);
+});

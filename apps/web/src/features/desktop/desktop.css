@@ -1142,6 +1142,15 @@ button.mb-b:focus-visible {
 	color: var(--fg);
 	text-align: center;
 }
+/* While something is carried, no name hangs over the icon it came from, and a message lying over the Dock does not
+   take the pointer from a desktop's number. */
+.wm-dock[data-drag] .dk-tip {
+	display: none;
+}
+body:has(.wm-dock[data-drag]) .toasts .toast {
+	pointer-events: none;
+	opacity: 0.3;
+}
 .wm-ghost {
 	position: fixed;
 	z-index: 500;
