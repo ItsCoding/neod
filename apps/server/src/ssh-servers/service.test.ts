@@ -690,6 +690,43 @@ describe("installKey", () => {
 		await Promise.all(all);
 		expect(Math.max(...seen)).toBe(2);
 	});
+
+	test.each([
+		["address", { address: "192.168.1.60" }],
+		["port", { port: 2222 }],
+		["user", { user: "other" }],
+	])(
+		"what waits behind another is not done when the %s changed meanwhile: a typed password is sent nowhere",
+		async (_what, to) => {
+			const t = setup();
+			const a = await t.service.add(t.addInput({ name: "a" }), WHO);
+			const b = await t.service.add(t.addInput({ name: "b" }), WHO);
+			let release = () => {};
+			t.driver.onInstall = () =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			t.driver.calls.length = 0;
+			const first = t.service.installKey(
+				{ id: a.id, password: PASSWORD },
+				WHO,
+			);
+			const second = [
+				t.service.installKey({ id: b.id, password: PASSWORD }, WHO),
+				t.service.remove({ id: b.id, removeKeyFromServer: true }, WHO),
+			].map((waiting) => waiting.catch((error: Error) => error.message));
+			await new Promise((r) => setTimeout(r, 10));
+			await t.service.update({ id: b.id, ...to }, WHO);
+			t.driver.onInstall = undefined;
+			release();
+			await first;
+			const refusal =
+				"b's address, port or user was changed while this waited. Nothing was sent; try again.";
+			expect(await Promise.all(second)).toEqual([refusal, refusal]);
+			expect(t.driver.calls.map((c) => c.op)).toEqual(["installKey"]);
+			expect(t.service.get(b.id).name).toBe("b");
+		},
+	);
 });
 
 describe("useKeyInstead", () => {

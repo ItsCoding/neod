@@ -480,10 +480,21 @@ export class SshServerService {
 			this.#audit(who, "ssh-server.host-key-refused", offered, row);
 	}
 
-	/** Runs `fn` after every earlier key operation on the same address, port and user. */
-	async #inTurn<T>(at: Endpoint, fn: () => Promise<T>): Promise<T> {
-		const key = `${at.address.toLowerCase()}\n${at.port}\n${at.user}`;
-		const run = (this.#queues.get(key) ?? Promise.resolve()).then(fn);
+	/**
+	 * Runs `fn` after every earlier key operation on the same address, port and user. What was asked for `asked` is not done at
+	 * another address, port or user: a password typed for one would go to the other.
+	 */
+	async #inTurn<T>(asked: SshServerRow, fn: () => Promise<T>): Promise<T> {
+		const key = `${asked.address.toLowerCase()}\n${asked.port}\n${asked.user}`;
+		const run = (this.#queues.get(key) ?? Promise.resolve()).then(() => {
+			const now = this.#o.store.get(asked.id);
+			if (now && !sameEndpoint(now, asked))
+				throw new NeoError(
+					"CONFLICT",
+					`${asked.name}'s address, port or user was changed while this waited. Nothing was sent; try again.`,
+				);
+			return fn();
+		});
 		const settled = run.then(
 			() => {},
 			() => {},
