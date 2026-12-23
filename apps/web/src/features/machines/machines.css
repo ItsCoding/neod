@@ -2685,10 +2685,6 @@
 	.mch-tbl .tbl td[data-col="up"] {
 		display: none;
 	}
-	/* "was running" and "Ran 2 d ago" stay on one line: with the columns folded away there is room, and the Offline status no longer wraps to three lines. */
-	.mch-tbl-boxes .tbl td[data-col="state"] .mch-ran {
-		white-space: nowrap;
-	}
 	.mch-tbl .tbl th,
 	.mch-tbl .tbl td {
 		padding-inline: 8px;
@@ -2702,15 +2698,6 @@
 	.mch-tbl .tbl .mini-bar i {
 		display: none;
 	}
-	/* With a second box the Box column takes room too (a window of 978 px has about 708 px for the table): Memory and the IP address
-	   fold away as well, so that Status, Name, Box, Disk and the actions are all readable without a sideways scroll. The sidebar and
-	   the machine's page have both. The Box column never folds away. */
-	.mch-tbl-boxes .tbl th[data-col="ram"],
-	.mch-tbl-boxes .tbl td[data-col="ram"],
-	.mch-tbl-boxes .tbl th[data-col="ip"],
-	.mch-tbl-boxes .tbl td[data-col="ip"] {
-		display: none;
-	}
 	.mch-tbl .tbl th:last-child,
 	.mch-tbl .tbl td:last-child {
 		position: sticky;
@@ -2719,8 +2706,75 @@
 		background: var(--surface);
 		box-shadow: -8px 0 8px -8px var(--line-2);
 	}
+	/* the sticky cell has the colour of its row: the header's band and the tint of an offline row run through it */
+	.mch-tbl .tbl th:last-child {
+		background: var(--surface-2);
+	}
 	.mch-tbl .tbl tbody tr:hover td:last-child {
 		background-image: linear-gradient(var(--hover), var(--hover));
+	}
+}
+/* With a second box the table folds by its own width, not the window's (the sidebar open or closed does not matter), so it never
+   needs a sideways scroll: the CPU sparkline goes first, then vCPU and Uptime, then Memory, the IP address and the disk bar. The
+   machine's page has all of them. Status, Name, Box, Disk and the actions always stay. The window rules above may fold a column
+   earlier, never later. Measured widths: see the M5a report, fix round 3. */
+.mch-tbl-boxes {
+	container: mch-tbl / inline-size;
+}
+/* "was running" and "Ran 2 d ago" stay on one line, so a status is two lines at most */
+.mch-tbl-boxes .tbl td[data-col="state"] .mch-ran {
+	white-space: nowrap;
+}
+/* The actions stay in view even if a long name ever makes the table wider than its room. The cell is opaque, so it is painted in
+   its row's colours: the header band, the hover, the tint of an offline row. Without a scroll there is nothing to shade. */
+.mch-tbl-boxes .tbl th:last-child,
+.mch-tbl.mch-tbl-boxes .tbl tbody tr td:last-child {
+	position: sticky;
+	right: 0;
+	z-index: 1;
+	box-shadow: none;
+}
+.mch-tbl-boxes .tbl th:last-child {
+	background: var(--surface-2);
+}
+.mch-tbl.mch-tbl-boxes .tbl tbody tr td:last-child {
+	background:
+		linear-gradient(var(--mch-off, transparent), var(--mch-off, transparent)),
+		linear-gradient(
+			var(--mch-hover, transparent),
+			var(--mch-hover, transparent)
+		)
+		var(--surface);
+}
+.mch-tbl-boxes .tbl tbody tr:hover {
+	--mch-hover: var(--hover);
+}
+.mch-tbl-boxes .tbl tbody tr[data-off] {
+	--mch-off: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+@container mch-tbl (max-width: 1219.98px) {
+	.mch-tbl-boxes .tbl th[data-col="cpu"],
+	.mch-tbl-boxes .tbl td[data-col="cpu"] {
+		display: none;
+	}
+}
+@container mch-tbl (max-width: 1099.98px) {
+	.mch-tbl-boxes .tbl th[data-col="vcpu"],
+	.mch-tbl-boxes .tbl td[data-col="vcpu"],
+	.mch-tbl-boxes .tbl th[data-col="up"],
+	.mch-tbl-boxes .tbl td[data-col="up"] {
+		display: none;
+	}
+}
+@container mch-tbl (max-width: 979.98px) {
+	.mch-tbl-boxes .tbl th[data-col="ram"],
+	.mch-tbl-boxes .tbl td[data-col="ram"],
+	.mch-tbl-boxes .tbl th[data-col="ip"],
+	.mch-tbl-boxes .tbl td[data-col="ip"] {
+		display: none;
+	}
+	.mch-tbl-boxes .tbl .mini-bar i {
+		display: none;
 	}
 }
 /* The library table: the date folds away, the used-by column narrows, before the table needs a scroll bar. */

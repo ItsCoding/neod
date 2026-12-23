@@ -260,15 +260,29 @@ describe("the machine table's columns (fix round 1)", () => {
 		).toBeNull();
 	});
 
-	it("with two boxes the table sheds Memory and the IP address at the narrow widths, to make room for the Box column; with one box it does not", async () => {
-		const scoped = css
-			.split("}")
-			.filter((rule) => rule.includes(".mch-tbl-boxes"))
-			.join("}");
-		const shed = [...scoped.matchAll(/th\[data-col="(\w+)"\]/g)].map(
-			(m) => m[1],
+	it("with two boxes the table folds by its own width (a container), least important column first, and never the Box column; with one box it does not", async () => {
+		// each `@container mch-tbl (max-width: N)` block and the columns it folds, widest first
+		const blocks = [
+			...css.matchAll(
+				/@container mch-tbl \(max-width: ([\d.]+)px\) \{([^@]*?)\n\}/g,
+			),
+		].map((m) => ({
+			below: Number(m[1]),
+			cols: [...(m[2] ?? "").matchAll(/th\[data-col="(\w+)"\]/g)].map(
+				(c) => c[1],
+			),
+		}));
+		expect(blocks.map((b) => b.cols)).toEqual([
+			["cpu"],
+			["vcpu", "up"],
+			["ram", "ip"],
+		]);
+		expect(blocks.map((b) => b.below)).toEqual(
+			[...blocks.map((b) => b.below)].sort((a, b) => b - a),
 		);
-		expect(new Set(shed)).toEqual(new Set(["ram", "ip"]));
+		expect(css).toMatch(
+			/\.mch-tbl-boxes \{\s*container: mch-tbl \/ inline-size;/,
+		);
 		renderPage();
 		await screen.findByText(WIN11.name);
 		expect(

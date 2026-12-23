@@ -103,6 +103,35 @@ test.describe("Check hardware with a second box", () => {
 			const head = machines.getByRole("columnheader", { name: "Box" });
 			await expect(head).toBeVisible();
 			await expect(head).toHaveAttribute("data-col", "box");
+			// with the Box column the table still fits its room at every window width, sidebar open or closed: no sideways scroll
+			const controls = page.getByRole("toolbar", {
+				name: "Machines window controls",
+			});
+			await controls.getByRole("button", { name: "Maximize" }).click();
+			const win = page.locator('section.wm-win[data-app="machines"]');
+			const scroll = machines.locator(".mch-tbl .tbl-scroll");
+			const overflow = () =>
+				scroll.evaluate((el) => el.scrollWidth - el.clientWidth);
+			for (const sidebar of ["open", "closed"]) {
+				if (sidebar === "closed")
+					await controls.getByRole("button", { name: "Hide sidebar" }).click();
+				for (const width of [978, 1172, 1250, 1332, 1440, 1700]) {
+					await page.setViewportSize({ width, height: 900 });
+					// the maximized window has followed the new size
+					await expect
+						.poll(() =>
+							win.evaluate((el) =>
+								Math.round(el.getBoundingClientRect().width),
+							),
+						)
+						.toBe(width);
+					await expect
+						.poll(overflow, { message: `${width} px, sidebar ${sidebar}` })
+						.toBeLessThanOrEqual(0);
+				}
+			}
+			await controls.getByRole("button", { name: "Show sidebar" }).click();
+			await page.setViewportSize({ width: 1440, height: 900 });
 		}
 		await filter.getByRole("button", { name: /box-2/ }).click();
 		await expect(filter.getByRole("button", { name: /box-2/ })).toHaveAttribute(
