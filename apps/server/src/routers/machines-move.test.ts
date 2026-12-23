@@ -156,7 +156,13 @@ describe("the copy of a move that is not over", () => {
 		async (state) => {
 			const t = await movedWith();
 			m.rig.machines.originals.update(m.uuid, { state });
-			for (const call of [start, autostart])
+			const revert = (of: typeof t) =>
+				of.caller.machines.snapshots.revert({
+					name: MV,
+					snapshot: "s1",
+					opId: OP(),
+				});
+			for (const call of [start, autostart, revert])
 				await expect(call(t)).rejects.toMatchObject({
 					code: "CONFLICT",
 					message: expect.stringMatching(/move of mv-1 .* is not finished/),

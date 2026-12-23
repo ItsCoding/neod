@@ -394,9 +394,9 @@ export class MachineService {
 	 * start; when that box cannot say so, nothing is started on a guess. `deleting` is a move that is over (the copy is the machine, its
 	 * original is being removed). The move's own job and recovery use the driver and do not come through here.
 	 */
-	private async assertMoveOver(
-		machine: MachineDetail,
-		what: "start" | "autostart",
+	async assertMoveOver(
+		machine: Pick<MachineDetail, "id" | "name">,
+		what: "start" | "autostart" | "revert",
 	): Promise<void> {
 		const row = this.originals.get(machine.id);
 		if (!row || row.state === "kept" || row.state === "deleting") return;
@@ -405,7 +405,7 @@ export class MachineService {
 		if (original?.id === row.uuid) return;
 		throw new NeoError(
 			"CONFLICT",
-			`The move of ${machine.name} to another box is not finished, so neod does not ${what === "start" ? "start it" : "switch its autostart on"} yet. neod finishes the move by itself when both boxes answer; Home says when it needs you`,
+			`The move of ${machine.name} to another box is not finished, so neod does not ${what === "start" ? "start it" : what === "revert" ? "roll it back" : "switch its autostart on"} yet. neod finishes the move by itself when both boxes answer; Home says when it needs you`,
 		);
 	}
 

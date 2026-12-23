@@ -884,6 +884,9 @@ export const machinesRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
 				await machines.run(input.name, "revert", input.opId, async () => {
+					// a snapshot may bring a running machine back: like a start, not for the copy of an open move
+					const current = await machines.driver.get(input.name);
+					if (current) await machines.assertMoveOver(current, "revert");
 					const known = await machines.driver.snapshots(input.name);
 					if (!known.some((s) => s.name === input.snapshot))
 						throw new NeoError(
