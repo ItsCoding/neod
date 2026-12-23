@@ -288,21 +288,21 @@ test.describe("the history", () => {
 
 		// a badge that also says for how long is long: none of them is cut off by its column
 		await part.getByRole("button", { name: "Show the whole range" }).click();
-		await expect(part.getByText(/Possible cause for \d+ minutes/)).toBeVisible();
+		await expect(
+			part.getByText(/Possible cause for \d+ minutes/),
+		).toBeVisible();
 		expect(
-			await part
-				.locator(".prc-use .badge")
-				.evaluateAll((badges) =>
-					badges
-						.filter((badge) => {
-							const cell = badge.closest("td, li") as HTMLElement;
-							return (
-								badge.getBoundingClientRect().right >
-								cell.getBoundingClientRect().right
-							);
-						})
-						.map((badge) => badge.textContent),
-				),
+			await part.locator(".prc-use .badge").evaluateAll((badges) =>
+				badges
+					.filter((badge) => {
+						const cell = badge.closest("td, li") as HTMLElement;
+						return (
+							badge.getBoundingClientRect().right >
+							cell.getBoundingClientRect().right
+						);
+					})
+					.map((badge) => badge.textContent),
+			),
 		).toEqual([]);
 
 		// and nothing is wider than the screen
