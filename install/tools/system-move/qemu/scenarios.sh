@@ -355,7 +355,7 @@ cmd_e1() {
 # REGEX names: CMD did not end well by itself and no later "step" line showed. Else returns 1.
 # A SIGKILL of the QEMU process loses nothing that the guest already handed to the host: it is not a cache-dropping power loss (MUST-PROVE says so).
 run_cut() {
-	local re="$1" delay="$2" mark pid t=0 seen=0 rc=0 later
+	local re="$1" delay="$2" mark pid t=0 seen=0 rc=0 gone=0 later
 	shift 2
 	mark="$(wc -l <"$LOG")"
 	"$@" &
@@ -369,12 +369,14 @@ run_cut() {
 	done
 	if [ "$seen" = 1 ]; then
 		sleep "$delay"
+		# a command that ended during the delay, however it ended, leaves nothing to cut
+		kill -0 "$pid" 2>/dev/null || gone=1
 		power_cut
 		m5_say "POWER CUT $delay s after '$re' showed" | out
 	fi
 	wait "$pid" 2>/dev/null || rc=$?
 	[ "$seen" = 1 ] || return 1
-	if [ "$rc" = 0 ]; then
+	if [ "$rc" = 0 ] || [ "$gone" = 1 ]; then
 		c_fail CUT "'$re' (+$delay s): the command had ended by itself before the power went, so nothing was cut"
 		return 1
 	fi

@@ -34,6 +34,8 @@ EOS
 	} >"$shim"
 	chmod 0755 "$shim"
 	printf '%s' "$2" >"$flag"
+	# on the disk before the cut: an empty shim would answer 0 and do nothing
+	sync
 	echo "CHECK INFO efi-hold: the first efibootmgr call with -$2 waits 90 s"
 	;;
 *) exit 2 ;;

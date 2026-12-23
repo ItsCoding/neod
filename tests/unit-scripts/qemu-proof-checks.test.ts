@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	cpSync,
+	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -247,7 +248,7 @@ describe("gcheck: a guest script that dies or says nothing is a failed check", (
 });
 
 describe("run_cut: a power cut counts only when it landed in the step it names", () => {
-	function cut(command: string) {
+	function cut(command: string, delay = 1) {
 		const dir = folder("cut");
 		return bash(
 			[
@@ -256,13 +257,13 @@ describe("run_cut: a power cut counts only when it landed in the step it names",
 				"power_cut() { :; }",
 				fn("scenarios.sh", "run_cut"),
 				`tool() { ${command}; }`,
-				"run_cut 'step 2: x' 1 tool && echo GOOD || echo BAD",
+				`run_cut 'step 2: x' ${delay} tool && echo GOOD || echo BAD`,
 			].join("\n"),
 		);
 	}
 
 	test("the command was interrupted in the step", () => {
-		const r = cut("echo '==> step 2: x' | out; sleep 3; return 255");
+		const r = cut("echo '==> step 2: x' | out; sleep 6; return 255");
 		expect(r.stdout).toContain(
 			"CHECK PASS CUT the power went while 'step 2: x' ran (+1 s)",
 		);
@@ -276,9 +277,16 @@ describe("run_cut: a power cut counts only when it landed in the step it names",
 		expect(r.stdout).not.toContain("CHECK PASS");
 	});
 
+	test("the command failed by itself during the delay: the cut that follows hits nothing", () => {
+		const r = cut("echo '==> step 2: x' | out; sleep 3; return 1", 5);
+		expect(r.stdout).toContain("nothing was cut");
+		expect(r.stdout).toContain("BAD");
+		expect(r.stdout).not.toContain("CHECK PASS");
+	});
+
 	test("a later step had begun", () => {
 		const r = cut(
-			"echo '==> step 2: x' | out; echo '==> step 3: y' | out; sleep 3; return 255",
+			"echo '==> step 2: x' | out; echo '==> step 3: y' | out; sleep 6; return 255",
 		);
 		expect(r.stdout).toContain("a later one had begun: ==> step 3: y");
 		expect(r.stdout).toContain("BAD");
@@ -319,6 +327,41 @@ describe("guest/hold.sh makes one call of a program wait", () => {
 		expect(readFileSync(join(dir, "calls"), "utf8")).toBe(
 			"real --w a\nreal b\nreal --w c\nheld 7\nreal --w d\n",
 		);
+	});
+});
+
+describe("guest/hold.sh: the shim does not outlive its use (a cut can come before ext4 wrote it, and an empty program answers 0)", () => {
+	test("it is synced when it is written, and `off` removes it", () => {
+		const dir = folder("hold-off");
+		const shim = join(dir, "shim");
+		const real = join(dir, "real");
+		mkdirSync(shim);
+		program(
+			real,
+			"sync",
+			`[ -s "${join(shim, "tool")}" ] && echo synced >>"${join(dir, "calls")}"`,
+		);
+		const hold = (when: string) =>
+			spawnSync(
+				TEST_BASH,
+				[join(QEMU, "guest", "hold.sh"), "X1", "tool", when],
+				{
+					encoding: "utf8",
+					env: {
+						...process.env,
+						PATH: `${real}:${process.env.PATH}`,
+						M5_SHIM_DIR: shim,
+						M5_HOLD_FILE: join(dir, "flag"),
+					},
+				},
+			);
+		expect(hold("before").status).toBe(0);
+		expect(readFileSync(join(dir, "calls"), "utf8")).toBe("synced\n");
+		const off = hold("off");
+		expect(off.status, off.stderr).toBe(0);
+		expect(off.stdout).toContain("CHECK INFO");
+		expect(existsSync(join(shim, "tool"))).toBe(false);
+		expect(existsSync(join(dir, "flag"))).toBe(false);
 	});
 });
 

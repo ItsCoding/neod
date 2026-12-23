@@ -52,6 +52,7 @@ cmd_p2() {
 		gcheck "$GUEST/hold.sh" P2 "$program" "$when" "$word" || true
 		run_cut "$re" "$delay" prepare_plain || c_fail P2 "no cut inside '$re'"
 		boot_after_cut normal P2
+		gcheck "$GUEST/hold.sh" P2 "$program" off || true
 		mark="$(log_mark)"
 		rc=0
 		prepare_plain || rc=$?
@@ -82,6 +83,7 @@ cmd_p3() {
 		[ -z "$nth" ] || gcheck "$GUEST/hold.sh" P3 rsync before - "$nth" || true
 		run_cut "$re" "$delay" mvq copy || c_fail P3 "no cut inside '$re'"
 		boot_after_cut normal P3
+		[ -z "$nth" ] || gcheck "$GUEST/hold.sh" P3 rsync off || true
 		mark="$(log_mark)"
 		rc=0
 		mvq copy || rc=$?
@@ -280,5 +282,5 @@ cmd_p13() {
 	stop_vms
 	boot_both --fresh-vars
 	wait_ssh 1800
-	c_info P13 "with fresh NVRAM and BOTH disks the firmware boots: $(g 'findmnt -no SOURCE /') (the old disk is first in the firmware's device order, the harness's bootindex; the product cannot decide it)"
+	c_info P13 "with fresh NVRAM and BOTH disks the firmware boots: $(g 'findmnt -no SOURCE /') (its own device order decides; the product cannot)"
 }
