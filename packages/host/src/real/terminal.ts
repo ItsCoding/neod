@@ -11,6 +11,7 @@ import {
 	parseClaudeRead,
 } from "../claude-read.js";
 import { createInProcessShells } from "../in-process-shells.js";
+import { LIST_REPO_SCRIPT, splitRepoLines } from "../list-repo.js";
 import {
 	driveScript,
 	PASTE_SCRIPT,
@@ -207,6 +208,10 @@ const NO_SESSION = /can't find session|session not found|no current target/;
 
 // What one answer of `list-sessions` may hold.
 const LIST_MAX_BYTES = 1024 * 1024;
+/** The repository lines that come with it (200 of them, a folder name each). */
+const LIST_REPO_BYTES = 64 * 1024;
+/** A target whose look for repositories did not finish is listed without one for this long (a look may never end there). */
+const REPO_RETRY_MS = 10 * 60_000;
 const LIST_MAX_SESSIONS = 200;
 const LIST_NAME_MAX = 200;
 const LIST_COMMAND_MAX = 128;
@@ -731,7 +736,13 @@ export function createRealTerminal(
 	const tmux = async (targetId: string | undefined, ...args: string[]) =>
 		tmuxAt(await endpointOf(targetId), ...args);
 
+	/** Targets that are listed without the repositories until then. */
+	const noRepoUntil = new Map<string, number>();
+
 	async function tmuxAt(ep: Endpoint, ...args: string[]) {
+		const key = ep.target ?? "host";
+		const listing = args[0] === "list-sessions";
+		const look = listing && (noRepoUntil.get(key) ?? 0) <= Date.now();
 		const remote =
 			ep.server && args[0] === "new-session"
 				? remoteCommand(
@@ -742,7 +753,16 @@ export function createRealTerminal(
 						VM_TMUX_CONF,
 						...args,
 					)
-				: remoteCommand(...ep.tmux, ...args);
+				: look
+					? remoteCommand(
+							"sh",
+							"-c",
+							LIST_REPO_SCRIPT,
+							"neo-list",
+							...ep.tmux,
+							...args,
+						)
+					: remoteCommand(...ep.tmux, ...args);
 		const files = await openIdentity(ep);
 		try {
 			const result = ended(
@@ -751,9 +771,11 @@ export function createRealTerminal(
 				await execOn(
 					files,
 					sshArgsFor(ep, files, false, remote),
-					args[0] === "list-sessions" ? LIST_MAX_BYTES : undefined,
+					listing ? LIST_MAX_BYTES + LIST_REPO_BYTES : undefined,
 				),
 			);
+			if (look && result.code === 0 && !splitRepoLines(result.stdout).done)
+				noRepoUntil.set(key, Date.now() + REPO_RETRY_MS);
 			const missing =
 				result.code === COMMAND_NOT_FOUND &&
 				Boolean(ep.server || ep.vm) &&
@@ -1098,11 +1120,12 @@ export function createRealTerminal(
 			if (NO_SERVER.test(result.stderr)) return [];
 			throw new Error(`tmux list-sessions failed: ${result.said.trim()}`);
 		}
-		if (Buffer.byteLength(result.stdout) > LIST_MAX_BYTES)
+		const { listing, repos, done } = splitRepoLines(result.stdout);
+		if (Buffer.byteLength(listing) > LIST_MAX_BYTES)
 			throw new Error("tmux list-sessions answered too much");
 		const own: RemoteSession[] = [];
 		const others: RemoteSession[] = [];
-		for (const line of result.stdout.split("\n")) {
+		for (const [at, line] of listing.split("\n").entries()) {
 			const match = LIST_LINE.exec(line);
 			if (!match) continue;
 			// The VS Code server's own tmux session is not a shell of the owner's.
@@ -1121,6 +1144,14 @@ export function createRealTerminal(
 			const bare = name.startsWith("neo-") ? name.slice(4) : "";
 			const id = SessionId.safeParse(bare).success ? bare : null;
 			if (id === null && ownOnly) continue;
+			const found = repos.get(at);
+			// the first 200 lines are looked at; "none" is said only of a line that was, by a look that finished
+			const repo =
+				found !== undefined
+					? shownText(found, LIST_COMMAND_MAX) || null
+					: done && at < 200
+						? null
+						: undefined;
 			(id === null ? others : own).push({
 				id,
 				name,
@@ -1128,6 +1159,7 @@ export function createRealTerminal(
 				attachedClients,
 				paneCommand: shownText(command, LIST_COMMAND_MAX) || null,
 				cwd: shownText(cwd, LIST_CWD_MAX),
+				...(repo === undefined ? {} : { repo }),
 			});
 		}
 		return [...own, ...others].slice(0, LIST_MAX_SESSIONS);

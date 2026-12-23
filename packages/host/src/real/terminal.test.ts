@@ -18,6 +18,7 @@ import type { IPty, spawn } from "@lydell/node-pty";
 import { NeoError } from "@neo/shared";
 import { describe, expect, test, vi } from "vitest";
 import { CLAUDE_READ_MAX_BYTES } from "../claude-read.js";
+import { LIST_REPO_SCRIPT } from "../list-repo.js";
 import {
 	createRealTerminal,
 	type ExecResult,
@@ -34,6 +35,16 @@ function remoteArgv(remote: string): string[] {
 	const out = execFileSync(
 		"sh",
 		["-c", `tmux() { printf '%s\\0' "$@"; }; ${remote}`],
+		{ encoding: "utf8" },
+	);
+	return out.split("\0").slice(0, -1);
+}
+
+/** The words a remote command gives to `sh`. */
+function shArgv(remote: string): string[] {
+	const out = execFileSync(
+		"sh",
+		["-c", `sh() { printf '%s\\0' "$@"; }; ${remote}`],
 		{ encoding: "utf8" },
 	);
 	return out.split("\0").slice(0, -1);
@@ -439,12 +450,58 @@ describe("real terminal driver: list, kill, capture", () => {
 				cwd: "/tmp",
 			},
 		]);
-		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+		expect(shArgv(remoteOf(calls[0]))).toEqual([
+			"-c",
+			LIST_REPO_SCRIPT,
+			"neo-list",
+			"tmux",
 			...TMUX_PREFIX,
 			"list-sessions",
 			"-F",
 			"#{session_name}:#{session_created}:#{session_attached}:#{pane_current_command}:#{pane_current_path}",
 		]);
+	});
+
+	test("list says which folder is in a repository, and which is in none", async () => {
+		const stdout = [
+			`neo-${ID}:1700000000:0:node:/home/user/site/web`,
+			"scratch:1700000100:0:bash:/tmp",
+			":repo:1:si\u001bte",
+			":repo-done",
+			"",
+		].join("\n");
+		const { driver } = fixture([{ stdout }]);
+		expect((await driver.list()).map((s) => s.repo)).toEqual(["site", null]);
+	});
+
+	// a look that never ends (a dead mount) must not be started again every 30 s
+	test("a look that did not finish says nothing, and the next listings go without it for a while", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const line = `neo-${ID}:1700000000:0:node:/mnt/nas\n`;
+			const { driver, calls } = fixture([
+				{ stdout: line },
+				{ stdout: line },
+				{ stdout: line },
+			]);
+			const [first] = await driver.list();
+			expect(first).not.toHaveProperty("repo");
+			await driver.list();
+			expect(remoteArgv(remoteOf(calls[1]))).toContain("list-sessions");
+			expect(remoteOf(calls[1])).not.toContain("neo-list");
+			vi.advanceTimersByTime(10 * 60_000);
+			await driver.list();
+			expect(remoteOf(calls[2])).toContain("'neo-list'");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("the repository lines do not count against the listing's own limit", async () => {
+		const line = `neo-${ID}:1700000000:0:bash:/`;
+		const stdout = `${line.padEnd(1024 * 1024 - 1, "x")}\n:repo-done\n`;
+		const { driver } = fixture([{ stdout }]);
+		expect(await driver.list()).toHaveLength(1);
 	});
 
 	test("list is empty when no tmux server runs", async () => {

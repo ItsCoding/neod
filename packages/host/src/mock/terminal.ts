@@ -1,6 +1,8 @@
 import { type ChildProcess, spawn as spawnChild } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
+import { basename, dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
 import { NeoError } from "@neo/shared/errors";
@@ -67,6 +69,17 @@ interface Entry {
 	target: string;
 	/** A saved server's session that the real driver would keep in neod, not in tmux. */
 	kept: boolean;
+}
+
+/** What tmux would name as the pane's program: the command's first word, without its path. */
+const programOf = (command: string | null): string =>
+	/^\s*(?:[^\s]*\/)?([A-Za-z0-9._+-]+)/.exec(command ?? "")?.[1] ?? "sh";
+
+/** The folder name of the Git repository at or above `cwd`, like the real driver's look. */
+function repoOf(cwd: string): string | null {
+	for (let dir = cwd; dir !== dirname(dir); dir = dirname(dir))
+		if (existsSync(join(dir, ".git"))) return basename(dir);
+	return null;
 }
 
 /** The id of a saved server (see SshServerId in @neo/shared). */
@@ -236,14 +249,18 @@ export function createMockTerminal(
 				);
 			return [...sessions]
 				.filter(([, entry]) => entry.target === (target ?? "host"))
-				.map(([id, entry]) => ({
-					id,
-					name: `neo-${id}`,
-					createdAt: entry.createdAt,
-					attachedClients: entry.clients,
-					paneCommand: entry.command ?? "sh",
-					cwd: entry.cwd,
-				}));
+				.map(([id, entry]) => {
+					const repo = repoOf(entry.cwd);
+					return {
+						id,
+						name: `neo-${id}`,
+						createdAt: entry.createdAt,
+						attachedClients: entry.clients,
+						paneCommand: programOf(entry.command),
+						cwd: entry.cwd,
+						...(repo ? { repo } : {}),
+					};
+				});
 		},
 
 		async has(id, target) {
