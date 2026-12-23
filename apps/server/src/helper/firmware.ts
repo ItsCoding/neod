@@ -59,6 +59,10 @@ export const PREV_SUFFIX = ".neo-prev";
 export const NONE_SUFFIX = ".neo-none";
 const NVRAM_SUFFIX = "_VARS.qcow2";
 
+/** Whether an entry of `skipped` names the staged UEFI variables of this machine (`<name>_VARS.qcow2.neo-new-<uuid>`). */
+export const isStagedNvram = (entry: string, uuid: string): boolean =>
+	entry.endsWith(`${NVRAM_SUFFIX}${NEW_SUFFIX}-${uuid}`);
+
 export interface FirmwareDeps {
 	nvramDir: string;
 	swtpmDir: string;
@@ -310,6 +314,16 @@ export function createFirmwareModule(
 		}
 
 		const skipped: string[] = [];
+		// Staged UEFI variables are named too, and first (the list is cut at 64): a move asks whether the only copy waits here. The end of
+		// the name is kept, it carries what it is.
+		const vars = await openDir(deps.nvramDir);
+		if (vars !== null)
+			try {
+				for (const entry of await nvramSides(vars, args.uuid, [NEW_SUFFIX]))
+					skipped.push(entry.slice(-120));
+			} finally {
+				await closeDir(vars);
+			}
 		let tpm: FirmwareFile[] | null = null;
 		const dir = await openTpmDir(args.uuid, false);
 		if (dir !== null) {

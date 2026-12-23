@@ -283,7 +283,8 @@ function firmwarePathsIn(domain: El): string[] {
  * (`VmDriver.firmwareHolders`). libvirt gives a machine its NVRAM path once, from its name at that time, and writes it into the
  * definition; a rename keeps it. So the file belongs to every machine one of whose kept definitions names it (HOLDINGS), whatever that
  * machine is called now. The TPM folder goes by the UUID, unless a definition names a folder of its own. A machine that cannot be read
- * may own them: refused (UNAVAILABLE) unless another one is known to.
+ * may own them: refused (UNAVAILABLE) unless one with another name is known to (the machine of the name itself is left out by a restore
+ * over it, so it settles nothing).
  */
 export async function firmwareHoldersOf(
 	vm: Pick<VmDriver, "list"> & VmKeptDefinitions,
@@ -323,7 +324,8 @@ export async function firmwareHoldersOf(
 			unreadable.set(m.name, reasonOf(answer.reason));
 		else if (answer.value) holders.push(m.name);
 	}
-	if (holders.length === 0) assertReadable({ unreadable });
+	if (holders.every((name) => name === who.name))
+		assertReadable({ unreadable });
 	return holders.sort();
 }
 

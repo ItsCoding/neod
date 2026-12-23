@@ -283,6 +283,15 @@ export function boxHelper(
 			gate.push({ step, reached, release: go });
 			return { reached: there, release };
 		},
+		/** Whether any file of the NVRAM folder or of a TPM folder (live, staged or set aside) holds these bytes. */
+		holds(data: string): boolean {
+			const want = Buffer.from(data, "base64");
+			return [nvramDir, ...readdirSync(swtpmDir).map((u) => tpmDir(u))]
+				.filter((dir) => existsSync(dir))
+				.some((dir) =>
+					readdirSync(dir).some((e) => readFileSync(join(dir, e)).equals(want)),
+				);
+		},
 		/**
 		 * What `virsh undefine --nvram --tpm` takes with a machine: its NVRAM file and its whole TPM folder (with what is beside the
 		 * files there). The files the helper tags with the UUID in the NVRAM folder stay, as on a real box.
