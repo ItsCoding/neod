@@ -244,6 +244,20 @@ describe("a stack on another box", () => {
 		);
 	});
 
+	test("a container that stops on the box shows without anybody asking", async () => {
+		await service().create(boxInput("web"));
+		await deploy();
+		await service().start();
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		const states: string[] = [];
+		service().events.on("change", (event) => {
+			if (event.kind === "upsert") states.push(event.stack.state);
+		});
+		const [container] = await t.stacks.docker.containers({ project: "web" });
+		await t.stacks.docker.containerAction(container?.id as string, "stop");
+		await waitFor(() => states.includes("stopped"), "the change is told");
+	});
+
 	test("an edit is kept here and deployed there", async () => {
 		await service().create(boxInput("web"));
 		await deploy();

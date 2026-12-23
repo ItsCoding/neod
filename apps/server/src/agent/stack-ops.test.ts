@@ -450,6 +450,14 @@ describe("following and stopping it", () => {
 		});
 	});
 
+	test("a job nobody forgot goes after 14 days", async () => {
+		await run(inputOf("job000000001"));
+		await expect(client().list()).resolves.toHaveLength(1);
+		stacks.deps.clock = () => Date.now() + 15 * 24 * 3_600_000;
+		await expect(client().list()).resolves.toEqual([]);
+		expect(existsSync(join(stacks.deps.jobsRoot, "job000000001"))).toBe(false);
+	});
+
 	test("job.* reaches only the apply jobs of the box", async () => {
 		const other = join(stacks.deps.jobsRoot, "other0000001");
 		mkdirSync(other, { recursive: true });

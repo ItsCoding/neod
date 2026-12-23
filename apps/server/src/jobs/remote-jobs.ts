@@ -162,7 +162,6 @@ export class RemoteJobs {
 			if (status.state === "cancelled" && !cancel)
 				status = { ...status, state: "interrupted", step: null };
 		}
-		// asked again: a cancel may have been asked while the box was answering
 		if (this.stopped) return false;
 		try {
 			await this.copyLog(row, stacks);

@@ -279,6 +279,7 @@ export class StackService {
 		[];
 	private nas: NasHooks | null = null;
 	private unwatch: (() => void) | null = null;
+	private unwatchBoxes: (() => void) | undefined;
 	private timers = new Map<string, ReturnType<typeof setTimeout>>();
 	private stopped = false;
 
@@ -504,12 +505,24 @@ export class StackService {
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
+		// the containers of a stack on another box change there
+		this.unwatchBoxes = this.opts.boxes?.docker.watch((event) => {
+			if (event.box === "local") return;
+			for (const row of this.store.list())
+				if (
+					row.box === event.box &&
+					(event.type === "resync" || event.project === row.name)
+				)
+					this.touch(row.name);
+		});
 	}
 
 	stop(): void {
 		this.stopped = true;
 		this.unwatch?.();
 		this.unwatch = null;
+		this.unwatchBoxes?.();
+		this.unwatchBoxes = undefined;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
 	}
