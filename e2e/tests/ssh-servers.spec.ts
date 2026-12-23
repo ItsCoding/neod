@@ -104,6 +104,10 @@ test("a server with a key: added, a session left and reopened, a file pasted, re
 	await expect(
 		page.getByText("Save the servers you reach over ssh."),
 	).toBeVisible();
+	const signIn = await toSignIn(page, "web-02", "192.168.1.50");
+	await expect(
+		signIn.getByRole("note", { name: "What neod leaves on web-02" }),
+	).toContainText("~/.ssh/authorized_keys");
 	const add = await addWithKey(page, "web-02", "192.168.1.50");
 	await expect(add.getByText("Linux 6.12.0")).toBeVisible();
 	const session = await openFromSheet(page, "web-02", "192.168.1.50");
@@ -128,6 +132,9 @@ test("a server with a key: added, a session left and reopened, a file pasted, re
 	await page.goto("/terminal/sessions");
 	const group = page.getByRole("region", { name: "web-02" });
 	await expect(group.getByText("user@192.168.1.50")).toBeVisible();
+	// a fresh load of this screen has the tabs' styles without having been on a session
+	if (test.info().project.name === "desktop")
+		await expect(page.locator(".trm-tabs")).toHaveCSS("display", "flex");
 	await group.getByRole("link", { name: "web-02", exact: true }).click();
 	await expect(page).toHaveURL(new RegExp(`${session}$`));
 	await expect(output(page)).toContainText("hello-from-web");
@@ -147,6 +154,9 @@ test("a server with a key: added, a session left and reopened, a file pasted, re
 		)
 		.click();
 	const remove = dialog(page, "Remove “web-02”?");
+	await expect(remove).toContainText(
+		"Sessions kept in tmux on web-02 keep running there; neod no longer lists them.",
+	);
 	await remove.getByLabel("Also remove neod's key from web-02").check();
 	await remove.getByRole("button", { name: "Remove server" }).click();
 	await confirm(page, "Remove the server web-02");
@@ -164,6 +174,13 @@ test("without tmux on the server, the session is kept in neod and says so", asyn
 	await expect(page.getByRole("note")).toHaveText(
 		"This session lives in neod: it ends if the connection to db-01 drops or neod restarts. Install tmux on db-01 to keep sessions there.",
 	);
+	// leaving the shell is no dropped connection
+	await page.locator(".xterm-screen").click();
+	await page.keyboard.type("exit");
+	await page.keyboard.press("Enter");
+	await expect(page.getByText("Process exited (code 0)")).toBeVisible();
+	await expect(page.getByRole("button", { name: "Start again" })).toBeVisible();
+	await expect(page.getByText(/dropped. This session/)).toHaveCount(0);
 });
 
 test("a server that stops being reachable, and one whose host key changed", async ({
