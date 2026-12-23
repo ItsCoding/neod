@@ -1,6 +1,6 @@
 import type { HistoryBar } from "@neo/shared";
-import { formatTime } from "@/lib/format";
-import { dayText, type HistoryRange, seenWhole } from "./history-texts";
+import { formatTime, formatWeekdayDate } from "@/lib/format";
+import { type HistoryRange, seenWhole } from "./history-texts";
 import { zoneParts } from "./zone";
 
 /** The numbers of the history's chart, apart from its drawing. */
@@ -123,7 +123,7 @@ export function timeLabels(
 				index,
 				text:
 					range === "7d"
-						? dayText(bar.from, timeZone)
+						? formatWeekdayDate(bar.from, timeZone)
 						: formatTime(bar.from, timeZone),
 			},
 		];

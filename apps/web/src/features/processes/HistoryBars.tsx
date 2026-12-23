@@ -13,7 +13,7 @@ import {
 	placeTip,
 	useWidth,
 } from "@/components/charts/shared";
-import { formatTime } from "@/lib/format";
+import { formatTime, formatWeekdayDate } from "@/lib/format";
 import {
 	axisLabel,
 	axisMax,
@@ -24,7 +24,7 @@ import {
 	timeLabels,
 	type Unit,
 } from "./history-chart";
-import { dayText, type HistoryRange, type Span } from "./history-texts";
+import type { HistoryRange, Span } from "./history-texts";
 import { ShareSquare, shareSlot } from "./marks";
 import { count, QUIET_BYTES, sizeText } from "./texts";
 
@@ -315,7 +315,7 @@ export function HistoryBars({
 					bar={pointed}
 					unit={unit}
 					// within an hour the day is plain; over more of them a time alone does not say which
-					when={`${range === "1h" ? "" : `${dayText(pointed.from, timeZone)}, `}${formatTime(pointed.from, timeZone)} to ${formatTime(pointed.to, timeZone)}`}
+					when={`${range === "1h" ? "" : `${formatWeekdayDate(pointed.from, timeZone)}, `}${formatTime(pointed.from, timeZone)} to ${formatTime(pointed.to, timeZone)}`}
 				/>
 			) : null}
 		</div>

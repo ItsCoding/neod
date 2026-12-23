@@ -5,7 +5,7 @@ import type {
 	HistoryUserNas,
 	ProcessHistoryTop,
 } from "@neo/shared";
-import { formatShortDate, formatTime } from "@/lib/format";
+import { formatShortDate, formatTime, formatWeekdayDate } from "@/lib/format";
 import { appLabel, count, plural, QUIET_BYTES, sizeText } from "./texts";
 import { zoneParts } from "./zone";
 
@@ -72,27 +72,13 @@ export function historyWindow(
 	return { from, to, step };
 }
 
-const weekdays = new Map<string | undefined, Intl.DateTimeFormat>();
-function weekday(at: number, timeZone?: string): string {
-	let format = weekdays.get(timeZone);
-	if (!format) {
-		format = new Intl.DateTimeFormat(undefined, { weekday: "short", timeZone });
-		weekdays.set(timeZone, format);
-	}
-	return format.format(at);
-}
-
-/** "Wed 23 Dec". */
-export const dayText = (at: number, timeZone?: string): string =>
-	`${weekday(at, timeZone)} ${formatShortDate(at, timeZone)}`;
-
 /** The two ends of a span: the time, and the day too when the ends are not on the same one. */
 export function spanText(span: Span, timeZone?: string): [string, string] {
 	const days =
 		formatShortDate(span.from, timeZone) !== formatShortDate(span.to, timeZone);
 	const end = (at: number) =>
 		days
-			? `${dayText(at, timeZone)} ${formatTime(at, timeZone)}`
+			? `${formatWeekdayDate(at, timeZone)} ${formatTime(at, timeZone)}`
 			: formatTime(at, timeZone);
 	return [end(span.from), end(span.to)];
 }

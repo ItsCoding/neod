@@ -14,14 +14,13 @@ import { Segmented } from "@/components/ui/segmented";
 import { ConfirmCancelledError } from "@/features/auth/ConfirmDialog";
 import { useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/lib/errors";
-import { formatTime } from "@/lib/format";
+import { formatTime, formatWeekdayDate } from "@/lib/format";
 import { HistoryBars } from "./HistoryBars";
 import { chartShares, type Unit } from "./history-chart";
 import {
 	amountText,
 	badgeMinutes,
 	coverageNotes,
-	dayText,
 	filesSeen,
 	type HistoryRange,
 	headline,
@@ -201,7 +200,8 @@ export function HistoryView({
 			)}
 			{timeline.data?.start && timeline.data.start > window.from ? (
 				<p className="prc-foot">
-					{KEPT} The history starts {dayText(timeline.data.start, timeZone)},{" "}
+					{KEPT} The history starts{" "}
+					{formatWeekdayDate(timeline.data.start, timeZone)},{" "}
 					{formatTime(timeline.data.start, timeZone)}.
 				</p>
 			) : (

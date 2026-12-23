@@ -104,6 +104,12 @@ export function formatWeekdayTime(moment: Moment, timeZone?: string): string {
 	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatTime(moment, timeZone)}`;
 }
 
+/** "Sun 25 Oct": a day of the last weeks, with its weekday. */
+export function formatWeekdayDate(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatShortDate(moment, timeZone)}`;
+}
+
 /** "Sun 25 Oct 18:42": the menu bar clock. `locale` is for tests; the app uses the browser's. */
 export function formatDayClock(moment: Moment, locale?: string): string {
 	if (invalid(moment)) return DASH;

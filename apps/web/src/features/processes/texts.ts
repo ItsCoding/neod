@@ -4,7 +4,7 @@ import {
 	type ProcessUse,
 	type ShareLive,
 } from "@neo/shared";
-import { formatDate, formatShortDate, formatTime } from "@/lib/format";
+import { formatDate, formatTime, formatWeekdayDate } from "@/lib/format";
 import type { OverviewSample } from "./useOverview";
 
 /** The copy of the Processes part (design 5.1, as the approved mock has it) and the small sentences made from data. */
@@ -232,11 +232,7 @@ export function runningSince(
 	const time = formatTime(startedAt, timeZone);
 	if (formatDate(startedAt, timeZone) === formatDate(now, timeZone))
 		return `today ${time}`;
-	const weekday = new Intl.DateTimeFormat(undefined, {
-		weekday: "short",
-		timeZone,
-	});
-	return `${weekday.format(startedAt)} ${formatShortDate(startedAt, timeZone)}, ${time}`;
+	return `${formatWeekdayDate(startedAt, timeZone)}, ${time}`;
 }
 
 /** `/proc/<pid>/stat` counts a start time in hundredths of a second since the host started. */
