@@ -48,6 +48,12 @@ libvirtd_watchdog_verify() {
 	esac
 }
 
+# Where neo-helper keeps the UEFI and TPM files a step removes or replaces (TPM keys: root alone; stage 65 makes it).
+kept_firmware_verify() {
+	check "/var/lib/libvirt/neo-firmware is 0700 root:root (neod keeps the UEFI and TPM files it replaces there)" \
+		"missing, or wrong mode or owner: run install.sh again (stage 65 makes it)" mode_is /var/lib/libvirt/neo-firmware 700 root:root
+}
+
 # mode_is <path> <octal mode> <owner:group>
 mode_is() {
 	[ "$(stat -c '%a %U:%G' "$1")" = "$2 $3" ]
@@ -472,6 +478,7 @@ verify_worker() {
 	check "pool $NEO_POOL_VMS is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_VMS as neo" worker_libvirt_pool_ok "$NEO_POOL_VMS"
 	check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" worker_libvirt_pool_ok "$NEO_POOL_ISO"
 	libvirtd_watchdog_verify
+	kept_firmware_verify
 	if [ -c /dev/kvm ]; then
 		pass "KVM available"
 	elif [ "$(env_get "$NEO_ENV_FILE" NEO_VM_ACCEL)" = tcg ]; then
@@ -1316,6 +1323,7 @@ fi
 for fw_dir in /var/lib/libvirt/qemu/nvram /var/lib/libvirt/swtpm; do
 	check "$fw_dir exists (VM backups restore firmware state there)" "$fw_dir is missing: run install.sh again (stage 65 makes it)" test -d "$fw_dir"
 done
+kept_firmware_verify
 
 # Background jobs: the polkit rule for neo-job-* units (the file the release ships) and the jobs directory.
 check "polkit rule is 0644 root:root" "$NEO_POLKIT_RULE is missing, or has the wrong mode or owner" mode_is "$NEO_POLKIT_RULE" 644 root:root

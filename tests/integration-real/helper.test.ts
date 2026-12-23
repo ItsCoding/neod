@@ -62,7 +62,7 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 		// A fresh host has neither libvirt folder the helper writes firmware state to (I-2): take away the empty ones so
 		// that the installer is the one that makes them, before the helper ever runs.
 		sh(
-			"systemctl stop neo-helper.service 2>/dev/null; rmdir /var/lib/libvirt/qemu/nvram /var/lib/libvirt/swtpm 2>/dev/null; true",
+			"systemctl stop neo-helper.service 2>/dev/null; rmdir /var/lib/libvirt/qemu/nvram /var/lib/libvirt/swtpm /var/lib/libvirt/neo-firmware 2>/dev/null; true",
 		);
 		const result = install(remote);
 		if (result.status !== 0)
@@ -290,10 +290,16 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 			);
 		});
 
-		it("the installer made both folders before the helper ever ran, and a helper that was alive before a machine existed can write there", async () => {
+		it("the installer made the folders before the helper ever ran, and a helper that was alive before a machine existed can write there", async () => {
 			expect(
-				sh(`stat -c '%a %U:%G' ${NVRAM} ${SWTPM}`).trim().split("\n"),
-			).toEqual(["755 libvirt-qemu:libvirt-qemu", "711 root:root"]);
+				sh(`stat -c '%a %U:%G' ${NVRAM} ${SWTPM} /var/lib/libvirt/neo-firmware`)
+					.trim()
+					.split("\n"),
+			).toEqual([
+				"755 libvirt-qemu:libvirt-qemu",
+				"711 root:root",
+				"700 root:root",
+			]);
 			// A helper process is alive (it ends after 60 s without a request) when the first stage of a new machine arrives.
 			const helper = helperAs("neo");
 			await helper.call("helper.ping", {});
