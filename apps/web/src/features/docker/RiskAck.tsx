@@ -82,17 +82,9 @@ export function RiskAck({
 				<ul className="help" style={{ margin: 0 }}>
 					{details
 						.filter((d) => needsAcknowledgement(d.split("|")[0] as RiskCode))
-						.map((d) => {
-							const { service } = splitRiskKey(d);
-							return (
-								<li key={d}>
-									{service === "(project)" || service === ""
-										? ""
-										: `${service}: `}
-									{riskValueText(d)}
-								</li>
-							);
-						})}
+						.map((d) => (
+							<li key={d}>{riskLine(d)}</li>
+						))}
 				</ul>
 			) : null}
 			<AllowedList keys={allowed} />
