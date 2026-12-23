@@ -180,7 +180,8 @@ describe("a read that does not come back", () => {
 				[11, null],
 				[12, 2],
 			]);
-			expect(out.truncated).toBe(false);
+			// neod could not look at everything: the history says so, and no "nobody"
+			expect(out.truncated).toBe(true);
 		}
 		expect(readsOut()).toBe(1);
 	});

@@ -129,7 +129,7 @@ export const ProcSampleResult = z.object({
 	cpuCount: z.number().int().positive(),
 	memTotalBytes: Count,
 	totalProcesses: Count,
-	/** Some processes were not examined (too many, or too little time): one that is missing has not necessarily ended. */
+	/** Not everything was examined (too many, too little time, disk counters held up): a missing one may not have ended. */
 	truncated: z.boolean(),
 	processes: z.array(ProcCounters).max(PROC_SAMPLE_MAX),
 	details: z.array(ProcDetails).max(PROC_DESCRIBE_MAX),

@@ -450,6 +450,8 @@ export function createProcModule(
 					limits.procIoBytes,
 					started + limits.procDeadlineMs,
 				);
+				// held up is not the same as unreadable: neod could not look at this one
+				if (read === null) truncated = true;
 				const io = read?.value ?? null;
 				const name = cleanText(stat.comm, 64);
 				return {

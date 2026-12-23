@@ -11,8 +11,10 @@ usual option names and `NAME=value` words, addresses with a password, well-known
 number of programs, and some programs whose arguments are hidden as a whole. It is not a promise: a secret that a program
 neod does not know takes as a plain argument stays readable. Only the first 1,024 characters are looked at.
 
-Reading a command line waits while its process maps a file of a NAS that does not answer. neod then lists the process
-without its command line, user and app until the NAS is back.
+Reading a command line, or a process's disk counters, can wait while that process is busy with a file of a NAS that does
+not answer. neod then lists the process without them until the NAS is back, with its user and app. While disk counters are
+held up like this, neod says that it could not look at everything: no program is called the likely cause of a share's
+traffic, and the history marks those minutes as incomplete.
 
 ## Network per program
 
