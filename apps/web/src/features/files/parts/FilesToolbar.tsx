@@ -1,15 +1,26 @@
 import type { FilePlace } from "@neo/shared";
-import { type FormEvent, type ReactNode, useRef } from "react";
+import {
+	type FocusEvent,
+	type FormEvent,
+	type ReactNode,
+	useEffect,
+	useRef,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/fields";
-import { Menu } from "@/components/ui/menu";
+import { Menu, type MenuItem } from "@/components/ui/menu";
 import { Tip } from "@/components/ui/tooltip";
 import type { FilesLayout } from "../layout";
 import { parentOf } from "../paths";
 import { placeOf } from "../places";
 import { type CrumbDrag, PathCrumbs } from "./PathCrumbs";
+import "../files.css";
 
-/** The bar above the list: where the folder is, and what can be done with it. */
+/**
+ * The bar above the list: where the folder is, and what can be done with it. Wide, every control is a button. Narrow, it is
+ * two rows in the same order (Up, Refresh, path; then New, Upload, More): the rarer controls are items of More. Both forms
+ * are one list of elements with fixed places, so a control they share stays the same element when the width changes.
+ */
 export function FilesToolbar({
 	layout,
 	hidden,
@@ -44,6 +55,7 @@ export function FilesToolbar({
 	hidden: boolean;
 	/** Which pane of a split window this is. */
 	paneLabel?: string;
+	/** The places the bar offers to switch between (none where the host offers no switch). */
 	places: readonly FilePlace[];
 	/** The folder shown, once known. */
 	current: string | undefined;
@@ -80,15 +92,127 @@ export function FilesToolbar({
 }) {
 	const picker = useRef<HTMLInputElement>(null);
 	const folderPicker = useRef<HTMLInputElement>(null);
-	// A narrow app frame (there the uploads are a bar, too).
-	const compact = layout.tray === "bar";
-	// A pane of a split window is narrow: its rare actions are one menu.
-	const inSplit = layout.toolbar === "split";
+	const narrow = layout.toolbar === "narrow";
 	const uploadBlocked = !current || failed || readOnly;
+	const switchable = root === undefined && places.length > 1;
+
+	// What an item of More does once the menu is gone: the menu gives the focus back to its button, which would take it out
+	// of the path field (`takesFocus` stops that), and a sheet that opens must not meet the menu still closing.
+	const afterMenu = useRef<{ run: () => void; takesFocus?: boolean } | null>(
+		null,
+	);
+
+	// The focus was on a control of the bar (or in a menu of it) that the other form does not have: it goes to where that
+	// control went.
+	const moreButton = useRef<HTMLButtonElement>(null);
+	const selectButton = useRef<HTMLButtonElement>(null);
+	const typeButton = useRef<HTMLButtonElement>(null);
+	const focused = useRef<Element | null>(null);
+	const onFocus = (event: FocusEvent) => {
+		focused.current = event.target;
+	};
+	const onBlur = (event: FocusEvent) => {
+		// without a `relatedTarget` the element may just be going away
+		if (event.relatedTarget) focused.current = null;
+	};
+	useEffect(() => {
+		afterMenu.current = null;
+		const was = focused.current;
+		if (!was || was.isConnected || document.activeElement !== document.body)
+			return;
+		const to = narrow
+			? moreButton.current
+			: (selectButton.current ?? typeButton.current);
+		to?.focus();
+	}, [narrow]);
+
+	const placeItems: MenuItem[] =
+		layout.places === "menu" && switchable
+			? [
+					{ divider: true },
+					{ heading: "Places" },
+					...places.map((place) => ({
+						label: place.label,
+						checked: place.id === placeOf(current, places)?.id,
+						disabled: !place.available,
+						onSelect: () => onOpen(place.path),
+					})),
+				]
+			: [];
+	// Every control the wide bar has and the narrow bar does not show as a button (New, Upload and the host's stay buttons).
+	const moreItems: MenuItem[] = [
+		...(folderActions
+			? [
+					{
+						label: selectMode ? "Stop selecting" : "Select items",
+						icon: "check-circle" as const,
+						disabled: !current || failed,
+						onSelect: onToggleSelect,
+					},
+					{
+						label: "Show hidden files",
+						icon: showHidden ? ("eye" as const) : ("eye-off" as const),
+						toggle: true,
+						checked: showHidden,
+						onSelect: () => onShowHidden(!showHidden),
+					},
+				]
+			: []),
+		...(layout.tree === "sheet"
+			? [
+					{
+						label: "Folder tree",
+						icon: "layers" as const,
+						onSelect: () => {
+							afterMenu.current = { run: onShowTree };
+						},
+					},
+				]
+			: []),
+		{
+			label: "Type a path",
+			icon: "edit",
+			disabled: !current,
+			onSelect: () => {
+				afterMenu.current = {
+					run: () => onType(current ?? ""),
+					takesFocus: true,
+				};
+			},
+		},
+		...(folderActions && !frozen
+			? [
+					{
+						label: "Upload folder",
+						icon: "folder" as const,
+						disabled: uploadBlocked,
+						// in the click itself: a browser opens a file picker for nothing else
+						onSelect: () => folderPicker.current?.click(),
+					},
+				]
+			: []),
+		...(onOpenInTerminal && current
+			? [
+					{
+						label: "Open this folder in the terminal",
+						icon: "terminal" as const,
+						onSelect: () => onOpenInTerminal(current),
+					},
+				]
+			: []),
+		...placeItems,
+	];
+
 	return (
-		<div className="fb-bar" hidden={hidden}>
+		// biome-ignore lint/a11y/noStaticElementInteractions: only notes where the focus is; the events bubble up from the controls inside
+		<div
+			className={narrow ? "fb-bar is-narrow" : "fb-bar"}
+			hidden={hidden}
+			onFocus={onFocus}
+			onBlur={onBlur}
+		>
 			{paneLabel ? <span className="fb-pane-tag">{paneLabel}</span> : null}
-			{places.length > 1 && root === undefined && layout.tree === "side" ? (
+			{layout.places === "select" && switchable ? (
 				<Select
 					aria-label="Place"
 					value={placeOf(current, places)?.id ?? ""}
@@ -153,33 +277,23 @@ export function FilesToolbar({
 					) : (
 						<span className="grow" />
 					)}
-					<Tip text="Type a path">
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon="edit"
-							aria-label="Type a path"
-							disabled={!current}
-							onClick={() => onType(current ?? "")}
-						/>
-					</Tip>
+					{narrow ? null : (
+						<Tip text="Type a path">
+							<Button
+								variant="ghost"
+								size="sm"
+								iconOnly
+								icon="edit"
+								aria-label="Type a path"
+								ref={typeButton}
+								disabled={!current}
+								onClick={() => onType(current ?? "")}
+							/>
+						</Tip>
+					)}
 				</>
 			)}
-			{layout.tree === "sheet" ? (
-				<Tip text="Folder tree">
-					<Button
-						variant="ghost"
-						size="sm"
-						iconOnly
-						icon="layers"
-						aria-label="Folder tree"
-						aria-haspopup="dialog"
-						onClick={onShowTree}
-					/>
-				</Tip>
-			) : null}
-			{folderActions ? (
+			{!narrow && folderActions ? (
 				<Tip text={showHidden ? "Hide hidden files" : "Show hidden files"}>
 					<Button
 						variant="ghost"
@@ -188,12 +302,11 @@ export function FilesToolbar({
 						icon={showHidden ? "eye" : "eye-off"}
 						aria-label="Show hidden files"
 						aria-pressed={showHidden}
-						title={compact ? "Show hidden files" : undefined}
 						onClick={() => onShowHidden(!showHidden)}
 					/>
 				</Tip>
 			) : null}
-			{onOpenInTerminal && current ? (
+			{!narrow && onOpenInTerminal && current ? (
 				<Tip text="Open this folder in the terminal">
 					<Button
 						variant="ghost"
@@ -201,11 +314,11 @@ export function FilesToolbar({
 						iconOnly
 						icon="terminal"
 						aria-label="Open this folder in the terminal"
-						title={compact ? "Open this folder in the terminal" : undefined}
 						onClick={() => onOpenInTerminal(current)}
 					/>
 				</Tip>
 			) : null}
+			{narrow ? <span className="fb-bar-break" /> : null}
 			{barExtra}
 			{frozen || !folderActions ? null : (
 				<Menu
@@ -222,17 +335,6 @@ export function FilesToolbar({
 							icon: "folder",
 							onSelect: () => onNew("dir"),
 						},
-						// The rare one of the upload buttons lives here where the bar is narrow.
-						...(compact && !inSplit
-							? [
-									{
-										label: "Upload folder",
-										icon: "folder" as const,
-										disabled: uploadBlocked,
-										onSelect: () => folderPicker.current?.click(),
-									},
-								]
-							: []),
 					]}
 					trigger={
 						<Button
@@ -246,13 +348,14 @@ export function FilesToolbar({
 					}
 				/>
 			)}
-			{folderActions && !inSplit ? (
+			{!narrow && folderActions ? (
 				<Tip text="Tick items to download, move, copy or delete several at once">
 					<Button
 						size="sm"
 						variant={selectMode ? "primary" : undefined}
 						icon="check-circle"
 						aria-pressed={selectMode}
+						ref={selectButton}
 						disabled={!current || failed}
 						onClick={onToggleSelect}
 					>
@@ -260,7 +363,7 @@ export function FilesToolbar({
 					</Button>
 				</Tip>
 			) : null}
-			{frozen || !folderActions || inSplit ? null : (
+			{frozen || !folderActions ? null : (
 				<>
 					<Button
 						size="sm"
@@ -273,7 +376,7 @@ export function FilesToolbar({
 					>
 						Upload
 					</Button>
-					{compact ? null : (
+					{narrow ? null : (
 						<Button
 							size="sm"
 							icon="folder"
@@ -288,43 +391,27 @@ export function FilesToolbar({
 					)}
 				</>
 			)}
-			{inSplit && folderActions ? (
-				// A split pane is narrow: what is not "New" is one row of one menu (the labels say what each does).
+			{narrow ? (
 				<Menu
 					align="end"
 					label="More"
-					items={[
-						{
-							label: selectMode ? "Stop selecting" : "Select items",
-							icon: "check-circle",
-							disabled: !current || failed,
-							onSelect: onToggleSelect,
-						},
-						...(frozen
-							? []
-							: [
-									{
-										label: "Upload files",
-										icon: "upload" as const,
-										disabled: uploadBlocked,
-										onSelect: () => picker.current?.click(),
-									},
-									{
-										label: "Upload folder",
-										icon: "folder" as const,
-										disabled: uploadBlocked,
-										onSelect: () => folderPicker.current?.click(),
-									},
-								]),
-					]}
+					items={moreItems}
+					onCloseAutoFocus={(event) => {
+						const next = afterMenu.current;
+						afterMenu.current = null;
+						if (!next) return;
+						if (next.takesFocus) event.preventDefault();
+						next.run();
+					}}
 					trigger={
 						<Button
 							size="sm"
-							variant="ghost"
-							iconOnly
 							icon="more-horizontal"
 							aria-label="More actions"
-						/>
+							ref={moreButton}
+						>
+							More
+						</Button>
 					}
 				/>
 			) : null}

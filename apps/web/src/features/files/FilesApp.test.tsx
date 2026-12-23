@@ -224,7 +224,7 @@ describe("Files on the phone", () => {
 		).toBeTruthy();
 	});
 
-	it("the title of the screen is the folder, not Files again; the rare upload is in New", async () => {
+	it("the title of the screen is the folder, not Files again; the rare upload is in More", async () => {
 		const user = userEvent.setup();
 		renderNative(`/files?path=${encodeURIComponent(`${HOME}/docs`)}`, {
 			device: "phone",
@@ -236,13 +236,20 @@ describe("Files on the phone", () => {
 		await waitFor(() =>
 			expect(document.querySelector(".nx-nav-t")?.textContent).toBe("docs"),
 		);
-		// Upload stays a button; Upload folder is an item of New, not a button alone on a row
+		// Upload stays a button; Upload folder is an item of More, not a button alone on a row
 		expect(within(frame).getByRole("button", { name: "Upload" })).toBeTruthy();
 		expect(
 			within(frame).queryByRole("button", { name: "Upload folder" }),
 		).toBeNull();
-		await user.click(within(frame).getByRole("button", { name: "New" }));
-		expect(await screen.findByText("Upload folder")).toBeTruthy();
+		await user.click(
+			within(frame).getByRole("button", { name: "More actions" }),
+		);
+		const more = await screen.findByRole("dialog", { name: "More" });
+		expect(
+			within(more).getByRole("button", { name: "Upload folder" }),
+		).toBeTruthy();
+		// the places are the app's root screen, not More's
+		expect(within(more).queryByRole("button", { name: "Shares" })).toBeNull();
 	});
 
 	it("a file is a screen on top of its folder; back returns to the folder", async () => {
@@ -321,7 +328,10 @@ describe("Files on a compact frame: uploads, the tree and the dialogs are sheets
 		// the places are the root screen of the phone: no place switch in the toolbar
 		expect(within(frame).queryByRole("combobox", { name: "Place" })).toBeNull();
 		await user.click(
-			within(frame).getByRole("button", { name: "Folder tree" }),
+			within(frame).getByRole("button", { name: "More actions" }),
+		);
+		await user.click(
+			await screen.findByRole("button", { name: "Folder tree" }),
 		);
 		const sheet = await screen.findByRole("dialog", { name: "Folder tree" });
 		await user.click(
@@ -359,8 +369,13 @@ describe("Files on a compact frame: uploads, the tree and the dialogs are sheets
 describe("Files in a desktop window, split in two panes", () => {
 	const at = (path: string, split?: string) =>
 		`/files?path=${encodeURIComponent(path)}${split ? `&split=${encodeURIComponent(split)}` : ""}`;
-	const open = async (href: string, width?: number) => {
-		renderNative(href, { device: "desktop", features: FEATURES, width });
+	const open = async (href: string, width?: number, paneWidth?: number) => {
+		renderNative(href, {
+			device: "desktop",
+			features: FEATURES,
+			width,
+			widthOf: (el) => (el.classList.contains("fb") ? paneWidth : undefined),
+		});
 		const frame = await frameOf();
 		const main = frame.querySelector<HTMLElement>(".nx-main") as HTMLElement;
 		const side = frame.querySelector<HTMLElement>(".nx-side") as HTMLElement;
@@ -391,9 +406,9 @@ describe("Files in a desktop window, split in two panes", () => {
 		await waitFor(() => expect(panes(main)).toHaveLength(1));
 	});
 
-	it("names its panes and keeps their rare actions in one More menu", async () => {
+	it("names its panes; narrow panes have New, Upload and one More menu", async () => {
 		const user = userEvent.setup();
-		const { main } = await open(at(HOME, `${HOME}/docs`));
+		const { main } = await open(at(HOME, `${HOME}/docs`), undefined, 400);
 		const [left, right] = await waitFor(() => {
 			const found = panes(main);
 			expect(found).toHaveLength(2);
@@ -403,15 +418,32 @@ describe("Files in a desktop window, split in two panes", () => {
 		expect(right.getAttribute("aria-label")).toBe("Files, right pane");
 		expect(within(main).getByText("Left pane")).toBeTruthy();
 		expect(within(main).getByText("Right pane")).toBeTruthy();
-		// no Upload or Select buttons in a pane's bar: one menu per pane
-		expect(within(main).queryByRole("button", { name: "Upload" })).toBeNull();
+		// Upload is a button of each pane; Select and the folder upload are in its one menu
+		expect(
+			within(main).getAllByRole("button", { name: "Upload" }),
+		).toHaveLength(2);
+		expect(within(main).queryByRole("button", { name: "Select" })).toBeNull();
 		const more = within(main).getAllByRole("button", { name: "More actions" });
 		expect(more).toHaveLength(2);
 		await user.click(more[1] as HTMLElement);
 		expect(
-			await screen.findByRole("menuitem", { name: "Upload files" }),
+			await screen.findByRole("menuitem", { name: "Upload folder" }),
 		).toBeTruthy();
 		expect(screen.getByRole("menuitem", { name: "Select items" })).toBeTruthy();
+		// the tree and the places are in the window's sidebar
+		expect(screen.queryByRole("menuitem", { name: "Folder tree" })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: "Shares" })).toBeNull();
+	});
+
+	it("panes of 560 px and more have the whole bar", async () => {
+		const { main } = await open(at(HOME, `${HOME}/docs`), undefined, 560);
+		await waitFor(() => expect(panes(main)).toHaveLength(2));
+		expect(
+			await within(main).findAllByRole("button", { name: "Upload folder" }),
+		).toHaveLength(2);
+		expect(
+			within(main).queryByRole("button", { name: "More actions" }),
+		).toBeNull();
 	});
 
 	it("Ctrl+backslash does the same from a row", async () => {

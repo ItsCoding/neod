@@ -97,6 +97,44 @@
 	flex: 1;
 	min-width: 120px;
 }
+/* the narrow bar: the path has the first row, the buttons the second */
+.fb-bar-break {
+	flex-basis: 100%;
+	height: 0;
+}
+.fb-bar.is-narrow .fb-crumbs,
+.fb-bar.is-narrow .fb-addr {
+	min-width: 0;
+}
+/* a finger gets 44 px on the narrow bar at any width; the look stays the phone's (the hit area is the `::before`, which
+   is measured from inside the 1 px border: -5px makes 36 into 44) */
+@media (pointer: coarse) {
+	.fb-bar.is-narrow {
+		gap: 5px 8px;
+	}
+	.fb-bar.is-narrow .btn-sm {
+		height: 36px;
+	}
+	.fb-bar.is-narrow .btn-sm::before {
+		content: "";
+		position: absolute;
+		inset: -5px 0;
+	}
+	.fb-bar.is-narrow .btn-icon.btn-sm {
+		width: 36px;
+	}
+	.fb-bar.is-narrow .btn-icon.btn-sm::before {
+		inset: -5px;
+	}
+	/* the path is 44 px high to the finger and takes the row no higher than the buttons */
+	.fb-bar.is-narrow .fb-crumbs {
+		margin-block: -4px;
+	}
+	.fb-bar.is-narrow .fb-crumbs button,
+	.fb-bar.is-narrow .fb-addr .control {
+		min-height: 44px;
+	}
+}
 .fb-main {
 	display: flex;
 	flex: 1;
@@ -111,7 +149,14 @@
 	background: var(--surface);
 	scrollbar-width: thin;
 }
-@container fb (max-width: 560px) {
+/* a pane of a split window at its smallest: Split, New, Upload and More stay on one row */
+@container fb (max-width: 339.98px) {
+	.fb-bar.is-narrow .btn-sm:not(.btn-icon) {
+		padding: 0 7px;
+	}
+}
+/* below NARROW_BELOW (layout.ts), where the bar is narrow and the tree is not drawn beside the list */
+@container fb (max-width: 559.98px) {
 	.fb-tree {
 		display: none;
 	}

@@ -84,6 +84,7 @@ import {
 } from "./selection";
 import { useFilesTarget, WATCHING_MESSAGE } from "./target";
 import { UploadTray } from "./UploadTray";
+import { useOwnWidth } from "./use-own-width";
 import { useArchiveDownload, useDownload } from "./useDownload";
 import { useFolderUploads } from "./useFolderUploads";
 import { useUploads } from "./useUploads";
@@ -123,10 +124,15 @@ export interface FilesBrowserProps {
 	/** An upload is queued, checking, running or waiting for "Replace or Skip" (a window's close guard asks first). */
 	onUploadingChange?: (uploading: boolean) => void;
 	/**
-	 * Which pane of a split window this is ("Left pane", "Right pane"): the pane names itself to a screen reader, shows the
-	 * name, and keeps its rare actions in one "More" menu. Without it the browser is the whole window.
+	 * Which pane of a split window this is ("Left pane", "Right pane"): the pane names itself to a screen reader and shows
+	 * the name. Without it the browser is the whole window.
 	 */
 	paneLabel?: string;
+	/**
+	 * False where the host offers no switch between the places (a panel that follows its terminal): neither the Place select
+	 * nor the places in More.
+	 */
+	placeSwitch?: boolean;
 	/** Where the upload tray is drawn instead of the foot of the pane: the foot of the window, shared by the panes of a split. */
 	traySlot?: HTMLElement | null;
 	/**
@@ -209,6 +215,7 @@ export function FilesBrowser({
 	onDirtyChange,
 	onUploadingChange,
 	paneLabel,
+	placeSwitch = true,
 	traySlot,
 	root,
 	rootLabel,
@@ -224,15 +231,21 @@ export function FilesBrowser({
 	const machine = useFilesTarget();
 	const host = useAppHost();
 	const wideFrame = useWideLayout();
+	const box = useRef<HTMLDivElement>(null);
+	const width = useOwnWidth(box);
 	const layout = filesLayout({
 		hosted: host !== null,
 		wideFrame,
-		split: paneLabel !== undefined,
 		slot: sidebarSlot !== undefined,
+		width,
 	});
-	// A narrow app frame (a narrow window, the phone): the uploads are a bar that opens a sheet, the tree is a sheet too.
+	// A narrow app frame (a narrow window, the phone): the uploads are a bar that opens a sheet.
 	const compact = layout.tray === "bar";
 	const [treeOpen, setTreeOpen] = useState(false);
+	// A browser that widens has its tree beside the list again: the sheet closes, and does not come back by itself.
+	useEffect(() => {
+		if (layout.tree !== "sheet") setTreeOpen(false);
+	}, [layout.tree]);
 	// A session that only watches (a machine's terminal): changes are offered but refused. `frozen` hides them instead.
 	const readOnly = machine?.readOnly === true || frozen;
 	/** A path inside the root stays; any other goes to the root. */
@@ -1021,7 +1034,7 @@ export function FilesBrowser({
 	}
 
 	return (
-		<div className={clsx("fb", className)}>
+		<div ref={box} className={clsx("fb", className)}>
 			{machine ? (
 				<div className="fb-machine" role="status">
 					<Icon name="monitor" size="sm" />
@@ -1040,7 +1053,7 @@ export function FilesBrowser({
 				layout={layout}
 				hidden={editorScreen}
 				paneLabel={paneLabel}
-				places={places}
+				places={placeSwitch ? places : []}
 				current={current}
 				root={root}
 				rootLabel={rootLabel}
@@ -1091,7 +1104,7 @@ export function FilesBrowser({
 				/>
 			) : null}
 			<div className="fb-main">
-				{layout.tree !== "slot" ? (
+				{layout.tree === "side" ? (
 					<nav className="fb-tree" aria-label="Folder tree">
 						{treeOf(go)}
 					</nav>
@@ -1177,7 +1190,7 @@ export function FilesBrowser({
 						sidebarSlot,
 					)
 				: null}
-			{compact ? (
+			{layout.tree === "sheet" ? (
 				<Sheet
 					open={treeOpen}
 					onOpenChange={setTreeOpen}
