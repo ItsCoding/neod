@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -528,5 +528,38 @@ describe("a stack on another box", () => {
 		expect(
 			readFileSync(join(t.h.dirs.projects, "web", "compose.yaml"), "utf8"),
 		).toContain("command: two");
+	});
+
+	test("a rollback that does not start there leaves the box's files as they were (I-8)", async () => {
+		await service().create(boxInput("web"));
+		const folder = join(t.h.dirs.projects, "web");
+		const read = (name: string) => readFileSync(join(folder, name), "utf8");
+		await deploy();
+		writeFileSync(join(folder, "added.txt"), "after r1");
+		const got = await service().composeGet("web");
+		await service().composeSave({
+			name: "web" as never,
+			baseSha256: got.sha256,
+			text: `${got.text}    command: two\n`,
+		});
+		await deploy();
+		t.stacks.docker.compose.up = async () => {
+			throw new Error("a service did not become healthy");
+		};
+		const back = await service().rollback({
+			name: "web" as never,
+			rev: 1,
+			opId: opId(),
+		});
+		await waitFor(
+			() =>
+				service().store.revision(rowOf().id, back.rev)?.result !== "running",
+			"the revision is settled",
+		);
+		expect(service().store.revision(rowOf().id, back.rev)?.result).toBe(
+			"failed",
+		);
+		expect(read("added.txt")).toBe("after r1");
+		expect(read("compose.yaml")).toContain("command: two");
 	});
 });

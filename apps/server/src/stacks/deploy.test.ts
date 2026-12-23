@@ -819,6 +819,8 @@ describe("deploy", () => {
 		await waitFor(
 			() =>
 				h.service.store.maxRev(row.id) === 2 &&
+				// a revision is written before its job is listed: not busy alone does not say it ran
+				revision(row, 2)?.result !== "running" &&
 				!h.service.busyByName().has("hook"),
 			"the follow-up deploy",
 		);

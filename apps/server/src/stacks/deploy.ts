@@ -28,6 +28,8 @@ export interface DeployHost {
 	jobs: JobService;
 	clock(): number;
 	layoutOf(row: StackRow): StackLayout;
+	/** Takes back the files of a rollback whose job ended without making its containers. */
+	putBackRollback(row: StackRow): Promise<void>;
 	composeText(row: StackRow): Promise<string | null>;
 	busy(name: string): Busy | undefined;
 	nasMounts(): Promise<
@@ -305,6 +307,8 @@ export class Deployer {
 		settleRunningRevisions(store, this.host.jobs, this.host.clock(), {
 			stackId: row.id,
 		});
+		// a job that was killed could not do it itself
+		await this.host.putBackRollback(row);
 		this.prune(name);
 		this.host.touch(name);
 		await this.announce(name, rev);

@@ -25,6 +25,11 @@ import { HandOverOpen, handOver, thisMachine } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
 import { type PlanBox, planDeploy } from "../../stacks/plan.js";
+import {
+	keepRollback,
+	rollbackNoted,
+	undoRollback,
+} from "../../stacks/rollback-files.js";
 import { settleDeploy } from "../../stacks/settle.js";
 import { StackStore } from "../../stacks/store.js";
 import { ValueRedactor } from "../redact.js";
@@ -191,7 +196,12 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			// marker, and the next start would promote that mix. A marker from a newer neod fails the job here, before any file
 			// is touched (the server settles the revision as failed).
 			// (nothing of a stack on another box is in this server's folders: its box does this)
-			if (!p.box) recoverApplyState(layout, { deploy: true, log });
+			const borrowed = { files, id: row.id, layout, log };
+			if (!p.box) {
+				recoverApplyState(layout, { deploy: true, log });
+				// a rollback that was cut off before its containers were made
+				if (rollbackNoted(layout)) await undoRollback(borrowed);
+			}
 			const recorded = readTextOrNull(layout.runningCommit)?.trim() ?? "";
 			let putBackTo: string | null =
 				row.source.kind !== "git"
@@ -203,8 +213,11 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 							: null;
 			let swapped = false;
 			const putBack = async (): Promise<string | null> => {
-				if (row.source.kind !== "git" || swapped || !deps.gitRestore)
-					return null;
+				if (swapped) return null;
+				// I-8: the files a rollback restored in an inline stack's folder
+				if (row.source.kind === "inline" && !p.box)
+					await undoRollback(borrowed);
+				if (row.source.kind !== "git" || !deps.gitRestore) return null;
 				try {
 					await deps.gitRestore(row, { log }, putBackTo);
 					return null;
@@ -306,6 +319,10 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 						},
 						swapped() {
 							swapped = true;
+							keepRollback(layout);
+						},
+						made() {
+							keepRollback(layout);
 						},
 					},
 				});

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RiskCode } from "@neo/shared";
 import { splitRiskKey } from "@neo/shared";
@@ -233,12 +233,17 @@ describe("rollback", () => {
 		);
 		expect(back.revision?.result).toBe("needs-approval");
 		expect(rowOf("app").deployedRev).toBe(2);
-		// the restore ran before the gate: the owner who rejects must know that the folder is not r2's any more
+		// I-8: the restore ran before the gate; while the rollback waits, the folder is r2's again
+		const folder = h.service.layoutOf(rowOf("app")).projectDir;
+		expect(readFileSync(join(folder, "added.txt"), "utf8")).toBe("after r1");
+		expect(readFileSync(join(folder, "compose.yaml"), "utf8")).toBe(
+			file(web()),
+		);
 		expect(
 			h.jobs.logLines(back.revision?.jobId ?? "", 0, 500, true).lines,
 		).toContainEqual(
 			expect.stringContaining(
-				"the files in the stack's folder are already those of r1",
+				"The files in the stack's folder are put back as they were",
 			),
 		);
 		expect(settings(waiting("app")?.details)).toEqual([
@@ -253,6 +258,7 @@ describe("rollback", () => {
 			trigger: "rollback",
 			composeText: FROM_SECRET,
 		});
+		expect(existsSync(join(folder, "added.txt"))).toBe(false);
 	});
 });
 

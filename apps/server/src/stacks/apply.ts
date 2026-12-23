@@ -96,8 +96,15 @@ export interface ApplyEnv extends StepSink {
 		filesChanged: StackFilesChanged | null;
 		filesNote: string | null;
 	}): void;
-	/** A git stack's folder: the commit its containers run from (`record`), and that the model was switched (`swapped`). */
-	running?: { record(commit: string | null): void; swapped(): void };
+	/**
+	 * A git stack's folder: the commit its containers run from (`record`), that the model was switched (`swapped`), and
+	 * that a failed `up` had already made containers (`made`).
+	 */
+	running?: {
+		record(commit: string | null): void;
+		swapped(): void;
+		made?(): void;
+	};
 	/** Tests only: a point where the job is "killed" (it throws there; the files stay as they are). */
 	kill?: KillPoint;
 	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
@@ -558,7 +565,8 @@ async function applyDeploy(
 		});
 	}
 	const recent: string[] = [];
-	const before = git ? await containerIds(docker, input.name) : null;
+	const before =
+		git || env.running?.made ? await containerIds(docker, input.name) : null;
 	try {
 		await unpausePaused(compose, project, log);
 		await compose.up(project, {
@@ -576,10 +584,14 @@ async function applyDeploy(
 	} catch (error) {
 		// G1-7 I-15: containers `up` recreated from the new model bind into the new checkout (its commit passed the
 		// gate); the folder stays with them, and that commit is what a later stop puts back
-		if (git && (await upMadeContainers(docker, input.name, before))) {
+		if (
+			(git || env.running?.made) &&
+			(await upMadeContainers(docker, input.name, before))
+		) {
 			env.running?.record(input.commit);
+			env.running?.made?.();
 			log(
-				"up failed after it recreated containers from the new model: the project folder keeps the new commit",
+				`up failed after it recreated containers from the new model: the project folder keeps ${git ? "the new commit" : "its files"}`,
 			);
 		}
 		if (env.signal.aborted) throw error;

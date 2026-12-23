@@ -127,6 +127,7 @@ import {
 	type RiskFlag,
 	riskKey,
 } from "./risk.js";
+import { undoRollback } from "./rollback-files.js";
 import { type Seal, serverSeal } from "./seal.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
@@ -344,6 +345,7 @@ export class StackService {
 			jobs: opts.jobs,
 			clock: opts.clock,
 			layoutOf: (row) => this.layoutOf(row),
+			putBackRollback: (row) => this.putBackRollback(row),
 			composeText: (row) => this.composeText(row),
 			busy: (name) => this.busyByName().get(name),
 			nasMounts: async () =>
@@ -537,9 +539,35 @@ export class StackService {
 		}
 	}
 
+	/**
+	 * I-8: a rollback whose job ended before its containers were made leaves nothing of it in the folder. The job does
+	 * this itself; this is for the one that was killed, or cut off by a restart. A stack with a job running is its job's.
+	 */
+	async putBackRollback(row: StackRow): Promise<void> {
+		try {
+			if (
+				row.source.kind !== "inline" ||
+				isElsewhere(row) ||
+				this.busyByName().has(row.name)
+			)
+				return;
+			await undoRollback({
+				files: this.files,
+				id: row.id,
+				layout: this.layoutOf(row),
+				log: (line, failed) => {
+					if (failed) this.opts.onError?.(new Error(`${row.name}: ${line}`));
+				},
+			});
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
 	async start(): Promise<void> {
 		this.stopped = false;
 		this.recoverStates();
+		for (const row of this.store.list()) await this.putBackRollback(row);
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));

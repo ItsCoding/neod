@@ -13,6 +13,7 @@ import { STACK_FILES } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { audit, stackMount } from "../db/schema.js";
 import { StackFiles } from "./files-snapshot.js";
+import { noteRollback } from "./rollback-files.js";
 import type { StackRow } from "./store.js";
 import {
 	inlineInput,
@@ -327,6 +328,119 @@ describe("a rollback restores the files", () => {
 		expect(
 			revision(row, back.rev)?.filesChanged?.entries.map((e) => e.path),
 		).toEqual(["added-later.txt", "app.txt"]);
+	});
+
+	// I-8: until the old revision runs, the folder only borrows its files.
+	describe("that does not get its containers running", () => {
+		const R2 = `${WITH_DATA}# r2\n`;
+		async function twoModels(name: string) {
+			const row = await twoRevisions(name);
+			const current = await h.service.composeGet(name);
+			await h.service.composeSave({
+				name,
+				text: R2,
+				baseSha256: current.sha256,
+			});
+			await deploy(name);
+			return row;
+		}
+		const asBefore = (row: StackRow) => {
+			expect(text(row, "app.txt")).toBe("version two, longer");
+			expect(text(row, "added-later.txt")).toBe("only in r2");
+			expect(text(row, "compose.yaml")).toBe(R2);
+		};
+
+		test("leaves the files and compose.yaml as they were when the start fails", async () => {
+			const row = await twoModels("undone");
+			h.host.docker.compose.up = async () => {
+				throw new Error("a service did not become healthy");
+			};
+			const back = await rollback("undone", 1);
+			expect(revision(row, back.rev)?.result).toBe("failed");
+			asBefore(row);
+			expect(jobLog(revision(row, back.rev)?.jobId as string)).toContain(
+				"The files in the stack's folder are put back as they were",
+			);
+		});
+
+		test("keeps what the owner changed in the meantime", async () => {
+			const row = await twoModels("edited");
+			h.host.docker.compose.up = async () => {
+				put(row, "app.txt", "the owner's");
+				put(row, "compose.yaml", "services: {} # the owner's\n");
+				throw new Error("no");
+			};
+			await rollback("edited", 1);
+			expect(text(row, "app.txt")).toBe("the owner's");
+			expect(text(row, "compose.yaml")).toBe("services: {} # the owner's\n");
+			expect(text(row, "added-later.txt")).toBe("only in r2");
+		});
+
+		test("keeps the old files when containers were already made from them", async () => {
+			const row = await twoModels("made");
+			const docker = h.host.docker;
+			const real = docker.containers.bind(docker);
+			docker.compose.up = async () => {
+				docker.containers = async (o) => {
+					const all = await real(o);
+					return [
+						...all,
+						{ ...(all[0] as never as object), id: "new" } as never,
+					];
+				};
+				throw new Error("no");
+			};
+			await rollback("made", 1);
+			expect(text(row, "app.txt")).toBe("version one");
+		});
+
+		test("puts them back when its job was killed", async () => {
+			await h.close();
+			h = stackHarness({ runner: { delayMs: 0 } });
+			await h.jobs.startup();
+			const row = await twoModels("killed");
+			h.host.docker.compose.up = () => new Promise<void>(() => {});
+			const back = await h.service.rollback({
+				name: "killed",
+				rev: 1,
+				opId: opId(),
+			});
+			await waitFor(
+				() => text(row, "app.txt") === "version one",
+				"the restore",
+			);
+			(h.runner as unknown as { kill(id: string): void }).kill(back.jobId);
+			await over(back.jobId);
+			await waitFor(
+				() => text(row, "app.txt") === "version two, longer",
+				"the files to be put back",
+			);
+			asBefore(row);
+		});
+
+		test("puts them back when neod starts again", async () => {
+			const row = await twoModels("restart");
+			const layout = h.service.layoutOf(row);
+			const target = revision(row, 1)?.filesCommit as string;
+			await h.service.files.restore(
+				{
+					id: row.id,
+					dir: layout.projectDir,
+					rev: 1,
+					targetCommit: target,
+					currentExclude: ["data"],
+				},
+				(before) =>
+					noteRollback(layout, {
+						rev: 4,
+						files: { before, after: target },
+					}),
+			);
+			expect(text(row, "app.txt")).toBe("version one");
+			await h.service.start();
+			asBefore(row);
+			expect(text(row, "data/live.db")).toBe("live at r2");
+		});
 	});
 
 	// I-1: live data is protected from every revision that can be running, with or without a snapshot of its own.
