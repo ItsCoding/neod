@@ -229,8 +229,8 @@ test("a container that holds the share through a bind is a holder, and nothing o
 	});
 	touched.length = 0;
 	expect(await findHolders(proc, point)).toEqual([
-		{ pid: 30, comm: "jellyfin" },
-		{ pid: 40, comm: "sh" },
+		{ pid: 30, comm: "jellyfin", through: "container" },
+		{ pid: 40, comm: "sh", through: "container" },
 	]);
 	expect(touched.filter((path) => !path.startsWith(proc))).toEqual([]);
 	for (const name of names())

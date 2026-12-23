@@ -421,7 +421,58 @@ describe("mount.start, stop, remove", () => {
 			failing = (a) => a[0] === "stop";
 			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
 				code: "CONFLICT",
-				message: "The share is busy: jellyfin (pid 30)",
+				message:
+					"The share could not be unmounted. Programs in containers also use it: jellyfin (pid 30)",
+			});
+		});
+
+		test("a container that has the share at the host's own path is not said to block it", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const point = join(mountRoot, "nas");
+			plantProcess(proc, {
+				pid: 1,
+				comm: "systemd",
+				mounts: [mountLine(31, "0:41", point, "nfs", share)],
+			});
+			plantProcess(proc, {
+				pid: 30,
+				comm: "node",
+				ns: "mnt:[4026532001]",
+				mounts: [mountLine(863, "0:41", point, "nfs", share)],
+				fds: { 3: { link: join(point, "a"), mnt: 863 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share could not be unmounted. Programs in containers also use it: node (pid 30)",
+			});
+		});
+
+		test("a program of the host that has it through another folder is not called a container", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const host = [
+				mountLine(31, "0:41", join(mountRoot, "nas"), "nfs", share),
+				mountLine(32, "0:41", "/var/lib/notes", "nfs", `${share}/neo-notes`),
+			];
+			plantProcess(proc, { pid: 1, comm: "systemd", mounts: host });
+			plantProcess(proc, {
+				pid: 30,
+				comm: "neod",
+				mounts: host,
+				fds: { 3: { link: "/var/lib/notes/a.md", mnt: 32 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share could not be unmounted. Programs also use it through another folder: neod (pid 30)",
 			});
 		});
 

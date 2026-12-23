@@ -165,6 +165,11 @@ const MAX_HOLDERS = 5;
 export interface MountHolder {
 	pid: number;
 	comm: string;
+	/**
+	 * Set when what it holds does not keep the share's mount busy, being on another mount: a container's, or a bind of the
+	 * host's own.
+	 */
+	through?: "container" | "bind";
 }
 
 /** The bounds of the holder scan: fds read per process, entries the walk keeps, and the time for the whole scan. */
@@ -258,11 +263,23 @@ export async function findHolders(
 	// block the unmount: the holders in the host's mount namespace come first.
 	const hostNs = await link(join(procRoot, "1", "ns", "mnt"));
 	const away = new Set<number>();
-	await mapLimit([...holding], LIMITS.procConcurrency, async (pid) => {
-		const ns = await link(join(procRoot, String(pid), "ns", "mnt"));
-		if (hostNs === null || ns !== hostNs) away.add(pid);
-	});
+	/** Those of another mount namespace: only when the host's could be read is anybody called a container. */
+	const contained = new Set<number>();
+	await mapLimit(
+		[...holding, ...elsewhere],
+		LIMITS.procConcurrency,
+		async (pid) => {
+			const ns = await link(join(procRoot, String(pid), "ns", "mnt"));
+			if (hostNs !== null && ns === hostNs) return;
+			if (holding.has(pid)) away.add(pid);
+			if (hostNs !== null) contained.add(pid);
+		},
+	);
 	for (const pid of away) holding.delete(pid);
+	const through = (pid: number): MountHolder["through"] => {
+		if (contained.has(pid)) return "container";
+		return elsewhere.has(pid) ? "bind" : undefined;
+	};
 	const inOrder = (pids: Set<number>) => [...pids].sort((a, b) => a - b);
 	return Promise.all(
 		[...inOrder(holding), ...inOrder(away), ...inOrder(elsewhere)].map(
@@ -272,7 +289,11 @@ export async function findHolders(
 					"utf8",
 				).catch(() => "");
 				// A process names itself (prctl PR_SET_NAME): the text is cleaned before it can reach a message or a log.
-				return { pid, comm: cleanText(comm, 40) || "unknown" };
+				return {
+					pid,
+					comm: cleanText(comm, 40) || "unknown",
+					through: through(pid),
+				};
 			},
 		),
 	);
@@ -399,7 +420,14 @@ export function createMountModule(
 			holders.length > MAX_HOLDERS
 				? ` and ${holders.length - MAX_HOLDERS} more`
 				: "";
-		return `The share is busy: ${shown}${more}`;
+		const list = `${shown}${more}`;
+		// Somebody on the share's own mount keeps it busy. Without one, the cause is something no scan of holders sees (a
+		// hung server, a mount inside the share), and the ones found must not be given as it.
+		if (holders.some((h) => h.through === undefined))
+			return `The share is busy: ${list}`;
+		return holders.every((h) => h.through === "container")
+			? `The share could not be unmounted. Programs in containers also use it: ${list}`
+			: `The share could not be unmounted. Programs also use it through another folder: ${list}`;
 	}
 
 	async function ensureMountPoint(name: MountName): Promise<void> {
