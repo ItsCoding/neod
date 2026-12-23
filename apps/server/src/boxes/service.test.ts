@@ -667,6 +667,13 @@ describe("this server's name and colour", () => {
 		expect(() =>
 			r.service.rename("local", { name: `${long}y`, color: "teal" }),
 		).toThrow();
+		// only this server can be without a colour
+		expect(() =>
+			r.service.rename("box-0000000a", { color: null }),
+		).toThrowError(expect.objectContaining({ code: "INVALID" }));
+		expect(r.store.get("box-0000000a")).toMatchObject({ color: "sand" });
+		r.service.rename("local", { color: null });
+		expect(r.own()).not.toHaveProperty("colorPicked");
 	});
 
 	test("a new colour is not refused for a name both had before", () => {

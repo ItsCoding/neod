@@ -210,6 +210,16 @@ describe("with no box added", () => {
 			label: "Attic",
 			colour: "#a1b2c3",
 		});
+		// and back to no colour: the card is blue again and no target is marked
+		expect(
+			(await t.mutate("boxes.rename", { id: "local", color: null }))
+				.statusCode,
+		).toBe(200);
+		expect(await own()).toMatchObject({ name: "Attic", color: "blue" });
+		expect(await own()).not.toHaveProperty("colorPicked");
+		expect(
+			(await t.query("terminal.targets.list")).json().result.data[0],
+		).not.toHaveProperty("colour");
 	});
 
 	test("this server's name also titles what neod titles itself", async () => {

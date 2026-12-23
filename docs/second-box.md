@@ -68,6 +68,9 @@ A button that cannot be used says why (for example "box-2 is offline").
 **Edit…** on a box card, this server's too, changes the name and colour neod shows for that computer. Only what neod shows
 changes: the computer's network name and its backup folders stay as they are. A name is used once across the boxes.
 
+This server can also have **No colour**, which is how it starts, and the way back after you picked one. It is then drawn blue
+only where it has to be told apart: beside another computer, or once a machine has a colour of its own.
+
 The colour field (the same for a box, a machine and a saved ssh server) has twenty named colours, **Your colours** and
 **Custom…**, a colour picker with a field for the code. A colour you make is kept under Your colours until you remove it there;
 whatever uses it keeps it. Colours mark dots, tiles and borders, never text. An own colour that would be hard to see is drawn a

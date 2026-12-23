@@ -14,14 +14,11 @@ import { setting } from "../db/schema.js";
 // All of it is in the `setting` table. Every value is checked again when it is read: a broken one reads as "nothing picked",
 // never as an error.
 
-/** The colour of this server until the owner picks one. */
-export const LOCAL_DEFAULT_COLOR: Color = "blue";
-
 const LOCAL = "look.local";
 const MACHINES = "look.machines";
 const CUSTOM = "look.custom";
 
-/** What the owner picked for this server; absent: the host name, and blue. */
+/** What the owner picked for this server; absent: the host name, and no colour. */
 export interface LocalLook {
 	name?: string;
 	color?: Color;
@@ -74,19 +71,22 @@ export class LookStore {
 
 	/**
 	 * Stores what was changed, so that what the owner never touched stays unpicked: the name that is shown already is left as it
-	 * is (and follows the host name while none was picked), the host name itself means "none picked", and the same goes for the
-	 * colour that is shown already. No name: the name stays.
+	 * is (and follows the host name while none was picked), and the host name itself means "none picked". No name: the name
+	 * stays. The colour is what the colour field shows: a colour, or null for none.
 	 */
-	renameLocal(input: { name?: string; color: Color }, hostName: string): void {
+	renameLocal(
+		input: { name?: string; color: Color | null },
+		hostName: string,
+	): void {
 		const next = this.local();
 		const name =
 			input.name === undefined ? undefined : BoxName.parse(input.name);
-		const color = Color.parse(input.color);
 		if (name !== undefined && name !== (next.name ?? hostName)) {
 			if (name === hostName) delete next.name;
 			else next.name = name;
 		}
-		if (color !== (next.color ?? LOCAL_DEFAULT_COLOR)) next.color = color;
+		if (input.color === null) delete next.color;
+		else next.color = Color.parse(input.color);
 		this.#write(LOCAL, next);
 	}
 

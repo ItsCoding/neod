@@ -353,12 +353,13 @@ export type BoxAdoptionState = z.infer<typeof BoxAdoptionState>;
 export const BoxIdInput = z.strictObject({ id: BoxId });
 /**
  * A new name and/or colour. `name` is left out when it stays: a colour alone can then be changed for a computer whose name is not
- * one `BoxName` takes (this server is called by its host name, which may be longer).
+ * one `BoxName` takes (this server is called by its host name, which may be longer). `color` null: no colour, which only this
+ * server (`local`) can have.
  */
 export const BoxRenameInput = z.strictObject({
 	id: BoxId,
 	name: BoxName.optional(),
-	color: BoxColor,
+	color: BoxColor.nullable(),
 });
 export type BoxRenameInput = z.infer<typeof BoxRenameInput>;
 /** The terminal switch of a box: on lets box 1 open a shell on it, off ends the ones that are open and puts the key line away. */

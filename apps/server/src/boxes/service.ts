@@ -20,10 +20,10 @@ import {
 	type BoxUpdateView,
 	type BoxView,
 	type Color,
+	LOCAL_DEFAULT_COLOR,
 	NeoError,
 	SETTLE_APPROVED,
 } from "@neo/shared";
-import { LOCAL_DEFAULT_COLOR } from "../look/store.js";
 import type { SecretStore } from "../secrets/store.js";
 import {
 	type AdoptionDeps,
@@ -64,7 +64,7 @@ export interface BoxServiceDeps {
 	 */
 	local: () => { name: string; address: string; color?: Color };
 	/** Stores what the owner calls this server and its colour. Without it this server cannot be renamed. */
-	renameLocal?(input: { name?: string; color: Color }): void;
+	renameLocal?(input: { name?: string; color: Color | null }): void;
 	/** Replaces the ssh transport (tests and the mock box run the agent as a child process). */
 	transportFor?(
 		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
@@ -583,6 +583,8 @@ export class BoxService {
 			this.d.renameLocal({ name: input.name, color: input.color });
 		} else {
 			const box = this.box(id);
+			if (input.color === null)
+				throw new NeoError("INVALID", "A box always has a colour");
 			if (
 				input.name !== undefined &&
 				((wanted !== box.name.toLowerCase() &&

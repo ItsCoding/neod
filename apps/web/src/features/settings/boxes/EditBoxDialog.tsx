@@ -1,4 +1,9 @@
-import { BoxName, type BoxView, type Color } from "@neo/shared";
+import {
+	BoxName,
+	type BoxView,
+	type Color,
+	LOCAL_DEFAULT_COLOR,
+} from "@neo/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { BoxChip, BoxTile } from "@/components/BoxChip";
@@ -61,12 +66,21 @@ export function EditBoxDialog({
 	const [open, setOpen] = useState(false);
 	/** What was typed or picked; until then the dialog follows the box. */
 	const [typed, setTyped] = useState<string>();
-	const [picked, setPicked] = useState<Color>();
+	const [picked, setPicked] = useState<Color | null>();
 	const name = typed ?? box.name;
-	const color = picked ?? box.color;
+	const self = box.id === "local";
+	/** What the colour field shows and what is saved; null: this server with no colour of its own. */
+	const color =
+		picked !== undefined
+			? picked
+			: self && !box.colorPicked
+				? null
+				: box.color;
+	/** The card always has a colour; a tab only once there is something to tell apart. */
+	const onCard = color ?? LOCAL_DEFAULT_COLOR;
+	const onTab = color ?? (boxes.length > 1 ? LOCAL_DEFAULT_COLOR : undefined);
 	const problem =
 		typed === undefined ? undefined : newNameProblem(box, boxes, typed);
-	const self = box.id === "local";
 	const shown = name.trim() || box.name;
 
 	const save = useMutation({
@@ -159,15 +173,20 @@ export function EditBoxDialog({
 					</p>
 				</div>
 				<div className="field">
-					<ColourField value={color} onChange={setPicked} sample={shown} />
+					<ColourField
+						value={color}
+						onChange={setPicked}
+						sample={shown}
+						none={self}
+					/>
 				</div>
 				<div className="field">
 					<span className="label">How it will look</span>
 					<div className="bx-preview">
-						<BoxChip name={shown} color={color} large />
-						<BoxTile color={color} local={self} />
+						<BoxChip name={shown} color={onCard} large />
+						<BoxTile color={onCard} local={self} />
 						<TabPreview
-							color={color}
+							color={onTab}
 							icon={self ? "server" : "box"}
 							name={shown}
 						/>

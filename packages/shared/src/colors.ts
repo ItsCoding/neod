@@ -63,6 +63,9 @@ export const BOX_COLORS = [
 export const BoxColor = Color;
 export type BoxColor = Color;
 
+/** The colour this server is drawn with where it has to be told apart and the owner picked none. */
+export const LOCAL_DEFAULT_COLOR: ColorName = "blue";
+
 /** At most this many own colours are kept ("Your colours"). */
 export const LOOK_CUSTOM_MAX = 24;
 export const CustomColorInput = z.strictObject({ color: HexColor });

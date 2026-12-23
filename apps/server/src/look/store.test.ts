@@ -33,10 +33,10 @@ describe("nothing stored", () => {
 
 describe("this server", () => {
 	test("keeps what was changed and nothing else", () => {
-		// the name and colour that are shown already: nothing is picked
-		look.renameLocal({ name: "neo-host", color: "blue" }, "neo-host");
+		// the name that is shown already and no colour: nothing is picked
+		look.renameLocal({ name: "neo-host", color: null }, "neo-host");
 		expect(look.local()).toEqual({});
-		look.renameLocal({ name: "Big one", color: "blue" }, "neo-host");
+		look.renameLocal({ name: "Big one", color: null }, "neo-host");
 		expect(look.local()).toEqual({ name: "Big one" });
 		look.renameLocal({ name: "Big one", color: "teal" }, "neo-host");
 		expect(look.local()).toEqual({ name: "Big one", color: "teal" });
@@ -45,6 +45,12 @@ describe("this server", () => {
 		expect(look.local()).toEqual({ color: "teal" });
 		// a picked blue stays picked
 		look.renameLocal({ name: "neo-host", color: "blue" }, "neo-host");
+		expect(look.local()).toEqual({ color: "blue" });
+		// and "No colour" takes it away again, the name as it is
+		look.renameLocal({ color: null }, "neo-host");
+		expect(look.local()).toEqual({});
+		// blue picked from no colour is picked too, though it is what this server is drawn with anyway
+		look.renameLocal({ color: "blue" }, "neo-host");
 		expect(look.local()).toEqual({ color: "blue" });
 	});
 

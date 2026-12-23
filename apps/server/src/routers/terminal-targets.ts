@@ -1,6 +1,6 @@
-import type { Color, TerminalTarget } from "@neo/shared";
+import { type Color, LOCAL_DEFAULT_COLOR, type TerminalTarget } from "@neo/shared";
 import type { Context } from "../context.js";
-import { LOCAL_DEFAULT_COLOR, LookStore } from "../look/store.js";
+import { LookStore } from "../look/store.js";
 
 export const HOST: TerminalTarget = {
 	id: "host",

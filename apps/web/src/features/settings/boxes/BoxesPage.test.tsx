@@ -1026,6 +1026,41 @@ describe("editing the name and colour of a box", () => {
 		expect(nameField().value).toBe("neo-host");
 	});
 
+	const noColour = () =>
+		dialog().queryByRole("radio", { name: "No colour" }) as HTMLInputElement;
+	const tabColour = () =>
+		document.querySelector(".bx-ptab")?.hasAttribute("data-colour");
+
+	it("offers this server no colour, also as the way back after one was picked", async () => {
+		api.boxes.list.query.mockResolvedValue([
+			{ ...local, color: "teal", colorPicked: true },
+		]);
+		const user = await openEdit();
+		expect(noColour().checked).toBe(false);
+		expect(tabColour()).toBe(true);
+		await user.click(noColour());
+		expect(noColour().checked).toBe(true);
+		expect(dialog().getByText("Selected: no colour.")).toBeTruthy();
+		// one computer: the tab is unmarked again
+		expect(tabColour()).toBe(false);
+		await user.click(saveButton());
+		expect(api.boxes.rename.mutate).toHaveBeenCalledWith({
+			id: "local",
+			color: null,
+		});
+	});
+
+	it("shows an unpicked server as without a colour, and no other box has that choice", async () => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+		const user = await openEdit();
+		expect(noColour().checked).toBe(true);
+		// beside a second computer it is told apart anyway
+		expect(tabColour()).toBe(true);
+		await user.keyboard("{Escape}");
+		await user.click(screen.getByRole("button", { name: "Edit box-2" }));
+		expect(noColour()).toBeNull();
+	});
+
 	it.each([
 		["", "Give it a name."],
 		[
@@ -1075,7 +1110,8 @@ describe("editing the name and colour of a box", () => {
 		expect(api.boxes.rename.mutate).toHaveBeenCalledWith({
 			id: "local",
 			name: "Attic",
-			color: "blue",
+			// a rename picks no colour
+			color: null,
 		});
 		// no watch push here: the save reads the list again itself
 		await screen.findByRole("article", { name: "Attic" });

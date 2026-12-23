@@ -55,14 +55,15 @@ function AdjustedNote({ color }: { color: HexColor }) {
 
 /**
  * The colour of a box, a machine or a saved server: the 20 named ones, the owner's own colours, and "Custom…". The swatches are
- * one radio group, so the arrow keys walk through them. With `like` the field offers "Like its box" as well (the value `null`).
- * The list of own colours is the server's and is shared by every such field.
+ * one radio group, so the arrow keys walk through them. With `like` the field offers "Like its box" as well, with `none` "No
+ * colour" (both the value `null`). The list of own colours is the server's and is shared by every such field.
  */
 export function ColourField<V extends Color | null>({
 	value,
 	onChange,
 	sample,
 	like,
+	none,
 }: {
 	value: V;
 	onChange: (colour: Color | V) => void;
@@ -70,6 +71,8 @@ export function ColourField<V extends Color | null>({
 	sample: string;
 	/** A machine: what "Like its box" stands for. No `color` while the boxes cannot be read. */
 	like?: { color?: Color };
+	/** This server, which needs no colour while there is nothing to tell it apart from. */
+	none?: boolean;
 }) {
 	const group = useId();
 	const root = useRef<HTMLFieldSetElement>(null);
@@ -178,6 +181,23 @@ export function ColourField<V extends Color | null>({
 					<div className="cf-hint">Or its own:</div>
 				</>
 			) : null}
+			{none ? (
+				<>
+					<label className="cf-like">
+						<input
+							type="radio"
+							name={group}
+							checked={value === null}
+							onChange={() => onChange(null as V)}
+						/>
+						<span>No colour</span>
+					</label>
+					<div className="cf-hint">
+						It is then drawn blue only where it has to be told apart: beside
+						another computer, or once a machine has a colour. Or pick one:
+					</div>
+				</>
+			) : null}
 			{/* biome-ignore lint/a11y/useSemanticElements: a second fieldset inside this one would only add a border to undo */}
 			<div className="cf-grid" role="group" aria-label="Named colours">
 				{NAMED_COLORS.map((c) => (
@@ -220,7 +240,7 @@ export function ColourField<V extends Color | null>({
 			</div>
 			<p className="cf-sel" aria-live="polite">
 				{value === null ? (
-					"Selected: like its box."
+					`Selected: ${like ? "like its box" : "no colour"}.`
 				) : (
 					<>
 						Selected: {colourName(value)}.
