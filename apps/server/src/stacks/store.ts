@@ -15,6 +15,7 @@ import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
+	job,
 	stack,
 	stackEnv,
 	stackExposure,
@@ -23,6 +24,7 @@ import {
 	stackSubnet,
 } from "../db/schema.js";
 import { labelHolders } from "../gateway/routes.js";
+import { withoutSecrets } from "../jobs/store.js";
 import { readDockerRetention } from "../settings/docker-retention.js";
 import { codesOf } from "./risk.js";
 
@@ -210,6 +212,44 @@ export type RevisionPatch = Partial<
 /** Rows of the stack tables. No business rules here: those are in `StackService` and the deploy engine. */
 export class StackStore {
 	constructor(private readonly db: Db) {}
+
+	/**
+	 * The rows an older neod wrote spell passwords out in their keys (approvals that wait, revisions, deploy results).
+	 * Every read hides them; this takes them out of the database too. Running it again changes nothing.
+	 */
+	scrubStoredKeys(): void {
+		for (const r of this.db.select().from(stack).all()) {
+			if (!r.approval) continue;
+			const approval = hiddenApproval(Approval.parse(r.approval) as Waiting);
+			if (approval.token !== STALE_TOKEN) continue;
+			if (JSON.stringify(approval) === JSON.stringify(r.approval)) continue;
+			this.db.update(stack).set({ approval }).where(eq(stack.id, r.id)).run();
+		}
+		for (const r of this.db.select().from(stackRevision).all()) {
+			const risks = r.risks.map(hideRiskKey);
+			if (risks.every((key, i) => key === r.risks[i])) continue;
+			this.db
+				.update(stackRevision)
+				.set({ risks })
+				.where(
+					and(
+						eq(stackRevision.stackId, r.stackId),
+						eq(stackRevision.rev, r.rev),
+					),
+				)
+				.run();
+		}
+		for (const r of this.db
+			.select()
+			.from(job)
+			.where(eq(job.kind, "stack.deploy"))
+			.all()) {
+			if (!r.result) continue;
+			const result = withoutSecrets(r.result);
+			if (JSON.stringify(result) === JSON.stringify(r.result)) continue;
+			this.db.update(job).set({ result }).where(eq(job.id, r.id)).run();
+		}
+	}
 
 	/** Settings > Docker: the deployment history and revisions kept (the defaults until one is saved). */
 	retention(): DockerRetentionSettings {

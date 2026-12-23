@@ -566,6 +566,7 @@ export class StackService {
 
 	async start(): Promise<void> {
 		this.stopped = false;
+		this.store.scrubStoredKeys();
 		this.recoverStates();
 		for (const row of this.store.list()) await this.putBackRollback(row);
 		if (this.opts.seedMock && seedMockStacks(this))

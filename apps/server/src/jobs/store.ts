@@ -193,7 +193,7 @@ export function toView(row: Row): JobView {
 }
 
 /** The result of a deploy an older neod ran spells passwords out in its risk keys: they are hidden as the job is read. */
-function withoutSecrets(
+export function withoutSecrets(
 	result: NonNullable<JobView["result"]>,
 ): NonNullable<JobView["result"]> {
 	const keys = result.riskKeys;
