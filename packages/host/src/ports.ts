@@ -107,9 +107,20 @@ export interface RawSystemFacts {
 }
 
 /** Reads cgroup v2, `/proc` and `/sys` for the Activity app. Read-only; nothing here needs root. */
+/** What the NFS client says about its mounts: kernel tables only, so reading them asks the NAS nothing. */
+export interface NfsTables {
+	/** `/proc/self/mountstats`. */
+	mountstats: string;
+	/** `/proc/self/mountinfo`. */
+	mountinfo: string;
+	/** Shares these tables hold whether neod set them up or not: the scripted ones of the mock host. */
+	shares?: string[];
+}
+
 export interface ActivityDriver {
 	scopes(): Promise<ScopeSnapshot>;
 	facts(): Promise<RawSystemFacts>;
+	nfsTables(): Promise<NfsTables>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----

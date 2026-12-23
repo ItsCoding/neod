@@ -55,3 +55,47 @@ test("the files of the scene: immich reads and its position moves, nobody holds 
 		[5120, "file"],
 	]);
 });
+
+test("the NFS tables of the scene: the three shares are mounted and their counters rise with the script", () => {
+	let now = 1_700_000_000_000;
+	const scene = createProcessScenario(() => now);
+	const look = () => {
+		const tables = scene.tables();
+		const of = (name: string) => {
+			const block =
+				tables.mountstats
+					.split(/^(?=device )/m)
+					.find((b) => b.includes(` mounted on /mnt/neo/${name} `)) ?? "";
+			const number = (after: RegExp) => Number(after.exec(block)?.[1] ?? 0);
+			return {
+				read: number(/bytes:\s+0 0 0 0 (\d+) /),
+				list: number(/READDIRPLUS: (\d+)/),
+				check: number(/GETATTR: (\d+)/),
+			};
+		};
+		return { tables, photos: of("photos"), media: of("media") };
+	};
+	const first = look();
+	expect(first.tables.shares).toEqual(["photos", "media", "backups"]);
+	expect(first.tables.mountinfo).toContain(
+		"0:41 / /mnt/neo/photos rw,relatime - nfs4 192.168.1.10:/volume1/photos",
+	);
+	// busy: immich and its machine learning read photos
+	now += 5000;
+	const busy = look();
+	expect(busy.photos.read - first.photos.read).toBe(
+		5 * (12 * 1024 * 1024 + 900 * 1024),
+	);
+	expect(busy.media).toEqual(first.media);
+	// unnamed: media is read; requests: it is listed and checked, no bytes
+	now += 25_000;
+	const unnamed = look();
+	now += 20_000;
+	const requests = look();
+	now += 5000;
+	const later = look();
+	expect(unnamed.media.read).toBeLessThan(requests.media.read);
+	expect(later.media.read).toBe(requests.media.read);
+	expect(later.media.list).toBeGreaterThan(requests.media.list);
+	expect(later.media.check).toBeGreaterThan(requests.media.check);
+});

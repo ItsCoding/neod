@@ -17,6 +17,7 @@ import { createMockHelper, type MockHelperOptions } from "./mock/helper.js";
 import { createMockLan, type MockLanOptions } from "./mock/lan.js";
 import { createMockMetrics } from "./mock/metrics.js";
 import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
+import { createProcessScenario } from "./mock/process-scenario.js";
 import { createMockRemote } from "./mock/remote-server.js";
 import {
 	createMockAdvertisedRoutes,
@@ -238,6 +239,7 @@ export type {
 	NetflowsDriver,
 	NetworkRecord,
 	NetworkSpec,
+	NfsTables,
 	PasteStored,
 	PasteStoreOptions,
 	PoolInfo,
@@ -416,9 +418,11 @@ export function createHost(
 	const tailscale = createMockTailscale({ routes: advertisedRoutes });
 	const vm = createMockVm(options.mockVm);
 	const docker = createMockDocker(options.mockDocker);
+	// One script for the mock helper (processes and their files) and the mock NFS tables, so that they agree.
+	const processes = createProcessScenario(options.mockHelper?.now ?? Date.now);
 	return {
 		metrics: createMockMetrics(),
-		activity: createMockActivity({ docker, vm }),
+		activity: createMockActivity({ docker, vm, processes }),
 		hardware: createMockHardware(),
 		terminal: withContainerShells({
 			inner: createMockTerminal(),
@@ -430,6 +434,7 @@ export function createHost(
 		tailscale,
 		helper: createMockHelper({
 			...options.mockHelper,
+			processes,
 			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
 			tailscaleRoutes: advertisedRoutes,
 		}),

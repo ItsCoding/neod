@@ -22,7 +22,10 @@ import {
 	mockDrivesFlag,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
-import { createProcessScenario } from "./process-scenario.js";
+import {
+	createProcessScenario,
+	type ProcessScenario,
+} from "./process-scenario.js";
 import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
@@ -37,6 +40,8 @@ export interface MockHelperOptions {
 	running?: boolean;
 	/** The clock of `since` in mount status (tests). */
 	now?: () => number;
+	/** The script of the process overview; the mock host gives the one its NFS tables come from. */
+	processes?: ProcessScenario;
 	/**
 	 * Where the mock makes a share's folder (`mount.write` creates `<mountRoot>/<name>`, `mount.remove` deletes it), so
 	 * the storage service can browse and write there like on a real mount. Default: no folders are made.
@@ -367,7 +372,7 @@ export function createMockHelperHandle(
 			: {}),
 	});
 	const now = opts.now ?? Date.now;
-	const processes = createProcessScenario(now);
+	const processes = opts.processes ?? createProcessScenario(now);
 	const mountCall = (op: string, data: unknown): unknown => {
 		const share = (name: string) => {
 			const found = shares.get(name);

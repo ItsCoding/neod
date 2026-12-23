@@ -212,7 +212,8 @@ const PEOPLE: Person[] = [
 		name: "filebrowser",
 		command: "filebrowser --config /config/settings.json",
 		user: "1000",
-		scope: container("filebrowser"),
+		// no container of the mock Docker: as a unit it keeps its name on screen
+		scope: unit("filebrowser.service"),
 		rss: 38 * MIB,
 		cpu: 0.1,
 	},
@@ -285,6 +286,58 @@ const OPEN: Open[] = [
 	},
 ];
 
+/**
+ * What the server's NFS client counts per share: bytes per second read, and requests per second. Every MiB read is one
+ * READ request. photos is what immich and its machine learning read; media moves with nobody here holding it, later it
+ * is only listed and checked.
+ */
+const SHARE_TRAFFIC: Record<
+	string,
+	{ read?: Rate; list?: Rate; check?: Rate }
+> = {
+	photos: { read: [12 * MIB + 900 * KIB, 0, 0, 0] },
+	media: {
+		read: [0, 8 * MIB, 0, 0],
+		list: [0, 0, 30, 0],
+		check: [0, 0, 240, 0],
+	},
+	backups: {},
+};
+
+/** `/proc/self/mountinfo` and `/proc/self/mountstats` of the scene, `seconds` into the script. */
+function nfsTables(seconds: number): {
+	mountstats: string;
+	mountinfo: string;
+	shares: string[];
+} {
+	const mountinfo: string[] = [];
+	const mountstats: string[] = [];
+	for (const [i, [name, share]] of [...SCENARIO_SHARES].entries()) {
+		const traffic = SHARE_TRAFFIC[name] ?? {};
+		const read = total(traffic.read ?? 0, seconds);
+		const point = `/mnt/neo/${name}`;
+		mountinfo.push(
+			`${60 + i} 25 ${share.device} / ${point} rw,relatime - nfs4 ${share.source} rw,vers=4.2`,
+		);
+		const ops = {
+			GETATTR: 10 + total(traffic.check ?? 0, seconds),
+			READ: Math.floor(read / MIB),
+			READDIRPLUS: total(traffic.list ?? 0, seconds),
+		};
+		mountstats.push(
+			`device ${share.source} mounted on ${point} with fstype nfs4 statvers=1.1`,
+			`\tbytes:\t0 0 0 0 ${read} 0 0 0`,
+			"\tper-op statistics",
+			...Object.entries(ops).map(([op, n]) => `\t${op}: ${n} ${n} 0`),
+		);
+	}
+	return {
+		mountinfo: `${mountinfo.join("\n")}\n`,
+		mountstats: `${mountstats.join("\n")}\n`,
+		shares: [...SCENARIO_SHARES.keys()],
+	};
+}
+
 const rateOf = (rate: Rate, phase: number): number =>
 	typeof rate === "number" ? rate : (rate[phase] as number);
 
@@ -307,6 +360,8 @@ export interface ProcessScenario {
 	sample(describe: number[]): ProcSampleResult;
 	/** `proc.files`. */
 	files(shares: string[]): ProcFilesResult;
+	/** The NFS tables neod reads itself; `shares` are the ones the scene has, whether neod set them up or not. */
+	tables(): { mountstats: string; mountinfo: string; shares: string[] };
 }
 
 export function createProcessScenario(now: () => number): ProcessScenario {
@@ -325,6 +380,7 @@ export function createProcessScenario(now: () => number): ProcessScenario {
 	};
 	return {
 		phase: phaseNow,
+		tables: () => nfsTables(seconds()),
 		files(names) {
 			const phase = phaseNow();
 			const at = seconds();

@@ -120,6 +120,9 @@ function world() {
 		async facts() {
 			throw new Error("not used");
 		},
+		async nfsTables() {
+			throw new Error("not used");
+		},
 	};
 	const collector = new ActivityCollector({
 		activity,
@@ -458,6 +461,9 @@ describe("missing sources", () => {
 	test("without Docker or machines the sources say they are off", async () => {
 		const collector = new ActivityCollector({
 			activity: {
+				async nfsTables() {
+					throw new Error("not used");
+				},
 				async scopes() {
 					return {
 						available: true,
