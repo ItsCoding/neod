@@ -644,19 +644,29 @@
 	gap: 8px;
 	font-size: 12px;
 }
-/* the folder dialogs outside Files (`.fb-pick`): the whole path stays in view, and a finger gets 44 px */
+/* the folder dialogs outside Files (`.fb-pick`): a long path wraps, so that all of it stays in view, and a finger gets 44 px */
 .fb-pick .fb-pick-bar {
 	flex-wrap: wrap;
+	align-items: flex-start;
 }
+/* a long name wraps instead of pushing the list sideways */
+.fb-pick {
+	overflow-wrap: anywhere;
+}
+/* one row is as high as the buttons beside it */
 .fb-pick .fb-crumbs ol {
 	flex-wrap: wrap;
+	min-height: 28px;
 }
 @media (pointer: coarse) {
-	.fb-pick .fb-pick-bar .btn-sm,
-	.fb-pick .fb-crumbs button {
+	.fb-pick .fb-pick-bar .btn-sm {
 		min-width: 44px;
 		min-height: 44px;
 	}
+	.fb-pick .fb-crumbs ol {
+		min-height: 44px;
+	}
+	.fb-pick .fb-crumbs button,
 	.fb-pick .fb-pick-item {
 		min-height: 44px;
 	}
