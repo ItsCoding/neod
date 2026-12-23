@@ -21,8 +21,14 @@ if [ "$state" = normal ]; then
 	[ -n "$(docker ps -q --filter label=com.docker.compose.project=secretstack 2>/dev/null)" ] && pass "$item" "the stack secretstack runs" || fail "$item" "the stack secretstack does not run"
 	[ -n "$(docker ps -q --filter label=com.docker.compose.project=secretstack2 2>/dev/null)" ] && pass "$item" "the stack secretstack2 runs" || fail "$item" "the stack secretstack2 does not run"
 	virsh domstate secretvm 2>/dev/null | grep -q running && pass "$item" "the VM secretvm runs" || info "$item" "the VM secretvm is $(virsh domstate secretvm 2>&1 | head -n 1)"
-	code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8080/trpc/auth.status || true)"
-	expect_eq "$item" "neod answers on :8080" 200 "$code"
+	# neod needs a minute after its unit is active (the services were started again just before): wait for it, as the happy paths do
+	n=0
+	code=""
+	until [ "$code" = 200 ] || [ "$n" -ge 36 ]; do
+		code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8080/trpc/auth.status || true)"
+		[ "$code" = 200 ] || { sleep 5; n=$((n + 1)); }
+	done
+	expect_eq "$item" "neod answers on :8080 (after $((n * 5)) s of waiting)" 200 "$code"
 else
 	[ -e "$marker" ] && pass "$item" "the hold-back marker is there" || fail "$item" "the hold-back marker $marker is missing on a held-back old root"
 	systemctl is-active --quiet neo.service && fail "$item" "neo.service runs on a held-back root" || pass "$item" "neo.service does not run (held back)"
