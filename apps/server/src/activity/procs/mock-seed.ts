@@ -1,4 +1,8 @@
-import { type HistoryNas, PROCESS_HISTORY_KEEP_MS } from "@neo/shared";
+import {
+	type FeatureId,
+	type HistoryNas,
+	PROCESS_HISTORY_KEEP_MS,
+} from "@neo/shared";
 import type { Db } from "../../db/open.js";
 import {
 	processMinute,
@@ -233,13 +237,18 @@ function minuteOf(at: number, i: number, today: number) {
 
 /**
  * Fills the 7 days up to the running minute, which the recorder writes itself. Does nothing unless the host is the mock
- * one, and nothing when there is a history already.
+ * one, nothing without the feature `activity` (names that nothing would show or prune), and nothing when there is a
+ * history already.
  */
 export function seedMockHistory(
 	db: Db,
-	{ host, now }: { host: string; now: number },
+	{
+		host,
+		features,
+		now,
+	}: { host: string; features: readonly FeatureId[]; now: number },
 ): void {
-	if (host !== "mock") return;
+	if (host !== "mock" || !features.includes("activity")) return;
 	if (db.select().from(processRecorded).limit(1).get()) return;
 	const end = now - (now % MINUTE_MS);
 	const first = end - PROCESS_HISTORY_KEEP_MS + MINUTE_MS;

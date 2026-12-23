@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
-import { PROCESS_HISTORY_KEEP_MS, ProcessHistoryTop } from "@neo/shared";
+import {
+	type FeatureId,
+	PROCESS_HISTORY_KEEP_MS,
+	ProcessHistoryTop,
+} from "@neo/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
@@ -17,11 +21,11 @@ afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
-function seeded(host = "mock") {
+function seeded(host = "mock", features: FeatureId[] = ["activity"]) {
 	const db = openDb(":memory:");
 	cleanup.push(() => db.$client.close());
 	runMigrations(db);
-	seedMockHistory(db, { host, now: NOW });
+	seedMockHistory(db, { host, features, now: NOW });
 	const count = (table: string) =>
 		db.$client.prepare(`select count(*) from ${table}`).pluck().get() as number;
 	const top = async (from: number, to: number) =>
@@ -42,15 +46,23 @@ describe("the mock host's seeded history", () => {
 			"utf8",
 		);
 		expect(main).toContain(
-			"seedMockHistory(db, { host: env.NEO_HOST, now: Date.now() });",
+			"seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });",
 		);
 		expect(main.match(/seedMockHistory\(/g)).toHaveLength(1);
+	});
+
+	it("makes none without the feature activity: nothing there would read or prune it", () => {
+		expect(seeded("mock", ["docker"]).count("process_recorded")).toBe(0);
 	});
 
 	it("leaves a history that is there as it is", async () => {
 		const h = seeded();
 		const rows = h.count("process_minute");
-		seedMockHistory(h.db, { host: "mock", now: NOW + 60 * MINUTE });
+		seedMockHistory(h.db, {
+			host: "mock",
+			features: ["activity"],
+			now: NOW + 60 * MINUTE,
+		});
 		expect(h.count("process_minute")).toBe(rows);
 	});
 
