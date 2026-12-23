@@ -4,7 +4,7 @@ import { DockerAuthWire, Shown } from "./box-docker.js";
 import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { StackId, StackName } from "./stack-names.js";
-import { StackFilesChanged } from "./stacks.js";
+import { STACK_FILES, StackFilesChange, StackFilesChanged } from "./stacks.js";
 
 // The operations of stacks on a second box (second-box phase 3). The box runs an apply as a `neo-job-<id>` unit that outlives the
 // connection; box 1 follows it by id. The `job.*` operations are core: a unit that runs while box 1 is updated must still be
@@ -99,7 +99,12 @@ export const StackApplyResultWire = z.strictObject({
 		)
 		.max(200),
 	filesCommit: CommitId.nullable(),
-	filesChanged: StackFilesChanged.nullable(),
+	// file names are the box's words too, and no longer than a path can be
+	filesChanged: StackFilesChanged.extend({
+		entries: z
+			.array(StackFilesChange.extend({ path: Shown(4096) }))
+			.max(STACK_FILES.CHANGED_MAX),
+	}).nullable(),
 	filesNote: Shown(500).nullable(),
 	note: Shown(500).nullable(),
 	durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),

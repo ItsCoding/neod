@@ -553,7 +553,10 @@ describe("what the box answers", () => {
 						{ service: "web", image: "team/secrets:latest", digest: null },
 					],
 					filesCommit: null,
-					filesChanged: null,
+					filesChanged: {
+						entries: [{ path: told, change: "A", bytes: 1 }],
+						total: 1,
+					},
 					filesNote: told,
 					note: told,
 					durationMs: 1,
@@ -567,6 +570,7 @@ describe("what the box answers", () => {
 			result: "succeeded",
 			note: "it was [redacted]",
 			filesNote: "it was [redacted]",
+			filesChanged: { entries: [{ path: "it was [redacted]" }] },
 		});
 		expect(JSON.stringify([done.revision, done.job])).not.toContain(SECRET);
 		// an image reference is no line of a log: its shape alone takes nothing out of it

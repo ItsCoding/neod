@@ -311,6 +311,13 @@ export class RemoteJobs {
 				image: image(i.image),
 				digest: i.digest === null ? null : image(i.digest),
 			})),
+			filesChanged: result.filesChanged && {
+				...result.filesChanged,
+				entries: result.filesChanged.entries.map((entry) => ({
+					...entry,
+					path: clean(entry.path),
+				})),
+			},
 			filesNote: result.filesNote === null ? null : clean(result.filesNote),
 			note: result.note === null ? null : clean(result.note),
 		}) ?? {
