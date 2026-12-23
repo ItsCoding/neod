@@ -643,3 +643,108 @@
 	opacity: 0.55;
 	cursor: not-allowed;
 }
+
+/* A tab dragged out of its title bar (spec 14, 3.3; the mock's drag layer). Lives in the desktop's window layer. */
+.trm-tabs-s.is-dragging .trm-tab-b {
+	cursor: grabbing;
+}
+.trm-tab.is-drag.is-lifted {
+	opacity: 0.3;
+}
+.wm-win.is-dockhint {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.wm-win.is-dockhint > .wm-bar {
+	background: var(--accent-soft);
+}
+.trm-drag {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 8000;
+	overflow: hidden;
+}
+.trm-drag > * {
+	position: absolute;
+}
+.trm-drop-outline {
+	border: 2px dashed var(--accent);
+	border-radius: 12px;
+	background: var(--accent-soft);
+}
+.trm-drop-outline.is-snap {
+	border-style: solid;
+	border-radius: 0;
+}
+.trm-caret {
+	width: 2px;
+	border-radius: 2px;
+	background: var(--accent);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.trm-drop-hint {
+	transform: translateX(-50%);
+	padding: 4px 11px;
+	border-radius: 999px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-size: 12px;
+	font-weight: 600;
+	white-space: nowrap;
+	box-shadow: var(--shadow-pop);
+}
+.trm-ghost.is-pill {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	height: 28px;
+	padding: 0 12px;
+	border-radius: 8px;
+	border: 1px solid var(--accent-line);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+	color: var(--fg);
+	font-size: 12.5px;
+	white-space: nowrap;
+	transform: translate(-50%, -50%);
+}
+.trm-ghost.is-mini {
+	width: 190px;
+	height: 118px;
+	border-radius: 9px;
+	border: 1px solid var(--accent-line);
+	background: var(--surface);
+	box-shadow: var(--shadow-dlg);
+	overflow: hidden;
+	opacity: 0.96;
+	transform: translate(-50%, -16px);
+}
+.trm-ghost-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 22px;
+	padding: 0 8px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface-2);
+	color: var(--fg);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.trm-ghost-bar i {
+	width: 8px;
+	height: 8px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--line-2);
+}
+.trm-ghost-bar span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.trm-ghost-body {
+	height: 96px;
+	background: var(--code-bg);
+}

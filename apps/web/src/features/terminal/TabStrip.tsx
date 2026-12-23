@@ -22,7 +22,13 @@ import { trpcClient } from "@/lib/trpc";
 import { otherController } from "./close-ask";
 import { nameError } from "./names";
 import { STATUS_LABEL } from "./status";
-import { decideTabDrop } from "./tab-drag";
+import { TabGhost } from "./TabGhost";
+import {
+	type DragScene,
+	decideTabDrop,
+	insertionAt,
+	type TabRelease,
+} from "./tab-drag";
 import type { OtherWindow } from "./useTerminalWindow";
 
 export type DotKind = "here" | "else" | "mirror" | "det";
@@ -41,6 +47,9 @@ const DOT_LABEL: Record<DotKind, string> = {
 	mirror: `${STATUS_LABEL.running}: mirroring`,
 	det: STATUS_LABEL.waiting,
 };
+
+const tabIcon = (session: TerminalSession | undefined) =>
+	!session || session.target === "host" ? "hard-drive" : "monitor";
 
 export function StateDot({ kind }: { kind: DotKind }) {
 	return kind === "mirror" ? (
@@ -89,6 +98,12 @@ export type TabMoves = {
 	/** True when the tab left this window. */
 	toNewWindow(id: string, tiled: "right" | undefined): boolean;
 	toWindow(id: string, target: OtherWindow): boolean;
+	/** A tab of `strip` starts to be dragged: what is on screen; null where it cannot leave its strip. */
+	begin(strip: Element): DragScene | null;
+	/** The drag is over, however it ended. */
+	end(): void;
+	/** Let go away from the own title bar. */
+	drop(id: string, release: TabRelease): void;
 };
 
 /**
@@ -115,6 +130,8 @@ type Press = {
 		/** The chips as they were: id, left edge and width. */
 		chips: { id: string; left: number; width: number }[];
 		bar: DOMRect;
+		/** What is on screen; null where the tab cannot leave its strip (classic view). */
+		scene: DragScene | null;
 	};
 };
 
@@ -124,27 +141,41 @@ type Drag = {
 	dx: number;
 	beforeId: string | null;
 	shifts: Record<string, number>;
+	/** The pointer has left the reorder area: nothing in the strip moves. */
+	off?: boolean;
+	/** What letting go there would do. */
+	release?: TabRelease | undefined;
 };
 
 /**
- * Press and move a tab to reorder it (spec 14, 3.1). Pointer events only, nothing crosses the DOM. Esc, a cancelled
- * pointer and leaving the browser window put everything back.
+ * Press and move a tab to reorder it, or drag it out of its title bar to another window or a new one (spec 14, 3.1 and
+ * 3.3). Pointer events only, nothing crosses the DOM. Esc, a cancelled pointer and leaving the browser window put
+ * everything back.
  */
-function useReorderDrag(
+function useTabDrag(
 	ids: readonly string[],
 	onReorder: (id: string, beforeId: string | null) => void,
+	moves: TabMoves | undefined,
 ) {
+	const toast = useToast();
 	const press = useRef<Press | null>(null);
 	/** The click that ends a drag is not a click on the tab. */
 	const swallowClick = useRef(false);
 	const [drag, setDrag] = useState<Drag | null>(null);
+	/** The drag as the last pointer move left it: a release may come before the next render. */
 	const latest = useRef<Drag | null>(null);
-	latest.current = drag;
+	const show = (next: Drag) => {
+		latest.current = next;
+		setDrag(next);
+	};
+	const finish = useRef<() => void>(undefined);
 
 	const end = useCallback(() => {
 		if (press.current?.timer) clearTimeout(press.current.timer);
 		press.current = null;
 		latest.current = null;
+		finish.current?.();
+		finish.current = undefined;
 		setDrag(null);
 	}, []);
 
@@ -158,6 +189,7 @@ function useReorderDrag(
 			event.preventDefault();
 			event.stopPropagation();
 			end();
+			toast("Drag cancelled", { sub: "Nothing moved" });
 		};
 		window.addEventListener("keydown", onKey, true);
 		window.addEventListener("blur", end);
@@ -165,7 +197,13 @@ function useReorderDrag(
 			window.removeEventListener("keydown", onKey, true);
 			window.removeEventListener("blur", end);
 		};
-	}, [dragging, end]);
+	}, [dragging, end, toast]);
+
+	// A dragged tab that goes (its session was removed) takes the drag with it: its button can report nothing any more.
+	const gone = drag !== null && !ids.includes(drag.id);
+	useEffect(() => {
+		if (gone) end();
+	}, [gone, end]);
 
 	// A finger that has held a tab drags it: the strip must not scroll under it. The listener is there before the touch
 	// starts (a browser decides then whether a scroll can be stopped) and does nothing for a swipe.
@@ -218,28 +256,52 @@ function useReorderDrag(
 						return { id: ids[i] ?? "", left: rect.left, width: rect.width };
 					},
 				),
+				scene: moves?.begin(strip) ?? null,
 			};
+			if (held.drag.scene) finish.current = moves?.end;
 			swallowClick.current = true;
 		}
-		const { bar, chips } = held.drag;
+		const { bar, chips, scene } = held.drag;
 		const rect = { x: bar.x, y: bar.y, w: bar.width, h: bar.height };
-		const phase = decideTabDrop({
-			pointer: { x: event.clientX, y: event.clientY },
-			windows: [{ terminal: "self", bounds: rect, bar: rect }],
-			source: "self",
+		const pointer = { x: event.clientX, y: event.clientY };
+		const drop = decideTabDrop({
+			pointer,
+			...(scene ?? {
+				windows: [{ terminal: "self", bounds: rect, bar: rect }],
+				source: "self",
+				area: rect,
+			}),
 			tabCount: chips.length,
-			area: rect,
-		}).kind;
+		});
 		const index = chips.findIndex((chip) => chip.id === held.id);
 		const own = chips[index];
 		if (!own) return;
-		if (phase !== "reorder") {
-			// Away from the title bar nothing happens on release, so everything shows as it was.
-			setDrag({ id: held.id, dx: 0, beforeId: null, shifts: {} });
-			held.armed = false;
+		if (drop.kind !== "reorder") {
+			// Away from the title bar the strip shows everything as it was.
+			const target =
+				drop.kind === "dock"
+					? scene?.windows.find((w) => w.terminal === drop.target)
+					: undefined;
+			show({
+				id: held.id,
+				dx: 0,
+				beforeId: null,
+				shifts: {},
+				off: true,
+				release: scene
+					? {
+							scene,
+							drop,
+							...(target
+								? insertionAt(target.element, pointer.x)
+								: { beforeId: null, caret: 0 }),
+							from: { x: held.x, y: held.y },
+							to: pointer,
+						}
+					: undefined,
+			});
 			return;
 		}
-		held.armed = true;
 		const dx = event.clientX - held.x;
 		const center = own.left + own.width / 2 + dx;
 		const others = chips.filter((chip) => chip.id !== held.id);
@@ -252,15 +314,17 @@ function useReorderDrag(
 			if (i < index && i >= before) shifts[chip.id] = step;
 			if (i >= index && i < before) shifts[chip.id] = -step;
 		});
-		setDrag({ id: held.id, dx, beforeId: others[before]?.id ?? null, shifts });
+		show({ id: held.id, dx, beforeId: others[before]?.id ?? null, shifts });
 	};
 
 	const onPointerUp = (event: PointerEvent<HTMLElement>) => {
 		const held = press.current;
 		if (!held || event.pointerId !== held.pointerId) return;
 		const dropped = latest.current;
-		if (held.drag && held.armed && dropped)
-			onReorder(dropped.id, dropped.beforeId);
+		if (held.drag && dropped) {
+			if (dropped.release) moves?.drop(dropped.id, dropped.release);
+			else if (!dropped.off) onReorder(dropped.id, dropped.beforeId);
+		}
 		end();
 	};
 
@@ -272,6 +336,7 @@ function useReorderDrag(
 
 	return {
 		draggedId: drag?.id,
+		release: drag?.release,
 		styleOf,
 		onPointerDown,
 		onPointerMove,
@@ -475,7 +540,12 @@ export function TabStrip({
 	const shown = tabs.filter(
 		(id) => id === currentId || !sessions || byId.has(id),
 	);
-	const drag = useReorderDrag(shown, onReorder);
+	const drag = useTabDrag(shown, onReorder, moves);
+	const dragged = drag.draggedId ? byId.get(drag.draggedId) : undefined;
+	const release = drag.release;
+	const dockedTo =
+		release?.drop.kind === "dock" ? release.drop.target : undefined;
+	const dockNumber = moves?.targets.find((t) => t.name === dockedTo)?.number;
 	const overflow = useOverflow(currentId, shown.length);
 	const [renaming, setRenaming] = useState<string>();
 	/** Chosen in the menu: the field opens once the menu has given the focus back. */
@@ -580,13 +650,7 @@ export function TabStrip({
 					const controlledBy = otherController(session, device);
 					const icon = (
 						<span className="trm-tg-i">
-							<Icon
-								name={
-									!session || session.target === "host"
-										? "hard-drive"
-										: "monitor"
-								}
-							/>
+							<Icon name={tabIcon(session)} />
 						</span>
 					);
 					return (
@@ -594,10 +658,12 @@ export function TabStrip({
 							<ContextMenu.Trigger asChild onContextMenu={drag.cancel}>
 								<div
 									role="presentation"
+									data-tab={id}
 									className={clsx(
 										"trm-tab",
 										active && "is-active",
 										drag.draggedId === id && "is-drag",
+										drag.draggedId === id && release && "is-lifted",
 									)}
 									style={drag.styleOf(id)}
 								>
@@ -645,6 +711,7 @@ export function TabStrip({
 											onPointerMove={drag.onPointerMove}
 											onPointerUp={drag.onPointerUp}
 											onPointerCancel={drag.onPointerCancel}
+											onLostPointerCapture={drag.onPointerCancel}
 										>
 											{icon}
 											<span className="trm-tab-n">{name}</span>
@@ -780,6 +847,14 @@ export function TabStrip({
 			{windowNumber === undefined ? null : (
 				<span className="trm-winno">Window {windowNumber}</span>
 			)}
+			{release && drag.draggedId ? (
+				<TabGhost
+					release={release}
+					name={dragged?.name ?? drag.draggedId}
+					icon={tabIcon(dragged)}
+					dockNumber={dockNumber}
+				/>
+			) : null}
 		</div>
 	);
 }

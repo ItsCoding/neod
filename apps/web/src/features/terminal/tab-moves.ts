@@ -2,9 +2,12 @@ import type { TerminalSession } from "@neo/shared";
 import { useToast } from "@/components/ui/toast";
 import { useOptionalController } from "@/features/desktop/context";
 import { newInstance } from "@/features/desktop/dock-model";
+import { pickUpRect } from "@/features/desktop/geometry";
+import type { Rect, TileZone, WinId } from "@/features/desktop/types";
 import { terminalHref } from "./href";
 import type { TabMoves } from "./TabStrip";
-import { useTerminalWindow } from "./useTerminalWindow";
+import { NEW_WINDOW, newWindowAt, readDragScene } from "./tab-drag";
+import { type OtherWindow, useTerminalWindow } from "./useTerminalWindow";
 import {
 	dropUnknown,
 	MAIN_WINDOW,
@@ -16,11 +19,8 @@ import {
 	windowKeyOf,
 } from "./windows";
 
-/** A Terminal window opened by moving a tab out: the app's own size. */
-const NEW_WINDOW = { size: { w: 860, h: 560 }, min: { w: 360, h: 240 } };
-
 /**
- * The context menu's "Move to …" (spec 14, 3.3), the way to undock and dock without a pointer drag. It moves the tab in the
+ * Undock and dock (spec 14, 3.3), from the context menu's "Move to …" rows and from a pointer drag. It moves the tab in the
  * stored lists and opens or raises the window; the sockets follow by themselves (the old one detaches, the new one attaches)
  * and the session keeps running. Undefined where there are no windows (classic view, phone).
  */
@@ -38,7 +38,11 @@ export function useTabMoves(
 		(readTerminalWindows()[me.name] ?? []).filter(
 			(id) => !sessions || sessions.some((s) => s.id === id),
 		);
-	const open = (id: string, name: string, extra: typeof NEW_WINDOW | null) =>
+	const open = (
+		id: string,
+		name: string,
+		extra: (typeof NEW_WINDOW & { bounds?: Rect }) | null,
+	) =>
 		controller.open({
 			app: "terminal",
 			key: windowKeyOf(name),
@@ -51,38 +55,62 @@ export function useTabMoves(
 		});
 	const kept = { kind: "success", sub: "The session kept running" } as const;
 
+	const myWindow = () =>
+		terminalWindows(controller.store.getState().windows).find(
+			(w) => w.name === me.name,
+		)?.id;
+	const numberOf = (name: string) =>
+		terminalWindows(controller.store.getState().windows)
+			.map((w) => w.name)
+			.indexOf(name) + 1;
+
+	/** Into another window, before `beforeId` or at its end. False: that window is full. */
+	const dock = (id: string, target: OtherWindow, beforeId: string | null) => {
+		const myId = myWindow();
+		const lists = updateTerminalWindows((current) => {
+			// Tabs of sessions that are gone do not count against the target's room.
+			const known = sessions && new Set(sessions.map((s) => s.id));
+			const cleared = known
+				? dropUnknown(current, target.name, known)
+				: current;
+			return moveTab(cleared, id, target.name, beforeId);
+		});
+		if (ownerOf(lists, id) !== target.name) {
+			toast(`Window ${target.number} is full`, {
+				kind: "warn",
+				sub: "Close a tab there first.",
+			});
+			return false;
+		}
+		const left = myTabs().length;
+		open(id, target.name, null);
+		// A window with no tab left closes, without a question: its session went along. Its number goes to the next ones.
+		if (left === 0 && myId) controller.forceClose(myId);
+		toast(`“${nameOf(id)}” is now in Window ${numberOf(target.name)}`, kept);
+		return true;
+	};
+
+	/** Into a window of its own, at `bounds` or cascaded. Null: the desktop takes no more windows. */
+	const newWindow = (id: string, bounds?: Rect) => {
+		const before = readTerminalWindows();
+		const name = newInstance();
+		// The lists first: the saved layout is never ahead of the tab list.
+		updateTerminalWindows((lists) => moveTab(lists, id, name));
+		const opened = open(id, name, { ...NEW_WINDOW, ...(bounds && { bounds }) });
+		if (opened === null) {
+			// Too many windows (the shell has said so): everything as it was.
+			updateTerminalWindows(() => before);
+			return null;
+		}
+		toast(`“${nameOf(id)}” opened in Window ${numberOf(name)}`, kept);
+		return opened;
+	};
+	const tile = (id: WinId, zone: TileZone) =>
+		controller.store.dispatch({ type: "tile", id, zone });
+
 	return {
 		targets: me.others,
-		toWindow(id, target) {
-			const myId = terminalWindows(controller.store.getState().windows).find(
-				(w) => w.name === me.name,
-			)?.id;
-			const lists = updateTerminalWindows((current) => {
-				// Tabs of sessions that are gone do not count against the target's room.
-				const known = sessions && new Set(sessions.map((s) => s.id));
-				const cleared = known
-					? dropUnknown(current, target.name, known)
-					: current;
-				return moveTab(cleared, id, target.name);
-			});
-			if (ownerOf(lists, id) !== target.name) {
-				toast(`Window ${target.number} is full`, {
-					kind: "warn",
-					sub: "Close a tab there first.",
-				});
-				return false;
-			}
-			const left = myTabs().length;
-			open(id, target.name, null);
-			// A window with no tab left closes; its number goes to the windows after it.
-			if (left === 0 && myId)
-				controller.store.dispatch({ type: "close", id: myId });
-			const number = terminalWindows(controller.store.getState().windows)
-				.map((w) => w.name)
-				.indexOf(target.name);
-			toast(`“${nameOf(id)}” is now in Window ${number + 1}`, kept);
-			return true;
-		},
+		toWindow: (id, target) => dock(id, target, null),
 		toNewWindow(id, tiled) {
 			if (myTabs().length < 2) {
 				toast("Nothing to undock", {
@@ -91,34 +119,52 @@ export function useTabMoves(
 				});
 				return false;
 			}
-			const before = readTerminalWindows();
-			const name = newInstance();
-			// The lists first: the saved layout is never ahead of the tab list.
-			updateTerminalWindows((lists) => moveTab(lists, id, name));
-			const myId = terminalWindows(controller.store.getState().windows).find(
-				(w) => w.name === me.name,
-			)?.id;
-			const opened = open(id, name, NEW_WINDOW);
-			if (opened === null) {
-				// Too many windows (the shell has said so): everything as it was.
-				updateTerminalWindows(() => before);
-				return false;
-			}
+			const myId = myWindow();
+			const opened = newWindow(id);
+			if (opened === null) return false;
 			if (tiled) {
 				const mine = myId && controller.store.getState().windows[myId];
 				if (mine && !(mine.state === "tiled" && mine.tile === "left"))
-					controller.store.dispatch({
-						type: "tile",
-						id: mine.id,
-						zone: "left",
-					});
-				controller.store.dispatch({ type: "tile", id: opened, zone: "right" });
+					tile(mine.id, "left");
+				tile(opened, "right");
 			}
-			const number = terminalWindows(controller.store.getState().windows)
-				.map((w) => w.name)
-				.indexOf(name);
-			toast(`“${nameOf(id)}” opened in Window ${number + 1}`, kept);
 			return true;
+		},
+		begin(strip) {
+			const scene = readDragScene(strip, controller.store.getState(), me.name);
+			// Frames in other windows leave the pointer alone while a tab is on its way.
+			if (scene) controller.drag.set({ dragging: true, snap: null });
+			return scene;
+		},
+		end: () => controller.drag.set({ dragging: false, snap: null }),
+		drop(id, { scene, drop, beforeId, from, to }) {
+			if (drop.kind === "dock") {
+				const target = me.others.find((w) => w.name === drop.target);
+				if (target) dock(id, target, beforeId);
+				return;
+			}
+			const origin = scene.layer.getBoundingClientRect();
+			const at = { x: to.x - origin.x, y: to.y - origin.y };
+			if (drop.kind === "move") {
+				const myId = myWindow();
+				const win = myId && controller.store.getState().windows[myId];
+				if (!win) return;
+				controller.store.dispatch({
+					type: "moveTo",
+					id: win.id,
+					bounds:
+						win.state === "normal"
+							? {
+									...win.bounds,
+									x: win.bounds.x + to.x - from.x,
+									y: win.bounds.y + to.y - from.y,
+								}
+							: pickUpRect(win.bounds, win.restore, at, scene.bounds, win.min),
+				});
+				return;
+			}
+			const opened = newWindow(id, newWindowAt(at, scene.bounds).bounds);
+			if (opened !== null && drop.kind === "tile") tile(opened, drop.zone);
 		},
 	};
 }

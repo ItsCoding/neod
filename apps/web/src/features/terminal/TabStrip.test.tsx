@@ -161,8 +161,11 @@ describe("TabStrip menu", () => {
 	it("moves a tab to a new window or to another one", async () => {
 		const moves = {
 			targets: [{ name: "w1", number: 2 }],
-			toNewWindow: vi.fn(),
-			toWindow: vi.fn(),
+			toNewWindow: vi.fn(() => true),
+			toWindow: vi.fn(() => true),
+			begin: vi.fn(() => null),
+			end: vi.fn(),
+			drop: vi.fn(),
 		};
 		renderStrip({ moves });
 		open("beta");
@@ -189,6 +192,9 @@ describe("TabStrip menu", () => {
 			targets: [],
 			toNewWindow: vi.fn(() => true),
 			toWindow: vi.fn(() => true),
+			begin: vi.fn(() => null),
+			end: vi.fn(),
+			drop: vi.fn(),
 		};
 		renderStrip({ moves });
 		const elsewhere = document.body.appendChild(

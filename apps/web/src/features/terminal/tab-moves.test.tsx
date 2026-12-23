@@ -9,8 +9,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { DesktopProvider } from "@/features/desktop/context";
-import type { DesktopController } from "@/features/desktop/store";
 import { MAX_WINDOWS } from "@/features/desktop/limits";
+import type { DesktopController } from "@/features/desktop/store";
 import { openWindow, testController } from "@/features/desktop/test-utils";
 import { WindowContext } from "@/lib/window";
 import type { TabMoves } from "./TabStrip";
@@ -223,11 +223,10 @@ describe("TerminalWindowsKeeper", () => {
 			{ length: 30 },
 			(_, i) => `w${String(i).padStart(2, "0")}`,
 		);
-		spare.forEach((name, i) =>
+		for (const [i, name] of spare.entries())
 			updateTerminalWindows((lists) =>
 				addTab(lists, name, `s${String(i).padStart(9, "0")}`),
-			),
-		);
+			);
 		await renderMoves(controller);
 		const names = Object.keys(readTerminalWindows());
 		expect(names).toHaveLength(MAX_WINDOWS);
