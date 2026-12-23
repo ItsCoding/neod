@@ -29,6 +29,7 @@ import {
 } from "./location.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
+import { createMemoryMachines, type MemoryMachines } from "./machines.js";
 import {
 	type MemoryPluginDeps,
 	registerMemoryPluginRoute,
@@ -76,6 +77,8 @@ export interface MemoryDeps {
 
 export interface Memory {
 	devices: Devices;
+	/** The machines neod manages, which get their access with the plugin. */
+	machines: MemoryMachines;
 	projects: Projects;
 	raw: RawStore;
 	places: MemoryLocations;
@@ -246,6 +249,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 	};
 	return {
 		devices,
+		machines: createMemoryMachines({
+			db,
+			clock,
+			devices,
+			hostname: deps.hostname ?? osHostname,
+		}),
 		projects,
 		raw,
 		places,
@@ -312,9 +321,10 @@ export function registerMemory(
 	app: FastifyInstance,
 	memory: Memory,
 	http: Pick<MemoryRouteDeps, "originAllowed" | "peerAddress" | "clientIp"> &
-		Pick<MemoryPluginDeps, "origin">,
+		/** The panel's private address; without one, computers are offered nothing to fetch. */
+		Partial<Pick<MemoryPluginDeps, "origin">>,
 ): void {
-	const { origin, ...device } = http;
+	const { origin = () => undefined, ...device } = http;
 	registerMemoryRoute(app, { ...memory.route, ...device });
 	registerMemoryPluginRoute(app, {
 		devices: memory.devices,

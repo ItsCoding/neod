@@ -34,6 +34,13 @@ export interface Devices {
 		device: string;
 		token: string;
 	};
+	/**
+	 * A second token for a computer with access, for a managed machine that is installed again: `use` makes it the
+	 * computer's one and ends the old one, `drop` ends the new one. Null when the access was removed.
+	 */
+	renew(deviceId: string): { token: string; use(): void; drop(): void } | null;
+	/** Takes away a computer that never got its token, as if it had not been made. */
+	discard(deviceId: string): void;
 	/** The computer of a token, or null when its access was removed. */
 	of(tokenId: string): DeviceRow | null;
 	active(deviceId: string): boolean;
@@ -82,6 +89,15 @@ export function createDevices(deps: {
 		revoke(row);
 		return true;
 	};
+	// token names are unique among live tokens, so never the computer's own name
+	const issue = (name: string) =>
+		tokens.create({
+			kind: "memory-device",
+			name,
+			ceiling: "read",
+			allowShell: false,
+			lifetime: "none",
+		});
 	const byToken = (tokenId: string) =>
 		db
 			.select()
@@ -117,14 +133,7 @@ export function createDevices(deps: {
 			const device = randomUUID();
 			if (!known()) deps.first?.();
 			return db.transaction(() => {
-				// token names are unique among live tokens, so never the computer's own name
-				const made = tokens.create({
-					kind: "memory-device",
-					name: `memory:${device}`,
-					ceiling: "read",
-					allowShell: false,
-					lifetime: "none",
-				});
+				const made = issue(`memory:${device}`);
 				db.insert(memoryDevice)
 					.values({
 						id: device,
@@ -136,6 +145,28 @@ export function createDevices(deps: {
 					.run();
 				return { device, token: made.token };
 			});
+		},
+		renew(deviceId) {
+			const row = byId(deviceId);
+			if (!row || row.revokedAt !== null) return null;
+			const made = issue(`memory:${deviceId}:${randomUUID().slice(0, 8)}`);
+			return {
+				token: made.token,
+				use() {
+					db.update(memoryDevice)
+						.set({ tokenId: made.id })
+						.where(eq(memoryDevice.id, deviceId))
+						.run();
+					tokens.revoke(row.tokenId);
+				},
+				drop: () => void tokens.revoke(made.id),
+			};
+		},
+		discard(deviceId) {
+			const row = byId(deviceId);
+			if (!row) return;
+			tokens.revoke(row.tokenId);
+			db.delete(memoryDevice).where(eq(memoryDevice.id, deviceId)).run();
 		},
 		of: (tokenId) =>
 			db

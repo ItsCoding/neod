@@ -3,6 +3,7 @@ import {
 	ClaudePluginStatus,
 	ClaudeReloadResult,
 	NeoError,
+	panelOrigin,
 } from "@neo/shared";
 import {
 	InstallFailure,
@@ -141,11 +142,18 @@ export const terminalClaudePluginRouter = router({
 			const bridge = await ctx.services?.claudeBridge?.setup.configure(
 				machine.target,
 			);
+			// with Memory on: neod's private address and a token of the machine's own, on the same terms
+			const names = ctx.services?.gateway?.names();
+			const memory = await ctx.services?.memory?.machines.connect(
+				machine,
+				names ? panelOrigin(names) : undefined,
+			);
 			claudeAudit(ctx, "claude.plugin.install", machine.target, {
 				machine: machine.target,
 				version: BUNDLE.version,
 				outcome: "installed",
 				...(bridge ? { bridge } : {}),
+				...(memory ? { memory } : {}),
 			});
 			// events of this machine count only while its plugin is neo's installed one: look again now
 			ctx.services?.claudeEvents?.invalidate(machine.target);
@@ -167,6 +175,7 @@ export const terminalClaudePluginRouter = router({
 				throw error;
 			}
 			ctx.services?.claudeBridge?.setup.forget(machine.target);
+			ctx.services?.memory?.machines.forget(machine.target);
 			claudeAudit(ctx, "claude.plugin.remove", machine.target, {
 				machine: machine.target,
 				outcome: "removed",

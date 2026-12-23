@@ -127,6 +127,11 @@ function fakeHub(transport: "socket" | "spool" | "off" = "off") {
 	} as unknown as EventHub;
 }
 
+const fakeMemory = () => ({
+	connect: vi.fn(async () => "configured" as const),
+	forget: vi.fn(),
+});
+
 async function setup(
 	features: FeatureId[] = ["home", "terminal"],
 	options: {
@@ -137,6 +142,8 @@ async function setup(
 		withBridge?: boolean;
 		/** The chat's tmux worker, as far as Load needs it: the pane lock. */
 		claudeTmux?: { withPane: ReturnType<typeof vi.fn> };
+		/** Memory is on, with private names; its machines are a fake. */
+		memory?: ReturnType<typeof fakeMemory>;
 	} = {},
 ) {
 	const clock = { now: T0 };
@@ -171,6 +178,12 @@ async function setup(
 		terminal: registry,
 		services: {
 			claudeEvents: options.hub,
+			...(options.memory
+				? {
+						memory: { machines: options.memory },
+						gateway: { names: () => ({ base: "example.com", sub: "lab" }) },
+					}
+				: {}),
 			...(options.claudeTmux ? { claudeTmux: options.claudeTmux } : {}),
 			...(options.withBridge
 				? {
@@ -246,6 +259,38 @@ describe("terminal.claude.plugin", () => {
 		expect(
 			await t.caller.terminal.claude.plugin.status({ target: "host" }),
 		).toMatchObject({ state: "installed", jq: false, perl: false });
+	});
+
+	test("with Memory on, an install gives the machine neod's address and an access; a removal takes it away", async () => {
+		const memory = fakeMemory();
+		const t = await setup(["home", "terminal"], { installed: false, memory });
+		await t.caller.terminal.claude.plugin.install({ target: "host" });
+		expect(memory.connect).toHaveBeenCalledWith(
+			expect.objectContaining({
+				target: "host",
+				driverTarget: undefined,
+				run: expect.any(Function),
+			}),
+			"https://neo.lab.example.com",
+		);
+		expect(
+			t.rows().find((r) => r.action === "claude.plugin.install")?.detail,
+		).toMatchObject({ outcome: "installed", memory: "configured" });
+		await t.caller.terminal.claude.plugin.remove({ target: "host" });
+		expect(memory.forget).toHaveBeenCalledWith("host");
+	});
+
+	test("a failed install gives no access", async () => {
+		const memory = fakeMemory();
+		const t = await setup(["home", "terminal"], {
+			installed: false,
+			install: "neo-cv:fail=install\n",
+			memory,
+		});
+		await expect(
+			t.caller.terminal.claude.plugin.install({ target: "host" }),
+		).rejects.toThrow();
+		expect(memory.connect).not.toHaveBeenCalled();
 	});
 
 	test("install and remove make the hub look at the machine's plugin again", async () => {
