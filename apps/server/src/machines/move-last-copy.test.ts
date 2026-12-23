@@ -9,7 +9,12 @@ import {
 	restartedRecovery,
 	TPM,
 } from "./move-rig.js";
-import { planStuckMove, settleStuckMove } from "./move-start.js";
+import {
+	planStuckMove,
+	settleStuckMove,
+	startMove,
+	startOriginalDelete,
+} from "./move-start.js";
 import { OriginalStore } from "./originals.js";
 
 // The UEFI and TPM files of a machine are never deleted when they are the last copy (follow-up of PR #29). The first box keeps the
@@ -349,6 +354,28 @@ describe("going back", () => {
 			expect(await names(m.dst)).toContain(DISK);
 			expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
 			expect(rowOf().state).toBe("kept");
+		},
+	);
+
+	test.each(LOST)(
+		"what the refusal advises works when the first box lost the %s: delete the original, then move the machine there",
+		async (_what, left) => {
+			await moved();
+			m.srcHelper.state.set(m.uuid, left);
+			expect((await goBackJob())?.state).toBe("failed");
+			await startOriginalDelete(m.startDeps, { uuid: m.uuid });
+			expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+			const again = await startMove(m.startDeps, {
+				name: MV,
+				to: m.srcBox,
+				backup: false,
+			});
+			await m.rig.jobs.ended(again.jobId);
+			const view = m.rig.jobs.get(again.jobId);
+			expect(view?.state, view?.message).toBe("succeeded");
+			expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+			// the files of the copy arrived, over what was left on the first box
+			expect(m.srcHelper.state.get(m.uuid)).toEqual(WHOLE);
 		},
 	);
 
