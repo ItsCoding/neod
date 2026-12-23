@@ -846,6 +846,22 @@ async function originalFirmwareThere(
 	);
 }
 
+/** A machine that ran before the move and that nothing starts for the owner (it cannot be known what they did meanwhile). */
+export function noteOff(
+	originals: OriginalStore,
+	row: Pick<OriginalRow, "name" | "uuid" | "startAfter">,
+	box: BoxId,
+	label: string,
+): void {
+	if (!row.startAfter) return;
+	originals.addNote({
+		uuid: row.uuid,
+		name: row.name,
+		box,
+		text: `${row.name} ran before the move. It is defined and stopped on ${label}, and neod does not start it after a move it could not see through: start it when you want it`,
+	});
+}
+
 /** Said on Home while the original is kept: the owner looks at the copy before they delete it. */
 function noteCheck(env: MoveEnv, row: OriginalRow, text: string): void {
 	env.originals.addNote({
@@ -897,7 +913,9 @@ export type UndoResult =
 	/** The original is defined on its first box again and the move is gone. */
 	| "restored"
 	/** The machine on the target runs or has run (or cannot be told): the move stands, the original stays. */
-	| "target-runs";
+	| "target-runs"
+	/** It is off, but it was started or written to: the move is finished, the machine stays there and is not started. */
+	| "finished";
 
 /**
  * Takes a move back by what the boxes say: the machine on the target goes (with the disks the move made), the firmware state that was
@@ -922,10 +940,27 @@ export async function undoMove(
 		);
 	}
 	const target = await machineThere(env, env.to, row);
-	if (target && (target.state !== "stopped" || (await copyWrote(env, row)))) {
+	if (target && target.state !== "stopped") {
 		// someone started it: it is the machine that runs now, and the original must not be defined next to it
 		await closeOnCopy(env, row, target);
 		return "target-runs";
+	}
+	if (target && (await copyWrote(env, row))) {
+		// Started and off again, or only written to. Finishing puts what waits in place, and where the copy wrote state of its own it
+		// closes on that: nothing that was staged is thrown away for a disk that was merely touched.
+		await finishMove(env, row);
+		if (
+			!env.originals
+				.notes()
+				.some((n) => n.uuid === row.uuid && n.kind === "ran")
+		)
+			noteCheck(
+				env,
+				row,
+				`${row.name} was started or written to on ${env.to.label} before its move was finished, so the move stands. Check that it starts and unlocks its disks as before, and only then delete the original on ${env.from.label}`,
+			);
+		noteOff(env.originals, row, env.to.box, env.to.label);
+		return "finished";
 	}
 	await assertOriginalIntact(
 		env,

@@ -696,3 +696,46 @@ describe("files of the first box that are not the ones that were moved", () => {
 		expect(await m.dst.get(MV)).not.toBeNull();
 	});
 });
+
+/** The disk of the copy is written to from outside, without the machine running. */
+async function touch(): Promise<void> {
+	await new Promise((r) => setTimeout(r, 5));
+	const { Readable } = await import("node:stream");
+	const bytes = Buffer.alloc(1024, 9);
+	await m.dst.writeVolume("neo-vms", DISK, bytes.length, Readable.from(bytes));
+}
+
+describe("a copy that is off but was written to", () => {
+	test("gets what waits put in place, and Home says it is off and to check it", async () => {
+		await cutBeforeCommit({ running: true });
+		undoing();
+		await touch();
+		const recovery = restartedRecovery(m, { stateOf: () => "stopped" });
+		await recovery.recover(rowOf());
+		expect(rowOf().state).toBe("kept");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+		expect(notes()).toEqual(
+			expect.arrayContaining([
+				expect.stringMatching(/written to.*delete the original/),
+				expect.stringMatching(/defined and stopped on box 2/),
+			]),
+		);
+	});
+
+	test("the move job says that the machine stays on box 2", async () => {
+		m = await moveRig();
+		m.dstHelper.before.commit = async () => {
+			m.dstHelper.before.commit = undefined;
+			await touch();
+			throw new NeoError("INTERNAL", "box 2 cannot write");
+		};
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		const view = m.rig.jobs.get(jobId);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/mv-1 stays on box 2.*original is kept/);
+		expect(rowOf().state).toBe("kept");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+	});
+});

@@ -11,6 +11,7 @@ import {
 	goBack,
 	type MoveEnv,
 	machineThere,
+	noteOff,
 	undoMove,
 } from "./move-ops.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
@@ -258,17 +259,6 @@ export class MoveRecovery {
 			}
 	}
 
-	/** The machine ran before the move; the recovery does not start it (it cannot know what the owner did meanwhile), and says so. */
-	private noteOff(row: OriginalRow, box: BoxId, label: string): void {
-		if (!row.startAfter) return;
-		this.d.originals.addNote({
-			uuid: row.uuid,
-			name: row.name,
-			box,
-			text: `${row.name} ran before the move. It is defined and stopped on ${label}, and neod does not start it after a move it could not see through: start it when you want it`,
-		});
-	}
-
 	/**
 	 * Decides by the facts of both boxes. Public for the tests. The recovery acts on a move only when no other party of this process does
 	 * (`OriginalStore.claim`): a job that is cancelled but still undoes, a job that is between two steps, a deletion of the original. The
@@ -340,7 +330,7 @@ export class MoveRecovery {
 				return "carried-on";
 			case "undoing":
 				if ((await undoMove(env, row)) === "restored")
-					this.noteOff(row, row.fromBox, env.from.label);
+					noteOff(this.d.originals, row, row.fromBox, env.from.label);
 				return "undone";
 			case "kept":
 				return "carried-on";
@@ -358,7 +348,7 @@ export class MoveRecovery {
 			// the job that was killed after the target started is not seen through: the machine is not started here either
 			const target = await machineThere(env, env.to, row);
 			if (target?.state === "stopped")
-				this.noteOff(row, row.toBox, env.to.label);
+				noteOff(this.d.originals, row, row.toBox, env.to.label);
 			return "finished";
 		}
 		if (!there.from && !row.xml) {
@@ -371,7 +361,7 @@ export class MoveRecovery {
 			return "left";
 		}
 		if ((await undoMove(env, row)) === "restored")
-			this.noteOff(row, row.fromBox, env.from.label);
+			noteOff(this.d.originals, row, row.fromBox, env.from.label);
 		return "undone";
 	}
 }

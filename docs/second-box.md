@@ -228,7 +228,8 @@ no machine is defined on the other box at that moment, the original is defined o
 autostart. Put the files back and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
-also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands.
+also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
+to check it before you delete the original (and that it is off, when the machine ran before the move).
 
 A first box that answers but cannot read those files (a failing disk) counts as not having them: taking the move back and going back
 are refused, and finishing the move and "Settle this move" carry on and keep what waits on the other box. When a move is finished

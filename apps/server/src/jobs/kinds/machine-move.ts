@@ -666,16 +666,21 @@ async function moveMachine(
 			early && row.startAfter ? await startOriginalNow(env, row) : null;
 		let undoFailed: string | null = null;
 		let refused = false;
-		await undoMove(env, row, { start: !early }).catch((undoError) => {
-			undoFailed = undoError instanceof Error ? undoError.message : "?";
-			refused = undoError instanceof LastCopyError;
-			ctx.log(
-				`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
-			);
-		});
+		const undone = await undoMove(env, row, { start: !early }).catch(
+			(undoError) => {
+				undoFailed = undoError instanceof Error ? undoError.message : "?";
+				refused = undoError instanceof LastCopyError;
+				ctx.log(
+					`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
+				);
+				return null;
+			},
+		);
 		const left =
 			undoFailed === null
-				? off
+				? undone === "restored"
+					? off
+					: `${p.name} stays on ${to.label}: it was started or written to there. The original is kept`
 				: refused
 					? undoFailed
 					: early
