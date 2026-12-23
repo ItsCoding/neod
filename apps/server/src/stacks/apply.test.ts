@@ -1,0 +1,290 @@
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHost, type HostDrivers } from "@neo/host";
+import type { StackApplyInput } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type ApplyEnv, applyStack } from "./apply.js";
+import { recoverApplyState } from "./apply-journal.js";
+import { StackFiles } from "./files-snapshot.js";
+import { type StackLayout, stackLayout } from "./layout.js";
+
+// applyStack reads no database and no vault: everything comes in with the input. These tests give it neither.
+
+const SECRET = "neo-apply-secret-value-1";
+const COMPOSE =
+	"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - ./data:/data\n";
+
+let base: string;
+let host: HostDrivers;
+let layout: StackLayout;
+let logged: string[];
+let clock: number;
+
+beforeEach(() => {
+	base = realpathSync(mkdtempSync(join(tmpdir(), "neo-apply-")));
+	host = createHost({ NEO_HOST: "mock" });
+	layout = stackLayout(
+		{ projects: join(base, "projects"), state: join(base, "state") },
+		{ id: "abcdef123456", name: "web", source: { kind: "inline" } },
+	);
+	mkdirSync(join(layout.projectDir, "data"), { recursive: true });
+	writeFileSync(layout.composeFile, COMPOSE);
+	writeFileSync(join(layout.projectDir, "data", "keep.txt"), "mine\n");
+	logged = [];
+	clock = 1_800_000_000_000;
+});
+afterEach(() => {
+	rmSync(base, { recursive: true, force: true });
+});
+
+function inputOf(
+	over: Partial<StackApplyInput> = {},
+	command = "sleep 3600",
+): StackApplyInput {
+	return {
+		v: 1,
+		jobId: "job-1",
+		stackId: "abcdef123456",
+		name: "web",
+		action: "deploy",
+		revision: 1,
+		sourceKind: "inline",
+		commit: null,
+		env: { plain: { A: "1" }, secret: { TOKEN: SECRET } },
+		frozen: {
+			services: {
+				web: {
+					image: "busybox:1.36",
+					command,
+				},
+			},
+		},
+		frozenEnv: "",
+		override: `services:\n  web:\n    labels:\n      dev.neo.stack: abcdef123456\n      note: ${command}\n`,
+		hooks: { pre: "", post: "" },
+		recreateNetworks: false,
+		registryAuth: [],
+		snapshot: { keepRevs: [1], previousCommit: null, exclude: [] },
+		proxyIps: {},
+		remove: null,
+		service: null,
+		...over,
+	};
+}
+
+function envOf(over: Partial<ApplyEnv> = {}): ApplyEnv {
+	return {
+		docker: host.docker,
+		layout,
+		log: (line) => logged.push(line),
+		signal: new AbortController().signal,
+		clock: () => clock,
+		started: clock,
+		files: new StackFiles({ stateRoot: layout.neoDir, clock: () => clock }),
+		step: () => {},
+		progress: () => {},
+		...over,
+	};
+}
+
+/** The plan's claim: the model beside the old one, written before apply (the check for deploys in flight reads it). */
+const set = () =>
+	[
+		layout.frozen,
+		layout.frozenEnv,
+		layout.override,
+		layout.deployed,
+		layout.deployedOverride,
+	].map((path) => (existsSync(path) ? readFileSync(path, "utf8") : null));
+
+describe("applyStack without a database or a vault", () => {
+	test("a deploy writes the files, pulls, starts and verifies on the mock host", async () => {
+		const result = await applyStack(inputOf(), envOf());
+		expect(result.images).toHaveLength(1);
+		expect(result.step).toBe("Verify");
+		expect(result.filesCommit).toMatch(/^[0-9a-f]{40}/);
+		expect(readFileSync(layout.secretsEnv, "utf8")).toContain(SECRET);
+		expect(existsSync(layout.frozen)).toBe(true);
+		expect(existsSync(layout.frozenNext)).toBe(false);
+		expect(readdirSync(layout.neoDir)).not.toContain("apply.commit");
+		const containers = await host.docker.containers({ project: "web" });
+		expect(containers.map((c) => c.state)).toEqual(["running"]);
+		expect(logged.join("\n")).not.toContain(SECRET);
+	});
+
+	test("an action and a removal work on what the deploy left", async () => {
+		await applyStack(inputOf(), envOf());
+		await applyStack(inputOf({ action: "stop" }), envOf());
+		expect(
+			(await host.docker.containers({ project: "web", all: true })).map(
+				(c) => c.state,
+			),
+		).toEqual(["exited"]);
+		await applyStack(inputOf({ action: "start" }), envOf());
+		const removed = await applyStack(
+			inputOf({
+				action: "remove",
+				remove: {
+					composeDir: layout.composeDir,
+					composeFile: layout.composeFile,
+					projectDir: layout.projectDir,
+					neoDir: layout.neoDir,
+					projectsRoot: join(base, "projects"),
+					removeVolumes: false,
+					removeProjectDir: true,
+				},
+			}),
+			envOf({ layout: undefined }),
+		);
+		expect(removed.step).toBe("remove");
+		expect(await host.docker.containers({ project: "web", all: true })).toEqual(
+			[],
+		);
+		expect(existsSync(layout.projectDir)).toBe(false);
+	});
+
+	test("it learns every value of the input before its first log line", async () => {
+		const compose = host.docker.compose;
+		compose.up = async (_p, o) => {
+			o.onLine(`the daemon said no (TOKEN=${SECRET})`);
+			throw new Error(`failed with ${SECRET}`);
+		};
+		await expect(applyStack(inputOf(), envOf())).rejects.toThrow();
+		expect(logged.length).toBeGreaterThan(0);
+		expect(logged.join("\n")).not.toContain(SECRET);
+		expect(logged.join("\n")).toContain("[redacted]");
+	});
+
+	test("a registry password is learned too", async () => {
+		const compose = host.docker.compose;
+		compose.pull = async (_p, o) => {
+			o.onLine("login with hunter2-registry-pass");
+		};
+		await applyStack(
+			inputOf({
+				registryAuth: [
+					{
+						host: "registry.example.com",
+						username: "user",
+						password: "hunter2-registry-pass",
+					},
+				],
+			}),
+			envOf(),
+		);
+		expect(logged.join("\n")).not.toContain("hunter2-registry-pass");
+	});
+});
+
+describe("kill the apply at every state change", () => {
+	/** The points a deploy over an old one passes, in order. */
+	async function pointsOfASecondDeploy(): Promise<string[]> {
+		await applyStack(inputOf(), envOf());
+		const seen: string[] = [];
+		await applyStack(
+			inputOf({ jobId: "job-2", revision: 2 }, "sleep 7200"),
+			envOf({ kill: (p) => seen.push(p) }),
+		);
+		return seen;
+	}
+
+	class Killed extends Error {}
+
+	test("every start after a kill finds the old set or the new set, and nothing of the owner's is gone", async () => {
+		const all = await pointsOfASecondDeploy();
+		expect(all).toContain("wrote:frozenNext");
+		expect(all).toContain("wrote:deployedNext");
+		expect(all).toContain("marker");
+		expect(all).toContain("renamed:frozen");
+		expect(all.at(-1)).toBe("marker-removed");
+		// the sets to compare with
+		rmSync(base, { recursive: true, force: true });
+		mkdirSync(base);
+		for (const point of all) {
+			for (const mode of [{ deploy: true }, { deploy: false }]) {
+				rmSync(layout.neoDir, { recursive: true, force: true });
+				rmSync(layout.projectDir, { recursive: true, force: true });
+				mkdirSync(join(layout.projectDir, "data"), { recursive: true });
+				writeFileSync(layout.composeFile, COMPOSE);
+				writeFileSync(join(layout.projectDir, "data", "keep.txt"), "mine\n");
+				await applyStack(inputOf(), envOf());
+				const old = set();
+				await expect(
+					applyStack(
+						inputOf({ jobId: "job-2", revision: 2 }, "sleep 7200"),
+						envOf({
+							kill: (p) => {
+								if (p === point) throw new Killed(point);
+							},
+						}),
+					),
+				).rejects.toBeInstanceOf(Killed);
+				recoverApplyState(layout, mode);
+				const got = set();
+				const label = `${point} / ${mode.deploy ? "deploy" : "action"}`;
+				const isOld = JSON.stringify(got) === JSON.stringify(old);
+				const isNew =
+					got[0] === JSON.stringify(inputOf({}, "sleep 7200").frozen) &&
+					got[2] === inputOf({}, "sleep 7200").override;
+				// never a mix: all five files are the old ones, or all are the new ones
+				expect(isOld || isNew, label).toBe(true);
+				if (isNew) {
+					expect(got[4], label).toBe(inputOf({}, "sleep 7200").override);
+					expect(got[3], label).not.toBeNull();
+				}
+				// before the marker the old set stays, from the marker on the new one is finished
+				const beforeMarker = !all.slice(all.indexOf("marker")).includes(point);
+				expect(isOld, label).toBe(beforeMarker);
+				expect(existsSync(join(layout.neoDir, "apply.commit")), label).toBe(
+					false,
+				);
+				// what is the owner's
+				expect(readFileSync(layout.composeFile, "utf8"), label).toBe(COMPOSE);
+				expect(
+					readFileSync(join(layout.projectDir, "data", "keep.txt"), "utf8"),
+					label,
+				).toBe("mine\n");
+			}
+		}
+	});
+
+	test("a removal that is cut off after the containers went leaves the folder, and a second removal finishes it", async () => {
+		await applyStack(inputOf(), envOf());
+		const remove = inputOf({
+			action: "remove",
+			remove: {
+				composeDir: layout.composeDir,
+				composeFile: layout.composeFile,
+				projectDir: layout.projectDir,
+				neoDir: layout.neoDir,
+				projectsRoot: join(base, "projects"),
+				removeVolumes: false,
+				removeProjectDir: true,
+			},
+		});
+		await expect(
+			applyStack(
+				remove,
+				envOf({
+					layout: undefined,
+					kill: (p) => {
+						if (p === "removed:containers") throw new Killed(p);
+					},
+				}),
+			),
+		).rejects.toBeInstanceOf(Killed);
+		expect(existsSync(join(layout.projectDir, "data", "keep.txt"))).toBe(true);
+		await applyStack(remove, envOf({ layout: undefined }));
+		expect(existsSync(layout.projectDir)).toBe(false);
+	});
+});
