@@ -3,6 +3,8 @@ import { cpus } from "node:os";
 import { join } from "node:path";
 import {
 	NeoError,
+	PROC_BRIEF_CHARS,
+	PROC_COMMAND_CHARS,
 	type ProcCounters,
 	type ProcDetails,
 	type ProcessRow,
@@ -17,7 +19,11 @@ import {
 import { HeldUpReads } from "./held-up.js";
 import { FIXED, LIMITS } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
-import { cleanText, redactCommandLine } from "./proc-redact.js";
+import {
+	briefCommandLine,
+	cleanText,
+	redactCommandLine,
+} from "./proc-redact.js";
 
 /**
  * `proc.top`: the busiest processes of the host, for the Processes tab of the Activity app. `proc.sample`: the counters of
@@ -199,16 +205,27 @@ export function parseIo(text: string): ProcIo | null {
 		: null;
 }
 
-/** The command line of the answer from the bytes of `cmdline`: redacted, or the kernel's name in brackets. */
-function commandOf(cmdline: Buffer | null, comm: string): string {
+/** The arguments of the bytes of `cmdline`; empty for a kernel thread (or a zombie) and what could not be read. */
+function argumentsOf(cmdline: Buffer | null): string[] {
 	const words = cmdline === null ? [] : cmdline.toString("utf8").split("\0");
 	// A program that rewrote its title pads it with NULs: every trailing empty string goes, so a one-word title
 	// is still one word. An empty argument in the middle is real and stays.
 	while (words.at(-1) === "") words.pop();
-	// An empty command line is a kernel thread (or a zombie): the kernel's name in brackets, like `ps`.
-	return words.length === 0 || words.every((w) => w === "")
-		? cleanText(`[${comm}]`, 200)
+	return words.every((w) => w === "") ? [] : words;
+}
+
+/** The command line of the answer: redacted, or the kernel's name in brackets, like `ps`. */
+function commandOf(words: string[], comm: string): string {
+	return words.length === 0
+		? cleanText(`[${comm}]`, PROC_COMMAND_CHARS)
 		: redactCommandLine(words);
+}
+
+/** What the history keeps of it: see `briefCommandLine`. */
+function briefOf(words: string[], comm: string): string {
+	return words.length === 0
+		? cleanText(`[${comm}]`, PROC_BRIEF_CHARS)
+		: briefCommandLine(words);
 }
 
 /**
@@ -515,11 +532,13 @@ export function createProcModule(
 				const raw = await readBounded(join(dir, "stat"), limits.procStatBytes);
 				const stat = raw && parseStat(raw.toString("utf8"), p.pid);
 				if (stat?.startTime !== p.startTime) return null;
+				const words = argumentsOf(line.value);
 				return {
 					pid: p.pid,
 					startTime: p.startTime,
 					user: cleanText(users.get(uid) ?? String(uid), 32),
-					command: commandOf(line.value, stat.comm),
+					command: commandOf(words, stat.comm),
+					brief: briefOf(words, stat.comm),
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),
 				};
 			},
@@ -609,7 +628,7 @@ export function createProcModule(
 					user: cleanText(users.get(uid) ?? String(uid), 32),
 					name: name === "" ? "?" : name,
 					// a command line that did not come back: the name in brackets, as for one that cannot be read
-					command: commandOf(line?.value ?? null, c.stat.comm),
+					command: commandOf(argumentsOf(line?.value ?? null), c.stat.comm),
 					cpuPct: c.cpuPct,
 					rssBytes: c.rssBytes,
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),

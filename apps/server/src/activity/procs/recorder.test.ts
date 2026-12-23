@@ -21,6 +21,8 @@ interface Proc {
 	scope?: ProcessScope;
 	kernel?: boolean;
 	command?: string;
+	/** What the helper gives the history of the command; the command itself when not told apart. */
+	brief?: string;
 	/** Not described yet: its app is not known. */
 	undescribed?: boolean;
 }
@@ -98,6 +100,7 @@ function harness(
 			startTime: 1,
 			user: "user",
 			command: p.command ?? `${p.name} --serve`,
+			brief: p.brief ?? p.command ?? `${p.name} --serve`,
 			scope: p.scope ?? { kind: "host", name: "host" },
 		};
 	};
@@ -860,14 +863,27 @@ describe("what a row may take", () => {
 		expect(nas.map((s) => s.share)).toEqual(["photos"]);
 	});
 
-	it("cuts a command at 200 characters", () => {
+	it("keeps the program and its first argument, never the command line", () => {
+		const h = harness();
+		h.add({
+			pid: 100,
+			name: "rsync",
+			command: "rsync -a --exclude private /home/user /mnt/neo/backups",
+			brief: "rsync /home/user",
+		});
+		h.minute({ bytes: { 100: { read: MIB } } });
+		expect(h.users()).toMatchObject([{ command: "rsync /home/user" }]);
+		expect(JSON.stringify(h.users())).not.toContain("private");
+	});
+
+	it("cuts a command at 80 characters", () => {
 		const h = harness();
 		reading(
 			h,
 			[{ share: "photos", paths: ["/a"] }],
 			`rsync ${"é".repeat(500)}`,
 		);
-		expect([...stored(h).command]).toHaveLength(200);
+		expect([...stored(h).command]).toHaveLength(80);
 	});
 
 	it("cuts a command between characters, also where one takes two code units", () => {

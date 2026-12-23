@@ -717,9 +717,14 @@ describe("proc.sample details", () => {
 				startTime: 55,
 				user: "neo",
 				command: "app --password=[redacted]",
+				brief: "app",
 				scope: { kind: "unit", name: "neo.service" },
 			},
-			expect.objectContaining({ pid: 3, command: "[kworker/0:1]" }),
+			expect.objectContaining({
+				pid: 3,
+				command: "[kworker/0:1]",
+				brief: "[kworker/0:1]",
+			}),
 		]);
 	});
 

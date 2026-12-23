@@ -2,6 +2,7 @@ import {
 	type HistoryFile,
 	type HistoryNas,
 	type HolderCertainty,
+	PROC_BRIEF_CHARS,
 	PROC_USE_FILES_MAX,
 	PROCESS_HISTORY_BIGGEST,
 	PROCESS_HISTORY_HOLDERS,
@@ -42,8 +43,8 @@ const MAX_LOOK_MS = 25_000;
 const REMEMBER_MS = 120_000;
 /** A minute of which less was seen says too little: it is not written. */
 const MIN_SECONDS = 10;
-/** What a row keeps at most: characters of its command and of one path, bytes of its `nas` as stored. */
-const COMMAND_MAX = 200;
+/** What a row keeps at most: characters of one path, bytes of its `nas` as stored. Its command is the helper's `brief`. */
+const COMMAND_MAX = PROC_BRIEF_CHARS;
 const PATH_MAX = 300;
 const NAS_JSON_MAX = 1024;
 /** The kernel's connection to the NAS gets a row from this many bytes in a minute: less is neod's check and the like. */
@@ -227,7 +228,7 @@ export class ProcessRecorder {
 		}
 		this.#seen.set(id, {
 			who,
-			command: tick.details(pid, startTime)?.command ?? last?.command ?? null,
+			command: tick.details(pid, startTime)?.brief ?? last?.command ?? null,
 			at: tick.entry.at,
 		});
 	}

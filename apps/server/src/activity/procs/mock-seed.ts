@@ -68,7 +68,7 @@ const WEB01: Program = {
 	app: "web-01",
 	service: null,
 	program: "qemu-system-x86",
-	command: "qemu-system-x86_64 -name guest=web-01",
+	command: "qemu-system-x86_64",
 };
 const NEOD: Program = {
 	appKind: "service",
@@ -82,7 +82,7 @@ const RESTIC: Program = {
 	app: "Host",
 	service: null,
 	program: "restic",
-	command: "restic backup /srv/stacks --repo /mnt/neo/backups/neo-host",
+	command: "restic backup",
 };
 const IMMICH = stack("immich", "immich-server", "immich-server");
 const LEARNING = stack("immich", "machine-learning", "python3");

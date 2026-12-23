@@ -111,6 +111,11 @@ export const ProcDetails = z.object({
 	user: z.string().max(32),
 	/** Redacted, like the command of `proc.top`. */
 	command: z.string().max(PROC_COMMAND_CHARS),
+	/**
+	 * What the history keeps instead of the command line: the program and its first argument that is not an option or an
+	 * option's value, after the same redaction; the program alone when that argument could be a secret.
+	 */
+	brief: z.string().max(PROC_BRIEF_CHARS),
 	scope: ProcessScope,
 });
 export type ProcDetails = z.infer<typeof ProcDetails>;

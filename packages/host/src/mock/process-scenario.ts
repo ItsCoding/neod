@@ -46,6 +46,13 @@ interface Person {
 	write?: Rate;
 }
 
+/** What the history keeps of a command line: the program and its first argument, when that is no option. */
+function briefOf(command: string): string {
+	const [program = "", first] = command.split(" ");
+	const name = program.slice(program.lastIndexOf("/") + 1);
+	return first && !/^-|=/.test(first) ? `${name} ${first}` : name;
+}
+
 const container = (name: string): ProcessScope => ({
 	kind: "container",
 	name: fakeId(`container:${name}`).slice(0, 12),
@@ -511,6 +518,7 @@ export function createProcessScenario(now: () => number): ProcessScenario {
 					startTime: startTimeOf(p.pid),
 					user: p.user ?? "root",
 					command: p.command,
+					brief: briefOf(p.command),
 					scope: p.scope,
 				})),
 			};

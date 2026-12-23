@@ -153,6 +153,7 @@ function world(options: { maxRemembered?: number } = {}) {
 						startTime: p.start ?? 1,
 						user: "user",
 						command: `${p.name} --serve`,
+						brief: p.name,
 						scope: p.scope ?? { kind: "host" as const, name: "host" },
 					}));
 		if (state.frozen && lastSample) return { ...lastSample, details };
