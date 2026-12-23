@@ -278,6 +278,26 @@ describe("the biggest users of a span", () => {
 		expect((await h.top(T, T + 5 * MINUTE)).users[0]?.readBytes).toBe(10);
 	});
 
+	it("names a file seen often before one seen once, when both stood first in a minute", async () => {
+		const h = history();
+		["a", "b", "c", "d", "e", "f", "f"].forEach((name, at) => {
+			h.add(
+				at,
+				[],
+				[user("rsync", { nas: holding("photos", "likely", [`/${name}`]) })],
+			);
+		});
+		const [nas] = (await h.top()).users[0]?.nas ?? [];
+		expect(nas?.files.map((f) => f.path)).toEqual([
+			"/f",
+			"/a",
+			"/b",
+			"/c",
+			"/d",
+		]);
+		expect(nas?.more).toBe(1);
+	});
+
 	it("counts at most 500 files of a program on a share, so a week of new names does not fill the memory", async () => {
 		const h = history();
 		for (let i = 0; i < 110; i += 1)
@@ -636,9 +656,13 @@ describe("one request of a session at a time", () => {
 		await later();
 		const c = runs.run("s1", undefined, second.run);
 		await expect(a).rejects.toThrow("ended");
+		// the one that ended took nothing of the newer one with it: a third one ends that too
+		const third = work();
+		const d = runs.run("s1", undefined, third.run);
+		await expect(c).rejects.toThrow("ended");
 		other.finish();
-		second.finish();
-		await expect(Promise.all([b, c])).resolves.toEqual(["done", "done"]);
+		third.finish();
+		await expect(Promise.all([b, d])).resolves.toEqual(["done", "done"]);
 	});
 
 	it("ends when the caller goes away, and keeps nothing of what has ended", async () => {
