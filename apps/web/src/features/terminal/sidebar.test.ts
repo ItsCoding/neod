@@ -176,10 +176,13 @@ describe("saved servers in the sidebar", () => {
 		expect(last?.title).toBe("Servers");
 		expect(last?.items.map((i) => [i.label, i.dot, i.href])).toEqual([
 			["web-02", "running", "/terminal/servers?server=srv-00000001"],
-			["web", expect.anything(), "/terminal/bbbbbbbbbb"],
 			["db-01", "neutral", "/terminal/servers?server=srv-00000002"],
 			["Add a server…", undefined, "/terminal/servers?add=true"],
 		]);
+		// indented under their server: a session named after it would else read as the server twice
+		expect(
+			last?.items.map((i) => i.children?.map((c) => [c.label, c.href])),
+		).toEqual([[["web", "/terminal/bbbbbbbbbb"]], undefined, undefined]);
 		// the server's sessions are not listed a second time as a group of their own
 		expect(all.map((s) => s.id)).toEqual(["head", "target:host", "servers"]);
 	});

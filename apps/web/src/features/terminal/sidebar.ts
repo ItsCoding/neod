@@ -130,16 +130,17 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 		id: "servers",
 		title: "Servers",
 		items: [
-			...servers.flatMap((server) => [
-				{
+			...servers.map((server): SidebarItem => {
+				const own = grouped.find((g) => g.id === server.id)?.sessions;
+				return {
 					id: `server:${server.id}`,
 					label: server.name,
 					href: href(`/terminal/servers?server=${server.id}`),
 					icon: "server" as const,
 					dot: serverState(server, servers, input.now ?? Date.now()).dot,
-				},
-				...(grouped.find((g) => g.id === server.id)?.sessions.map(item) ?? []),
-			]),
+					...(own ? { children: own.map(item) } : {}),
+				};
+			}),
 			{
 				id: "add-server",
 				label: "Add a server…",
