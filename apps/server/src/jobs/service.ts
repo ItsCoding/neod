@@ -197,7 +197,8 @@ export class JobService {
 				try {
 					return this.otherBoxes(row.kind as JobKind, row.params).includes(box);
 				} catch {
-					return false;
+					// a kind that cannot say which boxes it works on may be on this one: fail closed, so a check or heavy work waits
+					return true;
 				}
 			})
 			.map(toView);
@@ -209,7 +210,15 @@ export class JobService {
 		const parsed = impl.params.safeParse(params);
 		// the guards see the boxes the job works on, so a check on box 2 keeps heavy work for box 2 back as well
 		if (parsed.success) {
-			const boxes = this.otherBoxes(kind, parsed.data);
+			let boxes: BoxId[];
+			try {
+				boxes = this.otherBoxes(kind, parsed.data);
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					"Cannot tell which computers this job works on, so it is not started",
+				);
+			}
 			for (const guard of this.startGuards) {
 				const reason = guard(kind, boxes);
 				if (reason) throw new NeoError("CONFLICT", reason);

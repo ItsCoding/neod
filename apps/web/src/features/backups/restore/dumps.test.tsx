@@ -52,6 +52,7 @@ const ctxOf = (over: Partial<RestoreContext> = {}): RestoreContext => ({
 	blocker: null,
 	overBlock: null,
 	pools: ["tank"],
+	boxes: [],
 	zone: "UTC",
 	paths: [],
 	...over,

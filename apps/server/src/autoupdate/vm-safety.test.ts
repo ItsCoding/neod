@@ -382,6 +382,8 @@ describe("take and revert (snapshot)", () => {
 		await expect(r.safety.revert(machine(), ref, signal)).rejects.toThrow(
 			"disk full",
 		);
+		// the helper does not undo a commit that failed half way itself: the files it moved are put back (fix round 4)
+		expect(r.log.at(-1)).toBe("helper vm.firmware.write revert stopped");
 		r.log.length = 0;
 		await r.safety.revert(machine({ state: "stopped" }), ref, signal);
 		expect(r.log).toEqual([

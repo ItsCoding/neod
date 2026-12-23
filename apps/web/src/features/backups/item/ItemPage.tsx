@@ -42,6 +42,7 @@ import {
 	canBrowse,
 } from "./BrowseTab";
 import { IncludedTab } from "./IncludedTab";
+import { OldDisks } from "./OldDisks";
 import { ScheduleTab } from "./ScheduleTab";
 import { useVerify } from "./useVerify";
 
@@ -347,6 +348,7 @@ export function ItemPage({
 					<ICloudRunPanel />
 				</>
 			) : null}
+			{it.kind === "machine" ? <OldDisks item={it} /> : null}
 			<Tabs
 				label="Item sections"
 				className="tabs-flush"

@@ -698,6 +698,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						? { stateLocked: () => true }
 						: {}),
 					...(deps.backupFreeBytes ? { freeBytes: deps.backupFreeBytes } : {}),
+					// the box store is made further down: asked when a backup of a machine on another box has to name its box
+					boxName: (id) => boxStore.get(id)?.name,
+					helper: deps.host.helper,
 					onError: (what, error) => failed(what)(error),
 					onInfo: (message, detail) => app.log.info(detail, message),
 					audit: (entry) =>

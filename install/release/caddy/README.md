@@ -22,5 +22,9 @@ leaves the review to you: read the diff, rebuild the release, and run `tests/int
 and `release.test.ts`. A new Go version needs its two tarball hashes in `../go-checksums.txt` (from
 <https://go.dev/dl/?mode=json>) and `ARG GO_VERSION` changed together.
 
+Some modules are pinned higher than the Caddy release asks for, because of known vulnerabilities; the list is the
+`go mod edit -require` call in `regenerate.sh`, so regenerating does not lose them. Drop a line there once the Caddy
+release asks for that version itself.
+
 `-mod=readonly` makes the build fail when `go.mod` and `go.sum` disagree with `main.go`, and `-trimpath`,
 `-buildvcs=false` and `-ldflags '-s -w'` keep the binary independent of the build machine.

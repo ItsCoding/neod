@@ -367,11 +367,23 @@ export function createVmSafety(d: VmSafetyDeps): VmSafety {
 							.catch(() => undefined);
 						throw error;
 					}
-					await d.helper.call("vm.firmware.write", {
-						name: machine.name,
-						uuid: machine.id,
-						step: "commit",
-					});
+					// a commit that fails half way leaves its files for a revert (the helper no longer undoes it itself): put back
+					await d.helper
+						.call("vm.firmware.write", {
+							name: machine.name,
+							uuid: machine.id,
+							step: "commit",
+						})
+						.catch(async (error: unknown) => {
+							await d.helper
+								.call("vm.firmware.write", {
+									name: machine.name,
+									uuid: machine.id,
+									step: "revert",
+								})
+								.catch(() => undefined);
+							throw error;
+						});
 				}
 				await put(join(dir, REVERTED), "1");
 			}

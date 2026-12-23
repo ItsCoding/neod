@@ -189,6 +189,43 @@ describe("JobService start guards", () => {
 	});
 });
 
+describe("JobService: a kind whose boxes() fails", () => {
+	test("is counted as on every box by activeOn, and is not started", async () => {
+		const { service } = makeService();
+		const release = gate();
+		let broken = false;
+		service.register(
+			defineJob<{ name: string }>({
+				kind: "machine.create",
+				params: Params,
+				steps: () => ["Make"],
+				target: (p) => p.name,
+				boxes: () => {
+					if (broken) throw new Error("cannot tell");
+					return [];
+				},
+				run: async () => {
+					await release.promise;
+					return {};
+				},
+			}) as JobImpl<unknown>,
+		);
+		const view = await service.start("machine.create", { name: "vm" });
+		broken = true;
+		// the running job cannot say where it works: it counts for any box (a check on box 2 waits for it)
+		expect(service.activeOn("box-0a1b2c3d" as BoxId).map((j) => j.id)).toEqual([
+			view.id,
+		]);
+		// and a new one is refused, with the guards unable to see where it would work
+		await expect(
+			service.start("machine.create", { name: "other" }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		release.open();
+		await ticks();
+		await ticks();
+	});
+});
+
 describe("JobService in-process", () => {
 	test("progress events arrive in order and end succeeded with the result", async () => {
 		const { service } = makeService();
