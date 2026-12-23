@@ -46,7 +46,7 @@ const change = (pid: number, readBytes: number): ProcessChange => ({
 });
 
 /** One open file on the share `photos`, and how far it moved. */
-const held = (pid: number, moved: number): FilesLook => {
+const held = (pid: number, moved: number, jumped = 0): FilesLook => {
 	const file: HeldFile & { device: string } = {
 		fd: 3,
 		mountPoint: "/mnt/neo/photos",
@@ -59,6 +59,9 @@ const held = (pid: number, moved: number): FilesLook => {
 		source: "192.168.1.10:/volume1/photos",
 		device: "0:41",
 	};
+	// a second file, where the position jumped far
+	const other = { ...file, fd: 4, below: "/b.db", pos: jumped };
+	const second = jumped > 0 ? [other] : [];
 	return {
 		at: 3000,
 		holders: [
@@ -66,8 +69,11 @@ const held = (pid: number, moved: number): FilesLook => {
 				pid,
 				startTime: 1,
 				share: "photos",
-				held: [file],
-				moved: [{ ...file, movedBytes: moved }],
+				held: [file, ...second],
+				moved: [
+					{ ...file, movedBytes: moved },
+					...second.map((f) => ({ ...f, movedBytes: jumped })),
+				],
 				seen: new Set(),
 				more: 0,
 			},
@@ -166,8 +172,8 @@ describe("assemble", () => {
 });
 
 describe("the file the answer names", () => {
-	const answered = (moved: number) => {
-		const files = held(10, moved);
+	const answered = (moved: number, jumped = 0) => {
+		const files = held(10, moved, jumped);
 		return assemble(
 			input([10], [entry(3000, [change(10, 30 * MIB)], files)], files),
 		).answer;
@@ -181,9 +187,10 @@ describe("the file the answer names", () => {
 	});
 
 	it("is not one that jumped further than that: it was sought, not read", () => {
-		expect(answered(900 * MIB)).toMatchObject({
+		// named for the file it read; the one it sought in moved further and is not the answer's
+		expect(answered(30 * MIB, 900 * MIB)).toMatchObject({
 			who: { names: ["p10"] },
-			file: null,
+			file: "/a.jpg",
 		});
 	});
 });
