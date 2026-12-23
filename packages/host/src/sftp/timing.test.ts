@@ -442,7 +442,7 @@ describe("a cancel while the server is busy with another file", () => {
 		},
 	);
 
-	test("an aborted listing ends at once while its names are still to come", async () => {
+	test("an aborted listing does not wait for its names, and for its close no longer than 30 s", async () => {
 		const s = await scripted();
 		const stop = new AbortController();
 		const listing = watch(
@@ -460,7 +460,9 @@ describe("a cancel while the server is busy with another file", () => {
 		stop.abort();
 		await settle();
 		only(s, FXP.CLOSE);
-		await tick(30_000);
+		await tick(29_999);
+		expect(listing.done).toBe(false);
+		await tick(1);
 		expect(listing.error).toMatchObject({ name: "AbortError" });
 		expect(s.client.alive).toBe(true);
 		s.client.close();

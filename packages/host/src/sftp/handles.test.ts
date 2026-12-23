@@ -5,7 +5,7 @@
  * for that handle after it.
  */
 import { once } from "node:events";
-import type { Readable, Writable } from "node:stream";
+import { addAbortSignal, type Readable, type Writable } from "node:stream";
 import { describe, expect, test } from "vitest";
 import { FX, FXP, type SftpRequest } from "./packets.js";
 import { ANY, pattern, scripted, settle } from "./test-support.js";
@@ -295,6 +295,36 @@ describe("an upload that is given up", () => {
 		expect(t.wire).toEqual(["OPEN /a", ...writes("h0", 16)]);
 		expect(seen.finish).toBe(0);
 		expect(seen.close).toBe(1);
+	});
+});
+
+describe("a transfer cancelled before it could open anything", () => {
+	const cancels: Array<[string, (stream: Readable | Writable) => void]> = [
+		["destroyed in the tick it was created", (stream) => stream.destroy()],
+		[
+			"given a signal that has aborted already",
+			(stream) => addAbortSignal(AbortSignal.abort(), stream),
+		],
+	];
+	// Without `exclusive` the OPEN truncates: sent for a cancelled upload, it would empty the target.
+	const transfers: Array<[string, (t: Server) => Readable | Writable]> = [
+		["upload", (t) => t.c.createWriteStream("/a", { exclusive: false })],
+		["download", (t) => t.c.createReadStream("/a", ANY)],
+	];
+
+	describe.each(transfers)("%s", (_kind, create) => {
+		test.each(cancels)("%s: nothing is sent", async (_how, cancel) => {
+			const t = await openssh();
+			const stream = create(t);
+			const seen = events(stream);
+			cancel(stream);
+			await t.serveAll();
+			expect(t.wire).toEqual([]);
+			expect(seen.close).toBe(1);
+			expect(seen.finish).toBe(0);
+			expect(t.c.alive).toBe(true);
+			t.c.close();
+		});
 	});
 });
 

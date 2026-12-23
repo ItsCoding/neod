@@ -1054,6 +1054,8 @@ export class SftpClient extends EventEmitter {
 	/**
 	 * A file to write. `exclusive` fails when the file exists ("exists" error); otherwise an existing file is truncated. Writes
 	 * are pipelined (up to 16); `fsync@openssh.com` is sent at the end when offered; the stream finishes when all is on disk.
+	 * Only `finish` means that the upload is complete. A write callback does not: the one of a chunk that was cut short by
+	 * `destroy()` reports no error.
 	 */
 	createWriteStream(
 		path: string,
@@ -1206,6 +1208,11 @@ class SftpReadStream extends Readable {
 	override _construct(cb: (err?: Error | null) => void): void {
 		if (this.#invalid) {
 			cb(this.#invalid);
+			return;
+		}
+		// Node calls this for a stream that was destroyed in the same tick too: nothing is opened then.
+		if (this.destroyed) {
+			cb();
 			return;
 		}
 		const opening = this.#link.openHandle((id) => ({
@@ -1395,6 +1402,12 @@ class SftpWriteStream extends Writable {
 	}
 
 	override _construct(cb: (err?: Error | null) => void): void {
+		// Node calls this for a stream that was destroyed in the same tick too. Nothing is sent then: the OPEN would truncate the
+		// target of an upload that was cancelled before it began.
+		if (this.destroyed) {
+			cb();
+			return;
+		}
 		const pflags =
 			FXF.WRITE | FXF.CREAT | (this.#exclusive ? FXF.EXCL : FXF.TRUNC);
 		const attrs = this.#mode === undefined ? {} : { permissions: this.#mode };
