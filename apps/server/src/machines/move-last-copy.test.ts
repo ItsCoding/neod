@@ -1,3 +1,4 @@
+import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import {
@@ -153,6 +154,22 @@ describe("taking a move back", () => {
 		await undone();
 	});
 
+	test("a move that fails before anything was staged is taken back although the target holds files of an earlier machine", async () => {
+		m = await moveRig({ noFirmware: true });
+		m.dstHelper.state.set(m.uuid, FRESH, MV);
+		m.dst.createVolume = async () => {
+			throw new NeoError("CONFLICT", "box 2 is full");
+		};
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		const view = m.rig.jobs.get(jobId);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toBe("box 2 is full");
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(FRESH);
+	});
+
 	test("a machine moved before its first boot whose copy was started from outside is taken back too: the original never had files", async () => {
 		await cutBeforeCommit({ noFirmware: true });
 		undoing();
@@ -287,7 +304,7 @@ describe("a move that is closed because the copy ran", () => {
 		expect(rowOf().state).toBe("kept");
 		await recovery.sweep();
 		const told = () =>
-			recovery.attention().find((a) => a.id === "machine-move-ran:" + m.uuid);
+			recovery.attention().find((a) => a.id === `machine-move-ran:${m.uuid}`);
 		expect(told()?.detail).toMatch(/only then delete the original on/);
 		// the original is deleted (or gone back to): nothing is left to say
 		m.rig.machines.originals.remove(m.uuid);

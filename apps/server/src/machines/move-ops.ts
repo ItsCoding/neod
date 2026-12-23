@@ -415,6 +415,9 @@ function firstBoxHas(
 /**
  * The kinds of state that only the target has: there (staged, or in place and not what was there before the move) and not on the first
  * box. `stagedOnly` for a step that deletes nothing but staged files. A box that cannot be asked is thrown.
+ *
+ * Files in place count only once the row holds the definition: before the retire there is no copy and no commit, so what is there is
+ * from before the move (and what the target held then is not written down yet).
  */
 export async function onlyOnTarget(
 	env: MoveEnv,
@@ -428,6 +431,7 @@ export async function onlyOnTarget(
 		(kind) =>
 			staged[kind] ||
 			(!opts.stagedOnly &&
+				row.xml !== "" &&
 				keysOf(live, kind).some(
 					(key) => live[key] !== row.firmwareBefore[key],
 				)),
