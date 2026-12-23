@@ -2681,6 +2681,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						version: config.version,
 						lan,
 						log: app.log,
+						movesOn: machines
+							? (id) =>
+									machines.originals
+										.list()
+										.filter((r) => r.fromBox === id || r.toBox === id)
+										.map((r) => r.name)
+							: undefined,
 					},
 					deps.boxes,
 				)

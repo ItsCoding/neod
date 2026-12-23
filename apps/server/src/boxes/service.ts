@@ -66,6 +66,11 @@ export interface BoxServiceDeps {
 	admitTimeoutMs?: number;
 	/** How many machines (and, later, stacks) neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
+	/**
+	 * The machines whose move names this box: an original that a move kept, or a move that is not finished. A box that is named by one
+	 * is not removed (its disks and its name are still held for the machine); `forget` does not change that.
+	 */
+	movesOn?(id: string): string[];
 	/** Called when a box is connected (at start or when it was added); the function it returns is called when the connection ends. */
 	/** Called when a box is removed (its connection is gone already): what neo kept about it goes. */
 	onRemoved?(id: string): void;
@@ -536,6 +541,12 @@ export class BoxService {
 		o: { forget: boolean },
 	): Promise<{ released: boolean }> {
 		const box = this.box(id);
+		const moves = this.d.movesOn?.(id) ?? [];
+		if (moves.length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first. If ${box.name} is gone for good, use "Settle this move" on Home`,
+			);
 		const machines = this.d.machinesOn?.(id) ?? 0;
 		if (machines > 0 && !o.forget)
 			throw new NeoError(

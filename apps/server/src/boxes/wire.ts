@@ -84,6 +84,8 @@ export function createBoxes(
 		port: number;
 		version: string;
 		lan?: Pick<LanParts, "service">;
+		/** The machines whose move names a box: such a box is not removed (see `BoxServiceDeps.movesOn`). */
+		movesOn?: (id: string) => string[];
 		log: { warn(o: object, msg: string): void };
 	},
 	o: BoxesOptions = {},
@@ -125,6 +127,7 @@ export function createBoxes(
 				? mockTransportFor({ entry: o.mock.entry, release, vm: mockBoxVm })
 				: undefined),
 		machinesOn: vm ? (id) => vm.known(id as BoxId).length : undefined,
+		movesOn: d.movesOn,
 		onRemoved: vm ? (id) => vm.detach(id as BoxId) : undefined,
 		onConnection: vm
 			? (box, connection) => {
