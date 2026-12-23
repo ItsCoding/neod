@@ -68,8 +68,17 @@ export interface BoxServiceDeps {
 	admitTimeoutMs?: number;
 	/** Default `DOCKER_POLL_MS` (tests). */
 	dockerPollMs?: number;
-	/** How many machines (and, later, stacks) neo lists on a box; remove refuses while it is more than none. */
+	/** How many machines neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
+	/** The apps neod keeps on a box. */
+	apps?: {
+		/** How many run there; remove refuses while it is more than none. */
+		on(id: string): number;
+		/** A job of one of them works there now: its release is not switched, and the box is not removed. */
+		busy(id: string): boolean;
+		/** The box is removed with "forget": their rows, revisions and secrets on this server go. */
+		forget(id: string): Promise<void>;
+	};
 	/**
 	 * The machines whose move names this box: an original that a move kept, or a move that is not finished. A box that is named by one
 	 * is not removed (its disks and its name are still held for the machine); `forget` does not change that.
@@ -147,6 +156,7 @@ export class BoxService {
 					name: (id) => this.d.store.get(id)?.name ?? "The box",
 					source: update.source,
 					ownUpdateRunning: update.ownUpdateRunning,
+					appsBusy: (id) => this.d.apps?.busy(id) ?? false,
 					sourceWaitMs: update.sourceWaitMs,
 					onChange: () => this.emit(),
 					expectOffline: (id, ms) => this.expectOffline(id, ms),
@@ -570,11 +580,24 @@ export class BoxService {
 				"CONFLICT",
 				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first. If ${box.name} is gone for good, use "Settle this move" on Home`,
 			);
-		const machines = this.d.machinesOn?.(id) ?? 0;
-		if (machines > 0 && !o.forget)
+		// with "forget" too: a job that works there would lose the rows it settles into
+		if (this.d.apps?.busy(id))
 			throw new NeoError(
 				"CONFLICT",
-				`neod still lists ${machines} ${machines === 1 ? "machine" : "machines"} on ${box.name}. Remove them first, or choose to forget them`,
+				`An app on ${box.name} is being deployed or changed. Wait for it to finish, then remove ${box.name}`,
+			);
+		const listed = [
+			["machine", this.d.machinesOn?.(id) ?? 0],
+			["app", this.d.apps?.on(id) ?? 0],
+		] as const;
+		const there = listed
+			.filter(([, n]) => n > 0)
+			.map(([what, n]) => `${n} ${what}${n === 1 ? "" : "s"}`)
+			.join(" and ");
+		if (there && !o.forget)
+			throw new NeoError(
+				"CONFLICT",
+				`neod still lists ${there} on ${box.name}. Remove them first, or choose to forget them`,
 			);
 		const live = this.live.get(id);
 		let released = false;
@@ -591,6 +614,8 @@ export class BoxService {
 		}
 		this.updater?.forget(id);
 		await this.detach(id);
+		// before the box's row goes: cut off here, the box is still listed and can be removed again
+		await this.d.apps?.forget(id);
 		this.d.store.delete(id);
 		deleteBoxKeys(this.d.secrets, id);
 		this.planned.delete(id);

@@ -460,6 +460,21 @@ describe("the delete of a stack of a box", () => {
 		expect(t.h.secrets.has(`stack/${id}/env/TOKEN`)).toBe(true);
 	});
 
+	test("a box removed with forget takes what this server keeps and nothing there", async () => {
+		await start();
+		id = row().id;
+		const box = row().box as string;
+		expect(t.h.service.countOn(box)).toBe(1);
+		expect(t.h.service.countOn("local")).toBe(0);
+		await t.h.service.forgetBox("local");
+		expect(found()).not.toBeNull();
+		await t.h.service.forgetBox(box);
+		expect(found()).toBeNull();
+		expect(t.h.secrets.has(`stack/${id}/env/TOKEN`)).toBe(false);
+		expect(await states()).toEqual(["running"]);
+		expect(existsSync(projectDir())).toBe(true);
+	});
+
 	test("of a stack that was never deployed forgets it here and touches nothing there", async () => {
 		t = await boxHarness();
 		await t.h.service.create(boxInput("web"));

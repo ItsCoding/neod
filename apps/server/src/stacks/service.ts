@@ -1789,6 +1789,17 @@ export class StackService {
 		});
 	}
 
+	/** How many apps neod keeps that run on `box`. */
+	countOn(box: string): number {
+		return this.store.list().filter((row) => boxOf(row) === box).length;
+	}
+
+	/** The box is removed with "forget": what this server keeps of its apps goes. Nothing on the box is touched. */
+	async forgetBox(box: string): Promise<void> {
+		for (const row of this.store.list())
+			if (boxOf(row) === box) await this.finalizeDelete(row.name);
+	}
+
 	/** Removes the rows of a stack whose delete job succeeded; the hooks release what other services hold for it. */
 	async finalizeDelete(name: string): Promise<void> {
 		const row = this.store.byName(name);
