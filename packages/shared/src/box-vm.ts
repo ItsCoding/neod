@@ -245,7 +245,11 @@ const Xml = z
  * agent only sends it once exactly the announced number of bytes has come in; it never repeats anything the other side sent.
  */
 export const VmWriteDone = z.union([
-	z.strictObject({ done: z.literal(true) }),
+	z.strictObject({
+		done: z.literal(true),
+		/** Firmware state only: the folder of the older files the box set aside while it wrote (see `FirmwareWriteResult`). */
+		kept: z.string().max(200).optional(),
+	}),
 	z.strictObject({
 		failed: z.strictObject({
 			code: NeoErrorCode,
