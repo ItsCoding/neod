@@ -93,6 +93,19 @@ describe("inplace split: the request on the running system", () => {
 		).toEqual([]);
 	});
 
+	test("a long image listing is read to its end: the request stands", () => {
+		h = new InplaceHost();
+		h.put(`boot/initrd.img-${KERNEL}`, "image\n");
+		h.out(
+			"lsinitramfs",
+			h.path(`boot/initrd.img-${KERNEL}`),
+			`neo-preboot/inplace-boot.sh\n${"usr/lib/filler\n".repeat(100_000)}`,
+		);
+		const r = split();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.journal()).toMatchObject({ step: "split-requested" });
+	});
+
 	test("the phrase is the partition's PARTUUID start and ` shrink`: anything else changes nothing", () => {
 		h = new InplaceHost();
 		withImage();

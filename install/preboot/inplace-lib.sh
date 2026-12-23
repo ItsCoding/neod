@@ -147,7 +147,8 @@ ip_check() {
 
 	# 5. no swap partition (a swapfile is fine)
 	if [ -n "$IP_DISK" ]; then
-		if lsblk -nro FSTYPE "$IP_DISK" 2>/dev/null | grep -qx swap; then
+		# read in full, then searched (here and below): under pipefail `writer | grep -q` fails once grep has its match and the writer goes on
+		if grep -qx swap <<<"$(lsblk -nro FSTYPE "$IP_DISK" 2>/dev/null || true)"; then
 			ip_problem "$IP_DISK has a swap partition: it would hold memory in plaintext (use a swapfile)"
 		fi
 	fi
@@ -294,12 +295,13 @@ ip_sha256() {
 # update-initramfs for every kernel, and proof that the image GRUB boots carries the in-place script (a build that the hook refused keeps the old
 # image, which would reboot into a normal boot and leave the step waiting forever)
 ip_build_images() {
-	local v img
+	local v img list
 	update-initramfs -u -k all || return 1
 	v="$(default_kernel)"
 	img="$(p "/boot/initrd.img-$v")"
 	[ -f "$img" ] || return 1
-	lsinitramfs "$img" | grep -qx 'neo-preboot/inplace-boot.sh'
+	list="$(lsinitramfs "$img")" || return 1
+	grep -qx 'neo-preboot/inplace-boot.sh' <<<"$list"
 }
 
 # a request that could not be armed: the record goes, and the images are built without the step (nothing was changed on the disk)
@@ -504,10 +506,10 @@ no recovery key and no header backup. Your backups are the safety net: in-place 
 		conv_die "the initramfs images could not be built with the unlock program. The request is withdrawn; nothing on the disk was changed."
 	fi
 	# the image GRUB boots must carry the step and the unlock program, and every image must pass the allow-list
-	local v img
+	local v img list
 	v="$(default_kernel)"
 	img="$(p "/boot/initrd.img-$v")"
-	if ! { [ -f "$img" ] && lsinitramfs "$img" | grep -qx 'neo-preboot/inplace-boot.sh' && lsinitramfs "$img" | grep -qx 'neo-preboot/preboot/main.js'; } || ! cmd_check >/dev/null; then
+	if ! { [ -f "$img" ] && list="$(lsinitramfs "$img")" && grep -qx 'neo-preboot/inplace-boot.sh' <<<"$list" && grep -qx 'neo-preboot/preboot/main.js' <<<"$list"; } || ! cmd_check >/dev/null; then
 		ip_encrypt_withdraw
 		conv_die "the image of the kernel $v does not carry the unlock program or does not pass the check. The request is withdrawn; nothing on the disk was changed."
 	fi

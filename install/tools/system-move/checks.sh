@@ -100,8 +100,9 @@ chk_target_state() { # from to mode for
 		return 0
 		;;
 	esac
-	type="$(printf '%s\n' "$out" | awk -F= '$1 == "TYPE" { print $2; exit }')"
-	pttype="$(printf '%s\n' "$out" | awk -F= '$1 == "PTTYPE" { print $2; exit }')"
+	# no pipes into a reader that stops early (here and below): under pipefail that fails the writer, and "found" reads as "not found"
+	type="$(awk -F= '$1 == "TYPE" { print $2; exit }' <<<"$out")"
+	pttype="$(awk -F= '$1 == "PTTYPE" { print $2; exit }' <<<"$out")"
 	# a lsblk that fails does not say "no partitions" either
 	if ! out_ls="$(lsblk -nro NAME "$to" 2>/dev/null)"; then
 		chk_problem "lsblk could not list the partitions of $to: the move cannot tell whether it is empty, and prepare writes to it; nothing will be written until it works"
@@ -172,7 +173,7 @@ chk_uefi() {
 		chk_ok "this system booted from the entry Boot$cur on the ESP of the old disk"
 	fi
 	printf '%s\n' "$out" | grep -E '^Boot[0-9A-Fa-f]{4}' | while IFS= read -r line; do chk_note "boot entry: $line"; done
-	if printf '%s\n' "$out" | grep -q 'Windows Boot Manager'; then
+	if grep -q 'Windows Boot Manager' <<<"$out"; then
 		chk_note "the entry Windows Boot Manager is left alone"
 	fi
 }
@@ -309,7 +310,7 @@ chk_smart() { # from to self-test
 		if [ "$d" = "$1" ]; then label="old disk"; else label="new disk"; fi
 		conv_device_name_ok "$d" || continue
 		out="$(smartctl -H -A -j "$d" 2>/dev/null || true)"
-		if ! printf '%s' "$out" | grep -Eq '"passed"[[:space:]]*:[[:space:]]*true'; then
+		if ! grep -Eq '"passed"[[:space:]]*:[[:space:]]*true' <<<"$out"; then
 			chk_problem "smartctl does not report health PASSED for the $label $d"
 			continue
 		fi
@@ -320,8 +321,8 @@ chk_smart() { # from to self-test
 	if [ "${3:-0}" = 1 ]; then
 		chk_note "starting a short self-test of $2 (up to 5 minutes)"
 		smartctl -t short "$2" >/dev/null 2>&1 || chk_problem "the short self-test of $2 could not be started"
-		local waited=0 poll="${NEO_CONV_POLL_SECONDS:-10}"
-		while smartctl -c "$2" 2>/dev/null | grep -qi 'in progress'; do
+		local waited=0 poll="${NEO_CONV_POLL_SECONDS:-10}" said
+		while said="$(smartctl -c "$2" 2>/dev/null)" && grep -qi 'in progress' <<<"$said"; do
 			if [ "$waited" -ge 300 ]; then
 				chk_problem "the short self-test of $2 did not finish in 5 minutes"
 				break
@@ -329,7 +330,7 @@ chk_smart() { # from to self-test
 			sleep "$poll"
 			waited=$((waited + poll))
 		done
-		smartctl -H -j "$2" 2>/dev/null | grep -Eq '"passed"[[:space:]]*:[[:space:]]*true' || chk_problem "the new disk $2 does not pass its health check after the self-test"
+		{ said="$(smartctl -H -j "$2" 2>/dev/null)" && grep -Eq '"passed"[[:space:]]*:[[:space:]]*true' <<<"$said"; } || chk_problem "the new disk $2 does not pass its health check after the self-test"
 	fi
 }
 

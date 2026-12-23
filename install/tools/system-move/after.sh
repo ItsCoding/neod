@@ -89,11 +89,11 @@ move_not_running() { # running.env
 	IFS=,
 	for v in $vms; do
 		[ -n "$v" ] || continue
-		printf '%s\n' "$runv" | grep -qxF -- "$v" || missing="$missing${missing:+ }vm:$v"
+		grep -qxF -- "$v" <<<"$runv" || missing="$missing${missing:+ }vm:$v" # no pipe: pipefail and grep's early end
 	done
 	for p in $projects; do
 		[ -n "$p" ] || continue
-		printf '%s\n' "$runp" | grep -qxF -- "$p" || missing="$missing${missing:+ }stack:$p"
+		grep -qxF -- "$p" <<<"$runp" || missing="$missing${missing:+ }stack:$p"
 	done
 	IFS="$old_ifs"
 	printf '%s' "$missing"

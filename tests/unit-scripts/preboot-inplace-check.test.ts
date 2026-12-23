@@ -187,6 +187,16 @@ describe("inplace check", () => {
 			h.out("lsblk", `-nro FSTYPE ${DISK}`, "vfat\next4\nswap\n");
 			refuses(check(), "has a swap partition");
 		});
+		test("a swap partition early in a long list is still seen (pipefail)", () => {
+			h = new InplaceHost();
+			h.out(
+				"lsblk",
+				`-nro FSTYPE ${DISK}`,
+				`swap\n${"ext4\n".repeat(100_000)}`,
+			);
+			refuses(check(), "has a swap partition");
+		});
+
 		test("an active swap partition", () => {
 			h = new InplaceHost();
 			h.out(

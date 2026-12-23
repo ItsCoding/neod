@@ -940,6 +940,20 @@ describe("the kernel hook (runs after update-grub)", () => {
 
 // ---------------------------------------------------------------- refresh, status
 
+// under pipefail `printf ... | head -n 20` fails when there is much more to say: check then ended without writing check.json
+describe("check: an image that cannot be read says so at length", () => {
+	test("the result is written and names the problem", () => {
+		bootHost({ "6.12.1": "bin/sh\n" });
+		h.fx(
+			"lsinitramfs-noise",
+			"zstd: /*stdin*\\: Data corruption detected\n".repeat(20_000),
+		);
+		const r = h.run(["check"]);
+		expect(r.status).toBe(1);
+		expect(h.read("var/lib/neo-preboot/check.json")).toContain('"ok":false');
+	});
+});
+
 describe("refresh", () => {
 	const inputs = (x: Host) => {
 		x.put("etc/neo/preboot/authorized_keys", "keys\n", 0o600);

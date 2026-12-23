@@ -487,7 +487,7 @@ cmd_check() {
 		miss=""
 		if [ -n "$problems" ]; then
 			printf 'problem %s:\n%s\n' "$v" "$(printf '%s\n' "$problems" | sed 's/^/    /')"
-			miss="$(printf '%s\n' "$problems" | head -n 20 | while IFS= read -r l; do json_str "$l"; printf ','; done)"
+			miss="$(head -n 20 <<<"$problems" | while IFS= read -r l; do json_str "$l"; printf ','; done)"
 			miss="${miss%,}"
 		else
 			printf 'ok %s\n' "$v"

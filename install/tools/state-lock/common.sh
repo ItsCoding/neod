@@ -57,7 +57,11 @@ conv_die() {
 
 # The ext4 journal (review 14, I1): step 4 of convert.sh removes it for the scrub of the shrunk root (an old copy of a block can stay in a journal)
 # and puts it back; rollback.sh puts it back after a stop in between. The file system must not be mounted.
-conv_has_journal() { tune2fs -l "$1" 2>/dev/null | grep -q '^Filesystem features:.*has_journal'; }
+conv_has_journal() { # no pipe into grep -q: under pipefail its early end reads as "no journal"
+	local facts
+	facts="$(tune2fs -l "$1" 2>/dev/null)" || return 1
+	grep -q '^Filesystem features:.*has_journal' <<<"$facts"
+}
 conv_ensure_journal() { # device
 	conv_has_journal "$1" && return 0
 	tune2fs -O has_journal "$1" >/dev/null || return 1
@@ -881,7 +885,7 @@ conv_restart_services() {
 	running="$(conv_running_vms)"
 	for vm in ${CONV_STOPPED_VMS[@]+"${CONV_STOPPED_VMS[@]}"}; do
 		# a VM that never stopped (the one that ended the shutdown) is running: nothing to start
-		if printf '%s\n' "$running" | grep -qxF -- "$vm"; then
+		if grep -qxF -- "$vm" <<<"$running"; then
 			conv_warn "the VM $vm was still shutting down and is not started; if it has stopped by now, start it in neo (or: virsh start $vm)"
 			continue
 		fi

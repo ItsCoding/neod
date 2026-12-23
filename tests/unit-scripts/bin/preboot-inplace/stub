@@ -77,7 +77,8 @@ fi
 key="$(printf '%s' "$*" | LC_ALL=C tr -c 'A-Za-z0-9.=,-' '_' | cut -c1-160)"
 out="$S/fx/out/$name/$key"
 [ -f "$out" ] || out="$S/fx/out/$name/default"
-[ -f "$out" ] && cat "$out"
+# like the real program: one that is cut off by a reader that stopped early ends with that error
+if [ -f "$out" ]; then cat "$out" || exit $?; fi
 rc=0
 rcf="$S/fx/rc/$name/$key"
 [ -f "$rcf" ] || rcf="$S/fx/rc/$name/default"

@@ -119,7 +119,7 @@ rr_reencrypting() {
 rr_slot1_in_use() {
 	local dump
 	dump="$(rr_dump)" || conv_die "the volume could not be read."
-	printf '%s\n' "$dump" | grep -Eq '^[[:space:]]*1:[[:space:]]*luks2'
+	grep -Eq '^[[:space:]]*1:[[:space:]]*luks2' <<<"$dump" # no pipe: under pipefail grep's early end would read as "not in use"
 }
 
 # ---- the pass

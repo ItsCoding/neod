@@ -288,6 +288,19 @@ describe("inplace encrypt: the request on the running system", () => {
 		expect(h.callsOf("update-initramfs")).toEqual(["-u -k all", "-u -k all"]);
 	});
 
+	// a real listing has thousands of lines: under pipefail `lsinitramfs | grep -q` fails once grep stops at its match
+	test("a long image listing is read to its end: the request stands", () => {
+		ready();
+		h.out(
+			"lsinitramfs",
+			h.path(`boot/initrd.img-${KERNEL}`),
+			`${listing()}${"usr/lib/filler\n".repeat(100_000)}`,
+		);
+		const r = encrypt();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.journal()).toMatchObject({ step: "encrypt-requested" });
+	});
+
 	test("an image without the unlock program or the script withdraws it too", () => {
 		ready();
 		h.out(

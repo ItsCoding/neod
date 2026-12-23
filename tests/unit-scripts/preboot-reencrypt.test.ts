@@ -454,6 +454,21 @@ describe("reencrypt-run.sh: the finish", () => {
 		expect(h.journal()?.step).toBe("encrypt-finished");
 	});
 
+	test("keyslot 1 is seen in a long dump too (pipefail): no second key is added", () => {
+		setup({ reencrypt: false, slot1: true });
+		h.out(
+			"cryptsetup",
+			`luksDump ${h.path(DEV)}`,
+			`${dump({ reencrypt: false, slot1: true })}${"  filler\n".repeat(100_000)}`,
+		);
+		h.put(`${RECOVERY}/recovery-key.new`, `${STORED_KEY}\n`, 0o600);
+		const r = pass();
+		expect(r.status, r.stderr).toBe(0);
+		expect(
+			h.callsOf("cryptsetup").filter((c) => c.startsWith("luksAddKey")),
+		).toEqual([]);
+	});
+
 	test("keyslot 1 in use and the stored key does not open it: nothing is removed, the password stays, the record stays", () => {
 		setup({ reencrypt: false, slot1: true });
 		h.rc(
