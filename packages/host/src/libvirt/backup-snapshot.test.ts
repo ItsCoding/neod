@@ -108,6 +108,8 @@ function rig(
 		"snapshot-list --domain fx-linux --name": {
 			stdout: opts.snapshots ?? "\n",
 		},
+		"blockjob --domain fx-linux vda --raw": {},
+		"blockjob --domain fx-linux vdb --raw": {},
 		"pool-refresh --pool neo-vms": {},
 		"vol-list --pool neo-vms": {
 			stdout:
@@ -283,6 +285,22 @@ describe("backupSnapshotSupport", () => {
 		});
 	});
 
+	test("a disk that the next start takes from another file is not snapshotted: it would boot without the layer", async () => {
+		const inactive = FILE_DISK.replace(
+			`<source file='${DIR}/fx-linux-disk0.qcow2'/>`,
+			`<source file='${DIR}/fx-linux-other.qcow2'/>`,
+		);
+		const support = await rig({ inactive }).backup.backupSnapshotSupport(
+			"fx-linux",
+			["vda"],
+		);
+		expect(support).toEqual({
+			ok: false,
+			reason:
+				"The disk vda of fx-linux is defined differently for its next start; shut it down and start it once",
+		});
+	});
+
 	test("an unknown disk is NOT_FOUND", async () => {
 		await expect(
 			rig().backup.backupSnapshotSupport("fx-linux", ["vdz"]),
@@ -439,6 +457,52 @@ describe("endBackupSnapshot", () => {
 		const order = r.calls.map((c) => c.join(" "));
 		expect(order.indexOf(commit)).toBeGreaterThan(-1);
 		expect(order.indexOf(deleted)).toBeGreaterThan(order.indexOf(commit));
+	});
+
+	test("a merge that was left behind (its virsh was killed) is aborted before the new one", async () => {
+		const abort = "blockjob --domain fx-linux vda --abort";
+		const r = rig({
+			table: {
+				"dumpxml --domain fx-linux": [
+					{ stdout: onLayer },
+					{ stdout: FILE_DISK },
+				],
+				"blockjob --domain fx-linux vda --raw": {
+					stdout: " type=Active Block Commit\n bandwidth=0\n",
+				},
+				[abort]: {},
+				"vol-list --pool neo-vms": {
+					stdout: volList("fx-linux-disk0.qcow2", overlay0),
+				},
+				[commit]: {},
+				[deleted]: {},
+			},
+		});
+		expect(await r.backup.endBackupSnapshot("fx-linux", ID)).toBe("merged");
+		const order = r.calls.map((c) => c.join(" "));
+		expect(order.indexOf(abort)).toBeGreaterThan(-1);
+		expect(order.indexOf(commit)).toBeGreaterThan(order.indexOf(abort));
+	});
+
+	test("a definition of the next start that still names the layer keeps the layer's file", async () => {
+		const r = rig({
+			inactive: onLayer,
+			table: {
+				"dumpxml --domain fx-linux": [
+					{ stdout: onLayer },
+					{ stdout: FILE_DISK },
+				],
+				"vol-list --pool neo-vms": {
+					stdout: volList("fx-linux-disk0.qcow2", overlay0),
+				},
+				[commit]: {},
+				[deleted]: {},
+			},
+		});
+		await expect(
+			r.backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(names(r.calls)).not.toContain("vol-delete");
 	});
 
 	test("a second end finds nothing to merge", async () => {
@@ -616,12 +680,30 @@ describe("backupOverlays", () => {
 			table: {
 				"list --all --uuid --name": { stdout: `${UUID} fx-linux\n` },
 				[`dumpxml --domain ${UUID}`]: { stdout: xml },
+				[`dumpxml --domain ${UUID} --inactive`]: { stdout: xml },
 			},
 		});
 		expect(await r.backup.backupOverlays()).toEqual([
 			{ id: ID, volume: overlay0, machine: "fx-linux" },
 			{ id: OTHER, volume: stray, machine: null },
 		]);
+	});
+
+	test("a definition that cannot be read fails the answer: a layer is never called unused on a guess", async () => {
+		const overlay0 = layer("fx-linux-disk0.qcow2");
+		const r = rig({
+			volList: volList("fx-linux-disk0.qcow2", overlay0),
+			table: {
+				"list --all --uuid --name": { stdout: `${UUID} fx-linux\n` },
+				[`dumpxml --domain ${UUID}`]: {
+					code: 1,
+					stderr: "error: cannot acquire state change lock\n",
+				},
+			},
+		});
+		await expect(r.backup.backupOverlays()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
 	});
 
 	test("nothing in the pool is an empty list and no machine is looked at", async () => {

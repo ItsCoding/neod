@@ -161,7 +161,14 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 			return no(
 				`The TPM of ${name} is not an emulated one (${parsed.tpmBackend ?? "unknown"} backend); its state cannot be copied`,
 			);
+		// The layer goes into both definitions only where they name the same file. A disk that the next start would take from
+		// somewhere else would boot without what is written into the layer meanwhile: nothing is snapshotted then.
+		const next = parseDomainXml(inactiveXml);
 		for (const disk of picked) {
+			if (next.disks.find((d) => d.target === disk.target)?.path !== disk.path)
+				return no(
+					`The disk ${disk.target} of ${name} is defined differently for its next start; shut it down and start it once`,
+				);
 			if (disk.readonly)
 				return no(`The disk ${disk.target} of ${name} is read-only`);
 			if (disk.format !== "qcow2")
@@ -256,6 +263,19 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 		signal: AbortSignal | undefined,
 	): Promise<void> {
 		for (const { disk, base } of layers) {
+			// a merge whose virsh was killed (the job or neod died in the middle) stays with QEMU as a job, and a second one is
+			// refused: it is aborted, which is safe before the pivot (the layer still holds everything written since the snapshot)
+			const job = await virsh.run([
+				"blockjob",
+				"--domain",
+				ref,
+				disk.target,
+				"--raw",
+			]);
+			if (job.includes("type="))
+				await virsh.run(["blockjob", "--domain", ref, disk.target, "--abort"], {
+					timeoutMs: SNAPSHOT_MS,
+				});
 			await virsh.run(
 				[
 					"blockcommit",
@@ -280,6 +300,22 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 			throw new NeoError(
 				"UNAVAILABLE",
 				`${name} did not return to its base disks after the merge`,
+			);
+	}
+
+	/** The definition of the next start must not name a layer any more before its file is deleted. */
+	async function assertDefinitionLetGo(
+		name: string,
+		ref: string,
+		id: string,
+	): Promise<void> {
+		const inactive = parseDomainXml(
+			await virsh.run(["dumpxml", "--domain", ref, "--inactive"]),
+		);
+		if (inactive.disks.some((d) => d.volume?.endsWith(`${MARKER}${id}.qcow2`)))
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The definition of ${name} still names the backup's layer after the merge`,
 			);
 	}
 
@@ -357,6 +393,7 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 			let layers = await layered(ref, id, stopped ? "stopped" : "live");
 			if (layers.length === 0) {
 				// nothing in use: stray volumes of the run (the machine was removed, or the merge was done earlier) still go
+				await assertDefinitionLetGo(name, ref, id);
 				await deleteOverlays(id);
 				domains.invalidate(name);
 				return "nothing";
@@ -386,20 +423,10 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 						"UNAVAILABLE",
 						`${name} did not stop again after its disks were merged`,
 					);
-				// the persistent definition must not name a layer any more
-				const inactive = parseDomainXml(
-					await virsh.run(["dumpxml", "--domain", ref, "--inactive"]),
-				);
-				if (
-					inactive.disks.some((d) => d.volume?.endsWith(`${MARKER}${id}.qcow2`))
-				)
-					throw new NeoError(
-						"UNAVAILABLE",
-						`The definition of ${name} still names the backup's layer after the merge`,
-					);
 			} else {
 				await mergeAll(name, ref, id, layers, opts?.signal);
 			}
+			await assertDefinitionLetGo(name, ref, id);
 			await deleteOverlays(id);
 			domains.invalidate(name);
 			return "merged";
@@ -442,13 +469,23 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 			for (const line of list.split("\n")) {
 				const m = /^([0-9a-f-]{36}) (.+)$/i.exec(line.trimEnd());
 				if (!m?.[1] || !m[2]) continue;
-				const raw = await virsh.raw(["dumpxml", "--domain", m[1]]);
-				if (raw.code !== 0) continue;
-				for (const d of parseDomainXml(raw.stdout).disks) {
-					const volume = d.volume ?? basename(d.path);
-					if (volume && d.path.startsWith(`${dir}/`)) users.set(volume, m[2]);
-					for (const b of d.backing)
-						if (b.startsWith(`${dir}/`)) users.set(basename(b), m[2]);
+				// Both definitions count, and a definition that cannot be read fails the whole answer: a layer that looks unused is
+				// deleted, so "unused" must never mean "could not be asked".
+				for (const extra of [[], ["--inactive"]]) {
+					const raw = await virsh.raw(["dumpxml", "--domain", m[1], ...extra]);
+					if (raw.code !== 0) {
+						// gone since the list was taken: it uses nothing
+						if (raw.stderr.includes("failed to get domain")) continue;
+						throw new NeoError(
+							"UNAVAILABLE",
+							`libvirt cannot say what ${m[2]} uses; no layer was touched`,
+						);
+					}
+					for (const d of parseDomainXml(raw.stdout).disks) {
+						if (d.path.startsWith(`${dir}/`)) users.set(basename(d.path), m[2]);
+						for (const b of d.backing)
+							if (b.startsWith(`${dir}/`)) users.set(basename(b), m[2]);
+					}
 				}
 			}
 			return names.map(({ id, volume }) => ({
