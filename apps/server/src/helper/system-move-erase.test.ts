@@ -19,6 +19,7 @@ import type { DriveFacts } from "./drive-eligibility.js";
 import { readMoveRecord } from "./system-move.js";
 import {
 	createSystemMoveEraseModule,
+	ERASE_BINS,
 	type EraseDeps,
 	type ExecCall,
 	failureOf,
@@ -199,7 +200,7 @@ function rig(
 			hdparm: "/usr/sbin/hdparm",
 			blkdiscard: "/usr/sbin/blkdiscard",
 			wipefs: "/usr/sbin/wipefs",
-			efibootmgr: "/usr/sbin/efibootmgr",
+			efibootmgr: "/usr/bin/efibootmgr",
 			dd: "/usr/bin/dd",
 			tee: "/usr/bin/tee",
 			sync: "/usr/bin/sync",
@@ -902,12 +903,19 @@ describe("the firmware entries", () => {
 		expect(deletes).toEqual(["efibootmgr -b 0003 -B", "efibootmgr -b 0004 -B"]);
 	});
 
-	it("a firmware that cannot be read does not stop the erase", async () => {
+	it("a firmware that cannot be read does not stop the erase, and the result says the entry may be left", async () => {
 		const r = rig({
 			exec: (c) => (c.file.endsWith("efibootmgr") ? { code: 2 } : undefined),
 		});
-		await expect(erase(r)).resolves.toMatchObject({ ok: true });
+		const out = await erase(r);
+		expect(out.ok).toBe(true);
+		expect(out.note).toMatch(/firmware entries could not be read/);
 		expect(r.records.at(-1)?.state).toBe("erased");
+	});
+
+	// QEMU proof G14: the erase passed and left the entry, because it ran a program that is not there and said nothing
+	it("runs efibootmgr where Debian 13 ships it", () => {
+		expect(ERASE_BINS.efibootmgr).toBe("/usr/bin/efibootmgr");
 	});
 
 	it("a delete that fails is told, the record is written anyway", async () => {

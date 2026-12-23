@@ -79,7 +79,8 @@ export const ERASE_BINS: EraseBins = {
 	hdparm: "/usr/sbin/hdparm",
 	blkdiscard: "/usr/sbin/blkdiscard",
 	wipefs: "/usr/sbin/wipefs",
-	efibootmgr: "/usr/sbin/efibootmgr",
+	// Debian 13 ships it in /usr/bin (found by the QEMU proof G14: the entry stayed)
+	efibootmgr: "/usr/bin/efibootmgr",
 	dd: "/usr/bin/dd",
 	tee: "/usr/bin/tee",
 	sync: "/usr/bin/sync",
@@ -812,7 +813,8 @@ export function createSystemMoveEraseModule(deps: EraseDeps): OpsModule & {
 			},
 			true,
 		);
-		if (list.code !== 0) return null;
+		if (list.code !== 0)
+			return "the firmware entries could not be read: an entry 'neod old disk' may be left";
 		for (const n of oldDiskEntries(list.stdout)) {
 			const del = await run({
 				file: deps.bins.efibootmgr,
