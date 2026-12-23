@@ -4,6 +4,7 @@ import { Logo } from "@/components/shell/nav";
 import { ThemeSwitch } from "@/components/shell/ThemeSwitch";
 import { Avatar } from "@/components/ui/badge";
 import type { MenuItem } from "@/components/ui/menu";
+import { navOf } from "@/features/native/app-navs";
 import { focusedWindow } from "./actions";
 import { Clock } from "./Clock";
 import { useController, useOpenHref, useWindowTitles } from "./context";
@@ -104,7 +105,7 @@ export function MenuBar({
 
 	const appItems: MenuItem[] = current
 		? [
-				...(app && !app.single
+				...(app && (!app.single || navOf(app.id)?.severalWindows)
 					? [
 							{
 								label: "New window",

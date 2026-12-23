@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createInitialState, reduce } from "@/features/desktop/reducer";
 import {
 	addTab,
 	dropUnknown,
@@ -13,8 +14,10 @@ import {
 	readTerminalWindows,
 	removeTab,
 	reorderTab,
+	resolveTerminalHref,
 	subscribeTerminalWindows,
 	type TerminalWindows,
+	terminalWindows,
 	updateTerminalWindows,
 	WINDOWS_KEY,
 } from "./windows";
@@ -199,5 +202,76 @@ describe("the stored lists", () => {
 		localStorage.setItem(WINDOWS_KEY, stored({ main: [A], w1: [B] }));
 		pruneTerminalWindows([]);
 		expect(readTerminalWindows()).toEqual({ main: [A] });
+	});
+});
+
+describe("the Terminal windows of the desktop", () => {
+	beforeEach(() => localStorage.clear());
+
+	/** A desktop with these windows, bottom to top. */
+	const desktop = (...keys: string[]) => {
+		let state = createInitialState({ x: 0, y: 0, w: 1200, h: 700 });
+		for (const key of keys)
+			state = reduce(state, {
+				type: "open",
+				input: {
+					app: key.startsWith("files") ? "files" : "terminal",
+					key,
+					title: key,
+				},
+			});
+		return state;
+	};
+
+	it("names them by their keys, in opening order", () => {
+		const state = reduce(desktop("terminal:w1", "files", "terminal"), {
+			type: "focus",
+			id: "w1",
+		});
+		expect(terminalWindows(state.windows)).toEqual([
+			{ name: "w1", id: "w1" },
+			{ name: "main", id: "w3" },
+		]);
+	});
+
+	const resolve = (href: string, ...keys: string[]) =>
+		resolveTerminalHref(href, desktop(...keys));
+
+	it("sends a link to a session to the window that holds it", () => {
+		updateTerminalWindows((lists) => addTab(lists, "w1", A));
+		expect(resolve(`/terminal/${A}`, "terminal:w1", "terminal")).toBe(
+			`/terminal/${A}?instance=w1`,
+		);
+		updateTerminalWindows((lists) => addTab(lists, "main", A));
+		expect(
+			resolve(
+				`/terminal/${A}?instance=w1&history=true`,
+				"terminal",
+				"terminal:w1",
+			),
+		).toBe(`/terminal/${A}?history=true`);
+	});
+
+	it("sends every other link to the last focused Terminal window", () => {
+		updateTerminalWindows((lists) => addTab(lists, "w9", A));
+		// the window that held it is gone
+		expect(resolve(`/terminal/${A}`, "terminal", "terminal:w1", "files")).toBe(
+			`/terminal/${A}?instance=w1`,
+		);
+		expect(
+			resolve("/terminal/new?target=web01", "terminal:w1", "terminal"),
+		).toBe("/terminal/new?target=web01");
+		expect(resolve("/terminal/sessions", "terminal:w1")).toBe(
+			"/terminal/sessions?instance=w1",
+		);
+	});
+
+	it("keeps a link that names an open window, and uses the main one when none is open", () => {
+		expect(
+			resolve("/terminal/sessions?instance=w1", "terminal:w1", "terminal"),
+		).toBe("/terminal/sessions?instance=w1");
+		expect(resolve("/terminal/sessions?instance=w7", "files")).toBe(
+			"/terminal/sessions",
+		);
 	});
 });

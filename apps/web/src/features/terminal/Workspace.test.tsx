@@ -431,14 +431,66 @@ describe("in a desktop window", () => {
 		expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`);
 	});
 
-	it("leaves the window's own title alone: the session's name is on its tab", async () => {
+	// Spec 14, 3.1: with several Terminal windows each is named after the session in front (the shell puts "Terminal — " first).
+	it("names the window after the session in front, so several windows can be told apart", async () => {
 		const win = fakeWindow();
 		renderWorkspace({}, win);
 		await live();
 		await waitFor(() =>
 			expect(barTabs().map((t) => t.textContent)).toEqual(["build"]),
 		);
-		expect(win.setTitle).not.toHaveBeenCalled();
+		expect(win.setTitle).toHaveBeenLastCalledWith("build");
+		cleanup();
+		expect(win.setTitle).toHaveBeenLastCalledWith("Terminal");
+	});
+
+	it("takes the keyboard only in the focused window, so a window behind is not raised", async () => {
+		const before = screen_.focuses;
+		renderWorkspace({}, { ...fakeWindow(), focused: false });
+		await live();
+		expect(screen_.focuses).toBe(before);
+		cleanup();
+		FakeWebSocket.reset();
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() => expect(screen_.focuses).toBeGreaterThan(before));
+	});
+
+	it("lets tabs of sessions that are gone go first when the window is full, never a running one", async () => {
+		const gone = Array.from(
+			{ length: 15 },
+			(_, i) => `gone${String(i).padStart(6, "0")}`,
+		);
+		localStorage.setItem(
+			"neo-terminal-windows:v1",
+			JSON.stringify({ v: 1, windows: { main: { tabs: [OTHER, ...gone] } } }),
+		);
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() =>
+			expect(
+				JSON.parse(localStorage.getItem("neo-terminal-windows:v1") ?? "{}")
+					.windows.main.tabs,
+			).toEqual([OTHER, ID]),
+		);
+	});
+
+	it("asks before it kills a session from the tab menu, also while it is not connected", async () => {
+		const user = userEvent.setup();
+		renderWorkspace({}, fakeWindow());
+		const socket = await live();
+		act(() => socket.close(1006));
+		await user.pointer({
+			keys: "[MouseRight]",
+			target: barTabs()[0] as HTMLElement,
+		});
+		await user.click(
+			await screen.findByRole("menuitem", { name: /^Kill session/ }),
+		);
+		expect(
+			await screen.findByRole("button", { name: /Leave running/ }),
+		).toBeTruthy();
+		expect(mocks.kill).not.toHaveBeenCalled();
 	});
 
 	it("Detach detaches the socket and closes the tab, not the window; with no tab left the sessions manager shows", async () => {

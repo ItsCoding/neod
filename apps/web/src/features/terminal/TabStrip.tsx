@@ -1,44 +1,29 @@
 import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import * as ContextMenu from "@radix-ui/react-context-menu";
 import clsx from "clsx";
-import { type ComponentProps, useCallback, useEffect, useState } from "react";
+import {
+	type ComponentProps,
+	type CSSProperties,
+	type KeyboardEvent,
+	type PointerEvent,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Icon } from "@/components/icons";
 import { isPlainClick, NavLink } from "@/components/shell/nav";
+import { useLayer } from "@/components/ui/layer";
+import { useToast } from "@/components/ui/toast";
 import { Tip } from "@/components/ui/tooltip";
+import { DRAG_THRESHOLD } from "@/features/desktop/limits";
+import { trpcClient } from "@/lib/trpc";
+import { otherController } from "./close-ask";
+import { nameError } from "./names";
 import { STATUS_LABEL } from "./status";
-
-const STORAGE_KEY = "neo-terminal-tabs";
-
-function readTabs(): string[] {
-	try {
-		const parsed: unknown = JSON.parse(
-			localStorage.getItem(STORAGE_KEY) ?? "[]",
-		);
-		return Array.isArray(parsed)
-			? parsed.filter((id): id is string => typeof id === "string")
-			: [];
-	} catch {
-		return [];
-	}
-}
-
-/** Sessions open in this browser, in order; the one on screen is added. Stored in localStorage. */
-export function useOpenTabs(currentId: string | undefined) {
-	const [tabs, setTabs] = useState(readTabs);
-	useEffect(() => {
-		if (!currentId) return;
-		setTabs((current) =>
-			current.includes(currentId) ? current : [...current, currentId],
-		);
-	}, [currentId]);
-	useEffect(() => {
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(tabs));
-	}, [tabs]);
-	const close = useCallback(
-		(id: string) => setTabs((current) => current.filter((t) => t !== id)),
-		[],
-	);
-	return { tabs, close };
-}
+import { decideTabDrop } from "./tab-drag";
+import type { OtherWindow } from "./useTerminalWindow";
 
 export type DotKind = "here" | "else" | "mirror" | "det";
 
@@ -97,7 +82,348 @@ function StripLink({
 	);
 }
 
-/** Tabs of the open sessions, a new-session link and the link to the sessions manager. Closing a tab asks (the page does). */
+/** Moving a tab out of this window (desktop only). */
+export type TabMoves = {
+	/** The other Terminal windows. */
+	targets: readonly OtherWindow[];
+	toNewWindow(id: string, tiled: "right" | undefined): void;
+	toWindow(id: string, target: OtherWindow): void;
+};
+
+/** Touch screens start a drag after a press this long, so a swipe still scrolls the strip. */
+const TOUCH_PRESS_MS = 300;
+/** The gap between two chips (`.trm-tabs-s`). */
+const CHIP_GAP = 4;
+
+type Press = {
+	id: string;
+	pointerId: number;
+	x: number;
+	y: number;
+	/** A touch is armed by holding still; a mouse or pen is at once. */
+	armed: boolean;
+	timer?: ReturnType<typeof setTimeout> | undefined;
+	/** Set once the pointer has moved far enough. */
+	drag?: {
+		/** The chips as they were: id, left edge and width. */
+		chips: { id: string; left: number; width: number }[];
+		bar: DOMRect;
+	};
+};
+
+/** A drag on screen: how far the tab has moved, and before which tab it would drop (`null`: at the end). */
+type Drag = {
+	id: string;
+	dx: number;
+	beforeId: string | null;
+	shifts: Record<string, number>;
+};
+
+/**
+ * Press and move a tab to reorder it (spec 14, 3.1). Pointer events only, nothing crosses the DOM. Esc, a cancelled
+ * pointer and leaving the browser window put everything back.
+ */
+function useReorderDrag(
+	ids: readonly string[],
+	onReorder: (id: string, beforeId: string | null) => void,
+) {
+	const press = useRef<Press | null>(null);
+	/** The click that ends a drag is not a click on the tab. */
+	const swallowClick = useRef(false);
+	const [drag, setDrag] = useState<Drag | null>(null);
+	const latest = useRef<Drag | null>(null);
+	latest.current = drag;
+
+	const end = useCallback(() => {
+		if (press.current?.timer) clearTimeout(press.current.timer);
+		press.current = null;
+		latest.current = null;
+		setDrag(null);
+	}, []);
+
+	useEffect(() => end, [end]);
+
+	const dragging = drag !== null;
+	useEffect(() => {
+		if (!dragging) return;
+		const onKey = (event: globalThis.KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			event.stopPropagation();
+			end();
+		};
+		window.addEventListener("keydown", onKey, true);
+		window.addEventListener("blur", end);
+		return () => {
+			window.removeEventListener("keydown", onKey, true);
+			window.removeEventListener("blur", end);
+		};
+	}, [dragging, end]);
+
+	// A finger that has held a tab drags it: the strip must not scroll under it. The listener is there before the touch
+	// starts (a browser decides then whether a scroll can be stopped) and does nothing for a swipe.
+	const holdTouch = useCallback((list: HTMLElement | null) => {
+		if (!list) return;
+		const hold = (event: Event) => {
+			if (press.current?.armed) event.preventDefault();
+		};
+		list.addEventListener("touchmove", hold, { passive: false });
+		return () => list.removeEventListener("touchmove", hold);
+	}, []);
+
+	const onPointerDown = (id: string, event: PointerEvent<HTMLElement>) => {
+		swallowClick.current = false;
+		if (event.button !== 0) return;
+		const touch = event.pointerType === "touch";
+		const next: Press = {
+			id,
+			pointerId: event.pointerId,
+			x: event.clientX,
+			y: event.clientY,
+			armed: !touch,
+		};
+		if (touch)
+			next.timer = setTimeout(() => {
+				next.armed = true;
+			}, TOUCH_PRESS_MS);
+		press.current = next;
+		event.currentTarget.setPointerCapture?.(event.pointerId);
+	};
+
+	const onPointerMove = (event: PointerEvent<HTMLElement>) => {
+		const held = press.current;
+		if (!held || event.pointerId !== held.pointerId) return;
+		if (!held.drag) {
+			const moved = Math.hypot(event.clientX - held.x, event.clientY - held.y);
+			if (moved <= DRAG_THRESHOLD) return;
+			// A finger that moves before it has rested is scrolling.
+			if (!held.armed) {
+				end();
+				return;
+			}
+			const strip = event.currentTarget.closest<HTMLElement>(".trm-tabs");
+			if (!strip) return;
+			held.drag = {
+				bar: (strip.closest(".wm-bar") ?? strip).getBoundingClientRect(),
+				chips: [...strip.querySelectorAll<HTMLElement>(".trm-tab")].map(
+					(chip, i) => {
+						const rect = chip.getBoundingClientRect();
+						return { id: ids[i] ?? "", left: rect.left, width: rect.width };
+					},
+				),
+			};
+			swallowClick.current = true;
+		}
+		const { bar, chips } = held.drag;
+		const rect = { x: bar.x, y: bar.y, w: bar.width, h: bar.height };
+		const phase = decideTabDrop({
+			pointer: { x: event.clientX, y: event.clientY },
+			windows: [{ terminal: "self", bounds: rect, bar: rect }],
+			source: "self",
+			tabCount: chips.length,
+			area: rect,
+		}).kind;
+		const index = chips.findIndex((chip) => chip.id === held.id);
+		const own = chips[index];
+		if (!own) return;
+		if (phase !== "reorder") {
+			// Away from the title bar nothing happens on release, so everything shows as it was.
+			setDrag({ id: held.id, dx: 0, beforeId: null, shifts: {} });
+			held.armed = false;
+			return;
+		}
+		held.armed = true;
+		const dx = event.clientX - held.x;
+		const center = own.left + own.width / 2 + dx;
+		const others = chips.filter((chip) => chip.id !== held.id);
+		const before = others.filter(
+			(chip) => chip.left + chip.width / 2 < center,
+		).length;
+		const step = own.width + CHIP_GAP;
+		const shifts: Record<string, number> = {};
+		others.forEach((chip, i) => {
+			if (i < index && i >= before) shifts[chip.id] = step;
+			if (i >= index && i < before) shifts[chip.id] = -step;
+		});
+		setDrag({ id: held.id, dx, beforeId: others[before]?.id ?? null, shifts });
+	};
+
+	const onPointerUp = (event: PointerEvent<HTMLElement>) => {
+		const held = press.current;
+		if (!held || event.pointerId !== held.pointerId) return;
+		const dropped = latest.current;
+		if (held.drag && held.armed && dropped)
+			onReorder(dropped.id, dropped.beforeId);
+		end();
+	};
+
+	const styleOf = (id: string): CSSProperties | undefined => {
+		if (!drag) return undefined;
+		const dx = id === drag.id ? drag.dx : (drag.shifts[id] ?? 0);
+		return dx === 0 ? undefined : { transform: `translateX(${dx}px)` };
+	};
+
+	return {
+		draggedId: drag?.id,
+		styleOf,
+		onPointerDown,
+		onPointerMove,
+		onPointerUp,
+		onPointerCancel: end,
+		/** True once, for the click that follows a drag. */
+		swallows(detail: number) {
+			const swallow = swallowClick.current && detail !== 0;
+			swallowClick.current = false;
+			return swallow;
+		},
+		cancel: end,
+		holdTouch,
+	};
+}
+
+/** Whether the tabs do not fit, and which side has more of them. */
+function useOverflow(currentId: string, count: number) {
+	const ref = useRef<HTMLDivElement>(null);
+	const [state, setState] = useState({
+		over: false,
+		left: false,
+		right: false,
+	});
+	const measure = useCallback(() => {
+		const list = ref.current;
+		if (!list) return;
+		const over = list.scrollWidth > list.clientWidth + 1;
+		const left = over && list.scrollLeft > 0;
+		const right =
+			over && list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+		setState((old) =>
+			old.over === over && old.left === left && old.right === right
+				? old
+				: { over, left, right },
+		);
+	}, []);
+	useLayoutEffect(measure);
+	useEffect(() => {
+		const list = ref.current;
+		if (!list || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(list);
+		return () => observer.disconnect();
+	}, [measure]);
+	// The open tab is kept in view; only the strip scrolls, never the page around it.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the tabs and the arrows change what is in view
+	useEffect(() => {
+		const list = ref.current;
+		const chip = list?.querySelector(".trm-tab.is-active");
+		if (!list || !chip) return;
+		const outer = list.getBoundingClientRect();
+		const inner = chip.getBoundingClientRect();
+		if (inner.left < outer.left) list.scrollLeft -= outer.left - inner.left;
+		else if (inner.right > outer.right)
+			list.scrollLeft += inner.right - outer.right;
+	}, [currentId, count, state.over]);
+	const scroll = (side: -1 | 1) => {
+		const list = ref.current;
+		if (!list) return;
+		list.scrollLeft += side * list.clientWidth * 0.8;
+		measure();
+	};
+	return { ref, ...state, measure, scroll };
+}
+
+/** The name of a tab as a text field: Enter saves, Escape or leaving it does not. */
+function RenameField({
+	name,
+	onDone,
+}: {
+	name: string;
+	/** `next`: the accepted new name; absent when nothing is to change. `keyboard`: the focus goes back to the tab. */
+	onDone: (next: string | undefined, keyboard: boolean) => void;
+}) {
+	const toast = useToast();
+	const [value, setValue] = useState(name);
+	const [refused, setRefused] = useState(false);
+	const ref = useRef<HTMLInputElement>(null);
+	const done = useRef(false);
+	const finish = (next: string | undefined, keyboard: boolean) => {
+		if (done.current) return;
+		done.current = true;
+		onDone(next, keyboard);
+	};
+	useEffect(() => {
+		ref.current?.focus();
+		ref.current?.select();
+	}, []);
+	return (
+		<input
+			ref={ref}
+			className="trm-tab-rename"
+			aria-label="Session name"
+			aria-invalid={refused}
+			value={value}
+			onChange={(event) => {
+				setValue(event.target.value);
+				setRefused(false);
+			}}
+			// A double click selects a word here; it does not maximize the window.
+			onDoubleClick={(event) => event.stopPropagation()}
+			onBlur={() => finish(undefined, false)}
+			onKeyDown={(event) => {
+				event.stopPropagation();
+				if (event.key === "Escape") {
+					event.preventDefault();
+					finish(undefined, true);
+					return;
+				}
+				if (event.key !== "Enter") return;
+				event.preventDefault();
+				const next = value.trim();
+				const problem = next === name ? undefined : nameError(next);
+				if (problem) {
+					setRefused(true);
+					toast(problem, { kind: "error" });
+					return;
+				}
+				finish(next === name ? undefined : next, true);
+			}}
+		/>
+	);
+}
+
+function MenuRow({
+	label,
+	sub,
+	kbd,
+	danger,
+	disabled,
+	onSelect,
+}: {
+	label: string;
+	sub?: string;
+	kbd?: string;
+	danger?: boolean;
+	disabled?: boolean;
+	onSelect: () => void;
+}) {
+	return (
+		<ContextMenu.Item
+			className={clsx("menu-item trm-mi", danger && "is-danger")}
+			disabled={disabled}
+			onSelect={onSelect}
+		>
+			<span className="trm-mi-t">
+				{label}
+				{sub ? <small>{sub}</small> : null}
+			</span>
+			{kbd ? <span className="menu-r">{kbd}</span> : null}
+		</ContextMenu.Item>
+	);
+}
+
+/**
+ * Tabs of this window's sessions, a new-session link and the link to the sessions manager. Tabs are reordered by dragging,
+ * renamed in place and have a context menu. Closing and killing ask (the page does). Nothing here ends a session.
+ */
 export function TabStrip({
 	currentId,
 	tabs,
@@ -105,7 +431,13 @@ export function TabStrip({
 	device,
 	onOpen,
 	onClose,
+	onKill,
+	onReorder,
+	moves,
+	windowNumber,
 	onNavigate,
+	newHref = "/terminal/new",
+	sessionsHref = "/terminal/sessions",
 }: {
 	currentId: string;
 	tabs: readonly string[];
@@ -114,66 +446,278 @@ export function TabStrip({
 	device: DeviceInfo;
 	onOpen: (id: string) => void;
 	onClose: (id: string) => void;
+	/** "Kill session…" of the context menu: the page asks first. */
+	onKill: (id: string) => void;
+	onReorder: (id: string, beforeId: string | null) => void;
+	/** Absent in the classic view, which has no windows. */
+	moves?: TabMoves | undefined;
+	/** This window's number, shown at the right of its title bar. */
+	windowNumber?: number | undefined;
 	/**
 	 * In a window's title bar the strip sits outside the window's router: its links go through the page's own `go`. Without
 	 * it (the classic view) they are ordinary links of the page.
 	 */
 	onNavigate?: (href: string) => void;
+	newHref?: string;
+	sessionsHref?: string;
 }) {
+	const toast = useToast();
+	const layer = useLayer();
 	const byId = new Map(sessions?.map((s) => [s.id, s]));
 	// Once the list is known, tabs of sessions that no longer exist go away; the current one always stays.
 	const shown = tabs.filter(
 		(id) => id === currentId || !sessions || byId.has(id),
 	);
+	const drag = useReorderDrag(shown, onReorder);
+	const overflow = useOverflow(currentId, shown.length);
+	const [renaming, setRenaming] = useState<string>();
+	/** Chosen in the menu: the field opens once the menu has given the focus back. */
+	const renameNext = useRef<string>(undefined);
+	const [focusId, setFocusId] = useState<string>();
+	const stop = [focusId, currentId].find((id) => id && shown.includes(id));
+	const tabStop = stop ?? shown[0];
+	const buttons = useRef(new Map<string, HTMLButtonElement>());
+	const refocus = useRef<string>(undefined);
+	useEffect(() => {
+		if (renaming !== undefined || refocus.current === undefined) return;
+		buttons.current.get(refocus.current)?.focus();
+		refocus.current = undefined;
+	}, [renaming]);
+
+	const rename = (id: string, next: string) => {
+		trpcClient.terminal.sessions.rename
+			.mutate({ id, name: next })
+			.catch((error: unknown) =>
+				toast(
+					error instanceof Error
+						? error.message
+						: "The session was not renamed.",
+					{ kind: "error" },
+				),
+			);
+	};
+
+	const onKeyDown = (id: string, event: KeyboardEvent<HTMLButtonElement>) => {
+		const at = shown.indexOf(id);
+		const to = {
+			ArrowLeft: shown.at(at - 1),
+			ArrowRight: shown[(at + 1) % shown.length],
+			Home: shown[0],
+			End: shown.at(-1),
+		}[event.key];
+		if (to !== undefined) {
+			event.preventDefault();
+			buttons.current.get(to)?.focus();
+		} else if (event.key === "Delete" || event.key === "Backspace") {
+			// Backspace is the Delete key of a Mac keyboard.
+			event.preventDefault();
+			onClose(id);
+		} else if (event.key === "F2" && byId.has(id)) {
+			event.preventDefault();
+			setRenaming(id);
+		} else if (
+			event.key === "ContextMenu" ||
+			(event.key === "F10" && event.shiftKey)
+		) {
+			event.preventDefault();
+			const rect = event.currentTarget.getBoundingClientRect();
+			event.currentTarget.dispatchEvent(
+				new MouseEvent("contextmenu", {
+					bubbles: true,
+					cancelable: true,
+					clientX: rect.left,
+					clientY: rect.bottom,
+				}),
+			);
+		}
+	};
+
 	return (
-		<div className="trm-tabs">
-			<div className="trm-tabs-s" role="tablist" aria-label="Open sessions">
+		<div ref={drag.holdTouch} className="trm-tabs">
+			{overflow.over ? (
+				<button
+					type="button"
+					className="trm-tabs-arrow"
+					aria-label="Scroll tabs left"
+					disabled={!overflow.left}
+					onClick={() => overflow.scroll(-1)}
+				>
+					<Icon name="chevron-left" size="sm" />
+				</button>
+			) : null}
+			<div
+				ref={overflow.ref}
+				className={clsx("trm-tabs-s", drag.draggedId && "is-dragging")}
+				role="tablist"
+				aria-label="Open sessions"
+				onScroll={overflow.measure}
+			>
 				{shown.map((id) => {
 					const session = byId.get(id);
 					const active = id === currentId;
 					const name = session?.name ?? id;
+					const controlledBy = otherController(session, device);
+					const icon = (
+						<span className="trm-tg-i">
+							<Icon
+								name={
+									!session || session.target === "host"
+										? "hard-drive"
+										: "monitor"
+								}
+							/>
+						</span>
+					);
 					return (
-						<div
-							key={id}
-							role="presentation"
-							className={clsx("trm-tab", active && "is-active")}
-						>
-							<button
-								type="button"
-								role="tab"
-								aria-selected={active}
-								className="trm-tab-b"
-								onClick={() => onOpen(id)}
-							>
-								<span className="trm-tg-i">
-									<Icon
-										name={
-											!session || session.target === "host"
-												? "hard-drive"
-												: "monitor"
-										}
-									/>
-								</span>
-								<span className="trm-tab-n">{name}</span>
-								{session ? <StateDot kind={dotKind(session, device)} /> : null}
-							</button>
-							<Tip text="Close terminal">
-								<button
-									type="button"
-									className="trm-tab-x"
-									aria-label={`Close ${name}`}
-									onClick={() => onClose(id)}
+						<ContextMenu.Root key={id} modal={layer.modal}>
+							<ContextMenu.Trigger asChild onContextMenu={drag.cancel}>
+								<div
+									role="presentation"
+									className={clsx(
+										"trm-tab",
+										active && "is-active",
+										drag.draggedId === id && "is-drag",
+									)}
+									style={drag.styleOf(id)}
 								>
-									<Icon name="x" size="xs" />
-								</button>
-							</Tip>
-						</div>
+									{renaming === id ? (
+										<div className="trm-tab-b">
+											{icon}
+											<RenameField
+												name={name}
+												onDone={(next, keyboard) => {
+													if (keyboard) refocus.current = id;
+													setRenaming(undefined);
+													if (next !== undefined) rename(id, next);
+												}}
+											/>
+										</div>
+									) : (
+										<button
+											ref={(node) => {
+												if (node) buttons.current.set(id, node);
+												else buttons.current.delete(id);
+											}}
+											type="button"
+											role="tab"
+											aria-selected={active}
+											tabIndex={id === tabStop ? 0 : -1}
+											className="trm-tab-b"
+											onFocus={() => setFocusId(id)}
+											onClick={(event) => {
+												if (!drag.swallows(event.detail)) onOpen(id);
+											}}
+											onDoubleClick={() => {
+												if (session) setRenaming(id);
+											}}
+											onKeyDown={(event) => onKeyDown(id, event)}
+											onPointerDown={(event) => drag.onPointerDown(id, event)}
+											onPointerMove={drag.onPointerMove}
+											onPointerUp={drag.onPointerUp}
+											onPointerCancel={drag.onPointerCancel}
+										>
+											{icon}
+											<span className="trm-tab-n">{name}</span>
+											{session ? (
+												<StateDot kind={dotKind(session, device)} />
+											) : null}
+										</button>
+									)}
+									<Tip text="Close terminal">
+										<button
+											type="button"
+											className="trm-tab-x"
+											tabIndex={-1}
+											aria-label={`Close ${name}`}
+											onClick={() => onClose(id)}
+										>
+											<Icon name="x" size="xs" />
+										</button>
+									</Tip>
+								</div>
+							</ContextMenu.Trigger>
+							{/* To the page, not the window's layer: that one covers the content only and would cut a menu of the title bar. */}
+							<ContextMenu.Portal>
+								<ContextMenu.Content
+									className="menu rx trm-tab-menu"
+									collisionPadding={8}
+									onCloseAutoFocus={(event) => {
+										const next = renameNext.current;
+										if (next === undefined) return;
+										renameNext.current = undefined;
+										event.preventDefault();
+										setRenaming(next);
+									}}
+								>
+									<MenuRow
+										label="Rename"
+										sub="or double-click the tab"
+										kbd="F2"
+										disabled={!session}
+										onSelect={() => {
+											renameNext.current = id;
+										}}
+									/>
+									<ContextMenu.Separator className="menu-sep" />
+									{moves ? (
+										<>
+											<MenuRow
+												label="Move to new window"
+												sub="It reconnects, the session keeps running"
+												onSelect={() => moves.toNewWindow(id, undefined)}
+											/>
+											<MenuRow
+												label="Move to new window on the right"
+												onSelect={() => moves.toNewWindow(id, "right")}
+											/>
+											{moves.targets.map((target) => (
+												<MenuRow
+													key={target.name}
+													label={`Move to Window ${target.number}`}
+													onSelect={() => moves.toWindow(id, target)}
+												/>
+											))}
+											<ContextMenu.Separator className="menu-sep" />
+										</>
+									) : null}
+									<MenuRow
+										label="Close tab"
+										sub="The session keeps running"
+										onSelect={() => onClose(id)}
+									/>
+									{session?.state === "running" ? (
+										<MenuRow
+											label="Kill session…"
+											sub={
+												controlledBy === undefined
+													? "Asks first"
+													: `Controlled by ${controlledBy}`
+											}
+											danger
+											disabled={controlledBy !== undefined}
+											onSelect={() => onKill(id)}
+										/>
+									) : null}
+								</ContextMenu.Content>
+							</ContextMenu.Portal>
+						</ContextMenu.Root>
 					);
 				})}
 			</div>
+			{overflow.over ? (
+				<button
+					type="button"
+					className="trm-tabs-arrow"
+					aria-label="Scroll tabs right"
+					disabled={!overflow.right}
+					onClick={() => overflow.scroll(1)}
+				>
+					<Icon name="chevron-right" size="sm" />
+				</button>
+			) : null}
 			<Tip text="New session">
 				<StripLink
-					href="/terminal/new"
+					href={newHref}
 					onNavigate={onNavigate}
 					className="btn btn-ghost btn-sm btn-icon trm-plus"
 					aria-label="New session"
@@ -182,7 +726,7 @@ export function TabStrip({
 				</StripLink>
 			</Tip>
 			<StripLink
-				href="/terminal/sessions"
+				href={sessionsHref}
 				onNavigate={onNavigate}
 				className="btn btn-sm trm-sess-btn"
 			>
@@ -190,6 +734,9 @@ export function TabStrip({
 				<span>Sessions</span>
 				{sessions ? <span className="count">{sessions.length}</span> : null}
 			</StripLink>
+			{windowNumber === undefined ? null : (
+				<span className="trm-winno">Window {windowNumber}</span>
+			)}
 		</div>
 	);
 }

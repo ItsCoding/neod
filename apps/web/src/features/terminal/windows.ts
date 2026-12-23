@@ -5,7 +5,8 @@
  */
 import { SessionId } from "@neo/shared";
 import { MAX_WINDOWS } from "@/features/desktop/limits";
-import { instanceOf } from "./href";
+import type { DesktopState, Win, WinId } from "@/features/desktop/types";
+import { instanceOf, sessionIdOf, terminalHref } from "./href";
 
 export const WINDOWS_KEY = "neo-terminal-windows:v1";
 /** The one flat list from before there were several windows: read once, never written. */
@@ -249,4 +250,45 @@ export function subscribeTerminalWindows(listener: () => void): () => void {
 /** After the layout is restored: the lists of windows that did not come back go. Their sessions are not touched. */
 export function pruneTerminalWindows(live: readonly string[]): void {
 	updateTerminalWindows((lists) => pruneWindows(lists, live));
+}
+
+/** The window key of the Terminal window `name`, as the page table makes it. */
+export const windowKeyOf = (name: string) =>
+	name === MAIN_WINDOW ? "terminal" : `terminal:${name}`;
+
+/** The open Terminal windows of the desktop in opening order: the order their numbers ("Window 2") come from. */
+export function terminalWindows(
+	windows: Readonly<Record<WinId, Win>>,
+): { name: string; id: WinId }[] {
+	return Object.values(windows)
+		.filter((win) => win.app === "terminal")
+		.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
+		.map((win) => ({
+			name: win.key.slice("terminal:".length) || MAIN_WINDOW,
+			id: win.id,
+		}));
+}
+
+/**
+ * Where a link into the Terminal goes on the desktop (spec 14, 3.1): to the window that holds its session, else to the
+ * open window it names, else to the last focused Terminal window, else to the main one. Returns the address of that window.
+ */
+export function resolveTerminalHref(href: string, state: DesktopState): string {
+	// Bottom to top: the last one is the one focused last.
+	const open = state.order.flatMap((id) => {
+		const win = state.windows[id];
+		return win ? terminalWindows({ [id]: win }).map((w) => w.name) : [];
+	});
+	const session = sessionIdOf(href);
+	const owner = session ? ownerOf(readTerminalWindows(), session) : undefined;
+	const named = instanceOf(
+		new URLSearchParams(href.split("?", 2)[1]).get("instance"),
+	);
+	const name =
+		[owner, named].find((w) => w !== undefined && open.includes(w)) ??
+		open.at(-1) ??
+		MAIN_WINDOW;
+	return terminalHref(href, {
+		instance: name === MAIN_WINDOW ? undefined : name,
+	});
 }

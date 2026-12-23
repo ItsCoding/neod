@@ -12,6 +12,15 @@ export function instanceOf(value: unknown): string | undefined {
 		: undefined;
 }
 
+/** The session a terminal address shows (`/terminal/<id>`), if it is one. */
+export function sessionIdOf(href: string): string | undefined {
+	const [, app, id] = (href.split(/[?#]/, 1)[0] ?? "").split("/");
+	if (app !== "terminal" || !id || id === "sessions" || id === "new") {
+		return undefined;
+	}
+	return id;
+}
+
 export type TerminalSearch = {
 	instance?: string | undefined;
 	mode?: "mirror" | undefined;

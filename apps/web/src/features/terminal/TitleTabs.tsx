@@ -4,7 +4,9 @@ import { useGo } from "@/components/shell/nav";
 import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { killFailure, otherController } from "./close-ask";
-import { TabStrip, useOpenTabs } from "./TabStrip";
+import { TabStrip } from "./TabStrip";
+import { useTabMoves } from "./tab-moves";
+import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 
 type Ask = {
 	id: string;
@@ -31,9 +33,12 @@ export function useTitleTabs({
 	show: boolean;
 }): { bar: ReactNode | undefined; dialog: ReactNode } {
 	const go = useGo();
-	const { tabs, close } = useOpenTabs(undefined);
+	const win = useTerminalWindow();
+	const { tabs, close, reorder } = useOpenTabs(undefined);
+	const moves = useTabMoves(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
 
+	/** A running session is asked about; any other tab just goes. */
 	const closeTab = (id: string) => {
 		const listed = sessions?.find((s) => s.id === id);
 		if (listed?.state !== "running") {
@@ -81,9 +86,16 @@ export function useTitleTabs({
 					tabs={tabs}
 					sessions={sessions}
 					device={device}
-					onOpen={(id) => go(`/terminal/${id}`)}
+					onOpen={(id) => go(win.href(`/terminal/${id}`))}
 					onClose={closeTab}
+					// "Kill session…" is the same question; it is offered for running sessions only.
+					onKill={closeTab}
+					onReorder={reorder}
+					moves={moves}
+					windowNumber={win.number}
 					onNavigate={go}
+					newHref={win.href("/terminal/new")}
+					sessionsHref={win.href("/terminal/sessions")}
 				/>
 			) : undefined,
 		dialog: ask ? (

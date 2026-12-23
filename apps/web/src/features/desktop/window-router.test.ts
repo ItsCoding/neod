@@ -44,9 +44,9 @@ describe("decideNavigation (the blocker of a window)", () => {
 		expect(decide("/docker", "/docker/blog", "PUSH")).toEqual(
 			open("/docker/blog"),
 		);
-		expect(decide("/terminal/sessions", "/terminal/abc", "PUSH")).toEqual(
-			open("/terminal/abc"),
-		);
+		expect(
+			decide("/terminal/sessions", "/terminal/abc?instance=w1", "PUSH"),
+		).toEqual(open("/terminal/abc?instance=w1"));
 	});
 
 	it("keeps the sessions of the native Terminal in its one window, and another app's window is still another window", () => {

@@ -57,9 +57,12 @@ import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
 import { StatusBar } from "./StatusBar";
-import { TabStrip, useOpenTabs } from "./TabStrip";
+import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
+import { useTabMoves } from "./tab-moves";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
+import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
+import { ownerOf, readTerminalWindows } from "./windows";
 import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
 import "./terminal.css";
 import "./phone.css";
@@ -124,12 +127,15 @@ function Banner({
 	);
 }
 
-const AllSessions = () => (
-	<NavLink href="/terminal/sessions" className="btn btn-sm">
-		<Icon name="list" size="sm" />
-		<span>All sessions</span>
-	</NavLink>
-);
+function AllSessions() {
+	const win = useTerminalWindow();
+	return (
+		<NavLink href={win.href("/terminal/sessions")} className="btn btn-sm">
+			<Icon name="list" size="sm" />
+			<span>All sessions</span>
+		</NavLink>
+	);
+}
 
 /** Seconds until `at`, counting down. */
 function useSecondsUntil(at: number | null) {
@@ -179,6 +185,7 @@ function Overlay({
 	/** `/terminal/new` on the machine and in the directory of this session, when they are known. */
 	startHere: string | undefined;
 }) {
+	const win = useTerminalWindow();
 	let content: ReactNode = null;
 	let card = true;
 	switch (socket.state) {
@@ -277,7 +284,10 @@ function Overlay({
 					actions={
 						<>
 							<AllSessions />
-							<NavLink href="/terminal/new" className="btn btn-sm btn-primary">
+							<NavLink
+								href={win.href("/terminal/new")}
+								className="btn btn-sm btn-primary"
+							>
 								<Icon name="plus" size="sm" />
 								<span>New session</span>
 							</NavLink>
@@ -405,7 +415,9 @@ export function Workspace({
 	const sessions = useSessionList();
 	const { settings, update } = useTerminalSettings();
 	const [renderer, setRenderer] = useRenderer();
-	const { tabs, close } = useOpenTabs(sessionId);
+	const tw = useTerminalWindow();
+	const { tabs, close, reorder } = useOpenTabs(sessionId, sessions.data);
+	const moves = useTabMoves(sessions.data);
 	const hostRef = useRef<HTMLDivElement>(null);
 	const termRef = useRef<XtermHandle | null>(null);
 	const socketRef = useRef<TerminalSocket | null>(null);
@@ -562,13 +574,44 @@ export function Workspace({
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
+	const windowFocusedRef = useRef(win?.focused);
+	windowFocusedRef.current = win?.focused;
 	useEffect(() => {
-		if (interactive && !chatShownRef.current) termRef.current?.focus();
+		// Focusing raises the window: one behind another stays there when its session comes up (several Terminal windows).
+		if (!interactive || windowFocusedRef.current === false) return;
+		// A tab being renamed keeps the keyboard: the connection of the session being named may just have come up.
+		const renaming =
+			document.activeElement?.classList.contains("trm-tab-rename");
+		if (!chatShownRef.current && !renaming) termRef.current?.focus();
 	}, [interactive]);
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
+
+	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
+	const setTitle = useRef(win?.setTitle);
+	setTitle.current = win?.setTitle;
+	const sessionName = session?.name;
+	useEffect(() => {
+		if (!sessionName) return;
+		setTitle.current?.(sessionName);
+		return () => setTitle.current?.("Terminal");
+	}, [sessionName]);
+
+	// The session on screen is now a tab of another open window (moved there, or claimed by it): show the neighbour, so this
+	// window lets go of the session and two sockets of this device never fight for it. The session runs on either way.
+	const place = useRef(0);
+	if (tabs.includes(sessionId)) place.current = tabs.indexOf(sessionId);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tabs` is the change that is waited for
+	useEffect(() => {
+		const lists = readTerminalWindows();
+		const owner = ownerOf(lists, sessionId);
+		if (!tw.others.some((other) => other.name === owner)) return;
+		const rest = lists[tw.name] ?? [];
+		const next = rest[Math.max(0, place.current - 1)];
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
+	}, [tabs, tw.others, sessionId]);
 
 	// The Files button opens the Files app at the session's folder: the machine's files (the remote view) for a session on a
 	// machine, the host's for a session on the host. Whether the machine can be reached is asked of the server. The app keeps
@@ -795,7 +838,7 @@ export function Workspace({
 			return;
 		}
 		socket.detach();
-		go("/terminal/sessions");
+		go(tw.href("/terminal/sessions"));
 	};
 	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
 	const finishTabClose = (id: string) => {
@@ -805,8 +848,8 @@ export function Workspace({
 		const rest = tabs.filter((t) => t !== id);
 		go(
 			rest.length
-				? `/terminal/${rest[Math.max(0, tabs.indexOf(id) - 1)]}`
-				: "/terminal/sessions",
+				? tw.href(`/terminal/${rest[Math.max(0, tabs.indexOf(id) - 1)]}`)
+				: tw.href("/terminal/sessions"),
 		);
 	};
 	const closeTab = (id: string) => {
@@ -852,19 +895,39 @@ export function Workspace({
 		else finishTabClose(ask.id);
 	};
 
-	// In a window the open sessions are the window's title bar (the Terminal is one window with its sessions as tabs).
+	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
+	const killTab = (id: string) => {
+		const listedTab = sessions.data?.find((s) => s.id === id);
+		if (listedTab?.state !== "running") return;
+		setCloseAsk({
+			id,
+			name: listedTab.name,
+			controlledBy: otherController(listedTab, device),
+		});
+	};
+	const strip = {
+		currentId: sessionId,
+		tabs,
+		sessions: sessions.data,
+		device,
+		onOpen: (id: string) => go(tw.href(`/terminal/${id}`)),
+		onClose: closeTab,
+		onKill: killTab,
+		onReorder: reorder,
+		newHref: tw.href("/terminal/new"),
+		sessionsHref: tw.href("/terminal/sessions"),
+	};
+
+	// In a window the open sessions are the window's title bar (each Terminal window has its own tabs).
 	useScreen(
 		win
 			? {
 					title: "Terminal",
 					titleBar: (
 						<TabStrip
-							currentId={sessionId}
-							tabs={tabs}
-							sessions={sessions.data}
-							device={device}
-							onOpen={(id) => go(`/terminal/${id}`)}
-							onClose={closeTab}
+							{...strip}
+							moves={moves}
+							windowNumber={tw.number}
 							onNavigate={go}
 						/>
 					),
@@ -872,8 +935,9 @@ export function Workspace({
 			: null,
 	);
 
-	const openHistory = () => go(`/terminal/${sessionId}?history=true`);
-	const closeHistory = () => go(`/terminal/${sessionId}`);
+	const openHistory = () =>
+		go(tw.href(`/terminal/${sessionId}`, { history: true }));
+	const closeHistory = () => go(tw.href(`/terminal/${sessionId}`));
 	const swipe = useSwipeToHistory(
 		isDesktop || history ? undefined : openHistory,
 	);
@@ -882,16 +946,7 @@ export function Workspace({
 		<section className="trm-ws" aria-label="Terminal">
 			{isDesktop ? (
 				<div className="trm-top">
-					{win ? null : (
-						<TabStrip
-							currentId={sessionId}
-							tabs={tabs}
-							sessions={sessions.data}
-							device={device}
-							onOpen={(id) => go(`/terminal/${id}`)}
-							onClose={closeTab}
-						/>
-					)}
+					{win ? null : <TabStrip {...strip} />}
 					<Toolbar
 						sessionId={sessionId}
 						role={socket.role}
@@ -921,7 +976,7 @@ export function Workspace({
 					sessionId={sessionId}
 					sessions={sessions.data}
 					device={device}
-					onOpen={(id) => go(`/terminal/${id}`)}
+					onOpen={(id) => go(tw.href(`/terminal/${id}`))}
 					onBack={onPhone ? host?.back : undefined}
 					onDetach={detach}
 					onHistory={openHistory}
@@ -957,7 +1012,7 @@ export function Workspace({
 						name={name}
 						sessionId={sessionId}
 						controllerLabel={session?.controller?.device.label}
-						startHere={session ? startHereHref(session) : undefined}
+						startHere={session ? tw.href(startHereHref(session)) : undefined}
 					/>
 					{history ? (
 						<HistoryViewer

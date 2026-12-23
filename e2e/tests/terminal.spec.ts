@@ -288,6 +288,98 @@ test.describe("the Terminal in the native shell", () => {
 		await expect(terminalWindow(page)).toHaveCount(1);
 	});
 
+	/** The tabs of the `n`th Terminal window (opening order), by their names. */
+	const tabsOf = (page: Page, n: number) =>
+		terminalWindow(page).nth(n).locator(".wm-bar .trm-tab-n");
+
+	/** A further session from the title bar's "+". */
+	async function plusSession(page: Page, name: string) {
+		await terminalWindow(page)
+			.locator(".wm-bar")
+			.getByRole("link", { name: "New session" })
+			.click();
+		const dialog = page.getByRole("dialog", { name: "New terminal session" });
+		await dialog.getByLabel("Session name").fill(name);
+		await dialog.getByRole("button", { name: "Create session" }).click();
+		await connected(page);
+	}
+
+	test("tabs are reordered and renamed, move to another window and back, and both windows come back after a reload", async ({
+		page,
+		server,
+	}) => {
+		await pinDomTerminalRenderer(page.context());
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await newSession(page, "alpha");
+		await plusSession(page, "beta");
+		await plusSession(page, "gamma");
+		await expect(tabsOf(page, 0)).toHaveText(["alpha", "beta", "gamma"]);
+		await run(page, "echo still-here");
+		await expect(line(page, "still-here")).toHaveCount(1);
+
+		// Drag gamma in front of alpha.
+		const tab = (name: string) =>
+			barTabs(page).filter({ hasText: new RegExp(`^${name}$`) });
+		const from = await tab("gamma").boundingBox();
+		const to = await tab("alpha").boundingBox();
+		if (!from || !to) throw new Error("tabs not on screen");
+		await page.mouse.move(from.x + 30, from.y + from.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(to.x + 4, to.y + to.height / 2, { steps: 10 });
+		await page.mouse.up();
+		await expect(tabsOf(page, 0)).toHaveText(["gamma", "alpha", "beta"]);
+		// the drag did not choose another tab
+		await expect(tab("gamma")).toHaveAttribute("aria-selected", "true");
+
+		// Rename in place.
+		await tab("beta").dblclick();
+		await page.getByRole("textbox", { name: "Session name" }).fill("build");
+		await page.keyboard.press("Enter");
+		await expect(tabsOf(page, 0)).toHaveText(["gamma", "alpha", "build"]);
+		// renaming did not maximize the window
+		await expect(terminalWindow(page)).not.toHaveClass(/is-max/);
+
+		// The tab on screen moves to a window of its own, tiled right; the first window shows its neighbour.
+		await tab("gamma").click();
+		await connected(page);
+		await run(page, "echo moved-along");
+		await expect(line(page, "moved-along")).toHaveCount(1);
+		await tab("gamma").click({ button: "right" });
+		await page
+			.getByRole("menuitem", { name: "Move to new window on the right" })
+			.click();
+		await expect(terminalWindow(page)).toHaveCount(2);
+		await expect(tabsOf(page, 0)).toHaveText(["alpha", "build"]);
+		await expect(tabsOf(page, 1)).toHaveText(["gamma"]);
+		// the session kept running: its output is on screen in the new window, which is in front and controls it
+		const second = terminalWindow(page).nth(1);
+		await expect(second).toHaveClass(/is-focus/);
+		await expect(second.locator(".xterm-rows")).toContainText("moved-along");
+		await expect(second.locator(".trm-status")).toContainText("Controller");
+		await expect(
+			terminalWindow(page).first().locator(".trm-status"),
+		).toContainText("Controller");
+		// only the tab in front is attached: each window shows one terminal
+		await expect(page.locator(".xterm-rows")).toHaveCount(2);
+
+		// A reload brings both windows back, each with its tabs.
+		await page.waitForTimeout(800);
+		await page.reload();
+		await expect(terminalWindow(page)).toHaveCount(2);
+		await expect(tabsOf(page, 0)).toHaveText(["alpha", "build"]);
+		await expect(tabsOf(page, 1)).toHaveText(["gamma"]);
+		await expect(second.locator(".xterm-rows")).toContainText("moved-along");
+
+		// Back into the first window; the window left empty closes.
+		await second.locator(".wm-bar").getByRole("tab").click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Move to Window 1" }).click();
+		await expect(terminalWindow(page)).toHaveCount(1);
+		await expect(tabsOf(page, 0)).toHaveText(["alpha", "build", "gamma"]);
+		await expect(page.locator(".xterm-rows")).toContainText("moved-along");
+		await expect(page.locator(".trm-status")).toContainText("Controller");
+	});
+
 	test("the welcome screen offers New session, Files and VS Code; Files opens the Files app and VS Code says why it is off", async ({
 		page,
 		server,
