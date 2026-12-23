@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import {
 	existsSync,
 	readFileSync,
@@ -6,14 +7,22 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { finished } from "node:stream/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-	type SftpClient,
+	SftpClient,
 	SftpConnectionError,
 	type SftpListing,
 	SftpStatusError,
 } from "./client.js";
-import { FXP } from "./packets.js";
+import {
+	decodeRequest,
+	encodeResponse,
+	FrameParser,
+	FX,
+	FXP,
+} from "./packets.js";
 import {
 	ANY,
 	collect,
@@ -698,5 +707,130 @@ describe("limits on what is asked for", () => {
 			SftpStatusError,
 		);
 		expect(server.requests.length).toBe(sent + 1);
+	});
+});
+
+describe("a connection that ends", () => {
+	test("one that breaks in the same bytes as the last answer of the hello is not handed out", async () => {
+		const io = { stdin: new PassThrough(), stdout: new PassThrough() };
+		const parser = new FrameParser(1024 * 1024);
+		io.stdin.on("data", (chunk: Buffer) => {
+			for (const payload of parser.push(chunk)) {
+				const req = decodeRequest(payload);
+				if (req.type === FXP.INIT)
+					io.stdout.write(
+						encodeResponse({
+							type: FXP.VERSION,
+							version: 3,
+							extensions: [{ name: "limits@openssh.com", data: "1" }],
+						}),
+					);
+				else
+					io.stdout.write(
+						Buffer.concat([
+							encodeResponse({
+								type: FXP.STATUS,
+								id: req.id,
+								code: FX.OP_UNSUPPORTED,
+								message: "",
+								lang: "",
+							}),
+							// and an answer nobody asked for
+							encodeResponse({
+								type: FXP.STATUS,
+								id: req.id + 1000,
+								code: FX.OK,
+								message: "",
+								lang: "",
+							}),
+						]),
+					);
+			}
+		});
+		await expect(
+			SftpClient.open(io, { name: "web-02" }),
+		).rejects.toBeInstanceOf(SftpConnectionError);
+	});
+
+	test("transfers that wait for their reader or writer hear of it", async () => {
+		const { client, server } = await up({ "f.bin": pattern(2 * 1024 * 1024) });
+		const write = client.createWriteStream("/w", { exclusive: true });
+		const writeFailed = once(write, "error");
+		await new Promise((resolve) => write.write("abc", resolve));
+		// nobody takes the bytes: the reads that fit are answered, and then nothing more is asked
+		const read = client.createReadStream("/f.bin", ANY);
+		const readFailed = once(read, "error");
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		server.close();
+		const [[first], [second]] = await Promise.all([writeFailed, readFailed]);
+		expect(first).toBeInstanceOf(SftpConnectionError);
+		expect(second).toBeInstanceOf(SftpConnectionError);
+	}, 3000);
+
+	test("a download that has arrived whole is still delivered", async () => {
+		const data = pattern(1000);
+		const { client, server } = await up({ "f.bin": data });
+		const read = client.createReadStream("/f.bin", {
+			end: 999,
+			maxBytes: 1000,
+		});
+		await once(read, "readable");
+		server.close();
+		await settle();
+		expect(await collect(read)).toEqual(data);
+	});
+});
+
+describe("a file written in the place of another", () => {
+	const written = async (
+		refuse: boolean,
+		like: { uid?: number; gid?: number; mode: number },
+	) => {
+		const { client, server, root } = await up(
+			{},
+			{
+				intercept: (req) =>
+					refuse && req.type === FXP.FSETSTAT && req.attrs.gid !== undefined
+						? { code: FX.PERMISSION_DENIED }
+						: undefined,
+			},
+		);
+		const file = client.createWriteStream("/f", { exclusive: true, like });
+		file.end("x");
+		await finished(file);
+		return { file, server, made: statSync(join(root, "f")) };
+	};
+
+	test("owner, group and mode are set on the open file, never by its name", async () => {
+		const uid = process.getuid?.() ?? 0;
+		const { file, server, made } = await written(true, {
+			uid,
+			gid: 4242,
+			mode: 0o640,
+		});
+		expect(file.ownerKept).toBe(false);
+		expect(made.mode & 0o777).toBe(0o640);
+		const types = server.requests.map((r) => r.type);
+		expect(types).not.toContain(FXP.SETSTAT);
+		expect(types.filter((type) => type === FXP.FSETSTAT)).toHaveLength(2);
+		// before the file is closed
+		expect(types.lastIndexOf(FXP.FSETSTAT)).toBeLessThan(
+			types.indexOf(FXP.CLOSE),
+		);
+	});
+
+	test("an owner it has already is not asked for", async () => {
+		const { client, server, root } = await up({ own: "" });
+		const { uid, gid } = statSync(join(root, "own"));
+		const file = client.createWriteStream("/f", {
+			exclusive: true,
+			like: { uid, gid, mode: 0o600 },
+		});
+		file.end("x");
+		await finished(file);
+		expect(file.ownerKept).toBe(true);
+		expect(server.requests.filter((r) => r.type === FXP.FSETSTAT)).toHaveLength(
+			1,
+		);
 	});
 });

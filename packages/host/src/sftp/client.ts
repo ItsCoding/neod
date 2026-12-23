@@ -182,6 +182,23 @@ export interface SftpReadOptions {
  * deletes or shows it has to decide what to say about what is left out (a copy that "succeeds" without some files, or a
  * delete that ends in "the folder is not empty").
  */
+export interface SftpWriteOptions {
+	/** Fails when the file exists. */
+	exclusive: boolean;
+	/** The permission bits a new file is made with. */
+	mode?: number;
+	/**
+	 * The file this one takes the place of. Its owner and group (as far as the server allows) and its permission bits are
+	 * set on the open file, never by its name: a name may have become a link to something else meanwhile.
+	 */
+	like?: { uid?: number; gid?: number; mode: number };
+}
+
+export interface SftpFileWriter extends Writable {
+	/** After `finish`: false when the server would not give the file the owner and group of `like`. */
+	readonly ownerKept: boolean;
+}
+
 export type SftpListing =
 	| {
 			/** Every name of the folder is in `entries` (`.` and `..` apart). */
@@ -362,6 +379,11 @@ class Link extends EventEmitter {
 	readonly #parser: FrameParser;
 	readonly #pending = new Map<number, Pending>();
 	readonly #handles = new Set<string>();
+	/**
+	 * The transfers that run, told when the connection ends: one that waits for its reader or writer asks nothing, and would
+	 * learn it only at its next request.
+	 */
+	readonly transfers = new Set<(error: SftpConnectionError) => void>();
 	#opening = 0;
 	/** Handles whose CLOSE is not answered yet. They still count as open, which bounds the CLOSEs that can wait. */
 	#closing = 0;
@@ -587,6 +609,8 @@ class Link extends EventEmitter {
 		this.#io.stdin.on("error", () => undefined);
 		this.#io.stdout.destroy();
 		this.#io.stdin.destroy();
+		for (const ended of this.transfers) ended(err);
+		this.transfers.clear();
 		this.emit("close", err);
 	}
 
@@ -842,6 +866,8 @@ export class SftpClient extends EventEmitter {
 					if (!(err instanceof SftpStatusError)) throw err;
 				}
 			}
+			// it may have ended with the very bytes of the last answer: nobody would hear of that later
+			if (link.error) throw link.error;
 		} catch (err) {
 			link.close();
 			throw err;
@@ -1066,10 +1092,7 @@ export class SftpClient extends EventEmitter {
 	 * Only `finish` means that the upload is complete. A write callback does not: the one of a chunk that was cut short by
 	 * `destroy()` reports no error.
 	 */
-	createWriteStream(
-		path: string,
-		o: { exclusive: boolean; mode?: number },
-	): Writable {
+	createWriteStream(path: string, o: SftpWriteOptions): SftpFileWriter {
 		return new SftpWriteStream(this.#link, path, o);
 	}
 }
@@ -1196,10 +1219,20 @@ class SftpReadStream extends Readable {
 	readonly #givenUp = new Promise<void>((resolve) => {
 		this.#giveUp = resolve;
 	});
+	/** The connection ended. A download that has arrived whole is still delivered. */
+	readonly #lost = (error: SftpConnectionError): void => {
+		const arrived =
+			this.#finished ||
+			(this.#slots.every((slot) => slot.done && !slot.error) &&
+				(this.#eofAt !== Number.POSITIVE_INFINITY ||
+					this.#next >= this.#endExcl));
+		if (!arrived) this.destroy(error);
+	};
 
 	constructor(link: Link, path: string, o: SftpReadOptions) {
 		super({ highWaterMark: 64 * 1024 });
 		this.#link = link;
+		link.transfers.add(this.#lost);
 		this.#path = path;
 		this.#next = o.start ?? 0;
 		this.#maxBytes = o.maxBytes;
@@ -1254,6 +1287,7 @@ class SftpReadStream extends Readable {
 	}
 
 	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
+		this.#link.transfers.delete(this.#lost);
 		if (this.#handle) void this.#handle.release().then(() => cb(err));
 		else cb(err);
 	}
@@ -1384,11 +1418,13 @@ function acceptData(r: SftpResponse, asked: number): Buffer | null {
 	return protocol("answer of the wrong kind");
 }
 
-class SftpWriteStream extends Writable {
+class SftpWriteStream extends Writable implements SftpFileWriter {
 	readonly #link: Link;
 	readonly #path: string;
 	readonly #exclusive: boolean;
 	readonly #mode: number | undefined;
+	readonly #like: SftpWriteOptions["like"];
+	#ownerKept = true;
 	#handle: OpenHandle | undefined;
 	#offset = 0;
 	#inflight = 0;
@@ -1398,17 +1434,48 @@ class SftpWriteStream extends Writable {
 	readonly #givenUp = new Promise<void>((resolve) => {
 		this.#giveUp = resolve;
 	});
+	/** The server has closed the file: it is complete whatever happens to the connection now. */
+	#closedWhole = false;
+	readonly #lost = (error: SftpConnectionError): void => {
+		if (!this.#closedWhole) this.destroy(error);
+	};
 
-	constructor(
-		link: Link,
-		path: string,
-		o: { exclusive: boolean; mode?: number },
-	) {
+	constructor(link: Link, path: string, o: SftpWriteOptions) {
 		super({ highWaterMark: 256 * 1024 });
 		this.#link = link;
+		link.transfers.add(this.#lost);
 		this.#path = path;
 		this.#exclusive = o.exclusive;
 		this.#mode = o.mode;
+		this.#like = o.like;
+	}
+
+	get ownerKept(): boolean {
+		return this.#ownerKept;
+	}
+
+	/** Owner and group first: a change of them takes the set-id bits away. */
+	async #takeAfter(
+		handle: OpenHandle,
+		{ uid, gid, mode }: NonNullable<SftpWriteOptions["like"]>,
+	): Promise<void> {
+		const set = (attrs: SftpAttrs) =>
+			handle.request(
+				(id, h) => ({ type: FXP.FSETSTAT, id, handle: h, attrs }),
+				acceptOk,
+			);
+		if (uid !== undefined && gid !== undefined) {
+			const made = await handle.request(
+				(id, h) => ({ type: FXP.FSTAT, id, handle: h }),
+				acceptAttrs,
+			);
+			if (made.uid !== uid || made.gid !== gid)
+				await set({ uid, gid }).catch((error: unknown) => {
+					if (!(error instanceof SftpStatusError)) throw error;
+					this.#ownerKept = false;
+				});
+		}
+		await set({ permissions: mode });
 	}
 
 	override _construct(cb: (err?: Error | null) => void): void {
@@ -1500,6 +1567,7 @@ class SftpWriteStream extends Writable {
 			if (this.#failure) throw this.#failure;
 			const handle = this.#handle;
 			if (!handle) throw new SftpConnectionError("closed", this.#link.name);
+			if (this.#like) await this.#takeAfter(handle, this.#like);
 			if (this.#link.features.fsync)
 				// The server says nothing while it flushes a large file to a slow disk.
 				await handle.request(
@@ -1514,6 +1582,7 @@ class SftpWriteStream extends Writable {
 				);
 			// A stream destroyed during the fsync has sent its CLOSE already; this waits for that one.
 			await handle.close(this.#link.transferTimeoutMs);
+			this.#closedWhole = true;
 		})().then(
 			() => cb(),
 			(err: unknown) => cb(err as Error),
@@ -1521,6 +1590,7 @@ class SftpWriteStream extends Writable {
 	}
 
 	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
+		this.#link.transfers.delete(this.#lost);
 		this.#wake();
 		// An upload that is given up is not flushed for its own sake: its CLOSE gets the normal silence limit, so that a silent
 		// server is cut after that, not after the long one.

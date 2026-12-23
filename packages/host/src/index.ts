@@ -412,6 +412,7 @@ export {
 	type SftpConnectionReason,
 	type SftpEntry,
 	type SftpFeatures,
+	type SftpFileWriter,
 	type SftpFsStat,
 	type SftpIo,
 	type SftpKind,
@@ -422,6 +423,7 @@ export {
 	type SftpStat,
 	SftpStatusError,
 	type SftpStatusReason,
+	type SftpWriteOptions,
 } from "./sftp/client.js";
 export {
 	createFakeSftpServer,
