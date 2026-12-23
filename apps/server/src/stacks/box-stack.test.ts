@@ -108,6 +108,51 @@ describe("a stack on another box", () => {
 		});
 	});
 
+	test("its containers in the detail say which box they are on, and when it is away", async () => {
+		await service().create(boxInput("web"));
+		await deploy();
+		await t.h.host.dockers.remote.containers({ all: true });
+		const there = await service().get("web");
+		expect(there?.containerList).toEqual([
+			expect.objectContaining({ box: "box-00000b02", offline: false }),
+		]);
+		t.box.setAway(true);
+		await waitFor(() => t.box.connection.state.link !== "online", "away");
+		const gone = await service().get("web");
+		expect(gone?.containerList).toEqual([
+			expect.objectContaining({
+				box: "box-00000b02",
+				offline: true,
+				seenAt: expect.any(Number),
+			}),
+		]);
+	});
+
+	test("the list and the detail do not wait for the box's numbers", async () => {
+		const stats = t.stacks.docker.stats.bind(t.stacks.docker);
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		t.stacks.docker.stats = async () => {
+			await gate;
+			return await stats();
+		};
+		await service().create(boxInput("web"));
+		await deploy();
+		const [view] = await service().list();
+		expect(view).toMatchObject({ state: "running", memoryBytes: null });
+		const detail = await service().get("web");
+		expect(detail?.containerList[0]?.memoryBytes).toBeNull();
+		release();
+		// the numbers that arrived are shown, and asked for again once they are old
+		await waitFor(async () => {
+			t.h.now.value += 10_000;
+			const [next] = await service().list();
+			return next?.memoryBytes !== null;
+		}, "the numbers");
+	});
+
 	test("its direct port is compared with the same computer's only, and its address is the box's", async () => {
 		await service().create(boxInput("web"));
 		service().store.update(

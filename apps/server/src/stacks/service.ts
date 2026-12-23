@@ -172,6 +172,15 @@ export interface BusyOp {
 }
 
 const WINDOW_MS = 10 * 60_000;
+/** A box's numbers are asked for again after this long. */
+const SAMPLE_MS = 5_000;
+
+/** A container of another box: which one, and whether what is known of it is old. */
+type FarContainer = ContainerRecord & {
+	box: BoxId;
+	offline: boolean;
+	seenAt: number | null;
+};
 
 /** Restarts of each container over the last 10 minutes, from the counts Docker reports at each look. */
 class RestartTracker {
@@ -426,8 +435,8 @@ export class StackService {
 	 */
 	private async farContainers(
 		rows: StackRow[],
-	): Promise<Map<string, ContainerRecord[]>> {
-		const out = new Map<string, ContainerRecord[]>();
+	): Promise<Map<string, FarContainer[]>> {
+		const out = new Map<string, FarContainer[]>();
 		const far = rows.filter(isElsewhere);
 		const docker = this.opts.boxes?.docker;
 		if (far.length === 0 || !docker) return out;
@@ -696,26 +705,56 @@ export class StackService {
 	): Promise<Map<string, { cpu: number; mem: number }>> {
 		const out = new Map<string, { cpu: number; mem: number }>();
 		const boxes = this.opts.boxes;
-		const online = [...new Set(rows.filter(isElsewhere).map(boxOf))].filter(
-			(id) => boxes?.find(id)?.link === "online",
-		);
-		const drivers = [
-			() => this.opts.docker.stats(),
-			...online.map(
-				(id) => async () => (await boxes?.docker.on(id).stats()) ?? [],
-			),
-		];
-		await Promise.all(
-			drivers.map(async (stats) => {
-				try {
-					for (const s of await stats())
-						out.set(s.id, { cpu: s.cpuPercent, mem: s.memoryBytes });
-				} catch {
-					// no live numbers
-				}
-			}),
-		);
+		for (const id of new Set(rows.filter(isElsewhere).map(boxOf)))
+			if (boxes?.find(id)?.link === "online")
+				for (const [container, numbers] of this.farStatsOf(id))
+					out.set(container, numbers);
+		try {
+			for (const s of await this.opts.docker.stats())
+				out.set(s.id, { cpu: s.cpuPercent, mem: s.memoryBytes });
+		} catch {
+			// no live numbers
+		}
 		return out;
+	}
+
+	private readonly farStats = new Map<
+		BoxId,
+		{
+			at: number;
+			asking: boolean;
+			stats: Map<string, { cpu: number; mem: number }>;
+		}
+	>();
+
+	/** The last numbers of a box; asks for new ones in the background, so that no list of this server waits for a box. */
+	private farStatsOf(box: BoxId): Map<string, { cpu: number; mem: number }> {
+		const entry = this.farStats.get(box) ?? {
+			at: Number.NEGATIVE_INFINITY,
+			asking: false,
+			stats: new Map<string, { cpu: number; mem: number }>(),
+		};
+		this.farStats.set(box, entry);
+		const boxes = this.opts.boxes;
+		if (boxes && !entry.asking && this.opts.clock() - entry.at >= SAMPLE_MS) {
+			entry.asking = true;
+			void (async () => await boxes.docker.on(box).stats())()
+				.then((stats) => {
+					entry.stats = new Map(
+						stats.map((s) => [
+							s.id,
+							{ cpu: s.cpuPercent, mem: s.memoryBytes },
+						]),
+					);
+					entry.at = this.opts.clock();
+				})
+				// a box that does not answer has no numbers; its lists say that it is away
+				.catch(() => entry.stats.clear())
+				.finally(() => {
+					entry.asking = false;
+				});
+		}
+		return entry.stats;
 	}
 
 	private async views(rows: StackRow[]): Promise<Stack[]> {
@@ -862,7 +901,7 @@ export class StackService {
 		if (!view) return null;
 		const layout = this.layoutOf(row);
 		const project = this.projectOf(row);
-		const containers =
+		const containers: (ContainerRecord & Partial<FarContainer>)[] =
 			(isElsewhere(row)
 				? (await this.farContainers([row])).get(row.id)
 				: (await this.containersByProject()).get(row.name)) ?? [];
@@ -916,6 +955,14 @@ export class StackService {
 					networks: c.networks,
 					cpuPercent: stats.get(c.id)?.cpu ?? null,
 					memoryBytes: stats.get(c.id)?.mem ?? null,
+					// which computer an action on this row has to go to
+					...(c.box === undefined
+						? {}
+						: {
+								box: c.box,
+								offline: c.offline,
+								...(typeof c.seenAt === "number" ? { seenAt: c.seenAt } : {}),
+							}),
 				}),
 			),
 			webhook: null,
