@@ -15,6 +15,7 @@ import {
 import { useItemDialogs } from "../shell/dialogs";
 import { formatBytes, formatTime, useZone } from "../shell/format";
 import { RunProgress } from "../shell/job-progress";
+import { keptWords } from "../shell/keep";
 import {
 	dayWord,
 	groupByDay,
@@ -62,6 +63,7 @@ function RunRow({
 	const result = resultFilterOf(run);
 	const problem = result === "failed" || result === "skipped";
 	const open = () => item && go(itemHref(item.id));
+	const kept = run.pruned ? null : keptWords(run, Date.now(), zone);
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: the row holds a button of its own; the item name is the link
 		<div
@@ -154,6 +156,12 @@ function RunRow({
 			{result === "done" && run.error ? (
 				<div className="bk-run-note mono" data-testid="bk-note">
 					{run.error}
+				</div>
+			) : null}
+			{run.note || kept ? (
+				<div className="bk-run-label" data-testid="bk-user-note">
+					{run.note ? <span>{run.note}</span> : null}
+					{kept ? <Badge kind="info">{kept}</Badge> : null}
 				</div>
 			) : null}
 			{(item?.kind.startsWith("server-") || item?.kind === "icloud") &&

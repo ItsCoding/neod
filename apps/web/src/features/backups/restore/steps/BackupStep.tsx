@@ -44,6 +44,7 @@ export function BackupStep({ item, draft, update, ctx }: StepProps) {
 							value: p.pointId,
 							title: formatDateTime(p.at, ctx.zone),
 							desc: [
+								p.note ? `“${p.note}”` : null,
 								p.bytes !== null ? formatBytes(p.bytes) : null,
 								p.consistency
 									? (CONSISTENCY[p.consistency] ?? p.consistency)

@@ -30,6 +30,11 @@ test.describe("with the repository set up", () => {
 		// Back up now from there: the job's progress, then the summary has the backup (the schedule is still off).
 		await machines.getByRole("button", { name: "Back up now" }).click();
 		const run = page.getByRole("dialog", { name: "Back up now" });
+		// a note on this one backup: it is kept until the owner deletes it
+		await run.getByRole("textbox", { name: /^Note/ }).fill("before v5 upgrade");
+		await expect(
+			run.getByRole("combobox", { name: "Keep this backup" }),
+		).toHaveValue("forever");
 		await run.getByRole("button", { name: "Back up", exact: true }).click();
 		await expect(run.getByText("The backup is ready")).toBeVisible({
 			timeout: 60_000,
@@ -41,9 +46,12 @@ test.describe("with the repository set up", () => {
 
 		// In Backups the backup is listed with Verify and Restore.
 		await machines.getByRole("link", { name: "Open in Backups" }).click();
-		await expect(
-			appFrame(page, "backups").getByTestId("bk-point").first(),
-		).toBeVisible();
+		const point = appFrame(page, "backups").getByTestId("bk-point").first();
+		await expect(point).toBeVisible();
+		await expect(point.getByTestId("bk-user-note")).toHaveText(
+			"before v5 upgrade",
+		);
+		await expect(point.getByText("Kept until you delete it")).toBeVisible();
 		await pointAction(page, "Verify", isMobile);
 		await expect(page.getByText("The backup is intact")).toBeVisible({
 			timeout: 30_000,

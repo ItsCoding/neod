@@ -1,4 +1,9 @@
-import type { BackupItemView, ItemConfig } from "@neo/shared";
+import type {
+	BackupItemView,
+	BackupRunView,
+	ItemConfig,
+	ItemRunNowInput,
+} from "@neo/shared";
 import { type ReactNode, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -14,7 +19,9 @@ import { BACKUPS_KEY, useItemActions, useItemConfig } from "../queries";
 import { RestoreSheet } from "../restore/RestoreSheet";
 import { blockerFor, useBackupBlocker } from "./BackupsFrame";
 import { JobSteps } from "./job-progress";
+import { keepIsOver } from "./keep";
 import { keepWords, runAllText, scheduleLine } from "./model";
+import { NoteFields, useNoteValue } from "./NoteFields";
 
 /** What a backup of the item takes in, one line each, from its configuration. */
 export function includedLines(config: ItemConfig | undefined): string[] {
@@ -53,6 +60,12 @@ export function BackUpNowDialog({
 	const icloud = useICloud(cloud);
 	const { runNow } = useItemActions();
 	const [jobId, setJobId] = useState<string | null>(null);
+	const form = useNoteValue({ note: "", keep: "auto" });
+	const input: ItemRunNowInput = {
+		id: item.id,
+		...(form.note.trim() ? { note: form.note.trim() } : {}),
+		...(form.keep !== "auto" ? { keep: form.keep } : {}),
+	};
 	const { job } = useWatchJob(jobId, { invalidate: [BACKUPS_KEY] });
 	const running =
 		jobId !== null &&
@@ -81,7 +94,7 @@ export function BackUpNowDialog({
 							loading={runNow.isPending || running}
 							disabled={blocker !== null || jobId !== null}
 							onClick={() =>
-								runNow.mutate(item.id, { onSuccess: (r) => setJobId(r.jobId) })
+								runNow.mutate(input, { onSuccess: (r) => setJobId(r.jobId) })
 							}
 						>
 							{failed ? "Try again" : "Back up"}
@@ -146,6 +159,14 @@ export function BackUpNowDialog({
 						It is down while the copy runs and starts again by itself.
 					</Banner>
 				) : null}
+				{!cloud && jobId === null ? (
+					<NoteFields
+						form={form}
+						trigger="manual"
+						retention={item.schedule.retention}
+						help="A backup you start never pushes a scheduled one out."
+					/>
+				) : null}
 				{jobId !== null ? <JobSteps job={job} /> : null}
 				{ready ? (
 					<Banner kind="success" title="The backup is ready">
@@ -185,7 +206,7 @@ export function TurnOnDialog({
 		setError(undefined);
 		try {
 			await setEnabled.mutateAsync({ id: item.id, enabled: true });
-			if (now) await runNow.mutateAsync(item.id);
+			if (now) await runNow.mutateAsync({ id: item.id });
 			toast(
 				now
 					? `Backups of ${item.name} are on; the first backup has started`
@@ -327,16 +348,92 @@ export function RunAllDialog({
 	);
 }
 
+/** "Add note…" / "Edit note…" of one backup: the note and how long the backup stays. */
+export function NoteDialog({
+	item,
+	run,
+	label,
+	onClose,
+}: {
+	item: BackupItemView;
+	run: BackupRunView;
+	label: string;
+	onClose: () => void;
+}) {
+	const toast = useToast();
+	const { setNote } = useItemActions();
+	const form = useNoteValue({
+		note: run.note ?? "",
+		keep: run.keep ?? "auto",
+	});
+	const save = () =>
+		setNote.mutate(
+			{ id: item.id, runId: run.id, note: form.note.trim(), keep: form.keep },
+			{
+				onSuccess: () => {
+					toast("Saved", { kind: "success" });
+					onClose();
+				},
+			},
+		);
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => !open && !setNote.isPending && onClose()}
+			title={run.note ? "Edit note" : "Add note"}
+			subtitle={`${item.name} · ${label}`}
+			icon="edit"
+			size="sm"
+			footer={
+				<>
+					<Button onClick={onClose} disabled={setNote.isPending}>
+						Cancel
+					</Button>
+					<Button variant="primary" loading={setNote.isPending} onClick={save}>
+						Save
+					</Button>
+				</>
+			}
+		>
+			<form
+				className="stack-12"
+				onSubmit={(event) => {
+					event.preventDefault();
+					save();
+				}}
+			>
+				<NoteFields
+					form={form}
+					trigger={run.trigger}
+					retention={item.schedule.retention}
+				/>
+				{keepIsOver(form.keep, run.startedAt, Date.now()) ? (
+					<Banner kind="warn" title="This backup is older than that">
+						It goes with the next backup of {item.name}.
+					</Banner>
+				) : null}
+				{setNote.isError ? (
+					<Banner kind="error" title="The note was not saved">
+						{errorText(setNote.error)}
+					</Banner>
+				) : null}
+			</form>
+		</Dialog>
+	);
+}
+
 /** "Delete this backup?" for one restore point or run. */
 export function DeletePointDialog({
 	item,
 	pointId,
 	label,
+	note,
 	onClose,
 }: {
 	item: BackupItemView;
 	pointId: string;
 	label: string;
+	note?: string | undefined;
 	onClose: () => void;
 }) {
 	const toast = useToast();
@@ -350,6 +447,7 @@ export function DeletePointDialog({
 				<>
 					The backup of {item.name} from {label} is removed from the repository.
 					This cannot be undone.
+					{note ? <span className="bk-del-note">Note: {note}</span> : null}
 				</>
 			}
 			confirmLabel="Delete backup"
@@ -367,7 +465,14 @@ export type ItemDialog =
 	| { kind: "turn-on"; itemId: string }
 	| { kind: "restore"; itemId: string; pointId?: string; paths?: string[] }
 	| { kind: "run-all" }
-	| { kind: "delete"; itemId: string; pointId: string; label: string };
+	| {
+			kind: "delete";
+			itemId: string;
+			pointId: string;
+			label: string;
+			note?: string | undefined;
+	  }
+	| { kind: "note"; itemId: string; run: BackupRunView; label: string };
 
 /** The dialogs that rows, heroes and the Timeline open: one at a time, found by the item's id in the current list. */
 export function ItemDialogs({
@@ -393,6 +498,16 @@ export function ItemDialogs({
 			<DeletePointDialog
 				item={item}
 				pointId={dialog.pointId}
+				label={dialog.label}
+				note={dialog.note}
+				onClose={onClose}
+			/>
+		);
+	if (dialog.kind === "note")
+		return (
+			<NoteDialog
+				item={item}
+				run={dialog.run}
 				label={dialog.label}
 				onClose={onClose}
 			/>

@@ -9,8 +9,10 @@ import type {
 	DownloadLinkView,
 	ItemConfig,
 	ItemDefaults,
+	ItemRunNowInput,
 	ItemRunsInput,
 	ItemSchedule,
+	ItemSetNoteInput,
 	RestoreChainView,
 	RestorePointView,
 	RestoreRequest,
@@ -220,8 +222,13 @@ export function useItemActions() {
 	const retry = useRetryAfterConfirm();
 	const done = () => void refreshBackups(queryClient);
 	const runNow = useMutation({
-		mutationFn: (id: string) =>
-			retry(() => trpcClient.backups.items.runNow.mutate({ id })),
+		mutationFn: (input: ItemRunNowInput) =>
+			retry(() => trpcClient.backups.items.runNow.mutate(input)),
+		onSuccess: done,
+	});
+	const setNote = useMutation({
+		mutationFn: (input: ItemSetNoteInput) =>
+			retry(() => trpcClient.backups.items.setNote.mutate(input)),
 		onSuccess: done,
 	});
 	const runAll = useMutation({
@@ -276,6 +283,7 @@ export function useItemActions() {
 		setConfig,
 		verify,
 		deletePoint,
+		setNote,
 		restore,
 	};
 }
