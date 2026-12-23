@@ -247,7 +247,7 @@ export const ShareJudgement = z.object({
 	traffic: z.enum(["none", "neod-check", "requests", "data"]),
 	named: z.enum(["likely", "possible", "nobody"]),
 	/** Set only when nobody is named and there was traffic other than neod's own check. */
-	reason: z.enum(["nobody-open", "idle", "no-fit"]).nullable(),
+	reason: z.enum(["nobody-open", "idle", "no-fit", "partial-list"]).nullable(),
 	holders: z.array(
 		z.object({
 			/** The program: all processes with one app and one program name. */
@@ -279,7 +279,15 @@ export const NasAnswer = z.object({
 		})
 		.nullable(),
 	why: z
-		.enum(["moved", "fits", "possible", "nobody-open", "holders", "no-list"])
+		.enum([
+			"moved",
+			"fits",
+			"possible",
+			"nobody-open",
+			"holders",
+			"no-list",
+			"partial-list",
+		])
 		.nullable(),
 	/** The file that moved, for `why: "moved"`. */
 	file: z.string().nullable(),

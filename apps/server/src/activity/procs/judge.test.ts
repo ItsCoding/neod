@@ -677,6 +677,17 @@ describe("judge: the edges", () => {
 		]);
 	});
 
+	it("after a partial look without a holder does not say that nobody has a file open", () => {
+		const empty = (partial: boolean) =>
+			said(window([share("photos", { readBytes: S })], [], partial));
+		expect(empty(false)).toEqual([
+			["photos", "data", "nobody", "nobody-open", []],
+		]);
+		expect(empty(true)).toEqual([
+			["photos", "data", "nobody", "partial-list", []],
+		]);
+	});
+
 	it("with holders missing from the look, only a moved position makes likely", () => {
 		const seen = (p: JudgeProgram) =>
 			window([share("photos", { readBytes: S })], [p], true);

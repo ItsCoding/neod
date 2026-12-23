@@ -106,7 +106,12 @@ export function answerOf(
 	if (!first)
 		return {
 			...data,
-			why: judgement.holders.length === 0 ? "nobody-open" : "holders",
+			why:
+				judgement.reason === "partial-list"
+					? "partial-list"
+					: judgement.holders.length === 0
+						? "nobody-open"
+						: "holders",
 		};
 	const all = names(chosen);
 	const certainty = likely.length > 0 ? "likely" : "possible";

@@ -361,7 +361,7 @@ function judgeShare(share: JudgeShare, window: JudgeWindow): ShareJudgement {
 		const unknown = holders.some(({ program: p }) => p.unknownBytes);
 		// Only what was seen is said: not "nobody" after a partial look, not "idle" without the bytes.
 		if (holders.length === 0)
-			reason = "nobody-open";
+			reason = window.partial ? "partial-list" : "nobody-open";
 		else if (busy) reason = "no-fit";
 		else if (!unknown) reason = "idle";
 	}

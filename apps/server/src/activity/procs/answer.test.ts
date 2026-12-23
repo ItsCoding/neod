@@ -148,6 +148,12 @@ describe("answerOf: the states of design 5.2", () => {
 		).toEqual({ ...data, why: "nobody-open" });
 	});
 
+	it("data, nobody found after a partial look", () => {
+		expect(
+			answer([reads()], [judged("photos", "data", [], "partial-list")]),
+		).toEqual({ ...data, why: "partial-list" });
+	});
+
 	it("data, holders that did nothing or do not fit", () => {
 		for (const reason of ["idle", "no-fit"] as const)
 			expect(
