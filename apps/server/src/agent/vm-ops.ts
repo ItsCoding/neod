@@ -371,8 +371,11 @@ export function createVmHandlers(
 			);
 			return null;
 		},
-		"vm.delete": async ({ name, deleteDisks }) => {
-			await driver().deleteMachine(name, { deleteDisks });
+		"vm.delete": async ({ name, deleteDisks, onlyOff }) => {
+			await driver().deleteMachine(name, {
+				deleteDisks,
+				...(onlyOff ? { onlyOff } : {}),
+			});
 			return null;
 		},
 		"vm.dumpxml": async ({ name }) => ({ xml: await driver().dumpXml(name) }),

@@ -1104,8 +1104,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async deleteMachine(name, opts) {
 			const r = recOf(name);
-			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
-				throw conflict(`${name} must be shut down before it is deleted`);
+			// like the real driver: a machine that runs is forced off, unless the caller says that it must be off
+			if (opts.onlyOff && r.detail.state !== "stopped")
+				throw conflict(`${name} is not switched off, so it is not deleted`);
 			machines.delete(name);
 			if (opts.deleteDisks) {
 				for (const s of r.snapshots)

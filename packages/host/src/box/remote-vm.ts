@@ -194,7 +194,11 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			await conn.request("vm.define", { spec: spec as never });
 		},
 		async deleteMachine(name, opts) {
-			await conn.request("vm.delete", { name, deleteDisks: opts.deleteDisks });
+			await conn.request("vm.delete", {
+				name,
+				deleteDisks: opts.deleteDisks,
+				...(opts.onlyOff ? { onlyOff: true } : {}),
+			});
 		},
 		dumpXml: async (name) => (await conn.request("vm.dumpxml", { name })).xml,
 		defineXml: (xml, mode) => conn.request("vm.definexml", { xml, mode }),

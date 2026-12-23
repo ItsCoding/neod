@@ -281,7 +281,12 @@ export const VM_OPS = {
 		timeoutMs: SHORT_ACTION_MS,
 	},
 	"vm.delete": {
-		args: z.strictObject({ name: DomainName, deleteDisks: z.boolean() }),
+		args: z.strictObject({
+			name: DomainName,
+			deleteDisks: z.boolean(),
+			/** Refuse a machine that is not off, instead of forcing it off. */
+			onlyOff: z.boolean().optional(),
+		}),
 		result: Nothing,
 		timeoutMs: 600_000,
 	},

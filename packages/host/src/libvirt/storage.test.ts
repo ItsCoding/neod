@@ -654,6 +654,19 @@ ${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><sour
 		expect(deleted.join(" ")).not.toContain("other.");
 	});
 
+	test.each(["running (booted)", "paused (user)", "crashed (panicked)"])(
+		"with onlyOff a machine that is %s is refused: nothing is forced off, undefined or deleted",
+		async (state) => {
+			const { storage, calls } = scripted({
+				"domstate --domain dev-01 --reason": { stdout: `${state}\n` },
+			});
+			await expect(
+				storage.deleteMachine("dev-01", { deleteDisks: true, onlyOff: true }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			expect(names(calls)).toEqual(["domstate --domain dev-01 --reason"]);
+		},
+	);
+
 	test("a machine with external snapshots: the overlay it runs on, the image under it and the memory files go (L9)", async () => {
 		const overlay = "dev-01-disk0.s1.qcow2";
 		const table: Record<string, Reply> = {

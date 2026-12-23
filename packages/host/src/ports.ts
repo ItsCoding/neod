@@ -756,7 +756,11 @@ export interface VmDriver {
 	power(name: string, action: PowerAction): Promise<void>;
 	watch(listener: (e: VmEvent) => void): () => void;
 	define(spec: DomainSpec): Promise<void>;
-	deleteMachine(name: string, opts: { deleteDisks: boolean }): Promise<void>;
+	/** A machine that runs is forced off first; with `onlyOff` it is refused instead (CONFLICT) and nothing is changed. */
+	deleteMachine(
+		name: string,
+		opts: { deleteDisks: boolean; onlyOff?: boolean },
+	): Promise<void>;
 	/** The persistent (inactive) definition as libvirt writes it. Never with `--security-info`, so no password is in it (4.3). */
 	dumpXml(name: string): Promise<string>;
 	/**
