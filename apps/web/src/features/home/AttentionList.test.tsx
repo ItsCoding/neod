@@ -19,6 +19,24 @@ vi.mock("@/features/settings/updates/RebootDialog", () => ({
 	),
 }));
 
+// Same for "Settle this move": its dialog has its own test.
+vi.mock("./SettleMoveDialog", () => ({
+	moveUuidOf: (id: string) => id.slice("machine-move:".length),
+	SettleMoveDialog: ({
+		uuid,
+		onClose,
+	}: {
+		uuid: string;
+		onClose: () => void;
+	}) => (
+		<div role="dialog" aria-label={`Settle ${uuid}`}>
+			<button type="button" onClick={onClose}>
+				Close settle
+			</button>
+		</div>
+	),
+}));
+
 // Links are plain anchors here: the router is not part of this test.
 vi.mock("@/components/shell/nav", () => ({
 	NavLink: ({ href, ...props }: { href: string }) => (
@@ -182,6 +200,30 @@ describe("AttentionList", () => {
 		const row = rows[1] as HTMLElement;
 		expect(within(row).getByRole("button", { name: /Reboot/ })).toBeTruthy();
 		expect(within(row).getByRole("link", { name: /Open/ })).toBeTruthy();
+	});
+
+	it("a move that cannot finish by itself has Settle this move next to Open, and it opens the dialog of that move", async () => {
+		const user = userEvent.setup();
+		const stuck: AttentionItem = {
+			id: "machine-move:11111111-2222-4333-8444-555555555555",
+			level: "warn",
+			title: "The move of mv-1 is not finished",
+			detail: "A box is away.",
+			href: "/machines",
+			action: "settle-move",
+		};
+		render(<AttentionList items={[warn, stuck]} />);
+		expect(
+			screen.getAllByRole("button", { name: /Settle this move/ }),
+		).toHaveLength(1);
+		await user.click(screen.getByRole("button", { name: /Settle this move/ }));
+		expect(
+			screen.getByRole("dialog", {
+				name: "Settle 11111111-2222-4333-8444-555555555555",
+			}),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Close settle" }));
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("an item without a link has no Open button", () => {

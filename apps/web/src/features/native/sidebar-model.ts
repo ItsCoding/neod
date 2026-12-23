@@ -10,6 +10,8 @@ export type SidebarItem = {
 	href?: string;
 	onSelect?: () => void;
 	count?: number;
+	/** A few words at the end of the row ("Win 2": the session is open in another Terminal window). */
+	tag?: string;
 	/** A small icon at the end of the row: the entry opens another app (Settings > Backups) and not a screen of this one. */
 	trail?: IconName;
 	/** What the trailing icon means in words, for assistive technology ("Opens the Backups app"); the entry's name stays as it is. */

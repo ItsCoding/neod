@@ -37,7 +37,7 @@ export function exactly(
 			);
 		},
 	});
-	source.once("error", (error) => out.destroy(error));
+	source.on("error", (error) => out.destroy(error));
 	// the connection closing without an end (the box went away, or a signal destroyed it) is a broken copy, not a short one
 	source.once("close", () => {
 		if (!out.writableEnded)

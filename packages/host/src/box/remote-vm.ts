@@ -129,13 +129,18 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void> {
 		refuseNas(pool);
 		opts?.signal?.throwIfAborted();
 		const stream = await conn.stream(
 			"vm.volume.write",
-			{ pool, name, bytes },
+			{
+				pool,
+				name,
+				bytes,
+				...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
+			},
 			{ signal: opts?.signal },
 		);
 		try {
@@ -212,13 +217,14 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 				...(opts?.refresh ? { refresh: true } : {}),
 			});
 		},
-		async createVolume(pool, name, capacityBytes, format) {
+		async createVolume(pool, name, capacityBytes, format, opts) {
 			refuseNas(pool);
 			await conn.request("vm.volume.create", {
 				pool,
 				name,
 				capacityBytes,
 				format,
+				...(opts?.sparse ? { sparse: true } : {}),
 			});
 		},
 		async deleteVolume(pool, name) {
@@ -229,6 +235,13 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			refuseNas(pool);
 			return (await conn.request("vm.volume.holders", { pool, name: volume }))
 				.machines;
+		},
+		async firmwareHolders({ name, uuid }) {
+			return (await conn.request("vm.firmware.holders", { name, uuid }))
+				.machines;
+		},
+		async flushPool(pool, opts) {
+			await conn.request("vm.pool.flush", { pool, waitMs: opts.waitMs });
 		},
 		async resizeVolume(pool, name, capacityBytes, format) {
 			refuseNas(pool);

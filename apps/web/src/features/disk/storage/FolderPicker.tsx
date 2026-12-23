@@ -1,7 +1,8 @@
 import type { MountName, NasEntry } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 import { formatBytes } from "@/features/machines/format";
 import { errorText } from "@/features/settings/format";
 import { trpcClient } from "@/lib/trpc";
@@ -39,62 +40,66 @@ export function FolderPicker({
 	});
 	const folders = (entries.data ?? []).filter((e: NasEntry) => e.dir);
 	const images = (entries.data ?? []).filter((e: NasEntry) => !e.dir);
+	const share = `/mnt/neo/${mount}`;
 	return (
-		<div className="stack-8">
-			<div className="row between wrap-f g8">
-				<code className="mono">
-					/mnt/neo/{mount}
-					{rel ? `/${rel}` : ""}
-				</code>
-				<div className="row g8">
-					{rel !== "" ? (
-						<Button size="sm" onClick={() => onRel(parentOf(rel))}>
-							Up
-						</Button>
-					) : null}
-					{onPick ? (
-						<Button
-							size="sm"
-							variant="primary"
-							disabled={picking || entries.isError}
-							onClick={() => onPick(rel)}
-						>
-							Use this folder
-						</Button>
-					) : null}
-				</div>
+		// in the image library the picker stands in a form, which must keep its buttons in view
+		<div className={via === "iso" ? "fb-pick is-fit" : "fb-pick"}>
+			<div className="fb-pick-bar">
+				<Button
+					variant="ghost"
+					size="sm"
+					iconOnly
+					icon="arrow-up"
+					aria-label="Parent folder"
+					disabled={rel === ""}
+					onClick={() => onRel(parentOf(rel))}
+				/>
+				<PathCrumbs
+					path={rel ? `${share}/${rel}` : share}
+					root={share}
+					rootLabel={share}
+					label="Path"
+					onOpen={(path) => onRel(path.slice(share.length + 1))}
+				/>
+				{onPick ? (
+					<Button
+						size="sm"
+						variant="primary"
+						disabled={picking || entries.isError}
+						onClick={() => onPick(rel)}
+					>
+						Use this folder
+					</Button>
+				) : null}
 			</div>
-			{entries.isError ? (
-				<Banner kind="error" title="Cannot open this folder">
-					{errorText(entries.error)}
-				</Banner>
-			) : null}
-			<ul className="list" aria-label="Folders">
-				{folders.map((f: NasEntry) => (
-					<li key={f.name}>
-						<Button
-							variant="ghost"
-							size="sm"
-							icon="folder"
-							onClick={() => onRel(rel ? `${rel}/${f.name}` : f.name)}
-						>
-							{f.name}
-						</Button>
-					</li>
-				))}
-			</ul>
-			{entries.isSuccess && folders.length === 0 ? (
+			<FolderRows
+				label="Folders and images"
+				folders={[
+					...folders.map((f: NasEntry) => ({ name: f.name })),
+					...images.map((i: NasEntry) => ({
+						name: i.name,
+						file: true,
+						size: formatBytes(i.sizeBytes ?? 0),
+					})),
+				]}
+				state={
+					entries.isPending ? "loading" : entries.isError ? "error" : "ready"
+				}
+				error={
+					entries.isError ? (
+						<span role="alert">
+							<b>Cannot open this folder</b>
+							<br />
+							{errorText(entries.error)}
+						</span>
+					) : undefined
+				}
+				emptyText="No folders here."
+				onOpen={(name) => onRel(rel ? `${rel}/${name}` : name)}
+			/>
+			{/* the rows are not empty then, but there is still no folder to open */}
+			{folders.length === 0 && images.length > 0 ? (
 				<p className="dim t12">No folders here.</p>
-			) : null}
-			{images.length > 0 ? (
-				<ul className="list" aria-label="Image files">
-					{images.map((i: NasEntry) => (
-						<li key={i.name} className="row between g8">
-							<span className="mono">{i.name}</span>
-							<span className="dim t12">{formatBytes(i.sizeBytes ?? 0)}</span>
-						</li>
-					))}
-				</ul>
 			) : null}
 		</div>
 	);

@@ -1066,6 +1066,46 @@ export function runVmContract(
 						expect(whole.subarray(64).every((b) => b === 0)).toBe(true);
 					});
 
+					test("a write at an offset lands there and leaves everything else as it was (a copy that skips the empty parts)", async () => {
+						const v = await rawVolume(MIB);
+						const head = randomBytes(128);
+						await driver.writeVolume(
+							"neo-vms",
+							v,
+							head.length,
+							Readable.from([head]),
+						);
+						const piece = randomBytes(100);
+						await driver.writeVolume(
+							"neo-vms",
+							v,
+							piece.length,
+							Readable.from([piece]),
+							{ offset: MIB - 100 },
+						);
+						const read = await driver.readVolume("neo-vms", v);
+						const whole = await collect(read.stream);
+						expect(read.bytes).toBe(MIB);
+						expect(whole.subarray(0, 128).equals(head)).toBe(true);
+						expect(whole.subarray(128, MIB - 100).every((b) => b === 0)).toBe(
+							true,
+						);
+						expect(whole.subarray(MIB - 100).equals(piece)).toBe(true);
+						// past the end of the volume it is refused
+						await rejectsWith(
+							driver.writeVolume(
+								"neo-vms",
+								v,
+								101,
+								Readable.from([randomBytes(101)]),
+								{
+									offset: MIB - 100,
+								},
+							),
+							"INVALID",
+						);
+					});
+
 					// A guest writes the first bytes of its raw disk. Whatever they look like, the disk stays raw: the caller's word decides.
 					// (A QED header that names no file: libvirt takes the volume for qed. The real files are in the real-host tests.)
 					test("a raw volume whose first bytes look like another image format is copied and grown as raw, and is no qcow2", async () => {

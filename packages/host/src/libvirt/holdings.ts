@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { type Machine, NeoError } from "@neo/shared";
 import type { KeptDefinition, VmDriver, VmKeptDefinitions } from "../ports.js";
 import { isScratchVolume } from "./backup.js";
@@ -12,6 +13,7 @@ import {
 import { settledLimited } from "./limit.js";
 import type { Virsh } from "./virsh.js";
 import { type El, parseXml } from "./xml/edit.js";
+import { NVRAM_DIR, SWTPM_DIR } from "./xml/firmware.js";
 
 // HOLDINGS. What a machine "holds" is every volume that libvirt or QEMU may open for it, by any definition libvirt keeps for it, not
 // only by the one `dumpxml --inactive` shows:
@@ -255,6 +257,74 @@ export function holdersIn(h: Holdings, pool: string, volume: string): string[] {
 				? h.iso.get(volume)
 				: undefined;
 	return [...(set ?? [])].sort();
+}
+
+/** The files of the UEFI variables and the TPM state that a `<domain>` names. */
+function firmwarePathsIn(domain: El): string[] {
+	const found: string[] = [];
+	for (const os of kids(domain, "os"))
+		for (const nvram of kids(os, "nvram")) {
+			// `<nvram>path</nvram>`, or `<nvram type='file'><source file='path'/></nvram>` when it was defined that way
+			for (const c of nvram.children)
+				if (typeof c === "string") found.push(c.trim());
+			for (const source of kids(nvram, "source"))
+				if (source.attrs.file) found.push(source.attrs.file);
+		}
+	for (const devices of kids(domain, "devices"))
+		for (const tpm of kids(devices, "tpm"))
+			for (const backend of kids(tpm, "backend"))
+				for (const source of kids(backend, "source"))
+					if (source.attrs.path) found.push(source.attrs.path);
+	return found.map((p) => posix.normalize(p));
+}
+
+/**
+ * The machines of the box that own the UEFI variables file of `name` (`<name>_VARS.qcow2`) or the TPM folder of `uuid`
+ * (`VmDriver.firmwareHolders`). libvirt gives a machine its NVRAM path once, from its name at that time, and writes it into the
+ * definition; a rename keeps it. So the file belongs to every machine one of whose kept definitions names it (HOLDINGS), whatever that
+ * machine is called now. The TPM folder goes by the UUID, unless a definition names a folder of its own. A machine that cannot be read
+ * may own them: refused (UNAVAILABLE) unless another one is known to.
+ */
+export async function firmwareHoldersOf(
+	vm: Pick<VmDriver, "list"> & VmKeptDefinitions,
+	who: { name: string; uuid: string },
+): Promise<string[]> {
+	const uuid = who.uuid.toLowerCase();
+	const nvram = `${NVRAM_DIR}/${who.name}_VARS.qcow2`;
+	const tpm = `${SWTPM_DIR}/${uuid}`;
+	const machines = await vm.list();
+	const answers = await settledLimited(
+		machines,
+		HOLDINGS_CONCURRENCY,
+		async (m) => {
+			if (m.name === who.name || m.id.toLowerCase() === uuid) return true;
+			let defs: KeptDefinition[];
+			try {
+				defs = await vm.definitions(m.name);
+			} catch (error) {
+				if (notFound(error)) return false;
+				throw error;
+			}
+			return defs
+				.flatMap((def) => {
+					if (def.kind !== "snapshot") return [parseXml(def.xml)];
+					const root = parseXml(def.xml, "domainsnapshot");
+					return [...kids(root, "domain"), ...kids(root, "inactiveDomain")];
+				})
+				.flatMap(firmwarePathsIn)
+				.some((p) => p === nvram || p === tpm || p.startsWith(`${tpm}/`));
+		},
+	);
+	const holders: string[] = [];
+	const unreadable = new Map<string, string>();
+	for (const [i, m] of machines.entries()) {
+		const answer = answers[i] as PromiseSettledResult<boolean>;
+		if (answer.status === "rejected")
+			unreadable.set(m.name, reasonOf(answer.reason));
+		else if (answer.value) holders.push(m.name);
+	}
+	if (holders.length === 0) assertReadable({ unreadable });
+	return holders.sort();
 }
 
 /** Every definition libvirt keeps for a machine (the real driver's `definitions`). */

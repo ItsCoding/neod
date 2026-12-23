@@ -17,10 +17,12 @@ import { trpcClient } from "@/lib/trpc";
 import { ContinueCard, continueCandidate } from "./ContinueCard";
 import { currentDevice } from "./device";
 import { groupSessions, isOffline, type SessionGroup } from "./groups";
-import { NewSessionDialog, nameError, targetsKey } from "./NewSessionDialog";
+import { NewSessionDialog, targetsKey } from "./NewSessionDialog";
+import { nameError } from "./names";
 import { useSessionList } from "./queries";
 import { attachedTo, attachmentsOf, SessionGroups } from "./SessionGroups";
 import { useTitleTabs } from "./TitleTabs";
+import { useTerminalWindow } from "./useTerminalWindow";
 import { WelcomeTiles } from "./WelcomeTiles";
 import "./sessions.css";
 
@@ -49,6 +51,7 @@ export function SessionsPage({
 	initialCommand?: string;
 }) {
 	const go = useGo();
+	const win = useTerminalWindow();
 	const toast = useToast();
 	const device = useMemo(() => currentDevice(), []);
 	const sessions = useSessionList();
@@ -179,7 +182,7 @@ export function SessionsPage({
 										id: "new-session",
 										label: "New session",
 										icon: "plus" as const,
-										href: "/terminal/new",
+										href: win.href("/terminal/new"),
 									},
 								]
 							: []),
@@ -205,7 +208,10 @@ export function SessionsPage({
 						{ label: "Sessions" },
 					]}
 					primary={
-						<NavLink href="/terminal/new" className="btn btn-primary">
+						<NavLink
+							href={win.href("/terminal/new")}
+							className="btn btn-primary"
+						>
 							<Icon name="plus" size="sm" />
 							<span>New session</span>
 						</NavLink>
@@ -253,7 +259,10 @@ export function SessionsPage({
 							title="No sessions yet"
 							text="Start one on the host or on a machine. It keeps running when you close the tab."
 							actions={
-								<NavLink href="/terminal/new" className="btn btn-primary">
+								<NavLink
+									href={win.href("/terminal/new")}
+									className="btn btn-primary"
+								>
 									<Icon name="plus" size="sm" />
 									<span>New session</span>
 								</NavLink>
@@ -304,8 +313,9 @@ export function SessionsPage({
 				initialTarget={initialTarget}
 				initialCwd={initialCwd}
 				initialCommand={initialCommand}
+				sessionHref={(id) => win.href(`/terminal/${id}`)}
 				onOpenChange={(open) => {
-					if (!open) go("/terminal/sessions");
+					if (!open) go(win.href("/terminal/sessions"));
 				}}
 			/>
 			{tabs.dialog}

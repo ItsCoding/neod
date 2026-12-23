@@ -46,7 +46,7 @@ import {
 	MOVE_TYPE,
 	startDrag,
 } from "./drag";
-import { ExtractDialog, isZip } from "./ExtractDialog";
+import { ExtractDialog } from "./ExtractDialog";
 import { type EntryCommand, entryActions } from "./entry-actions";
 import { FileEditor } from "./FileEditor";
 import { type EntryAction, FileList, type RowDrag } from "./FileList";
@@ -64,6 +64,7 @@ import {
 	isFolder,
 	isRegular,
 	isWithin,
+	isZip,
 	joinPath,
 	parentOf,
 	previewUrl,

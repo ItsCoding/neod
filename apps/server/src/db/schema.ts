@@ -2297,6 +2297,32 @@ export const boxLeftover = sqliteTable(
 	],
 );
 
+/** The original of a machine that was moved to another box: kept, and reserving its name and volumes (`machines/originals.ts`). */
+export const machineOriginal = sqliteTable(
+	"machine_original",
+	{
+		uuid: text("uuid").primaryKey(),
+		name: text("name").notNull(),
+		fromBox: text("from_box").notNull(),
+		toBox: text("to_box").notNull(),
+		xml: text("xml").notNull().default(""),
+		/** JSON: `[{pool, volume, bytes}]` of the source (the same names on the target). */
+		volumes: text("volumes").notNull().default("[]"),
+		bytes: integer("bytes").notNull().default(0),
+		movedAt: integer("moved_at").notNull(),
+		/** copying, moving, undoing, kept, going-back, deleting. */
+		state: text("state").notNull().default("copying"),
+		jobId: text("job_id"),
+		startAfter: integer("start_after").notNull().default(0),
+		autostart: integer("autostart").notNull().default(0),
+		/** JSON: `[{pool, volume}]` the move made on the target before the machine was defined there. */
+		targetCreated: text("target_created").notNull().default("[]"),
+		/** JSON: `{file: SHA-256}`, the UEFI and TPM files the target held for the machine before the move staged its own. */
+		firmwareBefore: text("firmware_before").notNull().default("{}"),
+	},
+	(t) => [uniqueIndex("machine_original_name").on(t.name)],
+);
+
 // ---- Hardware check (a check of a box's memory, disk, processor and network) ----
 
 /** One check of one box. `result` is the parsed result as JSON, never the raw report. */

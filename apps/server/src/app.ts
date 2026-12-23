@@ -209,6 +209,7 @@ import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
+import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
 import { readStorageSettings } from "./machines/storage-settings.js";
@@ -2697,6 +2698,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						version: config.version,
 						lan,
 						log: app.log,
+						movesOn: machines
+							? (id) =>
+									machines.originals
+										.list()
+										.filter((r) => r.fromBox === id || r.toBox === id)
+										.map((r) => r.name)
+							: undefined,
 					},
 					deps.boxes,
 				)
@@ -2730,10 +2738,33 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		jobs,
 		boxExists: (id) => boxStore.get(id) !== undefined,
 		boxName: (id) => boxStore.get(id)?.name,
+		isKept: (box, pool, volume) =>
+			machines?.originals.isKept(box, pool, volume) ?? false,
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
 	attentionSources.push(() => leftovers.attention());
+	// Moving a machine to the other box: the two job kinds, what the router needs, and the recovery of a move whose job is gone (a
+	// restart of the panel, a box that was away). Looked at after the jobs have settled their rows.
+	const moves: Moves | undefined =
+		machines && (boxes || deps.services?.moves)
+			? (deps.services?.moves ??
+				createMoves({
+					db: deps.db,
+					clock: deps.clock,
+					host: deps.host,
+					machines,
+					jobs,
+					boxes,
+					backups,
+					log: (message) => app.log.warn({}, message),
+				}))
+			: undefined;
+	if (moves) {
+		attentionSources.push(() => moves.attention());
+		app.addHook("onReady", async () => moves.recovery.start());
+		app.addHook("onClose", async () => moves.recovery.stop());
+	}
 	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
 	app.decorate("runStartup", () =>
 		runStartup({
@@ -3043,6 +3074,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		guard,
 		jobs,
 		machines,
+		moves,
 		uploads,
 		nas,
 		exports: exportsDirs,

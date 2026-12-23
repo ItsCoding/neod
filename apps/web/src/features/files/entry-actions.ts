@@ -1,7 +1,6 @@
 import { type FileEntry, previewKindOf } from "@neo/shared";
 import type { IconName } from "@/components/icons";
-import { isZip } from "./ExtractDialog";
-import { isFolder, isRegular } from "./paths";
+import { isFolder, isRegular, isZip } from "./paths";
 
 /** What the place the files are on can do beyond the basics. */
 export interface Capabilities {

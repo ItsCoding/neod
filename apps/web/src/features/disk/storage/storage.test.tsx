@@ -600,12 +600,18 @@ describe("folder picker", () => {
 		const user = userEvent.setup();
 		wrap(<PickerHarness onPick={onPick} />);
 		await user.click(await screen.findByRole("button", { name: "isos" }));
-		expect(await screen.findByText("/mnt/neo/nas/isos")).toBeTruthy();
+		await screen.findByRole("button", { name: "linux" });
+		const path = screen.getByRole("navigation", { name: "Path" });
+		const crumbs = () =>
+			within(path)
+				.getAllByRole("button")
+				.map((b) => b.textContent);
+		expect(crumbs()).toEqual(["/mnt/neo/nas", "isos"]);
 		await user.click(await screen.findByRole("button", { name: "linux" }));
 		await user.click(screen.getByRole("button", { name: "Use this folder" }));
 		expect(onPick).toHaveBeenCalledWith("isos/linux");
-		await user.click(screen.getByRole("button", { name: "Up" }));
-		expect(await screen.findByText("/mnt/neo/nas/isos")).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Parent folder" }));
+		await waitFor(() => expect(crumbs()).toEqual(["/mnt/neo/nas", "isos"]));
 	});
 
 	it("a refused folder shows the reason and cannot be picked", async () => {

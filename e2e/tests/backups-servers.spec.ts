@@ -58,7 +58,9 @@ test("a server is added: key trusted, folder and project picked, backed up, rest
 	await sheet.getByRole("button", { name: "Next" }).click();
 
 	// What: the folder browser starts in the user's home on the server; nothing is picked beforehand
-	await expect(sheet.getByTestId("bk-remote-dir")).toHaveText("/home/backup");
+	await expect(
+		sheet.getByRole("navigation", { name: "Path" }).getByRole("button"),
+	).toHaveText(["/", "home", "backup"]);
 	await expect(sheet.getByTestId("bk-remote-selected")).toHaveCount(0);
 	await expect(sheet.getByRole("button", { name: "Next" })).toBeDisabled();
 	await sheet

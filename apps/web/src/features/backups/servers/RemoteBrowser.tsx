@@ -1,9 +1,9 @@
 import { RemoteBackupPath, type ServerRef } from "@neo/shared";
 import { useState } from "react";
-import { Icon } from "@/components/icons";
-import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { Checkbox, Field, Input } from "@/components/ui/fields";
+import { Field, Input } from "@/components/ui/fields";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 import { parentOf } from "@/features/files/paths";
 import { errorText } from "@/features/settings/format";
 import { useRemoteListing } from "./queries";
@@ -35,6 +35,7 @@ export function RemoteBrowser({
 	const [typed, setTyped] = useState("");
 	const listing = useRemoteListing(remote, dir);
 	const shown = listing.data?.path ?? dir ?? "";
+	const folders = listing.data?.folders ?? [];
 	const toggle = (path: string, on: boolean) =>
 		onChange(
 			on
@@ -46,67 +47,63 @@ export function RemoteBrowser({
 	const typedProblem = typed.trim() ? remotePathProblem(typed.trim()) : null;
 	return (
 		<div className="stack-12" data-testid="bk-remote-browser">
-			<div className="row between wrap-f g8">
-				<code className="mono bk-help" data-testid="bk-remote-dir">
-					{shown || "…"}
-				</code>
-				{listing.data?.parent ? (
+			<div className="fb-pick">
+				<div className="fb-pick-bar">
 					<Button
+						variant="ghost"
 						size="sm"
+						iconOnly
+						icon="arrow-up"
+						aria-label="Parent folder"
+						disabled={!listing.data?.parent}
 						onClick={() => setDir(listing.data?.parent ?? parentOf(shown))}
-					>
-						Up
-					</Button>
-				) : null}
-			</div>
-			{listing.isError ? (
-				<Banner kind="warn" title="Cannot list this folder">
-					{errorText(listing.error)} You can still type a path below.
-				</Banner>
-			) : (
-				<div className="bk-pl">
-					{listing.isPending ? (
-						<div className="bk-f-empty">Reading the folder…</div>
-					) : listing.data.folders.length === 0 ? (
-						<div className="bk-f-empty">There are no folders in here.</div>
+					/>
+					{/* the home folder of the SSH user is not known before the first answer */}
+					{shown ? (
+						<PathCrumbs path={shown} label="Path" onOpen={setDir} />
 					) : (
-						listing.data.folders.map((folder) => {
-							const was = taken.includes(folder.path);
-							const problem = remotePathProblem(folder.path);
-							return (
-								<div className="bk-pl-row" key={folder.path}>
-									<Checkbox
-										label=""
-										aria-label={`Back up ${folder.path}`}
-										checked={was || selected.includes(folder.path)}
-										disabled={was || problem !== null}
-										title={
-											was
-												? "The item has this folder already."
-												: (problem ?? undefined)
-										}
-										onChange={(event) =>
-											toggle(folder.path, event.target.checked)
-										}
-									/>
-									<button
-										type="button"
-										className="bk-pl-open"
-										disabled={!folder.readable}
-										onClick={() => setDir(folder.path)}
-									>
-										<Icon name="folder" size="sm" />
-										<span className={folder.readable ? undefined : "dim"}>
-											{folder.name}
-											{folder.readable ? "" : " (not readable)"}
-										</span>
-									</button>
-								</div>
-							);
-						})
+						<span className="muted">…</span>
 					)}
 				</div>
-			)}
+				<FolderRows
+					folders={folders.map((folder) => {
+						const was = taken.includes(folder.path);
+						const problem = remotePathProblem(folder.path);
+						return {
+							name: folder.readable
+								? folder.name
+								: `${folder.name} (not readable)`,
+							disabled: !folder.readable,
+							check: {
+								label: `Back up ${folder.path}`,
+								checked: was || selected.includes(folder.path),
+								disabled: was || problem !== null,
+								title: was
+									? "The item has this folder already."
+									: (problem ?? undefined),
+								onChange: (on) => toggle(folder.path, on),
+							},
+						};
+					})}
+					state={
+						listing.isPending ? "loading" : listing.isError ? "error" : "ready"
+					}
+					error={
+						listing.isError ? (
+							<span role="status">
+								<b>Cannot list this folder</b>
+								<br />
+								{errorText(listing.error)} You can still type a path below.
+							</span>
+						) : undefined
+					}
+					emptyText="There are no folders in here."
+					onOpen={(name) => {
+						const folder = folders.find((f) => f.name === name);
+						if (folder) setDir(folder.path);
+					}}
+				/>
+			</div>
 			{listing.data?.truncated ? (
 				<p className="bk-help">
 					The folder has more folders than are listed here. Type the path of the

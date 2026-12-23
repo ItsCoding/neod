@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Field, Select } from "@/components/ui/fields";
@@ -10,6 +9,9 @@ import {
 	shareLabel,
 	useDockerShares,
 } from "@/features/docker/nas";
+import { messageOf } from "@/features/docker/useStacks";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 
 /** The relative path a subfolder choice stands for: segments joined, no leading slash. */
 export const relOf = (parts: string[]) => parts.join("/");
@@ -81,6 +83,7 @@ export function NasPathPicker({
 			</Banner>
 		);
 	}
+	const root = `/mnt/neo/${share.spec.name}`;
 	return (
 		<div className="stack-12">
 			<Field label="Share" htmlFor="nas-share">
@@ -101,59 +104,47 @@ export function NasPathPicker({
 				</Banner>
 			) : (
 				<div>
-					<nav className="dkr-crumbs" aria-label="Folder">
-						<button
-							type="button"
-							onClick={() => onChange({ share: share.spec.name, rel: "" })}
-						>
-							/mnt/neo/{share.spec.name}
-						</button>
-						{parts.map((p, i) => (
-							<button
-								// biome-ignore lint/suspicious/noArrayIndexKey: a path can repeat a name
-								key={`${i}:${p}`}
-								type="button"
-								onClick={() =>
+					<div className="fb-pick">
+						<div className="fb-pick-bar">
+							<PathCrumbs
+								path={value.rel ? `${root}/${value.rel}` : root}
+								root={root}
+								rootLabel={root}
+								label="Folder"
+								onOpen={(path) =>
 									onChange({
 										share: share.spec.name,
-										rel: relOf(parts.slice(0, i + 1)),
+										rel: path.slice(root.length + 1),
 									})
 								}
-							>
-								/{p}
-							</button>
-						))}
-					</nav>
-					<div className="card tbl-card mt12">
-						<div className="list dkr-fslist">
-							{(entries.data ?? [])
-								.filter((e) => e.dir)
-								.map((e) => (
-									<button
-										type="button"
-										key={e.name}
-										className="lrow dkr-fsrow"
-										onClick={() =>
-											onChange({
-												share: share.spec.name,
-												rel: relOf([...parts, e.name]),
-											})
-										}
-									>
-										<Icon name="folder" size="sm" />
-										<div className="name-2">
-											<b>{e.name}</b>
-										</div>
-									</button>
-								))}
-							{entries.isPending ? (
-								<div className="dkr-fsempty">Reading the folder…</div>
-							) : null}
-							{entries.isSuccess &&
-							entries.data.filter((e) => e.dir).length === 0 ? (
-								<div className="dkr-fsempty">No subfolders here.</div>
-							) : null}
+							/>
 						</div>
+						<FolderRows
+							folders={(entries.data ?? [])
+								.filter((e) => e.dir)
+								.map((e) => ({ name: e.name }))}
+							state={
+								entries.isPending
+									? "loading"
+									: entries.isError
+										? "error"
+										: "ready"
+							}
+							error={
+								entries.isError ? (
+									<span role="alert">
+										{messageOf(entries.error, "Cannot read this folder")}
+									</span>
+								) : undefined
+							}
+							emptyText="No subfolders here."
+							onOpen={(name) =>
+								onChange({
+									share: share.spec.name,
+									rel: relOf([...parts, name]),
+								})
+							}
+						/>
 					</div>
 					{suggested && value.rel === "" ? (
 						<>
