@@ -1,4 +1,5 @@
 import {
+	type HistoryShare,
 	type HistoryUser,
 	PROCESS_HISTORY_KEEP_MS,
 	type ProcessHistoryTop,
@@ -18,6 +19,7 @@ import { HistoryBars } from "./HistoryBars";
 import { chartShares, type Unit } from "./history-chart";
 import {
 	amountText,
+	badgeMinutes,
 	coverageNotes,
 	dayText,
 	filesSeen,
@@ -340,7 +342,12 @@ function SpanReport({
 			{top.users.length > 0 ? (
 				<>
 					<h3 className="prc-users-title">Biggest users</h3>
-					<Users users={top.users} look={look} onChange={onChange} />
+					<Users
+						users={top.users}
+						shares={top.shares}
+						look={look}
+						onChange={onChange}
+					/>
 				</>
 			) : unseen ? (
 				<p className="prc-coverage">{unseen}</p>
@@ -367,10 +374,13 @@ const COMMAND_TITLE =
 
 function Users({
 	users,
+	shares,
 	look,
 	onChange,
 }: {
 	users: readonly HistoryUser[];
+	/** What the sentence above says of each share. */
+	shares: readonly HistoryShare[];
 	look: HistoryLook;
 	onChange: Change;
 }) {
@@ -417,7 +427,7 @@ function Users({
 										</span>
 									</span>
 								</span>
-								<UsedShares user={user} />
+								<UsedShares user={user} shares={shares} />
 							</button>
 							{open ? <UserDetail user={user} /> : null}
 						</li>
@@ -479,7 +489,7 @@ function Users({
 								<td className="r num">{amountText(user.writeBytes)}</td>
 								<td className="r num">{amountText(user.netBytes)}</td>
 								<td>
-									<UsedShares user={user} />
+									<UsedShares user={user} shares={shares} />
 								</td>
 							</tr>
 							{open ? (
@@ -498,7 +508,13 @@ function Users({
 }
 
 /** Each share it had files open on, with the strongest badge it had there in the span. */
-function UsedShares({ user }: { user: HistoryUser }) {
+function UsedShares({
+	user,
+	shares,
+}: {
+	user: HistoryUser;
+	shares: readonly HistoryShare[];
+}) {
 	if (user.nas.length === 0) return <span className="dim">–</span>;
 	return (
 		<span className="prc-used">
@@ -506,7 +522,10 @@ function UsedShares({ user }: { user: HistoryUser }) {
 				<span className="prc-use" key={use.share}>
 					<ShareSquare share={use.share} />
 					{use.share}
-					<CertaintyBadge certainty={use.certainty} />
+					<CertaintyBadge
+						certainty={use.certainty}
+						minutes={badgeMinutes(shares, user, use)}
+					/>
 				</span>
 			))}
 		</span>

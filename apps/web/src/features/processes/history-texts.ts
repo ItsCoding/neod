@@ -2,6 +2,7 @@ import type {
 	HISTORY_STEPS,
 	HistoryShare,
 	HistoryUser,
+	HistoryUserNas,
 	ProcessHistoryTop,
 } from "@neo/shared";
 import { formatShortDate, formatTime } from "@/lib/format";
@@ -238,6 +239,32 @@ const reason = (
 	...over,
 });
 
+/** A share with data has lines about its bytes; one without has a line only for a folder scan. */
+const movedData = (s: HistoryShare): boolean =>
+	s.readBytes + s.writeBytes >= QUIET_BYTES;
+
+/**
+ * The minutes to say on a badge in the table of users. The badge is the strongest a program had in any minute, the
+ * sentence names one only for a real part of a share's bytes: where the sentence does not name it, the badge says for
+ * how long, so that one minute does not read as the whole time. Null: the badge as it is.
+ */
+export function badgeMinutes(
+	shares: readonly HistoryShare[],
+	user: HistoryUser,
+	use: HistoryUserNas,
+): number | null {
+	if (use.certainty === "open") return null;
+	const share = shares.find((s) => s.share === use.share);
+	const likely = share && movedData(share) ? share.likely : null;
+	const named =
+		use.certainty === "likely" &&
+		likely?.program === user.program &&
+		likely.app.kind === user.app.kind &&
+		likely.app.name === user.app.name &&
+		likely.app.service === user.app.service;
+	return named ? null : use.minutes;
+}
+
 function dataReasons(s: HistoryShare): Reason[] {
 	const found: Reason[] = [];
 	if (s.likely) {
@@ -300,9 +327,7 @@ function scanReasons(s: HistoryShare, whole: boolean): Reason[] {
 export const reasons = (top: ProcessHistoryTop, span: Span): Reason[] => {
 	const whole = seenWhole(top, span);
 	return top.shares.flatMap((s) =>
-		s.readBytes + s.writeBytes >= QUIET_BYTES
-			? dataReasons(s)
-			: scanReasons(s, whole),
+		movedData(s) ? dataReasons(s) : scanReasons(s, whole),
 	);
 };
 

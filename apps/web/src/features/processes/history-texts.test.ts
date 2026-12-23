@@ -1,12 +1,14 @@
 import "@/test/locale-en-gb";
 import {
 	type HistoryShare,
+	type HistoryUserNas,
 	PROCESS_HISTORY_KEEP_MS,
 	type ProcessHistoryTop,
 } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import { historyShare, historyTop, historyUser } from "./history-fixtures";
 import {
+	badgeMinutes,
 	coverageNotes,
 	filesSeen,
 	headline,
@@ -524,6 +526,52 @@ it("says a share's numbers, neod's checks among the requests", () => {
 	);
 });
 
+describe("the badge in the table of users never says more than the sentence", () => {
+	const backups = (over: Partial<HistoryShare> = {}) => [
+		data({ likely: restic, ...over }),
+	];
+	const user = historyUser("restic");
+	const use = (certainty: HistoryUserNas["certainty"]): HistoryUserNas => ({
+		share: "backups",
+		certainty,
+		minutes: 3,
+		files: [],
+		more: 0,
+	});
+
+	it.each([
+		["likely, and the sentence names it", backups(), user, "likely", null],
+		["likely, and the sentence names nobody", [data({})], user, "likely", 3],
+		[
+			"likely, and the sentence names another program",
+			backups(),
+			historyUser("rsync"),
+			"likely",
+			3,
+		],
+		[
+			"likely, and the sentence names the program of another app",
+			backups(),
+			historyUser("restic", {
+				app: { kind: "stack", name: "backup", service: "restic" },
+			}),
+			"likely",
+			3,
+		],
+		[
+			"likely, on a share the sentence has no such line for",
+			[scan({ share: "backups", likely: restic })],
+			user,
+			"likely",
+			3,
+		],
+		["possible: the sentence never names one", backups(), user, "possible", 3],
+		["only open: says nothing about a cause", backups(), user, "open", null],
+	] as const)("%s", (_name, shares, who, certainty, minutes) => {
+		expect(badgeMinutes([...shares], who, use(certainty))).toBe(minutes);
+	});
+});
+
 describe("the files seen", () => {
 	const share = (path: string) => ({ path, place: "share" as const });
 
@@ -533,12 +581,14 @@ describe("the files seen", () => {
 				{
 					share: "backups",
 					certainty: "likely",
+					minutes: 24,
 					files: ["/a", "/b", "/c", "/d"].map(share),
 					more: 10,
 				},
 				{
 					share: "photos",
 					certainty: "open",
+					minutes: 3,
 					files: ["/e", "/f"].map(share),
 					more: 1,
 				},
@@ -561,6 +611,7 @@ describe("the files seen", () => {
 				{
 					share: "media",
 					certainty: "open",
+					minutes: 1,
 					files: [{ path: "/srv/Videos/a.mov", place: "app" }],
 					more: 0,
 				},

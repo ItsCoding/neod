@@ -1,6 +1,7 @@
 import type { ShareLive } from "@neo/shared";
 import { Badge, type BadgeKind } from "@/components/ui/badge";
 import { shareColor } from "./share-color";
+import { plural } from "./texts";
 
 /** The small marks the list, the details, the NAS part and the history draw the same way. */
 
@@ -43,11 +44,19 @@ export const BADGES: Record<
 	},
 };
 
-export const CertaintyBadge = ({ certainty }: { certainty: Certainty }) => {
+/** `minutes`: it was so for this long of the chosen time, which is not to be read as all of it. */
+export const CertaintyBadge = ({
+	certainty,
+	minutes = null,
+}: {
+	certainty: Certainty;
+	minutes?: number | null;
+}) => {
 	const badge = BADGES[certainty];
 	return (
 		<Badge kind={badge.kind} className={badge.className}>
 			{badge.label}
+			{minutes === null ? "" : ` for ${plural(minutes, "minute")}`}
 		</Badge>
 	);
 };

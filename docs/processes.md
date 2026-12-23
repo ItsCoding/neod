@@ -109,7 +109,9 @@ and says nothing about the rest. Then:
   scan, an index, a backup looking for changes). The programs that had files open there are listed; requests alone do
   not show which of them sent them;
 - each share's bytes and requests, neod's own checks among them;
-- **Biggest users**: programs with files open on a share first, then by disk and network. Open a row for the number of
+- **Biggest users**: programs with files open on a share first, then by disk and network. A share's badge there is the
+  strongest the program had on it in any minute of the chosen time; where the lines above do not name the program for
+  that share, the badge says for how many minutes (**Likely cause for 1 minute**). Open a row for the number of
   minutes it was among the biggest and the files seen. neod keeps the 10 biggest users of each minute, and up to 5 more
   with files on a moving share, so a small program can be missing from a busy minute.
 

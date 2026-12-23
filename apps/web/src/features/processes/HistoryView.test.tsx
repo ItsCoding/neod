@@ -109,6 +109,7 @@ const TOP: ProcessHistoryTop = historyTop({
 				{
 					share: "backups",
 					certainty: "likely",
+					minutes: 24,
 					files: [{ path: "/neo-host/data/3f/3f9a", place: "share" }],
 					more: 212,
 				},
@@ -254,6 +255,31 @@ describe("the History part", () => {
 		await user.click(within(users()).getByText("immich › database"));
 		expect(text()).toContain("Active in 1 minute");
 		expect(text()).not.toContain("Files seen");
+	});
+
+	it("says for how long a program was likely or possible when the sentence does not name it", async () => {
+		const use = (certainty: "likely" | "possible", minutes: number) => ({
+			share: "backups",
+			certainty,
+			minutes,
+			files: [],
+			more: 0,
+		});
+		mocks.top.mockResolvedValue({
+			...TOP,
+			shares: [historyShare("backups", { readBytes: 249 * MB })],
+			users: [
+				historyUser("restic", { nas: [use("likely", 1)] }),
+				historyUser("rsync", { nas: [use("possible", 24)] }),
+			],
+		});
+		await open();
+		await screen.findByRole("table", { name: "Biggest users" });
+		const rows = within(users()).getAllByRole("row").slice(1);
+		expect(rows[0]?.textContent).toContain("backupsLikely cause for 1 minute");
+		expect(rows[1]?.textContent).toContain(
+			"backupsPossible cause for 24 minutes",
+		);
 	});
 
 	it("counts in requests without asking again", async () => {
