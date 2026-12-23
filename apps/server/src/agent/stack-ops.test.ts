@@ -242,6 +242,26 @@ describe("an apply on a second box", () => {
 		expect(readFileSync(owner, "utf8")).toBe(before);
 	});
 
+	test.each([
+		["empty", ""],
+		["torn", '{"stackId":"abc'],
+	])(
+		"an owner file that is %s is left alone and said to be damaged",
+		async (_how, text) => {
+			const dir = join(stacks.deps.roots.state, STACK);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "owner.json"), text);
+			await expect(run(inputOf("job000000001"))).resolves.toMatchObject({
+				state: "failed",
+				message: expect.stringMatching(
+					/owner\.json is damaged.*Move it and .*web away/,
+				),
+			});
+			expect(readFileSync(join(dir, "owner.json"), "utf8")).toBe(text);
+			expect(stacks.ups).toEqual([]);
+		},
+	);
+
 	test("a folder that is there without an owner is not taken", async () => {
 		mkdirSync(projectDir(), { recursive: true });
 		writeFileSync(join(projectDir(), "theirs"), "keep\n");

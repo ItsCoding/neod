@@ -1,11 +1,9 @@
 import {
 	existsSync,
 	lstatSync,
-	mkdirSync,
 	readdirSync,
 	realpathSync,
 	rmSync,
-	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { createRealDocker, type DockerDriver } from "@neo/host";
@@ -146,9 +144,13 @@ export function claimOwner(
 	if (named !== null && named !== owner.stackId) throw other();
 	const text = readTextOrNull(path);
 	if (text !== null) {
-		const parsed = StackOwner.safeParse(JSON.parse(text));
+		const parsed = StackOwner.safeParse(jsonOrNull(text));
+		if (!parsed.success)
+			// whose files these are cannot be told any more: nothing is taken over and nothing replaced
+			throw new Error(
+				`${path} is damaged, so neod leaves the files of ${owner.name} alone. Move it and ${layout.projectDir} away, then deploy again`,
+			);
 		if (
-			!parsed.success ||
 			parsed.data.stackId !== owner.stackId ||
 			parsed.data.name !== owner.name
 		)
@@ -159,8 +161,16 @@ export function claimOwner(
 		throw new Error(
 			`The folder ${layout.projectDir} is already on this box and is not this app's; neod leaves it alone`,
 		);
-	mkdirSync(layout.neoDir, { recursive: true, mode: 0o700 });
-	writeFileSync(path, JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+	// whole or not there, also after a power cut
+	writeFileAtomic(path, JSON.stringify(owner), { mode: 0o600, durable: true });
+}
+
+function jsonOrNull(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return null;
+	}
 }
 
 /** A link a container put into the folder must not make a bind or a file reach outside it. */
