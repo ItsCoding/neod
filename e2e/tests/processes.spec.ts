@@ -106,6 +106,54 @@ test("the list is searched, ordered, filtered and grouped, and says what immich 
 	await expect(panel).toHaveCount(0);
 });
 
+test("the NAS line names immich and opens the NAS part, which says what nobody did on media", async ({
+	page,
+	server,
+}, info) => {
+	test.setTimeout(360_000);
+	await firstRunSetup(page, server);
+	const part = await open(page);
+	const line = part.getByRole("button", { name: /, open NAS$/ });
+	await expect(line).toHaveAccessibleName(
+		/^NAS: photos reads .+, likely immich-server(,| ·)/,
+		ROUND,
+	);
+	// its place is as high with a sentence as without one
+	const height = (await line.boundingBox())?.height ?? 0;
+	if (info.project.name === "phone") expect(height).toBeGreaterThanOrEqual(44);
+	else expect(height).toBeLessThan(40);
+
+	await line.click();
+	await expect(
+		part.getByRole("heading", {
+			name: /^This server is using the NAS now: photos reads .+, likely immich-server\.$/,
+		}),
+	).toBeVisible(ROUND);
+	const card = (name: string) => part.getByRole("region", { name });
+	await expect(card("photos")).toContainText("immich › immich-server", ROUND);
+	await expect(card("photos")).toContainText("/2024/IMG_0412.HEIC");
+
+	// later in the round media is only listed and checked, while jellyfin holds a folder of it
+	await expect(card("media")).toContainText(
+		"None of the programs with a file open on media read or wrote just now.",
+		ROUND,
+	);
+	await card("media").getByRole("button", { name: "jellyfin" }).click();
+	const panel = page.getByRole("dialog", { name: /^jellyfin \(process / });
+	await expect(panel).toContainText("media › ");
+	await panel.getByRole("button", { name: "Close" }).click();
+	await expect(panel).toHaveCount(0);
+
+	// and nothing is wider than the screen
+	expect(
+		await page.evaluate(
+			() =>
+				document.documentElement.scrollWidth -
+				document.documentElement.clientWidth,
+		),
+	).toBeLessThanOrEqual(0);
+});
+
 test("after the details close the keyboard focus is back on its row, and the order still holds", async ({
 	page,
 	server,
