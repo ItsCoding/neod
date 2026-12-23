@@ -39,10 +39,23 @@ function ownerOfRow(row: typeof gatewayRoute.$inferSelect): RouteOwner {
 	}
 }
 
-/** Who holds a label: a gateway route, or a stack's internal name (a `stack_exposure` row; its owner has the row id as slot). */
+/**
+ * Who holds a label: a gateway route, a stack's internal name (a `stack_exposure` row; its owner has the row id as slot), or
+ * neod itself (`reserveLabel`).
+ */
 export interface LabelHolder {
-	source: "route" | "name";
+	source: "route" | "name" | "reserved";
 	owner: RouteOwner;
+}
+
+/** The labels neod serves itself while a feature runs, per database. */
+const reserved = new WeakMap<Db, Set<string>>();
+
+/** From now on no new address takes `label`: neod answers under it itself. */
+export function reserveLabel(db: Db, label: string): void {
+	const labels = reserved.get(db) ?? new Set<string>();
+	labels.add(label);
+	reserved.set(db, labels);
 }
 
 /**
@@ -68,7 +81,11 @@ export function labelHolders(db: Db, label: string): LabelHolder[] {
 		.where(eq(gatewayRoute.label, label))
 		.all()
 		.map((r): LabelHolder => ({ source: "route", owner: ownerOfRow(r) }));
-	return [...names, ...routes];
+	// an owner no route can have: it matches nobody
+	const own: LabelHolder[] = reserved.get(db)?.has(label)
+		? [{ source: "reserved", owner: { kind: "app", id: "neod-sign-in" } }]
+		: [];
+	return [...names, ...routes, ...own];
 }
 
 /** Whether two owners are the same route owner (kind, ref and slot). */

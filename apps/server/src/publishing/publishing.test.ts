@@ -15,6 +15,7 @@ import {
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import type { Context } from "../context.js";
 import { publicHostname, stackExposure } from "../db/schema.js";
+import { reserveLabel } from "../gateway/routes.js";
 import { Gateway } from "../gateway/service.js";
 import { machineUpstreamCheck } from "../machines/web-address.js";
 import { appRouter } from "../routers/index.js";
@@ -1277,6 +1278,25 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		await expect(publishing.get("nope")).rejects.toMatchObject({
 			code: "NOT_FOUND",
 		});
+	});
+});
+
+describe("the name of the sign-in host", { timeout: 30_000 }, () => {
+	test("is refused for a new internal name, for a rename and for a new install while it is reserved", async () => {
+		await make("blog");
+		await addName("blog");
+		reserveLabel(h.db, "login");
+		await expect(addName("blog", { label: "login" })).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		await expect(
+			editName("blog", { label: "login" } as never),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(() => publishing.assertNewLabel("login")).toThrow(/already in use/);
+		expect(h.service.store.labelTaken("login")).toBe(true);
+		expect((await publishing.get("blog")).internal.map((n) => n.label)).toEqual(
+			["blog"],
+		);
 	});
 });
 

@@ -7,7 +7,7 @@ import {
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { appPerson, stack } from "../db/schema.js";
-import { labelHolders } from "../gateway/routes.js";
+import { labelHolders, reserveLabel } from "../gateway/routes.js";
 
 // What `app-login` needs settled when neod starts.
 
@@ -32,16 +32,18 @@ const describe = (db: Db, owner: RouteOwner): string => {
 
 /**
  * The features of this run. `app-login` stays off while an app holds the name of the sign-in host, `login.<zone>`; nothing is
- * renamed, and `warning` says who holds it.
+ * renamed, and `warning` says who holds it. While the feature is on, no new address can take that name.
  */
 export function featuresWithAppLogin(
 	db: Db,
 	features: FeatureId[],
 ): { features: FeatureId[]; warning: string | null } {
-	const [holder] = features.includes("app-login")
-		? labelHolders(db, LOGIN_LABEL)
-		: [];
-	if (!holder) return { features, warning: null };
+	if (!features.includes("app-login")) return { features, warning: null };
+	const [holder] = labelHolders(db, LOGIN_LABEL);
+	if (!holder) {
+		reserveLabel(db, LOGIN_LABEL);
+		return { features, warning: null };
+	}
 	return {
 		features: features.filter((f) => f !== "app-login"),
 		warning: `Signing in to apps with neod stays off: the name "${LOGIN_LABEL}" is already used by ${describe(db, holder.owner)}. Give that address another name and restart neod.`,

@@ -29,6 +29,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, setting, stackExposure } from "../db/schema.js";
 import type { CertProbe } from "./certs.js";
+import { reserveLabel } from "./routes.js";
 import { Gateway, type GatewayDeps, setGatewayLocked } from "./service.js";
 
 const TOKEN = "cf_token_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789";
@@ -431,6 +432,19 @@ describe("routes", () => {
 		caddy.loads.length = 0;
 		await gateway.removeRoute(STACK("grafana"));
 		expect(caddy.loads).toHaveLength(0);
+	});
+
+	test("no address takes the name of the sign-in host while it is reserved", async () => {
+		const { gateway, db } = await configured();
+		const put = () =>
+			gateway.putRoute({
+				owner: STACK("a"),
+				label: "login",
+				upstream: UPSTREAM,
+			});
+		reserveLabel(db, "login");
+		await expect(put()).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(gateway.routes()).toEqual([]);
 	});
 
 	test("putRoute upserts by owner; a label of another owner is a CONFLICT", async () => {

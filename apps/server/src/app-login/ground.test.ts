@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { appPerson, gatewayRoute, stack, stackExposure } from "../db/schema.js";
+import { labelHolders } from "../gateway/routes.js";
 import { featuresWithAppLogin, nameOwnerPerson } from "./ground.js";
 
 const cleanup: Array<() => void> = [];
@@ -33,6 +34,30 @@ const route = (d: ReturnType<typeof db>, label: string) =>
 			updatedAt: 1,
 		})
 		.run();
+
+describe("the name of the sign-in host", () => {
+	test("is taken for every new address while the feature is on", () => {
+		const d = db();
+		featuresWithAppLogin(d, ["gateway", "app-login"]);
+		expect(labelHolders(d, "login")).toEqual([
+			{ source: "reserved", owner: { kind: "app", id: "neod-sign-in" } },
+		]);
+		expect(labelHolders(d, "logins")).toEqual([]);
+	});
+
+	test("is free without the feature", () => {
+		const d = db();
+		featuresWithAppLogin(d, ["gateway"]);
+		expect(labelHolders(d, "login")).toEqual([]);
+	});
+
+	test("is not taken while an app holds it and the feature stays off", () => {
+		const d = db();
+		route(d, "login");
+		featuresWithAppLogin(d, ["gateway", "app-login"]);
+		expect(labelHolders(d, "login").map((h) => h.source)).toEqual(["route"]);
+	});
+});
 
 describe("featuresWithAppLogin", () => {
 	test("leaves the list alone without the feature, whatever holds the name", () => {

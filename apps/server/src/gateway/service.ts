@@ -380,10 +380,10 @@ export class Gateway implements GatewayService {
 				"The VS Code server is only reachable through the neod desktop",
 			);
 		this.policies.check(owner.data.kind, upstream.data, owner.data);
-		// A label that only an internal name of a stack holds (no route yet, or switched off) is not free either; the store
-		// checks the routes themselves.
+		// A label that only an internal name of a stack holds (no route yet, or switched off) is not free either, nor one neod
+		// keeps for itself; the store checks the routes themselves.
 		const taken = labelHolders(this.db, label.data).find(
-			(h) => h.source === "name" && !sameOwner(h.owner, owner.data),
+			(h) => h.source !== "route" && !sameOwner(h.owner, owner.data),
 		);
 		if (taken)
 			throw new NeoError(
