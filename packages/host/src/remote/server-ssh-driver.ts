@@ -1,4 +1,5 @@
 import type { SshServerDriver } from "../ports.js";
+import { loginGates } from "./login-gate.js";
 import { runSsh } from "./run-ssh.js";
 import {
 	installServerKey,
@@ -12,7 +13,7 @@ import { probeServerHostKey, type ServerAuthReport } from "./server-ssh.js";
 export type RealSshServersOptions = Partial<
 	Pick<
 		ServerTestDeps,
-		"exec" | "spawnProcess" | "parentOf" | "gates" | "baseDir"
+		"exec" | "spawnProcess" | "parentOf" | "gates" | "baseDir" | "loginLimitMs"
 	>
 >;
 
@@ -28,7 +29,9 @@ export function createRealSshServers(
 	return {
 		probe: (target, report) => probeServerHostKey(target, deps(report)),
 		installKey: (call) => installServerKey({ ...deps(call.report), ...call }),
-		test: (endpoint, report) => testServer(endpoint, deps(report)),
+		test: (endpoint, report, signal) =>
+			testServer(endpoint, { ...deps(report), signal }),
+		signInChanged: (server) => (options.gates ?? loginGates).drop(server),
 		removeKey: (endpoint, comment, report) =>
 			removeServerKey(endpoint, comment, deps(report)),
 	};

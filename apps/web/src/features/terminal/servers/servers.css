@@ -1,0 +1,309 @@
+/* Saved ssh servers: the list page, the Add sheet and the details. Colours of a server come from `[data-c]` (box-chip.css). */
+.srv-page {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.srv-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+}
+.srv-item {
+	display: flex;
+	align-items: flex-start;
+	flex-wrap: wrap;
+	gap: 10px 12px;
+	padding: 12px 14px;
+}
+.srv-item + .srv-item {
+	border-top: 1px solid var(--line);
+}
+.srv-item[data-state="host-key-changed"] {
+	background: var(--bad-soft);
+}
+.srv-item > .bx-dot {
+	margin-top: 6px;
+}
+.srv-what {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	flex: 1 1 260px;
+	min-width: 0;
+}
+.srv-title {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+.srv-name {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--fg);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+.srv-pill {
+	padding: 0 7px;
+	border: 1px solid var(--line-2);
+	border-radius: 999px;
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+.srv-addr,
+.srv-fp {
+	font-size: 12px;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.srv-leaves {
+	display: grid;
+	gap: 3px;
+	border-top: 1px solid var(--line);
+	padding-top: 12px;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--fg-2);
+}
+.srv-leaves b {
+	font-size: 12.5px;
+	color: var(--fg);
+}
+.srv-leaves code {
+	overflow-wrap: anywhere;
+}
+/* groups the fields to disable them; draws and lays out nothing of its own */
+.srv-fields {
+	display: contents;
+}
+.srv-state {
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	font-size: 12.5px;
+}
+.srv-buttons,
+.srv-actions {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.srv-foot {
+	font-size: 12px;
+}
+.srv-grow {
+	flex: 1;
+}
+
+.srv-steps {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 14px;
+	margin: 0 0 14px;
+	padding: 0;
+	list-style: none;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.srv-steps .is-on {
+	color: var(--fg);
+	font-weight: 600;
+}
+.srv-steps .is-done {
+	color: var(--ok);
+}
+#srv-add,
+.srv-step,
+.srv-sec,
+.srv-test,
+.srv-hk {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-width: 0;
+}
+.srv-sec {
+	margin-top: 14px;
+	padding-top: 14px;
+	border-top: 1px solid var(--line);
+}
+.srv-sec h3 {
+	margin: 0;
+	font-size: 11.5px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--fg-3);
+}
+.srv-row2 {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+}
+.srv-colours,
+.srv-how,
+.srv-choices {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.srv-colours legend,
+.srv-how legend,
+.srv-choices legend {
+	padding: 0;
+	margin-bottom: 6px;
+	font-size: 12px;
+	font-weight: 500;
+}
+.srv-colours label {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border: 1px solid var(--line);
+	border-radius: var(--r);
+	cursor: pointer;
+}
+.srv-colours label:has(:checked) {
+	border-color: var(--accent);
+	box-shadow: 0 0 0 1px var(--accent);
+}
+.srv-colours input {
+	position: absolute;
+	opacity: 0;
+	width: 1px;
+	height: 1px;
+}
+.srv-choices {
+	flex-direction: column;
+}
+.srv-choice {
+	display: flex;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	cursor: pointer;
+}
+.srv-choice.is-on {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+}
+.srv-choice.is-off {
+	cursor: default;
+	color: var(--fg-3);
+}
+.srv-choice small {
+	display: block;
+	color: var(--fg-3);
+}
+.srv-tag {
+	margin-left: 8px;
+	font-size: 11px;
+	font-style: normal;
+	color: var(--ok);
+}
+.srv-how {
+	gap: 16px;
+}
+.srv-how label {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.srv-safer {
+	margin: 0;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.srv-link {
+	align-self: flex-start;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	font-size: 12.5px;
+	cursor: pointer;
+}
+.srv-pw {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 8px;
+}
+.srv-pw .field {
+	align-self: stretch;
+	margin: 0;
+}
+.srv-remove {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.srv-remove p {
+	margin: 0;
+}
+.srv-trusted {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: 0;
+	font-size: 12.5px;
+}
+.srv-keys {
+	display: grid;
+	gap: 8px;
+}
+.srv-keys > div {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+}
+.srv-test ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.srv-test li {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 3px 0;
+}
+.srv-test li[data-state="ok"] > :first-child {
+	color: var(--ok);
+}
+.srv-test li[data-state="bad"] > :first-child {
+	color: var(--bad);
+}
+.srv-test dl {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	gap: 4px 14px;
+	margin: 0;
+}
+.srv-test dd {
+	margin: 0;
+}
+/* after the labels it outlines */
+.srv-colours label:has(:focus-visible),
+.srv-choice:has(:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}

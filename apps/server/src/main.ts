@@ -3,7 +3,12 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHost, E2E_FLOWS, type HostSshIdentity } from "@neo/host";
+import {
+	createHost,
+	E2E_FLOWS,
+	type HostSshIdentity,
+	loginGates,
+} from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
 import { seedMockHistory } from "./activity/procs/mock-seed.js";
@@ -703,6 +708,8 @@ const stopPasteSweep =
 async function shutdown(code: number): Promise<void> {
 	try {
 		stopPasteSweep?.();
+		// whoever waits for another's sign-in to a saved server goes now: closing waits for what is in flight
+		loginGates.stop();
 		await app.close();
 		await host.terminal.drain?.();
 	} finally {

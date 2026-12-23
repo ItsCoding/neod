@@ -33,6 +33,7 @@ import {
 } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { SessionsPage } from "./SessionsPage";
+import { server } from "./servers/fixtures.test.support";
 import { TakeoverToast } from "./TakeoverToast";
 import { DEVICE, PHONE, session } from "./test-socket";
 import { instance, ROUTE, status as vsStatus } from "./vscode-fixtures";
@@ -57,6 +58,7 @@ const mocks = vi.hoisted(() => ({
 	vsOpen: vi.fn(),
 	accessMine: vi.fn(),
 	services: vi.fn(),
+	servers: vi.fn(),
 	machines: vi.fn(),
 	boxes: vi.fn(),
 }));
@@ -64,6 +66,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		sshServers: { list: { query: mocks.servers } },
 		machines: { list: { query: mocks.machines } },
 		boxes: {
 			list: { query: mocks.boxes },
@@ -477,6 +480,121 @@ describe("ended sessions", () => {
 	});
 });
 
+describe("a target that is slow or does not answer", () => {
+	const ON_VM = session({
+		id: "slowsess01",
+		name: "remote work",
+		target: "claude-code",
+	});
+	const VM = {
+		id: "claude-code",
+		label: "claude-code",
+		kind: "vm" as const,
+		state: "available" as const,
+	};
+	const group = () =>
+		within(screen.getByRole("region", { name: "claude-code" }));
+
+	beforeEach(() => mocks.targets.mockResolvedValue([HOST, VM]));
+
+	it.each([
+		[
+			{ state: "slow", seconds: 12 } as const,
+			"Slow to respond",
+			"claude-code is responding very slowly (12 s). It may be under heavy load. Your sessions are kept.",
+		],
+		[
+			{ state: "silent", retrySeconds: 30 } as const,
+			"Not responding · retrying",
+			"claude-code is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
+		],
+	])(
+		"%o: tagged once, on the group, until it answers again",
+		async (answering, label, detail) => {
+			mocks.list.mockResolvedValue([{ ...ON_VM, answering }]);
+			renderPage();
+			await screen.findByText("remote work");
+			// on the header only: a row does not say it again
+			expect(group().getAllByText(label)).toHaveLength(1);
+			expect(group().getByText(detail)).toBeTruthy();
+			expect(group().queryByText("Online")).toBeNull();
+			expect(group().queryByText(/ended/i)).toBeNull();
+
+			pushSessions([ON_VM]);
+			await waitFor(() => expect(screen.queryAllByText(label)).toEqual([]));
+			expect(screen.queryByText(detail)).toBeNull();
+			expect(group().getByText("Online")).toBeTruthy();
+		},
+	);
+
+	it.each(["available", "unreachable"] as const)(
+		"%s and only not answering: the row is opened as usual, Forget… waits in its menu",
+		async (state) => {
+			mocks.targets.mockResolvedValue([HOST, { ...VM, state }]);
+			mocks.list.mockResolvedValue([
+				{
+					...ON_VM,
+					controller: null,
+					answering: { state: "silent", retrySeconds: 30 },
+				},
+			]);
+			renderPage();
+			await screen.findByText("remote work");
+			const row = within(rowOf("remote work"));
+			expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+			expect(
+				row.queryByRole("button", { name: "Forget remote work" }),
+			).toBeNull();
+			await pickFromRow("remote work", "Forget…");
+			const dialog = await screen.findByRole("dialog");
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Forget session" }),
+			);
+			expect(mocks.remove).toHaveBeenCalledWith({
+				id: "slowsess01",
+				forget: true,
+			});
+		},
+	);
+
+	it("a row of a machine that is only slow has no Forget", async () => {
+		mocks.list.mockResolvedValue([
+			{ ...ON_VM, answering: { state: "slow", seconds: 9 } },
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		await userEvent.click(
+			screen.getByRole("button", { name: "More actions for remote work" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+	});
+
+	it("is called by the group's name on this host too", async () => {
+		mocks.list.mockResolvedValue([
+			{ ...HERE, answering: { state: "silent", retrySeconds: 30 } },
+		]);
+		renderPage();
+		expect(
+			await screen.findByText(
+				/^neo-host \(host\) is not responding right now\./,
+			),
+		).toBeTruthy();
+	});
+
+	it("of an unreachable machine is not also called off", async () => {
+		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "unreachable" }]);
+		mocks.list.mockResolvedValue([
+			{ ...ON_VM, answering: { state: "silent", retrySeconds: 120 } },
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		expect(screen.queryByText("Machine off")).toBeNull();
+		expect(screen.queryByText("Unreachable")).toBeNull();
+		expect(group().getByText(/tries again after 2 minutes\.$/)).toBeTruthy();
+	});
+});
+
 describe("sessions on a machine that cannot be reached", () => {
 	const DOWN = session({
 		id: "downsess01",
@@ -505,7 +623,7 @@ describe("sessions on a machine that cannot be reached", () => {
 				within(dialog).getByText(/may still be running there/),
 			).toBeTruthy();
 			expect(
-				within(dialog).getByText(/reappears in this list as “neo-downsess01”/),
+				within(dialog).getByText(/reappears in this list as “Session down”/),
 			).toBeTruthy();
 			expect(mocks.remove).not.toHaveBeenCalled();
 			await userEvent.click(
@@ -1087,6 +1205,321 @@ describe("the welcome screen in the native Terminal app", () => {
 	});
 });
 
+describe("sessions on saved servers", () => {
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const remote = (over: Parameters<typeof session>[0] = {}) =>
+		session({
+			id: "srvsession",
+			name: "remote",
+			target: "srv-00000001",
+			answering: silent,
+			// nobody is attached, so the row offers Attach
+			controller: null,
+			...over,
+		});
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["terminal", "terminal.servers"]);
+		mocks.servers.mockResolvedValue([
+			server({
+				last: {
+					at: Date.now(),
+					ok: false,
+					text: "web-02 (192.168.1.50:22) cannot be reached: connection refused.",
+				},
+			}),
+		]);
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{
+				id: "srv-00000001",
+				label: "web-02",
+				kind: "server",
+				state: "unreachable",
+				colour: "blue",
+			},
+		]);
+		mocks.list.mockResolvedValue([
+			HERE,
+			session({
+				id: "srvsession",
+				name: "remote",
+				target: "srv-00000001",
+				kept: true,
+			}),
+		]);
+	});
+
+	it("heads the group with the server's address and state, and keeps the session's actions", async () => {
+		renderPage();
+		const group = await screen.findByRole("region", { name: "web-02" });
+		expect(await within(group).findByText("user@192.168.1.50")).toBeTruthy();
+		expect(within(group).getByText(/^Not reachable since /)).toBeTruthy();
+		expect(within(group).getByText("in neod")).toBeTruthy();
+		expect(within(group).queryByText("Machine off")).toBeNull();
+		// neod holds the shell, so it can be opened or killed; neod refuses to forget a shell it holds, so that is not offered
+		await userEvent.click(
+			within(rowOf("remote")).getByRole("button", {
+				name: "More actions for remote",
+			}),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+	});
+
+	it("lets a tmux session of a server that is not reached be dropped from the list", async () => {
+		mocks.list.mockResolvedValue([HERE, remote({ answering: undefined })]);
+		renderPage();
+		await screen.findByRole("region", { name: "web-02" });
+		await pickFromRow("remote", "Forget…");
+		expect(screen.getByRole("dialog")).toBeTruthy();
+	});
+
+	const NO_TMUX =
+		"tmux was not found on web-02. The sessions that were in it are kept, but cannot be opened until tmux is there again and the server has been tested.";
+	const withoutTmux = () =>
+		server({
+			tmux: false,
+			last: {
+				at: Date.now(),
+				ok: false,
+				text: "tmux is not installed on the server; its sessions are kept in neod instead",
+			},
+		});
+
+	// the driver opens no such session until the server has been tested again; a kill is tried, tmux may be back
+	it.each([
+		["asked about, without an answer", silent],
+		["not asked about yet", undefined],
+	])(
+		"offers no Attach to a session that was in a tmux that is gone, %s",
+		async (_how, answering) => {
+			mocks.servers.mockResolvedValue([withoutTmux()]);
+			mocks.list.mockResolvedValue([remote({ answering })]);
+			renderPage();
+			const group = await screen.findByRole("region", { name: "web-02" });
+			expect(await within(group).findByText(NO_TMUX)).toBeTruthy();
+			expect(within(group).queryByRole("link", { name: "Attach" })).toBeNull();
+			await userEvent.click(
+				within(group).getByRole("button", { name: "More actions for remote" }),
+			);
+			await screen.findByRole("menuitem", { name: "Kill session…" });
+			expect(screen.getByRole("menuitem", { name: "Forget…" })).toBeTruthy();
+		},
+	);
+
+	// the server lost tmux, and one failed start made it "unreachable": the shell neod keeps there works all the same
+	it("keeps the usual actions of a kept shell beside a tmux session that cannot be asked about", async () => {
+		mocks.servers.mockResolvedValue([withoutTmux()]);
+		mocks.list.mockResolvedValue([
+			remote({ id: "oldsess001", name: "old work" }),
+			remote({
+				id: "plainsess1",
+				name: "plain shell",
+				kept: true,
+				answering: undefined,
+			}),
+		]);
+		renderPage();
+		await screen.findByRole("region", { name: "web-02" });
+		const row = within(rowOf("plain shell"));
+		expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+		expect(row.queryByText("Machine off")).toBeNull();
+		expect(row.queryByRole("button", { name: /^Forget/ })).toBeNull();
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for plain shell" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+		await userEvent.keyboard("{Escape}");
+		await pickFromRow("old work", "Forget…");
+		expect(screen.getByRole("dialog")).toBeTruthy();
+	});
+
+	// another device still has its connection from before; a new one would not get through
+	it.each([
+		[
+			"a refused password",
+			() => server({ refused: { at: 1, reason: "password", by: "dest" } }),
+			false,
+		],
+		["a tmux that is gone", withoutTmux, false],
+		["nothing wrong", () => server(), true],
+	])(
+		"offers to continue a session on a server with %s only where a tab can attach",
+		async (_what, view, offered) => {
+			mocks.servers.mockResolvedValue([view()]);
+			mocks.list.mockResolvedValue([
+				remote({
+					answering: undefined,
+					controller: { device: PHONE, attachedAt: 1, lastSeenAt: 2 },
+				}),
+			]);
+			renderPage();
+			const group = await screen.findByRole("region", { name: "web-02" });
+			await within(group).findByText("user@192.168.1.50");
+			await waitFor(() =>
+				expect(screen.queryByText("Continue where you left off") !== null).toBe(
+					offered,
+				),
+			);
+		},
+	);
+
+	const CANNOT_ASK =
+		"neod cannot ask web-02 about this session now. It may still be running there. Forget only removes it from this list; nothing on the server is stopped.";
+
+	// a saved server is asked only while a session on it runs in the list
+	it.each([
+		[
+			"the last one there that runs",
+			[session({ id: "goneasess1", target: "srv-00000001", state: "ended" })],
+			"It does not come back by itself: neod asks a saved server only while a session on it runs in this list.",
+			"neod asks web-02 only while a session there runs in this list, so it does not come back by itself",
+		],
+		[
+			"not the only one there",
+			[remote({ id: "othersess1", name: "other", answering: undefined })],
+			"If neod finds it still running there, it reappears in this list as “Session srvs”, without the name it has now.",
+			"If neod finds it still running on web-02, it reappears as “Session srvs”",
+		],
+	])(
+		"says what Forget leads to for a saved server's session that is %s",
+		async (_which, others, comesBack, after) => {
+			mocks.list.mockResolvedValue([HERE, remote(), ...others]);
+			renderPage();
+			await screen.findByRole("region", { name: "web-02" });
+			await pickFromRow("remote", "Forget…");
+			const dialog = await screen.findByRole("dialog");
+			expect(
+				within(dialog).getByText(`${CANNOT_ASK} ${comesBack}`),
+			).toBeTruthy();
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Forget session" }),
+			);
+			expect(await screen.findByText(after)).toBeTruthy();
+		},
+	);
+
+	// the calls behind them are refused from this network: a way there would end at a refusal
+	it.each([
+		["full", true],
+		["hidden", false],
+	])(
+		"while shells are %s, the Servers page and adding a server are offered: %s",
+		async (shells, offered) => {
+			mocks.accessMine.mockResolvedValue({
+				network: "tailscale",
+				ip: "100.101.102.103",
+				levels: Object.fromEntries(
+					APP_IDS.map((app) => [app, app === "shells" ? shells : "full"]),
+				),
+				totpEnrolled: true,
+			});
+			renderPage({ access: true });
+			await screen.findByRole("region", { name: "web-02" });
+			await waitFor(() =>
+				expect(
+					screen.queryAllByRole("button", { name: "Servers" }).length > 0,
+				).toBe(offered),
+			);
+			cleanup();
+			renderPage({ access: true, newSession: true });
+			await screen.findByRole("radio", { name: /neo-host/ });
+			await waitFor(() =>
+				expect(screen.queryByText("Add a server…") !== null).toBe(offered),
+			);
+		},
+	);
+
+	// what neod knows of the server comes first, then how it answers, then online or off
+	it("tags a server that does not answer in place of its state, with Forget… once, in the menu", async () => {
+		mocks.list.mockResolvedValue([HERE, remote()]);
+		renderPage();
+		const group = await screen.findByRole("region", { name: "web-02" });
+		expect(await within(group).findByText("user@192.168.1.50")).toBeTruthy();
+		expect(within(group).getByText("Not responding · retrying")).toBeTruthy();
+		expect(within(group).queryByText(/^Not reachable since /)).toBeNull();
+		expect(
+			within(group).getByText(/web-02 is not responding right now/),
+		).toBeTruthy();
+		const row = within(rowOf("remote"));
+		expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+		expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for remote" }),
+		);
+		expect(
+			await screen.findAllByRole("menuitem", { name: "Forget…" }),
+		).toHaveLength(1);
+	});
+
+	// a tab of such a server opens no connection (`gate.ts`), whoever keeps the shell
+	it.each([
+		["a tmux session", {}],
+		["a shell that neod keeps", { kept: true }],
+	])(
+		"says a refused password instead of the tag and offers no Attach to %s",
+		async (_what, over) => {
+			mocks.servers.mockResolvedValue([
+				server({
+					refused: { at: Date.now(), reason: "password", by: "dest" },
+				}),
+			]);
+			mocks.list.mockResolvedValue([HERE, remote(over)]);
+			renderPage();
+			const group = await screen.findByRole("region", { name: "web-02" });
+			expect(
+				await within(group).findByText("Saved password refused: not signed in"),
+			).toBeTruthy();
+			expect(within(group).queryByText("Not responding · retrying")).toBeNull();
+			const row = within(rowOf("remote"));
+			await waitFor(() =>
+				expect(row.queryByRole("link", { name: "Attach" })).toBeNull(),
+			);
+			expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
+			await userEvent.click(
+				row.getByRole("button", { name: "More actions for remote" }),
+			);
+			await screen.findByRole("menuitem", { name: "Rename…" });
+			// a shell that neod holds is killed, never forgotten; one in tmux cannot be reached without a sign-in
+			expect(
+				screen.queryByRole("menuitem", { name: "Kill session…" }) !== null,
+			).toBe("kept" in over);
+			expect(screen.queryByRole("menuitem", { name: "Forget…" }) !== null).toBe(
+				!("kept" in over),
+			);
+		},
+	);
+
+	// a shell that neod keeps is not in tmux, and is not called that
+	it("does not call a shell that neod keeps a tmux session", async () => {
+		renderPage();
+		await screen.findByRole("region", { name: "web-02" });
+		expect(
+			screen.getByText(
+				"2 sessions on 2 machines · start on the PC, continue on the phone",
+			),
+		).toBeTruthy();
+		await pickFromRow("remote", /^Kill/);
+		expect(
+			screen.getByText(
+				"This ends the shell neod keeps for this session and everything running in it. Detaching keeps it running; killing cannot be undone.",
+			),
+		).toBeTruthy();
+	});
+
+	it("has a way to the Servers page", async () => {
+		const router = renderPage();
+		await userEvent.click(
+			(await screen.findAllByRole("button", { name: "Servers" }))[0] as Element,
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/servers"),
+		);
+	});
+});
+
 describe("machines of the other box", () => {
 	const UUID = "11111111-2222-4333-8444-555555555555";
 	const machine = (name: string, over: Record<string, unknown> = {}) => ({
@@ -1111,18 +1544,175 @@ describe("machines of the other box", () => {
 		]);
 		mocks.list.mockResolvedValue([
 			HERE,
-			session({ id: "downsess01", name: "remote work", target: "dev-box" }),
+			session({
+				id: "downsess01",
+				name: "remote work",
+				target: "dev-box",
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
 		]);
 		renderPage();
 		await screen.findByText("remote work");
 		const group = within(screen.getByRole("region", { name: "dev-box" }));
 		expect(group.getByText("box-2 is away")).toBeTruthy();
+		// what is known for certain comes before "not responding"
+		expect(group.queryByText(/not responding/i)).toBeNull();
 		expect(
 			group.getByText(/sessions and its terminal access are kept/),
 		).toBeTruthy();
 		expect(group.queryByText("Machine off")).toBeNull();
 		expect(group.getByText("Box away")).toBeTruthy();
+		// nothing to try without an address: Forget… is the button, and the sentence says what it does
+		expect(
+			group.getByRole("button", { name: "Forget remote work" }),
+		).toBeTruthy();
+		expect(group.getByText(/Forget removes the sessions/)).toBeTruthy();
+		expect(group.queryByRole("link", { name: "Attach" })).toBeNull();
 	});
+
+	it.each([
+		["does not answer", { state: "silent", retrySeconds: 30 } as const],
+		["answers", undefined],
+	])(
+		"a machine of a box that is away but has an address, and %s, is still tried",
+		async (_how, answering) => {
+			mocks.targets.mockResolvedValue([
+				HOST,
+				{
+					id: "dev-box",
+					label: "dev-box",
+					kind: "vm",
+					state: "available",
+					away: "box-2",
+				},
+			]);
+			mocks.list.mockResolvedValue([
+				session({
+					id: "downsess01",
+					name: "remote work",
+					target: "dev-box",
+					controller: null,
+					...(answering ? { answering } : {}),
+				}),
+			]);
+			renderPage();
+			await screen.findByText("remote work");
+			const group = within(screen.getByRole("region", { name: "dev-box" }));
+			expect(group.getByText("box-2 is away")).toBeTruthy();
+			expect(group.queryByText(/cannot reach|Forget removes/)).toBeNull();
+			expect(group.queryByText("Online")).toBeNull();
+			expect(
+				group.queryByText(
+					"dev-box is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
+				) !== null,
+			).toBe(answering !== undefined);
+			expect(group.getByRole("link", { name: "Attach" }).className).toContain(
+				"btn-primary",
+			);
+			expect(
+				group.queryByRole("button", { name: "Forget remote work" }),
+			).toBeNull();
+			await userEvent.click(
+				group.getByRole("button", { name: "More actions for remote work" }),
+			);
+			await screen.findByRole("menuitem", { name: "Try to kill session…" });
+			expect(screen.queryByRole("menuitem", { name: "Forget…" }) !== null).toBe(
+				answering !== undefined,
+			);
+		},
+	);
+
+	// a saved server that lost tmux: the shell neod keeps there answers, the session that was in tmux does not
+	it("tags the rows that do not answer, not the group, while others on it work", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{
+				id: "srv-0a1b2c3d",
+				label: "web-02",
+				kind: "server",
+				state: "available",
+			},
+		]);
+		mocks.list.mockResolvedValue([
+			session({
+				id: "oldsess001",
+				name: "old work",
+				target: "srv-0a1b2c3d",
+				controller: null,
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+			session({
+				id: "plainsess1",
+				name: "plain shell",
+				target: "srv-0a1b2c3d",
+				controller: null,
+			}),
+		]);
+		renderPage();
+		await screen.findByText("plain shell");
+		const group = within(screen.getByRole("region", { name: "web-02" }));
+		expect(group.getByText("Online")).toBeTruthy();
+		expect(group.queryByText(/is not responding right now/)).toBeNull();
+		expect(group.getAllByText("Not responding · retrying")).toHaveLength(1);
+		expect(
+			within(rowOf("old work")).getByText("Not responding · retrying"),
+		).toBeTruthy();
+		await userEvent.click(
+			screen.getByRole("button", { name: "More actions for plain shell" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+	});
+
+	// the same server, slow on top: the shell is tagged "slow", the old tmux session "not responding"
+	it.each([
+		["the tmux session", 2, 1],
+		["the shell", 1, 2],
+	])(
+		"leaves each row its own tag when the answers differ (newest: %s)",
+		async (_newest, tmuxAt, shellAt) => {
+			mocks.targets.mockResolvedValue([
+				HOST,
+				{
+					id: "srv-0a1b2c3d",
+					label: "web-02",
+					kind: "server",
+					state: "available",
+				},
+			]);
+			mocks.list.mockResolvedValue([
+				session({
+					id: "oldsess001",
+					name: "old work",
+					target: "srv-0a1b2c3d",
+					controller: null,
+					lastActivityAt: tmuxAt,
+					answering: { state: "silent", retrySeconds: 30 },
+				}),
+				session({
+					id: "plainsess1",
+					name: "plain shell",
+					target: "srv-0a1b2c3d",
+					controller: null,
+					lastActivityAt: shellAt,
+					answering: { state: "slow", seconds: 9 },
+				}),
+			]);
+			renderPage();
+			await screen.findByText("plain shell");
+			const group = within(screen.getByRole("region", { name: "web-02" }));
+			expect(group.getByText("Online")).toBeTruthy();
+			expect(
+				group.queryByText(/is (not responding|responding very slowly)/),
+			).toBeNull();
+			expect(
+				within(rowOf("old work")).getByText("Not responding · retrying"),
+			).toBeTruthy();
+			expect(
+				within(rowOf("plain shell")).getByText("Slow to respond"),
+			).toBeTruthy();
+		},
+	);
 
 	it("New session offers to set up terminal access for a machine that has none", async () => {
 		mocks.features.mockResolvedValue(["terminal", "terminal.vms", "machines"]);

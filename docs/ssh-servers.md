@@ -4,8 +4,21 @@ neod keeps a list of computers you sign in to over SSH, next to this server, its
 name (`web-02`), an address (`192.168.1.50`), a port, a user, at most one jump host, the host key you trusted and one way to sign
 in. A terminal session on it is opened like any other.
 
-The screens for this are not built yet. Until they are, the servers stay out of the list of terminal targets; adding
-`terminal.servers` to `NEO_FEATURES` shows them there.
+The screens are part of the default features (`terminal.servers` in `NEO_FEATURES`); without it the Terminal offers no saved
+server.
+
+## In the Terminal
+
+- **Terminal › Servers** lists the saved servers with their state: reached, not reachable, host key changed, not signed in.
+  A row opens a session; its menu tests the server, shows its details (address, sign-in, host key) and removes it.
+- **Add a server** asks for the address, shows the host key to compare, asks how to sign in, and tests the login. A saved
+  password is kept only when that login worked; a server with a key can be saved before the key is on it.
+- A server's sessions are in the sidebar, the sessions list and the tabs, with the server's colour. New session lists the
+  servers last. A server that neod starts nothing for (not signed in, a refused password, a changed host key) is greyed there,
+  and its open tab does not try to connect until you have settled it in the details.
+- A session that neod holds itself (no tmux on the server) has a dashed dot on its tab and a line under the terminal.
+- Adding, trusting a host key and everything about a password ask for your password (and code). Setting up neod's key while
+  adding asks twice: once to save the server, once to put the key on it.
 
 ## Host keys
 
@@ -54,11 +67,28 @@ the session list, not on Test, and not for another server behind the same jump h
 server. The mark goes when you enter the password again or ask neod to try the saved one once more. neod answers no other
 question, and it sends each server only its own password.
 
+**One first, then side by side.** As long as neod does not know that a saved password works, one connection signs in with it
+and the others wait; a tab says that neod is waiting for another sign-in. neod does not know it after its own start, after you
+saved the password or asked it to try it again, and after an ssh to that server failed (a dropped connection, a changed host
+key). Once the login is taken, everybody who waited signs in side by side, and nothing waits from then on. When it is refused,
+none of those who waited is started. So a wrong password that you saved is sent once. A password that was changed on the server
+while neod still takes it for good is sent once by every connection that neod starts before the first refusal is back (several
+tabs reloaded at once, say), and not again after that.
+
+**30 seconds for each login.** A login with a saved password has 30 seconds from the moment the server was given the password.
+After that neod ends the connection and marks the password, as it cannot know what the server would have said; it is not tried
+again until you say so. A connection whose server never asks for the password is ended after 30 seconds without a mark, and the
+next one that waits may try. Behind a jump host with a saved password, each of the two logins has its own 30 seconds, and a
+server there that does not answer is reported after 45 seconds.
+
 Once the login was taken, nothing that comes later marks it: a command that hangs, a session that drops, or a server behind a
 jump host that is switched off. So a jump host that stands still during its own login is marked, and one that let neod in is not.
-Closing a tab while a slow server is still checking the password marks it: neod cannot know what the server would have said. One
-case is not caught: when neod itself stops while it is checking a login, the mark may not be written down, and the next start
-sends that password once more.
+Closing a tab during the sign-in does not mark it: neod lets that ssh run on until the login is there, or to its 30 seconds. A
+tab that was still waiting leaves, and nothing is sent for it.
+
+A stop of neod during a sign-in can go either way. The mark may not be written down, and the next start then sends that password
+once more. Or a good password is marked, as the ssh that was signing in was ended with neod: enter it again or ask neod to
+try the saved one once more.
 
 Five wrong passwords from one address within ten minutes are refused for a while.
 
@@ -70,11 +100,27 @@ Five wrong passwords from one address within ten minutes are refused for a while
   closed browser, and ends when the connection drops or neod restarts.
 
 Removing a server, or changing its address, port, user or jump host, ends the sessions that neod holds: their ssh stops and they
-show as ended. Sessions in tmux stay on the server.
+show as ended. Sessions in tmux keep running on the server. neod lists them only while it finds them with the server's settings,
+and not at all once the server is removed or set to "keep sessions in neod". The details and the question before a removal say
+so before you save.
 
 While a server has sessions kept in tmux, neod reads their list. A server that does not answer keeps its sessions and is asked
 again after 30 seconds, then less often, down to once in ten minutes. What a server answers is limited: neod takes only the
-sessions it made itself, at most 200, and leaves out a line it cannot show.
+sessions it made itself, at most 200, and leaves out a line it cannot show. A server is asked only while a session on it runs in
+neod's list: when "Forget…" takes the last one off, that session does not come back by itself, even if it still runs on the
+server. A shell that neod holds has no "Forget…": it is killed.
+
+A session that a list does not name is asked for by name. It is shown as ended only when tmux says that it does not have it, or
+that no tmux server runs; a session that was shown as ended and turns up in a later list runs again. While a computer takes more
+than 5 seconds to answer, its sessions are tagged "Slow to respond", and while it gives no certain answer "Not responding ·
+retrying". The same holds for this host, machines and a second box.
+
+neod takes tmux for missing only when the server's shell looks for the program and does not find it; a tmux that is there but
+cannot be started (a computer short of memory) counts as no answer. A server without tmux gets sessions held by neod. Sessions
+that were in tmux there before are not shown as ended for that: they stay "Not responding · retrying" and cannot be opened until
+tmux is back and the server has been tested again. The list offers no Attach for them and says why; "Forget…" in the row's
+menu takes one off the list. The tag is on those
+sessions only: the shells neod holds on the same server work and do not carry it.
 
 ## What neod leaves on a server
 

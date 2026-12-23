@@ -7,6 +7,16 @@ import {
 	type SafetyRef,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import {
+	computers,
+	type Has,
+	NEW,
+	NOW,
+	OLD,
+	OTHER,
+	REF,
+	runs,
+} from "../docker/update-check-test-support.js";
 import type { PipelineResult, RunRecorder } from "./service.js";
 import {
 	createStackPipeline,
@@ -31,6 +41,8 @@ const VOLUME_MOUNTS: Mounts = [
 interface Opts {
 	/** The check of an image that was checked before fails (the check after the pull). */
 	recheckThrows?: boolean;
+	/** The registry check itself (by default: what `updates` lists has one). */
+	check?: StackPipelineDeps["images"]["check"];
 	overrides?: AutoUpdateOverrides;
 	images?: string[];
 	updates?: string[];
@@ -144,6 +156,7 @@ function rig(o: Opts = {}) {
 				const again = imageEvents.includes(`check ${ref}`);
 				imageEvents.push(`check ${ref}`);
 				if (again && o.recheckThrows) throw new Error("registry unreachable");
+				if (o.check) return await o.check(ref);
 				return {
 					available: updates.includes(ref),
 					remoteDigest: "sha256:aaa",
@@ -976,3 +989,38 @@ describe("settleOpenRun of a stack (neod stopped during the update, I-A1)", () =
 function restic(snapshotId: string): SafetyRef {
 	return { kind: "restic", snapshotId, items: [], notBackedUp: [] };
 }
+
+// The real update check, with an app of the same image on another computer: only what is here decides.
+describe("stack pipeline with a second computer", () => {
+	async function run(here: Has[], there: Has[]) {
+		const two = computers(here, there);
+		// what the background check stored before the run
+		await two.updates.checkAll();
+		const r = rig({
+			images: [REF],
+			check: (ref) => two.updates.check(ref),
+		});
+		const out = await r.run();
+		two.close();
+		return { out, calls: r.calls };
+	}
+
+	test.each([
+		["is behind", [runs(OLD)]],
+		["runs another tag of the repository", [runs(NOW[OTHER] as string, OTHER)]],
+		["keeps an older copy", [runs(NEW), { digest: OLD }]],
+	])(
+		"an app that is current here is not touched when the other computer %s",
+		async (_what, there) => {
+			const { out, calls } = await run([runs(NEW)], there);
+			expect(out).toMatchObject({ outcome: "nothing", summary: "No update" });
+			expect(calls).toEqual([]);
+		},
+	);
+
+	test("an app that is behind here is updated, whatever the other computer has", async () => {
+		const { calls } = await run([runs(OLD)], [runs(NEW)]);
+		expect(calls).toContain(`pull ${REF}`);
+		expect(calls).toContain("deploy");
+	});
+});

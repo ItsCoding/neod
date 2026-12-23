@@ -106,8 +106,11 @@ NEO_NOTES_FEATURES=home,machines,machines.export,machines.iso-url,machines.iso-n
 # The Activity app's default (the Notes era's list with `updates` and `activity`): an install whose value is exactly this (or that
 # string without what a flag leaves out) gets the Assistant app; a value the owner edited stays.
 NEO_ACTIVITY_FEATURES=home,machines,machines.export,machines.iso-url,machines.iso-nas,machines.memory-snapshots,machines.qemu-log,machines.web-address,machines.backups,terminal,terminal.vms,settings,settings.network,settings.storage,settings.backups,gateway,gateway.lan-dns,docker,docker.git,docker.tunnel,docker.nas,docker.backups,desktop,desktop.services,notes,updates,activity
-# The Assistant (`assistant`) is on by default like the Activity app: the list below is the default of new installs.
-NEO_ALL_FEATURES=home,machines,machines.export,machines.iso-url,machines.iso-nas,machines.memory-snapshots,machines.qemu-log,machines.web-address,machines.backups,terminal,terminal.vms,settings,settings.network,settings.storage,settings.backups,gateway,gateway.lan-dns,docker,docker.git,docker.tunnel,docker.nas,docker.backups,desktop,desktop.services,notes,updates,activity,assistant
+# The Assistant's default (the Activity era's list with `assistant`): an install whose value is exactly this (or that string without
+# what a flag leaves out) gets the saved servers of the Terminal; a value the owner edited stays.
+NEO_ASSISTANT_FEATURES=home,machines,machines.export,machines.iso-url,machines.iso-nas,machines.memory-snapshots,machines.qemu-log,machines.web-address,machines.backups,terminal,terminal.vms,settings,settings.network,settings.storage,settings.backups,gateway,gateway.lan-dns,docker,docker.git,docker.tunnel,docker.nas,docker.backups,desktop,desktop.services,notes,updates,activity,assistant
+# Saved ssh servers (`terminal.servers`) are on by default: the list below is the default of new installs.
+NEO_ALL_FEATURES=home,machines,machines.export,machines.iso-url,machines.iso-nas,machines.memory-snapshots,machines.qemu-log,machines.web-address,machines.backups,terminal,terminal.vms,settings,settings.network,settings.storage,settings.backups,gateway,gateway.lan-dns,docker,docker.git,docker.tunnel,docker.nas,docker.backups,desktop,desktop.services,notes,updates,activity,assistant,terminal.servers
 # Prints the comma list $1 without the names in the other arguments.
 features_without() {
 	local list=",$1,"
@@ -142,9 +145,10 @@ NEO_3_DEFAULT_FEATURES="$(default_features "$NEO_3_FEATURES")"
 NEO_DESKTOP_DEFAULT_FEATURES="$(default_features "$NEO_DESKTOP_FEATURES")"
 NEO_NOTES_DEFAULT_FEATURES="$(default_features "$NEO_NOTES_FEATURES")"
 NEO_ACTIVITY_DEFAULT_FEATURES="$(default_features "$NEO_ACTIVITY_FEATURES")"
+NEO_ASSISTANT_DEFAULT_FEATURES="$(default_features "$NEO_ASSISTANT_FEATURES")"
 env_add_missing "$NEO_ENV_FILE" NEO_FEATURES "$NEO_DEFAULT_FEATURES"
 case "$(env_get "$NEO_ENV_FILE" NEO_FEATURES)" in
-home | home,terminal,settings | "$NEO_PHASE2_FEATURES" | "$NEO_2C_FEATURES" | "$NEO_2C_DEFAULT_FEATURES" | "$NEO_3_FEATURES" | "$NEO_3_DEFAULT_FEATURES" | "$NEO_DESKTOP_FEATURES" | "$NEO_DESKTOP_DEFAULT_FEATURES" | "$NEO_NOTES_FEATURES" | "$NEO_NOTES_DEFAULT_FEATURES" | "$NEO_ACTIVITY_FEATURES" | "$NEO_ACTIVITY_DEFAULT_FEATURES")
+home | home,terminal,settings | "$NEO_PHASE2_FEATURES" | "$NEO_2C_FEATURES" | "$NEO_2C_DEFAULT_FEATURES" | "$NEO_3_FEATURES" | "$NEO_3_DEFAULT_FEATURES" | "$NEO_DESKTOP_FEATURES" | "$NEO_DESKTOP_DEFAULT_FEATURES" | "$NEO_NOTES_FEATURES" | "$NEO_NOTES_DEFAULT_FEATURES" | "$NEO_ACTIVITY_FEATURES" | "$NEO_ACTIVITY_DEFAULT_FEATURES" | "$NEO_ASSISTANT_FEATURES" | "$NEO_ASSISTANT_DEFAULT_FEATURES")
 	env_set "$NEO_ENV_FILE" NEO_FEATURES "$NEO_DEFAULT_FEATURES"
 	;;
 esac

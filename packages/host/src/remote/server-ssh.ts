@@ -3,7 +3,12 @@ import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NeoError, type PasswordRefusal } from "@neo/shared";
+import {
+	hostKeyChangedText,
+	NeoError,
+	type PasswordRefusal,
+	passwordRefusalText,
+} from "@neo/shared";
 import { remoteCommand } from "../quote.js";
 import {
 	type Asked,
@@ -16,6 +21,8 @@ import {
 	type LoginGates,
 	type LoginOutcome,
 	LoginRefused,
+	LoginWaitEnded,
+	type LoginWaiter,
 	loginGates,
 } from "./login-gate.js";
 import type { SshRunOptions } from "./run-ssh.js";
@@ -186,7 +193,7 @@ interface HostBlock {
 	/** The line that says how the hop is reached. */
 	proxy: string;
 	/** Reached through the jump host: its own clock runs while the jump's ssh is still connecting. */
-	behindJump?: boolean;
+	behindJump?: Mode;
 	/** The file a password hop's ssh leaves once the server took its login. */
 	mark: string;
 }
@@ -221,8 +228,16 @@ function optionsOf(block: HostBlock): SshOption[] {
 	]);
 	const algorithms = hostKeyAlgorithmsOf(block.hostKey);
 	if (algorithms) options.set("HostKeyAlgorithms", algorithms);
-	// the outer ssh starts first: with the jump's 10 s it would give up before a silent jump host is named (below `runSsh`'s 15 s)
-	if (block.behindJump) options.set("ConnectTimeout", "13");
+	// the outer ssh starts first: with the jump's 10 s it would give up before a silent jump host is named (below `runSsh`'s 15 s).
+	// A jump host with a saved password may take its whole sign-in limit, and this clock runs all that time: on top come the
+	// jump's connect before the question (its 10 s) and the server's banner after it (5 s).
+	if (block.behindJump)
+		options.set(
+			"ConnectTimeout",
+			block.behindJump === "password"
+				? String((LOGIN_LIMIT_MS * BEHIND_PASSWORD_JUMP) / 1000)
+				: "13",
+		);
 	if (block.mode === "probe") {
 		options.set("StrictHostKeyChecking", "accept-new");
 		options.set("PubkeyAuthentication", "no");
@@ -299,7 +314,7 @@ function renderConfig(plan: Plan): string {
 		proxy: jump
 			? `ProxyCommand ssh -E ${join(plan.dir, JUMP_LOG)} -F ${join(plan.dir, "config")} -W '[%h]:%p' ${JUMP}`
 			: "ProxyJump none",
-		behindJump: Boolean(jump),
+		behindJump: jump ? modeOf(jump) : undefined,
 		mark: markOf(plan.dir, "dest"),
 	});
 	return `${blocks.flatMap((block) => renderBlock(block)).join("\n")}\n`;
@@ -322,8 +337,15 @@ export function serverSshConfig(ep: ServerEndpoint, dir: string): string {
 export interface ServerAskpass {
 	/** The whole environment that ssh gets (paths only, no secret, and no `SHELL`). */
 	env: Record<string, string>;
-	/** Told the ssh that was started: its askpass and its jump's are answered, and `kill` ends it after a refusal. */
+	/**
+	 * Told the ssh that was started: its askpass and its jump's are answered, and `kill` ends it after a refusal or at the
+	 * sign-in limit.
+	 */
 	started(pid: number | undefined, kill: () => void): void;
+	/** Resolves once every saved password of this ssh has its login; a call's own time limit counts from then. */
+	signedIn?: Promise<void>;
+	/** Whether neod ended this ssh because its sign-in took too long. */
+	overdue(): boolean;
 	outcome(): ChannelOutcome;
 	/** `text` without the passwords that were handed out. */
 	scrub(text: string): string;
@@ -355,13 +377,15 @@ function readJumpLog(dir: string): string {
 	}
 }
 
-export interface ServerSshOptions {
+export interface ServerSshOptions extends LoginWaiter {
 	/** The parent of a process, for the askpass channel; default: `/proc/<pid>/stat`. */
 	parentOf?: (pid: number) => number | null;
 	/** The gates of the saved passwords; default: those of this process. */
 	gates?: LoginGates;
 	/** Told what a login with a saved password came to. */
 	report?: (report: ServerAuthReport) => void;
+	/** How long each hop of a sign-in with a saved password may take (`LOGIN_LIMIT_MS`); a seam for tests. */
+	loginLimitMs?: number;
 }
 
 /** The whole environment of an ssh with a password hop; undefined: the usual one, for a connection with keys only. */
@@ -371,13 +395,108 @@ export function serverSshEnv(
 	return files.askpass ? { ...files.askpass.env } : undefined;
 }
 
-/** The private folder of one connection, with the askpass channel when a hop has a password. */
+/**
+ * How long each hop of a sign-in with a saved password may take (design D5b), from the moment it was given its password; one
+ * that is never asked for it, from the start.
+ */
+export const LOGIN_LIMIT_MS = 30_000;
+/**
+ * Behind a jump host with a saved password, ssh's own limit for the server is this much of `LOGIN_LIMIT_MS` (45 s). A server
+ * that was not asked for its password yet gets the same from neod, counted from the jump's login and so ending later: a server
+ * that does not answer is then ssh's to tell.
+ */
+const BEHIND_PASSWORD_JUMP = 1.5;
+/** How often the mark of a login that is under way is looked for. */
+const MARK_POLL_MS = 100;
+
+type Hop = "dest" | "jump";
+
+/** The saved passwords an ssh of these hops signs in with, the jump first. */
+const signingHops = (hops: { dest?: Asked; jump?: Asked }) =>
+	(["jump", "dest"] as const).flatMap((hop) => {
+		const gate = hops[hop]?.gate;
+		return gate === undefined ? [] : [{ hop, gate }];
+	});
+
+/**
+ * Watches the sign-in of one ssh: a hop that takes longer than the limit ends that ssh, and the jump host's mark proves its
+ * password, so that whoever waits for it goes on while the server behind it still signs in. What came of a password that was
+ * handed over is judged where the ssh ends. The server's own mark proves nothing to who waits: an expired password gets one too,
+ * and only the answer to the command says so.
+ */
+function watchSignIn(
+	dir: string,
+	hops: { dest?: Asked; jump?: Asked },
+	asked: () => ChannelOutcome,
+	{ gates = loginGates, loginLimitMs = LOGIN_LIMIT_MS }: ServerSshOptions,
+) {
+	let signing = signingHops(hops);
+	let overdue = false;
+	let timer: ReturnType<typeof setInterval> | undefined;
+	let done = () => {};
+	const signedIn =
+		signing.length === 0
+			? undefined
+			: new Promise<void>((resolve) => {
+					done = resolve;
+				});
+	return {
+		signedIn,
+		overdue: () => overdue,
+		stop: () => clearInterval(timer),
+		/** The ssh runs: `kill` ends it. */
+		start(kill: () => void): void {
+			if (signing.length === 0) return;
+			const since: Partial<Record<Hop, number>> = { jump: Date.now() };
+			// a server behind a jump host with a saved password can be asked only after that one's login
+			const behind = signing.some(({ hop }) => hop === "jump");
+			if (!behind) since.dest = since.jump;
+			const handed = new Set<Hop>();
+			timer = setInterval(() => {
+				const now = Date.now();
+				const outcome = asked();
+				signing = signing.filter(({ hop, gate }) => {
+					if (existsSync(markOf(dir, hop))) {
+						if (hop === "jump") {
+							gates.proven(gate);
+							since.dest ??= now;
+						}
+						return false;
+					}
+					// its clock starts again when it is given the password
+					if (outcome[hop] === "answered" && !handed.has(hop)) {
+						handed.add(hop);
+						since[hop] = now;
+					}
+					const unasked = hop === "dest" && behind && !handed.has(hop);
+					const limit = loginLimitMs * (unasked ? BEHIND_PASSWORD_JUMP : 1);
+					if (now - (since[hop] ?? now) >= limit) overdue = true;
+					return true;
+				});
+				if (signing.length > 0 && !overdue) return;
+				clearInterval(timer);
+				if (overdue) kill();
+				else done();
+			}, MARK_POLL_MS);
+			timer.unref();
+		},
+	};
+}
+
+/**
+ * The private folder of one connection, with the askpass channel when a hop has a password. Who may sign in when is decided
+ * before (`LoginGates.pass`); no folder is made for a password that is refused by now.
+ */
 async function makeConnectionFolder(
 	baseDir: string | undefined,
 	build: (dir: string) => { name: string; content: string }[],
 	hops: { dest?: Asked; jump?: Asked },
 	options: ServerSshOptions,
 ): Promise<ServerSshFiles> {
+	for (const { hop, gate } of signingHops(hops)) {
+		const refusal = (options.gates ?? loginGates).refused(gate);
+		if (refusal) throw new ServerSignInError(hop, refusal);
+	}
 	const folder = await makePrivateFolder(baseDir, build);
 	const configFile = join(folder.dir, "config");
 	const read = () => ({
@@ -411,6 +530,7 @@ async function makeConnectionFolder(
 		await folder.dispose();
 		throw error;
 	}
+	const watch = watchSignIn(folder.dir, hops, channel.outcome, options);
 	return {
 		configFile,
 		jumpSaid,
@@ -427,11 +547,15 @@ async function makeConnectionFolder(
 				taken = true;
 				pid = started;
 				end = kill;
+				watch.start(kill);
 			},
+			signedIn: watch.signedIn,
+			overdue: watch.overdue,
 			outcome: channel.outcome,
 			scrub: channel.scrub,
 		},
 		dispose() {
+			watch.stop();
 			channel.close();
 			return remove();
 		},
@@ -444,6 +568,7 @@ const askedOf = (hop: ServerHop): Asked | undefined =>
 		? {
 				place: { user: hop.user, address: hop.address },
 				password: hop.signIn.password,
+				gate: hop.signIn.gate,
 			}
 		: undefined;
 
@@ -756,9 +881,10 @@ export interface ServerWords {
 	jumpUser?: string;
 }
 
+// Without the seconds: behind a jump host ssh's limit is 13 s, not 10.
 const reasonOf = (message: string): string =>
 	/timed out/i.test(message)
-		? "connection timed out after 10 s"
+		? "connection timed out"
 		: message.replace(/^connect to host \S+ port \d+: /i, "").toLowerCase();
 
 /** The sentences of design section 6 for a saved password; `who` and `account` are the hop's. */
@@ -772,17 +898,14 @@ function signInText(
 			"CONFLICT",
 			`The sign-in of ${who} was changed. Try again.`,
 		);
-	const sentence: Record<PasswordRefusal, string> = {
-		password: `${who} refused the saved password for ${account}. neod will not try it again until you enter the password (Servers › ${who} › Sign-in). Your sessions in tmux keep running on the server.`,
-		otp: `${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
-		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
-		other: `${who} asked a question at login that neod does not answer. neod did not answer it.`,
-		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
-		closed: `The connection to ${who} ended after the password for ${account} was sent, and neod saw no sign that the login worked. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
-		silent: `${who} did not answer after the password for ${account}. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): neod cannot tell whether it was taken. Your sessions in tmux keep running on the server.`,
-	};
-	return new NeoError("UNAVAILABLE", sentence[refusal.reason]);
+	return new NeoError(
+		"UNAVAILABLE",
+		passwordRefusalText(refusal.reason, who, account),
+	);
 }
+
+/** A `failed` of neod's own: its time limit ended ssh before the server had answered. */
+export const NO_ANSWER = "the server did not answer in time";
 
 /** The sentence for a failure (design section 6). `error` is what `classifyServerFailure` returned. */
 export function serverFailureText(
@@ -798,10 +921,7 @@ export function serverFailureText(
 			error.hop === "jump" ? (words.jumpUser ?? "its account") : user,
 		);
 	if (error.kind === "host-key-changed")
-		return new NeoError(
-			"CONFLICT",
-			`${hopName} answered with a different host key than the one you trusted. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${hopName}. Otherwise someone may be between neod and the server.`,
-		);
+		return new NeoError("CONFLICT", hostKeyChangedText(hopName));
 	if (error.kind === "host-key-unknown")
 		return new NeoError(
 			"CONFLICT",
@@ -846,7 +966,9 @@ export function serverFailureText(
 	}
 	return new NeoError(
 		"UNAVAILABLE",
-		`ssh to ${hopName} failed: ${error.message}`,
+		error.message === NO_ANSWER
+			? `${hopName} did not answer in time`
+			: `ssh to ${hopName} failed: ${error.message}`,
 	);
 }
 
@@ -865,6 +987,12 @@ function unmarked(
 			!files.loggedIn(hop),
 	);
 }
+
+/** Whether ssh has a saved password and no mark that the login was taken: ending it now counts the password as refused. */
+export const awaitsLogin = (
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+): boolean => unmarked(hops, files) !== undefined;
 
 /**
  * The one rule of a password hop (design D5b), for an ssh that has ended: with its mark the password was accepted, and nothing
@@ -900,7 +1028,7 @@ function byTheMark(
 	return new ServerSignInError(hop, {
 		reason: TOO_MANY.test(said)
 			? "password"
-			: stopped || timedOut
+			: stopped || timedOut || files.askpass?.overdue()
 				? "silent"
 				: "closed",
 	});
@@ -1067,11 +1195,11 @@ function loginOutcome(
 			failure ??
 			new RemoteError(
 				"failed",
-				ended.code === -1
-					? "no answer in time"
-					: "the login could not be checked",
+				ended.code === -1 ? NO_ANSWER : "the login could not be checked",
 				"dest",
 			),
+		// not asked for a password, or `failure` would be its refusal: whoever waits may try
+		...(files.askpass?.overdue() ? { unanswered: true as const } : {}),
 	};
 }
 
@@ -1105,7 +1233,7 @@ async function passGates(
 ): Promise<void> {
 	const gates = options.gates ?? loginGates;
 	try {
-		await gates.pass(gateNames(hops), async () => {
+		const run = async () => {
 			const outcome = await check();
 			const { refused, open } = outcome;
 			const all = passwordHops(hops);
@@ -1120,10 +1248,16 @@ async function passGates(
 					result: "ok",
 				});
 			return outcome;
-		});
+		};
+		await gates.pass(gateNames(hops), run, options);
 	} catch (error) {
 		if (error instanceof LoginRefused)
 			throw new ServerSignInError(hopOfGate(hops, error.gate), error.refusal);
+		if (error instanceof LoginWaitEnded) {
+			if (error.why === "stopping")
+				throw new NeoError("UNAVAILABLE", "neod is stopping");
+			throw new ServerSignInError(hopOfGate(hops, error.gate), "changed");
+		}
 		throw error;
 	}
 }
@@ -1142,13 +1276,19 @@ export function noteSshEnded(
 	if (names.length === 0) return;
 	const gates = options.gates ?? loginGates;
 	const failure = sshFailureOf(hops, files, ended);
-	if (failure instanceof ServerSignInError && failure.refusal !== "changed") {
+	if (failure instanceof ServerSignInError) {
 		const hop = failure.hop === "jump" ? "jump" : "dest";
 		const gate = passwordHops(hops).find((a) => a.hop === hop)?.gate;
-		if (gate && gates.refuse(gate, failure.refusal))
-			tell(options.report, refusalReport(hop, failure.refusal));
-		return failure;
-	} else if (ended.code === 255 || EXPIRED_PASSWORD.test(ended.stderr))
+		if (failure.refusal !== "changed") {
+			if (gate && gates.refuse(gate, failure.refusal))
+				tell(options.report, refusalReport(hop, failure.refusal));
+			return failure;
+		}
+		// not handed out because another ssh's refusal came first: that is what this one is told
+		const known = gate === undefined ? undefined : gates.refused(gate);
+		if (known) return new ServerSignInError(hop, known);
+	}
+	if (ended.code === 255 || EXPIRED_PASSWORD.test(ended.stderr))
 		gates.close(names);
 }
 
@@ -1240,6 +1380,8 @@ export interface ServerExecResult {
 	code: number;
 	stdout: string;
 	stderr: string;
+	/** neod's time limit ended it (`runSsh`). */
+	stopped?: true;
 }
 
 export interface ServerSshDeps extends ServerSshOptions {
@@ -1264,15 +1406,20 @@ export function execServerSsh(
 	options: Pick<SshRunOptions, "timeoutMs" | "maxBytes"> = {},
 ): Promise<ServerExecResult> {
 	const { askpass } = files;
-	if (!askpass)
-		return options.maxBytes === undefined
+	const run = askpass
+		? deps.exec("ssh", args, {
+				...options,
+				env: askpass.env,
+				started: askpass.started,
+				after: askpass.signedIn,
+			})
+		: options.maxBytes === undefined
 			? deps.exec("ssh", args)
 			: deps.exec("ssh", args, { maxBytes: options.maxBytes });
-	return deps.exec("ssh", args, {
-		...options,
-		env: askpass.env,
-		started: askpass.started,
-	});
+	// An ssh neod stopped tells nothing by its status, also when it exited 255 by itself: that is neod's doing.
+	return run.then((result) =>
+		result.stopped ? { ...result, code: -1 } : result,
+	);
 }
 
 export interface HostKeyProbe {

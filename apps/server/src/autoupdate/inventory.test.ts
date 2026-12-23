@@ -44,6 +44,15 @@ describe("buildInventory", () => {
 		]);
 	});
 
+	test("a stack on another box is not one that may update by itself", async () => {
+		const inv = await buildInventory(
+			sources({
+				stacks: async () => [stack({ box: "box-00000b02" as never })],
+			}),
+		);
+		expect(inv.filter((e) => e.kind === "stack")).toEqual([]);
+	});
+
 	test("counts the images of a stack that have an update", async () => {
 		const inv = await buildInventory(
 			sources({

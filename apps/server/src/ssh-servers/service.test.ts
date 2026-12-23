@@ -1,4 +1,8 @@
-import { PasswordRefusal, SshServerView } from "@neo/shared";
+import {
+	hostKeyChangedText,
+	PasswordRefusal,
+	SshServerView,
+} from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { generateKey } from "../vault/keys.js";
 import {
@@ -88,7 +92,7 @@ describe("add", () => {
 		const t = setup();
 		t.driver.hosts["192.168.1.50"] = { unreachable: true };
 		await expect(t.service.add(t.addInput(), WHO)).rejects.toThrow(
-			"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
+			"web-02 (192.168.1.50:22) cannot be reached: connection timed out.",
 		);
 		expect(t.store.list()).toEqual([]);
 	});
@@ -301,6 +305,33 @@ describe("add", () => {
 	});
 });
 
+describe("who waits to sign in", () => {
+	test("is told when the saved password is changed, tried again or removed, and when the server is", async () => {
+		const t = servers();
+		const web = await t.withPassword();
+		const told = () => t.driver.changed.splice(0);
+		told();
+		await t.service.setPassword({ id: web.id, password: PASSWORD }, WHO);
+		expect(told()).toEqual([web.id]);
+		t.service.retryPassword(web.id, WHO);
+		expect(told()).toEqual([web.id]);
+		await t.service.update({ id: web.id, port: 2222 }, WHO);
+		expect(told()).toEqual([web.id]);
+		t.service.removePassword(web.id, WHO);
+		expect(told()).toEqual([web.id]);
+		await t.service.remove({ id: web.id, removeKeyFromServer: false }, WHO);
+		expect(told()).toEqual([web.id]);
+	});
+
+	test("a test carries what its caller leaves by", async () => {
+		const t = servers();
+		const web = await t.withPassword();
+		const caller = new AbortController();
+		await t.service.test(web.id, WHO, caller.signal);
+		expect(t.driver.signals.at(-1)).toBe(caller.signal);
+	});
+});
+
 describe("probe", () => {
 	test("the host key and the methods, or why not", async () => {
 		const t = setup();
@@ -322,7 +353,7 @@ describe("probe", () => {
 			hostKey: null,
 			authMethods: [],
 			error:
-				"192.168.1.99 (192.168.1.99:22) cannot be reached: connection timed out after 10 s.",
+				"192.168.1.99 (192.168.1.99:22) cannot be reached: connection timed out.",
 		});
 		expect(t.auditLines()).toEqual([]);
 	});
@@ -455,6 +486,44 @@ describe("the refused mark", () => {
 		expect(after.refused).toBeNull();
 		await expect(t.service.test(view.id)).resolves.toMatchObject({ ok: true });
 		expect(t.auditLines()).toContain("ssh-server.password-retry web-02");
+	});
+
+	// the mark shows on every server behind the jump host: "try again" there is about the jump's password
+	test("retry on a server behind a marked jump host clears the jump's mark", async () => {
+		const t = setup();
+		const jump = await t.bastion();
+		const web = await t.service.add(t.addInput({ jumpId: jump.id }), WHO);
+		t.store.update(jump.id, {
+			passwordRefusedAt: 1,
+			passwordRefusedReason: "otp",
+		});
+		expect(t.service.retryPassword(web.id, WHO).refused).toBeNull();
+		expect(t.service.get(jump.id).refused).toBeNull();
+		expect(t.auditLines()).toContain("ssh-server.password-retry bastion");
+	});
+
+	// the page says since when a server has not been reached, not when it was last tried
+	test("a server that keeps failing is dated by the first failure", async () => {
+		const t = setup();
+		const view = await t.service.add(t.addInput(), WHO);
+		const refusedKey = "web-02 refused neod's key for user.";
+		t.connections.noteLast(view.id, false, refusedKey);
+		t.clock.now += 30_000;
+		// another kind of failure has its own beginning: "not reachable since" is not the key's date
+		const since = t.clock.now;
+		t.connections.noteLast(view.id, false, "web-02 did not answer in time");
+		t.clock.now += 30_000;
+		const refused =
+			"web-02 (192.168.1.50:22) cannot be reached: connection refused.";
+		t.connections.noteLast(view.id, false, refused);
+		expect(t.service.get(view.id).last).toEqual({
+			at: since,
+			ok: false,
+			text: refused,
+		});
+		t.clock.now += 1_000;
+		t.connections.noteLast(view.id, true, null);
+		expect(t.service.get(view.id).last).toEqual({ at: t.clock.now, ok: true });
 	});
 });
 
@@ -679,6 +748,37 @@ describe("trustHostKey", () => {
 	});
 });
 
+describe("trustHostKey of a jump host", () => {
+	test("clears what the servers behind it say of its old key, and nothing else", async () => {
+		const t = setup();
+		const jump = await t.bastion();
+		const web = await t.service.add(t.addInput({ jumpId: jump.id }), WHO);
+		const db = await t.service.add(
+			t.addInput({ name: "db-01", address: "192.168.1.51", jumpId: jump.id }),
+			WHO,
+		);
+		// web-02 has been failing for two hours; its last sentence is about the jump host's key
+		t.connections.noteLast(web.id, false, "web-02 did not answer in time");
+		t.clock.now += 7_200_000;
+		t.connections.noteLast(web.id, false, hostKeyChangedText("bastion"));
+		t.connections.noteLast(db.id, false, "db-01 did not answer in time");
+		const untouched = t.service.get(db.id).last;
+		t.driver.hosts["bastion.example.com"] = {
+			letter: "n",
+			password: JUMP_PASSWORD,
+		};
+		t.events.length = 0;
+		await t.service.trustHostKey(
+			{ id: jump.id, fingerprint: hostKey("n").fingerprint },
+			WHO,
+		);
+		expect(t.service.get(web.id).last).toBeNull();
+		expect(t.service.get(db.id).last).toEqual(untouched);
+		// asked again at once, not after its wait
+		expect(t.events).toContain(`again ${web.id}`);
+	});
+});
+
 describe("installKey", () => {
 	test("puts the key on with the account's password, which is not kept", async () => {
 		const t = setup();
@@ -708,6 +808,11 @@ describe("installKey", () => {
 			/^neod put its key on web-02, but the key did not sign in\. web-02 refused neod's key for user\./,
 		);
 		expect(t.service.get(view.id).signIn).toMatchObject({ installedAt: null });
+		// the server's row says why, whatever it was (another host key is met here first)
+		expect(t.service.get(view.id).last).toMatchObject({
+			ok: false,
+			text: expect.stringContaining("web-02 refused neod's key for user."),
+		});
 		expect(t.auditLines().at(-1)).toMatch(/failed \(UNAVAILABLE\)$/);
 	});
 
@@ -932,7 +1037,7 @@ describe("test", () => {
 			ok: false,
 			stage: "reach",
 			error:
-				"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
+				"web-02 (192.168.1.50:22) cannot be reached: connection timed out.",
 		});
 		expect(t.service.get(view.id).last).toMatchObject({ ok: false });
 	});
@@ -1025,7 +1130,7 @@ describe("remove", () => {
 		);
 		expect(result.keyRemoved).toBe(false);
 		expect(result.message).toBe(
-			`neod's key was not removed from web-02. web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s. Remove the line that ends in neod-${view.id} from authorized_keys there.`,
+			`neod's key was not removed from web-02. web-02 (192.168.1.50:22) cannot be reached: connection timed out. Remove the line that ends in neod-${view.id} from authorized_keys there.`,
 		);
 		expect(t.store.list()).toEqual([]);
 	});

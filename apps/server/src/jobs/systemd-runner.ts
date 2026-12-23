@@ -242,6 +242,20 @@ export class SystemdRunner implements JobRunner {
 		};
 	}
 
+	/** Whether the unit of this job runs, whatever its files say. */
+	async active(id: string): Promise<boolean> {
+		const r = await this.exec("systemctl", [
+			"show",
+			"--property=ActiveState",
+			unitOf(id),
+		]);
+		if (r.code !== 0)
+			throw new NeoError("UNAVAILABLE", "could not ask systemd about the job");
+		return /^ActiveState=(active|activating|deactivating|reloading)$/m.test(
+			r.stdout,
+		);
+	}
+
 	async cancel(id: string): Promise<void> {
 		const unit = unitOf(id);
 		// The status goes first, so the job's own exit on SIGTERM cannot turn "cancelled" into another failure.

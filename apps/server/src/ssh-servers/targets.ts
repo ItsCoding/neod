@@ -69,6 +69,9 @@ export class ServerTerminalTargets implements TerminalTargetResolver {
 				// without tmux on the server, or when the owner says so, the shell is kept by neod
 				keep:
 					row.keep === "neod" || row.tmuxPresent === false ? "neod" : "tmux",
+				...(row.keep !== "neod" && row.tmuxPresent === false
+					? { noTmux: true }
+					: {}),
 				label: row.name,
 				...(words.jumpName ? { jumpLabel: words.jumpName } : {}),
 				report,
@@ -100,6 +103,17 @@ export class ServerTerminalTargets implements TerminalTargetResolver {
 			tmuxPresent: false,
 			tmuxCheckedAt: this.#o.clock(),
 		});
+	}
+
+	/**
+	 * How the session list's question to the server went. A server whose sessions neod keeps is listed without ssh, so an
+	 * answer from it says nothing about reaching it.
+	 */
+	noteListed(target: string, error?: unknown): void {
+		const row = this.#o.store.get(target);
+		const asked = row && row.keep !== "neod" && row.tmuxPresent !== false;
+		if (error === undefined && !asked) return;
+		this.noteSession(target, error);
 	}
 
 	/** How a session create on the server went (`last` of the server). */

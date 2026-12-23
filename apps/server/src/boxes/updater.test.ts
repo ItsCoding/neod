@@ -49,6 +49,7 @@ interface Rig {
 	steps: BoxUpdateStep[];
 	changes: () => number;
 	own: { running: boolean };
+	apps: { busy: boolean };
 	sourceDir: string;
 	/** Starts the connection and the way the service uses the updater: every change of the link is a check. */
 	connect(): Promise<void>;
@@ -62,11 +63,14 @@ function rig(
 		sourceWaitMs?: number;
 		source?: UpdateSource | null;
 		installed?: string[];
+		now?: () => number;
 	} = {},
 ): Rig {
 	const box = new UpdateBox();
 	/** Whether this server's own update is still going on (the build it keeps is not there yet). */
 	const own = { running: false };
+	/** Whether a job of an app works on the box. */
+	const apps = { busy: false };
 	if (o.boxRelease) box.release = o.boxRelease;
 	for (const name of o.installed ?? []) box.install(name);
 	const sourceDir = mkdtempSync(join(tmpdir(), "neo-update-source-"));
@@ -97,9 +101,11 @@ function rig(
 			if (steps.at(-1) !== step) steps.push(step);
 		},
 		ownUpdateRunning: async () => own.running,
+		appsBusy: () => apps.busy,
 		sourceWaitMs: o.sourceWaitMs ?? 300,
 		waitMs: o.waitMs ?? 3000,
 		pollMs: 10,
+		...(o.now ? { now: o.now } : {}),
 	});
 	live.push(async () => {
 		await updater.stop();
@@ -116,6 +122,7 @@ function rig(
 		steps,
 		changes: () => count,
 		own,
+		apps,
 		sourceDir,
 		async connect() {
 			conn.start();
@@ -442,5 +449,71 @@ describe("while the box runs another release", () => {
 		await expect(
 			conn.call("helper.call", { op: "system.reboot", args: {} }),
 		).rejects.toMatchObject({ message: `${NAME} could not be updated` });
+	});
+});
+
+describe("while a job of an app works on the box", () => {
+	const applied = (r: Rig) =>
+		r.box.helperCalls.map((c) => c.op).includes("neo.update.apply");
+	const pause = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+	test("the release is not switched; it is when the unit has ended", async () => {
+		const r = rig();
+		r.apps.busy = true;
+		await r.connect();
+		await until("the waiting", () =>
+			(r.updater.state(ID).message ?? "").startsWith("Waiting for a deploy"),
+		);
+		await pause();
+		expect(applied(r)).toBe(false);
+		expect(r.updater.busy(ID)).toBe(true);
+		// not for long yet: nothing to tell the owner
+		expect(r.updater.attention()).toEqual([]);
+		r.apps.busy = false;
+		await until("the update to end", () => r.steps.includes("current"));
+		expect(r.box.release).toBe(RELEASE_NEW);
+	});
+
+	test("a going back waits too", async () => {
+		const r = rig({
+			boxRelease: "0.3.0-newer0003",
+			installed: [RELEASE_OLD, RELEASE_NEW, "0.3.0-newer0003"],
+		});
+		r.apps.busy = true;
+		await r.connect();
+		await pause();
+		expect(r.box.helperCalls).toEqual([]);
+		r.apps.busy = false;
+		await until("the rollback to end", () => r.steps.includes("current"));
+		expect(r.box.release).toBe(RELEASE_NEW);
+	});
+
+	test("after half an hour the owner is told, and the update still waits", async () => {
+		let now = 1_000_000;
+		const r = rig({ now: () => now });
+		r.apps.busy = true;
+		await r.connect();
+		await until("the waiting", () =>
+			(r.updater.state(ID).message ?? "").startsWith("Waiting for a deploy"),
+		);
+		now += 29 * 60_000;
+		await pause();
+		expect(r.updater.attention()).toEqual([]);
+		now += 2 * 60_000;
+		await until(
+			"the word to the owner",
+			() => r.updater.attention().length > 0,
+		);
+		expect(r.updater.attention()).toEqual([
+			expect.objectContaining({
+				id: `box-update-waits:${ID}`,
+				level: "warn",
+				title: "Update of box-2 waits for a deploy",
+			}),
+		]);
+		expect(applied(r)).toBe(false);
+		r.apps.busy = false;
+		await until("the update to end", () => r.steps.includes("current"));
+		expect(r.updater.attention()).toEqual([]);
 	});
 });

@@ -276,6 +276,15 @@ export const ContainerListInput = z.object({
 export type ContainerListInput = z.infer<typeof ContainerListInput>;
 
 /** The lists of images, volumes and networks: with `boxes`, those of the other boxes too. */
+/** Rows of one list of one other box that are not shown. */
+export const DockerLeftOut = z.strictObject({
+	box: BoxId,
+	name: z.string(),
+	list: z.enum(["containers", "images", "volumes", "networks"]),
+	count: z.number().int().positive(),
+});
+export type DockerLeftOut = z.infer<typeof DockerLeftOut>;
+
 export const DockerListInput = z
 	.object({ boxes: z.boolean().optional() })
 	.optional();

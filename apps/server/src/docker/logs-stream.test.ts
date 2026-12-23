@@ -446,6 +446,59 @@ describe("LogHub", () => {
 	});
 });
 
+describe("the log of a container on another box", () => {
+	/** The driver of a box answers first (`started`), and its lines come some time later. */
+	const onBox = (f: ReturnType<typeof fakeDocker>): DockerDriver =>
+		({
+			...f.driver,
+			logs: (...args: Parameters<DockerDriver["logs"]>) => ({
+				...f.driver.logs(...args),
+				started: Promise.resolve(),
+			}),
+		}) as DockerDriver;
+	const one = () => fakeDocker([{ id: A, service: "web", project: "blog" }]);
+
+	test("the silence that ends the history starts at the first line, not at the answer", async () => {
+		const f = one();
+		const hub = new LogHub({ docker: onBox(f), primeMs: 100, batchMs: 5 });
+		const sub = collect(hub, input());
+		await sleep(180);
+		expect(sub.events).toEqual([]);
+		f.processes[0]?.emit({ stream: "stdout", at: 1, text: "late 1" });
+		await sleep(50);
+		f.processes[0]?.emit({ stream: "stdout", at: 2, text: "late 2" });
+		await sleep(200);
+		expect(sub.events[0]).toMatchObject({
+			kind: "snapshot",
+			lines: [{ text: "late 1" }, { text: "late 2" }],
+		});
+		sub.leave();
+		hub.stop();
+	});
+
+	test("a box that sends no line is waited for three times as long, then the log is empty", async () => {
+		const hub = new LogHub({ docker: onBox(one()), primeMs: 100, batchMs: 5 });
+		const sub = collect(hub, input());
+		await sleep(200);
+		expect(sub.events).toEqual([]);
+		await sleep(250);
+		expect(sub.events).toEqual([{ kind: "snapshot", lines: [] }]);
+		sub.leave();
+		hub.stop();
+	});
+
+	test("a log nobody looks at is closed at once: its place on the box is free again", async () => {
+		const f = one();
+		const hub = hubFor(onBox(f), { graceMs: 60_000 });
+		const sub = collect(hub, input());
+		await sleep(30);
+		sub.leave();
+		await sleep(20);
+		expect(f.processes[0]?.stopped).toBe(true);
+		expect(hub.feedCount).toBe(0);
+	});
+});
+
 describe("streamEvents", () => {
 	test("a revoked session ends the stream, also while the containers are silent", async () => {
 		const f = fakeDocker([{ id: A, service: "web", project: "blog" }]);

@@ -176,7 +176,12 @@ export function useWindowClose({
 	const row = (id: string): WindowSession | undefined => {
 		const { here, session, controlledBy } = now(id);
 		return here && session?.state === "running"
-			? { id, name: session.name, controlledBy: controlledBy ?? ask?.taken[id] }
+			? {
+					id,
+					name: session.name,
+					kept: session.kept,
+					controlledBy: controlledBy ?? ask?.taken[id],
+				}
 			: undefined;
 	};
 	const rows = ask?.busy ?? ask?.ids.flatMap((id) => row(id) ?? []) ?? [];
@@ -267,6 +272,7 @@ export function useWindowClose({
 		return (
 			<CloseTerminalDialog
 				name={only.name}
+				kept={only.kept}
 				busy={killing}
 				error={ask.error}
 				controlledBy={only.controlledBy}

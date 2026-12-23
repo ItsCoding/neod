@@ -90,7 +90,9 @@ export const sshServersRouter = router({
 	installKey: critical
 		.input(SshServerInstallKeyInput)
 		.output(SshServerView)
-		.mutation(({ ctx, input }) => serviceOf(ctx).installKey(input, who(ctx))),
+		.mutation(({ ctx, input, signal }) =>
+			serviceOf(ctx).installKey(input, who(ctx), signal),
+		),
 	chooseKey: critical
 		.input(SshServerKeyInput)
 		.output(SshServerView)
@@ -104,7 +106,9 @@ export const sshServersRouter = router({
 	test: act
 		.input(SshServerIdInput)
 		.output(SshServerTestResult)
-		.mutation(({ ctx, input }) => serviceOf(ctx).test(input.id, who(ctx))),
+		.mutation(({ ctx, input, signal }) =>
+			serviceOf(ctx).test(input.id, who(ctx), signal),
+		),
 	setPassword: critical
 		.input(SshServerPasswordInput)
 		.output(SshServerView)

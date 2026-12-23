@@ -9,7 +9,13 @@ import {
 	readVersionFile,
 	releaseRootOfModule,
 } from "../updates/running-version.js";
-import { dockerThere, hashMachineId, removeLeftLogins } from "./box-env.js";
+import {
+	dockerThere,
+	hashMachineId,
+	keepSweepingLogins,
+	loginDir,
+	removeLeftLogins,
+} from "./box-env.js";
 import { type AgentOps, runAgentSession } from "./session.js";
 
 /**
@@ -62,8 +68,11 @@ async function opsFor(
 	opened: AgentOpen,
 	release: string,
 ): Promise<AgentOps<AgentOpTable>> {
-	const runtime = process.env.XDG_RUNTIME_DIR;
-	if (opened.kind === "control" && runtime) await removeLeftLogins(runtime);
+	const logins = opened.kind === "control" ? loginDir() : null;
+	if (logins) {
+		await removeLeftLogins(logins);
+		keepSweepingLogins(logins);
+	}
 	// a dev-mode box (NEO_AGENT_MOCK=1) has one mock behind all of its operations
 	if (
 		opened.kind === "stream" &&

@@ -23,6 +23,7 @@ export interface JobPatch {
 	message?: string;
 	steps?: JobStep[];
 	result?: Record<string, unknown> | null;
+	remote?: "pending" | "cancel";
 }
 
 /**
@@ -40,6 +41,8 @@ export class JobStore {
 		params: unknown;
 		runner: JobRunMode;
 		now: number;
+		/** The other box the job works on. */
+		box?: string;
 	}): void {
 		this.db
 			.insert(job)
@@ -55,6 +58,7 @@ export class JobStore {
 				steps: row.steps,
 				params: row.params,
 				runner: row.runner,
+				...(row.box ? { box: row.box } : {}),
 			})
 			.run();
 	}
@@ -69,6 +73,7 @@ export class JobStore {
 		if (patch.message !== undefined) values.message = patch.message;
 		if (patch.steps !== undefined) values.steps = patch.steps;
 		if (patch.result !== undefined) values.result = patch.result ?? undefined;
+		if (patch.remote !== undefined) values.remote = patch.remote;
 		const result = this.db
 			.update(job)
 			.set(values)
