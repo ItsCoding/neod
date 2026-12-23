@@ -29,6 +29,7 @@ import {
 } from "@neo/shared";
 import { desc, eq, inArray } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
+import { mergeRollbackNotes } from "../backups/notes.js";
 import type { Db } from "../db/open.js";
 import { neoUpdate, setting } from "../db/schema.js";
 import { redact } from "../jobs/redact.js";
@@ -207,6 +208,12 @@ export class NeoUpdateService {
 
 	/** Starts following a run that is still going after a restart, and sweeps the upload slot every hour. */
 	start(): void {
+		mergeRollbackNotes(
+			this.d.db,
+			this.d.backupsDir,
+			this.d.clock(),
+			(what, error) => this.d.onError?.(what, error),
+		);
 		void this.reconcile().catch((e) =>
 			this.d.onError?.("update reconcile failed", e),
 		);

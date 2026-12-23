@@ -1,4 +1,7 @@
+import { readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { BackupKeep } from "@neo/shared";
+import Database from "better-sqlite3";
 import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { backupNote, setting } from "../db/schema.js";
@@ -74,4 +77,90 @@ export class BackupNotes {
 			.get()?.value;
 		return typeof value === "number" ? value : Number.MAX_SAFE_INTEGER;
 	}
+}
+
+/**
+ * Brings the notes and choices of a database that was replaced (a restore in place, a rollback with the database copy) into this
+ * one: missing ones come over, and one that was changed later than ours wins. Throws when the copy cannot be read, and changes
+ * nothing then. False: the copy is of a version without notes.
+ */
+export function mergeNotesFrom(db: Db, copy: string): boolean {
+	const old = new Database(copy, { readonly: true, fileMustExist: true });
+	let rows: unknown[][];
+	try {
+		if (
+			!old
+				.prepare("select 1 from sqlite_master where name = 'backup_note'")
+				.get()
+		)
+			return false;
+		rows = old
+			.prepare(
+				"select run_id, item_id, note, keep, updated_at from backup_note",
+			)
+			.raw()
+			.all() as unknown[][];
+	} finally {
+		old.close();
+	}
+	const put = db.$client.prepare(
+		`insert into backup_note (run_id, item_id, note, keep, updated_at) values (?, ?, ?, ?, ?)
+		on conflict(run_id) do update set note = excluded.note, keep = excluded.keep, updated_at = excluded.updated_at
+		where excluded.updated_at > backup_note.updated_at`,
+	);
+	db.$client.transaction(() => {
+		for (const row of rows) put.run(...row);
+	})();
+	return true;
+}
+
+/** The newest database copy of a rollback whose notes were taken over, by its file time. */
+const MERGED_KEY = "backup.notes-merged";
+
+/**
+ * At the start of neod: after a rollback with the database copy, `pre-rollback-<version>.db` holds what was replaced. Its notes
+ * are taken over once (one the owner removes afterwards stays removed).
+ */
+export function mergeRollbackNotes(
+	db: Db,
+	backupsDir: string,
+	now: number,
+	onError: (what: string, error: unknown) => void,
+): void {
+	const report = (error: unknown) =>
+		onError(
+			"the notes of backups could not be taken over from the database that was replaced",
+			error,
+		);
+	let copies: { path: string; at: number }[];
+	try {
+		copies = readdirSync(backupsDir)
+			.filter((n) => n.startsWith("pre-rollback-") && n.endsWith(".db"))
+			.map((n) => {
+				const path = join(backupsDir, n);
+				return { path, at: Math.floor(statSync(path).mtimeMs) };
+			})
+			.sort((a, b) => a.at - b.at);
+	} catch (error) {
+		// no folder yet: no rollback ever made a copy
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") report(error);
+		return;
+	}
+	for (const copy of copies)
+		try {
+			const done = db
+				.select()
+				.from(setting)
+				.where(eq(setting.key, MERGED_KEY))
+				.get()?.value;
+			if (typeof done === "number" && copy.at <= done) continue;
+			mergeNotesFrom(db, copy.path);
+			const set = { value: copy.at, updatedAt: now };
+			db.insert(setting)
+				.values({ key: MERGED_KEY, ...set })
+				.onConflictDoUpdate({ target: setting.key, set })
+				.run();
+		} catch (error) {
+			report(error);
+		}
 }

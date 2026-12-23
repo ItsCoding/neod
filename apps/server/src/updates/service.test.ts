@@ -616,6 +616,44 @@ describe("rollback", () => {
 
 // ---- the feed: check, channel, "Update now" ----
 
+describe("after a rollback with the database copy", () => {
+	test("the next start takes the notes over from the replaced database, once", async () => {
+		const { db, service } = make();
+		mkdirSync(p("var/backups"), { recursive: true });
+		const copy = p(`var/backups/pre-rollback-${NEW}.db`);
+		await db.$client.backup(copy);
+		const old = new Database(copy);
+		old
+			.prepare(
+				"insert into backup_note (run_id, item_id, note, keep, updated_at) values ('r1', 'neo', null, 'forever', 5)",
+			)
+			.run();
+		old.close();
+		const notes = () =>
+			db.$client.prepare("select run_id from backup_note").all();
+		service.start();
+		service.stop();
+		expect(notes()).toEqual([{ run_id: "r1" }]);
+		// removed by the owner afterwards: it does not come back
+		db.$client.exec("delete from backup_note");
+		service.start();
+		service.stop();
+		expect(notes()).toEqual([]);
+	});
+
+	test("a copy of a version without notes is passed over", async () => {
+		const errors: string[] = [];
+		const { service } = make({ onError: (what) => errors.push(what) });
+		mkdirSync(p("var/backups"), { recursive: true });
+		const old = new Database(p(`var/backups/pre-rollback-${OLD}.db`));
+		old.exec("create table setting (key text)");
+		old.close();
+		service.start();
+		service.stop();
+		expect(errors.filter((e) => e.includes("notes"))).toEqual([]);
+	});
+});
+
 describe("the feed", () => {
 	interface FakeFeed extends ReleaseFeed {
 		checks: number;

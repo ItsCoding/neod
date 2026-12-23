@@ -27,6 +27,7 @@ import {
 } from "../docker/test-support.js";
 import type { ItemsService } from "../items/service.js";
 import { wireBackupItems } from "../items/wiring.js";
+import { BackupNotes } from "../notes.js";
 import { createNeoBackupJob } from "./backup.js";
 import { attachNeoSelfBackup } from "./index.js";
 import { type NeoSelfPaths, SELF_MOUNTS } from "./paths.js";
@@ -892,6 +893,77 @@ describe("the result of a restore in place is reported by the neod that starts a
 				error: expect.stringContaining("previous data is back"),
 			}),
 		]);
+	});
+
+	/** The database that was replaced: a copy of this one with these notes. */
+	const replaced = async (
+		notes: [string, string, number][],
+	): Promise<string> => {
+		mkdirSync(paths.restoredRoot, { recursive: true });
+		const copy = join(paths.restoredRoot, "replaced.db");
+		await rig.h.db.$client.backup(copy);
+		const old = new Database(copy);
+		for (const [runId, keep, at] of notes)
+			old
+				.prepare(
+					"insert or replace into backup_note (run_id, item_id, note, keep, updated_at) values (?, 'neo', 'v5', ?, ?)",
+				)
+				.run(runId, keep, at);
+		old.close();
+		return copy;
+	};
+	const swapped = (preRestoreCopy: string) =>
+		put({
+			v: 1,
+			stagingId: "20261215-0230",
+			at: 9_000,
+			ok: true,
+			healthy: true,
+			message: "ok",
+			keptAside: "/x",
+			meta: {
+				runId: "run-9",
+				startedAt: 8_000,
+				snapshotId: "ab".repeat(8),
+				preRestoreCopy,
+			},
+		});
+
+	test("notes and choices the restored database does not have come over from the replaced one, a newer one stays", async () => {
+		const copy = await replaced([
+			["only-there", "forever", 5],
+			["older-here", "forever", 7],
+			["newer-here", "7d", 3],
+		]);
+		const here = new BackupNotes(rig.h.db);
+		here.set("older-here", "neo", { note: null, keep: "7d" }, 6);
+		here.set("newer-here", "neo", { note: null, keep: "forever" }, 4);
+		swapped(copy);
+		await run();
+		expect(
+			Object.fromEntries([...here.all()].map(([k, v]) => [k, v.keep])),
+		).toEqual({
+			"only-there": "forever",
+			"older-here": "forever",
+			"newer-here": "forever",
+		});
+	});
+
+	test("a replaced database that cannot be read is reported and the restore still is", async () => {
+		mkdirSync(paths.restoredRoot, { recursive: true });
+		const copy = join(paths.restoredRoot, "broken.db");
+		writeFileSync(copy, "not a database");
+		swapped(copy);
+		const errors: string[] = [];
+		await reportSelfRestore({
+			db: rig.h.db,
+			restoredRoot: paths.restoredRoot,
+			clock: () => rig.h.now.value,
+			onError: (what) => errors.push(what),
+		});
+		expect(errors).toHaveLength(1);
+		expect(rows()).toMatchObject([{ result: "succeeded" }]);
+		expect(existsSync(resultFile())).toBe(false);
 	});
 
 	test("a restore without a run (the command line of a fresh install) is written as a new run", async () => {
