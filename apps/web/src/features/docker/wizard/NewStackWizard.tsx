@@ -91,6 +91,23 @@ export function NewStackWizard() {
 		(p: Partial<WizardState>) => setS((prev) => ({ ...prev, ...p })),
 		[],
 	);
+	// The deploy key of this setup lives as long as the setup: given up when the wizard is closed or left (every way out
+	// unmounts it), or when a new key replaces it. A reload leaves it to the server's daily sweep. After a create that used
+	// the key there is nothing left to drop.
+	const keyedDrafts = useRef(new Set<string>());
+	const onKeyAsked = useCallback((id: string) => {
+		keyedDrafts.current.add(id);
+	}, []);
+	const draftId = s.git.draftId;
+	useEffect(
+		() => () => {
+			if (!keyedDrafts.current.delete(draftId)) return;
+			void trpcClient.stacks.git.dropDraftKey
+				.mutate({ draftId })
+				.catch(() => undefined);
+		},
+		[draftId],
+	);
 	// A compose file handed over by the App Store goes into the editor; nothing is created until the last step.
 	useEffect(() => {
 		const apply = () => {
@@ -279,6 +296,7 @@ export function NewStackWizard() {
 								patch={patch}
 								check={check}
 								checkError={checkError}
+								onKeyAsked={onKeyAsked}
 							/>
 						) : s.step === 1 ? (
 							<StepDetails

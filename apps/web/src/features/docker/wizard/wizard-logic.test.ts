@@ -254,4 +254,20 @@ describe("state helpers", () => {
 		expect(buildCreateInput(state({ src: "dir" }), "op")).toBeNull();
 		expect(buildCreateInput(state({ src: "git" }), "op")).toBeNull();
 	});
+
+	it("names the setup's deploy key for a git stack with one, and no key otherwise", () => {
+		const git = {
+			...initialState().git,
+			url: "git@example.com:user/app.git",
+		};
+		const withKey = state({ src: "git", git, name: "app" });
+		expect(buildCreateInput(withKey, "op")?.gitDraftId).toBe(git.draftId);
+		const open = state({
+			src: "git",
+			git: { ...git, auth: "none" },
+			name: "app",
+		});
+		expect(buildCreateInput(open, "op")).not.toHaveProperty("gitDraftId");
+		expect(initialState().git.draftId).not.toBe(git.draftId);
+	});
 });

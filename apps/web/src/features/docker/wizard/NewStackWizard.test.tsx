@@ -6,7 +6,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -16,7 +22,10 @@ import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
-import { composeCheck, SEED_STACKS } from "../test-fixtures";
+import {
+	composeCheck,
+	SEED_STACKS,
+} from "../test-fixtures";
 import { NewStackWizard } from "./NewStackWizard";
 import { offerPrefill, takePrefill } from "./prefill";
 
@@ -31,6 +40,11 @@ const mocks = vi.hoisted(() => ({
 	hostnames: vi.fn(),
 	jobWatch: vi.fn(),
 	logTail: vi.fn(),
+	get: vi.fn(),
+	approve: vi.fn(),
+	deployKey: vi.fn(),
+	dropDraftKey: vi.fn(),
+	testAccess: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -42,6 +56,13 @@ vi.mock("@/lib/trpc", () => ({
 			create: { mutate: mocks.create },
 			settings: { update: { mutate: mocks.settings } },
 			compose: { validate: { mutate: mocks.validate } },
+			get: { query: mocks.get },
+			approve: { mutate: mocks.approve },
+			git: {
+				deployKey: { mutate: mocks.deployKey },
+				dropDraftKey: { mutate: mocks.dropDraftKey },
+				testAccess: { mutate: mocks.testAccess },
+			},
 		},
 		cloudflare: {
 			status: { query: mocks.tunnel },
@@ -123,6 +144,20 @@ beforeEach(() => {
 	mocks.hostnames.mockReset().mockResolvedValue([]);
 	mocks.jobWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	mocks.logTail.mockReset().mockReturnValue({ unsubscribe: () => {} });
+	// one key per draft id, as the server does it
+	mocks.deployKey.mockReset().mockImplementation(({ draftId = "server-made" }) =>
+		Promise.resolve({
+			publicKey: `ssh-ed25519 key-of-${draftId}`,
+			fingerprint: `SHA256:${draftId}`,
+			draftId,
+		}),
+	);
+	mocks.dropDraftKey.mockReset().mockResolvedValue(undefined);
+	mocks.get.mockReset();
+	mocks.approve.mockReset();
+	mocks.testAccess
+		.mockReset()
+		.mockResolvedValue({ ok: true, head: "abc1234", error: null });
 	mockViewport(true);
 });
 
@@ -545,4 +580,120 @@ describe("NewStackWizard with a file handed over by the App Store", () => {
 		expect(mocks.create).not.toHaveBeenCalled();
 		expect(takePrefill()).toBeNull();
 	});
+});
+
+// five steps and back again: more clicks than the default time allows on a busy machine
+describe("NewStackWizard with a Git source", { timeout: 20_000 }, () => {
+	const URL = "git@example.com:user/app.git";
+	type User = ReturnType<typeof userEvent.setup>;
+
+	async function chooseGit(user: User) {
+		await user.click(
+			await screen.findByRole("radio", { name: /Git repository/ }),
+		);
+		await user.click(screen.getByLabelText("Repository URL"));
+		await user.paste(URL);
+	}
+
+	/** The public key on screen. */
+	const shownKey = async () =>
+		(
+			(await screen.findByDisplayValue(
+				/^ssh-ed25519 key-of-/,
+			)) as HTMLInputElement
+		).value;
+
+	/** "Continue" on the Source step needs a successful test of the access. */
+	async function testAccess(user: User) {
+		await user.click(screen.getByRole("button", { name: "Test access" }));
+		await screen.findByText("Connected");
+	}
+
+	const draftIds = () =>
+		new Set(mocks.deployKey.mock.calls.map((c) => c[0].draftId));
+
+	async function onToReview(user: User) {
+		await next(user);
+		const name = await screen.findByLabelText("Stack name");
+		await user.clear(name);
+		await user.click(name);
+		await user.paste("app-one");
+		await next(user);
+		await next(user);
+		await next(user, /Skip/);
+		await screen.findByRole("button", { name: "Deploy stack" });
+	}
+
+	it("keeps one deploy key for the setup, whatever is changed on the way, and creates with its id", async () => {
+		const user = userEvent.setup();
+		renderWizard();
+		await chooseGit(user);
+		const key = await shownKey();
+		await testAccess(user);
+		// on and back: the same key, and the test of it still counts
+		await next(user);
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		expect(await shownKey()).toBe(key);
+		expect(screen.getByText("Connected")).toBeTruthy();
+		// another URL, another kind of access and back, another source and back
+		await user.type(screen.getByLabelText("Repository URL"), "x");
+		await user.click(screen.getByText("Public repo"));
+		await user.click(screen.getByText("Deploy key"));
+		expect(await shownKey()).toBe(key);
+		await user.click(screen.getByRole("radio", { name: /Compose file/ }));
+		await user.click(screen.getByRole("radio", { name: /Git repository/ }));
+		expect(await shownKey()).toBe(key);
+		await testAccess(user);
+		expect(draftIds().size).toBe(1);
+		const [draftId] = draftIds();
+		expect(mocks.testAccess).toHaveBeenLastCalledWith(
+			expect.objectContaining({ draftId }),
+		);
+
+		await onToReview(user);
+		await user.click(screen.getByRole("button", { name: "Deploy stack" }));
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0].gitDraftId).toBe(draftId);
+		expect(mocks.dropDraftKey.mock.calls.length).toBeLessThanOrEqual(1);
+	});
+
+	it("drops the draft key when the setup is left, and the next setup has another one", async () => {
+		const user = userEvent.setup();
+		renderWizard();
+		await chooseGit(user);
+		const key = await shownKey();
+		const [draftId] = draftIds();
+		// a step on and back is not leaving
+		await testAccess(user);
+		await next(user);
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		expect(mocks.dropDraftKey).not.toHaveBeenCalled();
+		// Cancel, a closed window and any other way out take the wizard off the screen
+		cleanup();
+		expect(mocks.dropDraftKey).toHaveBeenCalledWith({ draftId });
+		renderWizard();
+		await chooseGit(user);
+		expect(await shownKey()).not.toBe(key);
+	});
+
+	it("asks for no key and drops none when the setup never used one", async () => {
+		const user = userEvent.setup();
+		renderWizard();
+		await screen.findByRole("heading", { name: "New stack" });
+		cleanup();
+		expect(mocks.deployKey).not.toHaveBeenCalled();
+		expect(mocks.dropDraftKey).not.toHaveBeenCalled();
+	});
+
+	it("Regenerate makes a new key and gives up the old one", async () => {
+		const user = userEvent.setup();
+		renderWizard();
+		await chooseGit(user);
+		const key = await shownKey();
+		const [old] = draftIds();
+		await user.click(screen.getByRole("button", { name: "Regenerate" }));
+		await waitFor(async () => expect(await shownKey()).not.toBe(key));
+		expect(mocks.dropDraftKey).toHaveBeenCalledWith({ draftId: old });
+	});
+
 });

@@ -46,6 +46,8 @@ export type WizardState = {
 		auto: "poll" | "webhook" | "manual";
 		pollMinutes: 1 | 5 | 15 | 60;
 		test: GitTest;
+		/** The id of this setup's deploy key: one setup, one key, until it is given up or a new one is asked for. */
+		draftId: string;
 	};
 	name: string;
 	touchedName: boolean;
@@ -92,6 +94,7 @@ export const initialState = (): WizardState => ({
 		auto: "poll",
 		pollMinutes: 5,
 		test: { state: "idle" },
+		draftId: crypto.randomUUID(),
 	},
 	name: "",
 	touchedName: false,
@@ -206,6 +209,10 @@ export function buildCreateInput(
 		name: s.name,
 		source,
 		...(s.src === "inline" ? { compose: s.text } : {}),
+		// the key the owner was shown, and no other one
+		...(source.kind === "git" && source.auth === "deployKey"
+			? { gitDraftId: s.git.draftId }
+			: {}),
 		tags: s.tags,
 		description: s.description,
 		env: s.env
