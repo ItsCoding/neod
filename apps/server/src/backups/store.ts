@@ -16,6 +16,7 @@ import type { Db } from "../db/open.js";
 import { backupItem, backupSchedule, setting, vmBackup } from "../db/schema.js";
 import { defaultBackupTarget } from "../storage/defaults.js";
 import { readLayout } from "../storage/layout.js";
+import { BackupNotes } from "./notes.js";
 
 const DEFAULTS_KEY = "backup.defaults";
 
@@ -260,6 +261,7 @@ export class BackupStore {
 
 	remove(id: string): void {
 		this.db.delete(vmBackup).where(eq(vmBackup.id, id)).run();
+		new BackupNotes(this.db).remove([id]);
 	}
 
 	get(id: string): Row | undefined {

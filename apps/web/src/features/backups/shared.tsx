@@ -353,24 +353,35 @@ export function RetentionFields({
 	onChange: (next: RetentionPolicy) => void;
 }) {
 	return (
-		<div className="grid grid-3 grid-fields">
-			{RETENTION_FIELDS.map(({ key, label }) => (
-				<Field key={key} label={label} htmlFor={`${idPrefix}-${key}`}>
-					<Input
-						id={`${idPrefix}-${key}`}
-						type="number"
-						min={0}
-						max={key === "weekly" ? 52 : 60}
-						value={value[key]}
-						onChange={(event) =>
-							onChange({
-								...value,
-								[key]: Math.max(0, Math.trunc(Number(event.target.value) || 0)),
-							})
-						}
-					/>
-				</Field>
-			))}
+		<div className="stack-6">
+			<div className="grid grid-3 grid-fields">
+				{RETENTION_FIELDS.map(({ key, label }) => (
+					<Field key={key} label={label} htmlFor={`${idPrefix}-${key}`}>
+						<Input
+							id={`${idPrefix}-${key}`}
+							type="number"
+							min={0}
+							max={key === "weekly" ? 52 : 60}
+							value={value[key]}
+							onChange={(event) =>
+								onChange({
+									...value,
+									[key]: Math.max(
+										0,
+										Math.trunc(Number(event.target.value) || 0),
+									),
+								})
+							}
+						/>
+					</Field>
+				))}
+			</div>
+			<p className="bk-help">
+				These count scheduled backups only. Backups you start yourself do not
+				count and never push one out. By default such a backup stays as long as
+				the longest of these numbers reaches, so lowering them can remove older
+				ones.
+			</p>
 		</div>
 	);
 }

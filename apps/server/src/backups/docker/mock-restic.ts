@@ -138,13 +138,8 @@ export class FakeRestic {
 	calls: ResticCall[] = [];
 	/** Other containers started through `runOnce` (the `sh` that moves content aside). */
 	shells: RunOnceSpec[] = [];
-	/** What each `forget` was asked: the tag filters, the grouping, the keep policy and the ids. */
-	forgets: {
-		tagSets: string[][];
-		groupBy: string | null;
-		keep: Record<string, number>;
-		ids: string[];
-	}[] = [];
+	/** What each `forget` was asked: the tag filters and the ids. */
+	forgets: { tagSets: string[][]; ids: string[] }[] = [];
 	/** A dry run of a backup, and a diff, print this many lines about unchanged files and folders first (restic -v is that talkative). */
 	noiseLines = 0;
 	/** A dry run of a backup prints no summary (an output that was cut). */
@@ -833,58 +828,19 @@ export class FakeRestic {
 			}
 			case "forget": {
 				await this.onForget?.();
-				// the flags of the command: `--tag a,b` wants both tags, several `--tag` are alternatives; the keep flags are a policy
+				// the flags of the command: `--tag a,b` wants both tags, several `--tag` are alternatives
 				const tagSets: string[][] = [];
-				const keep: Record<string, number> = {};
 				const ids: string[] = [];
-				let groupBy: string | null = null;
 				for (let k = 0; k < rest.length; k++) {
 					const arg = rest[k] as string;
 					if (arg === "--tag") tagSets.push((rest[++k] as string).split(","));
-					else if (arg === "--group-by") groupBy = rest[++k] as string;
-					else if (/^--keep-(last|daily|weekly|monthly)$/.test(arg))
-						keep[arg.slice(7)] = Number(rest[++k]);
 					else if (arg.startsWith("--")) k += arg.includes("=") ? 0 : 1;
 					else ids.push(arg);
 				}
 				const matches = (s: FakeSnapshot) =>
 					tagSets.length === 0 ||
 					tagSets.some((tags) => tags.every((t) => s.tags.includes(t)));
-				this.forgets.push({ tagSets, groupBy, keep, ids });
-				if (Object.keys(keep).length > 0) {
-					// a policy over one series (`--group-by ''`): the newest `keep-last`, and the newest of each of the last N UTC
-					// days, ISO weeks (Monday) and months that have a snapshot
-					const series = repo.snapshots
-						.filter(matches)
-						.sort((a, b) => b.time - a.time);
-					const kept = new Set<string>();
-					for (const s of series.slice(0, keep.last ?? 0)) kept.add(s.id);
-					const buckets = {
-						daily: (t: number) => new Date(t).toISOString().slice(0, 10),
-						weekly: (t: number) => {
-							const d = new Date(t);
-							const day = (d.getUTCDay() + 6) % 7;
-							return new Date(t - day * 86_400_000).toISOString().slice(0, 10);
-						},
-						monthly: (t: number) => new Date(t).toISOString().slice(0, 7),
-					};
-					for (const kind of ["daily", "weekly", "monthly"] as const) {
-						const seen = new Set<string>();
-						for (const s of series) {
-							const key = buckets[kind](s.time);
-							if (seen.has(key) || seen.size >= (keep[kind] ?? 0)) continue;
-							seen.add(key);
-							kept.add(s.id);
-						}
-					}
-					const drop = series.filter((s) => !kept.has(s.id));
-					repo.snapshots = repo.snapshots.filter(
-						(s) => !drop.some((d) => d.id === s.id),
-					);
-					say(`keep ${kept.size} snapshots:`);
-					say(`removed ${drop.length} snapshots`);
-					return { code: 0 };
-				}
+				this.forgets.push({ tagSets, ids });
 				const gone = ids.find((id) => !repo.snapshots.some((s) => s.id === id));
 				if (this.strictForget && gone)
 					return stop(`no matching ID found for prefix "${gone}"`);

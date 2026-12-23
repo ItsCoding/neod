@@ -3,7 +3,9 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { RestoreInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { safetyBackups } from "../autoupdate/vm-safety-backups.js";
 import { BackupService } from "./engine.js";
+import { BackupNotes } from "./notes.js";
 import { startRestore } from "./restore.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
@@ -857,4 +859,176 @@ test("the fake repository content is what the job staged", async () => {
 		WIN_UUID,
 	);
 	expect(id).toMatch(/^[a-z0-9]{12}$/);
+});
+
+describe("a backup of your own and the schedule (snapshots)", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const run = async (at: number, kind: "scheduled" | "manual") => {
+			rig.now.value = at;
+			const started = await rig.backups.run({ name: WIN }, kind);
+			await finished(rig.jobs, started.jobId);
+			await rig.backups.pruned();
+			return started.backupId;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(rig.backups.list(WIN_UUID).map((b) => b.id)).toContain(night);
+	});
+});
+
+describe("the safety copy an update takes, as the server wires it", () => {
+	test("is the backup that stays 30 days", async () => {
+		const copy = await safetyBackups(rig.backups).runBeforeUpdate({
+			name: WIN,
+		});
+		await finished(rig.jobs, copy.jobId);
+		expect(new BackupNotes(rig.db).all().get(copy.backupId)?.keep).toBe("30d");
+	});
+});
+
+describe("notes of machine backups", () => {
+	const nightly = async (kind: "scheduled" | "manual" = "scheduled") => {
+		rig.now.value += 24 * 3_600_000;
+		const started = await rig.backups.run({ name: WIN }, kind);
+		await finished(rig.jobs, started.jobId);
+		await rig.backups.pruned();
+		return started.backupId;
+	};
+	const ONE_DAY = () =>
+		rig.backups.setSchedule(WIN, SCHEDULE, {
+			daily: 1,
+			weekly: 0,
+			monthly: 0,
+		});
+	const noted = () => new BackupNotes(rig.db);
+	const ids = () => rig.backups.list(WIN_UUID).map((b) => b.id);
+
+	test("a kept backup stays and takes no place; a deleted one takes its note along", async () => {
+		await ONE_DAY();
+		const kept = await nightly();
+		noted().set(kept, `vm-${WIN_UUID}`, { note: "v4", keep: "forever" }, 1);
+		await nightly();
+		const last = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids().sort()).toEqual([kept, last].sort());
+		await rig.backups.delete(kept);
+		expect(noted().all().size).toBe(0);
+	});
+
+	test("the copy before an automatic update stays 30 days and then goes", async () => {
+		await ONE_DAY();
+		rig.now.value += 24 * 3_600_000;
+		const copy = await rig.backups.runBeforeUpdate({ name: WIN });
+		await finished(rig.jobs, copy.jobId);
+		await rig.backups.pruned();
+		expect(noted().all().get(copy.backupId)?.keep).toBe("30d");
+		rig.now.value += 27 * 24 * 3_600_000;
+		const within = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids().sort()).toEqual([copy.backupId, within].sort());
+		rig.now.value += 2 * 24 * 3_600_000;
+		const after = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids()).toEqual([after]);
+	});
+
+	test("a copy an older version made before an update is thinned as before, a backup of your own is not", async () => {
+		rig.db.$client.exec(
+			`update setting set value = '${Date.UTC(2100, 0, 1)}' where key = 'backup.keep-since'`,
+		);
+		await rig.backups.setSchedule(WIN, SCHEDULE, {
+			daily: 1,
+			weekly: 0,
+			monthly: 3,
+		});
+		rig.now.value = Date.UTC(2027, 0, 4, 1, 0);
+		const night = async () => nightly();
+		await night();
+		rig.now.value -= 23 * 3_600_000;
+		const safety = await nightly("manual");
+		rig.now.value -= 23 * 3_600_000;
+		const own = await nightly("manual");
+		rig.db.$client
+			.prepare(
+				"insert into auto_update_item (id, kind, ref, name, created_at, updated_at) values ('i1', 'vm', ?, 'w', 0, 0)",
+			)
+			.run(WIN_UUID);
+		rig.db.$client
+			.prepare(
+				"insert into auto_update_run (id, item_id, started_at, steps, held, safety) values ('r1', 'i1', 0, '[]', '[]', ?)",
+			)
+			.run(JSON.stringify({ kind: "vm-backup", backupId: safety }));
+		await night();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids()).toContain(own);
+		expect(ids()).not.toContain(safety);
+	});
+
+	test("a backup the clean-up is removing says so while it does", async () => {
+		await ONE_DAY();
+		const first = await nightly();
+		const seen: boolean[] = [];
+		(rig.restic as NonNullable<typeof rig.restic>).onForget = () => {
+			seen.push(rig.backups.isBeingRemoved(first));
+		};
+		await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(seen).toEqual([true]);
+		expect(rig.backups.isBeingRemoved(first)).toBe(false);
+	});
+
+	test("every backup the clean-up picked takes no choice, in the second repository too", async () => {
+		await rig.backups.setSchedule(WIN, SCHEDULE, KEEP_ALL);
+		const first = await nightly();
+		rig.world.repoDir = `${rig.repoDir}-new`;
+		const second = await nightly();
+		await nightly();
+		const seen: boolean[][] = [];
+		(rig.restic as NonNullable<typeof rig.restic>).onForget = () => {
+			seen.push([first, second].map((id) => rig.backups.isBeingRemoved(id)));
+		};
+		await ONE_DAY();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(seen.length).toBeGreaterThan(1);
+		expect(seen[0]).toEqual([true, true]);
+	});
+
+	test("folder backups are out of reach unless they are on the share the clean-up works on: the repository's", async () => {
+		await rig.backups.setSchedule(WIN, SCHEDULE, KEEP_ALL);
+		const onRepositoryShare = await nightly();
+		const onScheduleShare = await nightly();
+		const asFolder = (id: string, mount: string) =>
+			rig.db.$client
+				.prepare(
+					"update vm_backup set format = 'folder', mount = ? where id = ?",
+				)
+				.run(mount, id);
+		asFolder(onRepositoryShare, "nas");
+		asFolder(onScheduleShare, "other");
+		rig.db.$client.exec(
+			"update backup_schedule set target = json_set(target, '$.mount', 'other')",
+		);
+		expect([...rig.backups.outOfReach(WIN_UUID)]).toEqual([onScheduleShare]);
+		// after a start, before the repository is looked at: the newest backup says where it is
+		const restart = () => {
+			(rig.backups as unknown as { dest: null }).dest = null;
+		};
+		restart();
+		expect([...rig.backups.outOfReach(WIN_UUID)]).toEqual([onRepositoryShare]);
+		await nightly();
+		restart();
+		expect([...rig.backups.outOfReach(WIN_UUID)]).toEqual([onScheduleShare]);
+	});
+
+	test("nothing is removed while the notes cannot be read", async () => {
+		await ONE_DAY();
+		const first = await nightly();
+		rig.db.$client.exec("drop table backup_note");
+		const second = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids().sort()).toEqual([first, second].sort());
+		expect(rig.restic?.repo?.snapshots).toHaveLength(2);
+	});
 });

@@ -74,6 +74,10 @@ export interface ItemKindDriver {
 	/** The progress of a restore that is a chain of jobs (a whole stack); null when this driver has no such chain. */
 	restoreChain?(chain: string): RestoreChainView | null;
 	deletePoint(itemId: string, pointId: string): Promise<void>;
+	/** The clean-up is deleting this backup right now. */
+	isBeingRemoved?(runId: string): boolean;
+	/** Backups no clean-up reaches: they are not said to go at some time. */
+	outOfReach?(itemId: string): Set<string>;
 	verify(itemId: string, pointId?: string): Promise<{ jobId: string }>;
 	getConfig(itemId: string): Promise<ItemConfig>;
 	setConfig(itemId: string, config: ItemConfig): Promise<void>;

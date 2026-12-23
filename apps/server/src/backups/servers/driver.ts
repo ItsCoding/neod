@@ -18,6 +18,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import type { JobService } from "../../jobs/service.js";
+import { pointRun } from "../cleanup.js";
 import { stampOf } from "../docker/service.js";
 import { DumpsService } from "../dumps/service.js";
 import type { DriverItem, ItemKindDriver } from "../items/kinds.js";
@@ -194,6 +195,7 @@ export function createServerItemDriver(
 					verifiedAt: null,
 					snapshotId: s.id,
 					folder: null,
+					...pointRun(s.tags),
 					...(info.dumps.length > 0 ? { dumps: info.dumps } : {}),
 					...(info.filesStopped ? { filesStopped: true } : {}),
 					...(s.tags.includes(NO_PROJECT_DIR_TAG) ? { projectDir: false } : {}),
@@ -217,6 +219,7 @@ export function createServerItemDriver(
 				image,
 				mirrorRoot: d.mirrorRoot,
 				retention: retentionOf(id),
+				zone: d.zone(),
 				trigger,
 				config: { kind, ...config },
 			});

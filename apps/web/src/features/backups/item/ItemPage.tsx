@@ -369,8 +369,17 @@ export function ItemPage({
 						}
 						onRun={() => dialogs.open({ kind: "run", itemId: it.id })}
 						onTurnOn={() => dialogs.open({ kind: "turn-on", itemId: it.id })}
-						onDelete={(pointId, label) =>
-							dialogs.open({ kind: "delete", itemId: it.id, pointId, label })
+						onDelete={(pointId, label, note) =>
+							dialogs.open({
+								kind: "delete",
+								itemId: it.id,
+								pointId,
+								label,
+								note,
+							})
+						}
+						onNote={(run, label) =>
+							dialogs.open({ kind: "note", itemId: it.id, run, label })
 						}
 						onBrowse={(pointId) =>
 							go(

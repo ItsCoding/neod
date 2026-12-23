@@ -110,7 +110,7 @@ function rig(
 		helper: helper as never,
 		backups: {
 			hasTarget: () => over.hasTarget ?? false,
-			run: async (input) => {
+			runBeforeUpdate: async (input) => {
 				log.push(`backup ${input.name}`);
 				return { backupId: "b123", jobId: "job-backup" };
 			},

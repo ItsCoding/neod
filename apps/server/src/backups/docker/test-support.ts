@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -8,6 +8,8 @@ import {
 	type RunOnceSpec,
 } from "@neo/host";
 import type { StackName } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { dockerBackupRun, setting } from "../../db/schema.js";
 import { VolumeService } from "../../docker/volumes.js";
 import { createBackupMaintainJob } from "../../jobs/kinds/backup-maintain.js";
 import { createVolumeBackupJob } from "../../jobs/kinds/volume-backup.js";
@@ -24,6 +26,7 @@ import { StorageService } from "../../storage/service.js";
 import { createDumpRestoreJob } from "../dumps/jobs.js";
 import { FakeDatabases } from "../dumps/mock-databases.js";
 import { localDumpTransport } from "../dumps/transport.js";
+import { KEEP_SINCE_KEY } from "../notes.js";
 import type { BackupJobDeps } from "./job-deps.js";
 import { FakeRestic, IMAGE } from "./mock-restic.js";
 import { DockerBackupService } from "./service.js";
@@ -56,6 +59,13 @@ export interface DockerBackupRig {
 	deploy(name: string, compose: string, acknowledge?: string[]): Promise<void>;
 	/** Waits for a job and the stack engine to be done with it. */
 	done(jobId: string): Promise<void>;
+	/** A snapshot as a run of the past left it: in the repository, with the row that says who started it. */
+	history(
+		snapshot: { time: number; tags: string[]; paths: string[] },
+		trigger?: "scheduled" | "manual" | "pre-update",
+	): { id: string; time: number; tags: string[] };
+	/** From when the clean-up looks at who started a backup (the migration's stamp); 0: all of them. */
+	since(ms: number): void;
 	close(): Promise<void>;
 }
 
@@ -176,6 +186,13 @@ export async function dockerBackupRig(
 		scratchDir: h.dirs.tmp,
 	});
 
+	// the rule in its own form: a test of what an older backup keeps sets the stamp itself (`since`)
+	h.db
+		.update(setting)
+		.set({ value: 0 })
+		.where(eq(setting.key, KEEP_SINCE_KEY))
+		.run();
+
 	const done = async (jobId: string) => {
 		await h.jobs.ended(jobId);
 		service.settle();
@@ -189,6 +206,33 @@ export async function dockerBackupRig(
 		service,
 		volumes,
 		zone,
+		history(snapshot, trigger = "scheduled") {
+			const snap = restic.seed(snapshot);
+			const name = snapshot.tags
+				.find((t) => t.startsWith("stack:"))
+				?.slice("stack:".length);
+			h.db
+				.insert(dockerBackupRun)
+				.values({
+					id: randomUUID(),
+					jobId: "none",
+					stackId: (name && h.service.store.byName(name)?.id) || "elsewhere",
+					kind: "backup",
+					at: snapshot.time,
+					result: "succeeded",
+					snapshotId: snap.id,
+					trigger,
+				})
+				.run();
+			return snap;
+		},
+		since(ms) {
+			h.db
+				.update(setting)
+				.set({ value: ms })
+				.where(eq(setting.key, KEEP_SINCE_KEY))
+				.run();
+		},
 		shareDir: join(mnt, "nas"),
 		bindsDir,
 		jobDeps,

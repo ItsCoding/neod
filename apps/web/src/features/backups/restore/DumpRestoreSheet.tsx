@@ -201,6 +201,7 @@ export function DumpRestoreSheet({
 										value: p.pointId,
 										title: formatDateTime(p.at, zone),
 										desc: [
+											p.note ? `“${p.note}”` : null,
 											p.bytes !== null ? formatBytes(p.bytes) : null,
 											p.filesStopped
 												? `${item.name} was stopped for the files`

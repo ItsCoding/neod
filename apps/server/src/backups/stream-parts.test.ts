@@ -1,5 +1,6 @@
-import type { JobView } from "@neo/shared";
+import { type JobView, machineItemId } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { BackupNotes } from "./notes.js";
 import { makeRig, type Rig, T0 } from "./test-rig.js";
 import { backupTag, vmTag } from "./vm-restic.js";
 
@@ -136,6 +137,61 @@ describe("the disk snapshots of a streamed backup", () => {
 				disks: [hex(2), hex(3)],
 			}),
 		);
+	});
+});
+
+// The owner's choice is a row beside the backup: it has to hold, or let go of, every snapshot of it.
+describe("a streamed backup and what the owner chose for it", () => {
+	const scheduled = (
+		id: string,
+		startedAt: number,
+		head: number,
+		part: number,
+	) => {
+		row(id, startedAt, head, [part]);
+		rig.backups.store.update(id, { kind: "scheduled" });
+	};
+
+	test("a kept one keeps head and parts, a dropped one loses all of them and its note", async () => {
+		rig.backups.setDefaults({
+			...rig.backups.defaults(),
+			retention: { daily: 1, weekly: 0, monthly: 0 },
+		});
+		scheduled("abcabcabcab1", T0, 1, 2);
+		scheduled("abcabcabcab2", T0 + DAY, 3, 4);
+		scheduled("abcabcabcab3", T0 + 2 * DAY, 5, 6);
+		const notes = new BackupNotes(rig.db);
+		const item = machineItemId(UUID);
+		notes.set("abcabcabcab1", item, { note: null, keep: "forever" }, T0);
+		notes.set("abcabcabcab2", item, { note: "old", keep: "auto" }, T0);
+		rig.now.value = T0 + 3 * DAY;
+		await rig.backups.prune(UUID, "nas");
+		expect(left()).toEqual([hex(1), hex(2), hex(5), hex(6)]);
+		expect([...notes.all().keys()]).toEqual(["abcabcabcab1"]);
+		expect(rig.backups.store.get("abcabcabcab1")?.diskSnapshots).toEqual([
+			hex(2),
+		]);
+	});
+
+	test("the copy before an update stays 30 days with its parts, outside the schedule's rule", async () => {
+		rig.backups.setDefaults({
+			...rig.backups.defaults(),
+			retention: { daily: 1, weekly: 0, monthly: 0 },
+		});
+		row("abcabcabcab1", T0, 1, [2]);
+		scheduled("abcabcabcab2", T0 + DAY, 3, 4);
+		new BackupNotes(rig.db).set(
+			"abcabcabcab1",
+			machineItemId(UUID),
+			{ note: null, keep: "30d" },
+			T0,
+		);
+		rig.now.value = T0 + 29 * DAY;
+		await rig.backups.prune(UUID, "nas");
+		expect(left()).toEqual([hex(1), hex(2), hex(3), hex(4)]);
+		rig.now.value = T0 + 31 * DAY;
+		await rig.backups.prune(UUID, "nas");
+		expect(left()).toEqual([hex(3), hex(4)]);
 	});
 });
 
