@@ -16,7 +16,8 @@ export const moveUuidOf = (itemId: string): string =>
 /**
  * "Settle this move": a move that cannot finish by itself. It shows what neod sees on each box and what settling does about it, in
  * plain words, and it deletes nothing. A box that does not answer and is offline can be called gone for good: neod then decides from
- * the other box alone. The action asks for the password (it ends the reservation of the machine's name and disks).
+ * the other box alone, and what the owner risks with that is said before the box is ticked. A machine that two boxes define gets one
+ * button per box ("Keep the one on box N"). The action asks for the password (it ends the reservation of the machine's name and disks).
  */
 export function SettleMoveDialog({
 	uuid,
@@ -43,7 +44,12 @@ export function SettleMoveDialog({
 		retry: false,
 	});
 
-	async function settle() {
+	const data = plan.data;
+
+	// The owner settles by the plan on the screen: the choice and the plan's digest go with it, and a plan that changed is refused by the
+	// server (the new one is then shown).
+	async function settle(choice: string) {
+		if (!data) return;
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -51,6 +57,8 @@ export function SettleMoveDialog({
 				trpcClient.machines.moveSettle.mutate({
 					uuid,
 					...(lost ? { lost: lost.box } : {}),
+					choice,
+					seen: data.seen,
 					opId: crypto.randomUUID(),
 				}),
 			);
@@ -59,17 +67,24 @@ export function SettleMoveDialog({
 			void queryClient.invalidateQueries({ queryKey: ["machines"] });
 		} catch (cause) {
 			setError(errorText(cause));
+			void plan.refetch();
 		} finally {
 			setBusy(false);
 		}
 	}
 
-	const data = plan.data;
+	const two = (data?.choices.length ?? 0) > 1;
 	return (
 		<Dialog
 			open
 			onOpenChange={(open) => !open && !busy && onClose()}
-			title={data ? `Settle the move of ${data.name}` : "Settle this move"}
+			title={
+				data
+					? two
+						? `${data.name} is on two boxes`
+						: `Settle the move of ${data.name}`
+					: "Settle this move"
+			}
 			subtitle="neod deletes nothing: it shows what is on each box and what settling does."
 			icon="alert-triangle"
 			tone="bad"
@@ -82,15 +97,18 @@ export function SettleMoveDialog({
 						<Button onClick={onClose} disabled={busy}>
 							Cancel
 						</Button>
-						<Button
-							variant="danger"
-							solid
-							loading={busy}
-							disabled={busy || !data?.will}
-							onClick={() => void settle()}
-						>
-							Settle this move
-						</Button>
+						{(data?.choices.length ? data.choices : [null]).map((c) => (
+							<Button
+								key={c?.id ?? "none"}
+								variant="danger"
+								solid
+								loading={busy}
+								disabled={busy || !c}
+								onClick={() => c && void settle(c.id)}
+							>
+								{c?.label ?? "Settle this move"}
+							</Button>
+						))}
 					</>
 				)
 			}
@@ -118,10 +136,20 @@ export function SettleMoveDialog({
 								))}
 							</ul>
 						</section>
-						{data.will ? (
+						{data.warning ? (
+							<Banner kind="warn" title="What you risk">
+								{data.warning}
+							</Banner>
+						) : null}
+						{data.choices.length > 0 ? (
 							<section className="stack-8" aria-label="What settling does">
-								<h3>What settling does</h3>
-								<p>{data.will}</p>
+								<h3>{two ? "Choose the one to keep" : "What settling does"}</h3>
+								{data.choices.map((c) => (
+									<div key={c.id} className="stack-8">
+										{two ? <strong>{c.label}</strong> : null}
+										<p>{c.will}</p>
+									</div>
+								))}
 							</section>
 						) : (
 							<Banner kind="warn" title="Nothing can be done yet">
@@ -135,7 +163,7 @@ export function SettleMoveDialog({
 							<Checkbox
 								key={a.box}
 								label={`${a.label} is gone for good`}
-								desc="It is offline now. neod then decides from the other box alone, and does not wait for it."
+								desc={`It is offline now, and neod cannot see it. neod then decides from the other box alone. If ${a.label} is only unreachable, ${data.name} may still run there; if it comes back, ${data.name} is on both boxes, neod starts neither, and Home asks you which one to keep. What is only on ${a.label} is not on the other box.`}
 								checked={lost?.box === a.box}
 								onChange={(event) =>
 									setLost(
