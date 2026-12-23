@@ -246,6 +246,33 @@ describe("this server is restarted", () => {
 		noSecretLeft();
 	});
 
+	test("while its job still sends the input: that the box does not know it yet ends nothing", async () => {
+		await start({ runner: { delayMs: 5 } });
+		let go = () => {};
+		const gate = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		let sending = () => {};
+		const reached = new Promise<void>((resolve) => {
+			sending = resolve;
+		});
+		onSend(async (send) => {
+			sending();
+			await gate;
+			return await send();
+		});
+		const started = await deploy();
+		await reached;
+		await t.restart();
+		// many rounds of the follower
+		await new Promise((resolve) => setTimeout(resolve, 150));
+		expect(revision(started.rev)?.result).toBe("running");
+		go();
+		const done = await settled(started);
+		expect(done.revision).toMatchObject({ result: "succeeded" });
+		expect(t.stacks.ups).toEqual(["web"]);
+	});
+
 	test("while the box is on another release: the job is still followed", async () => {
 		await start();
 		const hold = t.stacks.holdAt("pull");
