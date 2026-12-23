@@ -548,7 +548,10 @@ describe("what the box answers", () => {
 				percent: 100,
 				message: told,
 				result: {
-					images: [{ service: told, image: told, digest: null }],
+					images: [
+						{ service: told, image: told, digest: null },
+						{ service: "web", image: "team/secrets:latest", digest: null },
+					],
 					filesCommit: null,
 					filesChanged: null,
 					filesNote: told,
@@ -566,6 +569,8 @@ describe("what the box answers", () => {
 			filesNote: "it was [redacted]",
 		});
 		expect(JSON.stringify([done.revision, done.job])).not.toContain(SECRET);
+		// an image reference is no line of a log: its shape alone takes nothing out of it
+		expect(done.revision?.images[1]?.image).toBe("team/secrets:latest");
 		await t.stacks.ended(started.jobId);
 
 		dockers.stacksOf = (id) => ({
@@ -581,6 +586,18 @@ describe("what the box answers", () => {
 		expect(failed.revision?.note).toBe("it was [redacted]");
 		expect(failed.job?.message).toBe("it was [redacted]");
 		dockers.stacksOf = real;
+	});
+
+	test("a secret that is also a word of the compose file leaves the image names whole", async () => {
+		t = await boxHarness();
+		await t.h.service.create(
+			boxInput("web", {
+				env: [{ key: "DB_PASSWORD", value: "whoami", kind: "secret" }],
+			}),
+		);
+		const done = await settled(await deploy());
+		// a later rollback pins what is kept here
+		expect(done.revision?.images[0]?.image).toBe("traefik/whoami:latest");
 	});
 
 	test("a container there with another stack's id is not this stack's", async () => {

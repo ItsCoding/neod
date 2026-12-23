@@ -200,6 +200,20 @@ export class RemoteJobs {
 		return (text) => redact(values.apply(plain(text)));
 	}
 
+	/**
+	 * For the names of images, which a rollback pins later: only the stack's values, and not one the compose file itself
+	 * says (a password `postgres` would take the name out of `postgres:16`; what the file says is no secret to it).
+	 */
+	private imageRedactorOf(row: Row, composeText: string) {
+		const stack = this.store.byId(paramsOf(row).stackId);
+		const values = new ValueRedactor();
+		if (stack)
+			values.learn(
+				this.o.secretsOf(stack).filter((v) => !composeText.includes(v)),
+			);
+		return (text: string) => values.apply(text);
+	}
+
 	private progress(row: Row, status: BoxJobStatus): void {
 		const next = {
 			state: "running" as const,
@@ -289,12 +303,13 @@ export class RemoteJobs {
 		const revision = this.store.revision(p.stackId, p.rev);
 		const riskKeys = revision?.riskKeys ?? [];
 		const clean = this.redactorOf(row);
+		const image = this.imageRedactorOf(row, revision?.composeText ?? "");
 		const done: StackApplyResult = (result && {
 			...result,
 			images: result.images.map((i) => ({
-				service: clean(i.service),
-				image: clean(i.image),
-				digest: i.digest === null ? null : clean(i.digest),
+				service: image(i.service),
+				image: image(i.image),
+				digest: i.digest === null ? null : image(i.digest),
 			})),
 			filesNote: result.filesNote === null ? null : clean(result.filesNote),
 			note: result.note === null ? null : clean(result.note),
