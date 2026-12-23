@@ -242,11 +242,11 @@ test.describe("inside a session", () => {
 		// The shell saves the layout a moment after a window opens.
 		await expect
 			.poll(() =>
-				page.evaluate(() => localStorage.getItem("neo-desktop:v1") ?? ""),
+				page.evaluate(() => localStorage.getItem("neo-desktop:v2") ?? ""),
 			)
 			.toContain('"app":"settings"');
 		const saved = await page.evaluate(() =>
-			localStorage.getItem("neo-desktop:v1"),
+			localStorage.getItem("neo-desktop:v2"),
 		);
 
 		// The session ends on the server (the owner ran `sudo neo sessions revoke`); the next heartbeat finds out.
@@ -258,7 +258,7 @@ test.describe("inside a session", () => {
 		await expect(frame).toBeAttached();
 		await expect(page).toHaveURL(/\/settings\/security$/);
 		expect(
-			await page.evaluate(() => localStorage.getItem("neo-desktop:v1")),
+			await page.evaluate(() => localStorage.getItem("neo-desktop:v2")),
 		).toBe(saved);
 
 		// The device is still known: the password alone signs in, over the same windows.
