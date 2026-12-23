@@ -230,6 +230,17 @@ describe("probeServerHostKey", () => {
 		expect(probe.error?.hop).toBe("jump");
 	});
 
+	test("a refusal of the jump host does not say which logins the server takes", async () => {
+		const { deps } = fakeExec({
+			stderr:
+				"jumper@bastion.example.com: Permission denied (publickey,password).\r\n",
+		});
+		const probe = await probeServerHostKey({ ...TARGET, jump: JUMP }, deps);
+		expect(probe.hostKey).toBeNull();
+		expect(probe.error?.hop).toBe("jump");
+		expect(probe.authMethods).toEqual([]);
+	});
+
 	test("values ssh must not be given are refused before anything runs", async () => {
 		const { deps, calls } = fakeExec({});
 		for (const bad of [

@@ -424,18 +424,14 @@ export function serverFailureText(
 		const who = error.hop === "jump" ? (jumpName ?? "the jump host") : name;
 		const account =
 			error.hop === "jump" ? (words.jumpUser ?? "its account") : user;
-		if (!methods.includes("publickey") && methods.includes("password"))
-			return new NeoError(
-				"UNAVAILABLE",
-				`${who} does not accept keys for ${account}, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.`,
-			);
+		// `keyboard-interactive` alone is how an ordinary PAM server takes a password; a key login learns no more than that
 		if (
 			!methods.includes("publickey") &&
-			methods.includes("keyboard-interactive")
+			(methods.includes("password") || methods.includes("keyboard-interactive"))
 		)
 			return new NeoError(
 				"UNAVAILABLE",
-				`${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
+				`${who} does not accept keys for ${account}, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.`,
 			);
 		return new NeoError(
 			"UNAVAILABLE",
@@ -537,10 +533,11 @@ export async function probeServerHostKey(
 			jump,
 		});
 		const methods = loginMethodsOf(result.stderr);
+		// with no host key there was no login at the server: a refusal then is the jump host's, and so are its methods
 		if (recorded.length === 0)
 			return {
 				hostKey: null,
-				authMethods: methods,
+				authMethods: [],
 				error:
 					result.code === 0
 						? new RemoteError("failed", NOT_ACCEPTED, "dest")
@@ -571,5 +568,4 @@ export async function probeServerHostKey(
 	}
 }
 
-export type { Mode as ServerConfigMode, Plan as ServerConfigPlan };
 export { hopFiles, makePrivateFolder as makeServerFolder, renderConfig };

@@ -386,8 +386,9 @@ describe("failures", () => {
 		expect(text("user@192.168.1.50: Permission denied (password).")).toBe(
 			"web-02 does not accept keys for user, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.",
 		);
+		// keyboard-interactive is how an ordinary PAM server takes a password: a key login cannot know more than that
 		expect(text("Permission denied (keyboard-interactive).")).toBe(
-			"web-02 asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.",
+			"web-02 does not accept keys for user, only a password. Sign in with a saved password, or enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.",
 		);
 		expect(
 			text("ssh: connect to host 192.168.1.50 port 22: Connection timed out"),
