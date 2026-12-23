@@ -11,6 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { eventOf, type OverviewState } from "./overview.js";
 import { ProcessSampler, type SamplerTick } from "./sampler.js";
+import { RollingWindows } from "./windows.js";
 
 const MIB = 1024 * 1024;
 const NAS = "192.168.1.10:/volume1";
@@ -45,8 +46,10 @@ interface Share {
 }
 
 /** A host that runs while the fake clock does: processes with counters, shares with counters, and what the helper says. */
-function world() {
+function world(options: { maxRemembered?: number } = {}) {
+	/** The true time (the monotonic clock) and how far the wall clock is off it. */
 	let now = 1_700_000_000_000;
+	let skew = 0;
 	let timers: { at: number; run: () => void; id: number }[] = [];
 	let ids = 0;
 	const procs: Fake[] = [];
@@ -61,6 +64,17 @@ function world() {
 		truncated: false,
 		containers: [] as ContainerRecord[],
 		containerCalls: 0,
+		/** Docker never answers, or fails. */
+		dockerHangs: false,
+		dockerDown: false,
+		/** How long the next `proc.sample` calls take. */
+		sampleTakes: 0,
+		/** `proc.sample` answers only when `answer` is called. */
+		held: false,
+		answer: () => {},
+		tablesDown: false,
+		follows: 0,
+		releases: 0,
 		network: new Map<string, { rxBps: number; txBps: number }>(),
 	};
 	let lastSample: ProcSampleResult | null = null;
@@ -188,13 +202,29 @@ function world() {
 				calls.push({ op, args, at: now });
 				if (state.down)
 					throw new NeoError("UNAVAILABLE", "neo-helper is not running");
-				if (op === "proc.sample")
-					return sample((args as { describe: number[] }).describe);
+				if (op === "proc.sample") {
+					// read as the call starts, answered when it ends
+					const result = sample((args as { describe: number[] }).describe);
+					if (state.sampleTakes > 0) run(state.sampleTakes);
+					if (state.held)
+						await new Promise<void>((resolve) => {
+							state.answer = resolve;
+						});
+					return result;
+				}
 				if (state.filesDown) throw new NeoError("INTERNAL", "no");
 				return files((args as { shares: string[] }).shares);
 			}) as never,
 		},
-		clock: () => now,
+		clock: () => now + skew,
+		monotonic: () => now,
+		maxRemembered: options.maxRemembered,
+		followNetwork: () => {
+			state.follows += 1;
+			return () => {
+				state.releases += 1;
+			};
+		},
 		timers: {
 			setTimeout: (run_, ms) => {
 				ids += 1;
@@ -206,9 +236,14 @@ function world() {
 			},
 		},
 		shares: () => shares.map((s) => s.name as MountName),
-		nfsTables: async () => tables(),
+		nfsTables: async () => {
+			if (state.tablesDown) throw new Error("no tables");
+			return tables();
+		},
 		containers: async () => {
 			state.containerCalls += 1;
+			if (state.dockerHangs) await new Promise(() => {});
+			if (state.dockerDown) throw new Error("no docker");
 			return state.containers;
 		},
 		appNetwork: () => state.network,
@@ -227,11 +262,12 @@ function world() {
 				.sort((a, b) => a.at - b.at)[0];
 			if (!next) break;
 			timers = timers.filter((t) => t !== next);
-			run(next.at - now);
+			// a call that took long leaves timers overdue
+			if (next.at > now) run(next.at - now);
 			next.run();
 			await settle();
 		}
-		run(end - now);
+		if (end > now) run(end - now);
 	};
 
 	const add = (p: Omit<Fake, "readBytes" | "writeBytes" | "ticks">) => {
@@ -259,6 +295,11 @@ function world() {
 		add,
 		addShare,
 		now: () => now,
+		/** The wall clock is set `ms` later (negative: earlier). */
+		step: (ms: number) => {
+			skew += ms;
+		},
+		wall: () => now + skew,
 		count: (op: string) => calls.filter((c) => c.op === op).length,
 		event(view: "processes" | "nas" = "processes") {
 			const latest = sampler.latest as OverviewState;
@@ -434,7 +475,8 @@ describe("what is asked about a process", () => {
 			}),
 		];
 		await watched(w);
-		await w.advance(3000);
+		// asked for at the look that learns the scope, shown from the next one
+		await w.advance(6000);
 		expect(w.sampled().processes[0]?.app).toEqual({
 			kind: "stack",
 			name: "immich",
@@ -765,5 +807,60 @@ describe("what the recorder gets", () => {
 		});
 		expect(last.details(100, 1)?.command).toBe("immich-server --serve");
 		expect(last.network).toBe(w.state.network);
+	});
+});
+
+const app = (w: ReturnType<typeof world>, pid = 100) =>
+	w.sampled().processes.find((p) => p.pid === pid)?.app;
+const reader = (w: ReturnType<typeof world>) =>
+	w.sampled().processes.find((p) => p.pid === 100);
+
+describe("Docker never holds a look up", () => {
+	it("looks keep their pace while Docker does not answer, and it is asked one at a time", async () => {
+		const w = world();
+		reading(w);
+		w.state.dockerHangs = true;
+		await watched(w);
+		await w.advance(3000);
+		w.calls.length = 0;
+		await w.advance(60_000);
+		expect(w.count("proc.sample")).toBe(20);
+		expect(w.state.containerCalls).toBe(1);
+		// not known yet: shown by its id
+		expect(app(w)).toEqual({
+			kind: "container",
+			name: "aaaaaaaaaaaa",
+			service: null,
+		});
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "likely" });
+	});
+
+	it("a name Docker did not give is asked for again, seconds later while watched", async () => {
+		const w = world();
+		reading(w);
+		w.state.dockerDown = true;
+		await watched(w);
+		await w.advance(9000);
+		// not once per look
+		expect(w.state.containerCalls).toBeLessThanOrEqual(2);
+		w.state.dockerDown = false;
+		await w.advance(9000);
+		expect(app(w)).toMatchObject({ kind: "stack", name: "immich" });
+		const asked = w.state.containerCalls;
+		await w.advance(12_000);
+		expect(w.state.containerCalls).toBe(asked);
+	});
+
+	it("idle, a known name is not asked for again, and an unknown one twice a minute at most", async () => {
+		const w = world();
+		reading(w);
+		w.sampler.start();
+		await w.advance(3_600_000);
+		expect(w.state.containerCalls).toBe(1);
+		w.add({ pid: 300, name: "sh", scope: container("dddddddddddd") });
+		w.state.containerCalls = 0;
+		await w.advance(600_000);
+		expect(w.state.containerCalls).toBeLessThanOrEqual(20);
+		expect(w.state.containerCalls).toBeGreaterThanOrEqual(10);
 	});
 });

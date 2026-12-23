@@ -132,7 +132,11 @@ export class ProcessSampler {
 	readonly #known = new Map<string, Known>();
 	readonly #details = new Map<string, ProcDetails>();
 	readonly #asked = new Map<string, number>();
-	#containers: { at: number; map: Map<string, ContainerName> } | null = null;
+	/** By container id, as Docker gave them last. */
+	#names = new Map<string, ContainerName>();
+	#namesAt = Number.NEGATIVE_INFINITY;
+	/** One request at a time: a slow Docker is not piled onto. */
+	#namesAsked = false;
 
 	#latest: OverviewState | null = null;
 
@@ -252,7 +256,7 @@ export class ProcessSampler {
 			if (last && !gap) procMs = cover;
 			this.#good = { sample, at };
 			this.#learn(sample, at);
-			await this.#nameContainers(sample, at);
+			this.#nameContainers(sample, at);
 		}
 
 		let files: FilesLook | null = null;
@@ -475,52 +479,63 @@ export class ProcessSampler {
 			}
 	}
 
-	/** Container names, kept `NAMES_TTL_MS`; an id they do not hold may ask Docker again after `NAMES_RETRY_MS`. */
-	async #nameContainers(sample: ProcSampleResult, at: number): Promise<void> {
-		if (!this.#deps.containers) return;
+	/**
+	 * Asks Docker for the names beside the loop, never in it: the looks go on with the names there are, and a container
+	 * not named yet keeps its id. Asked again for an unknown id (`NAMES_RETRY_MS` while watched, else `NAMES_TTL_MS`),
+	 * and while watched also when the names are `NAMES_TTL_MS` old.
+	 */
+	#nameContainers(sample: ProcSampleResult, at: number): void {
+		const { containers } = this.#deps;
+		if (!containers || this.#namesAsked) return;
 		const ids = sample.processes.flatMap((p) => {
 			const scope = this.#details.get(processId(p.pid, p.startTime))?.scope;
 			return scope?.kind === "container" ? [scope.name] : [];
 		});
 		if (ids.length === 0) return;
-		const cached = this.#containers;
-		const age = cached ? at - cached.at : Number.POSITIVE_INFINITY;
-		if (
-			age < NAMES_TTL_MS &&
-			(age < NAMES_RETRY_MS || ids.every((id) => this.#container(id)))
-		)
-			return;
+		const unknown = ids.some((id) => !this.#container(id));
+		const watched = this.#watchers.size > 0;
+		const age = at - this.#namesAt;
+		const due =
+			(age >= NAMES_TTL_MS && (watched || unknown)) ||
+			(watched && unknown && age >= NAMES_RETRY_MS);
+		if (!due) return;
+		this.#namesAt = at;
+		this.#namesAsked = true;
+		void this.#askDocker(containers);
+	}
+
+	async #askDocker(
+		containers: NonNullable<SamplerDeps["containers"]>,
+	): Promise<void> {
 		try {
-			const list = await this.#deps.containers();
-			this.#containers = {
-				at,
-				map: new Map(
-					list.map((c) => {
-						const mode = c.security?.networkMode;
-						return [
-							c.id,
-							// names only: what the container mounts is not kept
-							{
-								name: c.name,
-								stack: c.stack ?? c.project,
-								service: c.service,
-								ownNetwork:
-									mode !== undefined &&
-									mode !== "host" &&
-									!mode.startsWith("container:"),
-							},
-						];
-					}),
-				),
-			};
+			const list = await containers();
+			this.#names = new Map(
+				list.map((c) => {
+					const mode = c.security?.networkMode;
+					return [
+						c.id,
+						// names only: what the container mounts is not kept
+						{
+							name: c.name,
+							stack: c.stack ?? c.project,
+							service: c.service,
+							ownNetwork:
+								mode !== undefined &&
+								mode !== "host" &&
+								!mode.startsWith("container:"),
+						},
+					];
+				}),
+			);
 		} catch {
-			// keep the old names, and wait as long before asking again
-			this.#containers = { at, map: cached?.map ?? new Map() };
+			// the old names stay
+		} finally {
+			this.#namesAsked = false;
 		}
 	}
 
 	#container(id: string): ContainerName | undefined {
-		for (const [full, name] of this.#containers?.map ?? [])
+		for (const [full, name] of this.#names)
 			if (full.startsWith(id)) return name;
 		return undefined;
 	}
