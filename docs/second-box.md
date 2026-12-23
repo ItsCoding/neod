@@ -86,6 +86,22 @@ session survives a closed window or a dropped connection.
   you close them there) and deletes the key files, the one kept aside included.
 - **What is not there yet.** The Assistant's host shell stays on the first box.
 
+### Terminals of machines on the second box
+
+A machine on the second box gets terminal access like one on the first: on its page (Machines > the machine > Terminal access) with
+an account's password, once. **New session** in the Terminal lists the machines that have no access yet, with the way to that page.
+Its sessions run in tmux in the machine, and the pasted files go the same way.
+
+- **The way there.** The first box logs in to the machine's own address on your LAN; the connection does not pass through the second
+  box's key or agent. So a machine of the second box must be on the LAN bridge: a machine on that box's NAT network has an address
+  that exists only there, and setting up access for it is refused before the password is sent.
+- **When something is cut.** A session stays in the machine's tmux through a lost connection, a restart of neod and a second box
+  that was away, and is opened again as the same session.
+- **A box that is away.** The machine's group in the Terminal stays, says which box is away and keeps its sessions and its access.
+  neod still tries to reach a machine that was running at its last known address: the machine may be up although the panel cannot
+  reach its box.
+- **A machine that moves** keeps its access: it follows the machine's UUID.
+
 ## Removing a box
 
 Remove deletes the panel's key on the box and the pin the panel kept for it. Nothing on the box is stopped, and the box can be
@@ -174,8 +190,26 @@ the connection, so nothing is written to the second box's own disks except a tem
 
 A machine moves with its disks, its UEFI variables and TPM state, its UUID and its MAC addresses, so the guest sees the same computer
 and keeps its address from the router. Its schedules, backup history, notes and terminal access stay with it: they follow the
-machine's UUID and name, not the box. The screens come in a later milestone; the calls are `machines.moveCheck`, `machines.move`,
+machine's UUID and name, not the box. In the panel a machine's menu (in the list and on its page) has **Move to <box>**; see
+"Moving and going back in the panel" below. The calls are `machines.moveCheck`, `machines.move`,
 `machines.moveBack` and `machines.originalDelete` (the last two ask for the password), and `machines.originals` lists what is kept.
+
+### Moving and going back in the panel
+
+All of this is there only with a second box.
+
+- **Move to <box>** opens a dialog that first shows every check, each passed, refused (with what to change) or a note, and the
+  choice to back the machine up first. **Move** is off while a check is refused. How long the copy takes is only said once neod has
+  measured the speed between the two boxes, and it is the copy alone: shutting down, the backup and the start come on top.
+- **While it runs** the dialog shows the job's steps and its progress, with **Cancel move** until the switch over. Closing the
+  dialog changes nothing; the list and the machine's page say that the move runs and have **Show progress**.
+- **The result** says where the machine is, its address and whether a backup was taken. When it did not start on the other box it
+  says so and offers **Try starting again** and **Go back**.
+- **The kept original** is a locked row on its box in the list and the sidebar (under the status filter All), with **Go back…** and
+  **Delete the original…**; the moved machine's page has both too. Both say what is lost and ask for the password. They are off,
+  with the reason, while a box is away or on another release.
+- **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it. The panel has
+  no button that settles it yet; neod tries again every five minutes and when a box comes back.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
