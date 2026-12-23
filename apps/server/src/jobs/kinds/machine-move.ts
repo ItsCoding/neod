@@ -352,11 +352,13 @@ async function moveMachine(
 		// ---- 0. shut down ----
 		step("Shut down", "running");
 		ctx.progress(1, `Shutting down ${p.name}`);
+		ctx.signal.throwIfAborted();
+		// Without the job's signal: a shutdown that was asked for cannot be called back. A cancel is acted on once the guest is off
+		// (it is started again below), or, when it does not stop, it keeps running.
 		if (wasRunning)
 			await shutDownClean(env, from, p.name, {
 				waitMs: deps.shutdownWaitMs,
 				pollMs: deps.shutdownPollMs,
-				signal: ctx.signal,
 			});
 		step("Shut down", "done");
 		ctx.signal.throwIfAborted();
