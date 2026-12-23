@@ -803,6 +803,10 @@
 .fb-tree-side {
 	min-width: 0;
 }
+/* beside a server that is not opened, nothing follows the servers */
+.fb-servers:last-child {
+	border-bottom: 0;
+}
 /* the heading of the saved servers under the places of the app's root screen */
 .fb-places-head {
 	margin: 18px 0 8px;
