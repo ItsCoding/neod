@@ -20,7 +20,9 @@ export type Approved = { jobId: string; rev: number };
 /** `code|service|detail` as a line: the service and the concrete value. */
 const detailText = (key: string): string => {
 	const [code = "", service = "", ...rest] = key.split("|");
-	return `${service || "stack"}: ${rest.join("|") || code}`;
+	// `(project)` is the server's word for a setting of the whole file, not the name of a service
+	const where = service && service !== "(project)" ? service : "stack";
+	return `${where}: ${rest.join("|") || code}`;
 };
 
 /**

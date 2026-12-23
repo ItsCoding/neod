@@ -64,6 +64,7 @@ import {
 	newRisks,
 	policyFrom,
 	riskKey,
+	TOP_LEVEL,
 } from "./risk.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
@@ -80,7 +81,9 @@ const messageOf = (error: unknown): string =>
 function approvalLines(added: string[]): string[] {
 	const wanted = added.map((key) => {
 		const [code, service] = key.split("|");
-		return `  ${service || "the compose file"}: ${RISK_TEXT[code as RiskCode].title}`;
+		const where =
+			service && service !== TOP_LEVEL ? service : "the compose file";
+		return `  ${where}: ${RISK_TEXT[code as RiskCode].title}`;
 	});
 	return [
 		"neod did not start this stack.",

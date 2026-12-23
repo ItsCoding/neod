@@ -290,6 +290,27 @@ describe("StackDetailPage", () => {
 		);
 	});
 
+	it("a flag of the whole compose file is not listed as a service called (project)", async () => {
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			approval: {
+				commit: null,
+				risks: ["volume_mount"],
+				details: ["volume_mount|(project)|data:driver=rclone"],
+				token: "tok-1",
+				at: Date.now(),
+			},
+		});
+		const user = userEvent.setup();
+		renderPage("jellyfin");
+		await user.click(
+			await screen.findByRole("button", { name: "Review and deploy" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).getByText("stack: data:driver=rclone")).toBeTruthy();
+		expect(dialog.textContent).not.toContain("(project)");
+	});
+
 	it("the way to approve is there on every tab, not on Overview alone", async () => {
 		mocks.get.mockResolvedValue({
 			...JELLYFIN_DETAIL,

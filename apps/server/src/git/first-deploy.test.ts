@@ -99,6 +99,21 @@ async function created(name: string) {
 	return { row, jobId };
 }
 
+const DRIVER_VOLUME =
+	"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - data:/data\nvolumes:\n  data:\n    driver: rclone\n";
+
+describe("the log of a deploy that waits for a setting of the whole file", () => {
+	test("names the compose file, not a service called (project)", async () => {
+		repo.commit({ "compose.yaml": DRIVER_VOLUME });
+		const { jobId } = await created("shared");
+		const lines = logOf(jobId);
+		expect(lines).toContain(
+			"  the compose file: Mounts through a volume driver or mount options",
+		);
+		expect(lines.join("\n")).not.toContain("(project)");
+	});
+});
+
 describe("the first deploy of a git stack that asks for the host network", () => {
 	test("waits for the owner: nothing runs, later steps are not done, and the log is written for a person", async () => {
 		repo.commit({ "compose.yaml": HOSTNET });
