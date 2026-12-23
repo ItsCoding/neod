@@ -341,6 +341,7 @@ describe("order, filter and search", () => {
 		const user = userEvent.setup();
 		renderTab();
 		show([CADDY]);
+		show([CADDY]);
 		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
 		expect(
 			screen.getByText("No process has files open on a NAS share right now."),
@@ -570,6 +571,8 @@ describe("details", () => {
 
 	it("says when nothing is open, with the shared network sentence", async () => {
 		const { panel } = await open("postgres", [PG1]);
+		// a second list: the first one may be from before anybody looked at open files
+		show([PG1]);
 		expect(panel.textContent).toContain("No files open on a NAS share.");
 		expect(panel.textContent).toContain(
 			"This process shares its network with 2 others in immich › database. Turn on Group by app to see it.",
@@ -851,7 +854,9 @@ const partialShare = () =>
 		judgement: { ...share("photos").judgement, partial: true },
 	});
 const NOT_ALL_READ =
-	"Not every process could be read, so open files on the NAS are not known.";
+	"neod could not see everything just now, so it cannot say that no files are open.";
+const NOT_ALL_READ_LIST =
+	"neod could not see everything just now, so it cannot say that no process has files open on a NAS share.";
 
 describe("rows that change places while held", () => {
 	it("shows a process once when it is folded into its app", async () => {
@@ -976,13 +981,24 @@ describe("when not everything was looked at", () => {
 		renderTab();
 		show([CADDY], { shares: [partialShare()] });
 		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
-		expect(screen.getByText(NOT_ALL_READ)).toBeTruthy();
+		expect(screen.getByText(NOT_ALL_READ_LIST)).toBeTruthy();
 		expect(
 			screen.queryByText("No process has files open on a NAS share right now."),
 		).toBeNull();
+	});
+
+	it("still says that a search matched nothing under the NAS filter", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([CADDY], { shares: [partialShare()] });
+		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
 		await user.type(search(), "caddy");
-		expect(screen.getByText(NOT_ALL_READ)).toBeTruthy();
-		expect(screen.queryByText(/matches “caddy”/)).toBeNull();
+		expect(
+			screen.getByText(
+				"No listed process under “Using the NAS” matches “caddy”.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(NOT_ALL_READ_LIST)).toBeNull();
 	});
 
 	it("keeps the chips of what was seen", () => {
@@ -1110,9 +1126,86 @@ describe("empty sentences", () => {
 		await user.click(screen.getByRole("button", { name: "Using the network" }));
 		expect(
 			screen.getByText(
-				"Nothing in the 214 processes is using the network right now. Processes that share an app's network are counted only in Group by app.",
+				"No process with a network of its own is using the network right now. Processes that share an app's network are counted only in Group by app.",
 			),
 		).toBeTruthy();
+	});
+});
+
+describe("the first look on an idle server", () => {
+	const FIRST = "neod is taking its first look.";
+	const NOBODY = "No process has files open on a NAS share right now.";
+	const NONE = "No files open on a NAS share.";
+	const usingTheNas = () =>
+		userEvent.click(screen.getByRole("button", { name: "Using the NAS" }));
+
+	it("does not say that no process has files open", async () => {
+		renderTab();
+		show([CADDY]);
+		await usingTheNas();
+		expect(screen.getByText(FIRST)).toBeTruthy();
+		expect(screen.queryByText(NOBODY)).toBeNull();
+		show([CADDY]);
+		expect(screen.getByText(NOBODY)).toBeTruthy();
+	});
+
+	it("does not say that no files are open, in the details", async () => {
+		renderTab();
+		show([CADDY]);
+		await userEvent.click(rowOf("caddy"));
+		const panel = await screen.findByRole("dialog");
+		expect(panel.textContent).toContain(FIRST);
+		expect(panel.textContent).not.toContain(NONE);
+		show([CADDY]);
+		expect(panel.textContent).toContain(NONE);
+	});
+
+	it("takes a first event with open files as a look", async () => {
+		renderTab();
+		show([IMMICH, CADDY]);
+		await userEvent.click(rowOf("caddy"));
+		expect((await screen.findByRole("dialog")).textContent).toContain(NONE);
+	});
+
+	it("is the first look again after the connection dropped", async () => {
+		renderTab();
+		show([CADDY]);
+		show([CADDY]);
+		await usingTheNas();
+		expect(screen.getByText(NOBODY)).toBeTruthy();
+		act(() => {
+			last().observer.onConnectionStateChange?.({ state: "connecting" });
+		});
+		show([CADDY]);
+		expect(screen.getByText(FIRST)).toBeTruthy();
+	});
+
+	it("is not the first look again after the lease was renewed", async () => {
+		renderTab();
+		show([CADDY]);
+		show([CADDY]);
+		await usingTheNas();
+		send({ kind: "lease-ended" });
+		show([CADDY]);
+		expect(screen.getByText(NOBODY)).toBeTruthy();
+	});
+});
+
+describe("a focused row that is taken away", () => {
+	it("lets go of the order", () => {
+		renderTab();
+		show([PG1]);
+		fireEvent.click(screen.getByRole("switch", { name: "Group by app" }));
+		const late = proc({ pid: 9, name: "sh", command: "", user: "" });
+		show([PG1, late]);
+		act(() => {
+			within(rowOf("sh")).getByRole("button").focus();
+		});
+		expect(screen.getByText("Live, order held")).toBeTruthy();
+		// described now, and folded into immich: its row on the top is gone
+		show([PG1, { ...late, command: "sh -c true", user: "0", app: PG1.app }]);
+		expect(rowNames()).toEqual(["immich"]);
+		expect(screen.getByText("Live, every 3 s")).toBeTruthy();
 	});
 });
 

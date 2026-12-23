@@ -61,21 +61,34 @@ export function holdOrder(
 	options: HoldOptions = {},
 ): Shown[] {
 	if (!previous) return sorted.map((row) => fresh(row, false));
-	const had = new Set(previous.map((s) => s.row.id));
-	const kept = previous.flatMap((s) => {
-		const now = all.get(s.row.id);
-		if (!now) return missing(s, all, options) ?? [];
-		// folded into an app now, or into another one: it is shown there, and only there
-		if (now.parent !== s.row.parent) return [];
-		return {
-			row: now,
-			ended: false,
-			came: s.came,
-			children: holdOrder(s.children, now.children, all, options),
-		};
-	});
-	return [
-		...kept,
-		...sorted.filter((r) => !had.has(r.id)).map((r) => fresh(r, true)),
-	];
+	// the rows on the top of the list: those that were there, and those that come
+	const top = new Set([
+		...previous.map((s) => s.row.id),
+		...sorted.map((r) => r.id),
+	]);
+	const level = (
+		previous: readonly Shown[],
+		sorted: readonly ListRow[],
+	): Shown[] => {
+		const had = new Set(previous.map((s) => s.row.id));
+		const kept = previous.flatMap((s) => {
+			const now = all.get(s.row.id);
+			if (!now) return missing(s, all, options) ?? [];
+			// folded into an app now, or into another one: it is shown there, and only there. Into one that the list does
+			// not show (the filter leaves it out), it stays where it is.
+			const moved = now.parent !== s.row.parent;
+			if (moved && now.parent !== undefined && top.has(now.parent)) return [];
+			return {
+				row: moved ? { ...now, parent: s.row.parent } : now,
+				ended: false,
+				came: s.came,
+				children: level(s.children, now.children),
+			};
+		});
+		return [
+			...kept,
+			...sorted.filter((r) => !had.has(r.id)).map((r) => fresh(r, true)),
+		];
+	};
+	return level(previous, sorted);
 }

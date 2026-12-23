@@ -29,9 +29,10 @@ import {
 	count,
 	FIRST_LOOK,
 	FOOT,
+	filesNotLookedAt,
 	firstLook,
 	NOBODY_ON_THE_NAS,
-	NOT_ALL_READ,
+	NOT_ALL_READ_NAS,
 	notAllRead,
 	SHARED_NOT_COUNTED,
 } from "./texts";
@@ -162,6 +163,7 @@ export function LiveList({
 			<Card>
 				<NothingShown
 					sample={sample}
+					first={live.first}
 					view={view}
 					onClear={() => set({ query: "" })}
 				/>
@@ -278,10 +280,13 @@ export function LiveList({
 /** Why the list is empty. It claims no more than was looked at. */
 function NothingShown({
 	sample,
+	first,
 	view,
 	onClear,
 }: {
 	sample: OverviewSample;
+	/** The list is the first one of its connection. */
+	first: boolean;
 	view: ListView;
 	onClear: () => void;
 }) {
@@ -291,12 +296,15 @@ function NothingShown({
 		<Button onClick={onClear}>Clear search</Button>
 	) : undefined;
 	const partial = notAllRead(sample.shares);
-	if (filter === "nas" && (partial || !query))
+	const unlooked = filesNotLookedAt(first, sample.processes);
+	// with a search, "it matched nothing" is true whatever was looked at
+	if (filter === "nas" && !query)
 		return (
 			<Empty
 				icon="hard-drive"
-				title={partial ? NOT_ALL_READ : NOBODY_ON_THE_NAS}
-				actions={clear}
+				title={
+					partial ? NOT_ALL_READ_NAS : unlooked ? FIRST_LOOK : NOBODY_ON_THE_NAS
+				}
 			/>
 		);
 	if ((filter === "rw" || filter === "net") && firstLook(sample))
@@ -305,13 +313,18 @@ function NothingShown({
 		<Empty
 			icon="search"
 			title="No process matches"
-			text={nothingText(sample, view)}
+			text={nothingText(sample, view, partial || unlooked)}
 			actions={clear}
 		/>
 	);
 }
 
-function nothingText(sample: OverviewSample, view: ListView): string {
+function nothingText(
+	sample: OverviewSample,
+	view: ListView,
+	/** Open files may be missing from the list: then it speaks only of the processes it lists. */
+	filesUnsure: boolean,
+): string {
 	const { filter, group } = view;
 	const query = view.query.trim();
 	const cut = sample.truncated;
@@ -320,10 +333,13 @@ function nothingText(sample: OverviewSample, view: ListView): string {
 		if (filter === "all")
 			return `${cut ? "No listed process" : all} matches “${query}”.`;
 		const chip = FILTER_OPTIONS.find((o) => o.value === filter)?.label;
-		return `No ${cut ? "listed " : ""}process under “${chip}” matches “${query}”.`;
+		const listed = cut || (filter === "nas" && filesUnsure) ? "listed " : "";
+		return `No ${listed}process under “${chip}” matches “${query}”.`;
 	}
-	const who = cut ? "No listed process" : all;
-	if (filter === "rw") return `${who} is reading or writing right now.`;
-	const shared = !group && sample.processes.some((p) => p.netSharedWith > 0);
-	return `${who} is using the network right now.${shared ? ` ${SHARED_NOT_COUNTED}` : ""}`;
+	if (filter === "rw")
+		return `${cut ? "No listed process" : all} is reading or writing right now.`;
+	// the processes of a shared network are not under this filter: nothing is said of them
+	if (!group && sample.processes.some((p) => p.netSharedWith > 0))
+		return `No ${cut ? "listed " : ""}process with a network of its own is using the network right now. ${SHARED_NOT_COUNTED}`;
+	return `${cut ? "No listed process" : all} is using the network right now.`;
 }

@@ -35,7 +35,15 @@ export function useHold(): {
 	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 	useEffect(() => () => clearTimeout(timer.current), []);
 
+	const list = useRef<Element | null>(null);
+	// A focused row can be taken away by what a new list says. No blur comes for that, so look after every draw.
+	useEffect(() => {
+		if (focus && list.current && !list.current.contains(document.activeElement))
+			setFocus(false);
+	});
+
 	const ref = useCallback((node: Element | null) => {
+		list.current = node;
 		if (node) return;
 		clearTimeout(timer.current);
 		setPointer(false);

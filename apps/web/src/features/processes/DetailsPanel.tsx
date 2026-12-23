@@ -7,10 +7,11 @@ import {
 	cpuText,
 	DETAILS_FOOT,
 	detailFiles,
+	FIRST_LOOK,
 	HAS_ENDED,
 	memText,
 	NO_FILES,
-	NOT_ALL_READ,
+	NOT_ALL_READ_FILES,
 	NOT_CURRENT,
 	networkLine,
 	runningSince,
@@ -25,6 +26,7 @@ export function DetailsPanel({
 	missing,
 	old,
 	partial,
+	unlooked,
 	startedAt,
 	onClose,
 }: {
@@ -35,6 +37,8 @@ export function DetailsPanel({
 	old: boolean;
 	/** The last look at the processes did not see everything. */
 	partial: boolean;
+	/** Nobody may have looked at open files yet. */
+	unlooked: boolean;
 	/** When it started, or null while neod does not know when the host did. */
 	startedAt: number | null;
 	onClose: () => void;
@@ -95,7 +99,9 @@ export function DetailsPanel({
 						) : null}
 					</ul>
 				) : (
-					<p className="dim">{unsure ? NOT_ALL_READ : NO_FILES}</p>
+					<p className="dim">
+						{unsure ? NOT_ALL_READ_FILES : unlooked ? FIRST_LOOK : NO_FILES}
+					</p>
 				)}
 			</div>
 		</Dialog>

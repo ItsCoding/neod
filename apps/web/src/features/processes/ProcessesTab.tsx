@@ -6,7 +6,7 @@ import { useSystemFacts } from "@/features/activity/useActivity";
 import { DetailsPanel } from "./DetailsPanel";
 import { focusBack, rowsOf } from "./focus-back";
 import { FIRST_VIEW, type ListView, LiveList } from "./LiveList";
-import { notAllRead, TICKS_PER_SECOND } from "./texts";
+import { filesNotLookedAt, notAllRead, TICKS_PER_SECOND } from "./texts";
 import { useOverview } from "./useOverview";
 import "./processes.css";
 
@@ -107,6 +107,7 @@ export function ProcessesTab() {
 					missing={missing}
 					old={live.conn !== "live" || sample === null || sample.stale}
 					partial={notAllRead(sample?.shares ?? live.unavailable?.shares ?? [])}
+					unlooked={filesNotLookedAt(live.first, sample?.processes ?? [])}
 					startedAt={startedAt}
 					onClose={() => setSelected(null)}
 				/>

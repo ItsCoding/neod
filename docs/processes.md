@@ -30,7 +30,8 @@ or not known**; the list does not tell the two apart.
   details puts the keyboard focus back on their row, or on the nearest one when that process has ended.
 - **What neod did not see is said as not known.** When the last look could not read every process, an empty "Open on the
   NAS" does not say that nothing is open. A list that does not have every process says so and calls none of the missing
-  ones ended.
+  ones ended. The first list after the tab opens can be from before neod looked at open files: with none in it, neod
+  says that it is taking its first look, not that nothing is open.
 - **Group by app** adds up the processes of one stack, virtual machine or service, of the host's own programs and of the
   kernel. Choose an app to see its processes.
 - **A process that shares its network** with others of its container has no network number of its own: turn on Group by

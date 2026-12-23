@@ -41,8 +41,12 @@ export const NOBODY_ON_THE_NAS =
 
 /* ---- what is not known, said the same way by every part ------------------------------------------ */
 
-export const NOT_ALL_READ =
-	"Not every process could be read, so open files on the NAS are not known.";
+// `partial` has several causes (a process that was not read, more files than are listed, a counter that was late), so
+// the sentences name none.
+export const NOT_ALL_READ_FILES =
+	"neod could not see everything just now, so it cannot say that no files are open.";
+export const NOT_ALL_READ_NAS =
+	"neod could not see everything just now, so it cannot say that no process has files open on a NAS share.";
 export const FIRST_LOOK = "neod is taking its first look.";
 export const CUT_LIST = "The list does not show every process of this host.";
 export const NOT_CURRENT = "These values are not current.";
@@ -57,6 +61,15 @@ export const notAllRead = (shares: readonly ShareLive[]): boolean =>
 /** Before the second look there is no rate. */
 export const firstLook = (sample: { windowMs: number }): boolean =>
 	sample.windowMs === 0;
+
+/**
+ * A subscription's first event is the server's latest state, and an idle server looks at open files only after a share
+ * moved: with no open file in it, nobody may have looked yet.
+ */
+export const filesNotLookedAt = (
+	first: boolean,
+	processes: readonly ProcessUse[],
+): boolean => first && processes.every((p) => p.nas.length === 0);
 
 /* ---- numbers: below 500 B and what is unknown are "–", never zero ------------------------------ */
 

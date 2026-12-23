@@ -179,6 +179,33 @@ describe("holdOrder, rows that change places", () => {
 	});
 });
 
+describe("holdOrder, a running row whose app the filter does not list", () => {
+	const writing = { group: true, filter: "rw" as const };
+	const quiet = p(1, "a", 0, "one");
+
+	it("stays where it was, and is not marked as ended", () => {
+		const first = next(
+			null,
+			[
+				quiet,
+				proc({ pid: 9, name: "sh", readBps: 5000, command: "", user: "" }),
+			],
+			writing,
+		);
+		expect(seen(first)).toEqual(["sh 5000"]);
+		const described = next(first, [quiet, p(9, "sh", 0, "one")], writing);
+		expect(seen(described)).toEqual(["sh 0"]);
+		// and is shown in its app only, once that one is listed
+		const busy = next(
+			described,
+			[p(1, "a", 9000, "one"), p(9, "sh", 0, "one")],
+			writing,
+		);
+		expect(seen(busy)).toEqual(["one 9000"]);
+		expect(new Set(ids(busy)).size).toBe(ids(busy).length);
+	});
+});
+
 describe("holdOrder, a long hold", () => {
 	it("drops what came and ended while held, so the list does not grow", () => {
 		let shown = next(null, [p(1, "a", 3000), p(2, "b", 2000)]);
