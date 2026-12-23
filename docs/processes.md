@@ -4,6 +4,43 @@ The process overview (Activity) looks at the processes of this server: what they
 have open on the NAS shares. It reads kernel tables only; nothing on a share is opened or listed, so the NAS is not
 asked.
 
+## The list (Activity › Processes)
+
+One row per process, renewed every 3 s while the tab is on screen. A hidden tab, a minimised window or another app in
+front on a phone asks for nothing.
+
+| Column | What it says |
+|---|---|
+| **Read** | What the process made this server fetch from a disk or the NAS. Reads answered from memory do not count. |
+| **Write** | What the process wrote, counted when it wrote it. The disk or the NAS may get it about half a minute later. |
+| **Network** | Data sent and received. An app with its own network has one total; a program of the host counts TCP only (below). |
+| **NAS** | The shares the process had files or folders open on when neod last looked, and how many. |
+
+Read and Write can include programs a process started that have ended. **"–" means nothing to show**: less than 500 B,
+or not known. It never means a measured zero.
+
+- **Order by** disk use (read and write together, the default), Read, Write, Network, CPU, Memory or name; a click on a
+  column header does the same and a second click turns it. In a window narrower than 1240 px CPU and Memory are not
+  columns: the order and the details have them.
+- **Search** looks at the program's name, its command line, user, app and shares. The filters show who is using the NAS,
+  reading or writing, or using the network.
+- **The order holds** while the pointer is over the list, the keyboard focus is in it, a finger touches it (and 3 s
+  after) or a process's details are open. The values go on changing, new processes come in at the bottom and one that
+  ended stays, dimmed. Let go, the list is ordered again.
+- **Group by app** adds up the processes of one stack, virtual machine or service, of the host's own programs and of the
+  kernel. Choose an app to see its processes.
+- **A process that shares its network** with others of its container has no network number of its own: turn on Group by
+  app.
+- The row **Kernel** stands for all kernel threads. What a program writes to the NAS is counted for the program, not
+  there.
+
+**Choose a process** to see its user, when it started, its command line and what it has open on the NAS: at most 5 files
+and folders, each with its path in the share, and the path the app sees when that differs. **In use** marks a file whose
+read or write position moved since the last look (reads from memory move it too). Where neod cannot tell where a folder
+comes from, the path is the one the app sees; a file that was deleted while open has no name any more.
+
+On a phone and in a narrow window the list is cards, ordered by the select beside the search field.
+
 ## Command lines
 
 The live list shows a process's command line, at most 200 characters. **Secrets that neod recognises are masked**: the
