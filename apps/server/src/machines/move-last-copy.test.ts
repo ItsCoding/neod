@@ -757,4 +757,18 @@ describe("what the refusals say", () => {
 		expect(view?.message).not.toMatch(/then move it there/);
 	});
 
+	test("a job message that is too long keeps the advice and cuts the error", async () => {
+		m = await moveRig({ running: true });
+		m.dstHelper.before.stage = () => {
+			m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		};
+		m.src.flushPool = async () => {
+			throw new Error("x".repeat(200));
+		};
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		expect(m.rig.jobs.get(jobId)?.message).toMatch(
+			/ends the move and keeps the files$/,
+		);
+	});
 });

@@ -688,8 +688,15 @@ async function moveMachine(
 						: row.startAfter
 							? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
 							: `The move is not taken back yet (${undoFailed}); the original is kept`;
+		// a job's message is cut at 500: what the owner has to do is at the end, so the error gives way
 		if (left !== null && error instanceof NeoError)
-			throw new NeoError(error.code, `${error.message}. ${left}`.slice(0, 500));
+			throw new NeoError(
+				error.code,
+				`${error.message.slice(0, Math.max(80, 498 - left.length))}. ${left}`.slice(
+					0,
+					500,
+				),
+			);
 		throw error;
 	}
 
