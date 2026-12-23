@@ -777,6 +777,17 @@ async function closeOnCopy(
 		);
 	if (!target.autostart)
 		await restoreAutostart(env, env.to, target.name, row.autostart);
+	// the owner did not see this happen: said before they delete the original
+	env.originals.addNote({
+		kind: "ran",
+		uuid: row.uuid,
+		name: row.name,
+		box: env.to.box,
+		text: `${row.name} ran on ${env.to.label} before its move was finished, so the move stands with what it wrote there. Check that it starts and unlocks its disks as before, and only then delete the original on ${env.from.label}`.slice(
+			0,
+			400,
+		),
+	});
 	env.originals.update(row.uuid, { state: "kept" });
 }
 

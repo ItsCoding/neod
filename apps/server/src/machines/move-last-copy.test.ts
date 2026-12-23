@@ -275,6 +275,26 @@ describe("a move the recovery takes further", () => {
 	});
 });
 
+describe("a move that is closed because the copy ran", () => {
+	test("is told on Home until the original is gone, so that it is not deleted unseen", async () => {
+		await cutBeforeCommit();
+		undoing();
+		m.dstHelper.state.set(m.uuid, FRESH, MV);
+		await m.dst.power(MV, "start");
+		m.dstHelper.running(MV, true);
+		const recovery = restartedRecovery(m, { stateOf: () => "running" });
+		await recovery.recover(rowOf());
+		expect(rowOf().state).toBe("kept");
+		await recovery.sweep();
+		const told = () =>
+			recovery.attention().find((a) => a.id === "machine-move-ran:" + m.uuid);
+		expect(told()?.detail).toMatch(/only then delete the original on/);
+		// the original is deleted (or gone back to): nothing is left to say
+		m.rig.machines.originals.remove(m.uuid);
+		expect(told()).toBeUndefined();
+	});
+});
+
 const moved = async (opts: Parameters<typeof moveRig>[0] = {}) => {
 	m = await moveRig(opts);
 	const { jobId } = await m.move();

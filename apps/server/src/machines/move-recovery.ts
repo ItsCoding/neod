@@ -151,8 +151,19 @@ export class MoveRecovery {
 				},
 			];
 		});
+		const ran = this.d.originals
+			.notes()
+			.filter((n) => n.kind === "ran" && this.d.originals.get(n.uuid))
+			.map((n) => ({
+				id: `machine-move-ran:${n.uuid}`,
+				level: "warn" as const,
+				title: `${n.name} ran before its move was finished`,
+				detail: n.text.slice(0, 500),
+				href: "/machines",
+			}));
 		const off = this.d.originals
 			.notes()
+			.filter((n) => n.kind === "off")
 			.filter((n) => this.d.stateOf?.(n.name) === "stopped" || !this.d.stateOf)
 			.map((n) => ({
 				id: `machine-move-off:${n.uuid}`,
@@ -161,7 +172,7 @@ export class MoveRecovery {
 				detail: n.text.slice(0, 500),
 				href: "/machines",
 			}));
-		return [...twins, ...moves, ...off];
+		return [...twins, ...moves, ...ran, ...off];
 	}
 
 	/** One pass over every move that is not finished; a pass asked for while one runs makes it go round again. */
@@ -239,6 +250,7 @@ export class MoveRecovery {
 		// A machine that runs again (or is gone from a box that answers) needs no note; a box that is away says nothing about it
 		if (this.d.stateOf)
 			for (const n of this.d.originals.notes()) {
+				if (n.kind !== "off") continue;
 				const state = this.d.stateOf(n.name);
 				if (state === "stopped") continue;
 				if (state === null && this.d.offline?.(n.box)) continue;

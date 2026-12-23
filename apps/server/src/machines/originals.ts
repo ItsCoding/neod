@@ -32,6 +32,8 @@ const Created = z.array(z.object({ pool: z.string(), volume: z.string() }));
 const NOTES_KEY = "box.move.notes";
 const Notes = z.array(
 	z.object({
+		/** `off`: the recovery did not start a machine that ran. `ran`: a move was closed because the copy had run. */
+		kind: z.enum(["off", "ran"]).default("off"),
 		uuid: z.string(),
 		name: z.string(),
 		/** The box the machine is defined on and stopped. */
@@ -39,7 +41,10 @@ const Notes = z.array(
 		text: z.string().max(400),
 	}),
 );
-/** "The machine is off after a move, and why": shown on Home until it runs again or is gone. */
+/**
+ * What Home says about a machine after a move. "Off, and why" is shown until it runs again or is gone; "it ran before the move was
+ * finished" as long as the original of that move is there.
+ */
 export type MoveNote = z.infer<typeof Notes>[number];
 
 // What the move itself saw, beside the row (in the settings table, so that no migration is needed): what it copied from the first box and
@@ -282,6 +287,7 @@ export class OriginalStore {
 			delete all[uuid];
 			this.writeSetting(FACTS_KEY, all);
 		}
+		this.dropNote(uuid, "ran");
 	}
 
 	private allFacts(): Record<string, MoveFacts> {
@@ -359,15 +365,18 @@ export class OriginalStore {
 		this.writeSetting(NOTES_KEY, notes);
 	}
 
-	addNote(note: MoveNote): void {
+	addNote(note: z.input<typeof Notes>[number]): void {
+		const added = { kind: "off" as const, ...note };
 		this.writeNotes([
-			...this.notes().filter((n) => n.uuid !== note.uuid),
-			note,
+			...this.notes().filter(
+				(n) => n.uuid !== added.uuid || n.kind !== added.kind,
+			),
+			added,
 		]);
 	}
 
-	dropNote(uuid: string): void {
-		const rest = this.notes().filter((n) => n.uuid !== uuid);
+	dropNote(uuid: string, kind: MoveNote["kind"] = "off"): void {
+		const rest = this.notes().filter((n) => n.uuid !== uuid || n.kind !== kind);
 		if (rest.length !== this.notes().length) this.writeNotes(rest);
 	}
 
