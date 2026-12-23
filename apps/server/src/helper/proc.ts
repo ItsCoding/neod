@@ -452,10 +452,14 @@ export function createProcModule(
 		return next.look;
 	}
 
-	/** User, command line and scope of the asked processes that are still the ones of the look. */
+	/**
+	 * User, command line and scope of the asked processes that are still the ones of the look. Past the call's deadline the
+	 * rest goes without (the server asks again); a read of `cmdline` that is already stuck is not freed by this.
+	 */
 	async function detailsOf(
 		pids: number[],
 		processes: ProcCounters[],
+		late: () => boolean,
 	): Promise<ProcDetails[]> {
 		const { limits } = deps;
 		const byPid = new Map(processes.map((p) => [p.pid, p]));
@@ -466,6 +470,7 @@ export function createProcModule(
 			wanted,
 			limits.procConcurrency,
 			async (p): Promise<ProcDetails | null> => {
+				if (late()) return null;
 				const dir = join(deps.procRoot, String(p.pid));
 				const uid = await deps.ownerOf(dir);
 				if (uid === null) return null;
@@ -491,10 +496,15 @@ export function createProcModule(
 
 	function sample(args: ProcSampleArgs): Promise<ProcSampleResult> {
 		return withoutDetail("The processes could not be read", async () => {
+			const until = deps.monotonic() + deps.limits.procDeadlineMs;
 			const taken = await look();
 			return {
 				...taken,
-				details: await detailsOf(args.describe, taken.processes),
+				details: await detailsOf(
+					args.describe,
+					taken.processes,
+					() => deps.monotonic() >= until,
+				),
 			};
 		});
 	}

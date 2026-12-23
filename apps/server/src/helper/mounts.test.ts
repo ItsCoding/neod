@@ -425,6 +425,37 @@ describe("mount.start, stop, remove", () => {
 			});
 		});
 
+		test("the program that blocks the unmount is named, however many containers hold the share too", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const host = [
+				mountLine(31, "0:41", join(mountRoot, "nas"), "nfs", share),
+			];
+			plantProcess(proc, { pid: 1, comm: "systemd", mounts: host });
+			for (const pid of [30, 31, 32, 33, 34, 35])
+				plantProcess(proc, {
+					pid,
+					comm: "db",
+					ns: "mnt:[4026532001]",
+					mounts: [mountLine(863, "0:41", "/data", "nfs", share)],
+					fds: { 3: { link: "/data/f", mnt: 863 } },
+				});
+			plantProcess(proc, {
+				pid: 90000,
+				comm: "rsync",
+				mounts: host,
+				fds: { 3: join(mountRoot, "nas", "a") },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share is busy: rsync (pid 90000), db (pid 30), db (pid 31), db (pid 32), db (pid 33) and 2 more",
+			});
+		});
+
 		test("a scan past its deadline reports what it has instead of running on", async () => {
 			const proc = join(root, "proc");
 			fake(proc, 1, "bash", { cwd: point });

@@ -73,7 +73,7 @@ After=media-neo.mount
 #     no new capability, write path or program. It never opens environ, fd, maps, mem or root.
 #   - proc.files (who has what open on a NAS share) reads /proc/1/mountinfo, of every process ns/mnt, one mountinfo per mount
 #     namespace, the fd/* and cwd links where that namespace has a mount of a named share, fdinfo of the links that point
-#     below one, and stat of the holders. It takes share names only. It never opens, stats, lists or resolves what a link
+#     below one, and stat of the processes it looks into. It takes share names only. It never opens, stats, lists or resolves what a link
 #     points to or anything under /mnt/neo, so the NAS is not asked. The answer holds file names; the journal gets none of them.
 #   - power.read (the Hardware tab of the Activity app) lists /sys/class/powercap and reads the name, energy_uj and
 #     max_energy_range_uj files of the intel-rapl:<n> and intel-rapl:<n>:<m> entries: the RAPL energy counters, which the

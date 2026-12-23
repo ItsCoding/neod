@@ -13,14 +13,20 @@ import {
 // `proc.files` runs as root with CAP_SYS_PTRACE and works on a share that may be on a sleeping or hung NAS. This test is
 // what keeps it to the files of the design (section 6) and away from the share: nothing under the mount root and no
 // target of a link is ever opened, listed, looked at or resolved.
+//
+// The same hand on the file reads lets the tests end a process and give its number to another in the middle of a look.
 const touched: string[] = [];
+let before: (path: string) => void = () => {};
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const real = await importOriginal<typeof import("node:fs/promises")>();
 	const wrapped: Record<string, unknown> = { ...real };
 	for (const [key, value] of Object.entries(real)) {
 		if (typeof value !== "function") continue;
 		wrapped[key] = (...args: unknown[]) => {
-			if (typeof args[0] === "string") touched.push(args[0]);
+			if (typeof args[0] === "string") {
+				touched.push(args[0]);
+				before(args[0]);
+			}
 			return (value as (...a: unknown[]) => unknown)(...args);
 		};
 	}
@@ -35,7 +41,57 @@ let procRoot: string;
 beforeEach(() => {
 	procRoot = mkdtempSync(join(tmpdir(), "neo-helper-share-access-"));
 });
-afterEach(() => rmSync(procRoot, { recursive: true, force: true }));
+afterEach(() => {
+	before = () => {};
+	rmSync(procRoot, { recursive: true, force: true });
+});
+
+const op = () =>
+	createShareFilesModule({ ...defaultShareFilesDeps(), procRoot }).ops[
+		"proc.files"
+	];
+
+test("a number used again during the look does not get the files of the process before it", async () => {
+	plantProcess(procRoot, { pid: 1 });
+	plantProcess(procRoot, {
+		pid: 7,
+		start: 1000,
+		fds: { 3: "/mnt/neo/photos/a" },
+	});
+	before = (path) => {
+		if (path !== join(procRoot, "7", "fd", "3")) return;
+		before = () => {};
+		writeFileSync(
+			join(procRoot, "7", "stat"),
+			`7 (other) S ${"0 ".repeat(18)}2000 ${"0 ".repeat(30)}\n`,
+		);
+	};
+	expect((await op()({ shares: ["photos"] })).holders).toEqual([]);
+});
+
+test("a number used again between its namespace and its mount table: the next process of the namespace is asked", async () => {
+	const ns = "mnt:[4026532001]";
+	const mounts = [mountLine(863, "0:41", "/data", "nfs", `${NAS}/photos`)];
+	plantProcess(procRoot, { pid: 1 });
+	plantProcess(procRoot, { pid: 30, ns, mounts });
+	plantProcess(procRoot, {
+		pid: 31,
+		ns,
+		mounts,
+		fds: { 3: { link: "/data/f", mnt: 863 } },
+	});
+	before = (path) => {
+		if (path !== join(procRoot, "30", "mountinfo")) return;
+		before = () => {};
+		// number 30 is now a process of another namespace, without the share
+		rmSync(join(procRoot, "30", "ns", "mnt"));
+		symlinkSync("mnt:[4026532999]", join(procRoot, "30", "ns", "mnt"));
+		writeFileSync(path, `${mountLine(1, "0:90", "/", "overlay", "x")}\n`);
+	};
+	expect(
+		(await op()({ shares: ["photos"] })).holders.map((h) => h.pid),
+	).toEqual([31]);
+});
 
 test("proc.files reads mount tables, ns/mnt, fd links, cwd, the fdinfo of share links and the stat of holders", async () => {
 	const container = [
@@ -88,6 +144,8 @@ test("proc.files reads mount tables, ns/mnt, fd links, cwd, the fdinfo of share 
 			"1/mountinfo",
 			"1/fd",
 			"1/cwd",
+			// of every process it looks into, so that a number used again is noticed
+			"1/stat",
 			"7/ns/mnt",
 			"7/fd",
 			"7/fd/3",
