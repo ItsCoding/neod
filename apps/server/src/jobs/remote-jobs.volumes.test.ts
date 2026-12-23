@@ -1,6 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { MockDocker } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type BoxHarness,
@@ -265,6 +271,218 @@ describe("remove volumes", () => {
 		await deleted(false);
 		expect(await anonymous()).toHaveLength(1);
 	});
+});
+
+// The record of one volume over its life: a volume is the app's only when it is certain that an `up` of the app made it.
+describe("what counts as made by the app", () => {
+	const NO_RECORD = "web_data (neod has no record that this app made it)";
+	const CUT = "web_data (a deploy that was cut off may have made it)";
+	/** Compose works through the mounts in order: with its folder away, `up` fails before or after it makes the volume. */
+	const mounts = (...list: string[]) =>
+		`services:\n  web:\n${image}    volumes:\n${list.map((m) => `      - ${m}\n`).join("")}volumes:\n  data:\n`;
+	const FAILS_BEFORE = mounts("./cfg:/cfg", "data:/data");
+	const FAILS_AFTER = mounts("data:/data", "./cfg:/cfg");
+
+	const folderAway = (away: boolean) =>
+		(docker() as MockDocker).setNasDown(
+			join(t.stacks.deps.roots.projects, "web", "cfg"),
+			away,
+		);
+	const idle = () =>
+		waitFor(async () => !t.h.service.busyByName().has("web"), "idle");
+	async function redeploy(state = "succeeded") {
+		expect(await ended(await deploy())).toMatchObject({ state });
+		await idle();
+	}
+	async function act(action: "up" | "down", service?: string) {
+		const { jobId } = await t.h.service.action({
+			name: "web" as never,
+			action,
+			...(service ? { service } : {}),
+			opId: opId(),
+		});
+		expect(await ended(jobId)).toMatchObject({ state: "succeeded" });
+		await idle();
+	}
+	async function save(compose: string) {
+		const { sha256 } = await t.h.service.composeGet("web");
+		await t.h.service.composeSave({
+			name: "web" as never,
+			text: compose,
+			baseSha256: sha256 as string,
+		} as never);
+	}
+	/** The deploy is cut where `step` is. */
+	async function cutDeploy(step: "up" | "after-up") {
+		await t.h.service.create(boxInput("web", { compose: DATA }));
+		const hold = t.stacks.holdAt(step);
+		const jobId = await deploy();
+		await hold.reached;
+		t.stacks.powerLoss();
+		expect((await ended(jobId))?.state).toBe("interrupted");
+		await idle();
+	}
+	async function failedDeploy(compose: string) {
+		folderAway(true);
+		await t.h.service.create(boxInput("web", { compose }));
+		await redeploy("failed");
+		folderAway(false);
+	}
+	async function stays(reason: string) {
+		const said = await deleted();
+		expect(await names()).toContain("web_data");
+		expect(said).toContain(reason);
+	}
+	async function goes() {
+		expect(await deleted()).toBe("");
+		expect(await names()).not.toContain("web_data");
+	}
+
+	test.each([
+		["deployed again", true],
+		["not deployed again", false],
+	])(
+		"a deploy that failed before the volume, one made by hand, %s: it stays",
+		async (_what, again) => {
+			await failedDeploy(FAILS_BEFORE);
+			expect(await names()).not.toContain("web_data");
+			await byHand("web_data", "web");
+			if (again) await redeploy();
+			await stays(NO_RECORD);
+		},
+	);
+
+	test("the same for a volume a later revision adds", async () => {
+		await app(NONE);
+		await save(FAILS_BEFORE);
+		folderAway(true);
+		await redeploy("failed");
+		folderAway(false);
+		await byHand("web_data", "web");
+		await redeploy();
+		await stays(NO_RECORD);
+	});
+
+	test("removed by hand, not made again by a failed deploy, then made by hand: it stays", async () => {
+		await app(FAILS_BEFORE);
+		await act("down");
+		await docker().removeVolume("web_data");
+		folderAway(true);
+		await redeploy("failed");
+		folderAway(false);
+		await byHand("web_data", "web");
+		await redeploy();
+		await stays(NO_RECORD);
+	});
+
+	test("an up of another service does not make a later volume of the name the app's", async () => {
+		await app(
+			`services:\n  web:\n${image}  db:\n${image}    volumes:\n      - data:/data\nvolumes:\n  data:\n`,
+		);
+		await act("down");
+		await docker().removeVolume("web_data");
+		await act("up", "web");
+		await byHand("web_data", "web");
+		await act("up");
+		await stays(NO_RECORD);
+	});
+
+	test.each([
+		["deployed again", true],
+		["not deployed again", false],
+	])(
+		"a deploy that failed after the volume, %s: it goes",
+		async (_what, again) => {
+			await failedDeploy(FAILS_AFTER);
+			expect(await names()).toContain("web_data");
+			if (again) await redeploy();
+			await goes();
+		},
+	);
+
+	// cut before the volume or between it and the containers: neod cannot tell the two apart
+	test.each([
+		["not deployed again", false, CUT],
+		["deployed again", true, NO_RECORD],
+	])(
+		"cut before any container had the volume, %s: it stays",
+		async (_what, again, reason) => {
+			await cutDeploy("up");
+			await byHand("web_data", "web");
+			if (again) await redeploy();
+			await stays(reason);
+		},
+	);
+
+	test("cut with the containers there and deployed again: it goes", async () => {
+		await cutDeploy("after-up");
+		await redeploy();
+		await goes();
+	});
+
+	test("made by hand while the up runs: it stays", async () => {
+		await t.h.service.create(boxInput("web", { compose: DATA }));
+		const hold = t.stacks.holdAt("up");
+		const jobId = await deploy();
+		await hold.reached;
+		await byHand("web_data");
+		hold.release();
+		expect(await ended(jobId)).toMatchObject({ state: "succeeded" });
+		await idle();
+		await stays(NO_RECORD);
+	});
+
+	test("removed by hand and made again by the app's next deploy: it goes", async () => {
+		await app(DATA);
+		await act("down");
+		await docker().removeVolume("web_data");
+		await redeploy();
+		await goes();
+	});
+
+	test("renamed in the compose file: the new one goes, the old one stays", async () => {
+		await app(DATA);
+		await save(
+			`services:\n  web:\n${image}    volumes:\n      - store:/data\nvolumes:\n  store:\n`,
+		);
+		await redeploy();
+		await stays("web_data (the compose file no longer names it)");
+		expect(await names()).not.toContain("web_store");
+	});
+
+	test("a delete cut after the volumes, one made by hand, then asked again: it stays", async () => {
+		await app(DATA);
+		const hold = t.stacks.holdAt("remove:folder");
+		const jobId = await remove();
+		await hold.reached;
+		t.stacks.powerLoss();
+		expect((await ended(jobId))?.state).toBe("interrupted");
+		expect(await names()).not.toContain("web_data");
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		await byHand("web_data", "web");
+		await stays("web_data (it was made again since this app made it)");
+	});
+
+	/** A file of the app's state folder on the box. */
+	const stateFile = (file: string) =>
+		join(
+			t.stacks.deps.roots.state,
+			t.h.service.store.byName("web")?.id as string,
+			file,
+		);
+
+	test.each([
+		["damaged", (file: string) => writeFileSync(file, "{")],
+		["missing", (file: string) => rmSync(file)],
+	])(
+		"with a %s record it stays, also after another deploy",
+		async (_what, break_) => {
+			await app(DATA);
+			break_(stateFile("volumes.json"));
+			await redeploy();
+			await stays(NO_RECORD);
+		},
+	);
 });
 
 // A box refuses an app with an external volume today; the removal does not lean on that.

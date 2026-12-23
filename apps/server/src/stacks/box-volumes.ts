@@ -25,7 +25,7 @@ const UNNAMED = /^[a-f0-9]{64}$/;
 const NOTE_MAX = 450;
 
 const Entry = z.object({ createdAt: z.number().nullable() });
-/** By volume name. `null`: an `up` was going to make it, and nothing has seen since that it did. */
+/** By volume name. `null`: the last `up` was going to make it, and it was cut before anybody saw whether it did. */
 const Stored = z.record(z.string(), Entry.nullable());
 type Made = Map<string, z.infer<typeof Entry> | null>;
 
@@ -121,6 +121,8 @@ export function recordingVolumes(
 		const there = byName(await docker.volumes());
 		const made = readMade(layout);
 		claimPending(made, there, await docker.containers({ all: true }), stack);
+		// what an earlier `up` left open and no container of this app has: a volume of that name, now or later, may be anybody's
+		for (const [name, entry] of made) if (entry === null) made.delete(name);
 		const absent = [...declared(model, stack.name)]
 			.filter(([name, v]) => !v.external && !there.has(name))
 			.map(([name]) => name);
@@ -134,7 +136,10 @@ export function recordingVolumes(
 				const now = byName(await docker.volumes());
 				for (const name of absent) {
 					const volume = now.get(name);
-					if (volume) made.set(name, { createdAt: volume.createdAt });
+					// Compose labels what it makes; without that, or not there at all, this `up` did not make it
+					if (volume?.labels[PROJECT] === stack.name)
+						made.set(name, { createdAt: volume.createdAt });
+					else made.delete(name);
 				}
 				writeMade(layout, made);
 			} catch (error) {
