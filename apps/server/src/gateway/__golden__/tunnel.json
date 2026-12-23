@@ -111,7 +111,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -354,14 +366,23 @@
 											"X-Neo_*",
 											"X_Neo-*",
 											"X_Neo_*",
+											"Cf-Access-*",
 											"Cf-Access_*",
 											"Cf_Access-*",
-											"Cf_Access_*",
-											"Cf-Access-Authenticated-User_Email",
-											"Cf-Access-Authenticated_User-Email",
-											"Cf-Access-Authenticated_User_Email",
-											"Cf-Access-Jwt_Assertion"
-										]
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -442,14 +463,23 @@
 											"X-Neo_*",
 											"X_Neo-*",
 											"X_Neo_*",
+											"Cf-Access-*",
 											"Cf-Access_*",
 											"Cf_Access-*",
-											"Cf_Access_*",
-											"Cf-Access-Authenticated-User_Email",
-											"Cf-Access-Authenticated_User-Email",
-											"Cf-Access-Authenticated_User_Email",
-											"Cf-Access-Jwt_Assertion"
-										]
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -528,14 +558,23 @@
 											"X-Neo_*",
 											"X_Neo-*",
 											"X_Neo_*",
+											"Cf-Access-*",
 											"Cf-Access_*",
 											"Cf_Access-*",
-											"Cf_Access_*",
-											"Cf-Access-Authenticated-User_Email",
-											"Cf-Access-Authenticated_User-Email",
-											"Cf-Access-Authenticated_User_Email",
-											"Cf-Access-Jwt_Assertion"
-										]
+											"Cf_Access_*"
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{

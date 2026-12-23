@@ -117,7 +117,53 @@ const everything = [
 	...benign,
 ];
 
-type Target = "home" | "home-panel" | "tunnel" | "tunnel-panel";
+// ---- the cookie of Cloudflare Access -------------------------------------------------------------------------------
+
+/** What Caddy does with a `replace` list on a header value (Go's `ReplaceAllString`, one rule after the other). */
+const caddyReplace = (
+	value: string,
+	rules: ReadonlyArray<{ search_regexp: string; replace: string }>,
+) =>
+	rules.reduce(
+		(v, r) => v.replace(new RegExp(r.search_regexp, "g"), r.replace),
+		value,
+	);
+
+/** The token cookie, also as PHP reads it (`.`, ` ` and `[` in a name become `_`). */
+const CF_COOKIES = [
+	"CF_Authorization=a",
+	"CF_Authorization=b",
+	"CF.Authorization=c",
+	"CF Authorization=d",
+	"CF[Authorization=e",
+	"CF_Authorization = f",
+];
+const OTHER_COOKIES = [
+	"keep=1",
+	"XCF_Authorization=2",
+	"CF_AuthorizationX=3",
+	"note=CF_Authorization=4",
+];
+const COOKIE_SENT = [
+	...CF_COOKIES.slice(0, 1),
+	...OTHER_COOKIES.slice(0, 1),
+	...CF_COOKIES.slice(1),
+	...OTHER_COOKIES.slice(1),
+].join("; ");
+/** The pairs a server would read from a `Cookie` value. */
+const pairs = (cookie: string) =>
+	cookie
+		.split(";")
+		.map((p) => p.trim())
+		.filter((p) => p !== "");
+
+type Target =
+	| "home"
+	| "home-panel"
+	| "tunnel"
+	| "tunnel-panel"
+	| "tunnel-access"
+	| "tunnel-panel-access";
 
 /** Everything that starts `X-Neo-`, the only part of the namespace neod can ever read. */
 const neoNamespace = [
@@ -133,8 +179,11 @@ const neoNamespace = [
 const survivors: Record<Target, string[]> = {
 	home: benign,
 	"home-panel": [...benign, ...neoNamespace],
-	tunnel: [...benign, ...cloudflareSets],
-	"tunnel-panel": [...benign, ...cloudflareSets, ...neoNamespace],
+	// a public name without a Cloudflare Access policy: nothing sets those headers there, so only a visitor can
+	tunnel: benign,
+	"tunnel-panel": [...benign, ...neoNamespace],
+	"tunnel-access": [...benign, ...cloudflareSets],
+	"tunnel-panel-access": [...benign, ...cloudflareSets, ...neoNamespace],
 };
 
 const sorted = (names: readonly string[]) =>
@@ -225,10 +274,15 @@ const sleep: SleepInput = {
 	]),
 };
 
-const tunnelUpstream = (host: string, over: Partial<RouteUpstream> = {}) => ({
+const tunnelUpstream = (
+	host: string,
+	over: Partial<RouteUpstream> = {},
+	cloudflareAccess = false,
+) => ({
 	host,
 	to: { kind: "upstream" as const, upstream: upstream(over) },
 	pathPrefix: null,
+	...(cloudflareAccess ? { cloudflareAccess } : {}),
 });
 
 const full: CaddyInput = {
@@ -252,7 +306,7 @@ const full: CaddyInput = {
 		dropHostname: "drop.example.net",
 		dropSocket: "/run/neo-drop/public.sock",
 		routes: [
-			tunnelUpstream("blog.example.net"),
+			tunnelUpstream("blog.example.net", {}, true),
 			tunnelUpstream("nas.example.net", {
 				scheme: "https",
 				tlsInsecure: true,
@@ -263,7 +317,12 @@ const full: CaddyInput = {
 				to: { kind: "ingress" },
 				pathPrefix: "/hooks/",
 			},
-			{ host: PANEL_PUBLIC, to: { kind: "ingress" }, pathPrefix: null },
+			{
+				host: PANEL_PUBLIC,
+				to: { kind: "ingress" },
+				pathPrefix: null,
+				cloudflareAccess: true,
+			},
 			{ host: "drop.example.net", to: { kind: "drop" }, pathPrefix: null },
 		],
 	},
@@ -276,6 +335,18 @@ const inputs: Array<[string, CaddyInput]> = [
 		{ ...full, sleep: undefined, tunnel: undefined },
 	],
 	["only the panel", { ...full, routes: [], sleep: undefined }],
+	[
+		"public names without any Cloudflare Access policy",
+		{
+			...full,
+			tunnel: {
+				...(full.tunnel as NonNullable<CaddyInput["tunnel"]>),
+				routes: (full.tunnel as NonNullable<CaddyInput["tunnel"]>).routes.map(
+					({ cloudflareAccess, ...r }) => r,
+				),
+			},
+		},
+	],
 	[
 		"one address only, internal issuer, no LAN network known",
 		{
@@ -295,6 +366,8 @@ interface Proxy {
 	dial: string;
 	/** Every name deleted from the request before this handler runs. */
 	removed: string[];
+	/** Every rewrite of the `Cookie` header before this handler runs. */
+	cookie: Array<{ search_regexp: string; replace: string }>;
 }
 
 /** Every `reverse_proxy` object anywhere, however it got there. */
@@ -323,11 +396,18 @@ function proxiesOf(config: unknown): Proxy[] {
 		] as Json[]) {
 			const host = outer.match?.[0]?.host?.[0] ?? "";
 			const path = outer.match?.[0]?.path?.[0] ?? null;
-			const walk = (handlers: Json[], removed: string[]): void => {
+			const walk = (
+				handlers: Json[],
+				removed: string[],
+				rewritten: Proxy["cookie"],
+			): void => {
 				let gone = removed;
+				let cookie = rewritten;
 				for (const h of handlers) {
-					if (h.handler === "headers")
+					if (h.handler === "headers") {
 						gone = [...gone, ...(h.request?.delete ?? [])];
+						cookie = [...cookie, ...(h.request?.replace?.Cookie ?? [])];
+					}
 					if (h.handler === "reverse_proxy")
 						found.push({
 							server,
@@ -335,35 +415,52 @@ function proxiesOf(config: unknown): Proxy[] {
 							path,
 							dial: h.upstreams[0].dial,
 							removed: gone,
+							cookie,
 						});
 					for (const sub of [
 						...(h.routes ?? []),
 						...(h.handle_response ?? []).flatMap((r: Json) => r.routes ?? []),
 					] as Json[])
-						walk(sub.handle ?? [], gone);
+						walk(sub.handle ?? [], gone, cookie);
 				}
 			};
-			walk(outer.handle ?? [], []);
+			walk(outer.handle ?? [], [], []);
 		}
 	}
 	return found;
 }
 
-function targetOf(proxy: Proxy): Target {
+/** The public names of an input that a Cloudflare Access policy protects. */
+const protectedNames = (input: CaddyInput) =>
+	new Set(
+		(input.tunnel?.routes ?? [])
+			.filter((r) => r.cloudflareAccess === true)
+			.map((r) => r.host),
+	);
+
+function targetOf(proxy: Proxy, access: Set<string>): Target {
 	const tunnel = proxy.server === "tunnel";
 	const panel =
 		proxy.path === null &&
 		proxy.host === (tunnel ? PANEL_PUBLIC : panelHost(names));
-	if (tunnel) return panel ? "tunnel-panel" : "tunnel";
-	return panel ? "home-panel" : "home";
+	if (!tunnel) return panel ? "home-panel" : "home";
+	if (access.has(proxy.host))
+		return panel ? "tunnel-panel-access" : "tunnel-access";
+	return panel ? "tunnel-panel" : "tunnel";
 }
 
 /** The proxies through which a visitor's identity would get somewhere, as readable lines. */
-function leaks(config: unknown): string[] {
+function leaks(config: unknown, access: Set<string>): string[] {
 	return proxiesOf(config).flatMap((proxy) => {
+		const target = targetOf(proxy, access);
 		const left = sorted(caddyDelete(everything, proxy.removed));
-		const expected = sorted(survivors[targetOf(proxy)]);
-		return JSON.stringify(left) === JSON.stringify(expected)
+		const expected = sorted(survivors[target]);
+		const cookie = pairs(caddyReplace(COOKIE_SENT, proxy.cookie));
+		const cookieExpected = target.endsWith("access")
+			? pairs(COOKIE_SENT)
+			: OTHER_COOKIES;
+		return JSON.stringify(left) === JSON.stringify(expected) &&
+			JSON.stringify(cookie) === JSON.stringify(cookieExpected)
 			? []
 			: [`${proxy.server} ${proxy.host}${proxy.path ?? ""} -> ${proxy.dial}`];
 	});
@@ -380,17 +477,20 @@ describe("IDENTITY_HEADERS", () => {
 describe("stripIdentity", () => {
 	const left = (handler: Json) =>
 		sorted(caddyDelete(everything, handler.request.delete));
+	const cookie = (handler: Json, sent: string) =>
+		caddyReplace(sent, handler.request.replace?.Cookie ?? []);
 
-	test("is a headers handler that only deletes from the request", () => {
+	test("is a headers handler that only takes away from the request", () => {
 		for (const handler of [
 			stripIdentity(),
 			stripIdentity({ toNeod: true }),
-			stripIdentity({ tunnel: true }),
-			stripIdentity({ tunnel: true, toNeod: true }),
+			stripIdentity({ cloudflareAccess: true }),
+			stripIdentity({ cloudflareAccess: true, toNeod: true }),
 		]) {
 			expect(handler.handler).toBe("headers");
 			expect(Object.keys(handler)).toEqual(["handler", "request"]);
-			expect(Object.keys((handler as Json).request)).toEqual(["delete"]);
+			for (const key of Object.keys((handler as Json).request))
+				expect(["delete", "replace"]).toContain(key);
 		}
 	});
 
@@ -404,13 +504,26 @@ describe("stripIdentity", () => {
 		);
 	});
 
-	test("on the tunnel keeps what Cloudflare sets, and only in Cloudflare's spelling", () => {
-		expect(left(stripIdentity({ tunnel: true }))).toEqual(
-			sorted(survivors.tunnel),
+	test("behind Cloudflare Access keeps what Cloudflare sets, and only in Cloudflare's spelling", () => {
+		expect(left(stripIdentity({ cloudflareAccess: true }))).toEqual(
+			sorted(survivors["tunnel-access"]),
 		);
-		expect(left(stripIdentity({ tunnel: true, toNeod: true }))).toEqual(
-			sorted(survivors["tunnel-panel"]),
+		expect(
+			left(stripIdentity({ cloudflareAccess: true, toNeod: true })),
+		).toEqual(sorted(survivors["tunnel-panel-access"]));
+		expect(cookie(stripIdentity({ cloudflareAccess: true }), COOKIE_SENT)).toBe(
+			COOKIE_SENT,
 		);
+	});
+
+	test("without Cloudflare Access takes its cookie out, every one, and leaves the other cookies", () => {
+		const handler = stripIdentity();
+		expect(pairs(cookie(handler, COOKIE_SENT))).toEqual(OTHER_COOKIES);
+		expect(cookie(handler, "CF_Authorization=a; CF_Authorization=b")).toBe("");
+		expect(cookie(handler, "CF_Authorization=a; y=2")).toBe("y=2");
+		expect(cookie(handler, "x=1;CF_Authorization=a;y=2")).toBe("x=1;y=2");
+		expect(cookie(handler, "CF_Authorization=a")).toBe("");
+		expect(cookie(handler, "x=1; y=2")).toBe("x=1; y=2");
 	});
 });
 
@@ -423,7 +536,7 @@ describe("the finished configuration", () => {
 			expect(proxies.length).toBeGreaterThan(0);
 			// a proxy in a place the walk does not reach would not be checked
 			expect(proxies.length).toBe(countProxies(config));
-			expect(leaks(config)).toEqual([]);
+			expect(leaks(config, protectedNames(input))).toEqual([]);
 		},
 	);
 
@@ -454,7 +567,13 @@ describe("the finished configuration", () => {
 			) as Json;
 			victim.handle.shift();
 		}
-		expect(leaks(config).length).toBeGreaterThanOrEqual(2);
+		expect(leaks(config, protectedNames(full)).length).toBeGreaterThanOrEqual(
+			2,
+		);
+	});
+
+	test("a public name that keeps Cloudflare's headers without being known as protected is found", () => {
+		expect(leaks(buildCaddyConfig(full), new Set()).length).toBe(2);
 	});
 
 	test("the removal adds no placeholder", () => {

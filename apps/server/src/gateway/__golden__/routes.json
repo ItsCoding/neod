@@ -111,7 +111,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -196,7 +208,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -333,7 +357,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -467,7 +503,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -605,7 +653,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -748,7 +808,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{
@@ -882,7 +954,19 @@
 											"Cf-Access_*",
 											"Cf_Access-*",
 											"Cf_Access_*"
-										]
+										],
+										"replace": {
+											"Cookie": [
+												{
+													"search_regexp": "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+													"replace": ""
+												},
+												{
+													"search_regexp": "^\\s*;\\s*",
+													"replace": ""
+												}
+											]
+										}
 									}
 								},
 								{

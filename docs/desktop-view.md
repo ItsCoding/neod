@@ -32,9 +32,11 @@ never navigate the desktop) and the real address in a strip above it.
   through the tunnel: `Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`, `X-Forwarded-User`, `X-Forwarded-Email`,
   `X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`, `X-Webauth-User` and `X-Neo-Jwt-Assertion`, in any case and also
   written with `_`. So a visitor cannot pretend to be somebody by sending one. `X-Neo-*` headers are removed for apps too.
-  `Cf-Access-*` headers are removed on internal names; through the tunnel they are passed on, because Cloudflare Access sets
-  them there. A public name without an Access policy has nothing that sets them, so an app behind such a name must check
-  Cloudflare's signed token (`Cf-Access-Jwt-Assertion`) and not trust the e-mail header alone.
+  `Cf-Access-*` headers and the `CF_Authorization` cookie are what Cloudflare Access sets. They are passed on only on a
+  public name that neod knows to be protected: neod made the Access application for it (Publishing, Web address, "Only
+  these e-mail addresses"). Everywhere else they are removed: on internal names, on public names open to everyone and on
+  public names whose Access application neod does not know. So an app behind a policy you made by hand in the Cloudflare
+  dashboard gets neither.
 - **Remote use.** Over the Cloudflare-published panel the desktop itself works, but the app windows load only where
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through

@@ -123,6 +123,20 @@ const config = () =>
 			panelHostname: "neo.example.com",
 			routes: [
 				{
+					host: "open.example.com",
+					to: {
+						kind: "upstream",
+						upstream: {
+							host: "127.0.0.1",
+							port: APP_PORT,
+							scheme: "http",
+							tlsInsecure: false,
+						},
+					},
+					pathPrefix: null,
+				},
+				{
+					cloudflareAccess: true,
 					host: "app.example.com",
 					to: {
 						kind: "upstream",
@@ -135,7 +149,12 @@ const config = () =>
 					},
 					pathPrefix: null,
 				},
-				{ host: "neo.example.com", to: { kind: "ingress" }, pathPrefix: null },
+				{
+					cloudflareAccess: true,
+					host: "neo.example.com",
+					to: { kind: "ingress" },
+					pathPrefix: null,
+				},
 			],
 		},
 	});
@@ -160,10 +179,20 @@ function get(url: string, headers: string[], extra: string[] = []): string[] {
 	return lines;
 }
 
+/** The token cookie of Cloudflare Access, also as PHP reads it, between cookies that must stay. */
+const COOKIE =
+	"Cookie: CF_Authorization=a; keep=1; CF_Authorization=b; CF.Authorization=c; XCF_Authorization=2";
+const cookiesIn = (lines: string[]) =>
+	lines
+		.filter((l) => read(l) === "cookie")
+		.flatMap((l) => l.slice(l.indexOf(":") + 1).split(";"))
+		.map((p) => p.trim())
+		.filter((p) => p !== "");
+
 const home = (name: string, version: "--http1.1" | "--http2") =>
 	get(
 		`https://${name}.lab.example.test/`,
-		[...FORGED, "X-Harmless: yes", "X-Neo-Csrf: token"],
+		[...FORGED, COOKIE, "X-Harmless: yes", "X-Neo-Csrf: token"],
 		[version, "--resolve", `${name}.lab.example.test:443:127.0.0.1`],
 	);
 
@@ -171,6 +200,7 @@ const tunnel = (host: string) =>
 	get(`http://127.0.0.1:${TUNNEL_PORT}/`, [
 		`Host: ${host}`,
 		...FORGED,
+		COOKIE,
 		"X-Harmless: yes",
 		"X-Neo-Csrf: token",
 	]);
@@ -255,6 +285,7 @@ describe.skipIf(skipRealHost)(
 					expect(has(lines, "X-Harmless")).toBe(true);
 					expect(identityIn(lines)).toEqual([]);
 					expect(cloudflareIn(lines)).toEqual([]);
+					expect(cookiesIn(lines)).toEqual(["keep=1", "XCF_Authorization=2"]);
 					expect(neoIn(lines)).toEqual(["X-Neo-Listener: internal"]);
 				});
 
@@ -275,13 +306,23 @@ describe.skipIf(skipRealHost)(
 			expect(cloudflareIn(lines)).toEqual([]);
 		});
 
-		it("tunnel, an app: only Cloudflare's own spelling of its headers is left", () => {
+		it("tunnel, an app without a Cloudflare Access policy: none of Cloudflare's arrives, nor its cookie", () => {
+			const lines = tunnel("open.example.com");
+			expect(has(lines, "X-Harmless")).toBe(true);
+			expect(identityIn(lines)).toEqual([]);
+			expect(cloudflareIn(lines)).toEqual([]);
+			expect(cookiesIn(lines)).toEqual(["keep=1", "XCF_Authorization=2"]);
+			expect(neoIn(lines)).toEqual(["X-Neo-Listener: tunnel"]);
+		});
+
+		it("tunnel, a protected app: only Cloudflare's own spelling of its headers is left, and its cookie", () => {
 			const lines = tunnel("app.example.com");
 			expect(has(lines, "X-Harmless")).toBe(true);
 			expect(identityIn(lines)).toEqual([]);
 			expect(neoIn(lines)).toEqual(["X-Neo-Listener: tunnel"]);
 			const left = cloudflareIn(lines).map((l) => l.slice(0, l.indexOf(":")));
 			expect([...new Set(left)].sort()).toEqual([...CF_ACCESS].sort());
+			expect(cookiesIn(lines)).toContain("CF_Authorization=a");
 		});
 
 		it("tunnel, the panel: the same, and its page's headers stay", () => {

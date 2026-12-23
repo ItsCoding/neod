@@ -49,6 +49,8 @@ export interface TunnelRoute {
 		| { kind: "drop" };
 	/** `/hooks/` limits the route to the webhook paths (the hooks hostname). */
 	pathPrefix: "/hooks/" | null;
+	/** neod's data says a Cloudflare Access policy protects this name; without it what Cloudflare would set is removed. */
+	cloudflareAccess?: boolean;
 }
 
 /**
@@ -618,7 +620,7 @@ function tunnelServer(
 			handle: [
 				// the panel's public name is the only one that leads to neod with neod's own page behind it
 				stripIdentity({
-					tunnel: true,
+					cloudflareAccess: r.cloudflareAccess === true,
 					toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
 				}),
 				...(r.to.kind === "upstream"

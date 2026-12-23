@@ -19,7 +19,7 @@ export const IDENTITY_HEADERS: readonly string[] = [
 	"X-Neo-Jwt-Assertion",
 ];
 
-/** What Cloudflare Access tells an app. Real only when it comes through the tunnel. */
+/** What Cloudflare Access tells an app. Real only on a public name that a Cloudflare Access policy protects. */
 const CF_ACCESS_IDENTITY = [
 	"Cf-Access-Authenticated-User-Email",
 	"Cf-Access-Jwt-Assertion",
@@ -43,17 +43,30 @@ function spellings(name: string): string[] {
 const NEOD_ODD = ["X-Neo_*", "X_Neo-*", "X_Neo_*"];
 const CF_ACCESS_ODD = ["Cf-Access_*", "Cf_Access-*", "Cf_Access_*"];
 
+// Cloudflare Access also leaves its signed token in a cookie. PHP reads `.`, ` ` and `[` in a cookie's name as `_`.
+const CF_COOKIE_STRIP = [
+	{
+		search_regexp: "(^|;)\\s*CF[_. \\[]Authorization\\s*=[^;]*",
+		replace: "",
+	},
+	// the separator left in front when the first pair went
+	{ search_regexp: "^\\s*;\\s*", replace: "" },
+];
+
 export interface StripOptions {
 	/** The route goes to neod itself (the panel), whose page sends `X-Neo-*` headers (CSRF token, uploads). */
 	toNeod?: boolean;
-	/** A route of the tunnel server, where Cloudflare sets `Cf-Access-*`. */
-	tunnel?: boolean;
+	/**
+	 * A public name for which neod's own data says that a Cloudflare Access policy protects it: what Cloudflare sets there
+	 * (`Cf-Access-*`, the `CF_Authorization` cookie) stays. Everywhere else only a visitor can have sent it.
+	 */
+	cloudflareAccess?: boolean;
 }
 
 /** The handler that removes a visitor's identity headers. Without options it is the strictest one, for an app on a home name. */
 export function stripIdentity({
 	toNeod,
-	tunnel,
+	cloudflareAccess,
 }: StripOptions = {}): CaddyHandler {
 	return {
 		handler: "headers",
@@ -61,7 +74,7 @@ export function stripIdentity({
 			delete: [
 				...IDENTITY_HEADERS.flatMap(spellings),
 				...(toNeod ? NEOD_ODD : ["X-Neo-*", ...NEOD_ODD]),
-				...(tunnel
+				...(cloudflareAccess
 					? [
 							...CF_ACCESS_ODD,
 							// a `_` further back, which the prefixes above do not reach
@@ -71,6 +84,7 @@ export function stripIdentity({
 						]
 					: ["Cf-Access-*", ...CF_ACCESS_ODD]),
 			],
+			...(cloudflareAccess ? {} : { replace: { Cookie: CF_COOKIE_STRIP } }),
 		},
 	};
 }

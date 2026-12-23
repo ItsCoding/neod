@@ -1294,6 +1294,60 @@ describe("tunnelInput", { timeout: 30_000 }, () => {
 		).toBeNull();
 	});
 
+	test("marks a name as behind Cloudflare Access only where neod's data says a policy protects it", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		const row = h.service.store.byName("blog");
+		const insert = (hostname: string, access: unknown, appId: string | null) =>
+			h.db
+				.insert(publicHostname)
+				.values({
+					id: hostname,
+					kind: "stack",
+					zone: "example.test",
+					stackId: row?.id,
+					service: "web",
+					port: 8080,
+					hostname,
+					access,
+					accessAppId: appId,
+					createdAt: h.now.value,
+				})
+				.run();
+		const policy = { mode: "access", emails: ["user@example.com"] };
+		insert("protected.example.test", policy, "app-1");
+		insert("open.example.test", { mode: "public" }, null);
+		// asked for, but Cloudflare has no application for it
+		insert("pending.example.test", policy, null);
+		// switched to open, the application not yet removed
+		insert("leftover.example.test", { mode: "public" }, "app-2");
+		// a stored value neod cannot read
+		insert("odd.example.test", { mode: "access" }, "app-3");
+		const input = tunnelInput({
+			db: h.db,
+			store: h.service.store,
+			ipam,
+			port: 8444,
+			ingressPort: 8091,
+			machineRoute: () => null,
+		});
+		expect(
+			Object.fromEntries(
+				(input?.routes ?? []).map((r) => [
+					r.host.split(".")[0],
+					r.cloudflareAccess === true,
+				]),
+			),
+		).toEqual({
+			protected: true,
+			open: false,
+			pending: false,
+			leftover: false,
+			odd: false,
+		});
+	});
+
 	test("is built from the enabled rows: a stack name to its address, the hooks and the panel to the ingress", async () => {
 		await make("blog");
 		await addName("blog");
