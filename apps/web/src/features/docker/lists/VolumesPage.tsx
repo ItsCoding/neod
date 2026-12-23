@@ -148,11 +148,17 @@ export function VolumesPage() {
 	const boxChip = (v: DockerVolume) => (
 		<MachineBoxChip machine={{ box: boxOf(v) }} boxes={boxes} />
 	);
-	/**
-	 * A size a second box has not told yet (or never does): a sum with it in would count it as nothing, so none is given.
-	 * With one box the figures stay as they were.
-	 */
-	const sizeUnknown = (v: DockerVolume) => boxes.multi && v.sizeBytes === null;
+	/** A size Docker, or a second box, has not told (yet): it is never counted as nothing. */
+	const sizeUnknown = (v: DockerVolume) => v.sizeBytes === null;
+	const sumOf = (list: DockerVolume[]) =>
+		list.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
+	/** What a confirmation says the data of these volumes weighs: no figure when one of them has none. */
+	const weightOf = (list: DockerVolume[]) => {
+		if (!list.some(sizeUnknown)) return formatVolumeSize(sumOf(list));
+		return list.every(sizeUnknown)
+			? "size not known"
+			: "some sizes are not known";
+	};
 	const dataOf = (v: DockerVolume) =>
 		sizeUnknown(v)
 			? "Its data (size not known)"
@@ -316,22 +322,31 @@ export function VolumesPage() {
 			? held(pruning.list, (v) => prunableNow.get(keyOf(v)), boxes, named)
 			: { list: prunable, why: undefined };
 	const backedUp = all.filter((v) => v.backup?.enabled);
-	const total = all.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
-	// the sizes of a box that is away, or that has not answered for them, are not known
-	const uncounted = [
-		...new Set(
-			all
-				.filter((v) => away(v) || sizeUnknown(v))
-				.map((v) => boxName(v, boxes)),
-		),
-	].join(", ");
+	const total = sumOf(all);
+	// with a second box: one that is away, or has not told any of its sizes, is named as left out of the sum
+	const uncounted = boxes.multi
+		? [...new Set(all.map(boxOf))].flatMap((box) => {
+				const there = all.filter((v) => boxOf(v) === box);
+				const [first] = there;
+				const out =
+					there.some((v) => away(v)) || there.every((v) => sizeUnknown(v));
+				return out && first ? [boxName(first, boxes)] : [];
+			})
+		: [];
 	const where = !boxes.multi
-		? "on this host"
-		: uncounted
-			? `, ${uncounted} not counted`
+		? " on this host"
+		: uncounted.length
+			? `, ${uncounted.join(", ")} not counted`
 			: boxes.boxes.length === 2
-				? "on both boxes"
-				: "on all boxes";
+				? " on both boxes"
+				: " on all boxes";
+	const partly = all.some(
+		(v) => sizeUnknown(v) && !uncounted.includes(boxName(v, boxes)),
+	);
+	const sizeSub =
+		all.length > 0 && all.every(sizeUnknown)
+			? "sizes not known"
+			: `${formatVolumeSize(total)}${where}${partly ? ", some sizes not known" : ""}`;
 	// volumes are made on this server; with the filter on another box the new one would not show
 	const noCreate =
 		boxFilter === "all" || boxFilter === "local"
@@ -341,11 +356,7 @@ export function VolumesPage() {
 	return (
 		<>
 			<div className="dkr-stats">
-				<Stat
-					k="Volumes"
-					v={all.length}
-					sub={`${formatVolumeSize(total)}${where.startsWith(",") ? "" : " "}${where}`}
-				/>
+				<Stat k="Volumes" v={all.length} sub={sizeSub} />
 				{features.backups ? (
 					<Stat
 						k="Backed up"
@@ -582,7 +593,7 @@ export function VolumesPage() {
 					confirmLabel={`Delete ${toPrune.list.length} volume${toPrune.list.length === 1 ? "" : "s"}`}
 					confirmText="prune"
 					danger
-					message={`${toPrune.list.map(named).join(", ")} ${toPrune.list.length === 1 ? "is" : "are"} not used by any container and ${toPrune.list.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${toPrune.list.length === 1 ? "This volume and its data" : "These volumes and their data"} (${toPrune.list.some(sizeUnknown) ? "size not known" : formatVolumeSize(toPrune.list.reduce((n, v) => n + (v.sizeBytes ?? 0), 0))}) will be deleted for good.`}
+					message={`${toPrune.list.map(named).join(", ")} ${toPrune.list.length === 1 ? "is" : "are"} not used by any container and ${toPrune.list.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${toPrune.list.length === 1 ? "This volume and its data" : "These volumes and their data"} (${weightOf(toPrune.list)}) will be deleted for good.`}
 					onConfirm={() => prune(toPrune.list)}
 				/>
 			) : null}

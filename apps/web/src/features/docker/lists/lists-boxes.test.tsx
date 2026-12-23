@@ -611,7 +611,7 @@ describe("a volume of another box whose size is not known", () => {
 		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog.textContent).toContain(
-			"These volumes and their data (size not known) will be deleted for good.",
+			"These volumes and their data (some sizes are not known) will be deleted for good.",
 		);
 		expect(dialog.textContent).not.toContain("MB");
 	});
@@ -1031,5 +1031,46 @@ describe("an entry of another box that is no longer what the dialog showed", () 
 			"The images of another computer changed since this was opened. Nothing is pruned.",
 		);
 		expect(mocks.imagePrune).not.toHaveBeenCalled();
+	});
+});
+
+describe("with one box, a volume of unknown size", () => {
+	const local = [
+		volume({ name: "cache" }),
+		volume({ name: "blob", sizeBytes: null }),
+	];
+	beforeEach(() => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.volumes.mockResolvedValue(local);
+	});
+	const open = async () => {
+		renderPage(<VolumesPage />);
+		await screen.findByRole("table");
+	};
+
+	it("is not counted as nothing above the list or in the prune", async () => {
+		await open();
+		expect(
+			screen.getByText("200 MB on this host, some sizes not known"),
+		).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"(some sizes are not known) will be deleted for good.",
+		);
+		expect(dialog.textContent).not.toContain("MB");
+	});
+
+	it("says so when that volume is deleted, and above a list with no size", async () => {
+		mocks.volumes.mockResolvedValue([local[1]]);
+		await open();
+		expect(screen.getByText("sizes not known")).toBeTruthy();
+		await openMenu(screen.getAllByRole("row")[1] as HTMLElement);
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Delete volume…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Its data (size not known)");
+		expect(dialog.textContent).not.toContain("—");
 	});
 });
