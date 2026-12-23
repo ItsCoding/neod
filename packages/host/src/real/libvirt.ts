@@ -7,6 +7,7 @@ import { createBackup } from "../libvirt/backup.js";
 import { createConsole } from "../libvirt/console.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
+import { flushFileSystem } from "../libvirt/flush.js";
 import { createGuest } from "../libvirt/guest.js";
 import { createHardware } from "../libvirt/hardware.js";
 import {
@@ -20,7 +21,7 @@ import {
 	parseProcArp,
 	parseProcRoute,
 } from "../libvirt/host-facts.js";
-import { parseDomainXml } from "../libvirt/parse.js";
+import { POOL_DIRS, parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
 import { createSnapshots } from "../libvirt/snapshots.js";
@@ -432,6 +433,12 @@ export function createRealVm(
 
 		async volumeHolders(pool, volume) {
 			return holdersIn(await holdingsOf(api), pool, volume);
+		},
+
+		async flushPool(pool, opts) {
+			if (pool !== "neo-vms")
+				throw new NeoError("INVALID", "Only the machine storage is flushed");
+			await flushFileSystem(POOL_DIRS[pool], opts.waitMs, { exec });
 		},
 	};
 	return api;

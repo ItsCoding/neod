@@ -436,6 +436,10 @@ export function createVmHandlers(
 				machines: holdersIn(await holdingsOf(driver()), pool, name),
 			};
 		},
+		"vm.pool.flush": async ({ pool, waitMs }) => {
+			await driver().flushPool(pool, { waitMs });
+			return null;
+		},
 		"vm.volume.resize": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
 			await volumeOpening(pool, name, format, () =>

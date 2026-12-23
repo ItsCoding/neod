@@ -1936,6 +1936,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			return holdersIn(await holdingsOf(api), pool, volume);
 		},
 
+		// the mock keeps its volumes in memory: written is durable
+		async flushPool(pool) {
+			if (pool !== "neo-vms")
+				throw new NeoError("INVALID", "Only the machine storage is flushed");
+		},
+
 		async defineXml(xml, mode) {
 			const parsed = parseDomainXml(xml);
 			const existing = machines.get(parsed.name);

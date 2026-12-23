@@ -15,6 +15,7 @@ import {
 	assertDisksSelfContained,
 	commitFirmware,
 	finishMove,
+	flushBoth,
 	goBack,
 	type MoveEnv,
 	type MoveSide,
@@ -77,6 +78,8 @@ export interface MoveJobDeps {
 	roomOn?(box: BoxId): Promise<number>;
 	/** What a stream of a disk may take (see `StreamLimits`); the defaults are for real disks, tests make them small. */
 	limits?: Partial<StreamLimits>;
+	/** How long each box may take to confirm that the disks are written (the default scales with the bytes; tests make it small). */
+	flushWaitMs?: number;
 }
 
 /**
@@ -93,7 +96,7 @@ export interface StreamLimits {
 const DEFAULT_LIMITS: StreamLimits = {
 	stallMs: 3 * 60_000,
 	graceMs: 10 * 60_000,
-	floorBytesPerSecond: 2 ** 20,
+	floorBytesPerSecond: 2 ** 18,
 };
 
 /** How often the copy tells how far it is. */
@@ -125,14 +128,14 @@ function watched(
 				stream.destroy(
 					new NeoError(
 						"UNAVAILABLE",
-						`${what} stopped sending for ${Math.round(limits.stallMs / 1000)} seconds, so the move was stopped`,
+						`${what} stopped sending for ${Math.round(limits.stallMs / 1000)} seconds, so the move was stopped and the machine stays where it is. Try again when the connection between the boxes is steady (a cable rather than Wi-Fi)`,
 					),
 				);
 			else if (t - started > deadline)
 				stream.destroy(
 					new NeoError(
 						"UNAVAILABLE",
-						`${what} takes longer than a disk of that size may, so the move was stopped`,
+						`${what} takes longer than a disk of that size may (under ${(limits.floorBytesPerSecond / 1e6).toFixed(2)} MB/s), so the move was stopped and the machine stays where it is. Try again over a faster connection between the boxes (a cable rather than Wi-Fi or a VPN)`,
 					),
 				);
 		},
@@ -560,6 +563,10 @@ async function moveMachine(
 			await assertDisksSelfContained(to, xml);
 		}
 		row = { ...row, xml };
+		// Both boxes say that what was written is on their disks before anything is given up: a copy torn by a power cut right after the
+		// retire would otherwise be the only machine. A box that cannot say so ends the move here, before the retire.
+		await flushBoth(env, sentBytes, deps.flushWaitMs);
+		ctx.signal.throwIfAborted();
 		// On disk before the retire: a row that a power cut takes back would leave a machine that is on no box and no definition of it.
 		deps.originals.update(p.uuid, { xml, state: "moving" });
 		// The point of no return of the target's disks: from here on they are the machine's, not leftovers that a sweep may remove.

@@ -674,6 +674,13 @@ export interface VmDriver {
 	 */
 	volumeHolders(pool: PoolName, volume: string): Promise<string[]>;
 	/**
+	 * Makes what was written to the machine storage durable: `sync -f` (syncfs, no root) on a path that this account may read on the file
+	 * system of the pool, never a bare `sync` (that would wait for every mount, a stale NAS mount too). Fails (UNAVAILABLE) when the file
+	 * system reports a write error, when no readable path of it is found, or when it has not confirmed within `waitMs`; the `sync` is
+	 * stopped then and not waited for (the kernel goes on writing).
+	 */
+	flushPool(pool: "neo-vms", opts: { waitMs: number }): Promise<void>;
+	/**
 	 * Resize, copy and convert take the volume's format from the caller (`format`: the `driver type` of the disk that uses it, or
 	 * what the volume was made as), never from its content: libvirt keeps no format for a file of a directory pool and decides by
 	 * the first bytes, which a guest writes into its raw disk (a QED, VMDK, qcow or qcow2 header naming any file of the host).

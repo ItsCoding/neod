@@ -337,6 +337,16 @@ export const VM_OPS = {
 		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
 		timeoutMs: SHORT_ACTION_MS,
 	},
+	// What was written to the machine storage is made durable (`sync -f` on its file system, as the agent's own account, no root). The box
+	// gives up after `waitMs` and says so; the panel waits a little longer than that.
+	"vm.pool.flush": {
+		args: z.strictObject({
+			pool: z.literal("neo-vms"),
+			waitMs: z.number().int().min(1_000).max(LONG_MS),
+		}),
+		result: Nothing,
+		timeoutMs: LONG_MS,
+	},
 	// The format of the volume is the caller's word (what it was made as, or what the disk that uses it says): the box never decides
 	// it by the content.
 	"vm.volume.resize": {
