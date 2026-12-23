@@ -92,7 +92,9 @@ Remove deletes the panel's key on the box and the pin the panel kept for it. Not
 added again later.
 
 - If the panel still lists machines or apps on that box, it refuses and offers to forget them. They keep running on the box;
-  the panel stops showing them.
+  the panel stops showing them. For apps, forgetting also deletes what the panel kept of them: their settings, revisions and
+  secrets. Their folders and volumes stay on that computer.
+- While an app of that box is being deployed or changed, the box is not removed. Wait for it to finish, or cancel it.
 - If the box was online, it deletes the panel's key files itself, and the panel says it was removed.
 - If the box was offline, it could not, and the panel says so. Run `sudo neo box leave` on that computer later; it removes the
   two key files, and until then the panel's old key still opens the box.
@@ -111,7 +113,11 @@ back), it compares the two releases.
   goes back to it too. A release the box does not have is never sent; the panel says so, and you update the first box instead.
 - **It is tried once.** If an update does not work (a full disk, a failed install, a box that does not come back) the panel
   tries once per release, then raises an item and shows the reason on the box's card with **Try again**.
-- **Machines keep running.** Updating a box does not stop its machines or restart libvirt, QEMU or its network.
+- **Machines and apps keep running.** Updating a box does not stop its machines or containers, or restart libvirt, QEMU or its
+  network. Docker is restarted only when neod changed its settings.
+- **It waits for an app.** While an app of that box is being deployed or changed, the box's release is not switched. After half an
+  hour Home says so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on,
+  and is followed again afterwards.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
 
@@ -184,8 +190,27 @@ does not stop it. While the second box is away the deploy shows "Waiting for box
 (a power loss, say) says at which step, and is done again only when you ask. The stack's settings and secrets are kept on the
 first box; the second box holds the compose file, the variables as files that only neod reads, and the data.
 
-While an app is being deployed, its containers cannot be started, stopped or removed (by the Assistant, say), its volumes stay,
-and no image is removed or pruned on the second box. This ends with the deploy, however it ends.
+You can do with it what you do with an app of the first box:
+
+- **Start, stop, restart, down and up.** Each runs on the second box like a deploy does.
+- **Update.** A deploy pulls the newest images first. The check for newer images looks at the images of both boxes.
+- **Roll back** to an earlier revision. For an inline app the files in its folder go back too, when the second box still has its
+  copy of them; when it does not, only the compose file and the settings go back, and the result says so. Which files would
+  change cannot be listed for an app on the second box. The Assistant therefore restores files only after asking you.
+- **Delete.** The second box takes the app down and removes what neod made there for this app, and nothing else: it checks a
+  marker file in the app's own folder and refuses when that is missing while something is there, or names another app. Volumes go
+  only when you tick **Remove volumes**, the folder only when you tick it. The panel forgets the app and its secrets only after
+  the second box said it is done, so a delete that was cut off is started again. It cannot be started while the second box is
+  away.
+- **Logs** of the app can be read and downloaded as for any other.
+
+The Assistant and Claude Code over MCP do the same, and can make an app on the second box. To change or run one there they name
+the box, and the approval you are asked for shows it.
+
+An action that was cut off on the second box (a power loss, say) says at which step, and is done again only when you ask. While an
+app is being deployed or changed, its containers cannot be started, stopped or removed by other means (by the Assistant's
+container tools, say), its volumes stay, and no image is removed or pruned on the second box while a deploy or an up runs. This
+ends with the job, however it ends.
 
 **Once you have an app on the second box, do not go back to an older neod on the first one** (one from before apps on the second
 box). It does not know where such an app lives: it shows it as an app of the first box, and a deploy there starts it on the first
@@ -193,8 +218,8 @@ box.
 
 **Apps on the second box are not backed up yet.** Their settings are kept on the first box; the data in their volumes is not.
 
-Not yet possible there: start, stop, restart, delete and rollback from the panel; apps from git or a folder; building images;
-files, shares and the home folder; web addresses, sleep, hooks, LAN access and automatic updates.
+Not yet possible there: pause and resume; apps from git or a folder; building images; files, shares and the home folder; web
+addresses, sleep, hooks, LAN access and automatic updates; backups.
 
 ## Backing up and restoring machines of the second box
 
