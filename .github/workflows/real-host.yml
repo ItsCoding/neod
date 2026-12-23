@@ -32,9 +32,10 @@
 #   all-green   the verdict (scripts/ci-heavy-summary.sh), runs always.
 #   unit, web, state-lock   the tests that need no privileges (the mock host and fakes).
 #   release     builds the arm64 release tarball once (install/release/build.sh); the real-host shards download it.
+#   built       runs `tsc -b` once; the real-host shards download what it wrote (the tests import the packages through it).
 #   real-host   the dev target (install/dev-target/up.sh: a privileged Debian 13 container with systemd, libvirt, Docker) and
-#               `vitest run --project integration-real`, split into shards by file (every shard starts its own dev target on its
-#               own runner).
+#               `vitest run --project integration-real`, split into shards by file, each file placed by its measured duration
+#               (tests/integration-real/name-sequencer.ts; every shard starts its own dev target on its own runner).
 #   e2e         `pnpm e2e` for the desktop and the phone project, in shards, against the mock host.
 #
 # The real-host tests are written for an arm64 dev target (they install the arm64 release and name its files), so these jobs run
@@ -51,9 +52,9 @@
 # Safety: no pull_request trigger here (real-host-label.yml calls this file for the label, with the event of its pull request,
 # never pull_request_target), read-only repository access (the gate also reads the list of workflow runs) and no secrets, so the
 # run of a fork's pull request has the same rights; the jobs run its code on a throw-away runner. Every action is pinned to a
-# full commit SHA (the tag is in the comment). The only artifacts are logs of a failed run (7 days) and the release tarball handed
-# from one job to the shards (1 day). Caches: the pnpm store (setup action) and the Playwright browsers, keyed by the lockfile
-# hash; GitHub keeps the caches of a pull request apart from the ones of main.
+# full commit SHA (the tag is in the comment). The only artifacts are logs of a failed run (7 days) and the release tarball and
+# the output of `tsc -b`, each handed from one job to the shards of the same run (1 day). Caches: the pnpm store (setup action)
+# and the Playwright browsers, keyed by the lockfile hash; GitHub keeps the caches of a pull request apart from the ones of main.
 
 name: Real host and e2e
 
@@ -231,10 +232,33 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # Built once for all the real-host shards (about two minutes each otherwise), beside the release job, which takes longer.
+  built:
+    name: Built output (tsc -b)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: ./.github/actions/setup
+      - run: pnpm exec tsc -b
+      # Everything `tsc -b` wrote, in one archive that keeps the folders. git ignores all of it, so the shards' trees stay clean.
+      - run: tar -czf "$RUNNER_TEMP/tsc-output.tgz" apps/*/dist packages/*/dist apps/*/*.tsbuildinfo packages/*/*.tsbuildinfo
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tsc-output
+          path: ${{ runner.temp }}/tsc-output.tgz
+          retention-days: 1
+          if-no-files-found: error
+
   real-host:
     # The shard count comes from the gate job (one place, the step `shards`).
     name: Real host (${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }})
-    needs: [gate, release]
+    needs: [gate, release, built]
     if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -257,8 +281,12 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/free-disk
       - uses: ./.github/actions/setup
-      # The tests import the other packages through their built output.
-      - run: pnpm exec tsc -b
+      # The tests import the other packages through their built output: what the job `built` made from this same commit.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tsc-output
+          path: ${{ runner.temp }}
+      - run: tar -xzf "$RUNNER_TEMP/tsc-output.tgz"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-arm64

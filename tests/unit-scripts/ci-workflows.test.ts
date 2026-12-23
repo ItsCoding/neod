@@ -116,9 +116,24 @@ describe("real-host.yml (the full run)", () => {
 	test("every test job waits for the gate and runs only when it says so", () => {
 		for (const id of TEST_JOBS) {
 			const body = job(full, id);
-			expect(body, id).toMatch(/needs: (gate|\[gate, release\])\n/);
+			expect(body, id).toMatch(/needs: (gate|\[gate, release, built\])\n/);
 			expect(body, id).toContain("if: needs.gate.outputs.run == 'true'");
 		}
+	});
+
+	test("the real-host shards take `tsc -b` from one job of this run, of the same commit", () => {
+		const built = job(full, "built");
+		expect(built).toMatch(/needs: gate\n/);
+		expect(built).toContain("if: needs.gate.outputs.run == 'true'");
+		expect(built).toContain(
+			"ref: ${{ github.event.pull_request.head.sha || github.sha }}",
+		);
+		expect(built).toContain("run: pnpm exec tsc -b");
+		const shards = job(full, "real-host");
+		expect(shards).not.toContain("tsc -b");
+		expect(shards).toContain("name: tsc-output");
+		// no artifact of another run
+		expect(shards).not.toContain("run-id:");
 	});
 
 	test("every test job tests the head commit of a pull request (a label run), else its own commit", () => {
