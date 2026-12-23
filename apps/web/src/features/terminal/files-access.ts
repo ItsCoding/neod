@@ -61,6 +61,8 @@ export function filesAccess(
 	if (target.state === "stopped") {
 		return { available: false, text: `${target.label} is not running` };
 	}
+	if (target.state === "unreachable" && target.away)
+		return { available: false, text: `${target.away} is away` };
 	if (target.state === "unreachable") {
 		return { available: false, text: `${target.label} is not reachable` };
 	}

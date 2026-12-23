@@ -1,5 +1,6 @@
 import type { ResolvedTerminalTarget, TerminalTargetResolver } from "@neo/host";
 import {
+	type BoxId,
 	type Machine,
 	NeoError,
 	type TerminalAccess,
@@ -17,6 +18,8 @@ export interface TerminalTargetsOptions {
 	machines: () => Machine[];
 	/** Epoch ms for the time tmux was last looked for; defaults to the system clock. */
 	clock?: () => number;
+	/** What the owner calls another box, for a machine whose box is away. */
+	boxName?: (box: BoxId) => string | undefined;
 }
 
 /**
@@ -27,10 +30,12 @@ export class TerminalTargets implements TerminalTargetResolver {
 	readonly #db: Db;
 	readonly #machines: () => Machine[];
 	readonly #clock: () => number;
+	readonly #boxName: (box: BoxId) => string | undefined;
 	constructor(options: TerminalTargetsOptions) {
 		this.#db = options.db;
 		this.#machines = options.machines;
 		this.#clock = options.clock ?? Date.now;
+		this.#boxName = options.boxName ?? (() => undefined);
 	}
 
 	#byUuid(uuid: string): Row | undefined {
@@ -39,6 +44,13 @@ export class TerminalTargets implements TerminalTargetResolver {
 			.from(vmTerminalTarget)
 			.where(eq(vmTerminalTarget.machineUuid, uuid))
 			.get();
+	}
+
+	/** The name of the box of a machine when that box is away, else null. */
+	#awayFrom(machine: Machine): string | null {
+		return machine.offline
+			? (this.#boxName(machine.box) ?? "The other box")
+			: null;
 	}
 
 	/** The enrolment of a machine, found by its uuid (a rename does not lose it). */
@@ -176,6 +188,13 @@ export class TerminalTargets implements TerminalTargetResolver {
 		const { row, machine } = found;
 		if (!machine)
 			throw new NeoError("NOT_FOUND", `The machine ${target} does not exist`);
+		const away = this.#awayFrom(machine);
+		// what the list says of it is old; only an address it had is worth a try
+		if (away && (machine.state !== "running" || !machine.ip))
+			throw new NeoError(
+				"CONFLICT",
+				`${away} is away, so neod cannot reach ${machine.name}. Its terminal access and its sessions are kept`,
+			);
 		if (machine.state !== "running")
 			throw new NeoError("CONFLICT", `${machine.name} is not running`);
 		if (!machine.ip)
@@ -208,7 +227,14 @@ export class TerminalTargets implements TerminalTargetResolver {
 						: machine.ip
 							? ("available" as const)
 							: ("unreachable" as const);
-				return { id: name, label: name, kind: "vm" as const, state };
+				const away = this.#awayFrom(machine);
+				return {
+					id: name,
+					label: name,
+					kind: "vm" as const,
+					state,
+					...(away ? { away } : {}),
+				};
 			})
 			.sort((a, b) => a.id.localeCompare(b.id));
 	}

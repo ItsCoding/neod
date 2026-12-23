@@ -1,0 +1,21 @@
+/* Empty as usual: out of the flow, so it takes no gap in the status line. */
+.trm-answer:empty {
+	position: absolute;
+}
+.trm-answer {
+	display: inline-flex;
+	flex: none;
+}
+/* The phone's status line has no room for both: the size of the terminal gives way to the tag. */
+.trm-pstat:has(.trm-answer:not(:empty)) .trm-st-i.mono {
+	display: none;
+}
+/* The chat view has no status line on a phone: the tag stands alone under it. */
+.trm-ws > .trm-answer:not(:empty) {
+	justify-content: center;
+	padding: 4px 8px;
+}
+/* The tag is wide: beside it the desktop status line drops a label and the badge that "Controlling: …" says again. */
+.trm-status:has(.trm-answer:not(:empty)) :is(.trm-tmux-w, .trm-role-own) {
+	display: none;
+}

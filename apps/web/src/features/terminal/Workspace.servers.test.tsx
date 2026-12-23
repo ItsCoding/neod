@@ -292,6 +292,64 @@ describe("a session on a saved server", () => {
 		).toBeTruthy();
 	});
 
+	// what neod knows comes first: the tag of how a server answers gives way to it
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const TAG = "Not responding · retrying";
+
+	it.each([
+		["desktop", true],
+		["phone", false],
+	])(
+		"tags a server that does not answer, in place of Connected (%s)",
+		async (_on, desktop) => {
+			mockViewport(desktop);
+			mocks.list.mockResolvedValue([onServer({ answering: silent })]);
+			renderWorkspace();
+			await live({ answering: silent });
+			expect(await screen.findByText(TAG)).toBeTruthy();
+			expect(screen.queryByText(/^Connected/)).toBeNull();
+		},
+	);
+
+	it.each([
+		["desktop", true],
+		["phone", false],
+	])(
+		"leaves the tag out beside what neod knows of the sign-in (%s)",
+		async (_on, desktop) => {
+			mockViewport(desktop);
+			mocks.list.mockResolvedValue([onServer({ answering: silent })]);
+			mocks.servers.mockResolvedValue([
+				server({
+					refused: { at: 1, reason: "password", by: "dest" },
+					signIn: passwordSignIn(),
+				}),
+			]);
+			renderWorkspace();
+			expect(
+				await screen.findByText("Saved password refused: not signed in"),
+			).toBeTruthy();
+			expect(screen.queryByText(TAG)).toBeNull();
+		},
+	);
+
+	it("leaves the tag out while the tab waits for another sign-in", async () => {
+		mocks.list.mockResolvedValue([onServer({ answering: silent })]);
+		renderWorkspace();
+		await waitFor(() =>
+			expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
+		);
+		await screen.findByText(TAG);
+		act(() => {
+			FakeWebSocket.last.open();
+			FakeWebSocket.last.serverSend({ t: "waiting", on: true });
+		});
+		expect(
+			await screen.findByText("neod is waiting for another sign-in to web-02."),
+		).toBeTruthy();
+		expect(screen.queryByText(TAG)).toBeNull();
+	});
+
 	// the server's setting says how new sessions are kept, not how this one is
 	it.each([
 		["sessions are kept in neod from now on", [server({ keep: "neod" })]],

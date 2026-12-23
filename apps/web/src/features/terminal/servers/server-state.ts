@@ -55,6 +55,21 @@ const REFUSED_LINES: Record<PasswordRefusal, string> = {
 	silent: "No answer at login: not signed in",
 };
 
+/** How the last tries went: what a target that is slow or keeps silent right now says more about. */
+const BY_ANSWER: ReadonlySet<ServerState["condition"]> = new Set([
+	"reached",
+	"unused",
+	"unreachable",
+	"failed",
+]);
+
+/**
+ * Whether the state is what neod knows of the server's sign-in or setup. It is then said instead of how the server answers
+ * ("Slow to respond", "Not responding").
+ */
+export const ownState = ({ condition }: Pick<ServerState, "condition">) =>
+	!BY_ANSWER.has(condition);
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const since = (at: number, now: number) =>

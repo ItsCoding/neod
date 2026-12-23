@@ -6,8 +6,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
+import { AnswerBadge } from "./AnswerTag";
+import { answerText } from "./answer-words";
 import { type GroupState, isOffline, type SessionGroup } from "./groups";
-import { type ServerState, serverState } from "./servers/server-state";
+import { ownState, serverState } from "./servers/server-state";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
@@ -130,24 +132,6 @@ const DOT_BADGE = {
 	info: "info",
 } as const;
 
-/** The state of a server's group: a word for the badge, the whole line beside it. */
-function ServerHead({
-	server,
-	state,
-}: {
-	server: SshServerView;
-	state: ServerState;
-}) {
-	return (
-		<>
-			<span className="mono dim">
-				{server.user}@{server.address}
-			</span>
-			<Badge kind={DOT_BADGE[state.dot]}>{state.line}</Badge>
-		</>
-	);
-}
-
 const OFFLINE_NOTE: Record<Exclude<GroupState, "online">, string> = {
 	stopped:
 		"The machine is stopped. Its sessions may still be there when it starts again; they can be opened then.",
@@ -172,18 +156,28 @@ function Row({
 	device,
 	now,
 	handlers,
+	blocked,
 }: {
 	session: TerminalSession;
 	group: SessionGroup;
 	device: DeviceInfo;
 	now: number;
 	handlers: RowHandlers;
+	/** The group's saved server cannot be signed in to until the owner acts. */
+	blocked?: boolean | undefined;
 }) {
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
-	const offline = isOffline(group);
+	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
+	const silent =
+		!group.away &&
+		session.answering?.state === "silent" &&
+		(group.state === "online" || group.state === "unreachable");
+	const offline = isOffline(group) && !silent;
 	// a server that did not answer keeps every action, and its sessions can also be dropped from the list
-	const away = group.kind === "server" && group.state !== "online";
+	const unreached = group.kind === "server" && group.state !== "online";
+	// neod signs in there only after the owner acts, and a tab opens no connection until then (`gate.ts`)
+	const noAttach = blocked === true;
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
 	const menu: MenuItem[] = [
 		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
@@ -196,14 +190,20 @@ function Row({
 			? [
 					{ divider: true } as const,
 					{
-						label: offline ? "Try to kill session…" : "Kill session…",
+						label: isOffline(group) ? "Try to kill session…" : "Kill session…",
 						danger: true,
 						onSelect: () => handlers.onKill(session),
 					},
 				]
 			: []),
-		...(!ended && away
-			? [{ label: "Forget…", onSelect: () => handlers.onForget(session) }]
+		...(silent || (!ended && (unreached || noAttach))
+			? [
+					{
+						label: "Forget…",
+						danger: true,
+						onSelect: () => handlers.onForget(session),
+					},
+				]
 			: []),
 	];
 	let actions: ReactNode;
@@ -242,7 +242,7 @@ function Row({
 			</Button>
 		);
 	} else {
-		actions = rowActions(session, device).map((action) => (
+		actions = (noAttach ? [] : rowActions(session, device)).map((action) => (
 			<NavLink
 				key={action.href}
 				href={win.href(action.href)}
@@ -270,7 +270,12 @@ function Row({
 				{ended ? (
 					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
 				) : offline ? (
-					<Badge kind="warn">Machine off</Badge>
+					// a machine that answers slowly is not said to be off
+					group.away ? (
+						<Badge kind="warn">Box away</Badge>
+					) : session.answering ? null : (
+						<Badge kind="warn">Machine off</Badge>
+					)
 				) : (
 					<RoleBadges session={session} device={device} />
 				)}
@@ -309,11 +314,20 @@ export function SessionGroups({
 				const state = server
 					? serverState(server, servers ?? [], now)
 					: undefined;
-				const note = state
-					? state.text
-					: group.state === "online"
-						? null
-						: OFFLINE_NOTE[group.state];
+				// a box that is known to be away, and what neod knows of a saved server's sign-in, say more than "not responding"
+				const answering =
+					group.away || (state && ownState(state))
+						? undefined
+						: group.sessions.find((s) => s.answering)?.answering;
+				const note = group.away
+					? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
+					: answering
+						? answerText(answering, group.label)
+						: state
+							? state.text
+							: group.state === "online"
+								? null
+								: OFFLINE_NOTE[group.state];
 				return (
 					<section
 						key={group.id}
@@ -326,8 +340,17 @@ export function SessionGroups({
 							{server ? <i className="bx-dot" /> : null}
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
-							{server && state ? (
-								<ServerHead server={server} state={state} />
+							{server ? (
+								<span className="mono dim">
+									{server.user}@{server.address}
+								</span>
+							) : null}
+							{state && !answering ? (
+								<Badge kind={DOT_BADGE[state.dot]}>{state.line}</Badge>
+							) : group.away ? (
+								<Badge kind="warn">{`${group.away} is away`}</Badge>
+							) : answering ? (
+								<AnswerBadge answer={answering} />
 							) : group.state === "online" ? (
 								<Badge kind="success">Online</Badge>
 							) : (
@@ -365,6 +388,7 @@ export function SessionGroups({
 									device={device}
 									now={now}
 									handlers={handlers}
+									blocked={state?.blocked}
 								/>
 							))}
 						</ul>

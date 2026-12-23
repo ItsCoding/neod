@@ -53,6 +53,10 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
+import {
+	createHistoryKeeper,
+	createProcessOverview,
+} from "./activity/procs/wiring.js";
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
@@ -427,6 +431,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			noteListed: (target, error) => serverTargets?.noteListed(target, error),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
+			log: (line) => app.log.info(line),
 			onError: (error) =>
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
@@ -752,12 +757,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", async () => backupScheduler?.stop());
 	// Machines as terminal targets: the driver resolves them through this, the registry lists their sessions.
 	let terminalAccess = deps.services?.terminalAccess;
+	let terminalBoxName: (id: string) => string | undefined = () => undefined;
 	// Maintenance (made further down) collects the updates of a machine as soon as it is enrolled.
 	let maintenanceRef: Maintenance | undefined;
 	if (machines && terminalOn && config.features.includes("terminal.vms")) {
 		terminalTargets = new TerminalTargets({
 			db: deps.db,
 			machines: () => machines.list(),
+			// the boxes are made further down; asked only while a list is read
+			boxName: (id) => terminalBoxName(id),
 		});
 		deps.host.terminal.useResolver?.(terminalTargets);
 		const vault = deps.dataKey
@@ -767,6 +775,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			db: deps.db,
 			targets: terminalTargets,
 			machines: () => machines.list(),
+			// the driver's own list: the machine service keeps one entry per name
+			machinesAll: () => deps.host.vm.list(),
+			detail: (name) => machines.get(name),
+			address: async (name) => (await deps.host.vm.addresses(name))?.ip ?? null,
 			vault,
 			identity: vault ? createSshIdentity(vault) : undefined,
 			registry: terminal,
@@ -2579,6 +2591,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onReady", async () => activityWiring?.start());
 	app.addHook("onClose", async () => activityWiring?.stop());
 	const activityService = deps.services?.activity ?? activityWiring?.service;
+	// The process overview (Activity > Processes): looks at the processes for as long as the app runs.
+	const processOverview =
+		deps.services?.processOverview ??
+		(config.features.includes("activity")
+			? createProcessOverview({
+					host: deps.host,
+					docker: dockerOn,
+					storage,
+					activity: activityService,
+					db: deps.db,
+					clock: deps.clock,
+					onError: failed("the process overview failed"),
+				})
+			: undefined);
+	app.addHook("onReady", async () => processOverview?.start());
+	app.addHook("onClose", async () => processOverview?.stop());
+	// Its recorder keeps the process history at 7 days; without the feature this does, for what was recorded before.
+	if (!config.features.includes("activity")) {
+		const history = createHistoryKeeper({
+			db: deps.db,
+			clock: deps.clock,
+			onError: failed("the process history could not be pruned"),
+		});
+		app.addHook("onReady", async () => history.start());
+		app.addHook("onClose", async () => history.stop());
+	}
 	// The connectivity monitor (activity spec, component 4): probes the owner's targets, records outages, feeds Home's attention list.
 	const connectivity =
 		deps.services?.connectivity ??
@@ -2699,7 +2737,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 									machines.originals
 										.list()
 										.filter((r) => r.fromBox === id || r.toBox === id)
-										.map((r) => r.name)
+										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
 							: undefined,
 					},
 					deps.boxes,
@@ -2744,6 +2782,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// What a job left on a box after a broken connection (a half-copied volume, a machine whose undo could not run) is removed when the box
 	// answers again. Started after the jobs have settled their rows, so that a job that is still running keeps what it has.
 	const boxStore = new BoxStore(deps.db);
+	terminalBoxName = (id) => boxStore.get(id)?.name;
 	const leftovers = new BoxLeftovers({
 		db: deps.db,
 		clock: deps.clock,
@@ -3047,6 +3086,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		maintenance,
 		autoUpdate,
 		activity: activityService,
+		processOverview,
 		disk: disk.parts,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,

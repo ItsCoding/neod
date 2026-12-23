@@ -119,6 +119,32 @@ describe("terminalSidebar", () => {
 		const group = sections.find((s) => s.title === "web01");
 		expect(group?.footer).toBeTruthy();
 	});
+
+	it.each([
+		["available", { state: "slow", seconds: 9 }, "Slow to respond"],
+		[
+			"unreachable",
+			{ state: "silent", retrySeconds: 30 },
+			"Not responding · retrying",
+		],
+	] as const)(
+		"tags a target that does not answer as usual (%s)",
+		(state, answering, label) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, VM(state)],
+					sessions: [
+						session({ id: "aaaaaaaaaa", target: "web01", answering }),
+						session({ id: "bbbbbbbbbb" }),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(label);
+			expect(
+				sections.find((s) => s.title === "This host")?.footer,
+			).toBeUndefined();
+		},
+	);
 });
 
 describe("terminalSidebar with several windows", () => {
@@ -191,5 +217,45 @@ describe("saved servers in the sidebar", () => {
 		expect(
 			terminalSidebar(input())[0]?.items.map((i) => i.label),
 		).not.toContain("Servers");
+	});
+});
+
+// what neod knows comes first and each place says one thing: the box, the server's sign-in, then how the target answers
+describe("saved servers beside a target that does not answer", () => {
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const sessions = [
+		session({
+			id: "aaaaaaaaaa",
+			target: "srv-00000001",
+			answering: silent,
+		}),
+		session({ id: "bbbbbbbbbb", target: "web01", answering: silent }),
+	];
+	const sidebar = (over: Parameters<typeof server>[0] = {}) =>
+		terminalSidebar(
+			input({
+				sessions,
+				targets: [HOST, { ...VM("unreachable"), away: "box-2" }],
+				servers: [server(over)],
+				now: NOW,
+			}),
+		);
+	const row = (sections: ReturnType<typeof sidebar>) =>
+		sections.find((s) => s.id === "servers")?.items[0];
+
+	it("tags the server, and leaves the machine of a box that is away to the box", () => {
+		const sections = sidebar();
+		expect(row(sections)?.sub).toBe("Not responding · retrying");
+		expect(sections.find((s) => s.id === "target:web01")?.footer).toBe(
+			"box-2 is away",
+		);
+	});
+
+	it("says nothing of how a server answers when neod knows of its sign-in", () => {
+		const sections = sidebar({
+			refused: { at: NOW, reason: "password", by: "dest" },
+		});
+		expect(row(sections)?.sub).toBeUndefined();
+		expect(row(sections)?.dot).toBe("error");
 	});
 });

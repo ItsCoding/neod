@@ -22,9 +22,11 @@ import {
 } from "@/features/machines/list-model";
 import { OfflineBoxesBanner } from "@/features/machines/MachineBox";
 import { MachineCards } from "@/features/machines/MachineCards";
-import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import "@/components/box-chip.css";
 import { MachineTable } from "@/features/machines/MachineTable";
+import { MoveNotices } from "@/features/machines/move/MoveNotices";
+import { originalRows } from "@/features/machines/move/model";
+import { useMoves } from "@/features/machines/move/useMoves";
 import { usePowerControl } from "@/features/machines/PowerButtons";
 import { useCapacity, useIsoList } from "@/features/machines/queries";
 import { useMachines, useNow } from "@/features/machines/useMachines";
@@ -58,7 +60,10 @@ export function MachinesPage() {
 	const isoList = useIsoList();
 	const now = useNow();
 	const { request, dialog } = usePowerControl();
-	const boxes = useMachineBoxes();
+	const moves = useMoves();
+	const { boxes } = moves;
+	// the originals that moves keep are listed too, on the box they are on
+	const originals = boxes.multi ? originalRows(moves.originals, machines) : [];
 	const [chosenFilter, setFilter] = useState<Filter>("all");
 	const [boxFilter, setBoxFilter] = useState<string>("all");
 	const [query, setQuery] = useState("");
@@ -88,8 +93,19 @@ export function MachinesPage() {
 				.sort(byRunningThenName),
 		[machines, filter, query, activeBox],
 	);
+	// an original is neither running nor stopped: it shows under All
+	const needle = query.trim().toLowerCase();
+	const keptRows = originals
+		.filter(
+			(o) =>
+				filter === "all" &&
+				o.name.toLowerCase().includes(needle) &&
+				(activeBox === "all" || o.fromBox === activeBox),
+		)
+		.map((original) => ({ original, ...moves.originalMenu(original) }));
+	const total = machines.length + originals.length;
 	const counts: Record<Filter, number> = {
-		all: machines.length,
+		all: total,
 		running: machines.filter(isRunningLike).length,
 		stopped: machines.filter((m) => matchesFilter(m, "stopped")).length,
 		offline: machines.filter(isOffline).length,
@@ -107,6 +123,11 @@ export function MachinesPage() {
 	const subtitle = [
 		`${machines.length} ${machines.length === 1 ? "machine" : "machines"}`,
 		`${counts.running} running`,
+		...(originals.length > 0
+			? [
+					`${originals.length} ${originals.length === 1 ? "original" : "originals"} kept`,
+				]
+			: []),
 		// the capacity read is this box's: next to the count of every box it would be untrue, so with two boxes the card says it ("On <box>:")
 		...(capacity.data &&
 		!boxes.multi &&
@@ -176,7 +197,9 @@ export function MachinesPage() {
 				</p>
 			) : null}
 
-			{machines.length === 0 ? (
+			<MoveNotices moves={moves} />
+
+			{total === 0 ? (
 				error ? (
 					<Banner
 						kind="error"
@@ -240,7 +263,7 @@ export function MachinesPage() {
 								<legend className="sr-only">Filter by box</legend>
 								<Chip
 									pressed={activeBox === "all"}
-									count={machines.length}
+									count={total}
 									onClick={() => setBoxFilter("all")}
 								>
 									All boxes
@@ -250,7 +273,10 @@ export function MachinesPage() {
 										key={box.id}
 										color={box.color}
 										pressed={activeBox === box.id}
-										count={machines.filter((m) => m.box === box.id).length}
+										count={
+											machines.filter((m) => m.box === box.id).length +
+											originals.filter((o) => o.fromBox === box.id).length
+										}
 										onClick={() => setBoxFilter(box.id)}
 									>
 										{box.name}
@@ -272,7 +298,7 @@ export function MachinesPage() {
 					</div>
 
 					<OfflineBoxesBanner machines={machines} boxes={boxes} />
-					{visible.length === 0 ? (
+					{visible.length === 0 && keptRows.length === 0 ? (
 						<Card>
 							<Empty
 								icon="search"
@@ -301,6 +327,8 @@ export function MachinesPage() {
 							now={now}
 							request={request}
 							boxes={boxes}
+							extra={moves.menuFor}
+							originals={keptRows}
 						/>
 					) : (
 						<MachineCards
@@ -308,6 +336,8 @@ export function MachinesPage() {
 							now={now}
 							request={request}
 							boxes={boxes}
+							extra={moves.menuFor}
+							originals={keptRows}
 						/>
 					)}
 
@@ -324,6 +354,7 @@ export function MachinesPage() {
 				</>
 			)}
 			{dialog}
+			{moves.dialog}
 		</>
 	);
 }

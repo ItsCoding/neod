@@ -1,4 +1,9 @@
-import { APP_IDS, refusalMessage, type TerminalSession } from "@neo/shared";
+import {
+	APP_IDS,
+	refusalMessage,
+	TERMINAL_CLOSE,
+	type TerminalSession,
+} from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -1589,6 +1594,31 @@ describe("connection loss", () => {
 		expect(screen.queryByText(/Retrying in/)).toBeNull();
 	});
 
+	it("connects again by itself to a session that was shown as ended and runs after all", async () => {
+		renderWorkspace();
+		const first = await live();
+		act(() => first.serverClose(TERMINAL_CLOSE.ENDED));
+		const listed = (state: "running" | "ended") =>
+			act(() => {
+				lastQueryClient?.setQueryData(sessionsKey, [
+					session({ id: ID, name: "build", state }),
+				]);
+			});
+		listed("ended");
+		expect(await screen.findByText(/its tmux session is gone/)).toBeTruthy();
+		expect(FakeWebSocket.instances).toHaveLength(1);
+
+		listed("running");
+		await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+		act(() => {
+			FakeWebSocket.last.open();
+			FakeWebSocket.last.serverSend(hello());
+		});
+		await waitFor(() =>
+			expect(screen.queryByText(/its tmux session is gone/)).toBeNull(),
+		);
+	});
+
 	it("an attach that never says hello ends in an error after 15 s, with Try again", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		renderWorkspace();
@@ -1926,6 +1956,61 @@ function setVisibility(state: "visible" | "hidden") {
 		document.dispatchEvent(new Event("visibilitychange"));
 	});
 }
+
+describe("a target that is slow or does not answer", () => {
+	const push = (answering?: TerminalSession["answering"]) =>
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, [
+				session({ id: ID, name: "build", ...(answering ? { answering } : {}) }),
+			]);
+		});
+
+	it.each([
+		["the status line", true],
+		["the phone's status line", false],
+	])(
+		"is tagged in %s, with the sentence for a screen reader, until it answers",
+		async (_where, desktop) => {
+			mockViewport(desktop);
+			renderWorkspace();
+			await live();
+			// "Connected" is about the way to neod only: it gives way to the tag, which would contradict it
+			expect(screen.queryAllByText(/^Connected/)).not.toHaveLength(0);
+			push({ state: "slow", seconds: 7 });
+			const tag = await screen.findByText("Slow to respond");
+			expect(screen.queryAllByText(/^Connected/)).toHaveLength(0);
+			const status = tag.closest("output");
+			expect(status?.textContent).toContain(
+				"This host is responding very slowly. It may be under heavy load. Your sessions are kept.",
+			);
+			// the seconds change with every look; read out, they would repeat the whole tag each time
+			expect(status?.querySelector(".sr-only")?.textContent).not.toMatch(/\d/);
+
+			push({ state: "silent", retrySeconds: 30 });
+			expect(await screen.findByText("Not responding · retrying")).toBeTruthy();
+			expect(screen.queryByText(/session ended|process exited/i)).toBeNull();
+
+			push();
+			await waitFor(() => expect(status?.textContent).toBe(""));
+			expect(screen.queryAllByText(/^Connected/)).not.toHaveLength(0);
+		},
+	);
+
+	it("is called by the machine's name", async () => {
+		mocks.targets.mockResolvedValue([HOST_TARGET, vmTarget("available")]);
+		mocks.list.mockResolvedValue([
+			session({
+				id: ID,
+				target: "vm-web",
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+		]);
+		renderWorkspace();
+		expect(
+			await screen.findByText(/vm-web is not responding right now/),
+		).toBeTruthy();
+	});
+});
 
 describe("phone layout", () => {
 	it("shows the phone header and key bar, not the tab strip, below 720 px", async () => {

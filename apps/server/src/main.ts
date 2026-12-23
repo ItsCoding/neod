@@ -11,6 +11,7 @@ import {
 } from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
+import { seedMockHistory } from "./activity/procs/mock-seed.js";
 import { createApp } from "./app.js";
 import { mockPasskeyRpId } from "./auth/passkeys.js";
 import { createAuth } from "./auth/sessions.js";
@@ -349,6 +350,8 @@ const mockUpdate =
 const { features, unknown: unknownFeatures } = parseFeatureList(
 	env.NEO_FEATURES,
 );
+// Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
+seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
 // host one runs as the account the terminal runs as (home, /etc, /var/log ...), the roots one runs as the neo user in
 // a sandbox that sees the live NAS mounts (shares, stacks, VM images). No ssh: file bytes go straight between the

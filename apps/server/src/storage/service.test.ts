@@ -343,6 +343,22 @@ describe("state changes and attention", () => {
 		expect(seen.at(-1)).toEqual(["nas", "missing"]);
 	});
 
+	test("every probe of a share is reported with its name and time, and the names of the shares are listed", async () => {
+		const { service } = make();
+		const probes: Array<[string, number]> = [];
+		const off = service.onShareCheck((name, at) => probes.push([name, at]));
+		expect(service.shareNames()).toEqual([]);
+		await service.add(spec("nas"));
+		expect(service.shareNames()).toEqual(["nas"]);
+		probes.length = 0;
+		clock += 60_000;
+		await service.checkHealth();
+		expect(probes).toEqual([["nas", clock]]);
+		off();
+		await service.checkHealth();
+		expect(probes).toHaveLength(1);
+	});
+
 	test("a listener that throws does not stop the others", async () => {
 		const { service } = make();
 		let heard = 0;

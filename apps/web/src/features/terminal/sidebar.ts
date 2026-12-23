@@ -10,8 +10,9 @@ import type {
 	SidebarItem,
 	SidebarSection,
 } from "@/features/native/sidebar-model";
+import { ANSWER_LABEL } from "./answer-words";
 import { groupSessions, type SessionGroup } from "./groups";
-import { serverState } from "./servers/server-state";
+import { ownState, serverState } from "./servers/server-state";
 import { dotKind } from "./TabStrip";
 
 /** Why a machine's sessions cannot be opened right now (the manager says the same under the group). */
@@ -34,6 +35,12 @@ function dotOf(session: TerminalSession, device: DeviceInfo): StatusKind {
 		default:
 			return "neutral";
 	}
+}
+
+/** How a target answers, when not as usual, stands in place of the note about a machine that is not reached. */
+function answerFooter(group: SessionGroup): { footer?: string } {
+	const answering = group.sessions.find((s) => s.answering)?.answering;
+	return answering ? { footer: ANSWER_LABEL[answering.state] } : {};
 }
 
 const attached = (session: TerminalSession): number =>
@@ -116,7 +123,12 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 				items: group.sessions.map(item),
 				...(group.state === "online"
 					? {}
-					: { footer: OFFLINE_NOTE[group.state] }),
+					: {
+							footer: group.away
+								? `${group.away} is away`
+								: OFFLINE_NOTE[group.state],
+						}),
+				...(group.away ? {} : answerFooter(group)),
 			}),
 		);
 	if (!servers) return [{ id: "head", items: head }, ...groups];
@@ -132,12 +144,18 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 		items: [
 			...servers.map((server): SidebarItem => {
 				const own = grouped.find((g) => g.id === server.id)?.sessions;
+				const state = serverState(server, servers, input.now ?? Date.now());
+				// how it answers is said unless neod knows something of its sign-in
+				const answering = ownState(state)
+					? undefined
+					: own?.find((s) => s.answering)?.answering;
 				return {
 					id: `server:${server.id}`,
 					label: server.name,
 					href: href(`/terminal/servers?server=${server.id}`),
 					icon: "server" as const,
-					dot: serverState(server, servers, input.now ?? Date.now()).dot,
+					dot: state.dot,
+					...(answering ? { sub: ANSWER_LABEL[answering.state] } : {}),
 					...(own ? { children: own.map(item) } : {}),
 				};
 			}),

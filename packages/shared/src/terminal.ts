@@ -58,6 +58,10 @@ export type SessionId = z.infer<typeof SessionId>;
 
 export const tmuxName = (id: SessionId): string => `neo-${id}`;
 
+/** The name of a session the owner gave none, and of one whose row was gone when a listing showed it. */
+export const defaultSessionName = (id: string): string =>
+	`Session ${id.slice(0, 4)}`;
+
 export const DeviceKind = z.enum(["desktop", "phone"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
 
@@ -76,6 +80,26 @@ export const Attachment = z.object({
 });
 export type Attachment = z.infer<typeof Attachment>;
 
+/** A listing that takes longer than this makes its target "slow to respond". */
+export const TARGET_SLOW_MS = 5000;
+
+/**
+ * How the target of a session answers neod when that is not as usual. It is all neod knows: why, it cannot tell.
+ * `slow`: the listing that is out, or the last one, took `seconds`. `silent`: the last listing, or the question about one
+ * session, got no certain answer; neod asks again after `retrySeconds`.
+ */
+export const TargetAnswer = z.discriminatedUnion("state", [
+	z.object({
+		state: z.literal("slow"),
+		seconds: z.number().int().positive(),
+	}),
+	z.object({
+		state: z.literal("silent"),
+		retrySeconds: z.number().int().positive(),
+	}),
+]);
+export type TargetAnswer = z.infer<typeof TargetAnswer>;
+
 export const TerminalSession = z.object({
 	id: SessionId,
 	name: z.string().min(1),
@@ -92,6 +116,8 @@ export const TerminalSession = z.object({
 	mirrors: z.array(Attachment),
 	/** neod keeps the shell of this session on a saved server itself (no tmux there): it ends if the connection drops. */
 	kept: z.boolean().optional(),
+	/** Running sessions only, and only while their target is slow or does not answer. */
+	answering: TargetAnswer.optional(),
 });
 export type TerminalSession = z.infer<typeof TerminalSession>;
 
@@ -241,6 +267,13 @@ export const TerminalTarget = z.object({
 	kind: z.enum(["host", "vm", "container", "box", "server"]),
 	/** VM and box targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions (a box that is offline). */
 	state: z.enum(["available", "stopped", "unreachable"]).optional(),
+	/**
+	 * On the host's target only: a second box was added. Only then does the New session dialog ask for the machines that have no
+	 * terminal access yet; with one box it asks for nothing more than the targets.
+	 */
+	secondBox: z.literal(true).optional(),
+	/** A machine of another box that is away: the box's name. Its sessions and its terminal access are kept meanwhile. */
+	away: z.string().min(1).optional(),
 	/** Container targets on another box only: that box (the label names it). */
 	box: BoxId.optional(),
 	/** Container targets only: the stack the container belongs to, when it does. */

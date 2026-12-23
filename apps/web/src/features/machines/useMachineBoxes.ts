@@ -22,10 +22,11 @@ const READING: MachineBoxes = { ...NONE, pending: true };
  * The boxes the Machines app names. They are read only where Settings may be used (a hidden app would refuse the read, and the
  * refusal is audited), so with no second box, or where the boxes cannot be read, nothing changes in the Machines app.
  */
-export function useMachineBoxes(): MachineBoxes {
+export function useMachineBoxes(wanted = true): MachineBoxes {
 	const featureOn = useFeatures()?.includes("settings") === true;
 	const levels = useAccess()?.levels;
-	const on = featureOn && mayOpen(levels, "settings");
+	// `wanted` false: the caller has nothing to show of the boxes now, so nothing is asked for them
+	const on = wanted && featureOn && mayOpen(levels, "settings");
 	const query = useBoxes({ enabled: on, watch: on });
 	const data = query.data;
 	const pending = on && query.isPending;

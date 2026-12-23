@@ -459,7 +459,14 @@ export const machinesRouter = router({
 	get: authedProcedure
 		.input(MachineRefInput)
 		.output(MachineDetail)
-		.query(({ ctx, input }) => machinesOf(ctx).get(input.name)),
+		.query(async ({ ctx, input }) => {
+			const machines = machinesOf(ctx);
+			const detail = await machines.get(input.name);
+			// a page that cannot tell that there is a second box still warns before the only copy is deleted
+			return machines.originals.get(detail.id)
+				? { ...detail, keptOriginal: true }
+				: detail;
+		}),
 
 	capacity: authedProcedure
 		.output(HostCapacity)

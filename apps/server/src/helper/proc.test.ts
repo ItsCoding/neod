@@ -10,11 +10,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HELPER_MAX_RESPONSE_BYTES, ProcTopResult } from "@neo/shared";
+import {
+	HELPER_MAX_RESPONSE_BYTES,
+	HELPER_OPS,
+	PROC_BRIEF_CHARS,
+	PROC_DESCRIBE_MAX,
+	PROC_SAMPLE_MAX,
+	ProcSampleResult,
+	ProcTopResult,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { LIMITS } from "./limits.js";
 import {
 	createProcModule,
+	listPids,
 	type ProcDeps,
 	parsePasswd,
 	parseStat,
@@ -45,11 +54,26 @@ interface Fake {
 	uid?: number;
 	/** Written verbatim instead of a generated stat line. */
 	rawStat?: string;
+	ppid?: number;
+	flags?: number;
+	minflt?: number;
+	cminflt?: number;
+	/** Written verbatim as `io`; null leaves the file out. */
+	io?: string | null;
 }
+
+/** `/proc/<pid>/io` as the kernel prints it. */
+const ioText = (read: number, write: number): string =>
+	`rchar: 1\nwchar: 2\nsyscr: 3\nsyscw: 4\nread_bytes: ${read}\nwrite_bytes: ${write}\ncancelled_write_bytes: 4096\n`;
 
 const statLine = (f: Fake, ticks: number): string => {
 	const fields = Array.from({ length: 52 }, () => "0");
 	fields[0] = "S";
+	// field n of proc(5) is fields[n - 3]
+	fields[1] = String(f.ppid ?? 1);
+	fields[6] = String(f.flags ?? 0);
+	fields[7] = String(f.minflt ?? 0);
+	fields[8] = String(f.cminflt ?? 0);
 	fields[11] = String(Math.floor(ticks / 2));
 	fields[12] = String(ticks - Math.floor(ticks / 2));
 	fields[19] = String(f.start ?? 1000);
@@ -63,6 +87,7 @@ function plant(f: Fake): void {
 	const dir = dirOf(f.pid);
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "stat"), f.rawStat ?? statLine(f, f.ticks ?? 0));
+	if (f.io !== null) writeFileSync(join(dir, "io"), f.io ?? ioText(0, 0));
 	if (f.cmdline !== null)
 		writeFileSync(
 			join(dir, "cmdline"),
@@ -103,11 +128,21 @@ function make(
 			return fake ? (uids[pid] ?? fake.uid ?? 0) : null;
 		},
 		cpuCount: () => 4,
+		listPids,
 		limits: { ...LIMITS },
 		...over,
 	};
 	const module = createProcModule(deps);
-	return { top: module.ops["proc.top"], deps, module };
+	return {
+		top: module.ops["proc.top"],
+		sample: module.ops["proc.sample"],
+		/** Lets time pass on the helper's monotonic clock. */
+		tick: (ms: number) => {
+			clock += ms;
+		},
+		deps,
+		module,
+	};
 }
 
 describe("proc.top ranking", () => {
@@ -410,7 +445,14 @@ describe("what is listed and what is opened", () => {
 			.replace(/\/\*[\s\S]*?\*\//g, "")
 			.replace(/^\s*\/\/.*$/gm, "");
 		// the files it reads below /proc, by name
-		for (const allowed of ["stat", "cmdline", "cgroup", "meminfo", "smaps"])
+		for (const allowed of [
+			"stat",
+			"io",
+			"cmdline",
+			"cgroup",
+			"meminfo",
+			"smaps",
+		])
 			expect(source, allowed).toContain(`"${allowed}"`);
 		for (const forbidden of [
 			"environ",
@@ -425,6 +467,367 @@ describe("what is listed and what is opened", () => {
 			"runChild",
 		])
 			expect(source, forbidden).not.toContain(forbidden);
+	});
+});
+
+describe("the number of processors", () => {
+	// Node's os.cpus() reads the frequency files of every processor under /sys on each call
+	test("is read once when the helper starts, however often a look is taken", async () => {
+		let reads = 0;
+		const { sample, top, tick } = make([{ pid: 1, comm: "systemd" }], {
+			cpuCount: () => {
+				reads += 1;
+				return 4;
+			},
+		});
+		expect((await sample({ describe: [] })).cpuCount).toBe(4);
+		tick(60_000);
+		expect((await sample({ describe: [] })).cpuCount).toBe(4);
+		expect((await top({ sort: "cpu", limit: 5 })).cpuCount).toBe(4);
+		expect((await top({ sort: "cpu", limit: 5 })).cpuCount).toBe(4);
+		expect(reads).toBe(1);
+	});
+});
+
+describe("proc.sample counters", () => {
+	test("every process with its parent, faults, CPU time, memory and the two byte counters", async () => {
+		writeFileSync(join(root, "proc", "meminfo"), "MemTotal: 1000 kB\n");
+		const { sample } = make([
+			{ pid: 1, comm: "systemd", ppid: 0, start: 7 },
+			{
+				pid: 42,
+				comm: "dd",
+				ppid: 1,
+				start: 900,
+				ticks: 33,
+				rssPages: 3,
+				minflt: 120,
+				cminflt: 30,
+				io: ioText(33554432, 8192),
+			},
+		]);
+		const out = await sample({ describe: [] });
+		expect(ProcSampleResult.parse(out)).toEqual(out);
+		expect(out.processes[1]).toEqual({
+			pid: 42,
+			startTime: 900,
+			ppid: 1,
+			name: "dd",
+			ticks: 33,
+			rssBytes: 3 * 4096,
+			kernel: false,
+			faults: 150,
+			childFaults: 30,
+			ended: false,
+			// write_bytes, not the line that ends the same way: cancelled_write_bytes
+			io: { readBytes: 33554432, writeBytes: 8192 },
+		});
+		expect(out.processes.map((p) => p.pid)).toEqual([1, 42]);
+		expect(out).toMatchObject({
+			sampledAt: 1_700_000_000_000,
+			monotonicMs: 10_000,
+			cpuCount: 4,
+			memTotalBytes: 1000 * 1024,
+			totalProcesses: 2,
+			truncated: false,
+			details: [],
+		});
+	});
+
+	test.each([
+		["missing", null],
+		["empty", ""],
+		["garbage", "not an io file"],
+		["without write_bytes", "read_bytes: 5\n"],
+		["a negative counter", "read_bytes: -5\nwrite_bytes: 1\n"],
+		[
+			"a counter past exact numbers",
+			"read_bytes: 99999999999999999\nwrite_bytes: 1\n",
+		],
+	])(
+		"an io file that is %s gives null, and the process stays",
+		async (_n, io) => {
+			const { sample } = make([{ pid: 5, io }]);
+			const out = await sample({ describe: [] });
+			expect(out.processes.map((p) => [p.pid, p.io])).toEqual([[5, null]]);
+		},
+	);
+
+	test("an io file that cannot be read gives null", async () => {
+		const { sample } = make([{ pid: 5, io: null }]);
+		// reading a folder fails like a refused read does
+		mkdirSync(join(dirOf(5), "io"));
+		expect((await sample({ describe: [] })).processes[0]?.io).toBeNull();
+	});
+
+	test("a name with spaces and parentheses keeps the parent and the faults right", async () => {
+		const { sample } = make([
+			{
+				pid: 1,
+				comm: "a) S 1 2 3 (b",
+				ppid: 77,
+				minflt: 5,
+				cminflt: 2,
+			},
+		]);
+		expect((await sample({ describe: [] })).processes[0]).toMatchObject({
+			name: "a) S 1 2 3 (b",
+			ppid: 77,
+			faults: 7,
+			childFaults: 2,
+		});
+	});
+
+	test("the kernel flag is PF_KTHREAD in field 9", async () => {
+		const { sample } = make([
+			{ pid: 2, comm: "kthreadd", flags: 0x00208040 },
+			{ pid: 3, comm: "bash", flags: 0x00400000 },
+		]);
+		expect(
+			(await sample({ describe: [] })).processes.map((p) => p.kernel),
+		).toEqual([true, false]);
+	});
+
+	test("a process that is gone at the second listing is `ended`, one that only appears then is not listed", async () => {
+		let listings = 0;
+		const { sample } = make(
+			[
+				{ pid: 1, comm: "parent" },
+				{ pid: 2, comm: "child", io: ioText(10, 20) },
+			],
+			{
+				listPids: async (procRoot) => {
+					listings += 1;
+					if (listings === 2) {
+						rmSync(dirOf(2), { recursive: true });
+						plant({ pid: 3 });
+					}
+					return listPids(procRoot);
+				},
+			},
+		);
+		const out = await sample({ describe: [2] });
+		expect(listings).toBe(2);
+		expect(out.processes.map((p) => [p.pid, p.ended])).toEqual([
+			[1, false],
+			[2, true],
+		]);
+		// its counters are the last ones seen; it gets no details any more
+		expect(out.processes[1]?.io).toEqual({ readBytes: 10, writeBytes: 20 });
+		expect(out.details).toEqual([]);
+	});
+
+	test("a pid without a readable stat is skipped", async () => {
+		const { sample } = make([{ pid: 1, rawStat: "garbage" }, { pid: 2 }]);
+		const out = await sample({ describe: [1] });
+		expect(out.processes.map((p) => p.pid)).toEqual([2]);
+		expect(out.totalProcesses).toBe(1);
+	});
+
+	test("with more processes than it examines it says so", async () => {
+		const { sample } = make(
+			Array.from({ length: 6 }, (_, i) => ({ pid: i + 1 })),
+			{ limits: { ...LIMITS, procMaxExamined: 4 } },
+		);
+		const out = await sample({ describe: [] });
+		expect(out.truncated).toBe(true);
+		expect(out.processes.map((p) => p.pid)).toEqual([1, 2, 3, 4]);
+		// not ended: they are listed, only not examined
+		expect(out.processes.every((p) => !p.ended)).toBe(true);
+	});
+
+	test("past the deadline it answers with what it has and says so", async () => {
+		let at = 0;
+		const { sample } = make(
+			Array.from({ length: 6 }, (_, i) => ({ pid: i + 1 })),
+			{
+				// every look at the clock is 600 ms later than the one before
+				monotonic: () => {
+					at += 600;
+					return at;
+				},
+				limits: { ...LIMITS, procConcurrency: 1 },
+			},
+		);
+		const out = await sample({ describe: [] });
+		expect(out.truncated).toBe(true);
+		expect(out.processes.length).toBeGreaterThan(0);
+		expect(out.processes.length).toBeLessThan(6);
+		expect(out.processes.every((p) => !p.ended)).toBe(true);
+	});
+
+	test("a second call within a second is answered from the last look, a later one reads again", async () => {
+		const { sample, tick } = make([{ pid: 1, io: ioText(1, 1) }]);
+		const first = await sample({ describe: [] });
+		writeFileSync(join(dirOf(1), "io"), ioText(2, 2));
+		tick(999);
+		const second = await sample({ describe: [] });
+		expect(second.processes).toEqual(first.processes);
+		expect(second.monotonicMs).toBe(first.monotonicMs);
+		tick(1);
+		const third = await sample({ describe: [] });
+		expect(third.processes[0]?.io).toEqual({ readBytes: 2, writeBytes: 2 });
+		expect(third.monotonicMs).toBe(first.monotonicMs + 1000);
+	});
+
+	test("two calls at the same time share one pass over /proc", async () => {
+		let listings = 0;
+		const { sample } = make([{ pid: 1 }], {
+			listPids: (procRoot) => {
+				listings += 1;
+				return listPids(procRoot);
+			},
+		});
+		await Promise.all([sample({ describe: [] }), sample({ describe: [] })]);
+		expect(listings).toBe(2);
+	});
+
+	test("a failed look is not kept: the next call reads again", async () => {
+		let broken = true;
+		const { sample } = make([{ pid: 1 }], {
+			listPids: (procRoot) => {
+				if (broken) return Promise.reject(new Error("no /proc"));
+				return listPids(procRoot);
+			},
+		});
+		await expect(sample({ describe: [] })).rejects.toMatchObject({
+			code: "INTERNAL",
+		});
+		broken = false;
+		expect((await sample({ describe: [] })).processes).toHaveLength(1);
+	});
+});
+
+describe("proc.sample details", () => {
+	test("only for the described processes: user, redacted command line and scope", async () => {
+		const { sample } = make([
+			{ pid: 1 },
+			{
+				pid: 2,
+				uid: 995,
+				start: 55,
+				cmdline: "app\0--password=hunter2\0",
+				cgroup: "0::/system.slice/neo.service\n",
+			},
+			{ pid: 3, comm: "kworker/0:1", cmdline: "" },
+		]);
+		const out = await sample({ describe: [2, 3, 2, 4711] });
+		expect(out.details).toEqual([
+			{
+				pid: 2,
+				startTime: 55,
+				user: "neo",
+				command: "app --password=[redacted]",
+				brief: "app",
+				scope: { kind: "unit", name: "neo.service" },
+			},
+			expect.objectContaining({
+				pid: 3,
+				command: "[kworker/0:1]",
+				brief: "[kworker/0:1]",
+			}),
+		]);
+	});
+
+	test("the details stop at the deadline of the call; the counters are whole and not marked truncated", async () => {
+		const { sample, tick, deps } = make([{ pid: 1 }, { pid: 2 }, { pid: 3 }], {
+			limits: { ...LIMITS, procConcurrency: 1 },
+		});
+		const owner = deps.ownerOf;
+		// every process whose details are read takes 1.5 s
+		deps.ownerOf = async (dir) => {
+			tick(1500);
+			return owner(dir);
+		};
+		const out = await sample({ describe: [1, 2, 3] });
+		expect(out.details.map((d) => d.pid)).toEqual([1, 2]);
+		expect(out.processes).toHaveLength(3);
+		// a truncated look would read as "some processes were not examined"
+		expect(out.truncated).toBe(false);
+	});
+
+	test("a call within a second still gets the details it asks for, from the same look", async () => {
+		const { sample } = make([{ pid: 1 }, { pid: 2 }]);
+		expect((await sample({ describe: [1] })).details).toMatchObject([
+			{ pid: 1 },
+		]);
+		expect((await sample({ describe: [2] })).details).toMatchObject([
+			{ pid: 2 },
+		]);
+	});
+
+	test("a pid taken by another process between `stat` and the details gets none", async () => {
+		const { sample, deps } = make([{ pid: 8, start: 1 }]);
+		const owner = deps.ownerOf;
+		deps.ownerOf = async (dir) => {
+			writeFileSync(join(dirOf(8), "stat"), statLine({ pid: 8, start: 2 }, 0));
+			return owner(dir);
+		};
+		const out = await sample({ describe: [8] });
+		expect(out.processes[0]?.startTime).toBe(1);
+		expect(out.details).toEqual([]);
+	});
+
+	test("the arguments: at most 256 pids, whole positive numbers, nothing else", () => {
+		const args = HELPER_OPS["proc.sample"].args;
+		const pids = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+		expect(args.safeParse({ describe: [] }).success).toBe(true);
+		expect(args.safeParse({ describe: pids(256) }).success).toBe(true);
+		for (const bad of [
+			{},
+			{ describe: pids(257) },
+			{ describe: [0] },
+			{ describe: [1.5] },
+			{ describe: ["1"] },
+			{ describe: ["../1"] },
+			{ describe: [], path: "/etc/shadow" },
+		])
+			expect(args.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+	});
+
+	test("the largest answer the schema allows stays below the helper's answer limit", () => {
+		// three bytes each in the answer: the worst a cleaned text can be
+		const wide = (n: number) => "€".repeat(n);
+		const big = Number.MAX_SAFE_INTEGER;
+		const worst = {
+			sampledAt: big,
+			monotonicMs: big,
+			cpuCount: 1024,
+			memTotalBytes: big,
+			totalProcesses: big,
+			truncated: false,
+			processes: Array.from({ length: PROC_SAMPLE_MAX }, () => ({
+				pid: big,
+				startTime: big,
+				ppid: big,
+				name: wide(64),
+				ticks: big,
+				rssBytes: big,
+				kernel: false,
+				faults: big,
+				childFaults: big,
+				ended: false,
+				io: { readBytes: big, writeBytes: big },
+			})),
+			details: Array.from({ length: PROC_DESCRIBE_MAX }, () => ({
+				pid: big,
+				startTime: big,
+				user: wide(32),
+				command: wide(200),
+				brief: wide(PROC_BRIEF_CHARS),
+				scope: { kind: "container", name: wide(100) },
+			})),
+		};
+		expect(ProcSampleResult.safeParse(worst).success).toBe(true);
+		expect(Buffer.byteLength(JSON.stringify(worst))).toBeLessThan(
+			HELPER_MAX_RESPONSE_BYTES - 1024,
+		);
+		expect(
+			ProcSampleResult.safeParse({
+				...worst,
+				processes: [...worst.processes, worst.processes[0]],
+			}).success,
+		).toBe(false);
 	});
 });
 

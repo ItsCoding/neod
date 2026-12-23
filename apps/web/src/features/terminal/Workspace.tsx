@@ -30,6 +30,7 @@ import { useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
+import { SessionAnswerTag } from "./AnswerTag";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
@@ -66,10 +67,11 @@ import {
 	type ServerOfSession,
 	serverCardFor,
 } from "./servers/ServerOverlay";
-import { serverState } from "./servers/server-state";
+import { ownState, serverState } from "./servers/server-state";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
+import { useBackFromEnded } from "./useBackFromEnded";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import {
@@ -617,6 +619,7 @@ export function Workspace({
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
+	useBackFromEnded(sessionId, listed?.state, socket);
 
 	// The list says `kept` only while the session runs; what was seen then still holds once it has ended. A running one that
 	// is not kept is a tmux session, whatever the server's setting says by now.
@@ -654,6 +657,12 @@ export function Workspace({
 			? (serverName.current ?? "the server")
 			: undefined;
 	const colourOf = useServerColours(sessions.data);
+	// The tag of how the target answers gives way to what is known for certain: what neod knows of a saved server's sign-in,
+	// and that this tab waits for another one.
+	const tagged =
+		session && (socket.waiting || (server && ownState(server.state)))
+			? { ...session, answering: undefined }
+			: session;
 
 	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
 	const setTitle = useRef(win?.setTitle);
@@ -1018,6 +1027,7 @@ export function Workspace({
 			) : (
 				<PhoneHeader
 					unlisted={unlisted !== undefined}
+					session={tagged}
 					socket={socket}
 					name={name}
 					sessionId={sessionId}
@@ -1082,15 +1092,18 @@ export function Workspace({
 					server={server}
 					socket={socket}
 					name={name}
-					session={session}
+					session={tagged}
 					device={device}
 					size={size}
 				/>
 			) : // The chat view is read only: there is no key bar to type into it and no terminal size to show.
-			chat ? null : (
+			chat ? (
+				<SessionAnswerTag session={tagged} />
+			) : (
 				<>
 					<PhoneStatus
 						unlisted={unlisted !== undefined}
+						session={tagged}
 						socket={socket}
 						size={size}
 						fontSize={settings.fontSize}

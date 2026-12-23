@@ -136,6 +136,12 @@ export function withContainerShells(
 			return shells.list(target as string);
 		},
 
+		async has(id, target) {
+			if (shells.has(id)) return "running";
+			if (await isContainerTarget(target)) return "no-session";
+			return inner.has(id, target);
+		},
+
 		async attach(id, attach) {
 			const attachment = shells.attach(id, attach);
 			if (attachment) return attachment;

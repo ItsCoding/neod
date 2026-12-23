@@ -11,11 +11,23 @@ const mocks = vi.hoisted(() => ({
 	go: vi.fn(),
 	features: vi.fn(),
 	servers: vi.fn(),
+	machines: vi.fn(),
+	boxes: vi.fn(),
+}));
+
+// what the list of machines without terminal access reads
+vi.mock("@/lib/features", () => ({ useFeatures: () => mocks.features() }));
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => undefined }));
+vi.mock("@/features/machines/queries", () => ({
+	machinesKey: ["machines"],
+	fetchMachines: mocks.machines,
+}));
+vi.mock("@/features/machines/useMachineBoxes", () => ({
+	useMachineBoxes: () => mocks.boxes(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		features: { list: { query: mocks.features } },
 		sshServers: { list: { query: mocks.servers } },
 		terminal: {
 			targets: { list: { query: mocks.targets } },
@@ -25,8 +37,16 @@ vi.mock("@/lib/trpc", () => ({
 }));
 vi.mock("@/components/shell/nav", () => ({
 	useGo: () => mocks.go,
-	NavLink: ({ href, ...props }: { href: string }) => (
-		<a href={href} {...props} />
+	// the router is not part of this test
+	NavLink: ({ onClick, ...props }: React.ComponentProps<"a">) => (
+		<a
+			{...props}
+			href={props.href}
+			onClick={(event) => {
+				event.preventDefault();
+				onClick?.(event);
+			}}
+		/>
 	),
 }));
 
@@ -37,7 +57,12 @@ const TARGETS = [
 	{ id: WEB, label: "webapp-web-1", kind: "container", stack: "webapp" },
 ];
 
-function renderDialog(props: { initialTarget?: string } = {}) {
+function renderDialog(
+	props: {
+		initialTarget?: string;
+		onOpenChange?: (open: boolean) => void;
+	} = {},
+) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -52,8 +77,45 @@ beforeEach(() => {
 	mocks.targets.mockReset().mockResolvedValue(TARGETS);
 	mocks.create.mockReset().mockResolvedValue({ id: "abc1234567" });
 	mocks.go.mockReset();
-	mocks.features.mockReset().mockResolvedValue(["terminal"]);
+	mocks.features.mockReset().mockReturnValue(["terminal"]);
 	mocks.servers.mockReset().mockResolvedValue([]);
+	mocks.machines.mockReset().mockResolvedValue([]);
+	mocks.boxes
+		.mockReset()
+		.mockReturnValue({ multi: false, boxes: [], byId: new Map() });
+});
+
+describe("New terminal session: a machine without terminal access", () => {
+	it("closes when the machine's page is opened, so it does not stay over that page", async () => {
+		mocks.features.mockReturnValue(["terminal", "terminal.vms", "machines"]);
+		mocks.machines.mockResolvedValue([
+			{ name: "media-server", box: "local", offline: false },
+		]);
+		const [host, ...rest] = TARGETS;
+		mocks.targets.mockResolvedValue([{ ...host, secondBox: true }, ...rest]);
+		const onOpenChange = vi.fn();
+		const user = userEvent.setup();
+		renderDialog({ onOpenChange });
+		await user.click(
+			await screen.findByRole("link", {
+				name: "Set up terminal access for media-server",
+			}),
+		);
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+	});
+
+	it("with one box the dialog is as it was: no set-up list, and nothing more is asked", async () => {
+		mocks.features.mockReturnValue(["terminal", "terminal.vms", "machines"]);
+		mocks.machines.mockResolvedValue([
+			{ name: "media-server", box: "local", offline: false },
+		]);
+		renderDialog();
+		await screen.findByText("This host", { selector: "b" });
+		expect(mocks.targets).toHaveBeenCalledTimes(1);
+		expect(mocks.machines).not.toHaveBeenCalled();
+		expect(mocks.boxes).not.toHaveBeenCalled();
+		expect(screen.queryByText("No terminal access yet")).toBeNull();
+	});
 });
 
 describe("New terminal session: containers", () => {
@@ -148,7 +210,7 @@ describe("New terminal session: saved servers", () => {
 		server({ id: "srv-00000003", name: "db-01", tmux: false }),
 	];
 	beforeEach(() => {
-		mocks.features.mockResolvedValue(["terminal", "terminal.servers"]);
+		mocks.features.mockReturnValue(["terminal", "terminal.servers"]);
 		mocks.servers.mockResolvedValue(SERVERS);
 		mocks.targets.mockResolvedValue([
 			...SERVERS.map((s) => ({
@@ -163,9 +225,36 @@ describe("New terminal session: saved servers", () => {
 		]);
 	});
 
+	it("says of a machine that its box is away, and of a server that did not answer its address", async () => {
+		mocks.targets.mockResolvedValue([
+			{
+				id: "dev-box",
+				label: "dev-box",
+				kind: "vm",
+				state: "unreachable",
+				away: "box-2",
+			},
+			{
+				id: "srv-00000001",
+				label: "web-02",
+				kind: "server",
+				state: "unreachable",
+				colour: "blue",
+			},
+		]);
+		renderDialog();
+		expect(
+			await screen.findByText("box-2 is away. Sessions in it are kept."),
+		).toBeTruthy();
+		expect(await screen.findByText("user@192.168.1.50:22")).toBeTruthy();
+		expect(screen.queryByText(/Not reachable over ssh/)).toBeNull();
+	});
+
 	it("lists the places in their order, servers last with a way to add one", async () => {
 		renderDialog();
 		await screen.findByText("Add a server…");
+		// the way to add one is there before the targets are
+		await screen.findByText("shed");
 		expect(
 			screen
 				.getAllByRole("group")

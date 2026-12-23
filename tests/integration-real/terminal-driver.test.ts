@@ -127,7 +127,22 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 		);
 		expect(foreign.status, foreign.err).toBe(0);
 
+		let server = "";
+		let socket = "";
 		first = await scenario(["one", HOSTILE_CWD], (name, detail) => {
+			if (name === "stall") {
+				[server = "", socket = ""] = tmux(
+					"display-message",
+					"-p",
+					"#{pid} #{socket_path}",
+				)
+					.out.trim()
+					.split(" ");
+				run(["kill", "-STOP", server], "user");
+			}
+			if (name === "resume") run(["kill", "-CONT", server], "user");
+			if (name === "deny") run(["chmod", "000", socket], "user");
+			if (name === "allow") run(["chmod", "660", socket], "user");
 			if (name !== "both-attached") return;
 			// tmux's view of the two clients, while they are attached.
 			readonlyFlags = tmux(
@@ -178,7 +193,7 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 
 	it("a mirror sees the output, is read-only in tmux, and does not resize the window", () => {
 		const r = first.result;
-		expect(first.checkpoints).toEqual(["both-attached"]);
+		expect(first.checkpoints[0]).toBe("both-attached");
 		expect(r.mirrorSawControl).toBe(true);
 		expect(r.mirrorTypedAppears).toBe(false);
 		expect(r.clientsWhileBoth).toBe(2);
@@ -198,6 +213,20 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 		expect(r.hostileGone).toBe(true);
 		expect(run(["test", "-e", "/var/tmp/neo-pwned"]).status).not.toBe(0);
 		expect(String(r.captureGone)).toMatch(/can't find/);
+	});
+
+	it("a listing that is held up ends no session: it is there afterwards", () => {
+		const r = first.result;
+		expect(r.stalledList).toBe("failed");
+		expect(r.stalledHas).toBe("failed");
+		expect(r.afterStall).toEqual({
+			listed: true,
+			has: "running",
+			never: "no-session",
+		});
+		// the same for a socket tmux may not open
+		expect(r.deniedList).toBe("failed");
+		expect(r.deniedHas).toBe("failed");
 	});
 
 	it("opens the identity once per ssh invocation, records the host key, and removes the files", () => {
@@ -226,6 +255,7 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 			sawNewOutput: true,
 			killed: true,
 		});
+		expect(["no-server", "no-session"]).toContain(second.result.hasAfterKill);
 		expect(tmux("has-session", "-t", `=neo-${id}`).status).not.toBe(0);
 	}, 240_000);
 });

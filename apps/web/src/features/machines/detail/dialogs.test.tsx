@@ -244,3 +244,23 @@ describe("clone input", () => {
 		});
 	});
 });
+
+describe("deleting a machine that was moved", () => {
+	it("says that the original stays, and that it is the only copy without this machine", () => {
+		render(
+			<QueryClientProvider client={queryClient}>
+				<ToastProvider>
+					<DeleteDialog
+						machine={detailOf(STOPPED)}
+						originalOn="neo-host"
+						onClose={() => {}}
+						onDeleted={() => {}}
+					/>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"The original of this machine is kept on neo-host, and deleting the machine does not delete it. Without this machine it is the only copy.",
+		);
+	});
+});

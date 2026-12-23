@@ -65,7 +65,13 @@ function rig() {
 	/** Every ssh that got a terminal of its own, with whether it still runs. */
 	const shells: ReturnType<typeof fakePty>[] = [];
 	/** What the next programs end with: a test sets it to fail them. */
-	const ssh: { code: number; stderr: string; held?: Promise<void> } = {
+	const ssh: {
+		code: number;
+		stderr: string;
+		held?: Promise<void>;
+		/** The password is refused at the question for one session by name. */
+		denyHas?: boolean;
+	} = {
 		code: 0,
 		stderr: "",
 	};
@@ -89,7 +95,16 @@ function rig() {
 				return { code: 0, stdout: "", stderr: "" };
 			started.push(args);
 			await ssh.held;
+			if (ssh.denyHas && args.some((a) => a.includes("has-session")))
+				return {
+					code: 255,
+					stdout: "",
+					stderr: "user@192.168.1.50: Permission denied (password).\r\n",
+				};
 			if (ssh.code === 0) loggedIn(args);
+			// the server's tmux has no session: asked for one by name, it says so
+			if (ssh.code === 0 && args.some((a) => a.includes("has-session")))
+				return { code: 1, stdout: "", stderr: "can't find session: neo-x\n" };
 			return {
 				code: ssh.code,
 				stdout: ssh.code === 0 ? "neod-login:ok\n" : "",
@@ -194,8 +209,12 @@ describe("resolve", () => {
 		t.targets.tmuxMissing(web.id);
 		expect(await keep()).toBe("neod");
 		expect(t.service.get(web.id).tmux).toBe(false);
+		// for want of tmux: sessions from before may still run there
+		const noTmux = async () => (await t.targets.resolve(web.id)).server?.noTmux;
+		expect(await noTmux()).toBe(true);
 		t.store.update(web.id, { tmuxPresent: true, keep: "neod" });
 		expect(await keep()).toBe("neod");
+		expect(await noTmux()).toBeUndefined();
 	});
 
 	test("an answer to the session list counts as reached only when the server was asked", async () => {
@@ -348,6 +367,26 @@ describe("a marked password starts nothing", () => {
 		expect(t.started).toHaveLength(1);
 	});
 
+	// a session ends only on tmux's own word, and asking for it must not send a refused password again
+	test("a password refused at the question for one session keeps it, and nothing more is asked", async () => {
+		const t = rig();
+		const web = await t.withPassword();
+		t.session(web.id);
+		t.ssh.denyHas = true;
+		await t.registry.reconcile();
+		const started = t.started.length;
+		expect(t.started.at(-1)?.join(" ")).toContain("has-session");
+		expect(t.service.get(web.id).refused?.by).toBe("dest");
+		for (let i = 0; i < 3; i += 1) {
+			t.clock.now += 3_600_000;
+			await t.registry.reconcile();
+		}
+		expect(t.started).toHaveLength(started);
+		const session = t.registry.get("abcdefghij");
+		expect(session?.state).toBe("running");
+		expect(session?.answering).toBeUndefined();
+	});
+
 	test("a jump host's password blocks every server behind it, and entering it once frees them all", async () => {
 		const t = rig();
 		const jump = await t.bastion();
@@ -446,6 +485,8 @@ describe("what a server's answers may do to the session list", () => {
 								paneCommand: "sh",
 								cwd: "/",
 							})),
+				// an id of an earlier round is gone: tmux says so
+				has: async () => "no-session",
 				adopt: async () => {
 					throw new Error("nothing is adopted here");
 				},
@@ -550,12 +591,13 @@ describe("the session list", () => {
 		expect(t.started).toEqual([]);
 		t.session(web.id);
 		await t.registry.reconcile();
-		expect(t.started).toHaveLength(1);
+		expect(t.started).toHaveLength(2);
 		expect(t.started[0]?.join(" ")).toContain("list-sessions");
-		// tmux did not list it: it has ended, and the server is not asked again
+		expect(t.started[1]?.join(" ")).toContain("has-session");
+		// tmux did not list it and, asked by name, does not have it: it has ended, and the server is not asked again
 		expect(t.registry.get("abcdefghij")?.state).toBe("ended");
 		await t.registry.reconcile();
-		expect(t.started).toHaveLength(1);
+		expect(t.started).toHaveLength(2);
 	});
 
 	test("a server that cannot be reached keeps its sessions and is asked again later and later", async () => {

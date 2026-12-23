@@ -117,9 +117,36 @@ export interface RawSystemFacts {
 }
 
 /** Reads cgroup v2, `/proc` and `/sys` for the Activity app. Read-only; nothing here needs root. */
+/** One TCP socket of the host's network: its counts since it was made. No address: see `real/tcp-sockets.ts`. */
+export interface TcpSocket {
+	inode: number;
+	sent: number;
+	received: number;
+	/** Its peer is the NFS service of the NAS. */
+	nas: boolean;
+}
+export interface TcpSockets {
+	sockets: TcpSocket[];
+	/** There were more sockets than are listed. */
+	truncated: boolean;
+}
+
+/** What the NFS client says about its mounts: kernel tables only, so reading them asks the NAS nothing. */
+export interface NfsTables {
+	/** `/proc/self/mountstats`. */
+	mountstats: string;
+	/** `/proc/self/mountinfo`. */
+	mountinfo: string;
+	/** Shares these tables hold whether neod set them up or not: the scripted ones of the mock host. */
+	shares?: string[];
+}
+
 export interface ActivityDriver {
 	scopes(): Promise<ScopeSnapshot>;
 	facts(): Promise<RawSystemFacts>;
+	nfsTables(): Promise<NfsTables>;
+	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
+	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----
@@ -234,6 +261,9 @@ export interface TerminalSpec {
 	command?: string;
 }
 
+/** What `TerminalDriver.has` answers about one session; "no-server": no tmux server runs, so none of the target's sessions. */
+export type SessionPresence = "running" | "no-session" | "no-server";
+
 /** One tmux session as the driver sees it, from `tmux list-sessions` / `list-panes`. */
 export interface RemoteSession {
 	/** The neo id of a `neo-<id>` session; null for a session that was not started by neo (see `adopt`). */
@@ -281,6 +311,8 @@ export interface ResolvedServer {
 	endpoint: ServerEndpoint;
 	/** `tmux`: in neod's own tmux server on the server (as a machine's). `neod`: an `ssh -tt` login shell kept by this process. */
 	keep: "tmux" | "neod";
+	/** `keep` is `neod` only because tmux was not found there: tmux sessions from before may still run on the server. */
+	noTmux?: boolean;
 	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
 	label?: string;
 	jumpLabel?: string;
@@ -367,6 +399,11 @@ export interface TerminalDriver {
 	ensure(spec: TerminalSpec): Promise<void>;
 	/** The sessions of a target (the host when missing). */
 	list(target?: string): Promise<RemoteSession[]>;
+	/**
+	 * Asks for exactly one session, before it counts as ended because a listing missed it. "no-session" and "no-server" are
+	 * tmux's own answer (for a shell neod keeps itself: neod's); every other answer, a failure and a timeout throw.
+	 */
+	has(id: string, target?: string): Promise<SessionPresence>;
 	/** Renames a session that neo did not start (`RemoteSession.id` null) to `neo-<id>`, so every other call can address it. */
 	adopt(name: string, id: string, target?: string): Promise<void>;
 	attach(id: string, options: AttachOptions): Promise<PtyAttachment>;

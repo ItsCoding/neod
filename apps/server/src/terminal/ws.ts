@@ -367,7 +367,8 @@ export function registerTerminalWs(
 				connection.ended();
 			} else {
 				// The client reconnects: no `exit` frame, that one is final.
-				finish(1011, "terminal connection ended");
+				// (the overlay may show these words: "ended" is for a session that is over)
+				finish(1011, "terminal connection lost");
 			}
 		};
 

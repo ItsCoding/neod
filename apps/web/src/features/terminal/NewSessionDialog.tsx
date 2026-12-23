@@ -13,6 +13,7 @@ import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { nameError } from "./names";
 import { PLACES } from "./places";
+import { SetUpAccessList } from "./SetUpAccessList";
 import { useServers, useServersFeature } from "./servers/queries";
 import { serverState } from "./servers/server-state";
 import { addressOf } from "./servers/words";
@@ -306,6 +307,10 @@ export function NewSessionDialog({
 												) : null}
 												{option.state === "stopped" ? (
 													<small>Stopped. Start it to open a terminal.</small>
+												) : option.away ? (
+													<small>
+														{option.away} is away. Sessions in it are kept.
+													</small>
 												) : option.kind !== "server" &&
 													option.state === "unreachable" ? (
 													<small>
@@ -332,6 +337,11 @@ export function NewSessionDialog({
 							</fieldset>
 						);
 					})}
+					<SetUpAccessList
+						targets={targets.data}
+						query={query}
+						onLeave={() => onOpenChange(false)}
+					/>
 					{filter && shown.length === 0 ? (
 						<p className="dim">Nothing matches “{filter.trim()}”.</p>
 					) : null}

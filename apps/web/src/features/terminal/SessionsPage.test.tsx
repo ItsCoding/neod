@@ -59,12 +59,19 @@ const mocks = vi.hoisted(() => ({
 	accessMine: vi.fn(),
 	services: vi.fn(),
 	servers: vi.fn(),
+	machines: vi.fn(),
+	boxes: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
 		sshServers: { list: { query: mocks.servers } },
+		machines: { list: { query: mocks.machines } },
+		boxes: {
+			list: { query: mocks.boxes },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		vscode: {
 			status: { query: mocks.vsStatus },
 			start: { mutate: mocks.vsStart },
@@ -473,6 +480,121 @@ describe("ended sessions", () => {
 	});
 });
 
+describe("a target that is slow or does not answer", () => {
+	const ON_VM = session({
+		id: "slowsess01",
+		name: "remote work",
+		target: "claude-code",
+	});
+	const VM = {
+		id: "claude-code",
+		label: "claude-code",
+		kind: "vm" as const,
+		state: "available" as const,
+	};
+	const group = () =>
+		within(screen.getByRole("region", { name: "claude-code" }));
+
+	beforeEach(() => mocks.targets.mockResolvedValue([HOST, VM]));
+
+	it.each([
+		[
+			{ state: "slow", seconds: 12 } as const,
+			"Slow to respond",
+			"claude-code is responding very slowly (12 s). It may be under heavy load. Your sessions are kept.",
+		],
+		[
+			{ state: "silent", retrySeconds: 30 } as const,
+			"Not responding · retrying",
+			"claude-code is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
+		],
+	])(
+		"%o: tagged once, on the group, until it answers again",
+		async (answering, label, detail) => {
+			mocks.list.mockResolvedValue([{ ...ON_VM, answering }]);
+			renderPage();
+			await screen.findByText("remote work");
+			// on the header only: a row does not say it again
+			expect(group().getAllByText(label)).toHaveLength(1);
+			expect(group().getByText(detail)).toBeTruthy();
+			expect(group().queryByText("Online")).toBeNull();
+			expect(group().queryByText(/ended/i)).toBeNull();
+
+			pushSessions([ON_VM]);
+			await waitFor(() => expect(screen.queryAllByText(label)).toEqual([]));
+			expect(screen.queryByText(detail)).toBeNull();
+			expect(group().getByText("Online")).toBeTruthy();
+		},
+	);
+
+	it.each(["available", "unreachable"] as const)(
+		"%s and only not answering: the row is opened as usual, Forget… waits in its menu",
+		async (state) => {
+			mocks.targets.mockResolvedValue([HOST, { ...VM, state }]);
+			mocks.list.mockResolvedValue([
+				{
+					...ON_VM,
+					controller: null,
+					answering: { state: "silent", retrySeconds: 30 },
+				},
+			]);
+			renderPage();
+			await screen.findByText("remote work");
+			const row = within(rowOf("remote work"));
+			expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+			expect(
+				row.queryByRole("button", { name: "Forget remote work" }),
+			).toBeNull();
+			await pickFromRow("remote work", "Forget…");
+			const dialog = await screen.findByRole("dialog");
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Forget session" }),
+			);
+			expect(mocks.remove).toHaveBeenCalledWith({
+				id: "slowsess01",
+				forget: true,
+			});
+		},
+	);
+
+	it("a row of a machine that is only slow has no Forget", async () => {
+		mocks.list.mockResolvedValue([
+			{ ...ON_VM, answering: { state: "slow", seconds: 9 } },
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		await userEvent.click(
+			screen.getByRole("button", { name: "More actions for remote work" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+	});
+
+	it("is called by the group's name on this host too", async () => {
+		mocks.list.mockResolvedValue([
+			{ ...HERE, answering: { state: "silent", retrySeconds: 30 } },
+		]);
+		renderPage();
+		expect(
+			await screen.findByText(
+				/^neo-host \(host\) is not responding right now\./,
+			),
+		).toBeTruthy();
+	});
+
+	it("of an unreachable machine is not also called off", async () => {
+		mocks.targets.mockResolvedValue([HOST, { ...VM, state: "unreachable" }]);
+		mocks.list.mockResolvedValue([
+			{ ...ON_VM, answering: { state: "silent", retrySeconds: 120 } },
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		expect(screen.queryByText("Machine off")).toBeNull();
+		expect(screen.queryByText("Unreachable")).toBeNull();
+		expect(group().getByText(/tries again after 2 minutes\.$/)).toBeTruthy();
+	});
+});
+
 describe("sessions on a machine that cannot be reached", () => {
 	const DOWN = session({
 		id: "downsess01",
@@ -501,7 +623,7 @@ describe("sessions on a machine that cannot be reached", () => {
 				within(dialog).getByText(/may still be running there/),
 			).toBeTruthy();
 			expect(
-				within(dialog).getByText(/reappears in this list as “neo-downsess01”/),
+				within(dialog).getByText(/reappears in this list as “Session down”/),
 			).toBeTruthy();
 			expect(mocks.remove).not.toHaveBeenCalled();
 			await userEvent.click(
@@ -1159,6 +1281,69 @@ describe("sessions on saved servers", () => {
 		},
 	);
 
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const remote = (over: Parameters<typeof session>[0] = {}) =>
+		session({
+			id: "srvsession",
+			name: "remote",
+			target: "srv-00000001",
+			answering: silent,
+			// nobody is attached, so the row offers Attach
+			controller: null,
+			...over,
+		});
+
+	// what neod knows of the server comes first, then how it answers, then online or off
+	it("tags a server that does not answer in place of its state, with Forget… once, in the menu", async () => {
+		mocks.list.mockResolvedValue([HERE, remote()]);
+		renderPage();
+		const group = await screen.findByRole("region", { name: "web-02" });
+		expect(await within(group).findByText("user@192.168.1.50")).toBeTruthy();
+		expect(within(group).getByText("Not responding · retrying")).toBeTruthy();
+		expect(within(group).queryByText(/^Not reachable since /)).toBeNull();
+		expect(
+			within(group).getByText(/web-02 is not responding right now/),
+		).toBeTruthy();
+		const row = within(rowOf("remote"));
+		expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+		expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
+		await userEvent.click(
+			row.getByRole("button", { name: "More actions for remote" }),
+		);
+		expect(
+			await screen.findAllByRole("menuitem", { name: "Forget…" }),
+		).toHaveLength(1);
+	});
+
+	// a tab of such a server opens no connection (`gate.ts`), whoever keeps the shell
+	it.each([
+		["a tmux session", {}],
+		["a shell that neod keeps", { kept: true }],
+	])(
+		"says a refused password instead of the tag and offers no Attach to %s",
+		async (_what, over) => {
+			mocks.servers.mockResolvedValue([
+				server({
+					refused: { at: Date.now(), reason: "password", by: "dest" },
+				}),
+			]);
+			mocks.list.mockResolvedValue([HERE, remote(over)]);
+			renderPage();
+			const group = await screen.findByRole("region", { name: "web-02" });
+			expect(
+				await within(group).findByText("Saved password refused: not signed in"),
+			).toBeTruthy();
+			expect(within(group).queryByText("Not responding · retrying")).toBeNull();
+			const row = within(rowOf("remote"));
+			await waitFor(() =>
+				expect(row.queryByRole("link", { name: "Attach" })).toBeNull(),
+			);
+			expect(row.queryByRole("button", { name: "Forget remote" })).toBeNull();
+			await pickFromRow("remote", "Forget…");
+			expect(screen.getByRole("dialog")).toBeTruthy();
+		},
+	);
+
 	// a shell that neod keeps is not in tmux, and is not called that
 	it("does not call a shell that neod keeps a tmux session", async () => {
 		renderPage();
@@ -1184,5 +1369,86 @@ describe("sessions on saved servers", () => {
 		await waitFor(() =>
 			expect(router.state.location.pathname).toBe("/terminal/servers"),
 		);
+	});
+});
+
+describe("machines of the other box", () => {
+	const UUID = "11111111-2222-4333-8444-555555555555";
+	const machine = (name: string, over: Record<string, unknown> = {}) => ({
+		id: UUID,
+		name,
+		state: "running",
+		box: "local",
+		offline: false,
+		...over,
+	});
+
+	it("a box that is away is named, and its sessions stay", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{
+				id: "dev-box",
+				label: "dev-box",
+				kind: "vm",
+				state: "unreachable",
+				away: "box-2",
+			},
+		]);
+		mocks.list.mockResolvedValue([
+			HERE,
+			session({
+				id: "downsess01",
+				name: "remote work",
+				target: "dev-box",
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		const group = within(screen.getByRole("region", { name: "dev-box" }));
+		expect(group.getByText("box-2 is away")).toBeTruthy();
+		// what is known for certain comes before "not responding"
+		expect(group.queryByText(/not responding/i)).toBeNull();
+		expect(
+			group.getByText(/sessions and its terminal access are kept/),
+		).toBeTruthy();
+		expect(group.queryByText("Machine off")).toBeNull();
+		expect(group.getByText("Box away")).toBeTruthy();
+	});
+
+	it("New session offers to set up terminal access for a machine that has none", async () => {
+		mocks.features.mockResolvedValue(["terminal", "terminal.vms", "machines"]);
+		mocks.targets.mockResolvedValue([
+			{ ...HOST, secondBox: true },
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
+		]);
+		mocks.machines.mockResolvedValue([
+			machine("dev-box"),
+			machine("media-server", { box: "box-00000b02" }),
+		]);
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		const link = await within(dialog).findByRole("link", {
+			name: "Set up terminal access for media-server",
+		});
+		expect(link.getAttribute("href")).toBe("/machines/media-server");
+		expect(
+			within(dialog).queryByRole("link", {
+				name: "Set up terminal access for dev-box",
+			}),
+		).toBeNull();
+	});
+
+	it("offers no setup where terminals on machines are off", async () => {
+		mocks.machines.mockResolvedValue([machine("media-server")]);
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("neo-host (host)");
+		expect(mocks.machines).not.toHaveBeenCalled();
+		expect(within(dialog).queryByText("No terminal access yet")).toBeNull();
 	});
 });

@@ -53,6 +53,12 @@ function rig() {
 			if (down.has(target)) throw new Error("ssh down");
 			return (sessions.get(target) ?? []).map((s) => ({ ...s }));
 		},
+		async has(id: string, target = "host") {
+			if (down.has(target)) throw new Error("ssh down");
+			return sessions.get(target)?.some((s) => s.id === id)
+				? "running"
+				: "no-session";
+		},
 		async adopt(name: string, id: string, target = "host") {
 			calls.push(`adopt ${target} ${name} ${id}`);
 			const found = sessions.get(target)?.find((s) => s.name === name);
@@ -689,6 +695,42 @@ describe("saved servers, one asked alone and the wait between tries", () => {
 		]);
 	});
 
+	test("a server that will not say whether a session still runs keeps it, is noted and waits", async () => {
+		const noted: [string, string | undefined][] = [];
+		const { t, onA } = await two();
+		const registry = t.restart({
+			noteListed: (target, error) =>
+				noted.push([target, (error as Error | undefined)?.message]),
+		});
+		// the listing misses it, and the question by name gets no answer
+		t.sessions.set(A, []);
+		let asked = 0;
+		t.driver.has = async () => {
+			asked += 1;
+			throw new Error("no certain answer");
+		};
+		await registry.reconcile();
+		expect(registry.get(onA.id)).toMatchObject({
+			state: "running",
+			answering: { state: "silent", retrySeconds: RECONCILE_MS / 1000 },
+		});
+		expect(noted).toContainEqual([A, "no certain answer"]);
+		await registry.reconcile();
+		expect(asked).toBe(1);
+	});
+
+	test("a shell neod keeps on a server that does not answer says both", async () => {
+		const { t, onA } = await two();
+		t.driver.kept = (id) => id === onA.id;
+		t.down.add(A);
+		await t.registry.reconcile();
+		expect(t.registry.get(onA.id)).toMatchObject({
+			state: "running",
+			kept: true,
+			answering: { state: "silent" },
+		});
+	});
+
 	test("a session neod keeps itself says so, on a saved server only", async () => {
 		const { t, onA, onB } = await two();
 		const onHost = await t.registry.create({ target: "host" });
@@ -697,4 +739,52 @@ describe("saved servers, one asked alone and the wait between tries", () => {
 		expect(t.registry.get(onB.id)?.kept).toBeUndefined();
 		expect(t.registry.get(onHost.id)?.kept).toBeUndefined();
 	});
+});
+
+describe("start, with a tmux on this host that does not answer", () => {
+	afterEach(() => vi.useRealTimers());
+
+	test.each(["list", "has"] as const)(
+		"a %s that never returns does not hold it up beyond a few seconds",
+		async (call) => {
+			const t = rig();
+			const { id } = await t.registry.create({ target: "host" });
+			// the listing misses it, so it is asked about
+			t.sessions.set("host", []);
+			t.advance(1_000);
+			let answer: () => void = () => {};
+			const answered = new Promise<void>((resolve) => {
+				answer = resolve;
+			});
+			const list = t.driver.list.bind(t.driver);
+			const has = t.driver.has.bind(t.driver);
+			if (call === "list")
+				t.driver.list = async (target) => {
+					await answered;
+					return list(target);
+				};
+			else
+				t.driver.has = async (session, target) => {
+					await answered;
+					return has(session, target);
+				};
+
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			let started = false;
+			const starting = t.registry.start().then(() => {
+				started = true;
+			});
+			// well under the 10 s Fastify gives the hook
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(started).toBe(true);
+			await starting;
+			expect(t.registry.get(id)?.state).toBe("running");
+
+			// the round goes on, and its answer counts when it comes
+			answer();
+			await t.registry.reconcile();
+			expect(t.registry.get(id)?.state).toBe("ended");
+			await t.registry.stop();
+		},
+	);
 });

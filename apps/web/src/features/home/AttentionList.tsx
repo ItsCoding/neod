@@ -1,4 +1,4 @@
-import type { AttentionItem } from "@neo/shared";
+import { type AttentionItem, SETTLE_APPROVED } from "@neo/shared";
 import { useId, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -91,7 +91,7 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
 							</div>
 							<div className="hm-acts">
 								{item.action === "reboot" ? <RebootAction /> : null}
-								{item.action === "settle-move" ? (
+								{SETTLE_APPROVED && item.action === "settle-move" ? (
 									<SettleMoveAction itemId={item.id} />
 								) : null}
 								{typeof item.action === "object" ? (

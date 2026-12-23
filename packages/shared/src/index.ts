@@ -12,6 +12,7 @@ export * from "./backups.js";
 export * from "./box-docker.js";
 export * from "./box-vm.js";
 export * from "./boxes.js";
+export * from "./bytes.js";
 export * from "./catalog.js";
 export * from "./changelogs.js";
 export * from "./claude-approvals.js";

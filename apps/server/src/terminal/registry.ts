@@ -1,14 +1,17 @@
 import { randomInt } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { RemoteSession, TerminalDriver } from "@neo/host";
+import type { RemoteSession, SessionPresence, TerminalDriver } from "@neo/host";
 import {
 	type Attachment,
 	ContainerId,
 	DEFAULT_TERMINAL_SETTINGS,
 	type DeviceInfo,
+	defaultSessionName,
 	isServerTarget,
 	NeoError,
 	type SessionId,
+	TARGET_SLOW_MS,
+	type TargetAnswer,
 	type TerminalEvent,
 	type TerminalRole,
 	type TerminalSession,
@@ -27,6 +30,8 @@ export const SERVER_RECONCILE_MAX_MS = 10 * 60_000;
 /** Saved servers asked at once: sshd drops connections that arrive together (`MaxStartups`), so also at a jump host. */
 const SERVERS_AT_ONCE = 5;
 const SWEEP_MS = 5_000;
+/** How long a start waits for this host's sessions; well under the 10 s Fastify gives an `onReady` hook. */
+const START_WAIT_MS = 3_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
 
@@ -41,6 +46,14 @@ export const newSessionId = (): SessionId =>
 	Array.from({ length: 10 }, () => ID_CHARS[randomInt(ID_CHARS.length)]).join(
 		"",
 	);
+
+/** What kind of failure it was, for the log. */
+const kindOf = (error: unknown): string =>
+	error instanceof NeoError
+		? error.code
+		: error instanceof Error
+			? error.name
+			: "unknown";
 
 export type TerminalErrorCode =
 	| "NO_SESSION"
@@ -91,6 +104,8 @@ export interface RegistryOptions {
 	noteSession?: (target: string, error?: unknown) => void;
 	/** How a listing of a saved server's sessions went (no `error`: it answered). */
 	noteListed?: (target: string, error?: unknown) => void;
+	/** One line for neod's log when a listing ends a session or shows an ended one again: ids only, no name, command or path. */
+	log?: (line: string) => void;
 }
 
 export interface RegistryEvents {
@@ -117,6 +132,13 @@ export interface AttachResult {
 
 type SessionRow = typeof terminalSession.$inferSelect;
 type AttachmentRow = typeof terminalAttachment.$inferSelect;
+
+/**
+ * A shell of a saved server that neod keeps in its own process: no pane to ask, so no directory, and its program is ssh. Every
+ * listing of the server names those that live, so one that is missing has ended.
+ */
+const isKeptShell = (row: SessionRow): boolean =>
+	isServerTarget(row.target) && row.cwd === "" && row.paneCommand === "ssh";
 
 const toAttachment = (row: AttachmentRow): Attachment => ({
 	device: { id: row.deviceId, label: row.deviceLabel, kind: row.deviceKind },
@@ -150,7 +172,8 @@ function toSession(row: SessionRow, rows: AttachmentRow[]): TerminalSession {
 /**
  * Who has which terminal session: names, ids, last activity, one controller and any number of mirrors per session
  * (up to 8 devices), kept in the database so a restart loses nothing. It reconciles with the host's sessions
- * (`driver.list()`) when it starts and every 30 s.
+ * (`driver.list()`) when it starts and every 30 s. A session ends only when the driver also says, asked for it by name
+ * (`driver.has()`), that it is not there; an ended one that a later listing shows is running again.
  */
 export class TerminalRegistry {
 	readonly events = new EventEmitter<RegistryEvents>();
@@ -162,6 +185,10 @@ export class TerminalRegistry {
 	readonly #userFor: (target: string) => string | undefined;
 	/** Machine targets whose last listing failed: their sessions stay `running` until a listing says otherwise. */
 	readonly #unreachable = new Set<string>();
+	/** How long the listings of a target take: the one that is still out (`since`) and the last one that is over (`took`). */
+	readonly #timing = new Map<string, { since?: number; took: number }>();
+	/** What the list last said about how the targets answer: a change of that is a change of the list. */
+	#answered = "[]";
 	readonly #clock: () => number;
 	readonly #timers: Timers;
 	readonly #onError: (error: unknown) => void;
@@ -182,6 +209,10 @@ export class TerminalRegistry {
 	/** How often the shells of a target were ended: one opened across that is not kept. */
 	readonly #changesOf = new Map<string, number>();
 	readonly #lastDetached = new Map<string, number>();
+	/** Counts the ends, and which one ended a session: a listing asked before it cannot bring the session back. */
+	#ends = 0;
+	readonly #endedAt = new Map<string, number>();
+	readonly #log: (line: string) => void;
 	#handles: unknown[] = [];
 	#reconciling: Promise<void> | undefined;
 	/** The round of the saved servers, apart from the others: one of them that is slow holds up no other session. */
@@ -214,17 +245,23 @@ export class TerminalRegistry {
 		this.#serverBlocked = options.serverBlocked ?? (() => false);
 		this.#noteSession = options.noteSession ?? (() => {});
 		this.#noteListed = options.noteListed ?? (() => {});
+		this.#log = options.log ?? (() => {});
 	}
 
 	/**
 	 * Drops attachments left by the previous process (their sockets are gone), starts a first reconcile, then keeps
-	 * reconciling and freeing silent controllers. It waits for this host's own sessions only: neod's start fails when
-	 * this takes 10 s, so a machine, a box or a saved server that does not answer must not be waited for. A failing
-	 * first reconcile is reported, not fatal.
+	 * reconciling and freeing silent controllers. It waits for this host's own sessions only, and for those no longer
+	 * than `START_WAIT_MS`: neod's start fails when this takes 10 s, so nothing that does not answer may be waited for.
+	 * The round goes on in the background. A failing first reconcile is reported, not fatal.
 	 */
 	async start(): Promise<void> {
 		this.#db.delete(terminalAttachment).run();
-		await new Promise<void>((hostListed) => {
+		await new Promise<void>((resolve) => {
+			const limit = setTimeout(resolve, START_WAIT_MS);
+			const hostListed = () => {
+				clearTimeout(limit);
+				resolve();
+			};
 			void this.reconcile({ hostListed })
 				.catch(this.#onError)
 				.finally(hostListed);
@@ -249,9 +286,27 @@ export class TerminalRegistry {
 
 	// Reads
 
-	/** The machine targets that could not be listed at the last reconcile. */
+	/** The targets that could not be listed, or asked about a session, the last time. */
 	unreachable(): ReadonlySet<string> {
 		return this.#unreachable;
+	}
+
+	/** How a target answers, when that is not as usual. */
+	answering(target: string): TargetAnswer | undefined {
+		// a refused saved server is not asked: what is said about its sign-in stands alone
+		if (this.#serverBlocked(target)) return;
+		if (this.#unreachable.has(target))
+			return {
+				state: "silent",
+				retrySeconds:
+					(this.#serverWait.get(target)?.delay ?? RECONCILE_MS) / 1000,
+			};
+		const timing = this.#timing.get(target);
+		if (!timing) return;
+		const out = timing.since === undefined ? 0 : this.#clock() - timing.since;
+		const slowest = Math.max(out, timing.took);
+		if (slowest > TARGET_SLOW_MS)
+			return { state: "slow", seconds: Math.round(slowest / 1000) };
 	}
 
 	list(): TerminalSession[] {
@@ -263,11 +318,17 @@ export class TerminalRegistry {
 			.all()
 			.map((row) => {
 				const session = toSession(row, attachments);
-				return row.state === "running" &&
+				const running = row.state === "running";
+				const kept =
+					running &&
 					isServerTarget(row.target) &&
-					this.#driver.kept?.(row.id)
-					? { ...session, kept: true }
-					: session;
+					this.#driver.kept?.(row.id) === true;
+				const answering = running ? this.answering(row.target) : undefined;
+				return {
+					...session,
+					...(kept ? { kept } : {}),
+					...(answering ? { answering } : {}),
+				};
 			});
 	}
 
@@ -316,7 +377,7 @@ export class TerminalRegistry {
 				.insert(terminalSession)
 				.values({
 					id,
-					name: input.name ?? `Session ${id.slice(0, 4)}`,
+					name: input.name ?? defaultSessionName(id),
 					target: input.target,
 					user: this.#userFor(input.target) ?? this.#user,
 					cwd: remote?.cwd ?? input.cwd ?? "",
@@ -346,7 +407,12 @@ export class TerminalRegistry {
 	endKept(target: string): void {
 		this.#changesOf.set(target, (this.#changesOf.get(target) ?? 0) + 1);
 		const ended = this.#driver.endKept?.(target) ?? [];
-		for (const id of ended) this.#end(id, false);
+		for (const id of ended) {
+			this.#end(id, false);
+			this.#log(
+				`terminal session ${id} on ${target} ended: neod closed its shell, the server was changed or removed`,
+			);
+		}
 		if (ended.length > 0) this.#changed();
 	}
 
@@ -390,9 +456,13 @@ export class TerminalRegistry {
 					eq(terminalSession.state, "running"),
 				),
 			)
-			.all())
+			.all()) {
 			this.#end(row.id, false);
-		this.#unreachable.delete(target);
+			this.#log(
+				`terminal session ${row.id} on ${target} ended: the target was removed`,
+			);
+		}
+		this.#forgetAnswers(target);
 		this.#serverWait.delete(target);
 		this.#changed();
 	}
@@ -452,6 +522,9 @@ export class TerminalRegistry {
 				);
 			}
 			this.#end(id, false);
+			this.#log(
+				`terminal session ${id} on ${session.target} ended: forgotten by the owner`,
+			);
 		}
 		this.#drop([id]);
 	}
@@ -642,6 +715,8 @@ export class TerminalRegistry {
 			.all()) {
 			if (row.lastSeenAt <= cutoff) this.#demote(row);
 		}
+		// a listing that is still out grows slow while nothing else happens
+		this.#announceAnswers();
 	}
 
 	/**
@@ -680,22 +755,33 @@ export class TerminalRegistry {
 		const startedAt = this.#clock();
 		const known = this.#known();
 		// A failing host listing is an error for the caller, as before.
-		let changed = await this.#reconcileTarget("host", startedAt, known);
+		const host = await this.#ask("host", startedAt, known);
+		if (host.failure) this.#onError(host.failure.error);
+		let { changed } = host;
 		hostListed?.();
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
-		const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
-		for (const target of targets) {
-			if (
-				(target.kind !== "vm" && target.kind !== "box") ||
-				target.state === "stopped"
-			)
-				continue;
+		const listed = await this.#driver.targets?.().catch(() => undefined);
+		const targets = listed ?? [];
+		const machinesUp = targets.filter(
+			(t) => (t.kind === "vm" || t.kind === "box") && t.state !== "stopped",
+		);
+		// a machine that is off, or gone, is not asked: nothing is said about how it answers
+		if (listed) {
+			for (const id of new Set([
+				...this.#timing.keys(),
+				...this.#unreachable,
+			])) {
+				if (id === "host" || isServerTarget(id)) continue;
+				if (!machinesUp.some((t) => t.id === id)) this.#forgetAnswers(id);
+			}
+			this.#announceAnswers();
+		}
+		for (const target of machinesUp) {
 			try {
-				changed =
-					(await this.#reconcileTarget(target.id, startedAt, known)) || changed;
-				this.#unreachable.delete(target.id);
+				const round = await this.#ask(target.id, startedAt, known);
+				changed ||= round.changed;
 			} catch {
-				this.#unreachable.add(target.id);
+				// it counts as not reached
 			}
 		}
 		// A shell in a container lives in this process, in no tmux: it is gone with the container (which is then no target) or when
@@ -717,8 +803,8 @@ export class TerminalRegistry {
 		);
 		for (const target of inContainers) {
 			try {
-				changed =
-					(await this.#reconcileTarget(target, startedAt, known)) || changed;
+				const round = await this.#reconcileTarget(target, startedAt, known);
+				changed ||= round.changed;
 			} catch {
 				// Listing a container's shells does not fail while Docker is up; keep the sessions until it answers.
 			}
@@ -738,9 +824,9 @@ export class TerminalRegistry {
 		);
 		for (const target of this.#serverWait.keys())
 			if (!servers.has(target)) this.#serverWait.delete(target);
-		for (const target of this.#unreachable)
+		for (const target of [...this.#timing.keys(), ...this.#unreachable])
 			if (isServerTarget(target) && !servers.has(target))
-				this.#unreachable.delete(target);
+				this.#forgetAnswers(target);
 		const left = [...servers];
 		const askNext = async () => {
 			for (let next = left.shift(); next; next = left.shift())
@@ -778,24 +864,96 @@ export class TerminalRegistry {
 		const startedAt = this.#clock();
 		const wait = this.#serverWait.get(target);
 		if (wait && startedAt < wait.until) return;
-		let changed: boolean;
+		let changed = false;
+		let failure: { error: unknown } | undefined;
 		try {
-			changed = await this.#reconcileTarget(target, startedAt, this.#known());
+			({ changed, failure } = await this.#ask(
+				target,
+				startedAt,
+				this.#known(),
+			));
 		} catch (error) {
+			failure = { error };
+		}
+		if (failure) {
 			const delay = Math.min(
 				wait ? wait.delay * 2 : RECONCILE_MS,
 				SERVER_RECONCILE_MAX_MS,
 			);
 			// from the end of the try: one that takes as long as the wait would else be asked again at once
 			this.#serverWait.set(target, { delay, until: this.#clock() + delay });
-			this.#unreachable.add(target);
-			this.#noteListed(target, error);
-			return;
+			this.#noteListed(target, failure.error);
+		} else {
+			this.#serverWait.delete(target);
+			this.#noteListed(target);
 		}
-		this.#serverWait.delete(target);
-		this.#unreachable.delete(target);
-		this.#noteListed(target);
 		if (changed) this.#changed();
+		// after the wait is set: it says when the server is asked next
+		this.#announceAnswers();
+	}
+
+	/** `#reconcileTarget`, noting how the target answered: how long it took, and whether it did. */
+	async #ask(
+		target: string,
+		startedAt: number,
+		known: Map<string, SessionRow>,
+	): Promise<{ changed: boolean; failure?: { error: unknown } }> {
+		const since = this.#clock();
+		const took = this.#timing.get(target)?.took ?? 0;
+		this.#timing.set(target, { since, took });
+		let answered = false;
+		let failure: unknown;
+		try {
+			const round = await this.#reconcileTarget(target, startedAt, known);
+			answered = !round.failure;
+			failure = round.failure?.error;
+			return round;
+		} catch (error) {
+			failure = error;
+			throw error;
+		} finally {
+			this.#timing.set(target, { took: this.#clock() - since });
+			// one line for the change, not for every round; never the message, which may hold what the computer said
+			if (answered) {
+				if (this.#unreachable.delete(target))
+					this.#log(`terminal target ${target} answers again`);
+			} else if (!this.#unreachable.has(target)) {
+				this.#unreachable.add(target);
+				this.#log(
+					`terminal target ${target} does not answer (${kindOf(failure)})`,
+				);
+			}
+			// when a saved server is asked next is decided after this: it is announced then
+			if (!isServerTarget(target)) this.#announceAnswers();
+		}
+	}
+
+	#forgetAnswers(target: string): void {
+		this.#timing.delete(target);
+		this.#unreachable.delete(target);
+	}
+
+	/** Tells the watchers when what is said about a target changed. */
+	#announceAnswers(): void {
+		const answers = JSON.stringify(
+			[...new Set([...this.#timing.keys(), ...this.#unreachable])]
+				.sort()
+				.flatMap((target) => {
+					const answer = this.answering(target);
+					return answer ? [[target, answer]] : [];
+				}),
+		);
+		if (answers === this.#answered) return;
+		this.#answered = answers;
+		this.#changed();
+	}
+
+	#row(id: string): SessionRow | undefined {
+		return this.#db
+			.select()
+			.from(terminalSession)
+			.where(eq(terminalSession.id, id))
+			.get();
 	}
 
 	/** The rows as they are now, by id. */
@@ -809,64 +967,106 @@ export class TerminalRegistry {
 		);
 	}
 
-	/** Brings the sessions of one target in line with what it lists. Returns whether the list changed. */
+	/**
+	 * Brings the sessions of one target in line with what it lists. A session the listing misses is asked for by name before it
+	 * ends: a listing from a stalled computer can come back short. `failure`: that question got no certain answer; the session
+	 * stays, and the target counts as not reached.
+	 */
 	async #reconcileTarget(
 		target: string,
 		startedAt: number,
 		known: Map<string, SessionRow>,
-	): Promise<boolean> {
+	): Promise<{ changed: boolean; failure?: { error: unknown } }> {
+		const asked = this.#ends;
 		const remote = await this.#driver.list(forDriver(target));
 		let changed = false;
 		const present = new Set<string>();
 		for (const r of remote) {
 			if (r.id !== null) present.add(r.id);
-			changed = (await this.#reconcileOne(r, known, target)) || changed;
+			changed = (await this.#reconcileOne(r, known, target, asked)) || changed;
 		}
+		const stillRunning = (id: string) => this.#row(id)?.state === "running";
+		let noServer = false;
+		let failure: { error: unknown } | undefined;
 		for (const row of known.values()) {
 			// A session created after the target was asked is not missing.
 			if (
-				row.target === target &&
-				row.state === "running" &&
-				!present.has(row.id) &&
-				row.createdAt < startedAt &&
-				!this.#creating.has(row.id)
-			) {
+				row.target !== target ||
+				row.state !== "running" ||
+				present.has(row.id) ||
+				row.createdAt >= startedAt ||
+				this.#creating.has(row.id) ||
+				!stillRunning(row.id)
+			)
+				continue;
+			if (isKeptShell(row)) {
 				this.#end(row.id, false);
+				this.#log(
+					`terminal session ${row.id} on ${target} ended: the shell neod kept for it is gone`,
+				);
 				changed = true;
+				continue;
 			}
+			// after a question without an answer nothing more is asked
+			if (failure) continue;
+			let answer: SessionPresence = "no-server";
+			// "no server" is the answer for every session of the target: it is not asked again
+			if (!noServer) {
+				try {
+					answer = await this.#driver.has(row.id, forDriver(target));
+				} catch (error) {
+					failure = { error };
+					continue;
+				}
+			}
+			if (answer === "running") continue;
+			noServer = answer === "no-server";
+			// killed while tmux was asked
+			if (!stillRunning(row.id)) continue;
+			this.#end(row.id, false);
+			this.#log(
+				`terminal session ${row.id} on ${target} ended: asked again, ${noServer ? "no tmux server runs" : "no such session"}`,
+			);
+			changed = true;
 		}
-		return changed;
+		return { changed, failure };
 	}
 
-	/** Returns whether the list changed. */
+	/** Returns whether the list changed. `asked`: how many ends there were when the target was asked. */
 	async #reconcileOne(
 		r: RemoteSession,
 		known: Map<string, SessionRow>,
 		target: string,
+		asked: number,
 	): Promise<boolean> {
 		const now = this.#clock();
 		let id = r.id;
-		if (id !== null && this.#creating.has(id)) return false;
-		// read again when it is not in the round's rows: it may have been made while the target was asked
-		const row =
-			id === null
-				? undefined
-				: (known.get(id) ??
-					this.#db
-						.select()
-						.from(terminalSession)
-						.where(eq(terminalSession.id, id))
-						.get());
+		// being opened; or ended here after the target was asked, so this answer is older than that
+		if (
+			id !== null &&
+			(this.#creating.has(id) || (this.#endedAt.get(id) ?? 0) > asked)
+		)
+			return false;
+		const row = id === null ? undefined : this.#row(id);
 		if (row) {
-			if (row.state !== "running") return false;
-			if (row.cwd === r.cwd && row.paneCommand === r.paneCommand) return false;
+			// a row belongs to its target: what another computer lists says nothing about it
+			if (row.target !== target) return false;
+			const back = row.state === "ended";
+			if (!back && row.cwd === r.cwd && row.paneCommand === r.paneCommand)
+				return false;
 			this.#db
 				.update(terminalSession)
-				.set({ cwd: r.cwd, paneCommand: r.paneCommand })
+				.set({ cwd: r.cwd, paneCommand: r.paneCommand, state: "running" })
 				.where(eq(terminalSession.id, row.id))
 				.run();
+			if (back)
+				this.#log(
+					`terminal session ${row.id} on ${target} is running again: a listing shows it`,
+				);
 			return true;
 		}
+		// removed while the target was asked: the next listing says whether it is still there
+		if (id !== null && known.has(id)) return false;
 		// a saved server is somebody else's computer: it cannot fill the list by naming ever new sessions
 		if (
 			isServerTarget(target) &&
@@ -891,7 +1091,8 @@ export class TerminalRegistry {
 			.insert(terminalSession)
 			.values({
 				id,
-				name: r.name,
+				// `neo-<id>` is no name to show: a session whose row is gone comes back under the name of a new one
+				name: r.id === null ? r.name : defaultSessionName(r.id),
 				target,
 				user: this.#userFor(target) ?? this.#user,
 				cwd: r.cwd,
@@ -991,6 +1192,7 @@ export class TerminalRegistry {
 	}
 
 	#end(id: string, announce = true): void {
+		this.#endedAt.set(id, ++this.#ends);
 		this.#db.transaction((tx) => {
 			tx.delete(terminalAttachment)
 				.where(eq(terminalAttachment.sessionId, id))
