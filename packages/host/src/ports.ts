@@ -117,9 +117,36 @@ export interface RawSystemFacts {
 }
 
 /** Reads cgroup v2, `/proc` and `/sys` for the Activity app. Read-only; nothing here needs root. */
+/** One TCP socket of the host's network: its counts since it was made. No address: see `real/tcp-sockets.ts`. */
+export interface TcpSocket {
+	inode: number;
+	sent: number;
+	received: number;
+	/** Its peer is the NFS service of the NAS. */
+	nas: boolean;
+}
+export interface TcpSockets {
+	sockets: TcpSocket[];
+	/** There were more sockets than are listed. */
+	truncated: boolean;
+}
+
+/** What the NFS client says about its mounts: kernel tables only, so reading them asks the NAS nothing. */
+export interface NfsTables {
+	/** `/proc/self/mountstats`. */
+	mountstats: string;
+	/** `/proc/self/mountinfo`. */
+	mountinfo: string;
+	/** Shares these tables hold whether neod set them up or not: the scripted ones of the mock host. */
+	shares?: string[];
+}
+
 export interface ActivityDriver {
 	scopes(): Promise<ScopeSnapshot>;
 	facts(): Promise<RawSystemFacts>;
+	nfsTables(): Promise<NfsTables>;
+	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
+	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----

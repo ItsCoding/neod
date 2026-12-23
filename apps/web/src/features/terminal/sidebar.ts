@@ -107,8 +107,12 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			}),
 			...(group.state === "online"
 				? {}
-				: { footer: OFFLINE_NOTE[group.state] }),
-			...answerFooter(group),
+				: {
+						footer: group.away
+							? `${group.away} is away`
+							: OFFLINE_NOTE[group.state],
+					}),
+			...(group.away ? {} : answerFooter(group)),
 		}),
 	);
 	return [{ id: "head", items: head }, ...groups];

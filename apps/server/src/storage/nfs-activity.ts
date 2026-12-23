@@ -83,6 +83,39 @@ export function diffStats(before: NfsStats, now: NfsStats): NfsWindow | null {
 	};
 }
 
+/** What the NFS client did on one mount between two looks, by the classes the process overview names. */
+export interface ShareDelta {
+	readBytes: number;
+	writeBytes: number;
+	/** Everything that is neither a listing nor a check: reads, writes, commits and what belongs to them. */
+	dataOps: number;
+	listOps: number;
+	checkOps: number;
+}
+
+const LIST_OPS = new Set(["READDIR", "READDIRPLUS"]);
+
+/** All zero for a first look, an idle mount and counters that began again (remount). */
+export function shareDelta(
+	before: NfsStats | undefined,
+	now: NfsStats,
+): ShareDelta {
+	const window = before ? diffStats(before, now) : null;
+	const delta: ShareDelta = {
+		readBytes: window?.readBytes ?? 0,
+		writeBytes: window?.writeBytes ?? 0,
+		dataOps: 0,
+		listOps: 0,
+		checkOps: 0,
+	};
+	for (const [op, count] of Object.entries(window?.ops ?? {})) {
+		if (METADATA_OPS.has(op)) delta.checkOps += count;
+		else if (LIST_OPS.has(op)) delta.listOps += count;
+		else delta.dataOps += count;
+	}
+	return delta;
+}
+
 export interface ActivityLog {
 	info(o: object, m: string): void;
 	debug(o: object, m: string): void;

@@ -170,6 +170,7 @@ export const backupsRouter = router({
 			z.object({
 				jobId: JobId,
 				name: z.string(),
+				box: BoxId,
 				firmware: z.enum(["restore", "fresh"]),
 			}),
 		)

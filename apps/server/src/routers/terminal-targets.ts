@@ -18,6 +18,8 @@ export async function targetsOf(ctx: Context): Promise<TerminalTarget[]> {
 	const containers = features.includes("docker");
 	// the boxes the panel runs (the driver lists one only while its terminal is switched on)
 	const boxes = ctx.services?.boxes !== undefined;
+	// added boxes, also one whose own terminal is switched off
+	const second = (ctx.services?.boxes?.terminalBoxes().length ?? 0) > 0;
 	const servers = features.includes("terminal.servers");
 	if (!machines && !containers && !boxes && !servers) return [HOST];
 	const listed = (await ctx.deps.host.terminal.targets?.()) ?? [HOST];
@@ -31,12 +33,14 @@ export async function targetsOf(ctx: Context): Promise<TerminalTarget[]> {
 	};
 	return listed
 		.filter((target) => shown[target.kind])
-		.map((target) =>
-			target.kind !== "host" &&
-			target.kind !== "container" &&
-			target.state === "available" &&
-			unreachable?.has(target.id)
+		.map((target) => {
+			if (target.kind === "host" && second)
+				return { ...target, secondBox: true as const };
+			return target.kind !== "host" &&
+				target.kind !== "container" &&
+				target.state === "available" &&
+				unreachable?.has(target.id)
 				? { ...target, state: "unreachable" as const }
-				: target,
-		);
+				: target;
+		});
 }

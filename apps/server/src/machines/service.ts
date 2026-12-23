@@ -410,7 +410,7 @@ export class MachineService {
 		if (original?.id === row.uuid) return;
 		throw new NeoError(
 			"CONFLICT",
-			`The move of ${machine.name} to another box is not finished, so neod does not ${what === "start" ? "start it" : what === "revert" ? "roll it back" : "switch its autostart on"} yet. neod finishes the move by itself when both boxes answer; Home says when it needs you`,
+			`The move of ${machine.name} to another box is not finished, so neod does not ${what === "start" ? "start it" : what === "revert" ? "roll it back" : "switch its autostart on"} yet. neod finishes the move by itself once both boxes answer; Home says what can be done meanwhile`,
 		);
 	}
 

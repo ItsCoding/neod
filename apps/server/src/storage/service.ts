@@ -93,6 +93,9 @@ export class StorageService {
 	>();
 	private readonly listeners = new Set<(m: NasMount) => void>();
 	private readonly users = new Set<InUseCheck>();
+	private readonly probeListeners = new Set<
+		(name: MountName, at: number) => void
+	>();
 	private foreign: NfsMountSpec[] = [];
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private busy = false;
@@ -155,6 +158,8 @@ export class StorageService {
 
 	/** The share's status from the helper (never throws: a helper that does not answer is a failed share). */
 	private async fetchStatus(name: MountName): Promise<NfsMountStatus> {
+		for (const listener of this.probeListeners)
+			listener(name, this.deps.clock());
 		try {
 			return await this.deps.helper.call("mount.status", { name });
 		} catch (error) {
@@ -206,6 +211,20 @@ export class StorageService {
 	registerUser(fn: InUseCheck): () => void {
 		this.users.add(fn);
 		return () => void this.users.delete(fn);
+	}
+
+	/**
+	 * Calls `listener` whenever a share is about to be probed (`mount.status` runs `stat -f` on it, one request to the NAS):
+	 * the process overview counts these as neod's own checks.
+	 */
+	onShareCheck(listener: (name: MountName, at: number) => void): () => void {
+		this.probeListeners.add(listener);
+		return () => void this.probeListeners.delete(listener);
+	}
+
+	/** The names of the shares neo has set up (no helper call). */
+	shareNames(): MountName[] {
+		return this.rows().map((r) => r.spec.name);
 	}
 
 	// ---- reading ----

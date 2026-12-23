@@ -114,6 +114,19 @@ describe("going back", () => {
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 	});
 
+	test("a panel that dies while a running machine goes back: it is left off, and Home says so", async () => {
+		await moved(true);
+		at(m.src, "defineXml", never);
+		await m.moveBack();
+		await new Promise((r) => setTimeout(r, 150));
+		const restarted = recovery();
+		await restarted.sweep();
+		expect((await m.src.get(MV))?.state).toBe("stopped");
+		expect(restarted.attention().map((item) => item.id)).toContain(
+			`machine-move-off:${m.uuid}`,
+		);
+	});
+
 	test("a move to the other box can be asked again after going back", async () => {
 		await moved();
 		await finished(m.rig.jobs, (await m.moveBack()).jobId);

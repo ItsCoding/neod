@@ -104,6 +104,13 @@ function withoutFirmwareBytes(op: HelperOp, args: unknown): unknown {
 	};
 }
 
+/** Which sockets `proc.sockets` asks about says what other programs are connected: the journal gets how many. */
+function withoutSocketNumbers(op: HelperOp, args: unknown): unknown {
+	if (op !== "proc.sockets") return args;
+	const inodes = (args as { inodes?: unknown } | null)?.inodes;
+	return { inodes: Array.isArray(inodes) ? inodes.length : "?" };
+}
+
 /** The journal text of an operation's arguments: through the hook, secrets masked in every string, cut short. */
 function auditArgs(
 	deps: ProtocolDeps,
@@ -112,7 +119,7 @@ function auditArgs(
 	args: unknown,
 ): string {
 	try {
-		const bare = withoutFirmwareBytes(op, args);
+		const bare = withoutSocketNumbers(op, withoutFirmwareBytes(op, args));
 		const shown = deps.redactArgs ? deps.redactArgs(op, bare) : bare;
 		const text = JSON.stringify(shown, (_key, v: unknown) =>
 			typeof v === "string" ? redact(v) : v,
@@ -134,6 +141,11 @@ const QUIET_WHEN_OK: ReadonlySet<string> = new Set([
 	"power.read",
 	// The Drives page asks every 5 s while it is open.
 	"disk.drives",
+	// The process overview looks every 10 s, always; at the open files every 6 s while it is watched.
+	"proc.sample",
+	"proc.files",
+	// and which process holds a socket, after a look in which an unknown one moved data.
+	"proc.sockets",
 ]);
 
 /** The whole of a chunk sent after the request that asks the operation to stop: `stop` and a line end, nothing else. */

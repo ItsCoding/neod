@@ -12,6 +12,7 @@ import { useAppHost } from "@/features/native/app-host";
 import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { nameError } from "./names";
+import { SetUpAccessList } from "./SetUpAccessList";
 
 export const targetsKey = ["terminal", "targets"] as const;
 
@@ -283,6 +284,10 @@ export function NewSessionDialog({
 												) : null}
 												{option.state === "stopped" ? (
 													<small>Stopped. Start it to open a terminal.</small>
+												) : option.away ? (
+													<small>
+														{option.away} is away. Sessions in it are kept.
+													</small>
 												) : option.state === "unreachable" ? (
 													<small>
 														Not reachable over ssh right now. Sessions in it are
@@ -299,6 +304,11 @@ export function NewSessionDialog({
 							</fieldset>
 						);
 					})}
+					<SetUpAccessList
+						targets={targets.data}
+						query={query}
+						onLeave={() => onOpenChange(false)}
+					/>
 					{filter && shown.length === 0 ? (
 						<p className="dim">Nothing matches “{filter.trim()}”.</p>
 					) : null}

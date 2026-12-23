@@ -156,6 +156,7 @@ function Row({
 	const ended = session.state === "ended";
 	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
 	const silent =
+		!group.away &&
 		session.answering?.state === "silent" &&
 		(group.state === "online" || group.state === "unreachable");
 	const offline = isOffline(group) && !silent;
@@ -251,7 +252,9 @@ function Row({
 					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
 				) : offline ? (
 					// a machine that answers slowly is not said to be off
-					session.answering ? null : (
+					group.away ? (
+						<Badge kind="warn">Box away</Badge>
+					) : session.answering ? null : (
 						<Badge kind="warn">Machine off</Badge>
 					)
 				) : (
@@ -285,19 +288,26 @@ export function SessionGroups({
 		<div className="trm-groups">
 			{groups.map((group) => {
 				const headId = `trm-group-${group.id}`;
-				const answering = group.sessions.find((s) => s.answering)?.answering;
-				const note = answering
-					? answerText(answering, group.label)
-					: group.state === "online"
-						? null
-						: OFFLINE_NOTE[group.state];
+				// a box that is known to be away says more than "not responding"
+				const answering = group.away
+					? undefined
+					: group.sessions.find((s) => s.answering)?.answering;
+				const note = group.away
+					? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
+					: answering
+						? answerText(answering, group.label)
+						: group.state === "online"
+							? null
+							: OFFLINE_NOTE[group.state];
 				return (
 					<section key={group.id} className="trm-grp" aria-labelledby={headId}>
 						<header className="trm-grp-h">
 							<Icon name={GROUP_ICON[group.kind]} />
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
-							{answering ? (
+							{group.away ? (
+								<Badge kind="warn">{`${group.away} is away`}</Badge>
+							) : answering ? (
 								<AnswerBadge answer={answering} />
 							) : group.state === "online" ? (
 								<Badge kind="success">Online</Badge>

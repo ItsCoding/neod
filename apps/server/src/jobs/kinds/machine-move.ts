@@ -4,6 +4,7 @@ import { pipeline as pipelineDone } from "node:stream/promises";
 import { editDomain } from "@neo/host";
 import {
 	type BoxId,
+	formatSize,
 	MachineMoveBackParams,
 	MachineMoveParams,
 	NeoError,
@@ -151,10 +152,6 @@ function watched(
 	timer.unref();
 	return () => clearInterval(timer);
 }
-
-const gb = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GB`;
-const mbs = (bytesPerSecond: number) =>
-	`${Math.round(bytesPerSecond / 2 ** 20)} MB/s`;
 
 function sidesOf(
 	ctx: Pick<JobContext<unknown>, "host">,
@@ -357,11 +354,13 @@ async function moveMachine(
 		// ---- 0. shut down ----
 		step("Shut down", "running");
 		ctx.progress(1, `Shutting down ${p.name}`);
+		ctx.signal.throwIfAborted();
+		// Without the job's signal: a shutdown that was asked for cannot be called back. A cancel is acted on once the guest is off
+		// (it is started again below), or, when it does not stop, it keeps running.
 		if (wasRunning)
 			await shutDownClean(env, from, p.name, {
 				waitMs: deps.shutdownWaitMs,
 				pollMs: deps.shutdownPollMs,
-				signal: ctx.signal,
 			});
 		step("Shut down", "done");
 		ctx.signal.throwIfAborted();
@@ -419,7 +418,7 @@ async function moveMachine(
 			const speed = sentMs > 0 ? sentBytes / (sentMs / 1000) : 0;
 			ctx.progress(
 				6 + (84 * done) / Math.max(1, totals * passes),
-				`${label}: ${gb(Math.min(done, totals))} of ${gb(totals)}${speed > 0 ? `, ${mbs(speed)}` : ""}`,
+				`${label}: ${formatSize(Math.min(done, totals))} of ${formatSize(totals)}${speed > 0 ? `, ${formatSize(speed)}/s` : ""}`,
 			);
 		};
 		const actual: OriginalVolume[] = [];
@@ -446,13 +445,13 @@ async function moveMachine(
 				if (read.bytes > (largest.get(v.volume) ?? 0))
 					throw new NeoError(
 						"INVALID",
-						`${from.label} says the disk ${v.volume} is ${gb(read.bytes)} while its machine says ${gb(largest.get(v.volume) ?? 0)} at most, so the move was stopped`,
+						`${from.label} says the disk ${v.volume} is ${formatSize(read.bytes)} while its machine says ${formatSize(largest.get(v.volume) ?? 0)} at most, so the move was stopped`,
 					);
 				const room = await deps.roomOn?.(p.to);
 				if (room !== undefined && read.bytes > room)
 					throw new NeoError(
 						"CONFLICT",
-						`${to.label} has ${gb(room)} free in the machine storage and the disk ${v.volume} needs ${gb(read.bytes)}. Free some room there, and try again`,
+						`${to.label} has ${formatSize(room)} free in the machine storage and the disk ${v.volume} needs ${formatSize(read.bytes)}. Free some room there, and try again`,
 					);
 				left.note({ kind: "volume", pool: v.pool, name: v.volume });
 				row = {
@@ -496,7 +495,7 @@ async function moveMachine(
 					{ signal: ctx.signal },
 				);
 				ctx.log(
-					`${v.volume}: ${gb(sparse.written)} of ${gb(sparse.bytes)} written, the empty parts left out`,
+					`${v.volume}: ${formatSize(sparse.written)} of ${formatSize(sparse.bytes)} written, the empty parts left out`,
 				);
 				sentMs += Math.max(1, now() - started);
 				unwatch();
