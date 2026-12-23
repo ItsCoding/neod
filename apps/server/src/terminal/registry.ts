@@ -363,11 +363,14 @@ export class TerminalRegistry {
 
 	/** What every session is called (`sessionTitles`), by id. */
 	titles(): Map<string, SessionTitle> {
+		const sessions = this.list();
 		return sessionTitles(
-			this.list(),
+			sessions,
 			(target) =>
 				this.#labels.get(target) ??
 				(target === "host" ? "This host" : undefined),
+			// a push tells apart what runs: an ended session does not put the machine into a running one's title
+			sessions.filter((s) => s.state !== "ended").map((s) => s.id),
 		);
 	}
 

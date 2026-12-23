@@ -944,4 +944,17 @@ describe("what a session is titled by", () => {
 		});
 		expect(t.registry.title("nosuchsess")).toBeUndefined();
 	});
+
+	// an ended session keeps its last title: a push must not count it as one to tell apart
+	test("the title for a push adds no machine because of an ended session", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		Object.assign(only(t), { paneCommand: "npm", repo: "app" });
+		await t.registry.reconcile();
+		await t.registry.kill(a.id);
+		const b = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		Object.assign(only(t), { paneCommand: "npm", repo: "app" });
+		await t.registry.reconcile();
+		expect(t.registry.title(b.id)?.full).toBe("npm · app");
+	});
 });
