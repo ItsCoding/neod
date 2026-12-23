@@ -1,7 +1,10 @@
 import type { HostDrivers } from "@neo/host";
+import type { Db } from "../../db/open.js";
 import type { StorageService } from "../../storage/service.js";
 import type { ActivityService } from "../service.js";
+import { HistoryStore } from "./history-store.js";
 import { ProcessOverview } from "./overview.js";
+import { ProcessRecorder } from "./recorder.js";
 import { ProcessSampler, type SamplerTimers } from "./sampler.js";
 
 export interface ProcessOverviewOptions {
@@ -15,6 +18,8 @@ export interface ProcessOverviewOptions {
 	 * which puts it on its faster rounds.
 	 */
 	activity?: Pick<ActivityService, "snapshot" | "subscribe">;
+	/** Where the history is kept; without it nothing is recorded. */
+	db?: Db;
 	clock: () => number;
 	/** For a test on its own clock. */
 	monotonic?: () => number;
@@ -48,5 +53,17 @@ export function createProcessOverview(
 		followNetwork: activity && (() => activity.subscribe(() => {})),
 	});
 	storage?.onShareCheck?.((name) => sampler.shareChecked(name));
+	if (options.db) {
+		const recorder = new ProcessRecorder({
+			store: new HistoryStore({ db: options.db, onError: options.onError }),
+			// the server's own drives, as the Activity app last measured them
+			diskBps: () => {
+				const host = activity?.snapshot()?.rows.find((r) => r.kind === "host");
+				return host ? host.ioReadBps + host.ioWriteBps : 0;
+			},
+			onError: options.onError,
+		});
+		sampler.onTick((tick) => recorder.record(tick));
+	}
 	return new ProcessOverview({ sampler, timers: options.timers });
 }

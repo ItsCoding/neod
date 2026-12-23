@@ -5,6 +5,8 @@ import {
 	type ProcessesOverviewEvent,
 } from "@neo/shared";
 import { expect, test } from "vitest";
+import { runMigrations } from "../../db/migrate.js";
+import { type Db, openDb } from "../../db/open.js";
 import { createProcessOverview } from "./wiring.js";
 
 type Sample = Extract<ProcessesOverviewEvent, { kind: "sample" }>;
@@ -33,7 +35,7 @@ const networkRow = (
 });
 
 /** The overview over the mock host, as the app wires it, on a clock the test moves. */
-function mockPanel() {
+function mockPanel(extra: { db?: Db } = {}) {
 	let now = 1_800_000_000_000;
 	let timers: { at: number; run: () => void }[] = [];
 	const clock = () => now;
@@ -44,6 +46,7 @@ function mockPanel() {
 	const overview = createProcessOverview({
 		host,
 		docker: true,
+		...extra,
 		storage: {
 			shareNames: () => [],
 			onShareCheck: (listener) => {
@@ -72,6 +75,12 @@ function mockPanel() {
 					networkRow("container", "immich_server", "immich_server", 100),
 					networkRow("container", "immich_postgres", "immich_postgres", 200),
 					networkRow("vm", "some-uuid", "web-01", 300),
+					{
+						...networkRow("vm", "host", "Host", 0),
+						kind: "host",
+						ioReadBps: 1000,
+						ioWriteBps: 500,
+					},
 				],
 			}),
 		},
@@ -210,4 +219,43 @@ test("the mock host answers the scene: immich likely, then nobody, then only req
 	stop();
 	expect(followed).toEqual(["on", "off"]);
 	overview.stop();
+});
+
+test("the mock host's minutes are recorded in the database", async () => {
+	const db = openDb(":memory:");
+	runMigrations(db);
+	const { overview, advance } = mockPanel({ db });
+	overview.start();
+	await advance(150_000);
+	overview.stop();
+
+	const all = (sql: string) =>
+		db.$client.prepare(sql).all() as Record<string, unknown>[];
+	const first = 1_800_000_000_000;
+	expect(all("select minute from process_recorded order by minute")).toEqual([
+		{ minute: first },
+		{ minute: first + 60_000 },
+	]);
+	// the server's drives, from the Activity app's host row: 1,000 + 500 bytes a second
+	const [recorded] = all(
+		`select seconds, disk_bytes from process_recorded where minute = ${first + 60_000}`,
+	);
+	expect(recorded).toEqual({ seconds: 60, disk_bytes: 90_000 });
+	expect(
+		all(`select share from share_minute where minute = ${first}`).map(
+			(r) => r.share,
+		),
+	).toEqual(expect.arrayContaining(["media", "photos"]));
+	const immich = all(
+		`select app, service, nas from process_minute where minute = ${first} and program = 'immich-server'`,
+	);
+	expect(immich).toMatchObject([{ app: "immich", service: "immich-server" }]);
+	expect(JSON.parse(immich[0]?.nas as string)).toMatchObject([
+		{ share: "photos", files: [{ path: "/2024/IMG_0412.HEIC" }] },
+	]);
+	// no mount source gets into the tables
+	expect(JSON.stringify(all("select * from process_minute"))).not.toMatch(
+		/192\.168\.|\/mnt\/neo/,
+	);
+	db.$client.close();
 });

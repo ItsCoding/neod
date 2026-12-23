@@ -2575,6 +2575,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					docker: dockerOn,
 					storage,
 					activity: activityService,
+					db: deps.db,
 					clock: deps.clock,
 					onError: failed("the process overview failed"),
 				})
