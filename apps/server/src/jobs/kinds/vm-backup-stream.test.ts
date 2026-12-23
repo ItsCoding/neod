@@ -221,6 +221,16 @@ describe("a running machine", () => {
 		expect(xml).not.toContain(".neo-bk-");
 	});
 
+	// merged by hand, or by a recovery that did not know of the job: the file moved while it was read
+	test("a layer that something else merged while the disks were read makes no head", async () => {
+		await twoDisks();
+		vi.spyOn(rig.vm, "endBackupSnapshot").mockResolvedValue("nothing");
+		const { view } = await run(WIN);
+		expect(view.state).toBe("failed");
+		expect(view.message).toContain("merged by something else");
+		expect(heads()).toEqual([]);
+	});
+
 	test("a machine that cannot be read in place fails with the reason; nothing is snapshotted or sent", async () => {
 		await twoDisks();
 		await rig.vm.power(WIN, "forceOff");
