@@ -19,6 +19,7 @@ import { imagesKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
 import { MachineBoxChip } from "@/features/machines/MachineBox";
 import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
+import { useWideLayout } from "@/features/native/app-host";
 import { trpcClient } from "@/lib/trpc";
 
 const nameOf = (i: ImageInfo) =>
@@ -47,6 +48,7 @@ export function PruneDialog({
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
+	const wide = useWideLayout();
 	const [all, setAll] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -200,6 +202,9 @@ export function PruneDialog({
 							<div className="list dkr-prunelist">
 								{scoped.map((i) => {
 									const how = changed(i);
+									const chip = (
+										<MachineBoxChip machine={{ box: boxOf(i) }} boxes={boxes} />
+									);
 									return (
 										<div className="lrow" key={rowKey(i)}>
 											<Tile icon="package" />
@@ -207,11 +212,9 @@ export function PruneDialog({
 												<b className="mono" style={{ fontSize: 12.5 }}>
 													{how ? `${nameOf(i)} (${how})` : nameOf(i)}
 												</b>
+												{wide ? null : chip}
 											</div>
-											<MachineBoxChip
-												machine={{ box: boxOf(i) }}
-												boxes={boxes}
-											/>
+											{wide ? chip : null}
 											<span className="mono dim">
 												{formatSize(i.sizeBytes)}
 											</span>

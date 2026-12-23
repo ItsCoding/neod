@@ -1357,3 +1357,14 @@ describe("the window's From Dockerfile and the filter by box", () => {
 		await waitFor(() => expect(say).toHaveBeenLastCalledWith(undefined));
 	});
 });
+
+describe("the image prune on a phone", () => {
+	it("puts the box under the image's name: beside it the row is wider than the screen", async () => {
+		mockViewport(false);
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(within(dialog).getByText("box-2").closest(".name-2")).toBeTruthy();
+	});
+});
