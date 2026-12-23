@@ -233,6 +233,7 @@ e13 E13 the encrypted volume of the new disk is closed
 # ---- gates and doubts ----
 e7 canary plant-canary:
 e7 reserve token planted at byte
+e7 G5 the move tool's own raw read sees the planted token
 e7 G5 the leak check found the token in the reserve and the cut-over stopped: refusing: LEAK: the canary is in the reserve
 e7 use old-normal G5
 e7 G5 after the refusal the record says copied

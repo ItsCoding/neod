@@ -13,6 +13,8 @@ cmd_e7() {
 	cmd_restore enc-copied
 	gcheck "$GUEST/plant-canary.sh" E7 "$CANARY" || true
 	gcheck "$GUEST/plant-reserve.sh" G5 @/var/lib/neo-move/canary || true
+	# the control, on the real disk and with the tool's own functions: can the leak check's read see this token at all?
+	gcheck "$GUEST/leak-probe.sh" G5 "$(move_path)" || true
 	local mark rc=0 found left
 	mark="$(log_mark)"
 	flow_cutover encrypted || rc=$?
@@ -21,7 +23,9 @@ cmd_e7() {
 	if [ "$rc" -ne 0 ] && [ -n "$found" ]; then
 		c_pass G5 "the leak check found the token in the reserve and the cut-over stopped: $found"
 	else
-		c_fail G5 "the cut-over did not stop on a token in the reserve (exit $rc): $(log_since "$mark" | tail -n 4 | tr '\n' '|')"
+		c_fail G5 "the cut-over did not stop on a token in the reserve (exit $rc): $(log_since "$mark" | grep '^ *leak check' | tr '\n' '|')$(log_since "$mark" | tail -n 4 | tr '\n' '|')"
+		# whether the token is still there, so that the check missed it, or something removed it on the way
+		gcheck "$GUEST/leak-probe.sh" G5 "$(move_path)" || true
 	fi
 	gcheck "$GUEST/checks-old.sh" G5 normal || true
 	mark="$(log_mark)"
@@ -121,7 +125,7 @@ cmd_g9() {
 	local rc=0
 	mark="$(log_mark)"
 	flow_cutover encrypted || rc=$?
-	if [ "$rc" -eq 0 ]; then c_pass G9 "cutover again works after a SIGKILL of the whole run (stale binds and the opened volume were cleared)"; else c_fail G9 "cutover again failed after the SIGKILL: $(log_since "$mark" | tail -n 5 | tr '\n' '|')"; fi
+	if [ "$rc" -eq 0 ]; then c_pass G9 "cutover again works after a SIGKILL of the whole run (stale mounts and the opened volume were cleared)"; else c_fail G9 "cutover again failed after the SIGKILL: $(log_since "$mark" | tail -n 5 | tr '\n' '|')"; fi
 	mvq status | out
 }
 

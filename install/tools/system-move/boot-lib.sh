@@ -462,22 +462,35 @@ move_encrypted_prepare_root() { # newroot
 	conv_note "preboot.conf, the recovery key (0600) and the header-backup marker are in the new root; the unlock inputs are complete"
 }
 
-# The number of records of a device (from MiB `skip`, 0 = from the start) that hold the token. A dd that fails and a grep that fails are failed checks,
-# never "0 hits".
+# The number of records of a device (from MiB `skip`, 0 = from the start) that hold the token. A dd that fails, a dd that read less than there is to read
+# and a grep that fails are failed checks, never "0 hits": a scan that saw nothing looks exactly like a clean one.
 # grep -z: a record ends at a NUL, not at a newline. A discarded reserve or an empty /boot is zeros with no newline in tens of GiB; a plain grep -a would
 # read that as one line into memory (measured: a 33 GiB partition kills it). The token has no NUL, so a record that holds it is found all the same.
 # grep's own status is read apart: 0 = found, 1 = not found, anything else (2 = error, 137 = killed for memory) is not an answer.
 move_raw_hits() { # device token [skip_mib]
-	local dev="$1" token="$2" skip="${3:-0}" flag n rc=0
-	flag="$(move_tmp_dir)/dd-failed"
-	rm -f -- "$flag"
-	n="$({ dd "if=$dev" bs=1M "skip=$skip" status=none 2>/dev/null || : >"$flag"; } | LC_ALL=C grep -a -z -c -F -- "$token")" || rc=$?
+	local dev="$1" token="$2" skip="${3:-0}" tmp flag n rc=0 size want got
+	tmp="$(move_tmp_dir)"
+	flag="$tmp/dd-failed"
+	rm -f -- "$flag" "$tmp/dd-log"
+	size="$(lsblk -bdno SIZE "$dev" | head -n 1 | tr -d '[:space:]')"
+	[[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt $((skip * 1048576)) ] ||
+		conv_die "the leak check has nothing to read on $dev from MiB $skip (size: '$size' bytes). The old disk is unchanged; the new disk must not be used."
+	want=$((size - skip * 1048576))
+	# dd says on stderr how many bytes it copied (C locale: the word is "bytes")
+	n="$({ LC_ALL=C dd "if=$dev" bs=1M "skip=$skip" 2>"$tmp/dd-log" || : >"$flag"; } | LC_ALL=C grep -a -z -c -F -- "$token")" || rc=$?
 	[ ! -e "$flag" ] || conv_die "the leak check cannot read $dev. The old disk is unchanged; the new disk must not be used."
 	case "$rc" in
 	0 | 1) ;;
 	*) conv_die "the leak check cannot scan $dev (grep exit $rc). The old disk is unchanged; the new disk must not be used." ;;
 	esac
+	got="$(awk '$2 == "bytes" { b = $1 } END { print b }' "$tmp/dd-log")"
+	[ "$got" = "$want" ] || conv_die "the leak check read ${got:-none} of the $want bytes of $dev from MiB $skip. The old disk is unchanged; the new disk must not be used."
 	printf '%s' "${n:-0}"
+}
+
+# The MiB at which the reserve of a disk begins: the end of the root partition in the layout.
+move_reserve_start() { # disk mode
+	move_layout "$(lsblk -bdno SIZE "$1" | head -n 1 | tr -d '[:space:]')" "$2" | sed -n 3p | awk '{ print $1 + $2 }'
 }
 
 # The leak check after the final pass and the chroot work: the canary (a token the run folder carried through rsync) must be in the new root through the
@@ -496,7 +509,9 @@ move_leak_check() { # newroot
 		n="$(move_raw_hits "$part" "$token")"
 		[ "$n" = 0 ] || conv_die "LEAK: the canary is on $part, which is readable without the password. The old disk is unchanged; the new disk must not be used."
 	done
-	end_mib="$(move_layout "$(lsblk -bdno SIZE "$disk" | head -n 1 | tr -d '[:space:]')" "$L_MODE" | sed -n 3p | awk '{ print $1 + $2 }')"
+	end_mib="$(move_reserve_start "$disk" "$L_MODE")"
+	# said before the scan: a log shows what was looked at, not only what was found
+	conv_note "leak check: reading the ESP $L_ESP_PART, /boot $L_BOOT_PART and the reserve of $disk from MiB $end_mib"
 	n="$(move_raw_hits "$disk" "$token" "$end_mib")"
 	[ "$n" = 0 ] || conv_die "LEAK: the canary is in the reserve at the end of $disk. The old disk is unchanged; the new disk must not be used."
 	rm -f -- "$root/var/lib/neo-move/canary"

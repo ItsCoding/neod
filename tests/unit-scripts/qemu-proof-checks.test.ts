@@ -375,6 +375,7 @@ describe("G5 passes only on the refusal of the leak check", () => {
 				"start_log() { :; }; need_enc() { :; }; cmd_restore() { :; }; stop_vms() { :; }",
 				// the plant and the other guest scripts pass; what follows the second cut-over is not this test's
 				'gcheck() { echo "CHECK PASS stand-in $1"; }',
+				"move_path() { echo /x/move.sh; }",
 				"mvq() { echo '==> next: move.sh copy (again, as often as you like), or move.sh cutover' | out; }",
 				"g() { echo end; }",
 				"qc_accel_name() { echo none; }",

@@ -10,6 +10,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { type Move, moveHost, PW } from "./system-move-fixture.js";
 
@@ -299,6 +300,57 @@ describe("cutover, encrypted", () => {
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("cannot read");
 		expect(m.record("state")).toBe("copied");
+	});
+
+	// a scan that saw nothing reads like a clean one (found by the first real G5: the cut-over went through over a planted token)
+	test.each([
+		["nvme0n1", "0"],
+		["nvme0n1", "1048576"],
+		["nvme0n1p2", "0"],
+	])(
+		"a read of %s that ended after %s bytes is a failed check, not zero hits",
+		(dev, bytes) => {
+			ready();
+			m.h.set(`dd-bytes/${dev}`, bytes);
+			const r = cut();
+			expect(r.status, r.stdout + r.stderr).toBe(1);
+			expect(r.stderr).toContain(`the leak check read ${bytes} of the `);
+			expect(m.record("state")).toBe("copied");
+			expect(m.exists("etc/neo/system-move-superseded")).toBe(false);
+		},
+	);
+
+	test("the leak check says what it reads, and from where", () => {
+		ready();
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).toContain(
+			"leak check: reading the ESP /dev/nvme0n1p1, /boot /dev/nvme0n1p2 and the reserve of /dev/nvme0n1 from MiB 927610",
+		);
+	});
+
+	// the harness's control (qemu/guest/leak-probe.sh) calls the tool's own read: it has to load and answer before a run of hours depends on it
+	test.each([
+		["x __CANARY__ x\n", "CHECK PASS G5 the move tool's own raw read sees"],
+		[
+			"nothing here\n",
+			"CHECK FAIL G5 the move tool's own raw read does not see",
+		],
+	])("leak-probe.sh with %j in the reserve", (reserve, line) => {
+		ready();
+		m.h.set("raw/nvme0n1", reserve);
+		const qemu = fileURLToPath(
+			new URL("../../install/tools/system-move/qemu/guest", import.meta.url),
+		);
+		const r = m.call(
+			[
+				`. "${qemu}/../../../state-lock/qemu/guest/checklib.sh"`,
+				`set -- G5 "$MOVE_HOME/move.sh"`,
+				"set +e",
+				`. "${qemu}/leak-probe.sh"`,
+			].join("\n"),
+		);
+		expect(r.stdout + r.stderr).toContain(line);
 	});
 
 	describe("the leak check reads raw disks (I2)", () => {

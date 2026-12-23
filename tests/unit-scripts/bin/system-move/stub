@@ -90,9 +90,18 @@ dd)
 		exit 99
 	fi
 	# the raw bytes of a device: fx/raw/<device name>, with __CANARY__ replaced by the canary token of the run folder
+	skip=0
 	for a in "$@"; do
-		case "$a" in if=*) src="$(base_of "${a#if=}")" ;; esac
+		case "$a" in if=*) src="$(base_of "${a#if=}")" ;; skip=*) skip="${a#skip=}" ;; esac
 	done
+	# what a real dd says on stderr when it is done: the bytes it copied, here the whole rest of the device (fx/dd-bytes/<device name>: a read that
+	# ended early or read nothing)
+	if [ -f "$FX/dd-bytes/${src:-}" ]; then
+		copied="$(cat "$FX/dd-bytes/$src")"
+	else
+		copied=$(($(cat "$FX/lsblk/${src:-}.SIZE" 2>/dev/null || echo 0) - skip * 1048576))
+	fi
+	echo "$copied bytes copied" >&2
 	tok="$(cat "$R/var/lib/neo-move/canary" 2>/dev/null)"
 	# fx/raw-zeros/<device name>: that many MiB of zeros first (a discarded reserve, an empty /boot: no newline in tens of MiB), then fx/raw-tail/<device name>
 	if [ -n "${src:-}" ] && [ -f "$FX/raw-zeros/$src" ]; then head -c "$(($(cat "$FX/raw-zeros/$src") * 1048576))" /dev/zero; fi
