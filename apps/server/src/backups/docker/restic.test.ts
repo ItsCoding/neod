@@ -194,16 +194,18 @@ describe("resticRun", () => {
 
 	test("the unlock has a bound of its own: a stuck one is given up and the forget still runs; the caller's abort is not swallowed (review 8, N3-m4)", async () => {
 		const ran: string[] = [];
+		let stuck: () => void = () => {};
 		setup.docker = {
 			async runOnce(spec) {
 				const cmd = spec.args.find((a) => ["unlock", "forget"].includes(a));
 				ran.push(cmd ?? "?");
 				if (cmd === "unlock")
-					await new Promise((_, reject) =>
+					await new Promise((_, reject) => {
 						spec.signal?.addEventListener("abort", () =>
 							reject(new Error("aborted")),
-						),
-					);
+						);
+						stuck();
+					});
 				return { code: 0 };
 			},
 		};
@@ -215,11 +217,16 @@ describe("resticRun", () => {
 		// the caller gives up: that is an error, not a reason to go on
 		ran.length = 0;
 		const caller = new AbortController();
+		const unlocking = new Promise<void>((resolve) => {
+			stuck = resolve;
+		});
 		const pending = resticRun(setup, ["forget", "abcd1234"], {
 			signal: caller.signal,
 			unlockMs: 60_000,
 		});
-		setTimeout(() => caller.abort(), 20);
+		// not after a time: resticRun writes its files first, and the fake hears only an abort that comes after its call
+		await unlocking;
+		caller.abort();
 		await expect(pending).rejects.toThrow("aborted");
 		expect(ran).toEqual(["unlock"]);
 	});

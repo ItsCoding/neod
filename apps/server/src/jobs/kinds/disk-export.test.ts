@@ -484,22 +484,29 @@ describe("disk.export job", () => {
 
 	test("a cancel reaches the conversion and leaves nothing behind", async () => {
 		let sawSignal = false;
+		let reached: () => void = () => {};
+		const converting = new Promise<void>((resolve) => {
+			reached = resolve;
+		});
 		const driver: VmDriver = {
 			...vm,
 			get: vm.get.bind(vm),
 			downloadVolume: vm.downloadVolume.bind(vm),
 			convertImage: async (_src, dst, _f, _p, opts) => {
 				writeFileSync(dst, "half");
-				await new Promise((_, reject) =>
+				await new Promise((_, reject) => {
 					opts?.signal?.addEventListener("abort", () => {
 						sawSignal = true;
 						reject(new Error("The conversion was cancelled"));
-					}),
-				);
+					});
+					reached();
+				});
 			},
 		};
 		const { result, controller } = run({}, driver);
-		setTimeout(() => controller.abort(), 20);
+		// not after a time: the copy before the conversion takes as long as the disk takes
+		await converting;
+		controller.abort();
 		await expect(result).rejects.toThrow("cancelled");
 		expect(sawSignal).toBe(true);
 		expect(existsSync(join(stagingDir, JOB))).toBe(false);
