@@ -4,6 +4,7 @@ import { DisplayName, NeoError, type Preset } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
 import { execFileResult, spawnStream } from "../exec.js";
 import { createBackup } from "../libvirt/backup.js";
+import { LAYER_HEAD_BYTES } from "../libvirt/backup-layer.js";
 import { createBackupSnapshot } from "../libvirt/backup-snapshot.js";
 import { createConsole } from "../libvirt/console.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
@@ -23,6 +24,7 @@ import {
 	parseProcArp,
 	parseProcRoute,
 } from "../libvirt/host-facts.js";
+import { headOf } from "../libvirt/image-guard.js";
 import { POOL_DIRS, parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
@@ -426,7 +428,15 @@ export function createRealVm(
 		materializeNvram: hardware.materializeNvram,
 		...snapshotMethods,
 		...createSafetySnapshot(virsh, domains),
-		...createBackupSnapshot(virsh, domains),
+		...createBackupSnapshot(virsh, domains, {
+			readHead: (volume) =>
+				headOf(
+					{ readVolume: storage.readVolume },
+					"neo-vms",
+					volume,
+					LAYER_HEAD_BYTES,
+				),
+		}),
 		...statsMethods,
 		...consoleMethods,
 		...guestMethods,

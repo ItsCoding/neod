@@ -26,6 +26,10 @@ export type VmContractGroup =
 	| "snapshots"
 	/** The safety snapshot of auto-update: one disk-only overlay, merged back or reverted. */
 	| "safety"
+	/** The layers a backup puts in front of a machine's disks, their merge and removal. */
+	| "backup"
+	/** A driver that cannot read a machine's disks in place (a second box): it says why, and does nothing. */
+	| "backup-refused"
 	| "stats"
 	| "console"
 	/** Input, screen size, guest commands and files: what holds for every driver (a stopped machine, hostile names). */
@@ -219,6 +223,8 @@ export function runVmContract(
 		if (groups.includes("hardware")) hardwareGroup();
 		if (groups.includes("snapshots")) snapshotsGroup();
 		if (groups.includes("safety")) safetyGroup();
+		if (groups.includes("backup")) backupGroup();
+		if (groups.includes("backup-refused")) backupRefusedGroup();
 		if (groups.includes("stats")) statsGroup();
 		if (groups.includes("console")) consoleGroup();
 		if (groups.includes("guest")) guestGroup();
@@ -1900,7 +1906,72 @@ export function runVmContract(
 					},
 				);
 			});
+		}
 
+		function backupRefusedGroup() {
+			describe("backup snapshot, not offered", () => {
+				const ID = "bkcontract01";
+
+				test("says why, refuses to begin with that reason, and has no layer to end, measure or list", async () => {
+					const n = contractName("bkno");
+					await fx.scratch(n, { running: true });
+					const support = await driver.backupSnapshotSupport(n, ["vda"]);
+					expect(support.ok).toBe(false);
+					const reason = support.ok ? "" : support.reason;
+					expect(reason).not.toBe("");
+					expect(support).not.toHaveProperty("leftoverId");
+					await expect(
+						driver.beginBackupSnapshot(n, ID, ["vda"]),
+					).rejects.toMatchObject({ code: "CONFLICT", message: reason });
+					expect(
+						(await driver.volumes("neo-vms", { refresh: true })).filter((v) =>
+							v.name.includes(".neo-bk-"),
+						),
+					).toEqual([]);
+					expect(await driver.endBackupSnapshot(n, ID)).toBe("nothing");
+					expect(await driver.backupOverlayBytes(n, ID)).toBe(0);
+					expect(await driver.backupOverlays()).toEqual([]);
+				}, 120_000);
+
+				test.each([
+					"",
+					"../x",
+					"a b",
+					"-x",
+					"A;B",
+					"bkcontract0",
+					"bkcontract012",
+				])("hostile run id %j is INVALID", async (id) => {
+					const n = contractName("bkid");
+					await fx.scratch(n);
+					await rejectsWith(
+						driver.beginBackupSnapshot(n, id, ["vda"]),
+						"INVALID",
+					);
+					await rejectsWith(driver.endBackupSnapshot(n, id), "INVALID");
+					await rejectsWith(driver.backupOverlayBytes(n, id), "INVALID");
+				});
+
+				test.each(["vda,snapshot=no", "-x", "vda vdb", "../x", ""])(
+					"hostile disk %j is INVALID",
+					async (target) => {
+						const n = contractName("bktg");
+						await fx.scratch(n, { running: true });
+						await rejectsWith(
+							driver.backupSnapshotSupport(n, [target]),
+							"INVALID",
+						);
+						await rejectsWith(
+							driver.beginBackupSnapshot(n, ID, [target]),
+							"INVALID",
+						);
+					},
+					120_000,
+				);
+			});
+		}
+
+		function backupGroup() {
 			describe("backup snapshot", () => {
 				const ID = "bkcontract01";
 				const OTHER = "bkcontract02";
@@ -2002,6 +2073,45 @@ export function runVmContract(
 					await driver.power(n, "start");
 					await waitState(driver, n, "running");
 					expect(await volumeOfDisk(n, "vda")).toBe(base);
+				}, 300_000);
+
+				test("a layer no machine uses is removed only when nothing was written into it", async () => {
+					const n = contractName("bkstray");
+					const volume = `${n}-disk0.neo-bk-${ID}.qcow2`;
+					await driver.createVolume("neo-vms", volume, 32 * MIB, "qcow2");
+					expect(await driver.backupOverlays()).toEqual(
+						expect.arrayContaining([{ id: ID, volume, machine: null }]),
+					);
+					expect(
+						await driver.removeBackupLayer(volume, { remove: false }),
+					).toBe("empty");
+					expect(await layersOf(n)).toEqual([volume]);
+					expect(await driver.removeBackupLayer(volume, { remove: true })).toBe(
+						"removed",
+					);
+					expect(await layersOf(n)).toEqual([]);
+					await rejectsWith(
+						driver.removeBackupLayer(`${n}-disk0.qcow2`, { remove: true }),
+						"INVALID",
+					);
+				}, 300_000);
+
+				test("a machine on a layer keeps it: it is not removed, and not deleted with its disks kept", async () => {
+					const n = contractName("bkkeep");
+					await fx.scratch(n, { running: true });
+					const made = await driver.beginBackupSnapshot(n, ID, ["vda"]);
+					const layer = made.disks[0]?.overlay as string;
+					expect(
+						await driver.removeBackupLayer(layer, { remove: true }),
+					).not.toBe("removed");
+					await driver.power(n, "forceOff");
+					await waitState(driver, n, "stopped");
+					await rejectsWith(
+						driver.deleteMachine(n, { deleteDisks: false }),
+						"CONFLICT",
+					);
+					expect(await layersOf(n)).toEqual([layer]);
+					expect(await driver.endBackupSnapshot(n, ID)).toBe("merged");
 				}, 300_000);
 
 				test("end of another run's id does not touch the layers", async () => {

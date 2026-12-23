@@ -30,6 +30,7 @@ import {
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
+import { keptOnLayer } from "../libvirt/backup-layer.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
@@ -1122,6 +1123,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const r = recOf(name);
 			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
 				throw conflict(`${name} must be shut down before it is deleted`);
+			if (!opts.deleteDisks && r.backup) throw conflict(keptOnLayer(name));
 			machines.delete(name);
 			if (opts.deleteDisks) {
 				// like the real driver, which follows the backing chain: the bases behind a backup layer go too
@@ -1793,10 +1795,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			};
 		},
 
-		async endBackupSnapshot(name, idIn, opts) {
+		async endBackupSnapshot(name, idIn) {
 			const id = backupId(idIn);
 			const r = recOf(name);
-			opts?.signal?.throwIfAborted();
 			// a layer of another run is not ours to merge (the real driver refuses it the same way)
 			if (r.backup && r.backup.id !== id)
 				throw conflict(
@@ -1810,11 +1811,23 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
 				}
 			}
-			for (const v of [...volumes.values()])
-				if (v.pool === "neo-vms" && v.name.endsWith(`.neo-bk-${id}.qcow2`))
-					volumes.delete(volKey(v.pool, v.name));
+			// only the layers that were merged go (a stray file of the run is removeBackupLayer's)
+			for (const layer of layers)
+				volumes.delete(volKey("neo-vms", layer.overlay));
 			if (layers.length > 0) r.backup = null;
 			return layers.length > 0 ? "merged" : "nothing";
+		},
+
+		async removeBackupLayer(volume, opts) {
+			if (!/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(volume))
+				throw invalid("That is not the layer of a backup");
+			const v = volumeOf("neo-vms", volume);
+			// the mock keeps no bytes of a layer: one that grew was written into
+			if (v.allocationBytes > OVERLAY_BYTES) return "data";
+			if (usedByMachine("neo-vms", volume)) return "used";
+			if (!opts.remove) return "empty";
+			volumes.delete(volKey("neo-vms", volume));
+			return "removed";
 		},
 
 		async backupOverlayBytes(name, idIn) {

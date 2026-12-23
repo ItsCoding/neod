@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import { qcow2Header } from "@neo/host";
 import type { BoxId } from "@neo/shared";
 import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -221,6 +223,54 @@ describe("the route", () => {
 	});
 });
 
+describe("a disk that is not whole by itself", () => {
+	const headerOf = async (name: string, head: Buffer) => {
+		const detail = await rig.vm.get(name);
+		const volume = detail?.disks.find((d) => !d.readonly)?.volume as string;
+		await rig.vm.writeVolume(
+			"neo-vms",
+			volume,
+			head.length,
+			Readable.from([head]),
+		);
+	};
+
+	test.each([
+		["a base image", { backing: "cloud.qcow2" }, "it needs a backing file"],
+		[
+			"an external data file",
+			{ dataFile: "disk.raw" },
+			"it keeps its data in another file",
+		],
+		[
+			"a size above the limit",
+			{ sizeBytes: 2 ** 50 },
+			"it claims a size that is larger than allowed",
+		],
+	])(
+		"a running machine with %s is copied the old way, as before",
+		async (_what, header, why) => {
+			await setup();
+			await headerOf(WIN, qcow2Header(header));
+			const params = jobParams();
+			const made = await backup(WIN);
+			expect(made.view.state).toBe("succeeded");
+			expect(params[0]).not.toHaveProperty("route");
+			expect(made.row()?.message).toBe(
+				`Copied the old way (needs a full copy on this host): The disk vda of win11-desktop cannot be backed up this way: ${why}`,
+			);
+		},
+	);
+
+	test("a stopped machine is refused: its copy could never be restored", async () => {
+		await setup();
+		await headerOf(HAOS, qcow2Header({ backing: "cloud.qcow2" }));
+		const made = await backup(HAOS);
+		expect(made.view.state).toBe("failed");
+		expect(made.row()?.message).toContain("it needs a backing file");
+	});
+});
+
 describe("layers a backup left behind", () => {
 	test("a machine still on one is refused, and the merge starts at once", async () => {
 		await setup();
@@ -298,6 +348,63 @@ describe("layers a backup left behind", () => {
 		expect(made.view.state).toBe("failed");
 		await vi.waitFor(async () => expect(await layers()).toEqual([]));
 		expect(end).toHaveBeenCalledTimes(2);
+	});
+
+	test("is looked for before a backup into a plain folder too", async () => {
+		await setup();
+		rig.world.repo = "unset";
+		await leaveLayer(WIN);
+		await expect(
+			rig.backups.run({
+				name: WIN,
+				target: { mount: "nas", folder: "neo-backups/vms" },
+			}),
+		).rejects.toThrow("left its working layer in place");
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+	});
+
+	const STRAY = "gone-disk0.neo-bk-deadbeef0000.qcow2";
+
+	test("that no machine uses goes only an hour after it was first found so", async () => {
+		await setup();
+		await rig.vm.createVolume("neo-vms", STRAY, GIB, "qcow2");
+		await rig.backups.recoverOverlays();
+		await rig.backups.recoverOverlays();
+		expect(await layers()).toHaveLength(1);
+		rig.now.value += 3_600_000;
+		await rig.backups.recoverOverlays();
+		expect(await layers()).toEqual([]);
+	});
+
+	test("that no machine uses and that holds data is kept, and Home says so", async () => {
+		await setup();
+		await rig.vm.createVolume("neo-vms", STRAY, GIB, "qcow2");
+		const remove = vi
+			.spyOn(rig.vm, "removeBackupLayer")
+			.mockResolvedValue("data");
+		await rig.backups.recoverOverlays();
+		expect(rig.backups.attention()).toContainEqual({
+			id: `vm-backup-layer-kept:${STRAY}`,
+			level: "warn",
+			title: "A backup layer no machine uses holds data",
+			detail: `${STRAY} in the machine pool holds what a machine wrote while it was being backed up, and no machine uses it now. neod keeps it; remove it yourself once you know you do not need it`,
+			href: "/backups",
+		});
+		remove.mockResolvedValue("used");
+		await rig.backups.recoverOverlays();
+		expect(items()).not.toContain(`vm-backup-layer-kept:${STRAY}`);
+	});
+
+	test("are looked for again after a minute when libvirt could not say", async () => {
+		await setup();
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const look = vi
+			.spyOn(rig.vm, "backupOverlays")
+			.mockRejectedValueOnce(new NeoError("UNAVAILABLE", "libvirt is away"));
+		await rig.backups.recoverOverlays();
+		expect(look).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(look).toHaveBeenCalledTimes(2);
 	});
 
 	test("a backup that still runs after a restart of neod keeps its machine", async () => {

@@ -613,12 +613,13 @@ export function createCompositeVm(o: {
 			byName(name, (d) => d.backupSnapshotSupport(name, targets)),
 		beginBackupSnapshot: (name, id, targets) =>
 			byName(name, (d) => d.beginBackupSnapshot(name, id, targets)),
-		endBackupSnapshot: (name, id, opts) =>
-			byName(name, (d) => d.endBackupSnapshot(name, id, opts)),
+		endBackupSnapshot: (name, id) =>
+			byName(name, (d) => d.endBackupSnapshot(name, id)),
 		backupOverlayBytes: (name, id) =>
 			byName(name, (d) => d.backupOverlayBytes(name, id)),
 		// layers of a backup are only ever made on this server
 		backupOverlays: () => local.backupOverlays(),
+		removeBackupLayer: (volume, opts) => local.removeBackupLayer(volume, opts),
 		snapshots: (name) => byName(name, (d) => d.snapshots(name)),
 		createSnapshot: (name, input, opts) =>
 			byName(name, (d) => d.createSnapshot(name, input, opts)),

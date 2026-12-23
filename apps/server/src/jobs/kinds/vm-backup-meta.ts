@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { POOL_DIRS } from "@neo/host";
+import { headOf, POOL_DIRS, type VmDriver } from "@neo/host";
 import {
 	type BackupManifest,
 	type FirmwareReadResult,
@@ -16,10 +16,36 @@ import {
 	SUMS_FILE,
 	sha256File,
 } from "../../backups/manifest.js";
+import { qcow2HeaderProblem } from "../../backups/qcow2-header.js";
 import { isStagedNvram } from "../../helper/firmware.js";
+import { GIB, MAX_DISK_GIB } from "./machine-create.js";
 
 // What both routes of the `vm.backup` job do alike: which disks are read, the UEFI and TPM state, the definition, the manifest
 // and the checksums of the folder that goes to the share or into the repository.
+
+/**
+ * Why the file of a disk is not a backup of that disk when it is read on its own, or null. A disk that names another file (a
+ * base image, a data file) would be kept without it, and a restore refuses such a disk: asked of the header before the route
+ * is chosen (a running machine is then copied the old way) and again before the disk is read.
+ */
+export async function diskProblem(
+	vm: Pick<VmDriver, "readVolume">,
+	volume: string,
+	target: string,
+	machine: string,
+): Promise<string | null> {
+	const head = await headOf(vm, "neo-vms", volume);
+	// A qcow2 file of no bytes is a disk a crash truncated (it always has a header): saving it as an empty disk would hide the
+	// damage.
+	if (head.length === 0)
+		return `The disk file of ${target} of ${machine} is empty (0 bytes). It looks damaged, so it is not backed up as an empty disk`;
+	const why = qcow2HeaderProblem(head, {
+		maxVirtualBytes: MAX_DISK_GIB * GIB,
+	});
+	return why
+		? `The disk ${target} of ${machine} cannot be backed up this way: ${why}`
+		: null;
+}
 
 /** What the job reports; the server writes it into the backup's row. */
 export type VmBackupResult = {

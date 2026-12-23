@@ -42,6 +42,7 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 		"hardware",
 		"snapshots",
 		"safety",
+		"backup",
 		"stats",
 		"console",
 		"guest",

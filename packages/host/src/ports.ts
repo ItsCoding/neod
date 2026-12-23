@@ -951,20 +951,30 @@ export interface VmDriver {
 	): Promise<BackupSnapshot>;
 	/**
 	 * Merges the overlays of run `id` into their bases and deletes them. Idempotent: `"nothing"` when no disk was on a
-	 * layer of this run (stray volumes of the run are still deleted). A machine that is off is started paused for the
-	 * merge (no guest code runs) and destroyed again. CONFLICT when a disk is not exactly this run's layer.
+	 * layer of this run (nothing is deleted then: a stray file is `removeBackupLayer`'s). A machine that is off is marked,
+	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
+	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
+	 * that was started is waited for.
 	 */
-	endBackupSnapshot(
-		name: string,
-		id: string,
-		opts?: { signal?: AbortSignal },
-	): Promise<"merged" | "nothing">;
+	endBackupSnapshot(name: string, id: string): Promise<"merged" | "nothing">;
 	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
 	backupOverlayBytes(name: string, id: string): Promise<number>;
-	/** Every backup layer in the machine pool, with the machine that runs on it (null when none does). */
+	/**
+	 * Every backup layer in the machine pool or named by a definition, with the machine that uses it (null when none does),
+	 * and every machine a merge of was not finished for (`volume` null).
+	 */
 	backupOverlays(): Promise<
-		{ id: string; volume: string; machine: string | null }[]
+		{ id: string; volume: string | null; machine: string | null }[]
 	>;
+	/**
+	 * Removes a layer no machine uses, only when libvirt says so now, no snapshot call can still be running and nothing
+	 * was ever written into it: "data" (kept, something was written), "used", "busy" (libvirt works on a machine: look
+	 * again later), "empty" (it could go; asked with `remove: false`) or "removed".
+	 */
+	removeBackupLayer(
+		volume: string,
+		opts: { remove: boolean },
+	): Promise<"data" | "used" | "busy" | "empty" | "removed">;
 	updateHardware(name: string, patch: HardwarePatch): Promise<HardwareResult>;
 	expandDisk(name: string, target: string, newBytes: number): Promise<void>;
 	/** Makes a new qcow2 volume and attaches it (live too, for a running machine); `claim` is told its name before it is made. */

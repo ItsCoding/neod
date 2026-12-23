@@ -45,6 +45,7 @@ import {
 	readFirmwarePending,
 } from "../jobs/firmware-pending.js";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import { diskProblem } from "../jobs/kinds/vm-backup-meta.js";
 import {
 	dropOldDisksNote,
 	markOldDisksRecorded,
@@ -211,6 +212,8 @@ const copiedBecause = (why: string): string =>
 	`${COPIED_OLD_WAY} (needs a full copy on this host): ${why}`;
 /** The name of a disk that is on the working layer of a backup (`overlayName` of the host package). */
 const BACKUP_LAYER = ".neo-bk-";
+/** When libvirt could not say where the layers of earlier backups are (a start before it is up), it is asked again this soon. */
+const RETRY_LAYERS_MS = 60_000;
 
 /**
  * VM backups (4.3a): starts the backup job for a machine, keeps the row of every attempt in step with the job, verifies
@@ -240,6 +243,11 @@ export class BackupService {
 	private readonly mergePending = new Map<string, string>();
 	/** The recovery of layers that runs now (one at a time; a request meanwhile runs it once more). */
 	private recovering: { run: Promise<void>; again: boolean } | null = null;
+	/** When each layer no machine uses was first found so: it goes only after it stayed unused for an hour. */
+	private readonly unusedLayers = new Map<string, number>();
+	/** Layers no machine uses that something was written into (kept, on Home). */
+	private keptLayers: string[] = [];
+	private retryLayers: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(readonly deps: BackupDeps) {
 		this.store = new BackupStore(deps.db);
@@ -335,6 +343,7 @@ export class BackupService {
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
+		if (this.retryLayers) clearTimeout(this.retryLayers);
 		this.unwatch?.();
 		this.unwatch = undefined;
 		this.unregister();
@@ -417,7 +426,10 @@ export class BackupService {
 				jobs,
 				hold: (name) => machines.hold(name, "backup").catch(() => null),
 				log: (message, detail) => this.deps.onInfo?.(message, detail),
+				clock: this.deps.clock,
+				unused: this.unusedLayers,
 			});
+			this.keptLayers = out.kept;
 			// a machine that was busy keeps what was said of it; a layer that is gone is no problem any more
 			const still = new Map(
 				out.skipped.flatMap((name) => {
@@ -434,7 +446,29 @@ export class BackupService {
 				"the layers of earlier backups could not be looked for",
 				"overlays",
 			)(error);
+			// a machine may sit on a layer: not left for an hour because libvirt was not up yet
+			if (!this.retryLayers) {
+				this.retryLayers = setTimeout(() => {
+					this.retryLayers = undefined;
+					void this.recoverOverlays();
+				}, RETRY_LAYERS_MS);
+				this.retryLayers.unref();
+			}
 		}
+	}
+
+	private keptAttention(): AttentionItem[] {
+		return this.keptLayers.map((volume) => ({
+			id: `vm-backup-layer-kept:${volume}`,
+			level: "warn" as const,
+			title: "A backup layer no machine uses holds data",
+			detail:
+				`${volume} in the machine pool holds what a machine wrote while it was being backed up, and no machine uses it now. neod keeps it; remove it yourself once you know you do not need it`.slice(
+					0,
+					500,
+				),
+			href: "/backups",
+		}));
 	}
 
 	private mergeAttention(): AttentionItem[] {
@@ -723,6 +757,9 @@ export class BackupService {
 				"Every disk is left out: there is nothing to back up",
 			);
 
+		// A machine that is still on the layer of an earlier backup is refused until that is merged, whatever the backup goes to:
+		// a copy of the layer's file alone would not be the disk, and a second layer on top would leave two.
+		if (box === "local") this.refuseLeftover(detail, opts.held === true);
 		// Into the repository a running machine's disks are read where they lie (`stream`); what cannot be is copied the old way.
 		const route = restic
 			? await this.chooseRoute(detail, box, where, included, opts.held === true)
@@ -963,9 +1000,31 @@ export class BackupService {
 	}
 
 	/**
-	 * Whether a backup into the repository reads the disks in place, or why it copies them as before. A machine that is still on
-	 * the layer of an earlier backup is refused until that is merged: a backup on top of it would leave two.
+	 * Refuses a machine an earlier backup left on its layer, and starts the merge. `layer`: the driver already said there is
+	 * one; else the machine's disks and the failed merges say.
 	 */
+	private refuseLeftover(
+		detail: MachineDetail,
+		held: boolean,
+		layer = false,
+	): void {
+		const { name } = detail;
+		if (
+			!layer &&
+			!this.mergePending.has(name) &&
+			!detail.disks.some((d) => d.volume?.includes(BACKUP_LAYER))
+		)
+			return;
+		// the layer of a backup that runs right now is no leftover: that one says "busy"
+		if (!held) this.deps.machines.assertNotBusy(name);
+		void this.recoverOverlays();
+		throw new NeoError(
+			"CONFLICT",
+			`The last backup of ${name} left its working layer in place; neod merges it first. Try again in a few minutes`,
+		);
+	}
+
+	/** Whether a backup into the repository reads the disks in place, or why it copies them as before. */
 	private async chooseRoute(
 		detail: MachineDetail,
 		box: BoxId,
@@ -979,20 +1038,6 @@ export class BackupService {
 				stream: false,
 				why: `${name} runs on ${where}, where neod copies its disks`,
 			};
-		const leftover = (): never => {
-			// the layer of a backup that runs right now is no leftover: that one says "busy"
-			if (!held) this.deps.machines.assertNotBusy(name);
-			void this.recoverOverlays();
-			throw new NeoError(
-				"CONFLICT",
-				`The last backup of ${name} left its working layer in place; neod merges it first. Try again in a few minutes`,
-			);
-		};
-		if (
-			this.mergePending.has(name) ||
-			detail.disks.some((d) => d.volume?.includes(BACKUP_LAYER))
-		)
-			leftover();
 		if (detail.state === "stopped") {
 			const odd = included.find(
 				(d) => d.pool !== "neo-vms" || d.format !== "qcow2",
@@ -1008,9 +1053,22 @@ export class BackupService {
 			name,
 			included.map((d) => d.target),
 		);
-		if (support.ok) return { stream: true };
-		if (support.leftoverId) leftover();
-		return { stream: false, why: support.reason };
+		if (!support.ok) {
+			if (support.leftoverId) this.refuseLeftover(detail, held, true);
+			return { stream: false, why: support.reason };
+		}
+		// The frozen file has to be the whole disk. A running machine whose is not can still be copied by libvirt, which follows
+		// what its header names.
+		for (const disk of included) {
+			const why = await diskProblem(
+				this.deps.machines.driver,
+				disk.volume as string,
+				disk.target,
+				name,
+			);
+			if (why) return { stream: false, why };
+		}
+		return { stream: true };
 	}
 
 	/**
@@ -1802,6 +1860,7 @@ export class BackupService {
 			...this.destinationAttention(now),
 			...this.unownedAttention(),
 			...this.mergeAttention(),
+			...this.keptAttention(),
 			...this.oldDiskAttention(),
 			...this.firmwareAttention(),
 		];

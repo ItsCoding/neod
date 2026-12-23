@@ -1,6 +1,6 @@
 import { chmod, mkdir, rm, statfs, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { type HelperClient, headOf, type VmDriver } from "@neo/host";
+import type { HelperClient, VmDriver } from "@neo/host";
 import {
 	type BackupManifest,
 	type FirmwareReadResult,
@@ -9,7 +9,6 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { watchOverlay } from "../../backups/overlay-watch.js";
-import { qcow2HeaderProblem } from "../../backups/qcow2-header.js";
 import {
 	backupFolder,
 	backupTag,
@@ -18,9 +17,10 @@ import {
 } from "../../backups/vm-restic.js";
 import { streamDiskToRestic } from "../../backups/vm-stream.js";
 import type { JobContext } from "../service.js";
-import { GIB, MAX_DISK_GIB } from "./machine-create.js";
+import { GIB } from "./machine-create.js";
 import type { VmBackupJobDeps, VmBackupParams } from "./vm-backup.js";
 import {
+	diskProblem,
 	disksToBackUp,
 	FIRMWARE_KEY_FILE,
 	manifestMachine,
@@ -52,34 +52,6 @@ class PoolFull extends NeoError {
 			`The machine wrote ${(overlay / GIB).toFixed(1)} GiB while it was being backed up and the disk that holds the VM pool got too full (${(free / GIB).toFixed(1)} GiB free)`,
 		);
 	}
-}
-
-/**
- * A disk that names another file (a base image) would be kept without it, and a restore refuses such a disk: the header is looked
- * at before the disk is read, so that the backup says so instead of becoming one that cannot be restored.
- */
-async function assertWholeDisk(
-	vm: VmDriver,
-	volume: string,
-	target: string,
-	machine: string,
-): Promise<void> {
-	const head = await headOf(vm, "neo-vms", volume);
-	// A qcow2 file of no bytes is a disk a crash truncated (it always has a header): saving it as an empty disk would hide the
-	// damage.
-	if (head.length === 0)
-		throw new NeoError(
-			"CONFLICT",
-			`The disk file of ${target} of ${machine} is empty (0 bytes). It looks damaged, so it is not backed up as an empty disk`,
-		);
-	const why = qcow2HeaderProblem(head, {
-		maxVirtualBytes: MAX_DISK_GIB * GIB,
-	});
-	if (why)
-		throw new NeoError(
-			"CONFLICT",
-			`The disk ${target} of ${machine} cannot be backed up this way: ${why}`,
-		);
 }
 
 export async function runStreamBackup(
@@ -154,7 +126,8 @@ export async function runStreamBackup(
 				const from = index * share;
 				const label = `Reading ${disk.target}`;
 				ctx.progress(from, label);
-				await assertWholeDisk(vm, volume, disk.target, p.machine);
+				const problem = await diskProblem(vm, volume, disk.target, p.machine);
+				if (problem) throw new NeoError("CONFLICT", problem);
 				const source = await vm.readVolume("neo-vms", volume, {
 					signal: abort.signal,
 				});

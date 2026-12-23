@@ -583,6 +583,9 @@ ${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><sour
 				stdout: xmlOf("dev-01", UUID, "dev-01-disk0.qcow2", "debian.iso"),
 			},
 			"destroy --domain dev-01": {},
+			"dumpxml --domain dev-01": {
+				stdout: xmlOf("dev-01", UUID, "dev-01-disk0.qcow2", "debian.iso"),
+			},
 			"undefine --domain dev-01 --nvram --tpm --snapshots-metadata --checkpoints-metadata --managed-save":
 				{},
 			// The remaining domain keeps using one overlay of dev-01's chain.
@@ -745,6 +748,28 @@ ${cd ? `<disk type='volume' device='cdrom'><driver name='qemu' type='raw'/><sour
 		expect(names(calls).some((c) => c.startsWith("vol-delete"))).toBe(false);
 		expect(names(calls).some((c) => c.startsWith("vol-list"))).toBe(false);
 	});
+
+	test.each(["shut off (unknown)", "running (booted)"])(
+		"a machine on the layer of a backup (%s) is not removed with its disks kept: they would end at the backup",
+		async (state) => {
+			const onLayer = xmlOf(
+				"dev-01",
+				UUID,
+				"dev-01-disk0.neo-bk-abc123def456.qcow2",
+			);
+			const { storage, calls } = scripted({
+				"domstate --domain dev-01 --reason": { stdout: `${state}\n` },
+				"dumpxml --domain dev-01 --inactive": { stdout: onLayer },
+				"dumpxml --domain dev-01": { stdout: onLayer },
+			});
+			await expect(
+				storage.deleteMachine("dev-01", { deleteDisks: false }),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			expect(
+				names(calls).some((c) => /^(undefine|destroy|vol-delete)/.test(c)),
+			).toBe(false);
+		},
+	);
 
 	test("undefine carries the L5 flags, after the inactive XML was read", async () => {
 		const { storage, calls } = scenario();

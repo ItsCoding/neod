@@ -4,7 +4,8 @@ import {
 	recoverBackupOverlays,
 } from "./overlay-recovery.js";
 
-type Found = { id: string; volume: string; machine: string | null };
+type Found = { id: string; volume: string | null; machine: string | null };
+const HOUR = 3_600_000;
 
 const layer = (machine: string | null, id: string, disk = "disk0"): Found => ({
 	id,
@@ -18,10 +19,15 @@ function world(
 		jobs?: Record<string, string>;
 		busy?: string[];
 		fails?: string[];
+		/** What the driver says of a layer nobody uses; default: it is empty, and goes when asked. */
+		says?: () => "data" | "used" | "busy" | "empty";
 	} = {},
 ) {
 	const calls: string[] = [];
+	const clock = { now: 1_000_000 };
 	const deps: OverlayRecoveryDeps = {
+		clock: () => clock.now,
+		unused: new Map(),
 		driver: {
 			backupOverlays: async () => found,
 			endBackupSnapshot: async (machine, id) => {
@@ -29,8 +35,10 @@ function world(
 				if (opts.fails?.includes(machine)) throw new Error("block job failed");
 				return "merged";
 			},
-			deleteVolume: async (pool, volume) => {
-				calls.push(`delete ${pool} ${volume}`);
+			removeBackupLayer: async (volume, { remove }) => {
+				calls.push(`${remove ? "remove" : "look"} ${volume}`);
+				const said = opts.says?.() ?? "empty";
+				return said === "empty" && remove ? "removed" : said;
 			},
 		},
 		jobs: {
@@ -46,7 +54,12 @@ function world(
 		},
 		log: () => {},
 	};
-	return { calls, run: () => recoverBackupOverlays(deps) };
+	return {
+		calls,
+		clock,
+		unused: deps.unused,
+		run: () => recoverBackupOverlays(deps),
+	};
 }
 
 describe("recoverBackupOverlays", () => {
@@ -58,7 +71,12 @@ describe("recoverBackupOverlays", () => {
 					jobs: { aaaaaaaaaaaa: state },
 				},
 			);
-			expect(await w.run()).toEqual({ merged: [], failed: [], skipped: [] });
+			expect(await w.run()).toEqual({
+				merged: [],
+				failed: [],
+				skipped: [],
+				kept: [],
+			});
 			expect(w.calls).toEqual([]);
 		}
 	});
@@ -76,6 +94,7 @@ describe("recoverBackupOverlays", () => {
 			merged: ["web", "db"],
 			failed: [],
 			skipped: [],
+			kept: [],
 		});
 		expect(w.calls).toEqual([
 			"hold web",
@@ -87,11 +106,56 @@ describe("recoverBackupOverlays", () => {
 		]);
 	});
 
-	test("a layer that no machine uses is deleted", async () => {
+	const stray = "gone-disk0.neo-bk-aaaaaaaaaaaa.qcow2";
+
+	test("a layer that no machine uses is removed only by a round an hour after the first that found it so", async () => {
 		const w = world([layer(null, "aaaaaaaaaaaa")]);
 		await w.run();
+		// another round soon after (a failed job, a start) does not count
+		w.clock.now += 10 * 60_000;
+		await w.run();
+		expect(w.calls).toEqual([`look ${stray}`, `look ${stray}`]);
+		w.clock.now += HOUR;
+		await w.run();
+		expect(w.calls.at(-1)).toBe(`remove ${stray}`);
+		expect(w.unused.size).toBe(0);
+	});
+
+	test.each(["used", "busy"] as const)(
+		"one that was %s in between starts over",
+		async (meanwhile) => {
+			const said: ("empty" | "used" | "busy")[] = ["empty", meanwhile, "empty"];
+			const w = world([layer(null, "aaaaaaaaaaaa")], {
+				says: () => said.shift() ?? "empty",
+			});
+			await w.run();
+			w.clock.now += HOUR;
+			await w.run();
+			w.clock.now += HOUR;
+			await w.run();
+			expect(w.calls).toEqual([
+				`look ${stray}`,
+				`remove ${stray}`,
+				`look ${stray}`,
+			]);
+		},
+	);
+
+	test("one that holds data is kept and named, round after round", async () => {
+		const w = world([layer(null, "aaaaaaaaaaaa")], { says: () => "data" });
+		expect((await w.run()).kept).toEqual([stray]);
+		w.clock.now += HOUR;
+		expect((await w.run()).kept).toEqual([stray]);
+		expect(w.calls).toEqual([`look ${stray}`, `look ${stray}`]);
+	});
+
+	test("a machine a merge of was not finished for is ended, also without a layer", async () => {
+		const w = world([{ id: "aaaaaaaaaaaa", volume: null, machine: "web" }]);
+		await w.run();
 		expect(w.calls).toEqual([
-			"delete neo-vms gone-disk0.neo-bk-aaaaaaaaaaaa.qcow2",
+			"hold web",
+			"end web aaaaaaaaaaaa",
+			"release web",
 		]);
 	});
 
@@ -101,6 +165,7 @@ describe("recoverBackupOverlays", () => {
 			merged: [],
 			failed: [],
 			skipped: ["web"],
+			kept: [],
 		});
 		expect(w.calls).toEqual([]);
 	});
@@ -114,6 +179,7 @@ describe("recoverBackupOverlays", () => {
 			merged: ["db"],
 			failed: [{ machine: "web", reason: "block job failed" }],
 			skipped: [],
+			kept: [],
 		});
 		expect(w.calls).toContain("release web");
 	});

@@ -1,8 +1,18 @@
 import { basename } from "node:path";
 import { IsoName, NeoError } from "@neo/shared";
 import type { BackupSnapshot, VmDriver } from "../ports.js";
+import {
+	checkBackupTargets as checkTargets,
+	isEmptyLayer,
+	BACKUP_RUN_ID as JOB_ID,
+	MERGE_URI,
+	mergeMarkOf,
+	backupRunId as runId,
+	DRIVE_TARGET_NAME as TARGET,
+} from "./backup-layer.js";
 import type { Domains } from "./domains.js";
-import { domainRef } from "./domains.js";
+import { domainRef, listDomainRows } from "./domains.js";
+import { virshError } from "./errors.js";
 import { isNeoOverlay, overlayIdOf, overlayName } from "./overlay-name.js";
 import {
 	type ParsedDisk,
@@ -20,6 +30,11 @@ import { assertDomainName, type Virsh } from "./virsh.js";
 // and ends the snapshot, which merges the overlays back with `blockcommit --active --pivot`. It is the method of the
 // safety snapshot of auto-update (safety-snapshot.ts) for any number of disks, and with no guest freeze (Open decision
 // 2: crash-consistent, like pulling the plug).
+//
+// A layer holds what the machine wrote since the snapshot. Its file is deleted only when libvirt has just said that no
+// machine, running or defined, uses it, and no snapshot call can still be running for it: `dropUnused` (a run that knows
+// its call is over) and `removeBackupLayer` (the recovery, which also asks that nothing was ever written into it). A virsh
+// that was killed, that timed out or that lost libvirtd says nothing: libvirtd goes on and may switch the disk later.
 
 type Methods = Pick<
 	VmDriver,
@@ -28,39 +43,32 @@ type Methods = Pick<
 	| "endBackupSnapshot"
 	| "backupOverlayBytes"
 	| "backupOverlays"
+	| "removeBackupLayer"
 >;
 
+export interface BackupSnapshotDeps {
+	/** The first bytes of a volume of the machine pool: whether anything was written into a layer is in them. */
+	readHead: (volume: string) => Promise<Buffer>;
+	/** Waits between two looks for a snapshot whose answer never came (a seam: tests do not wait). */
+	wait?: (ms: number) => Promise<void>;
+}
+
 const MARKER = ".neo-bk-";
-/** The id is a job id. It names a file and goes into a snapshot name, so nothing else gets through. */
-const JOB_ID = /^[a-z0-9]{12}$/;
-/** A drive target as libvirt names it (`vda`, `sda`, `hdb`). */
-const TARGET = /^[a-z]{2,4}[a-z0-9]*$/;
 const SNAPSHOT_MS = 10 * 60_000;
 /** The merge of a big overlay can take hours. */
 const MERGE_MS = 6 * 3_600_000;
+/** How long a snapshot whose answer never came is waited for, and how often it is looked. */
+const LATE_MS = 60_000;
+const LATE_STEP_MS = 2_000;
+/** What virsh says when it lost libvirtd on the way: the call may be running there all the same. */
+const LOST =
+	/end of file while reading|cannot (?:recv|receive|write) data|connection reset|client socket is closed|connection (?:is )?closed|broken pipe|keepalive|failed to (?:re)?connect/i;
+/** virsh's words for a volume that is not there. */
+const NO_VOLUME = /Storage volume not found|no storage vol with matching/i;
 
 const conflict = (message: string): never => {
 	throw new NeoError("CONFLICT", message);
 };
-
-function runId(id: string): string {
-	if (!JOB_ID.test(id))
-		throw new NeoError("INVALID", "The backup id is not valid");
-	return id;
-}
-
-function checkTargets(targets: string[]): void {
-	if (targets.length === 0)
-		throw new NeoError("INVALID", "A backup snapshot needs at least one disk");
-	for (const target of targets)
-		if (!TARGET.test(target))
-			throw new NeoError(
-				"INVALID",
-				`Invalid disk name: ${target.slice(0, 40)}`,
-			);
-	if (new Set(targets).size !== targets.length)
-		throw new NeoError("INVALID", "A disk is listed twice");
-}
 
 const isBkOverlay = (volume: string | null): boolean =>
 	volume !== null && volume.includes(MARKER);
@@ -76,7 +84,36 @@ type Looked =
 			disks: ParsedDisk[];
 	  };
 
-export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
+export function createBackupSnapshot(
+	virsh: Virsh,
+	domains: Domains,
+	deps: BackupSnapshotDeps,
+): Methods {
+	const wait =
+		deps.wait ??
+		((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+
+	/**
+	 * A call that changes a machine. `answered`: virsh ran to its end with what libvirt said, so the call is over. When it was
+	 * killed, timed out or lost libvirtd it is not: nothing may be concluded from it.
+	 */
+	async function ask(
+		args: string[],
+		timeoutMs: number,
+	): Promise<{ ok: true } | { ok: false; answered: boolean; error: unknown }> {
+		try {
+			const result = await virsh.raw(args, { timeoutMs });
+			if (result.code === 0) return { ok: true };
+			return {
+				ok: false,
+				answered: !LOST.test(result.stderr),
+				error: virshError(result.stderr),
+			};
+		} catch (error) {
+			return { ok: false, answered: false, error };
+		}
+	}
+
 	async function stateOf(ref: string) {
 		return parseDomstate(
 			await virsh.run(["domstate", "--domain", ref, "--reason"]),
@@ -177,9 +214,14 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 				return no(
 					`The disk ${disk.target} of ${name} is not in neod's machine storage (a NAS share or another place)`,
 				);
+			// the frozen file alone would not be the whole disk
+			if (disk.backing.length > 0)
+				return no(`The disk ${disk.target} of ${name} sits on a base image`);
 		}
 		return { ok: true, ref, parsed, disks: picked };
 	}
+
+	const dir = POOL_DIRS["neo-vms"];
 
 	/** The layers of one run that are volumes of the machine pool now. */
 	async function overlaysOf(id: string): Promise<string[]> {
@@ -188,11 +230,6 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 		return parseVolumeNames(
 			await virsh.run(["vol-list", "--pool", "neo-vms"]),
 		).filter((n) => n.endsWith(suffix));
-	}
-
-	async function deleteOverlays(id: string): Promise<void> {
-		for (const volume of await overlaysOf(id))
-			await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
 	}
 
 	/** Every volume of the machine pool that is exactly a backup layer, with its run id. */
@@ -209,7 +246,147 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 		return out;
 	}
 
-	const dir = POOL_DIRS["neo-vms"];
+	/**
+	 * Every file of the machine pool that a machine uses, running or defined, or that such a file leans on, with the machine;
+	 * and the machines that carry a merge mark. A definition that cannot be read fails the whole answer: a layer that looks
+	 * unused may be deleted, so "unused" must never mean "could not be asked".
+	 */
+	async function poolUse(): Promise<{
+		users: Map<string, string>;
+		marked: { id: string; machine: string }[];
+	}> {
+		const users = new Map<string, string>();
+		const marked: { id: string; machine: string }[] = [];
+		for (const { uuid, name } of await listDomainRows(virsh)) {
+			for (const inactive of [false, true]) {
+				const raw = await virsh.raw([
+					"dumpxml",
+					"--domain",
+					uuid,
+					...(inactive ? ["--inactive"] : []),
+				]);
+				if (raw.code !== 0) {
+					// gone since the list was taken: it uses nothing
+					if (raw.stderr.includes("failed to get domain")) continue;
+					throw new NeoError(
+						"UNAVAILABLE",
+						`libvirt cannot say what ${name} uses; no layer was touched`,
+					);
+				}
+				for (const d of parseDomainXml(raw.stdout).disks) {
+					if (d.path.startsWith(`${dir}/`)) users.set(basename(d.path), name);
+					if (d.pool === "neo-vms" && d.volume) users.set(d.volume, name);
+					for (const b of d.backing)
+						if (b.startsWith(`${dir}/`)) users.set(basename(b), name);
+				}
+				const mark = inactive ? mergeMarkOf(raw.stdout) : null;
+				if (mark) marked.push({ id: mark, machine: name });
+			}
+		}
+		// The definition of a machine that is off shows no chain: each used file says itself what it leans on. A file added here
+		// is looked at by this loop too (a Map is walked with what is added meanwhile).
+		for (const [file, machine] of users) {
+			const raw = await virsh.raw([
+				"vol-dumpxml",
+				"--pool",
+				"neo-vms",
+				"--vol",
+				file,
+			]);
+			if (raw.code !== 0) {
+				if (NO_VOLUME.test(raw.stderr)) continue;
+				throw new NeoError(
+					"UNAVAILABLE",
+					`libvirt cannot say what ${file} leans on; no layer was touched`,
+				);
+			}
+			const under = /<backingStore>\s*<path>([^<]+)<\/path>/.exec(
+				raw.stdout,
+			)?.[1];
+			if (under?.startsWith(`${dir}/`) && !users.has(basename(under)))
+				users.set(basename(under), machine);
+		}
+		return { users, marked };
+	}
+
+	/** Deletes layer files of a run whose snapshot call is over: each only when no machine, running or defined, uses it. */
+	async function dropUnused(volumes: string[]): Promise<void> {
+		if (volumes.length === 0) return;
+		const { users } = await poolUse();
+		for (const volume of volumes)
+			if (!users.has(volume))
+				await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+	}
+
+	/** Whether libvirt works on any machine right now (a snapshot call that is still running is such work). */
+	async function libvirtBusy(): Promise<boolean> {
+		const active = await virsh.run(["list", "--uuid"]);
+		for (const uuid of active.split("\n").map((l) => l.trim())) {
+			if (uuid === "") continue;
+			const raw = await virsh.raw(["domcontrol", "--domain", uuid]);
+			if (raw.code === 0 && raw.stdout.trim() === "ok") continue;
+			// gone or stopped since the list was taken: no call runs on it
+			if (
+				raw.code !== 0 &&
+				/failed to get domain|domain is not running/i.test(raw.stderr)
+			)
+				continue;
+			return true;
+		}
+		return false;
+	}
+
+	const setMark = (ref: string, id: string) =>
+		virsh.run([
+			"metadata",
+			"--domain",
+			ref,
+			"--uri",
+			MERGE_URI,
+			"--key",
+			"neomerge",
+			"--set",
+			`<merge run='${id}'/>`,
+			"--config",
+		]);
+	const clearMark = (ref: string) =>
+		virsh.run([
+			"metadata",
+			"--domain",
+			ref,
+			"--uri",
+			MERGE_URI,
+			"--config",
+			"--remove",
+		]);
+
+	/**
+	 * A machine neod started for a merge goes off again. One that runs was resumed by its owner: it is theirs now. One that is
+	 * off while the start's answer never came keeps its mark: libvirtd may start it yet.
+	 */
+	async function putBackOff(
+		name: string,
+		ref: string,
+		started: boolean,
+		startMayBePending: boolean,
+	): Promise<void> {
+		const state = await stateOf(ref);
+		if (state !== "running") {
+			if (started || state !== "stopped") {
+				try {
+					await virsh.run(["destroy", "--domain", ref]);
+				} catch (error) {
+					if ((await stateOf(ref)) !== "stopped") throw error;
+				}
+				if ((await stateOf(ref)) !== "stopped")
+					throw new NeoError(
+						"UNAVAILABLE",
+						`${name} did not stop again after its disks were merged`,
+					);
+			} else if (startMayBePending) return;
+		}
+		await clearMark(ref);
+	}
 
 	/** The disks of the run `id` that sit on a layer now: the live definition, with the base behind each. */
 	async function layered(
@@ -260,7 +437,6 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 		ref: string,
 		id: string,
 		layers: { disk: ParsedDisk; base: string }[],
-		signal: AbortSignal | undefined,
 	): Promise<void> {
 		for (const { disk, base } of layers) {
 			// a merge whose virsh was killed (the job or neod died in the middle) stays with QEMU as a job, and a second one is
@@ -290,7 +466,7 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 					"--base",
 					base,
 				],
-				{ timeoutMs: MERGE_MS, ...(signal ? { signal } : {}) },
+				{ timeoutMs: MERGE_MS },
 			);
 		}
 		domains.invalidate(name);
@@ -357,82 +533,115 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 					specs.push("--diskspec", `${d.target},snapshot=no`);
 			for (const cd of found.parsed.cdroms)
 				specs.push("--diskspec", `${cd.target},snapshot=no`);
-			try {
-				await virsh.run(
-					[
-						"snapshot-create-as",
-						"--domain",
-						found.ref,
-						"--name",
-						`neo-bk-${id}`,
-						"--disk-only",
-						"--atomic",
-						"--no-metadata",
-						...specs,
-					],
-					{ timeoutMs: SNAPSHOT_MS },
-				);
-			} catch (error) {
-				// libvirt removes what it made when the snapshot fails; a stray layer would only be in the way. But a virsh that
-				// was killed says nothing about what libvirtd did: a layer a disk is on holds what the guest writes and stays
-				const now = await virsh
-					.run(["dumpxml", "--domain", found.ref])
-					.catch(() => null);
-				if (now !== null && !now.includes(`${MARKER}${id}.qcow2`))
-					await deleteOverlays(id).catch(() => undefined);
-				throw error;
-			} finally {
-				domains.invalidate(name);
+			const made = await ask(
+				[
+					"snapshot-create-as",
+					"--domain",
+					found.ref,
+					"--name",
+					`neo-bk-${id}`,
+					"--disk-only",
+					"--atomic",
+					"--no-metadata",
+					...specs,
+				],
+				SNAPSHOT_MS,
+			);
+			domains.invalidate(name);
+			if (!made.ok) {
+				if (made.answered) {
+					// libvirt removes what it made when a snapshot fails; a stray layer would only be in the way
+					await overlaysOf(id)
+						.then(dropUnused)
+						.catch(() => undefined);
+				} else {
+					// libvirtd may still be at it: wait for the switch, so that the caller can merge it now. Nothing is deleted.
+					const suffix = `${MARKER}${id}.qcow2`;
+					for (let waited = 0; waited < LATE_MS; waited += LATE_STEP_MS) {
+						await wait(LATE_STEP_MS);
+						const live = await virsh
+							.run(["dumpxml", "--domain", found.ref])
+							.catch(() => "");
+						if (live.includes(suffix)) break;
+					}
+					domains.invalidate(name);
+				}
+				throw made.error;
 			}
 			// the overlays are new files in the pool
 			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
 			return { id, disks };
 		},
 
-		async endBackupSnapshot(name, idIn, opts) {
+		async endBackupSnapshot(name, idIn) {
 			const id = runId(idIn);
 			assertDomainName(name);
 			const ref = await domainRef(virsh, name);
 			const state = await stateOf(ref);
 			const stopped = state === "stopped";
+			const marked =
+				mergeMarkOf(
+					await virsh.run(["dumpxml", "--domain", ref, "--inactive"]),
+				) !== null;
+			// neod started this machine only to merge it, and did not get to put it back
+			const leftPaused = marked && state === "paused";
 			let layers = await layered(ref, id, stopped ? "stopped" : "live");
-			if (layers.length === 0) {
-				// nothing in use: stray volumes of the run (the machine was removed, or the merge was done earlier) still go
+			// otherwise a mark means nothing any more: the machine is off, or its owner runs it
+			if (marked && !leftPaused && !(stopped && layers.length > 0))
+				await clearMark(ref);
+			if (layers.length === 0 && !leftPaused) {
+				// nothing to merge. A file of the run that is still there is left to the recovery: this call cannot know whether
+				// libvirtd is finished with it
 				await assertDefinitionLetGo(name, ref, id);
-				await deleteOverlays(id);
 				domains.invalidate(name);
 				return "nothing";
 			}
+			let failure: unknown;
 			if (stopped) {
-				// a machine that is off cannot be merged: it starts paused (no guest code runs), merges and is destroyed again
-				await virsh.run(["start", "--domain", ref, "--paused"], {
-					timeoutMs: SNAPSHOT_MS,
-				});
+				const info = await virsh.run(["dominfo", "--domain", ref]);
+				// a start would take the saved state up, and the destroy after the merge would throw it away
+				if (/^Managed save:\s+yes/m.test(info))
+					return conflict(
+						`${name} has a saved state (managed save); start it once, neod then merges its disks`,
+					);
+				// a machine that is off cannot be merged: it starts paused (no guest code runs), merges and is destroyed again. The
+				// mark goes first, so that whoever finds it paused knows that it was off
+				await setMark(ref, id);
+				const start = await ask(
+					["start", "--domain", ref, "--paused"],
+					SNAPSHOT_MS,
+				);
 				domains.invalidate(name);
-				let failure: unknown;
+				if (!start.ok) failure = start.error;
+				else
+					try {
+						layers = await layered(ref, id, "live");
+						await mergeAll(name, ref, id, layers);
+					} catch (error) {
+						failure = error;
+					}
 				try {
-					layers = await layered(ref, id, "live");
-					await mergeAll(name, ref, id, layers, opts?.signal);
-				} catch (error) {
-					failure = error;
-				}
-				try {
-					await virsh.run(["destroy", "--domain", ref]);
+					await putBackOff(name, ref, start.ok, !start.ok && !start.answered);
 				} catch (error) {
 					failure ??= error;
 				}
-				domains.invalidate(name);
-				if (failure) throw failure;
-				if ((await stateOf(ref)) !== "stopped")
-					throw new NeoError(
-						"UNAVAILABLE",
-						`${name} did not stop again after its disks were merged`,
-					);
 			} else {
-				await mergeAll(name, ref, id, layers, opts?.signal);
+				try {
+					await mergeAll(name, ref, id, layers);
+				} catch (error) {
+					failure = error;
+				}
+				if (leftPaused)
+					try {
+						await putBackOff(name, ref, true, false);
+					} catch (error) {
+						failure ??= error;
+					}
 			}
+			domains.invalidate(name);
+			if (failure) throw failure;
 			await assertDefinitionLetGo(name, ref, id);
-			await deleteOverlays(id);
+			await dropUnused(await overlaysOf(id));
 			domains.invalidate(name);
 			return "merged";
 		},
@@ -466,38 +675,51 @@ export function createBackupSnapshot(virsh: Virsh, domains: Domains): Methods {
 		},
 
 		async backupOverlays() {
-			const names = await overlaysOfAll();
-			if (names.length === 0) return [];
-			// which machine runs on each: every definition, running ones as they are now
-			const users = new Map<string, string>();
-			const list = await virsh.run(["list", "--all", "--uuid", "--name"]);
-			for (const line of list.split("\n")) {
-				const m = /^([0-9a-f-]{36}) (.+)$/i.exec(line.trimEnd());
-				if (!m?.[1] || !m[2]) continue;
-				// Both definitions count, and a definition that cannot be read fails the whole answer: a layer that looks unused is
-				// deleted, so "unused" must never mean "could not be asked".
-				for (const extra of [[], ["--inactive"]]) {
-					const raw = await virsh.raw(["dumpxml", "--domain", m[1], ...extra]);
-					if (raw.code !== 0) {
-						// gone since the list was taken: it uses nothing
-						if (raw.stderr.includes("failed to get domain")) continue;
-						throw new NeoError(
-							"UNAVAILABLE",
-							`libvirt cannot say what ${m[2]} uses; no layer was touched`,
-						);
-					}
-					for (const d of parseDomainXml(raw.stdout).disks) {
-						if (d.path.startsWith(`${dir}/`)) users.set(basename(d.path), m[2]);
-						for (const b of d.backing)
-							if (b.startsWith(`${dir}/`)) users.set(basename(b), m[2]);
-					}
-				}
-			}
-			return names.map(({ id, volume }) => ({
+			const layers = await overlaysOfAll();
+			const { users, marked } = await poolUse();
+			const out: {
+				id: string;
+				volume: string | null;
+				machine: string | null;
+			}[] = layers.map(({ id, volume }) => ({
 				id,
 				volume,
 				machine: users.get(volume) ?? null,
 			}));
+			// a layer a definition names and the pool does not have: the machine on it is seen all the same
+			const known = new Set(layers.map((l) => l.volume));
+			for (const [volume, machine] of users) {
+				const found = overlayIdOf(volume);
+				if (
+					found?.marker === MARKER &&
+					JOB_ID.test(found.id) &&
+					!known.has(volume)
+				)
+					out.push({ id: found.id, volume, machine });
+			}
+			// a machine that still carries the mark of a merge, with nothing left to merge
+			for (const { id, machine } of marked)
+				if (!out.some((o) => o.machine === machine))
+					out.push({ id, volume: null, machine });
+			return out;
+		},
+
+		async removeBackupLayer(volume, opts) {
+			const found = overlayIdOf(volume);
+			if (
+				found?.marker !== MARKER ||
+				!JOB_ID.test(found.id) ||
+				!IsoName.safeParse(volume).success
+			)
+				throw new NeoError("INVALID", "That is not the layer of a backup");
+			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
+			if (!isEmptyLayer(await deps.readHead(volume))) return "data";
+			// asked in this order: a call that switches a disk to the file is either still at work, or a definition names it
+			if (await libvirtBusy()) return "busy";
+			if ((await poolUse()).users.has(volume)) return "used";
+			if (!opts.remove) return "empty";
+			await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
+			return "removed";
 		},
 	};
 }

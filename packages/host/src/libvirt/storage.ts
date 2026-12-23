@@ -12,6 +12,7 @@ import {
 import { XMLParser } from "fast-xml-parser";
 import { spawnStream } from "../exec.js";
 import type { PoolInfo, SpawnStream, VmDriver, VolumeInfo } from "../ports.js";
+import { keptOnLayer } from "./backup-layer.js";
 import { type Domains, domainRef } from "./domains.js";
 import { virshError } from "./errors.js";
 import { POOL_DIRS, parseDomainXml } from "./parse.js";
@@ -772,6 +773,21 @@ export function createStorage(
 			const inactive = parseDomainXml(
 				await virsh.run(["dumpxml", "--domain", ref, "--inactive"]),
 			);
+			// a disk on the working layer of a backup holds what was written since only in that layer: kept alone, it would end at
+			// the backup (and the layer would have no machine any more)
+			if (!opts.deleteDisks) {
+				const live =
+					state === "stopped"
+						? []
+						: parseDomainXml(await virsh.run(["dumpxml", "--domain", ref]))
+								.disks;
+				const onLayer = [...live, ...inactive.disks].some((d) =>
+					[d.path, d.volume ?? "", ...d.backing].some((file) =>
+						file.includes(".neo-bk-"),
+					),
+				);
+				if (onLayer) throw new NeoError("CONFLICT", keptOnLayer(name));
+			}
 			if (state !== "stopped") await virsh.run(["destroy", "--domain", ref]);
 			// L5: the real delete takes the NVRAM, the vTPM, the snapshot metadata and a managed save with it.
 			await virsh.run([

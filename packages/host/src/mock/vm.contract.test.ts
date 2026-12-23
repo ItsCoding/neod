@@ -42,6 +42,7 @@ runVmContract("mock", () => mockFixture(), [
 	"hardware",
 	"snapshots",
 	"safety",
+	"backup",
 	"stats",
 	"console",
 	"guest",

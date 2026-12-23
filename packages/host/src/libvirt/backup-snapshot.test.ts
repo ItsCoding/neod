@@ -111,6 +111,18 @@ function rig(
 		"blockjob --domain fx-linux vda --raw": {},
 		"blockjob --domain fx-linux vdb --raw": {},
 		"pool-refresh --pool neo-vms": {},
+		// who uses the pool's files, asked before any layer file is deleted
+		"list --all --uuid --name": { stdout: `${UUID} fx-linux\n` },
+		[`dumpxml --domain ${UUID}`]: { stdout: opts.inactive ?? FILE_DISK },
+		[`dumpxml --domain ${UUID} --inactive`]: {
+			stdout: opts.inactive ?? FILE_DISK,
+		},
+		"vol-dumpxml --pool neo-vms --vol fx-linux-disk0.qcow2": {
+			stdout: "<volume/>",
+		},
+		"vol-dumpxml --pool neo-vms --vol fx-linux-disk1.qcow2": {
+			stdout: "<volume/>",
+		},
 		"vol-list --pool neo-vms": {
 			stdout:
 				opts.volList ??
@@ -139,7 +151,11 @@ function rig(
 	};
 	const virsh = createVirsh(exec);
 	const domains = createDomains(virsh);
-	return { calls, backup: createBackupSnapshot(virsh, domains) };
+	const backup = createBackupSnapshot(virsh, domains, {
+		readHead: async () => Buffer.alloc(0),
+		wait: async () => {},
+	});
+	return { calls, backup };
 }
 
 const names = (calls: string[][]) => calls.map((c) => c[0]);
@@ -448,6 +464,15 @@ describe("beginBackupSnapshot", () => {
 					},
 				],
 				[key]: { code: 1, stderr: "error: timed out\n" },
+				// the definitions name the layer now: whatever virsh said, a file a machine uses stays
+				[`dumpxml --domain ${UUID}`]: {
+					stdout: layered(FILE_DISK, [
+						{
+							base: "fx-linux-disk0.qcow2",
+							active: layer("fx-linux-disk0.qcow2"),
+						},
+					]),
+				},
 			},
 		});
 		await expect(
@@ -538,13 +563,13 @@ describe("endBackupSnapshot", () => {
 		expect(names(r.calls)).not.toContain("blockcommit");
 	});
 
-	test("stray volumes of the run are deleted even when no disk uses them", async () => {
+	test("stray volumes of the run stay: the recovery removes them", async () => {
 		const r = rig({
 			volList: volList("fx-linux-disk0.qcow2", overlay0),
 			table: { [deleted]: {} },
 		});
 		expect(await r.backup.endBackupSnapshot("fx-linux", ID)).toBe("nothing");
-		expect(r.calls).toContainEqual(deleted.split(" "));
+		expect(names(r.calls)).not.toContain("vol-delete");
 	});
 
 	test("a disk on the layer of another run is CONFLICT and nothing runs", async () => {
@@ -624,6 +649,10 @@ describe("endBackupSnapshot", () => {
 					},
 					"start --domain fx-linux --paused": {},
 					"destroy --domain fx-linux": {},
+					[`metadata --domain fx-linux --uri urn:neod:backup-merge --key neomerge --set <merge run='${ID}'/> --config`]:
+						{},
+					"metadata --domain fx-linux --uri urn:neod:backup-merge --config --remove":
+						{},
 					"vol-list --pool neo-vms": {
 						stdout: volList("fx-linux-disk0.qcow2", overlay0),
 					},
@@ -708,6 +737,9 @@ describe("backupOverlays", () => {
 				"list --all --uuid --name": { stdout: `${UUID} fx-linux\n` },
 				[`dumpxml --domain ${UUID}`]: { stdout: xml },
 				[`dumpxml --domain ${UUID} --inactive`]: { stdout: xml },
+				[`vol-dumpxml --pool neo-vms --vol ${overlay0}`]: {
+					stdout: "<volume/>",
+				},
 			},
 		});
 		expect(await r.backup.backupOverlays()).toEqual([
@@ -733,9 +765,8 @@ describe("backupOverlays", () => {
 		});
 	});
 
-	test("nothing in the pool is an empty list and no machine is looked at", async () => {
+	test("nothing in the pool and nothing in a definition is an empty list", async () => {
 		const r = rig();
 		expect(await r.backup.backupOverlays()).toEqual([]);
-		expect(names(r.calls)).not.toContain("list");
 	});
 });

@@ -1,0 +1,506 @@
+import { describe, expect, test } from "vitest";
+import type { HostExec } from "../ports.js";
+import { createBackupSnapshot } from "./backup-snapshot.js";
+import { createDomains } from "./domains.js";
+import { qcow2Header } from "./qcow2-fixture.js";
+import { createVirsh } from "./virsh.js";
+
+// The rule that guards a machine's data: a layer file is deleted only when libvirt has just said that no machine (running or
+// defined) uses it and no snapshot call can still be running for it. A small libvirtd with a state stands in: it can switch a
+// disk to its layer late (after the virsh that asked was killed), and it keeps the domain metadata neod marks a merge with.
+
+const DIR = "/var/lib/libvirt/images/neo-vms";
+const ID = "abc123def456";
+const UUID = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61";
+const OTHER_UUID = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a62";
+const BASE = "web-disk0.qcow2";
+const LAYER = `web-disk0.neo-bk-${ID}.qcow2`;
+const MARK_URI = "urn:neod:backup-merge";
+
+interface Disk {
+	active: string;
+	/** The files behind it, as a running machine's live definition shows them. */
+	chain: string[];
+}
+interface Domain {
+	name: string;
+	uuid: string;
+	state: "running" | "paused" | "shut off";
+	live: Disk;
+	next: Disk;
+	mark: string | null;
+	control: string;
+	managedSave: boolean;
+}
+
+type Outcome = "ok" | "killed" | "lost" | "refused";
+
+const xmlOf = (d: Domain, disk: Disk, withChain: boolean) =>
+	`<domain type='kvm'><name>${d.name}</name><uuid>${d.uuid}</uuid>
+  ${d.mark ? `<metadata><neomerge:merge xmlns:neomerge="${MARK_URI}" run="${d.mark}"/></metadata>` : ""}
+  <memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='aarch64' machine='virt'>hvm</type></os>
+  <devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='${DIR}/${disk.active}'/>${
+		withChain
+			? disk.chain.reduceRight(
+					(inner, file) =>
+						`<backingStore type='file'><format type='qcow2'/><source file='${DIR}/${file}'/>${inner}</backingStore>`,
+					"<backingStore/>",
+				)
+			: ""
+	}<target dev='vda' bus='virtio'/></disk></devices></domain>`;
+
+function libvirtd() {
+	const domains: Domain[] = [];
+	/** The volumes of the pool, with the file each leans on. */
+	const volumes = new Map<string, { backing: string | null; head: Buffer }>();
+	const calls: string[] = [];
+	const behaviour: {
+		snapshot: Outcome;
+		start: Outcome;
+		/** Runs on every wait of neod: a test lets libvirtd finish late here. */
+		onWait: (n: number) => void;
+		unreadable: string | null;
+	} = { snapshot: "ok", start: "ok", onWait: () => {}, unreadable: null };
+	let waits = 0;
+
+	const add = (name: string, over: Partial<Domain> = {}): Domain => {
+		const disk = { active: `${name}-disk0.qcow2`, chain: [] as string[] };
+		const domain: Domain = {
+			name,
+			uuid: name === "web" ? UUID : OTHER_UUID,
+			state: "running",
+			live: { ...disk },
+			next: { ...disk },
+			mark: null,
+			control: "ok",
+			managedSave: false,
+			...over,
+		};
+		domains.push(domain);
+		if (!volumes.has(disk.active))
+			volumes.set(disk.active, { backing: null, head: qcow2Header({}) });
+		return domain;
+	};
+	const layerFile = (backing: string, head = qcow2Header({ backing })) => ({
+		backing,
+		head,
+	});
+	/** What libvirtd does when it gets to the snapshot: the layer exists and both definitions name it. */
+	const switchToLayer = (d: Domain) => {
+		volumes.set(LAYER, layerFile(BASE));
+		d.live = { active: LAYER, chain: [BASE] };
+		d.next = { active: LAYER, chain: [BASE] };
+	};
+	/** A machine already on the layer. */
+	const onLayer = (name = "web", over: Partial<Domain> = {}) => {
+		const d = add(name, over);
+		switchToLayer(d);
+		return d;
+	};
+
+	const reply = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+	const fail = (stderr: string) => ({ code: 1, stdout: "", stderr });
+	const end = (outcome: Outcome) => {
+		if (outcome === "killed")
+			throw Object.assign(new Error("virsh did not finish in time"), {
+				code: "UNAVAILABLE",
+			});
+		if (outcome === "lost")
+			return fail(
+				"error: End of file while reading data: Input/output error\n",
+			);
+		if (outcome === "refused")
+			return fail("error: internal error: snapshot failed\n");
+		return reply();
+	};
+
+	const exec: HostExec = async (_file, args) => {
+		const argv = args.slice(2);
+		calls.push(argv.join(" "));
+		const flag = (name: string) => argv[argv.indexOf(name) + 1] as string;
+		const dom = () => {
+			const ref = flag("--domain");
+			return domains.find((d) => d.name === ref || d.uuid === ref);
+		};
+		const command = argv[0];
+		if (command === "list") {
+			if (argv.includes("--all"))
+				return reply(domains.map((d) => `${d.uuid} ${d.name}`).join("\n"));
+			return reply(
+				domains
+					.filter((d) => d.state !== "shut off")
+					.map((d) => d.uuid)
+					.join("\n"),
+			);
+		}
+		if (command === "pool-refresh") return reply();
+		if (command === "vol-list")
+			return reply(
+				` Name   Path\n-----------\n${[...volumes.keys()].map((v) => ` ${v}   ${DIR}/${v}`).join("\n")}\n`,
+			);
+		if (command === "vol-dumpxml") {
+			const volume = volumes.get(flag("--vol"));
+			if (!volume) return fail("error: Storage volume not found\n");
+			return reply(
+				`<volume>${volume.backing ? `<backingStore><path>${DIR}/${volume.backing}</path></backingStore>` : ""}</volume>`,
+			);
+		}
+		if (command === "vol-delete")
+			return volumes.delete(flag("--vol"))
+				? reply()
+				: fail("error: Storage volume not found\n");
+		const d = dom();
+		if (!d) return fail("error: failed to get domain\n");
+		if (command === "domstate")
+			return reply(
+				`${d.state}${d.state === "paused" ? " (user)" : " (booted)"}\n`,
+			);
+		if (command === "dominfo")
+			return reply(
+				`Persistent: yes\nManaged save: ${d.managedSave ? "yes" : "no"}\n`,
+			);
+		if (command === "snapshot-list") return reply("\n");
+		if (command === "domcontrol")
+			return d.state === "shut off"
+				? fail(
+						"error: Requested operation is not valid: domain is not running\n",
+					)
+				: reply(`${d.control}\n`);
+		if (command === "dumpxml") {
+			if (behaviour.unreadable === d.name)
+				return fail("error: cannot acquire state change lock\n");
+			const inactive = argv.includes("--inactive");
+			const off = d.state === "shut off";
+			return reply(
+				xmlOf(d, inactive || off ? d.next : d.live, !inactive && !off),
+			);
+		}
+		if (command === "snapshot-create-as") {
+			if (behaviour.snapshot === "ok") switchToLayer(d);
+			return end(behaviour.snapshot);
+		}
+		if (command === "metadata") {
+			d.mark = argv.includes("--remove")
+				? null
+				: (/run='([^']+)'/.exec(flag("--set"))?.[1] ?? null);
+			return reply();
+		}
+		if (command === "start") {
+			const out = end(behaviour.start);
+			if (behaviour.start === "ok") {
+				d.state = "paused";
+				d.live = { active: d.next.active, chain: [...d.next.chain] };
+				if (d.live.active === LAYER) d.live.chain = [BASE];
+			}
+			return out;
+		}
+		if (command === "destroy") {
+			if (d.state === "shut off")
+				return fail(
+					"error: Requested operation is not valid: domain is not running\n",
+				);
+			d.state = "shut off";
+			return reply();
+		}
+		if (command === "blockjob") return reply();
+		if (command === "blockcommit") {
+			d.live = { active: BASE, chain: [] };
+			d.next = { active: BASE, chain: [] };
+			return reply();
+		}
+		return fail(`error: unscripted: ${argv.join(" ")}\n`);
+	};
+	const virsh = createVirsh(exec);
+	const backup = createBackupSnapshot(virsh, createDomains(virsh), {
+		readHead: async (volume) => {
+			const found = volumes.get(volume);
+			if (!found) throw new Error("no such volume");
+			return found.head;
+		},
+		wait: async () => {
+			behaviour.onWait(++waits);
+		},
+	});
+	return {
+		backup,
+		calls,
+		behaviour,
+		volumes,
+		add,
+		onLayer,
+		switchToLayer,
+		layerFile,
+		waits: () => waits,
+		ran: (command: string) => calls.filter((c) => c.startsWith(`${command} `)),
+	};
+}
+
+/** A qcow2 layer whose L1 table has one entry: something was written into it. */
+function written(): Buffer {
+	const head = qcow2Header({ backing: BASE });
+	head.writeUInt32BE(2, 36);
+	head.writeBigUInt64BE(0x8000n, 40);
+	head.writeBigUInt64BE(0x8000000000050000n, 0x8008);
+	return head;
+}
+
+describe("a snapshot whose answer never came", () => {
+	test.each(["killed", "lost"] as const)(
+		"virsh %s: nothing is deleted, the layer is waited for, and a late switch is merged",
+		async (outcome) => {
+			const l = libvirtd();
+			const web = l.add("web");
+			l.behaviour.snapshot = outcome;
+			// libvirtd makes the file first and switches the disk a while later
+			l.volumes.set(LAYER, l.layerFile(BASE));
+			l.behaviour.onWait = (n) => {
+				if (n === 3) l.switchToLayer(web);
+			};
+			await expect(
+				l.backup.beginBackupSnapshot("web", ID, ["vda"]),
+			).rejects.toThrow();
+			expect(l.waits()).toBe(3);
+			expect(l.ran("vol-delete")).toEqual([]);
+			expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+			expect(web.live.active).toBe(BASE);
+		},
+	);
+
+	test("and when the switch never shows, the file stays, also after the end of the run", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.snapshot = "killed";
+		l.volumes.set(LAYER, l.layerFile(BASE));
+		await expect(
+			l.backup.beginBackupSnapshot("web", ID, ["vda"]),
+		).rejects.toThrow("did not finish in time");
+		// about a minute of looking
+		expect(l.waits()).toBe(30);
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("nothing");
+		expect(l.ran("vol-delete")).toEqual([]);
+		expect(l.volumes.has(LAYER)).toBe(true);
+	});
+
+	test("an error libvirt answered with removes the layer, unless some definition still names it", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.snapshot = "refused";
+		l.volumes.set(LAYER, l.layerFile(BASE));
+		// another machine was given the file by hand
+		l.add("db", {
+			state: "shut off",
+			next: { active: LAYER, chain: [] },
+			live: { active: LAYER, chain: [] },
+		});
+		await expect(
+			l.backup.beginBackupSnapshot("web", ID, ["vda"]),
+		).rejects.toThrow("snapshot failed");
+		expect(l.waits()).toBe(0);
+		expect(l.ran("vol-delete")).toEqual([]);
+	});
+
+	test("an end that finds no disk on the layer deletes nothing: the file is the recovery's", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.volumes.set(LAYER, l.layerFile(BASE));
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("nothing");
+		expect(l.ran("vol-delete")).toEqual([]);
+	});
+});
+
+describe("removeBackupLayer", () => {
+	const drop = (l: ReturnType<typeof libvirtd>, remove = true) =>
+		l.backup.removeBackupLayer(LAYER, { remove });
+	const stray = (head?: Buffer) => {
+		const l = libvirtd();
+		l.add("web");
+		l.volumes.set(LAYER, l.layerFile(BASE, head));
+		return l;
+	};
+
+	test("an empty layer nobody uses: said first, removed when asked", async () => {
+		const l = stray();
+		expect(await drop(l, false)).toBe("empty");
+		expect(l.volumes.has(LAYER)).toBe(true);
+		expect(await drop(l)).toBe("removed");
+		expect(l.volumes.has(LAYER)).toBe(false);
+	});
+
+	test("a layer something was written into is never removed", async () => {
+		const l = stray(written());
+		expect(await drop(l)).toBe("data");
+		expect(l.ran("vol-delete")).toEqual([]);
+	});
+
+	test("a file that is no qcow2 image counts as holding data", async () => {
+		const l = stray(Buffer.from("something else"));
+		expect(await drop(l)).toBe("data");
+	});
+
+	test("a definition of the next start that names it, or a disk that leans on it, keeps it", async () => {
+		const next = stray();
+		next.add("db", {
+			state: "running",
+			next: { active: LAYER, chain: [] },
+		});
+		expect(await drop(next)).toBe("used");
+
+		const leaning = stray();
+		leaning.volumes.set("db-own.qcow2", {
+			backing: LAYER,
+			head: qcow2Header({ backing: LAYER }),
+		});
+		leaning.add("db", {
+			state: "shut off",
+			next: { active: "db-own.qcow2", chain: [] },
+			live: { active: "db-own.qcow2", chain: [] },
+		});
+		expect(await drop(leaning)).toBe("used");
+		expect(leaning.ran("vol-delete")).toEqual([]);
+	});
+
+	test.each(["occupied (31.2s)", "background job", "error (monitor)"])(
+		"while libvirt says a machine is %s, a snapshot call may still be running: it stays",
+		async (control) => {
+			const l = stray();
+			l.add("db", { control });
+			expect(await drop(l)).toBe("busy");
+			expect(l.ran("vol-delete")).toEqual([]);
+		},
+	);
+
+	test("a definition that cannot be read deletes nothing", async () => {
+		const l = stray();
+		l.behaviour.unreadable = "web";
+		await expect(drop(l)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(l.ran("vol-delete")).toEqual([]);
+	});
+
+	test.each([
+		"web-disk0.qcow2",
+		`web-disk0.neo-au-${ID}.qcow2`,
+		"../x.neo-bk-abc123def456.qcow2",
+	])("%s is not a layer of a backup", async (volume) => {
+		const l = stray();
+		await expect(
+			l.backup.removeBackupLayer(volume, { remove: true }),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(l.calls).toEqual([]);
+	});
+});
+
+describe("backupOverlays", () => {
+	test("names a layer a definition names and the pool does not have, so that the machine on it is seen", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		l.volumes.delete(LAYER);
+		expect(await l.backup.backupOverlays()).toEqual([
+			{ id: ID, volume: LAYER, machine: "web" },
+		]);
+	});
+
+	test("names a machine that still carries the mark of a merge, without a layer", async () => {
+		const l = libvirtd();
+		l.add("web", { state: "paused", mark: ID });
+		expect(await l.backup.backupOverlays()).toEqual([
+			{ id: ID, volume: null, machine: "web" },
+		]);
+	});
+});
+
+describe("a machine that was off", () => {
+	const off = (over: Partial<Domain> = {}) => {
+		const l = libvirtd();
+		const web = l.onLayer("web", { state: "shut off", ...over });
+		return { l, web };
+	};
+
+	test("is marked before it is started, and the mark goes when it is off again", async () => {
+		const { l, web } = off();
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+		const order = l.calls
+			.map((c) => c.split(" ")[0])
+			.filter((c) => ["metadata", "start", "destroy"].includes(c ?? ""));
+		expect(order).toEqual(["metadata", "start", "destroy", "metadata"]);
+		expect(web.state).toBe("shut off");
+		expect(web.mark).toBeNull();
+	});
+
+	test("a run that ended between the start and the merge: the next one merges and puts the machine back off", async () => {
+		const { l, web } = off({ state: "paused", mark: ID });
+		web.live = { active: LAYER, chain: [BASE] };
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+		expect(web.state).toBe("shut off");
+		expect(web.mark).toBeNull();
+		expect(l.volumes.has(LAYER)).toBe(false);
+	});
+
+	test("a run that ended between the merge and the destroy: the machine is destroyed and the merged layer goes", async () => {
+		const l = libvirtd();
+		const web = l.add("web", { state: "paused", mark: ID });
+		l.volumes.set(LAYER, l.layerFile(BASE, written()));
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+		expect(web.state).toBe("shut off");
+		expect(web.mark).toBeNull();
+		expect(l.volumes.has(LAYER)).toBe(false);
+	});
+
+	test("a start whose answer never came keeps the mark, so that a late start is put back off", async () => {
+		const { l, web } = off();
+		l.behaviour.start = "killed";
+		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toThrow(
+			"did not finish in time",
+		);
+		expect(web.mark).toBe(ID);
+		// libvirtd got to it after all
+		web.state = "paused";
+		web.live = { active: LAYER, chain: [BASE] };
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+		expect(web.state).toBe("shut off");
+		expect(web.mark).toBeNull();
+	});
+
+	test("a start libvirt refused takes the mark back and leaves the layer", async () => {
+		const { l, web } = off();
+		l.behaviour.start = "refused";
+		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toThrow();
+		expect(web.mark).toBeNull();
+		expect(l.volumes.has(LAYER)).toBe(true);
+	});
+
+	test("a machine the owner paused has no mark and stays paused", async () => {
+		const l = libvirtd();
+		const web = l.onLayer("web", { state: "paused" });
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+		expect(web.state).toBe("paused");
+		expect(l.ran("destroy")).toEqual([]);
+	});
+
+	test("a marked machine the owner has resumed is theirs: merged live, not destroyed", async () => {
+		const l = libvirtd();
+		const web = l.onLayer("web", { mark: ID });
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+		expect(web.state).toBe("running");
+		expect(web.mark).toBeNull();
+		expect(l.ran("destroy")).toEqual([]);
+	});
+
+	test("with a saved state it is not started: the state would be lost", async () => {
+		const { l } = off({ managedSave: true });
+		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(l.ran("start")).toEqual([]);
+	});
+});
+
+describe("a running machine on a base image", () => {
+	test("is not read in place, with the reason", async () => {
+		const l = libvirtd();
+		l.add("web", { live: { active: BASE, chain: ["cloud.qcow2"] } });
+		expect(await l.backup.backupSnapshotSupport("web", ["vda"])).toEqual({
+			ok: false,
+			reason: "The disk vda of web sits on a base image",
+		});
+	});
+});

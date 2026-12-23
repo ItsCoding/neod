@@ -12,6 +12,7 @@ import {
 	VM_EVENT_TOPIC,
 	VmEventWire,
 } from "@neo/shared";
+import { backupRunId, checkBackupTargets } from "../libvirt/backup-layer.js";
 import type { VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
 import { ConsoleBridge } from "./console-bridge.js";
@@ -352,16 +353,26 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		// Reading a running machine's disks in place (the backup stream route) is not offered on a box: it would need new operations of
 		// the box agent and a recovery of layers on a box that may be away. A machine of a box keeps the copy route, so no layer of a
 		// backup can ever exist there: nothing to find, merge or measure.
-		backupSnapshotSupport: async () => ({
-			ok: false as const,
-			reason: BACKUP_IN_PLACE_ELSEWHERE,
-		}),
-		async beginBackupSnapshot() {
+		// no disk of a box is read in place: the arguments are checked like everywhere, and nothing is asked of the box
+		async backupSnapshotSupport(_name, targets) {
+			checkBackupTargets(targets);
+			return { ok: false as const, reason: BACKUP_IN_PLACE_ELSEWHERE };
+		},
+		async beginBackupSnapshot(_name, id, targets) {
+			backupRunId(id);
+			checkBackupTargets(targets);
 			throw new NeoError("CONFLICT", BACKUP_IN_PLACE_ELSEWHERE);
 		},
-		endBackupSnapshot: async () => "nothing" as const,
-		backupOverlayBytes: async () => 0,
+		async endBackupSnapshot(_name, id) {
+			backupRunId(id);
+			return "nothing" as const;
+		},
+		async backupOverlayBytes(_name, id) {
+			backupRunId(id);
+			return 0;
+		},
 		backupOverlays: async () => [],
+		removeBackupLayer: async () => "used" as const,
 		snapshots: (name) => conn.request("vm.snapshots", { name }),
 		createSnapshot: (name, input) =>
 			conn.call("vm.snapshot.create", {
