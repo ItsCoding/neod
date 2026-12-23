@@ -1,5 +1,7 @@
 import { type IPty, spawn } from "@lydell/node-pty";
-import { ContainerId, NeoError, type TerminalTarget } from "@neo/shared";
+import type { TerminalTarget } from "@neo/shared";
+import { ContainerId } from "@neo/shared/docker";
+import { NeoError } from "@neo/shared/errors";
 import type { BoxedDocker } from "./box/boxed-docker.js";
 import { dockerEnv } from "./docker/env.js";
 import type {

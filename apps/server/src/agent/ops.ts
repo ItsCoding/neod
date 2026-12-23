@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
 import {
 	availableParallelism,
@@ -26,6 +25,8 @@ import type { AgentVm } from "./safe-write.js";
 import type { AgentContext, AgentEvents, AgentOps } from "./session.js";
 import { createVmHandlers, vmEvents } from "./vm-ops.js";
 import type { VolumeLocks } from "./volume-locks.js";
+
+export { hashMachineId } from "./box-env.js";
 
 // The operations the agent answers (the table is `AGENT_OPS` in @neo/shared). In this milestone: who the box is, a ping, and a
 // gate to neo-helper with an allow-list that is empty until an operation needs it.
@@ -81,14 +82,6 @@ export function defaultInterface(routes: string): string | null {
 			best = { name, metric: Number.isFinite(m) ? m : 0 };
 	}
 	return best?.name ?? null;
-}
-
-/** What box 1 may see of a machine id: a hash that is the same for the same machine, never the id itself. */
-export function hashMachineId(machineId: string): string {
-	return createHash("sha256")
-		.update(`neo-box-agent:${machineId.trim()}`)
-		.digest("hex")
-		.slice(0, 32);
 }
 
 const orNull = async <T>(read: () => Promise<T>): Promise<T | null> => {

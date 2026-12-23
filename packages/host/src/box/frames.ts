@@ -1,4 +1,5 @@
-import { BOX_DOCKER_LIMITS, NeoError } from "@neo/shared";
+import { BOX_DOCKER_LIMITS } from "@neo/shared/box-docker";
+import { NeoError } from "@neo/shared/errors";
 
 // The frames of a shell on another box (`docker.shell`): one byte stream carries the terminal's data and its size, so each piece says
 // what it is: `[type:1][length:4, big endian][bytes]`. Data goes both ways, a resize only to the box, the exit code only back.

@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { LineError, LineReader } from "@neo/host/box";
+import { LineError, LineReader } from "@neo/host/box/lines";
 import {
 	AGENT_DEFAULT_TIMEOUT_MS,
 	AGENT_MAX_LINE_BYTES,
@@ -12,9 +12,9 @@ import {
 	AgentOpen,
 	type AgentOpTable,
 	AgentRequest,
-	NeoError,
 	parseWireLine,
-} from "@neo/shared";
+} from "@neo/shared/agent-wire";
+import { NeoError } from "@neo/shared/errors";
 import type { z } from "zod";
 
 // The agent's side of the protocol in `@neo/shared/boxes`: one session of box 1 on stdin and stdout. This file is the trust boundary
@@ -77,7 +77,8 @@ export interface AgentSessionOptions<T extends AgentOpTable = AgentOpTable> {
 	input: Readable;
 	output: Writable;
 	hello: AgentHello;
-	ops: AgentOps<T>;
+	/** The operations; as a function they are made once box 1 has said what the session is for, so only that is loaded. */
+	ops: AgentOps<T> | ((opened: AgentOpen) => Promise<AgentOps<T>>);
 	/** How long box 1 gets to send its first line. */
 	openTimeoutMs?: number;
 	/** A control session that hears nothing from box 1 for this long ends (box 1 pings every 15 s). */
@@ -119,11 +120,6 @@ export async function runAgentSession<T extends AgentOpTable>(
 ): Promise<AgentSessionEnd> {
 	const log = o.log ?? (() => {});
 	const { input, output } = o;
-	const defs: AgentOpTable = o.ops.defs;
-	const handlers = o.ops.handlers as unknown as Record<
-		string,
-		(args: unknown, ctx: unknown) => Promise<unknown>
-	>;
 	const gone = new AbortController();
 	let outputClosed = false;
 	const outputGone = new Promise<void>((resolve) => {
@@ -190,6 +186,12 @@ export async function runAgentSession<T extends AgentOpTable>(
 	if (!open.ok) return fatal(open.reason);
 
 	const opened = open.value;
+	const ops = typeof o.ops === "function" ? await o.ops(opened) : o.ops;
+	const defs: AgentOpTable = ops.defs;
+	const handlers = ops.handlers as unknown as Record<
+		string,
+		(args: unknown, ctx: unknown) => Promise<unknown>
+	>;
 	if (opened.kind === "control") return await control();
 	const def = Object.hasOwn(defs, opened.op) ? defs[opened.op] : undefined;
 	const handler = Object.hasOwn(handlers, opened.op)
@@ -212,7 +214,7 @@ export async function runAgentSession<T extends AgentOpTable>(
 		// events the agent pushes on its own (the machines of this box): checked against the line schema and the size limit like any line
 		let unsubscribe: (() => void) | undefined;
 		try {
-			unsubscribe = o.ops.events?.subscribe((topic, data) => {
+			unsubscribe = ops.events?.subscribe((topic, data) => {
 				if (topic.length === 0 || topic.length > 64) return;
 				const event = { event: { topic, data: data ?? null } };
 				if (AgentControlOut.safeParse(event).success) send(event);

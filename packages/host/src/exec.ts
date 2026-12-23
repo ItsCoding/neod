@@ -1,6 +1,6 @@
 import { type ChildProcessByStdio, execFile, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
-import { NeoError } from "@neo/shared";
+import { NeoError } from "@neo/shared/errors";
 import type { HostExec, SpawnStream } from "./ports.js";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
