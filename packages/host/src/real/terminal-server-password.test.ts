@@ -529,6 +529,17 @@ describe("the login gate", () => {
 		]);
 	});
 
+	test("a password changed after the gate opened is sent once by a create, not again by its second ssh", async () => {
+		const { driver, fake } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: "changed on the server" });
+		const before = fake.sends().length;
+		expect(await message(driver.ensure({ id: ID, target: TARGET }))).toContain(
+			"refused the saved password",
+		);
+		expect(fake.sends()).toHaveLength(before + 1);
+	});
+
 	test("a session kept in neod reports its login once", async () => {
 		const { driver, reports } = fixture({
 			endpoint: direct(),

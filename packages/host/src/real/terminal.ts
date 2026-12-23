@@ -41,7 +41,6 @@ import {
 	makeServerSshFiles,
 	noteSshEnded,
 	passServerLogin,
-	ServerSignInError,
 	type ServerSshDeps,
 	type ServerSshFiles,
 	type ServerSshOptions,
@@ -970,7 +969,6 @@ export function createRealTerminal(
 		// a saved password that cannot log in fails the create here, not after a second try
 		if (ep.server) await loggedIn(ep.server);
 		confWritten.add(key);
-		let refused: Error | undefined;
 		try {
 			const conf = await (options.tmuxConf
 				? options.tmuxConf()
@@ -994,14 +992,8 @@ export function createRealTerminal(
 						),
 					),
 				);
-				// a saved password that did not sign in is not tried a second time by the create that follows
-				if (
-					ep.server &&
-					isServerFiles(files) &&
-					sshFailureOf(hopsOf(ep.server), files, result) instanceof
-						ServerSignInError
-				)
-					refused = failureOf(ep, files, result.code, result.stderr);
+				// a refused password is marked here too, so that the create that follows does not send it again
+				if (ep.server) failureOf(ep, files, result.code, result.stderr);
 				// ssh or the script failing is a result, not a throw
 				if (result.code !== 0) confWritten.delete(key);
 			} finally {
@@ -1011,7 +1003,6 @@ export function createRealTerminal(
 			// the session itself works without it; the next create tries again
 			confWritten.delete(key);
 		}
-		if (refused) throw refused;
 	}
 
 	/** The command of an in-neod session: the login shell, or `cd <cwd> && exec sh -c <command>`; every word quoted. */
