@@ -217,6 +217,7 @@ export function createServerItemDriver(
 				image,
 				mirrorRoot: d.mirrorRoot,
 				retention: retentionOf(id),
+				zone: d.zone(),
 				trigger,
 				config: { kind, ...config },
 			});

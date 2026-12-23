@@ -6,6 +6,7 @@ export * from "./attention.js";
 export * from "./auto-update.js";
 export * from "./backup-browse.js";
 export * from "./backup-items.js";
+export * from "./backup-keep.js";
 export * from "./backup-paths.js";
 export * from "./backup-servers.js";
 export * from "./backups.js";

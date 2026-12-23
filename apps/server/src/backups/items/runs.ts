@@ -10,6 +10,7 @@ import { and, desc, eq, gte, inArray, lt, type SQL } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { backupRun } from "../../db/schema.js";
 import type { JobService } from "../../jobs/service.js";
+import { BackupNotes } from "../notes.js";
 import type { RunQuery } from "./kinds.js";
 
 type Row = typeof backupRun.$inferSelect;
@@ -118,6 +119,7 @@ export class RunLedger {
 
 	removeOfItem(itemId: string): void {
 		this.db.delete(backupRun).where(eq(backupRun.itemId, itemId)).run();
+		new BackupNotes(this.db).removeOfItem(itemId);
 	}
 
 	get(id: string): BackupRunView | undefined {

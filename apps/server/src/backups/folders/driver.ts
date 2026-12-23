@@ -159,6 +159,7 @@ export function createFolderDriver(
 				paths: config.paths,
 				excludes: config.excludes,
 				retention: retentionOf(id),
+				zone: d.zone(),
 				trigger,
 			});
 			d.ledger.start({

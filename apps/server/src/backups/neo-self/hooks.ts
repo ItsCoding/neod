@@ -90,6 +90,7 @@ export function createNeoSelfHooks(d: NeoSelfHooksDeps): NeoBackupHooks {
 					staged,
 					sources,
 					retention: d.retention(),
+					zone: d.zone(),
 					trigger,
 				});
 				d.ledger.start({

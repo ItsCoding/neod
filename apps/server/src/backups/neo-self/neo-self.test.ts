@@ -278,13 +278,26 @@ describe("backing up neod", () => {
 	});
 
 	test("applies the item's retention to its own series and appears as restore points", async () => {
-		await backup();
-		const [forget] = rig.restic.forgets;
-		expect(forget).toMatchObject({
-			tagSets: [["item:neo"]],
-			groupBy: "",
-			keep: { last: 1, daily: 7, weekly: 4, monthly: 6 },
+		await items.setSchedule(NEO_ITEM_ID, {
+			mode: "own",
+			at: "04:00",
+			days: [],
+			retention: { daily: 1, weekly: 0, monthly: 0 },
 		});
+		const scheduled = async () => {
+			const { jobId } = (await items.registry
+				.require("neo")
+				.start(NEO_ITEM_ID, "scheduled")) as {
+				jobId: string;
+			};
+			await rig.done(jobId);
+			rig.h.now.value += 60_000;
+			items.ledger.settle();
+			return rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		const first = await scheduled();
+		await scheduled();
+		expect(rig.restic.forgets.map((x) => x.ids)).toEqual([[first]]);
 		const points = await items.points(NEO_ITEM_ID);
 		expect(points).toHaveLength(1);
 		expect(items.list().find((i) => i.id === NEO_ITEM_ID)).toMatchObject({
@@ -943,5 +956,25 @@ describe("the result of a restore in place is reported by the neod that starts a
 		put({ nonsense: true });
 		expect(await run()).toBeNull();
 		expect(existsSync(resultFile())).toBe(false);
+	});
+});
+
+describe("a backup of neod of your own and the schedule", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const run = async (at: number, trigger: "scheduled" | "manual") => {
+			rig.h.now.value = at;
+			const { jobId } = (await items.registry
+				.require("neo")
+				.start(NEO_ITEM_ID, trigger)) as {
+				jobId: string;
+			};
+			await rig.done(jobId);
+			items.ledger.settle();
+			return rig.restic.repo?.snapshots.at(-1)?.id as string;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		expect(rig.restic.repo?.snapshots.map((s) => s.id)).toContain(night);
 	});
 });

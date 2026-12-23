@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { RestoreInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { BackupService } from "./engine.js";
+import { BackupNotes } from "./notes.js";
 import { startRestore } from "./restore.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
@@ -857,4 +858,61 @@ test("the fake repository content is what the job staged", async () => {
 		WIN_UUID,
 	);
 	expect(id).toMatch(/^[a-z0-9]{12}$/);
+});
+
+describe("a backup of your own and the schedule (snapshots)", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const run = async (at: number, kind: "scheduled" | "manual") => {
+			rig.now.value = at;
+			const started = await rig.backups.run({ name: WIN }, kind);
+			await finished(rig.jobs, started.jobId);
+			await rig.backups.pruned();
+			return started.backupId;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(rig.backups.list(WIN_UUID).map((b) => b.id)).toContain(night);
+	});
+});
+
+describe("notes of machine backups", () => {
+	const nightly = async (kind: "scheduled" | "manual" = "scheduled") => {
+		rig.now.value += 24 * 3_600_000;
+		const started = await rig.backups.run({ name: WIN }, kind);
+		await finished(rig.jobs, started.jobId);
+		await rig.backups.pruned();
+		return started.backupId;
+	};
+	const ONE_DAY = () =>
+		rig.backups.setSchedule(WIN, SCHEDULE, {
+			daily: 1,
+			weekly: 0,
+			monthly: 0,
+		});
+	const noted = () => new BackupNotes(rig.db);
+	const ids = () => rig.backups.list(WIN_UUID).map((b) => b.id);
+
+	test("a kept backup stays and takes no place; a deleted one takes its note along", async () => {
+		await ONE_DAY();
+		const kept = await nightly();
+		noted().set(kept, `vm-${WIN_UUID}`, { note: "v4", keep: "forever" }, 1);
+		await nightly();
+		const last = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids().sort()).toEqual([kept, last].sort());
+		await rig.backups.delete(kept);
+		expect(noted().all().size).toBe(0);
+	});
+
+	test("nothing is removed while the notes cannot be read", async () => {
+		await ONE_DAY();
+		const first = await nightly();
+		rig.db.$client.exec("drop table backup_note");
+		const second = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids().sort()).toEqual([first, second].sort());
+		expect(rig.restic?.repo?.snapshots).toHaveLength(2);
+	});
 });

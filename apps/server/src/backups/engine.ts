@@ -57,6 +57,7 @@ import { boxNeed } from "../machines/guard.js";
 import type { MachineService } from "../machines/service.js";
 import { onShare } from "../storage/browse.js";
 import type { StorageService } from "../storage/service.js";
+import { machineRowsToRemove } from "./cleanup.js";
 import {
 	clearMovedNotice,
 	decideDestination,
@@ -84,7 +85,6 @@ import {
 	splitBackupRel,
 	targetFolder,
 } from "./layout.js";
-import { selectToKeep } from "./retention.js";
 import type { SubjectKind } from "./scheduler.js";
 import { BackupStore, consistencyOf } from "./store.js";
 import { hostZone, lastPlanned, nextPlanned } from "./time.js";
@@ -1288,6 +1288,26 @@ export class BackupService {
 		return run;
 	}
 
+	/** The rows the clean-up removes (`planCleanup`); none while the notes cannot be read. */
+	private outOfRule<
+		R extends Parameters<typeof machineRowsToRemove>[1][number],
+	>(uuid: string, rows: R[]): R[] {
+		try {
+			const gone = machineRowsToRemove(this.deps.db, rows, {
+				policy: this.store.settings(uuid).retention,
+				zone: this.zone(),
+				now: this.deps.clock(),
+			});
+			return rows.filter((row) => gone.has(row.id));
+		} catch (error) {
+			this.errDaily(
+				"backup retention could not read the notes of backups",
+				uuid,
+			)(error);
+			return [];
+		}
+	}
+
 	/** The same policy for the backups that are snapshots: the ones it does not keep are forgotten (the weekly upkeep prunes). */
 	private async pruneSnapshots(uuid: string): Promise<string[]> {
 		// All of the machine's snapshots, whichever share they are on: the Docker backups' target can move, and the policy is the machine's.
@@ -1304,14 +1324,10 @@ export class BackupService {
 			this.err("backup retention could not look for orphaned snapshots"),
 		);
 		if (!newest || !this.deps.restic) return [];
-		const keep = selectToKeep(
-			rows.map((row) => ({ id: row.id, createdAt: row.startedAt })),
-			this.store.settings(uuid).retention,
-			this.zone(),
-		);
-		const drop = rows.filter((row) => !keep.has(row.id));
-		if (drop.length === 0) return [];
 		const repo = await this.deps.restic.repo();
+		// picked after the waits above: a note or a choice made meanwhile counts
+		const drop = this.outOfRule(uuid, rows);
+		if (drop.length === 0) return [];
 		if (!repo.ok) {
 			this.errDaily(
 				"backup retention could not reach the repository",
@@ -1439,13 +1455,7 @@ export class BackupService {
 		const rows = this.store
 			.succeeded(uuid, mount)
 			.filter((row) => row.format !== "restic" && splitBackupRel(row.path));
-		const policy = this.store.settings(uuid).retention;
-		const keep = selectToKeep(
-			rows.map((row) => ({ id: row.id, createdAt: row.startedAt })),
-			policy,
-			this.zone(),
-		);
-		const drop = rows.filter((row) => !keep.has(row.id));
+		const drop = this.outOfRule(uuid, rows);
 		const newest = rows[0];
 		if (!newest) return [];
 		// Rows are grouped by machine folder (a target folder can change over time).

@@ -190,7 +190,7 @@ describe("normal retention and pre-update snapshots", () => {
 			retention: { daily: 2, weekly: 0, monthly: 0 },
 		});
 		const plains = [1, 2, 3].map((d) =>
-			rig.restic.seed({
+			rig.history({
 				time: rig.h.now.value - d * DAY,
 				tags: ["neo", "stack:app"],
 				paths: ["/data/app_data"],

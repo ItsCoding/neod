@@ -787,3 +787,31 @@ describe("the target offered before one is chosen", () => {
 		expect(rig.backups.settingsOf(WIN).schedule.target).toEqual(TARGET);
 	});
 });
+
+describe("a backup of your own and the schedule (plain folders)", () => {
+	test("a manual backup at 18:00 does not remove the scheduled one of 02:00", async () => {
+		const run = async (at: number, kind: "scheduled" | "manual") => {
+			rig.now.value = at;
+			const started = await rig.backups.run(
+				{ name: WIN, target: TARGET },
+				kind,
+			);
+			await finished(rig.jobs, started.jobId);
+			await rig.backups.pruned();
+			return started.backupId;
+		};
+		await run(Date.UTC(2027, 0, 19, 2, 0), "scheduled");
+		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
+		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
+		await rig.backups.prune(WIN_UUID, "nas");
+		await rig.backups.pruned();
+		await vi.waitFor(() =>
+			expect(
+				rig.jobs
+					.list({ active: true })
+					.filter((j) => j.kind === "vm.backup.prune"),
+			).toHaveLength(0),
+		);
+		expect(rig.backups.list(WIN_UUID, 10).map((b) => b.id)).toContain(night);
+	});
+});

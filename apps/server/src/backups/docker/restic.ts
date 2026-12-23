@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DockerDriver, RunOnceSpec } from "@neo/host";
-import { itemTag, NeoError, type RetentionPolicy } from "@neo/shared";
+import { itemTag, NeoError } from "@neo/shared";
 
 // restic for Docker backups (4.4). restic runs in a root container started through the Docker CLI (`runOnce`), with no
 // network, the repository (a folder on a NAS share) and a cache folder mounted, and the data it reads mounted read-only.
@@ -451,26 +451,3 @@ export function resticFailure(lines: string[], code: number): string {
 
 /** The tag every snapshot of a stack carries. */
 export const stackTag = (stack: string): string => `stack:${stack}`;
-
-/**
- * The arguments of `restic forget` for one item's retention: its snapshots are found by the item's tag and kept as one series
- * (`--group-by ''`), so a changed list of paths or another host name does not split it into series that each keep their own.
- * The newest snapshot is always kept, whatever the policy says. (Days count in restic's own zone, UTC.)
- */
-export function itemForgetArgs(
-	itemId: string,
-	policy: RetentionPolicy,
-): string[] {
-	return [
-		"forget",
-		"--tag",
-		itemTag(itemId),
-		"--group-by",
-		"",
-		"--keep-last",
-		"1",
-		...(policy.daily > 0 ? ["--keep-daily", String(policy.daily)] : []),
-		...(policy.weekly > 0 ? ["--keep-weekly", String(policy.weekly)] : []),
-		...(policy.monthly > 0 ? ["--keep-monthly", String(policy.monthly)] : []),
-	];
-}

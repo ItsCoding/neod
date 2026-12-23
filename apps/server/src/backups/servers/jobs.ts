@@ -28,13 +28,13 @@ import {
 import { z } from "zod";
 import { defineJob, type JobContext } from "../../jobs/service.js";
 import { parseLsNodes, resticPattern } from "../browse/restic-json.js";
+import { cleanUpItemSnapshots, runTag } from "../cleanup.js";
 import {
 	type BackupJobDeps,
 	envBackupJobDeps,
 	passwordOf,
 } from "../docker/job-deps.js";
 import {
-	itemForgetArgs,
 	parseSummary,
 	type ResticSetup,
 	resticFailure,
@@ -121,6 +121,8 @@ const ContainerConfig = ServerContainerConfig.extend({
 export const ServerBackupParams = z.object({
 	...CommonParams,
 	retention: RetentionPolicy,
+	/** The server's zone, for the clean-up. */
+	zone: z.string().max(80).optional(),
 	trigger: Trigger,
 	config: z.discriminatedUnion("kind", [
 		FoldersConfig,
@@ -264,20 +266,6 @@ function rsyncPushFailure(code: number | null, tail: string[]): string | null {
  * How many snapshots `restic forget` kept and removed, from what it printed (`keep 3 snapshots:` / `remove 2 snapshots:`; the mock's
  * `removed 2 snapshots`). Kept is null when it did not say.
  */
-export function forgetCounts(lines: readonly string[]): {
-	kept: number | null;
-	removed: number;
-} {
-	let kept: number | null = null;
-	let removed = 0;
-	for (const line of lines) {
-		const keep = /^keep (\d+) snapshots?\b/.exec(line.trim())?.[1];
-		if (keep !== undefined) kept = (kept ?? 0) + Number(keep);
-		const gone = /^remove[d]? (\d+) snapshots?\b/.exec(line.trim())?.[1];
-		if (gone !== undefined) removed += Number(gone);
-	}
-	return { kept, removed };
-}
 
 /** `Total file size: 1,234,567 bytes` of `rsync --stats` (a dry run prints it too): the size of everything the copy covers. */
 const TOTAL_SIZE = /^Total file size:\s*([0-9][0-9,.]*)/;
@@ -898,6 +886,8 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 						"neo",
 						"--tag",
 						itemTag(p.itemId),
+						"--tag",
+						runTag(p.runId),
 						...dumped.flatMap((d) => ["--tag", dumpTag(d.service)]),
 						...(manifest.stopped ? ["--tag", STOPPED_TAG] : []),
 						// the restore sheet must not offer a project folder that the snapshot does not hold (Coolify's gone deployment folder)
@@ -951,19 +941,20 @@ export function createServerBackupJob(getDeps: () => BackupJobDeps) {
 				ctx.progress(null, "Retention");
 				let note: string | null = vanished;
 				try {
-					const gone = await resticRun(
+					const counts = await cleanUpItemSnapshots({
 						setup,
-						itemForgetArgs(p.itemId, p.retention),
-						{
-							signal: ctx.signal,
-						},
-					);
-					if (gone.code !== 0)
-						throw new Error(resticFailure(gone.lines, gone.code));
-					const counts = forgetCounts(gone.lines);
-					log(
-						`retention: kept ${counts.kept ?? "?"}, removed ${counts.removed}`,
-					);
+						db: deps.stack.db,
+						itemId: p.itemId,
+						runId: p.runId,
+						snapshotId: summary.snapshotId,
+						trigger: p.trigger,
+						good: dumpFailed.length === 0,
+						retention: p.retention,
+						zone: p.zone,
+						now: deps.stack.clock(),
+						signal: ctx.signal,
+					});
+					log(`retention: kept ${counts.kept}, removed ${counts.removed}`);
 				} catch (error) {
 					// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 					const retentionNote = `retention did not finish: ${said(error)}`;
