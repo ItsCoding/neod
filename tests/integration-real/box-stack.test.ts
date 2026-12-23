@@ -200,16 +200,12 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 				() => ["Pull images", "Start", "Verify"].includes(at()),
 				seen,
 			);
-			cut();
-			await until(() => t.connection.state.link === "online", seen);
-			await until(() => at() === "Start", seen);
 			// the unit holds the app and the images with `flock`: the agent's sessions touch neither meanwhile
 			const running = () =>
 				onBox(
 					`docker ps -q --no-trunc --filter label=dev.neo.stack=${stack.id}`,
 				);
 			await until(() => running() !== "", seen);
-			await until(() => t.connection.state.link === "online", seen);
 			const far = t.h.host.dockers.on(stack.box as never);
 			await expect(
 				far.containerAction(running(), "stop"),
@@ -218,6 +214,9 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 				code: "CONFLICT",
 				message: IMAGES_BUSY_TEXT,
 			});
+			cut();
+			await until(() => t.connection.state.link === "online", seen);
+			await until(() => at() === "Start", seen);
 			cut();
 			await t.restart();
 			await until(() => revision()?.result !== "running", seen, 5 * MINUTES);
