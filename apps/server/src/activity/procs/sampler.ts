@@ -583,6 +583,12 @@ export class ProcessSampler {
 	#learn(sample: ProcSampleResult, at: number): void {
 		for (const p of sample.processes) {
 			const id = processId(p.pid, p.startTime);
+			const before = this.#known.get(id);
+			// `exec` keeps number and start time: the command line and the user are another program's, so ask again
+			if (before && before.name !== p.name) {
+				this.#details.delete(id);
+				this.#asked.delete(id);
+			}
 			// set anew, so that the map stays in the order of the last sighting
 			this.#known.delete(id);
 			this.#known.set(id, { name: p.name, kernel: p.kernel, seenAt: at });

@@ -1136,3 +1136,15 @@ describe("the TCP traffic of the programs of the host", () => {
 		expect(quiet.users()).toEqual([]);
 	});
 });
+
+describe("a program that replaced itself", () => {
+	it("is filed under what it became, without the command line of before", () => {
+		const h = harness();
+		h.add({ pid: 100, name: "sh", brief: "sh /entrypoint.sh" });
+		h.look({ bytes: { 100: { read: MIB } } });
+		h.add({ pid: 100, name: "node", undescribed: true });
+		h.look({ bytes: { 100: { read: MIB } } });
+		for (let i = 0; i < 5; i += 1) h.look();
+		expect(h.users()).toMatchObject([{ program: "node", command: null }]);
+	});
+});

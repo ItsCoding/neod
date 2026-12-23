@@ -220,7 +220,9 @@ export class ProcessRecorder {
 
 	#see(id: string, pid: number, startTime: number, tick: SamplerTick): void {
 		const who = tick.identify(pid, startTime);
-		const last = this.#seen.get(id);
+		let last = this.#seen.get(id);
+		// it replaced itself with another program: nothing of before is its own
+		if (last && last.who.comm !== who.comm) last = undefined;
 		// what is known of a described process is not given up for less
 		if (last?.who.described && !who.described) {
 			last.at = tick.entry.at;

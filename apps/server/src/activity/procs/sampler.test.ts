@@ -879,6 +879,20 @@ const app = (w: ReturnType<typeof world>, pid = 100) =>
 const reader = (w: ReturnType<typeof world>) =>
 	w.sampled().processes.find((p) => p.pid === 100);
 
+describe("a program that replaced itself", () => {
+	it("is described again: its number and start time are the old ones", async () => {
+		const w = world();
+		const program = w.add({ pid: 100, name: "sh" });
+		await watched(w);
+		await w.advance(12_000);
+		expect(reader(w)?.command).toBe("sh --serve");
+		// `exec`
+		program.name = "node";
+		await w.advance(12_000);
+		expect(reader(w)).toMatchObject({ name: "node", command: "node --serve" });
+	});
+});
+
 describe("Docker never holds a look up", () => {
 	it("looks keep their pace while Docker does not answer, and it is asked one at a time", async () => {
 		const w = world();
