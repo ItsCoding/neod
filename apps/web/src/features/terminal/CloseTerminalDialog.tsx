@@ -43,7 +43,11 @@ export function CloseTerminalDialog({
 					>
 						Cancel
 					</Button>
-					<Button disabled={busy} onClick={() => onChoice("leave")}>
+					<Button
+						data-autofocus
+						disabled={busy}
+						onClick={() => onChoice("leave")}
+					>
 						Leave running in the background
 					</Button>
 					{controlledBy === undefined ? (
@@ -74,6 +78,140 @@ export function CloseTerminalDialog({
 			<p className="muted trm-close-more">
 				Leaving it running keeps it in Sessions, where you can open it again.
 			</p>
+			{error ? (
+				<p className="bad-t trm-close-more" role="alert">
+					{error}
+				</p>
+			) : null}
+		</Dialog>
+	);
+}
+
+/** A running session of the window that is to be closed. */
+export type WindowSession = {
+	id: string;
+	name: string;
+	/** Another device controls it: it is not killed from here. */
+	controlledBy?: string;
+};
+
+export type WindowCloseChoice =
+	| "cancel"
+	| "close"
+	/** "Kill all…": on to the second question, which names them. */
+	| "ask-kill"
+	| "back"
+	| "kill";
+
+/**
+ * Asked when a window with several running sessions is closed (spec 14, 3.4): one question for the window. Closing it
+ * leaves them all running (the default); killing them takes a second confirmation that names them.
+ */
+export function CloseWindowDialog({
+	sessions,
+	step,
+	busy = false,
+	error,
+	onChoice,
+}: {
+	sessions: readonly WindowSession[];
+	step: "close" | "kill";
+	busy?: boolean;
+	error?: string;
+	onChoice: (choice: WindowCloseChoice) => void;
+}) {
+	const killable = sessions.filter((s) => s.controlledBy === undefined);
+	const count = (n: number) => `${n} session${n === 1 ? "" : "s"}`;
+	const asking = step === "close";
+	return (
+		<Dialog
+			// The second question is a dialog of its own, so it starts with the focus on its safe button.
+			key={step}
+			open
+			onOpenChange={(open) => {
+				if (!open && !busy) onChoice("cancel");
+			}}
+			title={asking ? "Close this window?" : `Kill ${count(killable.length)}?`}
+			subtitle={
+				asking
+					? `${count(sessions.length)} keep${sessions.length === 1 ? "s" : ""} running.`
+					: undefined
+			}
+			icon="terminal"
+			size="md"
+			footer={
+				asking ? (
+					<>
+						<Button variant="ghost" onClick={() => onChoice("cancel")}>
+							Cancel
+						</Button>
+						{killable.length > 0 ? (
+							<Button variant="danger" onClick={() => onChoice("ask-kill")}>
+								Kill all…
+							</Button>
+						) : null}
+						<Button
+							data-autofocus
+							variant="primary"
+							onClick={() => onChoice("close")}
+						>
+							Close window
+						</Button>
+					</>
+				) : (
+					<>
+						<Button
+							variant="ghost"
+							disabled={busy}
+							onClick={() => onChoice("back")}
+						>
+							Back
+						</Button>
+						<Button
+							variant="ghost"
+							disabled={busy}
+							onClick={() => onChoice("cancel")}
+						>
+							Cancel
+						</Button>
+						<Button
+							variant="danger"
+							solid
+							loading={busy}
+							disabled={busy}
+							onClick={() => onChoice("kill")}
+						>
+							{busy ? "Killing…" : "Kill all and close"}
+						</Button>
+					</>
+				)
+			}
+		>
+			{asking ? null : (
+				<p>
+					This ends these sessions and everything running in them; it cannot be
+					undone.
+				</p>
+			)}
+			<ul className="trm-close-list">
+				{(asking ? sessions : killable).map((s) => (
+					<li key={s.id}>
+						{s.name}
+						{asking && s.controlledBy !== undefined ? (
+							<small> Controlled by {s.controlledBy}</small>
+						) : null}
+					</li>
+				))}
+			</ul>
+			{asking
+				? null
+				: sessions
+						.filter((s) => s.controlledBy !== undefined)
+						.map((s) => (
+							<p key={s.id} className="muted trm-close-more">
+								“{s.name}” keeps running: {s.controlledBy} controls it.
+							</p>
+						))}
 			{error ? (
 				<p className="bad-t trm-close-more" role="alert">
 					{error}

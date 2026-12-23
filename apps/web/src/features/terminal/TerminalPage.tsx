@@ -4,7 +4,7 @@ import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { useSessionList } from "./queries";
-import { useOpenTabs } from "./TabStrip";
+import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import { Workspace } from "./Workspace";
 import "./terminal.css";
 
@@ -40,12 +40,24 @@ export function TerminalPage({
 
 function Landing() {
 	const sessions = useSessionList();
+	const win = useTerminalWindow();
 	const { tabs } = useOpenTabs(undefined);
 	if (sessions.isPending) return <Skeleton lines={4} />;
-	const list = sessions.data?.filter((s) => s.state === "running") ?? [];
+	const running = sessions.data?.filter((s) => s.state === "running") ?? [];
+	// A session another open window holds is not taken from it by opening this one.
+	const list = running.filter((s) => !win.ownerElsewhere(s.id));
 	const last = tabs.findLast((id) => list.some((s) => s.id === id));
 	const target = last ?? list[0]?.id;
-	if (target) return <Navigate to={`/terminal/${target}`} replace />;
+	// Everything that runs is open elsewhere: the list of sessions says where.
+	const to = target
+		? `/terminal/${target}`
+		: running.length > 0
+			? "/terminal/sessions"
+			: undefined;
+	if (to)
+		return (
+			<Navigate to={to} search={{ instance: win.instance } as never} replace />
+		);
 	return (
 		<div className="trm-nf">
 			<Empty
@@ -54,11 +66,14 @@ function Landing() {
 				text="Start a session on the host. It keeps running when you close this tab, and you can continue it from your phone."
 				actions={
 					<>
-						<NavLink href="/terminal/sessions" className="btn">
+						<NavLink href={win.href("/terminal/sessions")} className="btn">
 							<Icon name="list" size="sm" />
 							<span>All sessions</span>
 						</NavLink>
-						<NavLink href="/terminal/new" className="btn btn-primary">
+						<NavLink
+							href={win.href("/terminal/new")}
+							className="btn btn-primary"
+						>
 							<Icon name="plus" size="sm" />
 							<span>New session</span>
 						</NavLink>
@@ -70,6 +85,7 @@ function Landing() {
 }
 
 function NotFound({ id }: { id: string }) {
+	const win = useTerminalWindow();
 	return (
 		<div className="trm-nf">
 			<Empty
@@ -77,7 +93,7 @@ function NotFound({ id }: { id: string }) {
 				title="Session not found"
 				text={`There is no session ${id}. It may have been killed.`}
 				actions={
-					<NavLink href="/terminal/sessions" className="btn">
+					<NavLink href={win.href("/terminal/sessions")} className="btn">
 						<Icon name="list" size="sm" />
 						<span>All sessions</span>
 					</NavLink>

@@ -9,6 +9,7 @@ import { ago } from "@/lib/ago";
 import { type GroupState, isOffline, type SessionGroup } from "./groups";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
+import { useTerminalWindow } from "./useTerminalWindow";
 
 /** Controller, mirror and state badges of one session, as this device sees it. */
 export function RoleBadges({
@@ -147,6 +148,7 @@ function Row({
 	now: number;
 	handlers: RowHandlers;
 }) {
+	const win = useTerminalWindow();
 	const ended = session.state === "ended";
 	const offline = isOffline(group);
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
@@ -174,7 +176,7 @@ function Row({
 			<>
 				{offline ? null : (
 					<NavLink
-						href={startHereHref(session)}
+						href={win.href(startHereHref(session))}
 						className="btn btn-sm"
 						aria-label={`Start a new session here (${session.name})`}
 					>
@@ -207,7 +209,7 @@ function Row({
 		actions = rowActions(session, device).map((action) => (
 			<NavLink
 				key={action.href}
-				href={action.href}
+				href={win.href(action.href)}
 				className={action.primary ? "btn btn-sm btn-primary" : "btn btn-sm"}
 			>
 				{action.label}
@@ -217,7 +219,10 @@ function Row({
 	return (
 		<li className={ended ? "trm-row is-ended" : "trm-row"}>
 			<div className="trm-row-main">
-				<NavLink href={`/terminal/${session.id}`} className="trm-row-name">
+				<NavLink
+					href={win.href(`/terminal/${session.id}`)}
+					className="trm-row-name"
+				>
 					{session.name}
 				</NavLink>
 				<span className="trm-row-detail mono" title={detail}>
