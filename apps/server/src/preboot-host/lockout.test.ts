@@ -96,3 +96,24 @@ describe("the same Home item, through the LockoutWatch", () => {
 		expect(w.attention()[0]?.detail).toContain("no login user is known");
 	});
 });
+
+describe("a failed build of the unlock environment in the lockout check (E9)", () => {
+	test("is a problem that names what was missing", async () => {
+		const { problems } = await prebootLockoutCheck(
+			host({
+				initramfs: [
+					ok,
+					{
+						kernel: "unlock-build",
+						ok: false,
+						missing: ["an authorized ssh key"],
+						builtAt: 1,
+					},
+				],
+			}),
+		)();
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain("an authorized ssh key");
+		expect(problems[0]).toContain("sudo neo-preboot refresh --now");
+	});
+});

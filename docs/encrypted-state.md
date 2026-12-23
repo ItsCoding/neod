@@ -159,9 +159,12 @@ then boots **the newest kernel whose image passed the check**, and never one tha
   change, when neod updates, and daily). The Encryption card in Settings > Security has the same as **Rebuild now**.
 - `sudo neo-preboot pin` moves the GRUB default to the newest good image.
 
-If a build fails (for example because no ssh key is left, or the network driver was not found), the old image stays, GRUB keeps booting the
-previous kernel, and Home shows **"The unlock environment is incomplete: do not reboot"**. The reboot buttons refuse while it lasts. Fix the
-cause and rebuild. A host whose images are not whole would need a keyboard at the box after a reboot.
+If a build fails (for example because no ssh key is left, or the network driver was not found), the old image stays and GRUB keeps booting
+it. The failure and what was missing are written to the check results (`sudo neo-preboot status`), Home shows **"Building the unlock
+environment failed: do not reboot"** and the reboot buttons refuse: the old image would still unlock, but it no longer matches this system.
+Fix the cause and run `sudo neo-preboot refresh --now`; a build that succeeds clears the failure. If no image of the kernel that boots next
+passed the check, Home shows **"The unlock environment is incomplete: do not reboot"**: a host whose images are not whole would need a
+keyboard at the box after a reboot.
 
 ## The separate Tailscale node
 

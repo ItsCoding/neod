@@ -1,4 +1,8 @@
-import { type LockoutCheckResult, pinnedImageOk } from "@neo/shared";
+import {
+	type LockoutCheckResult,
+	pinnedImageOk,
+	unlockBuildFailure,
+} from "@neo/shared";
 import type { PrebootHost } from "./service.js";
 
 // The lockout check of a preboot host (statelock/lockout.ts shows the same Home item). The bind lock's questions are about sshd and the
@@ -20,6 +24,11 @@ export function prebootLockoutCheck(
 			if (!pinnedImageOk(s.pinnedKernel, s.initramfs))
 				problems.push(
 					"the unlock environment of the kernel that boots next is not complete, so after a reboot the host would wait for a keyboard: run sudo neo-preboot refresh --now",
+				);
+			const failed = unlockBuildFailure(s.initramfs);
+			if (failed !== null)
+				problems.push(
+					`building the unlock environment failed (${failed}), so the image in use no longer matches this system: repair that and run sudo neo-preboot refresh --now`,
 				);
 			if (s.sshLogins < 1)
 				problems.push(

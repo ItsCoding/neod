@@ -18,6 +18,9 @@ if [ "${NEO_CONV_TESTING:-}" = 1 ]; then
 else
 	runner=""
 fi
+# an image was built: an earlier failed build is over
+# shellcheck disable=SC2086
+$runner "$BIN" build-ok || true
 # shellcheck disable=SC2086
 if ! $runner "$BIN" check --kernel "$version"; then
 	echo "neo-preboot: the initramfs image of $version did not pass the check; GRUB keeps booting the previous kernel" >&2

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -493,5 +493,41 @@ describe("the hook fails the build, with the exact message, when a piece is miss
 		h.remove("etc/neo/preboot/ts-unlock/tailscaled.state");
 		h.remove("usr/sbin/tailscaled");
 		expect(run().status).toBe(0);
+	});
+});
+
+describe("a hook that fails says so to neo-preboot (E9: check.json, Home and the reboot guard)", () => {
+	const recorder = () => {
+		const bin = join(h.bin, "neo-preboot");
+		writeFileSync(
+			bin,
+			`#!/bin/sh\nprintf '%s|' "$@" >>"${join(h.state, "recorded")}"\n`,
+		);
+		chmodSync(bin, 0o755);
+		return { NEO_PREBOOT_BIN: bin };
+	};
+	const recorded = () => {
+		try {
+			return readFileSync(join(h.state, "recorded"), "utf8");
+		} catch {
+			return "";
+		}
+	};
+
+	test("the missing piece is what it records", () => {
+		host();
+		const env = recorder();
+		h.remove("etc/neo/preboot/authorized_keys");
+		const r = run(env);
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain(INCOMPLETE("an authorized ssh key"));
+		expect(recorded()).toBe("build-failed|an authorized ssh key|");
+	});
+
+	test("a build that works records nothing", () => {
+		host();
+		const env = recorder();
+		expect(run(env).status).toBe(0);
+		expect(recorded()).toBe("");
 	});
 });

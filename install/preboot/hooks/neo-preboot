@@ -31,6 +31,9 @@ R="${NEO_PREBOOT_ROOT:-}"
 
 fail() {
 	echo "neo-preboot: the unlock environment would be incomplete: $1; the previous image is kept" >&2
+	# into check.json, so that Home says it and neod's reboot button is refused until a build succeeds again
+	bin="${NEO_PREBOOT_BIN:-$R/usr/local/sbin/neo-preboot}"
+	if [ -x "$bin" ]; then "$bin" build-failed "$1" >&2 || true; fi
 	exit 1
 }
 

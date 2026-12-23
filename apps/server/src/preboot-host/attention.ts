@@ -4,6 +4,7 @@ import {
 	isUnreadableSplitCheck,
 	pinnedImageOk,
 	UNREADABLE_FILE_REMEDY,
+	unlockBuildFailure,
 } from "@neo/shared";
 
 // Home's items for preboot disk encryption. They come from the last `preboot.status` answer of the helper (the PrebootHost service reads
@@ -131,6 +132,20 @@ export function prebootAttention(
 				0,
 				500,
 			),
+			href: HREF,
+		});
+	}
+	const failed = unlockBuildFailure(status.initramfs);
+	if (failed !== null && pinnedImageOk(status.pinnedKernel, status.initramfs)) {
+		items.push({
+			id: "preboot-build-failed",
+			level: "error",
+			title: "Building the unlock environment failed: do not reboot",
+			detail:
+				`It failed with: ${failed}. The previous image is kept, but it no longer matches this system. Repair that, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
+					0,
+					500,
+				),
 			href: HREF,
 		});
 	}

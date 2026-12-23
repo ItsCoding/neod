@@ -1224,3 +1224,96 @@ describe("ensure-packages: the one helper that makes a host ready for its first 
 		).toBe(false);
 	});
 });
+
+// ---------------------------------------------------------------- a build that failed (E9)
+
+describe("a failed build of the unlock environment is in check.json until a build succeeds", () => {
+	type Check = { kernel: string; ok: boolean; missing: string[] };
+	const checks = () =>
+		JSON.parse(h.read("var/lib/neo-preboot/check.json")) as Check[];
+	const failed = () => checks().find((c) => c.kernel === "unlock-build");
+	const rebuilds = () =>
+		h.calls().filter((c) => c.startsWith("update-initramfs"));
+	const built = (version: string) =>
+		h.run(
+			[version, `/boot/initrd.img-${version}`],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+
+	test("checking one kernel on its own keeps every other verdict, the last one too", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		h.run(["check"]);
+		expect(h.run(["check", "--kernel", "6.12.1"]).status).toBe(0);
+		expect(checks().map((c) => c.kernel)).toEqual(["6.12.2", "6.12.1"]);
+	});
+
+	test("build-failed records it beside the kernels' verdicts, and the kept image stays the boot default", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["check"]);
+		h.run(["pin"]);
+		const r = h.run(["build-failed", "an authorized ssh key"]);
+		expect(r.status, r.stderr).toBe(0);
+		expect(failed()).toEqual({
+			kernel: "unlock-build",
+			ok: false,
+			missing: ["an authorized ssh key"],
+			builtAt: 1766300000000,
+		});
+		expect(checks().find((c) => c.kernel === "6.12.1")?.ok).toBe(true);
+		expect(h.run(["pin"]).status).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+	});
+
+	test("on a host that is not encrypted nothing is written", () => {
+		h = new Host();
+		expect(h.run(["build-failed", "an authorized ssh key"]).status).toBe(0);
+		expect(h.exists("var/lib/neo-preboot/check.json")).toBe(false);
+	});
+
+	test("a full check keeps it (the old image passes, the build is still broken); a successful build removes it", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["build-failed", "an authorized ssh key"]);
+		expect(h.run(["check"]).status).toBe(0);
+		expect(failed()?.missing).toEqual(["an authorized ssh key"]);
+		expect(built("6.12.1").status).toBe(0);
+		expect(failed()).toBeUndefined();
+		expect(checks().find((c) => c.kernel === "6.12.1")?.ok).toBe(true);
+	});
+
+	test("pin checks the images first when check.json holds nothing but the failure", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["build-failed", "an authorized ssh key"]);
+		expect(h.run(["pin"]).status).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		expect(failed()).toBeDefined();
+	});
+
+	test("refresh rebuilds after a failure although the inputs are what they were, and inside the debounce hour", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["refresh", "--now"]);
+		expect(rebuilds()).toHaveLength(1);
+		// the owner's keys are gone and come back: the hash is the old one again, but the last build failed
+		h.run(["build-failed", "an authorized ssh key"]);
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(rebuilds()).toHaveLength(2);
+		expect(failed()).toBeUndefined();
+	});
+
+	test("a rebuild that fails is recorded; the reason the hook gave in the same run is kept", () => {
+		bootHost({ "6.12.1": listing() });
+		h.fx("update-initramfs-rc", "1\n");
+		expect(h.run(["refresh", "--now"]).status).toBe(1);
+		expect(failed()?.missing).toEqual([
+			"update-initramfs failed: sudo update-initramfs -u -k all shows why",
+		]);
+		h.run(["build-failed", "an authorized ssh key"]);
+		expect(h.run(["refresh", "--now"]).status).toBe(1);
+		expect(failed()?.missing).toEqual(["an authorized ssh key"]);
+		// an hour later the same build fails for another reason: the old text does not stay
+		expect(
+			h.run(["refresh", "--now"], { NEO_CONV_NOW: "1766303600" }).status,
+		).toBe(1);
+		expect(failed()?.missing?.[0]).toContain("update-initramfs failed");
+	});
+});

@@ -91,6 +91,21 @@ export function pinnedImageOk(
 }
 
 /**
+ * The entry of check.json for a build of the unlock environment that failed (`neo-preboot build-failed`; a successful build removes it). It is
+ * no kernel: the images that were kept may all be `ok`, and still no longer match this system.
+ */
+export const UNLOCK_BUILD = "unlock-build";
+
+/** Why the last build of the unlock environment failed, or null when it did not. */
+export function unlockBuildFailure(
+	checks: readonly Pick<InitramfsCheck, "kernel" | "ok" | "missing">[],
+): string | null {
+	const failed = checks.find((c) => c.kernel === UNLOCK_BUILD && !c.ok);
+	if (!failed) return null;
+	return failed.missing.join("; ") || "the reason is not recorded";
+}
+
+/**
  * What an in-place encryption has started before the host counts as encrypted (these states exist while there is no preboot.conf yet,
  * so they are read even when `configured` is false): a request that waits for the next reboot, and a split of /boot that was left
  * half done (the `boot-split` verdict of check.json). Both mean "a reboot now is not a normal reboot".

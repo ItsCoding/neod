@@ -286,3 +286,43 @@ describe("rebootNotesFromStatus", () => {
 		expect(REBOOT_SPLIT_ARMED_NOTE).not.toContain("unlock page");
 	});
 });
+
+describe("a failed build of the unlock environment holds the reboot back although the kept image passes (E9)", () => {
+	const failed = {
+		kernel: "unlock-build",
+		ok: false,
+		missing: ["an authorized ssh key"],
+		builtAt: 1766300000000,
+	};
+	const expected =
+		"Building the unlock environment failed (an authorized ssh key), so a reboot is held back. Repair that, then run sudo neo-preboot refresh --now";
+
+	test("from the files", async () => {
+		const p = await host({
+			pinned: "6.12.1",
+			check: [verdict("6.12.1", true), failed],
+		});
+		expect(await rebootBlocker(p)).toBe(expected);
+	});
+
+	test("from the status", async () => {
+		expect(
+			await rebootBlockerFromStatus({
+				status: async () => ({
+					...NOT_CONFIGURED,
+					configured: true,
+					pinnedKernel: "6.12.1",
+					initramfs: [verdict("6.12.1", true), failed],
+				}),
+			}),
+		).toBe(expected);
+	});
+
+	test("an incomplete image of the pinned kernel is the worse news and is said first", async () => {
+		const p = await host({
+			pinned: "6.12.1",
+			check: [verdict("6.12.1", false), failed],
+		});
+		expect(await rebootBlocker(p)).toBe(REBOOT_INCOMPLETE);
+	});
+});

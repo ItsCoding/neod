@@ -7,7 +7,9 @@ import {
 	isUnreadableSplitCheck,
 	pinnedImageOk,
 	reencryptLine,
+	UNLOCK_BUILD,
 	UNREADABLE_FILE_REMEDY,
+	unlockBuildFailure,
 } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -199,6 +201,10 @@ export function EncryptionCard() {
 	const panel = gateway.data?.panelUrl ?? null;
 	const incomplete =
 		s.broken === null && !pinnedImageOk(s.pinnedKernel, s.initramfs);
+	// the image in use passes, but the last build failed: it no longer matches this system
+	const buildFailed =
+		s.broken === null && !incomplete ? unlockBuildFailure(s.initramfs) : null;
+	const kernels = s.initramfs.filter((c) => c.kernel !== UNLOCK_BUILD);
 	const items: KvItem[] = [
 		{
 			k: "Encrypted at boot",
@@ -269,6 +275,15 @@ export function EncryptionCard() {
 							or run sudo neo-preboot refresh --now on the host.
 						</Banner>
 					) : null}
+					{buildFailed !== null ? (
+						<Banner
+							kind="error"
+							title="Building the unlock environment failed: do not reboot"
+						>
+							It failed with: {buildFailed}. The previous image is kept. Repair
+							that, then press Rebuild now.
+						</Banner>
+					) : null}
 					<InplaceBanners s={s} />
 					<Kv items={items} />
 					{s.reencrypt &&
@@ -296,10 +311,10 @@ export function EncryptionCard() {
 							aria-label="Unlock environment per kernel"
 							style={{ listStyle: "none", margin: "4px 0 0", padding: 0 }}
 						>
-							{s.initramfs.length === 0 ? (
+							{kernels.length === 0 ? (
 								<li>No check has run yet. Press Rebuild now.</li>
 							) : (
-								s.initramfs.map((c) => (
+								kernels.map((c) => (
 									<li
 										key={c.kernel}
 										style={{

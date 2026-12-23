@@ -491,3 +491,27 @@ describe("PrebootHost", () => {
 		expect(cleared).toEqual([1]);
 	});
 });
+
+describe("a failed build of the unlock environment on Home (E9)", () => {
+	const failed = bad("unlock-build", ["an authorized ssh key"]);
+
+	test("is an error that names what was missing, although the pinned image passes", () => {
+		const items = prebootAttention(
+			status({ initramfs: [ok("6.12.1"), failed] }),
+		);
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			id: "preboot-build-failed",
+			level: "error",
+			title: "Building the unlock environment failed: do not reboot",
+		});
+		expect(items[0]?.detail).toContain("an authorized ssh key");
+		expect(items[0]?.detail).toContain("sudo neo-preboot refresh --now");
+	});
+
+	test("with the pinned image incomplete too, one item: the incomplete one", () => {
+		expect(
+			ids(status({ initramfs: [bad("6.12.1", ["dropbear"]), failed] })),
+		).toEqual(["preboot-incomplete"]);
+	});
+});

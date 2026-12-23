@@ -364,6 +364,36 @@ describe("EncryptionCard", () => {
 		).toBeTruthy();
 	});
 
+	it("a failed build says do not reboot with what was missing, and is not listed as a kernel (E9)", async () => {
+		api.encryption.status.query.mockResolvedValue(
+			status({
+				initramfs: [
+					{ kernel: "6.12.57", ok: true, missing: [], builtAt: T0 },
+					{
+						kernel: "unlock-build",
+						ok: false,
+						missing: ["an authorized ssh key"],
+						builtAt: T0,
+					},
+				],
+			}),
+		);
+		mount();
+		expect(
+			await screen.findByText(
+				"Building the unlock environment failed: do not reboot",
+			),
+		).toBeTruthy();
+		expect(screen.getByText(/an authorized ssh key/)).toBeTruthy();
+		const list = screen.getByRole("list", {
+			name: "Unlock environment per kernel",
+		});
+		expect(list.textContent).not.toContain("unlock-build");
+		expect(
+			screen.queryByText("The unlock environment is incomplete: do not reboot"),
+		).toBeNull();
+	});
+
 	it("an unseen recovery key says how to see it, and a missing one says it is missing", async () => {
 		api.encryption.status.query.mockResolvedValue(
 			status({ recoveryKeyUnseen: true }),

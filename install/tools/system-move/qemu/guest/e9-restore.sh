@@ -12,3 +12,4 @@ info E9 "neo-preboot refresh --now: exit $code: $(printf '%s' "$out" | tail -n 3
 [ "$code" = 0 ] && pass E9 "the repair (refresh --now) works" || fail E9 "the repair failed: exit $code"
 check="$(cat /var/lib/neo-preboot/check.json 2>/dev/null)"
 expect_match E9 "after the repair check.json is ok again" '"ok": *true' "$check"
+printf '%s' "$check" | grep -q 'unlock-build' && fail E9 "check.json still holds the failed build after the repair" || pass E9 "the failed build is gone from check.json"

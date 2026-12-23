@@ -10,6 +10,8 @@ import {
 	PrebootStatusArgs,
 	pinnedImageOk,
 	ReencryptProgress,
+	UNLOCK_BUILD,
+	unlockBuildFailure,
 } from "./preboot.js";
 
 // The line install/preboot/lib.sh's pb_conf_write printed in tests/unit-scripts/preboot-lib.test.ts (pasted in).
@@ -195,5 +197,26 @@ describe("the preboot helper operations", () => {
 				.success,
 		).toBe(false);
 		expect(PrebootAttemptsResult.parse({ text: null })).toEqual({ text: null });
+	});
+});
+
+describe("unlockBuildFailure", () => {
+	const failed = {
+		kernel: UNLOCK_BUILD,
+		ok: false,
+		missing: ["an authorized ssh key", "the TLS key"],
+	};
+	test("the reason of the failed build, whatever the kernels' images say; null without one", () => {
+		expect(
+			unlockBuildFailure([{ kernel: "6.12.1", ok: true, missing: [] }, failed]),
+		).toBe("an authorized ssh key; the TLS key");
+		expect(unlockBuildFailure([{ ...failed, missing: [] }])).toBe(
+			"the reason is not recorded",
+		);
+		expect(
+			unlockBuildFailure([{ kernel: "6.12.1", ok: false, missing: ["x"] }]),
+		).toBeNull();
+		// the entry is not a kernel: it never makes the pinned image count
+		expect(pinnedImageOk(UNLOCK_BUILD, [failed])).toBe(false);
 	});
 });

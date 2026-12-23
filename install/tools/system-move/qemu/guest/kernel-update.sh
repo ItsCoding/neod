@@ -45,16 +45,22 @@ else
 	[ "$before_img" = "$after_img" ] && pass E9 "the old image was kept (unchanged $after_img)" || fail E9 "the image changed ($before_img -> $after_img) although its input was broken"
 	expect_eq E9 "the GRUB saved entry stays" "$before_saved" "$after_saved"
 	expect_eq E9 "the pin stays on the old kernel" "$before_pinned" "$after_pinned"
-	if printf '%s' "$check" | grep -Eq '"ok": *false'; then pass E9 "check.json shows the problem"; else info E9 "check.json does not show a failing verdict (the failed build leaves the old verdict): see the info line above"; fi
+	expect_match E9 "check.json shows the failed build" '"kernel":"unlock-build","ok":false' "$check"
 	"${API[@]}" login "an owner password for the dry runs" >/dev/null 2>&1 || fail E9 "neoapi login failed"
-	sleep 5
-	att="$("${API[@]}" query attention.list 2>&1 | head -c 3000)"
-	info E9 "attention.list: $(printf '%s' "$att" | tr '\n' ' ' | head -c 500)"
-	expect_match E9 "Home shows the unlock-environment item" 'preboot-incomplete' "$att"
+	# Home reads the status once a minute
+	n=0
+	att=""
+	until printf '%s' "$att" | grep -q 'preboot-build-failed' || [ "$n" -ge 30 ]; do
+		sleep 5
+		n=$((n + 1))
+		att="$("${API[@]}" query attention.list 2>&1 | head -c 6000)"
+	done
+	info E9 "attention.list after $((n * 5)) s: $(printf '%s' "$att" | tr '\n' ' ' | head -c 500)"
+	expect_match E9 "Home shows that building the unlock environment failed" 'preboot-build-failed' "$att"
 	imp="$("${API[@]}" query updates.apt.rebootImpact 2>&1 | head -c 1500)"
 	info E9 "rebootImpact: $(printf '%s' "$imp" | tr '\n' ' ' | head -c 400)"
 	rb="$("${API[@]}" mutate updates.apt.reboot '{"confirm":"reboot"}' 2>&1 | head -c 800)"
 	info E9 "the reboot button says: $(printf '%s' "$rb" | tr '\n' ' ' | head -c 300)"
-	expect_match E9 "the reboot button refuses and says why" 'unlock environment is incomplete|rebooting now would need a keyboard' "$rb"
+	expect_match E9 "the reboot button refuses and says why" 'Building the unlock environment failed \(an authorized ssh key\)' "$rb"
 	# the keys come back after the scenario's reboot test, in kernel-update.sh e9-restore
 fi

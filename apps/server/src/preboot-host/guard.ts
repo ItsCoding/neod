@@ -6,6 +6,7 @@ import {
 	isUnreadableSplitCheck,
 	pinnedImageOk,
 	UNREADABLE_FILE_REMEDY,
+	unlockBuildFailure,
 } from "@neo/shared";
 import { z } from "zod";
 import { PB_CONF, PB_STATE } from "../preboot/paths.js";
@@ -17,6 +18,18 @@ import { PB_CONF, PB_STATE } from "../preboot/paths.js";
 
 export const REBOOT_INCOMPLETE =
 	"The unlock environment is incomplete: rebooting now would need a keyboard at the box. Run sudo neo-preboot refresh --now";
+/** A build of the unlock environment failed: the kept image would still unlock, but it no longer matches this system. */
+const rebootBuildFailed = (why: string) =>
+	`Building the unlock environment failed (${why}), so a reboot is held back. Repair that, then run sudo neo-preboot refresh --now`;
+/** The image of the kernel that boots next first (the worse news), then a failed build. */
+function unlockBlocker(
+	pinned: string | null,
+	checks: EncryptionStatus["initramfs"],
+): string | null {
+	if (!pinnedImageOk(pinned, checks)) return REBOOT_INCOMPLETE;
+	const failed = unlockBuildFailure(checks);
+	return failed === null ? null : rebootBuildFailed(failed);
+}
 export const REBOOT_SPLIT =
 	"The split of the boot partition is not finished: rebooting now could leave the host unable to start. Run sudo neo-preboot inplace finish";
 /**
@@ -91,7 +104,7 @@ export async function rebootBlocker(
 		if (pinned === "" || text === null) return REBOOT_INCOMPLETE;
 		const checks = z.array(InitramfsCheck).safeParse(JSON.parse(text));
 		if (!checks.success) return REBOOT_INCOMPLETE;
-		return pinnedImageOk(pinned, checks.data) ? null : REBOOT_INCOMPLETE;
+		return unlockBlocker(pinned, checks.data);
 	} catch {
 		return REBOOT_INCOMPLETE;
 	}
@@ -133,7 +146,7 @@ export async function rebootBlockerFromStatus(host: {
 	if (splitBlock !== null) return splitBlock;
 	if (!s.configured) return null;
 	if (s.broken !== null) return REBOOT_INCOMPLETE;
-	return pinnedImageOk(s.pinnedKernel, s.initramfs) ? null : REBOOT_INCOMPLETE;
+	return unlockBlocker(s.pinnedKernel, s.initramfs);
 }
 
 /** What the reboot dialog adds, from the status: encrypted hosts wait for the password, an armed request says so. */
