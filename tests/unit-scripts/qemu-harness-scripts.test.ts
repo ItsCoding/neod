@@ -769,12 +769,12 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 			expect.arrayContaining(["plain-happy", "enc-happy"]),
 		);
 		const some = JSON.parse(
-			spawnSync(TEST_BASH, [join(CI, "plan.sh"), "gates", "p1"], {
+			spawnSync(TEST_BASH, [join(CI, "plan.sh"), "gates-g6", "p1"], {
 				encoding: "utf8",
 			}).stdout,
 		);
 		expect(some.include).toEqual([
-			{ group: "gates", scenarios: expect.stringContaining("g9") },
+			{ group: "gates-g6", scenarios: expect.stringContaining("g9") },
 			{ group: "adhoc", scenarios: "p1" },
 		]);
 	});
@@ -825,12 +825,12 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 		expect(run).toContain("ask again every half minute");
 	});
 
-	test("the workflow runs at most six jobs at a time, a push runs nothing without [proof], and no scenario is in two groups", () => {
+	test("the workflow runs at most twelve jobs at a time, a push runs nothing without [proof], and no scenario is in two groups", () => {
 		const wf = readFileSync(
 			join(MOVEQ, "../../../../.github/workflows/preboot-proof.yml"),
 			"utf8",
 		);
-		expect(wf).toContain("max-parallel: 6");
+		expect(wf).toContain("max-parallel: 12");
 		expect(wf).toContain("contains(github.event.head_commit.message, '[proof]')");
 		const all = readFileSync(join(CI, "groups.txt"), "utf8")
 			.split("\n")
