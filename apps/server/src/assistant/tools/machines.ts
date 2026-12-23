@@ -16,6 +16,7 @@ import {
 	MachineLogsInput,
 	MachineRefInput,
 	NeoError,
+	networkName,
 	PowerInput,
 	SnapshotCreateInput,
 	SnapshotDeleteInput,
@@ -435,7 +436,7 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 						`disk ${disk.target}: ${gib(disk.capacityBytes)} (${disk.bus}, ${disk.format})`,
 					);
 				for (const nic of d.nics)
-					lines.push(`network: ${nic.source} ${nic.mac}`);
+					lines.push(`network: ${networkName(nic.source)} ${nic.mac}`);
 				if (d.pendingRestart.length > 0)
 					lines.push(`waiting for a restart: ${d.pendingRestart.join(", ")}`);
 				return lines.join("\n");
