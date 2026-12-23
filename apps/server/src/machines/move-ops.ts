@@ -680,8 +680,8 @@ const clip = (said: string[]) =>
 /** State that only the target has, and what the first box holds of it (for the owner). */
 export interface OnlyThere extends FirstBox {
 	kinds: FirmwareKind[];
-	/** The first box was seen to lack every one of them; false: neod cannot tell what the ones on the target are. */
-	compared: boolean;
+	/** The ones of `kinds` of which neod cannot tell whether the first box has them; it was seen to lack the others. */
+	unsure: FirmwareKind[];
 	/** A copy of one of them waits beside the live files: a move takes the live ones, and it and a restore remove what waits. */
 	waiting: boolean;
 }
@@ -755,15 +755,17 @@ export async function onlyOnTarget(
 		noteFirst(env, row.uuid, read && own, lacked, defined);
 	const facts = env.originals.facts(row.uuid);
 	const said = [...new Set(found.flatMap((f) => f.said))];
-	const verb = only.includes("nvram") ? "were" : "was";
+	const unsure = only.filter((kind) => !read || !lacked.includes(kind));
+	const were = (some: readonly FirmwareKind[]) =>
+		some.includes("nvram") ? "were" : "was";
 	return {
 		kinds: only,
-		compared: read !== null && lacked.length === only.length,
+		unsure,
 		says: !read
 			? `cannot read the ${whatOf(only)} of ${row.name}`
 			: lacked.length === 0
-				? `may not have the ${whatOf(only)} of ${row.name} that ${verb} moved (neod cannot tell whether what is on ${env.to.label} is what was moved)`
-				: `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that ${verb} moved (${clip(said)})` : ""}`,
+				? `may not have the ${whatOf(only)} of ${row.name} that ${were(only)} moved (neod cannot tell whether what is on ${env.to.label} is what was moved)`
+				: `no longer has the ${whatOf(lacked)} of ${row.name}${said.length > 0 ? ` that ${were(lacked)} moved (${clip(said)})` : ""}${unsure.length > 0 ? ` and may not have its ${whatOf(unsure)}` : ""}`,
 		waiting: there !== null && only.some((kind) => staged[kind]),
 		read: read !== null,
 		gone: only.filter((kind) => facts?.gone.includes(kind)),

@@ -202,8 +202,18 @@ describe("keep the one on box 2, then go back (I-B)", () => {
 		await keptBox2();
 		expect(await onlyOnCopy(restarted(), { uuid: m.uuid })).toMatchObject({
 			kinds: ["tpm"],
-			compared: false,
+			unsure: ["tpm"],
 		});
+	});
+
+	test("one kind is known to be lost and of the other neod cannot tell: said apart", async () => {
+		// a start on box 1 changed both; that is the original's after "keep the one on box 2"
+		const nvram = b64("NVRAM-OF-BOX-1");
+		await bothWhileUndoing({ ...NEW_EMPTY, nvram });
+		await settle(keep("dst"));
+		m.srcHelper.state.set(m.uuid, { nvram, tpm: null });
+		const said = await onlyOnCopy(restarted(), { uuid: m.uuid });
+		expect(said).toMatchObject({ kinds: ["tpm", "nvram"], unsure: ["nvram"] });
 	});
 
 	test("the dialog that goes back is told whether it would be refused, in the words of the refusal, and nothing is written down", async () => {

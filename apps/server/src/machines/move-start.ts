@@ -286,23 +286,22 @@ export async function onlyOnCopy(
 	input: { uuid: string; back?: boolean },
 ): Promise<OnlyOnCopy> {
 	const row = deps.machines.originals.get(input.uuid);
-	if (row?.state !== "kept")
-		return { kinds: [], compared: true, noWayBack: null };
+	if (row?.state !== "kept") return { kinds: [], unsure: [], noWayBack: null };
 	const full = envFor(deps, row);
 	const awayWait = { ...(full.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
 	const env = { ...full, awayWait };
 	const only = await onlyOnTarget(env, row, { note: false });
 	return {
 		kinds: only?.kinds ?? [],
-		compared: only?.compared ?? true,
+		unsure: only?.unsure ?? [],
 		noWayBack: input.back ? await whyNotBack(env, row) : null,
 	};
 }
 
 export interface OnlyOnCopy {
 	kinds: FirmwareKind[];
-	/** The first box was seen to lack them; false: neod cannot tell whether it has them. */
-	compared: boolean;
+	/** The ones of `kinds` of which neod cannot tell whether the first box has them; it was seen to lack the others. */
+	unsure: FirmwareKind[];
 	/** With `back`: why going back would be refused now. */
 	noWayBack: string | null;
 }

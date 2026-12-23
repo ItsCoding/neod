@@ -178,7 +178,9 @@ const blocked = (name: string) =>
 beforeEach(() => {
 	mocks.multi = true;
 	mocks.originals.mockReset().mockResolvedValue([original()]);
-	mocks.onlyOnCopy.mockReset().mockResolvedValue({ kinds: ["tpm"] });
+	mocks.onlyOnCopy
+		.mockReset()
+		.mockResolvedValue({ kinds: ["tpm"], unsure: [] });
 	mocks.remove.mockReset().mockResolvedValue({ ok: true });
 	mocks.power.mockReset().mockResolvedValue({ ok: true });
 	mocks.get.mockReset().mockResolvedValue(detailOf(copy));
@@ -242,7 +244,7 @@ describe.each([
 	});
 
 	it("does not say that the original lacks it where neod cannot tell", async () => {
-		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"], compared: false });
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"], unsure: ["tpm"] });
 		open();
 		await screen.findByText(
 			/neod cannot tell whether the original on neo-host still has this machine's TPM state\./,
@@ -250,8 +252,20 @@ describe.each([
 		expect(document.body.textContent).not.toContain("no longer has");
 	});
 
+	it("says apart what the original has lost and what neod cannot tell", async () => {
+		mocks.onlyOnCopy.mockResolvedValue({
+			kinds: ["tpm", "nvram"],
+			unsure: ["nvram"],
+		});
+		open();
+		await screen.findByText(/no longer has/);
+		expect(document.body.textContent).toContain(
+			"The original on neo-host no longer has this machine's TPM state. neod cannot tell whether the original on neo-host still has this machine's UEFI variables. If you",
+		);
+	});
+
 	it("names the UEFI variables when only those are on the copy", async () => {
-		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["nvram"] });
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["nvram"], unsure: [] });
 		open();
 		await screen.findByText(/no longer has this machine's UEFI variables/);
 		expect(document.body.textContent).toContain(
@@ -264,7 +278,7 @@ describe.each([
 	});
 
 	it("names both when both are on the copy only", async () => {
-		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm", "nvram"] });
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm", "nvram"], unsure: [] });
 		open();
 		await screen.findByText(/TPM state and UEFI variables/);
 		expect(document.body.textContent).toContain(

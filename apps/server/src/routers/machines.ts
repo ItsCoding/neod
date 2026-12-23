@@ -619,7 +619,8 @@ export const machinesRouter = router({
 		.output(
 			z.object({
 				kinds: z.array(FirmwareKind),
-				compared: z.boolean(),
+				// of `kinds`: neod cannot tell whether the original has them
+				unsure: z.array(FirmwareKind),
 				noWayBack: z.string().nullable(),
 			}),
 		)

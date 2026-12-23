@@ -479,7 +479,7 @@ describe("a kept original", () => {
 	});
 
 	it("going back says when only the copy has the TPM state, and that neod keeps it", async () => {
-		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"] });
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"], unsure: [] });
 		renderPage();
 		const { dialog } = await openOriginal("Go back to neo-host…");
 		const said = await within(dialog).findByText(/may not have/);
@@ -499,7 +499,7 @@ describe("a kept original", () => {
 		const why = `${DEBIAN.name} cannot go back: neo-host no longer has the TPM state of ${DEBIAN.name} that was moved. Nothing was deleted, it stays on box-2`;
 		mocks.onlyOnCopy.mockResolvedValue({
 			kinds: ["tpm"],
-			compared: true,
+			unsure: [],
 			noWayBack: why,
 		});
 		renderPage();
@@ -522,7 +522,7 @@ describe("a kept original", () => {
 		await u.click(goButton(dialog));
 		expect(mocks.moveBack).not.toHaveBeenCalled();
 		expect(dialog.textContent).toContain("neod is still looking at");
-		act(() => answer({ kinds: [], compared: true, noWayBack: null }));
+		act(() => answer({ kinds: [], unsure: [], noWayBack: null }));
 		await waitFor(() =>
 			expect(dialog.textContent).not.toContain("neod is still looking at"),
 		);

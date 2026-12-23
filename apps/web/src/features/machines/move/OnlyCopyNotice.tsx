@@ -131,17 +131,23 @@ export function OnlyCopyNotice({
 	const tpm = only.data.kinds.includes("tpm");
 	const nvram = only.data.kinds.includes("nvram");
 	if (!tpm && !nvram) return null;
-	const both =
-		tpm && nvram
-			? "TPM state and UEFI variables"
-			: tpm
-				? "TPM state"
-				: "UEFI variables";
+	const said = (kinds: readonly string[]) =>
+		[
+			...(kinds.includes("tpm") ? ["TPM state"] : []),
+			...(kinds.includes("nvram") ? ["UEFI variables"] : []),
+		].join(" and ");
+	const both = said(only.data.kinds);
+	// what the original was seen to lack, and what neod cannot tell, are said apart
+	const { unsure } = only.data;
+	const lost = said(only.data.kinds.filter((kind) => !unsure.includes(kind)));
 	return (
 		<Banner kind={tpm ? "error" : "warn"}>
-			{only.data.compared === false
-				? `neod cannot tell whether the original on ${fromName} still has this machine's ${both}.`
-				: `The original on ${fromName} no longer has this machine's ${both}.`}{" "}
+			{lost
+				? `The original on ${fromName} no longer has this machine's ${lost}. `
+				: ""}
+			{unsure.length > 0
+				? `neod cannot tell whether the original on ${fromName} still has this machine's ${said(unsure)}. `
+				: ""}
 			{what === "restore over"
 				? // a restore keeps what it replaces; only a delete (the owner's order) takes it
 					`If you restore over this copy, its ${both} ${tpm && !nvram ? "is" : "are"} replaced by the backup's. neod keeps ${tpm && !nvram ? "the one" : "the ones"} it has now on ${toName}, in /var/lib/libvirt/neo-firmware.`

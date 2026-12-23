@@ -799,7 +799,7 @@ describe("what the dialog that deletes the copy is told", () => {
 		const ask = () => onlyOnCopy(m.startDeps, { uuid: m.uuid });
 		expect((await ask()).kinds).toEqual([]);
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
-		expect(await ask()).toMatchObject({ kinds: ["tpm"], compared: true });
+		expect(await ask()).toMatchObject({ kinds: ["tpm"], unsure: [] });
 		expect(m.rig.machines.originals.facts(m.uuid)?.lost).toEqual([]);
 		expect(
 			(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).kinds,
