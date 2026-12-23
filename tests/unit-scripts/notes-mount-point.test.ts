@@ -103,3 +103,51 @@ describe("ensure_notes_mount_point", () => {
 		expect(r.stderr).not.toContain("Operation not permitted");
 	});
 });
+
+// Memory's mount point follows the same rule: the helper's bind of `<share>/<box>/memory` is mounted ON it.
+describe("ensure_memory_mount_point", () => {
+	const ensure = (mountinfo: string) => {
+		writeFileSync(table, `${mountinfo}\n`);
+		return spawnSync(
+			"bash",
+			[
+				"-c",
+				`set -e; . '${lib}'; install() { echo "install $*"; }; export NEO_MOUNTINFO='${table}'; ensure_memory_mount_point; echo finished`,
+			],
+			{ encoding: "utf8" },
+		).stdout;
+	};
+
+	test("made root-owned while nothing is mounted there, left alone while the share's folder is", () => {
+		expect(ensure(OTHER)).toContain(
+			"install -d -m 0755 -o root -g root /var/lib/neomemorynas\nfinished",
+		);
+		const mounted = ensure(
+			`120 29 0:60 / /var/lib/neomemorynas rw - nfs ${NFS}`,
+		);
+		expect(mounted).not.toContain("install -d");
+		expect(mounted).toContain("left as it is");
+		expect(mounted).toContain("finished");
+	});
+
+	test("the Notes mount does not count for it", () => {
+		expect(ensure(HOST)).toContain("install -d");
+	});
+
+	test("stage 20 makes it, neo.service may write what is mounted there, and uninstall takes the bind down", () => {
+		const read = (...parts: string[]) =>
+			readFileSync(
+				join(import.meta.dirname, "..", "..", "install", ...parts),
+				"utf8",
+			);
+		expect(read("stages", "20-user-dirs.sh")).toContain(
+			"\nensure_memory_mount_point\n",
+		);
+		expect(read("units", "neo.service")).toMatch(
+			/^ReadWritePaths=.* -\/var\/lib\/neomemorynas /m,
+		);
+		expect(read("uninstall.sh")).toContain(
+			"systemctl disable --now var-lib-neomemorynas.mount",
+		);
+	});
+});

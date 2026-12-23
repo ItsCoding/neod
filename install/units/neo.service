@@ -44,12 +44,13 @@ PrivateTmp=yes
 # a folder of root's outside /var/lib/neo on purpose: root mounts onto it, so neo must not be able to rename it or swap it for a
 # link. Writable here means only that what is mounted there is writable; with nothing mounted neo cannot write into it. The "-"
 # keeps the unit startable on a host where the installer's stage 20 has not made it yet.
+# /var/lib/neomemorynas is the same for Memory's stored conversations: neo-helper binds <share>/<box>/memory onto it.
 # /mnt/neo is NOT listed, but that is no barrier: ProtectSystem=strict makes read-only only the mounts that exist when neo
 # starts. A share mounted later (the first automount after boot, a remount, a new share, mount.stop/mount.start) is writable
 # inside neo's namespace. This is no guarantee, and none at all against a compromised neo, which can ask the helper to remount
 # a share. Closing that gap (InaccessiblePaths=/mnt/neo, or an AppArmor deny rule) would cost neo its own reads of /mnt/neo
 # and is an open owner decision.
-ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop
+ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/var/lib/neomemorynas -/run/neo-drop
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

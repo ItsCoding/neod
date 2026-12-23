@@ -51,25 +51,54 @@ import { createUnitStore, UNIT_MARKER, type UnitStore } from "./units.js";
 /** The only unit this module writes. */
 export const NOTES_BIND_UNIT_NAMES: RegExp[] = [/^var-lib-neonotesnas\.mount$/];
 
-/** The text of the bind unit for a share. `BindsTo` + `After` unmount the bind before the share is unmounted. No [Install]. */
-export function renderNotesBindUnit(share: MountName): string {
-	const shareMount = mountUnitOf(share);
+/** The text of a bind unit. `BindsTo` + `After` unmount the bind before the share is unmounted. No [Install]. */
+export function renderShareBindUnit(unit: {
+	share: MountName;
+	/** The folder inside the share: plain names joined by `/`. */
+	folder: string;
+	where: string;
+	comment: string;
+	description: string;
+}): string {
+	const shareMount = mountUnitOf(unit.share);
 	return `${[
 		UNIT_MARKER,
-		`# Notes folder of the NAS share "${share}" (managed by neo, choose the share in the Notes app)`,
+		`# ${unit.comment}`,
 		"# Started by neo-helper after its checks, never enabled: it has no install section on purpose.",
 		"[Unit]",
-		`Description=neo Notes folder on NAS share ${share}`,
+		`Description=${unit.description}`,
 		`BindsTo=${shareMount}`,
 		`After=${shareMount}`,
 		"",
 		"[Mount]",
-		`What=/mnt/neo/${share}/${NOTES_NAS_FOLDER}`,
-		`Where=${NOTES_NAS_PATH}`,
+		`What=/mnt/neo/${unit.share}/${unit.folder}`,
+		`Where=${unit.where}`,
 		"Type=none",
 		"Options=bind,nosuid,nodev,noexec",
 		"TimeoutSec=45",
 	].join("\n")}\n`;
+}
+
+/** The text of the Notes bind unit for a share. */
+export const renderNotesBindUnit = (share: MountName): string =>
+	renderShareBindUnit({
+		share,
+		folder: NOTES_NAS_FOLDER,
+		where: NOTES_NAS_PATH,
+		comment: `Notes folder of the NAS share "${share}" (managed by neo, choose the share in the Notes app)`,
+		description: `neo Notes folder on NAS share ${share}`,
+	});
+
+/** What one bind of a folder of a share is. The Notes folder here, Memory's in memory-bind.ts. */
+export interface ShareBind {
+	/** The operations are `<op>.bind.start` and `<op>.bind.stop`. */
+	op: string;
+	/** As the messages say it: "the <name> folder". */
+	name: string;
+	/** The one unit, and the names the module may write. */
+	unit: string;
+	unitNames: RegExp[];
+	mountPoint: string;
 }
 
 /** Device and inode of a directory. */
@@ -78,7 +107,7 @@ export interface DirIdentity {
 	ino: bigint;
 }
 
-export interface NotesBindDeps {
+export interface ShareBindDeps {
 	unitDir: string;
 	/** With the state lock: the folder of the encrypted volume the units are kept in (`unitDir` is then tmpfs). */
 	persistDir?: string;
@@ -107,6 +136,8 @@ export interface NotesBindDeps {
 	minGapMs?: number;
 	maxPerMinute?: number;
 }
+
+export type NotesBindDeps = ShareBindDeps;
 
 export const defaultNotesBindDeps = (): NotesBindDeps => ({
 	...unitDirs(),
@@ -139,7 +170,32 @@ async function openFolder(
 export function createNotesBindModule(
 	deps: NotesBindDeps,
 ): OpsModule & { ops: Pick<Handlers, NotesBindOp> } {
-	const mountPoint = deps.mountPoint ?? NOTES_NAS_PATH;
+	const bind = createShareBind(
+		{
+			op: "notes",
+			name: "Notes",
+			unit: NOTES_NAS_UNIT,
+			unitNames: NOTES_BIND_UNIT_NAMES,
+			mountPoint: deps.mountPoint ?? NOTES_NAS_PATH,
+		},
+		deps,
+	);
+	return {
+		unitNames: NOTES_BIND_UNIT_NAMES,
+		ops: {
+			"notes.bind.start": ({ share }) =>
+				bind.start(share, [NOTES_NAS_FOLDER], renderNotesBindUnit(share)),
+			"notes.bind.stop": () => bind.stop(),
+		},
+	};
+}
+
+/**
+ * The mount and unmount of one bind, with all the checks described above. `folder` is the folder inside the share, one plain
+ * name per level: only the last is closed to others (0700); a level above holds other things too.
+ */
+export function createShareBind(spec: ShareBind, deps: ShareBindDeps) {
+	const { mountPoint, unit } = spec;
 	const ownerUid = deps.ownerUid ?? 0;
 	const now = deps.now ?? (() => Date.now());
 	const deadlineMs = deps.folderDeadlineMs ?? 15_000;
@@ -157,7 +213,7 @@ export function createNotesBindModule(
 	const own: UnitStore = createUnitStore({
 		dir: deps.unitDir,
 		persistDir: deps.persistDir,
-		allow: NOTES_BIND_UNIT_NAMES,
+		allow: spec.unitNames,
 		run: deps.run,
 		systemctl: deps.systemctl,
 	});
@@ -183,7 +239,7 @@ export function createNotesBindModule(
 		if (t - last < minGapMs || recent.length >= maxPerMinute)
 			throw new NeoError(
 				"UNAVAILABLE",
-				"The Notes folder was changed a moment ago; try again in a few seconds",
+				`The ${spec.name} folder was changed a moment ago; try again in a few seconds`,
 			);
 		last = t;
 		recent.push(t);
@@ -198,7 +254,7 @@ export function createNotesBindModule(
 	async function bounded<T>(fn: () => Promise<T>): Promise<T> {
 		const unanswered = new NeoError(
 			"UNAVAILABLE",
-			"The share is not answering, so the Notes folder cannot be used",
+			`The share is not answering, so the ${spec.name} folder cannot be used`,
 		);
 		if (busy) throw unanswered;
 		busy = true;
@@ -227,7 +283,10 @@ export function createNotesBindModule(
 	 */
 	async function checkMountPoint(): Promise<void> {
 		const bad = (why: string) =>
-			new NeoError("CONFLICT", `The Notes mount point is not safe: ${why}`);
+			new NeoError(
+				"CONFLICT",
+				`The ${spec.name} mount point is not safe: ${why}`,
+			);
 		const owned = (mode: number, uid: number) =>
 			uid === ownerUid && (mode & 0o022) === 0;
 		const parent = await lstat(dirname(mountPoint)).catch(() => null);
@@ -242,9 +301,12 @@ export function createNotesBindModule(
 			if (errnoOf(error) === "ENOENT")
 				throw new NeoError(
 					"UNAVAILABLE",
-					"The Notes mount point does not exist (the installer makes it)",
+					`The ${spec.name} mount point does not exist (the installer makes it)`,
 				);
-			throw new NeoError("UNAVAILABLE", "The Notes mount point cannot be read");
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The ${spec.name} mount point cannot be read`,
+			);
 		});
 		if (info.isSymbolicLink() || !info.isDirectory()) throw bad("not a folder");
 		let handle: FileHandle | null;
@@ -253,7 +315,10 @@ export function createNotesBindModule(
 		} catch (error) {
 			if (errnoOf(error) === "ELOOP" || errnoOf(error) === "ENOTDIR")
 				throw bad("not a folder");
-			throw new NeoError("UNAVAILABLE", "The Notes mount point cannot be read");
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The ${spec.name} mount point cannot be read`,
+			);
 		}
 		try {
 			const through = await handle.stat();
@@ -267,72 +332,88 @@ export function createNotesBindModule(
 	}
 
 	/**
-	 * `<mountRoot>/<share>/neo-notes` as a real folder: made when missing, never a link or a file. Opened through handles
-	 * (the share's folder, then the child by `/proc/self/fd/N`) so a swap after the check changes nothing; mode and owner
-	 * are set on the handle. The share must be a mounted NFS share, or a folder would be made on the local disk. Returns the
-	 * device and inode of the folder, to compare with the mount that comes out of the unit.
+	 * `<mountRoot>/<share>/<folder>` as real folders: made when missing, never a link or a file. Opened through handles (the
+	 * share's folder, then each child by `/proc/self/fd/N`) so a swap after the check changes nothing; mode and owner are set
+	 * on the handle, and only on a folder made here. The share must be a mounted NFS share, or a folder would be made on the
+	 * local disk. Returns the device and inode of the last folder, to compare with the mount that comes out of the unit.
 	 */
-	async function ensureFolder(share: MountName): Promise<DirIdentity> {
+	async function ensureFolder(
+		share: MountName,
+		folder: readonly string[],
+	): Promise<DirIdentity> {
 		const base = join(deps.mountRoot, share);
 		const mounted = findMount(await readMountinfo(), base);
 		if (mounted === null || !mounted.fstype.startsWith("nfs"))
 			throw new NeoError(
 				"UNAVAILABLE",
-				"The share is not mounted, so the Notes folder cannot be used",
+				`The share is not mounted, so the ${spec.name} folder cannot be used`,
 			);
 		const shareDir = await openFolder(base, "The share");
 		if (shareDir === null)
 			throw new NeoError("UNAVAILABLE", "The share cannot be read");
+		let parent = shareDir;
+		let path = base;
 		try {
-			// The name below the open handle. Linux only (the helper runs nowhere else); the plain path keeps tests running elsewhere.
-			const child =
-				process.platform === "linux"
-					? `/proc/self/fd/${shareDir.fd}/${NOTES_NAS_FOLDER}`
-					: join(base, NOTES_NAS_FOLDER);
-			let folder = await openFolder(child, NOTES_NAS_FOLDER);
-			let created = false;
-			if (folder === null) {
-				try {
-					await mkdir(child, { mode: 0o700 });
-					created = true;
-				} catch (error) {
-					// somebody else made it a moment ago: opened and judged below like any existing one
-					if (errnoOf(error) !== "EEXIST")
-						throw new NeoError(
-							"UNAVAILABLE",
-							"The Notes folder could not be made",
-						);
-				}
-				folder = await openFolder(child, NOTES_NAS_FOLDER);
-				if (folder === null)
-					throw new NeoError("UNAVAILABLE", "The Notes folder cannot be read");
+			for (const [level, name] of folder.entries()) {
+				path = join(path, name);
+				const last = level === folder.length - 1;
+				const opened = await makeFolder(parent, path, name, last);
+				await parent.close().catch(() => {});
+				parent = opened;
 			}
-			try {
-				if (created) {
-					await folder.chmod(0o700).catch(() => {});
-					// "neo" can write there when the NAS keeps owners; a NAS that maps every user to one account refuses the chown.
-					const passwd = await readFile(
-						deps.passwd ?? FIXED.passwd,
-						"utf8",
-					).catch(() => "");
-					const uid = idOf(passwd, deps.owner ?? "neo");
-					if (uid !== null) {
-						const group = await readFile(
-							deps.group ?? FIXED.group,
-							"utf8",
-						).catch(() => "");
-						const gid = idOf(group, deps.owner ?? "neo") ?? uid;
-						await chown(folder, uid, gid).catch(() => {});
-					}
-				}
-				const info = await folder.stat({ bigint: true });
-				return { dev: info.dev, ino: info.ino };
-			} finally {
-				await folder.close().catch(() => {});
-			}
+			const info = await parent.stat({ bigint: true });
+			return { dev: info.dev, ino: info.ino };
 		} finally {
-			await shareDir.close().catch(() => {});
+			await parent.close().catch(() => {});
 		}
+	}
+
+	async function makeFolder(
+		parent: FileHandle,
+		path: string,
+		name: string,
+		last: boolean,
+	): Promise<FileHandle> {
+		// The name below the open handle. Linux only (the helper runs nowhere else); the plain path keeps tests running elsewhere.
+		const child =
+			process.platform === "linux"
+				? `/proc/self/fd/${parent.fd}/${name}`
+				: path;
+		let folder = await openFolder(child, name);
+		if (folder !== null) return folder;
+		let created = false;
+		try {
+			await mkdir(child, { mode: 0o700 });
+			created = true;
+		} catch (error) {
+			// somebody else made it a moment ago: opened and judged below like any existing one
+			if (errnoOf(error) !== "EEXIST")
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The ${spec.name} folder could not be made`,
+				);
+		}
+		folder = await openFolder(child, name);
+		if (folder === null)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`The ${spec.name} folder cannot be read`,
+			);
+		if (!created) return folder;
+		await folder.chmod(last ? 0o700 : 0o755).catch(() => {});
+		// "neo" can write there when the NAS keeps owners; a NAS that maps every user to one account refuses the chown.
+		const passwd = await readFile(deps.passwd ?? FIXED.passwd, "utf8").catch(
+			() => "",
+		);
+		const uid = idOf(passwd, deps.owner ?? "neo");
+		if (uid !== null) {
+			const group = await readFile(deps.group ?? FIXED.group, "utf8").catch(
+				() => "",
+			);
+			const gid = idOf(group, deps.owner ?? "neo") ?? uid;
+			await chown(folder, uid, gid).catch(() => {});
+		}
+		return folder;
 	}
 
 	/** The share's `server:/export`, from the unit the helper wrote; NOT_FOUND when the share is not set up. */
@@ -352,127 +433,132 @@ export function createNotesBindModule(
 
 	/** Stops and removes our unit. A failure to stop it is CONFLICT and goes to the journal with the reason. */
 	async function stopBind(why: string): Promise<void> {
-		const text = await own.readOwnedUnit(NOTES_NAS_UNIT);
+		const text = await own.readOwnedUnit(unit);
 		if (text === null) return;
 		try {
-			await own.stop([NOTES_NAS_UNIT]);
+			await own.stop([unit]);
 		} catch (error) {
 			log(
-				`notes.bind: ${NOTES_NAS_UNIT} could not be stopped (${why}): ${error instanceof Error ? error.message : String(error)}`,
+				`${spec.op}.bind: ${unit} could not be stopped (${why}): ${error instanceof Error ? error.message : String(error)}`,
 			);
 			throw new NeoError(
 				"CONFLICT",
-				"The Notes folder is busy or could not be unmounted",
+				`The ${spec.name} folder is busy or could not be unmounted`,
 			);
 		}
 		// not enabled any more (no [Install]); an older unit may still be, so this also removes its link
-		await own.disableNow(NOTES_NAS_UNIT).catch(() => {});
-		await own.removeOwnedUnit(NOTES_NAS_UNIT);
+		await own.disableNow(unit).catch(() => {});
+		await own.removeOwnedUnit(unit);
 		// the stop said yes: the point must really be empty now
 		if ((await mountedNow()) !== null) {
 			log(
-				`notes.bind: something is still mounted at ${mountPoint} after ${NOTES_NAS_UNIT} was stopped (${why})`,
+				`${spec.op}.bind: something is still mounted at ${mountPoint} after ${unit} was stopped (${why})`,
 			);
 			throw new NeoError(
 				"CONFLICT",
-				"The Notes folder is busy or could not be unmounted",
+				`The ${spec.name} folder is busy or could not be unmounted`,
 			);
 		}
 	}
 
 	return {
-		unitNames: NOTES_BIND_UNIT_NAMES,
-		ops: {
-			async "notes.bind.start"({ share }) {
-				const source = await sourceOf(share);
-				const wanted = renderNotesBindUnit(share);
-				const current = await own.readOwnedUnit(NOTES_NAS_UNIT);
-				// Already as asked (the unit is this one and the mount is this share's folder): nothing to do, no slot used.
-				if (current === wanted && isShareFolder(await mountedNow(), source))
-					return ok;
-				takeSlot();
-				// First of all, what is mounted there and is not the intended bind goes (another share's, a wrong source, an
-				// older unit): none of the checks below may look at, or write through, a wrong mount.
-				if (
-					current !== null &&
-					(current !== wanted || (await mountedNow()) !== null)
-				)
-					await stopBind("replacing the Notes bind");
-				if ((await mountedNow()) !== null)
+		/** Mounts `<share>/<folder>` with the unit text `wanted`, replacing what was bound before. */
+		async start(
+			share: MountName,
+			folder: readonly string[],
+			wanted: string,
+		): Promise<typeof ok> {
+			const inShare = folder.join("/");
+			const source = await sourceOf(share);
+			const current = await own.readOwnedUnit(unit);
+			// Already as asked (the unit is this one and the mount is this share's folder): nothing to do, no slot used.
+			if (
+				current === wanted &&
+				isShareFolder(await mountedNow(), source, inShare)
+			)
+				return ok;
+			takeSlot();
+			// First of all, what is mounted there and is not the intended bind goes (another share's, a wrong source, an
+			// older unit): none of the checks below may look at, or write through, a wrong mount.
+			if (
+				current !== null &&
+				(current !== wanted || (await mountedNow()) !== null)
+			)
+				await stopBind(`replacing the ${spec.name} bind`);
+			if ((await mountedNow()) !== null)
+				throw new NeoError(
+					"CONFLICT",
+					`Something else is mounted at the ${spec.name} mount point`,
+				);
+			// The mount point is bare now: it is looked at.
+			await bounded(checkMountPoint);
+			// The share is mounted next (systemd waits for the server up to 30 s); only then is the folder made inside it.
+			try {
+				await shares.start(mountUnitOf(share));
+			} catch (error) {
+				if (error instanceof NeoError && error.code === "UNAVAILABLE")
+					throw new NeoError(
+						"UNAVAILABLE",
+						`The share did not mount, so the ${spec.name} folder cannot be used`,
+					);
+				throw error;
+			}
+			const held = await bounded(() => ensureFolder(share, folder));
+			await own.writeOwnedUnit(unit, wanted);
+			try {
+				await own.start(unit);
+			} catch (error) {
+				// A mount job can report failure after mount(2) worked: whatever is there is not trusted, it is taken down.
+				log(
+					`${spec.op}.bind: ${unit} did not start: ${error instanceof Error ? error.message : String(error)}`,
+				);
+				await stopBind("start failed");
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The ${spec.name} folder could not be mounted`,
+				);
+			}
+			// Read back from the helper's own view: the mount that is there must be this share's Notes folder, and the very
+			// directory that was held, not only a path with the right name.
+			let intended = isShareFolder(await mountedNow(), source, inShare);
+			if (intended) {
+				try {
+					const at = await bounded(() => statMount(mountPoint));
+					intended = at.dev === held.dev && at.ino === held.ino;
+				} catch {
+					intended = false;
+				}
+			}
+			if (!intended) {
+				log(
+					`${spec.op}.bind: the mount at ${mountPoint} is not the ${spec.name} folder of share ${share}; taking it down`,
+				);
+				try {
+					await stopBind("read-back failed");
+				} catch {
 					throw new NeoError(
 						"CONFLICT",
-						"Something else is mounted at the Notes mount point",
-					);
-				// The mount point is bare now: it is looked at.
-				await bounded(checkMountPoint);
-				// The share is mounted next (systemd waits for the server up to 30 s); only then is the folder made inside it.
-				try {
-					await shares.start(mountUnitOf(share));
-				} catch (error) {
-					if (error instanceof NeoError && error.code === "UNAVAILABLE")
-						throw new NeoError(
-							"UNAVAILABLE",
-							"The share did not mount, so the Notes folder cannot be used",
-						);
-					throw error;
-				}
-				const folder = await bounded(() => ensureFolder(share));
-				await own.writeOwnedUnit(NOTES_NAS_UNIT, wanted);
-				try {
-					await own.start(NOTES_NAS_UNIT);
-				} catch (error) {
-					// A mount job can report failure after mount(2) worked: whatever is there is not trusted, it is taken down.
-					log(
-						`notes.bind: ${NOTES_NAS_UNIT} did not start: ${error instanceof Error ? error.message : String(error)}`,
-					);
-					await stopBind("start failed");
-					throw new NeoError(
-						"UNAVAILABLE",
-						"The Notes folder could not be mounted",
+						`The ${spec.name} folder was not mounted as intended and could not be unmounted`,
 					);
 				}
-				// Read back from the helper's own view: the mount that is there must be this share's Notes folder, and the very
-				// directory that was held, not only a path with the right name.
-				let intended = isShareFolder(await mountedNow(), source);
-				if (intended) {
-					try {
-						const at = await bounded(() => statMount(mountPoint));
-						intended = at.dev === folder.dev && at.ino === folder.ino;
-					} catch {
-						intended = false;
-					}
-				}
-				if (!intended) {
-					log(
-						`notes.bind: the mount at ${mountPoint} is not the Notes folder of share ${share}; taking it down`,
-					);
-					try {
-						await stopBind("read-back failed");
-					} catch {
-						throw new NeoError(
-							"CONFLICT",
-							"The Notes folder was not mounted as intended and could not be unmounted",
-						);
-					}
-					throw new NeoError(
-						"UNAVAILABLE",
-						"The Notes folder was not mounted as intended",
-					);
-				}
-				return ok;
-			},
+				throw new NeoError(
+					"UNAVAILABLE",
+					`The ${spec.name} folder was not mounted as intended`,
+				);
+			}
+			return ok;
+		},
 
-			async "notes.bind.stop"() {
-				if ((await own.readOwnedUnit(NOTES_NAS_UNIT)) === null) return ok;
-				takeSlot();
-				await stopBind("stop requested");
-				if ((await mountedNow()) !== null)
-					throw new NeoError(
-						"CONFLICT",
-						"The Notes folder is busy or could not be unmounted",
-					);
-				return ok;
-			},
+		async stop(): Promise<typeof ok> {
+			if ((await own.readOwnedUnit(unit)) === null) return ok;
+			takeSlot();
+			await stopBind("stop requested");
+			if ((await mountedNow()) !== null)
+				throw new NeoError(
+					"CONFLICT",
+					`The ${spec.name} folder is busy or could not be unmounted`,
+				);
+			return ok;
 		},
 	};
 }

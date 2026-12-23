@@ -6,11 +6,14 @@ NEO_OPT=/opt/neo
 NEO_STATE=/var/lib/neo
 # Where neo-helper bind-mounts the Notes folder of a NAS share: root-owned and outside $NEO_STATE (neo can rename what it owns).
 NEO_NOTES_MOUNT=/var/lib/neonotesnas
+# The same for Memory's folder on a NAS share.
+NEO_MEMORY_MOUNT=/var/lib/neomemorynas
 NEO_ETC=/etc/neo
 NEO_ENV_FILE=$NEO_ETC/neo.env
 NEO_SYSTEMD_DIR=/etc/systemd/system
 NEO_UNIT=$NEO_SYSTEMD_DIR/neo.service
 NEO_NOTES_BIND_UNIT=$NEO_SYSTEMD_DIR/var-lib-neonotesnas.mount
+NEO_MEMORY_BIND_UNIT=$NEO_SYSTEMD_DIR/var-lib-neomemorynas.mount
 # The unit of builds before the root-owned mount point: a bind onto /var/lib/neo/notesnas, a folder neo owns.
 NEO_LEGACY_NOTES_UNIT=$NEO_SYSTEMD_DIR/var-lib-neo-notesnas.mount
 NEO_HELPER_RUN=/run/neo-helper
@@ -202,6 +205,20 @@ ensure_notes_mount_point() {
 		warn "$NEO_NOTES_MOUNT could not be created or repaired; Notes shows the NAS as down until it is (verify.sh checks it)"
 }
 
+# The same two for Memory's mount point (neo-helper binds <share>/<box>/memory onto it).
+memory_mount_point_mounted() {
+	awk -v p="$NEO_MEMORY_MOUNT" '$5 == p { found = 1 } END { exit !found }' "${NEO_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null
+}
+
+ensure_memory_mount_point() {
+	if memory_mount_point_mounted; then
+		log "$NEO_MEMORY_MOUNT has the Memory folder of a NAS share mounted on it: its mount point is left as it is"
+		return 0
+	fi
+	install -d -m 0755 -o root -g root "$NEO_MEMORY_MOUNT" ||
+		warn "$NEO_MEMORY_MOUNT could not be created or repaired; Memory cannot use a NAS until it is (verify.sh checks it)"
+}
+
 # Whether the state lock is configured on this host (the config file exists). Without it every state-lock step does nothing.
 state_lock_configured() {
 	[ -e "${NEO_STATE_LOCK_ROOT:-}$NEO_STATE_LOCK_CONF" ]
@@ -213,9 +230,9 @@ neo_expected_rw_paths() {
 	local extra=""
 	if state_lock_configured; then extra=" -$NEO_UNLOCK_DNS_DIR"; fi
 	if [ "${1:-}" = 1 ]; then
-		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_DROP_RUN $NEO_STACKS_DIR$extra"
+		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_MEMORY_MOUNT -$NEO_DROP_RUN $NEO_STACKS_DIR$extra"
 	else
-		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_DROP_RUN$extra"
+		printf '%s' "$NEO_STATE -$NEO_GATEWAY_STATE -$NEO_NOTES_MOUNT -$NEO_MEMORY_MOUNT -$NEO_DROP_RUN$extra"
 	fi
 }
 

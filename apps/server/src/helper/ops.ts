@@ -43,6 +43,11 @@ import {
 } from "./hwcheck.js";
 import { FIXED, LIMITS, runChild } from "./limits.js";
 import {
+	createMemoryBindModule,
+	defaultMemoryBindDeps,
+	type MemoryBindDeps,
+} from "./memory-bind.js";
+import {
 	createMountModule,
 	defaultMountDeps,
 	type MountDeps,
@@ -134,6 +139,7 @@ export interface OpsDeps {
 	firmware?: FirmwareDeps;
 	/** The bind mount of the Notes folder of a NAS share (same unit directory and mount root as `mounts`). */
 	notesBind?: NotesBindDeps;
+	memoryBind?: MemoryBindDeps;
 	/** The apt units and the reboot (Settings > Updates). Default: the installed units. */
 	apt?: AptDeps;
 	/** The host bundles of auto-update (`autoupdate.bundle.*`); tests use a temporary folder. */
@@ -388,6 +394,19 @@ export function createOps(deps: OpsDeps): Handlers {
 		createNotesBindModule(
 			deps.notesBind ?? {
 				...defaultNotesBindDeps(),
+				unitDir: deps.mounts.unitDir,
+				persistDir: deps.mounts.persistDir,
+				mountRoot: deps.mounts.mountRoot,
+				run: deps.mounts.run,
+				systemctl: deps.mounts.systemctl,
+			},
+		),
+	);
+	registerOps(
+		handlers,
+		createMemoryBindModule(
+			deps.memoryBind ?? {
+				...defaultMemoryBindDeps(),
 				unitDir: deps.mounts.unitDir,
 				persistDir: deps.mounts.persistDir,
 				mountRoot: deps.mounts.mountRoot,

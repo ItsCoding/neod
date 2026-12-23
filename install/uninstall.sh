@@ -182,6 +182,18 @@ fi
 # also when neo was already gone and could not wake anything.
 rm -rf "$NEO_GATEWAY_STATE/caddy/sleep"
 
+# Memory's folder of a NAS share is bound the same way (var-lib-neomemorynas.mount).
+if [ -e "$NEO_MEMORY_BIND_UNIT" ]; then
+	log "unmounting the Memory folder of the NAS share"
+	systemctl disable --now var-lib-neomemorynas.mount 2>/dev/null || warn "var-lib-neomemorynas.mount could not be stopped (busy?); it is removed anyway and goes at the next boot"
+	if [ "$(head -n 1 "$NEO_MEMORY_BIND_UNIT")" = "# written by neo-helper" ]; then
+		rm -f "$NEO_MEMORY_BIND_UNIT"
+		systemctl daemon-reload
+	else
+		warn "$NEO_MEMORY_BIND_UNIT was not written by neo-helper and stays"
+	fi
+fi
+
 # The Notes folder of a NAS share is a bind mount that only neo-helper manages, and neo-helper goes away below. With neo
 # stopped nothing uses it: unmount and disable it and delete the unit (only one that carries neo-helper's marker). The notes
 # files on the share stay; the share itself keeps working and stays mounted (see the notes at the end).
@@ -203,6 +215,7 @@ if [ -e "$NEO_LEGACY_NOTES_UNIT" ] && [ "$(head -n 1 "$NEO_LEGACY_NOTES_UNIT")" 
 	systemctl daemon-reload
 fi
 rmdir "$NEO_NOTES_MOUNT" 2>/dev/null || true
+rmdir "$NEO_MEMORY_MOUNT" 2>/dev/null || true
 
 # neo-helper holds no state: stop it and take its units away.
 if [ -e "$NEO_SYSTEMD_DIR/neo-helper.socket" ] || [ -e "$NEO_SYSTEMD_DIR/neo-helper.service" ]; then

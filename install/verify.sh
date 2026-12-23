@@ -557,9 +557,9 @@ check "unit: ProtectHome=yes" "systemd applies a different value (systemctl show
 check "unit: PrivateTmp=yes" "systemd applies a different value (systemctl show neo.service)" prop_is PrivateTmp yes
 # With the state lock configured the drop-in 61-neo-unlock-dns.conf adds -/etc/neo/unlock-dns to ReadWritePaths (E3b bug 11)
 if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
-	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop /srv/stacks" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 1)"
+	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/var/lib/neomemorynas -/run/neo-drop /srv/stacks" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 1)"
 else
-	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/run/neo-drop" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 0)"
+	check "unit: ReadWritePaths=/var/lib/neo -/var/lib/neo-gateway -/var/lib/neonotesnas -/var/lib/neomemorynas -/run/neo-drop" "systemd applies a different value (systemctl show neo.service)" prop_is ReadWritePaths "$(neo_expected_rw_paths 0)"
 fi
 check "unit: UV_THREADPOOL_SIZE=16 (a hung NFS share cannot stall the thread pool)" "systemd applies a different Environment (systemctl show neo.service)" bash -c "systemctl show neo.service --property Environment --value | tr ' ' '\\n' | grep -qx UV_THREADPOOL_SIZE=16"
 check "unit: no PrivateMounts or MountFlags (mounts the helper makes reach neod)" "systemd applies PrivateMounts=yes or MountFlags=private" bash -c "[ \"\$(systemctl show neo.service --property PrivateMounts --value)\" != yes ] && [ \"\$(systemctl show neo.service --property MountFlags --value)\" != private ]"
@@ -1266,6 +1266,21 @@ if command -v mount.nfs >/dev/null 2>&1; then
 		info "no NAS share is chosen for the Notes app"
 	fi
 	check "an unmounted $NEO_NOTES_MOUNT is not writable by $NEO_USER (Notes never falls back to local disk)" "neo can write into the empty mount point" notes_bind_dir_closed_when_unmounted
+	# Memory's mount point, built the same way (memory.bind.*): a root-owned folder neo cannot write into while nothing is there.
+	memory_mount_point_is_roots() {
+		[ -d "$NEO_MEMORY_MOUNT" ] && [ ! -L "$NEO_MEMORY_MOUNT" ] || return 1
+		if memory_mount_point_mounted; then return 0; fi
+		[ "$(stat -c '%a %U:%G' "$NEO_MEMORY_MOUNT")" = "755 root:root" ] &&
+			! setsid --wait runuser -u "$NEO_USER" -- test -w "$NEO_MEMORY_MOUNT"
+	}
+	memory_bind_unit_is_neos() {
+		[ "$(head -n 1 "$NEO_MEMORY_BIND_UNIT")" = "# written by neo-helper" ] &&
+			[ "$(stat -c '%a %U:%G' "$NEO_MEMORY_BIND_UNIT")" = "644 root:root" ]
+	}
+	check "$NEO_MEMORY_MOUNT (the Memory mount point) is a root-owned folder neo cannot write into unmounted" "it is missing, a link or not root:root 0755: run install.sh again (stage 20 makes it)" memory_mount_point_is_roots
+	if [ -e "$NEO_MEMORY_BIND_UNIT" ]; then
+		check "the Memory bind unit is neod's, 0644 root:root" "var-lib-neomemorynas.mount lacks the neo-helper marker or has the wrong mode or owner" memory_bind_unit_is_neos
+	fi
 	# neo-helper reads a share's state inside its sandbox; a mount that systemd makes later only shows up there when / is shared.
 	if [ "$(findmnt -no PROPAGATION / 2>/dev/null | head -n 1)" != shared ]; then
 		warn_check "the root mount is not shared (mount --make-rshared /): neo-helper cannot see NFS shares inside its sandbox"

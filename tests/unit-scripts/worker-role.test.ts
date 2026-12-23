@@ -891,6 +891,7 @@ describe("stage 20 on a worker", () => {
 			'install() { local a=() d=0 m=; while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; -m) m="$2"; shift 2 ;; -d) d=1; shift ;; *) a+=("$1"); shift ;; esac; done; if [ "$d" = 1 ]; then for x in "${a[@]}"; do mkdir -p "$x"; [ -z "$m" ] || chmod "$m" "$x"; done; else if [ "${a[0]}" = /dev/null ]; then : >"${a[1]}"; else cp "${a[0]}" "${a[1]}"; fi; [ -z "$m" ] || chmod "$m" "${a[1]}"; fi; }',
 			"chown() { :; }",
 			"ensure_notes_mount_point() { echo NOTES-TOUCHED; }",
+			"ensure_memory_mount_point() { echo MEMORY-TOUCHED; }",
 			"groupadd() { :; }; usermod() { :; }",
 			'id() { echo "neo docker"; }',
 			'. "$INSTALL/stages/20-user-dirs.sh"',
@@ -905,6 +906,7 @@ describe("stage 20 on a worker", () => {
 		expect(first.status, first.stdout + first.stderr).toBe(0);
 		expect(first.stdout).toContain("STAGE_DONE");
 		expect(first.stdout).not.toContain("NOTES-TOUCHED");
+		expect(first.stdout).not.toContain("MEMORY-TOUCHED");
 		expect(readFileSync(p("etc/neo/neo.env"), "utf8")).toBe(
 			"NEO_HOST=real\nNEO_ROLE=worker\n",
 		);

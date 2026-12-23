@@ -107,6 +107,10 @@ function seedAll() {
 	});
 	setSetting("nas", { mount: "nas", folder: "isos", includeSubfolders: false });
 	setSetting("notes.storage", { share: "nas" });
+	setSetting("memory.raw", {
+		at: { location: "nas", share: "nas", folder: "box1/memory" },
+		leftover: { location: "disk" },
+	});
 	setSetting("apps.root", { path: "/srv/apps-root" });
 	setSetting("apps.offload", { share: "nas", days: 7 });
 	setSetting("backups.takeout", {
@@ -248,6 +252,7 @@ describe("pathRefs", () => {
 		expect(at("backup.defaults")).toBe("/mnt/neo/nas/neo-backups/vms");
 		expect(at("nas")).toBe("/mnt/neo/nas/isos");
 		expect(at("notes.storage")).toBe("/mnt/neo/nas/neo-notes");
+		expect(at("memory.raw", "at")).toBe("/mnt/neo/nas/box1/memory");
 		expect(at("apps.root")).toBe("/srv/apps-root");
 		expect(at("apps.offload")).toBe("/mnt/neo/nas/neo-apps");
 		expect(at("backups.takeout", "settings.source")).toBe(
@@ -553,6 +558,7 @@ describe("usedFolders", () => {
 		"/var/lib/neo-update",
 		"/var/lib/libvirt",
 		"/var/lib/neonotesnas",
+		"/var/lib/neomemorynas",
 		"/media/neo",
 	];
 

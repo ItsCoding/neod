@@ -236,6 +236,10 @@ export const READABLE_ROOT_WRITES: readonly { path: string; reason: string }[] =
 			reason: "no names: the empty mount point of the Notes bind",
 		},
 		{
+			path: "/var/lib/neomemorynas",
+			reason: "no names: the empty mount point of the Memory bind",
+		},
+		{
 			path: "/var/lib/tailscale",
 			reason: "no names: Tailscale's own state, readable root by design",
 		},

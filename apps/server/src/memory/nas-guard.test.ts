@@ -60,3 +60,20 @@ describe("the guard before the NAS", () => {
 		await expect(guard.run(async () => "ok")).resolves.toBe("ok");
 	});
 });
+
+describe("the limit of a file operation", () => {
+	const slow = () => new Promise((resolve) => setTimeout(resolve, 200, "done"));
+
+	test("grows with the size of the file, so a large session over a slow link is not given up", async () => {
+		const guard = createNasGuard(50);
+		await expect(guard.run(slow, 1024 * 1024)).resolves.toBe("done");
+		await expect(guard.run(slow)).rejects.toBeInstanceOf(MemoryLater);
+	});
+
+	test("is 10 s and one second per MiB", () => {
+		const { limitFor } = createNasGuard();
+		expect(limitFor()).toBe(10_000);
+		expect(limitFor(1024 * 1024)).toBe(11_000);
+		expect(limitFor(600 * 1024 * 1024)).toBe(610_000);
+	});
+});

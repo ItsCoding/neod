@@ -33,6 +33,8 @@ install -d -m 0750 -o root -g "$NEO_USER" "$NEO_ETC"
 # exist before neo.service starts: its ReadWritePaths names it). Mode 0755: with nothing mounted neo cannot write into it.
 # Not touched while the share is mounted on it (an upgrade runs with the bind live; see ensure_notes_mount_point).
 ensure_notes_mount_point
+# The same for Memory's folder on a NAS share (neo.service's ReadWritePaths names it too).
+ensure_memory_mount_point
 # Earlier builds bound the Notes folder onto /var/lib/neo/notesnas, a folder neo owns (root would mount onto a place neo
 # controls), and enabled the unit. Take it down and delete it when neo-helper wrote it; neo asks the helper for the bind again
 # when it starts. The current unit was once written with an install section too: it is only started now, never enabled.
