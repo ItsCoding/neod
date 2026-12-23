@@ -372,6 +372,30 @@ describe("what the owner does later is newer than the choice", () => {
 	});
 });
 
+// I-4: Home says that a copy is kept only where neod looked and found it.
+describe("what Home says when a move cannot be taken further", () => {
+	test("the copy is deleted and the original cannot be defined: no copy is spoken of", async () => {
+		await moved();
+		m.rig.machines.originals.update(m.uuid, { state: "going-back" });
+		m.src.defineXml = () => Promise.reject(new Error("no bridge br0"));
+		const said = await home();
+		expect(await names(m.dst)).toEqual([]);
+		expect(said).toEqual({
+			text: `no bridge br0. "Settle this move" shows what is where and deletes nothing`,
+			settle: true,
+		});
+	});
+
+	test("the original's disk is gone: only the copy is said to be kept", async () => {
+		await moved();
+		await m.src.deleteVolume("neo-vms", DISK);
+		m.rig.machines.originals.update(m.uuid, { state: "undoing" });
+		expect((await home()).text).toBe(
+			`The disk ${DISK} of ${MV} is not on box 1, so the copy on box 2 may be the only one and is kept. "Settle this move" shows what is where and deletes nothing`,
+		);
+	});
+});
+
 // I-3: a disk written since it was checked holds what is nowhere else, also when nothing defines the copy any more.
 describe("the copy wrote its disk and its definition was removed by hand", () => {
 	/** The panel dies at the commit on box 2; the copy is started some other way, writes, and its definition is removed. */

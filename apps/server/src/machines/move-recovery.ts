@@ -357,10 +357,11 @@ export class MoveRecovery {
 			// not shortened here: what the owner has to do is in the message, and the item cuts its own end
 			const said = error instanceof Error ? error.message : "It failed";
 			this.stuck.set(row.uuid, {
-				// a message that names the button already says what is kept: a second sentence would only be cut off by the item
+				// (nothing is said here about what is kept: a step that failed half way may have removed the copy, and the dialog looks.
+				// A message that names the button needs no second sentence, which the item would only cut off.)
 				why: said.includes('"Settle this move"')
 					? said
-					: `${said}. The original of ${row.name} and its copy are kept. "Settle this move" shows what is where and deletes nothing`,
+					: `${said}. "Settle this move" shows what is where and deletes nothing`,
 			});
 			throw error;
 		}
