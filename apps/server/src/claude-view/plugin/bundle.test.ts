@@ -61,7 +61,7 @@ describe("the embedded bundle", () => {
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
 			"1.4.0":
-				"ad32998046fe00fd56a572b6517177b2e07c6ce3b9980891fa276649fd788eea",
+				"0370f081823f4dcac9596558fb08c25677c6800f360f9cdc3363b75f2e47a787",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -80,6 +80,7 @@ describe("the embedded bundle", () => {
 			["neo/hooks/register.ts", 0o644],
 			["neo/hooks/memory/ask.ts", 0o644],
 			["neo/hooks/memory/memory.ts", 0o644],
+			["neo/hooks/memory/memory-paths.ts", 0o644],
 			["neo/hooks/memory/memory-rows.ts", 0o644],
 			["neo/hooks/memory/memory-secrets.ts", 0o644],
 			["neo/hooks/memory/rows.ts", 0o644],

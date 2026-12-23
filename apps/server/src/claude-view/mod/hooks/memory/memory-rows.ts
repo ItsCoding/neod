@@ -461,6 +461,36 @@ export function prepareRow(raw: unknown): MemoryRow | null {
 	return { uuid, at, ...shape, ...(lane ? { lane } : {}) };
 }
 
+/** What a row (one part of it) ran or used, for the rules about places. */
+export function usedBy(raw: unknown): {
+	/** A shell command, run by Claude or typed with `!`. */
+	command?: string;
+	tool?: string;
+	pattern?: string;
+} {
+	const row = object(raw);
+	const content = object(row?.message)?.content;
+	const part =
+		Array.isArray(content) && content.length === 1 ? object(content[0]) : null;
+	if (row?.type === "assistant") {
+		if (part?.type !== "tool_use") return {};
+		const tool = string(part.name);
+		const input = object(part.input);
+		if (tool === "Bash" || tool === "PowerShell")
+			return { command: string(input?.command).trim(), tool };
+		return { tool, pattern: string(input?.pattern) };
+	}
+	if (row?.type !== "user") return {};
+	const typed = BASH_INPUT.exec(
+		typeof content === "string"
+			? content
+			: part?.type === "text"
+				? string(part.text)
+				: "",
+	);
+	return typed ? { command: (typed[1] as string).trim() } : {};
+}
+
 // ------------------------------------------------------------------------------------------------------------------ results
 
 /** What the tool calls a row answers have printed. Pictures and what Claude Code added for the model are not part of it. */

@@ -26,7 +26,11 @@ export const MOD_SOURCE = ["..", "mod", "hooks", "register.ts"] as const;
 export const MOD_BUNDLE_PATH = "neo/hooks/register.ts";
 
 /** Modules of packages/shared the mod needs, kept as copies in `mod/hooks/memory/` (bundle.test.ts holds them equal). */
-export const SHARED_COPIES = ["memory-rows.ts", "memory-secrets.ts"] as const;
+export const SHARED_COPIES = [
+	"memory-paths.ts",
+	"memory-rows.ts",
+	"memory-secrets.ts",
+] as const;
 /** The memory part of the mod, beside `register.ts` as in the source. */
 const MEMORY_FILES = [
 	"ask.ts",

@@ -1685,3 +1685,201 @@ describe("which folders are named to neod", () => {
 		expect(named(from)[0]).not.toContain("no-untold");
 	});
 });
+
+describe("what a command or a change reaches outside the project", () => {
+	const CUSTOMER = `${HOME}/work/customer`;
+
+	/** What neod gets of these rows, written in a project with a Yes, beside a folder answered No. */
+	async function sent(rows: (at: object) => unknown[]) {
+		const pc = computer();
+		const neod = new Neod();
+		pc.root = `${HOME}/work/private-thing`;
+		pc.replies = ["No"];
+		await claudeCode(pc, neod).start();
+		pc.root = ROOT;
+		pc.replies = [...YES_NEW];
+		pc.links.set(`${ROOT}/link/NO-LINKED`, `${CUSTOMER}/NO-LINKED`);
+		write(pc, CURRENT, "");
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		pc.now += 1_000;
+		append(
+			pc,
+			CURRENT,
+			lines(rows({ timestamp: new Date(pc.now).toISOString() })),
+		);
+		await claude.turn();
+		await pass(pc, HOLD);
+		return {
+			neod,
+			rows: neod.all().map(({ kind, text, file, output }) => ({
+				kind,
+				text,
+				...(file === undefined ? {} : { file }),
+				...(output === undefined ? {} : { output }),
+			})),
+		};
+	}
+
+	let call = 0;
+	const tool = (name: string, input: object, at: object) =>
+		use(`o${++call}`, name, input, "m1", at);
+	const bash = (command: string, printed: string, at: object) => {
+		const id = `b${++call}`;
+		return [
+			use(id, "Bash", { command }, "m1", at),
+			result(id, printed, { stdout: printed, stderr: "" }, at),
+		];
+	};
+
+	it("leaves of such a command the program's name", async () => {
+		const commands = [
+			["cd ../customer && head -5 NO-PLAN", "head"],
+			["git -C ../customer log NO-ARG", "git"],
+			["yarn --cwd ~/work/customer NO-ARG", "yarn"],
+			["npm --prefix=../../NO-UP run NO-ARG", "npm"],
+			["make -C $HOME/work/customer NO-ARG", "make"],
+			["ls ~", "ls"],
+			["ls /", "ls"],
+			[`grep -r NO-ARG ${CUSTOMER}`, "grep"],
+			["cat ../customer/NO-FILE", "cat"],
+			["cat link/NO-LINKED", "cat"],
+			["cd ~/work/private-thing && make NO-ARG", "make"],
+			[`python3 -c "print(open('../customer/NO-FILE').read())"`, "python3"],
+			["cp ../customer/NO-FILE .", "cp"],
+		] as const;
+		const { neod, rows } = await sent((at) =>
+			commands.flatMap(([command], i) => bash(command, `NO-OUTPUT-${i}`, at)),
+		);
+		expect(rows).toEqual(
+			commands.map(([, text]) => ({ kind: "command", text })),
+		);
+		expect(neod.bytes()).not.toMatch(/NO-|customer|private-thing"?[/ ]/);
+	});
+
+	it("also of one typed with !", async () => {
+		const { neod, rows } = await sent((at) => {
+			const bang = typed("<bash-input>wc -l ../customer/NO-FILE</bash-input>", {
+				origin: undefined,
+				...at,
+			});
+			return [
+				bang,
+				typed("<bash-stdout>NO-OUT</bash-stdout>", {
+					origin: undefined,
+					parentUuid: bang.uuid,
+					...at,
+				}),
+			];
+		});
+		expect(rows).toEqual([{ kind: "command", text: "wc" }]);
+		expect(neod.bytes()).not.toContain("NO-");
+	});
+
+	it("keeps the line but not what was printed where it cannot tell", async () => {
+		const { rows, neod } = await sent((at) => [
+			...bash("wc -c $OK_NOTES", "NO-VARIABLE", at),
+			...bash("wc -c $(cat OK-list)", "NO-SUBSTITUTION", at),
+			...bash("cd - && make OK-AGAIN", "NO-BACK", at),
+			...bash("find . | xargs wc", "NO-XARGS", at),
+		]);
+		expect(rows).toEqual(
+			[
+				"wc -c $OK_NOTES",
+				"wc -c $(cat OK-list)",
+				"cd - && make OK-AGAIN",
+				"find . | xargs wc",
+			].map((text) => ({ kind: "command", text })),
+		);
+		expect(neod.bytes()).not.toContain("NO-");
+	});
+
+	it("keeps back what a search over a folder with a No inside it prints", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		pc.root = `${ROOT}/client`;
+		pc.replies = ["No"];
+		await claudeCode(pc, neod).start();
+		pc.root = ROOT;
+		pc.replies = [...YES_NEW];
+		write(pc, CURRENT, "");
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		pc.now += 1_000;
+		const at = { timestamp: new Date(pc.now).toISOString() };
+		append(pc, CURRENT, lines(bash("du -a . OK-DU", "NO-LISTING", at)));
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(neod.all().map((r) => [r.text, r.output])).toEqual([
+			["du -a . OK-DU", undefined],
+		]);
+	});
+
+	it("leaves commands of the project and of the system as they are", async () => {
+		const commands = [
+			"cd src && make -C ../sub OK-ONE",
+			"systemctl status --file=/var/log/OK-TWO",
+			"ls /tmp /usr/share /etc/OK-THREE",
+			`make -C ${ROOT}/sub OK-FOUR`,
+			"git log main..OK-FIVE",
+			"sed -i 's/a/b/c/' src/OK-SIX",
+			"curl https://example.com/../OK-SEVEN",
+		];
+		const { rows } = await sent((at) =>
+			commands.flatMap((command, i) => bash(command, `OUT-${i}`, at)),
+		);
+		expect(rows).toEqual(
+			commands.map((text, i) => ({
+				kind: "command",
+				text,
+				output: `OUT-${i}`,
+			})),
+		);
+	});
+
+	it("gives a file outside the project by its name only", async () => {
+		const { neod, rows } = await sent((at) => [
+			tool(
+				"Write",
+				{ file_path: `${CUSTOMER}/NO-DIR/OK-NAME`, content: "NO-CONTENT" },
+				at,
+			),
+			tool(
+				"Edit",
+				{
+					file_path: "/etc/OK-CONF",
+					old_string: "NO-OLD",
+					new_string: "NO-NEW",
+				},
+				at,
+			),
+			tool("Write", { file_path: "../customer/OK-REL", content: "NO-REL" }, at),
+			tool(
+				"NotebookEdit",
+				{ notebook_path: "~/work/customer/OK-BOOK", new_source: "NO-CELL" },
+				at,
+			),
+			tool("Read", { file_path: `${CUSTOMER}/NO-DIR/OK-READ` }, at),
+			tool("Grep", { pattern: "NO-PATTERN", path: CUSTOMER }, at),
+			tool("Glob", { pattern: `${CUSTOMER}/**/*.NO-EXT` }, at),
+			tool("LS", { path: CUSTOMER }, at),
+			tool("Write", { file_path: `${ROOT}/OK-IN`, content: "OK-WHOLE" }, at),
+			typed("NO-ELSEWHERE", { ...at, cwd: CUSTOMER }),
+		]);
+		expect(rows).toEqual([
+			{ kind: "change", text: "OK-NAME", file: "OK-NAME" },
+			{ kind: "change", text: "OK-CONF", file: "OK-CONF" },
+			{ kind: "change", text: "OK-REL", file: "OK-REL" },
+			{ kind: "change", text: "OK-BOOK", file: "OK-BOOK" },
+			{ kind: "read", text: "", file: "OK-READ" },
+			{ kind: "read", text: "Grep" },
+			{ kind: "read", text: "Glob" },
+			{
+				kind: "change",
+				text: "OK-WHOLE",
+				file: "~/work/garden-planner/OK-IN",
+			},
+		]);
+		expect(neod.bytes()).not.toMatch(/NO-|customer/);
+	});
+});

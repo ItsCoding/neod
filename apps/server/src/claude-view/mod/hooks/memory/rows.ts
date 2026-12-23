@@ -3,6 +3,7 @@
 // Code's own removal, and only then cutting.
 
 import type { MemoryRow } from "./memory.js";
+import { namedPaths, programName } from "./memory-paths.js";
 import {
 	bashModeOutput,
 	cutRow,
@@ -10,6 +11,7 @@ import {
 	resultsOf,
 	splitRow,
 	tildePath,
+	usedBy,
 } from "./memory-rows.js";
 import {
 	isSecretFile,
@@ -128,6 +130,8 @@ export interface Scope {
 	since: number;
 }
 
+type Where = "own" | "system" | "other";
+
 /**
  * Whether a folder's or file's content is the project's to send: inside its folders, not inside a folder answered otherwise,
  * not inside another repository below it, and with every link followed.
@@ -167,7 +171,8 @@ function places($: Api, scope: Scope) {
 				return true;
 		return false;
 	};
-	const judge = async (path: string, folder: string, anywhere: boolean) => {
+	/** The project's folder a path lies in, and whether a folder answered otherwise has it. */
+	const lies = (path: string) => {
 		const best = scope.roots
 			.filter((root) => within(path, root))
 			.sort((a, b) => length(b) - length(a))[0];
@@ -176,9 +181,45 @@ function places($: Api, scope: Scope) {
 				within(path, other) &&
 				(best === undefined || length(other) >= length(best)),
 		);
+		return { best, blocked };
+	};
+	const judge = async (path: string, folder: string, anywhere: boolean) => {
+		const { best, blocked } = lies(path);
 		if (blocked) return false;
 		if (best === undefined) return anywhere;
 		return !(await nested(folder, best));
+	};
+	const kind = async (path: string): Promise<Where> => {
+		const { best, blocked } = lies(path);
+		if (blocked) return "other";
+		if (best !== undefined) return (await nested(path, best)) ? "other" : "own";
+		// the home folder, what is in it and what it is in
+		const home =
+			scope.homes.length === 0 ||
+			scope.homes.some((h) => within(path, h) || inside(h, path));
+		return home ? "other" : "system";
+	};
+	const placed = new Map<string, Promise<Where>>();
+	const where = (path: string) => {
+		let answer = placed.get(path);
+		if (!answer) {
+			answer = (async (): Promise<Where> => {
+				const home = scope.homes[0];
+				if (/^~(?:\/|$)/.test(path) && !home) return "other";
+				const spelledOut = normalPath(path.replace(/^~(?=\/|$)/, home ?? "~"));
+				const both = [
+					await kind(spelledOut),
+					await kind(await realPathOf($, spelledOut)),
+				];
+				return both.includes("other")
+					? "other"
+					: both.includes("system")
+						? "system"
+						: "own";
+			})();
+			placed.set(path, answer);
+		}
+		return answer;
 	};
 	const ask = (path: string, isFile: boolean) => {
 		const key = `${isFile}:${path}`;
@@ -200,6 +241,11 @@ function places($: Api, scope: Scope) {
 		folder: (path: string) => ask(path, false),
 		/** A file of the conversation may lie elsewhere, but not in a folder that was answered otherwise. */
 		file: (path: string) => ask(path, true),
+		/**
+		 * Where a path leads: into the project, into what is not the project's to show (a folder answered otherwise, the rest
+		 * of the home folder), or into the system.
+		 */
+		where,
 	};
 }
 
@@ -245,14 +291,79 @@ const namesBlocked = (command: string, scope: Scope) =>
 			),
 		);
 
+/** A folder answered otherwise below a path that a command names: what it printed may be from there. */
+const holdsBlocked = (path: string, scope: Scope) =>
+	scope.blocked.some(
+		(other) =>
+			inside(other, path) && !scope.roots.some((root) => inside(root, other)),
+	);
+
+/**
+ * What a command may show: all of it; its line without what it printed, where not everything in it can be followed; or the
+ * program's name only, where it reaches outside the project.
+ */
+async function reach(
+	command: string,
+	cwd: string,
+	scope: Scope,
+	place: Places,
+): Promise<"all" | "line" | "name"> {
+	if (namesBlocked(command, scope)) return "name";
+	const named = namedPaths(command, cwd, scope.homes[0] ?? "");
+	if (named.tooMany) return "name";
+	let doubt = named.doubt;
+	for (const path of named.paths) {
+		if ((await place.where(path)) === "other") return "name";
+		doubt ||= holdsBlocked(path, scope);
+	}
+	return doubt ? "line" : "all";
+}
+
+const nameOf = (file: string) =>
+	file
+		.replace(/[\\/]+$/, "")
+		.split(/[\\/]/)
+		.at(-1) ?? "";
+
+/** Whether a Glob's pattern leads out of the project by itself. */
+async function globsOutside(
+	pattern: string,
+	cwd: string,
+	place: Places,
+): Promise<boolean> {
+	const parts = pattern.split("/");
+	const first = parts.findIndex((part) => /[*?[{]/.test(part));
+	if (first < 0) return (await place.where(absolute(pattern, cwd))) !== "own";
+	if (parts.slice(first).includes("..")) return true;
+	const fixed = parts.slice(0, first).join("/");
+	const folder = fixed || (pattern.startsWith("/") ? "/" : ".");
+	return (await place.where(absolute(folder, cwd))) !== "own";
+}
+
 /** One prepared row as it may leave the computer, or nothing. */
 async function finish(
 	$: Api,
 	row: MemoryRow,
+	used: ReturnType<typeof usedBy>,
 	cwd: string,
 	scope: Scope,
 	place: Places,
 ): Promise<MemoryRow | null> {
+	const reached =
+		used.command === undefined
+			? "all"
+			: await reach(used.command, cwd, scope, place);
+	if (reached === "name") {
+		const { uuid, at, lane } = row;
+		const text = await clean($, programName(used.command as string));
+		return cutRow({
+			uuid,
+			at,
+			kind: "command",
+			text,
+			...(lane ? { lane } : {}),
+		});
+	}
 	let { text, output, file } = row;
 	if (row.kind === "change" && file && isSecretFile(file)) return null;
 	if (row.kind === "change" || row.kind === "read") {
@@ -263,8 +374,28 @@ async function finish(
 			if (!(await place.file(absolute(name, cwd)))) return null;
 		}
 	}
-	// what a command printed about a folder answered otherwise stays here
-	if (row.kind === "command" && namesBlocked(text, scope)) output = undefined;
+	// a file outside the project, used by a tool, gives its name only
+	if (used.command === undefined && row.kind !== "command") {
+		const tool = used.tool ?? "";
+		const outside =
+			file !== undefined && (await place.where(absolute(file, cwd))) !== "own";
+		const searches = tool === "Grep" || tool === "Glob" || tool === "LS";
+		if (
+			searches &&
+			(outside ||
+				(tool === "Glob" &&
+					(await globsOutside(used.pattern ?? "", cwd, place))))
+		) {
+			if (tool === "LS") return null;
+			text = tool;
+			file = undefined;
+		} else if (outside) {
+			file = nameOf(file as string);
+			if (row.kind === "change") text = file;
+		}
+	}
+	// what it printed may be from elsewhere
+	if (reached === "line") output = undefined;
 	if (row.kind === "command" && namesSecretFile(text)) {
 		output = undefined;
 		// a heredoc or here-string writes into such a file what follows the first line
@@ -414,7 +545,8 @@ export async function readSegments(
 				});
 				if (!prepared || !(prepared.at >= scope.since)) continue;
 				if (!(await place.folder(cwd))) continue;
-				const finished = await finish($, prepared, cwd, scope, place);
+				const used = usedBy(part);
+				const finished = await finish($, prepared, used, cwd, scope, place);
 				if (finished) rows.push(finished);
 			}
 		}
