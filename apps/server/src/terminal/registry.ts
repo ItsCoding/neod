@@ -24,6 +24,8 @@ export const RECONCILE_MS = 30_000;
 const SERVER_ROWS_MAX = 200;
 /** The longest wait before a saved server that did not answer is asked again. */
 export const SERVER_RECONCILE_MAX_MS = 10 * 60_000;
+/** Saved servers asked at once: sshd drops connections that arrive together (`MaxStartups`), so also at a jump host. */
+const SERVERS_AT_ONCE = 5;
 const SWEEP_MS = 5_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
@@ -736,7 +738,11 @@ export class TerminalRegistry {
 				this.#unreachable.add(target);
 			}
 		};
-		await Promise.all([...servers].map(ask));
+		const left = [...servers];
+		const askNext = async () => {
+			for (let next = left.shift(); next; next = left.shift()) await ask(next);
+		};
+		await Promise.all(Array.from({ length: SERVERS_AT_ONCE }, askNext));
 		if (changed) this.#changed();
 	}
 
@@ -789,7 +795,16 @@ export class TerminalRegistry {
 		const now = this.#clock();
 		let id = r.id;
 		if (id !== null && this.#creating.has(id)) return false;
-		const row = id === null ? undefined : known.get(id);
+		// read again when it is not in the round's rows: it may have been made while the target was asked
+		const row =
+			id === null
+				? undefined
+				: (known.get(id) ??
+					this.#db
+						.select()
+						.from(terminalSession)
+						.where(eq(terminalSession.id, id))
+						.get());
 		if (row) {
 			if (row.state !== "running") return false;
 			if (row.cwd === r.cwd && row.paneCommand === r.paneCommand) return false;

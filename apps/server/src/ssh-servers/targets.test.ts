@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createLoginGates, createRealTerminal } from "@neo/host";
 import { PasswordRefusal, type SessionId, TerminalSession } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
@@ -82,6 +83,13 @@ function rig() {
 				return { code: 0, stdout: "", stderr: "" };
 			started.push(args);
 			await ssh.held;
+			// as ssh does once a login is taken: the file its config's `LocalCommand` names, for each hop
+			if (ssh.code === 0)
+				for (const hop of ["dest", "jump"])
+					writeFileSync(
+						join(dirname(args[args.indexOf("-F") + 1] ?? ""), `${hop}.in`),
+						"",
+					);
 			return {
 				code: ssh.code,
 				stdout: ssh.code === 0 ? "neod-login:ok\n" : "",
@@ -450,6 +458,48 @@ describe("what a server's answers may do to the session list", () => {
 		}
 		expect(registry.list().length).toBeLessThanOrEqual(200);
 		expect(registry.get(kept)?.state).toBe("running");
+	});
+
+	// many may stand behind one jump host, whose sshd drops connections that come all at once
+	test("at most five servers are asked at a time", async () => {
+		const t = rig();
+		for (let i = 0; i < 12; i += 1)
+			t.session(`srv-${String(i).padStart(8, "0")}`, `s${i}`.padEnd(10, "x"));
+		let running = 0;
+		let most = 0;
+		let asked = 0;
+		const registry = new TerminalRegistry({
+			db: t.db,
+			driver: {
+				list: async (target?: string) => {
+					if (target === undefined) return [];
+					asked += 1;
+					running += 1;
+					most = Math.max(most, running);
+					await new Promise((resolve) => setTimeout(resolve, 10));
+					running -= 1;
+					return [];
+				},
+			} as never,
+			user: "tester",
+			clock: () => t.clock.now,
+		});
+		await registry.reconcile();
+		expect({ asked, most }).toEqual({ asked: 12, most: 5 });
+	});
+
+	test("a session made while its server is asked is not added a second time", async () => {
+		const t = rig();
+		const web = await t.service.add(t.addInput(), WHO);
+		const kept = t.session(web.id);
+		const made = "bcdefghijk";
+		const registry = listing(t, () => {
+			t.session(web.id, made);
+			return [kept, made];
+		});
+		await registry.reconcile();
+		expect(registry.unreachable().has(web.id)).toBe(false);
+		expect(registry.get(made)?.state).toBe("running");
 	});
 
 	test("a stored row with values no session has does not break the list", () => {
