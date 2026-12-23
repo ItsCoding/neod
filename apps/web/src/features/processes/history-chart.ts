@@ -1,7 +1,6 @@
 import type { HistoryBar } from "@neo/shared";
-import { formatTime, formatWeekdayDate } from "@/lib/format";
+import { formatTime, formatWeekdayDate, zoneParts } from "@/lib/format";
 import { type HistoryRange, seenWhole } from "./history-texts";
-import { zoneParts } from "./zone";
 
 /** The numbers of the history's chart, apart from its drawing. */
 

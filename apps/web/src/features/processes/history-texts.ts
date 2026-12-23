@@ -5,9 +5,13 @@ import type {
 	HistoryUserNas,
 	ProcessHistoryTop,
 } from "@neo/shared";
-import { formatShortDate, formatTime, formatWeekdayDate } from "@/lib/format";
+import {
+	formatShortDate,
+	formatTime,
+	formatWeekdayDate,
+	zoneParts,
+} from "@/lib/format";
 import { appLabel, count, plural, QUIET_BYTES, sizeText } from "./texts";
-import { zoneParts } from "./zone";
 
 /**
  * The words and the times of the History part (design 5.4). Three things are never said the same way: a program that was

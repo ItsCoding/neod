@@ -9,6 +9,7 @@ import {
 	formatShortDateTime,
 	formatTime,
 	formatWeekdayTime,
+	zoneParts,
 } from "./format";
 
 describe("formatBytes (base 1000)", () => {
@@ -171,5 +172,23 @@ describe("a bad timestamp", () => {
 			expect(formatRange(bad, good)).toBe("—");
 			expect(formatRange(good, bad)).toBe("—");
 		}
+	});
+});
+
+describe("zoneParts", () => {
+	const at = Date.UTC(2026, 11, 22, 18, 15, 42);
+
+	it("reads a moment on the clock of the given zone, to the minute", () => {
+		// +05:45: midnight there, and the 23rd already
+		expect(zoneParts(at, "Asia/Kathmandu")).toEqual({
+			day: 23,
+			minutes: 0,
+			offsetMs: 345 * 60_000,
+		});
+		expect(zoneParts(at, "UTC")).toEqual({
+			day: 22,
+			minutes: 18 * 60 + 15,
+			offsetMs: 0,
+		});
 	});
 });
