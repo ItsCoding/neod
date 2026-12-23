@@ -189,23 +189,29 @@ describe("taking a move back", () => {
 		await undone();
 	});
 
-	test("the job's own undo does not start an original that lost its TPM state, and keeps the staged copy", async () => {
-		m = await moveRig({ running: true });
-		m.dstHelper.before.stage = () => {
-			m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
-		};
-		m.dst.flushPool = async () => {
-			throw new Error("the disk of box 2 is failing");
-		};
-		const { jobId } = await m.move();
-		await m.rig.jobs.ended(jobId);
-		const view = m.rig.jobs.get(jobId);
-		expect(view?.state).toBe("failed");
-		expect(view?.message).toMatch(/no longer has the TPM state/);
-		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
-		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
-		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
-	});
+	test.each([
+		["missing", null],
+		["empty", [{ name: "tpm2-00.permall", data: "" }]],
+	])(
+		"the job's own undo does not start an original whose TPM file is %s, and keeps the staged copy",
+		async (_what, tpm) => {
+			m = await moveRig({ running: true });
+			m.dstHelper.before.stage = () => {
+				m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm });
+			};
+			m.dst.flushPool = async () => {
+				throw new Error("the disk of box 2 is failing");
+			};
+			const { jobId } = await m.move();
+			await m.rig.jobs.ended(jobId);
+			const view = m.rig.jobs.get(jobId);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(/no longer has the TPM state/);
+			expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+			expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+		},
+	);
 
 	test("a copy that wrote its disk since it was checked is not deleted: the move stands and the original is kept", async () => {
 		await cutBeforeCommit({ noFirmware: true });
@@ -906,7 +912,7 @@ describe("a Settle that is cut after it defined the original again", () => {
 		[
 			"another",
 			b64("TPM-MADE-BY-A-LATER-START"),
-			/its files there are not the ones that were moved/,
+			/neod cannot tell whether a start changed them or whether they were lost/,
 		],
 	] as const)(
 		"with %s TPM file on the first box the next recovery does not delete the waiting files",

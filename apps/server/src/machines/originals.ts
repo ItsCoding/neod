@@ -65,7 +65,7 @@ const Facts = z.object({
 	gone: z.array(FirmwareKind).default([]),
 	/** The kinds that were as they were copied when neod defined the original again: what differs later is what a start wrote. */
 	whole: z.array(FirmwareKind).default([]),
-	/** The original never left the first box (the move ended before the retire), so its files there are its own whatever they hold. */
+	/** The original never left the first box (the move ended before the retire), so its files there are its own, unless missing or empty. */
 	stayed: z.boolean().default(false),
 	/** Each disk of the copy (`pool/volume`) as it looked after it was read back (`volumeSeen`). */
 	disks: z.record(z.string(), z.string()).default({}),

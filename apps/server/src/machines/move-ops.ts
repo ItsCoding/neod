@@ -369,7 +369,7 @@ export async function revertFirmware(
 // Once the original has left the first box its files there are the very ones that were moved, each one and no other, or what is on the
 // target, staged or in place, may be all there is, and nothing that would delete it is done. That holds also when somebody defined the
 // original again and its files differ: a start that changed them and a start that made new, empty ones look the same afterwards. Only an
-// original that never left (`stayed`) has files of its own whatever they hold, until the box was found without them.
+// original that never left (`stayed`) has files of its own that may differ, until one was found missing or empty (never the newer one).
 //
 // What a look finds is written down (`noteFirst`), because a later start hides it; what is said about it is `move-says.ts`.
 
@@ -470,7 +470,7 @@ function differences(
 	if (!copied) return held.length === 0 || lost ? [] : null;
 	// (the move is marked `moving` before the original is retired, so one that is still `copying` never took it from its box)
 	const stayed = facts?.stayed || env.originals.get(uuid)?.state === "copying";
-	if (held.length > 0 && defined && stayed && !lost) return null;
+	if (defined && stayed && !lost && !missing(recorded, own, kind)) return null;
 	const out = copied
 		.filter((key) => own[key] !== recorded[key])
 		.map(

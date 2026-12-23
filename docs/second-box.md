@@ -335,7 +335,7 @@ that were copied: none missing, empty, different or added. When they are not, an
 the move back nor going back deletes anything there: the move says what differs and stays. That holds also when somebody defined the
 original on the first box again by hand: a start that changed the files and a start that made new, empty ones look the same afterwards.
 Only an original that never left its box (the move ended before that) may have changed them itself, so there it is enough that the
-files are there.
+files are there and not empty.
 
 When no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
 autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder

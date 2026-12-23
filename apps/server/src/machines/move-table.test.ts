@@ -1,7 +1,7 @@
 import { NeoError, type OriginalState } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
-import { goBack } from "./move-ops.js";
+import { goBack, noteBeforeDefine } from "./move-ops.js";
 import {
 	type MoveRig,
 	MV,
@@ -195,6 +195,25 @@ describe("defined on box 1, started after neod put it back", () => {
 		);
 		kept();
 	});
+
+	test("its files were changed when a Settle that was cut defined it: never called the current machine", async () => {
+		await cut("moving");
+		await removeCopy();
+		FIRST.changed();
+		const row = rowOf();
+		if (!row) throw new Error("no row");
+		await noteBeforeDefine(envFor(m.startDeps, row), row);
+		await defineOnBox1();
+		expect(facts()).toMatchObject({
+			lost: ["tpm"],
+			gone: [],
+			whole: ["nvram"],
+		});
+		const detail = await home();
+		expect(detail).toMatch(UNSURE);
+		expect(detail).not.toMatch(FINE);
+		kept();
+	});
 });
 
 describe("defined on box 2 only, being taken back", () => {
@@ -301,19 +320,51 @@ test("a finished move whose copy was removed by hand: going back says on Home th
 	);
 });
 
-test("an original that never left its box may have run: its own files count, and the copies go", async () => {
-	m = await moveRig();
-	m.dstHelper.hang.push({ step: "stage" });
-	await m.move();
-	await vi.waitFor(
-		() => expect(m.dstHelper.steps).toContain(`stage:${m.uuid}`),
-		{ timeout: 10_000 },
+describe("an original that never left its box: cut while copying, with the files staged on box 2", () => {
+	/** The panel died while box 1 wrote its disks out: the next step would have marked the move and retired the original. */
+	async function cutWhileCopying(): Promise<void> {
+		m = await moveRig();
+		const flush = vi.fn(() => new Promise<never>(() => {}));
+		m.src.flushPool = flush;
+		await m.move();
+		await vi.waitFor(() => expect(flush).toHaveBeenCalled(), {
+			timeout: 10_000,
+		});
+		expect(rowOf()?.state).toBe("copying");
+		expect(await m.src.get(MV)).not.toBeNull();
+		kept();
+	}
+
+	test("it may have run: its own files count, and the copies go", async () => {
+		await cutWhileCopying();
+		await startOnBox1();
+		expect(await home()).toBe("");
+		expect(rowOf()).toBeNull();
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+	});
+
+	// an empty file is never the newer one
+	test.each(["missing", "empty"] as const)(
+		"its TPM file is %s: the good files on box 2 stay, and Home says it",
+		async (first) => {
+			await cutWhileCopying();
+			FIRST[first]();
+			// (the second look finds the move marked as being taken back)
+			for (const _look of [1, 2]) {
+				const detail = await home();
+				expect(detail).toMatch(PUT_BACK);
+				expect(detail).toMatch(`tpm2-00.permall is ${first}`);
+				expect(detail).not.toMatch(FINE);
+				kept();
+				expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+				expect(facts()).toMatchObject({ lost: ["tpm"], gone: ["tpm"] });
+			}
+			FIRST.whole();
+			expect(await home()).toBe("");
+			expect(rowOf()).toBeNull();
+		},
 	);
-	expect(rowOf()?.state).toBe("copying");
-	await startOnBox1();
-	expect(await home()).toBe("");
-	expect(rowOf()).toBeNull();
-	expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
 });
 
 // ---- the sentences alone, over every combination of the facts ----
