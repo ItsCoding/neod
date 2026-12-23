@@ -15,6 +15,7 @@ import {
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
+	noteBeforeDefine,
 	noteKeptOriginal,
 	onlyOnTarget,
 	onSide,
@@ -372,6 +373,7 @@ export async function settleMove(
 			: () => {};
 	try {
 		if (choice.id === "define-original" && row) {
+			await noteBeforeDefine(env, row);
 			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
 			await defineOriginal(env, row, { autostart: lost === null });
 			// it was on no box until now: its files must still be the ones that were moved

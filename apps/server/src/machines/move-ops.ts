@@ -457,6 +457,27 @@ const notDefined = async (
 ): Promise<boolean> => (await machineThere(env, env.from, row)) === null;
 
 /**
+ * Before a settle defines the original again: what differs from what was moved is written down first. Once it is defined, presence
+ * counts, and a settle that is cut after the define (a box that drops out, a panel that dies) would leave nothing that says the files
+ * were wrong. It stops nothing: a first box that cannot be read, or does not answer, notes both.
+ */
+export async function noteBeforeDefine(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+): Promise<void> {
+	if (!env.originals.facts(row.uuid)?.original) return;
+	const read = await readOriginal(env, row).catch(() => null);
+	const own = read ? fingerprintOf(read) : {};
+	noteLost(
+		env,
+		row.uuid,
+		(["tpm", "nvram"] as const).filter(
+			(kind) => differences(env, row.uuid, own, kind, true) !== null,
+		),
+	);
+}
+
+/**
  * The original was defined again and is dropped now ("defined on both boxes"): it may have run, so what it holds now is what the kept
  * original holds. Not for a kind that was found lost: what a later start made never stands for what was moved.
  */

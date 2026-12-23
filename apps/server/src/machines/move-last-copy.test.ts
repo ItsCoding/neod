@@ -893,3 +893,53 @@ describe("box 2 cannot read its own UEFI and TPM files", () => {
 		await undone();
 	});
 });
+
+describe("a Settle that is cut after it defined the original again", () => {
+	test.each([
+		["an empty", ""],
+		["another", b64("TPM-MADE-BY-A-LATER-START")],
+	] as const)(
+		"with %s TPM file on the first box the next recovery does not delete the waiting files",
+		async (_what, data) => {
+			await cutBeforeCommit();
+			await noCopy();
+			m.srcHelper.state.set(m.uuid, {
+				nvram: NVRAM,
+				tpm: [{ name: "tpm2-00.permall", data }],
+			});
+			// box 2 goes away just after the original is defined
+			const define = m.src.defineXml.bind(m.src);
+			m.src.defineXml = async (xml, mode) => {
+				const done = await define(xml, mode);
+				m.dstHelper.down.value = true;
+				return done;
+			};
+			await expect(settleWith("define-original")).rejects.toThrow();
+			expect(await m.src.get(MV)).not.toBeNull();
+			m.src.defineXml = define;
+			m.dstHelper.down.value = false;
+			await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+			expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+		},
+	);
+
+	test("with a first box that cannot be read at that moment: the files wait until it shows them again", async () => {
+		await cutBeforeCommit();
+		await noCopy();
+		unreadable();
+		const define = m.src.defineXml.bind(m.src);
+		m.src.defineXml = async (xml, mode) => {
+			const done = await define(xml, mode);
+			m.dstHelper.down.value = true;
+			return done;
+		};
+		await expect(settleWith("define-original")).rejects.toThrow();
+		m.src.defineXml = define;
+		m.dstHelper.down.value = false;
+		m.srcHelper.before.read = undefined;
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+});
