@@ -1,104 +1,112 @@
-import type { ProcessesEvent, ProcessRow, ProcTopResult } from "@neo/shared";
+import "@/test/locale-en-gb";
+import type { ProcessesOverviewEvent, ProcessUse } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
+import {
+	ALL,
+	CADDY,
+	IMMICH,
+	JELLYFIN,
+	KB,
+	MB,
+	PG1,
+	proc,
+	sample,
+} from "./fixtures";
 import { ProcessesTab } from "./index";
 
 type Observer = {
-	onData: (event: ProcessesEvent) => void;
+	onData: (event: ProcessesOverviewEvent) => void;
 	onError?: (error: unknown) => void;
 	onConnectionStateChange?: (s: { state: string }) => void;
 };
-const mocks = vi.hoisted(() => ({ subscribe: vi.fn(), confirm: vi.fn() }));
-const reauth = mocks.confirm;
+const mocks = vi.hoisted(() => ({
+	subscribe: vi.fn(),
+	confirm: vi.fn(),
+	system: vi.fn(),
+}));
 vi.mock("@/lib/trpc", () => ({
-	trpcClient: { processes: { live: { subscribe: mocks.subscribe } } },
+	trpcClient: {
+		processes: { overview: { subscribe: mocks.subscribe } },
+		activity: { system: { query: mocks.system } },
+	},
 }));
 vi.mock("@/features/auth/ConfirmDialog", () => ({
 	useConfirm: () => ({ requestConfirm: mocks.confirm }),
 }));
 
 const subs: Array<{
-	input: { sort: string; limit: number };
+	input: { view: string };
 	observer: Observer;
 	unsubscribe: ReturnType<typeof vi.fn>;
 }> = [];
 const last = () => subs[subs.length - 1] as (typeof subs)[number];
-
-const proc = (over: Partial<ProcessRow> & { pid: number }): ProcessRow => ({
-	user: "root",
-	name: `proc${over.pid}`,
-	command: `/usr/bin/proc${over.pid} --flag`,
-	cpuPct: 0,
-	rssBytes: 1024 * 1024,
-	scope: { kind: "host", name: "host" },
-	...over,
-});
-
-const ROWS: ProcessRow[] = [
-	proc({
-		pid: 10,
-		name: "qemu-system-x86",
-		command: "/usr/bin/qemu-system-x86_64 -name guest=dev-debian-01",
-		cpuPct: 61.5,
-		rssBytes: 4 * 1e9,
-		scope: { kind: "vm", name: "dev-debian-01" },
-	}),
-	proc({
-		pid: 20,
-		name: "postgres",
-		user: "70",
-		command: "postgres -c max_connections=100",
-		cpuPct: 12.25,
-		rssBytes: 300 * 1e6,
-		scope: { kind: "container", name: "whoami/db" },
-	}),
-	proc({
-		pid: 30,
-		name: "node",
-		user: "neo",
-		command: "node main.js --password=[redacted]",
-		cpuPct: 3,
-		rssBytes: 200 * 1e6,
-		scope: { kind: "unit", name: "neo.service" },
-	}),
-];
-
-const top = (sort: "cpu" | "mem" = "cpu", rows = ROWS): ProcTopResult => ({
-	sort,
-	sampledAt: 1,
-	windowMs: 400,
-	cpuCount: 8,
-	memTotalBytes: 32 * 1e9,
-	totalProcesses: 211,
-	truncated: false,
-	processes: rows,
-});
-
-const send = (event: ProcessesEvent) =>
+const send = (event: ProcessesOverviewEvent) =>
 	act(() => {
 		last().observer.onData(event);
 	});
+const show = (processes: ProcessUse[] = ALL, over = {}) =>
+	send(sample(processes, over));
 
-function renderTab() {
+function renderTab(host?: Partial<AppHost>) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
+	const tab = <ProcessesTab />;
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<ProcessesTab />
+			{host ? (
+				<AppHostContext.Provider
+					value={{
+						kind: "window",
+						app: "activity",
+						wide: true,
+						visible: true,
+						setImmersive: () => {},
+						setBadge: () => {},
+						back: () => {},
+						...host,
+					}}
+				>
+					{tab}
+				</AppHostContext.Provider>
+			) : (
+				tab
+			)}
 		</QueryClientProvider>,
 	);
 }
 
-const bodyRows = () =>
-	within(screen.getByRole("table").querySelector("tbody") as HTMLElement)
-		.getAllByRole("row")
-		.map((r) => within(r).getAllByRole("cell")[0]?.textContent ?? "");
+// `hidden`: behind the open details the list is hidden from screen readers
+const table = () =>
+	screen.getByRole("table", { name: "Processes", hidden: true });
+/** The name of every row on the screen, in order. */
+const rowNames = () =>
+	[...table().querySelectorAll("tbody tr")].map(
+		(tr) => tr.querySelector("b")?.textContent?.replace(/^[▸▾]/, "") ?? "",
+	);
+const rowOf = (name: string) => {
+	const found = [...table().querySelectorAll("tbody tr")].find(
+		(tr) => tr.querySelector("b")?.textContent?.replace(/^[▸▾]/, "") === name,
+	);
+	if (!found) throw new Error(`no row ${name}`);
+	return found as HTMLElement;
+};
+const cells = (name: string) =>
+	within(rowOf(name))
+		.getAllByRole("cell")
+		.slice(1)
+		.map((td) => td.textContent);
+const search = () =>
+	screen.getByRole("searchbox", { name: "Search processes" });
+const orderBy = () => screen.getByRole("combobox", { name: "Order by" });
+const list = () => table().closest(".prc-list") as HTMLElement;
 
 let visibility: "visible" | "hidden" = "visible";
 beforeEach(() => {
@@ -108,153 +116,557 @@ beforeEach(() => {
 		configurable: true,
 		get: () => visibility,
 	});
+	mocks.confirm.mockReset();
+	mocks.system.mockReset().mockResolvedValue({
+		at: Date.now(),
+		uptimeSeconds: 3 * 86_400,
+	});
 	mocks.subscribe
 		.mockReset()
-		.mockImplementation(
-			(input: { sort: string; limit: number }, observer: Observer) => {
-				const unsubscribe = vi.fn();
-				subs.push({ input, observer, unsubscribe });
-				return { unsubscribe };
-			},
-		);
+		.mockImplementation((input: { view: string }, observer: Observer) => {
+			const unsubscribe = vi.fn();
+			subs.push({ input, observer, unsubscribe });
+			return { unsubscribe };
+		});
 	mockViewport(true);
 });
 
-describe("ProcessesTab", () => {
-	it("subscribes to the CPU ranking with the most rows and shows what it is waiting for", () => {
+describe("the list", () => {
+	it("subscribes to the processes and says what it waits for", () => {
 		renderTab();
-		expect(subs).toHaveLength(1);
-		expect(last().input).toEqual({ sort: "cpu", limit: 100 });
-		expect(screen.getByText(/Reading the process list/)).toBeTruthy();
+		expect(subs.map((s) => s.input)).toEqual([{ view: "processes" }]);
+		expect(screen.getByText("Reading the process list…")).toBeTruthy();
 	});
 
-	it("lists the processes with user, where they live, CPU, memory and number", () => {
+	it("has only the Processes part in the switch", () => {
 		renderTab();
-		send({ kind: "top", stale: false, top: top() });
-		const table = screen.getByRole("table");
-		for (const text of [
-			"qemu-system-x86",
-			"Machine",
-			"dev-debian-01",
-			"whoami/db",
-			"Container",
-			"neo.service",
-			"Service",
-			"61.5%",
-			"12.3%",
-			"4 GB",
-			"300 MB",
-			"node main.js --password=[redacted]",
+		const parts = screen.getByRole("group", { name: "Part" });
+		expect(
+			within(parts)
+				.getAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(["Processes"]);
+	});
+
+	it("shows the columns, the rows by disk use and what the mock says around them", () => {
+		renderTab();
+		show();
+		expect(
+			[...table().querySelectorAll("th")].map((th) =>
+				th.textContent?.replace(/i$/, ""),
+			),
+		).toEqual([
+			"Process",
+			"App",
+			"CPU",
+			"Memory",
+			"Read",
+			"Write",
+			"Network",
+			"NAS",
+		]);
+		expect(rowNames().slice(0, 4)).toEqual([
+			"immich-server",
+			"postgres",
+			"python3",
+			"postgres",
+		]);
+		expect(cells("immich-server")).toEqual([
+			"immich › immich-server",
+			"38.2%",
+			"640 MB",
+			"12.4 MB/s",
+			"310 kB/s",
+			"↓ 42 kB/s↑ 1.1 MB/s",
+			"photos · 12 files",
+		]);
+		expect(cells("jellyfin").at(-1)).toBe("media · 1 folder");
+		expect(cells("caddy")[5]).toBe("↓ 1.2 MB/s↑ 1.2 MB/sTCP only");
+		expect(screen.getByText("Live, every 3 s")).toBeTruthy();
+		expect(
+			screen.getByText(/passwords and tokens in them are hidden/),
+		).toBeTruthy();
+		expect(
+			screen.getByPlaceholderText(
+				"Search process, command, user, app or share…",
+			),
+		).toBeTruthy();
+		for (const chip of [
+			"All",
+			"Using the NAS",
+			"Reading or writing",
+			"Using the network",
 		])
-			expect(within(table).getByText(text), text).toBeTruthy();
-		expect(screen.getByText(/3 busiest of 211 processes/)).toBeTruthy();
-		expect(screen.getByText(/has 8\)/)).toBeTruthy();
+			expect(screen.getByRole("button", { name: chip })).toBeTruthy();
 	});
 
-	it("is ranked by CPU first, and a click on a header sorts the listed rows", async () => {
-		const user = userEvent.setup();
+	it("shows what is unknown or too small as –, never as zero", () => {
 		renderTab();
-		send({ kind: "top", stale: false, top: top() });
-		expect(bodyRows()).toEqual(
-			expect.arrayContaining([expect.stringContaining("qemu")]),
+		show();
+		expect(cells("Kernel")).toEqual([
+			"Kernel",
+			"1.4%",
+			"–",
+			"–",
+			"–",
+			"–",
+			"–",
+		]);
+		expect(cells("NFS client (kernel)")).toEqual([
+			"Kernel",
+			"–",
+			"–",
+			"–",
+			"–",
+			"↓ 12.3 MB/s↑ 180 kB/s",
+			"–",
+		]);
+		expect(table().textContent).not.toMatch(/\b0(\.0)? ?(B|%|kB)/);
+	});
+
+	it("says why a process that shares its network has no numbers", () => {
+		renderTab();
+		show([PG1]);
+		expect(
+			within(rowOf("postgres")).getByTitle(
+				"This process shares its network with 2 others in immich › database. Turn on Group by app to see it.",
+			).textContent,
+		).toBe("–");
+	});
+
+	it("names the kernel rows and opens no details for them", () => {
+		renderTab();
+		show();
+		expect(rowOf("Kernel").title).toBe(
+			"Kernel threads. Data written to the NAS is counted for the program that wrote it, not here.",
 		);
-		expect(bodyRows()[0]).toContain("qemu-system-x86");
-		const cpu = screen.getByRole("columnheader", { name: /CPU/ });
-		expect(cpu.getAttribute("aria-sort")).toBe("descending");
-		await user.click(screen.getByRole("button", { name: /Process/ }));
-		expect(bodyRows()[0]).toContain("node");
+		expect(within(rowOf("Kernel")).getByText("kernel threads")).toBeTruthy();
 		expect(
-			screen
-				.getByRole("columnheader", { name: /Process/ })
-				.getAttribute("aria-sort"),
-		).toBe("ascending");
-		await user.click(screen.getByRole("button", { name: /Process/ }));
-		expect(bodyRows()[0]).toContain("qemu-system-x86");
-		await user.click(screen.getByRole("button", { name: /Memory/ }));
-		// the first click on a column sorts ascending: the smallest first
-		expect(bodyRows()[0]).toContain("node");
-		await user.click(screen.getByRole("button", { name: /Memory/ }));
-		expect(bodyRows()[0]).toContain("qemu-system-x86");
-		await user.click(screen.getByRole("button", { name: /User/ }));
-		expect(bodyRows()[0]).toContain("postgres");
-		await user.click(screen.getByRole("button", { name: /PID/ }));
-		expect(bodyRows()[0]).toContain("qemu-system-x86");
+			within(rowOf("NFS client (kernel)")).getByText(
+				"the connection from this server to the NAS",
+			),
+		).toBeTruthy();
+		for (const name of ["Kernel", "NFS client (kernel)"]) {
+			expect(within(rowOf(name)).queryByRole("button")).toBeNull();
+			fireEvent.click(rowOf(name));
+		}
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
+});
 
-	it("choosing the memory ranking asks the server again and sorts by memory", async () => {
+describe("order, filter and search", () => {
+	it("orders by a header, turns it, and by the select", async () => {
 		const user = userEvent.setup();
 		renderTab();
-		send({ kind: "top", stale: false, top: top() });
-		await user.click(screen.getByRole("button", { name: "Top by memory" }));
-		expect(subs[0]?.unsubscribe).toHaveBeenCalled();
-		expect(last().input).toEqual({ sort: "mem", limit: 100 });
-		// the list of the old ranking is gone until the new one arrives
-		expect(screen.queryByRole("table")).toBeNull();
-		send({
-			kind: "top",
-			stale: false,
-			top: top("mem", [ROWS[0] as ProcessRow, ROWS[1] as ProcessRow]),
-		});
+		show();
+		const header = (name: RegExp) => screen.getByRole("columnheader", { name });
+		expect(header(/^Read/).getAttribute("aria-sort")).toBe("descending");
+		expect(header(/^Write/).getAttribute("aria-sort")).toBe("descending");
+		await user.click(screen.getByRole("button", { name: "CPU" }));
+		expect(rowNames()[0]).toBe("python3");
+		expect(header(/^CPU/).getAttribute("aria-sort")).toBe("descending");
+		expect(header(/^Read/).getAttribute("aria-sort")).toBeNull();
+		await user.click(screen.getByRole("button", { name: "CPU" }));
+		expect(rowNames().at(-1)).toBe("python3");
+		await user.selectOptions(orderBy(), "write");
+		expect(rowNames()[0]).toBe("postgres");
+		await user.selectOptions(orderBy(), "name");
+		expect(rowNames()[0]).toBe("caddy");
 		expect(
-			screen
-				.getByRole("columnheader", { name: /Memory/ })
-				.getAttribute("aria-sort"),
-		).toBe("descending");
+			within(orderBy())
+				.getAllByRole("option")
+				.map((o) => o.textContent),
+		).toEqual([
+			"Disk use (read + write)",
+			"Read",
+			"Write",
+			"Network",
+			"CPU",
+			"Memory",
+			"Name",
+		]);
 	});
 
-	it("searches name, command, user and where, and clears", async () => {
+	it("filters to who uses the NAS", async () => {
 		const user = userEvent.setup();
 		renderTab();
-		send({ kind: "top", stale: false, top: top() });
-		const search = screen.getByRole("searchbox", { name: "Search processes" });
-		await user.type(search, "whoami");
-		expect(bodyRows()).toHaveLength(1);
-		expect(bodyRows()[0]).toContain("postgres");
-		await user.clear(search);
-		await user.type(search, "neo");
-		expect(bodyRows()[0]).toContain("node");
-		await user.clear(search);
-		await user.type(search, "30");
-		expect(bodyRows()).toHaveLength(1);
-		await user.clear(search);
-		await user.type(search, "no such thing");
+		show();
+		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
+		expect(rowNames()).toEqual([
+			"immich-server",
+			"python3",
+			"filebrowser",
+			"jellyfin",
+		]);
+	});
+
+	it("searches, and says when nothing matches", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show();
+		await user.type(search(), "immich_ml");
+		expect(rowNames()).toEqual(["python3"]);
+		await user.clear(search());
+		await user.type(search(), "plex");
 		expect(screen.getByText("No process matches")).toBeTruthy();
+		expect(
+			screen.getByText("Nothing in the 214 processes matches “plex”."),
+		).toBeTruthy();
 		await user.click(screen.getByRole("button", { name: "Clear search" }));
-		expect(bodyRows()).toHaveLength(3);
+		expect(rowNames().length).toBe(ALL.length);
 	});
 
-	it("says what to do when the helper cannot answer", () => {
+	it("says when no process has files open on a NAS share", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([CADDY]);
+		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
+		expect(
+			screen.getByText("No process has files open on a NAS share right now."),
+		).toBeTruthy();
+		expect(screen.queryByRole("table")).toBeNull();
+	});
+
+	it.each([
+		[
+			"Reading or writing",
+			"Nothing in the 214 processes is reading or writing right now.",
+		],
+		[
+			"Using the network",
+			"Nothing in the 214 processes is using the network right now.",
+		],
+	])("says when the filter %s finds nothing", async (chip, text) => {
+		const user = userEvent.setup();
+		renderTab();
+		show([JELLYFIN].map((p) => ({ ...p, net: null })));
+		await user.click(screen.getByRole("button", { name: chip }));
+		expect(screen.getByText(text)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
+	});
+});
+
+describe("group by app", () => {
+	it("folds into apps with their sums, and unfolds one", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show();
+		await user.click(screen.getByRole("switch", { name: "Group by app" }));
+		expect(rowNames()).toEqual([
+			"immich",
+			"filebrowser",
+			"jellyfin",
+			"Kernel",
+			"neo-caddy",
+		]);
+		expect(within(rowOf("immich")).getByText("5 processes")).toBeTruthy();
+		expect(cells("immich")).toEqual([
+			"Stack",
+			"114.6%",
+			"2.1 GB",
+			"13.4 MB/s",
+			"1.8 MB/s",
+			"↓ 50 kB/s↑ 1.1 MB/s",
+			"photos · 13 files",
+		]);
+		const unfold = within(rowOf("immich")).getByRole("button", {
+			expanded: false,
+		});
+		await user.click(unfold);
+		expect(rowNames().slice(0, 6)).toEqual([
+			"immich",
+			"immich-server",
+			"postgres",
+			"python3",
+			"postgres",
+			"postgres",
+		]);
+		expect(cells("immich-server")[0]).toBe("immich › immich-server");
+		await user.click(rowOf("immich"));
+		expect(rowNames()).toHaveLength(5);
+	});
+});
+
+describe("the order holds while somebody works with the list", () => {
+	const fast = (p: ProcessUse, readBps: number) => ({ ...p, readBps });
+	const a = proc({ pid: 1, name: "a", readBps: 3 * MB });
+	const b = proc({ pid: 2, name: "b", readBps: 2 * MB });
+	const c = proc({ pid: 3, name: "c", readBps: 9 * MB });
+
+	it("under the pointer: values go on, new ones come at the bottom, ended ones stay", () => {
+		renderTab();
+		show([a, b]);
+		fireEvent.pointerEnter(list(), { pointerType: "mouse" });
+		expect(screen.getByText("Live, order held")).toBeTruthy();
+		show([fast(b, 5 * MB), c]);
+		expect(rowNames()).toEqual(["a", "b", "c"]);
+		expect(rowOf("a").dataset.ended).toBe("true");
+		expect(cells("a").slice(1)).toEqual(["–", "–", "–", "–", "–", "–"]);
+		expect(cells("b")[3]).toBe("5.0 MB/s");
+		fireEvent.pointerLeave(list(), { pointerType: "mouse" });
+		expect(rowNames()).toEqual(["c", "b"]);
+		expect(screen.getByText("Live, every 3 s")).toBeTruthy();
+	});
+
+	it("while a finger touches it, and 3 s after", () => {
+		vi.useFakeTimers();
+		try {
+			renderTab();
+			show([a, b]);
+			fireEvent.touchStart(list());
+			show([a, fast(b, 5 * MB)]);
+			expect(rowNames()).toEqual(["a", "b"]);
+			fireEvent.touchEnd(list(), { touches: [] });
+			act(() => vi.advanceTimersByTime(2_900));
+			show([a, fast(b, 6 * MB)]);
+			expect(rowNames()).toEqual(["a", "b"]);
+			act(() => vi.advanceTimersByTime(200));
+			expect(rowNames()).toEqual(["b", "a"]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("while the keyboard focus is in it", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([a, b]);
+		const name = within(rowOf("a")).getByRole("button");
+		act(() => {
+			// jsdom: what the keyboard focuses matches :focus-visible
+			fireEvent.keyDown(document.body, { key: "Tab" });
+			name.focus();
+		});
+		show([a, fast(b, 5 * MB)]);
+		expect(rowNames()).toEqual(["a", "b"]);
+		await user.click(search());
+		expect(rowNames()).toEqual(["b", "a"]);
+	});
+
+	it("keeps the focus on a row whose process ends, which opens nothing any more", () => {
+		renderTab();
+		show([a, b]);
+		const name = within(rowOf("a")).getByRole("button");
+		act(() => {
+			fireEvent.keyDown(document.body, { key: "Tab" });
+			name.focus();
+		});
+		show([b]);
+		expect(document.activeElement).toBe(name);
+		expect(name.getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(name);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("while the details are open", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([a, b]);
+		await user.click(rowOf("b"));
+		fireEvent.pointerLeave(list(), { pointerType: "mouse" });
+		show([a, fast(b, 5 * MB)]);
+		expect(rowNames()).toEqual(["a", "b"]);
+		await user.click(screen.getByRole("button", { name: "Close" }));
+		fireEvent.pointerLeave(list(), { pointerType: "mouse" });
+		act(() => (document.activeElement as HTMLElement | null)?.blur());
+		expect(rowNames()).toEqual(["b", "a"]);
+	});
+
+	it("but another order or search is another list", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([a, b]);
+		fireEvent.pointerEnter(list(), { pointerType: "mouse" });
+		await user.selectOptions(orderBy(), "name");
+		fireEvent.pointerEnter(list(), { pointerType: "mouse" });
+		expect(rowNames()).toEqual(["a", "b"]);
+		await user.click(screen.getByRole("button", { name: "Read" }));
+		expect(rowNames()).toEqual(["a", "b"]);
+		await user.click(screen.getByRole("button", { name: "Read" }));
+		expect(rowNames()).toEqual(["b", "a"]);
+	});
+});
+
+describe("details", () => {
+	const open = async (name: string, processes: ProcessUse[] = ALL) => {
+		const user = userEvent.setup();
+		renderTab();
+		show(processes);
+		await user.click(rowOf(name));
+		return { user, panel: await screen.findByRole("dialog") };
+	};
+
+	it("says who the process is and what it has open on the NAS", async () => {
+		const { panel } = await open("immich-server");
+		expect(
+			within(panel).getByRole("heading", {
+				name: "immich-server (process 4181)",
+			}),
+		).toBeTruthy();
+		const text = panel.textContent ?? "";
+		for (const part of [
+			"App: immich › immich-server",
+			"User: root",
+			"Command: node /usr/src/app/server/dist/main.js",
+			"CPU 38.2% · Memory 640 MB",
+			"Network: ↓ 42 kB/s ↑ 1.1 MB/s",
+			"Open on the NAS",
+			"photos › /2024/IMG_0412.HEIC",
+			"inside the app as /usr/src/app/upload/library/2024/IMG_0412.HEIC",
+			"photos › /2024folder",
+			"photos › (deleted)deleted while still open; the NAS no longer tells its name",
+			"and 7 more",
+			"File names are shown only here and in the history of the last 7 days.",
+		])
+			expect(text, part).toContain(part);
+		expect(within(panel).getAllByText("In use")).toHaveLength(2);
+		expect(
+			within(panel).getByTitle(
+				"Its read or write position moved 24 MB since the last look. Reads from memory count here too.",
+			),
+		).toBeTruthy();
+		// started 3 days of uptime ago, a little after the host
+		expect(
+			await within(panel).findByText(/Running since \w{3} \d/),
+		).toBeTruthy();
+	});
+
+	it("says no In use for a holder that only has files open", async () => {
+		const { panel } = await open("jellyfin");
+		expect(panel.textContent).toContain("media › /Movies");
+		expect(panel.textContent).toContain(
+			"folder · inside the app as /media/Movies",
+		);
+		expect(within(panel).queryByText("In use")).toBeNull();
+	});
+
+	it("shows an unmapped file as the app sees it", async () => {
+		const { panel } = await open("filebrowser");
+		expect(panel.textContent).toContain(
+			"media: /srv/Home Videos/beach-2019.movthe path as the app sees it; its place inside the share is not known",
+		);
+	});
+
+	it("says when nothing is open, with the shared network sentence", async () => {
+		const { panel } = await open("postgres", [PG1]);
+		expect(panel.textContent).toContain("No files open on a NAS share.");
+		expect(panel.textContent).toContain(
+			"This process shares its network with 2 others in immich › database. Turn on Group by app to see it.",
+		);
+	});
+
+	it("follows the process, and says – for one that ended", async () => {
+		const { panel } = await open("immich-server");
+		show([{ ...IMMICH, cpuPct: 12 }]);
+		expect(panel.textContent).toContain("CPU 12.0%");
+		show([CADDY]);
+		expect(panel.textContent).toContain("immich-server (process 4181)");
+		expect(panel.textContent).toContain("CPU – · Memory –");
+		expect(panel.textContent).toContain("Network: –");
+		expect(panel.textContent).toContain("No files open on a NAS share.");
+	});
+
+	it("closes", async () => {
+		const { user } = await open("caddy");
+		await user.click(screen.getByRole("button", { name: "Close" }));
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+});
+
+describe("column help", () => {
+	it.each([
+		[
+			"Read",
+			"What the process made this server fetch from a disk or the NAS. Reads answered from memory do not count. It can include programs this one started that have ended.",
+		],
+		[
+			"Write",
+			"What the process wrote, counted when it wrote it. The disk or the NAS may get it about half a minute later. It can include programs this one started that have ended.",
+		],
+		[
+			"Network",
+			"Data sent and received. Apps with their own network show the app's total. Programs of the host count TCP only.",
+		],
+		[
+			"NAS",
+			"Shares this process had files or folders open on when neod last looked.",
+		],
+	])("explains %s", async (column, text) => {
+		const user = userEvent.setup();
+		renderTab();
+		show();
+		await user.click(screen.getByRole("button", { name: `About ${column}` }));
+		expect(screen.getByText(text)).toBeTruthy();
+	});
+
+	it("explains all four at once on a phone", async () => {
+		mockViewport(false);
+		const user = userEvent.setup();
+		renderTab();
+		show();
+		await user.click(screen.getByRole("button", { name: "About the columns" }));
+		const help = screen.getByRole("dialog", { name: "About the columns" });
+		for (const column of ["Read: ", "Write: ", "Network: ", "NAS: "])
+			expect(help.textContent).toContain(column);
+	});
+});
+
+describe("what the server says about the list", () => {
+	it("is not available while the helper never answered", () => {
 		renderTab();
 		send({
 			kind: "unavailable",
-			message:
-				"neo-helper is not running (sudo systemctl status neo-helper.socket)",
+			message: "The host did not answer",
+			answer: sample().answer,
+			shares: [],
 		});
 		expect(screen.getByText("The process list is not available")).toBeTruthy();
-		expect(screen.getByText(/systemctl status neo-helper.socket/)).toBeTruthy();
+		expect(
+			screen.getByText("The host did not answer. neod tries again on its own."),
+		).toBeTruthy();
+		expect(screen.queryByRole("searchbox")).toBeNull();
 		expect(screen.queryByRole("table")).toBeNull();
 	});
 
-	it("marks a list that is a few seconds old", () => {
+	it("is old: dimmed and said so", () => {
 		renderTab();
-		send({ kind: "top", stale: true, top: top() });
+		show(ALL, { stale: true });
 		expect(screen.getByText("Showing the last list")).toBeTruthy();
-		expect(screen.getByRole("table")).toBeTruthy();
-		send({ kind: "top", stale: false, top: top() });
+		expect(list().classList.contains("prc-stale")).toBe(true);
+		expect(screen.queryByText("Live, every 3 s")).toBeNull();
+		show();
 		expect(screen.queryByText("Showing the last list")).toBeNull();
+		expect(list().classList.contains("prc-stale")).toBe(false);
 	});
 
-	it("asks again at once when the lease ends, and keeps showing the list", () => {
+	it("is cut: more processes than the list reads", () => {
 		renderTab();
-		send({ kind: "top", stale: false, top: top() });
+		show(ALL, { truncated: true, totalProcesses: 20_000 });
+		expect(
+			screen.getByText(
+				"This host has more than 16,384 processes; the list shows the first 10.",
+			),
+		).toBeTruthy();
+		show(ALL, { truncated: true, totalProcesses: 2_500 });
+		expect(
+			screen.getByText(
+				"This host has 2,500 processes; the list shows 10 of them.",
+			),
+		).toBeTruthy();
+	});
+});
+
+describe("asking the server", () => {
+	it("asks again at once when the lease ends, and keeps the list", () => {
+		renderTab();
+		show();
 		send({ kind: "lease-ended" });
 		expect(subs).toHaveLength(2);
 		expect(subs[0]?.unsubscribe).toHaveBeenCalled();
-		expect(last().input).toEqual({ sort: "cpu", limit: 100 });
-		expect(screen.getByRole("table")).toBeTruthy();
+		expect(table()).toBeTruthy();
 	});
 
-	it("opens no subscription while the page is hidden, and one when it is shown", () => {
+	it("asks for nothing while the page is hidden", () => {
 		visibility = "hidden";
 		renderTab();
 		expect(subs).toHaveLength(0);
@@ -270,22 +682,26 @@ describe("ProcessesTab", () => {
 		expect(subs[0]?.unsubscribe).toHaveBeenCalled();
 	});
 
-	it("closes the subscription when the tab goes away", () => {
-		const view = renderTab();
-		view.unmount();
+	it("asks for nothing while its window is minimised", () => {
+		renderTab({ visible: false });
+		expect(subs).toHaveLength(0);
+	});
+
+	it("stops when the tab goes away", () => {
+		renderTab().unmount();
 		expect(subs[0]?.unsubscribe).toHaveBeenCalled();
 	});
 
-	it("tells the owner when the connection dropped, and a server error retries later", () => {
+	it("says that the connection dropped, and tries again after a server error", () => {
 		vi.useFakeTimers();
 		try {
 			renderTab();
-			send({ kind: "top", stale: false, top: top() });
+			show();
 			act(() => {
 				last().observer.onConnectionStateChange?.({ state: "connecting" });
 			});
 			expect(screen.getByText("Reconnecting")).toBeTruthy();
-			send({ kind: "top", stale: false, top: top() });
+			show();
 			expect(screen.queryByText("Reconnecting")).toBeNull();
 			act(() => {
 				last().observer.onError?.(new Error("closed"));
@@ -301,31 +717,28 @@ describe("ProcessesTab", () => {
 	});
 
 	it("asks for the 12 h sign-in when the server wants it, then subscribes again", async () => {
-		reauth.mockResolvedValue(undefined);
+		mocks.confirm.mockResolvedValue(undefined);
 		renderTab();
 		await act(async () => {
 			last().observer.onError?.(confirmRequiredError());
 		});
-		expect(reauth).toHaveBeenCalledTimes(1);
+		expect(mocks.confirm).toHaveBeenCalledTimes(1);
 		expect(subs).toHaveLength(2);
-		send({ kind: "top", stale: false, top: top() });
-		expect(screen.getByRole("table")).toBeTruthy();
+		show();
+		expect(table()).toBeTruthy();
 	});
 
 	it("says so when the sign-in is not confirmed, and Try again asks once more", async () => {
 		const user = userEvent.setup();
-		reauth.mockRejectedValueOnce(new Error("cancelled"));
+		mocks.confirm.mockRejectedValueOnce(new Error("cancelled"));
 		renderTab();
 		await act(async () => {
 			last().observer.onError?.(confirmRequiredError());
 		});
 		expect(screen.getByText("The process list was not opened")).toBeTruthy();
 		expect(screen.getByText(/Confirm your sign-in/)).toBeTruthy();
-		expect(subs).toHaveLength(1);
-		reauth.mockResolvedValue(undefined);
 		await user.click(screen.getByRole("button", { name: "Try again" }));
 		expect(subs).toHaveLength(2);
-		expect(subs[0]?.unsubscribe).toHaveBeenCalled();
 	});
 
 	it("shows the server's refusal in its own words and does not retry on a timer", () => {
@@ -341,7 +754,6 @@ describe("ProcessesTab", () => {
 				);
 			});
 			expect(screen.getByText(/Too many process lists are open/)).toBeTruthy();
-			expect(screen.queryByText("Reconnecting")).toBeNull();
 			act(() => {
 				vi.advanceTimersByTime(60_000);
 			});
@@ -350,27 +762,82 @@ describe("ProcessesTab", () => {
 			vi.useRealTimers();
 		}
 	});
+});
 
-	it("shows rows as a list on a phone, with the command under the name", () => {
+describe("on a phone", () => {
+	beforeEach(() => {
 		mockViewport(false);
+	});
+	const card = (name: string) => {
+		const found = [...document.querySelectorAll(".prc-card")].find(
+			(c) => c.querySelector("b")?.textContent?.replace(/^[▸▾]/, "") === name,
+		);
+		if (!found) throw new Error(`no card ${name}`);
+		return found as HTMLElement;
+	};
+
+	it("shows cards: name, app, read and write, NAS chips", () => {
 		renderTab();
-		send({ kind: "top", stale: false, top: top() });
+		show();
 		expect(screen.queryByRole("table")).toBeNull();
-		expect(screen.getByText("qemu-system-x86")).toBeTruthy();
-		expect(screen.getByText(/qemu-system-x86_64 -name guest/)).toBeTruthy();
-		expect(screen.getByText("61.5%")).toBeTruthy();
+		expect(card("immich-server").textContent).toBe(
+			"immich-serverimmich › immich-serverRead 12.4 MB/sWrite 310 kB/sphotos · 12 files",
+		);
+		expect(card("Kernel").tagName).toBe("DIV");
+		expect(screen.getByText(/passwords and tokens/)).toBeTruthy();
 	});
 
-	it("has no accessibility violations, as a table or as a list", async () => {
-		const view = renderTab();
-		send({ kind: "top", stale: false, top: top() });
-		const desktop = await axe(view.container);
-		expect(desktop.violations.map((v) => v.id)).toEqual([]);
-		view.unmount();
-		mockViewport(false);
-		const phone = renderTab();
-		send({ kind: "top", stale: false, top: top() });
-		const small = await axe(phone.container);
-		expect(small.violations.map((v) => v.id)).toEqual([]);
+	it.each([
+		["cpu", "CPU 38.2%"],
+		["mem", "640 MB"],
+		["net", "↓ 42 kB/s ↑ 1.1 MB/s"],
+	])("adds the value it is ordered by: %s", async (key, value) => {
+		const user = userEvent.setup();
+		renderTab();
+		show();
+		await user.selectOptions(orderBy(), key);
+		expect(card("immich-server").textContent).toContain(value);
 	});
+
+	it("unfolds an app and opens the details", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([
+			PG1,
+			{
+				...PG1,
+				pid: 4411,
+				startTime: 4511,
+				net: PG1.net && { ...PG1.net, rxBps: 5 * KB },
+			},
+		]);
+		await user.click(screen.getByRole("switch", { name: "Group by app" }));
+		await user.click(card("immich"));
+		await user.click(
+			document.querySelector(".prc-card.prc-child") as HTMLElement,
+		);
+		expect((await screen.findByRole("dialog")).textContent).toContain(
+			"This process shares its network with 2 others in immich › database.",
+		);
+	});
+});
+
+it("has no accessibility violations, as a table, as cards and with the details", async () => {
+	const user = userEvent.setup();
+	const view = renderTab();
+	show();
+	const desktop = await axe(view.container);
+	expect(desktop.violations.map((v) => v.id)).toEqual([]);
+	await user.click(rowOf("immich-server"));
+	await screen.findByRole("dialog");
+	const details = await axe(document.body);
+	expect(
+		details.violations.map((v) => v.id).filter((id) => id !== "region"),
+	).toEqual([]);
+	view.unmount();
+	mockViewport(false);
+	const phone = renderTab();
+	show();
+	const small = await axe(phone.container);
+	expect(small.violations.map((v) => v.id)).toEqual([]);
 });

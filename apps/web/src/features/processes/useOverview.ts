@@ -1,4 +1,4 @@
-import type { ProcessesEvent, ProcSort, ProcTopResult } from "@neo/shared";
+import type { ProcessesOverviewEvent } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useVisible } from "@/features/activity/useVisible";
@@ -6,78 +6,68 @@ import { useConfirm } from "@/features/auth/ConfirmDialog";
 import { isConfirmRequired, neoCode } from "@/lib/errors";
 import { meQueryKey } from "@/lib/session";
 import { trpcClient } from "@/lib/trpc";
+import { useWindowVisible } from "@/lib/window";
 
-export type ProcessesState = {
+export type OverviewSample = Extract<
+	ProcessesOverviewEvent,
+	{ kind: "sample" }
+>;
+
+export type OverviewState = {
 	/** `connecting` until the first message, `reconnecting` after the socket or the subscription dropped. */
 	conn: "connecting" | "live" | "reconnecting";
-	top: ProcTopResult | null;
-	/** The helper failed once and this is the list before that. */
-	stale: boolean;
-	/** The helper cannot answer at all, with what to do about it. */
-	unavailable: string | null;
+	sample: OverviewSample | null;
+	/** The helper never answered: there is no list. */
+	unavailable: boolean;
 	/** The server refused the subscription (too many open, sign-in not confirmed): final, with its own words; `retry` asks again. */
 	refused: string | null;
 };
 
-const INITIAL: ProcessesState = {
+const INITIAL: OverviewState = {
 	conn: "connecting",
-	top: null,
-	stale: false,
-	unavailable: null,
+	sample: null,
+	unavailable: false,
 	refused: null,
 };
 const RETRY_MS = 5000;
 
 /**
- * The busiest processes, ranked by `sort`, while the component is mounted and the page is visible. The server leases each
- * subscription for five minutes and ends it with `lease-ended`; this asks again at once, so a tab that is open keeps its
- * list and a tab nobody looks at stops costing the host anything.
+ * The process overview for the list, while the component is mounted, the page is visible and its app is in front (a
+ * minimised window and a phone app behind another stay mounted and ask for nothing). The server leases each
+ * subscription for five minutes and ends it with `lease-ended`; this asks again at once. File names and command lines
+ * are in these events: none of it is ever logged.
  */
-export function useProcesses(
-	sort: ProcSort,
-): ProcessesState & { retry: () => void } {
+export function useOverview(): OverviewState & { retry: () => void } {
 	const queryClient = useQueryClient();
 	const { requestConfirm } = useConfirm();
 	const visible = useVisible();
-	const [state, setState] = useState<ProcessesState>(INITIAL);
+	const inFront = useWindowVisible();
+	const shown = visible && inFront;
+	const [state, setState] = useState<OverviewState>(INITIAL);
 	// Bumped by `retry` after a refusal.
 	const [attempt, setAttempt] = useState(0);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is the trigger of "Try again", not a value the effect reads
 	useEffect(() => {
-		if (!visible) {
-			setState(INITIAL);
-			return;
-		}
 		setState(INITIAL);
+		if (!shown) return;
 		let subscription: { unsubscribe: () => void } | undefined;
 		let retry: ReturnType<typeof setTimeout> | undefined;
 		let closed = false;
 		const subscribe = () => {
-			subscription = trpcClient.processes.live.subscribe(
-				{ sort, limit: 100 },
+			subscription = trpcClient.processes.overview.subscribe(
+				{ view: "processes" },
 				{
-					onData(event: ProcessesEvent) {
+					onData(event: ProcessesOverviewEvent) {
 						if (event.kind === "lease-ended") {
 							subscription?.unsubscribe();
 							if (!closed) subscribe();
 							return;
 						}
-						if (event.kind === "unavailable") {
-							setState({
-								conn: "live",
-								top: null,
-								stale: false,
-								unavailable: event.message,
-								refused: null,
-							});
-							return;
-						}
 						setState({
 							conn: "live",
-							top: event.top,
-							stale: event.stale,
-							unavailable: null,
+							sample: event.kind === "sample" ? event : null,
+							unavailable: event.kind === "unavailable",
 							refused: null,
 						});
 					},
@@ -134,7 +124,7 @@ export function useProcesses(
 			clearTimeout(retry);
 			subscription?.unsubscribe();
 		};
-	}, [sort, visible, queryClient, requestConfirm, attempt]);
+	}, [shown, queryClient, requestConfirm, attempt]);
 
 	return { ...state, retry: () => setAttempt((n) => n + 1) };
 }
