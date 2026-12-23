@@ -886,7 +886,13 @@ describe.skipIf(skipRealHost)(
 						.finally(() => {
 							settled = true;
 						});
-					await watcher.stopped;
+					// a snapshot that fails before there is a file would leave the watcher waiting: say what libvirt said instead
+					await Promise.race([
+						watcher.stopped,
+						result.then((r) =>
+							r === "done" ? watcher.stopped : Promise.reject(new Error(r)),
+						),
+					]);
 					expect(there(memFile(n, "s2"))).toBe(true);
 					if (!settled && !complete(memFile(n, "s2"))) {
 						taking = result;
