@@ -41,8 +41,9 @@ In the same ssh call that lists the sessions, neod looks for a `.git` in each pa
 200 sessions). It runs no `git`, opens no second connection and signs in no more often. The list is printed before the look,
 so whatever happens to the look (a dead network mount, a machine with no process left, the call's time limit) the list is
 what tmux said. A look that does not return is left behind after 2 seconds. After a look that did not finish, that target is
-listed without one for 10 minutes, then 20, 40 and so on up to a day, until one finishes. A call that fails before the
-list is out pauses the look too, but does not make the pause longer.
+listed without one for 10 minutes, then 20, 40 and so on up to a day, until one finishes. A call that is cut off or breaks
+before the list is out pauses the look too, but does not make the pause longer. An unreachable machine, a refused sign-in,
+a lost connection, no tmux and no running tmux server pause nothing.
 
 ## Menus
 
