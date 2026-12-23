@@ -91,8 +91,9 @@ export const PER_PROJECT = {
 	maxOpen: 64,
 	// Page cache of one of them (better-sqlite3 would give each 16 MB); the files are in the system's cache anyway.
 	cacheKiB: 512,
-	// Words across projects: each gives its best `wordDepth × k`, which are then ranked with the counts of all.
-	wordDepth: 2,
+	// Words across projects: each gives its best `k + wordExtra`, which are then ranked with the counts of all (a file's own
+	// counts put them in a slightly other order than the counts of all do).
+	wordExtra: 10,
 };
 
 /**

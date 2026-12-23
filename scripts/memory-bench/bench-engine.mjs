@@ -279,9 +279,10 @@ async function manyProjects({ state, files, vectors, searches, dims }) {
 	await engine.buildIndex();
 	await engine.settle?.();
 	many.indexSeconds = round(secondsSince(started), 2);
-	many.disk = sized(engine.diskPaths());
 
 	await engine.close();
+	// At rest: open databases have their logs beside them.
+	many.disk = sized(engine.diskPaths());
 	dropCache(engine.diskPaths());
 	started = performance.now();
 	engine = await openEngine();

@@ -167,6 +167,9 @@ describe("bench-engine.mjs", () => {
 			assert.equal(many.projects, 10);
 			assert.equal(many.pieces, 200);
 			assert.ok(many.disk.files > 0 && many.disk.allocated > 0);
+			// Measured at rest: one database is one file once it is closed.
+			if (/^(sqlite|vec1)-per-project$/.test(engine))
+				assert.equal(many.disk.files, 10);
 			assert.ok(many.firstSearch.openMs > 0 && many.firstSearch.searchMs > 0);
 			for (const kind of ["words", "meaning", "both"])
 				assert.ok(many.search[kind].p50 > 0, kind);

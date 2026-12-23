@@ -6,16 +6,21 @@ export const wordsOf = (text) => [
 	...new Set(text.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []),
 ];
 
+const PAST_ASCII = /[\u{80}-\u{10FFFF}]/u;
+
 /**
  * The tokens of a text the way the tokenizer `unicode61 remove_diacritics 2` cuts it: letters and numbers, without
  * diacritics, in lower case. The underscore parts two tokens.
  */
 export const tokensOf = (text) =>
-	text
-		.normalize("NFD")
-		.replace(/\p{M}/gu, "")
-		.toLowerCase()
-		.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [];
+	// Most of code and of English is ASCII, which has no diacritics to take off: several times faster.
+	PAST_ASCII.test(text)
+		? (text
+				.normalize("NFD")
+				.replace(/\p{M}/gu, "")
+				.toLowerCase()
+				.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [])
+		: (text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
 
 /**
  * The words that choose the pieces of a search. An OR query ranked by BM25 scores every piece that has any of its words,

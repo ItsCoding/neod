@@ -169,18 +169,26 @@ export const openPerProject = (
 		const words = wordsOf(text);
 		const searched = filesFor(filter);
 		if (!words.length || !searched.length) return [];
-		const stats = new Map(searched.map((file) => [file, statsOf(file)]));
-		const sum = (of) => searched.reduce((all, file) => all + of(file), 0);
-		const total = sum((file) => stats.get(file).rows);
-		const counted = new Map();
-		const df = (word) => {
-			if (!counted.has(word))
-				counted.set(
-					word,
-					sum((file) => stats.get(file).words.df(word)),
-				);
-			return counted.get(word);
-		};
+		// File by file, and all words of one at once: going through the files once for each word would open each of them
+		// that often when there are more than are held open.
+		const counted = new Map(words.map((word) => [word, 0]));
+		let total = 0;
+		let tokensInAll = 0;
+		const having = new Map();
+		for (const file of searched) {
+			const stats = statsOf(file);
+			total += stats.rows;
+			tokensInAll += stats.tokens;
+			const has = new Set();
+			for (const word of words) {
+				const count = stats.words.df(word);
+				if (!count) continue;
+				counted.set(word, counted.get(word) + count);
+				has.add(word);
+			}
+			having.set(file, has);
+		}
+		const df = (word) => counted.get(word) ?? 0;
 		const choosing =
 			way === "plain" ? words : withoutCommon(words, df, total, prune);
 		if (!choosing.length) return [];
@@ -188,10 +196,13 @@ export const openPerProject = (
 		// One project: its own counts are the right ones.
 		if (searched.length === 1) return matches(searched[0], queries, k, filter);
 
-		const holding = searched.filter((file) =>
-			choosing.some((word) => stats.get(file).words.df(word) > 0),
+		// The files that are open now first: they are those just counted last.
+		const holding = connections.openFirst(
+			searched.filter((file) =>
+				choosing.some((word) => having.get(file).has(word)),
+			),
 		);
-		const depth = k * PER_PROJECT.wordDepth;
+		const depth = k + PER_PROJECT.wordExtra;
 		if (way === "byRank")
 			return reciprocalRank(
 				holding.map((file) =>
@@ -199,11 +210,7 @@ export const openPerProject = (
 				),
 				HYBRID.rrfK,
 			).slice(0, k);
-		const counts = {
-			total,
-			averageTokens: sum((file) => stats.get(file).tokens) / total,
-			df,
-		};
+		const counts = { total, averageTokens: tokensInAll / total, df };
 		return holding
 			.flatMap((file) =>
 				matches(file, queries, depth, filter, "p.text, p.tokens"),

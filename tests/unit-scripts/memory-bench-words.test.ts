@@ -17,6 +17,16 @@ describe("words of a search", () => {
 			"42",
 		]);
 	});
+	test("are cut the same way when the text is plain ASCII", () => {
+		expect(tokensOf("Got ERR_X:42, C++ (v2)")).toEqual([
+			"got",
+			"err",
+			"x",
+			"42",
+			"c",
+			"v2",
+		]);
+	});
 	test("are cut into the tokens of unicode61 with diacritics removed", () => {
 		expect(tokensOf("Über die Straße: ERR_X:42, C++")).toEqual([
 			"uber",
