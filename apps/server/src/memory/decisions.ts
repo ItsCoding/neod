@@ -69,10 +69,10 @@ export type ListState = "ok" | "missing" | "damaged";
 
 export interface DecisionLog {
 	/**
-	 * Writes the record to disk before returning: call it first, then act. Never throws; false (and the state `damaged`)
-	 * when it could not be written.
+	 * Writes the records to disk before returning: call it first, then act. Never throws; false (and the state `damaged`)
+	 * when they could not be written.
 	 */
-	record(decision: Decision): boolean;
+	record(...decisions: Decision[]): boolean;
 	/** What can be read of the list. */
 	read(): { decisions: Decision[]; damaged: boolean; missing: boolean };
 	state(): ListState;
@@ -137,9 +137,9 @@ export function createDecisionLog(
 	return {
 		read,
 		state: () => state,
-		record(decision) {
+		record(...list) {
 			try {
-				const text = line(decision);
+				const text = list.map(line).join("");
 				mkdirSync(dir, { recursive: true, mode: 0o700 });
 				write(path, "a", text);
 				return true;
@@ -182,7 +182,8 @@ export function createDecisionLog(
 
 /**
  * Makes the list hold again. Everything in the database is done before this returns its promise, so no request sees what
- * the list forbids; then the files and keys of what was deleted go. A share that is away keeps its files until a later start.
+ * the list forbids; then the files and keys of what was deleted go. A share that is away keeps its files until later: the
+ * promise is then false.
  */
 export function applyDecisions(deps: {
 	db: Db;
@@ -190,7 +191,7 @@ export function applyDecisions(deps: {
 	decisions: Decision[];
 	projects: Pick<Projects, "enforce">;
 	devices: Pick<Devices, "enforce">;
-}): Promise<void> {
+}): Promise<boolean> {
 	const projects: string[] = [];
 	const sessions: { id: string; projectId: string }[] = [];
 	deps.db.transaction(() => {
@@ -213,9 +214,14 @@ export function applyDecisions(deps: {
 		deps.devices.enforce(deps.decisions);
 		deps.projects.enforce(deps.decisions);
 	});
-	if (projects.length === 0 && sessions.length === 0) return Promise.resolve();
-	return deps.raw.purge(projects, sessions).catch((error) => {
-		// the records stay, so the next start tries the files again
-		if (!(error instanceof MemoryLater)) throw error;
-	});
+	if (projects.length === 0 && sessions.length === 0)
+		return Promise.resolve(true);
+	return deps.raw.purge(projects, sessions).then(
+		() => true,
+		(error) => {
+			// the records stay, so the files are tried again (the next round, the next start)
+			if (!(error instanceof MemoryLater)) throw error;
+			return false;
+		},
+	);
 }

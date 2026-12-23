@@ -11,6 +11,7 @@ import {
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
+import { createKeep, type Keep } from "./keep.js";
 import { createProjectKeys } from "./keys.js";
 import {
 	createLocations,
@@ -19,6 +20,7 @@ import {
 	type MemoryNas,
 	memoryDirs,
 } from "./location.js";
+import type { MemoryNasBind } from "./nas-bind.js";
 import { createProjects, type Projects } from "./projects.js";
 import {
 	createRawStore,
@@ -26,6 +28,7 @@ import {
 	type RawStore,
 	type RawStoreDeps,
 } from "./raw-store.js";
+import { createRemoval, type Removal } from "./remove.js";
 import {
 	type MemoryLimits,
 	type MemoryRouteDeps,
@@ -44,6 +47,8 @@ export interface MemoryDeps {
 	dir: string;
 	/** The NAS shares; absent when this server has none. */
 	nas?: MemoryNas & Partial<Pick<StorageService, "registerUser">>;
+	/** The root helper's bind of the NAS folder (the real host). */
+	nasBind?: MemoryNasBind;
 	hostname?: () => string;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 	limits?: Partial<MemoryLimits>;
@@ -63,6 +68,10 @@ export interface Memory {
 	dirs: ReturnType<typeof memoryDirs>;
 	/** Deleting writes its records here first (`decisions.record`). */
 	decisions: DecisionLog;
+	/** Deleting for good: by project, computer, age, everything, or a whole project. */
+	removal: Removal;
+	/** The keep time and its daily round. */
+	keep: Keep;
 	receiving: {
 		/** Whether the device routes take anything at all: false while the list of decisions is not to be trusted. */
 		open(): boolean;
@@ -75,8 +84,9 @@ export interface Memory {
 	invite(origin: string): MemoryInvite;
 	/** Called after rows of a session were stored; returns the way to stop. */
 	onStored(listener: (session: RawSession) => void): () => void;
-	/** Goes on with a move that was cut off. Call once the server runs. */
+	/** Goes on with a move that was cut off and starts the keep rounds. Call once the server runs. */
 	start(): void;
+	stop(): void;
 	route: Omit<MemoryRouteDeps, "originAllowed" | "peerAddress" | "clientIp">;
 }
 
@@ -91,6 +101,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		clock,
 		dir: deps.dir,
 		nas: deps.nas,
+		bind: deps.nasBind,
 		hostname: deps.hostname ?? osHostname,
 		nasLimitMs: deps.nasLimitMs,
 		statfs: deps.statfs,
@@ -132,15 +143,24 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			devices,
 		});
+	const removal = createRemoval({ db, raw, decisions, clock });
+	const keep = createKeep({ db, clock, removal, log });
+	const applyAll = () =>
+		apply().then((gone) => {
+			if (!gone) removal.filesLeft();
+		});
 	// What was decided holds before this line returns, so before any request is answered.
 	let deleted: Promise<void> = Promise.resolve();
 	try {
-		deleted = apply().catch(failed("memory: not all files could be deleted"));
+		deleted = applyAll().catch(
+			failed("memory: not all files could be deleted"),
+		);
 		devices.sync();
 	} catch (error) {
 		applied = false;
 		failed("memory: the list of decisions could not be applied")(error);
 	}
+	removal.after(deleted);
 	deps.nas?.registerUser?.(async (share) => places.usersOf(share));
 	const open = () =>
 		applied && (!devices.known() || decisions.state() === "ok");
@@ -167,7 +187,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		confirm() {
 			if (!applied) {
-				void apply().catch(failed("memory: not all files could be deleted"));
+				void applyAll().catch(failed("memory: not all files could be deleted"));
 				applied = true;
 			}
 			decisions.begin(clock());
@@ -180,6 +200,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		places,
 		dirs,
 		decisions,
+		removal,
+		keep,
 		receiving,
 		invite(origin) {
 			const { code, expiresAt } = devices.invite();
@@ -194,9 +216,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		start() {
 			void deleted
-				.then(() => raw.resume())
+				.then(() => {
+					keep.start();
+					return raw.resume();
+				})
 				.catch(failed("memory: a move could not go on"));
 		},
+		stop: () => keep.stop(),
 		route: {
 			db,
 			clock,
@@ -227,6 +253,7 @@ export function registerMemory(
 ): void {
 	registerMemoryRoute(app, { ...memory.route, ...http });
 	app.addHook("onReady", async () => memory.start());
+	app.addHook("onClose", async () => memory.stop());
 }
 
 /** `createMemory` when the feature is on and there is a folder for it; nothing otherwise. */
