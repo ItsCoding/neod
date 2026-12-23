@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { PassThrough, Readable } from "node:stream";
 import { auditAgentDomain, createRealVm, type VmDriver } from "@neo/host";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
@@ -780,6 +780,46 @@ describe.skipIf(skipRealHost)(
 
 		const memFile = (n: string, s: string) => `${POOL}/${n}.${s}.mem`;
 		const there = (path: string) => run(["test", "-e", path]).status === 0;
+		// libvirt writes "LibvirtQemudPart" at the head of a save file and rewrites it to this once all of the memory is in it
+		const complete = (path: string) =>
+			run(["head", "-c", "16", path]).out === "LibvirtQemudSave";
+
+		// A guest's memory is saved faster than a test can act, and libvirt lifts every speed limit for a save to a file
+		// (migrate-setspeed is overwritten when it starts). So the save is held: a shell inside the dev target stops the
+		// machine's QEMU (SIGSTOP) the moment libvirt creates the file, before QEMU can have sent the memory, with no
+		// `docker exec` between the two. `armed` resolves when it is watching, `stopped` when QEMU is stopped.
+		const stopQemuWhenThere = (n: string, path: string) => {
+			const child = spawn(
+				"docker",
+				[
+					"exec",
+					container,
+					"timeout",
+					"120",
+					"bash",
+					"-c",
+					`read -r pid < /run/libvirt/qemu/${n}.pid; echo armed; until [ -e ${path} ]; do :; done; kill -STOP "$pid"`,
+				],
+				{ stdio: ["ignore", "pipe", "pipe"] },
+			);
+			let err = "";
+			child.stderr.on("data", (chunk) => {
+				err += String(chunk);
+			});
+			const ended = new Promise<number | null>((done) =>
+				child.once("close", done),
+			);
+			const stopped = ended.then((code) => {
+				if (code !== 0)
+					throw new Error(`QEMU was not stopped (${code}): ${err}`);
+			});
+			const armed = Promise.race([
+				new Promise<void>((done) => child.stdout.once("data", () => done())),
+				// ends without a word only when it failed, and then this throws
+				stopped,
+			]);
+			return { armed, stopped };
+		};
 
 		test("deleted, and failed half-way: the same memory snapshot can be taken again", async () => {
 			const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
@@ -828,14 +868,35 @@ describe.skipIf(skipRealHost)(
 				expect(there(memFile(n, "s1"))).toBe(true);
 				await driver.deleteSnapshot(n, "s1");
 				// 2. the machine goes away while its memory is being saved: the creation fails and libvirt removes the half
-				// written file, and no snapshot is left
-				const taking = take("s2").then(
-					() => "done",
-					(error: unknown) => `failed: ${String(error)}`,
-				);
-				for (let i = 0; i < 600 && !there(memFile(n, "s2")); i++)
-					await sleep(50);
-				expect(there(memFile(n, "s2"))).toBe(true);
+				// written file, and no snapshot is left. If the save still won, take the snapshot away and try again.
+				let taking: Promise<string> | undefined;
+				for (let attempt = 1; !taking; attempt++) {
+					expect(
+						attempt,
+						"the memory save finished before QEMU was stopped, every time",
+					).toBeLessThanOrEqual(5);
+					const watcher = stopQemuWhenThere(n, memFile(n, "s2"));
+					await watcher.armed;
+					let settled = false;
+					const result = take("s2")
+						.then(
+							() => "done",
+							(error: unknown) => `failed: ${String(error)}`,
+						)
+						.finally(() => {
+							settled = true;
+						});
+					await watcher.stopped;
+					expect(there(memFile(n, "s2"))).toBe(true);
+					if (!settled && !complete(memFile(n, "s2"))) {
+						taking = result;
+						break;
+					}
+					run(["bash", "-c", `kill -CONT "$(cat /run/libvirt/qemu/${n}.pid)"`]);
+					expect(await result).toBe("done");
+					await driver.deleteSnapshot(n, "s2");
+				}
+				// QEMU is stopped, so this takes the seconds libvirt waits before it uses SIGKILL
 				rootVirsh(["destroy", "--domain", n]);
 				expect(await taking).toMatch(/^failed: /);
 				expect(there(memFile(n, "s2"))).toBe(false);
