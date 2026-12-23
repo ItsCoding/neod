@@ -98,6 +98,8 @@ export interface SamplerTick {
 	groups: readonly ShareGroup[];
 	identify: (pid: number, startTime: number) => Identity;
 	details: (pid: number, startTime: number) => ProcDetails | undefined;
+	/** By the id a process's scope carries: its names, and whether the network numbers under them are its own. */
+	container: (id: string) => ContainerName | undefined;
 	/** As `appNetwork` gave it at this look. */
 	network: ReadonlyMap<string, { rxBps: number; txBps: number }>;
 }
@@ -154,6 +156,8 @@ export class ProcessSampler {
 	/** By container id, as Docker last gave each, and when a process of it was last seen. */
 	readonly #names = new Map<string, { name: ContainerName; usedAt: number }>();
 	#namesAt = Number.NEGATIVE_INFINITY;
+	/** The ids there were at the last request: one that is not among them has not been asked about. */
+	#namesFor = new Set<string>();
 	/** One request at a time: a slow Docker is not piled onto. */
 	#namesAsked = false;
 
@@ -341,6 +345,7 @@ export class ProcessSampler {
 				identify: (pid, startTime) => this.#identify(pid, startTime),
 				details: (pid, startTime) =>
 					this.#details.get(processId(pid, startTime)),
+				container: (id) => this.#container(id),
 				network,
 			};
 			for (const listener of this.#recorders) this.#tell(listener, tick);
@@ -536,8 +541,9 @@ export class ProcessSampler {
 
 	/**
 	 * Asks Docker for the names beside the loop, never in it: the looks go on with the names there are, and a container
-	 * not named yet keeps its id. Asked again for an unknown id (`NAMES_RETRY_MS` while watched, else `NAMES_TTL_MS`),
-	 * and while watched also when the names are `NAMES_TTL_MS` old.
+	 * not named yet keeps its id. Asked again for an unknown id (`NAMES_RETRY_MS` while watched or when it was not
+	 * asked about yet, as a container that ends is no longer listed; else `NAMES_TTL_MS`), and while watched also when
+	 * the names are `NAMES_TTL_MS` old.
 	 */
 	#nameContainers(sample: ProcSampleResult, at: number): void {
 		const { containers } = this.#deps;
@@ -553,14 +559,16 @@ export class ProcessSampler {
 			if (ids.some((id) => full.startsWith(id))) kept.usedAt = at;
 			else if (at - kept.usedAt > REMEMBER_MS) this.#names.delete(full);
 		if (!containers || this.#namesAsked || ids.length === 0) return;
-		const unknown = ids.some((id) => !this.#container(id));
+		const unknown = ids.filter((id) => !this.#container(id));
 		const watched = this.#watchers.size > 0;
 		const age = at - this.#namesAt;
+		const soon = watched || unknown.some((id) => !this.#namesFor.has(id));
 		const due =
-			(age >= NAMES_TTL_MS && (watched || unknown)) ||
-			(watched && unknown && age >= NAMES_RETRY_MS);
+			(age >= NAMES_TTL_MS && (watched || unknown.length > 0)) ||
+			(age >= NAMES_RETRY_MS && soon && unknown.length > 0);
 		if (!due) return;
 		this.#namesAt = at;
+		this.#namesFor = new Set(ids);
 		this.#namesAsked = true;
 		void this.#askDocker(containers);
 	}

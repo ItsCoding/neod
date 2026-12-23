@@ -868,6 +868,49 @@ describe("Docker never holds a look up", () => {
 		expect(w.state.containerCalls).toBeLessThanOrEqual(20);
 		expect(w.state.containerCalls).toBeGreaterThanOrEqual(10);
 	});
+
+	it("idle, an id that shows up right after a request is asked for at once, not half a minute later", async () => {
+		const w = world();
+		reading(w);
+		let tick: SamplerTick | undefined;
+		w.sampler.onTick((t) => {
+			tick = t;
+		});
+		w.sampler.start();
+		// seen at 0 s, described at 10 s, and Docker asked then
+		await w.advance(10_001);
+		expect(w.state.containerCalls).toBe(1);
+		// a short job: seen at 20 s, described at 30 s, 20 s after the request before
+		w.add({ pid: 300, name: "sh", scope: container("dddddddddddd") });
+		w.state.containers = [
+			...w.state.containers,
+			record("dddddddddddd", { name: "job" }),
+		];
+		await w.advance(20_000);
+		expect(w.state.containerCalls).toBe(2);
+		expect(tick?.identify(300, 1).app.name).toBe("job");
+	});
+
+	it("idle, a running container keeps its name, and one that is gone keeps it as long as the minute looks back", async () => {
+		const w = world();
+		const { immich } = reading(w);
+		let tick: SamplerTick | undefined;
+		w.sampler.onTick((t) => {
+			tick = t;
+		});
+		w.sampler.start();
+		await w.advance(300_000);
+		expect(w.state.containerCalls).toBe(1);
+		expect(tick?.container("aaaaaaaaaaaa")).toEqual({
+			name: "immich_server",
+			stack: "immich",
+			service: "immich-server",
+			ownNetwork: true,
+		});
+		w.procs.splice(w.procs.indexOf(immich), 1);
+		await w.advance(60_000);
+		expect(tick?.container("aaaaaaaaaaaa")?.name).toBe("immich_server");
+	});
 });
 
 describe("when the helper or the server is slow", () => {
@@ -946,6 +989,10 @@ describe("when the helper or the server is slow", () => {
 	it("a wall clock set back an hour changes nothing but the time shown", async () => {
 		const w = world();
 		const { photos, immich } = reading(w);
+		let tick: SamplerTick | undefined;
+		w.sampler.onTick((t) => {
+			tick = t;
+		});
 		await watched(w);
 		await w.advance(30_000);
 		// the transfer ends, then the clock is set back
@@ -961,6 +1008,9 @@ describe("when the helper or the server is slow", () => {
 		});
 		expect(reader(w)?.readBps).toBe(0);
 		expect(w.sampled().at).toBe(w.wall());
+		// the recorder's minute comes from this one; the entry's times are monotonic
+		expect(tick?.at).toBe(w.wall());
+		expect(tick?.entry.at).toBe(w.now());
 	});
 });
 
