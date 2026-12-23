@@ -78,6 +78,8 @@ export function PruneDialog({
 		const total = { reclaimedBytes: 0, removed: [] as string[] };
 		/** The other box the call in flight is about. */
 		let at = "";
+		/** What the boxes before it have removed: a failure does not undo it. */
+		const done: string[] = [];
 		try {
 			// a prune is an act of one Docker: one call for each box the list has images of
 			const onePerBox = new Map(list.map((i) => [boxOf(i), i]));
@@ -89,10 +91,14 @@ export function PruneDialog({
 				});
 				total.reclaimedBytes += pruned.reclaimedBytes;
 				total.removed.push(...pruned.removed);
+				const count = pruned.removed.length;
+				done.push(
+					` Before that, ${count} image${count === 1 ? " was" : "s were"} removed from ${boxes?.byId.get(box)?.name ?? "this server"} (${formatSize(pruned.reclaimedBytes)} freed).`,
+				);
 			}
 			setResult(total);
 		} catch (cause) {
-			setError(`${at}${messageOf(cause, "The prune failed.")}`);
+			setError(`${at}${messageOf(cause, "The prune failed.")}${done.join("")}`);
 		} finally {
 			void queryClient.invalidateQueries({ queryKey: imagesKey });
 			setBusy(false);

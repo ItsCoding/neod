@@ -925,3 +925,24 @@ describe("two rows of one name", () => {
 		expect(control("button", `Actions for ${c.name}`)).toBeTruthy();
 	});
 });
+
+describe("a prune that fails on the second box", () => {
+	it("says what was already removed before it", async () => {
+		mocks.imagePrune.mockImplementation(async ({ box }: { box?: string }) => {
+			if (box) throw new Error("box-2 is offline.");
+			return { removed: ["x"], reclaimedBytes: 4_000_000 };
+		});
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 2 images" }),
+		);
+		await within(dialog).findByText("Could not prune");
+		expect(dialog.textContent).toContain(
+			"box-2: box-2 is offline. Before that, 1 image was removed from neo-host (",
+		);
+		expect(dialog.textContent).toContain(" freed).");
+	});
+});
