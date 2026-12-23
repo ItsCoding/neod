@@ -10,6 +10,8 @@ import { Empty } from "@/components/ui/empty";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { formatSize, formatWhen } from "@/features/docker/format";
+import { iconOf } from "@/features/files/entry-icon";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 import { startDownload } from "@/features/files/useDownload";
 import { errorText } from "@/features/settings/format";
 import { useHostInfo } from "@/lib/host";
@@ -17,18 +19,6 @@ import { trpcClient } from "@/lib/trpc";
 
 const joinPath = (dir: string, name: string) =>
 	dir === "/" ? `/${name}` : `${dir}/${name}`;
-
-/** The folders of a path from the volume's top, each with the path that opens it. */
-function crumbsOf(path: string): { name: string; path: string }[] {
-	const parts = path === "/" ? [] : path.slice(1).split("/");
-	const crumbs: { name: string; path: string }[] = [];
-	for (const part of parts)
-		crumbs.push({
-			name: part,
-			path: joinPath(crumbs.at(-1)?.path ?? "/", part),
-		});
-	return crumbs;
-}
 
 /**
  * Looks into a Docker volume, read only. A throwaway container on the host reads one folder at a time (links are shown, never
@@ -83,7 +73,6 @@ export function VolumeBrowserDialog({
 			Number(b.type === "dir") - Number(a.type === "dir") ||
 			a.name.localeCompare(b.name),
 	);
-	const crumbs = crumbsOf(path);
 
 	return (
 		<Dialog
@@ -96,33 +85,16 @@ export function VolumeBrowserDialog({
 			footer={<Button onClick={onClose}>Close</Button>}
 		>
 			<div className="stack-12 dkr-vf">
-				<nav className="dkr-vf-crumbs" aria-label="Path in the volume">
-					<ol>
-						<li>
-							<button
-								type="button"
-								aria-current={path === "/" ? "page" : undefined}
-								onClick={() => setPath("/")}
-							>
-								{volume}
-							</button>
-						</li>
-						{crumbs.map((crumb, index) => (
-							<li key={crumb.path}>
-								<Icon name="chevron-right" size="xs" />
-								<button
-									type="button"
-									aria-current={
-										index === crumbs.length - 1 ? "page" : undefined
-									}
-									onClick={() => setPath(crumb.path)}
-								>
-									{crumb.name}
-								</button>
-							</li>
-						))}
-					</ol>
-				</nav>
+				<div className="fb-pick">
+					<PathCrumbs
+						path={path}
+						root="/"
+						rootLabel={volume}
+						label="Path in the volume"
+						currentPage
+						onOpen={setPath}
+					/>
+				</div>
 				{listing.isError ? (
 					<Banner
 						kind="error"
@@ -175,7 +147,16 @@ export function VolumeBrowserDialog({
 											) : (
 												<span className="dkr-vf-file">
 													<Icon
-														name={entry.secret ? "key" : "file-text"}
+														name={
+															entry.secret
+																? "key"
+																: iconOf({
+																		type:
+																			entry.type === "link"
+																				? "symlink"
+																				: entry.type,
+																	})
+														}
 														size="sm"
 													/>
 													<span title={entry.name}>{entry.name}</span>

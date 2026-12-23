@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Empty, Skeleton } from "@/components/ui/empty";
+import "../files.css";
 
 /** What stands where the list would be: the folder is being read, cannot be shown, or has nothing to show. */
 export function FolderState(
