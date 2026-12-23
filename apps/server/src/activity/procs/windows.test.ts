@@ -121,6 +121,22 @@ function read(
 	return out;
 }
 
+describe("the TCP of a window", () => {
+	it("is partial when any of its looks was, not only the newest", () => {
+		const tcp = (partial: boolean) => ({
+			ms: 3000,
+			processes: new Map(),
+			nfs: null,
+			partial,
+		});
+		const out = read([
+			entry(3, { tcp: tcp(true) }),
+			entry(6, { tcp: tcp(false) }),
+		]);
+		expect(out.tcp).toMatchObject({ ms: 6000, partial: true });
+	});
+});
+
 describe("the window and the span before it", () => {
 	it("reads and lists from the window, writes also from the 35 s before", () => {
 		const bytes = { readBytes: MIB, writeBytes: 2 * MIB, dataOps: 1 };
