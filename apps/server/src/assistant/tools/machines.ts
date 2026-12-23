@@ -124,8 +124,17 @@ async function waitForJob(
 
 const gib = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GiB`;
 const at = (ms: number) => new Date(ms).toISOString();
+/** A deploy that ended well without deploying: it found something the owner has to approve first. */
+const waitsForApproval = (view: JobView) =>
+	view.state === "succeeded" && view.result?.result === "needs-approval";
+const stateOf = (view: JobView) =>
+	waitsForApproval(view) ? "waiting for approval" : view.state;
 const progressOf = (view: JobView) =>
-	view.progress === null ? "progress unknown" : `${view.progress}%`;
+	waitsForApproval(view)
+		? "not deployed"
+		: view.progress === null
+			? "progress unknown"
+			: `${view.progress}%`;
 const stepsOf = (view: JobView) =>
 	view.steps.map((step) => `[${step.state}] ${step.label}`).join("; ");
 const shorten = (text: string) =>
@@ -461,7 +470,7 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 				return jobs
 					.map(
 						(j) =>
-							`${j.id} | ${j.kind} | ${j.state} | ${progressOf(j)} | ${j.target ?? "-"} | ${j.message}`,
+							`${j.id} | ${j.kind} | ${stateOf(j)} | ${progressOf(j)} | ${j.target ?? "-"} | ${j.message}`,
 					)
 					.join("\n");
 			},
@@ -475,7 +484,7 @@ function specsOf(options: MachineToolOptions): ToolDefs {
 			run: async (input, ctx) => {
 				const view = await expectFailures(() => ctx.caller.jobs.get(input));
 				return [
-					`${view.id} ${view.kind}: ${view.state}, ${progressOf(view)}${view.target ? `, target ${view.target}` : ""}.`,
+					`${view.id} ${view.kind}: ${stateOf(view)}, ${progressOf(view)}${view.target ? `, target ${view.target}` : ""}.`,
 					view.message,
 					view.steps.length > 0 ? `Steps: ${stepsOf(view)}` : "",
 				]
