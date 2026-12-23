@@ -206,6 +206,8 @@ export interface SftpFsStat {
 	filesFree: number;
 	nameMax: number;
 	readOnly: boolean;
+	/** The id of the file system, as a decimal number: two places with different ids are different file systems. */
+	fsid: string;
 }
 export interface SftpFeatures {
 	posixRename: boolean;
@@ -897,6 +899,13 @@ export class SftpClient extends EventEmitter {
 			acceptOk,
 		);
 	}
+	/** The permission bits of a file (SETSTAT; a link is followed). */
+	chmod(path: string, mode: number): Promise<void> {
+		return this.#link.request(
+			(id) => ({ type: FXP.SETSTAT, id, path, attrs: { permissions: mode } }),
+			acceptOk,
+		);
+	}
 	rmdir(path: string): Promise<void> {
 		return this.#link.request(
 			(id) => ({ type: FXP.RMDIR, id, path }),
@@ -1126,6 +1135,7 @@ function acceptStatvfs(r: SftpResponse): SftpFsStat {
 		filesFree: num(get(6)),
 		nameMax: num(get(10)),
 		readOnly: (get(9) & 1n) === 1n,
+		fsid: get(8).toString(),
 	};
 }
 

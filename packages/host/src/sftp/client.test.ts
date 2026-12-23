@@ -238,6 +238,21 @@ describe("calls", () => {
 		expect(readFileSync(join(root, "b"), "utf8")).toBe("B");
 	});
 
+	test("statvfs names the file system, and chmod changes the mode", async () => {
+		const { client, root } = await up(
+			{},
+			{ fsidOf: (path) => (path.endsWith("mounted") ? 2 : 1) },
+		);
+		writeFileSync(join(root, "mounted"), "x", { mode: 0o644 });
+		expect((await client.statvfs("/")).fsid).toBe("1");
+		expect((await client.statvfs("/mounted")).fsid).toBe("2");
+		await client.chmod("/mounted", 0o600);
+		expect(statSync(join(root, "mounted")).mode & 0o777).toBe(0o600);
+		expect(await reasonOf(client.chmod("/nothing", 0o600))).toBe(
+			"no-such-file",
+		);
+	});
+
 	test("statvfs gives sizes when offered and is unsupported when not", async () => {
 		const { client } = await up();
 		const v = await client.statvfs("/");

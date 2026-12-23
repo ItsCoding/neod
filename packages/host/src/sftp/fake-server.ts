@@ -13,6 +13,7 @@ import {
 	open,
 	readdir,
 	readlink,
+	realpath,
 	rename,
 	rmdir,
 	stat,
@@ -89,6 +90,8 @@ export type HostileMode =
 	| "long-status-text"
 	/** `limits@openssh.com` answers with a packet limit of 10 bytes. */
 	| "limits-tiny"
+	/** The disk fills up: every `fsync@openssh.com` fails, after writes that were all answered with OK. */
+	| "fail-flush"
 	/** No answer to anything / to READ / to WRITE. */
 	| "stall"
 	| "stall-reads"
@@ -100,6 +103,10 @@ export type HostileMode =
 export interface FakeSftpOptions {
 	/** The folder that "/" is. */
 	root: string;
+	/** The folder a relative path starts from, as the client sees it (REALPATH "." answers it). Default "/". */
+	home?: string;
+	/** The file system id `statvfs` answers for a path: a test says which folder is a mount point. Default 0. */
+	fsidOf?: (path: string) => number;
 	/** Which OpenSSH extensions the hello offers (default all). */
 	extensions?: {
 		posixRename?: boolean;
@@ -191,8 +198,25 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 	let chain: Promise<void> = Promise.resolve();
 	let endlessSeq = 0;
 
-	const pathOf = (p: string): string =>
-		posix.join(o.root, posix.resolve("/", p));
+	const home = o.home ?? "/";
+	/** A path as the client names it, absolute. */
+	const clientPath = (p: string): string => posix.resolve("/", home, p);
+	const pathOf = (p: string): string => posix.join(o.root, clientPath(p));
+	/** As OpenSSH answers REALPATH: links are resolved as far as the path exists. */
+	const realOf = async (p: string): Promise<string> => {
+		const asked = clientPath(p);
+		try {
+			const [top, found] = await Promise.all([
+				realpath(o.root),
+				realpath(posix.join(o.root, asked)),
+			]);
+			if (found === top) return "/";
+			if (found.startsWith(`${top}/`)) return found.slice(top.length);
+		} catch {
+			// nothing there: the words of the path are the answer
+		}
+		return asked;
+	};
 	let duplicateNext = false;
 	// Answers go out on the next turn of the event loop, so that the client never reacts to an answer before the server has
 	// finished with the request (which keeps the count of unanswered requests exact).
@@ -348,6 +372,11 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 				return true;
 			case "long-status-text":
 				status(req.id, FX.FAILURE, `\x1b[31m${"x".repeat(10_000)}\x07`);
+				return true;
+			case "fail-flush":
+				if (req.type !== FXP.EXTENDED || req.name !== "fsync@openssh.com")
+					return false;
+				status(req.id, FX.FAILURE, "Failure");
 				return true;
 			case "stall":
 				return index >= after;
@@ -519,7 +548,7 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 							s.files,
 							s.ffree,
 							s.ffree,
-							0,
+							o.fsidOf?.(clientPath(p.text)) ?? 0,
 							0,
 							255,
 						])
@@ -537,7 +566,7 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 					return status(id, FX.OP_UNSUPPORTED, "Operation unsupported");
 				}
 				case FXP.REALPATH: {
-					const p = posix.resolve("/", req.path);
+					const p = await realOf(req.path);
 					return reply({ type: FXP.NAME, id, entries: [entry(p)] });
 				}
 				case FXP.STAT:
