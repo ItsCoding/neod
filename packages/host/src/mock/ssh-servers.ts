@@ -228,6 +228,8 @@ export function createMockSshServers(
 			}
 		},
 		installKey,
+		// the mock signs nothing in, so nobody waits
+		signInChanged: () => {},
 		async test(endpoint, report) {
 			const { tmux } = await login(endpoint, report);
 			return { system: "Linux 6.12.0", tmux, sftp: true };

@@ -21,6 +21,8 @@ import {
 	type LoginGates,
 	type LoginOutcome,
 	LoginRefused,
+	LoginWaitEnded,
+	type LoginWaiter,
 	loginGates,
 } from "./login-gate.js";
 import type { SshRunOptions } from "./run-ssh.js";
@@ -191,7 +193,7 @@ interface HostBlock {
 	/** The line that says how the hop is reached. */
 	proxy: string;
 	/** Reached through the jump host: its own clock runs while the jump's ssh is still connecting. */
-	behindJump?: boolean;
+	behindJump?: Mode;
 	/** The file a password hop's ssh leaves once the server took its login. */
 	mark: string;
 }
@@ -226,8 +228,13 @@ function optionsOf(block: HostBlock): SshOption[] {
 	]);
 	const algorithms = hostKeyAlgorithmsOf(block.hostKey);
 	if (algorithms) options.set("HostKeyAlgorithms", algorithms);
-	// the outer ssh starts first: with the jump's 10 s it would give up before a silent jump host is named (below `runSsh`'s 15 s)
-	if (block.behindJump) options.set("ConnectTimeout", "13");
+	// the outer ssh starts first: with the jump's 10 s it would give up before a silent jump host is named (below `runSsh`'s 15 s).
+	// A jump host with a saved password may take its whole sign-in limit, and this clock runs all that time.
+	if (block.behindJump)
+		options.set(
+			"ConnectTimeout",
+			block.behindJump === "password" ? String(LOGIN_LIMIT_MS / 1000) : "13",
+		);
 	if (block.mode === "probe") {
 		options.set("StrictHostKeyChecking", "accept-new");
 		options.set("PubkeyAuthentication", "no");
@@ -304,7 +311,7 @@ function renderConfig(plan: Plan): string {
 		proxy: jump
 			? `ProxyCommand ssh -E ${join(plan.dir, JUMP_LOG)} -F ${join(plan.dir, "config")} -W '[%h]:%p' ${JUMP}`
 			: "ProxyJump none",
-		behindJump: Boolean(jump),
+		behindJump: jump ? modeOf(jump) : undefined,
 		mark: markOf(plan.dir, "dest"),
 	});
 	return `${blocks.flatMap((block) => renderBlock(block)).join("\n")}\n`;
@@ -327,8 +334,15 @@ export function serverSshConfig(ep: ServerEndpoint, dir: string): string {
 export interface ServerAskpass {
 	/** The whole environment that ssh gets (paths only, no secret, and no `SHELL`). */
 	env: Record<string, string>;
-	/** Told the ssh that was started: its askpass and its jump's are answered, and `kill` ends it after a refusal. */
+	/**
+	 * Told the ssh that was started: its askpass and its jump's are answered, and `kill` ends it after a refusal or at the
+	 * sign-in limit.
+	 */
 	started(pid: number | undefined, kill: () => void): void;
+	/** Resolves once every saved password of this ssh has its login; a call's own time limit counts from then. */
+	signedIn?: Promise<void>;
+	/** Whether neod ended this ssh because its sign-in took too long. */
+	overdue(): boolean;
 	outcome(): ChannelOutcome;
 	/** `text` without the passwords that were handed out. */
 	scrub(text: string): string;
@@ -360,13 +374,15 @@ function readJumpLog(dir: string): string {
 	}
 }
 
-export interface ServerSshOptions {
+export interface ServerSshOptions extends LoginWaiter {
 	/** The parent of a process, for the askpass channel; default: `/proc/<pid>/stat`. */
 	parentOf?: (pid: number) => number | null;
 	/** The gates of the saved passwords; default: those of this process. */
 	gates?: LoginGates;
 	/** Told what a login with a saved password came to. */
 	report?: (report: ServerAuthReport) => void;
+	/** How long each hop of a sign-in with a saved password may take (`LOGIN_LIMIT_MS`); a seam for tests. */
+	loginLimitMs?: number;
 }
 
 /** The whole environment of an ssh with a password hop; undefined: the usual one, for a connection with keys only. */
@@ -376,8 +392,15 @@ export function serverSshEnv(
 	return files.askpass ? { ...files.askpass.env } : undefined;
 }
 
+/**
+ * How long each hop of a sign-in with a saved password may take (design D5b), from the moment it was given its password; one
+ * that is never asked for it, from the start, or behind a jump host from that one's login.
+ */
+export const LOGIN_LIMIT_MS = 30_000;
 /** How often the mark of a login that is under way is looked for. */
 const MARK_POLL_MS = 100;
+
+type Hop = "dest" | "jump";
 
 /** The saved passwords an ssh of these hops signs in with, the jump first. */
 const signingHops = (hops: { dest?: Asked; jump?: Asked }) =>
@@ -387,27 +410,66 @@ const signingHops = (hops: { dest?: Asked; jump?: Asked }) =>
 	});
 
 /**
- * Waits for the turn of every saved password of the hops (design D5b: one sign-in per password at a time) and returns the call
- * that gives a gate back, or all of them. One refused meanwhile is that hop's refusal: nothing is started with it.
+ * Watches the sign-in of one ssh: the mark of a hop proves its password, so that whoever waits for it goes on, and a hop that
+ * takes longer than the limit ends that ssh. What came of a password that was handed over is judged where the ssh ends.
  */
-async function signInTurn(
+function watchSignIn(
+	dir: string,
 	hops: { dest?: Asked; jump?: Asked },
-	gates: LoginGates,
-): Promise<(gate?: string) => void> {
-	const signing = signingHops(hops);
-	if (signing.length === 0) return () => {};
-	try {
-		return await gates.turn(signing.map(({ gate }) => gate));
-	} catch (error) {
-		if (!(error instanceof LoginRefused)) throw error;
-		const hop = signing.find(({ gate }) => gate === error.gate)?.hop ?? "dest";
-		throw new ServerSignInError(hop, error.refusal);
-	}
+	asked: () => ChannelOutcome,
+	{ gates = loginGates, loginLimitMs = LOGIN_LIMIT_MS }: ServerSshOptions,
+) {
+	let signing = signingHops(hops);
+	let overdue = false;
+	let timer: ReturnType<typeof setInterval> | undefined;
+	let done = () => {};
+	const signedIn =
+		signing.length === 0
+			? undefined
+			: new Promise<void>((resolve) => {
+					done = resolve;
+				});
+	return {
+		signedIn,
+		overdue: () => overdue,
+		stop: () => clearInterval(timer),
+		/** The ssh runs: `kill` ends it. */
+		start(kill: () => void): void {
+			if (signing.length === 0) return;
+			const since: Partial<Record<Hop, number>> = { jump: Date.now() };
+			// a server behind a jump host with a saved password can be asked only after that one's login
+			if (!signing.some(({ hop }) => hop === "jump")) since.dest = since.jump;
+			const handed = new Set<Hop>();
+			timer = setInterval(() => {
+				const now = Date.now();
+				const outcome = asked();
+				signing = signing.filter(({ hop, gate }) => {
+					if (existsSync(markOf(dir, hop))) {
+						gates.proven(gate);
+						if (hop === "jump") since.dest ??= now;
+						return false;
+					}
+					// its clock starts again when it is given the password
+					if (outcome[hop] === "answered" && !handed.has(hop)) {
+						handed.add(hop);
+						since[hop] = now;
+					}
+					if (now - (since[hop] ?? now) >= loginLimitMs) overdue = true;
+					return true;
+				});
+				if (signing.length > 0 && !overdue) return;
+				clearInterval(timer);
+				if (overdue) kill();
+				else done();
+			}, MARK_POLL_MS);
+			timer.unref();
+		},
+	};
 }
 
 /**
- * The private folder of one connection, with the askpass channel when a hop has a password. Such a folder is made only when no
- * other ssh is signing in with one of its saved passwords; the turn ends with the login's mark, or with the folder.
+ * The private folder of one connection, with the askpass channel when a hop has a password. Who may sign in when is decided
+ * before (`LoginGates.pass`); no folder is made for a password that is refused by now.
  */
 async function makeConnectionFolder(
 	baseDir: string | undefined,
@@ -415,11 +477,11 @@ async function makeConnectionFolder(
 	hops: { dest?: Asked; jump?: Asked },
 	options: ServerSshOptions,
 ): Promise<ServerSshFiles> {
-	const giveBack = await signInTurn(hops, options.gates ?? loginGates);
-	const folder = await makePrivateFolder(baseDir, build).catch((error) => {
-		giveBack();
-		throw error;
-	});
+	for (const { hop, gate } of signingHops(hops)) {
+		const refusal = (options.gates ?? loginGates).refused(gate);
+		if (refusal) throw new ServerSignInError(hop, refusal);
+	}
+	const folder = await makePrivateFolder(baseDir, build);
 	const configFile = join(folder.dir, "config");
 	const read = () => ({
 		jumpSaid: readJumpLog(folder.dir),
@@ -450,24 +512,9 @@ async function makeConnectionFolder(
 		});
 	} catch (error) {
 		await folder.dispose();
-		giveBack();
 		throw error;
 	}
-	// a login that was taken lets the next one start, while this ssh goes on for as long as it likes
-	// the passwords still being signed in with: the look ends with the last of them
-	let signing = signingHops(hops);
-	const marks =
-		signing.length === 0
-			? undefined
-			: setInterval(() => {
-					signing = signing.filter(({ hop, gate }) => {
-						if (!existsSync(markOf(folder.dir, hop))) return true;
-						giveBack(gate);
-						return false;
-					});
-					if (signing.length === 0) clearInterval(marks);
-				}, MARK_POLL_MS);
-	marks?.unref();
+	const watch = watchSignIn(folder.dir, hops, channel.outcome, options);
 	return {
 		configFile,
 		jumpSaid,
@@ -484,16 +531,17 @@ async function makeConnectionFolder(
 				taken = true;
 				pid = started;
 				end = kill;
+				watch.start(kill);
 			},
+			signedIn: watch.signedIn,
+			overdue: watch.overdue,
 			outcome: channel.outcome,
 			scrub: channel.scrub,
 		},
 		dispose() {
-			clearInterval(marks);
+			watch.stop();
 			channel.close();
-			// After what waits for this call has judged how its ssh ended, so that a refusal is known to whoever waits for
-			// the turn. That judging is all promises, and `setImmediate` runs after them.
-			return remove().finally(() => setImmediate(giveBack));
+			return remove();
 		},
 	};
 }
@@ -964,7 +1012,7 @@ function byTheMark(
 	return new ServerSignInError(hop, {
 		reason: TOO_MANY.test(said)
 			? "password"
-			: stopped || timedOut
+			: stopped || timedOut || files.askpass?.overdue()
 				? "silent"
 				: "closed",
 	});
@@ -1134,6 +1182,8 @@ function loginOutcome(
 				ended.code === -1 ? NO_ANSWER : "the login could not be checked",
 				"dest",
 			),
+		// not asked for a password, or `failure` would be its refusal: whoever waits may try
+		...(files.askpass?.overdue() ? { unanswered: true as const } : {}),
 	};
 }
 
@@ -1167,7 +1217,7 @@ async function passGates(
 ): Promise<void> {
 	const gates = options.gates ?? loginGates;
 	try {
-		await gates.pass(gateNames(hops), async () => {
+		const run = async () => {
 			const outcome = await check();
 			const { refused, open } = outcome;
 			const all = passwordHops(hops);
@@ -1182,10 +1232,16 @@ async function passGates(
 					result: "ok",
 				});
 			return outcome;
-		});
+		};
+		await gates.pass(gateNames(hops), run, options);
 	} catch (error) {
 		if (error instanceof LoginRefused)
 			throw new ServerSignInError(hopOfGate(hops, error.gate), error.refusal);
+		if (error instanceof LoginWaitEnded) {
+			if (error.why === "stopping")
+				throw new NeoError("UNAVAILABLE", "neod is stopping");
+			throw new ServerSignInError(hopOfGate(hops, error.gate), "changed");
+		}
 		throw error;
 	}
 }
@@ -1204,13 +1260,19 @@ export function noteSshEnded(
 	if (names.length === 0) return;
 	const gates = options.gates ?? loginGates;
 	const failure = sshFailureOf(hops, files, ended);
-	if (failure instanceof ServerSignInError && failure.refusal !== "changed") {
+	if (failure instanceof ServerSignInError) {
 		const hop = failure.hop === "jump" ? "jump" : "dest";
 		const gate = passwordHops(hops).find((a) => a.hop === hop)?.gate;
-		if (gate && gates.refuse(gate, failure.refusal))
-			tell(options.report, refusalReport(hop, failure.refusal));
-		return failure;
-	} else if (ended.code === 255 || EXPIRED_PASSWORD.test(ended.stderr))
+		if (failure.refusal !== "changed") {
+			if (gate && gates.refuse(gate, failure.refusal))
+				tell(options.report, refusalReport(hop, failure.refusal));
+			return failure;
+		}
+		// not handed out because another ssh's refusal came first: that is what this one is told
+		const known = gate === undefined ? undefined : gates.refused(gate);
+		if (known) return new ServerSignInError(hop, known);
+	}
+	if (ended.code === 255 || EXPIRED_PASSWORD.test(ended.stderr))
 		gates.close(names);
 }
 
@@ -1333,6 +1395,7 @@ export function execServerSsh(
 				...options,
 				env: askpass.env,
 				started: askpass.started,
+				after: askpass.signedIn,
 			})
 		: options.maxBytes === undefined
 			? deps.exec("ssh", args)

@@ -163,6 +163,7 @@ export function fakeSsh(
 			env?: Record<string, string>;
 			started?: (pid: number | undefined, kill: () => void) => void;
 			timeoutMs?: number;
+			after?: Promise<void>;
 		} = {},
 	): Promise<{
 		code: number;
@@ -172,7 +173,12 @@ export function fakeSsh(
 	}> =>
 		new Promise((resolve) => {
 			const child = start("exec", file, args, options.env);
-			options.started?.(child.pid, () => child.kill("SIGKILL"));
+			// as `runSsh` ends one: the pipes go too, which a ssh under it may still hold
+			options.started?.(child.pid, () => {
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+				child.kill("SIGKILL");
+			});
 			let stdout = "";
 			let stderr = "";
 			let stopped = false;
@@ -183,18 +189,27 @@ export function fakeSsh(
 				stderr += chunk;
 			});
 			// as `execFile` does at its time limit: the pipes go too, which a ssh under it may still hold
-			const timer = setTimeout(
-				() => {
-					stopped = true;
-					child.stdout?.destroy();
-					child.stderr?.destroy();
-					child.kill("SIGTERM");
-				},
-				// `runSsh`'s 15 s where neod gives none
-				((options.timeoutMs ?? 15_000) * second) / 1000,
-			);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let over = false;
+			const arm = () => {
+				if (over) return;
+				timer = setTimeout(
+					() => {
+						stopped = true;
+						child.stdout?.destroy();
+						child.stderr?.destroy();
+						child.kill("SIGTERM");
+					},
+					// `runSsh`'s 15 s where neod gives none
+					((options.timeoutMs ?? 15_000) * second) / 1000,
+				);
+			};
+			// `after`: the limit counts from the end of the sign-in
+			if (options.after) void options.after.then(arm);
+			else arm();
 			child.stdin?.end();
 			child.once("close", (code) => {
+				over = true;
 				clearTimeout(timer);
 				// as `runSsh` tells it: a process that exits by itself at the time limit was stopped all the same
 				resolve({

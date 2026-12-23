@@ -33,7 +33,8 @@ import type {
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
 import { remoteCommand, shellQuote } from "../quote.js";
-import { runSsh } from "../remote/run-ssh.js";
+import { type LoginWaiter, loginGates } from "../remote/login-gate.js";
+import { endSsh, runSsh } from "../remote/run-ssh.js";
 import {
 	awaitsLogin,
 	checkServerHop,
@@ -105,21 +106,13 @@ export interface ExecResult {
 	stderr: string;
 }
 
-/** How long the ssh of a closed terminal may still take to log in with a saved password. */
-const CLOSE_GRACE_MS = 10_000;
-const LOGIN_POLL_MS = 100;
-/** As long as the login check gets: a terminal's sign-in with a saved password that hangs is ended. */
-const LOGIN_LIMIT_MS = 30_000;
-
 export interface RealTerminalOptions {
 	/** `NEO_LOGIN_USER`: the account neo logs in as over ssh to localhost. */
 	loginUser: string;
 	identity: HostSshIdentity;
 	/** Turns a machine name into an address (2b.6). The app can also hand it over later with `useResolver`. */
 	resolver?: TerminalTargetResolver;
-	/** How long a closed terminal's ssh may still log in (`CLOSE_GRACE_MS`); a seam for tests. */
-	closeGraceMs?: number;
-	/** How long a terminal's ssh may take to log in once it has a password (`LOGIN_LIMIT_MS`); a seam for tests. */
+	/** How long each hop of a sign-in with a saved password may take (default 30 s); a seam for tests. */
 	loginLimitMs?: number;
 	/** Runs a command without a terminal. Defaults to `runSsh`; a seam for tests. */
 	exec?: ServerSshDeps["exec"];
@@ -422,10 +415,14 @@ export function createRealTerminal(
 
 	/** The name known_hosts entries use: the alias when there is one. */
 	const trustName = (ep: Endpoint) => ep.alias ?? ep.host;
-	const openIdentity = (ep: Endpoint): Promise<SshFiles> =>
+	/** `waiter`: whoever a saved server's sign-in is for, when it can go away or wants to know that it waits. */
+	const openIdentity = (
+		ep: Endpoint,
+		waiter?: LoginWaiter,
+	): Promise<SshFiles> =>
 		ep.server
 			? // a saved server has its own key, pin and (maybe) jump host in one generated config
-				openServer(ep.server)
+				openServer(ep.server, waiter)
 			: ep.pinned
 				? // a box has its own key and its own pin: the vault's key and trusted hosts are not involved
 					makeSshFiles(
@@ -522,28 +519,43 @@ export function createRealTerminal(
 		baseDir: options.pinnedKeyDir,
 		parentOf: options.parentOf,
 		gates: options.gates,
+		loginLimitMs: options.loginLimitMs,
 		report: server.report,
 	});
 
 	/** The files of one ssh to a saved server. With a saved password, only after a login with it has worked (D5b). */
-	const loggedIn = (server: ResolvedServer): Promise<void> =>
-		passServerLogin(server.endpoint, signInOf(server)).catch((error) => {
+	const loggedIn = (
+		server: ResolvedServer,
+		waiter?: LoginWaiter,
+	): Promise<void> =>
+		passServerLogin(server.endpoint, {
+			...signInOf(server),
+			...waiter,
+		}).catch((error) => {
 			throw inWords(server, error);
 		});
 
-	async function openServer(server: ResolvedServer): Promise<ServerSshFiles> {
-		await loggedIn(server);
-		// waits while another ssh signs in with the same saved password, and is not made when that one was refused
+	async function openServer(
+		server: ResolvedServer,
+		waiter?: LoginWaiter,
+	): Promise<ServerSshFiles> {
+		// waits while another sign-in proves the same saved password, and is not made when that one was refused
+		await loggedIn(server, waiter);
 		const files = await makeServerSshFiles(
 			guardedEndpoint(server.endpoint, options.gates),
 			options.pinnedKeyDir,
-			{ parentOf: options.parentOf, gates: options.gates },
+			{
+				parentOf: options.parentOf,
+				gates: options.gates,
+				loginLimitMs: options.loginLimitMs,
+			},
 		).catch((error) => {
 			throw inWords(server, error);
 		});
-		// an ssh that waited for its turn while neod was stopping is not started
-		if (stopping) {
+		// nothing is started while neod is stopping, or for whoever went away meanwhile
+		if (stopping || waiter?.signal?.aborted) {
 			await files.dispose();
+			waiter?.signal?.throwIfAborted();
 			throw new NeoError("UNAVAILABLE", "neod is stopping");
 		}
 		return files;
@@ -628,12 +640,12 @@ export function createRealTerminal(
 		};
 	}
 
-	/** An ssh with pipes: with a saved password, in its environment, known to its channel and ended by it after a refusal. */
+	/** An ssh with pipes: with a saved password, in its environment, known to its channel and ended by it. */
 	function startProcess(files: SshFiles, args: string[]): ChildProcess {
 		const askpass = isServerFiles(files) ? files.askpass : undefined;
 		if (!askpass) return spawnProcess("ssh", args);
 		const child = spawnProcess("ssh", args, { ...askpass.env });
-		askpass.started(child.pid, () => child.kill("SIGKILL"));
+		askpass.started(child.pid, () => endSsh(child));
 		return child;
 	}
 
@@ -655,17 +667,6 @@ export function createRealTerminal(
 		});
 		if (askpass) {
 			let over = false;
-			// other sign-ins with this password wait for this one: it does not stay open for as long as a server lets it
-			const limit = setTimeout(() => {
-				if (
-					!over &&
-					ep.server &&
-					isServerFiles(files) &&
-					awaitsLogin(hopsOf(ep.server), files)
-				)
-					pty.kill();
-			}, options.loginLimitMs ?? LOGIN_LIMIT_MS);
-			limit.unref();
 			// what ssh itself says comes first; what follows is the session's own output
 			let head = "";
 			pty.onData((data) => {
@@ -674,7 +675,6 @@ export function createRealTerminal(
 			});
 			pty.onExit(({ exitCode, signal }) => {
 				over = true;
-				clearTimeout(limit);
 				// a refusal or a dropped connection counts for the gates, whenever the session ends
 				if (ep.server && isServerFiles(files))
 					noteSshEnded(hopsOf(ep.server), signInOf(ep.server), files, {
@@ -693,26 +693,20 @@ export function createRealTerminal(
 
 	/**
 	 * Ends the ssh of a terminal nobody looks at any more. One that was given a saved password and has not logged in yet runs on
-	 * until its mark is there, or for `closeGraceMs`: ended now, a good password would count as refused (D5b).
+	 * until its mark is there, or to the sign-in limit: ended now, a good password would count as refused (D5b).
 	 */
 	function release(ep: Endpoint, files: SshFiles, pty: IPty): void {
-		const waiting = () =>
-			ep.server !== undefined &&
-			isServerFiles(files) &&
-			awaitsLogin(hopsOf(ep.server), files);
-		if (!waiting()) {
+		const signedIn =
+			ep.server && isServerFiles(files) && awaitsLogin(hopsOf(ep.server), files)
+				? files.askpass?.signedIn
+				: undefined;
+		if (!signedIn) {
 			pty.kill();
 			return;
 		}
 		// a paused terminal would hold its ssh back
 		pty.resume();
-		const until = Date.now() + (options.closeGraceMs ?? CLOSE_GRACE_MS);
-		const timer = setInterval(() => {
-			if (Date.now() < until && waiting()) return;
-			clearInterval(timer);
-			pty.kill();
-		}, LOGIN_POLL_MS);
-		pty.onExit(() => clearInterval(timer));
+		void signedIn.then(() => pty.kill());
 	}
 
 	/** One tmux command over ssh without a terminal. Only ssh's own failure throws. */
@@ -1309,7 +1303,10 @@ export function createRealTerminal(
 				"-t",
 				`=${name}`,
 			);
-			const files = await openIdentity(ep);
+			const files = await openIdentity(ep, {
+				signal: attachOptions.signal,
+				waiting: attachOptions.waiting,
+			});
 			let pty: IPty;
 			try {
 				pty = startPty(ep, files, sshArgsFor(ep, files, true, remote), {
@@ -1381,7 +1378,12 @@ export function createRealTerminal(
 		async storePaste({ target, name, size, stream, signal }) {
 			// The same ssh account and key as the session itself: the file lands on the machine the session runs on, as its user.
 			const ep = await endpointOf(target);
-			const files = await openIdentity(ep);
+			const files = await openIdentity(ep, { signal }).catch((error) => {
+				// the upload was stopped while it waited for another sign-in
+				if (signal?.aborted)
+					throw new NeoError("UNAVAILABLE", "The upload was stopped");
+				throw error;
+			});
 			try {
 				const remote = remoteCommand(
 					"sh",
@@ -1558,6 +1560,7 @@ export function createRealTerminal(
 
 		async drain() {
 			stopping = true;
+			(options.gates ?? loginGates).stop();
 			for (const pty of attached.keys()) pty.kill();
 			// the sessions kept in neod end with it (a tmux session on a server lives on)
 			shells.drain();

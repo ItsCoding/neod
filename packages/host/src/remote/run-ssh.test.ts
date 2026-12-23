@@ -71,4 +71,33 @@ describe("runSsh", () => {
 			runSsh("/bin/sh", ["-c", "sleep 30"], { timeoutMs: 50 }),
 		).rejects.toThrow();
 	});
+
+	// a sign-in with a saved password has its own limit: the call's starts once it is in
+	test("with `after`, the time limit counts from when that has resolved", async () => {
+		await expect(
+			runSsh("/bin/sh", ["-c", "sleep 0.5"], {
+				timeoutMs: 100,
+				after: new Promise(() => {}),
+			}),
+		).resolves.toMatchObject({ code: 0 });
+		const signedIn = new Promise<void>((resolve) => setTimeout(resolve, 300));
+		const started = Date.now();
+		await expect(
+			runSsh("/bin/sh", ["-c", "exec sleep 30"], {
+				timeoutMs: 200,
+				after: signedIn,
+				started: () => {},
+			}),
+		).resolves.toMatchObject({ code: -1 });
+		expect(Date.now() - started).toBeGreaterThanOrEqual(450);
+	});
+
+	// the ssh of a jump host holds the pipes of the one above it
+	test("a process that is ended is not waited for while a child of it holds its pipes", async () => {
+		const started = Date.now();
+		await runSsh("/bin/sh", ["-c", "sleep 4 & wait"], {
+			started: (_pid, kill) => setTimeout(kill, 200),
+		});
+		expect(Date.now() - started).toBeLessThan(2_000);
+	});
 });

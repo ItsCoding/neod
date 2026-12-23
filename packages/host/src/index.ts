@@ -330,7 +330,11 @@ export {
 	type NeoUnit,
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
-export { createLoginGates, type LoginGates } from "./remote/login-gate.js";
+export {
+	createLoginGates,
+	type LoginGates,
+	loginGates,
+} from "./remote/login-gate.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
 export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
 export {

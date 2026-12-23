@@ -305,6 +305,33 @@ describe("add", () => {
 	});
 });
 
+describe("who waits to sign in", () => {
+	test("is told when the saved password is changed, tried again or removed, and when the server is", async () => {
+		const t = servers();
+		const web = await t.withPassword();
+		const told = () => t.driver.changed.splice(0);
+		told();
+		await t.service.setPassword({ id: web.id, password: PASSWORD }, WHO);
+		expect(told()).toEqual([web.id]);
+		t.service.retryPassword(web.id, WHO);
+		expect(told()).toEqual([web.id]);
+		await t.service.update({ id: web.id, port: 2222 }, WHO);
+		expect(told()).toEqual([web.id]);
+		t.service.removePassword(web.id, WHO);
+		expect(told()).toEqual([web.id]);
+		await t.service.remove({ id: web.id, removeKeyFromServer: false }, WHO);
+		expect(told()).toEqual([web.id]);
+	});
+
+	test("a test carries what its caller leaves by", async () => {
+		const t = servers();
+		const web = await t.withPassword();
+		const caller = new AbortController();
+		await t.service.test(web.id, WHO, caller.signal);
+		expect(t.driver.signals.at(-1)).toBe(caller.signal);
+	});
+});
+
 describe("probe", () => {
 	test("the host key and the methods, or why not", async () => {
 		const t = setup();

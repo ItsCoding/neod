@@ -566,6 +566,7 @@ export class SshServerService {
 	async installKey(
 		input: SshServerInstallKeyInput,
 		who: ServerActor,
+		signal?: AbortSignal,
 	): Promise<SshServerView> {
 		const { store, keys, connections, driver } = this.#o;
 		const asked = store.require(input.id);
@@ -607,6 +608,7 @@ export class SshServerService {
 					publicKeyLine: key.publicKey,
 					comment: `neod-${row.id}`,
 					report,
+					signal,
 				});
 			} catch (error) {
 				if (!(error instanceof TypedPasswordError)) taken.back();
@@ -785,7 +787,11 @@ export class SshServerService {
 	}
 
 	/** Signs in and looks. A refusal is a result, not an error, and starts nothing. */
-	async test(id: string, who?: ServerActor): Promise<SshServerTestResult> {
+	async test(
+		id: string,
+		who?: ServerActor,
+		signal?: AbortSignal,
+	): Promise<SshServerTestResult> {
 		const { store, connections, driver } = this.#o;
 		const row = store.require(id);
 		const failed = (
@@ -811,7 +817,7 @@ export class SshServerService {
 		}
 		let facts: ServerFacts;
 		try {
-			facts = await driver.test(connection.endpoint, connection.report);
+			facts = await driver.test(connection.endpoint, connection.report, signal);
 		} catch (error) {
 			if (error instanceof NeoError) return failed("auth", error.message);
 			if (!(error instanceof RemoteError)) throw error;

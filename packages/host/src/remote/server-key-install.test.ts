@@ -928,6 +928,15 @@ describe("with a saved password: test, removal and first contact", () => {
 		expect(readdirSync(runs)).toEqual([]);
 	});
 
+	// longer than the 10 s the SFTP check waits for an answer: that wait starts with the login
+	test("a slow login is not taken for a server without SFTP, and marks nothing", async () => {
+		const { deps } = setup({ slow: 10_500 });
+		await expect(testServer(endpoint, deps)).resolves.toMatchObject({
+			sftp: true,
+		});
+		expect(deps.gates.refused("srv-0a1b2c3d/1")).toBeUndefined();
+	}, 60_000);
+
 	test("a refused test is one ssh", async () => {
 		const { fake, deps } = setup({ password: "something else" });
 		await expect(testServer(endpoint, deps)).rejects.toMatchObject({

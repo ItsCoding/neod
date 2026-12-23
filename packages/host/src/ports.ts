@@ -312,6 +312,10 @@ export interface AttachOptions {
 	mode: "control" | "mirror";
 	cols: number;
 	rows: number;
+	/** Saved servers: fires when whoever attaches went away, so that a sign-in it waits for is not followed by its own. */
+	signal?: AbortSignal;
+	/** Saved servers: told when the attach starts to wait for another sign-in with the same password, and when that is over. */
+	waiting?(on: boolean): void;
 	/**
 	 * Mock only: false skips replaying the kept output to this attachment. The caller sets it when it switches
 	 * between control and mirror and already shows that output; tmux repaints the screen by itself.
@@ -445,6 +449,8 @@ export interface SshServerKeyInstall {
 	/** `neod-<id>`: how neod finds its line again. */
 	comment: string;
 	report?: ServerReportHandler;
+	/** Fires when whoever asked went away: a call that waits for another sign-in leaves. */
+	signal?: AbortSignal;
 }
 
 /**
@@ -462,7 +468,11 @@ export interface SshServerDriver {
 	test(
 		endpoint: ServerEndpoint,
 		report?: ServerReportHandler,
+		/** Fires when whoever asked went away: a call that waits for another sign-in leaves. */
+		signal?: AbortSignal,
 	): Promise<ServerFacts>;
+	/** The saved password of this server was changed or removed: whoever waits to sign in with it is told so. */
+	signInChanged(server: string): void;
 	/** Takes neod's line (the one that ends in `comment`) out of the account's `authorized_keys`. */
 	removeKey(
 		endpoint: ServerEndpoint,
