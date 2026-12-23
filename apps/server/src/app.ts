@@ -2562,8 +2562,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 																	hasTarget: (m: { id: string }) =>
 																		backups.store.settings(m.id).schedule
 																			?.target != null,
-																	run: (input: { name: string }) =>
-																		backups.run({ name: input.name }),
+																	runBeforeUpdate: (input: { name: string }) =>
+																		backups.runBeforeUpdate(input),
 																	restoreOver: async (
 																		backupId: string,
 																		name: string,

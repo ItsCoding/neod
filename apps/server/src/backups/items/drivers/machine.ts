@@ -134,6 +134,8 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 		// the snapshots of a machine's backups carry `vm:<uuid>`; its retention runs after the backup, on its own
 		spaceTag: (itemId) => vmTag(uuidOf(itemId)),
 		spaceReady: () => backups.pruned(),
+		isBeingRemoved: (runId) => backups.isBeingRemoved(runId),
+		outOfReach: (itemId) => backups.outOfReach(uuidOf(itemId)),
 		setRunKept(runId, bytes) {
 			backups.store.update(runId, { keptBytes: bytes });
 		},

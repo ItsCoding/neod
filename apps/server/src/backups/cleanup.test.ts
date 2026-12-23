@@ -74,6 +74,37 @@ describe("a folder item's clean-up", () => {
 		});
 	});
 
+	test("a failed backup of your own is not kept for ever, whatever was chosen", async () => {
+		const first = await night();
+		notes.set(first.runId, id, { note: "v4", keep: "forever" }, 1);
+		t.rig.h.db.$client
+			.prepare(
+				"update backup_run set result = 'failed', trigger = 'manual', snapshot_id = null where id = ?",
+			)
+			.run(first.runId);
+		await night();
+		await night();
+		expect(snapshots()).not.toContain(first.snapshot);
+		expect(notes.all().size).toBe(0);
+	});
+
+	test("a failed backup can be named and deleted by hand, and its note goes", async () => {
+		const first = await night();
+		notes.set(first.runId, id, { note: "v4", keep: "forever" }, 1);
+		t.rig.h.db.$client
+			.prepare(
+				"update backup_run set result = 'failed', snapshot_id = null where id = ?",
+			)
+			.run(first.runId);
+		const points = await t.items.points(id);
+		expect(points).toMatchObject([
+			{ pointId: first.snapshot, runId: first.runId },
+		]);
+		await t.items.deletePoint(id, first.snapshot);
+		expect(snapshots()).toEqual([]);
+		expect(notes.all().size).toBe(0);
+	});
+
 	test("switching the keep off removes nothing until the next clean-up", async () => {
 		const first = await night();
 		notes.set(first.runId, id, { note: null, keep: "forever" }, 1);
@@ -189,6 +220,16 @@ describe("the copies made before an update", () => {
 		expect(await t.rig.service.forgetPreUpdate("app", [])).toBe(1);
 		expect(snapshots()).toEqual([a.id]);
 		expect([...notes.all().keys()]).toEqual([runOf(a.id)]);
+	});
+
+	test("a failed one is not held back by a choice", async () => {
+		const { item, a, b, runOf } = await copies();
+		notes.set(runOf(a.id), item, { note: "v4", keep: "forever" }, 1);
+		t.rig.h.db.$client
+			.prepare("update docker_backup_run set result = 'failed' where id = ?")
+			.run(runOf(a.id));
+		expect(await t.rig.service.forgetPreUpdate("app", [b.id])).toBe(1);
+		expect(snapshots()).toEqual([b.id]);
 	});
 
 	test("nothing is removed while the notes cannot be read", async () => {

@@ -13,6 +13,7 @@ import {
 } from "@neo/shared";
 import { z } from "zod";
 import type { JobService } from "../../jobs/service.js";
+import { pointRun } from "../cleanup.js";
 import { stampOf } from "../docker/service.js";
 import type { DriverItem, ItemKindDriver } from "../items/kinds.js";
 import type { ResticPort } from "../items/restic-port.js";
@@ -141,6 +142,7 @@ export function createFolderDriver(
 				verifiedAt: null,
 				snapshotId: s.id,
 				folder: null,
+				...pointRun(s.tags),
 			}));
 		},
 

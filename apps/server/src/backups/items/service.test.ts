@@ -74,6 +74,24 @@ describe("machines as items", () => {
 		await finished(rig.jobs, started.jobId);
 	}
 
+	test("a choice is refused while the clean-up removes the backup, and no time is named where no clean-up gets", async () => {
+		await schedule("win11-desktop", {}, rig.now.value);
+		await backupAt("win11-desktop", rig.now.value);
+		const itemId = `vm-${WIN_UUID}`;
+		const only = () => items.runs({ itemId, limit: 10 })[0];
+		const runId = only()?.id as string;
+		const set = () =>
+			items.setNote({ id: itemId, runId, note: "x", keep: "7d" });
+		set();
+		expect(only()?.keptUntil).toBeDefined();
+		// the machine backs up to another share now: the clean-up does not reach the old folder
+		rig.db.$client.exec("update vm_backup set mount = 'old-share'");
+		expect(only()).toMatchObject({ keep: "7d" });
+		expect(only()?.keptUntil).toBeUndefined();
+		rig.backups.isBeingRemoved = () => true;
+		expect(set).toThrow("removing this backup");
+	});
+
 	test("lists every machine and neod, in the order of the lists, with derived ids and groups", () => {
 		const list = items.list();
 		expect(list.map((i) => i.id)).toEqual([

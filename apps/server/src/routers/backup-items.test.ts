@@ -582,6 +582,23 @@ describe("notes of single backups", () => {
 		expect(listed.map((run) => run.id)).toEqual([ids[3], ids[2], ids[0]]);
 	});
 
+	test("Back up now says when the note could not be saved", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await caller().folders.create({
+			name: "Documents",
+			config: { kind: "host-folders", paths: [dir], excludes: [] },
+		});
+		t.rig.h.db.$client.exec(
+			"create trigger no_note before insert on backup_note begin select raise(abort, 'full'); end",
+		);
+		const started = await caller().runNow({ id: view.id, note: "v4" });
+		expect(started.noteSaved).toBe(false);
+		await t.rig.done(started.jobId);
+		const plain = await caller().runNow({ id: view.id });
+		expect(plain.noteSaved).toBeUndefined();
+		await t.rig.done(plain.jobId);
+	});
+
 	test("an iCloud archive takes no note", async () => {
 		await expect(
 			caller().setNote({ id: "icloud", runId: "r", note: "x", keep: "auto" }),

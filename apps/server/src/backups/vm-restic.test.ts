@@ -906,6 +906,71 @@ describe("notes of machine backups", () => {
 		expect(noted().all().size).toBe(0);
 	});
 
+	test("the copy before an automatic update stays 30 days and then goes", async () => {
+		await ONE_DAY();
+		rig.now.value += 24 * 3_600_000;
+		const copy = await rig.backups.runBeforeUpdate({ name: WIN });
+		await finished(rig.jobs, copy.jobId);
+		await rig.backups.pruned();
+		expect(noted().all().get(copy.backupId)?.keep).toBe("30d");
+		rig.now.value += 27 * 24 * 3_600_000;
+		const within = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids().sort()).toEqual([copy.backupId, within].sort());
+		rig.now.value += 2 * 24 * 3_600_000;
+		const after = await nightly();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids()).toEqual([after]);
+	});
+
+	test("a copy an older version made before an update is thinned as before, a backup of your own is not", async () => {
+		rig.db.$client.exec(
+			`update setting set value = '${Date.UTC(2100, 0, 1)}' where key = 'backup.keep-since'`,
+		);
+		await rig.backups.setSchedule(WIN, SCHEDULE, {
+			daily: 1,
+			weekly: 0,
+			monthly: 3,
+		});
+		rig.now.value = Date.UTC(2027, 0, 4, 1, 0);
+		const night = async () => nightly();
+		await night();
+		rig.now.value -= 23 * 3_600_000;
+		const safety = await nightly("manual");
+		rig.now.value -= 23 * 3_600_000;
+		const own = await nightly("manual");
+		rig.db.$client
+			.prepare(
+				"insert into auto_update_item (id, kind, ref, name, created_at, updated_at) values ('i1', 'vm', ?, 'w', 0, 0)",
+			)
+			.run(WIN_UUID);
+		rig.db.$client
+			.prepare(
+				"insert into auto_update_run (id, item_id, started_at, steps, held, safety) values ('r1', 'i1', 0, '[]', '[]', ?)",
+			)
+			.run(JSON.stringify({ kind: "vm-backup", backupId: safety }));
+		await night();
+		await rig.backups.prune(WIN_UUID, "nas");
+		expect(ids()).toContain(own);
+		expect(ids()).not.toContain(safety);
+	});
+
+	test("a backup the clean-up is removing says so while it does", async () => {
+		await ONE_DAY();
+		const first = await nightly();
+		rig.now.value += 24 * 3_600_000;
+		const started = await rig.backups.run({ name: WIN }, "scheduled");
+		await finished(rig.jobs, started.jobId);
+		let seen = false;
+		for (let i = 0; i < 500 && ids().includes(first); i++) {
+			seen ||= rig.backups.isBeingRemoved(first);
+			await new Promise((r) => setTimeout(r, 0));
+		}
+		await rig.backups.pruned();
+		expect(seen).toBe(true);
+		expect(rig.backups.isBeingRemoved(first)).toBe(false);
+	});
+
 	test("nothing is removed while the notes cannot be read", async () => {
 		await ONE_DAY();
 		const first = await nightly();

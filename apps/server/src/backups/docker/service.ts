@@ -42,7 +42,7 @@ import type { SecretStore } from "../../secrets/store.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
 import type { StorageService } from "../../storage/service.js";
-import { keptByChoice, removeNotesOfSnapshots } from "../cleanup.js";
+import { keptByChoice, removeNotesOfSnapshots, runOfTags } from "../cleanup.js";
 import { type DumpFailed, parseDumpFailures } from "../dumps/dump.js";
 import type { DumpRestoreParams } from "../dumps/jobs.js";
 import { dumpTag } from "../dumps/scripts.js";
@@ -53,6 +53,7 @@ import {
 } from "../dumps/service.js";
 import type { DumpTransport } from "../dumps/transport.js";
 import { ItemStore, ownScheduleOf } from "../items/store.js";
+import { BackupNotes } from "../notes.js";
 import type { SubjectKind } from "../scheduler.js";
 import { copyRoomProblem, type SpaceDeps } from "../space.js";
 import { lastPlanned, nextPlanned, zonedParts } from "../time.js";
@@ -1412,6 +1413,13 @@ export class DockerBackupService {
 		};
 		const job = await this.d.jobs.start("volume.backup", params);
 		this.insertRun("backup", row.id, job.id, runId, "pre-update");
+		// it stays 30 days, also when a later update makes a newer copy
+		new BackupNotes(this.d.db).set(
+			runId,
+			stackItemId(row.id),
+			{ note: null, keep: "30d" },
+			this.d.clock(),
+		);
 		return { jobId: job.id };
 	}
 
@@ -2136,13 +2144,16 @@ export class DockerBackupService {
 		if (out.code !== 0)
 			throw new NeoError("UNAVAILABLE", resticFailure(out.lines, out.code));
 		// the full ids of what was named
+		const forgotten = mine.filter((s) =>
+			wanted.some((id) => s.id.startsWith(id) || id.startsWith(s.id)),
+		);
 		removeNotesOfSnapshots(
 			this.d.db,
-			mine
-				.filter((s) =>
-					wanted.some((id) => s.id.startsWith(id) || id.startsWith(s.id)),
-				)
-				.map((s) => s.id),
+			forgotten.map((s) => s.id),
+		);
+		// the row of a failed run stores no snapshot id: its note goes by the run tag
+		new BackupNotes(this.d.db).remove(
+			forgotten.flatMap((s) => runOfTags(s.tags) ?? []),
 		);
 	}
 }

@@ -18,6 +18,7 @@ import {
 	ItemIdInput,
 	ItemJob,
 	ItemRunNowInput,
+	ItemRunNowResult,
 	ItemRunsInput,
 	ItemSetConfigInput,
 	ItemSetEnabledInput,
@@ -125,7 +126,7 @@ export const backupItemsRouter = router({
 
 	runNow: authedProcedure
 		.input(ItemRunNowInput)
-		.output(ItemJob)
+		.output(ItemRunNowResult)
 		.mutation(async ({ ctx, input }) => {
 			// a run signs in to Apple, which may send a code to the owner's devices: only the panel starts one
 			if (!viaPanel(ctx) && itemsOf(ctx).get(input.id).kind === "icloud")

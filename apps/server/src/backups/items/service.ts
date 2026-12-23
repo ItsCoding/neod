@@ -307,6 +307,20 @@ export class ItemsService {
 		const zone = this.deps.zone();
 		const now = this.deps.clock();
 		const rules = new Map<string, ItemSchedule["retention"] | null>();
+		const unreached = new Map<string, Set<string>>();
+		const reached = (run: BackupRunView): boolean => {
+			let out = unreached.get(run.itemId);
+			if (out === undefined) {
+				try {
+					const { driver } = this.driverOfItem(run.itemId);
+					out = driver.outOfReach?.(run.itemId) ?? new Set();
+				} catch {
+					out = new Set();
+				}
+				unreached.set(run.itemId, out);
+			}
+			return !out.has(run.id);
+		};
 		const retentionOf = (itemId: string) => {
 			let rule = rules.get(itemId);
 			if (rule === undefined) {
@@ -345,6 +359,8 @@ export class ItemsService {
 				(keep === "auto" && run.startedAt < since && until !== "forever")
 			)
 				return chosen;
+			// no clean-up gets there: no time is named
+			if (until !== "forever" && !reached(run)) return chosen;
 			return { ...chosen, keptUntil: until };
 		});
 	}
@@ -605,14 +621,16 @@ export class ItemsService {
 	async runNow(
 		id: string,
 		opts: { note?: string | undefined; keep?: BackupKeep | undefined } = {},
-	): Promise<{ jobId: string }> {
+	): Promise<{ jobId: string; noteSaved?: false }> {
 		const { driver } = this.driverOfItem(id);
 		const started = await driver.start(id, "manual");
+		let lost = false;
 		if (opts.note?.trim() || (opts.keep && opts.keep !== "auto"))
 			try {
 				const run = driver
 					.runs({ itemId: id, kinds: ["backup"], limit: 10 })
 					.find((r) => r.jobId === started.jobId);
+				lost = !run && driver.kind !== "icloud";
 				if (run && driver.kind !== "icloud")
 					this.notes.set(
 						run.id,
@@ -623,9 +641,10 @@ export class ItemsService {
 			} catch (error) {
 				// the backup runs: it must not be reported as not started
 				this.deps.onError?.("the note of a new backup was not saved", error);
+				lost = true;
 			}
 		this.poll();
-		return started;
+		return lost ? { ...started, noteSaved: false } : started;
 	}
 
 	/**
@@ -830,6 +849,11 @@ export class ItemsService {
 			throw new NeoError(
 				"INVALID",
 				"A backup that failed or is gone cannot be kept",
+			);
+		if (driver.isBeingRemoved?.(run.id))
+			throw new NeoError(
+				"CONFLICT",
+				"The clean-up is removing this backup right now",
 			);
 		this.notes.set(
 			run.id,

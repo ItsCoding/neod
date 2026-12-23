@@ -231,6 +231,8 @@ export const RestorePointView = z.strictObject({
 	projectDir: z.boolean().optional(),
 	/** The owner's note on this backup. */
 	note: BackupNoteText.optional(),
+	/** The run that made it, when the repository says so: a failed run's row stores no snapshot id. */
+	runId: z.string().max(100).optional(),
 });
 export type RestorePointView = z.infer<typeof RestorePointView>;
 
@@ -484,6 +486,13 @@ export const ItemRunNowInput = z.strictObject({
 	keep: BackupKeep.optional(),
 });
 export type ItemRunNowInput = z.infer<typeof ItemRunNowInput>;
+
+/** `noteSaved: false`: the backup runs, but the note and the choice how long it stays could not be stored. */
+export const ItemRunNowResult = z.strictObject({
+	jobId: z.string().max(100),
+	noteSaved: z.literal(false).optional(),
+});
+export type ItemRunNowResult = z.infer<typeof ItemRunNowResult>;
 
 /** The note and the time to stay of one backup (a run of the item). An empty note removes it. */
 export const ItemSetNoteInput = z.strictObject({

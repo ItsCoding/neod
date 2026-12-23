@@ -6,7 +6,7 @@ import {
 } from "@neo/shared";
 import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { backupRun, dockerBackupRun } from "../db/schema.js";
+import { autoUpdateRun, backupRun, dockerBackupRun } from "../db/schema.js";
 import {
 	type ResticSetup,
 	resticFailure,
@@ -23,6 +23,20 @@ import { hostZone } from "./time.js";
 
 /** The tag that says which run made a snapshot, also when the run failed or its row is not settled yet. */
 export const runTag = (runId: string): string => `run:${runId}`;
+
+/** The run a snapshot's tags name, if they do. */
+export const runOfTags = (tags: readonly string[]): string | undefined =>
+	tags.find((t) => t.startsWith("run:"))?.slice("run:".length);
+
+/** `runId` of a restore point. */
+export const pointRun = (tags: readonly string[]): { runId?: string } => {
+	const runId = runOfTags(tags);
+	return runId ? { runId } : {};
+};
+
+/** A run that ended badly: a choice for its backup does not count, the normal clean-up applies. */
+const failedRun = (result: string | undefined): boolean =>
+	result !== undefined && result !== "succeeded" && result !== "running";
 
 /** Where the runs of an item are: stacks have a table of their own, the others share one. */
 export type RunsOf = "stacks" | { itemId: string };
@@ -116,6 +130,15 @@ export async function cleanUpSnapshots(
 		const row = mine ? undefined : rowOf(snap);
 		const runId = mine ? o.current.runId : row?.runId;
 		if (runId) runIds.set(snap.id, runId);
+		const state = mine
+			? o.current.good
+				? "good"
+				: "failed"
+			: row?.result === "succeeded"
+				? "good"
+				: row?.result === "running"
+					? "running"
+					: "failed";
 		const preUpdate =
 			o.preUpdateTag !== undefined && snap.tags.includes(o.preUpdateTag);
 		return {
@@ -127,16 +150,10 @@ export async function cleanUpSnapshots(
 					? o.current.trigger
 					: (row?.trigger ?? null),
 			known: mine || row !== undefined,
-			state: mine
-				? o.current.good
-					? "good"
-					: "failed"
-				: row?.result === "succeeded"
-					? "good"
-					: row?.result === "running"
-						? "running"
-						: "failed",
-			keep: (runId ? values.get(runId)?.keep : undefined) ?? "auto",
+			state,
+			keep:
+				(state !== "failed" && runId ? values.get(runId)?.keep : undefined) ??
+				"auto",
 		};
 	});
 	const drop = planCleanup(entries, {
@@ -206,8 +223,11 @@ export function keptByChoice(
 	return new Set(
 		snapshots
 			.filter((snap) => {
-				const runId = rowOf(snap)?.runId;
-				const keep = runId ? values.get(runId)?.keep : undefined;
+				const row = rowOf(snap);
+				const keep =
+					row && !failedRun(row.result)
+						? values.get(row.runId)?.keep
+						: undefined;
 				if (keep === "forever") return true;
 				const days = keep ? BACKUP_KEEP_DAYS[keep] : undefined;
 				return days !== undefined && now < snap.time + days * 86_400_000;
@@ -241,6 +261,8 @@ export function machineRowsToRemove(
 ): Set<string> {
 	const notes = new BackupNotes(db);
 	const values = notes.all();
+	const since = notes.since();
+	const safety = safetyBackups(db);
 	return new Set(
 		planCleanup(
 			rows.map((row) => ({
@@ -250,12 +272,22 @@ export function machineRowsToRemove(
 				known: true,
 				state: "good",
 				keep: values.get(row.id)?.keep ?? "auto",
+				todaysRule: row.startedAt < since && safety.has(row.id),
 			})),
-			{
-				...rule,
-				since: notes.since(),
-				before: { zone: rule.zone, keepOldest: false },
-			},
+			{ ...rule, since, before: { zone: rule.zone, keepOldest: false } },
 		),
+	);
+}
+
+/** The machine backups that automatic updates made as their safety copy. */
+function safetyBackups(db: Db): Set<string> {
+	return new Set(
+		db
+			.select({ safety: autoUpdateRun.safety })
+			.from(autoUpdateRun)
+			.all()
+			.flatMap((r) =>
+				r.safety?.kind === "vm-backup" ? [r.safety.backupId] : [],
+			),
 	);
 }

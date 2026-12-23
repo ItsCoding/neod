@@ -67,6 +67,8 @@ export interface CleanupEntry {
 	state: "good" | "failed" | "running";
 	/** The owner's own choice for this backup; `auto`: none. */
 	keep: BackupKeep;
+	/** A copy an older version made before an automatic update: recorded as the owner's, thinned as that version did. */
+	todaysRule?: boolean;
 }
 
 export interface CleanupRule {
@@ -116,6 +118,7 @@ export function keptUntil(
  * - A backup the owner started, or one with a time of its own, goes when that time is over, never to make room.
  * - The newest backup, the newest good one and the newest good scheduled one always stay.
  * - A backup no row knows, one that is still running and the copy before an update stay.
+ * - A copy an older version made before an update is left to the old rule alone.
  * - A backup from before this rule, or whose row does not say who started it, stays while the old rule would keep it.
  */
 export function planCleanup(
@@ -154,6 +157,10 @@ export function planCleanup(
 	for (const entry of entries) {
 		if (!entry.known || entry.state === "running" || keep.has(entry.id))
 			continue;
+		if (entry.todaysRule && entry.keep === "auto") {
+			if (!old.has(entry.id)) drop.push(entry.id);
+			continue;
+		}
 		const until = keptUntil(entry, policy, zone);
 		if (until === "forever") continue;
 		if (until !== null && now < until) continue;

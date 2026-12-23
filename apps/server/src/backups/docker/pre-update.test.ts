@@ -210,6 +210,23 @@ describe("normal retention and pre-update snapshots", () => {
 	});
 });
 
+describe("the copy before an update stays 30 days", () => {
+	test("a later update does not drop it earlier, and drops it then", async () => {
+		await rig.setUp();
+		await rig.deploy("app", APP_COMPOSE);
+		const { jobId } = await rig.service.backupBeforeUpdate("app", {
+			mounts: ["volume:app_data"],
+			runId: "33333333-3333-4333-8333-333333333333",
+		});
+		await rig.done(jobId);
+		rig.h.now.value += 29 * DAY;
+		expect(await rig.service.forgetPreUpdate("app", [])).toBe(0);
+		rig.h.now.value += 2 * DAY;
+		expect(await rig.service.forgetPreUpdate("app", [])).toBe(1);
+		expect(rig.restic.repo?.snapshots).toEqual([]);
+	});
+});
+
 describe("forgetPreUpdate", () => {
 	test("forgets only the pre-update snapshots of that stack that are not kept", async () => {
 		await rig.setUp();

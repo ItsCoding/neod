@@ -85,6 +85,7 @@ import {
 	splitBackupRel,
 	targetFolder,
 } from "./layout.js";
+import { BackupNotes } from "./notes.js";
 import type { SubjectKind } from "./scheduler.js";
 import { BackupStore, consistencyOf } from "./store.js";
 import { hostZone, lastPlanned, nextPlanned } from "./time.js";
@@ -207,6 +208,8 @@ export class BackupService {
 	/** Per job id: how many looks in a row at its note ended in an error that is no fact (N-1). */
 	private readonly firmwareErrors = new Map<string, number>();
 	private readonly unregister: () => void;
+	/** The backups a clean-up is deleting right now. */
+	private readonly removing = new Set<string>();
 	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
 	private readonly pruning = new Map<string, Promise<unknown>>();
 	/** Per machine: the snapshots in the repository, past the grace, whose backup id has no row (kept, listed on Home). */
@@ -565,6 +568,40 @@ export class BackupService {
 	 * Starts a backup of a machine now. `held`: the caller holds the machine already (a move that backs it up before it copies it), so this
 	 * run does not take the hold of its own.
 	 */
+	/** The full backup an automatic update takes as its safety copy: it stays 30 days, outside the schedule's rule. */
+	async runBeforeUpdate(input: {
+		name: string;
+	}): Promise<{ backupId: string; jobId: string }> {
+		const started = await this.run(input);
+		const row = this.store.get(started.backupId);
+		if (row)
+			new BackupNotes(this.deps.db).set(
+				row.id,
+				machineItemId(row.machineUuid),
+				{ note: null, keep: "30d" },
+				this.deps.clock(),
+			);
+		return started;
+	}
+
+	/** The clean-up is deleting this backup right now: it can no longer be kept. */
+	isBeingRemoved(backupId: string): boolean {
+		return this.removing.has(backupId);
+	}
+
+	/** Plain-folder backups on another share than the one the machine backs up to now: no clean-up reaches them. */
+	outOfReach(uuid: string): Set<string> {
+		const mount = this.store.settings(uuid).schedule?.target?.mount;
+		return new Set(
+			mount === undefined
+				? []
+				: this.store
+						.byMachine(uuid, 1000)
+						.filter((r) => r.format !== "restic" && r.mount !== mount)
+						.map((r) => r.id),
+		);
+	}
+
 	async run(
 		input: BackupRunInput,
 		kind: "manual" | "scheduled" = "manual",
@@ -1343,6 +1380,7 @@ export class BackupService {
 		}
 		const gone: string[] = [];
 		for (const [repoDir, rows] of byRepo) {
+			for (const row of rows) this.removing.add(row.id);
 			try {
 				await this.deps.restic.forget(
 					rows.map((row) => row.snapshotId as string),
@@ -1366,6 +1404,7 @@ export class BackupService {
 				this.auditForget(uuid, row.id, row.snapshotId as string, "policy");
 			}
 		}
+		for (const row of drop) this.removing.delete(row.id);
 		return gone;
 	}
 
@@ -1471,6 +1510,8 @@ export class BackupService {
 			const key = machineOf(row);
 			groups.set(key, [...(groups.get(key) ?? []), row]);
 		}
+		// from the pick on: a choice made now would be answered and lost
+		for (const row of drop) this.removing.add(row.id);
 		const running = new Set(this.runningPartials());
 		const removedIds: string[] = [];
 		for (const [rel, victims] of groups) {
@@ -1479,6 +1520,7 @@ export class BackupService {
 				dir = await this.deps.storage.confinedDir(mount as MountName, rel);
 			} catch (error) {
 				this.err("a backup folder could not be reached for retention")(error);
+				for (const row of victims) this.removing.delete(row.id);
 				continue;
 			}
 			const job = await this.deps.jobs.start("vm.backup.prune", {
@@ -1492,6 +1534,7 @@ export class BackupService {
 				queueMicrotask(() => unwatch());
 				if (view.state === "succeeded")
 					for (const id of ids) this.store.remove(id);
+				for (const id of ids) this.removing.delete(id);
 			});
 			removedIds.push(...ids);
 		}
