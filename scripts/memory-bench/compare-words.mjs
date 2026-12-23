@@ -1,6 +1,7 @@
 // How much of what one common index finds by words each engine finds: node compare-words.mjs
 // The reference is the common SQLite index searching every word (sqlite-vec, "plain"). Reads results/engine-*.json,
-// prints a table and stores results/words-agreement.json.
+// prints a table and stores results/words-agreement.json. A result measured with another number of searches is compared
+// by the asked questions only, which are the same in every run (`shared` is then null).
 import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -35,10 +36,7 @@ for (const file of readdirSync(results).sort()) {
 	if (!/^engine-[a-z0-9-]+\.json$/.test(file)) continue;
 	const result = read(file);
 	if (result.failed || !result.top) continue;
-	if (result.searches !== reference.searches) {
-		console.log(`${file}: other searches than the reference, left out`);
-		continue;
-	}
+	const same = result.searches === reference.searches;
 	const ways = {
 		default: { top: result.top.words, answered: result.answered.words },
 		...result.wordWays,
@@ -47,7 +45,8 @@ for (const file of readdirSync(results).sort()) {
 		rows.push({
 			engine: result.engine,
 			way,
-			shared: shared(top),
+			searches: result.searches,
+			shared: same ? shared(top) : null,
 			sharedAsked: shared(top, result.askedQueries),
 			answered,
 			p50: way === "default" ? result.search.words.all.p50 : ways[way].all.p50,
