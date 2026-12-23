@@ -143,6 +143,30 @@ describe("answers of a box", () => {
 		).toEqual([first?.id]);
 	});
 
+	test("names lose what could fake a line or turn text around, and a time nobody can show is left out", async () => {
+		const b = await liar({
+			"docker.containers": async () => [
+				container({
+					name: "web\n| db | running",
+					project: "blog\u202e",
+					service: "s\u0007",
+					image: "nginx\nx",
+					labels: { "com.example\u0007": "a\nb" },
+					startedAt: 9e15,
+				}),
+			],
+		});
+		const [row] = await b.remoteDocker.containers({ all: true });
+		expect(row).toMatchObject({
+			name: "web\ufffd| db | running",
+			project: "blog\ufffd",
+			service: "s\ufffd",
+			image: "nginx\ufffdx",
+			labels: { "com.example\ufffd": "a\ufffdb" },
+			startedAt: null,
+		});
+	});
+
 	test("an answer about another container than the one asked for is refused", async () => {
 		const b = await liar({
 			"docker.container": async () => container({ id: "b".repeat(64) }),
@@ -236,6 +260,29 @@ describe("log lines of a box", () => {
 				text: "db_password=[redacted] ready",
 			}),
 		]);
+	});
+
+	test("with a time nobody can show get the time they arrived", async () => {
+		const docker = createMockDocker();
+		docker.logs = (ids, _opts, onLine) => {
+			queueMicrotask(() =>
+				onLine({
+					container: ids[0] as string,
+					stream: "stdout",
+					at: 9e15,
+					text: "late",
+				}),
+			);
+			return { stop() {}, done: Promise.resolve() };
+		};
+		const b = await box({ docker });
+		const id = (await b.remoteDocker.containers())[0]?.id as string;
+		const times: number[] = [];
+		await b.remoteDocker.logs([id], { tail: 10, follow: false }, (l) =>
+			times.push(l.at),
+		).done;
+		expect(times).toHaveLength(1);
+		expect(() => new Date(times[0] as number).toISOString()).not.toThrow();
 	});
 
 	test("that stop without their end are a failure, not a short answer", async () => {

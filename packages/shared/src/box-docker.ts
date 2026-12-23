@@ -53,12 +53,23 @@ const DockerName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
 const ProjectName = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
 
 const Text = (max: number) => z.string().max(max);
+/**
+ * A name or a label of the box, as it is shown: a line break could fake a row of a list and a direction mark turn text around,
+ * so control and format characters become the replacement character.
+ */
+const Shown = (max: number) =>
+	Text(max).transform((value) =>
+		value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD"),
+	);
+/** Milliseconds a `Date` can hold. */
+export const BOX_MAX_TIME = 8.64e15;
+const Time = z.number().int().min(0).max(BOX_MAX_TIME);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const Nothing = z.null();
 const NoArgs = z.strictObject({});
 
 const Labels = z
-	.record(Text(256), Text(L.LABEL_VALUE))
+	.record(Shown(256), Shown(L.LABEL_VALUE))
 	.refine((labels) => Object.keys(labels).length <= L.LABELS);
 
 const Mount = z.strictObject({
@@ -73,19 +84,19 @@ const Words = z.array(Text(255)).max(100);
 
 export const ContainerWire = z.strictObject({
 	id: FullContainerId,
-	name: Text(255),
-	project: Text(128).nullable(),
-	service: Text(255).nullable(),
-	image: Text(512),
+	name: Shown(255),
+	project: Shown(128).nullable(),
+	service: Shown(255).nullable(),
+	image: Shown(512),
 	imageId: Text(80),
 	state: ContainerState,
 	health: z.enum(["healthy", "unhealthy", "starting"]).nullable(),
 	exitCode: z.number().int().nullable(),
-	startedAt: count.nullable(),
+	startedAt: Time.nullable(),
 	restartCount: count,
-	ports: z.array(Text(100)).max(100),
+	ports: z.array(Shown(100)).max(100),
 	networks: z
-		.array(z.strictObject({ name: Text(128), ip: Text(64).nullable() }))
+		.array(z.strictObject({ name: Shown(128), ip: Shown(64).nullable() }))
 		.max(50),
 	labels: Labels,
 	mounts: z.array(Mount).max(100).optional(),
@@ -109,30 +120,30 @@ export type ContainerWire = z.infer<typeof ContainerWire>;
 
 export const ImageWire = z.strictObject({
 	id: Text(80),
-	repoTags: z.array(Text(512)).max(50),
-	repoDigests: z.array(Text(600)).max(50),
+	repoTags: z.array(Shown(512)).max(50),
+	repoDigests: z.array(Shown(600)).max(50),
 	sizeBytes: count,
-	createdAt: count.nullable(),
+	createdAt: Time.nullable(),
 	labels: Labels.optional(),
 });
 export type ImageWire = z.infer<typeof ImageWire>;
 
 export const VolumeWire = z.strictObject({
-	name: Text(255),
-	driver: Text(64),
+	name: Shown(255),
+	driver: Shown(64),
 	labels: Labels,
 	mountpoint: Text(1024),
 	options: z
 		.record(Text(256), Text(1024))
 		.refine((options) => Object.keys(options).length <= 50),
-	createdAt: count.nullable(),
+	createdAt: Time.nullable(),
 });
 export type VolumeWire = z.infer<typeof VolumeWire>;
 
 export const NetworkWire = z.strictObject({
 	id: Text(80),
-	name: Text(255),
-	driver: Text(64),
+	name: Shown(255),
+	driver: Shown(64),
 	internal: z.boolean(),
 	subnets: z
 		.array(z.strictObject({ subnet: Text(64), gateway: Text(64).nullable() }))
@@ -155,7 +166,7 @@ export const ContainerStatsWire = z.strictObject({
 	netTxBytes: count.optional(),
 	blockReadBytes: count.optional(),
 	blockWriteBytes: count.optional(),
-	at: count,
+	at: Time,
 });
 
 export const DockerInfoWire = z.strictObject({
@@ -177,11 +188,11 @@ export const DockerDiskWire = z.strictObject({
 export const DockerEventWire = z.discriminatedUnion("type", [
 	z.strictObject({
 		type: z.enum(["container", "network", "volume", "image"]),
-		action: Text(64),
+		action: Shown(64),
 		id: Text(255),
-		name: Text(255).nullable(),
-		project: Text(128).nullable(),
-		at: count,
+		name: Shown(255).nullable(),
+		project: Shown(128).nullable(),
+		at: Time,
 	}),
 	z.strictObject({ type: z.literal("resync") }),
 ]);

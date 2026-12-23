@@ -2,6 +2,7 @@ import type { Duplex } from "node:stream";
 import {
 	AGENT_MAX_LINE_BYTES,
 	BOX_DOCKER_LIMITS,
+	BOX_MAX_TIME,
 	type BoxId,
 	ContainerStatsWire,
 	ContainerWire,
@@ -208,7 +209,8 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			onLine({
 				container,
 				stream: got.stream,
-				at: got.at,
+				// a time no date holds would break what shows it
+				at: got.at >= 0 && got.at <= BOX_MAX_TIME ? got.at : Date.now(),
 				text: cutLongLine(clean(got.text)),
 			});
 		}
