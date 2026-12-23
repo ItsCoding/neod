@@ -1463,7 +1463,7 @@ describe("tunnelInput for machine names", { timeout: 30_000 }, () => {
 		};
 		return loaded.apps?.http?.servers?.tunnel?.routes?.find((r) =>
 			r.match?.some((m) => m.host?.includes(host)),
-		)?.handle?.[0]?.upstreams?.[0]?.dial;
+		)?.handle?.find((h) => h.upstreams)?.upstreams?.[0]?.dial;
 	};
 
 	/** What `Publishing.machineRoute` does: the pure function of the row, the machine and the gateway's policy. */
