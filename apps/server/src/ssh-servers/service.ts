@@ -11,6 +11,7 @@ import {
 	type SshServerDriver,
 	serverFailureText,
 	TypedPasswordError,
+	withoutServerWords,
 } from "@neo/host";
 import {
 	NeoError,
@@ -111,6 +112,13 @@ const inUse = (name: string, behind: SshServerRow[]): NeoError =>
 const textOf = (error: unknown, words: ServerWords): unknown =>
 	error instanceof RemoteError ? serverFailureText(error, words) : error;
 
+/** The same for a server that has just had, or has, a password: nothing it wrote is repeated. */
+const quietTextOf = (error: unknown, words: ServerWords): unknown =>
+	textOf(
+		error instanceof RemoteError ? withoutServerWords(error) : error,
+		words,
+	);
+
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : "That did not work";
 
@@ -204,11 +212,13 @@ export class SshServerService {
 		at: Endpoint,
 		jumpRow: SshServerRow | undefined,
 		words: ServerWords,
+		/** The server signs in with a password: nothing it wrote is repeated. */
+		quiet = false,
 	) {
 		const probe = await this.#probe(at, jumpRow);
 		if (!probe.hostKey)
 			throw probe.error
-				? serverFailureText(probe.error, words)
+				? (quiet ? quietTextOf : textOf)(probe.error, words)
 				: new NeoError("UNAVAILABLE", `${words.name} sent no host key`);
 		return probe.hostKey;
 	}
@@ -455,6 +465,7 @@ export class SshServerService {
 			row,
 			jumpRow,
 			connections.words(row, jumpRow),
+			row.signIn === "password",
 		);
 		if (hostKey.fingerprint !== input.fingerprint) throw otherHostKey(row.name);
 		const saved = store.transaction(() => {
@@ -587,7 +598,7 @@ export class SshServerService {
 			try {
 				await this.#signsInWithKey(row, target, report);
 			} catch (error) {
-				const why = textOf(error, connections.words(row, jumpRow));
+				const why = quietTextOf(error, connections.words(row, jumpRow));
 				const failed = new NeoError(
 					"UNAVAILABLE",
 					`neod put its key on ${row.name}, but the key did not sign in. ${messageOf(why)}`,
@@ -676,7 +687,7 @@ export class SshServerService {
 			try {
 				await driver.test(withKey, before.report);
 			} catch (error) {
-				const why = textOf(error, before.words);
+				const why = quietTextOf(error, before.words);
 				throw new NeoError(
 					"UNAVAILABLE",
 					`neod put its key on ${row.name}, but the key did not sign in, so the saved password stays. ${messageOf(why)}`,
@@ -979,9 +990,6 @@ export class SshServerService {
 			at: marked.passwordRefusedAt,
 			reason: marked.passwordRefusedReason ?? "password",
 			by: marked === row ? "dest" : "jump",
-			...(marked.passwordRefusedQuestion === null
-				? {}
-				: { question: marked.passwordRefusedQuestion }),
 		};
 	}
 

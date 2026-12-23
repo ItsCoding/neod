@@ -103,11 +103,9 @@ export class ServerConnections {
 
 	/** The sentence of a refused saved password of this server. */
 	refusalText(row: SshServerRow): NeoError {
-		const question = row.passwordRefusedQuestion;
 		return serverFailureText(
 			new ServerSignInError("dest", {
 				reason: row.passwordRefusedReason ?? "password",
-				...(question === null ? {} : { question }),
 			}),
 			{ name: row.name, address: row.address, port: row.port, user: row.user },
 		);
@@ -196,7 +194,6 @@ export class ServerConnections {
 				const marked = store.update(row.id, {
 					passwordRefusedAt: clock(),
 					passwordRefusedReason: r.reason,
-					passwordRefusedQuestion: r.question ?? null,
 				});
 				const text = this.refusalText(marked).message;
 				this.noteLast(row.id, false, text);

@@ -2383,7 +2383,6 @@ export const sshServer = sqliteTable(
 		passwordRefusedReason: text(
 			"password_refused_reason",
 		).$type<PasswordRefusal>(),
-		passwordRefusedQuestion: text("password_refused_question"),
 		keep: text("keep", { enum: ["auto", "neod"] })
 			.notNull()
 			.default("auto"),

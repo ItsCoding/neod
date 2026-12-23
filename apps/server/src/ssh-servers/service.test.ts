@@ -325,7 +325,6 @@ describe("the refused mark", () => {
 			const view = await t.withPassword();
 			t.driver.hosts["192.168.1.50"] = {
 				refuse: reason,
-				question: reason === "other" ? "Favourite colour?" : undefined,
 			};
 			await expect(t.service.test(view.id)).resolves.toMatchObject({
 				ok: false,

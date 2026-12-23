@@ -39,6 +39,7 @@ import {
 	execServerSsh,
 	guardedEndpoint,
 	makeServerSshFiles,
+	NOT_SHOWN,
 	noteSshEnded,
 	passServerLogin,
 	type ServerSshDeps,
@@ -544,9 +545,15 @@ export function createRealTerminal(
 		return failure && (inWords(ep.server, failure) as Error);
 	}
 
-	/** `text` as a message may hold it: without a saved password that a server sent back. */
+	/** `text` as neod may show or keep it: without a saved password that a server sent back. */
 	const scrubbed = (files: SshFiles, text: string): string =>
 		(isServerFiles(files) ? files.askpass?.scrub(text) : undefined) ?? text;
+
+	/** A server that may have a password of this connection can send it back in any shape: no message takes its words. */
+	const hidden = (files: SshFiles): boolean =>
+		isServerFiles(files) && files.askpass !== undefined;
+	const told = (files: SshFiles) => (words: string) =>
+		hidden(files) ? NOT_SHOWN : words;
 
 	/** One ssh that runs to its end: with a saved password, in its environment and known to its channel. */
 	const execOn = (
@@ -562,7 +569,7 @@ export function createRealTerminal(
 			: exec("ssh", args, limit);
 	};
 
-	/** Throws when ssh itself did not get through. `stdout`, and `said` (the standard error), are as neod may show or keep them. */
+	/** Throws when ssh itself did not get through. `stdout` and `said` (what a message may tell of a failed command) are safe to use. */
 	function ended(
 		ep: Endpoint,
 		files: SshFiles,
@@ -579,7 +586,7 @@ export function createRealTerminal(
 		return {
 			...result,
 			stdout: scrubbed(files, result.stdout),
-			said: scrubbed(files, result.stderr),
+			said: hidden(files) ? `exit code ${result.code}` : result.stderr,
 		};
 	}
 
@@ -812,7 +819,7 @@ export function createRealTerminal(
 				files,
 				await execOn(files, sshArgsFor(ep, files, false, remote)),
 			);
-			parsePasteAnswer(result.stdout, result.said);
+			parsePasteAnswer(result.stdout, result.said, told(files));
 		} finally {
 			await files.dispose();
 		}
@@ -937,7 +944,7 @@ export function createRealTerminal(
 			child.once("close", (code) =>
 				resolve({
 					code,
-					stderr: scrubbed(files, stderr),
+					stderr: hidden(files) ? "" : stderr,
 					failure: failureOf(ep, files, code, stderr),
 				}),
 			);
@@ -1096,9 +1103,9 @@ export function createRealTerminal(
 			);
 			let graced = false;
 			watch = pty.onData((data) => {
-				seen += Buffer.from(chunkOf(data)).toString("utf8");
-				// passwords go before the front is cut off: what is left of a cut one would not be found
-				if (seen.length > 4096) seen = scrubbed(files, seen).slice(-4096);
+				seen = (seen + Buffer.from(chunkOf(data)).toString("utf8")).slice(
+					-4096,
+				);
 				if (graced || seen.trim() === "") return;
 				graced = true;
 				clearTimeout(timer);
@@ -1295,7 +1302,8 @@ export function createRealTerminal(
 						const failure = failureOf(ep, files, code, stderr);
 						if (failure) throw failure;
 					},
-					said: (text) => scrubbed(files, text),
+					shown: (text) => scrubbed(files, text),
+					told: told(files),
 				});
 			} finally {
 				await files.dispose();

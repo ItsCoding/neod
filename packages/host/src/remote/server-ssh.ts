@@ -86,8 +86,6 @@ export type ServerAuthReport =
 			hop: "dest" | "jump";
 			result: "refused";
 			reason: PasswordRefusal;
-			/** Only for `other`: the server's question, printable, 80 characters at most. */
-			question?: string;
 	  };
 
 /** What a hop is checked for before a line of config is written: the address, the account and the port (no key material). */
@@ -534,10 +532,22 @@ export function serverSshArgs(
 
 // ---- Failures ----------------------------------------------------------------------------------------------------------------
 
-/** The login methods of ssh's refusal (`Permission denied (publickey,password).`), or an empty list. */
+/** The login methods ssh knows: a server may list any word, and only these are repeated. */
+const METHODS = [
+	"publickey",
+	"password",
+	"keyboard-interactive",
+	"hostbased",
+	"gssapi-with-mic",
+	"gssapi-keyex",
+];
+
 export function loginMethodsOf(stderr: string): string[] {
 	const list = /Permission denied \(([a-z][a-z,-]*)\)/i.exec(stderr)?.[1] ?? "";
-	return list === "" ? [] : list.toLowerCase().split(",");
+	return list
+		.toLowerCase()
+		.split(",")
+		.filter((method) => METHODS.includes(method));
 }
 
 const printable = (text: string): string =>
@@ -546,8 +556,6 @@ const printable = (text: string): string =>
 /** Why the saved password of a hop did not sign in. */
 export interface LoginRefusal {
 	reason: PasswordRefusal;
-	/** Only for `other`: the server's question, printable, 80 characters at most. */
-	question?: string;
 }
 
 /**
@@ -654,7 +662,6 @@ export function classifyServerFailure(
 			if (typeof seen === "object" && hasPassword(hop))
 				return new ServerSignInError(hop, {
 					reason: seen.refused,
-					...(seen.question ? { question: seen.question } : {}),
 				});
 		}
 		for (const hop of ["jump", "dest"] as const)
@@ -710,6 +717,48 @@ function classifyPlain(stderr: string, jumpSaid: string): RemoteError {
 	return new RemoteError(own.kind, own.message, "dest");
 }
 
+/** What stands where a server's own words would. */
+export const NOT_SHOWN = "what it said is not shown for a password sign-in";
+
+/** ssh's own words for a connection that did not get through, as neod repeats them. */
+const SSH_PHRASES = [
+	"Connection refused",
+	"Connection timed out",
+	"Operation timed out",
+	"Connection reset",
+	"Connection closed",
+	"timed out",
+	"No route to host",
+	"Could not resolve hostname",
+	"Name or service not known",
+	"Network is unreachable",
+	"Host is down",
+];
+
+function ownWords({ kind, message }: RemoteError): string {
+	if (kind === "host-key-changed") return "its host key changed";
+	if (kind === "auth") {
+		const methods = loginMethodsOf(message).join(",");
+		return methods ? `Permission denied (${methods})` : "Permission denied";
+	}
+	if (kind !== "unreachable") return NOT_SHOWN;
+	const said = message.toLowerCase();
+	return (
+		SSH_PHRASES.find((phrase) => said.includes(phrase.toLowerCase())) ??
+		"the server cannot be reached"
+	);
+}
+
+/**
+ * A server that may have a password can send it back in any shape, so a failure of its connection says only what neod made
+ * of it: its kind, ssh's own phrase for it, the login methods. The sentences neod wrote itself stay.
+ */
+export function withoutServerWords(failure: RemoteError): RemoteError {
+	if (failure instanceof ServerSignInError || failure.hop === "from-jump")
+		return failure;
+	return new RemoteError(failure.kind, ownWords(failure), failure.hop);
+}
+
 /** The names the owner knows the hops by (`web-02`, `bastion`) in the words of design section 6. */
 export interface ServerWords {
 	name: string;
@@ -741,7 +790,7 @@ function signInText(
 		password: `${who} refused the saved password for ${account}. neod will not try it again until you enter the password (Servers › ${who} › Sign-in). Your sessions in tmux keep running on the server.`,
 		otp: `${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
 		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
-		other: `${who} asked a question at login that neod does not answer${refusal.question ? `: "${refusal.question}"` : ""}. neod did not answer it.`,
+		other: `${who} asked a question at login that neod does not answer. neod did not answer it.`,
 		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
 		closed: `${who} closed the connection after the password for ${account}, before the login. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
 	};
@@ -834,28 +883,25 @@ export function sshFailureOf(
 }
 
 /**
- * The failure in what ssh of this folder printed (what its askpass channel saw wins). Its message holds no saved password: a
- * server can send one back, so the message is made from the text without them (the cases and cuts below would hide one from a
- * later search).
+ * The failure in what ssh of this folder printed (what its askpass channel saw wins). With a saved password on the connection
+ * it says nothing the server wrote (`withoutServerWords`).
  */
 export function failureIn(
 	stderr: string,
 	hops: { dest: FailedHop; jump?: FailedHop },
 	files: ServerSshFiles,
 ): RemoteError {
-	const { askpass } = files;
-	const outcome = askpass?.outcome();
-	const jumpSaid = files.jumpSaid();
-	const failure = classifyServerFailure(stderr, hops, outcome, jumpSaid);
-	if (!askpass || failure instanceof ServerSignInError) return failure;
-	const { message } = classifyServerFailure(
-		askpass.scrub(stderr),
+	const failure = classifyServerFailure(
+		stderr,
 		hops,
-		outcome,
-		askpass.scrub(jumpSaid),
+		files.askpass?.outcome(),
+		files.jumpSaid(),
 	);
-	// once more: what is not printable became "?", which a password may hold
-	return new RemoteError(failure.kind, askpass.scrub(message), failure.hop);
+	if (!files.askpass) return failure;
+	// a jump host that signs in with a key never had a password: the destination's passes it unread
+	if (failure.hop === "jump" && hops.jump?.signIn?.kind !== "password")
+		return failure;
+	return withoutServerWords(failure);
 }
 
 // ---- One try, and the login gate (design D5b) --------------------------------------------------------------------------------
@@ -1019,12 +1065,11 @@ function tell(
 
 const refusalReport = (
 	hop: "dest" | "jump",
-	{ reason, question }: LoginRefusal,
+	{ reason }: LoginRefusal,
 ): ServerAuthReport => ({
 	hop,
 	result: "refused",
 	reason,
-	...(question === undefined ? {} : { question }),
 });
 
 /** `gates.pass` with the report (made before anyone who waits goes on), and a refusal as the sign-in failure of its hop. */

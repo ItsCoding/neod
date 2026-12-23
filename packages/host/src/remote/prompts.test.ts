@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { classifyPrompt, type PromptKind, questionOf } from "./prompts.js";
+import { classifyPrompt, type PromptKind } from "./prompts.js";
 
 // Which of ssh's questions neod answers with the saved password (design D5b). The forms are those of OpenSSH: `userauth_passwd`
 // builds `user@host's password: `, `input_userauth_info_req` shows the server's text as `(user@host) text`, and ssh writes the
@@ -98,20 +98,5 @@ describe("classifyPrompt", () => {
 
 	test("the table holds what the rules were checked with", () => {
 		expect(table.length).toBeGreaterThanOrEqual(30);
-	});
-});
-
-describe("questionOf", () => {
-	test("the server's own text, without ssh's prefix, printable and at most 80 characters", () => {
-		expect(
-			questionOf("(user@nas-01.example.com) Favourite colour? ", NAS),
-		).toBe("Favourite colour?");
-		expect(
-			questionOf("(user@nas-01.example.com) a\u001b[2Jb\nc\u00fc", NAS),
-		).toBe("a?[2Jb?c?");
-		expect(
-			questionOf(`(user@nas-01.example.com) ${"x".repeat(200)}`, NAS),
-		).toHaveLength(80);
-		expect(questionOf("Enter passphrase: ", NAS)).toBe("Enter passphrase:");
 	});
 });

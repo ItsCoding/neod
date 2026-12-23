@@ -223,7 +223,6 @@ export const SshServerView = z.strictObject({
 			at: EpochMs,
 			reason: PasswordRefusal,
 			by: z.enum(["dest", "jump"]),
-			question: z.string().optional(),
 		})
 		.nullable(),
 	keep: SshServerKeep,

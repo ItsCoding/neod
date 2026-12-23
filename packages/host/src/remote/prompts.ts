@@ -65,11 +65,3 @@ export function classifyPrompt(prompt: string, hop: PromptHop): PromptKind {
 	if (CODE.test(words)) return "otp";
 	return "other";
 }
-
-/** What was asked, for the owner to read: without ssh's prefix, printable, at most 80 characters. */
-export function questionOf(prompt: string, hop: PromptHop): string {
-	return (serverText(prompt, hop) ?? prompt)
-		.trim()
-		.replace(/[^\x20-\x7e]/g, "?")
-		.slice(0, 80);
-}

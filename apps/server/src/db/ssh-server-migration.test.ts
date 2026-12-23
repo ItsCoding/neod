@@ -104,7 +104,6 @@ describe("migration ssh_server", () => {
 			"password_epoch",
 			"password_refused_at",
 			"password_refused_reason",
-			"password_refused_question",
 			"keep",
 			"tmux_present",
 			"tmux_checked_at",

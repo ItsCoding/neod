@@ -192,12 +192,10 @@ describe("ServerPasswords", () => {
 			t.store.update(t.server.id, {
 				passwordRefusedAt: 1,
 				passwordRefusedReason: "other",
-				passwordRefusedQuestion: "Colour?",
 			});
 		const unmarked = {
 			passwordRefusedAt: null,
 			passwordRefusedReason: null,
-			passwordRefusedQuestion: null,
 		};
 		mark();
 		t.passwords.retry(t.server.id);

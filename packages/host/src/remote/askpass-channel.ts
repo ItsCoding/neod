@@ -4,7 +4,7 @@ import { createServer, type Socket } from "node:net";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NeoError, type PasswordRefusal } from "@neo/shared";
-import { classifyPrompt, type PromptHop, questionOf } from "./prompts.js";
+import { classifyPrompt, type PromptHop } from "./prompts.js";
 
 // The one-time channel over which a saved password reaches ssh (design D5b): a unix socket in the private folder of one ssh
 // process. It answers the askpass of that ssh (the destination) and of its child (the jump), told apart by the process tree and
@@ -64,7 +64,7 @@ export type HopOutcome =
 	| "answered"
 	/** The password is not there any more (the sign-in was changed or removed): nothing was sent. */
 	| "sign-in-changed"
-	| { refused: PasswordRefusal; question?: string };
+	| { refused: PasswordRefusal };
 
 export interface ChannelOutcome {
 	dest: HopOutcome;
@@ -144,14 +144,8 @@ export async function openAskpassChannel(options: {
 		const kind = classifyPrompt(prompt, asked.place);
 		// after the answer a plain password question means the server refused the password
 		if (before === "answered" || kind !== "password") {
-			const secret = kind === "other" ? read(asked.password) : null;
-			state[hop] = {
-				refused: kind,
-				// the server's words, unless they hold a password (or that cannot be checked), as sent or as shown
-				...(secret && !holds(prompt) && !holds(questionOf(prompt, asked.place))
-					? { question: questionOf(prompt, asked.place) }
-					: {}),
-			};
+			// what was asked is the server's words: they are not kept
+			state[hop] = { refused: kind };
 			return null;
 		}
 		const secret = read(asked.password);

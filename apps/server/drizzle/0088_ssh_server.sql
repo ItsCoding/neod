@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS `ssh_server` (
 	`password_epoch` integer DEFAULT 0 NOT NULL,
 	`password_refused_at` integer,
 	`password_refused_reason` text,
-	`password_refused_question` text,
 	`keep` text DEFAULT 'auto' NOT NULL,
 	`tmux_present` integer,
 	`tmux_checked_at` integer,

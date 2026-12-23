@@ -190,10 +190,7 @@ describe("the channel answers each hop with its own password, once", () => {
 		expect(sent(fake)).toEqual([]);
 		expect(channel.outcome()).toEqual({
 			dest: "not-asked",
-			jump: {
-				refused: "other",
-				question: "user@192.168.1.50's password:",
-			},
+			jump: { refused: "other" },
 		});
 		channel.close();
 	});
@@ -270,7 +267,7 @@ const refusals = (password: string): Refused[] => {
 		[
 			"another question",
 			kbdint([["Favourite colour? "]]),
-			{ refused: "other", question: "Favourite colour?" },
+			{ refused: "other" },
 			[],
 		],
 		[

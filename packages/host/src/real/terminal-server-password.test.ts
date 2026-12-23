@@ -24,7 +24,7 @@ import type {
 	ServerEndpoint,
 	ServerHop,
 } from "../remote/server-ssh.js";
-import { passServerLogin } from "../remote/server-ssh.js";
+import { NOT_SHOWN, passServerLogin } from "../remote/server-ssh.js";
 import { createRealTerminal } from "./terminal.js";
 
 // Every way the driver starts ssh to a saved server with a saved password (design D5b): the real askpass program, its main and the
@@ -308,7 +308,7 @@ const FAILURES: {
 			kbdint: [["Favourite colour: "]],
 		},
 		says: (who) =>
-			`${who} asked a question at login that neod does not answer: "Favourite colour:`,
+			`${who} asked a question at login that neod does not answer. neod did not answer it.`,
 	},
 	{
 		name: "no password logins",
@@ -476,6 +476,13 @@ describe("what a server prints", () => {
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC starts the sequence
 		text.replace(/\u001b\[[0-9;]*m|[\r\u200b]/g, "").toLowerCase();
 	const SECRET = DEST_PASSWORD.toLowerCase();
+	// the password in shapes that no search for it finds
+	const RESHAPED = [
+		[...DEST_PASSWORD].reverse().join(""),
+		Buffer.from(DEST_PASSWORD).toString("base64"),
+		DEST_PASSWORD.slice(0, 9),
+		DEST_PASSWORD.slice(9),
+	];
 
 	test("a password the server sends back before it was asked for is in no message", async () => {
 		const { driver } = fixture({
@@ -523,9 +530,8 @@ describe("what a server prints", () => {
 				}),
 			),
 		];
-		expect(said[0]).toContain("***");
-		expect(said[1]).toContain("***");
-		expect(seen(said.join(" "))).not.toContain(SECRET);
+		const refusal = `The machine refused the file: ${NOT_SHOWN}`;
+		expect(said).toEqual([refusal, refusal]);
 	});
 
 	test("a kept session that fails at once does not show a password cut at the start of what is kept", async () => {
@@ -551,7 +557,7 @@ describe("what a server prints", () => {
 				endpoint: direct(),
 				dest: {
 					after: {
-						stderr: `bad ${DEST_PASSWORD} ${APART} Connection refused`,
+						stderr: `bad ${DEST_PASSWORD} ${APART} ${RESHAPED.join(" ")} Connection refused`,
 						code,
 					},
 				},
@@ -576,7 +582,12 @@ describe("what a server prints", () => {
 			];
 			// lower case too: a sentence writes the reason that way
 			expect(seen(said.join("\n"))).not.toContain(SECRET);
-			expect(said[0]).toContain("***");
+			for (const shape of RESHAPED)
+				expect(said.join("\n")).not.toContain(shape);
+			// neod's own words: the exit code of a command that failed, or why ssh did not get through
+			expect(said[0]).toMatch(
+				code === 1 ? /: exit code 1$/ : /connection refused\.$/,
+			);
 		},
 		30_000,
 	);
@@ -886,7 +897,7 @@ describe("the jump host's own words", () => {
 		const { driver } = fixture({
 			jump: {
 				after: {
-					// said by an ssh that was in its session: nothing is marked, and the words are shown
+					// said by an ssh that was in its session: nothing is marked
 					stderr: `client_loop: bad ${JUMP_PASSWORD} here`,
 					code: 255,
 					check: true,
@@ -894,8 +905,7 @@ describe("the jump host's own words", () => {
 			},
 		});
 		const said = await message(driver.list(TARGET));
-		expect(said).toContain("bad ***");
-		expect(said.toLowerCase()).not.toContain(JUMP_PASSWORD.toLowerCase());
+		expect(said).toBe(`ssh to bastion failed: ${NOT_SHOWN}`);
 	});
 
 	test("too many authentication failures said by the jump host is its refusal", async () => {

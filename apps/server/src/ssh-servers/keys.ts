@@ -143,7 +143,6 @@ export class ServerKeys {
 const UNMARKED = {
 	passwordRefusedAt: null,
 	passwordRefusedReason: null,
-	passwordRefusedQuestion: null,
 } as const;
 
 /**

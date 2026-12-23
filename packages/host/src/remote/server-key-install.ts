@@ -162,7 +162,6 @@ function markRefused(
 			hop: "dest",
 			result: "refused",
 			reason: refusal.reason,
-			...(refusal.question === undefined ? {} : { question: refusal.question }),
 		});
 	} catch {
 		// the gate holds either way

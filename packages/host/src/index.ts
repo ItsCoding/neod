@@ -345,6 +345,7 @@ export {
 	type LoginRefusal,
 	loginMethodsOf,
 	makeServerSshFiles,
+	NOT_SHOWN,
 	probeServerHostKey,
 	type ServerAuthReport,
 	type ServerEndpoint,
@@ -362,6 +363,7 @@ export {
 	serverSshConfig,
 	serverSshEnv,
 	TypedPasswordError,
+	withoutServerWords,
 } from "./remote/server-ssh.js";
 export {
 	createRealSshServers,

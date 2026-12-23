@@ -38,8 +38,10 @@ neod can keep the account's password instead. A key is the better choice where t
 
 A saved password is stored sealed with neod's vault key. It is given to ssh only when ssh asks for it, over a private channel: it
 is never in a command line, an environment variable, a file, a log, the audit or an answer to the browser, and no call returns it.
-If a server prints the password back, neod leaves it out of its own messages and lists. What a server writes into a terminal is
-shown as it is.
+A server that has a password can send it back in any shape, so where a password signs in neod repeats none of the server's words
+in its messages: it says what it made of the failure (refused, closed, a changed host key, unreachable, the exit code). What a
+command there answers (the system's name, the session list, a folder) is searched for the password before it is shown. What a
+server writes into a terminal is shown as it is.
 
 **One try.** When a server refuses the password, asks for a one-time code, asks you to change the password, asks something else or
 ends the connection after it got the password and before you are in (a wrong password and a broken network look the same then),

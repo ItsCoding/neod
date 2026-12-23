@@ -44,7 +44,6 @@ export interface FakeHost {
 	methods?: string[];
 	/** The password login ends in this instead. */
 	refuse?: PasswordRefusal;
-	question?: string;
 	unreachable?: boolean;
 	tmux?: boolean;
 	/** The key login fails. */
@@ -108,12 +107,10 @@ export class FakeDriver implements SshServerDriver {
 			hop,
 			result: "refused",
 			reason,
-			...(host?.question ? { question: host.question } : {}),
 		};
 		report?.(refused);
 		throw new ServerSignInError(hop, {
 			reason,
-			...(host?.question ? { question: host.question } : {}),
 		});
 	}
 
