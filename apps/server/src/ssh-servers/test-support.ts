@@ -68,6 +68,10 @@ export class FakeDriver implements SshServerDriver {
 		"bastion.example.com": { password: JUMP_PASSWORD, letter: "j" },
 	};
 	readonly calls: FakeCall[] = [];
+	/** The servers whose waiting sign-ins were told that the password changed. */
+	readonly changed: string[] = [];
+	/** What each test was given to leave by. */
+	readonly signals: (AbortSignal | undefined)[] = [];
 	/** Runs while an install is on its way. */
 	onInstall?: () => Promise<void>;
 
@@ -189,7 +193,9 @@ export class FakeDriver implements SshServerDriver {
 	async test(
 		ep: ServerEndpoint,
 		report?: ServerReportHandler,
+		signal?: AbortSignal,
 	): Promise<ServerFacts> {
+		this.signals.push(signal);
 		const call = this.#call("test", ep.address);
 		call.signIn = ep.signIn.kind;
 		if (ep.signIn.kind === "password") call.gate = ep.signIn.gate;
@@ -202,6 +208,10 @@ export class FakeDriver implements SshServerDriver {
 		} else if (host.keyRefused)
 			throw new RemoteError("auth", "Permission denied (publickey).", "dest");
 		return { system: "Linux 6.12.0", tmux: host.tmux ?? true, sftp: true };
+	}
+
+	signInChanged(server: string): void {
+		this.changed.push(server);
 	}
 
 	async removeKey(
@@ -235,7 +245,10 @@ export function servers() {
 	generateKey(vault, WHO, { name: "work" });
 	const store = new SshServerStore(db, now);
 	const keys = new ServerKeys(secrets, vault);
-	const passwords = new ServerPasswords(secrets, store, now);
+	const driver = new FakeDriver();
+	const passwords = new ServerPasswords(secrets, store, now, (id) =>
+		driver.signInChanged(id),
+	);
 	const connections = new ServerConnections({
 		store,
 		keys,
@@ -243,7 +256,6 @@ export function servers() {
 		db,
 		clock: now,
 	});
-	const driver = new FakeDriver();
 	/** What the service told the session list to do, in order, with what was still stored then. */
 	const events: string[] = [];
 	const running: { target: string; state: "running" | "ended" }[] = [];

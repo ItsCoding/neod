@@ -20,7 +20,7 @@ import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { execute } from "../jobs/entry.js";
 import { createStackActionJob } from "../jobs/kinds/stack-action.js";
-import { stackDeleteJob } from "../jobs/kinds/stack-delete.js";
+import { createStackDeleteJob } from "../jobs/kinds/stack-delete.js";
 import { createStackDeployJob } from "../jobs/kinds/stack-deploy.js";
 import { type JobImpl, JobService } from "../jobs/service.js";
 import { SecretStore } from "../secrets/store.js";
@@ -44,6 +44,8 @@ export interface StackHarness {
 		tmp: string;
 	};
 	now: { value: number };
+	/** The runner of the jobs (`runner` mode): its "units" outlive a restart of the server. */
+	runner: JobRunner | undefined;
 	close(): Promise<void>;
 }
 
@@ -102,6 +104,11 @@ class ExecutingRunner implements JobRunner {
 	async cancel(id: string): Promise<void> {
 		this.runs.get(id)?.controller.abort();
 	}
+
+	/** The unit dies without a word, as systemd would see a killed one: it is gone and wrote no status. */
+	kill(id: string): void {
+		this.runs.delete(id);
+	}
 }
 
 /**
@@ -122,49 +129,58 @@ export function stackHarness(
 		 * the backup rules needs one outside `/tmp`, which a backup never reads and which is the temporary folder on Linux.
 		 */
 		tmpRoot?: string;
+		/** A second server over the same database, folders and units (a restart). */
+		over?: StackHarness;
+		/** The folder of the stacks (default: one of the harness's own). One given is not made here. */
+		projects?: string;
 	} = {},
 ): StackHarness {
-	const base = realpathSync(
-		mkdtempSync(join(extra.tmpRoot ?? tmpdir(), "neo-stacks-")),
-	);
+	const { over } = extra;
+	const base =
+		over?.dirs.base ??
+		realpathSync(mkdtempSync(join(extra.tmpRoot ?? tmpdir(), "neo-stacks-")));
 	const dirs = {
 		base,
-		projects: join(base, "projects"),
+		projects: extra.projects ?? join(base, "projects"),
 		state: join(base, "state"),
 		jobs: join(base, "jobs"),
 		tmp: join(base, "tmp"),
 	};
-	for (const d of [dirs.projects, dirs.state])
+	for (const d of [...(extra.projects ? [] : [dirs.projects]), dirs.state])
 		mkdirSync(d, { recursive: true });
-	const db = openDb(":memory:");
-	runMigrations(db);
-	const host = createHost({ NEO_HOST: "mock" });
-	const now = { value: 1_800_000_000_000 };
+	const db = over?.db ?? openDb(":memory:");
+	if (!over) runMigrations(db);
+	const host = over?.host ?? createHost({ NEO_HOST: "mock" });
+	const now = over?.now ?? { value: 1_800_000_000_000 };
 	// what a job process of the runner knows (filled below)
 	const impls: JobImpl<unknown>[] = [];
+	const runner =
+		over?.runner ??
+		(extra.runner
+			? new ExecutingRunner({
+					root: dirs.jobs,
+					host,
+					impls,
+					delayMs: extra.runner.delayMs,
+				})
+			: undefined);
 	const jobs = new JobService({
 		db,
 		root: dirs.jobs,
 		clock: () => now.value,
-		mode: extra.runner ? "runner" : "in-process",
-		...(extra.runner
-			? {
-					runner: new ExecutingRunner({
-						root: dirs.jobs,
-						host,
-						impls,
-						delayMs: extra.runner.delayMs,
-					}),
-					pollMs: 20,
-				}
-			: {}),
+		mode: runner ? "runner" : "in-process",
+		...(runner ? { runner, pollMs: 20 } : {}),
+		// a test's job process shares this host, with its boxes attached: it needs no keys of its own
+		boxes: { credentials: () => [] },
 		host,
 	});
-	const secrets = new SecretStore(
-		db,
-		extra.key === null ? undefined : (extra.key ?? randomBytes(32)),
-		() => now.value,
-	);
+	const secrets =
+		over?.secrets ??
+		new SecretStore(
+			db,
+			extra.key === null ? undefined : (extra.key ?? randomBytes(32)),
+			() => now.value,
+		);
 	// What a job process builds from its environment, here the harness's own database and folders.
 	const jobDeps: StackJobDeps = {
 		db,
@@ -178,7 +194,7 @@ export function stackHarness(
 		...extra.jobDeps,
 	};
 	impls.push(
-		stackDeleteJob as JobImpl<unknown>,
+		createStackDeleteJob(() => jobDeps) as JobImpl<unknown>,
 		createStackDeployJob(() => jobDeps) as JobImpl<unknown>,
 		createStackActionJob(() => jobDeps) as JobImpl<unknown>,
 		...(extra.kinds ?? []),
@@ -190,6 +206,8 @@ export function stackHarness(
 		jobDeps: _deps,
 		runner: _runner,
 		tmpRoot: _tmpRoot,
+		over: _over,
+		projects: _projects,
 		...rest
 	} = extra;
 	const service = new StackService({
@@ -213,6 +231,7 @@ export function stackHarness(
 		service,
 		dirs,
 		now,
+		runner,
 		async close() {
 			service.stop();
 			await jobs.stop();

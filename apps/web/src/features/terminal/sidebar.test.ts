@@ -1,5 +1,6 @@
 import type { TerminalTarget } from "@neo/shared";
 import { describe, expect, it, vi } from "vitest";
+import { NOW, server } from "./servers/fixtures.test.support";
 import { terminalSidebar } from "./sidebar";
 import { DEVICE, PHONE, session } from "./test-socket";
 
@@ -118,6 +119,70 @@ describe("terminalSidebar", () => {
 		const group = sections.find((s) => s.title === "web01");
 		expect(group?.footer).toBeTruthy();
 	});
+
+	it.each([
+		["available", { state: "slow", seconds: 9 }, "Slow to respond"],
+		[
+			"unreachable",
+			{ state: "silent", retrySeconds: 30 },
+			"Not responding · retrying",
+		],
+	] as const)(
+		"tags a target that does not answer as usual (%s)",
+		(state, answering, label) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, VM(state)],
+					sessions: [
+						session({ id: "aaaaaaaaaa", target: "web01", answering }),
+						session({ id: "bbbbbbbbbb" }),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(label);
+			expect(
+				sections.find((s) => s.title === "This host")?.footer,
+			).toBeUndefined();
+		},
+	);
+
+	it.each(["available", "unreachable", "stopped"] as const)(
+		"names the box that is away under its machine (%s)",
+		(state) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, { ...VM(state), away: "box-2" }],
+					sessions: [
+						session({
+							id: "aaaaaaaaaa",
+							target: "web01",
+							answering: { state: "silent", retrySeconds: 30 },
+						}),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(
+				"box-2 is away",
+			);
+		},
+	);
+
+	it("puts no tag under a target where only some sessions do not answer", () => {
+		const sections = terminalSidebar(
+			input({
+				targets: [HOST, VM("available")],
+				sessions: [
+					session({
+						id: "aaaaaaaaaa",
+						target: "web01",
+						answering: { state: "silent", retrySeconds: 30 },
+					}),
+					session({ id: "bbbbbbbbbb", target: "web01" }),
+				],
+			}),
+		);
+		expect(sections.find((s) => s.title === "web01")?.footer).toBeUndefined();
+	});
 });
 
 describe("terminalSidebar with several windows", () => {
@@ -144,5 +209,121 @@ describe("terminalSidebar with several windows", () => {
 			undefined,
 			"Win 2",
 		]);
+	});
+});
+
+describe("saved servers in the sidebar", () => {
+	const SERVERS = [
+		server(),
+		server({ id: "srv-00000002", name: "db-01", last: null }),
+	];
+	const sections = () =>
+		terminalSidebar(
+			input({
+				sessions: [
+					session({ id: "aaaaaaaaaa", name: "build" }),
+					session({ id: "bbbbbbbbbb", name: "web", target: "srv-00000001" }),
+				],
+				servers: SERVERS,
+				now: NOW,
+			}),
+		);
+
+	it("adds a Servers item and lists every server last, with its sessions under it", () => {
+		const all = sections();
+		expect(all[0]?.items.map((i) => i.label)).toEqual([
+			"All sessions",
+			"New session",
+			"Servers",
+		]);
+		const last = all.at(-1);
+		expect(last?.title).toBe("Servers");
+		expect(last?.items.map((i) => [i.label, i.dot, i.href])).toEqual([
+			["web-02", "running", "/terminal/servers?server=srv-00000001"],
+			["db-01", "neutral", "/terminal/servers?server=srv-00000002"],
+			["Add a server…", undefined, "/terminal/servers?add=true"],
+		]);
+		// indented under their server: a session named after it would else read as the server twice
+		expect(
+			last?.items.map((i) => i.children?.map((c) => [c.label, c.href])),
+		).toEqual([[["web", "/terminal/bbbbbbbbbb"]], undefined, undefined]);
+		// the server's sessions are not listed a second time as a group of their own
+		expect(all.map((s) => s.id)).toEqual(["head", "target:host", "servers"]);
+	});
+
+	it("says nothing of servers while the screens are off", () => {
+		expect(
+			terminalSidebar(input())[0]?.items.map((i) => i.label),
+		).not.toContain("Servers");
+	});
+});
+
+// what neod knows comes first and each place says one thing: the box, the server's sign-in, then how the target answers
+describe("saved servers beside a target that does not answer", () => {
+	const silent = { state: "silent", retrySeconds: 30 } as const;
+	const sessions = [
+		session({
+			id: "aaaaaaaaaa",
+			target: "srv-00000001",
+			answering: silent,
+		}),
+		session({ id: "bbbbbbbbbb", target: "web01", answering: silent }),
+	];
+	const sidebar = (over: Parameters<typeof server>[0] = {}) =>
+		terminalSidebar(
+			input({
+				sessions,
+				targets: [HOST, { ...VM("unreachable"), away: "box-2" }],
+				servers: [server(over)],
+				now: NOW,
+			}),
+		);
+	const row = (sections: ReturnType<typeof sidebar>) =>
+		sections.find((s) => s.id === "servers")?.items[0];
+
+	it("tags the server, and leaves the machine of a box that is away to the box", () => {
+		const sections = sidebar();
+		expect(row(sections)?.sub).toBe("Not responding · retrying");
+		expect(sections.find((s) => s.id === "target:web01")?.footer).toBe(
+			"box-2 is away",
+		);
+	});
+
+	it.each([
+		["none", undefined],
+		["slow", { state: "slow", seconds: 9 } as const],
+	])(
+		"puts no tag on a server whose sessions answer differently (the other: %s)",
+		(_how, other) => {
+			const sections = terminalSidebar(
+				input({
+					sessions: [
+						session({
+							id: "aaaaaaaaaa",
+							target: "srv-00000001",
+							lastActivityAt: 2,
+							answering: silent,
+						}),
+						session({
+							id: "cccccccccc",
+							target: "srv-00000001",
+							lastActivityAt: 1,
+							...(other ? { answering: other } : {}),
+						}),
+					],
+					servers: [server()],
+					now: NOW,
+				}),
+			);
+			expect(row(sections)?.sub).toBeUndefined();
+		},
+	);
+
+	it("says nothing of how a server answers when neod knows of its sign-in", () => {
+		const sections = sidebar({
+			refused: { at: NOW, reason: "password", by: "dest" },
+		});
+		expect(row(sections)?.sub).toBeUndefined();
+		expect(row(sections)?.dot).toBe("error");
 	});
 });

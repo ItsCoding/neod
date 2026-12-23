@@ -3,6 +3,7 @@ import {
 	createLoginGates,
 	type LoginOutcome,
 	LoginRefused,
+	LoginWaitEnded,
 } from "./login-gate.js";
 import { guardedHop } from "./server-ssh.js";
 
@@ -143,6 +144,132 @@ describe("login gates", () => {
 		const check = vi.fn(async () => ({ open: [] }));
 		await createLoginGates().pass([], check);
 		expect(check).not.toHaveBeenCalled();
+	});
+});
+
+describe("who waits", () => {
+	/** Whether `run` has ended by now. */
+	const ended = (run: Promise<unknown>) =>
+		Promise.race([
+			run.then(
+				() => true,
+				() => true,
+			),
+			settle().then(() => false),
+		]);
+	/** A gate with one call proving it and one waiting. */
+	async function two(gate = "a/1") {
+		const gates = createLoginGates();
+		const first = held();
+		const prover = gates.pass([gate], first.check);
+		prover.catch(() => {});
+		await settle();
+		const next = vi.fn(async () => ({ open: [gate] }));
+		const waiting = vi.fn();
+		const waiter = gates.pass([gate], next, { waiting });
+		waiter.catch(() => {});
+		await settle();
+		return { gates, first, prover, next, waiter, waiting };
+	}
+
+	test("goes on at the mark, before the check has ended", async () => {
+		const { gates, first, prover, next, waiter, waiting } = await two();
+		expect(waiting.mock.calls).toEqual([[true]]);
+		gates.proven("a/1");
+		await waiter;
+		expect(waiting.mock.calls).toEqual([[true], [false]]);
+		expect(await ended(prover)).toBe(false);
+		first.done({ open: ["a/1"] });
+		await prover;
+		expect(next).not.toHaveBeenCalled();
+	});
+
+	test("goes on for the gate that is marked, while the other is still being proven", async () => {
+		const gates = createLoginGates();
+		const first = held();
+		const prover = gates.pass(["jump/1", "a/1"], first.check);
+		await settle();
+		const next = vi.fn(async () => ({ open: ["jump/1", "b/1"] }));
+		const behind = gates.pass(["jump/1", "b/1"], next);
+		await settle();
+		gates.proven("jump/1");
+		await behind;
+		expect(next).toHaveBeenCalledTimes(1);
+		first.done({ open: ["jump/1", "a/1"] });
+		await prover;
+	});
+
+	test("tries itself after a sign-in that was ended before its password was asked for", async () => {
+		const { first, prover, next, waiter } = await two();
+		first.done({
+			open: [],
+			unanswered: true,
+			failed: new Error("did not answer"),
+		});
+		await expect(prover).rejects.toThrow("did not answer");
+		await waiter;
+		expect(next).toHaveBeenCalledTimes(1);
+	});
+
+	test("is told at once of a refusal that another ssh brought", async () => {
+		const { gates, waiter, next } = await two();
+		gates.refuse("a/1", WRONG);
+		await expect(waiter).rejects.toBeInstanceOf(LoginRefused);
+		expect(next).not.toHaveBeenCalled();
+	});
+
+	test("leaves when it went away, and the check goes on", async () => {
+		const gates = createLoginGates();
+		const first = held();
+		const prover = gates.pass(["a/1"], first.check);
+		await settle();
+		const gone = new AbortController();
+		const next = vi.fn(async () => ({ open: ["a/1"] }));
+		const waiting = vi.fn();
+		const waiter = gates.pass(["a/1"], next, {
+			signal: gone.signal,
+			waiting,
+		});
+		await settle();
+		gone.abort(new Error("the tab was closed"));
+		await expect(waiter).rejects.toThrow("the tab was closed");
+		expect(waiting.mock.calls).toEqual([[true], [false]]);
+		await expect(
+			gates.pass(["a/1"], next, { signal: gone.signal }),
+		).rejects.toThrow("the tab was closed");
+		first.done({ open: ["a/1"] });
+		await prover;
+		expect(next).not.toHaveBeenCalled();
+	});
+
+	test("is told when the sign-in of its server was changed or removed", async () => {
+		const { gates, first, prover, waiter, next } = await two("srv-1/1");
+		// another server's, which only starts alike
+		gates.drop("srv");
+		expect(await ended(waiter)).toBe(false);
+		gates.drop("srv-1");
+		await expect(waiter).rejects.toMatchObject({
+			gate: "srv-1/1",
+			why: "changed",
+		});
+		first.done({ open: ["srv-1/1"] });
+		await prover;
+		expect(next).not.toHaveBeenCalled();
+	});
+
+	test("is told that neod is stopping, and nothing is checked from then on", async () => {
+		const { gates, first, prover, waiter } = await two();
+		gates.stop();
+		await expect(waiter).rejects.toBeInstanceOf(LoginWaitEnded);
+		first.done({ open: [], failed: new Error("ended") });
+		await expect(prover).rejects.toThrow("ended");
+		const late = vi.fn(async () => ({ open: ["b/1"] }));
+		await expect(gates.pass(["b/1"], late)).rejects.toMatchObject({
+			why: "stopping",
+		});
+		expect(late).not.toHaveBeenCalled();
+		// a connection with keys only has nothing to wait for
+		await gates.pass([], late);
 	});
 });
 

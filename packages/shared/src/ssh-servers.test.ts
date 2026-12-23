@@ -17,6 +17,8 @@ import {
 	SshServerTrustInput,
 	SshServerUpdateInput,
 	SshServerUser,
+	serverFailureKind,
+	unreachableReason,
 } from "./ssh-servers.js";
 import { TerminalTarget } from "./terminal.js";
 
@@ -306,5 +308,54 @@ describe("elsewhere", () => {
 			false,
 		);
 		expect(accepts(FilesWhere, { server: "web-02" })).toBe(false);
+	});
+});
+
+describe("the reason of a server that was not reached", () => {
+	const mark = " cannot be reached: ";
+
+	test.each([
+		[
+			"The jump host bastion cannot be reached: connection timed out.",
+			"the jump host bastion: connection timed out",
+		],
+		[
+			"bastion was reached, but web-02 cannot be reached from it: bastion could not open the connection.",
+			"not reachable from the jump host",
+		],
+		["web-02 (fd00::12:22) cannot be reached: no route.", "no route"],
+		["web-02 did not answer in time", "did not answer in time"],
+		// a name that holds the words: the last ones end a jump host's name, the first ones a server's
+		[
+			`The jump host a${mark}b cannot be reached: no route.`,
+			`the jump host a${mark}b: no route`,
+		],
+		[
+			`a${mark}b (web-02:22) cannot be reached: no route.`,
+			`b (web-02:22)${mark}no route`,
+		],
+		// no jump host's name before the words
+		["The jump host cannot be reached: no route.", "no route"],
+	])("%j", (text, reason) => {
+		expect(unreachableReason(text)).toBe(reason);
+		expect(serverFailureKind(text)).toBe("unreachable");
+	});
+
+	test.each([
+		"web-02 refused neod's key for user. Add the key on the server.",
+		"web-02 (web-02:22) cannot be reached: no route",
+		"web-02 (web-02:22) cannot be reached: .",
+		"The jump host bastion cannot be reached: .",
+		"ssh to web-02 failed: exit 1",
+		"",
+	])("no reason in %j", (text) => {
+		expect(unreachableReason(text)).toBeNull();
+	});
+
+	test("a long text that repeats the words is read quickly", () => {
+		const text = `The jump host ${mark.repeat(20_000)}`;
+		const from = performance.now();
+		expect(unreachableReason(text)).toBeNull();
+		expect(performance.now() - from).toBeLessThan(500);
 	});
 });

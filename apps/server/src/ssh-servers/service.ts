@@ -15,6 +15,7 @@ import {
 	withoutServerWords,
 } from "@neo/host";
 import {
+	HOST_KEY_CHANGED_WORDS,
 	NeoError,
 	type SshServerAddInput,
 	type SshServerInstallKeyInput,
@@ -478,19 +479,33 @@ export class SshServerService {
 		const saved = store.transaction(() => {
 			if (!sameEndpoint(store.require(row.id), row))
 				throw changedMeanwhile(row.name);
-			return store.update(row.id, {
-				hostKey: hostKey.key,
-				hostKeyType: hostKey.type,
-				hostKeyFingerprint: hostKey.fingerprint,
-				hostKeyTrustedAt: this.#o.clock(),
-				lastAt: null,
-				lastOk: null,
-				lastText: null,
-			});
+			const nothingSeen = { lastAt: null, lastOk: null, lastText: null };
+			// What a server behind this one says of its old key is settled too; anything else it says stays.
+			const said = `${row.name} ${HOST_KEY_CHANGED_WORDS}`;
+			const behind = store
+				.usedAsJumpBy(row.id)
+				.filter((other) => other.lastText?.startsWith(said));
+			for (const other of behind) store.update(other.id, nothingSeen);
+			return {
+				row: store.update(row.id, {
+					hostKey: hostKey.key,
+					hostKeyType: hostKey.type,
+					hostKeyFingerprint: hostKey.fingerprint,
+					hostKeyTrustedAt: this.#o.clock(),
+					...nothingSeen,
+				}),
+				behind,
+			};
 		});
-		this.#audit(who, "ssh-server.trust-host-key", hostKey.fingerprint, saved);
-		this.#o.sessions()?.askAgain(saved.id);
-		return this.#view(saved);
+		this.#audit(
+			who,
+			"ssh-server.trust-host-key",
+			hostKey.fingerprint,
+			saved.row,
+		);
+		for (const { id } of [saved.row, ...saved.behind])
+			this.#o.sessions()?.askAgain(id);
+		return this.#view(saved.row);
 	}
 
 	/** The changed host key of a server is written down with the fingerprint that was refused. */
@@ -551,6 +566,7 @@ export class SshServerService {
 	async installKey(
 		input: SshServerInstallKeyInput,
 		who: ServerActor,
+		signal?: AbortSignal,
 	): Promise<SshServerView> {
 		const { store, keys, connections, driver } = this.#o;
 		const asked = store.require(input.id);
@@ -592,12 +608,15 @@ export class SshServerService {
 					publicKeyLine: key.publicKey,
 					comment: `neod-${row.id}`,
 					report,
+					signal,
 				});
 			} catch (error) {
 				if (!(error instanceof TypedPasswordError)) taken.back();
 				this.#keyAudit(who, row, key.fingerprint, error);
-				if (/answered with a different host key/.test(messageOf(error)))
+				if (/answered with a different host key/.test(messageOf(error))) {
+					connections.noteLast(row.id, false, messageOf(error));
 					await this.#noteHostKeyRefused(row, who);
+				}
 				throw error;
 			}
 			taken.back();
@@ -606,6 +625,8 @@ export class SshServerService {
 				await this.#signsInWithKey(row, target, report);
 			} catch (error) {
 				const why = quietTextOf(error, connections.words(row, jumpRow));
+				// shown with the server: a changed host key, say, is met here first
+				connections.noteLast(row.id, false, messageOf(why));
 				const failed = new NeoError(
 					"UNAVAILABLE",
 					`neod put its key on ${row.name}, but the key did not sign in. ${messageOf(why)}`,
@@ -766,7 +787,11 @@ export class SshServerService {
 	}
 
 	/** Signs in and looks. A refusal is a result, not an error, and starts nothing. */
-	async test(id: string, who?: ServerActor): Promise<SshServerTestResult> {
+	async test(
+		id: string,
+		who?: ServerActor,
+		signal?: AbortSignal,
+	): Promise<SshServerTestResult> {
 		const { store, connections, driver } = this.#o;
 		const row = store.require(id);
 		const failed = (
@@ -792,7 +817,7 @@ export class SshServerService {
 		}
 		let facts: ServerFacts;
 		try {
-			facts = await driver.test(connection.endpoint, connection.report);
+			facts = await driver.test(connection.endpoint, connection.report, signal);
 		} catch (error) {
 			if (error instanceof NeoError) return failed("auth", error.message);
 			if (!(error instanceof RemoteError)) throw error;
@@ -879,11 +904,16 @@ export class SshServerService {
 		return this.get(id);
 	}
 
-	/** "Try the saved password again": the mark goes, and the next login asks for it once. */
+	/**
+	 * "Try the saved password again": the mark goes, and the next login asks for it once. Behind a jump host with a marked
+	 * password it is that one, as it is what the server's view shows.
+	 */
 	retryPassword(id: string, who: ServerActor): SshServerView {
-		const row = this.#passwordServer(id);
-		this.#o.passwords.retry(id);
-		this.#o.sessions()?.askAgain(id);
+		const own = this.#o.store.require(id);
+		const jump = own.jumpId ? this.#o.store.get(own.jumpId) : undefined;
+		const row = jump && isMarked(jump) ? jump : this.#passwordServer(id);
+		this.#o.passwords.retry(row.id);
+		this.#o.sessions()?.askAgain(row.id);
 		this.#audit(who, "ssh-server.password-retry", row.name, row);
 		return this.get(id);
 	}

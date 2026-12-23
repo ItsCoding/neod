@@ -3,6 +3,7 @@ import { chmod, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
+import { NeoError } from "@neo/shared/errors";
 import {
 	CLAUDE_READ_SCRIPT,
 	CLAUDE_READ_TIMEOUT_MS,
@@ -75,6 +76,18 @@ const SERVER_TARGET = /^srv-[0-9a-f]{8}$/;
 const BOX_TARGET = /^box-[0-9a-f]{8}$/;
 
 /**
+ * Two pretend machines to look at what is said about a target that does not answer as usual (`laggingMachines`): `slow-vm`
+ * takes `SLOW_LIST_MS` to list its sessions, `stuck-vm` lists them once after a session was opened and then no more.
+ */
+const LAGGING = ["slow-vm", "stuck-vm"].map((id) => ({
+	id,
+	label: id,
+	kind: "vm" as const,
+	state: "available" as const,
+}));
+export const SLOW_LIST_MS = 8000;
+
+/**
  * One local PTY per session (`/bin/sh -i`, or `/bin/sh -c <command>`), in memory. Detaching does not kill it,
  * a mirror cannot write or resize, and the session is gone when its process exits, like a tmux session.
  */
@@ -91,9 +104,15 @@ export function createMockTerminal(
 		keyOptions?: string | (() => string);
 		/** The pretend saved servers: a connection to one asks them first, like ssh would. */
 		sshServers?: Pick<MockSshServers, "login">;
+		/** Adds the two pretend machines of `LAGGING` (`NEO_MOCK_SLOW_TERMINAL=1`). */
+		laggingMachines?: boolean;
+		/** How long `slow-vm` takes to list; a test makes it short. */
+		slowListMs?: number;
 	} = {},
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
+	/** The listings `stuck-vm` still answers. */
+	let stuckAnswers = 1;
 	let resolver: TerminalTargetResolver | undefined;
 
 	const entryFor = (id: string): Entry => {
@@ -146,11 +165,16 @@ export function createMockTerminal(
 			const others = ((await resolver?.targets()) ?? []).filter(
 				(target) => target.kind === "box" || target.kind === "server",
 			);
-			return [{ id: "host", label: "This host", kind: "host" }, ...others];
+			return [
+				{ id: "host", label: "This host", kind: "host" },
+				...(options.laggingMachines ? LAGGING : []),
+				...others,
+			];
 		},
 
 		async ensure(spec: TerminalSpec) {
 			const first = await reach(spec.target, true);
+			if (spec.target === "stuck-vm") stuckAnswers = 1;
 			if (sessions.has(spec.id)) return;
 			const cwd = spec.cwd ?? process.env.HOME ?? process.cwd();
 			const pty = spawn(
@@ -197,6 +221,19 @@ export function createMockTerminal(
 
 		async list(target?: string): Promise<RemoteSession[]> {
 			await reach(target);
+			if (options.laggingMachines && target === "slow-vm")
+				await new Promise((resolve) =>
+					setTimeout(resolve, options.slowListMs ?? SLOW_LIST_MS),
+				);
+			if (
+				options.laggingMachines &&
+				target === "stuck-vm" &&
+				stuckAnswers-- <= 0
+			)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"ssh to the machine failed: Connection timed out",
+				);
 			return [...sessions]
 				.filter(([, entry]) => entry.target === (target ?? "host"))
 				.map(([id, entry]) => ({
@@ -209,9 +246,18 @@ export function createMockTerminal(
 				}));
 		},
 
+		async has(id, target) {
+			await reach(target);
+			return sessions.get(id)?.target === (target ?? "host")
+				? "running"
+				: "no-session";
+		},
+
 		async adopt() {
 			throw new Error("the mock host has no sessions that neod did not start");
 		},
+
+		kept: (id) => sessions.get(id)?.kept === true,
 
 		endKept(target, only) {
 			const ids = [...sessions]

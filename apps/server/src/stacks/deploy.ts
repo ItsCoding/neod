@@ -33,6 +33,8 @@ export interface DeployHost {
 	nasMounts(): Promise<
 		{ name: string; path: string; mounted: boolean; readOnly?: boolean }[]
 	>;
+	/** The box of a stack that is not on this server, as the job is told; throws while it takes no work. */
+	box?(row: StackRow): StackDeployParams["box"];
 	/** Throws when storage the stack needs is not there (3.18): nothing is created and no job starts. */
 	gate?(row: StackRow): Promise<void>;
 	/**
@@ -99,6 +101,8 @@ export class Deployer {
 		row: StackRow,
 		input: StartDeployInput,
 	): Promise<{ jobId: string; rev: number }> {
+		// first: while a stack's box is away, that is why nothing starts (not the deploy that waits for it)
+		const box = this.host.box?.(row);
 		this.ensureIdle(row.name);
 		await this.host.gate?.(row);
 		const { store } = this.host;
@@ -182,12 +186,14 @@ export class Deployer {
 			sourceKind: row.source.kind,
 			projectDir: layout.projectDir as StackDeployParams["projectDir"],
 			writeProject:
-				row.source.kind !== "directory" ||
-				row.hooks.pre.trim() !== "" ||
-				row.hooks.post.trim() !== "",
+				!box &&
+				(row.source.kind !== "directory" ||
+					row.hooks.pre.trim() !== "" ||
+					row.hooks.post.trim() !== ""),
 			nasMounts:
 				(await this.host.nasMounts()) as StackDeployParams["nasMounts"],
 			...(home === "down" ? { homeDown: true } : home ? { home } : {}),
+			...(box ? { box } : {}),
 		};
 		let job: { id: string };
 		try {
@@ -249,6 +255,8 @@ export class Deployer {
 		row: StackRow,
 		input: { action: StackOp; service?: ServiceName },
 	): Promise<{ jobId: string }> {
+		// first: while a stack's box is away, that is why nothing starts (not what waits for it)
+		const box = this.host.box?.(row);
 		this.ensureIdle(row.name);
 		if (
 			input.action === "up" ||
@@ -263,6 +271,7 @@ export class Deployer {
 			stackId: row.id,
 			action: input.action,
 			...(input.service ? { service: input.service } : {}),
+			...(box ? { box: { id: box.id, name: box.name } } : {}),
 		});
 		const unwatch = this.host.jobs.watch(job.id, (view) => {
 			if (!isFinal(view.state)) return;

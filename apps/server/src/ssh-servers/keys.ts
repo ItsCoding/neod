@@ -153,15 +153,19 @@ export class ServerPasswords {
 	readonly #secrets: SecretStore;
 	readonly #store: SshServerStore;
 	readonly #clock: () => number;
+	readonly #changed: (id: string) => void;
 
 	constructor(
 		secrets: SecretStore,
 		store: SshServerStore,
 		clock: () => number = Date.now,
+		/** Told that what a server signs in with was changed or removed (its epoch moved on). */
+		changed: (id: string) => void = () => {},
 	) {
 		this.#secrets = secrets;
 		this.#store = store;
 		this.#clock = clock;
+		this.#changed = changed;
 	}
 
 	#change(
@@ -176,6 +180,7 @@ export class ServerPasswords {
 				passwordEpoch: row.passwordEpoch + 1,
 			});
 		});
+		this.#changed(id);
 	}
 
 	/** Whether the secret key is loaded: without it no password is saved or read. */

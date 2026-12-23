@@ -44,6 +44,12 @@ export interface FakeServer {
 	drop?: string;
 	/** Says nothing more once it has the password ("sftp": only to the SFTP subsystem). */
 	stall?: boolean | "sftp";
+	/** How long it checks the password before it says yes or no, in ms. */
+	slow?: number;
+	/** How long the connection takes before the first question (connect, key exchange), in ms. */
+	handshake?: number;
+	/** After the login: how long the answer to the command takes, in ms (a slow line). */
+	lag?: number;
 	/** After the login the call is at work and never ends ("check": the login check too). */
 	busy?: boolean | "check";
 	/** The login is taken and ssh's `LocalCommand` leaves nothing. */
@@ -161,13 +167,25 @@ export function fakeSsh(
 			env?: Record<string, string>;
 			started?: (pid: number | undefined, kill: () => void) => void;
 			timeoutMs?: number;
+			after?: Promise<void>;
 		} = {},
-	): Promise<{ code: number; stdout: string; stderr: string }> =>
+	): Promise<{
+		code: number;
+		stdout: string;
+		stderr: string;
+		stopped?: true;
+	}> =>
 		new Promise((resolve) => {
 			const child = start("exec", file, args, options.env);
-			options.started?.(child.pid, () => child.kill("SIGKILL"));
+			// as `runSsh` ends one: the pipes go too, which a ssh under it may still hold
+			options.started?.(child.pid, () => {
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+				child.kill("SIGKILL");
+			});
 			let stdout = "";
 			let stderr = "";
+			let stopped = false;
 			child.stdout?.on("data", (chunk) => {
 				stdout += chunk;
 			});
@@ -175,19 +193,35 @@ export function fakeSsh(
 				stderr += chunk;
 			});
 			// as `execFile` does at its time limit: the pipes go too, which a ssh under it may still hold
-			const timer = setTimeout(
-				() => {
-					child.stdout?.destroy();
-					child.stderr?.destroy();
-					child.kill("SIGTERM");
-				},
-				// `runSsh`'s 15 s where neod gives none
-				((options.timeoutMs ?? 15_000) * second) / 1000,
-			);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let over = false;
+			const arm = () => {
+				if (over) return;
+				timer = setTimeout(
+					() => {
+						stopped = true;
+						child.stdout?.destroy();
+						child.stderr?.destroy();
+						child.kill("SIGTERM");
+					},
+					// `runSsh`'s 15 s where neod gives none
+					((options.timeoutMs ?? 15_000) * second) / 1000,
+				);
+			};
+			// `after`: the limit counts from the end of the sign-in
+			if (options.after) void options.after.then(arm);
+			else arm();
 			child.stdin?.end();
 			child.once("close", (code) => {
+				over = true;
 				clearTimeout(timer);
-				resolve({ code: code ?? -1, stdout, stderr });
+				// as `runSsh` tells it: a process that exits by itself at the time limit was stopped all the same
+				resolve({
+					code: code ?? -1,
+					stdout,
+					stderr,
+					...(stopped && code !== null ? { stopped: true } : {}),
+				});
 			});
 		});
 

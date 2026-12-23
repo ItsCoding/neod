@@ -350,3 +350,29 @@ describe("our own bookkeeping after `up` has worked", () => {
 		).rejects.toBeInstanceOf(Killed);
 	});
 });
+
+describe("on a box (`boxed`): only what the deploy or a start or stop of an inline stack may ask", () => {
+	test.each<[string, Partial<StackApplyInput>]>([
+		["a sleep's pause", { action: "pause" }],
+		["a service in a deploy", { service: "web" as never }],
+		["a removal", { action: "remove" }],
+		["a git stack", { sourceKind: "git" }],
+		["a folder stack", { sourceKind: "directory" }],
+		["a commit", { commit: "a".repeat(40) }],
+		["a pre hook", { hooks: { pre: "id", post: "" } }],
+		["a post hook", { hooks: { pre: "", post: "id" } }],
+		["an address on neo-proxy", { proxyIps: { web: "172.30.0.2" } }],
+		["a local image", { frozen: { services: { web: { image: "local/a" } } } }],
+	])("%s is refused before anything is written", async (_what, over) => {
+		await expect(
+			applyStack(inputOf(over), envOf({ boxed: true })),
+		).rejects.toThrow("This box does not do that");
+		expect(existsSync(layout.stackEnv)).toBe(false);
+		expect(existsSync(layout.frozenNext)).toBe(false);
+	});
+
+	test("an inline deploy runs", async () => {
+		const result = await applyStack(inputOf(), envOf({ boxed: true }));
+		expect(result.step).toBe("Verify");
+	});
+});

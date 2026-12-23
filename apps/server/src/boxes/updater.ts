@@ -25,6 +25,8 @@ export const UPDATE_WAIT_MS = 15 * 60_000;
 const POLL_MS = 5_000;
 /** The whole transfer of the tarball must finish within this time. */
 const SEND_LIMIT_MS = 30 * 60_000;
+// after this long of waiting for a unit of an app on the box, the owner is told
+const UNITS_TOLD_MS = 30 * 60_000;
 
 export type BoxUpdateStep =
 	"current" | "sending" | "installing" | "waiting" | "failed";
@@ -58,6 +60,8 @@ export interface BoxUpdaterDeps {
 	source(): Promise<UpdateSource | null>;
 	/** This server's own update (the installer of the release it runs) has not ended yet: the build it keeps is not there yet. */
 	ownUpdateRunning?(): Promise<boolean>;
+	/** A job of an app works on the box now: its release is not switched meanwhile. */
+	appsBusy?(id: string): boolean;
 	/** How long a build that is not there yet is waited for while the own update runs (default 10 minutes). */
 	sourceWaitMs?: number;
 	/** Something changed that the lists show. */
@@ -76,6 +80,8 @@ interface Entry {
 	attempted: string | null;
 	run: Promise<void> | null;
 	abort: AbortController | null;
+	/** The update has waited so long for a unit of an app that the owner is told. */
+	overdue?: boolean;
 }
 
 /** The text a refusal or a failure of the box carries, cut to something the owner can read. */
@@ -188,8 +194,16 @@ export class BoxUpdater {
 	attention(): AttentionItem[] {
 		const items: AttentionItem[] = [];
 		for (const [id, entry] of this.entries) {
-			if (entry.state.step !== "failed") continue;
 			const name = this.d.name(id);
+			if (entry.overdue)
+				items.push({
+					id: `box-update-waits:${id}`,
+					level: "warn",
+					title: `Update of ${name} waits for a deploy`,
+					detail: `A deploy or another change of an app still runs on ${name} after half an hour. The update starts when it is done; to update now, cancel the job.`,
+					href: "/settings/boxes",
+				});
+			if (entry.state.step !== "failed") continue;
 			items.push({
 				id: `box-update:${id}`,
 				level: "error",
@@ -227,6 +241,7 @@ export class BoxUpdater {
 				this.set(entry, "failed", message);
 			})
 			.finally(() => {
+				entry.overdue = false;
 				entry.run = null;
 				entry.abort = null;
 			});
@@ -262,6 +277,7 @@ export class BoxUpdater {
 					`${name} runs a newer release (${boxRelease}) than this server (${target}) and does not have this one any more. Update this server first`,
 				);
 			kind = "rollback";
+			await this.waitForUnits(id, entry, signal);
 			this.set(entry, "installing", `Going back to ${target} on ${name}`);
 			runId = (
 				await link.request("release.rollback", { version: target }, { signal })
@@ -292,6 +308,7 @@ export class BoxUpdater {
 			kind = "update";
 			this.set(entry, "sending", `Sending release ${target} to ${name}`);
 			await this.send(name, link, source, signal);
+			await this.waitForUnits(id, entry, signal);
 			this.set(entry, "installing", `Installing release ${target} on ${name}`);
 			const applied = await link.call("release.apply", {}, { signal });
 			if (applied.version !== target)
@@ -307,6 +324,33 @@ export class BoxUpdater {
 		// the open session still runs the old agent: a new one says the new release
 		link.reconnect();
 		this.set(entry, "current", null);
+	}
+
+	/**
+	 * Waits while a job of an app works on the box: no release is switched under a running `compose up`. This server's jobs
+	 * are asked, not the box: every `neo-job-*` unit was started by one, which ends only on the box's word, and an agent of
+	 * an older release ends the session on a question it does not know. The box takes no new one meanwhile (it is on another
+	 * release). This server's own update does not wait: its units and the follower survive a restart.
+	 */
+	private async waitForUnits(
+		id: string,
+		entry: Entry,
+		signal: AbortSignal,
+	): Promise<void> {
+		const name = this.d.name(id);
+		const told = this.now() + UNITS_TOLD_MS;
+		while (this.d.appsBusy?.(id)) {
+			if (!entry.overdue && this.now() >= told) {
+				entry.overdue = true;
+				this.d.onChange();
+			}
+			this.set(entry, "sending", `Waiting for a deploy on ${name} to finish`);
+			await sleep(this.pollMs, signal);
+		}
+		if (entry.overdue) {
+			entry.overdue = false;
+			this.d.onChange();
+		}
 	}
 
 	/** Sends the tarball: the box says it is ready, takes exactly `bytes` bytes, and says once more whether they arrived whole. */

@@ -52,6 +52,16 @@ describe("runSsh", () => {
 		await expect(runSsh("/bin/sh", more)).resolves.toMatchObject({ code: 0 });
 	});
 
+	// an ssh that is in its session catches the signal of the time limit and exits 255, as for a failure of its own
+	test("a program that ends with a code of its own at the time limit is told as stopped", async () => {
+		const traps = ["-c", "trap 'exit 255' TERM; while :; do sleep 0.02; done"];
+		await expect(
+			runSsh("/bin/sh", traps, { timeoutMs: 500 }),
+		).resolves.toMatchObject({ code: 255, stopped: true });
+		const own = await runSsh("/bin/sh", ["-c", "exit 255"]);
+		expect(own.stopped).toBeUndefined();
+	});
+
 	test("an exit code is a result; a program that is not there, or runs too long, throws for a caller that did not ask", async () => {
 		await expect(runSsh("/bin/sh", ["-c", "exit 255"])).resolves.toMatchObject({
 			code: 255,
@@ -60,5 +70,34 @@ describe("runSsh", () => {
 		await expect(
 			runSsh("/bin/sh", ["-c", "sleep 30"], { timeoutMs: 50 }),
 		).rejects.toThrow();
+	});
+
+	// a sign-in with a saved password has its own limit: the call's starts once it is in
+	test("with `after`, the time limit counts from when that has resolved", async () => {
+		await expect(
+			runSsh("/bin/sh", ["-c", "sleep 0.5"], {
+				timeoutMs: 100,
+				after: new Promise(() => {}),
+			}),
+		).resolves.toMatchObject({ code: 0 });
+		const signedIn = new Promise<void>((resolve) => setTimeout(resolve, 300));
+		const started = Date.now();
+		await expect(
+			runSsh("/bin/sh", ["-c", "exec sleep 30"], {
+				timeoutMs: 200,
+				after: signedIn,
+				started: () => {},
+			}),
+		).resolves.toMatchObject({ code: -1 });
+		expect(Date.now() - started).toBeGreaterThanOrEqual(450);
+	});
+
+	// the ssh of a jump host holds the pipes of the one above it
+	test("a process that is ended is not waited for while a child of it holds its pipes", async () => {
+		const started = Date.now();
+		await runSsh("/bin/sh", ["-c", "sleep 4 & wait"], {
+			started: (_pid, kill) => setTimeout(kill, 200),
+		});
+		expect(Date.now() - started).toBeLessThan(2_000);
 	});
 });

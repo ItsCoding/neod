@@ -57,6 +57,8 @@ export function askpassEnv(socketPath: string): Record<string, string> {
 export interface Asked {
 	place: PromptHop;
 	password: () => string | null;
+	/** The login gate of a saved password; a typed one has none. */
+	gate?: string;
 }
 
 export type HopOutcome =

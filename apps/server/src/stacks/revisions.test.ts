@@ -6,6 +6,7 @@ import { writeDockerRetention } from "../settings/docker-retention.js";
 import {
 	finishRevision,
 	imageRepo,
+	pinsNamedBy,
 	pinsOf,
 	settleRunningRevisions,
 } from "./revisions.js";
@@ -311,5 +312,36 @@ describe("pins", () => {
 				{ service: "odd", image: "x", digest: "sha256:short" },
 			]),
 		).toEqual({ web: `nginx@${digest}` });
+	});
+
+	test("what another box reported pins only the image the compose file names", () => {
+		const d = `@sha256:${"c".repeat(64)}`;
+		const services = {
+			web: { image: "nginx:1.27" },
+			hub: { image: "docker.io/library/redis" },
+			own: { image: "ghcr.io/o/app:v1" },
+			swapped: { image: "ghcr.io/o/app:v1" },
+			cut: { image: "team/secrets:latest" },
+			built: {},
+		};
+		expect(
+			pinsNamedBy(
+				{
+					// a tag that a redaction took out changes nothing about the repository
+					web: `nginx${d}`,
+					hub: `redis${d}`,
+					own: `ghcr.io/o/app${d}`,
+					swapped: `registry.example.com/other${d}`,
+					cut: `team/[redacted]${d}`,
+					built: `x${d}`,
+					gone: `x${d}`,
+				},
+				services,
+			),
+		).toEqual({
+			web: `nginx${d}`,
+			hub: `redis${d}`,
+			own: `ghcr.io/o/app${d}`,
+		});
 	});
 });

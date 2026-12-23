@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	BoxId,
 	DeployTrigger,
 	NormalisedAbsolutePath,
 	RiskCode,
@@ -16,12 +17,14 @@ import {
 	VERIFY,
 } from "../../stacks/apply.js";
 import { recoverApplyState } from "../../stacks/apply-journal.js";
+import { boxOf } from "../../stacks/boxes.js";
 import { readTextOrNull, writeFileAtomic } from "../../stacks/compose-file.js";
 import { type EnvHost, StackEnv } from "../../stacks/env.js";
 import { StackFiles } from "../../stacks/files-snapshot.js";
+import { HandOverOpen, handOver, thisMachine } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
-import { planDeploy } from "../../stacks/plan.js";
+import { type PlanBox, planDeploy } from "../../stacks/plan.js";
 import { settleDeploy } from "../../stacks/settle.js";
 import { StackStore } from "../../stacks/store.js";
 import { ValueRedactor } from "../redact.js";
@@ -82,6 +85,15 @@ export const StackDeployParams = z.object({
 	 * refuses every path of the stack in /home (fail closed). Absent with no `home`: the host has no home folder.
 	 */
 	homeDown: z.boolean().optional(),
+	/** The stack is on another box: this job plans it and hands it over to a unit there. */
+	box: z
+		.object({
+			id: BoxId,
+			name: z.string().max(100),
+			address: z.string().max(255),
+			thisName: z.string().max(255),
+		})
+		.optional(),
 });
 export type StackDeployParams = z.infer<typeof StackDeployParams>;
 
@@ -106,6 +118,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 		steps: () => [...DEPLOY_STEPS],
 		target: (p) => p.stack,
 		readWritePaths: (p) => (p.writeProject ? [p.projectDir] : []),
+		boxes: (p) => (p.box ? [p.box.id] : []),
 		async run(ctx) {
 			const deps = getDeps();
 			const p = ctx.params;
@@ -119,6 +132,8 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			const revision = store.revision(row.id, p.rev);
 			if (!revision) throw new Error(`revision ${p.rev} does not exist`);
 			const layout = stackLayout(deps.roots, row);
+			if (boxOf(row) !== (p.box?.id ?? "local"))
+				throw new Error("the stack is not on that computer");
 			const docker = ctx.host.docker;
 			const redactor = new ValueRedactor();
 			const log = (line: string) => ctx.log(redactor.apply(line));
@@ -171,7 +186,8 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			// then fails (Validate, CONFLICT, Pull) would leave them beside the `override.next.yaml` of the cut-off job and its
 			// marker, and the next start would promote that mix. A marker from a newer neod fails the job here, before any file
 			// is touched (the server settles the revision as failed).
-			recoverApplyState(layout, { deploy: true, log });
+			// (nothing of a stack on another box is in this server's folders: its box does this)
+			if (!p.box) recoverApplyState(layout, { deploy: true, log });
 			const recorded = readTextOrNull(layout.runningCommit)?.trim() ?? "";
 			let putBackTo: string | null =
 				row.source.kind !== "git"
@@ -196,7 +212,27 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			};
 			const ref = { stackId: row.id, rev: p.rev };
 
+			// The plan of a stack on another box reads its files in a folder of this job; nothing of it stays on this server.
+			let planLayout = layout;
+			let box: PlanBox | undefined;
 			try {
+				if (p.box) {
+					const roots = {
+						projects: join(work, "projects"),
+						state: join(work, "state"),
+					};
+					planLayout = stackLayout(roots, row);
+					mkdirSync(planLayout.projectDir, { recursive: true, mode: 0o700 });
+					mkdirSync(planLayout.neoDir, { recursive: true, mode: 0o700 });
+					const stacks = ctx.host.dockers.stacksOf(p.box.id);
+					box = {
+						...p.box,
+						layout,
+						docker: ctx.host.dockers.on(p.box.id),
+						check: (name) => stacks.check(name),
+						createdBy: thisMachine(),
+					};
+				}
 				const planned = await planDeploy({
 					...sink,
 					jobId: ctx.id,
@@ -205,7 +241,8 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					store,
 					row,
 					revision,
-					layout,
+					layout: planLayout,
+					...(box ? { box } : {}),
 					docker,
 					signal: ctx.signal,
 					log,
@@ -228,6 +265,20 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 						riskKeys: planned.riskKeys,
 						note: planned.note,
 					};
+				}
+				if (p.box) {
+					await handOver({
+						db: deps.db,
+						jobId: ctx.id,
+						revision: { ...ref, plan: planned.summary },
+						input: planned.input,
+						stacks: ctx.host.dockers.stacksOf(p.box.id),
+						signal: ctx.signal,
+						clock: deps.clock,
+					});
+					ctx.progress(null, `Running on ${p.box.name}`);
+					// the server follows the box's unit and settles the revision
+					return { rev: p.rev, result: "handed-over" };
 				}
 				const result = await applyStack(planned.input, {
 					...sink,
@@ -281,6 +332,11 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 							: {}),
 				};
 			} catch (error) {
+				// Handed over, or maybe: only the box knows what became of it, and the server asks it.
+				if (error instanceof HandOverOpen) {
+					log(redactor.apply(error.message));
+					return { rev: p.rev, result: "handed-over" };
+				}
 				ctx.step(step, "failed");
 				const notBack = await putBack();
 				const message = redactor

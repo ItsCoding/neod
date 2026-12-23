@@ -726,6 +726,81 @@ describe("remove", () => {
 		expect(r.store.get(row.id)).toBeUndefined();
 	});
 
+	/** The apps neod keeps on the box, and whether a job of one of them works there. */
+	function appsOn(on: number) {
+		const state = {
+			busy: false,
+			forgotten: [] as string[],
+			away: [] as boolean[],
+		};
+		return {
+			state,
+			apps: {
+				on: () => on,
+				busy: (_id: string, away: boolean) => {
+					state.away.push(away);
+					return state.busy;
+				},
+				forget: async (id: string) => {
+					state.forgotten.push(id);
+				},
+			},
+		};
+	}
+
+	test("is refused while apps run on the box, unless they are forgotten", async () => {
+		const { apps, state } = appsOn(2);
+		const r = rig({ apps, machinesOn: () => 1 });
+		const row = seed(r);
+		r.box.up = false;
+		await r.service.start();
+		await expect(
+			r.service.remove(row.id, { forget: false }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message:
+				"neod still lists 1 machine and 2 apps on box-2. Remove them first, or choose to forget them",
+		});
+		expect(r.store.get(row.id)).toBeDefined();
+		expect(state.forgotten).toEqual([]);
+		await r.service.remove(row.id, { forget: true });
+		expect(state.forgotten).toEqual([row.id]);
+		expect(r.store.get(row.id)).toBeUndefined();
+	});
+
+	test("is refused while a job of an app works there, whatever else is chosen", async () => {
+		const { apps, state } = appsOn(1);
+		state.busy = true;
+		const r = rig({ apps });
+		const row = seed(r);
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		for (const forget of [false, true])
+			await expect(r.service.remove(row.id, { forget })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"An app on box-2 is being deployed or changed. Wait for it to finish, or cancel it, then remove box-2",
+			});
+		// the box answers: a cancelled job still counts, it settles from the box's word
+		expect(state.away).toEqual([false, false]);
+		expect(r.box.helperCalls).toEqual([]);
+		expect(state.forgotten).toEqual([]);
+		expect(r.store.get(row.id)).toBeDefined();
+	});
+
+	test("a box that does not let go keeps the apps too", async () => {
+		const { apps, state } = appsOn(1);
+		const r = rig({ apps });
+		const row = seed(r);
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		r.box.helperFails = true;
+		await expect(
+			r.service.remove(row.id, { forget: true }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(state.forgotten).toEqual([]);
+	});
+
 	test("this server and an unknown box cannot be removed", async () => {
 		const r = rig();
 		await expect(

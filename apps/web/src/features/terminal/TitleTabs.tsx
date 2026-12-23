@@ -4,6 +4,7 @@ import { useGo } from "@/components/shell/nav";
 import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { killFailure } from "./close-ask";
+import { useServerColours } from "./servers/queries";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
@@ -12,6 +13,8 @@ import {
 	useSessionNow,
 	useWindowClose,
 } from "./window-close";
+// the tab strip's rules: the screens that show these tabs (the sessions list is one) may not have loaded the Terminal yet
+import "./terminal.css";
 
 type Ask = {
 	id: string;
@@ -39,6 +42,7 @@ export function useTitleTabs({
 	const win = useTerminalWindow();
 	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
 	const moves = useTabMoves(sessions);
+	const colourOf = useServerColours(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
 	// Closing the window from this screen asks about the same tabs.
 	const windowClose = useWindowClose({ sessions, device, busy: ask !== null });
@@ -108,6 +112,7 @@ export function useTitleTabs({
 					moves={moves}
 					windowNumber={win.number}
 					onNavigate={go}
+					colourOf={colourOf}
 					newHref={win.href("/terminal/new")}
 					sessionsHref={win.href("/terminal/sessions")}
 				/>
@@ -118,6 +123,7 @@ export function useTitleTabs({
 				{ask ? (
 					<CloseTerminalDialog
 						name={ask.name}
+						kept={sessions?.find((s) => s.id === ask.id)?.kept}
 						busy={ask.busy}
 						error={ask.error}
 						controlledBy={askedBy}

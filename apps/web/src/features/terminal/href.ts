@@ -15,7 +15,13 @@ export function instanceOf(value: unknown): string | undefined {
 /** The session a terminal address shows (`/terminal/<id>`), if it is one. */
 export function sessionIdOf(href: string): string | undefined {
 	const [, app, id] = (href.split(/[?#]/, 1)[0] ?? "").split("/");
-	if (app !== "terminal" || !id || id === "sessions" || id === "new") {
+	if (
+		app !== "terminal" ||
+		!id ||
+		id === "sessions" ||
+		id === "new" ||
+		id === "servers"
+	) {
 		return undefined;
 	}
 	return id;
@@ -30,6 +36,8 @@ export type TerminalSearch = {
 	target?: string | undefined;
 	cwd?: string | undefined;
 	command?: string | undefined;
+	server?: string | undefined;
+	add?: true | undefined;
 };
 
 /**

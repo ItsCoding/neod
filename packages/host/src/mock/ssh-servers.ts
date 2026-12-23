@@ -21,6 +21,9 @@ import { keyOf } from "./remote-server.js";
 
 export const MOCK_SERVER_PASSWORD = "mock-password";
 export const MOCK_JUMP_PASSWORD = "mock-jump-password";
+/** What 192.168.1.57 takes once a session was opened there with the old one. */
+export const MOCK_CHANGED_PASSWORD = "mock-new-password";
+const CHANGING = "192.168.1.57";
 const BASTION = "bastion.example.com";
 
 interface MockServer {
@@ -63,6 +66,8 @@ const SERVERS: Record<string, MockServer> = {
 	},
 	// the password has expired
 	"192.168.1.56": { ...ORDINARY, keys: false, after: "change" },
+	// its password is changed on the server once a session was opened: the first attach to it is refused
+	[CHANGING]: { ...ORDINARY },
 	[BASTION]: { ...ORDINARY, password: MOCK_JUMP_PASSWORD },
 };
 
@@ -96,6 +101,8 @@ export function createMockSshServers(
 	const timeoutMs = options.timeoutMs ?? 1000;
 	/** 192.168.1.52 once someone signed in with its first key. */
 	let rekeyed = false;
+	/** The logins of sessions on 192.168.1.57: opening one takes two (the create, then its listing). */
+	let sessionLogins = 0;
 	/** `address user comment` of every line of neod's that was put on a server. */
 	const installed = new Set<string>();
 
@@ -142,8 +149,11 @@ export function createMockSshServers(
 		}
 		const password = at.signIn.password();
 		if (password === null) throw new ServerSignInError(hop, "changed");
-		const reason =
-			password === server.password ? server.after : ("password" as const);
+		const right =
+			at.address === CHANGING && sessionLogins >= 2
+				? MOCK_CHANGED_PASSWORD
+				: server.password;
+		const reason = password === right ? server.after : ("password" as const);
 		if (reason) {
 			report?.({ hop, result: "refused", reason });
 			throw new ServerSignInError(hop, { reason });
@@ -218,6 +228,8 @@ export function createMockSshServers(
 			}
 		},
 		installKey,
+		// the mock signs nothing in, so nobody waits
+		signInChanged: () => {},
 		async test(endpoint, report) {
 			const { tmux } = await login(endpoint, report);
 			return { system: "Linux 6.12.0", tmux, sftp: true };
@@ -228,6 +240,10 @@ export function createMockSshServers(
 				? "removed"
 				: "absent";
 		},
-		login,
+		async login(endpoint, report) {
+			const server = await login(endpoint, report);
+			if (endpoint.address === CHANGING) sessionLogins += 1;
+			return server;
+		},
 	};
 }

@@ -28,6 +28,7 @@ const DEV_FEATURES = [
 	"machines.qemu-log",
 	"terminal",
 	"terminal.vms",
+	"terminal.servers",
 	"docker",
 	"docker.git",
 	"docker.tunnel",

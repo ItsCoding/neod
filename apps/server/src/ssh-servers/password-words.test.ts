@@ -39,6 +39,8 @@ function setup(second?: number) {
 			parentOf: fake.parentOf,
 			baseDir: runs,
 			gates: createLoginGates(),
+			// neod's sign-in limit is one of the time limits `second` scales
+			...(second === undefined ? {} : { loginLimitMs: 30 * second }),
 		}),
 		sessions: () => undefined,
 		db: t.db,

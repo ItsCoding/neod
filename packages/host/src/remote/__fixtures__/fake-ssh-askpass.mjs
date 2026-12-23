@@ -218,6 +218,8 @@ async function passwordMethod() {
 		const answer = await ask(`${user}@${hostLower}'s password: `);
 		send("password", [answer]);
 		if (stalls) await new Promise(silent);
+		if (server.slow)
+			await new Promise((resolve) => setTimeout(resolve, server.slow));
 		if (answer !== server.password) {
 			// a server that ends the connection instead of asking again
 			if (server.hangup) die(255, server.hangup);
@@ -286,6 +288,8 @@ async function logIn() {
 
 // the connection ends after the host key, before any question
 if (server.drop) die(255, server.drop);
+if (server.handshake)
+	await new Promise((resolve) => setTimeout(resolve, server.handshake));
 await logIn();
 record({ event: "login", hop: hopName });
 // `unmarked`: the command could not write its file, which does not stop ssh
@@ -324,6 +328,7 @@ if (forward) {
 	process.exit(0);
 }
 
+if (server.lag) await new Promise((resolve) => setTimeout(resolve, server.lag));
 if (server.expired === "no-shell") {
 	err(
 		"WARNING: Your password has expired.\r\nPassword change required but no TTY available.\r\n",

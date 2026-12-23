@@ -16,6 +16,7 @@ import {
 	type AgentOpTable,
 } from "./agent-wire.js";
 import { DOCKER_OPS } from "./box-docker.js";
+import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
 import { BOX_COLORS, BoxColor } from "./colors.js";
 import { BoxId } from "./ids.js";
@@ -250,6 +251,8 @@ export const AGENT_OPS = {
 	...VM_OPS,
 	// Docker of the box (box-docker.ts, phase 3); not core either.
 	...DOCKER_OPS,
+	// Stacks on the box (box-stacks.ts, phase 3). The `job.*` ones are core: a unit is followed across an update.
+	...STACK_OPS,
 } as const satisfies AgentOpTable;
 
 /** The arguments an operation takes, and the result it gives, as its schemas say. */

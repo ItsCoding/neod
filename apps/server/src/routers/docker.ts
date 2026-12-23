@@ -4,6 +4,7 @@ import {
 	ContainerListInput,
 	DockerInfoView,
 	DockerJobResult,
+	DockerLeftOut,
 	DockerListInput,
 	DockerNetwork,
 	DockerVolume,
@@ -66,6 +67,11 @@ export const dockerRouter = router({
 	info: authedProcedure
 		.output(DockerInfoView)
 		.query(({ ctx }) => dockerOf(ctx).info()),
+
+	/** Rows of the lists of another box that are not shown: unreadable, or too many for one answer. */
+	leftOut: authedProcedure
+		.output(z.array(DockerLeftOut))
+		.query(({ ctx }) => dockerOf(ctx).leftOut()),
 
 	containers: router({
 		list: authedProcedure

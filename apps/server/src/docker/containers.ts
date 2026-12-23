@@ -33,6 +33,12 @@ export class ContainerService {
 		private readonly o: {
 			docker: DockerDriver;
 			boxes?: BoxedDocker;
+			/** The stack a container of another box belongs to, or null. */
+			stackOfFar?: (c: {
+				box: BoxId;
+				project: string | null;
+				labels: Record<string, string>;
+			}) => Container["stack"];
 			shown?: ShownRows;
 			clock: () => number;
 			sampleMs?: number;
@@ -124,13 +130,13 @@ export class ContainerService {
 	/** The containers of the other boxes. None belongs to a stack (no stack is on another box yet). */
 	private async ofBoxes(all: boolean): Promise<Container[]> {
 		const containers = (await this.o.boxes?.remote.containers({ all })) ?? [];
-		return containers.map(({ labels: _labels, seenAt, ...rest }) => {
+		return containers.map(({ labels, seenAt, ...rest }) => {
 			const last = rest.offline
 				? undefined
 				: this.statsOf(rest.box).get(rest.id);
 			return {
 				...rest,
-				stack: null,
+				stack: this.o.stackOfFar?.({ ...rest, labels }) ?? null,
 				...(seenAt === null ? {} : { seenAt }),
 				cpuPercent: last?.cpuPercent ?? null,
 				memoryBytes: last?.memoryBytes ?? null,

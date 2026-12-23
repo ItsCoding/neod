@@ -1,9 +1,17 @@
 import { existsSync } from "node:fs";
-import { ServiceName, StackId, StackName } from "@neo/shared";
+import {
+	BoxId,
+	ServiceName,
+	StackActionWire,
+	StackId,
+	StackName,
+} from "@neo/shared";
 import { z } from "zod";
 import { applyStack } from "../../stacks/apply.js";
 import { recoverApplyState } from "../../stacks/apply-journal.js";
+import { boxOf } from "../../stacks/boxes.js";
 import { StackEnv } from "../../stacks/env.js";
+import { HandOverOpen, handOver } from "../../stacks/hand-over.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
 import { StackStore } from "../../stacks/store.js";
@@ -23,10 +31,12 @@ export const StackActionParams = z.object({
 		"unpause",
 	]),
 	service: ServiceName.optional(),
+	// set for a stack on another box: this job only hands the action over to a unit there
+	box: z.object({ id: BoxId, name: z.string().max(100) }).optional(),
 });
 export type StackActionParams = z.infer<typeof StackActionParams>;
 
-const LABEL = {
+export const ACTION_LABEL = {
 	up: "Start the stack",
 	down: "Take the stack down",
 	restart: "Restart",
@@ -45,8 +55,9 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 	return defineJob({
 		kind: "stack.action",
 		params: StackActionParams,
-		steps: (p) => [LABEL[p.action]],
+		steps: (p) => [ACTION_LABEL[p.action]],
 		target: (p) => p.stack,
+		boxes: (p) => (p.box ? [p.box.id] : []),
 		async run(ctx) {
 			const p = ctx.params;
 			const deps = getDeps();
@@ -54,6 +65,33 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 			const row = store.byId(p.stackId);
 			if (!row || row.name !== p.stack)
 				throw new Error("the stack does not exist any more");
+			if (boxOf(row) !== (p.box?.id ?? "local"))
+				throw new Error("the stack is not on that computer");
+			if (p.box) {
+				try {
+					await handOver({
+						db: deps.db,
+						jobId: ctx.id,
+						input: StackActionWire.parse({
+							v: 1,
+							jobId: ctx.id,
+							stackId: row.id,
+							name: row.name,
+							action: p.action,
+							service: p.service ?? null,
+						}),
+						stacks: ctx.host.dockers.stacksOf(p.box.id),
+						signal: ctx.signal,
+						clock: deps.clock,
+					});
+					ctx.progress(null, `Running on ${p.box.name}`);
+				} catch (error) {
+					// handed over, or maybe: the server asks the box what became of it
+					if (!(error instanceof HandOverOpen)) throw error;
+					ctx.log(error.message);
+				}
+				return { stack: p.stack, action: p.action };
+			}
 			const layout = stackLayout(deps.roots, row);
 			// The log is kept: what Compose prints (an error that quotes the environment) never keeps a secret's value.
 			const secret = new StackEnv(
@@ -73,7 +111,7 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 			if (!existsSync(layout.override))
 				throw new Error("the stack has not been deployed yet");
 			ctx.step(0, "running");
-			ctx.progress(null, LABEL[p.action]);
+			ctx.progress(null, ACTION_LABEL[p.action]);
 			await applyStack(
 				{
 					v: 1,

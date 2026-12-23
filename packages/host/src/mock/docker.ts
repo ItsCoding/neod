@@ -785,9 +785,10 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 					} else if (v.type === "volume") {
 						const key =
 							typeof v.source === "string" && v.source ? v.source : null;
+						// a volume without a name is 64 hex digits and carries no project label, as Docker makes it
 						const name = key
 							? volumeName(model, p.name, key)
-							: `anon-${fakeId(`${p.name}${n}${v.target}`, 16)}`;
+							: fakeId(`anon:${p.name}${n}${v.target}`);
 						const def = key ? objectOf(model.volumes?.[key]) : {};
 						if (!volumes.has(name)) {
 							if (def.external)
@@ -795,16 +796,21 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 									"NOT_FOUND",
 									`external volume "${name}" not found`,
 								);
-							addVolume(name, {
-								...Object.fromEntries(
-									Object.entries(objectOf(def.labels)).map(([k, x]) => [
-										k,
-										String(x),
-									]),
-								),
-								"com.docker.compose.project": p.name,
-								...(key ? { "com.docker.compose.volume": key } : {}),
-							});
+							addVolume(
+								name,
+								key
+									? {
+											...Object.fromEntries(
+												Object.entries(objectOf(def.labels)).map(([k, x]) => [
+													k,
+													String(x),
+												]),
+											),
+											"com.docker.compose.project": p.name,
+											"com.docker.compose.volume": key,
+										}
+									: { "com.docker.volume.anonymous": "" },
+							);
 						}
 						volumeNames.add(name);
 						mounts.push({
@@ -915,8 +921,13 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 
 		async down(p, opts) {
 			const { model } = readProject(p, false);
+			// `down --volumes` also takes the unnamed volumes of the containers it removes
+			const unnamed = new Set<string>();
 			for (const c of [...containers.values()]) {
 				if (c.project !== p.name) continue;
+				for (const name of c.volumes)
+					if (volumes.get(name)?.labels["com.docker.volume.anonymous"] === "")
+						unnamed.add(name);
 				opts.onLine(` Container ${c.name}  Removed`);
 				removeContainer(c);
 			}
@@ -930,7 +941,8 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			if (opts.volumes) {
 				for (const vol of [...volumes.values()])
 					if (
-						vol.labels["com.docker.compose.project"] === p.name &&
+						(vol.labels["com.docker.compose.project"] === p.name ||
+							unnamed.has(vol.name)) &&
 						!inUseVolume(vol.name)
 					)
 						volumes.delete(vol.name);

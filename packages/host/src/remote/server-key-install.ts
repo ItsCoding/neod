@@ -3,7 +3,7 @@ import { NeoError } from "@neo/shared";
 import { SPLIT_AUTHORIZED_KEYS } from "../authorized-keys.js";
 import { remoteCommand } from "../quote.js";
 import { loginGates } from "./login-gate.js";
-import { runSsh } from "./run-ssh.js";
+import { endSsh, runSsh } from "./run-ssh.js";
 import {
 	askedOf,
 	callAsLoginCheck,
@@ -21,6 +21,7 @@ import {
 	type LoginRefusal,
 	makeConnectionFolder,
 	makeServerSshFiles,
+	NO_ANSWER,
 	noteSshEnded,
 	passServerLogin,
 	renderConfig,
@@ -247,6 +248,7 @@ export async function installServerKey(
 									(options.gates ?? loginGates).refused(signIn.gate)
 										? null
 										: signIn.password(),
+					...(typed === null ? { gate: signIn.gate } : {}),
 				},
 				jump: guarded ? askedOf(guarded) : undefined,
 			},
@@ -386,12 +388,7 @@ async function signedInCommand(
 	const failure = noted ?? sshFailureOf(hopsOf(ep), files, result);
 	if (failure) throw failure;
 	// only a call with a saved password comes back when it was ended
-	if (result.code === -1)
-		throw new RemoteError(
-			"failed",
-			"the server did not answer in time",
-			"dest",
-		);
+	if (result.code === -1) throw new RemoteError("failed", NO_ANSWER, "dest");
 	return { ...result, shown: (text) => files.askpass?.scrub(text) ?? text };
 }
 
@@ -474,17 +471,26 @@ async function sftpAnswers(
 			? spawnProcess("ssh", args, env)
 			: spawnProcess("ssh", args);
 		child = started;
-		files.askpass?.started(started.pid, () => started.kill("SIGKILL"));
+		files.askpass?.started(started.pid, () => endSsh(started));
 		let stderr = "";
 		let code: number | null = null;
 		let heard = false;
 		const answered = await new Promise<boolean>((resolve) => {
 			let received = Buffer.alloc(0);
 			const done = (answer: boolean) => {
+				over = true;
 				clearTimeout(timer);
 				resolve(answer);
 			};
-			const timer = setTimeout(() => done(false), SFTP_TIMEOUT_MS);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			let over = false;
+			// with a saved password the time counts from the login, which has a limit of its own
+			const arm = () => {
+				if (!over) timer = setTimeout(() => done(false), SFTP_TIMEOUT_MS);
+			};
+			const signedIn = files.askpass?.signedIn;
+			if (signedIn) void signedIn.then(arm);
+			else arm();
 			started.stdin?.on("error", () => {});
 			started.stderr?.on("data", (chunk: Buffer) => {
 				if (stderr.length < 8192) stderr += chunk.toString("utf8");

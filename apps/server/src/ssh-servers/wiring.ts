@@ -23,7 +23,10 @@ export function wireSshServers(o: {
 		secrets,
 		dataKey ? { db, dataKey, now: clock } : undefined,
 	);
-	const passwords = new ServerPasswords(secrets, store, clock);
+	// whoever waits to sign in with the password that was there is told at once
+	const passwords = new ServerPasswords(secrets, store, clock, (id) =>
+		driver.signInChanged(id),
+	);
 	const connections = new ServerConnections({
 		store,
 		keys,

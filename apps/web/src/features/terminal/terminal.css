@@ -492,6 +492,8 @@
 }
 .trm-banner {
 	display: flex;
+	/* on a narrow screen the buttons go under the text instead of squeezing it to one word a line */
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 10px;
 	padding: 9px 10px 9px 12px;
@@ -520,7 +522,7 @@
 	border-color: var(--bad-line);
 }
 .trm-banner-t {
-	flex: 1;
+	flex: 1 1 14rem;
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
@@ -537,6 +539,27 @@
 }
 
 /* status bar */
+/* A tab of a saved server: its icon in the server's colour, a dashed dot when neod keeps the shell itself. */
+.trm-tg-i[data-c] > .i {
+	color: var(--bx);
+}
+.trm-kept {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin-left: 3px;
+	border: 1px dashed var(--fg-2);
+	border-radius: 50%;
+}
+.trm-kept-note {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px;
+	border-top: 1px solid var(--line);
+	background: var(--warn-soft);
+	font-size: 12px;
+}
 .trm-status {
 	display: flex;
 	align-items: center;

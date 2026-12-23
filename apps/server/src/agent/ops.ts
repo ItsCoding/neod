@@ -23,6 +23,7 @@ import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
 import type { AgentContext, AgentEvents, AgentOps } from "./session.js";
+import { createStackHandlers, type StackOpsDeps } from "./stack-ops.js";
 import { createVmHandlers, vmEvents } from "./vm-ops.js";
 import type { VolumeLocks } from "./volume-locks.js";
 
@@ -146,10 +147,13 @@ export interface AgentDeps {
 	/** The box's own Docker: what the `docker.*` operations ask. Without it they answer UNAVAILABLE. */
 	docker?: DockerOpsDeps["docker"];
 	dockerHere?: DockerOpsDeps["dockerHere"];
-	/** Whether an apply runs for an app (default: none does). */
+	/** Whether an apply runs for an app (default: the locks of `stacks`, else none does). */
 	stackLocks?: DockerOpsDeps["stackLocks"];
+	/** Stacks on this box: their applies run as units here. Without it the `stack.*` and `job.*` operations answer UNAVAILABLE. */
+	stacks?: StackOpsDeps;
 	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
 	containerShell?: DockerOpsDeps["shell"];
+	sweepLogins?: DockerOpsDeps["sweepLogins"];
 }
 
 /** The events of several sources on one control session. */
@@ -189,9 +193,11 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 			...createDockerHandlers({
 				docker: deps.docker,
 				dockerHere: deps.dockerHere,
-				stackLocks: deps.stackLocks,
+				stackLocks: deps.stacks?.locks ?? deps.stackLocks,
+				sweepLogins: deps.sweepLogins,
 				shell: deps.containerShell,
 			}),
+			...createStackHandlers(deps.stacks),
 			"net.sink": (args, ctx) => net.sink(args, ctx),
 			"net.source": (args, ctx) => net.source(args, ctx),
 			"release.put": async (args, ctx) =>

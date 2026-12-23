@@ -127,6 +127,8 @@ export async function attachJobBoxes(
 					box: credential.id,
 					name: credential.name,
 					redact,
+					// the job's own log (stderr goes into it, redacted)
+					log: (message) => void process.stderr.write(`${message}\n`),
 				}),
 				connectionLink(connection, credential.name),
 			);

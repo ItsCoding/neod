@@ -189,6 +189,8 @@ export function registerTerminalWs(
 		let helloSent = false;
 		let generation = 0;
 		let pty: PtyAttachment | undefined;
+		/** Fires when this socket is over: an attach that still waits for a sign-in leaves. */
+		const gone = new AbortController();
 		let pump: ReturnType<typeof createOutputPump> | undefined;
 		let timer: ReturnType<typeof setInterval> | undefined;
 		let key = "";
@@ -211,6 +213,7 @@ export function registerTerminalWs(
 		const teardown = () => {
 			if (tornDown) return;
 			tornDown = true;
+			gone.abort();
 			clearInterval(timer);
 			clearTimeout(redrawTimer);
 			generation += 1;
@@ -308,6 +311,8 @@ export function registerTerminalWs(
 				cols,
 				rows,
 				replay,
+				signal: gone.signal,
+				waiting: (on) => send({ t: "waiting", on }),
 			});
 
 		/** Connects the PTY to the socket. Output that came in before this call is held back by the driver. */
@@ -353,7 +358,8 @@ export function registerTerminalWs(
 		const ptyExited = async (code: number | null) => {
 			exited = { code };
 			// The saved servers are waited for only when this session is on one: a slow one holds up no other tab.
-			const servers = isServerTarget(registry.get(id)?.target ?? "");
+			const target = registry.get(id)?.target ?? "";
+			const servers = isServerTarget(target) ? target : false;
 			await registry.reconcile({ fresh: true, servers }).catch(() => {});
 			if (closed) return;
 			const current = registry.get(id);
@@ -361,7 +367,8 @@ export function registerTerminalWs(
 				connection.ended();
 			} else {
 				// The client reconnects: no `exit` frame, that one is final.
-				finish(1011, "terminal connection ended");
+				// (the overlay may show these words: "ended" is for a session that is over)
+				finish(1011, "terminal connection lost");
 			}
 		};
 
@@ -379,6 +386,8 @@ export function registerTerminalWs(
 		let chain: Promise<void> = Promise.resolve();
 		const enqueue = (task: () => Promise<void> | void) => {
 			chain = chain.then(task).catch((error: unknown) => {
+				// an attach that left because the socket is over has failed nothing
+				if (gone.signal.aborted) return;
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
 					"terminal socket failed",
@@ -488,6 +497,7 @@ export function registerTerminalWs(
 			try {
 				first = await attachPty(true);
 			} catch (error) {
+				if (closed) return;
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
 					"terminal attach failed",

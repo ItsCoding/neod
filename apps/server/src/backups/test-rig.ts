@@ -335,9 +335,17 @@ export async function makeRig(
 	};
 }
 
-/** Waits until a job is final and returns its view. */
-export async function finished(jobs: JobService, id: string): Promise<JobView> {
-	for (let i = 0; i < 400; i++) {
+/**
+ * Waits until a job is final and returns its view. A mock job ends within seconds; the deadline stays below the unit tests'
+ * own 30 s, so that a job that hangs is named. A test on a real host passes more.
+ */
+export async function finished(
+	jobs: JobService,
+	id: string,
+	timeoutMs = 25_000,
+): Promise<JobView> {
+	const end = Date.now() + timeoutMs;
+	while (Date.now() < end) {
 		const view = jobs.get(id);
 		if (
 			view &&
@@ -348,7 +356,15 @@ export async function finished(jobs: JobService, id: string): Promise<JobView> {
 		}
 		await new Promise((r) => setTimeout(r, 10));
 	}
-	throw new Error(`job ${id} did not finish`);
+	const last = jobs.get(id);
+	const step = last?.steps?.find((s) => s.state === "running")?.label;
+	throw new Error(
+		`job ${id} did not finish within ${timeoutMs / 1000} s: ${
+			last
+				? `${last.state}, step ${step ?? "none"}, message ${JSON.stringify(last.message)}`
+				: "there is no such job"
+		}`,
+	);
 }
 
 export type { JobKind };
