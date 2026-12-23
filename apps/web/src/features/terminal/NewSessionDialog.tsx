@@ -110,16 +110,17 @@ export function NewSessionDialog({
 		event.preventDefault();
 		const trimmedName = name.trim();
 		const nameProblem = trimmedName === "" ? undefined : nameError(trimmedName);
+		// a shell in a container and a session on a saved server are named after where they run
+		const typed = blankToUndefined(name);
+		const filled =
+			inContainer || picking?.kind === "server"
+				? picking?.label.slice(0, 60)
+				: undefined;
 		const parsed = CreateSessionInput.safeParse({
 			target,
-			// a shell in a container and a session on a saved server are named after where they run
-			name:
-				blankToUndefined(name) ??
-				(inContainer || picking?.kind === "server"
-					? picking?.label.slice(0, 60)
-					: undefined),
-			// a typed name stays; the one filled in above gives way to what runs there
-			...(blankToUndefined(name) ? { named: true } : {}),
+			name: typed ?? filled,
+			// a typed name stays; the one filled in here gives way to what runs there
+			...(typed ? { named: true } : filled ? { named: false } : {}),
 			cwd: inContainer ? undefined : blankToUndefined(cwd),
 			command: inContainer ? undefined : blankToUndefined(command),
 		});

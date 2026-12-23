@@ -56,7 +56,12 @@ export function ServersPage({
 
 	const openSession = (server: SshServerView) =>
 		void trpcClient.terminal.sessions.create
-			.mutate({ target: server.id, name: server.name.slice(0, 60) })
+			.mutate({
+				target: server.id,
+				name: server.name.slice(0, 60),
+				// neod made this name up: the title follows the server's
+				named: false,
+			})
 			.then(
 				(session) => go(win.href(`/terminal/${session.id}`)),
 				(error: unknown) => {

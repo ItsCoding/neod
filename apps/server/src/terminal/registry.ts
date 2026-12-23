@@ -411,6 +411,7 @@ export class TerminalRegistry {
 			const remote = (await this.#driver.list(forDriver(input.target))).find(
 				(s) => s.id === id,
 			);
+			const named = input.named ?? (await this.#madeUp(input) ? false : null);
 			unchanged();
 			const now = this.#clock();
 			this.#db
@@ -424,8 +425,7 @@ export class TerminalRegistry {
 					createdAt: now,
 					lastActivityAt: now,
 					paneCommand: remote?.paneCommand ?? null,
-					// a name sent without saying who chose it is judged by what it says (`sessionTitles`)
-					named: input.named ? true : input.name === undefined ? false : null,
+					named,
 					repo: remote?.repo ?? null,
 					number: this.#freeNumber(input.target),
 					scrollbackLines: this.#scrollbackLines(),
@@ -442,6 +442,17 @@ export class TerminalRegistry {
 		}
 		this.#changed();
 		return this.#require(id);
+	}
+
+	/**
+	 * Whether the name of a create that does not say who chose it is one neod made up: none at all, or the target's label (the
+	 * shell of a container, an older web build). Stored as such it follows the label; what else is sent is judged when read.
+	 */
+	async #madeUp(input: { name?: string; target: string }): Promise<boolean> {
+		if (input.name === undefined) return true;
+		const targets = await this.#driver.targets?.().catch(() => undefined);
+		const label = targets?.find((t) => t.id === input.target)?.label;
+		return input.name === label?.slice(0, 60);
 	}
 
 	/** The smallest number no running session of the target has. */

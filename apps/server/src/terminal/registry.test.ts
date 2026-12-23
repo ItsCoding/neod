@@ -909,6 +909,28 @@ describe("what a session is titled by", () => {
 		expect(t.registry.get("gone000000")).not.toHaveProperty("number");
 	});
 
+	// else a renamed machine turns neod's own name into one the owner seems to have chosen
+	test("a name neod made up follows the machine's new label", async () => {
+		const t = setup();
+		let label = "web-02";
+		t.driver.targets = async () => [{ id: "host", label, kind: "host" }];
+		const said = await t.registry.create({
+			target: "host",
+			name: "web-02",
+			named: false,
+		});
+		// the shell of a container and an older web build do not say
+		const unsaid = await t.registry.create({ target: "host", name: "web-02" });
+		const other = await t.registry.create({ target: "host", name: "web-01" });
+		expect([said.named, unsaid.named]).toEqual([false, false]);
+		expect(other).not.toHaveProperty("named");
+		label = "web-prod";
+		await t.registry.reconcile();
+		expect(t.registry.title(said.id)?.name).toBe("web-prod");
+		expect(t.registry.title(unsaid.id)?.name).toBe("web-prod 2");
+		expect(t.registry.title(other.id)?.name).toBe("web-01");
+	});
+
 	test("the title for a push says program, repository and, among alike, the machine", async () => {
 		const t = setup();
 		const a = await t.registry.create({ target: "host", cwd: "/srv/app" });
