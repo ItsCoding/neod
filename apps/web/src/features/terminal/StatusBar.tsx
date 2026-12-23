@@ -20,7 +20,10 @@ export function connection(socket: TerminalSocket): {
 		case "expired":
 			return { tone: "bad", text: "Signed out" };
 		case "forbidden":
-			return { tone: "bad", text: "Not allowed" };
+			return {
+				tone: "bad",
+				text: socket.heldForServer ? "Not connected" : "Not allowed",
+			};
 		case "ended":
 			return { tone: "bad", text: "Process exited" };
 		case "missing":

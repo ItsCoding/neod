@@ -171,6 +171,9 @@ describe("a session on a saved server", () => {
 		expect(
 			await screen.findByText("Saved password refused: not signed in"),
 		).toBeTruthy();
+		// nobody forbade anything: the status bar says only that there is no connection
+		expect(screen.getByText("Not connected")).toBeTruthy();
+		expect(screen.queryByText("Not allowed")).toBeNull();
 		await act(() => vi.advanceTimersByTimeAsync(60_000));
 		expect(FakeWebSocket.instances).toHaveLength(0);
 		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();

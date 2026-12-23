@@ -68,6 +68,8 @@ export type TerminalSocket = {
 	attempt: number;
 	/** The server closed this session's socket because it was stopping: what it kept itself is gone. */
 	restarted: boolean;
+	/** `forbidden` only: no socket because neod starts nothing for the session's saved server, not because of a policy. */
+	heldForServer: boolean;
 	/** Keystrokes and paste. Ignored unless this device controls the session. */
 	send: (data: string | Uint8Array) => void;
 	resize: (cols: number, rows: number) => void;
@@ -96,6 +98,7 @@ const INITIAL: Snapshot = {
 	retryAt: null,
 	attempt: 0,
 	restarted: false,
+	heldForServer: false,
 };
 
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
@@ -371,6 +374,7 @@ export function useTerminalSocket(
 					patch({
 						state: final.state,
 						reason: final.reason ?? lastError,
+						heldForServer: false,
 						retryAt: null,
 					});
 					return;
@@ -432,7 +436,12 @@ export function useTerminalSocket(
 				patch({ state: "connecting", retryAt: null });
 				return;
 			}
-			patch({ state: "forbidden", reason: held.message, retryAt: null });
+			patch({
+				state: "forbidden",
+				reason: held.message,
+				heldForServer: held.state === "server",
+				retryAt: null,
+			});
 		};
 
 		controls.current = {
