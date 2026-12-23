@@ -499,13 +499,13 @@ describe("a target that is slow or does not answer", () => {
 			"claude-code is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
 		],
 	])(
-		"%o: tagged on the group and its rows until it answers again",
+		"%o: tagged once, on the group, until it answers again",
 		async (answering, label, detail) => {
 			mocks.list.mockResolvedValue([{ ...ON_VM, answering }]);
 			renderPage();
 			await screen.findByText("remote work");
-			// the header and the row
-			expect(group().getAllByText(label)).toHaveLength(2);
+			// on the header only: a row does not say it again
+			expect(group().getAllByText(label)).toHaveLength(1);
 			expect(group().getByText(detail)).toBeTruthy();
 			expect(group().queryByText("Online")).toBeNull();
 			expect(group().queryByText(/ended/i)).toBeNull();
@@ -516,6 +516,49 @@ describe("a target that is slow or does not answer", () => {
 			expect(group().getByText("Online")).toBeTruthy();
 		},
 	);
+
+	it.each(["available", "unreachable"] as const)(
+		"%s and only not answering: the row is opened as usual, Forget… waits in its menu",
+		async (state) => {
+			mocks.targets.mockResolvedValue([HOST, { ...VM, state }]);
+			mocks.list.mockResolvedValue([
+				{
+					...ON_VM,
+					controller: null,
+					answering: { state: "silent", retrySeconds: 30 },
+				},
+			]);
+			renderPage();
+			await screen.findByText("remote work");
+			const row = within(rowOf("remote work"));
+			expect(row.getByRole("link", { name: "Attach" })).toBeTruthy();
+			expect(
+				row.queryByRole("button", { name: "Forget remote work" }),
+			).toBeNull();
+			await pickFromRow("remote work", "Forget…");
+			const dialog = await screen.findByRole("dialog");
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Forget session" }),
+			);
+			expect(mocks.remove).toHaveBeenCalledWith({
+				id: "slowsess01",
+				forget: true,
+			});
+		},
+	);
+
+	it("a row of a machine that is only slow has no Forget", async () => {
+		mocks.list.mockResolvedValue([
+			{ ...ON_VM, answering: { state: "slow", seconds: 9 } },
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		await userEvent.click(
+			screen.getByRole("button", { name: "More actions for remote work" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
+	});
 
 	it("is called by the group's name on this host too", async () => {
 		mocks.list.mockResolvedValue([

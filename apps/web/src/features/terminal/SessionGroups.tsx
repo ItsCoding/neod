@@ -154,7 +154,11 @@ function Row({
 }) {
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
-	const offline = isOffline(group);
+	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
+	const silent =
+		session.answering?.state === "silent" &&
+		(group.state === "online" || group.state === "unreachable");
+	const offline = isOffline(group) && !silent;
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
 	const menu: MenuItem[] = [
 		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
@@ -167,9 +171,18 @@ function Row({
 			? [
 					{ divider: true } as const,
 					{
-						label: offline ? "Try to kill session…" : "Kill session…",
+						label: isOffline(group) ? "Try to kill session…" : "Kill session…",
 						danger: true,
 						onSelect: () => handlers.onKill(session),
+					},
+				]
+			: []),
+		...(silent
+			? [
+					{
+						label: "Forget…",
+						danger: true,
+						onSelect: () => handlers.onForget(session),
 					},
 				]
 			: []),
@@ -234,11 +247,10 @@ function Row({
 				</span>
 			</div>
 			<div className="trm-row-state">
-				{session.answering ? <AnswerBadge answer={session.answering} /> : null}
 				{ended ? (
 					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
 				) : offline ? (
-					// a machine that only does not answer is not said to be off
+					// a machine that answers slowly is not said to be off
 					session.answering ? null : (
 						<Badge kind="warn">Machine off</Badge>
 					)
