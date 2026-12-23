@@ -58,6 +58,11 @@ export const LIMITS = {
 	procSamplePauseMs: 400,
 	/** Files read at the same time. */
 	procConcurrency: 32,
+	/** `proc.sample`: bytes read of one `io` file; calls closer together than this get the last look again. */
+	procIoBytes: 4096,
+	procSampleMinGapMs: 1000,
+	/** `proc.sample`: after this the answer holds what was read so far and says `truncated`. */
+	procDeadlineMs: 2000,
 	/** `power.read`: calls closer together than this are refused; bytes read of one of its three small files. */
 	powerMinGapMs: 1000,
 	powerFileBytes: 64,

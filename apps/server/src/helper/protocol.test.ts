@@ -198,6 +198,7 @@ describe("helper protocol", () => {
 			"notes.bind.start",
 			"notes.bind.stop",
 			"power.read",
+			"proc.sample",
 			"proc.top",
 			"qemu-img.info",
 			"qemu.log.tail",
@@ -591,6 +592,28 @@ describe("sanitise", () => {
 });
 
 describe("the journal of a periodic read", () => {
+	test("the process overview's look writes no journal line when it works (it runs every 10 s), a refused one does", async () => {
+		const r = await rig({
+			handler: async () => ({
+				sampledAt: 1,
+				monotonicMs: 1,
+				cpuCount: 1,
+				memTotalBytes: 1,
+				totalProcesses: 0,
+				truncated: false,
+				processes: [],
+				details: [],
+			}),
+		});
+		expect(
+			answer(await ask(r.socket, req("proc.sample", { describe: [] }))),
+		).toMatchObject({ ok: true });
+		expect(r.audit).toEqual([]);
+		await ask(r.socket, req("proc.sample", { describe: [-1] }));
+		expect(r.audit).toHaveLength(1);
+		expect(r.audit[0]).toMatch(/op=proc\.sample .*ok=false code=INVALID/);
+	});
+
 	test("a successful power.read writes no journal line (it runs every round), a failing one and a refused one do", async () => {
 		const state = { fail: false };
 		const r = await rig({

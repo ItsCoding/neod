@@ -17,14 +17,14 @@ After=media-neo.mount
 #     CAP_DAC_OVERRIDE, CAP_CHOWN and CAP_FOWNER are for vm.firmware.write (4.3c) and nothing else: it writes the NVRAM
 #     file and the regular files of one swtpm directory, gives them the swtpm user as owner, and renames them. It refuses
 #     while the domain runs, takes no path from the caller, and never extracts an archive.
-#   - CAP_SYS_PTRACE is for the refusal of mount.stop on a busy share and nothing else: it names the processes that hold
-#     /mnt/neo/<name> by readlink of /proc/<pid>/cwd, root and fd/* (and reads comm). The kernel allows those links of
-#     another user's process only with this capability. The capability grants more than that scan uses: the sandbox does
-#     not stop open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root
-#     (systemctl, qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes
-#     units into /etc/systemd/system and starts them). The barrier is the code: findHolders opens cwd, root, fd/* and
-#     comm only, and a unit test (mounts-holders.test.ts) pins that. (The ptrace syscall itself stays denied by the
-#     @system-service filter.)
+#   - CAP_SYS_PTRACE is for two things: the refusal of mount.stop on a busy share, which names the processes that hold
+#     /mnt/neo/<name> (readlink of /proc/<pid>/cwd, root and fd/*, a read of comm), and the process overview, which reads
+#     /proc/<pid>/io of every process (proc.sample). The kernel allows those links and that file of another user's process
+#     only with this capability. The capability grants more than the two use: the sandbox does not stop
+#     open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root (systemctl,
+#     qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes units into
+#     /etc/systemd/system and starts them). The barrier is the code, pinned by unit tests of the files it opens
+#     (mounts-holders.test.ts, proc-access.test.ts). (The ptrace syscall itself stays denied by the @system-service filter.)
 #   - the only writable places are /etc/systemd/system (the mnt-neo-<name>.mount and .automount units of the NFS shares,
 #     4.2a; the helper writes nothing else there) and /mnt/neo (the mount points, root-owned folders it makes itself; the
 #     leading "-" lets the unit start on a host without NAS support). The helper is root, so it needs no capability to
@@ -67,6 +67,9 @@ After=media-neo.mount
 #   - proc.top (the Processes tab of the Activity app) lists the processes of every user and reads /proc/<pid>/stat, cmdline
 #     and cgroup. It needs no capability and no change of ProtectProc=invisible: hidepid exempts the group of the mount
 #     (gid 0 here), and the helper runs as Group=root, so it sees every process. It never opens environ, fd, maps, mem or root.
+#   - proc.sample (the process overview of the Activity app) lists /proc twice and reads of every process stat and io, and of
+#     at most 256 asked ones the owner, cmdline (redacted before it leaves) and cgroup. Read-only, no argument that is a path,
+#     no new capability, write path or program. It never opens environ, fd, maps, mem or root.
 #   - power.read (the Hardware tab of the Activity app) lists /sys/class/powercap and reads the name, energy_uj and
 #     max_energy_range_uj files of the intel-rapl:<n> and intel-rapl:<n>:<m> entries: the RAPL energy counters, which the
 #     kernel makes readable by root only. It needs no capability beyond the ones above (root reads them) and no new path:

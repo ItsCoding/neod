@@ -62,6 +62,70 @@ export const ProcTopResult = z.object({
 });
 export type ProcTopResult = z.infer<typeof ProcTopResult>;
 
+// ---- `proc.sample`: the counters of every process, for the process overview ----
+
+/** Most processes one look returns, and most processes whose details one call may ask for. */
+export const PROC_SAMPLE_MAX = 16_384;
+export const PROC_DESCRIBE_MAX = 256;
+
+const Count = z.number().int().nonnegative();
+const Pid = z.number().int().positive();
+
+export const ProcSampleArgs = z.strictObject({
+	describe: z.array(Pid).max(PROC_DESCRIBE_MAX),
+});
+export type ProcSampleArgs = z.infer<typeof ProcSampleArgs>;
+
+/** The two lines of `/proc/<pid>/io` that count bytes on a disk or a share. Since the process began. */
+export const ProcIo = z.object({ readBytes: Count, writeBytes: Count });
+export type ProcIo = z.infer<typeof ProcIo>;
+
+export const ProcCounters = z.object({
+	pid: Pid,
+	/** With the pid the identity of a process: a number is used again, the start time (in ticks) is not. */
+	startTime: Count,
+	ppid: Count,
+	name: z.string().max(64),
+	/** CPU time since the process began (utime + stime, in ticks). */
+	ticks: Count,
+	rssBytes: Count,
+	/** A kernel thread (PF_KTHREAD). */
+	kernel: z.boolean(),
+	/** Minor page faults of the process and of the children it reaped. */
+	faults: Count,
+	/** Those of the reaped children alone: it rises only when the kernel added an ended child to this process. */
+	childFaults: Count,
+	/** Read, and no longer listed when the look was over. */
+	ended: z.boolean(),
+	/** Null when the file could not be read. */
+	io: ProcIo.nullable(),
+});
+export type ProcCounters = z.infer<typeof ProcCounters>;
+
+export const ProcDetails = z.object({
+	pid: Pid,
+	startTime: Count,
+	user: z.string().max(32),
+	/** Redacted, like the command of `proc.top`. */
+	command: z.string().max(PROC_COMMAND_CHARS),
+	scope: ProcessScope,
+});
+export type ProcDetails = z.infer<typeof ProcDetails>;
+
+export const ProcSampleResult = z.object({
+	/** Epoch milliseconds, and the helper's monotonic clock, of the look. */
+	sampledAt: Count,
+	monotonicMs: Count,
+	cpuCount: z.number().int().positive(),
+	memTotalBytes: Count,
+	totalProcesses: Count,
+	/** Some processes were not examined (too many, or too little time): one that is missing has not necessarily ended. */
+	truncated: z.boolean(),
+	processes: z.array(ProcCounters).max(PROC_SAMPLE_MAX),
+	details: z.array(ProcDetails).max(PROC_DESCRIBE_MAX),
+});
+export type ProcSampleResult = z.infer<typeof ProcSampleResult>;
+
 // ---- what the server sends to the Processes tab ----
 
 export const ProcessesInput = z.strictObject({
