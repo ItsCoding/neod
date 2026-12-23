@@ -196,6 +196,7 @@ cmd_g14() {
 	cmd_restore plain-finished
 	gput "$GUEST/drive-digest.mjs" /home/user/drive-digest.mjs
 	g 'sudo cp /home/user/drive-digest.mjs /var/tmp/drive-digest.mjs'
+	gs "$GUEST/wait-neod.sh" 2>&1 | out
 	c_info G14 "before: $(g 'lsblk -no NAME,SIZE,SERIAL /dev/sda | tr "\n" ";"')"
 	gcheck "$GUEST/g14.sh" G14 || true
 	stop_vms
