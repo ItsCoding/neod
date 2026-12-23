@@ -6,6 +6,7 @@ import type {
 	ServerHop,
 	ServerSignIn,
 } from "../remote/server-ssh.js";
+import { SftpClient } from "../sftp/client.js";
 import { createMockSshServers, MOCK_SERVER_PASSWORD } from "./ssh-servers.js";
 import { createMockTerminal } from "./terminal.js";
 
@@ -196,6 +197,31 @@ describe("a session on a pretend server", () => {
 		terminal = await withServer(MOCK_SERVER_PASSWORD, []);
 		await terminal.ensure(spec);
 		expect(terminal.endKept?.(spec.target)).toEqual([]);
+	});
+
+	test("has files of its own over SFTP, seeded once, and a refused password opens none", async () => {
+		terminal = await withServer(MOCK_SERVER_PASSWORD, []);
+		const remote = await terminal.openSftp?.(spec.target);
+		if (!remote) throw new Error("no SFTP");
+		const client = await SftpClient.open(remote, { name: "web-02" });
+		const home = await client.realpath(".");
+		expect(home).toBe("/home/user");
+		await expect(client.stat(`${home}/README.txt`)).resolves.toMatchObject({
+			kind: "file",
+		});
+		await expect(client.readlink(`${home}/current`)).resolves.toBe(
+			"releases/2",
+		);
+		await expect(client.stat(`${home}/big.bin`)).resolves.toMatchObject({
+			size: 50 * 1024 * 1024,
+		});
+		client.close();
+		await expect(remote.exited).resolves.toMatchObject({ code: 0 });
+		await expect(terminal.openSftp?.("host")).rejects.toThrow();
+		terminal = await withServer("nope", []);
+		await expect(terminal.openSftp?.(spec.target)).rejects.toThrow(
+			"web-02 refused the saved password",
+		);
 	});
 
 	test("starts nothing when the saved password is refused", async () => {
