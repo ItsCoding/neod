@@ -55,7 +55,13 @@ for that (nothing in it runs) and turned off again.
 
 neod removes a layer only when libvirt says that no machine uses it and no snapshot call can still be running for it. A
 layer that no machine uses is removed only if nothing was ever written into it, and only after it stayed unused for an hour.
-One that holds data is kept, and Home says "A backup layer no machine uses holds data".
+One that holds data is kept, and Home says "A backup layer no machine uses holds data". That can be a copy that was merged
+already (neod was stopped before it removed the file), so check the machine before you remove it. When libvirt cannot say
+which layers were left behind, Home says "neod cannot look for backup layers that were left behind".
+
+Do not take or delete snapshots of a machine by hand (`virsh`) while it is being backed up. A snapshot made then lives in
+the working layer, so neod does not merge it: delete that snapshot (`virsh snapshot-delete <machine> <snapshot>`) and the
+merge happens within an hour. A layer that was merged by hand while the backup read the disks makes the backup fail.
 
 While a merge is not possible, Home says "neod could not merge the backup layer of <machine>", and new backups, moves,
 exports and restores of that machine wait. So does deleting the machine while keeping its disks, because what it wrote since
