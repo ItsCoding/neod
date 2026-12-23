@@ -832,9 +832,21 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				} catch (error) {
 					// Made by this call and not finished: it does not stay. One try, now: it has the owner's name, so it is never
 					// remembered for later, and not touched once the call has been answered.
-					if (opened && error instanceof SftpStatusError && !job.signal.aborted)
-						await takeBack(client, path);
-					throw error;
+					if (
+						!opened ||
+						!(error instanceof SftpStatusError) ||
+						job.signal.aborted ||
+						(await takeBack(client, path))
+					)
+						throw error;
+					const refusal = refusalOf(error) as FsError;
+					throw new FsError(
+						refusal.code,
+						and(
+							refusal.message,
+							"An empty file may have stayed under that name.",
+						),
+					);
 				}
 			});
 		}
