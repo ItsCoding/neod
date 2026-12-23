@@ -213,6 +213,7 @@ async function moveMachine(
 			to,
 			await onSide(env, from, () => from.vm.dumpXml(p.name)),
 			from,
+			{ name: p.name, uuid: p.uuid, volumes },
 		);
 	// The row exists from here on: the name and the volumes are reserved, and a panel that dies in the middle finds how far it got.
 	let row: OriginalRow = deps.originals.begin({
@@ -227,6 +228,8 @@ async function moveMachine(
 		autostart: detail.autostart,
 	});
 	const left = leftoverNotes(ctx, p.to);
+	/** What a definition from another box has to be: this machine and the disks that are copied, nothing else. */
+	const identity = { name: p.name, uuid: p.uuid, volumes };
 	try {
 		// ---- 0. shut down ----
 		step("Shut down", "running");
@@ -425,7 +428,7 @@ async function moveMachine(
 		if (untrusted) {
 			// What box 1 defines comes from a box that is not trusted: the definition and every copied disk are checked here, on box 1,
 			// before the original is given up.
-			await assertDefinitionAllowed(env, to, xml, from);
+			await assertDefinitionAllowed(env, to, xml, from, identity);
 			await assertDisksSelfContained(to, xml);
 		}
 		row = { ...row, xml };
@@ -449,7 +452,8 @@ async function moveMachine(
 			if (still) throw error;
 		}
 		if (retiredXml !== null) {
-			if (untrusted) await assertDefinitionAllowed(env, to, retiredXml, from);
+			if (untrusted)
+				await assertDefinitionAllowed(env, to, retiredXml, from, identity);
 			row = { ...row, xml: retiredXml };
 			deps.originals.update(p.uuid, { xml: retiredXml });
 		}

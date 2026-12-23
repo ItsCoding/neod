@@ -3,6 +3,7 @@ import {
 	auditAgentDomain,
 	type HelperClient,
 	hardDiskVolumes,
+	parseDomainXml,
 	type VmDriver,
 } from "@neo/host";
 import {
@@ -216,6 +217,8 @@ export async function assertDefinitionAllowed(
 	side: MoveSide,
 	xml: string,
 	sender: MoveSide,
+	/** What the move knows: the definition has to be this machine with exactly these disks, nothing else. */
+	bound: MoveIdentity,
 ): Promise<void> {
 	const bridges = (await onSide(env, side, () => side.vm.capabilities()))
 		.bridges;
@@ -225,6 +228,40 @@ export async function assertDefinitionAllowed(
 			"INVALID",
 			`${sender.label} sent a machine definition that neod does not accept (${problems.slice(0, 3).join("; ")}). Nothing was changed on ${side.label}, and the machine stays where it is`,
 		);
+	// The audit looks at the definition against itself. What the move knows is looked at here: whose machine it is, and which disks.
+	const parsed = parseDomainXml(xml);
+	const used = [...new Set(hardDiskVolumes(xml).map((d) => d.volume))].sort();
+	const meant = [...new Set(bound.volumes.map((v) => v.volume))].sort();
+	const wrong: string[] = [];
+	if (parsed.name !== bound.name)
+		wrong.push(`it is named ${parsed.name}, not ${bound.name}`);
+	if (parsed.uuid.toLowerCase() !== bound.uuid.toLowerCase())
+		wrong.push("it carries another UUID");
+	if (used.join("\n") !== meant.join("\n"))
+		wrong.push(
+			`its disks (${used.join(", ") || "none"}) are not the disks that were copied (${meant.join(", ") || "none"})`,
+		);
+	if (wrong.length === 0)
+		for (const volume of used) {
+			if (!(await volumeExists(env, side, "neo-vms", volume))) continue;
+			const holders = await onSide(env, side, () =>
+				side.vm.volumeHolders("neo-vms", volume),
+			);
+			if (holders.length > 0)
+				wrong.push(`the disk ${volume} belongs to ${holders.join(", ")}`);
+		}
+	if (wrong.length > 0)
+		throw new NeoError(
+			"INVALID",
+			`${sender.label} sent a machine definition that is not this move's (${wrong.slice(0, 3).join("; ")}). Nothing was changed on ${side.label}, and the machine stays where it is`,
+		);
+}
+
+/** The machine a move is about: its name, its UUID and the disks that are copied (nothing else may be defined for it). */
+export interface MoveIdentity {
+	name: string;
+	uuid: string;
+	volumes: readonly { pool: string; volume: string }[];
 }
 
 /**
