@@ -505,7 +505,7 @@ describe("while a deploy runs on the box", () => {
 		expect(await stacks.docker.images()).toHaveLength(before);
 		release();
 		await stacks.ended("job000000002");
-		await expect(docker().pruneImages({})).resolves.toMatchObject({
+		await expect(docker().pruneImages({ all: false })).resolves.toMatchObject({
 			removed: expect.any(Array),
 		});
 	});
@@ -517,7 +517,7 @@ describe("while a deploy runs on the box", () => {
 		);
 		stacks.kill("job000000002");
 		await expect(docker().containerAction(id, "stop")).resolves.toBeUndefined();
-		await expect(docker().pruneImages({})).resolves.toBeDefined();
+		await expect(docker().pruneImages({ all: false })).resolves.toBeDefined();
 	});
 
 	/** Holds every container action inside Docker until `release`. */

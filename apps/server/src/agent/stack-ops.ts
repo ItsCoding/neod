@@ -78,7 +78,6 @@ const CANCELLED = "cancelled";
 /** A piece of a log that still fits a line when every character is escaped. */
 const LOG_PIECE = 128 * 1024;
 
-
 export function createStackHandlers(
 	deps: StackOpsDeps | undefined,
 ): AgentHandlers<typeof STACK_OPS> {
@@ -261,7 +260,8 @@ export function createStackHandlers(
 				const params = paramsOf(other);
 				if (other === id || !params) continue;
 				if (params.name !== name && params.stackId !== stackId) continue;
-				if ((await statusOf(other)).state === "running") throw new NeoError("CONFLICT", APP_BUSY_TEXT);
+				if ((await statusOf(other)).state === "running")
+					throw new NeoError("CONFLICT", APP_BUSY_TEXT);
 			}
 			const owner = ownerOfName(the().roots.state, name);
 			if (owner !== null && owner !== stackId)

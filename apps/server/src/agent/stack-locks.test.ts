@@ -137,9 +137,7 @@ describe.each(kinds)("stack locks %s", (_name, make) => {
 
 	test("starts of one app take turns, whatever its containers are doing", async () => {
 		const [first, second] = make();
-		const action = await held((work) =>
-			first.app("web", work, 100, "shared"),
-		);
+		const action = await held((work) => first.app("web", work, 100, "shared"));
 		const start = await held((work) => first.start("web", work));
 		await expect(second.start("web", nothing, 100)).rejects.toMatchObject({
 			message: APP_BUSY_TEXT,

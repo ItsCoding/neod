@@ -245,8 +245,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				boxRefusalText(refusal, { box: box.name, thisName: box.thisName }),
 			);
 	};
-	if (box)
-		refuseForBox(boxWrittenRules(at.projectDir, revision.composeText));
+	if (box) refuseForBox(boxWrittenRules(at.projectDir, revision.composeText));
 	const checkProject = {
 		name: row.name,
 		directory: layout.composeDir,

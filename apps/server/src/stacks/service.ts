@@ -746,10 +746,7 @@ export class StackService {
 			void (async () => await boxes.docker.on(box).stats())()
 				.then((stats) => {
 					entry.stats = new Map(
-						stats.map((s) => [
-							s.id,
-							{ cpu: s.cpuPercent, mem: s.memoryBytes },
-						]),
+						stats.map((s) => [s.id, { cpu: s.cpuPercent, mem: s.memoryBytes }]),
 					);
 					entry.at = this.opts.clock();
 				})
