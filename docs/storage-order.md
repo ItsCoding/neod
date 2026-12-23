@@ -10,9 +10,13 @@ their own pages as they land.)
 |---|---|---|---|
 | **yours** | your files | the login user's home folder, the **Home share** on the NAS | the login user |
 | **apps** | what Docker stacks and built apps keep | `/srv/stacks/<stack>`, Docker volumes, `<neo share>/<box>/docker/<stack>` | the app, or `neo` |
-| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt`, `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images}` | `neo` or root |
+| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt`, `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images,memory}` | `neo` or root |
 
 A new feature says which kind its data is, and puts it there.
+
+Memory (the stored Claude Code sessions) is kind **neod**: `/var/lib/neo/memory/`, or `<neo share>/<box>/memory` when it was
+moved to the NAS, always sealed with one key per project. Beside it `/var/lib/neo/memory-deletions/` (the ids of what was
+deleted, so a restored backup does not bring it back; never backed up).
 
 **Fixed paths are never moved.** The installer, the root helper, `verify.sh` and the self-update expect `/opt/neo` (with
 `releases` and `current`), `/var/lib/neo` (with `neo.db`, `secret.key`, `jobs/`), `/etc/neo`, `/var/lib/neo-update`,
@@ -24,7 +28,7 @@ where they are. Large media (`movies`) stays a share of its own.
 Two NAS shares can have a role. A share has at most one, and the same share cannot have both:
 
 - **neod's share** (display name suggestion "neo"): below it each box has its own folder, `<box>/docker`, `<box>/backups`,
-  `<box>/machines`, `<box>/images`.
+  `<box>/machines`, `<box>/images`, `<box>/memory`.
 - **Home share** (display name suggestion "Personal"): common to all boxes, the login user's files on the NAS.
 
 Mount names (`nas`, `private`, `movies`) never change; a share can also have a **display name** (1 to 40 characters).
