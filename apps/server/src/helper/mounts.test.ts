@@ -16,6 +16,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type MountName, NeoError, type NfsMountSpec } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	mountLine,
+	plantProcess,
+} from "../../../../tests/support/share-files-proc.js";
 import type { MountProbe, RunChild } from "./limits.js";
 import {
 	createMountModule,
@@ -395,6 +399,30 @@ describe("mount.start, stop, remove", () => {
 			symlinkSync(join(point, "f"), join(proc, "1", "fd", "2"));
 			expect(await findHolders(proc, point, { maxFds: 3 })).toHaveLength(1);
 			expect(await findHolders(proc, point, { maxFds: 2 })).toHaveLength(0);
+		});
+
+		test("the refusal of a busy share names a container that holds it through a bind", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			plantProcess(proc, {
+				pid: 1,
+				comm: "systemd",
+				mounts: [mountLine(31, "0:41", join(mountRoot, "nas"), "nfs", share)],
+			});
+			plantProcess(proc, {
+				pid: 30,
+				comm: "jellyfin",
+				ns: "mnt:[4026532001]",
+				mounts: [mountLine(863, "0:41", "/media", "nfs", share)],
+				fds: { 3: { link: "/media/film.mkv", mnt: 863 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message: "The share is busy: jellyfin (pid 30)",
+			});
 		});
 
 		test("a scan past its deadline reports what it has instead of running on", async () => {

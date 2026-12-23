@@ -19,6 +19,7 @@ import {
 	type NfsMountStatus,
 } from "@neo/shared";
 import type { z } from "zod";
+import { parseMountinfo } from "../mountinfo.js";
 import {
 	FIXED,
 	LIMITS,
@@ -28,7 +29,9 @@ import {
 	unitDirs,
 } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { mapLimit } from "./proc.js";
 import { cleanText } from "./proc-redact.js";
+import { nfsMountAt, readMountinfo, walkShareFiles } from "./share-files.js";
 import { createUnitStore, UNIT_MARKER, type UnitStore } from "./units.js";
 
 // NFS mounts as systemd units (4.2a). The helper writes `mnt-neo-<name>.mount` and `.automount` from `renderMountUnit`
@@ -171,18 +174,19 @@ export interface HolderLimits {
 }
 
 /**
- * The processes with their cwd, root or an open file at the mount point or below it. Only `readlink` is used on
- * `cwd`, `root` and `fd/*`, plus a read of `comm`: it reads the kernel's own record and never touches the NFS server,
- * and nothing else of a process is opened (never `mem`, `environ`, `maps`). Never throws: a pid that vanished or cannot
- * be read (EACCES) is skipped. Bounded: at most `maxFds` fds per process (4096) and `deadlineMs` for all (5 s), after
- * which what was found so far is returned.
+ * The processes that hold a share: with their cwd, root or an open file at the mount point or below it, or with a file or
+ * cwd on any other mount of the share (a container has it at a path of its own; see share-files.ts). Only `readlink` is used
+ * on `cwd`, `root` and `fd/*`, plus reads of `comm` and, for the other mounts, of `ns/mnt`, `mountinfo` and `fdinfo`: the
+ * kernel's own records, which never touch the NFS server, and nothing else of a process is opened (never `mem`, `environ`,
+ * `maps`). Never throws: a pid that vanished or cannot be read (EACCES) is skipped. Bounded: at most `maxFds` fds per
+ * process (4096) and `deadlineMs` for all (5 s), after which what was found so far is returned.
  */
 export async function findHolders(
 	procRoot: string,
 	point: string,
 	limits: HolderLimits = {},
 ): Promise<MountHolder[]> {
-	const maxFds = limits.maxFds ?? 4096;
+	const maxFds = limits.maxFds ?? LIMITS.shareFilesMaxFds;
 	const until = Date.now() + (limits.deadlineMs ?? 5000);
 	const late = (): boolean => Date.now() >= until;
 	const inside = (target: string): boolean =>
@@ -206,18 +210,39 @@ export async function findHolders(
 	};
 	const pids = (await readdir(procRoot).catch(() => [] as string[]))
 		.filter((entry) => /^\d{1,10}$/.test(entry))
-		.map(Number)
-		.sort((a, b) => a - b);
-	const found = await Promise.all(
-		pids.map(async (pid): Promise<MountHolder | null> => {
-			const dir = join(procRoot, String(pid));
-			if (!(await holds(dir))) return null;
-			const comm = await readFile(join(dir, "comm"), "utf8").catch(() => "");
-			// A process names itself (prctl PR_SET_NAME): the text is cleaned before it can reach a message or a log.
-			return { pid, comm: cleanText(comm, 40) || "unknown" };
-		}),
+		.map(Number);
+	const holding = new Set<number>();
+	await mapLimit(pids, LIMITS.procConcurrency, async (pid) => {
+		if (await holds(join(procRoot, String(pid)))) holding.add(pid);
+	});
+	// A link through another mount of the share does not name the mount point: find those by the share's device.
+	const host = await readMountinfo(
+		join(procRoot, "1", "mountinfo"),
+		LIMITS.procMountinfoBytes,
 	);
-	return found.filter((h): h is MountHolder => h !== null);
+	const device = nfsMountAt(parseMountinfo(host.text), point)?.dev;
+	if (device !== undefined && !late()) {
+		const walked = await walkShareFiles({
+			procRoot,
+			devices: new Set([device]),
+			hostMountinfo: host.text,
+			late,
+			limits: { ...LIMITS, shareFilesMaxFds: maxFds },
+		});
+		for (const held of walked.held) holding.add(held.pid);
+	}
+	return Promise.all(
+		[...holding]
+			.sort((a, b) => a - b)
+			.map(async (pid): Promise<MountHolder> => {
+				const comm = await readFile(
+					join(procRoot, String(pid), "comm"),
+					"utf8",
+				).catch(() => "");
+				// A process names itself (prctl PR_SET_NAME): the text is cleaned before it can reach a message or a log.
+				return { pid, comm: cleanText(comm, 40) || "unknown" };
+			}),
+	);
 }
 
 class Deadline extends Error {}

@@ -1,4 +1,10 @@
-import { PowerReadResult, ProcTopResult, QemuImgInfo } from "@neo/shared";
+import {
+	PowerReadResult,
+	ProcFilesResult,
+	ProcSampleResult,
+	ProcTopResult,
+	QemuImgInfo,
+} from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import type { HelperClient } from "../ports.js";
 
@@ -232,6 +238,77 @@ export function runHelperProcContract(
 				expect(p.command.length).toBeLessThanOrEqual(200);
 				expect(CONTROL.test(`${p.name}${p.command}${p.user}`)).toBe(false);
 			}
+		});
+
+		test("proc.sample: the counters of every process once, PID 1 with its bytes, no details unasked", async () => {
+			const { helper } = await fixture();
+			const out = await helper.call("proc.sample", { describe: [] });
+			expect(ProcSampleResult.safeParse(out).success).toBe(true);
+			expect(out.details).toEqual([]);
+			const pids = out.processes.map((p) => p.pid);
+			expect(new Set(pids).size).toBe(pids.length);
+			const init = out.processes.find((p) => p.pid === 1);
+			expect(init).toMatchObject({ ppid: 0, kernel: false, ended: false });
+			// on a real host this is another user's `io`: only CAP_SYS_PTRACE lets the helper read it
+			expect(init?.io).not.toBeNull();
+			for (const p of out.processes) expect(CONTROL.test(p.name)).toBe(false);
+		});
+
+		test("proc.sample: details of the asked processes only, none for a number nobody has", async () => {
+			const { helper } = await fixture();
+			const out = await helper.call("proc.sample", {
+				describe: [1, 999_999_999],
+			});
+			expect(out.details).toHaveLength(1);
+			const init = out.processes.find((p) => p.pid === 1);
+			expect(out.details[0]).toMatchObject({
+				pid: 1,
+				startTime: init?.startTime,
+				user: "root",
+			});
+			const command = out.details[0]?.command ?? "";
+			expect(command.length).toBeGreaterThan(0);
+			expect(command.length).toBeLessThanOrEqual(200);
+			expect(CONTROL.test(command)).toBe(false);
+		});
+
+		test.each([
+			["no list", {}],
+			["pid 0", { describe: [0] }],
+			["257 pids", { describe: Array.from({ length: 257 }, (_, i) => i + 1) }],
+			["a path as a pid", { describe: ["1/environ"] }],
+			["an extra key", { describe: [], path: "/etc/shadow" }],
+		])("proc.sample with %s is INVALID", async (_label, args) => {
+			const { helper } = await fixture();
+			await expect(
+				helper.call("proc.sample", args as never),
+			).rejects.toMatchObject({ code: "INVALID" });
+		});
+
+		test("proc.files: one entry per asked share in order, no device for one that is not there", async () => {
+			const { helper } = await fixture();
+			const out = await helper.call("proc.files", {
+				shares: ["nothing", "none"],
+			});
+			expect(ProcFilesResult.safeParse(out).success).toBe(true);
+			expect(out.shares).toEqual([
+				{ name: "nothing", device: null, source: null },
+				{ name: "none", device: null, source: null },
+			]);
+			expect(out.holders).toEqual([]);
+		});
+
+		test.each([
+			["no list", {}],
+			["no share", { shares: [] }],
+			["21 shares", { shares: Array.from({ length: 21 }, (_, i) => `s${i}`) }],
+			["a path as a name", { shares: ["../etc"] }],
+			["an extra key", { shares: ["nas"], pid: 1 }],
+		])("proc.files with %s is INVALID", async (_label, args) => {
+			const { helper } = await fixture();
+			await expect(
+				helper.call("proc.files", args as never),
+			).rejects.toMatchObject({ code: "INVALID" });
 		});
 	});
 }

@@ -1,9 +1,9 @@
 // Writes a file without fsync.
 //   node writer.mjs <path> <mib>          opens <path>; on a line writes <mib> MiB, keeps the file open and stays alive
-//   node writer.mjs --once <path> <mib>   writes <mib> MiB, closes the file and ends
+//   node writer.mjs --once <path> <mib>   writes <mib> MiB, closes the file, prints its own /proc stat line and ends
 //   node writer.mjs --spawn <path> <mib>  on a line runs the --once form as a child process, waits for it (reaps it), stays alive
 import { spawnSync } from "node:child_process";
-import { closeSync, openSync, writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { commands, say } from "./protocol.mjs";
 
@@ -22,6 +22,10 @@ if (mode === "--once") {
 	const fd = openSync(path, "w");
 	write(fd);
 	closeSync(fd);
+	// Its page faults so far, for the parent's proof (there is no /proc where this runs outside Linux).
+	try {
+		process.stdout.write(readFileSync("/proc/self/stat", "utf8"));
+	} catch {}
 } else if (mode === "--spawn") {
 	say({ event: "ready", pid: process.pid });
 	commands(() => {
@@ -34,6 +38,7 @@ if (mode === "--once") {
 			event: "done",
 			status: child.status,
 			childPid: child.pid,
+			childStat: child.stdout,
 			stderr: child.stderr,
 		});
 	});

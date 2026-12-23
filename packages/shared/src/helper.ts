@@ -40,7 +40,14 @@ import {
 	NeoUpdateStageArgs,
 	NeoUpdateStageResult,
 } from "./neo-update.js";
-import { ProcTopArgs, ProcTopResult } from "./processes.js";
+import {
+	ProcFilesArgs,
+	ProcFilesResult,
+	ProcSampleArgs,
+	ProcSampleResult,
+	ProcTopArgs,
+	ProcTopResult,
+} from "./processes.js";
 import {
 	LockoutCheckArgs,
 	LockoutCheckResult,
@@ -515,6 +522,19 @@ export const HELPER_OPS = {
 	"proc.top": {
 		args: ProcTopArgs,
 		result: ProcTopResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: the counters of every process, and the command line and scope of at most 256 of them. Read-only.
+	"proc.sample": {
+		args: ProcSampleArgs,
+		result: ProcSampleResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: who has which files and folders of the named NAS shares open. Read-only, /proc only: nothing
+	// on a share is looked at. The answer holds file names.
+	"proc.files": {
+		args: ProcFilesArgs,
+		result: ProcFilesResult,
 		timeoutMs: 10_000,
 	},
 	// The unlock page's certificate: copies the panel name's certificate and key (never the wildcard) from Caddy's storage.

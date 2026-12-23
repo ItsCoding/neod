@@ -22,6 +22,7 @@ import {
 	mockDrivesFlag,
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
+import { createProcessScenario } from "./process-scenario.js";
 import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
@@ -366,6 +367,7 @@ export function createMockHelperHandle(
 			: {}),
 	});
 	const now = opts.now ?? Date.now;
+	const processes = createProcessScenario(now);
 	const mountCall = (op: string, data: unknown): unknown => {
 		const share = (name: string) => {
 			const found = shares.get(name);
@@ -507,6 +509,14 @@ export function createMockHelperHandle(
 				return mockProcTop(
 					checked.data as { sort: "cpu" | "mem"; limit: number },
 					now(),
+				) as never;
+			if (op === "proc.sample")
+				return HELPER_OPS[op].result.parse(
+					processes.sample((checked.data as { describe: number[] }).describe),
+				) as never;
+			if (op === "proc.files")
+				return HELPER_OPS[op].result.parse(
+					processes.files((checked.data as { shares: string[] }).shares),
 				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
 			if (
