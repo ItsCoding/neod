@@ -403,12 +403,29 @@ const readTarget = (env: MoveEnv, row: Pick<OriginalRow, "name" | "uuid">) =>
 const away = (error: unknown): boolean =>
 	error instanceof NeoError && error.code === "UNAVAILABLE";
 
+/**
+ * Whether a failed read says nothing yet: the box is away and is asked again. A helper that does not answer in time while its box
+ * answers for the machine is not away: its disk hangs, and waiting for it would never end.
+ */
+async function noAnswer(
+	side: MoveSide,
+	name: string,
+	error: unknown,
+): Promise<boolean> {
+	if (!away(error)) return false;
+	if (!/did not answer in time/.test((error as Error).message)) return true;
+	return side.vm.get(name).then(
+		() => false,
+		() => true,
+	);
+}
+
 /** Whether the target answers but cannot read its own UEFI and TPM files (a failing disk there). A box that is away is thrown. */
 const targetBlind = (env: MoveEnv, row: Pick<OriginalRow, "name" | "uuid">) =>
 	readTarget(env, row).then(
 		() => false,
-		(error: unknown) => {
-			if (away(error)) throw error;
+		async (error: unknown) => {
+			if (await noAnswer(env.to, row.name, error)) throw error;
 			return true;
 		},
 	);
@@ -517,7 +534,7 @@ async function readOriginal(
 			readFirmware(env.from, row.name, row.uuid),
 		);
 	} catch (error) {
-		if (error instanceof NeoError && error.code === "UNAVAILABLE") throw error;
+		if (await noAnswer(env.from, row.name, error)) throw error;
 		env.log(
 			`${env.from.label} cannot read the UEFI and TPM files of ${row.name}: ${error instanceof Error ? error.message : "?"}`,
 		);
@@ -553,8 +570,8 @@ export async function onlyOnTarget(
 	/** `note: false` for a look that must write nothing. */
 	opts: { stagedOnly?: boolean; exact?: boolean; note?: boolean } = {},
 ): Promise<OnlyThere | null> {
-	const there = await readTarget(env, row).catch((error: unknown) => {
-		if (away(error)) throw error;
+	const there = await readTarget(env, row).catch(async (error: unknown) => {
+		if (await noAnswer(env.to, row.name, error)) throw error;
 		env.log(
 			`${env.to.label} cannot read the UEFI and TPM files of ${row.name}: ${error instanceof Error ? error.message : "?"}`,
 		);

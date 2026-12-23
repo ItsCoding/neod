@@ -233,7 +233,8 @@ cannot be told from one that lost its files, and going back is refused for it on
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
 to check it before you delete the original (and that it is off, when the machine ran before the move).
 
-A first box that answers but cannot read those files (a failing disk) counts as not having them: taking the move back and going back
+A first box that answers but cannot read those files (a failing disk; also one on which neod's helper does not answer in time
+while the box does) counts as not having them: taking the move back and going back
 are refused, and finishing the move and "Settle this move" carry on and keep what waits on the other box. When a move is finished
 and neod could not compare the two, Home says so until the original is deleted.
 

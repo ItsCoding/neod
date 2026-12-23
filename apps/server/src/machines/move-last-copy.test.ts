@@ -989,3 +989,41 @@ describe("a definition of the original by hand beside the copy", () => {
 		expect(await onlyOnCopy(m.startDeps, { uuid: m.uuid })).toEqual(["tpm"]);
 	});
 });
+
+describe("a helper that never answers on a box that otherwise does", () => {
+	const silent = (helper: MoveRig["srcHelper"], text: string) => {
+		helper.before.read = () => {
+			throw new NeoError("UNAVAILABLE", text);
+		};
+	};
+	const LATE = "neo-helper did not answer in time";
+
+	test("on the first box it counts as files that cannot be read, so the move can still be finished", async () => {
+		await cutBeforeCommit();
+		silent(m.srcHelper, LATE);
+		await recover();
+		expect(rowOf().state).toBe("kept");
+	});
+
+	test("and taking the move back is refused with that sentence", async () => {
+		await cutBeforeCommit();
+		undoing();
+		silent(m.srcHelper, LATE);
+		await expect(recover()).rejects.toThrow(/cannot read the .*TPM state/);
+		await nothingDeleted();
+	});
+
+	test("on box 2 going back says that box 2 cannot read its files", async () => {
+		await moved();
+		silent(m.dstHelper, LATE);
+		const view = await goBackJob();
+		expect(view?.message).toMatch(/box 2 cannot read its own UEFI and TPM/);
+	});
+
+	test("a helper that is not running is still waited for", async () => {
+		await cutBeforeCommit();
+		silent(m.srcHelper, "neo-helper is not running");
+		expect(await recover()).toBe("waiting");
+		expect(rowOf().state).toBe("moving");
+	});
+});
