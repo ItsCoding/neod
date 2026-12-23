@@ -551,8 +551,8 @@ For a renamed machine only the path in `<nvram …>` changes. For one with raw v
 ```
 
 With Secure Boot the files are `OVMF_CODE_4M.ms.fd` (with `secure='yes'` in `<loader>`) and `OVMF_VARS_4M.ms.qcow2`. Start the machine
-and look that it boots as before **before** you move it. The old file stays where it is. These steps were not tried on every kind of
-machine: keep a backup.
+and look that it boots as before **before** you move it. The old file stays where it is. These steps have not been
+tried on a real machine yet: make a backup first.
 
 **A machine that was moved before neod checked this** started on the other box with new variables; its own are still on the first
 box. When neod goes back or takes such a move back, it takes the copy out of libvirt without deleting any UEFI or TPM file, and the
