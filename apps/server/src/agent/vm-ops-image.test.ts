@@ -39,6 +39,7 @@ const info = async () => ({
 	diskFreeBytes: 1,
 	mac: null,
 	address: null,
+	docker: null,
 });
 
 function start(vm: AgentVm, volumeLocks?: VolumeLocks) {

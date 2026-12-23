@@ -151,6 +151,15 @@ export function parseWireLine<T>(
 		: { ok: false, reason: "unexpected message" };
 }
 
+/** A version as Docker prints it. */
+const DockerVersion = z.string().regex(/^[0-9][0-9A-Za-z.+~-]{0,63}$/);
+/** Docker on a box: the Engine that answers neod there and its Compose plugin. */
+export const BoxDocker = z.strictObject({
+	version: DockerVersion,
+	compose: DockerVersion,
+});
+export type BoxDocker = z.infer<typeof BoxDocker>;
+
 /** What `box.info` tells about a box. */
 export const BoxInfo = z.strictObject({
 	hostName: z.string().min(1).max(253),
@@ -170,6 +179,8 @@ export const BoxInfo = z.strictObject({
 		.string()
 		.regex(/^(?:\d{1,3}\.){3}\d{1,3}$/)
 		.nullable(),
+	/** Null while Docker is not there; a box of an older release does not send the field. */
+	docker: BoxDocker.nullable().default(null),
 });
 export type BoxInfo = z.infer<typeof BoxInfo>;
 
@@ -461,6 +472,8 @@ export const BoxView = z.strictObject({
 	terminalEnabled: z.boolean(),
 	/** A MAC address is known, so Wake-on-LAN can be tried. */
 	canWake: z.boolean(),
+	/** Docker on a box: null while it has none; absent for box 1 itself and for a box that is not online or has not said. */
+	docker: BoxDocker.nullable().optional(),
 	/** The update to box 1's release; absent for a box that is up to date and for box 1 itself. */
 	update: BoxUpdateView.optional(),
 });

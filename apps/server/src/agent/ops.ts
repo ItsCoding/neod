@@ -11,6 +11,7 @@ import {
 import {
 	AGENT_HELPER_OPS,
 	AGENT_OPS,
+	type BoxDocker,
 	type BoxInfo,
 	BoxLoginUser,
 	NeoError,
@@ -35,6 +36,8 @@ export interface BoxInfoSources {
 	/** Bytes free to the agent's user on the file system of `/`. */
 	diskFree(): Promise<number>;
 	interfaces(): ReturnType<typeof networkInterfaces>;
+	/** Docker here; a box without this source says it has none (the real agent gives `readDockerVersions`). */
+	docker?(): Promise<BoxDocker | null>;
 }
 
 export const realInfoSources: BoxInfoSources = {
@@ -93,10 +96,11 @@ const orNull = async <T>(read: () => Promise<T>): Promise<T | null> => {
 };
 
 export async function readBoxInfo(src: BoxInfoSources): Promise<BoxInfo> {
-	const [routes, osRelease, diskFree] = await Promise.all([
+	const [routes, osRelease, diskFree, docker] = await Promise.all([
 		orNull(() => src.readFile("/proc/net/route")),
 		orNull(() => src.readFile("/etc/os-release")),
 		orNull(() => src.diskFree()),
+		orNull(async () => (await src.docker?.()) ?? null),
 	]);
 	const name = routes === null ? null : defaultInterface(routes);
 	const entries = (name ? src.interfaces()[name] : undefined) ?? [];
@@ -113,6 +117,7 @@ export async function readBoxInfo(src: BoxInfoSources): Promise<BoxInfo> {
 		diskFreeBytes: Math.max(0, Math.floor(diskFree ?? 0)),
 		mac: mac?.toLowerCase() ?? null,
 		address: v4?.address ?? null,
+		docker,
 	};
 }
 

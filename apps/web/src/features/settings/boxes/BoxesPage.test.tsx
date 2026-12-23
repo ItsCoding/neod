@@ -225,6 +225,32 @@ describe("Settings > Boxes with a box added", () => {
 		expect(box.queryByRole("button", { name: "Wake box-2" })).toBeNull();
 	});
 
+	it("says that Docker is being set up while an online box has none, and no longer once it is there", async () => {
+		api.boxes.list.query.mockResolvedValue([
+			local,
+			{ ...second, docker: null },
+		]);
+		renderPage();
+		await screen.findByRole("article", { name: "box-2" });
+		await waitFor(() => expect(api.boxes.watch.subscribe).toHaveBeenCalled());
+		const box = card("box-2");
+		const note = "Docker is being set up on box-2";
+		expect(await box.findByText(note)).toBeTruthy();
+		act(() =>
+			push([
+				local,
+				{ ...second, docker: { version: "28.5.1", compose: "2.40.0" } },
+			]),
+		);
+		await waitFor(() => expect(box.queryByText(note)).toBeNull());
+		// a box that has not said, and one that is away, are not told about
+		act(() => push([local, second]));
+		expect(box.queryByText(note)).toBeNull();
+		act(() => push([local, { ...offline, docker: null }]));
+		expect(await box.findByText(/^Offline since/)).toBeTruthy();
+		expect(box.queryByText(note)).toBeNull();
+	});
+
 	it("sends a wake signal to an offline box that can be woken", async () => {
 		const user = userEvent.setup();
 		api.boxes.list.query.mockResolvedValue([local, offline]);

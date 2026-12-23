@@ -12,6 +12,7 @@ import {
 	readRunningRelease,
 	releaseRootOfModule,
 } from "../updates/releases.js";
+import { MOCK_DOCKER, readDockerVersions } from "./docker-info.js";
 import {
 	type AgentHelper,
 	createAgentOps,
@@ -102,7 +103,14 @@ async function main(): Promise<number> {
 		output: process.stdout,
 		hello,
 		ops: createAgentOps({
-			info: () => readBoxInfo(realInfoSources),
+			info: () =>
+				readBoxInfo({
+					...realInfoSources,
+					docker: async () =>
+						process.env.NEO_AGENT_MOCK === "1"
+							? MOCK_DOCKER
+							: await readDockerVersions(),
+				}),
 			now: Date.now,
 			loginUser,
 			vm: vmDriver(),

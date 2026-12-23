@@ -182,6 +182,24 @@ describe("AGENT_OPS", () => {
 		expect(BoxInfo.safeParse({ ...info, mac: "nope" }).success).toBe(false);
 		expect(BoxInfo.safeParse({ ...info, threads: 0 }).success).toBe(false);
 		expect(BoxInfo.safeParse({ ...info, secret: "x" }).success).toBe(false);
+		// a box of an older release does not send the field
+		expect(BoxInfo.parse(info).docker).toBeNull();
+		const docker = { version: "28.5.1", compose: "2.40.3-desktop.1" };
+		expect(BoxInfo.parse({ ...info, docker }).docker).toEqual(docker);
+		expect(BoxInfo.parse({ ...info, docker: null }).docker).toBeNull();
+		for (const bad of [
+			{ version: "28.5.1" },
+			{ ...docker, extra: "x" },
+			{ ...docker, version: "" },
+			{ ...docker, version: `1${"0".repeat(64)}` },
+			{ ...docker, compose: "2.40<script>" },
+			{ ...docker, compose: "2.40\nmore" },
+			"28.5.1",
+		])
+			expect(
+				BoxInfo.safeParse({ ...info, docker: bad }).success,
+				JSON.stringify(bad),
+			).toBe(false);
 	});
 });
 

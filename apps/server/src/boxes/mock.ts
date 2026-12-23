@@ -5,6 +5,7 @@ import {
 	type VmKeptDefinitions,
 } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
+import { MOCK_DOCKER } from "../agent/docker-info.js";
 import { inProcessTransport } from "../agent/in-process.js";
 import {
 	type AgentHelper,
@@ -50,7 +51,11 @@ export function mockTransportFor(o: {
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
-					info: () => readBoxInfo(realInfoSources),
+					info: () =>
+						readBoxInfo({
+							...realInfoSources,
+							docker: async () => MOCK_DOCKER,
+						}),
 					now: Date.now,
 					// the account the terminal of the mock box opens as (the mock terminal runs a local shell)
 					loginUser: async () => "user",

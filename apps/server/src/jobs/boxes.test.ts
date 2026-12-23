@@ -211,6 +211,7 @@ describe("the job process", () => {
 						diskFreeBytes: 1,
 						mac: null,
 						address: null,
+						docker: null,
 					}),
 					now: Date.now,
 					vm,

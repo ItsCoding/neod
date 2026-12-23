@@ -52,6 +52,8 @@ class FakeBox {
 	failure = "";
 	helperCalls: string[] = [];
 	helperArgs: unknown[] = [];
+	/** Docker as the box reports it; null while it is not there. */
+	docker: { version: string; compose: string } | null = null;
 	/** The account the box says its terminal opens (`null`: it does not know). */
 	loginUser: string | null = "user";
 	helperFails = false;
@@ -137,6 +139,7 @@ class FakeBox {
 						threads: () => 8,
 						totalMemory: () => 32_000_000_000,
 						diskFree: async () => 900_000_000_000,
+						docker: async () => this.docker,
 						interfaces: () => ({
 							eth0: [
 								{
@@ -382,6 +385,32 @@ describe("adding a box", () => {
 		);
 		r.advance(ADOPTION_VALID_MS + 1);
 		expect(r.service.adoptionState(start.id)).toBe("expired");
+	});
+});
+
+describe("Docker on a box", () => {
+	test("is null while the box has none, is asked again, and shows the versions once it is there", async () => {
+		const r = rig({ dockerPollMs: 10 });
+		const { id } = seed(r);
+		await r.service.start();
+		const view = () => r.service.list().find((b) => b.id === id);
+		await until(() => view()?.docker === null, "the first answer");
+		expect(r.service.list()[0]).not.toHaveProperty("docker");
+		r.box.docker = { version: "28.5.1", compose: "2.40.0" };
+		await until(() => view()?.docker?.version === "28.5.1", "Docker");
+		expect(view()?.docker).toEqual({ version: "28.5.1", compose: "2.40.0" });
+	});
+
+	test("is not told for a box that is away", async () => {
+		const r = rig({ dockerPollMs: 10 });
+		const { id } = seed(r);
+		await r.service.start();
+		const view = () => r.service.list().find((b) => b.id === id);
+		await until(() => view()?.docker === null, "the first answer");
+		r.box.up = false;
+		r.box.dropAll();
+		await until(() => view()?.link === "offline", "offline");
+		expect(view()).not.toHaveProperty("docker");
 	});
 });
 
