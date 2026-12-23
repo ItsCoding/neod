@@ -1,5 +1,5 @@
 import { PasswordRefusal, SshServerView } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { generateKey } from "../vault/keys.js";
 import {
 	everything,
@@ -971,13 +971,25 @@ describe("remove", () => {
 });
 
 describe("secrets", () => {
-	test("no password and no private key is in a view, a result, an error, the audit or a row", async () => {
+	test("no password and no private key is in a view, a result, an error, a log line, the audit or a row", async () => {
 		const t = setup();
 		const out: unknown[] = [];
+		const outcomes: string[] = [];
+		for (const way of ["log", "info", "warn", "error", "debug"] as const)
+			vi.spyOn(console, way).mockImplementation((...said) => {
+				out.push(said.map(String));
+			});
 		const run = async (call: () => unknown) => {
 			try {
-				out.push(await call());
+				const result = await call();
+				out.push(result);
+				outcomes.push(
+					result !== null && typeof result === "object" && "ok" in result
+						? `ok: ${result.ok}`
+						: "done",
+				);
 			} catch (error) {
+				outcomes.push((error as Error).message);
 				out.push([
 					(error as Error).message,
 					(error as Error).stack,
@@ -1020,6 +1032,17 @@ describe("secrets", () => {
 		await run(() =>
 			t.service.remove({ id: k.id, removeKeyFromServer: true }, WHO),
 		);
+		vi.restoreAllMocks();
+		// a call that fails early would prove nothing: each one did what it is here for
+		const wrong = "Wrong user or password.";
+		expect(outcomes).toEqual([
+			...["done", wrong, "done", "done", wrong, "done"],
+			// probe, list, get, public key, the test of web-02
+			...["done", "done", "done", "done", "ok: true"],
+			...[wrong, "done"],
+			// with the jump host refusing: the server without one still signs in
+			...["ok: true", "ok: false", "done", "done"],
+		]);
 		const text = JSON.stringify(out) + JSON.stringify(t.rows());
 		const stored = everything(t.db);
 		const bodies = [
