@@ -14,7 +14,7 @@ export type ProcSort = z.infer<typeof ProcSort>;
 export const PROC_TOP_MAX = 100;
 /** Characters of a command line in the answer, after redaction. */
 export const PROC_COMMAND_CHARS = 200;
-/** Characters of what the process history keeps of one: the program and its first argument. */
+/** Characters of what the process history keeps of one: the program, at times with its sub-command or script. */
 export const PROC_BRIEF_CHARS = 80;
 
 export const ProcTopArgs = z.strictObject({
@@ -112,8 +112,8 @@ export const ProcDetails = z.object({
 	/** Redacted, like the command of `proc.top`. */
 	command: z.string().max(PROC_COMMAND_CHARS),
 	/**
-	 * What the history keeps instead of the command line: the program and its first argument that is not an option or an
-	 * option's value, after the same redaction; the program alone when that argument could be a secret.
+	 * What the history keeps instead of the command line: the program, and its first argument when that is plainly a
+	 * sub-command or a script, after the same redaction; the program alone in every case of doubt.
 	 */
 	brief: z.string().max(PROC_BRIEF_CHARS),
 	scope: ProcessScope,

@@ -46,11 +46,14 @@ interface Person {
 	write?: Rate;
 }
 
-/** What the history keeps of a command line: the program and its first argument, when that is no option. */
+/** What the history keeps of a command line: the program, and its first argument when that is a sub-command or script. */
 function briefOf(command: string): string {
 	const [program = "", first] = command.split(" ");
 	const name = program.slice(program.lastIndexOf("/") + 1);
-	return first && !/^-|=/.test(first) ? `${name} ${first}` : name;
+	const kept = /^(?:[a-z]+(?:-[a-z]+)*|[\w./+-]+\.(?:py|js|sh))$/.test(
+		first ?? "",
+	);
+	return first && kept ? `${name} ${first}` : name;
 }
 
 const container = (name: string): ProcessScope => ({

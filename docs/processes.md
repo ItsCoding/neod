@@ -46,11 +46,16 @@ For each minute:
 - for each share that had any request: bytes, requests, neod's own checks, whether somebody could be named, and whether
   neod could look at every process and open file then. "Nobody" and "could not look" are kept apart;
 - at most 15 programs: the 10 that used the most disk and network, and up to 5 more that had files open on a share
-  that moved. For each: app, program name, number of processes, bytes, CPU time, **the program and its first
-  argument** of the command line (not an option or an option's value, masked, at most 80 characters; the program alone
-  where that argument could be a secret) and the **names of up to 5 files** it had open on each share. The kernel's
-  connection to the NAS is one of these programs in a minute in which it moved 64 KiB or more. The full command line is
-  never stored.
+  that moved. For each: app, program name, number of processes, bytes, CPU time, **a short form of the command line**
+  (see below) and the **names of up to 5 files** it had open on each share. The kernel's connection to the NAS is one of
+  these programs in a minute in which it moved 64 KiB or more. The full command line is never stored.
+
+The short form is the program, and after it the first argument only when that is plainly a sub-command (lower-case letters
+and hyphens, at most 20 characters) or a script (a name ending in `.py`, `.sh`, `.js` and the like), masked, at most 80
+characters. In every case of doubt it is the program alone: an option without `=` stands before the argument, the program
+runs another one (`sudo`, `env`, `nice`, `timeout`, `tini`, `sh -c` and the like), or the argument is anything else. A
+secret made of lower-case letters and hyphens alone, given as the first argument to a program neod does not know, would be
+stored.
 
 The minute that is being recorded is lost when neod stops.
 

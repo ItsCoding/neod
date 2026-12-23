@@ -458,6 +458,230 @@ test.each([
 	expect(() => briefCommandLine(line.split(" "))).not.toThrow();
 });
 
+// The lines of the second review. S3cretPw is the secret of each.
+describe("the history keeps no secret of the lines the second review tried", () => {
+	const options = [
+		"python3 -u /opt/bot.py S3cretPw",
+		"python3 -m bot S3cretPw",
+		"java -jar bot.jar S3cretPw",
+		"java -Xmx512m -jar bot.jar S3cretPw",
+		"bash -e /opt/notify.sh S3cretPw",
+		"bash -x /opt/notify.sh S3cretPw",
+		"/usr/bin/perl -w /opt/hook.pl S3cretPw",
+		"node --enable-source-maps bot.js S3cretPw",
+		"node --max-old-space-size=512 bot.js S3cretPw",
+		"php -f hook.php S3cretPw",
+		"sudo -E /opt/notify.sh S3cretPw",
+		"tini -s /opt/notify.sh S3cretPw",
+		"tini -- /opt/notify.sh S3cretPw",
+		"vault -v login S3cretPw",
+		"bw --raw unlock S3cretPw",
+		"zerotier-cli -j join S3cretPw",
+		"ngrok --log stdout authtoken S3cretPw",
+		"python3 /opt/bot.py S3cretPw",
+	];
+	const fresh: [string, string[]][] = [
+		[
+			"duplicacy/gocryptfs extpass",
+			["gocryptfs", "-extpass", "echo S3cretPw", "/a", "/b"],
+		],
+		[
+			"pppoe/chap secret first positional",
+			["pppd", "user", "user", "password", "S3cretPw"],
+		],
+		[
+			"unknown wrapper, positional secret",
+			["/usr/local/bin/notify.sh", "S3cretPw", "disk full"],
+		],
+		[
+			"python script, positional secret",
+			["python3", "/opt/hook.py", "S3cretPw"],
+		],
+		["gotify push -t", ["gotify", "push", "-t", "S3cretPw", "hello"]],
+		["ntfy token -k", ["ntfy", "publish", "--token", "S3cretPw", "topic"]],
+		["ntfy publish -u", ["ntfy", "publish", "-u", "user:S3cretPw", "topic"]],
+		[
+			"telegram url token in path",
+			["curl", "-s", "https://api.telegram.org/bot12345:S3cretPw/sendMessage"],
+		],
+		["healthchecks uuid url", ["wget", "-qO-", "https://hc-ping.com/S3cretPw"]],
+		[
+			"python fetch url",
+			["python3", "fetch.py", "https://hooks.example.com/S3cretPw"],
+		],
+		[
+			"borg passphrase env",
+			["env", "BORG_PASSPHRASE=S3cretPw", "borg", "create", "x"],
+		],
+		[
+			"restic via sh -c export",
+			["sh", "-c", "export RESTIC_PASSWORD=S3cretPw; restic backup /srv"],
+		],
+		[
+			"cryptsetup echo pipe",
+			["sh", "-c", "echo S3cretPw | cryptsetup open /dev/sdb1 x"],
+		],
+		[
+			"echo pipe docker login stdin",
+			["bash", "-c", "echo S3cretPw|docker login --password-stdin"],
+		],
+		["bw unlock", ["bw", "unlock", "S3cretPw"]],
+		["rclone obscure", ["rclone", "obscure", "S3cretPw"]],
+		["vault login", ["vault", "login", "S3cretPw"]],
+		["wg set private", ["wg", "set", "wg0", "private-key", "/etc/k"]],
+		["tailscale up --auth-key=", ["tailscale", "up", "--auth-key=S3cretPw"]],
+		[
+			"cloudflared service install",
+			["cloudflared", "service", "install", "S3cretPw"],
+		],
+		["zerotier join", ["zerotier-cli", "join", "S3cretPw"]],
+		[
+			"mysql -p sep via MYSQL_PWD",
+			["env", "MYSQL_PWD=S3cretPw", "mysqldump", "db"],
+		],
+		["mongosh uri", ["mongosh", "mongodb://root:S3cretPw@localhost:27017"]],
+		["mongodump -p", ["mongodump", "-u", "root", "-p", "S3cretPw"]],
+		[
+			"amqp uri celery",
+			["celery", "-A", "app", "-b", "amqp://user:S3cretPw@mq//", "worker"],
+		],
+		["redis uri", ["node", "worker.js", "redis://:S3cretPw@redis:6379"]],
+		[
+			"n8n webhook",
+			["node", "/usr/bin/n8n", "webhook", "--tunnel-secret", "S3cretPw"],
+		],
+		["frpc -t", ["frpc", "tcp", "-t", "S3cretPw", "-s", "1.2.3.4"]],
+		["ngrok authtoken", ["ngrok", "authtoken", "S3cretPw"]],
+		[
+			"ngrok config add-authtoken",
+			["ngrok", "config", "add-authtoken", "S3cretPw"],
+		],
+		[
+			"sudo -S mount cifs options",
+			[
+				"mount",
+				"-t",
+				"cifs",
+				"-o",
+				"username=u,password=S3cretPw",
+				"//nas/x",
+				"/mnt",
+			],
+		],
+		[
+			"mount cifs pass=",
+			["mount", "//nas/x", "/mnt", "-o", "user=u,pass=S3cretPw"],
+		],
+		["openssl passin", ["openssl", "rsa", "-passin", "pass:S3cretPw"]],
+		[
+			"gpg passphrase",
+			["gpg", "--batch", "--passphrase", "S3cretPw", "-d", "x"],
+		],
+		["7z separated title", ["7z a -pS3cretPw /mnt/x.7z /srv"]],
+		["title with redis auth", ["redis-cli -h r AUTH S3cretPw"]],
+		["title script positional", ["notify.sh S3cretPw"]],
+		[
+			"ssh-keygen -N",
+			["ssh-keygen", "-t", "ed25519", "-N", "S3cretPw", "-f", "x"],
+		],
+		["socat/openssl psk", ["openssl", "s_client", "-psk", "S3cretPw"]],
+		["useradd -p", ["useradd", "-p", "S3cretPw", "bob"]],
+		[
+			"psql option PGPASSWORD",
+			["sh", "-c", "PGPASSWORD=S3cretPw pg_dump -U immich immich"],
+		],
+		[
+			"pg_dump with -W",
+			["pg_dump", "-h", "db", "-U", "user", "dbname=x password=S3cretPw"],
+		],
+		["influx -t", ["influx", "backup", "-t", "S3cretPw", "/backup"]],
+		["rsync password-file", ["rsync", "--password-file=/etc/rs", "a", "b"]],
+		["sshpass -p via sudo", ["sudo", "sshpass", "-p", "S3cretPw", "ssh", "x"]],
+		["htpasswd -b", ["htpasswd", "-b", "/x", "user", "S3cretPw"]],
+		[
+			"borgmatic etc none",
+			["borgmatic", "--override", "encryption_passphrase=S3cretPw"],
+		],
+		["qbittorrent sid", ["qbt", "login", "admin", "S3cretPw"]],
+		[
+			"mosquitto_passwd -b",
+			["mosquitto_passwd", "-b", "/x", "user", "S3cretPw"],
+		],
+		["mysql -p next", ["mysql", "-uroot", "--password", "S3cretPw"]],
+		["mariadb healthcheck", ["mariadb-admin", "ping", "-uroot", "-pS3cretPw"]],
+		[
+			"nut upsc user",
+			["upscmd", "-u", "admin", "-p", "S3cretPw", "ups", "test"],
+		],
+		[
+			"upsrw -p",
+			["upsrw", "-s", "x=1", "-u", "admin", "-p", "S3cretPw", "ups"],
+		],
+		["pass as first arg stuck to colon", ["php", "artisan", "user:S3cretPw"]],
+		["wifi wpa_cli", ["wpa_cli", "set_network", "0", "psk", "S3cretPw"]],
+		["expect -c", ["expect", "-c", "spawn ssh x; send S3cretPw"]],
+		["ldapsearch -w stuck", ["ldapsearch", "-wS3cretPw", "-x"]],
+		["zip -P", ["zip", "-P", "S3cretPw", "a.zip", "b"]],
+		[
+			"kopia",
+			["kopia", "repository", "connect", "b2", "--key-id=1", "--key=S3cretPw"],
+		],
+		[
+			"duplicati pass",
+			["duplicati-cli", "backup", "ftp://nas/x?auth-password=S3cretPw", "/srv"],
+		],
+		["duplicity url", ["duplicity", "/srv", "ftp://user:S3cretPw@nas/x"]],
+		["apprise url", ["apprise", "-b", "msg", "tgram://S3cretPw/123"]],
+		["apprise mailto", ["apprise", "mailto://user:S3cretPw@example.com"]],
+		["webhook receiver -- secret first", ["webhook-relay", "--", "S3cretPw"]],
+		["option with value, then secret", ["prog", "--verbose", "x", "S3cretPw"]],
+		["program name holds it", ["/opt/S3cretPw/run", "x"]],
+		["nginx style title", ["postgres: immich immich 172.18.0.3(4242) SELECT"]],
+		[
+			"long secret cut at the 80",
+			["prog", "-v", "-x", "A".repeat(40) + "S3cretPw"],
+		],
+	];
+
+	test.each(options)("%s", (line) => {
+		expect(briefCommandLine(line.split(" "))).not.toContain("S3cretPw");
+		expect(briefCommandLine([line])).not.toContain("S3cretPw");
+	});
+
+	test.each(fresh)("%s", (_label, args) => {
+		expect(briefCommandLine(args)).not.toContain("S3cretPw");
+	});
+});
+
+describe("the history keeps no token, wherever it stands", () => {
+	const shapes = [
+		"python3 -u /opt/bot.py",
+		"python3 -m bot",
+		"java -jar /opt/bot.jar",
+		"bash -e /opt/notify.sh",
+		"sudo -E /opt/notify.sh",
+		"timeout 30 /opt/notify.sh",
+		"node /app/server.js --port=8080",
+		"restic -r /mnt/repo backup /srv",
+		"vault login",
+		"/usr/local/bin/notify.sh disk full",
+	];
+
+	test.each(shapes)("%s", (shape) => {
+		const words = shape.split(" ");
+		for (let at = 1; at <= words.length; at += 1) {
+			// put in between, and put in place of the word there
+			for (const taken of [0, 1]) {
+				const args = words.toSpliced(at, taken, "S3cretPw");
+				for (const given of [args, [args.join(" ")]])
+					expect(briefCommandLine(given), args.join(" ")).not.toContain(
+						"S3cretPw",
+					);
+			}
+		}
+	});
+});
+
 // What the history keeps of a command line: the program and its first argument.
 describe("briefCommandLine", () => {
 	test.each([
@@ -465,7 +689,8 @@ describe("briefCommandLine", () => {
 			["/usr/bin/node", "/app/server.js", "--port", "8080"],
 			"node /app/server.js",
 		],
-		[["restic", "-r", "/mnt/repo", "backup", "/srv"], "restic backup"],
+		// whether `-r` takes a value is not known, so neither is which word comes first
+		[["restic", "-r", "/mnt/repo", "backup", "/srv"], "restic"],
 		[["restic", "--repo=/mnt/repo", "backup"], "restic backup"],
 		[["tailscale", "up", "--authkey", "tskey-x"], "tailscale up"],
 		[["caddy", "run", "--config", "/etc/c.json"], "caddy run"],
@@ -487,12 +712,35 @@ describe("briefCommandLine", () => {
 		[["xfreerdp", "/u:user", "/p:S3cretPw"], "xfreerdp"],
 		[["echo", `ghp_${"a".repeat(36)}`], "echo"],
 		[["app"], "app"],
+		// an option before it: the word may be its value, or what follows the script
+		[["python3", "-u", "/opt/bot.py"], "python3"],
+		[["app", "", "run"], "app"],
+		// a program that runs another one
+		[["sudo", "/opt/notify.sh"], "sudo"],
+		[["env", "python3", "/opt/bot.py"], "env"],
+		[["nice", "rsync"], "nice"],
+		[["timeout", "30", "backup"], "timeout"],
+		[["/usr/bin/tini", "--", "node"], "tini"],
+		// in one string it is not known where a value ends
+		[["app --repo=/mnt/my repo backup"], "app"],
+		[["app --password=correct horse battery"], "app"],
+		// a title followed by more: the program is its first word
+		[["/usr/bin/notify.sh S3cretPw", "x"], "notify.sh"],
+		// a sub-command or a script, by the look of the word
+		[["docker", "compose", "up"], "docker compose"],
+		[["ngrok", "authtoken", "S3cretPw"], "ngrok authtoken"],
+		[["python3", "/opt/bot.py", "S3cretPw"], "python3 /opt/bot.py"],
+		[["sh", "/entrypoint.sh"], "sh /entrypoint.sh"],
+		[["notify.sh", "S3cretPw"], "notify.sh"],
+		[["rsync", "/srv/a", "/mnt/b"], "rsync"],
+		[["app", "Hunter2"], "app"],
+		[["app", "x".repeat(21)], "app"],
 	])("%j", (args, expected) => {
 		expect(briefCommandLine(args)).toBe(expected);
 	});
 
 	test("is at most 80 characters", () => {
-		const out = briefCommandLine(["app", `/${"x".repeat(300)}`]);
+		const out = briefCommandLine(["app", `/${"x".repeat(300)}.sh`]);
 		expect(out).toHaveLength(80);
 		expect(out.endsWith("…")).toBe(true);
 	});

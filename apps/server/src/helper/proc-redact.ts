@@ -9,7 +9,8 @@ import { redact } from "../jobs/redact.js";
  * whose arguments are hidden whole. A secret passed as a bare positional argument to a program it does not know is not
  * recognised; `environ` is never read.
  *
- * The process history keeps less of it (`briefCommandLine`): the program and its first argument.
+ * The process history keeps less of it (`briefCommandLine`): the program and, where it is plain which word that is, its
+ * sub-command or script.
  */
 
 const PLACEHOLDER = "[redacted]";
@@ -385,46 +386,64 @@ export function redactCommandLine(
 /** Programs whose first argument is an address, which can hold a token in its path. */
 const ADDRESS_PROGRAMS = /^(?:curl|wget|http|https|xh)$|freerdp/;
 
-/** The first argument that is neither an option nor, maybe, the value of one; null when there is none. */
-function firstArgument(words: readonly string[]): number | null {
+/** Programs that run another one: which of the words behind them is whose is not known. */
+const WRAPPERS =
+	/^(?:sudo|doas|su|runuser|setpriv|gosu|su-exec|s6-setuidgid|setuidgid|chpst|env|envdir|nice|ionice|chrt|taskset|timeout|time|nohup|setsid|stdbuf|xargs|watch|flock|unshare|nsenter|chroot|strace|ltrace|systemd-run|tini|tini-static|dumb-init|docker-init|catatonit|busybox)$/;
+
+/** A word that reads as a sub-command: `backup`, `add-authtoken`. A password or a token rarely looks like this. */
+const SUBCOMMAND = /^(?=.{1,20}$)[a-z]+(?:-[a-z]+)*$/;
+/** A script, by the ending of its name. */
+const SCRIPT = /^[\w./+-]+\.(?:py|js|mjs|cjs|ts|sh|pl|rb|php|lua|jar)$/;
+
+/**
+ * Where the program's first plain argument stands; null when another word could be meant. An option without `=` before
+ * it may take the next word as its value, or none, so that the word after that one is a later argument: then none is
+ * taken. In a command line that is one string (`title`) it is not known where a value ends, so any option does that.
+ */
+function firstArgument(
+	words: readonly string[],
+	title: boolean,
+): number | null {
 	for (let i = 1; i < words.length; i += 1) {
 		const word = words[i] as string;
 		if (word === "--") return i + 1 < words.length ? i + 1 : null;
-		if (word === "") continue;
 		if (!word.startsWith("-")) return i;
-		// which options take a value is not known: the word after one is taken for its value
-		if (!word.includes("=") && !words[i + 1]?.startsWith("-")) i += 1;
+		if (title || !word.includes("=")) return null;
 	}
 	return null;
 }
 
 /**
- * What the process history keeps of a command line, in at most 80 characters: the program and its first argument that is
- * not an option and not a value of an option. The program alone when that argument could be a secret: the masking
- * changes or hides it, or it is an address, an assignment or holds white space.
+ * What the process history keeps of a command line, in at most 80 characters: the program, and its first argument when
+ * that reads as a sub-command or a script. The program alone in every case of doubt: an option stands before the
+ * argument, the program runs another one, the argument looks like anything else (a password, a token, an address, a
+ * path without a script's ending), or the masking changes or hides it.
  */
 export function briefCommandLine(
 	args: string[],
 	max = PROC_BRIEF_CHARS,
 ): string {
 	const input = inputOf(args).args;
-	// a program that rewrote its title has one string for all of it
-	const words =
-		input.length === 1
-			? (input[0] as string).split(/\s+/).filter((w) => w !== "")
-			: input;
+	// a program that rewrote its title has one string for all of it, at times with more behind it
+	const title = input.length === 1 || /\s/.test(input[0] ?? "");
+	const words = title
+		? (input[0] ?? "").split(/\s+/).filter((w) => w !== "")
+		: input;
 	if (words[0] === undefined) return "";
 	const program = baseName(words[0]);
 	const masked = redactWords(words, program);
 	const name = baseName(redactText(masked[0] ?? ""));
-	const at = firstArgument(words);
+	const at =
+		(title && input.length > 1) || WRAPPERS.test(program)
+			? null
+			: firstArgument(words, title);
 	const arg = at === null ? undefined : words[at];
-	const unsafe =
-		at === null ||
-		arg === undefined ||
-		ADDRESS_PROGRAMS.test(program) ||
-		masked[at] !== arg ||
-		redactText(arg) !== arg ||
-		/[\s=]|:\/\//.test(arg);
-	return cleanText(unsafe ? name : `${name} ${arg}`, max);
+	const kept =
+		at !== null &&
+		arg !== undefined &&
+		(SUBCOMMAND.test(arg) || SCRIPT.test(arg)) &&
+		!ADDRESS_PROGRAMS.test(program) &&
+		masked[at] === arg &&
+		redactText(arg) === arg;
+	return cleanText(kept ? `${name} ${arg}` : name, max);
 }
