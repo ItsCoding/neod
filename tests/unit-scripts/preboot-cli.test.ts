@@ -1093,6 +1093,49 @@ describe("refresh", () => {
 	});
 });
 
+// update-initramfs has no lock of its own and writes every build of a kernel to one <image>.new: an apt upgrade beside a refresh
+describe("the image build lock (conf.d/neo-preboot.conf, which mkinitramfs sources)", () => {
+	const CONF = join(
+		REPO,
+		"install/preboot/conf/initramfs.conf.d/neo-preboot.conf",
+	);
+	/** What mkinitramfs does: it has CONFDIR and outfile, sources conf.d in its own shell, then builds. */
+	const build = (vars: string) => {
+		const conf = join(h.dir, "neo-preboot.conf");
+		writeFileSync(
+			conf,
+			readFileSync(CONF, "utf8").replaceAll("/run", join(h.dir, "run")),
+		);
+		const building = join(h.state, "building");
+		const script = `${vars}\n. "${conf}"\nmkdir "${building}" 2>/dev/null || echo OVERLAP >>"${h.state}/calls"\n/bin/sleep 1\nrmdir "${building}" 2>/dev/null\necho "built MODULES=$MODULES"`;
+		return new Promise<string>((resolve) => {
+			const child = spawn("/bin/sh", ["-c", script], { env: h.env() });
+			let out = "";
+			child.stdout.on("data", (d) => {
+				out += d;
+			});
+			child.on("close", (code) => resolve(`${code} ${out.trim()}`));
+		});
+	};
+	const MKINITRAMFS = "CONFDIR=/etc/initramfs-tools; outfile=/boot/x.new";
+
+	test("two builds run one after the other", async () => {
+		h = new Host();
+		mkdirSync(join(h.dir, "run"));
+		const both = await Promise.all([build(MKINITRAMFS), build(MKINITRAMFS)]);
+		expect(both).toEqual(["0 built MODULES=dep", "0 built MODULES=dep"]);
+		expect(h.calls()).not.toContain("OVERLAP");
+	});
+
+	test("the copy inside the image takes no lock at boot, and a build without /run goes on", async () => {
+		h = new Host();
+		expect(await build(MKINITRAMFS)).toBe("0 built MODULES=dep");
+		mkdirSync(join(h.dir, "run"));
+		expect(await build("")).toBe("0 built MODULES=dep");
+		expect(h.calls().filter((c) => c.startsWith("flock"))).toEqual([]);
+	});
+});
+
 describe("status", () => {
 	test("--json is an EncryptionStatus once neod adds its own fields", () => {
 		bootHost({ "6.12.1": listing() });

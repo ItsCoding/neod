@@ -640,8 +640,8 @@ cmd_refresh() {
 		esac
 	done
 	[ -f "$(p "$PB_CONF")" ] || { conv_note "no $PB_CONF: nothing to refresh"; return 0; }
-	# One rebuild at a time: the path unit fires for the very change that "Rebuild now" is run for, and two update-initramfs write the same file. The second
-	# one waits, then reads what the first one left.
+	# One refresh at a time: the path unit fires for the very change that "Rebuild now" is run for. The second one waits, then reads what the first one left.
+	# A build of apt beside this one is held off by the lock that conf/initramfs.conf.d/neo-preboot.conf takes inside mkinitramfs.
 	mkdir -p "$(p /run)"
 	exec 9>"$(p /run/neo-preboot-refresh.lock)"
 	flock 9 || conv_die "the lock of the refresh could not be taken. Nothing was changed."

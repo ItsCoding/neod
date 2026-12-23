@@ -96,11 +96,11 @@ update-initramfs)
 flock)
 	# a real lock between the stand-ins: held until the script that asked for it has ended
 	echo "flock $*" >>"$S/calls"
-	until mkdir "$S/flock.held" 2>/dev/null; do /bin/sleep 0.1; done
+	until mkdir "$S/flock.held.$1" 2>/dev/null; do /bin/sleep 0.1; done
 	(
 		while kill -0 "$PPID" 2>/dev/null; do /bin/sleep 0.1; done
-		rmdir "$S/flock.held"
-	) </dev/null >/dev/null 2>&1 9>&- &
+		rmdir "$S/flock.held.$1"
+	) </dev/null >/dev/null 2>&1 8>&- 9>&- &
 	exit 0
 	;;
 cryptsetup)
