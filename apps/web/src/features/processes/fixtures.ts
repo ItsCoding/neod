@@ -1,4 +1,5 @@
 import type {
+	NasAnswer,
 	ProcessesOverviewEvent,
 	ProcessUse,
 	ShareLive,
@@ -249,6 +250,63 @@ export function share(name: string, over: Partial<ShareLive> = {}): ShareLive {
 	};
 }
 
+type Judgement = ShareLive["judgement"];
+
+export function holder(
+	key: string,
+	certainty: Judgement["holders"][number]["certainty"],
+	over: Partial<Judgement["holders"][number]> = {},
+): Judgement["holders"][number] {
+	return {
+		key,
+		certainty,
+		direction: certainty === "open" ? null : "read",
+		alsoPossible: null,
+		moved: false,
+		...over,
+	};
+}
+
+/** A share with its judgement in one go. */
+export function judged(
+	name: string,
+	judgement: Partial<Judgement>,
+	over: Partial<ShareLive> = {},
+): ShareLive {
+	return share(name, {
+		...over,
+		judgement: { ...share(name).judgement, ...judgement },
+	});
+}
+
+export function answer(over: Partial<NasAnswer> = {}): NasAnswer {
+	return {
+		state: "idle",
+		share: null,
+		direction: null,
+		rateBps: 0,
+		requestsPerSec: 0,
+		who: null,
+		why: null,
+		file: null,
+		openNames: [],
+		moreShares: 0,
+		...over,
+	};
+}
+
+/** The mock's busy moment: immich reads a photo. */
+export const BUSY = answer({
+	state: "data",
+	share: "photos",
+	direction: "read",
+	rateBps: 12 * MB,
+	requestsPerSec: 140,
+	who: { certainty: "likely", names: ["immich-server"], more: 0 },
+	why: "moved",
+	file: "/2024/IMG_0412.HEIC",
+});
+
 type Sample = Extract<ProcessesOverviewEvent, { kind: "sample" }>;
 
 export function sample(
@@ -260,18 +318,7 @@ export function sample(
 		at: 1_000,
 		windowMs: 6_000,
 		stale: false,
-		answer: {
-			state: "idle",
-			share: null,
-			direction: null,
-			rateBps: 0,
-			requestsPerSec: 0,
-			who: null,
-			why: null,
-			file: null,
-			openNames: [],
-			moreShares: 0,
-		},
+		answer: answer(),
 		processes,
 		totalProcesses: 214,
 		truncated: false,

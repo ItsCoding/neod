@@ -70,7 +70,7 @@ export interface ListRow {
 }
 
 /** A process neod could not describe yet: it has no user and no command line, which is not to say it is the host's. */
-const undescribed = (p: ProcessUse) =>
+export const undescribed = (p: ProcessUse) =>
 	!p.kernel && p.command === "" && p.user === "";
 
 const typeOf = (p: ProcessUse): "process" | "kernel" | "nfs" =>
