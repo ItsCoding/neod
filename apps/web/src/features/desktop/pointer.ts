@@ -4,13 +4,17 @@ import {
 	type Edge,
 	pickUpRect,
 	resizeRect,
+	type SnapTarget,
 	sameRect,
-	zoneAt,
-	zoneRect,
+	snapAt,
+	targetRect,
 } from "./geometry";
-import { DRAG_THRESHOLD } from "./limits";
-import type { DesktopController } from "./store";
-import type { Rect, SnapZone, WinId } from "./types";
+import type { LayoutId } from "./layouts";
+import { DRAG_THRESHOLD, SNAP_EDGE } from "./limits";
+import { placeWindow } from "./snap-actions";
+import type { DesktopController, DragUi } from "./store";
+import type { Rect, WinId } from "./types";
+import { writeRect } from "./write-rect";
 
 /**
  * Pointer drags (spec 3.2): the frame's left/top/width/height are written to its style in
@@ -26,13 +30,6 @@ type Session = {
 	target: HTMLElement;
 	pointerId: number;
 };
-
-function writeRect(frame: HTMLElement, rect: Rect) {
-	frame.style.left = `${rect.x}px`;
-	frame.style.top = `${rect.y}px`;
-	frame.style.width = `${rect.w}px`;
-	frame.style.height = `${rect.h}px`;
-}
 
 /** Pointer position relative to the window layer (the frame's offset parent). */
 function layerPoint(
@@ -133,7 +130,48 @@ function begin(
 	return { controller, id, frame, target, pointerId: event.pointerId };
 }
 
-/** Drag the window by its title bar; snaps to a zone near the edges on release. */
+/** The bar opens when the pointer comes this near the middle of the top edge, and closes further away. */
+const BAR_NEAR = { x: 110, y: 56 };
+const BAR_FAR = { x: 30, y: 120 };
+
+/**
+ * The bar of layouts for a pointer at `point` (layer coordinates): open or closed, and the place of the open bar under the
+ * pointer (`client` coordinates, against the boxes on screen).
+ */
+function barAt(
+	layer: Element | null,
+	wasOpen: boolean,
+	point: { x: number; y: number },
+	area: Rect,
+	client: { x: number; y: number },
+): NonNullable<DragUi["bar"]> {
+	const bar = layer?.querySelector<HTMLElement>(".wm-snapbar");
+	const reach = wasOpen ? (bar?.offsetWidth ?? 0) / 2 + BAR_FAR.x : BAR_NEAR.x;
+	const open =
+		Math.abs(point.x - (area.x + area.w / 2)) < reach &&
+		point.y < (wasOpen ? BAR_FAR.y : BAR_NEAR.y);
+	let hit: SnapTarget | null = null;
+	if (open) {
+		for (const box of bar?.querySelectorAll<HTMLElement>("b[data-layout]") ??
+			[]) {
+			const r = box.getBoundingClientRect();
+			if (
+				client.x >= r.left &&
+				client.x <= r.right &&
+				client.y >= r.top &&
+				client.y <= r.bottom
+			)
+				hit = {
+					kind: "place",
+					layout: box.dataset.layout as LayoutId,
+					index: Number(box.dataset.index),
+				};
+		}
+	}
+	return { open, hit };
+}
+
+/** Drag the window by its title bar; an edge, a corner or the bar at the top puts it into a place on release. */
 export function startMove(
 	event: ReactPointerEvent<HTMLElement>,
 	controller: DesktopController,
@@ -146,11 +184,13 @@ export function startMove(
 	const win = state0.windows[id];
 	if (!win) return;
 	const area = state0.area;
+	const layer = session.frame.parentElement;
 	const startPointer = { x: event.clientX, y: event.clientY };
 	let base: Rect = win.bounds;
 	let anchor = startPointer;
 	let started = false;
-	let zone: SnapZone | null = null;
+	let target: SnapTarget | null = null;
+	let ui = "";
 
 	drive(
 		session,
@@ -165,7 +205,8 @@ export function startMove(
 					return null;
 				}
 				started = true;
-				controller.drag.set({ dragging: true, snap: null });
+				controller.picker.set(null);
+				controller.assist.set(null);
 				if (win.state === "maximized" || win.state === "tiled") {
 					base = pickUpRect(
 						win.bounds,
@@ -186,26 +227,43 @@ export function startMove(
 				area,
 				win.min,
 			);
-			const snapping = controller.prefs.get().snapping;
-			const target = snapping.enabled
-				? zoneAt(layerPoint(session.frame, move), area, {
-						threshold: snapping.edgeThreshold,
-						quarters: snapping.quarters,
-					})
-				: null;
-			if (target !== zone) {
-				zone = target;
+			const snapping = controller.prefs.get().snapping.enabled;
+			const point = layerPoint(session.frame, move);
+			const bar =
+				snapping && controller.options.get().bar
+					? barAt(
+							layer,
+							controller.drag.get().bar?.open === true,
+							point,
+							area,
+							{ x: move.clientX, y: move.clientY },
+						)
+					: null;
+			// A place of the open bar counts before the edges; under the open bar only the very top still maximizes.
+			target =
+				bar?.hit ??
+				(snapping && (!bar?.open || point.y <= area.y + SNAP_EDGE)
+					? snapAt(point, area)
+					: null);
+			const key = JSON.stringify([target, bar]);
+			if (key !== ui) {
+				ui = key;
 				controller.drag.set({
 					dragging: true,
-					snap: target ? zoneRect(target, area) : null,
+					snap: target ? targetRect(target, area) : null,
+					bar,
 				});
 			}
 			return next;
 		},
 		(final) => {
 			if (!final || !started) return;
-			if (zone) {
-				controller.store.dispatch({ type: "tile", id, zone });
+			if (target?.kind === "max") {
+				controller.store.dispatch({ type: "tile", id, zone: "max" });
+				return;
+			}
+			if (target) {
+				placeWindow(controller, id, target.layout, target.index);
 				return;
 			}
 			controller.store.dispatch({ type: "moveTo", id, bounds: final });

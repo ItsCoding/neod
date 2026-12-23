@@ -68,7 +68,7 @@ describe("DesktopShell", () => {
 
 		key("ArrowLeft", chord);
 		expect(list()?.state).toBe("tiled");
-		expect(list()?.tile).toBe("left");
+		expect(list()?.tile).toEqual({ x: 0, y: 0, w: 0.5, h: 1 });
 		key("ArrowUp", chord);
 		expect(list()?.state).toBe("maximized");
 		key("ArrowUp", chord);

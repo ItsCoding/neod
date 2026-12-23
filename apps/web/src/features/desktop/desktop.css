@@ -597,6 +597,175 @@ button.mb-b:focus-visible {
 	font: inherit;
 }
 
+/* ---- snapping: the layouts at the green button, in the drag bar, the offer of windows and the shared border ---- */
+.wm-tl-g {
+	position: relative;
+}
+.wm-tl-g::after {
+	content: "";
+	position: absolute;
+	inset: -6px;
+}
+.wm-picker {
+	position: fixed;
+	z-index: 130;
+	padding: 8px;
+	border-radius: 12px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+}
+.wm-lay-grid {
+	display: grid;
+	grid-template-columns: repeat(3, 92px);
+	gap: 8px;
+}
+.wm-lay {
+	position: relative;
+	width: 92px;
+	height: 58px;
+}
+.wm-lay button,
+.wm-lay b {
+	position: absolute;
+	border: 1px solid var(--line-2);
+	border-radius: 4px;
+	background: var(--surface-2);
+	padding: 0;
+}
+.wm-lay button:hover,
+.wm-lay button:focus-visible,
+.wm-lay b.on {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+.wm-lay button:focus-visible {
+	outline: 2px solid var(--fg);
+	outline-offset: 0;
+	z-index: 1;
+}
+.wm-lay-cap {
+	margin-top: 7px;
+	min-height: 17px;
+	font-size: 11.5px;
+	color: var(--fg-2);
+	text-align: center;
+}
+.wm-snapbar {
+	position: absolute;
+	top: 8px;
+	translate: -50% 0;
+	z-index: 5200;
+	display: flex;
+	gap: 8px;
+	padding: 8px;
+	border-radius: 12px;
+	background: var(--surface);
+	border: 1px solid var(--line-2);
+	box-shadow: var(--shadow-pop);
+	pointer-events: none;
+	white-space: nowrap;
+}
+.wm-snapbar.is-closed {
+	padding: 4px 14px;
+	border-radius: 99px;
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+.wm-assist {
+	position: absolute;
+	z-index: 4000;
+	border: 2px dashed var(--accent-line);
+	border-radius: 12px;
+	background: color-mix(in srgb, var(--bg) 55%, transparent);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: safe center;
+	gap: 10px;
+	padding: 12px;
+	overflow: auto;
+}
+.wm-assist.is-next {
+	border-style: solid;
+	background: color-mix(in srgb, var(--surface) 88%, transparent);
+}
+.wm-assist h4 {
+	font-size: 12.5px;
+	font-weight: 600;
+}
+.wm-assist small {
+	color: var(--fg-3);
+}
+.wm-assist-list {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 10px;
+}
+.wm-assist-card {
+	width: 128px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 10px 8px;
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	background: var(--surface-2);
+	font-size: 12px;
+	text-align: center;
+}
+.wm-assist-card:hover,
+.wm-assist-card:focus-visible {
+	border-color: var(--accent);
+}
+.wm-desktop .wm-assist-card .dk-t {
+	width: 30px;
+	flex: none;
+}
+.wm-split {
+	position: absolute;
+	touch-action: none;
+}
+.wm-split-v {
+	width: 12px;
+	margin-left: -6px;
+	cursor: col-resize;
+}
+.wm-split-h {
+	height: 12px;
+	margin-top: -6px;
+	cursor: row-resize;
+}
+.wm-split::after {
+	content: "";
+	position: absolute;
+	border-radius: 3px;
+	background: var(--accent);
+	opacity: 0;
+}
+.wm-split-v::after {
+	left: 4px;
+	width: 4px;
+	top: 8px;
+	bottom: 8px;
+}
+.wm-split-h::after {
+	top: 4px;
+	height: 4px;
+	left: 8px;
+	right: 8px;
+}
+.wm-split:hover::after,
+.wm-split:focus-visible::after,
+.wm-split.is-on::after {
+	opacity: 1;
+}
+.wm-split:focus-visible {
+	outline: 0;
+}
+
 /* ---- Dock ---- */
 .wm-dock {
 	position: absolute;

@@ -28,10 +28,12 @@ import { AppIcon } from "./AppIcon";
 import { useController, useServiceIcon, useWindowTitles } from "./context";
 import { DesktopMenu } from "./DesktopMenu";
 import { toggleFrameFullscreen } from "./fullscreen";
+import { GreenButton } from "./GreenButton";
 import { type Edge, growRect } from "./geometry";
 import { KEY_STEP, KEY_STEP_BIG } from "./limits";
 import { startMove, startResize } from "./pointer";
 import { chordLabel } from "./shortcut-labels";
+import { halveWindow, openPicker } from "./snap-actions";
 import { useSignal, useStoreSelector } from "./store";
 import type { WinId } from "./types";
 import { WINDOW_BORDER } from "./WindowAppFrame";
@@ -80,6 +82,8 @@ export function WindowFrame({
 	const bodyRef = useRef<HTMLDivElement | null>(null);
 	const lastFocus = useRef<HTMLElement | null>(null);
 	const focusBodyAfterMenu = useRef(false);
+	/** "Layouts…" of the window menu: the picker opens once the menu is closed, so the menu cannot take the focus back. */
+	const layoutsAfterMenu = useRef(false);
 	const layerRef = useRef<HTMLElement | null>(null);
 	const guardMessage = useRef<string | null>(null);
 	const [closeAsk, setCloseAsk] = useState<{
@@ -373,16 +377,7 @@ export function WindowFrame({
 									>
 										<Icon name="minus" />
 									</button>
-									<button
-										type="button"
-										className="wm-tl wm-tl-g"
-										aria-label={zoomLabel}
-										onClick={() =>
-											store.dispatch({ type: "toggleMaximize", id })
-										}
-									>
-										<Icon name={maximized ? "minimize" : "maximize"} />
-									</button>
+									<GreenButton id={id} maximized={maximized} />
 								</div>
 								{sidebarApp ? (
 									<button
@@ -440,6 +435,12 @@ export function WindowFrame({
 									align="end"
 									label="Window menu"
 									onCloseAutoFocus={(event) => {
+										if (layoutsAfterMenu.current) {
+											layoutsAfterMenu.current = false;
+											event.preventDefault();
+											openPicker(controller, id);
+											return;
+										}
 										// Move and Resize take the keyboard: focus goes into the window, not back to the menu button.
 										if (!focusBodyAfterMenu.current) return;
 										focusBodyAfterMenu.current = false;
@@ -468,28 +469,35 @@ export function WindowFrame({
 										},
 										{ divider: true },
 										{
-											label: "Minimize",
-											icon: "minus",
-											kbd: chordLabel("M"),
-											onSelect: () => store.dispatch({ type: "minimize", id }),
+											label: "Layouts…",
+											icon: "grid",
+											kbd: chordLabel("S"),
+											onSelect: () => {
+												layoutsAfterMenu.current = true;
+											},
+										},
+										{
+											label: "Left half",
+											kbd: chordLabel("←"),
+											onSelect: () => halveWindow(controller, id, "left"),
+										},
+										{
+											label: "Right half",
+											kbd: chordLabel("→"),
+											onSelect: () => halveWindow(controller, id, "right"),
 										},
 										{
 											label: zoomLabel,
 											icon: maximized ? "minimize" : "maximize",
+											kbd: chordLabel("↑"),
 											onSelect: () =>
 												store.dispatch({ type: "toggleMaximize", id }),
 										},
 										{
-											label: "Tile left",
-											kbd: chordLabel("←"),
-											onSelect: () =>
-												store.dispatch({ type: "tile", id, zone: "left" }),
-										},
-										{
-											label: "Tile right",
-											kbd: chordLabel("→"),
-											onSelect: () =>
-												store.dispatch({ type: "tile", id, zone: "right" }),
+											label: "Minimize",
+											icon: "minus",
+											kbd: chordLabel("M"),
+											onSelect: () => store.dispatch({ type: "minimize", id }),
 										},
 										{ divider: true },
 										{

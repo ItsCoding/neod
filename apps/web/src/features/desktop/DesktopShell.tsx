@@ -75,6 +75,9 @@ import { type DesktopPrefs, loadPrefs } from "./prefs";
 import { createInitialState } from "./reducer";
 import { type AppDef, findApp, type WindowContentProps } from "./registry";
 import { ShortcutsDialog } from "./ShortcutsDialog";
+import { SnapAssist } from "./SnapAssist";
+import { SnapBar } from "./SnapBar";
+import { Splitters } from "./Splitters";
 import { setServicePath } from "./service-path";
 import { openServiceInTab } from "./service-tab";
 import {
@@ -89,6 +92,7 @@ import {
 } from "./store";
 import type { DesktopState, Rect } from "./types";
 import { WindowFrame } from "./WindowFrame";
+import { loadWindowOptions } from "./window-options";
 import { appTitleOf, windowTitle } from "./window-title";
 
 /** A page of Settings the launcher finds by name ("Access by network"). */
@@ -270,6 +274,7 @@ export function DesktopShell({
 			pins: pins ?? prefs.placement.dock,
 			prefs,
 			storage: localStorage,
+			windowOptions: loadWindowOptions(localStorage),
 			onPrefsChange: (next) => onPrefsChangeRef.current?.(next),
 			onLimit: () =>
 				toastRef.current("Too many windows open", {
@@ -958,6 +963,9 @@ function Desktop({
 							<WindowHost key={id} id={id} apps={apps} render={renderWindow} />
 						))}
 					</ServiceIconProvider>
+					<Splitters />
+					<SnapAssist apps={apps} />
+					<SnapBar />
 					{drag.snap ? (
 						<div
 							className="wm-snap"

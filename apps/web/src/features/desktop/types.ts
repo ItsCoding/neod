@@ -3,10 +3,10 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Size = { w: number; h: number };
 
 export type WinId = string;
-/** Half and quarter zones a window can be tiled to. */
+/** The halves and quarters the keys and the screen edges name. */
 export type TileZone = "left" | "right" | "tl" | "tr" | "bl" | "br";
-/** What dragging a window to a screen edge can do: a tile zone, or maximize (top edge). */
-export type SnapZone = TileZone | "max";
+/** A snapped window's place: parts (0 to 1) of the free desktop, so it survives a resize and a moved border. */
+export type Place = { x: number; y: number; w: number; h: number };
 export type WinState = "normal" | "minimized" | "maximized" | "tiled";
 /** The state a minimized window returns to. */
 export type RestoreState = "normal" | "maximized" | "tiled";
@@ -28,7 +28,7 @@ export type Win = {
 	state: WinState;
 	/** The state `state === "minimized"` returns to. */
 	before: RestoreState;
-	tile: TileZone | null;
+	tile: Place | null;
 	/** Bounds before maximize or tile; null while the window is `normal`. */
 	restore: Rect | null;
 	/** False for a window restored from storage as minimized until it is first shown (content is not mounted before). */

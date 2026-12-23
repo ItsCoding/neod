@@ -532,7 +532,7 @@ test("the menu bar's Window menu lists windows and tiles the focused one", async
 	await openDesktop(page, server);
 	await openApp(page, "Settings");
 	await page.getByRole("button", { name: "Window", exact: true }).click();
-	await page.getByRole("menuitem", { name: /^Tile left/ }).click();
+	await page.getByRole("menuitem", { name: /^Left half/ }).click();
 	await expect(win(page, "Settings")).toHaveAttribute("data-state", "tiled");
 });
 
@@ -1263,11 +1263,9 @@ test("turning snapping off lets a window rest at the edge", async ({
 }) => {
 	await openDesktop(page, server);
 	const settings = await openDesktopSettings(page);
-	await settings
-		.getByRole("switch", { name: "Snap windows to the screen edges" })
-		.press("Space");
+	await settings.getByRole("switch", { name: "Snap windows" }).press("Space");
 	await expect(
-		settings.getByRole("switch", { name: "Snap windows to the screen edges" }),
+		settings.getByRole("switch", { name: "Snap windows" }),
 	).not.toBeChecked();
 
 	const area = await workArea(page);

@@ -1,7 +1,9 @@
 import { cascade, clampRect, sameRect, zoneRect } from "./geometry";
+import { placeRect, samePlace, ZONES } from "./layouts";
 import { DEFAULT_MIN_SIZE, DEFAULT_SIZE, MAX_WINDOWS } from "./limits";
 import type {
 	DesktopState,
+	Place,
 	Rect,
 	RestoreState,
 	Size,
@@ -34,6 +36,10 @@ export type Action =
 	| { type: "minimize"; id: WinId }
 	| { type: "toggleMaximize"; id: WinId }
 	| { type: "tile"; id: WinId; zone: TileZone | "max" }
+	/** Puts the window into a place of a layout (the picker, the drag bar, the edges); never takes it out again. */
+	| { type: "snap"; id: WinId; place: Place }
+	/** A moved shared border: several snapped windows change their places at once. */
+	| { type: "places"; places: Readonly<Record<WinId, Place>> }
 	| { type: "restore"; id: WinId }
 	| { type: "moveTo"; id: WinId; bounds: Rect }
 	| { type: "navigate"; id: WinId; href: string; key: string }
@@ -103,7 +109,7 @@ function raise(state: DesktopState, id: WinId): DesktopState {
 /** Bounds of a window in the given display state, for the current area. */
 function boundsFor(win: Win, area: Rect, display: RestoreState): Rect {
 	if (display === "maximized") return zoneRect("max", area);
-	if (display === "tiled" && win.tile) return zoneRect(win.tile, area);
+	if (display === "tiled" && win.tile) return placeRect(win.tile, area);
 	return clampRect(win.bounds, area, win.min);
 }
 
@@ -217,19 +223,43 @@ function tile(
 	if (zone === "max")
 		return win.state === "maximized" ? state : toggleMaximize(state, id);
 	// Tiling a tile again takes it back out.
-	if (win.state === "tiled" && win.tile === zone) return restore(state, id);
+	if (win.state === "tiled" && samePlace(win.tile, ZONES[zone]))
+		return restore(state, id);
+	return snap(state, id, ZONES[zone]);
+}
+
+function snap(state: DesktopState, id: WinId, place: Place): DesktopState {
+	const win = state.windows[id];
+	if (!win) return state;
 	const base = win.state === "minimized" ? win.before : win.state;
 	const restoreRect =
 		base === "normal" ? win.bounds : (win.restore ?? win.bounds);
 	const next = update(state, id, {
 		state: "tiled",
 		before: "normal",
-		tile: zone,
+		tile: place,
 		restore: restoreRect,
-		bounds: zoneRect(zone, state.area),
+		bounds: placeRect(place, state.area),
 		mountedOnce: true,
 	});
 	return raise(next, id);
+}
+
+/** New places for windows that are snapped already (a shared border moved): no z-order or focus change. */
+function moveBorders(
+	state: DesktopState,
+	places: Readonly<Record<WinId, Place>>,
+): DesktopState {
+	let next = state;
+	for (const [id, place] of Object.entries(places)) {
+		const win = next.windows[id];
+		if (win?.state !== "tiled" || samePlace(win.tile, place)) continue;
+		next = update(next, id, {
+			tile: place,
+			bounds: placeRect(place, next.area),
+		});
+	}
+	return next;
 }
 
 /** Back to a normal window at the bounds before maximize or tile (a minimized window is shown again). */
@@ -312,6 +342,10 @@ export function reduce(state: DesktopState, action: Action): DesktopState {
 			return toggleMaximize(state, action.id);
 		case "tile":
 			return tile(state, action.id, action.zone);
+		case "snap":
+			return snap(state, action.id, action.place);
+		case "places":
+			return moveBorders(state, action.places);
 		case "restore":
 			return restore(state, action.id);
 		case "moveTo":

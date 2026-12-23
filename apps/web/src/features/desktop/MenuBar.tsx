@@ -13,6 +13,7 @@ import { openApp } from "./dock-model";
 import { type ProjectLinkId, projectLinks } from "./project-links";
 import type { AppDef } from "./registry";
 import { chordLabel, modLabel } from "./shortcut-labels";
+import { halveWindow } from "./snap-actions";
 import { useChromeState } from "./store";
 import type { WinId } from "./types";
 
@@ -139,20 +140,16 @@ export function MenuBar({
 				current && store.dispatch({ type: "toggleMaximize", id: current.id }),
 		},
 		{
-			label: "Tile left",
+			label: "Left half",
 			kbd: chordLabel("←"),
 			disabled: !current,
-			onSelect: () =>
-				current &&
-				store.dispatch({ type: "tile", id: current.id, zone: "left" }),
+			onSelect: () => current && halveWindow(controller, current.id, "left"),
 		},
 		{
-			label: "Tile right",
+			label: "Right half",
 			kbd: chordLabel("→"),
 			disabled: !current,
-			onSelect: () =>
-				current &&
-				store.dispatch({ type: "tile", id: current.id, zone: "right" }),
+			onSelect: () => current && halveWindow(controller, current.id, "right"),
 		},
 		{
 			label: current?.chromeless ? "Exit fill" : "Fill window",

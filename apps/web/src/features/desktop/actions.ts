@@ -2,6 +2,7 @@ import { buildDockModel, dockClickAction, openApp } from "./dock-model";
 import { toggleFrameFullscreen } from "./fullscreen";
 import type { ShortcutAction } from "./keyboard";
 import type { AppDef } from "./registry";
+import { halveWindow, openPicker } from "./snap-actions";
 import type { DesktopController } from "./store";
 import type { DesktopState, Win } from "./types";
 
@@ -48,9 +49,11 @@ export function runShortcut(
 			if (current) store.dispatch({ type: "toggleMaximize", id: current.id });
 			return;
 		case "tile":
-			if (current) {
-				store.dispatch({ type: "tile", id: current.id, zone: action.zone });
-			}
+			if (current)
+				halveWindow(controller, current.id, action.zone, { keyboard: true });
+			return;
+		case "layouts":
+			if (current) openPicker(controller, current.id);
 			return;
 		case "cycle":
 			store.dispatch({ type: "cycle", dir: action.dir });

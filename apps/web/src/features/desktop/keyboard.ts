@@ -14,6 +14,8 @@ export type ShortcutAction =
 	| { type: "minimize" }
 	| { type: "zoom" }
 	| { type: "tile"; zone: "left" | "right" }
+	/** The layouts of the front window. */
+	| { type: "layouts" }
 	| { type: "cycle"; dir: 1 | -1 }
 	| { type: "dock"; index: number }
 	| { type: "fullscreen" }
@@ -77,6 +79,8 @@ export function matchShortcut(
 				return { type: "tile", zone: "right" };
 			case "KeyA":
 				return { type: "drawer" };
+			case "KeyS":
+				return { type: "layouts" };
 			case "KeyF":
 				return { type: "fullscreen" };
 			case "Backquote":

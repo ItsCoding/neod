@@ -3,6 +3,7 @@ import { appKeyOf } from "@/features/native/nav-model";
 import {
 	hydrateLayout,
 	LAYOUT_KEY,
+	LEGACY_LAYOUT_KEY,
 	loadLayout,
 	parseLayout,
 	SAVE_DELAY_MS,
@@ -52,7 +53,7 @@ describe("persistence round trip", () => {
 		expect(find("a")?.state).toBe("maximized");
 		expect(find("a")?.href).toBe("/a");
 		expect(find("b")?.state).toBe("tiled");
-		expect(find("b")?.tile).toBe("left");
+		expect(find("b")?.tile).toEqual({ x: 0, y: 0, w: 0.5, h: 1 });
 		expect(find("b")?.svc).toBe("route1");
 		expect(find("c")?.state).toBe("minimized");
 	});
@@ -196,7 +197,7 @@ describe("the sidebar state of a window", () => {
 		expect(Object.values(state.windows)[0]?.sidebar).toBeNull();
 	});
 
-	it("rejects a sidebar value that is not true, false or null", () => {
+	it("reads a sidebar value that is not true, false or null as by width", () => {
 		const raw = JSON.stringify({
 			v: 1,
 			windows: [
@@ -214,7 +215,7 @@ describe("the sidebar state of a window", () => {
 				},
 			],
 		});
-		expect(parseLayout(raw)).toBeNull();
+		expect(parseLayout(raw)?.windows[0]?.sidebar).toBeNull();
 	});
 });
 
@@ -315,39 +316,82 @@ describe("schema rejection", () => {
 		["nothing stored", null],
 		["not json", "{nope"],
 		["a string", JSON.stringify("x")],
-		["another version", JSON.stringify({ v: 2, windows: [] })],
+		["another version", JSON.stringify({ v: 3, windows: [] })],
 		["no windows", JSON.stringify({ v: 1 })],
-		[
-			"an unknown state",
-			JSON.stringify({ v: 1, windows: [{ ...good, state: "floating" }] }),
-		],
-		[
-			"a non-finite bound",
-			JSON.stringify({
-				v: 1,
-				windows: [{ ...good, bounds: { x: 0, y: 0, w: "400", h: 300 } }],
-			}),
-		],
-		[
-			"too many windows",
-			JSON.stringify({ v: 1, windows: Array.from({ length: 25 }, () => good) }),
-		],
-		[
-			"an overlong href",
-			JSON.stringify({
-				v: 1,
-				windows: [{ ...good, href: `/${"x".repeat(3000)}` }],
-			}),
-		],
-		[
-			"an unknown tile zone",
-			JSON.stringify({
-				v: 1,
-				windows: [{ ...good, tile: "middle", state: "tiled" }],
-			}),
-		],
 	])("rejects %s", (_name, raw) => {
 		expect(parseLayout(raw)).toBeNull();
+	});
+
+	it.each([
+		["a non-finite bound", { bounds: { x: 0, y: 0, w: "400", h: 300 } }],
+		["an overlong href", { href: `/${"x".repeat(3000)}` }],
+		["no key", { key: "" }],
+	])("leaves out only the window with %s", (_name, damage) => {
+		for (const v of [1, 2]) {
+			const raw = JSON.stringify({
+				v,
+				windows: [{ ...good, key: "bad", ...damage }, null, good],
+			});
+			expect(parseLayout(raw)?.windows.map((w) => w.key)).toEqual(["a"]);
+		}
+	});
+
+	it.each([
+		["an unknown state", { state: "floating" }],
+		["an unknown tile zone", { tile: "middle", state: "tiled" }],
+		[
+			"a place outside the desktop",
+			{ tile: { x: 0.8, y: 0, w: 0.5, h: 1 }, state: "tiled" },
+		],
+	])("keeps a window with %s as a normal one", (_name, damage) => {
+		const layout = parseLayout(
+			JSON.stringify({ v: 2, windows: [{ ...good, ...damage }] }),
+		);
+		if (!layout) throw new Error("layout");
+		const { state } = hydrateLayout(layout, { area });
+		expect(Object.values(state.windows).map((w) => w.state)).toEqual([
+			"normal",
+		]);
+	});
+
+	it("keeps the top-most windows of more than the desktop holds", () => {
+		const layout = parseLayout(
+			JSON.stringify({
+				v: 2,
+				windows: Array.from({ length: 30 }, (_, i) => ({
+					...good,
+					key: `k${i}`,
+				})),
+			}),
+		);
+		expect(layout?.windows).toHaveLength(24);
+		expect(layout?.windows.at(-1)?.key).toBe("k29");
+	});
+
+	it("reads the old key once, and never writes it", () => {
+		const stored = new Map<string, string>([
+			[
+				LEGACY_LAYOUT_KEY,
+				JSON.stringify({
+					v: 1,
+					windows: [{ ...good, state: "tiled", tile: "br" }],
+				}),
+			],
+		]);
+		const storage = { getItem: (key: string) => stored.get(key) ?? null };
+		const old = loadLayout(storage, { area });
+		expect(Object.values(old?.state.windows ?? {})[0]?.tile).toEqual({
+			x: 0.5,
+			y: 0.5,
+			w: 0.5,
+			h: 0.5,
+		});
+		// A new layout wins over the old one, also an empty one; a broken new one falls back.
+		stored.set(LAYOUT_KEY, JSON.stringify({ v: 2, windows: [] }));
+		expect(loadLayout(storage, { area })?.state.order).toEqual([]);
+		stored.set(LAYOUT_KEY, "{broken");
+		expect(loadLayout(storage, { area })?.state.order).toHaveLength(1);
+		expect(LAYOUT_KEY).not.toBe(LEGACY_LAYOUT_KEY);
 	});
 
 	it("accepts a valid layout without pins", () => {
