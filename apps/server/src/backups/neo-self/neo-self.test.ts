@@ -133,6 +133,14 @@ async function backup(trigger: "manual" | "scheduled" = "manual") {
 	return jobId;
 }
 
+describe("a restore point of neod", () => {
+	test("says which run made it", async () => {
+		await backup();
+		const [point] = await items.points(NEO_ITEM_ID);
+		expect(point?.runId).toBe(items.runs({ itemId: NEO_ITEM_ID })[0]?.id);
+	});
+});
+
 describe("the neod item", () => {
 	test("can run once its backup is attached, and not before", async () => {
 		expect(items.neo?.canRun()).toBe(true);

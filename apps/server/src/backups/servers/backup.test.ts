@@ -453,6 +453,8 @@ describe("backing up a compose project", () => {
 		]);
 		const points = await t.items.points(item);
 		expect(points[0]).toMatchObject({ dumps: ["db"], filesStopped: true });
+		// which run made it: how a failed run's snapshot is found again
+		expect(points[0]?.runId).toBe(lastRun(item)?.id);
 		expect(existsSync(join(t.mirrorRoot, `${item}.stage`))).toBe(false);
 	});
 

@@ -187,6 +187,18 @@ describe("a folder item's clean-up", () => {
 	});
 });
 
+describe("a restore point of a stack", () => {
+	test("says which run made it", async () => {
+		await t.rig.deploy("app", APP_COMPOSE);
+		const stack = t.rig.h.service.store.byName("app") as { id: string };
+		const { jobId } = await t.rig.service.runNow("app");
+		await t.rig.done(jobId);
+		const [point] = await t.items.points(stackItemId(stack.id));
+		const [run] = t.items.runs({ itemId: stackItemId(stack.id), limit: 1 });
+		expect(point?.runId).toBe(run?.id);
+	});
+});
+
 describe("the copies made before an update", () => {
 	/** A stack with two safety copies and their rows. */
 	async function copies() {

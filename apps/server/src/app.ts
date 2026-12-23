@@ -76,6 +76,7 @@ import { createAssistant } from "./assistant/wiring.js";
 import { writeAudit } from "./auth/audit.js";
 import { RateLimiter } from "./auth/ratelimit.js";
 import { type Session, withoutPlainCookies } from "./auth/sessions.js";
+import { safetyBackups } from "./autoupdate/vm-safety-backups.js";
 import { createAutoUpdate } from "./autoupdate/wiring.js";
 import { logBackgroundFailure } from "./background-failure.js";
 import { attachBrowse } from "./backups/browse/index.js";
@@ -97,7 +98,6 @@ import { wireICloud } from "./backups/icloud/wiring.js";
 import { attachItemsNotify } from "./backups/items/notify.js";
 import { wireBackupItems } from "./backups/items/wiring.js";
 import { attachNeoSelfBackup } from "./backups/neo-self/index.js";
-import { startRestore } from "./backups/restore.js";
 import { BackupScheduler, dueSoonUser } from "./backups/scheduler.js";
 import { wireBackupServers } from "./backups/servers/wiring.js";
 import { takeoutAttention } from "./backups/takeout/attention.js";
@@ -2558,30 +2558,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 														: deps.host.vm,
 													...(backups
 														? {
-																backups: {
-																	hasTarget: (m: { id: string }) =>
-																		backups.store.settings(m.id).schedule
-																			?.target != null,
-																	runBeforeUpdate: (input: { name: string }) =>
-																		backups.runBeforeUpdate(input),
-																	restoreOver: async (
-																		backupId: string,
-																		name: string,
-																	) => {
-																		const started = await startRestore(
-																			backups,
-																			{
-																				backupId,
-																				mode: "overwrite",
-																				confirmName: name,
-																				firmware: "restore",
-																				safetySnapshot: false,
-																				opId: randomUUID(),
-																			},
-																		);
-																		return { jobId: started.jobId };
-																	},
-																},
+																backups: safetyBackups(backups),
 															}
 														: {}),
 													dataKey: deps.dataKey ?? null,
