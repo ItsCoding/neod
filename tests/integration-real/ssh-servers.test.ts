@@ -2,11 +2,12 @@ import { execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
 	ACCESS_SCRIPT,
 	ENROL_SCRIPT,
 } from "../../apps/server/src/vault/enrol.js";
+import type { PtyAttachment } from "../../packages/host/src/ports.js";
 import { spawnTextPty } from "../../packages/host/src/pty-text.js";
 import {
 	createRealTerminal,
@@ -387,6 +388,35 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 	});
 
 	describe("the terminal driver on the server", () => {
+		// whatever a test left open is ended here: a failed one must not leave its key files for the next one to find
+		const drivers: Array<ReturnType<typeof createRealTerminal>> = [];
+		const attachments: PtyAttachment[] = [];
+		afterEach(async () => {
+			for (const attached of attachments.splice(0)) attached.close();
+			for (const driver of drivers.splice(0)) await driver.drain?.();
+		});
+
+		/** An attachment with what its terminal said: a wait that fails says what was there instead. */
+		const watch = (attached: PtyAttachment) => {
+			attachments.push(attached);
+			let seen = "";
+			let ended: { code: number | null } | undefined;
+			attached.onData((chunk) => {
+				seen += Buffer.from(chunk).toString();
+			});
+			attached.onExit((code) => {
+				ended = { code };
+			});
+			return {
+				until: (text: string) =>
+					waitFor(
+						() => seen.includes(text),
+						() =>
+							`${JSON.stringify(text)} on the terminal; ${ended ? `the attachment ended with ${ended.code}` : "the attachment is open"}; seen: ${JSON.stringify(seen.slice(-4000))}`,
+					),
+			};
+		};
+
 		/** A driver whose resolver answers like the real one: a server told its tmux is missing keeps its sessions in neod from then on. */
 		const driverFor = (
 			initial: "tmux" | "neod",
@@ -419,6 +449,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				},
 				pinnedKeyDir: work,
 			});
+			drivers.push(driver);
 			return { driver, missing };
 		};
 
@@ -431,12 +462,11 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				cols: 100,
 				rows: 30,
 			});
-			let seen = "";
-			attached.onData((chunk) => {
-				seen += Buffer.from(chunk).toString();
-			});
+			const terminal = watch(attached);
+			// the prompt first: what is typed while ssh and tmux are still starting is not what this test is about
+			await terminal.until("$");
 			attached.write("echo from-$((20 + 22))\n");
-			await waitFor(() => seen.includes("from-42"));
+			await terminal.until("from-42");
 			attached.close();
 			await first.drain?.();
 
@@ -464,12 +494,10 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					cols: 100,
 					rows: 30,
 				});
-				let seen = "";
-				attached.onData((chunk) => {
-					seen += Buffer.from(chunk).toString();
-				});
+				const terminal = watch(attached);
+				await terminal.until("$");
 				attached.write("echo kept-$((1 + 1))\n");
-				await waitFor(() => seen.includes("kept-2"));
+				await terminal.until("kept-2");
 				attached.close();
 				const again = await kept.driver.attach(ID, {
 					target: TARGET,
@@ -477,11 +505,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					cols: 100,
 					rows: 30,
 				});
-				let replay = "";
-				again.onData((chunk) => {
-					replay += Buffer.from(chunk).toString();
-				});
-				await waitFor(() => replay.includes("kept-2"));
+				await watch(again).until("kept-2");
 				again.close();
 				// the connection ends: the shell exits
 				const control = await kept.driver.attach(ID, {
@@ -491,9 +515,11 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					rows: 30,
 					replay: false,
 				});
+				attachments.push(control);
 				control.write("exit\n");
 				await waitFor(
 					async () => (await kept.driver.list(TARGET)).length === 0,
+					() => "the shell kept in neod to end",
 				);
 				await kept.driver.drain?.();
 			} finally {
@@ -505,13 +531,21 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			const { driver } = driverFor("tmux");
 			const sftp = await driver.openSftp?.(TARGET);
 			if (!sftp) throw new Error("no sftp");
-			sftp.stdin.write(Buffer.from([0, 0, 0, 5, 1, 0, 0, 0, 3]));
-			const answer = await new Promise<Buffer>((resolve) =>
-				sftp.stdout.once("data", resolve),
-			);
-			expect(answer[4]).toBe(2);
-			sftp.kill();
-			await sftp.exited;
+			try {
+				sftp.stdin.write(Buffer.from([0, 0, 0, 5, 1, 0, 0, 0, 3]));
+				const answer = await Promise.race([
+					new Promise<Buffer>((resolve) => sftp.stdout.once("data", resolve)),
+					sftp.exited.then((gone) => {
+						throw new Error(
+							`ssh ended with ${gone.code} before an answer: ${gone.stderr}`,
+						);
+					}),
+				]);
+				expect(answer[4]).toBe(2);
+			} finally {
+				sftp.kill();
+				await sftp.exited;
+			}
 			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
 		});
 
@@ -551,8 +585,10 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 	});
 });
 
+/** `what` is read when the wait fails, so it can say what was there instead. */
 async function waitFor(
 	check: () => boolean | Promise<boolean>,
+	what: () => string,
 	timeoutMs = 30_000,
 ): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
@@ -560,5 +596,5 @@ async function waitFor(
 		if (await check()) return;
 		await new Promise((resolve) => setTimeout(resolve, 200));
 	}
-	throw new Error("timed out waiting for the condition");
+	throw new Error(`timed out waiting for ${what()}`);
 }

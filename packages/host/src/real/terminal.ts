@@ -143,6 +143,14 @@ const failureLines = (text: string): string =>
 const WRITE_CONF_SCRIPT =
 	'mkdir -p "$HOME/.config/neo" && { [ -f "$HOME/$1" ] || printf \'%s\' "$2" > "$HOME/$1"; }';
 
+/**
+ * The call that may start tmux's server on a saved server: `sh -c <script> neo-tmux <settings file> <tmux arguments>`. The file is
+ * named only when it is there (neod's write of it is best effort, and the owner may delete it): tmux takes a `-f` file that is
+ * missing for an error and shows it on the first attach, in a view that takes what the owner types instead of the shell.
+ */
+const SERVER_TMUX_START =
+	'f="$1"; shift; [ -r "$f" ] || f=/dev/null; exec tmux -u -L neo -f "$f" "$@"';
+
 /** A saved server's connection: its generated config, or the vault's/box's three files. */
 type SshFiles =
 	| { keyFile: string; knownHostsFile: string; dispose(): Promise<void> }
@@ -466,7 +474,17 @@ export function createRealTerminal(
 		tmuxAt(await endpointOf(targetId), ...args);
 
 	async function tmuxAt(ep: Endpoint, ...args: string[]): Promise<ExecResult> {
-		const remote = remoteCommand(...ep.tmux, ...args);
+		const remote =
+			ep.server && args[0] === "new-session"
+				? remoteCommand(
+						"sh",
+						"-c",
+						SERVER_TMUX_START,
+						"neo-tmux",
+						VM_TMUX_CONF,
+						...args,
+					)
+				: remoteCommand(...ep.tmux, ...args);
 		const files = await openIdentity(ep);
 		try {
 			const result = await exec("ssh", sshArgsFor(ep, files, false, remote));

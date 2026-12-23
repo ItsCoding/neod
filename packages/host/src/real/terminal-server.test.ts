@@ -1,12 +1,14 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -222,9 +224,11 @@ describe("a saved server in tmux: ssh", () => {
 		expect(create?.args).not.toContain("-o");
 		expect(create?.args).not.toContain("-i");
 		expect(create?.args).not.toContain("-l");
+		// the script names the settings file only when it is there (see below)
 		expect(tmuxRemote(create)).toContain(
-			"'tmux' '-u' '-L' 'neo' '-f' '.config/neo/tmux.conf' 'new-session' '-d' '-s' 'neo-abcdefghij'",
+			"'neo-tmux' '.config/neo/tmux.conf' 'new-session' '-d' '-s' 'neo-abcdefghij'",
 		);
+		expect(tmuxRemote(create)).toContain('exec tmux -u -L neo -f "$f" "$@"');
 		// the key and the pin are files of a private folder
 		expect(create?.files).toEqual(["config", "key", "known_hosts"]);
 		expect(create?.keyMode).toBe(0o600);
@@ -301,6 +305,35 @@ describe("a saved server in tmux: ssh", () => {
 			expect(seen.config).toContain("ProxyJump neo-jump");
 			expect(seen.config).not.toContain("planted");
 		}
+	});
+
+	// tmux reports a `-f` file that is not there on the first attach, in a view that takes what the owner types
+	test("tmux is started with the settings file only when it is there, else with none", async () => {
+		const { driver, execs } = fixture();
+		await driver.ensure({ id: ID, target: TARGET, cwd: "/home/user/a b" });
+		const home = join(dir, "home");
+		const bin = join(dir, "bin");
+		mkdirSync(join(home, ".config/neo"), { recursive: true });
+		mkdirSync(bin);
+		writeFileSync(join(bin, "tmux"), '#!/bin/sh\nprintf "<%s>" "$@"\n', {
+			mode: 0o755,
+		});
+		/** The remote command as the account's shell runs it, in its home, with a tmux that says its arguments. */
+		const run = (path: string) =>
+			spawnSync("/bin/sh", ["-c", tmuxRemote(execs[1])], {
+				cwd: home,
+				env: { PATH: path, HOME: home },
+				encoding: "utf8",
+			});
+		const words = (conf: string) =>
+			`<-u><-L><neo><-f><${conf}><new-session><-d><-s><neo-${ID}><-c></home/user/a b>`;
+		expect(run(`${bin}:/usr/bin:/bin`).stdout).toBe(words("/dev/null"));
+		writeFileSync(join(home, ".config/neo/tmux.conf"), "set -g mouse on\n");
+		expect(run(`${bin}:/usr/bin:/bin`).stdout).toBe(
+			words(".config/neo/tmux.conf"),
+		);
+		// no tmux there: the status that sends the session into neod
+		expect(run(join(dir, "nothing")).status).toBe(127);
 	});
 
 	test("the files are gone after each call, also after a failing one", async () => {
