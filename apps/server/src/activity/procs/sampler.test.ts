@@ -75,6 +75,8 @@ function world(options: { maxRemembered?: number } = {}) {
 		tablesDown: false,
 		follows: 0,
 		releases: 0,
+		networkBroken: false,
+		errors: [] as unknown[],
 		network: new Map<string, { rxBps: number; txBps: number }>(),
 	};
 	let lastSample: ProcSampleResult | null = null;
@@ -246,7 +248,11 @@ function world(options: { maxRemembered?: number } = {}) {
 			if (state.dockerDown) throw new Error("no docker");
 			return state.containers;
 		},
-		appNetwork: () => state.network,
+		appNetwork: () => {
+			if (state.networkBroken) throw new Error("no network");
+			return state.network;
+		},
+		onError: (error) => void state.errors.push(error),
 	});
 
 	const settle = async () => {
@@ -913,6 +919,8 @@ describe("when the helper or the server is slow", () => {
 		w.state.down = false;
 		await w.advance(3000);
 		expect(reader(w)?.readBps).toBe(0);
+		// nor is a position compared with one from before the failed look
+		expect(reader(w)?.nas[0]?.files[0]?.movedBytes).toBeNull();
 		expect(w.sampled().shares[0]?.readBps).toBe(12 * MIB);
 		await w.advance(3000);
 		expect(reader(w)?.readBps).toBe(12 * MIB);
@@ -1072,5 +1080,133 @@ describe("the Activity app is followed while somebody watches", () => {
 		w.sampler.stop();
 		three();
 		expect([w.state.follows, w.state.releases]).toEqual([2, 2]);
+	});
+});
+
+describe("which look at the files is compared with which", () => {
+	const lastHolder = (ticks: SamplerTick[]) =>
+		ticks.at(-1)?.entry.files?.holders[0];
+
+	it("one long before the last movement is not", async () => {
+		const w = world();
+		const { photos, immich } = reading(w);
+		const ticks: SamplerTick[] = [];
+		w.sampler.onTick((tick) => ticks.push(tick));
+		w.sampler.start();
+		await w.advance(30_000);
+		expect(lastHolder(ticks)?.seen.size).toBe(1);
+		photos.rate = 0;
+		immich.read = 0;
+		await w.advance(60_000);
+		photos.rate = 12 * MIB;
+		immich.read = 12 * MIB;
+		await w.advance(10_000);
+		expect(lastHolder(ticks)?.seen.size).toBe(0);
+		expect(lastHolder(ticks)?.moved.map((m) => m.movedBytes)).toEqual([0]);
+	});
+
+	it("one that could not list every file says nothing about a file that shows up", async () => {
+		const w = world();
+		const { immich } = reading(w);
+		const file = immich.file as NonNullable<Fake["file"]>;
+		file.more = 1;
+		await watched(w);
+		await w.advance(12_000);
+		Object.assign(file, { path: "/b.jpg", more: 0 });
+		await w.advance(6000);
+		expect(reader(w)?.nas[0]?.files[0]).toMatchObject({
+			path: "/b.jpg",
+			movedBytes: null,
+		});
+	});
+
+	it("nor one that did not scan the share yet", async () => {
+		const w = world();
+		reading(w);
+		const media = w.addShare("media", { device: null });
+		const rsync = w.add({
+			pid: 200,
+			name: "rsync",
+			file: { share: "media", path: "/film.mkv", pos: 500 * MIB },
+		});
+		await watched(w);
+		await w.advance(15_000);
+		// mounted now, with a program already deep in a file there
+		media.device = "0:77";
+		const files = () =>
+			w.sampled().processes.find((p) => p.pid === rsync.pid)?.nas[0]?.files[0];
+		for (let i = 0; i < 6 && !files(); i += 1) await w.advance(3000);
+		expect(files()).toMatchObject({ path: "/film.mkv", movedBytes: null });
+	});
+
+	it("holders of a look that is old are not shown as holding", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(15_000);
+		expect(reader(w)?.nas).toHaveLength(1);
+		w.state.filesDown = true;
+		await w.advance(18_000);
+		expect(reader(w)?.nas).toEqual([]);
+	});
+});
+
+describe("when something goes wrong in a look", () => {
+	it.each(["filesDown", "tablesDown"] as const)(
+		"%s: the look is recorded as failed",
+		async (broken) => {
+			const w = world();
+			w.addShare("photos");
+			const ticks: SamplerTick[] = [];
+			w.sampler.onTick((tick) => ticks.push(tick));
+			await watched(w);
+			await w.advance(12_000);
+			expect(ticks.some((t) => t.entry.failed)).toBe(false);
+			w.state[broken] = true;
+			await w.advance(6000);
+			expect(ticks.at(-1)?.entry.failed || ticks.at(-2)?.entry.failed).toBe(
+				true,
+			);
+		},
+	);
+
+	it("a listener that throws takes nothing from the others", async () => {
+		const w = world();
+		let heard = 0;
+		w.sampler.onTick(() => {
+			throw new Error("a recorder");
+		});
+		w.sampler.onTick(() => {
+			heard += 1;
+		});
+		w.sampler.start();
+		await w.advance(30_000);
+		expect(heard).toBe(3);
+		expect(w.state.errors).toHaveLength(3);
+	});
+
+	it("a look that throws does not end the loop", async () => {
+		const w = world();
+		w.add({ pid: 1, name: "systemd" });
+		await watched(w);
+		w.state.networkBroken = true;
+		await w.advance(9000);
+		expect(w.state.errors.length).toBeGreaterThan(0);
+		w.state.networkBroken = false;
+		w.calls.length = 0;
+		await w.advance(9000);
+		expect(w.count("proc.sample")).toBe(3);
+	});
+
+	it("a listener that stops the sampler is the last one told", async () => {
+		const w = world();
+		let heard = 0;
+		w.sampler.onTick(() => w.sampler.stop());
+		w.sampler.watch(() => {
+			heard += 1;
+		});
+		w.sampler.start();
+		await w.advance(30_000);
+		expect(heard).toBe(1);
 	});
 });

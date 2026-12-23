@@ -289,10 +289,14 @@ describe("processes.live", () => {
 	});
 });
 
-/** Opens a socket, starts `processes.live` (3 rows), and returns the first data frame or the error frame. */
+/** Opens a socket, starts a subscription, and returns the first data frame or the error frame. */
 async function subscribeOnce(
 	url: string,
 	headers: Record<string, string>,
+	params: { path: string; input: unknown } = {
+		path: "processes.live",
+		input: { sort: "cpu", limit: 3 },
+	},
 ): Promise<{
 	first?: unknown;
 	error?: { message?: string; data?: { neoCode?: string } };
@@ -315,10 +319,7 @@ async function subscribeOnce(
 					JSON.stringify({
 						id: 1,
 						method: "subscription",
-						params: {
-							path: "processes.live",
-							input: { sort: "cpu", limit: 3 },
-						},
+						params,
 					}),
 				),
 			);
@@ -490,6 +491,20 @@ describe("processes.overview", () => {
 		for (const sub of subs) await sub.close();
 	});
 
+	test("a closed subscription gives its place back", async () => {
+		const first = await subscribe(ctx(), "processes");
+		await first.next();
+		await first.close();
+		await settle();
+		const subs = [];
+		for (const view of ["processes", "nas", "processes"] as const) {
+			const sub = await subscribe(ctx(), view);
+			await sub.next();
+			subs.push(sub);
+		}
+		for (const sub of subs) await sub.close();
+	});
+
 	test("ends with lease-ended, and stops watching", async () => {
 		const sub = await subscribe(ctx(), "processes");
 		await sub.next();
@@ -570,5 +585,90 @@ describe("through the app with the mock host", () => {
 				appDb.$client.close();
 			}
 		}
+	});
+
+	/** The app with the mock host, signed in and listening. */
+	async function panel(features: string[], services?: object) {
+		const { createHost } = await import("@neo/host");
+		const { createApp } = await import("../app.js");
+		const { createAuth } = await import("../auth/sessions.js");
+		const { issueSetupToken } = await import("../auth/setup-token.js");
+		const ORIGIN = "https://neo.test";
+		const appDb = openDb(":memory:");
+		runMigrations(appDb);
+		const auth = createAuth(appDb, { now: () => 1_800_000_000_000 });
+		const app = await createApp({
+			db: appDb,
+			auth,
+			host: createHost({ NEO_HOST: "mock" }),
+			clock: () => 1_800_000_000_000,
+			config: {
+				origins: [ORIGIN],
+				features,
+				version: "1",
+				cookieSecure: "false",
+			},
+			...(services ? { services: services as never } : {}),
+		});
+		return {
+			app,
+			close: async () => {
+				await app.close();
+				appDb.$client.close();
+			},
+			/** Signs in, and returns the first frame of `processes.overview`. */
+			async overview() {
+				await auth.setupWithToken(
+					issueSetupToken(appDb, 1_800_000_000_000),
+					"correct horse battery",
+				);
+				const login = await app.inject({
+					method: "POST",
+					url: "/trpc/auth.login",
+					headers: {
+						origin: ORIGIN,
+						"content-type": "application/json",
+						cookie: knownDevice(auth),
+					},
+					payload: JSON.stringify({ password: "correct horse battery" }),
+				});
+				const cookie = sessionCookieOf(login.headers["set-cookie"]) as string;
+				await app.listen({ port: 0, host: "127.0.0.1" });
+				const { port } = app.server.address() as AddressInfo;
+				return subscribeOnce(
+					`ws://127.0.0.1:${port}/trpc`,
+					{ origin: ORIGIN, cookie },
+					{ path: "processes.overview", input: { view: "processes" } },
+				);
+			},
+		};
+	}
+
+	test("processes.overview over a socket answers the sampler the app started", async () => {
+		const { app, overview, close } = await panel(["home", "activity"]);
+		try {
+			await app.ready();
+			const frames = await overview();
+			expect(frames.error).toBeUndefined();
+			const body = frames.first as { kind: string; processes: unknown[] };
+			expect(body.kind).toBe("sample");
+			expect(body.processes.length).toBeGreaterThan(0);
+		} finally {
+			await close();
+		}
+	});
+
+	test("the app starts the overview when it is ready and stops it when it closes", async () => {
+		const calls: string[] = [];
+		const { app, close } = await panel(["home", "activity"], {
+			processOverview: {
+				start: () => void calls.push("start"),
+				stop: () => void calls.push("stop"),
+			},
+		});
+		await app.ready();
+		expect(calls).toEqual(["start"]);
+		await close();
+		expect(calls).toEqual(["start", "stop"]);
 	});
 });

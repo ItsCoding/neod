@@ -38,10 +38,19 @@ function mockPanel() {
 	let timers: { at: number; run: () => void }[] = [];
 	const clock = () => now;
 	const followed: string[] = [];
+	/** As the storage service reports each probe of a share it makes. */
+	const probe = { report: (_name: string, _at: number) => {} };
 	const host = createHost({ NEO_HOST: "mock" }, { mockHelper: { now: clock } });
 	const overview = createProcessOverview({
 		host,
 		docker: true,
+		storage: {
+			shareNames: () => [],
+			onShareCheck: (listener) => {
+				probe.report = listener;
+				return () => {};
+			},
+		},
 		clock,
 		monotonic: clock,
 		// the latest snapshot of the Activity app: containers by their name, machines by the name they show
@@ -98,11 +107,11 @@ function mockPanel() {
 		}
 		now = end;
 	};
-	return { overview, advance, followed };
+	return { overview, advance, followed, probe };
 }
 
 test("the mock host answers the scene: immich likely, then nobody, then only requests, then idle", async () => {
-	const { overview, advance, followed } = mockPanel();
+	const { overview, advance, followed, probe } = mockPanel();
 	// what a recorder gets: every look, with the time of day it was taken
 	const ticks: number[] = [];
 	overview.onTick((tick) => ticks.push(tick.at));
@@ -184,6 +193,15 @@ test("the mock host answers the scene: immich likely, then nobody, then only req
 
 	const idle = await at(84, 66);
 	expect(idle.answer.state).toBe("idle");
+
+	// a probe of neod's own is counted against the share it was made on
+	probe.report("photos", 0);
+	const checked = await at(87, 84);
+	expect(checked.shares.map((s) => [s.share, s.neodChecks])).toEqual([
+		["backups", 0],
+		["media", 0],
+		["photos", 1],
+	]);
 
 	// the Activity app was followed for as long as the page was open
 	expect(followed).toEqual(["on"]);

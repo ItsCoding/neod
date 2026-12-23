@@ -1,7 +1,7 @@
 import type { HeldFile, ProcSampleResult } from "@neo/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import type { ProcessChange } from "./ended.js";
-import { type AssembleInput, assemble, identify } from "./overview.js";
+import { type AssembleInput, assemble, eventOf, identify } from "./overview.js";
 import {
 	type FilesLook,
 	processId,
@@ -163,4 +163,35 @@ describe("assemble", () => {
 		});
 		expect(asked.sort()).toEqual(["10:1", "11:1", "12:1"]);
 	});
+});
+
+describe("the file the answer names", () => {
+	const answered = (moved: number) => {
+		const files = held(10, moved);
+		return assemble(
+			input([10], [entry(3000, [change(10, 30 * MIB)], files)], files),
+		).answer;
+	};
+
+	it("is the one that moved as far as the program's own bytes allow", () => {
+		expect(answered(30 * MIB)).toMatchObject({
+			who: { certainty: "likely", names: ["p10"] },
+			file: "/a.jpg",
+		});
+	});
+
+	it("is not one that jumped further than that: it was sought, not read", () => {
+		expect(answered(900 * MIB)).toMatchObject({
+			who: { names: ["p10"] },
+			file: null,
+		});
+	});
+});
+
+test("a message holds at most 2,000 rows and says that it was cut", () => {
+	const pids = Array.from({ length: 2001 }, (_, i) => i + 1);
+	const event = eventOf(assemble(input(pids, [], null)), "processes");
+	if (event.kind !== "sample") throw new Error(event.kind);
+	expect(event.processes).toHaveLength(2000);
+	expect(event).toMatchObject({ truncated: true, totalProcesses: 2001 });
 });
