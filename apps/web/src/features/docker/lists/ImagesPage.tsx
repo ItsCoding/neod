@@ -259,6 +259,12 @@ export function ImagesPage() {
 	const toRemove =
 		removing && held([removing], (i) => listed.get(rowKey(i)), boxes, tagged);
 
+	// images are built on this server; with the filter on another box the new one would not show
+	const noBuild =
+		filterBox === "local"
+			? undefined
+			: `Building images on ${boxName({ box: filterBox }, boxes)} comes in a later version.`;
+
 	const firstUpdate = updates[0];
 	if (images.isError && all.length === 0) {
 		return (
@@ -389,7 +395,12 @@ export function ImagesPage() {
 						>
 							Prune unused
 						</Button>
-						<Button size="sm" icon="package" onClick={() => setCreating(true)}>
+						<Button
+							size="sm"
+							icon="package"
+							disabledReason={noBuild}
+							onClick={() => setCreating(true)}
+						>
 							From Dockerfile
 						</Button>
 						<Button

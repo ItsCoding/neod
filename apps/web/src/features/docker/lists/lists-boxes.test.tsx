@@ -946,3 +946,18 @@ describe("a prune that fails on the second box", () => {
 		expect(dialog.textContent).toContain(" freed).");
 	});
 });
+
+describe("building an image with the filter on another box", () => {
+	it("is off, with the reason", async () => {
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await filterTo(/^box-2/);
+		expect(
+			reasonOf(screen.getByRole("button", { name: "From Dockerfile" })),
+		).toBe("Building images on box-2 comes in a later version.");
+		await filterTo(/^neo-host/);
+		expect(
+			reasonOf(screen.getByRole("button", { name: "From Dockerfile" })),
+		).toBeUndefined();
+	});
+});
