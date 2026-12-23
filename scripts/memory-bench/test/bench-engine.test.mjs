@@ -93,8 +93,10 @@ describe("bench-engine.mjs", () => {
 				MEMORY_BENCH_WARMUP: "2",
 				MEMORY_BENCH_IDLE_SECONDS: "1",
 				MEMORY_BENCH_ADDED: "200",
-				MEMORY_BENCH_MANY: "20",
-				MEMORY_BENCH_MANY_PIECES: "10",
+				// More than zvec holds open at once, and no longer than needed.
+				MEMORY_BENCH_MANY: "10",
+				MEMORY_BENCH_MANY_PIECES: "20",
+				MEMORY_BENCH_MANY_SECONDS: "5",
 			},
 		});
 		assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
@@ -162,7 +164,7 @@ describe("bench-engine.mjs", () => {
 			assert.equal(result.top.words.length, 12);
 			const many = result.manyProjects;
 			assert.equal(many.failed, undefined);
-			assert.equal(many.projects, 20);
+			assert.equal(many.projects, 10);
 			assert.equal(many.pieces, 200);
 			assert.ok(many.disk.files > 0 && many.disk.allocated > 0);
 			assert.ok(many.firstSearch.openMs > 0 && many.firstSearch.searchMs > 0);
