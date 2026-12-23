@@ -761,6 +761,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			db: deps.db,
 			targets: terminalTargets,
 			machines: () => machines.list(),
+			// the driver's own list: the machine service keeps one entry per name
+			machinesAll: () => deps.host.vm.list(),
 			detail: (name) => machines.get(name),
 			address: async (name) => (await deps.host.vm.addresses(name))?.ip ?? null,
 			vault,

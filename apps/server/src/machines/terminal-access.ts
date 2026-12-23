@@ -29,6 +29,8 @@ export interface TerminalAccessOptions {
 	db: Db;
 	targets: TerminalTargets;
 	machines: () => Machine[];
+	/** Every machine of every box as the driver lists it: two of one name are both there (the list above keeps one). */
+	machinesAll: () => Promise<Machine[]>;
 	/** The machine as its box has it now: which one answers to the name, and its network cards. */
 	detail: (name: string) => Promise<Pick<MachineDetail, "id" | "nics">>;
 	/** Its address as its box answers it now, not as the list remembers it; null where that cannot be read. */
@@ -80,7 +82,7 @@ export class TerminalAccessService {
 		throw new NeoError(
 			"CONFLICT",
 			now === null
-				? `neod cannot read the address of ${name} on its box right now, and does not send the password to one it only remembers. Try again in a moment`
+				? `neod cannot read the address of ${name} on its box right now, and does not send the password to one it only remembers. Try again in a moment, or install the guest agent in it`
 				: `${name} has the address ${now} now, not ${ip}. Try again in a moment`,
 		);
 	}
@@ -101,7 +103,10 @@ export class TerminalAccessService {
 			);
 		const machine = this.#machine(input.name);
 		// The login goes by the name's address with the password: a name that two machines have (made by hand) says nothing sure.
-		if (this.#o.machines().filter((m) => m.name === machine.name).length > 1)
+		const named = (await this.#o.machinesAll()).filter(
+			(m) => m.name === machine.name,
+		);
+		if (named.length > 1)
 			throw new NeoError(
 				"CONFLICT",
 				`Two machines are named ${machine.name}, one on each box. neod does not send a password by a name that two machines have: rename one of them first`,

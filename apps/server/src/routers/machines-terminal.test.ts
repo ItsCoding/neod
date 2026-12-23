@@ -117,6 +117,11 @@ let nics: { source: { kind: string } }[];
 /** What the machine's box answers right now, beside what the list remembers. */
 let freshId: string;
 let freshIp: string | null;
+/** What the driver lists (every box apart); null: the same as the panel's list, which holds one entry per name. */
+let driverList: Machine[] | null = null;
+afterEach(() => {
+	driverList = null;
+});
 
 function context(): Context {
 	const vault: VaultEnv = { db, dataKey: Buffer.alloc(32, 1), now: () => 5 };
@@ -147,6 +152,7 @@ function context(): Context {
 		detail: async () =>
 			({ id: freshId, nics }) as Pick<MachineDetail, "id" | "nics">,
 		address: async () => freshIp,
+		machinesAll: async () => driverList ?? (machines as Machine[]),
 	});
 	return {
 		session: { id: "s1", ownerId: "owner-1" },
@@ -218,12 +224,16 @@ describe("machines.terminal", () => {
 			() => {
 				freshIp = null;
 			},
-			/cannot read the address of dev-box/,
+			/cannot read the address of dev-box.*Try again in a moment, or install the guest agent in it$/,
 		],
 		[
 			"two machines have the name",
 			() => {
-				machines = [...machines, { ...machines[0], box: "local" }];
+				// the panel's list keeps one of them; only the driver's list has both
+				driverList = [
+					...(machines as Machine[]),
+					{ ...(machines[0] as Machine), box: "local" },
+				];
 			},
 			/Two machines are named dev-box/,
 		],
