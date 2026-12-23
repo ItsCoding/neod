@@ -1,5 +1,6 @@
 import type { HistoryUser, ProcessHistoryTop } from "@neo/shared";
 import clsx from "clsx";
+import { Fragment } from "react";
 import { Badge, Chips } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
@@ -76,6 +77,8 @@ export function HistoryView({
 		onChange((before) => ({ ...before, ...change }));
 	const drawn = timeline.data;
 	const [x, y] = look.chosen ? spanText(look.chosen, timeZone) : ["", ""];
+	const noChart = timeline.isError && !drawn;
+	const noReport = top.isError && !top.data;
 
 	return (
 		<div className="prc-history">
@@ -100,8 +103,15 @@ export function HistoryView({
 					onValueChange={(unit) => set({ unit: unit as Unit })}
 				/>
 			</div>
-			{timeline.isError && !drawn ? (
-				<Failed error={timeline.error} retry={() => void timeline.refetch()} />
+			{noChart ? (
+				<Failed
+					error={timeline.error}
+					retry={() => {
+						void timeline.refetch();
+						// one card stands for both halves when neither could be read
+						if (noReport) void top.refetch();
+					}}
+				/>
 			) : (
 				<Card>
 					<div className={clsx(timeline.isPlaceholderData && "prc-stale")}>
@@ -159,8 +169,10 @@ export function HistoryView({
 					</div>
 				</Card>
 			)}
-			{top.isError && !top.data ? (
-				<Failed error={top.error} retry={() => void top.refetch()} />
+			{noReport ? (
+				noChart ? null : (
+					<Failed error={top.error} retry={() => void top.refetch()} />
+				)
 			) : top.data ? (
 				<div
 					className={clsx("prc-span", top.isPlaceholderData && "prc-stale")}
@@ -427,46 +439,52 @@ function Users({
 						<th>NAS</th>
 					</tr>
 				</thead>
-				{rows.map(({ key, user, open }) => (
-					<tbody key={key}>
-						{/* the name is the button, for the keyboard; a click anywhere on the row does the same */}
-						<tr className="click" onClick={() => toggle(key)}>
-							<td>
-								<button type="button" className="prc-open" aria-expanded={open}>
-									<span className="name-2">
-										<b className="mono">
-											<span className="prc-exp" aria-hidden="true">
-												{open ? "▾" : "▸"}
-											</span>
-											{userName(user)}
-										</b>
-										{user.command ? (
-											<span className="mono prc-cmd" title={COMMAND_TITLE}>
-												{user.command}
-											</span>
-										) : null}
-									</span>
-								</button>
-							</td>
-							<td>
-								<span className="prc-app">{appLabel(user.app)}</span>
-							</td>
-							<td className="r num">{amountText(user.readBytes)}</td>
-							<td className="r num">{amountText(user.writeBytes)}</td>
-							<td className="r num">{amountText(user.netBytes)}</td>
-							<td>
-								<UsedShares user={user} />
-							</td>
-						</tr>
-						{open ? (
-							<tr className="prc-sub-row">
-								<td colSpan={6}>
-									<UserDetail user={user} />
+				<tbody>
+					{rows.map(({ key, user, open }) => (
+						<Fragment key={key}>
+							{/* the name is the button, for the keyboard; a click anywhere on the row does the same */}
+							<tr className="click" onClick={() => toggle(key)}>
+								<td>
+									<button
+										type="button"
+										className="prc-open"
+										aria-expanded={open}
+									>
+										<span className="name-2">
+											<b className="mono">
+												<span className="prc-exp" aria-hidden="true">
+													{open ? "▾" : "▸"}
+												</span>
+												{userName(user)}
+											</b>
+											{user.command ? (
+												<span className="mono prc-cmd" title={COMMAND_TITLE}>
+													{user.command}
+												</span>
+											) : null}
+										</span>
+									</button>
+								</td>
+								<td>
+									<span className="prc-app">{appLabel(user.app)}</span>
+								</td>
+								<td className="r num">{amountText(user.readBytes)}</td>
+								<td className="r num">{amountText(user.writeBytes)}</td>
+								<td className="r num">{amountText(user.netBytes)}</td>
+								<td>
+									<UsedShares user={user} />
 								</td>
 							</tr>
-						) : null}
-					</tbody>
-				))}
+							{open ? (
+								<tr className="prc-sub-row">
+									<td colSpan={6}>
+										<UserDetail user={user} />
+									</td>
+								</tr>
+							) : null}
+						</Fragment>
+					))}
+				</tbody>
 			</table>
 		</Card>
 	);

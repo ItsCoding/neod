@@ -413,6 +413,22 @@ describe("the History part", () => {
 		await vi.waitFor(() => expect(chart()).toBeTruthy());
 	});
 
+	it("says it once when neither half could be read, and reads both again", async () => {
+		const busy = () =>
+			trpcError("Database is busy", "INTERNAL", "INTERNAL_SERVER_ERROR");
+		mocks.timeline.mockRejectedValueOnce(busy()).mockRejectedValueOnce(busy());
+		mocks.top.mockRejectedValueOnce(busy()).mockRejectedValueOnce(busy());
+		const { user } = await open();
+		await screen.findByRole("button", { name: "Try again" });
+		await vi.waitFor(() => expect(text()).not.toContain("Reading the history"));
+		expect(screen.getAllByText("The history could not be read")).toHaveLength(
+			1,
+		);
+		await user.click(screen.getByRole("button", { name: "Try again" }));
+		await ready();
+		await vi.waitFor(() => expect(chart()).toBeTruthy());
+	});
+
 	it("asks again when a newer request took the place of its own", async () => {
 		mocks.top.mockRejectedValueOnce(
 			trpcError(
