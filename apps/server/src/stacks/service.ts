@@ -67,7 +67,12 @@ import {
 	variablesOf,
 } from "./analyze.js";
 import { recoverApplyState } from "./apply-journal.js";
-import { boxRefusalText, boxStackRules } from "./box-rules.js";
+import {
+	type BoxRefusal,
+	boxRefusalText,
+	boxStackRules,
+	boxWrittenRules,
+} from "./box-rules.js";
 import {
 	BOX_TEXT,
 	boxOf,
@@ -1371,18 +1376,39 @@ export class StackService {
 				files: [file],
 				envFiles: withProjectEnv(directory, envFiles, existsSync),
 			};
+			const asIssues = (refusals: BoxRefusal[]) =>
+				refusals.map(
+					(refusal): ComposeIssue => ({
+						severity: "error",
+						code: refusal.code === "env-file" ? "env-file" : "refused-path",
+						service: refusal.service,
+						message: boxRefusalText(refusal, {
+							box: boxLabel,
+							thisName: this.opts.boxes?.thisName() ?? "this server",
+						}),
+						line: null,
+					}),
+				);
+			// what another box refuses is said in this server's words also when Compose here cannot read the file
+			const written = far
+				? asIssues(boxWrittenRules(directory, input.text))
+				: [];
+			const unreadable = (error: unknown): ComposeCheck => {
+				const check = failedCheck(error);
+				return written.length > 0 ? { ...check, issues: written } : check;
+			};
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
 			try {
 				raw = (await compose.config(project, { interpolate: false })).model;
 			} catch (error) {
-				return failedCheck(error);
+				return unreadable(error);
 			}
 			let interpolated: Awaited<ReturnType<typeof compose.config>>;
 			try {
 				interpolated = await compose.config(project, { interpolate: true });
 			} catch (error) {
-				const check = failedCheck(error);
+				const check = unreadable(error);
 				const ctx: AnalyzeContext = {
 					projectDir: projectRoot ?? directory,
 					baseDir: directory,
@@ -1435,19 +1461,10 @@ export class StackService {
 			});
 			const { flags: _flags, ...found } = result;
 			const refusals = far
-				? boxStackRules(interpolated.model, directory, {
-						composeText: input.text,
-						rawModel: raw,
-					}).map(
-						(refusal): ComposeIssue => ({
-							severity: "error",
-							code: refusal.code === "env-file" ? "env-file" : "refused-path",
-							service: refusal.service,
-							message: boxRefusalText(refusal, {
-								box: boxLabel,
-								thisName: this.opts.boxes?.thisName() ?? "this server",
-							}),
-							line: null,
+				? asIssues(
+						boxStackRules(interpolated.model, directory, {
+							composeText: input.text,
+							rawModel: raw,
 						}),
 					)
 				: [];

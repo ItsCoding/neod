@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	BOX_ADDRESS,
@@ -202,6 +203,44 @@ describe("a stack on another box", () => {
 				text: compose,
 			});
 			expect(check.ok).toBe(false);
+		},
+	);
+
+	test.each([
+		[
+			"an env_file",
+			"services:\n  web:\n    image: traefik/whoami:latest\n    env_file: .env.web\n",
+			"cannot read an env_file",
+		],
+		[
+			"a file to extend",
+			"services:\n  web:\n    extends:\n      file: other.yaml\n      service: web\n",
+			"only use its own folder",
+		],
+	])(
+		"%s that is not here is refused in this server's words, not in Compose's",
+		async (_what, compose, words) => {
+			// what Compose says on a computer whose folder for the check holds the compose file only
+			const config = t.h.host.docker.compose.config;
+			t.h.host.docker.compose.config = async (project, opts) => {
+				const text = readFileSync(project.files[0] ?? "", "utf8");
+				if (text.includes("env_file") || text.includes("extends"))
+					throw new NeoError("INVALID", "open /tmp/x/other: no such file");
+				return await config(project, opts);
+			};
+			await service().create(boxInput("web", { compose }));
+			const check = await service().validate({
+				name: "web" as never,
+				text: compose,
+			});
+			expect(check.ok).toBe(false);
+			expect(check.issues.map((i) => i.message)).toEqual([
+				expect.stringContaining(words),
+			]);
+			const done = await deploy();
+			expect(done.revision).toMatchObject({ result: "failed" });
+			expect(done.revision?.note).toContain(words);
+			expect(t.stacks.ups).toEqual([]);
 		},
 	);
 

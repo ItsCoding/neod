@@ -150,6 +150,18 @@ export function boxStackRules(
 	return [...found.values()];
 }
 
+/**
+ * The refusals that can be read from the file alone. They come before `docker compose config`: what a box cannot have is
+ * often a file that is not here either, and Compose would fail on it with a path of this server's temporary folder.
+ */
+export const boxWrittenRules = (
+	projectDir: string,
+	composeText: string,
+): BoxRefusal[] =>
+	boxStackRules({ services: {} } as unknown as ComposeModel, projectDir, {
+		composeText,
+	});
+
 /** The paths of the resolved model whose real place the box looks at (a link in the folder can lead anywhere). */
 export function bindSourcesToResolve(
 	model: ComposeModel,

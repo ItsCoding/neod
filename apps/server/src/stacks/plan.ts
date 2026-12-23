@@ -23,7 +23,12 @@ import {
 	publishedPortsOf,
 	takenContainerName,
 } from "./box-checks.js";
-import { boxRefusalText, boxStackRules } from "./box-rules.js";
+import {
+	type BoxRefusal,
+	boxRefusalText,
+	boxStackRules,
+	boxWrittenRules,
+} from "./box-rules.js";
 import { BOX_TEXT, boxOf, rebasePaths } from "./boxes.js";
 import {
 	readTextOrNull,
@@ -232,6 +237,16 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	// (a container with a writable project folder cannot change it in between).
 	const frozenEnv = readTextOrNull(layout.dotEnv) ?? "";
 	writeFileAtomic(layout.frozenEnvNext, frozenEnv, { mode: 0o600 });
+	/** A stack on another box: the first of the refusals ends the deploy. */
+	const refuseForBox = ([refusal]: BoxRefusal[]): void => {
+		if (box && refusal)
+			throw new NeoError(
+				"INVALID",
+				boxRefusalText(refusal, { box: box.name, thisName: box.thisName }),
+			);
+	};
+	if (box)
+		refuseForBox(boxWrittenRules(at.projectDir, revision.composeText));
 	const checkProject = {
 		name: row.name,
 		directory: layout.composeDir,
@@ -289,15 +304,12 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 					{ box: box.name, thisName: box.thisName },
 				),
 			);
-		const [refusal] = boxStackRules(model, at.projectDir, {
-			composeText: revision.composeText,
-			rawModel: raw,
-		});
-		if (refusal)
-			throw new NeoError(
-				"INVALID",
-				boxRefusalText(refusal, { box: box.name, thisName: box.thisName }),
-			);
+		refuseForBox(
+			boxStackRules(model, at.projectDir, {
+				composeText: revision.composeText,
+				rawModel: raw,
+			}),
+		);
 	}
 	// fail closed: an external network or volume that cannot be looked at is not joined
 	const existing = await externalInventory(model, box?.docker ?? docker);
