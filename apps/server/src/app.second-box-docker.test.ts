@@ -259,9 +259,15 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			"docker/images.ts",
 			"docker/networks.ts",
 			"docker/services.ts",
+			// the update check asks a box only about the containers of neod's apps there, and the images they run
+			"docker/update-check.ts",
 			"docker/volumes.ts",
 			"jobs/boxes.ts",
 			"jobs/kinds/image-pull.ts",
+			// a start or stop of an app of a box goes to that box: the job refuses when the row names another computer
+			"jobs/kinds/stack-action.ts",
+			// the same for its removal
+			"jobs/kinds/stack-delete.ts",
 			// a stack on a box is planned, checked and shown with that box's Docker, and no other stack is
 			"jobs/kinds/stack-deploy.ts",
 			"stacks/boxes.ts",
