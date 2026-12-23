@@ -82,6 +82,7 @@ describe("restore as a new machine", () => {
 			.firmwareCalls()
 			.filter((c) => c.uuid === made?.id)
 			.map((c) => c.op);
+		// a new machine has no old state to keep, so there is nothing to settle
 		expect(steps).toEqual(["stage", "commit"]);
 	});
 

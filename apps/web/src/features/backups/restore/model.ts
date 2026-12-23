@@ -69,6 +69,8 @@ export type RestoreDraft = {
 	/** Over the machine: keep the old disks as a safety copy. On by default. */
 	keepOld: boolean;
 	pool: string | null;
+	/** A new machine: the box it is made on; null leaves it to the server (the box the machine of the backup is on, else this server). */
+	box: string | null;
 	confirm: string;
 	/** A stack restored in place from a backup taken while it ran: load its database dumps after the files (B5). */
 	loadDumps: boolean;
@@ -93,6 +95,7 @@ export function initialDraft(
 		firmware: true,
 		keepOld: true,
 		pool: null,
+		box: null,
 		confirm: "",
 		loadDumps: true,
 	};
@@ -127,6 +130,8 @@ export const dumpsAfterFiles = (
 ): string[] => (draft.loadDumps ? dumpsOffered(item, draft, point) : []);
 
 export type MachineFacts = {
+	/** The box the machine is on now ("local" is this server). */
+	box: string;
 	state: string;
 	snapshotCount: number;
 	tpm: boolean;
@@ -783,6 +788,7 @@ export function buildRequest(
 					? {
 							vm: "new",
 							name: draft.name,
+							...(draft.box ? { box: draft.box as never } : {}),
 							start: draft.start,
 							firmware,
 							...pool,

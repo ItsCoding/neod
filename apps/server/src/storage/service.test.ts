@@ -83,6 +83,38 @@ function spy(inner: MockHelper, failOn?: string) {
 	return { calls, helper: wrapped };
 }
 
+/**
+ * A helper whose answers the test holds back: the call runs on the inner helper at once, but a call of a gated operation
+ * only answers after `release(op)` (which also lets every later call of that operation through until `hold(op)` again).
+ */
+function gated(inner: MockHelper, ops: string[]) {
+	const waiting = new Map<string, Array<() => void>>(ops.map((op) => [op, []]));
+	const wrapped: HelperClient = {
+		available: () => inner.available(),
+		call: (async (op: string, args: unknown) => {
+			const answer = await (
+				inner.call as unknown as (o: string, a: unknown) => Promise<unknown>
+			)(op, args);
+			const queue = waiting.get(op);
+			if (queue) await new Promise<void>((resolve) => queue.push(resolve));
+			return answer;
+		}) as HelperClient["call"],
+	};
+	return {
+		helper: wrapped,
+		hold(op: string) {
+			waiting.set(op, []);
+		},
+		release(op: string) {
+			const queue = waiting.get(op) ?? [];
+			waiting.delete(op);
+			for (const resolve of queue) resolve();
+		},
+	};
+}
+
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+
 describe("adding, listing and removing", () => {
 	test("an added share is written, started and listed with its purposes and status", async () => {
 		const { service } = make();
@@ -444,6 +476,109 @@ describe("reconcile", () => {
 		await service.reconcile();
 		await testing;
 		expect((await service.list()).filter((m) => m.foreign)).toEqual([]);
+	});
+});
+
+describe("reconcile and the changes of a unit and its row", () => {
+	test("a reconcile that lists while a removal is under way does not write the unit again", async () => {
+		const g = gated(helper, ["mount.remove"]);
+		const { service } = make({ helper: g.helper });
+		await service.add(spec("nas"));
+		const removal = service.remove("nas" as MountName);
+		await settle();
+		expect(helper.mounts()).toEqual([]);
+		const reconcile = service.reconcile();
+		await settle();
+		g.release("mount.remove");
+		await Promise.all([removal, reconcile]);
+		expect(helper.mounts()).toEqual([]);
+		expect(await service.list()).toEqual([]);
+	});
+
+	test("a removal that starts while a reconcile waits for the list leaves no stale foreign entry", async () => {
+		const g = gated(helper, ["mount.list"]);
+		const { service } = make({ helper: g.helper });
+		// a second share keeps `list` from reconciling by itself, which would hide a stale entry
+		await service.add(spec("keep"));
+		await service.add(spec("nas"));
+		const reconcile = service.reconcile();
+		await settle();
+		const removal = service.remove("nas" as MountName);
+		await settle();
+		g.release("mount.list");
+		await Promise.all([reconcile, removal]);
+		expect(helper.mounts().map((m) => m.spec.name)).toEqual(["keep"]);
+		expect((await service.list()).map((m) => m.spec.name)).toEqual(["keep"]);
+	});
+
+	test("a share that is being added is never listed as foreign", async () => {
+		const g = gated(helper, []);
+		const { service } = make({ helper: g.helper });
+		await service.add(spec("keep"));
+		g.hold("mount.write");
+		g.hold("mount.list");
+		const adding = service.add(spec("nas"));
+		await settle();
+		const reconcile = service.reconcile(true);
+		await settle();
+		g.release("mount.list");
+		await settle();
+		g.release("mount.write");
+		await Promise.all([adding, reconcile]);
+		expect((await service.list()).map((m) => [m.spec.name, m.foreign])).toEqual(
+			[
+				["keep", undefined],
+				["nas", undefined],
+			],
+		);
+		await service.remove("nas" as MountName);
+		expect((await service.list()).map((m) => m.spec.name)).toEqual(["keep"]);
+	});
+
+	test("a change of the server is never undone by a reconcile in between", async () => {
+		const g = gated(helper, []);
+		const { service } = make({ helper: g.helper });
+		await service.add(spec("nas"));
+		g.hold("mount.write");
+		const updating = service.update("nas" as MountName, {
+			server: "other.lan",
+		});
+		await settle();
+		const reconcile = service.reconcile();
+		await settle();
+		g.release("mount.write");
+		await Promise.all([updating, reconcile]);
+		expect(helper.mounts()[0]?.spec.server).toBe("other.lan");
+		expect((await service.list())[0]?.spec.server).toBe("other.lan");
+	});
+
+	test("an operation that fails does not block the next one", async () => {
+		let failWrite = true;
+		const flaky: HelperClient = {
+			available: () => helper.available(),
+			call: ((op: string, args: unknown) => {
+				if (op === "mount.write" && failWrite) {
+					failWrite = false;
+					return Promise.reject(new NeoError("UNAVAILABLE", "write failed"));
+				}
+				return (
+					helper.call as unknown as (o: string, a: unknown) => Promise<unknown>
+				)(op, args);
+			}) as HelperClient["call"],
+		};
+		const { service } = make({ helper: flaky });
+		await expect(service.add(spec("nas"))).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		await expect(service.add(spec("nas"))).resolves.toMatchObject({
+			spec: { name: "nas" },
+		});
+		await expect(service.remove("gone" as MountName)).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await service.reconcile();
+		await service.remove("nas" as MountName);
+		expect(helper.mounts()).toEqual([]);
 	});
 });
 

@@ -27,9 +27,12 @@ import {
 	parseInfo,
 	type RunTool,
 } from "./machine-create.js";
+import { boxesOf, JobBox, vmOfJob, whileAway } from "./on-box.js";
 
 export const DiskExportParams = z.object({
 	name: DomainName,
+	/** The box the machine is on (absent: this server): its disk is copied there and streamed here. */
+	box: JobBox,
 	target: DiskTarget,
 	pool: z.literal("neo-vms"),
 	volume: IsoName,
@@ -162,9 +165,16 @@ export function createDiskExportJob(
 		stopTimeoutSec: 120,
 		readWritePaths: (p) =>
 			p.destination === "nas" && p.nasDir && !p.restic ? [p.nasDir] : [],
+		boxes: (p) => boxesOf(p),
 		async run(ctx) {
 			const p = ctx.params;
-			const vm = ctx.host.vm;
+			const vm = vmOfJob(ctx.host, p.box);
+			// the scratch copy of a machine on another box is removed there, also after a broken connection (the box's own driver's
+			// reconnect is waited for a while; what is left is swept by the job's id in the name, `BackupService.sweepScratch`)
+			const drop = (volume: string): Promise<void> =>
+				p.box
+					? whileAway(() => vm.deleteVolume(p.pool, volume))
+					: vm.deleteVolume(p.pool, volume);
 			// Re-validated now: the folder may have changed since the request.
 			let destDir: string;
 			// The repository password is a file the server left in the job's folder (read now, before the long copy).
@@ -227,7 +237,7 @@ export function createDiskExportJob(
 					scratch = basename(made.file);
 					ctx.progress(null, "Copying the disk out of the pool");
 					await vm.downloadVolume(p.pool, scratch, copy);
-					await vm.deleteVolume(p.pool, scratch);
+					await drop(scratch);
 					scratch = null;
 				} else {
 					await vm.downloadVolume(p.pool, p.volume, copy);
@@ -308,7 +318,7 @@ export function createDiskExportJob(
 				};
 			} finally {
 				// Whatever happened, the pool copy goes (a failure of the export itself is the error that matters).
-				if (scratch) await vm.deleteVolume(p.pool, scratch).catch(() => {});
+				if (scratch) await drop(scratch).catch(() => {});
 				await rm(part, { force: true }).catch(() => {});
 				await rm(stage, { recursive: true, force: true }).catch(() => {});
 			}

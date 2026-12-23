@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
+import { assertNameFreeOn, vmOn } from "@neo/host";
+import { type BoxId, isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
+import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
+import { boxNeed } from "../machines/guard.js";
 import type { BackupService } from "./engine.js";
 import { backupFirmwareKey, keyFingerprint } from "./key.js";
 import { MANIFEST_FILE, parseManifestText, readManifest } from "./manifest.js";
@@ -65,8 +68,28 @@ export async function startRestore(
 			);
 	}
 
+	// Where the machine goes: a new one on the box the owner chose (the box of the machine of the backup when the machine is still
+	// there, else this server); an existing one is only replaced on the box it is on, so the box of a replace is that machine's.
+	const original = machines.list().find((m) => m.id === manifest.machine.uuid);
+	const box: BoxId =
+		input.mode === "overwrite"
+			? (original?.box ?? "local")
+			: (input.box ?? original?.box ?? "local");
+	if (input.mode === "overwrite" && input.box && input.box !== box)
+		throw new NeoError(
+			"INVALID",
+			`${original?.name ?? "The machine"} is on ${engine.boxLabel(box)}: it can only be replaced there. Restore as a new machine to put it on another box`,
+		);
+	if (original?.offline && input.mode === "overwrite")
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${original.name} is on ${engine.boxLabel(box)}, which is away right now`,
+		);
+	const where = box === "local" ? "this server" : engine.boxLabel(box);
+	// A box that is not there (not adopted, removed) is not a place; one that is away answers UNAVAILABLE below.
+	const target = vmOn(machines.driver, box);
 	// The pools the disks go to must be active before anything is written.
-	const pools = await machines.driver.pools({ refresh: true });
+	const pools = await target.pools({ refresh: true });
 	for (const disk of manifest.disks) {
 		const pool = input.diskPool?.[disk.target] ?? disk.pool;
 		if (!isVmDiskPool(pool))
@@ -90,6 +113,8 @@ export async function startRestore(
 		uuid = randomUUID();
 		if (await machines.driver.get(name))
 			throw new NeoError("CONFLICT", `A machine named ${name} already exists`);
+		// the other box too, also while it is away (its last list counts)
+		await assertNameFreeOn(machines.driver, name, box);
 		if (machines.isReserved(name))
 			throw new NeoError(
 				"CONFLICT",
@@ -97,16 +122,11 @@ export async function startRestore(
 			);
 		release = machines.reserveName(name);
 	} else {
-		const machine = machines.list().find((m) => m.id === manifest.machine.uuid);
+		const machine = original;
 		if (!machine)
 			throw new NeoError(
 				"NOT_FOUND",
 				"The machine of this backup no longer exists; restore it as a new machine",
-			);
-		if (machine.box !== "local")
-			throw new NeoError(
-				"UNAVAILABLE",
-				`${machine.name} is on another box: it cannot be replaced from a backup yet; restore it as a new machine`,
 			);
 		if (input.confirmName !== machine.name)
 			throw new NeoError("INVALID", "Type the machine's name to confirm");
@@ -131,6 +151,15 @@ export async function startRestore(
 		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
 		keepOldDisks = input.safetySnapshot;
 		release = await machines.hold(name, "restore");
+		// An earlier restore of this machine that did not finish its UEFI and TPM state is worked off now, under this hold and before a
+		// disk is copied: finished by the facts, let go when its Home item waits for the owner (restoring again is that answer), or
+		// this restore is refused at once (m-3).
+		try {
+			await engine.finishFirmwareBefore(box, { name, uuid });
+		} catch (error) {
+			release();
+			throw error;
+		}
 	}
 	let unspace: () => void = () => {};
 	// The disks in the pool, plus the job's own copy of the largest one while it is checked and uploaded (it is deleted
@@ -139,12 +168,14 @@ export async function startRestore(
 	const stagingDir = engine.deps.stagingDir;
 	const total = manifest.disks.reduce((sum, d) => sum + d.bytes, 0);
 	const largest = Math.max(0, ...manifest.disks.map((d) => d.bytes));
-	const needed = stagingDir ? total : total + largest;
+	// On another box the disks go into that box's pool straight from the staging folder here: no copy of the largest one in the pool.
+	const needed = stagingDir || box !== "local" ? total : total + largest;
 	try {
 		try {
 			unspace = await machines.guard.check({
 				bytes: needed,
 				purpose: "create",
+				...boxNeed(box),
 			});
 			if (stagingDir) {
 				const unpool = unspace;
@@ -169,7 +200,9 @@ export async function startRestore(
 			if (error instanceof NeoError && error.code === "CONFLICT")
 				throw new NeoError(
 					"CONFLICT",
-					`Not enough local space to restore: ${((total + largest) / GB).toFixed(1)} GB needed. ${error.message}`,
+					box === "local"
+						? `Not enough local space to restore: ${((total + largest) / GB).toFixed(1)} GB needed. ${error.message}`
+						: `Not enough room on ${where} to restore: ${(total / GB).toFixed(1)} GB needed there. ${error.message}`,
 				);
 			throw error;
 		}
@@ -178,6 +211,7 @@ export async function startRestore(
 			...(restic
 				? { restic: restic.repo, snapshotId: restic.snapshotId }
 				: { dir: (folder as NonNullable<typeof folder>).dir }),
+			...(box === "local" ? {} : { box }),
 			mode: input.mode,
 			name,
 			uuid,
@@ -194,6 +228,17 @@ export async function startRestore(
 				backupFirmwareKey(dataKey, input.backupId).toString("base64"),
 				{ mode: 0o600 },
 			);
+		// A disk the restore had to leave in the pool is remembered, shown and removable until it is gone (m-M).
+		const unwatch = jobs.watch(job.id, (view) => {
+			if (!isFinal(view.state)) return;
+			queueMicrotask(() => unwatch());
+			// once per job (the sweep asks the same question later and gets the same answer)
+			void engine
+				.recordLeftDisks(view)
+				.catch((error) =>
+					engine.deps.onError?.("old disks could not be remembered", error),
+				);
+		});
 		holdUntilEnded(jobs, job.id, () => {
 			// A restore that ended before it read the key (a damaged backup) must not leave it in the job's folder.
 			void unlink(join(jobs.dirOf(job.id), FIRMWARE_KEY_FILE)).catch(() => {});
