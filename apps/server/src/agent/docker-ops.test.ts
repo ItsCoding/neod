@@ -12,13 +12,13 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { createAgentOps } from "./ops.js";
+import { runAgentSession } from "./session.js";
 import {
 	APP_BUSY_TEXT,
 	IMAGES_BUSY_TEXT,
 	type StackLocks,
 } from "./stack-locks.js";
-import { createAgentOps } from "./ops.js";
-import { runAgentSession } from "./session.js";
 
 // The `docker.*` operations as box 1 could send them if it did not check its own arguments: every refusal is the agent's own.
 // Box 2 does not take box 1's word for anything it is asked.

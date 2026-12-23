@@ -1,0 +1,476 @@
+import { createHash } from "node:crypto";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import type { StackApplyWire } from "@neo/shared";
+import { BOX_STACK_LIMITS } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { modelHashOf } from "../stacks/model-hash.js";
+import { type TestStacks, testStacks } from "./stacks-rig.js";
+import { startTestBox, type TestBox } from "./test-rig.js";
+
+// Box 2's own checks: what it runs when box 1 (which it does not trust to have checked anything) hands it an apply.
+
+const SECRET = "neo-box-secret-value-1";
+const PASSWORD = "neo-registry-password-1";
+const STACK = "abcdef123456";
+
+let stacks: TestStacks;
+let box: TestBox;
+
+beforeEach(async () => {
+	stacks = testStacks();
+	box = await startTestBox({ docker: stacks.docker, stacks: stacks.deps });
+});
+afterEach(async () => {
+	await box.stop();
+	stacks.stop();
+});
+
+const client = () => box.remoteDocker.stacks;
+const projectDir = (name = "web") => join(stacks.deps.roots.projects, name);
+
+type Service = Record<string, unknown>;
+
+/** An input as box 1 makes it: `service` is merged into the one service of the model. */
+function inputOf(
+	jobId: string,
+	o: {
+		stackId?: string;
+		name?: string;
+		service?: Service;
+		top?: Record<string, unknown>;
+		compose?: string;
+		directPort?: number | null;
+	} = {},
+): StackApplyWire {
+	const stackId = o.stackId ?? STACK;
+	const frozen = {
+		services: {
+			web: {
+				image: "traefik/whoami:latest",
+				command: "sleep 3600",
+				...o.service,
+			},
+		},
+		...o.top,
+	};
+	const override = `services:\n  web:\n    labels:\n      dev.neo.stack: ${stackId}\n`;
+	return {
+		v: 1,
+		jobId,
+		stackId,
+		name: o.name ?? "web",
+		action: "deploy",
+		revision: 1,
+		sourceKind: "inline",
+		commit: null,
+		box: "box-00000b02",
+		createdBy: "c0ffee",
+		files: [
+			{
+				path: "compose.yaml",
+				text:
+					o.compose ?? "services:\n  web:\n    image: traefik/whoami:latest\n",
+			},
+		],
+		env: { plain: { A: "1" }, secret: { TOKEN: SECRET } },
+		frozen,
+		frozenEnv: "",
+		override,
+		modelHash: modelHashOf(frozen, override, ""),
+		directPort: o.directPort ?? null,
+		hooks: { pre: "", post: "" },
+		recreateNetworks: false,
+		registryAuth: [
+			{ host: "registry.example.com", username: "user", password: PASSWORD },
+		],
+		snapshot: { keepRevs: [1], previousCommit: null, exclude: [] },
+		proxyIps: {},
+		remove: null,
+		service: null,
+	};
+}
+
+const startOf = (input: StackApplyWire, over: Record<string, unknown> = {}) =>
+	client().applyStart(
+		{
+			jobId: input.jobId,
+			stackId: input.stackId,
+			name: input.name,
+			action: "deploy",
+		},
+		Buffer.from(JSON.stringify({ ...input, ...over })),
+	);
+
+/** Starts and waits for the unit to end. */
+async function run(input: StackApplyWire) {
+	await startOf(input);
+	await stacks.ended(input.jobId);
+	return await client().status(input.jobId);
+}
+
+/** Every file below `dir`, with its text. */
+function filesUnder(dir: string): [string, string][] {
+	if (!existsSync(dir)) return [];
+	return readdirSync(dir, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile())
+		.map((entry) => {
+			const path = join(entry.parentPath, entry.name);
+			return [path, readFileSync(path, "latin1")];
+		});
+}
+
+describe("an apply on a second box", () => {
+	test("runs as its own unit; the input is gone and secrets are only in their 0600 files", async () => {
+		const status = await run(inputOf("job000000001"));
+		expect(status).toMatchObject({ state: "succeeded", percent: 100 });
+		expect(status.result?.images).toHaveLength(1);
+		const containers = await stacks.docker.containers({ project: "web" });
+		expect(containers.map((c) => c.labels["dev.neo.stack"])).toEqual([STACK]);
+		const job = join(stacks.deps.jobsRoot, "job000000001");
+		expect(existsSync(join(job, "input.json"))).toBe(false);
+		const withSecret = filesUnder(stacks.base)
+			.filter(([, text]) => text.includes(SECRET))
+			.map(([path]) => path);
+		expect(withSecret).toEqual([
+			join(stacks.deps.roots.state, STACK, "secrets.env"),
+		]);
+		expect(statSync(withSecret[0] as string).mode & 0o077).toBe(0);
+		expect(
+			filesUnder(stacks.base).filter(([, text]) => text.includes(PASSWORD)),
+		).toEqual([]);
+		const log = await client().log("job000000001", 0);
+		expect(log.text).not.toContain(SECRET);
+		expect(log.more).toBe(false);
+		const owner = JSON.parse(
+			readFileSync(join(stacks.deps.roots.state, STACK, "owner.json"), "utf8"),
+		);
+		expect(owner).toEqual({
+			stackId: STACK,
+			name: "web",
+			box: "box-00000b02",
+			createdBy: "c0ffee",
+		});
+	});
+
+	test("the same job started twice runs once", async () => {
+		const input = inputOf("job000000001");
+		await expect(startOf(input)).resolves.toEqual({ started: true });
+		await expect(startOf(input)).resolves.toEqual({ started: false });
+		await stacks.ended(input.jobId);
+		await expect(startOf(input)).resolves.toEqual({ started: false });
+		expect(stacks.ups).toEqual(["web"]);
+	});
+
+	test("a second apply of the stack is refused while a unit runs, and runs after it", async () => {
+		const hold = stacks.holdAt("up");
+		await startOf(inputOf("job000000001"));
+		await hold.reached;
+		await expect(startOf(inputOf("job000000002"))).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(existsSync(join(stacks.deps.jobsRoot, "job000000002"))).toBe(false);
+		hold.release();
+		await stacks.ended("job000000001");
+		await expect(run(inputOf("job000000002"))).resolves.toMatchObject({
+			state: "succeeded",
+		});
+	});
+
+	test("the files of another app of that name are left alone", async () => {
+		await run(inputOf("job000000001"));
+		const owner = join(stacks.deps.roots.state, STACK, "owner.json");
+		const before = readFileSync(owner, "utf8");
+		await expect(
+			startOf(inputOf("job000000002", { stackId: "bbbbbb222222" })),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(readFileSync(owner, "utf8")).toBe(before);
+	});
+
+	test("a folder that is there without an owner is not taken", async () => {
+		mkdirSync(projectDir(), { recursive: true });
+		writeFileSync(join(projectDir(), "theirs"), "keep\n");
+		const status = await run(inputOf("job000000001"));
+		expect(status.state).toBe("failed");
+		expect(status.message).toContain("is not this app's");
+		expect(stacks.ups).toEqual([]);
+		expect(readdirSync(projectDir())).toEqual(["theirs"]);
+	});
+
+	test("a Compose project of that name that neod did not put there is left alone", async () => {
+		const before = await stacks.docker.containers({
+			project: "uptime",
+			all: true,
+		});
+		const status = await run(inputOf("job000000001", { name: "uptime" }));
+		expect(status.state).toBe("failed");
+		expect(stacks.ups).toEqual([]);
+		await expect(
+			stacks.docker.containers({ project: "uptime", all: true }),
+		).resolves.toEqual(before);
+		expect(existsSync(projectDir("uptime"))).toBe(false);
+	});
+
+	test("a port that something listens on fails the apply before up", async () => {
+		stacks.listening.add(18080);
+		const status = await run(
+			inputOf("job000000001", {
+				service: {
+					ports: [{ target: 80, published: "18080", protocol: "tcp" }],
+				},
+				directPort: 18080,
+			}),
+		);
+		expect(status.state).toBe("failed");
+		expect(status.message).toContain("18080");
+		expect(stacks.ups).toEqual([]);
+	});
+
+	test.each<[string, Parameters<typeof inputOf>[1], string]>([
+		[
+			"an absolute bind",
+			{
+				service: { volumes: [{ type: "bind", source: "/etc", target: "/e" }] },
+			},
+			"refused:outside",
+		],
+		[
+			"a volume with driver options that names a device",
+			{
+				service: {
+					volumes: [{ type: "volume", source: "d", target: "/d" }],
+				},
+				top: {
+					volumes: {
+						d: {
+							name: "web_d",
+							driver_opts: { type: "none", o: "bind", device: "/" },
+						},
+					},
+				},
+			},
+			"refused:volume",
+		],
+		[
+			"an env_file outside",
+			{
+				compose:
+					"services:\n  web:\n    image: traefik/whoami:latest\n    env_file: /etc/shadow\n",
+			},
+			"refused:outside",
+		],
+		[
+			"an env_file in the folder",
+			{
+				compose:
+					"services:\n  web:\n    image: traefik/whoami:latest\n    env_file: ./web.env\n",
+			},
+			"refused:env-file",
+		],
+		[
+			"a config read from outside",
+			{ top: { configs: { c: { file: "/etc/shadow" } } } },
+			"refused:outside",
+		],
+		[
+			"an include",
+			{
+				compose:
+					"include:\n  - /etc/other.yaml\nservices:\n  web:\n    image: traefik/whoami:latest\n",
+			},
+			"refused:outside",
+		],
+		["a build", { service: { build: { context: "." } } }, "refused:build"],
+		[
+			"a local image",
+			{ service: { image: "local/app:latest" } },
+			"refused:build",
+		],
+	])("%s is refused before anything runs", async (_what, o, code) => {
+		const status = await run(inputOf("job000000001", o));
+		expect(status.state).toBe("failed");
+		expect(status.message.startsWith(code)).toBe(true);
+		expect(stacks.ups).toEqual([]);
+	});
+
+	test("a link a container left in the folder cannot make a bind reach outside", async () => {
+		await run(inputOf("job000000001"));
+		stacks.ups.length = 0;
+		symlinkSync("/", join(projectDir(), "data"));
+		const status = await run(
+			inputOf("job000000002", {
+				service: {
+					volumes: [
+						{
+							type: "bind",
+							source: join(projectDir(), "data", "etc"),
+							target: "/data",
+						},
+					],
+				},
+			}),
+		);
+		expect(status.message.startsWith("refused:outside")).toBe(true);
+		expect(stacks.ups).toEqual([]);
+	});
+
+	test.each<[string, Service]>([
+		["privileged", { privileged: true }],
+		["the host network", { network_mode: "host" }],
+		[
+			"the Docker socket",
+			{
+				volumes: [
+					{
+						type: "bind",
+						source: "/var/run/docker.sock",
+						target: "/var/run/docker.sock",
+					},
+				],
+			},
+		],
+	])("%s is allowed, as on this server", async (_what, service) => {
+		await expect(
+			run(inputOf("job000000001", { service })),
+		).resolves.toMatchObject({ state: "succeeded" });
+	});
+
+	test.each<[string, Record<string, unknown>]>([
+		["a path in the name", { name: "../web" }],
+		[
+			"a file outside the project",
+			{ files: [{ path: "../compose.yaml", text: "x" }] },
+		],
+		["another job's id", { jobId: "job000000009" }],
+		["hooks", { hooks: { pre: "true", post: "" } }],
+		["a key it does not know", { extra: 1 }],
+	])("an input with %s is refused and nothing is kept", async (_what, over) => {
+		await expect(startOf(inputOf("job000000001"), over)).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(filesUnder(stacks.base)).toEqual([]);
+	});
+
+	test("an input over the limit or not the one that was announced is refused", async () => {
+		await expect(
+			box.connection.stream("stack.apply.start", {
+				jobId: "job000000001",
+				stackId: STACK,
+				name: "web",
+				action: "deploy",
+				bytes: BOX_STACK_LIMITS.INPUT_BYTES + 1,
+				sha256: createHash("sha256").update("x").digest("hex"),
+			}),
+		).rejects.toThrow();
+		const stream = await box.connection.stream("stack.apply.start", {
+			jobId: "job000000001",
+			stackId: STACK,
+			name: "web",
+			action: "deploy",
+			bytes: 2,
+			sha256: createHash("sha256").update("x").digest("hex"),
+		});
+		stream.write("{}");
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) chunks.push(chunk as Buffer);
+		expect(Buffer.concat(chunks).toString()).toContain("did not arrive intact");
+		expect(filesUnder(stacks.base)).toEqual([]);
+	});
+
+	test("a model changed on the way does not run", async () => {
+		const input = inputOf("job000000001");
+		await startOf(input, { override: `${input.override}# changed\n` });
+		await stacks.ended(input.jobId);
+		await expect(client().status(input.jobId)).resolves.toMatchObject({
+			state: "failed",
+		});
+		expect(stacks.ups).toEqual([]);
+	});
+});
+
+describe("following and stopping it", () => {
+	test("a cancel before the start stops a late start for good", async () => {
+		await client().cancel("job000000001");
+		await expect(client().status("job000000001")).resolves.toMatchObject({
+			state: "cancelled",
+		});
+		await expect(startOf(inputOf("job000000001"))).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(stacks.ups).toEqual([]);
+		expect(existsSync(projectDir())).toBe(false);
+	});
+
+	test("a cancel stops a running unit", async () => {
+		const hold = stacks.holdAt("pull");
+		await startOf(inputOf("job000000001"));
+		await hold.reached;
+		await client().cancel("job000000001");
+		await expect(client().status("job000000001")).resolves.toMatchObject({
+			state: "cancelled",
+		});
+		expect(stacks.ups).toEqual([]);
+	});
+
+	test("a unit that was killed is interrupted at its step, and its job folder keeps no input", async () => {
+		const hold = stacks.holdAt("up");
+		await startOf(inputOf("job000000001"));
+		await hold.reached;
+		await expect(client().status("job000000001")).resolves.toMatchObject({
+			state: "running",
+		});
+		await expect(client().forget("job000000001")).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		stacks.kill("job000000001");
+		const status = await client().status("job000000001");
+		expect(status.state).toBe("interrupted");
+		expect(status.step).not.toBeNull();
+		expect(
+			existsSync(join(stacks.deps.jobsRoot, "job000000001", "input.json")),
+		).toBe(false);
+		await expect(client().list()).resolves.toEqual([
+			{ id: "job000000001", kind: "stack.apply", state: "interrupted" },
+		]);
+		// nothing is left that stops the next one
+		await expect(run(inputOf("job000000002"))).resolves.toMatchObject({
+			state: "succeeded",
+		});
+		await client().forget("job000000001");
+		await expect(client().status("job000000001")).resolves.toMatchObject({
+			state: "unknown",
+		});
+	});
+
+	test("job.* reaches only the apply jobs of the box", async () => {
+		const other = join(stacks.deps.jobsRoot, "other0000001");
+		mkdirSync(other, { recursive: true });
+		writeFileSync(join(other, "params.json"), '{"kind":"backup.run"}');
+		writeFileSync(join(other, "log"), "line\n");
+		await expect(client().log("other0000001", 0)).resolves.toMatchObject({
+			text: "",
+		});
+		await expect(client().cancel("other0000001")).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await client().forget("other0000001");
+		expect(existsSync(other)).toBe(true);
+		await expect(client().list()).resolves.toEqual([]);
+	});
+
+	test("a box without stacks says so", async () => {
+		const bare = await startTestBox({ docker: stacks.docker });
+		await expect(bare.remoteDocker.stacks.list()).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+		});
+		await bare.stop();
+	});
+});

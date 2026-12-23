@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { AgentError, type AgentOpTable } from "./agent-wire.js";
 import { DockerAuthWire } from "./box-docker.js";
+import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { StackId, StackName } from "./stack-names.js";
 import { StackFilesChanged } from "./stacks.js";
@@ -45,6 +46,9 @@ export const StackApplyWire = z.strictObject({
 	revision: z.number().int().positive(),
 	sourceKind: z.literal("inline"),
 	commit: z.null(),
+	/** For the owner file of the stack's folders: this box's id on box 1, and a hash of box 1's machine id. */
+	box: BoxId,
+	createdBy: z.string().max(128),
 	/** Phase 5 adds more paths. */
 	files: z
 		.array(

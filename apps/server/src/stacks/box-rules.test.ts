@@ -75,9 +75,9 @@ describe("boxStackRules", () => {
 			},
 		],
 	])("%s is allowed", (_what, service) => {
-		expect(codes(model(service, { volumes: { data: { name: "web_data" } } }))).toEqual(
-			[],
-		);
+		expect(
+			codes(model(service, { volumes: { data: { name: "web_data" } } })),
+		).toEqual([]);
 	});
 
 	test.each([

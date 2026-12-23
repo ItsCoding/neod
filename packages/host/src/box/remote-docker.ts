@@ -36,6 +36,7 @@ import type { DockerLists } from "./boxed-docker.js";
 import type { BoxConnection } from "./connection.js";
 import { dataFrames, FrameDecoder, resizeFrame } from "./frames.js";
 import { LineError, LineReader } from "./lines.js";
+import { type BoxStacks, createBoxStacks } from "./remote-stacks.js";
 
 // Box 1's Docker driver for a second box: what the agent offers (`docker.*` in @neo/shared/box-docker) as a `DockerDriver`, so
 // that the lists, the log view and the tools use it like box 1's own. What the agent does not offer (compose, builds, one-off
@@ -64,6 +65,8 @@ export interface RemoteDockerOptions {
 
 export type RemoteDockerDriver = DockerDriver & {
 	readonly box: BoxId;
+	/** The stacks of the box: their applies and the jobs that run them. */
+	readonly stacks: BoxStacks;
 	/** A shell in a container of the box, under a pty that the agent opens there. */
 	shell(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
 	/** How many rows of each list, as it was last read, are not in it (unreadable, or cut by the box). */
@@ -381,6 +384,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 
 	return {
 		box: o.box,
+		stacks: createBoxStacks({ connection: conn, box: o.box, name }),
 		shell,
 		leftOut: () => ({ ...missing }),
 

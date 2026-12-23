@@ -76,6 +76,9 @@ export type StackApplyInput = {
 	files?: { path: "compose.yaml"; text: string }[];
 	modelHash?: string;
 	directPort?: number | null;
+	/** For the owner file on that box. */
+	box?: string;
+	createdBy?: string;
 };
 
 export type StackApplyResult = {

@@ -8,6 +8,7 @@ import type {
 	ShellPty,
 	VolumeRecord,
 } from "../ports.js";
+import type { BoxStacks } from "./remote-stacks.js";
 
 // Box 1's Docker and the Docker of the other boxes as one, for what shows and operates containers, images, volumes and networks:
 // the lists merge every box, each entry with the box it is on (as box 1 attached it, never as the box says), and a call names the
@@ -52,6 +53,8 @@ export type BoxDockerDriver = DockerDriver & {
 	shell?(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
 	/** How many rows of each of its lists are not in them (a driver of another box counts them). */
 	leftOut?(): Partial<Record<keyof DockerLists, number>>;
+	/** Stacks on that box (a driver of another box has them). */
+	stacks?: BoxStacks;
 };
 
 /** Rows of one list of one box that are not shown. */
@@ -79,6 +82,8 @@ export interface FoundContainer {
 export interface BoxedDocker extends DockerListsOf {
 	/** The driver of one box; "local" is box 1's own. A box that is away answers UNAVAILABLE by itself. */
 	on(box: BoxId): DockerDriver;
+	/** The stack operations of another box. */
+	stacksOf(box: BoxId): BoxStacks;
 	/** The lists of the other boxes only. */
 	readonly remote: DockerListsOf;
 	/** What the lists of the other boxes lack, as they were last read (empty with one box). */
@@ -357,6 +362,15 @@ export function createBoxedDocker(o: {
 
 	const self: BoxedDocker = {
 		on: (box) => (box === "local" ? o.local() : entryOf(box).driver),
+		stacksOf: (box) => {
+			const { driver, link } = entryOf(box);
+			if (!driver.stacks)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`Stacks on ${link.name} are not available`,
+				);
+			return driver.stacks;
+		},
 		remote,
 		leftOut: () =>
 			[...attached].flatMap(([box, entry]) =>

@@ -103,14 +103,15 @@ export function boxStackRules(
 	};
 	const file = written(o.composeText);
 	if (file.include !== undefined) refuse("outside", null);
-	for (const doc of [model as Obj, (o.rawModel ?? {}) as Obj, file]) {
+	for (const doc of [
+		model as unknown as Obj,
+		(o.rawModel ?? {}) as Obj,
+		file,
+	]) {
 		for (const [name, service] of objectsOf(doc.services)) {
 			if (service.build !== undefined && service.build !== null)
 				refuse("build", name);
-			if (
-				typeof service.image === "string" &&
-				isLocalImageRef(service.image)
-			)
+			if (typeof service.image === "string" && isLocalImageRef(service.image))
 				refuse("build", name);
 			const binds = bindsOf(service);
 			if (
@@ -156,7 +157,7 @@ export function bindSourcesToResolve(
 ): string[] {
 	const sources = [
 		...objectsOf(model.services).flatMap(([, service]) => bindsOf(service)),
-		...fileSources(model as Obj),
+		...fileSources(model as unknown as Obj),
 	];
 	return [
 		...new Set(
@@ -184,7 +185,8 @@ export function boxRefusalText(
 	}
 }
 
-const STATUS = /^refused:(build|outside|env-file|volume):([a-zA-Z0-9._-]{0,128})$/;
+const STATUS =
+	/^refused:(build|outside|env-file|volume):([a-zA-Z0-9._-]{0,128})$/;
 
 /** How the box says a refusal in the status of its job: a short code, no text of its own. */
 export const boxRefusalStatus = (refusal: BoxRefusal): string =>
