@@ -35,7 +35,14 @@ import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
-import type { ServerAuthReport, ServerEndpoint } from "./remote/server-ssh.js";
+import type { ServerFacts } from "./remote/server-key-install.js";
+import type {
+	HostKeyProbe,
+	ServerAuthReport,
+	ServerEndpoint,
+	ServerHop,
+	ServerPlace,
+} from "./remote/server-ssh.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
 	ReverseTunnelOptions,
@@ -410,6 +417,49 @@ export interface TerminalDriver {
 	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
 	 */
 	openSftp?(target: string): Promise<RemoteProcess>;
+}
+
+/** What a login with a saved password of one of these calls came to; see `ServerAuthReport`. */
+export type ServerReportHandler = (report: ServerAuthReport) => void;
+
+/** Putting neod's key on a saved server, logging in once with the account's password. */
+export interface SshServerKeyInstall {
+	/** The server (its host key is the pin) and its jump host. */
+	target: ServerPlace & { hostKey: string; jump?: ServerHop };
+	/** What the owner calls the server and its jump host, for the sentences. */
+	name?: string;
+	jumpName?: string;
+	/** Typed now (a string), or a saved one with its login gate. Never kept, never in argv, env, a log or a message. */
+	password: string | { saved: () => string | null; gate: string };
+	/** `<type> <base64>` of the public key. */
+	publicKeyLine: string;
+	/** `neod-<id>`: how neod finds its line again. */
+	comment: string;
+	report?: ServerReportHandler;
+}
+
+/**
+ * The saved ssh servers, as far as neod's server side needs them beyond terminal sessions and files. Every call goes through
+ * the login gates of the saved passwords. Failures: `probe` returns them, `installKey` throws a `NeoError` with the sentence,
+ * `test` and `removeKey` throw a `RemoteError` (`serverFailureText` makes its sentence) or a `NeoError`.
+ */
+export interface SshServerDriver {
+	/** First contact: the host key and the offered login methods; sends no secret to the server. */
+	probe(
+		target: ServerPlace & { jump?: ServerHop },
+		report?: ServerReportHandler,
+	): Promise<HostKeyProbe>;
+	installKey(call: SshServerKeyInstall): Promise<void>;
+	test(
+		endpoint: ServerEndpoint,
+		report?: ServerReportHandler,
+	): Promise<ServerFacts>;
+	/** Takes neod's line (the one that ends in `comment`) out of the account's `authorized_keys`. */
+	removeKey(
+		endpoint: ServerEndpoint,
+		comment: string,
+		report?: ServerReportHandler,
+	): Promise<"removed" | "absent">;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */

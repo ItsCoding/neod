@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { NeoError } from "@neo/shared";
 import { SPLIT_AUTHORIZED_KEYS } from "../authorized-keys.js";
 import { remoteCommand } from "../quote.js";
+import { loginGates } from "./login-gate.js";
 import { runSsh } from "./run-ssh.js";
 import {
 	askedOf,
@@ -16,6 +17,7 @@ import {
 	guardedHop,
 	hopFiles,
 	knownHostsLine,
+	type LoginRefusal,
 	makeConnectionFolder,
 	makeServerSshFiles,
 	noteSshEnded,
@@ -24,6 +26,7 @@ import {
 	type ServerEndpoint,
 	type ServerHop,
 	type ServerPlace,
+	type ServerSignIn,
 	ServerSignInError,
 	type ServerSshDeps,
 	type ServerSshOptions,
@@ -114,8 +117,11 @@ export interface InstallServerKeyOptions extends ServerSshOptions {
 	/** What the owner calls the server (for the sentences); the address when missing. */
 	name?: string;
 	jumpName?: string;
-	/** The account's password: handed to ssh over the askpass channel, once, and not kept. */
-	password: string;
+	/**
+	 * The account's password: handed to ssh over the askpass channel, once, and not kept. One the owner just typed is a string.
+	 * A saved one comes as its getter with its login gate: it is then tried, gated and reported like every login with it.
+	 */
+	password: string | { saved: () => string | null; gate: string };
 	/** `<type> <base64>` of the public key, optionally followed by a comment. */
 	publicKeyLine: string;
 	/** `neod-<id>`: how neod finds its line again. */
@@ -141,6 +147,25 @@ function checkedKey(line: string, comment: string): string {
 const linkedFile = (user: string, name: string): string =>
 	`authorized_keys of ${user} on ${name} is a link to another file. neod did not change it.`;
 
+/** A saved password of the account that was refused: shut and told, once (the login check may have done both already). */
+function markRefused(
+	options: ServerSshOptions,
+	gate: string,
+	refusal: LoginRefusal,
+): void {
+	if (!(options.gates ?? loginGates).refuse(gate, refusal)) return;
+	try {
+		options.report?.({
+			hop: "dest",
+			result: "refused",
+			reason: refusal.reason,
+			...(refusal.question === undefined ? {} : { question: refusal.question }),
+		});
+	} catch {
+		// the gate holds either way
+	}
+}
+
 /**
  * Logs in once with the password and puts neod's key into the account's `authorized_keys`. The password goes to ssh over the
  * askpass channel, under the same prompt rules as a saved one: a second question means it was wrong (it is not sent twice), and
@@ -158,16 +183,16 @@ export async function installServerKey(
 	});
 	const hostKey = checkHostKey(target.hostKey);
 	const jump = target.jump ? checkServerHop(target.jump) : undefined;
-	if (
-		Buffer.byteLength(password) > PASSWORD_MAX_BYTES ||
-		/[\r\n]/.test(password)
-	)
-		throw new NeoError(
-			"INVALID",
-			"A password can have up to 1023 bytes and no line break.",
-		);
-	if (password === "" || /\p{Cc}/u.test(password))
-		throw new NeoError("INVALID", "Not a valid password");
+	const typed = typeof password === "string" ? password : null;
+	if (typed !== null) {
+		if (Buffer.byteLength(typed) > PASSWORD_MAX_BYTES || /[\r\n]/.test(typed))
+			throw new NeoError(
+				"INVALID",
+				"A password can have up to 1023 bytes and no line break.",
+			);
+		if (typed === "" || /\p{Cc}/u.test(typed))
+			throw new NeoError("INVALID", "Not a valid password");
+	}
 	const key = checkedKey(options.publicKeyLine, options.comment);
 	const name = options.name ?? place.address;
 	const remote = remoteCommand(
@@ -178,12 +203,13 @@ export async function installServerKey(
 		key,
 		options.comment,
 	);
-	// the password of the account, for this one call: its hop has no gate and no stored sign-in
-	const signIn = {
-		kind: "password",
-		password: () => password,
-		gate: "key-install",
-	} as const;
+	// a typed password is for this one call: its hop has no gate and no stored sign-in
+	const signIn: Extract<ServerSignIn, { kind: "password" }> =
+		typeof password === "string"
+			? { kind: "password", password: () => password, gate: "key-install" }
+			: { kind: "password", password: password.saved, gate: password.gate };
+	/** The account's hop as the gates see it. */
+	const account = typed !== null ? place : { ...place, signIn };
 	const words = {
 		name,
 		address: place.address,
@@ -209,7 +235,17 @@ export async function installServerKey(
 				},
 			],
 			{
-				dest: { place, password: signIn.password },
+				dest: {
+					place,
+					// a saved password that was refused meanwhile is not handed out
+					password:
+						typed !== null
+							? signIn.password
+							: () =>
+									(options.gates ?? loginGates).refused(signIn.gate)
+										? null
+										: signIn.password(),
+				},
 				jump: guarded ? askedOf(guarded) : undefined,
 			},
 			options,
@@ -226,9 +262,9 @@ export async function installServerKey(
 			await files.dispose().catch(() => undefined);
 		}
 	};
-	// only the jump host's password is a saved one: the account's is being typed now and has no gate
+	// gated: the saved passwords (the jump host's, and the account's when it is one); a typed one has no gate
 	const { files, result } = await callAsLoginCheck(
-		{ dest: place, ...(jump ? { jump } : {}) },
+		{ dest: account, ...(jump ? { jump } : {}) },
 		options,
 		call,
 		(stdout) => stdout.includes("neod-key:"),
@@ -253,7 +289,9 @@ export async function installServerKey(
 	const told = () => serverFailureText(failure, words);
 	if (failure instanceof ServerSignInError) {
 		const { refusal, hop } = failure;
-		if (hop === "dest" && refusal !== "changed") {
+		if (hop === "dest" && refusal !== "changed" && typed === null)
+			markRefused(options, signIn.gate, refusal);
+		if (hop === "dest" && refusal !== "changed" && typed !== null) {
 			if (refusal.reason === "password")
 				throw new NeoError("INVALID", WRONG_PASSWORD);
 			if (refusal.reason === "not-offered")
@@ -269,12 +307,14 @@ export async function installServerKey(
 	if (result.code === -1)
 		throw new NeoError("UNAVAILABLE", `${name} did not answer in time`);
 	if (failure.kind === "unreachable") throw told();
-	// the account's password is not a saved one here, so no login check has said this
-	if (result.code !== 0 && EXPIRED_PASSWORD.test(result.stderr))
+	// no login check has said this: a typed password has none, and a saved one may have had its check before
+	if (result.code !== 0 && EXPIRED_PASSWORD.test(result.stderr)) {
+		if (typed === null) markRefused(options, signIn.gate, { reason: "change" });
 		throw serverFailureText(
 			new ServerSignInError("dest", { reason: "change" }),
 			words,
 		);
+	}
 	throw new NeoError("INTERNAL", "The key could not be installed");
 }
 

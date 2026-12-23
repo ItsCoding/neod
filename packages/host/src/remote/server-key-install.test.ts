@@ -39,6 +39,7 @@ import {
 } from "./server-key-install.js";
 import {
 	probeServerHostKey,
+	type ServerAuthReport,
 	type ServerEndpoint,
 	type ServerHop,
 } from "./server-ssh.js";
@@ -91,8 +92,9 @@ function install(
 	const fakeDir = mkdtempSync(join(short, "fake-"));
 	const runs = mkdtempSync(join(short, "run-"));
 	const password = over.password ?? PASSWORD;
+	const accepted = typeof password === "string" ? password : PASSWORD;
 	const fake = fakeSsh(fakeDir, {
-		[AT_DEST]: { password, ...server },
+		[AT_DEST]: { password: accepted, ...server },
 		[AT_JUMP]: jump,
 	});
 	const run = installServerKey({
@@ -382,6 +384,75 @@ describe("installServerKey", () => {
 		expect(leaks({ calls: fake.calls.map((c) => [c.args, c.env]) })).toEqual(
 			[],
 		);
+	});
+});
+
+// "Use a key instead": the password is a saved one, so it has its gate and its report like any other login with it
+describe("installServerKey with a saved password", () => {
+	const saved = (password: () => string | null = () => PASSWORD) => ({
+		saved: password,
+		gate: "srv-0a1b2c3d/1",
+	});
+	const savedInstall = (
+		server: FakeServer,
+		password: ReturnType<typeof saved>,
+		gates = createLoginGates(),
+	) => {
+		const reports: ServerAuthReport[] = [];
+		return {
+			...install(
+				{ password: PASSWORD, ...server },
+				{
+					password,
+					gates,
+					report: (r) => reports.push(r),
+				},
+			),
+			gates,
+			reports,
+		};
+	};
+
+	test("signs in with it once and reports ok", async () => {
+		const { run, fake, reports } = savedInstall({}, saved());
+		await run;
+		expect(fake.sends().map((e) => e.answers)).toEqual([[PASSWORD]]);
+		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
+	});
+
+	test("refused: reported for the account, its gate shut, and nothing sends it again", async () => {
+		const gates = createLoginGates();
+		const first = savedInstall({ password: "another" }, saved(), gates);
+		await expect(first.run).rejects.toThrow(
+			/^web-02 refused the saved password for user\./,
+		);
+		expect(first.reports).toEqual([
+			{ hop: "dest", result: "refused", reason: "password" },
+		]);
+		expect(gates.refused("srv-0a1b2c3d/1")?.reason).toBe("password");
+		const again = savedInstall({}, saved(), gates);
+		await expect(again.run).rejects.toThrow(/refused the saved password/);
+		expect(again.fake.calls).toEqual([]);
+	});
+
+	test("an expired password is reported as such", async () => {
+		const { run, reports } = savedInstall({ expired: "no-shell" }, saved());
+		await expect(run).rejects.toThrow(/asks to change the password of user/);
+		expect(reports).toEqual([
+			{ hop: "dest", result: "refused", reason: "change" },
+		]);
+	});
+
+	test("changed while connecting: nothing is sent", async () => {
+		const { run, fake, reports } = savedInstall(
+			{},
+			saved(() => null),
+		);
+		await expect(run).rejects.toThrow(
+			"The sign-in of web-02 was changed. Try again.",
+		);
+		expect(fake.sends()).toEqual([]);
+		expect(reports).toEqual([]);
 	});
 });
 

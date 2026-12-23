@@ -259,6 +259,7 @@ export type {
 	RemoteExit,
 	RemoteProcess,
 	RemoteSession,
+	ResolvedServer,
 	ResolvedTerminalTarget,
 	ReverseTunnelOptions,
 	RunOnceSpec,
@@ -267,8 +268,11 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ServerReportHandler,
 	SpawnRemoteOptions,
 	SpawnStream,
+	SshServerDriver,
+	SshServerKeyInstall,
 	TailscaleDriver,
 	TerminalDriver,
 	TerminalSpec,
@@ -347,6 +351,10 @@ export {
 	serverSshConfig,
 	serverSshEnv,
 } from "./remote/server-ssh.js";
+export {
+	createRealSshServers,
+	type RealSshServersOptions,
+} from "./remote/server-ssh-driver.js";
 export { describeRsyncFailure, RSYNC_STATS } from "./remote/ssh.js";
 export {
 	type RemoteConn,
